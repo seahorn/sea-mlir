@@ -1,220 +1,274 @@
 # Loops and functions by bounded unrolling (proposal)
 
-Status: proposal, not implemented. Nothing in this note is built yet; the
-open questions at the end are decisions to take before code.
+Status: proposal, not implemented. Decisions marked "proposed" wait for
+the maintainer; the open questions are at the end.
 
 sea-vc reads programs in BMC form: loop-free, no calls
 ([SeaImp.md](SeaImp.md), the BMC form check in `include/sea/VC/VCGen.h`).
 This note proposes loops and functions in the input, removed by bounded
-unrolling and bounded inlining before the VC lowering. The structure that
-drives both is a weak topological order (WTO, Bourdoncle 1993): it fixes
-which blocks form a loop and where it is cut, independently of the bound,
-so unrolled copies get deterministic names. Those names extend to the
-nondet sites the copies contain, and therefore to the counterexample.
+unrolling and bounded inlining before the VC lowering. A weak topological
+order (WTO, Bourdoncle 1993) of the CFG fixes which blocks form a loop and
+where it is cut. Unrolled copies, and the nondet sites they contain, get
+names from their source plus a context, so a counterexample names the
+source site and the iteration it came from.
 
 ## Goals
 
 - Loops as plain control flow: back edges in the CFG of a `sea.program`,
-  with `break`, `continue` and early exit as ordinary branches. No
-  structured loop op is required.
+  with `break`, `continue` (also of an outer loop) and early exit as
+  ordinary branches. No structured loop op is required.
 - Functions with calls; non-recursive calls are inlined, recursion is
   inlined to a bound.
-- Deterministic: the same program and bound give the same unrolled program,
-  op for op, and the same names.
-- Bound-stable names: the copy of a block or site in iteration i has the
-  same name for every bound k > i. Runs at different bounds can be
-  compared, and a model of bound k is a partial model of bound k + 1.
-- Counterexamples name the source: a value is reported as the source site
-  plus its context (call string, iteration indices), not as a copy number.
-- The bound is visible: what happens at the bound is a named mode, with
-  counters, never a silent cut.
+- Deterministic: the same program and bounds give the same unrolled
+  program, op for op.
+- Bound-stable names for sites and blocks (scope in "Names").
+- The bound is visible: a cut is never silent, and an answer that depends
+  on it says so.
 
-Not goals: loop invariants or summaries (those are other tools' work),
-loops in the VC itself, unbounded verification.
+Not goals: loop invariants or summaries, loops in the VC itself, unbounded
+verification.
 
 ## The weak topological order
 
 A WTO of a CFG is a hierarchical order of its blocks: a sequence of
-elements, each a block or a component `(h e1 ... en)` with a head `h` and
-a WTO of the component's other blocks. Every cycle of the CFG lies inside
-a component and passes through its head; an edge `u -> v` with `v` not
-after `u` in the order targets the head of a component containing `u`.
-Bourdoncle's recursive algorithm computes one from a depth-first search in
-time linear in the CFG (with a Tarjan-style stack).
+elements, each a block or a component `(h e1 ... en)` with a head `h` and a
+WTO of the component's other blocks. Every cycle passes through the head
+of a component that contains it. An edge `u -> v` with `v` not after `u` in
+the order is a feedback edge: `v` is the head of a component containing
+`u`. Bourdoncle's algorithm computes a WTO from a depth-first search in
+linear time. Removing the feedback edges leaves a DAG, which is why the
+unrolled program is loop-free.
 
-The WTO depends on the order of the search. This note fixes it:
+For a reducible CFG the heads are the natural-loop headers, whatever the
+search order: the WTO is the loop forest of `CFGLoopInfo`, and what the WTO
+adds is a uniform treatment of irreducible CFGs. For an irreducible CFG
+the head of a component depends on the search order. To keep that
+deterministic:
 
-- the search starts at the entry block of the region;
-- the successors of a block are visited in the order of the terminator's
-  successor operands (`sea.cond_br %c, ^t, ^f`: `^t` first);
-- blocks are otherwise taken in region order.
+- the search starts at the entry block and visits successors in the order
+  of the terminator's successor operands (`sea.cond_br %c, ^t, ^f`: `^t`
+  first);
+- unrolling runs first in the lowering, on the program as read, before any
+  pass can reorder blocks or swap branch targets;
+- each component is named by its head's id, which must be stable: the
+  head's `sea.block_ids` entry, or an id stamped by a pass that runs on the
+  input as read. Position in region order is not used (any block insertion
+  shifts it).
 
-MLIR keeps block order and successor order in the IR text, so the WTO is a
-function of the program text. The algorithm also handles irreducible
-CFGs: a component may be entered at a block other than its head. Natural
-loops (`CFGLoopInfo`) need the header to dominate the body, so they would
-refuse those programs; the WTO does not.
+Loops that share a header are one component; the bound counts their
+iterations together.
 
-Each component gets a stable id: its head block's id (`sea.block_ids` if
-present, else its position in region order), so a context names loops by
-their heads.
+First step: reducible CFGs only. An irreducible CFG is refused
+(`unroll.irreducible`, naming a block of the cycle) until the head choice
+above is implemented and tested.
 
-## Unrolling by the WTO
+## Before unrolling: values that leave a loop
 
-`sea-unroll{bound=k}` (a pass on `sea.program`) replaces each outermost
-component by k copies, recursively for nested ones, in WTO order:
+MLIR does not require loop-closed form, so a value defined in a loop may be
+used after it:
 
-- Copy i of a component contains copies of all its blocks, with the
-  iteration index i appended to the context of every op cloned
-  (`IRMapping`; block arguments are cloned with their blocks, so no phi
-  construction is needed at the sea level, and in seaimp Mem2Reg builds
-  the arguments later).
-- An edge inside the component to its head (the back edge) goes in copy i
-  to the head of copy i + 1.
-- An edge leaving the component goes to the single target outside; exits
-  from different iterations join there.
-- An edge entering the component (the entry edge to the head, or, in an
-  irreducible CFG, an edge to another block of the component) enters
-  copy 0.
-- In copy k - 1 the back edge goes to the cut (below).
+```mlir
+^h(%i: i32):
+  sea.cond_br %c, ^body, ^exit
+^exit:
+  ... %i ...
+```
 
-A nested component is unrolled inside each copy of its parent, with its
-own index appended: a block in a loop nest of depth d has a context of d
-indices.
+After unrolling, `^exit` has one predecessor per copy of `^h` and as many
+copies of `%i`, none of which dominates the use. Unrolling therefore runs
+on seaimp form: a preparation step demotes every value used outside the
+component that defines it to a `seaimp.var` (a `set` after the definition,
+a `get` at each outside use). After unrolling, `sea-lower-seaimp` (Mem2Reg)
+builds the block arguments at the joins. A sea program without seaimp ops
+gets the same treatment: the demotion introduces the variables it needs.
 
-### The cut
+Restrictions, checked by the verifier of the unroll input: a variable
+handle (`!seaimp.var<T>`) is used directly, never passed through a block
+argument (Mem2Reg needs direct uses). A `seaimp.var` declared inside a loop
+is a new variable per iteration; its initial value takes the iteration's
+context (below).
 
-The back edge of the last copy reaches a block that ends the paths that
-would iterate again. Two modes, `--unroll-cut`:
+## Unrolling by context
 
-- `assume`: `sea.assume false` (the paths that need more iterations are
-  dropped). Sound for finding bugs within the bound, not for proving
-  safety.
-- `assert` (the unwinding assertion): `sea.assert false` (a path that
-  needs more iterations is a failure). A proof with this mode holds for all
-  iteration counts.
+`sea-unroll{bound=k}` gives every block copy a context: the stack of the
+iteration indices of its enclosing components, outermost first (calls add
+entries, below). The edge rule, for an edge `u -> v` from the copy of `u`
+with context `c`:
 
-Neither is a default chosen silently: sea-vc prints the mode, the bound and
-the number of cuts (`unroll: bound=k cut=assert cuts=n`), and an unsafe
-answer in assert mode that ends at a cut is reported as
-`unroll-bound-reached`, distinct from an assertion failure of the program.
+- `v` outside any component of `u` that does not contain `v`: the target
+  context is `c` truncated to `v`'s nesting depth (an exit, possibly
+  across several levels);
+- `v` the head of a component containing `u` (a feedback edge, including
+  `continue` of an outer loop): `c` truncated to that component's depth,
+  with its index incremented; if the index reaches k, the edge goes to the
+  cut;
+- `v` inside a component that does not contain `u` (an entry): `c`
+  followed by 0 for each component entered.
 
-Hypothesis (to check against the BMC form): the cut adds a second
-assertion when the program already has one. The BMC form allows one
-assert; the cut would be merged by `sea-merge-asserts` as other asserts
-are, with its own reason recorded for the counterexample.
+Copies are created on demand from the entry: only reachable (block,
+context) pairs exist. Cloning uses `IRMapping`; block arguments are cloned
+with their blocks.
 
-## Functions
+The bound counts head visits: k copies of a component give k executions of
+its head, so a loop that tests at the head runs its body at most k - 1
+times. Tests and documentation use this count.
 
-Proposed ops (dialect: open question 1): `func` with a CFG region and
-block arguments as parameters, `call`, `return`. A parameter may be a
-`!seaimp.var<T>` handle: after inlining it is the caller's variable, so a
-memory region passed by reference costs nothing.
+Size: a loop nest of depth d gives up to k^d copies of its innermost
+body; recursion that branches gives exponentially many. sea-vc reports
+the copies and cuts (`unroll: bound=k copies=n cuts=m`), and the cuts
+left after the lowering's folds.
 
-Calls are removed by inlining, driven by the call graph:
+Exits from several copies join at one block and make critical edges; the
+lowering's existing `sea-split-critical-edges` splits them.
 
-- The call graph's WTO gives the recursive components and their heads,
-  with the same determinism rules (search from the program's entry
-  function; callees in call order).
-- A call outside any recursive component is inlined once per call site.
-- A call inside a recursive component is inlined to depth k (the
-  recursion bound, `--inline-bound`); a call at depth k is replaced by the
-  cut, in the same modes as loops.
+## The cut
 
-MLIR's inliner (`InlinerInterface`, `DialectInlinerInterface` with
-`isLegalToInline` on the sea and seaimp ops) does the work of one inlining
-step: it clones the callee, maps the arguments, and splits the caller's
-block for a callee with several blocks and returns. The driver (which call
-next, to what depth) is ours; MLIR's own inliner pass leaves recursive
-calls alone.
+A feedback edge at index k goes to a cut block ending in `sea.unreachable`
+(not `sea.assume false`, which the canonicalizer reports as
+`fold.assume-false`). Each cut has an id (the head's id) recorded on the
+block for the cut check.
 
-Each inlined op gets the call site id appended to its context (the call
-string). Order: inline first, then unroll the loops of the result; a loop
-in a function inlined twice is unrolled once per inlined copy.
+Checking a program then follows the rule of assumptions discharged by a
+separate check:
 
-## Names: context vectors
+1. The program's assertion with every cut assumed unreachable. sat is a
+   real counterexample within the bound: replayed as now. unsat means no
+   counterexample within the bound.
+2. Only when step 1 is unsat and the user asks for a proof
+   (`--unroll-check-cuts`): the cuts as a separate query, "some cut is
+   reachable" (the program's assertion assumed). unsat: the bound covers
+   every execution, and the step-1 answer holds for all iteration counts.
+   sat: `unroll-bound-reached` with the cut and its context; the answer is
+   unknown, with its own exit code, not unsafe. A path that reaches a cut
+   may be blocked by an assume after the loop in the original program, so
+   a reachable cut is not a failure.
 
-Every op cloned by inlining or unrolling carries a context: the call string
-followed by the iteration indices of its enclosing components, outermost
-first, for example `[f:2][1,0]` (inlined at call site 2 of `f`, outer
-iteration 1, inner iteration 0).
+Merging the cut into the program's single assertion is rejected: in that
+query the solver may return a model that ends at a cut while a real
+counterexample exists within the bound, and the user would see
+`unroll-bound-reached` instead of the bug.
 
-- A copied block's name is its source name plus the context.
-- A copied nondet op keeps its source site and gets the context:
-  `sea.nondet "nd_int" [7] ctx [2; 1, 0]` (syntax open). Its VC name is
-  built from both (`Names.h`, today `nd.<site>`).
+## Functions (after loops)
+
+Proposed: functions live in seaimp. They mean their inlining, as seaimp
+ops mean their lowering; sea-run refuses them. Ops: `seaimp.func` with a
+CFG region and block arguments as parameters, `seaimp.call` with a site id
+(a stable integer, unique in the program, like a nondet site), and
+`seaimp.return`. A parameter may be a `!seaimp.var<T>` handle, passed
+directly to the callee's uses: after inlining it is the caller's variable,
+so a memory region passed by reference costs nothing.
+
+Inlining:
+
+- MLIR's inliner step (`InlinerInterface`, `DialectInlinerInterface` with
+  `isLegalToInline` on the sea and seaimp ops) clones the callee, maps the
+  arguments, and splits the caller's block for several blocks and returns.
+- The driver is ours: a call is inlined unless its callee already occurs
+  k times in the call's context (the recursion bound, `--inline-bound`,
+  separate from the loop bound); such a call goes to a cut, checked as
+  above. Recursion is found with `llvm::scc_iterator` over the call graph
+  only to report it; no head choice is needed.
+- Order: inline first, then unroll; a loop in a function inlined twice is
+  unrolled once per inlined copy.
+
+## Names
+
+The context is one stack, in nesting order, of call-site ids and iteration
+indices, for example `[3, f@12, 0]`: iteration 3 of an outer loop, inside
+the call at site 12 to `f`, iteration 0 of a loop in `f`.
+
+- A copied nondet op keeps its integer site and gets the context in a
+  separate attribute: `sea.nondet "nd_int" [7] ctx [3, f@12, 0]` (syntax to
+  settle). An empty context prints as today, so loop-free programs and
+  their consumers do not change. The verifier checks that (site, context)
+  is unique in a program. The VC name is built from both (`Names.h`, today
+  `nd.<site>`).
 - The same applies to every op with a site: `sea.mem.nondet`,
-  `sea.struct.nondet`, `sea.memhavoc`, allocations (`sea.alloca`,
-  `sea.malloc`: each copy allocates a distinct object, as in BMC form now).
+  `sea.struct.nondet`, `sea.memhavoc`, `sea.alloca`, `sea.malloc` (each
+  copy allocates its own object, as in BMC form now).
+- A copied block's name is its source name plus the context.
 
-Uniqueness becomes: the pair (site, context) is unique in a program.
+Stability: with cut = assume, the names of sites and blocks in iteration
+i are the same for every bound k > i, and a model of bound k restricted to
+the copies that exist at bound k + 1 assigns them the same values (ops are
+total, so the copies new at k + 1 can take any values). This does not
+extend to SSA value names: `Names.h` takes `%x_0`-style names from MLIR's
+printer, which numbers them by order, so they shift with the number of
+copies. Either value names are derived from source names plus context, or
+only site and block names are stable (open question 4).
+
 Renumbering sites densely (copy n gets a fresh integer) is rejected: the
-numbers would shift with the bound and break bound-stable names.
+numbers would shift with the bound.
 
-### Replay
+## Nondet in a loop and replay
 
-A counterexample is a model of the unrolled program, replayed by the
-interpreter on the unrolled program, as now. Replaying it on the original
-program with loops is possible as well: the interpreter can compute the
-context at run time (it knows the WTO; each entry to a component's head
-increments that component's index, each exit resets it; each call pushes
-its site). The nondet lookup then uses (site, context). This makes
-`--replay-original` work across the unrolling.
+Proposed: one value per (site, context). That is the source semantics (a C
+program calling a nondet function in a loop gets a new value each time,
+as SeaHorn's exports assume), and the unrolled VC has it anyway. Today the
+interpreter gives a site one value per run: a loop that reads a site again
+reads the same value ([fuzzing.md](../reference/fuzzing.md), "a site has
+one value per trial"). That choice was never observable in the BMC-form
+input sea-vc accepts.
 
-That changes the interpreter's semantics of a nondet in a loop. Today a
-site has one value per run: a loop that reads a site again reads the same
-value ([fuzzing.md](../reference/fuzzing.md), "a site has one value per
-trial"). With contexts, each iteration reads its own value, as a C program
-calling a nondet function in a loop does. This is open question 3.
+With the proposal, the interpreter tracks the context at run time (it
+computes the same WTO; entering a head pushes or increments that
+component's index, leaving the component pops it; a call pushes its site),
+and the nondet lookup uses (site, context). This gives:
+
+- replay of a counterexample on the original program with loops
+  (`--replay-original`);
+- a differential test of the unroller: the interpreter on the original and
+  on the unrolled program, same inputs, same run up to the bound.
+
+Input files stay compatible: `7=v` gives site 7 the value v in every
+context; `7@<ctx>=v` overrides one context. Fuzz ranges stay per site.
 
 ## Where it runs
 
-In the VC lowering, first: inline, unroll, then the existing passes
-(`sea-lower-seaimp` and the rest). Both passes also run on sea programs
-without seaimp ops; the interpreter already runs sea programs with loops.
-The BMC form check after the lowering verifies the result: loop-free and
-call-free.
+At the start of the VC lowering, on the program as read: demote values
+that leave a loop, inline, unroll, then `sea-lower-seaimp` and the rest.
+The BMC form check after the lowering verifies the result (loop-free,
+call-free).
 
 ## What MLIR provides, what we write
 
-- Provided: block and region cloning with value maps (`IRMapping`,
-  `Region::cloneInto`), the inliner step and its interfaces, Mem2Reg, the
-  LLVM graph traits over MLIR blocks (`llvm::scc_iterator` works on a
-  region's CFG).
-- Ours: the WTO (Bourdoncle's algorithm, a few hundred lines; Crab and
-  IKOS have implementations to compare against), the unroll pass, the
-  inlining driver over the call-graph WTO, the context attribute and its
-  names, and the interpreter's context tracking.
+- Provided: block and region cloning with value maps (`IRMapping`), the
+  inliner step and its interfaces, Mem2Reg, the LLVM graph traits over
+  MLIR blocks (`llvm::scc_iterator`), `CFGLoopInfo` as a cross-check of the
+  WTO on reducible CFGs.
+- Ours: the WTO (Bourdoncle's algorithm, a few hundred lines), the
+  demotion of loop-leaving values, the unroll pass, the cut check, the
+  inlining driver, the context attribute and its names, the interpreter's
+  context tracking.
 
-## Tests
+## Steps
 
-- WTO: the order and the heads of reducible, irreducible and nested CFGs;
-  the same WTO after a print/parse round trip.
-- Unrolling: block counts per bound; names of copy i equal for k and
-  k + 1; exits from several iterations joining; an irreducible entry.
-- Cut modes: a loop that needs k + 1 iterations is safe under `assume`,
-  `unroll-bound-reached` under `assert`.
-- Replay: a counterexample of the unrolled program replays on the
-  original with matching values (open question 3).
-- Functions: inlining of non-recursive calls; recursion to depth k;
-  variable handles passed by reference; a loop inside a recursive
-  function.
+1. Decide nondet in a loop (open question 1).
+2. The WTO with a print pass (`sea-print-wto`) and tests: reducible and
+   nested CFGs, heads equal to `CFGLoopInfo`'s headers, the same WTO after
+   a print/parse round trip.
+3. `sea-unroll` on reducible CFGs (irreducible refused), the demotion of
+   loop-leaving values, cut = assume, the context attribute on site ops.
+4. Interpreter context tracking and the differential test (original vs
+   unrolled, same inputs).
+5. The cut check (`--unroll-check-cuts`, `unroll-bound-reached`, its exit
+   code).
+6. Irreducible CFGs (stamped head ids).
+7. Functions.
+
+Tests along the way: block counts per bound; site and block names of
+iteration i equal for k and k + 1; exits across two levels; `continue` of
+an outer loop; a value used after the loop; a loop whose body runs k - 1
+times is fully covered at bound k and cut at k - 1.
 
 ## Open questions
 
-1. Where functions live: in seaimp only (they mean their inlining, as
-   seaimp ops mean their lowering, and sea-run refuses them), or in sea
-   (the interpreter runs calls; replay on the original works for
-   functions too).
-2. The context's representation: an attribute next to the site (an array
-   of integers, the call string as symbol references), or a structured
-   site attribute that replaces the integer.
-3. Nondet in a loop: one value per (site, context) in the interpreter, as
-   the unrolled VC has, or keep one value per site and refuse replay on
-   the original program. The first changes `sea-run --input` files (keys
-   with contexts) and the fuzzer's notion of a site.
-4. One bound for all loops, or per loop (by head id), and whether the
-   recursion bound is separate from the loop bound.
-5. Whether the cut counts as the program's assert (merged by
-   `sea-merge-asserts`) or as a separate check, given the BMC form's single
-   assert.
+1. Nondet in a loop: one value per (site, context), as proposed, or one
+   per site (and no replay on the original program).
+2. Bounds: one loop bound (per-head overrides later?) and a separate
+   recursion bound, as proposed.
+3. The exit code of `unroll-bound-reached` (an unknown whose cause is the
+   bound).
+4. Value names: derive SSA value names from source names plus context, or
+   promise stability for site and block names only.
+5. Syntax of the context attribute.
