@@ -140,14 +140,16 @@ public:
 
 void PtrIntIdiomPass::runOnOperation() {
   ProgramOp program = getOperation();
-  SmallVector<std::pair<PtrFromIntOp, Match>> work;
-  program.walk([&](PtrFromIntOp fi) {
-    if (std::optional<Match> m = matchIdiom(fi))
-      work.push_back({fi, *m});
-  });
+  SmallVector<PtrFromIntOp> work;
+  program.walk([&](PtrFromIntOp fi) { work.push_back(fi); });
   uint64_t selects = 0, masks = 0;
   OpBuilder b(&getContext());
-  for (auto &[fi, m] : work) {
+  for (PtrFromIntOp fi : work) {
+    // matched here, not at the walk: a nested idiom sees the rewritten inner
+    std::optional<Match> matched = matchIdiom(fi);
+    if (!matched)
+      continue;
+    const Match &m = *matched;
     Location loc = fi.getLoc();
     b.setInsertionPoint(fi);
     Type pt = fi.getResult().getType();
@@ -159,7 +161,9 @@ void PtrIntIdiomPass::runOnOperation() {
     SmallVector<Operation *> dead{fi};
     while (!dead.empty()) {
       Operation *op = dead.pop_back_val();
+      // another from_int may still be queued: only the root goes
       if (!op->use_empty() ||
+          (op != fi.getOperation() && isa<PtrFromIntOp>(op)) ||
           !isa<PtrFromIntOp, SelectOp, AndOp, SExtOp, ConstOp, PtrToIntOp>(op))
         continue;
       SmallVector<Operation *> defs;

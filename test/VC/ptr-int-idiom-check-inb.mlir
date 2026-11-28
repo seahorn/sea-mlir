@@ -1,5 +1,8 @@
 // RUN: sea-vc %s --lower --seam --ackermannize=off --check-inb 2>&1 | FileCheck %s --check-prefix=OFF
 // RUN: sea-vc %s --lower --seam --ackermannize=off --check-inb --ptr-int-idiom 2>&1 | FileCheck %s --check-prefix=ON
+// RUN: rm -rf %t.d
+// RUN: sea-vc %s --lower --seam --ackermannize=off --check-inb --ptr-int-idiom --check-inb-dir=%t.d > /dev/null
+// RUN: FileCheck %s --check-prefix=PART --input-file=%t.d/part-0.jsonl
 
 // The memory-safety job through a pointer select written through integers
 // (the mask form of aws byte_buf.c): the load runs only when q is p.
@@ -10,6 +13,9 @@
 // OFF: result: sat
 // ON: check-inb.discharges: {{.*}}under={{.*}}ptrint-provenance
 // ON: result: unsat
+// A part is lowered already and does not rerun the pass: it reports the count
+// it inherits (not select=0 mask=0).
+// PART: "assume.ptrint-provenance","select":0,"mask":1
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @main {
   %m0 = sea.mem.nondet "m" [0] : !m

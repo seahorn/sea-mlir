@@ -287,6 +287,8 @@ static cl::opt<bool> replayOriginalOpt(
     "replay-original",
     cl::desc("With --lower (or --sink-assumes), on sat: also run the input "
              "program as it was before any pass on the model's inputs "
+             "(with --ptr-int-idiom: the program after sea-ptr-int-idiom, "
+             "the input before it cannot run abstractly) "
              "(nondet sites; cells <object>+<offset> at the placed bases) "
              "and check that it fails the same assertion "
              "(replay.original:; exit 6 if not: a lowering bug)"),
@@ -4184,7 +4186,10 @@ OUTPUT (stdout, `key: value` lines):
                                   of dimension d, index = lo + step*t)
                                   (--replay-original, sat confirmed by the
                                   replay above: the input program as it
-                                  was before any pass, run on the model's
+                                  was before any pass (with
+                                  --ptr-int-idiom: after sea-ptr-int-idiom,
+                                  the input before it cannot run
+                                  abstractly), run on the model's
                                   inputs (nondets by site; a cell
                                   <object>+<offset> at the object's placed
                                   base; widened words split little-endian),
@@ -6255,7 +6260,9 @@ int main(int argc, char **argv) {
                      "(each drops the program's asserts): run one at a time");
     return 1;
   }
-  // --replay-original: the input before any pass of sea-vc
+  // --replay-original: the input before any pass of sea-vc (with
+  // --ptr-int-idiom: after sea-ptr-int-idiom, the input before it cannot run
+  // abstractly)
   // (each assert tagged with its id first, in both copies: tagAsserts)
   OwningOpRef<ModuleOp> originalModule;
   if (replayOriginalOpt) {
