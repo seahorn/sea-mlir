@@ -190,7 +190,49 @@ not yet: the memory-operation range tests, the wide byte fallback,
 wider than one unit).
 Open: D8 (Lean: a pointer as a structure, S5), D11 (A-PTRINT, built as --ptr-companion=assume with its discharge =check,
 off), D16 (the ptrtoint-removal port: an MLIR pass on
-the abstract program, only for a corpus that needs it; vcc has none).
+the abstract program, only for a corpus that needs it). A first form of
+D16 exists: `sea-ptr-int-idiom`, for the two int-to-ptr idioms of the
+corpora, off by default (below).
+
+## Removing the ptr-int idiom
+
+There is no reprovenance rule (D17): `from_int(to_int(p))` is not `p`, and
+a pointer made from an integer has no object. The recovery is a pass on
+the abstract program, before any pass reads pointers' objects:
+`sea-ptr-int-idiom` (`sea-vc --ptr-int-idiom`,
+`sea-vc-lower{ptr-int-idiom=true}`; off by default).
+
+Every `sea.ptr.from_int` of the benchmark corpora is a choice between a
+pointer and null written through integers, in one of two forms:
+
+| form | program | becomes |
+|---|---|---|
+| select (firedancer, `fd_bits.h`: 12 of 120 jobs, 279 ops) | `from_int(select(c, 0, to_int(p)))`, either arm 0 | `select(c, null, p)` |
+| mask (vcc, `byte_buf.c`: 2 of 228 jobs) | `from_int(sext(b) & to_int(p))`, `b : i1`, either operand order | `select(b, p, null)` |
+
+A mask is accepted only as a `sext` of an `i1`: it is 0 or all ones by its
+shape, nothing is assumed about it. Every other `from_int` stays as it is.
+
+The pass is not a no-op. Each address stays: placement puts null at
+address 0, so `select(c, null, p)` has the address `c ? 0 : addr(p)` that
+the integers computed. What changes is the result's object. Before the
+pass the result has none: `sea-lower-fat-pointers` gives it offset 0 and
+size 0, so every bounds check through it fails, the VC encodes it as
+`PTR_FROM_INT` (address mode, no view, no A-INB leaf), and the abstract
+interpreter stops at it. After the pass it is `p`, with `p`'s object, or
+null. That rests on the named assumption `ptrint-provenance`: the integer
+round trip keeps `p`'s object. Bounds checks through the result are checks
+against `p`'s object. sea-vc counts the rewrites
+(`assume.ptrint-provenance: select=<n> mask=<n>`); no check discharges
+the assumption. `--ptr-mode=auto` classifies the rewritten program, so a
+program whose only int-to-ptr ops were these is in opaque mode.
+
+The abstract interpreter runs the rewritten program; the program before
+the pass runs only placed (its `ptr.to_int` has no value before
+placement). On paths that access only `p`'s object the two runs agree
+(`test/Transforms/ptr-int-idiom-run.mlir`); a path that accesses memory
+through the null arm is a memory-safety error after the pass and a read of
+address 0 in the placed program before it.
 
 ## Next (rev 5 stages)
 

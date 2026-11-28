@@ -462,6 +462,17 @@ static cl::opt<PtrMode> ptrMode(
                clEnumValN(PtrMode::Address, "address", "address mode")),
     cl::init(PtrMode::Auto));
 
+static cl::opt<bool> ptrIntIdiom(
+    "ptr-int-idiom",
+    cl::desc("Run sea-ptr-int-idiom on the input first: a choice between a "
+             "pointer and null written through integers "
+             "(from_int(select(c, 0, to_int(p))), from_int(sext(b) & "
+             "to_int(p))) becomes a pointer select, with p's object. Rests "
+             "on the named assumption ptrint-provenance (reported: "
+             "assume.ptrint-provenance: select=<n> mask=<n>); the pointer "
+             "mode is classified after it. Off by default"),
+    cl::init(false));
+
 static cl::opt<bool> vcTypecheckPlant(
     "vc-typecheck-plant", cl::Hidden,
     cl::desc("Test hook: conjoin an ill-typed term to the query (an 8-bit "
@@ -3346,6 +3357,16 @@ TYPICAL:
                                  #   --seam: addr.from_int encoded as a
                                  #   pointer with no provenance, address
                                  #   mode only) (docs/design/PtrSort.md)
+  sea-vc p.mlir --lower --ptr-int-idiom  # (off by default) first, a
+                                 #   pointer-or-null select written through
+                                 #   integers, from_int(select(c, 0,
+                                 #   to_int(p))) or from_int(sext(b:i1) &
+                                 #   to_int(p)), becomes a pointer select
+                                 #   with p's object (sea-ptr-int-idiom);
+                                 #   other from_int ops stay. Rests on
+                                 #   ptrint-provenance, reported as
+                                 #   assume.ptrint-provenance; the pointer
+                                 #   mode is classified after it
   sea-vc p.mlir --vc-typecheck=false  # (default on) type-check the whole
                                  #   query before the solver: an
                                  #   ill-typed term is vc.ill-typed (a VC
@@ -4196,6 +4217,11 @@ OUTPUT (stdout, `key: value` lines):
                                   follow)
   replay.original: skipped (<reason>)   (no lowering ran, a check job, or
                                   --ptr-companion=check)
+  assume.ptrint-provenance: select=<n> mask=<n>   (--ptr-int-idiom: the
+                                  pointer selects written through integers
+                                  rewritten, by form; each result has the
+                                  object of the pointer behind the integer,
+                                  an assumption no check discharges)
   assume.memhavoc-null-noop: vc sites=<n>   (n > 0: --lower of an abstract
                                   program guarded or dropped n memhavocs
                                   whose pointer may be null: guarded
@@ -6018,6 +6044,15 @@ int main(int argc, char **argv) {
                      "placed already (its segments fix the bases)",
                      program.getLoc());
     return 1;
+  }
+  // --ptr-int-idiom: before everything else reads the program (the pointer
+  // mode, the copies of the input, --check-inb's parts): the program
+  // verified is the rewritten one, under ptrint-provenance
+  if (ptrIntIdiom) {
+    PassManager pm(&context);
+    pm.nest<sea::ProgramOp>().addPass(sea::createPtrIntIdiomPass());
+    if (failed(configurePM(pm)) || failed(pm.run(*module)))
+      return 1;
   }
   // z3 and Bitwuzla have mul overflow predicates (Bitwuzla's bvumulo /
   // bvsmulo, checked against z3's by check-semantics.py --bitwuzla); Yices
@@ -8735,6 +8770,13 @@ int main(int argc, char **argv) {
       // whose pointer may be null run only when it is not
       if (nullGuards)
         vcAssumes.site(Name::MemhavocNullNoop, "sites", nullGuards);
+      // --ptr-int-idiom: the pointer selects written through integers that
+      // became pointer selects, each with p's object
+      if (auto d = program->getAttrOfType<DictionaryAttr>(
+              sea::kPtrIntIdiomStatsAttr))
+        for (StringRef k : {"select", "mask"})
+          if (auto i = d.getAs<IntegerAttr>(k))
+            vcAssumes.site(Name::PtrintProvenance, k, i.getInt());
       vcAssumes.report(r);
       if (sem.seam()) {
         // whether the premises are on, always visible: the accesses they

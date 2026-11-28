@@ -45,6 +45,7 @@ The input is a module with a `sea.program` in BMC form, or a program that
 | `--widen-memory=<k>` | with `--lower`: each byte memory becomes a word memory of the largest size among $k$, $k/2$, ..., 2 bytes for which all its accesses are aligned whole words; counters in `vc.widen-memory` |
 | `--widen-memory-per-class=false` | with `--widen-memory=<k>`: $k$-byte words only, one word size for the program |
 | `--ptr-mode=auto|opaque|address` | the pointer model; `auto` (default) chooses `address` if the program converts an integer to a pointer |
+| `--ptr-int-idiom` | run `sea-ptr-int-idiom` on the input first: a choice between a pointer and null written through integers (`from_int(select(c, 0, to_int(p)))`, `from_int(sext(b) & to_int(p))` with `b` an `i1`) becomes a select of pointers, with `p`'s object; other `sea.ptr.from_int` ops stay. Rests on the assumption `ptrint-provenance` (`assume.ptrint-provenance: select=<n> mask=<n>`, [the pointer sort](../design/PtrSort.md#removing-the-ptr-int-idiom)); `--ptr-mode=auto` classifies the rewritten program. Off by default |
 | `--simplify` | the bit-vector and Boolean normalization of SeaM, without SeaM |
 | `--ackermannize=auto|on|off` | replace reads of read-only arrays by fresh constants with consistency constraints |
 | `--vc-defs=inline|nest|eq|hidden` | name or share the address sums of the query (default `inline`, not tuned; [SumNames](../design/SumNames.md)) |

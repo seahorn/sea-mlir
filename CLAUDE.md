@@ -164,7 +164,11 @@ enables `--solver=bitwuzla` (`docs/design/Bitwuzla.md`).
   `sea-drop-fresh-memhavoc` (memhavoc of an object nothing wrote or read
   since its allocation is a no-op: removed; others stay), `sea-guard-null-memhavoc`
   (a memhavoc whose pointer may be null runs only when it is not: the open
-  decision memhavoc(null) = no-op, `--memhavoc-null`); all run before placement
+  decision memhavoc(null) = no-op, `--memhavoc-null`), `sea-ptr-int-idiom`
+  (a pointer-or-null select written through integers, `from_int(select(c,
+  0, to_int(p)))` / `from_int(sext(b : i1) & to_int(p))` -> a pointer
+  select with p's object: the assumption ptrint-provenance; off by
+  default, `sea-vc --ptr-int-idiom`; docs/design/PtrSort.md); all run before placement
   in the lowering of abstract programs. `Passes.cpp`: registration and
   the VC lowering order (what `sea-vc --lower` runs; upstream `sccp`
   first, to fold values computed from constants; upstream `cse` after it
