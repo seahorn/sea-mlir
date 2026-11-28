@@ -224,7 +224,8 @@ null. That rests on the named assumption `ptrint-provenance`: the integer
 round trip keeps `p`'s object. Bounds checks through the result are checks
 against `p`'s object. sea-vc counts the rewrites
 (`assume.ptrint-provenance: select=<n> mask=<n>`); no check discharges
-the assumption. `--ptr-mode=auto` classifies the rewritten program, so a
+the assumption; a `--check-inb` job lists it in `under=`.
+`--ptr-mode=auto` classifies the rewritten program, so a
 program whose only int-to-ptr ops were these is in opaque mode.
 
 The abstract interpreter runs the rewritten program; the program before

@@ -304,7 +304,10 @@ positive length through it fails its check. This is stricter than LLVM,
 on purpose: a program that reads memory-mapped registers through an
 integer cannot be discharged this way. The pass warns
 (`check-inb.size0-object`) when an access's pointer comes from such an
-op through `ptr.add` and `ptr.index`.
+op through `ptr.add` and `ptr.index`. `--ptr-int-idiom` gives the
+pointer-or-null selects written through integers their pointer's object
+back ([PtrSort.md](PtrSort.md#removing-the-ptr-int-idiom)); the job then
+lists `ptrint-provenance` in `under=`.
 
 The program's own asserts are dropped: the job checks memory safety, not
 the program's property. Its assumes stay, and so do premise asserts

@@ -735,6 +735,17 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // is left to report it
   if (sizeBound)
     jobUnder.insert("symbolic-size-bound");
+  // --ptr-int-idiom: pointers whose object the input's integer round trip
+  // is assumed to keep (sea-ptr-int-idiom ran on the input before the job)
+  if (auto d =
+          program->getAttrOfType<mlir::DictionaryAttr>(kPtrIntIdiomStatsAttr)) {
+    uint64_t n = 0;
+    for (llvm::StringRef k : {"select", "mask"})
+      if (auto i = d.getAs<mlir::IntegerAttr>(k))
+        n += i.getInt();
+    if (n)
+      jobUnder.insert("ptrint-provenance");
+  }
   // the lowering's explicit assumptions: the job's own `*-assume` warnings
   for (const std::string &k : diag::warningKinds())
     if (llvm::StringRef(k).ends_with("-assume"))
