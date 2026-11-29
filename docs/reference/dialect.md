@@ -14,6 +14,9 @@ Every operation is total. Arithmetic follows SMT-LIB bit-vector semantics
 (e.g. `bvudiv x 0 = ~0`, shifts by at least the width give 0 or the sign
 fill). There is no poison or undef.
 
+A formal semantics of the core of the dialect, in Lean, is described in
+[Formal semantics (sea-bed)](semantics.md).
+
 [TOC]
 
 ## Operations

@@ -4,6 +4,8 @@
   uses, and its sources.
 - [The sea dialect](dialect.md): every operation, type and attribute,
   generated from the dialect's definitions.
+- [Formal semantics (sea-bed)](semantics.md): the core of the sea
+  dialect in Lean, and where its manual explains each operation.
 - [The seaimp dialect](seaimp.md): variables and memory regions written
   over sea and lowered to it ([design](../design/SeaImp.md)).
 - [Command line](cli.md): each installed tool and its main options.
