@@ -32,6 +32,7 @@ add_mlir_library(SeaTransforms
   RangeFold.cpp
   AssumeFold.cpp
   PruneEdges.cpp
+  PtrIntIdiom.cpp
   LowerBoxAll.cpp
   LowerSeaImp.cpp
   EraseMemSsa.cpp

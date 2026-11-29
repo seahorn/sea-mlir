@@ -63,6 +63,12 @@
   about the target (false in some embedded and kernel environments), not
   about the program: no check discharges it. `--addr0-is-null=false`
   changes the replays only.
+- `--ptr-int-idiom` rewrites a choice between a pointer and null written
+  through integers (`to_int`, a select with 0 or a sext-of-i1 mask,
+  `from_int`) into a pointer select, which gives the result p's object
+  (`ptrint-provenance`). It is reported as `assume.ptrint-provenance:
+  select=<n> mask=<n>`; no check discharges it; check-inb lists it in
+  `under=`.
 - Without `--seam`, `--lower` bounds a memset or memmove of symbolic
   length and reports the bound (`assume.memset-bound`); an `unsat` then
   holds only for lengths up to the bound.

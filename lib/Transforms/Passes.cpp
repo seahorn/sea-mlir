@@ -313,6 +313,12 @@ struct VCLowerOptions : public PassPipelineOptions<VCLowerOptions> {
                      "sea-prune-edges anyway (sea-vc --reach-fold-facts; the "
                      "reach sites change)"),
       llvm::cl::init(false)};
+  Option<bool> ptrIntIdiom{
+      *this, "ptr-int-idiom",
+      llvm::cl::desc("Run sea-ptr-int-idiom first (pointer selects written "
+                     "through integers -> pointer selects; assumes "
+                     "ptrint-provenance; off by default)"),
+      llvm::cl::init(false)};
 };
 } // namespace
 
@@ -332,6 +338,7 @@ void registerPasses() {
   registerPass([] { return createLowerFatPointersPass(); });
   registerPass([] { return createDropFreshMemHavocPass(); });
   registerPass([] { return createGuardNullMemHavocPass(); });
+  registerPass([] { return createPtrIntIdiomPass(); });
   registerPass([] { return createSplitWideAccessPass(); });
   registerPass([] { return createMergeAssertsPass(); });
   registerPass([] { return createSplitAssertsPass(); });
@@ -363,6 +370,10 @@ void registerPasses() {
         unsigned disable = facts ? 0u : unsigned(LowerDisableAssumeFold);
         if (!(o.pruneEdges && facts))
           disable |= LowerDisablePruneEdges;
+        // first: before every pass that reads pointers' objects (sea-vc
+        // --ptr-int-idiom runs it before its lowering, as here)
+        if (o.ptrIntIdiom)
+          pm.nest<ProgramOp>().addPass(createPtrIntIdiomPass());
         buildVCLoweringPipeline(pm, false, false, o.fold, 0, true, false, false,
                                 false, 0, o.opt, true, disable);
       });

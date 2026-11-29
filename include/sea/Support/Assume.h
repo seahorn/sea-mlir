@@ -21,6 +21,9 @@
 //                                directly: --narrow-offsets (VC)
 //            addr0-is-null       address 0 is null (VC and runs)
 //            memhavoc-null-noop  memhavoc(null) is a no-op (VC and runs)
+//            ptrint-provenance   a pointer select written through integers
+//                                keeps the pointer's object: the rewrites
+//                                of sea-ptr-int-idiom (VC, --ptr-int-idiom)
 //  Ledger  what one run / one VC / one report relied on:
 //            use(name, n)          n steps of a run rested on it (summed;
 //                                  a call with n > 0 counts one run)
@@ -77,8 +80,9 @@ enum class Name : unsigned {
   AInb,
   Addr0IsNull,
   MemhavocNullNoop,
+  PtrintProvenance,
 };
-constexpr unsigned kNames = 8;
+constexpr unsigned kNames = 9;
 
 /// `memset-bound`, `a-sep`, ...
 llvm::StringRef nameOf(Name a);
