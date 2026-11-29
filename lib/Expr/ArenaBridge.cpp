@@ -300,12 +300,24 @@ NodeId ExprBridge::build(const Expr &e, Plan &p) {
   return m_arena.mk(p.op, s, p.param, kids);
 }
 
+NodeId ExprBridge::memoFind(const ENode *e) {
+  auto it = m_memo.find(e);
+  if (it == m_memo.end())
+    return NodeId();
+  // the node the Expr was imported to, followed through replaces and merges
+  // (a = b facts and congruence); a chain that ends at a killed node is a
+  // miss: the Expr is imported again as a fresh node, equal by congruence
+  NodeId n = m_arena.find(it->second);
+  if (n.valid())
+    it->second = n;
+  return n;
+}
+
 NodeId ExprBridge::import(const Expr &root) {
   if (m_arena.inSpeculation())
     fatalArena("import-in-speculation", "import while a speculation is open");
-  auto hit = m_memo.find(root.get());
-  if (hit != m_memo.end())
-    return hit->second;
+  if (NodeId hit = memoFind(root.get()); hit.valid())
+    return hit;
   struct Frame {
     Expr e;
     Plan plan;
@@ -324,9 +336,8 @@ NodeId ExprBridge::import(const Expr &root) {
     Frame &f = stack.back();
     if (f.next < f.plan.kids.size()) {
       Expr c = f.e->arg(f.plan.kids[f.next++]);
-      auto it = m_memo.find(c.get());
-      if (it != m_memo.end()) {
-        f.done.push_back(it->second.v);
+      if (NodeId hit = memoFind(c.get()); hit.valid()) {
+        f.done.push_back(hit.v);
         continue;
       }
       push(c); // invalidates f
@@ -338,7 +349,7 @@ NodeId ExprBridge::import(const Expr &root) {
     if (m_arena.size() != before)
       ++m_stats.imported;
     setOrigin(n, f.e);
-    m_memo.try_emplace(f.e.get(), n);
+    m_memo[f.e.get()] = n; // new, or in place of a killed node
     stack.pop_back();
     if (stack.empty())
       result = n;

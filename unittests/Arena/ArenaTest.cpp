@@ -16,6 +16,8 @@
 //    one x each, no e; roots follow; a second pass finds nothing;
 //  - shared: mkShared finds patched nodes under their current structure,
 //    leaves through the leaf index, and makes a node otherwise;
+//  - memo: an import after replace links to the replacement, after a
+//    hashcons merge to the survivor, after collect re-imports a fresh node;
 //  - notrace: a rejected speculation leaves the export and the order keys of
 //    the surviving nodes unchanged; a committed one gives keys independent
 //    of rejected work;
@@ -403,6 +405,54 @@ void testShared() {
   llvm::outs() << "test: shared ok\n";
 }
 
+void testMemo() {
+  ExprFactory f;
+  Expr x = bv(f, "x", 8), y = bv(f, "y", 8), z = bv(f, "z", 8);
+  Expr s = mk<BADD>(x, y), s2 = mk<BADD>(y, x);
+  Arena A;
+  A.setParanoid(true);
+  ExprBridge B(A, f);
+  B.importRoot(mk<BMUL>(s, z));
+  NodeId ns = B.import(s), nx = B.import(x), ny = B.import(y);
+  // after replace(s, t): a new parent of s's Expr links to t, not to s
+  NodeId t = A.mkApp(Op::BAdd, {ny, nx});
+  A.replace(ns, t, Reason(kTest));
+  NodeId q = B.import(mk<BSUB>(s, z));
+  CHECK(A.arg(q, 0) == t, "import after replace links to the replacement");
+  CHECK(B.import(s) == t, "the Expr itself answers with the replacement");
+  // after replace and collect of s: still the replacement
+  A.collect(ns);
+  CHECK(B.import(mk<BUDIV>(s, z)) != NodeId() &&
+            A.arg(B.import(mk<BUDIV>(s, z)), 0) == t,
+        "import after replace + collect links to the replacement");
+  VERIFY(A);
+  // after a hashcons merge: the survivor (y + x imported is t's duplicate)
+  NodeId n2 = B.import(s2);
+  CHECK(n2 != t, "import does not look up");
+  CHECK(A.hashcons() >= 1 && !A.alive(n2), "y + x merged into t");
+  NodeId r = B.import(mk<BNEG>(s2));
+  CHECK(A.arg(r, 0) == t, "import after a merge links to the survivor");
+  VERIFY(A);
+  // after collect (no replace): a killed node is a miss, imported anew
+  Expr e = mk<BNOT>(mk<BAND>(x, z));
+  NodeId ne = B.import(e);
+  A.collect(ne);
+  CHECK(!A.alive(ne), "collected");
+  NodeId p = B.import(mk<BNEG>(e));
+  NodeId ne2 = A.arg(p, 0);
+  CHECK(ne2 != ne && A.alive(ne2) && A.op(ne2) == Op::BNot,
+        "a collected node is imported again");
+  CHECK(B.import(e) == ne2, "and memoized again");
+  VERIFY(A);
+  A.addRoot(q);
+  A.addRoot(p);
+  std::vector<Expr> out = B.exportRoots();
+  CHECK(out[0] == mk<BMUL>(s2, z), "export of the first root");
+  CHECK(out[1] == mk<BSUB>(s2, z), "export of the parent made after replace");
+  CHECK(out[2] == mk<BNEG>(e), "export of the re-imported node");
+  llvm::outs() << "test: memo ok\n";
+}
+
 /// The rank of every live committed node's key among them (order only).
 std::vector<std::pair<uint32_t, uint32_t>> ranks(const Arena &A) {
   std::vector<std::pair<uint32_t, uint32_t>> keyed;
@@ -723,6 +773,7 @@ int main(int argc, char **argv) {
   testUses();
   testHashcons();
   testShared();
+  testMemo();
   testNoTrace();
   testLog();
   llvm::outs() << "failures: " << failures << "\n";

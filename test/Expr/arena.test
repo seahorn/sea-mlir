@@ -9,6 +9,7 @@ CHECK: test: roundtrip ok
 CHECK: test: uses ok
 CHECK: test: hashcons ok
 CHECK: test: shared ok
+CHECK: test: memo ok
 CHECK: test: notrace ok
 CHECK: test: log ok
 CHECK: failures: 0

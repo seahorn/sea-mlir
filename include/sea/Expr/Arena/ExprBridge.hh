@@ -18,6 +18,11 @@
 //     the node (pointer identity = structural identity under hash-consing);
 //   - anything else, and a known operator of an unexpected shape: Opaque,
 //     keyed by its Operator (by Operator equality), its children imported.
+// The memo answers with what the node an Expr was imported to stands for
+// now (Arena::find: followed through replaces and hashcons merges, both
+// facts of the log), so an import after replace(a, b) links new parents to
+// b, not to a. If that chain ends at a killed node (kill, collect), the Expr
+// is imported again as a fresh node, equal to the old one by congruence.
 // Order keys are the import's post-order (roots in order, arguments left to
 // right), not Expr ids.
 //
@@ -57,7 +62,8 @@ public:
   ~ExprBridge() override;
   ExprBridge(const ExprBridge &) = delete;
 
-  /// The node of \p e (memoized). Not inside a speculation.
+  /// The node of \p e (memoized; a hit is followed through replaces and
+  /// merges, a killed one is imported again). Not inside a speculation.
   NodeId import(const Expr &e);
   /// import(e) as a root of the arena: the root's index.
   unsigned importRoot(const Expr &e) { return m_arena.addRoot(import(e)); }
@@ -111,6 +117,7 @@ private:
   NodeId build(const Expr &e, Plan &p);
   uint32_t atomKey(const Expr &e);
   uint32_t opKey(const Expr &e);
+  NodeId memoFind(const ENode *e);
   NodeId importLeafAtom(const Expr &e);
   NodeId importOpaque(const Expr &e, llvm::ArrayRef<NodeId> kids);
   void setOrigin(NodeId n, const Expr &e);

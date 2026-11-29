@@ -275,10 +275,15 @@ factory. An untouched arena therefore exports the identical Expr without
 making a node (`roundtrip` test: `rebuilt == 0`). `exportRoots()` logs
 `q`.
 
-An import after a replace can meet a patched node. The memo still answers
-with the node an Expr was imported to: equal by the log, but possibly no
-longer of that structure. A new Expr of the patched structure becomes the
-node's origin.
+An import after a mutation meets the memo of earlier imports. A memo hit
+answers with what the node stands for now, `Arena::find` of it: followed
+through the forwards of replaces and `hashcons` merges. Both are facts of
+the log (an `e` step, congruence), so linking a new parent to the
+replacement is sound, and the import does not undo a rewrite for that
+parent. A chain that ends at a killed node (`kill`, `collect` without a
+replace) is a miss: the Expr is imported again as a fresh node, equal to
+the killed one by congruence (`memo` test). The memo then names the new
+node.
 
 ### What leaked from Expr
 
