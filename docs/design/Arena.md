@@ -27,7 +27,8 @@ and cache, and reports:
   (`edges`: flattening a shared sum grows it, not the node count);
 - `fixpoint-fired`: the firings of another fresh rewriter on the output
   (0: the output is a normal form);
-- `deterministic`: every run returned the same node;
+- `deterministic`: every run returned the same node (the factory keeps the
+  first run's nodes and their ids, so later runs may differ);
 - the process's peak RSS (whole process; not the rewriter's own).
 
 Two front ends:
@@ -35,7 +36,9 @@ Two front ends:
 - `sea-vc --x-rewrite-bench=N` (hidden) runs it on the query right before
   `--vc-canonical-sums`, in the process that built it, and prints
   `rwbench.*` lines; the query is not changed (the SMT-LIB is the same,
-  `test/VC/rewrite-bench.mlir`). Its time is part of `vc-time`.
+  `test/VC/rewrite-bench.mlir`). Its time is part of `vc-time` (in no lap
+  unless `--vc-canonical-sums` is on, then in that lap); its nodes count
+  toward `--max-nodes` / `--max-rss` and the `nodes-made` of the solve log.
   `rwbench.bases` counts the registered objects and how many of their
   terms the query still holds.
 - `sea-rewrite-bench` (not installed) runs it on scaled synthetic families
@@ -63,10 +66,12 @@ rewrites.
 
 ### Answers in short
 
-- Input sizes: boundary queries of 840 (default) to 1.4k
-  (`--seam-simplify=0`) nodes at the median, 13k-21k at p90, up to 3.4M;
-  15 queries over 1M nodes (12 in the default mode).
-- Criterion 4 is measurable on the large queries (73 over 100 ms, 25
+- Input sizes: boundary queries of 850 (default) to 1.4k
+  (`--seam-simplify=0`) nodes at the median, 13k-23k at p90, up to 4.8M;
+  16 queries over 1M nodes (13 in the default mode).
+- The largest measured query is firedancer `h2fc-rx-data-reach6` (default):
+  4.82M nodes, 4.47M nodes made, 23.4 s per bench run.
+- Criterion 4 is measurable on the large queries (79 over 100 ms, 31
   over 1 s with `--seam-simplify=0`; 5-20% run-to-run spread) and on the
   synthetic families at N >= 10^5; the median query (5 ms) is too small to
   compare except in aggregate. Not the stop case.
@@ -76,6 +81,11 @@ rewrites.
   Ackermann constraints, then the model-trail substitution of fold-top-eqs.
 - Observation markers never reach the slot; registered bases reach it only
   without fold-top-eqs.
+- Repeated fresh runs agree on 1639 of 1640 query-mode pairs; on firedancer
+  `txn-pf-v1-writes` (`--seam-simplify=0`) runs 2..5 return a different
+  normal form from run 1, the same in every process: the result depends on
+  the factory's node ids, so outputs are compared up to the rules, not node
+  for node.
 - Matching (dispatch plus `isOpX` tests) is 3-9% of the rewriter's time;
   the time is in SeaM's pointer decisions, hash-consing, the rewrite cache
   and `mpz_class` numerals.
@@ -85,12 +95,14 @@ rewrites.
 - Corpus: every job of the five public bench suites (crafted, vcc,
   stellar, firedancer, nki), with the manifest's arguments, `--vcgen-only
   --x-rewrite-bench=5 --seam-stats`, in two modes: default, and
-  `--seam-simplify=0`. Measured: 820 of the 843 jobs in both modes.
-  Missing: six firedancer `h2fc-blowup-*` jobs, which ended with status 3
-  before the slot (SeaM blowup repros; hypothesis: the sweep's 8 GB
-  `--mem-limit`), and 17 hard-tier jobs not run for time (firedancer
-  `h2fc-rx-data-*` and `txn-*`, nki `gather-hw-N256/N512` and
-  `widthof-blowup-*`).
+  `--seam-simplify=0`. Measured: 828 of the 843 jobs in both modes (831 in
+  the default mode). Missing: 13 firedancer `h2fc-*` jobs (five
+  `h2fc-blowup-*`, eight `h2fc-rx-data-*`; seven of the latter in the
+  default mode), which stop on the sweep's `--mem-limit=8` (status 3) in
+  the ackermann phase before the slot, and do not finish in 300 s without
+  the limit (checked for the five `h2fc-blowup-*`); and two nki
+  `gather-hw-N512D64K256` jobs that time out (300 s) with
+  `--seam-simplify=0`.
 - Scaled synthetic families: `sea-rewrite-bench --family=<f> --scale=N`.
 
 Timings are wall time on a shared 48-core machine with other jobs running
@@ -102,20 +114,20 @@ Distinct nodes of the boundary query (the rewriter's input):
 
 | mode | < 1k | 1k-10k | 10k-100k | 100k-1M | >= 1M | p50 | p90 | max |
 |---|---|---|---|---|---|---|---|---|
-| `--seam-simplify=0` | 348 | 341 | 100 | 16 | 15 | 1.4k | 21.1k | 3.44M |
-| default | 456 | 269 | 73 | 10 | 12 | 842 | 12.9k | 3.25M |
+| `--seam-simplify=0` | 348 | 343 | 100 | 21 | 16 | 1.4k | 23.0k | 3.44M |
+| default | 457 | 273 | 73 | 15 | 13 | 850 | 13.3k | 4.82M |
 
-Half the queries have under 1.4k nodes (840 in the default mode). The few jobs over 100k nodes
+Half the queries have under 1.4k nodes (850 in the default mode). The few jobs over 100k nodes
 (stellar `scope-*-K3/K4`, vcc `hash_table_eq`, firedancer `frag-*` and
 `txn-*`, nki `sweep-*` and `gather-*` at the larger sizes) hold
-91% (`--seam-simplify=0`) and 94% (default) of the summed rewrite time.
+92% (`--seam-simplify=0`) and 95% (default) of the summed rewrite time.
 
 ### Rewrite time
 
 | mode | jobs | p50 | p90 | max | sum | sum of VC time | pass / VC p50 | p90 | >= 10 ms | >= 100 ms | >= 1 s |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| `--seam-simplify=0` | 820 | 4.7 ms | 91 ms | 20.1 s | 188 s | 504 s | 0.122 | 0.323 | 281 | 73 | 25 |
-| default | 820 | 1.4 ms | 37 ms | 24.3 s | 160 s | 642 s | 0.039 | 0.129 | 174 | 44 | 14 |
+| `--seam-simplify=0` | 828 | 4.8 ms | 95 ms | 20.1 s | 203 s | 561 s | 0.123 | 0.331 | 288 | 79 | 31 |
+| default | 831 | 1.5 ms | 39 ms | 24.3 s | 187 s | 888 s | 0.039 | 0.127 | 181 | 50 | 15 |
 
 VC time is the sum of sea-vc's VC laps, without the measurement. In the
 default mode the query is a normal form at `simplify-query`; what fires at
@@ -126,10 +138,14 @@ Per family (sum of the medians):
 | family | jobs | nodes p50 | nodes max | sum `--seam-simplify=0` | sum default | VC time sum (default) |
 |---|---|---|---|---|---|---|
 | crafted | 20 | 3.3k | 5.9k | 0.65 s | 0.00 s | 1 s |
-| vcc | 228 | 885 | 210.7k | 2.79 s | 1.62 s | 19 s |
+| vcc | 228 | 886 | 210.7k | 2.79 s | 1.62 s | 19 s |
 | stellar | 119 | 2.8k | 1.32M | 21.51 s | 3.12 s | 131 s |
-| firedancer | 101 | 7.3k | 3.44M | 147.14 s | 150.32 s | 433 s |
-| nki | 352 | 972 | 2.41M | 15.59 s | 4.49 s | 58 s |
+| firedancer | 107 | 7.3k | 3.44M | 153.98 s | 177.42 s | 555 s |
+| nki | 354 | 973 | 2.41M | 24.09 s | 4.50 s | 182 s |
+
+Jobs, nodes and the `--seam-simplify=0` sum are of the jobs measured in
+that mode; the default column also holds `h2fc-rx-data-reach6` and the two
+nki `gather-hw-N512D64K256` jobs (108 and 356 jobs).
 
 Synthetic families (median of 5; `edges` = sum of arities):
 
@@ -171,9 +187,9 @@ Yes, on the large queries; not on the typical one.
   1 ms, 5-10% from 1 ms to 1 s, 10-20% above 1 s (machine load). A 2x
   difference is visible on every query over 1 ms; a 20% difference needs
   the queries over 10 ms and repeated runs.
-- With `--seam-simplify=0`, 281 queries take 10 ms or more, 73 take
-  100 ms or more and 25 a second or more (max 20.1 s); the median query
-  takes 4.7 ms. In the default mode the median is 1.4 ms, and the largest
+- With `--seam-simplify=0`, 288 queries take 10 ms or more, 79 take
+  100 ms or more and 31 a second or more (max 20.1 s); the median query
+  takes 4.8 ms. In the default mode the median is 1.5 ms, and the largest
   queries cost as much as with `--seam-simplify=0`.
 - The large queries dominate: over 90% of the summed time is in the
   queries over 100k nodes. A head-to-head on the top 30-40 corpus queries
@@ -189,9 +205,9 @@ Two caveats for the comparison:
 
 1. A fresh `SeaMRewriter` at the boundary is not what the pipeline pays.
    In the default mode the pipeline's own final simplify (`seam.simplify-
-   time`, sides and query) summed to 39 s, against 160 s for the
+   time`, sides and query) summed to 43 s, against 187 s for the
    fresh pass at the boundary on the same queries, because the pipeline's rewriter keeps
-   the cache of the whole construction (`seam.rewrite-time`, 187 s, is
+   the cache of the whole construction (`seam.rewrite-time`, 341 s, is
    where the in-construction work is). The fresh rewriter is the fair
    baseline for a post-pass arena; it overstates what the pipeline would
    save.
@@ -271,8 +287,8 @@ Findings:
 
 - The BvRules are off in the pipeline; SeaM's memory rules and its own
   `eq` / `ite` / `add` normal forms still run as the VC is built. So the
-  query is partly normalized: on it the boundary pass fires (p50 305 rules
-  per job, 980 for the 2.6k-node `comm-full-K2`) and removes about 14% of
+  query is partly normalized: on it the boundary pass fires (p50 471 rules
+  per job, 982 for the 3.2k-node `comm-full-K2`) and removes about 14% of
   the nodes (p50; edges 17%).
 - `--vc-fold-top-eqs` needs `--simplify`, so it is off
   (`vc.fold-top-eqs-status: off-no-simplify`): the top-level facts are not
@@ -284,13 +300,13 @@ Findings:
   The two are not the same query modulo normalization: fold-top-eqs and
   the Ackermann pairs it saves differ.
 - The pipeline's own final simplify costs nothing then (`seam.simplify-
-  time` sums to 0.3 s over the corpus); `seam.rewrite-time` is unchanged.
+  time` sums to 3.5 s over the corpus); `seam.rewrite-time` is unchanged.
 
 ### Do the steps after the final simplify add un-normalized terms?
 
 Yes. In the default mode the query is a normal form right after
-`simplify-query`, but the boundary pass fires on 558 of 820 queries
-(fired / calls p50 5%, p90 36%; `fixpoint-fired` is 0 everywhere, so the
+`simplify-query`, but the boundary pass fires on 566 of 831 queries
+(fired / calls p50 7%, p90 36%; `fixpoint-fired` is 0 everywhere, so the
 pass output is a normal form). On 12 jobs with the most firings
 (`--vc-fold-top-eqs=false` and `--ackermannize=off` toggled):
 
