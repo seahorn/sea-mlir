@@ -1,15 +1,16 @@
 // The arena (include/sea/Expr/Arena/, docs/design/Arena.md): round trip
 // identity through import / export, use lists and fanout under replace and
 // kill, hashcons (nothing to merge on an import; merges after patching),
-// find-or-make, no trace of a rejected
-// speculation, the log format; then the primitives' preconditions abort at
-// their cause.
+// find-or-make, the import memo after mutations, ranks and sorts, no trace
+// of a rejected speculation, the log format; then the primitives'
+// preconditions abort at their cause.
 RUN: sea-arena-test | FileCheck %s
 CHECK: test: roundtrip ok
 CHECK: test: uses ok
 CHECK: test: hashcons ok
 CHECK: test: shared ok
 CHECK: test: memo ok
+CHECK: test: guards ok
 CHECK: test: notrace ok
 CHECK: test: log ok
 CHECK: failures: 0
@@ -19,9 +20,26 @@ KILL-NOT: no crash
 RUN: not --crash sea-arena-test replace-cycle 2>&1 | FileCheck %s --check-prefix=CYC
 CYC: error: [arena.cycle]
 CYC-NOT: no crash
+RUN: not --crash sea-arena-test replace-cycle-default 2>&1 | FileCheck %s --check-prefix=CYC
 RUN: not --crash sea-arena-test replace-in-speculation 2>&1 | FileCheck %s --check-prefix=SPEC
 SPEC: error: [arena.replace-in-speculation]
 SPEC-NOT: no crash
+RUN: not --crash sea-arena-test replace-unknown 2>&1 | FileCheck %s --check-prefix=DEAD
+DEAD: error: [arena.dead-arg] replace of a killed or unknown node node=1000
+DEAD-NOT: no crash
+RUN: not --crash sea-arena-test hint-future 2>&1 | FileCheck %s --check-prefix=HINT
+HINT: error: [arena.hint]
+HINT-NOT: no crash
+RUN: not --crash sea-arena-test kill-in-speculation 2>&1 | FileCheck %s --check-prefix=KSPEC
+RUN: not --crash sea-arena-test collect-in-speculation 2>&1 | FileCheck %s --check-prefix=KSPEC
+KSPEC: error: [arena.kill-in-speculation]
+KSPEC-NOT: no crash
+RUN: not --crash sea-arena-test export-tentative 2>&1 | FileCheck %s --check-prefix=EXPT
+EXPT: error: [arena.export-tentative]
+EXPT-NOT: no crash
+RUN: not --crash sea-arena-test setsort-conflict 2>&1 | FileCheck %s --check-prefix=SORT
+SORT: error: [arena.sort]
+SORT-NOT: no crash
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -209,6 +209,14 @@ public:
   /// order outside a speculation and at commit inside one, never reused.
   uint32_t orderKey(NodeId n) const { return m_orderKey[n.v]; }
   static constexpr uint32_t kNoKey = ~0u;
+  /// The rank of \p n: 0 for a leaf, above the rank of every argument. Exact
+  /// (1 + the largest argument rank) when made; a patch raises a user's rank
+  /// when its new argument needs it and never lowers one, so it is an upper
+  /// bound of the depth afterwards. replace uses it as its cycle guard.
+  uint32_t rank(NodeId n) const { return m_rank[n.v]; }
+  /// Bumped by every edge patch (replace, hashcons merges): an export memo
+  /// of an earlier epoch may name stale Expr.
+  uint64_t epoch() const { return m_epoch; }
 
   unsigned extractHi(NodeId n) const { return unsigned(m_param[n.v] >> 32); }
   unsigned extractLo(NodeId n) const { return unsigned(m_param[n.v]); }
@@ -261,8 +269,10 @@ public:
   bool inSpeculation() const { return m_spec != nullptr; }
 
   /// Records the sort of an Atom or Opaque node whose sort was unknown (the
-  /// bridge resolves it on demand). Not logged: the sort of such a node is a
-  /// function of its leaf / operator and arguments.
+  /// bridge resolves it on demand), and of every node on its forward chain
+  /// whose sort is unknown; a known sort there that differs is arena.sort.
+  /// Not logged: the sort of such a node is a function of its leaf /
+  /// operator and arguments, which the checker reads from the dumps.
   void setSort(NodeId n, Sort s);
 
   // ---- the logged primitives ----------------------------------------------
@@ -301,8 +311,11 @@ public:
   /// of a (edges and roots) moves to b; a stays live with fanout 0 (collect()
   /// removes it) and forwards to b (find). Users that become structurally
   /// equal to another live node stay as they are (hashcons() merges them).
-  /// Requires: a != b, both live, equal known sorts, b does not depend on a
-  /// (checked with setParanoid), no open speculation.
+  /// If one side's sort is unknown, it takes the other's. Requires: a != b,
+  /// both live, equal known sorts, every hint an earlier fact, b does not
+  /// contain a (arena.cycle: O(1) when rank(b) <= rank(a), else a walk of
+  /// b's cone above rank(a); a full walk under setParanoid as a cross
+  /// check), no open speculation.
   FactId replace(NodeId a, NodeId b, const Reason &why);
 
   /// Merges the live nodes of one structure (operator, sort, parameter,
@@ -331,10 +344,12 @@ public:
   /// in total (a hint: import of a query of known size).
   void reserve(size_t nodes, size_t edges);
 
-  /// Removes \p n (logged x). Requires: live, fanout 0 (not a root).
+  /// Removes \p n (logged x). Requires: live, fanout 0 (not a root); in a
+  /// speculation, tentative (nodes that existed before it are not touched).
   void kill(NodeId n);
   /// Kills \p n if its fanout is 0, then every argument whose fanout drops
-  /// to 0 (the nodes only n used: its MFFC).
+  /// to 0 (the nodes only n used: its MFFC). In a speculation: \p n must be
+  /// tentative, and only tentative arguments are collected.
   void collect(NodeId n);
 
   // ---- speculation -------------------------------------------------------
@@ -373,9 +388,10 @@ public:
   void setParanoid(bool b) { m_paranoid = b; }
 
   /// The invariants of the table (tests): edges, use lists and fanouts
-  /// agree, killed nodes are unreachable, order keys of committed nodes are
-  /// distinct, the graph is acyclic. Empty if all hold, else the first
-  /// violation.
+  /// agree, root slots are recorded, killed nodes are unreachable, no node
+  /// is tentative outside a speculation, order keys of committed nodes are
+  /// distinct, ranks grow along edges, forwards are acyclic, the graph is
+  /// acyclic. Empty if all hold, else the first violation.
   std::string verify() const;
 
   /// The sort op(args) has, or unknown (an argument it needs is unknown, or
@@ -403,6 +419,7 @@ private:
   std::vector<uint32_t> m_arity;
   std::vector<uint32_t> m_fanout;
   std::vector<uint32_t> m_orderKey;
+  std::vector<uint32_t> m_rank; ///< > the rank of every argument
   std::vector<uint32_t> m_firstUse;
   // edge columns (the argument pool): edge e is argument e - argBegin[user]
   std::vector<NodeId> m_edgeTarget;
@@ -413,7 +430,8 @@ private:
   std::unordered_multimap<size_t, uint32_t> m_wideIndex;
   // roots
   std::vector<NodeId> m_roots, m_rootsAtStart;
-  llvm::DenseMap<uint32_t, uint32_t> m_rootRefs;
+  /// node -> the root slots that hold it (a redirect moves exactly these)
+  llvm::DenseMap<uint32_t, llvm::SmallVector<uint32_t, 1>> m_rootSlots;
   // forwards: a replaced or absorbed node -> what replaced it (find)
   llvm::DenseMap<uint32_t, uint32_t> m_forward;
   // the leaf index of mkShared: (param, op | key flags | key sort) -> node;
@@ -422,6 +440,7 @@ private:
   bool m_leavesBuilt = false;
 
   uint32_t m_alive = 0;
+  uint64_t m_epoch = 0; ///< bumped by every edge patch (replace, hashcons)
   uint32_t m_nextKey = 0;
   uint32_t m_nextFact = 0;
   ArenaStats m_stats;
@@ -454,11 +473,16 @@ private:
   void unlinkEdge(uint32_t e);
   void killRaw(uint32_t n);
   /// moves every use of \p from (edges, root slots) to \p to
-  void redirect(uint32_t from, uint32_t to);
+  void redirect(uint32_t from, uint32_t to,
+                llvm::SmallVectorImpl<uint32_t> &raise);
   NodeId findSlow(NodeId n);
   /// records that \p from now stands for \p to (find)
   void forward(uint32_t from, uint32_t to);
   bool reaches(uint32_t from, uint32_t target) const;
+  /// b's cone holds a: a walk of the nodes ranked above a only
+  bool reachesByRank(uint32_t b, uint32_t a) const;
+  /// restores rank(user) > rank(arg) above the users in \p work
+  void raiseRanks(llvm::SmallVectorImpl<uint32_t> &work);
   void assignKeys(llvm::ArrayRef<NodeId> roots);
   void endSpeculation(std::vector<uint32_t> &nodes);
 

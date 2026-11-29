@@ -74,7 +74,9 @@ public:
   /// import(e) as a root of the arena: the root's index.
   unsigned importRoot(const Expr &e) { return m_arena.addRoot(import(e)); }
 
-  /// The Expr of each node (one pass, shared memo).
+  /// The Expr of each node. The memo lives across calls until an edge is
+  /// patched (Arena::epoch), so exporting nodes one at a time costs their
+  /// cones once. A tentative node is arena.export-tentative.
   std::vector<Expr> exportNodes(llvm::ArrayRef<NodeId> ns);
   Expr exportNode(NodeId n) { return exportNodes({n}).front(); }
   /// The Expr of every root, in order; logs q (in: the roots at import, out:
@@ -116,6 +118,10 @@ private:
   static constexpr unsigned kMemoPageBits = 12, kMemoPage = 1u << kMemoPageBits;
   std::vector<std::unique_ptr<uint32_t[]>> m_memo;
   std::vector<NodeId> m_kids; ///< import: arena ids of finished children
+  // export memo by node id, the ids set in it, the arena epoch it is of
+  std::vector<Expr> m_exported;
+  std::vector<uint32_t> m_exportedIds;
+  uint64_t m_exportEpoch = ~0ull;
   std::vector<Expr> m_origin; ///< by node id
   std::vector<Expr> m_atoms;  ///< by atom key
   llvm::DenseMap<const ENode *, uint32_t> m_atomKey;

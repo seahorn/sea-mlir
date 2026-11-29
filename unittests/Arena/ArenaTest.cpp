@@ -18,6 +18,9 @@
 //    leaves through the leaf index, and makes a node otherwise;
 //  - memo: an import after replace links to the replacement, after a
 //    hashcons merge to the survivor, after collect re-imports a fresh node;
+//  - guards: ranks under replace (raised, never a cycle), the cycle guard
+//    without paranoid mode, sorts across replace / setSort, the export
+//    memo across calls (each node exported once), root slots;
 //  - notrace: a rejected speculation leaves the export and the order keys of
 //    the surviving nodes unchanged; a committed one gives keys independent
 //    of rejected work;
@@ -25,7 +28,10 @@
 //  - static: a replace without a Reason does not compile (detection idiom,
 //    static_assert: this file would not build otherwise).
 // With one argument, a crash mode that must abort with `arena.<kind>`
-// (lit: `not --crash`): kill-used, replace-cycle, replace-in-speculation.
+// (lit: `not --crash`): kill-used, replace-cycle (paranoid), replace-cycle-
+// default, replace-in-speculation, replace-unknown, hint-future,
+// kill-in-speculation, collect-in-speculation, export-tentative,
+// setsort-conflict.
 // `bench [N]` prints the import / export cost on a synthetic DAG of about
 // N / 3 Expr nodes (not run by lit; docs/design/Arena.md quotes it).
 //
@@ -453,6 +459,65 @@ void testMemo() {
   llvm::outs() << "test: memo ok\n";
 }
 
+void testGuards() {
+  ExprFactory f;
+  Arena A;
+  NodeId x = A.mkNum(mpz_class(1L), 8), y = A.mkNum(mpz_class(2L), 8);
+  NodeId u = A.mkApp(Op::BNot, {x});
+  NodeId w = A.mkApp(Op::BAdd, {u, y});
+  A.addRoot(w);
+  CHECK(A.rank(x) == 0 && A.rank(u) == 1 && A.rank(w) == 2, "ranks at mk");
+  // a deeper replacement raises the users' ranks (no cycle: no walk needed
+  // to accept it beyond the nodes above rank(x))
+  NodeId d = y;
+  for (int i = 0; i < 5; ++i)
+    d = A.mkApp(Op::BNeg, {d});
+  A.replace(x, d, Reason(kTest));
+  CHECK(A.rank(u) == 6 && A.rank(w) == 7, "users raised: " << A.rank(w));
+  VERIFY(A);
+  // a shallower one leaves them (ranks are upper bounds after a patch)
+  NodeId z = A.mkNum(mpz_class(3L), 8);
+  A.replace(d, z, Reason(kTest));
+  CHECK(A.rank(w) == 7, "never lowered");
+  VERIFY(A);
+  // sorts: an unknown side takes the known one; setSort follows forwards
+  NodeId o1 = A.mk(Op::Opaque, Sort::unknown(), 0, {y});
+  NodeId o2 = A.mk(Op::Opaque, Sort::unknown(), 1, {y});
+  NodeId o3 = A.mk(Op::Opaque, Sort::unknown(), 2, {y});
+  A.replace(o1, y, Reason(kTest));
+  CHECK(A.sort(o1) == Sort::bv(8), "replace by a known sort");
+  A.replace(o2, o3, Reason(kTest));
+  A.setSort(o2, Sort::bv(8));
+  CHECK(A.sort(o3) == Sort::bv(8), "setSort along the forward chain");
+  VERIFY(A);
+  // root slots: many roots on one node move together
+  for (int i = 0; i < 50; ++i)
+    A.addRoot(z);
+  NodeId z2 = A.mkApp(Op::BAdd, {z, z});
+  NodeId z3 = A.mkApp(Op::BSub, {z2, z});
+  A.replace(z, A.mkNum(mpz_class(4L), 8), Reason(kTest));
+  CHECK(A.root(5) == A.arg(z3, 1) && A.fanout(z) == 0, "roots moved");
+  VERIFY(A);
+  // the export memo lives across calls: exporting node by node costs each
+  // node once
+  {
+    Arena C;
+    ExprBridge B(C, f);
+    for (const Expr &e : zoo(f))
+      B.importRoot(e);
+    for (uint32_t i = 0; i < C.size(); ++i)
+      B.exportNode(NodeId(i));
+    CHECK(B.stats().reused + B.stats().rebuilt == C.size(),
+          "each node exported once: " << B.stats().reused);
+    NodeId s = B.import(zoo(f).back());
+    NodeId t = C.mkApp(Op::BAdd, {C.arg(s, 1), C.arg(s, 0)});
+    Expr before = B.exportNode(C.root(0));
+    C.replace(s, t, Reason(kTest));
+    CHECK(B.exportNode(C.root(0)) != before, "a patch invalidates the memo");
+  }
+  llvm::outs() << "test: guards ok\n";
+}
+
 /// The rank of every live committed node's key among them (order only).
 std::vector<std::pair<uint32_t, uint32_t>> ranks(const Arena &A) {
   std::vector<std::pair<uint32_t, uint32_t>> keyed;
@@ -771,10 +836,37 @@ int crash(llvm::StringRef mode) {
     A.setParanoid(true);
     NodeId t = A.mkApp(Op::BNot, {s});
     A.replace(s, t, Reason(kTest)); // t contains s
+  } else if (mode == "replace-cycle-default") {
+    // no paranoid mode: the rank guard; b = s & s, deeper below a user
+    NodeId t = A.mkApp(Op::BAnd, {s, s});
+    A.addRoot(A.mkApp(Op::BNot, {t}));
+    A.replace(s, t, Reason(kTest));
   } else if (mode == "replace-in-speculation") {
     Arena::Speculation spec(A);
     NodeId t = A.mkApp(Op::BAdd, {y, x});
     A.replace(s, t, Reason(kTest));
+  } else if (mode == "replace-unknown") {
+    A.replace(NodeId(1000), s, Reason(kTest)); // no read out of bounds
+  } else if (mode == "hint-future") {
+    NodeId t = A.mkApp(Op::BAdd, {y, x});
+    A.replace(s, t, Reason(kTest, {FactId(0)})); // fact 0 is this one
+  } else if (mode == "kill-in-speculation") {
+    Arena::Speculation spec(A);
+    A.kill(s); // unused, but it existed before the speculation
+  } else if (mode == "collect-in-speculation") {
+    Arena::Speculation spec(A);
+    A.collect(s);
+  } else if (mode == "export-tentative") {
+    ExprFactory f;
+    ExprBridge B(A, f);
+    Arena::Speculation spec(A);
+    B.exportNode(A.mkApp(Op::BSub, {x, y}));
+  } else if (mode == "setsort-conflict") {
+    NodeId a = A.mk(Op::Opaque, Sort::unknown(), 0, {x});
+    NodeId b = A.mk(Op::Opaque, Sort::unknown(), 1, {x});
+    A.replace(a, b, Reason(kTest));
+    A.setSort(b, Sort::bv(8));
+    A.setSort(a, Sort::bv(16)); // a = b
   } else {
     llvm::errs() << "unknown mode\n";
     return 2;
@@ -794,6 +886,7 @@ int main(int argc, char **argv) {
   testHashcons();
   testShared();
   testMemo();
+  testGuards();
   testNoTrace();
   testLog();
   llvm::outs() << "failures: " << failures << "\n";

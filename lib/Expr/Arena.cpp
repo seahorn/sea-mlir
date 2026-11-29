@@ -429,7 +429,9 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   m_arity.push_back(uint32_t(as.size()));
   m_fanout.push_back(0);
   m_firstUse.push_back(kNil);
+  uint32_t rank = 0;
   for (NodeId a : as) {
+    rank = std::max(rank, m_rank[a.v] + 1);
     uint32_t e = uint32_t(m_edgeTarget.size());
     m_edgeTarget.push_back(a);
     m_edgeUser.push_back(NodeId(n));
@@ -438,6 +440,7 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
     linkEdge(e, a.v);
     ++m_fanout[a.v];
   }
+  m_rank.push_back(rank);
   if (m_spec) {
     m_flags[n] |= kTentative;
     m_orderKey.push_back(kNoKey);
@@ -527,7 +530,22 @@ void Arena::setSort(NodeId n, Sort s) {
   if (n.v >= size() || (op(n) != Op::Atom && op(n) != Op::Opaque) ||
       sort(n).known())
     fatalArena("sort", "setSort of a node whose sort is fixed", n.v);
-  m_sort[n.v] = s.raw;
+  if (!s.known())
+    return;
+  // n equals every node on its forward chain (replaces, merges): one sort
+  for (uint32_t x = n.v;;) {
+    if (!sort(NodeId(x)).known())
+      m_sort[x] = s.raw;
+    else if (sort(NodeId(x)) != s)
+      fatalArena("sort",
+                 "setSort to " + s.str() + " of a node equal to one of sort " +
+                     sort(NodeId(x)).str(),
+                 n.v);
+    auto it = m_forward.find(x);
+    if (it == m_forward.end())
+      break;
+    x = it->second;
+  }
 }
 
 unsigned Arena::addRoot(NodeId n) {
@@ -535,9 +553,9 @@ unsigned Arena::addRoot(NodeId n) {
     fatalArena("dead-arg", "addRoot of a killed or unknown node", n.v);
   if (tentative(n))
     fatalArena("tentative-arg", "addRoot of a tentative node", n.v);
+  m_rootSlots[n.v].push_back(uint32_t(m_roots.size()));
   m_roots.push_back(n);
   m_rootsAtStart.push_back(n);
-  ++m_rootRefs[n.v];
   m_flags[n.v] |= kRoot;
   ++m_fanout[n.v];
   return unsigned(m_roots.size() - 1);
@@ -559,6 +577,9 @@ void Arena::killRaw(uint32_t n) {
 void Arena::kill(NodeId n) {
   if (n.v >= size() || !alive(n))
     fatalArena("dead-arg", "kill of a killed or unknown node", n.v);
+  if (m_spec && !tentative(n))
+    fatalArena("kill-in-speculation",
+               "kill of a node that existed before the speculation", n.v);
   if (m_fanout[n.v] != 0)
     fatalArena("kill-used",
                "kill of a node in use (fanout " +
@@ -570,8 +591,14 @@ void Arena::kill(NodeId n) {
 void Arena::collect(NodeId n) {
   if (n.v >= size() || !alive(n))
     fatalArena("dead-arg", "collect of a killed or unknown node", n.v);
+  if (m_spec && !tentative(n))
+    fatalArena("kill-in-speculation",
+               "collect of a node that existed before the speculation", n.v);
   if (m_fanout[n.v] != 0)
     return;
+  // in a speculation only its own (tentative) nodes; outside one there are
+  // no tentative nodes
+  const bool inSpec = m_spec != nullptr;
   llvm::SmallVector<uint32_t, 16> work{n.v};
   while (!work.empty()) {
     uint32_t m = work.pop_back_val();
@@ -579,7 +606,8 @@ void Arena::collect(NodeId n) {
     killRaw(m);
     for (uint32_t e = b; e < b + k; ++e) {
       uint32_t t = m_edgeTarget[e].v;
-      if (m_fanout[t] == 0 && alive(NodeId(t)) && !tentative(NodeId(t)))
+      if (m_fanout[t] == 0 && alive(NodeId(t)) &&
+          (!inSpec || tentative(NodeId(t))))
         work.push_back(t);
     }
   }
@@ -600,21 +628,62 @@ bool Arena::reaches(uint32_t from, uint32_t target) const {
   return false;
 }
 
-void Arena::redirect(uint32_t from, uint32_t to) {
+bool Arena::reachesByRank(uint32_t b, uint32_t a) const {
+  // n reaches a only if rank(n) > rank(a) (ranks grow along edges): the walk
+  // prunes every other node
+  const uint32_t ra = m_rank[a];
+  if (m_rank[b] <= ra)
+    return b == a;
+  llvm::DenseSet<uint32_t> seen;
+  llvm::SmallVector<uint32_t, 32> work{b};
+  while (!work.empty()) {
+    uint32_t m = work.pop_back_val();
+    if (m == a)
+      return true;
+    if (m_rank[m] <= ra || !seen.insert(m).second)
+      continue;
+    for (NodeId c : args(NodeId(m)))
+      work.push_back(c.v);
+  }
+  return false;
+}
+
+void Arena::raiseRanks(llvm::SmallVectorImpl<uint32_t> &work) {
+  while (!work.empty()) {
+    uint32_t u = work.pop_back_val();
+    if (!alive(NodeId(u)))
+      continue;
+    uint32_t r = 0;
+    for (NodeId c : args(NodeId(u)))
+      r = std::max(r, m_rank[c.v] + 1);
+    if (r <= m_rank[u])
+      continue;
+    m_rank[u] = r;
+    for (uint32_t e = m_firstUse[u]; e != kNil; e = m_useNext[e])
+      if (m_rank[m_edgeUser[e].v] <= r)
+        work.push_back(m_edgeUser[e].v);
+  }
+}
+
+void Arena::redirect(uint32_t from, uint32_t to,
+                     llvm::SmallVectorImpl<uint32_t> &raise) {
+  ++m_epoch;
   if (m_flags[from] & kRoot) {
-    auto it = m_rootRefs.find(from);
-    uint32_t k = it->second;
-    m_rootRefs.erase(it);
+    auto it = m_rootSlots.find(from);
+    llvm::SmallVector<uint32_t, 1> slots = std::move(it->second);
+    m_rootSlots.erase(it);
     m_flags[from] &= ~kRoot;
-    for (NodeId &r : m_roots)
-      if (r.v == from)
-        r = NodeId(to);
-    m_rootRefs[to] += k;
+    const uint32_t k = uint32_t(slots.size());
+    for (uint32_t i : slots)
+      m_roots[i] = NodeId(to);
+    auto &dst = m_rootSlots[to];
+    dst.append(slots.begin(), slots.end());
     m_flags[to] |= kRoot;
     m_fanout[from] -= k;
     m_fanout[to] += k;
     m_stats.patches += k;
   }
+  const uint32_t rt = m_rank[to];
   for (uint32_t e = m_firstUse[from], next; e != kNil; e = next) {
     next = m_useNext[e];
     m_edgeTarget[e] = NodeId(to);
@@ -622,6 +691,8 @@ void Arena::redirect(uint32_t from, uint32_t to) {
     --m_fanout[from];
     ++m_fanout[to];
     ++m_stats.patches;
+    if (m_rank[m_edgeUser[e].v] <= rt)
+      raise.push_back(m_edgeUser[e].v);
   }
   m_firstUse[from] = kNil;
 }
@@ -642,6 +713,7 @@ void Arena::reserve(size_t nodes, size_t edges) {
   m_arity.reserve(nodes);
   m_fanout.reserve(nodes);
   m_orderKey.reserve(nodes);
+  m_rank.reserve(nodes);
   m_firstUse.reserve(nodes);
   m_edgeTarget.reserve(edges);
   m_edgeUser.reserve(edges);
@@ -669,7 +741,7 @@ NodeId Arena::findSlow(NodeId n) {
 FactId Arena::replace(NodeId a, NodeId b, const Reason &why) {
   if (a.v >= size() || b.v >= size() || !alive(a) || !alive(b))
     fatalArena("dead-arg", "replace of a killed or unknown node",
-               alive(a) ? b.v : a.v);
+               (a.v < size() && alive(a)) ? b.v : a.v);
   if (a == b)
     fatalArena("replace-self", "replace of a node by itself", a.v);
   if (m_spec)
@@ -679,13 +751,26 @@ FactId Arena::replace(NodeId a, NodeId b, const Reason &why) {
     fatalArena(
         "sort",
         "replace across sorts: " + sort(a).str() + " by " + sort(b).str(), a.v);
-  if (m_paranoid && reaches(b.v, a.v))
+  for (FactId h : why.hints())
+    if (h.v >= m_nextFact)
+      fatalArena("hint",
+                 "replace with a hint that names no earlier fact (fact " +
+                     std::to_string(h.v) + ")",
+                 a.v);
+  if (reachesByRank(b.v, a.v) || (m_paranoid && reaches(b.v, a.v)))
     fatalArena("cycle", "replace by a term that contains the node", a.v);
   FactId f(m_nextFact++);
   ++m_stats.replaces;
   if (LLVM_UNLIKELY(m_log != nullptr))
     m_log->equal(f, a, b, why);
-  redirect(a.v, b.v);
+  // one sort for both (an Opaque / Atom side may not know its own yet)
+  if (!sort(a).known() && sort(b).known())
+    m_sort[a.v] = m_sort[b.v];
+  else if (sort(a).known() && !sort(b).known())
+    m_sort[b.v] = m_sort[a.v];
+  llvm::SmallVector<uint32_t, 16> raise;
+  redirect(a.v, b.v, raise);
+  raiseRanks(raise);
   forward(a.v, b.v);
   return f;
 }
@@ -809,11 +894,12 @@ uint32_t Arena::hashcons() {
   for (uint32_t u : post)
     if (u != survivor[cls[u]])
       victims[start[cls[u]]++] = u;
+  llvm::SmallVector<uint32_t, 16> raise;
   for (uint32_t u : victims) {
     uint32_t s = survivor[cls[u]];
     if (!sort(NodeId(s)).known() && sort(NodeId(u)).known())
       m_sort[s] = m_sort[u]; // Atom / Opaque: the sort is not in the key
-    redirect(u, s);
+    redirect(u, s, raise);
     // an absorbed node that a replace forwarded keeps that forward (a fact,
     // and s may forward along a chain through u); otherwise it forwards to
     // s, which then is not forwarded either (survivors prefer that), so no
@@ -822,6 +908,7 @@ uint32_t Arena::hashcons() {
   }
   for (uint32_t u : victims)
     killRaw(u);
+  raiseRanks(raise); // after the kills: users that are gone need no rank
   m_stats.merges += absorbed;
   return absorbed;
 }
@@ -925,8 +1012,12 @@ std::string Arena::verify() const {
         return fail("an argument is killed", n);
       if (m_edgeUser[e].v != n)
         return fail("an edge names another user", n);
+      if (m_rank[n] <= m_rank[t])
+        return fail("a rank is not above its argument's", n);
       ++edgesIn[t];
     }
+    if (!m_spec && tentative(NodeId(n)))
+      return fail("a tentative node outside a speculation", n);
     if (tentative(NodeId(n)) != (m_orderKey[n] == kNoKey))
       return fail("order key and tentative flag disagree", n);
   }
@@ -958,13 +1049,17 @@ std::string Arena::verify() const {
       return fail("a use list misses edges", n);
     auto rc = rootCount.find(n);
     uint32_t roots = rc == rootCount.end() ? 0 : rc->second;
-    auto rr = m_rootRefs.find(n);
-    if ((rr == m_rootRefs.end() ? 0 : rr->second) != roots ||
+    auto rr = m_rootSlots.find(n);
+    if ((rr == m_rootSlots.end() ? 0 : rr->second.size()) != roots ||
         bool(m_flags[n] & kRoot) != (roots != 0))
       return fail("root references are wrong", n);
     if (m_fanout[n] != len + roots)
       return fail("fanout is not edges + roots", n);
   }
+  for (auto &[n, slots] : m_rootSlots)
+    for (uint32_t i : slots)
+      if (i >= m_roots.size() || m_roots[i].v != n)
+        return fail("a root slot names another node", n);
   // forwards end at a node without one (no cycle)
   for (auto [from, to] : m_forward) {
     if (from >= N || to >= N)

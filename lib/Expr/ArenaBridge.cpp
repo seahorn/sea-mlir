@@ -503,12 +503,26 @@ Expr ExprBridge::rebuild(NodeId n, llvm::ArrayRef<Expr> k) {
 
 std::vector<Expr> ExprBridge::exportNodes(llvm::ArrayRef<NodeId> ns) {
   const Arena &A = m_arena;
-  std::vector<Expr> memo(A.size());
+  // the memo lives across calls while no edge was patched (Arena::epoch):
+  // exporting nodes one by one costs their cones once in all
+  if (m_exportEpoch != A.epoch()) {
+    for (uint32_t i : m_exportedIds)
+      m_exported[i] = Expr();
+    m_exportedIds.clear();
+    m_exportEpoch = A.epoch();
+  }
+  if (m_exported.size() < A.size())
+    m_exported.resize(std::max<size_t>(A.size(), 2 * m_exported.size()));
+  std::vector<Expr> &memo = m_exported;
   llvm::SmallVector<std::pair<uint32_t, uint32_t>, 64> stack;
   llvm::SmallVector<Expr, 8> kids;
   for (NodeId r : ns) {
     if (r.v >= A.size() || !A.alive(r))
       fatalArena("dead-arg", "export of a killed or unknown node", r.v);
+    // a tentative node has no Expr: speculation never touches the factory
+    // (the cone of a committed node holds no tentative node)
+    if (A.tentative(r))
+      fatalArena("export-tentative", "export of a tentative node", r.v);
     if (memo[r.v])
       continue;
     stack.push_back({r.v, 0});
@@ -558,6 +572,7 @@ std::vector<Expr> ExprBridge::exportNodes(llvm::ArrayRef<NodeId> ns) {
         ++m_stats.rebuilt;
         memo[n.v] = rebuild(n, kids);
       }
+      m_exportedIds.push_back(n.v);
     }
   }
   std::vector<Expr> out;

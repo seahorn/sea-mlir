@@ -31,6 +31,7 @@ id names one term for the life of the arena and of its log.
 | argBegin, arity | u32 | the arguments: a slice of the edge pool |
 | fanout | u32 | uses: argument edges of live nodes plus root slots |
 | orderKey | u32 | explicit order key (below) |
+| rank | u32 | above every argument's rank (cycle guard, below) |
 | firstUse | u32 | head of the node's use list |
 
 The edge pool has one row per argument slot: target, user, and the next and
@@ -39,6 +40,9 @@ doubly linked, so there is no allocation per node, removing an edge takes
 constant time and iterating the users of a node takes time proportional to
 its fanout. A patch rewrites the edge's target in place and moves the edge
 to the new target's list.
+
+Roots are slots of a vector. A side map from a node to the root slots that
+hold it lets a redirect move exactly those slots (no scan of all roots).
 
 The parameter depends on the operator:
 
@@ -95,10 +99,24 @@ constructible from a string. `replace(a, b)`, `replace(a, b, {})` and
 `unittests/Arena/ArenaTest.cpp` check this.
 
 `replace` requires a != b, both live, equal sorts where both are known,
-and no open speculation. It also requires that b does not contain a. The
-check of that walks b's cone, so it runs only under `setParanoid(true)`.
-The other preconditions are always checked. A violation stops the process
-with `error: [arena.<kind>]`.
+hints that name earlier facts (`arena.hint`), and no open speculation. If
+one side's sort is unknown (an `Opaque` node), it takes the other's. It
+also requires that b does not contain a; the check is always on:
+
+- Every node has a rank: 0 for a leaf, 1 + the largest argument rank at
+  `mk`. A patch that gives a user an argument of rank >= its own raises the
+  user, and its users in turn; ranks are never lowered. So rank(user) >
+  rank(argument) on every edge, and after patches a rank is an upper bound
+  of the node's depth.
+- b contains a only if rank(b) > rank(a). If rank(b) <= rank(a), the check
+  is O(1). Otherwise it walks b's cone, pruning every node of rank <=
+  rank(a): the new part of b above a's level, not its shared base.
+- Under `setParanoid(true)` a full walk of b's cone cross-checks it.
+
+A violation stops the process with `error: [arena.<kind>]`. Without the
+guard, `replace(b, b & b)` would make a cycle, and export (and the rank
+update) would not end. The rank column is one u32 per node; P4's "level"
+can start from it.
 
 After `replace`, a stays live with fanout 0 and forwards to b: `find(a)`
 follows the forwards of replaces and merges to the node a stands for now
@@ -193,8 +211,16 @@ nodes. Assigning keys at commit, not at `mk`, makes them independent of the
 order in which a heuristic explored candidates, and of candidates it
 dropped. A run that explores a candidate's parts in a different order and
 tries extra nodes ends with the same order of keys as a run that builds
-only the candidate (`notrace` test). This avoids the problem z3's size
-guard had with recycled ids.
+only the candidate (`notrace` test). [HYP] This avoids a problem seen
+with z3's size guard, whose node ids are recycled (LIFO): a rejected
+candidate's freed ids were reused by later nodes and perturbed the order
+that ties were broken by.
+
+Keys are a total order, not a topological one after a `replace`: a
+user made early can take an argument made later (b). Clients that need an
+order iterate by key (`orderKey`), not by id, and walk the edges when they
+need arguments first (as `hashcons` does). Ids follow creation, including
+the creation order of candidates inside a speculation.
 
 A merge keeps the survivor's key. P3 must pick its AC order on these keys.
 They follow the import order, not Expr creation order, so P3's output
@@ -223,8 +249,16 @@ Killed and tentative nodes:
 
 `Arena::Speculation` is an RAII scope. One is open at a time.
 
-- Inside it, `mk` makes tentative nodes. A tentative node cannot be a root
-  and cannot be used outside the scope, and `replace` is refused.
+- Inside it, `mk` makes tentative nodes. A tentative node cannot be a root,
+  cannot be used outside the scope and cannot be exported
+  (`arena.export-tentative`: speculation never touches `ExprFactory`).
+  `replace`, `hashcons` and import are refused, and so are `kill` and
+  `collect` of a node that existed before the scope
+  (`arena.kill-in-speculation`; `collect` of a candidate collects only
+  tentative arguments). A pre-existing node therefore leaves a speculation
+  exactly as it entered, which is what makes a reject traceless. P4 has no
+  known need to delete pre-existing nodes inside a speculation; a commit
+  followed by `collect` does it.
 - `commit(roots)` keeps the tentative nodes reachable from the roots (keys
   as above) and kills the others.
 - `reject()`, or the destructor without a commit, kills every tentative
@@ -267,7 +301,15 @@ Sorts:
 - an `Atom`'s comes from the constant's declared sort;
 - an `Opaque` node's sort is unknown until something needs it. The bridge
   then runs the type checker on the node's origin (`resolveSort`) and
-  records the result.
+  records the result (`setSort`).
+
+`setSort` is not logged: the sort of an `Opaque` or `Atom` node is a
+function of its operator or leaf and its arguments, and the `d` step says
+`?`; the checker reads sorts from the dumps. It is checked instead: a node
+equals every node on its forward chain, so `setSort` sets the unknown sorts
+along the chain and stops the process (`arena.sort`) at a known one that
+differs. With `replace` adopting a known sort, a node and its replacement
+cannot end with two sorts, whichever side is resolved first.
 
 Import asks only when a parent's sort depends on it, for example a concat
 of selects. A known operator whose sort still cannot be inferred is
@@ -276,7 +318,10 @@ only under `setParanoid(true)`; otherwise it is imported as it is. The VC's own 
 (`--vc-typecheck`) is where such input is diagnosed; the arena does not
 repair it.
 
-Export rebuilds bottom-up from the roots with one memo per call. A node
+Export rebuilds bottom-up from the roots. Its memo (by node id) lives
+across calls until an edge is patched (`Arena::epoch`, bumped by `replace`
+and `hashcons` merges; `mk` and `kill` leave the cones of live nodes as
+they are), so exporting nodes one at a time costs each cone once. A node
 with an origin is its origin when its exported arguments are the origin's
 arguments; no dirty bit is kept. Otherwise export builds it with the
 factory. An untouched arena therefore exports the identical Expr without
