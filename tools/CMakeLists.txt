@@ -10,6 +10,6 @@ add_subdirectory(sea-seam-export)
 add_subdirectory(sea-rewrite-bench)
 
 # The release installs the user-facing tools (docs/Release.md; sea-seam-export:
-# docs/SeamExport.md); sea-expr-eval, sea-rewrite-bench and the unittests/ drivers are test
-# utilities, built but not installed.
+# docs/SeamExport.md); sea-expr-eval, sea-rewrite-bench and the unittests/
+# drivers are test utilities, built but not installed.
 install(TARGETS sea-opt sea-run sea-vc sea-reduce sea-seam-export RUNTIME DESTINATION bin)

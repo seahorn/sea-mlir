@@ -1230,7 +1230,8 @@ static cl::opt<unsigned> rewriteBench(
              "rewriter of the --simplify rules (BvRules.hh, no memory rule, "
              "no premise) and print the times and counters (rwbench.* "
              "lines; include/sea/Expr/RewriteBench.hh, docs/design/Arena.md). "
-             "The query is not changed. 0: off"),
+             "The query is not changed. Its time and nodes count in "
+             "vc-time and the --max-nodes budget. 0: off"),
     cl::init(0));
 
 static cl::opt<bool> arithStats(
@@ -9461,7 +9462,8 @@ int main(int argc, char **argv) {
       os << "rwbench.bases: registered=" << bases.size()
          << " in-query=" << basesIn << "\n";
       expr::rwbench::print(
-          os, expr::rwbench::run(efac, bases, query, rewriteBench));
+          os, expr::rwbench::run(efac, bases, query, rewriteBench, nullptr,
+                                 expr::plainSimplifyOptions(seamOpts)));
     }
     // canonical linear forms (the last encoding step of the query; exact,
     // docs/design/CanonicalSums.md)

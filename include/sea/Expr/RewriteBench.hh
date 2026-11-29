@@ -41,18 +41,12 @@
 namespace expr {
 namespace rwbench {
 
-/// The options of the rewriter SeaOpSem makes for `--simplify` without
-/// `--seam` (lib/VC/OpSem.cpp, SeaOpSem::SeaOpSem): the bit-vector and
-/// Boolean rules only, no memory rule, no premise.
+/// The standalone tool's options (`sea-rewrite-bench`, no sea-vc options):
+/// the SeaMOptions struct defaults through plainSimplifyOptions(base)
+/// (SeaMRules.hh). `sea-vc --x-rewrite-bench` passes its own `seamOpts`
+/// through the same function instead, as SeaOpSem does for `--simplify`.
 inline SeaMOptions plainSimplifyOptions() {
-  SeaMOptions o;
-  o.simplify = true;
-  o.memoryRules = false;
-  o.assumePremises = false;
-  o.arm = false;
-  o.storeMap = false;
-  o.congruence = false;
-  return o;
+  return plainSimplifyOptions(SeaMOptions());
 }
 
 /// Distinct nodes of a DAG, in total and per operator name (the counts of
@@ -86,7 +80,9 @@ struct Result {
   /// wall seconds of rewrite() per run (the rewriter's construction and
   /// destruction are not counted)
   std::vector<double> seconds;
-  /// the counters of the first run (every run is the same: fresh rewriter)
+  /// the counters of the first run (later runs may differ: the factory keeps
+  /// the first run's nodes and their ids; `deterministic` says whether they
+  /// did)
   RewriteStats stats;
   /// nodes the factory made during the first run
   unsigned nodesMade = 0;
