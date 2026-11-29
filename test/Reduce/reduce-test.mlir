@@ -8,6 +8,9 @@
 // A-INB (every access stays in its object), says unsat. Not a bug: the
 // disagreement is the assumption, which a bounds-check job discharges.
 //
+// ASan reserves terabytes of address space: no RLIMIT_AS (--mem-limit,
+// bench.py / reduce-test.py caps) under a sanitized build.
+// UNSUPPORTED: asan
 // RUN: not %python %sea_src_root/utils/reduce-test.py test --mode verdict-differs --a=--lower --b="--lower --seam" --sea-vc=%sea_vc --sea-opt=%sea_bin/sea-opt %s
 // RUN: %python %sea_src_root/utils/reduce-test.py test --mode verdict-differs --a=--lower --b="--lower --seam" --a-result=unsat --sea-vc=%sea_vc --sea-opt=%sea_bin/sea-opt %s
 // RUN: %python %sea_src_root/utils/reduce-test.py test --mode verdict-differs --a=--lower --b=--lower --sea-vc=%sea_vc --sea-opt=%sea_bin/sea-opt %s

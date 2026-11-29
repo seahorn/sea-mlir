@@ -80,6 +80,26 @@ def build_feature(name, present=True):
         config.available_features.add(name)
 
 
+# A sanitized build (-DLLVM_USE_SANITIZER=..., docs/agents/gates.md): the
+# features asan / ubsan. Tests that set RLIMIT_AS cannot run under ASan
+# (UNSUPPORTED: asan). The build runs against an uninstrumented LLVM / MLIR:
+# BumpPtrAllocator is inline, the instrumented copies poison a fresh slab and
+# the library's copies hand out memory from it without unpoisoning it, so
+# every run would stop on a false use-after-poison. allow_user_poisoning=0
+# ignores manual poisoning (heap, stack and global errors are still
+# reported, overflows inside BumpPtrAllocator memory are not); appended to
+# the caller's ASAN_OPTIONS, which lit passes through.
+_sanitizers = {
+    s.strip().lower() for s in getattr(config, "llvm_use_sanitizer", "").split(";")
+}
+build_feature("asan", "address" in _sanitizers)
+build_feature("ubsan", "undefined" in _sanitizers)
+if "address" in _sanitizers:
+    llvm_config.with_environment(
+        "ASAN_OPTIONS", "allow_user_poisoning=0", append_path=True
+    )
+
+
 config.substitutions.append(("%sea_src_root", config.sea_src_root))
 config.substitutions.append(("%python", "python3"))
 # %timeout <s> <cmd>: a wall-clock bound, coreutils timeout (gtimeout from

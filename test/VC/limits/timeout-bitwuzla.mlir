@@ -1,3 +1,6 @@
+// ASan reserves terabytes of address space: no RLIMIT_AS (--mem-limit,
+// bench.py / reduce-test.py caps) under a sanitized build.
+// UNSUPPORTED: asan
 // REQUIRES: bitwuzla
 // --timeout / --mem-limit as Bitwuzla options (time-limit-per,
 // memory-limit): accepted, a generous limit leaves the result as it is.

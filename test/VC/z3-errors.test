@@ -1,3 +1,7 @@
+ASan reserves terabytes of address space: no RLIMIT_AS (--mem-limit,
+bench.py / reduce-test.py caps) under a sanitized build.
+UNSUPPORTED: asan
+
 A z3 error is reported, never ignored. sea-vc builds without exceptions, so z3++
 cannot throw: outside input (--z3-tactic, --z3-param) is checked where it
 enters, and every z3 context has an error handler (smt.z3-internal) behind it.

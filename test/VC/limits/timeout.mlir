@@ -1,5 +1,8 @@
 // --timeout and --mem-limit are accepted by every backend; with generous
 // limits the instance is solved as usual (no solve-timeout / mem-limit).
+// ASan reserves terabytes of address space: no RLIMIT_AS (--mem-limit,
+// bench.py / reduce-test.py caps) under a sanitized build.
+// UNSUPPORTED: asan
 // RUN: sea-vc %s --timeout=600 | FileCheck %s
 // RUN: %if yices %{ sea-vc %s --timeout=600 --solver=yices | FileCheck %s %}
 // RUN: sea-vc %s --timeout=600 --mem-limit=64 | FileCheck %s

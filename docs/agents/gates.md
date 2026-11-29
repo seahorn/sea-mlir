@@ -61,6 +61,51 @@ Every test must pass. The oracles among them are protected: they are not
 weakened to make a change pass ([Sea-MLIR contributor rules](rules.md#tests-and-oracles)).
 lit also runs small fuzz campaigns.
 
+### Sanitizers
+
+A build with AddressSanitizer and UndefinedBehaviorSanitizer finds
+memory errors (use after free, out-of-bounds access) and undefined
+behaviour that the normal tests miss, or only hit sometimes. It is a
+separate build dir with one more CMake argument:
+
+```bash
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug '-DLLVM_USE_SANITIZER=Address;Undefined' <the usual arguments>
+ninja -C build-asan check-sea
+```
+
+- Only sea-mlir's code is instrumented. LLVM, MLIR and the solvers
+  are the usual uninstrumented installs, so errors inside them are
+  not seen.
+- Debug compiles at `-O1` (`LLVM_OPTIMIZE_SANITIZED_BUILDS`). UBSan
+  stops at the first report (`LLVM_UBSAN_FLAGS`: `-fno-sanitize-recover=all`,
+  no `vptr` / `function` checks, as in LLVM).
+- lit appends `allow_user_poisoning=0` to `ASAN_OPTIONS`.
+  `BumpPtrAllocator` is inline code: sea-mlir's instrumented copy
+  poisons a new slab, and MLIR's uninstrumented copy hands out memory
+  from it without unpoisoning it. Every run would otherwise stop on a
+  false use-after-poison. Heap, stack and global errors are still
+  reported; an overflow inside memory handed out by a `BumpPtrAllocator`
+  is not (MLIR's storage uniquers, and sea-mlir's own: `configAlloc` in
+  `tools/sea-vc/sea-vc.cpp`, the `ReductionNode` allocator in
+  `lib/Reduce/SeaReductionTree.cpp`).
+- LeakSanitizer is on (the ASan default) and `check-sea` reports no leaks.
+  Paths that leave through `_exit` (`sea-vc`'s limit handlers) are not
+  checked.
+- The features `asan` and `ubsan` are set. A test that sets `RLIMIT_AS`
+  (`sea-vc --mem-limit`, and the memory caps of `bench.py` and
+  `reduce-test.py`) is `UNSUPPORTED: asan`, because ASan reserves
+  terabytes of address space at startup.
+- A test that expects a tool to fail (`not sea-vc ...`) also passes when
+  the sanitizer stops the tool. Write the reports to files and read
+  them: `UBSAN_OPTIONS=log_path=<dir>/san` (in a combined build it
+  sets the log of both sanitizers).
+- ASan needs a lot of memory. On a shared machine, run under a memory
+  cap: `systemd-run --user --scope -p MemoryMax=40G ninja -C build-asan check-sea`.
+
+Wall times at `-j8`: a cold build takes about 7 minutes. `check-sea`
+takes 180-250 s, close to the normal Debug build: most of the time is
+spent in the uninstrumented solvers and Python.
+
 ## The release check
 
 `just release-check` builds Release in `build-rc`, runs lit, installs to a

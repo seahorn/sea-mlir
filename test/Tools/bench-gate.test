@@ -1,6 +1,9 @@
 // bench.py suites / establish / gate on a tiny suite (SEA_BENCH_SUITES): a
 // family with two unsat jobs; establish fills expected / tier / time; the
 // smoke gate passes; with one expectation flipped to sat it fails (WRONG).
+// ASan reserves terabytes of address space: no RLIMIT_AS (--mem-limit,
+// bench.py / reduce-test.py caps) under a sanitized build.
+// UNSUPPORTED: asan
 // RUN: rm -rf %t && mkdir -p %t/s1/fam %t/home/results
 // RUN: cp %S/../VC/brunch-stats.mlir %t/s1/fam/one.mlir
 // RUN: sed 's/@p /@q /' %S/../VC/brunch-stats.mlir > %t/s1/fam/two.mlir

@@ -3,6 +3,9 @@
 // replay=impossible, not a memout; the gate fails on it unless the job has
 // `replay: impossible`. Counter keys <line>.<field> bound one entry of a
 // `vc.box-all: k=v ...` line (the lowering's form).
+// ASan reserves terabytes of address space: no RLIMIT_AS (--mem-limit,
+// bench.py / reduce-test.py caps) under a sanitized build.
+// UNSUPPORTED: asan
 // RUN: rm -rf %t && mkdir -p %t/s1/fam %t/home/results
 // RUN: cp %S/Inputs/replay-impossible.mlir %t/s1/fam/ri.mlir
 // RUN: cp %S/../VC/box-all-bounds.mlir %t/s1/fam/box.mlir
