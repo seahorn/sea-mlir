@@ -156,6 +156,23 @@ else()
   message(STATUS "Bitwuzla: BITWUZLA_ROOT not set; --solver=bitwuzla disabled")
 endif()
 
+# Expensive checks (include/sea/Support/ExpensiveChecks.h): checks of IR
+# handle lifetimes that cost a walk of the IR, such as the fingerprint of the
+# program sea-vc encodes. On by default in Debug builds only. NDEBUG cannot
+# gate them: a Release build against an LLVM built with assertions keeps
+# assertions on.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(_sea_expensive_default ON)
+else()
+  set(_sea_expensive_default OFF)
+endif()
+option(SEA_EXPENSIVE_CHECKS "Checks of IR handle lifetimes (a walk of the IR)"
+  ${_sea_expensive_default})
+if(SEA_EXPENSIVE_CHECKS)
+  add_compile_definitions(SEA_EXPENSIVE_CHECKS=1)
+  message(STATUS "Expensive checks: on")
+endif()
+
 add_subdirectory(include)
 add_subdirectory(lib)
 add_subdirectory(tools)

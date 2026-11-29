@@ -36,6 +36,9 @@ void sea::setVersionPrinter(StringRef tool, void (*extra)(raw_ostream &)) {
 #ifndef NDEBUG
        << ", assertions on"
 #endif
+#if SEA_EXPENSIVE_CHECKS
+       << ", expensive checks on"
+#endif
        << "\n";
     if (gExtra)
       gExtra(os);
