@@ -6,7 +6,9 @@
 // "Import and export"). The only code of the arena that touches Expr; export
 // is the only code that makes Expr nodes.
 //
-// Import maps each ENode once (memoized: Expr sharing is arena sharing):
+// Import maps each ENode once to a new arena node (memoized: Expr sharing is
+// arena sharing; no structural lookup, so a hash-consed Expr gives an arena
+// on which hashcons() finds nothing to merge):
 //   - the Boolean and bit-vector operators of arena::Op: their arena node,
 //     with extract bounds and extension widths as parameters (the UINT /
 //     BVSORT children of the Expr node are not imported);
@@ -16,10 +18,6 @@
 //     the node (pointer identity = structural identity under hash-consing);
 //   - anything else, and a known operator of an unexpected shape: Opaque,
 //     keyed by its Operator (by Operator equality), its children imported.
-// An import after a replace can meet a patched node: the memo keeps
-// answering with the node an Expr was imported to (equal by the log, not
-// necessarily of its structure any more), and a new Expr of the patched
-// structure becomes the node's origin.
 // Order keys are the import's post-order (roots in order, arguments left to
 // right), not Expr ids.
 //

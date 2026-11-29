@@ -25,13 +25,12 @@ id names one term for the life of the arena and of its log.
 | column | type | content |
 |---|---|---|
 | op | u8 | `arena::Op` |
-| flags | u8 | killed, tentative, wide numeral, pending (during a replace), root |
+| flags | u8 | killed, tentative, wide numeral, root |
 | sort | u32 | `Sort`: 0 = Bool, w = bv(w), other, unknown |
 | param | u64 | operator parameter (below) |
 | argBegin, arity | u32 | the arguments: a slice of the edge pool |
 | fanout | u32 | uses: argument edges of live nodes plus root slots |
 | orderKey | u32 | explicit order key (below) |
-| hash | u32 | structural hash, cached |
 | firstUse | u32 | head of the node's use list |
 
 The edge pool has one row per argument slot: target, user, and the next and
@@ -71,9 +70,11 @@ below a `select` reaches the `select`'s users.
 
 | primitive | step | effect |
 |---|---|---|
-| `mk(op, sort, param, args)` | `d` | the live node of that structure, else a new one; no step on a hit |
+| `mk(op, sort, param, args)` | `d` | a new node; no lookup |
+| `mkShared(op, sort, param, args)` | `d` on a miss | the live node of that structure, else a new one |
 | `replace(a, b, Reason)` | `e` | the fact a = b; every use of a (edges and root slots) moves to b |
 | `kill(n)` | `x` | n leaves the arena; requires fanout 0 |
+| `hashcons()` | `x` per absorbed node | merges the live nodes of one structure |
 
 `collect(n)` kills n and then every argument whose fanout drops to 0 (the
 nodes only n used), one `x` each.
@@ -95,9 +96,10 @@ check of that walks b's cone, so it runs only under `setParanoid(true)`.
 The other preconditions are always checked. A violation stops the process
 with `error: [arena.<kind>]`.
 
-After `replace`, a stays live with fanout 0. It is still in the hash table,
-so a later `mk` of its structure returns it. The caller decides when to
-`collect` it.
+After `replace`, a stays live with fanout 0 and forwards to b: `find(a)`
+follows the forwards of replaces and merges to the node a stands for now
+(none if the chain ends at a killed node). `mkShared` of a's structure can
+still return a. The caller decides when to `collect` it.
 
 ### Patch invariant and merges
 
@@ -115,41 +117,59 @@ and closes it under congruence (as a DRUP checker derives units) derives
 every equality the arena relies on without a step for it. Each `d` node is
 immutable in the checker: its arguments are the ones the `d` step names.
 
-Patching can make a user u structurally equal to a live node v. The
-structural hashing invariant (no two live nodes are equal) then requires
-the arena to merge them:
+Patching can make a user u structurally equal to a live node v. The arena
+leaves both: there is no structural table to keep consistent, and `replace`
+does no cascade. `hashcons()` merges them when a client wants it.
 
-1. `replace` takes every user of a out of the hash table and queues it
-   (FIFO, in use-list order), then moves the edges.
-2. For each queued node u in order: rehash it. If no live node has u's new
-   structure, put u back in the table. Otherwise, with v that node, move
-   u's uses to v, which queues u's users the same way, and kill u.
-3. A queued node is out of the table, so nothing merges into it until it
-   is processed. A node is queued at most once per round, and a killed
-   node has no uses left, so it is never visited again.
+### Hash-consing
 
-The survivor is the node that was already in the table (v). It keeps its
-id and its order key.
+Hash-consing is a separate pass over the arena, not part of `mk`, import or
+`replace`. `hashcons()` computes the classes of congruence of the live
+graph and merges every class into one node:
 
-Logging decision for cascading merges: a merge emits one `x` for the
-absorbed node and no `e`. The equality u = v follows by congruence: u's
-`d` arguments are equal to its current ones by the invariant, and those are
-v's. A cascade of k merges is k `x` steps. With hints, the checker never
-needs these equalities as explicit facts. It needs them only to bind the
-output query at `q`, and closure gives them there. If P2 wants explicit
-steps (a `cong` record per merge) for a simpler checker or for P5's
-elaborated log, the place to emit them is the merge branch of
-`Arena::replace`.
+1. A post-order walk of the live nodes (arguments first; the outer loop
+   visits nodes by order key, arguments left to right) gives each node a
+   class: that of the first node with its operator, sort, parameter and
+   argument classes, else a new one. Class ids grow along edges, so one
+   pass is the fixpoint that a worklist of rehashed users would reach.
+2. Per class the survivor is a member that no replace forwarded, else any
+   member; among those, the smallest order key. A replaced node is not
+   revived when a new node of its old structure shows up.
+3. Every other member is absorbed: its uses (edges and root slots) move to
+   the survivor, it forwards to the survivor (unless a replace forwarded
+   it already), and it is killed with one `x`. The `x` steps come in class
+   order, arguments' classes first, so a forward checker sees an absorbed
+   node's arguments merged before the node.
+
+It returns the number of absorbed nodes. An import of hash-consed Expr
+gives one arena node per Expr node and no two of one structure, so
+`hashcons()` right after an import absorbs nothing: a check
+(`hashcons` test). Rules that rely on "equal terms are one node" run after
+a pass.
+
+Logging decision for merges: a merge emits one `x` for the absorbed node
+and no `e`. The equality u = v follows by congruence: u's `d` arguments
+are equal to its current ones by the invariant, and those are v's. With
+hints, the checker never needs these equalities as explicit facts. It
+needs them only to bind the output query at `q`, and closure gives them
+there. If P2 wants explicit steps (a `cong` record per merge), the place to
+emit them is the absorb loop of `Arena::hashcons`.
 
 `x` means "this node is not used as an argument from now on". It does not
 retract facts: a killed node stays a member of its union-find class, so
 `q` may name a node that was killed later (the root at import of a replaced
 root).
 
-The merge makes no cycle. A merge of u into v needs v's arguments to be
-u's arguments; if v depended on u, an argument of u would depend on u. A
-`replace` keeps the graph acyclic when b does not contain a (the
-precondition).
+A merge makes no cycle: congruent nodes have the same argument classes,
+and class ids grow along edges.
+
+`mkShared` is the find-or-make mode for rules that want reuse. It needs no
+index for a node with arguments: it scans the users of the argument of
+least fanout and returns the match with the smallest order key. Leaves
+have no argument to search from; they use an index of leaves that the
+first `mkShared` of a leaf builds (one scan) and that `mk` keeps up to date
+from then on. Until then, `mk` hashes nothing. `mkBool` is shared.
+Import uses `mk` only.
 
 ### Order keys
 
@@ -177,22 +197,22 @@ They follow the import order, not Expr creation order, so P3's output
 differs from BvRules' by AC order. The head-to-head compares outputs
 modulo AC order, as planned.
 
-### Hashing policy
+### Structure keys
 
-Structural hashing is always on for live nodes. The key is (op, sort,
+The structure of a node, for `hashcons` and `mkShared`, is (op, sort,
 param, wide-numeral flag, argument ids in order). The sort is left out for
 `Atom` and `Opaque`: their leaf or operator key fixes it, and the bridge
-may resolve it later (`setSort`) without moving the node in the table.
-The table uses open addressing with linear probing and tombstones, and
-grows at half load.
+may resolve it later (`setSort`); a survivor of unknown sort takes a known
+one from an absorbed member.
 
-Killed and tentative nodes follow these rules:
+Killed and tentative nodes:
 
-- A killed node leaves the table, so a later `mk` of its structure makes a
-  new node.
-- A tentative node is in the table, so candidates of one speculation share
-  structure. A rejected candidate is killed, so it is never found again.
-- A pre-existing node that a candidate hits keeps its key and is not
+- A killed node is never found again (`mkShared` follows its forward, if
+  any, to the node that replaced it).
+- `mkShared` inside a speculation finds tentative nodes of that
+  speculation and nodes that existed before it; a rejected candidate is
+  killed, so it is never found again.
+- A pre-existing node that a candidate reuses keeps its key and is not
   touched by the reject.
 
 ### Speculation
@@ -344,12 +364,13 @@ to a null stream.
 - **Explicit congruence (P2 / P5).** Merges and patches emit nothing. If
   the forward checker should not run congruence closure, add a `cong`
   record per merge (see "Patch invariant").
-- **`replace` leaves a live (P3).** A later `mk` of a's structure finds a.
-  A rewriter should `collect(a)` right after the replace, or re-queue a's
-  structure. P3 decides the worklist discipline.
-- **A merge can resurrect a dead node.** A user may merge into a node of
-  fanout 0, for example a after its own replace. The result is correct
-  (equal by the log), and the rewriter must revisit that node.
+- **`replace` leaves a live (P3).** A later `mkShared` of a's structure
+  finds a. A rewriter should `collect(a)` right after the replace, or
+  re-queue a's structure. P3 decides the worklist discipline.
+- **When to run `hashcons` (P3).** After a batch of replaces, before rules
+  that rely on one node per structure. Its cost is a walk of the live graph
+  plus a temporary table; whether to run it once per round or keep a
+  structural index between rounds is P3's measurement.
 - **No compaction.** Killed rows and their edge slots stay. A long rewrite
   with many candidates grows the table. A compaction that renumbers would
   break the log's single-assignment ids unless it writes a renaming step.

@@ -214,10 +214,8 @@ void ExprBridge::setOrigin(NodeId n, const Expr &e) {
   if (m_origin.size() <= n.v)
     m_origin.resize(size_t(n.v) + 1);
   Expr &o = m_origin[n.v];
-  // Before any replace no edge was patched, so two Expr nodes on one arena
-  // node is a bug of the mapping. After one, an import can meet a patched
-  // node whose origin no longer has its structure: the new Expr has it.
-  if (o && o != e && m_arena.stats().replaces == 0)
+  // import makes a new node per Expr node (mk does not look up)
+  if (o)
     fatalArena("import-collision", "two Expr nodes import to one arena node",
                n.v);
   o = e;
@@ -274,7 +272,7 @@ NodeId ExprBridge::build(const Expr &e, Plan &p) {
     break;
   }
   if (p.op == Op::True || p.op == Op::False)
-    return m_arena.mkBool(p.op == Op::True);
+    return m_arena.mk(p.op, Sort::boolean(), 0, {}); // fresh: no lookup
   Sort s = p.sort.known() ? p.sort : m_arena.inferSort(p.op, kids, p.param);
   if (!s.known()) {
     // an argument of unknown sort (an Opaque node): ask the type checker

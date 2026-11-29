@@ -15,13 +15,15 @@
 //   replace(a, b, why)   e  the fact a = b; every use of a is patched to b
 //   kill(n)              x  n leaves the arena
 // replace takes a Reason, which has no default: a replace without a rule
-// does not compile. Patching a user's edge after a replace logs nothing;
-// a user that becomes structurally equal to a live node is merged into it
-// and killed (one x, no e): see "Patch invariant" in the design note.
+// does not compile. Patching a user's edge after a replace logs nothing
+// (see "Patch invariant" in the design note).
 //
-// Structural hashing is always on for live nodes: no two live nodes have the
-// same operator, sort, parameter and argument ids. Arguments are ordered
-// (AC operators are n-ary but not sorted here; ordering is a rule).
+// Hash-consing is not part of mk, import or replace: mk makes a new node,
+// and a replace may leave two live nodes of one structure. hashcons() is a
+// separate pass that merges them (one x per absorbed node, the equality by
+// congruence). mkShared() is the find-or-make variant for rules that want
+// reuse. Arguments are ordered (AC operators are n-ary but not sorted here;
+// ordering is a rule).
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
@@ -166,11 +168,12 @@ struct Sort {
 
 /// Counters (no output of their own).
 struct ArenaStats {
-  uint64_t made = 0; ///< nodes created by mk
-  uint64_t hits = 0; ///< mk calls answered by a live node
+  uint64_t made = 0;   ///< nodes created by mk / mkShared
+  uint64_t shared = 0; ///< mkShared calls answered by a live node
   uint64_t replaces = 0;
-  uint64_t patches = 0; ///< edges and root slots moved by replace / merge
-  uint64_t merges = 0;  ///< users merged into an equal live node
+  uint64_t patches = 0;  ///< edges and root slots moved by replace / hashcons
+  uint64_t merges = 0;   ///< nodes absorbed by hashcons
+  uint64_t hashcons = 0; ///< hashcons passes
   uint64_t kills = 0;
 };
 
@@ -263,18 +266,28 @@ public:
   void setSort(NodeId n, Sort s);
 
   // ---- the logged primitives ----------------------------------------------
-  /// The node op(args) of sort \p s and parameter \p param: the live node of
-  /// that structure, else a new one (logged d). No normalization: mk builds
-  /// exactly what it is given (a smart constructor is a rule with its own e).
-  /// Checks the arity, that the arguments are live, and for the operators of
-  /// the core that the argument sorts fit (arguments of unknown sort pass).
+  /// A new node op(args) of sort \p s and parameter \p param (logged d).
+  /// No lookup: a live node of the same structure is not reused (mkShared
+  /// does that). No normalization: mk builds exactly what it is given (a
+  /// smart constructor is a rule with its own e). Checks the arity, that the
+  /// arguments are live, and for the operators of the core that the argument
+  /// sorts fit (arguments of unknown sort pass).
   NodeId mk(Op op, Sort s, uint64_t param, llvm::ArrayRef<NodeId> args);
+  /// Find-or-make: a live node of that structure if there is one (the one
+  /// with the smallest order key), else mk. Exact without an index: a node
+  /// with arguments is searched among the users of its argument of least
+  /// fanout; a leaf in an index of leaves, built on the first mkShared of a
+  /// leaf and kept up to date by mk after that.
+  NodeId mkShared(Op op, Sort s, uint64_t param, llvm::ArrayRef<NodeId> args);
   /// mk with the sort inferred from the arguments (inferSort); a sort that
   /// cannot be inferred is arena.sort.
   NodeId mkApp(Op op, llvm::ArrayRef<NodeId> args, uint64_t param = 0);
+  NodeId mkAppShared(Op op, llvm::ArrayRef<NodeId> args, uint64_t param = 0);
   NodeId mkNum(const mpz_class &v, unsigned width);
+  NodeId mkNumShared(const mpz_class &v, unsigned width);
+  /// true / false: shared (one node each, through the leaf index).
   NodeId mkBool(bool b) {
-    return mk(b ? Op::True : Op::False, Sort::boolean(), 0, {});
+    return mkShared(b ? Op::True : Op::False, Sort::boolean(), 0, {});
   }
   NodeId mkExtract(unsigned hi, unsigned lo, NodeId x) {
     return mkApp(Op::Extract, {x}, (uint64_t(hi) << 32) | lo);
@@ -285,10 +298,29 @@ public:
 
   /// Declare a = b because of \p why (logged e); returns the fact. Every use
   /// of a (edges and roots) moves to b; a stays live with fanout 0 (collect()
-  /// removes it). Users that become equal to a live node are merged into it
-  /// and killed (logged x). Requires: a != b, both live, equal known sorts,
-  /// b does not depend on a (checked with setParanoid), no open speculation.
+  /// removes it) and forwards to b (find). Users that become structurally
+  /// equal to another live node stay as they are (hashcons() merges them).
+  /// Requires: a != b, both live, equal known sorts, b does not depend on a
+  /// (checked with setParanoid), no open speculation.
   FactId replace(NodeId a, NodeId b, const Reason &why);
+
+  /// Merges the live nodes of one structure (operator, sort, parameter,
+  /// argument ids), to a fixpoint: the classes of congruence of the live
+  /// graph. Per class the survivor is a member that no replace forwarded,
+  /// else any member, the smallest order key among those; every other member
+  /// is absorbed: its uses (edges and roots) move to the survivor, it
+  /// forwards to the survivor, and it is killed (logged x, in the order of
+  /// the classes, arguments first; no e: the equality is by congruence).
+  /// Returns the number of absorbed nodes. On an arena imported from
+  /// hash-consed Expr and not changed since, it absorbs nothing. Not in a
+  /// speculation.
+  uint32_t hashcons();
+
+  /// The node \p n stands for now: \p n followed through the replaces and
+  /// hashcons merges that forwarded it (a = b facts and congruence), or none
+  /// if that chain ends at a killed node. A replace onto a forwarded node
+  /// drops that node's forward (it is a representative again).
+  NodeId find(NodeId n);
 
   /// Removes \p n (logged x). Requires: live, fanout 0 (not a root).
   void kill(NodeId n);
@@ -330,11 +362,10 @@ public:
   /// Expensive checks in the primitives (replace: b does not depend on a).
   void setParanoid(bool b) { m_paranoid = b; }
 
-  /// The invariants of the table (tests): every live node is in the hash
-  /// table once under its current structure, no two live nodes are equal,
-  /// edges, use lists and fanouts agree, killed nodes are unreachable, order
-  /// keys of committed nodes are distinct, the graph is acyclic. Empty if all
-  /// hold, else the first violation.
+  /// The invariants of the table (tests): edges, use lists and fanouts
+  /// agree, killed nodes are unreachable, order keys of committed nodes are
+  /// distinct, the graph is acyclic. Empty if all hold, else the first
+  /// violation.
   std::string verify() const;
 
   /// The sort op(args) has, or unknown (an argument it needs is unknown, or
@@ -348,7 +379,6 @@ private:
     kKilled = 1,
     kTentative = 2,
     kWideNum = 4, ///< Num: param indexes m_wide
-    kPending = 8, ///< out of the hash table during a replace
     kRoot = 16,   ///< a root slot holds it
   };
   /// the flags that are part of the structure (hash, equality)
@@ -363,7 +393,6 @@ private:
   std::vector<uint32_t> m_arity;
   std::vector<uint32_t> m_fanout;
   std::vector<uint32_t> m_orderKey;
-  std::vector<uint32_t> m_hash;
   std::vector<uint32_t> m_firstUse;
   // edge columns (the argument pool): edge e is argument e - argBegin[user]
   std::vector<NodeId> m_edgeTarget;
@@ -375,10 +404,12 @@ private:
   // roots
   std::vector<NodeId> m_roots, m_rootsAtStart;
   llvm::DenseMap<uint32_t, uint32_t> m_rootRefs;
-  // hash table of live nodes (open addressing, linear probing)
-  std::vector<uint32_t> m_table;
-  uint32_t m_tableUsed = 0; ///< live entries + tombstones
-  static constexpr uint32_t kEmpty = ~0u, kTomb = ~0u - 1;
+  // forwards: a replaced or absorbed node -> what replaced it (find)
+  llvm::DenseMap<uint32_t, uint32_t> m_forward;
+  // the leaf index of mkShared: (param, op | key flags | key sort) -> node;
+  // built on demand, then maintained by mkRaw
+  llvm::DenseMap<std::pair<uint64_t, uint64_t>, uint32_t> m_leaves;
+  bool m_leavesBuilt = false;
 
   uint32_t m_alive = 0;
   uint32_t m_nextKey = 0;
@@ -388,33 +419,34 @@ private:
   bool m_paranoid = false;
   std::vector<uint32_t> *m_spec = nullptr; ///< tentative nodes of the scope
 
-  uint32_t hashOf(Op op, uint32_t sort, uint64_t param, uint8_t keyFlags,
-                  llvm::ArrayRef<NodeId> args) const;
-  uint32_t hashNode(uint32_t n) const;
   bool sameKey(uint32_t n, Op op, uint32_t sort, uint64_t param,
                uint8_t keyFlags, llvm::ArrayRef<NodeId> args) const;
-  /// the live node with this structure, or kNil; \p slot gets the insertion
-  /// slot (first tombstone or the empty slot ending the probe)
-  uint32_t tableFind(uint32_t h, Op op, uint32_t sort, uint64_t param,
-                     uint8_t keyFlags, llvm::ArrayRef<NodeId> args,
-                     uint32_t &slot) const;
-  void tableInsertAt(uint32_t slot, uint32_t n);
-  void tableRemove(uint32_t n);
-  void tableGrow();
   /// the sort as part of the structure: not for Atom (its key fixes it) and
   /// Opaque (a function of the operator and the arguments), whose sort may
   /// be resolved later (setSort)
   static uint32_t keySort(Op op, uint32_t sort) {
     return op == Op::Opaque || op == Op::Atom ? Sort::kUnknown : sort;
   }
+  static std::pair<uint64_t, uint64_t>
+  leafKey(Op op, uint32_t sort, uint64_t param, uint8_t keyFlags) {
+    return {param, uint64_t(op) | (uint64_t(keyFlags) << 8) |
+                       (uint64_t(keySort(op, sort)) << 32)};
+  }
 
   NodeId mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
                llvm::ArrayRef<NodeId> args);
+  NodeId mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
+                     llvm::ArrayRef<NodeId> args);
+  NodeId mkNumMode(const mpz_class &v, unsigned width, bool shared);
+  void buildLeafIndex();
   void checkMk(Op op, Sort s, llvm::ArrayRef<NodeId> args) const;
   void linkEdge(uint32_t e, uint32_t target);
   void unlinkEdge(uint32_t e);
-  void killRaw(uint32_t n, bool inTable);
-  void redirect(uint32_t from, uint32_t to, std::vector<uint32_t> &pending);
+  void killRaw(uint32_t n);
+  /// moves every use of \p from (edges, root slots) to \p to
+  void redirect(uint32_t from, uint32_t to);
+  /// records that \p from now stands for \p to (find)
+  void forward(uint32_t from, uint32_t to);
   bool reaches(uint32_t from, uint32_t target) const;
   void assignKeys(llvm::ArrayRef<NodeId> roots);
   void endSpeculation(std::vector<uint32_t> &nodes);

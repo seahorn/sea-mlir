@@ -140,26 +140,12 @@ void fatalArena(const char *kind, const std::string &msg, uint32_t node) {
   std::abort();
 }
 
-Arena::Arena() { m_table.assign(64, kEmpty); }
+Arena::Arena() = default;
 Arena::~Arena() = default;
 
 //===----------------------------------------------------------------------===//
-// hashing
+// structure
 //===----------------------------------------------------------------------===//
-
-uint32_t Arena::hashOf(Op op, uint32_t sort, uint64_t param, uint8_t keyFlags,
-                       llvm::ArrayRef<NodeId> args) const {
-  uint64_t h = mix(uint64_t(op) | (uint64_t(keyFlags) << 8), sort);
-  h = mix(h, param);
-  for (NodeId a : args)
-    h = mix(h, a.v);
-  return uint32_t(h ^ (h >> 32));
-}
-
-uint32_t Arena::hashNode(uint32_t n) const {
-  return hashOf(m_op[n], keySort(m_op[n], m_sort[n]), m_param[n],
-                m_flags[n] & kKeyFlags, args(NodeId(n)));
-}
 
 bool Arena::sameKey(uint32_t n, Op op, uint32_t sort, uint64_t param,
                     uint8_t keyFlags, llvm::ArrayRef<NodeId> as) const {
@@ -172,67 +158,6 @@ bool Arena::sameKey(uint32_t n, Op op, uint32_t sort, uint64_t param,
     if (mine[i] != as[i])
       return false;
   return true;
-}
-
-uint32_t Arena::tableFind(uint32_t h, Op op, uint32_t sort, uint64_t param,
-                          uint8_t keyFlags, llvm::ArrayRef<NodeId> as,
-                          uint32_t &slot) const {
-  const uint32_t mask = uint32_t(m_table.size()) - 1;
-  uint32_t i = h & mask, tomb = kNil;
-  while (true) {
-    uint32_t s = m_table[i];
-    if (s == kEmpty) {
-      slot = tomb != kNil ? tomb : i;
-      return kNil;
-    }
-    if (s == kTomb) {
-      if (tomb == kNil)
-        tomb = i;
-    } else if (m_hash[s] == h && sameKey(s, op, sort, param, keyFlags, as)) {
-      slot = i;
-      return s;
-    }
-    i = (i + 1) & mask;
-  }
-}
-
-void Arena::tableInsertAt(uint32_t slot, uint32_t n) {
-  if (m_table[slot] == kEmpty)
-    ++m_tableUsed;
-  m_table[slot] = n;
-}
-
-void Arena::tableRemove(uint32_t n) {
-  const uint32_t mask = uint32_t(m_table.size()) - 1;
-  uint32_t i = m_hash[n] & mask;
-  while (m_table[i] != n) {
-    if (m_table[i] == kEmpty)
-      fatalArena("table", "a live node is missing from the hash table", n);
-    i = (i + 1) & mask;
-  }
-  m_table[i] = kTomb;
-}
-
-void Arena::tableGrow() {
-  uint32_t live = 0;
-  for (uint32_t s : m_table)
-    if (s != kEmpty && s != kTomb)
-      ++live;
-  size_t cap = m_table.size();
-  while (size_t(live) * 4 >= cap)
-    cap *= 2;
-  std::vector<uint32_t> old(cap, kEmpty);
-  old.swap(m_table);
-  const uint32_t mask = uint32_t(cap) - 1;
-  for (uint32_t s : old) {
-    if (s == kEmpty || s == kTomb)
-      continue;
-    uint32_t i = m_hash[s] & mask;
-    while (m_table[i] != kEmpty)
-      i = (i + 1) & mask;
-    m_table[i] = s;
-  }
-  m_tableUsed = live;
 }
 
 //===----------------------------------------------------------------------===//
@@ -402,16 +327,29 @@ void Arena::checkMk(Op op, Sort s, llvm::ArrayRef<NodeId> as) const {
 // mk
 //===----------------------------------------------------------------------===//
 
+namespace {
+void checkExtract(const Arena &A, Sort s, uint64_t param,
+                  llvm::ArrayRef<NodeId> as) {
+  unsigned hi = unsigned(param >> 32), lo = unsigned(param);
+  if (hi < lo || s != Sort::bv(hi - lo + 1))
+    fatalArena("sort", "mk: extract: sort is not hi - lo + 1");
+  if (as.size() == 1 && as[0].v < A.size() && A.sort(as[0]).known() &&
+      (!A.sort(as[0]).isBv() || hi >= A.sort(as[0]).width()))
+    fatalArena("sort", "mk: extract beyond the argument's width");
+}
+} // namespace
+
 NodeId Arena::mk(Op op, Sort s, uint64_t param, llvm::ArrayRef<NodeId> as) {
-  if (op == Op::Extract) {
-    unsigned hi = unsigned(param >> 32), lo = unsigned(param);
-    if (hi < lo || s != Sort::bv(hi - lo + 1))
-      fatalArena("sort", "mk: extract: sort is not hi - lo + 1");
-    if (as.size() == 1 && as[0].v < size() && sort(as[0]).known() &&
-        (!sort(as[0]).isBv() || hi >= sort(as[0]).width()))
-      fatalArena("sort", "mk: extract beyond the argument's width");
-  }
+  if (op == Op::Extract)
+    checkExtract(*this, s, param, as);
   return mkRaw(op, s, param, 0, as);
+}
+
+NodeId Arena::mkShared(Op op, Sort s, uint64_t param,
+                       llvm::ArrayRef<NodeId> as) {
+  if (op == Op::Extract)
+    checkExtract(*this, s, param, as);
+  return mkSharedRaw(op, s, param, 0, as);
 }
 
 NodeId Arena::mkApp(Op op, llvm::ArrayRef<NodeId> as, uint64_t param) {
@@ -422,25 +360,48 @@ NodeId Arena::mkApp(Op op, llvm::ArrayRef<NodeId> as, uint64_t param) {
   return mk(op, s, param, as);
 }
 
+NodeId Arena::mkAppShared(Op op, llvm::ArrayRef<NodeId> as, uint64_t param) {
+  Sort s = inferSort(op, as, param);
+  if (!s.known())
+    fatalArena("sort", std::string("mkAppShared: cannot infer the sort of ") +
+                           opInfo(op).name);
+  return mkShared(op, s, param, as);
+}
+
 NodeId Arena::mkNum(const mpz_class &v, unsigned width) {
+  return mkNumMode(v, width, /*shared=*/false);
+}
+
+NodeId Arena::mkNumShared(const mpz_class &v, unsigned width) {
+  return mkNumMode(v, width, /*shared=*/true);
+}
+
+NodeId Arena::mkNumMode(const mpz_class &v, unsigned width, bool shared) {
   if (width == 0)
     fatalArena("sort", "mkNum: width 0");
-  if (v.sgn() >= 0 && mpz_fits_ulong_p(v.get_mpz_t()))
-    return mkRaw(Op::Num, Sort::bv(width), v.get_ui(), 0, {});
-  size_t h = mpzHash(v);
-  uint32_t idx = kNil;
-  auto range = m_wideIndex.equal_range(h);
-  for (auto it = range.first; it != range.second; ++it)
-    if (m_wide[it->second] == v) {
-      idx = it->second;
-      break;
+  uint64_t param;
+  uint8_t flags = 0;
+  if (v.sgn() >= 0 && mpz_fits_ulong_p(v.get_mpz_t())) {
+    param = v.get_ui();
+  } else {
+    size_t h = mpzHash(v);
+    uint32_t idx = kNil;
+    auto range = m_wideIndex.equal_range(h);
+    for (auto it = range.first; it != range.second; ++it)
+      if (m_wide[it->second] == v) {
+        idx = it->second;
+        break;
+      }
+    if (idx == kNil) {
+      idx = uint32_t(m_wide.size());
+      m_wide.push_back(v);
+      m_wideIndex.emplace(h, idx);
     }
-  if (idx == kNil) {
-    idx = uint32_t(m_wide.size());
-    m_wide.push_back(v);
-    m_wideIndex.emplace(h, idx);
+    param = idx;
+    flags = kWideNum;
   }
-  return mkRaw(Op::Num, Sort::bv(width), idx, kWideNum, {});
+  return shared ? mkSharedRaw(Op::Num, Sort::bv(width), param, flags, {})
+                : mkRaw(Op::Num, Sort::bv(width), param, flags, {});
 }
 
 mpz_class Arena::numValue(NodeId n) const {
@@ -454,16 +415,6 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   checkMk(op, s, argsIn);
   // the arguments may point into the edge pool, which grows below
   llvm::SmallVector<NodeId, 8> as(argsIn.begin(), argsIn.end());
-  if ((uint64_t(m_tableUsed) + 1) * 2 > m_table.size())
-    tableGrow();
-  const uint32_t ks = keySort(op, s.raw);
-  const uint32_t h = hashOf(op, ks, param, keyFlags, as);
-  uint32_t slot;
-  uint32_t hit = tableFind(h, op, ks, param, keyFlags, as, slot);
-  if (hit != kNil) {
-    ++m_stats.hits;
-    return NodeId(hit);
-  }
   if (m_op.size() >= NodeId::kNone - 1 ||
       m_edgeTarget.size() + as.size() >= uint64_t(kNil) - 1)
     fatalArena("ids-exhausted", "the arena is full");
@@ -475,7 +426,6 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   m_argBegin.push_back(uint32_t(m_edgeTarget.size()));
   m_arity.push_back(uint32_t(as.size()));
   m_fanout.push_back(0);
-  m_hash.push_back(h);
   m_firstUse.push_back(kNil);
   for (NodeId a : as) {
     uint32_t e = uint32_t(m_edgeTarget.size());
@@ -493,12 +443,78 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   } else {
     m_orderKey.push_back(m_nextKey++);
   }
-  tableInsertAt(slot, n);
+  if (LLVM_UNLIKELY(m_leavesBuilt) && as.empty()) {
+    auto [it, fresh] =
+        m_leaves.try_emplace(leafKey(op, s.raw, param, keyFlags), n);
+    if (!fresh && !alive(NodeId(it->second)))
+      it->second = n;
+  }
   ++m_alive;
   ++m_stats.made;
   if (LLVM_UNLIKELY(m_log != nullptr))
     m_log->define(*this, NodeId(n));
   return NodeId(n);
+}
+
+void Arena::buildLeafIndex() {
+  // the smallest order key first: ties of the index are won by it
+  for (uint32_t n = 0; n < size(); ++n) {
+    if (m_arity[n] != 0 || !alive(NodeId(n)))
+      continue;
+    auto [it, fresh] = m_leaves.try_emplace(
+        leafKey(m_op[n], m_sort[n], m_param[n], m_flags[n] & kKeyFlags), n);
+    if (!fresh && m_orderKey[n] < m_orderKey[it->second])
+      it->second = n;
+  }
+  m_leavesBuilt = true;
+}
+
+NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
+                          llvm::ArrayRef<NodeId> as) {
+  const uint32_t ks = keySort(op, s.raw);
+  if (as.empty()) {
+    if (!m_leavesBuilt)
+      buildLeafIndex();
+    auto it = m_leaves.find(leafKey(op, s.raw, param, keyFlags));
+    if (it != m_leaves.end()) {
+      // an entry may be killed or replaced since: follow its forwards
+      NodeId hit = find(NodeId(it->second));
+      if (hit.valid() && sameKey(hit.v, op, ks, param, keyFlags, as) &&
+          (m_spec || !tentative(hit))) {
+        it->second = hit.v;
+        ++m_stats.shared;
+        return hit;
+      }
+      m_leaves.erase(it); // mkRaw records the new leaf
+    }
+    return mkRaw(op, s, param, keyFlags, as);
+  }
+  // the users of the argument of least fanout (arguments are checked by
+  // mkRaw on a miss; a hit needs them live, which a use list implies)
+  for (NodeId a : as)
+    if (a.v >= size() || !alive(a))
+      fatalArena("dead-arg",
+                 std::string("mk: ") + opInfo(op).name +
+                     " of a killed or unknown node",
+                 a.v);
+  NodeId pivot = as[0];
+  for (NodeId a : as)
+    if (m_fanout[a.v] < m_fanout[pivot.v])
+      pivot = a;
+  uint32_t best = kNil;
+  for (auto [u, slot] : users(pivot)) {
+    (void)slot;
+    if (!sameKey(u.v, op, ks, param, keyFlags, as))
+      continue;
+    if (best == kNil || m_orderKey[u.v] < m_orderKey[best] ||
+        (m_orderKey[u.v] == m_orderKey[best] && u.v < best))
+      best = u.v;
+  }
+  if (best != kNil) {
+    ++m_stats.shared;
+    return NodeId(best);
+  }
+  return mkRaw(op, s, param, keyFlags, as);
 }
 
 //===----------------------------------------------------------------------===//
@@ -525,14 +541,12 @@ unsigned Arena::addRoot(NodeId n) {
   return unsigned(m_roots.size() - 1);
 }
 
-void Arena::killRaw(uint32_t n, bool inTable) {
+void Arena::killRaw(uint32_t n) {
   const uint32_t b = m_argBegin[n], k = m_arity[n];
   for (uint32_t e = b; e < b + k; ++e) {
     unlinkEdge(e);
     --m_fanout[m_edgeTarget[e].v];
   }
-  if (inTable)
-    tableRemove(n);
   m_flags[n] |= kKilled;
   --m_alive;
   ++m_stats.kills;
@@ -548,7 +562,7 @@ void Arena::kill(NodeId n) {
                "kill of a node in use (fanout " +
                    std::to_string(m_fanout[n.v]) + ")",
                n.v);
-  killRaw(n.v, true);
+  killRaw(n.v);
 }
 
 void Arena::collect(NodeId n) {
@@ -560,7 +574,7 @@ void Arena::collect(NodeId n) {
   while (!work.empty()) {
     uint32_t m = work.pop_back_val();
     const uint32_t b = m_argBegin[m], k = m_arity[m];
-    killRaw(m, true);
+    killRaw(m);
     for (uint32_t e = b; e < b + k; ++e) {
       uint32_t t = m_edgeTarget[e].v;
       if (m_fanout[t] == 0 && alive(NodeId(t)) && !tentative(NodeId(t)))
@@ -584,8 +598,7 @@ bool Arena::reaches(uint32_t from, uint32_t target) const {
   return false;
 }
 
-void Arena::redirect(uint32_t from, uint32_t to,
-                     std::vector<uint32_t> &pending) {
+void Arena::redirect(uint32_t from, uint32_t to) {
   if (m_flags[from] & kRoot) {
     auto it = m_rootRefs.find(from);
     uint32_t k = it->second;
@@ -602,12 +615,6 @@ void Arena::redirect(uint32_t from, uint32_t to,
   }
   for (uint32_t e = m_firstUse[from], next; e != kNil; e = next) {
     next = m_useNext[e];
-    uint32_t u = m_edgeUser[e].v;
-    if (!(m_flags[u] & kPending)) {
-      tableRemove(u);
-      m_flags[u] |= kPending;
-      pending.push_back(u);
-    }
     m_edgeTarget[e] = NodeId(to);
     linkEdge(e, to);
     --m_fanout[from];
@@ -615,6 +622,30 @@ void Arena::redirect(uint32_t from, uint32_t to,
     ++m_stats.patches;
   }
   m_firstUse[from] = kNil;
+}
+
+void Arena::forward(uint32_t from, uint32_t to) {
+  // to is a representative from now on: dropping its own forward keeps the
+  // forwards acyclic (a chain from to could otherwise lead back to from)
+  m_forward.erase(to);
+  m_forward[from] = to;
+}
+
+NodeId Arena::find(NodeId n) {
+  if (n.v >= size())
+    fatalArena("dead-arg", "find of an unknown node", n.v);
+  uint32_t x = n.v;
+  for (auto it = m_forward.find(x); it != m_forward.end();
+       it = m_forward.find(x))
+    x = it->second;
+  // path compression: every node of the chain forwards to its end
+  for (uint32_t y = n.v; y != x;) {
+    auto it = m_forward.find(y);
+    y = it->second;
+    if (y != x)
+      it->second = x;
+  }
+  return alive(NodeId(x)) ? NodeId(x) : NodeId();
 }
 
 FactId Arena::replace(NodeId a, NodeId b, const Reason &why) {
@@ -636,29 +667,145 @@ FactId Arena::replace(NodeId a, NodeId b, const Reason &why) {
   ++m_stats.replaces;
   if (LLVM_UNLIKELY(m_log != nullptr))
     m_log->equal(f, a, b, why);
-  // a's users leave the table; each is re-hashed in FIFO order and merged
-  // into the live node it now equals, which queues its users in turn
-  std::vector<uint32_t> pending;
-  redirect(a.v, b.v, pending);
-  for (size_t i = 0; i < pending.size(); ++i) {
-    uint32_t u = pending[i];
-    m_flags[u] &= ~kPending;
-    uint32_t h = hashNode(u);
-    m_hash[u] = h;
-    if ((uint64_t(m_tableUsed) + 1) * 2 > m_table.size())
-      tableGrow();
-    uint32_t slot;
-    uint32_t v = tableFind(h, m_op[u], keySort(m_op[u], m_sort[u]), m_param[u],
-                           m_flags[u] & kKeyFlags, args(NodeId(u)), slot);
-    if (v == kNil) {
-      tableInsertAt(slot, u);
-      continue;
-    }
-    ++m_stats.merges;
-    redirect(u, v, pending);
-    killRaw(u, /*inTable=*/false);
-  }
+  redirect(a.v, b.v);
+  forward(a.v, b.v);
   return f;
+}
+
+//===----------------------------------------------------------------------===//
+// hashcons
+//===----------------------------------------------------------------------===//
+
+uint32_t Arena::hashcons() {
+  if (m_spec)
+    fatalArena("hashcons-in-speculation",
+               "hashcons while a speculation is open");
+  ++m_stats.hashcons;
+  const uint32_t N = size();
+  // live nodes by order key (every live node has one outside a speculation)
+  std::vector<uint32_t> byKey(m_nextKey, kNil);
+  for (uint32_t n = 0; n < N; ++n)
+    if (alive(NodeId(n)))
+      byKey[m_orderKey[n]] = n;
+  // post-order of the live graph (arguments before users), the outer loop by
+  // key, arguments left to right: a function of the structure and the keys
+  std::vector<uint32_t> post;
+  post.reserve(m_alive);
+  std::vector<uint32_t> cls(N, kNil); // also the visited mark: kNil - 1
+  constexpr uint32_t kOnStack = kNil - 1;
+  llvm::SmallVector<std::pair<uint32_t, uint32_t>, 64> stack;
+  for (uint32_t r : byKey) {
+    if (r == kNil || cls[r] != kNil)
+      continue;
+    stack.push_back({r, 0});
+    cls[r] = kOnStack;
+    while (!stack.empty()) {
+      auto &[m, i] = stack.back();
+      if (i < m_arity[m]) {
+        uint32_t c = m_edgeTarget[m_argBegin[m] + i++].v;
+        if (cls[c] == kNil) {
+          cls[c] = kOnStack;
+          stack.push_back({c, 0}); // invalidates m, i
+        }
+        continue;
+      }
+      post.push_back(m);
+      stack.pop_back();
+    }
+  }
+  // classes: a node's class is that of the first node of its structure over
+  // the classes of its arguments; class ids grow along edges
+  size_t cap = 16;
+  while (cap < 2 * size_t(post.size()))
+    cap *= 2;
+  const size_t mask = cap - 1;
+  std::vector<uint32_t> table(cap, kNil); // a class's first node
+  std::vector<uint32_t> first;            // by class: its first node
+  first.reserve(post.size());
+  llvm::SmallVector<NodeId, 8> key;
+  for (uint32_t u : post) {
+    key.clear();
+    uint64_t h =
+        mix(uint64_t(m_op[u]) | (uint64_t(m_flags[u] & kKeyFlags) << 8),
+            keySort(m_op[u], m_sort[u]));
+    h = mix(h, m_param[u]);
+    for (NodeId a : args(NodeId(u))) {
+      key.push_back(NodeId(cls[a.v]));
+      h = mix(h, cls[a.v]);
+    }
+    size_t i = size_t(h ^ (h >> 32)) & mask;
+    uint32_t c = kNil;
+    while (table[i] != kNil) {
+      uint32_t v = table[i];
+      bool same = m_op[v] == m_op[u] &&
+                  keySort(m_op[v], m_sort[v]) == keySort(m_op[u], m_sort[u]) &&
+                  m_param[v] == m_param[u] &&
+                  (m_flags[v] & kKeyFlags) == (m_flags[u] & kKeyFlags) &&
+                  m_arity[v] == m_arity[u];
+      for (uint32_t j = 0; same && j < m_arity[u]; ++j)
+        same = cls[m_edgeTarget[m_argBegin[v] + j].v] == key[j].v;
+      if (same) {
+        c = cls[v];
+        break;
+      }
+      i = (i + 1) & mask;
+    }
+    if (c == kNil) {
+      c = uint32_t(first.size());
+      first.push_back(u);
+      table[i] = u;
+    }
+    cls[u] = c;
+  }
+  table.clear();
+  table.shrink_to_fit();
+  // the survivor of each class: not forwarded first, then the smallest key
+  auto better = [&](uint32_t x, uint32_t y) {
+    bool fx = m_forward.count(x), fy = m_forward.count(y);
+    if (fx != fy)
+      return !fx;
+    return m_orderKey[x] < m_orderKey[y];
+  };
+  std::vector<uint32_t> survivor(first);
+  uint32_t absorbed = 0;
+  for (uint32_t u : post) {
+    uint32_t &s = survivor[cls[u]];
+    if (u != s) {
+      ++absorbed;
+      if (better(u, s))
+        s = u;
+    }
+  }
+  if (absorbed == 0)
+    return 0;
+  // the absorbed nodes in class order (arguments' classes first), each in
+  // post-order: the log's x steps come in this order, so a forward checker
+  // sees every argument class merged before a user's
+  std::vector<uint32_t> start(first.size() + 1, 0);
+  for (uint32_t u : post)
+    if (u != survivor[cls[u]])
+      ++start[cls[u] + 1];
+  for (size_t c = 0; c < first.size(); ++c)
+    start[c + 1] += start[c];
+  std::vector<uint32_t> victims(absorbed);
+  for (uint32_t u : post)
+    if (u != survivor[cls[u]])
+      victims[start[cls[u]]++] = u;
+  for (uint32_t u : victims) {
+    uint32_t s = survivor[cls[u]];
+    if (!sort(NodeId(s)).known() && sort(NodeId(u)).known())
+      m_sort[s] = m_sort[u]; // Atom / Opaque: the sort is not in the key
+    redirect(u, s);
+    // an absorbed node that a replace forwarded keeps that forward (a fact,
+    // and s may forward along a chain through u); otherwise it forwards to
+    // s, which then is not forwarded either (survivors prefer that), so no
+    // cycle forms
+    m_forward.try_emplace(u, s);
+  }
+  for (uint32_t u : victims)
+    killRaw(u);
+  m_stats.merges += absorbed;
+  return absorbed;
 }
 
 //===----------------------------------------------------------------------===//
@@ -708,7 +855,7 @@ void Arena::endSpeculation(std::vector<uint32_t> &nodes) {
       continue;
     if (m_fanout[n] != 0)
       fatalArena("speculation", "a tentative node is still used", n);
-    killRaw(n, true);
+    killRaw(n);
   }
   m_spec = nullptr;
 }
@@ -754,18 +901,6 @@ std::string Arena::verify() const {
       continue;
     }
     ++aliveCount;
-    if (m_flags[n] & kPending)
-      return fail("a node left pending", n);
-    if (m_hash[n] != hashNode(n))
-      return fail("stored hash differs from the structure", n);
-    uint32_t slot;
-    uint32_t found =
-        tableFind(m_hash[n], m_op[n], keySort(m_op[n], m_sort[n]), m_param[n],
-                  m_flags[n] & kKeyFlags, args(NodeId(n)), slot);
-    if (found != n)
-      return fail(found == kNil ? "a live node is not in the hash table"
-                                : "two live nodes have one structure",
-                  n);
     for (uint32_t e = m_argBegin[n]; e < m_argBegin[n] + m_arity[n]; ++e) {
       uint32_t t = m_edgeTarget[e].v;
       if (t >= N || !alive(NodeId(t)))
@@ -812,17 +947,18 @@ std::string Arena::verify() const {
     if (m_fanout[n] != len + roots)
       return fail("fanout is not edges + roots", n);
   }
-  // the table holds live nodes only, once each
-  uint32_t entries = 0;
-  for (uint32_t s : m_table) {
-    if (s == kEmpty || s == kTomb)
-      continue;
-    if (s >= N || !alive(NodeId(s)))
-      return fail("the hash table holds a killed node", s);
-    ++entries;
+  // forwards end at a node without one (no cycle)
+  for (auto [from, to] : m_forward) {
+    if (from >= N || to >= N)
+      return fail("a forward names an unknown node", from);
+    uint32_t x = to, steps = 0;
+    for (auto it = m_forward.find(x); it != m_forward.end();
+         it = m_forward.find(x)) {
+      x = it->second;
+      if (++steps > m_forward.size())
+        return fail("a cycle of forwards", from);
+    }
   }
-  if (entries != m_alive)
-    return fail("the hash table and the live nodes differ in number", entries);
   // committed order keys are distinct
   llvm::DenseSet<uint32_t> keys;
   for (uint32_t n = 0; n < N; ++n)

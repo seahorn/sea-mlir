@@ -11,9 +11,11 @@
 //    children, a mutable-free leaf zoo, shared subterms) export to the
 //    identical Expr, the log ends with q;
 //  - uses: fanout and use lists under replace, collect and kill;
-//  - merge: users that become equal after a replace merge (cascading), one
-//    x each, no e; roots follow;
-//  - table: the hash table after patching (mk finds patched nodes);
+//  - hashcons: an import of hash-consed Expr has nothing to merge; users
+//    that become equal after a replace are merged by hashcons (cascading),
+//    one x each, no e; roots follow; a second pass finds nothing;
+//  - shared: mkShared finds patched nodes under their current structure,
+//    leaves through the leaf index, and makes a node otherwise;
 //  - notrace: a rejected speculation leaves the export and the order keys of
 //    the surviving nodes unchanged; a committed one gives keys independent
 //    of rejected work;
@@ -252,10 +254,13 @@ void testUses() {
   CHECK(!A.alive(c) && !A.alive(notx), "collect kills the MFFC");
   CHECK(A.fanout(nx) == 2 && A.fanout(ny) == 1, "fanouts restored");
   VERIFY(A);
-  // import after a replace meets the patched p under its new structure
-  CHECK(B.import(mk<BMUL>(mk<BADD>(y, x), z)) == np,
-        "import finds the patched node");
-  CHECK(B.origin(np) == mk<BMUL>(mk<BADD>(y, x), z), "origin follows");
+  // import does not look up: an Expr of the patched p's structure is a new
+  // node, which hashcons merges into p (the smaller key)
+  NodeId np2 = B.import(mk<BMUL>(mk<BADD>(y, x), z));
+  CHECK(np2 != np, "import makes a new node");
+  CHECK(A.hashcons() == 2, "hashcons: y + x and its product");
+  CHECK(!A.alive(np2) && A.find(np2) == np, "the new node forwards to p");
+  VERIFY(A);
   std::vector<Expr> out = B.exportRoots();
   CHECK(out[0] == mk<BMUL>(mk<BADD>(y, x), z), "export of p after replace");
   CHECK(out[1] == mk<BAND>(mk<BADD>(y, x), x, mk<BADD>(y, x)),
@@ -263,7 +268,22 @@ void testUses() {
   llvm::outs() << "test: uses ok\n";
 }
 
-void testMerge() {
+Expr synth(ExprFactory &f, unsigned n);
+
+void testHashcons() {
+  // an import of hash-consed Expr: hashcons is a check that finds nothing
+  {
+    ExprFactory f;
+    std::vector<Expr> in = zoo(f);
+    in.push_back(synth(f, 3000));
+    Arena A;
+    ExprBridge B(A, f);
+    for (const Expr &e : in)
+      B.importRoot(e);
+    CHECK(A.hashcons() == 0, "hash-consed input: nothing to merge");
+    CHECK(A.stats().merges == 0 && A.stats().kills == 0, "no merge, no x");
+    VERIFY(A);
+  }
   ExprFactory f;
   Expr x = bv(f, "x", 8), y = bv(f, "y", 8);
   Expr a = mk<BADD>(x, y), b = mk<BADD>(y, x);
@@ -277,42 +297,68 @@ void testMerge() {
   ArenaLog log(os);
   log.setNames(&B);
   A.setLog(&log);
-  B.importRoot(r); // root 0
-  B.importRoot(w); // root 1
+  B.importRoot(w); // root 0
+  B.importRoot(r); // root 1
   B.importRoot(u); // root 2
   NodeId na = B.import(a), nb = B.import(b), nu = B.import(u), nv = B.import(v),
          nr = B.import(r), nw = B.import(w);
   uint32_t keyV = A.orderKey(nv), keyW = A.orderKey(nw);
+  CHECK(keyV < A.orderKey(nu) && keyW < A.orderKey(nr), "import order");
   size_t before = text.size();
   A.replace(na, nb, Reason(kTest));
+  // replace does not merge: u = ~b is now a second node of v's structure
+  CHECK(A.alive(nu) && A.alive(nr) && A.stats().merges == 0,
+        "replace leaves the duplicates");
   VERIFY(A);
-  // u = ~a became ~b = v: merged; then r = u & v became v & v = w: merged
+  // u = ~b merges into v (smaller key), then r = v & v into w
+  CHECK(A.hashcons() == 2, "two merges: " << A.stats().merges);
+  VERIFY(A);
   CHECK(!A.alive(nu) && !A.alive(nr), "u and r merged away");
-  CHECK(A.stats().merges == 2, "two merges: " << A.stats().merges);
+  CHECK(A.find(nu) == nv && A.find(nr) == nw, "absorbed nodes forward");
   CHECK(A.root(0) == nw && A.root(1) == nw && A.root(2) == nv,
         "roots follow the merges");
-  CHECK(A.rootAtStart(0) == nr && A.rootAtStart(2) == nu, "roots at start");
+  CHECK(A.rootAtStart(1) == nr && A.rootAtStart(2) == nu, "roots at start");
   CHECK(A.fanout(nw) == 2 && A.fanout(nv) == 3,
         "fanouts: w = two roots; v = two edges of w + root 2");
   CHECK(A.orderKey(nv) == keyV && A.orderKey(nw) == keyW,
         "survivors keep their keys");
+  CHECK(A.hashcons() == 0, "a fixpoint: the second pass finds nothing");
   os.flush();
   llvm::StringRef steps = llvm::StringRef(text).substr(before);
   CHECK(steps.count("\"t\":\"e\"") == 1, "one e");
   CHECK(steps.count("\"t\":\"x\"") == 2, "one x per merged node");
   CHECK(steps.count("\"t\":\"d\"") == 0, "patching defines nothing");
+  // x steps in class order: u (a class below r's) first
+  CHECK(steps.find("{\"t\":\"x\",\"id\":" + std::to_string(nu.v) + "}") <
+            steps.find("{\"t\":\"x\",\"id\":" + std::to_string(nr.v) + "}"),
+        "arguments' merges are logged first");
   std::vector<Expr> out = B.exportRoots();
   CHECK(out[0] == w && out[1] == w && out[2] == v, "export after merges");
   CHECK(llvm::StringRef(text).rtrim().ends_with(
-            "{\"t\":\"q\",\"in\":[" + std::to_string(nr.v) + "," +
-            std::to_string(nw.v) + "," + std::to_string(nu.v) + "],\"out\":[" +
+            "{\"t\":\"q\",\"in\":[" + std::to_string(nw.v) + "," +
+            std::to_string(nr.v) + "," + std::to_string(nu.v) + "],\"out\":[" +
             std::to_string(nw.v) + "," + std::to_string(nw.v) + "," +
             std::to_string(nv.v) + "]}"),
         "q names the roots at start and now");
-  llvm::outs() << "test: merge ok\n";
+  // a survivor that a replace forwarded loses to one that it did not
+  {
+    Arena C;
+    NodeId p = C.mkNum(mpz_class(1L), 8), q = C.mkNum(mpz_class(2L), 8);
+    NodeId s1 = C.mkApp(Op::BAdd, {p, q});
+    NodeId t = C.mkApp(Op::BSub, {p, q});
+    C.addRoot(t);
+    C.replace(s1, t, Reason(kTest)); // s1 forwards to t, unused
+    NodeId s2 = C.mkApp(Op::BAdd, {p, q});
+    C.addRoot(s2);
+    CHECK(C.hashcons() == 1 && C.alive(s2) && !C.alive(s1),
+          "the forwarded node is absorbed, not revived");
+    CHECK(C.find(s1) == t, "and keeps its forward");
+    VERIFY(C);
+  }
+  llvm::outs() << "test: hashcons ok\n";
 }
 
-void testTable() {
+void testShared() {
   ExprFactory f;
   Expr x = bv(f, "x", 8), y = bv(f, "y", 8), z = bv(f, "z", 8);
   Arena A;
@@ -324,13 +370,23 @@ void testTable() {
   NodeId t = A.mkApp(Op::BAdd, {ny, nx});
   A.replace(ns, t, Reason(kTest));
   // the patched p is found under its new structure, not under the old
-  CHECK(A.mkApp(Op::BMul, {t, nz}) == np, "mk finds the patched node");
+  CHECK(A.mkAppShared(Op::BMul, {t, nz}) == np, "mkShared finds patched p");
   uint32_t made = uint32_t(A.stats().made);
-  NodeId old = A.mkApp(Op::BMul, {ns, nz});
+  NodeId old = A.mkAppShared(Op::BMul, {ns, nz});
   CHECK(old != np && A.stats().made == made + 1,
         "the old structure is a new node");
+  CHECK(A.mkApp(Op::BMul, {t, nz}) != np, "mk does not look up");
+  // leaves: imported numerals and atoms are found once the index is built
+  NodeId one = A.mkNum(mpz_class(1L), 8);
+  CHECK(A.mkNumShared(mpz_class(1L), 8) == one, "numeral found");
+  CHECK(A.mkNumShared(mpz_class(1L), 16) != one, "the width is the key");
+  CHECK(A.mkBool(true) == A.mkBool(true), "true is one node");
+  NodeId two = A.mkNum(mpz_class(2L), 8); // after the index: recorded
+  CHECK(A.mkNumShared(mpz_class(2L), 8) == two, "later leaf found");
+  A.collect(two);
+  NodeId two2 = A.mkNumShared(mpz_class(2L), 8);
+  CHECK(two2 != two && A.alive(two2), "a killed leaf is not found");
   VERIFY(A);
-  // many patches: grow the table through tombstones
   std::vector<NodeId> leaves;
   for (int i = 0; i < 300; ++i)
     leaves.push_back(A.mkNum(mpz_class(long(i)), 8)); // distinct numerals
@@ -341,7 +397,10 @@ void testTable() {
   for (int i = 1; i < 300; i += 7)
     A.replace(leaves[i], leaves[i - 1], Reason(kTest));
   VERIFY(A);
-  llvm::outs() << "test: table ok\n";
+  A.hashcons();
+  VERIFY(A);
+  CHECK(A.hashcons() == 0, "fixpoint");
+  llvm::outs() << "test: shared ok\n";
 }
 
 /// The rank of every live committed node's key among them (order only).
@@ -386,7 +445,7 @@ void testNoTrace() {
     Arena::Speculation spec(A);
     // candidates: new nodes, a hit on an existing node, a deep cone
     NodeId c1 = A.mkApp(Op::BAdd, {y, x});
-    NodeId hit = A.mkApp(Op::BAdd, {x, y});
+    NodeId hit = A.mkAppShared(Op::BAdd, {x, y});
     CHECK(hit == s && !A.tentative(hit), "a hit is the existing node");
     NodeId c2 = A.mkApp(Op::BMul, {c1, A.mkNum(mpz_class(3L), 8)});
     NodeId c3 = A.mkApp(Op::Concat, {c2, hit});
@@ -662,8 +721,8 @@ int main(int argc, char **argv) {
     return crash(argv[1]);
   testRoundTrip();
   testUses();
-  testMerge();
-  testTable();
+  testHashcons();
+  testShared();
   testNoTrace();
   testLog();
   llvm::outs() << "failures: " << failures << "\n";

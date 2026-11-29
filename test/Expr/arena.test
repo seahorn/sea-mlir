@@ -1,13 +1,14 @@
 // The arena (include/sea/Expr/Arena/, docs/design/Arena.md): round trip
 // identity through import / export, use lists and fanout under replace and
-// kill, merges after patching, the hash table, no trace of a rejected
+// kill, hashcons (nothing to merge on an import; merges after patching),
+// find-or-make, no trace of a rejected
 // speculation, the log format; then the primitives' preconditions abort at
 // their cause.
 RUN: sea-arena-test | FileCheck %s
 CHECK: test: roundtrip ok
 CHECK: test: uses ok
-CHECK: test: merge ok
-CHECK: test: table ok
+CHECK: test: hashcons ok
+CHECK: test: shared ok
 CHECK: test: notrace ok
 CHECK: test: log ok
 CHECK: failures: 0
