@@ -23,6 +23,7 @@
 #include "sea/Expr/ExprMlir.hh"
 #include "sea/Expr/InitialWords.hh"
 #include "sea/Expr/ReadCells.hh"
+#include "sea/Expr/RewriteBench.hh"
 #include "sea/Expr/ScopedMarks.hh"
 #include "sea/Expr/SeaMRules.hh"
 #include "sea/Expr/Smt/Yices2SolverImpl.hh"
@@ -1221,6 +1222,16 @@ static cl::opt<bool> dagStats(
     cl::desc("Print the size of the query as a DAG (vc.dag-size) and the "
              "distinct DAG nodes per operator (vc.dag-op: <op> <n>)"),
     cl::init(false));
+
+static cl::opt<unsigned> rewriteBench(
+    "x-rewrite-bench", cl::Hidden,
+    cl::desc("Measurement only: at the last encoding step (before "
+             "--vc-canonical-sums), rewrite the query N times with a fresh "
+             "rewriter of the --simplify rules (BvRules.hh, no memory rule, "
+             "no premise) and print the times and counters (rwbench.* "
+             "lines; include/sea/Expr/RewriteBench.hh, docs/design/Arena.md). "
+             "The query is not changed. 0: off"),
+    cl::init(0));
 
 static cl::opt<bool> arithStats(
     "arith-stats",
@@ -4346,6 +4357,9 @@ OUTPUT (stdout, `key: value` lines):
   vc.dag-size: <n>                (--dag-stats: distinct nodes of the query
                                   the solver gets; with --smt2 on stderr)
   vc.dag-op: <op> <n>             (--dag-stats: distinct nodes per operator)
+  rwbench.<key>: ...              (--x-rewrite-bench=N, hidden: the
+                                  --simplify rules timed on the query before
+                                  --vc-canonical-sums; docs/design/Arena.md)
   arith.total: ops=<n> attributed=<n> unattributed=<n> locations=<n>
                shared=<n>          (--arith-stats; with --smt2 on stderr:
                                   the distinct bvmul / bvudiv / bvsdiv /
@@ -9424,6 +9438,30 @@ int main(int argc, char **argv) {
         return fail("--vc-defs: two distinct VC constants are both named '" +
                     clash + "'");
       lap("vc-defs");
+    }
+    // --x-rewrite-bench: the baseline of a rewriter at this point
+    // (docs/design/Arena.md, "P0: baseline"); the query is not changed
+    if (rewriteBench) {
+      raw_ostream &os = statOut();
+      const expr::BaseRegistry &bases = vcgen.baseRegistry();
+      size_t basesIn = 0;
+      {
+        expr::ScopedExprSet seen(query->efac(), "rwbench-bases");
+        llvm::SmallVector<expr::ENode *> stack{query.get()};
+        while (!stack.empty()) {
+          expr::ENode *n = stack.pop_back_val();
+          if (!seen.insert(n))
+            continue;
+          if (bases.isBase(expr::Expr(n)))
+            ++basesIn;
+          for (auto it = n->args_begin(), end = n->args_end(); it != end; ++it)
+            stack.push_back(*it);
+        }
+      }
+      os << "rwbench.bases: registered=" << bases.size()
+         << " in-query=" << basesIn << "\n";
+      expr::rwbench::print(
+          os, expr::rwbench::run(efac, bases, query, rewriteBench));
     }
     // canonical linear forms (the last encoding step of the query; exact,
     // docs/design/CanonicalSums.md)

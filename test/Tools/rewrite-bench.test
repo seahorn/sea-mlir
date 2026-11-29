@@ -1,0 +1,30 @@
+# sea-rewrite-bench (include/sea/Expr/RewriteBench.hh, docs/design/Arena.md):
+# every synthetic family exercises the --simplify rules (some rule fires),
+# the result is a normal form (a fresh rewriter fires nothing on it), and
+# every run returns the same term.
+RUN: sea-rewrite-bench --family=sum-chain --scale=20 --reps=2 | FileCheck %s
+RUN: sea-rewrite-bench --family=sum-dag --scale=20 --reps=2 | FileCheck %s
+RUN: sea-rewrite-bench --family=bytes --scale=20 --reps=2 | FileCheck %s
+RUN: sea-rewrite-bench --family=bool --scale=20 --reps=2 | FileCheck %s
+RUN: sea-rewrite-bench --family=ac --scale=20 --reps=2 | FileCheck %s
+RUN: sea-rewrite-bench --family=mixed --scale=200 --reps=2 | FileCheck %s
+CHECK: rwbench.input: family=
+CHECK: rwbench.reps: 2
+CHECK: rwbench.rules-fired: {{[1-9][0-9]*}}
+CHECK: rwbench.deterministic: 1
+CHECK: rwbench.fixpoint-fired: 0
+
+# an SMT-LIB file (z3-parsed)
+RUN: printf '(declare-const x (_ BitVec 8))\n(declare-const y (_ BitVec 8))\n(assert (= (bvadd y (bvadd x #x01)) x))\n' > %t.smt2
+RUN: sea-rewrite-bench %t.smt2 --reps=1 | FileCheck %s --check-prefix=FILE
+FILE: rwbench.input: file=
+FILE: rwbench.reps: 1
+FILE: rwbench.op-before: bvadd
+
+RUN: not sea-rewrite-bench --family=nope 2>&1 | FileCheck %s --check-prefix=BAD
+BAD: unknown family 'nope'
+RUN: not sea-rewrite-bench 2>&1 | FileCheck %s --check-prefix=NONE
+NONE: give either --family=<name> or one SMT-LIB file
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

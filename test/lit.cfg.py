@@ -37,6 +37,7 @@ llvm_config.add_tool_substitutions(
         "sea-vc",
         "sea-seam-export",
         "sea-expr-eval",
+        "sea-rewrite-bench",
     ],
     [sea_tools_dir],
 )

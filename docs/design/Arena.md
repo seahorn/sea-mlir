@@ -4,6 +4,63 @@ Status: experiment. This page records the questions of each stage of an
 arena-based bit-vector rewriter and their answers, starting with the
 baseline it is compared to.
 
+## P0: baseline
+
+The arena rewriter is to be compared with the current rewriter on the same
+input. The first slice to port is the pure bit-vector part of `--simplify`:
+the rules of `include/sea/Expr/BvRules.hh` (extract / concat / extensions,
+AC order, linear equalities, Boolean ite / and / or / impl) and the
+flatten / fold / sort half of SeaM's `add`, run at the place of
+`--vc-canonical-sums`, the last encoding step of the query.
+
+### The driver
+
+`include/sea/Expr/RewriteBench.hh` runs a fresh `SeaMRewriter` with the
+options SeaOpSem uses for `--simplify` without `--seam` (no memory rules,
+no premise, no `cmp.congruence`), `reps` times, each with a new rewriter
+and cache, and reports:
+
+- wall time of `simplify()` per run (median, min, max, first);
+- the counters of the first run: rule calls, firings, cache hits and
+  inserts, cache entries, nodes the factory made, the per-rule counts;
+- distinct nodes per operator before and after, and the sum of arities
+  (`edges`: flattening a shared sum grows it, not the node count);
+- `fixpoint-fired`: the firings of another fresh rewriter on the output
+  (0: the output is a normal form);
+- `deterministic`: every run returned the same node;
+- the process's peak RSS (whole process; not the rewriter's own).
+
+Two front ends:
+
+- `sea-vc --x-rewrite-bench=N` (hidden) runs it on the query right before
+  `--vc-canonical-sums`, in the process that built it, and prints
+  `rwbench.*` lines; the query is not changed (the SMT-LIB is the same,
+  `test/VC/rewrite-bench.mlir`). Its time is part of `vc-time`.
+  `rwbench.bases` counts the registered objects and how many of their
+  terms the query still holds.
+- `sea-rewrite-bench` (not installed) runs it on scaled synthetic families
+  built in the process, or on an SMT-LIB file.
+
+The in-process hook is the measurement; the file path is not faithful.
+BvRules orders AC operands by node id, which is creation order: a query
+read back from `--smt2` has the ids of z3's conversion and its structure
+(z3 prints n-ary `concat` as nested binary ones). On
+`stellar/comm-full-K2`, whose boundary query is a normal form in the
+process (0 firings), the same query read back from `--smt2` fires 124
+rules (80 `bv.concat.flatten`, 43 `bool.and` / `bool.or` reorderings, one
+`bv.eq.order`) and loses 77 nodes.
+
+The synthetic families of `unittests/ExprRewriter` (fig. 7.1) are
+read-over-write chains: with the memory rules off nothing fires on them,
+so the driver has its own families (`sea-rewrite-bench --agent`).
+
+The rules a run counts are those of the rewriter at this point, not only
+BvRules: SeaM's `eq`, `ite`, `neg`, `add` and `sub` rules run first for
+their operators also without memory rules (`SeaMRewriteConfig::doRewrite`),
+so `cmp.*`, `ite.*`, `add.normalize` and the `decide.*` counters appear.
+`decide.pairs` and `decide.memo-hits` count compare decisions, not
+rewrites.
+
 ## Arena core
 
 Code: `include/sea/Expr/Arena/` (`Arena.hh` core, `ArenaLog.hh` log,
