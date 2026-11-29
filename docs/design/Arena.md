@@ -473,7 +473,8 @@ prev: 12 of the 16 bytes per edge).
 
 **The origin map** (an `Expr` per imported node, by node id).
 
-- Cost: about 4% of an import (store plus release) and 8 bytes per node.
+- Cost: 4-7% of an import (about 4% in the profile above: store plus
+  release; 7% measured by building without it) and 8 bytes per node.
   It keeps every input Expr alive for the bridge's life, including terms
   the rewrite removed. Without it, export rebuilds every node through the
   factory: 3.3-3.6x slower (48 -> 171 ms at 319k nodes, 198 -> 726 ms at
@@ -485,8 +486,22 @@ prev: 12 of the 16 bytes per edge).
   never reused, so it needs no reference to stay valid.
 - Change later: easy. One option flag of the bridge; `resolveSort` would
   then need the Expr at import time, when the parent asks for the sort.
-- Recommendation: keep by default (export cost dominates the 4%); offer an
+- Recommendation: keep by default (export cost dominates the 4-7%); offer an
   option without origins if memory of large queries becomes the issue.
+
+**Memo keyed by ENode id** (pages of 4096 `u32` entries, allocated on
+first touch).
+
+- Cost: 16 KiB per touched page. A query that is dense in its factory
+  touches few pages; a sparse query in a large factory can touch one page
+  per imported node, so the worst case is up to 16 KiB per imported node.
+- Depends on it: one factory per bridge. An `ENode` id is local to its
+  factory, so an Expr of another factory would hit a wrong entry; import
+  checks this (`arena.import-factory`).
+- Change later: easy. The memo is private to the bridge; a hash table or
+  a per-query dense renumbering replaces it without a change to the arena.
+- Recommendation: keep; revisit if a sparse query in a large factory shows
+  up in the memory of a run.
 
 **Sort resolution through the type checker** (lazy, for `Opaque` nodes
 under a parent whose sort depends on them).
@@ -568,7 +583,7 @@ no origin map, side tables for `param` and `rank`.
   per bridge, and it is used only when needed. On SeaM queries with many
   selects under concats its cost is unmeasured.
 - **Import cost.** See "Lock-in review": lazy use lists (13%) and no
-  origin map (4%, at 3.3x export cost) are the options left.
+  origin map (4-7%, at 3.3x export cost) are the options left.
 - **Heuristic view (P4).** Read-only accessors exist: `op`, `args`,
   `users`, `fanout`, `orderKey`, `sort`, `rank` (a level upper bound).
   MFFC is not computed yet.
