@@ -1,0 +1,12 @@
+ORACLE: the expensive checks (sea/Support/ExpensiveChecks.h) fire: the IR
+fingerprint changes when an inner op's attribute does, and, in a build with
+-DSEA_EXPENSIVE_CHECKS=ON, ErasedOps reports an erased op and an op nested in
+it (unittests/ExpensiveChecks). A build without them has no listener.
+
+RUN: sea-expensive-checks-test | FileCheck %s
+CHECK: check: fingerprint stable ok
+CHECK: check: fingerprint changes with an attribute ok
+CHECK: failures: 0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -274,6 +274,8 @@ LogicalResult splitProgramAsserts(ModuleOp module, ProgramOp program,
   for (ProgramOp p : module.getOps<ProgramOp>())
     before.insert(p);
   std::string name = program.getSymName().str();
+  assert(!name.empty() && "splitProgramAsserts: a named program (an empty "
+                          "name splits every program)");
   // the parts are the programs the split makes: an input that carries the
   // attribute already (a part of an earlier split) is not one
   program->removeAttr(kSplitAssertAttr);
