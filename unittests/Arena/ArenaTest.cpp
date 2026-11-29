@@ -26,8 +26,8 @@
 //    static_assert: this file would not build otherwise).
 // With one argument, a crash mode that must abort with `arena.<kind>`
 // (lit: `not --crash`): kill-used, replace-cycle, replace-in-speculation.
-// `bench [N]` prints the import / export cost on a synthetic DAG of about N
-// nodes (not run by lit; docs/design/Arena.md quotes it).
+// `bench [N]` prints the import / export cost on a synthetic DAG of about
+// N / 3 Expr nodes (not run by lit; docs/design/Arena.md quotes it).
 //
 //===----------------------------------------------------------------------===//
 
@@ -636,8 +636,9 @@ void testLog() {
 // bench
 //===----------------------------------------------------------------------===//
 
-/// A synthetic DAG of about \p n nodes: byte reassembly of a memory read
-/// chain, sums over shared terms, comparisons; every 8th term a select.
+/// A synthetic DAG for the bench: byte reassembly of a memory read chain,
+/// sums over shared terms, comparisons; every 8th term a select. \p n is a
+/// size knob: the DAG has about n / 3 Expr nodes (bench 100000: 30801).
 Expr synth(ExprFactory &f, unsigned n) {
   Expr arr = op::bind::mkConst(
       mkTerm<std::string>("mem", f),
@@ -691,9 +692,10 @@ int bench(unsigned n) {
   auto ms = [](clock::duration d) {
     return std::chrono::duration<double, std::milli>(d).count();
   };
+  const size_t exprNodes = dagSize(q);
   const int reps = 5;
-  std::vector<double> imp, exp, walk, logged;
-  size_t nodes = 0;
+  std::vector<double> imp, hinted, exp, walk, hc, logged;
+  size_t nodes = 0, edges = 0;
   for (int r = 0; r < reps; ++r) {
     auto t0 = clock::now();
     size_t dag = dagSize(q); // a plain Expr DAG walk, for scale
@@ -706,6 +708,21 @@ int bench(unsigned n) {
     auto t3 = clock::now();
     if (out != q)
       return llvm::errs() << "bench: round trip failed\n", 1;
+    uint32_t merged = A.hashcons(); // the check: nothing to merge
+    auto t4 = clock::now();
+    if (merged != 0)
+      return llvm::errs() << "bench: hashcons merged " << merged << "\n", 1;
+    nodes = A.size();
+    edges = 0;
+    for (uint32_t i = 0; i < A.size(); ++i)
+      edges += A.arity(NodeId(i));
+    // the same import with a size hint (the caller knows the query's size)
+    Arena H;
+    ExprBridge HB(H, f);
+    auto t5 = clock::now();
+    HB.reserve(exprNodes, 2 * exprNodes);
+    HB.importRoot(q);
+    auto t6 = clock::now();
     // the same import with the log on (to a null stream: formatting only)
     llvm::raw_null_ostream sink;
     ArenaLog log(sink);
@@ -713,24 +730,27 @@ int bench(unsigned n) {
     ExprBridge LB(L, f);
     log.setNames(&LB);
     L.setLog(&log);
-    auto t4 = clock::now();
+    auto t7 = clock::now();
     LB.importRoot(q);
     LB.exportRoots();
-    auto t5 = clock::now();
-    logged.push_back(ms(t5 - t4));
+    auto t8 = clock::now();
     walk.push_back(ms(t1 - t0));
     imp.push_back(ms(t2 - t1));
     exp.push_back(ms(t3 - t2));
-    nodes = A.size();
+    hc.push_back(ms(t4 - t3));
+    hinted.push_back(ms(t6 - t5));
+    logged.push_back(ms(t8 - t7));
     (void)dag;
   }
   auto med = [](std::vector<double> v) {
     std::sort(v.begin(), v.end());
     return v[v.size() / 2];
   };
-  llvm::outs() << "bench: expr-nodes=" << dagSize(q) << " arena-nodes=" << nodes
-               << " walk-ms=" << med(walk) << " import-ms=" << med(imp)
-               << " export-ms=" << med(exp)
+  llvm::outs() << "bench: expr-nodes=" << exprNodes << " arena-nodes=" << nodes
+               << " arena-edges=" << edges << " walk-ms=" << med(walk)
+               << " import-ms=" << med(imp)
+               << " import-hinted-ms=" << med(hinted)
+               << " export-ms=" << med(exp) << " hashcons-ms=" << med(hc)
                << " import-export-logged-ms=" << med(logged) << "\n";
   return 0;
 }

@@ -43,13 +43,15 @@ Expr nary(ExprFactory &f, llvm::ArrayRef<Expr> k) {
 }
 } // namespace
 
-/// How an Expr node is imported.
+/// How an Expr node is imported. The children to import are a contiguous
+/// range of the Expr node's arguments: all of them, the operand of an
+/// extract (argument 2) or an extension (argument 0), or none.
 struct ExprBridge::Plan {
-  enum Kind { Mapped, Number, Leaf, Foreign } kind = Foreign;
+  enum Kind : uint8_t { Mapped, Number, Leaf, Foreign } kind = Foreign;
   Op op = Op::Opaque;
+  Sort sort = Sort::unknown(); ///< fixed by the node (ZExt / SExt)
+  uint32_t kidFirst = 0, kidCount = 0;
   uint64_t param = 0;
-  Sort sort = Sort::unknown();         ///< fixed by the node (ZExt / SExt)
-  llvm::SmallVector<unsigned, 4> kids; ///< Expr children to import, in order
 };
 
 ExprBridge::ExprBridge(Arena &arena, ExprFactory &efac)
@@ -60,9 +62,8 @@ void ExprBridge::classify(const Expr &e, Plan &p) const {
   const Operator &o = e->op();
   const size_t n = e->arity();
   auto all = [&] {
-    p.kids.clear();
-    for (unsigned i = 0; i < n; ++i)
-      p.kids.push_back(i);
+    p.kidFirst = 0;
+    p.kidCount = uint32_t(n);
   };
   auto mapped = [&](Op op) {
     const OpInfo &info = opInfo(op);
@@ -185,7 +186,8 @@ void ExprBridge::classify(const Expr &e, Plan &p) const {
           p.kind = Plan::Mapped;
           p.op = Op::Extract;
           p.param = (uint64_t(hi) << 32) | lo;
-          p.kids = {2};
+          p.kidFirst = 2;
+          p.kidCount = 1;
           return;
         }
       }
@@ -197,7 +199,8 @@ void ExprBridge::classify(const Expr &e, Plan &p) const {
         p.kind = Plan::Mapped;
         p.op = isOpX<BZEXT>(e) ? Op::ZExt : Op::SExt;
         p.sort = Sort::bv(op::bv::width(e->arg(1)));
-        p.kids = {0};
+        p.kidFirst = 0;
+        p.kidCount = 1;
         return;
       }
       return all();
@@ -211,8 +214,11 @@ void ExprBridge::classify(const Expr &e, Plan &p) const {
 }
 
 void ExprBridge::setOrigin(NodeId n, const Expr &e) {
-  if (m_origin.size() <= n.v)
+  if (m_origin.size() <= n.v) {
+    if (m_origin.capacity() <= n.v)
+      m_origin.reserve(std::max<size_t>(size_t(n.v) + 1, 2 * m_origin.size()));
     m_origin.resize(size_t(n.v) + 1);
+  }
   Expr &o = m_origin[n.v];
   // import makes a new node per Expr node (mk does not look up)
   if (o)
@@ -256,11 +262,8 @@ NodeId ExprBridge::importOpaque(const Expr &e, llvm::ArrayRef<NodeId> kids) {
   return m_arena.mk(Op::Opaque, Sort::unknown(), opKey(e), kids);
 }
 
-NodeId ExprBridge::build(const Expr &e, Plan &p) {
-  // p.kids now holds arena ids (as uint32) of the imported children
-  llvm::SmallVector<NodeId, 4> kids;
-  for (unsigned k : p.kids)
-    kids.push_back(NodeId(k));
+NodeId ExprBridge::build(const Expr &e, const Plan &p,
+                         llvm::ArrayRef<NodeId> kids) {
   switch (p.kind) {
   case Plan::Leaf:
     return importLeafAtom(e);
@@ -281,8 +284,11 @@ NodeId ExprBridge::build(const Expr &e, Plan &p) {
     s = m_arena.inferSort(p.op, kids, p.param);
   }
   if (!s.known()) {
-    // still unknown: keep the node as it is, every child imported
+    // still unknown: keep the node as it is, every child imported (the
+    // nested import may move the caller's storage of kids: copy them)
     ++m_stats.fallback;
+    llvm::SmallVector<NodeId, 4> taken(kids.begin(), kids.end());
+    kids = taken;
     llvm::SmallVector<NodeId, 4> all;
     size_t j = 0;
     for (unsigned i = 0; i < e->arity(); ++i) {
@@ -301,16 +307,32 @@ NodeId ExprBridge::build(const Expr &e, Plan &p) {
 }
 
 NodeId ExprBridge::memoFind(const ENode *e) {
-  auto it = m_memo.find(e);
-  if (it == m_memo.end())
+  const unsigned id = e->getId();
+  const size_t page = id >> kMemoPageBits;
+  if (page >= m_memo.size() || !m_memo[page])
+    return NodeId();
+  uint32_t &slot = m_memo[page][id & (kMemoPage - 1)];
+  if (slot == NodeId::kNone)
     return NodeId();
   // the node the Expr was imported to, followed through replaces and merges
   // (a = b facts and congruence); a chain that ends at a killed node is a
   // miss: the Expr is imported again as a fresh node, equal by congruence
-  NodeId n = m_arena.find(it->second);
+  NodeId n = m_arena.find(NodeId(slot));
   if (n.valid())
-    it->second = n;
+    slot = n.v;
   return n;
+}
+
+void ExprBridge::memoSet(const ENode *e, NodeId n) {
+  const unsigned id = e->getId();
+  const size_t page = id >> kMemoPageBits;
+  if (page >= m_memo.size())
+    m_memo.resize(page + 1);
+  if (!m_memo[page]) {
+    m_memo[page].reset(new uint32_t[kMemoPage]);
+    std::fill_n(m_memo[page].get(), kMemoPage, NodeId::kNone);
+  }
+  m_memo[page][id & (kMemoPage - 1)] = n.v;
 }
 
 NodeId ExprBridge::import(const Expr &root) {
@@ -318,44 +340,54 @@ NodeId ExprBridge::import(const Expr &root) {
     fatalArena("import-in-speculation", "import while a speculation is open");
   if (NodeId hit = memoFind(root.get()); hit.valid())
     return hit;
+  // An explicit stack of frames; the arena ids of imported children go to
+  // one shared stack (m_kids), a frame's from kidBase up. Frames hold no
+  // vector of their own, so pushing one copies a few words.
   struct Frame {
     Expr e;
     Plan plan;
-    unsigned next = 0;
-    llvm::SmallVector<unsigned, 4> done; ///< arena ids of imported kids
+    uint32_t next;    ///< the next child to visit (an Expr argument index)
+    uint32_t kidBase; ///< the frame's children start here in m_kids
   };
   llvm::SmallVector<Frame, 32> stack;
+  const size_t base = m_kids.size(); // a nested import (fallback) keeps it
   auto push = [&](const Expr &e) {
-    stack.emplace_back();
-    stack.back().e = e;
-    classify(e, stack.back().plan);
+    Frame &f = stack.emplace_back();
+    f.e = e;
+    classify(e, f.plan);
+    f.next = f.plan.kidFirst;
+    f.kidBase = uint32_t(m_kids.size());
   };
   push(root);
   NodeId result;
   while (!stack.empty()) {
     Frame &f = stack.back();
-    if (f.next < f.plan.kids.size()) {
-      Expr c = f.e->arg(f.plan.kids[f.next++]);
-      if (NodeId hit = memoFind(c.get()); hit.valid()) {
-        f.done.push_back(hit.v);
+    if (f.next < f.plan.kidFirst + f.plan.kidCount) {
+      ENode *c = f.e->arg(f.next++);
+      if (NodeId hit = memoFind(c); hit.valid()) {
+        m_kids.push_back(hit);
         continue;
       }
-      push(c); // invalidates f
+      push(Expr(c)); // invalidates f
       continue;
     }
-    f.plan.kids = f.done;
     const uint32_t before = m_arena.size();
-    NodeId n = build(f.e, f.plan);
+    NodeId n = build(f.e, f.plan,
+                     llvm::ArrayRef<NodeId>(m_kids.data() + f.kidBase,
+                                            m_kids.size() - f.kidBase));
     if (m_arena.size() != before)
       ++m_stats.imported;
     setOrigin(n, f.e);
-    m_memo[f.e.get()] = n; // new, or in place of a killed node
+    memoSet(f.e.get(), n); // new, or in place of a killed node
+    m_kids.resize(f.kidBase);
     stack.pop_back();
     if (stack.empty())
       result = n;
     else
-      stack.back().done.push_back(n.v);
+      m_kids.push_back(n);
   }
+  (void)base;
+  assert(m_kids.size() == base && "import leaves the kid stack as it was");
   return result;
 }
 

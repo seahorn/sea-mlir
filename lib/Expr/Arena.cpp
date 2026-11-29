@@ -243,6 +243,8 @@ void Arena::checkMk(Op op, Sort s, llvm::ArrayRef<NodeId> as) const {
       fatalArena("tentative-arg",
                  "mk: a tentative node outside its speculation", a.v);
   }
+  if (!m_paranoid && op != Op::Num && op != Op::True && op != Op::False)
+    return; // sorts of arguments: paranoid only
   auto bad = [&](const char *why) {
     fatalArena("sort", std::string("mk: ") + info.name + ": " + why);
   };
@@ -631,7 +633,23 @@ void Arena::forward(uint32_t from, uint32_t to) {
   m_forward[from] = to;
 }
 
-NodeId Arena::find(NodeId n) {
+void Arena::reserve(size_t nodes, size_t edges) {
+  m_op.reserve(nodes);
+  m_flags.reserve(nodes);
+  m_sort.reserve(nodes);
+  m_param.reserve(nodes);
+  m_argBegin.reserve(nodes);
+  m_arity.reserve(nodes);
+  m_fanout.reserve(nodes);
+  m_orderKey.reserve(nodes);
+  m_firstUse.reserve(nodes);
+  m_edgeTarget.reserve(edges);
+  m_edgeUser.reserve(edges);
+  m_useNext.reserve(edges);
+  m_usePrev.reserve(edges);
+}
+
+NodeId Arena::findSlow(NodeId n) {
   if (n.v >= size())
     fatalArena("dead-arg", "find of an unknown node", n.v);
   uint32_t x = n.v;

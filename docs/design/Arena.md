@@ -80,8 +80,12 @@ below a `select` reaches the `select`'s users.
 nodes only n used), one `x` each.
 
 `mk` does not normalize. It checks the arity, that the arguments are live,
-and that the argument sorts fit the operator (an argument of unknown sort
-passes). A smart constructor is a rule with its own `e`.
+the sort of a leaf and an extract's bounds. Under `setParanoid(true)` it also
+checks that the argument sorts fit the operator (an argument of unknown sort
+passes). A smart constructor is a rule with its own `e`. The liveness check
+stays on in every mode: a dead argument would corrupt the use lists. The
+sort checks cost about 3% of an import and are a caller's bug, not an input
+error, except for ill-sorted Expr input (see "Import and export").
 
 `replace` takes a `Reason`: a `Rule` (an explicit wrapper of a rule name,
 an untrusted label) and the facts it rests on (hints: ids of earlier `e`
@@ -235,8 +239,12 @@ followed by `x` steps. Trimming them is P5's backward pass.
 `ExprBridge` is the only arena code that sees Expr. Export is the only code
 that makes Expr nodes.
 
-Import memoizes per `ENode`, so Expr sharing becomes arena sharing. It
-walks with an explicit stack. Dispatch is on `Operator::getFamilyId()` and
+Import memoizes per `ENode`, so Expr sharing becomes arena sharing. The
+memo is keyed by the `ENode` id (factory-local, never reused) in pages of
+4096 entries allocated on first use, so no entry names another Expr and no
+hash table is probed. It walks with an explicit stack of small frames; the
+ids of imported children go to one shared stack. `ExprBridge::reserve(nodes,
+edges)` takes a size hint from a caller that knows the query's size. Dispatch is on `Operator::getFamilyId()` and
 the family's kind field (`BoolOp`, `CompareOp`, `BindOp`, `BvOp`):
 
 - the operators above map to their arena node. Extract bounds and extension
@@ -263,8 +271,8 @@ Sorts:
 
 Import asks only when a parent's sort depends on it, for example a concat
 of selects. A known operator whose sort still cannot be inferred is
-imported as `Opaque`. An ill-sorted Expr input that the sort check of `mk`
-rejects stops the process (`arena.sort`). The VC's own type check
+imported as `Opaque`. An ill-sorted Expr input stops the process (`arena.sort`)
+only under `setParanoid(true)`; otherwise it is imported as it is. The VC's own type check
 (`--vc-typecheck`) is where such input is diagnosed; the arena does not
 repair it.
 

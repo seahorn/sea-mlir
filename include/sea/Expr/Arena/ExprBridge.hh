@@ -65,6 +65,12 @@ public:
   /// The node of \p e (memoized; a hit is followed through replaces and
   /// merges, a killed one is imported again). Not inside a speculation.
   NodeId import(const Expr &e);
+  /// Reserves room for an import of about \p nodes Expr nodes with \p edges
+  /// arguments in all (a hint; growth is geometric without it).
+  void reserve(size_t nodes, size_t edges) {
+    m_arena.reserve(nodes, edges);
+    m_origin.reserve(m_arena.size() + nodes);
+  }
   /// import(e) as a root of the arena: the root's index.
   unsigned importRoot(const Expr &e) { return m_arena.addRoot(import(e)); }
 
@@ -103,7 +109,13 @@ private:
 
   Arena &m_arena;
   ExprFactory &m_efac;
-  llvm::DenseMap<const ENode *, NodeId> m_memo;
+  /// The memo: ENode id -> arena node, in pages of kMemoPage entries
+  /// allocated on first use (Expr ids are factory-local and never reused,
+  /// so an entry never names another Expr; the pages a query touches are
+  /// about its id range, not the factory's).
+  static constexpr unsigned kMemoPageBits = 12, kMemoPage = 1u << kMemoPageBits;
+  std::vector<std::unique_ptr<uint32_t[]>> m_memo;
+  std::vector<NodeId> m_kids; ///< import: arena ids of finished children
   std::vector<Expr> m_origin; ///< by node id
   std::vector<Expr> m_atoms;  ///< by atom key
   llvm::DenseMap<const ENode *, uint32_t> m_atomKey;
@@ -114,10 +126,11 @@ private:
 
   struct Plan;
   void classify(const Expr &e, Plan &p) const;
-  NodeId build(const Expr &e, Plan &p);
+  NodeId build(const Expr &e, const Plan &p, llvm::ArrayRef<NodeId> kids);
   uint32_t atomKey(const Expr &e);
   uint32_t opKey(const Expr &e);
   NodeId memoFind(const ENode *e);
+  void memoSet(const ENode *e, NodeId n);
   NodeId importLeafAtom(const Expr &e);
   NodeId importOpaque(const Expr &e, llvm::ArrayRef<NodeId> kids);
   void setOrigin(NodeId n, const Expr &e);

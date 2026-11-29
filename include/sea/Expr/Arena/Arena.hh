@@ -270,8 +270,9 @@ public:
   /// No lookup: a live node of the same structure is not reused (mkShared
   /// does that). No normalization: mk builds exactly what it is given (a
   /// smart constructor is a rule with its own e). Checks the arity, that the
-  /// arguments are live, and for the operators of the core that the argument
-  /// sorts fit (arguments of unknown sort pass).
+  /// arguments are live, the sort of a leaf and an extract's bounds; with
+  /// setParanoid(true) also, for the operators of the core, that the
+  /// argument sorts fit (arguments of unknown sort pass).
   NodeId mk(Op op, Sort s, uint64_t param, llvm::ArrayRef<NodeId> args);
   /// Find-or-make: a live node of that structure if there is one (the one
   /// with the smallest order key), else mk. Exact without an index: a node
@@ -320,7 +321,15 @@ public:
   /// hashcons merges that forwarded it (a = b facts and congruence), or none
   /// if that chain ends at a killed node. A replace onto a forwarded node
   /// drops that node's forward (it is a representative again).
-  NodeId find(NodeId n);
+  NodeId find(NodeId n) {
+    if (LLVM_LIKELY(m_forward.empty() && n.v < size()))
+      return alive(n) ? n : NodeId();
+    return findSlow(n);
+  }
+
+  /// Reserves room for \p nodes more node rows and \p edges argument slots
+  /// in total (a hint: import of a query of known size).
+  void reserve(size_t nodes, size_t edges);
 
   /// Removes \p n (logged x). Requires: live, fanout 0 (not a root).
   void kill(NodeId n);
@@ -359,7 +368,8 @@ public:
   ArenaLog *log() const { return m_log; }
   /// Logs q: the roots at start and now (closes a round).
   void logQuery();
-  /// Expensive checks in the primitives (replace: b does not depend on a).
+  /// Expensive checks in the primitives (mk: argument sorts; replace: b does
+  /// not depend on a).
   void setParanoid(bool b) { m_paranoid = b; }
 
   /// The invariants of the table (tests): edges, use lists and fanouts
@@ -445,6 +455,7 @@ private:
   void killRaw(uint32_t n);
   /// moves every use of \p from (edges, root slots) to \p to
   void redirect(uint32_t from, uint32_t to);
+  NodeId findSlow(NodeId n);
   /// records that \p from now stands for \p to (find)
   void forward(uint32_t from, uint32_t to);
   bool reaches(uint32_t from, uint32_t target) const;
