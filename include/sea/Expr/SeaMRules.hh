@@ -470,26 +470,32 @@ public:
   /// a term the type checker gives neither sort (ill-sorted, or an operator
   /// with no sort rule), and for a width-0 term. sub.self, diff.self and
   /// incongruent check for 0 (no rewrite) before building at this width.
-  unsigned widthOf(const Expr &e) const {
-    unsigned w;
-    if (op::bv::isBvNum(e, w))
-      return w;
-    if (op::bv::isBvConst(e))
-      return op::bv::widthBvConst(e);
-    // a pointer constant: its sort; a node: its base (S2e; the eraser asks
-    // for the width of a node whose base is already erased, which does not
-    // type-check)
-    if (op::ptr::isPtrConst(e))
-      return op::ptr::width(bind::rangeTy(e->first()));
-    if (op::ptr::isSegment(e))
-      return op::bv::widthBvNum(op::ptr::segmentBase(e));
-    if (op::ptr::isPtrIndex(e))
-      return widthOf(op::ptr::base(e));
-    if (isOpX<BADD>(e) || isOpX<BSUB>(e) || isOpX<PTR_DIFF>(e) ||
-        op::ptr::isMarker(e) || isOpX<OFFSET>(e))
-      return widthOf(e->arg(0));
-    if (isOpX<ITE>(e))
-      return widthOf(e->arg(1));
+  /// A loop down one argument (an ite chain or a sum is as deep as the
+  /// program).
+  unsigned widthOf(Expr e) const {
+    while (true) {
+      unsigned w;
+      if (op::bv::isBvNum(e, w))
+        return w;
+      if (op::bv::isBvConst(e))
+        return op::bv::widthBvConst(e);
+      // a pointer constant: its sort; a node: its base (S2e; the eraser asks
+      // for the width of a node whose base is already erased, which does not
+      // type-check)
+      if (op::ptr::isPtrConst(e))
+        return op::ptr::width(bind::rangeTy(e->first()));
+      if (op::ptr::isSegment(e))
+        return op::bv::widthBvNum(op::ptr::segmentBase(e));
+      if (op::ptr::isPtrIndex(e))
+        e = op::ptr::base(e);
+      else if (isOpX<BADD>(e) || isOpX<BSUB>(e) || isOpX<PTR_DIFF>(e) ||
+               op::ptr::isMarker(e) || isOpX<OFFSET>(e))
+        e = e->arg(0);
+      else if (isOpX<ITE>(e))
+        e = e->arg(1);
+      else
+        break;
+    }
     // One checker per Rules: its cache persists across calls. A fresh one
     // per call re-typed the whole memory chain under every select (each
     // pullIteNode / row call), quadratic on long store chains.
@@ -655,6 +661,9 @@ public:
   /// \p e with the nodes of its ite tree (ites, then a node) replaced by
   /// their flat forms: what the old lowering had at that position. \p e
   /// itself when there is none. Memoized per node.
+  /// Iterative (an ite chain is as deep as the program's merges): a
+  /// post-order walk, the then branch before the else branch, so the flat
+  /// forms and the new ites are made in the order of the recursive walk.
   Expr flatDeep(const Expr &e) const {
     if (op::ptr::isPtrIndex(e))
       return flat(e);
@@ -663,11 +672,40 @@ public:
     auto it = m_flatDeepMemo.find(e.get());
     if (it != m_flatDeepMemo.end())
       return it->second;
-    Expr t = flatDeep(e->arg(1)), f = flatDeep(e->arg(2));
-    Expr res = t == e->arg(1) && f == e->arg(2) ? e : mk<ITE>(e->arg(0), t, f);
-    m_flatPin.push_back(e);
-    m_flatDeepMemo.emplace(e.get(), res);
-    return res;
+    // an ite whose branches are being done: branch[k] is the result of its
+    // argument 1 + k, for k < next
+    struct Frame {
+      explicit Frame(const Expr &ite) : ite(ite) {}
+      Expr ite;
+      Expr branch[2];
+      unsigned next = 0;
+    };
+    llvm::SmallVector<Frame, 16> stack;
+    stack.emplace_back(e);
+    while (true) {
+      Frame &top = stack.back();
+      if (top.next < 2) {
+        const Expr &b = top.ite->arg(1 + top.next);
+        if (isOpX<ITE>(b) && !m_flatDeepMemo.count(b.get())) {
+          stack.emplace_back(b); // invalidates top
+          continue;
+        }
+        // not recursive: a node, a done ite or a term with no ite
+        top.branch[top.next++] = flatDeep(b);
+        continue;
+      }
+      const Expr &x = top.ite;
+      Expr res = top.branch[0] == x->arg(1) && top.branch[1] == x->arg(2)
+                     ? x
+                     : mk<ITE>(x->arg(0), top.branch[0], top.branch[1]);
+      m_flatPin.push_back(x);
+      m_flatDeepMemo.emplace(x.get(), res);
+      stack.pop_back();
+      if (stack.empty())
+        return res;
+      Frame &parent = stack.back();
+      parent.branch[parent.next++] = std::move(res);
+    }
   }
 
   /// Equal terms modulo nodes: the same term, or the same old term (a node

@@ -32,6 +32,8 @@
 #include "sea/Expr/Smt/Yices2SolverImpl.hh"
 #include <boost/functional/hash.hpp>
 
+#include "../Common/SmallStack.h"
+
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstdlib>
@@ -972,22 +974,29 @@ void testArm() {
     CHECK(v4 && !isOpX<TRUE>(c4),
           "out-of-bounds interval: violation, condition built");
   }
-  // a deep ite chain under a sum: the condition is built iteratively
-  {
-    constexpr unsigned kDepth = 30000;
-    Expr chain = F.o5;
-    for (unsigned k = 0; k < kDepth; ++k) {
-      Expr cnd = op::bind::boolConst(
-          mkTerm<std::string>("deep" + std::to_string(k), F.efac));
-      chain = mk<ITE>(cnd, k % 2 ? F.o1 : F.o2, chain);
-    }
-    SeaMRewriter rw(F.efac, F.reg, P1());
-    bool v = false;
-    Expr cond = rw.rules().inBounds(F.add({chain, F.x}), 4, v);
-    CHECK(!isOpX<TRUE>(cond), "deep chain: condition");
-    Expr plain = rw.rules().inBounds(chain, 4, v);
-    CHECK(isOpX<TRUE>(plain) && !v, "deep chain of bases: nothing to assume");
-  }
+  // a deep ite chain under a sum: the condition is built iteratively (on a
+  // small stack: a walk that recurses per ite level overflows it). The chain
+  // in the else branch at every level, in the then branch, and alternating
+  // (a walk that loops down one branch recurses on the other).
+  enum class Nest { Else, Then, Alternate };
+  for (Nest nest : {Nest::Else, Nest::Then, Nest::Alternate})
+    sea::test::runOnSmallStack([&] {
+      constexpr unsigned kDepth = 30000;
+      Expr chain = F.o5;
+      for (unsigned k = 0; k < kDepth; ++k) {
+        Expr cnd = op::bind::boolConst(
+            mkTerm<std::string>("deep" + std::to_string(k), F.efac));
+        const Expr &leaf = k % 2 ? F.o1 : F.o2;
+        bool inThen = nest == Nest::Then || (nest == Nest::Alternate && k % 2);
+        chain = inThen ? mk<ITE>(cnd, chain, leaf) : mk<ITE>(cnd, leaf, chain);
+      }
+      SeaMRewriter rw(F.efac, F.reg, P1());
+      bool v = false;
+      Expr cond = rw.rules().inBounds(F.add({chain, F.x}), 4, v);
+      CHECK(!isOpX<TRUE>(cond), "deep chain: condition");
+      Expr plain = rw.rules().inBounds(chain, 4, v);
+      CHECK(isOpX<TRUE>(plain) && !v, "deep chain of bases: nothing to assume");
+    });
 }
 
 //===----------------------------------------------------------------------===//
