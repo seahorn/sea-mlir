@@ -115,6 +115,11 @@ as UNSUPPORTED. A test that needs Yices for one RUN line only uses
   over long hand-written lists: they follow the code when it changes.
 - Coverage, not test count, is the measure: a new test should cover
   something no other test covers.
+- Deep terms (an ite, store or sum chain as deep as a large VC) run on a
+  small fixed stack, so a walk that recurses once per level fails on every
+  build, not only under a sanitizer: `sea::test::runOnSmallStack`
+  (`unittests/Common/SmallStack.h`, 512 KiB) in a unit test, `ulimit -s`
+  before the tool's RUN line in a lit test (`VC/deep-cfg.test`).
 
 ## SeaHorn parity (not a lit test)
 

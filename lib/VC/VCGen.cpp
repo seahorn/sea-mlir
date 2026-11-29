@@ -91,23 +91,32 @@ LogicalResult verifyBmcForm(ProgramOp program) {
         }
   }
 
-  // Loop-free: no edge closes a cycle (DFS colors).
-  llvm::DenseMap<Block *, int> color; // 1 on stack, 2 done
-  std::function<bool(Block *)> dfs = [&](Block *b) {
-    color[b] = 1;
-    for (Block *s : b->getSuccessors()) {
+  // Loop-free: no edge closes a cycle (DFS colors). Iterative: a path of
+  // the program is as long as its unrolling. A frame is a block on the DFS
+  // path and the index of its next successor.
+  if (!body.empty()) {
+    llvm::DenseMap<Block *, int> color; // 1 on stack, 2 done
+    SmallVector<std::pair<Block *, unsigned>> path{{&body.front(), 0}};
+    color[&body.front()] = 1;
+    while (!path.empty()) {
+      auto &[b, next] = path.back();
+      if (next == b->getNumSuccessors()) {
+        color[b] = 2;
+        path.pop_back();
+        continue;
+      }
+      Block *s = b->getSuccessor(next++);
       if (color.lookup(s) == 1) {
         b->getTerminator()->emitError("BMC form: the program has a loop");
-        return false;
+        ok = false;
+        break;
       }
-      if (!color.count(s) && !dfs(s))
-        return false;
+      if (!color.count(s)) {
+        color[s] = 1;
+        path.push_back({s, 0}); // invalidates b, next
+      }
     }
-    color[b] = 2;
-    return true;
-  };
-  if (!body.empty() && !dfs(&body.front()))
-    ok = false;
+  }
 
   return success(ok);
 }
