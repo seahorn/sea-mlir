@@ -1,0 +1,109 @@
+// utils/arena-check.py, the forward checker of arena logs
+// (docs/design/Arena.md, "Forward checker"). Logs of sea-arena-test
+// scenarios check against their input and output queries (SMT-LIB dumps as
+// sea-vc --smt2 prints them); hand mutations of a log or a dump
+// (Inputs/arena-mutate.py) are rejected, each for its own reason.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+DEFINE: %{mut} = %python %S/Inputs/arena-mutate.py
+
+// round trip: no rewrite, the output query is the input query; also with
+// n-ary sums in the dumps, and with foreign operators (bound by name)
+RUN: sea-arena-test emit roundtrip %t/rt
+RUN: %{chk} %t/rt.log --input %t/rt.in.smt2 --output %t/rt.out.smt2 | FileCheck %s --check-prefix=OK
+RUN: sea-arena-test emit roundtrip %t/rtn nary
+RUN: %{chk} %t/rtn.log --input %t/rtn.in.smt2 --output %t/rtn.out.smt2 | FileCheck %s --check-prefix=OK
+RUN: sea-arena-test emit foreign %t/fo
+RUN: %{chk} %t/fo.log --input %t/fo.in.smt2 --output %t/fo.out.smt2 | FileCheck %s --check-prefix=OK
+OK: steps: d={{[0-9]+}} e=0 x=0
+OK: bound: input=
+OK: claim: input <=> output
+OK: verdict: ok
+
+// a merge cascade after an eval fold (-1 + 2 = 1, numerals as written):
+// two merges arrive as x steps of used nodes; the output roots bind through
+// the derived patches
+RUN: sea-arena-test emit merge %t/m
+RUN: %{chk} %t/m.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=MERGE
+MERGE: steps: d={{[0-9]+}} e=1 x={{[0-9]+}} merges=2
+MERGE: rule.eval: 1
+MERGE: unchecked: 0
+MERGE: verdict: ok
+
+// rejected speculations show as d steps then x steps; the committed
+// candidate's fold checks
+RUN: sea-arena-test emit speculation %t/s
+RUN: %{chk} %t/s.log --input %t/s.in.smt2 --output %t/s.out.smt2 | FileCheck %s --check-prefix=MERGE
+
+// a rule label without a rule class: rejected, unless trusted by name
+// (then partial, counted)
+RUN: sea-arena-test emit rule %t/r
+RUN: not %{chk} %t/r.log --input %t/r.in.smt2 --output %t/r.out.smt2 | FileCheck %s --check-prefix=RULE
+RULE: error: [e.rule-unknown] line {{[0-9]+}} e 0: rule bv.comm has no rule class
+RULE: verdict: rejected
+RUN: %{chk} %t/r.log --input %t/r.in.smt2 --output %t/r.out.smt2 --allow-unchecked bv.comm | FileCheck %s --check-prefix=TRUST
+TRUST: unchecked: 1 bv.comm=1
+TRUST: claim: input <=> output
+TRUST: verdict: partial
+
+// the log alone: partial
+RUN: %{chk} %t/m.log --unbound | FileCheck %s --check-prefix=UNB
+UNB: bound: no
+UNB: verdict: partial
+
+// an explicit cong step that follows by congruence checks; one that does
+// not is rejected
+RUN: %{mut} %t/m.log cong-ok > %t/cong-ok.log
+RUN: %{chk} %t/cong-ok.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=CONG
+CONG: rule.cong: 1
+CONG: verdict: ok
+RUN: %{mut} %t/m.log cong-bad > %t/cong-bad.log
+RUN: not %{chk} %t/cong-bad.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=CONGBAD
+CONGBAD: error: [e.cong] line {{[0-9]+}} e 100: rule cong [cong]: argument 0 differs
+
+// a wrong e: the fold's right side is 7
+RUN: %{mut} %t/m.log wrong-e > %t/wrong-e.log
+RUN: not %{chk} %t/wrong-e.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=WRONGE
+WRONGE: error: [e.eval] line {{[0-9]+}} e 0: rule eval.fold [eval]: a = node {{[0-9]+}} (bvadd bv8) evaluates to 1, b = node {{[0-9]+}} (num bv8) to 7
+
+// a reference to a killed node
+RUN: %{mut} %t/m.log ref-after-x > %t/ref.log
+RUN: not %{chk} %t/ref.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=REF
+REF: error: [d.dead-arg] line {{[0-9]+}} d {{[0-9]+}}: argument 0 was killed at line
+
+// q with an output root not equal to its input root
+RUN: %{mut} %t/m.log q-mismatch > %t/qm.log
+RUN: not %{chk} %t/qm.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=QM
+QM: error: [q.class] line {{[0-9]+}} q: root 0: input {{[0-9]+}} and output {{[0-9]+}} are not equal by the log
+
+// a forged d that redefines an id
+RUN: %{mut} %t/m.log redefine > %t/redef.log
+RUN: not %{chk} %t/redef.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=REDEF
+REDEF: error: [d.redefined] line {{[0-9]+}} d {{[0-9]+}}: node {{[0-9]+}} is already defined at line
+
+// merges without the e that justified them: not congruence consequences
+RUN: %{mut} %t/m.log merge-not-cong > %t/nocong.log
+RUN: not %{chk} %t/nocong.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=NOCONG
+NOCONG: error: [x.merge] line {{[0-9]+}} x {{[0-9]+}}: node {{[0-9]+}} is used (by {{.*}}) and no live node has its current structure
+
+// congruence through a foreign operator that d steps give two sorts
+RUN: %{mut} %t/m.log opaque-sort > %t/osort.log
+RUN: not %{chk} %t/osort.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=OSORT
+OSORT: error: [e.sort] line {{[0-9]+}} d {{[0-9]+}}: nodes {{[0-9]+}} (bv16) and {{[0-9]+}} (bv8) are equal by the log but of different sorts
+
+// input roots not bound to the input query: a changed input dump, and q
+// roots that no longer name the input (its pairs still check)
+RUN: %{mut} %t/m.in.smt2 dump-in > %t/bad.in.smt2
+RUN: not %{chk} %t/m.log --input %t/bad.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=BINDIN
+RUN: %{mut} %t/m.log q-in-root > %t/qin.log
+RUN: not %{chk} %t/qin.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=BINDIN
+BINDIN: error: [q.bind-in] line {{[0-9]+}} q: the input roots of q are not the input query
+BINDIN: detail: only in the
+BINDIN: verdict: rejected
+
+// the output query is not the log's output (the input dump given)
+RUN: not %{chk} %t/m.log --input %t/m.in.smt2 --output %t/m.in.smt2 | FileCheck %s --check-prefix=BINDOUT
+BINDOUT: error: [q.bind-out] line {{[0-9]+}} q: the output roots of q are not the output query
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

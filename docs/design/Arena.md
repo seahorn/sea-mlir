@@ -587,3 +587,240 @@ no origin map, side tables for `param` and `rank`.
 - **Heuristic view (P4).** Read-only accessors exist: `op`, `args`,
   `users`, `fanout`, `orderKey`, `sort`, `rank` (a level upper bound).
   MFFC is not computed yet.
+
+## Forward checker
+
+Code: `utils/arena-check.py` (Python 3, standard library only; `--agent`
+prints its guide). Tests: `test/Expr/arena-check.test` (logs and dumps of
+`sea-arena-test emit <scenario>`, and hand mutations of them by
+`test/Expr/Inputs/arena-mutate.py`), `test/Expr/arena-check-eval.test` (the
+`eval` arithmetic against z3).
+
+The checker replays a log in order and then checks its claim against the
+input and output queries, which it reads from their SMT-LIB dumps. Verdict
+`ok` means: the output query is equivalent to the input query, that is, the
+same assignments of the free symbols satisfy both.
+
+### Trust base
+
+Trusted: `arena-check.py` only. That is the log reader, the union-find with
+congruence closure, the derivation of patches, the rule classes, the
+SMT-LIB reader and the canonical form of the binding.
+
+Not trusted: the arena, import and export, the rewriter's rules and
+heuristics, rule labels, the sorts written in `d` steps (checked), and the
+root lists of `q` (checked against the dumps). The dumps are the queries
+the claim is about. `sea-arena-test emit` prints them through
+`Solver::to_smt_lib`, the path of `sea-vc --smt2`.
+
+### State and steps
+
+The checker keeps:
+
+- the nodes: each `d` step's operator, sort, parameter and arguments,
+  immutable;
+- the killed nodes;
+- a union-find over node ids, closed under congruence: a signature table
+  keyed on (operator, parameter, find(arguments)) and a use list per class.
+  Derived equalities are not logged, as a DRUP checker derives units;
+- the current structure: each live node's current arguments and each
+  node's live users. The checker derives the arena's patches instead of
+  reading them (below);
+- the stated facts (`e` ids).
+
+| step | check | effect |
+|---|---|---|
+| `d n` | n not defined before; known operator and arity; arguments defined and not killed; sorts fit the operator (an argument of unknown sort `?` passes) | node n; congruence may merge its class with an equal node's |
+| `e f a b` | a, b defined and not killed; f new; hints are earlier facts; equal sorts where known; the rule class holds | union(a, b); every current use of a becomes a use of b |
+| `x n` | n defined and not killed; if n still has users, a live node v with n's current structure exists, and n and v are congruent | n's users move to v (a merge); n is killed |
+| `q in out` | the last step; equal lengths; every output root live; in_i and out_i in one class; both root lists bind to the dumps | the claim |
+
+The parameter in a signature is the value mod 2^w for a numeral, so `-1`
+and `255` of sort bv8 are one class. It is the (name, sort) pair for an
+atom and the name for a foreign operator. `iff` has the signature of `=`.
+Structurally equal `d` nodes therefore fall into one class by congruence.
+The checker does not assume that `d` nodes are distinct or that hashing
+merged them, so it accepts logs with or without a hash-consing pass.
+
+`x` retracts nothing: a killed node stays in its class, so `q` may name a
+killed input root. After `x n`, a `d`, `e` or `q.out` reference to n is
+rejected.
+
+### Patches and merges
+
+The arena moves every use of a to b after `replace(a, b)` and logs nothing
+for it. A merge (the hash-consing pass) logs one `x` for the absorbed node. The checker derives both:
+
+- after `e a b`, it moves every current use of a to b. This is sound because
+  the fact a = b is now proved, so each current argument stays in the
+  class of the argument its `d` step named;
+- at `x n` while n has users, it looks up a live node v with n's current
+  structure (operator, parameter, current argument ids). Its signature is
+  then n's, so congruence has already put n and v in one class (checked).
+  The checker moves n's users to v. If there is no such v, the step fails
+  `x.merge`: the merge is not a congruence consequence.
+
+Current arguments are equal to the `d` arguments by the proved facts, so the
+current structure of an output root is a concrete term equal to that root.
+The checker never needs the arena's own hash table or merge order. If
+several live nodes have the structure, any one is a correct target.
+
+### Binding the log to the queries
+
+What binds the log to the query is the checker's own reading of both dumps:
+
+- the input roots' `d` structure must be the input dump's query;
+- the output roots' current structure must be the output dump's query;
+- each input root must be in the class of its output root.
+
+Two root lists are compared as conjunctions. Each side is put in a canonical
+form, and its set of conjuncts must equal the dump's set. The dump's
+conjuncts are the arguments of the top-level `and` of its asserts; the
+log's are the roots. The constant `true` is dropped. A root that is not
+Boolean fails `q.not-bool`: a query's roots are its assertions.
+
+The comparison is on concrete terms, not in the union-find, because of
+z3's printer. With `pp.flat_assoc` (on by default) it prints a nested
+application of an associative operator flattened into its parent, but only
+when the child is not shared. So the nesting in a dump depends on sharing.
+Flattening is fine on concrete terms. It does not commute with congruence
+across a patch, though: after `s := t` with `s = x + y` and `t = y + x`, the
+`d` structure of `s + z` flattens to `x + y + z` and the printed output to
+`y + x + z`, and no congruence relates the two flat forms. With the current
+structure tracked, both sides are concrete and the problem does not arise.
+
+The canonical form identifies only presentations of one term, each a
+semantic identity:
+
+- nested `and or xor bvadd bvmul bvand bvor bvxor concat` are flattened
+  (associativity; z3's printer, and `--solver-nary-sums`);
+- a numeral is its value mod 2^w (`#xff`, `(_ bv255 8)`, `-1`, `255`);
+- `iff` is `=`; a binary `distinct` is `(not (= a b))`, which is how
+  ExprToZ writes `NEQ`;
+- `zero_extend` and `sign_extend` name the target width (the log's sort,
+  the dump's input width plus k);
+- an atom is (name, sort), with every sort other than Bool and bit-vectors
+  written `other`; a foreign operator is its name.
+
+The SMT-LIB reader takes the commands of z3's printer: `set-logic`,
+`set-info`, `set-option`, `declare-fun` and `declare-const` of constants,
+`define-fun` without arguments (a macro), `assert`, `check-sat`. It takes
+the terms `let`, `true`, `false`, `#x`, `#b`, `(_ bvN w)`, the
+operators above, `extract`, the extensions, `select` and `store`. Anything
+else is an `input.parse` / `output.parse` error. That includes declared
+functions with arguments, indexed foreign operators such as
+`(_ rotate_left k)`, `(as const ...)` and quantifiers. A symbol declared
+twice is an error.
+
+Naming (open question of P1, resolved): ExprToZ names a constant's z3
+symbol by its name term: the string, or the printed term otherwise
+(`ExprToZ.def`, `FDECL`). The arena's atom `text` is the same printing, and
+z3's `|...|` quoting is stripped by the reader. Foreign operators are bound
+by name, as uninterpreted function symbols. The only rule that looks at
+them is congruence, which holds in every interpretation. So a foreign name
+that means something else in SMT-LIB than in Expr cannot make a wrong claim
+pass, and `bvnand` and `bvredor` bind as they are.
+
+Two constants of one name and of non-bit-vector sorts are one symbol to the
+checker, since both are written `other`. An SMT-LIB dump cannot declare a
+name twice, and the reader rejects that.
+
+### Rule classes
+
+An `e` step's rule label is untrusted. Its class is what the checker checks:
+the step's `class` field if it has one, else the label's first
+dot-separated component when that is a class name (`eval.fold` is `eval`,
+`ac(bvadd).sort` is `ac` with parameter `bvadd`), else `RULE_TABLE`, a map
+from labels to classes that P3 fills for the rewriter's rule names. A label
+with no class fails `e.rule-unknown`, and a class not implemented yet fails
+`e.rule-unimplemented`, unless the label is given to `--allow-unchecked`.
+Then the step is trusted, counted in `unchecked:`, and the verdict is
+`partial`.
+
+A class is a function `(checker, step, parameter)` in `RULE_CLASSES`. It
+returns nothing when the fact holds, or what differed plus detail lines. It
+reads the checker's state (find, values, the `d` structure) and never
+changes it. Implemented:
+
+- `cong`: a and b are already in one class (congruence and transitivity).
+  On failure it names the first argument pair that is not equal;
+- `eval`: both sides have one constant value. A node's value is its class's
+  constant (a numeral or `true` / `false` in the class), or the operator
+  applied to its arguments' values, in SMT-LIB semantics, with numerals mod
+  2^w: `bvudiv x 0` is all ones, `bvurem x 0` is x, shifts by w or more give
+  0 or the sign fill, `bvsdiv` / `bvsrem` / `bvsmod` as SMT-LIB defines them
+  through the unsigned operations. An `ite` takes the branch its constant
+  condition picks. Values are memoized per node. The arithmetic is checked
+  against z3 at widths 1-9 by `arena-check-eval.test`.
+
+Stubs for P3: `ac(op)`, `lin`, `slice`, `bool`. Hints are checked to be
+earlier facts. Neither implemented class needs them, because both read the
+closed union-find.
+
+### Failure report
+
+A rejected log prints one line, then optional detail lines and the verdict:
+
+```
+error: [e.eval] line 16 e 0: rule eval.fold [eval]: a = node 2 (bvadd bv8) evaluates to 1, b = node 112 (num bv8) to 7
+verdict: rejected
+```
+
+The line names the kind (a stable tag), the log line, the step and its id,
+the rule label and class for an `e`, and what differed. Binding failures
+print the conjuncts found on one side only, as SMT-LIB text (`detail: only
+in the dump: ...`). Exit status: 0 ok or partial, 1 rejected, 2 usage. The
+kinds are listed by `--agent`.
+
+### Complexity
+
+- Union-find with path compression and union by size, plus a signature
+  table with per-class use lists: merges cost O(n log n) signature updates
+  over the whole log.
+- Derived patches cost one move per edge per replace or merge, the same
+  work the arena does.
+- `eval` is memoized per node.
+- The binding is linear in the root cones, except the associative
+  flattening, which can be quadratic on long chains of one shared
+  associative operator.
+- Measured on synthetic logs (unbound, one `eval` fold and one `x` per
+  sum): 40k, 160k and 640k steps take 1.75, 5.9 and 23 s, about 36 µs per
+  step, linear. The checker is Python. Its speed is not a goal of P2.
+
+The log reader (`read_json_log`) is the only format-aware code. It yields
+`Step` records, so a compact log format replaces one function.
+
+### Answers (P2)
+
+- **What binds the log to the query?** The checker parses both dumps
+  itself. The input roots' `d` cone and the output roots' derived current
+  cone, in the canonical form above, must have the conjunct sets of the
+  dumps. `q`'s pairs must be in one class.
+- **What does a failure report?** One line: kind, log line, step and id,
+  rule, and what differed (values, the first unequal argument, the missing
+  conjuncts), then optional `detail:` lines.
+- **Do merges need an explicit `cong` record?** No, not for this checker.
+  Congruence closure derives the equality of a merge, and the `x` rule
+  checks that a used node is killed only into a live node of its current
+  structure. A `cong` record is for a checker without closure, such as the
+  small Lean-verified checker of the elaborated log. P5's backward pass
+  should emit it there, not the arena. An explicit `e` by `cong` is accepted
+  today and costs one find.
+
+### Open items
+
+- The arena must move every use of a on `replace(a, b)`. A replace that
+  moved only some uses would make the derived current structure differ
+  from the arena's, and the output binding would fail. That is a
+  completeness limit, not a soundness one.
+- sea-vc writes no log and no dumps of the arena's input and output yet.
+  `sea-arena-test emit` is the only producer. P3 needs a flag that writes
+  both dumps beside the log.
+- Foreign operators that z3 prints indexed (`rotate_left`, `repeat`) or
+  that are declared functions with arguments do not bind. They need a
+  mapping table from Expr operators to SMT-LIB heads.
+- A unary `and` / `bvadd` (P1 allows arity 1) is compared as written.
+  [HYP] z3 prints it unchanged; not tested.
+- The dump of an n-ary Boolean `xor` keeps its first two arguments only
+  (`ExprToZ.def`, `BoolOpKind::XOR` takes `zargs[0]` and `zargs[1]`; read,
+  not run). The checker would reject such a binding (`q.bind-out`).
