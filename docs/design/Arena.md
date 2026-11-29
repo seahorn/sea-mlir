@@ -176,8 +176,8 @@ the time). `sum-chain` is the flatten of
 `add`: each shared partial sum becomes a flat sum of its own, so the edges
 grow quadratically (35k -> 5.2M at N = 3200) while the node count stays.
 
-The cost per input node on queries over 10k nodes is 1.5-6.5 us (p50 about
-4 us in either mode), about 3 us per rule call, whether rules fire or not.
+The cost per input node on queries over 10k nodes is 0.6-8 us (p50 3.7-4.3
+us by mode), about 3 us per rule call, whether rules fire or not.
 
 ### Is criterion 4 measurable?
 
