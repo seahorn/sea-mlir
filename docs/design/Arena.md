@@ -1263,3 +1263,388 @@ The log reader (`read_json_log`) is the only format-aware code. It yields
 - The dump of an n-ary Boolean `xor` keeps its first two arguments only
   (`ExprToZ.def`, `BoolOpKind::XOR` takes `zargs[0]` and `zargs[1]`; read,
   not run). The checker would reject such a binding (`q.bind-out`).
+
+## P3: BV slice
+
+Code: `include/sea/Expr/Arena/Machine.hh` (instruction set, rule table,
+interpreter, scheduler, engine), `lib/Expr/ArenaMachine.cpp`,
+`lib/Expr/ArenaBvRules.cpp` (the rules), `include/sea/Expr/Arena/
+ArenaCompare.hh` and `lib/Expr/ArenaCompare.cpp` (the comparison with the
+current rewriter), `utils/arena-check.py` (check mode and the four new
+classes). Front ends: `sea-rewrite-bench --arena [--arena-log=P]` on the
+synthetic families, `sea-vc --x-arena-compare [--x-arena-log=P]` (hidden)
+on the query at the place of `--x-rewrite-bench`. Tests:
+`test/Expr/arena-bv.test`, `test/VC/arena-compare.test`, `sea-arena-test`
+(`test: rules`).
+
+The slice is what `SeaMRewriteConfig::doRewrite` runs on plain
+bit-vectors under `--simplify` without memory rules: BvRules' extract /
+concat / extension, AC, equality, ite and implication rules, and the SeaM
+rules that come first for their operators (ite, not, distinct, bvsub, the
+flatten / fold / sort of bvadd). Not ported: SeaM's compare decisions
+(`decideEq`: `cmp.refl`, `cmp.bvnum`, `cmp.ite-push`, `cmp.cancel`,
+`cmp.same-base`), its views of pointers into registered objects
+(`view.offset-sum`, `sub.same-base`, `sub.ite-same-base`,
+`add.pull-ite`), and the bases-first order of sums (the arena has no base
+flag). Each shows in the comparison below.
+
+### Rules as programs
+
+A rule is data: a root operator, a checker class, schedule facts, and
+either a program or a builtin. A program has four strata, in this order:
+
+- structure (checked): `op`, `arity`, `arg`, `argi`, `args` (a list
+  register), `width`, `hi` / `lo`, `num`, `same`, `len`, `sub`, `elem`, and
+  `pick` (an argument index: the search tries each and writes the chosen
+  one to the advice tape);
+- Int guards (checked): `iconst`, `iadd`, `isub`, `imul`, `ishl`, `ishr`,
+  `ineg`, `imod`, `isext`, `ieq`, `ine`, `ilt`, `ile`, on unbounded
+  integers;
+- search-only tests, skipped by the checker because soundness never rests
+  on a failed match: `nsame`, `notop`, `opin2`, `keylt`;
+- the right-hand side: `mk` (an operator over node and list registers,
+  find-or-make; `collapse`: an n-ary result of one argument is that
+  argument), `mknum`, `mkbool`, `result`.
+
+Registers: 16 node, 16 Int, 4 list; n0 is the matched node. `RuleSet::
+finish` checks register ranges, the stratum order, that the right-hand
+side does not overwrite a register of the match, and derives the wake
+entries and the hashcons need (below). The rule file is the table as JSON
+(`RuleSet::json`); the log header carries its FNV-1a hash.
+
+The table has 63 entries for 36 labels: 54 programs (27 labels) and 9
+builtins (the other 9 labels, plus `bv.eq.low-zero` and
+`bv.eq.low-zero2`, which the linear builtin logs).
+
+| label | root | kind | class | gate | pre | measure | hashcons | search-only |
+|---|---|---|---|---|---|---|---|---|
+| `ite.true`, `ite.false` | ite | program | bool | never-raises | any | size | | |
+| `ite.same` | ite | program | bool | never-raises | any | size | yes | |
+| `ite.bool` | ite | program x2 | bool | never-raises | any | size | | |
+| `ite.neg-cond` | ite | program x2 | bool | never-raises | any | size | yes | |
+| `bool.ite-neg-cond` | ite | program | bool | enabler-only | any | neg | | |
+| `bool.ite-and-or` | ite | program x6 | bool | never-raises | any | size | yes (2) | |
+| `bv.ite-merge` | ite | program x2 | bool | cost-gated | any | size | yes | `nsame` |
+| `bool.ite-same-cond` | ite | program x2 | bool | never-raises | any | size | yes | |
+| `bv.eq.refl` | = | program | bool | never-raises | any | size | yes | |
+| `bv.eq.bool` | = | program x6 | bool | never-raises | any | size | | |
+| `bv.eq.ite-const` | = | program x8 | bool | never-raises | any | size | | |
+| `bv.eq.linear` (+ low-zero, low-zero2) | = | builtin | lin | cost-gated | kids-normal | size | yes | |
+| `bv.eq.order` | = | program | bool | enabler-only | any | order | | `notop`, `keylt` |
+| `cmp.neq` | distinct | program | bool | enabler-only | any | size | | |
+| `bool.neg` | not | program x3 | bool | never-raises | any | size | | |
+| `bool.neg-ite` | not | program | bool | cost-gated | any | neg | | `opin2` |
+| `bool.and`, `bool.or` | and, or | builtin | ac(and), ac(or) | cost-gated | kids-normal | nest | yes | |
+| `bool.impl` | => | program x5 | bool | never-raises | any | size | yes (1) | |
+| `add.normalize` | bvadd | builtin | ac(bvadd) | cost-gated | kids-normal | nest | | |
+| `sub.self` | bvsub | program | lin | never-raises | any | size | yes | |
+| `sub.const` | bvsub | program | lin | enabler-only | any | size | | |
+| `bv.extract.num` | extract | program | eval | never-raises | any | size | | |
+| `bv.extract.full`, `bv.extract.extract` | extract | program | slice | never-raises | any | size | | |
+| `bv.extract.concat` | extract | builtin | slice | never-raises | any | size | | |
+| `bv.concat.flatten` | concat | program | slice | cost-gated | any | nest | | |
+| `bv.concat.num` | concat | program | slice | never-raises | any | size | | |
+| `bv.concat.merge` | concat | program | slice | never-raises | any | size | yes | |
+| `bv.zext.num`, `bv.sext.num` | zext, sext | program | eval | never-raises | any | size | | |
+| `bv.ac.mul` | bvmul | builtin | ac(bvmul) | cost-gated | kids-normal | nest | | |
+| `bv.ac.and`, `.or`, `.xor` | bvand, bvor, bvxor | builtin | ac(op) | cost-gated | kids-normal | nest | yes | |
+
+Which rules fit the instruction set:
+
+- Every fixed-shape rule is a program: the numeral folds, the identities of
+  ite, `=`, `not`, `=>`, `distinct`, `bvsub`, extract of extract, the full
+  extract, and the three concat rules. The concat rules fit because of
+  `pick` and list registers: one nested concat, one adjacent numeral pair,
+  one adjacent extract pair per firing, at the position `pick` chose. BvRules
+  does all of them in one pass; the result is the same normal form after
+  more, smaller steps.
+- Builtins, each a loop over a variable number of arguments: AC flatten /
+  fold / sort / dedup / cancel (`bv.ac.*`, `add.normalize`, `bool.and`,
+  `bool.or`); the extract-of-concat loop over the parts and their widths;
+  the linear equality (multiset difference by node identity, the
+  orientation by sorted keys, the low-zero analysis).
+- On the corpus sample below, builtins made 75% of the firings (23.5k of
+  31.4k), nearly all `bv.ac.and`, `bool.and`, `bv.eq.linear`,
+  `add.normalize`, `bool.or`. Each is decided by a class (`ac(op)`, `lin`,
+  `slice`), which is the kind of builtin the matching-machine design
+  allows, so this is not the "machine is a wrapper" case.
+
+Guards that resisted the vocabulary, and why:
+
+- SeaM's `ite.same` asks `sameAddr(t, e)` (equal values through canonical
+  pointer views); on plain bit-vectors the program asks node identity
+  (`same`). A decision procedure, not a guard.
+- `bv.eq.ite-const` needs eight programs and `bool.ite-and-or` six: there
+  is no disjunction of guards and no symmetry (either side of `=`). Each
+  program is one case of the C++ if-chain.
+- `bool.neg-ite` pushes `not` into an ite only if an arm is a literal or a
+  negation: a disjunction over two registers, `opin2`. It is a
+  profitability test, so search-only.
+- `bv.ite-merge` asks `d != c`, and `bv.eq.order` asks "neither side is a
+  sum or a numeral" (else the linear builtin owns the equation): negative
+  tests, priorities. Search-only.
+- `bv.eq.order` orients by order key (`keylt`). Keys are not in the log, so
+  the checker cannot replay that test; it does not need to, since a swap
+  of `=` is sound either way.
+- The linear builtin's choices (orientation by key order, low zero bits
+  three levels down) are procedure, and so is every AC sort. The `lin` and
+  `ac` classes decide those steps without the procedure.
+
+### Candidates, engine, scheduler
+
+Rules propose; only the engine commits. `Machine::match` runs a program up
+to its right-hand side and returns a `Candidate` (rule id, root, bind, adv,
+class); nothing is built. The engine opens a speculation, runs the builder
+(`Machine::build`: the match replayed from the advice, then the right-hand
+side; or the builtin), and asks the scheduler to accept. A candidate that
+changes nothing (an identical rebuild, a builtin that finds nothing) or
+that the scheduler rejects is dropped with its speculation: no node, no
+key, no log step. An accepted one is committed (`commit`, `replace`,
+`collect`); the engine queues the committed nodes itself (no `RW_n`), wakes
+the users the wake table names, and reports fanout events.
+
+`Scheduler` (`Machine.hh`) has `start`, `next`, `candidates`, `accept`,
+`normal`, `added`, `woken`, `fanoutDropped`. `PortScheduler` is the
+current rewriter's behaviour as one policy: bottom-up by rank, ties by
+order key; a node's rules in table order (the doRewrite if-chain, then the
+textual order inside each BvRules function); every candidate accepted; the
+first match fires. A test scheduler that rejects everything leaves the
+input Expr, the order keys and the log (no `e`, no `x`) as they were
+(`test: rules`).
+
+Wake table: for each rule, the operators of the nodes its program tests at
+depth 1 (`wake1`) and of the depth-1 nodes whose own arguments it tests
+(`wake2`), derived from `op` and `num` instructions on registers read
+through `arg` / `argi` / `elem`; `same`, the negative tests and `keylt`
+set `wakeAny`. Builtins declare theirs. When `replace(a, b)` patches a user
+u, u is woken if its operator's rules test b's operator at depth 1 (or
+wake on any change), and u's users if they test u's operator at depth 2.
+A hashcons merge wakes every user of each survivor.
+
+Fanout events: `Arena::setFanoutWatch(1, sink)` reports nodes whose fanout
+drops to 1 through a kill, not counting the kills that end a speculation.
+No rule of the slice reads fanout, so the port policy ignores them; the
+engine counts them (`fanout-events`).
+
+Rounds: the scheduler's nodes until it has none, then a hashcons pass;
+merges wake their survivors' users and start another round. On the
+families one round suffices except where patches make users equal (mixed:
+two rounds, one merge).
+
+Counters of the roots' cones (`coneCounters`): nodes, edges,
+adder-equivalents (w * (arity - 1) per bvadd, w per bvsub), sums with
+fanout above 1. On `sum-chain` N = 300 the flatten takes adders from 19.2k
+to 2.89M and shared sums from 299 to 0, in both rewriters.
+
+### Rules and schedules
+
+The rule table records what a scheduler may assume (declared, not
+checked yet): gate (never-raises / cost-gated / enabler-only), argument
+precondition (any / kids-normal), the component of the set's measure the
+rule decreases (lexicographic: size, nest, neg, order), required
+precedences, and the hashcons need. The classification is a first one and
+untuned; the table above lists it.
+
+The entanglements of schedule and rules, as met in the port:
+
+1. Normal kids. The AC builtins, `add.normalize` and `bv.eq.linear` read
+   one level of nesting; that is complete only bottom-up. Declared
+   `kids-normal`; the port policy's rank order provides it.
+2. `RW_n`. Gone: the engine queues the nodes a commit made, and the rank
+   order puts their arguments first. No rule states a depth.
+3. Enablers. `bv.eq.linear` cancels common terms by node identity, so it
+   finds them only after flattening; flatten is classed cost-gated, and a
+   policy that gates it must still give the equality its enabler.
+4. Orientation. `bv.eq.order` and the orientation inside `bv.eq.linear`
+   terminate because order keys are a strict total order. The one required
+   precedence in the table is `bv.eq.order` after `bv.eq.linear`; the
+   order rule's search-only guards repeat it, because the two orientations
+   could otherwise undo each other.
+5. Order keys are history. AC order follows keys: import post-order, then
+   creation order of committed nodes. A fresh arena on the output assigns
+   new keys and re-sorts: on the corpus sample 18 of 80 outputs are not a
+   fixpoint under re-import (99 firings in all); on `mixed` (N = 5000) a
+   fresh arena needs 6 runs to settle (415, 114, 24, 4, 4, 1 firings).
+   In one arena the output is a fixpoint (`test: rules`). The current
+   rewriter has the same property with Expr ids (P0: a query read back from
+   its dump fires 124 rules).
+6. Priority as position. The table order is the port policy, and it
+   copies the if-chain, including SeaM-before-BvRules for ite. Only (4)
+   is declared as required; whether any other order changes a normal form
+   is not tested (the two-policy lint of the scheduler design is not built).
+
+### Log and checker
+
+An `e` step of a rule firing carries `rule` (the label), `rid` (index in
+the rule file), `class`, `bind` (the node registers of the match), `adv`
+(the advice tape: pick indices; the AC builtins' witness, the position of
+each kept term in the one-level flattened arguments of a) and `hints`
+(empty in the slice). The header carries `"rules":"fnv1a64:<hex>"`.
+
+`arena-check.py --rules <file>` checks the hash and replays each step with
+a rule id: the program runs in check mode on a's current structure (the
+checker derives the same patches as the arena, so `arg` reads the same
+arguments); `pick` reads the advice; search-only instructions are skipped;
+`mk` does not build, it looks up the signature (operator, parameters,
+argument classes) among defined nodes, which is matching the right-hand
+side against b by congruence; `result` must be in b's class; the node
+registers must equal `bind` by class. The step's class runs as well: it is
+the soundness check of the rule. With `--no-programs` only classes run.
+
+A rejected candidate leaves no steps, so node ids in a log have gaps (the
+`speculation` scenario of `arena-check.test` has them); the checker needs
+fresh ids only.
+
+The classes (each a decision procedure over the closed union-find and the
+current structure; none trusts the rule):
+
+- `ac(op)`: both sides flattened through op, numerals folded, then op's
+  laws: unit, zero, idempotence (and, or, bvand, bvor), pair cancellation
+  (xor, bvxor), x with not x (and, or); compared as multisets or sets of
+  classes. The witness, when present, must name b's terms at those
+  positions of a.
+- `lin`: linear forms mod 2^w through bvadd, bvsub, bvneg and bvmul by a
+  numeral. For an equation, b true, false (a nonzero constant, or refuted
+  by low zero bits: every term of l - r has z low zero bits by a structural
+  lower bound, and its constant does not), or an equation with the form of
+  l - r up to sign.
+- `slice`: segment lists (constant bits and slices of terms by class)
+  through concat, extract and the extensions.
+- `bool`: a decision tree over the Boolean atoms met while evaluating both
+  sides; ite of any sort evaluates to a leaf's class or constant; `=` is
+  true on one class, false on two distinct constants, else an atom keyed
+  by the unordered pair of values. Nodes deeper than D from a or b are
+  atoms (one treatment per node), D = 1..6, at most 4096 assignments per
+  depth. Treating a subterm as a free atom loses completeness, never
+  soundness.
+
+Mutations (`arena-bv.test`): a step of each class whose b is a fresh atom
+is rejected by the class alone (`--no-programs`) and by the program; a
+corrupted `bind`, `adv` or `rid` is rejected by the program check; a
+tampered rule file fails the hash; a forged `ite(c, t, e) = e` by
+`ite.false` is rejected by the program; with `ite.false`'s test of c
+dropped from the rule file (hash made to match) the program replays it and
+the `bool` class rejects it. A log in which `not f(x) = false` for a
+foreign Boolean of unknown sort is rejected; an earlier version of the
+`bool` class accepted it (it took a value of unknown sort as a truth
+value), found on the corpus sample.
+
+Are six classes enough? For this slice, yes: every step of the slice is
+decided by one class (`cong` is not used by any rule; hashcons merges are
+`x` steps with `into`). Three things were needed beyond the first sketch:
+`bool` needs abstraction depth to stay small on large Boolean sides
+(`bv.eq.order` over big conjunctions), `ac` needs the complement law for
+and / or, and `lin` contains a small analysis (low zero bits) that could be
+a class of its own if more rules refute equations by divisibility.
+
+### Comparison with the current rewriter
+
+Verdicts (`ArenaCompare.hh`): `identical` (the same Expr), `ac-order`
+(equal modulo the order of AC arguments, of the sides of `=`, and linear
+equations up to sign), `order-cascade` (not so, but both outputs become so
+after the arena re-runs on each with fresh keys), `differ`. For `differ`
+each rewriter runs on the other's output and the firings are listed.
+
+Synthetic families (`sea-rewrite-bench --arena`):
+
+| family | verdict | why |
+|---|---|---|
+| sum-chain, sum-dag, bytes, ac | ac-order | term order only |
+| bool | differ | `cmp.ite-push` / `cmp.refl` (not ported) turn `ite(c, x, y) = x` into `c or (y = x)`; BvRules' ite rules then fire on that |
+| mixed | differ | the same, plus order cascades |
+
+Corpus sample: 8 smoke-tier jobs per suite (every k-th job by name), each
+in the default mode and with `--seam-simplify=0`, 80 runs:
+
+| | identical | ac-order | differ |
+|---|---|---|---|
+| default (40) | 8 | 31 | 1 |
+| `--seam-simplify=0` (40) | 4 | 16 | 20 |
+
+Every `differ` run has firings of unported rules on the arena's output:
+the compare decisions (`cmp.refl`, `cmp.bvnum`, `cmp.ite-push` in 20 of
+21, `cmp.same-base`, `cmp.cancel`) and, with `--seam-simplify=0`, the views
+of registered objects (`view.offset-sum`, `sub.same-base`,
+`sub.ite-same-base`, `add.pull-ite`), which need the base registry. The
+arena, run on the current rewriter's output, fires only order rules
+(`bool.and`, `bool.or`, `bv.eq.order`, `add.normalize`, `bv.ac.*`) and two
+`bv.eq.linear` orientations. None of the 21 is an order cascade. So the
+differences are: rules not ported (the compare decisions, the base views),
+and term order (by design, `ac-order`). None is a rule that behaves
+differently.
+
+The logs of all 80 runs check except two: their input dump has `(as const
+(Array ...))`, which the checker's reader does not take (a P2 limit, listed
+under "Forward checker").
+
+`cmp.ite-push` with decisions limited to node identity and numerals is a
+pure bit-vector rule (`bv.eq.ite-const` is its two-numeral case); porting
+it would remove most of the `differ` runs.
+
+### Cost (coarse)
+
+One run each, wall time of the whole compare's two parts (arena: import +
+rewrite + export), Release build, shared machine:
+
+| family | N | input nodes | current | arena |
+|---|---|---|---|---|
+| sum-chain | 100 / 400 / 1600 | 402 / 1.6k / 6.4k | 0.008 / 0.10 / 1.33 s | 0.004 / 0.043 / 0.31 s |
+| sum-dag | 1k / 10k / 100k | 3.4k / 32k / 314k | 0.029 / 0.29 / 1.97 s | 0.017 / 0.18 / 2.51 s |
+| bytes | 1k / 10k / 100k | 18.5k / 180k / 1.8M | 0.061 / 0.58 / 4.4 s | 0.073 / 0.41 / 4.2 s |
+| bool | 1k / 10k / 100k | 14k / 140k / 1.4M | 0.056 / 0.59 / 4.0 s | 0.049 / 0.32 / 3.1 s |
+| ac | 1k / 10k / 100k | 10k / 100k / 1.0M | 0.039 / 0.44 / 3.1 s | 0.038 / 0.24 / 2.3 s |
+| mixed | 10k / 100k / 1M | 12k / 127k / 1.27M | 0.086 / 0.96 / 7.3 s | 0.064 / 0.38 / 4.0 s |
+
+Same order of cost everywhere. The first `mixed` 1M run took 9.8 s in the
+arena (rewrite 7.4 s, 33x the 100k run): a killed leaf stayed in
+`mkShared`'s leaf index, and the next lookup of its key rebuilt the whole
+index. Per-candidate speculations make and drop numerals all the time, so
+this was quadratic. The index now keeps every live leaf of a key and a
+kill removes it (the find-or-make contract, "another live leaf of the key
+is found", is unchanged and tested). Growth is now linear except two
+cases: `sum-chain` is quadratic in both (the flatten's output is quadratic
+in edges), and the arena's rewrite on `sum-dag` grows 16x from 10k to 100k.
+The cause of the second is `mkShared`: without an index it scans the users
+of the argument of least fanout, and in `sum-dag` every argument is one of
+64 leaves with fanout in the thousands (`Arena::sameKey` and
+`mkSharedRaw` take 30% of that process). An open choice for P4: a
+structural index kept for the length of a rewrite (opt-in, outside `mk`),
+or `mk` in builders with hashcons rounds doing the sharing.
+
+### Design cost of the rule table and wake table
+
+- Writing a rule as a program costs a register allocation by hand and one
+  program per case of a disjunction (14 programs for two BvRules
+  branches). A small surface syntax that compiles to the instruction
+  arrays would remove both; the instruction arrays stay the trusted form.
+- Variable arity is the line between programs and builtins. `pick` plus
+  list registers covers "one element of an n-ary node and its context";
+  anything that looks at all elements together (sort, dedup, fold, cancel)
+  is a builtin with a class.
+- The stratum rule (no structural test after the right-hand side begins)
+  is what lets the engine split match from build and makes a candidate
+  replayable from bind and adv.
+- The wake table derives cleanly from programs, but AC rules wake on every
+  argument change because sorting by key depends on the argument's
+  identity; so do rules with `same`. For the slice the table mostly
+  filters extract / concat / ite users.
+- Declaring the schedule facts was easy to write and impossible to check
+  here; the measure and the gate classes are claims until P4 checks them.
+
+### Lock-in
+
+No rule needs Expr: the machine, the rules and the builtins see only the
+arena. One client service is needed: the sort of an `Opaque` node
+(`Machine::setSortResolver`, the bridge's `resolveSort`), used by `width`
+and by `mk` when an argument's sort is unknown.
+
+### Open
+
+- Port `cmp.ite-push` (and refl / numeral decisions) as pure bit-vector
+  rules; the base views need a client-supplied base flag.
+- `mkShared`'s scan on high-fanout arguments (above).
+- AC order is not stable under re-import (above); a structural order key
+  (from the term, not its history) would make normal forms canonical.
+- The schedule facts are declared, not checked; the two-policy lint is
+  not built.
+- `(as const ...)` in the checker's reader.
