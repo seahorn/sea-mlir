@@ -159,9 +159,9 @@ graph and merges every class into one node:
    revived when a new node of its old structure shows up.
 3. Every other member is absorbed: its uses (edges and root slots) move to
    the survivor, it forwards to the survivor (unless a replace forwarded
-   it already), and it is killed with one `x`. The `x` steps come in class
-   order, arguments' classes first, so a forward checker sees an absorbed
-   node's arguments merged before the node.
+   it already), and it is killed with one `x`. The `x` step names
+   the survivor (`into`); the steps come in class order, arguments' classes
+   first, though with `into` a checker does not depend on that order.
 
 It returns the number of absorbed nodes. An import of hash-consed Expr
 gives one arena node per Expr node and no two of one structure, so
@@ -169,8 +169,8 @@ gives one arena node per Expr node and no two of one structure, so
 (`hashcons` test). Rules that rely on "equal terms are one node" run after
 a pass.
 
-Logging decision for merges: a merge emits one `x` for the absorbed node
-and no `e`. The equality u = v follows by congruence: u's `d` arguments
+Logging decision for merges: a merge emits one `x` for the absorbed node,
+naming the survivor (`"into"`), and no `e`. The equality u = v follows by congruence: u's `d` arguments
 are equal to its current ones by the invariant, and those are v's. With
 hints, the checker never needs these equalities as explicit facts. It
 needs them only to bind the output query at `q`, and closure gives them
@@ -372,6 +372,7 @@ unchanged.
 {"t":"d","id":6,"op":"select","opaque":true,"sort":"?","args":[5,3]}
 {"t":"e","id":0,"a":3,"b":12,"rule":"bv.comm","hints":[]}
 {"t":"x","id":3}
+{"t":"x","id":15,"into":11}
 {"t":"q","in":[4,8],"out":[13,8]}
 ```
 
@@ -382,6 +383,12 @@ Node ids and fact ids are separate counters. The fields are:
 - an atom's `text` is a constant's name, otherwise the printed leaf;
 - `zero_extend` / `sign_extend` carry the target sort, not the number of
   added bits;
+- `x` without `into` is a kill of an unused node; `x` with `into` is a
+  merge (`hashcons`): the node is used, its uses move to the live node
+  `into`, and the two are equal by congruence. Naming the survivor makes
+  the check of a merge independent of the order of the `x` steps: the
+  checker checks that both are live and congruent and moves the uses,
+  with no search for a node of the same current structure;
 - `q.in` lists the roots as imported and `q.out` the roots now.
 
 Logging off costs one pointer test per primitive.

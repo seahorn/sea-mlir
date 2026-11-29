@@ -561,7 +561,7 @@ unsigned Arena::addRoot(NodeId n) {
   return unsigned(m_roots.size() - 1);
 }
 
-void Arena::killRaw(uint32_t n) {
+void Arena::killRaw(uint32_t n, uint32_t into) {
   const uint32_t b = m_argBegin[n], k = m_arity[n];
   for (uint32_t e = b; e < b + k; ++e) {
     unlinkEdge(e);
@@ -571,7 +571,7 @@ void Arena::killRaw(uint32_t n) {
   --m_alive;
   ++m_stats.kills;
   if (LLVM_UNLIKELY(m_log != nullptr))
-    m_log->kill(NodeId(n));
+    m_log->kill(NodeId(n), into == kNil ? NodeId() : NodeId(into));
 }
 
 void Arena::kill(NodeId n) {
@@ -907,7 +907,7 @@ uint32_t Arena::hashcons() {
     m_forward.try_emplace(u, s);
   }
   for (uint32_t u : victims)
-    killRaw(u);
+    killRaw(u, survivor[cls[u]]);
   raiseRanks(raise); // after the kills: users that are gone need no rank
   m_stats.merges += absorbed;
   return absorbed;
@@ -1172,11 +1172,13 @@ void ArenaLog::equal(FactId f, NodeId a, NodeId b, const Reason &why) {
   ++m_steps;
 }
 
-void ArenaLog::kill(NodeId n) {
+void ArenaLog::kill(NodeId n, NodeId into) {
   llvm::json::OStream j(m_os);
   j.object([&] {
     j.attribute("t", "x");
     j.attribute("id", n.v);
+    if (into.valid())
+      j.attribute("into", into.v);
   });
   m_os << "\n";
   ++m_steps;

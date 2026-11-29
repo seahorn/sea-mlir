@@ -336,10 +336,15 @@ void testHashcons() {
   CHECK(steps.count("\"t\":\"e\"") == 1, "one e");
   CHECK(steps.count("\"t\":\"x\"") == 2, "one x per merged node");
   CHECK(steps.count("\"t\":\"d\"") == 0, "patching defines nothing");
-  // x steps in class order: u (a class below r's) first
-  CHECK(steps.find("{\"t\":\"x\",\"id\":" + std::to_string(nu.v) + "}") <
-            steps.find("{\"t\":\"x\",\"id\":" + std::to_string(nr.v) + "}"),
-        "arguments' merges are logged first");
+  // a merge's x names its survivor ("into"), in class order: u first
+  const std::string xu = "{\"t\":\"x\",\"id\":" + std::to_string(nu.v) +
+                         ",\"into\":" + std::to_string(nv.v) + "}";
+  const std::string xr = "{\"t\":\"x\",\"id\":" + std::to_string(nr.v) +
+                         ",\"into\":" + std::to_string(nw.v) + "}";
+  CHECK(steps.find(xu) != llvm::StringRef::npos &&
+            steps.find(xr) != llvm::StringRef::npos,
+        "merge x records name the survivor: " << steps);
+  CHECK(steps.find(xu) < steps.find(xr), "arguments' merges are logged first");
   std::vector<Expr> out = B.exportRoots();
   CHECK(out[0] == w && out[1] == w && out[2] == v, "export after merges");
   CHECK(llvm::StringRef(text).rtrim().ends_with(
@@ -681,6 +686,7 @@ void testLog() {
         hinted = true;
     } else if (*tag == "x") {
       ++x;
+      CHECK(!o->get("into"), "a plain kill names no survivor: " << lines[i]);
     } else if (*tag == "q") {
       ++q;
       CHECK(i + 1 == lines.size(), "q is last");

@@ -11,7 +11,9 @@
 //          "text":"..." (atom: the printed leaf), "opaque":true (Opaque:
 //          "op" is the foreign operator's name)
 //   {"t":"e","id":F,"a":A,"b":B,"rule":"...","hints":[F1,..]}
-//   {"t":"x","id":N}
+//   {"t":"x","id":N}                 a kill (fanout 0)
+//   {"t":"x","id":N,"into":V}        a merge: N's uses move to V, N = V by
+//                                    congruence (hashcons)
 //   {"t":"q","in":[N..],"out":[N..]}
 //
 // Node ids (d, x, args, a, b, in, out) and fact ids (e's id, hints) are two
@@ -48,7 +50,8 @@ public:
 
   void define(const Arena &A, NodeId n);
   void equal(FactId f, NodeId a, NodeId b, const Reason &why);
-  void kill(NodeId n);
+  /// x of \p n; \p into: the survivor of a merge (hashcons), else none
+  void kill(NodeId n, NodeId into = NodeId());
   void query(llvm::ArrayRef<NodeId> in, llvm::ArrayRef<NodeId> out);
 };
 

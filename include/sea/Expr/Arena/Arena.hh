@@ -323,8 +323,8 @@ public:
   /// graph. Per class the survivor is a member that no replace forwarded,
   /// else any member, the smallest order key among those; every other member
   /// is absorbed: its uses (edges and roots) move to the survivor, it
-  /// forwards to the survivor, and it is killed (logged x, in the order of
-  /// the classes, arguments first; no e: the equality is by congruence).
+  /// forwards to the survivor, and it is killed (logged x with "into" = the
+  /// survivor, in class order; no e: the equality is by congruence).
   /// Returns the number of absorbed nodes. On an arena imported from
   /// hash-consed Expr and not changed since, it absorbs nothing. Not in a
   /// speculation.
@@ -471,7 +471,8 @@ private:
   void checkMk(Op op, Sort s, llvm::ArrayRef<NodeId> args) const;
   void linkEdge(uint32_t e, uint32_t target);
   void unlinkEdge(uint32_t e);
-  void killRaw(uint32_t n);
+  /// kills n (logged x; \p into: the survivor n is merged into, if any)
+  void killRaw(uint32_t n, uint32_t into = kNil);
   /// moves every use of \p from (edges, root slots) to \p to
   void redirect(uint32_t from, uint32_t to,
                 llvm::SmallVectorImpl<uint32_t> &raise);
