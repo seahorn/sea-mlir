@@ -39,6 +39,10 @@
 //              the very term it was given; off: the right-nested binary
 //              chain. Every built backend decides an n-ary sum with it
 //              (Yices: one yices_bvsum)
+//  deep        on a small stack, every built backend decides valid
+//              queries over deep terms: an ite chain (30000 levels), a
+//              store chain over a const array and a chain of memory merges
+//              (5000)
 //
 //===----------------------------------------------------------------------===//
 
@@ -50,6 +54,8 @@
 #include "sea/Support/Diag.h"
 
 #include "llvm/Support/raw_ostream.h"
+
+#include "../Common/SmallStack.h"
 
 #include <string>
 
@@ -481,6 +487,68 @@ void testNaryBv(Terms &T) {
 
 } // namespace
 
+/// Deep terms on a small stack (the marshallers and Yices' const-array
+/// rewrite are iterative): every built backend gets an ite chain nested in
+/// both branches (kDepth levels), and a read of a store chain over a const
+/// array (Yices: rewritten into an ite cascade) and of chains of memory
+/// merges, ite(c, store(m, i, w), m), over a free memory and over a const
+/// array (kArrayDepth levels; each merge shares its memory between the
+/// branches: Yices looks for a const-array, and for a const-array leaf, once
+/// per node; a walk without its memo takes 2^kArrayDepth steps). The free
+/// merges are also read at an index read from a const array: the select
+/// has a const-array, its memory has no const-array leaf.
+void testDeep(Terms &T) {
+  constexpr unsigned kDepth = 30000, kArrayDepth = 5000;
+  ExprFactory &ef = T.efac;
+  auto boolVar = [&](const std::string &n) {
+    return bind::boolConst(mkTerm<std::string>(n, ef));
+  };
+  Expr ite = T.num(0, 8);
+  for (unsigned k = 0; k < kDepth; ++k) {
+    Expr c = boolVar("dc" + std::to_string(k));
+    Expr x = mk<BADD>(T.var("dx" + std::to_string(k), 8), T.num(1, 8));
+    ite = k % 2 ? mk<ITE>(c, ite, x) : mk<ITE>(c, x, ite);
+  }
+  Expr isort = bv::bvsort(16, ef);
+  Expr stores = array::constArray(isort, T.num(0, 8));
+  Expr merges = bind::mkConst(mkTerm<std::string>("dm", ef),
+                              sort::arrayTy(isort, bv::bvsort(8, ef)));
+  Expr constMerges = array::constArray(isort, T.num(0, 8));
+  for (unsigned k = 0; k < kArrayDepth; ++k) {
+    Expr i = T.var("di" + std::to_string(k), 16);
+    Expr w = T.var("dw" + std::to_string(k), 8);
+    stores = array::store(stores, i, w);
+    merges = mk<ITE>(boolVar("dg" + std::to_string(k)),
+                     array::store(merges, i, w), merges);
+    constMerges = mk<ITE>(boolVar("dg" + std::to_string(k)),
+                          array::store(constMerges, i, w), constMerges);
+  }
+  // each term compared with itself: valid, decided before any search (Yices'
+  // own internalization of a formula recurses on deep terms). What is tested
+  // is that the terms get to the solver: our side of the boundary.
+  Expr j = T.var("dj", 16);
+  Expr rs = array::select(stores, j), rm = array::select(merges, j),
+       rc = array::select(constMerges, j);
+  Expr k = array::select(
+      array::store(array::constArray(isort, T.num(0, 16)), j, j), j);
+  Expr rk = array::select(merges, k);
+  Expr queries[] = {mk<EQ>(ite, ite), mk<EQ>(rs, rs), mk<EQ>(rm, rm),
+                    mk<EQ>(rc, rc), mk<EQ>(rk, rk)};
+  const char *what[] = {"ite chain", "store chain", "memory merges",
+                        "const memory merges", "memory merges, const index"};
+  for (Backend b : {Backend::Z3, Backend::Yices, Backend::Bitwuzla}) {
+    if (!sea::solver::available(b))
+      continue;
+    for (unsigned q = 0; q < 5; ++q)
+      sea::test::runOnSmallStack([&] {
+        auto s = sea::solver::makeSolver(ef, b, Limits(), SolverConfig());
+        CHECK(s && s->add(queries[q]) && s->check() == SolverResult::SAT,
+              sea::solver::backendName(b) << " deep " << what[q]);
+      });
+  }
+  llvm::outs() << "deep: ok\n";
+}
+
 int main(int argc, char **argv) {
   Terms T;
   if (argc > 1 && std::string(argv[1]) == "bitwuzla-core-without-option")
@@ -491,6 +559,7 @@ int main(int argc, char **argv) {
   testOptional(T, Backend::Bitwuzla);
   testBitwuzlaCores(T);
   testNaryBv(T);
+  testDeep(T);
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }
