@@ -293,7 +293,7 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
       "lower", "lower-opt", "lower-disable", "range-fold", "expand-memmove",
       "box-all-expand", "place-in", "place-out", "symbolic-size",
       "max-symbolic-size", "place-slots", "widen-memory", "widen-memory-report",
-      "widen-memory-per-class", "ptr-mode",
+      "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
       // diagnostic output (logs,
       // crash reproducers, IR dumps):
       // not passed on, so the job
@@ -589,6 +589,14 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // placement's bounds of symbolic sizes, counted on the program (read
   // before the split: the program is not used after it)
   const bool sizeBound = program->hasAttr(kSymbolicSizeBoundAttr);
+  // --ptr-int-idiom: the idioms rewritten (read here too: the program is
+  // erased by the split)
+  uint64_t ptrIntIdioms = 0;
+  if (auto d =
+          program->getAttrOfType<mlir::DictionaryAttr>(kPtrIntIdiomStatsAttr))
+    for (llvm::StringRef k : {"select", "mask"})
+      if (auto i = d.getAs<mlir::IntegerAttr>(k))
+        ptrIntIdioms += i.getInt();
   // the memhavocs guarded (or dropped) as no-ops on the null pointer
   if (auto g =
           program->getAttrOfType<mlir::IntegerAttr>(kMemhavocNullGuardsAttr))
@@ -735,6 +743,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // is left to report it
   if (sizeBound)
     jobUnder.insert("symbolic-size-bound");
+  // --ptr-int-idiom: pointers whose object the input's integer round trip
+  // is assumed to keep (sea-ptr-int-idiom ran on the input before the job)
+  if (ptrIntIdioms)
+    jobUnder.insert("ptrint-provenance");
   // the lowering's explicit assumptions: the job's own `*-assume` warnings
   for (const std::string &k : diag::warningKinds())
     if (llvm::StringRef(k).ends_with("-assume"))

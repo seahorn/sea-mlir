@@ -343,6 +343,8 @@ void testAssume() {
   vc.site(Name::MemsetBound, "bound", 64);
   vc.site(Name::SymbolicSizeBound, "allocs", 2);
   vc.site(Name::SymbolicSizeBound, "room", 4096);
+  vc.site(Name::PtrintProvenance, "select", 3);
+  vc.site(Name::PtrintProvenance, "mask", 1);
   Rendered r = render(Brunch::Derived, [&](Report &rep) { vc.report(rep); });
   CHECK(r.text == "assume.memset-bound: count=1 bound=64\n"
                   "assume.symbolic-size-bound: allocs=2 room=4096\n"
@@ -350,7 +352,8 @@ void testAssume() {
                   "assume.a-null: seam=2\n"
                   "assume.a-nowrap: seam=0\n"
                   "assume.addr0-is-null: vc null-uses=0\n"
-                  "assume.memhavoc-null-noop: vc sites=2\n",
+                  "assume.memhavoc-null-noop: vc sites=2\n"
+                  "assume.ptrint-provenance: select=3 mask=1\n",
         r.text);
   CHECK(r.brunch == "BRUNCH_STAT assume.memset-bound-count 1\n"
                     "BRUNCH_STAT assume.memset-bound-bound 64\n"
@@ -363,7 +366,9 @@ void testAssume() {
                     "BRUNCH_STAT assume.addr0-is-null vc\n"
                     "BRUNCH_STAT assume.addr0-is-null-null-uses 0\n"
                     "BRUNCH_STAT assume.memhavoc-null-noop vc\n"
-                    "BRUNCH_STAT assume.memhavoc-null-noop-sites 2\n",
+                    "BRUNCH_STAT assume.memhavoc-null-noop-sites 2\n"
+                    "BRUNCH_STAT assume.ptrint-provenance-select 3\n"
+                    "BRUNCH_STAT assume.ptrint-provenance-mask 1\n",
         r.brunch);
   // a replay's uses: only the used ones; Parts keys; nothing under Off
   struct Run {

@@ -279,6 +279,18 @@ createDropFreshMemHavocPass(bool memhavocNullNoop = true);
 /// when it is not (memhavoc of null is a no-op; GuardNullMemHavoc.cpp).
 std::unique_ptr<mlir::Pass> createGuardNullMemHavocPass();
 
+/// sea-ptr-int-idiom: a choice between a pointer and null written through
+/// integers (`from_int(select(c, 0, to_int(p)))`, `from_int(sext(b) &
+/// to_int(p))`) -> a sea.select of pointers; every other sea.ptr.from_int
+/// stays. Rests on the named assumption ptrint-provenance (the round trip
+/// keeps p's object; PtrIntIdiom.cpp, docs/design/PtrSort.md). Off by
+/// default: sea-vc --ptr-int-idiom, sea-vc-lower{ptr-int-idiom=true}.
+std::unique_ptr<mlir::Pass> createPtrIntIdiomPass();
+/// On the sea.program after sea-ptr-int-idiom: its counters (i64
+/// attributes select, mask, from-int-left).
+inline constexpr llvm::StringLiteral kPtrIntIdiomStatsAttr =
+    "sea.ptr_int_idiom";
+
 /// sea-lower-box-all: a sea.box.all whose result is only asserted (through
 /// i1 sea.and / sea.or) -> its body at one arbitrary index of the box
 /// (LowerBoxAll.cpp, docs/design/BoxAll.md); other uses are errors.
