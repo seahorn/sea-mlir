@@ -77,10 +77,12 @@ inspect, transform and run. Its role is easiest to see at the boundaries:
   encoding and simplification, retains the program behind the formula,
   and connects the solver's model to a concrete execution.
 - **Proof assistants** help establish the foundations. We use Lean for
-  SeaM's memory semantics and rewriting rules. Application checks instead
-  use the saved harness and solver configuration to discharge new
-  obligations automatically. Both the harness and the configuration can
-  need maintenance as the application changes.
+  SeaM's memory semantics and rewriting rules, and sea-bed formalizes the
+  core of the `sea` dialect ([Formal semantics](reference/semantics.md)).
+  Application checks instead use the saved harness and solver
+  configuration to discharge new obligations automatically. Both the
+  harness and the configuration can need maintenance as the application
+  changes.
 
 ## Why trust the results
 

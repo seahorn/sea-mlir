@@ -114,6 +114,7 @@ nav:
       - reference/index.md
       - "Background: SeaM": reference/seam.md
       - The sea dialect: reference/dialect.md
+      - "Formal semantics (sea-bed)": reference/semantics.md
       - The seaimp dialect: reference/seaimp.md
       - Command line: reference/cli.md
       - Output formats and exit codes: reference/output-formats.md

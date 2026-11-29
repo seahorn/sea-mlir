@@ -113,6 +113,10 @@ a reviewer independent of its authors has compared the C++ code of the
 proved rules with the Lean statements. The formalization lives in its own
 repository: [seam-lean](https://github.com/agurfinkel/seam-lean).
 
+The semantics of the core of the `sea` dialect itself is formalized in
+Lean as well, in sea-bed, and checked against the interpreter
+([Formal semantics](../reference/semantics.md)).
+
 ### Gates on every change
 
 Development gates run before a change is merged:
