@@ -1,0 +1,24 @@
+// The binding of utils/arena-check.py is linear in the root cones and
+// follows z3's printer (docs/design/Arena.md, "Binding the log to the
+// queries"): sea-arena-test emit share writes a doubling sum of 40 levels
+// (2^40 leaves if expanded), an unshared chain of 20000 sums (printed as one
+// flat bvadd) and a 3-ary sum whose suffix is shared only in ExprToZ's
+// binary chain. Under 1 GiB of address space and 60 s of CPU time (an
+// expanding or quadratic canonical form fails here).
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %S/Inputs/limit.py 1024 60 %python %sea_src_root/utils/arena-check.py
+RUN: sea-arena-test emit share %t/s
+RUN: %{chk} %t/s.log --input %t/s.in.smt2 --output %t/s.out.smt2 | FileCheck %s --check-prefix=OK
+RUN: sea-arena-test emit share %t/n nary
+RUN: %{chk} %t/n.log --input %t/n.in.smt2 --output %t/n.out.smt2 --nary-sums | FileCheck %s --check-prefix=OK
+OK: claim: input <=> output
+OK: verdict: ok
+
+// the dumps' sum mode matters: z3 prints a + (b + c) with b + c shared when
+// the chain is binary, a + b + c when it is n-ary
+RUN: not %{chk} %t/s.log --input %t/s.in.smt2 --output %t/s.out.smt2 --nary-sums | FileCheck %s --check-prefix=MODE
+RUN: not %{chk} %t/n.log --input %t/n.in.smt2 --output %t/n.out.smt2 | FileCheck %s --check-prefix=MODE
+MODE: error: [q.bind-in] line {{[0-9]+}} q: the input roots of q are not the input query (4 conjuncts in the log, 4 in the dump, 3 in common)
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

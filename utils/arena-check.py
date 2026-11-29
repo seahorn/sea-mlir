@@ -35,6 +35,7 @@ TYPICAL:
   arena-check.py run.log --input in.smt2 --output out.smt2
   arena-check.py run.log --unbound            # the log alone: partial
   arena-check.py run.log ... --allow-unchecked bv.comm   # trust one label
+  arena-check.py run.log ... --nary-sums   # dumps of --solver-nary-sums
   sea-arena-test emit merge out/m && arena-check.py out/m.log \\
       --input out/m.in.smt2 --output out/m.out.smt2
 
@@ -57,11 +58,17 @@ OUTPUT (stdout, `key: value` lines):
   detail: <text>                    (rejected; optional lines)
 Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   e.dead e.fact e.sort e.rule-unknown e.rule-unimplemented e.cong e.eval
-  x.dead x.merge q.shape q.dead q.class q.bind-in q.bind-out q.not-bool
+  x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out q.not-bool
   q.cycle
   input.parse output.parse internal.
 
-STATUS CODES: 0 ok or partial; 1 rejected; 2 usage error (missing file).
+STEPS: x with "into" is a merge: the node and its survivor must be live
+and equal by the log (x.merge otherwise); the node's uses move to the
+survivor. x without "into" kills an unused node (x.used otherwise).
+
+STATUS CODES: 0 ok or partial (and --agent, -h); 1 rejected, including
+error: [internal] (a checker bug or exhausted memory); 2 usage error
+(bad arguments, a missing file).
 """
 
 
@@ -87,7 +94,7 @@ class Step:
     d: id, op, sort, opaque (bool), text (atom), val (num: int as written),
        hi, lo (extract), args (tuple of ids)
     e: id (fact), a, b, rule, hints (tuple of fact ids), cls (optional class)
-    x: id
+    x: id, into (the survivor of a merge, or None for a kill)
     q: ins, outs (tuples of ids)
     """
 
@@ -110,6 +117,7 @@ class Step:
         "cls",
         "ins",
         "outs",
+        "into",
     )
 
     def __init__(self, kind, line):
@@ -157,7 +165,7 @@ def read_json_log(f):
             raise Reject("log.format", "line %d: not a JSON object" % lineno)
         t = o.get("t")
         if not header:
-            if t != "arena" or o.get("version") != 1:
+            if t != "arena" or type(o.get("version")) is not int or o["version"] != 1:
                 raise Reject(
                     "log.format",
                     'line %d: no header {"t":"arena","version":1}' % lineno,
@@ -176,8 +184,11 @@ def read_json_log(f):
             if s.op == "extract" and not s.opaque:
                 s.hi, s.lo = _int(o, "hi", lineno), _int(o, "lo", lineno)
             if s.op == "num" and not s.opaque:
+                v = o.get("val")
                 try:
-                    s.val = int(o.get("val"))
+                    if isinstance(v, bool) or not isinstance(v, (str, int)):
+                        raise TypeError
+                    s.val = int(v)
                 except (TypeError, ValueError):
                     raise Reject(
                         "log.format", "line %d: num without a decimal val" % lineno
@@ -197,6 +208,8 @@ def read_json_log(f):
                 s.cls = o["class"]
         elif t == "x":
             s.id = _int(o, "id", lineno)
+            if "into" in o:
+                s.into = _int(o, "into", lineno)
         elif t == "q":
             s.ins, s.outs = _ids(o, "in", lineno), _ids(o, "out", lineno)
         else:
@@ -250,8 +263,14 @@ for _o in (
 for _o in ("bvult", "bvule", "bvugt", "bvuge", "bvslt", "bvsle", "bvsgt", "bvsge"):
     OPS[_o] = (2, 2, "cmp")
 
-# associative operators: the canonical form of the binding flattens them
-ASSOC = {"and", "or", "xor", "bvadd", "bvmul", "bvand", "bvor", "bvxor", "concat"}
+# The operators z3 declares associative: its printer (pp.flat_assoc) writes
+# an unshared argument of the same operator into its parent's argument list.
+# concat is not one of them.
+ASSOC = {"and", "or", "xor", "bvadd", "bvmul", "bvand", "bvor", "bvxor"}
+# ExprToZ writes these with three or more arguments as a right-nested chain
+# of binary applications (concat always, the others unless
+# --solver-nary-sums)
+NARY_BV = {"bvadd", "bvmul", "bvand", "bvor", "bvxor"}
 
 
 def width(sort):
@@ -396,12 +415,13 @@ def eval_op(op, w, vals, ws, param=None):
 
 
 class Canon:
-    """Interned canonical terms: (op, params, args). The canonical form
-    identifies only presentations of one term (each a semantic identity):
-    nested associative operators are flattened; numerals are their value mod
-    2^w; iff is =; a binary distinct is (not (= a b)); extensions name their
-    target width; atoms are (name, sort) with every non-Boolean, non-bit-
-    vector sort written `other`; a foreign operator is its name."""
+    """Interned terms (op, params, args), each id one term. mk applies only
+    presentation identities, each a semantic identity: iff is =; a binary
+    distinct is (not (= a b)). Numerals are their value mod 2^w, extensions
+    name their target width, atoms are (name, sort) with every non-Boolean,
+    non-bit-vector sort written `other`, a foreign operator is its name (the
+    callers build those parameters). No flattening here: printed_terms
+    splices associative arguments as z3's printer does."""
 
     def __init__(self):
         self.table = {}
@@ -412,15 +432,6 @@ class Canon:
             op = "="
         if op == "distinct":
             return self.mk("not", (), [self.mk("=", (), args)])
-        if op in ASSOC:
-            flat = []
-            for a in args:
-                ao, ap, aa = self.nodes[a]
-                if ao == op and ap == params:
-                    flat.extend(aa)
-                else:
-                    flat.append(a)
-            args = flat
         key = (op, params, tuple(args))
         c = self.table.get(key)
         if c is None:
@@ -430,13 +441,23 @@ class Canon:
         return c
 
     def conjuncts(self, roots):
-        """The set of conjuncts of the conjunction of roots, without true."""
-        out = set()
-        for r in roots:
-            op, _, args = self.nodes[r]
-            for c in args if op == "and" else (r,):
-                if self.nodes[c][0] != "true":
-                    out.add(c)
+        """The set of conjuncts of the conjunction of roots: every `and`
+        reached from the roots through `and`s is opened (associativity,
+        commutativity, idempotence), each node once; true is dropped, and a
+        false conjunct is the whole set."""
+        out, seen, todo = set(), set(), list(roots)
+        while todo:
+            c = todo.pop()
+            if c in seen:
+                continue
+            seen.add(c)
+            op, _, args = self.nodes[c]
+            if op == "and":
+                todo.extend(args)
+            elif op == "false":
+                return {c}
+            elif op != "true":
+                out.add(c)
         return out
 
     def show(self, c, budget=160):
@@ -588,8 +609,12 @@ class Dump:
                 if t in ("true", "false"):
                     return canon.mk(t, (), ()), "bool"
                 if t.startswith("#x"):
+                    if not re.fullmatch(r"[0-9a-fA-F]+", t[2:]):
+                        self.err("bad numeral %s" % t)
                     return self.num(int(t[2:], 16), 4 * (len(t) - 2))
                 if t.startswith("#b"):
+                    if not re.fullmatch(r"[01]+", t[2:]):
+                        self.err("bad numeral %s" % t)
                     return self.num(int(t[2:], 2), len(t) - 2)
             if t in self.env:
                 return self.env[t]
@@ -716,7 +741,6 @@ class Checker:
         # current structure (patches derived from e and merges)
         self.cur = {}  # id -> list of current args (live nodes)
         self.users = {}  # id -> {user: [slots]} (live users)
-        self.curtab = {}  # current key -> set of live ids
         # union-find + congruence closure over the d structure
         self.parent, self.size, self.uses, self.const = {}, {}, {}, {}
         self.csort = {}  # class root -> its known sort (bool / bv<w>), or None
@@ -752,8 +776,6 @@ class Checker:
             return ("=",)
         if op in ("extract", "zero_extend", "sign_extend"):
             return (op, prm)
-        if op.startswith("opaque:"):
-            return (op,)
         return (op,)
 
     def sig(self, n):
@@ -829,29 +851,16 @@ class Checker:
             self.uses[ra] = []
 
     # ---- current structure ----------------------------------------------
-    def curkey(self, n):
-        return (self.head(n),) + tuple(self.cur[n])
-
-    def cur_remove(self, n):
-        b = self.curtab.get(self.curkey(n))
-        if b:
-            b.discard(n)
-
-    def cur_insert(self, n):
-        self.curtab.setdefault(self.curkey(n), set()).add(n)
-
     def patch(self, a, b):
         """Every current use of a becomes a use of b (a ~ b is proved)."""
         ua = self.users[a]
         self.users[a] = {}
         ub = self.users[b]
         for u, slots in ua.items():
-            self.cur_remove(u)
             for i in slots:
                 self.cur[u][i] = b
             self.n["patches"] += len(slots)
             ub.setdefault(u, []).extend(slots)
-            self.cur_insert(u)
 
     # ---- steps ------------------------------------------------------------
     def fail(self, kind, msg, detail=()):
@@ -904,7 +913,6 @@ class Checker:
         self.users[n] = {}
         for i, a in enumerate(s.args):
             self.users[a].setdefault(n, []).append(i)
-        self.cur_insert(n)
         self.congruence_add(n)
         self.n["d"] += 1
 
@@ -923,6 +931,8 @@ class Checker:
             bad("not a sort")
         if op.startswith("opaque:"):
             return
+        if srt == "?" and op != "atom":
+            bad("only atoms and foreign operators may have the unknown sort ?")
         shape = OPS[op][2]
         ws = [width(a) for a in args]
         if op == "num":
@@ -1020,30 +1030,32 @@ class Checker:
         self.n["e"] += 1
 
     def do_x(self, s):
-        n = s.id
+        n, v = s.id, s.into
         self.live(n, "x.dead", "node")
-        if self.users[n]:
-            # a merge: n's users move to a live node of n's current structure
-            others = sorted(self.curtab.get(self.curkey(n), set()) - {n})
-            if not others:
-                users = sorted(self.users[n])
-                self.fail(
-                    "x.merge",
-                    "node %d is used (by %s) and no live "
-                    "node has its current structure: not a merge"
-                    % (n, ", ".join(map(str, users[:5]))),
-                    ["current structure of %d: %s %s" % (n, self.op[n], self.cur[n])],
-                )
-            v = others[0]
+        if v is not None:
+            # a merge: n and its survivor v are equal by the log (congruence
+            # and the facts so far); n's current uses move to v
+            self.live(v, "x.dead", "survivor")
+            if v == n:
+                self.fail("x.merge", "node %d is merged into itself" % n)
             if self.find(n) != self.find(v):
                 self.fail(
-                    "internal",
-                    "merge of %d into %d: equal current "
-                    "structure but not congruent" % (n, v),
+                    "x.merge",
+                    "node %d and its survivor %d are not equal by the log" % (n, v),
+                    [
+                        "current structure of %d: %s %s" % (m, self.op[m], self.cur[m])
+                        for m in (n, v)
+                    ],
                 )
             self.patch(n, v)
             self.n["merges"] += 1
-        self.cur_remove(n)
+        elif self.users[n]:
+            users = sorted(self.users[n])
+            self.fail(
+                "x.used",
+                "node %d is used (by %s) and the x names no survivor"
+                % (n, ", ".join(map(str, users[:5]))),
+            )
         for a in set(self.cur[n]):
             self.users[a].pop(n, None)
         self.killed[n] = s.line
@@ -1194,9 +1206,14 @@ RULE_TABLE = {}
 # --------------------------------------------------------------------------
 
 
-def canon_of(chk, canon, n, args_of, memo):
-    """The canonical term of node n, through args_of (d or current args)."""
-    stack = [n]
+def raw_dag(chk, raw, roots, args_of, nary):
+    """The terms of roots (through args_of: d or current arguments) as the
+    solver holds them: interned in raw (hash-consed modulo the presentation
+    identities, as z3's terms are), with the chains ExprToZ writes for
+    concat and, unless nary, for n-ary bit-vector operators. Each log node is
+    visited once."""
+    memo = {}
+    stack = list(roots)
     open_ = set()  # nodes whose arguments are being visited
     while stack:
         m = stack[-1]
@@ -1219,21 +1236,85 @@ def canon_of(chk, canon, n, args_of, memo):
         op, srt, prm = chk.op[m], chk.sort[m], chk.param[m]
         kids = [memo[a] for a in args]
         if op == "atom":
-            memo[m] = canon.mk("atom", (prm, srt), ())
+            memo[m] = raw.mk("atom", (prm, srt), ())
         elif op == "num":
             w = width(srt)
-            memo[m] = canon.mk("num", (prm % (1 << w), w), ())
+            memo[m] = raw.mk("num", (prm % (1 << w), w), ())
         elif op == "extract":
-            memo[m] = canon.mk(op, prm, kids)
+            memo[m] = raw.mk(op, prm, kids)
         elif op in ("zero_extend", "sign_extend"):
-            memo[m] = canon.mk(op, (prm,), kids)
+            memo[m] = raw.mk(op, (prm,), kids)
+        elif len(kids) > 2 and (op == "concat" or (op in NARY_BV and not nary)):
+            c = kids[-1]
+            for k in reversed(kids[:-1]):
+                c = raw.mk(op, (), [k, c])
+            memo[m] = c
         else:
-            memo[m] = canon.mk(op, (), kids)
-    return memo[n]
+            memo[m] = raw.mk(op, (), kids)
+    return [memo[r] for r in roots]
 
 
-def bind(chk, canon, dump, roots, args_of, kind, side):
-    memo = {}
+def printed_terms(raw, roots, canon):
+    """The terms z3's printer writes for the conjunction of roots (raw ids),
+    interned in canon. The printed term is ExprOpBool's land of the roots:
+    true dropped, a false root is the whole term, two equal roots are one,
+    otherwise one root or the `and` of all. Its sharing is counted in raw
+    (an argument occurrence per parent, each parent once). An argument of an
+    associative operator is written into its parent's argument list when it
+    has the same operator and occurs once (z3's pp.flat_assoc, shared_occs);
+    every other node is a term of its own. A spliced node has one parent, so
+    the walk is linear in the size of raw."""
+    top = [r for r in roots if raw.nodes[r][0] != "true"]
+    if any(raw.nodes[r][0] == "false" for r in top):
+        top = [next(r for r in top if raw.nodes[r][0] == "false")]
+    elif len(top) == 2 and top[0] == top[1]:
+        top = top[:1]
+    occ = {}
+    parent_op = {}
+    for r in top:
+        occ[r] = occ.get(r, 0) + (1 if len(top) > 1 else 0)
+        parent_op[r] = "and" if len(top) > 1 else None
+    seen = set()
+    todo = list(top)
+    while todo:
+        c = todo.pop()
+        if c in seen:
+            continue
+        seen.add(c)
+        op, _, args = raw.nodes[c]
+        for a in args:
+            occ[a] = occ.get(a, 0) + 1
+            parent_op[a] = op
+            todo.append(a)
+
+    def spliced(a):
+        op = raw.nodes[a][0]
+        return op in ASSOC and occ[a] == 1 and parent_op[a] == op
+
+    final = {}
+    for c in range(len(raw.nodes)):  # ids grow along edges: arguments first
+        if c not in seen or spliced(c):
+            continue
+        op, params, args = raw.nodes[c]
+        out, st = [], list(reversed(args))
+        while st:
+            a = st.pop()
+            if spliced(a):
+                st.extend(reversed(raw.nodes[a][2]))
+            else:
+                out.append(final[a])
+        final[c] = canon.mk(op, params, out)
+    out, st = [], list(reversed(top))
+    while st:
+        a = st.pop()
+        if spliced(a):
+            st.extend(reversed(raw.nodes[a][2]))
+        else:
+            out.append(final[a])
+    return out
+
+
+def bind(chk, canon, dump, roots, args_of, kind, side, nary):
     for i, r in enumerate(roots):
         if chk.sort[r] != "bool":
             raise Reject(
@@ -1241,7 +1322,9 @@ def bind(chk, canon, dump, roots, args_of, kind, side):
                 "%s root %d (node %d) is %s, not an "
                 "assertion" % (side, i, r, chk.sort[r]),
             )
-    mine = canon.conjuncts([canon_of(chk, canon, r, args_of, memo) for r in roots])
+    raw = Canon()
+    terms = printed_terms(raw, raw_dag(chk, raw, roots, args_of, nary), canon)
+    mine = canon.conjuncts(terms)
     theirs = canon.conjuncts(dump.asserts)
     if mine == theirs:
         return
@@ -1273,9 +1356,26 @@ def check(args):
             doubt = Dump(canon, f.read(), "output.parse")
         chk.step = q
         try:
-            bind(chk, canon, din, q.ins, lambda m: chk.dargs[m], "q.bind-in", "input")
+            nary = args.nary_sums
             bind(
-                chk, canon, doubt, q.outs, lambda m: chk.cur[m], "q.bind-out", "output"
+                chk,
+                canon,
+                din,
+                q.ins,
+                lambda m: chk.dargs[m],
+                "q.bind-in",
+                "input",
+                nary,
+            )
+            bind(
+                chk,
+                canon,
+                doubt,
+                q.outs,
+                lambda m: chk.cur[m],
+                "q.bind-out",
+                "output",
+                nary,
             )
         except Reject as r:
             if r.kind.startswith("q."):
@@ -1302,6 +1402,11 @@ def main(argv=None):
         metavar="RULE",
         help="trust e steps with this label "
         "when no rule class checks them (repeatable)",
+    )
+    ap.add_argument(
+        "--nary-sums",
+        action="store_true",
+        help="the dumps were written with sea-vc --solver-nary-sums",
     )
     ap.add_argument("--agent", action="store_true")
     a = ap.parse_args(argv)
@@ -1348,14 +1453,28 @@ def main(argv=None):
 
 def run_with_stack(fn):
     """Runs fn in a thread with a large stack (the SMT-LIB reader recurses
-    on term depth)."""
+    on term depth). Its exit status: fn's result; argparse's own (2 for a
+    usage error, 0 for -h); 1 for any other exception, reported as an
+    internal error (a checker bug or exhausted resources: never an ok)."""
     sys.setrecursionlimit(1 << 20)
     threading.stack_size(512 << 20)
     box = []
-    t = threading.Thread(target=lambda: box.append(fn()))
+
+    def body():
+        try:
+            box.append(fn())
+        except SystemExit as e:
+            box.append(e.code if isinstance(e.code, int) else 2)
+        except BaseException as e:  # noqa: B036 (MemoryError, RecursionError)
+            sys.stdout.flush()
+            print("error: [internal] %s: %s" % (type(e).__name__, e))
+            print("verdict: rejected")
+            box.append(1)
+
+    t = threading.Thread(target=body)
     t.start()
     t.join()
-    return box[0] if box else 3
+    return box[0] if box else 1
 
 
 if __name__ == "__main__":

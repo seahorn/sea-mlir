@@ -12,7 +12,7 @@ DEFINE: %{mut} = %python %S/Inputs/arena-mutate.py
 RUN: sea-arena-test emit roundtrip %t/rt
 RUN: %{chk} %t/rt.log --input %t/rt.in.smt2 --output %t/rt.out.smt2 | FileCheck %s --check-prefix=OK
 RUN: sea-arena-test emit roundtrip %t/rtn nary
-RUN: %{chk} %t/rtn.log --input %t/rtn.in.smt2 --output %t/rtn.out.smt2 | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/rtn.log --input %t/rtn.in.smt2 --output %t/rtn.out.smt2 --nary-sums | FileCheck %s --check-prefix=OK
 RUN: sea-arena-test emit foreign %t/fo
 RUN: %{chk} %t/fo.log --input %t/fo.in.smt2 --output %t/fo.out.smt2 | FileCheck %s --check-prefix=OK
 OK: steps: d={{[0-9]+}} e=0 x=0
@@ -20,12 +20,13 @@ OK: bound: input=
 OK: claim: input <=> output
 OK: verdict: ok
 
-// a merge cascade after an eval fold (-1 + 2 = 1, numerals as written):
-// two merges arrive as x steps of used nodes; the output roots bind through
-// the derived patches
+// merges after an eval fold (-1 + 2 = 1, numerals as written): a hashcons
+// pass merges the new numeral 1 into the old one, ~1 into ~(-1 + 2), their
+// users, and two equal roots: four x steps that name their survivor; the
+// output roots bind through the derived patches
 RUN: sea-arena-test emit merge %t/m
 RUN: %{chk} %t/m.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=MERGE
-MERGE: steps: d={{[0-9]+}} e=1 x={{[0-9]+}} merges=2
+MERGE: steps: d={{[0-9]+}} e=1 x={{[0-9]+}} merges=4
 MERGE: rule.eval: 1
 MERGE: unchecked: 0
 MERGE: verdict: ok
@@ -71,7 +72,7 @@ RUN: %{mut} %t/m.log ref-after-x > %t/ref.log
 RUN: not %{chk} %t/ref.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=REF
 REF: error: [d.dead-arg] line {{[0-9]+}} d {{[0-9]+}}: argument 0 was killed at line
 
-// q with an output root not equal to its input root
+// q with an output root (Boolean, live) not equal to its input root
 RUN: %{mut} %t/m.log q-mismatch > %t/qm.log
 RUN: not %{chk} %t/qm.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=QM
 QM: error: [q.class] line {{[0-9]+}} q: root 0: input {{[0-9]+}} and output {{[0-9]+}} are not equal by the log
@@ -84,12 +85,67 @@ REDEF: error: [d.redefined] line {{[0-9]+}} d {{[0-9]+}}: node {{[0-9]+}} is alr
 // merges without the e that justified them: not congruence consequences
 RUN: %{mut} %t/m.log merge-not-cong > %t/nocong.log
 RUN: not %{chk} %t/nocong.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=NOCONG
-NOCONG: error: [x.merge] line {{[0-9]+}} x {{[0-9]+}}: node {{[0-9]+}} is used (by {{.*}}) and no live node has its current structure
+NOCONG: error: [x.merge] line {{[0-9]+}} x {{[0-9]+}}: node {{[0-9]+}} and its survivor {{[0-9]+}} are not equal by the log
+
+// the merges in another order (users first): acceptance does not depend on
+// the order of x steps
+RUN: %{mut} %t/m.log merge-top-down > %t/td.log
+RUN: %{chk} %t/td.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=MERGE
+
+// a kill of a used node (an x without a survivor)
+RUN: %{mut} %t/m.log x-used > %t/xused.log
+RUN: not %{chk} %t/xused.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=XUSED
+XUSED: error: [x.used] line {{[0-9]+}} x {{[0-9]+}}: node {{[0-9]+}} is used (by {{.*}}) and the x names no survivor
+
+// a second x of a node, an x of an output root, a step after q
+RUN: %{mut} %t/m.log x-twice > %t/x2.log
+RUN: not %{chk} %t/x2.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=X2
+X2: error: [x.dead] line {{[0-9]+}} x {{[0-9]+}}: node {{[0-9]+}} was killed at line
+RUN: %{mut} %t/m.log q-dead > %t/qdead.log
+RUN: not %{chk} %t/qdead.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=QDEAD
+QDEAD: error: [q.dead] line {{[0-9]+}} q: output root {{[0-9]+}} was killed at line
+RUN: %{mut} %t/m.log after-q > %t/afterq.log
+RUN: not %{chk} %t/afterq.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=AFTERQ
+AFTERQ: error: [log.order] line {{[0-9]+}} d {{[0-9]+}}: a step after q (line
+
+// a hint that is not an earlier fact; a rule of a class not implemented yet
+RUN: %{mut} %t/m.log fact-future > %t/fact.log
+RUN: not %{chk} %t/fact.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=FACT
+FACT: error: [e.fact] line {{[0-9]+}} e 0: hint 1 is not an earlier fact
+RUN: %{mut} %t/m.log rule-unimpl > %t/unimpl.log
+RUN: not %{chk} %t/unimpl.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=UNIMPL
+UNIMPL: error: [e.rule-unimplemented] line {{[0-9]+}} e 0: rule ac.x: class ac is not implemented yet
+
+// a bit-vector operator whose result width is not its arguments' (a forged
+// log mixing widths could make an unsat input true)
+RUN: %{mut} %t/m.log bad-width > %t/width.log
+RUN: not %{chk} %t/width.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=WIDTH
+WIDTH: error: [d.sort] line {{[0-9]+}} d {{[0-9]+}}: bvadd of sort bv4: arguments and result must be bit-vectors of one width
 
 // congruence through a foreign operator that d steps give two sorts
 RUN: %{mut} %t/m.log opaque-sort > %t/osort.log
 RUN: not %{chk} %t/osort.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=OSORT
 OSORT: error: [e.sort] line {{[0-9]+}} d {{[0-9]+}}: nodes {{[0-9]+}} (bv16) and {{[0-9]+}} (bv8) are equal by the log but of different sorts
+
+// the reader: a header version that is not the integer 1, a numeral val
+// that is neither a string nor an integer, the unknown sort on a node that
+// is not an atom or a foreign operator, hex / binary numerals without
+// digits or with bad ones
+RUN: %{mut} %t/m.log version-bool > %t/vbool.log
+RUN: not %{chk} %t/vbool.log --unbound | FileCheck %s --check-prefix=VBOOL
+VBOOL: error: [log.format] line 1: no header
+RUN: %{mut} %t/m.log val-bool > %t/valbool.log
+RUN: not %{chk} %t/valbool.log --unbound | FileCheck %s --check-prefix=VALBOOL
+VALBOOL: error: [log.format] line 2: num without a decimal val
+RUN: %{mut} %t/m.log unknown-sort > %t/usort.log
+RUN: not %{chk} %t/usort.log --unbound | FileCheck %s --check-prefix=USORT
+USORT: error: [d.sort] line {{[0-9]+}} d {{[0-9]+}}: bvnot of sort ?: only atoms and foreign operators may have the unknown sort ?
+RUN: %{mut} %t/m.in.smt2 dump-hex > %t/hex.in.smt2
+RUN: not %{chk} %t/m.log --input %t/hex.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=HEX
+HEX: error: [input.parse] bad numeral #x{{$}}
+RUN: %{mut} %t/m.in.smt2 dump-bin > %t/bin.in.smt2
+RUN: not %{chk} %t/m.log --input %t/bin.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=BIN
+BIN: error: [input.parse] bad numeral #b2
 
 // input roots not bound to the input query: a changed input dump, and q
 // roots that no longer name the input (its pairs still check)
@@ -104,6 +160,14 @@ BINDIN: verdict: rejected
 // the output query is not the log's output (the input dump given)
 RUN: not %{chk} %t/m.log --input %t/m.in.smt2 --output %t/m.in.smt2 | FileCheck %s --check-prefix=BINDOUT
 BINDOUT: error: [q.bind-out] line {{[0-9]+}} q: the output roots of q are not the output query
+
+// exit status: -h 0, usage errors 2 (an unknown flag, no log, a missing
+// file)
+DEFINE: %{status} = %python -c "import subprocess, sys; c = subprocess.call(sys.argv[2:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print('status: %%d' %% c); sys.exit(c != int(sys.argv[1]))"
+RUN: %{status} 0 %python %sea_src_root/utils/arena-check.py -h
+RUN: %{status} 2 %python %sea_src_root/utils/arena-check.py --bogus
+RUN: %{status} 2 %python %sea_src_root/utils/arena-check.py
+RUN: %{status} 2 %python %sea_src_root/utils/arena-check.py %t/no-such.log --unbound
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -594,7 +594,8 @@ Code: `utils/arena-check.py` (Python 3, standard library only; `--agent`
 prints its guide). Tests: `test/Expr/arena-check.test` (logs and dumps of
 `sea-arena-test emit <scenario>`, and hand mutations of them by
 `test/Expr/Inputs/arena-mutate.py`), `test/Expr/arena-check-eval.test` (the
-`eval` arithmetic against z3).
+`eval` arithmetic against z3), `test/Expr/arena-check-scale.test` (the
+binding's size on shared and chained sums, under memory and time limits).
 
 The checker replays a log in order and then checks its claim against the
 input and output queries, which it reads from their SMT-LIB dumps. Verdict
@@ -605,7 +606,10 @@ same assignments of the free symbols satisfy both.
 
 Trusted: `arena-check.py` only. That is the log reader, the union-find with
 congruence closure, the derivation of patches, the rule classes, the
-SMT-LIB reader and the canonical form of the binding.
+SMT-LIB reader and the canonical form of the binding. Within the canonical
+form, the model of z3's printer (which arguments it splices, ExprToZ's
+chains) affects only completeness; its soundness rests on each step being
+an identity (below).
 
 Not trusted: the arena, import and export, the rewriter's rules and
 heuristics, rule labels, the sorts written in `d` steps (checked), and the
@@ -630,9 +634,10 @@ The checker keeps:
 
 | step | check | effect |
 |---|---|---|
-| `d n` | n not defined before; known operator and arity; arguments defined and not killed; sorts fit the operator (an argument of unknown sort `?` passes) | node n; congruence may merge its class with an equal node's |
+| `d n` | n not defined before; known operator and arity; arguments defined and not killed; sorts fit the operator (an argument of unknown sort `?` passes; only atoms and foreign operators may have the sort `?`) | node n; congruence may merge its class with an equal node's |
 | `e f a b` | a, b defined and not killed; f new; hints are earlier facts; equal sorts where known; the rule class holds | union(a, b); every current use of a becomes a use of b |
-| `x n` | n defined and not killed; if n still has users, a live node v with n's current structure exists, and n and v are congruent | n's users move to v (a merge); n is killed |
+| `x n into v` | n and v defined and not killed, n != v; n and v in one class (`x.merge` otherwise) | n's current uses move to v (a merge); n is killed |
+| `x n` | n defined and not killed; n has no users (`x.used` otherwise) | n is killed |
 | `q in out` | the last step; equal lengths; every output root live; in_i and out_i in one class; both root lists bind to the dumps | the claim |
 
 The parameter in a signature is the value mod 2^w for a numeral, so `-1`
@@ -649,21 +654,30 @@ rejected.
 ### Patches and merges
 
 The arena moves every use of a to b after `replace(a, b)` and logs nothing
-for it. A merge (the hash-consing pass) logs one `x` for the absorbed node. The checker derives both:
+for it. A merge (the hash-consing pass) logs one `x` for the absorbed node,
+naming its survivor (`into`). The checker derives both:
 
 - after `e a b`, it moves every current use of a to b. This is sound because
   the fact a = b is now proved, so each current argument stays in the
   class of the argument its `d` step named;
-- at `x n` while n has users, it looks up a live node v with n's current
-  structure (operator, parameter, current argument ids). Its signature is
-  then n's, so congruence has already put n and v in one class (checked).
-  The checker moves n's users to v. If there is no such v, the step fails
-  `x.merge`: the merge is not a congruence consequence.
+- at `x n into v`, it checks that n and v are live and in one class of the
+  union-find (congruence closure over the `d` structure and the facts so
+  far), then moves n's current uses to v. The same argument applies: n = v
+  is proved. If they are not in one class, the step fails `x.merge`: the
+  merge is not a consequence of the log.
+
+The merge check reads only the union-find, not the current structure, so
+the order of the `x` steps of one pass does not matter: a survivor's
+arguments need not have been merged yet (a top-down order is accepted, and
+tested). An earlier version searched for a live node of n's current
+structure; that made acceptance depend on the order. An `x` without
+`into` of a node that still has users fails `x.used`.
 
 Current arguments are equal to the `d` arguments by the proved facts, so the
 current structure of an output root is a concrete term equal to that root.
-The checker never needs the arena's own hash table or merge order. If
-several live nodes have the structure, any one is a correct target.
+The checker never needs the arena's own hash table or merge order. Root
+slots are not tracked: `q.out` names the roots at the end, and each must be
+live and in the class of its input root.
 
 ### Binding the log to the queries
 
@@ -673,27 +687,48 @@ What binds the log to the query is the checker's own reading of both dumps:
 - the output roots' current structure must be the output dump's query;
 - each input root must be in the class of its output root.
 
-Two root lists are compared as conjunctions. Each side is put in a canonical
-form, and its set of conjuncts must equal the dump's set. The dump's
-conjuncts are the arguments of the top-level `and` of its asserts; the
-log's are the roots. The constant `true` is dropped. A root that is not
-Boolean fails `q.not-bool`: a query's roots are its assertions.
+Two root lists are compared as conjunctions of canonical terms. The
+conjuncts of a side are its terms with every `and` reached from the top
+through `and`s opened, each node once (associativity, commutativity and
+idempotence of the top-level conjunction); `true` is dropped, and a `false`
+conjunct stands for the whole set. The two sets must be equal. A root that
+is not Boolean fails `q.not-bool`: a query's roots are its assertions.
 
 The comparison is on concrete terms, not in the union-find, because of
-z3's printer. With `pp.flat_assoc` (on by default) it prints a nested
-application of an associative operator flattened into its parent, but only
-when the child is not shared. So the nesting in a dump depends on sharing.
-Flattening is fine on concrete terms. It does not commute with congruence
-across a patch, though: after `s := t` with `s = x + y` and `t = y + x`, the
-`d` structure of `s + z` flattens to `x + y + z` and the printed output to
-`y + x + z`, and no congruence relates the two flat forms. With the current
-structure tracked, both sides are concrete and the problem does not arise.
+z3's printer. With `pp.flat_assoc` (on by default) it writes an argument of
+an associative operator into its parent's argument list when the argument
+has the same operator and is not shared (`ast_smt2_pp.cpp`, `flat_assoc`;
+shared means two or more argument occurrences in the printed term,
+`shared_occs`). So the nesting in a dump depends on sharing. This does not
+commute with congruence across a patch: after `s := t` with `s = x + y` and
+`t = y + x`, the `d` structure of `s + z` prints as `x + y + z` and the
+output as `y + x + z`, and no congruence relates the two flat forms. With
+the current structure tracked, both sides are concrete terms.
 
-The canonical form identifies only presentations of one term, each a
-semantic identity:
+#### Canonical form: the printer's flattening, linear
 
-- nested `and or xor bvadd bvmul bvand bvor bvxor concat` are flattened
-  (associativity; z3's printer, and `--solver-nary-sums`);
+The dump side is read as printed: every application is a term, interned
+(hash-consed). The log side computes what z3 prints for the roots:
+
+1. The raw DAG: the root cone through `d` (input) or current (output)
+   arguments, interned modulo the presentation identities below, so that
+   two log nodes z3 holds as one term are one raw node. ExprToZ's chains
+   are reproduced: `concat` with three or more arguments, and `bvadd bvmul
+   bvand bvor bvxor` with three or more unless `--nary-sums` (the dumps
+   were written under `--solver-nary-sums`), become right-nested binary
+   applications.
+2. The printed root: `ExprOpBool`'s `land` of the roots (`true` dropped, a
+   `false` root is the whole term, two equal roots are one, else one root
+   or the `and` of all).
+3. Sharing: each raw node's argument occurrences, counted once per parent,
+   from the printed root.
+4. Splicing: an argument with the operator of its parent, an associative
+   one (`and or xor bvadd bvmul bvand bvor bvxor`; z3 does not declare
+   `concat` associative), and one occurrence is written into its parent's
+   argument list; every other raw node is a canonical term of its own.
+
+The presentation identities, each a semantic identity:
+
 - a numeral is its value mod 2^w (`#xff`, `(_ bv255 8)`, `-1`, `255`);
 - `iff` is `=`; a binary `distinct` is `(not (= a b))`, which is how
   ExprToZ writes `NEQ`;
@@ -701,6 +736,30 @@ semantic identity:
   the dump's input width plus k);
 - an atom is (name, sort), with every sort other than Bool and bit-vectors
   written `other`; a foreign operator is its name.
+
+Soundness does not depend on matching the printer. Every step above
+rewrites a term into an equal one (associativity, the identities), so two
+equal canonical terms denote equal terms, and equal conjunct sets mean
+equivalent queries. A wrong guess about z3's sharing or chains only makes
+the binding fail (`q.bind-in`, `q.bind-out`): a completeness limit. The
+sum mode is such a guess, so it is a flag: with the wrong one,
+`arena-check-scale.test` shows `a + (b + c)` (b + c shared in the binary
+chain) against `a + b + c`.
+
+Size: a spliced node has one occurrence, so it is spliced into exactly one
+parent, and the canonical terms have as many argument entries as the raw
+DAG has edges. Building them is linear in the root cone plus the arguments
+added by the chains. Expanding shared arguments, as an earlier version did,
+costs O(n^2) on an unshared left chain of n sums when every prefix is
+interned (16000 sums: 8.9 s, 1.28 GB) and O(2^k) on a sum doubled k times
+(24 levels: 572 MB). Comparing flattened forms without expanding them
+would need equality of compressed sequences or hashing, which is
+probabilistic; following the printer avoids both.
+
+Rejected alternative: flatten every same-operator child, as the earlier
+version did, but share the flattened lists by reference. The canonical
+terms would still have to be compared as sequences, so the expansion moves
+into the comparison.
 
 The SMT-LIB reader takes the commands of z3's printer: `set-logic`,
 `set-info`, `set-option`, `declare-fun` and `declare-const` of constants,
@@ -769,23 +828,44 @@ verdict: rejected
 The line names the kind (a stable tag), the log line, the step and its id,
 the rule label and class for an `e`, and what differed. Binding failures
 print the conjuncts found on one side only, as SMT-LIB text (`detail: only
-in the dump: ...`). Exit status: 0 ok or partial, 1 rejected, 2 usage. The
-kinds are listed by `--agent`.
+in the dump: ...`). The kinds are listed by `--agent`.
+
+Exit status: 0 ok or partial (also `-h`, `--agent`); 1 rejected; 2 usage
+error (bad arguments, a missing file). Any other exception, such as a
+`MemoryError` or a checker bug, prints `error: [internal] <exception>` and
+`verdict: rejected`, exit 1: it never passes as ok.
 
 ### Complexity
 
+n is the number of nodes, E the number of argument edges.
+
 - Union-find with path compression and union by size, plus a signature
-  table with per-class use lists: merges cost O(n log n) signature updates
-  over the whole log.
-- Derived patches cost one move per edge per replace or merge, the same
-  work the arena does.
+  table with per-class use lists. A use moves to the larger class, so it
+  moves O(log n) times per argument, and each move recomputes the user's
+  signature, O(arity). Total: O(E log n) for bounded arity; a node of
+  arity k whose argument classes all merge costs O(k^2 log n), so wide
+  n-ary sums are the expensive case.
+- Derived patches: one move per current use slot of the replaced or merged
+  node, the same work the arena does. An `x` costs O(arity) to drop the
+  node from its arguments' user lists.
 - `eval` is memoized per node.
-- The binding is linear in the root cones, except the associative
-  flattening, which can be quadratic on long chains of one shared
-  associative operator.
-- Measured on synthetic logs (unbound, one `eval` fold and one `x` per
-  sum): 40k, 160k and 640k steps take 1.75, 5.9 and 23 s, about 36 µs per
-  step, linear. The checker is Python. Its speed is not a goal of P2.
+- The binding is linear in the root cones plus the arguments that
+  ExprToZ's chains add (above).
+
+Measured (Python 3, a shared machine, wall time and peak RSS of the whole
+run):
+
+| input | steps | total | of which binding |
+|---|---|---|---|
+| logs of one `eval` fold and one `x` per sum, unbound | 40k / 160k / 640k | 1.75 / 5.9 / 23 s | none |
+| unshared chain of n sums, flat dump | 16k / 64k / 256k | 2.1 / 7.3 / 27.6 s, 82 / 275 / 1066 MB | 64k: 3.3 s |
+| sum doubled k times, let-bound dump | 24 / 1000 / 10000 levels | 0.13 / 0.29 / 1.17 s, 16 / 18 / 44 MB | |
+| `sea-arena-test emit share` (z3's dumps, 40k nodes) | 40k | 2.8 s, 93 MB | 1.2 s |
+
+Steps cost about 36-60 µs each, linear; the first row excludes binding.
+Memory is about 4 KB per node, mostly Python dictionaries, also linear.
+The earlier canonical form ran out of 4 GB on the `share` scenario. The
+checker's speed is not a goal of P2.
 
 The log reader (`read_json_log`) is the only format-aware code. It yields
 `Step` records, so a compact log format replaces one function.
@@ -801,8 +881,7 @@ The log reader (`read_json_log`) is the only format-aware code. It yields
   conjuncts), then optional `detail:` lines.
 - **Do merges need an explicit `cong` record?** No, not for this checker.
   Congruence closure derives the equality of a merge, and the `x` rule
-  checks that a used node is killed only into a live node of its current
-  structure. A `cong` record is for a checker without closure, such as the
+  checks that the node and its survivor (`into`) are in one class. A `cong` record is for a checker without closure, such as the
   small Lean-verified checker of the elaborated log. P5's backward pass
   should emit it there, not the arena. An explicit `e` by `cong` is accepted
   today and costs one find.
@@ -819,6 +898,12 @@ The log reader (`read_json_log`) is the only format-aware code. It yields
 - Foreign operators that z3 prints indexed (`rotate_left`, `repeat`) or
   that are declared functions with arguments do not bind. They need a
   mapping table from Expr operators to SMT-LIB heads.
+- The binding follows z3's printer of the pinned version (`flat_assoc`,
+  `shared_occs`) and ExprToZ's chains. A change in either shows up as
+  binding failures, not as wrong verdicts. The dumps do not record the sum
+  mode, so `--nary-sums` must match the dumps' `--solver-nary-sums`; the
+  P3 flag that writes dumps beside the log should write the mode into the
+  log header.
 - A unary `and` / `bvadd` (P1 allows arity 1) is compared as written.
   [HYP] z3 prints it unchanged; not tested.
 - The dump of an n-ary Boolean `xor` keeps its first two arguments only

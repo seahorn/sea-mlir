@@ -40,7 +40,7 @@
 // query (z3's printer; `nary`: --solver-nary-sums). The certificate
 // checker's tests read them (test/Expr/arena-check*.test,
 // utils/arena-check.py). Scenarios: roundtrip, foreign, merge, speculation,
-// rule.
+// rule, share.
 //
 //===----------------------------------------------------------------------===//
 
@@ -1029,6 +1029,25 @@ std::vector<Expr> emitRoots(ExprFactory &f, llvm::StringRef scenario) {
   }
   if (scenario == "rule") {
     r = {mk<EQ>(mk<BMUL>(mk<BADD>(x, y), y), x)};
+    return r;
+  }
+  if (scenario == "share") {
+    // sharing as z3's printer sees it (no rewrite): a doubling sum s_i =
+    // s_(i-1) + s_(i-1) of 40 levels (every level shared: let-bound, or
+    // inline and nested when small); an unshared left chain of 20000 sums
+    // (printed as one flat bvadd); a 3-ary sum whose suffix b + c is also
+    // a root's term (ExprToZ's chain shares it unless --solver-nary-sums)
+    Expr s = x;
+    for (int i = 0; i < 40; ++i)
+      s = mk<BADD>(s, s);
+    Expr c = bv(f, "a0", 8);
+    for (int i = 1; i <= 20000; ++i)
+      c = mk<BADD>(c, bv(f, ("a" + std::to_string(i)).c_str(), 8));
+    Expr a = bv(f, "a", 8), b = bv(f, "b", 8), cc = bv(f, "c", 8);
+    ExprVector abc = {a, b, cc};
+    r = {mk<EQ>(s, y), mk<EQ>(c, y),
+         mk<EQ>(mknary<BADD>(abc.begin(), abc.end()), x),
+         mk<BULT>(mk<BADD>(b, cc), y)};
     return r;
   }
   return r;
