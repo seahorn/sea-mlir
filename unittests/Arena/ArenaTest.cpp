@@ -31,7 +31,7 @@
 // (lit: `not --crash`): kill-used, replace-cycle (paranoid), replace-cycle-
 // default, replace-in-speculation, replace-unknown, hint-future,
 // kill-in-speculation, collect-in-speculation, export-tentative,
-// setsort-conflict.
+// setsort-conflict, import-factory. `fuzz [N]`: N random seeds (500).
 // `bench [N]` prints the import / export cost on a synthetic DAG of about
 // N / 3 Expr nodes (not run by lit; docs/design/Arena.md quotes it).
 //
@@ -51,6 +51,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <random>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -273,6 +274,18 @@ void testUses() {
   CHECK(out[0] == mk<BMUL>(mk<BADD>(y, x), z), "export of p after replace");
   CHECK(out[1] == mk<BAND>(mk<BADD>(y, x), x, mk<BADD>(y, x)),
         "export of q after replace");
+  {
+    // a dying node with a repeated argument is killed once
+    Arena D;
+    NodeId a = D.mkNum(mpz_class(1L), 8);
+    D.addRoot(a); // stays
+    NodeId ss = D.mkApp(Op::BNot, {a});
+    NodeId tt = D.mkApp(Op::BAnd, {ss, ss});
+    uint64_t before = D.numAlive();
+    D.collect(tt);
+    CHECK(before - D.numAlive() == 2, "collect of x & x kills it and x once");
+    VERIFY(D);
+  }
   llvm::outs() << "test: uses ok\n";
 }
 
@@ -400,6 +413,37 @@ void testShared() {
   NodeId two2 = A.mkNumShared(mpz_class(2L), 8);
   CHECK(two2 != two && A.alive(two2), "a killed leaf is not found");
   VERIFY(A);
+  {
+    // a leaf whose index entry went stale: another live leaf of the key is
+    // found, not duplicated (replaced entry, then killed entry)
+    Arena L;
+    NodeId a0 = L.mk(Op::Atom, Sort::bv(8), 7, {});
+    NodeId a1 = L.mk(Op::Atom, Sort::bv(8), 7, {});
+    NodeId a2 = L.mk(Op::Atom, Sort::bv(8), 7, {});
+    NodeId k = L.mkNum(mpz_class(1L), 8);
+    NodeId b = L.mkApp(Op::BNot, {k});
+    CHECK(L.mkShared(Op::Atom, Sort::bv(8), 7, {}) == a0, "index -> a0");
+    L.replace(a0, b, Reason(kTest));
+    NodeId h = L.mkShared(Op::Atom, Sort::bv(8), 7, {});
+    CHECK(h == a1, "replaced entry: the other leaf is found " << h.v);
+    L.collect(a1);
+    h = L.mkShared(Op::Atom, Sort::bv(8), 7, {});
+    CHECK(h == a2, "killed entry: the other leaf is found " << h.v);
+    VERIFY(L);
+  }
+  {
+    // mkShared does not revive a replaced node
+    Arena R;
+    NodeId p = R.mkNum(mpz_class(1L), 8), q = R.mkNum(mpz_class(2L), 8);
+    NodeId s = R.mkApp(Op::BAdd, {p, q}), t = R.mkApp(Op::BSub, {p, q});
+    R.addRoot(t);
+    R.replace(s, t, Reason(kTest));
+    NodeId h = R.mkAppShared(Op::BAdd, {p, q});
+    CHECK(h != s && R.find(h) == h, "a replaced node is not returned");
+    NodeId h2 = R.mkAppShared(Op::BAdd, {p, q});
+    CHECK(h2 == h, "the new node is then shared");
+    VERIFY(R);
+  }
   std::vector<NodeId> leaves;
   for (int i = 0; i < 300; ++i)
     leaves.push_back(A.mkNum(mpz_class(long(i)), 8)); // distinct numerals
@@ -520,7 +564,105 @@ void testGuards() {
     C.replace(s, t, Reason(kTest));
     CHECK(B.exportNode(C.root(0)) != before, "a patch invalidates the memo");
   }
+  {
+    // the forward of a node that is replaced back is erased
+    Arena G;
+    NodeId gx = G.mkNum(mpz_class(1L), 8), gy = G.mkNum(mpz_class(2L), 8);
+    NodeId ga = G.mkApp(Op::BAdd, {gx, gy}), gb = G.mkApp(Op::BSub, {gx, gy});
+    G.addRoot(ga);
+    G.replace(ga, gb, Reason(kTest));
+    G.replace(gb, ga, Reason(kTest));
+    CHECK(G.find(ga) == ga && G.find(gb) == ga, "replace back: no cycle");
+    VERIFY(G);
+  }
   llvm::outs() << "test: guards ok\n";
+}
+
+/// Random mk / replace / collect / hashcons on small arenas; verify() holds,
+/// a second hashcons merges nothing, and find never returns a dead node.
+void testFuzz(unsigned seeds) {
+  unsigned bad = 0;
+  for (unsigned seed = 0; seed < seeds && bad == 0; ++seed) {
+    std::mt19937 rng(seed);
+    Arena A;
+    std::vector<NodeId> ns;
+    for (int i = 0; i < 3; ++i) {
+      ns.push_back(A.mkNum(mpz_class(long(i)), 8));
+      if (i == 0)
+        A.addRoot(ns.back());
+    }
+    auto rnd = [&](size_t n) { return size_t(rng() % n); };
+    auto live = [&]() {
+      NodeId x;
+      do
+        x = ns[rnd(ns.size())];
+      while (!A.alive(x));
+      return x;
+    };
+    auto fail = [&](const char *what, const std::string &v) {
+      ++bad;
+      CHECK(false, "fuzz seed " << seed << ": " << what << " " << v);
+    };
+    const Op ops[] = {Op::BAdd, Op::BSub, Op::BNot, Op::BAnd};
+    unsigned N = 10 + rnd(40);
+    for (unsigned i = 0; i < N && !bad; ++i) {
+      Op op = ops[rnd(4)];
+      NodeId n = op == Op::BNot ? A.mkApp(op, {live()})
+                                : A.mkApp(op, {live(), live()});
+      ns.push_back(n);
+      if (rnd(4) == 0)
+        A.addRoot(n);
+      if (rnd(3) == 0) {
+        NodeId a = live(), b = live();
+        std::vector<NodeId> st{b};
+        std::vector<char> seen(A.size(), 0);
+        bool contains = false;
+        while (!st.empty() && !contains) {
+          NodeId m = st.back();
+          st.pop_back();
+          if (m == a)
+            contains = true;
+          else if (!seen[m.v]) {
+            seen[m.v] = 1;
+            for (NodeId c : A.args(m))
+              st.push_back(c);
+          }
+        }
+        if (a != b && !contains)
+          A.replace(a, b, Reason(kTest));
+      }
+      if (rnd(7) == 0) {
+        NodeId x = ns[rnd(ns.size())];
+        if (A.alive(x) && A.fanout(x) == 0)
+          A.collect(x);
+      }
+      if (rnd(10) == 0) {
+        A.hashcons();
+        if (A.hashcons() != 0)
+          fail("hashcons not idempotent", "");
+      }
+      if (rnd(10) == 0) {
+        NodeId x = live();
+        if (A.arity(x) == 2)
+          (void)A.mkAppShared(A.op(x), {A.arg(x, 0), A.arg(x, 1)});
+      }
+      std::string v = A.verify();
+      if (!v.empty())
+        fail("verify", v);
+    }
+    A.hashcons();
+    if (A.hashcons() != 0)
+      fail("final hashcons not idempotent", "");
+    for (uint32_t i = 0; i < A.size(); ++i) {
+      NodeId f = A.find(NodeId(i));
+      if (f.valid() && !A.alive(f))
+        fail("find returns a dead node", std::to_string(i));
+    }
+    std::string v = A.verify();
+    if (!v.empty())
+      fail("final verify", v);
+  }
+  llvm::outs() << "test: fuzz ok (" << seeds << " seeds)\n";
 }
 
 /// The rank of every live committed node's key among them (order only).
@@ -867,6 +1009,10 @@ int crash(llvm::StringRef mode) {
     ExprBridge B(A, f);
     Arena::Speculation spec(A);
     B.exportNode(A.mkApp(Op::BSub, {x, y}));
+  } else if (mode == "import-factory") {
+    ExprFactory f, g;
+    ExprBridge B(A, f);
+    B.import(bv(g, "x", 8));
   } else if (mode == "setsort-conflict") {
     NodeId a = A.mk(Op::Opaque, Sort::unknown(), 0, {x});
     NodeId b = A.mk(Op::Opaque, Sort::unknown(), 1, {x});
@@ -885,6 +1031,11 @@ int crash(llvm::StringRef mode) {
 int main(int argc, char **argv) {
   if (argc >= 2 && std::strcmp(argv[1], "bench") == 0)
     return bench(argc >= 3 ? unsigned(std::atoi(argv[2])) : 100000);
+  if (argc >= 2 && std::strcmp(argv[1], "fuzz") == 0) {
+    testFuzz(argc >= 3 ? unsigned(std::atoi(argv[2])) : 500);
+    llvm::outs() << "failures: " << failures << "\n";
+    return failures ? 1 : 0;
+  }
   if (argc >= 2)
     return crash(argv[1]);
   testRoundTrip();
@@ -893,6 +1044,7 @@ int main(int argc, char **argv) {
   testShared();
   testMemo();
   testGuards();
+  testFuzz(500);
   testNoTrace();
   testLog();
   llvm::outs() << "failures: " << failures << "\n";

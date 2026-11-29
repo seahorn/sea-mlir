@@ -11,6 +11,7 @@ CHECK: test: hashcons ok
 CHECK: test: shared ok
 CHECK: test: memo ok
 CHECK: test: guards ok
+CHECK: test: fuzz ok
 CHECK: test: notrace ok
 CHECK: test: log ok
 CHECK: failures: 0
@@ -25,7 +26,7 @@ RUN: not --crash sea-arena-test replace-in-speculation 2>&1 | FileCheck %s --che
 SPEC: error: [arena.replace-in-speculation]
 SPEC-NOT: no crash
 RUN: not --crash sea-arena-test replace-unknown 2>&1 | FileCheck %s --check-prefix=DEAD
-DEAD: error: [arena.dead-arg] replace of a killed or unknown node node=1000
+DEAD: error: [arena.dead-arg] {{.*}}node=1000
 DEAD-NOT: no crash
 RUN: not --crash sea-arena-test hint-future 2>&1 | FileCheck %s --check-prefix=HINT
 HINT: error: [arena.hint]
@@ -40,6 +41,9 @@ EXPT-NOT: no crash
 RUN: not --crash sea-arena-test setsort-conflict 2>&1 | FileCheck %s --check-prefix=SORT
 SORT: error: [arena.sort]
 SORT-NOT: no crash
+RUN: not --crash sea-arena-test import-factory 2>&1 | FileCheck %s --check-prefix=FAC
+FAC: error: [arena.import-factory]
+FAC-NOT: no crash
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

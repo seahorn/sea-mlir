@@ -243,6 +243,8 @@ void Arena::checkMk(Op op, Sort s, llvm::ArrayRef<NodeId> as) const {
       fatalArena("tentative-arg",
                  "mk: a tentative node outside its speculation", a.v);
   }
+  if (!s.known() && op != Op::Atom && op != Op::Opaque)
+    fatalArena("sort", std::string("mk: ") + info.name + ": unknown sort");
   if (!m_paranoid && op != Op::Num && op != Op::True && op != Op::False)
     return; // sorts of arguments: paranoid only
   auto bad = [&](const char *why) {
@@ -451,7 +453,7 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   if (LLVM_UNLIKELY(m_leavesBuilt) && as.empty()) {
     auto [it, fresh] =
         m_leaves.try_emplace(leafKey(op, s.raw, param, keyFlags), n);
-    if (!fresh && !alive(NodeId(it->second)))
+    if (!fresh && (!alive(NodeId(it->second)) || m_forward.count(it->second)))
       it->second = n;
   }
   ++m_alive;
@@ -463,8 +465,10 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
 
 void Arena::buildLeafIndex() {
   // the smallest order key first: ties of the index are won by it
+  // (a replaced node is not indexed: a replace made it stand for another)
+  m_leaves.clear();
   for (uint32_t n = 0; n < size(); ++n) {
-    if (m_arity[n] != 0 || !alive(NodeId(n)))
+    if (m_arity[n] != 0 || !alive(NodeId(n)) || m_forward.count(n))
       continue;
     auto [it, fresh] = m_leaves.try_emplace(
         leafKey(m_op[n], m_sort[n], m_param[n], m_flags[n] & kKeyFlags), n);
@@ -480,17 +484,28 @@ NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   if (as.empty()) {
     if (!m_leavesBuilt)
       buildLeafIndex();
-    auto it = m_leaves.find(leafKey(op, s.raw, param, keyFlags));
-    if (it != m_leaves.end()) {
+    auto lookup = [&]() -> NodeId {
+      auto it = m_leaves.find(leafKey(op, s.raw, param, keyFlags));
+      if (it == m_leaves.end())
+        return NodeId();
       // an entry may be killed or replaced since: follow its forwards
       NodeId hit = find(NodeId(it->second));
       if (hit.valid() && sameKey(hit.v, op, ks, param, keyFlags, as) &&
           (m_spec || !tentative(hit))) {
         it->second = hit.v;
-        ++m_stats.shared;
         return hit;
       }
-      m_leaves.erase(it); // mkRaw records the new leaf
+      return NodeId();
+    };
+    NodeId hit = lookup();
+    if (!hit.valid() && m_leaves.count(leafKey(op, s.raw, param, keyFlags))) {
+      // the entry went stale; another live leaf of the key may exist
+      buildLeafIndex();
+      hit = lookup();
+    }
+    if (hit.valid()) {
+      ++m_stats.shared;
+      return hit;
     }
     return mkRaw(op, s, param, keyFlags, as);
   }
@@ -509,8 +524,8 @@ NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   uint32_t best = kNil;
   for (auto [u, slot] : users(pivot)) {
     (void)slot;
-    if (!sameKey(u.v, op, ks, param, keyFlags, as))
-      continue;
+    if (!sameKey(u.v, op, ks, param, keyFlags, as) || m_forward.count(u.v))
+      continue; // a replaced node stands for another: not revived
     if (best == kNil || m_orderKey[u.v] < m_orderKey[best] ||
         (m_orderKey[u.v] == m_orderKey[best] && u.v < best))
       best = u.v;
@@ -602,6 +617,8 @@ void Arena::collect(NodeId n) {
   llvm::SmallVector<uint32_t, 16> work{n.v};
   while (!work.empty()) {
     uint32_t m = work.pop_back_val();
+    if (!alive(NodeId(m)))
+      continue; // pushed twice (a repeated argument)
     const uint32_t b = m_argBegin[m], k = m_arity[m];
     killRaw(m);
     for (uint32_t e = b; e < b + k; ++e) {
@@ -897,6 +914,9 @@ uint32_t Arena::hashcons() {
   llvm::SmallVector<uint32_t, 16> raise;
   for (uint32_t u : victims) {
     uint32_t s = survivor[cls[u]];
+    if (sort(NodeId(s)).known() && sort(NodeId(u)).known() &&
+        sort(NodeId(s)) != sort(NodeId(u)))
+      fatalArena("sort", "hashcons: congruent nodes of two sorts", u);
     if (!sort(NodeId(s)).known() && sort(NodeId(u)).known())
       m_sort[s] = m_sort[u]; // Atom / Opaque: the sort is not in the key
     redirect(u, s, raise);

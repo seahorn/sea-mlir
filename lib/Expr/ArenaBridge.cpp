@@ -338,6 +338,8 @@ void ExprBridge::memoSet(const ENode *e, NodeId n) {
 NodeId ExprBridge::import(const Expr &root) {
   if (m_arena.inSpeculation())
     fatalArena("import-in-speculation", "import while a speculation is open");
+  if (&root->efac() != &m_efac)
+    fatalArena("import-factory", "import of an Expr of another factory");
   if (NodeId hit = memoFind(root.get()); hit.valid())
     return hit;
   // An explicit stack of frames; the arena ids of imported children go to

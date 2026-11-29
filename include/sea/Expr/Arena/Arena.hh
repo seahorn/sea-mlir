@@ -177,9 +177,10 @@ struct ArenaStats {
   uint64_t kills = 0;
 };
 
-/// The arena. Single-threaded. Every precondition is checked (Release too);
-/// a violation is a bug in the caller and stops the process with
-/// `error: [arena.<kind>]` (fatalArena).
+/// The arena. Single-threaded. Every precondition is checked (Release too)
+/// except that the sorts of mk arguments fit the operator, which is checked
+/// only under setParanoid(true); a violation is a bug in the caller and
+/// stops the process with `error: [arena.<kind>]` (fatalArena).
 class Arena {
 public:
   Arena();
