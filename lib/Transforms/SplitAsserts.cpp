@@ -41,6 +41,10 @@
 //     part is in BMC form but for critical edges and repeated cond_br
 //     targets, which the usual lowering removes (sea-merge-asserts leaves
 //     it as it is).
+//   Consumes: each split program is erased; a handle into it (ProgramOp,
+//     Operation *, Value, Block *) dangles after the pass. Drivers run it
+//     through splitProgramAsserts, which returns the parts (Passes.h, "IR
+//     handles across passes").
 //
 //===----------------------------------------------------------------------===//
 
@@ -52,6 +56,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassManager.h"
 
 #include "llvm/ADT/SetVector.h"
 
@@ -98,6 +103,7 @@ LogicalResult makePart(ProgramOp part, unsigned index) {
   auto i1 = IntegerType::get(ctx, 1);
   SmallVector<AssertOp> asserts;
   part.walk([&](AssertOp a) { asserts.push_back(a); });
+  // stays to the end: it is in its own block (home), which is in the cone
   AssertOp live = asserts[index];
   // every other assert: an assume of its condition
   for (AssertOp a : asserts) {
@@ -257,6 +263,38 @@ void SplitAssertsPass::runOnOperation() {
 
 std::unique_ptr<Pass> createSplitAssertsPass(std::string program) {
   return std::make_unique<SplitAssertsPass>(std::move(program));
+}
+
+LogicalResult splitProgramAsserts(ModuleOp module, ProgramOp program,
+                                  SmallVectorImpl<ProgramOp> &parts) {
+  parts.clear();
+  // the programs before the split: the parts are the ones not among them
+  // (made while the input is alive, so none takes its address)
+  llvm::SmallPtrSet<Operation *, 8> before;
+  for (ProgramOp p : module.getOps<ProgramOp>())
+    before.insert(p);
+  std::string name = program.getSymName().str();
+  // the parts are the programs the split makes: an input that carries the
+  // attribute already (a part of an earlier split) is not one
+  program->removeAttr(kSplitAssertAttr);
+  // a program with no assert is left by the pass; here it goes too
+  bool hasAssert = false;
+  program.walk([&](AssertOp) {
+    hasAssert = true;
+    return WalkResult::interrupt();
+  });
+  if (!hasAssert) {
+    program.erase();
+    return success();
+  }
+  PassManager pm(module.getContext());
+  pm.addPass(createSplitAssertsPass(name));
+  if (failed(pm.run(module)))
+    return failure();
+  for (ProgramOp p : module.getOps<ProgramOp>())
+    if (!before.contains(p))
+      parts.push_back(p);
+  return success();
 }
 
 } // namespace sea

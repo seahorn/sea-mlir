@@ -13,11 +13,21 @@
 
 namespace mlir {
 class PassManager;
+class ModuleOp;
 } // namespace mlir
 
 namespace sea {
 
 class ProgramOp;
+
+// IR handles across passes (docs/agents/rules.md, "IR handles"). Every pass
+// below rewrites a program in place: the sea.program op stays, so a
+// ProgramOp held across the pass is valid after it, while an Operation *,
+// Value or Block * inside the program is valid only if the pass's contract
+// keeps it. One pass consumes its input program: sea-split-asserts replaces
+// it by its parts and erases it. Run it through splitProgramAsserts, which
+// returns the parts; no handle into the input (ProgramOp, Operation *,
+// Value, Block *) is used after it.
 
 /// sea-place-static: lowers abstract pointers to addresses by placing every
 /// object at a constant address (docs/design/Memory-Step2.md) and records
@@ -61,7 +71,17 @@ createMergeAssertsPass(bool reportConstFalse = true);
 /// asserts assumed, pruned to assert i's block and its CFG ancestors (the
 /// counterpart of sea-merge-asserts; SplitAsserts.cpp). \p program: split
 /// only that program (empty: all).
+/// Consumes its input program (see "IR handles across passes" above).
 std::unique_ptr<mlir::Pass> createSplitAssertsPass(std::string program = "");
+/// sea-split-asserts on \p program of \p module, the one way the drivers
+/// run it. Consumes \p program: on return it is erased, replaced by its
+/// parts (none if it had no assert); \p parts receives them in order. An
+/// input that is itself a part (kSplitAssertAttr) is split as a program.
+/// Fails after the pass reported an error (the module is then as the pass
+/// left it).
+mlir::LogicalResult
+splitProgramAsserts(mlir::ModuleOp module, ProgramOp program,
+                    llvm::SmallVectorImpl<ProgramOp> &parts);
 /// On each part of sea-split-asserts: {index = i, count = k} (i64s).
 inline constexpr llvm::StringLiteral kSplitAssertAttr = "sea.split_assert";
 /// sea-sink-assumes: every sea.assume of a BMC-form program -> one assume

@@ -420,7 +420,10 @@ instrument -> optimize -> lower -> optimize -> unique -> optimize each part
 4. *Optimize* again: placement made addresses constant.
 5. *Unique*: `sea-split-asserts` (or `sea-merge-asserts`; or, a hook not
    built yet, groups of g asserts merged within each group: the split's
-   `group` parameter, 1 today).
+   `group` parameter, 1 today). The split consumes the program: the job
+   reads what it reports of it (the counters, the pointer width, the
+   largest object) before, and holds only the parts after
+   (`splitProgramAsserts`; docs/agents/rules.md, "IR handles").
 6. *Optimize each part*, with the rest of `--lower`: `sea-assume-fold`,
    `sea-merge-asserts` (one assert: a no-op), then the tail
    (`sea-split-wide-access`, `sea-expand-intrinsics`, `canonicalize`,

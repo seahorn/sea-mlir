@@ -494,6 +494,88 @@ inline void emitJobResult(const JobOptions &o, out::Emitter &out,
   out.emit(rec);
 }
 
+/// What the job reports of its program, read before sea-split-asserts
+/// consumes it: the job holds these, not the program, after the split.
+struct ProgramFacts {
+  /// sea-check-inb's counters (kCheckInbStatsAttr), the memhavocs the
+  /// lowering guarded or dropped as no-ops on null added to null-noop
+  uint64_t checks = 0, staticN = 0, left = 0, zero = 0, nullNoop = 0;
+  /// the pointer width (the narrowest one, if several)
+  unsigned ptrWidth = 64;
+  /// the largest placed object (A-NOWRAP)
+  llvm::APInt largestObject = llvm::APInt(128, 0);
+  /// placement bounded symbolic sizes (kSymbolicSizeBoundAttr)
+  bool sizeBound = false;
+  /// --ptr-int-idiom: the idioms rewritten (kPtrIntIdiomStatsAttr)
+  uint64_t ptrIntIdioms = 0;
+};
+
+/// The facts of the instrumented program: the pointer width and
+/// sea-check-inb's counters.
+inline ProgramFacts readCheckInbFacts(ProgramOp program) {
+  ProgramFacts f;
+  unsigned w = 0;
+  program.walk([&](mlir::Operation *op) {
+    for (mlir::Type t : op->getResultTypes())
+      if (auto pt = mlir::dyn_cast<PtrType>(t))
+        w = w ? std::min(w, pt.getWidth()) : pt.getWidth();
+  });
+  if (w)
+    f.ptrWidth = w;
+  if (auto d =
+          program->getAttrOfType<mlir::DictionaryAttr>(kCheckInbStatsAttr)) {
+    auto get = [&](llvm::StringRef k) -> uint64_t {
+      auto a = d.getAs<mlir::IntegerAttr>(k);
+      return a ? a.getInt() : 0;
+    };
+    f.checks = get("checks");
+    f.staticN = get("static");
+    f.left = get("left");
+    f.zero = get("zero-length");
+    f.nullNoop = get("null-noop");
+  }
+  return f;
+}
+
+/// The size of the largest placed object (null aside: size 0).
+inline llvm::APInt largestPlacedObject(ProgramOp program) {
+  llvm::APInt largest(128, 0);
+  program.walk([&](SegmentOp seg) {
+    if (seg.getKind() == "null")
+      return;
+    llvm::APInt sz = seg.getSize().zextOrTrunc(128);
+    if (sz.ugt(largest))
+      largest = sz;
+  });
+  return largest;
+}
+
+/// The facts of the lowered program: the counters its lowering left on it.
+inline void readLoweringFacts(ProgramOp program, ProgramFacts &f) {
+  // placement's bounds of symbolic sizes, counted on the program
+  f.sizeBound = program->hasAttr(kSymbolicSizeBoundAttr);
+  // --ptr-int-idiom: the idioms rewritten
+  if (auto d =
+          program->getAttrOfType<mlir::DictionaryAttr>(kPtrIntIdiomStatsAttr))
+    for (llvm::StringRef k : {"select", "mask"})
+      if (auto i = d.getAs<mlir::IntegerAttr>(k))
+        f.ptrIntIdioms += i.getInt();
+  // the memhavocs guarded (or dropped) as no-ops on the null pointer
+  if (auto g =
+          program->getAttrOfType<mlir::IntegerAttr>(kMemhavocNullGuardsAttr))
+    f.nullNoop += g.getInt();
+}
+
+/// The asserts of \p program whose condition is not the constant 1.
+inline uint64_t countOpenAsserts(ProgramOp program) {
+  uint64_t n = 0;
+  program.walk([&](AssertOp a) {
+    if (!mlir::matchPattern(a.getCond(), mlir::m_One()))
+      ++n;
+  });
+  return n;
+}
+
 inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                   out::Emitter &out) {
   using Clock = std::chrono::steady_clock;
@@ -523,52 +605,24 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         prog.addPass(createCheckInbPass(o.staticDischarge, o.memhavocNullNoop));
       })))
     return 1;
-  // the pointer width (the narrowest one, if several)
-  unsigned ptrWidth = 64;
-  {
-    unsigned w = 0;
-    program.walk([&](mlir::Operation *op) {
-      for (mlir::Type t : op->getResultTypes())
-        if (auto pt = mlir::dyn_cast<PtrType>(t))
-          w = w ? std::min(w, pt.getWidth()) : pt.getWidth();
-    });
-    if (w)
-      ptrWidth = w;
-  }
-  uint64_t checks = 0, staticN = 0, left = 0, zero = 0, nullNoop = 0;
-  if (auto d =
-          program->getAttrOfType<mlir::DictionaryAttr>(kCheckInbStatsAttr)) {
-    auto get = [&](llvm::StringRef k) -> uint64_t {
-      auto a = d.getAs<mlir::IntegerAttr>(k);
-      return a ? a.getInt() : 0;
-    };
-    checks = get("checks");
-    staticN = get("static");
-    left = get("left");
-    zero = get("zero-length");
-    nullNoop = get("null-noop");
-  }
+  // what the job reports of the program, read from it before the split
+  // consumes it (the pass counters travel on the program as attributes,
+  // into the parts too; here they are copied once)
+  ProgramFacts facts = readCheckInbFacts(program);
   {
     out::Record rec("check-inb");
-    rec.num("checks", checks)
-        .num("static", staticN)
-        .num("left", left)
-        .num("zero_length", zero);
-    rec.text = ("check-inb: checks=" + llvm::Twine(checks) + " static=" +
-                llvm::Twine(staticN) + " left=" + llvm::Twine(left) +
-                " zero-length=" + llvm::Twine(zero))
+    rec.num("checks", facts.checks)
+        .num("static", facts.staticN)
+        .num("left", facts.left)
+        .num("zero_length", facts.zero);
+    rec.text = ("check-inb: checks=" + llvm::Twine(facts.checks) +
+                " static=" + llvm::Twine(facts.staticN) +
+                " left=" + llvm::Twine(facts.left) +
+                " zero-length=" + llvm::Twine(facts.zero))
                    .str();
     out.emit(rec);
   }
   // optimize, lower once (placement, fat pointers), optimize again
-  auto countAsserts = [&]() {
-    uint64_t n = 0;
-    program.walk([&](AssertOp a) {
-      if (!mlir::matchPattern(a.getCond(), mlir::m_One()))
-        ++n;
-    });
-    return n;
-  };
   if (mlir::failed(run([&](mlir::OpPassManager &prog) {
         addVCOptimizeChecks(prog, o.lower);
         prog.addPass(createScalarizeStructsPass());
@@ -578,48 +632,21 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // the largest placed object (A-NOWRAP): the sizes of the segments right
   // after placement (the folds after it erase unused ones), every part's
   // objects among them (null aside: size 0)
-  llvm::APInt largestObject(128, 0);
-  program.walk([&](SegmentOp seg) {
-    if (seg.getKind() == "null")
-      return;
-    llvm::APInt sz = seg.getSize().zextOrTrunc(128);
-    if (sz.ugt(largestObject))
-      largestObject = sz;
-  });
-  // placement's bounds of symbolic sizes, counted on the program (read
-  // before the split: the program is not used after it)
-  const bool sizeBound = program->hasAttr(kSymbolicSizeBoundAttr);
-  // --ptr-int-idiom: the idioms rewritten (read here too: the program is
-  // erased by the split)
-  uint64_t ptrIntIdioms = 0;
-  if (auto d =
-          program->getAttrOfType<mlir::DictionaryAttr>(kPtrIntIdiomStatsAttr))
-    for (llvm::StringRef k : {"select", "mask"})
-      if (auto i = d.getAs<mlir::IntegerAttr>(k))
-        ptrIntIdioms += i.getInt();
-  // the memhavocs guarded (or dropped) as no-ops on the null pointer
-  if (auto g =
-          program->getAttrOfType<mlir::IntegerAttr>(kMemhavocNullGuardsAttr))
-    nullNoop += g.getInt();
+  facts.largestObject = largestPlacedObject(program);
+  readLoweringFacts(program, facts);
   if (mlir::failed(run([&](mlir::OpPassManager &prog) {
         addVCOptimizeChecks(prog, o.lower);
       })))
     return 1;
-  const uint64_t beforeSplit = countAsserts();
-  const uint64_t folded = left > beforeSplit ? left - beforeSplit : 0;
-  // the parts are the programs the split makes: an input that carries the
-  // attribute already (a part of an earlier split) is not one
-  program->removeAttr(kSplitAssertAttr);
-  {
-    mlir::PassManager pm(ctx);
-    pm.addPass(createSplitAssertsPass(name));
-    if (mlir::failed(pm.run(module)))
-      return 1;
-  }
-  std::vector<ProgramOp> parts;
-  for (ProgramOp p : module.getOps<ProgramOp>())
-    if (p->hasAttr(kSplitAssertAttr))
-      parts.push_back(p);
+  const uint64_t beforeSplit = countOpenAsserts(program);
+  const uint64_t folded =
+      facts.left > beforeSplit ? facts.left - beforeSplit : 0;
+  // the split consumes the program (Passes.h, "IR handles across passes"):
+  // from here on only the parts and the facts above
+  llvm::SmallVector<ProgramOp> parts;
+  if (mlir::failed(
+          splitProgramAsserts(module, std::exchange(program, nullptr), parts)))
+    return 1;
   // each part's check, before its own optimize merges it
   struct PartCheck {
     int64_t id = -1;
@@ -639,11 +666,6 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       pc.id = id.getInt();
     partChecks.push_back(pc);
   }
-  // the program itself, if no part was made of it (no assert left), is
-  // done: only the parts go on
-  for (ProgramOp p : llvm::make_early_inc_range(module.getOps<ProgramOp>()))
-    if (!p->hasAttr(kSplitAssertAttr))
-      p.erase();
   // optimize each part with the rest of --lower: the fold of facts (the
   // earlier checks are assumes now), merge (one assert), the tail
   if (mlir::failed(run([&](mlir::OpPassManager &prog) {
@@ -736,23 +758,24 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // a check that passes for memhavoc(null), or a memhavoc the lowering
   // guarded or dropped for it, rests on memhavoc(null) = no-op, even when
   // no part is left to report it
-  if (nullNoop)
+  if (facts.nullNoop)
     jobUnder.insert("memhavoc-null-noop");
   // placement assumed allocations of symbolic size to fit their room
   // (counted on the program, assume.symbolic-size-bound), even when no part
   // is left to report it
-  if (sizeBound)
+  if (facts.sizeBound)
     jobUnder.insert("symbolic-size-bound");
   // --ptr-int-idiom: pointers whose object the input's integer round trip
   // is assumed to keep (sea-ptr-int-idiom ran on the input before the job)
-  if (ptrIntIdioms)
+  if (facts.ptrIntIdioms)
     jobUnder.insert("ptrint-provenance");
   // the lowering's explicit assumptions: the job's own `*-assume` warnings
   for (const std::string &k : diag::warningKinds())
     if (llvm::StringRef(k).ends_with("-assume"))
       jobUnder.insert(k);
-  const llvm::APInt nowrapHalf = llvm::APInt::getOneBitSet(128, ptrWidth - 1);
-  const bool nowrapImplied = largestObject.ult(nowrapHalf);
+  const llvm::APInt nowrapHalf =
+      llvm::APInt::getOneBitSet(128, facts.ptrWidth - 1);
+  const bool nowrapImplied = facts.largestObject.ult(nowrapHalf);
 
   // step 1: every part, the parts' options (parts.cfg) and the manifest,
   // before any part runs. The directory is self-contained: every path in
@@ -864,28 +887,29 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                                            : llvm::json::Value(hash)}}},
         {"program", name},
         {"args", std::move(jobArgs)},
-        {"counters", llvm::json::Object{{"checks", int64_t(checks)},
-                                        {"static", int64_t(staticN)},
-                                        {"left", int64_t(left)},
-                                        {"zero_length", int64_t(zero)},
+        {"counters", llvm::json::Object{{"checks", int64_t(facts.checks)},
+                                        {"static", int64_t(facts.staticN)},
+                                        {"left", int64_t(facts.left)},
+                                        {"zero_length", int64_t(facts.zero)},
                                         {"folded", int64_t(folded)},
                                         {"parts", int64_t(parts.size())},
                                         {"trivial", int64_t(trivialN)}}},
         {"parts", std::move(partsJ)},
         // the job-level inputs of check-inb.discharges (docs/design/
         // CheckInb.md, "Rebuilding the discharges line")
-        {"discharge", llvm::json::Object{
-                          {"pointer_width", int64_t(ptrWidth)},
-                          {"largest_object",
-                           llvm::toString(largestObject, 10, /*Signed=*/false)},
-                          {"nowrap_implied", nowrapImplied},
-                          {"null_noop", int64_t(nullNoop)},
-                          {"under", [&] {
-                             llvm::json::Array a;
-                             for (const std::string &u : jobUnder)
-                               a.push_back(u);
-                             return a;
-                           }()}}}};
+        {"discharge",
+         llvm::json::Object{
+             {"pointer_width", int64_t(facts.ptrWidth)},
+             {"largest_object",
+              llvm::toString(facts.largestObject, 10, /*Signed=*/false)},
+             {"nowrap_implied", nowrapImplied},
+             {"null_noop", int64_t(facts.nullNoop)},
+             {"under", [&] {
+                llvm::json::Array a;
+                for (const std::string &u : jobUnder)
+                  a.push_back(u);
+                return a;
+              }()}}}};
     if (mlir::failed(writeFileAtomic(
             dir + "/manifest.json",
             [&](llvm::raw_ostream &os) {
@@ -1104,15 +1128,15 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       std::string whyNot;
       if (!nowrapImplied)
         whyNot = "an object of " +
-                 llvm::toString(largestObject, 10, /*Signed=*/false) +
-                 " units, at least 2^" + std::to_string(ptrWidth - 1);
+                 llvm::toString(facts.largestObject, 10, /*Signed=*/false) +
+                 " units, at least 2^" + std::to_string(facts.ptrWidth - 1);
       if (whyNot.empty())
         what += " a-nowrap";
       else
         diag::warn("check-inb.nowrap-not-implied",
                    "A-INB implies A-NOWRAP only for objects of fewer than "
                    "2^(w-1) units (w = " +
-                       llvm::Twine(ptrWidth) + "): " + whyNot +
+                       llvm::Twine(facts.ptrWidth) + "): " + whyNot +
                        "; a-nowrap is not discharged");
     }
     // what the result rests on: the parts' named assumptions in effect
