@@ -276,7 +276,9 @@ that makes Expr nodes.
 Import memoizes per `ENode`, so Expr sharing becomes arena sharing. The
 memo is keyed by the `ENode` id (factory-local, never reused) in pages of
 4096 entries allocated on first use, so no entry names another Expr and no
-hash table is probed. It walks with an explicit stack of small frames; the
+hash table is probed. Scoped Expr marks (`ScopedMarks.hh`) were the
+other candidate; they hold membership bits, not a value, and the memo needs
+the node id. It walks with an explicit stack of small frames; the
 ids of imported children go to one shared stack. `ExprBridge::reserve(nodes,
 edges)` takes a size hint from a caller that knows the query's size. Dispatch is on `Operator::getFamilyId()` and
 the family's kind field (`BoolOp`, `CompareOp`, `BindOp`, `BvOp`):
@@ -396,27 +398,148 @@ Logging off costs one pointer test per primitive.
 ### Cost
 
 Measured with `sea-arena-test bench N`: a synthetic DAG of byte reassembly,
-sums, ite and selects. Release build, median of 5, on a shared machine, so
-the times are rough. "walk" is `dagSize` (one Expr DAG traversal with mark
-bits) for scale. "logged" is import plus export with the log on, written
-to a null stream.
+sums, ite and selects, about N / 3 Expr nodes. Release build, median of 5,
+on a shared machine, so the times are rough (the 30.8k row moved by up to
+1.7x between runs; its import is the median of three runs). "walk" is
+`dagSize` (one Expr DAG traversal with mark bits), the inherent cost of
+visiting the input. "before" is the first arena core (structural table in
+`mk`, a `DenseMap` memo, per-frame vectors, sort checks on), "after" is
+this design; "hinted" passes the query's size to `ExprBridge::reserve`;
+"hashcons" is the check after the import (it absorbs nothing). Times in ms.
 
-| Expr nodes | arena nodes | walk ms | import ms | export ms | logged ms |
-|---|---|---|---|---|---|
-| 804 | 749 | 0.08 | 0.60 | 0.07 | 1.9 |
-| 30.8k | 30.7k | 5.4 | 29 | 5.1 | 85 |
-| 319k | 318k | 72 | 220 | 48 | 482 |
-| 1.28M | 1.27M | 297 | 977 | 195 | 1961 |
+| Expr nodes | arena nodes / edges | walk | import before | import after | hinted | export before | export after | hashcons |
+|---|---|---|---|---|---|---|---|---|
+| 804 | 749 / 1.4k | 0.08 | 0.60 | 0.37 | 0.32 | 0.07 | 0.07 | 0.08 |
+| 30.8k | 30.7k / 52k | 4.3 | 27 | 17 | 16 | 3.7 | 3.2 | 3.1 |
+| 319k | 318k / 542k | 72 | 214 | 147 | 126 | 48 | 48 | 28 |
+| 1.28M | 1.27M / 2.17M | 297 | 944 | 579 | 494 | 188 | 198 | 175 |
 
-- Import is about 0.7 µs per node, 3-6 times a bare DAG walk. A profile
-  shows the memo (DenseMap per `ENode`), the import frames, the hash table,
-  and vector growth (page faults, memmove). It has no reserve hint yet.
-- Export of an untouched arena is about one walk: every node is its origin.
-- The log roughly doubles import plus export, all of it JSON formatting.
-  It grows linearly.
-- The unit-test terms (tens of nodes) take microseconds.
-- Whether import plus export stays under the baseline's whole pass is P0's
-  and P3's comparison.
+- Import went from 3-4.5 walks to 2-4 walks (1.7-2 walks at 300k nodes and
+  more; 1.6-1.7 hinted). What was removed: the structural probe in `mk`
+  (hash, table, growth), the `DenseMap` memo (now pages keyed by the
+  `ENode` id), the per-frame vectors and their copies, and the sort checks
+  (paranoid only, about 3%).
+- What is left, by a profile of the import alone (319k nodes, hinted): the
+  walk itself with the memo pages (about 25%), the column `push_back`s of
+  `mk` (about 11%), page faults of new memory (about 10%; geometric
+  growth without a hint touches about twice the final size), `classify`
+  (5%), the liveness checks (2.5%), use-list links (2%), and the origin
+  map: storing an `Expr` per node and releasing them all when the bridge
+  goes (about 4%).
+- Export of an untouched arena is less than one walk: every node is its
+  origin.
+- The log about doubles import plus export, all of it JSON formatting. It
+  is a prototype format (a binary proof format replaces it later); its
+  cost is not optimized.
+
+### Lock-in review
+
+Each design decision that drives import, export or memory cost: what it
+costs, what depends on it, how hard it is to change later, and what to do.
+Bytes per node: 38 in node columns plus 16 per edge (1.7 edges per node in
+the bench: 65 bytes), 8 for the origin `Expr`, 4 per Expr id in the memo
+pages a query touches.
+
+**Struct of arrays, ten node columns** (op, flags, sort, param, argBegin,
+arity, fanout, orderKey, rank, firstUse) and four edge columns.
+
+- Cost: a `push_back` per column per node (about 11% of an import);
+  `reserve` removes the reallocation copies.
+- Depends on it: every accessor; nothing outside `Arena` sees the columns.
+- Change later: easy. The columns are private; moving one to a side table
+  or merging hot ones into a row struct is local to `Arena.cpp`.
+- Recommendation: keep. Candidates for a side table: `param` (8 bytes,
+  zero for most operators: only `Num`, `Extract`, `Atom`, `Opaque` use it)
+  and `rank` (only `replace` and heuristics read it). Decide with P3's
+  profile.
+
+**Intrusive doubly-linked use lists, maintained eagerly** (user, next,
+prev: 12 of the 16 bytes per edge).
+
+- Cost: measured by building without them: import 13-14% faster (145 ->
+  124 ms at 319k nodes, 570 -> 494 ms at 1.28M); 12 bytes per edge.
+- Depends on it: `replace` (moves a's uses), `hashcons` (moves an absorbed
+  node's uses), `mkShared` (searches the users of an argument), rank
+  raising, MFFC and P4's view (`users`).
+- Change later: medium. All uses go through `users()`, `redirect` and
+  `linkEdge`; a lazy variant builds the lists on the first need (one pass
+  over the edges, a counting sort by target) and maintains them from then
+  on. An arena that is imported, rewritten by a few rules and exported
+  would then pay only if a rule needs users.
+- Recommendation: keep eager for P3, whose rules replace from the first
+  step; make it lazy if P3 or the post-pass placement shows imports that
+  never need users. Not done now: the gain is 13% of an import, and a lazy
+  mode adds a state to every mutator.
+
+**The origin map** (an `Expr` per imported node, by node id).
+
+- Cost: about 4% of an import (store plus release) and 8 bytes per node.
+  It keeps every input Expr alive for the bridge's life, including terms
+  the rewrite removed. Without it, export rebuilds every node through the
+  factory: 3.3-3.6x slower (48 -> 171 ms at 319k nodes, 198 -> 726 ms at
+  1.28M), and the round trip still gives the identical Expr (Expr is
+  hash-consed).
+- Depends on it: export reuse (an untouched arena exports without making a
+  node), `resolveSort` (the type checker runs on the origin), the
+  `import-collision` check. The memo does not: it is keyed by Expr id,
+  never reused, so it needs no reference to stay valid.
+- Change later: easy. One option flag of the bridge; `resolveSort` would
+  then need the Expr at import time, when the parent asks for the sort.
+- Recommendation: keep by default (export cost dominates the 4%); offer an
+  option without origins if memory of large queries becomes the issue.
+
+**Sort resolution through the type checker** (lazy, for `Opaque` nodes
+under a parent whose sort depends on them).
+
+- Cost: zero on the bench (no query: an extract's sort comes from its
+  bounds); on SeaM queries with selects under concat, one `TypeChecker`
+  call per such select, unmeasured.
+- Depends on it: import of mapped operators over foreign ones;
+  `setSort` (unlogged, checked along forwards).
+- Change later: easy; it is confined to `ExprBridge::resolveSort`.
+- Recommendation: keep; measure on P0's queries. If it shows, compute the
+  sorts of `select` / `store` in the bridge from the array sort (a table
+  for the few foreign operators SeaM uses).
+
+**Order keys in import post-order** (one u32 per node).
+
+- Cost: negligible to compute (a counter).
+- Depends on it: AC order of P3's rules, so their outputs; the `hashcons`
+  survivor and its walk order; the no-trace property of speculation. Keys
+  are not topological after a replace.
+- Change later: hard in effect, not in code: any change of key assignment
+  changes every rule output that sorts by key (not their soundness). The
+  head-to-head with BvRules compares modulo AC order for this reason.
+- Recommendation: keep; fix the policy before P3's outputs are compared
+  across versions.
+
+**u32 ids and tombstones without compaction**.
+
+- Cost: killed rows and their edge slots stay (65 bytes per node in the
+  bench); a run that tries many candidates grows the table; 2^32 - 2
+  nodes and edges at most (`arena.ids-exhausted`).
+- Depends on it: the log (ids are single-assignment names), `find`
+  (forwards by id), the bridge's origin and export memo (by id), the
+  P2 checker.
+- Change later: hard. A compaction that renumbers needs a renaming step in
+  the log and a remap of every client table.
+- Recommendation: keep; if P4's candidate churn grows tables by more than
+  about 2x, recycle the edge pool and the columns of nodes killed inside a
+  rejected speculation (they were never visible outside it), not general
+  compaction.
+
+**Rank column** (new in this rework, the cycle guard).
+
+- Cost: one u32 per node; within noise of an import (a max per edge).
+- Depends on it: `replace`'s cycle guard; a level for P4.
+- Change later: easy (private).
+- Recommendation: keep.
+
+Done in this rework because they were cheap and clearly good: no
+structural table in `mk` and import, the id-keyed memo, flat import
+frames, `reserve`, sort checks in paranoid mode only, an export memo that
+lives across calls, root slots per node. Left as options: lazy use lists,
+no origin map, side tables for `param` and `rank`.
 
 ### Open questions for P2 and P3
 
@@ -436,9 +559,7 @@ to a null stream.
   that rely on one node per structure. Its cost is a walk of the live graph
   plus a temporary table; whether to run it once per round or keep a
   structural index between rounds is P3's measurement.
-- **No compaction.** Killed rows and their edge slots stay. A long rewrite
-  with many candidates grows the table. A compaction that renumbers would
-  break the log's single-assignment ids unless it writes a renaming step.
+- **No compaction.** See "Lock-in review".
 - **AC order and P3's parity.** Keys follow the import post-order, so
   sorted AC arguments differ from BvRules' order. Registered object bases
   (BvRules sorts them first in a sum) have no arena counterpart yet.
@@ -446,9 +567,8 @@ to a null stream.
 - **Sorts of foreign operators.** `resolveSort` builds one `TypeChecker`
   per bridge, and it is used only when needed. On SeaM queries with many
   selects under concats its cost is unmeasured.
-- **Import cost.** A size hint (reserve) and a cheaper memo (a mark bit on
-  `ENode`, as `ScopedMarks` does) are the obvious next steps if P3's
-  end-to-end ratio needs them.
+- **Import cost.** See "Lock-in review": lazy use lists (13%) and no
+  origin map (4%, at 3.3x export cost) are the options left.
 - **Heuristic view (P4).** Read-only accessors exist: `op`, `args`,
-  `users`, `fanout`, `orderKey`, `sort`. MFFC and level are not computed
-  yet.
+  `users`, `fanout`, `orderKey`, `sort`, `rank` (a level upper bound).
+  MFFC is not computed yet.
