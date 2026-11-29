@@ -1,0 +1,671 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- ArenaTest.cpp - the arena core, its log, Expr import / export ------===//
+//
+// Plain-main driver (no gtest), run by test/Expr/arena.test. Without an
+// argument: prints `test: <name> ok` per group, `failures: <n>`, exits
+// non-zero on a failed check. Groups:
+//  - roundtrip: varied terms (numerals small, wide and as written, extract,
+//    concat, extensions, Boolean operators, foreign operators with imported
+//    children, a mutable-free leaf zoo, shared subterms) export to the
+//    identical Expr, the log ends with q;
+//  - uses: fanout and use lists under replace, collect and kill;
+//  - merge: users that become equal after a replace merge (cascading), one
+//    x each, no e; roots follow;
+//  - table: the hash table after patching (mk finds patched nodes);
+//  - notrace: a rejected speculation leaves the export and the order keys of
+//    the surviving nodes unchanged; a committed one gives keys independent
+//    of rejected work;
+//  - log: every line is JSON, d / e / x / q as documented;
+//  - static: a replace without a Reason does not compile (detection idiom,
+//    static_assert: this file would not build otherwise).
+// With one argument, a crash mode that must abort with `arena.<kind>`
+// (lit: `not --crash`): kill-used, replace-cycle, replace-in-speculation.
+// `bench [N]` prints the import / export cost on a synthetic DAG of about N
+// nodes (not run by lit; docs/design/Arena.md quotes it).
+//
+//===----------------------------------------------------------------------===//
+
+#include "sea/Expr/Arena/Arena.hh"
+#include "sea/Expr/Arena/ArenaLog.hh"
+#include "sea/Expr/Arena/ExprBridge.hh"
+#include "sea/Expr/Expr.hh"
+#include <boost/functional/hash.hpp>
+
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+using namespace expr;
+using namespace expr::arena;
+
+//===----------------------------------------------------------------------===//
+// static: a replace needs a Reason
+//===----------------------------------------------------------------------===//
+
+namespace detect {
+template <typename, template <typename> class, typename = void>
+struct is_detected : std::false_type {};
+template <typename T, template <typename> class Op>
+struct is_detected<T, Op, std::void_t<Op<T>>> : std::true_type {};
+
+template <typename A>
+using ReplaceNoReason = decltype(std::declval<A &>().replace(
+    std::declval<NodeId>(), std::declval<NodeId>()));
+template <typename A>
+using ReplaceEmptyReason = decltype(std::declval<A &>().replace(
+    std::declval<NodeId>(), std::declval<NodeId>(), {}));
+template <typename A>
+using ReplaceString = decltype(std::declval<A &>().replace(
+    std::declval<NodeId>(), std::declval<NodeId>(), "rule"));
+template <typename A>
+using ReplaceReason =
+    decltype(std::declval<A &>().replace(std::declval<NodeId>(),
+                                         std::declval<NodeId>(),
+                                         std::declval<const Reason &>()));
+} // namespace detect
+
+static_assert(!detect::is_detected<Arena, detect::ReplaceNoReason>::value,
+              "replace(a, b) without a reason must not compile");
+static_assert(!detect::is_detected<Arena, detect::ReplaceEmptyReason>::value,
+              "replace(a, b, {}) must not compile: Reason has no default");
+static_assert(!detect::is_detected<Arena, detect::ReplaceString>::value,
+              "a bare string is not a Reason (Rule is explicit)");
+static_assert(detect::is_detected<Arena, detect::ReplaceReason>::value,
+              "replace(a, b, Reason) compiles");
+static_assert(!std::is_default_constructible<Reason>::value,
+              "a Reason names its rule");
+
+namespace {
+int failures = 0;
+#define CHECK(cond, msg)                                                       \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      ++failures;                                                              \
+      llvm::errs() << "FAIL: " << msg << " [" #cond "] (line " << __LINE__     \
+                   << ")\n";                                                   \
+    }                                                                          \
+  } while (0)
+
+#define VERIFY(A)                                                              \
+  do {                                                                         \
+    std::string v_ = (A).verify();                                             \
+    CHECK(v_.empty(), "verify: " << v_);                                       \
+  } while (0)
+
+const Rule kTest("test.rule");
+
+Expr bv(ExprFactory &f, const char *n, unsigned w) {
+  return op::bv::bvConst(mkTerm<std::string>(n, f), w);
+}
+Expr num(ExprFactory &f, long v, unsigned w) {
+  return op::bv::bvnum(mpz_class(v), w, f);
+}
+
+/// Varied terms over one factory (the roots of the round trip).
+std::vector<Expr> zoo(ExprFactory &f) {
+  Expr x = bv(f, "x", 8), y = bv(f, "y", 8), z = bv(f, "z", 16);
+  Expr b = op::bind::boolConst(mkTerm<std::string>("b", f));
+  Expr s = mk<BADD>(x, y); // shared below
+  Expr wide =
+      op::bv::bvnum(mpz_class("123456789012345678901234567890"), 128, f);
+  Expr neg = num(f, -1, 8);  // as written: not 255
+  Expr big = num(f, 255, 8); // a distinct Expr from neg
+  Expr arr = op::bind::mkConst(
+      mkTerm<std::string>("m", f),
+      op::sort::arrayTy(op::bv::bvsort(8, f), op::bv::bvsort(8, f)));
+  Expr st = op::array::store(arr, x, y);
+  Expr sel = op::array::select(st, s); // foreign over shared BV
+  std::vector<Expr> r;
+  r.push_back(mk<EQ>(mk<BMUL>(s, s), mknary<BADD>(ExprVector{x, y, sel})));
+  r.push_back(mk<BULT>(
+      op::bv::extract(11, 4, z),
+      op::bv::concat(op::bv::extract(3, 0, s), op::bv::extract(7, 4, sel))));
+  r.push_back(mk<AND>(b, mk<NEG>(mk<EQ>(op::bv::zext(s, 16), z)),
+                      mk<IMPL>(b, mk<BSLE>(op::bv::sext(sel, 16), z))));
+  r.push_back(mk<EQ>(mk<ITE>(b, neg, big), mk<BXOR>(x, neg)));
+  r.push_back(mk<NEQ>(wide, op::bv::zext(op::bv::concat(s, s), 128)));
+  // foreign BV operators keep their UINT / sort children as leaves
+  r.push_back(
+      mk<EQ>(mk<BROTATE_LEFT>(mkTerm<unsigned>(3, f), x), mk<BNAND>(x, y)));
+  r.push_back(mk<EQ>(mk<BREDOR>(y), op::bv::extract(0, 0, sel)));
+  r.push_back(mk<OR>(mk<TRUE>(f), mk<FALSE>(f), mk<XOR>(b, b)));
+  r.push_back(mk<EQ>(st, op::array::store(arr, y, x))); // array-sorted =
+  r.push_back(s); // a root that is also an inner node
+  return r;
+}
+
+void testRoundTrip() {
+  ExprFactory f;
+  std::vector<Expr> in = zoo(f);
+  Arena A;
+  ExprBridge B(A, f);
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  ArenaLog log(os);
+  log.setNames(&B);
+  A.setLog(&log);
+  for (const Expr &e : in)
+    B.importRoot(e);
+  VERIFY(A);
+  // memoized: importing again makes nothing
+  uint32_t n = A.size();
+  for (const Expr &e : in)
+    B.import(e);
+  CHECK(A.size() == n, "re-import made nodes");
+  // the shared sum is one node used by several parents
+  NodeId s = B.import(in.back());
+  CHECK(A.op(s) == Op::BAdd && A.fanout(s) >= 4,
+        "shared x + y: fanout " << A.fanout(s));
+  std::vector<Expr> out = B.exportRoots();
+  CHECK(out.size() == in.size(), "one Expr per root");
+  for (size_t i = 0; i < in.size() && i < out.size(); ++i)
+    CHECK(out[i].get() == in[i].get(), "root " << i << " is not identical");
+  CHECK(B.stats().rebuilt == 0, "rebuilt " << B.stats().rebuilt);
+  CHECK(B.stats().opaque > 0 && B.stats().atoms > 0,
+        "the zoo has opaque nodes and atoms");
+  CHECK(B.stats().fallback == 0, "fallbacks " << B.stats().fallback);
+  // the wide numeral and the two 8-bit numerals as written
+  uint64_t small;
+  bool sawWide = false, sawNeg = false;
+  for (uint32_t i = 0; i < A.size(); ++i) {
+    NodeId id(i);
+    if (A.op(id) != Op::Num)
+      continue;
+    if (!A.numSmall(id, small))
+      sawWide = true;
+    if (A.numValue(id) == mpz_class(-1L))
+      sawNeg = true;
+  }
+  CHECK(sawWide && sawNeg, "wide and as-written numerals");
+  // the log closes with q, in = out
+  os.flush();
+  llvm::StringRef t(text);
+  t = t.rtrim();
+  llvm::StringRef last = t.substr(t.rfind('\n') + 1);
+  CHECK(last.starts_with("{\"t\":\"q\""), "log ends with q: " << last);
+  // sorts: a select's sort is resolved on demand; a constant's is declared
+  NodeId sel;
+  for (uint32_t i = 0; i < A.size(); ++i)
+    if (A.op(NodeId(i)) == Op::Opaque &&
+        B.opaqueName(A.param(NodeId(i))) == "select")
+      sel = NodeId(i);
+  CHECK(sel.valid() && B.resolveSort(sel) == Sort::bv(8), "select sort");
+  llvm::outs() << "test: roundtrip ok\n";
+}
+
+/// The users of n as (user, slot), in use-list order.
+std::vector<std::pair<uint32_t, uint32_t>> usersOf(const Arena &A, NodeId n) {
+  std::vector<std::pair<uint32_t, uint32_t>> r;
+  for (auto [u, slot] : A.users(n))
+    r.push_back({u.v, slot});
+  return r;
+}
+
+void testUses() {
+  ExprFactory f;
+  Expr x = bv(f, "x", 8), y = bv(f, "y", 8), z = bv(f, "z", 8);
+  Expr s = mk<BADD>(x, y);
+  Expr p = mk<BMUL>(s, z), q = mk<BAND>(s, x, s);
+  Arena A;
+  A.setParanoid(true);
+  ExprBridge B(A, f);
+  B.importRoot(p);
+  B.importRoot(q);
+  NodeId ns = B.import(s), np = B.import(p), nq = B.import(q), nx = B.import(x),
+         ny = B.import(y);
+  CHECK(A.fanout(ns) == 3, "s: one edge from p, two from q");
+  CHECK(A.fanout(nx) == 2, "x: s and q");
+  CHECK(usersOf(A, ns).size() == 3, "use list of s has three edges");
+  NodeId t = A.mkApp(Op::BAdd, {ny, nx});
+  CHECK(A.fanout(t) == 0, "a new node has no use");
+  A.replace(ns, t, Reason(Rule("bv.comm")));
+  VERIFY(A);
+  CHECK(A.fanout(ns) == 0 && A.alive(ns), "s stays live, unused");
+  CHECK(A.fanout(t) == 3, "t took the three edges");
+  CHECK(A.arg(np, 0) == t && A.arg(nq, 0) == t && A.arg(nq, 2) == t,
+        "edges patched in place");
+  unsigned seenQ = 0;
+  for (auto [u, slot] : usersOf(A, t)) {
+    CHECK(A.arg(NodeId(u), slot) == t, "use entry names its slot");
+    seenQ += u == nq.v;
+  }
+  CHECK(seenQ == 2, "q uses t twice");
+  A.collect(ns); // s goes; x and y stay (t uses them)
+  CHECK(!A.alive(ns) && A.alive(nx) && A.alive(ny), "collect: s only");
+  CHECK(A.fanout(nx) == 2 && A.fanout(ny) == 1, "fanouts after collect");
+  VERIFY(A);
+  // kill of an unused candidate and its MFFC
+  NodeId c = A.mkApp(Op::BSub, {A.mkApp(Op::BNot, {nx}), ny});
+  NodeId notx = A.arg(c, 0);
+  A.collect(c);
+  CHECK(!A.alive(c) && !A.alive(notx), "collect kills the MFFC");
+  CHECK(A.fanout(nx) == 2 && A.fanout(ny) == 1, "fanouts restored");
+  VERIFY(A);
+  // import after a replace meets the patched p under its new structure
+  CHECK(B.import(mk<BMUL>(mk<BADD>(y, x), z)) == np,
+        "import finds the patched node");
+  CHECK(B.origin(np) == mk<BMUL>(mk<BADD>(y, x), z), "origin follows");
+  std::vector<Expr> out = B.exportRoots();
+  CHECK(out[0] == mk<BMUL>(mk<BADD>(y, x), z), "export of p after replace");
+  CHECK(out[1] == mk<BAND>(mk<BADD>(y, x), x, mk<BADD>(y, x)),
+        "export of q after replace");
+  llvm::outs() << "test: uses ok\n";
+}
+
+void testMerge() {
+  ExprFactory f;
+  Expr x = bv(f, "x", 8), y = bv(f, "y", 8);
+  Expr a = mk<BADD>(x, y), b = mk<BADD>(y, x);
+  Expr u = mk<BNOT>(a), v = mk<BNOT>(b);
+  Expr r = mk<BAND>(u, v), w = mk<BAND>(v, v);
+  Arena A;
+  A.setParanoid(true);
+  ExprBridge B(A, f);
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  ArenaLog log(os);
+  log.setNames(&B);
+  A.setLog(&log);
+  B.importRoot(r); // root 0
+  B.importRoot(w); // root 1
+  B.importRoot(u); // root 2
+  NodeId na = B.import(a), nb = B.import(b), nu = B.import(u), nv = B.import(v),
+         nr = B.import(r), nw = B.import(w);
+  uint32_t keyV = A.orderKey(nv), keyW = A.orderKey(nw);
+  size_t before = text.size();
+  A.replace(na, nb, Reason(kTest));
+  VERIFY(A);
+  // u = ~a became ~b = v: merged; then r = u & v became v & v = w: merged
+  CHECK(!A.alive(nu) && !A.alive(nr), "u and r merged away");
+  CHECK(A.stats().merges == 2, "two merges: " << A.stats().merges);
+  CHECK(A.root(0) == nw && A.root(1) == nw && A.root(2) == nv,
+        "roots follow the merges");
+  CHECK(A.rootAtStart(0) == nr && A.rootAtStart(2) == nu, "roots at start");
+  CHECK(A.fanout(nw) == 2 && A.fanout(nv) == 3,
+        "fanouts: w = two roots; v = two edges of w + root 2");
+  CHECK(A.orderKey(nv) == keyV && A.orderKey(nw) == keyW,
+        "survivors keep their keys");
+  os.flush();
+  llvm::StringRef steps = llvm::StringRef(text).substr(before);
+  CHECK(steps.count("\"t\":\"e\"") == 1, "one e");
+  CHECK(steps.count("\"t\":\"x\"") == 2, "one x per merged node");
+  CHECK(steps.count("\"t\":\"d\"") == 0, "patching defines nothing");
+  std::vector<Expr> out = B.exportRoots();
+  CHECK(out[0] == w && out[1] == w && out[2] == v, "export after merges");
+  CHECK(llvm::StringRef(text).rtrim().ends_with(
+            "{\"t\":\"q\",\"in\":[" + std::to_string(nr.v) + "," +
+            std::to_string(nw.v) + "," + std::to_string(nu.v) + "],\"out\":[" +
+            std::to_string(nw.v) + "," + std::to_string(nw.v) + "," +
+            std::to_string(nv.v) + "]}"),
+        "q names the roots at start and now");
+  llvm::outs() << "test: merge ok\n";
+}
+
+void testTable() {
+  ExprFactory f;
+  Expr x = bv(f, "x", 8), y = bv(f, "y", 8), z = bv(f, "z", 8);
+  Arena A;
+  ExprBridge B(A, f);
+  Expr p = mk<BMUL>(mk<BADD>(x, y), z);
+  B.importRoot(p);
+  NodeId nx = B.import(x), ny = B.import(y), nz = B.import(z),
+         ns = B.import(mk<BADD>(x, y)), np = B.import(p);
+  NodeId t = A.mkApp(Op::BAdd, {ny, nx});
+  A.replace(ns, t, Reason(kTest));
+  // the patched p is found under its new structure, not under the old
+  CHECK(A.mkApp(Op::BMul, {t, nz}) == np, "mk finds the patched node");
+  uint32_t made = uint32_t(A.stats().made);
+  NodeId old = A.mkApp(Op::BMul, {ns, nz});
+  CHECK(old != np && A.stats().made == made + 1,
+        "the old structure is a new node");
+  VERIFY(A);
+  // many patches: grow the table through tombstones
+  std::vector<NodeId> leaves;
+  for (int i = 0; i < 300; ++i)
+    leaves.push_back(A.mkNum(mpz_class(long(i)), 8)); // distinct numerals
+  NodeId acc = leaves[0];
+  for (int i = 1; i < 300; ++i)
+    acc = A.mkApp(Op::BAdd, {acc, leaves[i]});
+  A.addRoot(acc);
+  for (int i = 1; i < 300; i += 7)
+    A.replace(leaves[i], leaves[i - 1], Reason(kTest));
+  VERIFY(A);
+  llvm::outs() << "test: table ok\n";
+}
+
+/// The rank of every live committed node's key among them (order only).
+std::vector<std::pair<uint32_t, uint32_t>> ranks(const Arena &A) {
+  std::vector<std::pair<uint32_t, uint32_t>> keyed;
+  for (uint32_t i = 0; i < A.size(); ++i)
+    if (A.alive(NodeId(i)) && !A.tentative(NodeId(i)))
+      keyed.push_back({A.orderKey(NodeId(i)), i});
+  std::sort(keyed.begin(), keyed.end());
+  return keyed;
+}
+
+/// The live nodes' structures in key order, printed (ids differ between
+/// arenas; structures do not).
+std::string structureByKey(const Arena &A, ExprBridge &B) {
+  std::string s;
+  llvm::raw_string_ostream os(s);
+  for (auto [key, id] : ranks(A)) {
+    (void)key;
+    std::ostringstream e;
+    e << *B.exportNode(NodeId(id));
+    os << e.str() << "\n";
+  }
+  return os.str();
+}
+
+void testNoTrace() {
+  ExprFactory f;
+  std::vector<Expr> in = zoo(f);
+  Arena A;
+  A.setParanoid(true);
+  ExprBridge B(A, f);
+  for (const Expr &e : in)
+    B.importRoot(e);
+  std::vector<uint32_t> keys;
+  for (uint32_t i = 0; i < A.size(); ++i)
+    keys.push_back(A.orderKey(NodeId(i)));
+  const uint32_t alive = A.numAlive();
+  NodeId s = B.import(in.back()); // x + y
+  NodeId x = A.arg(s, 0), y = A.arg(s, 1);
+  {
+    Arena::Speculation spec(A);
+    // candidates: new nodes, a hit on an existing node, a deep cone
+    NodeId c1 = A.mkApp(Op::BAdd, {y, x});
+    NodeId hit = A.mkApp(Op::BAdd, {x, y});
+    CHECK(hit == s && !A.tentative(hit), "a hit is the existing node");
+    NodeId c2 = A.mkApp(Op::BMul, {c1, A.mkNum(mpz_class(3L), 8)});
+    NodeId c3 = A.mkApp(Op::Concat, {c2, hit});
+    CHECK(A.tentative(c1) && A.tentative(c3) && A.orderKey(c3) == Arena::kNoKey,
+          "candidates are tentative, without keys");
+    spec.reject();
+  }
+  VERIFY(A);
+  CHECK(A.numAlive() == alive, "reject removes every candidate");
+  for (uint32_t i = 0; i < keys.size(); ++i)
+    if (A.alive(NodeId(i)))
+      CHECK(A.orderKey(NodeId(i)) == keys[i], "key of " << i << " changed");
+  {
+    Arena::Speculation spec(A); // dropped without commit: rejected
+    A.mkApp(Op::BSub, {x, y});
+  }
+  CHECK(A.numAlive() == alive, "destructor rejects");
+  std::vector<Expr> out = B.exportRoots();
+  for (size_t i = 0; i < in.size(); ++i)
+    CHECK(out[i].get() == in[i].get(), "root " << i << " changed");
+
+  // keys after a rejected speculation and a committed one order nodes as a
+  // run without the rejected work does
+  auto run = [&](bool junk, std::string &shape) {
+    ExprFactory g;
+    std::vector<Expr> roots = zoo(g);
+    Arena C;
+    ExprBridge D(C, g);
+    for (const Expr &e : roots)
+      D.importRoot(e);
+    NodeId s2 = D.import(roots.back());
+    NodeId x2 = C.arg(s2, 0), y2 = C.arg(s2, 1);
+    if (junk) {
+      Arena::Speculation spec(C);
+      C.mkApp(Op::BAdd, {C.mkNum(mpz_class(7L), 8), x2});
+      C.mkApp(Op::BUDiv, {y2, x2});
+    }
+    {
+      Arena::Speculation spec(C);
+      if (junk) {
+        // explored in another order than the candidate's post-order: the
+        // negation first, and a node the commit drops (unreachable)
+        C.mkApp(Op::BNeg, {x2});
+        C.mkApp(Op::BOr, {x2, x2});
+      }
+      NodeId sub = C.mkApp(Op::BSub, {y2, x2});
+      NodeId k = C.mkApp(Op::BMul, {sub, C.mkApp(Op::BNeg, {x2})});
+      spec.commit({k});
+      C.addRoot(k);
+    }
+    C.mkApp(Op::BNot, {x2}); // after the speculations
+    shape = structureByKey(C, D);
+    VERIFY(C);
+  };
+  std::string plain, withJunk;
+  run(false, plain);
+  run(true, withJunk);
+  CHECK(!plain.empty() && plain == withJunk,
+        "order of keys depends on rejected work");
+  llvm::outs() << "test: notrace ok\n";
+}
+
+void testLog() {
+  ExprFactory f;
+  std::vector<Expr> in = zoo(f);
+  Arena A;
+  ExprBridge B(A, f);
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  ArenaLog log(os);
+  log.setNames(&B);
+  A.setLog(&log);
+  for (const Expr &e : in)
+    B.importRoot(e);
+  NodeId s = B.import(in.back());
+  NodeId t = A.mkApp(Op::BAdd, {A.arg(s, 1), A.arg(s, 0)});
+  FactId f0 = A.replace(s, t, Reason(kTest));
+  NodeId t2 =
+      A.mkApp(Op::BAdd, {A.arg(t, 0), A.arg(t, 1), A.mkNum(mpz_class(0L), 8)});
+  A.replace(t2, t, Reason(Rule("bv.add.zero"), {f0}));
+  A.collect(t2);
+  B.exportRoots();
+  os.flush();
+  llvm::SmallVector<llvm::StringRef, 0> lines;
+  llvm::StringRef(text).rtrim().split(lines, '\n');
+  unsigned d = 0, e = 0, x = 0, q = 0, other = 0;
+  bool hinted = false, atomText = false, opaque = false;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    auto v = llvm::json::parse(lines[i]);
+    if (!v) {
+      llvm::consumeError(v.takeError());
+      CHECK(false, "not JSON: " << lines[i]);
+      continue;
+    }
+    const llvm::json::Object *o = v->getAsObject();
+    auto tag = o->getString("t");
+    if (i == 0) {
+      CHECK(tag && *tag == "arena" && o->getInteger("version") == 1,
+            "header first");
+      continue;
+    }
+    if (*tag == "d") {
+      ++d;
+      CHECK(o->getInteger("id") && o->getString("op") && o->getString("sort") &&
+                o->getArray("args"),
+            "d fields: " << lines[i]);
+      if (o->getString("op") == llvm::StringRef("atom") &&
+          o->getString("text") && *o->getString("text") == "x")
+        atomText = true;
+      if (o->getBoolean("opaque"))
+        opaque = true;
+    } else if (*tag == "e") {
+      ++e;
+      CHECK(o->getInteger("a") && o->getInteger("b") && o->getString("rule") &&
+                o->getArray("hints"),
+            "e fields: " << lines[i]);
+      if (o->getArray("hints")->size() == 1)
+        hinted = true;
+    } else if (*tag == "x") {
+      ++x;
+    } else if (*tag == "q") {
+      ++q;
+      CHECK(i + 1 == lines.size(), "q is last");
+    } else {
+      ++other;
+    }
+  }
+  CHECK(d == A.stats().made, "one d per node made: " << d);
+  CHECK(e == 2 && hinted, "two e, one with a hint");
+  CHECK(x == A.stats().kills, "one x per kill");
+  CHECK(q == 1 && other == 0, "one q, nothing else");
+  CHECK(atomText && opaque, "atoms carry text, foreign ops are marked");
+  CHECK(log.steps() + 1 == lines.size(), "steps counted");
+  llvm::outs() << "test: log ok\n";
+}
+
+//===----------------------------------------------------------------------===//
+// bench
+//===----------------------------------------------------------------------===//
+
+/// A synthetic DAG of about \p n nodes: byte reassembly of a memory read
+/// chain, sums over shared terms, comparisons; every 8th term a select.
+Expr synth(ExprFactory &f, unsigned n) {
+  Expr arr = op::bind::mkConst(
+      mkTerm<std::string>("mem", f),
+      op::sort::arrayTy(op::bv::bvsort(32, f), op::bv::bvsort(8, f)));
+  std::vector<Expr> pool;
+  for (int i = 0; i < 16; ++i)
+    pool.push_back(bv(f, ("v" + std::to_string(i)).c_str(), 32));
+  ExprVector conj;
+  unsigned i = 0;
+  while (pool.size() < n / 4) {
+    const Expr &a = pool[(i * 7) % pool.size()];
+    const Expr &b = pool[(i * 13 + 5) % pool.size()];
+    Expr t;
+    switch (i % 8) {
+    case 0:
+      t = mknary<BADD>(ExprVector{a, b, num(f, i, 32)});
+      break;
+    case 1:
+      t = op::bv::concat(op::bv::extract(31, 16, a), op::bv::extract(15, 0, b));
+      break;
+    case 2:
+      t = mk<BMUL>(a, num(f, 3, 32));
+      break;
+    case 3:
+      t = op::bv::zext(op::bv::extract(7, 0, op::array::select(arr, a)), 32);
+      break;
+    case 4:
+      t = mk<BXOR>(a, b);
+      break;
+    case 5:
+      t = mk<ITE>(mk<BULT>(a, b), a, b);
+      break;
+    case 6:
+      t = mk<BSUB>(a, b);
+      break;
+    default:
+      conj.push_back(mk<EQ>(a, b));
+      t = mk<BAND>(a, b);
+    }
+    pool.push_back(t);
+    ++i;
+  }
+  conj.push_back(mk<EQ>(pool.back(), pool[pool.size() / 2]));
+  return mknary<AND>(conj);
+}
+
+int bench(unsigned n) {
+  ExprFactory f;
+  Expr q = synth(f, n);
+  using clock = std::chrono::steady_clock;
+  auto ms = [](clock::duration d) {
+    return std::chrono::duration<double, std::milli>(d).count();
+  };
+  const int reps = 5;
+  std::vector<double> imp, exp, walk, logged;
+  size_t nodes = 0;
+  for (int r = 0; r < reps; ++r) {
+    auto t0 = clock::now();
+    size_t dag = dagSize(q); // a plain Expr DAG walk, for scale
+    auto t1 = clock::now();
+    Arena A;
+    ExprBridge B(A, f);
+    B.importRoot(q);
+    auto t2 = clock::now();
+    Expr out = B.exportRoots().front();
+    auto t3 = clock::now();
+    if (out != q)
+      return llvm::errs() << "bench: round trip failed\n", 1;
+    // the same import with the log on (to a null stream: formatting only)
+    llvm::raw_null_ostream sink;
+    ArenaLog log(sink);
+    Arena L;
+    ExprBridge LB(L, f);
+    log.setNames(&LB);
+    L.setLog(&log);
+    auto t4 = clock::now();
+    LB.importRoot(q);
+    LB.exportRoots();
+    auto t5 = clock::now();
+    logged.push_back(ms(t5 - t4));
+    walk.push_back(ms(t1 - t0));
+    imp.push_back(ms(t2 - t1));
+    exp.push_back(ms(t3 - t2));
+    nodes = A.size();
+    (void)dag;
+  }
+  auto med = [](std::vector<double> v) {
+    std::sort(v.begin(), v.end());
+    return v[v.size() / 2];
+  };
+  llvm::outs() << "bench: expr-nodes=" << dagSize(q) << " arena-nodes=" << nodes
+               << " walk-ms=" << med(walk) << " import-ms=" << med(imp)
+               << " export-ms=" << med(exp)
+               << " import-export-logged-ms=" << med(logged) << "\n";
+  return 0;
+}
+
+//===----------------------------------------------------------------------===//
+// crash modes
+//===----------------------------------------------------------------------===//
+
+int crash(llvm::StringRef mode) {
+  Arena A;
+  NodeId x = A.mk(Op::Num, Sort::bv(8), 1, {});
+  NodeId y = A.mk(Op::Num, Sort::bv(8), 2, {});
+  NodeId s = A.mkApp(Op::BAdd, {x, y});
+  if (mode == "kill-used") {
+    A.addRoot(s);
+    A.kill(x); // used by s
+  } else if (mode == "replace-cycle") {
+    A.setParanoid(true);
+    NodeId t = A.mkApp(Op::BNot, {s});
+    A.replace(s, t, Reason(kTest)); // t contains s
+  } else if (mode == "replace-in-speculation") {
+    Arena::Speculation spec(A);
+    NodeId t = A.mkApp(Op::BAdd, {y, x});
+    A.replace(s, t, Reason(kTest));
+  } else {
+    llvm::errs() << "unknown mode\n";
+    return 2;
+  }
+  llvm::errs() << "no crash\n";
+  return 0;
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  if (argc >= 2 && std::strcmp(argv[1], "bench") == 0)
+    return bench(argc >= 3 ? unsigned(std::atoi(argv[2])) : 100000);
+  if (argc >= 2)
+    return crash(argv[1]);
+  testRoundTrip();
+  testUses();
+  testMerge();
+  testTable();
+  testNoTrace();
+  testLog();
+  llvm::outs() << "failures: " << failures << "\n";
+  return failures ? 1 : 0;
+}

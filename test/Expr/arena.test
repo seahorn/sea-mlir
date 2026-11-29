@@ -1,0 +1,25 @@
+// The arena (include/sea/Expr/Arena/, docs/design/Arena.md): round trip
+// identity through import / export, use lists and fanout under replace and
+// kill, merges after patching, the hash table, no trace of a rejected
+// speculation, the log format; then the primitives' preconditions abort at
+// their cause.
+RUN: sea-arena-test | FileCheck %s
+CHECK: test: roundtrip ok
+CHECK: test: uses ok
+CHECK: test: merge ok
+CHECK: test: table ok
+CHECK: test: notrace ok
+CHECK: test: log ok
+CHECK: failures: 0
+RUN: not --crash sea-arena-test kill-used 2>&1 | FileCheck %s --check-prefix=KILL
+KILL: error: [arena.kill-used]
+KILL-NOT: no crash
+RUN: not --crash sea-arena-test replace-cycle 2>&1 | FileCheck %s --check-prefix=CYC
+CYC: error: [arena.cycle]
+CYC-NOT: no crash
+RUN: not --crash sea-arena-test replace-in-speculation 2>&1 | FileCheck %s --check-prefix=SPEC
+SPEC: error: [arena.replace-in-speculation]
+SPEC-NOT: no crash
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

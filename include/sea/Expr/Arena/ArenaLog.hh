@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#pragma once
+// The certificate log of an arena (docs/design/Arena.md, "Log format"):
+// JSON lines, one record per step, written as the arena mutates.
+//
+//   {"t":"arena","version":1}                          first line
+//   {"t":"d","id":N,"op":"bvadd","sort":"bv8","args":[..]}
+//        + "hi","lo" (extract), "val":"<decimal>" (num, as written),
+//          "text":"..." (atom: the printed leaf), "opaque":true (Opaque:
+//          "op" is the foreign operator's name)
+//   {"t":"e","id":F,"a":A,"b":B,"rule":"...","hints":[F1,..]}
+//   {"t":"x","id":N}
+//   {"t":"q","in":[N..],"out":[N..]}
+//
+// Node ids (d, x, args, a, b, in, out) and fact ids (e's id, hints) are two
+// counters; neither is reused. Edge patches emit nothing.
+#include "sea/Expr/Arena/Arena.hh"
+
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/raw_ostream.h"
+
+namespace expr {
+namespace arena {
+
+/// What the core cannot name: the client's leaves and foreign operators.
+class LogNames {
+public:
+  virtual ~LogNames() = default;
+  /// The printed leaf of atom key \p key.
+  virtual void atomText(uint64_t key, llvm::raw_ostream &os) const = 0;
+  /// The name of foreign operator key \p key.
+  virtual std::string opaqueName(uint64_t key) const = 0;
+};
+
+class ArenaLog {
+  llvm::raw_ostream &m_os;
+  const LogNames *m_names = nullptr;
+  uint64_t m_steps = 0;
+
+public:
+  /// Writes the header line to \p os.
+  explicit ArenaLog(llvm::raw_ostream &os);
+  void setNames(const LogNames *n) { m_names = n; }
+  /// Records written (the header excluded).
+  uint64_t steps() const { return m_steps; }
+
+  void define(const Arena &A, NodeId n);
+  void equal(FactId f, NodeId a, NodeId b, const Reason &why);
+  void kill(NodeId n);
+  void query(llvm::ArrayRef<NodeId> in, llvm::ArrayRef<NodeId> out);
+};
+
+} // namespace arena
+} // namespace expr

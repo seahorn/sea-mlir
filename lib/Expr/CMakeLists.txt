@@ -17,6 +17,8 @@ if(SEA_WITH_BITWUZLA)
 endif()
 
 add_mlir_library(SeaExpr
+  Arena.cpp
+  ArenaBridge.cpp
   ExprCore.cpp
   ExprToZ.cpp
   Smt2Dialect.cpp
