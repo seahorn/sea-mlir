@@ -304,7 +304,7 @@ each on the maintainer's word:
 | `share/doc/sea-mlir/` | `README.md`, `CHANGELOG.md`, `docs/` (this file, the design notes); the `DOCS:` line of every `--agent` guide names this directory |
 
 The following are not installed:
-- `sea-expr-eval` and the `unittests/` drivers: they are test utilities.
+- `sea-expr-eval`, `sea-rewrite-bench` and the `unittests/` drivers: they are test utilities.
 - The C++ libraries and headers: there is no released API.
 - The other `utils/` scripts. They are development tools that work in a
   source tree: `bench.py` (benchmarks), `query-diff.py`, the fuzzers and
