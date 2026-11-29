@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#pragma once
+// The arena BV slice (Machine.hh, bvSlice) against the current rewriter
+// (RewriteBench.hh: a fresh SeaMRewriter with the `--simplify` options) on
+// one Expr term, in the caller's process (docs/design/Arena.md, "P3: BV
+// slice"). Used by `sea-rewrite-bench --arena` and `sea-vc
+// --x-arena-compare`.
+//
+// The outputs are compared modulo AC order: a structural hash that sorts the
+// arguments of the AC operators and the two sides of `=` (the order keys of
+// the two rewriters differ by design, see the note). Where they differ,
+// each rewriter is run on the other's output: the rules that fire there
+// name what the other one did not do.
+#include "sea/Expr/Arena/Machine.hh"
+#include "sea/Expr/Expr.hh"
+#include "sea/Expr/RewriteBench.hh"
+
+#include "llvm/Support/raw_ostream.h"
+
+#include <map>
+#include <string>
+
+namespace expr {
+namespace arena {
+
+struct ArenaRun {
+  Expr out;
+  double importSeconds = 0, rewriteSeconds = 0, exportSeconds = 0;
+  rw::RewriteStats stats;
+  uint64_t logSteps = 0;
+  uint64_t arenaNodes = 0; ///< arena rows at the end (killed ones included)
+  rw::ConeCounters before, after; ///< the roots' cones at import and at end
+};
+
+/// The counters of \p e's cone (imported into a scratch arena).
+rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e);
+
+/// Imports \p root, rewrites it with the BV slice, exports it. With a
+/// non-empty \p logPrefix also writes <prefix>.log (the certificate log),
+/// <prefix>.in.smt2 / .out.smt2 (the input and output queries as `sea-vc
+/// --smt2` prints them; \p root must then be Boolean) and <prefix>.rules.json
+/// (the rule file whose hash is in the log header). False if a file cannot
+/// be written (with a message on stderr).
+bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
+              const std::string &logPrefix = "");
+
+struct Comparison {
+  rwbench::Result base;
+  Expr baseOut;
+  ArenaRun arena;
+  /// identical: the same Expr; ac-order: equal modulo the order of AC
+  /// arguments, of the sides of `=`, and linear equations up to sign;
+  /// order-cascade: not so, but the arena re-run on each output (fresh
+  /// order keys, to its fixpoint) makes them so (the difference follows
+  /// from term order alone); differ: none of these
+  std::string verdict;
+  rwbench::OpCounts arenaAfter;
+  rw::ConeCounters baseCone; ///< the current rewriter's output
+  /// firings of a fresh arena on the output (new order keys: import
+  /// post-order), by rule (0: a normal form also under re-import)
+  uint64_t fixpointFired = 0;
+  std::map<std::string, uint64_t> fixpointRules;
+  /// order-cascade: the arena re-runs that settled the outputs
+  unsigned settleRuns = 0;
+  /// rules the current rewriter fires on the arena's output, and the arena
+  /// on the current rewriter's output (only when the verdict is differ)
+  std::map<std::string, uint64_t> baseOnArena, arenaOnBase;
+};
+
+/// A structural hash of \p e modulo the order of the arguments of the AC
+/// operators and of the sides of `=`, with a linear equation (a side a sum
+/// or a numeral) hashed as its form l - r up to sign (numerals by value mod
+/// 2^w).
+uint64_t acHash(const Expr &e);
+
+Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
+                   const Expr &root, const SeaMOptions &opts,
+                   const std::string &logPrefix = "");
+
+/// `<prefix><key>: <value>` lines.
+void print(llvm::raw_ostream &os, const Comparison &c,
+           llvm::StringRef prefix = "arena.");
+
+} // namespace arena
+} // namespace expr

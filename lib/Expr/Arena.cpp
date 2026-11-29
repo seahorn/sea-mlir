@@ -458,7 +458,9 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   }
   ++m_alive;
   ++m_stats.made;
-  if (LLVM_UNLIKELY(m_log != nullptr))
+  // a tentative node is logged when its speculation commits it (never if
+  // the speculation drops it)
+  if (LLVM_UNLIKELY(m_log != nullptr) && !m_spec)
     m_log->define(*this, NodeId(n));
   return NodeId(n);
 }
@@ -580,12 +582,15 @@ void Arena::killRaw(uint32_t n, uint32_t into) {
   const uint32_t b = m_argBegin[n], k = m_arity[n];
   for (uint32_t e = b; e < b + k; ++e) {
     unlinkEdge(e);
-    --m_fanout[m_edgeTarget[e].v];
+    const uint32_t t = m_edgeTarget[e].v;
+    if (--m_fanout[t] == m_watchAt && m_watch && !m_spec)
+      m_watch->push_back(NodeId(t));
   }
   m_flags[n] |= kKilled;
   --m_alive;
   ++m_stats.kills;
-  if (LLVM_UNLIKELY(m_log != nullptr))
+  // a tentative node was never logged (see mkRaw)
+  if (LLVM_UNLIKELY(m_log != nullptr) && !(m_flags[n] & kTentative))
     m_log->kill(NodeId(n), into == kNil ? NodeId() : NodeId(into));
 }
 
@@ -796,7 +801,7 @@ FactId Arena::replace(NodeId a, NodeId b, const Reason &why) {
 // hashcons
 //===----------------------------------------------------------------------===//
 
-uint32_t Arena::hashcons() {
+uint32_t Arena::hashcons(std::vector<NodeId> *survivors) {
   if (m_spec)
     fatalArena("hashcons-in-speculation",
                "hashcons while a speculation is open");
@@ -928,6 +933,12 @@ uint32_t Arena::hashcons() {
   }
   for (uint32_t u : victims)
     killRaw(u, survivor[cls[u]]);
+  if (survivors) {
+    uint32_t last = kNil;
+    for (uint32_t u : victims) // grouped by class
+      if (survivor[cls[u]] != last)
+        survivors->push_back(NodeId(last = survivor[cls[u]]));
+  }
   raiseRanks(raise); // after the kills: users that are gone need no rank
   m_stats.merges += absorbed;
   return absorbed;
@@ -989,6 +1000,12 @@ void Arena::Speculation::commit(llvm::ArrayRef<NodeId> roots) {
   if (!m_open)
     fatalArena("speculation", "commit of a closed speculation");
   A.assignKeys(roots);
+  // the log defines the kept nodes now, in creation order (arguments
+  // first); the dropped ones never show
+  if (A.m_log)
+    for (uint32_t n : m_nodes)
+      if (A.alive(NodeId(n)) && !A.tentative(NodeId(n)))
+        A.m_log->define(A, NodeId(n));
   A.endSpeculation(m_nodes);
   m_open = false;
 }
@@ -1129,11 +1146,14 @@ std::string Arena::verify() const {
 // ArenaLog
 //===----------------------------------------------------------------------===//
 
-ArenaLog::ArenaLog(llvm::raw_ostream &os) : m_os(os) {
+ArenaLog::ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash)
+    : m_os(os) {
   llvm::json::OStream j(m_os);
   j.object([&] {
     j.attribute("t", "arena");
     j.attribute("version", 1);
+    if (!rulesHash.empty())
+      j.attribute("rules", rulesHash);
   });
   m_os << "\n";
 }
@@ -1183,6 +1203,20 @@ void ArenaLog::equal(FactId f, NodeId a, NodeId b, const Reason &why) {
     j.attribute("a", a.v);
     j.attribute("b", b.v);
     j.attribute("rule", why.rule().name());
+    if (const Firing *f = why.firing()) {
+      if (f->ruleId >= 0)
+        j.attribute("rid", f->ruleId);
+      if (f->cls)
+        j.attribute("class", f->cls);
+      j.attributeArray("bind", [&] {
+        for (uint32_t b : f->bind)
+          j.value(b);
+      });
+      j.attributeArray("adv", [&] {
+        for (int64_t v : f->adv)
+          j.value(v);
+      });
+    }
     j.attributeArray("hints", [&] {
       for (FactId h : why.hints())
         j.value(h.v);

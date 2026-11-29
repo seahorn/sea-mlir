@@ -47,7 +47,9 @@
 #include "sea/Expr/Arena/Arena.hh"
 #include "sea/Expr/Arena/ArenaLog.hh"
 #include "sea/Expr/Arena/ExprBridge.hh"
+#include "sea/Expr/Arena/Machine.hh"
 #include "sea/Expr/Expr.hh"
+#include "sea/Expr/RewriteFamilies.hh"
 #include "sea/Expr/Smt/Solver.hh"
 #include "sea/Expr/Smt/SolverFactory.h"
 #include <boost/functional/hash.hpp>
@@ -978,6 +980,122 @@ int bench(unsigned n) {
   return 0;
 }
 
+/// A scheduler that rejects every candidate (the port order otherwise).
+class RejectAll final : public rw::Scheduler {
+  rw::PortScheduler port;
+
+public:
+  unsigned offered = 0;
+  void start(const Arena &A) override { port.start(A); }
+  NodeId next(const Arena &A) override { return port.next(A); }
+  void candidates(const Arena &A, const rw::RuleSet &r, NodeId n,
+                  llvm::SmallVectorImpl<unsigned> &out) override {
+    port.candidates(A, r, n, out);
+  }
+  bool accept(const Arena &, const rw::RuleDef &, const rw::Candidate &,
+              NodeId) override {
+    ++offered;
+    return false;
+  }
+  void normal(const Arena &A, NodeId n) override { port.normal(A, n); }
+  void added(const Arena &A, NodeId n) override { port.added(A, n); }
+  void woken(const Arena &A, NodeId n) override { port.woken(A, n); }
+};
+
+unsigned countSteps(const std::string &log, const char *kind) {
+  unsigned n = 0;
+  std::string tag = std::string("\"t\":\"") + kind + "\"";
+  for (size_t p = log.find(tag); p != std::string::npos;
+       p = log.find(tag, p + 1))
+    ++n;
+  return n;
+}
+
+// The rule engine (Machine.hh): candidates that a scheduler rejects leave
+// no trace (Expr, keys, log); the port policy reaches a fixpoint in the
+// arena; the rule file is stable; fanout events.
+void testRules() {
+  const rw::RuleSet &rules = rw::bvSlice();
+  CHECK(rules.hash() == rw::bvSlice().hash() && !rules.json().empty(),
+        "the rule file and its hash are stable");
+  for (const char *fam : {"bytes", "bool", "ac", "sum-dag", "mixed"}) {
+    ExprFactory f;
+    Expr root = rwbench::families::make(f, fam, 40);
+    std::vector<Expr> in = zoo(f);
+    in.push_back(root);
+    // every candidate rejected
+    {
+      Arena A;
+      A.setParanoid(true);
+      ExprBridge B(A, f);
+      std::string text;
+      llvm::raw_string_ostream os(text);
+      ArenaLog log(os, rules.hash());
+      log.setNames(&B);
+      A.setLog(&log);
+      for (const Expr &e : in)
+        B.importRoot(e);
+      const uint32_t defs = countSteps(text, "d");
+      RejectAll sched;
+      rw::Rewriter R(A, rules, sched);
+      R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+      R.run();
+      VERIFY(A);
+      std::vector<Expr> out = B.exportRoots();
+      for (size_t i = 0; i < in.size(); ++i)
+        CHECK(out[i].get() == in[i].get(),
+              fam << ": root " << i
+                  << " changed with every candidate rejected");
+      CHECK(sched.offered > 0 && R.stats().fired == 0,
+            fam << ": candidates were offered, none fired");
+      CHECK(countSteps(text, "d") == defs && countSteps(text, "e") == 0 &&
+                countSteps(text, "x") == 0,
+            fam << ": rejected candidates left log steps");
+      A.setLog(nullptr);
+    }
+    // the port policy, then a second run in the same arena: nothing fires
+    {
+      Arena A;
+      A.setParanoid(true);
+      ExprBridge B(A, f);
+      for (const Expr &e : in)
+        B.importRoot(e);
+      rw::PortScheduler sched;
+      rw::Rewriter R(A, rules, sched);
+      R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+      R.run();
+      VERIFY(A);
+      CHECK(R.stats().fired > 0, fam << ": the port policy fired nothing");
+      rw::PortScheduler again;
+      rw::Rewriter R2(A, rules, again);
+      R2.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+      R2.run();
+      CHECK(R2.stats().fired == 0, fam << ": not a fixpoint in the arena ("
+                                       << R2.stats().fired << " firings)");
+    }
+  }
+  // fanout events: x used by two sums; collecting one drops x to fanout 1
+  {
+    Arena A;
+    NodeId x = A.mk(Op::Atom, Sort::bv(8), 0, {});
+    NodeId y = A.mk(Op::Atom, Sort::bv(8), 1, {});
+    NodeId s1 = A.mkApp(Op::BAdd, {x, y});
+    NodeId s2 = A.mkApp(Op::BAdd, {x, x});
+    A.addRoot(s1);
+    std::vector<NodeId> ev;
+    A.setFanoutWatch(1, &ev);
+    A.collect(s2); // x: 3 -> 1
+    CHECK(ev.size() == 1 && ev[0] == x, "fanout event of x");
+    {
+      Arena::Speculation spec(A);
+      A.mkApp(Op::BSub, {x, y}); // x: 2, back to 1 at reject: no event
+    }
+    CHECK(ev.size() == 1, "a speculation's kills report no fanout event");
+    A.setFanoutWatch(1, nullptr);
+  }
+  llvm::outs() << "test: rules ok\n";
+}
+
 //===----------------------------------------------------------------------===//
 // emit: a log and its two queries, for the certificate checker
 //===----------------------------------------------------------------------===//
@@ -1194,6 +1312,7 @@ int main(int argc, char **argv) {
   testFuzz(500);
   testNoTrace();
   testLog();
+  testRules();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }

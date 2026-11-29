@@ -108,13 +108,13 @@ RUN: %{mut} %t/m.log after-q > %t/afterq.log
 RUN: not %{chk} %t/afterq.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=AFTERQ
 AFTERQ: error: [log.order] line {{[0-9]+}} d {{[0-9]+}}: a step after q (line
 
-// a hint that is not an earlier fact; a rule of a class not implemented yet
+// a hint that is not an earlier fact; a rule of class ac without its operator
 RUN: %{mut} %t/m.log fact-future > %t/fact.log
 RUN: not %{chk} %t/fact.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=FACT
 FACT: error: [e.fact] line {{[0-9]+}} e 0: hint 1 is not an earlier fact
 RUN: %{mut} %t/m.log rule-unimpl > %t/unimpl.log
 RUN: not %{chk} %t/unimpl.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=UNIMPL
-UNIMPL: error: [e.rule-unimplemented] line {{[0-9]+}} e 0: rule ac.x: class ac is not implemented yet
+UNIMPL: error: [e.ac] line {{[0-9]+}} e 0: rule ac.x [ac]: class ac needs its operator: ac(<op>)
 
 // a bit-vector operator whose result width is not its arguments' (a forged
 // log mixing widths could make an unsat input true)

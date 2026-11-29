@@ -11,6 +11,9 @@
 //          "text":"..." (atom: the printed leaf), "opaque":true (Opaque:
 //          "op" is the foreign operator's name)
 //   {"t":"e","id":F,"a":A,"b":B,"rule":"...","hints":[F1,..]}
+//        + "rid":R,"class":"...","bind":[N..],"adv":[I..] (a rule
+//          program's firing: rule file index, checker class, node registers,
+//          advice tape); the header then has "rules":"<hash of rule file>"
 //   {"t":"x","id":N}                 a kill (fanout 0)
 //   {"t":"x","id":N,"into":V}        a merge: N's uses move to V, N = V by
 //                                    congruence (hashcons)
@@ -42,8 +45,9 @@ class ArenaLog {
   uint64_t m_steps = 0;
 
 public:
-  /// Writes the header line to \p os.
-  explicit ArenaLog(llvm::raw_ostream &os);
+  /// Writes the header line to \p os; \p rulesHash, if not empty, is the
+  /// hash of the rule file the e steps' rule ids index ("rules").
+  explicit ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash = {});
   void setNames(const LogNames *n) { m_names = n; }
   /// Records written (the header excluded).
   uint64_t steps() const { return m_steps; }

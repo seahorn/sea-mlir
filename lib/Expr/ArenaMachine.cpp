@@ -1,0 +1,926 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- ArenaMachine.cpp - rule programs: interpreter, rule file, driver ---===//
+//
+// docs/design/Arena.md, "P3: BV slice". include/sea/Expr/Arena/Machine.hh
+// has the instruction set; utils/arena-check.py runs the same programs in
+// check mode.
+//
+//===----------------------------------------------------------------------===//
+
+#include "sea/Expr/Arena/Machine.hh"
+
+#include "llvm/Support/Format.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <algorithm>
+
+namespace expr {
+namespace arena {
+namespace rw {
+
+namespace {
+struct CodeInfo {
+  const char *name;
+  unsigned regs; ///< register operands in x[]
+  bool search;   ///< search-only
+};
+// in the order of Code
+const CodeInfo kCodes[] = {
+    {"op", 1, false},     {"arity", 1, false},  {"arg", 2, false},
+    {"argi", 3, false},   {"args", 2, false},   {"width", 2, false},
+    {"hi", 2, false},     {"lo", 2, false},     {"num", 2, false},
+    {"same", 2, false},   {"len", 2, false},    {"sub", 4, false},
+    {"elem", 3, false},   {"pick", 2, false},   {"iconst", 1, false},
+    {"iadd", 3, false},   {"isub", 3, false},   {"imul", 3, false},
+    {"ishl", 3, false},   {"ishr", 3, false},   {"ineg", 2, false},
+    {"imod", 3, false},   {"isext", 3, false},  {"ieq", 2, false},
+    {"ine", 2, false},    {"ilt", 2, false},    {"ile", 2, false},
+    {"nsame", 2, true},   {"notop", 1, true},   {"opin2", 2, true},
+    {"keylt", 2, true},   {"mk", 1, false},     {"mknum", 3, false},
+    {"mkbool", 1, false}, {"result", 1, false},
+};
+static_assert(sizeof(kCodes) / sizeof(kCodes[0]) == size_t(Code::NumCodes),
+              "kCodes follows Code");
+static_assert(size_t(Op::NumOps) <= 64, "wake masks are 64-bit");
+
+constexpr uint64_t bit(Op o) { return uint64_t(1) << unsigned(o); }
+
+// the register kind of each operand: n a node, i an Int, l a list
+const char *operandKinds(Code c) {
+  switch (c) {
+  case Code::Op:
+  case Code::Arity:
+    return "n";
+  case Code::Arg:
+    return "nn";
+  case Code::ArgI:
+    return "nin";
+  case Code::Args:
+    return "nl";
+  case Code::Width:
+  case Code::Hi:
+  case Code::Lo:
+  case Code::Num:
+    return "ni";
+  case Code::Same:
+  case Code::NSame:
+  case Code::KeyLt:
+  case Code::OpIn2:
+    return "nn";
+  case Code::NotOp:
+    return "n";
+  case Code::Len:
+    return "li";
+  case Code::Sub:
+    return "liil";
+  case Code::Elem:
+    return "lin";
+  case Code::Pick:
+    return "ni";
+  case Code::IConst:
+    return "i";
+  case Code::IAdd:
+  case Code::ISub:
+  case Code::IMul:
+  case Code::IShl:
+  case Code::IShr:
+  case Code::IMod:
+  case Code::ISExt:
+    return "iii";
+  case Code::INeg:
+  case Code::IEq:
+  case Code::INe:
+  case Code::ILt:
+  case Code::ILe:
+    return "ii";
+  case Code::Mk:
+  case Code::MkBool:
+  case Code::Result:
+    return "n";
+  case Code::MkNum:
+    return "nii";
+  case Code::NumCodes:
+    break;
+  }
+  return "";
+}
+
+bool isRhs(Code c) {
+  return c == Code::Mk || c == Code::MkNum || c == Code::MkBool ||
+         c == Code::Result;
+}
+// Int computations that never test anything (allowed beside the RHS)
+bool isCompute(Code c) {
+  switch (c) {
+  case Code::IConst:
+  case Code::IAdd:
+  case Code::ISub:
+  case Code::IMul:
+  case Code::IShl:
+  case Code::IShr:
+  case Code::INeg:
+  case Code::IMod:
+  case Code::ISExt:
+    return true;
+  default:
+    return false;
+  }
+}
+
+mpz_class pow2(unsigned w) {
+  mpz_class m;
+  mpz_ui_pow_ui(m.get_mpz_t(), 2, w);
+  return m;
+}
+mpz_class modPow2(const mpz_class &v, unsigned w) {
+  mpz_class r;
+  mpz_class m = pow2(w);
+  mpz_fdiv_r(r.get_mpz_t(), v.get_mpz_t(), m.get_mpz_t());
+  return r;
+}
+// a small non-negative Int (an index, a width, a shift): false if not one
+bool small(const mpz_class &v, uint64_t &out, uint64_t cap = 1u << 24) {
+  if (v.sgn() < 0 || !mpz_fits_ulong_p(v.get_mpz_t()))
+    return false;
+  out = mpz_get_ui(v.get_mpz_t());
+  return out <= cap;
+}
+} // namespace
+
+const char *codeName(Code c) { return kCodes[unsigned(c)].name; }
+const char *gateName(Gate g) {
+  return g == Gate::NeverRaises ? "never-raises"
+         : g == Gate::CostGated ? "cost-gated"
+                                : "enabler-only";
+}
+const char *argPreName(ArgPre p) {
+  return p == ArgPre::Any ? "any" : "kids-normal";
+}
+bool searchOnly(Code c) { return kCodes[unsigned(c)].search; }
+
+//===----------------------------------------------------------------------===//
+// RuleSet
+//===----------------------------------------------------------------------===//
+
+void RuleSet::finish() {
+  for (auto &v : byOp)
+    v.clear();
+  for (unsigned id = 0; id < rules.size(); ++id) {
+    RuleDef &r = rules[id];
+    byOp[size_t(r.root)].push_back(id);
+    if (r.builtin) {
+      if (!r.code.empty())
+        fatalArena("rule", r.name + ": a builtin with a program");
+      if (r.labels.empty())
+        r.labels.push_back(r.name);
+      r.nodeRegs = 1;
+      continue;
+    }
+    if (r.code.empty() || r.code.back().code != Code::Result)
+      fatalArena("rule", r.name + ": a program must end with result");
+    // registers, strata, depth and wake entries
+    int depth[Machine::kNodeRegs], ldepth[Machine::kListRegs];
+    int parent[Machine::kNodeRegs], lsrc[Machine::kListRegs];
+    Op opOf[Machine::kNodeRegs];
+    std::fill(std::begin(depth), std::end(depth), -1);
+    std::fill(std::begin(ldepth), std::end(ldepth), -1);
+    std::fill(std::begin(parent), std::end(parent), -1);
+    std::fill(std::begin(lsrc), std::end(lsrc), -1);
+    std::fill(std::begin(opOf), std::end(opOf), Op::NumOps);
+    depth[0] = 0;
+    bool rhs = false;
+    unsigned results = 0, maxN = 0;
+    r.rhsStart = r.code.size();
+    auto noteRead = [&](unsigned d) { r.depth = std::max(r.depth, d); };
+    // a test of node register n's operator (or numeral-ness) at its depth
+    auto testAt = [&](uint8_t n, Op o) {
+      int d = depth[n];
+      if (d == 1)
+        r.wake1 |= bit(o);
+      else if (d == 2)
+        r.wake2 |= parent[n] >= 0 && opOf[parent[n]] != Op::NumOps
+                       ? bit(opOf[parent[n]])
+                       : ~uint64_t(0);
+      else if (d > 2)
+        r.wakeAny = true;
+    };
+    for (const Instr &I : r.code) {
+      const char *kinds = operandKinds(I.code);
+      for (unsigned k = 0; kinds[k]; ++k) {
+        unsigned lim = kinds[k] == 'n'   ? Machine::kNodeRegs
+                       : kinds[k] == 'i' ? Machine::kIntRegs
+                                         : Machine::kListRegs;
+        if (I.x[k] >= lim)
+          fatalArena("rule",
+                     r.name + ": register out of range in " + codeName(I.code));
+        if (kinds[k] == 'n' && !rhs && !isRhs(I.code))
+          maxN = std::max<unsigned>(maxN, I.x[k] + 1);
+      }
+      for (const Ref &f : I.refs)
+        if (f.r >= (f.list ? Machine::kListRegs : Machine::kNodeRegs))
+          fatalArena("rule", r.name + ": mk operand out of range");
+      if (isRhs(I.code)) {
+        if (!rhs)
+          r.rhsStart = size_t(&I - r.code.data());
+        rhs = true;
+      }
+      if (rhs &&
+          (I.code == Code::Mk || I.code == Code::MkNum ||
+           I.code == Code::MkBool) &&
+          I.x[0] < maxN)
+        fatalArena("rule", r.name +
+                               ": the right-hand side overwrites a register "
+                               "of the match (bind)");
+      if (rhs && !isRhs(I.code) && !isCompute(I.code))
+        fatalArena("rule", r.name + ": " + codeName(I.code) +
+                               " after the right-hand side began");
+      if (I.code == Code::Result)
+        ++results;
+      const uint8_t *x = I.x;
+      switch (I.code) {
+      case Code::Arg:
+      case Code::ArgI: {
+        uint8_t d = I.code == Code::Arg ? x[1] : x[2];
+        depth[d] = depth[x[0]] < 0 ? -1 : depth[x[0]] + 1;
+        parent[d] = x[0];
+        if (depth[d] > 0)
+          noteRead(depth[d]);
+        break;
+      }
+      case Code::Args:
+        ldepth[x[1]] = depth[x[0]] < 0 ? -1 : depth[x[0]] + 1;
+        lsrc[x[1]] = x[0];
+        break;
+      case Code::Sub:
+        ldepth[x[3]] = ldepth[x[0]];
+        lsrc[x[3]] = lsrc[x[0]];
+        break;
+      case Code::Elem:
+        depth[x[2]] = ldepth[x[0]];
+        parent[x[2]] = lsrc[x[0]];
+        if (depth[x[2]] > 0)
+          noteRead(depth[x[2]]);
+        break;
+      case Code::Op:
+        opOf[x[0]] = I.op;
+        testAt(x[0], I.op);
+        break;
+      case Code::Num:
+        testAt(x[0], Op::Num);
+        break;
+      case Code::Same:
+        r.needsHashcons = true;
+        r.wakeAny = true;
+        break;
+      case Code::NSame:
+      case Code::NotOp:
+      case Code::OpIn2:
+      case Code::KeyLt:
+        // node identity, negative and order tests: any change may matter
+        r.wakeAny = true;
+        break;
+      case Code::Mk:
+      case Code::MkNum:
+      case Code::MkBool:
+        depth[x[0]] = -1;
+        break;
+      default:
+        break;
+      }
+    }
+    if (results != 1)
+      fatalArena("rule", r.name + ": exactly one result");
+    r.nodeRegs = maxN;
+  }
+}
+
+std::string RuleSet::json() const {
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  llvm::json::OStream j(os);
+  j.object([&] {
+    j.attribute("machine", 1);
+    j.attributeArray("rules", [&] {
+      for (unsigned id = 0; id < rules.size(); ++id) {
+        const RuleDef &r = rules[id];
+        j.object([&] {
+          j.attribute("id", id);
+          j.attribute("name", r.name);
+          j.attribute("root", opInfo(r.root).name);
+          j.attribute("class", r.cls);
+          j.attribute("gate", gateName(r.gate));
+          j.attribute("pre", argPreName(r.pre));
+          j.attribute("measure", r.measure);
+          j.attributeArray("after", [&] {
+            for (const std::string &a : r.after)
+              j.value(a);
+          });
+          j.attribute("hashcons", r.needsHashcons);
+          if (r.builtin) {
+            j.attribute("kind", "builtin");
+            j.attribute("builtin", r.builtinName);
+            j.attributeArray("labels", [&] {
+              for (const std::string &l : r.labels)
+                j.value(l);
+            });
+            return;
+          }
+          j.attribute("kind", "program");
+          j.attributeArray("code", [&] {
+            for (const Instr &I : r.code) {
+              j.object([&] {
+                j.attribute("i", codeName(I.code));
+                const unsigned k = kCodes[unsigned(I.code)].regs;
+                j.attributeArray("x", [&] {
+                  for (unsigned q = 0; q < k; ++q)
+                    j.value(I.x[q]);
+                });
+                if (I.op != Op::NumOps)
+                  j.attribute("op", opInfo(I.op).name);
+                if (I.code == Code::Arity || I.code == Code::Arg ||
+                    I.code == Code::IConst || I.code == Code::MkBool)
+                  j.attribute("imm", I.imm);
+                if (I.code == Code::OpIn2)
+                  j.attributeArray("ops", [&] {
+                    for (unsigned o = 0; o < unsigned(Op::NumOps); ++o)
+                      if (I.mask & (uint64_t(1) << o))
+                        j.value(opInfo(Op(o)).name);
+                  });
+                if (I.code == Code::Mk) {
+                  j.attributeArray("refs", [&] {
+                    for (const Ref &f : I.refs)
+                      j.arrayBegin(), j.value(f.list ? "l" : "n"), j.value(f.r),
+                          j.arrayEnd();
+                  });
+                  j.attributeArray("params", [&] {
+                    for (uint8_t p : I.params)
+                      j.value(p);
+                  });
+                  if (I.collapse)
+                    j.attribute("collapse", true);
+                }
+                if (searchOnly(I.code))
+                  j.attribute("search", true);
+              });
+            }
+          });
+        });
+      }
+    });
+  });
+  os << "\n";
+  return out;
+}
+
+std::string RuleSet::hash() const {
+  // FNV-1a, 64 bit, over the rule file's bytes
+  uint64_t h = 0xcbf29ce484222325ULL;
+  for (unsigned char c : json()) {
+    h ^= c;
+    h *= 0x100000001b3ULL;
+  }
+  std::string s;
+  llvm::raw_string_ostream os(s);
+  os << "fnv1a64:" << llvm::format_hex_no_prefix(h, 16);
+  return s;
+}
+
+//===----------------------------------------------------------------------===//
+// Machine
+//===----------------------------------------------------------------------===//
+
+Sort Machine::sortOf(NodeId n) {
+  Sort s = m_A.sort(n);
+  if (!s.known() && m_resolve)
+    s = m_resolve(n);
+  return s;
+}
+
+bool Machine::numVal(NodeId n, mpz_class &v) {
+  if (m_A.op(n) != Op::Num)
+    return false;
+  v = modPow2(m_A.numValue(n), m_A.sort(n).width());
+  return true;
+}
+
+NodeId Machine::mk(Op op, llvm::ArrayRef<NodeId> args, uint64_t param,
+                   unsigned width) {
+  if (op == Op::ZExt || op == Op::SExt)
+    return m_A.mkShared(op, Sort::bv(width), 0, args);
+  Sort s = m_A.inferSort(op, args, param);
+  if (!s.known()) {
+    for (NodeId a : args)
+      (void)sortOf(a); // the resolver records it in the arena
+    s = m_A.inferSort(op, args, param);
+  }
+  if (!s.known())
+    fatalArena("sort", std::string("rule mk: no sort for ") + opInfo(op).name);
+  return m_A.mkShared(op, s, param, args);
+}
+
+NodeId Machine::mkNum(const mpz_class &v, unsigned w) {
+  return m_A.mkNumShared(modPow2(v, w), w);
+}
+
+bool Machine::match(const RuleDef &r, NodeId root, Candidate &c) {
+  c.root = root;
+  c.rec.cls = r.cls.c_str();
+  if (r.builtin) {
+    c.rec.bind.assign({root.v});
+    return m_A.op(root) == r.root;
+  }
+  for (unsigned k = 0; k < kNodeRegs; ++k)
+    m_n[k] = NodeId();
+  m_n[0] = root;
+  m_rule = &r;
+  m_f = &c.rec;
+  m_build = false;
+  m_out = NodeId();
+  if (!exec(0))
+    return false;
+  c.rec.bind.clear();
+  for (unsigned k = 0; k < r.nodeRegs; ++k)
+    c.rec.bind.push_back(m_n[k].v);
+  return true;
+}
+
+bool Machine::build(const RuleDef &r, Candidate &c, NodeId &out,
+                    const char *&label) {
+  label = r.name.c_str();
+  if (r.builtin)
+    return r.builtin(*this, c.root, out, c.rec, label);
+  for (unsigned k = 0; k < kNodeRegs; ++k)
+    m_n[k] = NodeId();
+  m_n[0] = c.root;
+  m_rule = &r;
+  m_f = &c.rec;
+  m_build = true;
+  m_advPos = 0;
+  m_out = NodeId();
+  if (!exec(0))
+    fatalArena("rule", r.name + ": a candidate does not replay its match");
+  out = m_out;
+  return true;
+}
+
+bool Machine::exec(size_t pc) {
+  const std::vector<Instr> &code = m_rule->code;
+  for (; pc < code.size(); ++pc) {
+    if (!m_build && pc == m_rule->rhsStart)
+      return true; // the match is complete; the builder runs at commit
+    const Instr &I = code[pc];
+    const uint8_t *x = I.x;
+    switch (I.code) {
+    case Code::Op:
+      if (m_A.op(m_n[x[0]]) != I.op)
+        return false;
+      break;
+    case Code::Arity:
+      if (int64_t(m_A.arity(m_n[x[0]])) != I.imm)
+        return false;
+      break;
+    case Code::Arg:
+      if (I.imm < 0 || uint64_t(I.imm) >= m_A.arity(m_n[x[0]]))
+        return false;
+      m_n[x[1]] = m_A.arg(m_n[x[0]], unsigned(I.imm));
+      break;
+    case Code::ArgI: {
+      uint64_t k;
+      if (!small(m_i[x[1]], k) || k >= m_A.arity(m_n[x[0]]))
+        return false;
+      m_n[x[2]] = m_A.arg(m_n[x[0]], unsigned(k));
+      break;
+    }
+    case Code::Args: {
+      auto a = m_A.args(m_n[x[0]]);
+      m_l[x[1]].assign(a.begin(), a.end());
+      break;
+    }
+    case Code::Width: {
+      unsigned w = widthOf(m_n[x[0]]);
+      if (!w)
+        return false;
+      m_i[x[1]] = mpz_class(static_cast<unsigned long>(w));
+      break;
+    }
+    case Code::Hi:
+    case Code::Lo:
+      if (m_A.op(m_n[x[0]]) != Op::Extract)
+        return false;
+      m_i[x[1]] = mpz_class(static_cast<unsigned long>(
+          I.code == Code::Hi ? m_A.extractHi(m_n[x[0]])
+                             : m_A.extractLo(m_n[x[0]])));
+      break;
+    case Code::Num:
+      if (!numVal(m_n[x[0]], m_i[x[1]]))
+        return false;
+      break;
+    case Code::Same:
+      if (m_n[x[0]] != m_n[x[1]])
+        return false;
+      break;
+    case Code::Len:
+      m_i[x[1]] = mpz_class(static_cast<unsigned long>(m_l[x[0]].size()));
+      break;
+    case Code::Sub: {
+      uint64_t a, b;
+      const auto &l = m_l[x[0]];
+      if (!small(m_i[x[1]], a) || !small(m_i[x[2]], b) || a > b || b > l.size())
+        return false;
+      llvm::SmallVector<NodeId, 8> s(l.begin() + a, l.begin() + b);
+      m_l[x[3]] = std::move(s);
+      break;
+    }
+    case Code::Elem: {
+      uint64_t k;
+      if (!small(m_i[x[1]], k) || k >= m_l[x[0]].size())
+        return false;
+      m_n[x[2]] = m_l[x[0]][k];
+      break;
+    }
+    case Code::Pick: {
+      const unsigned n = m_A.arity(m_n[x[0]]);
+      if (m_build) { // replay: the index is the advice
+        if (m_advPos >= m_f->adv.size() || m_f->adv[m_advPos] < 0 ||
+            uint64_t(m_f->adv[m_advPos]) >= n)
+          return false;
+        m_i[x[1]] = mpz_class(static_cast<unsigned long>(m_f->adv[m_advPos++]));
+        break;
+      }
+      const size_t mark = m_f->adv.size();
+      for (unsigned k = 0; k < n; ++k) {
+        m_i[x[1]] = mpz_class(static_cast<unsigned long>(k));
+        m_f->adv.push_back(k);
+        if (exec(pc + 1))
+          return true;
+        m_f->adv.resize(mark);
+      }
+      return false;
+    }
+    case Code::IConst:
+      m_i[x[0]] = mpz_class(static_cast<long>(I.imm));
+      break;
+    case Code::IAdd:
+      mpz_add(m_i[x[0]].get_mpz_t(), m_i[x[1]].get_mpz_t(),
+              m_i[x[2]].get_mpz_t());
+      break;
+    case Code::ISub:
+      mpz_sub(m_i[x[0]].get_mpz_t(), m_i[x[1]].get_mpz_t(),
+              m_i[x[2]].get_mpz_t());
+      break;
+    case Code::IMul:
+      mpz_mul(m_i[x[0]].get_mpz_t(), m_i[x[1]].get_mpz_t(),
+              m_i[x[2]].get_mpz_t());
+      break;
+    case Code::IShl:
+    case Code::IShr: {
+      uint64_t k;
+      if (!small(m_i[x[2]], k))
+        return false;
+      if (I.code == Code::IShl)
+        mpz_mul_2exp(m_i[x[0]].get_mpz_t(), m_i[x[1]].get_mpz_t(), k);
+      else
+        mpz_fdiv_q_2exp(m_i[x[0]].get_mpz_t(), m_i[x[1]].get_mpz_t(), k);
+      break;
+    }
+    case Code::INeg:
+      mpz_neg(m_i[x[0]].get_mpz_t(), m_i[x[1]].get_mpz_t());
+      break;
+    case Code::IMod:
+    case Code::ISExt: {
+      uint64_t w;
+      if (!small(m_i[x[2]], w) || (I.code == Code::ISExt && w == 0))
+        return false;
+      mpz_class v = modPow2(m_i[x[1]], unsigned(w));
+      if (I.code == Code::ISExt && v >= pow2(unsigned(w - 1)))
+        v = v - pow2(unsigned(w));
+      m_i[x[0]] = v;
+      break;
+    }
+    case Code::IEq:
+      if (m_i[x[0]] != m_i[x[1]])
+        return false;
+      break;
+    case Code::INe:
+      if (m_i[x[0]] == m_i[x[1]])
+        return false;
+      break;
+    case Code::ILt:
+      if (!(m_i[x[0]] < m_i[x[1]]))
+        return false;
+      break;
+    case Code::ILe:
+      if (!(m_i[x[0]] <= m_i[x[1]]))
+        return false;
+      break;
+    case Code::NSame:
+      if (m_n[x[0]] == m_n[x[1]])
+        return false;
+      break;
+    case Code::NotOp:
+      if (m_A.op(m_n[x[0]]) == I.op)
+        return false;
+      break;
+    case Code::OpIn2:
+      if (!(I.mask & (bit(m_A.op(m_n[x[0]])) | bit(m_A.op(m_n[x[1]])))))
+        return false;
+      break;
+    case Code::KeyLt:
+      if (!(m_A.orderKey(m_n[x[0]]) < m_A.orderKey(m_n[x[1]])))
+        return false;
+      break;
+    case Code::Mk: {
+      llvm::SmallVector<NodeId, 8> args;
+      for (const Ref &f : I.refs) {
+        if (f.list)
+          args.append(m_l[f.r].begin(), m_l[f.r].end());
+        else
+          args.push_back(m_n[f.r]);
+      }
+      if (args.empty())
+        fatalArena("rule", "mk with no argument");
+      if (I.collapse && args.size() == 1) {
+        m_n[x[0]] = args[0];
+        break;
+      }
+      uint64_t param = 0, hi = 0, lo = 0, w = 0;
+      if (I.op == Op::Extract) {
+        if (I.params.size() != 2 || !small(m_i[I.params[0]], hi) ||
+            !small(m_i[I.params[1]], lo))
+          fatalArena("rule", "mk extract: bad bounds");
+        param = (hi << 32) | lo;
+      } else if (I.op == Op::ZExt || I.op == Op::SExt) {
+        if (I.params.size() != 1 || !small(m_i[I.params[0]], w))
+          fatalArena("rule", "mk extension: bad width");
+      }
+      m_n[x[0]] = mk(I.op, args, param, unsigned(w));
+      break;
+    }
+    case Code::MkNum: {
+      uint64_t w;
+      if (!small(m_i[x[2]], w) || w == 0)
+        fatalArena("rule", "mknum: bad width");
+      m_n[x[0]] = mkNum(m_i[x[1]], unsigned(w));
+      break;
+    }
+    case Code::MkBool:
+      m_n[x[0]] = m_A.mkBool(I.imm != 0);
+      break;
+    case Code::Result:
+      m_out = m_n[x[0]];
+      break;
+    case Code::NumCodes:
+      fatalArena("rule", "bad instruction");
+    }
+  }
+  return m_out.valid();
+}
+
+//===----------------------------------------------------------------------===//
+// Rewriter
+//===----------------------------------------------------------------------===//
+
+namespace {
+struct OpWake {
+  uint64_t w1[size_t(Op::NumOps)] = {}, w2[size_t(Op::NumOps)] = {};
+  bool any[size_t(Op::NumOps)] = {};
+};
+} // namespace
+
+static OpWake opWake(const RuleSet &rs) {
+  OpWake w;
+  for (const RuleDef &r : rs.rules) {
+    w.w1[size_t(r.root)] |= r.wake1;
+    w.w2[size_t(r.root)] |= r.wake2;
+    w.any[size_t(r.root)] |= r.wakeAny;
+  }
+  return w;
+}
+
+void Rewriter::wakeUsers(NodeId changed, llvm::ArrayRef<NodeId> users,
+                         bool all) {
+  static thread_local const RuleSet *cachedFor = nullptr;
+  static thread_local OpWake cached;
+  if (cachedFor != &m_rules) {
+    cached = opWake(m_rules);
+    cachedFor = &m_rules;
+  }
+  const OpWake &w = cached;
+  const uint64_t cb = bit(m_A.op(changed));
+  auto wake = [&](NodeId u) {
+    ++m_stats.woken;
+    m_sched.woken(m_A, u);
+  };
+  for (NodeId u : users) {
+    if (!m_A.alive(u))
+      continue;
+    const size_t ou = size_t(m_A.op(u));
+    if (all || w.any[ou] || (w.w1[ou] & cb))
+      wake(u);
+    // u's arguments changed: rules two levels above may match now
+    const uint64_t ub = bit(m_A.op(u));
+    for (auto [v, slot] : m_A.users(u)) {
+      (void)slot;
+      const size_t ov = size_t(m_A.op(v));
+      if (w.any[ov] || (w.w2[ov] & ub))
+        wake(v);
+    }
+  }
+}
+
+void Rewriter::flushFanoutEvents() {
+  for (size_t i = 0; i < m_fanoutEvents.size(); ++i) {
+    NodeId n = m_fanoutEvents[i];
+    if (!m_A.alive(n))
+      continue;
+    ++m_stats.fanoutEvents;
+    m_sched.fanoutDropped(m_A, n);
+  }
+  m_fanoutEvents.clear();
+}
+
+void Rewriter::tryRules(NodeId n) {
+  llvm::SmallVector<unsigned, 16> cands;
+  m_sched.candidates(m_A, m_rules, n, cands);
+  for (unsigned ri : cands) {
+    const RuleDef &r = m_rules.rules[ri];
+    ++m_stats.calls;
+    Candidate c;
+    c.rule = ri;
+    c.rec.ruleId = int32_t(ri);
+    if (!m_M.match(r, n, c))
+      continue;
+    // build in a speculation: a candidate that changes nothing, or that the
+    // scheduler rejects, leaves no trace (nodes, keys, log)
+    NodeId out;
+    const char *label = nullptr;
+    const uint32_t before = m_A.size();
+    {
+      Arena::Speculation spec(m_A);
+      const bool built = m_M.build(r, c, out, label);
+      if (!built || !out.valid() || out == n) {
+        ++m_stats.idle;
+        spec.reject();
+        continue;
+      }
+      if (!m_sched.accept(m_A, r, c, out)) {
+        ++m_stats.rejected;
+        spec.reject();
+        continue;
+      }
+      spec.commit({out});
+    }
+    llvm::SmallVector<NodeId, 8> users;
+    for (auto [u, slot] : m_A.users(n)) {
+      (void)slot;
+      if (users.empty() || users.back() != u)
+        users.push_back(u);
+    }
+    m_A.replace(n, out, Reason(Rule(label), c.rec));
+    ++m_stats.fired;
+    ++m_stats.perRule[label];
+    m_A.collect(n);
+    // the engine queues what the commit made (no RW_n): the new nodes in
+    // creation order, then the replacement
+    for (uint32_t id = before; id < m_A.size(); ++id)
+      if (m_A.alive(NodeId(id)))
+        m_sched.added(m_A, NodeId(id));
+    m_sched.added(m_A, out);
+    wakeUsers(out, users, /*all=*/false);
+    flushFanoutEvents();
+    if (m_limit && m_stats.fired > m_limit)
+      fatalArena("rw-limit", "the rules fired " +
+                                 std::to_string(m_stats.fired) +
+                                 " times: not terminating?");
+    return;
+  }
+  m_sched.normal(m_A, n);
+}
+
+void Rewriter::run() {
+  std::vector<NodeId> surv;
+  m_A.setFanoutWatch(1, &m_fanoutEvents);
+  m_stats.merged += m_A.hashcons(&surv); // a check on hash-consed input
+  m_fanoutEvents.clear();
+  m_sched.start(m_A);
+  for (;;) {
+    for (NodeId n = m_sched.next(m_A); n.valid(); n = m_sched.next(m_A))
+      tryRules(n);
+    surv.clear();
+    const uint32_t k = m_A.hashcons(&surv);
+    ++m_stats.rounds;
+    m_stats.merged += k;
+    if (k == 0)
+      break;
+    for (NodeId s : surv) {
+      llvm::SmallVector<NodeId, 8> users;
+      for (auto [u, slot] : m_A.users(s)) {
+        (void)slot;
+        users.push_back(u);
+      }
+      wakeUsers(s, users, /*all=*/true);
+    }
+    flushFanoutEvents();
+  }
+  m_A.setFanoutWatch(1, nullptr);
+}
+
+//===----------------------------------------------------------------------===//
+// PortScheduler
+//===----------------------------------------------------------------------===//
+
+void PortScheduler::push(const Arena &A, NodeId n) {
+  if (!A.alive(n) || done(n))
+    return;
+  m_heap.push_back({A.rank(n), A.orderKey(n), n.v});
+  std::push_heap(m_heap.begin(), m_heap.end(), std::greater<Item>());
+}
+
+void PortScheduler::start(const Arena &A) {
+  // every live node of the roots' cones
+  std::vector<uint8_t> seen(A.size(), 0);
+  std::vector<NodeId> stack;
+  for (unsigned i = 0; i < A.numRoots(); ++i)
+    stack.push_back(A.root(i));
+  while (!stack.empty()) {
+    NodeId n = stack.back();
+    stack.pop_back();
+    if (seen[n.v])
+      continue;
+    seen[n.v] = 1;
+    push(A, n);
+    for (NodeId a : A.args(n))
+      stack.push_back(a);
+  }
+}
+
+NodeId PortScheduler::next(const Arena &A) {
+  while (!m_heap.empty()) {
+    std::pop_heap(m_heap.begin(), m_heap.end(), std::greater<Item>());
+    Item it = m_heap.back();
+    m_heap.pop_back();
+    NodeId n(it.id);
+    if (!A.alive(n) || done(n))
+      continue;
+    if (A.rank(n) != it.rank) { // raised by a patch: queue at its rank
+      push(A, n);
+      continue;
+    }
+    return n;
+  }
+  return NodeId();
+}
+
+void PortScheduler::candidates(const Arena &A, const RuleSet &rules, NodeId n,
+                               llvm::SmallVectorImpl<unsigned> &out) {
+  const auto &v = rules.byOp[size_t(A.op(n))];
+  out.append(v.begin(), v.end());
+}
+
+void PortScheduler::normal(const Arena &A, NodeId n) {
+  (void)A;
+  setDone(n, true);
+}
+
+void PortScheduler::woken(const Arena &A, NodeId u) {
+  if (!A.alive(u) || !done(u))
+    return;
+  setDone(u, false);
+  push(A, u);
+}
+
+ConeCounters coneCounters(const Arena &A) {
+  ConeCounters c;
+  std::vector<uint8_t> seen(A.size(), 0);
+  std::vector<NodeId> stack;
+  for (unsigned i = 0; i < A.numRoots(); ++i)
+    stack.push_back(A.root(i));
+  while (!stack.empty()) {
+    NodeId n = stack.back();
+    stack.pop_back();
+    if (seen[n.v])
+      continue;
+    seen[n.v] = 1;
+    ++c.nodes;
+    c.edges += A.arity(n);
+    const Sort s = A.sort(n);
+    const uint64_t w = s.isBv() ? s.width() : 0;
+    if (A.op(n) == Op::BAdd) {
+      c.adders += w * (A.arity(n) - 1);
+      if (A.fanout(n) > 1)
+        ++c.sharedSums;
+    } else if (A.op(n) == Op::BSub) {
+      c.adders += w;
+    }
+    for (NodeId a : A.args(n))
+      stack.push_back(a);
+  }
+  return c;
+}
+
+} // namespace rw
+} // namespace arena
+} // namespace expr

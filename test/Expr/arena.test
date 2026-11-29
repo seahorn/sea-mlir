@@ -2,7 +2,8 @@
 // identity through import / export, use lists and fanout under replace and
 // kill, hashcons (nothing to merge on an import; merges after patching),
 // find-or-make, the import memo after mutations, ranks and sorts, no trace
-// of a rejected speculation, the log format; then the primitives'
+// of a rejected speculation, the log format, the rule engine (rejected
+// candidates leave no trace, a fixpoint, fanout events); then the primitives'
 // preconditions abort at their cause.
 RUN: sea-arena-test | FileCheck %s
 CHECK: test: roundtrip ok
@@ -14,6 +15,7 @@ CHECK: test: guards ok
 CHECK: test: fuzz ok
 CHECK: test: notrace ok
 CHECK: test: log ok
+CHECK: test: rules ok
 CHECK: failures: 0
 RUN: not --crash sea-arena-test kill-used 2>&1 | FileCheck %s --check-prefix=KILL
 KILL: error: [arena.kill-used]

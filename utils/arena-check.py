@@ -93,7 +93,9 @@ class Step:
 
     d: id, op, sort, opaque (bool), text (atom), val (num: int as written),
        hi, lo (extract), args (tuple of ids)
-    e: id (fact), a, b, rule, hints (tuple of fact ids), cls (optional class)
+    e: id (fact), a, b, rule, hints (tuple of fact ids), cls (optional class),
+       rid (rule file index), bind (node registers), adv (advice tape), the
+       last three present for a rule program's firing
     x: id, into (the survivor of a merge, or None for a kill)
     q: ins, outs (tuples of ids)
     """
@@ -118,6 +120,9 @@ class Step:
         "ins",
         "outs",
         "into",
+        "rid",
+        "bind",
+        "adv",
     )
 
     def __init__(self, kind, line):
@@ -150,8 +155,9 @@ def _ids(o, key, lineno):
     return tuple(v)
 
 
-def read_json_log(f):
-    """Steps of a JSON-lines log (the header is checked, not yielded)."""
+def read_json_log(f, meta=None):
+    """Steps of a JSON-lines log (the header is checked, not yielded; its
+    rule-file hash goes to meta["rules"] if meta is a dict)."""
     header = False
     for lineno, raw in enumerate(f, 1):
         raw = raw.strip()
@@ -171,6 +177,8 @@ def read_json_log(f):
                     'line %d: no header {"t":"arena","version":1}' % lineno,
                 )
             header = True
+            if meta is not None and isinstance(o.get("rules"), str):
+                meta["rules"] = o["rules"]
             continue
         s = Step(t, lineno)
         if t == "d":
@@ -206,6 +214,20 @@ def read_json_log(f):
             s.hints = _ids(o, "hints", lineno)
             if isinstance(o.get("class"), str):
                 s.cls = o["class"]
+            if "rid" in o:
+                s.rid = _int(o, "rid", lineno)
+            if "bind" in o:
+                s.bind = _ids(o, "bind", lineno)
+            if "adv" in o:
+                v = o.get("adv")
+                if not isinstance(v, list) or not all(
+                    isinstance(x, int) and not isinstance(x, bool) for x in v
+                ):
+                    raise Reject(
+                        "log.format",
+                        "line %d: field 'adv' is not a list of ints" % lineno,
+                    )
+                s.adv = tuple(v)
         elif t == "x":
             s.id = _int(o, "id", lineno)
             if "into" in o:
@@ -734,7 +756,7 @@ def show_sexpr(s):
 
 
 class Checker:
-    def __init__(self, allow_unchecked=()):
+    def __init__(self, allow_unchecked=(), rules=None, programs=True):
         # nodes (by log id), immutable as defined by d
         self.op, self.sort, self.param, self.dargs, self.dline = {}, {}, {}, {}, {}
         self.killed = {}  # id -> line of its x
@@ -753,6 +775,9 @@ class Checker:
         self.unchecked = {}
         self.query = None  # the q step
         self.step = None
+        self.rules = rules  # the rule file's rules (by id), or None
+        self.programs = programs  # run rule programs in check mode
+        self.n_prog = {"program": 0, "builtin": 0, "unchecked": 0}
 
     # ---- union-find and congruence -------------------------------------
     def find(self, a):
@@ -1002,7 +1027,31 @@ class Checker:
         sa, sb = self.sort[s.a], self.sort[s.b]
         if known(sa) and known(sb) and sa != sb:
             self.fail("e.sort", "a %d is %s, b %d is %s" % (s.a, sa, s.b, sb))
-        cls, param = rule_class(s)
+        rdef = None
+        if self.rules is not None and s.rid is not None:
+            if s.rid >= len(self.rules):
+                self.fail("e.rule-id", "rule id %d is not in the rule file" % s.rid)
+            rdef = self.rules[s.rid]
+            names = [rdef["name"]] + list(rdef.get("labels", ()))
+            if s.rule not in names:
+                self.fail(
+                    "e.rule-id",
+                    "label %s is not rule %d (%s)" % (s.rule, s.rid, rdef["name"]),
+                )
+            if self.programs:
+                why = check_program(self, s, rdef)
+                if why:
+                    self.fail(
+                        "e.program",
+                        "rule %d %s: %s" % (s.rid, rdef["name"], why[0]),
+                        why[1:],
+                    )
+                self.n_prog[rdef["kind"]] += 1
+            else:
+                self.n_prog["unchecked"] += 1
+        elif s.rid is not None:
+            self.n_prog["unchecked"] += 1
+        cls, param = rule_class(s, rdef)
         check = RULE_CLASSES.get(cls, "unknown")
         if check is None or check == "unknown":
             if s.rule not in self.allow:
@@ -1143,11 +1192,13 @@ class Checker:
         return "node %d (%s %s)" % (n, self.op[n], self.sort[n])
 
 
-def rule_class(s):
-    """The rule class of an e step and its parameter: the step's own class
-    field, else the label's first dot-separated component (`ac(bvadd)`
-    gives ac and bvadd), else the table of labels."""
-    label = s.cls or s.rule.split(".")[0]
+def rule_class(s, rdef=None):
+    """The rule class of an e step and its parameter: the rule file's class
+    of the step's rule, else the step's own class field, else the label's
+    first dot-separated component (`ac(bvadd)` gives ac and bvadd), else the
+    table of labels. Which class a step names is untrusted and harmless:
+    every class is a sound check of a = b on its own."""
+    label = (rdef or {}).get("class") or s.cls or s.rule.split(".")[0]
     m = re.fullmatch(r"([a-z]+)(?:\(([^()]*)\))?", label)
     if m and m.group(1) in RULE_CLASSES:
         return m.group(1), m.group(2)
@@ -1183,6 +1234,732 @@ def check_eval(chk, s, param):
     return None
 
 
+# --------------------------------------------------------------------------
+# Rule programs in check mode (docs/design/Arena.md, "P3: BV slice"): the
+# instruction set of include/sea/Expr/Arena/Machine.hh. The program runs on
+# a's current structure; pick reads the advice tape; search-only
+# instructions are skipped (soundness never rests on a failed match); mk
+# does not build: it finds the defined node of that signature (congruence),
+# and result must be in b's class. The node registers must equal bind.
+# --------------------------------------------------------------------------
+
+NODE_REGS, INT_REGS, LIST_REGS = 16, 16, 4
+
+
+def node_width(chk, n):
+    """The width of a bit-vector node (its d sort, or its class's), or None."""
+    w = width(chk.sort[n]) if known(chk.sort[n]) else None
+    if w is None:
+        cs = chk.csort[chk.find(n)]
+        w = width(cs) if cs else None
+    return w
+
+
+def class_num(chk, n):
+    """The numeral value of n's class (an int), or None."""
+    c = chk.const[chk.find(n)]
+    return c if isinstance(c, int) and not isinstance(c, bool) else None
+
+
+def lookup(chk, head, args):
+    """The class of the defined node head(args), or None."""
+    m = chk.sigtab.get((head,) + tuple(chk.find(a) for a in args))
+    return None if m is None else m
+
+
+def check_program(chk, s, rdef):
+    """None if the step is an instance of the rule (a program run in check
+    mode, a builtin's label), else what failed and detail lines."""
+    if rdef["kind"] == "builtin":
+        if s.rule not in rdef.get("labels", [rdef["name"]]):
+            return ["label %s is not one of the builtin's" % s.rule]
+        if s.bind is not None and (
+            len(s.bind) != 1 or chk.find(s.bind[0]) != chk.find(s.a)
+        ):
+            return ["a builtin binds its root only"]
+        return None
+    N = [None] * NODE_REGS
+    I = [None] * INT_REGS
+    L = [None] * LIST_REGS
+    N[0] = s.a
+    adv = list(s.adv or ())
+    ai = 0
+    result = None
+
+    def bad(pc, ins, msg):
+        regs = ["n%d=%s" % (k, v) for k, v in enumerate(N) if v is not None]
+        regs += ["i%d=%s" % (k, v) for k, v in enumerate(I) if v is not None]
+        return [
+            "pc %d %s %s: %s" % (pc, ins["i"], ins.get("x"), msg),
+            "registers: " + " ".join(regs),
+        ]
+
+    for pc, ins in enumerate(rdef["code"]):
+        op, x = ins["i"], ins.get("x", [])
+        if ins.get("search"):
+            continue
+        try:
+            if op == "op":
+                if chk.op[N[x[0]]] != ins["op"]:
+                    return bad(
+                        pc,
+                        ins,
+                        "node %d is %s, not %s" % (N[x[0]], chk.op[N[x[0]]], ins["op"]),
+                    )
+            elif op == "arity":
+                if len(chk.cur[N[x[0]]]) != ins["imm"]:
+                    return bad(pc, ins, "arity differs")
+            elif op == "arg":
+                a = chk.cur[N[x[0]]]
+                if not 0 <= ins["imm"] < len(a):
+                    return bad(pc, ins, "no argument %d" % ins["imm"])
+                N[x[1]] = a[ins["imm"]]
+            elif op == "argi":
+                a = chk.cur[N[x[0]]]
+                if not 0 <= I[x[1]] < len(a):
+                    return bad(pc, ins, "no argument %d" % I[x[1]])
+                N[x[2]] = a[I[x[1]]]
+            elif op == "args":
+                L[x[1]] = list(chk.cur[N[x[0]]])
+            elif op == "width":
+                w = node_width(chk, N[x[0]])
+                if w is None:
+                    return bad(pc, ins, "not a bit-vector of known width")
+                I[x[1]] = w
+            elif op in ("hi", "lo"):
+                n = N[x[0]]
+                if chk.op[n] != "extract":
+                    return bad(pc, ins, "not an extract")
+                I[x[1]] = chk.param[n][0 if op == "hi" else 1]
+            elif op == "num":
+                v = class_num(chk, N[x[0]])
+                if v is None:
+                    return bad(pc, ins, "node %d is not a numeral" % N[x[0]])
+                I[x[1]] = v
+            elif op == "same":
+                if chk.find(N[x[0]]) != chk.find(N[x[1]]):
+                    return bad(
+                        pc, ins, "nodes %d and %d are not equal" % (N[x[0]], N[x[1]])
+                    )
+            elif op == "len":
+                I[x[1]] = len(L[x[0]])
+            elif op == "sub":
+                lst, i1, i2 = L[x[0]], I[x[1]], I[x[2]]
+                if not 0 <= i1 <= i2 <= len(lst):
+                    return bad(pc, ins, "bad range")
+                L[x[3]] = lst[i1:i2]
+            elif op == "elem":
+                if not 0 <= I[x[1]] < len(L[x[0]]):
+                    return bad(pc, ins, "bad index")
+                N[x[2]] = L[x[0]][I[x[1]]]
+            elif op == "pick":
+                if ai >= len(adv):
+                    return bad(pc, ins, "the advice tape is short")
+                v = adv[ai]
+                ai += 1
+                if not 0 <= v < len(chk.cur[N[x[0]]]):
+                    return bad(pc, ins, "advice %d is not an argument index" % v)
+                I[x[1]] = v
+            elif op == "iconst":
+                I[x[0]] = ins["imm"]
+            elif op in ("iadd", "isub", "imul"):
+                a, b = I[x[1]], I[x[2]]
+                I[x[0]] = a + b if op == "iadd" else a - b if op == "isub" else a * b
+            elif op in ("ishl", "ishr"):
+                a, b = I[x[1]], I[x[2]]
+                if b < 0 or b > (1 << 24):
+                    return bad(pc, ins, "bad shift")
+                I[x[0]] = a << b if op == "ishl" else a >> b
+            elif op == "ineg":
+                I[x[0]] = -I[x[1]]
+            elif op in ("imod", "isext"):
+                a, w = I[x[1]], I[x[2]]
+                if w < 0 or w > (1 << 24) or (op == "isext" and w == 0):
+                    return bad(pc, ins, "bad width")
+                v = a % (1 << w)
+                if op == "isext" and v >> (w - 1):
+                    v -= 1 << w
+                I[x[0]] = v
+            elif op in ("ieq", "ine", "ilt", "ile"):
+                a, b = I[x[0]], I[x[1]]
+                ok = {"ieq": a == b, "ine": a != b, "ilt": a < b, "ile": a <= b}[op]
+                if not ok:
+                    return bad(pc, ins, "%s %s %s fails" % (a, op, b))
+            elif op == "mk":
+                args = []
+                for kind, r in ins["refs"]:
+                    args.extend(L[r] if kind == "l" else [N[r]])
+                if not args:
+                    return bad(pc, ins, "no argument")
+                if ins.get("collapse") and len(args) == 1:
+                    N[x[0]] = args[0]
+                    continue
+                o = ins["op"]
+                prm = [I[p] for p in ins.get("params", [])]
+                if o == "extract":
+                    head = ("extract", (prm[0], prm[1]))
+                elif o in ("zero_extend", "sign_extend"):
+                    head = (o, prm[0])
+                elif o == "iff":
+                    head = ("=",)
+                else:
+                    head = (o,)
+                m = lookup(chk, head, args)
+                if m is None:
+                    return bad(
+                        pc,
+                        ins,
+                        "no defined node %s(%s)" % (o, " ".join(map(str, args))),
+                    )
+                N[x[0]] = m
+            elif op == "mknum":
+                v, w = I[x[1]], I[x[2]]
+                if w <= 0:
+                    return bad(pc, ins, "bad width")
+                m = lookup(chk, ("num", v % (1 << w), w), ())
+                if m is None:
+                    return bad(
+                        pc, ins, "no defined numeral %d of width %d" % (v % (1 << w), w)
+                    )
+                N[x[0]] = m
+            elif op == "mkbool":
+                m = lookup(chk, ("true",) if ins["imm"] else ("false",), ())
+                if m is None:
+                    return bad(pc, ins, "no defined literal")
+                N[x[0]] = m
+            elif op == "result":
+                result = N[x[0]]
+                if chk.find(result) != chk.find(s.b):
+                    return bad(pc, ins, "the result %d is not b = %d" % (result, s.b))
+            else:
+                return bad(pc, ins, "unknown instruction")
+        except (TypeError, IndexError, KeyError) as e:
+            return bad(pc, ins, "an unset register or a malformed instruction (%s)" % e)
+    if result is None:
+        return ["the program has no result"]
+    if ai != len(adv):
+        return ["advice left over: %d of %d values read" % (ai, len(adv))]
+    nregs = len(s.bind or ())
+    for k in range(nregs):
+        if N[k] is None or chk.find(N[k]) != chk.find(s.bind[k]):
+            return ["register n%d is %s, bind says %d" % (k, N[k], s.bind[k])]
+    return None
+
+
+def load_rules(path, want):
+    """The rules of a rule file, after checking its hash against the log
+    header's (want)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    h = 0xCBF29CE484222325
+    for c in data:
+        h = ((h ^ c) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    got = "fnv1a64:%016x" % h
+    if want is None:
+        raise Reject("rules.hash", "the log header names no rule file")
+    if got != want:
+        raise Reject(
+            "rules.hash", "rule file %s has hash %s, the log %s" % (path, got, want)
+        )
+    try:
+        o = json.loads(data)
+        rules = o["rules"]
+        if o.get("machine") != 1 or any(r["id"] != k for k, r in enumerate(rules)):
+            raise ValueError("ids or machine version")
+    except (ValueError, KeyError, TypeError) as e:
+        raise Reject("rules.format", "rule file %s: %s" % (path, e)) from None
+    return rules
+
+
+# --------------------------------------------------------------------------
+# Rule classes ac(op), lin, slice, bool. Each reads the current structure
+# (each node's current arguments are equal to its d arguments by the proved
+# facts, so op(cur) is the node) and the closed union-find; none needs the
+# rule's own reasoning.
+# --------------------------------------------------------------------------
+
+AC_UNIT = {
+    "and": True,
+    "or": False,
+    "xor": False,
+    "bvadd": 0,
+    "bvmul": 1,
+    "bvor": 0,
+    "bvxor": 0,
+}
+IDEMPOTENT = {"and", "or", "bvand", "bvor"}
+PARITY = {"xor", "bvxor"}
+
+
+def check_ac(chk, s, op):
+    """a and b are equal by associativity and commutativity of op, its
+    unit, its zero (and / bvand / bvmul: 0 or false; or / bvor: all ones or
+    true), idempotence (and, or, bvand, bvor), cancellation of pairs (xor,
+    bvxor), x with not x (and, or), and the fold of its numerals. Both sides
+    are flattened through op. A witness (adv: positions of b's terms in a's
+    one-level flattened arguments) must match when given."""
+    if op is None:
+        return ["class ac needs its operator: ac(<op>)"]
+    if op not in AC_UNIT and op != "bvand":
+        return ["ac(%s): not an AC operator" % op]
+    a, b = s.a, s.b
+    if chk.op[a] != op:
+        return ["a %s is not a %s" % (chk.describe(a), op)]
+    isbool = op in ("and", "or", "xor")
+    w = None if isbool else node_width(chk, a)
+    if not isbool and w is None:
+        return ["a has no width"]
+    m = 0 if isbool else (1 << w) - 1
+    unit = m if op == "bvand" else AC_UNIT[op]
+
+    def const(n):
+        c = chk.const[chk.find(n)]
+        if isbool:
+            return c if isinstance(c, bool) else None
+        return c if isinstance(c, int) and not isinstance(c, bool) else None
+
+    def flat(n):
+        out, stack = [], [n]
+        while stack:
+            x = stack.pop()
+            if chk.op[x] == op:
+                stack.extend(reversed(chk.cur[x]))
+            else:
+                out.append(x)
+        return out
+
+    def fold(acc, c):
+        if acc is None:
+            return c
+        if op == "and":
+            return acc and c
+        if op == "or":
+            return acc or c
+        if op == "xor":
+            return acc != c
+        if op == "bvadd":
+            return (acc + c) & m
+        if op == "bvmul":
+            return (acc * c) & m
+        if op == "bvand":
+            return acc & c
+        if op == "bvor":
+            return acc | c
+        return acc ^ c
+
+    def absorbing(acc):
+        if acc is None:
+            return None
+        if (
+            op in ("and", "bvand", "bvmul")
+            and acc in (False, 0)
+            and not (isbool and acc is True)
+        ):
+            return acc
+        if op == "or" and acc is True:
+            return True
+        if op == "bvor" and acc == m:
+            return m
+        return None
+
+    def nf(items):
+        acc, terms = None, []
+        for n in items:
+            c = const(n)
+            if c is None:
+                terms.append(n)
+            else:
+                acc = fold(acc, c)
+        z = absorbing(acc)
+        if z is not None:
+            return ("const", z)
+        cls = [chk.find(n) for n in terms]
+        if op in ("and", "or"):
+            cs = set(cls)
+            for n in terms:
+                if chk.op[n] == "not" and chk.find(chk.cur[n][0]) in cs:
+                    return ("const", op == "or")
+        if op in IDEMPOTENT:
+            key = tuple(sorted(set(cls)))
+        elif op in PARITY:
+            cnt = {}
+            for c in cls:
+                cnt[c] = cnt.get(c, 0) + 1
+            key = tuple(sorted(c for c, k in cnt.items() if k % 2))
+        else:
+            key = tuple(sorted(cls))
+        if acc is not None and acc == unit:
+            acc = None
+        if not key:
+            return ("const", unit if acc is None else acc)
+        return ("terms", key, acc)
+
+    fa, fb = flat(a), flat(b)
+    if s.adv:
+        f1 = []
+        for c in chk.cur[a]:
+            f1.extend(chk.cur[c] if chk.op[c] == op else [c])
+        bt = [n for n in (chk.cur[b] if chk.op[b] == op else [b]) if const(n) is None]
+        if len(bt) != len(s.adv) or len(set(s.adv)) != len(s.adv):
+            return ["the witness does not list b's %d terms once each" % len(bt)]
+        for k, (t, i) in enumerate(zip(bt, s.adv)):
+            if not 0 <= i < len(f1) or chk.find(f1[i]) != chk.find(t):
+                return ["witness %d: position %d of a is not b's term %d" % (k, i, t)]
+    na, nb = nf(fa), nf(fb)
+    if na != nb:
+        return ["a and b differ as %s terms: %r vs %r" % (op, na, nb)]
+    return None
+
+
+def lin_form(chk, n, w, memo):
+    """n as a linear form mod 2^w: ({class: (coef, node)}, constant), read
+    through bvadd, bvsub, bvneg and bvmul by a numeral; any other term is a
+    leaf of coefficient 1."""
+    m = (1 << w) - 1
+    stack = [(n, False)]
+    while stack:
+        x, done = stack.pop()
+        if x in memo:
+            continue
+        c = class_num(chk, x)
+        if c is not None:
+            memo[x] = ({}, c & m)
+            continue
+        op, args = chk.op[x], chk.cur[x]
+        lin = op in ("bvadd", "bvsub", "bvneg") or (
+            op == "bvmul" and sum(1 for y in args if class_num(chk, y) is None) <= 1
+        )
+        if not lin or node_width(chk, x) != w:
+            memo[x] = ({chk.find(x): (1, x)}, 0)
+            continue
+        if not done:
+            stack.append((x, True))
+            stack.extend((y, False) for y in args if y not in memo)
+            continue
+        if op == "bvmul":
+            k, form = 1, ({}, 1)
+            for y in args:
+                cy = class_num(chk, y)
+                if cy is None:
+                    form = memo[y]
+                else:
+                    k = (k * cy) & m
+            terms = {c: ((co * k) & m, nd) for c, (co, nd) in form[0].items()}
+            memo[x] = (terms, (form[1] * k) & m)
+            continue
+        signs = [1] * len(args)
+        if op == "bvsub":
+            signs = [1, -1]
+        elif op == "bvneg":
+            signs = [-1]
+        terms, const = {}, 0
+        for y, sg in zip(args, signs):
+            t, c = memo[y]
+            const = (const + sg * c) & m
+            for cl, (co, nd) in t.items():
+                old = terms.get(cl, (0, nd))[0]
+                terms[cl] = ((old + sg * co) & m, nd)
+        memo[x] = (terms, const)
+    return memo[n]
+
+
+def lin_sub(f, g, w, sign=1):
+    """f - sign * g, zero coefficients dropped: ({class: coef}, const, nodes)."""
+    m = (1 << w) - 1
+    terms, nodes = {}, {}
+    for cl, (co, nd) in f[0].items():
+        terms[cl] = co
+        nodes[cl] = nd
+    for cl, (co, nd) in g[0].items():
+        terms[cl] = (terms.get(cl, 0) - sign * co) & m
+        nodes.setdefault(cl, nd)
+    terms = {cl: co for cl, co in terms.items() if co}
+    return terms, (f[1] - sign * g[1]) & m, nodes
+
+
+def tz(v, w):
+    return w if v == 0 else min((v & -v).bit_length() - 1, w)
+
+
+def zero_low(chk, n, w, memo):
+    """A lower bound of the low bits of n that are zero in every value."""
+    if n in memo:
+        return memo[n]
+    memo[n] = 0  # a cycle cannot occur; guards the recursion
+    c = class_num(chk, n)
+    op, args = chk.op[n], chk.cur[n]
+    if c is not None:
+        z = tz(c, w)
+    elif op == "bvmul":
+        z = min(w, sum(zero_low(chk, y, w, memo) for y in args))
+    elif op in ("bvadd", "bvor", "bvxor"):
+        z = min(zero_low(chk, y, w, memo) for y in args)
+    elif op == "bvand":
+        z = max(zero_low(chk, y, w, memo) for y in args)
+    elif op == "ite":
+        z = min(zero_low(chk, args[1], w, memo), zero_low(chk, args[2], w, memo))
+    elif op == "bvshl" and class_num(chk, args[1]) is not None:
+        k = class_num(chk, args[1])
+        z = w if k >= w else min(w, k + zero_low(chk, args[0], w, memo))
+    else:
+        z = 0
+    memo[n] = z
+    return z
+
+
+def check_lin(chk, s, param):
+    """Bit-vector a and b have one linear form mod 2^w; or a is a
+    bit-vector equation l = r and b is true (l - r is 0), false (l - r is a
+    nonzero constant, or every term of l - r has z low zero bits and its
+    constant does not), or an equation with the form of l - r up to sign."""
+    a, b = s.a, s.b
+    wa = node_width(chk, a)
+    if wa is not None:
+        memo = {}
+        d = lin_sub(lin_form(chk, a, wa, memo), lin_form(chk, b, wa, memo), wa)
+        if d[0] or d[1]:
+            return [
+                "a - b is not 0 as a linear form: %d terms, constant %d"
+                % (len(d[0]), d[1])
+            ]
+        return None
+    if chk.op[a] != "=":
+        return ["a %s is not a bit-vector term or equation" % chk.describe(a)]
+    l, r = chk.cur[a]
+    w = node_width(chk, l)
+    if w is None:
+        return ["a is not an equation of bit-vectors"]
+    memo = {}
+    da = lin_sub(lin_form(chk, l, w, memo), lin_form(chk, r, w, memo), w)
+    cb = chk.const[chk.find(b)]
+    if cb is True:
+        return None if not da[0] and not da[1] else ["b is true, but l - r is not 0"]
+    if cb is False:
+        if not da[0] and da[1]:
+            return None
+        zm = {}
+        z = min(
+            [tz(co, w) + zero_low(chk, da[2][cl], w, zm) for cl, co in da[0].items()]
+            + [w]
+        )
+        if da[0] and z and da[1] % (1 << min(z, w)):
+            return None
+        return [
+            "b is false, but l - r is not a nonzero constant or refuted by its low zero bits"
+        ]
+    if chk.op[b] != "=" or node_width(chk, chk.cur[b][0]) != w:
+        return ["b %s is not an equation of width %d" % (chk.describe(b), w)]
+    lb, rb = chk.cur[b]
+    db = lin_sub(lin_form(chk, lb, w, memo), lin_form(chk, rb, w, memo), w)
+    m = (1 << w) - 1
+    neg = ({cl: (-co) & m for cl, co in db[0].items()}, (-db[1]) & m)
+    if (da[0], da[1]) in ((db[0], db[1]), neg):
+        return None
+    return ["l - r of a and of b differ as linear forms (also up to sign)"]
+
+
+def seg_norm(segs):
+    out = []
+    for g in segs:
+        if out:
+            p = out[-1]
+            if p[0] == "k" and g[0] == "k":
+                out[-1] = ("k", (p[1] << g[2]) | g[1], p[2] + g[2])
+                continue
+            if p[0] == "t" and g[0] == "t" and p[1] == g[1] and p[3] == g[2] + 1:
+                out[-1] = ("t", p[1], p[2], g[3])
+                continue
+        out.append(g)
+    return out
+
+
+def seg_width(g):
+    return g[2] if g[0] == "k" else g[2] - g[3] + 1
+
+
+def seg_cut(segs, hi, lo):
+    """Bits hi..lo of a segment list (most significant first)."""
+    out, base = [], 0
+    for g in reversed(segs):
+        gw = seg_width(g)
+        top = base + gw - 1
+        if top >= lo and base <= hi:
+            a, b = max(lo, base) - base, min(hi, top) - base
+            if g[0] == "k":
+                out.append(("k", (g[1] >> a) & ((1 << (b - a + 1)) - 1), b - a + 1))
+            else:
+                out.append(("t", g[1], g[3] + b, g[3] + a))
+        base = top + 1
+    return list(reversed(out))
+
+
+def segments(chk, n, memo):
+    """n as a list of segments, most significant first: ("k", value, width)
+    constants and ("t", class, hi, lo) slices of a term, read through
+    concat, extract, zero_extend and sign_extend."""
+    if n in memo:
+        return memo[n]
+    w = node_width(chk, n)
+    c = class_num(chk, n)
+    op, args = chk.op[n], chk.cur[n]
+    if c is not None:
+        r = [("k", c, w)]
+    elif op == "concat":
+        r = []
+        for y in args:
+            r.extend(segments(chk, y, memo))
+    elif op == "extract":
+        hi, lo = chk.param[n]
+        r = seg_cut(segments(chk, args[0], memo), hi, lo)
+    elif op in ("zero_extend", "sign_extend"):
+        inner = segments(chk, args[0], memo)
+        wx = node_width(chk, args[0])
+        if op == "zero_extend":
+            r = [("k", 0, w - wx)] + inner
+        else:
+            r = seg_cut(inner, wx - 1, wx - 1) * (w - wx) + inner
+    else:
+        r = [("t", chk.find(n), w - 1, 0)]
+    r = seg_norm(r)
+    memo[n] = r
+    return r
+
+
+def check_slice(chk, s, param):
+    """Bit-vector a and b have one list of segments: concatenations,
+    extracts and extensions read as slices of terms and constant bits."""
+    w = node_width(chk, s.a)
+    if w is None or node_width(chk, s.b) != w:
+        return ["a and b are not bit-vectors of one width"]
+    memo = {}
+    sa, sb = segments(chk, s.a, memo), segments(chk, s.b, memo)
+    if sa != sb:
+        return ["the segment lists differ: %r vs %r" % (sa[:6], sb[:6])]
+    return None
+
+
+BOOL_LEAVES = 4096
+BOOL_DEPTH = 6
+
+
+class NeedAtom(Exception):
+    def __init__(self, key):
+        super().__init__(key)
+        self.key = key
+
+
+def check_bool(chk, s, param):
+    """a and b agree under every assignment of their Boolean atoms: a
+    decision tree over the atoms met while evaluating both. Interpreted:
+    not and or xor => iff, ite (of any sort: its value is a leaf's class or
+    constant), = (bool: iff; otherwise true on one class, false on two
+    distinct constants, else the atom {value, value}), the literals, the
+    constants of classes. Any other Boolean node is an atom (its class),
+    and so is every node below depth D (iterative deepening, D = 1..
+    BOOL_DEPTH: a common subterm need not be opened). Atoms are independent
+    variables, so agreement over all assignments implies equality (an
+    abstraction loses completeness, never soundness). At most BOOL_LEAVES
+    assignments per depth."""
+
+    def is_bool(n):
+        return chk.sort[n] == "bool" or chk.csort[chk.find(n)] == "bool"
+
+    def ev(n, asg, memo):
+        if n in memo:
+            return memo[n]
+        r = chk.find(n)
+        c = chk.const[r]
+        op, args = chk.op[n], chk.cur[n]
+        if c is not None:
+            v = c if isinstance(c, bool) else ("k", c)
+        elif n not in opened:
+            if is_bool(n):
+                key = ("n", r)
+                if key not in asg:
+                    raise NeedAtom(key)
+                v = asg[key]
+            else:
+                v = ("c", r)
+        elif op == "not":
+            v = not ev(args[0], asg, memo)
+        elif op == "and":
+            v = all(ev(y, asg, memo) for y in args)
+        elif op == "or":
+            v = any(ev(y, asg, memo) for y in args)
+        elif op == "xor":
+            v = sum(1 for y in args if ev(y, asg, memo)) % 2 == 1
+        elif op == "=>":
+            v = (not ev(args[0], asg, memo)) or ev(args[1], asg, memo)
+        elif op == "ite":
+            v = ev(args[1] if ev(args[0], asg, memo) else args[2], asg, memo)
+        elif op in ("=", "iff", "distinct"):
+            x, y = ev(args[0], asg, memo), ev(args[1], asg, memo)
+            if isinstance(x, bool) and isinstance(y, bool):
+                v = x == y
+            elif x == y:
+                v = True
+            elif x[0] == "k" and y[0] == "k":
+                v = False
+            else:
+                key = ("eq",) + tuple(sorted([x, y]))
+                if key not in asg:
+                    raise NeedAtom(key)
+                v = asg[key]
+            if op == "distinct":
+                v = not v
+        elif is_bool(n):
+            key = ("n", r)
+            if key not in asg:
+                raise NeedAtom(key)
+            v = asg[key]
+        else:
+            v = ("c", r)
+        memo[n] = v
+        return v
+
+    why = None
+    for depth in range(1, BOOL_DEPTH + 1):
+        # the nodes within depth of a or b are opened, the others are atoms
+        # (one treatment per node, so a node met twice is one atom)
+        opened, frontier = set(), [s.a, s.b]
+        for _ in range(depth + 1):
+            nxt = []
+            for n in frontier:
+                if n not in opened:
+                    opened.add(n)
+                    nxt.extend(chk.cur[n])
+            frontier = nxt
+        stack, leaves, why = [{}], 0, None
+        while stack and why is None:
+            asg = stack.pop()
+            try:
+                va = ev(s.a, asg, {})
+                vb = ev(s.b, asg, {})
+            except NeedAtom as e:
+                for val in (False, True):
+                    d = dict(asg)
+                    d[e.key] = val
+                    stack.append(d)
+                continue
+            leaves += 1
+            if leaves > BOOL_LEAVES:
+                why = [
+                    "more than %d assignments of atoms at depth %d"
+                    % (BOOL_LEAVES, depth)
+                ]
+            elif va != vb:
+                shown = ", ".join(
+                    "%s=%s" % (k, v) for k, v in sorted(asg.items(), key=str)
+                )
+                why = [
+                    "a is %r and b is %r under %s (abstraction depth %d)"
+                    % (va, vb, shown or "no atom", depth)
+                ]
+        if why is None:
+            return None
+    return why
+
+
 # The rule classes (docs/design/Arena.md, "Rule classes"): name -> check, or
 # None for a class not implemented yet. A check takes (checker, step,
 # parameter) and returns None (the fact holds) or a list of strings (what
@@ -1191,10 +1968,10 @@ def check_eval(chk, s, param):
 RULE_CLASSES = {
     "cong": check_cong,
     "eval": check_eval,
-    "ac": None,  # P3: ac(op): equal as multisets of argument classes
-    "lin": None,  # P3: equal linear forms mod 2^w
-    "slice": None,  # P3: equal extract / concat / extension segment lists
-    "bool": None,  # P3: equal small truth tables
+    "ac": check_ac,
+    "lin": check_lin,
+    "slice": check_slice,
+    "bool": check_bool,
 }
 # Labels that do not start with a class name -> (class, parameter); P3
 # fills it for the rewriter's rule names.
@@ -1343,7 +2120,14 @@ def bind(chk, canon, dump, roots, args_of, kind, side, nary):
 
 
 def check(args):
-    chk = Checker(args.allow_unchecked)
+    rules = None
+    if args.rules:
+        meta = {}
+        with open(args.log) as f:
+            for _ in read_json_log(f, meta):
+                break
+        rules = load_rules(args.rules, meta.get("rules"))
+    chk = Checker(args.allow_unchecked, rules, programs=not args.no_programs)
     with open(args.log) as f:
         chk.run(read_json_log(f))
     q = chk.query
@@ -1408,6 +2192,17 @@ def main(argv=None):
         action="store_true",
         help="the dumps were written with sea-vc --solver-nary-sums",
     )
+    ap.add_argument(
+        "--rules",
+        help="the rule file the log's rule ids index (its hash must be the "
+        "log header's): each e step with a rule id is replayed as an instance "
+        "of its rule program",
+    )
+    ap.add_argument(
+        "--no-programs",
+        action="store_true",
+        help="with --rules: check the rule classes only, not the programs",
+    )
     ap.add_argument("--agent", action="store_true")
     a = ap.parse_args(argv)
     if a.agent:
@@ -1437,6 +2232,11 @@ def main(argv=None):
     )
     for c in sorted(chk.by_class):
         print("rule.%s: %d" % (c, chk.by_class[c]))
+    if chk.rules is not None or chk.n_prog["unchecked"]:
+        print(
+            "programs: replayed=%d builtin=%d unchecked=%d"
+            % (chk.n_prog["program"], chk.n_prog["builtin"], chk.n_prog["unchecked"])
+        )
     nun = sum(chk.unchecked.values())
     print(
         "unchecked: %d%s"

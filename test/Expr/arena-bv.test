@@ -1,0 +1,90 @@
+// The BV slice as arena rules (include/sea/Expr/Arena/Machine.hh,
+// docs/design/Arena.md, "P3: BV slice"): on each synthetic family the
+// arena's output equals the current rewriter's modulo term order (or
+// differs only where a rule is not ported: bool), its log checks with every
+// rule program replayed and every step's rule class, and the checker
+// rejects a corrupted step of each class, a corrupted bind / advice / rule
+// id, a forged step, and a weakened rule program (by the class).
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+DEFINE: %{mut} = %python %S/Inputs/arena-mutate-rules.py
+DEFINE: %{bench} = sea-rewrite-bench --arena
+
+RUN: %{bench} --family=bytes --scale=30 --arena-log=%t/bytes | FileCheck %s --check-prefix=ORDER
+RUN: %{bench} --family=ac --scale=30 --arena-log=%t/ac | FileCheck %s --check-prefix=ORDER
+RUN: %{bench} --family=sum-dag --scale=60 --arena-log=%t/sumdag | FileCheck %s --check-prefix=ORDER
+RUN: %{bench} --family=sum-chain --scale=30 --arena-log=%t/chain | FileCheck %s --check-prefix=ORDER
+ORDER: arena.verdict: {{identical|ac-order}}
+RUN: %{bench} --family=bool --scale=30 --arena-log=%t/bool | FileCheck %s --check-prefix=BOOL
+RUN: %{bench} --family=mixed --scale=2000 --arena-log=%t/mixed | FileCheck %s --check-prefix=MIXED
+// SeaM's eq decisions (cmp.ite-push, cmp.refl) are not ported
+BOOL: arena.verdict: differ
+BOOL: arena.fixpoint-fired: 0
+BOOL: arena.base-on-arena: cmp.ite-push
+MIXED: arena.verdict:
+
+// every log checks: programs replayed, classes checked
+RUN: %{chk} %t/bytes.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/bytes.rules.json | FileCheck %s --check-prefix=BYTES
+BYTES: rule.eval:
+BYTES: rule.slice:
+BYTES: programs: replayed={{[1-9][0-9]*}} builtin={{[1-9][0-9]*}} unchecked=0
+BYTES: verdict: ok
+RUN: %{chk} %t/ac.log --input %t/ac.in.smt2 --output %t/ac.out.smt2 --rules %t/ac.rules.json | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/sumdag.log --input %t/sumdag.in.smt2 --output %t/sumdag.out.smt2 --rules %t/sumdag.rules.json | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/chain.log --input %t/chain.in.smt2 --output %t/chain.out.smt2 --rules %t/chain.rules.json | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/bool.log --input %t/bool.in.smt2 --output %t/bool.out.smt2 --rules %t/bool.rules.json | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/mixed.log --input %t/mixed.in.smt2 --output %t/mixed.out.smt2 --rules %t/mixed.rules.json | FileCheck %s --check-prefix=MIXEDOK
+OK: unchecked: 0
+OK: verdict: ok
+MIXEDOK: rule.ac:
+MIXEDOK: rule.bool:
+MIXEDOK: rule.lin:
+MIXEDOK: rule.slice:
+MIXEDOK: verdict: ok
+
+// a corrupted step of each class (b a fresh atom): the class rejects it on
+// its own (--no-programs), and the program too
+RUN: %{mut} %t/bytes.log class eval > %t/c-eval.log
+RUN: not %{chk} %t/c-eval.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/bytes.rules.json --no-programs | FileCheck %s --check-prefix=CEVAL
+CEVAL: error: [e.eval]
+RUN: not %{chk} %t/c-eval.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/bytes.rules.json | FileCheck %s --check-prefix=CPROG
+CPROG: error: [e.program] {{.*}} result
+RUN: %{mut} %t/bytes.log class slice > %t/c-slice.log
+RUN: not %{chk} %t/c-slice.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/bytes.rules.json --no-programs | FileCheck %s --check-prefix=CSLICE
+CSLICE: error: [e.slice] {{.*}} the segment lists differ
+RUN: %{mut} %t/bool.log class bool > %t/c-bool.log
+RUN: not %{chk} %t/c-bool.log --input %t/bool.in.smt2 --output %t/bool.out.smt2 --rules %t/bool.rules.json --no-programs | FileCheck %s --check-prefix=CBOOL
+CBOOL: error: [e.bool]
+RUN: %{mut} %t/mixed.log class lin > %t/c-lin.log
+RUN: not %{chk} %t/c-lin.log --input %t/mixed.in.smt2 --output %t/mixed.out.smt2 --rules %t/mixed.rules.json --no-programs | FileCheck %s --check-prefix=CLIN
+CLIN: error: [e.lin]
+RUN: %{mut} %t/ac.log class "ac(" > %t/c-ac.log
+RUN: not %{chk} %t/c-ac.log --input %t/ac.in.smt2 --output %t/ac.out.smt2 --rules %t/ac.rules.json --no-programs | FileCheck %s --check-prefix=CAC
+CAC: error: [e.ac] {{.*}} differ as bv{{and|or|xor|mul}} terms
+
+// the program check: bind, advice, rule id; the rule file's hash
+RUN: %{mut} %t/bytes.log bind > %t/p-bind.log
+RUN: not %{chk} %t/p-bind.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/bytes.rules.json | FileCheck %s --check-prefix=PBIND
+PBIND: error: [e.program] {{.*}} bind says
+RUN: %{mut} %t/bytes.log adv > %t/p-adv.log
+RUN: not %{chk} %t/p-adv.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/bytes.rules.json | FileCheck %s --check-prefix=PADV
+PADV: error: [e.program]
+RUN: %{mut} %t/bytes.log rid > %t/p-rid.log
+RUN: not %{chk} %t/p-rid.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/bytes.rules.json | FileCheck %s --check-prefix=PRID
+PRID: error: [e.rule-id]
+RUN: sed 's/bv.zext.num/bv.zext.nuM/' %t/bytes.rules.json > %t/tampered.json
+RUN: not %{chk} %t/bytes.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/tampered.json | FileCheck %s --check-prefix=HASH
+HASH: error: [rules.hash]
+
+// a forged step (ite(c, t, e) = e by ite.false): the program rejects it;
+// with ite.false's test of c dropped from the rule file (and the hash made
+// to match), the program replays it and the class rejects it
+RUN: %{mut} %t/bool.log forge-ite %t/bool.rules.json > %t/forge.log
+RUN: not %{chk} %t/forge.log --input %t/bool.in.smt2 --output %t/bool.out.smt2 --rules %t/bool.rules.json | FileCheck %s --check-prefix=FORGE
+FORGE: error: [e.program] {{.*}} ite.false: {{.*}} op {{.*}} not false
+RUN: %{mut} %t/bool.log weaken %t/bool.rules.json %t/weak.json > %t/weak.log
+RUN: not %{chk} %t/weak.log --input %t/bool.in.smt2 --output %t/bool.out.smt2 --rules %t/weak.json | FileCheck %s --check-prefix=WEAK
+WEAK: error: [e.bool] {{.*}} rule ite.false [bool]
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

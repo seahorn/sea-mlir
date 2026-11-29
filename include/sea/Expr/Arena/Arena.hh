@@ -69,19 +69,35 @@ public:
   constexpr const char *name() const { return m_name; }
 };
 
+/// What a rule program recorded for one firing (docs/design/Arena.md, "P3:
+/// BV slice"): the rule's id in the rule file, the checker class that
+/// cross-checks the step, the node registers at the end of the program
+/// (bind) and the advice tape (adv: pick indices, witnesses). Untrusted
+/// data: the checker replays the program from it.
+struct Firing {
+  int32_t ruleId = -1;       ///< index in the rule file; -1: none
+  const char *cls = nullptr; ///< checker class, e.g. "slice", "ac(bvadd)"
+  llvm::SmallVector<uint32_t, 6> bind;
+  llvm::SmallVector<int64_t, 4> adv;
+};
+
 /// Why a replace holds: a rule and the facts it rests on. No default
 /// constructor: Arena::replace cannot be called without one.
 class Reason {
   Rule m_rule;
   llvm::SmallVector<FactId, 2> m_hints;
+  const Firing *m_firing = nullptr;
 
 public:
   Reason() = delete;
   explicit Reason(Rule r) : m_rule(r) {}
   Reason(Rule r, llvm::ArrayRef<FactId> hints)
       : m_rule(r), m_hints(hints.begin(), hints.end()) {}
+  /// a rule program's firing (\p f must outlive the replace)
+  Reason(Rule r, const Firing &f) : m_rule(r), m_firing(&f) {}
   const Rule &rule() const { return m_rule; }
   llvm::ArrayRef<FactId> hints() const { return m_hints; }
+  const Firing *firing() const { return m_firing; }
 };
 
 /// Operators. Atom and Opaque carry a client key in the parameter (the
@@ -326,10 +342,12 @@ public:
   /// is absorbed: its uses (edges and roots) move to the survivor, it
   /// forwards to the survivor, and it is killed (logged x with "into" = the
   /// survivor, in class order; no e: the equality is by congruence).
-  /// Returns the number of absorbed nodes. On an arena imported from
+  /// Returns the number of absorbed nodes; \p survivors, if given, receives
+  /// the survivor of every class that absorbed a node (the nodes whose
+  /// uses changed). On an arena imported from
   /// hash-consed Expr and not changed since, it absorbs nothing. Not in a
   /// speculation.
-  uint32_t hashcons();
+  uint32_t hashcons(std::vector<NodeId> *survivors = nullptr);
 
   /// The node \p n stands for now: \p n followed through the replaces and
   /// hashcons merges that forwarded it (a = b facts and congruence), or none
@@ -359,8 +377,10 @@ public:
   /// from \p roots (order keys in post-order from them) and kills the rest;
   /// reject() (also the destructor without commit) kills every tentative
   /// node. Nodes that existed before the scope are not touched either way,
-  /// so a rejected speculation leaves no trace but its d / x steps (and the
-  /// ids it used). One scope at a time.
+  /// so a rejected speculation leaves no trace but the ids it used: the log
+  /// defines (d) a tentative node only when a commit keeps it, at the
+  /// commit, and logs no x for a dropped one. Log ids may have gaps. One
+  /// scope at a time.
   class Speculation {
     Arena &A;
     bool m_open = true;
@@ -384,6 +404,15 @@ public:
   ArenaLog *log() const { return m_log; }
   /// Logs q: the roots at start and now (closes a round).
   void logQuery();
+  /// Fanout events: after this call, every node whose fanout drops to
+  /// \p threshold through a kill (kill, collect, hashcons merges; not the
+  /// kills that end a speculation) is appended to \p sink (null: off). A
+  /// scheduler re-queues their users: a guard such as "fanout(s) = 1" may
+  /// hold now (docs/design/Arena.md, "P3: BV slice").
+  void setFanoutWatch(uint32_t threshold, std::vector<NodeId> *sink) {
+    m_watchAt = threshold;
+    m_watch = sink;
+  }
   /// Expensive checks in the primitives (mk: argument sorts; replace: b does
   /// not depend on a).
   void setParanoid(bool b) { m_paranoid = b; }
@@ -448,6 +477,8 @@ private:
   ArenaLog *m_log = nullptr;
   bool m_paranoid = false;
   std::vector<uint32_t> *m_spec = nullptr; ///< tentative nodes of the scope
+  std::vector<NodeId> *m_watch = nullptr;  ///< fanout events (setFanoutWatch)
+  uint32_t m_watchAt = 1;
 
   bool sameKey(uint32_t n, Op op, uint32_t sort, uint64_t param,
                uint8_t keyFlags, llvm::ArrayRef<NodeId> args) const;

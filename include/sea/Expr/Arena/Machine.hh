@@ -1,0 +1,466 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#pragma once
+// Rules as programs of a small instruction set, one interpreter for search
+// and build, and the rewriting driver (docs/design/Arena.md, "P3: BV slice").
+//
+// A rule is data: a root operator, a checker class and either
+//  - a program: structural instructions that read the matched node and its
+//    arguments into registers, Int guards over them, search-only
+//    instructions (order keys, "not this operator": priorities, never part
+//    of a soundness argument), and a right-hand side of node templates; or
+//  - a builtin: a named procedural normalizer (AC flatten / fold / sort, the
+//    extract-of-concat loop, linear equalities) whose step the checker
+//    checks by its class, with a witness on the advice tape where one helps.
+// A match (search mode: pick instructions try every index and write the
+// chosen one to the advice tape) yields a Candidate; the engine builds it
+// (the match replayed from the advice, then the right-hand side, with
+// Arena::mkShared, inside a speculation) and commits it if its Scheduler
+// accepts. Each firing logs the rule id, the
+// node registers (bind) and the advice tape (adv); the checker runs the same
+// program in check mode (utils/arena-check.py) and matches the right-hand
+// side against the logged b instead of building it.
+//
+// Nothing here sees Expr: a rule is written against the arena only.
+#include "sea/Expr/Arena/Arena.hh"
+
+#include "llvm/ADT/SmallVector.h"
+
+#include <array>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace expr {
+namespace arena {
+namespace rw {
+
+/// Instructions. Operands are register numbers (node n0..n15, Int i0..i15,
+/// list l0..l3); n0 holds the matched node.
+enum class Code : uint8_t {
+  // structural (checked): fail when the node does not have the shape
+  Op,    ///< op(n) is the operator
+  Arity, ///< arity(n) = imm
+  Arg,   ///< n' := arg(n, imm)
+  ArgI,  ///< n' := arg(n, i) (i an Int register, e.g. from pick)
+  Args,  ///< l := the arguments of n
+  Width, ///< i := width of n (a bit-vector of known width)
+  Hi,    ///< i := hi of an extract
+  Lo,    ///< i := lo of an extract
+  Num,   ///< i := value of numeral n, mod 2^w
+  Same,  ///< n1 and n2 are one node (checker: one class)
+  Len,   ///< i := length of l
+  Sub,   ///< l' := l[i1, i2)
+  Elem,  ///< n := l[i]
+  Pick,  ///< i := an argument index of n (search: each in turn; advice)
+  // Int (checked): unbounded integers
+  IConst, ///< i := imm
+  IAdd,
+  ISub,
+  IMul,
+  IShl, ///< d := a << b
+  IShr, ///< d := a >> b (a >= 0)
+  INeg,
+  IMod,  ///< d := a mod 2^w
+  ISExt, ///< d := a (w bits) read signed
+  IEq,
+  INe,
+  ILt,
+  ILe,
+  // search-only: priorities and termination, never checked
+  NSame, ///< n1 and n2 are not one node
+  NotOp, ///< op(n) is not the operator
+  OpIn2, ///< op(n1) or op(n2) is in mask
+  KeyLt, ///< order key of n1 < order key of n2
+  // right-hand side
+  Mk,     ///< n := op(refs; params) (find-or-make); collapse: arity 1 = arg
+  MkNum,  ///< n := numeral of value i mod 2^w, width w
+  MkBool, ///< n := true / false (imm)
+  Result, ///< the replacement is n
+  NumCodes
+};
+const char *codeName(Code c);
+/// Search-only instructions: the checker skips them.
+bool searchOnly(Code c);
+
+/// An argument of Mk: a node register or a list register (spliced).
+struct Ref {
+  bool list = false;
+  uint8_t r = 0;
+};
+
+struct Instr {
+  Code code;
+  uint8_t x[4] = {0, 0, 0, 0}; ///< register operands (by code)
+  Op op = Op::NumOps;
+  int64_t imm = 0;
+  uint64_t mask = 0;                    ///< OpIn2: bit per Op
+  llvm::SmallVector<Ref, 3> refs;       ///< Mk
+  llvm::SmallVector<uint8_t, 2> params; ///< Mk: Int regs (hi, lo / width)
+  bool collapse = false;                ///< Mk: arity 1 is that argument
+};
+
+class Machine;
+/// A builtin normalizer, the builder of its candidate: on success sets
+/// \p out (built, != root), may fill f.adv (a witness) and may pick
+/// \p label among the rule's labels; false: nothing to change.
+using BuiltinFn = bool (*)(Machine &M, NodeId root, NodeId &out, Firing &f,
+                           const char *&label);
+
+/// Schedule facts a rule declares (docs/design/Arena.md, "P3: BV slice",
+/// "Rules and schedules"). The rule table says what a rule does; these say
+/// what a scheduler may assume about it. Declared, not checked yet.
+enum class Gate : uint8_t {
+  NeverRaises, ///< never raises cost in any context: always fire
+  CostGated,   ///< may raise cost (breaks sharing, duplicates): a policy
+               ///< may gate it on gain
+  EnablerOnly, ///< no gain of its own (orientation, a form other rules
+               ///< read): fire when it enables
+};
+enum class ArgPre : uint8_t {
+  Any,        ///< correct and complete on any arguments
+  KidsNormal, ///< complete only if the arguments are normal (flat): reads
+              ///< one level of nesting
+};
+const char *gateName(Gate g);
+const char *argPreName(ArgPre p);
+
+struct RuleDef {
+  std::string name; ///< log label (a builtin may use one of labels)
+  Op root;
+  std::string cls; ///< checker class (eval, ac(op), lin, slice, bool, cong)
+  std::vector<Instr> code;         ///< a program; empty for a builtin
+  BuiltinFn builtin = nullptr;     ///< a builtin
+  std::string builtinName;         ///< its name in the rule file
+  std::vector<std::string> labels; ///< a builtin's labels (name first)
+  // schedule facts
+  Gate gate = Gate::NeverRaises;
+  ArgPre pre = ArgPre::Any;
+  /// the component of the rule set's termination measure the rule
+  /// decreases (see bvSlice)
+  std::string measure;
+  /// rules that must be tried before this one at the same node (a required
+  /// precedence; every other order is free for a policy)
+  std::vector<std::string> after;
+  /// relies on equal terms being one node (node identity tests, dedup,
+  /// cancellation): run after a hashcons pass (derived from `same` for a
+  /// program, declared for a builtin)
+  bool needsHashcons = false;
+  // wake table entries (derived from the program; declared for a builtin):
+  // a change of an argument of op X wakes the root if bit X of wake1 is set
+  // (or wakeAny); a change below an argument of op Y if bit Y of wake2 is.
+  uint64_t wake1 = 0, wake2 = 0;
+  bool wakeAny = false;
+  unsigned depth = 0;    ///< deepest argument level the program reads
+  unsigned nodeRegs = 0; ///< node registers the match writes (bind)
+  size_t rhsStart = 0;   ///< the first right-hand-side instruction
+};
+
+/// A match: what a rule proposes at a node. Only the engine commits it: it
+/// runs the builder (the rule's right-hand side, or its builtin) inside a
+/// speculation, deterministic given the record (bind, adv), so it can run
+/// twice.
+struct Candidate {
+  unsigned rule = 0;
+  NodeId root;
+  Firing rec; ///< rule id, class, bind, adv (a builtin adds its witness)
+  llvm::SmallVector<FactId, 2> hints; ///< none in the BV slice
+};
+
+/// A rule table: the rules in priority order, the per-operator lists the
+/// driver's switch selects from, the rule file and its hash.
+class RuleSet {
+public:
+  std::vector<RuleDef> rules;
+  std::array<std::vector<unsigned>, size_t(Op::NumOps)> byOp;
+  /// Index rules by root, check every program's registers and stratum
+  /// order (structure and guards before the right-hand side), derive wake
+  /// entries. A malformed program is fatal (arena.rule).
+  void finish();
+  /// The rule file (JSON) and its hash ("fnv1a64:<hex>").
+  std::string json() const;
+  std::string hash() const;
+};
+
+/// The pure bit-vector slice of `--simplify` (BvRules.hh and the SeaM
+/// rules that run before it on plain bit-vectors).
+const RuleSet &bvSlice();
+
+/// An assembler for programs: one method per instruction.
+class Asm {
+  std::vector<Instr> m_code;
+  Instr &add(Code c, std::initializer_list<uint8_t> x) {
+    Instr i;
+    i.code = c;
+    unsigned k = 0;
+    for (uint8_t v : x)
+      i.x[k++] = v;
+    m_code.push_back(i);
+    return m_code.back();
+  }
+
+public:
+  static Ref N(uint8_t r) { return {false, r}; }
+  static Ref L(uint8_t r) { return {true, r}; }
+  Asm &op(uint8_t n, Op o) { return add(Code::Op, {n}).op = o, *this; }
+  Asm &arity(uint8_t n, int64_t k) {
+    return add(Code::Arity, {n}).imm = k, *this;
+  }
+  Asm &arg(uint8_t n, int64_t k, uint8_t d) {
+    return add(Code::Arg, {n, d}).imm = k, *this;
+  }
+  Asm &argi(uint8_t n, uint8_t i, uint8_t d) {
+    return add(Code::ArgI, {n, i, d}), *this;
+  }
+  Asm &args(uint8_t n, uint8_t l) { return add(Code::Args, {n, l}), *this; }
+  Asm &width(uint8_t n, uint8_t i) { return add(Code::Width, {n, i}), *this; }
+  Asm &hi(uint8_t n, uint8_t i) { return add(Code::Hi, {n, i}), *this; }
+  Asm &lo(uint8_t n, uint8_t i) { return add(Code::Lo, {n, i}), *this; }
+  Asm &num(uint8_t n, uint8_t i) { return add(Code::Num, {n, i}), *this; }
+  Asm &same(uint8_t a, uint8_t b) { return add(Code::Same, {a, b}), *this; }
+  Asm &len(uint8_t l, uint8_t i) { return add(Code::Len, {l, i}), *this; }
+  Asm &sub(uint8_t l, uint8_t i1, uint8_t i2, uint8_t d) {
+    return add(Code::Sub, {l, i1, i2, d}), *this;
+  }
+  Asm &elem(uint8_t l, uint8_t i, uint8_t n) {
+    return add(Code::Elem, {l, i, n}), *this;
+  }
+  Asm &pick(uint8_t n, uint8_t i) { return add(Code::Pick, {n, i}), *this; }
+  Asm &iconst(uint8_t i, int64_t v) {
+    return add(Code::IConst, {i}).imm = v, *this;
+  }
+  Asm &iadd(uint8_t d, uint8_t a, uint8_t b) {
+    return add(Code::IAdd, {d, a, b}), *this;
+  }
+  Asm &isub(uint8_t d, uint8_t a, uint8_t b) {
+    return add(Code::ISub, {d, a, b}), *this;
+  }
+  Asm &imul(uint8_t d, uint8_t a, uint8_t b) {
+    return add(Code::IMul, {d, a, b}), *this;
+  }
+  Asm &ishl(uint8_t d, uint8_t a, uint8_t b) {
+    return add(Code::IShl, {d, a, b}), *this;
+  }
+  Asm &ishr(uint8_t d, uint8_t a, uint8_t b) {
+    return add(Code::IShr, {d, a, b}), *this;
+  }
+  Asm &ineg(uint8_t d, uint8_t a) { return add(Code::INeg, {d, a}), *this; }
+  Asm &imod(uint8_t d, uint8_t a, uint8_t w) {
+    return add(Code::IMod, {d, a, w}), *this;
+  }
+  Asm &isext(uint8_t d, uint8_t a, uint8_t w) {
+    return add(Code::ISExt, {d, a, w}), *this;
+  }
+  Asm &ieq(uint8_t a, uint8_t b) { return add(Code::IEq, {a, b}), *this; }
+  Asm &ine(uint8_t a, uint8_t b) { return add(Code::INe, {a, b}), *this; }
+  Asm &ilt(uint8_t a, uint8_t b) { return add(Code::ILt, {a, b}), *this; }
+  Asm &ile(uint8_t a, uint8_t b) { return add(Code::ILe, {a, b}), *this; }
+  Asm &nsame(uint8_t a, uint8_t b) { return add(Code::NSame, {a, b}), *this; }
+  Asm &notop(uint8_t n, Op o) { return add(Code::NotOp, {n}).op = o, *this; }
+  Asm &opin2(uint8_t a, uint8_t b, std::initializer_list<Op> ops) {
+    Instr &i = add(Code::OpIn2, {a, b});
+    for (Op o : ops)
+      i.mask |= uint64_t(1) << unsigned(o);
+    return *this;
+  }
+  Asm &keylt(uint8_t a, uint8_t b) { return add(Code::KeyLt, {a, b}), *this; }
+  Asm &mk(uint8_t d, Op o, std::initializer_list<Ref> refs,
+          std::initializer_list<uint8_t> params = {}, bool collapse = false) {
+    Instr &i = add(Code::Mk, {d});
+    i.op = o;
+    i.refs.assign(refs.begin(), refs.end());
+    i.params.assign(params.begin(), params.end());
+    i.collapse = collapse;
+    return *this;
+  }
+  Asm &mknum(uint8_t d, uint8_t v, uint8_t w) {
+    return add(Code::MkNum, {d, v, w}), *this;
+  }
+  Asm &mkbool(uint8_t d, bool b) {
+    return add(Code::MkBool, {d}).imm = b, *this;
+  }
+  Asm &result(uint8_t n) { return add(Code::Result, {n}), *this; }
+  std::vector<Instr> take() { return std::move(m_code); }
+};
+
+/// The interpreter (search mode) and the services builtins use.
+class Machine {
+public:
+  static constexpr unsigned kNodeRegs = 16, kIntRegs = 16, kListRegs = 4;
+
+  explicit Machine(Arena &A) : m_A(A) {}
+  Arena &arena() { return m_A; }
+  /// Resolves an unknown sort (an Opaque node's) on demand: the arena's
+  /// client (ExprBridge::resolveSort) answers.
+  void setSortResolver(std::function<Sort(NodeId)> f) {
+    m_resolve = std::move(f);
+  }
+  /// The sort of \p n, resolved if unknown and a resolver is set.
+  Sort sortOf(NodeId n);
+  /// The width of a bit-vector node; 0 if not one (or not known).
+  unsigned widthOf(NodeId n) {
+    Sort s = sortOf(n);
+    return s.isBv() ? s.width() : 0;
+  }
+  /// A numeral's value mod 2^w.
+  bool numVal(NodeId n, mpz_class &v);
+  /// op(args) of the sort inferAble from the arguments (resolving unknown
+  /// argument sorts), find-or-make; \p width for ZExt / SExt.
+  NodeId mk(Op op, llvm::ArrayRef<NodeId> args, uint64_t param = 0,
+            unsigned width = 0);
+  NodeId mkNum(const mpz_class &v, unsigned w);
+
+  /// Search: runs the match of \p r at \p root (structure, guards,
+  /// search-only tests; pick tries each index) up to the right-hand side.
+  /// Builds nothing. A builtin matches any node of its root operator.
+  bool match(const RuleDef &r, NodeId root, Candidate &c);
+  /// Build: replays the match from the candidate's advice and runs the
+  /// right-hand side (or the builtin), making nodes with mkShared. \p out:
+  /// the replacement (may equal the root: nothing to change); \p label: the
+  /// log label. False: the builtin found nothing to change.
+  bool build(const RuleDef &r, Candidate &c, NodeId &out, const char *&label);
+
+private:
+  Arena &m_A;
+  std::function<Sort(NodeId)> m_resolve;
+  NodeId m_n[kNodeRegs];
+  mpz_class m_i[kIntRegs];
+  llvm::SmallVector<NodeId, 8> m_l[kListRegs];
+  const RuleDef *m_rule = nullptr;
+  Firing *m_f = nullptr;
+  NodeId m_out;
+  bool m_build = false; ///< build mode: pick reads the advice
+  size_t m_advPos = 0;
+  bool exec(size_t pc);
+};
+
+/// Counters of a rewriting run.
+struct RewriteStats {
+  uint64_t calls = 0;    ///< rule attempts
+  uint64_t fired = 0;    ///< replaces
+  uint64_t rounds = 0;   ///< hashcons rounds
+  uint64_t merged = 0;   ///< nodes absorbed by the rounds' hashcons passes
+  uint64_t woken = 0;    ///< wake notifications (wake table, merges)
+  uint64_t rejected = 0; ///< candidates the scheduler did not accept
+  uint64_t idle = 0;     ///< candidates whose builder changed nothing
+  uint64_t fanoutEvents = 0;
+  std::map<std::string, uint64_t> perRule; ///< firings by label
+};
+
+/// Scheduling: which node is tried next, which candidates in which order,
+/// and whether a matched candidate is committed. The rule table says what a
+/// rule does; a scheduler decides where and whether it fires (P4's
+/// DAG-aware policies are schedulers). The engine (Rewriter) matches rules,
+/// builds a candidate in a speculation, commits accepted ones (replace,
+/// collect), and tells the scheduler which nodes are new, which may match
+/// again (the wake table, hashcons merges) and whose fanout dropped.
+class Scheduler {
+public:
+  virtual ~Scheduler() = default;
+  /// The run starts: the arena's roots are to be normalized.
+  virtual void start(const Arena &A) = 0;
+  /// The next node to try rules at; none: the round is over.
+  virtual NodeId next(const Arena &A) = 0;
+  /// The rules to match at \p n (ids into the RuleSet), in the order to try;
+  /// the engine commits the first accepted candidate.
+  virtual void candidates(const Arena &A, const RuleSet &rules, NodeId n,
+                          llvm::SmallVectorImpl<unsigned> &out) = 0;
+  /// A candidate built (in an open speculation: \p out and the nodes it
+  /// made are tentative): commit it? A rejected candidate leaves no trace.
+  virtual bool accept(const Arena &A, const RuleDef &r, const Candidate &c,
+                      NodeId out) = 0;
+  /// The rules at \p n were tried and none was committed.
+  virtual void normal(const Arena &A, NodeId n) = 0;
+  /// A node to normalize: the replacement of a committed candidate and the
+  /// nodes its commit made (arguments first).
+  virtual void added(const Arena &A, NodeId n) = 0;
+  /// \p n may match again (the wake table, a hashcons merge).
+  virtual void woken(const Arena &A, NodeId n) = 0;
+  /// \p n's fanout dropped to the watched threshold (1): its users may
+  /// match a fanout guard now. No rule of the BV slice reads fanout.
+  virtual void fanoutDropped(const Arena &A, NodeId n) { (void)A, (void)n; }
+};
+
+/// The port policy: the current rewriter's behaviour as one policy. Visit
+/// bottom-up by rank (a node after its arguments), ties by order key; the
+/// rules of a node in table order (the order SeaMRewriteConfig::doRewrite
+/// and BvRules try them: the if-chain, then the textual order); every
+/// candidate is accepted (flatten unconditional); new and woken nodes are
+/// queued.
+class PortScheduler final : public Scheduler {
+public:
+  void start(const Arena &A) override;
+  NodeId next(const Arena &A) override;
+  void candidates(const Arena &A, const RuleSet &rules, NodeId n,
+                  llvm::SmallVectorImpl<unsigned> &out) override;
+  bool accept(const Arena &, const RuleDef &, const Candidate &,
+              NodeId) override {
+    return true;
+  }
+  void normal(const Arena &A, NodeId n) override;
+  void added(const Arena &A, NodeId n) override { push(A, n); }
+  void woken(const Arena &A, NodeId n) override;
+
+private:
+  std::vector<uint8_t> m_done;
+  /// a min-heap of (rank, order key, id)
+  struct Item {
+    uint32_t rank, key, id;
+    bool operator>(const Item &o) const {
+      return rank != o.rank ? rank > o.rank
+             : key != o.key ? key > o.key
+                            : id > o.id;
+    }
+  };
+  std::vector<Item> m_heap;
+  bool done(NodeId n) const { return n.v < m_done.size() && m_done[n.v]; }
+  void setDone(NodeId n, bool d) {
+    if (n.v >= m_done.size())
+      m_done.resize(n.v + 1, 0);
+    m_done[n.v] = d;
+  }
+  void push(const Arena &A, NodeId n);
+};
+
+/// Counters of the live cones of the roots (the measures P4 costs with).
+struct ConeCounters {
+  uint64_t nodes = 0, edges = 0;
+  /// adder-equivalents: sum of w * (arity - 1) over bvadd, w per bvsub
+  uint64_t adders = 0;
+  uint64_t sharedSums = 0; ///< bvadd nodes with fanout > 1
+};
+ConeCounters coneCounters(const Arena &A);
+
+/// The engine: normalizes the cones of the arena's roots with the rules of
+/// a RuleSet, to a fixpoint, in the order a Scheduler decides. Rounds: the
+/// scheduler's nodes until it has none, then a hashcons pass (rules that
+/// compare nodes rely on equal terms being one node) whose merges wake the
+/// survivors' users; a round that merges nothing ends the run.
+class Rewriter {
+public:
+  Rewriter(Arena &A, const RuleSet &rules, Scheduler &sched)
+      : m_A(A), m_rules(rules), m_sched(sched), m_M(A) {}
+  Machine &machine() { return m_M; }
+  /// Stops with arena.rw-limit after this many firings (0: no limit).
+  void setFireLimit(uint64_t n) { m_limit = n; }
+  void run();
+  const RewriteStats &stats() const { return m_stats; }
+
+private:
+  Arena &m_A;
+  const RuleSet &m_rules;
+  Scheduler &m_sched;
+  Machine m_M;
+  RewriteStats m_stats;
+  uint64_t m_limit = 0;
+  std::vector<NodeId> m_fanoutEvents;
+  void wakeUsers(NodeId changedArg, llvm::ArrayRef<NodeId> users, bool all);
+  void tryRules(NodeId n);
+  void flushFanoutEvents();
+};
+
+} // namespace rw
+} // namespace arena
+} // namespace expr

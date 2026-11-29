@@ -19,6 +19,9 @@ endif()
 add_mlir_library(SeaExpr
   Arena.cpp
   ArenaBridge.cpp
+  ArenaBvRules.cpp
+  ArenaCompare.cpp
+  ArenaMachine.cpp
   ExprCore.cpp
   ExprToZ.cpp
   Smt2Dialect.cpp

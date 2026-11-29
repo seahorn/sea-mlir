@@ -1,0 +1,320 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- ArenaCompare.cpp - the arena BV slice against the current rewriter -===//
+//
+// docs/design/Arena.md, "P3: BV slice". include/sea/Expr/Arena/
+// ArenaCompare.hh has the contract.
+//
+//===----------------------------------------------------------------------===//
+
+#include "sea/Expr/Arena/ArenaCompare.hh"
+#include "sea/Expr/Arena/ArenaLog.hh"
+#include "sea/Expr/Arena/ExprBridge.hh"
+#include "sea/Expr/Smt/Solver.hh"
+#include "sea/Expr/Smt/SolverFactory.h"
+#include "sea/Expr/TypeChecker.hh"
+#include "sea/Support/Timer.h"
+#include <boost/functional/hash.hpp>
+
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Format.h"
+
+#include <algorithm>
+#include <map>
+#include <unordered_map>
+
+namespace expr {
+namespace arena {
+
+namespace {
+
+bool writeQuery(ExprFactory &f, const Expr &root, const std::string &path) {
+  auto s = sea::solver::makeSolver(f, sea::solver::Backend::Z3,
+                                   sea::solver::Limits(),
+                                   sea::solver::SolverConfig());
+  if (!s)
+    return llvm::errs() << "arena: no z3 solver to print " << path << "\n",
+           false;
+  s->add(root);
+  std::error_code ec;
+  llvm::raw_fd_ostream os(path, ec, llvm::sys::fs::OF_Text);
+  if (ec)
+    return llvm::errs() << "arena: " << path << ": " << ec.message() << "\n",
+           false;
+  s->to_smt_lib(os, sea::solver::Smt2Dialect::Native, /*warn=*/false);
+  return true;
+}
+
+uint64_t mix(uint64_t h, uint64_t v) {
+  h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  return h * 0xff51afd7ed558ccdULL;
+}
+
+bool acOrSymmetric(const Expr &e) {
+  return isOpX<BADD>(e) || isOpX<BMUL>(e) || isOpX<BAND>(e) || isOpX<BOR>(e) ||
+         isOpX<BXOR>(e) || isOpX<AND>(e) || isOpX<OR>(e) || isOpX<XOR>(e) ||
+         isOpX<EQ>(e);
+}
+
+std::string secs(double s) {
+  std::string t;
+  llvm::raw_string_ostream os(t);
+  os << llvm::format("%.6f", s);
+  return t;
+}
+
+} // namespace
+
+uint64_t acHash(const Expr &root) {
+  std::unordered_map<const ENode *, uint64_t> memo;
+  TypeChecker tc;
+  llvm::SmallVector<std::pair<ENode *, bool>, 64> stack{{root.get(), false}};
+  while (!stack.empty()) {
+    auto [n, done] = stack.pop_back_val();
+    if (memo.count(n))
+      continue;
+    Expr e(n);
+    unsigned w;
+    if (op::bv::isBvNum(e, w)) {
+      mpz_class v = op::bv::toMpz(e), m, r;
+      mpz_ui_pow_ui(m.get_mpz_t(), 2, w);
+      mpz_fdiv_r(r.get_mpz_t(), v.get_mpz_t(), m.get_mpz_t());
+      memo[n] = mix(mix(0x51, std::hash<std::string>()(r.to_string())), w);
+      continue;
+    }
+    if (n->arity() == 0) {
+      memo[n] = mix(0x1eaf, n->getId());
+      continue;
+    }
+    if (!done) {
+      stack.push_back({n, true});
+      for (auto it = n->args_begin(); it != n->args_end(); ++it)
+        if (!memo.count(*it))
+          stack.push_back({*it, false});
+      continue;
+    }
+    if (isOpX<EQ>(e)) {
+      // a linear equation: its form l - r up to sign (the orientation
+      // bv.eq.linear picks depends on the term order)
+      unsigned wl;
+      const Expr l = e->left(), r = e->right();
+      if (isOpX<BADD>(l) || isOpX<BADD>(r) || op::bv::isBvNum(l, wl) ||
+          op::bv::isBvNum(r, wl)) {
+        Expr t = tc.typeOf(l);
+        if (isOpX<op::BVSORT>(t)) {
+          const unsigned w = op::bv::width(t);
+          mpz_class m, c(0L), v;
+          mpz_ui_pow_ui(m.get_mpz_t(), 2, w);
+          std::map<uint64_t, mpz_class> co;
+          auto side = [&](const Expr &x, long sg) {
+            auto one = [&](const Expr &y) {
+              unsigned wy;
+              if (op::bv::isBvNum(y, wy))
+                c = c + mpz_class(sg) * op::bv::toMpz(y);
+              else
+                co[memo[y.get()]] = co[memo[y.get()]] + mpz_class(sg);
+            };
+            if (isOpX<BADD>(x))
+              for (size_t i = 0; i < x->arity(); ++i)
+                one(x->arg(i));
+            else
+              one(x);
+          };
+          side(l, 1);
+          side(r, -1);
+          auto hashForm = [&](long sg) {
+            uint64_t h = 0xe9;
+            for (const auto &[k, q] : co) {
+              mpz_fdiv_r(v.get_mpz_t(),
+                         mpz_class(mpz_class(sg) * q).get_mpz_t(),
+                         m.get_mpz_t());
+              if (v != 0)
+                h = mix(mix(h, k), std::hash<std::string>()(v.to_string()));
+            }
+            mpz_fdiv_r(v.get_mpz_t(), mpz_class(mpz_class(sg) * c).get_mpz_t(),
+                       m.get_mpz_t());
+            return mix(h, std::hash<std::string>()(v.to_string()));
+          };
+          memo[n] = std::min(hashForm(1), hashForm(-1));
+          continue;
+        }
+      }
+    }
+    llvm::SmallVector<uint64_t, 8> kids;
+    for (auto it = n->args_begin(); it != n->args_end(); ++it)
+      kids.push_back(memo[*it]);
+    if (acOrSymmetric(e))
+      std::sort(kids.begin(), kids.end());
+    uint64_t h = std::hash<std::string>()(n->op().name());
+    for (uint64_t k : kids)
+      h = mix(h, k);
+    memo[n] = h;
+  }
+  return memo[root.get()];
+}
+
+bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
+              const std::string &logPrefix) {
+  std::unique_ptr<llvm::raw_fd_ostream> logOs;
+  if (!logPrefix.empty()) {
+    if (!writeQuery(efac, root, logPrefix + ".in.smt2"))
+      return false;
+    std::error_code ec;
+    logOs = std::make_unique<llvm::raw_fd_ostream>(logPrefix + ".log", ec,
+                                                   llvm::sys::fs::OF_Text);
+    if (ec)
+      return llvm::errs() << "arena: " << logPrefix << ".log: " << ec.message()
+                          << "\n",
+             false;
+    llvm::raw_fd_ostream rules(logPrefix + ".rules.json", ec,
+                               llvm::sys::fs::OF_Text);
+    if (ec)
+      return llvm::errs() << "arena: " << logPrefix
+                          << ".rules.json: " << ec.message() << "\n",
+             false;
+    rules << rw::bvSlice().json();
+  }
+  Arena A;
+  std::unique_ptr<ArenaLog> log;
+  if (logOs)
+    log = std::make_unique<ArenaLog>(*logOs, rw::bvSlice().hash());
+  {
+    ExprBridge B(A, efac);
+    if (log) {
+      log->setNames(&B);
+      A.setLog(log.get());
+    }
+    sea::Stopwatch t;
+    B.importRoot(root);
+    r.importSeconds = t.seconds();
+    r.before = rw::coneCounters(A);
+    t.restart();
+    rw::PortScheduler sched;
+    rw::Rewriter R(A, rw::bvSlice(), sched);
+    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+    R.setFireLimit(100 * uint64_t(A.size()) + 1000000);
+    R.run();
+    r.rewriteSeconds = t.seconds();
+    r.stats = R.stats();
+    r.after = rw::coneCounters(A);
+    t.restart();
+    r.out = B.exportRoots().front();
+    r.exportSeconds = t.seconds();
+    r.arenaNodes = A.size();
+    if (log)
+      r.logSteps = log->steps();
+    A.setLog(nullptr);
+  }
+  if (!logPrefix.empty() && !writeQuery(efac, r.out, logPrefix + ".out.smt2"))
+    return false;
+  return true;
+}
+
+rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e) {
+  Arena A;
+  ExprBridge B(A, efac);
+  B.importRoot(e);
+  return rw::coneCounters(A);
+}
+
+Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
+                   const Expr &root, const SeaMOptions &opts,
+                   const std::string &logPrefix) {
+  Comparison c;
+  c.base = rwbench::run(efac, bases, root, 1, &c.baseOut, opts);
+  if (!runArena(efac, root, c.arena, logPrefix))
+    c.verdict = "log-error";
+  c.arenaAfter = rwbench::opCounts(c.arena.out);
+  c.baseCone = coneCountersOf(efac, c.baseOut);
+  if (c.verdict.empty())
+    c.verdict = c.baseOut == c.arena.out                   ? "identical"
+                : acHash(c.baseOut) == acHash(c.arena.out) ? "ac-order"
+                                                           : "differ";
+  {
+    ArenaRun again;
+    runArena(efac, c.arena.out, again);
+    c.fixpointFired = again.stats.fired;
+    c.fixpointRules = again.stats.perRule;
+  }
+  // the arena re-run on an output until it fires nothing (fresh order keys
+  // each time; at most 8 runs): order-cascade if both outputs meet there
+  auto settle = [&](Expr e, unsigned &runs) {
+    for (runs = 0; runs < 8; ++runs) {
+      ArenaRun r;
+      runArena(efac, e, r);
+      if (r.stats.fired == 0)
+        break;
+      e = r.out;
+    }
+    return e;
+  };
+  if (c.verdict == "differ") {
+    unsigned ra = 0, rb = 0;
+    Expr sa = settle(c.arena.out, ra), sb = settle(c.baseOut, rb);
+    c.settleRuns = std::max(ra, rb);
+    if (acHash(sa) == acHash(sb))
+      c.verdict = "order-cascade";
+  }
+  if (c.verdict == "differ") {
+    Expr dummy;
+    rwbench::Result onA =
+        rwbench::run(efac, bases, c.arena.out, 1, &dummy, opts);
+    for (const auto &kv : onA.stats.rules)
+      c.baseOnArena[kv.getKey().str()] = kv.getValue();
+    ArenaRun onB;
+    runArena(efac, c.baseOut, onB);
+    c.arenaOnBase = onB.stats.perRule;
+  }
+  return c;
+}
+
+void print(llvm::raw_ostream &os, const Comparison &c, llvm::StringRef p) {
+  os << p << "verdict: " << c.verdict << "\n";
+  os << p << "base-seconds: " << secs(c.base.median())
+     << " fired=" << c.base.stats.rulesFired
+     << " calls=" << c.base.stats.ruleCalls << "\n";
+  os << p << "arena-seconds: "
+     << secs(c.arena.importSeconds + c.arena.rewriteSeconds +
+             c.arena.exportSeconds)
+     << " import=" << secs(c.arena.importSeconds)
+     << " rewrite=" << secs(c.arena.rewriteSeconds)
+     << " export=" << secs(c.arena.exportSeconds) << "\n";
+  os << p << "arena-fired: " << c.arena.stats.fired
+     << " calls=" << c.arena.stats.calls << " rounds=" << c.arena.stats.rounds
+     << " merged=" << c.arena.stats.merged << " woken=" << c.arena.stats.woken
+     << " rejected=" << c.arena.stats.rejected << " idle=" << c.arena.stats.idle
+     << " fanout-events=" << c.arena.stats.fanoutEvents
+     << " rows=" << c.arena.arenaNodes << "\n";
+  os << p << "fixpoint-fired: " << c.fixpointFired << "\n";
+  for (const auto &[k, v] : c.fixpointRules)
+    os << p << "fixpoint-rule: " << k << " " << v << "\n";
+  if (c.settleRuns)
+    os << p << "settle-runs: " << c.settleRuns << "\n";
+  if (c.arena.logSteps)
+    os << p << "log-steps: " << c.arena.logSteps << "\n";
+  os << p << "dag-before: " << c.base.before.total
+     << " edges=" << c.base.before.edges << "\n";
+  os << p << "dag-base: " << c.base.after.total
+     << " edges=" << c.base.after.edges << "\n";
+  os << p << "dag-arena: " << c.arenaAfter.total
+     << " edges=" << c.arenaAfter.edges << "\n";
+  auto cone = [&](const char *k, const rw::ConeCounters &x) {
+    os << p << k << ": nodes=" << x.nodes << " edges=" << x.edges
+       << " adders=" << x.adders << " shared-sums=" << x.sharedSums << "\n";
+  };
+  cone("cone-before", c.arena.before);
+  cone("cone-base", c.baseCone);
+  cone("cone-arena", c.arena.after);
+  for (const auto &kv : c.arena.stats.perRule)
+    os << p << "rule: " << kv.first << " " << kv.second << "\n";
+  for (const auto &kv : c.base.stats.rules)
+    os << p << "base-rule: " << kv.getKey() << " " << kv.getValue() << "\n";
+  for (const auto &[k, v] : c.baseOnArena)
+    os << p << "base-on-arena: " << k << " " << v << "\n";
+  for (const auto &[k, v] : c.arenaOnBase)
+    os << p << "arena-on-base: " << k << " " << v << "\n";
+}
+
+} // namespace arena
+} // namespace expr
