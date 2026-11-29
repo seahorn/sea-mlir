@@ -464,9 +464,12 @@ private:
   llvm::DenseMap<uint32_t, llvm::SmallVector<uint32_t, 1>> m_rootSlots;
   // forwards: a replaced or absorbed node -> what replaced it (find)
   llvm::DenseMap<uint32_t, uint32_t> m_forward;
-  // the leaf index of mkShared: (param, op | key flags | key sort) -> node;
+  // the leaf index of mkShared: (param, op | key flags | key sort) -> nodes;
   // built on demand, then maintained by mkRaw
-  llvm::DenseMap<std::pair<uint64_t, uint64_t>, uint32_t> m_leaves;
+  // (every live leaf of the key; a kill removes it, so a lookup never meets
+  // a stale entry)
+  llvm::DenseMap<std::pair<uint64_t, uint64_t>, llvm::SmallVector<uint32_t, 1>>
+      m_leaves;
   bool m_leavesBuilt = false;
 
   uint32_t m_alive = 0;

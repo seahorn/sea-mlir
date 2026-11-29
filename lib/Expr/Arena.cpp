@@ -15,6 +15,7 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 namespace expr {
@@ -450,12 +451,8 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   } else {
     m_orderKey.push_back(m_nextKey++);
   }
-  if (LLVM_UNLIKELY(m_leavesBuilt) && as.empty()) {
-    auto [it, fresh] =
-        m_leaves.try_emplace(leafKey(op, s.raw, param, keyFlags), n);
-    if (!fresh && (!alive(NodeId(it->second)) || m_forward.count(it->second)))
-      it->second = n;
-  }
+  if (LLVM_UNLIKELY(m_leavesBuilt) && as.empty())
+    m_leaves[leafKey(op, s.raw, param, keyFlags)].push_back(n);
   ++m_alive;
   ++m_stats.made;
   // a tentative node is logged when its speculation commits it (never if
@@ -472,10 +469,8 @@ void Arena::buildLeafIndex() {
   for (uint32_t n = 0; n < size(); ++n) {
     if (m_arity[n] != 0 || !alive(NodeId(n)) || m_forward.count(n))
       continue;
-    auto [it, fresh] = m_leaves.try_emplace(
-        leafKey(m_op[n], m_sort[n], m_param[n], m_flags[n] & kKeyFlags), n);
-    if (!fresh && m_orderKey[n] < m_orderKey[it->second])
-      it->second = n;
+    m_leaves[leafKey(m_op[n], m_sort[n], m_param[n], m_flags[n] & kKeyFlags)]
+        .push_back(n);
   }
   m_leavesBuilt = true;
 }
@@ -486,25 +481,19 @@ NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   if (as.empty()) {
     if (!m_leavesBuilt)
       buildLeafIndex();
-    auto lookup = [&]() -> NodeId {
-      auto it = m_leaves.find(leafKey(op, s.raw, param, keyFlags));
-      if (it == m_leaves.end())
-        return NodeId();
-      // an entry may be killed or replaced since: follow its forwards
-      NodeId hit = find(NodeId(it->second));
-      if (hit.valid() && sameKey(hit.v, op, ks, param, keyFlags, as) &&
-          (m_spec || !tentative(hit))) {
-        it->second = hit.v;
-        return hit;
+    // the live member of the key with the smallest order key (a member a
+    // replace forwarded stands for its replacement: skipped unless that has
+    // the key too)
+    NodeId hit;
+    auto it = m_leaves.find(leafKey(op, s.raw, param, keyFlags));
+    if (it != m_leaves.end())
+      for (uint32_t m : it->second) {
+        NodeId h = find(NodeId(m));
+        if (h.valid() && sameKey(h.v, op, ks, param, keyFlags, as) &&
+            (m_spec || !tentative(h)) &&
+            (!hit.valid() || m_orderKey[h.v] < m_orderKey[hit.v]))
+          hit = h;
       }
-      return NodeId();
-    };
-    NodeId hit = lookup();
-    if (!hit.valid() && m_leaves.count(leafKey(op, s.raw, param, keyFlags))) {
-      // the entry went stale; another live leaf of the key may exist
-      buildLeafIndex();
-      hit = lookup();
-    }
     if (hit.valid()) {
       ++m_stats.shared;
       return hit;
@@ -589,6 +578,19 @@ void Arena::killRaw(uint32_t n, uint32_t into) {
   m_flags[n] |= kKilled;
   --m_alive;
   ++m_stats.kills;
+  // a killed leaf leaves the leaf index (a stale entry used to make the
+  // next lookup rebuild the whole index: quadratic when candidates make and
+  // drop numerals in speculations)
+  if (m_leavesBuilt && k == 0) {
+    auto it = m_leaves.find(
+        leafKey(m_op[n], m_sort[n], m_param[n], m_flags[n] & kKeyFlags));
+    if (it != m_leaves.end()) {
+      auto &v = it->second;
+      v.erase(std::remove(v.begin(), v.end(), n), v.end());
+      if (v.empty())
+        m_leaves.erase(it);
+    }
+  }
   // a tentative node was never logged (see mkRaw)
   if (LLVM_UNLIKELY(m_log != nullptr) && !(m_flags[n] & kTentative))
     m_log->kill(NodeId(n), into == kNil ? NodeId() : NodeId(into));
