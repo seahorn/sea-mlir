@@ -61,6 +61,285 @@ so `cmp.*`, `ite.*`, `add.normalize` and the `decide.*` counters appear.
 `decide.pairs` and `decide.memo-hits` count compare decisions, not
 rewrites.
 
+### Answers in short
+
+- Input sizes: boundary queries of 840 (default) to 1.4k
+  (`--seam-simplify=0`) nodes at the median, 13k-21k at p90, up to 3.4M;
+  15 queries over 1M nodes (12 in the default mode).
+- Criterion 4 is measurable on the large queries (73 over 100 ms, 25
+  over 1 s with `--seam-simplify=0`; 5-20% run-to-run spread) and on the
+  synthetic families at N >= 10^5; the median query (5 ms) is too small to
+  compare except in aggregate. Not the stop case.
+- `--seam-simplify=0` turns off the BvRules and, with them, fold-top-eqs;
+  the query is partly normalized by SeaM, and larger.
+- The steps after the final simplify add un-normalized terms: mostly the
+  Ackermann constraints, then the model-trail substitution of fold-top-eqs.
+- Observation markers never reach the slot; registered bases reach it only
+  without fold-top-eqs.
+- Matching (dispatch plus `isOpX` tests) is 3-9% of the rewriter's time;
+  the time is in SeaM's pointer decisions, hash-consing, the rewrite cache
+  and `mpz_class` numerals.
+
+### Inputs
+
+- Corpus: every job of the five public bench suites (crafted, vcc,
+  stellar, firedancer, nki), with the manifest's arguments, `--vcgen-only
+  --x-rewrite-bench=5 --seam-stats`, in two modes: default, and
+  `--seam-simplify=0`. Measured: 820 of the 843 jobs in both modes.
+  Missing: six firedancer `h2fc-blowup-*` jobs, which ended with status 3
+  before the slot (SeaM blowup repros; hypothesis: the sweep's 8 GB
+  `--mem-limit`), and 17 hard-tier jobs not run for time (firedancer
+  `h2fc-rx-data-*` and `txn-*`, nki `gather-hw-N256/N512` and
+  `widthof-blowup-*`).
+- Scaled synthetic families: `sea-rewrite-bench --family=<f> --scale=N`.
+
+Timings are wall time on a shared 48-core machine with other jobs running
+(two sweep processes at a time); `rwbench.seconds` is the median of 5 runs.
+
+### Input sizes
+
+Distinct nodes of the boundary query (the rewriter's input):
+
+| mode | < 1k | 1k-10k | 10k-100k | 100k-1M | >= 1M | p50 | p90 | max |
+|---|---|---|---|---|---|---|---|---|
+| `--seam-simplify=0` | 348 | 341 | 100 | 16 | 15 | 1.4k | 21.1k | 3.44M |
+| default | 456 | 269 | 73 | 10 | 12 | 842 | 12.9k | 3.25M |
+
+Half the queries have under 1.4k nodes (840 in the default mode). The few jobs over 100k nodes
+(stellar `scope-*-K3/K4`, vcc `hash_table_eq`, firedancer `frag-*` and
+`txn-*`, nki `sweep-*` and `gather-*` at the larger sizes) hold
+91% (`--seam-simplify=0`) and 94% (default) of the summed rewrite time.
+
+### Rewrite time
+
+| mode | jobs | p50 | p90 | max | sum | sum of VC time | pass / VC p50 | p90 | >= 10 ms | >= 100 ms | >= 1 s |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `--seam-simplify=0` | 820 | 4.7 ms | 91 ms | 20.1 s | 188 s | 504 s | 0.122 | 0.323 | 281 | 73 | 25 |
+| default | 820 | 1.4 ms | 37 ms | 24.3 s | 160 s | 642 s | 0.039 | 0.129 | 174 | 44 | 14 |
+
+VC time is the sum of sea-vc's VC laps, without the measurement. In the
+default mode the query is a normal form at `simplify-query`; what fires at
+the slot was added after it (section below).
+
+Per family (sum of the medians):
+
+| family | jobs | nodes p50 | nodes max | sum `--seam-simplify=0` | sum default | VC time sum (default) |
+|---|---|---|---|---|---|---|
+| crafted | 20 | 3.3k | 5.9k | 0.65 s | 0.00 s | 1 s |
+| vcc | 228 | 885 | 210.7k | 2.79 s | 1.62 s | 19 s |
+| stellar | 119 | 2.8k | 1.32M | 21.51 s | 3.12 s | 131 s |
+| firedancer | 101 | 7.3k | 3.44M | 147.14 s | 150.32 s | 433 s |
+| nki | 352 | 972 | 2.41M | 15.59 s | 4.49 s | 58 s |
+
+Synthetic families (median of 5; `edges` = sum of arities):
+
+| family | N | nodes before | edges before -> after | rule calls | fired | seconds |
+|---|---|---|---|---|---|---|
+| sum-chain | 100 | 805 | 1.1k -> 6.1k | 201 | 100 | 0.007 |
+| sum-chain | 400 | 3.2k | 4.4k -> 84.2k | 801 | 400 | 0.094 |
+| sum-chain | 1600 | 12.8k | 17.6k -> 1.30M | 3.2k | 1.6k | 0.828 |
+| sum-chain | 3200 | 25.6k | 35.2k -> 5.15M | 6.4k | 3.2k | 3.208 |
+| sum-dag | 1000 | 5.5k | 9.1k -> 12.2k | 2.9k | 929 | 0.027 |
+| sum-dag | 10000 | 52.6k | 87.4k -> 124.0k | 27.8k | 8.6k | 0.232 |
+| sum-dag | 100000 | 514.6k | 854.0k -> 1.27M | 268.3k | 84.5k | 1.983 |
+| bytes | 1000 | 20.8k | 50.0k -> 28.5k | 28.3k | 9.3k | 0.066 |
+| bytes | 10000 | 200.8k | 491.0k -> 280.5k | 280.3k | 90.3k | 0.484 |
+| bytes | 100000 | 2.00M | 4.90M -> 2.80M | 2.80M | 900.3k | 5.695 |
+| bool | 1000 | 18.0k | 38.0k -> 24.0k | 21.0k | 11.0k | 0.053 |
+| bool | 10000 | 180.0k | 380.0k -> 240.0k | 210.0k | 110.0k | 0.438 |
+| bool | 100000 | 1.80M | 3.80M -> 2.40M | 2.10M | 1.10M | 4.593 |
+| ac | 1000 | 12.0k | 24.0k -> 20.0k | 9.0k | 7.0k | 0.035 |
+| ac | 10000 | 120.0k | 240.0k -> 200.0k | 90.0k | 70.0k | 0.303 |
+| ac | 100000 | 1.20M | 2.40M -> 2.00M | 900.0k | 700.0k | 3.308 |
+| mixed | 10000 | 13.9k | 28.7k -> 28.1k | 14.8k | 3.6k | 0.042 |
+| mixed | 100000 | 141.3k | 293.9k -> 288.1k | 219.8k | 37.6k | 0.713 |
+| mixed | 1000000 | 1.41M | 2.94M -> 2.88M | 2.52M | 376.9k | 8.811 |
+
+All families but `sum-chain` grow about linearly (10x the size, 9-12x
+the time). `sum-chain` is the flatten of
+`add`: each shared partial sum becomes a flat sum of its own, so the edges
+grow quadratically (35k -> 5.2M at N = 3200) while the node count stays.
+
+The cost per input node on queries over 10k nodes is 1.5-6.5 us (p50 about
+4 us in either mode), about 3 us per rule call, whether rules fire or not.
+
+### Is criterion 4 measurable?
+
+Yes, on the large queries; not on the typical one.
+
+- Noise: the spread (max - min) / median of the 5 runs is about 30% below
+  1 ms, 5-10% from 1 ms to 1 s, 10-20% above 1 s (machine load). A 2x
+  difference is visible on every query over 1 ms; a 20% difference needs
+  the queries over 10 ms and repeated runs.
+- With `--seam-simplify=0`, 281 queries take 10 ms or more, 73 take
+  100 ms or more and 25 a second or more (max 20.1 s); the median query
+  takes 4.7 ms. In the default mode the median is 1.4 ms, and the largest
+  queries cost as much as with `--seam-simplify=0`.
+- The large queries dominate: over 90% of the summed time is in the
+  queries over 100k nodes. A head-to-head on the top 30-40 corpus queries
+  plus the synthetic families at N >= 10^5 covers the criterion; the many
+  small queries test only per-call overhead (import / export dominate
+  there).
+- Not a stop: the slice is measurable, but the per-query numbers are
+  small next to the VC time (pass / VC p50 12% with `--seam-simplify=0`,
+  4% in the default mode), so the end-to-end placement question (import +
+  export vs. the pass) is the sharper one.
+
+Two caveats for the comparison:
+
+1. A fresh `SeaMRewriter` at the boundary is not what the pipeline pays.
+   In the default mode the pipeline's own final simplify (`seam.simplify-
+   time`, sides and query) summed to 39 s, against 160 s for the
+   fresh pass at the boundary on the same queries, because the pipeline's rewriter keeps
+   the cache of the whole construction (`seam.rewrite-time`, 187 s, is
+   where the in-construction work is). The fresh rewriter is the fair
+   baseline for a post-pass arena; it overstates what the pipeline would
+   save.
+2. The baseline runs more than BvRules. SeaM's `eq` and `ite` rules run
+   first for their operators even without memory rules, and their pointer
+   decisions (`sameAddr`: `Rules::canon` and the `PtrIndexExpander::has`
+   walk of `cmpErase`; `decidePair`) take 25-37% of the time on every
+   input, also on the synthetic families, which hold no pointer. An arena
+   port of the pure bit-vector slice does not do this work, so part of any
+   speedup is the omitted pointer decisions, not the data structure. The
+   head-to-head should report it apart (an open choice: a baseline
+   configuration with the SeaM `eq` / `ite` rules off does not exist
+   today).
+
+### Profile of the current rewriter
+
+perf (`--call-graph fp`, 1-2 kHz) of a Release build with `-g
+-fno-omit-frame-pointer`; each sample's inlined frames resolved from DWARF
+(llvm-symbolizer) and the sample given to the first category met from the
+leaf (library frames such as hash-table internals are skipped to their
+caller; allocation is charged to its caller and its share given apart).
+Categories: *pattern test* = an inlined `isOpX` / `classof` anywhere (in
+the `doRewrite` chain or a rule body); *dispatch* = the rest of
+`SeaMRewriteConfig::doRewrite`; *decide* = `sameAddr`, `canon`,
+`PtrIndexExpander`, `decidePair*`, `decideEq/In`, ARM / AddrRange,
+DiffDecider, `wideRelation`; *mk / hash-cons* = `ExprFactory` (unique
+table, node allocation); *cache* = `RewriteCache` and the rewriter's
+lookups. Inlined attribution is approximate (skid, line tables), good to a
+few percent.
+
+Shares (%) of the timed `simplify()` (BV slice, fresh rewriter; *other*
+includes `Rules::view`, 3-7%):
+
+| input | samples | decide | mk / hash-cons | cache | refcount | numerals (mpz) | pattern test | dispatch | width / type | traversal | rule bodies | stats map | other |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| stellar scope-mut4-assign-noreset-K4, `--seam-simplify=0` (1.32M nodes) | 22625 | 28 | 24 | 18 | 7 | 5 | 2 | 2 | 0 | 3 | 3 | 2 | 4 |
+| same job, default (270k nodes) | 3654 | 32 | 19 | 18 | 7 | 7 | 3 | 2 | 0 | 4 | 3 | 2 | 3 |
+| firedancer frag-spec-K2, default (3.2M nodes) | 63494 | 26 | 18 | 15 | 6 | 20 | 3 | 4 | 1 | 3 | 2 | 1 | 4 |
+| vcc hash_table_eq, default (202k nodes) | 1906 | 28 | 16 | 18 | 7 | 12 | 3 | 3 | 0 | 4 | 3 | 2 | 5 |
+| synthetic bytes, N = 10^5 | 28932 | 34 | 18 | 18 | 5 | 3 | 3 | 2 | 3 | 4 | 1 | 1 | 7 |
+| synthetic bool, N = 10^5 | 20179 | 32 | 22 | 18 | 6 | 0 | 4 | 4 | 0 | 4 | 2 | 5 | 3 |
+| synthetic ac, N = 10^5 | 16884 | 30 | 25 | 10 | 4 | 3 | 3 | 6 | 12 | 3 | 0 | 0 | 4 |
+| synthetic sum-dag, N = 10^5 | 12197 | 37 | 14 | 7 | 6 | 14 | 3 | 4 | 1 | 2 | 4 | 0 | 7 |
+| synthetic mixed, N = 2*10^5 | 11701 | 29 | 17 | 13 | 4 | 4 | 3 | 3 | 16 | 3 | 2 | 1 | 4 |
+
+Shares (%) of SeaM's in-construction `rewrite()` (`memoryRules=true`,
+default mode; few samples for `hash_table_eq`):
+
+| job | samples | decide | mk / hash-cons | numerals (mpz) | rule bodies | cache | refcount | pattern test | dispatch | view | other |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| nki gather-hw-N256D64K128-all-good (rewrite 16.6 of 17.9 s VC) | 16321 | 9 | 38 | 18 | 9 | 6 | 6 | 3 | 0 | 6 | 6 |
+| stellar scope-mut4-assign-noreset-K4 | 5351 | 24 | 24 | 19 | 18 | 5 | 4 | 2 | 1 | 1 | 3 |
+| vcc hash_table_eq | 859 | 22 | 14 | 38 | 12 | 3 | 3 | 3 | 1 | 0 | 4 |
+| firedancer frag-spec-K2 | 12743 | 26 | 21 | 26 | 11 | 4 | 3 | 2 | 1 | 1 | 4 |
+
+Findings:
+
+- Matching is never a significant share: pattern tests plus dispatch are
+  3-9% in every profile, BV slice or SeaM on. Compiling the patterns (code
+  trees, decision trees) would save at most that; it is not worth trying
+  for speed. The time is in what the rules compute (the pointer decisions,
+  numerals as `mpz_class`), in making nodes (hash-consing: the unique table
+  lookup and node allocation, 14-38%), and in the rewriter's cache (7-18%
+  on the BV slice).
+- Width computation is small on the corpus (under 3%); it shows on the
+  `ac` and `mixed` families (12-16%: `bvnorm::Rules::widthOf` and the
+  TypeChecker's map).
+- Numerals: `mpz_class` temporaries (allocation, `~mpz_class`) are 5-20%
+  of the BV slice on the corpus and up to 38% of SeaM's in-construction time
+  (`hash_table_eq`).
+- Teardown is not in `rwbench.seconds`: destroying the rewriter (its cache
+  and the nodes only it held) added about 23% to the timed time on the
+  largest stellar query.
+- `stats.count` (a `StringMap` lookup per counted rule) is 1-5%.
+
+### What `--seam-simplify=0` changes in the boundary query
+
+- The BvRules are off in the pipeline; SeaM's memory rules and its own
+  `eq` / `ite` / `add` normal forms still run as the VC is built. So the
+  query is partly normalized: on it the boundary pass fires (p50 305 rules
+  per job, 980 for the 2.6k-node `comm-full-K2`) and removes about 14% of
+  the nodes (p50; edges 17%).
+- `--vc-fold-top-eqs` needs `--simplify`, so it is off
+  (`vc.fold-top-eqs-status: off-no-simplify`): the top-level facts are not
+  substituted and the model trail is not built. The object constants and
+  the layout facts stay in the query.
+- The query is larger: the default boundary query has 0.82x the nodes of
+  the `--seam-simplify=0` one (p50; p10 0.18x, p90 0.97x), and 0.93x the
+  nodes of the `--seam-simplify=0` query after the boundary pass (p50).
+  The two are not the same query modulo normalization: fold-top-eqs and
+  the Ackermann pairs it saves differ.
+- The pipeline's own final simplify costs nothing then (`seam.simplify-
+  time` sums to 0.3 s over the corpus); `seam.rewrite-time` is unchanged.
+
+### Do the steps after the final simplify add un-normalized terms?
+
+Yes. In the default mode the query is a normal form right after
+`simplify-query`, but the boundary pass fires on 558 of 820 queries
+(fired / calls p50 5%, p90 36%; `fixpoint-fired` is 0 everywhere, so the
+pass output is a normal form). On 12 jobs with the most firings
+(`--vc-fold-top-eqs=false` and `--ackermannize=off` toggled):
+
+| job (default mode) | fired | no fold-top-eqs | no Ackermann | neither |
+|---|---|---|---|---|
+| vcc/hash_table_eq | 99577 | 140486 | 3105 | 395 |
+| nki/sweep-scatter-N4-D5-K4-pmax2-fmax1-mut-store-d0 | 27017 | 19685 | 549 | 34 |
+| nki/sweep-scatter-N4-D5-K4-pmax2-fmax1-mut-src-k0 | 26953 | 20114 | 549 | 34 |
+| nki/sweep-scatter-N4-D5-K4-pmax2-fmax1-nopre-range | 26953 | 19958 | 549 | 30 |
+| nki/sweep-scatter-N4-D5-K4-pmax2-fmax1-nopre-unique | 26953 | 19958 | 549 | 34 |
+| firedancer/txn-pf-v1-mut-idx | 20663 | 44856 | 360 | 369 |
+| firedancer/txn-pf-v1-reach-acct | 20430 | 44657 | 315 | 330 |
+| firedancer/txn-pf-v1-mut-read | 14506 | 27947 | 340 | 356 |
+| firedancer/txn-pf-v1-reads | 14506 | 27947 | 340 | 356 |
+| nki/sweep-scatter-N4-D5-K4-pmax2-fmax1-mut-drop-existing | 14277 | 10632 | 413 | 48 |
+| nki/sweep-scatter-N4-D5-K3-pmax2-fmax1-mut-store-d0 | 13633 | 8116 | 399 | 33 |
+| nki/sweep-scatter-N4-D5-K3-pmax2-fmax1-mut-src-k0 | 13585 | 8280 | 399 | 33 |
+
+- The Ackermann lowering adds most: its functional-consistency
+  constraints over the read indices are built without the rules
+  (`bool.or`, `bv.eq.linear`, `cmp.cancel`, `bv.eq.order` fire on them).
+- The model-trail step of fold-top-eqs (`TopConstEliminator`) substitutes
+  numerals for eliminated constants without simplifying: sums of numerals
+  (`add.normalize`) and compares of numerals are left (the "no Ackermann"
+  column). `--vc-fold-top-eqs=false` turns off both steps of the fold; the
+  larger counts in that column come from the query the fold would have
+  shrunk (more reads and pairs for the lowering).
+- The boundary itself (`solverTerm`: pointer erasure, PTR_INDEX expansion,
+  layout facts) leaves a few (the "neither" column: `view.offset-sum`,
+  `add.normalize`, `bv.ac.and`).
+
+So a pass at the canonical-sums slot has work on default-mode queries too,
+and an arena pass there does not see a normal form.
+
+### Do registered bases and observation markers survive to the boundary?
+
+- Observation markers (ADDR, PTR_TO_INT, PTR_TO_BITS) do not: the boundary
+  erases the pointer sort and `vc.ptr-sort-at-boundary` checks that no
+  pointer term, node or marker is left. The `stripObservation` in
+  `idLess` / `sortSum` has nothing to strip at the slot.
+- Registered bases (the erased `obj.<name>` twins, `BaseRegistry::addAlias`)
+  survive only when fold-top-eqs is off: with `--seam-simplify=0`, 785 of
+  793 queries with objects hold some; in the default mode none do (0 of
+  793), because the layout facts `obj.k = <address>` are top-level
+  definitions that the model trail eliminates, substituting the numeral.
+  An arena port must keep the bases-first order of `sortSum` for the
+  `--seam-simplify=0` and `--vc-fold-top-eqs=false` queries; on default
+  queries it never matters.
+
 ## Arena core
 
 Code: `include/sea/Expr/Arena/` (`Arena.hh` core, `ArenaLog.hh` log,
