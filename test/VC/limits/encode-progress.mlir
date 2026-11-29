@@ -4,6 +4,9 @@
 
 // --progress-interval=0: one progress event after every block, in encoding
 // order; the last one has every block and op done.
+// ASan reserves terabytes of address space: no RLIMIT_AS (--mem-limit,
+// bench.py / reduce-test.py caps) under a sanitized build.
+// UNSUPPORTED: asan
 // RUN: sea-vc %s --progress --progress-interval=0 2>&1 >/dev/null | FileCheck %s --check-prefix=PROG
 // PROG: log: vc.phase start phase=encode run=1{{$}}
 // PROG-NEXT: log: vc.phase progress phase=encode run=1 time={{[0-9.]+}} blocks=1 blocks-total=4 ops=3 ops-total=6 nodes-made={{[0-9]+}}{{( rss-mb=[0-9]+ vm-mb=[0-9]+)?}} peak-rss-mb={{[0-9]+}} slowest-op={{sea\.[a-z.]+}} slowest-op-time={{[0-9.]+}} slowest-op-at={{.+}} biggest-op={{sea\.[a-z.]+}} biggest-op-nodes={{[0-9]+}} biggest-op-at={{.+}}{{$}}

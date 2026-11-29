@@ -70,6 +70,7 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Support/Diag.h"
+#include "sea/Support/ExpensiveChecks.h"
 #include "sea/Support/Log.h"
 #include "sea/Transforms/Passes.h"
 
@@ -205,12 +206,19 @@ void LowerBoxAllPass::runOnOperation() {
   BlockIdNamer ids(program);
   uint64_t lowered = 0, guarded = 0, empty = 0, dead = 0, nondets = 0,
            expanded = 0;
+  // collect, then rewrite: each rewrite erases its own box only (a box
+  // body holds no box: the verifier refuses nested regions), so every
+  // later entry stays (checked with expensive checks:
+  // sea/Support/ExpensiveChecks.h)
+  ErasedOps erased;
+  IRRewriter rewriter(ctx, erased.listener());
   for (auto [ordinal, box] : llvm::enumerate(boxes)) {
+    erased.checkLive(box, "sea-lower-box-all");
     Location loc = box.getLoc();
     if (box->use_empty()) {
       ++dead;
       SEA_LOG(logBoxAll, log::Object).msg("dead").at(loc);
-      box.erase();
+      rewriter.eraseOp(box);
       continue;
     }
     const unsigned n = box.getNumDims();
@@ -235,7 +243,7 @@ void LowerBoxAllPass::runOnOperation() {
       ++empty;
       SEA_LOG(logBoxAll, log::Object).msg("empty").at(loc);
       box.getResult().replaceAllUsesWith(cst(i1, APInt(1, 1)));
-      box.erase();
+      rewriter.eraseOp(box);
       continue;
     }
     // a constant box of at most expand-max indices: the body at every
@@ -277,7 +285,7 @@ void LowerBoxAllPass::runOnOperation() {
           .kv("indices", total)
           .at(loc);
       box.getResult().replaceAllUsesWith(all);
-      box.erase();
+      rewriter.eraseOp(box);
       continue;
     }
     // the trip counts (valid where the box is not empty) and the conditions
@@ -358,7 +366,7 @@ void LowerBoxAllPass::runOnOperation() {
         .kv("dims", uint64_t(n))
         .kv("guarded", join ? 1 : 0)
         .at(loc);
-    box.erase();
+    rewriter.eraseOp(box);
     ++lowered;
   }
 

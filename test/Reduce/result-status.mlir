@@ -3,6 +3,9 @@
 // `result: unknown`; --status 2 makes that run the symptom (interesting,
 // exit 1) instead of a sea-vc error. Controls (exit 0): another status, or
 // the result sea-vc does not print.
+// ASan reserves terabytes of address space: no RLIMIT_AS (--mem-limit,
+// bench.py / reduce-test.py caps) under a sanitized build.
+// UNSUPPORTED: asan
 // RUN: not %python %sea_src_root/utils/reduce-test.py test --mode result --config= --result unknown --status 2 --sea-vc=%sea_vc --sea-opt=%sea_bin/sea-opt %s
 // RUN: %python %sea_src_root/utils/reduce-test.py test --mode result --config= --result unknown --status 0 --sea-vc=%sea_vc --sea-opt=%sea_bin/sea-opt %s
 // RUN: %python %sea_src_root/utils/reduce-test.py test --mode result --config= --result sat --status 2 --sea-vc=%sea_vc --sea-opt=%sea_bin/sea-opt %s

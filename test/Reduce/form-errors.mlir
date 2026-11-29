@@ -6,6 +6,9 @@
 //
 // RT: the wrapper with the tools of this build.
 // DEFINE: %{rt} = %python %sea_src_root/utils/reduce-test.py test --sea-vc=%sea_vc --sea-opt=%sea_bin/sea-opt --log=%t.log
+// ASan reserves terabytes of address space: no RLIMIT_AS (--mem-limit,
+// bench.py / reduce-test.py caps) under a sanitized build.
+// UNSUPPORTED: asan
 // RUN: rm -f %t.log
 // The valid program (this file) is interesting in result mode (sat) ...
 // RUN: not %{rt} --mode result --config= --result sat %s

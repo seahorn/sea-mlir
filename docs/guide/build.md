@@ -67,6 +67,11 @@ found (`-DSEA_ENABLE_YICES=AUTO`, the default); `ON` requires it and `OFF`
 leaves it out. Without it, `--solver=yices` and the `--yices-*` options
 are errors and the tests that need it are reported as unsupported.
 
+`-DSEA_EXPENSIVE_CHECKS=ON` (the default for Debug builds, off otherwise)
+adds checks of IR handle lifetimes that walk the IR, such as a
+fingerprint of the program sea-vc encodes, compared before each VC run
+(`include/sea/Support/ExpensiveChecks.h`).
+
 `just docker-build` builds the same in Docker from scratch: LLVM at the
 pin, z3, Bitwuzla and Yices at their pins, sea-mlir with `check-sea`
 (`docker/README.md`).
@@ -85,7 +90,8 @@ sea-vc (sea-mlir 0.6.1 (...))
 
 The version line names the sea-mlir commit, the LLVM revision and the
 solver libraries that were loaded. A Release build against an LLVM built
-with assertions keeps assertions on, and `--version` says so.
+with assertions keeps assertions on, and `--version` says so; a build with
+expensive checks adds `expensive checks on`.
 
 ## What is installed
 

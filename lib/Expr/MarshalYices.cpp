@@ -9,6 +9,7 @@
 #include "sea/Expr/Smt/Yices2SolverImpl.hh"
 #include "sea/Support/SeaLog.hh"
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -117,6 +118,22 @@ Expr decode_type(type_t ytau, ExprFactory &efac) {
   return etype;
 }
 
+/// The arguments of \p e that encode_term encodes as terms, in its order,
+/// for the operators that make deep chains (ite, store, select, the Boolean
+/// structure, bit-vector arithmetic, extensions, extracts); none for the
+/// others (encode_term encodes their arguments when it encodes them).
+static void termArgs(const Expr &e, llvm::SmallVectorImpl<Expr> &out) {
+  if (isOpX<ITE>(e) || isOpX<STORE>(e) || isOpX<SELECT>(e) || isOpX<AND>(e) ||
+      isOpX<OR>(e) || isOpX<NEG>(e) || isOpX<EQ>(e) || isOpX<BADD>(e) ||
+      isOpX<BSUB>(e) || isOpX<BMUL>(e) || isOpX<BAND>(e) || isOpX<BOR>(e) ||
+      isOpX<BXOR>(e) || isOpX<BNOT>(e) || isOpX<BNEG>(e) || isOpX<BCONCAT>(e))
+    out.append(e->args_begin(), e->args_end());
+  else if (isOpX<BSEXT>(e) || isOpX<BZEXT>(e))
+    out.push_back(e->arg(0));
+  else if (isOpX<BEXTRACT>(e))
+    out.push_back(bv::earg(e));
+}
+
 term_t marshal_yices::encode_term(Expr e, ycache_t &cache, bool naryBv) {
 
   assert(e);
@@ -131,6 +148,33 @@ term_t marshal_yices::encode_term(Expr e, ycache_t &cache, bool naryBv) {
     auto it = cache.find(e);
     if (it != cache.end())
       return it->second;
+  }
+
+  // the terms below e first, iteratively (a VC's ite and store chains are as
+  // deep as the program): a post-order walk through termArgs, in the order
+  // of the recursive encoding below, so the Yices terms are made in the same
+  // order and the recursion below finds e's arguments cached
+  {
+    llvm::SmallVector<std::pair<Expr, bool>, 32> stack;
+    llvm::SmallVector<Expr, 4> args;
+    termArgs(e, args);
+    for (auto it = args.rbegin(); it != args.rend(); ++it)
+      stack.push_back({*it, false});
+    while (!stack.empty()) {
+      auto [p, argsDone] = stack.pop_back_val();
+      if (isOpX<TRUE>(p) || isOpX<FALSE>(p) || cache.count(p))
+        continue;
+      if (!argsDone) {
+        stack.push_back({p, true});
+        args.clear();
+        termArgs(p, args);
+        for (auto it = args.rbegin(); it != args.rend(); ++it)
+          if (!cache.count(*it))
+            stack.push_back({*it, false});
+        continue;
+      }
+      encode_term(p, cache, naryBv); // its termArgs are cached
+    }
   }
 
   term_t res = NULL_TERM;

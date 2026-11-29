@@ -20,6 +20,7 @@
 #endif
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 #include <chrono>
@@ -108,40 +109,82 @@ namespace {
 /// -- select-over-store becomes an index-equality ite, select-over-ite
 /// -- distributes into the branches, and select-over-const-array yields the
 /// -- default value. Leaves that are plain array terms keep a plain select.
-Expr expandSelectOverConstArray(Expr arr, Expr idx, ExprMap &memo) {
-  auto it = memo.find(arr);
-  if (it != memo.end())
-    return it->second;
-  Expr res;
-  if (isOpX<CONST_ARRAY>(arr))
-    res = arr->right();
-  else if (isOpX<STORE>(arr))
-    res = boolop::lite(mk<EQ>(idx, arr->arg(1)), arr->arg(2),
-                       expandSelectOverConstArray(arr->arg(0), idx, memo));
-  else if (isOpX<ITE>(arr))
-    res = boolop::lite(arr->arg(0),
-                       expandSelectOverConstArray(arr->arg(1), idx, memo),
-                       expandSelectOverConstArray(arr->arg(2), idx, memo));
-  else
-    res = op::array::select(arr, idx);
-  memo[arr] = res;
-  return res;
+/// -- Iterative (a store chain is as deep as the program): a post-order walk,
+/// -- a store's index compare made when the store is reached, an ite's
+/// -- branches in order.
+Expr expandSelectOverConstArray(Expr root, Expr idx, ExprMap &memo) {
+  struct Frame {
+    Expr arr;
+    Expr eq; // a store's idx = index
+    bool kidsDone = false;
+  };
+  llvm::SmallVector<Frame, 32> stack;
+  stack.push_back({root, Expr(), false});
+  while (!stack.empty()) {
+    Frame f = stack.pop_back_val();
+    const Expr &arr = f.arr;
+    if (memo.count(arr))
+      continue;
+    if (!f.kidsDone && (isOpX<STORE>(arr) || isOpX<ITE>(arr))) {
+      if (isOpX<STORE>(arr)) {
+        Expr eq = mk<EQ>(idx, arr->arg(1));
+        stack.push_back({arr, eq, true});
+        stack.push_back({arr->arg(0), Expr(), false});
+      } else {
+        stack.push_back({arr, Expr(), true});
+        stack.push_back({arr->arg(2), Expr(), false});
+        stack.push_back({arr->arg(1), Expr(), false});
+      }
+      continue;
+    }
+    Expr res;
+    if (isOpX<CONST_ARRAY>(arr))
+      res = arr->right();
+    else if (isOpX<STORE>(arr))
+      res = boolop::lite(f.eq, arr->arg(2), memo.find(arr->arg(0))->second);
+    else if (isOpX<ITE>(arr))
+      res = boolop::lite(arr->arg(0), memo.find(arr->arg(1))->second,
+                         memo.find(arr->arg(2))->second);
+    else
+      res = op::array::select(arr, idx);
+    memo[arr] = res;
+  }
+  return memo.find(root)->second;
 }
 
 } // namespace
 
-bool yices_solver_impl::ConstArraySelects::containsConstArray(Expr e) {
-  if (isOpX<CONST_ARRAY>(e))
+bool yices_solver_impl::ConstArraySelects::containsConstArray(Expr root) {
+  // the answer without a walk: a const-array, a leaf, or a memoized term
+  auto known = [&](const Expr &e, bool &res) {
+    if (isOpX<CONST_ARRAY>(e))
+      res = true;
+    else if (e->arity() == 0)
+      res = false;
+    else if (auto it = hasConst.find(e); it != hasConst.end())
+      res = it->second;
+    else
+      return false;
     return true;
-  if (e->arity() == 0)
-    return false;
-  auto it = hasConst.find(e);
-  if (it != hasConst.end())
-    return it->second;
-  bool res = false;
-  for (auto b = e->args_begin(), be = e->args_end(); b != be && !res; ++b)
-    res = containsConstArray(Expr(*b));
-  hasConst[e] = res;
+  };
+  bool res;
+  if (known(root, res))
+    return res;
+  // iterative (VC terms are deep): a term and its next argument; the
+  // arguments in order, up to the first that has a const-array
+  llvm::SmallVector<std::pair<Expr, unsigned>, 32> stack{{root, 0}};
+  res = false;
+  while (!stack.empty()) {
+    auto &[e, i] = stack.back();
+    if (res || i == e->arity()) { // res answers e
+      hasConst[e] = res;
+      stack.pop_back();
+      continue;
+    }
+    Expr kid(e->arg(i++));
+    if (!known(kid, res))
+      stack.push_back({kid, 0});
+  }
   return res;
 }
 
@@ -152,28 +195,47 @@ bool yices_solver_impl::ConstArraySelects::containsConstArray(Expr e) {
 /// -- lambdas), so the marshaller refuses one; selects over havoc'd
 /// -- (non-const) memories are left untouched, and a term without a
 /// -- const-array is returned as is.
-Expr yices_solver_impl::ConstArraySelects::rewrite(Expr e) {
-  if (!containsConstArray(e))
-    return e;
-  auto it = rewritten.find(e);
-  if (it != rewritten.end())
+/// -- Iterative (VC terms are deep): a post-order walk of the terms with a
+/// -- const-array, the arguments in order, so the terms are made in the
+/// -- order of a recursive rewrite.
+Expr yices_solver_impl::ConstArraySelects::rewrite(Expr root) {
+  if (!containsConstArray(root))
+    return root;
+  if (auto it = rewritten.find(root); it != rewritten.end())
     return it->second;
-
-  ExprVector kids;
-  kids.reserve(e->arity());
-  bool changed = false;
-  for (auto b = e->args_begin(), be = e->args_end(); b != be; ++b) {
-    Expr kid = rewrite(Expr(*b));
-    changed |= (kid.get() != *b);
-    kids.push_back(kid);
+  llvm::SmallVector<std::pair<Expr, bool>, 32> stack{{root, false}};
+  while (!stack.empty()) {
+    auto [e, kidsDone] = stack.pop_back_val();
+    if (rewritten.count(e))
+      continue;
+    if (!kidsDone) {
+      stack.push_back({e, true});
+      for (size_t i = e->arity(); i-- > 0;) {
+        Expr kid(e->arg(i));
+        if (containsConstArray(kid) && !rewritten.count(kid))
+          stack.push_back({kid, false});
+      }
+      continue;
+    }
+    ExprVector kids;
+    kids.reserve(e->arity());
+    bool changed = false;
+    for (auto b = e->args_begin(), be = e->args_end(); b != be; ++b) {
+      Expr kid(*b);
+      if (containsConstArray(kid))
+        kid = rewritten.find(kid)->second;
+      changed |= (kid.get() != *b);
+      kids.push_back(kid);
+    }
+    Expr res =
+        changed ? e->efac().mkNary(e->op(), kids.begin(), kids.end()) : e;
+    if (isOpX<SELECT>(res) && hasConstArrayLeaf(res->left(), constLeaf)) {
+      ExprMap memo;
+      res = expandSelectOverConstArray(res->left(), res->right(), memo);
+    }
+    rewritten[e] = res;
   }
-  Expr res = changed ? e->efac().mkNary(e->op(), kids.begin(), kids.end()) : e;
-  if (isOpX<SELECT>(res) && hasConstArrayLeaf(res->left(), constLeaf)) {
-    ExprMap memo;
-    res = expandSelectOverConstArray(res->left(), res->right(), memo);
-  }
-  rewritten[e] = res;
-  return res;
+  return rewritten.find(root)->second;
 }
 
 Expr yices_solver_impl::to_solver_term(Expr e) {

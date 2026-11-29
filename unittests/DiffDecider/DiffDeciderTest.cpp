@@ -27,6 +27,8 @@
 #include "sea/Expr/TypeChecker.hh"
 #include <boost/functional/hash.hpp>
 
+#include "../Common/SmallStack.h"
+
 #include "llvm/Support/raw_ostream.h"
 
 #include <functional>
@@ -472,8 +474,42 @@ void testNarySub() {
         "left fold: (a / b) / c");
 }
 
+/// Deep terms on a small stack (LinearForms::of is iterative): a 30000-deep
+/// ite chain whose branches have the same constant is one atom with that
+/// constant, a 5000-deep chain of binary sums (each level's form is memoized:
+/// quadratic) one coefficient per summand.
+void testDeep() {
+  const int before = failures;
+  sea::test::runOnSmallStack([] {
+    constexpr unsigned W = 8, kDepth = 30000, kSumDepth = 5000;
+    Env env;
+    Expr one = env.num(1, W);
+    Expr ite = mk<BADD>(env.var("x", W), one), sum = env.var("s", W);
+    for (unsigned k = 0; k < kDepth; ++k) {
+      Expr c = op::bind::boolConst(
+          mkTerm<std::string>("c" + std::to_string(k), env.efac));
+      Expr x = env.var("x" + std::to_string(k), W);
+      // the chain in the else branch on even levels, in the then branch on
+      // odd ones
+      Expr leaf = mk<BADD>(x, one);
+      ite = k % 2 ? mk<ITE>(c, ite, leaf) : mk<ITE>(c, leaf, ite);
+      if (k < kSumDepth)
+        sum = mk<BADD>(sum, x);
+    }
+    ackermann_detail::LinearForms lf(W);
+    const ackermann_detail::Linear &li = lf.of(&*ite);
+    CHECK(li.coef.size() == 1 && li.c == 1, "deep ite chain: atom + 1");
+    const ackermann_detail::Linear &ls = lf.of(&*sum);
+    CHECK(ls.coef.size() == kSumDepth + 1 && ls.c == 0,
+          "deep sum: one coefficient per summand");
+  });
+  llvm::outs() << "test: deep " << (failures == before ? "ok" : "FAILED")
+               << "\n";
+}
+
 int main() {
   testNarySub();
+  testDeep();
   testShapes();
   llvm::outs() << "test: shapes ok\n";
   testSplit();

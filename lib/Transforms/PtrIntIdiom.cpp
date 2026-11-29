@@ -53,6 +53,7 @@
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Support/ExpensiveChecks.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Builders.h"
@@ -140,11 +141,17 @@ public:
 
 void PtrIntIdiomPass::runOnOperation() {
   ProgramOp program = getOperation();
+  // collect, then rewrite: the cleanup below erases no from_int but the
+  // entry it rewrites, so every later entry stays (checked with expensive
+  // checks: sea/Support/ExpensiveChecks.h)
   SmallVector<PtrFromIntOp> work;
   program.walk([&](PtrFromIntOp fi) { work.push_back(fi); });
   uint64_t selects = 0, masks = 0;
   OpBuilder b(&getContext());
+  ErasedOps erased;
+  IRRewriter rewriter(&getContext(), erased.listener());
   for (PtrFromIntOp fi : work) {
+    erased.checkLive(fi, "sea-ptr-int-idiom");
     // matched here, not at the walk: a nested idiom sees the rewritten inner
     std::optional<Match> matched = matchIdiom(fi);
     if (!matched)
@@ -170,7 +177,7 @@ void PtrIntIdiomPass::runOnOperation() {
       for (Value o : op->getOperands())
         if (Operation *d = o.getDefiningOp())
           defs.push_back(d);
-      op->erase();
+      rewriter.eraseOp(op);
       for (Operation *d : defs)
         if (!llvm::is_contained(dead, d))
           dead.push_back(d);

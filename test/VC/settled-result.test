@@ -3,6 +3,9 @@
 // `result: sat` only once the replay confirms it, and `result: unknown`
 // when it does not (a replay mismatch, status 2; a --mem-limit hit in the
 // replay, status 3).
+// ASan reserves terabytes of address space: no RLIMIT_AS (--mem-limit,
+// bench.py / reduce-test.py caps) under a sanitized build.
+// UNSUPPORTED: asan
 // RUN: split-file %s %t
 //
 // sat: solver-answer, the replay, then result: sat

@@ -8,6 +8,7 @@
 #include "sea/Expr/ExprOpBinder.hh"
 #include "sea/Expr/ExprVisitor.hh"
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <iterator>
@@ -20,33 +21,55 @@ namespace sea {
 namespace solver {
 
 bool hasConstArrayLeaf(Expr a, std::unordered_map<Expr, bool> &memo) {
-  // the store chain above the first node with an answer gets that answer
+  // iterative: a memory is a deep chain of stores and of the ites of path
+  // merges. A pending ite waits for its first branch, then (if that has no
+  // const-array leaf) for its second; a store chain gets the answer of the
+  // node below it, and an ite the answer of its branches.
+  struct Pending {
+    Expr ite;
+    ExprVector chain; // the stores above the ite
+    bool second;      // the first branch answered false
+  };
+  llvm::SmallVector<Pending, 16> stack;
   ExprVector chain;
   bool res;
   while (true) {
+    // down the store chain to a node with an answer, or an ite to open
     auto it = memo.find(a);
     if (it != memo.end()) {
       res = it->second;
-      break;
-    }
-    if (isOpX<STORE>(a)) {
+    } else if (isOpX<STORE>(a)) {
       chain.push_back(a);
       a = a->arg(0);
       continue;
+    } else if (isOpX<ITE>(a)) {
+      stack.push_back({a, std::move(chain), false});
+      chain.clear();
+      a = a->arg(1);
+      continue;
+    } else {
+      res = isOpX<CONST_ARRAY>(a);
+      memo[a] = res;
     }
-    if (isOpX<CONST_ARRAY>(a))
-      res = true;
-    else if (isOpX<ITE>(a))
-      res = hasConstArrayLeaf(a->arg(1), memo) ||
-            hasConstArrayLeaf(a->arg(2), memo);
-    else
-      res = false;
-    memo[a] = res;
-    break;
+    for (Expr s : chain)
+      memo[s] = res;
+    chain.clear();
+    // up through the pending ites that res answers
+    while (true) {
+      if (stack.empty())
+        return res;
+      Pending &p = stack.back();
+      if (!res && !p.second) {
+        p.second = true;
+        a = p.ite->arg(2);
+        break;
+      }
+      memo[p.ite] = res;
+      for (Expr s : p.chain)
+        memo[s] = res;
+      stack.pop_back();
+    }
   }
-  for (Expr s : chain)
-    memo[s] = res;
-  return res;
 }
 
 bool hasConstArrayLeaf(Expr a) {

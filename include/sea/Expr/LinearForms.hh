@@ -7,6 +7,9 @@
 // DiffDecider, SeaM's offset compares and InitialWords.
 #include "sea/Expr/Expr.hh"
 
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+
 #include <map>
 #include <unordered_map>
 #include <utility>
@@ -60,13 +63,34 @@ public:
   }
   unsigned width() const { return m_w; }
 
+  /// The form of \p n. Memoized; iterative (ite chains and sums are as deep
+  /// as the program): a post-order walk over the operands compute() reads,
+  /// in their order, so the forms (and the ites they build) are made in the
+  /// order of the recursive walk, and compute() finds them memoized.
   const Linear &of(ENode *n) {
     auto it = m_memo.find(n);
     if (it != m_memo.end())
       return it->second;
-    Linear l = compute(n);
-    m_keep.push_back(Expr(n));
-    return m_memo.emplace(n, std::move(l)).first->second;
+    llvm::SmallVector<std::pair<ENode *, bool>, 32> stack{{n, false}};
+    llvm::SmallVector<ENode *, 4> ops;
+    while (!stack.empty()) {
+      auto [p, opsDone] = stack.pop_back_val();
+      if (m_memo.count(p))
+        continue;
+      if (!opsDone) {
+        stack.push_back({p, true});
+        ops.clear();
+        operands(p, ops);
+        for (ENode *o : llvm::reverse(ops))
+          if (!m_memo.count(o))
+            stack.push_back({o, false});
+        continue;
+      }
+      Linear l = compute(p);
+      m_keep.push_back(Expr(p));
+      m_memo.emplace(p, std::move(l));
+    }
+    return m_memo.find(n)->second;
   }
 
   /// The symbolic part as a key (atoms ordered, with coefficients).
@@ -116,6 +140,30 @@ private:
                                  : mknary<BADD>(terms.begin(), terms.end());
     m_keep.push_back(r);
     return r;
+  }
+  /// The terms whose forms compute(\p n) reads, in the order it reads
+  /// them (a term missed here is still right: compute's of() walks it).
+  void operands(ENode *n, llvm::SmallVectorImpl<ENode *> &out) const {
+    if ((m_values && m_values->count(n)) || op::bv::is_bvnum(Expr(n)))
+      return;
+    if (isOpX<BADD>(n) || (isOpX<BSUB>(n) && n->arity() == 2) ||
+        (isOpX<BNEG>(n) && n->arity() == 1)) {
+      out.append(n->args_begin(), n->args_end());
+      return;
+    }
+    if (isOpX<BMUL>(n)) {
+      size_t start = out.size();
+      for (size_t i = 0; i < n->arity(); ++i)
+        if (!op::bv::is_bvnum(Expr(n->arg(i))))
+          out.push_back(n->arg(i));
+      if (out.size() - start != 1)
+        out.resize(start); // a numeral or an atom: no form read
+      return;
+    }
+    if (isOpX<ITE>(n) && n->arity() == 3) {
+      out.push_back(n->arg(1));
+      out.push_back(n->arg(2));
+    }
   }
   Linear compute(ENode *n) {
     Expr e(n);

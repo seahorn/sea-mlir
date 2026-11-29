@@ -48,6 +48,17 @@ if(NOT DEFINED CMAKE_INSTALL_RPATH_USE_LINK_PATH)
   set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 endif()
 
+# Sanitizers (docs/agents/gates.md, "Sanitizers"): -DLLVM_USE_SANITIZER=
+# "Address;Undefined" (or Address, Undefined, Leaks, ...), handled by
+# HandleLLVMOptions below. Only sea-mlir's code is instrumented; LLVM, MLIR
+# and the solvers are the uninstrumented installs. The two settings below are
+# LLVM's defaults, which an out-of-tree build does not inherit: UBSan stops at
+# the first report (no RTTI in LLVM: no vptr check), and Debug compiles at -O1.
+set(LLVM_UBSAN_FLAGS
+  "-fsanitize=undefined -fno-sanitize=vptr,function -fno-sanitize-recover=all"
+  CACHE STRING "Compile flags of UBSan, if LLVM_USE_SANITIZER has Undefined")
+option(LLVM_OPTIMIZE_SANITIZED_BUILDS "Pass -O1 on debug sanitizer builds" ON)
+
 include(TableGen)
 include(AddLLVM)
 include(AddMLIR)
@@ -154,6 +165,23 @@ if(BITWUZLA_ROOT)
   endif()
 else()
   message(STATUS "Bitwuzla: BITWUZLA_ROOT not set; --solver=bitwuzla disabled")
+endif()
+
+# Expensive checks (include/sea/Support/ExpensiveChecks.h): checks of IR
+# handle lifetimes that cost a walk of the IR, such as the fingerprint of the
+# program sea-vc encodes. On by default in Debug builds only. NDEBUG cannot
+# gate them: a Release build against an LLVM built with assertions keeps
+# assertions on.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(_sea_expensive_default ON)
+else()
+  set(_sea_expensive_default OFF)
+endif()
+option(SEA_EXPENSIVE_CHECKS "Checks of IR handle lifetimes (a walk of the IR)"
+  ${_sea_expensive_default})
+if(SEA_EXPENSIVE_CHECKS)
+  add_compile_definitions(SEA_EXPENSIVE_CHECKS=1)
+  message(STATUS "Expensive checks: on")
 endif()
 
 add_subdirectory(include)

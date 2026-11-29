@@ -1,0 +1,10 @@
+// A long path through the CFG (5000 diamonds in a row: 15001 blocks) on a
+// 1 MiB stack: the BMC-form check (verifyBmcForm, a DFS for loops) and the
+// VC walk the blocks without recursing per block.
+RUN: %python %S/Inputs/diamonds.py 5000 > %t.mlir
+RUN: ulimit -s 1024
+RUN: sea-vc %t.mlir --program=p --vcgen-only | FileCheck %s
+CHECK: result: none
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

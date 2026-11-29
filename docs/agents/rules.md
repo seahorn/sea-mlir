@@ -116,6 +116,37 @@ Analysis, Conditional Soundness, and Proving the Absence of Errors*, SAS
   (`include/sea/Support/AgentGuide.h`); `test/Tools/agent-docs.test`
   checks that each cited path exists.
 
+## IR handles
+
+A `ProgramOp`, `Operation *`, `mlir::Value` or `Block *` is valid only
+while the IR it points into exists. Use after free in a pass or a driver is
+a bug even when the tests pass.
+
+- Most passes rewrite a program in place: a `ProgramOp` held across them
+  stays valid. A pass that consumes its input program says so in
+  `include/sea/Transforms/Passes.h`; today that is `sea-split-asserts`.
+  Run it through the function that returns the new programs
+  (`splitProgramAsserts`), and use no handle into the input after it. Read
+  what you need from the input (its counters, its sizes) before.
+- A pass that collects a work list and then rewrites either erases nothing
+  but the entry it rewrites, or checks each entry before use. Erase
+  through an `IRRewriter` with an `ErasedOps` listener and call
+  `checkLive` on each entry (`include/sea/Support/ExpensiveChecks.h`).
+- The program sea-vc encodes does not change from the start of VC
+  encoding until the last VC run: Expr terms, `ValueNames` and split
+  targets hold its Values and Blocks. Passes may run after a split of the
+  program and before encoding; none runs after encoding starts.
+- Builds with `-DSEA_EXPENSIVE_CHECKS=ON` (the default for Debug) check
+  the last two rules: the work-list entries, and a fingerprint of the
+  module compared before each VC run and at the end.
+
+## Review checklist
+
+- Op handles held across a transformation: every `ProgramOp`,
+  `Operation *`, `Value` and `Block *` that lives across a pass run, an
+  erase or a split is still valid at each use, by the contract of the step
+  between, not by the order the code happens to run in.
+
 ## Licensing
 
 - sea-mlir is under Apache-2.0 WITH LLVM-exception. Every code and test

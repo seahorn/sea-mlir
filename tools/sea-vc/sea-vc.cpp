@@ -39,6 +39,7 @@
 #include "sea/Support/AgentGuide.h"
 #include "sea/Support/Assume.h"
 #include "sea/Support/Diag.h"
+#include "sea/Support/ExpensiveChecks.h"
 #include "sea/Support/InstallLayout.h"
 #include "sea/Support/Log.h"
 #include "sea/Support/Output.h"
@@ -5792,6 +5793,10 @@ int main(int argc, char **argv) {
         return 1;
   }
 
+  // `program` is held across every pipeline below. Each rewrites the
+  // program in place (include/sea/Transforms/Passes.h, "IR handles across
+  // passes"); the one step that consumes it, --check-inb's split, runs in
+  // checkinb::runJob, after which main returns.
   sea::ProgramOp program;
   for (auto p : module->getOps<sea::ProgramOp>()) {
     if (!programName.empty() && p.getSymName() != programName)
@@ -6299,6 +6304,8 @@ int main(int argc, char **argv) {
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))
       return 1;
+    assert(llvm::is_contained(module->getOps<sea::ProgramOp>(), program) &&
+           "the lowering rewrites the program in place");
     SEA_PHASE_END(lowerPhase)
         .kv("ops-before", opsBefore)
         .kv("ops-after", countOps(*module));
@@ -6543,6 +6550,25 @@ int main(int argc, char **argv) {
     if (failed(configurePM(pm)) || failed(pm.run(program)))
       return 1;
   }
+  // The IR invariant: from here, the start of VC encoding, until the last
+  // runVc, nothing changes the module. The reach targets, the split targets,
+  // the ValueNames and the Expr terms of every run hold its ops, Values and
+  // Blocks (sea/Expr/ExprMlir.hh). Every transformation runs above this
+  // line; the reach targets were collected before sea-split-at-checks, whose
+  // contract keeps every op (it moves ops into new blocks, erases none).
+  // With expensive checks (sea/Support/ExpensiveChecks.h) the module's
+  // fingerprint, taken here, is compared before each runVc and on every
+  // return.
+  const llvm::hash_code irAtEncoding =
+      sea::kExpensiveChecks ? sea::irFingerprint(*module) : llvm::hash_code(0);
+  auto checkIrUnchanged = [&](const char *where) {
+    if (sea::kExpensiveChecks && sea::irFingerprint(*module) != irAtEncoding)
+      llvm::report_fatal_error(
+          llvm::Twine("sea-vc: the IR changed after VC encoding started (") +
+          where + "): a handle held by the encoding may dangle");
+  };
+  auto irUnchangedAtEnd =
+      llvm::scope_exit([&] { checkIrUnchanged("at the end"); });
   // --reach-corpus / --reach-fuzz: concrete runs on the program the queries
   // are about, before any query (lib/VC/Reach.cpp)
   std::optional<sea::ReachRuns> reachRuns;
@@ -6895,6 +6921,7 @@ int main(int argc, char **argv) {
   bool strideOn = ackStride;
   unsigned vcRuns = 0; // vc.phase run=
   auto runVc = [&](bool inb, bool mayRetry, const char *note) -> int {
+    checkIrUnchanged("before a VC run");
     ++vcRuns;
     // vc-time: this run's (a retry or a split part starts from zero)
     sea::Stopwatch vcClock;
