@@ -1,0 +1,20 @@
+// sea-vc --x-arena-compare (docs/design/Arena.md, "P3: BV slice"): the
+// arena BV slice and the current rewriter on the query at the place of
+// --x-rewrite-bench, outputs compared modulo term order; the query is not
+// changed (the SMT-LIB is the same with it), and the certificate log of the
+// arena run checks against the dumps it writes.
+RUN: rm -rf %t && mkdir -p %t
+RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 > %t/plain 2>/dev/null
+RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-log=%t/q > %t/cmp 2>%t/err
+RUN: diff %t/plain %t/cmp
+RUN: FileCheck %s < %t/err
+CHECK: arena.verdict: {{identical|ac-order}}
+CHECK: arena.arena-fired: {{[1-9][0-9]*}}
+RUN: %python %sea_src_root/utils/arena-check.py %t/q.log --input %t/q.in.smt2 --output %t/q.out.smt2 --rules %t/q.rules.json | FileCheck %s --check-prefix=LOG
+LOG: unchecked: 0
+LOG: verdict: ok
+RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-log=%t/r 2>&1 | FileCheck %s --check-prefix=USAGE
+USAGE: --x-arena-log needs --x-arena-compare
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

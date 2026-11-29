@@ -54,7 +54,8 @@ struct Comparison {
   /// arguments, of the sides of `=`, and linear equations up to sign;
   /// order-cascade: not so, but the arena re-run on each output (fresh
   /// order keys, to its fixpoint) makes them so (the difference follows
-  /// from term order alone); differ: none of these
+  /// from term order alone); differ: none of these; log-error: a file of
+  /// the log prefix could not be written (nothing compared)
   std::string verdict;
   rwbench::OpCounts arenaAfter;
   rw::ConeCounters baseCone; ///< the current rewriter's output

@@ -86,5 +86,18 @@ RUN: %{mut} %t/bool.log weaken %t/bool.rules.json %t/weak.json > %t/weak.log
 RUN: not %{chk} %t/weak.log --input %t/bool.in.smt2 --output %t/bool.out.smt2 --rules %t/weak.json | FileCheck %s --check-prefix=WEAK
 WEAK: error: [e.bool] {{.*}} rule ite.false [bool]
 
+// the bool class reads a foreign Boolean of unknown sort as an atom: the
+// forged not(bvredor(x)) = false is rejected (it was once read as a
+// constant truth value)
+RUN: echo '{"t":"arena","version":1}' > %t/fbool.log
+RUN: echo '{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}' >> %t/fbool.log
+RUN: echo '{"t":"d","id":1,"op":"bvredor","opaque":true,"sort":"?","args":[0]}' >> %t/fbool.log
+RUN: echo '{"t":"d","id":2,"op":"not","sort":"bool","args":[1]}' >> %t/fbool.log
+RUN: echo '{"t":"d","id":3,"op":"false","sort":"bool","args":[]}' >> %t/fbool.log
+RUN: echo '{"t":"e","id":0,"a":2,"b":3,"rule":"bool.neg","class":"bool","hints":[]}' >> %t/fbool.log
+RUN: echo '{"t":"q","in":[2],"out":[3]}' >> %t/fbool.log
+RUN: not %{chk} %t/fbool.log --unbound | FileCheck %s --check-prefix=FBOOL
+FBOOL: error: [e.bool] {{.*}} rule bool.neg [bool]
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

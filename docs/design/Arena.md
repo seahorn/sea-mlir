@@ -617,8 +617,10 @@ Killed and tentative nodes:
   node, users first.
 
 A replace is a commit followed by `replace(a, candidate, why)`.
-Speculative steps are logged: a rejected candidate shows as `d` steps
-followed by `x` steps. Trimming them is P5's backward pass.
+The log shows only what a commit keeps (changed in P3): a tentative node
+gets its `d` step at the commit that keeps it, in creation order, and a
+dropped one gets neither `d` nor `x`. A rejected candidate leaves no step,
+only a gap in the node ids; the checker needs fresh ids, not dense ones.
 
 ### Import and export
 
@@ -1164,9 +1166,9 @@ changes it. Implemented:
   condition picks. Values are memoized per node. The arithmetic is checked
   against z3 at widths 1-9 by `arena-check-eval.test`.
 
-Stubs for P3: `ac(op)`, `lin`, `slice`, `bool`. Hints are checked to be
-earlier facts. Neither implemented class needs them, because both read the
-closed union-find.
+P3 added `ac(op)`, `lin`, `slice` and `bool` and the replay of rule
+programs (see "P3: BV slice", "Checker"). Hints are checked to be earlier
+facts. No class needs them, because each reads the closed union-find.
 
 ### Failure report
 

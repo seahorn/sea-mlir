@@ -163,11 +163,10 @@ int main(int argc, char **argv) {
   }
   outs() << "rwbench.input: " << what << "\n";
   if (arenaCompare) {
-    expr::arena::print(
-        outs(),
-        expr::arena::compare(efac, bases, root,
-                             expr::rwbench::plainSimplifyOptions(), arenaLog));
-    return 0;
+    expr::arena::Comparison c = expr::arena::compare(
+        efac, bases, root, expr::rwbench::plainSimplifyOptions(), arenaLog);
+    expr::arena::print(outs(), c);
+    return c.verdict == "log-error" ? 1 : 0;
   }
   if (!arenaLog.empty())
     return fail("--arena-log needs --arena");

@@ -18,6 +18,7 @@
 #include "sea/Expr/AckCellsPlan.hh"
 #include "sea/Expr/AckRelax.hh"
 #include "sea/Expr/Ackermann.hh"
+#include "sea/Expr/Arena/ArenaCompare.hh"
 #include "sea/Expr/CanonicalSums.hh"
 #include "sea/Expr/ExprAPInt.hh"
 #include "sea/Expr/ExprMlir.hh"
@@ -1233,6 +1234,22 @@ static cl::opt<unsigned> rewriteBench(
              "The query is not changed. Its time and nodes count in "
              "vc-time and the --max-nodes budget. 0: off"),
     cl::init(0));
+
+static cl::opt<bool> arenaCompare(
+    "x-arena-compare", cl::Hidden,
+    cl::desc("Measurement only: at the place of --x-rewrite-bench, run the "
+             "arena BV slice (include/sea/Expr/Arena/Machine.hh) and the "
+             "current rewriter of the --simplify rules once each on the "
+             "query and compare the outputs modulo term order (arena.* "
+             "lines; docs/design/Arena.md, \"P3: BV slice\"). The query is "
+             "not changed"),
+    cl::init(false));
+
+static cl::opt<std::string>
+    arenaLog("x-arena-log", cl::Hidden,
+             cl::desc("With --x-arena-compare: write <prefix>.log, .in.smt2, "
+                      ".out.smt2 and .rules.json for utils/arena-check.py"),
+             cl::init(""));
 
 static cl::opt<bool> arithStats(
     "arith-stats",
@@ -4361,6 +4378,11 @@ OUTPUT (stdout, `key: value` lines):
   rwbench.<key>: ...              (--x-rewrite-bench=N, hidden: the
                                   --simplify rules timed on the query before
                                   --vc-canonical-sums; docs/design/Arena.md)
+  arena.<key>: ...                (--x-arena-compare, hidden: the arena BV
+                                  slice against the current rewriter at the
+                                  same point; verdict identical|ac-order|
+                                  order-cascade|differ; sea-rewrite-bench
+                                  --agent lists the keys)
   arith.total: ops=<n> attributed=<n> unattributed=<n> locations=<n>
                shared=<n>          (--arith-stats; with --smt2 on stderr:
                                   the distinct bvmul / bvudiv / bvsdiv /
@@ -9464,6 +9486,19 @@ int main(int argc, char **argv) {
       expr::rwbench::print(
           os, expr::rwbench::run(efac, bases, query, rewriteBench, nullptr,
                                  expr::plainSimplifyOptions(seamOpts)));
+    }
+    // --x-arena-compare: the arena BV slice against the current rewriter at
+    // the same point (docs/design/Arena.md, "P3: BV slice"); the query is
+    // not changed
+    if (arenaCompare) {
+      expr::arena::Comparison cmp =
+          expr::arena::compare(efac, vcgen.baseRegistry(), query,
+                               expr::plainSimplifyOptions(seamOpts), arenaLog);
+      expr::arena::print(statOut(), cmp);
+      if (cmp.verdict == "log-error")
+        return fail("--x-arena-log: cannot write the files of " + arenaLog);
+    } else if (!arenaLog.empty()) {
+      return fail("--x-arena-log needs --x-arena-compare");
     }
     // canonical linear forms (the last encoding step of the query; exact,
     // docs/design/CanonicalSums.md)

@@ -891,7 +891,8 @@ RuleSet makeBvSlice() {
   set("add.normalize", CG, KN, "nest");
   set("bool.and", CG, KN, "nest", {}, 1);
   set("bool.or", CG, KN, "nest", {}, 1);
-  for (const char *n : {"bv.ac.mul", "bv.ac.and", "bv.ac.or", "bv.ac.xor"})
+  set("bv.ac.mul", CG, KN, "nest", {}, 0); // a multiset: no identity test
+  for (const char *n : {"bv.ac.and", "bv.ac.or", "bv.ac.xor"})
     set(n, CG, KN, "nest", {}, 1);
   set("bv.concat.flatten", CG, ANY, "nest");
   // rebuilds both sides as sums; cancels common terms by node identity

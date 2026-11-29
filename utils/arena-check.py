@@ -36,20 +36,42 @@ TYPICAL:
   arena-check.py run.log --unbound            # the log alone: partial
   arena-check.py run.log ... --allow-unchecked bv.comm   # trust one label
   arena-check.py run.log ... --nary-sums   # dumps of --solver-nary-sums
+  arena-check.py run.log ... --rules run.rules.json   # replay rule programs
+  sea-rewrite-bench --family=bytes --scale=30 --arena --arena-log=out/b
   sea-arena-test emit merge out/m && arena-check.py out/m.log \\
       --input out/m.in.smt2 --output out/m.out.smt2
 
-RULE CLASSES (an e step's class: the rule label's first dot-separated
-component, `cong`, `eval`, `ac(<op>)`, `lin`, `slice`, `bool`; the label is
-otherwise untrusted): cong (a = b already follows by congruence and
-transitivity), eval (both sides evaluate to the same constant: numerals mod
-2^w, SMT-LIB semantics). ac, lin, slice, bool: not implemented yet (P3); an
-e step of an unknown or unimplemented class fails unless its label is
-given to --allow-unchecked (then counted and reported).
+RULE CLASSES (an e step's class: the rule file's class of its rule id, else
+its "class" field, else the label's first dot-separated component; the
+label is otherwise untrusted; every class is a sound check on its own):
+  cong   a = b already follows by congruence and transitivity
+  eval   both sides evaluate to one constant (SMT-LIB, numerals mod 2^w)
+  ac(op) equal by associativity, commutativity, unit, zero, idempotence
+         (and or bvand bvor), pair cancellation (xor bvxor), x with not x
+         (and or) and the fold of numerals; a witness (adv: positions of b's
+         terms in a's one-level flattened arguments) must match
+  lin    one linear form mod 2^w (bvadd bvsub bvneg, bvmul by a numeral);
+         for an equation l = r: b true / false / an equation with the form
+         of l - r up to sign; false also by low zero bits
+  slice  one segment list (concat, extract, zero_ / sign_extend)
+  bool   agreement under every assignment of Boolean atoms (decision tree,
+         ite of any sort, = by class; deeper nodes abstracted, depth 1..6)
+An e step of an unknown class fails unless its label is given to
+--allow-unchecked (then counted and reported).
+
+RULE PROGRAMS (--rules <file>: the rule file, its hash must be the log
+header's "rules"): an e step with a rule id ("rid") is replayed as an
+instance of its rule: the program runs in check mode on a's current
+structure (pick reads the advice "adv"; search-only instructions are
+skipped; mk finds the defined node of that signature, it never builds;
+result must be b's class), and its node registers must equal "bind". A
+builtin's step is checked by its class (and its label). The class runs
+too: it is the soundness check of the rule. --no-programs: classes only.
 
 OUTPUT (stdout, `key: value` lines):
   steps: d=<n> e=<n> x=<n> merges=<n> patches=<n>
   rule.<class>: <n>                 e steps checked per class
+  programs: replayed=<n> builtin=<n> unchecked=<n>   (--rules, or rule ids)
   unchecked: <n> [<label>=<n> ...]  e steps trusted by --allow-unchecked
   bound: input=<file> output=<file> | no
   claim: input <=> output           (bound runs)
@@ -58,6 +80,7 @@ OUTPUT (stdout, `key: value` lines):
   detail: <text>                    (rejected; optional lines)
 Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   e.dead e.fact e.sort e.rule-unknown e.rule-unimplemented e.cong e.eval
+  e.ac e.lin e.slice e.bool e.program e.rule-id rules.hash rules.format
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out q.not-bool
   q.cycle
   input.parse output.parse internal.
@@ -1599,7 +1622,14 @@ def check_ac(chk, s, op):
         f1 = []
         for c in chk.cur[a]:
             f1.extend(chk.cur[c] if chk.op[c] == op else [c])
-        bt = [n for n in (chk.cur[b] if chk.op[b] == op else [b]) if const(n) is None]
+        # b's terms: its arguments (or b), less the numeral the rewriter
+        # appends last (a num node, not a class constant: a term may be
+        # equal to a constant by the log and still be listed)
+        bt = list(chk.cur[b]) if chk.op[b] == op else [b]
+        if not isbool and bt and chk.op[bt[-1]] == "num":
+            bt.pop()
+        if len(bt) == 1 and const(bt[0]) is not None and chk.op[b] != op:
+            bt = []
         if len(bt) != len(s.adv) or len(set(s.adv)) != len(s.adv):
             return ["the witness does not list b's %d terms once each" % len(bt)]
         for k, (t, i) in enumerate(zip(bt, s.adv)):
@@ -1864,6 +1894,21 @@ def check_bool(chk, s, param):
     def is_bool(n):
         return chk.sort[n] == "bool" or chk.csort[chk.find(n)] == "bool"
 
+    def truth(v):
+        """A truth value: a value of unknown sort (a foreign Boolean) is the
+        atom of its class."""
+        if isinstance(v, bool):
+            return v
+        if v[0] == "c":
+            key = ("n", v[1])
+            if key not in asg_now[0]:
+                raise NeedAtom(key)
+            return asg_now[0][key]
+        raise NeedAtom(("k", v[1]))  # a numeral as a truth value: ill-sorted
+
+    def evb(n, asg, memo):
+        return truth(ev(n, asg, memo))
+
     def ev(n, asg, memo):
         if n in memo:
             return memo[n]
@@ -1881,21 +1926,21 @@ def check_bool(chk, s, param):
             else:
                 v = ("c", r)
         elif op == "not":
-            v = not ev(args[0], asg, memo)
+            v = not evb(args[0], asg, memo)
         elif op == "and":
-            v = all(ev(y, asg, memo) for y in args)
+            v = all(evb(y, asg, memo) for y in args)
         elif op == "or":
-            v = any(ev(y, asg, memo) for y in args)
+            v = any(evb(y, asg, memo) for y in args)
         elif op == "xor":
-            v = sum(1 for y in args if ev(y, asg, memo)) % 2 == 1
+            v = sum(1 for y in args if evb(y, asg, memo)) % 2 == 1
         elif op == "=>":
-            v = (not ev(args[0], asg, memo)) or ev(args[1], asg, memo)
+            v = (not evb(args[0], asg, memo)) or evb(args[1], asg, memo)
         elif op == "ite":
-            v = ev(args[1] if ev(args[0], asg, memo) else args[2], asg, memo)
+            v = ev(args[1] if evb(args[0], asg, memo) else args[2], asg, memo)
         elif op in ("=", "iff", "distinct"):
             x, y = ev(args[0], asg, memo), ev(args[1], asg, memo)
-            if isinstance(x, bool) and isinstance(y, bool):
-                v = x == y
+            if isinstance(x, bool) or isinstance(y, bool):
+                v = truth(x) == truth(y)
             elif x == y:
                 v = True
             elif x[0] == "k" and y[0] == "k":
@@ -1918,6 +1963,7 @@ def check_bool(chk, s, param):
         return v
 
     why = None
+    asg_now = [{}]
     for depth in range(1, BOOL_DEPTH + 1):
         # the nodes within depth of a or b are opened, the others are atoms
         # (one treatment per node, so a node met twice is one atom)
@@ -1932,9 +1978,12 @@ def check_bool(chk, s, param):
         stack, leaves, why = [{}], 0, None
         while stack and why is None:
             asg = stack.pop()
+            asg_now[0] = asg
             try:
                 va = ev(s.a, asg, {})
                 vb = ev(s.b, asg, {})
+                if isinstance(va, bool) != isinstance(vb, bool):
+                    va, vb = truth(va), truth(vb)
             except NeedAtom as e:
                 for val in (False, True):
                     d = dict(asg)

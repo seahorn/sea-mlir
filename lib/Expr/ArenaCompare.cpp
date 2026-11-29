@@ -223,8 +223,10 @@ Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
                    const std::string &logPrefix) {
   Comparison c;
   c.base = rwbench::run(efac, bases, root, 1, &c.baseOut, opts);
-  if (!runArena(efac, root, c.arena, logPrefix))
-    c.verdict = "log-error";
+  if (!runArena(efac, root, c.arena, logPrefix)) {
+    c.verdict = "log-error"; // the message is on stderr; nothing to compare
+    return c;
+  }
   c.arenaAfter = rwbench::opCounts(c.arena.out);
   c.baseCone = coneCountersOf(efac, c.baseOut);
   if (c.verdict.empty())
@@ -271,6 +273,8 @@ Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
 
 void print(llvm::raw_ostream &os, const Comparison &c, llvm::StringRef p) {
   os << p << "verdict: " << c.verdict << "\n";
+  if (c.verdict == "log-error")
+    return;
   os << p << "base-seconds: " << secs(c.base.median())
      << " fired=" << c.base.stats.rulesFired
      << " calls=" << c.base.stats.ruleCalls << "\n";
