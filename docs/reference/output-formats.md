@@ -93,7 +93,7 @@ The main lines of `sea-vc`:
 | `assume.memhavoc-null-noop: vc sites=<n>` | `--lower`: memhavocs whose pointer may be null, guarded so that the VC runs them only when it is not, or of a fresh object or null and dropped (`sea-drop-fresh-memhavoc`); both rest on `--memhavoc-null=noop` (under `=error` neither happens) |
 | `assume.ptrint-provenance: select=<n> mask=<n>` | `--ptr-int-idiom`: pointer selects written through integers that `sea-ptr-int-idiom` made pointer selects, by form; each result has the object of the pointer that went through the integer, which rests on the assumption that the round trip keeps it ([the pointer sort](../design/PtrSort.md#removing-the-ptr-int-idiom)); not discharged |
 | `assume.ptr-meta-intact: unchecked=<n> loads=<n>` | the fat-pointer lowering: `unchecked` `sea.ptr.base` / `sea.ptr.dereferenceable` of pointers loaded from memory (of `loads` pointer loads) read the offset and size stored with the cell without checking that they belong to the loaded address; an integer store or a pointer store over part of a stored pointer leaves the old ones, and a cell no pointer was stored to has free ones. `--ptr-meta-addr=check` checks it for the `--check-inb` bounds checks ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
-| `assume.ptr-int-copy-inb: checked=<n> int-loads=<n> partial-ptr-writes=<n>` | `--ptr-meta-addr=check`: `checked` bounds checks of `--check-inb` compared a loaded pointer's address with the address its metadata belongs to; bytes of a pointer far outside its object can equal that address, so the checks rest on the assumption that pointer bytes reaching another pointer's cell other than whole come from pointers in their object or one past their end. Only when the program has `int-loads` integer loads from a pointer-holding memory and an integer write into one, or `partial-ptr-writes` pointer stores / memmoves into one with `align` below the pointer's size (syntactic); not discharged ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
+| `assume.ptr-int-copy-inb: checked=<n> int-loads=<n> partial-ptr-writes=<n>` | `--ptr-meta-addr=check`: `checked` bounds checks of `--check-inb` compared a loaded pointer's address with the address its metadata belongs to; bytes of a pointer far outside its object can equal that address, so the checks rest on the assumption that pointer bytes reaching another pointer's cell other than whole come from pointers in their object or one past their end. Only when the program has `int-loads` integer loads from a pointer-holding memory and an integer write into one, or `partial-ptr-writes` pointer stores / memmoves into one that may cover part of a stored pointer (no `align` or one below the pointer's size, or a memmove length that is not a constant multiple of it) (syntactic); not discharged ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
 | `assume.memhavoc-null-noop: uses=<n>` | after `replay.original:` (and in `sea-run`): memhavocs of the null pointer the run executed as no-ops, an open semantics decision (`--memhavoc-null`) |
 | `assume.addr0-is-null: uses=<n>` | after `replay.original:` (and in `sea-run`): steps of the run that rested on the assumption that address 0 is null; only when there are any |
 | `replay.original: status= at= match= nondets= cells= defaulted= unmapped= [box-all-false=(<k>..)]` | `--replay-original`, `sat`: the input program before any pass, run on the model's inputs (with `--ptr-int-idiom`: the program after `sea-ptr-int-idiom`, since the input before it cannot run abstractly); `match=yes` if it fails the same assertion ([below](#replay-on-the-original-program)); `box-all-false`: the first false index of the first false `sea.box.all` of that run |
@@ -361,7 +361,7 @@ for the check jobs (`--check-align`, `--check-ptr-index`,
 check-inb: checks=<n> static=<n> left=<n> zero-length=<n>
 check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>)
 check-inb.split: folded=<n> parts=<n> trivial=<n> to-solve=<n>
-check-inb.ptr-meta: addr=check checked=<n> unchecked=<n>   (--ptr-meta-addr=check only)
+check-inb.ptr-meta: addr=check checked=<n> unchecked=<n> aligned-ptr-writes=<n>   (--ptr-meta-addr=check only)
 check-inb-dir: <path>                       (a kept directory only)
 check-inb.manifest: <path> parts=<k>        (--vcgen-only only)
 check-inb.part: <i> id=<check id> at=<loc> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc>]
@@ -384,9 +384,11 @@ loaded from memory without the address check (`--ptr-meta-addr=off`, the
 default), and `ptr-int-copy-inb` when a check compared the address
 (`--ptr-meta-addr=check`) and the program has an integer load from a
 pointer-holding memory and an integer write into one, or a pointer store
-or memmove into one that may cover part of a stored pointer. `check-inb.ptr-meta` counts, with `--ptr-meta-addr=check`, the
-checks of loaded pointers that check the metadata's address and the
-program's own queries that do not. `result` is the part's
+or memmove into one that may cover part of a stored pointer.
+`check-inb.ptr-meta` counts, with `--ptr-meta-addr=check`, the checks of
+loaded pointers that check the metadata's address and the program's own
+queries that do not, and the pointer writes whose `align` says they
+cover whole pointer cells. `result` is the part's
 `result:` (`error` or `inconclusive` for a part that ended with status 1,
 2, 5, 6 or 4, whose own `result:` is `unknown` after a solver `sat`);
 `other` counts those. A part whose run failed a premise
@@ -397,7 +399,7 @@ part too, the same) and prints `result: unknown`. In jsonl the records are
 `check-inb`, `check-inb.solver` (solver, reason, ro_arrays (`uf` or `array`),
 ro_arrays_reason (`default`, `--ro-arrays` or `--z3-logic`)),
 `check-inb.split` (folded, parts, trivial, to_solve),
-`check-inb.ptr-meta` (addr, checked, unchecked),
+`check-inb.ptr-meta` (addr, checked, unchecked, aligned_ptr_writes),
 `check-inb-dir` (path), `check-inb.manifest` (path,
 parts), `check-inb.part`, `premise` (the part's fields and `part`),
 `check-inb.parts`, `check-inb.part-diags`

@@ -57,7 +57,7 @@
 // OWN: check-inb.ptr-meta: addr=check checked=1 unchecked=1
 // OWN: check-inb.discharges: a-inb a-sep a-null a-nowrap under={{.*}}ptr-meta-intact
 // RUN: sea-vc %t/intact.mlir --lower | FileCheck %s --check-prefix=VC
-// VC: assume.ptr-meta-intact: unchecked=1 loads=1
+// VC: assume.ptr-meta-intact: unchecked=1 loads=1{{$}}
 //
 // Off names ptr-meta-intact also without any integer write. overlap2: a
 // stored at c + 4, then r at c (no align): r's store covers half of a's

@@ -148,8 +148,9 @@ rules in docs/agents/rules.md, "IR handles").
   a third companion, the address the metadata belongs to, checked by the
   `--check-inb` bounds checks, which then rest on ptr-int-copy-inb when
   pointer bytes can reach another pointer's cell other than whole: an
-  integer load and write of pointer memory, or a pointer write with
-  `align` below the pointer's size);
+  integer load and write of pointer memory, or a pointer store / memmove that
+  may cover part of a stored pointer (`align` absent or below the pointer's
+  size, memmove length not a constant multiple of it));
   `sea-lower-ptr-index` (`sea.ptr.index`, explicit GEP pointer arithmetic with trusted no-wrap flags, -> mul / add / ptr.add, flags dropped; standalone only: the VC encodes the op as a PTR_INDEX node, docs/design/PtrIndex.md),
   `sea-check-ptr-index` (paranoid job: assert every used GEP no-wrap promise, docs/design/PtrIndex.md section 6; `sea-vc --check-ptr-index`),
   `sea-check-inb` (the A-INB discharge job's instrumentation: a bounds

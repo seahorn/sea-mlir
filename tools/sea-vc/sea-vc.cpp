@@ -294,7 +294,9 @@ static cl::opt<sea::PtrMetaAddr> ptrMetaAddrOpt(
                    "pointers in their object or one past their end) when "
                    "the program has an integer load and an integer write of "
                    "a pointer-holding memory, or a pointer store / memmove "
-                   "into one with align below the pointer's size, "
+                   "into one that may cover part of a stored pointer (no "
+                   "align or align below the pointer's size, or a memmove "
+                   "length that is not a constant multiple of it), "
                    "`assume.ptr-int-copy-inb: checked=<n> int-loads=<n> "
                    "partial-ptr-writes=<n>`")),
     cl::init(sea::PtrMetaAddr::Off));
@@ -4318,8 +4320,11 @@ OUTPUT (stdout, `key: value` lines):
                                   with int-loads integer loads from a
                                   pointer-holding memory and an integer
                                   write into one, or partial-ptr-writes
-                                  pointer stores / memmoves into one with
-                                  align below the pointer's size; not
+                                  pointer stores / memmoves into one that
+                                  may cover part of a stored pointer (no
+                                  align or align below the pointer's size,
+                                  or a memmove length that is not a
+                                  constant multiple of it); not
                                   discharged)
   assume.memhavoc-null-noop: vc sites=<n>   (n > 0: --lower of an abstract
                                   program guarded or dropped n memhavocs
