@@ -21,9 +21,15 @@
 //  - guards: ranks under replace (raised, never a cycle), the cycle guard
 //    without paranoid mode, sorts across replace / setSort, the export
 //    memo across calls (each node exported once), root slots;
-//  - notrace: a rejected speculation leaves the export and the order keys of
-//    the surviving nodes unchanged; a committed one gives keys independent
-//    of rejected work;
+//  - notrace: a rejected speculation leaves the export and the term keys of
+//    the surviving nodes unchanged; the term order of the nodes after a
+//    commit does not depend on rejected work;
+//  - termorder: the term order is a function of the terms (two creation
+//    orders give one order; declarations of one name and two sorts, -1 and
+//    255 as written are distinct; congruent nodes are one term, ordered by
+//    id); a patch makes the keys above it stale, reported once, and the new
+//    key is that of the new term; operators and leaf names decide first (a
+//    rewrite deep below does not change such an order);
 //  - log: every line is JSON, d / e / x / q as documented;
 //  - static: a replace without a Reason does not compile (detection idiom,
 //    static_assert: this file would not build otherwise).
@@ -335,15 +341,14 @@ void testHashcons() {
   B.importRoot(u); // root 2
   NodeId na = B.import(a), nb = B.import(b), nu = B.import(u), nv = B.import(v),
          nr = B.import(r), nw = B.import(w);
-  uint32_t keyV = A.orderKey(nv), keyW = A.orderKey(nw);
-  CHECK(keyV < A.orderKey(nu) && keyW < A.orderKey(nr), "import order");
+  CHECK(nv.v < nu.v && nw.v < nr.v, "import order");
   size_t before = text.size();
   A.replace(na, nb, Reason(kTest));
   // replace does not merge: u = ~b is now a second node of v's structure
   CHECK(A.alive(nu) && A.alive(nr) && A.stats().merges == 0,
         "replace leaves the duplicates");
   VERIFY(A);
-  // u = ~b merges into v (smaller key), then r = v & v into w
+  // u = ~b merges into v (smaller id), then r = v & v into w
   CHECK(A.hashcons() == 2, "two merges: " << A.stats().merges);
   VERIFY(A);
   CHECK(!A.alive(nu) && !A.alive(nr), "u and r merged away");
@@ -353,8 +358,6 @@ void testHashcons() {
   CHECK(A.rootAtStart(1) == nr && A.rootAtStart(2) == nu, "roots at start");
   CHECK(A.fanout(nw) == 2 && A.fanout(nv) == 3,
         "fanouts: w = two roots; v = two edges of w + root 2");
-  CHECK(A.orderKey(nv) == keyV && A.orderKey(nw) == keyW,
-        "survivors keep their keys");
   CHECK(A.hashcons() == 0, "a fixpoint: the second pass finds nothing");
   os.flush();
   llvm::StringRef steps = llvm::StringRef(text).substr(before);
@@ -658,6 +661,16 @@ void testFuzz(unsigned seeds) {
         if (A.arity(x) == 2)
           (void)A.mkAppShared(A.op(x), {A.arg(x, 0), A.arg(x, 1)});
       }
+      if (rnd(2) == 0) {
+        // term keys cached between patches (verify: a cached key is the
+        // hash of its node over its current arguments); the order is
+        // antisymmetric
+        NodeId x = live(), y = live();
+        (void)A.termKey(x);
+        if (A.termCompare(x, y) != -A.termCompare(y, x) ||
+            (A.termLess(x, y) == A.termLess(y, x) && x != y))
+          fail("term order not antisymmetric", "");
+      }
       std::string v = A.verify();
       if (!v.empty())
         fail("verify", v);
@@ -665,6 +678,13 @@ void testFuzz(unsigned seeds) {
     A.hashcons();
     if (A.hashcons() != 0)
       fail("final hashcons not idempotent", "");
+    // no two live nodes are congruent now: the term order tells every pair
+    // apart
+    for (uint32_t i = 0; i < A.size() && !bad; ++i)
+      for (uint32_t j = i + 1; j < A.size() && !bad; ++j)
+        if (A.alive(NodeId(i)) && A.alive(NodeId(j)) &&
+            A.termCompare(NodeId(i), NodeId(j)) == 0)
+          fail("two distinct terms compare equal", std::to_string(i));
     for (uint32_t i = 0; i < A.size(); ++i) {
       NodeId f = A.find(NodeId(i));
       if (f.valid() && !A.alive(f))
@@ -677,25 +697,25 @@ void testFuzz(unsigned seeds) {
   llvm::outs() << "test: fuzz ok (" << seeds << " seeds)\n";
 }
 
-/// The rank of every live committed node's key among them (order only).
-std::vector<std::pair<uint32_t, uint32_t>> ranks(const Arena &A) {
-  std::vector<std::pair<uint32_t, uint32_t>> keyed;
+/// The live committed nodes in the term order.
+std::vector<NodeId> byTermOrder(const Arena &A) {
+  std::vector<NodeId> ns;
   for (uint32_t i = 0; i < A.size(); ++i)
     if (A.alive(NodeId(i)) && !A.tentative(NodeId(i)))
-      keyed.push_back({A.orderKey(NodeId(i)), i});
-  std::sort(keyed.begin(), keyed.end());
-  return keyed;
+      ns.push_back(NodeId(i));
+  std::sort(ns.begin(), ns.end(),
+            [&](NodeId a, NodeId b) { return A.termLess(a, b); });
+  return ns;
 }
 
-/// The live nodes' structures in key order, printed (ids differ between
-/// arenas; structures do not).
+/// The live nodes' structures in the term order, printed (ids differ
+/// between arenas; structures do not).
 std::string structureByKey(const Arena &A, ExprBridge &B) {
   std::string s;
   llvm::raw_string_ostream os(s);
-  for (auto [key, id] : ranks(A)) {
-    (void)key;
+  for (NodeId n : byTermOrder(A)) {
     std::ostringstream e;
-    e << *B.exportNode(NodeId(id));
+    e << *B.exportNode(n);
     os << e.str() << "\n";
   }
   return os.str();
@@ -709,9 +729,9 @@ void testNoTrace() {
   ExprBridge B(A, f);
   for (const Expr &e : in)
     B.importRoot(e);
-  std::vector<uint32_t> keys;
+  std::vector<uint64_t> keys;
   for (uint32_t i = 0; i < A.size(); ++i)
-    keys.push_back(A.orderKey(NodeId(i)));
+    keys.push_back(A.termKey(NodeId(i)));
   const uint32_t alive = A.numAlive();
   NodeId s = B.import(in.back()); // x + y
   NodeId x = A.arg(s, 0), y = A.arg(s, 1);
@@ -723,15 +743,16 @@ void testNoTrace() {
     CHECK(hit == s && !A.tentative(hit), "a hit is the existing node");
     NodeId c2 = A.mkApp(Op::BMul, {c1, A.mkNum(mpz_class(3L), 8)});
     NodeId c3 = A.mkApp(Op::Concat, {c2, hit});
-    CHECK(A.tentative(c1) && A.tentative(c3) && A.orderKey(c3) == Arena::kNoKey,
-          "candidates are tentative, without keys");
+    CHECK(A.tentative(c1) && A.tentative(c3), "candidates are tentative");
+    CHECK(A.termCompare(c1, s) != 0 && A.termKey(c3) != 0,
+          "candidates have term keys of their own");
     spec.reject();
   }
   VERIFY(A);
   CHECK(A.numAlive() == alive, "reject removes every candidate");
   for (uint32_t i = 0; i < keys.size(); ++i)
     if (A.alive(NodeId(i)))
-      CHECK(A.orderKey(NodeId(i)) == keys[i], "key of " << i << " changed");
+      CHECK(A.termKey(NodeId(i)) == keys[i], "key of " << i << " changed");
   {
     Arena::Speculation spec(A); // dropped without commit: rejected
     A.mkApp(Op::BSub, {x, y});
@@ -780,6 +801,98 @@ void testNoTrace() {
   CHECK(!plain.empty() && plain == withJunk,
         "order of keys depends on rejected work");
   llvm::outs() << "test: notrace ok\n";
+}
+
+// The term order (Arena::termKey / termCompare / termLess): a function of
+// the terms, not of creation order, kept current across patches.
+void testTermOrder() {
+  // one set of terms, leaves and roots made in two orders: the same order
+  auto build = [](bool reversed, std::string &shape) {
+    ExprFactory f;
+    Expr x, y, z;
+    if (reversed) {
+      z = bv(f, "z", 8), y = bv(f, "y", 8), x = bv(f, "x", 8);
+    } else {
+      x = bv(f, "x", 8), y = bv(f, "y", 8), z = bv(f, "z", 8);
+    }
+    std::vector<Expr> roots = {
+        mk<BADD>(x, mk<BMUL>(y, z)), mk<EQ>(mk<BAND>(z, x), num(f, 3, 8)),
+        mk<BXOR>(y, num(f, -1, 8)), mk<BXOR>(y, num(f, 255, 8))};
+    if (reversed)
+      std::reverse(roots.begin(), roots.end());
+    Arena A;
+    ExprBridge B(A, f);
+    for (const Expr &e : roots)
+      B.importRoot(e);
+    shape = structureByKey(A, B);
+  };
+  std::string s1, s2;
+  build(false, s1);
+  build(true, s2);
+  CHECK(!s1.empty() && s1 == s2, "the term order depends on creation order:\n"
+                                     << s1 << "--\n"
+                                     << s2);
+
+  ExprFactory f;
+  Expr x = bv(f, "x", 8), y = bv(f, "y", 8), w = bv(f, "w", 8);
+  Expr xs = op::bv::bvConst(mkTerm<std::string>("x", f), 16);
+  Arena A;
+  A.setParanoid(true);
+  ExprBridge B(A, f);
+  NodeId nx = B.import(x), nxs = B.import(xs);
+  CHECK(A.termCompare(nx, nxs) != 0, "two declarations of x are one leaf");
+  NodeId m1 = B.import(num(f, -1, 8)), m255 = B.import(num(f, 255, 8));
+  CHECK(A.termCompare(m1, m255) != 0, "-1 and 255 as written are one term");
+  // congruent nodes (not merged): one term; termLess by id
+  NodeId ny = B.import(y);
+  NodeId s1n = A.mkApp(Op::BAdd, {nx, ny}), s2n = A.mkApp(Op::BAdd, {nx, ny});
+  NodeId u1 = A.mkApp(Op::BNot, {s1n}), u2 = A.mkApp(Op::BNot, {s2n});
+  CHECK(A.termCompare(u1, u2) == 0 && A.termLess(u1, u2) && !A.termLess(u2, u1),
+        "congruent nodes: one term, ordered by id");
+  // a patch below a node changes its term key to that of its new term;
+  // the stale events name the nodes above the patch once
+  NodeId root = A.mkApp(Op::BAnd, {u1, ny});
+  A.addRoot(root);
+  (void)A.termKey(root);
+  std::vector<NodeId> ev;
+  A.setStaleWatch(&ev);
+  NodeId nw = B.import(w);
+  A.replace(nx, nw, Reason(kTest)); // s1n, s2n patched
+  VERIFY(A);
+  CHECK(ev.size() == 5,
+        "stale events: s1, s2, u1, u2 and the root (got " << ev.size() << ")");
+  A.replace(ny, nw, Reason(kTest)); // every key above is stale already
+  CHECK(ev.size() == 5, "a stale node is reported again");
+  A.setStaleWatch(nullptr);
+  {
+    Arena C;
+    ExprBridge D(C, f);
+    NodeId r = D.import(mk<BAND>(mk<BNOT>(mk<BADD>(w, w)), w));
+    CHECK(C.termKey(r) == A.termKey(root),
+          "the key after the patches is not the key of the new term");
+  }
+  VERIFY(A);
+  // the top first: p = ~(deep) and q = -(deep') compare as their operators
+  // do, and a rewrite deep below p does not change that
+  {
+    Arena C;
+    C.setParanoid(true);
+    ExprBridge D(C, f);
+    NodeId cx = D.import(x), cy = D.import(y), cw = D.import(w);
+    NodeId d1 = C.mkApp(Op::BMul, {cw, C.mkApp(Op::BNeg, {cw})});
+    NodeId d2 = C.mkApp(Op::BAdd, {cw, C.mkApp(Op::BNot, {cw})});
+    NodeId p = C.mkApp(Op::BNot, {d1}), q = C.mkApp(Op::BNeg, {d2});
+    C.addRoot(C.mkApp(Op::BAnd, {p, q}));
+    const bool before = C.termLess(p, q);
+    CHECK(before == (Op::BNot < Op::BNeg), "the operator does not decide");
+    C.replace(cw, C.mkApp(Op::BAdd, {cx, cy}), Reason(kTest));
+    CHECK(C.termLess(p, q) == before,
+          "a rewrite deep below changed the order of p and q");
+    CHECK(C.termLess(cx, cy) && !C.termLess(cy, cx),
+          "leaves are not ordered by name");
+    VERIFY(C);
+  }
+  llvm::outs() << "test: termorder ok\n";
 }
 
 void testLog() {
@@ -1072,6 +1185,19 @@ void testRules() {
       R2.run();
       CHECK(R2.stats().fired == 0, fam << ": not a fixpoint in the arena ("
                                        << R2.stats().fired << " firings)");
+      // the output read into a fresh arena: still a fixpoint (the order is
+      // a function of the terms)
+      std::vector<Expr> out = B.exportRoots();
+      Arena C;
+      ExprBridge D(C, f);
+      for (const Expr &e : out)
+        D.importRoot(e);
+      rw::PortScheduler fresh;
+      rw::Rewriter R3(C, rules, fresh);
+      R3.machine().setSortResolver([&](NodeId n) { return D.resolveSort(n); });
+      R3.run();
+      CHECK(R3.stats().fired == 0, fam << ": not a fixpoint under re-import ("
+                                       << R3.stats().fired << " firings)");
     }
   }
   // fanout events: x used by two sums; collecting one drops x to fanout 1
@@ -1311,6 +1437,7 @@ int main(int argc, char **argv) {
   testGuards();
   testFuzz(500);
   testNoTrace();
+  testTermOrder();
   testLog();
   testRules();
   llvm::outs() << "failures: " << failures << "\n";

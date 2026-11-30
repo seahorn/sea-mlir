@@ -37,6 +37,11 @@ public:
   virtual void atomText(uint64_t key, llvm::raw_ostream &os) const = 0;
   /// The name of foreign operator key \p key.
   virtual std::string opaqueName(uint64_t key) const = 0;
+  /// The identity of an Atom (\p op = Atom) or foreign operator (Opaque)
+  /// key for the term order (Arena::termKey): a text that does not depend on
+  /// the order in which the client met its leaves (a declaration's name and
+  /// sort). Default: the printed leaf, the operator's name.
+  virtual std::string leafIdentity(Op op, uint64_t key) const;
 };
 
 class ArenaLog {

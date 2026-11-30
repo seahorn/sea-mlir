@@ -63,7 +63,8 @@ RULE PROGRAMS (--rules <file>: the rule file, its hash must be the log
 header's "rules"): an e step with a rule id ("rid") is replayed as an
 instance of its rule: the program runs in check mode on a's current
 structure (pick reads the advice "adv"; search-only instructions are
-skipped; mk finds the defined node of that signature, it never builds;
+skipped; mk finds the defined node of that signature (a binary AC
+operator in either argument order), it never builds;
 result must be b's class), and its node registers must equal "bind". A
 builtin's step is checked by its class (and its label). The class runs
 too: it is the soundness check of the rule. --no-programs: classes only.
@@ -1305,9 +1306,15 @@ def class_num(chk, n):
 
 
 def lookup(chk, head, args):
-    """The class of the defined node head(args), or None."""
-    m = chk.sigtab.get((head,) + tuple(chk.find(a) for a in args))
-    return None if m is None else m
+    """The class of the defined node head(args), or None. A binary
+    associative-commutative operator (ASSOC) matches either argument order:
+    the arena's mk orders the two arguments by its term order, which the
+    log does not carry, and op(x, y) = op(y, x) holds for each of them."""
+    cs = tuple(chk.find(a) for a in args)
+    m = chk.sigtab.get((head,) + cs)
+    if m is None and len(cs) == 2 and head[0] in ASSOC:
+        m = chk.sigtab.get((head,) + cs[::-1])
+    return m
 
 
 # the instructions that only search (the checker reads the advice instead)

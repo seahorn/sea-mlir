@@ -263,7 +263,7 @@ Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
     c.fixpointFired = again.stats.fired;
     c.fixpointRules = again.stats.perRule;
   }
-  // the arena re-run on an output until it fires nothing (fresh order keys
+  // the arena re-run on an output until it fires nothing (a fresh import
   // each time; at most 8 runs): order-cascade if both outputs meet there
   auto settle = [&](Expr e, unsigned &runs) {
     for (runs = 0; runs < 8; ++runs) {

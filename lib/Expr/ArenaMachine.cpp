@@ -24,6 +24,25 @@ namespace expr {
 namespace arena {
 namespace rw {
 
+bool orderLess(const Arena &A, NodeId x, NodeId y) {
+  const bool nx = A.op(x) == Op::Num, ny = A.op(y) == Op::Num;
+  if (nx || ny)
+    return !nx && ny;
+  return A.termLess(x, y);
+}
+
+bool linearSwap(const Arena &A, llvm::ArrayRef<NodeId> P,
+                llvm::ArrayRef<NodeId> N, const mpz_class &d, unsigned w) {
+  mpz_class m, nd;
+  mpz_ui_pow_ui(m.get_mpz_t(), 2, w);
+  mpz_fdiv_r(nd.get_mpz_t(), mpz_class(m - d).get_mpz_t(), m.get_mpz_t());
+  if (nd != d)
+    return nd < d;
+  return std::lexicographical_compare(
+      N.begin(), N.end(), P.begin(), P.end(),
+      [&](NodeId x, NodeId y) { return orderLess(A, x, y); });
+}
+
 namespace {
 struct CodeInfo {
   const char *name;
@@ -644,7 +663,7 @@ bool Machine::exec(size_t pc) {
         return false;
       break;
     case Code::KeyLt:
-      if (!(m_A.orderKey(m_n[x[0]]) < m_A.orderKey(m_n[x[1]])))
+      if (!m_A.termLess(m_n[x[0]], m_n[x[1]]))
         return false;
       break;
     case Code::Mk: {
@@ -661,6 +680,12 @@ bool Machine::exec(size_t pc) {
         m_n[x[0]] = args[0];
         break;
       }
+      // a binary AC node in the order the AC builtins give (the term order,
+      // a numeral last), so a right-hand side meets the normal form of its
+      // AC node when one exists; the checker's mk finds either order
+      if (opInfo(I.op).ac && args.size() == 2 &&
+          orderLess(m_A, args[1], args[0]))
+        std::swap(args[0], args[1]);
       uint64_t param = 0, hi = 0, lo = 0, w = 0;
       if (I.op == Op::Extract) {
         if (I.params.size() != 2 || !small(m_i[I.params[0]], hi) ||
@@ -733,6 +758,26 @@ void Rewriter::wakeUsers(NodeId changed, llvm::ArrayRef<NodeId> users,
   }
 }
 
+void Rewriter::flushStaleEvents() {
+  // a node's term key changed with its arguments' identities unchanged: the
+  // users that order their arguments by the term order may be out of order
+  // (checking the order here first was slower than waking: most such users
+  // are AC nodes and equations whose rules are cheap to match)
+  for (size_t i = 0; i < m_staleEvents.size(); ++i) {
+    const NodeId x = m_staleEvents[i];
+    if (!m_A.alive(x))
+      continue;
+    for (auto [u, slot] : m_A.users(x)) {
+      (void)slot;
+      if (m_A.alive(u) && m_wake.any[size_t(m_A.op(u))]) {
+        ++m_stats.woken;
+        m_sched.woken(m_A, u);
+      }
+    }
+  }
+  m_staleEvents.clear();
+}
+
 void Rewriter::flushFanoutEvents() {
   for (size_t i = 0; i < m_fanoutEvents.size(); ++i) {
     NodeId n = m_fanoutEvents[i];
@@ -791,6 +836,7 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
     }
     wakeUsers(out, users, /*all=*/false);
   }
+  flushStaleEvents();
   m_stats.gainTotal += gain;
   if (check) {
     m_stats.gainChecks += as.size(); // a group: one recount, its roots
@@ -846,40 +892,46 @@ uint64_t nestOf(const Arena &A, NodeId v) {
   return k;
 }
 
-/// a node's part of the potential's order component, the order keys given
-/// by \p key
-template <class KeyFn>
-uint64_t orderOf(const Arena &A, NodeId v, KeyFn key) {
+/// a node's part of the potential's order component
+uint64_t orderOf(const Arena &A, NodeId v) {
   const Op op = A.op(v);
   uint64_t m = 0;
+  auto less = [&](NodeId x, NodeId y) { return orderLess(A, x, y); };
   if (opInfo(op).ac) {
-    uint32_t prev = 0;
-    bool havePrev = false;
-    for (NodeId a : A.args(v)) {
-      // the AC builtins put the folded numeral last
-      const uint32_t k = A.op(a) == Op::Num ? Arena::kNoKey : key(a);
-      if (havePrev && k < prev)
+    auto as = A.args(v);
+    for (size_t i = 1; i < as.size(); ++i)
+      if (less(as[i], as[i - 1]))
         ++m;
-      prev = k, havePrev = true;
-    }
   } else if (op == Op::Eq && A.arity(v) == 2) {
-    // bv.eq.linear and bv.eq.order put the side whose terms (a sum's
-    // arguments, else the side; a numeral last) come first by key on the left
-    auto terms = [&](NodeId x, llvm::SmallVectorImpl<uint32_t> &t) {
+    // bv.eq.order puts the side that comes first in the order on the left;
+    // bv.eq.linear, with terms on both sides, keeps the constant on the left
+    // and orients by linearSwap, else puts the terms on the left
+    auto terms = [&](NodeId x, llvm::SmallVectorImpl<NodeId> &t, mpz_class &c) {
       if (A.op(x) == Op::BAdd) {
         for (NodeId y : A.args(x))
           if (A.op(y) != Op::Num)
-            t.push_back(key(y));
+            t.push_back(y);
+          else
+            c = c + A.numValue(y);
+      } else if (A.op(x) == Op::Num) {
+        c = c + A.numValue(x);
       } else {
-        t.push_back(A.op(x) == Op::Num ? Arena::kNoKey : key(x));
+        t.push_back(x);
       }
-      std::sort(t.begin(), t.end());
+      sortByRuns(t, less);
     };
-    llvm::SmallVector<uint32_t, 8> l, r;
-    terms(A.arg(v, 0), l);
-    terms(A.arg(v, 1), r);
-    if (std::lexicographical_compare(r.begin(), r.end(), l.begin(), l.end()))
-      ++m;
+    const NodeId a = A.arg(v, 0), b = A.arg(v, 1);
+    const Sort s = A.sort(a);
+    const bool linear = A.op(a) == Op::BAdd || A.op(b) == Op::BAdd ||
+                        A.op(a) == Op::Num || A.op(b) == Op::Num;
+    llvm::SmallVector<NodeId, 8> l, r;
+    mpz_class cl(0L), cr(0L);
+    terms(a, l, cl);
+    terms(b, r, cr);
+    if (linear && s.isBv() && !l.empty() && !r.empty())
+      m += linearSwap(A, l, r, cl - cr, s.width()) || cr != 0;
+    else if (!linear || r.empty() != l.empty())
+      m += l.empty() || (!linear && less(b, a));
   }
   return m;
 }
@@ -1048,9 +1100,10 @@ CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
   // the order component, for a single root whose replacement is not ranked
   // above it: no rank changes, the users of the root (whose order may
   // change) rank above every freed and kept node, so the lowest changed
-  // rank among those decides. The kept nodes' keys are the ones the commit
-  // gives (Arena::assignKeys: post-order from the replacement through
-  // tentative nodes, arguments left to right).
+  // rank among those decides. The term order is a function of the terms: a
+  // node's place in it changes only if the node's cone holds a root, and
+  // such a node ranks above the root, so the kept nodes are compared by
+  // their own terms and the other nodes up to the root's rank keep theirs.
   // ranks: no rank changes if no replacement ranks above its root (a
   // root's users rank above it, and replace raises only a user ranked no
   // higher than its new argument)
@@ -1058,37 +1111,11 @@ CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
     if (m_A.rank(outs[i]) > m_A.rank(as[i]))
       d.ranksKnown = false;
   if (as.size() == 1 && d.ranksKnown) {
-    llvm::DenseMap<uint32_t, uint32_t> pkey;
-    uint32_t next = m_A.nextOrderKey();
-    if (m_A.tentative(outs[0])) {
-      llvm::SmallVector<std::pair<uint32_t, uint32_t>, 32> walk;
-      walk.push_back({outs[0].v, 0});
-      while (!walk.empty()) {
-        auto &[m, i] = walk.back();
-        if (pkey.count(m)) {
-          walk.pop_back();
-          continue;
-        }
-        if (i < m_A.arity(NodeId(m))) {
-          const NodeId c = m_A.arg(NodeId(m), i++);
-          if (m_A.tentative(c))
-            walk.push_back({c.v, 0}); // invalidates m, i
-          continue;
-        }
-        pkey[m] = next++;
-        walk.pop_back();
-      }
-    }
-    auto keyAfter = [&](NodeId x) {
-      auto it = pkey.find(x.v);
-      return it == pkey.end() ? m_A.orderKey(x) : it->second;
-    };
-    auto keyNow = [&](NodeId x) { return m_A.orderKey(x); };
     std::map<uint32_t, int64_t> byRank;
     for (uint32_t x : kept)
-      byRank[m_A.rank(NodeId(x))] += int64_t(orderOf(m_A, NodeId(x), keyAfter));
+      byRank[m_A.rank(NodeId(x))] += int64_t(orderOf(m_A, NodeId(x)));
     for (uint32_t x : freed)
-      byRank[m_A.rank(NodeId(x))] -= int64_t(orderOf(m_A, NodeId(x), keyNow));
+      byRank[m_A.rank(NodeId(x))] -= int64_t(orderOf(m_A, NodeId(x)));
     for (auto [r, k] : byRank) {
       (void)r;
       if (k) {
@@ -1098,12 +1125,16 @@ CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
     }
   }
   v.rank = m_A.rank(as.front());
-  v.orderKey = m_A.orderKey(as.front());
+  v.termKey = m_A.termKey(as.front());
   v.roots = unsigned(as.size());
   return v;
 }
 
 void Rewriter::tryRules(NodeId n) {
+  // the term keys of n's cone are current from here on: a later patch below
+  // n makes a key on the way stale and wakes n (flushStaleEvents), also when
+  // n's rules read the order two levels down
+  (void)m_A.termKey(n);
   llvm::SmallVector<unsigned, 16> cands;
   m_sched.candidates(m_A, m_rules, n, cands);
   if (m_sched.costs())
@@ -1151,8 +1182,8 @@ void Rewriter::tryRules(NodeId n) {
 void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
   // each candidate is built in a speculation, costed and rejected; the
   // policy chooses by index; the winner is built again (deterministic) and
-  // committed. Order keys are given at commit, so exploration order does
-  // not show in the result.
+  // committed. The term order is a function of the terms, so exploration
+  // order does not show in the result.
   llvm::SmallVector<Candidate, 4> cs;
   llvm::SmallVector<CandidateView, 4> views;
   llvm::SmallVector<const char *, 4> labels;
@@ -1244,7 +1275,7 @@ void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
   auto shared = [&](NodeId n) {
     return m_A.op(n) == Op::BAdd && m_A.fanout(n) > 1;
   };
-  // the shared sums of the roots' cones, by order key (deterministic)
+  // the shared sums of the roots' cones, by term key (deterministic)
   std::vector<uint8_t> seen(m_A.size(), 0);
   std::vector<NodeId> stack, sums;
   for (unsigned i = 0; i < m_A.numRoots(); ++i)
@@ -1261,9 +1292,8 @@ void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
       stack.push_back(a);
   }
   std::sort(sums.begin(), sums.end(), [&](NodeId a, NodeId b) {
-    return m_A.orderKey(a) != m_A.orderKey(b)
-               ? m_A.orderKey(a) < m_A.orderKey(b)
-               : a.v < b.v;
+    const uint64_t ka = m_A.termKey(a), kb = m_A.termKey(b);
+    return ka != kb ? ka < kb : m_A.termLess(a, b);
   });
   // the costed candidates of a user, built once per phase: each one's gain
   // alone and the fanout its commit leaves to the user's shared-sum
@@ -1605,8 +1635,10 @@ unsigned Rewriter::groupPhase() {
 void Rewriter::run() {
   std::vector<NodeId> surv;
   m_A.setFanoutWatch(1, &m_fanoutEvents);
+  m_A.setStaleWatch(&m_staleEvents);
   m_stats.merged += m_A.hashcons(&surv); // a check on hash-consed input
   m_fanoutEvents.clear();
+  m_staleEvents.clear();
   m_sched.start(m_A);
   for (;;) {
     for (NodeId n = m_sched.next(m_A); n.valid(); n = m_sched.next(m_A)) {
@@ -1639,9 +1671,11 @@ void Rewriter::run() {
       }
       wakeUsers(s, users, /*all=*/true);
     }
+    flushStaleEvents();
     flushFanoutEvents();
   }
   m_A.setFanoutWatch(1, nullptr);
+  m_A.setStaleWatch(nullptr);
   m_stats.overBudget += m_M.takeOverBudget();
 }
 
@@ -1652,7 +1686,7 @@ void Rewriter::run() {
 void PortScheduler::push(const Arena &A, NodeId n) {
   if (!A.alive(n) || done(n))
     return;
-  m_heap.push_back({A.rank(n), A.orderKey(n), n.v});
+  m_heap.push_back({A.rank(n), n.v});
   std::push_heap(m_heap.begin(), m_heap.end(), std::greater<Item>());
 }
 
@@ -1755,7 +1789,6 @@ Potential potentialOf(const Arena &A, NodeCost cost) {
   std::vector<NodeId> stack;
   for (unsigned i = 0; i < A.numRoots(); ++i)
     stack.push_back(A.root(i));
-  auto key = [&](NodeId x) { return A.orderKey(x); };
   while (!stack.empty()) {
     NodeId n = stack.back();
     stack.pop_back();
@@ -1783,7 +1816,7 @@ Potential potentialOf(const Arena &A, NodeCost cost) {
     const uint32_t r = A.rank(n);
     if (p.order.size() <= r)
       p.order.resize(r + 1, 0);
-    p.order[r] += orderOf(A, n, key);
+    p.order[r] += orderOf(A, n);
     for (NodeId a : A.args(n))
       stack.push_back(a);
   }

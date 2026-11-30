@@ -23,8 +23,9 @@
 // facts of the log), so an import after replace(a, b) links new parents to
 // b, not to a. If that chain ends at a killed node (kill, collect), the Expr
 // is imported again as a fresh node, equal to the old one by congruence.
-// Order keys are the import's post-order (roots in order, arguments left to
-// right), not Expr ids.
+// The bridge names the leaves for the arena's term order (leafIdentity: a
+// constant's name and sort), so term keys do not depend on Expr ids or on
+// the import order.
 //
 // Export rebuilds the Expr of a node bottom-up; a node that has an origin
 // (it was imported) and whose exported arguments are its origin's arguments
@@ -98,6 +99,7 @@ public:
   // LogNames
   void atomText(uint64_t key, llvm::raw_ostream &os) const override;
   std::string opaqueName(uint64_t key) const override;
+  std::string leafIdentity(Op op, uint64_t key) const override;
 
 private:
   struct OpHash {

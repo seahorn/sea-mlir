@@ -12,7 +12,7 @@
 // where it differs from the current rewriter.
 //
 // Term order: the current rewriter sorts AC arguments by Expr creation id
-// (BvRules.hh, "Term order"); these rules sort by the arena's order key. The
+// (BvRules.hh, "Term order"); these rules sort by the arena's term order. The
 // registered-bases-first order of a sum (BaseRegistry) has no arena
 // counterpart: the arena has no base flag.
 //
@@ -51,8 +51,15 @@ struct Term {
   int64_t pos;
 };
 
-bool keyLess(const Arena &A, NodeId a, NodeId b) {
-  return A.orderKey(a) < A.orderKey(b);
+/// the term order (Arena::termLess): a function of the terms, so normal
+/// forms do not depend on the history of the arena
+bool keyLess(const Arena &A, NodeId a, NodeId b) { return A.termLess(a, b); }
+
+/// a fixed order of proposals (a function of the terms, cheap: the term key
+/// first; not the rules' order): group phases sort all sums of the cone
+bool proposalLess(const Arena &A, NodeId a, NodeId b) {
+  const uint64_t ka = A.termKey(a), kb = A.termKey(b);
+  return ka != kb ? ka < kb : A.termLess(a, b);
 }
 
 /// The arguments of \p n with those of operator \p op opened one level;
@@ -97,7 +104,7 @@ void witness(Firing &f, llvm::ArrayRef<Term> terms) {
 
 /// bvmul / bvand / bvor / bvxor (BvRules.hh, ac): one level flattened,
 /// numerals folded (last, dropped if the unit), a zero (or bvor's all-ones)
-/// absorbs, sorted by order key, duplicates dropped (bvand, bvor), equal
+/// absorbs, sorted by the term order, duplicates dropped (bvand, bvor), equal
 /// pairs cancel (bvxor). Class ac(op).
 bool acImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
   Arena &A = M.arena();
@@ -134,9 +141,9 @@ bool acImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
     out = M.mkNum(acc, w);
     return true;
   }
-  std::stable_sort(
-      terms.begin(), terms.end(),
-      [&](const Term &a, const Term &b) { return keyLess(A, a.n, b.n); });
+  sortByRuns(terms, [&](const Term &a, const Term &b) {
+    return keyLess(A, a.n, b.n);
+  });
   if (op == Op::BAnd || op == Op::BOr) {
     terms.erase(
         std::unique(terms.begin(), terms.end(),
@@ -182,7 +189,7 @@ bool acPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
 }
 
 /// bvadd (SeaMRules.hh, add, with simplify): one level flattened, numerals
-/// folded mod 2^w (last, dropped if 0), the terms sorted by order key.
+/// folded mod 2^w (last, dropped if 0), the terms sorted by the term order.
 /// Class ac(bvadd). Not ported: registered bases first; the ite pull of a
 /// pointer sum (no pointer at the boundary).
 bool addImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
@@ -201,9 +208,9 @@ bool addImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
       terms.push_back({flat[i], int64_t(i)});
   }
   sum = modPow2(sum, w);
-  std::stable_sort(
-      terms.begin(), terms.end(),
-      [&](const Term &a, const Term &b) { return keyLess(A, a.n, b.n); });
+  sortByRuns(terms, [&](const Term &a, const Term &b) {
+    return keyLess(A, a.n, b.n);
+  });
   llvm::SmallVector<NodeId, 8> args;
   for (const Term &t : terms)
     args.push_back(t.n);
@@ -233,8 +240,8 @@ bool addPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
 }
 
 /// and / or (BvRules.hh, andOr): units dropped, a zero is the result, one
-/// level flattened, sorted by order key, duplicates dropped, x with !x gives
-/// the zero. Class ac(and) / ac(or).
+/// level flattened, sorted by the term order, duplicates dropped, x with !x
+/// gives the zero. Class ac(and) / ac(or).
 bool andOrImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
   Arena &A = M.arena();
   const Op op = A.op(n);
@@ -252,9 +259,9 @@ bool andOrImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
     if (A.op(flat[i]) != unitOp)
       terms.push_back({flat[i], int64_t(i)});
   }
-  std::stable_sort(
-      terms.begin(), terms.end(),
-      [&](const Term &a, const Term &b) { return keyLess(A, a.n, b.n); });
+  sortByRuns(terms, [&](const Term &a, const Term &b) {
+    return keyLess(A, a.n, b.n);
+  });
   terms.erase(
       std::unique(terms.begin(), terms.end(),
                   [](const Term &a, const Term &b) { return a.n == b.n; }),
@@ -391,8 +398,7 @@ unsigned zeroLowSum(Machine &M, llvm::ArrayRef<NodeId> terms, unsigned w) {
 NodeId sumOf(Machine &M, llvm::SmallVector<NodeId, 4> terms, const mpz_class &d,
              unsigned w) {
   Arena &A = M.arena();
-  std::stable_sort(terms.begin(), terms.end(),
-                   [&](NodeId a, NodeId b) { return keyLess(A, a, b); });
+  sortByRuns(terms, [&](NodeId a, NodeId b) { return keyLess(A, a, b); });
   if (d != 0)
     terms.push_back(M.mkNum(d, w));
   if (terms.empty())
@@ -450,8 +456,8 @@ bool eqLinearTail(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
   const unsigned w = M.widthOf(a);
   mpz_class v;
   auto less = [&](NodeId x, NodeId y) { return keyLess(A, x, y); };
-  std::stable_sort(As.begin(), As.end(), less);
-  std::stable_sort(Bs.begin(), Bs.end(), less);
+  sortByRuns(As, less);
+  sortByRuns(Bs, less);
   llvm::SmallVector<NodeId, 4> A2, B2;
   for (size_t i = 0, j = 0; i < As.size() || j < Bs.size();) {
     if (i < As.size() && j < Bs.size() && As[i] == Bs[j]) {
@@ -476,8 +482,7 @@ bool eqLinearTail(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
     l = sumOf(M, B2, mpz_class(0L), w);
     r = M.mkNum(d, w);
   } else {
-    if (std::lexicographical_compare(B2.begin(), B2.end(), A2.begin(), A2.end(),
-                                     less)) {
+    if (linearSwap(A, A2, B2, d, w)) {
       std::swap(A2, B2);
       d = modPow2(mpz_class(0L) - d, w);
     }
@@ -673,9 +678,9 @@ void extractPropose(Machine &M, const Budgets &bud,
     for (NodeId a : A.args(n))
       stack.push_back(a);
   }
-  // a deterministic order: by order key
+  // a deterministic order, a function of the terms
   std::sort(sums.begin(), sums.end(),
-            [&](NodeId a, NodeId b) { return keyLess(A, a, b); });
+            [&](NodeId a, NodeId b) { return proposalLess(A, a, b); });
   using Pair = std::pair<uint32_t, uint32_t>;
   llvm::DenseMap<Pair, llvm::SmallVector<NodeId, 4>> occ;
   llvm::DenseMap<Pair, NodeId> provider;
@@ -686,7 +691,7 @@ void extractPropose(Machine &M, const Budgets &bud,
       if (A.op(a) != Op::Num)
         t.push_back(a);
     std::stable_sort(t.begin(), t.end(),
-                     [&](NodeId a, NodeId b) { return keyLess(A, a, b); });
+                     [&](NodeId a, NodeId b) { return proposalLess(A, a, b); });
     t.erase(std::unique(t.begin(), t.end()), t.end());
     if (A.arity(s) == 2 && t.size() == 2) {
       provider.insert({{t[0].v, t[1].v}, s});
@@ -757,7 +762,7 @@ bool extractBuild(Machine &M, const GroupCandidate &g,
     }
     if (!dx || !dy)
       return false;
-    // t among the terms by key (a new t has none yet: last), numerals last
+    // t among the terms by key, numerals last
     auto at =
         std::upper_bound(rest.begin(), rest.end(), t,
                          [&](NodeId a, NodeId b) { return keyLess(A, a, b); });
@@ -970,7 +975,7 @@ RuleSet makeBvSlice() {
   T.builtin("bv.eq.linear", Op::Eq, "lin", "eq-linear", eqLinearBuiltin,
             {"bv.eq.linear", "bv.eq.low-zero", "bv.eq.low-zero2"}, 0, true);
   // neither side a sum or a numeral (else the builtin above applies), the
-  // sides by order key: all search-only, the swap holds always
+  // sides by the term order: all search-only, the swap holds always
   T.prog("bv.eq.order", Op::Eq, B,
          with(Op::Eq, 2)
              .notop(1, Op::BAdd)
@@ -1171,7 +1176,7 @@ RuleSet makeBvSlice() {
   // order): size = nodes of the root's tree (folds, identities,
   // absorption, cancellation), nest = nesting of AC / concat operators
   // (flatten), neg = negations above ite / in conditions, order =
-  // inversions against the order key (sorting, orientation).
+  // inversions against the term order (sorting, orientation).
   auto set = [&](const char *name, Gate g, ArgPre pre, const char *measure,
                  std::vector<std::string> after = {}, int hashcons = -1) {
     bool found = false;
@@ -1216,8 +1221,8 @@ RuleSet makeBvSlice() {
   set("bv.concat.flatten", CG, ANY, "nest");
   // rebuilds both sides as sums; cancels common terms by node identity
   set("bv.eq.linear", CG, KN, "size", {}, 1);
-  // orientation by order key: it must not fight bv.eq.linear's orientation
-  // of a linear equation (its search-only guards say the same)
+  // orientation by the term order: it must not fight bv.eq.linear's
+  // orientation of a linear equation (its search-only guards say the same)
   set("bv.eq.order", EO, ANY, "order", {"bv.eq.linear"});
 
   T.rs.finish();

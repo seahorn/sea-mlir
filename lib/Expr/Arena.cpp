@@ -14,6 +14,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Support/xxhash.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -444,12 +445,10 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
     ++m_fanout[a.v];
   }
   m_rank.push_back(rank);
+  m_termKey.push_back(0); // computed on demand
   if (m_spec) {
     m_flags[n] |= kTentative;
-    m_orderKey.push_back(kNoKey);
     m_spec->push_back(n);
-  } else {
-    m_orderKey.push_back(m_nextKey++);
   }
   if (LLVM_UNLIKELY(m_leavesBuilt) && as.empty())
     m_leaves[leafKey(op, s.raw, param, keyFlags)].push_back(n);
@@ -463,7 +462,7 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
 }
 
 void Arena::buildLeafIndex() {
-  // the smallest order key first: ties of the index are won by it
+  // in id order: ties of the index are won by the smallest id
   // (a replaced node is not indexed: a replace made it stand for another)
   m_leaves.clear();
   for (uint32_t n = 0; n < size(); ++n) {
@@ -481,7 +480,7 @@ NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   if (as.empty()) {
     if (!m_leavesBuilt)
       buildLeafIndex();
-    // the live member of the key with the smallest order key (a member a
+    // the live member of the key with the smallest id (a member a
     // replace forwarded stands for its replacement: skipped unless that has
     // the key too)
     NodeId hit;
@@ -490,8 +489,7 @@ NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
       for (uint32_t m : it->second) {
         NodeId h = find(NodeId(m));
         if (h.valid() && sameKey(h.v, op, ks, param, keyFlags, as) &&
-            (m_spec || !tentative(h)) &&
-            (!hit.valid() || m_orderKey[h.v] < m_orderKey[hit.v]))
+            (m_spec || !tentative(h)) && (!hit.valid() || h.v < hit.v))
           hit = h;
       }
     if (hit.valid()) {
@@ -517,8 +515,7 @@ NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
     (void)slot;
     if (!sameKey(u.v, op, ks, param, keyFlags, as) || m_forward.count(u.v))
       continue; // a replaced node stands for another: not revived
-    if (best == kNil || m_orderKey[u.v] < m_orderKey[best] ||
-        (m_orderKey[u.v] == m_orderKey[best] && u.v < best))
+    if (best == kNil || u.v < best)
       best = u.v;
   }
   if (best != kNil) {
@@ -715,6 +712,7 @@ void Arena::redirect(uint32_t from, uint32_t to,
     --m_fanout[from];
     ++m_fanout[to];
     ++m_stats.patches;
+    markStale(m_edgeUser[e].v);
     if (m_rank[m_edgeUser[e].v] <= rt)
       raise.push_back(m_edgeUser[e].v);
   }
@@ -736,7 +734,7 @@ void Arena::reserve(size_t nodes, size_t edges) {
   m_argBegin.reserve(nodes);
   m_arity.reserve(nodes);
   m_fanout.reserve(nodes);
-  m_orderKey.reserve(nodes);
+  m_termKey.reserve(nodes);
   m_rank.reserve(nodes);
   m_firstUse.reserve(nodes);
   m_edgeTarget.reserve(edges);
@@ -809,20 +807,15 @@ uint32_t Arena::hashcons(std::vector<NodeId> *survivors) {
                "hashcons while a speculation is open");
   ++m_stats.hashcons;
   const uint32_t N = size();
-  // live nodes by order key (every live node has one outside a speculation)
-  std::vector<uint32_t> byKey(m_nextKey, kNil);
-  for (uint32_t n = 0; n < N; ++n)
-    if (alive(NodeId(n)))
-      byKey[m_orderKey[n]] = n;
   // post-order of the live graph (arguments before users), the outer loop by
-  // key, arguments left to right: a function of the structure and the keys
+  // id, arguments left to right
   std::vector<uint32_t> post;
   post.reserve(m_alive);
   std::vector<uint32_t> cls(N, kNil); // also the visited mark: kNil - 1
   constexpr uint32_t kOnStack = kNil - 1;
   llvm::SmallVector<std::pair<uint32_t, uint32_t>, 64> stack;
-  for (uint32_t r : byKey) {
-    if (r == kNil || cls[r] != kNil)
+  for (uint32_t r = 0; r < N; ++r) {
+    if (!alive(NodeId(r)) || cls[r] != kNil)
       continue;
     stack.push_back({r, 0});
     cls[r] = kOnStack;
@@ -886,12 +879,14 @@ uint32_t Arena::hashcons(std::vector<NodeId> *survivors) {
   }
   table.clear();
   table.shrink_to_fit();
-  // the survivor of each class: not forwarded first, then the smallest key
+  // the survivor of each class: not forwarded first, then the smallest id
+  // (the members are one term: the choice changes no term order and no
+  // export)
   auto better = [&](uint32_t x, uint32_t y) {
     bool fx = m_forward.count(x), fy = m_forward.count(y);
     if (fx != fy)
       return !fx;
-    return m_orderKey[x] < m_orderKey[y];
+    return x < y;
   };
   std::vector<uint32_t> survivor(first);
   uint32_t absorbed = 0;
@@ -947,6 +942,210 @@ uint32_t Arena::hashcons(std::vector<NodeId> *survivors) {
 }
 
 //===----------------------------------------------------------------------===//
+// term order
+//===----------------------------------------------------------------------===//
+
+std::string LogNames::leafIdentity(Op op, uint64_t key) const {
+  if (op == Op::Opaque)
+    return opaqueName(key);
+  std::string s;
+  llvm::raw_string_ostream os(s);
+  atomText(key, os);
+  return os.str();
+}
+
+uint32_t Arena::leafId(Op op, uint64_t key) const {
+  auto [it, fresh] = m_leafIdIndex.try_emplace({uint64_t(op), key},
+                                               uint32_t(m_leafIdText.size()));
+  if (fresh) {
+    std::string t = m_leafNames ? m_leafNames->leafIdentity(op, key)
+                                : "#" + std::to_string(key);
+    m_leafIdHash.push_back(llvm::xxh3_64bits(t));
+    m_leafIdText.push_back(std::move(t));
+    m_leafIdKey.push_back(key);
+  }
+  return it->second;
+}
+
+uint32_t Arena::leafRank(uint32_t id) const {
+  if (m_leafIdRank.size() != m_leafIdText.size()) {
+    std::vector<uint32_t> ids(m_leafIdText.size());
+    for (uint32_t i = 0; i < ids.size(); ++i)
+      ids[i] = i;
+    std::sort(ids.begin(), ids.end(), [&](uint32_t x, uint32_t y) {
+      if (int c = m_leafIdText[x].compare(m_leafIdText[y]))
+        return c < 0;
+      return m_leafIdKey[x] < m_leafIdKey[y];
+    });
+    m_leafIdRank.assign(ids.size(), 0);
+    for (uint32_t r = 0; r < ids.size(); ++r)
+      m_leafIdRank[ids[r]] = r;
+  }
+  return m_leafIdRank[id];
+}
+
+uint64_t Arena::nodeTermHash(uint32_t n) const {
+  const Op op = m_op[n];
+  uint64_t h = mix(0x7465726d6b657931ULL, uint64_t(op));
+  switch (op) {
+  case Op::Atom:
+  case Op::Opaque:
+    // the sort is not part of the term: the identity fixes it (Atom), or
+    // the operator and the arguments do (Opaque); the bridge may resolve
+    // it later (setSort)
+    h = mix(h, m_leafIdHash[leafIdOfNode(n)]);
+    break;
+  case Op::Num:
+    h = mix(h, m_sort[n]);
+    h = mix(h, (m_flags[n] & kWideNum) ? uint64_t(mpzHash(m_wide[m_param[n]]))
+                                       : m_param[n]);
+    break;
+  default:
+    h = mix(h, m_sort[n]);
+    h = mix(h, m_param[n]);
+    break;
+  }
+  const uint32_t b = m_argBegin[n], k = m_arity[n];
+  h = mix(h, k);
+  for (uint32_t e = b; e < b + k; ++e)
+    h = mix(h, m_termKey[m_edgeTarget[e].v]);
+  return h ? h : 1; // 0 means stale
+}
+
+uint64_t Arena::computeTermKey(uint32_t n) const {
+  // post-order over the stale part of n's cone: a cached key's arguments
+  // are cached (markStale keeps that), so the walk stops at cached nodes
+  llvm::SmallVector<std::pair<uint32_t, uint32_t>, 32> stack;
+  stack.push_back({n, 0});
+  while (!stack.empty()) {
+    auto &[m, i] = stack.back();
+    if (m_termKey[m] != 0) { // reached twice
+      stack.pop_back();
+      continue;
+    }
+    if (i < m_arity[m]) {
+      const uint32_t c = m_edgeTarget[m_argBegin[m] + i++].v;
+      if (m_termKey[c] == 0)
+        stack.push_back({c, 0}); // invalidates m, i
+      continue;
+    }
+    m_termKey[m] = nodeTermHash(m);
+    stack.pop_back();
+  }
+  return m_termKey[n];
+}
+
+void Arena::markStale(uint32_t u) {
+  if (m_termKey[u] == 0)
+    return;
+  llvm::SmallVector<uint32_t, 32> work{u};
+  m_termKey[u] = 0;
+  while (!work.empty()) {
+    const uint32_t m = work.pop_back_val();
+    if (m_staleWatch)
+      m_staleWatch->push_back(NodeId(m));
+    for (uint32_t e = m_firstUse[m]; e != kNil; e = m_useNext[e]) {
+      const uint32_t x = m_edgeUser[e].v;
+      if (m_termKey[x] != 0) {
+        m_termKey[x] = 0;
+        work.push_back(x);
+      }
+    }
+  }
+}
+
+int Arena::shallowCompare(uint32_t a, uint32_t b) const {
+  auto cmp = [](auto x, auto y) { return x < y ? -1 : x > y ? 1 : 0; };
+  const Op op = m_op[a];
+  if (int c = cmp(uint8_t(op), uint8_t(m_op[b])))
+    return c;
+  if (int c = cmp(keySort(op, m_sort[a]), keySort(op, m_sort[b])))
+    return c;
+  switch (op) {
+  case Op::Atom:
+  case Op::Opaque: {
+    const uint32_t ia = leafIdOfNode(a), ib = leafIdOfNode(b);
+    // by identity text; two client keys of one text: the client's
+    // numbering decides (not a function of the term; the client's identity
+    // should tell its leaves apart)
+    if (ia != ib)
+      return cmp(leafRank(ia), leafRank(ib));
+    break;
+  }
+  case Op::Num:
+    if ((m_flags[a] | m_flags[b]) & kWideNum) {
+      if (int c = cmp(numValue(NodeId(a)), numValue(NodeId(b))))
+        return c;
+    } else if (int c = cmp(m_param[a], m_param[b])) {
+      return c;
+    }
+    break;
+  default:
+    if (int c = cmp(m_param[a], m_param[b]))
+      return c;
+    break;
+  }
+  return cmp(m_arity[a], m_arity[b]);
+}
+
+int Arena::termCompare(NodeId a, NodeId b) const {
+  if (a == b)
+    return 0;
+  if (termKey(a) == termKey(b) && hashCompare(a.v, b.v) == 0)
+    return 0; // one term
+  return lexCompare(a.v, b.v, kLexDepth);
+}
+
+int Arena::lexCompare(uint32_t a, uint32_t b, unsigned depth) const {
+  if (a == b)
+    return 0;
+  if (int c = shallowCompare(a, b))
+    return c;
+  if (depth == 0)
+    return hashCompare(a, b);
+  for (uint32_t i = 0; i < m_arity[a]; ++i) {
+    const uint32_t x = m_edgeTarget[m_argBegin[a] + i].v,
+                   y = m_edgeTarget[m_argBegin[b] + i].v;
+    if (x == y ||
+        (termKey(NodeId(x)) == termKey(NodeId(y)) && hashCompare(x, y) == 0))
+      continue; // one term
+    if (int c = lexCompare(x, y, depth - 1))
+      return c;
+  }
+  return 0;
+}
+
+int Arena::hashCompare(uint32_t a0, uint32_t b0) const {
+  const NodeId a(a0), b(b0);
+  if (a == b)
+    return 0;
+  {
+    const uint64_t ka = termKey(a), kb = termKey(b);
+    if (ka != kb)
+      return ka < kb ? -1 : 1;
+  }
+  // equal keys: compare the terms, arguments in order (a pre-order walk of
+  // the pairs is the lexicographic order); a pair met again was equal (a
+  // pair cannot be inside its own walk)
+  llvm::DenseSet<std::pair<uint32_t, uint32_t>> seen;
+  llvm::SmallVector<std::pair<uint32_t, uint32_t>, 32> stack{{a.v, b.v}};
+  while (!stack.empty()) {
+    auto [x, y] = stack.pop_back_val();
+    if (x == y || !seen.insert({x, y}).second)
+      continue;
+    const uint64_t kx = termKey(NodeId(x)), ky = termKey(NodeId(y));
+    if (kx != ky)
+      return kx < ky ? -1 : 1;
+    if (int c = shallowCompare(x, y))
+      return c;
+    for (uint32_t i = m_arity[x]; i-- > 0;)
+      stack.push_back({m_edgeTarget[m_argBegin[x] + i].v,
+                       m_edgeTarget[m_argBegin[y] + i].v});
+  }
+  return 0;
+}
+
+//===----------------------------------------------------------------------===//
 // speculation
 //===----------------------------------------------------------------------===//
 
@@ -956,32 +1155,23 @@ Arena::Speculation::Speculation(Arena &a) : A(a) {
   A.m_spec = &m_nodes;
 }
 
-void Arena::assignKeys(llvm::ArrayRef<NodeId> roots) {
-  // post-order from the roots, arguments left to right, through tentative
-  // nodes only: the keys depend on the committed structure alone
-  llvm::SmallVector<std::pair<uint32_t, uint32_t>, 32> stack;
+void Arena::keepReachable(llvm::ArrayRef<NodeId> roots) {
+  // the tentative nodes reachable from the roots, through tentative nodes
+  llvm::SmallVector<uint32_t, 32> stack;
   for (NodeId r : roots) {
     if (r.v >= size() || !alive(r))
       fatalArena("dead-arg", "commit of a killed or unknown node", r.v);
-    if (!tentative(r))
+    if (tentative(r))
+      stack.push_back(r.v);
+  }
+  while (!stack.empty()) {
+    const uint32_t m = stack.pop_back_val();
+    if (!tentative(NodeId(m))) // reached twice
       continue;
-    stack.push_back({r.v, 0});
-    while (!stack.empty()) {
-      auto &[m, i] = stack.back();
-      if (!tentative(NodeId(m))) { // reached twice
-        stack.pop_back();
-        continue;
-      }
-      if (i < m_arity[m]) {
-        uint32_t c = m_edgeTarget[m_argBegin[m] + i++].v;
-        if (tentative(NodeId(c)))
-          stack.push_back({c, 0});
-        continue;
-      }
-      m_orderKey[m] = m_nextKey++;
-      m_flags[m] &= ~kTentative;
-      stack.pop_back();
-    }
+    m_flags[m] &= ~kTentative;
+    for (NodeId c : args(NodeId(m)))
+      if (tentative(c))
+        stack.push_back(c.v);
   }
 }
 
@@ -1001,7 +1191,7 @@ void Arena::endSpeculation(std::vector<uint32_t> &nodes) {
 void Arena::Speculation::commit(llvm::ArrayRef<NodeId> roots) {
   if (!m_open)
     fatalArena("speculation", "commit of a closed speculation");
-  A.assignKeys(roots);
+  A.keepReachable(roots);
   // the log defines the kept nodes now, in creation order (arguments
   // first); the dropped ones never show
   if (A.m_log)
@@ -1057,8 +1247,15 @@ std::string Arena::verify() const {
     }
     if (!m_spec && tentative(NodeId(n)))
       return fail("a tentative node outside a speculation", n);
-    if (tentative(NodeId(n)) != (m_orderKey[n] == kNoKey))
-      return fail("order key and tentative flag disagree", n);
+    // a cached term key is current (its arguments' are cached, and it is
+    // the hash of the node over them)
+    if (m_termKey[n] != 0) {
+      for (NodeId a : args(NodeId(n)))
+        if (m_termKey[a.v] == 0)
+          return fail("a cached term key over a stale argument", n);
+      if (m_termKey[n] != nodeTermHash(n))
+        return fail("a cached term key is not current", n);
+    }
   }
   if (aliveCount != m_alive)
     return fail("the live count is wrong", aliveCount);
@@ -1111,12 +1308,6 @@ std::string Arena::verify() const {
         return fail("a cycle of forwards", from);
     }
   }
-  // committed order keys are distinct
-  llvm::DenseSet<uint32_t> keys;
-  for (uint32_t n = 0; n < N; ++n)
-    if (alive(NodeId(n)) && !tentative(NodeId(n)) &&
-        !keys.insert(m_orderKey[n]).second)
-      return fail("two nodes share an order key", n);
   // acyclic: iterative DFS, colors 0 new, 1 on stack, 2 done
   std::vector<uint8_t> color(N, 0);
   llvm::SmallVector<std::pair<uint32_t, uint32_t>, 64> stack;

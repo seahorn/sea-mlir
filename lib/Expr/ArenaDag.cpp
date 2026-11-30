@@ -45,7 +45,7 @@ bool DagScheduler::enough(const Arena &A, const RuleSet &rules,
 int DagScheduler::choose(const Arena &A, const RuleSet &rules,
                          llvm::ArrayRef<CandidateView> cands) {
   // the admissible candidate of highest gain; ties by rule priority (the
-  // candidate order: one node, so rank and order key are equal)
+  // candidate order: one node, so rank and term key are equal)
   int best = -1;
   for (size_t i = 0; i < cands.size(); ++i) {
     if (!admit(A, rules, cands[i]))
@@ -62,7 +62,7 @@ void DagScheduler::chooseGroups(const Arena &A, const RuleSet &rules,
   for (unsigned i = 0; i < groups.size(); ++i)
     if (admit(A, rules, groups[i]))
       out.push_back(i);
-  // highest gain first; ties by (rank, order key, rule priority), then the
+  // highest gain first; ties by (rank, term key, rule priority), then the
   // proposal order (stable)
   std::stable_sort(out.begin(), out.end(), [&](unsigned a, unsigned b) {
     const CandidateView &x = groups[a], &y = groups[b];
@@ -70,8 +70,8 @@ void DagScheduler::chooseGroups(const Arena &A, const RuleSet &rules,
       return x.gain > y.gain;
     if (x.rank != y.rank)
       return x.rank < y.rank;
-    if (x.orderKey != y.orderKey)
-      return x.orderKey < y.orderKey;
+    if (x.termKey != y.termKey)
+      return x.termKey < y.termKey;
     return x.rule < y.rule;
   });
 }

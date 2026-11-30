@@ -40,6 +40,7 @@ namespace expr {
 namespace arena {
 
 class ArenaLog;
+class LogNames;
 
 /// A node of an arena. Default: none.
 struct NodeId {
@@ -222,13 +223,46 @@ public:
   }
   /// Uses of \p n: argument edges of live nodes plus root slots.
   uint32_t fanout(NodeId n) const { return m_fanout[n.v]; }
-  /// The order key (kNoKey for a tentative node). Keys are given in creation
-  /// order outside a speculation and at commit inside one, never reused.
-  uint32_t orderKey(NodeId n) const { return m_orderKey[n.v]; }
-  static constexpr uint32_t kNoKey = ~0u;
-  /// The key the next committed node gets (a commit numbers its kept nodes
-  /// from here, in post-order from its roots).
-  uint32_t nextOrderKey() const { return m_nextKey; }
+  /// The term key of \p n: a 64-bit hash of n's term, computed bottom-up
+  /// from the operator, the sort (not of Atom / Opaque), the parameter (a
+  /// numeral's value as written), the identity of a leaf or foreign operator
+  /// (setLeafNames: a text independent of creation order) and the
+  /// arguments' term keys. Never 0. Cached per node; a patch of an argument
+  /// edge marks the user and its users stale, and the next call recomputes
+  /// the stale part of the cone (docs/design/Arena.md, "Structural order
+  /// keys").
+  uint64_t termKey(NodeId n) const {
+    const uint64_t k = m_termKey[n.v];
+    return LLVM_LIKELY(k != 0) ? k : computeTermKey(n.v);
+  }
+  /// The term order: < 0, 0, > 0 as a's term is below, equal to or above
+  /// b's. A total order on terms, lexicographic on the top kLexDepth + 1
+  /// levels (operator, sort, parameter, leaf identity, arity; then the
+  /// arguments left to right), below them by term key (on a tie, a collision
+  /// or one term, the same comparison all the way down). 0 iff the terms are
+  /// equal (congruent nodes that hashcons has not merged yet, or a == b).
+  /// The top decides many comparisons (operators, leaf names), so a rewrite
+  /// deep below an AC node changes its arguments' order less often than a
+  /// pure hash order would (docs/design/Arena.md, "Structural order keys").
+  int termCompare(NodeId a, NodeId b) const;
+  /// Argument levels compared lexicographically before the term keys
+  /// decide (0: the node's own operator, sort, parameter and leaf identity
+  /// only). Untuned: deeper levels made fewer re-sorts but slower
+  /// comparisons (docs/design/Arena.md, "Structural order keys").
+  static constexpr unsigned kLexDepth = 0;
+  /// The order rules use: the term order, then the node id between two nodes
+  /// of one term (they export to one Expr). A strict total order on nodes.
+  bool termLess(NodeId a, NodeId b) const {
+    if (a == b)
+      return false;
+    const int c = termCompare(a, b);
+    return c != 0 ? c < 0 : a.v < b.v;
+  }
+  /// The client's names of leaves and foreign operators, the identity term
+  /// keys use for Atom and Opaque (LogNames::leafIdentity). Without one (or
+  /// before the first call), the identity is the client key itself. Set it
+  /// before the first termKey.
+  void setLeafNames(const LogNames *n) { m_leafNames = n; }
   /// The rank of \p n: 0 for a leaf, above the rank of every argument. Exact
   /// (1 + the largest argument rank) when made; a patch raises a user's rank
   /// when its new argument needs it and never lowers one, so it is an upper
@@ -305,7 +339,7 @@ public:
   /// argument sorts fit (arguments of unknown sort pass).
   NodeId mk(Op op, Sort s, uint64_t param, llvm::ArrayRef<NodeId> args);
   /// Find-or-make: a live node of that structure if there is one (the one
-  /// with the smallest order key), else mk. Exact without an index: a node
+  /// with the smallest id), else mk. Exact without an index: a node
   /// with arguments is searched among the users of its argument of least
   /// fanout; a leaf in an index of leaves, built on the first mkShared of a
   /// leaf and kept up to date by mk after that.
@@ -341,7 +375,7 @@ public:
   /// Merges the live nodes of one structure (operator, sort, parameter,
   /// argument ids), to a fixpoint: the classes of congruence of the live
   /// graph. Per class the survivor is a member that no replace forwarded,
-  /// else any member, the smallest order key among those; every other member
+  /// else any member, the smallest id among those; every other member
   /// is absorbed: its uses (edges and roots) move to the survivor, it
   /// forwards to the survivor, and it is killed (logged x with "into" = the
   /// survivor, in class order; no e: the equality is by congruence).
@@ -375,9 +409,9 @@ public:
   void collect(NodeId n);
 
   // ---- speculation -------------------------------------------------------
-  /// A scope in which mk makes tentative nodes: no order key, not usable by
-  /// replace or as a root. commit(roots) keeps the tentative nodes reachable
-  /// from \p roots (order keys in post-order from them) and kills the rest;
+  /// A scope in which mk makes tentative nodes: not usable by replace or as
+  /// a root. commit(roots) keeps the tentative nodes reachable from \p roots
+  /// and kills the rest;
   /// reject() (also the destructor without commit) kills every tentative
   /// node. Nodes that existed before the scope are not touched either way,
   /// so a rejected speculation leaves no trace but the ids it used: the log
@@ -416,14 +450,22 @@ public:
     m_watchAt = threshold;
     m_watch = sink;
   }
+  /// Term-key events: after this call, every node whose cached term key a
+  /// patch makes stale (an argument edge below it moved; the node's own
+  /// arguments may be the same nodes) is appended to \p sink (null: off).
+  /// The order of its users' arguments may have changed: a scheduler wakes
+  /// the users whose rules read the term order. A node whose key is stale
+  /// already is not reported again: nothing read its key since its users
+  /// were told (docs/design/Arena.md, "Structural order keys").
+  void setStaleWatch(std::vector<NodeId> *sink) { m_staleWatch = sink; }
   /// Expensive checks in the primitives (mk: argument sorts; replace: b does
   /// not depend on a).
   void setParanoid(bool b) { m_paranoid = b; }
 
   /// The invariants of the table (tests): edges, use lists and fanouts
   /// agree, root slots are recorded, killed nodes are unreachable, no node
-  /// is tentative outside a speculation, order keys of committed nodes are
-  /// distinct, ranks grow along edges, forwards are acyclic, the graph is
+  /// is tentative outside a speculation, cached term keys are current, ranks
+  /// grow along edges, forwards are acyclic, the graph is
   /// acyclic. Empty if all hold, else the first violation.
   std::string verify() const;
 
@@ -451,7 +493,9 @@ private:
   std::vector<uint32_t> m_argBegin;
   std::vector<uint32_t> m_arity;
   std::vector<uint32_t> m_fanout;
-  std::vector<uint32_t> m_orderKey;
+  /// term keys (0: stale; termKey recomputes); mutable: a cache of a
+  /// function of the structure
+  mutable std::vector<uint64_t> m_termKey;
   std::vector<uint32_t> m_rank; ///< > the rank of every argument
   std::vector<uint32_t> m_firstUse;
   // edge columns (the argument pool): edge e is argument e - argBegin[user]
@@ -477,13 +521,34 @@ private:
 
   uint32_t m_alive = 0;
   uint64_t m_epoch = 0; ///< bumped by every edge patch (replace, hashcons)
-  uint32_t m_nextKey = 0;
+  // leaf identities of term keys: (op, client key) -> index
+  const LogNames *m_leafNames = nullptr;
+  mutable llvm::DenseMap<std::pair<uint64_t, uint64_t>, uint32_t> m_leafIdIndex;
+  mutable std::vector<std::string> m_leafIdText;
+  mutable std::vector<uint64_t> m_leafIdHash;
+  mutable std::vector<uint64_t> m_leafIdKey; ///< the client key
+  /// identity index -> its place in the order of (text, client key), for
+  /// the identities known when it was computed (recomputed when one more is
+  /// met: leaves come from import, so that is rare once rules run)
+  mutable std::vector<uint32_t> m_leafIdRank;
+  uint32_t leafRank(uint32_t id) const;
+  /// node -> its leaf identity index (Atom / Opaque; kNil: not looked up)
+  mutable std::vector<uint32_t> m_leafIdOf;
+  uint32_t leafIdOfNode(uint32_t n) const {
+    if (n >= m_leafIdOf.size())
+      m_leafIdOf.resize(size(), kNil);
+    uint32_t &i = m_leafIdOf[n];
+    if (i == kNil)
+      i = leafId(m_op[n], m_param[n]);
+    return i;
+  }
   uint32_t m_nextFact = 0;
   ArenaStats m_stats;
   ArenaLog *m_log = nullptr;
   bool m_paranoid = false;
   std::vector<uint32_t> *m_spec = nullptr; ///< tentative nodes of the scope
   std::vector<NodeId> *m_watch = nullptr;  ///< fanout events (setFanoutWatch)
+  std::vector<NodeId> *m_staleWatch = nullptr; ///< term-key events
   uint32_t m_watchAt = 1;
 
   bool sameKey(uint32_t n, Op op, uint32_t sort, uint64_t param,
@@ -522,10 +587,25 @@ private:
   bool reachesByRank(uint32_t b, uint32_t a) const;
   /// restores rank(user) > rank(arg) above the users in \p work
   void raiseRanks(llvm::SmallVectorImpl<uint32_t> &work);
-  void assignKeys(llvm::ArrayRef<NodeId> roots);
+  /// commit: the tentative nodes reachable from \p roots become permanent
+  void keepReachable(llvm::ArrayRef<NodeId> roots);
+  uint64_t computeTermKey(uint32_t n) const;
+  uint64_t nodeTermHash(uint32_t n) const;
+  /// index of the identity of a leaf / foreign operator (op, client key)
+  uint32_t leafId(Op op, uint64_t key) const;
+  /// termCompare below kLexDepth: by term key, then on a tie the structure
+  /// (a collision or one term), all the way down
+  int hashCompare(uint32_t a, uint32_t b) const;
+  int lexCompare(uint32_t a, uint32_t b, unsigned depth) const;
+  /// shallow part of termCompare: everything but the arguments' terms
+  int shallowCompare(uint32_t a, uint32_t b) const;
+  /// marks \p u and every user above it stale (stops at stale nodes: their
+  /// users are stale already)
+  void markStale(uint32_t u);
   void endSpeculation(std::vector<uint32_t> &nodes);
 
   friend class ArenaLog;
+  class LogNames;
 };
 
 /// Stops the process: `error: [arena.<kind>] <msg> node=<n>`. Out of line, a

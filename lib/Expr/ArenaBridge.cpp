@@ -55,8 +55,10 @@ struct ExprBridge::Plan {
 };
 
 ExprBridge::ExprBridge(Arena &arena, ExprFactory &efac)
-    : m_arena(arena), m_efac(efac) {}
-ExprBridge::~ExprBridge() = default;
+    : m_arena(arena), m_efac(efac) {
+  m_arena.setLeafNames(this);
+}
+ExprBridge::~ExprBridge() { m_arena.setLeafNames(nullptr); }
 
 void ExprBridge::classify(const Expr &e, Plan &p) const {
   const Operator &o = e->op();
@@ -601,6 +603,20 @@ void ExprBridge::atomText(uint64_t key, llvm::raw_ostream &os) const {
   else
     s << *e;
   os << s.str();
+}
+
+std::string ExprBridge::leafIdentity(Op op, uint64_t key) const {
+  if (op == Op::Opaque)
+    return opaqueName(key);
+  // a constant: its name and sort (two declarations of one name are two
+  // leaves); another leaf: its printed form
+  const Expr &e = m_atoms[key];
+  std::ostringstream s;
+  if (isConstant(e))
+    s << *e->first()->first() << " : " << *op::bind::rangeTy(e->first());
+  else
+    s << *e;
+  return s.str();
 }
 
 std::string ExprBridge::opaqueName(uint64_t key) const {

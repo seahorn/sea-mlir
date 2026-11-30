@@ -9,7 +9,7 @@
 // --x-arena-compare`.
 //
 // The outputs are compared modulo AC order: a structural hash that sorts the
-// arguments of the AC operators and the two sides of `=` (the order keys of
+// arguments of the AC operators and the two sides of `=` (the term order of
 // the two rewriters differ by design, see the note). Where they differ,
 // each rewriter is run on the other's output: the rules that fire there
 // name what the other one did not do.
@@ -57,15 +57,15 @@ struct Comparison {
   /// identical: the same Expr; ac-order: equal modulo the order of AC
   /// arguments, of the sides of `=`, and linear equations up to sign
   /// (decided by equal AC hashes, acHash); order-cascade: not so, but the
-  /// arena re-run on each output (fresh order keys, to its fixpoint) makes
+  /// arena re-run on each output (to its fixpoint) makes
   /// them so, by the same hash (the difference follows from term order
   /// alone); differ: none of these; log-error: a file of
   /// the log prefix could not be written (nothing compared)
   std::string verdict;
   rwbench::OpCounts arenaAfter;
   rw::ConeCounters baseCone; ///< the current rewriter's output
-  /// firings of a fresh arena on the output (new order keys: import
-  /// post-order), by rule (0: a normal form also under re-import)
+  /// firings of a fresh arena on the output (a new import), by rule (0: a
+  /// normal form also under re-import)
   uint64_t fixpointFired = 0;
   std::map<std::string, uint64_t> fixpointRules;
   /// order-cascade: the arena re-runs that settled the outputs

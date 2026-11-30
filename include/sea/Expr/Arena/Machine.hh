@@ -8,7 +8,7 @@
 // A rule is data: a root operator, a checker class and either
 //  - a program: structural instructions that read the matched node and its
 //    arguments into registers, Int guards over them, search-only
-//    instructions (order keys, "not this operator": priorities, never part
+//    instructions (the term order, "not this operator": priorities, never part
 //    of a soundness argument), and a right-hand side of node templates; or
 //  - a builtin: a named procedural normalizer (AC flatten / fold / sort, the
 //    extract-of-concat loop, linear equalities) whose step the checker
@@ -27,6 +27,7 @@
 
 #include "llvm/ADT/SmallVector.h"
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <map>
@@ -73,7 +74,7 @@ enum class Code : uint8_t {
   NSame, ///< n1 and n2 are not one node
   NotOp, ///< op(n) is not the operator
   OpIn2, ///< op(n1) or op(n2) is in mask
-  KeyLt, ///< order key of n1 < order key of n2
+  KeyLt, ///< n1 before n2 in the term order (Arena::termLess)
   // right-hand side
   Mk,     ///< n := op(refs; params) (find-or-make); collapse: arity 1 = arg
   MkNum,  ///< n := numeral of value i mod 2^w, width w
@@ -440,6 +441,46 @@ using NodeCost = uint64_t (*)(const Arena &A, NodeId n);
 /// a leaf; w is the width of a bit-vector node, 1 otherwise. Untuned.
 uint64_t adderCost(const Arena &A, NodeId n);
 
+/// The order of the AC builtins' arguments and of the equation
+/// orientations: the term order (Arena::termLess), a numeral last (two
+/// numerals tie). The potential's order component counts against it.
+bool orderLess(const Arena &A, NodeId x, NodeId y);
+
+/// sorts \p v stably by \p less, merging its sorted runs (a natural merge
+/// sort): a node woken because one argument changed, or the concatenation
+/// of sorted lists that a flatten makes, costs about one comparison per
+/// element and run boundary instead of a full sort
+template <class T, class Less>
+void sortByRuns(T &v, Less less) {
+  llvm::SmallVector<size_t, 8> b{0};
+  for (size_t i = 1; i < v.size(); ++i)
+    if (less(v[i], v[i - 1]))
+      b.push_back(i);
+  b.push_back(v.size());
+  while (b.size() > 2) {
+    llvm::SmallVector<size_t, 8> nb{0};
+    size_t j = 0;
+    for (; j + 2 < b.size(); j += 2) {
+      std::inplace_merge(v.begin() + b[j], v.begin() + b[j + 1],
+                         v.begin() + b[j + 2], less);
+      nb.push_back(b[j + 2]);
+    }
+    if (j + 1 < b.size())
+      nb.push_back(b[j + 1]);
+    b.swap(nb);
+  }
+}
+
+/// The orientation of a linear equation with terms on both sides, P + d = N
+/// (P and N the two sides' terms sorted by orderLess, d the constant of P's
+/// side less N's, mod 2^w): true if N + (-d) = P is the normal orientation.
+/// The smaller of d and -d (mod 2^w) stays with the left side, so a sum and
+/// its constant are kept as written where the input allows (x + 8 = y and
+/// y = x + 8 give x + 8 = y, no new sum); when d = -d (0, 2^(w-1)), the
+/// side whose terms come first in the term order is the left one.
+bool linearSwap(const Arena &A, llvm::ArrayRef<NodeId> P,
+                llvm::ArrayRef<NodeId> N, const mpz_class &d, unsigned w);
+
 /// The change of the potential by one step (after - before; see Potential).
 /// ranks is known only if no rank changes (every replacement ranked no
 /// higher than its root); order is computed only for such a single-root
@@ -511,8 +552,9 @@ struct CandidateView {
   PotentialDelta delta;
   /// the step lowers the potential: the engine commits no other costed step
   bool drops() const { return delta.sign() < 0; }
-  uint32_t rank = 0, orderKey = 0; ///< of the first root
-  unsigned roots = 1;              ///< > 1: a group
+  uint32_t rank = 0;    ///< of the first root
+  uint64_t termKey = 0; ///< of the first root (Arena::termKey)
+  unsigned roots = 1;   ///< > 1: a group
 };
 
 /// Scheduling: which node is tried next, which candidates in which order,
@@ -587,7 +629,7 @@ public:
 };
 
 /// The port policy: the current rewriter's behaviour as one policy. Visit
-/// bottom-up by rank (a node after its arguments), ties by order key; the
+/// bottom-up by rank (a node after its arguments), ties by id; the
 /// rules of a node in table order (the order SeaMRewriteConfig::doRewrite
 /// and BvRules try them: the if-chain, then the textual order); every
 /// candidate is accepted (flatten unconditional); new and woken nodes are
@@ -608,13 +650,13 @@ public:
 
 private:
   std::vector<uint8_t> m_done;
-  /// a min-heap of (rank, order key, id)
+  /// a min-heap of (rank, id): ties by id, the import's post-order and
+  /// then creation order (not the term order: docs/design/Arena.md,
+  /// "Structural order keys")
   struct Item {
-    uint32_t rank, key, id;
+    uint32_t rank, id;
     bool operator>(const Item &o) const {
-      return rank != o.rank ? rank > o.rank
-             : key != o.key ? key > o.key
-                            : id > o.id;
+      return rank != o.rank ? rank > o.rank : id > o.id;
     }
   };
   std::vector<Item> m_heap;
@@ -697,6 +739,10 @@ private:
   Budgets m_budgets;
   bool m_checkGain = false;
   std::vector<NodeId> m_fanoutEvents;
+  std::vector<NodeId> m_staleEvents; ///< Arena::setStaleWatch
+  /// wakes the users of every node whose term key went stale whose rules
+  /// read the term order (wakeAny)
+  void flushStaleEvents();
   void wakeUsers(NodeId changedArg, llvm::ArrayRef<NodeId> users, bool all);
   void tryRules(NodeId n);
   void tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands);

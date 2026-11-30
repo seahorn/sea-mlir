@@ -76,6 +76,7 @@ struct Run {
   uint64_t costBefore = 0, costAfter = 0;
   rw::RewriteStats stats;
   uint64_t againFired = 0;
+  uint64_t reimportFired = 0; ///< a run on the output in a fresh arena
   Expr out;
 };
 
@@ -174,6 +175,19 @@ Run runPolicy(ExprFactory &f, const Expr &root, rw::Policy p, bool again,
     r.againFired = R.stats().fired;
   }
   r.out = B.exportRoots().front();
+  if (again) {
+    Arena C;
+    ExprBridge D(C, f);
+    D.importRoot(r.out);
+    auto sched = rw::makeScheduler(p);
+    rw::Rewriter R(C, rw::rulesFor(p), *sched);
+    R.machine().setSortResolver([&](NodeId n) { return D.resolveSort(n); });
+    R.setCost(cost);
+    R.setBudgets(budgets);
+    R.setFireLimit(fireLimit(C));
+    R.run();
+    r.reimportFired = R.stats().fired;
+  }
   return r;
 }
 
@@ -197,6 +211,8 @@ void testFamilies() {
                        << "gain " << n << " times");
     CHECK(d.againFired == 0, fam << ": not a fixpoint of the policy ("
                                  << d.againFired << " firings)");
+    CHECK(d.reimportFired == 0, fam << ": not a fixpoint under re-import ("
+                                    << d.reimportFired << " firings)");
     // the port policy's gains are recounted as well
     Run p = runPolicy(f, root, rw::Policy::Port, false);
     CHECK(int64_t(p.costBefore) - int64_t(p.costAfter) == p.stats.gainTotal,
@@ -259,10 +275,15 @@ rw::RewriteStats runEqUsers(rw::NodeCost cost) {
   auto atom = [&](uint64_t i) { return A.mk(Op::Atom, Sort::bv(8), i, {}); };
   auto num = [&](long v) { return A.mkNum(mpz_class(v), 8); };
   NodeId m = atom(0), n = atom(1), a = atom(2), b = atom(3), z = atom(4);
-  NodeId s = A.mkApp(Op::BAdd, {m, n, num(6)});
-  // the sums' arguments in key order: no re-sort
-  NodeId ra = A.mkApp(Op::BAdd, {n, a, num(5)});
-  NodeId rb = A.mkApp(Op::BAdd, {n, b, num(5)});
+  // the sums' arguments in the term order, the numeral last: no re-sort
+  auto sum = [&](NodeId x, NodeId y, long k) {
+    if (A.termLess(y, x))
+      std::swap(x, y);
+    return A.mkApp(Op::BAdd, {x, y, num(k)});
+  };
+  NodeId s = sum(m, n, 6);
+  NodeId ra = sum(n, a, 5);
+  NodeId rb = sum(n, b, 5);
   A.addRoot(A.mkApp(Op::Eq, {s, ra}));
   A.addRoot(A.mkApp(Op::Eq, {s, rb}));
   A.addRoot(A.mkApp(Op::BUlt, {ra, z}));
