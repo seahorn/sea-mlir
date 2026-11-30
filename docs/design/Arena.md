@@ -2622,7 +2622,8 @@ bit-vector part:
   condition node pairs the arms, else the ite side is split; at most 4
   pairs (`maxEqLeaves`).
 - A pair is decided by node identity (equal), two numerals (their values
-  mod 2^w), or true / false. SeaM's other decisions read pointer views
+  mod 2^w), or true / false; P3b adds `cmp.cancel` and `cmp.congruence` as
+  lemma programs whose facts the step cites ("P3b: the matching machine"). SeaM's other decisions read pointer views
   (same base, different bases, size-0 objects, ARM) and are not ported,
   nor are its leaf reductions (`cmp.same-base`, `cmp.cancel` at a leaf) or
   the observation markers.
@@ -3454,3 +3455,277 @@ over tentative nodes in the step's speculation; what is new is a target
 "the step's new nodes" and a `required` flag that makes the joint step
 admissible only if those follow-ups fired. Neither is implemented, and no
 rule of the slice splits equalities.
+
+## P3b: the matching machine
+
+Code: `Machine.hh` / `lib/Expr/ArenaMachine.cpp` (the instructions below,
+`Machine::prove`, `Machine::stateLemmas`, `Machine::linDiff`, the rule
+file), `Arena::stateFact` and the `f` step (`Arena.hh`, `ArenaLog.hh`), the
+lemma programs and `cmp.ite-push`'s leaf decisions in
+`lib/Expr/ArenaBvRules.cpp`, `utils/arena-check.py` (lemma replay, facts,
+premises), `utils/arena-obligations.py` (proof obligations) and
+`lib/Expr/ArenaObligations.def` (their recorded status). Tests:
+`test/Expr/arena-lemmas.test`, `test/Expr/arena-obligations.test`,
+`sea-arena-test` (`facts`).
+
+A side condition that a C++ procedure decides cannot be exported, checked
+by a third party or proved. Here a side condition is a program of the same
+instruction set as the rules: the rewriter runs it to search, the checker
+runs it on the logged step, and a generator turns it into a proof
+obligation. Its conclusion is a fact of the log, and the steps that rely on
+it cite it.
+
+### Programs and facts
+
+A rule program is one of two kinds:
+
+- a rewrite rule: its root operator, a match, and a right-hand side that
+  ends in `result`; the step is `a = b`;
+- a lemma: its input registers n0 (and n1) are the nodes of an atom, and
+  it ends in a conclusion; the step states the atom.
+
+The atoms, over bit-vector nodes of one width w:
+
+| atom | meaning |
+|---|---|
+| `ne(a, b)` | a != b |
+| `diff(a, b, c)` | a - b = c (mod 2^w) |
+| `range(a, lo, hi)` | lo <= a <= hi, unsigned |
+
+The instructions added to the P3 set (appended to it; machine version 2):
+
+| instruction | stratum | meaning |
+|---|---|---|
+| `lindiff a b -> t, c` | builtin judgment | the linear difference: lin(a) - lin(b) = sum c_k x_k + c (mod 2^w), t = min(w, the least trailing-zero count of the c_k), so a - b = c (mod 2^t); fails unless a, b are bit-vectors of one width |
+| `fact.ne a b`, `fact.diff a b -> c`, `fact.range a -> lo, hi` | guard | cite a fact over the registers |
+| `assume P(n..)`, `oblige P(n..)` | guard | use a named premise of the rule file |
+| `concl.ne a b`, `concl.diff a b c`, `concl.range a lo hi` | conclusion | the lemma's atom |
+
+`lin` reads through `bvadd`, `bvsub`, `bvneg` and `bvmul` with at most one
+non-numeral argument; any other node is a variable x_k (by node identity in
+the arena, by class in the checker). It is a fixed unfolding, the same one
+the `lin` class uses. The only property the rules rely on is its contract,
+a - b = c (mod 2^t); the obligations take that contract as the hypothesis.
+
+A `fact` instruction is advice of another kind. In search it asks
+`Machine::prove` for the atom: a fact stated earlier (a memo of stated
+lemmas, keyed by atom and nodes), a lemma the same firing derived already,
+or the first lemma program of that atom (table order, enabled by its
+option) whose run succeeds. In check mode it reads the next fact id of the
+step's `hints` and checks that fact's atom against the registers; Ints come
+from the fact. A builtin can call `prove` too and cite the result in its
+hints.
+
+Lemmas a firing derives are pending until its commit. The commit states
+them (`f` steps, dependencies first), then logs the firing's own step,
+whose hints name them. A rejected candidate leaves no fact, as it leaves no
+node. Lemma programs that cite each other are bounded by a depth of 4.
+
+### Side conditions moved out of C++
+
+SeaM's `decidePair` (`SeaMRules.hh`) decides a compare leaf by, among
+others, `cmp.cancel` (the summands of the two sides cancel, the difference
+is a numeral) and `cmp.congruence` (the difference is sum c_k x_k + d, 2^t
+divides every c_k and not d). The arena's `cmp.ite-push` decided leaves by
+node identity and numerals only, so it left `x + 4 = x + 8` under an ite
+open where the current rewriter decided it: one of the reasons the arena's
+output differed from the port's. These two decisions are now lemma
+programs:
+
+```
+cmp.cancel     (diff)  opin2 n0 n1 {bvadd}      search-only: SeaM asks for a sum
+                       lindiff n0 n1 -> i0, i1
+                       width n0 -> i2; ieq i0 i2          no variable part
+                       concl.diff n0 n1 i1
+ne.diff        (ne)    fact.diff n0 n1 -> i0
+                       width n0 -> i1; imod i2 := i0 mod 2^i1
+                       iconst i3 0; ine i2 i3
+                       concl.ne n0 n1
+cmp.congruence (ne)    lindiff n0 n1 -> i0, i1
+                       imod i2 := i1 mod 2^i0; iconst i3 0; ine i2 i3
+                       concl.ne n0 n1               option: congruence
+```
+
+`cmp.ite-push` decides a leaf pair equal by `diff(l, r, 0)` and different
+by `ne(l, r)`, after identity and numerals, in SeaM's order, and cites the
+fact. A leaf decided by `x + 4 = x + 8` logs three steps:
+
+```
+{"t":"f","id":2,"atom":"diff","args":[3,7],"ints":["252"],"rule":"cmp.cancel",...}
+{"t":"f","id":3,"atom":"ne","args":[3,7],"ints":[],"rule":"ne.diff",...,"hints":[2]}
+{"t":"e","id":4,"a":8,"b":29,"rule":"cmp.ite-push",...,"hints":[3]}
+```
+
+`cmp.congruence` is off in the plain slice (`plainSimplifyOptions`), so it
+is a machine option (`RuleDef::option`): the compare turns it on exactly
+when the current rewriter's options do (`sea-rewrite-bench --congruence`).
+The checker replays it either way.
+
+Why these two: they are premise-free, pure bit-vector, decided by a
+procedure that the existing `lin` class already decides, and the current
+rewriter fires them on the arena's output. The others of the cascade read
+pointer views (same base, different bases, size 0, layout, ARM) and wait for
+the memory port. Not moved: `cmp.cancel`'s reduction of an undecided leaf
+(`x + y = x + z` becomes `y = z` inside the ite tree, SeaM's `buildEq`),
+and `LinearForms`' reading of an ite whose arms share a constant.
+
+Effect on the comparison: the synthetic input of `arena-lemmas.test`
+(`ite(c, x + 4, y) = x + 8` and the like) was `differ`, now `ac-order`. On
+a corpus sample (30 smoke-tier jobs of the five suites, default and
+`--seam-simplify=0`, 60 runs) the verdicts are unchanged (46 ac-order, 8
+differ, 6 identical); 59 outputs are byte-identical to those before P3b;
+one log holds facts (8 `cmp.cancel`, 8 `ne.diff`): firedancer
+`hpack-rd-reach-indexed` with `--seam-simplify=0`, where the arena fires
+`cmp.ite-push` 165 times instead of 129 and the current rewriter, run on
+the arena's output, fires `cmp.ite-push` 10 times instead of 18 and
+`cmp.same-base` 30 instead of 54. The remaining differences there are the
+pointer views.
+
+### Premises
+
+A rule file declares its premises: name, `assume` or `oblige`, the number
+of node arguments, a statement in words and one in SMT-LIB over `$0, $1`.
+An `assume` is an assumption of the run (A-SEP when the memory rules come);
+an `oblige` is an instance that a separate check discharges (A-INB of an
+access). A step lists the premise instances its program used (`"assume"`,
+`"oblige"`: `[[name, node..]]`); the checker requires the list to be what
+the replay derived, and `q` to list every instance a step used. The claim
+is then "input <=> output under the premises". The BV slice declares none;
+the test uses a rule file with a premise added.
+
+### What the checker does
+
+- An `f` step: its nodes are live bit-vectors of one width; its hints are
+  earlier facts; under `--rules` its lemma program replays (n0, n1 are the
+  atom's nodes, the conclusion must be the step's atom, `bind` must match);
+  its class checks it on its own (`lin`: the linear difference decides
+  `diff` and `ne`; `range` has no class yet). Fact ids share the counter of
+  `e` steps.
+- An `e` step of a program: `fact.*` reads the hints in order, all of them.
+- The `bool` class decides a compare of two values by a cited fact (`ne`:
+  false; `diff`: true on 0 mod 2^w, else false). A fact was checked when it
+  was stated, so this is sound; a dropped or wrong citation leaves the
+  compare an atom and the step fails.
+- `obligations:` counts the steps by their rule's obligation status;
+  `--require-proved` makes the verdict partial if one is not discharged.
+
+### Obligations
+
+`utils/arena-obligations.py` reads the rule file and, per program, runs it
+symbolically on a pattern whose shape the program fixes:
+
+- each structural instruction refines the pattern (`op` fixes an
+  operator, `arg` names an argument, `pick` forks over the indices);
+- free choices fork: an ite's sort or an equation's sides (Bool or bv(W)),
+  the arity of an n-ary operator (1 to 4), extract bounds, extension and
+  concat widths, the modulus t of `lindiff`;
+- numerals are symbolic (any value), guards on concrete values prune the
+  path, guards on symbolic ones are hypotheses, `same` is an equality,
+  cited facts and premises are their statements, `lindiff` is its
+  contract; search-only instructions are not hypotheses;
+- the obligation of an instance: hypotheses imply lhs = rhs (a rewrite) or
+  the atom (a lemma).
+
+Widths: W in 1-8, 16, 32, 64, the largest width of an instance. Every
+sub-width and bound for W <= 8; above, a sample (widths 1, 2, W/2, W-1, W;
+bounds 0, 1, the middle, the last). At most 4000 instances per rule and
+width (none reached the cap). Int registers are encoded as two's complement
+bit-vectors of a width that interval bounds show is never exceeded, so the
+queries are pure bit-vector: with `bv2nat` / `int2bv` and integer
+arithmetic, z3 gave up within the rlimit on five numeral folds
+(`sub.const`, `bv.extract.num`, `bv.concat.num`, `bv.sext.num`,
+`cmp.congruence`). Each instance is also checked with its hypotheses alone:
+a rule none of whose instances has satisfiable hypotheses is `vacuous`, not
+proved. z3 runs under an rlimit, never a time limit.
+
+Result: all 57 programs of the DAG-aware rule set (54 rewrite programs, the
+3 lemmas) are `smt-bounded`, 10.2k instances. A guard dropped makes its
+obligation fail (`ne.diff` without `ine`, `cmp.cancel` without `ieq`,
+`ite.false` without its test of the condition, `bv.concat.merge` without
+`same`: `arena-obligations.test`).
+
+Status and hash: the obligation hash of a program is FNV-1a 64 over a
+canonical text (sorted-key JSON of its root, atom, code and the premises it
+names); `lib/Expr/ArenaObligations.def` records name, hash and status, and
+`RuleSet::finish` applies a row only when the hash matches, so an edited
+program reads `unproved` until `arena-obligations.py <rules.json>
+--emit-table lib/Expr/ArenaObligations.def` is run again (the lit test
+fails until then). The status is in the rule file, so the log's rule hash
+covers it.
+
+`smt-bounded` is not a proof: it covers the sampled widths and shapes. A
+width-parametric proof is a Lean obligation (below).
+
+### Trust base
+
+Trusted:
+
+- the machine semantics, written twice: the checker's check-mode
+  interpreter and the obligation generator's symbolic reading. Both are
+  Python and read the same instruction names; a difference between them is
+  the residual shared risk. One definition of the semantics (Lean) with a
+  differential test of both is the fix;
+- the rule file: each program's code, and each premise's statement;
+- the builtins' contracts: `lindiff` (a - b = c mod 2^t), and the classes
+  (`eval`, `ac`, `lin`, `slice`, `bool`), which decide the builtin steps;
+- z3 for `smt-bounded`.
+
+Not trusted: the rewriter, the search, `Machine::prove`, the C++
+`linDiff`, the memo, the heuristics, the status table (rerun the
+generator), and the order in which lemmas are tried.
+
+### What stays procedural
+
+Builtins whose step a class decides, with a witness where one helps: AC
+flatten / fold / sort (`adv`: positions), `add.normalize`, the linear
+equality (`lin`), extract of concat (`slice`), the group rules. `cmp.ite-push`
+itself stays a builtin: the ite tree it builds is a procedure that the
+`bool` class decides; its leaf decisions are now cited facts. Lemmas of the
+memory port (`cmp.diff-base` with `assume A-SEP`, ARM as `range` lemmas)
+use the same instructions.
+
+### Export format
+
+The rule file (`RuleSet::json`, `sea-arena-test rules-json <path> [dag]`):
+
+```
+{"machine":2,
+ "premises":[{"name","kind":"assume"|"oblige","nodes","statement","smt"}],
+ "rules":[{"id","name","root","class",["option"],
+           "kind":"program"|"lemma"|"builtin",["atom"],
+           schedule facts (rewrite rules),
+           "obligation":{"status","hash"},
+           "code":[{"i","x":[regs],["op"],["imm"],["refs"],["params"],
+                    ["premise"],["search"]}]}]}
+```
+
+A Lean export (P6a) would map each instruction to a definition of the
+machine's step and state per rule `run P σ = ok -> [[lhs]] = [[rhs]]`; the
+rule file has what it needs (code, premises with statements, the
+canonical hash to pin a theorem to a program). Not built.
+
+### Stop criteria
+
+- Builtins beyond `eval`, `lin`, `perm`, `slice` for more than a third of
+  the firings: not met; `lindiff` is `lin` as an instruction.
+- A decision whose witness is as complex as the procedure: not met for
+  `cmp.cancel` and `cmp.congruence` (the witness is the constant, recomputed
+  by both sides). ARM is not attempted.
+- Fewer than about 90% of the declarative rules discharge at fixed
+  widths: 100% (57 of 57). The first encoding (integers) reached 91%; the
+  margin came from the encoding, not from the rules.
+- Log size: one `f` step per decided leaf pair (two for `ne` by
+  `ne.diff`); on the corpus sample 16 `f` steps in one log.
+
+### Open
+
+- `range` has no lemma and no class: the atom, its instructions and its
+  obligations exist, nothing proves one in the BV slice.
+- The `bool` class's abstraction bound (4096 assignments at depth 6)
+  rejects one `cmp.ite-push` step on stellar
+  `scope-mut7-id-ignores-ledger-K1` with `--seam-simplify=0`; the log
+  written before P3b has the same step and the same rejection.
+- Port fidelity left: the leaf reduction of `cmp.cancel`, the ite rule of
+  `LinearForms`, and the pointer views.
+- The obligations run in lit at widths 1-3 on six rules; the full set at
+  all widths is a gate.
