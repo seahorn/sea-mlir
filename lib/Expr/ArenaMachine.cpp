@@ -885,6 +885,27 @@ CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
         stack.push_back(a);
     }
   }
+  // references to shared sums: the freed nodes' before the step (fanout
+  // less the tentative nodes' uses), the new nodes' after it
+  llvm::DenseMap<uint32_t, int64_t> tref;
+  for (uint32_t id = before; id < m_A.size(); ++id)
+    if (m_A.alive(NodeId(id)) && m_A.tentative(NodeId(id)))
+      for (NodeId a : m_A.args(NodeId(id)))
+        ++tref[a.v];
+  auto sharedSum = [&](NodeId a, bool after) {
+    if (m_A.op(a) != Op::BAdd || m_A.tentative(a) || freed.count(a.v))
+      return false;
+    if (after)
+      return effOf(a) > 1 || keep.count(a.v);
+    auto it = tref.find(a.v);
+    return int64_t(m_A.fanout(a)) - (it == tref.end() ? 0 : it->second) > 1;
+  };
+  for (uint32_t x : freed)
+    for (NodeId a : m_A.args(NodeId(x)))
+      v.freed.sharedRefs += sharedSum(a, false);
+  for (uint32_t x : kept)
+    for (NodeId a : m_A.args(NodeId(x)))
+      v.made.sharedRefs += sharedSum(a, true);
   v.gain = int64_t(v.freedCost) - int64_t(v.newCost);
   v.rank = m_A.rank(as.front());
   v.orderKey = m_A.orderKey(as.front());

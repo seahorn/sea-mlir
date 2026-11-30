@@ -409,17 +409,20 @@ uint64_t adderCost(const Arena &A, NodeId n);
 
 /// The termination measure of a step, lexicographic, compared between the
 /// nodes a step frees and the nodes it makes (docs/design/Arena.md, "P4a:
-/// DAG-aware scheduler"): nodes, nesting of AC operators (arguments of the
-/// node's own operator), negations, order (AC arguments out of key order,
-/// equations whose sides are out of the order bv.eq.linear and bv.eq.order
-/// give them).
+/// DAG-aware scheduler"): nodes; references to shared sums (edges to a live
+/// bvadd of fanout > 1 before the step, resp. after it: moving uses off a
+/// shared sum is how a sum becomes private or dead); nesting of AC
+/// operators (arguments of the node's own operator); negations; order (AC
+/// arguments out of key order, equations whose sides are out of the order
+/// bv.eq.linear and bv.eq.order give them). A first choice, untuned.
 struct Measure {
-  uint64_t nodes = 0, nest = 0, neg = 0, order = 0;
+  uint64_t nodes = 0, sharedRefs = 0, nest = 0, neg = 0, order = 0;
   bool operator<(const Measure &o) const {
-    return nodes != o.nodes ? nodes < o.nodes
-           : nest != o.nest ? nest < o.nest
-           : neg != o.neg   ? neg < o.neg
-                            : order < o.order;
+    return nodes != o.nodes             ? nodes < o.nodes
+           : sharedRefs != o.sharedRefs ? sharedRefs < o.sharedRefs
+           : nest != o.nest             ? nest < o.nest
+           : neg != o.neg               ? neg < o.neg
+                                        : order < o.order;
   }
 };
 

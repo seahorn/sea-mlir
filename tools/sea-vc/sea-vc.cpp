@@ -1245,6 +1245,13 @@ static cl::opt<bool> arenaCompare(
              "not changed"),
     cl::init(false));
 
+static cl::opt<std::string> arenaPolicy(
+    "x-arena-policy", cl::Hidden,
+    cl::desc("With --x-arena-compare: the arena's policy, port (default), "
+             "dag (DAG-aware: arena.vs-port and arena.cone-port lines added; "
+             "docs/design/Arena.md, \"P4a: DAG-aware scheduler\") or reject"),
+    cl::init("port"));
+
 static cl::opt<std::string>
     arenaLog("x-arena-log", cl::Hidden,
              cl::desc("With --x-arena-compare: write <prefix>.log, .in.smt2, "
@@ -4381,7 +4388,8 @@ OUTPUT (stdout, `key: value` lines):
   arena.<key>: ...                (--x-arena-compare, hidden: the arena BV
                                   slice against the current rewriter at the
                                   same point; verdict identical|ac-order|
-                                  order-cascade|differ; sea-rewrite-bench
+                                  order-cascade|differ; --x-arena-policy=
+                                  port|dag|reject; sea-rewrite-bench
                                   --agent lists the keys)
   arith.total: ops=<n> attributed=<n> unattributed=<n> locations=<n>
                shared=<n>          (--arith-stats; with --smt2 on stderr:
@@ -9490,10 +9498,13 @@ int main(int argc, char **argv) {
     // --x-arena-compare: the arena BV slice against the current rewriter at
     // the same point (docs/design/Arena.md, "P3: BV slice"); the query is
     // not changed
+    expr::arena::rw::Policy policy;
+    if (!expr::arena::rw::parsePolicy(arenaPolicy, policy))
+      return fail("--x-arena-policy: unknown policy '" + arenaPolicy + "'");
     if (arenaCompare) {
-      expr::arena::Comparison cmp =
-          expr::arena::compare(efac, vcgen.baseRegistry(), query,
-                               expr::plainSimplifyOptions(seamOpts), arenaLog);
+      expr::arena::Comparison cmp = expr::arena::compare(
+          efac, vcgen.baseRegistry(), query,
+          expr::plainSimplifyOptions(seamOpts), arenaLog, policy);
       expr::arena::print(statOut(), cmp);
       if (cmp.verdict == "log-error")
         return fail("--x-arena-log: cannot write the files of " + arenaLog);
