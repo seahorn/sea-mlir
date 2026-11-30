@@ -1702,7 +1702,7 @@ shared concat is free.
 Per-cone gain against a whole recount: `Rewriter::setCheckGain` recounts
 the cost of the roots' cones before and after every commit and stops with
 `arena.gain` if the change is not the gain. `sea-arena-dag-test` runs it on
-13 families (the seven below and the six of P3) under the DAG-aware and the
+14 families (the eight below and the six of P3) under the DAG-aware and the
 port policy, and checks that the gains add up to the cost change. They
 agree exactly on every firing. A planted off-by-one in the dereference
 (free at fanout 1) is caught at the first firing, and so is a cost that is
@@ -1770,9 +1770,10 @@ argument's rank from above (the rank invariant of `replace`). The check
 mode (`--arena-check-gain`, `setCheckGain`) recounts Phi around every
 firing and merging round, and stops with `arena.potential` if 1-8 changed
 otherwise than predicted or Phi did not drop. `sea-arena-dag-test` runs it
-on the 13 families, and also plants a policy that takes any candidate (the
-engine stops it). On the corpus it was run on 392 of 401 sampled input
-dumps with no error; the other 9 (the largest stellar `scope-*-K3` and vcc
+on the 14 families, and also plants a policy that takes any candidate and
+one that takes any `mffc.users` group (the engine stops both). On the
+corpus it was run, before `mffc.users`, on 392 of 401 sampled input dumps
+with no error; the other 9 (the largest stellar `scope-*-K3` and vcc
 `hash_table_eq` queries) exceed 600 s because the check recounts the whole
 query after every firing, so they were not checked. Without the check mode
 the same queries take under a second.
@@ -1810,7 +1811,8 @@ k1)`: gain -w. When every user of the two sums is such an equation, all of
 them together free both sums, which the port finds by firing every step.
 No single step lowers the cost, and the per-candidate gain rejects each.
 That is the stop criterion "only whole-query costing gets the sign
-right", hit on the corpus (below).
+right", hit on the corpus (below). MFFC groups (below) cost all users of
+one shared sum together and find part of it.
 
 The ranks component came from the same corpus: `bv.extract.concat` below a
 shared concat replaces an extract by an extract (gain 0, no node and no
@@ -1856,6 +1858,7 @@ are unchanged):
 | `add.private`, `bv.ac.private`, `bool.private` | bvadd; bvmul, bvand, bvor, bvxor; and, or | builtin | ac(op) | never-raises |
 | `bv.eq.linear-deep` (+ low-zero, low-zero2) | = | builtin | lin | cost-gated |
 | `add.extract` | bvadd (group) | group | ac(bvadd) | cost-gated |
+| `mffc.users` | the users of a shared bvadd (group) | engine | the members' | cost-gated |
 
 - The `private` variants are the P3 AC builtins opening only arguments of
   fanout 1: they die with their user, so the step never raises the cost.
@@ -1896,6 +1899,10 @@ the rules, `bvult` against a leaf):
   `(s + 3) + 5`; `enabler-partial`: `eq(s + y, x1 + w)` (cancellation only
   through s; s has 4 leaves in even copies, 2 in odd ones).
 - F5 `neutral`: `(a + b) + (c + 7) = d` and nested ors, no shared sum.
+- F6 `users`: s = m + n + 6 used by `eq(s, a + n + 5)` and `eq(s, b + n +
+  5)` (both right-hand sums shared), and s' = x + y + 7 used by s' + 5 and
+  s' + 9. Each sum dies only if all its users are rewritten ("MFFC groups"
+  below).
 
 Counters of the roots' cones at the end: nodes / edges / adder-equivalents
 / shared sums / largest sum. "in" is the input; "base" is the current
@@ -1916,6 +1923,7 @@ input (column "in").
 | enabler | 1000 | 14004/21000/224000/1000/4 | 11003/18000/224000/0/5 | = base | 11003/15000/128000/1000/4 |
 | enabler-partial | 1000 | 10002/13000/128000/1000/4 | 9002/12000/128000/0/4 | = base | 9502/12000/112000/500/4 |
 | neutral | 1000 | 13002/16000/96000/0/2 | 10002/13000/96000/0/4 | = base | = port |
+| users | 1000 | 18006/34000/320000/4000/3 | 17006/32000/288000/1000/3 | = base | 18006/32000/256000/2000/3 |
 
 "= base" for port means the same counters; its verdict against the current
 rewriter is `identical` or `ac-order` on every family.
@@ -1952,6 +1960,7 @@ cost, runs below / equal / above port):
 | first (local step measure) | 687 | 642 | 283 |
 | potential, leaves after the use components | 707 | 710 | 195 |
 | potential with the ranks component | 749 | 735 | 128 |
+| MFFC groups (`mffc.users`) | 759 | 754 | 99 |
 
 The two sample jobs above keep their results (default mode). The success
 signal "never above port" is not met on the full corpus. The runs above
@@ -1979,7 +1988,8 @@ Success signals (the experiment's criteria, stated here):
 - F5: identical to port: met. P3's `bool` family differs from port by one
   shared `and` the policy keeps unflattened (cost 4199 against 4200).
 - Corpus: never above port on the sample: met after the shared-sum component.
-  On the full corpus: not met (128 of 1612 runs above port; see above).
+  On the full corpus: not met (128 of 1612 runs above port; see above;
+  99 with MFFC groups).
 - One checker, unchanged, accepts the port, DAG-aware and all-reject logs;
   all-reject leaves no `e` step and the exported query equals the input:
   met (`arena-dag.test`).
@@ -2024,13 +2034,106 @@ rewrite only):
   on fan, like the port's output.
 - A budget on the size of a speculative build would bound it (open).
 
+### MFFC groups
+
+`mffc.users` (`Rewriter::proposeUsers` in `ArenaMachine.cpp`) is a group
+rule over all users of one shared sum. It exists because the gain of a
+single candidate cannot see a shared sum die: a step on one user leaves
+the sum alive, so it is credited only with what that user frees, and a
+rewrite that makes a new sum (`bv.eq.linear` on `eq(m1 + k1, m2 + k2)`,
+`add.normalize` opening a shared sum into its user) has a negative gain
+alone even when all users rewritten together free the sum ("Termination",
+what the per-candidate gain does not fix).
+
+In each group phase, for every bvadd s of fanout > 1 in the roots' cones
+(by order key), every distinct user u of s gets the candidate, among the
+candidates of the existing rules at u, of highest gain alone (ties by rule
+priority) whose commit leaves s fewer uses. The candidates of a user are
+built and costed once per phase; the shadow build reports the fanout the
+step leaves to each shared-sum argument of u. The users that have such a
+candidate form the group: one speculation builds every member's
+replacement, the shadow build costs all roots at once (s is freed only if
+all its uses go, so a group over a subset of the users gets no credit for
+s), and a commit replaces each root and logs each root's step as the step
+of its own rule (rule id, class, bind, witness). The checker therefore
+checks the members as ordinary steps; the group rule's entry in the rule
+file is never cited by a step.
+
+Constraints: at least two roots (one user alone is the per-node choice); a
+root that is an argument of another root stays out, and a group whose
+replacement is, or a new node uses, another root is not built (the
+replace of one root would patch the other's logged replacement). At the
+commit each member is matched again before its build (an earlier group of
+the phase may have changed what the match read below the root), then the
+group is costed again and must still be admitted: gain >= 0 (cost-gated)
+and Phi lowered in components 1-8, as for any group. The check mode
+recounts the cost and Phi around every group commit; `sea-arena-dag-test`
+plants a non-additive cost that is caught at an `mffc.users` group and a
+policy that commits any `mffc.users` group (stopped with
+`arena.scheduler`).
+
+Budgets (counters): `groupUsers` (64), a shared sum with more users
+proposes no group; `groupNodes` (4096), a group whose build makes more
+nodes is dropped; the members' candidates fall under `candidatesPerNode`.
+Untuned.
+
+A first version also grew each group to the users of every other shared
+sum its members release, transitively (all equations between two families
+of shared sums). On the 128 runs above port it changed no below / equal /
+above count and lowered the summed cost by 0.01%, with groups of up to 64
+roots costed in every phase; it was dropped.
+
+Results. Families: `users` (F6) at N = 1000: the DAG-aware cost is 267999
+against the port's 299999; with `groupUsers = 0` (no group) the policy
+leaves the input (331999). The other families are unchanged (no
+`mffc.users` group fires on them).
+
+Corpus (the 1612 runs of "The experiment"; dag cost against port cost):
+below / equal / above port 759 / 754 / 99, against 749 / 735 / 128
+without the rule. No run's DAG-aware cost rose. 21 runs moved from above
+to equal and 8 from above to below (among them nki
+`sweep-gather-N2-D9-K2-pmax2-fmax1-mut-out-col` `--seam-simplify=0` 3005 ->
+2349, port 2129; stellar
+`part-inb-dead-unroll` `--seam-simplify=0` 69254 -> 59951, port 59645;
+nki `gather-hw-N16D8K8-all-mut-src-shift` default 5661 -> 5085 = port).
+Every default-mode run is now at or below port. `mffc.users` groups fired
+in 121 runs (1246 groups). The summed DAG-aware cost is 45.26M (port
+58.56M). On the logs of those two `--seam-simplify=0` runs (re-run with
+`sea-rewrite-bench --arena-log` on their exported inputs) the checker,
+unchanged, accepts every group step.
+
+Remaining runs above port: 99, all `--seam-simplify=0` (vcc 48, nki 29,
+stellar 14, firedancer 8); summed cost 1.222M against the port's 1.201M.
+By the steps each run costed and rejected:
+
+- 61 runs keep no more shared sums than the port, and a `bv.ite-merge` is
+  rejected. In the one examined (vcc `array_list_init_static2`) it is
+  `ite(c, x, ite(d, x, y))` whose inner ite is shared (gain -1, the `or`
+  it makes), and the inner ite's other user has no step that drops it, so
+  no group over its users frees it. A version of `mffc.users` over
+  any shared node with arguments (not only sums) changed none of the 99
+  runs' counts (summed cost -0.03%) and was not kept.
+- 32 runs keep more shared sums than the port; in 30 of them
+  `mffc.users` groups were costed and rejected: their gain is negative,
+  because each member makes a sum of its own constant (`bv.eq.linear` on
+  38 users of a shared sum in firedancer `step-vs-cancel`: gain -10 * w). Hypothesis (not traced): the
+  port's lower cost there comes from the steps that follow on the members'
+  results (a second `bv.eq.linear` or `add.normalize` on the new
+  equations), which a group of single steps does not cost.
+- 6 runs reject only `bv.eq.linear` (4) or `bv.ac.and` (2) steps: not
+  examined.
+
 ### Open
 
 - The potential: its components and their order are a first choice; the
   per-rule `measure` field of the rule table is not used by it.
 - Steps whose collective effect frees a shared sum, each of negative gain
-  (the `bv.eq.linear` case under "Termination"): only whole-query costing
-  (or a group rule over all users of the sum) finds them.
+  (the `bv.eq.linear` case under "Termination"): `mffc.users` finds the
+  ones where all users of one sum, one step each, pay; groups of steps
+  with follow-up steps (the remaining runs above port) need lookahead or
+  whole-query costing.
+- `mffc.users` builds every user's candidates once per group phase,
+  candidates the node pass already costed; no cache across phases.
 - Groups are pairs only, greedy by gain, one batch per phase; a group phase
   walks the whole cone.
 - No budget on the size of a speculative build (the `fan` exploration
