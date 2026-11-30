@@ -433,6 +433,15 @@ struct ConeCounters {
 };
 ConeCounters coneCounters(const Arena &A);
 
+/// Which operators' rules wake on a changed argument: per root operator, the
+/// ops of a changed argument (w1), of a changed argument's argument (w2),
+/// and whether any change wakes it.
+struct OpWake {
+  uint64_t w1[size_t(Op::NumOps)] = {}, w2[size_t(Op::NumOps)] = {};
+  bool any[size_t(Op::NumOps)] = {};
+};
+OpWake opWake(const RuleSet &rs);
+
 /// The engine: normalizes the cones of the arena's roots with the rules of
 /// a RuleSet, to a fixpoint, in the order a Scheduler decides. Rounds: the
 /// scheduler's nodes until it has none, then a hashcons pass (rules that
@@ -441,7 +450,7 @@ ConeCounters coneCounters(const Arena &A);
 class Rewriter {
 public:
   Rewriter(Arena &A, const RuleSet &rules, Scheduler &sched)
-      : m_A(A), m_rules(rules), m_sched(sched), m_M(A) {}
+      : m_A(A), m_rules(rules), m_sched(sched), m_M(A), m_wake(opWake(rules)) {}
   Machine &machine() { return m_M; }
   /// Stops with arena.rw-limit after this many firings (0: no limit).
   void setFireLimit(uint64_t n) { m_limit = n; }
@@ -453,6 +462,7 @@ private:
   const RuleSet &m_rules;
   Scheduler &m_sched;
   Machine m_M;
+  OpWake m_wake;
   RewriteStats m_stats;
   uint64_t m_limit = 0;
   std::vector<NodeId> m_fanoutEvents;

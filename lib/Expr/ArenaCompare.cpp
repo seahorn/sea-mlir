@@ -15,6 +15,7 @@
 #include "sea/Expr/Smt/SolverFactory.h"
 #include "sea/Expr/TypeChecker.hh"
 #include "sea/Support/Timer.h"
+#include "sea/Support/WriteFile.h"
 #include <boost/functional/hash.hpp>
 
 #include "llvm/Support/FileSystem.h"
@@ -29,6 +30,23 @@ namespace arena {
 
 namespace {
 
+/// \p text to \p path whole (sea::writeFileAtomic); false and a message on
+/// stderr on failure.
+bool writeText(const std::string &path, const std::string &text) {
+  std::string err;
+  if (failed(sea::writeFileAtomic(
+          path,
+          [&](llvm::raw_ostream &os) {
+            os << text;
+            return llvm::success();
+          },
+          err))) {
+    llvm::errs() << "arena: " << err << "\n";
+    return false;
+  }
+  return true;
+}
+
 bool writeQuery(ExprFactory &f, const Expr &root, const std::string &path) {
   auto s = sea::solver::makeSolver(f, sea::solver::Backend::Z3,
                                    sea::solver::Limits(),
@@ -37,13 +55,11 @@ bool writeQuery(ExprFactory &f, const Expr &root, const std::string &path) {
     return llvm::errs() << "arena: no z3 solver to print " << path << "\n",
            false;
   s->add(root);
-  std::error_code ec;
-  llvm::raw_fd_ostream os(path, ec, llvm::sys::fs::OF_Text);
-  if (ec)
-    return llvm::errs() << "arena: " << path << ": " << ec.message() << "\n",
-           false;
+  std::string text;
+  llvm::raw_string_ostream os(text);
   s->to_smt_lib(os, sea::solver::Smt2Dialect::Native, /*warn=*/false);
-  return true;
+  os.flush();
+  return writeText(path, text);
 }
 
 uint64_t mix(uint64_t h, uint64_t v) {
@@ -156,24 +172,14 @@ uint64_t acHash(const Expr &root) {
 
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
               const std::string &logPrefix) {
-  std::unique_ptr<llvm::raw_fd_ostream> logOs;
+  std::string logText;
+  std::unique_ptr<llvm::raw_string_ostream> logOs;
   if (!logPrefix.empty()) {
     if (!writeQuery(efac, root, logPrefix + ".in.smt2"))
       return false;
-    std::error_code ec;
-    logOs = std::make_unique<llvm::raw_fd_ostream>(logPrefix + ".log", ec,
-                                                   llvm::sys::fs::OF_Text);
-    if (ec)
-      return llvm::errs() << "arena: " << logPrefix << ".log: " << ec.message()
-                          << "\n",
-             false;
-    llvm::raw_fd_ostream rules(logPrefix + ".rules.json", ec,
-                               llvm::sys::fs::OF_Text);
-    if (ec)
-      return llvm::errs() << "arena: " << logPrefix
-                          << ".rules.json: " << ec.message() << "\n",
-             false;
-    rules << rw::bvSlice().json();
+    if (!writeText(logPrefix + ".rules.json", rw::bvSlice().json()))
+      return false;
+    logOs = std::make_unique<llvm::raw_string_ostream>(logText);
   }
   Arena A;
   std::unique_ptr<ArenaLog> log;
@@ -206,8 +212,14 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
       r.logSteps = log->steps();
     A.setLog(nullptr);
   }
-  if (!logPrefix.empty() && !writeQuery(efac, r.out, logPrefix + ".out.smt2"))
-    return false;
+  if (!logPrefix.empty()) {
+    log.reset();
+    logOs->flush();
+    if (!writeText(logPrefix + ".log", logText))
+      return false;
+    if (!writeQuery(efac, r.out, logPrefix + ".out.smt2"))
+      return false;
+  }
   return true;
 }
 

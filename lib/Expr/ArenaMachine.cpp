@@ -683,14 +683,7 @@ bool Machine::exec(size_t pc) {
 // Rewriter
 //===----------------------------------------------------------------------===//
 
-namespace {
-struct OpWake {
-  uint64_t w1[size_t(Op::NumOps)] = {}, w2[size_t(Op::NumOps)] = {};
-  bool any[size_t(Op::NumOps)] = {};
-};
-} // namespace
-
-static OpWake opWake(const RuleSet &rs) {
+OpWake opWake(const RuleSet &rs) {
   OpWake w;
   for (const RuleDef &r : rs.rules) {
     w.w1[size_t(r.root)] |= r.wake1;
@@ -702,13 +695,7 @@ static OpWake opWake(const RuleSet &rs) {
 
 void Rewriter::wakeUsers(NodeId changed, llvm::ArrayRef<NodeId> users,
                          bool all) {
-  static thread_local const RuleSet *cachedFor = nullptr;
-  static thread_local OpWake cached;
-  if (cachedFor != &m_rules) {
-    cached = opWake(m_rules);
-    cachedFor = &m_rules;
-  }
-  const OpWake &w = cached;
+  const OpWake &w = m_wake;
   const uint64_t cb = bit(m_A.op(changed));
   auto wake = [&](NodeId u) {
     ++m_stats.woken;
@@ -746,6 +733,9 @@ void Rewriter::tryRules(NodeId n) {
   llvm::SmallVector<unsigned, 16> cands;
   m_sched.candidates(m_A, m_rules, n, cands);
   for (unsigned ri : cands) {
+    if (ri >= m_rules.rules.size())
+      fatalArena("scheduler", "candidate rule " + std::to_string(ri) +
+                                  " is not in the rule set");
     const RuleDef &r = m_rules.rules[ri];
     ++m_stats.calls;
     Candidate c;
@@ -807,8 +797,12 @@ void Rewriter::run() {
   m_fanoutEvents.clear();
   m_sched.start(m_A);
   for (;;) {
-    for (NodeId n = m_sched.next(m_A); n.valid(); n = m_sched.next(m_A))
+    for (NodeId n = m_sched.next(m_A); n.valid(); n = m_sched.next(m_A)) {
+      if (!m_A.alive(n))
+        fatalArena("scheduler",
+                   "next() returned dead node " + std::to_string(n.v));
       tryRules(n);
+    }
     surv.clear();
     const uint32_t k = m_A.hashcons(&surv);
     ++m_stats.rounds;
