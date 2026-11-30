@@ -1659,3 +1659,270 @@ and by `mk` when an argument's sort is unknown.
   with permuted free priorities and compares normal forms modulo AC is not
   built.
 - `(as const ...)` in the checker's reader.
+
+## P4a: DAG-aware scheduler
+
+Code: `include/sea/Expr/Arena/DagScheduler.hh` and `lib/Expr/ArenaDag.cpp`
+(the policies), the costed engine in `Machine.hh` / `ArenaMachine.cpp`
+(`CandidateView`, `Measure`, `Rewriter::shadow`, groups), the rules in
+`ArenaBvRules.cpp` (`bvSliceDag`), the families in
+`include/sea/Expr/DagFamilies.hh`. Front ends: `sea-rewrite-bench --arena
+--arena-policy=port|dag|reject [--arena-check-gain]` and `sea-vc
+--x-arena-compare --x-arena-policy=...` (hidden). Tests: `sea-arena-dag-test`
+and `test/Expr/arena-dag.test`, `test/VC/arena-dag-compare.test`.
+
+Rules propose, the engine builds and costs, the policy chooses an index.
+The port policy and its logs are unchanged (byte-identical logs and outputs
+on the P3 families).
+
+### Gain by shadow build
+
+A candidate is built in a speculation. Its gain is
+
+    gain = cost(MFFC(a) less the nodes the new cone or the replacement
+           still uses) - cost(the tentative nodes reachable from the
+           replacement)
+
+computed by a trial dereference over fanout: the tentative nodes already
+hold their edges, so the fanout a commit would leave is the current fanout
+less the uses of the tentative nodes the commit drops; a node is freed when
+that reaches 0 and it is not the replacement. `mkShared` finds live nodes,
+so a reused node costs nothing. The speculation is then rejected; the
+chosen candidate is built again (deterministic) and committed, and the
+engine checks that the second build has the same gain. A group (several
+roots) is costed the same way with every root dereferenced at once.
+
+The cost is pluggable (`Rewriter::setCost`, additive per node). The
+initial one, `adderCost`, is untuned: w * (arity - 1) for an n-ary AC
+operator (bvadd, bvmul, bvand, bvor, bvxor, and, or, xor), w for every
+other operator, 0 for a leaf; w is the width of a bit-vector node and 1
+otherwise. Under it a concat costs w whatever its arity, so flattening a
+shared concat is free.
+
+Per-cone gain against a whole recount: `Rewriter::setCheckGain` recounts
+the cost of the roots' cones before and after every commit and stops with
+`arena.gain` if the change is not the gain. `sea-arena-dag-test` runs it on
+13 families (the seven below and the six of P3) under the DAG-aware and the
+port policy, and checks that the gains add up to the cost change. They
+agree exactly on every firing. A planted off-by-one in the dereference
+(free at fanout 1) is caught at the first firing. So the stop criterion
+"per-cone gain disagrees with the recount" is not hit, for this additive
+cost.
+
+### The step measure
+
+A cost-gated candidate of gain 0 is accepted only if the step's measure
+drops strictly. The measure is lexicographic and compared between the nodes
+a step frees and the nodes it makes:
+
+1. nodes;
+2. references to shared sums: edges to a live bvadd of fanout > 1 (before
+   the step for the freed nodes, after it for the new ones);
+3. nesting: arguments of an AC node (or concat) with the node's operator;
+4. negations;
+5. order: AC arguments out of key order (numerals not counted), and
+   equations whose sides are out of the order of `bv.eq.linear` /
+   `bv.eq.order` (the side whose terms come first by key on the left, a
+   numeral last).
+
+Component 2 was added after the corpus sample: on one job the DAG-aware
+policy ended above the port. Its `bv.eq.linear` steps of gain 0 moved a
+use off a sum of fanout 3 (`eq(s1 + c, s2)` to `s1 + d = y`, with
+s2 = c2 + y). No other component dropped, so each step was rejected. In the
+port all three steps fire and s2 dies. With component 2 they fire, s2 dies,
+and the job ends below the port (18530 against 18724; input 21416).
+
+The rule table's `measure` field still names one component per rule; the
+check compares the whole tuple. Whether a per-rule component is needed is
+open.
+
+### The policy
+
+`DagScheduler` keeps the port's node order (rank, then order key) and its
+rule priorities (table order). At a node, the first candidate that changes
+something fires as in the port unless its rule is cost-gated. Otherwise
+every candidate at the node is costed (at most `candidatesPerNode`), and
+the policy takes the admissible one of highest gain, ties by rule priority.
+Rank and order key are equal at one node, so they only break ties among
+groups. Admissible means:
+
+- never-raises: always. A negative gain is counted per rule
+  (`rule-negative`). It was 0 on every family and on the corpus sample.
+- enabler-only: always (orientation, `sub.const`). This is a choice: these
+  rules have gain 0 and are needed for the normal form.
+- cost-gated: gain > 0, or gain = 0 and the measure drops.
+
+Groups are proposed after the nodes of a round, costed one speculation each
+(at most `groupCandidates`), and taken by gain, then (rank, order key, rule
+priority) of the first root. The engine skips a group whose roots an
+earlier group touched (or whose roots' arguments changed since the
+proposal), re-costs each at its commit, and normalizes what a group made
+before proposing again. Fanout events wake the users of a node whose
+fanout dropped to 1 (a sum that became private is opened by its last user).
+
+What the policy needed to see: the rule (for its gate), the gain, whether
+the measure dropped, and the rank and order key of a group's first root.
+It did not need fanout, MFFC, node ids, `bind` or `adv`. The rules read
+fanout (the private guard below) and the engine computes MFFCs. Nothing
+outside the read-only view was needed (not a stop criterion).
+
+### Rules of the DAG-aware set
+
+`bvSliceDag()` is `bvSlice()` with these rules appended (the P3 rule ids
+are unchanged):
+
+| label | root | kind | class | gate |
+|---|---|---|---|---|
+| `add.private`, `bv.ac.private`, `bool.private` | bvadd; bvmul, bvand, bvor, bvxor; and, or | builtin | ac(op) | never-raises |
+| `bv.eq.linear-deep` (+ low-zero, low-zero2) | = | builtin | lin | cost-gated |
+| `add.extract` | bvadd (group) | group | ac(bvadd) | cost-gated |
+
+- The `private` variants are the P3 AC builtins opening only arguments of
+  fanout 1: they die with their user, so the step never raises the cost.
+  This is CanonicalSums' `SharedLeaf` made per node, and fanout events keep
+  it current. When an argument of the node's operator stays closed, no
+  witness is written: the class checks the step on its own, and the checker
+  skips the witness when `adv` is empty.
+- `bv.eq.linear-deep` reads through nested sums ("virtual flattening").
+  After the one-level cancellation by identity, a sum term of either side
+  is opened, recursively, only if its leaves meet the other side's. The
+  equation is then built directly (the tail of `bv.eq.linear`), as one `lin`
+  step. Nothing is materialized and nothing is nested. Budget: 64 leaves
+  per side; over it, the rule does nothing.
+- `add.extract`: a pair of terms (x, y) that occurs in two or more sums of
+  arity >= 3 (or in one, when a live x + y exists) becomes t = x + y, and
+  each sum is rebuilt over t. The gain is (k - 1) * w for k sums. It is
+  negative for any single sum, so no per-root choice finds it. Iterated,
+  pairs grow into larger common parts (t + z). Budget: sums of at most
+  `groupArity` (16) arguments propose pairs. The commit is one
+  speculation, `commit` with all the new roots, then one `replace` and
+  `collect` per root, each logged as an `e` step of class ac(bvadd).
+
+`add.normalize`, `bool.and`, `bool.or`, `bv.ac.*`, `bv.concat.flatten`,
+`bv.eq.linear`, `bv.ite-merge` and `bool.neg-ite` are gated by the policy as
+declared in P3 (cost-gated).
+
+### The experiment
+
+Families (`DagFamilies.hh`, scale N; the users of the sums are opaque to
+the rules, `bvult` against a leaf):
+
+- F1 `fan`: s = x1 + .. + xN, p_i = s + y_i (i < N); `fan-use` also uses s
+  directly.
+- F2 `prefix`: s_(i+1) = s_i + x_(i+1), every s_i used. P3's `sum-chain`
+  (with equalities as users) is the same shape.
+- F3 `overlap`: N copies of a+b+c, a+b+d, b+c+e.
+- F4 `enabler`: s = x1+x2+x3+x4 shared, `eq(s + y, s + w)` and
+  `(s + 3) + 5`; `enabler-partial`: `eq(s + y, x1 + w)` (cancellation only
+  through s; s has 4 leaves in even copies, 2 in odd ones).
+- F5 `neutral`: `(a + b) + (c + 7) = d` and nested ors, no shared sum.
+
+Counters of the roots' cones at the end: nodes / edges / adder-equivalents
+/ shared sums / largest sum. "in" is the input; "base" is the current
+rewriter; "port" and "dag" are the arena policies. All-reject leaves the
+input (column "in").
+
+| family | N | in | base | port | dag |
+|---|---|---|---|---|---|
+| fan | 100 | 403/600/6368/1/100 | 402/10400/320000/0/101 | = base | 403/600/6368/1/100 |
+| fan | 1000 | 4003/6000/63968/1/1000 | 4002/1004000/32000000/0/1001 | = base | 4003/6000/63968/1/1000 |
+| fan-use | 1000 | 4004/6003/63968/1/1000 | 4004/1005003/32031968/0/1001 | = base | 4004/6003/63968/1/1000 |
+| prefix | 100 | 303/500/3200/99/2 | 303/5450/161600/0/101 | = base | 303/500/3200/99/2 |
+| prefix | 1000 | 3003/5000/32000/999/2 | 3003/504500/16016000/0/1001 | = base | 3003/5000/32000/999/2 |
+| sum-chain | 1000 | 4002/5000/64000/999/2 | 4002/504500/32032000/0/1001 | = base | 4002/5000/64000/999/2 |
+| overlap | 100 | 1102/1800/19200/0/3 | = in | = in | 1202/1800/16000/100/3 |
+| overlap | 1000 | 11002/18000/192000/0/3 | = in | = in | 12002/18000/160000/1000/3 |
+| enabler | 100 | 1404/2100/22400/100/4 | 1103/1800/22400/0/5 | = base | 1103/1500/12800/100/4 |
+| enabler | 1000 | 14004/21000/224000/1000/4 | 11003/18000/224000/0/5 | = base | 11003/15000/128000/1000/4 |
+| enabler-partial | 1000 | 10002/13000/128000/1000/4 | 9002/12000/128000/0/4 | = base | 9502/12000/112000/500/4 |
+| neutral | 1000 | 13002/16000/96000/0/2 | 10002/13000/96000/0/4 | = base | = port |
+
+"= base" for port means the same counters; its verdict against the current
+rewriter is `identical` or `ac-order` on every family.
+
+Firings at N = 100 (accepted; rejected = costed, not chosen, counting
+revisits), the log's lines, the checker:
+
+| family | port | dag | log lines port / dag / reject | checker |
+|---|---|---|---|---|
+| fan | add.normalize 100 | none; add.normalize rejected 100 | 706 / 405 / 405 | ok x3 |
+| prefix | add.normalize 99 | none; add.normalize rejected 99 | 602 / 305 / 305 | ok x3 |
+| overlap | none | add.extract 200 (100 groups of 2); rejected: add.extract 100 (overlapping pairs), add.normalize 200 | 1104 / 1804 / 1104 | ok x3 |
+| enabler | add.normalize 400, bv.eq.linear 100, bool.and 1 | add.normalize 100, bv.eq.linear 100, bool.and 1; rejected: add.normalize 401, add.private 100 | 3212 / 2312 / 1406 | ok x3 |
+| enabler-partial | add.normalize 100, bv.eq.linear 100, bool.and 1 | bv.eq.linear 50, bv.eq.linear-deep 50, bool.and 1; rejected: bv.eq.linear-deep 100, bv.eq.linear 50 | 1907 / 1457 / 1004 | ok x3 |
+| neutral | add.normalize 100, bool.or 100, bool.and 1 | the same (at gain 0, measure drop) | 2207 / 2207 / 1304 | ok x3 |
+
+Corpus sample (`--x-arena-compare --x-arena-policy=dag`, 3 smoke-tier jobs
+per public suite, every k-th by name, 15 jobs). Cost (adderCost) of input /
+port / dag:
+
+- Identical to port on 13 of 15 jobs.
+- `h2fc-wu-stream-reach1`: 21416 / 18724 / 18530.
+- `hpack-rd-reach-tsu-loop`: 36303 / 33205 / 30677.
+- Never above port. Before measure component 2: once above (19380).
+- Both DAG logs check (`unchecked: 0`).
+
+The full corpus is a gate run, not part of this note.
+
+Success signals (the experiment's criteria, stated here):
+
+- Port equals the baseline modulo AC order on every family: met.
+- F1 and F2: DAG-aware adder-equivalents are equal to the input's (linear
+  in N), against m * k (F1) and quadratic (F2) for the baseline and the
+  port: met.
+- F3: strictly below input and baseline (5/6 of them): met.
+- F4: the same simplified results as the baseline: `y = w` and `s + 8`,
+  with s still shared: met. `eq(s + y, s + w)` needs no virtual flattening
+  once flatten is gated: the one-level `bv.eq.linear` cancels s by
+  identity. Reading through s matters only for `enabler-partial`. There it
+  pays for s of 2 leaves (gain w; fires) and not for 4 (gain -w;
+  rejected). The baseline's result there has more adders than the
+  DAG-aware one.
+- F5: identical to port: met. P3's `bool` family differs from port by one
+  shared `and` the policy keeps unflattened (cost 4199 against 4200).
+- Corpus: never above port on the sample: met after measure component 2.
+- One checker, unchanged, accepts the port, DAG-aware and all-reject logs;
+  all-reject leaves no `e` step and the exported query equals the input:
+  met (`arena-dag.test`).
+
+Stop criteria: none hit.
+
+- Per-cone gain agrees with the whole recount.
+- F4 needs no materialized flattening and no nested speculation.
+- The policy needs nothing outside the view.
+- The checker is unchanged.
+- Per-cone costing gets F4's sign right.
+
+The corpus job above is the nearest case of "only whole-query costing gets
+the sign right". Each step had gain 0, and the collective win (a shared
+sum dying) showed only after all of them. The measure component, not a
+context cone, settled it.
+
+DAG-aware on the baseline's output: on `fan` the policy, run on the
+baseline's flattened sums, extracts the common pairs until it rebuilds the
+shared s, and the private intermediate sums are opened again by fanout
+events. The compare's settle step reports `order-cascade` for that reason.
+
+Cost of the exploration (one run each, only to flag pathologies; arena
+rewrite only):
+
+- Linear on overlap, enabler, prefix and sum-dag, at 1.5-6x the port.
+- `fan` is the exception: the rejected `add.normalize` candidate is built
+  at full arity (N + 1) at each of the N users. So exploration is quadratic
+  there, like the port's output (N = 3000: 0.78 s against the port's 1.0
+  s).
+- A budget on the size of a speculative build would bound it (open).
+
+### Open
+
+- The measure: component 2 is a heuristic that worked on the sample; its
+  place in the order and the per-rule `measure` field are not settled.
+- Enabler-only rules are always admissible.
+- Groups are pairs only, greedy by gain, one batch per phase; a group phase
+  walks the whole cone.
+- No budget on the size of a speculative build (the `fan` exploration
+  above); no sidecar decision trace.
+- `rejected` counts revisits of a node: a candidate costed twice is counted
+  twice.
+- The cost: concat at w, leaves at 0, Booleans at 1; not tuned against a
+  solver.
