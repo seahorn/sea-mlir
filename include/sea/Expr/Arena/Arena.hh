@@ -34,6 +34,7 @@
 #include "sea/Expr/ExprGmp.hh"
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -92,7 +93,7 @@ struct PremiseUse {
   llvm::SmallVector<uint32_t, 2> nodes;
   bool operator==(const PremiseUse &o) const {
     return oblige == o.oblige && nodes == o.nodes &&
-           std::string(name) == std::string(o.name);
+           std::strcmp(name, o.name) == 0;
   }
 };
 

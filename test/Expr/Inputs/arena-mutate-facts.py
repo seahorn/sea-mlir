@@ -25,6 +25,10 @@ Usage: arena-mutate-facts.py <log> <mutation> [args]  (the log on stdout)
   unprove <rules.json> <out.json>
                 the rule file with cmp.cancel's obligation status unproved,
                 written to <out.json> (the header's hash made its hash)
+  stale <rules.json> <out.json>
+                the rule file with cmp.cancel's obligation hash zeroed (its
+                status kept), written to <out.json>, the header's hash made
+                its hash
   premise <rules.json> <out.json> [noq]
                 the rule file with a premise T-NE (assume, two nodes) and
                 cmp.cancel assuming it of its inputs, written to <out.json>
@@ -127,6 +131,14 @@ def main():
                     rule["obligation"]["status"] = "unproved"
 
         rewrite_rules(unprove)
+    elif what == "stale":
+
+        def stale(o):
+            for rule in o["rules"]:
+                if rule["name"] == "cmp.cancel":
+                    rule["obligation"]["hash"] = "fnv1a64:" + "0" * 16
+
+        rewrite_rules(stale)
     elif what in ("premise", "premise-extra"):
 
         def add(o):

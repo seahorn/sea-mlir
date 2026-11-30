@@ -10,6 +10,8 @@ extend-exclude = [
   "docs/assets/katex/",
   "LICENSE",
   "LICENSES/",
+  # generated: hex hashes of rule programs (utils/arena-obligations.py)
+  "lib/Expr/ArenaObligations.def",
 ]
 
 [default]

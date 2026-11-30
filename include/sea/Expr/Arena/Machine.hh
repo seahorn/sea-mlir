@@ -340,7 +340,7 @@ public:
   std::string obligationHash(unsigned id) const;
   /// The canonical text of rule \p id's program that its obligation
   /// depends on: JSON with sorted keys, no spaces, of the root, the lemma
-  /// atom, the code and the premises it names.
+  /// atom, the code, the premises it names and the machine version.
   std::string ruleCanon(unsigned id) const;
 };
 

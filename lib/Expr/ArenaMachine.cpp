@@ -291,6 +291,9 @@ bool searchOnly(Code c) { return kCodes[unsigned(c)].search; }
 //===----------------------------------------------------------------------===//
 
 void applyObligations(RuleSet &rs);
+/// the version of the instruction set's meaning: in the rule file and in
+/// every obligation hash (a change invalidates every recorded status)
+constexpr int kMachineVersion = 2;
 
 void RuleSet::finish() {
   for (auto &v : byOp)
@@ -591,7 +594,7 @@ std::string RuleSet::json() const {
   llvm::raw_string_ostream os(out);
   llvm::json::OStream j(os);
   j.object([&] {
-    j.attribute("machine", 2);
+    j.attribute("machine", kMachineVersion);
     j.attributeArray("premises", [&] {
       for (const PremiseDef &p : premises)
         premiseJson(j, p);
@@ -674,6 +677,7 @@ std::string RuleSet::ruleCanon(unsigned id) const {
     });
   }
   llvm::json::Object o;
+  o["machine"] = kMachineVersion;
   o["root"] = r.lemma != FactKind::NumKinds ? "" : opInfo(r.root).name;
   o["atom"] = r.lemma != FactKind::NumKinds ? factKindName(r.lemma) : "";
   o["code"] = llvm::cantFail(llvm::json::parse(body));
@@ -1834,11 +1838,16 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
   if (check)
     pBefore = potentialOf(m_A, m_cost);
   spec.commit(outs);
-  // the lemmas the firings derived are stated first (P3b)
-  llvm::SmallVector<Firing, 2> stated(recs.begin(), recs.end());
-  for (Firing &rec : stated)
-    m_M.stateLemmas(rec);
-  recs = stated;
+  // the lemmas the firings derived are stated first (P3b); the records are
+  // copied only then (stating rewrites their pending hints)
+  llvm::SmallVector<Firing, 0> stated;
+  if (std::any_of(recs.begin(), recs.end(),
+                  [](const Firing &f) { return !f.lemmas.empty(); })) {
+    stated.assign(recs.begin(), recs.end());
+    for (Firing &rec : stated)
+      m_M.stateLemmas(rec);
+    recs = stated;
+  }
   // the users the commit patches and the nodes it made: their structures
   // exist from now on (rejected candidates may wait for them)
   llvm::SmallVector<NodeId, 16> nowExist;

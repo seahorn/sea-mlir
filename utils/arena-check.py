@@ -82,8 +82,12 @@ result must be b's class), and its node registers must equal "bind". A
 builtin's step is checked by its class (and its label). The class runs
 too: it is the soundness check of the rule. --no-programs: classes only.
 Each program and lemma carries its obligation status (utils/arena-
-obligations.py); --require-proved makes the verdict partial when a step
-uses a rule whose obligation is not discharged.
+obligations.py); the checker recomputes the program's obligation hash and
+reads a status recorded for another hash as stale. --require-proved
+(needs --rules) makes the verdict partial when a step is not replayed or
+uses a rule whose status is not smt-bounded: bounded-proved (fixed widths,
+arities up to the program's bound), not a proof for every width; the
+classes stay the soundness check of every step.
 
 OUTPUT (stdout, `key: value` lines):
   steps: d=<n> e=<n> x=<n> merges=<n> patches=<n> f=<n>
@@ -889,6 +893,7 @@ class Checker:
         self.rules = rules  # the rule file's rules (by id), or None
         self.programs = programs  # run rule programs in check mode
         self.premise_defs = []  # the rule file's premises
+        self.machine = None  # the rule file's machine version
         self.derived = set()  # premises a replayed program used
         self.n_prog = {"program": 0, "builtin": 0, "unchecked": 0}
 
@@ -1210,15 +1215,21 @@ class Checker:
         """Runs the step's rule program in check mode (--rules), counts it
         and its obligation status; the premises it derives must be the
         step's."""
+        if not self.programs:
+            self.n_prog["unchecked"] += 1
+            return
         st = (
             "builtin"
             if rdef["kind"] == "builtin"
             else rdef.get("obligation", {}).get("status") or "unproved"
         )
+        if rdef["kind"] != "builtin" and st != "unproved":
+            # the recorded status holds only for the program it was
+            # recorded for: the hash is recomputed, not trusted
+            h = canon_hash(rdef, self.premise_defs, self.machine)
+            if h != rdef.get("obligation", {}).get("hash"):
+                st = "stale"
         self.status[st] = self.status.get(st, 0) + 1
-        if not self.programs:
-            self.n_prog["unchecked"] += 1
-            return
         self.derived = set()
         why = check_program(self, s, rdef)
         if why:
@@ -1792,7 +1803,7 @@ def load_rules(path, want):
                 raise ValueError("premise %r" % p)
     except (ValueError, KeyError, TypeError) as e:
         raise Reject("rules.format", "rule file %s: %s" % (path, e)) from None
-    return rules, premises
+    return rules, premises, o.get("machine")
 
 
 # --------------------------------------------------------------------------
@@ -2058,8 +2069,32 @@ def check_atom_lin(chk, s):
 
 
 ATOM_CLASSES = {"lin": check_atom_lin}
-# obligation statuses that count as discharged (utils/arena-obligations.py)
+# obligation statuses that count as discharged (utils/arena-obligations.py):
+# bounded-proved (fixed widths, arities up to the program's bound), not a
+# proof for every width; the classes stay the soundness check of each step
 PROVED_STATUSES = ("smt-bounded",)
+
+
+def canon_hash(rule, premise_defs, machine):
+    """The obligation hash of a program (utils/arena-obligations.py canon,
+    RuleSet::ruleCanon): FNV-1a 64 of the sorted-key JSON of the machine
+    version, root, atom, code and the premises it names."""
+    byname = {p["name"]: p for p in premise_defs}
+    used = []
+    for ins in rule.get("code", []):
+        if ins["i"] in ("assume", "oblige") and ins.get("premise") not in used:
+            used.append(ins.get("premise"))
+    o = {
+        "machine": machine,
+        "root": rule.get("root", ""),
+        "atom": rule.get("atom", ""),
+        "code": rule.get("code", []),
+        "premises": [byname.get(n) for n in used],
+    }
+    h = 0xCBF29CE484222325
+    for c in json.dumps(o, sort_keys=True, separators=(",", ":")).encode():
+        h = ((h ^ c) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return "fnv1a64:%016x" % h
 
 
 def zero_low(chk, n, w, memo):
@@ -2552,10 +2587,11 @@ def check(args):
         with open(args.log) as f:
             for _ in read_json_log(f, meta):
                 break
-        rules, premise_defs = load_rules(args.rules, meta.get("rules"))
+        rules, premise_defs, machine = load_rules(args.rules, meta.get("rules"))
     chk = Checker(args.allow_unchecked, rules, programs=not args.no_programs)
     if args.rules:
         chk.premise_defs = premise_defs
+        chk.machine = machine
     with open(args.log) as f:
         chk.run(read_json_log(f))
     q = chk.query
@@ -2643,6 +2679,9 @@ def main(argv=None):
     if a.agent:
         print(AGENT, end="")
         return 0
+    if a.require_proved and not a.rules:
+        print("arena-check: --require-proved needs --rules", file=sys.stderr)
+        return 2
     if not a.log or (not a.unbound and not (a.input and a.output)):
         ap.print_usage(sys.stderr)
         print(
@@ -2684,7 +2723,8 @@ def main(argv=None):
     )
     unproved = 0
     if a.require_proved:
-        unproved = sum(
+        # steps not replayed (no rule id, --no-programs) count as unproved
+        unproved = chk.n_prog["unchecked"] + sum(
             v for k, v in chk.status.items() if k not in PROVED_STATUSES + ("builtin",)
         )
         print("unproved: %d" % unproved)

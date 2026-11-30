@@ -22,21 +22,32 @@ pattern's structure, its guards, the facts it cites and the premises it
 assumes imply its conclusion (lhs = rhs for a rewrite, the atom for a
 lemma). Search-only instructions are not hypotheses: soundness never rests
 on them. A rule's status: smt-bounded (every instance unsat at every
-width), failed (a counterexample), unknown (z3 gave up within the rlimit),
+width and arity up to the bound), smt-sampled (every instance unsat, but
+the arity bound is not justified or the cap dropped some), failed (a
+counterexample), unknown (z3 gave up within the rlimit),
 vacuous (no instance at any width, or none whose hypotheses are
 satisfiable: each instance is also checked without the goal),
-unsupported (an instruction the generator does not model).
+unsupported (an instruction the generator does not model). smt-bounded
+is bounded, not a proof for every width: that is a Lean obligation (P6a).
 
 WHY: the checker replays a step as an instance of its rule; the rule's own
 soundness is this obligation, proved once per program (hash).
 
 INSTANCES: the pattern is enumerated: free sorts (an ite's, an equation's
-sides: Bool or bv(W)), n-ary arities (1..4), pick indices, extract bounds,
-extension and concat widths, the lindiff modulus t. Widths: W in --widths
-(default 1-8,16,32,64); every sub-width and bound for W <= 8, a sample
-(1, 2, W/2, W-1, W and the bounds 0, 1, middle, last) above. At most
---max-instances per rule and width (the rest dropped, reported). Numerals
-are symbolic (any value); Int registers are SMT integers.
+sides: Bool or bv(W)), n-ary arities 1..A, pick indices, extract bounds,
+extension and concat widths, the lindiff modulus t (every 0..w). A is
+derived per program, (P + 1)(2C + 2) + P for P picks and C the largest
+constant (iconst, arg / arity immediates); it suffices when every list
+index is an anchor (0, a pick, a length) plus a constant and every spliced
+list goes back into its own associative operator (docs/design/Arena.md,
+"Obligations"); otherwise the status is smt-sampled. Widths: W in
+--widths (default 1-8,16,32,64); every sub-width and extract bound for
+W <= 8; above, a sample (widths 1, 2, W/2, W-1, W; bounds 0, 1, middle,
+last; three concat partitions per arity). At most --max-instances per rule
+and width (the rest dropped: smt-sampled). Numerals
+are symbolic (any value). Int registers are two's complement bit-vectors
+of a width interval bounds show is never exceeded (SMT integers only when a
+bound is unknown: a range fact's bounds).
 
 TYPICAL:
   sea-arena-test rules-json out/rules.json dag
@@ -47,10 +58,11 @@ TYPICAL:
   arena-obligations.py edited.json --ignore-hash   # a hand-edited rule file
 
 OUTPUT (stdout, key: value):
-  obligation: <id> <name> <status> instances=<n> [widths=..] [why=..]
+  obligation: <id> <name> <status> instances=<n> [why=arity<=A ...]
   discharge: <smt-bounded>/<programs> (<percent>%) failed=<n> unknown=<n>
     vacuous=<n> unsupported=<n>
-  status: <id> <name> <status recorded in the rule file>   (--statuses)
+  status: <id> <name> <status recorded in the rule file> | stale (...)
+    (--statuses; stale: the recorded hash is not the canonical one)
 EXIT: 0 every rule smt-bounded (or --statuses / --report-only); 1 some rule
 not discharged; 2 usage error. z3 runs with an rlimit (--rlimit), never a
 time limit.
@@ -96,7 +108,86 @@ for _o in (
 for _o in ("bvult", "bvule", "bvugt", "bvuge", "bvslt", "bvsle", "bvsgt", "bvsge"):
     OPS[_o] = (2, 2, "cmp")
 SEARCH_OPS = ("nsame", "notop", "opin2", "keylt")
-NARY = (1, 2, 3, 4)
+# operators whose argument list may be cut into segments and spliced back:
+# associative, so a segment is one argument (its fold) on both sides
+ASSOC = {"and", "or", "xor", "bvadd", "bvmul", "bvand", "bvor", "bvxor", "concat"}
+
+
+def arity_bound(rule):
+    """The arities an instance needs (1..A) and whether the small-model
+    argument holds for the program (docs/design/Arena.md, "P3b",
+    "Obligations"): every list index or length the program uses is an
+    anchor (0, a pick, a length) plus a constant c, |c| <= C; every list
+    spliced by mk is a segment of an argument list of an associative
+    operator spliced into that operator. Then a segment of more than 2C + 1
+    arguments decides every guard as one of 2C + 1 does, and (by
+    associativity) one argument stands for a segment of any positive
+    length; A = (P + 1)(2C + 2) + P for P picks realizes every path with
+    every segment length. Returns (A, None) or (A, why it does not hold)."""
+    C, P = 0, 0
+    why = None
+    kind = {}  # Int register -> "const" | "struct" | "other"
+    nodeop = {}  # node register -> operator a test fixed
+    listop = {}  # list register -> the operator of the node it came from
+    for ins in rule["code"]:
+        op, x = ins["i"], ins.get("x", [])
+        if op in ("arg", "arity"):
+            C = max(C, abs(ins.get("imm", 0)))
+        if op == "iconst":
+            C = max(C, abs(ins["imm"]))
+            kind[x[0]] = "const"
+        elif op == "op":
+            nodeop[x[0]] = ins["op"]
+        elif op in ("pick", "len"):
+            P += op == "pick"
+            kind[x[1]] = "struct"
+        elif op == "args":
+            listop[x[1]] = nodeop.get(x[0])
+        elif op == "sub":
+            listop[x[3]] = listop.get(x[0])
+        elif op in ("iadd", "isub"):
+            ka, kb = kind.get(x[1], "other"), kind.get(x[2], "other")
+            ks = {ka, kb}
+            if ks == {"const"}:
+                kind[x[0]] = "const"
+            elif ks == {"struct", "const"}:
+                kind[x[0]] = "struct"
+            elif "struct" in ks:
+                why = why or "an index combined with another index or a value"
+                kind[x[0]] = "other"
+            else:
+                kind[x[0]] = "other"
+        elif op in ("imul", "ishl", "ishr", "ineg", "imod", "isext"):
+            ins_regs = x[1:] if op != "ineg" else x[1:2]
+            if any(kind.get(r) == "struct" for r in ins_regs):
+                why = why or "%s of an index" % op
+            kind[x[0]] = "other"
+        elif op in ("width", "hi", "lo", "num"):
+            kind[x[1]] = "other"
+        elif op == "lindiff":
+            kind[x[2]] = kind[x[3]] = "other"
+        elif op == "fact.diff":
+            kind[x[2]] = "other"
+        elif op == "fact.range":
+            kind[x[1]] = kind[x[2]] = "other"
+        elif op in ("ieq", "ine", "ilt", "ile"):
+            ks = {kind.get(x[0], "other"), kind.get(x[1], "other")}
+            if ks == {"struct", "other"}:
+                why = why or "an index compared with a value"
+        if op in ("argi", "elem") and kind.get(x[1], "other") == "other":
+            why = why or "%s by a value, not an index" % op
+        if op == "sub" and "other" in (kind.get(x[1]), kind.get(x[2])):
+            why = why or "sub by a value, not an index"
+        if op == "mk":
+            for rk, r in ins.get("refs", []):
+                if rk != "l":
+                    continue
+                src = listop.get(r)
+                if src is None or src != ins["op"] or src not in ASSOC:
+                    why = why or "a list of %s spliced into %s" % (src, ins["op"])
+    return max(4, (P + 1) * (2 * C + 2) + P), why
+
+
 BOOL = ("bool",)
 
 
@@ -186,8 +277,9 @@ class State:
 class Gen:
     """Enumerates the instances of one program at base width W."""
 
-    def __init__(self, rule, premises, W, cap):
+    def __init__(self, rule, premises, W, cap, arity):
         self.rule, self.premises, self.W, self.cap = rule, premises, W, cap
+        self.arities = range(1, arity + 1)
         self.out = []
         self.dropped = 0
         self.code = rule["code"]
@@ -305,17 +397,16 @@ class Gen:
                     choices.append(("x", wa, lo_ + r - 1, lo_))
         elif kind == "ext":
             r = n.sort[1]
-            for wa in self.widths(1, r - 1 if op == "zero_extend" else r - 1):
+            # an extension by 0 bits included
+            for wa in self.widths(1, r):
                 choices.append(("e", wa))
         elif hi is V:
-            ws = None
-            for k in NARY:
+            for k in self.arities:
                 if kind == "concat":
                     for parts in self.compositions(n.sort[1], k):
                         choices.append(("c", k, parts))
                 else:
                     choices.append(("n", k))
-            del ws
         elif kind == "eq" or kind == "cmp":
             if kind == "eq":
                 choices.append(("s", BOOL))
@@ -375,6 +466,8 @@ class Gen:
             op, x = ins["i"], ins.get("x", [])
             pc += 1
             N, I, L = st.N, st.I, st.L
+            if bool(ins.get("search")) != (op in SEARCH_OPS):
+                raise Unsupported("the search flag of %s disagrees" % op)
             if op in SEARCH_OPS:
                 continue
             if op == "op":
@@ -520,7 +613,8 @@ class Gen:
                     if t:
                         s.hyps.append(("congr", s.nodes[a.id], s.nodes[b.id], c, w, t))
 
-                return self.fork(st, pc, self.bounds(w), ap)
+                # every modulus 0..w, at every width
+                return self.fork(st, pc, range(0, w + 1), ap)
             if op in ("fact.ne", "fact.diff", "fact.range"):
                 kind = op.split(".")[1]
                 a = N[x[0]]
@@ -910,12 +1004,17 @@ class Unbounded(Exception):
 # ---- driver ----------------------------------------------------------------
 
 
-def canon(rule, premises):
+def canon(rule, premises, machine):
+    """The canonical text of a program (RuleSet::ruleCanon): sorted-key
+    JSON of the machine version, root, atom, code and the premises it
+    names. The machine version is in it, so a change of what an
+    instruction means invalidates every recorded status."""
     used = []
     for ins in rule.get("code", []):
         if ins["i"] in ("assume", "oblige") and ins["premise"] not in used:
             used.append(ins["premise"])
     o = {
+        "machine": machine,
         "root": rule.get("root", ""),
         "atom": rule.get("atom", ""),
         "code": rule["code"],
@@ -944,8 +1043,9 @@ def parse_widths(s):
 
 def discharge(rule, premises, widths, z3, rlimit, cap, dump):
     n_inst, dropped, done, live = 0, 0, [], 0
+    arity, unjustified = arity_bound(rule)
     for W in widths:
-        g = Gen(rule, premises, W, cap)
+        g = Gen(rule, premises, W, cap, arity)
         try:
             g.run()
         except Unsupported as e:
@@ -996,8 +1096,14 @@ def discharge(rule, premises, widths, z3, rlimit, cap, dump):
         return "vacuous", 0, "no instance at any width"
     if not live:
         return "vacuous", n_inst, "no instance has satisfiable hypotheses"
-    why = "dropped=%d" % dropped if dropped else ""
-    return "smt-bounded", n_inst, why
+    notes = ["arity<=%d" % arity]
+    if dropped:
+        notes.append("dropped=%d" % dropped)
+    if unjustified:
+        notes.append("arity bound not justified: %s" % unjustified)
+    # every instance up to the arity bound and the cap, else a sample
+    st = "smt-sampled" if dropped or unjustified else "smt-bounded"
+    return st, n_inst, " ".join(notes)
 
 
 def main(argv=None):
@@ -1006,7 +1112,7 @@ def main(argv=None):
     ap.add_argument("--z3", default=os.environ.get("SEA_Z3", "z3"))
     ap.add_argument("--rlimit", type=int, default=5000000)
     ap.add_argument("--widths", default="1-8,16,32,64")
-    ap.add_argument("--max-instances", type=int, default=4000)
+    ap.add_argument("--max-instances", type=int, default=20000)
     ap.add_argument("--only", action="append", default=[], metavar="NAME")
     ap.add_argument("--emit-table", metavar="FILE")
     ap.add_argument("--statuses", action="store_true")
@@ -1037,8 +1143,16 @@ def main(argv=None):
     if a.only:
         progs = [r for r in progs if r["name"] in a.only]
     if a.statuses:
+        # a status whose hash is not the program's canonical one is stale
         for r in progs:
-            print("status: %d %s %s" % (r["id"], r["name"], r["obligation"]["status"]))
+            h = fnv(canon(r, premises, o["machine"]))
+            st = r["obligation"]["status"] or "unproved"
+            if h != r["obligation"]["hash"]:
+                st = "stale (unproved: hash %s, canonical %s)" % (
+                    r["obligation"]["hash"],
+                    h,
+                )
+            print("status: %d %s %s" % (r["id"], r["name"], st))
         return 0
     if a.dump:
         os.makedirs(a.dump, exist_ok=True)
@@ -1046,7 +1160,7 @@ def main(argv=None):
     counts = {}
     rows = []
     for r in progs:
-        h = fnv(canon(r, premises))
+        h = fnv(canon(r, premises, o["machine"]))
         if h != r["obligation"]["hash"] and not a.ignore_hash:
             print(
                 "arena-obligations: rule %d %s: canonical hash %s, the rule file "
@@ -1092,8 +1206,10 @@ def main(argv=None):
             '// "P3b: the matching machine"): {name, obligation hash, status},',
             "// widths %s." % a.widths,
         ]
+        lines.append("// clang-format off")
         for name, h, st in sorted(set(rows)):
             lines.append('{"%s", "%s", "%s"},' % (name, h, st))
+        lines.append("// clang-format on")
         with open(a.emit_table, "w") as f:
             f.write("\n".join(lines) + "\n")
     if a.report_only:

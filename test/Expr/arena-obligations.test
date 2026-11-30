@@ -19,6 +19,8 @@ STAT-NOT: unproved
 STAT: cmp.cancel smt-bounded
 STAT: ne.diff smt-bounded
 STAT: cmp.congruence smt-bounded
+STAT-NOT: unproved
+STAT-NOT: stale
 
 RUN: %{ob} %t/rules.json --z3 %z3 --widths 1-3 --only ite.false --only bv.extract.extract --only bv.concat.merge --only cmp.cancel --only ne.diff --only cmp.congruence | FileCheck %s --check-prefix=SOME
 SOME: obligation: 1 ite.false smt-bounded
@@ -42,6 +44,14 @@ FAIL3: obligation: 1 ite.false failed
 RUN: %{drop} %t/rules.json bv.concat.merge same > %t/m4.json
 RUN: not %{ob} %t/m4.json --ignore-hash --z3 %z3 --widths 1-3 --only bv.concat.merge | FileCheck %s --check-prefix=FAIL4
 FAIL4: obligation: {{[0-9]+}} bv.concat.merge failed
+// a rule wrong only at arity 5: the arity bound derived from the program
+// (its constant 4) covers it
+RUN: %{drop} %t/rules.json prefix4 > %t/m5.json
+RUN: not %{ob} %t/m5.json --ignore-hash --z3 %z3 --widths 1-2 --only bad.prefix4 | FileCheck %s --check-prefix=FAIL5
+FAIL5: obligation: {{[0-9]+}} bad.prefix4 failed
+// --statuses reads a status recorded for another program as stale
+RUN: %{ob} %t/m1.json --statuses | FileCheck %s --check-prefix=STALE
+STALE: ne.diff stale (unproved
 // an edited rule file is refused without --ignore-hash
 RUN: not %{ob} %t/m1.json --z3 %z3 --only ne.diff 2>&1 | FileCheck %s --check-prefix=HASH
 HASH: canonical hash
@@ -61,6 +71,18 @@ RUN: %python %S/Inputs/arena-mutate-facts.py %t/lin.log unprove %t/lin.rules.jso
 RUN: %python %sea_src_root/utils/arena-check.py %t/unp.log --input %t/lin.in.smt2 --output %t/lin.out.smt2 --rules %t/unp.json --require-proved | FileCheck %s --check-prefix=UNP
 UNP: unproved: 1
 UNP: verdict: partial
+// a status recorded for another hash is stale, not proved
+RUN: %python %S/Inputs/arena-mutate-facts.py %t/lin.log stale %t/lin.rules.json %t/stale.json > %t/stale.log
+RUN: %python %sea_src_root/utils/arena-check.py %t/stale.log --input %t/lin.in.smt2 --output %t/lin.out.smt2 --rules %t/stale.json --require-proved | FileCheck %s --check-prefix=STALEC
+STALEC: obligations: {{.*}}stale=1
+STALEC: unproved: 1
+STALEC: verdict: partial
+// steps not replayed count as unproved; --require-proved needs --rules
+RUN: %{chk} --rules %t/lin.rules.json --require-proved --no-programs | FileCheck %s --check-prefix=NOPROG
+NOPROG: unproved: {{[1-9][0-9]*}}
+NOPROG: verdict: partial
+RUN: not %{chk} --require-proved 2>&1 | FileCheck %s --check-prefix=NORULES
+NORULES: --require-proved needs --rules
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
