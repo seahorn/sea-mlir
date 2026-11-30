@@ -7,7 +7,7 @@
 // by N: sums whose sharing a rewriter can keep or break. Users of the sums
 // are opaque to the rules (bvult against a leaf z), so only the sum rules
 // decide. Built like RewriteFamilies.hh (leaves first, in the caller's
-// factory); shared by sea-rewrite-bench and sea-arena-test.
+// factory); shared by sea-rewrite-bench and sea-arena-dag-test.
 //
 //===----------------------------------------------------------------------===//
 

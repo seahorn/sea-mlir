@@ -108,6 +108,14 @@ FAMILIES (N = --scale):
   ac         bvand / bvor / bvxor / bvmul of operand lists in reverse id
              order, nested
   mixed      a seeded random DAG of N nodes over all of the above
+  DAG-aware families (docs/design/Arena.md, "P4a"; sums under opaque users):
+  fan        s = x1 + .. + xN shared by p_i = s + y_i (i < N)
+  fan-use    fan, and s also used directly
+  prefix     s_(i+1) = s_i + x_(i+1), every s_i used
+  overlap    N copies of a+b+c, a+b+d, b+c+e (a common pair)
+  enabler    shared s = x1+..+x4, eq(s + y, s + w), (s + 3) + 5
+  enabler-partial  eq(s + y, x1 + w): cancels only through s
+  neutral    (a + b) + (c + 7) = d and nested ands: no shared sum
 OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   rwbench.seconds: <median> min= max= first=   (wall, rewrite only)
   rwbench.rule-calls / rules-fired / cache-hits / cache-inserts /
@@ -130,7 +138,8 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
     shared-sums= max-arity= cost=   (the roots' cones; cost: adderCost)
   --arena-policy=port|dag|reject: the arena's scheduler; dag and
     --arena-check-gain add arena.costed / rule-rejected / rule-tie /
-    rule-negative lines
+    rule-negative / rule-no-drop lines (rule-no-drop: costed candidates
+    whose step does not lower the termination potential)
   --arena-log=<p>: <p>.log, <p>.in.smt2, <p>.out.smt2, <p>.rules.json; check
     with utils/arena-check.py <p>.log --input <p>.in.smt2 --output
     <p>.out.smt2 --rules <p>.rules.json

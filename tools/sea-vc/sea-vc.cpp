@@ -1247,9 +1247,10 @@ static cl::opt<bool> arenaCompare(
 
 static cl::opt<std::string> arenaPolicy(
     "x-arena-policy", cl::Hidden,
-    cl::desc("With --x-arena-compare: the arena's policy, port (default), "
-             "dag (DAG-aware: arena.vs-port and arena.cone-port lines added; "
-             "docs/design/Arena.md, \"P4a: DAG-aware scheduler\") or reject"),
+    cl::desc("With --x-arena-compare (an error without it): the arena's "
+             "policy, port (default), dag (DAG-aware: arena.vs-port and "
+             "arena.cone-port lines added; docs/design/Arena.md, \"P4a: "
+             "DAG-aware scheduler\") or reject"),
     cl::init("port"));
 
 static cl::opt<std::string>
@@ -9510,6 +9511,8 @@ int main(int argc, char **argv) {
         return fail("--x-arena-log: cannot write the files of " + arenaLog);
     } else if (!arenaLog.empty()) {
       return fail("--x-arena-log needs --x-arena-compare");
+    } else if (arenaPolicy.getNumOccurrences()) {
+      return fail("--x-arena-policy needs --x-arena-compare");
     }
     // canonical linear forms (the last encoding step of the query; exact,
     // docs/design/CanonicalSums.md)

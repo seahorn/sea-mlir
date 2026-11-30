@@ -15,6 +15,8 @@ RUN: %python %sea_src_root/utils/arena-check.py %t/q.log --input %t/q.in.smt2 --
 LOG: verdict: ok
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-compare --x-arena-policy=bogus 2>&1 | FileCheck %s --check-prefix=BAD
 BAD: --x-arena-policy: unknown policy 'bogus'
+RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-policy=dag 2>&1 | FileCheck %s --check-prefix=ALONE
+ALONE: --x-arena-policy needs --x-arena-compare
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
