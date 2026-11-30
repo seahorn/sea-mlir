@@ -2682,8 +2682,8 @@ re-import. Corpus (the 1612 runs of "The experiment"):
 ## Term-order ties in the queue
 
 Code: `PortScheduler::Ties`, `PortScheduler::nextByTerm` (`Machine.hh`,
-`ArenaMachine.cpp`); `DagScheduler` takes `kDefaultTies` (`DagScheduler.hh`; now `Ties::Term`,
-the one line that sets the default; `Ties::Id`: as before), switched by
+`ArenaMachine.cpp`); `DagScheduler` takes `kDefaultTies` (`DagScheduler.hh`; `Ties::Id`,
+the one line that sets the default; `Ties::Term` is opt-in), switched by
 `sea-rewrite-bench --arena-ties=id|term` and `sea-vc --x-arena-ties=id|term`.
 Tests: `sea-arena-dag-test` (`term ties`).
 
@@ -2693,7 +2693,7 @@ or take a shared node it needed. With ties by id, that order was the
 import's post-order, so the output depended on the order of the input's
 terms (the `bool` family with its conjuncts rotated gave other outputs).
 
-The queue now takes the queued nodes of its lowest rank at once, as a
+With ties by the term order, the queue takes the queued nodes of its lowest rank at once, as a
 batch, and sorts them by `termLess` when the batch starts. Their arguments
 rank lower and were visited, so the keys read are at the frontier (the
 reason keys are not read at push), and each node's key is read by its own
@@ -2729,8 +2729,10 @@ visits the equations of one part of the query next to the sums they share,
 while the term order interleaves similar equations of every part, and the
 greedy steps make new sums that stay shared.
 
-Open: whether the DAG-aware default stays the term order
-(`DagScheduler(Ties)` selects); the closest option that keeps locality is
+Decision: ties by id stay the DAG-aware default and the term order is
+opt-in, because of the cost, fixpoint and time results above. Open: an
+order that keeps locality and is still a function of the terms; the
+closest option is
 an order that is a function of the terms and is a post-order (the roots'
 cones walked with arguments in the term order), with its own cost of
 computing keys ahead of the frontier.

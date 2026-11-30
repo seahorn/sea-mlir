@@ -4404,7 +4404,9 @@ OUTPUT (stdout, `key: value` lines):
                                   slice against the current rewriter at the
                                   same point; verdict identical|ac-order|
                                   order-cascade|differ; --x-arena-policy=
-                                  port|dag|reject; sea-rewrite-bench
+                                  port|dag|reject; --x-arena-no-revisit,
+                                  --x-arena-ties=id|term: the dag
+                                  scheduler switches; sea-rewrite-bench
                                   --agent lists the keys)
   arith.total: ops=<n> attributed=<n> unattributed=<n> locations=<n>
                shared=<n>          (--arith-stats; with --smt2 on stderr:

@@ -18,8 +18,8 @@ BAD: --x-arena-policy: unknown policy 'bogus'
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-policy=dag 2>&1 | FileCheck %s --check-prefix=ALONE
 ALONE: --x-arena-policy needs --x-arena-compare
 
-// the scheduler switches: no revisits, ties by id
-RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-no-revisit --x-arena-ties=id 2>&1 >/dev/null | FileCheck %s --check-prefix=TUNE
+// the scheduler switches: no revisits, ties by the term order
+RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-no-revisit --x-arena-ties=term 2>&1 >/dev/null | FileCheck %s --check-prefix=TUNE
 TUNE: arena.policy: dag
 TUNE: arena.revisits: 0
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-ties=bogus --x-arena-compare 2>&1 | FileCheck %s --check-prefix=BADTIES

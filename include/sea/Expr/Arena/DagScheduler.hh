@@ -28,7 +28,7 @@ namespace arena {
 namespace rw {
 
 /// The queue's tie order when none is asked for (the one place to change it).
-constexpr PortScheduler::Ties kDefaultTies = PortScheduler::Ties::Term;
+constexpr PortScheduler::Ties kDefaultTies = PortScheduler::Ties::Id;
 
 /// The scheduler switches of a run (--arena-no-revisit, --arena-ties).
 struct SchedTuning {
@@ -41,7 +41,7 @@ const char *tiesName(PortScheduler::Ties t);
 /// The DAG-aware policy (with bvSliceDag()).
 class DagScheduler final : public Scheduler {
 public:
-  /// rank ties by the term order (default), or by id as before (tests)
+  /// rank ties by id (default) or by the term order (opt-in)
   explicit DagScheduler(PortScheduler::Ties t = kDefaultTies) : m_port(t) {}
   void start(const Arena &A) override { m_port.start(A); }
   NodeId next(const Arena &A) override { return m_port.next(A); }
