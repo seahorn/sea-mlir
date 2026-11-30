@@ -25,6 +25,21 @@ namespace expr {
 namespace arena {
 namespace rw {
 
+namespace {
+/// the low w bits of a word (w <= 64)
+uint64_t lowMask(unsigned w) {
+  return w >= 64 ? ~uint64_t(0) : (uint64_t(1) << w) - 1;
+}
+/// v mod 2^w for w <= 64, in a word
+uint64_t modPow2Word(const mpz_class &v, unsigned w) {
+  // mpz_get_ui: the low limb of |v| (64 bits on LP64)
+  uint64_t u = mpz_get_ui(v.get_mpz_t());
+  if (v.sgn() < 0)
+    u = uint64_t(0) - u;
+  return u & lowMask(w);
+}
+} // namespace
+
 bool orderLess(const Arena &A, NodeId x, NodeId y) {
   const bool nx = A.op(x) == Op::Num, ny = A.op(y) == Op::Num;
   if (nx || ny)
@@ -35,6 +50,24 @@ bool orderLess(const Arena &A, NodeId x, NodeId y) {
 bool linearSwap(const Arena &A, llvm::ArrayRef<NodeId> P,
                 llvm::ArrayRef<NodeId> N, const mpz_class &cp,
                 const mpz_class &cn, unsigned w) {
+  if (w <= 64) {
+    // the same tests in words (values mod 2^w)
+    const uint64_t mask = lowMask(w);
+    const uint64_t p = modPow2Word(cp, w), n = modPow2Word(cn, w),
+                   d = (p - n) & mask;
+    if (d != 0) {
+      if ((p == 0) != (n == 0))
+        return p == 0;
+      if (P.size() != N.size())
+        return N.size() < P.size();
+      const uint64_t nd = (uint64_t(0) - d) & mask;
+      if (nd != d)
+        return nd < d;
+    }
+    return std::lexicographical_compare(
+        N.begin(), N.end(), P.begin(), P.end(),
+        [&](NodeId x, NodeId y) { return orderLess(A, x, y); });
+  }
   mpz_class m, p, n, d, nd;
   mpz_ui_pow_ui(m.get_mpz_t(), 2, w);
   auto mod = [&](mpz_class &r, const mpz_class &x) {
@@ -173,8 +206,7 @@ mpz_class pow2(unsigned w) {
 }
 mpz_class modPow2(const mpz_class &v, unsigned w) {
   mpz_class r;
-  mpz_class m = pow2(w);
-  mpz_fdiv_r(r.get_mpz_t(), v.get_mpz_t(), m.get_mpz_t());
+  mpz_fdiv_r_2exp(r.get_mpz_t(), v.get_mpz_t(), w);
   return r;
 }
 // a small non-negative Int (an index, a width, a shift): false if not one
@@ -469,7 +501,29 @@ Sort Machine::sortOf(NodeId n) {
   return s;
 }
 
+bool Machine::numVal64(NodeId n, uint64_t &v) {
+  if (planned(n)) {
+    const PlanNode &p = planNode(n);
+    if (p.op != Op::Num || p.sort.width() > 64)
+      return false;
+    v = mpz_get_ui(p.num.get_mpz_t()); // reduced mod 2^w: fits
+    return true;
+  }
+  if (m_A.op(n) != Op::Num)
+    return false;
+  const unsigned w = m_A.sort(n).width();
+  if (w > 64 || !m_A.numSmall(n, v))
+    return false;
+  v &= lowMask(w);
+  return true;
+}
+
 bool Machine::numVal(NodeId n, mpz_class &v) {
+  uint64_t u;
+  if (numVal64(n, u)) { // the common case, without the GMP arithmetic
+    v = mpz_class((unsigned long)u);
+    return true;
+  }
   if (planned(n)) {
     if (planNode(n).op != Op::Num)
       return false;

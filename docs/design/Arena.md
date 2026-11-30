@@ -2600,17 +2600,78 @@ DAG-aware rewrite was about a quarter slower on the largest dumps.
 Re-costings of rejected candidates with the same views are a small part of
 the time there.
 
-Closest options (open): a memo per rule over what its answer is a function
-of (for `bv.eq.linear`: the sides' sorted terms and constants, the lookups
-of the sums it would make, the fanouts its gain walks; an AC re-sort of a
-side keeps all of them), and cheaper idle tries at equations; both keep the
-decisions, and the gate's log identity checks that.
+The closest options were a memo per rule over what its answer is a
+function of, and cheaper idle tries at equations; the next section takes
+the second.
+
+### Idle tries at equations
+
+Code: `eqLinearBuiltin`, `eqLinearTail`, `eqLinearDeepBuiltin`
+(`ArenaBvRules.cpp`), `Machine::numVal64`, `linearSwap` (`Machine.hh`,
+`ArenaMachine.cpp`). Tests: `sea-arena-test` (`testWordArith`), check mode
+in `sea-arena-dag-test`.
+
+At an equation the DAG-aware slice tries `bv.eq.linear`,
+`bv.eq.linear-deep` and `cmp.ite-push` besides the programs. On the
+firedancer queries the idle ones are mostly `bv.eq.linear` and
+`bv.eq.linear-deep` on an equation already in their normal form: a sum
+equal to a term, or two sums. The dry run of `bv.eq.linear` reads:
+
+- the sides' operators and arguments, and the numerals among them (the
+  constants, mod 2^w);
+- the term order of the terms (sorting each side, the cancellation by
+  node identity, and `linearSwap`'s orientation when the constants do not
+  decide);
+- the lookups of the sums it would make (`sumOf`: the terms, then the
+  constant), and of the numeral on a side;
+- `zeroLow` of the sides' terms, up to three levels down (the low-zero
+  refutations).
+
+It does nothing when the lookups find the two sides themselves. Such a try
+follows a patch below a term of a side: the term's key changes and wakes
+the equation two levels up. The sides, their arguments and their
+constants stay; the order of the terms seldom changes; the answer stays
+"nothing to do". `bv.eq.linear-deep` collects the leaves of each side read
+through nested sums and finds none in common.
+
+The term comparisons are a small part of such a try. Most of it went to
+GMP values (each numeral read, each constant summed, `linearSwap`'s
+residues, `modPow2` through 2^w) and to the hash sets of the deep rule. The
+same functions are now computed more cheaply, so the answers are the same
+by construction:
+
+- a numeral of width at most 64 written as a value below 2^64 is read in a
+  word (`Machine::numVal64`), also by `numVal`, `zeroLow` and the
+  constants' sums; `linearSwap` makes its tests in words for w <= 64;
+  `modPow2` divides by 2^w with a shift;
+- `bv.eq.linear-deep` stops at once when no term of either side is a sum
+  and neither side has more terms than its leaf budget: the cancellation
+  leaves no term on both sides, so the leaf sets (the terms) do not meet,
+  and no budget is exceeded. Otherwise its sets are small inline sets.
+
+Check mode (`Rewriter::setCheckGain`, which sets `Machine::setCheck`):
+the deep rule's short cut runs the general path anyway and stops with
+`arena.eq-deep` unless it is idle without a budget note.
+`sea-arena-test` compares the word arithmetic of `linearSwap` and
+`numVal64` with GMP over widths 1 to 128.
+
+The DAG-aware rewrite is about a tenth faster on the largest firedancer
+queries; the equations of the stellar and vcc queries measured are mostly
+not linear, and their time does not change. A memo per rule was not built:
+it would still make the term comparisons and the lookups of the changed
+terms, which, with the GMP values gone, are most of what is left. The
+lookups (`Arena::findShared`, a walk of the users of the argument of least
+fanout) are the largest part of an idle `bv.eq.linear` try now; on the
+stellar queries the same walk dominates the estimator of `bv.eq.order`.
 
 ### Open
 
 - Re-costing after changes below that leave the views the same: the main
   cost of the DAG-aware policy over the port (above); an exact skip by
-  replaying a try's reads does not pay (above).
+  replaying a try's reads does not pay (above); idle tries at equations
+  are cheaper (above).
+- Lookups walk the users of an argument: the main cost of the idle
+  equation tries and of the order rule's estimator on wide fanouts.
 - The probe cache invalidates on any patch in the user's cone; a narrower
   read set (the nodes a probe compares and walks) would keep more probes,
   but the term keys of the arguments change with any patch below them.

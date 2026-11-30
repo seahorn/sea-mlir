@@ -1181,6 +1181,110 @@ unsigned countSteps(const std::string &log, const char *kind) {
 // The rule engine (Machine.hh): candidates that a scheduler rejects leave
 // no trace (Expr, keys, log); the port policy reaches a fixpoint in the
 // arena; the rule file is stable; fanout events.
+//===----------------------------------------------------------------------===//
+// numerals in words: linearSwap and Machine::numVal64 against GMP
+//===----------------------------------------------------------------------===//
+
+/// linearSwap as specified (Machine.hh), in GMP for every width: the oracle
+/// of its word arithmetic for w <= 64
+bool linearSwapOracle(const Arena &A, llvm::ArrayRef<NodeId> P,
+                      llvm::ArrayRef<NodeId> N, const mpz_class &cp,
+                      const mpz_class &cn, unsigned w) {
+  mpz_class m, p, n, d, nd;
+  mpz_ui_pow_ui(m.get_mpz_t(), 2, w);
+  auto mod = [&](mpz_class &r, const mpz_class &x) {
+    mpz_fdiv_r(r.get_mpz_t(), x.get_mpz_t(), m.get_mpz_t());
+  };
+  mod(p, cp);
+  mod(n, cn);
+  mod(d, mpz_class(p - n));
+  if (d != 0) {
+    if ((p == 0) != (n == 0))
+      return p == 0;
+    if (P.size() != N.size())
+      return N.size() < P.size();
+    mod(nd, mpz_class(m - d));
+    if (nd != d)
+      return nd < d;
+  }
+  return std::lexicographical_compare(
+      N.begin(), N.end(), P.begin(), P.end(),
+      [&](NodeId x, NodeId y) { return rw::orderLess(A, x, y); });
+}
+
+mpz_class pow2Of(unsigned w) {
+  mpz_class m;
+  mpz_ui_pow_ui(m.get_mpz_t(), 2, w);
+  return m;
+}
+
+void testWordArith() {
+  Arena A;
+  std::vector<NodeId> xs;
+  for (unsigned i = 0; i < 3; ++i)
+    xs.push_back(A.mk(Op::Atom, Sort::bv(8), i, {}));
+  std::mt19937_64 rng(7);
+  // constants near 0, near 2^w, of both signs and wider than a word
+  auto value = [&](unsigned w) {
+    mpz_class v((unsigned long)(rng() % 5));
+    switch (rng() % 5) {
+    case 0:
+      break;
+    case 1: // 2^w - small
+      v = mpz_class(pow2Of(w) - v);
+      break;
+    case 2: // 2^(w-1) +- small
+      v = mpz_class(pow2Of(w - 1) + v - mpz_class(2L));
+      break;
+    case 3: // random in [0, 2^64), and beyond
+      v = mpz_class((unsigned long)rng());
+      if (rng() % 2)
+        v = mpz_class(v * pow2Of(64) + mpz_class((unsigned long)rng()));
+      break;
+    default:
+      v = mpz_class((unsigned long)rng() % 1000);
+      break;
+    }
+    return rng() % 3 == 0 ? mpz_class(mpz_class(0L) - v) : v;
+  };
+  unsigned bad = 0, runs = 0;
+  for (unsigned w : {1u, 2u, 7u, 8u, 31u, 32u, 33u, 63u, 64u, 65u, 128u})
+    for (unsigned i = 0; i < 400; ++i) {
+      const mpz_class cp = value(w), cn = value(w);
+      llvm::ArrayRef<NodeId> all(xs);
+      llvm::ArrayRef<NodeId> P = all.take_front(rng() % 3),
+                             N = all.drop_front(rng() % 3);
+      ++runs;
+      if (rw::linearSwap(A, P, N, cp, cn, w) !=
+          linearSwapOracle(A, P, N, cp, cn, w))
+        ++bad;
+    }
+  CHECK(bad == 0, "linearSwap differs from GMP in " << bad << " of " << runs);
+  // numVal64: the value mod 2^w of a numeral of width <= 64 written as a
+  // value in [0, 2^64) (possibly >= 2^w); none for a wider numeral, one
+  // written outside a word (numVal reads it) or a non-numeral
+  rw::Machine M(A);
+  for (unsigned w : {1u, 8u, 63u, 64u, 65u, 100u})
+    for (unsigned i = 0; i < 50; ++i) {
+      const mpz_class v = value(w);
+      const NodeId n = A.mkNum(v, w);
+      uint64_t u = 0;
+      mpz_class g;
+      const bool small = M.numVal64(n, u);
+      mpz_class r;
+      mpz_fdiv_r(r.get_mpz_t(), v.get_mpz_t(), pow2Of(w).get_mpz_t());
+      CHECK(M.numVal(n, g) && g == r,
+            "numVal of " << v.to_string() << " at width " << w);
+      const bool inWord = v >= 0L && mpz_fits_ulong_p(v.get_mpz_t());
+      CHECK(small == (w <= 64 && inWord), "numVal64 at width " << w);
+      if (small)
+        CHECK(mpz_class((unsigned long)u) == g,
+              "numVal64 of " << v.to_string() << " at width " << w);
+    }
+  uint64_t u = 0;
+  CHECK(!M.numVal64(xs[0], u), "numVal64 of an atom");
+}
+
 void testRules() {
   const rw::RuleSet &rules = rw::bvSlice();
   CHECK(rules.hash() == rw::bvSlice().hash() && !rules.json().empty(),
@@ -1546,6 +1650,7 @@ int main(int argc, char **argv) {
   testTermOrder();
   testLog();
   testRules();
+  testWordArith();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }

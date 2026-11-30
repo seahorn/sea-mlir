@@ -38,8 +38,8 @@ mpz_class pow2(unsigned w) {
   return m;
 }
 mpz_class modPow2(const mpz_class &v, unsigned w) {
-  mpz_class r, m = pow2(w);
-  mpz_fdiv_r(r.get_mpz_t(), v.get_mpz_t(), m.get_mpz_t());
+  mpz_class r;
+  mpz_fdiv_r_2exp(r.get_mpz_t(), v.get_mpz_t(), w);
   return r;
 }
 mpz_class ones(unsigned w) { return pow2(w) - mpz_class(1L); }
@@ -336,6 +336,9 @@ bool extractConcatBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
 /// A lower bound of the low bits of \p e that are zero in every value
 /// (BvRules.hh, zeroLow), looking \p depth levels down.
 unsigned zeroLow(Machine &M, NodeId e, unsigned w, unsigned depth) {
+  uint64_t u;
+  if (M.numVal64(e, u)) // the numeral case below, in a word
+    return u == 0 ? w : std::min<unsigned>(__builtin_ctzll(u), w);
   mpz_class v;
   if (M.numVal(e, v))
     return v == 0 ? w : std::min<unsigned>(mpz_scan1(v.get_mpz_t(), 0), w);
@@ -393,6 +396,20 @@ unsigned zeroLowSum(Machine &M, llvm::ArrayRef<NodeId> terms, unsigned w) {
   return z;
 }
 
+/// \p c += the value of \p x if it is a numeral (Machine::numVal; \p tmp:
+/// scratch), else false
+bool addNumVal(Machine &M, NodeId x, mpz_class &c, mpz_class &tmp) {
+  uint64_t u;
+  if (M.numVal64(x, u)) { // no GMP value made
+    mpz_add_ui(c.get_mpz_t(), c.get_mpz_t(), u);
+    return true;
+  }
+  if (!M.numVal(x, tmp))
+    return false;
+  mpz_add(c.get_mpz_t(), c.get_mpz_t(), tmp.get_mpz_t());
+  return true;
+}
+
 /// The sum of \p terms (sorted by key) and the numeral \p d (last, none if
 /// 0), as the add builtin builds it.
 NodeId sumOf(Machine &M, llvm::SmallVector<NodeId, 4> terms, const mpz_class &d,
@@ -432,9 +449,7 @@ bool eqLinearBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   auto collect = [&](NodeId e, llvm::SmallVectorImpl<NodeId> &terms,
                      mpz_class &c) {
     auto one = [&](NodeId t) {
-      if (M.numVal(t, v))
-        c = c + v;
-      else
+      if (!addNumVal(M, t, c, v))
         terms.push_back(t);
     };
     if (A.op(e) == Op::BAdd)
@@ -606,10 +621,10 @@ bool itePushBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
 
 /// The leaves (no sum, no numeral) of \p e read through nested sums; false
 /// when there are more than \p cap (a budget: the rule then does nothing).
-bool sumLeaves(const Arena &A, NodeId e, llvm::DenseSet<uint32_t> &out,
-               size_t cap) {
+using LeafSet = llvm::SmallDenseSet<uint32_t, 32>;
+bool sumLeaves(const Arena &A, NodeId e, LeafSet &out, size_t cap) {
   llvm::SmallVector<NodeId, 16> stack{e};
-  llvm::DenseSet<uint32_t> seen;
+  llvm::SmallDenseSet<uint32_t, 16> seen;
   while (!stack.empty()) {
     NodeId x = stack.pop_back_val();
     if (!seen.insert(x.v).second)
@@ -625,6 +640,10 @@ bool sumLeaves(const Arena &A, NodeId e, llvm::DenseSet<uint32_t> &out,
   }
   return true;
 }
+
+bool eqLinearDeepOpen(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
+                      mpz_class &ca, llvm::SmallVectorImpl<NodeId> &Bs,
+                      mpz_class &cb, NodeId &out, const char *&label);
 
 /// bv.eq.linear read through nested sums ("virtual flattening",
 /// docs/design/Arena.md, "P4a: DAG-aware scheduler"): after the one-level
@@ -648,9 +667,7 @@ bool eqLinearDeepBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   llvm::SmallVector<NodeId, 8> As, Bs;
   auto top = [&](NodeId e, llvm::SmallVectorImpl<NodeId> &t, mpz_class &c) {
     auto one = [&](NodeId x) {
-      if (M.numVal(x, v))
-        c = c + v;
-      else
+      if (!addNumVal(M, x, c, v))
         t.push_back(x);
     };
     if (A.op(e) == Op::BAdd)
@@ -661,10 +678,38 @@ bool eqLinearDeepBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   };
   top(a, As, ca);
   top(b, Bs, cb);
+  // no term is a sum: nothing to open, the common case. The cancellation
+  // (eqLinearDeepOpen) leaves no term on both sides, so the leaf sets (the
+  // terms) do not meet, and neither is over the budget (as many leaves as
+  // terms at most). Check mode: that path says the same.
+  if (As.size() <= leafBudget && Bs.size() <= leafBudget &&
+      llvm::none_of(As, [&](NodeId x) { return A.op(x) == Op::BAdd; }) &&
+      llvm::none_of(Bs, [&](NodeId x) { return A.op(x) == Op::BAdd; })) {
+    if (M.check()) {
+      const uint64_t ob = M.overBudget();
+      NodeId o;
+      const char *lb = label;
+      if (eqLinearDeepOpen(M, n, As, ca, Bs, cb, o, lb) || M.overBudget() != ob)
+        fatalArena("eq-deep", "bv.eq.linear-deep: a flat equation is not idle",
+                   n.v);
+    }
+    return false;
+  }
+  return eqLinearDeepOpen(M, n, As, ca, Bs, cb, out, label);
+}
+
+/// eqLinearDeepBuiltin after the top-level terms (\p As, \p Bs) and
+/// constants are collected
+bool eqLinearDeepOpen(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
+                      mpz_class &ca, llvm::SmallVectorImpl<NodeId> &Bs,
+                      mpz_class &cb, NodeId &out, const char *&label) {
+  const size_t leafBudget = M.budgets().eqLeaves;
+  Arena &A = M.arena();
+  mpz_class v;
   // the one-level cancellation (by node identity)
   llvm::SmallVector<NodeId, 8> A1, B1;
   {
-    llvm::DenseMap<uint32_t, int> cnt;
+    llvm::SmallDenseMap<uint32_t, int, 16> cnt;
     for (NodeId x : Bs)
       ++cnt[x.v];
     for (NodeId x : As) {
@@ -674,7 +719,7 @@ bool eqLinearDeepBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
       else
         A1.push_back(x);
     }
-    llvm::DenseMap<uint32_t, int> cntA;
+    llvm::SmallDenseMap<uint32_t, int, 16> cntA;
     for (NodeId x : As)
       ++cntA[x.v];
     for (NodeId x : Bs) {
@@ -685,7 +730,7 @@ bool eqLinearDeepBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
         B1.push_back(x);
     }
   }
-  llvm::DenseSet<uint32_t> la, lb;
+  LeafSet la, lb;
   for (NodeId x : A1)
     if (!sumLeaves(A, x, la, leafBudget)) {
       M.noteOverBudget();
@@ -696,7 +741,7 @@ bool eqLinearDeepBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
       M.noteOverBudget();
       return false;
     }
-  llvm::DenseSet<uint32_t> common;
+  llvm::SmallDenseSet<uint32_t, 16> common;
   for (uint32_t x : la)
     if (lb.count(x))
       common.insert(x);
@@ -705,7 +750,7 @@ bool eqLinearDeepBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   bool opened = false;
   // a term: kept, or (a sum whose leaves meet the common ones) opened
   auto meets = [&](NodeId x) {
-    llvm::DenseSet<uint32_t> l;
+    LeafSet l;
     sumLeaves(A, x, l, ~size_t(0));
     for (uint32_t y : l)
       if (common.count(y))
@@ -717,9 +762,9 @@ bool eqLinearDeepBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
     llvm::SmallVector<NodeId, 16> stack(in.rbegin(), in.rend());
     while (!stack.empty()) {
       NodeId x = stack.pop_back_val();
-      if (M.numVal(x, v)) {
-        c = c + v;
-      } else if (A.op(x) == Op::BAdd && meets(x)) {
+      if (addNumVal(M, x, c, v))
+        continue;
+      if (A.op(x) == Op::BAdd && meets(x)) {
         opened = true;
         auto xs = A.args(x);
         for (size_t i = xs.size(); i-- > 0;)

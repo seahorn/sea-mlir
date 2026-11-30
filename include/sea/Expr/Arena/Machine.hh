@@ -429,6 +429,11 @@ public:
   void setBudgets(const Budgets &b) { m_budgets = b; }
   const Budgets &budgets() const { return m_budgets; }
   void noteOverBudget() { ++m_overBudget; }
+  uint64_t overBudget() const { return m_overBudget; }
+  /// Check mode: a builtin that skips work it knows the answer of makes it
+  /// anyway and stops with arena.<kind> on a different answer.
+  void setCheck(bool b) { m_check = b; }
+  bool check() const { return m_check; }
   uint64_t takeOverBudget() {
     uint64_t n = m_overBudget;
     m_overBudget = 0;
@@ -441,6 +446,10 @@ public:
   }
   /// A numeral's value mod 2^w.
   bool numVal(NodeId n, mpz_class &v);
+  /// numVal of a numeral of width at most 64, in a word (no GMP value made);
+  /// false for a wider numeral, one written as a value outside [0, 2^64)
+  /// (numVal reads both) and any other node.
+  bool numVal64(NodeId n, uint64_t &v);
   /// op(args) of the sort inferAble from the arguments (resolving unknown
   /// argument sorts), find-or-make; \p width for ZExt / SExt. In dry mode:
   /// look up, else plan.
@@ -499,6 +508,7 @@ private:
   std::function<Sort(NodeId)> m_resolve;
   Budgets m_budgets;
   uint64_t m_overBudget = 0;
+  bool m_check = false;
   NodeId m_n[kNodeRegs];
   mpz_class m_i[kIntRegs];
   llvm::SmallVector<NodeId, 8> m_l[kListRegs];
@@ -900,7 +910,11 @@ public:
   /// candidate and stops with arena.estimate if its estimate is not the
   /// shadow build's view (a bound one: not its gain, or admitted), and
   /// recomputes every reused mffc.users probe (arena.probe-cache).
-  void setCheckGain(bool b) { m_checkGain = b; }
+  void setCheckGain(bool b) {
+    m_checkGain = b;
+    // the short cuts of the rules are checked too
+    m_M.setCheck(b);
+  }
   /// Off: every candidate is built and shadow-costed and no mffc.users probe
   /// is reused, as before the estimators (an A/B switch: the decisions are
   /// the same; tests compare the two).
