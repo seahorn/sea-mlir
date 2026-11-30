@@ -64,6 +64,9 @@ NEUTRAL: arena.vs-port: identical
 RUN: sea-rewrite-bench --arena --scale=6 --family=overlap --arena-policy=dag --arena-no-revisit | FileCheck %s --check-prefix=NOREV
 NOREV: arena.policy: dag
 NOREV: arena.revisits: 0
+RUN: sea-rewrite-bench --arena --scale=6 --family=overlap --arena-policy=dag --arena-no-fanout-revisit | FileCheck %s --check-prefix=NOFAN
+NOFAN: arena.policy: dag
+NOFAN: arena.revisits: {{[0-9]+}} fanout=0
 RUN: sea-rewrite-bench --arena --scale=6 --family=overlap --arena-policy=dag --arena-ties=term | FileCheck %s --check-prefix=TIES
 TIES: arena.policy: dag
 TIES: arena.revisits:

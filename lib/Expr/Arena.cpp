@@ -726,6 +726,7 @@ void Arena::raiseRanks(llvm::SmallVectorImpl<uint32_t> &work) {
 void Arena::redirect(uint32_t from, uint32_t to,
                      llvm::SmallVectorImpl<uint32_t> &raise) {
   ++m_epoch;
+  bool noted = false; // from and to reported (a root with users: once)
   if (m_flags[from] & kRoot) {
     auto it = m_rootSlots.find(from);
     llvm::SmallVector<uint32_t, 1> slots = std::move(it->second);
@@ -742,9 +743,10 @@ void Arena::redirect(uint32_t from, uint32_t to,
     noteFanout(from);
     noteFanout(to);
     m_stats.patches += k;
+    noted = true;
   }
   const uint32_t rt = m_rank[to];
-  if (m_firstUse[from] != kNil) {
+  if (m_firstUse[from] != kNil && !noted) {
     noteFanout(from);
     noteFanout(to);
   }

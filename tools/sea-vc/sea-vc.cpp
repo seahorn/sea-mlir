@@ -1260,6 +1260,13 @@ static cl::opt<bool> arenaNoRevisit(
              "(docs/design/Arena.md, \"Revisiting rejected candidates\")"),
     cl::init(false));
 
+static cl::opt<bool> arenaNoFanoutRevisit(
+    "x-arena-no-fanout-revisit", cl::Hidden,
+    cl::desc("With --x-arena-compare: do not wake the nodes of rejected "
+             "candidates when a fanout their costing read changes "
+             "(docs/design/Arena.md, \"Revisiting rejected candidates\")"),
+    cl::init(false));
+
 static cl::opt<std::string> arenaTies(
     "x-arena-ties", cl::Hidden,
     cl::desc("With --x-arena-compare --x-arena-policy=dag: the queue's order "
@@ -4405,6 +4412,7 @@ OUTPUT (stdout, `key: value` lines):
                                   same point; verdict identical|ac-order|
                                   order-cascade|differ; --x-arena-policy=
                                   port|dag|reject; --x-arena-no-revisit,
+                                  --x-arena-no-fanout-revisit,
                                   --x-arena-ties=id|term: the dag
                                   scheduler switches; sea-rewrite-bench
                                   --agent lists the keys)
@@ -9520,6 +9528,7 @@ int main(int argc, char **argv) {
       return fail("--x-arena-policy: unknown policy '" + arenaPolicy + "'");
     expr::arena::rw::SchedTuning arenaTune;
     arenaTune.revisit = !arenaNoRevisit;
+    arenaTune.fanoutRevisit = !arenaNoFanoutRevisit;
     if (!expr::arena::rw::parseTies(arenaTies, arenaTune.ties))
       return fail("--x-arena-ties: unknown order '" + arenaTies + "'");
     if (arenaCompare) {
@@ -9535,9 +9544,10 @@ int main(int argc, char **argv) {
     } else if (arenaPolicy.getNumOccurrences()) {
       return fail("--x-arena-policy needs --x-arena-compare");
     } else if (arenaNoRevisit.getNumOccurrences() ||
+               arenaNoFanoutRevisit.getNumOccurrences() ||
                arenaTies.getNumOccurrences()) {
-      return fail("--x-arena-no-revisit and --x-arena-ties need "
-                  "--x-arena-compare");
+      return fail("--x-arena-no-revisit, --x-arena-no-fanout-revisit and "
+                  "--x-arena-ties need --x-arena-compare");
     }
     // canonical linear forms (the last encoding step of the query; exact,
     // docs/design/CanonicalSums.md)

@@ -1850,8 +1850,12 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
         CandidateView x;
         const char *lx = nullptr;
         llvm::SmallVector<int64_t, 4> after;
+        // no fanout waits from the check: normal mode registers none here
+        auto *const savedFan = m_fanRange;
+        m_fanRange = nullptr;
         const bool bx =
             build(cc, x, lx, probeAfter ? &after : nullptr, /*frontier=*/false);
+        m_fanRange = savedFan;
         std::string why;
         if (bx == idle)
           why = idle ? "dry run idle, the build is not" : "build idle";

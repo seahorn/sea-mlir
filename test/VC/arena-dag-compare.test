@@ -22,10 +22,13 @@ ALONE: --x-arena-policy needs --x-arena-compare
 RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-no-revisit --x-arena-ties=term 2>&1 >/dev/null | FileCheck %s --check-prefix=TUNE
 TUNE: arena.policy: dag
 TUNE: arena.revisits: 0
+RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-no-fanout-revisit 2>&1 >/dev/null | FileCheck %s --check-prefix=NOFAN
+NOFAN: arena.policy: dag
+NOFAN: arena.revisits: {{[0-9]+}} fanout=0
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-ties=bogus --x-arena-compare 2>&1 | FileCheck %s --check-prefix=BADTIES
 BADTIES: --x-arena-ties: unknown order 'bogus'
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-no-revisit 2>&1 | FileCheck %s --check-prefix=TUNEALONE
-TUNEALONE: --x-arena-no-revisit and --x-arena-ties need --x-arena-compare
+TUNEALONE: --x-arena-no-revisit, --x-arena-no-fanout-revisit and --x-arena-ties need --x-arena-compare
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

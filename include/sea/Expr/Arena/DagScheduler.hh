@@ -30,9 +30,11 @@ namespace rw {
 /// The queue's tie order when none is asked for (the one place to change it).
 constexpr PortScheduler::Ties kDefaultTies = PortScheduler::Ties::Id;
 
-/// The scheduler switches of a run (--arena-no-revisit, --arena-ties).
+/// The scheduler switches of a run (--arena-no-revisit,
+/// --arena-no-fanout-revisit, --arena-ties).
 struct SchedTuning {
   bool revisit = true;                     ///< Rewriter::setRevisit
+  bool fanoutRevisit = true;               ///< Rewriter::setFanoutRevisit
   PortScheduler::Ties ties = kDefaultTies; ///< DagScheduler's tie order
 };
 bool parseTies(llvm::StringRef s, PortScheduler::Ties &t);

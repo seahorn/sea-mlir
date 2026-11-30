@@ -85,6 +85,13 @@ static cl::opt<bool> arenaNoRevisit(
              "\"Revisiting rejected candidates\")"),
     cl::init(false));
 
+static cl::opt<bool> arenaNoFanoutRevisit(
+    "arena-no-fanout-revisit",
+    cl::desc("With --arena: do not wake the nodes of rejected candidates when "
+             "a fanout their costing read changes (docs/design/Arena.md, "
+             "\"Revisiting rejected candidates\")"),
+    cl::init(false));
+
 static cl::opt<std::string> arenaTies(
     "arena-ties",
     cl::desc("With --arena-policy=dag: the queue's order among nodes of one "
@@ -167,6 +174,7 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
     existence; fanout=: because a fanout its costing read changed so that
     its view may differ)
   --arena-no-revisit: do not wake the nodes of rejected candidates
+  --arena-no-fanout-revisit: do not wake them on a fanout change either
   --arena-ties=id|term: the dag queue's order among nodes of one rank
   --arena-log=<p>: <p>.log, <p>.in.smt2, <p>.out.smt2, <p>.rules.json; check
     with utils/arena-check.py <p>.log --input <p>.in.smt2 --output
@@ -227,6 +235,7 @@ int main(int argc, char **argv) {
     return fail("unknown --arena-policy '" + arenaPolicy + "'");
   expr::arena::rw::SchedTuning tune;
   tune.revisit = !arenaNoRevisit;
+  tune.fanoutRevisit = !arenaNoFanoutRevisit;
   if (!expr::arena::rw::parseTies(arenaTies, tune.ties))
     return fail("unknown --arena-ties '" + arenaTies + "'");
   if (arenaCompare) {

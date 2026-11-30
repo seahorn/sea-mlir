@@ -2625,7 +2625,8 @@ Code: `Rewriter::collectFrontier`, `Rewriter::exists` (`Machine.hh`,
 `ArenaMachine.cpp`); `Rewriter::setRevisit` (off: as before; switched by
 `sea-rewrite-bench --arena-no-revisit` and `sea-vc --x-arena-no-revisit`);
 fanout waits: `Rewriter::flushFanoutWaits`, `Arena::setFanoutChangeWatch`,
-`Rewriter::setFanoutRevisit`. Tests: `sea-arena-dag-test` (`revisit`,
+`Rewriter::setFanoutRevisit` (off: `sea-rewrite-bench
+--arena-no-fanout-revisit` and `sea-vc --x-arena-no-fanout-revisit`). Tests: `sea-arena-dag-test` (`revisit`,
 `fanout revisit`).
 
 A candidate's gain counts the cost of the nodes it would make. When a later
@@ -2685,7 +2686,9 @@ nothing. Soundness and termination as above: the changes come only from
 commits and merges, finitely many per firing or round.
 
 Not covered: the nest component (the operators of the root's users) when
-no replacement is a sum; the order component; ranks, which are upper
+no replacement is a sum; a root that is a sum (sharedRefs) or a `not`
+(negRefs) when its replacement is not of the same operator: the root's own
+fanout is read but not watched; the order component; ranks, which are upper
 bounds within a run and exact in a fresh arena (not met: below); rejected
 groups.
 

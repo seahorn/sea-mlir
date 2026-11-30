@@ -203,6 +203,7 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
     rw::Rewriter R(A, rules, *sched);
     R.setCheckGain(checkGain);
     R.setRevisit(tune.revisit);
+    R.setFanoutRevisit(tune.fanoutRevisit);
     R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
     R.setFireLimit(100 * uint64_t(A.size()) + 1000000);
     R.run();
