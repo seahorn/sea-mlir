@@ -512,8 +512,8 @@ struct ProgramFacts {
   /// sea-lower-fat-pointers: the bounds checks (and the program's own
   /// queries) that read a loaded pointer's metadata without an address
   /// check (kPtrMetaAttr unchecked; --ptr-meta-addr=off), and those with
-  /// one (checked; --ptr-meta-addr=check)
-  uint64_t ptrMetaUnchecked = 0, ptrMetaChecked = 0;
+  /// one (checked; --ptr-meta-addr=check); what rests on which assumption
+  PtrMetaCounts ptrMeta;
 };
 
 /// The facts of the instrumented program: the pointer width and
@@ -567,12 +567,7 @@ inline void readLoweringFacts(ProgramOp program, ProgramFacts &f) {
       if (auto i = d.getAs<mlir::IntegerAttr>(k))
         f.ptrIntIdioms += i.getInt();
   // the metadata of loaded pointers, read with or without an address check
-  if (auto d = program->getAttrOfType<mlir::DictionaryAttr>(kPtrMetaAttr)) {
-    if (auto u = d.getAs<mlir::IntegerAttr>("unchecked"))
-      f.ptrMetaUnchecked = u.getInt();
-    if (auto c = d.getAs<mlir::IntegerAttr>("checked"))
-      f.ptrMetaChecked = c.getInt();
-  }
+  f.ptrMeta = readPtrMetaCounts(program);
   // the memhavocs guarded (or dropped) as no-ops on the null pointer
   if (auto g =
           program->getAttrOfType<mlir::IntegerAttr>(kMemhavocNullGuardsAttr))
@@ -729,11 +724,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   if (o.lower.ptrMetaAddr == PtrMetaAddr::Check) {
     out::Record rec("check-inb.ptr-meta");
     rec.str("addr", "check")
-        .num("checked", facts.ptrMetaChecked)
-        .num("unchecked", facts.ptrMetaUnchecked);
+        .num("checked", facts.ptrMeta.checked)
+        .num("unchecked", facts.ptrMeta.unchecked);
     rec.text = llvm::formatv("check-inb.ptr-meta: addr=check checked={0} "
                              "unchecked={1}",
-                             facts.ptrMetaChecked, facts.ptrMetaUnchecked)
+                             facts.ptrMeta.checked, facts.ptrMeta.unchecked)
                    .str();
     out.emit(rec);
   }
@@ -796,12 +791,17 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   if (facts.ptrIntIdioms)
     jobUnder.insert("ptrint-provenance");
   // a check read the metadata of a pointer loaded from memory without
-  // checking that it belongs to the pointer's address (--ptr-meta-addr=off):
-  // an integer store over a stored pointer leaves the old metadata, so the
-  // check rests on the cell holding the bytes of the pointer whose metadata
-  // it holds, even when no part is left to report it
-  if (facts.ptrMetaUnchecked)
+  // checking that it belongs to the pointer's address (--ptr-meta-addr=off),
+  // and an integer write can overwrite a stored pointer, leaving the old
+  // metadata: the check rests on the cell holding the bytes of the pointer
+  // whose metadata it holds, even when no part is left to report it
+  if (facts.ptrMeta.restsOnMetaIntact())
     jobUnder.insert("ptr-meta-intact");
+  // an address check (--ptr-meta-addr=check), and an integer load can copy
+  // a pointer's bytes: bytes of a pointer outside its object can equal the
+  // checked address, so the check rests on copied bytes being in bounds
+  if (facts.ptrMeta.restsOnIntCopyInb())
+    jobUnder.insert("ptr-int-copy-inb");
   // the lowering's explicit assumptions: the job's own `*-assume` warnings
   for (const std::string &k : diag::warningKinds())
     if (llvm::StringRef(k).ends_with("-assume"))

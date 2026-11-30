@@ -143,10 +143,12 @@ rules in docs/agents/rules.md, "IR handles").
   `sea-lower-fat-pointers` (offset / size companions of pointers and of
   pointer-holding memories; ptr.base / dereferenceable become arithmetic;
   an integer store over a pointer leaves the old companions, so a query of
-  a loaded pointer rests on the assumption ptr-meta-intact;
+  a loaded pointer rests on the assumption ptr-meta-intact when an integer
+  store / memset / memhavoc / fill can write a pointer-holding memory;
   `ptr-meta-addr=check` / `sea-vc --ptr-meta-addr=check`: a third
   companion, the address the metadata belongs to, checked by the
-  `--check-inb` bounds checks);
+  `--check-inb` bounds checks, which then rest on ptr-int-copy-inb when
+  the program also loads an integer from a pointer-holding memory);
   `sea-lower-ptr-index` (`sea.ptr.index`, explicit GEP pointer arithmetic with trusted no-wrap flags, -> mul / add / ptr.add, flags dropped; standalone only: the VC encodes the op as a PTR_INDEX node, docs/design/PtrIndex.md),
   `sea-check-ptr-index` (paranoid job: assert every used GEP no-wrap promise, docs/design/PtrIndex.md section 6; `sea-vc --check-ptr-index`),
   `sea-check-inb` (the A-INB discharge job's instrumentation: a bounds

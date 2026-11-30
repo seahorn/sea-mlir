@@ -280,13 +280,19 @@ static cl::opt<sea::PtrMetaAddr> ptrMetaAddrOpt(
                    "loaded from memory rest on the named assumption "
                    "ptr-meta-intact (the cell holds the bytes of the pointer "
                    "whose metadata it holds; an integer store over a pointer "
-                   "leaves the old metadata), `assume.ptr-meta-intact: "
-                   "unchecked=<n>`, and --check-inb lists it in under="),
+                   "leaves the old metadata) when the program has an "
+                   "integer write into a pointer-holding memory, "
+                   "`assume.ptr-meta-intact: unchecked=<n>`, and "
+                   "--check-inb lists it in under="),
         clEnumValN(sea::PtrMetaAddr::Check, "check",
                    "a third companion, the address the metadata belongs "
                    "to, stored and copied with the others; every bounds "
                    "check of --check-inb also requires that the pointer's "
-                   "address is that one (a stale metadata fails the check)")),
+                   "address is that one (a stale metadata fails the check); "
+                   "with integer loads from a pointer-holding memory the "
+                   "checks rest on ptr-int-copy-inb (pointer bytes copied "
+                   "as integers come from a pointer in its object or one "
+                   "past its end)")),
     cl::init(sea::PtrMetaAddr::Off));
 
 static cl::opt<bool> addr0IsNull(
@@ -3438,8 +3444,12 @@ TYPICAL:
                                  #   pointer loaded from memory requires
                                  #   it (an integer store over a pointer
                                  #   leaves stale metadata: the check
-                                 #   fails). Default off: the discharge
+                                 #   fails; it rests on ptr-int-copy-inb
+                                 #   when integer loads copy pointer
+                                 #   memory). Default off: the discharge
                                  #   rests on ptr-meta-intact (under=)
+                                 #   when an integer write can overwrite
+                                 #   a stored pointer
   sea-vc p.mlir --check-inb ... --vcgen-only --check-inb-dir=d
                                  # write d/part-<i>.mlir, d/parts.cfg
                                  #   (the expanded part options) and
@@ -4035,7 +4045,10 @@ OUTPUT (stdout, `key: value` lines):
                                   metadata's address; the program's own
                                   sea.ptr.base / dereferenceable of loaded
                                   pointers, which do not: under= then names
-                                  ptr-meta-intact)
+                                  ptr-meta-intact if an integer write can
+                                  overwrite a pointer; with integer loads
+                                  from pointer memory, under= names
+                                  ptr-int-copy-inb)
   check-inb-dir: <path>           (a kept job directory: --check-inb-dir,
                                   --check-inb-keep, --vcgen-only)
   check-inb.manifest: <path> parts=<k>
@@ -4280,14 +4293,27 @@ OUTPUT (stdout, `key: value` lines):
                                   rewritten, by form; each result has the
                                   object of the pointer behind the integer,
                                   an assumption no check discharges)
-  assume.ptr-meta-intact: unchecked=<n> loads=<n>   (the fat-pointer
-                                  lowering: n sea.ptr.base / dereferenceable
-                                  of pointers loaded from memory read the
+  assume.ptr-meta-intact: unchecked=<n> loads=<n> int-writes=<n>
+                                  (the fat-pointer lowering: n
+                                  sea.ptr.base / dereferenceable of
+                                  pointers loaded from memory read the
                                   cell's metadata without checking that it
                                   belongs to the loaded address; an integer
                                   store over a pointer leaves the old one.
+                                  Only with int-writes > 0: integer stores,
+                                  memsets, memhavocs, fills of a
+                                  pointer-holding memory (syntactic).
                                   --ptr-meta-addr=check checks it for the
                                   --check-inb bounds checks)
+  assume.ptr-int-copy-inb: checked=<n> int-loads=<n>
+                                  (--ptr-meta-addr=check: n bounds checks
+                                  compared a loaded pointer's address with
+                                  its metadata's; they rest on pointer
+                                  bytes copied as integers (int-loads
+                                  integer loads from a pointer-holding
+                                  memory, with an integer write into one)
+                                  coming from a pointer in its object or
+                                  one past its end; not discharged)
   assume.memhavoc-null-noop: vc sites=<n>   (n > 0: --lower of an abstract
                                   program guarded or dropped n memhavocs
                                   whose pointer may be null: guarded
@@ -5049,8 +5075,9 @@ Kinds and fields:
                 assume.* names in effect but the discharged premises,
                 addr0-is-null (the job's placement), the job's *-assume
                 warning kinds, memhavoc-null-noop when a check passed for
-                null or a memhavoc was guarded for it; comma-separated,
-                or `none`)
+                null or a memhavoc was guarded for it, ptr-meta-intact /
+                ptr-int-copy-inb when a check rests on the loaded
+                pointer metadata; comma-separated, or `none`)
   split-part-start part
   split-part    part, choice, result, vc_time, solve_time, dag, alias_open,
                 alias_open_pairs, alias_open_memop, rows, ack_reads,
@@ -8884,13 +8911,20 @@ int main(int argc, char **argv) {
             vcAssumes.site(Name::PtrintProvenance, k, i.getInt());
       // the fat-pointer lowering: metadata queries of loaded pointers
       // without an address check (--ptr-meta-addr=off, or the program's own
-      // queries with check) rest on the loaded metadata being the cell's
-      if (auto d = program->getAttrOfType<DictionaryAttr>(sea::kPtrMetaAttr))
-        if (auto u = d.getAs<IntegerAttr>("unchecked"); u && u.getInt()) {
-          vcAssumes.site(Name::PtrMetaIntact, "unchecked", u.getInt());
-          if (auto l = d.getAs<IntegerAttr>("loads"))
-            vcAssumes.site(Name::PtrMetaIntact, "loads", l.getInt());
-        }
+      // queries with check) rest on the loaded metadata being the cell's,
+      // when an integer write can overwrite a stored pointer; the address
+      // checks (check) rest on copied pointer bytes being in bounds, when
+      // an integer load can copy them
+      sea::PtrMetaCounts pm = sea::readPtrMetaCounts(program);
+      if (pm.restsOnMetaIntact()) {
+        vcAssumes.site(Name::PtrMetaIntact, "unchecked", pm.unchecked);
+        vcAssumes.site(Name::PtrMetaIntact, "loads", pm.loads);
+        vcAssumes.site(Name::PtrMetaIntact, "int-writes", pm.intWrites);
+      }
+      if (pm.restsOnIntCopyInb()) {
+        vcAssumes.site(Name::PtrIntCopyInb, "checked", pm.checked);
+        vcAssumes.site(Name::PtrIntCopyInb, "int-loads", pm.intLoads);
+      }
       vcAssumes.report(r);
       if (sem.seam()) {
         // whether the premises are on, always visible: the accesses they

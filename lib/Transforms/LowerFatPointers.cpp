@@ -48,9 +48,13 @@
 //     and the metadata of the pointer stored there before. Each query of
 //     such metadata (a sea.ptr.base or sea.ptr.dereferenceable of a
 //     pointer loaded from memory, through ptr.add / ptr.index / select /
-//     block arguments) rests on the named assumption ptr-meta-intact: it is
-//     counted on the program (kPtrMetaAttr: loads, unchecked, checked;
-//     sea-vc's assume.ptr-meta-intact, --check-inb's under=). Clearing the
+//     block arguments) rests on the named assumption ptr-meta-intact when
+//     the program has an integer write (store, memset, memhavoc, fill) into
+//     a pointer-holding memory: counted on the program (kPtrMetaAttr:
+//     loads, unchecked, checked, int_writes, int_loads; PtrMetaCounts
+//     decides; sea-vc's assume.ptr-meta-intact, --check-inb's under=);
+//     without such a write every pointer cell holds the bytes of the
+//     pointer stored there (the roots' companions are nondet). Clearing the
 //     companions at every integer store was rejected: a cost on every
 //     integer store, and its reach depends on the alignment of the stores.
 //   ptr-meta-addr=check (sea-vc --ptr-meta-addr=check): a third companion,
@@ -67,11 +71,16 @@
 //     pointer, which the metadata then describes. Placement's redzone
 //     keeps the addresses of a pointer in its object or one past its end
 //     out of every other object, so such bytes, copied from a pointer into
-//     another object, never pass. [HYP, open] Bytes of a pointer outside
-//     its object and past its end (pointer arithmetic without inbounds)
-//     can equal an address in the old pointer's object: the check passes
-//     on that object's metadata, while --seam's load resolution may see
-//     the copied pointer's object. The program's own queries are not
+//     another object, never pass. Bytes of a pointer outside its object
+//     and past its end (pointer arithmetic without inbounds) can equal an
+//     address in the old pointer's object: the check passes on that
+//     object's metadata, while --seam's load resolution sees the copied
+//     pointer's object (an integer load keeps the pointer it reads). So
+//     the checks rest on the named assumption ptr-int-copy-inb, pointer
+//     bytes copied as integers come from a pointer in its object or one
+//     past its end, when the program has an integer load from a
+//     pointer-holding memory and an integer write into one (int_loads,
+//     int_writes). The program's own queries are not
 //     marked (one in an assume must not be strengthened) and stay
 //     unchecked.
 //
@@ -231,6 +240,20 @@ void LowerFatPointersPass::runOnOperation() {
   auto needsMem = [&](Value v) {
     return isMem(v) && holdsPtrs.contains(find(v));
   };
+  // Integer writes into a pointer-holding memory (a store of an integer,
+  // memset, memhavoc, fill: what can leave stale companions; off mode's
+  // ptr-meta-intact rests on none of them overwriting a stored pointer),
+  // and integer loads from one (what can copy a pointer's bytes; check
+  // mode's ptr-int-copy-inb). Syntactic, by def-use class: conservative.
+  uint64_t intWrites = 0, intLoads = 0;
+  program.walk([&](Operation *op) {
+    if (auto st = dyn_cast<StoreOp>(op))
+      intWrites += !isPtr(st.getValue()) && needsMem(st.getMem());
+    else if (isa<MemSetOp, MemHavocOp, MemFillOp>(op))
+      intWrites += needsMem(op->getOperand(0));
+    else if (auto ld = dyn_cast<LoadOp>(op))
+      intLoads += !isPtr(ld.getResult()) && needsMem(ld.getMem());
+  });
 
   MLIRContext *ctx = &getContext();
   OpBuilder b(ctx);
@@ -548,7 +571,9 @@ void LowerFatPointersPass::runOnOperation() {
         b.getDictionaryAttr(
             {b.getNamedAttr("loads", b.getI64IntegerAttr(ptrLoads)),
              b.getNamedAttr("unchecked", b.getI64IntegerAttr(unchecked)),
-             b.getNamedAttr("checked", b.getI64IntegerAttr(addrChecks))}));
+             b.getNamedAttr("checked", b.getI64IntegerAttr(addrChecks)),
+             b.getNamedAttr("int_writes", b.getI64IntegerAttr(intWrites)),
+             b.getNamedAttr("int_loads", b.getI64IntegerAttr(intLoads))}));
   program.walk([&](Operation *op) {
     if (isa<PtrBaseOp, PtrDereferenceableOp>(op)) {
       (void)postconditionFailed("sea-lower-fat-pointers", "a fat-pointer query",
@@ -559,6 +584,24 @@ void LowerFatPointersPass::runOnOperation() {
 }
 
 } // namespace
+
+PtrMetaCounts readPtrMetaCounts(Operation *program) {
+  PtrMetaCounts c;
+  auto d = program->getAttrOfType<DictionaryAttr>(kPtrMetaAttr);
+  if (!d)
+    return c;
+  auto get = [&](StringRef k) -> uint64_t {
+    if (auto i = d.getAs<IntegerAttr>(k))
+      return i.getInt();
+    return 0;
+  };
+  c.loads = get("loads");
+  c.unchecked = get("unchecked");
+  c.checked = get("checked");
+  c.intWrites = get("int_writes");
+  c.intLoads = get("int_loads");
+  return c;
+}
 
 std::unique_ptr<Pass> createLowerFatPointersPass(PtrMetaAddr metaAddr) {
   return std::make_unique<LowerFatPointersPass>(metaAddr);

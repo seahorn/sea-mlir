@@ -35,6 +35,9 @@ Verify under named assumptions; never drop one silently.
   loaded from memory is taken as the cell's own, although an integer
   store over a pointer leaves the old metadata; `--check-inb` lists it in
   `under=`, `--ptr-meta-addr=check` checks it for the bounds checks),
+  `assume.ptr-int-copy-inb` (`--ptr-meta-addr=check`: pointer bytes
+  copied as integers come from a pointer in its object or one past its
+  end; the address check cannot tell them apart otherwise),
   `seam.ptrint`, and any `seam.premises: off (fallback ...)` or
   `seam.premises: off (lowering: ...)`.
 - Front-end annotations (`align`, and the `inbounds`, `nusw` and `nuw`

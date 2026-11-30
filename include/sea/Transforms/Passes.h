@@ -315,18 +315,39 @@ createLowerFatPointersPass(PtrMetaAddr metaAddr = PtrMetaAddr::Off);
 /// On the sea.program after sea-lower-fat-pointers, when some metadata
 /// query (sea.ptr.base / dereferenceable) is about a pointer loaded from
 /// memory (through ptr.add, ptr.index, select, block arguments): a
-/// dictionary of i64 {loads, unchecked, checked}. loads: the pointer loads
-/// of the program; unchecked: the queries whose answer rests on the
-/// metadata of a loaded pointer without an address check (every such
-/// query with ptr-meta-addr=off; with check, the program's own queries,
-/// which are not marked kInbDerefAttr); checked: the marked queries that
-/// got the address check (check). Counted where the lowering makes them
-/// (a query a later fold removes still counts). sea-vc reports
-/// `assume.ptr-meta-intact: unchecked=<n> loads=<n>` when unchecked > 0;
-/// sea-vc --check-inb lists ptr-meta-intact in under=. A pointer block
-/// argument counts as loaded when the program has a pointer load
-/// (conservative).
+/// dictionary of i64 {loads, unchecked, checked, int_writes, int_loads}.
+/// loads: the pointer loads of the program; unchecked: the queries whose
+/// answer rests on the metadata of a loaded pointer without an address
+/// check (every such query with ptr-meta-addr=off; with check, the
+/// program's own queries, which are not marked kInbDerefAttr); checked:
+/// the marked queries that got the address check (check). Counted where
+/// the lowering makes them (a query a later fold removes still counts).
+/// int_writes: the integer stores, memsets, memhavocs and fills of a
+/// pointer-holding memory; int_loads: the integer loads from one (both
+/// syntactic, by def-use class of the memory). A pointer block argument
+/// counts as loaded when the program has a pointer load (conservative).
+/// Read by readPtrMetaCounts; what rests on which assumption is
+/// PtrMetaCounts' (sea-vc's assume lines, --check-inb's under=).
 inline constexpr llvm::StringLiteral kPtrMetaAttr = "sea.ptr_meta";
+/// The counters of kPtrMetaAttr (all 0 without it).
+struct PtrMetaCounts {
+  uint64_t loads = 0, unchecked = 0, checked = 0, intWrites = 0, intLoads = 0;
+  /// ptr-meta-intact: an unchecked query, and an integer write that can
+  /// leave a stored pointer's metadata stale (none: every pointer cell
+  /// holds the bytes of the pointer stored there, with its metadata)
+  bool restsOnMetaIntact() const { return unchecked && intWrites; }
+  /// ptr-int-copy-inb (ptr-meta-addr=check): an address check, an integer
+  /// load that can copy a pointer's bytes and an integer write that can put
+  /// them over a stored pointer (without one, every pointer cell holds the
+  /// stored pointer's bytes, its metadata and address). The check compares the
+  /// loaded bytes with the address the metadata belongs to; bytes of
+  /// another pointer equal to it pass. The assumption, every pointer whose
+  /// bytes are copied as integers is in its object or one past its end,
+  /// with placement's redzone puts such bytes in that pointer's object
+  /// only, so equal bytes mean the same object.
+  bool restsOnIntCopyInb() const { return checked && intLoads && intWrites; }
+};
+PtrMetaCounts readPtrMetaCounts(mlir::Operation *program);
 
 /// sea-drop-fresh-memhavoc: memhavoc of an object nothing wrote or read
 /// since its allocation is a no-op: removed. A pointer that may be null

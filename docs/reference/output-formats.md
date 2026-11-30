@@ -92,7 +92,8 @@ The main lines of `sea-vc`:
 | `assume.addr0-is-null: vc null-uses=<n>` | `--lower`: placement puts the null object at address 0, so the VC identifies null with address 0 (n: uses of its segment); a fact about the target, not discharged |
 | `assume.memhavoc-null-noop: vc sites=<n>` | `--lower`: memhavocs whose pointer may be null, guarded so that the VC runs them only when it is not, or of a fresh object or null and dropped (`sea-drop-fresh-memhavoc`); both rest on `--memhavoc-null=noop` (under `=error` neither happens) |
 | `assume.ptrint-provenance: select=<n> mask=<n>` | `--ptr-int-idiom`: pointer selects written through integers that `sea-ptr-int-idiom` made pointer selects, by form; each result has the object of the pointer that went through the integer, which rests on the assumption that the round trip keeps it ([the pointer sort](../design/PtrSort.md#removing-the-ptr-int-idiom)); not discharged |
-| `assume.ptr-meta-intact: unchecked=<n> loads=<n>` | the fat-pointer lowering: `unchecked` `sea.ptr.base` / `sea.ptr.dereferenceable` of pointers loaded from memory (of `loads` pointer loads) read the offset and size stored with the cell without checking that they belong to the loaded address; an integer store over a stored pointer leaves the old ones. `--ptr-meta-addr=check` checks it for the `--check-inb` bounds checks ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
+| `assume.ptr-meta-intact: unchecked=<n> loads=<n> int-writes=<n>` | the fat-pointer lowering: `unchecked` `sea.ptr.base` / `sea.ptr.dereferenceable` of pointers loaded from memory (of `loads` pointer loads) read the offset and size stored with the cell without checking that they belong to the loaded address; an integer store over a stored pointer leaves the old ones. Only when the program has such writes: `int-writes` integer stores, memsets, memhavocs and fills of a pointer-holding memory (syntactic). `--ptr-meta-addr=check` checks it for the `--check-inb` bounds checks ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
+| `assume.ptr-int-copy-inb: checked=<n> int-loads=<n>` | `--ptr-meta-addr=check`: `checked` bounds checks of `--check-inb` compared a loaded pointer's address with the address its metadata belongs to; bytes of a pointer far outside its object can equal that address, so the checks rest on the assumption that pointer bytes copied as integers come from a pointer in its object or one past its end. Only when the program has `int-loads` integer loads from a pointer-holding memory and an integer write into one (syntactic); not discharged ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
 | `assume.memhavoc-null-noop: uses=<n>` | after `replay.original:` (and in `sea-run`): memhavocs of the null pointer the run executed as no-ops, an open semantics decision (`--memhavoc-null`) |
 | `assume.addr0-is-null: uses=<n>` | after `replay.original:` (and in `sea-run`): steps of the run that rested on the assumption that address 0 is null; only when there are any |
 | `replay.original: status= at= match= nondets= cells= defaulted= unmapped= [box-all-false=(<k>..)]` | `--replay-original`, `sat`: the input program before any pass, run on the model's inputs (with `--ptr-int-idiom`: the program after `sea-ptr-int-idiom`, since the input before it cannot run abstractly); `match=yes` if it fails the same assertion ([below](#replay-on-the-original-program)); `box-all-false`: the first false index of the first false `sea.box.all` of that run |
@@ -377,10 +378,13 @@ assumptions the result rests on, sorted, or `none`: the parts'
 `assume.*` names in effect but the discharged premises, `addr0-is-null`
 (the job's placement), the job's own `*-assume` warning kinds, and
 `memhavoc-null-noop` when a check passed for the null pointer itself or
-the lowering guarded or dropped a memhavoc for it, and `ptr-meta-intact`
+the lowering guarded or dropped a memhavoc for it, `ptr-meta-intact`
 when a check (or the program's own query) read the metadata of a pointer
 loaded from memory without the address check (`--ptr-meta-addr=off`, the
-default). `check-inb.ptr-meta` counts, with `--ptr-meta-addr=check`, the
+default) and an integer write can overwrite a stored pointer, and
+`ptr-int-copy-inb` when a check compared the address
+(`--ptr-meta-addr=check`) and the program copies memory through integer
+loads. `check-inb.ptr-meta` counts, with `--ptr-meta-addr=check`, the
 checks of loaded pointers that check the metadata's address and the
 program's own queries that do not. `result` is the part's
 `result:` (`error` or `inconclusive` for a part that ended with status 1,

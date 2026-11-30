@@ -108,9 +108,12 @@ result: sat
   `memhavoc-null-noop` when a check passes for the null pointer itself
   (`sea-check-inb`'s `null-noop` count) or the lowering guarded or dropped
   a memhavoc whose pointer may be null, even when that check folds away
-  and no part reports it; and `ptr-meta-intact` when a check read the
+  and no part reports it; `ptr-meta-intact` when a check read the
   fat-pointer metadata of a pointer loaded from memory without the address
-  check (below, "Stale pointer metadata"). A
+  check and the program has an integer write into a pointer-holding
+  memory; and `ptr-int-copy-inb` when a check compared the address and
+  the program also has an integer load from one (below, "Stale pointer
+  metadata"). A
   premise ledger reads the line as "discharged by `--check-inb` under
   ...". After any other verdict the line is `none under=<...>`.
 
@@ -362,9 +365,15 @@ another pointer's bits, `ptr.to_int`, an integer 0).
   `ptr-meta-intact`, "a pointer loaded from memory carries the metadata
   of the pointer whose bytes the cell holds". The lowering counts the
   queries of loaded pointers' metadata (`sea.ptr_meta` on the program:
-  `loads`, `unchecked`), each part reports `assume.ptr-meta-intact:
-  unchecked=<n> loads=<n>`, and the job lists the name in `under=`
-  (also when no part is left). Nothing else changes.
+  `loads`, `unchecked`) and the integer stores, memsets, memhavocs and
+  fills of a pointer-holding memory (`int_writes`, by def-use class of
+  the memory: syntactic, conservative). With at least one of each, each
+  part reports `assume.ptr-meta-intact: unchecked=<n> loads=<n>
+  int-writes=<n>`, and the job lists the name in `under=` (also when no
+  part is left). Without integer writes every pointer cell holds the
+  bytes of the pointer stored there, and the assumption is not made (a
+  cell no pointer was stored to has nondet companions at the root, which
+  the check cannot pass on for every choice). Nothing else changes.
 - `check`: a third companion, the address the metadata belongs to,
   stored, copied and cleared with the other two (a keyed memory per
   pointer-holding memory, root `fat.addr`). A pointer that is not loaded
@@ -390,13 +399,29 @@ past its end are in no other object (`onepast.mlir` in the test: sat
 with the redzone; the same job with the redzone forced to 0, by a
 temporary edit, discharged it).
 
-[HYP, open] A pointer outside its object by more than one past the end
-(pointer arithmetic without `inbounds`) can still have the address of a
-cell of another object; its bytes copied over a pointer into that object
-pass the check, while `--seam` may resolve the load to the copied
-pointer's object. A redzone does not exclude it; the GEP promises
-(`--check-ptr-index`) exclude such pointers where the program makes them
-with `inbounds`.
+A pointer outside its object by more than one past the end (pointer
+arithmetic without `inbounds`) can still have the address of a cell of
+another object: `r = b + (to_int(a) - to_int(b))` has a's address and b's
+object. Its bytes, loaded as an integer and stored over a cell holding
+`a`, pass the check (the bytes are a's address, the metadata a's), while
+`--seam` resolves the loaded pointer to b, the object of the pointer the
+integer load read: `--seam` answered unsat where the plain encoding
+answered sat, and the job claimed a full discharge (`oob.mlir` in the
+test). Comparing bytes with the recorded address cannot tell r from a,
+and a redzone does not exclude it. So with `check` the job rests on the
+named assumption `ptr-int-copy-inb`, "the bytes of a pointer copied as
+integers are those of a pointer in its object or one past its end": with
+the redzone such bytes lie in that pointer's object or right after it,
+so bytes equal to the recorded address mean the same object. It is made
+when a check compared the address (`checked`) and the program has an
+integer load from a pointer-holding memory (`int_loads`, syntactic) and
+an integer write into one (`int_writes`; without it no copied bytes land
+on a pointer cell): each part reports `assume.ptr-int-copy-inb:
+checked=<n> int-loads=<n>`, and the job lists it in `under=`. It is not
+discharged; the GEP promises (`--check-ptr-index`) exclude such pointers
+where the program makes them with `inbounds`. A copy through `ptr.to_int`
+(no integer load) gets no provenance under `--seam` and needs no
+assumption.
 
 Clearing the companions at every integer store was rejected: it costs a
 companion store at every integer store into a pointer-holding memory, and
