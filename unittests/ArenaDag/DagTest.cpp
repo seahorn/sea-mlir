@@ -275,6 +275,29 @@ void testFanout() {
   llvm::outs() << "test: fanout ok\n";
 }
 
+// bv.eq.linear-deep, flat equation over the leaf budget: the short cut must
+// not take it (the general path counts the budget); in check mode a wrong
+// short cut stops with arena.eq-deep.
+void testEqLeafBudget() {
+  Arena A;
+  A.setParanoid(true);
+  rw::Budgets bud;
+  std::vector<NodeId> xs;
+  for (size_t i = 0; i < bud.eqLeaves + 6; ++i)
+    xs.push_back(A.mk(Op::Atom, Sort::bv(8), i, {}));
+  NodeId z = A.mk(Op::Atom, Sort::bv(8), xs.size(), {});
+  NodeId s = A.mkApp(Op::BAdd, xs);
+  A.addRoot(A.mkApp(Op::Eq, {s, z}));
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setBudgets(bud);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  llvm::outs() << "test: eq-leaf-budget ok\n";
+}
+
 void testGroups() {
   ExprFactory f;
   Expr root = family(f, "overlap", 3);
@@ -902,6 +925,7 @@ void testPlanted() {
 int main() {
   testFamilies();
   testFanout();
+  testEqLeafBudget();
   testGroups();
   testUsersGroups();
   testUsersNested();

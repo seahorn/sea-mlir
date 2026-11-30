@@ -2664,6 +2664,11 @@ lookups (`Arena::findShared`, a walk of the users of the argument of least
 fanout) are the largest part of an idle `bv.eq.linear` try now; on the
 stellar queries the same walk dominates the estimator of `bv.eq.order`.
 
+A memo of the self-lookups (reuse the answer while nothing under the sides
+changed) measured a gain near the noise and was not kept. The remaining
+hotspot is `Arena::findShared` from the `bv.eq.order` estimator on queries
+whose arguments have large fanout; a structural hash index is a candidate.
+
 ### Open
 
 - Re-costing after changes below that leave the views the same: the main

@@ -32,6 +32,8 @@ uint64_t lowMask(unsigned w) {
 }
 /// v mod 2^w for w <= 64, in a word
 uint64_t modPow2Word(const mpz_class &v, unsigned w) {
+  static_assert(sizeof(unsigned long) == 8,
+                "mpz_get_ui reads 64 bits: LP64 is assumed");
   // mpz_get_ui: the low limb of |v| (64 bits on LP64)
   uint64_t u = mpz_get_ui(v.get_mpz_t());
   if (v.sgn() < 0)

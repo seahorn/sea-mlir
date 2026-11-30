@@ -1178,9 +1178,6 @@ unsigned countSteps(const std::string &log, const char *kind) {
   return n;
 }
 
-// The rule engine (Machine.hh): candidates that a scheduler rejects leave
-// no trace (Expr, keys, log); the port policy reaches a fixpoint in the
-// arena; the rule file is stable; fanout events.
 //===----------------------------------------------------------------------===//
 // numerals in words: linearSwap and Machine::numVal64 against GMP
 //===----------------------------------------------------------------------===//
@@ -1285,6 +1282,9 @@ void testWordArith() {
   CHECK(!M.numVal64(xs[0], u), "numVal64 of an atom");
 }
 
+// The rule engine (Machine.hh): candidates that a scheduler rejects leave
+// no trace (Expr, keys, log); the port policy reaches a fixpoint in the
+// arena; the rule file is stable; fanout events.
 void testRules() {
   const rw::RuleSet &rules = rw::bvSlice();
   CHECK(rules.hash() == rw::bvSlice().hash() && !rules.json().empty(),
