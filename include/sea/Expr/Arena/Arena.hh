@@ -488,6 +488,15 @@ public:
   /// already is not reported again: nothing read its key since its users
   /// were told (docs/design/Arena.md, "Structural order keys").
   void setStaleWatch(std::vector<NodeId> *sink) { m_staleWatch = sink; }
+  /// Fanout changes: after this call, every node marked by watchFanout
+  /// whose fanout changes outside a speculation (mk, kill, replace, a
+  /// committed speculation's new uses; not the uses a rejected speculation
+  /// made and dropped) is appended to \p sink (null: off), once per change.
+  /// A rejected candidate whose view reads that fanout may be admitted now
+  /// (docs/design/Arena.md, "Revisiting rejected candidates").
+  void setFanoutChangeWatch(std::vector<NodeId> *sink) { m_fanChange = sink; }
+  void watchFanout(NodeId n) { m_flags[n.v] |= kFanWatch; }
+  void unwatchFanout(NodeId n) { m_flags[n.v] &= uint8_t(~kFanWatch); }
   /// Expensive checks in the primitives (mk: argument sorts; replace: b does
   /// not depend on a).
   void setParanoid(bool b) { m_paranoid = b; }
@@ -511,9 +520,15 @@ private:
   enum Flag : uint8_t {
     kKilled = 1,
     kTentative = 2,
-    kWideNum = 4, ///< Num: param indexes m_wide
-    kRoot = 16,   ///< a root slot holds it
+    kWideNum = 4,  ///< Num: param indexes m_wide
+    kFanWatch = 8, ///< fanout changes are reported (setFanoutChangeWatch)
+    kRoot = 16,    ///< a root slot holds it
   };
+  /// a fanout change of node \p t (outside a speculation)
+  void noteFanout(uint32_t t) {
+    if (LLVM_UNLIKELY(m_flags[t] & kFanWatch) && m_fanChange && !m_spec)
+      m_fanChange->push_back(NodeId(t));
+  }
   /// the flags that are part of the structure (hash, equality)
   static constexpr uint8_t kKeyFlags = kWideNum;
 
@@ -583,6 +598,7 @@ private:
   std::vector<uint32_t> *m_spec = nullptr; ///< tentative nodes of the scope
   std::vector<NodeId> *m_watch = nullptr;  ///< fanout events (setFanoutWatch)
   std::vector<NodeId> *m_staleWatch = nullptr; ///< term-key events
+  std::vector<NodeId> *m_fanChange = nullptr;  ///< setFanoutChangeWatch
   uint32_t m_watchAt = 1;
 
   bool sameKey(uint32_t n, Op op, uint32_t sort, uint64_t param,

@@ -556,6 +556,9 @@ struct RewriteStats {
   /// came into existence (docs/design/Arena.md, "Revisiting rejected
   /// candidates")
   uint64_t revisits = 0;
+  /// nodes woken because the fanout of a node their last try's view read
+  /// left the range in which that view stays the same (same section)
+  uint64_t fanoutRevisits = 0;
   uint64_t estimateChecks = 0; ///< estimates a check mode compared
   uint64_t overBudget = 0;     ///< candidates or groups a budget dropped
   uint64_t gainChecks = 0;     ///< firings whose gain a whole recount checked
@@ -905,6 +908,10 @@ public:
   /// Off: a node whose candidates were all rejected is not woken when a node
   /// one of them would make comes into existence (as before; tests compare)
   void setRevisit(bool b) { m_revisit = b; }
+  /// Off (with revisits on): a node whose candidates were all rejected is
+  /// not woken when a fanout their costing read changes (as before; tests
+  /// compare)
+  void setFanoutRevisit(bool b) { m_fanoutRevisit = b; }
   void run();
   const RewriteStats &stats() const { return m_stats; }
   /// mffc.users: per shared sum, the users' candidates that drop uses of
@@ -943,6 +950,7 @@ private:
   void computeProbes(NodeId u, ProbeEntry &e);
   bool m_checkGain = false;
   bool m_revisit = true;
+  bool m_fanoutRevisit = true;
   bool m_estimates = true;
   /// rejected candidates waiting for a node to exist (docs/design/Arena.md,
   /// "Revisiting rejected candidates"): structure hash of a new node the
@@ -960,6 +968,23 @@ private:
   /// \p x has its structure now (made, or patched): wakes the nodes waiting
   /// for it
   void exists(NodeId x);
+  /// rejected candidates waiting for a fanout change (same section): the
+  /// view of the waiter's try stays the same while the watched node's
+  /// fanout is in [lo, hi]
+  struct FanWait {
+    uint32_t node, tryNo, lo, hi;
+  };
+  std::unordered_map<uint32_t, llvm::SmallVector<FanWait, 1>> m_fanWaits;
+  /// (watched node, lo, hi) of the candidates being costed (set by
+  /// tryRulesCosted around its costing; null: not collected)
+  std::vector<std::array<uint32_t, 3>> *m_fanRange = nullptr;
+  std::vector<NodeId> m_fanChanged; ///< Arena::setFanoutChangeWatch
+  /// wakes the waiters of the nodes in m_fanChanged whose fanout left the
+  /// waiter's range
+  void flushFanoutWaits();
+  /// drops the waits that can no longer wake (dead or re-tried waiters,
+  /// dead watched nodes)
+  void pruneWaits();
   std::vector<NodeId> m_fanoutEvents;
   std::vector<NodeId> m_staleEvents; ///< Arena::setStaleWatch
   /// wakes the users of every node whose term key went stale whose rules

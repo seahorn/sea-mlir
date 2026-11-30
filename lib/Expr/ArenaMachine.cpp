@@ -1158,6 +1158,65 @@ void Rewriter::exists(NodeId x) {
   m_waits.erase(it);
 }
 
+void Rewriter::flushFanoutWaits() {
+  for (size_t i = 0; i < m_fanChanged.size(); ++i) {
+    const NodeId x = m_fanChanged[i];
+    auto it = m_fanWaits.find(x.v);
+    if (it == m_fanWaits.end())
+      continue; // reported twice, or its waits are gone
+    const uint32_t f = m_A.alive(x) ? m_A.fanout(x) : 0;
+    auto &ws = it->second;
+    ws.erase(std::remove_if(ws.begin(), ws.end(),
+                            [&](const FanWait &w) {
+                              if (!m_A.alive(NodeId(w.node)) ||
+                                  m_tryNo[w.node] != w.tryNo)
+                                return true; // no wake would count
+                              if (m_A.alive(x) && f >= w.lo && f <= w.hi)
+                                return false;
+                              ++m_stats.fanoutRevisits;
+                              m_sched.woken(m_A, NodeId(w.node));
+                              return true;
+                            }),
+             ws.end());
+    if (ws.empty()) {
+      m_fanWaits.erase(it);
+      if (m_A.alive(x))
+        m_A.unwatchFanout(x);
+    }
+  }
+  m_fanChanged.clear();
+}
+
+void Rewriter::pruneWaits() {
+  auto stale = [&](uint32_t node, uint32_t no) {
+    return !m_A.alive(NodeId(node)) || m_tryNo[node] != no;
+  };
+  for (auto it = m_waits.begin(); it != m_waits.end();) {
+    auto &ws = it->second;
+    ws.erase(std::remove_if(ws.begin(), ws.end(),
+                            [&](std::pair<uint32_t, uint32_t> w) {
+                              return stale(w.first, w.second);
+                            }),
+             ws.end());
+    it = ws.empty() ? m_waits.erase(it) : std::next(it);
+  }
+  for (auto it = m_fanWaits.begin(); it != m_fanWaits.end();) {
+    auto &ws = it->second;
+    ws.erase(std::remove_if(
+                 ws.begin(), ws.end(),
+                 [&](const FanWait &w) { return stale(w.node, w.tryNo); }),
+             ws.end());
+    const NodeId x(it->first);
+    if (ws.empty() || !m_A.alive(x)) {
+      if (m_A.alive(x))
+        m_A.unwatchFanout(x);
+      it = m_fanWaits.erase(it);
+    } else {
+      it = std::next(it);
+    }
+  }
+}
+
 void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
                           llvm::ArrayRef<NodeId> outs,
                           llvm::ArrayRef<Firing> recs,
@@ -1237,6 +1296,7 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
                  as.front().v);
   }
   flushFanoutEvents();
+  flushFanoutWaits();
   if (m_limit && m_stats.fired > m_limit)
     fatalArena("rw-limit", "the rules fired " + std::to_string(m_stats.fired) +
                                " times: not terminating?");
@@ -1454,6 +1514,32 @@ struct PlanNew {
 };
 } // namespace
 
+namespace {
+/// The range of fanouts \p k (before a step) of a sum on which its part of
+/// sharedRefs, sharedRefsOf(k + delta) - sharedRefsOf(k), is the one at
+/// \p fb: the part is delta from k >= max(2, 2 - delta) on, so the walks
+/// below are bounded by that.
+std::array<uint32_t, 3> sharedRefsRange(int64_t fb, int64_t delta,
+                                        uint32_t node) {
+  auto part = [&](int64_t k) {
+    return sharedRefsOf(Op::BAdd, k + delta) - sharedRefsOf(Op::BAdd, k);
+  };
+  const int64_t stable = std::max<int64_t>(2, 2 - delta);
+  const int64_t floor = std::max<int64_t>(0, -delta); // a fanout after >= 0
+  const int64_t p = part(fb);
+  int64_t lo = std::min(fb, stable);
+  if (part(lo) != p)
+    lo = fb;
+  while (lo > floor && part(lo - 1) == p)
+    --lo;
+  int64_t hi = fb;
+  while (hi < stable && part(hi + 1) == p)
+    ++hi;
+  const uint32_t top = hi >= stable ? ~0u : uint32_t(hi);
+  return {node, uint32_t(lo), top};
+}
+} // namespace
+
 template <class New>
 bool Rewriter::shadowOver(New &nn, llvm::ArrayRef<NodeId> as,
                           llvm::ArrayRef<NodeId> outs, int rule,
@@ -1536,6 +1622,19 @@ bool Rewriter::shadowOver(New &nn, llvm::ArrayRef<NodeId> as,
         stack.push_back(a);
     }
   }
+  // revisits: the view reads the fanout of every arena node an edge from a
+  // freed node reaches; such a node that stays is freed too once its fanout
+  // drops to the uses the step removes (a gain only a later drop shows)
+  if (m_fanRange)
+    for (uint32_t x : freed)
+      for (NodeId a : m_A.args(NodeId(x))) {
+        if (nn.isNew(a) || freed.count(a.v) || keep.count(a.v))
+          continue;
+        const int64_t fb = int64_t(m_A.fanout(a)) - nn.newUses(a);
+        const int64_t at = fb - effOf(a); // freed at a fanout <= at
+        if (at >= 0)
+          m_fanRange->push_back({a.v, uint32_t(at + 1), ~0u});
+      }
   v.gain = int64_t(v.freedCost) - int64_t(v.newCost);
   d.cost = -v.gain;
   v.rank = m_A.rank(as.front());
@@ -1577,7 +1676,21 @@ bool Rewriter::shadowOver(New &nn, llvm::ArrayRef<NodeId> as,
       const Op o = nn.op(x);
       d.sharedRefs += sharedRefsOf(o, fa) - sharedRefsOf(o, fb);
       d.negRefs += negRefsOf(o, fa) - negRefsOf(o, fb);
+      // revisits: an arena sum that stays; its part of sharedRefs is a
+      // function of its fanout before the step (the step's change of it,
+      // fa - fb, fixed): the range of fanouts with the same part
+      if (m_fanRange && !isNew && o == Op::BAdd && !freed.count(id))
+        m_fanRange->push_back(sharedRefsRange(fb, fa - fb, id));
     }
+    // ... and a root's fanout moves to its replacement: a sum's part of
+    // sharedRefs (and the nest of the root's users) reads it
+    if (m_fanRange)
+      for (size_t i = 0; i < as.size(); ++i)
+        if (nn.op(outs[i]) == Op::BAdd) {
+          const uint32_t f =
+              uint32_t(int64_t(m_A.fanout(as[i])) - nn.newUses(as[i]));
+          m_fanRange->push_back({as[i].v, f, f});
+        }
     // nest of the users of a root (arena users, and the kept new nodes over
     // it): their argument becomes the replacement
     for (size_t i = 0; i < as.size(); ++i) {
@@ -1840,11 +1953,15 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
   // candidate is rejected, the node waits for them (a candidate's gain
   // changes when a node it would make exists, made by a later commit)
   std::vector<uint64_t> frontier;
+  // ... and the fanout ranges in which the candidates' views stay the same
+  std::vector<std::array<uint32_t, 3>> ranges;
   if (m_revisit) {
     if (m_tryNo.size() <= n.v)
       m_tryNo.resize(m_A.size(), 0);
     ++m_tryNo[n.v];
     m_frontier = &frontier;
+    if (m_fanoutRevisit)
+      m_fanRange = &ranges;
   }
   for (unsigned ri : cands) {
     if (ri >= m_rules.rules.size())
@@ -1881,6 +1998,7 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
       break;
   }
   m_frontier = nullptr;
+  m_fanRange = nullptr;
   const int pick = views.empty() ? -1 : m_sched.choose(m_A, m_rules, views);
   if (pick < 0 && !frontier.empty()) {
     std::sort(frontier.begin(), frontier.end());
@@ -1888,6 +2006,23 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
                    frontier.end());
     for (uint64_t h : frontier)
       m_waits[h].push_back({n.v, m_tryNo[n.v]});
+  }
+  if (pick < 0 && !ranges.empty()) {
+    // one range per watched node: the intersection (every view stays the
+    // same in it)
+    std::sort(ranges.begin(), ranges.end());
+    for (size_t i = 0; i < ranges.size();) {
+      const uint32_t x = ranges[i][0];
+      uint32_t lo = 0, hi = ~0u;
+      for (; i < ranges.size() && ranges[i][0] == x; ++i) {
+        lo = std::max(lo, ranges[i][1]);
+        hi = std::min(hi, ranges[i][2]);
+      }
+      if (!m_A.alive(NodeId(x)))
+        continue;
+      m_fanWaits[x].push_back({n.v, m_tryNo[n.v], lo, hi});
+      m_A.watchFanout(NodeId(x));
+    }
   }
   if (pick < -1 || (pick >= 0 && size_t(pick) >= views.size()))
     fatalArena("scheduler", "choose returned candidate " +
@@ -2334,8 +2469,10 @@ void Rewriter::run() {
   std::vector<NodeId> surv;
   m_A.setFanoutWatch(1, &m_fanoutEvents);
   m_A.setStaleWatch(&m_staleEvents);
+  m_A.setFanoutChangeWatch(&m_fanChanged);
   m_stats.merged += m_A.hashcons(&surv); // a check on hash-consed input
   m_fanoutEvents.clear();
+  m_fanChanged.clear();
   m_staleEvents.clear();
   m_sched.start(m_A);
   for (;;) {
@@ -2361,17 +2498,10 @@ void Rewriter::run() {
                                   " nodes did not lower the potential");
     if (k == 0)
       break;
-    // waits of nodes that died or were tried again (no wake would count)
-    for (auto it = m_waits.begin(); it != m_waits.end();) {
-      auto &ws = it->second;
-      ws.erase(std::remove_if(ws.begin(), ws.end(),
-                              [&](std::pair<uint32_t, uint32_t> w) {
-                                return !m_A.alive(NodeId(w.first)) ||
-                                       m_tryNo[w.first] != w.second;
-                              }),
-               ws.end());
-      it = ws.empty() ? m_waits.erase(it) : std::next(it);
-    }
+    // the merges' fanout changes, then the waits of nodes that died or
+    // were tried again (no wake would count)
+    flushFanoutWaits();
+    pruneWaits();
     for (NodeId s : surv) {
       llvm::SmallVector<NodeId, 8> users;
       for (auto [u, slot] : m_A.users(s)) {
@@ -2388,6 +2518,11 @@ void Rewriter::run() {
   }
   m_A.setFanoutWatch(1, nullptr);
   m_A.setStaleWatch(nullptr);
+  m_A.setFanoutChangeWatch(nullptr);
+  for (auto &[x, ws] : m_fanWaits)
+    if (m_A.alive(NodeId(x)))
+      m_A.unwatchFanout(NodeId(x));
+  m_fanWaits.clear();
   m_stats.overBudget += m_M.takeOverBudget();
 }
 

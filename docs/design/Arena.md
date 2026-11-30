@@ -2623,9 +2623,10 @@ decisions, and the gate's log identity checks that.
 
 Code: `Rewriter::collectFrontier`, `Rewriter::exists` (`Machine.hh`,
 `ArenaMachine.cpp`); `Rewriter::setRevisit` (off: as before; switched by
-`sea-rewrite-bench --arena-no-revisit` and `sea-vc --x-arena-no-revisit`).
-Tests:
-`sea-arena-dag-test` (`revisit`).
+`sea-rewrite-bench --arena-no-revisit` and `sea-vc --x-arena-no-revisit`);
+fanout waits: `Rewriter::flushFanoutWaits`, `Arena::setFanoutChangeWatch`,
+`Rewriter::setFanoutRevisit`. Tests: `sea-arena-dag-test` (`revisit`,
+`fanout revisit`).
 
 A candidate's gain counts the cost of the nodes it would make. When a later
 commit makes one of them, the candidate costs less (the node is found, now
@@ -2656,8 +2657,37 @@ and nodes are queued only at the start, by a firing or by a merge) stands.
 A hash collision wakes a node for nothing; the decisions stay a function of
 the input.
 
-Not covered: a rejected candidate whose gain changes otherwise (the fanout
-of a node its step would free), and rejected groups.
+Fanout waits. A candidate's view also reads fanouts: whether a node of
+the root's cone is freed, and each sum's part of sharedRefs, which counts
+the uses of a sum only while it has two or more. When every costed
+candidate is rejected, the node also waits on the fanout of
+(`Rewriter::setFanoutRevisit`; off: as before, with revisits on):
+
+- every arena sum the step touches and keeps (an argument of a freed or a
+  new node, a replacement): its part of sharedRefs is
+  `sharedRefsOf(k + c) - sharedRefsOf(k)` for its fanout k before the step
+  and the step's change c of it; the wait holds the range of k with the
+  same part (from `max(2, 2 - c)` on the part is c, so the range is open
+  above there);
+- every arena node an edge from a freed node reaches that the step keeps:
+  it is freed too once its fanout drops to the uses the step removes (the
+  wait holds the fanouts above that);
+- the root, when a replacement is a sum: the root's uses move to it (any
+  change).
+
+`Arena::setFanoutChangeWatch` reports the fanout changes of watched nodes
+(a flag per node) outside a speculation: mk, kill, replace, and the uses
+of the nodes a speculation's commit keeps. After a commit and after a
+hashcons round the engine wakes the waiters whose node's fanout left the
+range. A wait counts until it wakes or its node is tried again, as above;
+a node whose fanout grows in the cone it frees (a worse step) wakes
+nothing. Soundness and termination as above: the changes come only from
+commits and merges, finitely many per firing or round.
+
+Not covered: the nest component (the operators of the root's users) when
+no replacement is a sum; the order component; ranks, which are upper
+bounds within a run and exact in a fresh arena (not met: below); rejected
+groups.
 
 Results. The test's case: e = eq(a + 1, b + 3) over shared sums
 (`bv.eq.linear` would make b + 2: gain -w, rejected) and s = (b + 1) + 1 at
@@ -2669,15 +2699,46 @@ re-import. Corpus (the 1612 runs of "The experiment"):
   (172); every `bv.ite-merge`, `bv.ac.and`, `bv.eq.order`, `cmp.ite-push`
   and `bool.or` firing of the residue is gone. The 18 that remain fire as
   many steps as before (`bv.eq.linear` and one `bool.and` each; 17 are
-  firedancer `txn-*`, one vcc `string_eq_ignore_case`): another cause, not
-  traced (a hypothesis: a fresh arena's ranks are exact, a run's are upper
-  bounds after patches, so a step whose ranks are not known in the run,
-  and which must lower components 1-4 there, is decided by the later
-  components in a fresh arena).
+  firedancer `txn-*`, one vcc `string_eq_ignore_case`): another cause,
+  a fanout change (below; the hypothesis that the ranks were the cause did
+  not hold).
 - DAG-aware cost: lower on 65 runs (summed -5632), higher on none; against
   the port below / equal / above 656 / 791 / 165 -> 662 / 794 / 156.
 - Rewrite time: about the same on the largest dumps (3541 nodes revisited
   on the largest firedancer query).
+
+The 18 runs left: the cause. Every node that fires on re-import was tried
+in the run, last when its candidate (`bv.eq.linear`, gain 0) raised
+sharedRefs by 1, and was never tried again. Waking every live node once
+after the run's last round fires the same steps as the re-import (the run's
+own arena admits them, ranks there being upper bounds), so the cause is a
+missing wake, not the ranks. Example (firedancer `txn-pf-legacy-reach`,
+`--seam-simplify=0`): `eq(p + t, y + p + 2)` with both sides and t shared
+cancels p into `eq(y + 2, t)`. At the try, `y + 2` existed with one use: the
+step made it shared (+2) against -1 per side and +1 for t. A later step gave
+`y + 2` a second use (+1 then: the step lowers the potential by its ranks);
+the one `bool.and` firing per run re-sorts the root conjunction after the
+equation changes. Fanout waits wake such nodes; the test's case
+(`fanout revisit`) is that shape: the second use comes from an equation of
+the same rank later in the queue.
+
+Results with fanout waits (the 1612 runs):
+
+- outputs not a fixpoint under re-import: 18 runs (172 firings) -> 0.
+- DAG-aware cost: lower on 5 runs (summed -60), higher on 2 (vcc
+  `array_list_comparator_string` 19060 -> 19956 and `string_eq_ignore_case`
+  92122 -> 93018, both `--seam-simplify=0`, both still below the port).
+  Against the port, below / equal / above 662 / 794 / 156 unchanged.
+- The two higher runs: the greedy path. In `array_list_comparator_string`
+  equations `eq(s + k, x + 16)` over shared sums (s a stack base, k = 1 ..
+  15) are woken and take gain-0 steps to `eq(s + (k - 16), x)` (the
+  potential drops: uses of shared sums). Each was admissible alone; the
+  output keeps 14 sums `s + (k - 16)` of 64 bits (+896) that the run
+  without the waits never made. The per-candidate gain does not see that the
+  sums it makes stay ("Termination", what the gain does not fix).
+- Rewrite time: summed over the runs +2.5% (one run
+  each on a shared machine); the largest dumps within +12% (stellar
+  `scope-*-K4`). 1.24M fanout wakes against 87k structure wakes.
 
 ## Term-order ties in the queue
 

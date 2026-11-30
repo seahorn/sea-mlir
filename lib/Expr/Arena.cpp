@@ -474,6 +474,7 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
     m_usePrev.push_back(kNil);
     linkEdge(e, a.v);
     ++m_fanout[a.v];
+    noteFanout(a.v);
   }
   m_rank.push_back(rank);
   m_termKey.push_back(0); // computed on demand
@@ -595,6 +596,7 @@ unsigned Arena::addRoot(NodeId n) {
   m_rootsAtStart.push_back(n);
   m_flags[n.v] |= kRoot;
   ++m_fanout[n.v];
+  noteFanout(n.v);
   return unsigned(m_roots.size() - 1);
 }
 
@@ -605,6 +607,7 @@ void Arena::killRaw(uint32_t n, uint32_t into) {
     const uint32_t t = m_edgeTarget[e].v;
     if (--m_fanout[t] == m_watchAt && m_watch && !m_spec)
       m_watch->push_back(NodeId(t));
+    noteFanout(t);
   }
   m_flags[n] |= kKilled;
   --m_alive;
@@ -736,9 +739,15 @@ void Arena::redirect(uint32_t from, uint32_t to,
     m_flags[to] |= kRoot;
     m_fanout[from] -= k;
     m_fanout[to] += k;
+    noteFanout(from);
+    noteFanout(to);
     m_stats.patches += k;
   }
   const uint32_t rt = m_rank[to];
+  if (m_firstUse[from] != kNil) {
+    noteFanout(from);
+    noteFanout(to);
+  }
   for (uint32_t e = m_firstUse[from], next; e != kNil; e = next) {
     next = m_useNext[e];
     m_edgeTarget[e] = NodeId(to);
@@ -1299,6 +1308,12 @@ void Arena::Speculation::commit(llvm::ArrayRef<NodeId> roots) {
       if (A.alive(NodeId(n)) && !A.tentative(NodeId(n)))
         A.m_log->define(A, NodeId(n));
   A.endSpeculation(m_nodes);
+  // the kept nodes' uses count from now on (made inside the speculation:
+  // not reported then)
+  for (uint32_t n : m_nodes)
+    if (A.alive(NodeId(n)))
+      for (NodeId a : A.args(NodeId(n)))
+        A.noteFanout(a.v);
   m_open = false;
 }
 

@@ -26,6 +26,10 @@
 //  - revisit: a node whose candidates were rejected is tried again when a
 //    later step makes a node its candidate would make; on a case built for
 //    it the output is then a fixpoint under re-import (it is not without);
+//  - fanout revisit: ... and when the fanout of a node its candidate's
+//    costing read changes so that the costing may differ (a sum the step
+//    would reuse becomes shared); on a case built for it the output is then
+//    a fixpoint under re-import (it is not without);
 //  - term ties: with rank ties broken by the term order the DAG-aware
 //    output does not depend on the order of a family's conjuncts (with ties
 //    by id it does, on one family at least);
@@ -564,7 +568,7 @@ struct RevRun {
 /// the DAG-aware policy with revisits on or off, then a run on the output
 /// in a fresh arena (the re-import residue)
 RevRun runRevisit(ExprFactory &f, const Expr &root, bool revisit,
-                  bool check = false) {
+                  bool check = false, bool fanout = true) {
   RevRun r;
   {
     Arena A;
@@ -575,6 +579,7 @@ RevRun runRevisit(ExprFactory &f, const Expr &root, bool revisit,
     rw::Rewriter R(A, rw::bvSliceDag(), sched);
     R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
     R.setRevisit(revisit);
+    R.setFanoutRevisit(fanout);
     R.setCheckGain(check);
     R.setFireLimit(fireLimit(A));
     R.run();
@@ -630,6 +635,56 @@ void testRevisit() {
   CHECK(on.cost <= off.cost, "revisit case: revisits raised the cost "
                                  << off.cost << " -> " << on.cost);
   llvm::outs() << "test: revisit ok\n";
+}
+
+/// E = eq(p + t, y + p + 2) over shared sums (t = x + 32): bv.eq.linear
+/// cancels p and makes eq(y + 2, t), reusing m = y + 2. While m has one use
+/// the step makes m shared (sharedRefs +2 against the -1 of each side and
+/// the +1 of t): the potential rises and the step (gain 0) is rejected. A
+/// later step at E2 = eq((c + d) + y + 2, (c + d) + w) (the same rank,
+/// later in the queue) gives m its second use; then E's step lowers the
+/// potential (fewer ranks), and a fresh arena takes it.
+Expr fanoutRevisitCase(ExprFactory &f) {
+  rwbench::families::Builder b(f);
+  const unsigned w = 32;
+  Expr p = b.bv("p", w), x = b.bv("x", w), y = b.bv("y", w), q = b.bv("q", w),
+       c = b.bv("c", w), d = b.bv("d", w), v = b.bv("w", w);
+  Expr t = mk<BADD>(x, b.num(32, w));
+  Expr l = mk<BADD>(p, t);
+  ExprVector rs{y, p, b.num(2, w)};
+  Expr r = rwbench::dag::sumOf(rs);
+  Expr m = mk<BADD>(y, b.num(2, w));
+  Expr cd = mk<BADD>(c, d);
+  ExprVector e2l{cd, y, b.num(2, w)};
+  ExprVector facts{
+      mk<EQ>(l, r),   mk<BULT>(t, q),
+      mk<BULT>(l, q), mk<BULT>(mk<BADD>(l, q), q),
+      mk<BULT>(r, q), mk<BULT>(mk<BADD>(r, q), q),
+      mk<BULT>(m, q), mk<EQ>(rwbench::dag::sumOf(e2l), mk<BADD>(cd, v)),
+      mk<BULT>(cd, q)};
+  return b.conj(facts);
+}
+
+void testFanoutRevisit() {
+  ExprFactory f;
+  Expr root = fanoutRevisitCase(f);
+  RevRun off = runRevisit(f, root, true, false, /*fanout=*/false);
+  // check mode: every revisited step's gain and potential recounted
+  RevRun on = runRevisit(f, root, true, /*check=*/true);
+  RevRun fast = runRevisit(f, root, true);
+  CHECK(off.reimportFired > 0,
+        "fanout revisit case: without fanout waits the output is a fixpoint "
+        "under re-import (the case no longer exercises the gap)");
+  CHECK(on.stats.fanoutRevisits > 0,
+        "fanout revisit case: no node was woken by a fanout change");
+  CHECK(on.reimportFired == 0,
+        "fanout revisit case: not a fixpoint under re-import ("
+            << on.reimportFired << " firings)");
+  CHECK(on.cost <= off.cost, "fanout revisit case: the waits raised the cost "
+                                 << off.cost << " -> " << on.cost);
+  CHECK(fast.out == on.out,
+        "fanout revisit case: the check mode changed the output");
+  llvm::outs() << "test: fanout revisit ok\n";
 }
 
 /// the DAG-aware output of \p root with rank ties by \p t
@@ -853,6 +908,7 @@ int main() {
   testDeterminism();
   testEstimates();
   testRevisit();
+  testFanoutRevisit();
   testTermTies();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";

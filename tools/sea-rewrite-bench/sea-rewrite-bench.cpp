@@ -164,7 +164,8 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
     mffc.users probes and the estimates --arena-check-gain compared with a
     build; docs/design/Arena.md, "Dry-run estimators"; revisits: nodes
     woken because a node a rejected candidate would make came into
-    existence)
+    existence; fanout=: because a fanout its costing read changed so that
+    its view may differ)
   --arena-no-revisit: do not wake the nodes of rejected candidates
   --arena-ties=id|term: the dag queue's order among nodes of one rank
   --arena-log=<p>: <p>.log, <p>.in.smt2, <p>.out.smt2, <p>.rules.json; check
