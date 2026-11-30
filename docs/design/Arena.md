@@ -2562,13 +2562,48 @@ as often as the port (rule attempts, wake-ups 5x): a candidate it rejects
 leaves the node in place, and every change below wakes it again (stale
 events). On that query about four in five re-costings of a node came
 after its arguments' term keys had changed and gave the views of its
-previous costing. That is
-the cost to address next (open).
+previous costing. An exact skip of those tries was built and measured; it
+does not pay (next section).
+
+### Skipping a try that changes nothing (tried, not kept)
+
+A costed try that commits nothing is a function of what it reads from the
+arena. The skip: while a try runs, the arena logs every read of state that
+changes (alive, arguments, fanout, rank, term keys and comparisons, users,
+unknown sorts, lookups, roots), in order; a try that commits nothing is
+kept with its log, and the next try at the node is skipped when the log,
+replayed, reads the same. An argument list and a term comparison are
+checked in constant time by per-node epochs (of the last patch of the
+node's edges; of the computation of its cached key, which a patch below
+makes stale first). A comparison of a changed term and every lookup are
+made again, as the try would make them, so a replay also leaves the
+term-key cache as the try would have. The check mode made every skipped try
+anyway and found the same views, and on sampled dumps the logs were the
+same as without the skip.
+
+It does not pay. Most of the time of the tries that change nothing goes to
+tries where no candidate is costed at all (no match, or every builder
+idle), and most of that to equations, where the `bv.eq.linear` builtins run
+and find nothing to do. Those tries follow a patch of what they read (a
+sum of a side rewritten below the equation wakes it two levels up), so
+their reads differ even when their views do not, and few of them are
+skipped. The skips land on cheap tries (`or`, `not` after stale wakes),
+and logging every read of every try costs more than they save: the
+DAG-aware rewrite was about a quarter slower on the largest dumps.
+Re-costings of rejected candidates with the same views are a small part of
+the time there.
+
+Closest options (open): a memo per rule over what its answer is a function
+of (for `bv.eq.linear`: the sides' sorted terms and constants, the lookups
+of the sums it would make, the fanouts its gain walks; an AC re-sort of a
+side keeps all of them), and cheaper idle tries at equations; both keep the
+decisions, and the gate's log identity checks that.
 
 ### Open
 
 - Re-costing after changes below that leave the views the same: the main
-  cost of the DAG-aware policy over the port (above).
+  cost of the DAG-aware policy over the port (above); an exact skip by
+  replaying a try's reads does not pay (above).
 - The probe cache invalidates on any patch in the user's cone; a narrower
   read set (the nodes a probe compares and walks) would keep more probes,
   but the term keys of the arguments change with any patch below them.
