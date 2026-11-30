@@ -174,7 +174,10 @@ void RuleSet::finish() {
   for (unsigned id = 0; id < rules.size(); ++id) {
     RuleDef &r = rules[id];
     if (r.group || r.usersGroup) { // multi-root: proposed by groups
-      if (!r.code.empty() || r.builtin || (r.group && r.usersGroup))
+      if (r.group && r.usersGroup)
+        fatalArena("rule", r.name + ": a group rule both builtin-grouped and "
+                                    "users-grouped");
+      if (!r.code.empty() || r.builtin)
         fatalArena("rule", r.name + ": a group rule with a program");
       if (r.labels.empty())
         r.labels.push_back(r.name);
@@ -761,6 +764,12 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
   spec.commit(outs);
   for (size_t i = 0; i < as.size(); ++i) {
     const NodeId n = as[i], out = outs[i];
+    // unreachable: a group's roots are not in each other's cones, so no
+    // earlier replace and collect of the commit frees a later root
+    if (!m_A.alive(n))
+      fatalArena("group", std::string(label) + ": root " + std::to_string(n.v) +
+                              " is no longer alive when its turn comes in "
+                              "the commit");
     llvm::SmallVector<NodeId, 8> users;
     for (auto [u, slot] : m_A.users(n)) {
       (void)slot;
@@ -1339,7 +1348,7 @@ void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
     }
     return best;
   };
-  // proposes g unless a root is an argument of another root (the other's
+  // proposes g unless a root is in the cone of another root (the other's
   // replacement is built over it: that root stays out), fewer than two
   // roots remain (one user alone is the per-node choice, already made) or
   // the same roots were proposed already
@@ -1350,13 +1359,27 @@ void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
       inGroup.insert(u.v);
     GroupCandidate h;
     h.bind = g.bind;
+    // the roots that lie in the cone of another root: a walk from each
+    // root's arguments over the nodes ranked above the lowest root
+    uint32_t low = UINT32_MAX;
+    for (NodeId u : g.roots)
+      low = std::min(low, m_A.rank(u));
+    llvm::DenseSet<uint32_t> nestedRoots, visited;
+    llvm::SmallVector<NodeId, 16> dfs;
+    for (NodeId u : g.roots)
+      for (NodeId a : m_A.args(u))
+        dfs.push_back(a);
+    while (!dfs.empty()) {
+      const NodeId x = dfs.pop_back_val();
+      if (m_A.rank(x) < low || !visited.insert(x.v).second)
+        continue;
+      if (inGroup.count(x.v))
+        nestedRoots.insert(x.v);
+      for (NodeId a : m_A.args(x))
+        dfs.push_back(a);
+    }
     for (size_t i = 0; i < g.roots.size(); ++i) {
-      bool nested = false;
-      for (auto [w, slot] : m_A.users(g.roots[i])) {
-        (void)slot;
-        nested |= inGroup.count(w.v) != 0;
-      }
-      if (nested)
+      if (nestedRoots.count(g.roots[i].v))
         continue;
       h.roots.push_back(g.roots[i]);
       h.steps.push_back(g.steps[i]);
@@ -1438,8 +1461,11 @@ bool Rewriter::buildGroup(GroupCandidate &g, uint32_t before,
     ++m_stats.overBudget;
     return false;
   }
-  // replace patches the users of a root: no replacement may be or use
-  // another root (its step would be logged over a node patched later)
+  // replace patches the users of a root: no replacement may be a root, and
+  // no new (tentative) node may have a root as an argument (its step would
+  // be logged over a node patched later). Existing nodes that a
+  // replacement uses (found by mkShared) may be over a root: the commit
+  // patches them in place.
   llvm::DenseSet<uint32_t> roots;
   for (NodeId u : g.roots)
     roots.insert(u.v);

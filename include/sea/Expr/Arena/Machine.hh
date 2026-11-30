@@ -679,6 +679,11 @@ public:
   void setCheckGain(bool b) { m_checkGain = b; }
   void run();
   const RewriteStats &stats() const { return m_stats; }
+  /// mffc.users: per shared sum, the users' candidates that drop uses of
+  /// it, as groups (roots in the cone of another root left out). Public
+  /// so that a unit test can inspect the proposal; run() calls it per
+  /// group phase.
+  void proposeUsers(std::vector<GroupCandidate> &out);
 
 private:
   Arena &m_A;
@@ -712,8 +717,6 @@ private:
                        uint32_t before, llvm::ArrayRef<NodeId> probes = {},
                        llvm::SmallVectorImpl<int64_t> *probeAfter = nullptr);
   unsigned groupPhase();
-  /// mffc.users: per shared sum, the users' candidates that drop uses of it
-  void proposeUsers(std::vector<GroupCandidate> &out);
   /// builds group \p g in the open speculation (from \p before): the
   /// replacements, the log records and labels; false: nothing to do (or a
   /// users group whose steps no longer match or exceed the node budget)

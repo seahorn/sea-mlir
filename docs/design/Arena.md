@@ -2060,9 +2060,11 @@ checks the members as ordinary steps; the group rule's entry in the rule
 file is never cited by a step.
 
 Constraints: at least two roots (one user alone is the per-node choice); a
-root that is an argument of another root stays out, and a group whose
-replacement is, or a new node uses, another root is not built (the
-replace of one root would patch the other's logged replacement). At the
+root in the cone of another root stays out, and a group is not built if
+a replacement is another root or a new node of the build has another
+root as an argument (the replace of one root would patch the other's
+logged replacement). Existing nodes over a root are allowed in a
+replacement: the commit patches them in place. At the
 commit each member is matched again before its build (an earlier group of
 the phase may have changed what the match read below the root), then the
 group is costed again and must still be admitted: gain >= 0 (cost-gated)

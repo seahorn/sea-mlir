@@ -315,6 +315,44 @@ void testUsersGroups() {
   llvm::outs() << "test: users groups ok\n";
 }
 
+// mffc.users: a user of the shared sum that lies in the cone of another
+// user stays out of the proposal (the other's replacement is built over it).
+// s = m + n + 6 has three equation users; u1 = (s = n + a + 5) is also in
+// the cone of u2 = (s = n + ite(u1, x, y) + 5), through the ite.
+void testUsersNested() {
+  Arena A;
+  A.setParanoid(true);
+  auto atom = [&](uint64_t i) { return A.mk(Op::Atom, Sort::bv(8), i, {}); };
+  auto num = [&](long v) { return A.mkNum(mpz_class(v), 8); };
+  NodeId m = atom(0), n = atom(1), a = atom(2), b = atom(3), x = atom(4),
+         y = atom(5);
+  NodeId s = A.mkApp(Op::BAdd, {m, n, num(6)});
+  NodeId ra = A.mkApp(Op::BAdd, {n, a, num(5)});
+  NodeId u1 = A.mkApp(Op::Eq, {s, ra});
+  NodeId rc = A.mkApp(Op::BAdd, {n, A.mkApp(Op::Ite, {u1, x, y}), num(5)});
+  NodeId u2 = A.mkApp(Op::Eq, {s, rc});
+  NodeId rb = A.mkApp(Op::BAdd, {n, b, num(5)});
+  NodeId u3 = A.mkApp(Op::Eq, {s, rb});
+  A.addRoot(u2);
+  A.addRoot(u3);
+  CHECK(A.fanout(s) == 3, "nested users: s has three users");
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  std::vector<rw::GroupCandidate> gs;
+  R.proposeUsers(gs);
+  CHECK(gs.size() == 1,
+        "nested users: one group proposed (" << gs.size() << ")");
+  if (gs.size() == 1) {
+    auto has = [&](NodeId r) {
+      return std::find(gs[0].roots.begin(), gs[0].roots.end(), r) !=
+             gs[0].roots.end();
+    };
+    CHECK(gs[0].roots.size() == 2 && has(u2) && has(u3) && !has(u1),
+          "nested users: the root in the cone of another is excluded");
+  }
+  llvm::outs() << "test: users nested ok\n";
+}
+
 void testDeterminism() {
   for (const char *fam : {"overlap", "enabler", "sum-dag", "mixed", "users"}) {
     ExprFactory f;
@@ -468,6 +506,8 @@ void testPlanted() {
         "a non-additive cost is not caught at an mffc.users group");
   CHECK(abortsWith(plantedGroupNonAdditiveCost, "[arena.gain]"),
         "the planted group cost is not caught by the gain check");
+  CHECK(abortsWith(plantedGreedyGroups, "mffc.users"),
+        "the planted greedy policy is not stopped at an mffc.users group");
   CHECK(abortsWith(plantedGreedyGroups, "[arena.scheduler]"),
         "an mffc.users group that does not lower the potential is "
         "committed");
@@ -481,6 +521,7 @@ int main() {
   testFanout();
   testGroups();
   testUsersGroups();
+  testUsersNested();
   testDeterminism();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";
