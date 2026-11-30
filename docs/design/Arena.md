@@ -3617,8 +3617,8 @@ symbolically on a pattern whose shape the program fixes:
 - each structural instruction refines the pattern (`op` fixes an
   operator, `arg` names an argument, `pick` forks over the indices);
 - free choices fork: an ite's sort or an equation's sides (Bool or bv(W)),
-  the arity of an n-ary operator (1 to 4), extract bounds, extension and
-  concat widths, the modulus t of `lindiff`;
+  the arity of an n-ary operator (1 to A, below), extract bounds, extension
+  and concat widths, the modulus t of `lindiff` (every 0..w);
 - numerals are symbolic (any value), guards on concrete values prune the
   path, guards on symbolic ones are hypotheses, `same` is an equality,
   cited facts and premises are their statements, `lindiff` is its
@@ -3626,10 +3626,38 @@ symbolically on a pattern whose shape the program fixes:
 - the obligation of an instance: hypotheses imply lhs = rhs (a rewrite) or
   the atom (a lemma).
 
+Arities. A program sees an argument list only through indices and
+lengths, so an arity bound A per program suffices when two conditions hold,
+which the generator checks on the code (`arity_bound`):
+
+1. every list index or length is an anchor (0, a `pick`, a `len`) plus a
+   constant c with |c| <= C, C the largest constant of the program
+   (`iconst`, the immediates of `arg` and `arity`); no index goes through
+   `imul`, a shift, `imod`, or a sum of two indices, and none is compared
+   with a value;
+2. every list that `mk` splices is a segment of the argument list of an
+   associative operator (`and or xor bvadd bvmul bvand bvor bvxor concat`)
+   spliced into that same operator.
+
+The anchors cut the list into P + 1 segments for P picks. A guard compares
+anchor + c terms; once a segment is longer than 2C + 1, its length decides
+no guard that a segment of 2C + 1 does not. By (2), on both sides a segment
+appears only folded by its own operator, so one fresh argument stands for a
+segment of any positive length (length 0 is enumerated too). Arity
+A = (P + 1)(2C + 2) + P (at least 4) therefore realizes every path with
+every segment length that matters. A program for which (1) or (2) fails
+gets the status `smt-sampled`, not `smt-bounded`. Every program of the
+slice satisfies both. A rule that keeps the first four summands of a sum,
+wrong only for five or more, fails at arity 5 (`arena-obligations.test`); a
+fixed bound of 4, the first version, reported it `smt-bounded`.
+
 Widths: W in 1-8, 16, 32, 64, the largest width of an instance. Every
-sub-width and bound for W <= 8; above, a sample (widths 1, 2, W/2, W-1, W;
-bounds 0, 1, the middle, the last). At most 4000 instances per rule and
-width (none reached the cap). Int registers are encoded as two's complement
+sub-width and extract bound for W <= 8; above, sampled: widths 1, 2, W/2,
+W-1, W, extract offsets 0, 1, the middle and the last, and three concat
+partitions per arity (equal, first part largest, last part largest). The
+`lindiff` modulus t takes every value 0..w at every width. At most 20000
+instances per rule and width; a rule that reaches the cap is
+`smt-sampled` (none does; with a cap of 4000, `bv.concat.merge` did). Int registers are encoded as two's complement
 bit-vectors of a width that interval bounds show is never exceeded, so the
 queries are pure bit-vector: with `bv2nat` / `int2bv` and integer
 arithmetic, z3 gave up within the rlimit on five numeral folds
@@ -3639,22 +3667,29 @@ a rule none of whose instances has satisfiable hypotheses is `vacuous`, not
 proved. z3 runs under an rlimit, never a time limit.
 
 Result: all 57 programs of the DAG-aware rule set (54 rewrite programs, the
-3 lemmas) are `smt-bounded`, 10.2k instances. A guard dropped makes its
+3 lemmas) are `smt-bounded`, 25.0k instances; arity bounds 4 (27 programs),
+6 (27), 9 (1), 13 (2). A guard dropped makes its
 obligation fail (`ne.diff` without `ine`, `cmp.cancel` without `ieq`,
 `ite.false` without its test of the condition, `bv.concat.merge` without
 `same`: `arena-obligations.test`).
 
 Status and hash: the obligation hash of a program is FNV-1a 64 over a
-canonical text (sorted-key JSON of its root, atom, code and the premises it
-names); `lib/Expr/ArenaObligations.def` records name, hash and status, and
+canonical text (sorted-key JSON of the machine version, its root, atom,
+code and the premises it names: a change of what an instruction means bumps
+the version and invalidates every status); `lib/Expr/ArenaObligations.def` records name, hash and status, and
 `RuleSet::finish` applies a row only when the hash matches, so an edited
 program reads `unproved` until `arena-obligations.py <rules.json>
 --emit-table lib/Expr/ArenaObligations.def` is run again (the lit test
 fails until then). The status is in the rule file, so the log's rule hash
 covers it.
 
-`smt-bounded` is not a proof: it covers the sampled widths and shapes. A
-width-parametric proof is a Lean obligation (below).
+`smt-bounded` is bounded, not a proof: it covers the widths and shapes
+above. A proof for every width is a Lean obligation (P6a, below). The
+checker does not trust the recorded status: it recomputes each program's
+hash and counts a status recorded for another hash as `stale`.
+`--require-proved` means bounded-proved: a step not replayed, or of a rule
+whose status is not `smt-bounded`, makes the verdict partial. The rule
+classes stay the soundness check of every step, proved rule or not.
 
 ### Trust base
 
@@ -3728,4 +3763,4 @@ canonical hash to pin a theorem to a program). Not built.
 - Port fidelity left: the leaf reduction of `cmp.cancel`, the ite rule of
   `LinearForms`, and the pointer views.
 - The obligations run in lit at widths 1-3 on six rules; the full set at
-  all widths is a gate.
+  all widths is a gate (docs/agents/gates.md, "arena obligations").
