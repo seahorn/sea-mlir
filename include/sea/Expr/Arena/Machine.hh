@@ -475,15 +475,22 @@ void sortByRuns(T &v, Less less) {
   }
 }
 
-/// The orientation of a linear equation with terms on both sides, P + d = N
-/// (P and N the two sides' terms sorted by orderLess, d the constant of P's
-/// side less N's, mod 2^w): true if N + (-d) = P is the normal orientation.
-/// The smaller of d and -d (mod 2^w) stays with the left side, so a sum and
-/// its constant are kept as written where the input allows (x + 8 = y and
-/// y = x + 8 give x + 8 = y, no new sum); when d = -d (0, 2^(w-1)), the
-/// side whose terms come first in the term order is the left one.
+/// The orientation of a linear equation with terms on both sides,
+/// P + cp = N + cn (P and N the two sides' terms sorted by orderLess, cp
+/// and cn the sides' constants, d = cp - cn mod 2^w): true if N's side is
+/// the left one (the normal form puts d on the left, terms on both sides).
+/// The rule, first that decides (docs/design/Arena.md, "Structural order
+/// keys"; untuned):
+///  1. d = 0: the side whose terms come first in the term order is left.
+///  2. one side has a constant: that side is left, its constant stays with
+///     it (x + 255 = y stays; the input's sum is kept, no new sum).
+///  3. both sides have one: the side with fewer terms takes d (the larger
+///     sum stays constant-free: a family S + k_i = T shares S).
+///  4. equal counts: the smaller of d and -d (mod 2^w) stays left; on
+///     d = -d (2^(w-1)), rule 1.
 bool linearSwap(const Arena &A, llvm::ArrayRef<NodeId> P,
-                llvm::ArrayRef<NodeId> N, const mpz_class &d, unsigned w);
+                llvm::ArrayRef<NodeId> N, const mpz_class &cp,
+                const mpz_class &cn, unsigned w);
 
 /// The change of the potential by one step (after - before; see Potential).
 /// ranks is known only if no rank changes (every replacement ranked no

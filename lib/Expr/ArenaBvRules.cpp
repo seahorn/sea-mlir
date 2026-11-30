@@ -482,7 +482,7 @@ bool eqLinearTail(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
     l = sumOf(M, B2, mpz_class(0L), w);
     r = M.mkNum(d, w);
   } else {
-    if (linearSwap(A, A2, B2, d, w)) {
+    if (linearSwap(A, A2, B2, ca, cb, w)) {
       std::swap(A2, B2);
       d = modPow2(mpz_class(0L) - d, w);
     }

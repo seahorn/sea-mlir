@@ -2162,7 +2162,13 @@ order that is a function of the terms.
   come from the client (`LogNames::leafIdentity`): the bridge gives a
   constant's name and sort (two declarations of one name are two leaves),
   another leaf its printed form, a foreign operator its name. Without a
-  client the identity is the client key.
+  client the identity is the client key. Two leaves whose identities are
+  one text (two non-constant leaves that print alike) have one term key and
+  are told apart by their client keys (`leafRank`): there the order is not
+  a function of the terms but of the client's numbering. The bridge's
+  constants never meet this (name and sort); other leaves that print alike
+  would be a client bug or an Expr node kind without a distinct printed
+  form.
 - `termCompare` compares the node's own operator, sort, parameter, leaf
   identity (by text) and arity first, then the arguments lexicographically
   for `kLexDepth` levels (0 now), then the term keys, and on equal keys
@@ -2206,16 +2212,37 @@ gone; a commit only clears the tentative flag of what it keeps.
   1260). The checker's `mk` finds a binary AC node in either argument order
   (`lookup` in `utils/arena-check.py`); op(x, y) = op(y, x) holds for each
   of them, and the step's class still checks the step.
-- Orientation of a linear equation (`linearSwap`). With terms on both
-  sides, the smaller of d and -d (mod 2^w) stays with the left side, and
-  only on d = -d does the term order decide. Before, the side whose terms
-  came first by key went left and took the constant. Creation keys made
-  that the written side in most inputs; the term order flips half of them,
-  and each flip that moves a constant makes a new sum (`neutral` family:
-  the DAG-aware policy rejected the flip, so it differed from the port;
-  firedancer `txn-*` under the port: 2.5x the cost of the old keys). The
-  potential's order component counts an equation against the same rule,
-  and the constant on the right as out of order.
+- Orientation of a linear equation (`linearSwap`). P + cp = N + cn with
+  terms on both sides, d = cp - cn (mod 2^w); the normal form puts d on
+  the left side. The first of these decides which side is left:
+  1. d = 0: the side whose terms come first in the term order.
+  2. one side has a constant: that side; the constant stays with its terms
+     (x + 255 = y stays as written: the input's sum is kept, no new sum).
+  3. both sides have one: the side with fewer terms takes d, so the larger
+     sum stays constant-free (a family S + k_i = T + k'_i shares S).
+  4. equal counts: the smaller of d and -d (mod 2^w) stays left; on
+     d = -d (2^(w-1)), rule 1.
+
+  A constant moves to the other side only under rule 3 or 4 (both sides
+  carried one). The rule is a function of the equation, so the output is
+  a fixpoint of it, but two equations that differ only by moving a
+  constant (x + 1 = y, x = y + 255) keep two normal forms: the input's
+  shape is kept over one canonical form. Before, with creation keys, the
+  side whose terms came first by key went left and took the constant; that
+  was the written side in most inputs. A first version with the term order
+  used rule 4 alone, and moved constants off their side in about half the
+  equations: each move makes a new sum, and a big sum with one constant per
+  equation is not shared (firedancer `txn-*` under the port: 0.64M ->
+  1.17M; sums of 31 terms, each with its own constant, where the old keys
+  had put the constant on the 4-term side). Untuned: rule 2 keeps a private
+  input sum with its constant where moving it would share the other side
+  (vcc `byte_cursor_right_trim_pred`, `ss0`: port cost 3094 with rule 4
+  alone, 3734 with rules 2-3, twelve equations x + y + k_i = z); rule 3
+  makes a new sum where the larger side's sum with its constant already
+  exists and the smaller side's does not. Cost-aware orientation (the
+  side whose sum exists stays) would depend on the arena's contents, not
+  the term. The potential's order component counts an equation against
+  the same rule, and a constant on the right as out of order.
 - The queue (`PortScheduler`) breaks rank ties by id, not by term key.
   Reading keys at push would compute them above the frontier, and every
   rewrite below would then walk the whole cone above. A hash order also
@@ -2240,8 +2267,12 @@ order counts only of the freed and kept nodes (rank at most r) and of
 nodes above r; the lowest changed rank among the freed and kept nodes
 decides, as before. The kept nodes are counted by their own terms (no key
 replay). The check mode recounts Phi around every firing; it passes on the
-14 families (`sea-arena-dag-test`). A corpus sweep in check mode is a gate
-of this change (not run here).
+14 families (`sea-arena-dag-test`). Corpus sweep in check mode
+(`sea-rewrite-bench --arena --arena-policy=dag --arena-check-gain` on the
+401 logged queries of "The experiment", 600 s bound each), at the commit
+of the term order with cmp.ite-push: 388 ok, 0 errors, 13 over the bound
+(firedancer `txn-*` 3, stellar `scope-*-K3` / `K4` 8, vcc
+`hash_table_eq` 2).
 
 ### Certificates
 
@@ -2284,14 +2315,31 @@ the P3 sample of 80 runs had 18 outputs that were not a fixpoint):
   11.34M -> 13.15M, all of it the firedancer `txn-*` default runs, e.g.
   0.64M -> 1.17M, where the current rewriter has 1.42M); dag lower on 45,
   higher on 17 (summed 7.92M -> 7.96M).
-- Time (arena rewrite summed over the sample, one run each, shared
-  machine): port 4.3 s -> 5.4 s, dag 13.8 s -> 29.2 s. The largest dag run
-  (firedancer `txn-mut-programid-zero`) goes 1.5 s -> about 5 s. Why: the
-  input is not in the term order, so the arena re-sorts it (on its
+- Orientation rules 2-3 (after cmp.ite-push; the tables above have rule 4
+  alone). Full corpus, DAG-aware runs (1612): the port's cost summed
+  64.33M -> 55.57M (old keys 58.56M; firedancer `txn-*` 24.20M -> 15.75M,
+  old keys 16.86M); the DAG-aware cost 45.25M -> 45.27M; outputs not a
+  fixpoint under re-import 79 runs (507 firings) -> 75 (571;
+  `bv.eq.linear` 64 -> 160 of them). In the one run examined (firedancer
+  `txn-pf-legacy-mut-read`, default mode) the equation's sides are sums
+  that a group rule (`add.extract`) rewrote into nested sums with a
+  constant each, and the fresh arena takes the step the run did not: a
+  hypothesis is the policy gap of rejected candidates above; the others
+  are not examined.
+- DAG-aware cost against the port's, full corpus: below / equal / above
+  759 / 754 / 99 with the old keys, 666 / 775 / 171 with the term order and
+  cmp.ite-push, 656 / 791 / 165 with rules 2-3. Of the 105 runs above the
+  port now and not with the old keys, 82 are runs where the port's cost
+  fell (cmp.ite-push, the order; summed 82k) and the DAG-aware policy did
+  not take the same steps (cost-gated); in 23 the DAG-aware cost rose with
+  the port's unchanged or higher (summed over the 63 runs where it rose:
+  12.9k against 45.27M). By family: nki 61, vcc 44, all `ss0` but 15.
+- More work for the DAG-aware policy: the input is not in the term order,
+  so the arena re-sorts it (on firedancer `txn-mut-programid-zero`'s
   exported input: 21k `bv.eq.order` and 978 `bool.or` firings, against 766
-  and 6 with keys that were the import order; 37k firings against 8k),
-  each re-sort wakes and re-costs its users, and a term comparison costs
-  more than an integer one. Tried and not kept: a pure hash order (re-sorts
+  and 6 with keys that were the import order; 37k firings against 8k), each
+  re-sort wakes and re-costs its users, and a term comparison costs more
+  than an integer one. Tried and not kept: a pure hash order (re-sorts
   cascade after every rewrite below: 115k firings), lexicographic levels
   1-3 (fewer firings, slower comparisons), checking the order before a
   stale wake (slower than waking).

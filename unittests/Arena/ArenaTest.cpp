@@ -664,12 +664,18 @@ void testFuzz(unsigned seeds) {
       if (rnd(2) == 0) {
         // term keys cached between patches (verify: a cached key is the
         // hash of its node over its current arguments); the order is
-        // antisymmetric
-        NodeId x = live(), y = live();
+        // antisymmetric and transitive
+        NodeId x = live(), y = live(), z = live();
         (void)A.termKey(x);
         if (A.termCompare(x, y) != -A.termCompare(y, x) ||
             (A.termLess(x, y) == A.termLess(y, x) && x != y))
           fail("term order not antisymmetric", "");
+        const int cxy = A.termCompare(x, y), cyz = A.termCompare(y, z),
+                  cxz = A.termCompare(x, z);
+        if (cxy <= 0 && cyz <= 0 && (cxz > 0 || ((cxy | cyz) && !cxz)))
+          fail("term order not transitive", "");
+        if (A.termLess(x, y) && A.termLess(y, z) && !A.termLess(x, z))
+          fail("termLess not transitive", "");
       }
       std::string v = A.verify();
       if (!v.empty())
@@ -1206,6 +1212,50 @@ void testRules() {
       CHECK(R3.stats().fired == 0, fam << ": not a fixpoint under re-import ("
                                        << R3.stats().fired << " firings)");
     }
+  }
+  // orientation of linear equations (linearSwap): a constant on one side
+  // stays there; with constants on both sides the side with fewer terms
+  // takes the difference, so the larger sum is shared by a family
+  {
+    ExprFactory f;
+    Expr x = bv(f, "x", 8), y = bv(f, "y", 8), a = bv(f, "a", 8),
+         b = bv(f, "b", 8), c = bv(f, "c", 8), t = bv(f, "t", 8),
+         u = bv(f, "u", 8);
+    Expr abc = mk<BADD>(mk<BADD>(a, b), c);
+    std::vector<Expr> in = {
+        mk<EQ>(mk<BADD>(x, num(f, 255, 8)), y),
+        mk<EQ>(mk<BADD>(abc, num(f, 7, 8)), mk<BADD>(t, num(f, 5, 8))),
+        mk<EQ>(mk<BADD>(abc, num(f, 9, 8)), mk<BADD>(u, num(f, 5, 8)))};
+    Arena A;
+    A.setParanoid(true);
+    ExprBridge B(A, f);
+    for (const Expr &e : in)
+      B.importRoot(e);
+    rw::PortScheduler sched;
+    rw::Rewriter R(A, rules, sched);
+    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+    R.run();
+    VERIFY(A);
+    std::vector<Expr> out = B.exportRoots();
+    auto str = [](const Expr &e) {
+      std::ostringstream s;
+      s << *e;
+      return s.str();
+    };
+    auto sum = [&](const Expr &e) {
+      std::ostringstream s;
+      s << *e->left();
+      return s.str();
+    };
+    CHECK(out.size() == 3 && str(out[0]).find("255") != std::string::npos &&
+              sum(out[0]).find("x") != std::string::npos,
+          "x + 255 = y: the constant left its side: " << str(out[0]));
+    CHECK(sum(out[1]).find("t") != std::string::npos &&
+              sum(out[2]).find("u") != std::string::npos &&
+              out[1]->right() == out[2]->right(),
+          "a + b + c + k = t + 5: the difference is not on the smaller side "
+          "or a + b + c is not shared: "
+              << str(out[1]) << " / " << str(out[2]));
   }
   // fanout events: x used by two sums; collecting one drops x to fanout 1
   {

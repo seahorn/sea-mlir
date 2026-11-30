@@ -32,12 +32,25 @@ bool orderLess(const Arena &A, NodeId x, NodeId y) {
 }
 
 bool linearSwap(const Arena &A, llvm::ArrayRef<NodeId> P,
-                llvm::ArrayRef<NodeId> N, const mpz_class &d, unsigned w) {
-  mpz_class m, nd;
+                llvm::ArrayRef<NodeId> N, const mpz_class &cp,
+                const mpz_class &cn, unsigned w) {
+  mpz_class m, p, n, d, nd;
   mpz_ui_pow_ui(m.get_mpz_t(), 2, w);
-  mpz_fdiv_r(nd.get_mpz_t(), mpz_class(m - d).get_mpz_t(), m.get_mpz_t());
-  if (nd != d)
-    return nd < d;
+  auto mod = [&](mpz_class &r, const mpz_class &x) {
+    mpz_fdiv_r(r.get_mpz_t(), x.get_mpz_t(), m.get_mpz_t());
+  };
+  mod(p, cp);
+  mod(n, cn);
+  mod(d, mpz_class(p - n));
+  if (d != 0) {
+    if ((p == 0) != (n == 0))
+      return p == 0; // 2: the constant's side
+    if (P.size() != N.size())
+      return N.size() < P.size(); // 3: fewer terms take d
+    mod(nd, mpz_class(m - d));
+    if (nd != d)
+      return nd < d; // 4: the smaller of d and -d
+  }
   return std::lexicographical_compare(
       N.begin(), N.end(), P.begin(), P.end(),
       [&](NodeId x, NodeId y) { return orderLess(A, x, y); });
@@ -921,8 +934,9 @@ uint64_t orderOf(const Arena &A, NodeId v) {
         ++m;
   } else if (op == Op::Eq && A.arity(v) == 2) {
     // bv.eq.order puts the side that comes first in the order on the left;
-    // bv.eq.linear, with terms on both sides, keeps the constant on the left
-    // and orients by linearSwap, else puts the terms on the left
+    // bv.eq.linear, with terms on both sides, puts the constant on the left
+    // and orients by linearSwap (a constant on the left only: in order),
+    // else puts the terms on the left
     auto terms = [&](NodeId x, llvm::SmallVectorImpl<NodeId> &t, mpz_class &c) {
       if (A.op(x) == Op::BAdd) {
         for (NodeId y : A.args(x))
@@ -946,7 +960,7 @@ uint64_t orderOf(const Arena &A, NodeId v) {
     terms(a, l, cl);
     terms(b, r, cr);
     if (linear && s.isBv() && !l.empty() && !r.empty())
-      m += linearSwap(A, l, r, cl - cr, s.width()) || cr != 0;
+      m += linearSwap(A, l, r, cl, cr, s.width()) || cr != 0;
     else if (!linear || r.empty() != l.empty())
       m += l.empty() || (!linear && less(b, a));
   }
