@@ -419,9 +419,10 @@ an integer write into one (`int_writes`; without it no copied bytes land
 on a pointer cell): each part reports `assume.ptr-int-copy-inb:
 checked=<n> int-loads=<n>`, and the job lists it in `under=`. It is not
 discharged; the GEP promises (`--check-ptr-index`) exclude such pointers
-where the program makes them with `inbounds`. A copy through `ptr.to_int`
-(no integer load) gets no provenance under `--seam` and needs no
-assumption.
+where the program makes them with `inbounds`. [HYP] A copy through
+`ptr.to_int` (no integer load) needs no assumption: the stored integer
+carries no pointer for `--seam` to resolve to (the same program with
+`to_int(r)` stored: `--seam` and the plain encoding both sat).
 
 Clearing the companions at every integer store was rejected: it costs a
 companion store at every integer store into a pointer-holding memory, and
