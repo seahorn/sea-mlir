@@ -1,5 +1,6 @@
-// --place-slots=none (compare, same-loc, no-loc): one past the end of a is b
-// only when objects are packed.
+// --place-slots=none (compare, same-loc, no-loc): a + 32 is b only when
+// objects are packed (a's 16 units, its 1-unit redzone, b's align 16; one
+// past the end of a is never b, by the redzone).
 // sea-vc --replay-original: a sat confirmed on the lowered program is also
 // run on the input program before any pass, with the model's inputs; it must
 // fail the same assertion.
@@ -27,14 +28,14 @@
 // RUN: sea-vc %t/havoc.mlir --lower --replay-original | FileCheck %s --check-prefix=HAVOC
 // HAVOC: replay.original: status=assert-failed {{.*}} match=yes nondets=0 cells=1 defaulted=0 unmapped=0
 
-// A program whose behavior depends on placement (one past the end of a is
+// A program whose behavior depends on placement (a + 32 is
 // b): the lowered program fails, the abstract one does not. Exit 6.
 // RUN: bash -c 'sea-vc %t/compare.mlir --lower --place-slots=none --replay-original > %t.cmp.out 2> %t.cmp.err; test $? -eq 6'
 // RUN: FileCheck %s --check-prefix=CMP < %t.cmp.out
 // RUN: FileCheck %s --check-prefix=CMP-ERR < %t.cmp.err
 // CMP: replay: assert-failed
 // CMP: replay.original: status=halted at=- match=no
-// CMP: replay.original: expected: {{.*}}compare.mlir:16:3
+// CMP: replay.original: expected: {{.*}}compare.mlir:17:3
 // CMP-ERR: [vc.replay-original-mismatch]
 
 // An access past its object: placement reads the next bytes, the abstract
@@ -73,7 +74,7 @@
 // CLASH: replay.original: status=assert-failed {{.*}} match=yes {{.*}}unmapped=0
 
 // Two asserts at one location, or with none: told apart by their ids. The
-// placed program fails the second (one past the end of a is b), the
+// placed program fails the second (a + 32 is b), the
 // abstract one the first: exit 6.
 // RUN: bash -c 'sea-vc %t/same-loc.mlir --lower --place-slots=none --replay-original > %t.same.out 2>&1; test $? -eq 6'
 // RUN: FileCheck %s --check-prefix=IDS < %t.same.out
@@ -148,7 +149,8 @@ sea.program @ope {
   %c = sea.malloc %c16 align 16 [3] : i64 -> !sea.ptr<64>
   %v7 = sea.const 7 : i8
   %m1 = sea.store %m0[%b], %v7 inplace : !m, i8
-  %e = sea.ptr.add %a, %c16 : !sea.ptr<64>, i64
+  %c32 = sea.const 32 : i64
+  %e = sea.ptr.add %a, %c32 : !sea.ptr<64>, i64
   %eq = sea.ptr.cmp eq, %e, %b : !sea.ptr<64>
   %s = sea.select %eq, %b, %c : !sea.ptr<64>
   %x = sea.load %m1[%s] : !m -> i8
@@ -267,7 +269,8 @@ sea.program @main {
   %c16 = sea.const 16 : i64
   %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
   %b = sea.malloc %c16 align 16 [2] : i64 -> !sea.ptr<64>
-  %e = sea.ptr.add %a, %c16 : !sea.ptr<64>, i64
+  %c32 = sea.const 32 : i64
+  %e = sea.ptr.add %a, %c32 : !sea.ptr<64>, i64
   %eq = sea.ptr.cmp eq, %e, %b : !sea.ptr<64>
   sea.assert %eq loc("x.c":5:3)
   %t = sea.const 1 : i1
@@ -282,7 +285,8 @@ sea.program @main {
   %c16 = sea.const 16 : i64
   %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
   %b = sea.malloc %c16 align 16 [2] : i64 -> !sea.ptr<64>
-  %e = sea.ptr.add %a, %c16 : !sea.ptr<64>, i64
+  %c32 = sea.const 32 : i64
+  %e = sea.ptr.add %a, %c32 : !sea.ptr<64>, i64
   %eq = sea.ptr.cmp eq, %e, %b : !sea.ptr<64>
   sea.assert %eq loc(unknown)
   %t = sea.const 1 : i1

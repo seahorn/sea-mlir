@@ -12,9 +12,9 @@
 // JOIN: join: {{[1-9][0-9]*}} references
 
 // RUN: FileCheck %s --check-prefix=DEF < %t.def.jsonl
-// DEF: {"kind":"object","id":"stack.1","symbol":"obj.stack.1","order":{{[0-9]+}},"objkind":"stack","base":3221225464,"size":8,
-// DEF: {"kind":"memread","site":0,"addr":3221225464,"width":8,"value":7,"obj":"stack.1","off":0,"text":"memread: {{.*}} obj=&stack.1[0]"}
-// DEF: {"kind":"print.object","id":"stack.1","objkind":"stack","size":8,{{.*}}"base":3221225464,"text":"print.object: stack.1 kind=stack size=8 {{.*}}base=0xbffffff8"}
+// DEF: {"kind":"object","id":"stack.1","symbol":"obj.stack.1","order":{{[0-9]+}},"objkind":"stack","base":3221225456,"size":8,
+// DEF: {"kind":"memread","site":0,"addr":3221225456,"width":8,"value":7,"obj":"stack.1","off":0,"text":"memread: {{.*}} obj=&stack.1[0]"}
+// DEF: {"kind":"print.object","id":"stack.1","objkind":"stack","size":8,{{.*}}"base":3221225456,"text":"print.object: stack.1 kind=stack size=8 {{.*}}base=0xbffffff0"}
 // DEF: {"kind":"print.mem","path":"buf","obj":"stack.1",
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors

@@ -92,6 +92,7 @@ The main lines of `sea-vc`:
 | `assume.addr0-is-null: vc null-uses=<n>` | `--lower`: placement puts the null object at address 0, so the VC identifies null with address 0 (n: uses of its segment); a fact about the target, not discharged |
 | `assume.memhavoc-null-noop: vc sites=<n>` | `--lower`: memhavocs whose pointer may be null, guarded so that the VC runs them only when it is not, or of a fresh object or null and dropped (`sea-drop-fresh-memhavoc`); both rest on `--memhavoc-null=noop` (under `=error` neither happens) |
 | `assume.ptrint-provenance: select=<n> mask=<n>` | `--ptr-int-idiom`: pointer selects written through integers that `sea-ptr-int-idiom` made pointer selects, by form; each result has the object of the pointer that went through the integer, which rests on the assumption that the round trip keeps it ([the pointer sort](../design/PtrSort.md#removing-the-ptr-int-idiom)); not discharged |
+| `assume.ptr-meta-intact: unchecked=<n> loads=<n>` | the fat-pointer lowering: `unchecked` `sea.ptr.base` / `sea.ptr.dereferenceable` of pointers loaded from memory (of `loads` pointer loads) read the offset and size stored with the cell without checking that they belong to the loaded address; an integer store over a stored pointer leaves the old ones. `--ptr-meta-addr=check` checks it for the `--check-inb` bounds checks ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
 | `assume.memhavoc-null-noop: uses=<n>` | after `replay.original:` (and in `sea-run`): memhavocs of the null pointer the run executed as no-ops, an open semantics decision (`--memhavoc-null`) |
 | `assume.addr0-is-null: uses=<n>` | after `replay.original:` (and in `sea-run`): steps of the run that rested on the assumption that address 0 is null; only when there are any |
 | `replay.original: status= at= match= nondets= cells= defaulted= unmapped= [box-all-false=(<k>..)]` | `--replay-original`, `sat`: the input program before any pass, run on the model's inputs (with `--ptr-int-idiom`: the program after `sea-ptr-int-idiom`, since the input before it cannot run abstractly); `match=yes` if it fails the same assertion ([below](#replay-on-the-original-program)); `box-all-false`: the first false index of the first false `sea.box.all` of that run |
@@ -359,6 +360,7 @@ for the check jobs (`--check-align`, `--check-ptr-index`,
 check-inb: checks=<n> static=<n> left=<n> zero-length=<n>
 check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>)
 check-inb.split: folded=<n> parts=<n> trivial=<n> to-solve=<n>
+check-inb.ptr-meta: addr=check checked=<n> unchecked=<n>   (--ptr-meta-addr=check only)
 check-inb-dir: <path>                       (a kept directory only)
 check-inb.manifest: <path> parts=<k>        (--vcgen-only only)
 check-inb.part: <i> id=<check id> at=<loc> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc>]
@@ -375,7 +377,12 @@ assumptions the result rests on, sorted, or `none`: the parts'
 `assume.*` names in effect but the discharged premises, `addr0-is-null`
 (the job's placement), the job's own `*-assume` warning kinds, and
 `memhavoc-null-noop` when a check passed for the null pointer itself or
-the lowering guarded or dropped a memhavoc for it. `result` is the part's
+the lowering guarded or dropped a memhavoc for it, and `ptr-meta-intact`
+when a check (or the program's own query) read the metadata of a pointer
+loaded from memory without the address check (`--ptr-meta-addr=off`, the
+default). `check-inb.ptr-meta` counts, with `--ptr-meta-addr=check`, the
+checks of loaded pointers that check the metadata's address and the
+program's own queries that do not. `result` is the part's
 `result:` (`error` or `inconclusive` for a part that ended with status 1,
 2, 5, 6 or 4, whose own `result:` is `unknown` after a solver `sat`);
 `other` counts those. A part whose run failed a premise
@@ -386,6 +393,7 @@ part too, the same) and prints `result: unknown`. In jsonl the records are
 `check-inb`, `check-inb.solver` (solver, reason, ro_arrays (`uf` or `array`),
 ro_arrays_reason (`default`, `--ro-arrays` or `--z3-logic`)),
 `check-inb.split` (folded, parts, trivial, to_solve),
+`check-inb.ptr-meta` (addr, checked, unchecked),
 `check-inb-dir` (path), `check-inb.manifest` (path,
 parts), `check-inb.part`, `premise` (the part's fields and `part`),
 `check-inb.parts`, `check-inb.part-diags`
@@ -477,6 +485,7 @@ as an allocator, and each violation is an error:
 | `place.in-null` | the null object not at 0, or another object at 0 |
 | `place.in-width` | an object that does not fit the program's address width |
 | `place.in-overlap` | two objects whose address ranges overlap |
+| `place.in-redzone` | an object in the redzone of the object below it (`--place-redzone` units after its end) |
 | `place.in-format` | a malformed line, an unknown key or kind, an object named twice |
 | `place.in-file` | the file cannot be read |
 
@@ -489,9 +498,20 @@ Either option needs `--lower`, and a module with one program
 
 `--place-slots=aligned` (`slots=aligned`, the default) computes the
 placement; `--place-slots=none` (`slots=none`) the packed one, SeaHorn's
-(the example above). Aligned: each object other than null owns the slot `[base, base + 2^s)`,
-s the least exponent with 2^s > max(room, 1) (the one-past-the-end address
-is in the slot), base a multiple of max(2^s, align). The order and the
+(the example above), with a redzone after every object. Aligned: each object other than null owns the slot `[base, base + 2^s)`,
+s the least exponent with 2^s >= room + redzone, at least 1 (with the
+default redzone of 1 unit: 2^s > max(room, 1), the one-past-the-end address
+is in the slot), base a multiple of max(2^s, align).
+
+Every object is followed by its redzone, `--place-redzone` units (default
+and least 1) that hold no other object: the one-past-the-end address of an
+object is never the address of another object or in it, a postcondition
+placement checks (`sea-place-static.postcondition`). The address check of
+`--ptr-meta-addr=check` needs it: without it, the bytes of a pointer one
+past the end of one object could be the address of the next one, and that
+object's metadata would pass the check. The redzone is part of the space
+an object takes, in both placements, so the largest object that fits
+shrinks by it. The order and the
 windows stay: functions, globals and heap upwards from 0x08048000, stack
 downwards from 0xC0000000 within 9 MiB, the compact layout upwards from 1.
 A symbolic size takes its room. If a slot does not fit, every object is

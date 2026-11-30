@@ -24,6 +24,12 @@
 //            ptrint-provenance   a pointer select written through integers
 //                                keeps the pointer's object: the rewrites
 //                                of sea-ptr-int-idiom (VC, --ptr-int-idiom)
+//            ptr-meta-intact     a pointer loaded from memory carries the
+//                                metadata (fat-pointer offset and size) of
+//                                the pointer whose bytes the cell holds:
+//                                the metadata queries of loaded pointers
+//                                without an address check (VC,
+//                                --ptr-meta-addr=off)
 //  Ledger  what one run / one VC / one report relied on:
 //            use(name, n)          n steps of a run rested on it (summed;
 //                                  a call with n > 0 counts one run)
@@ -81,8 +87,9 @@ enum class Name : unsigned {
   Addr0IsNull,
   MemhavocNullNoop,
   PtrintProvenance,
+  PtrMetaIntact,
 };
-constexpr unsigned kNames = 9;
+constexpr unsigned kNames = 10;
 
 /// `memset-bound`, `a-sep`, ...
 llvm::StringRef nameOf(Name a);

@@ -1,0 +1,250 @@
+// An integer store over a stored pointer leaves the fat-pointer metadata
+// (offset, size) of the cell stale: a pointer loaded from it gets the old
+// pointer's metadata with the new bytes' address. --check-inb's bounds
+// checks read only the metadata, so they pass while the access leaves the
+// object (before --ptr-meta-addr, each of these programs gave
+// `check-inb.discharges: a-inb a-sep a-null a-nowrap`).
+// --ptr-meta-addr=off (default): the discharge rests on the named assumption
+// ptr-meta-intact, listed in under=. --ptr-meta-addr=check: the metadata
+// records its address, each bounds check of a loaded pointer requires it,
+// and the stale metadata fails the check: nothing is discharged.
+// RUN: rm -rf %t && split-file %s %t
+// DEFINE: %{job} = sea-vc --check-inb --lower --seam --ackermannize=off
+//
+// bits: the cell gets the bits of another pointer, copied as an integer.
+// RUN: %{job} %t/bits.mlir | FileCheck %s --check-prefix=OFF
+// RUN: %{job} %t/bits.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=CHECK
+// toint: the bits of ptr.to_int.
+// RUN: %{job} %t/toint.mlir | FileCheck %s --check-prefix=OFF
+// RUN: %{job} %t/toint.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=CHECK
+// zero1, zero2: an integer 0 (the null pointer, reloaded) over a pointer.
+// RUN: %{job} %t/zero1.mlir | FileCheck %s --check-prefix=OFF
+// RUN: %{job} %t/zero1.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=CHECK
+// RUN: %{job} %t/zero2.mlir | FileCheck %s --check-prefix=OFF
+// RUN: %{job} %t/zero2.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=CHECK
+// OFF: check-inb.discharges: a-inb a-sep a-null a-nowrap under={{.*}}ptr-meta-intact
+// OFF: result: unsat
+// CHECK: check-inb.ptr-meta: addr=check checked={{[1-9][0-9]*}} unchecked=0
+// CHECK: check-inb.part: {{.*}} result=sat
+// CHECK: check-inb.discharges: none
+// CHECK: result: sat
+//
+// onepast: the cell held a pointer to k; the bits of j + 4, one past the
+// end of j, are copied over it. Packed (--place-slots=none), k follows j;
+// without a redzone j + 4 would be k's address and the address check would
+// pass (k's metadata, k's address). The redzone keeps one-past-the-end
+// addresses out of every other object: the check fails. A placement file
+// that puts k right at j + 4 is refused.
+// RUN: %{job} %t/onepast.mlir --place-slots=none --ptr-meta-addr=check | FileCheck %s --check-prefix=CHECK
+// RUN: %{job} %t/onepast.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=CHECK
+// RUN: not %{job} %t/onepast.mlir --ptr-meta-addr=check --place-in=%t/adjacent.place 2>&1 | FileCheck %s --check-prefix=ADJ
+// ADJ: heap.2 is in the redzone of heap.1
+// ADJ-SAME: [place.in-redzone]
+//
+// A pointer stored and loaded intact: discharged either way; with check
+// nothing rests on ptr-meta-intact.
+// RUN: %{job} %t/intact-plain.mlir | FileCheck %s --check-prefix=OFF
+// RUN: %{job} %t/intact-plain.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=INTACT
+// INTACT: check-inb.ptr-meta: addr=check checked=1 unchecked=0
+// INTACT: check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null{{$}}
+// INTACT: result: unsat
+// The program's own query of a loaded pointer (an assume here) is not
+// strengthened: it reads the metadata unchecked, and the discharge rests on
+// ptr-meta-intact also with check. An ordinary run reports the assumption.
+// RUN: %{job} %t/intact.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=OWN
+// OWN: check-inb.ptr-meta: addr=check checked=1 unchecked=1
+// OWN: check-inb.discharges: a-inb a-sep a-null a-nowrap under={{.*}}ptr-meta-intact
+// RUN: sea-vc %t/intact.mlir --lower | FileCheck %s --check-prefix=VC
+// VC: assume.ptr-meta-intact: unchecked=1 loads=1
+// RUN: sea-vc %t/intact-plain.mlir --lower | FileCheck %s --check-prefix=VCNONE
+// VCNONE-NOT: assume.ptr-meta-intact
+//
+// Refused without --lower.
+// RUN: not sea-vc %t/bits.mlir --ptr-meta-addr=check 2>&1 | FileCheck %s --check-prefix=NOLOWER
+// NOLOWER: --ptr-meta-addr needs --lower
+
+//--- bits.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @stale {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %c16 = sea.const 16 : i64
+  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %b = sea.malloc %c4 align 4 [2] : i64 -> !sea.ptr<64>
+  %d = sea.malloc %c4 align 4 [3] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [4] : i64 -> !sea.ptr<64>
+  %s = sea.malloc %c8 align 8 [5] : i64 -> !sea.ptr<64>
+  %n = sea.nondet "n" [6] : i64
+  %nok = sea.icmp ult, %n, %c16 : i64
+  sea.assume %nok
+  %m1 = sea.store %m0[%c], %a inplace : !m, !sea.ptr<64>
+  %m2 = sea.store %m1[%s], %b inplace : !m, !sea.ptr<64>
+  %x = sea.load %m2[%s] : !m -> i64
+  %m3 = sea.store %m2[%c], %x inplace : !m, i64
+  %p = sea.load %m3[%c] : !m -> !sea.ptr<64>
+  %pn = sea.ptr.add %p, %n : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %m4 = sea.store %m3[%pn], %v9 inplace : !m, i8
+  %y = sea.load %m4[%d] : !m -> i8
+  %ok = sea.icmp eq, %y, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- toint.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @stale_toint {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %c16 = sea.const 16 : i64
+  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %b = sea.malloc %c4 align 4 [2] : i64 -> !sea.ptr<64>
+  %d = sea.malloc %c4 align 4 [3] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [4] : i64 -> !sea.ptr<64>
+  %n = sea.nondet "n" [6] : i64
+  %nok = sea.icmp ult, %n, %c16 : i64
+  sea.assume %nok
+  %m1 = sea.store %m0[%c], %a inplace : !m, !sea.ptr<64>
+  %x = sea.ptr.to_int %b : !sea.ptr<64> to i64
+  %m3 = sea.store %m1[%c], %x inplace : !m, i64
+  %p = sea.load %m3[%c] : !m -> !sea.ptr<64>
+  %pn = sea.ptr.add %p, %n : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %m4 = sea.store %m3[%pn], %v9 inplace : !m, i8
+  %y = sea.load %m4[%d] : !m -> i8
+  %ok = sea.icmp eq, %y, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- zero1.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @stale_zero {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c8 = sea.const 8 : i64
+  %c16 = sea.const 16 : i64
+  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [4] : i64 -> !sea.ptr<64>
+  %n = sea.nondet "n" [6] : i64
+  %nok = sea.icmp ult, %n, %c16 : i64
+  sea.assume %nok
+  %c0 = sea.const 0 : i64
+  %nz = sea.icmp ne, %n, %c0 : i64
+  sea.assume %nz
+  %m1 = sea.store %m0[%c], %a inplace : !m, !sea.ptr<64>
+  %i0 = sea.const 0 : i64
+  %m2 = sea.store %m1[%c], %i0 inplace : !m, i64
+  %p = sea.load %m2[%c] : !m -> !sea.ptr<64>
+  %pn = sea.ptr.add %p, %n : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %m3 = sea.store %m2[%pn], %v9 inplace : !m, i8
+  sea.halt
+}
+
+//--- zero2.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @stale_zero {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c8 = sea.const 8 : i64
+  %c16 = sea.const 16 : i64
+  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [4] : i64 -> !sea.ptr<64>
+  %n = sea.nondet "n" [6] : i64
+  %nok = sea.icmp ult, %n, %c16 : i64
+  sea.assume %nok
+  %c0 = sea.const 0 : i64
+  %nz = sea.icmp ne, %n, %c0 : i64
+  sea.assume %nz
+  %m1 = sea.store %m0[%c], %a inplace : !m, !sea.ptr<64>
+  %i0 = sea.const 0 : i64
+  %m2 = sea.store %m1[%c], %i0 inplace : !m, i64
+  %p = sea.load %m2[%c] : !m -> !sea.ptr<64>
+  %pn = sea.ptr.add %p, %n : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %m3 = sea.store %m2[%pn], %v9 inplace : !m, i8
+  %p8 = sea.ptr.add %p, %c8 : !sea.ptr<64>, i64
+  %y = sea.load %m3[%p8] : !m -> i8
+  %ok = sea.icmp eq, %y, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- onepast.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @onepast {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %c8 = sea.const 8 : i64
+  %j = sea.malloc %c4 align 4 [1] : i64 -> !sea.ptr<64>
+  %k = sea.malloc %c4 align 4 [2] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [3] : i64 -> !sea.ptr<64>
+  %s = sea.malloc %c8 align 8 [4] : i64 -> !sea.ptr<64>
+  %m1 = sea.store %m0[%c], %k inplace : !m, !sea.ptr<64>
+  %jend = sea.ptr.add %j, %c4 : !sea.ptr<64>, i64
+  %m2 = sea.store %m1[%s], %jend inplace : !m, !sea.ptr<64>
+  %x = sea.load %m2[%s] : !m -> i64
+  %m3 = sea.store %m2[%c], %x inplace : !m, i64
+  %p = sea.load %m3[%c] : !m -> !sea.ptr<64>
+  %v9 = sea.const 9 : i8
+  %m4 = sea.store %m3[%p], %v9 inplace : !m, i8
+  sea.halt
+}
+
+//--- adjacent.place
+name=null kind=null base=0x0 size=0 align=4611686018427387904
+name=heap.1 kind=heap base=0x8048000 size=4 align=4
+name=heap.2 kind=heap base=0x8048004 size=4 align=4
+name=heap.3 kind=heap base=0x8048010 size=8 align=8
+name=heap.4 kind=heap base=0x8048020 size=8 align=8
+
+//--- intact.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @intact {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c8 = sea.const 8 : i64
+  %c16 = sea.const 16 : i64
+  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [4] : i64 -> !sea.ptr<64>
+  %n = sea.nondet "n" [6] : i64
+  %nok = sea.icmp ult, %n, %c16 : i64
+  sea.assume %nok
+  %m1 = sea.store %m0[%c], %a inplace : !m, !sea.ptr<64>
+  %p = sea.load %m1[%c] : !m -> !sea.ptr<64>
+  %pn = sea.ptr.add %p, %n : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %m3 = sea.store %m1[%pn], %v9 inplace : !m, i8
+  %ok = sea.ptr.dereferenceable %pn, %c8 : !sea.ptr<64>, i64
+  sea.assume %ok
+  sea.halt
+}
+
+//--- intact-plain.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @intact_plain {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c8 = sea.const 8 : i64
+  %c16 = sea.const 16 : i64
+  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [4] : i64 -> !sea.ptr<64>
+  %n = sea.nondet "n" [6] : i64
+  %nok = sea.icmp ult, %n, %c16 : i64
+  sea.assume %nok
+  %m1 = sea.store %m0[%c], %a inplace : !m, !sea.ptr<64>
+  %p = sea.load %m1[%c] : !m -> !sea.ptr<64>
+  %pn = sea.ptr.add %p, %n : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %m3 = sea.store %m1[%pn], %v9 inplace : !m, i8
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

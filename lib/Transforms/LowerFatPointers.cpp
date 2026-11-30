@@ -41,10 +41,39 @@
 //     alone); sea-place-static refuses mixed widths anyway.
 //   Produces: no sea.ptr.base / sea.ptr.dereferenceable (checked); the
 //     companions are ordinary values and memories (dead ones are harmless).
-//   Not modeled: an integer store into a pointer-holding memory leaves the
-//     companions at that address unchanged; the abstract semantics stops on
-//     a pointer load from such cells, so a validated program never reads
-//     them.
+//   Not modeled: an integer store into a pointer-holding memory (a store,
+//     memset, fill) leaves the companions at that address unchanged; the
+//     abstract semantics stops on a pointer load from such cells, but the
+//     VC does not: the loaded pointer has the address of the cell's bytes
+//     and the metadata of the pointer stored there before. Each query of
+//     such metadata (a sea.ptr.base or sea.ptr.dereferenceable of a
+//     pointer loaded from memory, through ptr.add / ptr.index / select /
+//     block arguments) rests on the named assumption ptr-meta-intact: it is
+//     counted on the program (kPtrMetaAttr: loads, unchecked, checked;
+//     sea-vc's assume.ptr-meta-intact, --check-inb's under=). Clearing the
+//     companions at every integer store was rejected: a cost on every
+//     integer store, and its reach depends on the alignment of the stores.
+//   ptr-meta-addr=check (sea-vc --ptr-meta-addr=check): a third companion,
+//     the address the metadata belongs to: of a pointer, null (its own
+//     address, by construction) unless loaded from memory, then the
+//     address read from the cell's address companion, moved by ptr.add /
+//     ptr.index like the offset; of a memory, a third keyed memory written
+//     by pointer stores (ptr.to_int of the stored pointer, or its recorded
+//     address), copied by memmove, zeroed by memset / memhavoc, nondet
+//     ("fat.addr") at the root. A sea.ptr.dereferenceable that sea-check-inb
+//     marked (kInbDerefAttr) of a loaded pointer p lowers to
+//     `to_int(p) == addr(p) && <the bounds check>`: stale metadata fails
+//     the check, unless the cell's bytes are the address of the old
+//     pointer, which the metadata then describes. Placement's redzone
+//     keeps the addresses of a pointer in its object or one past its end
+//     out of every other object, so such bytes, copied from a pointer into
+//     another object, never pass. [HYP, open] Bytes of a pointer outside
+//     its object and past its end (pointer arithmetic without inbounds)
+//     can equal an address in the old pointer's object: the check passes
+//     on that object's metadata, while --seam's load resolution may see
+//     the copied pointer's object. The program's own queries are not
+//     marked (one in an assume must not be strengthened) and stay
+//     unchecked.
 //
 //===----------------------------------------------------------------------===//
 
@@ -79,6 +108,20 @@ class LowerFatPointersPass
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LowerFatPointersPass)
 
+  LowerFatPointersPass() = default;
+  LowerFatPointersPass(const LowerFatPointersPass &o) : PassWrapper(o) {}
+  explicit LowerFatPointersPass(PtrMetaAddr mode) {
+    ptrMetaAddr = mode == PtrMetaAddr::Check ? "check" : "off";
+  }
+
+  Option<std::string> ptrMetaAddr{
+      *this, "ptr-meta-addr",
+      llvm::cl::desc("off (default: no address companion; the queries on "
+                     "loaded pointers rest on ptr-meta-intact) or check (a "
+                     "third companion, the address the metadata belongs to; "
+                     "the bounds checks of sea-check-inb also check it)"),
+      llvm::cl::init("off")};
+
   StringRef getArgument() const final { return "sea-lower-fat-pointers"; }
   StringRef getDescription() const final {
     return "Make pointer offsets and object sizes explicit (fat pointers), "
@@ -100,9 +143,14 @@ private:
 };
 
 /// Companions: of a pointer, its offset and size; of a memory, its offset
-/// and size memories.
+/// and size memories. With ptr-meta-addr=check also `addr`: of a memory,
+/// its address memory; of a pointer, the address its metadata belongs to,
+/// null when that is the pointer's own address by construction (a pointer
+/// not loaded from memory, and ptr.add / ptr.index of one). `loaded`: the
+/// pointer's metadata may come from memory (any mode).
 struct Pair {
-  Value off, size;
+  Value off, size, addr;
+  bool loaded = false;
 };
 
 void LowerFatPointersPass::runOnOperation() {
@@ -113,6 +161,15 @@ void LowerFatPointersPass::runOnOperation() {
   });
   if (!any)
     return;
+  if (ptrMetaAddr != "off" && ptrMetaAddr != "check") {
+    diag::error("fat.ptr-meta-addr",
+                "sea-lower-fat-pointers: ptr-meta-addr must be off or check, "
+                "not '" +
+                    ptrMetaAddr.getValue() + "'",
+                program.getLoc());
+    return signalPassFailure();
+  }
+  const bool withAddr = ptrMetaAddr == "check";
   parent.clear();
   auto isPtr = [](Value v) { return isa<PtrType>(v.getType()); };
   auto isMem = [](Value v) { return isa<MemType>(v.getType()); };
@@ -133,6 +190,7 @@ void LowerFatPointersPass::runOnOperation() {
       }
   });
   llvm::DenseSet<Value> holdsPtrs;
+  uint64_t ptrLoads = 0; // pointer loads (kPtrMetaAttr)
   bool ok = true;
   // a companion cell has the memory's index width and holds the offset or
   // size of one pointer (keyed: one cell per access), so a pointer of
@@ -156,6 +214,7 @@ void LowerFatPointersPass::runOnOperation() {
       checkWidth(op, st.getMem(), st.getValue());
     }
     if (auto ld = dyn_cast<LoadOp>(op); ld && isPtr(ld.getResult())) {
+      ++ptrLoads;
       holdsPtrs.insert(find(ld.getMem()));
       checkWidth(op, ld.getMem(), ld.getResult());
     }
@@ -192,7 +251,20 @@ void LowerFatPointersPass::runOnOperation() {
     return cst(loc, t, APInt::getZero(t.getIntOrFloatBitWidth()));
   };
 
+  // the address of p as an integer (the metadata's address of a pointer
+  // whose addr companion is null: its own)
+  auto addrOf = [&](Location loc, Value p, const Pair &c) -> Value {
+    if (c.addr)
+      return c.addr;
+    return PtrToIntOp::create(b, loc, intOf(p), p);
+  };
+  // queries (ptr.base / dereferenceable) of loaded pointers without an
+  // address check, and with one (kPtrMetaAttr)
+  uint64_t unchecked = 0, addrChecks = 0;
+
   // Companion block arguments first, appended in the order of their values.
+  // A pointer argument counts as loaded when the program loads a pointer
+  // (conservative); with check, it gets an address argument then.
   Region &body = program.getBody();
   llvm::DenseMap<Block *, SmallVector<unsigned>> extraArgsOf;
   for (Block &block : body) {
@@ -208,7 +280,11 @@ void LowerFatPointersPass::runOnOperation() {
         continue;
       Value off = block.addArgument(t1, a.getLoc());
       Value size = block.addArgument(t2, a.getLoc());
-      fat[a] = {off, size};
+      Pair c{off, size};
+      c.loaded = isPtr(a) && ptrLoads;
+      if (withAddr && (needsMem(a) || c.loaded))
+        c.addr = block.addArgument(t1, a.getLoc());
+      fat[a] = c;
       extraArgsOf[&block].push_back(j);
     }
   }
@@ -250,7 +326,12 @@ void LowerFatPointersPass::runOnOperation() {
           continue;
         Value off =
             AddOp::create(b, loc, in->off.getType(), in->off, pa.getOffset());
-        fat[pa.getResult()] = {off, in->size};
+        Pair c{off, in->size};
+        c.loaded = in->loaded;
+        if (in->addr)
+          c.addr = AddOp::create(b, loc, in->addr.getType(), in->addr,
+                                 pa.getOffset());
+        fat[pa.getResult()] = c;
       } else if (auto pi = dyn_cast<PtrIndexOp>(op)) {
         // the offset companion moves by the op's offset, as plain arithmetic
         auto in = lookup(pi.getBase(), op);
@@ -258,17 +339,26 @@ void LowerFatPointersPass::runOnOperation() {
           continue;
         Value delta = ptrIndexOffsetValue(b, pi);
         Value off = AddOp::create(b, loc, in->off.getType(), in->off, delta);
-        fat[pi.getResult()] = {off, in->size};
+        Pair c{off, in->size};
+        c.loaded = in->loaded;
+        if (in->addr)
+          c.addr = AddOp::create(b, loc, in->addr.getType(), in->addr, delta);
+        fat[pi.getResult()] = c;
       } else if (auto s = dyn_cast<SelectOp>(op); s && isPtr(s.getResult())) {
         auto t = lookup(s.getTrueValue(), op),
              f = lookup(s.getFalseValue(), op);
         if (!t || !f)
           continue;
-        fat[s.getResult()] = {
-            SelectOp::create(b, loc, t->off.getType(), s.getCondition(), t->off,
-                             f->off),
-            SelectOp::create(b, loc, t->size.getType(), s.getCondition(),
-                             t->size, f->size)};
+        Pair c{SelectOp::create(b, loc, t->off.getType(), s.getCondition(),
+                                t->off, f->off),
+               SelectOp::create(b, loc, t->size.getType(), s.getCondition(),
+                                t->size, f->size)};
+        c.loaded = t->loaded || f->loaded;
+        if (t->addr || f->addr)
+          c.addr = SelectOp::create(b, loc, t->off.getType(), s.getCondition(),
+                                    addrOf(loc, s.getTrueValue(), *t),
+                                    addrOf(loc, s.getFalseValue(), *f));
+        fat[s.getResult()] = c;
       } else if (auto pb = dyn_cast<PtrBaseOp>(op)) {
         auto in = lookup(pb.getPtr(), op);
         if (!in)
@@ -278,7 +368,13 @@ void LowerFatPointersPass::runOnOperation() {
                                   zero(loc, in->off.getType()), in->off);
         Value base = PtrAddOp::create(b, loc, pb.getType(), pb.getPtr(), neg);
         pb.getResult().replaceAllUsesWith(base);
-        fat[base] = {zero(loc, in->off.getType()), in->size};
+        Pair c{zero(loc, in->off.getType()), in->size};
+        c.loaded = in->loaded;
+        if (in->addr)
+          c.addr = AddOp::create(b, loc, in->addr.getType(), in->addr, neg);
+        fat[base] = c;
+        // a base from a loaded pointer's offset: the program's own query
+        unchecked += in->loaded;
         toErase.push_back(op);
       } else if (auto pd = dyn_cast<PtrDereferenceableOp>(op)) {
         auto in = lookup(pd.getPtr(), op);
@@ -296,6 +392,20 @@ void LowerFatPointersPass::runOnOperation() {
             ICmpOp::create(b, loc, ICmpPredicate::ule, pd.getLen(), room);
         Value r = AndOp::create(b, loc, nonNull.getType(), nonNull, inObj);
         r = AndOp::create(b, loc, r.getType(), r, fits);
+        // the metadata belongs to this address: a check of the A-INB job
+        // (kInbDerefAttr) of a pointer whose metadata came from memory
+        if (in->loaded) {
+          if (in->addr && pd->hasAttr(kInbDerefAttr)) {
+            Value own =
+                PtrToIntOp::create(b, loc, intOf(pd.getPtr()), pd.getPtr());
+            Value same =
+                ICmpOp::create(b, loc, ICmpPredicate::eq, own, in->addr);
+            r = AndOp::create(b, loc, r.getType(), same, r);
+            ++addrChecks;
+          } else {
+            ++unchecked;
+          }
+        }
         pd.getResult().replaceAllUsesWith(r);
         toErase.push_back(op);
       } else if (auto ld = dyn_cast<LoadOp>(op); ld && isPtr(ld.getResult())) {
@@ -303,10 +413,15 @@ void LowerFatPointersPass::runOnOperation() {
         if (!m)
           continue;
         Type t = intOf(ld.getResult());
-        fat[ld.getResult()] = {
+        Pair c{
             LoadOp::create(b, loc, t, m->off, ld.getAddr(), ld.getAlignAttr()),
             LoadOp::create(b, loc, t, m->size, ld.getAddr(),
                            ld.getAlignAttr())};
+        c.loaded = true;
+        if (m->addr)
+          c.addr = LoadOp::create(b, loc, t, m->addr, ld.getAddr(),
+                                  ld.getAlignAttr());
+        fat[ld.getResult()] = c;
       } else if (isa<MemNondetOp, MemConstOp>(op) &&
                  needsMem(op->getResult(0))) {
         // The initial companions are never read: the abstract semantics
@@ -315,11 +430,15 @@ void LowerFatPointersPass::runOnOperation() {
         // lambdas in some solvers, e.g. Yices).
         Value m = op->getResult(0);
         auto memTy = companionType(cast<MemType>(m.getType()));
-        fat[m] = {
-            MemNondetOp::create(b, loc, memTy, b.getStringAttr("fat.offset"),
-                                b.getI64IntegerAttr(nextSite++)),
-            MemNondetOp::create(b, loc, memTy, b.getStringAttr("fat.size"),
-                                b.getI64IntegerAttr(nextSite++))};
+        Pair c{MemNondetOp::create(b, loc, memTy, b.getStringAttr("fat.offset"),
+                                   b.getI64IntegerAttr(nextSite++)),
+               MemNondetOp::create(b, loc, memTy, b.getStringAttr("fat.size"),
+                                   b.getI64IntegerAttr(nextSite++))};
+        if (withAddr)
+          c.addr =
+              MemNondetOp::create(b, loc, memTy, b.getStringAttr("fat.addr"),
+                                  b.getI64IntegerAttr(nextSite++));
+        fat[m] = c;
       } else if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
                      ResetModifiedOp>(op) &&
                  needsMem(op->getOperand(0))) {
@@ -338,6 +457,12 @@ void LowerFatPointersPass::runOnOperation() {
                                      v->off, true, st.getAlignAttr());
           next.size = StoreOp::create(b, loc, memTy, m->size, st.getAddr(),
                                       v->size, true, st.getAlignAttr());
+          // the address the stored metadata belongs to: the stored
+          // pointer's own, or the one its metadata came with
+          if (m->addr)
+            next.addr = StoreOp::create(b, loc, memTy, m->addr, st.getAddr(),
+                                        addrOf(loc, st.getValue(), *v), true,
+                                        st.getAlignAttr());
         } else if (auto mv = dyn_cast<MemMoveOp>(op)) {
           auto src = lookup(mv.getSrc(), op);
           if (!src)
@@ -348,6 +473,11 @@ void LowerFatPointersPass::runOnOperation() {
           next.size = MemMoveOp::create(
               b, loc, memTy, m->size, mv.getAddr(), src->size, mv.getSrcAddr(),
               mv.getLen(), true, mv.getAlignAttr(), mv.getSrcAlignAttr());
+          if (m->addr)
+            next.addr =
+                MemMoveOp::create(b, loc, memTy, m->addr, mv.getAddr(),
+                                  src->addr, mv.getSrcAddr(), mv.getLen(), true,
+                                  mv.getAlignAttr(), mv.getSrcAlignAttr());
         } else if (isa<MemSetOp, MemHavocOp>(op)) {
           Value addr = op->getOperand(1);
           Value len = isa<MemSetOp>(op) ? cast<MemSetOp>(op).getLen()
@@ -359,6 +489,9 @@ void LowerFatPointersPass::runOnOperation() {
               MemSetOp::create(b, loc, memTy, m->off, addr, z, len, true, al);
           next.size =
               MemSetOp::create(b, loc, memTy, m->size, addr, z, len, true, al);
+          if (m->addr)
+            next.addr = MemSetOp::create(b, loc, memTy, m->addr, addr, z, len,
+                                         true, al);
         }
         fat[result] = next;
       } else if (auto br = dyn_cast<BranchOpInterface>(op)) {
@@ -373,6 +506,10 @@ void LowerFatPointersPass::runOnOperation() {
             if (auto c = lookup(ops[j], op)) {
               extra.push_back(c->off);
               extra.push_back(c->size);
+              // the target's argument has an address companion
+              if (fat[dest->getArgument(j)].addr)
+                extra.push_back(isPtr(ops[j]) ? addrOf(loc, ops[j], *c)
+                                              : c->addr);
             }
           ops.append(extra);
         }
@@ -402,6 +539,13 @@ void LowerFatPointersPass::runOnOperation() {
     return signalPassFailure();
   for (Operation *op : toErase)
     op->erase();
+  if (ptrLoads && (unchecked || addrChecks))
+    program->setAttr(
+        kPtrMetaAttr,
+        b.getDictionaryAttr(
+            {b.getNamedAttr("loads", b.getI64IntegerAttr(ptrLoads)),
+             b.getNamedAttr("unchecked", b.getI64IntegerAttr(unchecked)),
+             b.getNamedAttr("checked", b.getI64IntegerAttr(addrChecks))}));
   program.walk([&](Operation *op) {
     if (isa<PtrBaseOp, PtrDereferenceableOp>(op)) {
       (void)postconditionFailed("sea-lower-fat-pointers", "a fat-pointer query",
@@ -413,8 +557,8 @@ void LowerFatPointersPass::runOnOperation() {
 
 } // namespace
 
-std::unique_ptr<Pass> createLowerFatPointersPass() {
-  return std::make_unique<LowerFatPointersPass>();
+std::unique_ptr<Pass> createLowerFatPointersPass(PtrMetaAddr metaAddr) {
+  return std::make_unique<LowerFatPointersPass>(metaAddr);
 }
 
 } // namespace sea

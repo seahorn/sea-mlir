@@ -258,6 +258,9 @@ void CheckInbPass::runOnOperation() {
       len = ConstOp::create(b, loc, iW,
                             IntegerAttr::get(iW, constLen->zextOrTrunc(w)));
     Value cond = PtrDereferenceableOp::create(b, loc, i1, p, len);
+    // a check of this job (sea-lower-fat-pointers{ptr-meta-addr=check}
+    // adds the address check to it, not to the program's own queries)
+    cond.getDefiningOp()->setAttr(kInbDerefAttr, b.getUnitAttr());
     if (!constLen) {
       Value zero = ConstOp::create(b, loc, iW, IntegerAttr::get(iW, 0));
       Value empty = ICmpOp::create(b, loc, ICmpPredicate::eq, len, zero);

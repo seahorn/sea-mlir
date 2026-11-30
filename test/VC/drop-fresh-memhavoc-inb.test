@@ -1,5 +1,6 @@
 // --place-slots=none: the out-of-bounds store lands in the next object only
-// when objects are packed.
+// when objects are packed (b - 8 is a: 4 units, the 1-unit redzone, align
+// 4).
 // sea-drop-fresh-memhavoc rests on A-SEP: a store to another object, out
 // of its bounds, may land in the fresh object after placement, and then
 // the memhavoc was not a no-op. The drop is reported as A-SEP reliance,
@@ -29,7 +30,7 @@
 // RUN: not sea-run %t/oob.mlir --input=2@heap.1+0=0 2>&1 | FileCheck %s --check-prefix=INTERP
 // INTERP: status: error
 // A read through another object before the memhavoc: after placement it
-// may read the fresh object's cells (here b - 4 is the last cell of a), and
+// may read the fresh object's cells (here b - 8 is the first cell of a), and
 // then the memhavoc was not a no-op either. Any access before the memhavoc
 // makes the drop rest on A-SEP. The placed program, where nothing is
 // dropped, fails.
@@ -56,7 +57,7 @@ sea.program @main {
   %v = sea.const 9 : i8
   %a = sea.malloc %c4 align 4 [1] : i64 -> !sea.ptr<64>
   %b = sea.malloc %c4 align 4 [4] : i64 -> !sea.ptr<64>
-  %m4 = sea.const -4 : i64
+  %m4 = sea.const -8 : i64
   %e = sea.ptr.add %b, %m4 : !sea.ptr<64>, i64
   %mu = sea.store %m0[%e], %v inplace : !m, i8
   %m2 = sea.memhavoc %mu[%a], %c4 [2] inplace : !m
@@ -74,7 +75,7 @@ sea.program @main {
   %a = sea.malloc %c4 align 4 [1] : i64 -> !sea.ptr<64>
   %b = sea.malloc %c4 align 4 [4] : i64 -> !sea.ptr<64>
   %i = sea.nondet "i" [3] : i64
-  %m4 = sea.const -4 : i64
+  %m4 = sea.const -8 : i64
   %is = sea.icmp eq, %i, %m4 : i64
   sea.assume %is
   %e = sea.ptr.add %b, %i : !sea.ptr<64>, i64

@@ -27,7 +27,19 @@
 //     with each allocation op executed at most once (loop-free).
 //   Produces: no !sea.ptr anywhere (checked: sea::isAbstract is false);
 //     a sea.segment per placed object (its result replaces the object's
-//     uses); segments do not overlap. Every object has its own base: an
+//     uses); segments do not overlap. Every object is followed by its
+//     redzone (option redzone, sea-vc --place-redzone, at least 1 unit,
+//     default 1, kPlaceRedzoneDefault): [base + room, base + room + redzone)
+//     holds no other object and lies inside the address width (checked),
+//     so the one-past-the-end address of an object is never the address of
+//     another object or in it: a pointer's address and its object's bounds
+//     identify the object (the address check of sea-lower-fat-pointers
+//     ptr-meta-addr=check relies on it). The redzone is part of the address
+//     space an object takes, so the largest object that fits shrinks by it;
+//     an aligned slot holds room + redzone (with 1 unit the slots are the
+//     ones before the redzone was a parameter: 2^s > room); in a file
+//     (place-in) a gap smaller than the redzone is an error
+//     (place.in-redzone). Every object has its own base: an
 //     object of size 0 keeps size 0 in its segment but takes one unit of
 //     address space, in every layout (no two segments share a base; C's
 //     malloc(0) returns null or a unique pointer; a Rust zero-sized type or
@@ -60,8 +72,9 @@
 //
 // Slots (slots=aligned, sea-vc --place-slots=aligned; the default; none:
 // the plain rule, each object at its own align): every
-// object but null owns one power-of-two slot. Its exponent s is
-// bitwidth(max(room, 1)), the least s with 2^s > room (strict, so the
+// object but null owns one power-of-two slot. Its exponent s is the least
+// s >= 1 with 2^s >= room + redzone (with the default redzone 1:
+// bitwidth(max(room, 1)), the least s with 2^s > room, so the
 // one-past-the-end address base + room is in the slot too), the slot is
 // [base, base + 2^s) and base is a multiple of max(2^s, align). Order and
 // windows are those of the layout (functions, globals, heap upwards, stack
@@ -126,6 +139,7 @@ struct Object {
   bool symbolicSize = false;
   uint64_t base = 0;
   StringAttr label; // the producer's label (alloca / malloc / global)
+  uint64_t redzone = kPlaceRedzoneDefault; // free units after the room
 };
 
 class PlaceStaticPass
@@ -144,6 +158,7 @@ public:
     // --place-slots with --place-in itself)
     if (files.slots != "aligned")
       slots = files.slots;
+    redzone = files.redzone;
   }
 
   StringRef getArgument() const final { return "sea-place-static"; }
@@ -174,6 +189,12 @@ public:
                      "with a warning when it does not fit) or none (each "
                      "object at its own align)"),
       llvm::cl::init("aligned")};
+  Option<uint64_t> redzone{
+      *this, "redzone",
+      llvm::cl::desc("Units of free address space after every object, at "
+                     "least 1 (default 1): the one-past-the-end address of "
+                     "an object is never in another object"),
+      llvm::cl::init(kPlaceRedzoneDefault)};
   Option<bool> reuse{*this, "reuse",
                      llvm::cl::desc("Share space between objects with "
                                     "disjoint lifetimes (not implemented)"),
@@ -364,6 +385,7 @@ PlaceStaticPass::collect(ProgramOp program, SmallVector<Object> &objects,
         o.room = maxSymbolicSize;
       }
       o.label = op->getAttrOfType<StringAttr>("label");
+      o.redzone = redzone;
       objectOf[op] = objects.size();
       objects.push_back(o);
     };
@@ -372,6 +394,7 @@ PlaceStaticPass::collect(ProgramOp program, SmallVector<Object> &objects,
       Object o{op, op->getLoc(), ("nondet." + llvm::Twine(pn.getSite())).str(),
                "heap"};
       o.room = 1;
+      o.redzone = redzone;
       objectOf[op] = objects.size();
       objects.push_back(o);
     } else if (auto a = dyn_cast<AllocaOp>(op))
@@ -385,6 +408,7 @@ PlaceStaticPass::collect(ProgramOp program, SmallVector<Object> &objects,
         Object o{op, op->getLoc(), ("global." + g.getName()).str(), "global"};
         o.room = g.getSize();
         o.align = g.getAlign();
+        o.redzone = redzone;
         objects.push_back(o);
       }
       if (!objects[it->second].label)
@@ -397,6 +421,7 @@ PlaceStaticPass::collect(ProgramOp program, SmallVector<Object> &objects,
         Object o{op, op->getLoc(), ("func." + f.getName()).str(), "func"};
         o.room = kFuncSize;
         o.align = kFuncSize;
+        o.redzone = redzone;
         objects.push_back(o);
       }
       objectOf[op] = it->second;
@@ -405,20 +430,29 @@ PlaceStaticPass::collect(ProgramOp program, SmallVector<Object> &objects,
   return success(ok);
 }
 
-/// The address space an object takes: its room, at least one unit. An
-/// object of size 0 (malloc(0), alloca of 0, an empty global) keeps size 0
-/// (no access of positive width is in it) but gets its own base, so no two
-/// objects share a base (C: malloc(0) returns null or a unique pointer).
-/// Tool metadata keyed by object base (sea-lower-tracking's shadow) relies
-/// on it. The null object is not placed by this (base 0, below every other).
+/// The address space an object takes: its room and its redzone (at least
+/// one unit; saturated at 2^64 - 1, which fits nowhere). The redzone keeps
+/// the one-past-the-end address of the object, base + room, out of every
+/// other object. An object of size 0 (malloc(0), alloca of 0, an empty
+/// global) keeps size 0 (no access of positive width is in it) but gets
+/// its own base, so no two objects share a base (C: malloc(0) returns null
+/// or a unique pointer). Tool metadata keyed by object base
+/// (sea-lower-tracking's shadow) relies on it. The null object is not
+/// placed by this (base 0, below every other).
 static uint64_t addressRoom(const Object &o) {
-  return std::max<uint64_t>(o.room, 1);
+  uint64_t r;
+  if (__builtin_add_overflow(o.room, o.redzone, &r))
+    return ~uint64_t(0);
+  return r;
 }
 
-/// The slot exponent of an object: the least s with 2^s > addressRoom(o)
-/// (64 for a room of 2^63 or more: no slot fits a 64-bit space).
+/// The slot exponent of an object: the least s with 2^s >= addressRoom(o),
+/// and at least 1 (an object of size 0 has a slot of 2, as before the
+/// redzone was a parameter); 64 for 2^63 or more: no slot fits a 64-bit
+/// space. With the redzone 1 it is the least s with 2^s > max(room, 1):
+/// the slot always held the one-past-the-end address.
 static unsigned slotBits(const Object &o) {
-  return llvm::bit_width(addressRoom(o));
+  return llvm::bit_width(std::max<uint64_t>(addressRoom(o) - 1, 1));
 }
 
 /// Where an object goes in a layout: the space it reserves and the
@@ -603,9 +637,9 @@ LogicalResult PlaceStaticPass::placeFromFile(ProgramOp program, unsigned width,
         (__builtin_add_overflow(p.base, addressRoom(o), &end) ||
          APInt(64, end - 1).ugt(limit.zext(64)))) {
       error("place.in-width", o,
-            "at " + Twine(p.base) + " (" + Twine(addressRoom(o)) +
-                " units) does not fit a " + Twine(width) +
-                "-bit address space");
+            "at " + Twine(p.base) + " (" + Twine(o.room) +
+                " units and a redzone of " + Twine(o.redzone) +
+                ") does not fit a " + Twine(width) + "-bit address space");
       continue;
     }
     o.base = p.base;
@@ -620,10 +654,16 @@ LogicalResult PlaceStaticPass::placeFromFile(ProgramOp program, unsigned width,
   llvm::sort(byBase, [](const Object *a, const Object *b) {
     return a->base < b->base;
   });
-  for (unsigned i = 1; i < byBase.size(); ++i)
-    if (byBase[i - 1]->base + addressRoom(*byBase[i - 1]) > byBase[i]->base)
+  for (unsigned i = 1; i < byBase.size(); ++i) {
+    const Object &prev = *byBase[i - 1];
+    if (prev.base + std::max<uint64_t>(prev.room, 1) > byBase[i]->base)
       error("place.in-overlap", *byBase[i],
-            "overlaps " + byBase[i - 1]->name + " in " + placeIn);
+            "overlaps " + prev.name + " in " + placeIn);
+    else if (prev.base + addressRoom(prev) > byBase[i]->base)
+      error("place.in-redzone", *byBase[i],
+            "is in the redzone of " + prev.name + " (" + Twine(prev.redzone) +
+                " units after its end) in " + placeIn);
+  }
   return success(ok);
 }
 
@@ -674,6 +714,14 @@ void PlaceStaticPass::runOnOperation() {
       symbolicSize != "refuse") {
     program.emitError("sea-place-static: symbolic-size must be assume, "
                       "assert or refuse");
+    return signalPassFailure();
+  }
+  if (redzone == 0) {
+    diag::error("place.redzone",
+                "sea-place-static: redzone must be at least 1 unit (the "
+                "one-past-the-end address of an object must not be in "
+                "another one)",
+                program.getLoc());
     return signalPassFailure();
   }
   if (slots != "none" && slots != "aligned") {
@@ -765,6 +813,38 @@ void PlaceStaticPass::runOnOperation() {
             "the slot of " + o.name + " is not aligned or meets " +
                 (i + 1 < byBase.size() ? byBase[i + 1]->name
                                        : std::string("nothing")),
+            program.getOperation());
+        return signalPassFailure();
+      }
+    }
+  }
+  // postcondition: every object is followed by its redzone, free of other
+  // objects and inside the address width, so the one-past-the-end address
+  // base + room of an object is in no other object (a file's bases were
+  // checked as they were read: place.in-redzone, place.in-width)
+  {
+    SmallVector<const Object *> sorted;
+    for (const Object &o : objects)
+      if (o.kind != "null")
+        sorted.push_back(&o);
+    llvm::sort(sorted, [](const Object *a, const Object *b) {
+      return a->base < b->base;
+    });
+    APInt limit = APInt::getMaxValue(*width).zext(128);
+    for (unsigned i = 0; i < sorted.size(); ++i) {
+      const Object &o = *sorted[i];
+      // the last unit of the redzone, at 128 bits: no wrap
+      APInt last =
+          APInt(128, o.base) + APInt(128, o.room) + APInt(128, o.redzone) - 1;
+      bool bad = last.ugt(limit) || (i + 1 < sorted.size() &&
+                                     last.uge(APInt(128, sorted[i + 1]->base)));
+      if (bad) {
+        (void)postconditionFailed(
+            "sea-place-static",
+            "the redzone of " + o.name + " (" + std::to_string(o.redzone) +
+                " units) meets " +
+                (i + 1 < sorted.size() ? sorted[i + 1]->name
+                                       : std::string("the address width")),
             program.getOperation());
         return signalPassFailure();
       }
@@ -938,7 +1018,7 @@ void PlaceStaticPass::runOnOperation() {
       bitsMax = std::max(bitsMax, slotBits(o));
       unsigned w = o.kind == "stack";
       lo[w] = std::min(lo[w], o.base);
-      hi[w] = std::max(hi[w], o.base + addressRoom(o));
+      hi[w] = std::max(hi[w], o.base + std::max<uint64_t>(o.room, 1));
       // the base's own alignment (its lowest set bit) exceeds the object's
       if (o.base && (o.base & -o.base) > o.align)
         ++overAligned;

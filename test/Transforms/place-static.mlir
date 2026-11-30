@@ -6,12 +6,14 @@
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea.program(sea-place-static{slots=none symbolic-size=refuse}))' -split-input-file 2>&1 | FileCheck %s --check-prefix=REFUSE
 
 // SeaHorn's layout: functions, globals, heap upwards from 0x08048000; stack
-// downwards from 0xC0000000. Pointers become addresses everywhere.
+// downwards from 0xC0000000. Pointers become addresses everywhere. Every
+// object is followed by its redzone (1 unit by default): global.g is not
+// right after func.main, stack.1 not right below the stack top.
 // CHECK-LABEL: sea.program @layout
 // CHECK-DAG: sea.segment "func.main" base 134512640 : i64 size 4 : i64 align 4 kind "func"
-// CHECK-DAG: sea.segment "global.g" base 134512644 : i64 size 4 : i64 align 4 kind "global"
+// CHECK-DAG: sea.segment "global.g" base 134512648 : i64 size 4 : i64 align 4 kind "global"
 // CHECK-DAG: sea.segment "heap.2" base 134512656 : i64 size 32 : i64 align 16 kind "heap"
-// CHECK-DAG: sea.segment "stack.1" base 3221225464 : i64 size 8 : i64 align 8 kind "stack"
+// CHECK-DAG: sea.segment "stack.1" base 3221225456 : i64 size 8 : i64 align 8 kind "stack"
 // CHECK-NOT: !sea.ptr
 // CHECK: sea.mem.nondet "m" [0] : !sea.mem<!sea.addr<64>, i8>
 // CHECK: sea.addr.add

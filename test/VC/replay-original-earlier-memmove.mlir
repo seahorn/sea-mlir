@@ -1,7 +1,7 @@
 // RUN: sea-vc %s --lower --place-slots=none --replay-original 2>&1 | FileCheck %s
 
-// --replay-original on a program whose behavior depends on placement (one
-// past the end of a is b, as compare.mlir in replay-original.test) that
+// --replay-original on a program whose behavior depends on placement (a +
+// 32 is b, as compare.mlir in replay-original.test) that
 // also copies from an earlier memory version: the original run does not
 // match, and since the in-place interpreter cannot check the memmove's
 // no-clobber claim, the answer is undetermined (a warning, exit unchanged),
@@ -21,7 +21,8 @@ sea.program @ope {
   %v7 = sea.const 7 : i8
   %m1 = sea.store %m0[%b], %v7 inplace : !m, i8
   %m2 = sea.memmove %m1[%a], %m0[%c], %one inplace : !m
-  %e = sea.ptr.add %a, %c16 : !sea.ptr<64>, i64
+  %c32 = sea.const 32 : i64
+  %e = sea.ptr.add %a, %c32 : !sea.ptr<64>, i64
   %eq = sea.ptr.cmp eq, %e, %b : !sea.ptr<64>
   %s = sea.select %eq, %b, %c : !sea.ptr<64>
   %x = sea.load %m2[%s] : !m -> i8

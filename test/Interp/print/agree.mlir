@@ -7,8 +7,9 @@
 // sea-split-wide-access splits pointer stores / loads into byte cells):
 // placed addresses carry their object (provenance), through address
 // arithmetic, selects, block arguments and memory. The SeaHorn layout puts
-// heap.2 and heap.3 back to back, so one past the end of heap.2 is the
-// base of heap.3: provenance tells them apart.
+// heap.3 right after heap.2's 1-unit redzone (8-aligned): one past the end
+// of heap.2 is never another object's address (it was heap.3's base before
+// the redzone).
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @main {
   %c8 = sea.const 8 : i64
@@ -29,7 +30,7 @@ sea.program @main {
   sea.print "a8" = "a8" : !sea.ptr<64>
   // CHECK: print: aend = &heap.2[16] end
   sea.print "aend" = "aend" : !sea.ptr<64>
-  // PLACED: print.object: heap.3 kind=heap size=16 label=b {{.*}}base=0x8048010
+  // PLACED: print.object: heap.3 kind=heap size=16 label=b {{.*}}base=0x8048018
   // CHECK: print: b = &heap.3[0]
   sea.print "b" = "b" : !sea.ptr<64>
   // CHECK: print: back = &heap.3[0]

@@ -1,5 +1,5 @@
 // --place-slots=none: the objects are adjacent (o5 16 bytes above e) only
-// when packed.
+// when packed (15 units each and the 1-unit redzone).
 // Out-of-object under ARM: the store address q = p - 16 is a sum over an ite
 // with five leaves; for p = o5 it is the base of e: the access leaves its
 // object o5 (the objects are adjacent: o5 is 16 bytes above e) and the store
@@ -23,13 +23,13 @@
 sea.program @armInb {
   %z = sea.const 0 : i8
   %m0 = sea.mem.const %z : !m
-  %c16 = sea.const 16 : i64
-  %o1 = sea.alloca %c16 align 8 [1] : i64 -> !sea.ptr<64>
-  %o2 = sea.alloca %c16 align 8 [2] : i64 -> !sea.ptr<64>
-  %o3 = sea.alloca %c16 align 8 [3] : i64 -> !sea.ptr<64>
-  %o4 = sea.alloca %c16 align 8 [4] : i64 -> !sea.ptr<64>
-  %o5 = sea.alloca %c16 align 8 [5] : i64 -> !sea.ptr<64>
-  %e = sea.alloca %c16 align 8 [6] : i64 -> !sea.ptr<64>
+  %c15 = sea.const 15 : i64
+  %o1 = sea.alloca %c15 align 8 [1] : i64 -> !sea.ptr<64>
+  %o2 = sea.alloca %c15 align 8 [2] : i64 -> !sea.ptr<64>
+  %o3 = sea.alloca %c15 align 8 [3] : i64 -> !sea.ptr<64>
+  %o4 = sea.alloca %c15 align 8 [4] : i64 -> !sea.ptr<64>
+  %o5 = sea.alloca %c15 align 8 [5] : i64 -> !sea.ptr<64>
+  %e = sea.alloca %c15 align 8 [6] : i64 -> !sea.ptr<64>
   %b1 = sea.nondet "b1" [11] : i1
   %b2 = sea.nondet "b2" [12] : i1
   %b3 = sea.nondet "b3" [13] : i1

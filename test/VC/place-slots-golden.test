@@ -1,7 +1,10 @@
-// --place-slots=none (the plain placement) writes the placement sea-vc
-// wrote before --place-slots existed, byte for byte: golden.place is the
-// --place-out of sea-vc at the commit before the option, on golden.mlir
-// (every kind of object, sizes 0, 3, 16, 100 and symbolic).
+// --place-slots=none (the plain placement) writes SeaHorn's packed
+// placement with a redzone of one unit after every object, byte for byte:
+// golden.place was the --place-out of sea-vc at the commit before
+// --place-slots existed, on golden.mlir (every kind of object, sizes 0, 3,
+// 16, 100 and symbolic), and was recreated when the redzone came in (each
+// object then moved by the units the redzones before it take, rounded up
+// to its align).
 // RUN: rm -rf %t && split-file %s %t
 // RUN: sea-vc %t/golden.mlir --lower --lower-opt=false --vcgen-only --place-slots=none --place-out=%t/out.place > /dev/null 2>&1
 // RUN: diff %t/golden.place %t/out.place
@@ -9,13 +12,13 @@
 //--- golden.place
 # sea-place-static placement of @golden: one object per line
 name=null kind=null base=0x0 size=0 align=4611686018427387904
-name=stack.1 kind=stack base=0xbffffff0 size=16 align=8
-name=stack.2 kind=stack base=0xbfffffed size=3 align=1
+name=stack.1 kind=stack base=0xbfffffe8 size=16 align=8
+name=stack.2 kind=stack base=0xbfffffe4 size=3 align=1
 name=heap.3 kind=heap base=0x8048010 size=100 align=16
 name=heap.4 kind=heap base=0x8048080 size=0 align=1
 name=heap.6 kind=heap base=0x8048088 size=4096 align=8
-name=nondet.7 kind=heap base=0x8049088 size=1 align=1
-name=global.g kind=global base=0x8048004 size=5 align=4
+name=nondet.7 kind=heap base=0x8049090 size=1 align=1
+name=global.g kind=global base=0x8048008 size=5 align=4
 name=func.main kind=func base=0x8048000 size=4 align=4
 //--- golden.mlir
 !m = !sea.mem<!sea.ptr<64>, i8>
