@@ -50,7 +50,7 @@ static cl::opt<std::string>
     family("family",
            cl::desc("Synthetic family: sum-chain, sum-dag, bytes, bool, ac, "
                     "mixed; the DAG experiment's fan, fan-use, prefix, "
-                    "overlap, enabler, enabler-partial, neutral"),
+                    "overlap, enabler, enabler-partial, neutral, users"),
            cl::init(""));
 
 static cl::opt<unsigned> scale("scale", cl::desc("Family size parameter N"),
@@ -116,6 +116,8 @@ FAMILIES (N = --scale):
   enabler    shared s = x1+..+x4, eq(s + y, s + w), (s + 3) + 5
   enabler-partial  eq(s + y, x1 + w): cancels only through s
   neutral    (a + b) + (c + 7) = d and nested ands: no shared sum
+  users      a shared sum that dies only if all its users are rewritten
+             (equalities over m + n + 6; x + y + 7 flattened into + 5, + 9)
 OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   rwbench.seconds: <median> min= max= first=   (wall, rewrite only)
   rwbench.rule-calls / rules-fired / cache-hits / cache-inserts /
@@ -138,8 +140,9 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
     shared-sums= max-arity= cost=   (the roots' cones; cost: adderCost)
   --arena-policy=port|dag|reject: the arena's scheduler; dag and
     --arena-check-gain add arena.costed / rule-rejected / rule-tie /
-    rule-negative / rule-no-drop lines (rule-no-drop: costed candidates
-    whose step does not lower the termination potential)
+    rule-negative / rule-no-drop / group-fired lines (rule-no-drop:
+    costed candidates whose step does not lower the termination
+    potential; group-fired: <group rule> <groups committed>)
   --arena-log=<p>: <p>.log, <p>.in.smt2, <p>.out.smt2, <p>.rules.json; check
     with utils/arena-check.py <p>.log --input <p>.in.smt2 --output
     <p>.out.smt2 --rules <p>.rules.json

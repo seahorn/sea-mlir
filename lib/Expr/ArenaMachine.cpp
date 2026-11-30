@@ -17,6 +17,8 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <set>
+#include <unordered_map>
 
 namespace expr {
 namespace arena {
@@ -171,8 +173,8 @@ void RuleSet::finish() {
     v.clear();
   for (unsigned id = 0; id < rules.size(); ++id) {
     RuleDef &r = rules[id];
-    if (r.group) { // a multi-root rule: proposed by groups, not per node
-      if (!r.code.empty() || r.builtin)
+    if (r.group || r.usersGroup) { // multi-root: proposed by groups
+      if (!r.code.empty() || r.builtin || (r.group && r.usersGroup))
         fatalArena("rule", r.name + ": a group rule with a program");
       if (r.labels.empty())
         r.labels.push_back(r.name);
@@ -328,7 +330,7 @@ std::string RuleSet::json() const {
               j.value(a);
           });
           j.attribute("hashcons", r.needsHashcons);
-          if (r.builtin || r.group) {
+          if (r.builtin || r.group || r.usersGroup) {
             // a group rule is checked as a builtin: its label, its root
             j.attribute("kind", "builtin");
             j.attribute("builtin", r.builtinName);
@@ -745,8 +747,12 @@ std::string str(const PotentialDelta &d);
 
 void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
                           llvm::ArrayRef<NodeId> outs,
-                          llvm::ArrayRef<Firing> recs, const char *label,
-                          uint32_t before, const CandidateView *v) {
+                          llvm::ArrayRef<Firing> recs,
+                          llvm::ArrayRef<const char *> labels, uint32_t before,
+                          const CandidateView *v) {
+  // what the checks below name: a group by its rule, a step by its label
+  const char *label =
+      v && v->roots > 1 ? m_rules.rules[v->rule].name.c_str() : labels.front();
   const int64_t gain = v ? v->gain : 0;
   const bool check = m_checkGain && v;
   Potential pBefore;
@@ -761,9 +767,9 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
       if (users.empty() || users.back() != u)
         users.push_back(u);
     }
-    m_A.replace(n, out, Reason(Rule(label), recs[i]));
+    m_A.replace(n, out, Reason(Rule(labels[i]), recs[i]));
     ++m_stats.fired;
-    ++m_stats.perRule[label];
+    ++m_stats.perRule[labels[i]];
     m_A.collect(n);
     if (i + 1 == as.size()) {
       // the engine queues what the commit made (no RW_n): the new nodes in
@@ -909,7 +915,9 @@ PotentialDelta Potential::minus(const Potential &b) const {
 }
 
 CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
-                               llvm::ArrayRef<NodeId> outs, uint32_t before) {
+                               llvm::ArrayRef<NodeId> outs, uint32_t before,
+                               llvm::ArrayRef<NodeId> probes,
+                               llvm::SmallVectorImpl<int64_t> *probeAfter) {
   CandidateView v;
   PotentialDelta &d = v.delta;
   // the new cone: the tentative nodes reachable from the replacements (the
@@ -982,6 +990,9 @@ CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
   llvm::DenseMap<uint32_t, int64_t> moved;
   for (size_t i = 0; i < as.size(); ++i)
     moved[outs[i].v] += effOf(as[i]);
+  if (probeAfter)
+    for (NodeId p : probes)
+      probeAfter->push_back(freed.count(p.v) ? 0 : effOf(p) + lookup(moved, p));
   llvm::DenseSet<uint32_t> touched;
   auto touch = [&](uint32_t x) { touched.insert(x); };
   for (uint32_t x : kept) {
@@ -1219,16 +1230,246 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
   commitStep(spec, as, outs, c.rec, label, before, &v);
 }
 
+void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
+  // a shared sum: the node the group frees
+  auto shared = [&](NodeId n) {
+    return m_A.op(n) == Op::BAdd && m_A.fanout(n) > 1;
+  };
+  // the shared sums of the roots' cones, by order key (deterministic)
+  std::vector<uint8_t> seen(m_A.size(), 0);
+  std::vector<NodeId> stack, sums;
+  for (unsigned i = 0; i < m_A.numRoots(); ++i)
+    stack.push_back(m_A.root(i));
+  while (!stack.empty()) {
+    NodeId n = stack.back();
+    stack.pop_back();
+    if (seen[n.v])
+      continue;
+    seen[n.v] = 1;
+    if (shared(n))
+      sums.push_back(n);
+    for (NodeId a : m_A.args(n))
+      stack.push_back(a);
+  }
+  std::sort(sums.begin(), sums.end(), [&](NodeId a, NodeId b) {
+    return m_A.orderKey(a) != m_A.orderKey(b)
+               ? m_A.orderKey(a) < m_A.orderKey(b)
+               : a.v < b.v;
+  });
+  // the costed candidates of a user, built once per phase: each one's gain
+  // alone and the fanout its commit leaves to the user's shared-sum
+  // arguments
+  struct Probe {
+    Candidate c;
+    int64_t gain;
+    llvm::SmallVector<std::pair<uint32_t, int64_t>, 2> after;
+  };
+  // node-stable: probesOf returns references across later insertions
+  std::unordered_map<uint32_t, std::vector<Probe>> probes;
+  auto probesOf = [&](NodeId u) -> const std::vector<Probe> & {
+    auto it = probes.find(u.v);
+    if (it != probes.end())
+      return it->second;
+    std::vector<Probe> ps;
+    llvm::SmallVector<NodeId, 4> sargs; // u's shared arguments
+    for (NodeId a : m_A.args(u))
+      if (shared(a) && std::find(sargs.begin(), sargs.end(), a) == sargs.end())
+        sargs.push_back(a);
+    llvm::SmallVector<unsigned, 16> cands;
+    m_sched.candidates(m_A, m_rules, u, cands);
+    unsigned costed = 0;
+    for (unsigned ri : cands) {
+      if (ri >= m_rules.rules.size())
+        fatalArena("scheduler", "candidate rule " + std::to_string(ri) +
+                                    " is not in the rule set");
+      const RuleDef &r = m_rules.rules[ri];
+      ++m_stats.calls;
+      Candidate c;
+      c.rule = ri;
+      c.rec.ruleId = int32_t(ri);
+      if (!m_M.match(r, u, c))
+        continue;
+      if (costed >= m_budgets.candidatesPerNode) {
+        ++m_stats.overBudget;
+        break;
+      }
+      Candidate fresh = c;
+      NodeId o;
+      const char *label = nullptr;
+      const uint32_t before = m_A.size();
+      Arena::Speculation spec(m_A);
+      if (!m_M.build(r, c, o, label) || !o.valid() || o == u) {
+        ++m_stats.idle;
+        spec.reject();
+        continue;
+      }
+      const NodeId as[] = {u}, os[] = {o};
+      llvm::SmallVector<int64_t, 4> after;
+      const CandidateView v = shadow(as, os, before, sargs, &after);
+      spec.reject();
+      ++m_stats.costed;
+      ++costed;
+      Probe p{fresh, v.gain, {}};
+      for (size_t k = 0; k < sargs.size(); ++k)
+        p.after.push_back({sargs[k].v, after[k]});
+      ps.push_back(std::move(p));
+    }
+    return probes.emplace(u.v, std::move(ps)).first->second;
+  };
+  // the users of s, deduplicated
+  auto usersOf = [&](NodeId s, llvm::SmallVectorImpl<NodeId> &us) {
+    for (auto [u, slot] : m_A.users(s)) {
+      (void)slot;
+      if (std::find(us.begin(), us.end(), u) == us.end())
+        us.push_back(u);
+    }
+  };
+  // the candidate of highest gain alone (ties: rule priority) among those
+  // of u that leave s fewer uses
+  auto bestFor = [&](NodeId u, NodeId s) -> const Probe * {
+    const int64_t fs = m_A.fanout(s);
+    const Probe *best = nullptr;
+    for (const Probe &p : probesOf(u)) {
+      int64_t after = fs;
+      for (auto [x, f] : p.after)
+        if (x == s.v)
+          after = f;
+      if (after < fs && (!best || p.gain > best->gain))
+        best = &p;
+    }
+    return best;
+  };
+  // proposes g unless a root is an argument of another root (the other's
+  // replacement is built over it: that root stays out), fewer than two
+  // roots remain (one user alone is the per-node choice, already made) or
+  // the same roots were proposed already
+  std::set<std::vector<uint32_t>> proposed;
+  auto finish = [&](const GroupCandidate &g) {
+    llvm::DenseSet<uint32_t> inGroup;
+    for (NodeId u : g.roots)
+      inGroup.insert(u.v);
+    GroupCandidate h;
+    h.bind = g.bind;
+    for (size_t i = 0; i < g.roots.size(); ++i) {
+      bool nested = false;
+      for (auto [w, slot] : m_A.users(g.roots[i])) {
+        (void)slot;
+        nested |= inGroup.count(w.v) != 0;
+      }
+      if (nested)
+        continue;
+      h.roots.push_back(g.roots[i]);
+      h.steps.push_back(g.steps[i]);
+      auto as = m_A.args(g.roots[i]);
+      h.snapshot.emplace_back(as.begin(), as.end());
+    }
+    if (h.roots.size() < 2)
+      return;
+    std::vector<uint32_t> key;
+    for (NodeId u : h.roots)
+      key.push_back(u.v);
+    std::sort(key.begin(), key.end());
+    if (!proposed.insert(key).second)
+      return;
+    out.push_back(std::move(h));
+  };
+  for (NodeId s : sums) {
+    if (m_A.fanout(s) > m_budgets.groupUsers) {
+      ++m_stats.overBudget;
+      continue;
+    }
+    // the users of s, each by its best candidate that drops a use of s: s
+    // dies if all of them go (the shadow build credits s only then)
+    GroupCandidate g;
+    g.bind = {s};
+    llvm::SmallVector<NodeId, 8> us;
+    usersOf(s, us);
+    for (NodeId u : us)
+      if (const Probe *p = bestFor(u, s)) {
+        g.roots.push_back(u);
+        g.steps.push_back(p->c);
+      }
+    finish(g);
+  }
+}
+
+bool Rewriter::buildGroup(GroupCandidate &g, uint32_t before,
+                          llvm::SmallVectorImpl<NodeId> &outs,
+                          llvm::SmallVectorImpl<Firing> &recs,
+                          llvm::SmallVectorImpl<const char *> &labels,
+                          bool rematch) {
+  const RuleDef &r = m_rules.rules[g.rule];
+  if (!r.usersGroup) {
+    if (!r.group->build(m_M, g, outs))
+      return false;
+    for (NodeId x : g.roots) {
+      Firing f;
+      f.ruleId = int32_t(g.rule);
+      f.cls = r.cls.c_str();
+      f.bind.push_back(x.v);
+      recs.push_back(std::move(f));
+      labels.push_back(r.name.c_str());
+    }
+    return true;
+  }
+  for (size_t i = 0; i < g.roots.size(); ++i) {
+    const NodeId u = g.roots[i];
+    const RuleDef &ri = m_rules.rules[g.steps[i].rule];
+    Candidate c = g.steps[i];
+    if (rematch) {
+      // an earlier commit may have changed what the match read below u:
+      // match again (search mode) before replaying
+      Candidate m;
+      m.rule = c.rule;
+      m.rec.ruleId = c.rec.ruleId;
+      if (!m_M.match(ri, u, m))
+        return false;
+      c = m;
+    }
+    NodeId o;
+    const char *label = nullptr;
+    if (!m_M.build(ri, c, o, label) || !o.valid() || o == u)
+      return false;
+    outs.push_back(o);
+    recs.push_back(c.rec);
+    labels.push_back(label);
+  }
+  if (m_A.size() - before > m_budgets.groupNodes) {
+    ++m_stats.overBudget;
+    return false;
+  }
+  // replace patches the users of a root: no replacement may be or use
+  // another root (its step would be logged over a node patched later)
+  llvm::DenseSet<uint32_t> roots;
+  for (NodeId u : g.roots)
+    roots.insert(u.v);
+  for (NodeId o : outs)
+    if (roots.count(o.v))
+      return false;
+  for (uint32_t id = before; id < m_A.size(); ++id) {
+    const NodeId x(id);
+    if (!m_A.alive(x) || !m_A.tentative(x))
+      continue;
+    for (NodeId a : m_A.args(x))
+      if (roots.count(a.v))
+        return false;
+  }
+  return true;
+}
+
 unsigned Rewriter::groupPhase() {
   ++m_stats.groupPhases;
   std::vector<GroupCandidate> gs;
   for (unsigned ri = 0; ri < m_rules.rules.size(); ++ri) {
     const RuleDef &r = m_rules.rules[ri];
-    if (!r.group)
+    if (!r.group && !r.usersGroup)
       continue;
     const size_t first = gs.size();
     uint64_t over = 0;
-    r.group->propose(m_M, m_budgets, gs, over);
+    if (r.usersGroup)
+      proposeUsers(gs);
+    else
+      r.group->propose(m_M, m_budgets, gs, over);
     m_stats.overBudget += over;
     for (size_t i = first; i < gs.size(); ++i)
       gs[i].rule = ri;
@@ -1244,11 +1485,13 @@ unsigned Rewriter::groupPhase() {
   std::vector<CandidateView> views;
   std::vector<unsigned> idx; // views[k] is gs[idx[k]]
   for (unsigned gi = 0; gi < gs.size(); ++gi) {
-    const GroupCandidate &g = gs[gi];
+    GroupCandidate &g = gs[gi];
     llvm::SmallVector<NodeId, 4> outs;
+    llvm::SmallVector<Firing, 4> recs;
+    llvm::SmallVector<const char *, 4> labels;
     const uint32_t before = m_A.size();
     Arena::Speculation spec(m_A);
-    if (!m_rules.rules[g.rule].group->build(m_M, g, outs)) {
+    if (!buildGroup(g, before, outs, recs, labels, /*rematch=*/false)) {
       ++m_stats.idle;
       spec.reject();
       continue;
@@ -1279,7 +1522,7 @@ unsigned Rewriter::groupPhase() {
   unsigned fired = 0;
   llvm::DenseSet<uint32_t> touched;
   for (unsigned k : order) {
-    const GroupCandidate &g = gs[idx[k]];
+    GroupCandidate &g = gs[idx[k]];
     const RuleDef &r = m_rules.rules[g.rule];
     bool stale = false;
     for (size_t i = 0; i < g.roots.size() && !stale; ++i) {
@@ -1293,9 +1536,11 @@ unsigned Rewriter::groupPhase() {
       continue;
     }
     llvm::SmallVector<NodeId, 4> outs;
+    llvm::SmallVector<Firing, 4> recs;
+    llvm::SmallVector<const char *, 4> labels;
     const uint32_t before = m_A.size();
     Arena::Speculation spec(m_A);
-    if (!r.group->build(m_M, g, outs)) {
+    if (!buildGroup(g, before, outs, recs, labels, /*rematch=*/true)) {
       ++m_stats.idle;
       spec.reject();
       continue;
@@ -1313,13 +1558,8 @@ unsigned Rewriter::groupPhase() {
                  r.name + ": admit() took a group that does not lower the "
                           "potential",
                  g.roots.front().v);
-    llvm::SmallVector<Firing, 4> recs(g.roots.size());
-    for (size_t i = 0; i < g.roots.size(); ++i) {
-      recs[i].ruleId = int32_t(g.rule);
-      recs[i].cls = r.cls.c_str();
-      recs[i].bind.push_back(g.roots[i].v);
-      touched.insert(g.roots[i].v);
-    }
+    for (NodeId x : g.roots)
+      touched.insert(x.v);
     // users of a root are touched too: their arguments change
     for (NodeId x : g.roots)
       for (auto [u, slot] : m_A.users(x)) {
@@ -1328,8 +1568,9 @@ unsigned Rewriter::groupPhase() {
       }
     if (v.gain == 0)
       ++m_stats.perRuleTie[r.name];
-    commitStep(spec, g.roots, outs, recs, r.name.c_str(), before, &v);
+    commitStep(spec, g.roots, outs, recs, labels, before, &v);
     ++m_stats.groupsFired;
+    ++m_stats.perGroup[r.name];
     ++fired;
   }
   return fired;

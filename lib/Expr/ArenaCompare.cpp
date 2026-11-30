@@ -358,6 +358,8 @@ void print(llvm::raw_ostream &os, const Comparison &c, llvm::StringRef p) {
       os << p << "rule-negative: " << kv.first << " " << kv.second << "\n";
     for (const auto &kv : st.perRuleNoDrop)
       os << p << "rule-no-drop: " << kv.first << " " << kv.second << "\n";
+    for (const auto &kv : st.perGroup)
+      os << p << "group-fired: " << kv.first << " " << kv.second << "\n";
   }
   for (const auto &kv : c.base.stats.rules)
     os << p << "base-rule: " << kv.getKey() << " " << kv.getValue() << "\n";

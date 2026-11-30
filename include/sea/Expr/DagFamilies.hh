@@ -127,8 +127,39 @@ inline Expr neutral(Builder &b, unsigned n) {
   return b.conj(facts);
 }
 
+/// F6 users (docs/design/Arena.md, "MFFC groups"): N copies of two shapes
+/// where a shared sum dies only if all its users are rewritten, and each
+/// rewrite alone raises the cost.
+///  - equations: s = m + n + 6 used by eq(s, a + n + 5) and eq(s, b + n +
+///    5), the right-hand sums shared (an opaque root uses each). The linear
+///    equality makes eq(m + 1, a) and eq(m + 1, b): one of them alone makes
+///    m + 1 and frees nothing (gain -w); both free s (gain +w).
+///  - flattening: s = x + y + 7 used by s + 5 and s + 9 (each under an
+///    opaque root). Flattening one makes x + y + 12 and keeps s (gain -w);
+///    both free s (gain 0, one node less).
+inline Expr users(Builder &b, unsigned n) {
+  ExprVector facts;
+  Expr z = b.bv("z", 32);
+  auto num = [&](unsigned v) { return b.num(v, 32); };
+  for (unsigned i = 0; i < n; ++i) {
+    Expr m = b.bv(ix("m", i), 32), nn = b.bv(ix("n", i), 32),
+         a = b.bv(ix("a", i), 32), c = b.bv(ix("b", i), 32);
+    Expr s = sumOf({m, nn, num(6)});
+    Expr ra = sumOf({a, nn, num(5)}), rc = sumOf({c, nn, num(5)});
+    facts.push_back(mk<EQ>(s, ra));
+    facts.push_back(mk<EQ>(s, rc));
+    facts.push_back(mk<BULT>(ra, z));
+    facts.push_back(mk<BULT>(rc, z));
+    Expr x = b.bv(ix("x", i), 32), y = b.bv(ix("y", i), 32);
+    Expr t = sumOf({x, y, num(7)});
+    facts.push_back(mk<BULT>(mk<BADD>(t, num(5)), z));
+    facts.push_back(mk<BULT>(mk<BADD>(t, num(9)), z));
+  }
+  return b.conj(facts);
+}
+
 /// The family \p name at scale \p n, or null for an unknown name: fan,
-/// fan-use, prefix, overlap, enabler, enabler-partial, neutral.
+/// fan-use, prefix, overlap, enabler, enabler-partial, neutral, users.
 inline Expr make(ExprFactory &efac, const std::string &name, unsigned n) {
   Builder b(efac);
   if (name == "fan")
@@ -145,6 +176,8 @@ inline Expr make(ExprFactory &efac, const std::string &name, unsigned n) {
     return enabler(b, n, true);
   if (name == "neutral")
     return neutral(b, n);
+  if (name == "users")
+    return users(b, n);
   return Expr();
 }
 

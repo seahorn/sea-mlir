@@ -140,7 +140,8 @@ uint64_t fanoutCost(const Arena &A, NodeId n) {
 }
 
 Run runPolicy(ExprFactory &f, const Expr &root, rw::Policy p, bool again,
-              bool reversed = false, rw::NodeCost cost = rw::adderCost) {
+              bool reversed = false, rw::NodeCost cost = rw::adderCost,
+              const rw::Budgets &budgets = rw::Budgets()) {
   Run r;
   Arena A;
   A.setParanoid(true);
@@ -156,6 +157,7 @@ Run runPolicy(ExprFactory &f, const Expr &root, rw::Policy p, bool again,
     rw::Rewriter R(A, rw::rulesFor(p), *sched);
     R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
     R.setCost(cost);
+    R.setBudgets(budgets);
     R.setFireLimit(fireLimit(A));
     R.setCheckGain(true); // stops with arena.gain / arena.potential
     R.run();
@@ -176,9 +178,9 @@ Run runPolicy(ExprFactory &f, const Expr &root, rw::Policy p, bool again,
 }
 
 void testFamilies() {
-  for (const char *fam :
-       {"fan", "fan-use", "prefix", "overlap", "enabler", "enabler-partial",
-        "neutral", "sum-chain", "sum-dag", "mixed", "bool", "bytes", "ac"}) {
+  for (const char *fam : {"fan", "fan-use", "prefix", "overlap", "enabler",
+                          "enabler-partial", "neutral", "users", "sum-chain",
+                          "sum-dag", "mixed", "bool", "bytes", "ac"}) {
     ExprFactory f;
     Expr root = family(f, fam, 30);
     Run d = runPolicy(f, root, rw::Policy::Dag, true);
@@ -247,8 +249,74 @@ void testGroups() {
   llvm::outs() << "test: groups ok\n";
 }
 
+/// the equation shape of the users family, alone: s = m + n + 6 used by
+/// eq(s, n + a + 5) and eq(s, n + b + 5), the right-hand sums also under
+/// opaque roots. No step but the mffc.users group lowers the cost; the run
+/// uses \p cost.
+rw::RewriteStats runEqUsers(rw::NodeCost cost) {
+  Arena A;
+  A.setParanoid(true);
+  auto atom = [&](uint64_t i) { return A.mk(Op::Atom, Sort::bv(8), i, {}); };
+  auto num = [&](long v) { return A.mkNum(mpz_class(v), 8); };
+  NodeId m = atom(0), n = atom(1), a = atom(2), b = atom(3), z = atom(4);
+  NodeId s = A.mkApp(Op::BAdd, {m, n, num(6)});
+  // the sums' arguments in key order: no re-sort
+  NodeId ra = A.mkApp(Op::BAdd, {n, a, num(5)});
+  NodeId rb = A.mkApp(Op::BAdd, {n, b, num(5)});
+  A.addRoot(A.mkApp(Op::Eq, {s, ra}));
+  A.addRoot(A.mkApp(Op::Eq, {s, rb}));
+  A.addRoot(A.mkApp(Op::BUlt, {ra, z}));
+  A.addRoot(A.mkApp(Op::BUlt, {rb, z}));
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setCost(cost);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  return R.stats();
+}
+
+// mffc.users: on the users family every rewrite of a user of a shared sum
+// raises the cost alone; only all users together free the sum. Without the
+// group (budget groupUsers = 0: no shared sum proposes one) the DAG-aware
+// result stays above the port's; with it, it is at or below.
+void testUsersGroups() {
+  ExprFactory f;
+  Expr root = family(f, "users", 4);
+  Run d = runPolicy(f, root, rw::Policy::Dag, true);
+  rw::Budgets off;
+  off.groupUsers = 0;
+  Run o = runPolicy(f, root, rw::Policy::Dag, false, false, rw::adderCost, off);
+  Run p = runPolicy(f, root, rw::Policy::Port, false);
+  CHECK(d.stats.perGroup.count("mffc.users") &&
+            d.stats.perGroup.at("mffc.users") > 0,
+        "users: an mffc.users group fired");
+  CHECK(!o.stats.perGroup.count("mffc.users"), "users: groupUsers = 0 is off");
+  CHECK(o.costAfter > p.costAfter, "users: without the group, above port ("
+                                       << o.costAfter << " vs " << p.costAfter
+                                       << ")");
+  CHECK(d.costAfter <= p.costAfter && d.costAfter < o.costAfter,
+        "users: with the group, at or below port and below no group ("
+            << d.costAfter << ", " << p.costAfter << ", " << o.costAfter
+            << ")");
+  CHECK(d.stats.perRule.count("bv.eq.linear") &&
+            d.stats.perRule.count("add.normalize"),
+        "users: the group's steps are logged as the members' rules");
+  // alone, the equations change only through the group, and the first
+  // firing is the group's (so the planted cost below is caught there)
+  rw::RewriteStats e = runEqUsers(rw::adderCost);
+  CHECK(e.groupsFired == 1 && e.perGroup.count("mffc.users") &&
+            e.gainTotal > 0 && e.gainChecks == e.fired,
+        "eq users: one mffc.users group of positive gain, recounted ("
+            << e.groupsFired << " groups, gain " << e.gainTotal << ")");
+  CHECK(e.perRule.count("bv.eq.linear") && e.perRule.at("bv.eq.linear") == 2,
+        "eq users: both equations rewritten by bv.eq.linear");
+  llvm::outs() << "test: users groups ok\n";
+}
+
 void testDeterminism() {
-  for (const char *fam : {"overlap", "enabler", "sum-dag", "mixed"}) {
+  for (const char *fam : {"overlap", "enabler", "sum-dag", "mixed", "users"}) {
     ExprFactory f;
     Expr root = family(f, fam, 25);
     Run a = runPolicy(f, root, rw::Policy::Dag, false);
@@ -288,6 +356,62 @@ bool abortsWith(void (*fn)(), const char *kind) {
     return false;
   return WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT &&
          err.find(kind) != std::string::npos;
+}
+
+/// a cost that is not additive: the mffc.users group's (multi-root) shadow
+/// gain disagrees with the whole recount
+void plantedGroupNonAdditiveCost() { runEqUsers(fanoutCost); }
+
+/// DagScheduler that commits every mffc.users group, admissible or not
+class GreedyGroups final : public rw::Scheduler {
+  rw::DagScheduler m_d;
+
+public:
+  void start(const Arena &A) override { m_d.start(A); }
+  NodeId next(const Arena &A) override { return m_d.next(A); }
+  void candidates(const Arena &A, const rw::RuleSet &rules, NodeId n,
+                  llvm::SmallVectorImpl<unsigned> &out) override {
+    m_d.candidates(A, rules, n, out);
+  }
+  bool accept(const Arena &, const rw::RuleDef &, const rw::Candidate &,
+              NodeId) override {
+    return false;
+  }
+  void normal(const Arena &A, NodeId n) override { m_d.normal(A, n); }
+  void added(const Arena &A, NodeId n) override { m_d.added(A, n); }
+  void woken(const Arena &A, NodeId n) override { m_d.woken(A, n); }
+  bool costs() const override { return true; }
+  int choose(const Arena &A, const rw::RuleSet &rules,
+             llvm::ArrayRef<rw::CandidateView> cands) override {
+    return m_d.choose(A, rules, cands);
+  }
+  bool wantsGroups() const override { return true; }
+  void chooseGroups(const Arena &, const rw::RuleSet &rules,
+                    llvm::ArrayRef<rw::CandidateView> groups,
+                    llvm::SmallVectorImpl<unsigned> &out) override {
+    for (unsigned i = 0; i < groups.size(); ++i)
+      if (rules.rules[groups[i].rule].usersGroup)
+        out.push_back(i);
+  }
+  bool admit(const Arena &, const rw::RuleSet &,
+             const rw::CandidateView &) override {
+    return true;
+  }
+};
+
+void plantedGreedyGroups() {
+  // fan: flattening the shared sum into all its users raises the cost and
+  // does not lower the potential; the engine stops the group
+  ExprFactory f;
+  Expr root = family(f, "fan", 4);
+  Arena A;
+  ExprBridge B(A, f);
+  B.importRoot(root);
+  GreedyGroups sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+  R.setFireLimit(fireLimit(A));
+  R.run();
 }
 
 void plantedNonAdditiveCost() {
@@ -340,6 +464,13 @@ void testPlanted() {
         "a non-additive cost is not caught by the gain check");
   CHECK(abortsWith(plantedGreedyPolicy, "[arena.scheduler]"),
         "a step that does not lower the potential is committed");
+  CHECK(abortsWith(plantedGroupNonAdditiveCost, "mffc.users"),
+        "a non-additive cost is not caught at an mffc.users group");
+  CHECK(abortsWith(plantedGroupNonAdditiveCost, "[arena.gain]"),
+        "the planted group cost is not caught by the gain check");
+  CHECK(abortsWith(plantedGreedyGroups, "[arena.scheduler]"),
+        "an mffc.users group that does not lower the potential is "
+        "committed");
   llvm::outs() << "test: planted ok\n";
 }
 
@@ -349,6 +480,7 @@ int main() {
   testFamilies();
   testFanout();
   testGroups();
+  testUsersGroups();
   testDeterminism();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";

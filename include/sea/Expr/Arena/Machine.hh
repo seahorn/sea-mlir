@@ -118,6 +118,10 @@ struct Budgets {
   unsigned groupArity = 16;        ///< sums above it propose no pair
   unsigned eqLeaves = 64; ///< bv.eq.linear-deep: leaves per side read through
                           ///< sums; above it the rule does nothing
+  /// mffc.users: a shared sum with more users proposes no group
+  unsigned groupUsers = 64;
+  /// mffc.users: a group whose build makes more nodes is dropped
+  unsigned groupNodes = 4096;
 };
 
 /// A multi-root rule (docs/design/Arena.md, "P4a: DAG-aware scheduler"):
@@ -159,6 +163,11 @@ struct RuleDef {
   std::vector<Instr> code;         ///< a program; empty for a builtin
   BuiltinFn builtin = nullptr;     ///< a builtin
   const GroupFns *group = nullptr; ///< a multi-root rule (not in byOp)
+  /// a group over the users of a shared sum (docs/design/Arena.md, "MFFC
+  /// groups"; not in byOp): the engine proposes and builds it from the
+  /// other rules' candidates, one per user; each root's step is logged as
+  /// that rule's step
+  bool usersGroup = false;
   std::string builtinName;         ///< its name in the rule file
   std::vector<std::string> labels; ///< a builtin's labels (name first)
   // schedule facts
@@ -196,14 +205,16 @@ struct Candidate {
 };
 
 /// A group: what a multi-root rule proposes. \p roots are replaced
-/// together; \p bind is the rule's data (e.g. the extracted pair), \p
-/// snapshot the roots' arguments when proposed (a group whose roots changed
-/// since is dropped).
+/// together; \p bind is the rule's data (e.g. the extracted pair; a users
+/// group: the shared node), \p snapshot the roots' arguments when proposed
+/// (a group whose roots changed since is dropped); \p steps (a users
+/// group only): the candidate of another rule at each root.
 struct GroupCandidate {
   unsigned rule = 0;
   llvm::SmallVector<NodeId, 4> roots;
   llvm::SmallVector<NodeId, 2> bind;
   std::vector<llvm::SmallVector<NodeId, 4>> snapshot;
+  std::vector<Candidate> steps;
 };
 
 /// A rule table: the rules in priority order, the per-operator lists the
@@ -414,6 +425,7 @@ struct RewriteStats {
   /// admitted), counting revisits
   std::map<std::string, uint64_t> perRuleNoDrop;
   uint64_t groupPhases = 0, groupsProposed = 0, groupsFired = 0;
+  std::map<std::string, uint64_t> perGroup; ///< groups fired, by group rule
   uint64_t overBudget = 0; ///< candidates or groups a budget dropped
   uint64_t gainChecks = 0; ///< firings whose gain a whole recount checked
   int64_t gainTotal = 0;   ///< sum of the gains of the firings
@@ -687,14 +699,28 @@ private:
   /// (one replace and collect each), queues and wakes; \p before: the
   /// first id the speculation made
   /// \p v: the shadow build's view (null: not costed, no check)
+  /// \p labels: one per root
   void commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
                   llvm::ArrayRef<NodeId> outs, llvm::ArrayRef<Firing> recs,
-                  const char *label, uint32_t before, const CandidateView *v);
+                  llvm::ArrayRef<const char *> labels, uint32_t before,
+                  const CandidateView *v);
   /// the gain and the potential's change of replacing \p as by \p outs in
-  /// the open speculation that made the ids from \p before on
+  /// the open speculation that made the ids from \p before on; \p probes
+  /// (nodes that existed before): their fanout after the commit, in \p
+  /// probeAfter
   CandidateView shadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
-                       uint32_t before);
+                       uint32_t before, llvm::ArrayRef<NodeId> probes = {},
+                       llvm::SmallVectorImpl<int64_t> *probeAfter = nullptr);
   unsigned groupPhase();
+  /// mffc.users: per shared sum, the users' candidates that drop uses of it
+  void proposeUsers(std::vector<GroupCandidate> &out);
+  /// builds group \p g in the open speculation (from \p before): the
+  /// replacements, the log records and labels; false: nothing to do (or a
+  /// users group whose steps no longer match or exceed the node budget)
+  bool buildGroup(GroupCandidate &g, uint32_t before,
+                  llvm::SmallVectorImpl<NodeId> &outs,
+                  llvm::SmallVectorImpl<Firing> &recs,
+                  llvm::SmallVectorImpl<const char *> &labels, bool rematch);
   void flushFanoutEvents();
 };
 

@@ -1281,6 +1281,23 @@ RuleSet makeBvSliceDag() {
     r.needsHashcons = true;
     T.rs.rules.push_back(std::move(r));
   }
+  // all users of a shared sum at once, each by its best candidate that
+  // drops a use of the sum (docs/design/Arena.md, "MFFC groups"): a group
+  // the engine assembles from the rules above; each root's step is logged
+  // as its rule's step, so this entry is never cited by a log step
+  {
+    RuleDef r;
+    r.name = "mffc.users";
+    r.root = Op::BAdd;
+    r.cls = "group";
+    r.usersGroup = true;
+    r.builtinName = "mffc-users";
+    r.gate = Gate::CostGated;
+    r.pre = ArgPre::Any;
+    r.measure = "size";
+    r.needsHashcons = true;
+    T.rs.rules.push_back(std::move(r));
+  }
   T.rs.finish();
   return std::move(T.rs);
 }
