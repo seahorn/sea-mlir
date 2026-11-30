@@ -485,7 +485,7 @@ void plantedShapeCost() {
 }
 
 void testEstimates() {
-  uint64_t estimated = 0, fallback = 0, reused = 0;
+  uint64_t estimated = 0, fallback = 0, reused = 0, chkReused = 0;
   for (const char *fam : {"fan", "fan-use", "prefix", "overlap", "enabler",
                           "enabler-partial", "neutral", "users", "sum-chain",
                           "sum-dag", "mixed", "bool", "bytes", "ac"}) {
@@ -519,6 +519,7 @@ void testEstimates() {
     for (auto *m : {&chk.stats.perRuleEstimated, &chk.stats.perRuleBound})
       for (const auto &kv : *m)
         chkEst += kv.second;
+    chkReused += chk.stats.probesReused;
     CHECK(chk.stats.estimateChecks >= chkEst,
           fam << ": an estimate was not compared (" << chk.stats.estimateChecks
               << " checks, " << chkEst << " estimates)");
@@ -528,6 +529,22 @@ void testEstimates() {
                                        << estimated << " estimated, "
                                        << fallback << " built");
   CHECK(reused > 0, "no mffc.users probe was reused");
+  CHECK(chkReused > 0,
+        "the check mode recomputed no reused probe (it compares them)");
+  {
+    // the reads of a probe over a node that died since: invalid, and the
+    // lookups are not run over the dead argument (no arena.dead-arg)
+    Arena A;
+    NodeId x = A.mk(Op::Atom, Sort::bv(8), 0, {});
+    NodeId y = A.mk(Op::Atom, Sort::bv(8), 1, {});
+    NodeId t = A.mkApp(Op::BNot, {x});
+    rw::DryReads r;
+    r.apps.push_back({Op::BAdd, Sort::bv(8), 0, {t, y}, NodeId()});
+    CHECK(r.valid(A), "dry reads: valid while nothing changed");
+    A.collect(t);
+    CHECK(!A.alive(t) && !r.valid(A),
+          "dry reads: a lookup over a killed argument is invalid");
+  }
   CHECK(abortsWith(plantedShapeCost, "[arena.estimate]"),
         "a shape cost that is not the node cost is not caught");
   llvm::outs() << "test: estimates ok\n";

@@ -2453,11 +2453,12 @@ id), or a sort that cannot be inferred (the build then stops with
 parts (`Arena::termKeyOfParts`), as `termCompare` does for a tentative
 node.
 
-`Rewriter::dryShadow` is `shadow` over the plan: the kept planned nodes
-play the tentative nodes. An arena node's fanout does not count planned
-users, so where `shadow` subtracts the uses of the dropped tentative nodes,
-`dryShadow` adds those of the kept planned ones; the users of a root
-include the kept planned nodes over it. The cost of a planned node is the
+`shadow` and `dryShadow` are one routine (`Rewriter::shadowOver`) over the
+step's new nodes: the tentative nodes of a speculation, or the planned
+nodes of a dry run. An arena node's fanout counts the uses by tentative
+nodes and not by planned ones; the routine takes those out (`newUses`) and
+adds the kept new nodes' uses either way, and the users of a root are its
+arena users plus the kept new nodes over it. The cost of a planned node is the
 cost function's shape form (`ShapeCost`: operator, sort, arity;
 `adderShapeCost` for `adderCost`). A cost given without one disables the
 estimators (the planted non-additive cost of the tests reads fanout).
@@ -2466,8 +2467,10 @@ What the policy relies on: the estimate is the shadow build's view, every
 component (gain, freed and new cost, components 1-8, ranks known, order).
 By construction: the dry run executes the builder's code with the same
 inputs; a lookup returns what `mkShared` would return, so the plan is the
-set of tentative nodes the build would make; `dryShadow` computes the same
-sums. Checked: the winner is built and shadow-costed before its commit,
+set of tentative nodes the build would make; one routine costs both.
+Planned nodes skip `Arena::checkMk` (arity, live arguments, sorts under
+paranoid mode): only the winner's build goes through it, and in check mode
+every candidate's. Checked: the winner is built and shadow-costed before its commit,
 always, and a different view stops with `arena.estimate`; under
 `--arena-check-gain` every estimated candidate is also built and compared
 (label, witness, view, probe fanouts).
@@ -2476,10 +2479,14 @@ always, and a different view stops with `arena.estimate`; under
 
 `Scheduler::rejectsByGain(rule, gain)`: the policy never takes a
 single-root candidate of that rule at that gain. `DagScheduler` says so for
-a cost-gated rule at a negative gain (its `admit`). `dryShadow` computes
+a cost-gated rule at a negative gain (its `admit`). The costing computes
 the gain first (the new cone and the trial dereference); when the policy
-rejects it there, the view is marked `bound` and the rest (fanout
-components, nest, ranks, order) is skipped. A bound view is never admitted,
+rejects it there, the view is marked `bound` and the fanout and nest
+components are skipped. The order part of the kept nodes is still
+computed and dropped, so a bound view reads the term keys the full view
+reads there; the freed nodes' part is skipped, since their keys lie in the
+root's cone, which `tryRules` made current (the only caller that allows a
+bound view), and reading a current key changes nothing. A bound view is never admitted,
 and a policy that chooses one stops with `arena.scheduler`. The decision is
 unchanged: such a candidate was inadmissible with the full view as well,
 `enough()` and `choose()` read only admitted views, and the index order of
@@ -2501,11 +2508,8 @@ what it leaves in the arena. A dry run leaves none of:
 - term keys: the cache's state decides stale events (a key read since the
   last patch is reported once). The dry run executes the build's code, so
   it reads the same keys (a planned node's key reads its arguments' keys,
-  as the tentative node's key does). A bound view skips the order part:
-  that part reads the keys of the kept nodes' arguments and of the freed
-  nodes, which lie in the root's cone (current: `tryRules` reads the root's
-  key) or are nodes the build found, whose keys an AC right-hand side
-  already read (`mk` orders a binary AC node);
+  as the tentative node's key does), and a bound view reads the same keys
+  (above);
 - sorts resolved on demand: the dry `mk` resolves the same ones;
 - wide numerals: the build interns a value in `m_wide`, a lookup does not
   (an index into a table, compared only for equality).
@@ -2546,8 +2550,10 @@ every single-root candidate is estimated (no fallback); `bv.eq.linear` is
 mostly bound (cost-gated, negative gain). Probes are reused about half the
 time; most invalidations are patches in the user's cone.
 
-The DAG-aware rewrite time drops by about a tenth to a fifth on the
-largest queries, not by the factor the shadow builds seemed to cost. A
+The DAG-aware rewrite time drops by up to about a tenth on the largest
+queries, not by the factor the shadow builds seemed to cost: the dry runs
+alone are about as fast as the builds (lookups dominate both), the bound
+and the probe cache earn the rest. A
 profile of the DAG-aware run (firedancer `txn-reach-v1`) puts the
 speculation, its nodes and the shadow walk at about a fifth of the rewrite
 time; the rest is the rules' own analysis, which an estimator runs as

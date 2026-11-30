@@ -503,6 +503,7 @@ NodeId Machine::mk(Op op, llvm::ArrayRef<NodeId> args, uint64_t param,
     for (NodeId a : args)
       anyPlanned |= planned(a);
     if (op == Op::ZExt || op == Op::SExt) {
+      p.param = 0; // as the build (mkShared(op, bv(width), 0, args))
       p.sort = Sort::bv(width);
     } else {
       sorts(false);
@@ -614,6 +615,11 @@ bool Machine::keyDry(NodeId n, uint64_t &k) {
 }
 
 bool Machine::orderLessDry(NodeId x, NodeId y) {
+  // termCompare's top level only: its lexicographic levels are not mirrored
+  static_assert(Arena::kLexDepth == 0,
+                "orderLessDry mirrors termCompare at kLexDepth 0 only");
+  if (x == y)
+    return false;
   const bool nx = opOf(x) == Op::Num, ny = opOf(y) == Op::Num;
   if (nx || ny)
     return !nx && ny;
@@ -1311,229 +1317,114 @@ PotentialDelta Potential::minus(const Potential &b) const {
   return d;
 }
 
-CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
-                               llvm::ArrayRef<NodeId> outs, uint32_t before,
-                               llvm::ArrayRef<NodeId> probes,
-                               llvm::SmallVectorImpl<int64_t> *probeAfter) {
-  CandidateView v;
+namespace {
+/// The new nodes of a costed step, for Rewriter::shadowOver: the tentative
+/// nodes of an open speculation (a shadow build). An arena node's fanout
+/// counts the uses by every tentative node (newUses).
+struct SpecNew {
+  Arena &A;
+  NodeCost cost;
+  llvm::DenseMap<uint32_t, int64_t> tentIn;
+  ArenaAcc acc{A};
+  SpecNew(Arena &a, NodeCost c, uint32_t before) : A(a), cost(c) {
+    for (uint32_t id = before; id < A.size(); ++id)
+      if (A.alive(NodeId(id)) && A.tentative(NodeId(id)))
+        for (NodeId x : A.args(NodeId(id)))
+          ++tentIn[x.v];
+  }
+  bool isNew(NodeId x) const { return A.tentative(x); }
+  Op op(NodeId x) const { return A.op(x); }
+  llvm::ArrayRef<NodeId> args(NodeId x) const { return A.args(x); }
+  uint32_t rank(NodeId x) const { return A.rank(x); }
+  uint64_t newCost(NodeId x) const { return cost(A, x); }
+  int64_t newUses(NodeId x) const {
+    auto it = tentIn.find(x.v);
+    return it == tentIn.end() ? 0 : it->second;
+  }
+  ArenaAcc &order() { return acc; }
+};
+/// ... the planned nodes of a dry run (Machine::dryBuild): no arena node
+/// counts them
+struct PlanNew {
+  Machine &M;
+  ShapeCost cost;
+  DryAcc acc{M};
+  bool isNew(NodeId x) const { return M.planned(x); }
+  Op op(NodeId x) const { return M.opOf(x); }
+  llvm::ArrayRef<NodeId> args(NodeId x) const { return M.argsOf(x); }
+  uint32_t rank(NodeId x) const { return M.rankOf(x); }
+  uint64_t newCost(NodeId x) const {
+    const PlanNode &p = M.planNode(x);
+    return cost(p.op, p.sort, unsigned(p.args.size()));
+  }
+  int64_t newUses(NodeId) const { return 0; }
+  DryAcc &order() { return acc; }
+};
+} // namespace
+
+template <class New>
+bool Rewriter::shadowOver(New &nn, llvm::ArrayRef<NodeId> as,
+                          llvm::ArrayRef<NodeId> outs, int rule,
+                          CandidateView &v, llvm::ArrayRef<NodeId> probes,
+                          llvm::SmallVectorImpl<int64_t> *probeAfter,
+                          DryReads *reads) {
+  v = CandidateView();
   PotentialDelta &d = v.delta;
-  // the new cone: the tentative nodes reachable from the replacements (the
-  // ones a commit keeps)
-  llvm::DenseSet<uint32_t> kept;
-  llvm::SmallVector<NodeId, 16> stack;
-  for (NodeId o : outs)
-    if (m_A.tentative(o))
-      stack.push_back(o);
-  while (!stack.empty()) {
-    NodeId x = stack.pop_back_val();
-    if (!kept.insert(x.v).second)
-      continue;
-    v.newCost += m_cost(m_A, x);
-    scalarsOf(m_A, x, +1, d);
-    d.ranks += m_A.rank(x);
-    for (NodeId a : m_A.args(x))
-      if (m_A.tentative(a))
-        stack.push_back(a);
-  }
-  // the tentative nodes' uses of every node, and the uses of the tentative
-  // nodes the commit drops
-  llvm::DenseMap<uint32_t, int64_t> tentIn, dropIn;
-  for (uint32_t id = before; id < m_A.size(); ++id) {
-    NodeId x(id);
-    if (!m_A.alive(x) || !m_A.tentative(x))
-      continue;
-    const bool k = kept.count(id);
-    for (NodeId a : m_A.args(x)) {
-      ++tentIn[a.v];
-      if (!k)
-        ++dropIn[a.v];
-    }
-  }
-  auto lookup = [](const llvm::DenseMap<uint32_t, int64_t> &m, NodeId x) {
+  auto lookup = [](const llvm::SmallDenseMap<uint32_t, int64_t, 16> &m, NodeId x) {
     auto it = m.find(x.v);
     return it == m.end() ? int64_t(0) : it->second;
   };
-  // fanout after the commit of a node that existed before: less the uses of
-  // the tentative nodes it drops and of the nodes it frees
-  llvm::DenseMap<uint32_t, int64_t> eff;
-  auto effOf = [&](NodeId x) -> int64_t & {
-    auto it = eff.find(x.v);
-    if (it == eff.end())
-      it = eff.insert({x.v, int64_t(m_A.fanout(x)) - lookup(dropIn, x)}).first;
-    return it->second;
-  };
-  // trial dereference from the replaced nodes: the MFFC less what the new
-  // cone (or a replacement itself) still uses
-  llvm::DenseSet<uint32_t> freed, keep;
-  for (NodeId o : outs)
-    keep.insert(o.v);
-  for (NodeId a : as)
-    if (freed.insert(a.v).second)
-      stack.push_back(a);
-  while (!stack.empty()) {
-    NodeId x = stack.pop_back_val();
-    v.freedCost += m_cost(m_A, x);
-    scalarsOf(m_A, x, -1, d);
-    d.ranks -= m_A.rank(x);
-    for (NodeId a : m_A.args(x)) {
-      if (m_A.tentative(a))
-        continue;
-      int64_t &f = --effOf(a);
-      if (f == 0 && !keep.count(a.v) && freed.insert(a.v).second)
-        stack.push_back(a);
-    }
-  }
-  // the fanout components: a root's uses move to its replacement
-  llvm::DenseMap<uint32_t, int64_t> moved;
-  for (size_t i = 0; i < as.size(); ++i)
-    moved[outs[i].v] += effOf(as[i]);
-  if (probeAfter)
-    for (NodeId p : probes)
-      probeAfter->push_back(freed.count(p.v) ? 0 : effOf(p) + lookup(moved, p));
-  llvm::DenseSet<uint32_t> touched;
-  auto touch = [&](uint32_t x) { touched.insert(x); };
-  for (uint32_t x : kept) {
-    touch(x);
-    for (NodeId a : m_A.args(NodeId(x)))
-      touch(a.v);
-  }
-  for (uint32_t x : freed) {
-    touch(x);
-    for (NodeId a : m_A.args(NodeId(x)))
-      touch(a.v);
-  }
-  for (NodeId o : outs)
-    touch(o.v);
-  for (uint32_t id : touched) {
-    const NodeId x(id);
-    const bool tent = m_A.tentative(x);
-    if (tent && !kept.count(id))
-      continue;
-    const int64_t fb = tent ? 0 : int64_t(m_A.fanout(x)) - lookup(tentIn, x);
-    const int64_t fa =
-        freed.count(id) ? 0
-        : tent ? int64_t(m_A.fanout(x)) - lookup(dropIn, x) + lookup(moved, x)
-               : effOf(x) + lookup(moved, x);
-    d.sharedRefs += sharedRefsOf(m_A, x, fa) - sharedRefsOf(m_A, x, fb);
-    d.negRefs += negRefsOf(m_A, x, fa) - negRefsOf(m_A, x, fb);
-  }
-  // nest of the users of a root: their argument becomes the replacement
-  for (size_t i = 0; i < as.size(); ++i) {
-    const Op oa = m_A.op(as[i]), oo = m_A.op(outs[i]);
-    if (oa == oo)
-      continue;
-    for (auto [u, slot] : m_A.users(as[i])) {
-      (void)slot;
-      if (freed.count(u.v) || (m_A.tentative(u) && !kept.count(u.v)))
-        continue;
-      const Op ou = m_A.op(u);
-      if (opInfo(ou).ac || ou == Op::Concat)
-        d.nest += int64_t(oo == ou) - int64_t(oa == ou);
-    }
-  }
-  v.gain = int64_t(v.freedCost) - int64_t(v.newCost);
-  d.cost = -v.gain;
-  // the order component, for a single root whose replacement is not ranked
-  // above it: no rank changes, the users of the root (whose order may
-  // change) rank above every freed and kept node, so the lowest changed
-  // rank among those decides. The term order is a function of the terms: a
-  // node's place in it changes only if the node's cone holds a root, and
-  // such a node ranks above the root, so the kept nodes are compared by
-  // their own terms and the other nodes up to the root's rank keep theirs.
-  // ranks: no rank changes if no replacement ranks above its root (a
-  // root's users rank above it, and replace raises only a user ranked no
-  // higher than its new argument)
-  for (size_t i = 0; i < as.size(); ++i)
-    if (m_A.rank(outs[i]) > m_A.rank(as[i]))
-      d.ranksKnown = false;
-  if (as.size() == 1 && d.ranksKnown) {
-    std::map<uint32_t, int64_t> byRank;
-    for (uint32_t x : kept)
-      byRank[m_A.rank(NodeId(x))] += int64_t(orderOf(m_A, NodeId(x)));
-    for (uint32_t x : freed)
-      byRank[m_A.rank(NodeId(x))] -= int64_t(orderOf(m_A, NodeId(x)));
-    for (auto [r, k] : byRank) {
-      (void)r;
-      if (k) {
-        d.order = k < 0 ? -1 : 1;
-        break;
-      }
-    }
-  }
-  v.rank = m_A.rank(as.front());
-  v.termKey = m_A.termKey(as.front());
-  v.roots = unsigned(as.size());
-  return v;
-}
-
-bool Rewriter::dryShadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
-                         int rule, CandidateView &v,
-                         llvm::ArrayRef<NodeId> probes,
-                         llvm::SmallVectorImpl<int64_t> *probeAfter,
-                         DryReads *reads) {
-  // shadow() over the plan: a planned node plays the tentative node the
-  // build would have made (the build's mkShared finds what lookupShared
-  // finds, so the plan is exactly the tentative nodes); an arena node's
-  // fanout does not count planned users, so where shadow subtracts the
-  // tentative uses this adds the kept planned ones. The two are kept
-  // parallel; the check mode compares them on every candidate.
-  v = CandidateView();
-  PotentialDelta &d = v.delta;
-  const std::vector<PlanNode> &plan = m_M.plan();
-  auto pidx = [&](NodeId x) { return x.v - Machine::kPlanBase; };
-  auto fan = [&](NodeId x) -> int64_t {
+  // an arena node's fanout before the step (its arena fanout less the new
+  // nodes' uses), recorded for the probe cache
+  auto fanBefore = [&](NodeId x) -> int64_t {
     const uint32_t f = m_A.fanout(x);
     if (reads)
       reads->fanouts.push_back({x.v, f});
-    return f;
+    return int64_t(f) - nn.newUses(x);
   };
-  // the new cone: the planned nodes reachable from the replacements
-  llvm::SmallVector<uint8_t, 8> isKept(plan.size(), 0);
-  llvm::SmallVector<NodeId, 8> kept, stack;
+  // the new cone: the new nodes reachable from the replacements (the ones a
+  // commit keeps)
+  llvm::SmallDenseSet<uint32_t, 16> kept;
+  llvm::SmallVector<NodeId, 16> keptList, stack;
   for (NodeId o : outs)
-    if (m_M.planned(o))
+    if (nn.isNew(o))
       stack.push_back(o);
   while (!stack.empty()) {
     const NodeId x = stack.pop_back_val();
-    if (isKept[pidx(x)])
+    if (!kept.insert(x.v).second)
       continue;
-    isKept[pidx(x)] = 1;
-    kept.push_back(x);
-    const PlanNode &p = plan[pidx(x)];
-    v.newCost += m_shapeCost(p.op, p.sort, unsigned(p.args.size()));
-    d.elim += elimOp(p.op);
-    if (!p.args.empty())
+    keptList.push_back(x);
+    const Op o = nn.op(x);
+    v.newCost += nn.newCost(x);
+    d.elim += elimOp(o);
+    if (!nn.args(x).empty())
       ++d.ops;
     else
       ++d.leaves;
-    if (opInfo(p.op).ac || p.op == Op::Concat)
-      for (NodeId a : p.args)
-        d.nest += m_M.opOf(a) == p.op;
-    d.ranks += p.rank;
-    for (NodeId a : p.args)
-      if (m_M.planned(a))
+    if (opInfo(o).ac || o == Op::Concat)
+      for (NodeId a : nn.args(x))
+        d.nest += nn.op(a) == o;
+    d.ranks += nn.rank(x);
+    for (NodeId a : nn.args(x))
+      if (nn.isNew(a))
         stack.push_back(a);
   }
-  // the kept planned nodes' uses of every node
+  // the kept nodes' uses of every node
   llvm::SmallDenseMap<uint32_t, int64_t, 16> keptIn;
-  for (NodeId x : kept)
-    for (NodeId a : plan[pidx(x)].args)
+  for (NodeId x : keptList)
+    for (NodeId a : nn.args(x))
       ++keptIn[a.v];
-  auto lookup = [](const llvm::SmallDenseMap<uint32_t, int64_t, 16> &m,
-                   NodeId x) {
-    auto it = m.find(x.v);
-    return it == m.end() ? int64_t(0) : it->second;
-  };
-  // fanout after the commit of an arena node: its fanout, plus the kept
-  // planned uses, less the uses of the nodes it frees
+  // fanout after the commit of an arena node: before, plus the kept uses,
+  // less the uses of the nodes the step frees
   llvm::SmallDenseMap<uint32_t, int64_t, 16> eff;
   auto effOf = [&](NodeId x) -> int64_t & {
     auto it = eff.find(x.v);
     if (it == eff.end())
-      it = eff.insert({x.v, fan(x) + lookup(keptIn, x)}).first;
+      it = eff.insert({x.v, fanBefore(x) + lookup(keptIn, x)}).first;
     return it->second;
   };
-  // trial dereference from the replaced nodes
+  // trial dereference from the replaced nodes: the MFFC less what the new
+  // cone (or a replacement itself) still uses
   llvm::SmallDenseSet<uint32_t, 16> freed, keep;
   for (NodeId o : outs)
     keep.insert(o.v);
@@ -1546,6 +1437,8 @@ bool Rewriter::dryShadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
     scalarsOf(m_A, x, -1, d);
     d.ranks -= m_A.rank(x);
     for (NodeId a : m_A.args(x)) {
+      if (nn.isNew(a)) // (an arena node has no new argument)
+        continue;
       int64_t &f = --effOf(a);
       if (f == 0 && !keep.count(a.v) && freed.insert(a.v).second)
         stack.push_back(a);
@@ -1556,90 +1449,100 @@ bool Rewriter::dryShadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
   v.rank = m_A.rank(as.front());
   v.termKey = m_A.termKey(as.front());
   v.roots = unsigned(as.size());
-  if (rule >= 0 && m_sched.rejectsByGain(m_rules, unsigned(rule), v.gain)) {
-    // the policy never takes it at this gain: the rest is not needed (it
-    // reads only term keys the build has read, or keys in the root's cone,
-    // which tryRules made current; skipping it changes no stale event)
-    v.bound = true;
-    v.freedCost = v.newCost = 0;
-    d = PotentialDelta();
-    d.cost = -v.gain;
-    return true;
-  }
-  // the fanout components: a root's uses move to its replacement
-  llvm::SmallDenseMap<uint32_t, int64_t, 16> moved;
-  for (size_t i = 0; i < as.size(); ++i)
-    moved[outs[i].v] += effOf(as[i]);
-  if (probeAfter)
-    for (NodeId p : probes)
-      probeAfter->push_back(freed.count(p.v) ? 0 : effOf(p) + lookup(moved, p));
-  llvm::SmallDenseSet<uint32_t, 32> touched;
-  for (NodeId x : kept) {
-    touched.insert(x.v);
-    for (NodeId a : plan[pidx(x)].args)
-      touched.insert(a.v);
-  }
-  for (uint32_t x : freed) {
-    touched.insert(x);
-    for (NodeId a : m_A.args(NodeId(x)))
-      touched.insert(a.v);
-  }
-  for (NodeId o : outs)
-    touched.insert(o.v);
-  for (uint32_t id : touched) {
-    const NodeId x(id);
-    const bool pl = m_M.planned(x);
-    if (pl && !isKept[pidx(x)])
-      continue;
-    const int64_t fb = pl ? 0 : fan(x);
-    const int64_t fa = freed.count(id) ? 0
-                       : pl            ? lookup(keptIn, x) + lookup(moved, x)
-                                       : effOf(x) + lookup(moved, x);
-    const Op o = m_M.opOf(x);
-    d.sharedRefs += sharedRefsOf(o, fa) - sharedRefsOf(o, fb);
-    d.negRefs += negRefsOf(o, fa) - negRefsOf(o, fb);
-  }
-  // nest of the users of a root (arena users and kept planned ones): their
-  // argument becomes the replacement
-  for (size_t i = 0; i < as.size(); ++i) {
-    const Op oa = m_A.op(as[i]), oo = m_M.opOf(outs[i]);
-    if (oa == oo)
-      continue;
-    auto count = [&](Op ou) {
-      if (opInfo(ou).ac || ou == Op::Concat)
-        d.nest += int64_t(oo == ou) - int64_t(oa == ou);
-    };
-    std::vector<uint32_t> us;
-    for (auto [u, slot] : m_A.users(as[i])) {
-      (void)slot;
-      us.push_back(u.v);
-      if (!freed.count(u.v))
-        count(m_A.op(u));
+  const bool bound =
+      rule >= 0 && m_sched.rejectsByGain(m_rules, unsigned(rule), v.gain);
+  if (!bound) {
+    // the fanout components: a root's uses move to its replacement
+    llvm::SmallDenseMap<uint32_t, int64_t, 16> moved;
+    for (size_t i = 0; i < as.size(); ++i)
+      moved[outs[i].v] += effOf(as[i]);
+    if (probeAfter)
+      for (NodeId p : probes)
+        probeAfter->push_back(freed.count(p.v) ? 0
+                                               : effOf(p) + lookup(moved, p));
+    llvm::SmallDenseSet<uint32_t, 32> touched;
+    for (NodeId x : keptList) {
+      touched.insert(x.v);
+      for (NodeId a : nn.args(x))
+        touched.insert(a.v);
     }
-    for (NodeId x : kept)
-      for (NodeId a : plan[pidx(x)].args)
-        if (a == as[i])
-          count(plan[pidx(x)].op);
-    if (reads) {
-      std::sort(us.begin(), us.end());
-      reads->users.push_back({as[i].v, std::move(us)});
+    for (uint32_t x : freed) {
+      touched.insert(x);
+      for (NodeId a : m_A.args(NodeId(x)))
+        touched.insert(a.v);
+    }
+    for (NodeId o : outs)
+      touched.insert(o.v);
+    for (uint32_t id : touched) {
+      const NodeId x(id);
+      const bool isNew = nn.isNew(x);
+      if (isNew && !kept.count(id))
+        continue;
+      const int64_t fb = isNew ? 0 : fanBefore(x);
+      const int64_t fa = freed.count(id) ? 0
+                         : isNew         ? lookup(keptIn, x) + lookup(moved, x)
+                                         : effOf(x) + lookup(moved, x);
+      const Op o = nn.op(x);
+      d.sharedRefs += sharedRefsOf(o, fa) - sharedRefsOf(o, fb);
+      d.negRefs += negRefsOf(o, fa) - negRefsOf(o, fb);
+    }
+    // nest of the users of a root (arena users, and the kept new nodes over
+    // it): their argument becomes the replacement
+    for (size_t i = 0; i < as.size(); ++i) {
+      const Op oa = m_A.op(as[i]), oo = nn.op(outs[i]);
+      if (oa == oo)
+        continue;
+      auto count = [&](Op ou) {
+        if (opInfo(ou).ac || ou == Op::Concat)
+          d.nest += int64_t(oo == ou) - int64_t(oa == ou);
+      };
+      std::vector<uint32_t> us;
+      for (auto [u, slot] : m_A.users(as[i])) {
+        (void)slot;
+        if (nn.isNew(u))
+          continue; // counted below if kept
+        us.push_back(u.v);
+        if (!freed.count(u.v))
+          count(m_A.op(u));
+      }
+      for (NodeId x : keptList)
+        for (NodeId a : nn.args(x))
+          if (a == as[i])
+            count(nn.op(x));
+      if (reads) {
+        std::sort(us.begin(), us.end());
+        reads->users.push_back({as[i].v, std::move(us)});
+      }
     }
   }
+  // the order component, for a single root whose replacement is not ranked
+  // above it: no rank changes, the users of the root (whose order may
+  // change) rank above every freed and kept node, so the lowest changed
+  // rank among those decides. The term order is a function of the terms: a
+  // node's place in it changes only if the node's cone holds a root, and
+  // such a node ranks above the root, so the kept nodes are compared by
+  // their own terms and the other nodes up to the root's rank keep theirs.
+  // ranks: no rank changes if no replacement ranks above its root (a
+  // root's users rank above it, and replace raises only a user ranked no
+  // higher than its new argument). A bound view computes the kept nodes'
+  // part too and drops it: it reads the term keys the full view reads.
   for (size_t i = 0; i < as.size(); ++i)
-    if (m_M.rankOf(outs[i]) > m_A.rank(as[i]))
+    if (nn.rank(outs[i]) > m_A.rank(as[i]))
       d.ranksKnown = false;
   if (as.size() == 1 && d.ranksKnown) {
-    // as in shadow: the kept nodes first, then the freed ones (the same
-    // term keys read in the same order)
-    DryAcc acc{m_M};
     std::map<uint32_t, int64_t> byRank;
-    for (NodeId x : kept) {
-      byRank[plan[pidx(x)].rank] += int64_t(orderOfT(acc, x));
-      if (acc.failed())
+    for (NodeId x : keptList) {
+      byRank[nn.rank(x)] += int64_t(orderOfT(nn.order(), x));
+      if (nn.order().failed())
         return false;
     }
-    for (uint32_t x : freed)
-      byRank[m_A.rank(NodeId(x))] -= int64_t(orderOf(m_A, NodeId(x)));
+    // a bound view reads the kept nodes' keys as the full view does; the
+    // freed nodes' keys lie in the root's cone, which tryRules made current
+    // (the only caller that allows a bound view), so reading them changes
+    // no stale event and is skipped
+    if (!bound)
+      for (uint32_t x : freed)
+        byRank[m_A.rank(NodeId(x))] -= int64_t(orderOf(m_A, NodeId(x)));
     for (auto [r, k] : byRank) {
       (void)r;
       if (k) {
@@ -1648,7 +1551,33 @@ bool Rewriter::dryShadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
       }
     }
   }
+  if (bound) {
+    // the policy never takes it at this gain: only the gain is kept
+    v.bound = true;
+    v.freedCost = v.newCost = 0;
+    d = PotentialDelta();
+    d.cost = -v.gain;
+  }
   return true;
+}
+
+CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
+                               llvm::ArrayRef<NodeId> outs, uint32_t before,
+                               llvm::ArrayRef<NodeId> probes,
+                               llvm::SmallVectorImpl<int64_t> *probeAfter) {
+  SpecNew nn(m_A, m_cost, before);
+  CandidateView v;
+  shadowOver(nn, as, outs, -1, v, probes, probeAfter, nullptr);
+  return v;
+}
+
+bool Rewriter::dryShadow(llvm::ArrayRef<NodeId> as,
+                         llvm::ArrayRef<NodeId> outs, int rule,
+                         CandidateView &v, llvm::ArrayRef<NodeId> probes,
+                         llvm::SmallVectorImpl<int64_t> *probeAfter,
+                         DryReads *reads) {
+  PlanNew nn{m_M, m_shapeCost};
+  return shadowOver(nn, as, outs, rule, v, probes, probeAfter, reads);
 }
 
 namespace {
@@ -1976,6 +1905,9 @@ void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
     const uint64_t ka = m_A.termKey(a), kb = m_A.termKey(b);
     return ka != kb ? ka < kb : m_A.termLess(a, b);
   });
+  // drop the probes of users that died since the last phase
+  for (auto it = m_probes.begin(); it != m_probes.end();)
+    it = m_A.alive(NodeId(it->first)) ? std::next(it) : m_probes.erase(it);
   // the costed candidates of a user, each one's gain alone and the fanout
   // its commit leaves to the user's shared-sum arguments: computed once and
   // reused across group phases while valid (computeProbes)

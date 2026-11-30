@@ -943,6 +943,13 @@ private:
   CandidateView shadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
                        uint32_t before, llvm::ArrayRef<NodeId> probes = {},
                        llvm::SmallVectorImpl<int64_t> *probeAfter = nullptr);
+  /// the costing of shadow and dryShadow over the step's new nodes (\p nn:
+  /// the tentative nodes of a speculation or the planned ones of a dry run)
+  template <class New>
+  bool shadowOver(New &nn, llvm::ArrayRef<NodeId> as,
+                  llvm::ArrayRef<NodeId> outs, int rule, CandidateView &v,
+                  llvm::ArrayRef<NodeId> probes,
+                  llvm::SmallVectorImpl<int64_t> *probeAfter, DryReads *reads);
   /// shadow over the Machine's plan of a dry run (no speculation): the same
   /// view, computed from the planned nodes the build would have made. \p
   /// rule >= 0: stops after the gain if the scheduler rejects the rule at it
