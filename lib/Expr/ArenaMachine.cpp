@@ -812,7 +812,7 @@ std::string str(const PotentialDelta &d) {
          std::to_string(d.ops) + " " + std::to_string(d.sharedRefs) + " " +
          (d.ranksKnown ? std::to_string(d.ranks) : std::string("?")) + " " +
          std::to_string(d.nest) + " " + std::to_string(d.negRefs) + " " +
-         std::to_string(d.leaves) + ")";
+         std::to_string(d.leaves) + " " + std::to_string(d.order) + ")";
 }
 
 /// operators no rule makes: a step that removes one lowers the potential

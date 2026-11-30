@@ -1734,7 +1734,8 @@ roots' cones, compared lexicographically (`Potential` in `Machine.hh`):
    `bv.eq.linear` / `bv.eq.order` at that rank; compared from rank 0 up.
 
 The shadow build computes the change of components 1-8 exactly, as global
-counts: the freed and the kept nodes, the fanout of every node whose uses
+counts (by construction; the check mode below confirms it where it was
+run): the freed and the kept nodes, the fanout of every node whose uses
 change (a root's uses move to its replacement), and the nest of the
 root's users when the replacement has another operator. Ranks are known
 only when no replacement ranks above its root: then `replace` raises no
@@ -1752,7 +1753,9 @@ Admitted means: Phi drops, and a cost-gated rule's gain is >= 0. The
 engine stops with `arena.scheduler` if a policy picks a step that does not
 lower Phi, so the argument does not rest on the policy. A hashcons round
 that merges lowers ops, or (merging leaves only) lowers leaves and changes
-none of 1-7, since the users of a leaf keep their ranks.
+none of 1-7, since the users of a leaf keep their ranks. This assumes the
+cost of a node depends only on the node (operator, sort, arity), not on
+its uses, and is nonnegative; `adderCost` is.
 
 Why this terminates: components 1-8 are natural numbers and each admitted
 step or merging round lowers Phi. While 1-8 stay equal, only order steps
@@ -1768,7 +1771,11 @@ mode (`--arena-check-gain`, `setCheckGain`) recounts Phi around every
 firing and merging round, and stops with `arena.potential` if 1-8 changed
 otherwise than predicted or Phi did not drop. `sea-arena-dag-test` runs it
 on the 13 families, and also plants a policy that takes any candidate (the
-engine stops it).
+engine stops it). On the corpus it was run on 392 of 401 sampled input
+dumps with no error; the other 9 (the largest stellar `scope-*-K3` and vcc
+`hash_table_eq` queries) exceed 600 s because the check recounts the whole
+query after every firing, so they were not checked. Without the check mode
+the same queries take under a second.
 
 `arena.rw-limit` stays for the port and reject policies (the port fires
 every candidate; its termination rests on the per-rule measure claims of
@@ -1932,7 +1939,8 @@ port / dag:
 - Identical to port on 13 of 15 jobs.
 - `h2fc-wu-stream-reach1`: 21416 / 18724 / 18530.
 - `hpack-rd-reach-tsu-loop`: 36303 / 33205 / 30677.
-- Never above port. Before measure component 2: once above (19380).
+- Never above port. Before the shared-sum component (sharedRefs; component
+  2 of the first measure): once above (19380).
 - Both DAG logs check (`unchecked: 0`).
 
 Full corpus (every smoke, quick and full job of the five public suites,
@@ -1970,7 +1978,7 @@ Success signals (the experiment's criteria, stated here):
   DAG-aware one.
 - F5: identical to port: met. P3's `bool` family differs from port by one
   shared `and` the policy keeps unflattened (cost 4199 against 4200).
-- Corpus: never above port on the sample: met after measure component 2.
+- Corpus: never above port on the sample: met after the shared-sum component.
   On the full corpus: not met (128 of 1612 runs above port; see above).
 - One checker, unchanged, accepts the port, DAG-aware and all-reject logs;
   all-reject leaves no `e` step and the exported query equals the input:

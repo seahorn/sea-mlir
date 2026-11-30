@@ -405,7 +405,7 @@ struct RewriteStats {
   // costed runs (Scheduler::costs, groups)
   uint64_t costed = 0; ///< candidates built and costed (shadow builds)
   std::map<std::string, uint64_t> perRuleRejected; ///< costed, not chosen
-  /// cost-gated firings accepted at gain 0 for a strict drop of the measure
+  /// cost-gated firings accepted at gain 0 for a strict drop of the potential
   std::map<std::string, uint64_t> perRuleTie;
   /// never-raises firings with a negative gain (the class is a claim; the
   /// potential admits one only if it removes a distinct, bvsub or =>)
@@ -420,7 +420,9 @@ struct RewriteStats {
 };
 
 /// A pluggable additive cost: the cost of one node; the cost of a DAG is the
-/// sum over its nodes. adderCost is the initial one.
+/// sum over its nodes. adderCost is the initial one. It must depend only on
+/// the node itself (not on fanout) and be nonnegative: the termination
+/// argument and the shadow build rely on it.
 using NodeCost = uint64_t (*)(const Arena &A, NodeId n);
 /// w * (arity - 1) for an n-ary AC operator, w for any other operator, 0 for
 /// a leaf; w is the width of a bit-vector node, 1 otherwise. Untuned.
