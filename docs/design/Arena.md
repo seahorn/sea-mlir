@@ -3581,6 +3581,17 @@ the arena's output, fires `cmp.ite-push` 10 times instead of 18 and
 `cmp.same-base` 30 instead of 54. The remaining differences there are the
 pointer views.
 
+Full corpus (1612 runs per policy, against the code before P3b): under the
+port policy 48 outputs change, 23 at a lower cost and 25 at a higher one
+(+3 to +412, summed +2466 against -4797). In each of the 25 the arena
+fires `cmp.ite-push` more often, the current rewriter run on the arena's
+output fires it less often, and the arena's cost stays at or below the
+current rewriter's: the port policy accepts every candidate, as the
+current rewriter does, and pushing `=` into a shared ite builds one compare
+per leaf while the ite stays (the reason the rule is classed cost-gated).
+Under the DAG-aware policy, which gates it on gain, 59 outputs change and
+none costs more (summed -4512).
+
 ### Premises
 
 A rule file declares its premises: name, `assume` or `oblige`, the number
