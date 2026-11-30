@@ -22,6 +22,14 @@ STAT: cmp.congruence smt-bounded
 STAT-NOT: unproved
 STAT-NOT: stale
 
+// every row well-formed, one per program, none stale (a hand edit or an
+// autofix of the hashes breaks a row)
+RUN: %{ob} %t/rules.json --check-table %sea_src_root/lib/Expr/ArenaObligations.def | FileCheck %s --check-prefix=TABLE
+TABLE: table: current
+RUN: sed 's/fnv1a64:\(...\)./fnv1a64:\1z/' %sea_src_root/lib/Expr/ArenaObligations.def > %t/bad.def
+RUN: not %{ob} %t/rules.json --check-table %t/bad.def | FileCheck %s --check-prefix=BADTABLE
+BADTABLE: table: line {{[0-9]+}}: not a row of name, hash, status
+
 RUN: %{ob} %t/rules.json --z3 %z3 --widths 1-3 --only ite.false --only bv.extract.extract --only bv.concat.merge --only cmp.cancel --only ne.diff --only cmp.congruence | FileCheck %s --check-prefix=SOME
 SOME: obligation: 1 ite.false smt-bounded
 SOME: bv.extract.extract smt-bounded

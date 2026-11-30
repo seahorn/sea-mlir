@@ -9,6 +9,7 @@ import argparse
 import itertools
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,7 @@ TYPICAL:
   arena-obligations.py out/rules.json --z3 $SEA_Z3            # report
   arena-obligations.py out/rules.json --emit-table lib/Expr/ArenaObligations.def
   arena-obligations.py out/rules.json --statuses   # the file's own, no z3
+  arena-obligations.py out/rules.json --check-table lib/Expr/ArenaObligations.def
   arena-obligations.py out/rules.json --only ne.diff --widths 1-4 --dump DIR
   arena-obligations.py edited.json --ignore-hash   # a hand-edited rule file
 
@@ -61,6 +63,7 @@ OUTPUT (stdout, key: value):
   obligation: <id> <name> <status> instances=<n> [why=arity<=A ...]
   discharge: <smt-bounded>/<programs> (<percent>%) failed=<n> unknown=<n>
     vacuous=<n> unsupported=<n>
+  table: current | <problem> ... (--check-table; exit 1 on a problem)
   status: <id> <name> <status recorded in the rule file> | stale (...)
     (--statuses; stale: the recorded hash is not the canonical one)
 EXIT: 0 every rule smt-bounded (or --statuses / --report-only); 1 some rule
@@ -1030,6 +1033,34 @@ def fnv(data):
     return "fnv1a64:%016x" % h
 
 
+ROW = re.compile(r'^\{"([^"]+)", "(fnv1a64:[0-9a-f]{16})", "([a-z-]+)"\},$')
+
+
+def check_table(path, progs, premises, machine):
+    """0 if the table at path is current for the programs, else 1 with one
+    line per problem."""
+    rows, bad = set(), []
+    with open(path) as f:
+        for k, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith("//"):
+                continue
+            m = ROW.match(line)
+            if not m:
+                bad.append("line %d: not a row of name, hash, status: %s" % (k, line))
+                continue
+            rows.add((m.group(1), m.group(2)))
+    want = {(r["name"], fnv(canon(r, premises, machine))) for r in progs}
+    for name, h in sorted(want - rows):
+        bad.append("no row for %s %s (regenerate with --emit-table)" % (name, h))
+    for name, h in sorted(rows - want):
+        bad.append("a row for no program: %s %s" % (name, h))
+    for b in bad:
+        print("table: %s" % b)
+    print("table: %s" % ("current" if not bad else "%d problem(s)" % len(bad)))
+    return 1 if bad else 0
+
+
 def parse_widths(s):
     out = []
     for part in s.split(","):
@@ -1116,6 +1147,13 @@ def main(argv=None):
     ap.add_argument("--only", action="append", default=[], metavar="NAME")
     ap.add_argument("--emit-table", metavar="FILE")
     ap.add_argument("--statuses", action="store_true")
+    ap.add_argument(
+        "--check-table",
+        metavar="FILE",
+        help="check a status table (lib/Expr/ArenaObligations.def) against "
+        "the rule file: well-formed rows (fnv1a64:<16 hex digits>), a row for "
+        "every program's canonical hash, no row for another; no z3",
+    )
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--dump", metavar="DIR")
     ap.add_argument(
@@ -1142,6 +1180,8 @@ def main(argv=None):
     progs = [r for r in o["rules"] if r["kind"] in ("program", "lemma")]
     if a.only:
         progs = [r for r in progs if r["name"] in a.only]
+    if a.check_table:
+        return check_table(a.check_table, progs, premises, o["machine"])
     if a.statuses:
         # a status whose hash is not the program's canonical one is stale
         for r in progs:
