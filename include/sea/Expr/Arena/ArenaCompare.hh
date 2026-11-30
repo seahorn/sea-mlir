@@ -51,10 +51,11 @@ struct Comparison {
   Expr baseOut;
   ArenaRun arena;
   /// identical: the same Expr; ac-order: equal modulo the order of AC
-  /// arguments, of the sides of `=`, and linear equations up to sign;
-  /// order-cascade: not so, but the arena re-run on each output (fresh
-  /// order keys, to its fixpoint) makes them so (the difference follows
-  /// from term order alone); differ: none of these; log-error: a file of
+  /// arguments, of the sides of `=`, and linear equations up to sign
+  /// (decided by equal AC hashes, acHash); order-cascade: not so, but the
+  /// arena re-run on each output (fresh order keys, to its fixpoint) makes
+  /// them so, by the same hash (the difference follows from term order
+  /// alone); differ: none of these; log-error: a file of
   /// the log prefix could not be written (nothing compared)
   std::string verdict;
   rwbench::OpCounts arenaAfter;

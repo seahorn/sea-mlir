@@ -103,7 +103,8 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   rwbench.rule: <name> <n>; rwbench.max-rss-kb: <n> (whole process)
 --arena: one run of each rewriter (the arena BV slice of Machine.hh, the
   current rewriter as above) and, instead of the lines above:
-  arena.verdict: identical|ac-order|differ   (outputs modulo AC / = order)
+  arena.verdict: identical|ac-order|order-cascade|differ|log-error
+                                  (outputs modulo AC / = order, by hash)
   arena.base-seconds / arena-seconds: <s> ... (coarse; import, rewrite, export)
   arena.arena-fired: <n> calls= rounds= merged= woken= rows=
   arena.dag-before / dag-base / dag-arena: <n> edges=<m>

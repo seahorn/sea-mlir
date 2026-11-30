@@ -1145,8 +1145,8 @@ the step's `class` field if it has one, else the label's first
 dot-separated component when that is a class name (`eval.fold` is `eval`,
 `ac(bvadd).sort` is `ac` with parameter `bvadd`), else `RULE_TABLE`, a map
 from labels to classes that P3 fills for the rewriter's rule names. A label
-with no class fails `e.rule-unknown`, and a class not implemented yet fails
-`e.rule-unimplemented`, unless the label is given to `--allow-unchecked`.
+with no class fails `e.rule-unknown`, unless the label is given to
+`--allow-unchecked`.
 Then the step is trusted, counted in `unchecked:`, and the verdict is
 `partial`.
 
@@ -1366,8 +1366,8 @@ Which rules fit the instruction set:
 - On the corpus sample below, builtins made 75% of the firings (23.5k of
   31.4k), nearly all `bv.ac.and`, `bool.and`, `bv.eq.linear`,
   `add.normalize`, `bool.or`. Each is decided by a class (`ac(op)`, `lin`,
-  `slice`), which is the kind of builtin the matching-machine design
-  allows, so this is not the "machine is a wrapper" case.
+  `slice`), a procedure whose result a checker class decides without the
+  procedure, so this is not the "machine is a wrapper" case.
 
 Guards that resisted the vocabulary, and why:
 
@@ -1471,7 +1471,8 @@ The entanglements of schedule and rules, as met in the port:
 6. Priority as position. The table order is the port policy, and it
    copies the if-chain, including SeaM-before-BvRules for ite. Only (4)
    is declared as required; whether any other order changes a normal form
-   is not tested (the two-policy lint of the scheduler design is not built).
+   is not tested (a lint that runs two policies with permuted free
+   priorities and compares normal forms modulo AC is not built).
 
 ### Log and checker
 
@@ -1490,6 +1491,14 @@ argument classes) among defined nodes, which is matching the right-hand
 side against b by congruence; `result` must be in b's class; the node
 registers must equal `bind` by class. The step's class runs as well: it is
 the soundness check of the rule. With `--no-programs` only classes run.
+A program step needs `bind`, and its length must be one more than the
+largest node register the left-hand side writes. Under `--rules` a step
+without `rid` is not replayed and is counted in `programs: ... unchecked=`.
+The rule file's `search` flag is not trusted: only `nsame`, `notop`,
+`opin2` and `keylt` are skipped; the flag on another instruction fails
+`e.program`. An `e` step whose patch would make a cycle (b reaches a through
+the current structure, as in `x = x + 0`) fails `e.cycle`; the class checks
+refuse a cycle they meet as well.
 
 A rejected candidate leaves no steps, so node ids in a log have gaps (the
 `speculation` scenario of `arena-check.test` has them); the checker needs
@@ -1540,9 +1549,10 @@ a class of its own if more rules refute equations by divisibility.
 ### Comparison with the current rewriter
 
 Verdicts (`ArenaCompare.hh`): `identical` (the same Expr), `ac-order`
-(equal modulo the order of AC arguments, of the sides of `=`, and linear
-equations up to sign), `order-cascade` (not so, but both outputs become so
-after the arena re-runs on each with fresh keys), `differ`. For `differ`
+(equal by hash, `acHash`, modulo the order of AC arguments, of the sides of
+`=`, and linear equations up to sign), `order-cascade` (not so, but both
+outputs become so by hash after the arena re-runs on each with fresh keys),
+`differ`. For `differ`
 each rewriter runs on the other's output and the firings are listed.
 
 Synthetic families (`sea-rewrite-bench --arena`):
@@ -1645,6 +1655,7 @@ and by `mk` when an argument's sort is unknown.
 - `mkShared`'s scan on high-fanout arguments (above).
 - AC order is not stable under re-import (above); a structural order key
   (from the term, not its history) would make normal forms canonical.
-- The schedule facts are declared, not checked; the two-policy lint is
-  not built.
+- The schedule facts are declared, not checked; a lint that runs two policies
+  with permuted free priorities and compares normal forms modulo AC is not
+  built.
 - `(as const ...)` in the checker's reader.
