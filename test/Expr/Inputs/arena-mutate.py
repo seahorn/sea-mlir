@@ -30,7 +30,7 @@ reject for one reason, or (cong-ok, merge-top-down) accept:
   q-dead         an x of q's last output root (unused) before q
   after-q        a d step after q
   fact-future    the e step's hint is a later fact id
-  rule-unimpl    the e step's rule is ac.x (class ac without its operator)
+  rule-noparam the e step's rule is ac.x (class ac without its operator)
   bad-width      before q: a bvadd of sort bv4 over two bv8 numerals
   cong-ok        after the e step: a new node ~1 and an e by `cong` that
                  says it equals ~(-1 + 2) (true by congruence; the new node
@@ -146,7 +146,7 @@ def main():
         )
     elif what == "fact-future":
         e["hints"] = [e["id"] + 1]
-    elif what == "rule-unimpl":
+    elif what == "rule-noparam":
         e["rule"] = "ac.x"
     elif what == "bad-width":
         recs[iq:iq] = [

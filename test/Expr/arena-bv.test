@@ -72,6 +72,19 @@ PADV: error: [e.program]
 RUN: %{mut} %t/bytes.log rid > %t/p-rid.log
 RUN: not %{chk} %t/p-rid.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/bytes.rules.json | FileCheck %s --check-prefix=PRID
 PRID: error: [e.rule-id]
+// a program step without bind, with its bind cut short, without rule ids
+// (counted as unchecked), and a rule file that marks a checked instruction
+// as search-only
+RUN: %{mut} %t/bytes.log nobind > %t/p-nobind.log
+RUN: not %{chk} %t/p-nobind.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/bytes.rules.json | FileCheck %s --check-prefix=NOBIND
+NOBIND: error: [e.program] {{.*}} a program step needs bind
+RUN: %{mut} %t/bytes.log norid > %t/p-norid.log
+RUN: %{chk} %t/p-norid.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/bytes.rules.json | FileCheck %s --check-prefix=NORID
+NORID: programs: replayed=0 builtin=0 unchecked={{[1-9][0-9]*}}
+RUN: %{mut} %t/bytes.log search %t/bytes.rules.json %t/search.json > %t/search.log
+RUN: not %{chk} %t/search.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/search.json | FileCheck %s --check-prefix=SEARCH
+SEARCH: error: [e.program] {{.*}} search flag on a checked instruction
+
 RUN: sed 's/bv.zext.num/bv.zext.nuM/' %t/bytes.rules.json > %t/tampered.json
 RUN: not %{chk} %t/bytes.log --input %t/bytes.in.smt2 --output %t/bytes.out.smt2 --rules %t/tampered.json | FileCheck %s --check-prefix=HASH
 HASH: error: [rules.hash]

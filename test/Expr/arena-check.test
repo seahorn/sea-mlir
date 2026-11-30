@@ -112,9 +112,9 @@ AFTERQ: error: [log.order] line {{[0-9]+}} d {{[0-9]+}}: a step after q (line
 RUN: %{mut} %t/m.log fact-future > %t/fact.log
 RUN: not %{chk} %t/fact.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=FACT
 FACT: error: [e.fact] line {{[0-9]+}} e 0: hint 1 is not an earlier fact
-RUN: %{mut} %t/m.log rule-unimpl > %t/unimpl.log
-RUN: not %{chk} %t/unimpl.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=UNIMPL
-UNIMPL: error: [e.ac] line {{[0-9]+}} e 0: rule ac.x [ac]: class ac needs its operator: ac(<op>)
+RUN: %{mut} %t/m.log rule-noparam > %t/noparam.log
+RUN: not %{chk} %t/noparam.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=NOPARAM
+NOPARAM: error: [e.ac] line {{[0-9]+}} e 0: rule ac.x [ac]: class ac needs its operator: ac(<op>)
 
 // a bit-vector operator whose result width is not its arguments' (a forged
 // log mixing widths could make an unsat input true)
@@ -168,6 +168,30 @@ RUN: %{status} 0 %python %sea_src_root/utils/arena-check.py -h
 RUN: %{status} 2 %python %sea_src_root/utils/arena-check.py --bogus
 RUN: %{status} 2 %python %sea_src_root/utils/arena-check.py
 RUN: %{status} 2 %python %sea_src_root/utils/arena-check.py %t/no-such.log --unbound
+
+// a sound step that makes a cycle in the current structure (x = x + 0:
+// patching x to x + 0 points the sum at itself) is rejected, not looped on
+RUN: echo '{"t":"arena","version":1}' > %t/cyc.log
+RUN: echo '{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}' >> %t/cyc.log
+RUN: echo '{"t":"d","id":1,"op":"num","sort":"bv8","val":"0","args":[]}' >> %t/cyc.log
+RUN: echo '{"t":"d","id":2,"op":"bvadd","sort":"bv8","args":[0,1]}' >> %t/cyc.log
+RUN: echo '{"t":"d","id":3,"op":"bvadd","sort":"bv8","args":[2,1]}' >> %t/cyc.log
+RUN: echo '{"t":"e","id":0,"a":0,"b":2,"rule":"lin.add0","class":"lin","hints":[]}' >> %t/cyc.log
+RUN: echo '{"t":"e","id":1,"a":3,"b":0,"rule":"ac.x","class":"ac(bvadd)","hints":[]}' >> %t/cyc.log
+RUN: echo '{"t":"q","in":[3],"out":[0]}' >> %t/cyc.log
+RUN: not %{chk} %t/cyc.log --unbound | FileCheck %s --check-prefix=CYC
+CYC: error: [e.cycle] line 6 e 0: b 2 reaches a 0
+CYC: verdict: rejected
+
+// zero_extend of an argument of unknown width: e.slice, not a crash
+RUN: echo '{"t":"arena","version":1}' > %t/zx.log
+RUN: echo '{"t":"d","id":0,"op":"foo","opaque":true,"sort":"?","args":[]}' >> %t/zx.log
+RUN: echo '{"t":"d","id":1,"op":"zero_extend","sort":"bv16","args":[0]}' >> %t/zx.log
+RUN: echo '{"t":"d","id":2,"op":"atom","sort":"bv16","text":"y","args":[]}' >> %t/zx.log
+RUN: echo '{"t":"e","id":0,"a":1,"b":2,"rule":"slice.x","class":"slice","hints":[]}' >> %t/zx.log
+RUN: echo '{"t":"q","in":[1],"out":[2]}' >> %t/zx.log
+RUN: not %{chk} %t/zx.log --unbound | FileCheck %s --check-prefix=ZX
+ZX: error: [e.slice] {{.*}} zero_extend of an argument of unknown width
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

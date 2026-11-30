@@ -79,8 +79,8 @@ OUTPUT (stdout, `key: value` lines):
   error: [<kind>] line <n> <step>: <what differed>     (rejected)
   detail: <text>                    (rejected; optional lines)
 Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
-  e.dead e.fact e.sort e.rule-unknown e.rule-unimplemented e.cong e.eval
-  e.ac e.lin e.slice e.bool e.program e.rule-id rules.hash rules.format
+  e.dead e.fact e.sort e.rule-unknown e.cong e.eval
+  e.ac e.lin e.slice e.bool e.program e.rule-id e.cycle rules.hash rules.format
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out q.not-bool
   q.cycle
   input.parse output.parse internal.
@@ -899,6 +899,19 @@ class Checker:
             self.uses[ra] = []
 
     # ---- current structure ----------------------------------------------
+    def reaches(self, src, dst):
+        """dst is src or reachable from src through the current arguments."""
+        seen, stack = set(), [src]
+        while stack:
+            n = stack.pop()
+            if n == dst:
+                return True
+            if n in seen:
+                continue
+            seen.add(n)
+            stack.extend(self.cur[n])
+        return False
+
     def patch(self, a, b):
         """Every current use of a becomes a use of b (a ~ b is proved)."""
         ua = self.users[a]
@@ -1056,6 +1069,12 @@ class Checker:
                 self.fail("e.rule-id", "rule id %d is not in the rule file" % s.rid)
             rdef = self.rules[s.rid]
             names = [rdef["name"]] + list(rdef.get("labels", ()))
+            if s.cls is not None and rdef.get("class") and s.cls != rdef["class"]:
+                self.fail(
+                    "e.rule-id",
+                    "step class %s is not the class %s of rule %d (%s)"
+                    % (s.cls, rdef["class"], s.rid, rdef["name"]),
+                )
             if s.rule not in names:
                 self.fail(
                     "e.rule-id",
@@ -1072,21 +1091,16 @@ class Checker:
                 self.n_prog[rdef["kind"]] += 1
             else:
                 self.n_prog["unchecked"] += 1
-        elif s.rid is not None:
+        elif s.rid is not None or self.rules is not None:
             self.n_prog["unchecked"] += 1
         cls, param = rule_class(s, rdef)
-        check = RULE_CLASSES.get(cls, "unknown")
-        if check is None or check == "unknown":
+        check = RULE_CLASSES.get(cls)
+        if check is None:
             if s.rule not in self.allow:
-                if check == "unknown":
-                    self.fail(
-                        "e.rule-unknown",
-                        "rule %s has no rule class "
-                        "(--allow-unchecked %s trusts it)" % (s.rule, s.rule),
-                    )
                 self.fail(
-                    "e.rule-unimplemented",
-                    "rule %s: class %s is not implemented yet" % (s.rule, cls),
+                    "e.rule-unknown",
+                    "rule %s has no rule class "
+                    "(--allow-unchecked %s trusts it)" % (s.rule, s.rule),
                 )
             self.unchecked[s.rule] = self.unchecked.get(s.rule, 0) + 1
         else:
@@ -1098,6 +1112,12 @@ class Checker:
             self.by_class[cls] = self.by_class.get(cls, 0) + 1
         self.facts[s.id] = s.line
         self.union(s.a, s.b)
+        if self.reaches(s.b, s.a):
+            self.fail(
+                "e.cycle",
+                "b %d reaches a %d through the current structure: "
+                "patching a to b would make a cycle" % (s.b, s.a),
+            )
         self.patch(s.a, s.b)
         self.n["e"] += 1
 
@@ -1290,6 +1310,10 @@ def lookup(chk, head, args):
     return None if m is None else m
 
 
+# the instructions that only search (the checker reads the advice instead)
+SEARCH_OPS = ("nsame", "notop", "opin2", "keylt")
+
+
 def check_program(chk, s, rdef):
     """None if the step is an instance of the rule (a program run in check
     mode, a builtin's label), else what failed and detail lines."""
@@ -1301,6 +1325,21 @@ def check_program(chk, s, rdef):
         ):
             return ["a builtin binds its root only"]
         return None
+    if s.bind is None:
+        return ["a program step needs bind"]
+    want = 1
+    for ins in rdef["code"]:
+        if ins["i"] in ("mk", "mknum", "mkbool", "result"):
+            break
+        x = ins.get("x", [])
+        if ins["i"] == "arg":
+            want = max(want, x[1] + 1)
+        elif ins["i"] in ("argi", "elem"):
+            want = max(want, x[2] + 1)
+    if len(s.bind) != want:
+        return [
+            "the program binds %d node registers, the step %d" % (want, len(s.bind))
+        ]
     N = [None] * NODE_REGS
     I = [None] * INT_REGS
     L = [None] * LIST_REGS
@@ -1319,8 +1358,10 @@ def check_program(chk, s, rdef):
 
     for pc, ins in enumerate(rdef["code"]):
         op, x = ins["i"], ins.get("x", [])
-        if ins.get("search"):
+        if op in SEARCH_OPS:
             continue
+        if ins.get("search"):
+            return bad(pc, ins, "search flag on a checked instruction")
         try:
             if op == "op":
                 if chk.op[N[x[0]]] != ins["op"]:
@@ -1462,8 +1503,7 @@ def check_program(chk, s, rdef):
         return ["the program has no result"]
     if ai != len(adv):
         return ["advice left over: %d of %d values read" % (ai, len(adv))]
-    nregs = len(s.bind or ())
-    for k in range(nregs):
+    for k in range(len(s.bind)):
         if N[k] is None or chk.find(N[k]) != chk.find(s.bind[k]):
             return ["register n%d is %s, bind says %d" % (k, N[k], s.bind[k])]
     return None
@@ -1542,11 +1582,19 @@ def check_ac(chk, s, op):
         return c if isinstance(c, int) and not isinstance(c, bool) else None
 
     def flat(n):
-        out, stack = [], [n]
+        # a node on the path of its own flattening is a cycle in the
+        # current structure (the e.cycle check should have refused it)
+        out, stack, onpath = [], [(n, False)], set()
         while stack:
-            x = stack.pop()
-            if chk.op[x] == op:
-                stack.extend(reversed(chk.cur[x]))
+            x, leave = stack.pop()
+            if leave:
+                onpath.discard(x)
+            elif chk.op[x] == op:
+                if x in onpath:
+                    chk.fail("e.cycle", "node %d is its own argument" % x)
+                onpath.add(x)
+                stack.append((x, True))
+                stack.extend((y, False) for y in reversed(chk.cur[x]))
             else:
                 out.append(x)
         return out
@@ -1647,6 +1695,7 @@ def lin_form(chk, n, w, memo):
     leaf of coefficient 1."""
     m = (1 << w) - 1
     stack = [(n, False)]
+    opened = set()
     while stack:
         x, done = stack.pop()
         if x in memo:
@@ -1663,6 +1712,9 @@ def lin_form(chk, n, w, memo):
             memo[x] = ({chk.find(x): (1, x)}, 0)
             continue
         if not done:
+            if x in opened:
+                chk.fail("e.cycle", "node %d is its own argument" % x)
+            opened.add(x)
             stack.append((x, True))
             stack.extend((y, False) for y in args if y not in memo)
             continue
@@ -1842,8 +1894,10 @@ def segments(chk, n, memo):
         hi, lo = chk.param[n]
         r = seg_cut(segments(chk, args[0], memo), hi, lo)
     elif op in ("zero_extend", "sign_extend"):
-        inner = segments(chk, args[0], memo)
         wx = node_width(chk, args[0])
+        if w is None or wx is None:
+            chk.fail("e.slice", "%s of an argument of unknown width" % op)
+        inner = segments(chk, args[0], memo)
         if op == "zero_extend":
             r = [("k", 0, w - wx)] + inner
         else:

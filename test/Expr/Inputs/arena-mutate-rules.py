@@ -15,6 +15,12 @@ Usage: arena-mutate-rules.py <log> <mutation> [args]  (the log on stdout)
   adv           the first e step with advice gets advice + 1 in its first
                 slot
   rid           the first e step with a rule id names the next rule
+  nobind        the first e step with a bind loses it
+  norid         every e step loses its rule id
+  search <rules.json> <out.json>
+                the rule file with the first op instruction of the first
+                rule program marked search, written to <out.json>, the log
+                header's hash made its hash
   forge-ite     a new e step before the first ite step: ite(c, t, e) = e by
                 rule ite.false (false when c is true and t is not e)
   weaken <rules.json> <out.json>
@@ -73,6 +79,26 @@ def main():
     elif what == "rid":
         _, r = first(lambda r: "rid" in r)
         r["rid"] += 1
+    elif what == "nobind":
+        _, r = first(lambda r: "bind" in r)
+        del r["bind"]
+    elif what == "norid":
+        for r in recs:
+            if r.get("t") == "e":
+                r.pop("rid", None)
+    elif what == "search":
+        rules = json.load(open(sys.argv[3]))
+        used = {r["rid"] for r in recs if r.get("t") == "e" and "rid" in r}
+        for rd in rules["rules"]:
+            if rd["id"] in used and rd.get("kind") != "builtin":
+                next(i for i in rd["code"] if i["i"] == "op")["search"] = True
+                break
+        else:
+            raise SystemExit("mutate: no rule program in use")
+        data = (json.dumps(rules, separators=(",", ":")) + "\n").encode()
+        with open(sys.argv[4], "wb") as f:
+            f.write(data)
+        recs[0]["rules"] = fnv(data)
     elif what in ("forge-ite", "weaken"):
         rules = json.load(open(sys.argv[3] if what == "weaken" else sys.argv[3]))
         rid = next(x["id"] for x in rules["rules"] if x["name"] == "ite.false")
