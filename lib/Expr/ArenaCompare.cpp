@@ -171,20 +171,21 @@ uint64_t acHash(const Expr &root) {
 }
 
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
-              const std::string &logPrefix) {
+              const std::string &logPrefix, rw::Policy policy, bool checkGain) {
+  const rw::RuleSet &rules = rw::rulesFor(policy);
   std::string logText;
   std::unique_ptr<llvm::raw_string_ostream> logOs;
   if (!logPrefix.empty()) {
     if (!writeQuery(efac, root, logPrefix + ".in.smt2"))
       return false;
-    if (!writeText(logPrefix + ".rules.json", rw::bvSlice().json()))
+    if (!writeText(logPrefix + ".rules.json", rules.json()))
       return false;
     logOs = std::make_unique<llvm::raw_string_ostream>(logText);
   }
   Arena A;
   std::unique_ptr<ArenaLog> log;
   if (logOs)
-    log = std::make_unique<ArenaLog>(*logOs, rw::bvSlice().hash());
+    log = std::make_unique<ArenaLog>(*logOs, rules.hash());
   {
     ExprBridge B(A, efac);
     if (log) {
@@ -196,8 +197,9 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
     r.importSeconds = t.seconds();
     r.before = rw::coneCounters(A);
     t.restart();
-    rw::PortScheduler sched;
-    rw::Rewriter R(A, rw::bvSlice(), sched);
+    std::unique_ptr<rw::Scheduler> sched = rw::makeScheduler(policy);
+    rw::Rewriter R(A, rules, *sched);
+    R.setCheckGain(checkGain);
     R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
     R.setFireLimit(100 * uint64_t(A.size()) + 1000000);
     R.run();
@@ -232,14 +234,24 @@ rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e) {
 
 Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
                    const Expr &root, const SeaMOptions &opts,
-                   const std::string &logPrefix) {
+                   const std::string &logPrefix, rw::Policy policy,
+                   bool checkGain) {
   Comparison c;
+  c.policy = policy;
   c.base = rwbench::run(efac, bases, root, 1, &c.baseOut, opts);
-  if (!runArena(efac, root, c.arena, logPrefix)) {
+  if (!runArena(efac, root, c.arena, logPrefix, policy, checkGain)) {
     c.verdict = "log-error"; // the message is on stderr; nothing to compare
     return c;
   }
   c.arenaAfter = rwbench::opCounts(c.arena.out);
+  if (policy != rw::Policy::Port) {
+    ArenaRun port;
+    runArena(efac, root, port);
+    c.portCone = port.after;
+    c.vsPort = port.out == c.arena.out                   ? "identical"
+               : acHash(port.out) == acHash(c.arena.out) ? "ac-order"
+                                                         : "differ";
+  }
   c.baseCone = coneCountersOf(efac, c.baseOut);
   if (c.verdict.empty())
     c.verdict = c.baseOut == c.arena.out                   ? "identical"
@@ -247,7 +259,7 @@ Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
                                                            : "differ";
   {
     ArenaRun again;
-    runArena(efac, c.arena.out, again);
+    runArena(efac, c.arena.out, again, "", policy);
     c.fixpointFired = again.stats.fired;
     c.fixpointRules = again.stats.perRule;
   }
@@ -256,7 +268,7 @@ Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
   auto settle = [&](Expr e, unsigned &runs) {
     for (runs = 0; runs < 8; ++runs) {
       ArenaRun r;
-      runArena(efac, e, r);
+      runArena(efac, e, r, "", policy);
       if (r.stats.fired == 0)
         break;
       e = r.out;
@@ -277,16 +289,20 @@ Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
     for (const auto &kv : onA.stats.rules)
       c.baseOnArena[kv.getKey().str()] = kv.getValue();
     ArenaRun onB;
-    runArena(efac, c.baseOut, onB);
+    runArena(efac, c.baseOut, onB, "", policy);
     c.arenaOnBase = onB.stats.perRule;
   }
   return c;
 }
 
 void print(llvm::raw_ostream &os, const Comparison &c, llvm::StringRef p) {
+  if (c.policy != rw::Policy::Port)
+    os << p << "policy: " << rw::policyName(c.policy) << "\n";
   os << p << "verdict: " << c.verdict << "\n";
   if (c.verdict == "log-error")
     return;
+  if (!c.vsPort.empty())
+    os << p << "vs-port: " << c.vsPort << "\n";
   os << p << "base-seconds: " << secs(c.base.median())
      << " fired=" << c.base.stats.rulesFired
      << " calls=" << c.base.stats.ruleCalls << "\n";
@@ -317,13 +333,30 @@ void print(llvm::raw_ostream &os, const Comparison &c, llvm::StringRef p) {
      << " edges=" << c.arenaAfter.edges << "\n";
   auto cone = [&](const char *k, const rw::ConeCounters &x) {
     os << p << k << ": nodes=" << x.nodes << " edges=" << x.edges
-       << " adders=" << x.adders << " shared-sums=" << x.sharedSums << "\n";
+       << " adders=" << x.adders << " shared-sums=" << x.sharedSums
+       << " max-arity=" << x.maxArity << " cost=" << x.cost << "\n";
   };
   cone("cone-before", c.arena.before);
   cone("cone-base", c.baseCone);
   cone("cone-arena", c.arena.after);
+  if (!c.vsPort.empty())
+    cone("cone-port", c.portCone);
   for (const auto &kv : c.arena.stats.perRule)
     os << p << "rule: " << kv.first << " " << kv.second << "\n";
+  const rw::RewriteStats &st = c.arena.stats;
+  if (st.costed || st.gainChecks) {
+    os << p << "costed: " << st.costed << " gain=" << st.gainTotal
+       << " gain-checks=" << st.gainChecks << " group-phases=" << st.groupPhases
+       << " groups-proposed=" << st.groupsProposed
+       << " groups-fired=" << st.groupsFired << " over-budget=" << st.overBudget
+       << "\n";
+    for (const auto &kv : st.perRuleRejected)
+      os << p << "rule-rejected: " << kv.first << " " << kv.second << "\n";
+    for (const auto &kv : st.perRuleTie)
+      os << p << "rule-tie: " << kv.first << " " << kv.second << "\n";
+    for (const auto &kv : st.perRuleNegative)
+      os << p << "rule-negative: " << kv.first << " " << kv.second << "\n";
+  }
   for (const auto &kv : c.base.stats.rules)
     os << p << "base-rule: " << kv.getKey() << " " << kv.getValue() << "\n";
   for (const auto &[k, v] : c.baseOnArena)

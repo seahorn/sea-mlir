@@ -20,7 +20,11 @@
 
 #include "sea/Expr/Arena/Machine.hh"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+
 #include <algorithm>
+#include <cstring>
 
 namespace expr {
 namespace arena {
@@ -51,17 +55,25 @@ bool keyLess(const Arena &A, NodeId a, NodeId b) {
   return A.orderKey(a) < A.orderKey(b);
 }
 
-/// The arguments of \p n with those of operator \p op opened one level.
-void flatten1(const Arena &A, NodeId n, Op op,
-              llvm::SmallVectorImpl<NodeId> &flat) {
+/// The arguments of \p n with those of operator \p op opened one level;
+/// with \p privateOnly only those of fanout 1 (n is their one user: they
+/// die with it, so opening them never raises cost). Returns the number of
+/// op arguments left closed.
+unsigned flatten1(const Arena &A, NodeId n, Op op,
+                  llvm::SmallVectorImpl<NodeId> &flat,
+                  bool privateOnly = false) {
+  unsigned closed = 0;
   for (NodeId a : A.args(n)) {
-    if (A.op(a) == op) {
+    if (A.op(a) == op && privateOnly && A.fanout(a) != 1)
+      ++closed, flat.push_back(a);
+    else if (A.op(a) == op) {
       auto aa = A.args(a);
       flat.append(aa.begin(), aa.end());
     } else {
       flat.push_back(a);
     }
   }
+  return closed;
 }
 
 /// op(args) unless that is \p n's own structure (no firing): out stays none.
@@ -87,16 +99,14 @@ void witness(Firing &f, llvm::ArrayRef<Term> terms) {
 /// numerals folded (last, dropped if the unit), a zero (or bvor's all-ones)
 /// absorbs, sorted by order key, duplicates dropped (bvand, bvor), equal
 /// pairs cancel (bvxor). Class ac(op).
-bool acBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
-               const char *&label) {
-  (void)label;
+bool acImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
   Arena &A = M.arena();
   const Op op = A.op(n);
   const unsigned w = M.widthOf(n);
   if (!w)
     return false;
   llvm::SmallVector<NodeId, 8> flat;
-  flatten1(A, n, op, flat);
+  const bool closed = flatten1(A, n, op, flat, privateOnly) != 0;
   mpz_class acc, v;
   bool haveNum = false;
   llvm::SmallVector<Term, 8> terms;
@@ -155,23 +165,33 @@ bool acBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   }
   if (!build(M, n, op, args, out))
     return false;
-  witness(f, terms);
+  if (!closed) // a closed argument is no position of the flattened list
+    witness(f, terms);
   return true;
+}
+bool acBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+               const char *&label) {
+  (void)label;
+  return acImpl(M, n, out, f, false);
+}
+/// acBuiltin opening only private arguments (fanout 1).
+bool acPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                      const char *&label) {
+  (void)label;
+  return acImpl(M, n, out, f, true);
 }
 
 /// bvadd (SeaMRules.hh, add, with simplify): one level flattened, numerals
 /// folded mod 2^w (last, dropped if 0), the terms sorted by order key.
 /// Class ac(bvadd). Not ported: registered bases first; the ite pull of a
 /// pointer sum (no pointer at the boundary).
-bool addBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
-                const char *&label) {
-  (void)label;
+bool addImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
   Arena &A = M.arena();
   const unsigned w = M.widthOf(n);
   if (!w)
     return false;
   llvm::SmallVector<NodeId, 8> flat;
-  flatten1(A, n, Op::BAdd, flat);
+  const bool closed = flatten1(A, n, Op::BAdd, flat, privateOnly) != 0;
   mpz_class sum(0L), v;
   llvm::SmallVector<Term, 8> terms;
   for (size_t i = 0; i < flat.size(); ++i) {
@@ -195,23 +215,34 @@ bool addBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   }
   if (!build(M, n, Op::BAdd, args, out))
     return false;
-  witness(f, terms);
+  if (!closed)
+    witness(f, terms);
   return true;
+}
+bool addBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                const char *&label) {
+  (void)label;
+  return addImpl(M, n, out, f, false);
+}
+/// addBuiltin opening only private sums (fanout 1): CanonicalSums'
+/// SharedLeaf per node, kept current by fanout events.
+bool addPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                       const char *&label) {
+  (void)label;
+  return addImpl(M, n, out, f, true);
 }
 
 /// and / or (BvRules.hh, andOr): units dropped, a zero is the result, one
 /// level flattened, sorted by order key, duplicates dropped, x with !x gives
 /// the zero. Class ac(and) / ac(or).
-bool andOrBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
-                  const char *&label) {
-  (void)label;
+bool andOrImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
   Arena &A = M.arena();
   const Op op = A.op(n);
   const bool isAnd = op == Op::And;
   const Op unitOp = isAnd ? Op::True : Op::False,
            zeroOp = isAnd ? Op::False : Op::True;
   llvm::SmallVector<NodeId, 8> flat;
-  flatten1(A, n, op, flat);
+  const bool closed = flatten1(A, n, op, flat, privateOnly) != 0;
   llvm::SmallVector<Term, 8> terms;
   for (size_t i = 0; i < flat.size(); ++i) {
     if (A.op(flat[i]) == zeroOp) {
@@ -245,8 +276,19 @@ bool andOrBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
     args.push_back(t.n);
   if (!build(M, n, op, args, out))
     return false;
-  witness(f, terms);
+  if (!closed)
+    witness(f, terms);
   return true;
+}
+bool andOrBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                  const char *&label) {
+  (void)label;
+  return andOrImpl(M, n, out, f, false);
+}
+bool andOrPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                         const char *&label) {
+  (void)label;
+  return andOrImpl(M, n, out, f, true);
 }
 
 /// extract(h, l, concat(...)) (BvRules.hh, extract): the parts that overlap
@@ -360,6 +402,10 @@ NodeId sumOf(Machine &M, llvm::SmallVector<NodeId, 4> terms, const mpz_class &d,
   return M.mk(Op::BAdd, terms);
 }
 
+bool eqLinearTail(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
+                  const mpz_class &ca, llvm::SmallVectorImpl<NodeId> &Bs,
+                  const mpz_class &cb, NodeId &out, const char *&label);
+
 /// a = b with a side a sum or a numeral (BvRules.hh, eq: bv.eq.linear and
 /// the low-zero refutations). Class lin.
 bool eqLinearBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
@@ -393,6 +439,16 @@ bool eqLinearBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   };
   collect(a, As, ca);
   collect(b, Bs, cb);
+  return eqLinearTail(M, n, As, ca, Bs, cb, out, label);
+}
+
+bool eqLinearTail(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
+                  const mpz_class &ca, llvm::SmallVectorImpl<NodeId> &Bs,
+                  const mpz_class &cb, NodeId &out, const char *&label) {
+  Arena &A = M.arena();
+  const NodeId a = A.arg(n, 0), b = A.arg(n, 1);
+  const unsigned w = M.widthOf(a);
+  mpz_class v;
   auto less = [&](NodeId x, NodeId y) { return keyLess(A, x, y); };
   std::stable_sort(As.begin(), As.end(), less);
   std::stable_sort(Bs.begin(), Bs.end(), less);
@@ -450,6 +506,264 @@ bool eqLinearBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   out = M.mk(Op::Eq, {l, r});
   return true;
 }
+
+/// The leaves (no sum, no numeral) of \p e read through nested sums; false
+/// when there are more than \p cap (a budget: the rule then does nothing).
+bool sumLeaves(const Arena &A, NodeId e, llvm::DenseSet<uint32_t> &out,
+               size_t cap) {
+  llvm::SmallVector<NodeId, 16> stack{e};
+  llvm::DenseSet<uint32_t> seen;
+  while (!stack.empty()) {
+    NodeId x = stack.pop_back_val();
+    if (!seen.insert(x.v).second)
+      continue;
+    if (A.op(x) == Op::BAdd) {
+      for (NodeId y : A.args(x))
+        stack.push_back(y);
+    } else if (A.op(x) != Op::Num) {
+      out.insert(x.v);
+      if (out.size() > cap)
+        return false;
+    }
+  }
+  return true;
+}
+
+/// bv.eq.linear read through nested sums ("virtual flattening",
+/// docs/design/Arena.md, "P4a: DAG-aware scheduler"): after the one-level
+/// cancellation, a sum term of either side is opened (recursively) only if
+/// its leaves meet the other side's; the equation is then built directly,
+/// one lin step, without materializing a flattened sum. Nothing to do when
+/// no term needs opening (the one-level rule's case). Class lin.
+bool eqLinearDeepBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                         const char *&label) {
+  (void)f;
+  constexpr size_t kLeafBudget = 64; // per side; over it: nothing to do
+  Arena &A = M.arena();
+  const NodeId a = A.arg(n, 0), b = A.arg(n, 1);
+  if (A.op(a) != Op::BAdd && A.op(b) != Op::BAdd)
+    return false;
+  const unsigned w = M.widthOf(a);
+  if (!w)
+    return false;
+  mpz_class v, ca(0L), cb(0L);
+  llvm::SmallVector<NodeId, 8> As, Bs;
+  auto top = [&](NodeId e, llvm::SmallVectorImpl<NodeId> &t, mpz_class &c) {
+    auto one = [&](NodeId x) {
+      if (M.numVal(x, v))
+        c = c + v;
+      else
+        t.push_back(x);
+    };
+    if (A.op(e) == Op::BAdd)
+      for (NodeId x : A.args(e))
+        one(x);
+    else
+      one(e);
+  };
+  top(a, As, ca);
+  top(b, Bs, cb);
+  // the one-level cancellation (by node identity)
+  llvm::SmallVector<NodeId, 8> A1, B1;
+  {
+    llvm::DenseMap<uint32_t, int> cnt;
+    for (NodeId x : Bs)
+      ++cnt[x.v];
+    for (NodeId x : As) {
+      auto it = cnt.find(x.v);
+      if (it != cnt.end() && it->second > 0)
+        --it->second;
+      else
+        A1.push_back(x);
+    }
+    llvm::DenseMap<uint32_t, int> cntA;
+    for (NodeId x : As)
+      ++cntA[x.v];
+    for (NodeId x : Bs) {
+      auto it = cntA.find(x.v);
+      if (it != cntA.end() && it->second > 0)
+        --it->second;
+      else
+        B1.push_back(x);
+    }
+  }
+  llvm::DenseSet<uint32_t> la, lb;
+  for (NodeId x : A1)
+    if (!sumLeaves(A, x, la, kLeafBudget))
+      return false;
+  for (NodeId x : B1)
+    if (!sumLeaves(A, x, lb, kLeafBudget))
+      return false;
+  llvm::DenseSet<uint32_t> common;
+  for (uint32_t x : la)
+    if (lb.count(x))
+      common.insert(x);
+  if (common.empty())
+    return false;
+  bool opened = false;
+  // a term: kept, or (a sum whose leaves meet the common ones) opened
+  auto meets = [&](NodeId x) {
+    llvm::DenseSet<uint32_t> l;
+    sumLeaves(A, x, l, ~size_t(0));
+    for (uint32_t y : l)
+      if (common.count(y))
+        return true;
+    return false;
+  };
+  auto open = [&](llvm::ArrayRef<NodeId> in, llvm::SmallVectorImpl<NodeId> &t,
+                  mpz_class &c) {
+    llvm::SmallVector<NodeId, 16> stack(in.rbegin(), in.rend());
+    while (!stack.empty()) {
+      NodeId x = stack.pop_back_val();
+      if (M.numVal(x, v)) {
+        c = c + v;
+      } else if (A.op(x) == Op::BAdd && meets(x)) {
+        opened = true;
+        auto xs = A.args(x);
+        for (size_t i = xs.size(); i-- > 0;)
+          stack.push_back(xs[i]);
+      } else {
+        t.push_back(x);
+      }
+    }
+  };
+  llvm::SmallVector<NodeId, 8> A2, B2;
+  open(A1, A2, ca);
+  open(B1, B2, cb);
+  if (!opened)
+    return false;
+  if (!eqLinearTail(M, n, A2, ca, B2, cb, out, label))
+    return false;
+  if (std::strcmp(label, "bv.eq.linear") == 0)
+    label = "bv.eq.linear-deep";
+  return true;
+}
+
+//===--------------------------------------------------------------------===//
+// a group rule: common pairs of sums
+//===--------------------------------------------------------------------===//
+
+/// add.extract (docs/design/Arena.md, "P4a: DAG-aware scheduler"): a pair
+/// of terms (x, y) that occurs in two or more sums of arity >= 3, or in one
+/// such sum and as a live sum x + y of its own, becomes one sum t = x + y,
+/// and each of those sums is rebuilt over t. Gain (k - 1) * w for k sums
+/// and a new t; k * w when t exists. Negative for one sum and no t: no
+/// per-root choice finds it. Proposes every such pair (budget: sums of at
+/// most groupArity arguments); the policy chooses among the overlaps.
+void extractPropose(Machine &M, const Budgets &bud,
+                    std::vector<GroupCandidate> &out, uint64_t &overBudget) {
+  Arena &A = M.arena();
+  std::vector<uint8_t> seen(A.size(), 0);
+  std::vector<NodeId> stack, sums;
+  for (unsigned i = 0; i < A.numRoots(); ++i)
+    stack.push_back(A.root(i));
+  while (!stack.empty()) {
+    NodeId n = stack.back();
+    stack.pop_back();
+    if (seen[n.v])
+      continue;
+    seen[n.v] = 1;
+    if (A.op(n) == Op::BAdd)
+      sums.push_back(n);
+    for (NodeId a : A.args(n))
+      stack.push_back(a);
+  }
+  // a deterministic order: by order key
+  std::sort(sums.begin(), sums.end(),
+            [&](NodeId a, NodeId b) { return keyLess(A, a, b); });
+  using Pair = std::pair<uint32_t, uint32_t>;
+  llvm::DenseMap<Pair, llvm::SmallVector<NodeId, 4>> occ;
+  llvm::DenseMap<Pair, NodeId> provider;
+  std::vector<Pair> pairs; // first occurrence order
+  for (NodeId s : sums) {
+    llvm::SmallVector<NodeId, 8> t;
+    for (NodeId a : A.args(s))
+      if (A.op(a) != Op::Num)
+        t.push_back(a);
+    std::stable_sort(t.begin(), t.end(),
+                     [&](NodeId a, NodeId b) { return keyLess(A, a, b); });
+    t.erase(std::unique(t.begin(), t.end()), t.end());
+    if (A.arity(s) == 2 && t.size() == 2) {
+      provider.insert({{t[0].v, t[1].v}, s});
+      continue;
+    }
+    if (A.arity(s) < 3 || t.size() < 2)
+      continue;
+    if (t.size() > bud.groupArity) {
+      ++overBudget;
+      continue;
+    }
+    for (size_t i = 0; i < t.size(); ++i)
+      for (size_t j = i + 1; j < t.size(); ++j) {
+        Pair p{t[i].v, t[j].v};
+        auto &v = occ[p];
+        if (v.empty())
+          pairs.push_back(p);
+        v.push_back(s);
+      }
+  }
+  for (const Pair &p : pairs) {
+    const auto &v = occ[p];
+    const bool hasT = provider.count(p);
+    if (v.size() < 2 && !(hasT && v.size() == 1))
+      continue;
+    GroupCandidate g;
+    g.bind = {NodeId(p.first), NodeId(p.second)};
+    // a sum that is an argument of another sum of the group stays out (its
+    // replace would patch the other's new node)
+    llvm::DenseSet<uint32_t> inGroup;
+    for (NodeId s : v)
+      inGroup.insert(s.v);
+    for (NodeId s : v) {
+      bool nested = false;
+      for (auto [u, slot] : A.users(s)) {
+        (void)slot;
+        nested |= inGroup.count(u.v) != 0;
+      }
+      if (nested)
+        continue;
+      g.roots.push_back(s);
+      auto as = A.args(s);
+      g.snapshot.emplace_back(as.begin(), as.end());
+    }
+    if (g.roots.size() < 2 && !(hasT && g.roots.size() == 1))
+      continue;
+    out.push_back(std::move(g));
+  }
+}
+
+bool extractBuild(Machine &M, const GroupCandidate &g,
+                  llvm::SmallVectorImpl<NodeId> &outs) {
+  Arena &A = M.arena();
+  const NodeId x = g.bind[0], y = g.bind[1];
+  const NodeId t = M.mk(Op::BAdd, {x, y});
+  for (NodeId s : g.roots) {
+    llvm::SmallVector<NodeId, 8> rest, nums;
+    bool dx = false, dy = false;
+    for (NodeId a : A.args(s)) {
+      if (!dx && a == x)
+        dx = true;
+      else if (!dy && a == y)
+        dy = true;
+      else if (A.op(a) == Op::Num)
+        nums.push_back(a);
+      else
+        rest.push_back(a);
+    }
+    if (!dx || !dy)
+      return false;
+    // t among the terms by key (a new t has none yet: last), numerals last
+    auto at =
+        std::upper_bound(rest.begin(), rest.end(), t,
+                         [&](NodeId a, NodeId b) { return keyLess(A, a, b); });
+    rest.insert(at, t);
+    rest.append(nums.begin(), nums.end());
+    outs.push_back(M.mk(Op::BAdd, rest));
+  }
+  return true;
+}
+
+const GroupFns kExtract = {extractPropose, extractBuild};
 
 //===--------------------------------------------------------------------===//
 // the table
@@ -909,6 +1223,66 @@ RuleSet makeBvSlice() {
 
 const RuleSet &bvSlice() {
   static const RuleSet rs = makeBvSlice();
+  return rs;
+}
+
+namespace {
+RuleSet makeBvSliceDag() {
+  TableBuilder T;
+  T.rs = makeBvSlice();
+  auto facts = [&](Gate g, ArgPre p, const char *measure, int hashcons) {
+    RuleDef &r = T.rs.rules.back();
+    r.gate = g;
+    r.pre = p;
+    r.measure = measure;
+    r.needsHashcons = hashcons;
+  };
+  const uint64_t any = 0;
+  // AC normalization opening private arguments only: never raises cost (a
+  // private argument dies with its user); after the full flatten of each
+  // operator in the table, so the port order is kept where both apply
+  T.builtin("add.private", Op::BAdd, "ac(bvadd)", "add-private",
+            addPrivateBuiltin, {}, any, true);
+  facts(Gate::NeverRaises, ArgPre::KidsNormal, "nest", 0);
+  for (Op o : {Op::BMul, Op::BAnd, Op::BOr, Op::BXor}) {
+    std::string cls = std::string("ac(") + opInfo(o).name + ")";
+    T.builtin("bv.ac.private", o, cls.c_str(), "ac-private", acPrivateBuiltin,
+              {}, any, true);
+    facts(Gate::NeverRaises, ArgPre::KidsNormal, "nest", o != Op::BMul);
+  }
+  T.builtin("bool.private", Op::And, "ac(and)", "and-or-private",
+            andOrPrivateBuiltin, {}, any, true);
+  facts(Gate::NeverRaises, ArgPre::KidsNormal, "nest", 1);
+  T.builtin("bool.private", Op::Or, "ac(or)", "and-or-private",
+            andOrPrivateBuiltin, {}, any, true);
+  facts(Gate::NeverRaises, ArgPre::KidsNormal, "nest", 1);
+  // the linear equality read through nested sums: an enabler of cancellation
+  // without materialized flattening; cost-gated
+  T.builtin(
+      "bv.eq.linear-deep", Op::Eq, "lin", "eq-linear-deep", eqLinearDeepBuiltin,
+      {"bv.eq.linear-deep", "bv.eq.low-zero", "bv.eq.low-zero2"}, any, true);
+  facts(Gate::CostGated, ArgPre::Any, "size", 1);
+  // common pairs of sums: a group rule, cost-gated
+  {
+    RuleDef r;
+    r.name = "add.extract";
+    r.root = Op::BAdd;
+    r.cls = "ac(bvadd)";
+    r.group = &kExtract;
+    r.builtinName = "add-extract";
+    r.gate = Gate::CostGated;
+    r.pre = ArgPre::Any;
+    r.measure = "size";
+    r.needsHashcons = true;
+    T.rs.rules.push_back(std::move(r));
+  }
+  T.rs.finish();
+  return std::move(T.rs);
+}
+} // namespace
+
+const RuleSet &bvSliceDag() {
+  static const RuleSet rs = makeBvSliceDag();
   return rs;
 }
 

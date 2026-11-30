@@ -11,6 +11,7 @@
 
 #include "sea/Expr/Arena/Machine.hh"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
@@ -170,6 +171,14 @@ void RuleSet::finish() {
     v.clear();
   for (unsigned id = 0; id < rules.size(); ++id) {
     RuleDef &r = rules[id];
+    if (r.group) { // a multi-root rule: proposed by groups, not per node
+      if (!r.code.empty() || r.builtin)
+        fatalArena("rule", r.name + ": a group rule with a program");
+      if (r.labels.empty())
+        r.labels.push_back(r.name);
+      r.nodeRegs = 1;
+      continue;
+    }
     byOp[size_t(r.root)].push_back(id);
     if (r.builtin) {
       if (!r.code.empty())
@@ -319,7 +328,8 @@ std::string RuleSet::json() const {
               j.value(a);
           });
           j.attribute("hashcons", r.needsHashcons);
-          if (r.builtin) {
+          if (r.builtin || r.group) {
+            // a group rule is checked as a builtin: its label, its root
             j.attribute("kind", "builtin");
             j.attribute("builtin", r.builtinName);
             j.attributeArray("labels", [&] {
@@ -729,9 +739,164 @@ void Rewriter::flushFanoutEvents() {
   m_fanoutEvents.clear();
 }
 
+void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
+                          llvm::ArrayRef<NodeId> outs,
+                          llvm::ArrayRef<Firing> recs, const char *label,
+                          uint32_t before, int64_t gain) {
+  uint64_t costBefore = 0;
+  if (m_checkGain)
+    costBefore = coneCost(m_A, m_cost);
+  spec.commit(outs);
+  for (size_t i = 0; i < as.size(); ++i) {
+    const NodeId n = as[i], out = outs[i];
+    llvm::SmallVector<NodeId, 8> users;
+    for (auto [u, slot] : m_A.users(n)) {
+      (void)slot;
+      if (users.empty() || users.back() != u)
+        users.push_back(u);
+    }
+    m_A.replace(n, out, Reason(Rule(label), recs[i]));
+    ++m_stats.fired;
+    ++m_stats.perRule[label];
+    m_A.collect(n);
+    if (i + 1 == as.size()) {
+      // the engine queues what the commit made (no RW_n): the new nodes in
+      // creation order, then the replacements
+      for (uint32_t id = before; id < m_A.size(); ++id)
+        if (m_A.alive(NodeId(id)))
+          m_sched.added(m_A, NodeId(id));
+      for (NodeId o : outs)
+        m_sched.added(m_A, o);
+    }
+    wakeUsers(out, users, /*all=*/false);
+  }
+  m_stats.gainTotal += gain;
+  if (m_checkGain) {
+    m_stats.gainChecks += as.size(); // a group: one recount, its roots
+    const uint64_t costAfter = coneCost(m_A, m_cost);
+    if (int64_t(costBefore) - int64_t(costAfter) != gain)
+      fatalArena("gain",
+                 std::string(label) + ": the shadow build's gain " +
+                     std::to_string(gain) + " is not the whole recount's " +
+                     std::to_string(int64_t(costBefore) - int64_t(costAfter)),
+                 as.front().v);
+  }
+  flushFanoutEvents();
+  if (m_limit && m_stats.fired > m_limit)
+    fatalArena("rw-limit", "the rules fired " + std::to_string(m_stats.fired) +
+                               " times: not terminating?");
+}
+
+namespace {
+/// a node's part of the step measure (Measure)
+void measureOf(const Arena &A, NodeId v, Measure &m) {
+  ++m.nodes;
+  const Op op = A.op(v);
+  if (op == Op::Not)
+    ++m.neg;
+  if (opInfo(op).ac || op == Op::Concat) {
+    uint32_t prev = 0;
+    bool havePrev = false;
+    for (NodeId a : A.args(v)) {
+      if (A.op(a) == op)
+        ++m.nest;
+      if (!opInfo(op).ac || A.op(a) == Op::Num)
+        continue;
+      const uint32_t k = A.orderKey(a); // tentative: kNoKey, last
+      if (havePrev && k < prev)
+        ++m.order;
+      prev = k, havePrev = true;
+    }
+  } else if (op == Op::Eq && A.arity(v) == 2) {
+    // bv.eq.linear and bv.eq.order put the side whose terms (a sum's
+    // arguments, else the side; a numeral last) come first by key on the left
+    auto terms = [&](NodeId x, llvm::SmallVectorImpl<uint32_t> &t) {
+      if (A.op(x) == Op::BAdd) {
+        for (NodeId y : A.args(x))
+          if (A.op(y) != Op::Num)
+            t.push_back(A.orderKey(y));
+      } else {
+        t.push_back(A.op(x) == Op::Num ? Arena::kNoKey : A.orderKey(x));
+      }
+      std::sort(t.begin(), t.end());
+    };
+    llvm::SmallVector<uint32_t, 8> l, r;
+    terms(A.arg(v, 0), l);
+    terms(A.arg(v, 1), r);
+    if (std::lexicographical_compare(r.begin(), r.end(), l.begin(), l.end()))
+      ++m.order;
+  }
+}
+} // namespace
+
+CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
+                               llvm::ArrayRef<NodeId> outs, uint32_t before) {
+  CandidateView v;
+  // the new cone: the tentative nodes reachable from the replacements (the
+  // ones a commit keeps)
+  llvm::DenseSet<uint32_t> kept;
+  llvm::SmallVector<NodeId, 16> stack;
+  for (NodeId o : outs)
+    if (m_A.tentative(o))
+      stack.push_back(o);
+  while (!stack.empty()) {
+    NodeId x = stack.pop_back_val();
+    if (!kept.insert(x.v).second)
+      continue;
+    v.newCost += m_cost(m_A, x);
+    measureOf(m_A, x, v.made);
+    for (NodeId a : m_A.args(x))
+      if (m_A.tentative(a))
+        stack.push_back(a);
+  }
+  // fanout after the commit: less the uses of the tentative nodes it drops
+  llvm::DenseMap<uint32_t, int64_t> eff;
+  auto effOf = [&](NodeId x) -> int64_t & {
+    auto it = eff.find(x.v);
+    if (it == eff.end())
+      it = eff.insert({x.v, int64_t(m_A.fanout(x))}).first;
+    return it->second;
+  };
+  for (uint32_t id = before; id < m_A.size(); ++id) {
+    NodeId x(id);
+    if (!m_A.alive(x) || !m_A.tentative(x) || kept.count(id))
+      continue;
+    for (NodeId a : m_A.args(x))
+      if (!m_A.tentative(a))
+        --effOf(a);
+  }
+  // trial dereference from the replaced nodes: the MFFC less what the new
+  // cone (or a replacement itself) still uses
+  llvm::DenseSet<uint32_t> freed, keep;
+  for (NodeId o : outs)
+    keep.insert(o.v);
+  for (NodeId a : as)
+    if (freed.insert(a.v).second)
+      stack.push_back(a);
+  while (!stack.empty()) {
+    NodeId x = stack.pop_back_val();
+    v.freedCost += m_cost(m_A, x);
+    measureOf(m_A, x, v.freed);
+    for (NodeId a : m_A.args(x)) {
+      if (m_A.tentative(a))
+        continue;
+      int64_t &f = --effOf(a);
+      if (f == 0 && !keep.count(a.v) && freed.insert(a.v).second)
+        stack.push_back(a);
+    }
+  }
+  v.gain = int64_t(v.freedCost) - int64_t(v.newCost);
+  v.rank = m_A.rank(as.front());
+  v.orderKey = m_A.orderKey(as.front());
+  v.roots = unsigned(as.size());
+  return v;
+}
+
 void Rewriter::tryRules(NodeId n) {
   llvm::SmallVector<unsigned, 16> cands;
   m_sched.candidates(m_A, m_rules, n, cands);
+  if (m_sched.costs())
+    return tryRulesCosted(n, cands);
   for (unsigned ri : cands) {
     if (ri >= m_rules.rules.size())
       fatalArena("scheduler", "candidate rule " + std::to_string(ri) +
@@ -748,46 +913,207 @@ void Rewriter::tryRules(NodeId n) {
     NodeId out;
     const char *label = nullptr;
     const uint32_t before = m_A.size();
-    {
-      Arena::Speculation spec(m_A);
-      const bool built = m_M.build(r, c, out, label);
-      if (!built || !out.valid() || out == n) {
-        ++m_stats.idle;
-        spec.reject();
-        continue;
-      }
-      if (!m_sched.accept(m_A, r, c, out)) {
-        ++m_stats.rejected;
-        spec.reject();
-        continue;
-      }
-      spec.commit({out});
+    Arena::Speculation spec(m_A);
+    const bool built = m_M.build(r, c, out, label);
+    if (!built || !out.valid() || out == n) {
+      ++m_stats.idle;
+      spec.reject();
+      continue;
     }
-    llvm::SmallVector<NodeId, 8> users;
-    for (auto [u, slot] : m_A.users(n)) {
-      (void)slot;
-      if (users.empty() || users.back() != u)
-        users.push_back(u);
+    if (!m_sched.accept(m_A, r, c, out)) {
+      ++m_stats.rejected;
+      spec.reject();
+      continue;
     }
-    m_A.replace(n, out, Reason(Rule(label), c.rec));
-    ++m_stats.fired;
-    ++m_stats.perRule[label];
-    m_A.collect(n);
-    // the engine queues what the commit made (no RW_n): the new nodes in
-    // creation order, then the replacement
-    for (uint32_t id = before; id < m_A.size(); ++id)
-      if (m_A.alive(NodeId(id)))
-        m_sched.added(m_A, NodeId(id));
-    m_sched.added(m_A, out);
-    wakeUsers(out, users, /*all=*/false);
-    flushFanoutEvents();
-    if (m_limit && m_stats.fired > m_limit)
-      fatalArena("rw-limit", "the rules fired " +
-                                 std::to_string(m_stats.fired) +
-                                 " times: not terminating?");
+    const NodeId as[] = {n}, outs[] = {out};
+    const int64_t gain = m_checkGain ? shadow(as, outs, before).gain : 0;
+    commitStep(spec, as, outs, c.rec, label, before, gain);
     return;
   }
   m_sched.normal(m_A, n);
+}
+
+void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
+  // each candidate is built in a speculation, costed and rejected; the
+  // policy chooses by index; the winner is built again (deterministic) and
+  // committed. Order keys are given at commit, so exploration order does
+  // not show in the result.
+  llvm::SmallVector<Candidate, 4> cs;
+  llvm::SmallVector<CandidateView, 4> views;
+  llvm::SmallVector<const char *, 4> labels;
+  for (unsigned ri : cands) {
+    if (ri >= m_rules.rules.size())
+      fatalArena("scheduler", "candidate rule " + std::to_string(ri) +
+                                  " is not in the rule set");
+    const RuleDef &r = m_rules.rules[ri];
+    ++m_stats.calls;
+    Candidate c;
+    c.rule = ri;
+    c.rec.ruleId = int32_t(ri);
+    if (!m_M.match(r, n, c))
+      continue;
+    if (views.size() >= m_budgets.candidatesPerNode) {
+      ++m_stats.overBudget;
+      break;
+    }
+    Candidate fresh = c; // a builtin appends its witness while building
+    NodeId out;
+    const char *label = nullptr;
+    const uint32_t before = m_A.size();
+    Arena::Speculation spec(m_A);
+    const bool built = m_M.build(r, c, out, label);
+    if (!built || !out.valid() || out == n) {
+      ++m_stats.idle;
+      spec.reject();
+      continue;
+    }
+    const NodeId as[] = {n}, outs[] = {out};
+    CandidateView v = shadow(as, outs, before);
+    v.rule = ri;
+    spec.reject();
+    ++m_stats.costed;
+    cs.push_back(fresh);
+    views.push_back(v);
+    labels.push_back(label);
+    if (m_sched.enough(m_A, m_rules, views))
+      break;
+  }
+  const int pick = views.empty() ? -1 : m_sched.choose(m_A, m_rules, views);
+  for (size_t i = 0; i < views.size(); ++i)
+    if (int(i) != pick) {
+      ++m_stats.rejected;
+      ++m_stats.perRuleRejected[labels[i]];
+    }
+  if (pick < 0 || size_t(pick) >= views.size()) {
+    m_sched.normal(m_A, n);
+    return;
+  }
+  Candidate &c = cs[pick];
+  const RuleDef &r = m_rules.rules[c.rule];
+  NodeId out;
+  const char *label = nullptr;
+  const uint32_t before = m_A.size();
+  Arena::Speculation spec(m_A);
+  if (!m_M.build(r, c, out, label) || !out.valid() || out == n)
+    fatalArena("rule", r.name + ": a chosen candidate does not build again",
+               n.v);
+  const NodeId as[] = {n}, outs[] = {out};
+  const CandidateView v = shadow(as, outs, before);
+  if (v.gain != views[pick].gain)
+    fatalArena("gain", r.name + ": a candidate's gain changed between builds",
+               n.v);
+  if (r.gate == Gate::CostGated && v.gain == 0)
+    ++m_stats.perRuleTie[label];
+  if (r.gate == Gate::NeverRaises && v.gain < 0)
+    ++m_stats.perRuleNegative[label];
+  commitStep(spec, as, outs, c.rec, label, before, v.gain);
+}
+
+unsigned Rewriter::groupPhase() {
+  ++m_stats.groupPhases;
+  std::vector<GroupCandidate> gs;
+  for (unsigned ri = 0; ri < m_rules.rules.size(); ++ri) {
+    const RuleDef &r = m_rules.rules[ri];
+    if (!r.group)
+      continue;
+    const size_t first = gs.size();
+    uint64_t over = 0;
+    r.group->propose(m_M, m_budgets, gs, over);
+    m_stats.overBudget += over;
+    for (size_t i = first; i < gs.size(); ++i)
+      gs[i].rule = ri;
+  }
+  m_stats.groupsProposed += gs.size();
+  if (gs.empty())
+    return 0;
+  if (gs.size() > m_budgets.groupCandidates) {
+    m_stats.overBudget += gs.size() - m_budgets.groupCandidates;
+    gs.resize(m_budgets.groupCandidates);
+  }
+  // cost each group in a speculation of its own
+  std::vector<CandidateView> views;
+  std::vector<unsigned> idx; // views[k] is gs[idx[k]]
+  for (unsigned gi = 0; gi < gs.size(); ++gi) {
+    const GroupCandidate &g = gs[gi];
+    llvm::SmallVector<NodeId, 4> outs;
+    const uint32_t before = m_A.size();
+    Arena::Speculation spec(m_A);
+    if (!m_rules.rules[g.rule].group->build(m_M, g, outs)) {
+      ++m_stats.idle;
+      spec.reject();
+      continue;
+    }
+    CandidateView v = shadow(g.roots, outs, before);
+    v.rule = g.rule;
+    spec.reject();
+    ++m_stats.costed;
+    views.push_back(v);
+    idx.push_back(gi);
+  }
+  llvm::SmallVector<unsigned, 16> order;
+  m_sched.chooseGroups(m_A, m_rules, views, order);
+  llvm::DenseSet<uint32_t> chosen;
+  for (unsigned k : order)
+    chosen.insert(k);
+  for (unsigned k = 0; k < views.size(); ++k)
+    if (!chosen.count(k)) {
+      ++m_stats.rejected;
+      ++m_stats.perRuleRejected[m_rules.rules[views[k].rule].name];
+    }
+  unsigned fired = 0;
+  llvm::DenseSet<uint32_t> touched;
+  for (unsigned k : order) {
+    if (k >= views.size())
+      fatalArena("scheduler", "chooseGroups returned group " +
+                                  std::to_string(k) + " out of range");
+    const GroupCandidate &g = gs[idx[k]];
+    const RuleDef &r = m_rules.rules[g.rule];
+    bool stale = false;
+    for (size_t i = 0; i < g.roots.size() && !stale; ++i) {
+      const NodeId x = g.roots[i];
+      stale = touched.count(x.v) || !m_A.alive(x) ||
+              m_A.args(x) != llvm::ArrayRef<NodeId>(g.snapshot[i]);
+    }
+    if (stale) {
+      ++m_stats.rejected;
+      ++m_stats.perRuleRejected[r.name];
+      continue;
+    }
+    llvm::SmallVector<NodeId, 4> outs;
+    const uint32_t before = m_A.size();
+    Arena::Speculation spec(m_A);
+    if (!r.group->build(m_M, g, outs)) {
+      spec.reject();
+      continue;
+    }
+    CandidateView v = shadow(g.roots, outs, before);
+    v.rule = g.rule;
+    if (!m_sched.admit(m_A, m_rules, v)) {
+      ++m_stats.rejected;
+      ++m_stats.perRuleRejected[r.name];
+      spec.reject();
+      continue;
+    }
+    llvm::SmallVector<Firing, 4> recs(g.roots.size());
+    for (size_t i = 0; i < g.roots.size(); ++i) {
+      recs[i].ruleId = int32_t(g.rule);
+      recs[i].cls = r.cls.c_str();
+      recs[i].bind.push_back(g.roots[i].v);
+      touched.insert(g.roots[i].v);
+    }
+    // users of a root are touched too: their arguments change
+    for (NodeId x : g.roots)
+      for (auto [u, slot] : m_A.users(x)) {
+        (void)slot;
+        touched.insert(u.v);
+      }
+    if (v.gain == 0)
+      ++m_stats.perRuleTie[r.name];
+    commitStep(spec, g.roots, outs, recs, r.name.c_str(), before, v.gain);
+    ++m_stats.groupsFired;
+    ++fired;
+  }
+  return fired;
 }
 
 void Rewriter::run() {
@@ -803,6 +1129,8 @@ void Rewriter::run() {
                    "next() returned dead node " + std::to_string(n.v));
       tryRules(n);
     }
+    if (m_sched.wantsGroups() && groupPhase() > 0)
+      continue; // normalize what the groups made, then look again
     surv.clear();
     const uint32_t k = m_A.hashcons(&surv);
     ++m_stats.rounds;
@@ -902,13 +1230,43 @@ ConeCounters coneCounters(const Arena &A) {
     c.edges += A.arity(n);
     const Sort s = A.sort(n);
     const uint64_t w = s.isBv() ? s.width() : 0;
+    c.cost += adderCost(A, n);
     if (A.op(n) == Op::BAdd) {
+      c.maxArity = std::max<uint64_t>(c.maxArity, A.arity(n));
       c.adders += w * (A.arity(n) - 1);
       if (A.fanout(n) > 1)
         ++c.sharedSums;
     } else if (A.op(n) == Op::BSub) {
       c.adders += w;
     }
+    for (NodeId a : A.args(n))
+      stack.push_back(a);
+  }
+  return c;
+}
+
+uint64_t adderCost(const Arena &A, NodeId n) {
+  const uint32_t k = A.arity(n);
+  if (k == 0)
+    return 0;
+  const Sort s = A.sort(n);
+  const uint64_t w = s.isBv() ? s.width() : 1;
+  return opInfo(A.op(n)).ac ? w * (k - 1) : w;
+}
+
+uint64_t coneCost(const Arena &A, NodeCost cost) {
+  uint64_t c = 0;
+  std::vector<uint8_t> seen(A.size(), 0);
+  std::vector<NodeId> stack;
+  for (unsigned i = 0; i < A.numRoots(); ++i)
+    stack.push_back(A.root(i));
+  while (!stack.empty()) {
+    NodeId n = stack.back();
+    stack.pop_back();
+    if (seen[n.v])
+      continue;
+    seen[n.v] = 1;
+    c += cost(A, n);
     for (NodeId a : A.args(n))
       stack.push_back(a);
   }

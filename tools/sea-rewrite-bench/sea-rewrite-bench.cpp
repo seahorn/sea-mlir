@@ -20,6 +20,7 @@
 // boost hash templates are only forward-declared by Expr.hh; define them here
 // (a Release build does not export the instantiations from libSeaExpr).
 #include "sea/Expr/Arena/ArenaCompare.hh"
+#include "sea/Expr/DagFamilies.hh"
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/RewriteBench.hh"
 #include "sea/Expr/RewriteFamilies.hh"
@@ -48,7 +49,8 @@ static cl::opt<std::string>
 static cl::opt<std::string>
     family("family",
            cl::desc("Synthetic family: sum-chain, sum-dag, bytes, bool, ac, "
-                    "mixed"),
+                    "mixed; the DAG experiment's fan, fan-use, prefix, "
+                    "overlap, enabler, enabler-partial, neutral"),
            cl::init(""));
 
 static cl::opt<unsigned> scale("scale", cl::desc("Family size parameter N"),
@@ -61,6 +63,19 @@ static cl::opt<bool> arenaCompare(
     "arena",
     cl::desc("Also run the arena BV slice and compare the outputs modulo AC "
              "order (arena.* lines)"),
+    cl::init(false));
+
+static cl::opt<std::string> arenaPolicy(
+    "arena-policy",
+    cl::desc("With --arena: the arena's policy: port (default), dag "
+             "(DAG-aware, docs/design/Arena.md \"P4a\"), reject (every "
+             "candidate rejected)"),
+    cl::init("port"));
+
+static cl::opt<bool> arenaCheckGain(
+    "arena-check-gain",
+    cl::desc("With --arena: recount the cost of the query around every "
+             "firing; a gain that disagrees stops with arena.gain"),
     cl::init(false));
 
 static cl::opt<std::string> arenaLog(
@@ -111,6 +126,11 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   arena.rule / base-rule: <name> <n>   (firings per rule label)
   arena.base-on-arena / arena-on-base: <name> <n>  (verdict differ: what
     each rewriter still does on the other's output)
+  arena.cone-before / cone-base / cone-arena: nodes= edges= adders=
+    shared-sums= max-arity= cost=   (the roots' cones; cost: adderCost)
+  --arena-policy=port|dag|reject: the arena's scheduler; dag and
+    --arena-check-gain add arena.costed / rule-rejected / rule-tie /
+    rule-negative lines
   --arena-log=<p>: <p>.log, <p>.in.smt2, <p>.out.smt2, <p>.rules.json; check
     with utils/arena-check.py <p>.log --input <p>.in.smt2 --output
     <p>.out.smt2 --rules <p>.rules.json
@@ -151,6 +171,8 @@ int main(int argc, char **argv) {
     const unsigned n = scale;
     root = expr::rwbench::families::make(efac, family, n);
     if (!root)
+      root = expr::rwbench::dag::make(efac, family, n);
+    if (!root)
       return fail("unknown family '" + family + "'");
     what = "family=" + family + " scale=" + std::to_string(n);
   } else {
@@ -163,9 +185,13 @@ int main(int argc, char **argv) {
     what = "file=" + inputFilename;
   }
   outs() << "rwbench.input: " << what << "\n";
+  expr::arena::rw::Policy policy;
+  if (!expr::arena::rw::parsePolicy(arenaPolicy, policy))
+    return fail("unknown --arena-policy '" + arenaPolicy + "'");
   if (arenaCompare) {
     expr::arena::Comparison c = expr::arena::compare(
-        efac, bases, root, expr::rwbench::plainSimplifyOptions(), arenaLog);
+        efac, bases, root, expr::rwbench::plainSimplifyOptions(), arenaLog,
+        policy, arenaCheckGain);
     expr::arena::print(outs(), c);
     return c.verdict == "log-error" ? 1 : 0;
   }

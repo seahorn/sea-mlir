@@ -103,11 +103,33 @@ struct Instr {
 };
 
 class Machine;
+struct GroupCandidate;
 /// A builtin normalizer, the builder of its candidate: on success sets
 /// \p out (built, != root), may fill f.adv (a witness) and may pick
 /// \p label among the rule's labels; false: nothing to change.
 using BuiltinFn = bool (*)(Machine &M, NodeId root, NodeId &out, Firing &f,
                            const char *&label);
+
+/// Budgets of a rewriting run, as counters (never time). Exhaustion means
+/// reject (preserve): the input stays as it is.
+struct Budgets {
+  unsigned candidatesPerNode = 16; ///< costed candidates per node (DAG)
+  unsigned groupCandidates = 4096; ///< costed groups per group phase
+  unsigned groupArity = 16;        ///< sums above it propose no pair
+};
+
+/// A multi-root rule (docs/design/Arena.md, "P4a: DAG-aware scheduler"):
+/// it proposes groups of nodes rewritten together (one speculation, a
+/// commit with several roots, one replace per root). \p propose reads the
+/// live cone of the arena's roots and appends groups (at most \p budget);
+/// \p build makes the replacement of every root of \p g, in order, with
+/// Machine::mk (deterministic given g), or returns false (nothing to do).
+struct GroupFns {
+  void (*propose)(Machine &M, const Budgets &b,
+                  std::vector<GroupCandidate> &out, uint64_t &overBudget);
+  bool (*build)(Machine &M, const GroupCandidate &g,
+                llvm::SmallVectorImpl<NodeId> &outs);
+};
 
 /// Schedule facts a rule declares (docs/design/Arena.md, "P3: BV slice",
 /// "Rules and schedules"). The rule table says what a rule does; these say
@@ -133,6 +155,7 @@ struct RuleDef {
   std::string cls; ///< checker class (eval, ac(op), lin, slice, bool, cong)
   std::vector<Instr> code;         ///< a program; empty for a builtin
   BuiltinFn builtin = nullptr;     ///< a builtin
+  const GroupFns *group = nullptr; ///< a multi-root rule (not in byOp)
   std::string builtinName;         ///< its name in the rule file
   std::vector<std::string> labels; ///< a builtin's labels (name first)
   // schedule facts
@@ -169,6 +192,17 @@ struct Candidate {
   llvm::SmallVector<FactId, 2> hints; ///< none in the BV slice
 };
 
+/// A group: what a multi-root rule proposes. \p roots are replaced
+/// together; \p bind is the rule's data (e.g. the extracted pair), \p
+/// snapshot the roots' arguments when proposed (a group whose roots changed
+/// since is dropped).
+struct GroupCandidate {
+  unsigned rule = 0;
+  llvm::SmallVector<NodeId, 4> roots;
+  llvm::SmallVector<NodeId, 2> bind;
+  std::vector<llvm::SmallVector<NodeId, 4>> snapshot;
+};
+
 /// A rule table: the rules in priority order, the per-operator lists the
 /// driver's switch selects from, the rule file and its hash.
 class RuleSet {
@@ -187,6 +221,12 @@ public:
 /// The pure bit-vector slice of `--simplify` (BvRules.hh and the SeaM
 /// rules that run before it on plain bit-vectors).
 const RuleSet &bvSlice();
+/// bvSlice and, after its rules (their ids unchanged), the rules a DAG-aware
+/// policy chooses among (docs/design/Arena.md, "P4a: DAG-aware
+/// scheduler"): AC normalization that splices only private arguments
+/// (never raises cost), the linear equality read through nested sums
+/// (virtual flattening), and common-pair extraction from sums (a group).
+const RuleSet &bvSliceDag();
 
 /// An assembler for programs: one method per instruction.
 class Asm {
@@ -347,6 +387,55 @@ struct RewriteStats {
   uint64_t idle = 0;     ///< candidates whose builder changed nothing
   uint64_t fanoutEvents = 0;
   std::map<std::string, uint64_t> perRule; ///< firings by label
+  // costed runs (Scheduler::costs, groups)
+  uint64_t costed = 0; ///< candidates built and costed (shadow builds)
+  std::map<std::string, uint64_t> perRuleRejected; ///< costed, not chosen
+  /// cost-gated firings accepted at gain 0 for a strict drop of the measure
+  std::map<std::string, uint64_t> perRuleTie;
+  /// never-raises firings with a negative gain (the class is a claim)
+  std::map<std::string, uint64_t> perRuleNegative;
+  uint64_t groupPhases = 0, groupsProposed = 0, groupsFired = 0;
+  uint64_t overBudget = 0; ///< candidates or groups a budget dropped
+  uint64_t gainChecks = 0; ///< firings whose gain a whole recount checked
+  int64_t gainTotal = 0;   ///< sum of the gains of the firings
+};
+
+/// A pluggable additive cost: the cost of one node; the cost of a DAG is the
+/// sum over its nodes. adderCost is the initial one.
+using NodeCost = uint64_t (*)(const Arena &A, NodeId n);
+/// w * (arity - 1) for an n-ary AC operator, w for any other operator, 0 for
+/// a leaf; w is the width of a bit-vector node, 1 otherwise. Untuned.
+uint64_t adderCost(const Arena &A, NodeId n);
+
+/// The termination measure of a step, lexicographic, compared between the
+/// nodes a step frees and the nodes it makes (docs/design/Arena.md, "P4a:
+/// DAG-aware scheduler"): nodes, nesting of AC operators (arguments of the
+/// node's own operator), negations, order (AC arguments out of key order,
+/// equations whose sides are out of the order bv.eq.linear and bv.eq.order
+/// give them).
+struct Measure {
+  uint64_t nodes = 0, nest = 0, neg = 0, order = 0;
+  bool operator<(const Measure &o) const {
+    return nodes != o.nodes ? nodes < o.nodes
+           : nest != o.nest ? nest < o.nest
+           : neg != o.neg   ? neg < o.neg
+                            : order < o.order;
+  }
+};
+
+/// What a policy sees of one costed candidate (read-only): the rule (an
+/// index into the RuleSet, whose schedule facts the policy reads), the gain
+/// of a shadow build (cost freed: the MFFC of the replaced nodes less what
+/// the new cone re-references; minus the cost of the nodes it makes), the
+/// measure of the step, and the place of its (first) root.
+struct CandidateView {
+  unsigned rule = 0;
+  int64_t gain = 0;
+  uint64_t freedCost = 0, newCost = 0;
+  Measure freed, made;
+  bool measureDrops() const { return made < freed; }
+  uint32_t rank = 0, orderKey = 0; ///< of the first root
+  unsigned roots = 1;              ///< > 1: a group
 };
 
 /// Scheduling: which node is tried next, which candidates in which order,
@@ -381,6 +470,40 @@ public:
   /// \p n's fanout dropped to the watched threshold (1): its users may
   /// match a fanout guard now. No rule of the BV slice reads fanout.
   virtual void fanoutDropped(const Arena &A, NodeId n) { (void)A, (void)n; }
+
+  // ---- costed choice (P4a) ------------------------------------------------
+  /// True: the engine builds and costs the candidates at a node (each in a
+  /// speculation, rejected), then asks choose(); accept() is not called.
+  virtual bool costs() const { return false; }
+  /// After each costed candidate (\p seen, in candidate order): enough?
+  virtual bool enough(const Arena &A, const RuleSet &rules,
+                      llvm::ArrayRef<CandidateView> seen) {
+    (void)A, (void)rules, (void)seen;
+    return false;
+  }
+  /// The candidate to commit (an index into \p cands), or -1: none.
+  virtual int choose(const Arena &A, const RuleSet &rules,
+                     llvm::ArrayRef<CandidateView> cands) {
+    (void)A, (void)rules, (void)cands;
+    return -1;
+  }
+  /// True: after the nodes of a round, the engine asks the group rules for
+  /// groups, costs them and asks chooseGroups().
+  virtual bool wantsGroups() const { return false; }
+  /// The groups to commit, in order (indices into \p groups). The engine
+  /// skips a group whose roots a committed one touched, and re-costs each
+  /// at its commit: admit() must still hold.
+  virtual void chooseGroups(const Arena &A, const RuleSet &rules,
+                            llvm::ArrayRef<CandidateView> groups,
+                            llvm::SmallVectorImpl<unsigned> &out) {
+    (void)A, (void)rules, (void)groups, (void)out;
+  }
+  /// Is this costed candidate acceptable on its own?
+  virtual bool admit(const Arena &A, const RuleSet &rules,
+                     const CandidateView &c) {
+    (void)A, (void)rules, (void)c;
+    return false;
+  }
 };
 
 /// The port policy: the current rewriter's behaviour as one policy. Visit
@@ -430,8 +553,12 @@ struct ConeCounters {
   /// adder-equivalents: sum of w * (arity - 1) over bvadd, w per bvsub
   uint64_t adders = 0;
   uint64_t sharedSums = 0; ///< bvadd nodes with fanout > 1
+  uint64_t maxArity = 0;   ///< the largest bvadd
+  uint64_t cost = 0;       ///< adderCost summed over the cone
 };
 ConeCounters coneCounters(const Arena &A);
+/// The sum of \p cost over the live cones of the roots.
+uint64_t coneCost(const Arena &A, NodeCost cost);
 
 /// Which operators' rules wake on a changed argument: per root operator, the
 /// ops of a changed argument (w1), of a changed argument's argument (w2),
@@ -454,6 +581,14 @@ public:
   Machine &machine() { return m_M; }
   /// Stops with arena.rw-limit after this many firings (0: no limit).
   void setFireLimit(uint64_t n) { m_limit = n; }
+  /// The cost of the shadow builds (default adderCost).
+  void setCost(NodeCost c) { m_cost = c; }
+  void setBudgets(const Budgets &b) { m_budgets = b; }
+  /// Recounts the cost of the roots' cones around every firing and stops
+  /// with arena.gain if the change is not the firing's gain (a paranoid
+  /// check of the shadow build: for an additive cost they agree exactly).
+  /// Costs a cone walk per firing.
+  void setCheckGain(bool b) { m_checkGain = b; }
   void run();
   const RewriteStats &stats() const { return m_stats; }
 
@@ -465,9 +600,24 @@ private:
   OpWake m_wake;
   RewriteStats m_stats;
   uint64_t m_limit = 0;
+  NodeCost m_cost = adderCost;
+  Budgets m_budgets;
+  bool m_checkGain = false;
   std::vector<NodeId> m_fanoutEvents;
   void wakeUsers(NodeId changedArg, llvm::ArrayRef<NodeId> users, bool all);
   void tryRules(NodeId n);
+  void tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands);
+  /// commits the open speculation's \p outs as the replacements of \p as
+  /// (one replace and collect each), queues and wakes; \p before: the
+  /// first id the speculation made
+  void commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
+                  llvm::ArrayRef<NodeId> outs, llvm::ArrayRef<Firing> recs,
+                  const char *label, uint32_t before, int64_t gain);
+  /// the gain and measure of replacing \p as by \p outs in the open
+  /// speculation that made the ids from \p before on
+  CandidateView shadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
+                       uint32_t before);
+  unsigned groupPhase();
   void flushFanoutEvents();
 };
 

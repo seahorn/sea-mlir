@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#pragma once
+// Policies over the rule engine (Machine.hh) beside PortScheduler
+// (docs/design/Arena.md, "P4a: DAG-aware scheduler"):
+//  - DagScheduler: the port's node order and rule priorities; a candidate of
+//    a never-raises or enabler-only rule that comes first fires as in the
+//    port; where a cost-gated rule comes first, every candidate at the node
+//    is costed (shadow build) and the policy takes the admissible one of
+//    highest gain, ties by rule priority. Cost-gated means: gain > 0, or
+//    gain = 0 and the step's measure drops strictly. Groups (multi-root
+//    rules) are chosen by gain, ties by (rank, order key, rule priority) of
+//    their first root, overlapping ones skipped by the engine.
+//  - RejectScheduler: the port's order, every candidate rejected (the
+//    no-trace property: the log has no e step, the Expr is the input).
+// A policy sees the arena read-only and returns indices into the engine's
+// candidate list: it chooses which steps occur, never what a step says.
+#include "sea/Expr/Arena/Machine.hh"
+
+#include "llvm/ADT/StringRef.h"
+
+#include <memory>
+
+namespace expr {
+namespace arena {
+namespace rw {
+
+/// The DAG-aware policy (with bvSliceDag()).
+class DagScheduler final : public Scheduler {
+public:
+  void start(const Arena &A) override { m_port.start(A); }
+  NodeId next(const Arena &A) override { return m_port.next(A); }
+  void candidates(const Arena &A, const RuleSet &rules, NodeId n,
+                  llvm::SmallVectorImpl<unsigned> &out) override {
+    m_port.candidates(A, rules, n, out);
+  }
+  bool accept(const Arena &, const RuleDef &, const Candidate &,
+              NodeId) override {
+    return false; // not called: costs() is true
+  }
+  void normal(const Arena &A, NodeId n) override { m_port.normal(A, n); }
+  void added(const Arena &A, NodeId n) override { m_port.added(A, n); }
+  void woken(const Arena &A, NodeId n) override { m_port.woken(A, n); }
+  /// a fanout guard (a private argument) may hold now: wake the users
+  void fanoutDropped(const Arena &A, NodeId n) override;
+
+  bool costs() const override { return true; }
+  bool enough(const Arena &A, const RuleSet &rules,
+              llvm::ArrayRef<CandidateView> seen) override;
+  int choose(const Arena &A, const RuleSet &rules,
+             llvm::ArrayRef<CandidateView> cands) override;
+  bool wantsGroups() const override { return true; }
+  void chooseGroups(const Arena &A, const RuleSet &rules,
+                    llvm::ArrayRef<CandidateView> groups,
+                    llvm::SmallVectorImpl<unsigned> &out) override;
+  bool admit(const Arena &A, const RuleSet &rules,
+             const CandidateView &c) override;
+
+private:
+  PortScheduler m_port;
+};
+
+/// Every candidate rejected, in the port's order.
+class RejectScheduler final : public Scheduler {
+public:
+  uint64_t offered = 0;
+  void start(const Arena &A) override { m_port.start(A); }
+  NodeId next(const Arena &A) override { return m_port.next(A); }
+  void candidates(const Arena &A, const RuleSet &rules, NodeId n,
+                  llvm::SmallVectorImpl<unsigned> &out) override {
+    m_port.candidates(A, rules, n, out);
+  }
+  bool accept(const Arena &, const RuleDef &, const Candidate &,
+              NodeId) override {
+    ++offered;
+    return false;
+  }
+  void normal(const Arena &A, NodeId n) override { m_port.normal(A, n); }
+  void added(const Arena &A, NodeId n) override { m_port.added(A, n); }
+  void woken(const Arena &A, NodeId n) override { m_port.woken(A, n); }
+
+private:
+  PortScheduler m_port;
+};
+
+/// The policies by name: port (PortScheduler on bvSlice), dag (DagScheduler
+/// on bvSliceDag), reject (RejectScheduler on bvSlice).
+enum class Policy { Port, Dag, Reject };
+bool parsePolicy(llvm::StringRef s, Policy &p);
+const char *policyName(Policy p);
+const RuleSet &rulesFor(Policy p);
+std::unique_ptr<Scheduler> makeScheduler(Policy p);
+
+} // namespace rw
+} // namespace arena
+} // namespace expr

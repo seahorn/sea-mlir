@@ -1,0 +1,50 @@
+// The DAG-aware policy (include/sea/Expr/Arena/DagScheduler.hh,
+// docs/design/Arena.md, "P4a: DAG-aware scheduler"): the shadow build's
+// gain agrees with a whole recount on every family (sea-arena-dag-test);
+// one checker, unchanged, accepts the logs of the port, DAG-aware and
+// all-reject policies; all-reject leaves no e step and the exported query
+// equals the input; on the neutral family the DAG-aware policy's output is
+// the port's.
+RUN: sea-arena-dag-test | FileCheck %s --check-prefix=UNIT
+UNIT: test: families ok
+UNIT: test: fanout ok
+UNIT: test: groups ok
+UNIT: test: determinism ok
+UNIT: failures: 0
+
+RUN: rm -rf %t && mkdir -p %t
+// F1 fan, F2 prefix chain, F3 overlap, F4 enabler (both kinds), F5 neutral
+RUN: %python %S/Inputs/arena-dag-policies.py sea-rewrite-bench %sea_src_root/utils/arena-check.py %t 6 fan prefix overlap enabler enabler-partial neutral | FileCheck %s --check-prefix=RUNS
+// every log checks; all-reject: no e step, the output query is the input
+RUNS: fan port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: fan dag verdict=ok
+RUNS: fan reject verdict=ok e=0 same=1
+RUNS: prefix port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: prefix dag verdict=ok
+RUNS: prefix reject verdict=ok e=0 same=1
+RUNS: overlap port verdict=ok
+RUNS: overlap dag verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: overlap reject verdict=ok e=0 same=1
+RUNS: enabler port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: enabler dag verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: enabler reject verdict=ok e=0 same=1
+RUNS: enabler-partial port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: enabler-partial dag verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: enabler-partial reject verdict=ok e=0 same=1
+RUNS: neutral port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: neutral dag verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: neutral reject verdict=ok e=0 same=1
+
+// the DAG-aware policy fired steps the checker accepted: groups, a linear
+// equality read through a shared sum
+RUN: FileCheck %s --check-prefix=OVER < %t/overlap-dag.out
+OVER: arena.vs-port: differ
+OVER: arena.rule: add.extract
+OVER: groups-fired={{[1-9]}}
+RUN: FileCheck %s --check-prefix=DEEP < %t/enabler-partial-dag.out
+DEEP: arena.rule: bv.eq.linear-deep
+RUN: FileCheck %s --check-prefix=NEUTRAL < %t/neutral-dag.out
+NEUTRAL: arena.vs-port: identical
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

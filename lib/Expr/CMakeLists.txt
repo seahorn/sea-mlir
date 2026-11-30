@@ -21,6 +21,7 @@ add_mlir_library(SeaExpr
   ArenaBridge.cpp
   ArenaBvRules.cpp
   ArenaCompare.cpp
+  ArenaDag.cpp
   ArenaMachine.cpp
   ExprCore.cpp
   ExprToZ.cpp

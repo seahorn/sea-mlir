@@ -13,6 +13,7 @@
 // the two rewriters differ by design, see the note). Where they differ,
 // each rewriter is run on the other's output: the rules that fire there
 // name what the other one did not do.
+#include "sea/Expr/Arena/DagScheduler.hh"
 #include "sea/Expr/Arena/Machine.hh"
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/RewriteBench.hh"
@@ -42,11 +43,14 @@ rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e);
 /// <prefix>.in.smt2 / .out.smt2 (the input and output queries as `sea-vc
 /// --smt2` prints them; \p root must then be Boolean) and <prefix>.rules.json
 /// (the rule file whose hash is in the log header). False if a file cannot
-/// be written (with a message on stderr).
+/// be written (with a message on stderr). \p policy picks the scheduler and
+/// its rule set (DagScheduler.hh); \p checkGain: Rewriter::setCheckGain.
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
-              const std::string &logPrefix = "");
+              const std::string &logPrefix = "",
+              rw::Policy policy = rw::Policy::Port, bool checkGain = false);
 
 struct Comparison {
+  rw::Policy policy = rw::Policy::Port;
   rwbench::Result base;
   Expr baseOut;
   ArenaRun arena;
@@ -66,6 +70,10 @@ struct Comparison {
   std::map<std::string, uint64_t> fixpointRules;
   /// order-cascade: the arena re-runs that settled the outputs
   unsigned settleRuns = 0;
+  /// policy other than port: its output against the port policy's
+  /// (identical, ac-order, differ) and the port run's cone
+  std::string vsPort;
+  rw::ConeCounters portCone;
   /// rules the current rewriter fires on the arena's output, and the arena
   /// on the current rewriter's output (only when the verdict is differ)
   std::map<std::string, uint64_t> baseOnArena, arenaOnBase;
@@ -77,9 +85,12 @@ struct Comparison {
 /// 2^w).
 uint64_t acHash(const Expr &e);
 
+/// The arena runs (and re-runs) under \p policy.
 Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
                    const Expr &root, const SeaMOptions &opts,
-                   const std::string &logPrefix = "");
+                   const std::string &logPrefix = "",
+                   rw::Policy policy = rw::Policy::Port,
+                   bool checkGain = false);
 
 /// `<prefix><key>: <value>` lines.
 void print(llvm::raw_ostream &os, const Comparison &c,

@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- ArenaDag.cpp - the DAG-aware policy over the arena rule engine -----===//
+//
+// docs/design/Arena.md, "P4a: DAG-aware scheduler". include/sea/Expr/Arena/
+// DagScheduler.hh has the contract.
+//
+//===----------------------------------------------------------------------===//
+
+#include "sea/Expr/Arena/DagScheduler.hh"
+
+#include <algorithm>
+#include <memory>
+
+namespace expr {
+namespace arena {
+namespace rw {
+
+void DagScheduler::fanoutDropped(const Arena &A, NodeId n) {
+  for (auto [u, slot] : A.users(n)) {
+    (void)slot;
+    m_port.woken(A, u);
+  }
+}
+
+bool DagScheduler::admit(const Arena &A, const RuleSet &rules,
+                         const CandidateView &c) {
+  (void)A;
+  switch (rules.rules[c.rule].gate) {
+  case Gate::NeverRaises:
+  case Gate::EnablerOnly:
+    return true;
+  case Gate::CostGated:
+    return c.gain > 0 || (c.gain == 0 && c.measureDrops());
+  }
+  return false;
+}
+
+bool DagScheduler::enough(const Arena &A, const RuleSet &rules,
+                          llvm::ArrayRef<CandidateView> seen) {
+  (void)A;
+  // the port's first match fires unless it is cost-gated
+  return seen.size() == 1 && rules.rules[seen[0].rule].gate != Gate::CostGated;
+}
+
+int DagScheduler::choose(const Arena &A, const RuleSet &rules,
+                         llvm::ArrayRef<CandidateView> cands) {
+  if (cands.size() == 1 && rules.rules[cands[0].rule].gate != Gate::CostGated)
+    return 0;
+  // the admissible candidate of highest gain; ties by rule priority (the
+  // candidate order: one node, so rank and order key are equal)
+  int best = -1;
+  for (size_t i = 0; i < cands.size(); ++i) {
+    if (!admit(A, rules, cands[i]))
+      continue;
+    if (best < 0 || cands[i].gain > cands[best].gain)
+      best = int(i);
+  }
+  return best;
+}
+
+void DagScheduler::chooseGroups(const Arena &A, const RuleSet &rules,
+                                llvm::ArrayRef<CandidateView> groups,
+                                llvm::SmallVectorImpl<unsigned> &out) {
+  for (unsigned i = 0; i < groups.size(); ++i)
+    if (admit(A, rules, groups[i]))
+      out.push_back(i);
+  // highest gain first; ties by (rank, order key, rule priority), then the
+  // proposal order (stable)
+  std::stable_sort(out.begin(), out.end(), [&](unsigned a, unsigned b) {
+    const CandidateView &x = groups[a], &y = groups[b];
+    if (x.gain != y.gain)
+      return x.gain > y.gain;
+    if (x.rank != y.rank)
+      return x.rank < y.rank;
+    if (x.orderKey != y.orderKey)
+      return x.orderKey < y.orderKey;
+    return x.rule < y.rule;
+  });
+}
+
+bool parsePolicy(llvm::StringRef s, Policy &p) {
+  if (s == "port")
+    p = Policy::Port;
+  else if (s == "dag")
+    p = Policy::Dag;
+  else if (s == "reject")
+    p = Policy::Reject;
+  else
+    return false;
+  return true;
+}
+
+const char *policyName(Policy p) {
+  switch (p) {
+  case Policy::Port:
+    return "port";
+  case Policy::Dag:
+    return "dag";
+  case Policy::Reject:
+    return "reject";
+  }
+  return "?";
+}
+
+const RuleSet &rulesFor(Policy p) {
+  return p == Policy::Dag ? bvSliceDag() : bvSlice();
+}
+
+std::unique_ptr<Scheduler> makeScheduler(Policy p) {
+  switch (p) {
+  case Policy::Port:
+    return std::make_unique<PortScheduler>();
+  case Policy::Dag:
+    return std::make_unique<DagScheduler>();
+  case Policy::Reject:
+    return std::make_unique<RejectScheduler>();
+  }
+  return nullptr;
+}
+
+} // namespace rw
+} // namespace arena
+} // namespace expr
