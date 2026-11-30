@@ -552,6 +552,10 @@ struct RewriteStats {
       perRuleFallback;
   /// mffc.users probes: computed, and reused from an earlier group phase
   uint64_t probesComputed = 0, probesReused = 0;
+  /// nodes woken because a node their last try's candidates would have made
+  /// came into existence (docs/design/Arena.md, "Revisiting rejected
+  /// candidates")
+  uint64_t revisits = 0;
   uint64_t estimateChecks = 0; ///< estimates a check mode compared
   uint64_t overBudget = 0;     ///< candidates or groups a budget dropped
   uint64_t gainChecks = 0;     ///< firings whose gain a whole recount checked
@@ -881,6 +885,9 @@ public:
   /// is reused, as before the estimators (an A/B switch: the decisions are
   /// the same; tests compare the two).
   void setEstimates(bool b) { m_estimates = b; }
+  /// Off: a node whose candidates were all rejected is not woken when a node
+  /// one of them would make comes into existence (as before; tests compare)
+  void setRevisit(bool b) { m_revisit = b; }
   void run();
   const RewriteStats &stats() const { return m_stats; }
   /// mffc.users: per shared sum, the users' candidates that drop uses of
@@ -918,7 +925,24 @@ private:
   /// estimated)
   void computeProbes(NodeId u, ProbeEntry &e);
   bool m_checkGain = false;
+  bool m_revisit = true;
   bool m_estimates = true;
+  /// rejected candidates waiting for a node to exist (docs/design/Arena.md,
+  /// "Revisiting rejected candidates"): structure hash of a new node the
+  /// candidate would make whose arguments exist -> (node, try number)
+  std::unordered_map<uint64_t,
+                     llvm::SmallVector<std::pair<uint32_t, uint32_t>, 1>>
+      m_waits;
+  std::vector<uint32_t> m_tryNo; ///< per node: tries made at it
+  /// the new nodes of the candidate being costed whose arguments exist (set
+  /// by tryRulesCosted around its costing; null: not collected)
+  std::vector<uint64_t> *m_frontier = nullptr;
+  /// appends the structure hashes of the new nodes reachable from \p out
+  /// (planned, or tentative in a speculation) whose arguments are not new
+  void collectFrontier(NodeId out);
+  /// \p x has its structure now (made, or patched): wakes the nodes waiting
+  /// for it
+  void exists(NodeId x);
   std::vector<NodeId> m_fanoutEvents;
   std::vector<NodeId> m_staleEvents; ///< Arena::setStaleWatch
   /// wakes the users of every node whose term key went stale whose rules

@@ -1074,7 +1074,88 @@ void Rewriter::flushFanoutEvents() {
 
 namespace {
 std::string str(const PotentialDelta &d);
+
+/// a hash of a node's structure as lookupShared matches it: operator, sort,
+/// parameter and argument ids; a numeral by its value
+uint64_t structHash(Op op, uint32_t sort, uint64_t param,
+                    llvm::ArrayRef<NodeId> args, const mpz_class *num) {
+  uint64_t h = 1469598103934665603ull;
+  auto mix = [&](uint64_t x) {
+    h ^= x;
+    h *= 1099511628211ull;
+    h ^= h >> 29;
+  };
+  mix(uint64_t(op));
+  mix(sort);
+  if (num) {
+    // the value's limbs (a numeral's parameter is its value or an index)
+    const mpz_srcptr z = num->get_mpz_t();
+    mix(uint64_t(int64_t(z->_mp_size)));
+    for (int i = 0; i < std::abs(z->_mp_size); ++i)
+      mix(uint64_t(z->_mp_d[i]));
+  } else {
+    mix(param);
+  }
+  mix(args.size());
+  for (NodeId a : args)
+    mix(a.v);
+  return h;
+}
 } // namespace
+
+void Rewriter::collectFrontier(NodeId out) {
+  // a node of the candidate whose arguments all exist: once it exists, the
+  // candidate's costing changes (it is found, not made); deeper new nodes
+  // can only come after it
+  auto isNew = [&](NodeId x) {
+    return m_M.planned(x) || (m_A.inSpeculation() && m_A.tentative(x));
+  };
+  if (!isNew(out))
+    return;
+  llvm::SmallVector<NodeId, 8> stack{out};
+  llvm::SmallDenseSet<uint32_t, 8> seen;
+  while (!stack.empty()) {
+    const NodeId x = stack.pop_back_val();
+    if (!seen.insert(x.v).second)
+      continue;
+    bool leaf = true;
+    for (NodeId a : m_M.argsOf(x))
+      if (isNew(a)) {
+        leaf = false;
+        stack.push_back(a);
+      }
+    if (!leaf)
+      continue;
+    if (m_M.planned(x)) {
+      const PlanNode &p = m_M.planNode(x);
+      m_frontier->push_back(structHash(p.op, p.sort.raw, p.param, p.args,
+                                       p.op == Op::Num ? &p.num : nullptr));
+    } else {
+      const mpz_class v = m_A.op(x) == Op::Num ? m_A.numValue(x) : mpz_class();
+      m_frontier->push_back(structHash(m_A.op(x), m_A.sort(x).raw, m_A.param(x),
+                                       m_A.args(x),
+                                       m_A.op(x) == Op::Num ? &v : nullptr));
+    }
+  }
+}
+
+void Rewriter::exists(NodeId x) {
+  if (m_waits.empty() || !m_A.alive(x))
+    return;
+  const mpz_class v = m_A.op(x) == Op::Num ? m_A.numValue(x) : mpz_class();
+  auto it = m_waits.find(structHash(m_A.op(x), m_A.sort(x).raw, m_A.param(x),
+                                    m_A.args(x),
+                                    m_A.op(x) == Op::Num ? &v : nullptr));
+  if (it == m_waits.end())
+    return;
+  // a waiter whose node was tried again since registered other waits then
+  for (auto [w, no] : it->second)
+    if (w != x.v && m_A.alive(NodeId(w)) && m_tryNo[w] == no) {
+      ++m_stats.revisits;
+      m_sched.woken(m_A, NodeId(w));
+    }
+  m_waits.erase(it);
+}
 
 void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
                           llvm::ArrayRef<NodeId> outs,
@@ -1090,6 +1171,9 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
   if (check)
     pBefore = potentialOf(m_A, m_cost);
   spec.commit(outs);
+  // the users the commit patches and the nodes it made: their structures
+  // exist from now on (rejected candidates may wait for them)
+  llvm::SmallVector<NodeId, 16> nowExist;
   for (size_t i = 0; i < as.size(); ++i) {
     const NodeId n = as[i], out = outs[i];
     // unreachable: a group's roots are not in each other's cones, so no
@@ -1105,6 +1189,8 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
         users.push_back(u);
     }
     m_A.replace(n, out, Reason(Rule(labels[i]), recs[i]));
+    if (m_revisit)
+      nowExist.append(users.begin(), users.end());
     ++m_stats.fired;
     ++m_stats.perRule[labels[i]];
     m_A.collect(n);
@@ -1112,14 +1198,19 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
       // the engine queues what the commit made (no RW_n): the new nodes in
       // creation order, then the replacements
       for (uint32_t id = before; id < m_A.size(); ++id)
-        if (m_A.alive(NodeId(id)))
+        if (m_A.alive(NodeId(id))) {
           m_sched.added(m_A, NodeId(id));
+          if (m_revisit)
+            nowExist.push_back(NodeId(id));
+        }
       for (NodeId o : outs)
         m_sched.added(m_A, o);
     }
     wakeUsers(out, users, /*all=*/false);
   }
   flushStaleEvents();
+  for (NodeId x : nowExist)
+    exists(x);
   m_stats.gainTotal += gain;
   if (check) {
     m_stats.gainChecks += as.size(); // a group: one recount, its roots
@@ -1600,7 +1691,7 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
   const NodeId as[] = {n};
   // the shadow build: in a speculation, rejected
   auto build = [&](Candidate &cb, CandidateView &vb, const char *&lb,
-                   llvm::SmallVectorImpl<int64_t> *after) {
+                   llvm::SmallVectorImpl<int64_t> *after, bool frontier) {
     NodeId out;
     const uint32_t before = m_A.size();
     Arena::Speculation spec(m_A);
@@ -1612,6 +1703,8 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
     const NodeId outs[] = {out};
     vb = shadow(as, outs, before, probes, after);
     vb.rule = ri;
+    if (frontier && m_frontier)
+      collectFrontier(out);
     spec.reject();
     return true;
   };
@@ -1628,6 +1721,8 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
       ok = dryShadow(as, outs, bound ? int(ri) : -1, v, probes, probeAfter,
                      reads);
       v.rule = ri;
+      if (ok && m_frontier)
+        collectFrontier(out);
     }
     if (ok) {
       if (estimated)
@@ -1641,7 +1736,8 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
         CandidateView x;
         const char *lx = nullptr;
         llvm::SmallVector<int64_t, 4> after;
-        const bool bx = build(cc, x, lx, probeAfter ? &after : nullptr);
+        const bool bx =
+            build(cc, x, lx, probeAfter ? &after : nullptr, /*frontier=*/false);
         std::string why;
         if (bx == idle)
           why = idle ? "dry run idle, the build is not" : "build idle";
@@ -1673,7 +1769,7 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
       probeAfter->resize(mark);
   }
   // no estimator, or the dry run gave up: build it
-  const bool built = build(c, v, label, probeAfter);
+  const bool built = build(c, v, label, probeAfter, /*frontier=*/true);
   if (built)
     ++m_stats.perRuleFallback[r.name];
   return built;
@@ -1739,6 +1835,16 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
   llvm::SmallVector<CandidateView, 4> views;
   llvm::SmallVector<const char *, 4> labels;
   llvm::SmallVector<uint8_t, 4> estimated;
+  // the new nodes the candidates would make whose arguments exist: if every
+  // candidate is rejected, the node waits for them (a candidate's gain
+  // changes when a node it would make exists, made by a later commit)
+  std::vector<uint64_t> frontier;
+  if (m_revisit) {
+    if (m_tryNo.size() <= n.v)
+      m_tryNo.resize(m_A.size(), 0);
+    ++m_tryNo[n.v];
+    m_frontier = &frontier;
+  }
   for (unsigned ri : cands) {
     if (ri >= m_rules.rules.size())
       fatalArena("scheduler", "candidate rule " + std::to_string(ri) +
@@ -1773,7 +1879,15 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
     if (m_sched.enough(m_A, m_rules, views))
       break;
   }
+  m_frontier = nullptr;
   const int pick = views.empty() ? -1 : m_sched.choose(m_A, m_rules, views);
+  if (pick < 0 && !frontier.empty()) {
+    std::sort(frontier.begin(), frontier.end());
+    frontier.erase(std::unique(frontier.begin(), frontier.end()),
+                   frontier.end());
+    for (uint64_t h : frontier)
+      m_waits[h].push_back({n.v, m_tryNo[n.v]});
+  }
   if (pick < -1 || (pick >= 0 && size_t(pick) >= views.size()))
     fatalArena("scheduler", "choose returned candidate " +
                                 std::to_string(pick) + " out of range");
@@ -2246,6 +2360,17 @@ void Rewriter::run() {
                                   " nodes did not lower the potential");
     if (k == 0)
       break;
+    // waits of nodes that died or were tried again (no wake would count)
+    for (auto it = m_waits.begin(); it != m_waits.end();) {
+      auto &ws = it->second;
+      ws.erase(std::remove_if(ws.begin(), ws.end(),
+                              [&](std::pair<uint32_t, uint32_t> w) {
+                                return !m_A.alive(NodeId(w.first)) ||
+                                       m_tryNo[w.first] != w.second;
+                              }),
+               ws.end());
+      it = ws.empty() ? m_waits.erase(it) : std::next(it);
+    }
     for (NodeId s : surv) {
       llvm::SmallVector<NodeId, 8> users;
       for (auto [u, slot] : m_A.users(s)) {
@@ -2253,6 +2378,9 @@ void Rewriter::run() {
         users.push_back(u);
       }
       wakeUsers(s, users, /*all=*/true);
+      if (m_revisit)
+        for (NodeId u : users)
+          exists(u);
     }
     flushStaleEvents();
     flushFanoutEvents();

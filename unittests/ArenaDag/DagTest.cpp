@@ -23,6 +23,9 @@
 //    its shadow build; mffc.users probes are reused across group phases
 //    and the check mode's recomputation agrees; a planted shape cost that
 //    differs from the node cost is caught (arena.estimate);
+//  - revisit: a node whose candidates were rejected is tried again when a
+//    later step makes a node its candidate would make; on a case built for
+//    it the output is then a fixpoint under re-import (it is not without);
 //  - planted errors: a cost that is not additive (it reads fanout) makes
 //    the shadow build's gain wrong, and the whole recount stops the run
 //    with arena.gain; a policy that chooses a step that does not lower the
@@ -550,6 +553,82 @@ void testEstimates() {
   llvm::outs() << "test: estimates ok\n";
 }
 
+struct RevRun {
+  rw::RewriteStats stats;
+  uint64_t cost = 0, reimportFired = 0;
+  Expr out;
+};
+/// the DAG-aware policy with revisits on or off, then a run on the output
+/// in a fresh arena (the re-import residue)
+RevRun runRevisit(ExprFactory &f, const Expr &root, bool revisit,
+                  bool check = false) {
+  RevRun r;
+  {
+    Arena A;
+    A.setParanoid(true);
+    ExprBridge B(A, f);
+    B.importRoot(root);
+    rw::DagScheduler sched;
+    rw::Rewriter R(A, rw::bvSliceDag(), sched);
+    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+    R.setRevisit(revisit);
+    R.setCheckGain(check);
+    R.setFireLimit(fireLimit(A));
+    R.run();
+    r.stats = R.stats();
+    r.cost = rw::coneCost(A, rw::adderCost);
+    r.out = B.exportRoots().front();
+  }
+  Arena C;
+  ExprBridge D(C, f);
+  D.importRoot(r.out);
+  rw::DagScheduler sched;
+  rw::Rewriter R(C, rw::bvSliceDag(), sched);
+  R.machine().setSortResolver([&](NodeId n) { return D.resolveSort(n); });
+  R.setFireLimit(fireLimit(C));
+  R.run();
+  r.reimportFired = R.stats().fired;
+  return r;
+}
+
+/// E = eq(a + 1, b + 3) over shared sums: bv.eq.linear makes a new sum
+/// (gain -w) and is rejected; a later step at s = (b + 1) + 1 (private
+/// inner sum, the same rank, a higher id) makes b + 2, after which the step
+/// at E pays (the sum exists)
+Expr revisitCase(ExprFactory &f, unsigned n) {
+  rwbench::families::Builder b(f);
+  ExprVector facts;
+  Expr q = b.bv("q", 32);
+  for (unsigned i = 0; i < n; ++i) {
+    Expr a = b.bv(rwbench::dag::ix("a", i), 32),
+         bb = b.bv(rwbench::dag::ix("b", i), 32);
+    Expr a1 = mk<BADD>(a, b.num(1, 32)), b3 = mk<BADD>(bb, b.num(3, 32));
+    facts.push_back(mk<EQ>(a1, b3));
+    facts.push_back(mk<BULT>(a1, q));
+    facts.push_back(mk<BULT>(b3, q));
+    Expr inner = mk<BADD>(bb, b.num(1, 32));
+    facts.push_back(mk<BULT>(mk<BADD>(inner, b.num(1, 32)), q));
+  }
+  return b.conj(facts);
+}
+
+void testRevisit() {
+  ExprFactory f;
+  Expr root = revisitCase(f, 3);
+  RevRun off = runRevisit(f, root, false);
+  // check mode: every revisited step's gain and potential recounted
+  RevRun on = runRevisit(f, root, true, /*check=*/true);
+  CHECK(off.reimportFired > 0,
+        "revisit case: without revisits the output is a fixpoint under "
+        "re-import (the case no longer exercises the gap)");
+  CHECK(on.stats.revisits > 0, "revisit case: no node was revisited");
+  CHECK(on.reimportFired == 0, "revisit case: not a fixpoint under re-import ("
+                                   << on.reimportFired << " firings)");
+  CHECK(on.cost <= off.cost, "revisit case: revisits raised the cost "
+                                 << off.cost << " -> " << on.cost);
+  llvm::outs() << "test: revisit ok\n";
+}
+
 void testDeterminism() {
   for (const char *fam : {"overlap", "enabler", "sum-dag", "mixed", "users"}) {
     ExprFactory f;
@@ -721,6 +800,7 @@ int main() {
   testUsersNested();
   testDeterminism();
   testEstimates();
+  testRevisit();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;

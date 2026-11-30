@@ -2251,8 +2251,9 @@ gone; a commit only clears the tentative flag of what it keeps.
   rewrite below would then walk the whole cone above. A hash order also
   processed the `bool` family's siblings in an order in which a candidate
   was rejected before another step made its replacement exist (a gap of
-  the policy: a rejected candidate is not revisited when its replacement
-  appears elsewhere; open).
+  the policy then: a rejected candidate was not revisited when its
+  replacement appeared elsewhere; now it is, "Revisiting rejected
+  candidates").
 - Group proposals (`add.extract`, `mffc.users`) order the sums by term key,
   then the term order: cheap, and a function of the terms.
 - The AC builtins sort by merging the sorted runs of their argument list:
@@ -2328,7 +2329,8 @@ the P3 sample of 80 runs had 18 outputs that were not a fixpoint):
   that a group rule (`add.extract`) rewrote into nested sums with a
   constant each, and the fresh arena takes the step the run did not: a
   hypothesis is the policy gap of rejected candidates above; the others
-  are not examined.
+  are not examined (the gap is closed now: "Revisiting rejected
+  candidates").
 - DAG-aware cost against the port's, full corpus: below / equal / above
   759 / 754 / 99 with the old keys, 666 / 775 / 171 with the term order and
   cmp.ite-push, 656 / 791 / 165 with rules 2-3. Of the 105 runs above the
@@ -2611,3 +2613,60 @@ decisions, and the gate's log identity checks that.
   shadow-costed.
 - A dry run gives up on a term comparison that equal keys leave open; not
   met on the queries measured.
+
+## Revisiting rejected candidates
+
+Code: `Rewriter::collectFrontier`, `Rewriter::exists` (`Machine.hh`,
+`ArenaMachine.cpp`); `Rewriter::setRevisit` (off: as before). Tests:
+`sea-arena-dag-test` (`revisit`).
+
+A candidate's gain counts the cost of the nodes it would make. When a later
+commit makes one of them, the candidate costs less (the node is found, now
+shared), and a rejected candidate may be admitted. Nothing woke its node
+before, so the output was not always a fixpoint under re-import: a fresh
+arena, in which that node exists from the start, takes the step.
+
+When every costed candidate at a node is rejected, the engine keeps, per
+candidate, the new nodes whose arguments all exist (planned nodes of a dry
+run, tentative nodes of a build): the frontier of what the candidate would
+make. A deeper new node can exist only after the frontier node below it.
+The node waits on a hash of each frontier node's structure (operator, sort,
+parameter and argument ids; a numeral's value), the structure
+`lookupShared` matches. A node gets such a structure when a commit makes
+it, or when a patch (a commit's replace, a hashcons merge) moves an edge of
+a node so that its arguments match. The engine looks up the nodes a commit
+made, the users it patched and the users of hashcons survivors, and wakes
+the nodes that wait on them. A wait ends when it wakes its node, when the
+node is tried again (that try registers its own), and, at the end of a
+round, when the node died.
+
+Soundness and termination: a wake only queues a node for another try,
+which decides as any other (the policy, the potential). A commit or a
+hashcons round wakes finitely many nodes, so the termination argument
+("Termination": every iteration that fires nothing consumes a queued node,
+and nodes are queued only at the start, by a firing or by a merge) stands.
+A hash collision wakes a node for nothing; the decisions stay a function of
+the input.
+
+Not covered: a rejected candidate whose gain changes otherwise (the fanout
+of a node its step would free), and rejected groups.
+
+Results. The test's case: e = eq(a + 1, b + 3) over shared sums
+(`bv.eq.linear` would make b + 2: gain -w, rejected) and s = (b + 1) + 1 at
+the same rank, later in the queue, whose normalization makes b + 2. Woken,
+e takes its step; without revisits the output is not a fixpoint under
+re-import. Corpus (the 1612 runs of "The experiment"):
+
+- outputs not a fixpoint under re-import: 75 runs (571 firings) -> 18
+  (172); every `bv.ite-merge`, `bv.ac.and`, `bv.eq.order`, `cmp.ite-push`
+  and `bool.or` firing of the residue is gone. The 18 that remain fire as
+  many steps as before (`bv.eq.linear` and one `bool.and` each; 17 are
+  firedancer `txn-*`, one vcc `string_eq_ignore_case`): another cause, not
+  traced (a hypothesis: a fresh arena's ranks are exact, a run's are upper
+  bounds after patches, so a step whose ranks are not known in the run,
+  and which must lower components 1-4 there, is decided by the later
+  components in a fresh arena).
+- DAG-aware cost: lower on 65 runs (summed -5632), higher on none; against
+  the port below / equal / above 656 / 791 / 165 -> 662 / 794 / 156.
+- Rewrite time: about the same on the largest dumps (3541 nodes revisited
+  on the largest firedancer query).

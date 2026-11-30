@@ -381,6 +381,7 @@ void print(llvm::raw_ostream &os, const Comparison &c, llvm::StringRef p) {
     os << p << "probes: computed=" << st.probesComputed
        << " reused=" << st.probesReused
        << " estimate-checks=" << st.estimateChecks << "\n";
+    os << p << "revisits: " << st.revisits << "\n";
   }
   for (const auto &kv : c.base.stats.rules)
     os << p << "base-rule: " << kv.getKey() << " " << kv.getValue() << "\n";
