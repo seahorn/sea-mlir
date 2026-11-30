@@ -495,6 +495,9 @@ void LowerFatPointersPass::runOnOperation() {
         }
         fat[result] = next;
       } else if (auto br = dyn_cast<BranchOpInterface>(op)) {
+        // companions made here (ptr.to_int of addrOf) precede the
+        // terminator
+        b.setInsertionPoint(op);
         for (unsigned i = 0, n = op->getNumSuccessors(); i < n; ++i) {
           Block *dest = op->getSuccessor(i);
           auto it = extraArgsOf.find(dest);
@@ -507,7 +510,7 @@ void LowerFatPointersPass::runOnOperation() {
               extra.push_back(c->off);
               extra.push_back(c->size);
               // the target's argument has an address companion
-              if (fat[dest->getArgument(j)].addr)
+              if (fat.lookup(dest->getArgument(j)).addr)
                 extra.push_back(isPtr(ops[j]) ? addrOf(loc, ops[j], *c)
                                               : c->addr);
             }
