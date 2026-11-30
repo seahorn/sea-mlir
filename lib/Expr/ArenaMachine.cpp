@@ -100,18 +100,51 @@ struct CodeInfo {
 };
 // in the order of Code
 const CodeInfo kCodes[] = {
-    {"op", 1, false},     {"arity", 1, false},  {"arg", 2, false},
-    {"argi", 3, false},   {"args", 2, false},   {"width", 2, false},
-    {"hi", 2, false},     {"lo", 2, false},     {"num", 2, false},
-    {"same", 2, false},   {"len", 2, false},    {"sub", 4, false},
-    {"elem", 3, false},   {"pick", 2, false},   {"iconst", 1, false},
-    {"iadd", 3, false},   {"isub", 3, false},   {"imul", 3, false},
-    {"ishl", 3, false},   {"ishr", 3, false},   {"ineg", 2, false},
-    {"imod", 3, false},   {"isext", 3, false},  {"ieq", 2, false},
-    {"ine", 2, false},    {"ilt", 2, false},    {"ile", 2, false},
-    {"nsame", 2, true},   {"notop", 1, true},   {"opin2", 2, true},
-    {"keylt", 2, true},   {"mk", 1, false},     {"mknum", 3, false},
-    {"mkbool", 1, false}, {"result", 1, false},
+    {"op", 1, false},
+    {"arity", 1, false},
+    {"arg", 2, false},
+    {"argi", 3, false},
+    {"args", 2, false},
+    {"width", 2, false},
+    {"hi", 2, false},
+    {"lo", 2, false},
+    {"num", 2, false},
+    {"same", 2, false},
+    {"len", 2, false},
+    {"sub", 4, false},
+    {"elem", 3, false},
+    {"pick", 2, false},
+    {"iconst", 1, false},
+    {"iadd", 3, false},
+    {"isub", 3, false},
+    {"imul", 3, false},
+    {"ishl", 3, false},
+    {"ishr", 3, false},
+    {"ineg", 2, false},
+    {"imod", 3, false},
+    {"isext", 3, false},
+    {"ieq", 2, false},
+    {"ine", 2, false},
+    {"ilt", 2, false},
+    {"ile", 2, false},
+    {"nsame", 2, true},
+    {"notop", 1, true},
+    {"opin2", 2, true},
+    {"keylt", 2, true},
+    {"mk", 1, false},
+    {"mknum", 3, false},
+    {"mkbool", 1, false},
+    {"result", 1, false},
+    // P3b
+    {"lindiff", 4, false},
+    {"fact.ne", 2, false},
+    {"fact.diff", 3, false},
+    {"fact.range", 3, false},
+    {"assume", 0, false},
+    {"oblige", 0, false},
+    {"concl.ne", 2, false},
+    {"concl.diff", 3, false},
+    {"concl.range", 3, false},
 };
 static_assert(sizeof(kCodes) / sizeof(kCodes[0]) == size_t(Code::NumCodes),
               "kCodes follows Code");
@@ -173,15 +206,37 @@ const char *operandKinds(Code c) {
     return "n";
   case Code::MkNum:
     return "nii";
+  case Code::LinDiff:
+    return "nnii";
+  case Code::FactNe:
+  case Code::ConclNe:
+    return "nn";
+  case Code::FactDiff:
+  case Code::ConclDiff:
+    return "nni";
+  case Code::FactRange:
+  case Code::ConclRange:
+    return "nii";
+  case Code::Assume:
+  case Code::Oblige:
+    return "";
   case Code::NumCodes:
     break;
   }
   return "";
 }
 
+bool isConcl(Code c) {
+  return c == Code::ConclNe || c == Code::ConclDiff || c == Code::ConclRange;
+}
+FactKind conclKind(Code c) {
+  return c == Code::ConclNe     ? FactKind::Ne
+         : c == Code::ConclDiff ? FactKind::Diff
+                                : FactKind::Range;
+}
 bool isRhs(Code c) {
   return c == Code::Mk || c == Code::MkNum || c == Code::MkBool ||
-         c == Code::Result;
+         c == Code::Result || isConcl(c);
 }
 // Int computations that never test anything (allowed beside the RHS)
 bool isCompute(Code c) {
@@ -235,11 +290,18 @@ bool searchOnly(Code c) { return kCodes[unsigned(c)].search; }
 // RuleSet
 //===----------------------------------------------------------------------===//
 
+void applyObligations(RuleSet &rs);
+
 void RuleSet::finish() {
   for (auto &v : byOp)
     v.clear();
+  for (auto &v : byAtom)
+    v.clear();
   for (unsigned id = 0; id < rules.size(); ++id) {
     RuleDef &r = rules[id];
+    const bool lemma = r.lemma != FactKind::NumKinds;
+    if (lemma && (r.builtin || r.group || r.usersGroup))
+      fatalArena("rule", r.name + ": a lemma must be a program");
     if (r.group || r.usersGroup) { // multi-root: proposed by groups
       if (r.group && r.usersGroup)
         fatalArena("rule", r.name + ": a group rule both builtin-grouped and "
@@ -251,7 +313,10 @@ void RuleSet::finish() {
       r.nodeRegs = 1;
       continue;
     }
-    byOp[size_t(r.root)].push_back(id);
+    if (lemma)
+      byAtom[size_t(r.lemma)].push_back(id);
+    else
+      byOp[size_t(r.root)].push_back(id);
     if (r.builtin) {
       if (!r.code.empty())
         fatalArena("rule", r.name + ": a builtin with a program");
@@ -260,11 +325,16 @@ void RuleSet::finish() {
       r.nodeRegs = 1;
       continue;
     }
-    if (r.code.empty() || r.code.back().code != Code::Result)
-      fatalArena("rule", r.name + ": a program must end with result");
+    if (lemma ? (r.code.empty() || !isConcl(r.code.back().code) ||
+                 conclKind(r.code.back().code) != r.lemma)
+              : (r.code.empty() || r.code.back().code != Code::Result))
+      fatalArena("rule", r.name + (lemma ? ": a lemma must end with its "
+                                           "conclusion"
+                                         : ": a program must end with result"));
     // a program's right-hand side is mk / mknum / mkbool / result only (the
     // strata check below): the interpreter's count mode estimates it
-    r.estimate = estimateProgram;
+    if (!lemma)
+      r.estimate = estimateProgram;
     // registers, strata, depth and wake entries
     int depth[Machine::kNodeRegs], ldepth[Machine::kListRegs];
     int parent[Machine::kNodeRegs], lsrc[Machine::kListRegs];
@@ -275,8 +345,10 @@ void RuleSet::finish() {
     std::fill(std::begin(lsrc), std::end(lsrc), -1);
     std::fill(std::begin(opOf), std::end(opOf), Op::NumOps);
     depth[0] = 0;
+    if (lemma && factNodes(r.lemma) > 1)
+      depth[1] = 0; // a lemma's inputs are n0 (, n1)
     bool rhs = false;
-    unsigned results = 0, maxN = 0;
+    unsigned results = 0, maxN = lemma ? factNodes(r.lemma) : 0;
     r.rhsStart = r.code.size();
     auto noteRead = [&](unsigned d) { r.depth = std::max(r.depth, d); };
     // a test of node register n's operator (or numeral-ness) at its depth
@@ -321,8 +393,20 @@ void RuleSet::finish() {
       if (rhs && !isRhs(I.code) && !isCompute(I.code))
         fatalArena("rule", r.name + ": " + codeName(I.code) +
                                " after the right-hand side began");
-      if (I.code == Code::Result)
+      if (I.code == Code::Result || isConcl(I.code))
         ++results;
+      if (isRhs(I.code) && lemma != isConcl(I.code))
+        fatalArena("rule", r.name + ": " + codeName(I.code) +
+                               (lemma ? " in a lemma" : " in a rewrite rule"));
+      if ((I.code == Code::Assume || I.code == Code::Oblige) &&
+          (I.imm < 0 || size_t(I.imm) >= premises.size() ||
+           premises[size_t(I.imm)].oblige != (I.code == Code::Oblige) ||
+           premises[size_t(I.imm)].nodes != I.refs.size()))
+        fatalArena("rule", r.name + ": " + codeName(I.code) +
+                               " names no premise of that kind and arity");
+      if (I.code == Code::FactNe || I.code == Code::FactDiff ||
+          I.code == Code::FactRange)
+        r.wakeAny = true; // a fact may become provable after any change
       const uint8_t *x = I.x;
       switch (I.code) {
       case Code::Arg:
@@ -376,9 +460,13 @@ void RuleSet::finish() {
       }
     }
     if (results != 1)
-      fatalArena("rule", r.name + ": exactly one result");
+      fatalArena("rule", r.name + (lemma ? ": exactly one conclusion"
+                                         : ": exactly one result"));
     r.nodeRegs = maxN;
   }
+  for (RuleDef &r : rules)
+    r.obligation = "";
+  applyObligations(*this);
   // byOp is the port order: ids, but a rule with `before` goes right
   // before the first rule of that name at its operator
   for (unsigned id = 0; id < rules.size(); ++id) {
@@ -415,30 +503,125 @@ void RuleSet::finish() {
     }
 }
 
+namespace {
+/// one instruction as JSON (the rule file's and the canonical text's form)
+void instrJson(llvm::json::OStream &j, const Instr &I,
+               const std::vector<PremiseDef> &premises) {
+  j.object([&] {
+    j.attribute("i", codeName(I.code));
+    const unsigned k = kCodes[unsigned(I.code)].regs;
+    j.attributeArray("x", [&] {
+      for (unsigned q = 0; q < k; ++q)
+        j.value(I.x[q]);
+    });
+    if (I.op != Op::NumOps)
+      j.attribute("op", opInfo(I.op).name);
+    if (I.code == Code::Arity || I.code == Code::Arg ||
+        I.code == Code::IConst || I.code == Code::MkBool)
+      j.attribute("imm", I.imm);
+    if (I.code == Code::OpIn2)
+      j.attributeArray("ops", [&] {
+        for (unsigned o = 0; o < unsigned(Op::NumOps); ++o)
+          if (I.mask & (uint64_t(1) << o))
+            j.value(opInfo(Op(o)).name);
+      });
+    if (I.code == Code::Mk) {
+      j.attributeArray("refs", [&] {
+        for (const Ref &f : I.refs)
+          j.arrayBegin(), j.value(f.list ? "l" : "n"), j.value(f.r),
+              j.arrayEnd();
+      });
+      j.attributeArray("params", [&] {
+        for (uint8_t p : I.params)
+          j.value(p);
+      });
+      if (I.collapse)
+        j.attribute("collapse", true);
+    }
+    if (I.code == Code::Assume || I.code == Code::Oblige) {
+      j.attribute("premise", premises[size_t(I.imm)].name);
+      j.attributeArray("refs", [&] {
+        for (const Ref &f : I.refs)
+          j.value(f.r);
+      });
+    }
+    if (searchOnly(I.code))
+      j.attribute("search", true);
+  });
+}
+
+/// the premises a program names, in first-use order
+std::vector<unsigned> premisesOf(const RuleDef &r) {
+  std::vector<unsigned> out;
+  for (const Instr &I : r.code)
+    if ((I.code == Code::Assume || I.code == Code::Oblige) &&
+        std::find(out.begin(), out.end(), unsigned(I.imm)) == out.end())
+      out.push_back(unsigned(I.imm));
+  return out;
+}
+
+void premiseJson(llvm::json::OStream &j, const PremiseDef &p) {
+  j.object([&] {
+    j.attribute("name", p.name);
+    j.attribute("kind", p.oblige ? "oblige" : "assume");
+    j.attribute("nodes", p.nodes);
+    j.attribute("statement", p.statement);
+    j.attribute("smt", p.smt);
+  });
+}
+
+uint64_t fnv1a(llvm::StringRef bytes) {
+  uint64_t h = 0xcbf29ce484222325ULL;
+  for (unsigned char c : bytes) {
+    h ^= c;
+    h *= 0x100000001b3ULL;
+  }
+  return h;
+}
+std::string fnvName(uint64_t h) {
+  std::string s;
+  llvm::raw_string_ostream os(s);
+  os << "fnv1a64:" << llvm::format_hex_no_prefix(h, 16);
+  return s;
+}
+} // namespace
+
 std::string RuleSet::json() const {
   std::string out;
   llvm::raw_string_ostream os(out);
   llvm::json::OStream j(os);
   j.object([&] {
-    j.attribute("machine", 1);
+    j.attribute("machine", 2);
+    j.attributeArray("premises", [&] {
+      for (const PremiseDef &p : premises)
+        premiseJson(j, p);
+    });
     j.attributeArray("rules", [&] {
       for (unsigned id = 0; id < rules.size(); ++id) {
         const RuleDef &r = rules[id];
         j.object([&] {
           j.attribute("id", id);
           j.attribute("name", r.name);
-          j.attribute("root", opInfo(r.root).name);
+          const bool lemma = r.lemma != FactKind::NumKinds;
+          j.attribute("root", lemma ? "" : opInfo(r.root).name);
           j.attribute("class", r.cls);
-          j.attribute("gate", gateName(r.gate));
-          j.attribute("pre", argPreName(r.pre));
-          j.attribute("measure", r.measure);
-          j.attributeArray("after", [&] {
-            for (const std::string &a : r.after)
-              j.value(a);
-          });
-          if (!r.before.empty())
-            j.attribute("before", r.before);
-          j.attribute("hashcons", r.needsHashcons);
+          if (!r.option.empty())
+            j.attribute("option", r.option);
+          if (lemma) {
+            j.attribute("kind", "lemma");
+            j.attribute("atom", factKindName(r.lemma));
+          } else {
+            j.attribute("gate", gateName(r.gate));
+            j.attribute("pre", argPreName(r.pre));
+            j.attribute("measure", r.measure);
+            j.attributeArray("after", [&] {
+              for (const std::string &a : r.after)
+                j.value(a);
+            });
+            if (!r.before.empty())
+              j.attribute("before", r.before);
+            j.attribute("hashcons", r.needsHashcons);
+          }
           if (r.builtin || r.group || r.usersGroup) {
             // a group rule is checked as a builtin: its label, its root
             j.attribute("kind", "builtin");
@@ -449,44 +632,15 @@ std::string RuleSet::json() const {
             });
             return;
           }
-          j.attribute("kind", "program");
+          if (!lemma)
+            j.attribute("kind", "program");
+          j.attributeObject("obligation", [&] {
+            j.attribute("status", r.obligation);
+            j.attribute("hash", obligationHash(id));
+          });
           j.attributeArray("code", [&] {
-            for (const Instr &I : r.code) {
-              j.object([&] {
-                j.attribute("i", codeName(I.code));
-                const unsigned k = kCodes[unsigned(I.code)].regs;
-                j.attributeArray("x", [&] {
-                  for (unsigned q = 0; q < k; ++q)
-                    j.value(I.x[q]);
-                });
-                if (I.op != Op::NumOps)
-                  j.attribute("op", opInfo(I.op).name);
-                if (I.code == Code::Arity || I.code == Code::Arg ||
-                    I.code == Code::IConst || I.code == Code::MkBool)
-                  j.attribute("imm", I.imm);
-                if (I.code == Code::OpIn2)
-                  j.attributeArray("ops", [&] {
-                    for (unsigned o = 0; o < unsigned(Op::NumOps); ++o)
-                      if (I.mask & (uint64_t(1) << o))
-                        j.value(opInfo(Op(o)).name);
-                  });
-                if (I.code == Code::Mk) {
-                  j.attributeArray("refs", [&] {
-                    for (const Ref &f : I.refs)
-                      j.arrayBegin(), j.value(f.list ? "l" : "n"), j.value(f.r),
-                          j.arrayEnd();
-                  });
-                  j.attributeArray("params", [&] {
-                    for (uint8_t p : I.params)
-                      j.value(p);
-                  });
-                  if (I.collapse)
-                    j.attribute("collapse", true);
-                }
-                if (searchOnly(I.code))
-                  j.attribute("search", true);
-              });
-            }
+            for (const Instr &I : r.code)
+              instrJson(j, I, premises);
           });
         });
       }
@@ -496,17 +650,75 @@ std::string RuleSet::json() const {
   return out;
 }
 
+std::string RuleSet::ruleCanon(unsigned id) const {
+  // sorted keys, no spaces: the text utils/arena-obligations.py computes
+  // from the rule file with json.dumps(sort_keys=True, separators=(",",
+  // ":")); llvm::json prints an Object's keys sorted
+  const RuleDef &r = rules[id];
+  std::string body;
+  {
+    llvm::raw_string_ostream os(body);
+    llvm::json::OStream j(os);
+    j.array([&] {
+      for (const Instr &I : r.code)
+        instrJson(j, I, premises);
+    });
+  }
+  std::string prem;
+  {
+    llvm::raw_string_ostream os(prem);
+    llvm::json::OStream j(os);
+    j.array([&] {
+      for (unsigned k : premisesOf(r))
+        premiseJson(j, premises[k]);
+    });
+  }
+  llvm::json::Object o;
+  o["root"] = r.lemma != FactKind::NumKinds ? "" : opInfo(r.root).name;
+  o["atom"] = r.lemma != FactKind::NumKinds ? factKindName(r.lemma) : "";
+  o["code"] = llvm::cantFail(llvm::json::parse(body));
+  o["premises"] = llvm::cantFail(llvm::json::parse(prem));
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  os << llvm::json::Value(std::move(o));
+  return out;
+}
+
+std::string RuleSet::obligationHash(unsigned id) const {
+  const RuleDef &r = rules[id];
+  if (r.builtin || r.group || r.usersGroup)
+    return "";
+  return fnvName(fnv1a(ruleCanon(id)));
+}
+
 std::string RuleSet::hash() const {
   // FNV-1a, 64 bit, over the rule file's bytes
-  uint64_t h = 0xcbf29ce484222325ULL;
-  for (unsigned char c : json()) {
-    h ^= c;
-    h *= 0x100000001b3ULL;
+  return fnvName(fnv1a(json()));
+}
+
+namespace {
+/// The recorded obligation statuses (utils/arena-obligations.py
+/// --emit-table writes the file): name, obligation hash, status.
+struct ObligationRow {
+  const char *name, *hash, *status;
+};
+const ObligationRow kObligations[] = {
+#include "ArenaObligations.def"
+    {nullptr, nullptr, nullptr},
+};
+} // namespace
+
+void applyObligations(RuleSet &rs) {
+  for (unsigned id = 0; id < rs.rules.size(); ++id) {
+    RuleDef &r = rs.rules[id];
+    if (r.builtin || r.group || r.usersGroup)
+      continue;
+    const std::string h = rs.obligationHash(id);
+    r.obligation = "unproved";
+    for (const ObligationRow &row : kObligations)
+      if (row.name && r.name == row.name && h == row.hash)
+        r.obligation = row.status;
   }
-  std::string s;
-  llvm::raw_string_ostream os(s);
-  os << "fnv1a64:" << llvm::format_hex_no_prefix(h, 16);
-  return s;
 }
 
 //===----------------------------------------------------------------------===//
@@ -819,6 +1031,7 @@ bool DryReads::valid(Arena &A) const {
 bool Machine::match(const RuleDef &r, NodeId root, Candidate &c) {
   c.root = root;
   c.rec.cls = r.cls.c_str();
+  m_failed.clear();
   if (r.builtin) {
     c.rec.bind.assign({root.v});
     return m_A.op(root) == r.root;
@@ -828,7 +1041,9 @@ bool Machine::match(const RuleDef &r, NodeId root, Candidate &c) {
   m_n[0] = root;
   m_rule = &r;
   m_f = &c.rec;
+  m_top = &c.rec;
   m_build = false;
+  m_lemma = false;
   m_out = NodeId();
   if (!exec(0))
     return false;
@@ -841,15 +1056,21 @@ bool Machine::match(const RuleDef &r, NodeId root, Candidate &c) {
 bool Machine::build(const RuleDef &r, Candidate &c, NodeId &out,
                     const char *&label) {
   label = r.name.c_str();
-  if (r.builtin)
+  m_failed.clear();
+  if (r.builtin) {
+    m_top = &c.rec;
     return r.builtin(*this, c.root, out, c.rec, label);
+  }
   for (unsigned k = 0; k < kNodeRegs; ++k)
     m_n[k] = NodeId();
   m_n[0] = c.root;
   m_rule = &r;
   m_f = &c.rec;
+  m_top = &c.rec;
   m_build = true;
+  m_lemma = false;
   m_advPos = 0;
+  m_hintPos = 0;
   m_out = NodeId();
   if (!exec(0))
     fatalArena("rule", r.name + ": a candidate does not replay its match");
@@ -860,7 +1081,7 @@ bool Machine::build(const RuleDef &r, Candidate &c, NodeId &out,
 bool Machine::exec(size_t pc) {
   const std::vector<Instr> &code = m_rule->code;
   for (; pc < code.size(); ++pc) {
-    if (!m_build && pc == m_rule->rhsStart)
+    if (!m_build && !m_lemma && pc == m_rule->rhsStart)
       return true; // the match is complete; the builder runs at commit
     const Instr &I = code[pc];
     const uint8_t *x = I.x;
@@ -1072,11 +1293,314 @@ bool Machine::exec(size_t pc) {
     case Code::Result:
       m_out = m_n[x[0]];
       break;
+    case Code::LinDiff: {
+      mpz_class t, c;
+      if (!linDiff(m_n[x[0]], m_n[x[1]], t, c))
+        return false;
+      m_i[x[2]] = t;
+      m_i[x[3]] = c;
+      break;
+    }
+    case Code::FactNe:
+    case Code::FactDiff:
+    case Code::FactRange:
+    case Code::Assume:
+    case Code::Oblige:
+      if (!execFact(I))
+        return false;
+      break;
+    case Code::ConclNe:
+    case Code::ConclDiff:
+    case Code::ConclRange: {
+      // the conclusion must be the atom asked for: its nodes are the inputs
+      Lemma &l = *m_concl;
+      const FactKind k = conclKind(I.code);
+      if (k != l.kind || l.nodes[0] != m_n[x[0]].v ||
+          (k != FactKind::Range && l.nodes[1] != m_n[x[1]].v))
+        return false;
+      l.ints.clear();
+      if (k == FactKind::Diff)
+        l.ints.push_back(modPow2(m_i[x[2]], widthOf(m_n[x[0]])));
+      else if (k == FactKind::Range)
+        l.ints.append({m_i[x[1]], m_i[x[2]]});
+      m_out = m_n[x[0]];
+      break;
+    }
     case Code::NumCodes:
       fatalArena("rule", "bad instruction");
     }
   }
   return m_out.valid();
+}
+
+//===----------------------------------------------------------------------===//
+// Facts (P3b)
+//===----------------------------------------------------------------------===//
+
+void Machine::setOption(const std::string &name, bool on) {
+  auto it = std::find(m_options.begin(), m_options.end(), name);
+  if (on && it == m_options.end())
+    m_options.push_back(name);
+  else if (!on && it != m_options.end())
+    m_options.erase(it);
+}
+bool Machine::option(const std::string &name) const {
+  return name.empty() ||
+         std::find(m_options.begin(), m_options.end(), name) != m_options.end();
+}
+
+bool Machine::linDiff(NodeId a, NodeId b, mpz_class &t, mpz_class &c) {
+  const unsigned w = widthOf(a);
+  if (!w || widthOf(b) != w)
+    return false;
+  // multipliers pushed down the linear cone of a and b, in decreasing rank
+  // (a user ranks above its arguments): linear in the cone, also for shared
+  // sums
+  std::map<std::pair<uint32_t, uint32_t>, mpz_class> mult; // (-rank, id)
+  auto push = [&](NodeId n, const mpz_class &k) {
+    auto [it, fresh] = mult.try_emplace({~m_A.rank(n), n.v}, k);
+    if (!fresh)
+      it->second = it->second + k;
+  };
+  push(a, mpz_class(1L));
+  push(b, mpz_class(-1L));
+  std::map<uint32_t, mpz_class> coef;
+  c = 0;
+  mpz_class v;
+  while (!mult.empty()) {
+    auto it = mult.begin();
+    const NodeId n(it->first.second);
+    const mpz_class k = it->second;
+    mult.erase(it);
+    const Op op = m_A.op(n);
+    if (numVal(n, v)) {
+      c = c + k * v;
+      continue;
+    }
+    if (widthOf(n) == w) {
+      if (op == Op::BAdd) {
+        for (NodeId y : m_A.args(n))
+          push(y, k);
+        continue;
+      }
+      if (op == Op::BSub && m_A.arity(n) == 2) {
+        push(m_A.arg(n, 0), k);
+        push(m_A.arg(n, 1), mpz_class(0L) - k);
+        continue;
+      }
+      if (op == Op::BNeg && m_A.arity(n) == 1) {
+        push(m_A.arg(n, 0), mpz_class(0L) - k);
+        continue;
+      }
+      if (op == Op::BMul) {
+        mpz_class p(1L);
+        NodeId var;
+        unsigned vars = 0;
+        for (NodeId y : m_A.args(n)) {
+          if (numVal(y, v))
+            p = p * v;
+          else
+            var = y, ++vars;
+        }
+        if (vars == 0) {
+          c = c + k * p;
+          continue;
+        }
+        if (vars == 1) {
+          push(var, k * p);
+          continue;
+        }
+      }
+    }
+    coef[n.v] = coef[n.v] + k;
+  }
+  c = modPow2(c, w);
+  unsigned tz = w;
+  for (auto &[id, k] : coef) {
+    (void)id;
+    const mpz_class r = modPow2(k, w);
+    if (r != 0)
+      tz = std::min<unsigned>(tz, mpz_scan1(r.get_mpz_t(), 0));
+  }
+  t = static_cast<unsigned long>(tz);
+  return true;
+}
+
+const Lemma *Machine::atomOf(FactId id) const {
+  if (id.v & Firing::kPendingFact) {
+    const size_t k = id.v & ~Firing::kPendingFact;
+    return m_top && k < m_top->lemmas.size() ? &m_top->lemmas[k] : nullptr;
+  }
+  auto it = m_byId.find(id.v);
+  return it == m_byId.end() ? nullptr : &it->second;
+}
+
+bool Machine::execFact(const Instr &I) {
+  const uint8_t *x = I.x;
+  if (I.code == Code::Assume || I.code == Code::Oblige) {
+    PremiseUse u;
+    u.name = m_rules->premises[size_t(I.imm)].name.c_str();
+    u.oblige = I.code == Code::Oblige;
+    for (const Ref &f : I.refs)
+      u.nodes.push_back(m_n[f.r].v);
+    // replay (build) records them again: keep each use once
+    if (std::find(m_f->premises.begin(), m_f->premises.end(), u) ==
+        m_f->premises.end())
+      m_f->premises.push_back(u);
+    return true;
+  }
+  const FactKind k = I.code == Code::FactNe     ? FactKind::Ne
+                     : I.code == Code::FactDiff ? FactKind::Diff
+                                                : FactKind::Range;
+  llvm::SmallVector<NodeId, 2> nodes{m_n[x[0]]};
+  if (k != FactKind::Range)
+    nodes.push_back(m_n[x[1]]);
+  const Lemma *atom = nullptr;
+  if (m_build) { // replay: the fact is the next hint
+    if (m_hintPos >= m_f->hints.size())
+      return false;
+    atom = atomOf(m_f->hints[m_hintPos++]);
+    if (!atom || atom->kind != k)
+      return false;
+    for (size_t q = 0; q < nodes.size(); ++q)
+      if (atom->nodes[q] != nodes[q].v)
+        return false;
+  } else {
+    FactId id(0);
+    llvm::SmallVector<mpz_class, 2> ints;
+    if (!prove(*m_top, k, nodes, id, ints))
+      return false;
+    m_f->hints.push_back(id);
+    atom = atomOf(id);
+  }
+  if (k == FactKind::Diff)
+    m_i[x[2]] = atom->ints[0];
+  else if (k == FactKind::Range)
+    m_i[x[1]] = atom->ints[0], m_i[x[2]] = atom->ints[1];
+  return true;
+}
+
+bool Machine::prove(Firing &top, FactKind k, llvm::ArrayRef<NodeId> nodes,
+                    FactId &id, llvm::SmallVectorImpl<mpz_class> &ints) {
+  if (!m_rules || nodes.size() != factNodes(k))
+    return false;
+  const auto key = std::make_tuple(uint8_t(k), nodes[0].v,
+                                   nodes.size() > 1 ? nodes[1].v : 0u);
+  auto it = m_stated.find(key);
+  if (it != m_stated.end()) {
+    id = it->second.id;
+    ints.assign(it->second.ints.begin(), it->second.ints.end());
+    return true;
+  }
+  for (size_t q = 0; q < top.lemmas.size(); ++q) {
+    const Lemma &l = top.lemmas[q];
+    if (l.kind == k && l.nodes[0] == nodes[0].v &&
+        (nodes.size() < 2 || l.nodes[1] == nodes[1].v)) {
+      id = FactId(Firing::kPendingFact | uint32_t(q));
+      ints.assign(l.ints.begin(), l.ints.end());
+      return true;
+    }
+  }
+  if (std::find(m_failed.begin(), m_failed.end(), key) != m_failed.end())
+    return false;
+  // a lemma's facts are proved by lemmas: bounded, against a cycle of
+  // lemma programs that cite each other
+  if (m_proveDepth >= 4)
+    return false;
+  // run the lemma programs with the registers of the caller saved
+  struct Saved {
+    NodeId n[kNodeRegs];
+    mpz_class i[kIntRegs];
+    llvm::SmallVector<NodeId, 8> l[kListRegs];
+    const RuleDef *rule;
+    Firing *f, *top;
+    NodeId out;
+    bool build, lemma;
+    size_t advPos, hintPos;
+    Lemma *concl;
+  } saved;
+  std::copy(std::begin(m_n), std::end(m_n), std::begin(saved.n));
+  std::copy(std::begin(m_i), std::end(m_i), std::begin(saved.i));
+  std::copy(std::begin(m_l), std::end(m_l), std::begin(saved.l));
+  saved.rule = m_rule, saved.f = m_f, saved.top = m_top, saved.out = m_out;
+  saved.build = m_build, saved.lemma = m_lemma, saved.advPos = m_advPos;
+  saved.hintPos = m_hintPos, saved.concl = m_concl;
+  ++m_proveDepth;
+  bool found = false;
+  for (unsigned ri : m_rules->byAtom[size_t(k)]) {
+    const RuleDef &r = m_rules->rules[ri];
+    if (!option(r.option))
+      continue;
+    Lemma l;
+    l.kind = k;
+    for (NodeId n : nodes)
+      l.nodes.push_back(n.v);
+    l.label = r.name.c_str();
+    l.rec.ruleId = int32_t(ri);
+    l.rec.cls = r.cls.c_str();
+    for (unsigned q = 0; q < kNodeRegs; ++q)
+      m_n[q] = NodeId();
+    for (size_t q = 0; q < nodes.size(); ++q)
+      m_n[q] = nodes[q];
+    m_rule = &r;
+    m_f = &l.rec;
+    m_top = &top;
+    m_build = false;
+    m_lemma = true;
+    m_concl = &l;
+    m_out = NodeId();
+    const size_t before = top.lemmas.size();
+    if (!exec(0)) {
+      top.lemmas.resize(before); // the lemmas a failed run derived
+      continue;
+    }
+    for (unsigned q = 0; q < r.nodeRegs; ++q)
+      l.rec.bind.push_back(m_n[q].v);
+    ints.assign(l.ints.begin(), l.ints.end());
+    top.lemmas.push_back(std::move(l));
+    id = FactId(Firing::kPendingFact | uint32_t(top.lemmas.size() - 1));
+    found = true;
+    break;
+  }
+  --m_proveDepth;
+  std::copy(std::begin(saved.n), std::end(saved.n), std::begin(m_n));
+  std::copy(std::begin(saved.i), std::end(saved.i), std::begin(m_i));
+  std::copy(std::begin(saved.l), std::end(saved.l), std::begin(m_l));
+  m_rule = saved.rule, m_f = saved.f, m_top = saved.top, m_out = saved.out;
+  m_build = saved.build, m_lemma = saved.lemma, m_advPos = saved.advPos;
+  m_hintPos = saved.hintPos, m_concl = saved.concl;
+  if (!found)
+    m_failed.push_back(key);
+  return found;
+}
+
+void Machine::stateLemmas(Firing &rec) {
+  if (rec.lemmas.empty())
+    return;
+  std::vector<FactId> stated;
+  auto resolve = [&](FactId h) {
+    if (!(h.v & Firing::kPendingFact))
+      return h;
+    const size_t k = h.v & ~Firing::kPendingFact;
+    if (k >= stated.size())
+      fatalArena("fact", "a lemma cites a lemma stated after it");
+    return stated[k];
+  };
+  for (Lemma &l : rec.lemmas) {
+    for (FactId &h : l.rec.hints)
+      h = resolve(h);
+    const FactId f = m_A.stateFact(l);
+    stated.push_back(f);
+    Stated st{f, {}};
+    st.ints.assign(l.ints.begin(), l.ints.end());
+    m_stated.emplace(std::make_tuple(uint8_t(l.kind), l.nodes[0],
+                                     l.nodes.size() > 1 ? l.nodes[1] : 0u),
+                     std::move(st));
+    m_byId.emplace(f.v, l);
+  }
+  for (FactId &h : rec.hints)
+    h = resolve(h);
+  rec.lemmas.clear();
 }
 
 //===----------------------------------------------------------------------===//
@@ -1086,6 +1610,8 @@ bool Machine::exec(size_t pc) {
 OpWake opWake(const RuleSet &rs) {
   OpWake w;
   for (const RuleDef &r : rs.rules) {
+    if (r.lemma != FactKind::NumKinds)
+      continue; // a lemma has no root: its user (a rule) wakes
     w.w1[size_t(r.root)] |= r.wake1;
     w.w2[size_t(r.root)] |= r.wake2;
     w.any[size_t(r.root)] |= r.wakeAny;
@@ -1308,6 +1834,11 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
   if (check)
     pBefore = potentialOf(m_A, m_cost);
   spec.commit(outs);
+  // the lemmas the firings derived are stated first (P3b)
+  llvm::SmallVector<Firing, 2> stated(recs.begin(), recs.end());
+  for (Firing &rec : stated)
+    m_M.stateLemmas(rec);
+  recs = stated;
   // the users the commit patches and the nodes it made: their structures
   // exist from now on (rejected candidates may wait for them)
   llvm::SmallVector<NodeId, 16> nowExist;

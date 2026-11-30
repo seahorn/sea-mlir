@@ -1024,6 +1024,61 @@ NodeId Arena::findSlow(NodeId n) {
   return alive(NodeId(x)) ? NodeId(x) : NodeId();
 }
 
+void Arena::checkHints(llvm::ArrayRef<FactId> hints, uint32_t at) const {
+  for (FactId h : hints)
+    if (h.v >= m_nextFact)
+      fatalArena("hint",
+                 "a step with a hint that names no earlier fact (fact " +
+                     std::to_string(h.v) + ")",
+                 at);
+}
+
+void Arena::notePremises(llvm::ArrayRef<PremiseUse> p) {
+  for (const PremiseUse &u : p)
+    if (std::find(m_premises.begin(), m_premises.end(), u) == m_premises.end())
+      m_premises.push_back(u);
+}
+
+FactId Arena::stateFact(const Lemma &l) {
+  if (m_spec)
+    fatalArena("replace-in-speculation",
+               "a lemma stated while a speculation is open");
+  if (l.kind >= FactKind::NumKinds || l.nodes.size() != factNodes(l.kind) ||
+      l.ints.size() != factInts(l.kind))
+    fatalArena("fact", "a malformed fact atom");
+  for (uint32_t n : l.nodes)
+    if (n >= size() || !alive(NodeId(n)) || (m_flags[n] & kTentative))
+      fatalArena("dead-arg", "a fact over a killed, unknown or tentative node",
+                 n);
+  checkHints(l.rec.hints, l.nodes.empty() ? kNil : l.nodes[0]);
+  if (!l.rec.lemmas.empty())
+    fatalArena("fact", "a lemma with lemmas of its own not stated yet");
+  FactId f(m_nextFact++);
+  ++m_stats.facts;
+  notePremises(l.rec.premises);
+  if (LLVM_UNLIKELY(m_log != nullptr))
+    m_log->fact(f, l);
+  return f;
+}
+
+const char *factKindName(FactKind k) {
+  switch (k) {
+  case FactKind::Ne:
+    return "ne";
+  case FactKind::Diff:
+    return "diff";
+  case FactKind::Range:
+    return "range";
+  case FactKind::NumKinds:
+    break;
+  }
+  return "?";
+}
+unsigned factNodes(FactKind k) { return k == FactKind::Range ? 1 : 2; }
+unsigned factInts(FactKind k) {
+  return k == FactKind::Ne ? 0 : k == FactKind::Diff ? 1 : 2;
+}
+
 FactId Arena::replace(NodeId a, NodeId b, const Reason &why) {
   if (a.v >= size() || b.v >= size() || !alive(a) || !alive(b))
     fatalArena("dead-arg", "replace of a killed or unknown node",
@@ -1037,16 +1092,18 @@ FactId Arena::replace(NodeId a, NodeId b, const Reason &why) {
     fatalArena(
         "sort",
         "replace across sorts: " + sort(a).str() + " by " + sort(b).str(), a.v);
-  for (FactId h : why.hints())
-    if (h.v >= m_nextFact)
-      fatalArena("hint",
-                 "replace with a hint that names no earlier fact (fact " +
-                     std::to_string(h.v) + ")",
-                 a.v);
+  checkHints(why.hints(), a.v);
+  if (const Firing *fr = why.firing()) {
+    checkHints(fr->hints, a.v);
+    if (!fr->lemmas.empty())
+      fatalArena("hint", "replace with lemmas not stated yet", a.v);
+  }
   if (reachesByRank(b.v, a.v) || (m_paranoid && reaches(b.v, a.v)))
     fatalArena("cycle", "replace by a term that contains the node", a.v);
   FactId f(m_nextFact++);
   ++m_stats.replaces;
+  if (const Firing *fr = why.firing())
+    notePremises(fr->premises);
   if (LLVM_UNLIKELY(m_log != nullptr))
     m_log->equal(f, a, b, why);
   // one sort for both (an Opaque / Atom side may not know its own yet)
@@ -1667,7 +1724,7 @@ void Arena::Speculation::reject() {
 
 void Arena::logQuery() {
   if (m_log)
-    m_log->query(m_rootsAtStart, m_roots);
+    m_log->query(m_rootsAtStart, m_roots, m_premises);
 }
 
 std::string Arena::verify() const {
@@ -1978,7 +2035,69 @@ void ArenaLog::equal(FactId f, NodeId a, NodeId b, const Reason &why) {
     j.attributeArray("hints", [&] {
       for (FactId h : why.hints())
         j.value(h.v);
+      if (const Firing *f = why.firing())
+        for (FactId h : f->hints)
+          j.value(h.v);
     });
+    if (const Firing *f = why.firing())
+      premisesOut(j, f->premises);
+  });
+  m_os << "\n";
+  ++m_steps;
+}
+
+void ArenaLog::premisesOut(llvm::json::OStream &j,
+                           llvm::ArrayRef<PremiseUse> p) {
+  for (bool oblige : {false, true}) {
+    bool any = false;
+    for (const PremiseUse &u : p)
+      any = any || u.oblige == oblige;
+    if (!any)
+      continue;
+    j.attributeArray(oblige ? "oblige" : "assume", [&] {
+      for (const PremiseUse &u : p)
+        if (u.oblige == oblige)
+          j.array([&] {
+            j.value(u.name);
+            for (uint32_t n : u.nodes)
+              j.value(n);
+          });
+    });
+  }
+}
+
+void ArenaLog::fact(FactId f, const Lemma &l) {
+  llvm::json::OStream j(m_os);
+  j.object([&] {
+    j.attribute("t", "f");
+    j.attribute("id", f.v);
+    j.attribute("atom", factKindName(l.kind));
+    j.attributeArray("args", [&] {
+      for (uint32_t n : l.nodes)
+        j.value(n);
+    });
+    j.attributeArray("ints", [&] {
+      for (const mpz_class &v : l.ints)
+        j.value(v.to_string());
+    });
+    j.attribute("rule", l.label);
+    if (l.rec.ruleId >= 0)
+      j.attribute("rid", l.rec.ruleId);
+    if (l.rec.cls)
+      j.attribute("class", l.rec.cls);
+    j.attributeArray("bind", [&] {
+      for (uint32_t b : l.rec.bind)
+        j.value(b);
+    });
+    j.attributeArray("adv", [&] {
+      for (int64_t v : l.rec.adv)
+        j.value(v);
+    });
+    j.attributeArray("hints", [&] {
+      for (FactId h : l.rec.hints)
+        j.value(h.v);
+    });
+    premisesOut(j, l.rec.premises);
   });
   m_os << "\n";
   ++m_steps;
@@ -1996,7 +2115,8 @@ void ArenaLog::kill(NodeId n, NodeId into) {
   ++m_steps;
 }
 
-void ArenaLog::query(llvm::ArrayRef<NodeId> in, llvm::ArrayRef<NodeId> out) {
+void ArenaLog::query(llvm::ArrayRef<NodeId> in, llvm::ArrayRef<NodeId> out,
+                     llvm::ArrayRef<PremiseUse> premises) {
   llvm::json::OStream j(m_os);
   j.object([&] {
     j.attribute("t", "q");
@@ -2008,6 +2128,7 @@ void ArenaLog::query(llvm::ArrayRef<NodeId> in, llvm::ArrayRef<NodeId> out) {
       for (NodeId a : out)
         j.value(a.v);
     });
+    premisesOut(j, premises);
   });
   m_os << "\n";
   m_os.flush();

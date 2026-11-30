@@ -60,11 +60,15 @@ rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e);
 /// (the rule file whose hash is in the log header). False if a file cannot
 /// be written (with a message on stderr). \p policy picks the scheduler and
 /// its rule set (DagScheduler.hh); \p checkGain: Rewriter::setCheckGain; \p
-/// tune: the revisit and tie switches; \p hint: the size of \p root's DAG.
+/// tune: the revisit and tie switches; \p hint: the size of \p root's DAG;
+/// \p options: the machine options (Machine::setOption, e.g. "congruence").
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
               const std::string &logPrefix = "",
               rw::Policy policy = rw::Policy::Port, bool checkGain = false,
-              const rw::SchedTuning &tune = {}, SizeHint hint = {});
+              const rw::SchedTuning &tune = {}, SizeHint hint = {},
+              const std::vector<std::string> &options = {});
+/// The machine options that mirror \p opts (SeaM's cmp.congruence).
+std::vector<std::string> machineOptions(const SeaMOptions &opts);
 
 struct Comparison {
   rw::Policy policy = rw::Policy::Port;

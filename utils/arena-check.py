@@ -21,8 +21,8 @@ import threading
 
 AGENT = """arena-check.py agent guide (plain, terse)
 
-WHAT: checks the certificate log of an arena rewrite: every d / e / x / q
-step in order, then that the log's claim (each input root equals its output
+WHAT: checks the certificate log of an arena rewrite: every d / e / f / x /
+q step in order, then that the log's claim (each input root equals its output
 root) binds the input query to the output query, both read from their
 SMT-LIB dumps (as sea-vc --smt2 prints them). A failed step names its log
 line, the step, the rule and what differed.
@@ -59,6 +59,19 @@ label is otherwise untrusted; every class is a sound check on its own):
 An e step of an unknown class fails unless its label is given to
 --allow-unchecked (then counted and reported).
 
+FACTS (f steps, P3b): a lemma states an atom over bit-vector nodes of one
+width: ne(a, b) a != b; diff(a, b, c) a - b = c mod 2^w; range(a, lo, hi).
+Its class checks it (lin: the linear difference of a and b decides diff
+and ne; range has no class yet), its program replays under --rules
+(lindiff is the builtin linear difference; concl.* must be the step's
+atom), and later steps cite it in "hints": a program's fact.* reads the
+hints in order; the bool class decides a compare of two values by a cited
+ne / diff fact. Premises: a program's assume / oblige instructions name a
+premise of the rule file over nodes; a replayed step must list exactly the
+premises its program used ("assume" / "oblige": [[name, node..]]), and q
+must list every premise the steps used (q.premise otherwise); the claim
+then holds under them.
+
 RULE PROGRAMS (--rules <file>: the rule file, its hash must be the log
 header's "rules"): an e step with a rule id ("rid") is replayed as an
 instance of its rule: the program runs in check mode on a's current
@@ -68,20 +81,30 @@ operator in either argument order), it never builds;
 result must be b's class), and its node registers must equal "bind". A
 builtin's step is checked by its class (and its label). The class runs
 too: it is the soundness check of the rule. --no-programs: classes only.
+Each program and lemma carries its obligation status (utils/arena-
+obligations.py); --require-proved makes the verdict partial when a step
+uses a rule whose obligation is not discharged.
 
 OUTPUT (stdout, `key: value` lines):
-  steps: d=<n> e=<n> x=<n> merges=<n> patches=<n>
+  steps: d=<n> e=<n> x=<n> merges=<n> patches=<n> f=<n>
   rule.<class>: <n>                 e steps checked per class
+  rule.fact.<class>: <n>            f steps checked per class
   programs: replayed=<n> builtin=<n> unchecked=<n>   (--rules, or rule ids)
+  obligations: <status>=<n> ...     (--rules) e / f steps by their rule's
+                                    obligation status (builtin: none)
+  unproved: <n>                     (--require-proved)
+  premises: none | assume:<name>[<nodes>] oblige:<name>[<nodes>] ...
   unchecked: <n> [<label>=<n> ...]  e steps trusted by --allow-unchecked
   bound: input=<file> output=<file> | no
-  claim: input <=> output           (bound runs)
-  verdict: ok | partial | rejected  partial: unbound or unchecked steps
+  claim: input <=> output [under the premises]   (bound runs)
+  verdict: ok | partial | rejected  partial: unbound, unchecked steps, or
+                                    unproved rules (--require-proved)
   error: [<kind>] line <n> <step>: <what differed>     (rejected)
   detail: <text>                    (rejected; optional lines)
 Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   e.dead e.fact e.sort e.rule-unknown e.cong e.eval
   e.ac e.lin e.slice e.bool e.program e.rule-id e.cycle rules.hash rules.format
+  f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out q.not-bool
   q.cycle
   input.parse output.parse internal.
@@ -147,6 +170,9 @@ class Step:
         "rid",
         "bind",
         "adv",
+        "atom",
+        "ints",
+        "premises",
     )
 
     def __init__(self, kind, line):
@@ -179,6 +205,49 @@ def _ids(o, key, lineno):
     return tuple(v)
 
 
+def _premises(o, lineno):
+    """The premise uses of a step: a set of (kind, name, node ids)."""
+    out = set()
+    for kind in ("assume", "oblige"):
+        v = o.get(kind, [])
+        if not isinstance(v, list) or not all(
+            isinstance(u, list)
+            and u
+            and isinstance(u[0], str)
+            and all(isinstance(x, int) and not isinstance(x, bool) for x in u[1:])
+            for u in v
+        ):
+            raise Reject(
+                "log.format",
+                "line %d: field %r is not a list of [name, node..]" % (lineno, kind),
+            )
+        out.update((kind, u[0], tuple(u[1:])) for u in v)
+    return out
+
+
+ATOMS = {"ne": (2, 0), "diff": (2, 1), "range": (1, 2)}  # nodes, ints
+
+
+def _program_fields(s, o, lineno):
+    if isinstance(o.get("class"), str):
+        s.cls = o["class"]
+    if "rid" in o:
+        s.rid = _int(o, "rid", lineno)
+    if "bind" in o:
+        s.bind = _ids(o, "bind", lineno)
+    if "adv" in o:
+        v = o.get("adv")
+        if not isinstance(v, list) or not all(
+            isinstance(x, int) and not isinstance(x, bool) for x in v
+        ):
+            raise Reject(
+                "log.format",
+                "line %d: field 'adv' is not a list of ints" % lineno,
+            )
+        s.adv = tuple(v)
+    s.premises = _premises(o, lineno)
+
+
 def read_json_log(f, meta=None):
     """Steps of a JSON-lines log (the header is checked, not yielded; its
     rule-file hash goes to meta["rules"] if meta is a dict)."""
@@ -203,6 +272,35 @@ def read_json_log(f, meta=None):
             header = True
             if meta is not None and isinstance(o.get("rules"), str):
                 meta["rules"] = o["rules"]
+            continue
+        if t == "f":
+            s = Step(t, lineno)
+            s.id = _int(o, "id", lineno)
+            s.atom = o.get("atom")
+            if s.atom not in ATOMS:
+                raise Reject("log.format", "line %d: f with an unknown atom" % lineno)
+            s.args = _ids(o, "args", lineno)
+            v = o.get("ints")
+            try:
+                if not isinstance(v, list) or any(isinstance(x, bool) for x in v):
+                    raise TypeError
+                s.ints = tuple(int(x) for x in v)
+            except (TypeError, ValueError):
+                raise Reject(
+                    "log.format", "line %d: f ints are not decimals" % lineno
+                ) from None
+            if (len(s.args), len(s.ints)) != ATOMS[s.atom]:
+                raise Reject(
+                    "log.format",
+                    "line %d: %s takes %d nodes and %d ints"
+                    % ((lineno, s.atom) + ATOMS[s.atom]),
+                )
+            s.rule = o.get("rule")
+            if not isinstance(s.rule, str):
+                raise Reject("log.format", "line %d: f without rule" % lineno)
+            s.hints = _ids(o, "hints", lineno)
+            _program_fields(s, o, lineno)
+            yield s
             continue
         s = Step(t, lineno)
         if t == "d":
@@ -236,28 +334,14 @@ def read_json_log(f, meta=None):
             if not isinstance(s.rule, str):
                 raise Reject("log.format", "line %d: e without rule" % lineno)
             s.hints = _ids(o, "hints", lineno)
-            if isinstance(o.get("class"), str):
-                s.cls = o["class"]
-            if "rid" in o:
-                s.rid = _int(o, "rid", lineno)
-            if "bind" in o:
-                s.bind = _ids(o, "bind", lineno)
-            if "adv" in o:
-                v = o.get("adv")
-                if not isinstance(v, list) or not all(
-                    isinstance(x, int) and not isinstance(x, bool) for x in v
-                ):
-                    raise Reject(
-                        "log.format",
-                        "line %d: field 'adv' is not a list of ints" % lineno,
-                    )
-                s.adv = tuple(v)
+            _program_fields(s, o, lineno)
         elif t == "x":
             s.id = _int(o, "id", lineno)
             if "into" in o:
                 s.into = _int(o, "into", lineno)
         elif t == "q":
             s.ins, s.outs = _ids(o, "in", lineno), _ids(o, "out", lineno)
+            s.premises = _premises(o, lineno)
         else:
             raise Reject("log.format", "line %d: unknown step %r" % (lineno, t))
         yield s
@@ -792,15 +876,20 @@ class Checker:
         self.csort = {}  # class root -> its known sort (bool / bv<w>), or None
         self.sigtab = {}
         self.facts = {}  # fact id -> line
+        self.atoms = {}  # fact id of an f step -> (atom, nodes, ints)
+        self.premises = set()  # (kind, name, nodes) the steps used
+        self.status = {}  # obligation status -> e / f steps of such rules
         self.value_memo = {}
         self.allow = set(allow_unchecked)
-        self.n = {"d": 0, "e": 0, "x": 0, "merges": 0, "patches": 0}
+        self.n = {"d": 0, "e": 0, "f": 0, "x": 0, "merges": 0, "patches": 0}
         self.by_class = {}
         self.unchecked = {}
         self.query = None  # the q step
         self.step = None
         self.rules = rules  # the rule file's rules (by id), or None
         self.programs = programs  # run rule programs in check mode
+        self.premise_defs = []  # the rule file's premises
+        self.derived = set()  # premises a replayed program used
         self.n_prog = {"program": 0, "builtin": 0, "unchecked": 0}
 
     # ---- union-find and congruence -------------------------------------
@@ -1069,6 +1158,10 @@ class Checker:
             if s.rid >= len(self.rules):
                 self.fail("e.rule-id", "rule id %d is not in the rule file" % s.rid)
             rdef = self.rules[s.rid]
+            if rdef["kind"] == "lemma":
+                self.fail(
+                    "e.rule-id", "rule %d (%s) is a lemma" % (s.rid, rdef["name"])
+                )
             names = [rdef["name"]] + list(rdef.get("labels", ()))
             if s.cls is not None and rdef.get("class") and s.cls != rdef["class"]:
                 self.fail(
@@ -1081,19 +1174,10 @@ class Checker:
                     "e.rule-id",
                     "label %s is not rule %d (%s)" % (s.rule, s.rid, rdef["name"]),
                 )
-            if self.programs:
-                why = check_program(self, s, rdef)
-                if why:
-                    self.fail(
-                        "e.program",
-                        "rule %d %s: %s" % (s.rid, rdef["name"], why[0]),
-                        why[1:],
-                    )
-                self.n_prog[rdef["kind"]] += 1
-            else:
-                self.n_prog["unchecked"] += 1
+            self.replay(s, rdef, "e.program")
         elif s.rid is not None or self.rules is not None:
             self.n_prog["unchecked"] += 1
+        self.premises |= s.premises
         cls, param = rule_class(s, rdef)
         check = RULE_CLASSES.get(cls)
         if check is None:
@@ -1121,6 +1205,95 @@ class Checker:
             )
         self.patch(s.a, s.b)
         self.n["e"] += 1
+
+    def replay(self, s, rdef, kind):
+        """Runs the step's rule program in check mode (--rules), counts it
+        and its obligation status; the premises it derives must be the
+        step's."""
+        st = (
+            "builtin"
+            if rdef["kind"] == "builtin"
+            else rdef.get("obligation", {}).get("status") or "unproved"
+        )
+        self.status[st] = self.status.get(st, 0) + 1
+        if not self.programs:
+            self.n_prog["unchecked"] += 1
+            return
+        self.derived = set()
+        why = check_program(self, s, rdef)
+        if why:
+            self.fail(kind, "rule %d %s: %s" % (s.rid, rdef["name"], why[0]), why[1:])
+        if rdef["kind"] != "builtin" and self.derived != s.premises:
+            self.fail(
+                kind,
+                "rule %d %s: the step lists premises %s, the program used %s"
+                % (s.rid, rdef["name"], sorted(s.premises), sorted(self.derived)),
+            )
+        self.n_prog["builtin" if rdef["kind"] == "builtin" else "program"] += 1
+
+    def do_f(self, s):
+        if s.id in self.facts:
+            self.fail(
+                "f.fact",
+                "fact %d is already stated at line %d" % (s.id, self.facts[s.id]),
+            )
+        for h in s.hints:
+            if h not in self.facts:
+                self.fail("f.fact", "hint %d is not an earlier fact" % h)
+        for n in s.args:
+            self.live(n, "f.dead", "argument")
+        ws = [node_width(self, n) for n in s.args]
+        if None in ws or len(set(ws)) != 1:
+            self.fail(
+                "f.sort",
+                "%s over nodes %s of widths %s: not bit-vectors of one width"
+                % (s.atom, list(s.args), ws),
+            )
+        rdef = None
+        if self.rules is not None and s.rid is not None:
+            if s.rid >= len(self.rules):
+                self.fail("f.rule-id", "rule id %d is not in the rule file" % s.rid)
+            rdef = self.rules[s.rid]
+            if rdef["kind"] != "lemma" or rdef.get("atom") != s.atom:
+                self.fail(
+                    "f.rule-id",
+                    "rule %d (%s) is not a lemma of %s" % (s.rid, rdef["name"], s.atom),
+                )
+            if s.rule != rdef["name"]:
+                self.fail(
+                    "f.rule-id",
+                    "label %s is not rule %d (%s)" % (s.rule, s.rid, rdef["name"]),
+                )
+            if s.cls is not None and rdef.get("class") and s.cls != rdef["class"]:
+                self.fail(
+                    "f.rule-id",
+                    "step class %s is not the class %s of rule %d"
+                    % (s.cls, rdef["class"], s.rid),
+                )
+            self.replay(s, rdef, "f.program")
+        elif s.rid is not None or self.rules is not None:
+            self.n_prog["unchecked"] += 1
+        self.premises |= s.premises
+        cls = (rdef or {}).get("class") or s.cls
+        check = ATOM_CLASSES.get(cls)
+        if check is None:
+            if s.rule not in self.allow:
+                self.fail(
+                    "f.rule-unknown",
+                    "lemma %s has no class that checks %s "
+                    "(--allow-unchecked %s trusts it)" % (s.rule, s.atom, s.rule),
+                )
+            self.unchecked[s.rule] = self.unchecked.get(s.rule, 0) + 1
+        else:
+            why = check(self, s)
+            if why:
+                self.fail(
+                    "f." + cls, "lemma %s [%s]: %s" % (s.rule, cls, why[0]), why[1:]
+                )
+            self.by_class["fact." + cls] = self.by_class.get("fact." + cls, 0) + 1
+        self.facts[s.id] = s.line
+        self.atoms[s.id] = (s.atom, s.args, s.ints)
+        self.n["f"] += 1
 
     def do_x(self, s):
         n, v = s.id, s.into
@@ -1171,6 +1344,13 @@ class Checker:
                     "root %d: input %d and output %d are "
                     "not equal by the log" % (i, a, b),
                 )
+        missing = self.premises - s.premises
+        if missing:
+            self.fail(
+                "q.premise",
+                "the steps used premises that q does not list: %s"
+                % ", ".join("%s %s%s" % p for p in sorted(missing)),
+            )
         self.query = s
 
     # ---- evaluation ---------------------------------------------------------
@@ -1319,6 +1499,8 @@ def lookup(chk, head, args):
 
 # the instructions that only search (the checker reads the advice instead)
 SEARCH_OPS = ("nsame", "notop", "opin2", "keylt")
+# the right-hand side of a rewrite rule and a lemma's conclusion
+RHS_OPS = ("mk", "mknum", "mkbool", "result", "concl.ne", "concl.diff", "concl.range")
 
 
 def check_program(chk, s, rdef):
@@ -1334,9 +1516,10 @@ def check_program(chk, s, rdef):
         return None
     if s.bind is None:
         return ["a program step needs bind"]
-    want = 1
+    lemma = rdef["kind"] == "lemma"
+    want = len(s.args) if lemma else 1
     for ins in rdef["code"]:
-        if ins["i"] in ("mk", "mknum", "mkbool", "result"):
+        if ins["i"] in RHS_OPS:
             break
         x = ins.get("x", [])
         if ins["i"] == "arg":
@@ -1350,10 +1533,16 @@ def check_program(chk, s, rdef):
     N = [None] * NODE_REGS
     I = [None] * INT_REGS
     L = [None] * LIST_REGS
-    N[0] = s.a
+    if lemma:
+        N[: len(s.args)] = s.args
+    else:
+        N[0] = s.a
     adv = list(s.adv or ())
     ai = 0
+    hints = list(s.hints or ())
+    hi = 0
     result = None
+    premises = {p["name"]: p for p in chk.premise_defs}
 
     def bad(pc, ins, msg):
         regs = ["n%d=%s" % (k, v) for k, v in enumerate(N) if v is not None]
@@ -1498,18 +1687,77 @@ def check_program(chk, s, rdef):
                 if m is None:
                     return bad(pc, ins, "no defined literal")
                 N[x[0]] = m
-            elif op == "result":
+            elif op == "result" and not lemma:
                 result = N[x[0]]
                 if chk.find(result) != chk.find(s.b):
                     return bad(pc, ins, "the result %d is not b = %d" % (result, s.b))
+            elif op == "lindiff":
+                r = lin_diff(chk, N[x[0]], N[x[1]])
+                if r is None:
+                    return bad(pc, ins, "not bit-vectors of one known width")
+                I[x[2]], I[x[3]] = r
+            elif op in ("fact.ne", "fact.diff", "fact.range"):
+                if hi >= len(hints):
+                    return bad(pc, ins, "the step cites no fact here (hints)")
+                h = hints[hi]
+                hi += 1
+                at = chk.atoms.get(h)
+                kind = op.split(".")[1]
+                if at is None or at[0] != kind:
+                    return bad(pc, ins, "hint %d is not a %s fact" % (h, kind))
+                nregs = [x[0]] if kind == "range" else [x[0], x[1]]
+                for r, n in zip(nregs, at[1]):
+                    if chk.find(N[r]) != chk.find(n):
+                        return bad(
+                            pc,
+                            ins,
+                            "fact %d is over node %d, the register holds %d"
+                            % (h, n, N[r]),
+                        )
+                if kind == "diff":
+                    I[x[2]] = at[2][0]
+                elif kind == "range":
+                    I[x[1]], I[x[2]] = at[2]
+            elif op in ("assume", "oblige"):
+                p = premises.get(ins.get("premise"))
+                refs = ins.get("refs", [])
+                if p is None or p["kind"] != op or p["nodes"] != len(refs):
+                    return bad(pc, ins, "no %s premise of that name and arity" % op)
+                chk.derived.add((op, p["name"], tuple(N[r] for r in refs)))
+            elif op in ("concl.ne", "concl.diff", "concl.range") and lemma:
+                kind = op.split(".")[1]
+                if kind != s.atom:
+                    return bad(
+                        pc, ins, "concludes %s, the step states %s" % (kind, s.atom)
+                    )
+                nregs = [x[0]] if kind == "range" else [x[0], x[1]]
+                for r, n in zip(nregs, s.args):
+                    if chk.find(N[r]) != chk.find(n):
+                        return bad(
+                            pc, ins, "concludes over %d, the step over %d" % (N[r], n)
+                        )
+                if kind == "diff":
+                    w = node_width(chk, N[x[0]])
+                    if (I[x[2]] - s.ints[0]) % (1 << w):
+                        return bad(
+                            pc,
+                            ins,
+                            "concludes the difference %d, the step %d"
+                            % (I[x[2]], s.ints[0]),
+                        )
+                elif kind == "range" and (I[x[1]], I[x[2]]) != tuple(s.ints):
+                    return bad(pc, ins, "concludes another range than the step")
+                result = N[x[0]]
             else:
                 return bad(pc, ins, "unknown instruction")
         except (TypeError, IndexError, KeyError) as e:
             return bad(pc, ins, "an unset register or a malformed instruction (%s)" % e)
     if result is None:
-        return ["the program has no result"]
+        return ["the program has no %s" % ("conclusion" if lemma else "result")]
     if ai != len(adv):
         return ["advice left over: %d of %d values read" % (ai, len(adv))]
+    if hi != len(hints):
+        return ["hints left over: %d of %d facts cited" % (hi, len(hints))]
     for k in range(len(s.bind)):
         if N[k] is None or chk.find(N[k]) != chk.find(s.bind[k]):
             return ["register n%d is %s, bind says %d" % (k, N[k], s.bind[k])]
@@ -1534,11 +1782,17 @@ def load_rules(path, want):
     try:
         o = json.loads(data)
         rules = o["rules"]
-        if o.get("machine") != 1 or any(r["id"] != k for k, r in enumerate(rules)):
+        if o.get("machine") not in (1, 2) or any(
+            r["id"] != k for k, r in enumerate(rules)
+        ):
             raise ValueError("ids or machine version")
+        premises = o.get("premises", [])
+        for p in premises:
+            if p["kind"] not in ("assume", "oblige") or not isinstance(p["nodes"], int):
+                raise ValueError("premise %r" % p)
     except (ValueError, KeyError, TypeError) as e:
         raise Reject("rules.format", "rule file %s: %s" % (path, e)) from None
-    return rules
+    return rules, premises
 
 
 # --------------------------------------------------------------------------
@@ -1770,6 +2024,44 @@ def tz(v, w):
     return w if v == 0 else min((v & -v).bit_length() - 1, w)
 
 
+def lin_diff(chk, a, b):
+    """The lindiff builtin: (t, c) with lin(a) - lin(b) = sum c_k x_k + c
+    (mod 2^w) and t = min(w, tz(c_k)), so a - b = c (mod 2^t); None unless a
+    and b are bit-vectors of one known width. As the arena's (Machine::
+    linDiff), with leaves by class and class constants as numerals."""
+    w = node_width(chk, a)
+    if w is None or node_width(chk, b) != w:
+        return None
+    memo = {}
+    terms, c, _ = lin_sub(lin_form(chk, a, w, memo), lin_form(chk, b, w, memo), w)
+    return min([w] + [tz(co, w) for co in terms.values()]), c
+
+
+def check_atom_lin(chk, s):
+    """The lin class of a fact: diff(a, b, c) if a - b is the constant c mod
+    2^w as linear forms; ne(a, b) if a - b = c (mod 2^t), t the least
+    trailing-zero count of the variable coefficients (w without any), and c
+    is not 0 mod 2^t."""
+    if s.atom == "range":
+        return ["the lin class does not decide a range"]
+    t, c = lin_diff(chk, s.args[0], s.args[1])
+    w = node_width(chk, s.args[0])
+    if s.atom == "diff":
+        if t < w:
+            return ["a - b has a variable part: not a constant difference"]
+        if (c - s.ints[0]) % (1 << w):
+            return ["a - b is %d, the fact says %d" % (c, s.ints[0] % (1 << w))]
+        return None
+    if c % (1 << t) == 0:
+        return ["a - b = %d (mod 2^%d): not a nonzero difference" % (c, t)]
+    return None
+
+
+ATOM_CLASSES = {"lin": check_atom_lin}
+# obligation statuses that count as discharged (utils/arena-obligations.py)
+PROVED_STATUSES = ("smt-bounded",)
+
+
 def zero_low(chk, n, w, memo):
     """A lower bound of the low bits of n that are zero in every value."""
     if n in memo:
@@ -1950,7 +2242,29 @@ def check_bool(chk, s, param):
     BOOL_DEPTH: a common subterm need not be opened). Atoms are independent
     variables, so agreement over all assignments implies equality (an
     abstraction loses completeness, never soundness). At most BOOL_LEAVES
-    assignments per depth."""
+    assignments per depth. The facts the step cites (ne, diff atoms of f
+    steps) decide the compares of their two values: ne false, diff true on
+    a difference 0 mod 2^w, false otherwise (sound: each fact was checked
+    when stated)."""
+
+    def val(n):
+        c = chk.const[chk.find(n)]
+        return (
+            ("k", c)
+            if c is not None and not isinstance(c, bool)
+            else ("c", chk.find(n))
+        )
+
+    decided = {}  # frozenset of two values -> truth of their compare
+    for h in s.hints or ():
+        at = chk.atoms.get(h)
+        if at is None or at[0] == "range":
+            continue
+        pair = frozenset((val(at[1][0]), val(at[1][1])))
+        if at[0] == "ne":
+            decided[pair] = False
+        else:
+            decided[pair] = at[2][0] % (1 << node_width(chk, at[1][0])) == 0
 
     def is_bool(n):
         return chk.sort[n] == "bool" or chk.csort[chk.find(n)] == "bool"
@@ -2006,6 +2320,8 @@ def check_bool(chk, s, param):
                 v = True
             elif x[0] == "k" and y[0] == "k":
                 v = False
+            elif frozenset((x, y)) in decided:
+                v = decided[frozenset((x, y))]
             else:
                 key = ("eq",) + tuple(sorted([x, y]))
                 if key not in asg:
@@ -2236,8 +2552,10 @@ def check(args):
         with open(args.log) as f:
             for _ in read_json_log(f, meta):
                 break
-        rules = load_rules(args.rules, meta.get("rules"))
+        rules, premise_defs = load_rules(args.rules, meta.get("rules"))
     chk = Checker(args.allow_unchecked, rules, programs=not args.no_programs)
+    if args.rules:
+        chk.premise_defs = premise_defs
     with open(args.log) as f:
         chk.run(read_json_log(f))
     q = chk.query
@@ -2313,6 +2631,13 @@ def main(argv=None):
         action="store_true",
         help="with --rules: check the rule classes only, not the programs",
     )
+    ap.add_argument(
+        "--require-proved",
+        action="store_true",
+        help="with --rules: a step of a rule whose obligation is not "
+        "discharged (status other than %s) makes the verdict partial"
+        % " / ".join(("builtin",) + PROVED_STATUSES),
+    )
     ap.add_argument("--agent", action="store_true")
     a = ap.parse_args(argv)
     if a.agent:
@@ -2337,8 +2662,8 @@ def main(argv=None):
         return 1
     n = chk.n
     print(
-        "steps: d=%d e=%d x=%d merges=%d patches=%d"
-        % (n["d"], n["e"], n["x"], n["merges"], n["patches"])
+        "steps: d=%d e=%d x=%d merges=%d patches=%d f=%d"
+        % (n["d"], n["e"], n["x"], n["merges"], n["patches"], n["f"])
     )
     for c in sorted(chk.by_class):
         print("rule.%s: %d" % (c, chk.by_class[c]))
@@ -2347,17 +2672,33 @@ def main(argv=None):
             "programs: replayed=%d builtin=%d unchecked=%d"
             % (chk.n_prog["program"], chk.n_prog["builtin"], chk.n_prog["unchecked"])
         )
+    if chk.status:
+        print(
+            "obligations:%s"
+            % "".join(" %s=%d" % kv for kv in sorted(chk.status.items()))
+        )
     nun = sum(chk.unchecked.values())
     print(
         "unchecked: %d%s"
         % (nun, "".join(" %s=%d" % kv for kv in sorted(chk.unchecked.items())))
     )
+    unproved = 0
+    if a.require_proved:
+        unproved = sum(
+            v for k, v in chk.status.items() if k not in PROVED_STATUSES + ("builtin",)
+        )
+        print("unproved: %d" % unproved)
+    prem = sorted(chk.query.premises)
+    print(
+        "premises: %s"
+        % (" ".join("%s:%s%s" % (k, nm, list(ns)) for k, nm, ns in prem) or "none")
+    )
     if bound:
         print("bound: input=%s output=%s" % bound)
-        print("claim: input <=> output")
+        print("claim: input <=> output%s" % (" under the premises" if prem else ""))
     else:
         print("bound: no")
-    print("verdict: %s" % ("ok" if bound and not nun else "partial"))
+    print("verdict: %s" % ("ok" if bound and not nun and not unproved else "partial"))
     return 0
 
 

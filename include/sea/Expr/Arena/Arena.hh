@@ -72,16 +72,61 @@ public:
   constexpr const char *name() const { return m_name; }
 };
 
+/// The kinds of fact atoms a lemma concludes (docs/design/Arena.md, "P3b:
+/// the matching machine"). Over bit-vector nodes a, b of one width w:
+///   ne(a, b)          a != b
+///   diff(a, b, c)     a - b = c (mod 2^w)
+///   range(a, lo, hi)  lo <= a <= hi (unsigned)
+enum class FactKind : uint8_t { Ne, Diff, Range, NumKinds };
+const char *factKindName(FactKind k);
+/// nodes and Ints of an atom of kind \p k
+unsigned factNodes(FactKind k);
+unsigned factInts(FactKind k);
+
+/// A use of a named premise by a step: `assume` (a stated assumption, e.g.
+/// A-SEP) or `oblige` (an instance a separate check must discharge, e.g.
+/// A-INB), over node arguments. The name is a premise of the rule file.
+struct PremiseUse {
+  const char *name = nullptr; ///< outlives the arena (the rule file's)
+  bool oblige = false;
+  llvm::SmallVector<uint32_t, 2> nodes;
+  bool operator==(const PremiseUse &o) const {
+    return oblige == o.oblige && nodes == o.nodes &&
+           std::string(name) == std::string(o.name);
+  }
+};
+
+struct Lemma;
+
 /// What a rule program recorded for one firing (docs/design/Arena.md, "P3:
 /// BV slice"): the rule's id in the rule file, the checker class that
 /// cross-checks the step, the node registers at the end of the program
 /// (bind) and the advice tape (adv: pick indices, witnesses). Untrusted
 /// data: the checker replays the program from it.
+///
+/// P3b: \p hints are the facts the firing cites (fact instructions, a
+/// builtin's decisions), in the order it read them; \p premises the named
+/// premises it used; \p lemmas the lemma steps it derived and that are not
+/// stated yet (stated at the commit, before the firing's own step, in
+/// order; a hint with kPendingFact set names lemmas[v & ~kPendingFact]).
 struct Firing {
+  static constexpr uint32_t kPendingFact = 0x80000000u;
   int32_t ruleId = -1;       ///< index in the rule file; -1: none
   const char *cls = nullptr; ///< checker class, e.g. "slice", "ac(bvadd)"
   llvm::SmallVector<uint32_t, 6> bind;
   llvm::SmallVector<int64_t, 4> adv;
+  llvm::SmallVector<FactId, 2> hints;
+  llvm::SmallVector<PremiseUse, 0> premises;
+  std::vector<Lemma> lemmas;
+};
+
+/// A lemma step: the atom it concludes and the firing of its lemma program.
+struct Lemma {
+  FactKind kind = FactKind::NumKinds;
+  llvm::SmallVector<uint32_t, 2> nodes;
+  llvm::SmallVector<mpz_class, 2> ints;
+  const char *label = nullptr; ///< the lemma rule's name
+  Firing rec;                  ///< its lemmas list is empty (see Firing)
 };
 
 /// Why a replace holds: a rule and the facts it rests on. No default
@@ -194,6 +239,7 @@ struct ArenaStats {
   uint64_t merges = 0;   ///< nodes absorbed by hashcons
   uint64_t hashcons = 0; ///< hashcons passes
   uint64_t kills = 0;
+  uint64_t facts = 0; ///< lemma steps (stateFact)
 };
 
 /// The arena. Single-threaded. Every precondition is checked (Release too)
@@ -421,6 +467,14 @@ public:
   /// b's cone above rank(a); a full walk under setParanoid as a cross
   /// check), no open speculation.
   FactId replace(NodeId a, NodeId b, const Reason &why);
+
+  /// States lemma \p l (logged f): an atom over live, committed nodes, with
+  /// the firing of its lemma program (hints: earlier facts, none pending).
+  /// Returns the fact. Not in a speculation. The atom is the lemma
+  /// program's claim; the arena checks only liveness and the hints.
+  FactId stateFact(const Lemma &l);
+  /// The premises the steps used so far (q lists them), in first-use order.
+  llvm::ArrayRef<PremiseUse> premisesUsed() const { return m_premises; }
 
   /// Merges the live nodes of one structure (operator, sort, parameter,
   /// argument ids), to a fixpoint: the classes of congruence of the live
@@ -688,6 +742,9 @@ private:
     return i;
   }
   uint32_t m_nextFact = 0;
+  std::vector<PremiseUse> m_premises; ///< premises used (stateFact, replace)
+  void notePremises(llvm::ArrayRef<PremiseUse> p);
+  void checkHints(llvm::ArrayRef<FactId> hints, uint32_t at) const;
   ArenaStats m_stats;
   ArenaLog *m_log = nullptr;
   bool m_paranoid = false;

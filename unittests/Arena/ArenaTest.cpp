@@ -1607,7 +1607,7 @@ void testRules() {
   {
     const auto &eq = rules.byOp[size_t(Op::Eq)];
     CHECK(!eq.empty() && rules.rules[eq.front()].name == "cmp.ite-push" &&
-              eq.front() + 1 == rules.rules.size(),
+              *std::max_element(eq.begin(), eq.end()) == eq.front(),
           "cmp.ite-push is not the appended first rule of =");
   }
   for (const char *fam : {"bytes", "bool", "ac", "sum-dag", "mixed"}) {
@@ -1937,6 +1937,102 @@ int crash(llvm::StringRef mode) {
   llvm::errs() << "no crash\n";
   return 0;
 }
+// Facts (P3b): lemma programs prove atoms for a firing (pending, cited by
+// pending ids, dependencies first), a commit states them (f steps) with
+// their premises, the memo answers a stated atom by its fact id, and the
+// linear difference sees through sums, differences, negations and products
+// by numerals.
+void testFacts() {
+  ExprFactory f;
+  Expr x = bv(f, "x", 8), y = bv(f, "y", 8);
+  auto n8 = [&](unsigned v) { return op::bv::bvnum(mpz_class(v), 8, f); };
+  Arena A;
+  ExprBridge B(A, f);
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  rw::RuleSet rs;
+  rw::PremiseDef p;
+  p.name = "T-NE";
+  p.nodes = 2;
+  p.statement = "the nodes differ";
+  p.smt = "(not (= $0 $1))";
+  rs.premises.push_back(p);
+  auto lemma = [&](const char *name, FactKind k, rw::Asm a) {
+    rw::RuleDef r;
+    r.name = name;
+    r.root = Op::NumOps;
+    r.lemma = k;
+    r.cls = "lin";
+    r.code = a.take();
+    rs.rules.push_back(std::move(r));
+  };
+  lemma("t.cancel", FactKind::Diff,
+        rw::Asm().lindiff(0, 1, 0, 1).width(0, 2).ieq(0, 2).conclDiff(0, 1, 1));
+  lemma("t.ne", FactKind::Ne,
+        rw::Asm()
+            .assume(0, {0, 1})
+            .factDiff(0, 1, 0)
+            .iconst(1, 0)
+            .ine(0, 1)
+            .conclNe(0, 1));
+  rs.finish();
+  CHECK(rs.byAtom[size_t(FactKind::Ne)].size() == 1 &&
+            std::all_of(rs.byOp.begin(), rs.byOp.end(),
+                        [](const auto &v) { return v.empty(); }),
+        "lemmas are indexed by atom, not by operator");
+  CHECK(rs.json().find("\"kind\":\"lemma\"") != std::string::npos &&
+            rs.json().find("\"premise\":\"T-NE\"") != std::string::npos &&
+            rs.obligationHash(0).rfind("fnv1a64:", 0) == 0,
+        "the rule file has lemmas, premises and obligation hashes");
+  ArenaLog log(os, rs.hash());
+  log.setNames(&B);
+  A.setLog(&log);
+  // a = (x + 4) - (-(3 * y)), b = 3y + x + 9: a - b = -5 (mod 2^8)
+  Expr ea = mk<BSUB>(mk<BADD>(x, n8(4)), mk<BNEG>(mk<BMUL>(n8(3), y)));
+  Expr eb = mk<BADD>(mk<BMUL>(n8(3), y), x, n8(9));
+  B.importRoot(mk<EQ>(ea, eb));
+  NodeId a = B.import(ea), b = B.import(eb);
+  rw::Machine M(A);
+  M.setRules(&rs);
+  mpz_class t, c;
+  CHECK(M.linDiff(a, b, t, c) && t == 8 && c == 251, "linear difference");
+  // 2x vs 2y + 1: odd difference, t = 1
+  NodeId tx = B.import(mk<BMUL>(n8(2), x)),
+         ty = B.import(mk<BADD>(mk<BMUL>(n8(2), y), n8(1)));
+  CHECK(M.linDiff(tx, ty, t, c) && t == 1 && c == 255,
+        "linear difference with a variable part");
+  Firing top;
+  FactId id(0);
+  llvm::SmallVector<mpz_class, 2> ints;
+  const NodeId ab[] = {a, b};
+  CHECK(M.prove(top, FactKind::Ne, ab, id, ints) &&
+            (id.v & Firing::kPendingFact) && top.lemmas.size() == 2 &&
+            top.lemmas[0].kind == FactKind::Diff &&
+            top.lemmas[1].rec.hints.size() == 1 &&
+            top.lemmas[1].rec.premises.size() == 1,
+        "prove: the diff lemma first, cited by the ne lemma, which assumes");
+  const NodeId ba[] = {tx, ty};
+  CHECK(!M.prove(top, FactKind::Diff, ba, id, ints) && top.lemmas.size() == 2,
+        "a failed proof leaves no lemma");
+  top.hints.push_back(id);
+  M.stateLemmas(top);
+  CHECK(top.lemmas.empty() && !(top.hints[0].v & Firing::kPendingFact) &&
+            A.premisesUsed().size() == 1,
+        "stateLemmas states the facts and resolves the hints");
+  Firing again;
+  CHECK(M.prove(again, FactKind::Ne, ab, id, ints) && id.v == top.hints[0].v &&
+            again.lemmas.empty(),
+        "a stated fact is answered by its id");
+  A.logQuery();
+  CHECK(text.find("\"t\":\"f\"") != std::string::npos &&
+            text.find("\"atom\":\"diff\"") != std::string::npos &&
+            text.find("\"ints\":[\"251\"]") != std::string::npos &&
+            text.find("\"assume\":[[\"T-NE\"") != std::string::npos,
+        "f steps and premises in the log");
+  A.setLog(nullptr);
+  llvm::outs() << "test: facts ok\n";
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -2008,6 +2104,7 @@ int main(int argc, char **argv) {
   testLog();
   testRules();
   testWordArith();
+  testFacts();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }

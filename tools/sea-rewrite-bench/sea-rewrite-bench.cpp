@@ -112,6 +112,14 @@ static cl::opt<std::string> arenaLog(
              ".rules.json for utils/arena-check.py"),
     cl::init(""));
 
+static cl::opt<bool> congruence(
+    "congruence",
+    cl::desc("Decide compares by incongruence (SeaM's cmp.congruence, off in "
+             "the plain slice): the current rewriter's option and, with "
+             "--arena, the arena machine's option of the cmp.congruence "
+             "lemma"),
+    cl::init(false));
+
 static cl::opt<bool> agent("agent",
                            cl::desc("Print a terse guide for agents and exit"),
                            cl::init(false));
@@ -199,6 +207,8 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   --arena-log=<p>: <p>.log, <p>.in.smt2, <p>.out.smt2, <p>.rules.json; check
     with utils/arena-check.py <p>.log --input <p>.in.smt2 --output
     <p>.out.smt2 --rules <p>.rules.json
+--congruence: SeaM's cmp.congruence decisions in both rewriters (off by
+  default, as in the plain slice); in the arena the cmp.congruence lemma
 EXIT: 0 ok, 1 usage or input error.
 )";
 
@@ -259,15 +269,17 @@ int main(int argc, char **argv) {
   tune.lookahead = !arenaNoLookahead;
   if (!expr::arena::rw::parseTies(arenaTies, tune.ties))
     return fail("unknown --arena-ties '" + arenaTies + "'");
+  expr::SeaMOptions opts = expr::rwbench::plainSimplifyOptions();
+  opts.congruence = congruence;
   if (arenaCompare) {
     expr::arena::Comparison c = expr::arena::compare(
-        efac, bases, root, expr::rwbench::plainSimplifyOptions(), arenaLog,
-        policy, arenaCheckGain, tune);
+        efac, bases, root, opts, arenaLog, policy, arenaCheckGain, tune);
     expr::arena::print(outs(), c);
     return c.verdict == "log-error" ? 1 : 0;
   }
   if (!arenaLog.empty())
     return fail("--arena-log needs --arena");
-  expr::rwbench::print(outs(), expr::rwbench::run(efac, bases, root, reps));
+  expr::rwbench::print(
+      outs(), expr::rwbench::run(efac, bases, root, reps, nullptr, opts));
   return 0;
 }

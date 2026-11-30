@@ -532,12 +532,16 @@ bool eqLinearTail(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
 /// with an ite on either side is split over the leaf pairs of the two ite
 /// trees (an ite on both sides with one condition node pairs its arms), at
 /// most kLeaves pairs. A leaf pair is decided by node identity (true), two
-/// numerals (their values mod 2^w), or true / false; the rule fires only if
-/// one pair is decided. The result is the ite tree of the leaf compares,
+/// numerals (their values mod 2^w), true / false, or a fact (P3b): equal by
+/// diff(l, r, 0), different by ne(l, r), each proved by the lemma programs
+/// (cmp.cancel: the difference is a numeral; ne.diff; cmp.congruence under
+/// its option) and cited as a hint of the step. The rule fires only if one
+/// pair is decided. The result is the ite tree of the leaf compares,
 /// decided leaves true / false; if every pair is decided alike, that
-/// constant. Not ported: cmp.same-base and cmp.cancel at a leaf (SeaM's
-/// reductions), observation markers, decisions that read pointer views.
-/// Class bool: a decision tree over the conditions decides the step.
+/// constant. Not ported: cmp.same-base and cmp.cancel's reduction of an
+/// undecided leaf (SeaM's buildEq), observation markers, decisions that
+/// read pointer views. Class bool: a decision tree over the conditions,
+/// with the cited facts deciding their compares, decides the step.
 constexpr unsigned kItePushLeaves = 4; // SeaMOptions::maxEqLeaves
 
 /// the leaf pairs of l = r split over their ites, as eqPairs; false: more
@@ -555,8 +559,9 @@ bool itePairs(const Arena &A, NodeId l, NodeId r,
   return out.size() <= kItePushLeaves;
 }
 
-/// 1 / 0: the pair is decided equal / different; -1: not decided
-int decideLeafPair(Machine &M, NodeId l, NodeId r) {
+/// 1 / 0: the pair is decided equal / different; -1: not decided. A
+/// decision by a fact cites it in \p f's hints (once).
+int decideLeafPair(Machine &M, Firing &f, NodeId l, NodeId r) {
   Arena &A = M.arena();
   if (l == r)
     return 1;
@@ -567,14 +572,31 @@ int decideLeafPair(Machine &M, NodeId l, NodeId r) {
   if ((ol == Op::True || ol == Op::False) &&
       (orr == Op::True || orr == Op::False))
     return ol == orr;
+  // SeaM's decidePair, in its order: cmp.cancel (the difference is a
+  // numeral), then cmp.congruence (under its option); as lemma programs
+  auto cite = [&](FactId id) {
+    if (std::find(f.hints.begin(), f.hints.end(), id) == f.hints.end())
+      f.hints.push_back(id);
+  };
+  FactId id(0);
+  llvm::SmallVector<mpz_class, 2> ints;
+  const NodeId lr[] = {l, r};
+  if (M.prove(f, FactKind::Diff, lr, id, ints) && ints[0] == 0) {
+    cite(id);
+    return 1;
+  }
+  if (M.prove(f, FactKind::Ne, lr, id, ints)) {
+    cite(id);
+    return 0;
+  }
   return -1;
 }
 
 /// the compare tree of l = r over the ites (as buildEq)
-NodeId itePushBuild(Machine &M, NodeId l, NodeId r) {
+NodeId itePushBuild(Machine &M, Firing &f, NodeId l, NodeId r) {
   Arena &A = M.arena();
   auto branches = [&](NodeId c, NodeId lt, NodeId rt, NodeId le, NodeId re) {
-    NodeId t = itePushBuild(M, lt, rt), e = itePushBuild(M, le, re);
+    NodeId t = itePushBuild(M, f, lt, rt), e = itePushBuild(M, f, le, re);
     return M.mk(Op::Ite, {c, t, e});
   };
   if (A.op(l) == Op::Ite && A.op(r) == Op::Ite && A.arg(l, 0) == A.arg(r, 0))
@@ -584,7 +606,7 @@ NodeId itePushBuild(Machine &M, NodeId l, NodeId r) {
     return branches(A.arg(l, 0), A.arg(l, 1), r, A.arg(l, 2), r);
   if (A.op(r) == Op::Ite)
     return branches(A.arg(r, 0), l, A.arg(r, 1), l, A.arg(r, 2));
-  const int d = decideLeafPair(M, l, r);
+  const int d = decideLeafPair(M, f, l, r);
   if (d >= 0)
     return M.mkBool(d == 1);
   return M.mk(Op::Eq, {l, r});
@@ -592,7 +614,6 @@ NodeId itePushBuild(Machine &M, NodeId l, NodeId r) {
 
 bool itePushBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
                     const char *&label) {
-  (void)f;
   (void)label;
   Arena &A = M.arena();
   if (A.arity(n) != 2)
@@ -605,7 +626,7 @@ bool itePushBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
     return false;
   unsigned yes = 0, no = 0;
   for (auto [a, b] : pairs) {
-    const int d = decideLeafPair(M, a, b);
+    const int d = decideLeafPair(M, f, a, b);
     yes += d == 1;
     no += d == 0;
   }
@@ -615,7 +636,7 @@ bool itePushBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
     out = M.mkBool(yes != 0);
     return true;
   }
-  out = itePushBuild(M, l, r);
+  out = itePushBuild(M, f, l, r);
   return true;
 }
 
@@ -925,6 +946,15 @@ struct TableBuilder {
     RuleDef r;
     r.name = name;
     r.root = root;
+    r.cls = cls;
+    r.code = a.take();
+    rs.rules.push_back(std::move(r));
+  }
+  void lemma(const char *name, FactKind k, const char *cls, Asm a) {
+    RuleDef r;
+    r.name = name;
+    r.root = Op::NumOps;
+    r.lemma = k;
     r.cls = cls;
     r.code = a.take();
     rs.rules.push_back(std::move(r));
@@ -1316,6 +1346,40 @@ RuleSet makeBvSlice() {
   T.builtin("cmp.ite-push", Op::Eq, B, "eq-ite-push", itePushBuiltin, {}, 0,
             true);
   T.rs.rules.back().before = "bv.eq.refl";
+
+  // ---- lemmas (P3b): the side conditions of cmp.ite-push's leaf decisions,
+  // SeaM's decidePair (SeaMRules.hh) as programs over the linear difference
+  // (docs/design/Arena.md, "P3b: the matching machine"). Appended: the rule
+  // ids above stay.
+  // cmp.cancel: a - b is a numeral c (no variable part). SeaM's cancelDiff
+  // asks for a sum on one side (search-only: soundness rests on lindiff)
+  T.lemma("cmp.cancel", FactKind::Diff, "lin",
+          Asm()
+              .opin2(0, 1, {Op::BAdd})
+              .lindiff(0, 1, 0, 1)
+              .width(0, 2)
+              .ieq(0, 2)
+              .conclDiff(0, 1, 1));
+  // a nonzero difference: a != b
+  T.lemma("ne.diff", FactKind::Ne, "lin",
+          Asm()
+              .factDiff(0, 1, 0)
+              .width(0, 1)
+              .imod(2, 0, 1)
+              .iconst(3, 0)
+              .ine(2, 3)
+              .conclNe(0, 1));
+  // cmp.congruence: a - b = c (mod 2^t), c not 0 mod 2^t: a != b. SeaM runs
+  // it only with --seam-congruence (off in the plain slice:
+  // plainSimplifyOptions), so it is a machine option here
+  T.lemma("cmp.congruence", FactKind::Ne, "lin",
+          Asm()
+              .lindiff(0, 1, 0, 1)
+              .imod(2, 1, 0)
+              .iconst(3, 0)
+              .ine(2, 3)
+              .conclNe(0, 1));
+  T.rs.rules.back().option = "congruence";
 
   // ---- schedule facts (Machine.hh, Gate / ArgPre; docs/design/Arena.md,
   // "Rules and schedules"). A first classification, untuned and not checked:

@@ -1,0 +1,98 @@
+// Side conditions as lemma programs (docs/design/Arena.md, "P3b: the
+// matching machine"): cmp.ite-push decides a leaf pair by a fact that a
+// lemma program proves (cmp.cancel: the difference is a numeral; ne.diff;
+// cmp.congruence under --congruence), the log states each fact (f) before
+// the step that cites it, and the checker replays the lemma programs and
+// checks each fact by its class. The arena's output then matches the
+// current rewriter's, which decides those leaves (SeaM's decidePair).
+// Mutations of facts, citations and premises are rejected.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+DEFINE: %{mut} = %python %S/Inputs/arena-mutate-facts.py
+DEFINE: %{bench} = sea-rewrite-bench --arena
+DEFINE: %{files} = --input %t/lin.in.smt2 --output %t/lin.out.smt2
+
+RUN: echo '(declare-const c Bool)' > %t/lin.smt2
+RUN: echo '(declare-const d Bool)' >> %t/lin.smt2
+RUN: echo '(declare-const x (_ BitVec 8))' >> %t/lin.smt2
+RUN: echo '(declare-const y (_ BitVec 8))' >> %t/lin.smt2
+RUN: echo '(declare-const z (_ BitVec 8))' >> %t/lin.smt2
+RUN: echo '(assert (= (ite c (bvadd x #x04) y) (bvadd x #x08)))' >> %t/lin.smt2
+RUN: echo '(assert (= (ite d (bvadd z #x01) (bvadd x #x02)) (bvadd x #x09)))' >> %t/lin.smt2
+RUN: echo '(assert (= (ite c (bvmul #x08 x) z) (bvadd (bvmul #x08 y) #x01)))' >> %t/lin.smt2
+
+// x + 4 vs x + 8 and x + 2 vs x + 9: decided different through
+// diff (cmp.cancel) and ne (ne.diff)
+RUN: %{bench} %t/lin.smt2 --arena-log=%t/lin | FileCheck %s --check-prefix=PORT
+PORT: arena.verdict: ac-order
+PORT: arena.rule: cmp.ite-push 2
+RUN: %{chk} %t/lin.log %{files} --rules %t/lin.rules.json | FileCheck %s --check-prefix=OK
+OK: steps: d={{[0-9]+}} e={{[0-9]+}} x={{[0-9]+}} merges=0 patches={{[0-9]+}} f=4
+OK: rule.fact.lin: 4
+OK: premises: none
+OK: verdict: ok
+RUN: grep '"t":"f"' %t/lin.log | FileCheck %s --check-prefix=FACTS
+FACTS: "atom":"diff",{{.*}}"rule":"cmp.cancel"
+FACTS-NEXT: "atom":"ne",{{.*}}"rule":"ne.diff",{{.*}}"hints":[{{[0-9]+}}]
+// the class alone checks the facts too
+RUN: %{chk} %t/lin.log %{files} --rules %t/lin.rules.json --no-programs | FileCheck %s --check-prefix=OK
+
+// 8x vs 8y + 1: different by congruence (mod 8), with --congruence only
+RUN: %{bench} %t/lin.smt2 --congruence --arena-log=%t/cg | FileCheck %s --check-prefix=CONG
+CONG: arena.verdict: ac-order
+CONG: arena.rule: cmp.ite-push 3
+CONG: arena.base-rule: cmp.congruence 1
+RUN: %{chk} %t/cg.log --input %t/cg.in.smt2 --output %t/cg.out.smt2 --rules %t/cg.rules.json | FileCheck %s --check-prefix=CGOK
+CGOK: f=5
+CGOK: verdict: ok
+RUN: grep -c '"rule":"cmp.congruence"' %t/cg.log | FileCheck %s --check-prefix=ONE
+ONE: 1
+
+// a fact with a wrong constant: its class and its program reject it
+RUN: %{mut} %t/lin.log diff-int > %t/m-int.log
+RUN: not %{chk} %t/m-int.log %{files} --rules %t/lin.rules.json --no-programs | FileCheck %s --check-prefix=MINT
+MINT: error: [f.lin] {{.*}} lemma cmp.cancel [lin]: a - b is
+RUN: not %{chk} %t/m-int.log %{files} --rules %t/lin.rules.json | FileCheck %s --check-prefix=MINTP
+MINTP: error: [f.program] {{.*}} concludes the difference
+// a corrupted bind, a lemma that cites no fact
+RUN: %{mut} %t/lin.log fact-bind > %t/m-bind.log
+RUN: not %{chk} %t/m-bind.log %{files} --rules %t/lin.rules.json | FileCheck %s --check-prefix=MBIND
+MBIND: error: [f.program] {{.*}} bind says
+RUN: %{mut} %t/lin.log lemma-hint > %t/m-lh.log
+RUN: not %{chk} %t/m-lh.log %{files} --rules %t/lin.rules.json | FileCheck %s --check-prefix=MLH
+MLH: error: [f.program] {{.*}} ne.diff: pc 0 fact.diff {{.*}} cites no fact
+// a step whose citation is dropped or names the wrong fact: the leaf is
+// not decided, the bool class rejects it
+RUN: %{mut} %t/lin.log e-hint > %t/m-eh.log
+RUN: not %{chk} %t/m-eh.log %{files} --rules %t/lin.rules.json | FileCheck %s --check-prefix=MEH
+MEH: error: [e.bool] {{.*}} rule cmp.ite-push [bool]
+RUN: %{mut} %t/lin.log e-wrong-hint > %t/m-ew.log
+RUN: not %{chk} %t/m-ew.log %{files} --rules %t/lin.rules.json | FileCheck %s --check-prefix=MEH
+// a forged ne(a, a): the program and the class reject it
+RUN: %{mut} %t/lin.log forge-ne > %t/m-ne.log
+RUN: not %{chk} %t/m-ne.log %{files} --rules %t/lin.rules.json | FileCheck %s --check-prefix=MNE
+MNE: error: [f.program] {{.*}} ne.diff: {{.*}} fact.diff
+RUN: not %{chk} %t/m-ne.log %{files} --rules %t/lin.rules.json --no-programs | FileCheck %s --check-prefix=MNEC
+MNEC: error: [f.lin] {{.*}} not a nonzero difference
+// cmp.congruence without its last guard replays a forged ne(a, a); the
+// lin class rejects it
+RUN: %{mut} %t/lin.log weaken %t/lin.rules.json %t/weak.json > %t/m-weak.log
+RUN: not %{chk} %t/m-weak.log %{files} --rules %t/weak.json | FileCheck %s --check-prefix=MNEC
+
+// premises: a rule file in which cmp.cancel assumes T-NE of its inputs;
+// q lists the premises the steps used, the claim holds under them
+RUN: %{mut} %t/lin.log premise %t/lin.rules.json %t/prem.json > %t/p.log
+RUN: %{chk} %t/p.log %{files} --rules %t/prem.json | FileCheck %s --check-prefix=PREM
+PREM: premises: assume:T-NE[{{[0-9]+}}, {{[0-9]+}}] assume:T-NE[{{[0-9]+}}, {{[0-9]+}}]
+PREM: claim: input <=> output under the premises
+PREM: verdict: ok
+RUN: %{mut} %t/lin.log premise %t/lin.rules.json %t/prem.json noq > %t/p-noq.log
+RUN: not %{chk} %t/p-noq.log %{files} --rules %t/prem.json | FileCheck %s --check-prefix=PNOQ
+PNOQ: error: [q.premise] {{.*}} assume T-NE
+// a step that lists a premise its program does not use
+RUN: %{mut} %t/lin.log premise-extra %t/lin.rules.json %t/prem.json > %t/p-x.log
+RUN: not %{chk} %t/p-x.log %{files} --rules %t/prem.json | FileCheck %s --check-prefix=PX
+PX: error: [f.program] {{.*}} the step lists premises
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

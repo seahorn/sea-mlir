@@ -32,6 +32,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -82,6 +83,23 @@ enum class Code : uint8_t {
   MkNum,  ///< n := numeral of value i mod 2^w, width w
   MkBool, ///< n := true / false (imm)
   Result, ///< the replacement is n
+  // P3b (docs/design/Arena.md, "P3b: the matching machine"); appended
+  // builtin judgment (checked): the linear difference
+  LinDiff, ///< t, c := lin(a) - lin(b) = sum c_k x_k + c (mod 2^w), t =
+           ///< min(w, tz(c_k)): a - b = c (mod 2^t); fails unless a, b are
+           ///< bit-vectors of one known width w
+  // facts (checked): cite a fact (search: prove it; check: the next hint)
+  FactNe,    ///< a fact ne(n1, n2)
+  FactDiff,  ///< a fact diff(n1, n2, c): i := c
+  FactRange, ///< a fact range(n, lo, hi): i1 := lo, i2 := hi
+  // premises (checked): a named premise instance (imm: the rule file's
+  // premise index; refs: its node arguments)
+  Assume, ///< a stated assumption
+  Oblige, ///< an instance a separate check discharges
+  // a lemma's conclusion (its right-hand side)
+  ConclNe,    ///< ne(n1, n2)
+  ConclDiff,  ///< diff(n1, n2, i)
+  ConclRange, ///< range(n, i1, i2)
   NumCodes
 };
 const char *codeName(Code c);
@@ -109,6 +127,18 @@ class Machine;
 struct GroupCandidate;
 struct RuleDef;
 struct Candidate;
+/// A named premise of a rule file: what an `assume` states (a trusted
+/// assumption of the run) or what an `oblige` asks a separate check to
+/// discharge, over \p nodes node arguments. \p smt states it in SMT-LIB
+/// over $0, $1, ... (the obligation generator's hypothesis).
+struct PremiseDef {
+  std::string name;
+  bool oblige = false;
+  unsigned nodes = 0;
+  std::string statement; ///< in words
+  std::string smt;
+};
+
 /// A builtin normalizer, the builder of its candidate: on success sets
 /// \p out (built, != root), may fill f.adv (a witness) and may pick
 /// \p label among the rule's labels; false: nothing to change.
@@ -206,6 +236,17 @@ struct Enable {
 struct RuleDef {
   std::string name; ///< log label (a builtin may use one of labels)
   Op root;
+  /// a lemma program (P3b): concludes an atom of this kind over its input
+  /// registers n0 (, n1) instead of rewriting a root (root is then NumOps);
+  /// NumKinds: a rewrite rule
+  FactKind lemma = FactKind::NumKinds;
+  /// the machine option that enables the rule in search (empty: always);
+  /// the checker replays it either way
+  std::string option;
+  /// the obligation status (P3b, utils/arena-obligations.py): the status
+  /// recorded for this rule's obligation hash, "unproved" when none is
+  /// recorded or the program changed since; empty for a builtin
+  std::string obligation;
   std::string cls; ///< checker class (eval, ac(op), lin, slice, bool, cong)
   std::vector<Instr> code;         ///< a program; empty for a builtin
   BuiltinFn builtin = nullptr;     ///< a builtin
@@ -283,6 +324,10 @@ class RuleSet {
 public:
   std::vector<RuleDef> rules;
   std::array<std::vector<unsigned>, size_t(Op::NumOps)> byOp;
+  /// lemma programs by the kind they conclude, in table order
+  std::array<std::vector<unsigned>, size_t(FactKind::NumKinds)> byAtom;
+  /// the named premises assume / oblige instructions refer to
+  std::vector<PremiseDef> premises;
   /// Index rules by root, check every program's registers and stratum
   /// order (structure and guards before the right-hand side), derive wake
   /// entries. A malformed program is fatal (arena.rule).
@@ -290,6 +335,13 @@ public:
   /// The rule file (JSON) and its hash ("fnv1a64:<hex>").
   std::string json() const;
   std::string hash() const;
+  /// The obligation hash of rule \p id: FNV-1a 64 over its canonical
+  /// program text (ruleCanon), "fnv1a64:<hex>"; empty for a builtin.
+  std::string obligationHash(unsigned id) const;
+  /// The canonical text of rule \p id's program that its obligation
+  /// depends on: JSON with sorted keys, no spaces, of the root, the lemma
+  /// atom, the code and the premises it names.
+  std::string ruleCanon(unsigned id) const;
 };
 
 /// The pure bit-vector slice of `--simplify` (BvRules.hh and the SeaM
@@ -396,6 +448,39 @@ public:
     return add(Code::MkBool, {d}).imm = b, *this;
   }
   Asm &result(uint8_t n) { return add(Code::Result, {n}), *this; }
+  Asm &lindiff(uint8_t a, uint8_t b, uint8_t t, uint8_t c) {
+    return add(Code::LinDiff, {a, b, t, c}), *this;
+  }
+  Asm &factNe(uint8_t a, uint8_t b) { return add(Code::FactNe, {a, b}), *this; }
+  Asm &factDiff(uint8_t a, uint8_t b, uint8_t c) {
+    return add(Code::FactDiff, {a, b, c}), *this;
+  }
+  Asm &factRange(uint8_t a, uint8_t lo, uint8_t hi) {
+    return add(Code::FactRange, {a, lo, hi}), *this;
+  }
+  Asm &assume(unsigned premise, std::initializer_list<uint8_t> nodes) {
+    Instr &i = add(Code::Assume, {});
+    i.imm = premise;
+    for (uint8_t n : nodes)
+      i.refs.push_back(N(n));
+    return *this;
+  }
+  Asm &oblige(unsigned premise, std::initializer_list<uint8_t> nodes) {
+    Instr &i = add(Code::Oblige, {});
+    i.imm = premise;
+    for (uint8_t n : nodes)
+      i.refs.push_back(N(n));
+    return *this;
+  }
+  Asm &conclNe(uint8_t a, uint8_t b) {
+    return add(Code::ConclNe, {a, b}), *this;
+  }
+  Asm &conclDiff(uint8_t a, uint8_t b, uint8_t c) {
+    return add(Code::ConclDiff, {a, b, c}), *this;
+  }
+  Asm &conclRange(uint8_t a, uint8_t lo, uint8_t hi) {
+    return add(Code::ConclRange, {a, lo, hi}), *this;
+  }
   std::vector<Instr> take() { return std::move(m_code); }
 };
 
@@ -547,6 +632,30 @@ public:
   /// log label. False: the builtin found nothing to change.
   bool build(const RuleDef &r, Candidate &c, NodeId &out, const char *&label);
 
+  // ---- facts (P3b) --------------------------------------------------------
+  /// The rule set whose lemma programs prove() runs (Rewriter sets it).
+  void setRules(const RuleSet *rs) { m_rules = rs; }
+  /// Enables the rules of option \p name in search (RuleDef::option).
+  void setOption(const std::string &name, bool on);
+  bool option(const std::string &name) const;
+  /// Proves the atom \p k over \p nodes for the firing \p top: a fact
+  /// already stated (the memo of stated lemmas), a lemma \p top derived
+  /// already, or the first lemma program of kind \p k (table order,
+  /// enabled) whose run succeeds, appended to top.lemmas (dependencies
+  /// first). \p id is the fact (Firing::kPendingFact set: one of
+  /// top.lemmas), \p ints the atom's Ints. False: not proved (no trace).
+  bool prove(Firing &top, FactKind k, llvm::ArrayRef<NodeId> nodes, FactId &id,
+             llvm::SmallVectorImpl<mpz_class> &ints);
+  /// At a commit: states \p rec's pending lemmas (Arena::stateFact, in
+  /// order), records them in the memo, and rewrites the pending hints of
+  /// \p rec and of the lemmas to the stated facts.
+  void stateLemmas(Firing &rec);
+  /// LinDiff: lin(a) - lin(b) = sum c_k x_k + c (mod 2^w) through bvadd,
+  /// bvsub, bvneg and bvmul with at most one non-numeral argument (any
+  /// other node a leaf x_k by identity); t = min(w, tz(c_k)). False unless
+  /// a and b are bit-vectors of one known width.
+  bool linDiff(NodeId a, NodeId b, mpz_class &t, mpz_class &c);
+
 private:
   Arena &m_A;
   std::function<Sort(NodeId)> m_resolve;
@@ -565,6 +674,26 @@ private:
   bool m_fanGuard = false, m_fanRead = false;
   std::vector<PlanNode> m_plan;
   DryReads *m_reads = nullptr;
+  // P3b
+  const RuleSet *m_rules = nullptr;
+  std::vector<std::string> m_options;
+  Firing *m_top = nullptr;  ///< the firing whose lemmas a fact search adds
+  size_t m_hintPos = 0;     ///< build mode: the next hint a fact reads
+  bool m_lemma = false;     ///< running a lemma program (to its conclusion)
+  Lemma *m_concl = nullptr; ///< the lemma a conclusion fills
+  unsigned m_proveDepth = 0;
+  struct Stated {
+    FactId id;
+    llvm::SmallVector<mpz_class, 2> ints;
+  };
+  /// stated lemmas by (kind, nodes); facts by id (nodes and Ints)
+  std::map<std::tuple<uint8_t, uint32_t, uint32_t>, Stated> m_stated;
+  std::map<uint32_t, Lemma> m_byId;
+  /// atoms no lemma proved, during one build (cleared by build())
+  std::vector<std::tuple<uint8_t, uint32_t, uint32_t>> m_failed;
+  /// the atom of fact \p id (stated or pending in m_top); null: unknown
+  const Lemma *atomOf(FactId id) const;
+  bool execFact(const Instr &I);
   bool exec(size_t pc);
   /// dry mode: \p p looked up (\p hit) or planned
   NodeId lookupOrPlan(PlanNode &&p, NodeId hit);
@@ -975,7 +1104,9 @@ OpWake opWake(const RuleSet &rs);
 class Rewriter {
 public:
   Rewriter(Arena &A, const RuleSet &rules, Scheduler &sched)
-      : m_A(A), m_rules(rules), m_sched(sched), m_M(A), m_wake(opWake(rules)) {}
+      : m_A(A), m_rules(rules), m_sched(sched), m_M(A), m_wake(opWake(rules)) {
+    m_M.setRules(&rules);
+  }
   Machine &machine() { return m_M; }
   /// Stops with arena.rw-limit after this many firings (0: no limit).
   void setFireLimit(uint64_t n) { m_limit = n; }

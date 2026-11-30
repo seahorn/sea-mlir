@@ -14,16 +14,24 @@
 //        + "rid":R,"class":"...","bind":[N..],"adv":[I..] (a rule
 //          program's firing: rule file index, checker class, node registers,
 //          advice tape); the header then has "rules":"<hash of rule file>"
+//        + "hints" also lists the facts the firing cites (P3b), and
+//          "assume"/"oblige":[["NAME",N..],..] the premises it used
+//   {"t":"f","id":F,"atom":"ne"|"diff"|"range","args":[N..],
+//    "ints":["<decimal>"..],"rule":"...","rid":R,"class":"...","bind":[..],
+//    "adv":[..],"hints":[F1,..]} (+ "assume"/"oblige")
+//        a lemma step: the atom a lemma program concluded (P3b)
 //   {"t":"x","id":N}                 a kill (fanout 0)
 //   {"t":"x","id":N,"into":V}        a merge: N's uses move to V, N = V by
 //                                    congruence (hashcons)
-//   {"t":"q","in":[N..],"out":[N..]}
+//   {"t":"q","in":[N..],"out":[N..]} (+ "assume"/"oblige": every premise a
+//                                    step used)
 //
-// Node ids (d, x, args, a, b, in, out) and fact ids (e's id, hints) are two
-// counters; neither is reused. Edge patches emit nothing.
+// Node ids (d, x, args, a, b, in, out) and fact ids (e's and f's id, hints)
+// are two counters; neither is reused. Edge patches emit nothing.
 #include "sea/Expr/Arena/Arena.hh"
 
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace expr {
@@ -61,7 +69,13 @@ public:
   void equal(FactId f, NodeId a, NodeId b, const Reason &why);
   /// x of \p n; \p into: the survivor of a merge (hashcons), else none
   void kill(NodeId n, NodeId into = NodeId());
-  void query(llvm::ArrayRef<NodeId> in, llvm::ArrayRef<NodeId> out);
+  /// f of lemma \p l, stated as fact \p f
+  void fact(FactId f, const Lemma &l);
+  void query(llvm::ArrayRef<NodeId> in, llvm::ArrayRef<NodeId> out,
+             llvm::ArrayRef<PremiseUse> premises = {});
+
+private:
+  static void premisesOut(llvm::json::OStream &j, llvm::ArrayRef<PremiseUse> p);
 };
 
 } // namespace arena
