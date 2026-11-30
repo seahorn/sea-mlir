@@ -382,7 +382,7 @@ id names one term for the life of the arena and of its log.
 | param | u64 | operator parameter (below) |
 | argBegin, arity | u32 | the arguments: a slice of the edge pool |
 | fanout | u32 | uses: argument edges of live nodes plus root slots |
-| orderKey | u32 | explicit order key (below) |
+| termKey | u64 | cached term key, 0 when stale ("Structural order keys") |
 | rank | u32 | above every argument's rank (cycle guard, below) |
 | firstUse | u32 | head of the node's use list |
 
@@ -502,12 +502,12 @@ Hash-consing is a separate pass over the arena, not part of `mk`, import or
 graph and merges every class into one node:
 
 1. A post-order walk of the live nodes (arguments first; the outer loop
-   visits nodes by order key, arguments left to right) gives each node a
+   visits nodes by id, arguments left to right) gives each node a
    class: that of the first node with its operator, sort, parameter and
    argument classes, else a new one. Class ids grow along edges, so one
    pass is the fixpoint that a worklist of rehashed users would reach.
 2. Per class the survivor is a member that no replace forwarded, else any
-   member; among those, the smallest order key. A replaced node is not
+   member; among those, the smallest id. A replaced node is not
    revived when a new node of its old structure shows up.
 3. Every other member is absorbed: its uses (edges and root slots) move to
    the survivor, it forwards to the survivor (unless a replace forwarded
@@ -539,7 +539,7 @@ and class ids grow along edges.
 
 `mkShared` is the find-or-make mode for rules that want reuse. It needs no
 index for a node with arguments: it scans the users of the argument of
-least fanout and returns the match with the smallest order key. Leaves
+least fanout and returns the match with the smallest id. Leaves
 have no argument to search from; they use an index of leaves that the
 first `mkShared` of a leaf builds (one scan) and that `mk` keeps up to date
 from then on. Until then, `mk` hashes nothing. `mkBool` is shared.
@@ -549,35 +549,19 @@ Import uses `mk` only.
 
 Rules need a deterministic total order of nodes, for example to sort AC
 arguments. BvRules orders by Expr creation ids (`BvRules.hh`, "Term
-order"). The arena keeps an explicit order key per node instead:
+order"). The arena orders nodes by their terms: `Arena::termKey` is a
+64-bit hash of a node's term, computed bottom-up and cached, and
+`termCompare` / `termLess` are the total order built on it. The design,
+its cost and its effect on the rules are in "Structural order keys"
+below. (Until then the arena kept an explicit creation key per node:
+import post-order, then commit order. Normal forms then depended on
+history; the section says what that cost.)
 
-- imported nodes: post-order of the import (roots in order, arguments left
-  to right): a function of the input DAG;
-- nodes made outside a speculation: the next key at `mk`;
-- nodes made inside a speculation: no key (`kNoKey`) until commit, which
-  gives keys in post-order from the commit roots, arguments left to right.
-
-Keys are never reused. A rejected speculation leaves gaps in the key
-sequence but does not change the relative order of any two surviving
-nodes. Assigning keys at commit, not at `mk`, makes them independent of the
-order in which a heuristic explored candidates, and of candidates it
-dropped. A run that explores a candidate's parts in a different order and
-tries extra nodes ends with the same order of keys as a run that builds
-only the candidate (`notrace` test). [HYP] This avoids a problem seen
-with z3's size guard, whose node ids are recycled (LIFO): a rejected
-candidate's freed ids were reused by later nodes and perturbed the order
-that ties were broken by.
-
-Keys are a total order, not a topological one after a `replace`: a
-user made early can take an argument made later (b). Clients that need an
-order iterate by key (`orderKey`), not by id, and walk the edges when they
-need arguments first (as `hashcons` does). Ids follow creation, including
-the creation order of candidates inside a speculation.
-
-A merge keeps the survivor's key. P3 must pick its AC order on these keys.
-They follow the import order, not Expr creation order, so P3's output
-differs from BvRules' by AC order. The head-to-head compares outputs
-modulo AC order, as planned.
+Ids follow creation, including the creation order of candidates inside a
+speculation. Where the arena still needs a choice among nodes of one term
+(the `hashcons` survivor, the `mkShared` hit, the tie of `termLess`
+between congruent nodes) it takes the smallest id. Such nodes export to
+one Expr, so the choice shows in the log only, never in a term.
 
 ### Structure keys
 
@@ -611,8 +595,8 @@ Killed and tentative nodes:
   exactly as it entered, which is what makes a reject traceless. P4 has no
   known need to delete pre-existing nodes inside a speculation; a commit
   followed by `collect` does it.
-- `commit(roots)` keeps the tentative nodes reachable from the roots (keys
-  as above) and kills the others.
+- `commit(roots)` keeps the tentative nodes reachable from the roots and
+  kills the others.
 - `reject()`, or the destructor without a commit, kills every tentative
   node, users first.
 
@@ -795,7 +779,7 @@ the bench: 65 bytes), 8 for the origin `Expr`, 4 per Expr id in the memo
 pages a query touches.
 
 **Struct of arrays, ten node columns** (op, flags, sort, param, argBegin,
-arity, fanout, orderKey, rank, firstUse) and four edge columns.
+arity, fanout, termKey, rank, firstUse) and four edge columns.
 
 - Cost: a `push_back` per column per node (about 11% of an import);
   `reserve` removes the reallocation copies.
@@ -870,17 +854,19 @@ under a parent whose sort depends on them).
   sorts of `select` / `store` in the bridge from the array sort (a table
   for the few foreign operators SeaM uses).
 
-**Order keys in import post-order** (one u32 per node).
+**Term keys** (one u64 per node; this replaced creation keys in import
+post-order, "Structural order keys").
 
-- Cost: negligible to compute (a counter).
-- Depends on it: AC order of P3's rules, so their outputs; the `hashcons`
-  survivor and its walk order; the no-trace property of speculation. Keys
-  are not topological after a replace.
-- Change later: hard in effect, not in code: any change of key assignment
-  changes every rule output that sorts by key (not their soundness). The
-  head-to-head with BvRules compares modulo AC order for this reason.
-- Recommendation: keep; fix the policy before P3's outputs are compared
-  across versions.
+- Cost: a hash per node, computed when a rule first reads the order, and
+  again after a patch below the node.
+- Depends on it: AC order of the rules, equation orientation, so their
+  outputs; the potential's order component. Not the `hashcons` survivor or
+  the queue order (ids).
+- Change later: any change of the hash or of the leaf identities changes
+  every rule output that sorts (not their soundness), as a change of key
+  assignment did before.
+- Recommendation: keep the hash fixed once outputs are compared across
+  versions.
 
 **u32 ids and tombstones without compaction**.
 
@@ -939,7 +925,7 @@ no origin map, side tables for `param` and `rank`.
 - **Import cost.** See "Lock-in review": lazy use lists (13%) and no
   origin map (4-7%, at 3.3x export cost) are the options left.
 - **Heuristic view (P4).** Read-only accessors exist: `op`, `args`,
-  `users`, `fanout`, `orderKey`, `sort`, `rank` (a level upper bound).
+  `users`, `fanout`, `termKey`, `sort`, `rank` (a level upper bound).
   MFFC is not computed yet.
 
 ## Forward checker
@@ -1286,7 +1272,8 @@ flatten / fold / sort of bvadd). Not ported: SeaM's compare decisions
 `cmp.same-base`), its views of pointers into registered objects
 (`view.offset-sum`, `sub.same-base`, `sub.ite-same-base`,
 `add.pull-ite`), and the bases-first order of sums (the arena has no base
-flag). Each shows in the comparison below.
+flag). Each shows in the comparison below. (`cmp.ite-push` was ported
+later, with identity and numeral decisions: "cmp.ite-push" below.)
 
 ### Rules as programs
 
@@ -1348,6 +1335,7 @@ builtins (the other 9 labels, plus `bv.eq.low-zero` and
 | `bv.zext.num`, `bv.sext.num` | zext, sext | program | eval | never-raises | any | size | | |
 | `bv.ac.mul` | bvmul | builtin | ac(bvmul) | cost-gated | kids-normal | nest | | |
 | `bv.ac.and`, `.or`, `.xor` | bvand, bvor, bvxor | builtin | ac(op) | cost-gated | kids-normal | nest | yes | |
+| `cmp.ite-push` (appended later) | = | builtin | bool | cost-gated | any | size | yes | |
 
 Which rules fit the instruction set:
 
@@ -1383,10 +1371,10 @@ Guards that resisted the vocabulary, and why:
 - `bv.ite-merge` asks `d != c`, and `bv.eq.order` asks "neither side is a
   sum or a numeral" (else the linear builtin owns the equation): negative
   tests, priorities. Search-only.
-- `bv.eq.order` orients by order key (`keylt`). Keys are not in the log, so
+- `bv.eq.order` orients by the term order (`keylt`). Keys are not in the log, so
   the checker cannot replay that test; it does not need to, since a swap
   of `=` is sound either way.
-- The linear builtin's choices (orientation by key order, low zero bits
+- The linear builtin's choices (orientation by `linearSwap`, low zero bits
   three levels down) are procedure, and so is every AC sort. The `lin` and
   `ac` classes decide those steps without the procedure.
 
@@ -1406,10 +1394,11 @@ the users the wake table names, and reports fanout events.
 `Scheduler` (`Machine.hh`) has `start`, `next`, `candidates`, `accept`,
 `normal`, `added`, `woken`, `fanoutDropped`. `PortScheduler` is the
 current rewriter's behaviour as one policy: bottom-up by rank, ties by
-order key; a node's rules in table order (the doRewrite if-chain, then the
+id (the import's post-order, then creation order); a node's rules in
+table order (the doRewrite if-chain, then the
 textual order inside each BvRules function); every candidate accepted; the
 first match fires. A test scheduler that rejects everything leaves the
-input Expr, the order keys and the log (no `e`, no `x`) as they were
+input Expr, the term keys and the log (no `e`, no `x`) as they were
 (`test: rules`).
 
 Wake table: for each rule, the operators of the nodes its program tests at
@@ -1456,11 +1445,13 @@ The entanglements of schedule and rules, as met in the port:
    finds them only after flattening; flatten is classed cost-gated, and a
    policy that gates it must still give the equality its enabler.
 4. Orientation. `bv.eq.order` and the orientation inside `bv.eq.linear`
-   terminate because order keys are a strict total order. The one required
+   terminate because the term order is a strict total order of nodes (and
+   `linearSwap` a function of the equation). The one required
    precedence in the table is `bv.eq.order` after `bv.eq.linear`; the
    order rule's search-only guards repeat it, because the two orientations
    could otherwise undo each other.
-5. Order keys are history. AC order follows keys: import post-order, then
+5. Order keys were history (fixed: "Structural order keys"). AC order
+   followed creation keys: import post-order, then
    creation order of committed nodes. A fresh arena on the output assigns
    new keys and re-sorts: on the corpus sample 18 of 80 outputs are not a
    fixpoint under re-import (99 firings in all); on `mixed` (N = 5000) a
@@ -1589,7 +1580,7 @@ under "Forward checker").
 
 `cmp.ite-push` with decisions limited to node identity and numerals is a
 pure bit-vector rule (`bv.eq.ite-const` is its two-numeral case); porting
-it would remove most of the `differ` runs.
+it would remove most of the `differ` runs (done: "cmp.ite-push" below).
 
 ### Cost (coarse)
 
@@ -1651,10 +1642,11 @@ and by `mk` when an argument's sort is unknown.
 ### Open
 
 - Port `cmp.ite-push` (and refl / numeral decisions) as pure bit-vector
-  rules; the base views need a client-supplied base flag.
+  rules (done for `cmp.ite-push`, "cmp.ite-push" below); the base views
+  need a client-supplied base flag.
 - `mkShared`'s scan on high-fanout arguments (above).
-- AC order is not stable under re-import (above); a structural order key
-  (from the term, not its history) would make normal forms canonical.
+- AC order is not stable under re-import (above): done, "Structural order
+  keys".
 - The schedule facts are declared, not checked; a lint that runs two policies
   with permuted free priorities and compares normal forms modulo AC is not
   built.
@@ -1729,9 +1721,10 @@ roots' cones, compared lexicographically (`Potential` in `Machine.hh`):
 6. nest: arguments of an AC node (or concat) with the node's operator.
 7. negRefs: uses of negations, the fanout summed over the not nodes.
 8. leaves: nodes without arguments.
-9. order: a vector by rank, each entry the AC arguments out of key order (a
-   numeral last) and the equations whose sides are out of the order of
-   `bv.eq.linear` / `bv.eq.order` at that rank; compared from rank 0 up.
+9. order: a vector by rank, each entry the AC arguments out of the term
+   order (a numeral last: `orderLess`) and the equations whose sides are
+   out of the orientation of `bv.eq.linear` (`linearSwap`, the constant on
+   the left) / `bv.eq.order` at that rank; compared from rank 0 up.
 
 The shadow build computes the change of components 1-8 exactly, as global
 counts (by construction; the check mode below confirms it where it was
@@ -1744,10 +1737,12 @@ decide, and the step must lower 1-4. The order component is computed only
 for a single-root step whose ranks are known. The freed and kept nodes
 rank at most the root, and the users whose order may change (the root's
 users, and an equation above such a user) rank above it. So the lowest
-changed rank among the freed and kept nodes decides. The kept nodes' order
-keys are the ones the commit will give (`assignKeys`, which the shadow
-build replays). For a group, the order is not argued: a group must lower
-1-8.
+changed rank among the freed and kept nodes decides. The term order is a
+function of the terms: a node's place in it changes only if its cone
+holds the root, and such a node ranks above the root, so every other node
+up to the root's rank keeps its place and its count, and the kept nodes
+are counted by their own terms ("Structural order keys"). For a group,
+the order is not argued: a group must lower 1-8.
 
 Admitted means: Phi drops, and a cost-gated rule's gain is >= 0. The
 engine stops with `arena.scheduler` if a policy picks a step that does not
@@ -1822,12 +1817,12 @@ steps were not admitted.
 
 ### The policy
 
-`DagScheduler` keeps the port's node order (rank, then order key) and its
+`DagScheduler` keeps the port's node order (rank, then id) and its
 rule priorities (table order). At a node, the first candidate that changes
 something fires as in the port unless its rule is cost-gated. Otherwise
 every candidate at the node is costed (at most `candidatesPerNode`), and
 the policy takes the admissible one of highest gain, ties by rule priority.
-Rank and order key are equal at one node, so they only break ties among
+Rank and term key are equal at one node, so they only break ties among
 groups. Admissible means that the step lowers the potential (above), and,
 for a cost-gated rule, gain >= 0. A never-raises rule admitted at a
 negative gain (only when it removes a distinct, bvsub or =>) is counted
@@ -1835,7 +1830,7 @@ negative gain (only when it removes a distinct, bvsub or =>) is counted
 counted per rule (`rule-no-drop`).
 
 Groups are proposed after the nodes of a round, costed one speculation each
-(at most `groupCandidates`), and taken by gain, then (rank, order key, rule
+(at most `groupCandidates`), and taken by gain, then (rank, term key, rule
 priority) of the first root. The engine skips a group whose roots an
 earlier group touched (or whose roots' arguments changed since the
 proposal), re-costs each at its commit, and normalizes what a group made
@@ -1843,7 +1838,7 @@ before proposing again. Fanout events wake the users of a node whose
 fanout dropped to 1 (a sum that became private is opened by its last user).
 
 What the policy needed to see: the rule (for its gate), the gain, whether
-the potential dropped, and the rank and order key of a group's first root.
+the potential dropped, and the rank and term key of a group's first root.
 It did not need fanout, MFFC, node ids, `bind` or `adv`. The rules read
 fanout (the private guard below) and the engine computes MFFCs. Nothing
 outside the read-only view was needed (not a stop criterion).
@@ -2017,13 +2012,12 @@ shared s, and the private intermediate sums are opened again by fanout
 events. The compare's settle step reports `order-cascade` for that reason.
 
 Re-import. Within one run the output is a fixpoint of the policy (the
-potential guarantees it). Across runs it is not: an exported query read
-into a fresh arena gets new order keys, and re-sorts of gain 0 (`add.private`)
-lower the order component again. On `prefix`, the DAG-aware policy run on
-the port's output and then re-run on each export fires 1-7 such re-sorts
-per run and does not settle within 8 re-imports (the settle step's bound).
-Order keys depend on history (P3, "Order keys are history"); structural
-order keys are an open question.
+potential guarantees it). Across runs it was not: an exported query read
+into a fresh arena got new order keys, and re-sorts of gain 0 (`add.private`)
+lowered the order component again. On `prefix`, the DAG-aware policy run on
+the port's output and then re-run on each export fired 1-7 such re-sorts
+per run and did not settle within 8 re-imports (the settle step's bound).
+Fixed by structural order keys (that section).
 
 Cost of the exploration (one run each, only to flag pathologies; arena
 rewrite only):
@@ -2046,7 +2040,7 @@ alone even when all users rewritten together free the sum ("Termination",
 what the per-candidate gain does not fix).
 
 In each group phase, for every bvadd s of fanout > 1 in the roots' cones
-(by order key), every distinct user u of s gets the candidate, among the
+(in the term order), every distinct user u of s gets the candidate, among the
 candidates of the existing rules at u, of highest gain alone (ties by rule
 priority) whose commit leaves s fewer uses. The candidates of a user are
 built and costed once per phase; the shadow build reports the fanout the
@@ -2144,3 +2138,222 @@ By the steps each run costed and rejected:
   twice.
 - The cost: concat at w, leaves at 0, Booleans at 1; not tuned against a
   solver.
+
+## Structural order keys
+
+Code: `Arena::termKey`, `termCompare`, `termLess` (`Arena.hh`,
+`lib/Expr/Arena.cpp`, "term order"), the leaf identities of the bridge
+(`ExprBridge::leafIdentity`), `rw::orderLess` and `rw::linearSwap`
+(`Machine.hh`). Tests: `sea-arena-test` (`termorder`, `notrace`, the
+re-import check of `rules`, the fuzz), `sea-arena-dag-test` (the re-import
+check of `families`).
+
+The arena used to order nodes by creation keys (import post-order, then
+commit order). Normal forms then depended on history: a query exported and
+read into a fresh arena got new keys and re-sorted. The rules now read an
+order that is a function of the terms.
+
+### The order
+
+- The term key of a node is a 64-bit hash of its term: operator, sort (not
+  of `Atom` / `Opaque`), parameter (a numeral's value as written, so `-1`
+  and `255` of bv8 stay two terms), the identity of a leaf or foreign
+  operator, arity, and the term keys of the arguments. Leaf identities
+  come from the client (`LogNames::leafIdentity`): the bridge gives a
+  constant's name and sort (two declarations of one name are two leaves),
+  another leaf its printed form, a foreign operator its name. Without a
+  client the identity is the client key.
+- `termCompare` compares the node's own operator, sort, parameter, leaf
+  identity (by text) and arity first, then the arguments lexicographically
+  for `kLexDepth` levels (0 now), then the term keys, and on equal keys
+  the structure all the way down (a collision, or two nodes of one term).
+  It is a total order on terms; 0 means one term.
+- `termLess` breaks the tie between two nodes of one term (congruent,
+  not merged yet) by id. They export to one Expr, so the tie shows in no
+  output; dedup by node identity in the AC builtins needs a strict order.
+- The order the rules use (`orderLess`): the term order, a numeral last.
+
+Cost: one hash per node, computed when a rule first reads the order. A
+patch marks the patched user and every user above it stale (the walk stops
+at a stale node: its users are stale already, the invariant being that a
+cached key's arguments are cached), and the next read recomputes the stale
+part of the cone. `tryRules` reads the key of the node it visits, so its
+cone is cached and a later patch below it reports the change. Each stale
+transition needs a computation before it, so the walks cost no more than
+the computations. Leaf identity texts are ranked once (and again when an
+import adds a leaf), so comparing two leaves is an integer comparison.
+
+What still uses creation order: nothing that a term depends on. Ids decide
+among nodes of one term (the `hashcons` survivor, the `mkShared` hit, the
+`termLess` tie), and the port queue breaks rank ties by id (the import's
+post-order, then creation order). The commit-time keys (`assignKeys`) are
+gone; a commit only clears the tentative flag of what it keeps.
+
+### What changed in the engine and the rules
+
+- Stale events. A term key can change while a node keeps its arguments
+  (a rewrite deep below), so the order of its users' arguments can change
+  without a patch of theirs. `Arena::setStaleWatch` reports each node whose
+  cached key goes stale, and the engine wakes its users whose rules read
+  the order (`wakeAny`). A node whose key was stale already is not reported
+  again: nothing read its key since its users were woken.
+- A binary AC node in a rule program's right-hand side is built in the
+  order the AC builtins give (`Machine` `mk`). Before, `bool.ite-and-or`
+  built `and(c, t)` in a fixed order that happened to be the import order;
+  with the term order it is the sorted node half the time, and the DAG
+  policy rejected the step when the sorted node existed and the unsorted
+  one did not (`bool` family: DAG-aware cost 1272 against the port's
+  1260). The checker's `mk` finds a binary AC node in either argument order
+  (`lookup` in `utils/arena-check.py`); op(x, y) = op(y, x) holds for each
+  of them, and the step's class still checks the step.
+- Orientation of a linear equation (`linearSwap`). With terms on both
+  sides, the smaller of d and -d (mod 2^w) stays with the left side, and
+  only on d = -d does the term order decide. Before, the side whose terms
+  came first by key went left and took the constant. Creation keys made
+  that the written side in most inputs; the term order flips half of them,
+  and each flip that moves a constant makes a new sum (`neutral` family:
+  the DAG-aware policy rejected the flip, so it differed from the port;
+  firedancer `txn-*` under the port: 2.5x the cost of the old keys). The
+  potential's order component counts an equation against the same rule,
+  and the constant on the right as out of order.
+- The queue (`PortScheduler`) breaks rank ties by id, not by term key.
+  Reading keys at push would compute them above the frontier, and every
+  rewrite below would then walk the whole cone above. A hash order also
+  processed the `bool` family's siblings in an order in which a candidate
+  was rejected before another step made its replacement exist (a gap of
+  the policy: a rejected candidate is not revisited when its replacement
+  appears elsewhere; open).
+- Group proposals (`add.extract`, `mffc.users`) order the sums by term key,
+  then the term order: cheap, and a function of the terms.
+- The AC builtins sort by merging the sorted runs of their argument list:
+  a node woken because one argument changed costs about one comparison
+  per argument.
+
+### Termination
+
+The potential's order component (component 9) counts the AC arguments out
+of `orderLess` and the equations out of `linearSwap` / `bv.eq.order`, by
+rank. The argument of "Termination" stands with one change in its premise:
+a node's term key changes only if its cone holds a patched node, and such
+a node ranks above that node. So a step at a root of rank r changes the
+order counts only of the freed and kept nodes (rank at most r) and of
+nodes above r; the lowest changed rank among the freed and kept nodes
+decides, as before. The kept nodes are counted by their own terms (no key
+replay). The check mode recounts Phi around every firing; it passes on the
+14 families (`sea-arena-dag-test`). A corpus sweep in check mode is a gate
+of this change (not run here).
+
+### Certificates
+
+AC sort steps carry their witness (the position of each kept term) and the
+`ac` class checks it against the multiset; neither depends on the order.
+Orientations are not replayed (`keylt` is search-only), and the `lin` class
+accepts an equation up to sign. The one checker change is the binary AC
+`mk` above.
+
+### Results
+
+Re-import: an output exported and read into a fresh arena, run again.
+
+| | before | after |
+|---|---|---|
+| `mixed` N = 5000, port: firings on re-import / runs to settle | 425 / 6 | 0 / 1 |
+| `mixed` N = 5000, dag | 314 / 4 | 0 / 1 |
+| `prefix` N = 100, dag: runs to settle (bound 8) | 8 | 1 |
+| families (`rules`, `families` tests): re-import fires | sum-dag 9 (port); overlap 60, sum-chain 14, sum-dag 7, bool 2 (dag) | 0 |
+
+Corpus sample (every 4th of the 1612 runs of "The experiment", 403 runs;
+the P3 sample of 80 runs had 18 outputs that were not a fixpoint):
+
+| | port before | port after | dag before | dag after |
+|---|---|---|---|---|
+| outputs not a fixpoint under re-import | 47 (114 firings) | 0 | 65 (2746 firings) | 2 (25 firings) |
+| vs the current rewriter: identical / ac-order / differ | 79 / 277 / 47 | 22 / 334 / 47 | 79 / 249 / 66 (+9 order-cascade) | 22 / 310 / 66 (+5) |
+| dag cost vs port: below / equal / above | | | 94 / 309 / 0 | 88 / 310 / 5 |
+
+- `differ` does not change; `identical` moves to `ac-order` because the
+  current rewriter orders by Expr ids, which the import order matched for
+  terms the rules did not touch.
+- The two DAG outputs that still fire on re-import (vcc
+  `string_new_from_c_str`, firedancer `txn-mut-datasz-nonstrict`, both
+  default mode) fire `bv.eq.linear` / `add.normalize` steps; not examined.
+- The 5 runs above port: the DAG-aware cost is unchanged (nki
+  `sweep-scatter-N4-D2-K2-*` 9212, vcc `hash_iter_delete`,
+  `hash_table_remove`); the port's dropped (nki 9532 -> 8700).
+- Cost against the old keys: port lower on 90 runs, higher on 18 (summed
+  11.34M -> 13.15M, all of it the firedancer `txn-*` default runs, e.g.
+  0.64M -> 1.17M, where the current rewriter has 1.42M); dag lower on 45,
+  higher on 17 (summed 7.92M -> 7.96M).
+- Time (arena rewrite summed over the sample, one run each, shared
+  machine): port 4.3 s -> 5.4 s, dag 13.8 s -> 29.2 s. The largest dag run
+  (firedancer `txn-mut-programid-zero`) goes 1.5 s -> about 5 s. Why: the
+  input is not in the term order, so the arena re-sorts it (on its
+  exported input: 21k `bv.eq.order` and 978 `bool.or` firings, against 766
+  and 6 with keys that were the import order; 37k firings against 8k),
+  each re-sort wakes and re-costs its users, and a term comparison costs
+  more than an integer one. Tried and not kept: a pure hash order (re-sorts
+  cascade after every rewrite below: 115k firings), lexicographic levels
+  1-3 (fewer firings, slower comparisons), checking the order before a
+  stale wake (slower than waking).
+
+## cmp.ite-push
+
+Code: `itePushBuiltin` in `lib/Expr/ArenaBvRules.cpp`; the port order
+field `RuleDef::before` (`Machine.hh`, `RuleSet::finish`). Tests:
+`test/Expr/arena-bv.test` (the `bool` family, the `decide` mutation),
+`sea-arena-test` (`rules`: the rule's id and place).
+
+SeaM's `eq` (`SeaMRules.hh`, ITE-EQ) pushes `l = r` into the ites of its
+sides when one leaf pair resolves. The arena's rule is its pure
+bit-vector part:
+
+- The leaf pairs are SeaM's `eqPairs`: an ite on both sides with one
+  condition node pairs the arms, else the ite side is split; at most 4
+  pairs (`maxEqLeaves`).
+- A pair is decided by node identity (equal), two numerals (their values
+  mod 2^w), or true / false. SeaM's other decisions read pointer views
+  (same base, different bases, size-0 objects, ARM) and are not ported,
+  nor are its leaf reductions (`cmp.same-base`, `cmp.cancel` at a leaf) or
+  the observation markers.
+- The rule fires if a pair is decided. The result is the ite tree of the
+  leaf compares, decided leaves true / false; if every pair is decided
+  alike, that constant (SeaM's `decideEq` answers that case before the
+  push).
+
+It is a builtin, class `bool`: the class evaluates both sides over the
+conditions (an `=` of one class is true, of two distinct constants false),
+which is exactly what the rule decides, so the step needs no witness and
+the program check is the label. A step with a leaf decided wrong (an arm's
+true made false; mutation `decide`) is rejected by the class, with and
+without the programs. A decision by a linear difference (`x + 4 = x + 8`,
+SeaM's same-base offsets) would need a class that combines `lin` and
+`bool`; not done.
+
+Port order: SeaM's `eq` runs before BvRules' `eq` (`doRewrite`), so the
+rule is tried first at `=`. It is appended to the table (the P3 rule ids
+stay; the DAG set's own rules, appended after the slice, move up by one)
+and placed by `before = "bv.eq.refl"`, which `RuleSet::finish` applies to
+the per-operator lists. Schedule facts: cost-gated (a shared ite stays, so
+the compare tree can cost more than the `=` and the ites it frees), measure
+`size`, needs hashcons (identity tests), wakes on any change.
+
+Results. `bool` family: the port's output was `differ` against the current
+rewriter (`cmp.ite-push`, `cmp.refl` on the arena's output); now
+`ac-order`, both outputs cost 360; the DAG-aware policy reaches 329.
+Corpus sample (the 403 runs of "Structural order keys", both commits):
+
+| | port before | port after | dag before | dag after |
+|---|---|---|---|---|
+| identical / ac-order / differ (/ order-cascade) | 22 / 334 / 47 | 22 / 342 / 38 / 1 | 22 / 310 / 66 / 5 | 22 / 312 / 63 / 6 |
+| differ runs where the current rewriter fires `cmp.ite-push` on the arena's output | 43 | 34 | 44 | 41 |
+| dag cost vs port: below / equal / above | | | 88 / 310 / 5 | 87 / 306 / 10 |
+
+- The `differ` runs that remain fire, on the arena's output, `cmp.ite-push`
+  with the decisions not ported (pointer views, linear differences),
+  `cmp.cancel` (36 of 38), `cmp.refl` / `cmp.bvnum` through views, and the
+  cascades after them (`ite.same`, `bool.ite-and-or`, AC re-sorts).
+- Port cost fell on 23 runs and rose on 7 (summed: about the same); the
+  DAG-aware cost fell on 6 runs and rose on none.
+- The 5 new runs above port are vcc default-mode runs where the port
+  gained 1-4 with the rule and the DAG-aware policy did not take the steps
+  (cost-gated, not examined); the DAG-aware cost there is unchanged.
