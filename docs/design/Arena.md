@@ -1819,7 +1819,8 @@ steps were not admitted.
 
 ### The policy
 
-`DagScheduler` keeps the port's node order (rank, then id) and its
+`DagScheduler` keeps the port's node order by rank, ties by the term order
+("Term-order ties in the queue"; by id before), and its
 rule priorities (table order). At a node, the first candidate that changes
 something fires as in the port unless its rule is cost-gated. Otherwise
 every candidate at the node is costed (at most `candidatesPerNode`), and
@@ -2195,7 +2196,8 @@ import adds a leaf), so comparing two leaves is an integer comparison.
 What still uses creation order: nothing that a term depends on. Ids decide
 among nodes of one term (the `hashcons` survivor, the `mkShared` hit, the
 `termLess` tie), and the port queue breaks rank ties by id (the import's
-post-order, then creation order). The commit-time keys (`assignKeys`) are
+post-order, then creation order; the DAG-aware queue by the term order
+now, "Term-order ties in the queue"). The commit-time keys (`assignKeys`) are
 gone; a commit only clears the tentative flag of what it keeps.
 
 ### What changed in the engine and the rules
@@ -2248,7 +2250,9 @@ gone; a commit only clears the tentative flag of what it keeps.
   the same rule, and a constant on the right as out of order.
 - The queue (`PortScheduler`) breaks rank ties by id, not by term key.
   Reading keys at push would compute them above the frontier, and every
-  rewrite below would then walk the whole cone above. A hash order also
+  rewrite below would then walk the whole cone above. (The DAG-aware
+  queue now reads them when a rank's batch starts: "Term-order ties in the
+  queue".) A hash order also
   processed the `bool` family's siblings in an order in which a candidate
   was rejected before another step made its replacement exist (a gap of
   the policy then: a rejected candidate was not revisited when its
@@ -2670,3 +2674,57 @@ re-import. Corpus (the 1612 runs of "The experiment"):
   the port below / equal / above 656 / 791 / 165 -> 662 / 794 / 156.
 - Rewrite time: about the same on the largest dumps (3541 nodes revisited
   on the largest firedancer query).
+
+## Term-order ties in the queue
+
+Code: `PortScheduler::Ties`, `PortScheduler::nextByTerm` (`Machine.hh`,
+`ArenaMachine.cpp`); `DagScheduler` takes `Ties::Term` (`Ties::Id`: as
+before). Tests: `sea-arena-dag-test` (`term ties`).
+
+The DAG-aware policy's steps depend on the order in which it visits the
+nodes of one rank: a step at one node can make another's candidate cheaper
+or take a shared node it needed. With ties by id, that order was the
+import's post-order, so the output depended on the order of the input's
+terms (the `bool` family with its conjuncts rotated gave other outputs).
+
+The queue now takes the queued nodes of its lowest rank at once, as a
+batch, and sorts them by `termLess` when the batch starts. Their arguments
+rank lower and were visited, so the keys read are at the frontier (the
+reason keys are not read at push), and each node's key is read by its own
+try anyway. A node of that rank queued during the batch (a replacement of
+the same rank, a woken node) waits for the next batch; a node of a lower
+rank comes first, in a batch of its own, and the interrupted batch goes on
+after it. A node in a batch whose rank a patch raised is queued again at
+its rank. The port keeps ties by id (its logs stay byte-identical).
+
+What still depends on the input's order: the batches (which nodes of a rank
+are queued together), the id tie of two nodes of one term, and group
+proposals among equal keys.
+
+Results. Families: with the conjuncts rotated, every family's DAG-aware
+output is the same Expr; with ties by id, `bool`'s is not. Corpus (the 1612
+runs; ties by id against ties by the term order, both with revisits):
+
+- 94 runs change their DAG-aware cost: 83 up (summed +224k, about 0.5% of
+  the total), 11 down (-64). 73 of them are nki (`sweep-scatter-*` with
+  `--seam-simplify=0`, up to 7% each), 10 firedancer, 11 vcc.
+- Against the port, below / equal / above: 662 / 794 / 156 -> 662 / 798 /
+  152.
+- Outputs not a fixpoint under re-import: 18 runs (172 firings) -> 75
+  (462); 57 of the new ones are nki, `bv.eq.linear` steps.
+- The rewrite is 10-20% slower on the largest dumps (the batch sorts, more
+  firings).
+
+Examined: nki `sweep-scatter-N2-D5-K4-pmax2-fmax1-good`, `--seam-simplify=0`:
+357 more `bv.eq.linear` firings, 508 shared sums against 411, cost 105344
+against 98816. The direction of the order is not the cause (the reversed
+term order gives 105216). Hypothesis, not traced: the import's post-order
+visits the equations of one part of the query next to the sums they share,
+while the term order interleaves similar equations of every part, and the
+greedy steps make new sums that stay shared.
+
+Open: whether the DAG-aware default stays the term order
+(`DagScheduler(Ties)` selects); the closest option that keeps locality is
+an order that is a function of the terms and is a post-order (the roots'
+cones walked with arguments in the term order), with its own cost of
+computing keys ahead of the frontier.

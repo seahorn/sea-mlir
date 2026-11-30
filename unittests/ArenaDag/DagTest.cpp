@@ -26,6 +26,9 @@
 //  - revisit: a node whose candidates were rejected is tried again when a
 //    later step makes a node its candidate would make; on a case built for
 //    it the output is then a fixpoint under re-import (it is not without);
+//  - term ties: with rank ties broken by the term order the DAG-aware
+//    output does not depend on the order of a family's conjuncts (with ties
+//    by id it does, on one family at least);
 //  - planted errors: a cost that is not additive (it reads fanout) makes
 //    the shadow build's gain wrong, and the whole recount stops the run
 //    with arena.gain; a policy that chooses a step that does not lower the
@@ -629,6 +632,55 @@ void testRevisit() {
   llvm::outs() << "test: revisit ok\n";
 }
 
+/// the DAG-aware output of \p root with rank ties by \p t
+Expr runTies(ExprFactory &f, const Expr &root, rw::PortScheduler::Ties t) {
+  Arena A;
+  ExprBridge B(A, f);
+  B.importRoot(root);
+  rw::DagScheduler sched(t);
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  return B.exportRoots().front();
+}
+
+/// the conjuncts of a family's root in another order (a rotation): the
+/// import's post-order, so the node ids, change
+Expr rotated(const Expr &root, unsigned k) {
+  ExprVector args(root->args_begin(), root->args_end());
+  std::rotate(args.begin(), args.begin() + (k % args.size()), args.end());
+  return mknary<AND>(args.begin(), args.end());
+}
+
+void testTermTies() {
+  // the families' conjuncts in other orders: with rank ties by the term
+  // order the output is the same Expr; by id it is not on every family
+  // (the case shows the test can tell)
+  unsigned idDiffers = 0;
+  for (const char *fam : {"fan", "fan-use", "prefix", "overlap", "enabler",
+                          "enabler-partial", "neutral", "users", "sum-chain",
+                          "sum-dag", "mixed", "bool", "bytes", "ac"}) {
+    ExprFactory f;
+    Expr root = family(f, fam, 12);
+    if (!isOpX<AND>(root) || root->arity() < 2)
+      continue;
+    const Expr base = runTies(f, root, rw::PortScheduler::Ties::Term);
+    for (unsigned k : {1u, 2u, 5u}) {
+      Expr rot = rotated(root, k);
+      CHECK(runTies(f, rot, rw::PortScheduler::Ties::Term) == base,
+            fam << ": the DAG-aware output depends on the order of the "
+                   "conjuncts (rotation "
+                << k << ")");
+      idDiffers += runTies(f, root, rw::PortScheduler::Ties::Id) !=
+                   runTies(f, rot, rw::PortScheduler::Ties::Id);
+    }
+  }
+  CHECK(idDiffers > 0, "term ties: no family's output depends on the input "
+                       "order with id ties (the test no longer tells)");
+  llvm::outs() << "test: term ties ok\n";
+}
+
 void testDeterminism() {
   for (const char *fam : {"overlap", "enabler", "sum-dag", "mixed", "users"}) {
     ExprFactory f;
@@ -801,6 +853,7 @@ int main() {
   testDeterminism();
   testEstimates();
   testRevisit();
+  testTermTies();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;

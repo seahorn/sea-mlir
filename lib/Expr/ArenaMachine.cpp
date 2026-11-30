@@ -2420,6 +2420,8 @@ void PortScheduler::start(const Arena &A) {
 }
 
 NodeId PortScheduler::next(const Arena &A) {
+  if (m_ties == Ties::Term)
+    return nextByTerm(A);
   while (!m_heap.empty()) {
     std::pop_heap(m_heap.begin(), m_heap.end(), std::greater<Item>());
     Item it = m_heap.back();
@@ -2434,6 +2436,54 @@ NodeId PortScheduler::next(const Arena &A) {
     return n;
   }
   return NodeId();
+}
+
+NodeId PortScheduler::nextByTerm(const Arena &A) {
+  for (;;) {
+    const uint32_t hr = m_heap.empty() ? ~0u : m_heap.front().rank;
+    // the lowest rank with work: a batch is taken to its end before the
+    // nodes of its rank queued since (they wait in the heap); a lower rank
+    // queued since comes first (a batch of its own)
+    auto b = m_batches.begin();
+    if (b != m_batches.end() && b->first <= hr) {
+      const uint32_t r = b->first;
+      const NodeId n(b->second.ids[b->second.pos++]);
+      if (b->second.pos == b->second.ids.size())
+        m_batches.erase(b);
+      if (!A.alive(n) || done(n))
+        continue;
+      if (A.rank(n) != r) { // raised by a patch: queue at its rank
+        push(A, n);
+        continue;
+      }
+      return n;
+    }
+    if (m_heap.empty())
+      return NodeId();
+    // the heap's lowest rank becomes a batch, in the term order
+    std::vector<uint32_t> ids;
+    llvm::SmallVector<NodeId, 4> raised;
+    while (!m_heap.empty() && m_heap.front().rank == hr) {
+      std::pop_heap(m_heap.begin(), m_heap.end(), std::greater<Item>());
+      const NodeId n(m_heap.back().id);
+      m_heap.pop_back();
+      if (!A.alive(n) || done(n))
+        continue;
+      if (A.rank(n) != hr)
+        raised.push_back(n);
+      else
+        ids.push_back(n.v);
+    }
+    for (NodeId n : raised)
+      push(A, n);
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    std::sort(ids.begin(), ids.end(), [&](uint32_t x, uint32_t y) {
+      return A.termLess(NodeId(x), NodeId(y));
+    });
+    if (!ids.empty())
+      m_batches[hr].ids = std::move(ids);
+  }
 }
 
 void PortScheduler::candidates(const Arena &A, const RuleSet &rules, NodeId n,

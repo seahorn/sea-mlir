@@ -30,6 +30,9 @@ namespace rw {
 /// The DAG-aware policy (with bvSliceDag()).
 class DagScheduler final : public Scheduler {
 public:
+  /// rank ties by the term order (default), or by id as before (tests)
+  explicit DagScheduler(PortScheduler::Ties t = PortScheduler::Ties::Term)
+      : m_port(t) {}
   void start(const Arena &A) override { m_port.start(A); }
   NodeId next(const Arena &A) override { return m_port.next(A); }
   void candidates(const Arena &A, const RuleSet &rules, NodeId n,
@@ -62,6 +65,8 @@ public:
                      int64_t gain) const override;
 
 private:
+  /// rank ties by the term order: the output depends less on the input's
+  /// order (docs/design/Arena.md, "Term-order ties in the queue")
   PortScheduler m_port;
 };
 

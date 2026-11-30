@@ -790,6 +790,15 @@ public:
 /// queued.
 class PortScheduler final : public Scheduler {
 public:
+  /// How nodes of one rank are ordered: by id (the import's post-order,
+  /// then creation order; the port), or by the term order (Arena::termLess;
+  /// the DAG-aware policy): the queued nodes of the lowest rank are taken
+  /// at once, as a batch, and sorted when it starts (their cones are below
+  /// the frontier, so their term keys are about to be read anyway); nodes
+  /// of that rank queued during the batch form the next one
+  /// (docs/design/Arena.md, "Term-order ties in the queue").
+  enum class Ties { Id, Term };
+  explicit PortScheduler(Ties t = Ties::Id) : m_ties(t) {}
   void start(const Arena &A) override;
   NodeId next(const Arena &A) override;
   void candidates(const Arena &A, const RuleSet &rules, NodeId n,
@@ -814,6 +823,14 @@ private:
     }
   };
   std::vector<Item> m_heap;
+  Ties m_ties;
+  /// Ties::Term: per rank, the batch being taken (sorted ids, next index)
+  struct Batch {
+    std::vector<uint32_t> ids;
+    size_t pos = 0;
+  };
+  std::map<uint32_t, Batch> m_batches;
+  NodeId nextByTerm(const Arena &A);
   bool done(NodeId n) const { return n.v < m_done.size() && m_done[n.v]; }
   void setDone(NodeId n, bool d) {
     if (n.v >= m_done.size())
