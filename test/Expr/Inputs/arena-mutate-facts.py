@@ -22,6 +22,9 @@ Usage: arena-mutate-facts.py <log> <mutation> [args]  (the log on stdout)
                 its hash; the first ne fact restated by cmp.congruence over
                 (a, a) right after it: the weakened program replays it, the
                 lin class must reject it
+  unprove <rules.json> <out.json>
+                the rule file with cmp.cancel's obligation status unproved,
+                written to <out.json> (the header's hash made its hash)
   premise <rules.json> <out.json> [noq]
                 the rule file with a premise T-NE (assume, two nodes) and
                 cmp.cancel assuming it of its inputs, written to <out.json>
@@ -116,6 +119,14 @@ def main():
                 "hints": [],
             },
         )
+    elif what == "unprove":
+
+        def unprove(o):
+            for rule in o["rules"]:
+                if rule["name"] == "cmp.cancel":
+                    rule["obligation"]["status"] = "unproved"
+
+        rewrite_rules(unprove)
     elif what in ("premise", "premise-extra"):
 
         def add(o):

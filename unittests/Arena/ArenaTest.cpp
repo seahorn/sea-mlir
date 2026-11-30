@@ -46,7 +46,8 @@
 // query (z3's printer; `nary`: --solver-nary-sums). The certificate
 // checker's tests read them (test/Expr/arena-check*.test,
 // utils/arena-check.py). Scenarios: roundtrip, foreign, merge, speculation,
-// rule, share.
+// rule, share. `rules-json <path> [dag]` writes the rule file of the BV
+// slice (dag: of the DAG-aware set), which utils/arena-obligations.py reads.
 //
 //===----------------------------------------------------------------------===//
 
@@ -2082,6 +2083,19 @@ int main(int argc, char **argv) {
     }
     testTruncFuzz(500, drop);
     llvm::errs() << "no crash\n";
+    return 0;
+  }
+  if (argc >= 3 && std::strcmp(argv[1], "rules-json") == 0) {
+    // the rule file of a rule set (utils/arena-obligations.py reads it)
+    const bool dag = argc >= 4 && std::strcmp(argv[3], "dag") == 0;
+    std::error_code ec;
+    llvm::raw_fd_ostream os(argv[2], ec, llvm::sys::fs::OF_Text);
+    if (ec) {
+      llvm::errs() << "sea-arena-test: " << argv[2] << ": " << ec.message()
+                   << "\n";
+      return 1;
+    }
+    os << (dag ? rw::bvSliceDag() : rw::bvSlice()).json();
     return 0;
   }
   if (argc >= 4 && std::strcmp(argv[1], "emit") == 0)

@@ -1,0 +1,66 @@
+// The proof obligations of the arena's rule programs
+// (utils/arena-obligations.py; docs/design/Arena.md, "P3b: the matching
+// machine"): the rule file records a status per program, keyed by the
+// program's hash; the recorded table is current (no program is unproved);
+// a sample discharges with z3 at small widths; a program with a guard
+// dropped fails its obligation; the checker counts steps by status and,
+// with --require-proved, does not pass a step of an unproved rule.
+REQUIRES: z3
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{ob} = %python %sea_src_root/utils/arena-obligations.py
+DEFINE: %{drop} = %python %S/Inputs/arena-mutate-obligations.py
+RUN: sea-arena-test rules-json %t/rules.json dag
+
+// lib/Expr/ArenaObligations.def is current: regenerate it with
+// arena-obligations.py <rules.json> --emit-table lib/Expr/ArenaObligations.def
+RUN: %{ob} %t/rules.json --statuses | FileCheck %s --check-prefix=STAT
+STAT: status: 0 ite.true smt-bounded
+STAT-NOT: unproved
+STAT: cmp.cancel smt-bounded
+STAT: ne.diff smt-bounded
+STAT: cmp.congruence smt-bounded
+
+RUN: %{ob} %t/rules.json --z3 %z3 --widths 1-3 --only ite.false --only bv.extract.extract --only bv.concat.merge --only cmp.cancel --only ne.diff --only cmp.congruence | FileCheck %s --check-prefix=SOME
+SOME: obligation: 1 ite.false smt-bounded
+SOME: bv.extract.extract smt-bounded
+SOME: bv.concat.merge smt-bounded
+SOME: cmp.cancel smt-bounded
+SOME: ne.diff smt-bounded
+SOME: cmp.congruence smt-bounded
+SOME: discharge: 6/6 (100%)
+
+// a guard dropped: the obligation fails (a counterexample)
+RUN: %{drop} %t/rules.json ne.diff ine > %t/m1.json
+RUN: not %{ob} %t/m1.json --ignore-hash --z3 %z3 --widths 1-3 --only ne.diff | FileCheck %s --check-prefix=FAIL1
+FAIL1: obligation: {{[0-9]+}} ne.diff failed
+RUN: %{drop} %t/rules.json cmp.cancel ieq > %t/m2.json
+RUN: not %{ob} %t/m2.json --ignore-hash --z3 %z3 --widths 1-3 --only cmp.cancel | FileCheck %s --check-prefix=FAIL2
+FAIL2: obligation: {{[0-9]+}} cmp.cancel failed
+RUN: %{drop} %t/rules.json ite.false op 1 > %t/m3.json
+RUN: not %{ob} %t/m3.json --ignore-hash --z3 %z3 --widths 1-3 --only ite.false | FileCheck %s --check-prefix=FAIL3
+FAIL3: obligation: 1 ite.false failed
+RUN: %{drop} %t/rules.json bv.concat.merge same > %t/m4.json
+RUN: not %{ob} %t/m4.json --ignore-hash --z3 %z3 --widths 1-3 --only bv.concat.merge | FileCheck %s --check-prefix=FAIL4
+FAIL4: obligation: {{[0-9]+}} bv.concat.merge failed
+// an edited rule file is refused without --ignore-hash
+RUN: not %{ob} %t/m1.json --z3 %z3 --only ne.diff 2>&1 | FileCheck %s --check-prefix=HASH
+HASH: canonical hash
+
+// the checker: steps by obligation status; --require-proved
+RUN: echo '(declare-const c Bool)' > %t/lin.smt2
+RUN: echo '(declare-const x (_ BitVec 8))' >> %t/lin.smt2
+RUN: echo '(declare-const y (_ BitVec 8))' >> %t/lin.smt2
+RUN: echo '(assert (= (ite c (bvadd x #x04) y) (bvadd x #x08)))' >> %t/lin.smt2
+RUN: sea-rewrite-bench --arena %t/lin.smt2 --arena-log=%t/lin > /dev/null
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py %t/lin.log --input %t/lin.in.smt2 --output %t/lin.out.smt2
+RUN: %{chk} --rules %t/lin.rules.json --require-proved | FileCheck %s --check-prefix=PROVED
+PROVED: obligations: builtin={{[0-9]+}} smt-bounded={{[0-9]+}}
+PROVED: unproved: 0
+PROVED: verdict: ok
+RUN: %python %S/Inputs/arena-mutate-facts.py %t/lin.log unprove %t/lin.rules.json %t/unp.json > %t/unp.log
+RUN: %python %sea_src_root/utils/arena-check.py %t/unp.log --input %t/lin.in.smt2 --output %t/lin.out.smt2 --rules %t/unp.json --require-proved | FileCheck %s --check-prefix=UNP
+UNP: unproved: 1
+UNP: verdict: partial
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
