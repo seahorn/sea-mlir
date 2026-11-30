@@ -515,7 +515,9 @@ placement checks (`sea-place-static.postcondition`). The address check of
 past the end of one object could be the address of the next one, and that
 object's metadata would pass the check. The redzone is part of the space
 an object takes, in both placements, so the largest object that fits
-shrinks by it. The order and the
+shrinks by it. A file written before the redzone under
+`--place-slots=none` (objects packed end to end) is refused by
+`--place-in` now (`place.in-redzone`); write it again. The order and the
 windows stay: functions, globals and heap upwards from 0x08048000, stack
 downwards from 0xC0000000 within 9 MiB, the compact layout upwards from 1.
 A symbolic size takes its room. If a slot does not fit, every object is

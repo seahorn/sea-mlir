@@ -85,10 +85,10 @@ rules in docs/agents/rules.md, "IR handles").
   constant addresses; each object is a `sea.segment`, whose result, the base
   address, replaces the object's uses: no folder, so sccp keeps it; each
   object owns a power-of-two slot by default, `slots=none` /
-  `sea-vc --place-slots=none` packs them as SeaHorn does; every object is
-  followed by a free redzone, `redzone` / `sea-vc --place-redzone`, at
-  least and by default 1 unit: a one-past-the-end address is in no other
-  object (checked);
+  `sea-vc --place-slots=none` packs them as SeaHorn does plus the
+  redzone: every object is followed by a free redzone, `redzone` /
+  `sea-vc --place-redzone`, at least and by default 1 unit: a
+  one-past-the-end address is in no other object (checked);
   `place-out` / `place-in`: the placement written to / taken from a file,
   checked, `sea-vc --place-out` / `--place-in`), `sea-scalarize-structs`
   (register structs -> their leaves; runs first), `sea-expand-memset`

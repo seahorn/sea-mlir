@@ -14,7 +14,7 @@ sea.program @loop {
 
 // -----
 
-// CHECK: Error: sea-place-static: no room for stack.1 (200 units) in a 8-bit address space
+// CHECK: Error: sea-place-static: no room for stack.1 (200 units and a redzone of 1) in a 8-bit address space
 // CHECK-SAME: [place.out-of-space]
 sea.program @full {
   %n = sea.const 200 : i8
@@ -27,7 +27,7 @@ sea.program @full {
 
 // The redzone (1 unit) counts against the address space: 255 units fit an
 // 8-bit space from address 1 only without it.
-// CHECK: Error: sea-place-static: no room for stack.0 (255 units) in a 8-bit address space
+// CHECK: Error: sea-place-static: no room for stack.0 (255 units and a redzone of 1) in a 8-bit address space
 // CHECK-SAME: [place.out-of-space]
 sea.program @redzone_room {
   %n = sea.const 255 : i8

@@ -581,8 +581,9 @@ LogicalResult PlaceStaticPass::place(ProgramOp program, unsigned width,
           layoutObjects(objects, seahorn, limit, /*slots=*/false)) {
     diag::error("place.out-of-space",
                 "sea-place-static: no room for " + at->name + " (" +
-                    llvm::Twine(at->room) + " units) in a " +
-                    llvm::Twine(width) + "-bit address space",
+                    llvm::Twine(at->room) + " units and a redzone of " +
+                    llvm::Twine(at->redzone) + ") in a " + llvm::Twine(width) +
+                    "-bit address space",
                 at->loc);
     return failure();
   }
