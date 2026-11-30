@@ -193,5 +193,16 @@ RUN: echo '{"t":"q","in":[1],"out":[2]}' >> %t/zx.log
 RUN: not %{chk} %t/zx.log --unbound | FileCheck %s --check-prefix=ZX
 ZX: error: [e.slice] {{.*}} zero_extend of an argument of unknown width
 
+// a program's binary mk matches the defined node in either argument order
+// for an associative-commutative operator only: with bvand the program
+// replays (mk finds bvand(y, x)) and the class rejects the step; with
+// bvsub, mk(bvsub, x, y) finds no node although bvsub(y, x) is defined
+RUN: %python %S/Inputs/arena-mk-order.py bvand %t/mkac
+RUN: not %{chk} %t/mkac.log --unbound --rules %t/mkac.rules.json | FileCheck %s --check-prefix=MKAC
+MKAC: error: [e.lin] {{.*}} rule t.mk-order [lin]
+RUN: %python %S/Inputs/arena-mk-order.py bvsub %t/mksub
+RUN: not %{chk} %t/mksub.log --unbound --rules %t/mksub.rules.json | FileCheck %s --check-prefix=MKSUB
+MKSUB: error: [e.program] {{.*}} mk [3]: no defined node bvsub(0 1)
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
