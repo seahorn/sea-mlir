@@ -108,12 +108,13 @@ result: sat
   `memhavoc-null-noop` when a check passes for the null pointer itself
   (`sea-check-inb`'s `null-noop` count) or the lowering guarded or dropped
   a memhavoc whose pointer may be null, even when that check folds away
-  and no part reports it; `ptr-meta-intact` when a check read the
-  fat-pointer metadata of a pointer loaded from memory without the address
-  check and the program has an integer write into a pointer-holding
-  memory; and `ptr-int-copy-inb` when a check compared the address and
-  the program also has an integer load from one (below, "Stale pointer
-  metadata"). A
+  and no part reports it; `ptr-meta-intact` when a check (or the
+  program's own query) read the fat-pointer metadata of a pointer loaded
+  from memory without the address check; and `ptr-int-copy-inb` when a
+  check compared the address and the program has an integer load from a
+  pointer-holding memory and an integer write into one, or a pointer
+  store or memmove into one that may cover part of a stored pointer
+  (below, "Stale pointer metadata"). A
   premise ledger reads the line as "discharged by `--check-inb` under
   ...". After any other verdict the line is `none under=<...>`.
 
@@ -236,8 +237,7 @@ ignores fields it does not know and checks `format` and `version`.
 | `args` | the job's command line, without the binary |
 | `counters` | `{checks, static, left, zero_length}`, as on the `check-inb:` line, and `{folded, parts, trivial}`, as on `check-inb.split:` |
 | `parts` | one object per part that needs a solver, in order (a trivial part, whose assert folded to true, is counted, not listed) |
-| `discharge` | the job-level inputs of `check-inb.discharges` (below): `pointer_width`; `largest_object` (decimal string, units: the largest placed object, null aside); `nowrap_implied` (`largest_object` < 2^(pointer_width-1)); `null_noop` (checks that pass for memhavoc(null), plus memhavocs the lowering guarded or dropped for it); `under` (the job's own contributions to `under=`, sorted: `addr0-is-null`, `memhavoc-null-noop` when `null_noop` > 0, `ptrint-provenance` when `--ptr-int-idiom` rewrote any idiom, `symbolic-size-bound`, `ptr-meta-intact` when a check read a loaded
-pointer's metadata unchecked, the job's `*-assume` warning kinds) |
+| `discharge` | the job-level inputs of `check-inb.discharges` (below): `pointer_width`; `largest_object` (decimal string, units: the largest placed object, null aside); `nowrap_implied` (`largest_object` < 2^(pointer_width-1)); `null_noop` (checks that pass for memhavoc(null), plus memhavocs the lowering guarded or dropped for it); `under` (the job's own contributions to `under=`, sorted: `addr0-is-null`, `memhavoc-null-noop` when `null_noop` > 0, `ptrint-provenance` when `--ptr-int-idiom` rewrote any idiom, `symbolic-size-bound`, `ptr-meta-intact` when a check or the program's own query read a loaded pointer's metadata without the address check, `ptr-int-copy-inb` when a check compared the address and the program has an integer load from a pointer-holding memory and an integer write into one or a pointer store or memmove that may cover part of a stored pointer, the job's `*-assume` warning kinds) |
 
 Each part:
 
@@ -357,7 +357,12 @@ through that pointer passes on the old object's bounds while the access
 goes elsewhere, and with `--seam` the loaded pointer resolves to the
 pointer whose bytes were copied: the job claimed A-SEP for an access that
 leaves its object (`test/VC/check-inb-ptr-meta.test`: an integer copy of
-another pointer's bits, `ptr.to_int`, an integer 0).
+another pointer's bits, `ptr.to_int`, an integer 0). No integer write is
+needed: a pointer store over part of a stored pointer leaves the covered
+pointer's companions (keyed at its address) over mixed bytes
+(`overlap2.mlir`), and a cell no pointer was stored to has the root's
+free companions, which the program's own assumes about a loaded pointer
+constrain (`root.mlir`).
 
 `--ptr-meta-addr` (`sea-lower-fat-pointers{ptr-meta-addr=...}`) chooses:
 
@@ -365,15 +370,12 @@ another pointer's bits, `ptr.to_int`, an integer 0).
   `ptr-meta-intact`, "a pointer loaded from memory carries the metadata
   of the pointer whose bytes the cell holds". The lowering counts the
   queries of loaded pointers' metadata (`sea.ptr_meta` on the program:
-  `loads`, `unchecked`) and the integer stores, memsets, memhavocs and
-  fills of a pointer-holding memory (`int_writes`, by def-use class of
-  the memory: syntactic, conservative). With at least one of each, each
-  part reports `assume.ptr-meta-intact: unchecked=<n> loads=<n>
-  int-writes=<n>`, and the job lists the name in `under=` (also when no
-  part is left). Without integer writes every pointer cell holds the
-  bytes of the pointer stored there, and the assumption is not made (a
-  cell no pointer was stored to has nondet companions at the root, which
-  the check cannot pass on for every choice). Nothing else changes.
+  `loads`, `unchecked`); with any, each part reports
+  `assume.ptr-meta-intact: unchecked=<n> loads=<n>`, and the job lists
+  the name in `under=` (also when no part is left). No syntactic
+  condition that drops it was found sound: integer writes, partial
+  pointer writes and root cells each break it, and every memory has a
+  root. Nothing else changes.
 - `check`: a third companion, the address the metadata belongs to,
   stored, copied and cleared with the other two (a keyed memory per
   pointer-holding memory, root `fat.addr`). A pointer that is not loaded
@@ -384,8 +386,11 @@ another pointer's bits, `ptr.to_int`, an integer 0).
   fails the check, and the part's counterexample shows the access. The
   program's own `sea.ptr.base` / `dereferenceable` are not strengthened
   (one in an assume would hide executions); they stay `unchecked`, and
-  `under=` then still names `ptr-meta-intact`. `check-inb.ptr-meta:
-  addr=check checked=<n> unchecked=<n>` counts both.
+  `under=` then still names `ptr-meta-intact`. A cell no pointer was
+  stored to has a free address companion, so the check can fail there.
+  `check-inb.ptr-meta: addr=check checked=<n> unchecked=<n>
+  aligned-ptr-writes=<n>` counts both, and the pointer writes trusted to
+  cover whole pointer cells by their `align` (below).
 
 The address check passes when the new bytes are the old pointer's
 address, and then the old metadata describes the pointer. It would also
@@ -412,12 +417,23 @@ and a redzone does not exclude it. So with `check` the job rests on the
 named assumption `ptr-int-copy-inb`, "the bytes of a pointer copied as
 integers are those of a pointer in its object or one past its end": with
 the redzone such bytes lie in that pointer's object or right after it,
-so bytes equal to the recorded address mean the same object. It is made
-when a check compared the address (`checked`) and the program has an
-integer load from a pointer-holding memory (`int_loads`, syntactic) and
-an integer write into one (`int_writes`; without it no copied bytes land
-on a pointer cell): each part reports `assume.ptr-int-copy-inb:
-checked=<n> int-loads=<n>`, and the job lists it in `under=`. It is not
+so bytes equal to the recorded address mean the same object. A pointer
+store or memmove that covers part of a stored pointer mixes another
+pointer's bytes into the cell the same way (`overlap2.mlir`); the
+assumption covers those bytes too ([HYP]: for bytes mixed from two
+in-bounds pointers the argument above is not made). It is made when a
+check compared the address (`checked`) and the program has an integer
+load from a pointer-holding memory (`int_loads`) and an integer write
+into one (`int_writes`; without it no copied bytes land on a pointer
+cell), or a pointer write into one that may cover part of a stored
+pointer (`partial_ptr_writes`: a pointer store with `align` below the
+pointer's size, a memmove whose destination or source `align` is, or
+whose length is not a constant multiple of it; all syntactic, by def-use
+class). The other pointer writes cover whole, aligned pointer cells by
+their `align`, a trusted front-end annotation: counted
+(`aligned_ptr_writes`, `check-inb.ptr-meta: ... aligned-ptr-writes=`).
+Each part reports `assume.ptr-int-copy-inb: checked=<n> int-loads=<n>
+partial-ptr-writes=<n>`, and the job lists it in `under=`. It is not
 discharged; the GEP promises (`--check-ptr-index`) exclude such pointers
 where the program makes them with `inbounds`. [HYP] A copy through
 `ptr.to_int` (no integer load) needs no assumption: the stored integer

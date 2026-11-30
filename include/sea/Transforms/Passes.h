@@ -315,7 +315,8 @@ createLowerFatPointersPass(PtrMetaAddr metaAddr = PtrMetaAddr::Off);
 /// On the sea.program after sea-lower-fat-pointers, when some metadata
 /// query (sea.ptr.base / dereferenceable) is about a pointer loaded from
 /// memory (through ptr.add, ptr.index, select, block arguments): a
-/// dictionary of i64 {loads, unchecked, checked, int_writes, int_loads}.
+/// dictionary of i64 {loads, unchecked, checked, int_writes, int_loads,
+/// partial_ptr_writes, aligned_ptr_writes}.
 /// loads: the pointer loads of the program; unchecked: the queries whose
 /// answer rests on the metadata of a loaded pointer without an address
 /// check (every such query with ptr-meta-addr=off; with check, the
@@ -323,29 +324,44 @@ createLowerFatPointersPass(PtrMetaAddr metaAddr = PtrMetaAddr::Off);
 /// the marked queries that got the address check (check). Counted where
 /// the lowering makes them (a query a later fold removes still counts).
 /// int_writes: the integer stores, memsets, memhavocs and fills of a
-/// pointer-holding memory; int_loads: the integer loads from one (both
-/// syntactic, by def-use class of the memory). A pointer block argument
+/// pointer-holding memory; int_loads: the integer loads from one;
+/// partial_ptr_writes: its pointer stores and memmoves that may cover part
+/// of a stored pointer (align below the pointer's size, or a memmove
+/// length that is not a constant multiple of it); aligned_ptr_writes: the
+/// others, whole cells by their trusted align annotations (all syntactic,
+/// by def-use class of the memory). A pointer block argument
 /// counts as loaded when the program has a pointer load (conservative).
 /// Read by readPtrMetaCounts; what rests on which assumption is
 /// PtrMetaCounts' (sea-vc's assume lines, --check-inb's under=).
 inline constexpr llvm::StringLiteral kPtrMetaAttr = "sea.ptr_meta";
 /// The counters of kPtrMetaAttr (all 0 without it).
 struct PtrMetaCounts {
-  uint64_t loads = 0, unchecked = 0, checked = 0, intWrites = 0, intLoads = 0;
-  /// ptr-meta-intact: an unchecked query, and an integer write that can
-  /// leave a stored pointer's metadata stale (none: every pointer cell
-  /// holds the bytes of the pointer stored there, with its metadata)
-  bool restsOnMetaIntact() const { return unchecked && intWrites; }
-  /// ptr-int-copy-inb (ptr-meta-addr=check): an address check, an integer
-  /// load that can copy a pointer's bytes and an integer write that can put
-  /// them over a stored pointer (without one, every pointer cell holds the
-  /// stored pointer's bytes, its metadata and address). The check compares the
-  /// loaded bytes with the address the metadata belongs to; bytes of
-  /// another pointer equal to it pass. The assumption, every pointer whose
-  /// bytes are copied as integers is in its object or one past its end,
-  /// with placement's redzone puts such bytes in that pointer's object
-  /// only, so equal bytes mean the same object.
-  bool restsOnIntCopyInb() const { return checked && intLoads && intWrites; }
+  uint64_t loads = 0, unchecked = 0, checked = 0, intWrites = 0, intLoads = 0,
+           partialPtrWrites = 0, alignedPtrWrites = 0;
+  /// ptr-meta-intact: any query of a loaded pointer's metadata without the
+  /// address check. No syntactic condition rules a mismatch out: an
+  /// integer write, a pointer store over part of another, or a cell no
+  /// pointer was stored to (the root's free companions, which the
+  /// program's own assumes may constrain) each leave metadata that does
+  /// not belong to the cell's bytes.
+  bool restsOnMetaIntact() const { return unchecked; }
+  /// ptr-int-copy-inb (ptr-meta-addr=check): an address check, and bytes
+  /// of a pointer that can reach a cell holding another one other than as
+  /// a whole pointer: copied as integers (an integer load and an integer
+  /// write), or by a pointer store or memmove that may cover part of a
+  /// stored pointer. The check compares the loaded bytes with the address
+  /// the metadata belongs to; such bytes equal to it pass, while --seam
+  /// may give the load the copied pointer's object. The assumption, those
+  /// bytes come from pointers in their object or one past their end, with
+  /// placement's redzone puts copied whole-pointer bytes in that pointer's
+  /// object only, so equal bytes mean the same object ([HYP] for bytes
+  /// mixed from two pointers by a partial write). Aligned pointer writes
+  /// (alignedPtrWrites) cover whole cells by their trusted align. A cell
+  /// no pointer was stored to has a free address companion, so the check
+  /// can fail there and needs nothing.
+  bool restsOnIntCopyInb() const {
+    return checked && ((intLoads && intWrites) || partialPtrWrites);
+  }
 };
 PtrMetaCounts readPtrMetaCounts(mlir::Operation *program);
 

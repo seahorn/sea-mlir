@@ -725,10 +725,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     out::Record rec("check-inb.ptr-meta");
     rec.str("addr", "check")
         .num("checked", facts.ptrMeta.checked)
-        .num("unchecked", facts.ptrMeta.unchecked);
+        .num("unchecked", facts.ptrMeta.unchecked)
+        .num("aligned_ptr_writes", facts.ptrMeta.alignedPtrWrites);
     rec.text = llvm::formatv("check-inb.ptr-meta: addr=check checked={0} "
-                             "unchecked={1}",
-                             facts.ptrMeta.checked, facts.ptrMeta.unchecked)
+                             "unchecked={1} aligned-ptr-writes={2}",
+                             facts.ptrMeta.checked, facts.ptrMeta.unchecked,
+                             facts.ptrMeta.alignedPtrWrites)
                    .str();
     out.emit(rec);
   }
@@ -791,15 +793,16 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   if (facts.ptrIntIdioms)
     jobUnder.insert("ptrint-provenance");
   // a check read the metadata of a pointer loaded from memory without
-  // checking that it belongs to the pointer's address (--ptr-meta-addr=off),
-  // and an integer write can overwrite a stored pointer, leaving the old
-  // metadata: the check rests on the cell holding the bytes of the pointer
+  // checking that it belongs to the pointer's address (--ptr-meta-addr=off;
+  // an integer write, a partial pointer write or a root cell can leave it
+  // stale): the check rests on the cell holding the bytes of the pointer
   // whose metadata it holds, even when no part is left to report it
   if (facts.ptrMeta.restsOnMetaIntact())
     jobUnder.insert("ptr-meta-intact");
-  // an address check (--ptr-meta-addr=check), and an integer load can copy
-  // a pointer's bytes: bytes of a pointer outside its object can equal the
-  // checked address, so the check rests on copied bytes being in bounds
+  // an address check (--ptr-meta-addr=check), and a pointer's bytes can
+  // reach another pointer's cell other than whole (an integer copy, a
+  // partial pointer write): bytes of a pointer outside its object can equal
+  // the checked address, so the check rests on such bytes being in bounds
   if (facts.ptrMeta.restsOnIntCopyInb())
     jobUnder.insert("ptr-int-copy-inb");
   // the lowering's explicit assumptions: the job's own `*-assume` warnings

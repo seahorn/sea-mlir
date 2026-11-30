@@ -41,34 +41,39 @@
 // ADJ: heap.2 is in the redzone of heap.1
 // ADJ-SAME: [place.in-redzone]
 //
-// A pointer stored and loaded intact: discharged either way. Without an
-// integer write into the memory nothing rests on ptr-meta-intact (no
-// integer store, memset, memhavoc or fill can leave a stored pointer's
-// metadata stale) or, with check, on ptr-int-copy-inb (copied bytes cannot
-// land on a pointer).
-// intact-plain.mlir stores an integer (through the loaded pointer) into the
-// memory: off rests on ptr-meta-intact; check does not (the checks check the
-// address, no integer load). intact-nowrite.mlir only loads through it.
+// A pointer stored (align 8) and loaded intact: discharged either way.
+// Off rests on ptr-meta-intact: every query of a loaded pointer's metadata
+// without the address check does. Check names nothing: the stores cover
+// whole pointer cells (their align, counted), no integer load copies bytes.
 // RUN: %{job} %t/intact-plain.mlir | FileCheck %s --check-prefix=OFF
-// RUN: %{job} %t/intact-plain.mlir --ptr-meta-addr=check | FileCheck %s --check-prefixes=INTACT,INTACTCHK
-// RUN: %{job} %t/intact-nowrite.mlir | FileCheck %s --check-prefix=INTACT
-// INTACTCHK: check-inb.ptr-meta: addr=check checked=1 unchecked=0
+// RUN: %{job} %t/intact-plain.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=INTACT
+// INTACT: check-inb.ptr-meta: addr=check checked=1 unchecked=0 aligned-ptr-writes=1
 // INTACT: check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null{{$}}
 // INTACT: result: unsat
 // The program's own query of a loaded pointer (an assume here) is not
-// strengthened: it reads the metadata unchecked. With an integer store into
-// the memory (intact.mlir, into another cell), the discharge rests on
-// ptr-meta-intact also with check, and an ordinary run reports the
-// assumption; without one (intact-nowrite.mlir, which loads an integer
-// through the loaded pointer but writes none) neither does.
+// strengthened: it reads the metadata unchecked, and the discharge rests on
+// ptr-meta-intact also with check. An ordinary run reports the assumption.
 // RUN: %{job} %t/intact.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=OWN
 // OWN: check-inb.ptr-meta: addr=check checked=1 unchecked=1
 // OWN: check-inb.discharges: a-inb a-sep a-null a-nowrap under={{.*}}ptr-meta-intact
 // RUN: sea-vc %t/intact.mlir --lower | FileCheck %s --check-prefix=VC
-// VC: assume.ptr-meta-intact: unchecked=1 loads=1 int-writes=2
-// RUN: sea-vc %t/intact-nowrite.mlir --lower | FileCheck %s --check-prefix=VCNONE
-// VCNONE-NOT: assume.ptr-meta-intact
-// RUN: %{job} %t/intact-nowrite.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=INTACT
+// VC: assume.ptr-meta-intact: unchecked=1 loads=1
+//
+// Off names ptr-meta-intact also without any integer write. overlap2: a
+// stored at c + 4, then r at c (no align): r's store covers half of a's
+// cell, whose companions (keyed at c + 4) keep a's metadata over the mixed
+// bytes. root: a pointer loaded from the root memory, a cell no pointer
+// was stored to; its free companions are constrained by the program's own
+// assume. Check fails the address check in both; overlap2 also names
+// ptr-int-copy-inb (a pointer store that may cover part of another),
+// root names ptr-meta-intact for its own query only.
+// RUN: %{job} %t/overlap2.mlir | FileCheck %s --check-prefix=OFF
+// RUN: %{job} %t/root.mlir | FileCheck %s --check-prefix=OFF
+// RUN: %{job} %t/overlap2.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=OVCHK
+// OVCHK: check-inb.ptr-meta: addr=check checked=1 unchecked=0 aligned-ptr-writes=0
+// OVCHK: check-inb.discharges: none under={{.*}}ptr-int-copy-inb
+// RUN: %{job} %t/root.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=ROOTCHK
+// ROOTCHK: check-inb.discharges: none under=addr0-is-null,ptr-meta-intact{{$}}
 //
 // oob: r = b + (to_int(a) - to_int(b)) has a's address but b's object, far
 // outside it. r is stored, its bytes copied as an integer over the cell
@@ -78,13 +83,14 @@
 // bytes with the recorded address cannot tell r from a; the check rests on
 // ptr-int-copy-inb (pointer bytes copied as integers come from a pointer in
 // its object or one past its end, which r is not), named, not a full
-// discharge (under= was addr0-is-null alone before).
+// discharge (under= was addr0-is-null alone before). The pointer stores are
+// aligned: the integer copy alone names it.
 // RUN: %{job} %t/oob.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=OOB
 // OOB: check-inb.ptr-meta: addr=check checked=1 unchecked=0
 // OOB: check-inb.discharges: a-inb a-sep a-null a-nowrap under={{.*}}ptr-int-copy-inb
 // RUN: %{job} %t/oob.mlir --ptr-meta-addr=check --check-inb-dir=%t/oob.job
 // RUN: FileCheck %s --check-prefix=OOBPART < %t/oob.job/part-0.jsonl
-// OOBPART: "text":"assume.ptr-int-copy-inb: checked=1 int-loads=1"
+// OOBPART: "text":"assume.ptr-int-copy-inb: checked=1 int-loads=1 partial-ptr-writes=0"
 // RUN: sea-vc %t/oob.mlir --lower | FileCheck %s --check-prefix=OOBPLAIN
 // OOBPLAIN: result: sat
 //
@@ -246,37 +252,12 @@ sea.program @intact {
   %nok = sea.icmp ult, %n, %c16 : i64
   sea.assume %nok
   %m1 = sea.store %m0[%c], %a inplace : !m, !sea.ptr<64>
-  %s = sea.malloc %c8 align 8 [5] : i64 -> !sea.ptr<64>
-  %m2 = sea.store %m1[%s], %n inplace : !m, i64
-  %p = sea.load %m2[%c] : !m -> !sea.ptr<64>
-  %pn = sea.ptr.add %p, %n : !sea.ptr<64>, i64
-  %v9 = sea.const 9 : i8
-  %m3 = sea.store %m2[%pn], %v9 inplace : !m, i8
-  %ok = sea.ptr.dereferenceable %pn, %c8 : !sea.ptr<64>, i64
-  sea.assume %ok
-  sea.halt
-}
-
-//--- intact-nowrite.mlir
-!m = !sea.mem<!sea.ptr<64>, i8>
-sea.program @intact_nowrite {
-  %z = sea.const 0 : i8
-  %m0 = sea.mem.const %z : !m
-  %c8 = sea.const 8 : i64
-  %c16 = sea.const 16 : i64
-  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
-  %c = sea.malloc %c8 align 8 [4] : i64 -> !sea.ptr<64>
-  %n = sea.nondet "n" [6] : i64
-  %nok = sea.icmp ult, %n, %c16 : i64
-  sea.assume %nok
-  %m1 = sea.store %m0[%c], %a inplace : !m, !sea.ptr<64>
   %p = sea.load %m1[%c] : !m -> !sea.ptr<64>
   %pn = sea.ptr.add %p, %n : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %m3 = sea.store %m1[%pn], %v9 inplace : !m, i8
   %ok = sea.ptr.dereferenceable %pn, %c8 : !sea.ptr<64>, i64
   sea.assume %ok
-  %y = sea.load %m1[%pn] : !m -> i8
-  %yz = sea.icmp eq, %y, %z : i8
-  sea.assert %yz
   sea.halt
 }
 
@@ -295,8 +276,8 @@ sea.program @oob {
   %bi = sea.ptr.to_int %b : !sea.ptr<64> to i64
   %d = sea.sub %ai, %bi : i64
   %r = sea.ptr.add %b, %d : !sea.ptr<64>, i64
-  %m1 = sea.store %m0[%c], %a inplace : !m, !sea.ptr<64>
-  %m2 = sea.store %m1[%s], %r inplace : !m, !sea.ptr<64>
+  %m1 = sea.store %m0[%c], %a inplace align 8 : !m, !sea.ptr<64>
+  %m2 = sea.store %m1[%s], %r inplace align 8 : !m, !sea.ptr<64>
   %x = sea.load %m2[%s] : !m -> i64
   %m3 = sea.store %m2[%c], %x inplace : !m, i64
   %p = sea.load %m3[%c] : !m -> !sea.ptr<64>
@@ -305,6 +286,57 @@ sea.program @oob {
   %y = sea.load %m4[%a] : !m -> i8
   %ok = sea.icmp eq, %y, %z : i8
   sea.assert %ok
+  sea.halt
+}
+
+//--- overlap2.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @overlap2 {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %c16 = sea.const 16 : i64
+  %c32 = sea.const 32 : i64
+  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %b = sea.malloc %c16 align 16 [2] : i64 -> !sea.ptr<64>
+  %d = sea.malloc %c16 align 16 [3] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c16 align 16 [4] : i64 -> !sea.ptr<64>
+  %n = sea.nondet "n" [6] : i64
+  %nok = sea.icmp ult, %n, %c16 : i64
+  sea.assume %nok
+  %di = sea.ptr.to_int %d : !sea.ptr<64> to i64
+  %bi = sea.ptr.to_int %b : !sea.ptr<64> to i64
+  %dh = sea.shl %di, %c32 : i64
+  %delta = sea.sub %dh, %bi : i64
+  %r = sea.ptr.add %b, %delta : !sea.ptr<64>, i64
+  %c4p = sea.ptr.add %c, %c4 : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%c4p], %a inplace : !m, !sea.ptr<64>
+  %m2 = sea.store %m1[%c], %r inplace : !m, !sea.ptr<64>
+  %m3 = sea.store %m2[%d], %b inplace : !m, !sea.ptr<64>
+  %p = sea.load %m3[%c4p] : !m -> !sea.ptr<64>
+  %pn = sea.ptr.add %p, %n : !sea.ptr<64>, i64
+  %y = sea.load %m3[%pn] : !m -> i8
+  %ok = sea.icmp eq, %y, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- root.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @root {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.nondet "m" [7] : !m
+  %c1 = sea.const 1 : i64
+  %c8 = sea.const 8 : i64
+  %c16 = sea.const 16 : i64
+  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [4] : i64 -> !sea.ptr<64>
+  %p = sea.load %m0[%c] : !m -> !sea.ptr<64>
+  %ok = sea.ptr.dereferenceable %p, %c1 : !sea.ptr<64>, i64
+  sea.assume %ok
+  %y = sea.load %m0[%p] : !m -> i8
+  %yz = sea.icmp eq, %y, %z : i8
+  sea.assert %yz
   sea.halt
 }
 
@@ -320,7 +352,7 @@ sea.program @intact_plain {
   %n = sea.nondet "n" [6] : i64
   %nok = sea.icmp ult, %n, %c16 : i64
   sea.assume %nok
-  %m1 = sea.store %m0[%c], %a inplace : !m, !sea.ptr<64>
+  %m1 = sea.store %m0[%c], %a inplace align 8 : !m, !sea.ptr<64>
   %p = sea.load %m1[%c] : !m -> !sea.ptr<64>
   %pn = sea.ptr.add %p, %n : !sea.ptr<64>, i64
   %v9 = sea.const 9 : i8

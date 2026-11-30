@@ -45,16 +45,18 @@
 //     memset, fill) leaves the companions at that address unchanged; the
 //     abstract semantics stops on a pointer load from such cells, but the
 //     VC does not: the loaded pointer has the address of the cell's bytes
-//     and the metadata of the pointer stored there before. Each query of
-//     such metadata (a sea.ptr.base or sea.ptr.dereferenceable of a
-//     pointer loaded from memory, through ptr.add / ptr.index / select /
-//     block arguments) rests on the named assumption ptr-meta-intact when
-//     the program has an integer write (store, memset, memhavoc, fill) into
-//     a pointer-holding memory: counted on the program (kPtrMetaAttr:
-//     loads, unchecked, checked, int_writes, int_loads; PtrMetaCounts
-//     decides; sea-vc's assume.ptr-meta-intact, --check-inb's under=);
-//     without such a write every pointer cell holds the bytes of the
-//     pointer stored there (the roots' companions are nondet). Clearing the
+//     and the metadata of the pointer stored there before. So do a pointer
+//     store over part of a stored pointer (the companions are keyed by the
+//     store's address: the covered pointer's stay) and a cell no pointer
+//     was stored to (the root's companions are free, and the program's own
+//     assumes about a loaded pointer constrain them). Each query of such
+//     metadata (a sea.ptr.base or sea.ptr.dereferenceable of a pointer
+//     loaded from memory, through ptr.add / ptr.index / select / block
+//     arguments) without the address check below rests on the named
+//     assumption ptr-meta-intact: counted on the program (kPtrMetaAttr;
+//     PtrMetaCounts decides; sea-vc's assume.ptr-meta-intact, --check-inb's
+//     under=). No syntactic condition was found that rules all three out
+//     (every memory has a root), so every such query names it. Clearing the
 //     companions at every integer store was rejected: a cost on every
 //     integer store, and its reach depends on the alignment of the stores.
 //   ptr-meta-addr=check (sea-vc --ptr-meta-addr=check): a third companion,
@@ -77,12 +79,16 @@
 //     object's metadata, while --seam's load resolution sees the copied
 //     pointer's object (an integer load keeps the pointer it reads). So
 //     the checks rest on the named assumption ptr-int-copy-inb, pointer
-//     bytes copied as integers come from a pointer in its object or one
-//     past its end, when the program has an integer load from a
-//     pointer-holding memory and an integer write into one (int_loads,
-//     int_writes). The program's own queries are not
-//     marked (one in an assume must not be strengthened) and stay
-//     unchecked.
+//     bytes that reach another pointer's cell other than whole come from
+//     pointers in their object or one past their end, when the program
+//     has an integer load from a pointer-holding memory and an integer
+//     write into one (int_loads, int_writes), or a pointer store or
+//     memmove into one that may cover part of a stored pointer
+//     (partial_ptr_writes: align below the pointer's size; the trusted
+//     align of the others is counted, aligned_ptr_writes). A root cell
+//     needs nothing: its address companion is free, so the check can fail.
+//     The program's own queries are not marked (one in an assume must not
+//     be strengthened) and stay unchecked.
 //
 //===----------------------------------------------------------------------===//
 
@@ -240,19 +246,46 @@ void LowerFatPointersPass::runOnOperation() {
   auto needsMem = [&](Value v) {
     return isMem(v) && holdsPtrs.contains(find(v));
   };
-  // Integer writes into a pointer-holding memory (a store of an integer,
-  // memset, memhavoc, fill: what can leave stale companions; off mode's
-  // ptr-meta-intact rests on none of them overwriting a stored pointer),
-  // and integer loads from one (what can copy a pointer's bytes; check
-  // mode's ptr-int-copy-inb). Syntactic, by def-use class: conservative.
-  uint64_t intWrites = 0, intLoads = 0;
+  // The ways a pointer's bytes can reach a cell whose companions belong to
+  // another pointer (check mode's ptr-int-copy-inb; syntactic, by def-use
+  // class: conservative): integer loads from a pointer-holding memory and
+  // integer writes into one (a store of an integer, memset, memhavoc,
+  // fill), which together copy bytes as integers; pointer writes that may
+  // cover part of a stored pointer (partialPtrWrites: a pointer store
+  // whose align is less than the pointer's size, a memmove whose
+  // destination or source align is, or whose length is not a constant
+  // multiple of it). The others (alignedPtrWrites) cover whole pointer
+  // cells only because their align says so: the trusted front-end
+  // annotation, counted.
+  uint64_t intWrites = 0, intLoads = 0, partialPtrWrites = 0,
+           alignedPtrWrites = 0;
+  auto alignedTo = [](std::optional<uint64_t> a, uint64_t k) {
+    return a && *a >= k;
+  };
   program.walk([&](Operation *op) {
-    if (auto st = dyn_cast<StoreOp>(op))
-      intWrites += !isPtr(st.getValue()) && needsMem(st.getMem());
-    else if (isa<MemSetOp, MemHavocOp, MemFillOp>(op))
+    if (auto st = dyn_cast<StoreOp>(op)) {
+      if (!needsMem(st.getMem()))
+        return;
+      if (!isPtr(st.getValue())) {
+        ++intWrites;
+        return;
+      }
+      uint64_t k = cast<PtrType>(st.getValue().getType()).getWidth() / 8;
+      ++(alignedTo(st.getAlign(), k) ? alignedPtrWrites : partialPtrWrites);
+    } else if (auto mv = dyn_cast<MemMoveOp>(op)) {
+      if (!needsMem(mv.getMem()))
+        return;
+      uint64_t k = cast<MemType>(mv.getMem().getType()).getIndexWidth() / 8;
+      std::optional<APInt> len = foldConstant(mv.getLen());
+      bool whole = alignedTo(mv.getAlign(), k) &&
+                   alignedTo(mv.getSrcAlign(), k) && len &&
+                   len->getActiveBits() <= 64 && len->getZExtValue() % k == 0;
+      ++(whole ? alignedPtrWrites : partialPtrWrites);
+    } else if (isa<MemSetOp, MemHavocOp, MemFillOp>(op)) {
       intWrites += needsMem(op->getOperand(0));
-    else if (auto ld = dyn_cast<LoadOp>(op))
+    } else if (auto ld = dyn_cast<LoadOp>(op)) {
       intLoads += !isPtr(ld.getResult()) && needsMem(ld.getMem());
+    }
   });
 
   MLIRContext *ctx = &getContext();
@@ -573,7 +606,11 @@ void LowerFatPointersPass::runOnOperation() {
              b.getNamedAttr("unchecked", b.getI64IntegerAttr(unchecked)),
              b.getNamedAttr("checked", b.getI64IntegerAttr(addrChecks)),
              b.getNamedAttr("int_writes", b.getI64IntegerAttr(intWrites)),
-             b.getNamedAttr("int_loads", b.getI64IntegerAttr(intLoads))}));
+             b.getNamedAttr("int_loads", b.getI64IntegerAttr(intLoads)),
+             b.getNamedAttr("partial_ptr_writes",
+                            b.getI64IntegerAttr(partialPtrWrites)),
+             b.getNamedAttr("aligned_ptr_writes",
+                            b.getI64IntegerAttr(alignedPtrWrites))}));
   program.walk([&](Operation *op) {
     if (isa<PtrBaseOp, PtrDereferenceableOp>(op)) {
       (void)postconditionFailed("sea-lower-fat-pointers", "a fat-pointer query",
@@ -600,6 +637,8 @@ PtrMetaCounts readPtrMetaCounts(Operation *program) {
   c.checked = get("checked");
   c.intWrites = get("int_writes");
   c.intLoads = get("int_loads");
+  c.partialPtrWrites = get("partial_ptr_writes");
+  c.alignedPtrWrites = get("aligned_ptr_writes");
   return c;
 }
 

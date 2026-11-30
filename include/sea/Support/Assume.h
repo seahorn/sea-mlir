@@ -28,16 +28,14 @@
 //                                metadata (fat-pointer offset and size) of
 //                                the pointer whose bytes the cell holds:
 //                                the metadata queries of loaded pointers
-//                                without an address check, in a program
-//                                with an integer write into a
-//                                pointer-holding memory (VC,
+//                                without an address check (VC,
 //                                --ptr-meta-addr=off)
-//            ptr-int-copy-inb    the bytes of a pointer copied as integers
-//                                (an integer load from a pointer-holding
-//                                memory) are those of a pointer in its
-//                                object or one past its end: the address
-//                                checks of loaded pointers (VC,
-//                                --ptr-meta-addr=check)
+//            ptr-int-copy-inb    pointer bytes that reach another
+//                                pointer's cell other than whole (copied
+//                                as integers, a partial pointer write) come
+//                                from pointers in their object or one past
+//                                their end: the address checks of loaded
+//                                pointers (VC, --ptr-meta-addr=check)
 //  Ledger  what one run / one VC / one report relied on:
 //            use(name, n)          n steps of a run rested on it (summed;
 //                                  a call with n > 0 counts one run)

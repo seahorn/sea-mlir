@@ -279,20 +279,24 @@ static cl::opt<sea::PtrMetaAddr> ptrMetaAddrOpt(
                    "no address companion (default): the queries of a pointer "
                    "loaded from memory rest on the named assumption "
                    "ptr-meta-intact (the cell holds the bytes of the pointer "
-                   "whose metadata it holds; an integer store over a pointer "
-                   "leaves the old metadata) when the program has an "
-                   "integer write into a pointer-holding memory, "
-                   "`assume.ptr-meta-intact: unchecked=<n>`, and "
+                   "whose metadata it holds; an integer store or a partial "
+                   "pointer store over a pointer leaves the old metadata, "
+                   "a cell no pointer was stored to has free metadata), "
+                   "`assume.ptr-meta-intact: unchecked=<n> loads=<n>`, and "
                    "--check-inb lists it in under="),
         clEnumValN(sea::PtrMetaAddr::Check, "check",
                    "a third companion, the address the metadata belongs "
                    "to, stored and copied with the others; every bounds "
                    "check of --check-inb also requires that the pointer's "
                    "address is that one (a stale metadata fails the check); "
-                   "with integer loads from a pointer-holding memory the "
-                   "checks rest on ptr-int-copy-inb (pointer bytes copied "
-                   "as integers come from a pointer in its object or one "
-                   "past its end)")),
+                   "the checks rest on ptr-int-copy-inb (pointer bytes that "
+                   "reach another pointer's cell other than whole come from "
+                   "pointers in their object or one past their end) when "
+                   "the program has an integer load and an integer write of "
+                   "a pointer-holding memory, or a pointer store / memmove "
+                   "into one with align below the pointer's size, "
+                   "`assume.ptr-int-copy-inb: checked=<n> int-loads=<n> "
+                   "partial-ptr-writes=<n>`")),
     cl::init(sea::PtrMetaAddr::Off));
 
 static cl::opt<bool> addr0IsNull(
@@ -3446,10 +3450,10 @@ TYPICAL:
                                  #   leaves stale metadata: the check
                                  #   fails; it rests on ptr-int-copy-inb
                                  #   when integer loads copy pointer
-                                 #   memory). Default off: the discharge
-                                 #   rests on ptr-meta-intact (under=)
-                                 #   when an integer write can overwrite
-                                 #   a stored pointer
+                                 #   memory or a pointer write may cover
+                                 #   part of another). Default off: the
+                                 #   discharge rests on ptr-meta-intact
+                                 #   (under=)
   sea-vc p.mlir --check-inb ... --vcgen-only --check-inb-dir=d
                                  # write d/part-<i>.mlir, d/parts.cfg
                                  #   (the expanded part options) and
@@ -4039,16 +4043,17 @@ OUTPUT (stdout, `key: value` lines):
                                   (checks the optimize stages removed
                                   before the split; parts; parts folded to
                                   true in their own optimize; parts run)
-  check-inb.ptr-meta: addr=check checked= unchecked=
+  check-inb.ptr-meta: addr=check checked= unchecked= aligned-ptr-writes=
                                   (--ptr-meta-addr=check: the bounds checks
                                   of loaded pointers that check the
                                   metadata's address; the program's own
                                   sea.ptr.base / dereferenceable of loaded
                                   pointers, which do not: under= then names
-                                  ptr-meta-intact if an integer write can
-                                  overwrite a pointer; with integer loads
-                                  from pointer memory, under= names
-                                  ptr-int-copy-inb)
+                                  ptr-meta-intact; the pointer stores and
+                                  memmoves of pointer memory whose align
+                                  (trusted) says they cover whole pointer
+                                  cells; under= names ptr-int-copy-inb as
+                                  in assume.ptr-int-copy-inb)
   check-inb-dir: <path>           (a kept job directory: --check-inb-dir,
                                   --check-inb-keep, --vcgen-only)
   check-inb.manifest: <path> parts=<k>
@@ -4293,27 +4298,29 @@ OUTPUT (stdout, `key: value` lines):
                                   rewritten, by form; each result has the
                                   object of the pointer behind the integer,
                                   an assumption no check discharges)
-  assume.ptr-meta-intact: unchecked=<n> loads=<n> int-writes=<n>
-                                  (the fat-pointer lowering: n
-                                  sea.ptr.base / dereferenceable of
-                                  pointers loaded from memory read the
+  assume.ptr-meta-intact: unchecked=<n> loads=<n>   (the fat-pointer
+                                  lowering: n sea.ptr.base / dereferenceable
+                                  of pointers loaded from memory read the
                                   cell's metadata without checking that it
                                   belongs to the loaded address; an integer
-                                  store over a pointer leaves the old one.
-                                  Only with int-writes > 0: integer stores,
-                                  memsets, memhavocs, fills of a
-                                  pointer-holding memory (syntactic).
+                                  store or a partial pointer store over a
+                                  pointer leaves the old one, a cell no
+                                  pointer was stored to has a free one.
                                   --ptr-meta-addr=check checks it for the
                                   --check-inb bounds checks)
-  assume.ptr-int-copy-inb: checked=<n> int-loads=<n>
+  assume.ptr-int-copy-inb: checked=<n> int-loads=<n> partial-ptr-writes=<n>
                                   (--ptr-meta-addr=check: n bounds checks
                                   compared a loaded pointer's address with
                                   its metadata's; they rest on pointer
-                                  bytes copied as integers (int-loads
-                                  integer loads from a pointer-holding
-                                  memory, with an integer write into one)
-                                  coming from a pointer in its object or
-                                  one past its end; not discharged)
+                                  bytes that reach another pointer's cell
+                                  other than whole coming from pointers in
+                                  their object or one past their end. Made
+                                  with int-loads integer loads from a
+                                  pointer-holding memory and an integer
+                                  write into one, or partial-ptr-writes
+                                  pointer stores / memmoves into one with
+                                  align below the pointer's size; not
+                                  discharged)
   assume.memhavoc-null-noop: vc sites=<n>   (n > 0: --lower of an abstract
                                   program guarded or dropped n memhavocs
                                   whose pointer may be null: guarded
@@ -5054,8 +5061,8 @@ Kinds and fields:
   check-inb.split folded (checks the optimize stages removed before the
                 split), parts, trivial (folded to true in their own
                 optimize: not run), to_solve
-  check-inb.ptr-meta addr (check), checked, unchecked (--ptr-meta-addr=
-                check)
+  check-inb.ptr-meta addr (check), checked, unchecked, aligned_ptr_writes
+                (--ptr-meta-addr=check)
   check-inb-dir path (a kept job directory: --check-inb-dir,
                 --check-inb-keep, --vcgen-only)
   check-inb.manifest path, parts (--check-inb --vcgen-only: the parts and
@@ -8919,11 +8926,12 @@ int main(int argc, char **argv) {
       if (pm.restsOnMetaIntact()) {
         vcAssumes.site(Name::PtrMetaIntact, "unchecked", pm.unchecked);
         vcAssumes.site(Name::PtrMetaIntact, "loads", pm.loads);
-        vcAssumes.site(Name::PtrMetaIntact, "int-writes", pm.intWrites);
       }
       if (pm.restsOnIntCopyInb()) {
         vcAssumes.site(Name::PtrIntCopyInb, "checked", pm.checked);
         vcAssumes.site(Name::PtrIntCopyInb, "int-loads", pm.intLoads);
+        vcAssumes.site(Name::PtrIntCopyInb, "partial-ptr-writes",
+                       pm.partialPtrWrites);
       }
       vcAssumes.report(r);
       if (sem.seam()) {
