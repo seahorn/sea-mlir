@@ -59,5 +59,16 @@ USERS: arena.group-fired: mffc.users {{[1-9]}}
 RUN: FileCheck %s --check-prefix=NEUTRAL < %t/neutral-dag.out
 NEUTRAL: arena.vs-port: identical
 
+// the scheduler switches (docs/design/Arena.md, "Revisiting rejected
+// candidates", "Term-order ties in the queue") run and keep the output shape
+RUN: sea-rewrite-bench --arena --scale=6 --family=overlap --arena-policy=dag --arena-no-revisit | FileCheck %s --check-prefix=NOREV
+NOREV: arena.policy: dag
+NOREV: arena.revisits: 0
+RUN: sea-rewrite-bench --arena --scale=6 --family=overlap --arena-policy=dag --arena-ties=id | FileCheck %s --check-prefix=TIES
+TIES: arena.policy: dag
+TIES: arena.revisits:
+RUN: not sea-rewrite-bench --arena --family=overlap --arena-policy=dag --arena-ties=bogus 2>&1 | FileCheck %s --check-prefix=BADTIES
+BADTIES: unknown --arena-ties 'bogus'
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

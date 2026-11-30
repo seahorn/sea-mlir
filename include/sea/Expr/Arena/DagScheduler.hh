@@ -27,12 +27,22 @@ namespace expr {
 namespace arena {
 namespace rw {
 
+/// The queue's tie order when none is asked for (the one place to change it).
+constexpr PortScheduler::Ties kDefaultTies = PortScheduler::Ties::Term;
+
+/// The scheduler switches of a run (--arena-no-revisit, --arena-ties).
+struct SchedTuning {
+  bool revisit = true;                     ///< Rewriter::setRevisit
+  PortScheduler::Ties ties = kDefaultTies; ///< DagScheduler's tie order
+};
+bool parseTies(llvm::StringRef s, PortScheduler::Ties &t);
+const char *tiesName(PortScheduler::Ties t);
+
 /// The DAG-aware policy (with bvSliceDag()).
 class DagScheduler final : public Scheduler {
 public:
   /// rank ties by the term order (default), or by id as before (tests)
-  explicit DagScheduler(PortScheduler::Ties t = PortScheduler::Ties::Term)
-      : m_port(t) {}
+  explicit DagScheduler(PortScheduler::Ties t = kDefaultTies) : m_port(t) {}
   void start(const Arena &A) override { m_port.start(A); }
   NodeId next(const Arena &A) override { return m_port.next(A); }
   void candidates(const Arena &A, const RuleSet &rules, NodeId n,
@@ -99,7 +109,8 @@ enum class Policy { Port, Dag, Reject };
 bool parsePolicy(llvm::StringRef s, Policy &p);
 const char *policyName(Policy p);
 const RuleSet &rulesFor(Policy p);
-std::unique_ptr<Scheduler> makeScheduler(Policy p);
+std::unique_ptr<Scheduler>
+makeScheduler(Policy p, PortScheduler::Ties ties = kDefaultTies);
 
 } // namespace rw
 } // namespace arena

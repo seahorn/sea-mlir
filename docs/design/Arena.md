@@ -2549,8 +2549,9 @@ stale event. Check mode recomputes every reused probe and stops with
 
 ### Coverage and results
 
-Counters: `arena.estimate: <rule> estimated= bound= fallback=` and
-`arena.probes: computed= reused= estimate-checks=` (sea-rewrite-bench,
+Counters: `arena.estimate: <rule> estimated= bound= fallback=`,
+`arena.probes: computed= reused= estimate-checks=` and `arena.revisits:`
+("Revisiting rejected candidates") (sea-rewrite-bench,
 `sea-vc --x-arena-compare`). On the slow firedancer and stellar queries
 every single-root candidate is estimated (no fallback); `bv.eq.linear` is
 mostly bound (cost-gated, negative gain). Probes are reused about half the
@@ -2621,7 +2622,9 @@ decisions, and the gate's log identity checks that.
 ## Revisiting rejected candidates
 
 Code: `Rewriter::collectFrontier`, `Rewriter::exists` (`Machine.hh`,
-`ArenaMachine.cpp`); `Rewriter::setRevisit` (off: as before). Tests:
+`ArenaMachine.cpp`); `Rewriter::setRevisit` (off: as before; switched by
+`sea-rewrite-bench --arena-no-revisit` and `sea-vc --x-arena-no-revisit`).
+Tests:
 `sea-arena-dag-test` (`revisit`).
 
 A candidate's gain counts the cost of the nodes it would make. When a later
@@ -2640,9 +2643,10 @@ parameter and argument ids; a numeral's value), the structure
 it, or when a patch (a commit's replace, a hashcons merge) moves an edge of
 a node so that its arguments match. The engine looks up the nodes a commit
 made, the users it patched and the users of hashcons survivors, and wakes
-the nodes that wait on them. A wait ends when it wakes its node, when the
-node is tried again (that try registers its own), and, at the end of a
-round, when the node died.
+the nodes that wait on them. A wait counts until it wakes its node or the
+node is tried again (that try registers its own); waits that no longer
+count, and waits of dead nodes, are dropped when their hash next appears or
+at the end of a round that merged nodes.
 
 Soundness and termination: a wake only queues a node for another try,
 which decides as any other (the policy, the potential). A commit or a
@@ -2678,8 +2682,10 @@ re-import. Corpus (the 1612 runs of "The experiment"):
 ## Term-order ties in the queue
 
 Code: `PortScheduler::Ties`, `PortScheduler::nextByTerm` (`Machine.hh`,
-`ArenaMachine.cpp`); `DagScheduler` takes `Ties::Term` (`Ties::Id`: as
-before). Tests: `sea-arena-dag-test` (`term ties`).
+`ArenaMachine.cpp`); `DagScheduler` takes `kDefaultTies` (`DagScheduler.hh`; now `Ties::Term`,
+the one line that sets the default; `Ties::Id`: as before), switched by
+`sea-rewrite-bench --arena-ties=id|term` and `sea-vc --x-arena-ties=id|term`.
+Tests: `sea-arena-dag-test` (`term ties`).
 
 The DAG-aware policy's steps depend on the order in which it visits the
 nodes of one rank: a step at one node can make another's candidate cheaper

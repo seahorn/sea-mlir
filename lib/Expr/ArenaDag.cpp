@@ -112,12 +112,26 @@ const RuleSet &rulesFor(Policy p) {
   return p == Policy::Dag ? bvSliceDag() : bvSlice();
 }
 
-std::unique_ptr<Scheduler> makeScheduler(Policy p) {
+bool parseTies(llvm::StringRef s, PortScheduler::Ties &t) {
+  if (s == "id")
+    t = PortScheduler::Ties::Id;
+  else if (s == "term")
+    t = PortScheduler::Ties::Term;
+  else
+    return false;
+  return true;
+}
+
+const char *tiesName(PortScheduler::Ties t) {
+  return t == PortScheduler::Ties::Id ? "id" : "term";
+}
+
+std::unique_ptr<Scheduler> makeScheduler(Policy p, PortScheduler::Ties ties) {
   switch (p) {
   case Policy::Port:
     return std::make_unique<PortScheduler>();
   case Policy::Dag:
-    return std::make_unique<DagScheduler>();
+    return std::make_unique<DagScheduler>(ties);
   case Policy::Reject:
     return std::make_unique<RejectScheduler>();
   }

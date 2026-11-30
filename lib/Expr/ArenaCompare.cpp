@@ -172,7 +172,8 @@ uint64_t acHash(const Expr &root) {
 }
 
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
-              const std::string &logPrefix, rw::Policy policy, bool checkGain) {
+              const std::string &logPrefix, rw::Policy policy, bool checkGain,
+              const rw::SchedTuning &tune) {
   const rw::RuleSet &rules = rw::rulesFor(policy);
   std::string logText;
   std::unique_ptr<llvm::raw_string_ostream> logOs;
@@ -198,9 +199,10 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
     r.importSeconds = t.seconds();
     r.before = rw::coneCounters(A);
     t.restart();
-    std::unique_ptr<rw::Scheduler> sched = rw::makeScheduler(policy);
+    std::unique_ptr<rw::Scheduler> sched = rw::makeScheduler(policy, tune.ties);
     rw::Rewriter R(A, rules, *sched);
     R.setCheckGain(checkGain);
+    R.setRevisit(tune.revisit);
     R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
     R.setFireLimit(100 * uint64_t(A.size()) + 1000000);
     R.run();
@@ -236,18 +238,18 @@ rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e) {
 Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
                    const Expr &root, const SeaMOptions &opts,
                    const std::string &logPrefix, rw::Policy policy,
-                   bool checkGain) {
+                   bool checkGain, const rw::SchedTuning &tune) {
   Comparison c;
   c.policy = policy;
   c.base = rwbench::run(efac, bases, root, 1, &c.baseOut, opts);
-  if (!runArena(efac, root, c.arena, logPrefix, policy, checkGain)) {
+  if (!runArena(efac, root, c.arena, logPrefix, policy, checkGain, tune)) {
     c.verdict = "log-error"; // the message is on stderr; nothing to compare
     return c;
   }
   c.arenaAfter = rwbench::opCounts(c.arena.out);
   if (policy != rw::Policy::Port) {
     ArenaRun port;
-    runArena(efac, root, port);
+    runArena(efac, root, port, "", rw::Policy::Port, false, tune);
     c.portCone = port.after;
     c.vsPort = port.out == c.arena.out                   ? "identical"
                : acHash(port.out) == acHash(c.arena.out) ? "ac-order"
@@ -260,7 +262,7 @@ Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
                                                            : "differ";
   {
     ArenaRun again;
-    runArena(efac, c.arena.out, again, "", policy);
+    runArena(efac, c.arena.out, again, "", policy, false, tune);
     c.fixpointFired = again.stats.fired;
     c.fixpointRules = again.stats.perRule;
   }
@@ -269,7 +271,7 @@ Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
   auto settle = [&](Expr e, unsigned &runs) {
     for (runs = 0; runs < 8; ++runs) {
       ArenaRun r;
-      runArena(efac, e, r, "", policy);
+      runArena(efac, e, r, "", policy, false, tune);
       if (r.stats.fired == 0)
         break;
       e = r.out;
@@ -290,7 +292,7 @@ Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
     for (const auto &kv : onA.stats.rules)
       c.baseOnArena[kv.getKey().str()] = kv.getValue();
     ArenaRun onB;
-    runArena(efac, c.baseOut, onB, "", policy);
+    runArena(efac, c.baseOut, onB, "", policy, false, tune);
     c.arenaOnBase = onB.stats.perRule;
   }
   return c;

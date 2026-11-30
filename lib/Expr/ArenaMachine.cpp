@@ -1076,7 +1076,8 @@ namespace {
 std::string str(const PotentialDelta &d);
 
 /// a hash of a node's structure as lookupShared matches it: operator, sort,
-/// parameter and argument ids; a numeral by its value
+/// parameter and argument ids; a numeral by its value (Opaque and Atom:
+/// lookupShared ignores the sort; a miss there only loses a wake)
 uint64_t structHash(Op op, uint32_t sort, uint64_t param,
                     llvm::ArrayRef<NodeId> args, const mpz_class *num) {
   uint64_t h = 1469598103934665603ull;

@@ -1253,6 +1253,20 @@ static cl::opt<std::string> arenaPolicy(
              "DAG-aware scheduler\") or reject"),
     cl::init("port"));
 
+static cl::opt<bool> arenaNoRevisit(
+    "x-arena-no-revisit", cl::Hidden,
+    cl::desc("With --x-arena-compare: do not wake the nodes of rejected "
+             "candidates when a node they would make appears "
+             "(docs/design/Arena.md, \"Revisiting rejected candidates\")"),
+    cl::init(false));
+
+static cl::opt<std::string> arenaTies(
+    "x-arena-ties", cl::Hidden,
+    cl::desc("With --x-arena-compare --x-arena-policy=dag: the queue's order "
+             "among nodes of one rank, id or term (docs/design/Arena.md, "
+             "\"Term-order ties in the queue\")"),
+    cl::init(expr::arena::rw::tiesName(expr::arena::rw::kDefaultTies)));
+
 static cl::opt<std::string>
     arenaLog("x-arena-log", cl::Hidden,
              cl::desc("With --x-arena-compare: write <prefix>.log, .in.smt2, "
@@ -9502,10 +9516,15 @@ int main(int argc, char **argv) {
     expr::arena::rw::Policy policy;
     if (!expr::arena::rw::parsePolicy(arenaPolicy, policy))
       return fail("--x-arena-policy: unknown policy '" + arenaPolicy + "'");
+    expr::arena::rw::SchedTuning arenaTune;
+    arenaTune.revisit = !arenaNoRevisit;
+    if (!expr::arena::rw::parseTies(arenaTies, arenaTune.ties))
+      return fail("--x-arena-ties: unknown order '" + arenaTies + "'");
     if (arenaCompare) {
-      expr::arena::Comparison cmp = expr::arena::compare(
-          efac, vcgen.baseRegistry(), query,
-          expr::plainSimplifyOptions(seamOpts), arenaLog, policy);
+      expr::arena::Comparison cmp =
+          expr::arena::compare(efac, vcgen.baseRegistry(), query,
+                               expr::plainSimplifyOptions(seamOpts), arenaLog,
+                               policy, false, arenaTune);
       expr::arena::print(statOut(), cmp);
       if (cmp.verdict == "log-error")
         return fail("--x-arena-log: cannot write the files of " + arenaLog);
@@ -9513,6 +9532,10 @@ int main(int argc, char **argv) {
       return fail("--x-arena-log needs --x-arena-compare");
     } else if (arenaPolicy.getNumOccurrences()) {
       return fail("--x-arena-policy needs --x-arena-compare");
+    } else if (arenaNoRevisit.getNumOccurrences() ||
+               arenaTies.getNumOccurrences()) {
+      return fail("--x-arena-no-revisit and --x-arena-ties need "
+                  "--x-arena-compare");
     }
     // canonical linear forms (the last encoding step of the query; exact,
     // docs/design/CanonicalSums.md)

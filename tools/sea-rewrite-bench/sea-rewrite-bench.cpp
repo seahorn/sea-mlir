@@ -78,6 +78,20 @@ static cl::opt<bool> arenaCheckGain(
              "firing; a gain that disagrees stops with arena.gain"),
     cl::init(false));
 
+static cl::opt<bool> arenaNoRevisit(
+    "arena-no-revisit",
+    cl::desc("With --arena: do not wake the nodes of rejected candidates when "
+             "a node they would make appears (docs/design/Arena.md, "
+             "\"Revisiting rejected candidates\")"),
+    cl::init(false));
+
+static cl::opt<std::string> arenaTies(
+    "arena-ties",
+    cl::desc("With --arena-policy=dag: the queue's order among nodes of one "
+             "rank, id or term (docs/design/Arena.md, \"Term-order ties in "
+             "the queue\")"),
+    cl::init(expr::arena::rw::tiesName(expr::arena::rw::kDefaultTies)));
+
 static cl::opt<std::string> arenaLog(
     "arena-log",
     cl::desc("With --arena: write <prefix>.log, .in.smt2, .out.smt2 and "
@@ -140,7 +154,7 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
     shared-sums= max-arity= cost=   (the roots' cones; cost: adderCost)
   --arena-policy=port|dag|reject: the arena's scheduler; dag and
     --arena-check-gain add arena.costed / rule-rejected / rule-tie /
-    rule-negative / rule-no-drop / group-fired / estimate / probes lines
+    rule-negative / rule-no-drop / group-fired / estimate / probes / revisits lines
     (rule-no-drop: costed candidates whose step does not lower the
     termination potential, bound ones not counted; group-fired: <group
     rule> <groups committed>; estimate: <rule> estimated= bound=
@@ -148,7 +162,11 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
     a dry run stopped at a gain the policy rejects, a build in a
     speculation; probes: computed= reused= estimate-checks=, the
     mffc.users probes and the estimates --arena-check-gain compared with a
-    build; docs/design/Arena.md, "Dry-run estimators")
+    build; docs/design/Arena.md, "Dry-run estimators"; revisits: nodes
+    woken because a node a rejected candidate would make came into
+    existence)
+  --arena-no-revisit: do not wake the nodes of rejected candidates
+  --arena-ties=id|term: the dag queue's order among nodes of one rank
   --arena-log=<p>: <p>.log, <p>.in.smt2, <p>.out.smt2, <p>.rules.json; check
     with utils/arena-check.py <p>.log --input <p>.in.smt2 --output
     <p>.out.smt2 --rules <p>.rules.json
@@ -206,10 +224,14 @@ int main(int argc, char **argv) {
   expr::arena::rw::Policy policy;
   if (!expr::arena::rw::parsePolicy(arenaPolicy, policy))
     return fail("unknown --arena-policy '" + arenaPolicy + "'");
+  expr::arena::rw::SchedTuning tune;
+  tune.revisit = !arenaNoRevisit;
+  if (!expr::arena::rw::parseTies(arenaTies, tune.ties))
+    return fail("unknown --arena-ties '" + arenaTies + "'");
   if (arenaCompare) {
     expr::arena::Comparison c = expr::arena::compare(
         efac, bases, root, expr::rwbench::plainSimplifyOptions(), arenaLog,
-        policy, arenaCheckGain);
+        policy, arenaCheckGain, tune);
     expr::arena::print(outs(), c);
     return c.verdict == "log-error" ? 1 : 0;
   }

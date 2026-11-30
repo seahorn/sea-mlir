@@ -596,8 +596,8 @@ RevRun runRevisit(ExprFactory &f, const Expr &root, bool revisit,
 
 /// E = eq(a + 1, b + 3) over shared sums: bv.eq.linear makes a new sum
 /// (gain -w) and is rejected; a later step at s = (b + 1) + 1 (private
-/// inner sum, the same rank, a higher id) makes b + 2, after which the step
-/// at E pays (the sum exists)
+/// inner sum, the same rank, later in the queue) makes b + 2, after which the
+/// step at E pays (the sum exists)
 Expr revisitCase(ExprFactory &f, unsigned n) {
   rwbench::families::Builder b(f);
   ExprVector facts;

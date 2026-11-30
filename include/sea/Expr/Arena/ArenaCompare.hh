@@ -44,10 +44,12 @@ rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e);
 /// --smt2` prints them; \p root must then be Boolean) and <prefix>.rules.json
 /// (the rule file whose hash is in the log header). False if a file cannot
 /// be written (with a message on stderr). \p policy picks the scheduler and
-/// its rule set (DagScheduler.hh); \p checkGain: Rewriter::setCheckGain.
+/// its rule set (DagScheduler.hh); \p checkGain: Rewriter::setCheckGain; \p
+/// tune: the revisit and tie switches.
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
               const std::string &logPrefix = "",
-              rw::Policy policy = rw::Policy::Port, bool checkGain = false);
+              rw::Policy policy = rw::Policy::Port, bool checkGain = false,
+              const rw::SchedTuning &tune = {});
 
 struct Comparison {
   rw::Policy policy = rw::Policy::Port;
@@ -89,8 +91,8 @@ uint64_t acHash(const Expr &e);
 Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
                    const Expr &root, const SeaMOptions &opts,
                    const std::string &logPrefix = "",
-                   rw::Policy policy = rw::Policy::Port,
-                   bool checkGain = false);
+                   rw::Policy policy = rw::Policy::Port, bool checkGain = false,
+                   const rw::SchedTuning &tune = {});
 
 /// `<prefix><key>: <value>` lines.
 void print(llvm::raw_ostream &os, const Comparison &c,
