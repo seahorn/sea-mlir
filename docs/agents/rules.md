@@ -31,7 +31,15 @@ Verify under named assumptions; never drop one silently.
   line with exit status 4 is an inconclusive answer, not a property
   failure), `assume.addr0-is-null`
   (`vc`: placement makes null address 0; `uses=<n>`: a replay relied on
-  it), `seam.ptrint`, and any `seam.premises: off (fallback ...)` or
+  it), `assume.ptr-meta-intact` (the fat-pointer metadata of a pointer
+  loaded from memory is taken as the cell's own, although an integer
+  store over a pointer leaves the old metadata; `--check-inb` lists it in
+  `under=`, `--ptr-meta-addr=check` checks it for the bounds checks),
+  `assume.ptr-int-copy-inb` (`--ptr-meta-addr=check`: pointer bytes that
+  reach another pointer's cell other than whole come from pointers in
+  their object or one past their end; the address check cannot tell them
+  apart otherwise),
+  `seam.ptrint`, and any `seam.premises: off (fallback ...)` or
   `seam.premises: off (lowering: ...)`.
 - Front-end annotations (`align`, and the `inbounds`, `nusw` and `nuw`
   flags of pointer arithmetic) are trusted premises. `--check-align` and

@@ -69,6 +69,14 @@
   (`ptrint-provenance`). It is reported as `assume.ptrint-provenance:
   select=<n> mask=<n>`; no check discharges it; check-inb lists it in
   `under=`.
+- A query of a loaded pointer's fat-pointer metadata without the address
+  check rests on `ptr-meta-intact` (`assume.ptr-meta-intact`, not
+  discharged; [Stale pointer
+  metadata](../design/CheckInb.md#stale-pointer-metadata)).
+- With `--ptr-meta-addr=check` the address checks rest on
+  `ptr-int-copy-inb` when pointer bytes can reach another pointer's cell
+  other than whole (`assume.ptr-int-copy-inb`, not discharged; [Stale
+  pointer metadata](../design/CheckInb.md#stale-pointer-metadata)).
 - Without `--seam`, `--lower` bounds a memset or memmove of symbolic
   length and reports the bound (`assume.memset-bound`); an `unsat` then
   holds only for lengths up to the bound.

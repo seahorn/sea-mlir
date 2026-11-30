@@ -85,7 +85,10 @@ rules in docs/agents/rules.md, "IR handles").
   constant addresses; each object is a `sea.segment`, whose result, the base
   address, replaces the object's uses: no folder, so sccp keeps it; each
   object owns a power-of-two slot by default, `slots=none` /
-  `sea-vc --place-slots=none` packs them as SeaHorn does;
+  `sea-vc --place-slots=none` packs them as SeaHorn does plus the
+  redzone: every object is followed by a free redzone, `redzone` /
+  `sea-vc --place-redzone`, at least and by default 1 unit: a
+  one-past-the-end address is in no other object (checked);
   `place-out` / `place-in`: the placement written to / taken from a file,
   checked, `sea-vc --place-out` / `--place-in`), `sea-scalarize-structs`
   (register structs -> their leaves; runs first), `sea-expand-memset`
@@ -138,7 +141,16 @@ rules in docs/agents/rules.md, "IR handles").
   memory, keyed by sea.ptr.base, starting as sea.mem.const 0 shadow:
   read by object identity in the VC, never by a pointer premise),
   `sea-lower-fat-pointers` (offset / size companions of pointers and of
-  pointer-holding memories; ptr.base / dereferenceable become arithmetic);
+  pointer-holding memories; ptr.base / dereferenceable become arithmetic;
+  an integer store or a partial pointer store over a pointer leaves the
+  old companions, so a query of a loaded pointer rests on the assumption
+  ptr-meta-intact; `ptr-meta-addr=check` / `sea-vc --ptr-meta-addr=check`:
+  a third companion, the address the metadata belongs to, checked by the
+  `--check-inb` bounds checks, which then rest on ptr-int-copy-inb when
+  pointer bytes can reach another pointer's cell other than whole: an
+  integer load and write of pointer memory, or a pointer store / memmove that
+  may cover part of a stored pointer (`align` absent or below the pointer's
+  size, memmove length not a constant multiple of it));
   `sea-lower-ptr-index` (`sea.ptr.index`, explicit GEP pointer arithmetic with trusted no-wrap flags, -> mul / add / ptr.add, flags dropped; standalone only: the VC encodes the op as a PTR_INDEX node, docs/design/PtrIndex.md),
   `sea-check-ptr-index` (paranoid job: assert every used GEP no-wrap promise, docs/design/PtrIndex.md section 6; `sea-vc --check-ptr-index`),
   `sea-check-inb` (the A-INB discharge job's instrumentation: a bounds

@@ -292,8 +292,9 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
       "check-inb-max-time", "program", "format", "vcgen-only", "config",
       "lower", "lower-opt", "lower-disable", "range-fold", "expand-memmove",
       "box-all-expand", "place-in", "place-out", "symbolic-size",
-      "max-symbolic-size", "place-slots", "widen-memory", "widen-memory-report",
-      "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
+      "max-symbolic-size", "place-slots", "place-redzone", "ptr-meta-addr",
+      "widen-memory", "widen-memory-report", "widen-memory-per-class",
+      "ptr-mode", "ptr-int-idiom",
       // diagnostic output (logs,
       // crash reproducers, IR dumps):
       // not passed on, so the job
@@ -508,6 +509,11 @@ struct ProgramFacts {
   bool sizeBound = false;
   /// --ptr-int-idiom: the idioms rewritten (kPtrIntIdiomStatsAttr)
   uint64_t ptrIntIdioms = 0;
+  /// sea-lower-fat-pointers: the bounds checks (and the program's own
+  /// queries) that read a loaded pointer's metadata without an address
+  /// check (kPtrMetaAttr unchecked; --ptr-meta-addr=off), and those with
+  /// one (checked; --ptr-meta-addr=check); what rests on which assumption
+  PtrMetaCounts ptrMeta;
 };
 
 /// The facts of the instrumented program: the pointer width and
@@ -560,6 +566,8 @@ inline void readLoweringFacts(ProgramOp program, ProgramFacts &f) {
     for (llvm::StringRef k : {"select", "mask"})
       if (auto i = d.getAs<mlir::IntegerAttr>(k))
         f.ptrIntIdioms += i.getInt();
+  // the metadata of loaded pointers, read with or without an address check
+  f.ptrMeta = readPtrMetaCounts(program);
   // the memhavocs guarded (or dropped) as no-ops on the null pointer
   if (auto g =
           program->getAttrOfType<mlir::IntegerAttr>(kMemhavocNullGuardsAttr))
@@ -711,6 +719,21 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
             .str();
     out.emit(rec);
   }
+  // --ptr-meta-addr=check: the checks that also check the address of a
+  // loaded pointer's metadata, and the program's own queries that do not
+  if (o.lower.ptrMetaAddr == PtrMetaAddr::Check) {
+    out::Record rec("check-inb.ptr-meta");
+    rec.str("addr", "check")
+        .num("checked", facts.ptrMeta.checked)
+        .num("unchecked", facts.ptrMeta.unchecked)
+        .num("aligned_ptr_writes", facts.ptrMeta.alignedPtrWrites);
+    rec.text = llvm::formatv("check-inb.ptr-meta: addr=check checked={0} "
+                             "unchecked={1} aligned-ptr-writes={2}",
+                             facts.ptrMeta.checked, facts.ptrMeta.unchecked,
+                             facts.ptrMeta.alignedPtrWrites)
+                   .str();
+    out.emit(rec);
+  }
 
   // the work directory
   std::string dir = o.dir;
@@ -769,6 +792,19 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // is assumed to keep (sea-ptr-int-idiom ran on the input before the job)
   if (facts.ptrIntIdioms)
     jobUnder.insert("ptrint-provenance");
+  // a check read the metadata of a pointer loaded from memory without
+  // checking that it belongs to the pointer's address (--ptr-meta-addr=off;
+  // an integer write, a partial pointer write or a root cell can leave it
+  // stale): the check rests on the cell holding the bytes of the pointer
+  // whose metadata it holds, even when no part is left to report it
+  if (facts.ptrMeta.restsOnMetaIntact())
+    jobUnder.insert("ptr-meta-intact");
+  // an address check (--ptr-meta-addr=check), and a pointer's bytes can
+  // reach another pointer's cell other than whole (an integer copy, a
+  // partial pointer write): bytes of a pointer outside its object can equal
+  // the checked address, so the check rests on such bytes being in bounds
+  if (facts.ptrMeta.restsOnIntCopyInb())
+    jobUnder.insert("ptr-int-copy-inb");
   // the lowering's explicit assumptions: the job's own `*-assume` warnings
   for (const std::string &k : diag::warningKinds())
     if (llvm::StringRef(k).ends_with("-assume"))

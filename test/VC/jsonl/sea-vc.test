@@ -22,11 +22,11 @@
 // SAT: {"kind":"nondet","site":4,"callee":"nondet_u64","width":64,"value":[[V:[0-9]+]],
 // SAT: {"kind":"replay","status":"assert-failed","at":"{{.*}}replay.mlir:41:9",{{.*}}"op":"{{.*}}replay.mlir:42:3","text":"replay: assert-failed\n
 // SAT: {"kind":"print","path":"a.val","scope":"a","type":"i64","fmt":"s","value":[[V]],"repr":"[[V]] : si64",
-// SAT: {"kind":"print.object","id":"heap.3","objkind":"heap","size":16,"label":"node b",{{.*}}"base":134512656,
-// SAT: {"kind":"print","path":"a.next","scope":"a","type":"addr","addr":134512656,"obj":"heap.3","off":0,"repr":"&heap.3[0]",
+// SAT: {"kind":"print.object","id":"heap.3","objkind":"heap","size":16,"label":"node b",{{.*}}"base":134512664,
+// SAT: {"kind":"print","path":"a.next","scope":"a","type":"addr","addr":134512664,"obj":"heap.3","off":0,"repr":"&heap.3[0]",
 // SAT: {"kind":"print","path":"end",{{.*}}"obj":"heap.2","off":16,"state":"end",
 // SAT: {"kind":"print","path":"bval",{{.*}}"value":0,"default":true,
-// SAT: {"kind":"print.mem","path":"dump","obj":"heap.2","lo":0,"hi":32,"bytes":"{{[0-9a-f]+}}1080040800000000{{0+}}","unknown":[],"default":{{\[\[}}16,32]],
+// SAT: {"kind":"print.mem","path":"dump","obj":"heap.2","lo":0,"hi":32,"bytes":"{{[0-9a-f]+}}1880040800000000{{0+}}","unknown":[],"default":{{\[\[}}16,32]],
 // SAT: {"kind":"validate","checked":{{[0-9]+}},"mismatches":0,"dontcare":0,
 // SAT: {"kind":"result","value":"sat","text":"result: sat"}
 

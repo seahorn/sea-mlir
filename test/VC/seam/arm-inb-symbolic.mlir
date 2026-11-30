@@ -1,5 +1,5 @@
 // --place-slots=none: p - 16 lands in the adjacent object only when objects
-// are packed.
+// are packed (15 units each and the 1-unit redzone).
 // A-INB under ARM, symbolic offset: p + n with n = -16 (an assume) and p an
 // ite over five objects. The offset is not a number, so the access is not a
 // definite violation: it is a condition that --seam assumes and counts
@@ -25,13 +25,13 @@
 sea.program @ov {
   %z = sea.const 0 : i8
   %m0 = sea.mem.const %z : !m
-  %c16 = sea.const 16 : i64
-  %o1 = sea.alloca %c16 align 8 [1] : i64 -> !sea.ptr<64>
-  %o2 = sea.alloca %c16 align 8 [2] : i64 -> !sea.ptr<64>
-  %o3 = sea.alloca %c16 align 8 [3] : i64 -> !sea.ptr<64>
-  %o4 = sea.alloca %c16 align 8 [4] : i64 -> !sea.ptr<64>
-  %o5 = sea.alloca %c16 align 8 [5] : i64 -> !sea.ptr<64>
-  %e = sea.alloca %c16 align 8 [6] : i64 -> !sea.ptr<64>
+  %c15 = sea.const 15 : i64
+  %o1 = sea.alloca %c15 align 8 [1] : i64 -> !sea.ptr<64>
+  %o2 = sea.alloca %c15 align 8 [2] : i64 -> !sea.ptr<64>
+  %o3 = sea.alloca %c15 align 8 [3] : i64 -> !sea.ptr<64>
+  %o4 = sea.alloca %c15 align 8 [4] : i64 -> !sea.ptr<64>
+  %o5 = sea.alloca %c15 align 8 [5] : i64 -> !sea.ptr<64>
+  %e = sea.alloca %c15 align 8 [6] : i64 -> !sea.ptr<64>
   %b1 = sea.nondet "b1" [11] : i1
   %b2 = sea.nondet "b2" [12] : i1
   %b3 = sea.nondet "b3" [13] : i1

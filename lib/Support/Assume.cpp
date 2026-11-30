@@ -26,6 +26,8 @@ constexpr Info kInfo[kNames] = {
     {"addr0-is-null", true},
     {"memhavoc-null-noop", true},
     {"ptrint-provenance", false},
+    {"ptr-meta-intact", false},
+    {"ptr-int-copy-inb", false},
 };
 } // namespace
 

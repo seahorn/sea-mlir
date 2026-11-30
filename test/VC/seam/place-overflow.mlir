@@ -5,7 +5,7 @@
 // out of space, an error, never a wrapped object.
 // RUN: not sea-vc %s --lower 2>&1 | FileCheck %s
 // RUN: not sea-vc %s --lower --seam 2>&1 | FileCheck %s
-// CHECK: no room for heap.1 (18446744073709551615 units) in a 64-bit address space{{.*}}[place.out-of-space]
+// CHECK: no room for heap.1 (18446744073709551615 units and a redzone of 1) in a 64-bit address space{{.*}}[place.out-of-space]
 !pm = !sea.mem<!sea.ptr<64>, i8>
 sea.program @mm {
   %g = sea.global @g size 4 align 4 : !sea.ptr<64>

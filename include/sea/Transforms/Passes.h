@@ -48,12 +48,20 @@ inline constexpr uint64_t kPlaceMaxSymbolicSize = 4096;
 /// and `symbolicSize`, `maxSymbolicSize`, the pass options symbolic-size
 /// (assume, assert, refuse) and max-symbolic-size (sea-vc --symbolic-size,
 /// --max-symbolic-size), and `slots`, the pass option slots (none, aligned;
-/// sea-vc --place-slots).
+/// sea-vc --place-slots), and `redzone`, the pass option redzone (sea-vc
+/// --place-redzone, kPlaceRedzoneDefault).
+/// The units of free address space placement leaves after every object
+/// (sea-place-static redzone, sea-vc --place-redzone): at least 1, so the
+/// one-past-the-end address of an object is never the address of another
+/// object or in it. 1 is the least that gives it; the aligned slots
+/// (2^s > room) always had it, so the default changes no slotted placement.
+inline constexpr uint64_t kPlaceRedzoneDefault = 1;
 struct PlaceFiles {
   std::string in, out;
   std::string symbolicSize = "assume";
   uint64_t maxSymbolicSize = kPlaceMaxSymbolicSize;
   std::string slots = "aligned";
+  uint64_t redzone = kPlaceRedzoneDefault;
 };
 std::unique_ptr<mlir::Pass> createPlaceStaticPass(const PlaceFiles &files);
 
@@ -132,6 +140,12 @@ inline constexpr llvm::StringLiteral kInbCheckAttr = "sea.inb_check";
 /// On the sea.program after sea-check-inb: its counters (a dictionary of
 /// i64 attributes: checks, static, left, zero-length).
 inline constexpr llvm::StringLiteral kCheckInbStatsAttr = "sea.check_inb";
+/// On each sea.ptr.dereferenceable sea-check-inb inserts (a unit
+/// attribute): a bounds check of the job, which sea-lower-fat-pointers
+/// {ptr-meta-addr=check} strengthens with the address check (the
+/// program's own dereferenceable ops are not marked: one in an assume must
+/// not be strengthened).
+inline constexpr llvm::StringLiteral kInbDerefAttr = "sea.inb_deref";
 
 /// sea-expand-intrinsics: intrinsic ops (min/max, abs, bswap, funnel shifts,
 /// overflow bits) become core bit-vector ops; with \p keepMulOverflow,
@@ -284,10 +298,72 @@ std::unique_ptr<mlir::Pass> createApplyTrackingPass();
 /// by object base.
 std::unique_ptr<mlir::Pass> createLowerTrackingPass();
 
+/// The address companion of the fat-pointer lowering (sea-lower-fat-
+/// pointers ptr-meta-addr, sea-vc --ptr-meta-addr; LowerFatPointers.cpp):
+/// Off: none; a pointer loaded from memory is assumed to carry the
+///   metadata of the pointer whose bytes the cell holds (the named
+///   assumption ptr-meta-intact, counted in kPtrMetaAttr);
+/// Check: a third companion, the address the metadata belongs to, kept in
+///   memory with the others; every bounds check of sea-check-inb
+///   (kInbDerefAttr) also requires the pointer's address to be that one.
+enum class PtrMetaAddr { Off, Check };
 /// sea-lower-fat-pointers: explicit offset / size companions of pointers
 /// and of pointer-holding memories; sea.ptr.base / dereferenceable become
 /// arithmetic on them.
-std::unique_ptr<mlir::Pass> createLowerFatPointersPass();
+std::unique_ptr<mlir::Pass>
+createLowerFatPointersPass(PtrMetaAddr metaAddr = PtrMetaAddr::Off);
+/// On the sea.program after sea-lower-fat-pointers, when some metadata
+/// query (sea.ptr.base / dereferenceable) is about a pointer loaded from
+/// memory (through ptr.add, ptr.index, select, block arguments): a
+/// dictionary of i64 {loads, unchecked, checked, int_writes, int_loads,
+/// partial_ptr_writes, aligned_ptr_writes}.
+/// loads: the pointer loads of the program; unchecked: the queries whose
+/// answer rests on the metadata of a loaded pointer without an address
+/// check (every such query with ptr-meta-addr=off; with check, the
+/// program's own queries, which are not marked kInbDerefAttr); checked:
+/// the marked queries that got the address check (check). Counted where
+/// the lowering makes them (a query a later fold removes still counts).
+/// int_writes: the integer stores, memsets, memhavocs and fills of a
+/// pointer-holding memory; int_loads: the integer loads from one;
+/// partial_ptr_writes: its pointer stores and memmoves that may cover part
+/// of a stored pointer (align below the pointer's size, or a memmove
+/// length that is not a constant multiple of it); aligned_ptr_writes: the
+/// others, whole cells by their trusted align annotations (all syntactic,
+/// by def-use class of the memory). A pointer block argument
+/// counts as loaded when the program has a pointer load (conservative).
+/// Read by readPtrMetaCounts; what rests on which assumption is
+/// PtrMetaCounts' (sea-vc's assume lines, --check-inb's under=).
+inline constexpr llvm::StringLiteral kPtrMetaAttr = "sea.ptr_meta";
+/// The counters of kPtrMetaAttr (all 0 without it).
+struct PtrMetaCounts {
+  uint64_t loads = 0, unchecked = 0, checked = 0, intWrites = 0, intLoads = 0,
+           partialPtrWrites = 0, alignedPtrWrites = 0;
+  /// ptr-meta-intact: any query of a loaded pointer's metadata without the
+  /// address check. No syntactic condition rules a mismatch out: an
+  /// integer write, a pointer store over part of another, or a cell no
+  /// pointer was stored to (the root's free companions, which the
+  /// program's own assumes may constrain) each leave metadata that does
+  /// not belong to the cell's bytes.
+  bool restsOnMetaIntact() const { return unchecked; }
+  /// ptr-int-copy-inb (ptr-meta-addr=check): an address check, and bytes
+  /// of a pointer that can reach a cell holding another one other than as
+  /// a whole pointer: copied as integers (an integer load and an integer
+  /// write), or by a pointer store or memmove that may cover part of a
+  /// stored pointer. The check compares the loaded bytes with the address
+  /// the metadata belongs to; such bytes equal to it pass, while --seam
+  /// may give the load the copied pointer's object. The assumption, those
+  /// bytes come from pointers in their object or one past their end, with
+  /// placement's redzone puts copied whole-pointer bytes in that pointer's
+  /// object only, so equal bytes mean the same object ([HYP] for bytes
+  /// mixed from two pointers by a partial write). Aligned pointer writes
+  /// (alignedPtrWrites) cover whole cells by their trusted align. A cell
+  /// no pointer was stored to has a free address companion, so the check
+  /// can fail there and needs nothing.
+  bool restsOnIntCopyInb() const {
+    return checked && ((intLoads && intWrites) || partialPtrWrites);
+  }
+};
+PtrMetaCounts readPtrMetaCounts(mlir::Operation *program);
 
 /// sea-drop-fresh-memhavoc: memhavoc of an object nothing wrote or read
 /// since its allocation is a no-op: removed. A pointer that may be null
@@ -406,7 +482,8 @@ enum class RangeFoldMode { Off, Fold, Check };
 /// \p widenPerClass: sea-widen-memory's per-class (false: one word size,
 /// k; sea-vc --widen-memory-per-class). \p expandByteFills: false keeps
 /// the fills of byte memories (sea-expand-mem-fill{keep-bytes}; sea-vc
-/// --seam encodes them as terms).
+/// --seam encodes them as terms). \p ptrMetaAddr: sea-lower-fat-pointers'
+/// ptr-meta-addr (sea-vc --ptr-meta-addr).
 void buildVCLoweringPipeline(
     mlir::OpPassManager &pm, bool abstract, bool nativeMulOverflow = false,
     bool fold = true, unsigned widenMemory = 0, bool expandMemSet = true,
@@ -416,7 +493,7 @@ void buildVCLoweringPipeline(
     const PlaceFiles &place = {}, RangeFoldMode rangeFold = RangeFoldMode::Off,
     unsigned expandMemMove = 0, bool ptrCompanion = false,
     unsigned boxAllExpand = kBoxAllExpandDefault, bool widenPerClass = true,
-    bool expandByteFills = true);
+    bool expandByteFills = true, PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off);
 
 /// The options of the VC lowering (buildVCLoweringPipeline's parameters,
 /// documented there), for its stages one by one.
@@ -440,6 +517,7 @@ struct VCLowerConfig {
   unsigned boxAllExpand = kBoxAllExpandDefault;
   bool widenPerClass = true;
   bool expandByteFills = true;
+  PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off;
 };
 /// The stages of the VC lowering, which buildVCLoweringPipeline runs in
 /// this order: prefix (sea-apply-tracking, sea-lower-box-all, sccp, cse,

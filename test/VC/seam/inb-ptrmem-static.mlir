@@ -1,7 +1,8 @@
-// --place-slots=none: offset 48 lands in another object only when objects
-// are packed.
-// inb-ptrmem.mlir with n = 48 (a numeral): the access through the reloaded
-// pointer is a static out-of-object access (offset 48 in a 16-byte object,
+// --place-slots=none: offset 96 lands in another object (d) only when
+// objects are packed (16 units, the 1-unit redzone, align 16: a stride of
+// 32).
+// inb-ptrmem.mlir with n = 96 (a numeral): the access through the reloaded
+// pointer is a static out-of-object access (offset 96 in a 16-byte object,
 // landing in another object). --seam warns (vc.seam-out-of-object) and keeps
 // the premises; the access executes, so A-SEP fails and the unsat is
 // conditional on a broken premise. --seam-out-of-object=fallback (tested in
@@ -13,7 +14,7 @@
 // PLAIN: replay: assert-failed
 // PLAIN: result: sat
 // SEAM: Warning: {{.*}}[vc.seam-out-of-object]
-// SEAM: seam.out-of-object-at: {{.*}} store: numeral offset outside: offset 48 {{.*}} lands=object
+// SEAM: seam.out-of-object-at: {{.*}} store: numeral offset outside: offset 96 {{.*}} lands=object
 // SEAM: seam.premises: assumed
 // SEAM: seam.out-of-object: accesses=1 object=1
 // SEAM: result: unsat
@@ -26,7 +27,7 @@ sea.program @ptrmem48 {
   %b = sea.malloc %c16 align 16 [2] : i64 -> !sea.ptr<64>
   %c = sea.malloc %c16 align 16 [3] : i64 -> !sea.ptr<64>
   %d = sea.malloc %c16 align 16 [4] : i64 -> !sea.ptr<64>
-  %n = sea.const 48 : i64
+  %n = sea.const 96 : i64
   %k = sea.nondet "k" [6] : i64
   %kok = sea.icmp ult, %k, %c16 : i64
   sea.assume %kok

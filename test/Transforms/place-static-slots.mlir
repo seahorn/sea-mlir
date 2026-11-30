@@ -66,10 +66,10 @@ sea.program @sizes {
 
 // The slots do not fit the stack window (9 MiB below 0xC0000000): 5 MiB
 // takes an 8 MiB slot, 3 MiB a 4 MiB one. Every object is placed without
-// slots instead, with a warning.
+// slots instead, with a warning (each followed by its 1-unit redzone).
 // CHECK-LABEL: sea.program @stack_window
-// CHECK-DAG: sea.segment "stack.1" base 3215982592 : i64 size 5242880 : i64 align 1 kind "stack"
-// CHECK-DAG: sea.segment "stack.2" base 3212836864 : i64 size 3145728 : i64 align 1 kind "stack"
+// CHECK-DAG: sea.segment "stack.1" base 3215982591 : i64 size 5242880 : i64 align 1 kind "stack"
+// CHECK-DAG: sea.segment "stack.2" base 3212836862 : i64 size 3145728 : i64 align 1 kind "stack"
 // DIAG: Warning: sea-place-static: no aligned slot for stack.2 (3145728 units, align 1) in the seahorn layout of a 64-bit address space; placing every object without slots
 // DIAG-SAME: [place.slots-fallback]
 sea.program @stack_window {
@@ -99,10 +99,11 @@ sea.program @up_window {
 // -----
 
 // 8-bit pointers (compact layout, upwards from 1): 100 units take a slot of
-// 128 at 128, and 50 more do not fit below 256. Without slots: 1 and 101.
+// 128 at 128, and 50 more do not fit below 256. Without slots: 1 and 102
+// (101 is heap.1's redzone).
 // CHECK-LABEL: sea.program @narrow_width
 // CHECK-DAG: sea.segment "heap.1" base 1 : i8 size 100 : i8 align 1 kind "heap"
-// CHECK-DAG: sea.segment "heap.2" base 101 : i8 size 50 : i8 align 1 kind "heap"
+// CHECK-DAG: sea.segment "heap.2" base 102 : i8 size 50 : i8 align 1 kind "heap"
 // DIAG: Warning: sea-place-static: no aligned slot for heap.2 (50 units, align 1) in the compact layout of a 8-bit address space; placing every object without slots
 // DIAG-SAME: [place.slots-fallback]
 sea.program @narrow_width {

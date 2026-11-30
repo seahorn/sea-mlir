@@ -1,4 +1,5 @@
-// --place-slots=none: a + 16 = b only when objects are packed.
+// --place-slots=none: a + 16 = b only when objects are packed (a has 15
+// units and the 1-unit redzone).
 // An assumption after the violating access. The store through p = a+n may
 // land in b (n <= 16, assumed first: a + 16 = b); the program reads b, assumes
 // the read is 0 (false exactly when the store hit b) and asserts p != b.
@@ -22,7 +23,7 @@
 // NOINB: result: unsat
 // SEAM: seam.premises: assumed accesses={{[0-9]+}} conditions={{[1-9][0-9]*}}
 // SEAM: replay: assume-blocked
-// SEAM: seam.inb-violation: memory access out of bounds: offset 16 in heap.1 of size 16
+// SEAM: seam.inb-violation: memory access out of bounds: offset 16 in heap.1 of size 15
 // SEAM: [vc.seam-inb-spurious]
 // SEAM: result: unknown
 !m = !sea.mem<!sea.ptr<64>, i8>
@@ -30,7 +31,8 @@ sea.program @after {
   %z = sea.const 0 : i8
   %m0 = sea.mem.const %z : !m
   %c16 = sea.const 16 : i64
-  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %c15 = sea.const 15 : i64
+  %a = sea.malloc %c15 align 16 [1] : i64 -> !sea.ptr<64>
   %b = sea.malloc %c16 align 16 [2] : i64 -> !sea.ptr<64>
   %n = sea.nondet "n" [3] : i64
   %v7 = sea.const 7 : i8

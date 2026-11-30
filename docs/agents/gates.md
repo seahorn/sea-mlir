@@ -434,8 +434,11 @@ reads, once. The `layout:` line names the writer.
 If both fail, there is no shared placement, and the job is `unknown`
 (`reason=layout`), not a pass. The gate does not check all placements: both
 lowerings are compared on one placement, the writer's; the reader takes it
-as an allocator would (checked for alignment, size, kind, overlap, null
-and width). The reach
+as an allocator would (checked for alignment, size, kind, overlap,
+redzone, null and width). A reader whose `--place-redzone` is larger than
+the writer's, or a `--place-slots=none` file written before the redzone
+existed (objects end to end), fails with `place.in-redzone`: such old
+files are refused now, write them again. The reach
 runs, the safety verdicts, the R_T programs and the witness replays all
 use it. Each side's own placement need not agree with the other's on the
 common objects: sccp and cse can run before placement on one side only.

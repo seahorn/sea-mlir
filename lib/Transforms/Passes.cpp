@@ -410,7 +410,7 @@ void addVCLowerMemory(OpPassManager &prog, const VCLowerConfig &c) {
     if (c.memhavocNullNoop)
       prog.addPass(createGuardNullMemHavocPass());
     prog.addPass(createLowerTrackingPass());
-    prog.addPass(createLowerFatPointersPass());
+    prog.addPass(createLowerFatPointersPass(c.ptrMetaAddr));
     prog.addPass(createPlaceStaticPass(c.place));
   } else if (!c.place.in.empty() || !c.place.out.empty()) {
     // nothing to place; the file is still read (checked) or written (empty)
@@ -514,13 +514,16 @@ void addVCLowerTail(OpPassManager &prog, const VCLowerConfig &c) {
   // sea-lower-ptr-index provides a standalone arithmetic lowering.
 }
 
-void buildVCLoweringPipeline(
-    OpPassManager &pm, bool abstract, bool nativeMulOverflow, bool fold,
-    unsigned widenMemory, bool expandMemSet, bool widenReport,
-    bool keepByteWide, bool checkAlign, unsigned checkPtrIndex, bool opt,
-    bool memhavocNullNoop, unsigned disable, const PlaceFiles &place,
-    RangeFoldMode rangeFold, unsigned expandMemMove, bool ptrCompanion,
-    unsigned boxAllExpand, bool widenPerClass, bool expandByteFills) {
+void buildVCLoweringPipeline(OpPassManager &pm, bool abstract,
+                             bool nativeMulOverflow, bool fold,
+                             unsigned widenMemory, bool expandMemSet,
+                             bool widenReport, bool keepByteWide,
+                             bool checkAlign, unsigned checkPtrIndex, bool opt,
+                             bool memhavocNullNoop, unsigned disable,
+                             const PlaceFiles &place, RangeFoldMode rangeFold,
+                             unsigned expandMemMove, bool ptrCompanion,
+                             unsigned boxAllExpand, bool widenPerClass,
+                             bool expandByteFills, PtrMetaAddr ptrMetaAddr) {
   VCLowerConfig c;
   c.abstract = abstract;
   c.nativeMulOverflow = nativeMulOverflow;
@@ -541,6 +544,7 @@ void buildVCLoweringPipeline(
   c.boxAllExpand = boxAllExpand;
   c.widenPerClass = widenPerClass;
   c.expandByteFills = expandByteFills;
+  c.ptrMetaAddr = ptrMetaAddr;
   OpPassManager &prog = pm.nest<ProgramOp>();
   // the stages, in order: prefix, memory lowering, the fold of facts,
   // uniquing (merge), tail

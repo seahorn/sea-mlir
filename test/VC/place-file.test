@@ -15,10 +15,25 @@
 // A's placement its live object has A's address.
 // RUN: %{vc} %t/p.mlir --place-in=%t/a.place | FileCheck %s --check-prefix=B
 // B-NOT: obj.stack.1
-// B: (= obj.stack.2 #x00000000bfffffe8)
+// B: (= obj.stack.2 #x00000000bfffffdc)
 // RUN: FileCheck %s --check-prefix=A < %t/a.smt2
-// A-DAG: (= obj.stack.1 #x00000000bffffff8)
-// A-DAG: (= obj.stack.2 #x00000000bfffffe8)
+// A-DAG: (= obj.stack.1 #x00000000bffffff0)
+// A-DAG: (= obj.stack.2 #x00000000bfffffdc)
+
+// --place-redzone: the free units after every object (default 1). 16 units:
+// stack.1 (8 units) ends 16 units below the stack top, stack.2 (16 units)
+// 16 units below stack.1. A file with a smaller gap than the redzone is
+// refused.
+// RUN: %{vc} %t/p.mlir --lower-opt=false --place-slots=none --place-redzone=16 --place-out=%t/r.place > /dev/null
+// RUN: FileCheck %s --check-prefix=RZ < %t/r.place
+// RZ-DAG: name=stack.1 kind=stack base=0xbfffffe8 size=8
+// RZ-DAG: name=stack.2 kind=stack base=0xbfffffc8 size=16
+// RUN: not %{vc} %t/p.mlir --place-in=%t/a.place --place-redzone=16 2>&1 | FileCheck %s --check-prefix=RZIN
+// RZIN: [place.in-redzone]
+// RUN: not sea-vc %t/p.mlir --lower --place-redzone=0 2>&1 | FileCheck %s --check-prefix=RZ0
+// RZ0: --place-redzone must be at least 1
+// RUN: not sea-vc %t/p.mlir --place-redzone=2 2>&1 | FileCheck %s --check-prefix=RZLOWER
+// RZLOWER: --place-redzone needs --lower
 
 // A program with an object the file does not name cannot take it.
 // RUN: not %{vc} %t/more.mlir --place-in=%t/a.place 2>&1 | FileCheck %s --check-prefix=MORE

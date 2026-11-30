@@ -258,6 +258,49 @@ static cl::opt<std::string> placeSlotsOpt(
              "placement is reported as place.* lines"),
     cl::value_desc("aligned|none"), cl::init("aligned"));
 
+static cl::opt<uint64_t> placeRedzoneOpt(
+    "place-redzone",
+    cl::desc("With --lower, an abstract program: the units of free address "
+             "space placement leaves after every object (default 1, at "
+             "least 1): the one-past-the-end address of an object is never "
+             "in another object (sea-place-static's postcondition; a "
+             "--place-in file without it is an error, place.in-redzone). "
+             "The aligned slots always had 1 unit; larger values move "
+             "objects apart and shrink the largest object that fits"),
+    cl::value_desc("units"), cl::init(sea::kPlaceRedzoneDefault));
+
+static cl::opt<sea::PtrMetaAddr> ptrMetaAddrOpt(
+    "ptr-meta-addr",
+    cl::desc("With --lower, the fat-pointer lowering (the metadata of "
+             "sea.ptr.base / dereferenceable, and --check-inb): whether a "
+             "pointer's metadata records the address it belongs to"),
+    cl::values(
+        clEnumValN(sea::PtrMetaAddr::Off, "off",
+                   "no address companion (default): the queries of a pointer "
+                   "loaded from memory rest on the named assumption "
+                   "ptr-meta-intact (the cell holds the bytes of the pointer "
+                   "whose metadata it holds; an integer store or a partial "
+                   "pointer store over a pointer leaves the old metadata, "
+                   "a cell no pointer was stored to has free metadata), "
+                   "`assume.ptr-meta-intact: unchecked=<n> loads=<n>`, and "
+                   "--check-inb lists it in under="),
+        clEnumValN(sea::PtrMetaAddr::Check, "check",
+                   "a third companion, the address the metadata belongs "
+                   "to, stored and copied with the others; every bounds "
+                   "check of --check-inb also requires that the pointer's "
+                   "address is that one (a stale metadata fails the check); "
+                   "the checks rest on ptr-int-copy-inb (pointer bytes that "
+                   "reach another pointer's cell other than whole come from "
+                   "pointers in their object or one past their end) when "
+                   "the program has an integer load and an integer write of "
+                   "a pointer-holding memory, or a pointer store / memmove "
+                   "into one that may cover part of a stored pointer (no "
+                   "align or align below the pointer's size, or a memmove "
+                   "length that is not a constant multiple of it), "
+                   "`assume.ptr-int-copy-inb: checked=<n> int-loads=<n> "
+                   "partial-ptr-writes=<n>`")),
+    cl::init(sea::PtrMetaAddr::Off));
+
 static cl::opt<bool> addr0IsNull(
     "addr0-is-null",
     cl::desc("The named assumption addr0-is-null (default on) in the "
@@ -2776,6 +2819,12 @@ TYPICAL:
                                  #   slots: padding; under --seam A-INB
                                  #   excludes it). Not with --place-in or
                                  #   a placed program
+  sea-vc p.mlir --lower --place-redzone=<u>  # the free units after
+                                 #   every object (default 1, at least 1):
+                                 #   one past the end of an object is
+                                 #   never in another (placement's
+                                 #   postcondition; the slots always had
+                                 #   it); more moves objects apart
   sea-vc p.mlir --lower --reach --reach-failures  # also each tagged
                                  #   assert's failure (reached with its
                                  #   condition false): op=sea.print
@@ -3395,6 +3444,18 @@ TYPICAL:
                                  #   the parts' solver: Yices if built in
                                  #   (else z3), --solver= wins; z3 gets
                                  #   --ro-arrays=uf (check-inb.solver:)
+  sea-vc p.mlir --check-inb ... --ptr-meta-addr=check
+                                 # the fat-pointer metadata also records
+                                 #   its address; a bounds check through a
+                                 #   pointer loaded from memory requires
+                                 #   it (an integer store over a pointer
+                                 #   leaves stale metadata: the check
+                                 #   fails; it rests on ptr-int-copy-inb
+                                 #   when integer loads copy pointer
+                                 #   memory or a pointer write may cover
+                                 #   part of another). Default off: the
+                                 #   discharge rests on ptr-meta-intact
+                                 #   (under=)
   sea-vc p.mlir --check-inb ... --vcgen-only --check-inb-dir=d
                                  # write d/part-<i>.mlir, d/parts.cfg
                                  #   (the expanded part options) and
@@ -3984,6 +4045,17 @@ OUTPUT (stdout, `key: value` lines):
                                   (checks the optimize stages removed
                                   before the split; parts; parts folded to
                                   true in their own optimize; parts run)
+  check-inb.ptr-meta: addr=check checked= unchecked= aligned-ptr-writes=
+                                  (--ptr-meta-addr=check: the bounds checks
+                                  of loaded pointers that check the
+                                  metadata's address; the program's own
+                                  sea.ptr.base / dereferenceable of loaded
+                                  pointers, which do not: under= then names
+                                  ptr-meta-intact; the pointer stores and
+                                  memmoves of pointer memory whose align
+                                  (trusted) says they cover whole pointer
+                                  cells; under= names ptr-int-copy-inb as
+                                  in assume.ptr-int-copy-inb)
   check-inb-dir: <path>           (a kept job directory: --check-inb-dir,
                                   --check-inb-keep, --vcgen-only)
   check-inb.manifest: <path> parts=<k>
@@ -4228,6 +4300,32 @@ OUTPUT (stdout, `key: value` lines):
                                   rewritten, by form; each result has the
                                   object of the pointer behind the integer,
                                   an assumption no check discharges)
+  assume.ptr-meta-intact: unchecked=<n> loads=<n>   (the fat-pointer
+                                  lowering: n sea.ptr.base / dereferenceable
+                                  of pointers loaded from memory read the
+                                  cell's metadata without checking that it
+                                  belongs to the loaded address; an integer
+                                  store or a partial pointer store over a
+                                  pointer leaves the old one, a cell no
+                                  pointer was stored to has a free one.
+                                  --ptr-meta-addr=check checks it for the
+                                  --check-inb bounds checks)
+  assume.ptr-int-copy-inb: checked=<n> int-loads=<n> partial-ptr-writes=<n>
+                                  (--ptr-meta-addr=check: n bounds checks
+                                  compared a loaded pointer's address with
+                                  its metadata's; they rest on pointer
+                                  bytes that reach another pointer's cell
+                                  other than whole coming from pointers in
+                                  their object or one past their end. Made
+                                  with int-loads integer loads from a
+                                  pointer-holding memory and an integer
+                                  write into one, or partial-ptr-writes
+                                  pointer stores / memmoves into one that
+                                  may cover part of a stored pointer (no
+                                  align or align below the pointer's size,
+                                  or a memmove length that is not a
+                                  constant multiple of it); not
+                                  discharged)
   assume.memhavoc-null-noop: vc sites=<n>   (n > 0: --lower of an abstract
                                   program guarded or dropped n memhavocs
                                   whose pointer may be null: guarded
@@ -4968,6 +5066,8 @@ Kinds and fields:
   check-inb.split folded (checks the optimize stages removed before the
                 split), parts, trivial (folded to true in their own
                 optimize: not run), to_solve
+  check-inb.ptr-meta addr (check), checked, unchecked, aligned_ptr_writes
+                (--ptr-meta-addr=check)
   check-inb-dir path (a kept job directory: --check-inb-dir,
                 --check-inb-keep, --vcgen-only)
   check-inb.manifest path, parts (--check-inb --vcgen-only: the parts and
@@ -4987,8 +5087,9 @@ Kinds and fields:
                 assume.* names in effect but the discharged premises,
                 addr0-is-null (the job's placement), the job's *-assume
                 warning kinds, memhavoc-null-noop when a check passed for
-                null or a memhavoc was guarded for it; comma-separated,
-                or `none`)
+                null or a memhavoc was guarded for it, ptr-meta-intact /
+                ptr-int-copy-inb when a check rests on the loaded
+                pointer metadata; comma-separated, or `none`)
   split-part-start part
   split-part    part, choice, result, vc_time, solve_time, dag, alias_open,
                 alias_open_pairs, alias_open_memop, rows, ack_reads,
@@ -5639,6 +5740,12 @@ int main(int argc, char **argv) {
     return fail("--place-slots must be none or aligned");
   if (placeSlotsOpt.getNumOccurrences() && !lower)
     return fail("--place-slots needs --lower");
+  if (placeRedzoneOpt.getNumOccurrences() && !lower)
+    return fail("--place-redzone needs --lower");
+  if (placeRedzoneOpt == 0)
+    return fail("--place-redzone must be at least 1");
+  if (ptrMetaAddrOpt.getNumOccurrences() && !lower)
+    return fail("--ptr-meta-addr needs --lower");
   if (placeSlotsOpt.getNumOccurrences() && !placeIn.empty())
     return fail("--place-slots and --place-in exclude each other (the file "
                 "gives the bases)");
@@ -6163,8 +6270,10 @@ int main(int argc, char **argv) {
     jo.lower.opt = lowerOpt;
     jo.lower.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
     jo.lower.disable = lowerDisableMask;
-    jo.lower.place = sea::PlaceFiles{placeIn, placeOut, symbolicSizeOpt,
-                                     maxSymbolicSizeOpt, placeSlotsOpt};
+    jo.lower.place = sea::PlaceFiles{placeIn,         placeOut,
+                                     symbolicSizeOpt, maxSymbolicSizeOpt,
+                                     placeSlotsOpt,   placeRedzoneOpt};
+    jo.lower.ptrMetaAddr = ptrMetaAddrOpt;
     jo.lower.rangeFold = rangeFoldOpt;
     jo.lower.expandMemMove = expandMemMoveOpt;
     jo.lower.ptrCompanion = ptrCompanion != CompanionMode::Off;
@@ -6297,9 +6406,10 @@ int main(int argc, char **argv) {
         checkPtrIndex ? (checkPtrIndexAssumeAsserts ? 2u : 1u) : 0u, lowerOpt,
         memhavocNull == MemhavocNull::Noop, lowerDisableMask,
         sea::PlaceFiles{placeIn, placeOut, symbolicSizeOpt, maxSymbolicSizeOpt,
-                        placeSlotsOpt},
+                        placeSlotsOpt, placeRedzoneOpt},
         rangeFoldOpt, expandMemMoveOpt, ptrCompanion != CompanionMode::Off,
-        boxAllExpandOpt, widenMemoryPerClass, /*expandByteFills=*/!seam);
+        boxAllExpandOpt, widenMemoryPerClass, /*expandByteFills=*/!seam,
+        ptrMetaAddrOpt);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))
@@ -8811,6 +8921,23 @@ int main(int argc, char **argv) {
         for (StringRef k : {"select", "mask"})
           if (auto i = d.getAs<IntegerAttr>(k))
             vcAssumes.site(Name::PtrintProvenance, k, i.getInt());
+      // the fat-pointer lowering: metadata queries of loaded pointers
+      // without an address check (--ptr-meta-addr=off, or the program's own
+      // queries with check) rest on the loaded metadata being the cell's,
+      // when an integer write can overwrite a stored pointer; the address
+      // checks (check) rest on copied pointer bytes being in bounds, when
+      // an integer load can copy them
+      sea::PtrMetaCounts pm = sea::readPtrMetaCounts(program);
+      if (pm.restsOnMetaIntact()) {
+        vcAssumes.site(Name::PtrMetaIntact, "unchecked", pm.unchecked);
+        vcAssumes.site(Name::PtrMetaIntact, "loads", pm.loads);
+      }
+      if (pm.restsOnIntCopyInb()) {
+        vcAssumes.site(Name::PtrIntCopyInb, "checked", pm.checked);
+        vcAssumes.site(Name::PtrIntCopyInb, "int-loads", pm.intLoads);
+        vcAssumes.site(Name::PtrIntCopyInb, "partial-ptr-writes",
+                       pm.partialPtrWrites);
+      }
       vcAssumes.report(r);
       if (sem.seam()) {
         // whether the premises are on, always visible: the accesses they

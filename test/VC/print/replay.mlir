@@ -55,7 +55,7 @@ sea.program @main {
 // CHECK-NEXT: print: b = &heap.3[0]
 // CHECK-NEXT: print: bval = 0 : ui64 (default)
 // CHECK-NEXT: print: dump = heap.2[0..32]
-// CHECK-NEXT: print: dump +00: {{([0-9a-f][0-9a-f] )+}}10 80 04 08 00 00 00 00 |
+// CHECK-NEXT: print: dump +00: {{([0-9a-f][0-9a-f] )+}}18 80 04 08 00 00 00 00 |
 // CHECK-NEXT: print: dump +10: .. .. .. .. .. .. .. .. .. .. .. .. .. .. .. .. |................|
 // CHECK-NEXT: validate: checked={{[0-9]+}} mismatches=0
 // CHECK: result: sat

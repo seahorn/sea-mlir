@@ -12,7 +12,7 @@
 // RUN: %{place} %t/writer.mlir -o %t/w.mlir
 // RUN: FileCheck %s --check-prefix=OUT < %t/w.place
 // OUT-DAG: name=stack.1 kind=stack base=0x{{[0-9a-f]+}} size=8 align=8
-// OUT-DAG: name=stack.2 kind=stack base=0xbfffffe8 size=16 align=4
+// OUT-DAG: name=stack.2 kind=stack base=0xbfffffdc size=16 align=4
 // OUT-DAG: name=heap.3 kind=heap base=0x{{[0-9a-f]+}} size=32 align=16
 // OUT-DAG: name=nondet.4 kind=heap base=0x{{[0-9a-f]+}} size=1 align=1
 // OUT-DAG: name=global.g kind=global base=0x{{[0-9a-f]+}} size=4 align=4
@@ -26,10 +26,10 @@
 // A reader with fewer objects (stack.1 absent: a hole) gets the writer's
 // bases, not its own: stack.2 is where the writer put it, below stack.1.
 // RUN: %{place} %t/reader.mlir | FileCheck %s --check-prefix=HOLE
-// HOLE: sea.segment "stack.2" base 3221225448 : i64 size 16 : i64 align 4 kind "stack"
+// HOLE: sea.segment "stack.2" base 3221225436 : i64 size 16 : i64 align 4 kind "stack"
 // REDEFINE: %{opts} = slots=none
 // RUN: %{place} %t/reader.mlir | FileCheck %s --check-prefix=OWN
-// OWN: sea.segment "stack.2" base 3221225456 : i64 size 16 : i64 align 4 kind "stack"
+// OWN: sea.segment "stack.2" base 3221225452 : i64 size 16 : i64 align 4 kind "stack"
 // REDEFINE: %{opts} = place-in=%t/w.place
 
 // Errors: an object the file does not name; a size or an align that is not
@@ -44,11 +44,20 @@
 // ALIGN: stack.2 is kind=stack size=16 align=8 here, kind=stack size=16 align=4
 // ALIGN-SAME: [place.in-mismatch]
 
-// Files that break the allocator's rules: overlap, misaligned, null not at
-// 0, an object at 0, out of the address width, malformed.
+// Files that break the allocator's rules: overlap, an object in another's
+// redzone, misaligned, null not at 0, an object at 0, out of the address
+// width, malformed.
 // REDEFINE: %{opts} = place-in=%t/overlap.place
 // RUN: not %{place} %t/reader.mlir 2>&1 | FileCheck %s --check-prefix=OVERLAP
 // OVERLAP: [place.in-overlap]
+// heap.3 right at stack.2's one-past-the-end address (no redzone)
+// REDEFINE: %{opts} = place-in=%t/adjacent.place
+// RUN: not %{place} %t/reader.mlir 2>&1 | FileCheck %s --check-prefix=ADJACENT
+// ADJACENT: heap.3 is in the redzone of stack.2
+// ADJACENT-SAME: [place.in-redzone]
+// the same file is fine once the redzone fits: one unit below
+// REDEFINE: %{opts} = place-in=%t/gap.place
+// RUN: %{place} %t/reader.mlir -o /dev/null
 // REDEFINE: %{opts} = place-in=%t/misaligned.place
 // RUN: not %{place} %t/reader.mlir 2>&1 | FileCheck %s --check-prefix=MISALIGNED
 // MISALIGNED: stack.2 is at 4098 in {{.*}}, not a multiple of its align 4
@@ -61,7 +70,7 @@
 // NULL-SAME: [place.in-null]
 // REDEFINE: %{opts} = place-in=%t/wide.place
 // RUN: not %{place} %t/narrow.mlir 2>&1 | FileCheck %s --check-prefix=WIDTH
-// WIDTH: stack.0 at 4096 (16 units) does not fit a 8-bit address space
+// WIDTH: stack.0 at 4096 (16 units and a redzone of 1) does not fit a 8-bit address space
 // WIDTH-SAME: [place.in-width]
 // REDEFINE: %{opts} = place-in=%t/bad.place
 // RUN: not %{place} %t/reader.mlir 2>&1 | FileCheck %s --check-prefix=FORMAT
@@ -147,6 +156,16 @@ sea.program @main {
 name=null kind=null base=0 size=0 align=4611686018427387904
 name=stack.2 kind=stack base=4096 size=16 align=4
 name=heap.3 kind=heap base=4096 size=32 align=16
+
+//--- adjacent.place
+name=null kind=null base=0 size=0 align=4611686018427387904
+name=stack.2 kind=stack base=4096 size=16 align=4
+name=heap.3 kind=heap base=4112 size=32 align=16
+
+//--- gap.place
+name=null kind=null base=0 size=0 align=4611686018427387904
+name=stack.2 kind=stack base=4092 size=16 align=4
+name=heap.3 kind=heap base=4112 size=32 align=16
 
 //--- misaligned.place
 name=null kind=null base=0 size=0 align=4611686018427387904
