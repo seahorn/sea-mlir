@@ -4,14 +4,15 @@
 #pragma once
 // Policies over the rule engine (Machine.hh) beside PortScheduler
 // (docs/design/Arena.md, "P4a: DAG-aware scheduler"):
-//  - DagScheduler: the port's node order and rule priorities; a candidate of
-//    a never-raises or enabler-only rule that comes first fires as in the
-//    port; where a cost-gated rule comes first, every candidate at the node
-//    is costed (shadow build) and the policy takes the admissible one of
-//    highest gain, ties by rule priority. Cost-gated means: gain > 0, or
-//    gain = 0 and the step's measure drops strictly. Groups (multi-root
-//    rules) are chosen by gain, ties by (rank, order key, rule priority) of
-//    their first root, overlapping ones skipped by the engine.
+//  - DagScheduler: the port's node order and rule priorities; an admissible
+//    candidate of a never-raises or enabler-only rule that comes first
+//    fires as in the port; otherwise every candidate at the node is costed
+//    (shadow build) and the policy takes the admissible one of highest
+//    gain, ties by rule priority. Admissible: the step lowers the engine's
+//    potential (Machine.hh, Potential), and a cost-gated one has gain >= 0.
+//    Groups (multi-root rules) are chosen by gain, ties by (rank, order
+//    key, rule priority) of their first root, overlapping ones skipped by
+//    the engine.
 //  - RejectScheduler: the port's order, every candidate rejected (the
 //    no-trace property: the log has no e step, the Expr is the input).
 // A policy sees the arena read-only and returns indices into the engine's

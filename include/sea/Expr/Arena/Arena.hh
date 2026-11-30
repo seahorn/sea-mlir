@@ -226,6 +226,9 @@ public:
   /// order outside a speculation and at commit inside one, never reused.
   uint32_t orderKey(NodeId n) const { return m_orderKey[n.v]; }
   static constexpr uint32_t kNoKey = ~0u;
+  /// The key the next committed node gets (a commit numbers its kept nodes
+  /// from here, in post-order from its roots).
+  uint32_t nextOrderKey() const { return m_nextKey; }
   /// The rank of \p n: 0 for a leaf, above the rank of every argument. Exact
   /// (1 + the largest argument rank) when made; a patch raises a user's rank
   /// when its new argument needs it and never lowers one, so it is an upper

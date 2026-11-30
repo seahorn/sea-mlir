@@ -10,6 +10,7 @@ UNIT: test: families ok
 UNIT: test: fanout ok
 UNIT: test: groups ok
 UNIT: test: determinism ok
+UNIT: test: planted ok
 UNIT: failures: 0
 
 RUN: rm -rf %t && mkdir -p %t

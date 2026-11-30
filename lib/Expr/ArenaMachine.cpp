@@ -739,13 +739,19 @@ void Rewriter::flushFanoutEvents() {
   m_fanoutEvents.clear();
 }
 
+namespace {
+std::string str(const PotentialDelta &d);
+} // namespace
+
 void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
                           llvm::ArrayRef<NodeId> outs,
                           llvm::ArrayRef<Firing> recs, const char *label,
-                          uint32_t before, int64_t gain) {
-  uint64_t costBefore = 0;
-  if (m_checkGain)
-    costBefore = coneCost(m_A, m_cost);
+                          uint32_t before, const CandidateView *v) {
+  const int64_t gain = v ? v->gain : 0;
+  const bool check = m_checkGain && v;
+  Potential pBefore;
+  if (check)
+    pBefore = potentialOf(m_A, m_cost);
   spec.commit(outs);
   for (size_t i = 0; i < as.size(); ++i) {
     const NodeId n = as[i], out = outs[i];
@@ -771,14 +777,27 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
     wakeUsers(out, users, /*all=*/false);
   }
   m_stats.gainTotal += gain;
-  if (m_checkGain) {
+  if (check) {
     m_stats.gainChecks += as.size(); // a group: one recount, its roots
-    const uint64_t costAfter = coneCost(m_A, m_cost);
-    if (int64_t(costBefore) - int64_t(costAfter) != gain)
+    const Potential pAfter = potentialOf(m_A, m_cost);
+    const int64_t recount = int64_t(pBefore.cost) - int64_t(pAfter.cost);
+    if (recount != gain)
       fatalArena("gain",
                  std::string(label) + ": the shadow build's gain " +
                      std::to_string(gain) + " is not the whole recount's " +
-                     std::to_string(int64_t(costBefore) - int64_t(costAfter)),
+                     std::to_string(recount),
+                 as.front().v);
+    const PotentialDelta d = pAfter.minus(pBefore);
+    if (!d.sameScalars(v->delta))
+      fatalArena("potential",
+                 std::string(label) +
+                     ": the shadow build's change of the potential " +
+                     str(v->delta) + " is not the whole recount's " + str(d),
+                 as.front().v);
+    if (m_sched.costs() && d.sign() >= 0)
+      fatalArena("potential",
+                 std::string(label) + ": a costed step did not lower the "
+                                      "potential",
                  as.front().v);
   }
   flushFanoutEvents();
@@ -788,23 +807,44 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
 }
 
 namespace {
-/// a node's part of the step measure (Measure)
-void measureOf(const Arena &A, NodeId v, Measure &m) {
-  ++m.nodes;
+std::string str(const PotentialDelta &d) {
+  return "(" + std::to_string(d.elim) + " " + std::to_string(d.cost) + " " +
+         std::to_string(d.ops) + " " + std::to_string(d.sharedRefs) + " " +
+         (d.ranksKnown ? std::to_string(d.ranks) : std::string("?")) + " " +
+         std::to_string(d.nest) + " " + std::to_string(d.negRefs) + " " +
+         std::to_string(d.leaves) + ")";
+}
+
+/// operators no rule makes: a step that removes one lowers the potential
+bool elimOp(Op op) {
+  return op == Op::Neq || op == Op::BSub || op == Op::Implies;
+}
+
+/// a node's part of the potential's nest component
+uint64_t nestOf(const Arena &A, NodeId v) {
   const Op op = A.op(v);
-  if (op == Op::Not)
-    ++m.neg;
-  if (opInfo(op).ac || op == Op::Concat) {
+  if (!opInfo(op).ac && op != Op::Concat)
+    return 0;
+  uint64_t k = 0;
+  for (NodeId a : A.args(v))
+    k += A.op(a) == op;
+  return k;
+}
+
+/// a node's part of the potential's order component, the order keys given
+/// by \p key
+template <class KeyFn>
+uint64_t orderOf(const Arena &A, NodeId v, KeyFn key) {
+  const Op op = A.op(v);
+  uint64_t m = 0;
+  if (opInfo(op).ac) {
     uint32_t prev = 0;
     bool havePrev = false;
     for (NodeId a : A.args(v)) {
-      if (A.op(a) == op)
-        ++m.nest;
-      if (!opInfo(op).ac || A.op(a) == Op::Num)
-        continue;
-      const uint32_t k = A.orderKey(a); // tentative: kNoKey, last
+      // the AC builtins put the folded numeral last
+      const uint32_t k = A.op(a) == Op::Num ? Arena::kNoKey : key(a);
       if (havePrev && k < prev)
-        ++m.order;
+        ++m;
       prev = k, havePrev = true;
     }
   } else if (op == Op::Eq && A.arity(v) == 2) {
@@ -814,9 +854,9 @@ void measureOf(const Arena &A, NodeId v, Measure &m) {
       if (A.op(x) == Op::BAdd) {
         for (NodeId y : A.args(x))
           if (A.op(y) != Op::Num)
-            t.push_back(A.orderKey(y));
+            t.push_back(key(y));
       } else {
-        t.push_back(A.op(x) == Op::Num ? Arena::kNoKey : A.orderKey(x));
+        t.push_back(A.op(x) == Op::Num ? Arena::kNoKey : key(x));
       }
       std::sort(t.begin(), t.end());
     };
@@ -824,14 +864,54 @@ void measureOf(const Arena &A, NodeId v, Measure &m) {
     terms(A.arg(v, 0), l);
     terms(A.arg(v, 1), r);
     if (std::lexicographical_compare(r.begin(), r.end(), l.begin(), l.end()))
-      ++m.order;
+      ++m;
   }
+  return m;
+}
+
+/// the potential's part of one node, but the fanout components
+void scalarsOf(const Arena &A, NodeId v, int64_t sign, PotentialDelta &d) {
+  d.elim += sign * elimOp(A.op(v));
+  if (A.arity(v))
+    d.ops += sign;
+  else
+    d.leaves += sign;
+  d.nest += sign * int64_t(nestOf(A, v));
+}
+
+/// the fanout components' part of a node of fanout \p k
+int64_t sharedRefsOf(const Arena &A, NodeId v, int64_t k) {
+  return A.op(v) == Op::BAdd && k > 1 ? k : 0;
+}
+int64_t negRefsOf(const Arena &A, NodeId v, int64_t k) {
+  return A.op(v) == Op::Not ? k : 0;
 }
 } // namespace
+
+PotentialDelta Potential::minus(const Potential &b) const {
+  PotentialDelta d;
+  d.elim = int64_t(elim) - int64_t(b.elim);
+  d.cost = int64_t(cost) - int64_t(b.cost);
+  d.ops = int64_t(ops) - int64_t(b.ops);
+  d.sharedRefs = int64_t(sharedRefs) - int64_t(b.sharedRefs);
+  d.ranks = int64_t(ranks) - int64_t(b.ranks);
+  d.nest = int64_t(nest) - int64_t(b.nest);
+  d.negRefs = int64_t(negRefs) - int64_t(b.negRefs);
+  d.leaves = int64_t(leaves) - int64_t(b.leaves);
+  const size_t n = std::max(order.size(), b.order.size());
+  for (size_t r = 0; r < n && !d.order; ++r) {
+    const uint64_t x = r < order.size() ? order[r] : 0;
+    const uint64_t y = r < b.order.size() ? b.order[r] : 0;
+    if (x != y)
+      d.order = x < y ? -1 : 1;
+  }
+  return d;
+}
 
 CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
                                llvm::ArrayRef<NodeId> outs, uint32_t before) {
   CandidateView v;
+  PotentialDelta &d = v.delta;
   // the new cone: the tentative nodes reachable from the replacements (the
   // ones a commit keeps)
   llvm::DenseSet<uint32_t> kept;
@@ -844,27 +924,39 @@ CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
     if (!kept.insert(x.v).second)
       continue;
     v.newCost += m_cost(m_A, x);
-    measureOf(m_A, x, v.made);
+    scalarsOf(m_A, x, +1, d);
+    d.ranks += m_A.rank(x);
     for (NodeId a : m_A.args(x))
       if (m_A.tentative(a))
         stack.push_back(a);
   }
-  // fanout after the commit: less the uses of the tentative nodes it drops
+  // the tentative nodes' uses of every node, and the uses of the tentative
+  // nodes the commit drops
+  llvm::DenseMap<uint32_t, int64_t> tentIn, dropIn;
+  for (uint32_t id = before; id < m_A.size(); ++id) {
+    NodeId x(id);
+    if (!m_A.alive(x) || !m_A.tentative(x))
+      continue;
+    const bool k = kept.count(id);
+    for (NodeId a : m_A.args(x)) {
+      ++tentIn[a.v];
+      if (!k)
+        ++dropIn[a.v];
+    }
+  }
+  auto lookup = [](const llvm::DenseMap<uint32_t, int64_t> &m, NodeId x) {
+    auto it = m.find(x.v);
+    return it == m.end() ? int64_t(0) : it->second;
+  };
+  // fanout after the commit of a node that existed before: less the uses of
+  // the tentative nodes it drops and of the nodes it frees
   llvm::DenseMap<uint32_t, int64_t> eff;
   auto effOf = [&](NodeId x) -> int64_t & {
     auto it = eff.find(x.v);
     if (it == eff.end())
-      it = eff.insert({x.v, int64_t(m_A.fanout(x))}).first;
+      it = eff.insert({x.v, int64_t(m_A.fanout(x)) - lookup(dropIn, x)}).first;
     return it->second;
   };
-  for (uint32_t id = before; id < m_A.size(); ++id) {
-    NodeId x(id);
-    if (!m_A.alive(x) || !m_A.tentative(x) || kept.count(id))
-      continue;
-    for (NodeId a : m_A.args(x))
-      if (!m_A.tentative(a))
-        --effOf(a);
-  }
   // trial dereference from the replaced nodes: the MFFC less what the new
   // cone (or a replacement itself) still uses
   llvm::DenseSet<uint32_t> freed, keep;
@@ -876,7 +968,8 @@ CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
   while (!stack.empty()) {
     NodeId x = stack.pop_back_val();
     v.freedCost += m_cost(m_A, x);
-    measureOf(m_A, x, v.freed);
+    scalarsOf(m_A, x, -1, d);
+    d.ranks -= m_A.rank(x);
     for (NodeId a : m_A.args(x)) {
       if (m_A.tentative(a))
         continue;
@@ -885,28 +978,105 @@ CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
         stack.push_back(a);
     }
   }
-  // references to shared sums: the freed nodes' before the step (fanout
-  // less the tentative nodes' uses), the new nodes' after it
-  llvm::DenseMap<uint32_t, int64_t> tref;
-  for (uint32_t id = before; id < m_A.size(); ++id)
-    if (m_A.alive(NodeId(id)) && m_A.tentative(NodeId(id)))
-      for (NodeId a : m_A.args(NodeId(id)))
-        ++tref[a.v];
-  auto sharedSum = [&](NodeId a, bool after) {
-    if (m_A.op(a) != Op::BAdd || m_A.tentative(a) || freed.count(a.v))
-      return false;
-    if (after)
-      return effOf(a) > 1 || keep.count(a.v);
-    auto it = tref.find(a.v);
-    return int64_t(m_A.fanout(a)) - (it == tref.end() ? 0 : it->second) > 1;
-  };
-  for (uint32_t x : freed)
+  // the fanout components: a root's uses move to its replacement
+  llvm::DenseMap<uint32_t, int64_t> moved;
+  for (size_t i = 0; i < as.size(); ++i)
+    moved[outs[i].v] += effOf(as[i]);
+  llvm::DenseSet<uint32_t> touched;
+  auto touch = [&](uint32_t x) { touched.insert(x); };
+  for (uint32_t x : kept) {
+    touch(x);
     for (NodeId a : m_A.args(NodeId(x)))
-      v.freed.sharedRefs += sharedSum(a, false);
-  for (uint32_t x : kept)
+      touch(a.v);
+  }
+  for (uint32_t x : freed) {
+    touch(x);
     for (NodeId a : m_A.args(NodeId(x)))
-      v.made.sharedRefs += sharedSum(a, true);
+      touch(a.v);
+  }
+  for (NodeId o : outs)
+    touch(o.v);
+  for (uint32_t id : touched) {
+    const NodeId x(id);
+    const bool tent = m_A.tentative(x);
+    if (tent && !kept.count(id))
+      continue;
+    const int64_t fb = tent ? 0 : int64_t(m_A.fanout(x)) - lookup(tentIn, x);
+    const int64_t fa =
+        freed.count(id) ? 0
+        : tent ? int64_t(m_A.fanout(x)) - lookup(dropIn, x) + lookup(moved, x)
+               : effOf(x) + lookup(moved, x);
+    d.sharedRefs += sharedRefsOf(m_A, x, fa) - sharedRefsOf(m_A, x, fb);
+    d.negRefs += negRefsOf(m_A, x, fa) - negRefsOf(m_A, x, fb);
+  }
+  // nest of the users of a root: their argument becomes the replacement
+  for (size_t i = 0; i < as.size(); ++i) {
+    const Op oa = m_A.op(as[i]), oo = m_A.op(outs[i]);
+    if (oa == oo)
+      continue;
+    for (auto [u, slot] : m_A.users(as[i])) {
+      (void)slot;
+      if (freed.count(u.v) || (m_A.tentative(u) && !kept.count(u.v)))
+        continue;
+      const Op ou = m_A.op(u);
+      if (opInfo(ou).ac || ou == Op::Concat)
+        d.nest += int64_t(oo == ou) - int64_t(oa == ou);
+    }
+  }
   v.gain = int64_t(v.freedCost) - int64_t(v.newCost);
+  d.cost = -v.gain;
+  // the order component, for a single root whose replacement is not ranked
+  // above it: no rank changes, the users of the root (whose order may
+  // change) rank above every freed and kept node, so the lowest changed
+  // rank among those decides. The kept nodes' keys are the ones the commit
+  // gives (Arena::assignKeys: post-order from the replacement through
+  // tentative nodes, arguments left to right).
+  // ranks: no rank changes if no replacement ranks above its root (a
+  // root's users rank above it, and replace raises only a user ranked no
+  // higher than its new argument)
+  for (size_t i = 0; i < as.size(); ++i)
+    if (m_A.rank(outs[i]) > m_A.rank(as[i]))
+      d.ranksKnown = false;
+  if (as.size() == 1 && d.ranksKnown) {
+    llvm::DenseMap<uint32_t, uint32_t> pkey;
+    uint32_t next = m_A.nextOrderKey();
+    if (m_A.tentative(outs[0])) {
+      llvm::SmallVector<std::pair<uint32_t, uint32_t>, 32> walk;
+      walk.push_back({outs[0].v, 0});
+      while (!walk.empty()) {
+        auto &[m, i] = walk.back();
+        if (pkey.count(m)) {
+          walk.pop_back();
+          continue;
+        }
+        if (i < m_A.arity(NodeId(m))) {
+          const NodeId c = m_A.arg(NodeId(m), i++);
+          if (m_A.tentative(c))
+            walk.push_back({c.v, 0}); // invalidates m, i
+          continue;
+        }
+        pkey[m] = next++;
+        walk.pop_back();
+      }
+    }
+    auto keyAfter = [&](NodeId x) {
+      auto it = pkey.find(x.v);
+      return it == pkey.end() ? m_A.orderKey(x) : it->second;
+    };
+    auto keyNow = [&](NodeId x) { return m_A.orderKey(x); };
+    std::map<uint32_t, int64_t> byRank;
+    for (uint32_t x : kept)
+      byRank[m_A.rank(NodeId(x))] += int64_t(orderOf(m_A, NodeId(x), keyAfter));
+    for (uint32_t x : freed)
+      byRank[m_A.rank(NodeId(x))] -= int64_t(orderOf(m_A, NodeId(x), keyNow));
+    for (auto [r, k] : byRank) {
+      (void)r;
+      if (k) {
+        d.order = k < 0 ? -1 : 1;
+        break;
+      }
+    }
+  }
   v.rank = m_A.rank(as.front());
   v.orderKey = m_A.orderKey(as.front());
   v.roots = unsigned(as.size());
@@ -947,8 +1117,12 @@ void Rewriter::tryRules(NodeId n) {
       continue;
     }
     const NodeId as[] = {n}, outs[] = {out};
-    const int64_t gain = m_checkGain ? shadow(as, outs, before).gain : 0;
-    commitStep(spec, as, outs, c.rec, label, before, gain);
+    if (m_checkGain) {
+      const CandidateView v = shadow(as, outs, before);
+      commitStep(spec, as, outs, c.rec, label, before, &v);
+    } else {
+      commitStep(spec, as, outs, c.rec, label, before, nullptr);
+    }
     return;
   }
   m_sched.normal(m_A, n);
@@ -993,6 +1167,8 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
     v.rule = ri;
     spec.reject();
     ++m_stats.costed;
+    if (!v.drops())
+      ++m_stats.perRuleNoDrop[label];
     cs.push_back(fresh);
     views.push_back(v);
     labels.push_back(label);
@@ -1000,15 +1176,24 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
       break;
   }
   const int pick = views.empty() ? -1 : m_sched.choose(m_A, m_rules, views);
+  if (pick < -1 || (pick >= 0 && size_t(pick) >= views.size()))
+    fatalArena("scheduler", "choose returned candidate " +
+                                std::to_string(pick) + " out of range");
   for (size_t i = 0; i < views.size(); ++i)
     if (int(i) != pick) {
       ++m_stats.rejected;
       ++m_stats.perRuleRejected[labels[i]];
     }
-  if (pick < 0 || size_t(pick) >= views.size()) {
+  if (pick < 0) {
     m_sched.normal(m_A, n);
     return;
   }
+  if (!views[pick].drops())
+    fatalArena("scheduler",
+               std::string(labels[pick]) +
+                   ": choose returned a step that does not lower the "
+                   "potential",
+               n.v);
   Candidate &c = cs[pick];
   const RuleDef &r = m_rules.rules[c.rule];
   NodeId out;
@@ -1019,15 +1204,19 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
     fatalArena("rule", r.name + ": a chosen candidate does not build again",
                n.v);
   const NodeId as[] = {n}, outs[] = {out};
-  const CandidateView v = shadow(as, outs, before);
-  if (v.gain != views[pick].gain)
-    fatalArena("gain", r.name + ": a candidate's gain changed between builds",
+  CandidateView v = shadow(as, outs, before);
+  v.rule = c.rule;
+  if (v.gain != views[pick].gain || !v.delta.sameScalars(views[pick].delta) ||
+      v.delta.order != views[pick].delta.order)
+    fatalArena("gain",
+               r.name + ": a candidate's gain or potential changed between "
+                        "builds",
                n.v);
   if (r.gate == Gate::CostGated && v.gain == 0)
     ++m_stats.perRuleTie[label];
   if (r.gate == Gate::NeverRaises && v.gain < 0)
     ++m_stats.perRuleNegative[label];
-  commitStep(spec, as, outs, c.rec, label, before, v.gain);
+  commitStep(spec, as, outs, c.rec, label, before, &v);
 }
 
 unsigned Rewriter::groupPhase() {
@@ -1068,14 +1257,20 @@ unsigned Rewriter::groupPhase() {
     v.rule = g.rule;
     spec.reject();
     ++m_stats.costed;
+    if (!v.drops())
+      ++m_stats.perRuleNoDrop[m_rules.rules[g.rule].name];
     views.push_back(v);
     idx.push_back(gi);
   }
   llvm::SmallVector<unsigned, 16> order;
   m_sched.chooseGroups(m_A, m_rules, views, order);
   llvm::DenseSet<uint32_t> chosen;
-  for (unsigned k : order)
+  for (unsigned k : order) {
+    if (k >= views.size())
+      fatalArena("scheduler", "chooseGroups returned group " +
+                                  std::to_string(k) + " out of range");
     chosen.insert(k);
+  }
   for (unsigned k = 0; k < views.size(); ++k)
     if (!chosen.count(k)) {
       ++m_stats.rejected;
@@ -1084,9 +1279,6 @@ unsigned Rewriter::groupPhase() {
   unsigned fired = 0;
   llvm::DenseSet<uint32_t> touched;
   for (unsigned k : order) {
-    if (k >= views.size())
-      fatalArena("scheduler", "chooseGroups returned group " +
-                                  std::to_string(k) + " out of range");
     const GroupCandidate &g = gs[idx[k]];
     const RuleDef &r = m_rules.rules[g.rule];
     bool stale = false;
@@ -1104,6 +1296,7 @@ unsigned Rewriter::groupPhase() {
     const uint32_t before = m_A.size();
     Arena::Speculation spec(m_A);
     if (!r.group->build(m_M, g, outs)) {
+      ++m_stats.idle;
       spec.reject();
       continue;
     }
@@ -1115,6 +1308,11 @@ unsigned Rewriter::groupPhase() {
       spec.reject();
       continue;
     }
+    if (!v.drops())
+      fatalArena("scheduler",
+                 r.name + ": admit() took a group that does not lower the "
+                          "potential",
+                 g.roots.front().v);
     llvm::SmallVector<Firing, 4> recs(g.roots.size());
     for (size_t i = 0; i < g.roots.size(); ++i) {
       recs[i].ruleId = int32_t(g.rule);
@@ -1130,7 +1328,7 @@ unsigned Rewriter::groupPhase() {
       }
     if (v.gain == 0)
       ++m_stats.perRuleTie[r.name];
-    commitStep(spec, g.roots, outs, recs, r.name.c_str(), before, v.gain);
+    commitStep(spec, g.roots, outs, recs, r.name.c_str(), before, &v);
     ++m_stats.groupsFired;
     ++fired;
   }
@@ -1153,9 +1351,17 @@ void Rewriter::run() {
     if (m_sched.wantsGroups() && groupPhase() > 0)
       continue; // normalize what the groups made, then look again
     surv.clear();
+    const bool check = m_checkGain && m_sched.costs();
+    Potential pBefore;
+    if (check)
+      pBefore = potentialOf(m_A, m_cost);
     const uint32_t k = m_A.hashcons(&surv);
     ++m_stats.rounds;
     m_stats.merged += k;
+    if (check && k && potentialOf(m_A, m_cost).minus(pBefore).sign() >= 0)
+      fatalArena("potential", "a hashcons round that merged " +
+                                  std::to_string(k) +
+                                  " nodes did not lower the potential");
     if (k == 0)
       break;
     for (NodeId s : surv) {
@@ -1169,6 +1375,7 @@ void Rewriter::run() {
     flushFanoutEvents();
   }
   m_A.setFanoutWatch(1, nullptr);
+  m_stats.overBudget += m_M.takeOverBudget();
 }
 
 //===----------------------------------------------------------------------===//
@@ -1273,6 +1480,47 @@ uint64_t adderCost(const Arena &A, NodeId n) {
   const Sort s = A.sort(n);
   const uint64_t w = s.isBv() ? s.width() : 1;
   return opInfo(A.op(n)).ac ? w * (k - 1) : w;
+}
+
+Potential potentialOf(const Arena &A, NodeCost cost) {
+  Potential p;
+  std::vector<uint8_t> seen(A.size(), 0);
+  std::vector<NodeId> stack;
+  for (unsigned i = 0; i < A.numRoots(); ++i)
+    stack.push_back(A.root(i));
+  auto key = [&](NodeId x) { return A.orderKey(x); };
+  while (!stack.empty()) {
+    NodeId n = stack.back();
+    stack.pop_back();
+    if (seen[n.v])
+      continue;
+    seen[n.v] = 1;
+    PotentialDelta s;
+    scalarsOf(A, n, +1, s);
+    p.ranks += A.rank(n);
+    p.elim += uint64_t(s.elim);
+    p.ops += uint64_t(s.ops);
+    p.leaves += uint64_t(s.leaves);
+    p.nest += uint64_t(s.nest);
+    p.cost += cost(A, n);
+    if (A.op(n) == Op::BAdd || A.op(n) == Op::Not) {
+      // the uses outside an open speculation
+      int64_t f = A.fanout(n);
+      for (auto [u, slot] : A.users(n)) {
+        (void)slot;
+        f -= A.tentative(u);
+      }
+      p.sharedRefs += uint64_t(sharedRefsOf(A, n, f));
+      p.negRefs += uint64_t(negRefsOf(A, n, f));
+    }
+    const uint32_t r = A.rank(n);
+    if (p.order.size() <= r)
+      p.order.resize(r + 1, 0);
+    p.order[r] += orderOf(A, n, key);
+    for (NodeId a : A.args(n))
+      stack.push_back(a);
+  }
+  return p;
 }
 
 uint64_t coneCost(const Arena &A, NodeCost cost) {

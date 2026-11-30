@@ -538,7 +538,8 @@ bool sumLeaves(const Arena &A, NodeId e, llvm::DenseSet<uint32_t> &out,
 bool eqLinearDeepBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
                          const char *&label) {
   (void)f;
-  constexpr size_t kLeafBudget = 64; // per side; over it: nothing to do
+  // leaves per side (Budgets::eqLeaves); over it: nothing to do, counted
+  const size_t leafBudget = M.budgets().eqLeaves;
   Arena &A = M.arena();
   const NodeId a = A.arg(n, 0), b = A.arg(n, 1);
   if (A.op(a) != Op::BAdd && A.op(b) != Op::BAdd)
@@ -589,11 +590,15 @@ bool eqLinearDeepBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   }
   llvm::DenseSet<uint32_t> la, lb;
   for (NodeId x : A1)
-    if (!sumLeaves(A, x, la, kLeafBudget))
+    if (!sumLeaves(A, x, la, leafBudget)) {
+      M.noteOverBudget();
       return false;
+    }
   for (NodeId x : B1)
-    if (!sumLeaves(A, x, lb, kLeafBudget))
+    if (!sumLeaves(A, x, lb, leafBudget)) {
+      M.noteOverBudget();
       return false;
+    }
   llvm::DenseSet<uint32_t> common;
   for (uint32_t x : la)
     if (lb.count(x))

@@ -27,27 +27,23 @@ void DagScheduler::fanoutDropped(const Arena &A, NodeId n) {
 bool DagScheduler::admit(const Arena &A, const RuleSet &rules,
                          const CandidateView &c) {
   (void)A;
-  switch (rules.rules[c.rule].gate) {
-  case Gate::NeverRaises:
-  case Gate::EnablerOnly:
-    return true;
-  case Gate::CostGated:
-    return c.gain > 0 || (c.gain == 0 && c.measureDrops());
-  }
-  return false;
+  // termination: the step lowers the potential (docs/design/Arena.md, "P4a",
+  // "Termination"); a cost-gated rule must not raise the cost either
+  if (!c.drops())
+    return false;
+  return rules.rules[c.rule].gate != Gate::CostGated || c.gain >= 0;
 }
 
 bool DagScheduler::enough(const Arena &A, const RuleSet &rules,
                           llvm::ArrayRef<CandidateView> seen) {
-  (void)A;
-  // the port's first match fires unless it is cost-gated
-  return seen.size() == 1 && rules.rules[seen[0].rule].gate != Gate::CostGated;
+  // the port's first match fires unless it is cost-gated or not admissible
+  return seen.size() == 1 &&
+         rules.rules[seen[0].rule].gate != Gate::CostGated &&
+         admit(A, rules, seen[0]);
 }
 
 int DagScheduler::choose(const Arena &A, const RuleSet &rules,
                          llvm::ArrayRef<CandidateView> cands) {
-  if (cands.size() == 1 && rules.rules[cands[0].rule].gate != Gate::CostGated)
-    return 0;
   // the admissible candidate of highest gain; ties by rule priority (the
   // candidate order: one node, so rank and order key are equal)
   int best = -1;

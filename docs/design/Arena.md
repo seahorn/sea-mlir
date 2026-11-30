@@ -1664,7 +1664,7 @@ and by `mk` when an argument's sort is unknown.
 
 Code: `include/sea/Expr/Arena/DagScheduler.hh` and `lib/Expr/ArenaDag.cpp`
 (the policies), the costed engine in `Machine.hh` / `ArenaMachine.cpp`
-(`CandidateView`, `Measure`, `Rewriter::shadow`, groups), the rules in
+(`CandidateView`, `Potential`, `Rewriter::shadow`, groups), the rules in
 `ArenaBvRules.cpp` (`bvSliceDag`), the families in
 `include/sea/Expr/DagFamilies.hh`. Front ends: `sea-rewrite-bench --arena
 --arena-policy=port|dag|reject [--arena-check-gain]` and `sea-vc
@@ -1705,36 +1705,111 @@ the cost of the roots' cones before and after every commit and stops with
 13 families (the seven below and the six of P3) under the DAG-aware and the
 port policy, and checks that the gains add up to the cost change. They
 agree exactly on every firing. A planted off-by-one in the dereference
-(free at fanout 1) is caught at the first firing. So the stop criterion
-"per-cone gain disagrees with the recount" is not hit, for this additive
-cost.
+(free at fanout 1) is caught at the first firing, and so is a cost that is
+not additive (one that reads fanout; the test plants it). So the stop
+criterion "per-cone gain disagrees with the recount" is not hit, for this
+additive cost. The same mode recounts the potential below and checks the
+shadow build's change of it.
 
-### The step measure
+### Termination
 
-A cost-gated candidate of gain 0 is accepted only if the step's measure
-drops strictly. The measure is lexicographic and compared between the nodes
-a step frees and the nodes it makes:
+Every step the DAG-aware engine commits lowers a potential Phi of the
+roots' cones, compared lexicographically (`Potential` in `Machine.hh`):
 
-1. nodes;
-2. references to shared sums: edges to a live bvadd of fanout > 1 (before
-   the step for the freed nodes, after it for the new ones);
-3. nesting: arguments of an AC node (or concat) with the node's operator;
-4. negations;
-5. order: AC arguments out of key order (numerals not counted), and
-   equations whose sides are out of the order of `bv.eq.linear` /
-   `bv.eq.order` (the side whose terms come first by key on the left, a
-   numeral last).
+1. elim: nodes of distinct, bvsub and =>. No rule makes one, so
+   `cmp.neq`, `sub.const` and `bool.impl` lower it, whatever they cost.
+2. cost: the cost summed over the cones.
+3. ops: nodes with arguments.
+4. sharedRefs: uses of shared sums, the fanout summed over the bvadd nodes
+   of fanout > 1.
+5. ranks: the ranks summed. A replacement of lower rank than its root is a
+   step toward a smaller term, also when the root's arguments are shared
+   (`bv.extract.concat` below a shared concat, `bv.concat.merge` of shared
+   extracts).
+6. nest: arguments of an AC node (or concat) with the node's operator.
+7. negRefs: uses of negations, the fanout summed over the not nodes.
+8. leaves: nodes without arguments.
+9. order: a vector by rank, each entry the AC arguments out of key order (a
+   numeral last) and the equations whose sides are out of the order of
+   `bv.eq.linear` / `bv.eq.order` at that rank; compared from rank 0 up.
 
-Component 2 was added after the corpus sample: on one job the DAG-aware
-policy ended above the port. Its `bv.eq.linear` steps of gain 0 moved a
-use off a sum of fanout 3 (`eq(s1 + c, s2)` to `s1 + d = y`, with
-s2 = c2 + y). No other component dropped, so each step was rejected. In the
-port all three steps fire and s2 dies. With component 2 they fire, s2 dies,
-and the job ends below the port (18530 against 18724; input 21416).
+The shadow build computes the change of components 1-8 exactly, as global
+counts: the freed and the kept nodes, the fanout of every node whose uses
+change (a root's uses move to its replacement), and the nest of the
+root's users when the replacement has another operator. Ranks are known
+only when no replacement ranks above its root: then `replace` raises no
+rank (a root's users rank above it). Otherwise components 5-9 do not
+decide, and the step must lower 1-4. The order component is computed only
+for a single-root step whose ranks are known. The freed and kept nodes
+rank at most the root, and the users whose order may change (the root's
+users, and an equation above such a user) rank above it. So the lowest
+changed rank among the freed and kept nodes decides. The kept nodes' order
+keys are the ones the commit will give (`assignKeys`, which the shadow
+build replays). For a group, the order is not argued: a group must lower
+1-8.
 
-The rule table's `measure` field still names one component per rule; the
-check compares the whole tuple. Whether a per-rule component is needed is
-open.
+Admitted means: Phi drops, and a cost-gated rule's gain is >= 0. The
+engine stops with `arena.scheduler` if a policy picks a step that does not
+lower Phi, so the argument does not rest on the policy. A hashcons round
+that merges lowers ops, or (merging leaves only) lowers leaves and changes
+none of 1-7, since the users of a leaf keep their ranks.
+
+Why this terminates: components 1-8 are natural numbers and each admitted
+step or merging round lowers Phi. While 1-8 stay equal, only order steps
+fire. They change no rank and make no node above the root's rank, so the
+order vector keeps a fixed length R + 1 (R the largest rank at the start of
+the run of such steps), and the lexicographic order on the naturals to the
+power R + 1 is well-founded. A run of the engine has finitely many
+firings, merging rounds and group phases that fire. Every other loop
+iteration consumes a queued node, and nodes are queued only at the start,
+by a firing or by a merge. Assumption: the arena's ranks bound every
+argument's rank from above (the rank invariant of `replace`). The check
+mode (`--arena-check-gain`, `setCheckGain`) recounts Phi around every
+firing and merging round, and stops with `arena.potential` if 1-8 changed
+otherwise than predicted or Phi did not drop. `sea-arena-dag-test` runs it
+on the 13 families, and also plants a policy that takes any candidate (the
+engine stops it).
+
+`arena.rw-limit` stays for the port and reject policies (the port fires
+every candidate; its termination rests on the per-rule measure claims of
+P3, unchecked) and as a backstop against a defect of the shadow build when
+the check mode is off. `sea-arena-dag-test` sets a fire limit, so a
+regression fails instead of hanging.
+
+What the potential changed against the first version. Before, a step of
+gain 0 was compared on a local measure (nodes, references to shared sums,
+nest, negations, order) between the nodes it freed and made, and
+never-raises and enabler-only steps were admitted at any gain. Fixes found
+on the corpus (`--x-arena-compare --x-arena-policy=dag`, all public
+suites, both `--seam-simplify` modes):
+
+- A numeral made by a step counted as a node. `bv.eq.linear` on
+  `eq(c, m + k)` with `m + k` used by several equations makes `eq(m, c -
+  k)`: gain 0, one node more (the numeral), one use less of a shared sum.
+  The first measure rejected every such step, so the shared sum stayed (nki
+  `sweep-gather-*`: 4946 against the port's 1896). Leaves are now counted
+  after the use components: the steps fire, and the result equals the
+  port's there.
+- A numeral was not counted in the order: a re-sort that moves a folded
+  numeral last did not lower the order.
+- `bool.ite-and-or` and `bv.concat.merge` (never-raises) had negative gains
+  on 53 corpus runs (a not they make that did not exist; a merged extract
+  whose parts stay shared). They raise the cost there, so the potential
+  does not admit them.
+
+What it does not fix (a limit of per-candidate gain): `bv.eq.linear` on
+`eq(m1 + k1, m2 + k2)` with both sums shared makes the new sum `m2 + (k2 -
+k1)`: gain -w. When every user of the two sums is such an equation, all of
+them together free both sums, which the port finds by firing every step.
+No single step lowers the cost, and the per-candidate gain rejects each.
+That is the stop criterion "only whole-query costing gets the sign
+right", hit on the corpus (below).
+
+The ranks component came from the same corpus: `bv.extract.concat` below a
+shared concat replaces an extract by an extract (gain 0, no node and no
+use of a shared sum less), and `bv.concat.merge` of shared extracts is
+similar. Without a component for the smaller term these never-raises
+steps were not admitted.
 
 ### The policy
 
@@ -1744,13 +1819,11 @@ something fires as in the port unless its rule is cost-gated. Otherwise
 every candidate at the node is costed (at most `candidatesPerNode`), and
 the policy takes the admissible one of highest gain, ties by rule priority.
 Rank and order key are equal at one node, so they only break ties among
-groups. Admissible means:
-
-- never-raises: always. A negative gain is counted per rule
-  (`rule-negative`). It was 0 on every family and on the corpus sample.
-- enabler-only: always (orientation, `sub.const`). This is a choice: these
-  rules have gain 0 and are needed for the normal form.
-- cost-gated: gain > 0, or gain = 0 and the measure drops.
+groups. Admissible means that the step lowers the potential (above), and,
+for a cost-gated rule, gain >= 0. A never-raises rule admitted at a
+negative gain (only when it removes a distinct, bvsub or =>) is counted
+(`rule-negative`); a costed candidate that does not lower the potential is
+counted per rule (`rule-no-drop`).
 
 Groups are proposed after the nodes of a round, costed one speculation each
 (at most `groupCandidates`), and taken by gain, then (rank, order key, rule
@@ -1761,7 +1834,7 @@ before proposing again. Fanout events wake the users of a node whose
 fanout dropped to 1 (a sum that became private is opened by its last user).
 
 What the policy needed to see: the rule (for its gate), the gain, whether
-the measure dropped, and the rank and order key of a group's first root.
+the potential dropped, and the rank and order key of a group's first root.
 It did not need fanout, MFFC, node ids, `bind` or `adv`. The rules read
 fanout (the private guard below) and the engine computes MFFCs. Nothing
 outside the read-only view was needed (not a stop criterion).
@@ -1850,7 +1923,7 @@ revisits), the log's lines, the checker:
 | overlap | none | add.extract 200 (100 groups of 2); rejected: add.extract 100 (overlapping pairs), add.normalize 200 | 1104 / 1804 / 1104 | ok x3 |
 | enabler | add.normalize 400, bv.eq.linear 100, bool.and 1 | add.normalize 100, bv.eq.linear 100, bool.and 1; rejected: add.normalize 401, add.private 100 | 3212 / 2312 / 1406 | ok x3 |
 | enabler-partial | add.normalize 100, bv.eq.linear 100, bool.and 1 | bv.eq.linear 50, bv.eq.linear-deep 50, bool.and 1; rejected: bv.eq.linear-deep 100, bv.eq.linear 50 | 1907 / 1457 / 1004 | ok x3 |
-| neutral | add.normalize 100, bool.or 100, bool.and 1 | the same (at gain 0, measure drop) | 2207 / 2207 / 1304 | ok x3 |
+| neutral | add.normalize 100, bool.or 100, bool.and 1 | the same (at gain 0, potential drop) | 2207 / 2207 / 1304 | ok x3 |
 
 Corpus sample (`--x-arena-compare --x-arena-policy=dag`, 3 smoke-tier jobs
 per public suite, every k-th by name, 15 jobs). Cost (adderCost) of input /
@@ -1862,7 +1935,24 @@ port / dag:
 - Never above port. Before measure component 2: once above (19380).
 - Both DAG logs check (`unchecked: 0`).
 
-The full corpus is a gate run, not part of this note.
+Full corpus (every smoke, quick and full job of the five public suites,
+default mode and `--seam-simplify=0`, 1612 runs; dag cost against port
+cost, runs below / equal / above port):
+
+| version | below | equal | above |
+|---|---|---|---|
+| first (local step measure) | 687 | 642 | 283 |
+| potential, leaves after the use components | 707 | 710 | 195 |
+| potential with the ranks component | 749 | 735 | 128 |
+
+The two sample jobs above keep their results (default mode). The success
+signal "never above port" is not met on the full corpus. The runs above
+port are mostly `--seam-simplify=0` (vcc 48, nki 31, stellar 14,
+firedancer 10) and nki `sweep-gather` in the default mode (21). In the
+ones examined, the port's advantage comes from cost-gated steps of
+negative gain whose effect together frees a shared sum (the limit under
+"Termination"): `bv.eq.linear` making a new sum, `add.normalize`
+flattening a shared sum into its users.
 
 Success signals (the experiment's criteria, stated here):
 
@@ -1881,27 +1971,41 @@ Success signals (the experiment's criteria, stated here):
 - F5: identical to port: met. P3's `bool` family differs from port by one
   shared `and` the policy keeps unflattened (cost 4199 against 4200).
 - Corpus: never above port on the sample: met after measure component 2.
+  On the full corpus: not met (128 of 1612 runs above port; see above).
 - One checker, unchanged, accepts the port, DAG-aware and all-reject logs;
   all-reject leaves no `e` step and the exported query equals the input:
   met (`arena-dag.test`).
 
-Stop criteria: none hit.
+Stop criteria: one hit on the full corpus.
 
 - Per-cone gain agrees with the whole recount.
 - F4 needs no materialized flattening and no nested speculation.
 - The policy needs nothing outside the view.
 - The checker is unchanged.
 - Per-cone costing gets F4's sign right.
+- "Only whole-query costing gets the sign right": hit. Steps of negative
+  gain that together free a shared sum (under "Termination") put the
+  DAG-aware result above the port's on 128 of 1612 corpus runs.
 
-The corpus job above is the nearest case of "only whole-query costing gets
-the sign right". Each step had gain 0, and the collective win (a shared
-sum dying) showed only after all of them. The measure component, not a
-context cone, settled it.
+The sample's `h2fc` job was a gain-0 case of the same shape: each step had
+gain 0, and the collective win (a shared sum dying) showed only after all
+of them. The sharedRefs component settles the gain-0 case; the
+negative-gain case needs whole-query costing or a group rule over all
+users of a sum.
 
 DAG-aware on the baseline's output: on `fan` the policy, run on the
 baseline's flattened sums, extracts the common pairs until it rebuilds the
 shared s, and the private intermediate sums are opened again by fanout
 events. The compare's settle step reports `order-cascade` for that reason.
+
+Re-import. Within one run the output is a fixpoint of the policy (the
+potential guarantees it). Across runs it is not: an exported query read
+into a fresh arena gets new order keys, and re-sorts of gain 0 (`add.private`)
+lower the order component again. On `prefix`, the DAG-aware policy run on
+the port's output and then re-run on each export fires 1-7 such re-sorts
+per run and does not settle within 8 re-imports (the settle step's bound).
+Order keys depend on history (P3, "Order keys are history"); structural
+order keys are an open question.
 
 Cost of the exploration (one run each, only to flag pathologies; arena
 rewrite only):
@@ -1909,15 +2013,16 @@ rewrite only):
 - Linear on overlap, enabler, prefix and sum-dag, at 1.5-6x the port.
 - `fan` is the exception: the rejected `add.normalize` candidate is built
   at full arity (N + 1) at each of the N users. So exploration is quadratic
-  there, like the port's output (N = 3000: 0.78 s against the port's 1.0
-  s).
+  on fan, like the port's output.
 - A budget on the size of a speculative build would bound it (open).
 
 ### Open
 
-- The measure: component 2 is a heuristic that worked on the sample; its
-  place in the order and the per-rule `measure` field are not settled.
-- Enabler-only rules are always admissible.
+- The potential: its components and their order are a first choice; the
+  per-rule `measure` field of the rule table is not used by it.
+- Steps whose collective effect frees a shared sum, each of negative gain
+  (the `bv.eq.linear` case under "Termination"): only whole-query costing
+  (or a group rule over all users of the sum) finds them.
 - Groups are pairs only, greedy by gain, one batch per phase; a group phase
   walks the whole cone.
 - No budget on the size of a speculative build (the `fan` exploration
