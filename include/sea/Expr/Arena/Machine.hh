@@ -32,6 +32,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace expr {
@@ -105,11 +106,28 @@ struct Instr {
 
 class Machine;
 struct GroupCandidate;
+struct RuleDef;
+struct Candidate;
 /// A builtin normalizer, the builder of its candidate: on success sets
 /// \p out (built, != root), may fill f.adv (a witness) and may pick
 /// \p label among the rule's labels; false: nothing to change.
 using BuiltinFn = bool (*)(Machine &M, NodeId root, NodeId &out, Firing &f,
                            const char *&label);
+/// A rule's dry-run estimator (docs/design/Arena.md, "Dry-run estimators"):
+/// runs with the Machine in dry mode (Machine::dryBuild), where mk looks a
+/// node up and, if it does not exist, plans it (a PlanNode, no arena node).
+/// The contract of BuiltinFn, with \p out possibly a planned node; it may
+/// give up (Machine::dryGiveUp: the engine then builds the candidate).
+using EstimateFn = bool (*)(Machine &M, const RuleDef &r, Candidate &c,
+                            NodeId &out, const char *&label);
+/// The estimator of a program: the interpreter in count mode (the match
+/// replayed, the right-hand side's mk / mknum / mkbool look up or plan).
+bool estimateProgram(Machine &M, const RuleDef &r, Candidate &c, NodeId &out,
+                     const char *&label);
+/// The estimator of a builtin whose code is dry-safe (it reads a node it
+/// made only through the Machine's accessors): the builtin in dry mode.
+bool estimateBuiltin(Machine &M, const RuleDef &r, Candidate &c, NodeId &out,
+                     const char *&label);
 
 /// Budgets of a rewriting run, as counters (never time). Exhaustion means
 /// reject (preserve): the input stays as it is.
@@ -169,6 +187,12 @@ struct RuleDef {
   /// other rules' candidates, one per user; each root's step is logged as
   /// that rule's step
   bool usersGroup = false;
+  /// the dry-run estimator (docs/design/Arena.md, "Dry-run estimators"):
+  /// estimateProgram for a program (RuleSet::finish sets it), set per
+  /// builtin whose code is dry-safe; null: the engine costs a candidate by
+  /// building it in a speculation (the shadow build). Search side only: not
+  /// in the rule file.
+  EstimateFn estimate = nullptr;
   std::string builtinName;         ///< its name in the rule file
   std::vector<std::string> labels; ///< a builtin's labels (name first)
   // schedule facts
@@ -344,10 +368,52 @@ public:
   std::vector<Instr> take() { return std::move(m_code); }
 };
 
+/// A node a dry run would make (Machine::dryBuild): its arguments are arena
+/// nodes or planned nodes (Machine::planned). The rank is the one mk would
+/// give it (1 + the largest argument rank, 0 for a leaf).
+struct PlanNode {
+  Op op = Op::NumOps;
+  Sort sort;
+  uint64_t param = 0;
+  uint32_t rank = 0;
+  llvm::SmallVector<NodeId, 4> args;
+  mpz_class num;    ///< a numeral's value, mod 2^w
+  uint64_t key = 0; ///< its term key, once computed (Machine::orderLessDry)
+};
+
+/// What a dry run and its costing read beyond the structure of the root's
+/// cone (docs/design/Arena.md, "Dry-run estimators", the probe cache): the
+/// fanouts read, the nodes looked up (applications and leaves) and what the
+/// lookup found, and the users of nodes whose users' operators were read.
+/// valid(): all the same now (the lookups run again).
+struct DryReads {
+  llvm::SmallVector<std::pair<uint32_t, uint32_t>, 16> fanouts;
+  struct App {
+    Op op;
+    Sort sort;
+    uint64_t param;
+    llvm::SmallVector<NodeId, 4> args;
+    NodeId hit;
+  };
+  llvm::SmallVector<App, 4> apps;
+  struct Leaf {
+    Op op;
+    unsigned width; ///< numeral
+    mpz_class v;    ///< numeral
+    NodeId hit;
+  };
+  llvm::SmallVector<Leaf, 2> leaves;
+  std::vector<std::pair<uint32_t, std::vector<uint32_t>>> users;
+  bool valid(Arena &A) const;
+};
+
 /// The interpreter (search mode) and the services builtins use.
 class Machine {
 public:
   static constexpr unsigned kNodeRegs = 16, kIntRegs = 16, kListRegs = 4;
+  /// planned nodes have ids from here on (arena ids stay below it, else a
+  /// dry run gives up)
+  static constexpr uint32_t kPlanBase = 0x80000000u;
 
   explicit Machine(Arena &A) : m_A(A) {}
   Arena &arena() { return m_A; }
@@ -376,10 +442,47 @@ public:
   /// A numeral's value mod 2^w.
   bool numVal(NodeId n, mpz_class &v);
   /// op(args) of the sort inferAble from the arguments (resolving unknown
-  /// argument sorts), find-or-make; \p width for ZExt / SExt.
+  /// argument sorts), find-or-make; \p width for ZExt / SExt. In dry mode:
+  /// look up, else plan.
   NodeId mk(Op op, llvm::ArrayRef<NodeId> args, uint64_t param = 0,
             unsigned width = 0);
   NodeId mkNum(const mpz_class &v, unsigned w);
+  NodeId mkBool(bool b);
+
+  // ---- dry runs (docs/design/Arena.md, "Dry-run estimators") ------------
+  /// The rule's estimator (RuleDef::estimate) in dry mode: build's contract,
+  /// but mk / mkNum / mkBool look the node up (Arena::lookupShared) and plan
+  /// it if it does not exist (plan()); no arena node is made. \p reads (may
+  /// be null) records what the run read beyond the root's cone. \p
+  /// unsupported: the rule has no estimator or the run gave up (the result
+  /// is then meaningless).
+  bool dryBuild(const RuleDef &r, Candidate &c, NodeId &out, const char *&label,
+                DryReads *reads, bool &unsupported);
+  bool dry() const { return m_dry; }
+  /// a dry run cannot go on (it needs what only a built node has, e.g. the
+  /// term order of a planned node): dryBuild reports unsupported
+  void dryGiveUp() { m_dryFail = true; }
+  bool dryFailed() const { return m_dryFail; }
+  const std::vector<PlanNode> &plan() const { return m_plan; }
+  bool planned(NodeId n) const { return n.valid() && n.v >= kPlanBase; }
+  const PlanNode &planNode(NodeId n) const { return m_plan[n.v - kPlanBase]; }
+  DryReads *reads() { return m_reads; }
+  // accessors of an arena or a planned node (builtins read what they made
+  // through these, so they run in dry mode)
+  Op opOf(NodeId n) const { return planned(n) ? planNode(n).op : m_A.op(n); }
+  llvm::ArrayRef<NodeId> argsOf(NodeId n) const {
+    return planned(n) ? llvm::ArrayRef<NodeId>(planNode(n).args) : m_A.args(n);
+  }
+  uint32_t rankOf(NodeId n) const {
+    return planned(n) ? planNode(n).rank : m_A.rank(n);
+  }
+  /// the fanout of an arena node (recorded in a dry run's reads)
+  uint32_t fanoutOf(NodeId n);
+  /// orderLess, also when a side is planned: a planned node's term key and
+  /// shallow comparison are computed from its parts (Arena::termKeyOfParts);
+  /// gives up the dry run where termLess would compare structure (equal
+  /// keys) or tie by id
+  bool orderLessDry(NodeId x, NodeId y);
 
   /// Search: runs the match of \p r at \p root (structure, guards,
   /// search-only tests; pick tries each index) up to the right-hand side.
@@ -404,7 +507,16 @@ private:
   NodeId m_out;
   bool m_build = false; ///< build mode: pick reads the advice
   size_t m_advPos = 0;
+  bool m_dry = false, m_dryFail = false;
+  std::vector<PlanNode> m_plan;
+  DryReads *m_reads = nullptr;
   bool exec(size_t pc);
+  /// dry mode: \p p looked up (\p hit) or planned
+  NodeId lookupOrPlan(PlanNode &&p, NodeId hit);
+  /// the term key of an arena or planned node; false: not computable
+  bool keyDry(NodeId n, uint64_t &k);
+  friend bool estimateProgram(Machine &, const RuleDef &, Candidate &, NodeId &,
+                              const char *&);
 };
 
 /// Counters of a rewriting run.
@@ -431,9 +543,19 @@ struct RewriteStats {
   std::map<std::string, uint64_t> perRuleNoDrop;
   uint64_t groupPhases = 0, groupsProposed = 0, groupsFired = 0;
   std::map<std::string, uint64_t> perGroup; ///< groups fired, by group rule
-  uint64_t overBudget = 0; ///< candidates or groups a budget dropped
-  uint64_t gainChecks = 0; ///< firings whose gain a whole recount checked
-  int64_t gainTotal = 0;   ///< sum of the gains of the firings
+  /// costed candidates by rule (RuleDef::name) and how: estimated (a dry
+  /// run and its plan's costing, no build), bound (estimated, and only the
+  /// gain computed: Scheduler::rejectsByGain), fallback (built in a
+  /// speculation and shadow-costed: no estimator, or the dry run gave up);
+  /// docs/design/Arena.md, "Dry-run estimators"
+  std::map<std::string, uint64_t> perRuleEstimated, perRuleBound,
+      perRuleFallback;
+  /// mffc.users probes: computed, and reused from an earlier group phase
+  uint64_t probesComputed = 0, probesReused = 0;
+  uint64_t estimateChecks = 0; ///< estimates a check mode compared
+  uint64_t overBudget = 0;     ///< candidates or groups a budget dropped
+  uint64_t gainChecks = 0;     ///< firings whose gain a whole recount checked
+  int64_t gainTotal = 0;       ///< sum of the gains of the firings
 };
 
 /// A pluggable additive cost: the cost of one node; the cost of a DAG is the
@@ -441,9 +563,14 @@ struct RewriteStats {
 /// the node itself (not on fanout) and be nonnegative: the termination
 /// argument and the shadow build rely on it.
 using NodeCost = uint64_t (*)(const Arena &A, NodeId n);
+/// The same cost as a function of the node's operator, sort and arity: the
+/// cost of a planned node (dry runs). A cost without one disables the
+/// estimators (every candidate is shadow-built).
+using ShapeCost = uint64_t (*)(Op op, Sort s, unsigned arity);
 /// w * (arity - 1) for an n-ary AC operator, w for any other operator, 0 for
 /// a leaf; w is the width of a bit-vector node, 1 otherwise. Untuned.
 uint64_t adderCost(const Arena &A, NodeId n);
+uint64_t adderShapeCost(Op op, Sort s, unsigned arity);
 
 /// The order of the AC builtins' arguments and of the equation
 /// orientations: the term order (Arena::termLess), a numeral last (two
@@ -561,8 +688,11 @@ struct CandidateView {
   int64_t gain = 0;
   uint64_t freedCost = 0, newCost = 0;
   PotentialDelta delta;
+  /// only the gain is known (Scheduler::rejectsByGain said the policy never
+  /// takes it at this gain): delta and the cost split are not computed
+  bool bound = false;
   /// the step lowers the potential: the engine commits no other costed step
-  bool drops() const { return delta.sign() < 0; }
+  bool drops() const { return !bound && delta.sign() < 0; }
   uint32_t rank = 0;    ///< of the first root
   uint64_t termKey = 0; ///< of the first root (Arena::termKey)
   unsigned roots = 1;   ///< > 1: a group
@@ -635,6 +765,15 @@ public:
   virtual bool admit(const Arena &A, const RuleSet &rules,
                      const CandidateView &c) {
     (void)A, (void)rules, (void)c;
+    return false;
+  }
+  /// True: the policy never chooses (choose) nor admits a single-root
+  /// candidate of rule \p rule with gain \p gain, whatever its potential's
+  /// change. The engine then may skip that change (CandidateView::bound);
+  /// choosing such a view stops with arena.scheduler.
+  virtual bool rejectsByGain(const RuleSet &rules, unsigned rule,
+                             int64_t gain) const {
+    (void)rules, (void)rule, (void)gain;
     return false;
   }
 };
@@ -716,8 +855,13 @@ public:
   Machine &machine() { return m_M; }
   /// Stops with arena.rw-limit after this many firings (0: no limit).
   void setFireLimit(uint64_t n) { m_limit = n; }
-  /// The cost of the shadow builds (default adderCost).
-  void setCost(NodeCost c) { m_cost = c; }
+  /// The cost of the shadow builds (default adderCost) and of planned
+  /// nodes (\p shape; adderShapeCost for adderCost if not given). Without a
+  /// shape cost no candidate is estimated.
+  void setCost(NodeCost c, ShapeCost shape = nullptr) {
+    m_cost = c;
+    m_shapeCost = shape ? shape : c == adderCost ? adderShapeCost : nullptr;
+  }
   void setBudgets(const Budgets &b) {
     m_budgets = b;
     m_M.setBudgets(b);
@@ -728,8 +872,15 @@ public:
   /// changed otherwise than the shadow build said or (costed policies) the
   /// potential did not drop, here or in a hashcons round that merged (a
   /// paranoid check of the shadow build and of the termination argument).
-  /// Costs two cone walks per firing.
+  /// Costs two cone walks per firing. Also builds every estimated
+  /// candidate and stops with arena.estimate if its estimate is not the
+  /// shadow build's view (a bound one: not its gain, or admitted), and
+  /// recomputes every reused mffc.users probe (arena.probe-cache).
   void setCheckGain(bool b) { m_checkGain = b; }
+  /// Off: every candidate is built and shadow-costed and no mffc.users probe
+  /// is reused, as before the estimators (an A/B switch: the decisions are
+  /// the same; tests compare the two).
+  void setEstimates(bool b) { m_estimates = b; }
   void run();
   const RewriteStats &stats() const { return m_stats; }
   /// mffc.users: per shared sum, the users' candidates that drop uses of
@@ -747,8 +898,27 @@ private:
   RewriteStats m_stats;
   uint64_t m_limit = 0;
   NodeCost m_cost = adderCost;
+  ShapeCost m_shapeCost = adderShapeCost;
   Budgets m_budgets;
+  /// mffc.users probes across group phases (docs/design/Arena.md, "Dry-run
+  /// estimators"): valid while the user's cone is clean
+  /// (Arena::coneClean) and its reads are the same (DryReads::valid)
+  struct Probe {
+    Candidate c;
+    int64_t gain;
+    llvm::SmallVector<std::pair<uint32_t, int64_t>, 2> after;
+  };
+  struct ProbeEntry {
+    std::vector<Probe> ps;
+    DryReads reads;
+    bool cacheable = false; ///< every candidate was estimated
+  };
+  std::unordered_map<uint32_t, ProbeEntry> m_probes;
+  /// computes the probes of \p u (cacheable if every candidate was
+  /// estimated)
+  void computeProbes(NodeId u, ProbeEntry &e);
   bool m_checkGain = false;
+  bool m_estimates = true;
   std::vector<NodeId> m_fanoutEvents;
   std::vector<NodeId> m_staleEvents; ///< Arena::setStaleWatch
   /// wakes the users of every node whose term key went stale whose rules
@@ -773,6 +943,22 @@ private:
   CandidateView shadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
                        uint32_t before, llvm::ArrayRef<NodeId> probes = {},
                        llvm::SmallVectorImpl<int64_t> *probeAfter = nullptr);
+  /// shadow over the Machine's plan of a dry run (no speculation): the same
+  /// view, computed from the planned nodes the build would have made. \p
+  /// rule >= 0: stops after the gain if the scheduler rejects the rule at it
+  /// (a bound view). false: the costing needs what a planned node does not
+  /// have (the term order of one); build instead.
+  bool dryShadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
+                 int rule, CandidateView &v, llvm::ArrayRef<NodeId> probes,
+                 llvm::SmallVectorImpl<int64_t> *probeAfter, DryReads *reads);
+  /// costs candidate \p c of rule \p ri at \p n: estimated if it can be,
+  /// else built and shadow-costed in a speculation. False: the builder
+  /// changes nothing (idle). \p bound: a bound view is allowed.
+  bool costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
+                     CandidateView &v, const char *&label,
+                     llvm::ArrayRef<NodeId> probes = {},
+                     llvm::SmallVectorImpl<int64_t> *probeAfter = nullptr,
+                     DryReads *reads = nullptr, bool *estimated = nullptr);
   unsigned groupPhase();
   /// builds group \p g in the open speculation (from \p before): the
   /// replacements, the log records and labels; false: nothing to do (or a

@@ -475,6 +475,54 @@ void testShared() {
   llvm::outs() << "test: shared ok\n";
 }
 
+// find without make (Arena::lookupShared / lookupNum) and cone tracking
+// (coneClean / cleanCone), docs/design/Arena.md, "Dry-run estimators"
+void testLookupCone() {
+  Arena A;
+  NodeId x = A.mk(Op::Atom, Sort::bv(8), 0, {});
+  NodeId y = A.mk(Op::Atom, Sort::bv(8), 1, {});
+  NodeId z = A.mk(Op::Atom, Sort::bv(8), 2, {});
+  NodeId s = A.mkApp(Op::BAdd, {x, y});
+  NodeId u = A.mkApp(Op::BMul, {s, z});
+  NodeId v = A.mkApp(Op::BMul, {z, z});
+  A.addRoot(u);
+  A.addRoot(v);
+  const uint32_t size = A.size();
+  const uint64_t made = A.stats().made;
+  CHECK(A.lookupShared(Op::BAdd, Sort::bv(8), 0, {x, y}) == s,
+        "lookup finds a node");
+  CHECK(!A.lookupShared(Op::BAdd, Sort::bv(8), 0, {y, x}).valid(),
+        "lookup of a structure that does not exist finds none");
+  CHECK(!A.lookupNum(mpz_class(3L), 8).valid(), "no numeral 3");
+  CHECK(!A.lookupNum(mpz_class("123456789012345678901234567890"), 128).valid(),
+        "no wide numeral");
+  CHECK(A.size() == size && A.stats().made == made, "lookup makes nothing");
+  NodeId three = A.mkNumShared(mpz_class(3L), 8);
+  CHECK(A.lookupNum(mpz_class(3L), 8) == three, "numeral found");
+  CHECK(A.lookupShared(Op::BAdd, Sort::bv(8), 0, {x, y}) ==
+            A.mkShared(Op::BAdd, Sort::bv(8), 0, {x, y}),
+        "lookup is mkShared's search");
+  // cone tracking: new nodes are not clean; cleanCone cleans the cone; a
+  // patch below marks the patched user and everything above it, nothing
+  // beside it
+  CHECK(!A.coneClean(u), "a new node is not clean");
+  A.cleanCone(u);
+  A.cleanCone(v);
+  CHECK(A.coneClean(u) && A.coneClean(s) && A.coneClean(x) && A.coneClean(v),
+        "cleaned");
+  NodeId t = A.mkApp(Op::BAdd, {y, x});
+  A.replace(s, t, Reason(kTest));
+  CHECK(!A.coneClean(u), "a patch below u marks u");
+  CHECK(A.coneClean(v) && A.coneClean(x), "nodes beside or below stay clean");
+  A.cleanCone(u);
+  CHECK(A.coneClean(u) && A.coneClean(t), "cleaned again");
+  // a node made over x changes x's fanout, not the structure of u's cone
+  A.addRoot(A.mkApp(Op::BNot, {x}));
+  CHECK(A.coneClean(u), "a new user of x leaves u clean");
+  VERIFY(A);
+  llvm::outs() << "test: lookup-cone ok\n";
+}
+
 void testMemo() {
   ExprFactory f;
   Expr x = bv(f, "x", 8), y = bv(f, "y", 8), z = bv(f, "z", 8);
@@ -1490,6 +1538,7 @@ int main(int argc, char **argv) {
   testUses();
   testHashcons();
   testShared();
+  testLookupCone();
   testMemo();
   testGuards();
   testFuzz(500);

@@ -66,12 +66,13 @@ bool proposalLess(const Arena &A, NodeId a, NodeId b) {
 /// with \p privateOnly only those of fanout 1 (n is their one user: they
 /// die with it, so opening them never raises cost). Returns the number of
 /// op arguments left closed.
-unsigned flatten1(const Arena &A, NodeId n, Op op,
+unsigned flatten1(Machine &M, NodeId n, Op op,
                   llvm::SmallVectorImpl<NodeId> &flat,
                   bool privateOnly = false) {
+  const Arena &A = M.arena();
   unsigned closed = 0;
   for (NodeId a : A.args(n)) {
-    if (A.op(a) == op && privateOnly && A.fanout(a) != 1)
+    if (A.op(a) == op && privateOnly && M.fanoutOf(a) != 1)
       ++closed, flat.push_back(a);
     else if (A.op(a) == op) {
       auto aa = A.args(a);
@@ -113,7 +114,7 @@ bool acImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
   if (!w)
     return false;
   llvm::SmallVector<NodeId, 8> flat;
-  const bool closed = flatten1(A, n, op, flat, privateOnly) != 0;
+  const bool closed = flatten1(M, n, op, flat, privateOnly) != 0;
   mpz_class acc, v;
   bool haveNum = false;
   llvm::SmallVector<Term, 8> terms;
@@ -198,7 +199,7 @@ bool addImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
   if (!w)
     return false;
   llvm::SmallVector<NodeId, 8> flat;
-  const bool closed = flatten1(A, n, Op::BAdd, flat, privateOnly) != 0;
+  const bool closed = flatten1(M, n, Op::BAdd, flat, privateOnly) != 0;
   mpz_class sum(0L), v;
   llvm::SmallVector<Term, 8> terms;
   for (size_t i = 0; i < flat.size(); ++i) {
@@ -249,7 +250,7 @@ bool andOrImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
   const Op unitOp = isAnd ? Op::True : Op::False,
            zeroOp = isAnd ? Op::False : Op::True;
   llvm::SmallVector<NodeId, 8> flat;
-  const bool closed = flatten1(A, n, op, flat, privateOnly) != 0;
+  const bool closed = flatten1(M, n, op, flat, privateOnly) != 0;
   llvm::SmallVector<Term, 8> terms;
   for (size_t i = 0; i < flat.size(); ++i) {
     if (A.op(flat[i]) == zeroOp) {
@@ -271,11 +272,11 @@ bool andOrImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
       if (A.op(t.n) == Op::Not)
         for (const Term &u : terms)
           if (u.n == A.arg(t.n, 0)) {
-            out = A.mkBool(!isAnd);
+            out = M.mkBool(!isAnd);
             return true;
           }
   if (terms.empty()) {
-    out = A.mkBool(isAnd);
+    out = M.mkBool(isAnd);
     return true;
   }
   llvm::SmallVector<NodeId, 8> args;
@@ -335,16 +336,15 @@ bool extractConcatBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
 /// A lower bound of the low bits of \p e that are zero in every value
 /// (BvRules.hh, zeroLow), looking \p depth levels down.
 unsigned zeroLow(Machine &M, NodeId e, unsigned w, unsigned depth) {
-  Arena &A = M.arena();
   mpz_class v;
   if (M.numVal(e, v))
     return v == 0 ? w : std::min<unsigned>(mpz_scan1(v.get_mpz_t(), 0), w);
   if (!depth)
     return 0;
-  switch (A.op(e)) {
+  switch (M.opOf(e)) {
   case Op::BMul: {
     unsigned z = 0;
-    for (NodeId a : A.args(e)) {
+    for (NodeId a : M.argsOf(e)) {
       if (z >= w)
         break;
       z += zeroLow(M, a, w, depth - 1);
@@ -355,7 +355,7 @@ unsigned zeroLow(Machine &M, NodeId e, unsigned w, unsigned depth) {
   case Op::BOr:
   case Op::BXor: {
     unsigned z = w;
-    for (NodeId a : A.args(e)) {
+    for (NodeId a : M.argsOf(e)) {
       if (!z)
         break;
       z = std::min(z, zeroLow(M, a, w, depth - 1));
@@ -364,19 +364,19 @@ unsigned zeroLow(Machine &M, NodeId e, unsigned w, unsigned depth) {
   }
   case Op::BAnd: {
     unsigned z = 0;
-    for (NodeId a : A.args(e))
+    for (NodeId a : M.argsOf(e))
       z = std::max(z, zeroLow(M, a, w, depth - 1));
     return z;
   }
   case Op::Ite:
-    return std::min(zeroLow(M, A.arg(e, 1), w, depth - 1),
-                    zeroLow(M, A.arg(e, 2), w, depth - 1));
+    return std::min(zeroLow(M, M.argsOf(e)[1], w, depth - 1),
+                    zeroLow(M, M.argsOf(e)[2], w, depth - 1));
   case Op::BShl:
-    if (M.numVal(A.arg(e, 1), v)) {
+    if (M.numVal(M.argsOf(e)[1], v)) {
       if (v >= mpz_class(static_cast<unsigned long>(w)))
         return w;
-      return std::min<unsigned>(w, unsigned(v.get_ui()) +
-                                       zeroLow(M, A.arg(e, 0), w, depth - 1));
+      return std::min<unsigned>(
+          w, unsigned(v.get_ui()) + zeroLow(M, M.argsOf(e)[0], w, depth - 1));
     }
     return 0;
   default:
@@ -471,7 +471,7 @@ bool eqLinearTail(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
   mpz_class d = modPow2(ca - cb, w);
   if (A2.empty() && B2.empty()) {
     label = "bv.eq.linear";
-    out = A.mkBool(d == 0);
+    out = M.mkBool(d == 0);
     return true;
   }
   NodeId l, r;
@@ -493,7 +493,7 @@ bool eqLinearTail(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
     unsigned z = zeroLow(M, l, w, 3);
     if (z && modPow2(v, z) != 0) {
       label = "bv.eq.low-zero";
-      out = A.mkBool(false);
+      out = M.mkBool(false);
       return true;
     }
   }
@@ -501,7 +501,7 @@ bool eqLinearTail(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
     unsigned z = std::min(zeroLowSum(M, A2, w), zeroLowSum(M, B2, w));
     if (z && modPow2(d, z) != 0) {
       label = "bv.eq.low-zero2";
-      out = A.mkBool(false);
+      out = M.mkBool(false);
       return true;
     }
   }
@@ -571,7 +571,7 @@ NodeId itePushBuild(Machine &M, NodeId l, NodeId r) {
     return branches(A.arg(r, 0), l, A.arg(r, 1), l, A.arg(r, 2));
   const int d = decideLeafPair(M, l, r);
   if (d >= 0)
-    return A.mkBool(d == 1);
+    return M.mkBool(d == 1);
   return M.mk(Op::Eq, {l, r});
 }
 
@@ -597,7 +597,7 @@ bool itePushBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   if (yes + no == 0)
     return false;
   if (yes == pairs.size() || no == pairs.size()) {
-    out = A.mkBool(yes != 0);
+    out = M.mkBool(yes != 0);
     return true;
   }
   out = itePushBuild(M, l, r);
@@ -892,6 +892,11 @@ struct TableBuilder {
     r.root = root;
     r.cls = cls;
     r.builtin = fn;
+    // every builtin of the slice reads a node it made only through the
+    // Machine's accessors (opOf, argsOf, numVal, mkBool), so it runs in dry
+    // mode as its own estimator (docs/design/Arena.md, "Dry-run
+    // estimators"); a builtin that does not must leave this null
+    r.estimate = estimateBuiltin;
     r.builtinName = bname;
     r.labels = std::move(labels);
     r.wake1 = wake1;

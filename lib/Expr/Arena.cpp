@@ -189,6 +189,13 @@ void Arena::unlinkEdge(uint32_t e) {
 //===----------------------------------------------------------------------===//
 
 Sort Arena::inferSort(Op op, llvm::ArrayRef<NodeId> as, uint64_t param) const {
+  llvm::SmallVector<Sort, 8> ss;
+  for (NodeId a : as)
+    ss.push_back(sort(a));
+  return inferSortOf(op, ss, param);
+}
+
+Sort Arena::inferSortOf(Op op, llvm::ArrayRef<Sort> as, uint64_t param) {
   switch (shapeOf(op)) {
   case Shape::Leaf:
     if (op == Op::True || op == Op::False)
@@ -204,18 +211,18 @@ Sort Arena::inferSort(Op op, llvm::ArrayRef<NodeId> as, uint64_t param) const {
   case Shape::Ite:
     if (as.size() != 3)
       return Sort::unknown();
-    return sort(as[1]).known() ? sort(as[1]) : sort(as[2]);
+    return as[1].known() ? as[1] : as[2];
   case Shape::BvSame:
-    for (NodeId a : as)
-      if (sort(a).known())
-        return sort(a);
+    for (Sort a : as)
+      if (a.known())
+        return a;
     return Sort::unknown();
   case Shape::Concat: {
     uint64_t w = 0;
-    for (NodeId a : as) {
-      if (!sort(a).isBv())
+    for (Sort a : as) {
+      if (!a.isBv())
         return Sort::unknown();
-      w += sort(a).width();
+      w += a.width();
     }
     return w && w < Sort::kOther ? Sort::bv(uint32_t(w)) : Sort::unknown();
   }
@@ -382,32 +389,56 @@ NodeId Arena::mkNumShared(const mpz_class &v, unsigned width) {
   return mkNumMode(v, width, /*shared=*/true);
 }
 
+bool Arena::numKey(const mpz_class &v, bool intern, uint64_t &param,
+                   uint8_t &flags) {
+  flags = 0;
+  if (v.sgn() >= 0 && mpz_fits_ulong_p(v.get_mpz_t())) {
+    param = v.get_ui();
+    return true;
+  }
+  size_t h = mpzHash(v);
+  uint32_t idx = kNil;
+  auto range = m_wideIndex.equal_range(h);
+  for (auto it = range.first; it != range.second; ++it)
+    if (m_wide[it->second] == v) {
+      idx = it->second;
+      break;
+    }
+  if (idx == kNil) {
+    if (!intern)
+      return false;
+    idx = uint32_t(m_wide.size());
+    m_wide.push_back(v);
+    m_wideIndex.emplace(h, idx);
+  }
+  param = idx;
+  flags = kWideNum;
+  return true;
+}
+
 NodeId Arena::mkNumMode(const mpz_class &v, unsigned width, bool shared) {
   if (width == 0)
     fatalArena("sort", "mkNum: width 0");
   uint64_t param;
-  uint8_t flags = 0;
-  if (v.sgn() >= 0 && mpz_fits_ulong_p(v.get_mpz_t())) {
-    param = v.get_ui();
-  } else {
-    size_t h = mpzHash(v);
-    uint32_t idx = kNil;
-    auto range = m_wideIndex.equal_range(h);
-    for (auto it = range.first; it != range.second; ++it)
-      if (m_wide[it->second] == v) {
-        idx = it->second;
-        break;
-      }
-    if (idx == kNil) {
-      idx = uint32_t(m_wide.size());
-      m_wide.push_back(v);
-      m_wideIndex.emplace(h, idx);
-    }
-    param = idx;
-    flags = kWideNum;
-  }
+  uint8_t flags;
+  numKey(v, /*intern=*/true, param, flags);
   return shared ? mkSharedRaw(Op::Num, Sort::bv(width), param, flags, {})
                 : mkRaw(Op::Num, Sort::bv(width), param, flags, {});
+}
+
+NodeId Arena::lookupNum(const mpz_class &v, unsigned width) {
+  if (width == 0)
+    fatalArena("sort", "lookupNum: width 0");
+  uint64_t param;
+  uint8_t flags;
+  if (!numKey(v, /*intern=*/false, param, flags))
+    return NodeId(); // a wide value no numeral ever had
+  return findShared(Op::Num, Sort::bv(width), param, flags, {});
+}
+
+NodeId Arena::lookupShared(Op op, Sort s, uint64_t param,
+                           llvm::ArrayRef<NodeId> as) {
+  return findShared(op, s, param, 0, as);
 }
 
 mpz_class Arena::numValue(NodeId n) const {
@@ -446,6 +477,7 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   }
   m_rank.push_back(rank);
   m_termKey.push_back(0); // computed on demand
+  m_coneDirty.push_back(1);
   if (m_spec) {
     m_flags[n] |= kTentative;
     m_spec->push_back(n);
@@ -474,8 +506,8 @@ void Arena::buildLeafIndex() {
   m_leavesBuilt = true;
 }
 
-NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
-                          llvm::ArrayRef<NodeId> as) {
+NodeId Arena::findShared(Op op, Sort s, uint64_t param, uint8_t keyFlags,
+                         llvm::ArrayRef<NodeId> as) {
   const uint32_t ks = keySort(op, s.raw);
   if (as.empty()) {
     if (!m_leavesBuilt)
@@ -492,11 +524,7 @@ NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
             (m_spec || !tentative(h)) && (!hit.valid() || h.v < hit.v))
           hit = h;
       }
-    if (hit.valid()) {
-      ++m_stats.shared;
-      return hit;
-    }
-    return mkRaw(op, s, param, keyFlags, as);
+    return hit;
   }
   // the users of the argument of least fanout (arguments are checked by
   // mkRaw on a miss; a hit needs them live, which a use list implies)
@@ -518,9 +546,15 @@ NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
     if (best == kNil || u.v < best)
       best = u.v;
   }
-  if (best != kNil) {
+  return best != kNil ? NodeId(best) : NodeId();
+}
+
+NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
+                          llvm::ArrayRef<NodeId> as) {
+  const NodeId hit = findShared(op, s, param, keyFlags, as);
+  if (hit.valid()) {
     ++m_stats.shared;
-    return NodeId(best);
+    return hit;
   }
   return mkRaw(op, s, param, keyFlags, as);
 }
@@ -713,6 +747,7 @@ void Arena::redirect(uint32_t from, uint32_t to,
     ++m_fanout[to];
     ++m_stats.patches;
     markStale(m_edgeUser[e].v);
+    markConeDirty(m_edgeUser[e].v);
     if (m_rank[m_edgeUser[e].v] <= rt)
       raise.push_back(m_edgeUser[e].v);
   }
@@ -736,6 +771,7 @@ void Arena::reserve(size_t nodes, size_t edges) {
   m_fanout.reserve(nodes);
   m_termKey.reserve(nodes);
   m_rank.reserve(nodes);
+  m_coneDirty.reserve(nodes);
   m_firstUse.reserve(nodes);
   m_edgeTarget.reserve(edges);
   m_edgeUser.reserve(edges);
@@ -1012,6 +1048,34 @@ uint64_t Arena::nodeTermHash(uint32_t n) const {
   return h ? h : 1; // 0 means stale
 }
 
+bool Arena::termKeyOfParts(Op op, Sort s, uint64_t param,
+                           llvm::ArrayRef<uint64_t> argKeys, uint64_t &key) {
+  if (op == Op::Atom || op == Op::Opaque || op == Op::Num)
+    return false;
+  // nodeTermHash's default case
+  uint64_t h = mix(0x7465726d6b657931ULL, uint64_t(op));
+  h = mix(h, s.raw);
+  h = mix(h, param);
+  h = mix(h, uint64_t(argKeys.size()));
+  for (uint64_t k : argKeys)
+    h = mix(h, k);
+  key = h ? h : 1;
+  return true;
+}
+
+int Arena::shallowCompareParts(Op op, Sort s, uint64_t param, uint32_t arity,
+                               NodeId b) const {
+  // shallowCompare's default case (op is not Atom, Opaque or Num)
+  auto cmp = [](auto x, auto y) { return x < y ? -1 : x > y ? 1 : 0; };
+  if (int c = cmp(uint8_t(op), uint8_t(m_op[b.v])))
+    return c;
+  if (int c = cmp(keySort(op, s.raw), keySort(op, m_sort[b.v])))
+    return c;
+  if (int c = cmp(param, m_param[b.v]))
+    return c;
+  return cmp(arity, m_arity[b.v]);
+}
+
 uint64_t Arena::computeTermKey(uint32_t n) const {
   // post-order over the stale part of n's cone: a cached key's arguments
   // are cached (markStale keeps that), so the walk stops at cached nodes
@@ -1033,6 +1097,42 @@ uint64_t Arena::computeTermKey(uint32_t n) const {
     stack.pop_back();
   }
   return m_termKey[n];
+}
+
+void Arena::markConeDirty(uint32_t u) {
+  if (m_coneDirty[u])
+    return;
+  llvm::SmallVector<uint32_t, 32> work{u};
+  m_coneDirty[u] = 1;
+  while (!work.empty()) {
+    const uint32_t m = work.pop_back_val();
+    for (uint32_t e = m_firstUse[m]; e != kNil; e = m_useNext[e]) {
+      const uint32_t x = m_edgeUser[e].v;
+      if (!m_coneDirty[x]) {
+        m_coneDirty[x] = 1;
+        work.push_back(x);
+      }
+    }
+  }
+}
+
+void Arena::cleanCone(NodeId n) {
+  if (!m_coneDirty[n.v])
+    return;
+  // post-order over the part that is not clean: a node is cleaned after its
+  // arguments (the invariant markConeDirty's early stop relies on)
+  llvm::SmallVector<std::pair<uint32_t, uint32_t>, 32> stack{{n.v, 0}};
+  while (!stack.empty()) {
+    auto &[m, i] = stack.back();
+    if (i < m_arity[m]) {
+      const uint32_t c = m_edgeTarget[m_argBegin[m] + i++].v;
+      if (m_coneDirty[c])
+        stack.push_back({c, 0}); // invalidates m, i
+      continue;
+    }
+    m_coneDirty[m] = 0;
+    stack.pop_back();
+  }
 }
 
 void Arena::markStale(uint32_t u) {

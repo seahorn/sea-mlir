@@ -57,6 +57,9 @@ public:
                     llvm::SmallVectorImpl<unsigned> &out) override;
   bool admit(const Arena &A, const RuleSet &rules,
              const CandidateView &c) override;
+  /// a cost-gated rule at a negative gain: never admitted (admit)
+  bool rejectsByGain(const RuleSet &rules, unsigned rule,
+                     int64_t gain) const override;
 
 private:
   PortScheduler m_port;

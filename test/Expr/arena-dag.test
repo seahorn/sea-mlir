@@ -4,12 +4,14 @@
 // one checker, unchanged, accepts the logs of the port, DAG-aware and
 // all-reject policies; all-reject leaves no e step and the exported query
 // equals the input; on the neutral family the DAG-aware policy's output is
-// the port's.
+// the port's. The dry-run estimators (docs/design/Arena.md, "Dry-run
+// estimators") take the same steps as building every candidate.
 RUN: sea-arena-dag-test | FileCheck %s --check-prefix=UNIT
 UNIT: test: families ok
 UNIT: test: fanout ok
 UNIT: test: groups ok
 UNIT: test: determinism ok
+UNIT: test: estimates ok
 UNIT: test: planted ok
 UNIT: failures: 0
 

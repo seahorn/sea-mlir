@@ -28,10 +28,18 @@ bool DagScheduler::admit(const Arena &A, const RuleSet &rules,
                          const CandidateView &c) {
   (void)A;
   // termination: the step lowers the potential (docs/design/Arena.md, "P4a",
-  // "Termination"); a cost-gated rule must not raise the cost either
-  if (!c.drops())
+  // "Termination"); a cost-gated rule must not raise the cost either. A
+  // bound view (rejectsByGain) has no potential: not admitted.
+  if (c.bound || !c.drops())
     return false;
   return rules.rules[c.rule].gate != Gate::CostGated || c.gain >= 0;
+}
+
+bool DagScheduler::rejectsByGain(const RuleSet &rules, unsigned rule,
+                                 int64_t gain) const {
+  // admit() takes a cost-gated candidate only at gain >= 0, and choose()
+  // and enough() take only admitted ones
+  return rules.rules[rule].gate == Gate::CostGated && gain < 0;
 }
 
 bool DagScheduler::enough(const Arena &A, const RuleSet &rules,

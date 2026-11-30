@@ -1681,7 +1681,9 @@ less the uses of the tentative nodes the commit drops; a node is freed when
 that reaches 0 and it is not the replacement. `mkShared` finds live nodes,
 so a reused node costs nothing. The speculation is then rejected; the
 chosen candidate is built again (deterministic) and committed, and the
-engine checks that the second build has the same gain. A group (several
+engine checks that the second build has the same gain. Most candidates are
+now costed without a build ("Dry-run estimators"); the shadow build is the
+fallback and the check. A group (several
 roots) is costed the same way with every root dereferenced at once.
 
 The cost is pluggable (`Rewriter::setCost`, additive per node). The
@@ -2128,8 +2130,9 @@ By the steps each run costed and rejected:
   ones where all users of one sum, one step each, pay; groups of steps
   with follow-up steps (the remaining runs above port) need lookahead or
   whole-query costing.
-- `mffc.users` builds every user's candidates once per group phase,
-  candidates the node pass already costed; no cache across phases.
+- `mffc.users` costs every user's candidates once per group phase,
+  candidates the node pass already costed; across phases a user's probes
+  are reused while valid ("Dry-run estimators").
 - Groups are pairs only, greedy by gain, one batch per phase; a group phase
   walks the whole cone.
 - No budget on the size of a speculative build (the `fan` exploration
@@ -2405,3 +2408,165 @@ Corpus sample (the 403 runs of "Structural order keys", both commits):
 - The 5 new runs above port are vcc default-mode runs where the port
   gained 1-4 with the rule and the DAG-aware policy did not take the steps
   (cost-gated, not examined); the DAG-aware cost there is unchanged.
+
+## Dry-run estimators
+
+Code: `Machine::dryBuild`, `PlanNode`, `DryReads`, `estimateProgram`,
+`estimateBuiltin` (`Machine.hh`, `ArenaMachine.cpp`), `Rewriter::dryShadow`,
+`costCandidate`, `computeProbes`, `Arena::lookupShared`, `lookupNum`,
+`coneClean` / `cleanCone`, `termKeyOfParts`. Tests: `sea-arena-dag-test`
+(`estimates`), `sea-arena-test` (`lookup-cone`).
+
+The DAG-aware policy costed every candidate by building it in a
+speculation and walking the result (shadow build), and recomputed every
+`mffc.users` probe in every group phase. A candidate is now costed without
+a build, and only the winner is built.
+
+### Estimators
+
+Each rule-table entry has an `estimate` (`RuleDef::estimate`), the
+rule's builder run in dry mode:
+
+- A program: the interpreter in count mode (`estimateProgram`). The match
+  is replayed from the advice; `mk`, `mknum` and `mkbool` look the node up
+  (`Arena::lookupShared`, the search of `mkShared` without the make) and,
+  if it does not exist, plan it: a `PlanNode` (operator, sort, parameter,
+  arguments that are arena or planned nodes, rank as `mk` gives it), with
+  a planned-node id above the arena's. A node planned twice in one run is
+  one planned node, as `mkShared` finds the tentative node it made.
+- A builtin: its own code in dry mode (`estimateBuiltin`). Every builtin of
+  the slice reads a node it made only through the Machine (`opOf`,
+  `argsOf`, `numVal`, `sortOf`, `mkBool`; `zeroLow` of a planned sum,
+  `numVal` of a planned numeral), so the same code is its estimator: the
+  rule-specific analysis (flatten, fold, sort, cancellation, orientation)
+  runs once, and its result is planned instead of made. A builtin that
+  does not keep to this leaves `estimate` null.
+- The group rules (`add.extract`, the `mffc.users` group's commit) have
+  none: they are built and shadow-costed as before.
+
+A dry run gives up (and the candidate is built) when it needs what a
+planned node does not have: a term comparison that the top level does not
+decide (equal term keys: `termLess` would compare the structure, or tie by
+id), or a sort that cannot be inferred (the build then stops with
+`arena.sort`). The term order of a planned node is its shallow part
+(operator, sort, parameter, arity) and its term key, computed from its
+parts (`Arena::termKeyOfParts`), as `termCompare` does for a tentative
+node.
+
+`Rewriter::dryShadow` is `shadow` over the plan: the kept planned nodes
+play the tentative nodes. An arena node's fanout does not count planned
+users, so where `shadow` subtracts the uses of the dropped tentative nodes,
+`dryShadow` adds those of the kept planned ones; the users of a root
+include the kept planned nodes over it. The cost of a planned node is the
+cost function's shape form (`ShapeCost`: operator, sort, arity;
+`adderShapeCost` for `adderCost`). A cost given without one disables the
+estimators (the planted non-additive cost of the tests reads fanout).
+
+What the policy relies on: the estimate is the shadow build's view, every
+component (gain, freed and new cost, components 1-8, ranks known, order).
+By construction: the dry run executes the builder's code with the same
+inputs; a lookup returns what `mkShared` would return, so the plan is the
+set of tentative nodes the build would make; `dryShadow` computes the same
+sums. Checked: the winner is built and shadow-costed before its commit,
+always, and a different view stops with `arena.estimate`; under
+`--arena-check-gain` every estimated candidate is also built and compared
+(label, witness, view, probe fanouts).
+
+### Bound
+
+`Scheduler::rejectsByGain(rule, gain)`: the policy never takes a
+single-root candidate of that rule at that gain. `DagScheduler` says so for
+a cost-gated rule at a negative gain (its `admit`). `dryShadow` computes
+the gain first (the new cone and the trial dereference); when the policy
+rejects it there, the view is marked `bound` and the rest (fanout
+components, nest, ranks, order) is skipped. A bound view is never admitted,
+and a policy that chooses one stops with `arena.scheduler`. The decision is
+unchanged: such a candidate was inadmissible with the full view as well,
+`enough()` and `choose()` read only admitted views, and the index order of
+the others is kept (the view stays in the list). Check mode: the build's
+gain is the bound view's, and the policy rejects it at that gain.
+`rule-no-drop` no longer counts bound views (it did count them as
+costed candidates whose potential did not drop, when it did not).
+
+### Same decisions
+
+Besides the views, a costing can influence later decisions only through
+what it leaves in the arena. A dry run leaves none of:
+
+- node ids: a rejected speculation used ids, a dry run uses none. Every
+  order that reads ids reads the order of two live nodes (queue ties,
+  `termLess` ties, the `mkShared` hit, the `hashcons` survivor), and ids
+  of live nodes keep their creation order;
+- fanout events: a speculation's kills raise none;
+- term keys: the cache's state decides stale events (a key read since the
+  last patch is reported once). The dry run executes the build's code, so
+  it reads the same keys (a planned node's key reads its arguments' keys,
+  as the tentative node's key does). A bound view skips the order part:
+  that part reads the keys of the kept nodes' arguments and of the freed
+  nodes, which lie in the root's cone (current: `tryRules` reads the root's
+  key) or are nodes the build found, whose keys an AC right-hand side
+  already read (`mk` orders a binary AC node);
+- sorts resolved on demand: the dry `mk` resolves the same ones;
+- wide numerals: the build interns a value in `m_wide`, a lookup does not
+  (an index into a table, compared only for equality).
+
+`sea-arena-dag-test` runs the policy with and without the estimators
+(`Rewriter::setEstimates`) on 14 families: the same Expr, the same log up
+to the node ids, the same firings, fewer nodes made. On corpus query dumps
+the logs are the same up to node ids (gate plan).
+
+### Probe cache
+
+An `mffc.users` probe (a user's candidates, each with its gain and the
+fanout it leaves to the user's shared sums) is kept across group phases
+and reused while valid:
+
+- the user is cone-clean (`Arena::coneClean`): no argument edge in its cone
+  was patched since the probe. A patch marks the patched user and every
+  user above it, stopping at a marked node; `cleanCone` clears a node only
+  after its arguments, which keeps "a clean node's arguments are clean";
+- what the probe read beyond its cone's structure is the same
+  (`DryReads::valid`): every fanout read, every lookup (run again: a
+  fanout does not tell, since a re-sort replaces a user of the arguments
+  by another), and the users of a root whose users' operators were read;
+- every candidate was estimated (a built one read what no record holds).
+
+Term keys: a reused probe would have read the same keys again, all current
+(the cone is unpatched, and a node found by a lookup has the same
+arguments, since the lookup finds it again), so skipping it changes no
+stale event. Check mode recomputes every reused probe and stops with
+`arena.probe-cache` if it differs.
+
+### Coverage and results
+
+Counters: `arena.estimate: <rule> estimated= bound= fallback=` and
+`arena.probes: computed= reused= estimate-checks=` (sea-rewrite-bench,
+`sea-vc --x-arena-compare`). On the slow firedancer and stellar queries
+every single-root candidate is estimated (no fallback); `bv.eq.linear` is
+mostly bound (cost-gated, negative gain). Probes are reused about half the
+time; most invalidations are patches in the user's cone.
+
+The DAG-aware rewrite time drops by about a tenth to a fifth on the
+largest queries, not by the factor the shadow builds seemed to cost. A
+profile of the DAG-aware run (firedancer `txn-reach-v1`) puts the
+speculation, its nodes and the shadow walk at about a fifth of the rewrite
+time; the rest is the rules' own analysis, which an estimator runs as
+well, and the group phases. The policy runs that analysis about 3.5 times
+as often as the port (rule attempts, wake-ups 5x): a candidate it rejects
+leaves the node in place, and every change below wakes it again (stale
+events). On that query about four in five re-costings of a node came
+after its arguments' term keys had changed and gave the views of its
+previous costing. That is
+the cost to address next (open).
+
+### Open
+
+- Re-costing after changes below that leave the views the same: the main
+  cost of the DAG-aware policy over the port (above).
+- The probe cache invalidates on any patch in the user's cone; a narrower
+  read set (the nodes a probe compares and walks) would keep more probes,
+  but the term keys of the arguments change with any patch below them.
+- Groups (`add.extract`, the `mffc.users` commit) are built and
+  shadow-costed.
+- A dry run gives up on a term comparison that equal keys leave open; not
+  met on the queries measured.

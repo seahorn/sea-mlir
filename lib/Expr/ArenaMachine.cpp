@@ -17,6 +17,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <cstring>
 #include <set>
 #include <unordered_map>
 
@@ -227,6 +228,9 @@ void RuleSet::finish() {
     }
     if (r.code.empty() || r.code.back().code != Code::Result)
       fatalArena("rule", r.name + ": a program must end with result");
+    // a program's right-hand side is mk / mknum / mkbool / result only (the
+    // strata check below): the interpreter's count mode estimates it
+    r.estimate = estimateProgram;
     // registers, strata, depth and wake entries
     int depth[Machine::kNodeRegs], ldepth[Machine::kListRegs];
     int parent[Machine::kNodeRegs], lsrc[Machine::kListRegs];
@@ -457,6 +461,8 @@ std::string RuleSet::hash() const {
 //===----------------------------------------------------------------------===//
 
 Sort Machine::sortOf(NodeId n) {
+  if (planned(n))
+    return planNode(n).sort;
   Sort s = m_A.sort(n);
   if (!s.known() && m_resolve)
     s = m_resolve(n);
@@ -464,6 +470,12 @@ Sort Machine::sortOf(NodeId n) {
 }
 
 bool Machine::numVal(NodeId n, mpz_class &v) {
+  if (planned(n)) {
+    if (planNode(n).op != Op::Num)
+      return false;
+    v = planNode(n).num;
+    return true;
+  }
   if (m_A.op(n) != Op::Num)
     return false;
   v = modPow2(m_A.numValue(n), m_A.sort(n).width());
@@ -472,6 +484,46 @@ bool Machine::numVal(NodeId n, mpz_class &v) {
 
 NodeId Machine::mk(Op op, llvm::ArrayRef<NodeId> args, uint64_t param,
                    unsigned width) {
+  if (m_dry) {
+    // the sort as the build infers it (unknown argument sorts resolved only
+    // when the arguments' sorts as recorded do not decide, as below)
+    PlanNode p;
+    p.op = op;
+    p.param = param;
+    p.args.assign(args.begin(), args.end());
+    bool anyPlanned = false;
+    llvm::SmallVector<Sort, 8> ss;
+    auto sorts = [&](bool resolve) {
+      ss.clear();
+      for (NodeId a : args)
+        ss.push_back(planned(a) ? planNode(a).sort
+                     : resolve  ? sortOf(a)
+                                : m_A.sort(a));
+    };
+    for (NodeId a : args)
+      anyPlanned |= planned(a);
+    if (op == Op::ZExt || op == Op::SExt) {
+      p.sort = Sort::bv(width);
+    } else {
+      sorts(false);
+      p.sort = Arena::inferSortOf(op, ss, param);
+      if (!p.sort.known()) {
+        sorts(true);
+        p.sort = Arena::inferSortOf(op, ss, param);
+      }
+      if (!p.sort.known())
+        dryGiveUp(); // the build stops with arena.sort
+    }
+    NodeId hit;
+    if (!anyPlanned && p.sort.known()) {
+      hit = m_A.lookupShared(op, p.sort, param, args);
+      // whether it exists: looked up again to validate (a fanout does not
+      // tell: a re-sort replaces a user of the arguments by another)
+      if (m_reads)
+        m_reads->apps.push_back({op, p.sort, param, p.args, hit});
+    }
+    return lookupOrPlan(std::move(p), hit);
+  }
   if (op == Op::ZExt || op == Op::SExt)
     return m_A.mkShared(op, Sort::bv(width), 0, args);
   Sort s = m_A.inferSort(op, args, param);
@@ -486,7 +538,199 @@ NodeId Machine::mk(Op op, llvm::ArrayRef<NodeId> args, uint64_t param,
 }
 
 NodeId Machine::mkNum(const mpz_class &v, unsigned w) {
+  if (m_dry) {
+    PlanNode p;
+    p.op = Op::Num;
+    p.sort = Sort::bv(w);
+    p.num = modPow2(v, w);
+    const NodeId hit = m_A.lookupNum(p.num, w);
+    if (m_reads)
+      m_reads->leaves.push_back({Op::Num, w, p.num, hit});
+    return lookupOrPlan(std::move(p), hit);
+  }
   return m_A.mkNumShared(modPow2(v, w), w);
+}
+
+NodeId Machine::mkBool(bool b) {
+  if (m_dry) {
+    PlanNode p;
+    p.op = b ? Op::True : Op::False;
+    p.sort = Sort::boolean();
+    const NodeId hit = m_A.lookupShared(p.op, p.sort, 0, {});
+    if (m_reads)
+      m_reads->leaves.push_back({p.op, 0, mpz_class(0L), hit});
+    return lookupOrPlan(std::move(p), hit);
+  }
+  return m_A.mkBool(b);
+}
+
+NodeId Machine::lookupOrPlan(PlanNode &&p, NodeId hit) {
+  if (hit.valid())
+    return hit;
+  // a node planned earlier in the run (the build's mkShared finds the
+  // tentative node it made)
+  for (size_t i = 0; i < m_plan.size(); ++i) {
+    const PlanNode &q = m_plan[i];
+    if (q.op == p.op && q.sort == p.sort && q.param == p.param &&
+        q.args == p.args && (p.op != Op::Num || q.num == p.num))
+      return NodeId(kPlanBase + uint32_t(i));
+  }
+  uint32_t rank = 0;
+  for (NodeId a : p.args)
+    rank = std::max(rank, rankOf(a) + 1);
+  p.rank = rank;
+  m_plan.push_back(std::move(p));
+  return NodeId(kPlanBase + uint32_t(m_plan.size() - 1));
+}
+
+uint32_t Machine::fanoutOf(NodeId n) {
+  const uint32_t f = m_A.fanout(n);
+  if (m_reads)
+    m_reads->fanouts.push_back({n.v, f});
+  return f;
+}
+
+bool Machine::keyDry(NodeId n, uint64_t &k) {
+  if (!planned(n)) {
+    k = m_A.termKey(n);
+    return true;
+  }
+  if (planNode(n).key) {
+    k = planNode(n).key;
+    return true;
+  }
+  llvm::SmallVector<uint64_t, 4> ks;
+  for (NodeId a : planNode(n).args) {
+    uint64_t ka;
+    if (!keyDry(a, ka))
+      return false;
+    ks.push_back(ka);
+  }
+  const PlanNode &p = planNode(n);
+  if (!Arena::termKeyOfParts(p.op, p.sort, p.param, ks, k))
+    return false;
+  m_plan[n.v - kPlanBase].key = k;
+  return true;
+}
+
+bool Machine::orderLessDry(NodeId x, NodeId y) {
+  const bool nx = opOf(x) == Op::Num, ny = opOf(y) == Op::Num;
+  if (nx || ny)
+    return !nx && ny;
+  if (!planned(x) && !planned(y))
+    return m_A.termLess(x, y);
+  // termCompare's top level: the shallow parts, then the term keys (a
+  // planned node is no Atom, Opaque or Num: termKeyOfParts says so)
+  auto cmp = [](auto a, auto b) { return a < b ? -1 : a > b ? 1 : 0; };
+  int c;
+  if (planned(x) && planned(y)) {
+    const PlanNode &p = planNode(x), &q = planNode(y);
+    c = cmp(uint8_t(p.op), uint8_t(q.op));
+    if (!c)
+      c = cmp(p.sort.raw, q.sort.raw);
+    if (!c)
+      c = cmp(p.param, q.param);
+    if (!c)
+      c = cmp(p.args.size(), q.args.size());
+  } else {
+    const NodeId pn = planned(x) ? x : y, rn = planned(x) ? y : x;
+    const PlanNode &p = planNode(pn);
+    c = m_A.shallowCompareParts(p.op, p.sort, p.param, uint32_t(p.args.size()),
+                                rn);
+    if (pn != x)
+      c = -c;
+  }
+  uint64_t kx = 0, ky = 0;
+  if (!keyDry(x, kx) || !keyDry(y, ky)) {
+    dryGiveUp();
+    return false;
+  }
+  if (c)
+    return c < 0;
+  if (kx != ky)
+    return kx < ky;
+  dryGiveUp(); // termLess would compare the structure, or tie by id
+  return false;
+}
+
+bool Machine::dryBuild(const RuleDef &r, Candidate &c, NodeId &out,
+                       const char *&label, DryReads *reads, bool &unsupported) {
+  unsupported = true;
+  if (!r.estimate || m_A.size() >= kPlanBase)
+    return false;
+  label = r.name.c_str();
+  m_dry = true;
+  m_dryFail = false;
+  m_plan.clear();
+  m_reads = reads;
+  out = NodeId();
+  const bool built = r.estimate(*this, r, c, out, label);
+  m_dry = false;
+  m_reads = nullptr;
+  const bool failed = m_dryFail;
+  m_dryFail = false;
+  if (failed)
+    return false;
+  unsupported = false;
+  return built;
+}
+
+bool estimateProgram(Machine &M, const RuleDef &r, Candidate &c, NodeId &out,
+                     const char *&label) {
+  label = r.name.c_str();
+  for (unsigned k = 0; k < Machine::kNodeRegs; ++k)
+    M.m_n[k] = NodeId();
+  M.m_n[0] = c.root;
+  M.m_rule = &r;
+  M.m_f = &c.rec;
+  M.m_build = true;
+  M.m_advPos = 0;
+  M.m_out = NodeId();
+  if (!M.exec(0)) {
+    if (M.dryFailed())
+      return false;
+    fatalArena("rule", r.name + ": a candidate does not replay its match");
+  }
+  out = M.m_out;
+  return true;
+}
+
+bool estimateBuiltin(Machine &M, const RuleDef &r, Candidate &c, NodeId &out,
+                     const char *&label) {
+  return r.builtin(M, c.root, out, c.rec, label);
+}
+
+bool DryReads::valid(Arena &A) const {
+  for (auto [n, f] : fanouts)
+    if (!A.alive(NodeId(n)) || A.fanout(NodeId(n)) != f)
+      return false;
+  for (const App &a : apps) {
+    for (NodeId x : a.args)
+      if (!A.alive(x)) // (lookupShared needs live arguments)
+        return false;
+    if (A.lookupShared(a.op, a.sort, a.param, a.args) != a.hit)
+      return false;
+  }
+  for (const Leaf &l : leaves) {
+    const NodeId hit = l.op == Op::Num
+                           ? A.lookupNum(l.v, l.width)
+                           : A.lookupShared(l.op, Sort::boolean(), 0, {});
+    if (hit != l.hit)
+      return false;
+  }
+  for (const auto &[n, us] : users) {
+    if (!A.alive(NodeId(n)))
+      return false;
+    std::vector<uint32_t> now;
+    for (auto [u, slot] : A.users(NodeId(n))) {
+      (void)slot;
+      now.push_back(u.v);
+    }
+    std::sort(now.begin(), now.end());
+    if (now != us)
+      return false;
+  }
+  return true;
 }
 
 bool Machine::match(const RuleDef &r, NodeId root, Candidate &c) {
@@ -714,8 +958,11 @@ bool Machine::exec(size_t pc) {
       // a numeral last), so a right-hand side meets the normal form of its
       // AC node when one exists; the checker's mk finds either order
       if (opInfo(I.op).ac && args.size() == 2 &&
-          orderLess(m_A, args[1], args[0]))
+          (m_dry ? orderLessDry(args[1], args[0])
+                 : orderLess(m_A, args[1], args[0])))
         std::swap(args[0], args[1]);
+      if (m_dry && m_dryFail)
+        return false;
       uint64_t param = 0, hi = 0, lo = 0, w = 0;
       if (I.op == Op::Extract) {
         if (I.params.size() != 2 || !small(m_i[I.params[0]], hi) ||
@@ -737,7 +984,7 @@ bool Machine::exec(size_t pc) {
       break;
     }
     case Code::MkBool:
-      m_n[x[0]] = m_A.mkBool(I.imm != 0);
+      m_n[x[0]] = mkBool(I.imm != 0);
       break;
     case Code::Result:
       m_out = m_n[x[0]];
@@ -922,17 +1169,65 @@ uint64_t nestOf(const Arena &A, NodeId v) {
   return k;
 }
 
-/// a node's part of the potential's order component
-uint64_t orderOf(const Arena &A, NodeId v) {
+/// accessors of the order component over arena nodes
+struct ArenaAcc {
+  const Arena &A;
+  Op op(NodeId x) const { return A.op(x); }
+  llvm::ArrayRef<NodeId> args(NodeId x) const { return A.args(x); }
+  mpz_class numValue(NodeId x) const { return A.numValue(x); }
+  Sort sort(NodeId x) const { return A.sort(x); }
+  bool less(NodeId x, NodeId y) { return orderLess(A, x, y); }
+  bool swap(llvm::ArrayRef<NodeId> l, llvm::ArrayRef<NodeId> r,
+            const mpz_class &cl, const mpz_class &cr, unsigned w) {
+    return linearSwap(A, l, r, cl, cr, w);
+  }
+  bool failed() const { return false; }
+};
+/// ... over arena and planned nodes (a dry run's plan): fails on the term
+/// order of a planned node
+struct DryAcc {
+  Machine &M;
+  bool fail = false;
+  Op op(NodeId x) const { return M.opOf(x); }
+  llvm::ArrayRef<NodeId> args(NodeId x) const { return M.argsOf(x); }
+  mpz_class numValue(NodeId x) const {
+    return M.planned(x) ? M.planNode(x).num : M.arena().numValue(x);
+  }
+  Sort sort(NodeId x) const { return M.sortOf(x); }
+  bool less(NodeId x, NodeId y) {
+    if (!M.planned(x) && !M.planned(y))
+      return orderLess(M.arena(), x, y);
+    const bool r = M.orderLessDry(x, y);
+    if (M.dryFailed())
+      fail = true;
+    return r;
+  }
+  bool swap(llvm::ArrayRef<NodeId> l, llvm::ArrayRef<NodeId> r,
+            const mpz_class &cl, const mpz_class &cr, unsigned w) {
+    for (llvm::ArrayRef<NodeId> t : {l, r})
+      for (NodeId x : t)
+        if (M.planned(x)) {
+          fail = true;
+          return false;
+        }
+    return linearSwap(M.arena(), l, r, cl, cr, w);
+  }
+  bool failed() const { return fail; }
+};
+
+/// a node's part of the potential's order component (\p A's failed(): it
+/// needs the term order of a planned node)
+template <class Acc>
+uint64_t orderOfT(Acc &A, NodeId v) {
   const Op op = A.op(v);
   uint64_t m = 0;
-  auto less = [&](NodeId x, NodeId y) { return orderLess(A, x, y); };
+  auto less = [&](NodeId x, NodeId y) { return A.less(x, y); };
   if (opInfo(op).ac) {
     auto as = A.args(v);
     for (size_t i = 1; i < as.size(); ++i)
       if (less(as[i], as[i - 1]))
         ++m;
-  } else if (op == Op::Eq && A.arity(v) == 2) {
+  } else if (op == Op::Eq && A.args(v).size() == 2) {
     // bv.eq.order puts the side that comes first in the order on the left;
     // bv.eq.linear, with terms on both sides, puts the constant on the left
     // and orients by linearSwap (a constant on the left only: in order),
@@ -951,7 +1246,7 @@ uint64_t orderOf(const Arena &A, NodeId v) {
       }
       sortByRuns(t, less);
     };
-    const NodeId a = A.arg(v, 0), b = A.arg(v, 1);
+    const NodeId a = A.args(v)[0], b = A.args(v)[1];
     const Sort s = A.sort(a);
     const bool linear = A.op(a) == Op::BAdd || A.op(b) == Op::BAdd ||
                         A.op(a) == Op::Num || A.op(b) == Op::Num;
@@ -960,11 +1255,17 @@ uint64_t orderOf(const Arena &A, NodeId v) {
     terms(a, l, cl);
     terms(b, r, cr);
     if (linear && s.isBv() && !l.empty() && !r.empty())
-      m += linearSwap(A, l, r, cl, cr, s.width()) || cr != 0;
+      m += A.swap(l, r, cl, cr, s.width()) || cr != 0;
     else if (!linear || r.empty() != l.empty())
       m += l.empty() || (!linear && less(b, a));
   }
   return m;
+}
+
+/// a node's part of the potential's order component
+uint64_t orderOf(const Arena &A, NodeId v) {
+  ArenaAcc acc{A};
+  return orderOfT(acc, v);
 }
 
 /// the potential's part of one node, but the fanout components
@@ -977,12 +1278,16 @@ void scalarsOf(const Arena &A, NodeId v, int64_t sign, PotentialDelta &d) {
   d.nest += sign * int64_t(nestOf(A, v));
 }
 
-/// the fanout components' part of a node of fanout \p k
+/// the fanout components' part of a node of operator \p op and fanout \p k
+int64_t sharedRefsOf(Op op, int64_t k) {
+  return op == Op::BAdd && k > 1 ? k : 0;
+}
+int64_t negRefsOf(Op op, int64_t k) { return op == Op::Not ? k : 0; }
 int64_t sharedRefsOf(const Arena &A, NodeId v, int64_t k) {
-  return A.op(v) == Op::BAdd && k > 1 ? k : 0;
+  return sharedRefsOf(A.op(v), k);
 }
 int64_t negRefsOf(const Arena &A, NodeId v, int64_t k) {
-  return A.op(v) == Op::Not ? k : 0;
+  return negRefsOf(A.op(v), k);
 }
 } // namespace
 
@@ -1161,6 +1466,290 @@ CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
   return v;
 }
 
+bool Rewriter::dryShadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
+                         int rule, CandidateView &v,
+                         llvm::ArrayRef<NodeId> probes,
+                         llvm::SmallVectorImpl<int64_t> *probeAfter,
+                         DryReads *reads) {
+  // shadow() over the plan: a planned node plays the tentative node the
+  // build would have made (the build's mkShared finds what lookupShared
+  // finds, so the plan is exactly the tentative nodes); an arena node's
+  // fanout does not count planned users, so where shadow subtracts the
+  // tentative uses this adds the kept planned ones. The two are kept
+  // parallel; the check mode compares them on every candidate.
+  v = CandidateView();
+  PotentialDelta &d = v.delta;
+  const std::vector<PlanNode> &plan = m_M.plan();
+  auto pidx = [&](NodeId x) { return x.v - Machine::kPlanBase; };
+  auto fan = [&](NodeId x) -> int64_t {
+    const uint32_t f = m_A.fanout(x);
+    if (reads)
+      reads->fanouts.push_back({x.v, f});
+    return f;
+  };
+  // the new cone: the planned nodes reachable from the replacements
+  llvm::SmallVector<uint8_t, 8> isKept(plan.size(), 0);
+  llvm::SmallVector<NodeId, 8> kept, stack;
+  for (NodeId o : outs)
+    if (m_M.planned(o))
+      stack.push_back(o);
+  while (!stack.empty()) {
+    const NodeId x = stack.pop_back_val();
+    if (isKept[pidx(x)])
+      continue;
+    isKept[pidx(x)] = 1;
+    kept.push_back(x);
+    const PlanNode &p = plan[pidx(x)];
+    v.newCost += m_shapeCost(p.op, p.sort, unsigned(p.args.size()));
+    d.elim += elimOp(p.op);
+    if (!p.args.empty())
+      ++d.ops;
+    else
+      ++d.leaves;
+    if (opInfo(p.op).ac || p.op == Op::Concat)
+      for (NodeId a : p.args)
+        d.nest += m_M.opOf(a) == p.op;
+    d.ranks += p.rank;
+    for (NodeId a : p.args)
+      if (m_M.planned(a))
+        stack.push_back(a);
+  }
+  // the kept planned nodes' uses of every node
+  llvm::SmallDenseMap<uint32_t, int64_t, 16> keptIn;
+  for (NodeId x : kept)
+    for (NodeId a : plan[pidx(x)].args)
+      ++keptIn[a.v];
+  auto lookup = [](const llvm::SmallDenseMap<uint32_t, int64_t, 16> &m,
+                   NodeId x) {
+    auto it = m.find(x.v);
+    return it == m.end() ? int64_t(0) : it->second;
+  };
+  // fanout after the commit of an arena node: its fanout, plus the kept
+  // planned uses, less the uses of the nodes it frees
+  llvm::SmallDenseMap<uint32_t, int64_t, 16> eff;
+  auto effOf = [&](NodeId x) -> int64_t & {
+    auto it = eff.find(x.v);
+    if (it == eff.end())
+      it = eff.insert({x.v, fan(x) + lookup(keptIn, x)}).first;
+    return it->second;
+  };
+  // trial dereference from the replaced nodes
+  llvm::SmallDenseSet<uint32_t, 16> freed, keep;
+  for (NodeId o : outs)
+    keep.insert(o.v);
+  for (NodeId a : as)
+    if (freed.insert(a.v).second)
+      stack.push_back(a);
+  while (!stack.empty()) {
+    const NodeId x = stack.pop_back_val();
+    v.freedCost += m_cost(m_A, x);
+    scalarsOf(m_A, x, -1, d);
+    d.ranks -= m_A.rank(x);
+    for (NodeId a : m_A.args(x)) {
+      int64_t &f = --effOf(a);
+      if (f == 0 && !keep.count(a.v) && freed.insert(a.v).second)
+        stack.push_back(a);
+    }
+  }
+  v.gain = int64_t(v.freedCost) - int64_t(v.newCost);
+  d.cost = -v.gain;
+  v.rank = m_A.rank(as.front());
+  v.termKey = m_A.termKey(as.front());
+  v.roots = unsigned(as.size());
+  if (rule >= 0 && m_sched.rejectsByGain(m_rules, unsigned(rule), v.gain)) {
+    // the policy never takes it at this gain: the rest is not needed (it
+    // reads only term keys the build has read, or keys in the root's cone,
+    // which tryRules made current; skipping it changes no stale event)
+    v.bound = true;
+    v.freedCost = v.newCost = 0;
+    d = PotentialDelta();
+    d.cost = -v.gain;
+    return true;
+  }
+  // the fanout components: a root's uses move to its replacement
+  llvm::SmallDenseMap<uint32_t, int64_t, 16> moved;
+  for (size_t i = 0; i < as.size(); ++i)
+    moved[outs[i].v] += effOf(as[i]);
+  if (probeAfter)
+    for (NodeId p : probes)
+      probeAfter->push_back(freed.count(p.v) ? 0 : effOf(p) + lookup(moved, p));
+  llvm::SmallDenseSet<uint32_t, 32> touched;
+  for (NodeId x : kept) {
+    touched.insert(x.v);
+    for (NodeId a : plan[pidx(x)].args)
+      touched.insert(a.v);
+  }
+  for (uint32_t x : freed) {
+    touched.insert(x);
+    for (NodeId a : m_A.args(NodeId(x)))
+      touched.insert(a.v);
+  }
+  for (NodeId o : outs)
+    touched.insert(o.v);
+  for (uint32_t id : touched) {
+    const NodeId x(id);
+    const bool pl = m_M.planned(x);
+    if (pl && !isKept[pidx(x)])
+      continue;
+    const int64_t fb = pl ? 0 : fan(x);
+    const int64_t fa = freed.count(id) ? 0
+                       : pl            ? lookup(keptIn, x) + lookup(moved, x)
+                                       : effOf(x) + lookup(moved, x);
+    const Op o = m_M.opOf(x);
+    d.sharedRefs += sharedRefsOf(o, fa) - sharedRefsOf(o, fb);
+    d.negRefs += negRefsOf(o, fa) - negRefsOf(o, fb);
+  }
+  // nest of the users of a root (arena users and kept planned ones): their
+  // argument becomes the replacement
+  for (size_t i = 0; i < as.size(); ++i) {
+    const Op oa = m_A.op(as[i]), oo = m_M.opOf(outs[i]);
+    if (oa == oo)
+      continue;
+    auto count = [&](Op ou) {
+      if (opInfo(ou).ac || ou == Op::Concat)
+        d.nest += int64_t(oo == ou) - int64_t(oa == ou);
+    };
+    std::vector<uint32_t> us;
+    for (auto [u, slot] : m_A.users(as[i])) {
+      (void)slot;
+      us.push_back(u.v);
+      if (!freed.count(u.v))
+        count(m_A.op(u));
+    }
+    for (NodeId x : kept)
+      for (NodeId a : plan[pidx(x)].args)
+        if (a == as[i])
+          count(plan[pidx(x)].op);
+    if (reads) {
+      std::sort(us.begin(), us.end());
+      reads->users.push_back({as[i].v, std::move(us)});
+    }
+  }
+  for (size_t i = 0; i < as.size(); ++i)
+    if (m_M.rankOf(outs[i]) > m_A.rank(as[i]))
+      d.ranksKnown = false;
+  if (as.size() == 1 && d.ranksKnown) {
+    // as in shadow: the kept nodes first, then the freed ones (the same
+    // term keys read in the same order)
+    DryAcc acc{m_M};
+    std::map<uint32_t, int64_t> byRank;
+    for (NodeId x : kept) {
+      byRank[plan[pidx(x)].rank] += int64_t(orderOfT(acc, x));
+      if (acc.failed())
+        return false;
+    }
+    for (uint32_t x : freed)
+      byRank[m_A.rank(NodeId(x))] -= int64_t(orderOf(m_A, NodeId(x)));
+    for (auto [r, k] : byRank) {
+      (void)r;
+      if (k) {
+        d.order = k < 0 ? -1 : 1;
+        break;
+      }
+    }
+  }
+  return true;
+}
+
+namespace {
+bool sameView(const CandidateView &a, const CandidateView &b) {
+  return a.gain == b.gain && a.freedCost == b.freedCost &&
+         a.newCost == b.newCost && a.delta.sameScalars(b.delta) &&
+         a.delta.ranksKnown == b.delta.ranksKnown &&
+         a.delta.ranks == b.delta.ranks && a.delta.order == b.delta.order;
+}
+} // namespace
+
+bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
+                             CandidateView &v, const char *&label,
+                             llvm::ArrayRef<NodeId> probes,
+                             llvm::SmallVectorImpl<int64_t> *probeAfter,
+                             DryReads *reads, bool *estimated) {
+  const RuleDef &r = m_rules.rules[ri];
+  if (estimated)
+    *estimated = false;
+  const NodeId as[] = {n};
+  // the shadow build: in a speculation, rejected
+  auto build = [&](Candidate &cb, CandidateView &vb, const char *&lb,
+                   llvm::SmallVectorImpl<int64_t> *after) {
+    NodeId out;
+    const uint32_t before = m_A.size();
+    Arena::Speculation spec(m_A);
+    const bool built = m_M.build(r, cb, out, lb);
+    if (!built || !out.valid() || out == n) {
+      spec.reject();
+      return false;
+    }
+    const NodeId outs[] = {out};
+    vb = shadow(as, outs, before, probes, after);
+    vb.rule = ri;
+    spec.reject();
+    return true;
+  };
+  if (m_estimates && m_shapeCost && r.estimate) {
+    Candidate dc = c; // a builtin appends its witness
+    NodeId out;
+    bool unsupported = true;
+    const bool built = m_M.dryBuild(r, dc, out, label, reads, unsupported);
+    const size_t mark = probeAfter ? probeAfter->size() : 0;
+    bool ok = !unsupported;
+    const bool idle = ok && (!built || !out.valid() || out == n);
+    if (ok && !idle) {
+      const NodeId outs[] = {out};
+      ok = dryShadow(as, outs, bound ? int(ri) : -1, v, probes, probeAfter,
+                     reads);
+      v.rule = ri;
+    }
+    if (ok) {
+      if (estimated)
+        *estimated = true;
+      if (!idle)
+        ++(v.bound ? m_stats.perRuleBound : m_stats.perRuleEstimated)[r.name];
+      if (m_checkGain) {
+        // the estimate against the shadow build
+        ++m_stats.estimateChecks;
+        Candidate cc = c;
+        CandidateView x;
+        const char *lx = nullptr;
+        llvm::SmallVector<int64_t, 4> after;
+        const bool bx = build(cc, x, lx, probeAfter ? &after : nullptr);
+        std::string why;
+        if (bx == idle)
+          why = idle ? "dry run idle, the build is not" : "build idle";
+        else if (!idle && std::strcmp(label, lx) != 0)
+          why = std::string("label ") + label + " vs " + lx;
+        else if (!idle && dc.rec.adv != cc.rec.adv)
+          why = "witness";
+        else if (!idle && v.bound &&
+                 (x.gain != v.gain ||
+                  !m_sched.rejectsByGain(m_rules, ri, x.gain)))
+          why = "bound gain " + std::to_string(v.gain) + " vs " +
+                std::to_string(x.gain);
+        else if (!idle && !v.bound && !sameView(v, x))
+          why = "view (gain " + std::to_string(v.gain) + " vs " +
+                std::to_string(x.gain) + ") " + str(v.delta) + " vs " +
+                str(x.delta);
+        else if (!idle && probeAfter &&
+                 !std::equal(after.begin(), after.end(),
+                             probeAfter->begin() + mark, probeAfter->end()))
+          why = "probe fanouts";
+        if (!why.empty())
+          fatalArena(
+              "estimate",
+              r.name + ": the estimate is not the shadow build's: " + why, n.v);
+      }
+      return !idle;
+    }
+    if (probeAfter)
+      probeAfter->resize(mark);
+  }
+  // no estimator, or the dry run gave up: build it
+  const bool built = build(c, v, label, probeAfter);
+  if (built)
+    ++m_stats.perRuleFallback[r.name];
+  return built;
+}
+
 void Rewriter::tryRules(NodeId n) {
   // the term keys of n's cone are current from here on: a later patch below
   // n makes a key on the way stale and wakes n (flushStaleEvents), also when
@@ -1211,13 +1800,16 @@ void Rewriter::tryRules(NodeId n) {
 }
 
 void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
-  // each candidate is built in a speculation, costed and rejected; the
-  // policy chooses by index; the winner is built again (deterministic) and
-  // committed. The term order is a function of the terms, so exploration
+  // each candidate is costed: estimated by a dry run of its rule (no node
+  // made), else built in a speculation, shadow-costed and rejected; the
+  // policy chooses by index; only the winner is built (again, if it was
+  // built: deterministic) and committed, and its costing is checked against
+  // that build. The term order is a function of the terms, so exploration
   // order does not show in the result.
   llvm::SmallVector<Candidate, 4> cs;
   llvm::SmallVector<CandidateView, 4> views;
   llvm::SmallVector<const char *, 4> labels;
+  llvm::SmallVector<uint8_t, 4> estimated;
   for (unsigned ri : cands) {
     if (ri >= m_rules.rules.size())
       fatalArena("scheduler", "candidate rule " + std::to_string(ri) +
@@ -1234,26 +1826,21 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
       break;
     }
     Candidate fresh = c; // a builtin appends its witness while building
-    NodeId out;
     const char *label = nullptr;
-    const uint32_t before = m_A.size();
-    Arena::Speculation spec(m_A);
-    const bool built = m_M.build(r, c, out, label);
-    if (!built || !out.valid() || out == n) {
+    CandidateView v;
+    bool est = false;
+    if (!costCandidate(ri, c, n, /*bound=*/true, v, label, {}, nullptr, nullptr,
+                       &est)) {
       ++m_stats.idle;
-      spec.reject();
       continue;
     }
-    const NodeId as[] = {n}, outs[] = {out};
-    CandidateView v = shadow(as, outs, before);
-    v.rule = ri;
-    spec.reject();
     ++m_stats.costed;
-    if (!v.drops())
+    if (!v.bound && !v.drops())
       ++m_stats.perRuleNoDrop[label];
     cs.push_back(fresh);
     views.push_back(v);
     labels.push_back(label);
+    estimated.push_back(est);
     if (m_sched.enough(m_A, m_rules, views))
       break;
   }
@@ -1270,6 +1857,12 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
     m_sched.normal(m_A, n);
     return;
   }
+  if (views[pick].bound)
+    fatalArena("scheduler",
+               std::string(labels[pick]) +
+                   ": choose returned a step it rejects by its gain "
+                   "(rejectsByGain)",
+               n.v);
   if (!views[pick].drops())
     fatalArena("scheduler",
                std::string(labels[pick]) +
@@ -1288,17 +1881,74 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
   const NodeId as[] = {n}, outs[] = {out};
   CandidateView v = shadow(as, outs, before);
   v.rule = c.rule;
-  if (v.gain != views[pick].gain || !v.delta.sameScalars(views[pick].delta) ||
-      v.delta.order != views[pick].delta.order)
-    fatalArena("gain",
+  // the winner's estimate (or first build) against its build
+  if (!sameView(v, views[pick]))
+    fatalArena(estimated[pick] ? "estimate" : "gain",
                r.name + ": a candidate's gain or potential changed between "
-                        "builds",
+                        "its costing and its build",
                n.v);
   if (r.gate == Gate::CostGated && v.gain == 0)
     ++m_stats.perRuleTie[label];
   if (r.gate == Gate::NeverRaises && v.gain < 0)
     ++m_stats.perRuleNegative[label];
   commitStep(spec, as, outs, c.rec, label, before, &v);
+}
+
+void Rewriter::computeProbes(NodeId u, ProbeEntry &e) {
+  ++m_stats.probesComputed;
+  e.ps.clear();
+  e.reads = DryReads();
+  e.cacheable = true;
+  // u's shared-sum arguments (their fanouts are read: recorded)
+  llvm::SmallVector<NodeId, 4> sargs;
+  for (NodeId a : m_A.args(u)) {
+    if (m_A.op(a) != Op::BAdd)
+      continue;
+    const uint32_t f = m_A.fanout(a);
+    e.reads.fanouts.push_back({a.v, f});
+    if (f > 1 && std::find(sargs.begin(), sargs.end(), a) == sargs.end())
+      sargs.push_back(a);
+  }
+  llvm::SmallVector<unsigned, 16> cands;
+  m_sched.candidates(m_A, m_rules, u, cands);
+  unsigned costed = 0;
+  for (unsigned ri : cands) {
+    if (ri >= m_rules.rules.size())
+      fatalArena("scheduler", "candidate rule " + std::to_string(ri) +
+                                  " is not in the rule set");
+    const RuleDef &r = m_rules.rules[ri];
+    ++m_stats.calls;
+    Candidate c;
+    c.rule = ri;
+    c.rec.ruleId = int32_t(ri);
+    if (!m_M.match(r, u, c))
+      continue;
+    if (costed >= m_budgets.candidatesPerNode) {
+      ++m_stats.overBudget;
+      break;
+    }
+    Candidate fresh = c;
+    const char *label = nullptr;
+    CandidateView v;
+    llvm::SmallVector<int64_t, 4> after;
+    bool est = false;
+    const bool built = costCandidate(ri, c, u, /*bound=*/false, v, label, sargs,
+                                     &after, &e.reads, &est);
+    // a candidate costed by a build read what no record holds
+    e.cacheable &= est;
+    if (!built) {
+      ++m_stats.idle;
+      continue;
+    }
+    ++m_stats.costed;
+    ++costed;
+    Probe p{fresh, v.gain, {}};
+    for (size_t k = 0; k < sargs.size(); ++k)
+      p.after.push_back({sargs[k].v, after[k]});
+    e.ps.push_back(std::move(p));
+  }
+  // nothing in u's cone changes until the next patch, which marks it
+  m_A.cleanCone(u);
 }
 
 void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
@@ -1326,65 +1976,35 @@ void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
     const uint64_t ka = m_A.termKey(a), kb = m_A.termKey(b);
     return ka != kb ? ka < kb : m_A.termLess(a, b);
   });
-  // the costed candidates of a user, built once per phase: each one's gain
-  // alone and the fanout its commit leaves to the user's shared-sum
-  // arguments
-  struct Probe {
-    Candidate c;
-    int64_t gain;
-    llvm::SmallVector<std::pair<uint32_t, int64_t>, 2> after;
-  };
-  // node-stable: probesOf returns references across later insertions
-  std::unordered_map<uint32_t, std::vector<Probe>> probes;
+  // the costed candidates of a user, each one's gain alone and the fanout
+  // its commit leaves to the user's shared-sum arguments: computed once and
+  // reused across group phases while valid (computeProbes)
   auto probesOf = [&](NodeId u) -> const std::vector<Probe> & {
-    auto it = probes.find(u.v);
-    if (it != probes.end())
-      return it->second;
-    std::vector<Probe> ps;
-    llvm::SmallVector<NodeId, 4> sargs; // u's shared arguments
-    for (NodeId a : m_A.args(u))
-      if (shared(a) && std::find(sargs.begin(), sargs.end(), a) == sargs.end())
-        sargs.push_back(a);
-    llvm::SmallVector<unsigned, 16> cands;
-    m_sched.candidates(m_A, m_rules, u, cands);
-    unsigned costed = 0;
-    for (unsigned ri : cands) {
-      if (ri >= m_rules.rules.size())
-        fatalArena("scheduler", "candidate rule " + std::to_string(ri) +
-                                    " is not in the rule set");
-      const RuleDef &r = m_rules.rules[ri];
-      ++m_stats.calls;
-      Candidate c;
-      c.rule = ri;
-      c.rec.ruleId = int32_t(ri);
-      if (!m_M.match(r, u, c))
-        continue;
-      if (costed >= m_budgets.candidatesPerNode) {
-        ++m_stats.overBudget;
-        break;
+    auto it = m_probes.find(u.v);
+    if (m_estimates && it != m_probes.end() && it->second.cacheable &&
+        m_A.coneClean(u) && it->second.reads.valid(m_A)) {
+      ++m_stats.probesReused;
+      if (m_checkGain) {
+        // the cache's validity argument, checked: recompute and compare
+        ProbeEntry e;
+        computeProbes(u, e);
+        const auto &ps = it->second.ps;
+        bool same = ps.size() == e.ps.size();
+        for (size_t i = 0; same && i < ps.size(); ++i)
+          same = ps[i].c.rule == e.ps[i].c.rule &&
+                 ps[i].c.rec.bind == e.ps[i].c.rec.bind &&
+                 ps[i].c.rec.adv == e.ps[i].c.rec.adv &&
+                 ps[i].gain == e.ps[i].gain && ps[i].after == e.ps[i].after;
+        if (!same)
+          fatalArena("probe-cache",
+                     "a reused mffc.users probe is not the recomputed one",
+                     u.v);
       }
-      Candidate fresh = c;
-      NodeId o;
-      const char *label = nullptr;
-      const uint32_t before = m_A.size();
-      Arena::Speculation spec(m_A);
-      if (!m_M.build(r, c, o, label) || !o.valid() || o == u) {
-        ++m_stats.idle;
-        spec.reject();
-        continue;
-      }
-      const NodeId as[] = {u}, os[] = {o};
-      llvm::SmallVector<int64_t, 4> after;
-      const CandidateView v = shadow(as, os, before, sargs, &after);
-      spec.reject();
-      ++m_stats.costed;
-      ++costed;
-      Probe p{fresh, v.gain, {}};
-      for (size_t k = 0; k < sargs.size(); ++k)
-        p.after.push_back({sargs[k].v, after[k]});
-      ps.push_back(std::move(p));
+      return it->second.ps;
     }
-    return probes.emplace(u.v, std::move(ps)).first->second;
+    ProbeEntry &e = m_probes[u.v];
+    computeProbes(u, e);
+    return e.ps;
   };
   // the users of s, deduplicated
   auto usersOf = [&](NodeId s, llvm::SmallVectorImpl<NodeId> &us) {
@@ -1805,13 +2425,15 @@ ConeCounters coneCounters(const Arena &A) {
   return c;
 }
 
-uint64_t adderCost(const Arena &A, NodeId n) {
-  const uint32_t k = A.arity(n);
+uint64_t adderShapeCost(Op op, Sort s, unsigned k) {
   if (k == 0)
     return 0;
-  const Sort s = A.sort(n);
   const uint64_t w = s.isBv() ? s.width() : 1;
-  return opInfo(A.op(n)).ac ? w * (k - 1) : w;
+  return opInfo(op).ac ? w * (k - 1) : w;
+}
+
+uint64_t adderCost(const Arena &A, NodeId n) {
+  return adderShapeCost(A.op(n), A.sort(n), A.arity(n));
 }
 
 Potential potentialOf(const Arena &A, NodeCost cost) {

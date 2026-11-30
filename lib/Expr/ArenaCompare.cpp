@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 namespace expr {
@@ -360,6 +361,26 @@ void print(llvm::raw_ostream &os, const Comparison &c, llvm::StringRef p) {
       os << p << "rule-no-drop: " << kv.first << " " << kv.second << "\n";
     for (const auto &kv : st.perGroup)
       os << p << "group-fired: " << kv.first << " " << kv.second << "\n";
+    // how each rule's candidates were costed (docs/design/Arena.md,
+    // "Dry-run estimators")
+    std::set<std::string> names;
+    for (const auto *m :
+         {&st.perRuleEstimated, &st.perRuleBound, &st.perRuleFallback})
+      for (const auto &kv : *m)
+        names.insert(kv.first);
+    auto at = [](const std::map<std::string, uint64_t> &m,
+                 const std::string &k) {
+      auto it = m.find(k);
+      return it == m.end() ? uint64_t(0) : it->second;
+    };
+    for (const std::string &n : names)
+      os << p << "estimate: " << n
+         << " estimated=" << at(st.perRuleEstimated, n)
+         << " bound=" << at(st.perRuleBound, n)
+         << " fallback=" << at(st.perRuleFallback, n) << "\n";
+    os << p << "probes: computed=" << st.probesComputed
+       << " reused=" << st.probesReused
+       << " estimate-checks=" << st.estimateChecks << "\n";
   }
   for (const auto &kv : c.base.stats.rules)
     os << p << "base-rule: " << kv.getKey() << " " << kv.getValue() << "\n";

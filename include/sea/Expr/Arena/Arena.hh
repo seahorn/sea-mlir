@@ -258,6 +258,15 @@ public:
     const int c = termCompare(a, b);
     return c != 0 ? c < 0 : a.v < b.v;
   }
+  /// The term key and the shallow part of termCompare (operator, sort,
+  /// parameter, arity) of a term that is not a node (a dry run's planned
+  /// node, docs/design/Arena.md, "Dry-run estimators"), given its
+  /// arguments' term keys; not of Atom, Opaque or Num (false: unsupported).
+  static bool termKeyOfParts(Op op, Sort s, uint64_t param,
+                             llvm::ArrayRef<uint64_t> argKeys, uint64_t &key);
+  /// shallowCompare of such a term against node \p b (< 0, 0, > 0)
+  int shallowCompareParts(Op op, Sort s, uint64_t param, uint32_t arity,
+                          NodeId b) const;
   /// The client's names of leaves and foreign operators, the identity term
   /// keys use for Atom and Opaque (LogNames::leafIdentity). Without one (or
   /// before the first call), the identity is the client key itself. Set it
@@ -271,6 +280,17 @@ public:
   /// Bumped by every edge patch (replace, hashcons merges): an export memo
   /// of an earlier epoch may name stale Expr.
   uint64_t epoch() const { return m_epoch; }
+  /// Cone tracking for caches of a function of a node's cone (the rule
+  /// engine's probe cache, docs/design/Arena.md, "Dry-run estimators"): \p n
+  /// is cone-clean if no argument edge in its cone was patched (replace,
+  /// hashcons merges) since cleanCone(n). A new node is not clean. A patch
+  /// marks the patched user and every user above it (the walk stops at a
+  /// node that is not clean: its users are not either, since cleanCone
+  /// cleans a node only after its arguments). Fanouts, other nodes' users
+  /// and the existence of nodes outside the cone are not tracked.
+  bool coneClean(NodeId n) const { return !m_coneDirty[n.v]; }
+  /// cleans \p n and the part of its cone that is not clean
+  void cleanCone(NodeId n);
 
   unsigned extractHi(NodeId n) const { return unsigned(m_param[n.v] >> 32); }
   unsigned extractLo(NodeId n) const { return unsigned(m_param[n.v]); }
@@ -350,6 +370,16 @@ public:
   NodeId mkAppShared(Op op, llvm::ArrayRef<NodeId> args, uint64_t param = 0);
   NodeId mkNum(const mpz_class &v, unsigned width);
   NodeId mkNumShared(const mpz_class &v, unsigned width);
+  /// Find without make: the node mkShared(op, s, param, args) would return
+  /// if it finds one (the live node of that structure with the smallest id;
+  /// in a speculation also a tentative one), else none. Makes no node and
+  /// changes nothing a term, a log or an order reads (the leaf index may be
+  /// built on the first call, as mkShared builds it). The dry-run estimators
+  /// of the rule engine use it (docs/design/Arena.md, "Dry-run estimators").
+  NodeId lookupShared(Op op, Sort s, uint64_t param,
+                      llvm::ArrayRef<NodeId> args);
+  /// lookupShared of the numeral mkNumShared(v, width) would find
+  NodeId lookupNum(const mpz_class &v, unsigned width);
   /// true / false: shared (one node each, through the leaf index).
   NodeId mkBool(bool b) {
     return mkShared(b ? Op::True : Op::False, Sort::boolean(), 0, {});
@@ -473,6 +503,8 @@ public:
   /// the operator's sort is not a function of its arguments: Num, ZExt,
   /// SExt, Atom, Opaque).
   Sort inferSort(Op op, llvm::ArrayRef<NodeId> args, uint64_t param) const;
+  /// inferSort over the arguments' sorts
+  static Sort inferSortOf(Op op, llvm::ArrayRef<Sort> argSorts, uint64_t param);
 
 private:
   static constexpr uint32_t kNil = ~0u;
@@ -497,6 +529,8 @@ private:
   /// function of the structure
   mutable std::vector<uint64_t> m_termKey;
   std::vector<uint32_t> m_rank; ///< > the rank of every argument
+  /// 1: not cone-clean (coneClean); a patch marks the users above it
+  std::vector<uint8_t> m_coneDirty;
   std::vector<uint32_t> m_firstUse;
   // edge columns (the argument pool): edge e is argument e - argBegin[user]
   std::vector<NodeId> m_edgeTarget;
@@ -569,6 +603,12 @@ private:
                llvm::ArrayRef<NodeId> args);
   NodeId mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
                      llvm::ArrayRef<NodeId> args);
+  /// the search of mkSharedRaw: the node it would return, or none
+  NodeId findShared(Op op, Sort s, uint64_t param, uint8_t keyFlags,
+                    llvm::ArrayRef<NodeId> args);
+  /// the parameter and key flags of the numeral v (wide: its m_wide index,
+  /// interned if \p intern, else none if it is not there)
+  bool numKey(const mpz_class &v, bool intern, uint64_t &param, uint8_t &flags);
   NodeId mkNumMode(const mpz_class &v, unsigned width, bool shared);
   void buildLeafIndex();
   void checkMk(Op op, Sort s, llvm::ArrayRef<NodeId> args) const;
@@ -602,6 +642,9 @@ private:
   /// marks \p u and every user above it stale (stops at stale nodes: their
   /// users are stale already)
   void markStale(uint32_t u);
+  /// marks \p u and every user above it not cone-clean (stops at nodes
+  /// that are not)
+  void markConeDirty(uint32_t u);
   void endSpeculation(std::vector<uint32_t> &nodes);
 
   friend class ArenaLog;

@@ -140,9 +140,15 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
     shared-sums= max-arity= cost=   (the roots' cones; cost: adderCost)
   --arena-policy=port|dag|reject: the arena's scheduler; dag and
     --arena-check-gain add arena.costed / rule-rejected / rule-tie /
-    rule-negative / rule-no-drop / group-fired lines (rule-no-drop:
-    costed candidates whose step does not lower the termination
-    potential; group-fired: <group rule> <groups committed>)
+    rule-negative / rule-no-drop / group-fired / estimate / probes lines
+    (rule-no-drop: costed candidates whose step does not lower the
+    termination potential, bound ones not counted; group-fired: <group
+    rule> <groups committed>; estimate: <rule> estimated= bound=
+    fallback=, how its candidates were costed: a dry run without a build,
+    a dry run stopped at a gain the policy rejects, a build in a
+    speculation; probes: computed= reused= estimate-checks=, the
+    mffc.users probes and the estimates --arena-check-gain compared with a
+    build; docs/design/Arena.md, "Dry-run estimators")
   --arena-log=<p>: <p>.log, <p>.in.smt2, <p>.out.smt2, <p>.rules.json; check
     with utils/arena-check.py <p>.log --input <p>.in.smt2 --output
     <p>.out.smt2 --rules <p>.rules.json

@@ -16,6 +16,13 @@
 //  - determinism: two runs give the same Expr, also when the candidates of
 //    a node are costed in reverse order (exploration leaves no trace in the
 //    result);
+//  - estimates (docs/design/Arena.md, "Dry-run estimators"): with the
+//    estimators the policy takes the same steps (the same log and Expr) as
+//    with every candidate built, builds fewer nodes, and the check mode,
+//    which builds every estimated candidate, finds every estimate equal to
+//    its shadow build; mffc.users probes are reused across group phases
+//    and the check mode's recomputation agrees; a planted shape cost that
+//    differs from the node cost is caught (arena.estimate);
 //  - planted errors: a cost that is not additive (it reads fanout) makes
 //    the shadow build's gain wrong, and the whole recount stops the run
 //    with arena.gain; a policy that chooses a step that does not lower the
@@ -26,6 +33,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Expr/Arena/Arena.hh"
+#include "sea/Expr/Arena/ArenaLog.hh"
 #include "sea/Expr/Arena/DagScheduler.hh"
 #include "sea/Expr/Arena/ExprBridge.hh"
 #include "sea/Expr/Arena/Machine.hh"
@@ -34,11 +42,13 @@
 #include "sea/Expr/RewriteFamilies.hh"
 #include <boost/functional/hash.hpp>
 
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 #include <csignal>
 #include <fcntl.h>
+#include <map>
 #include <memory>
 #include <string>
 #include <sys/wait.h>
@@ -66,6 +76,8 @@ unsigned failures = 0;
     std::string v_ = (A).verify();                                             \
     CHECK(v_.empty(), "verify: " << v_);                                       \
   } while (0)
+
+bool abortsWith(void (*fn)(), const char *kind);
 
 Expr family(ExprFactory &f, const std::string &name, unsigned n) {
   Expr e = rwbench::families::make(f, name, n);
@@ -374,6 +386,153 @@ void testUsersNested() {
   llvm::outs() << "test: users nested ok\n";
 }
 
+/// one DAG-aware run, check mode off: its stats, the nodes it made, the
+/// log text and the exported roots
+struct EstRun {
+  rw::RewriteStats stats;
+  uint64_t made = 0;
+  std::string log;
+  Expr out;
+};
+EstRun runEstimates(ExprFactory &f, const Expr &root, bool estimates,
+                    bool check = false, rw::ShapeCost shape = nullptr) {
+  EstRun r;
+  Arena A;
+  ExprBridge B(A, f);
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  ArenaLog log(os);
+  log.setNames(&B);
+  A.setLog(&log);
+  B.importRoot(root);
+  const uint64_t made0 = A.stats().made;
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+  if (shape)
+    R.setCost(rw::adderCost, shape);
+  R.setEstimates(estimates);
+  R.setCheckGain(check);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  A.setLog(nullptr);
+  r.stats = R.stats();
+  r.made = A.stats().made - made0;
+  r.log = os.str();
+  r.out = B.exportRoots().front();
+  return r;
+}
+
+/// node ids of a log renumbered densely in definition order: a rejected
+/// speculation's ids leave gaps, and an estimate makes none
+std::string denseIds(const std::string &log) {
+  std::map<int64_t, int64_t> m;
+  auto ren = [&](llvm::json::Value &v) {
+    auto it = m.find(*v.getAsInteger());
+    v = it == m.end() ? int64_t(-1) : it->second;
+  };
+  auto renList = [&](llvm::json::Object &o, const char *k) {
+    if (llvm::json::Array *a = o.getArray(k))
+      for (llvm::json::Value &v : *a)
+        ren(v);
+  };
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  llvm::StringRef rest(log);
+  while (!rest.empty()) {
+    auto [line, tail] = rest.split('\n');
+    rest = tail;
+    if (line.empty())
+      continue;
+    llvm::Expected<llvm::json::Value> v = llvm::json::parse(line);
+    if (!v) {
+      llvm::consumeError(v.takeError());
+      return "unparsable log line: " + line.str();
+    }
+    llvm::json::Object &o = *v->getAsObject();
+    const llvm::StringRef t = *o.getString("t");
+    if (t == "d") {
+      const int64_t id = *o.getInteger("id");
+      m.emplace(id, int64_t(m.size()));
+      ren(*o.get("id"));
+      renList(o, "args");
+    } else if (t == "e") {
+      ren(*o.get("a"));
+      ren(*o.get("b"));
+      renList(o, "bind");
+    } else if (t == "x") {
+      ren(*o.get("id"));
+      if (o.get("into"))
+        ren(*o.get("into"));
+    } else if (t == "q") {
+      renList(o, "in");
+      renList(o, "out");
+    }
+    os << llvm::json::Value(std::move(o)) << "\n";
+  }
+  return os.str();
+}
+
+/// adderCost's shape plus one per node with arguments: not the node cost
+uint64_t offByOneShape(Op op, Sort s, unsigned arity) {
+  return rw::adderShapeCost(op, s, arity) + (arity ? 1 : 0);
+}
+
+void plantedShapeCost() {
+  ExprFactory f;
+  Expr root = family(f, "enabler", 4);
+  runEstimates(f, root, true, /*check=*/true, offByOneShape);
+}
+
+void testEstimates() {
+  uint64_t estimated = 0, fallback = 0, reused = 0;
+  for (const char *fam : {"fan", "fan-use", "prefix", "overlap", "enabler",
+                          "enabler-partial", "neutral", "users", "sum-chain",
+                          "sum-dag", "mixed", "bool", "bytes", "ac"}) {
+    ExprFactory f;
+    Expr root = family(f, fam, 30);
+    EstRun on = runEstimates(f, root, true);
+    EstRun off = runEstimates(f, root, false);
+    CHECK(on.out == off.out, fam << ": the estimates changed the result");
+    CHECK(denseIds(on.log) == denseIds(off.log),
+          fam << ": the estimates changed the steps (log)");
+    CHECK(on.stats.fired == off.stats.fired,
+          fam << ": the estimates changed the firings");
+    CHECK(off.stats.perRuleEstimated.empty() && !off.stats.probesReused,
+          fam << ": estimates off still estimated");
+    uint64_t est = 0, fb = 0;
+    for (auto *m : {&on.stats.perRuleEstimated, &on.stats.perRuleBound})
+      for (const auto &kv : *m)
+        est += kv.second;
+    for (const auto &kv : on.stats.perRuleFallback)
+      fb += kv.second;
+    estimated += est;
+    fallback += fb;
+    reused += on.stats.probesReused;
+    if (est)
+      CHECK(on.made < off.made, fam << ": estimating built as many nodes ("
+                                    << on.made << " vs " << off.made << ")");
+    // the check mode builds every estimated candidate and compares
+    EstRun chk = runEstimates(f, root, true, /*check=*/true);
+    CHECK(chk.out == on.out, fam << ": the check mode changed the result");
+    uint64_t chkEst = 0;
+    for (auto *m : {&chk.stats.perRuleEstimated, &chk.stats.perRuleBound})
+      for (const auto &kv : *m)
+        chkEst += kv.second;
+    CHECK(chk.stats.estimateChecks >= chkEst,
+          fam << ": an estimate was not compared (" << chk.stats.estimateChecks
+              << " checks, " << chkEst << " estimates)");
+  }
+  CHECK(estimated > 0, "no candidate was estimated");
+  CHECK(estimated > 10 * fallback, "estimates: coverage "
+                                       << estimated << " estimated, "
+                                       << fallback << " built");
+  CHECK(reused > 0, "no mffc.users probe was reused");
+  CHECK(abortsWith(plantedShapeCost, "[arena.estimate]"),
+        "a shape cost that is not the node cost is not caught");
+  llvm::outs() << "test: estimates ok\n";
+}
+
 void testDeterminism() {
   for (const char *fam : {"overlap", "enabler", "sum-dag", "mixed", "users"}) {
     ExprFactory f;
@@ -544,6 +703,7 @@ int main() {
   testUsersGroups();
   testUsersNested();
   testDeterminism();
+  testEstimates();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
