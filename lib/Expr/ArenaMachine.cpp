@@ -328,6 +328,21 @@ void RuleSet::finish() {
       fatalArena("rule", r.name + ": exactly one result");
     r.nodeRegs = maxN;
   }
+  // byOp is the port order: ids, but a rule with `before` goes right
+  // before the first rule of that name at its operator
+  for (unsigned id = 0; id < rules.size(); ++id) {
+    const RuleDef &r = rules[id];
+    if (r.before.empty())
+      continue;
+    auto &v = byOp[size_t(r.root)];
+    auto named = [&](unsigned k) { return rules[k].name == r.before; };
+    auto me = std::find(v.begin(), v.end(), id);
+    if (me == v.end() || std::find_if(v.begin(), v.end(), named) == v.end())
+      fatalArena("rule", r.name + ": before names no rule of its operator: " +
+                             r.before);
+    v.erase(me);
+    v.insert(std::find_if(v.begin(), v.end(), named), id);
+  }
 }
 
 std::string RuleSet::json() const {
@@ -351,6 +366,8 @@ std::string RuleSet::json() const {
             for (const std::string &a : r.after)
               j.value(a);
           });
+          if (!r.before.empty())
+            j.attribute("before", r.before);
           j.attribute("hashcons", r.needsHashcons);
           if (r.builtin || r.group || r.usersGroup) {
             // a group rule is checked as a builtin: its label, its root

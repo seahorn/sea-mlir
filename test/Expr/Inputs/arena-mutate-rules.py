@@ -23,6 +23,10 @@ Usage: arena-mutate-rules.py <log> <mutation> [args]  (the log on stdout)
                 header's hash made its hash
   forge-ite     a new e step before the first ite step: ite(c, t, e) = e by
                 rule ite.false (false when c is true and t is not e)
+  decide <rule> the first e step of <rule> whose b is true / false, or an
+                ite with a true / false arm, gets that constant flipped
+                (new d nodes right before it): a leaf decided wrong; the
+                rule class must reject it
   weaken <rules.json> <out.json>
                 forge-ite, and the rule file with ite.false's test of c
                 dropped written to <out.json>, the log header's hash made
@@ -99,6 +103,46 @@ def main():
         with open(sys.argv[4], "wb") as f:
             f.write(data)
         recs[0]["rules"] = fnv(data)
+    elif what == "decide":
+        want = sys.argv[3]
+        for q in recs:
+            if q.get("t") == "d":
+                defs[q["id"]] = q
+        consts = ("true", "false")
+
+        def flippable(r):
+            if r.get("rule") != want:
+                return False
+            d = defs[r["b"]]
+            return d["op"] in consts or (
+                d["op"] == "ite" and any(defs[x]["op"] in consts for x in d["args"][1:])
+            )
+
+        k, r = first(flippable)
+        fresh = 1 + max(q["id"] for q in recs if q.get("t") == "d")
+        d = defs[r["b"]]
+
+        def flip(op):
+            return {
+                "t": "d",
+                "id": fresh,
+                "op": consts[op == "true"],
+                "sort": "bool",
+                "args": [],
+            }
+
+        if d["op"] in consts:
+            recs.insert(k, flip(d["op"]))
+            r["b"] = fresh
+        else:
+            args = list(d["args"])
+            i = next(i for i in (1, 2) if defs[args[i]]["op"] in consts)
+            c = flip(defs[args[i]]["op"])
+            args[i] = fresh
+            ite = dict(d, id=fresh + 1, args=args)
+            recs.insert(k, ite)
+            recs.insert(k, c)
+            r["b"] = fresh + 1
     elif what in ("forge-ite", "weaken"):
         rules = json.load(open(sys.argv[3] if what == "weaken" else sys.argv[3]))
         rid = next(x["id"] for x in rules["rules"] if x["name"] == "ite.false")

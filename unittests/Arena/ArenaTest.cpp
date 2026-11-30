@@ -1131,6 +1131,13 @@ void testRules() {
   const rw::RuleSet &rules = rw::bvSlice();
   CHECK(rules.hash() == rw::bvSlice().hash() && !rules.json().empty(),
         "the rule file and its hash are stable");
+  // cmp.ite-push: appended (the ids before it stay), tried first at `=`
+  {
+    const auto &eq = rules.byOp[size_t(Op::Eq)];
+    CHECK(!eq.empty() && rules.rules[eq.front()].name == "cmp.ite-push" &&
+              eq.front() + 1 == rules.rules.size(),
+          "cmp.ite-push is not the appended first rule of =");
+  }
   for (const char *fam : {"bytes", "bool", "ac", "sum-dag", "mixed"}) {
     ExprFactory f;
     Expr root = rwbench::families::make(f, fam, 40);

@@ -512,6 +512,98 @@ bool eqLinearTail(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
   return true;
 }
 
+/// cmp.ite-push, its pure bit-vector part (SeaMRules.hh, eq: ITE-EQ, with
+/// decidePair limited to the decisions that need no pointer view): `l = r`
+/// with an ite on either side is split over the leaf pairs of the two ite
+/// trees (an ite on both sides with one condition node pairs its arms), at
+/// most kLeaves pairs. A leaf pair is decided by node identity (true), two
+/// numerals (their values mod 2^w), or true / false; the rule fires only if
+/// one pair is decided. The result is the ite tree of the leaf compares,
+/// decided leaves true / false; if every pair is decided alike, that
+/// constant. Not ported: cmp.same-base and cmp.cancel at a leaf (SeaM's
+/// reductions), observation markers, decisions that read pointer views.
+/// Class bool: a decision tree over the conditions decides the step.
+constexpr unsigned kItePushLeaves = 4; // SeaMOptions::maxEqLeaves
+
+/// the leaf pairs of l = r split over their ites, as eqPairs; false: more
+/// than kItePushLeaves
+bool itePairs(const Arena &A, NodeId l, NodeId r,
+              llvm::SmallVectorImpl<std::pair<NodeId, NodeId>> &out) {
+  if (A.op(l) == Op::Ite && A.op(r) == Op::Ite && A.arg(l, 0) == A.arg(r, 0))
+    return itePairs(A, A.arg(l, 1), A.arg(r, 1), out) &&
+           itePairs(A, A.arg(l, 2), A.arg(r, 2), out);
+  if (A.op(l) == Op::Ite)
+    return itePairs(A, A.arg(l, 1), r, out) && itePairs(A, A.arg(l, 2), r, out);
+  if (A.op(r) == Op::Ite)
+    return itePairs(A, l, A.arg(r, 1), out) && itePairs(A, l, A.arg(r, 2), out);
+  out.emplace_back(l, r);
+  return out.size() <= kItePushLeaves;
+}
+
+/// 1 / 0: the pair is decided equal / different; -1: not decided
+int decideLeafPair(Machine &M, NodeId l, NodeId r) {
+  Arena &A = M.arena();
+  if (l == r)
+    return 1;
+  mpz_class vl, vr;
+  if (M.numVal(l, vl) && M.numVal(r, vr) && M.widthOf(l) == M.widthOf(r))
+    return vl == vr;
+  const Op ol = A.op(l), orr = A.op(r);
+  if ((ol == Op::True || ol == Op::False) &&
+      (orr == Op::True || orr == Op::False))
+    return ol == orr;
+  return -1;
+}
+
+/// the compare tree of l = r over the ites (as buildEq)
+NodeId itePushBuild(Machine &M, NodeId l, NodeId r) {
+  Arena &A = M.arena();
+  auto branches = [&](NodeId c, NodeId lt, NodeId rt, NodeId le, NodeId re) {
+    NodeId t = itePushBuild(M, lt, rt), e = itePushBuild(M, le, re);
+    return M.mk(Op::Ite, {c, t, e});
+  };
+  if (A.op(l) == Op::Ite && A.op(r) == Op::Ite && A.arg(l, 0) == A.arg(r, 0))
+    return branches(A.arg(l, 0), A.arg(l, 1), A.arg(r, 1), A.arg(l, 2),
+                    A.arg(r, 2));
+  if (A.op(l) == Op::Ite)
+    return branches(A.arg(l, 0), A.arg(l, 1), r, A.arg(l, 2), r);
+  if (A.op(r) == Op::Ite)
+    return branches(A.arg(r, 0), l, A.arg(r, 1), l, A.arg(r, 2));
+  const int d = decideLeafPair(M, l, r);
+  if (d >= 0)
+    return A.mkBool(d == 1);
+  return M.mk(Op::Eq, {l, r});
+}
+
+bool itePushBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                    const char *&label) {
+  (void)f;
+  (void)label;
+  Arena &A = M.arena();
+  if (A.arity(n) != 2)
+    return false;
+  const NodeId l = A.arg(n, 0), r = A.arg(n, 1);
+  if (A.op(l) != Op::Ite && A.op(r) != Op::Ite)
+    return false;
+  llvm::SmallVector<std::pair<NodeId, NodeId>, kItePushLeaves + 1> pairs;
+  if (!itePairs(A, l, r, pairs))
+    return false;
+  unsigned yes = 0, no = 0;
+  for (auto [a, b] : pairs) {
+    const int d = decideLeafPair(M, a, b);
+    yes += d == 1;
+    no += d == 0;
+  }
+  if (yes + no == 0)
+    return false;
+  if (yes == pairs.size() || no == pairs.size()) {
+    out = A.mkBool(yes != 0);
+    return true;
+  }
+  out = itePushBuild(M, l, r);
+  return true;
+}
+
 /// The leaves (no sum, no numeral) of \p e read through nested sums; false
 /// when there are more than \p cap (a budget: the rule then does nothing).
 bool sumLeaves(const Arena &A, NodeId e, llvm::DenseSet<uint32_t> &out,
@@ -1169,6 +1261,11 @@ RuleSet makeBvSlice() {
   T.builtin("bv.ac.and", Op::BAnd, "ac(bvand)", "ac", acBuiltin, {}, 0, true);
   T.builtin("bv.ac.or", Op::BOr, "ac(bvor)", "ac", acBuiltin, {}, 0, true);
   T.builtin("bv.ac.xor", Op::BXor, "ac(bvxor)", "ac", acBuiltin, {}, 0, true);
+  // SeaM's eq runs before BvRules' (doRewrite): cmp.ite-push is tried
+  // before bv.eq.refl; appended, so the rule ids above stay
+  T.builtin("cmp.ite-push", Op::Eq, B, "eq-ite-push", itePushBuiltin, {}, 0,
+            true);
+  T.rs.rules.back().before = "bv.eq.refl";
 
   // ---- schedule facts (Machine.hh, Gate / ArgPre; docs/design/Arena.md,
   // "Rules and schedules"). A first classification, untuned and not checked:
@@ -1224,6 +1321,11 @@ RuleSet makeBvSlice() {
   // orientation by the term order: it must not fight bv.eq.linear's
   // orientation of a linear equation (its search-only guards say the same)
   set("bv.eq.order", EO, ANY, "order", {"bv.eq.linear"});
+  // the compare tree of an ite side: cost-gated (it rebuilds the compare
+  // per leaf; a shared ite stays, so the tree can cost more than it frees);
+  // size: each compare it makes is over leaves of the input's ite trees;
+  // decides by node identity
+  set("cmp.ite-push", CG, ANY, "size", {}, 1);
 
   T.rs.finish();
   return std::move(T.rs);

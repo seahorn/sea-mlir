@@ -1,7 +1,7 @@
 // The BV slice as arena rules (include/sea/Expr/Arena/Machine.hh,
 // docs/design/Arena.md, "P3: BV slice"): on each synthetic family the
-// arena's output equals the current rewriter's modulo term order (or
-// differs only where a rule is not ported: bool), its log checks with every
+// arena's output equals the current rewriter's modulo term order (mixed
+// may differ where a rule is not ported), its log checks with every
 // rule program replayed and every step's rule class, and the checker
 // rejects a corrupted step of each class, a corrupted bind / advice / rule
 // id, a forged step, and a weakened rule program (by the class).
@@ -17,10 +17,11 @@ RUN: %{bench} --family=sum-chain --scale=30 --arena-log=%t/chain | FileCheck %s 
 ORDER: arena.verdict: {{identical|ac-order}}
 RUN: %{bench} --family=bool --scale=30 --arena-log=%t/bool | FileCheck %s --check-prefix=BOOL
 RUN: %{bench} --family=mixed --scale=2000 --arena-log=%t/mixed | FileCheck %s --check-prefix=MIXED
-// SeaM's eq decisions (cmp.ite-push, cmp.refl) are not ported
-BOOL: arena.verdict: differ
+// cmp.ite-push (its pure bit-vector part) is ported: on the bool family
+// the arena's output is the current rewriter's modulo term order
+BOOL: arena.verdict: ac-order
 BOOL: arena.fixpoint-fired: 0
-BOOL: arena.base-on-arena: cmp.ite-push
+BOOL: arena.rule: cmp.ite-push
 MIXED: arena.verdict:
 
 // every log checks: programs replayed, classes checked
@@ -55,6 +56,12 @@ CSLICE: error: [e.slice] {{.*}} the segment lists differ
 RUN: %{mut} %t/bool.log class bool > %t/c-bool.log
 RUN: not %{chk} %t/c-bool.log --input %t/bool.in.smt2 --output %t/bool.out.smt2 --rules %t/bool.rules.json --no-programs | FileCheck %s --check-prefix=CBOOL
 CBOOL: error: [e.bool]
+// cmp.ite-push with a leaf decided wrong (an arm's true made false): the
+// bool class rejects it, with and without the programs
+RUN: %{mut} %t/bool.log decide cmp.ite-push > %t/c-push.log
+RUN: not %{chk} %t/c-push.log --input %t/bool.in.smt2 --output %t/bool.out.smt2 --rules %t/bool.rules.json --no-programs | FileCheck %s --check-prefix=CPUSH
+RUN: not %{chk} %t/c-push.log --input %t/bool.in.smt2 --output %t/bool.out.smt2 --rules %t/bool.rules.json | FileCheck %s --check-prefix=CPUSH
+CPUSH: error: [e.bool] {{.*}} rule cmp.ite-push [bool]
 RUN: %{mut} %t/mixed.log class lin > %t/c-lin.log
 RUN: not %{chk} %t/c-lin.log --input %t/mixed.in.smt2 --output %t/mixed.out.smt2 --rules %t/mixed.rules.json --no-programs | FileCheck %s --check-prefix=CLIN
 CLIN: error: [e.lin]

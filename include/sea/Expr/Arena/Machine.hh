@@ -180,6 +180,10 @@ struct RuleDef {
   /// rules that must be tried before this one at the same node (a required
   /// precedence; every other order is free for a policy)
   std::vector<std::string> after;
+  /// the place in the port order of a rule appended to a table (its id
+  /// after the rules it precedes): tried right before the first rule of
+  /// this name at the same node; empty: its id's place
+  std::string before;
   /// relies on equal terms being one node (node identity tests, dedup,
   /// cancellation): run after a hashcons pass (derived from `same` for a
   /// program, declared for a builtin)
