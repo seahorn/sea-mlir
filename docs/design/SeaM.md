@@ -82,8 +82,65 @@ view, `Rules::view`) in two ways:
   bases, no view; no rule decides anything about such an address and no
   premise is used for it. No rule turns a cast sum into a node (a unit
   check in `sea-seam-rules-test`, node-view). A node chain
-  over an operand with no view (a loaded pointer, from_int) keeps the sum
-  reading of its flat form.
+  over an operand with no view (a loaded pointer, from_int) has the sum
+  reading of its flat form as a value view only (below).
+
+**Invariant: every object decision uses an object that is none or the
+pointer's metadata object.** The metadata object is the one the fat-pointer
+lowering (`sea-lower-fat-pointers`, the A-INB discharge job, CheckInb.md)
+gives the pointer: an allocation its own object, `ptr.add` / `ptr.index`
+the operand's, a select the chosen leaf's, a load the stored pointer's,
+`from_int` and null an object of size 0. A-INB, and with it A-SEP and
+A-NULL, is discharged against that object, so a decision that separates
+two accesses or drops one as size 0 by another object rests on nothing the
+job checks. `Rules::prov` computes it syntactically: a registered base is
+its own object; a node has its pointer operand's; an ite the common object
+of its leaves, else mixed; an observation marker its argument's;
+`PTR_FROM_INT`, numerals and constants (nondet pointers) none; a loaded
+pointer (`PTR_FROM_BITS` that `ptr.load-resolve` did not replace by the
+stored pointer) and every other term (a plain bvadd included) unknown. A
+view is a value decomposition, `e = base + off`, exact whatever the base;
+the object view (`Rules::view`) is the value view (`Rules::valueView`)
+only when `prov(e)` is exactly its base, otherwise none (counted once per
+term, `seam.rule.view.prov-refused`; `view.prov-refused-noobj` when the
+provenance is none). There is no exemption for a pointer with no object:
+a decision that is not at an access (a compare operand of ROW, an
+`IS_OVERLAP` operand) has no bounds check that would fail.
+
+- Object views: `cmp.diff-base`, `cmp.size0-vacuous`, `addr.prune-size0`,
+  `Rules::distinctObjects` (R-SKIP, WOW-COMMUTE, WOSMAP-COMMUTE), the keys
+  of a store-map (SMAP-NEW, SMAP-HIT), the range decisions of memory
+  operations (`decideInPair`), the in-bounds conditions and the static
+  out-of-object report, and the tools outside the rules (the split's
+  labels, the alias census, `--narrow-offsets`).
+- Value views, exact arithmetic on one view or two views of one base:
+  `cmp.same-base` (a + o1 = a + o2 iff o1 = o2: addition is injective; the
+  numeral case of `wideRelation`, R-HIT / R-MISS of a store-map: different
+  numerals of one base are different addresses), `sub.same-base` /
+  `sub.ite-same-base` and `diff.same-base` / `diff.ite-same-base` ((a + o1)
+  - (a + o2) = o1 - o2), the layout compares (`cmp.layout`,
+  `shadow.distinct-base`: placed numerals), `wide.byte-in` (exact for any
+  two addresses) and the index of recorded accesses `--seam-check` reads
+  (followed by the exact `cmp.cancel` test). None of them names an object.
+- ARM reads its own provenance: an entry (b, I) of a leaf. `armInbGap`
+  follows each leaf as `prov` does (ite, marker, node to its pointer
+  operand) and refuses a decision across objects when a part ARM reads as a
+  pointer cannot be followed to a base (a node over a loaded pointer or
+  `from_int` whose index holds the base, a plain bvadd), also when every
+  interval is inside its object (counted `seam.rule.arm.prov-refused` when
+  the A-INB gap alone would have accepted it).
+- `ite.same` keeps a branch t of `ite(c, t, e)` only when t == e, or when
+  t and e have one canonical form (`canon`, which keeps every node's
+  pointer operand, so one provenance) and every access term of t (select,
+  store, wselect, wstore, store-map, mset, mcopy, mhavoc, mfill,
+  `IS_OVERLAP`, also inside node indices and store-map entries) occurs in e
+  and no ite, and, or or implication in e has an access below it (then the
+  kept branch makes no access the other path does not make, at every sort,
+  bytes included), and the promises agree (`samePromise`). Equal erased
+  forms are not enough: `b + to_int(c)` and `c + to_int(b)` are one value
+  in two objects. Counted `ite.same-access-refused` (one canonical form,
+  the access test fails) and `ite.same-erase-refused` (equal erased forms
+  only).
 
 An offset whose value is only known through memory (a loaded integer) has
 a view. The fat-pointer `sea.ptr.dereferenceable` checks are about

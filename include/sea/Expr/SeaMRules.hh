@@ -18,9 +18,13 @@
 //
 // The named premises (premise bits below; SeaMOptions::assumePremises, sea-vc
 // --seam-premises, switches all three; off: every rule is valid over plain
-// bit-vectors). Stated on the syntactic view: an access address that
-// normalizes to bvadd(obj.k, off) (a "pointer into object k", see view():
-// `off` mentions no registered base) is an access *through provenance k*.
+// bit-vectors). An access is *through provenance k* when k is the metadata
+// object of its address (Rules::prov: the object sea-lower-fat-pointers
+// gives the pointer, the one the A-INB job checks). A decision reads the
+// base of a view (the address normalized to obj.k + off, `off` mentioning
+// no registered base) as the provenance only when the two agree
+// (Rules::view, provAgrees): every object decision uses an object that is
+// none or the pointer's metadata object.
 //   A-SEP:    in one execution, no memory cell is accessed through two
 //             different provenances (pairwise, every pair of accesses:
 //             write / write and write / read). So two accesses through
@@ -747,9 +751,12 @@ public:
   /// a node with no pair left and c = 0 is its base. A bvadd of one pointer
   /// (a base or a node) and integers is the node it equals (canonSum), so a
   /// plain sum and a node at the same address are equated. Equal canonical
-  /// forms are equal values (not a provenance claim: markers are kept), not
-  /// equal promises: ite.same keeps a branch only when the promises agree
-  /// (samePromise).
+  /// forms are equal values with the same provenance (prov: canon keeps
+  /// every ite, marker and node chain's innermost pointer operand; the
+  /// erased forms of sameAddr's fallback do not; canonSum's plain sum, which
+  /// prov does not read, is no pointer under the sort), not equal promises and
+  /// not the same accesses: ite.same keeps a branch only when the promises
+  /// agree (samePromise) and the accesses do (sameAccesses).
   /// Memoized over the rewriter's life; iterative (memory chains are deep).
   Expr canon(const Expr &e) const {
     if (e->arity() == 0)
@@ -1304,11 +1311,138 @@ public:
     return m_mentionsMemo.find(e)->second;
   }
 
-  /// Pointer view: `e` is obj.k, or bvadd of exactly one registered base and
+  /// The metadata provenance of a term (docs/design/SeaM.md, "Soundness
+  /// stance"): the object whose bounds the fat-pointer lowering
+  /// (sea-lower-fat-pointers, the A-INB discharge job) gives the pointer.
+  ///   Obj      one registered object (\p base);
+  ///   NoObj    no object: from_int, a numeral, a constant (a nondet
+  ///            pointer); the lowering gives it size 0;
+  ///   Mixed    an ite whose leaves have different provenances;
+  ///   Unknown  a loaded pointer (from_bits that ptr.load-resolve left), a
+  ///            plain sum, any other operator.
+  enum class ProvKind : uint8_t { Obj, NoObj, Mixed, Unknown };
+  struct Prov {
+    ProvKind kind = ProvKind::Unknown;
+    ENode *base = nullptr; // the object's term, for Obj
+    bool operator==(const Prov &o) const {
+      return kind == o.kind && base == o.base;
+    }
+  };
+
+  /// prov(e), syntactic, mirroring the lowering: a registered base is its
+  /// own object; a node (PTR_INDEX*) has its pointer operand's; an ite the
+  /// common provenance of its leaves, else Mixed; an observation marker its
+  /// argument's; PTR_FROM_INT, numerals and constants NoObj; PTR_FROM_BITS
+  /// Unknown (a load is the stored pointer's provenance only once
+  /// ptr.load-resolve replaced it by that pointer); anything else Unknown
+  /// (a bvadd is integer arithmetic under the sort: no provenance claim).
+  /// Memoized per node (the key pinned); iterative (ite chains are deep).
+  Prov prov(const Expr &e) const {
+    auto known = m_provMemo.find(e.get());
+    if (known != m_provMemo.end())
+      return known->second;
+    llvm::SmallVector<std::pair<ENode *, bool>, 32> stack;
+    stack.push_back({e.get(), false});
+    auto memoOf = [&](ENode *n) { return m_provMemo.find(n)->second; };
+    auto set = [&](ENode *n, Prov p) {
+      m_provPin.push_back(Expr(n));
+      m_provMemo.emplace(n, p);
+    };
+    while (!stack.empty()) {
+      auto [n, expanded] = stack.back();
+      if (m_provMemo.count(n)) {
+        stack.pop_back();
+        continue;
+      }
+      const Expr x(n);
+      llvm::SmallVector<ENode *, 2> deps;
+      if (m_bases.isBase(x)) {
+        stack.pop_back();
+        set(n, Prov{ProvKind::Obj, n});
+        continue;
+      }
+      if (op::ptr::isPtrIndex(n) || op::ptr::isObservation(n))
+        deps.push_back(n->arg(0));
+      else if (isOpX<ITE>(n)) {
+        deps.push_back(n->arg(1));
+        deps.push_back(n->arg(2));
+      }
+      if (deps.empty()) {
+        stack.pop_back();
+        unsigned w;
+        const bool noObj = isOpX<PTR_FROM_INT>(n) || n->arity() == 0 ||
+                           op::bv::isBvNum(x, w) ||
+                           (bind::isFapp(x) && n->arity() == 1);
+        set(n, Prov{noObj ? ProvKind::NoObj : ProvKind::Unknown, nullptr});
+        continue;
+      }
+      if (!expanded) {
+        stack.back().second = true;
+        for (ENode *d : deps)
+          if (!m_provMemo.count(d))
+            stack.push_back({d, false});
+        continue;
+      }
+      stack.pop_back();
+      Prov p = memoOf(deps[0]);
+      if (deps.size() == 2) {
+        Prov q = memoOf(deps[1]);
+        if (!(p == q))
+          p = Prov{p.kind == ProvKind::Unknown || q.kind == ProvKind::Unknown
+                       ? ProvKind::Unknown
+                       : ProvKind::Mixed,
+                   nullptr};
+      }
+      set(n, p);
+    }
+    return m_provMemo.find(e.get())->second;
+  }
+
+  /// Is \p base, the base of a value view of \p e, the metadata provenance
+  /// of \p e (prov(e) is exactly that object)? An object decision (A-SEP,
+  /// A-NULL: cmp.diff-base, cmp.size0-vacuous, addr.prune-size0, R-SKIP,
+  /// the commutes, store-map keys) may use the view's base only then: the
+  /// premises are discharged against the metadata object, so a decision on
+  /// another object rests on nothing. No exemption for NoObj: a decision
+  /// that is not at an access (a compare operand) has no bounds check that
+  /// would fail. A refusal is counted once per node (view.prov-refused;
+  /// view.prov-refused-noobj when the provenance is NoObj).
+  bool provAgrees(const Expr &e, const Expr &base) const {
+    const Prov p = prov(e);
+    if (p.kind == ProvKind::Obj && p.base == base.get())
+      return true;
+    if (m_stats.trail || m_provRefused.insert(e.get()).second) {
+      ++m_stats.rules["view.prov-refused"]; // bookkeeping: not in the trail
+      if (p.kind == ProvKind::NoObj)
+        ++m_stats.rules["view.prov-refused-noobj"];
+    }
+    return false;
+  }
+
+  /// \p v (a value view of \p e) if its base is e's provenance, else none
+  /// (provAgrees).
+  std::optional<PtrView> objectView(const Expr &e,
+                                    const std::optional<PtrView> &v) const {
+    if (v && provAgrees(e, v->base))
+      return v;
+    return std::nullopt;
+  }
+
+  /// The object view of \p e: its value view (valueView) when the view's
+  /// base is e's metadata provenance (provAgrees), else none. What every
+  /// object decision reads; the exact arithmetic of one view (same-base
+  /// compares, sub.same-base, diff.same-base, the numeral offsets of one
+  /// store-map) reads valueView.
+  std::optional<PtrView> view(const Expr &e) const {
+    return objectView(e, valueView(e));
+  }
+
+  /// Value view: `e` is obj.k, or bvadd of exactly one registered base and
   /// other terms (the offset), none of which mentions a registered base: a
   /// sum such as obj.a + (obj.b - obj.a) (integer casts) is the pointer
   /// obj.b, not a pointer into a. Needs a normalized \p e only for the
-  /// offset to be a normal term.
+  /// offset to be a normal term. Exact as a value (e = base + off); the
+  /// base need not be e's provenance (view, provAgrees).
   ///
   /// Memoized per node (the key pinned): the result depends only on the
   /// node, the options and the registry, and the registry only grows, with
@@ -1319,7 +1453,7 @@ public:
   /// view.offset-node, ptr.to-int-view), which count once per distinct node
   /// while the memo is on; no premise, no trail note, no out-of-object span.
   /// Off with a rule trail (it records every rule application).
-  std::optional<PtrView> view(const Expr &e0) const {
+  std::optional<PtrView> valueView(const Expr &e0) const {
     if (m_stats.trail)
       return viewOnce(e0);
     auto it = m_viewMemo.find(e0.get());
@@ -1376,7 +1510,7 @@ public:
         overCap = true;
         return Expr();
       }
-      std::optional<PtrView> v = view(e);
+      std::optional<PtrView> v = valueView(e);
       if (!v || (base && v->base != base))
         return Expr();
       base = v->base;
@@ -1463,7 +1597,7 @@ public:
     if (op::ptr::isObservation(e0)) {
       // the address of a pointer is read as the pointer (S1.6c)
       m_stats.rules["ptr.to-int-view"]++;
-      return view(op::ptr::stripObservation(e0));
+      return valueView(op::ptr::stripObservation(e0));
     }
     Expr e = flatDeep(e0);
     if (m_bases.isBase(e))
@@ -1484,7 +1618,7 @@ public:
       } else if (op::ptr::isPtrIndex(ab)) {
         // a node in an integer sum (to_int(p + k) + j, S2c): its view's
         // base, its offset into the rest
-        std::optional<PtrView> v = view(ab);
+        std::optional<PtrView> v = valueView(ab);
         if (!v || base)
           return std::nullopt;
         base = v->base;
@@ -2169,19 +2303,32 @@ public:
   /// provenance from another base by A-SEP, or drops it as size 0 by
   /// A-SEP / A-NULL (arm.skip, cmp.size0-vacuous), rests on an A-INB
   /// condition the run never states: it is refused (armDisjoint,
-  /// decideInPair; counted arm.skip-no-inb). False when every base entry of the
-  /// map is inside its object (armAllIn: nothing to condition). Same walk as
-  /// armInBounds.
+  /// decideInPair; counted arm.skip-no-inb). Same walk as armInBounds.
+  ///
+  /// Also true when an ARM provenance of \p addr is not the metadata
+  /// provenance of its leaf (prov): the walk follows an ite to its branches,
+  /// an observation marker to its argument and a node to its pointer
+  /// operand, as prov does, and every part ARM reads as a pointer must end
+  /// at a registered base. A part it cannot follow (a node whose index holds
+  /// the base, over a loaded pointer or from_int, armNodeBase null; a plain
+  /// bvadd, which has no provenance) names an object that is not the
+  /// pointer's: refused whatever its intervals, also when every entry is
+  /// inside its object (armAllIn), the case the A-INB gap alone does not
+  /// cover (counted once per address, arm.prov-refused).
   bool armInbGap(const Expr &addr, uint64_t units) const {
-    if (!m_opts.arm || armAllIn(addr, units))
+    if (!m_opts.arm)
       return false;
     auto pointerPart = [&](const Expr &p) {
       const AddrRangeMap &m = m_arm.alpha(p);
       return !m.isTop() && m.hasBases();
     };
+    // gap: a part ARM reads as a pointer that the walk cannot follow to a
+    // base; viaSum: such a part is a bvadd ARM follows to one argument
+    // (armPtrArg) but prov does not
+    bool gap = false, viaSum = false;
     std::unordered_set<Expr> seen;
     llvm::SmallVector<Expr, 32> stack{addr};
-    while (!stack.empty()) {
+    while (!stack.empty() && !gap) {
       Expr p = stack.pop_back_val();
       if (!seen.insert(p).second || m_bases.lookup(p))
         continue;
@@ -2191,18 +2338,31 @@ public:
         stack.push_back(p->arg(2));
         continue;
       }
-      if (isOpX<BADD>(p))
+      if (isOpX<BADD>(p)) {
+        if (pointerPart(p)) {
+          gap = viaSum = true;
+          break;
+        }
         kid = armPtrArg(p);
-      else if (op::ptr::isObservation(p))
+      } else if (op::ptr::isObservation(p))
         kid = p->arg(0);
       else if (op::ptr::isPtrIndex(p))
         kid = armNodeBase(p);
       if (kid)
         stack.push_back(kid);
       else if (pointerPart(p))
-        return true;
+        gap = true;
     }
-    return false;
+    if (!gap)
+      return false;
+    // the gap the A-INB condition alone left (before the provenance rule):
+    // not a sum, some entry outside its object
+    if ((viaSum || armAllIn(addr, units)) &&
+        (m_stats.trail || m_armProvRefused.insert(addr.get()).second)) {
+      m_armProvPin.push_back(addr);
+      ++m_stats.rules["arm.prov-refused"]; // bookkeeping: not in the trail
+    }
+    return true;
   }
 
   /// `value - obj.k <= size_k - units` (unsigned), false if the object is
@@ -2325,7 +2485,9 @@ public:
       k = 0;
       return r == w ? WRel::Hit : (r < w ? WRel::Sub : WRel::Super);
     }
-    std::optional<PtrView> vi = view(i), vj = view(j);
+    // one base: exact arithmetic on the value views; across bases the
+    // object views (A-SEP is about the metadata objects)
+    std::optional<PtrView> vi = valueView(i), vj = valueView(j);
     if (!vi || !vj)
       return WRel::Unknown;
     if (vi->base == vj->base) {
@@ -2354,7 +2516,8 @@ public:
       return WRel::Unknown;
     }
     if (shadow || !m_opts.assumePremises || !m_bases.isBase(vi->base) ||
-        !m_bases.isBase(vj->base))
+        !m_bases.isBase(vj->base) || !provAgrees(i, vi->base) ||
+        !provAgrees(j, vj->base))
       return WRel::Unknown;
     d.add("cmp.diff-base", PremASep); // uses: A-SEP (whole spans)
     checkInbPremise(i, w, j, r);
@@ -2441,7 +2604,7 @@ public:
       // over objects, different objects: the byte path decides per leaf
       // pair after expanding the write; measured: W-BYTE-IN everywhere
       // grew the vcc VC 1,016,660 -> 1,060,409)
-      std::optional<PtrView> vi = view(i), vj = view(j);
+      std::optional<PtrView> vi = valueView(i), vj = valueView(j);
       const bool sameObjectSymbolic = vi && vj && vi->base == vj->base;
       if (w >= 2 && m_opts.wideByteIn && sameObjectSymbolic) {
         m_stats.count("wide.byte-in");
@@ -2948,7 +3111,9 @@ public:
     Decision all;
     unsigned hits = 0, misses = 0, skips = 0;
     auto leaf = [&](const Expr &, const Expr &lj, const Expr &, bool) -> Expr {
-      std::optional<PtrView> vj = view(lj);
+      // b + o, o a numeral: exact on the value view (the entries are the
+      // cells b + o_k); another object: decideInPair (object views)
+      std::optional<PtrView> vj = valueView(lj);
       unsigned nw;
       if (vj && vj->base == b && op::bv::isBvNum(vj->off, nw)) {
         mpz_class o = numVal(vj->off);
@@ -3044,7 +3209,9 @@ public:
     }
     if (isOpX<STORE_MAP>(mem)) {
       next = mem->arg(0);
-      std::optional<PtrView> v = view(a);
+      // the map's cells by numeral offset: exact on the value view; another
+      // object (R-SKIP): the object view
+      std::optional<PtrView> v = valueView(a);
       if (!v)
         return LeafStep::Undecided;
       if (v->base == mem->arg(1)) {
@@ -3056,7 +3223,8 @@ public:
                    ? LeafStep::Cover
                    : LeafStep::Below;
       }
-      return !shadow && distinctObjects(v->base, mem->arg(1))
+      return !shadow && provAgrees(a, v->base) &&
+                     distinctObjects(v->base, mem->arg(1))
                  ? LeafStep::Below
                  : LeafStep::Undecided;
     }
@@ -3551,7 +3719,10 @@ public:
       d.add("cmp.bool");
       return Tri::No;
     }
-    std::optional<PtrView> pa = view(a), pb = view(b);
+    // value views: one base is exact arithmetic (and so are the layout
+    // and shadow compares); a decision across objects or on a size-0
+    // object reads the object views (provAgrees, below)
+    std::optional<PtrView> pa = valueView(a), pb = valueView(b);
     if (pa && pb) {
       if (pa->base == pb->base) {
         if (sameOff(pa->off, pb->off)) {
@@ -3565,7 +3736,8 @@ public:
       } else if (diffBase && m_opts.assumePremises) {
         const ObjectBase *oa = m_bases.lookup(pa->base);
         const ObjectBase *ob = m_bases.lookup(pb->base);
-        if (oa && ob && !oa->size.isZero() && !ob->size.isZero()) {
+        if (oa && ob && !oa->size.isZero() && !ob->size.isZero() &&
+            provAgrees(a, pa->base) && provAgrees(b, pb->base)) {
           d.add("cmp.diff-base", PremASep); // uses: A-SEP
           checkInbPremise(a, 1, b, 1);
           return Tri::No;
@@ -3588,11 +3760,15 @@ public:
     // of numeral offsets of one base is decided without a premise
     if (diffBase && m_opts.assumePremises &&
         ((pa && size0(pa->base)) || (pb && size0(pb->base)))) {
-      // uses: A-SEP across two provenances (two views, different bases);
-      // A-NULL otherwise (one base of size 0, or a side without a view)
-      d.add("cmp.size0-vacuous",
-            pa && pb && pa->base != pb->base ? PremASep : PremANull);
-      return Tri::No;
+      const std::optional<PtrView> oa = objectView(a, pa),
+                                   ob = objectView(b, pb);
+      if ((oa && size0(oa->base)) || (ob && size0(ob->base))) {
+        // uses: A-SEP across two provenances (two views, different bases);
+        // A-NULL otherwise (one base of size 0, or a side without a view)
+        d.add("cmp.size0-vacuous",
+              oa && ob && oa->base != ob->base ? PremASep : PremANull);
+        return Tri::No;
+      }
     }
     mpz_class dv;
     if (cancelDiff(a, b, dv)) {
@@ -3816,7 +3992,7 @@ public:
     auto [it, fresh] = m_inbRec.try_emplace(p.get(), InbRec{p, units});
     if (!fresh)
       it->second.units = std::max(it->second.units, units);
-    std::optional<PtrView> v = view(p);
+    std::optional<PtrView> v = valueView(p);
     if (fresh && v)
       m_inbByBase[v->base.get()].push_back(p.get());
   }
@@ -3825,7 +4001,7 @@ public:
     auto it = m_inbRec.find(x.get());
     if (it != m_inbRec.end() && it->second.units >= span)
       return true;
-    std::optional<PtrView> v = view(x);
+    std::optional<PtrView> v = valueView(x);
     if (!v)
       return false;
     auto bt = m_inbByBase.find(v->base.get());
@@ -4086,7 +4262,7 @@ public:
     }
     // not decided, but simpler: the same-base and cancellation reductions of
     // eq() (their results are rewritten by the depth of the tree: see eq())
-    std::optional<PtrView> pl = view(l), pr = view(r);
+    std::optional<PtrView> pl = valueView(l), pr = valueView(r);
     if (pl && pr && pl->base == pr->base) {
       ++resolved;
       reduced = true;
@@ -4136,7 +4312,7 @@ public:
     const Expr ai = obsIte(a, m_opts.maxEqLeaves),
                bi = obsIte(b, m_opts.maxEqLeaves);
     if (!isOpX<ITE>(ai) && !isOpX<ITE>(bi)) {
-      std::optional<PtrView> pa = view(a), pb = view(b);
+      std::optional<PtrView> pa = valueView(a), pb = valueView(b);
       if (pa && pb && pa->base == pb->base) {
         m_stats.count("cmp.same-base");
         return {mk<EQ>(offSum(pa->off), offSum(pb->off)), RWStatus::RW_1};
@@ -4269,7 +4445,7 @@ public:
         }
       }
     } else {
-      std::optional<PtrView> pa = view(as), pb = view(bs);
+      std::optional<PtrView> pa = valueView(as), pb = valueView(bs);
       if (pa && pb && pa->base == pb->base) {
         m_stats.count("cmp.same-base");
         // an undecided same-object question becomes a compare of the
@@ -4566,7 +4742,7 @@ public:
     }
     unsigned w;
     if (!op::bv::isBvNum(b, w)) {
-      std::optional<PtrView> pa = view(a), pb = view(b);
+      std::optional<PtrView> pa = valueView(a), pb = valueView(b);
       if (pa && pb && pa->base == pb->base) {
         m_stats.count("diff.same-base");
         return {mk<BSUB>(offSum(pa->off), offSum(pb->off)), RWStatus::RW_1};
@@ -5049,7 +5225,7 @@ public:
       // node, also over an address (to_int(p) - c is to_int(p) + (-c))
       return {mk<BADD>(a, num(mpz_class(0UL) - numVal(b), w)), RWStatus::RW_1};
     }
-    std::optional<PtrView> pa = view(a), pb = view(b);
+    std::optional<PtrView> pa = valueView(a), pb = valueView(b);
     if (pa && pb && pa->base == pb->base) {
       m_stats.count("sub.same-base");
       return {mk<BSUB>(offSum(pa->off), offSum(pb->off)), RWStatus::RW_1};
@@ -5092,7 +5268,7 @@ public:
       }
       if (++leaves > m_opts.maxPullLeaves)
         return false;
-      std::optional<PtrView> v = view(p);
+      std::optional<PtrView> v = valueView(p);
       if (!v || v->base != base)
         return false;
     }
@@ -5121,7 +5297,7 @@ public:
     return false;
   }
 
-  /// ite(c, t, e) with t and e equal values (sameAddr): the branch that may
+  /// ite(c, t, e) with t and e equal values (canon): the branch that may
   /// replace it, or null. A node's promise is a fact only on the path that
   /// made it (PtrIndex.md section 2): equal values are not equal promises
   /// (a node and its unflagged twin, a node and a plain sum, constants equal
@@ -5157,6 +5333,102 @@ public:
     return pairs(t) == pairs(e) ? t : Expr();
   }
 
+  /// An access term: a read or a write of a memory (select, store, wselect,
+  /// wstore, store-map, mset, mcopy, mhavoc, mfill) or an alias question
+  /// of two accesses (IS_OVERLAP). The rules decide them under the premises.
+  static bool isAccessTerm(const ENode *n) {
+    return isOpX<SELECT>(n) || isOpX<STORE>(n) || isOpX<W_SELECT>(n) ||
+           isOpX<W_STORE>(n) || isOpX<STORE_MAP>(n) || isOpX<MEM_SET>(n) ||
+           isOpX<MEM_COPY>(n) || isOpX<MEM_HAVOC>(n) || isOpX<MEM_FILL>(n) ||
+           isOpX<IS_OVERLAP>(n);
+  }
+
+  /// Does \p e hold an access term (isAccessTerm), at any depth (node
+  /// indices and store-map entries included)? Memoized per node (pinned),
+  /// iterative.
+  bool holdsAccess(ENode *e) const {
+    auto known = m_accessMemo.find(e);
+    if (known != m_accessMemo.end())
+      return known->second;
+    llvm::SmallVector<std::pair<ENode *, bool>, 32> stack{{e, false}};
+    while (!stack.empty()) {
+      auto [n, expanded] = stack.back();
+      if (m_accessMemo.count(n)) {
+        stack.pop_back();
+        continue;
+      }
+      if (isAccessTerm(n) || n->arity() == 0) {
+        stack.pop_back();
+        m_accessPin.push_back(Expr(n));
+        m_accessMemo.emplace(n, isAccessTerm(n));
+        continue;
+      }
+      if (!expanded) {
+        stack.back().second = true;
+        for (size_t i = 0; i < n->arity(); ++i)
+          if (!m_accessMemo.count(n->arg(i)))
+            stack.push_back({n->arg(i), false});
+        continue;
+      }
+      stack.pop_back();
+      bool any = false;
+      for (size_t i = 0; i < n->arity() && !any; ++i)
+        any = m_accessMemo.find(n->arg(i))->second;
+      m_accessPin.push_back(Expr(n));
+      m_accessMemo.emplace(n, any);
+    }
+    return m_accessMemo.find(e)->second;
+  }
+
+  /// The access condition of ite.same for keeping \p t in place of
+  /// ite(c, t, e) (t != e, canon(t) == canon(e)): every access term of t
+  /// occurs in e, and no ite, and, or, or implication in e has an access
+  /// below it. Then the kept branch makes no access that e does not make
+  /// on every path through e: the premises an object decision inside t
+  /// rests on are those of accesses the other path makes too. Equal values
+  /// are not enough: the accesses of t have their own provenances, and a
+  /// decision about one of them is a decision about the program's accesses
+  /// only on the path that selects t. False also past kSameWalk nodes of
+  /// either side (counted ite.same-walk-cap).
+  static constexpr size_t kSameWalk = 16384;
+  bool sameAccesses(const Expr &t, const Expr &e) const {
+    if (!holdsAccess(t.get()) && !holdsAccess(e.get()))
+      return true;
+    // the nodes of e that hold an access (only they can be one of t's)
+    std::unordered_set<ENode *> inE;
+    llvm::SmallVector<ENode *, 32> stack{e.get()};
+    while (!stack.empty()) {
+      ENode *n = stack.pop_back_val();
+      if (!holdsAccess(n) || !inE.insert(n).second)
+        continue;
+      if (inE.size() > kSameWalk) {
+        ++m_stats.rules["ite.same-walk-cap"]; // bookkeeping
+        return false;
+      }
+      if (isOpX<ITE>(n) || isOpX<AND>(n) || isOpX<OR>(n) || isOpX<IMPL>(n))
+        return false; // an access below a guard of e
+      for (size_t i = 0; i < n->arity(); ++i)
+        stack.push_back(n->arg(i));
+    }
+    std::unordered_set<ENode *> seen;
+    stack.push_back(t.get());
+    while (!stack.empty()) {
+      ENode *n = stack.pop_back_val();
+      // a subterm of e: its accesses are e's
+      if (!holdsAccess(n) || inE.count(n) || !seen.insert(n).second)
+        continue;
+      if (isAccessTerm(n))
+        return false;
+      if (seen.size() > kSameWalk) {
+        ++m_stats.rules["ite.same-walk-cap"]; // bookkeeping
+        return false;
+      }
+      for (size_t i = 0; i < n->arity(); ++i)
+        stack.push_back(n->arg(i));
+    }
+    return true;
+  }
+
   static bool areNegations(const Expr &x, const Expr &y) {
     return (isOpX<NEG>(x) && x->left() == y) ||
            (isOpX<NEG>(y) && y->left() == x);
@@ -5164,9 +5436,13 @@ public:
 
   /// Fig. 2.1 (and the branch's ITERewriteRule). No assumption.
   ///   ite(true, t, e) ~> t, ite(false, t, e) ~> e, ite(c, a, a) ~> a:
-  ///     RW_DONE (the result is a kid, normal). ite.same: t and e equal
-  ///     values (sameAddr), kept as one branch only when that drops no
-  ///     path's promise (samePromise); otherwise the ite stays.
+  ///     RW_DONE (the result is a kid, normal). ite.same: t == e, or t and
+  ///     e with one canonical form (canon, not the erased forms of
+  ///     sameAddr), kept as one branch only when that drops no path's
+  ///     promise (samePromise) and the kept branch makes no access the
+  ///     other does not make unguarded (sameAccesses); otherwise the ite
+  ///     stays (ite.same-promise-kept, ite.same-access-refused,
+  ///     ite.same-erase-refused).
   ///   ite(c, true, false) ~> c: RW_DONE.
   ///   ite(c, false, true) ~> !c: RW_1: `!` at level 0 over the normal kid c
   ///     (!!x is removed by the NEG rule at the root).
@@ -5182,12 +5458,24 @@ public:
       m_stats.count("ite.false");
       return {e, RWStatus::RW_DONE};
     }
-    if (sameAddr(t, e)) {
-      if (Expr keep = samePromise(t, e)) {
+    // ite.same: the same term, or the same canonical form (canon: nodes
+    // and their flat sums, equal values over the same pointer operands)
+    // with the accesses of the kept branch made by the other one too
+    // (sameAccesses); never on the erased forms alone (sameAddr's
+    // cmp.refl-erase fallback: b + to_int(c) and c + to_int(b) are one value
+    // into two objects)
+    if (t == e || canon(t) == canon(e)) {
+      Expr keep = samePromise(t, e);
+      if (!keep) {
+        ++m_stats.rules["ite.same-promise-kept"]; // bookkeeping: ite stays
+      } else if (t != e && !sameAccesses(keep, keep == t ? e : t)) {
+        ++m_stats.rules["ite.same-access-refused"]; // bookkeeping
+      } else {
         m_stats.count("ite.same");
         return {keep, RWStatus::RW_DONE};
       }
-      ++m_stats.rules["ite.same-promise-kept"]; // bookkeeping: the ite stays
+    } else if (sameAddr(t, e)) {
+      ++m_stats.rules["ite.same-erase-refused"]; // bookkeeping: ite stays
     }
     if (isOpX<TRUE>(t) && isOpX<FALSE>(e)) {
       m_stats.count("ite.bool");
@@ -5569,7 +5857,9 @@ public:
     // a shadow memory: no R-SKIP (A-SEP); R-ABORT decides the entries by
     // object identity
     const bool shadow = shadowMemory(sm);
-    std::optional<PtrView> v = view(idx);
+    // R-HIT / R-MISS: numeral offsets of b, exact on the value view; R-SKIP
+    // (A-SEP): the object view
+    std::optional<PtrView> v = valueView(idx);
     if (v && v->base == b) {
       unsigned nw;
       if (op::bv::isBvNum(v->off, nw)) {
@@ -5581,7 +5871,7 @@ public:
         m_stats.count("row.smap-miss");
         return {op::array::select(a0, idx), RWStatus::RW_1};
       }
-    } else if (v && !shadow &&
+    } else if (v && !shadow && provAgrees(idx, v->base) &&
                distinctObjectsCounted(v->base, b)) { // uses: A-SEP
       m_stats.count("row.smap-skip");
       countPremises(PremASep);
@@ -5724,7 +6014,7 @@ public:
   std::optional<mpz_class> layoutDiff(const Expr &a, const Expr &b) const {
     if (!m_opts.layoutDecide || m_opts.assumePremises)
       return std::nullopt;
-    std::optional<PtrView> va = view(a), vb = view(b);
+    std::optional<PtrView> va = valueView(a), vb = valueView(b);
     if (!va || !vb || va->base == vb->base)
       return std::nullopt;
     unsigned w;
@@ -6452,6 +6742,18 @@ private:
   /// view per node, the key pinned
   mutable std::unordered_map<ENode *, std::pair<Expr, std::optional<PtrView>>>
       m_viewMemo;
+  /// prov per node, the keys pinned; the nodes whose view provAgrees
+  /// refused (counted once each; pinned by m_provPin)
+  mutable std::unordered_map<ENode *, Prov> m_provMemo;
+  mutable std::vector<Expr> m_provPin;
+  mutable std::unordered_set<ENode *> m_provRefused;
+  /// holdsAccess per node, the keys pinned
+  mutable std::unordered_map<ENode *, bool> m_accessMemo;
+  mutable std::vector<Expr> m_accessPin;
+  /// the addresses armInbGap refused for their provenance only (counted
+  /// once each, pinned)
+  mutable std::unordered_set<ENode *> m_armProvRefused;
+  mutable std::vector<Expr> m_armProvPin;
   /// flat / flatDeep per node, and the keys pinned
   mutable std::unordered_map<ENode *, Expr> m_flatMemo, m_flatDeepMemo;
   mutable std::vector<Expr> m_flatPin;
