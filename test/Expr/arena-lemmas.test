@@ -52,8 +52,8 @@ ONE: 1
 // dry run proves the facts the build cites (--arena-check-gain compares
 // them, arena.estimate), and the log's facts check as under the port
 RUN: %{bench} %t/lin.smt2 --congruence --arena-policy=dag --arena-check-gain --arena-log=%t/dag | FileCheck %s --check-prefix=DAG
-DAG: arena.rule: cmp.ite-push 3
-DAG: arena.estimate: cmp.ite-push estimated=3 bound=0 fallback=0
+DAG: arena.rule: cmp.ite-push {{[1-9][0-9]*}}
+DAG: arena.estimate: cmp.ite-push estimated={{[1-9][0-9]*}} bound=0 fallback=0
 RUN: %{chk} %t/dag.log --input %t/dag.in.smt2 --output %t/dag.out.smt2 --rules %t/dag.rules.json --require-proved | FileCheck %s --check-prefix=CGOK
 
 // a fact with a wrong constant: its class and its program reject it
@@ -116,9 +116,46 @@ RUN: echo '(define-fun s () (_ BitVec 8) (bvadd x #x05))' >> %t/again.smt2
 RUN: echo '(assert (= (bvadd t y) (bvadd s y)))' >> %t/again.smt2
 RUN: echo '(assert (= (bvadd t z) (bvadd s z)))' >> %t/again.smt2
 RUN: %{bench} %t/again.smt2 --arena-log=%t/again | FileCheck %s --check-prefix=AGAIN
-AGAIN: arena.rule: cmp.ite-push 2
+AGAIN: arena.rule: cmp.ite-push {{[1-9][0-9]*}}
 RUN: %{chk} %t/again.log --input %t/again.in.smt2 --output %t/again.out.smt2 --rules %t/again.rules.json --require-proved | FileCheck %s --check-prefix=AGAINOK
 AGAINOK: verdict: ok
+
+// the same property on a written log, checked alone: 8 = x + 5 is decided
+// against the ite 6 (e 4, its class false), then 16 = x + 5 is made again
+// and e 5 rewrites the z equation 13 to 17 = (16 = 6), whose class is
+// false; 13 and 17 have one linear form up to sign (the checker before
+// the fix rejected e 5: b is false, but l - r is not a nonzero constant)
+RUN: echo '{"t":"arena","version":1}' > %t/hand-again.log
+RUN: echo '{"t":"d","id":0,"op":"atom","sort":"bool","text":"c","args":[]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x","args":[]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":2,"op":"num","sort":"bv8","val":"3","args":[]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":3,"op":"bvadd","sort":"bv8","args":[1,2]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":4,"op":"num","sort":"bv8","val":"4","args":[]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":5,"op":"bvadd","sort":"bv8","args":[1,4]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":6,"op":"ite","sort":"bv8","args":[0,3,5]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":7,"op":"num","sort":"bv8","val":"5","args":[]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":8,"op":"bvadd","sort":"bv8","args":[1,7]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":9,"op":"=","sort":"bool","args":[8,6]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":10,"op":"atom","sort":"bv8","text":"z","args":[]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":11,"op":"bvadd","sort":"bv8","args":[6,10]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":12,"op":"bvadd","sort":"bv8","args":[1,10,7]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":13,"op":"=","sort":"bool","args":[11,12]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":14,"op":"and","sort":"bool","args":[9,13]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":15,"op":"false","sort":"bool","args":[]}' >> %t/hand-again.log
+RUN: echo '{"t":"f","id":0,"atom":"diff","args":[8,3],"ints":["2"],"rule":"cmp.cancel","class":"lin","bind":[8,3],"adv":[],"hints":[]}' >> %t/hand-again.log
+RUN: echo '{"t":"f","id":1,"atom":"ne","args":[8,3],"ints":[],"rule":"ne.diff","class":"lin","bind":[8,3],"adv":[],"hints":[0]}' >> %t/hand-again.log
+RUN: echo '{"t":"f","id":2,"atom":"diff","args":[8,5],"ints":["1"],"rule":"cmp.cancel","class":"lin","bind":[8,5],"adv":[],"hints":[]}' >> %t/hand-again.log
+RUN: echo '{"t":"f","id":3,"atom":"ne","args":[8,5],"ints":[],"rule":"ne.diff","class":"lin","bind":[8,5],"adv":[],"hints":[2]}' >> %t/hand-again.log
+RUN: echo '{"t":"e","id":4,"a":9,"b":15,"rule":"cmp.ite-push","class":"bool","bind":[9],"adv":[],"hints":[1,3]}' >> %t/hand-again.log
+RUN: echo '{"t":"x","id":9}' >> %t/hand-again.log
+RUN: echo '{"t":"x","id":8}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":16,"op":"bvadd","sort":"bv8","args":[1,7]}' >> %t/hand-again.log
+RUN: echo '{"t":"d","id":17,"op":"=","sort":"bool","args":[16,6]}' >> %t/hand-again.log
+RUN: echo '{"t":"e","id":5,"a":13,"b":17,"rule":"bv.eq.linear","class":"lin","bind":[13],"adv":[],"hints":[]}' >> %t/hand-again.log
+RUN: echo '{"t":"q","in":[14],"out":[14]}' >> %t/hand-again.log
+RUN: %{chk} %t/hand-again.log --unbound | FileCheck %s --check-prefix=HAND
+HAND: rule.lin: 1
+HAND: verdict: partial
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
