@@ -90,7 +90,9 @@ proof or dead code.
   equal, and removes memory operations that cannot affect the result. With
   this option, the solver checks every rewrite that fires: its premises
   must imply that the term before the rewrite equals the term after. An
-  invalid rewrite stops the run with status 5.
+  invalid rewrite stops the run with status 5, and so does a rewrite whose
+  premises no execution satisfies (`premise-false`): it holds only
+  vacuously, so it is not counted as checked.
 - **Fuzzing the model** (`sea-run --fuzz`). The fuzzer runs the same
   program, in the same interpreter, that `sea-vc` checks, so what it finds
   is a fact about the model and not about a separate build

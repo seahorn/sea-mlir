@@ -121,10 +121,14 @@ unsupported is skipped silently: an operation, layout or form that
 | 2 | `sat`, but the replay disagrees with the model (a value differs, or the run shows no failure: `vc.replay-no-failure`): a bug |
 | 3 | `unknown`, including a timeout or a memory limit |
 | 4 | `--seam`: a `sat` whose replay leaves an object; the answer is inconclusive and the program has a memory-safety error |
-| 5 | `--seam-check`: an invalid rewrite; a bug, do not trust the verdict |
+| 5 | `--seam-check`: do not trust the verdict; an invalid rewrite, or a premise-false firing (its premise is false on every execution) |
 | 8 | `--max-nodes` / `--max-rss` exceeded: `result: unknown` and `budget: hit` ([Diagnosing a VC blowup](blowups.md)) |
 
-Exit statuses 2 and 5 are always bugs in sea-mlir, and so is a crash or a
-`<pass>.postcondition` error. Reduce and report them; do not interpret the
+Exit status 2 is a bug in sea-mlir, and so is a crash or a
+`<pass>.postcondition` error. Exit status 5 means: do not trust the
+verdict. With a `seam-check-invalid` (or `-failed`, `narrow-check-invalid`)
+line it is a bug; with only `seam-check-premise-false` lines it may also be
+an access that leaves its object (the A-INB discharge job, `--check-inb`,
+finds it) or a firing on a dead path. Reduce and report them; do not interpret the
 verdict. The other tools' codes are in
 [Output formats](../reference/output-formats.md#exit-codes).

@@ -173,7 +173,9 @@ or whose terms the format cannot express, gets `unexpressible: <why>`
 instead of `lhs`, `rhs` and `premise`, and a warning
 `export.firing-unexpressible`. The status is then 3, and a witness check
 must not count that firing. An unsatisfiable premise makes its firing
-trivially valid. A checker should reject one, as `--seam-check` does.
+trivially valid. A checker should reject one, as `--seam-check` does
+(`premise-false`). The export itself runs no solver and does not classify
+firings.
 
 ## Fail closed
 

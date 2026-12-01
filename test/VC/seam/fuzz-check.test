@@ -22,6 +22,7 @@ CHECK: seam-check-firings: {{[1-9][0-9]*}}
 CHECK: seam-check-invalid: 0
 CHECK: seam-check-unknown: 0
 CHECK: seam-check-unexpressible: 0
+CHECK: seam-check-premise-false: 0
 CHECK: failures: 0
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors

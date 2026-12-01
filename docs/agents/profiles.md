@@ -66,7 +66,7 @@ not recommended defaults. Syntax, lookup and errors are on the
 | `--seam-stats` | rule counters; the first thing to compare between two configurations |
 | `--vcgen-only` | query statistics without solving |
 | `--seam-premises=0` | SeaM without the pointer premises (A-SEP, A-NULL, A-NOWRAP), for measurement. It is slower, and it is not a way to discharge them. |
-| `--seam-check` | checks every SeaM rewrite against its premises with the solver; an invalid rewrite gives exit status 5 |
+| `--seam-check` | checks every SeaM rewrite against its premises with the solver; an invalid rewrite, or a premise-false one (its premise false on every execution), gives exit status 5 |
 | `--check-align`, `--check-ptr-index` | separate jobs that assert every trusted `align` or pointer-arithmetic promise of the front end |
 | `--print-refs=strong` | keep every printed value alive through the lowering |
 | `--ptr-mode=address` | admit integer-to-pointer casts |

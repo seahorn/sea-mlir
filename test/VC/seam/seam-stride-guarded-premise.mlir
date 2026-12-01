@@ -12,8 +12,8 @@
 // leaves; each firing is checked and valid.
 // CHECK: seam.rule.row.smap-abort-stride: 2
 // CHECK: result: unsat
-// CHECK-NOT: vacuous premise
-// CHECK: seam-check: firings={{[0-9]+}} checked={{[0-9]+}} valid={{[0-9]+}} invalid=0 unknown=0 unexpressible=0
+// CHECK-NOT: seam-check-premise-false:
+// CHECK: seam-check: firings={{[0-9]+}} checked={{[0-9]+}} valid={{[0-9]+}} invalid=0 unknown=0 unexpressible=0 {{.*}}premise-false=0{{$}}
 !am = !sea.mem<!sea.addr<8>, i8>
 sea.program @vac {
   %a = sea.segment "heap.1" base 1 : i8 size 200 : i8 align 1 kind "heap" : !sea.addr<8>

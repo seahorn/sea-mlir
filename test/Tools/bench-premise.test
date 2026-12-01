@@ -13,6 +13,11 @@
 // Undeclared: judged as before, the cause named; a no-clobber mismatch gets no hint.
 // GATE: FAIL: unsolved s.fam.a-inb config=default verdict=inb-violation expected=sat -- seam.inb-violation (rc 4): premise may fail on this job: declare it
 // GATE-NEXT: FAIL: replay-mismatch s.fam.a-noclob config=default expected=sat{{$}}
+// --seam-check rc 5: premise-false firings alone are verdict premise-false
+// (a failure on an unknown-ok job, as check-invalid); with an invalid firing
+// too, check-invalid.
+// GATE-NEXT: FAIL: premise-false s.fam.a-pfalse config=default expected=unknown-ok{{$}}
+// GATE-NEXT: FAIL: check-invalid s.fam.a-pinvalid config=default expected=unknown-ok{{$}}
 // GATE-NEXT: FAIL: unsolved s.fam.a-prom config=default verdict=promise-broken expected=sat -- vc.ack-stride-promise-broken (rc 4): premise may fail on this job: declare it
 // GATE-NEXT: FAIL: replay-mismatch s.fam.a-unconf config=default expected=sat -- {{.*}}premise may fail on this job: declare it
 // Declared B: replay failures no premise violation explains still fail (no
@@ -35,7 +40,7 @@
 // GATE-NEXT: premise-hint: s.fam.a-left config=default replay.original status=memory-error: premise may fail on this job: declare it
 // GATE-NOT: premise-hint:
 // GATE: premises: declared-runs=15 left-object=2 unconfirmed=2 inb-violation=2 unsat-c=1 hints=1
-// GATE: failures: 12
+// GATE: failures: 14
 // GATE: gate: fail
 // Two configurations: DISAGREE-SAT-UNSAT fires on a class B job and on a class
 // C job whose sat has no premise signal; it is waived on a class C job whose
@@ -51,6 +56,8 @@
 // rows.jsonl records the signals.
 // RUN: cat %t/home/results/*/rows.jsonl | grep '"name": "b-left"'  | FileCheck %s --check-prefix=ROW
 // ROW: "replay_original_status": "memory-error", "replay_status": "assert-failed", "seam_inb": null
+// RUN: cat %t/home/results/*/rows.jsonl | grep '"name": "a-pfalse"' | FileCheck %s --check-prefix=ROWPF
+// ROWPF: "verdict": "premise-false"
 // RUN: cat %t/home/results/*/rows.jsonl | grep '"name": "b-unconf"'  | FileCheck %s --check-prefix=ROW2
 // ROW2: "replay_status": "assert-failed", "seam_inb": "undetermined", "replay_no_clobber": false, "replay_mismatch_diag": true
 

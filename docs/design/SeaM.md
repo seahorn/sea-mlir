@@ -730,10 +730,30 @@ sufficient premise; it does not discharge one (that is the bounds-check
 job). A premise that cannot be stated (a premise firing in an
 `addr` context, a term that is not a select / store / wselect or a unit
 overlap of two recorded access bytes, a statically violated
-access, or a premise the solver finds unsatisfiable: checked first, so a vacuous premise never makes a firing valid) is `unexpressible` (warning `seam.check-unexpressible`), never valid.
+access) is `unexpressible` (warning `seam.check-unexpressible`), never valid.
+The premise's satisfiability is checked first, and the validity query
+runs only when the solver finds the premise satisfiable, so a vacuous
+premise never makes a firing valid. Undecided (a timeout, the rlimit, a
+term the solver refused): the firing is `unknown`
+(`seam-check-unknown: ... reason=premise-unknown`, with
+`premise-reason=rlimit` when the rlimit stopped it; `failed` for a fill
+expansion within the cap), never valid. Unsatisfiable: the firing is `premise-false`
+(warning and error `seam.check-premise-false`, exit 5). It is correct under
+its premise, but the premise is false on every execution, so the check has
+no teeth there: the rules may have given a pointer the wrong object (a store
+skipped because its address is taken to be in `b` while it is in `c`), the
+access may leave its object, or the firing may be on a path no execution
+takes. The check fails closed and does not tell these apart. A dead-path
+filter must decide reachability from terms the firing cannot have
+rewritten (the VC is rewritten: a premise-false firing can falsify an
+assume and close its own path) and from the path conditions of every op
+the firing serves (the rewriter's cache shares a firing among ops, and a
+rule-derived address is no op's address); none exists yet.
 Output `seam-check: firings= checked= valid= invalid= unknown=
-unexpressible=` after the verdict, `seam-check-invalid:` (rule, op, location,
-terms, SMT-LIB) per invalid firing; exit 5. `--seam-check-cost` adds
+unexpressible= covered= failed= [unknown-rlimit=] premise-false=` after the
+verdict, `seam-check-invalid:` (rule, op, location, terms, SMT-LIB) per
+invalid firing, `seam-check-premise-false:` (rule, premises, op, location,
+terms) per premise-false firing; exit 5 for either. `--seam-check-cost` adds
 `seam-check-cost: id= rlimit= time=` per checked firing: the z3 rlimit
 count of its query (a fresh solver each, so the count is the query's) and
 its time, the measurement an rlimit is chosen from
