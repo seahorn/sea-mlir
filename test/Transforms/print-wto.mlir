@@ -5,7 +5,7 @@
 // checks the WTO against CFGLoopInfo (wto.loop-info: match). With
 // edges=true each edge says which components it exits / enters and whether
 // it is a feedback edge (the edge rule of the unroller).
-// RUN: sea-opt --sea-print-wto=edges=true %s -o /dev/null | FileCheck %s
+// RUN: sea-opt --sea-print-wto=edges=true %s -o /dev/null 2>&1 | FileCheck %s
 
 // No loop: no component.
 // CHECK-LABEL: wto.program: straight

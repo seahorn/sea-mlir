@@ -4,8 +4,9 @@
 //===- PrintWto.cpp - print the WTO of each program -------------*- C++ -*-===//
 //
 // sea-print-wto: for each sea.program, in module order, the weak
-// topological order of its CFG (sea/Analysis/Wto.h) on stdout, in
-// Bourdoncle's notation, as `key: value` lines:
+// topological order of its CFG (sea/Analysis/Wto.h) on stderr, in
+// Bourdoncle's notation, as `key: value` lines (stderr, like upstream's
+// analysis printers: the module stays alone on stdout):
 //
 //   wto.program: <name>
 //   wto.names: block-ids | printed
@@ -106,22 +107,19 @@ static llvm::DenseMap<Block *, std::string> blockIdNames(const Wto &wto) {
   }
   if (duplicate) {
     diag::warn("wto.block-ids-duplicate",
-               "sea-print-wto: two blocks have the same first sea.block_ids "
-               "entry; printed block names used");
+               "sea-print-wto: a first sea.block_ids entry is empty, not a "
+               "string, or shared by two blocks; printed block names used");
     return {};
   }
   return names;
 }
 
 void PrintWtoPass::runOnOperation() {
-  llvm::raw_ostream &os = llvm::outs();
+  llvm::raw_ostream &os = llvm::errs();
   for (ProgramOp program : getOperation().getOps<ProgramOp>()) {
     Region &region = program.getBody();
     os << "wto.program: " << program.getSymName() << "\n";
-    if (region.empty()) {
-      os << "wto: \n";
-      continue;
-    }
+    assert(!region.empty() && "a sea.program has an entry block");
     Wto wto(region);
     llvm::DenseMap<Block *, std::string> ids = blockIdNames(wto);
     AsmState state(program);

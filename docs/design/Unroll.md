@@ -37,7 +37,7 @@ WTO of the component's other blocks. Every cycle passes through the head
 of a component that contains it. An edge `u -> v` with `v` not after `u` in
 the order is a feedback edge: `v` is the head of a component containing
 `u`. Bourdoncle's algorithm computes a WTO from a depth-first search in
-linear time. Removing the feedback edges leaves a DAG, which is why the
+O(nesting depth x edges) time (each component's body is searched again). Removing the feedback edges leaves a DAG, which is why the
 unrolled program is loop-free.
 
 For a reducible CFG the heads are the natural-loop headers, whatever the
@@ -110,17 +110,20 @@ context (below).
 `sea-unroll{bound=k}` gives every block copy a context: the stack of the
 iteration indices of its enclosing components, outermost first (calls add
 entries, below). The edge rule, for an edge `u -> v` from the copy of `u`
-with context `c`:
+with context `c`, in terms of `Wto::edge(u, v)` (`exits`, `entries`,
+`feedback`), applied in this order:
 
-- `v` outside any component of `u` that does not contain `v`: the target
-  context is `c` truncated to `v`'s nesting depth (an exit, possibly
-  across several levels);
-- `v` the head of a component containing `u` (a feedback edge, including
-  `continue` of an outer loop): `c` truncated to that component's depth,
-  with its index incremented; if the index reaches k, the edge goes to the
-  cut;
-- `v` inside a component that does not contain `u` (an entry): `c`
-  followed by 0 for each component entered.
+1. drop the last |exits| indices of `c` (the components the edge leaves,
+   possibly several levels);
+2. on a feedback edge (`v` heads a component containing `u`, including
+   `continue` of an outer loop), increment the last index, that of the
+   component `v` heads; if it reaches k, the edge goes to the cut;
+3. append one 0 per entered component.
+
+An edge may do 1 and 3 at once: one that exits a loop straight into the
+head of another loop drops the first loop's index and appends 0 for the
+second (truncating `c` to `v`'s nesting depth would keep the first loop's
+index for the second one).
 
 Copies are created on demand from the entry: only reachable (block,
 context) pairs exist. Cloning uses `IRMapping`; block arguments are cloned

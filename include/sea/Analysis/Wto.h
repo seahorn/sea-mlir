@@ -23,6 +23,8 @@
 //     (`sea.cond_br %c, ^t, ^f`: ^t first). The result depends only on the
 //     CFG and that order, so on an irreducible CFG the head choice is fixed
 //     too.
+//   Complexity: O(nesting depth x edges) time (each component's body is
+//     searched again), linear space.
 //   Depth: the search keeps its own stack; it does not recurse per block,
 //     so the depth of the CFG does not reach the C++ stack.
 //   Reducibility: the CFG is irreducible iff some edge enters a component
