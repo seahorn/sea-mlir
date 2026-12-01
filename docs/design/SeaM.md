@@ -82,8 +82,65 @@ view, `Rules::view`) in two ways:
   bases, no view; no rule decides anything about such an address and no
   premise is used for it. No rule turns a cast sum into a node (a unit
   check in `sea-seam-rules-test`, node-view). A node chain
-  over an operand with no view (a loaded pointer, from_int) keeps the sum
-  reading of its flat form.
+  over an operand with no view (a loaded pointer, from_int) has the sum
+  reading of its flat form as a value view only (below).
+
+**Invariant: every object decision uses an object that is none or the
+pointer's metadata object.** The metadata object is the one the fat-pointer
+lowering (`sea-lower-fat-pointers`, the A-INB discharge job, CheckInb.md)
+gives the pointer: an allocation its own object, `ptr.add` / `ptr.index`
+the operand's, a select the chosen leaf's, a load the stored pointer's,
+`from_int` and null an object of size 0. A-INB, and with it A-SEP and
+A-NULL, is discharged against that object, so a decision that separates
+two accesses or drops one as size 0 by another object rests on nothing the
+job checks. `Rules::prov` computes it syntactically: a registered base is
+its own object; a node has its pointer operand's; an ite the common object
+of its leaves, else mixed; an observation marker its argument's;
+`PTR_FROM_INT`, numerals and constants (nondet pointers) none; a loaded
+pointer (`PTR_FROM_BITS` that `ptr.load-resolve` did not replace by the
+stored pointer) and every other term (a plain bvadd included) unknown. A
+view is a value decomposition, `e = base + off`, exact whatever the base;
+the object view (`Rules::view`) is the value view (`Rules::valueView`)
+only when `prov(e)` is exactly its base, otherwise none (counted once per
+term, `seam.rule.view.prov-refused`; `view.prov-refused-noobj` when the
+provenance is none). There is no exemption for a pointer with no object:
+a decision that is not at an access (a compare operand of ROW, an
+`IS_OVERLAP` operand) has no bounds check that would fail.
+
+- Object views: `cmp.diff-base`, `cmp.size0-vacuous`, `addr.prune-size0`,
+  `Rules::distinctObjects` (R-SKIP, WOW-COMMUTE, WOSMAP-COMMUTE), the keys
+  of a store-map (SMAP-NEW, SMAP-HIT), the range decisions of memory
+  operations (`decideInPair`), the in-bounds conditions and the static
+  out-of-object report, and the tools outside the rules (the split's
+  labels, the alias census, `--narrow-offsets`).
+- Value views, exact arithmetic on one view or two views of one base:
+  `cmp.same-base` (a + o1 = a + o2 iff o1 = o2: addition is injective; the
+  numeral case of `wideRelation`, R-HIT / R-MISS of a store-map: different
+  numerals of one base are different addresses), `sub.same-base` /
+  `sub.ite-same-base` and `diff.same-base` / `diff.ite-same-base` ((a + o1)
+  - (a + o2) = o1 - o2), the layout compares (`cmp.layout`,
+  `shadow.distinct-base`: placed numerals), `wide.byte-in` (exact for any
+  two addresses) and the index of recorded accesses `--seam-check` reads
+  (followed by the exact `cmp.cancel` test). None of them names an object.
+- ARM reads its own provenance: an entry (b, I) of a leaf. `armInbGap`
+  follows each leaf as `prov` does (ite, marker, node to its pointer
+  operand) and refuses a decision across objects when a part ARM reads as a
+  pointer cannot be followed to a base (a node over a loaded pointer or
+  `from_int` whose index holds the base, a plain bvadd), also when every
+  interval is inside its object (counted `seam.rule.arm.prov-refused` when
+  the A-INB gap alone would have accepted it).
+- `ite.same` keeps a branch t of `ite(c, t, e)` only when t == e, or when
+  t and e have one canonical form (`canon`, which keeps every node's
+  pointer operand, so one provenance) and every access term of t (select,
+  store, wselect, wstore, store-map, mset, mcopy, mhavoc, mfill,
+  `IS_OVERLAP`, also inside node indices and store-map entries) occurs in e
+  and no ite, and, or or implication in e has an access below it (then the
+  kept branch makes no access the other path does not make, at every sort,
+  bytes included), and the promises agree (`samePromise`). Equal erased
+  forms are not enough: `b + to_int(c)` and `c + to_int(b)` are one value
+  in two objects. Counted `ite.same-access-refused` (one canonical form,
+  the access test fails) and `ite.same-erase-refused` (equal erased forms
+  only).
 
 An offset whose value is only known through memory (a loaded integer) has
 a view. The fat-pointer `sea.ptr.dereferenceable` checks are about
@@ -493,8 +550,10 @@ Notes:
   a size-0 provenance dropped by `cmp.size0-vacuous`) is refused when the A-INB
   condition of an address cannot name one of its ARM provenances (a node
   over an absolute base whose stride-1 index holds the base: the run would
-  state no condition for that access; counted `arm.skip-no-inb`), unless
-  ARM puts every provenance inside its object. Differences from
+  state no condition for that access; counted `arm.skip-no-inb`). Under
+  the provenance rule ("Soundness stance" above) it is refused also when
+  ARM puts every provenance inside its object, if the walk of `prov` cannot
+  reach that provenance (counted `arm.prov-refused`). Differences from
   the thesis figures: top / bottom and the absolute entry as above; bottom
   absorbs add (Fig. 5.3 has `[a, b] +^ bot = [a, b]`, wrong for a sum of
   sets); a mutation switch for the tests.
@@ -671,10 +730,30 @@ sufficient premise; it does not discharge one (that is the bounds-check
 job). A premise that cannot be stated (a premise firing in an
 `addr` context, a term that is not a select / store / wselect or a unit
 overlap of two recorded access bytes, a statically violated
-access, or a premise the solver finds unsatisfiable: checked first, so a vacuous premise never makes a firing valid) is `unexpressible` (warning `seam.check-unexpressible`), never valid.
+access) is `unexpressible` (warning `seam.check-unexpressible`), never valid.
+The premise's satisfiability is checked first, and the validity query
+runs only when the solver finds the premise satisfiable, so a vacuous
+premise never makes a firing valid. Undecided (a timeout, the rlimit, a
+term the solver refused): the firing is `unknown`
+(`seam-check-unknown: ... reason=premise-unknown`, with
+`premise-reason=rlimit` when the rlimit stopped it; `failed` for a fill
+expansion within the cap), never valid. Unsatisfiable: the firing is `premise-false`
+(warning and error `seam.check-premise-false`, exit 5). It is correct under
+its premise, but the premise is false on every execution, so the check has
+no teeth there: the rules may have given a pointer the wrong object (a store
+skipped because its address is taken to be in `b` while it is in `c`), the
+access may leave its object, or the firing may be on a path no execution
+takes. The check fails closed and does not tell these apart. A dead-path
+filter must decide reachability from terms the firing cannot have
+rewritten (the VC is rewritten: a premise-false firing can falsify an
+assume and close its own path) and from the path conditions of every op
+the firing serves (the rewriter's cache shares a firing among ops, and a
+rule-derived address is no op's address); none exists yet.
 Output `seam-check: firings= checked= valid= invalid= unknown=
-unexpressible=` after the verdict, `seam-check-invalid:` (rule, op, location,
-terms, SMT-LIB) per invalid firing; exit 5. `--seam-check-cost` adds
+unexpressible= covered= failed= [unknown-rlimit=] premise-false=` after the
+verdict, `seam-check-invalid:` (rule, op, location, terms, SMT-LIB) per
+invalid firing, `seam-check-premise-false:` (rule, premises, op, location,
+terms) per premise-false firing; exit 5 for either. `--seam-check-cost` adds
 `seam-check-cost: id= rlimit= time=` per checked firing: the z3 rlimit
 count of its query (a fresh solver each, so the count is the query's) and
 its time, the measurement an rlimit is chosen from

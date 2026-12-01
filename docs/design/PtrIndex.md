@@ -118,8 +118,13 @@ the deciders read nodes structurally (S2a). Kept as the record of the step.
   through `old(e)`: every node, at any depth, replaced by its flat form.
   This is the boundary's expansion, with a shared memo. The deciders are
   view, decidePair, decideEq, wideRelation, offsetDiff, congruentStarts,
-  ARM and inBounds. The equalities wow.collapse and ite.same compare old
-  terms (`sameAddr`); ite.same also compares the promises (section 2).
+  ARM and inBounds. The equality wow.collapse compares old terms
+  (`sameAddr`); ite.same compares canonical forms only (`canon`, never the
+  erased forms alone: `b + to_int(c)` and `c + to_int(b)` are one value in
+  two objects), the promises (section 2) and the accesses of the two
+  branches (SeaM.md, "Soundness stance"). An object decision reads a view's
+  base only when it is the pointer's metadata provenance (`Rules::prov`:
+  a node has its pointer operand's, whatever its flat form reads as).
   - They return decisions, not terms, so no node is lost.
   - Deep matters. A read at a node and a read of the same cell through
     ptr.add are two select terms, so a shallow flat form left value
@@ -607,9 +612,11 @@ an n-bit c is never built (Q5c).
 - `cmp.refl-mod-flags`: nodes equal except for the operator are equal
   values (precision only). A compare returns a decision; `ite.same`
   returns a term, so equal values are not enough there: it keeps a branch
-  only when that moves no promise across the guard (a branch with no
-  promise, or two nodes with the same operator, base and index pairs and
-  the same c and K as integers); otherwise the ite stays.
+  only when the two branches have one canonical form, that moves no
+  promise across the guard (a branch with no promise, or two nodes with
+  the same operator, base and index pairs and the same c and K as
+  integers), and the kept branch makes no access the other does not make
+  unguarded; otherwise the ite stays.
 
 Everything else treats the operators as opaque: arguments are normalized
 in place, no rule builds a node from expanded arithmetic, and no rule

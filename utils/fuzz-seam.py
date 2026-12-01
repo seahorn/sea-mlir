@@ -103,11 +103,13 @@ Every variant also runs with --seam-store-map=0 (linear store chains):
 the verdict must be the same.
 --seam-check: every --seam variant also runs sea-vc --seam-check;
 each rule firing is a solver query `premise => lhs = rhs`. An invalid
-firing (exit 5) is a failure; the summary sums the seam-check counts
-(seam-check-<count>: <n>).
+firing (exit 5) is a failure, and so is a premise-false one (its premise
+false on every execution; exit 5) in a mode whose accesses stay in their
+objects; the summary sums the seam-check counts (seam-check-<count>: <n>).
 Every run must exit 0 (a sat is confirmed by replay), except a --seam run in a
 violating mode (its answer is conditional on the premises: it may be a sat
-that does not replay).
+that does not replay, exit 2 or 4, or exit 5 with premise-false firings
+only).
 
 The premises of --seam (A-SEP, A-NULL, A-NOWRAP; A-INB implies them) are
 assumed and reported, not discharged (docs/design/SeaM.md). In the in-bounds
@@ -1612,7 +1614,15 @@ def main():
         + (["--seam-check"] if args.seam_check else [])
         + args.extra_args.split()
     )
-    check_keys = ["firings", "checked", "valid", "invalid", "unknown", "unexpressible"]
+    check_keys = [
+        "firings",
+        "checked",
+        "valid",
+        "invalid",
+        "unknown",
+        "unexpressible",
+        "premise-false",
+    ]
     check_totals = {k: 0 for k in check_keys}
     variants = [
         ("plain", []),
@@ -1712,6 +1722,9 @@ def main():
                 programs_with[c] += 1 if v else 0
         tally[verdicts["plain"]] = tally.get(verdicts["plain"], 0) + 1
         problems = []
+        # variants whose exit 5 is premise-false alone (invalid=0 failed=0
+        # premise-false>0): a premise false on every execution
+        premise_false_only = set()
         if args.seam_check:
             for n, r in res.items():
                 if "--seam" not in dict(variants)[n]:
@@ -1726,6 +1739,19 @@ def main():
                     check_totals[k] += int(kv.get(k, 0))
                 if int(kv.get("invalid", 0)):
                     problems.append(f"{n}: seam-check invalid firing")
+                if (
+                    int(kv.get("premise-false", 0))
+                    and not int(kv.get("invalid", 0))
+                    and not int(kv.get("failed", 0))
+                    and not re.search(r"^narrow-check: .*\binvalid=[1-9]", r[3], re.M)
+                ):
+                    premise_false_only.add(n)
+                # a premise false on every execution: a provenance the rules
+                # got wrong, unless the mode leaves objects (its
+                # premise-assuming variants are conditional: their exit 5
+                # with premise-false alone is accepted below)
+                if int(kv.get("premise-false", 0)) and in_bounds:
+                    problems.append(f"{n}: seam-check premise-false firing")
         # a --seam run of a violating mode answers conditionally on the
         # premises (an access may leave its object): it
         # may differ from plain, and its sat may not replay: exit 4 when
@@ -1733,7 +1759,11 @@ def main():
         conditional = {n for n in asks_inb} if not in_bounds else set()
         if any(r[1] != 0 for n, r in res.items() if n not in conditional):
             problems.append("exit status")
-        if any(r[1] not in (0, 2, 4) for n, r in res.items() if n in conditional):
+        if any(
+            r[1] not in (0, 2, 4) and not (r[1] == 5 and n in premise_false_only)
+            for n, r in res.items()
+            if n in conditional
+        ):
             problems.append("exit status")
         unconditional = {n: v for n, v in verdicts.items() if n not in conditional}
         if len(set(unconditional.values())) > 1:

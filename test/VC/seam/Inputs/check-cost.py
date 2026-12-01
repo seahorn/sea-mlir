@@ -42,7 +42,7 @@ def main():
         return fail(f"the largest count, {n}, is too small to bisect")
     above = run(base + [f"--seam-check-rlimit={2 * n}"])
     if not re.search(
-        r"^seam-check: .* unknown=0 unexpressible=\d+ covered=\d+ failed=0 unknown-rlimit=0$",
+        r"^seam-check: .* unknown=0 unexpressible=\d+ covered=\d+ failed=0 unknown-rlimit=0 premise-false=0$",
         above,
         re.M,
     ):

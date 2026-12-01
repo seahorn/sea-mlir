@@ -25,22 +25,19 @@
 // too and is refused the same way. For c = 1 the store lands on b1's first
 // cell.
 // RUN: sea-vc %t/zero.mlir --lower --seam --seam-stats 2>&1 | FileCheck %s --check-prefix=ZERO
-// ZERO-NOT: seam.rule.cmp.size0-vacuous
 // ZERO: seam.rule.arm.skip-no-inb: {{[1-9]}}
+// ZERO-NOT: seam.rule.cmp.size0-vacuous
 // ZERO: replay: assert-failed
 // ZERO: result: sat
 // RUN: sea-run %t/zero.mlir --input=1=1 | FileCheck %s --check-prefix=INTERP
-// The same with from_int(3): every provenance stays in its object (ARM
-// says so), no condition is needed, and arm.skip decides by A-SEP.
+// The same with from_int(3): ARM reads every provenance inside its object,
+// but b1 and b3 are not the node's object (a node has its pointer
+// operand's, from_int: none), so arm.skip does not decide by A-SEP either
+// (arm.prov-refused); the answer stays unsat (b2 is never written).
 // RUN: sea-vc %t/in.mlir --lower --seam --seam-stats 2>&1 | FileCheck %s --check-prefix=IN
-// IN: seam.rule.arm.skip-diff-base: {{[1-9]}}
+// IN: seam.rule.arm.prov-refused: {{[1-9]}}
+// IN-NOT: seam.rule.arm.skip-diff-base
 // IN: result: unsat
-// The A-INB premise check looks at that arm.skip, and both addresses are
-// recorded accesses.
-// RUN: sea-vc %t/in.mlir --lower --seam --seam-stats --seam-check-inb-premise 2>&1 | FileCheck %s --check-prefix=CHK
-// CHK: seam.rule.premise.inb-checked: {{[1-9]}}
-// CHK-NOT: premise.inb-unrecorded
-// CHK: result: unsat
 
 //--- out.mlir
 !am = !sea.mem<!sea.addr<64>, i8>

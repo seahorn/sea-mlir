@@ -1,7 +1,8 @@
 # bench-premise.test: jobs for a fake sea-vc (Inputs/fake-sea-vc.py); each
 # .mlir is the script of what the fake prints and how it ends. b-* / c-*:
 # premise-class B / C; a-*: undeclared (class A). *-dis: answer unsat
-# with --alt (configuration default+alt), sat without.
+# with --alt (configuration default+alt), sat without. a-pfalse /
+# a-pinvalid: --seam-check exit 5, premise-false alone / with an invalid firing.
 family: fam
 defaults: {args: [], timeout: 60, mem: 4096}
 jobs:
@@ -18,6 +19,8 @@ jobs:
   a-inb: {expected: sat, tier: smoke}
   a-prom: {expected: sat, tier: smoke}
   a-noclob: {expected: sat, tier: smoke}
+  a-pfalse: {expected: unknown-ok, tier: smoke}
+  a-pinvalid: {expected: unknown-ok, tier: smoke}
   b-r2ok: {expected: sat, tier: smoke, premise-class: B}
   b-origmem: {expected: sat, tier: smoke, premise-class: B}
   b-rc6: {expected: sat, tier: smoke, premise-class: B}

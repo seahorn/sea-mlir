@@ -66,7 +66,9 @@ OUTPUT of run: stats.csv (job config rep wall cpu status verdict + every BRUNCH_
   the stride rule trusts at an access; the answer is that run),
   lowering-mismatch (rc 6: --replay-original, the input program does not fail the lowered sat's assertion),
   original-memory-error (rc 4 with replay.original match=no: the input program makes a memory-safety violation),
-  check-invalid (rc 5: --seam-check / --narrow-check found an invalid rewrite), check-unproven (rc 7:
+  check-invalid (rc 5: --seam-check / --narrow-check found an invalid rewrite), premise-false (rc 5 with
+  only seam-check premise-false firings: invalid=0 failed=0 premise-false>0, no narrow-check invalid; a
+  firing whose premise is false on every execution; do not trust the verdict), check-unproven (rc 7:
   --narrow-check left a narrowed read index unproven).
   budget: --max-nodes / --max-rss exceeded (`result: unknown`, `budget: hit`); gated like unknown / memout:
   a failure of a sat / unsat job (unsolved), allowed on unknown-ok.
@@ -386,6 +388,26 @@ def final_result(out):
     return m[-1] if m else None
 
 
+def check_counts(out, key):
+    """The k=v counts of sea-vc's `<key>:` summary line (text), or
+    None if it printed none."""
+    m = re.search(rf"^{re.escape(key)}: (.*)$", out, re.M)
+    if m:
+        return dict(x.split("=", 1) for x in m.group(1).split() if "=" in x)
+    return None
+
+
+def only_premise_false(out):
+    """rc 5 caused by --seam-check premise-false firings alone."""
+    sc = check_counts(out, "seam-check")
+    if not sc or int(sc.get("premise-false", 0)) == 0:
+        return False
+    if int(sc.get("invalid", 0)) or int(sc.get("failed", 0)):
+        return False
+    nc = check_counts(out, "narrow-check")
+    return not (nc and int(nc.get("invalid", 0)))
+
+
 def solver_answer(out):
     """The solver's answer (`solver-answer:`, before the replay settles a sat); None if not printed."""
     m = re.findall(
@@ -502,6 +524,12 @@ def run_one(vc, mlir, cfg, cfgname, job, rep, outdir, timeout, mem):
         verdict = "replay-mismatch"
     elif rc == 6:
         verdict = "lowering-mismatch"
+    elif rc == 5 and only_premise_false(out):
+        # --seam-check: no invalid or failed firing, no invalid narrowed
+        # read; a firing whose premise is false on every execution (a
+        # provenance the rules got wrong, an access out of its object, or a
+        # dead path): do not trust the verdict
+        verdict = "premise-false"
     elif rc == 5:
         # --seam-check / --narrow-check: a rule firing or a narrowed read
         # index is invalid under its premises (a rewriting bug)
@@ -1345,6 +1373,7 @@ def cmd_gate(a):
                 "promise-broken",
                 "original-memory-error",
                 "check-invalid",
+                "premise-false",
                 "check-unproven",
             )
             and tier != "hard"

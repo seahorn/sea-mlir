@@ -1358,7 +1358,8 @@ static cl::opt<std::string> seamCheck(
     cl::desc("With --seam or --simplify: check every rule firing (or N of "
              "them, evenly spaced: --seam-check=N) with the solver: "
              "`premises => lhs = rhs` on its terms. Exit 5 if one "
-             "is invalid"),
+             "is invalid or premise-false (its premise is false on every "
+             "execution)"),
     cl::ValueOptional, cl::value_desc("N"));
 
 static cl::opt<std::string> eqAudit(
@@ -3130,7 +3131,10 @@ TYPICAL:
                                  #   implies the three) of the accesses the
                                  #   rule compares (this checks the rule
                                  #   against a sufficient premise; it does
-                                 #   not discharge one).
+                                 #   not discharge one). A premise no
+                                 #   assignment satisfies: premise-false
+                                 #   (exit 5), also for a firing on a dead
+                                 #   path (not told apart).
                                  #   --seam-check=N: N firings, evenly
                                  #   spaced; --seam-check-timeout=<s> (10);
                                  #   --seam-check-rlimit=<n>: z3 resource
@@ -4512,6 +4516,7 @@ OUTPUT (stdout, `key: value` lines):
                                   the printed terms, cut at 400 characters)
   seam-check: firings=<n> checked=<n> valid=<n> invalid=<n> unknown=<n>
       unexpressible=<n> covered=<n> failed=<n> [unknown-rlimit=<n>]
+      premise-false=<n>
                                   (--seam-check, after the verdict; checked =
                                   valid + invalid + unknown + failed;
                                   covered: row.mfill-expand firings of a
@@ -4524,23 +4529,36 @@ OUTPUT (stdout, `key: value` lines):
                                   firing whose premise cannot be stated, e.g.
                                   a premise firing while an address is
                                   normalized, or one the boundary cannot
-                                  translate: warning seam.check-unexpressible,
+                                  translate: warning
+                                  seam.check-unexpressible, never counted
+                                  valid; premise-false: a firing whose
+                                  premise no assignment satisfies (fail
+                                  closed: a firing on a dead path too):
+                                  exit 5, warning seam.check-premise-false,
                                   never counted valid. A memory-valued firing
                                   over a memory-operation term is compared
                                   at a fresh index seam-check.cell)
   seam-check-invalid: id=<n> rules=<r,...> premises=<p> op=<kind> loc=<loc>
+  seam-check-premise-false: id=<n> rules=<r,...> premises=<p> op=<kind>
+      loc=<loc>                   (then the lhs / rhs lines)
   seam-check-lhs: <term> / seam-check-rhs: <term>
   seam-check-smt: <line>          (the SMT-LIB of the failed check: sat means
                                   the rule's result differs from its input)
   seam-check-unknown: id=<n> rules=<r,...> [reason=rlimit]   (timeout, rlimit or solver unknown)
+  seam-check-unknown: id=<n> rules=<r,...> reason=premise-unknown
+      [premise-reason=rlimit]     (the premise's satisfiability is undecided:
+                                  the validity query is not run; counted
+                                  unknown (failed for a fill expansion
+                                  within the cap), never valid)
   seam-check-covered: id=<n> rules=<r,...> bytes=<n> theorem=<name>
-  seam-check-failed: id=<n> rules=<r,...> bytes=<n> reason=unknown
+  seam-check-failed: id=<n> rules=<r,...> bytes=<n> reason=unknown|premise-unknown
   seam-check-cost: id=<n> rlimit=<n>|- time=<s>   (--seam-check-cost: per
                                   checked firing, valid or not, before its
                                   other lines; the query's z3 rlimit count, the unit of
                                   --seam-check-rlimit, `-` for another
                                   backend; the premise's satisfiability
-                                  check is not counted)
+                                  check is not counted; none for a
+                                  reason=premise-unknown firing)
   narrow-check: indices=<n> checked=<n> valid=<n> invalid=<n> unknown=<n>
       unexpressible=<n> not-narrowed=<n> syntactic=<n>   (--seam-check or
                                   --narrow-check with --narrow-offsets: per
@@ -5193,7 +5211,10 @@ and with --seam-stats every seam.* counter and time (also vc.*-time). With
 --smt2 they go to stderr with the other statistics. Existing output unchanged.
 
 STATUS CODES: 5 (--seam-check) a rule firing is invalid: a rewriting bug,
-the verdict is not to be trusted (takes precedence over 0, 2, 3, 4; not
+or premise-false: a firing whose SeaM premise is false on every execution
+(a provenance the rules got wrong, an access out of its object, which the
+A-INB job --check-inb finds, or a firing on a dead path); the verdict is
+not to be trusted (takes precedence over 0, 2, 3, 4; not
 over 1). 0 unsat, or sat confirmed by replay (the replayed run fails an
 assertion; with --ptr-companion=check, whose property is A-PTRINT and not
 the assertions, a split pointer load fails its guard: seam.ptrint-violated
@@ -6143,6 +6164,8 @@ int main(int argc, char **argv) {
   std::string checkReport;
   std::string auditReport;
   uint64_t checkInvalid = 0;
+  // of checkInvalid: premise-false firings (--seam-check)
+  uint64_t checkPremiseFalse = 0;
   // --narrow-check: narrowed indices whose obligation is not proven valid
   // (unknown, unexpressible)
   uint64_t narrowUnproven = 0;
@@ -9106,6 +9129,12 @@ int main(int argc, char **argv) {
       size_t m = (checkSample && checkSample < n) ? checkSample : n;
       uint64_t valid = 0, invalid = 0, unknown = 0, unexpr = 0;
       uint64_t unknownRlimit = 0;
+      // premise-false: a firing whose premise no assignment satisfies.
+      // Valid under its premise, so neither valid nor invalid: the pointer
+      // premise the rule rests on is false (a provenance the rules got
+      // wrong, an access out of its object, or a firing on a dead path:
+      // not told apart, fail closed)
+      uint64_t premiseFalse = 0;
       // row.mfill-expand (docs/design/MemFill.md, "The boundary"): checked
       // up to kFillExpandCheckCap bytes, where an unknown is a failure;
       // above it covered by its theorem, not checked
@@ -9183,16 +9212,56 @@ int main(int argc, char **argv) {
           std::unique_ptr<sea::solver::Solver> cs = mkCheckSolver();
           if (!cs)
             return;
+          sea::Stopwatch pwatch;
           sea::solver::SolverResult pr =
               cs->add(prem) ? cs->check() : sea::solver::SolverResult::UNKNOWN;
+          if (pr != sea::solver::SolverResult::SAT &&
+              pr != sea::solver::SolverResult::UNSAT) {
+            // the premise's satisfiability is undecided (rlimit, timeout,
+            // a term the solver refused): the validity query would be
+            // vacuous if the premise were unsat, so it is not run, and the
+            // firing is never valid
+            const bool viaRlimit =
+                backend == Backend::Z3 &&
+                hitRlimit(*cs, seamCheckRlimit, seamCheckTimeout,
+                          pwatch.seconds());
+            if (fillBytes) {
+              ++failed;
+              os << "seam-check-failed: id=" << f.id
+                 << " rules=" << trail.rulesOf(f) << " bytes=" << fillBytes
+                 << " reason=premise-unknown\n";
+              continue;
+            }
+            ++unknown;
+            if (viaRlimit)
+              ++unknownRlimit;
+            os << "seam-check-unknown: id=" << f.id
+               << " rules=" << trail.rulesOf(f) << " reason=premise-unknown"
+               << (viaRlimit ? " premise-reason=rlimit" : "") << "\n";
+            continue;
+          }
           if (pr == sea::solver::SolverResult::UNSAT) {
-            ++unexpr;
-            sea::diag::warn("seam.check-unexpressible",
-                            "--seam-check: the premise of firing " +
-                                Twine(f.id) + " (" + trail.rulesOf(f) +
-                                ") is unsatisfiable; not counted as valid");
-            os << "seam-check-unexpressible: id=" << f.id
-               << " rules=" << trail.rulesOf(f) << " why=vacuous premise\n";
+            // premise-false, fail closed: no dead-path filter (whether an
+            // execution performs the firing's accesses would have to be
+            // decided on terms the firing cannot have rewritten)
+            ++premiseFalse;
+            sea::diag::warn(
+                "seam.check-premise-false",
+                "--seam-check: the premise of firing " + Twine(f.id) + " (" +
+                    trail.rulesOf(f) +
+                    ") is false on every execution; not counted as valid");
+            SmallVector<const char *, 2> pn;
+            expr::RewriteTrail::premiseNames(f.premises, pn);
+            os << "seam-check-premise-false: id=" << f.id
+               << " rules=" << trail.rulesOf(f) << " premises=";
+            if (pn.empty())
+              os << "none";
+            for (size_t i = 0; i < pn.size(); ++i)
+              os << (i ? "," : "") << pn[i];
+            os << " op=" << c.kind << " loc=" << (c.loc.empty() ? "-" : c.loc)
+               << "\n";
+            os << "seam-check-lhs: " << expr::RewriteTrail::text(f.lhs) << "\n";
+            os << "seam-check-rhs: " << expr::RewriteTrail::text(f.rhs) << "\n";
             continue;
           }
         }
@@ -9282,8 +9351,10 @@ int main(int argc, char **argv) {
          << " covered=" << covered << " failed=" << failed;
       if (seamCheckRlimit)
         os << " unknown-rlimit=" << unknownRlimit;
+      os << " premise-false=" << premiseFalse;
       os << "\n";
-      checkInvalid += invalid + failed;
+      checkInvalid += invalid + failed + premiseFalse;
+      checkPremiseFalse += premiseFalse;
     };
 
     // --narrow-offsets: each narrowed index against its representative
@@ -11113,16 +11184,24 @@ int main(int argc, char **argv) {
   if (checkOn || narrowCheck) {
     statOut() << checkReport;
     gOut->flush();
-    if (checkInvalid && rc != 1) {
+    if (checkInvalid > checkPremiseFalse && rc != 1)
       sea::diag::error("seam.check-invalid",
-                       Twine(checkInvalid) +
+                       Twine(checkInvalid - checkPremiseFalse) +
                            " rule firing(s) or narrowed read indices are "
                            "not valid under their premises, or fill "
                            "expansions within the check cap not proved: a "
                            "rewriting bug (seam-check-invalid / "
                            "seam-check-failed / narrow-check-invalid lines)");
+    if (checkPremiseFalse && rc != 1)
+      sea::diag::error("seam.check-premise-false",
+                       Twine(checkPremiseFalse) +
+                           " rule firing(s) whose premise is false on every "
+                           "execution: a provenance the rules got wrong, an "
+                           "access out of its object, or a firing on a dead "
+                           "path; do not trust the verdict "
+                           "(seam-check-premise-false lines)");
+    if (checkInvalid && rc != 1)
       rc = 5;
-    }
     if (narrowUnproven && (rc == 0 || rc == 3)) {
       sea::diag::error("vc.narrow-check-unproven",
                        Twine(narrowUnproven) +

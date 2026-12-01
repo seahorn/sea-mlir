@@ -2003,6 +2003,107 @@ void testNodeView() {
   }
 }
 
+/// The metadata provenance (Rules::prov) and the object view: an object
+/// decision reads a view's base only when it is the pointer's provenance
+/// (provAgrees), ARM included (armInbGap); ite.same keeps a branch only for
+/// one canonical form with the accesses of the other branch.
+void testProvGuard() {
+  Fixture F;
+  using K = seam::Rules::ProvKind;
+  Expr v = F.var("v");
+  auto toInt = [](const Expr &e) { return Expr(mk<PTR_TO_INT>(e)); };
+  // with simplify (as sea-vc --seam): x * 1 is x in the flat forms
+  SeaMOptions opts = P1();
+  opts.simplify = true;
+  {
+    RewriteStats st;
+    seam::Rules R(F.efac, F.reg, st, opts);
+    // prov mirrors the fat-pointer lowering
+    CHECK(R.prov(F.o1).kind == K::Obj && R.prov(F.o1).base == F.o1.get(),
+          "prov: a base is its own object");
+    CHECK(R.prov(F.add({F.o1, toInt(F.o2)})).base == F.o1.get(),
+          "prov: a node has its pointer operand's");
+    CHECK(R.prov(mk<ITE>(F.a, F.o1, F.add({F.o1, F.x}))).base == F.o1.get(),
+          "prov: an ite of one object");
+    CHECK(R.prov(mk<ITE>(F.a, F.o1, F.o2)).kind == K::Mixed,
+          "prov: an ite of two objects is mixed");
+    CHECK(R.prov(mk<PTR_FROM_INT>(F.x)).kind == K::NoObj &&
+              R.prov(F.p).kind == K::NoObj,
+          "prov: from_int and a pointer constant have no object");
+    CHECK(R.prov(mk<PTR_FROM_BITS>(F.sel(F.m2, F.o3))).kind == K::Unknown,
+          "prov: a loaded pointer is unknown");
+    CHECK(R.prov(toInt(F.o2)).base == F.o2.get(),
+          "prov: an observation has its argument's");
+    // a node over from_int whose index holds o1: its value reads as a
+    // pointer into o1, its object is none: no object view, counted once
+    Expr nf = F.add({mk<PTR_FROM_INT>(F.x), toInt(F.o1)});
+    std::optional<seam::PtrView> vv = R.valueView(nf);
+    CHECK(vv && vv->base == F.o1, "prov: the value view of nf is into o1");
+    CHECK(!R.view(nf) && !R.view(nf),
+          "prov: no object view of a pointer with no object");
+    CHECK(st.get("view.prov-refused") == 1 &&
+              st.get("view.prov-refused-noobj") == 1,
+          "prov: the refusal counted once, as no object: "
+              << st.get("view.prov-refused"));
+    // ARM: o1 at [4, 4] is inside o1, yet o1 is not nf4's object
+    Expr nf4 = F.add({mk<PTR_FROM_INT>(F.num(4)), toInt(F.o1)});
+    CHECK(R.armAllIn(nf4, 1), "prov: ARM reads nf4 inside o1");
+    CHECK(R.armInbGap(nf4, 1) && st.get("arm.prov-refused") == 1,
+          "prov: ARM refuses a provenance that is not the pointer's");
+    CHECK(!R.armInbGap(F.add({F.o1, F.x}), 1),
+          "prov: ARM keeps a node's own object");
+    // no decision across objects for nf4 against o2 (the store stays)
+    Expr in = F.sel(F.st(F.m, nf4, v), F.add({F.o2, F.x}));
+    RewriteStats st2;
+    Expr out = F.rewrite(in, opts, st2);
+    CHECK(st2.get("premise.a-sep") == 0 && st2.get("row.store-skip") == 0,
+          "prov: no A-SEP decision for a pointer with no object: " << str(out));
+  }
+  // ite.same: one value into two objects (erased forms) stays an ite
+  {
+    Expr t = F.add({F.o1, toInt(F.o2)}), e = F.add({F.o2, toInt(F.o1)});
+    Expr in = mk<ITE>(F.a, t, e);
+    {
+      RewriteStats st0;
+      seam::Rules R(F.efac, F.reg, st0, opts);
+      CHECK(R.sameAddr(t, e) && R.canon(t) != R.canon(e),
+            "ite.same: equal erased forms, two canonical forms");
+    }
+    RewriteStats st;
+    Expr out = F.rewrite(in, opts, st);
+    CHECK(isOpX<ITE>(out) && st.get("ite.same") == 0 &&
+              st.get("ite.same-erase-refused") >= 1,
+          "ite.same: erased forms alone keep the ite: " << str(out));
+  }
+  // one canonical form without accesses: kept (a node and its flat twin)
+  {
+    Expr n =
+        op::ptr::ptrIndex(op::PtrOpKind::PTR_INDEX, F.o1, {{F.x, 4}}, 0, 0);
+    Expr n2 = op::ptr::ptrIndex(op::PtrOpKind::PTR_INDEX,
+                                F.add({F.o1, F.num(0)}), {{F.x, 4}}, 0, 0);
+    RewriteStats st;
+    seam::Rules R(F.efac, F.reg, st, opts);
+    CHECK(R.sameAccesses(n, n2), "ite.same: no access, nothing to include");
+  }
+  // one canonical form, an access of the kept branch the other branch does
+  // not make: refused; made by the other branch unguarded: kept
+  {
+    Expr nf = op::ptr::ptrIndex(op::PtrOpKind::PTR_INDEX_NUSW, F.o1, {{F.x, 4}},
+                                0, 0);
+    Expr nu =
+        op::ptr::ptrIndex(op::PtrOpKind::PTR_INDEX, F.o1, {{F.x, 4}}, 0, 0);
+    RewriteStats st;
+    seam::Rules R(F.efac, F.reg, st, opts);
+    Expr rf = F.sel(F.m2, nf), ru = F.sel(F.m2, nu);
+    CHECK(R.canon(rf) == R.canon(ru), "ite.same: one canonical form");
+    CHECK(!R.sameAccesses(ru, rf), "ite.same: the read at nu is not rf's");
+    Expr both = mk<BADD>(ru, rf);
+    CHECK(R.sameAccesses(ru, both), "ite.same: e reads ru, unguarded");
+    Expr guarded = mk<BADD>(mk<ITE>(F.a, ru, F.x), rf);
+    CHECK(!R.sameAccesses(ru, guarded), "ite.same: e reads ru under an ite");
+  }
+}
+
 /// PTR_SEGMENT (docs/design/PtrSegment.md, steps 1 and 2): the term, its
 /// erasure to the twin, and the invariant. No rule reads an object's numeral
 /// as the value of an observation of it; per leaf, the protected set (the
@@ -2315,6 +2416,7 @@ int main(int argc, char **argv) {
                {"arm", testArm},
                {"provenance", testProvenance},
                {"node-view", testNodeView},
+               {"prov-guard", testProvGuard},
                {"load-resolve", testLoadResolve},
                {"null", testNull},
                {"prune-size0", testPruneSize0},

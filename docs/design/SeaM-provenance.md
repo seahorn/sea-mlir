@@ -129,8 +129,9 @@ needs its own reconstruction and premise contract (later).
 ## Step 0: implementation and measurement
 
 - Rules (SeaMRules.hh): `Rules::pruneSize0` (the syntactic ite leaves of an
-  address whose pointer view is in a size-0 object; numerals and leaves
-  without a view kept). It enters only on a top-level ite: a bare address
+  address whose object view is in a size-0 object: the leaf's metadata
+  provenance, `Rules::prov`, is that object, SeaM.md "Soundness stance";
+  numerals and leaves without an object view kept). It enters only on a top-level ite: a bare address
   into a size-0 object (one leaf) is not rewritten by this rule (a positive-
   width access there is the static violation; a range there is left to the
   existing rules, e.g. cmp.size0-vacuous for a read over it), so the rule

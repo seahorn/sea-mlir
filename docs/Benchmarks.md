@@ -253,7 +253,10 @@ The gate fails (exit 1) on
   the property), `promise-broken` (sea-vc rc 4 with a
   `vc.ack-stride-promise-broken:` line: the replay breaks a front-end GEP
   promise the stride rule trusts, at an access), `original-memory-error`, `check-invalid` (sea-vc rc 5:
-  `--seam-check` / `--narrow-check` found an invalid rewrite) and
+  `--seam-check` / `--narrow-check` found an invalid rewrite), `premise-false`
+  (rc 5 whose `seam-check:` line has `invalid=0 failed=0` and
+  `premise-false=` above 0, with no invalid narrowed read: a firing whose
+  premise is false on every execution; do not trust the verdict) and
   `check-unproven` (rc 7: `--narrow-check` left a narrowed read unproven);
   on a sat / unsat job they are `unsolved`;
 - `DISAGREE-SAT-UNSAT`: two configurations solve a job differently.
