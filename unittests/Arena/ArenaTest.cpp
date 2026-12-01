@@ -2034,6 +2034,213 @@ void testFacts() {
   llvm::outs() << "test: facts ok\n";
 }
 
+// Facts in dry runs (P3b; docs/design/Arena.md, "Dry-run estimators"): a dry
+// run proves from the state a build starts from. Test estimators: prove a
+// diff atom over the root's arguments; prove one over a planned node.
+bool dryProveArgs(rw::Machine &M, const rw::RuleDef &, rw::Candidate &c,
+                  NodeId &out, const char *&) {
+  Arena &A = M.arena();
+  const NodeId lr[] = {A.arg(c.root, 0), A.arg(c.root, 1)};
+  FactId id(0);
+  llvm::SmallVector<mpz_class, 2> ints;
+  if (!M.prove(c.rec, FactKind::Diff, lr, id, ints))
+    return false;
+  out = M.mkBool(ints[0] == 0);
+  return true;
+}
+bool dryProvePlanned(rw::Machine &M, const rw::RuleDef &, rw::Candidate &c,
+                     NodeId &out, const char *&) {
+  const NodeId a = M.arena().arg(c.root, 0);
+  const NodeId p = M.mk(Op::BNeg, {a}); // not in the arena: planned
+  const NodeId pa[] = {p, a};
+  FactId id(0);
+  llvm::SmallVector<mpz_class, 2> ints;
+  if (!M.prove(c.rec, FactKind::Diff, pa, id, ints))
+    return false;
+  out = p;
+  return true;
+}
+bool noBuiltin(rw::Machine &, NodeId, NodeId &, Firing &, const char *&) {
+  return false;
+}
+
+void testFactsDry() {
+  ExprFactory f;
+  Expr x = bv(f, "x", 8), y = bv(f, "y", 8);
+  auto n8 = [&](unsigned v) { return op::bv::bvnum(mpz_class(v), 8, f); };
+  rw::RuleSet rs;
+  rw::PremiseDef p;
+  p.name = "T-NE";
+  p.nodes = 2;
+  p.statement = "the nodes differ";
+  p.smt = "(not (= $0 $1))";
+  rs.premises.push_back(p);
+  auto add = [&](const char *name, Op root, FactKind k, rw::Asm a) {
+    rw::RuleDef r;
+    r.name = name;
+    r.root = root;
+    r.lemma = k;
+    r.cls = "lin";
+    r.code = a.take();
+    rs.rules.push_back(std::move(r));
+  };
+  add("t.cancel", Op::NumOps, FactKind::Diff,
+      rw::Asm().lindiff(0, 1, 0, 1).width(0, 2).ieq(0, 2).conclDiff(0, 1, 1));
+  add("t.ne", Op::NumOps, FactKind::Ne,
+      rw::Asm()
+          .assume(0, {0, 1})
+          .factDiff(0, 1, 0)
+          .iconst(1, 0)
+          .ine(0, 1)
+          .conclNe(0, 1));
+  // a rewrite rule whose match cites a fact: a = b -> false when a != b
+  add("t.eq-ne", Op::Eq, FactKind::NumKinds,
+      rw::Asm()
+          .op(0, Op::Eq)
+          .arg(0, 0, 1)
+          .arg(0, 1, 2)
+          .factNe(1, 2)
+          .mkbool(3, false)
+          .result(3));
+  auto builtin = [&](const char *name, rw::EstimateFn est) {
+    rw::RuleDef r;
+    r.name = name;
+    r.root = Op::Eq;
+    r.cls = "lin";
+    r.builtin = noBuiltin;
+    r.estimate = est;
+    rs.rules.push_back(std::move(r));
+  };
+  builtin("t.dry-args", dryProveArgs);
+  builtin("t.dry-planned", dryProvePlanned);
+  rs.finish();
+  const rw::RuleDef &eqNe = rs.rules[2], &dryArgs = rs.rules[3],
+                    &dryPlanned = rs.rules[4];
+  CHECK(eqNe.estimate == rw::estimateProgram, "a program estimates itself");
+
+  // a = (x + 4) - (-(3 * y)), b = 3y + x + 9: a - b = -5, a != b
+  Expr ea = mk<BSUB>(mk<BADD>(x, n8(4)), mk<BNEG>(mk<BMUL>(n8(3), y)));
+  Expr eb = mk<BADD>(mk<BMUL>(n8(3), y), x, n8(9));
+  auto setup = [&](Arena &A, ExprBridge &B) {
+    B.importRoot(mk<EQ>(ea, eb));
+    return B.import(mk<EQ>(ea, eb));
+  };
+  const char *label = nullptr;
+  bool unsupported = false;
+  NodeId out;
+
+  // the failure memo: a failed proof over a row a rejected speculation gave
+  // back does not answer for the node that reuses the row
+  {
+    Arena A;
+    ExprBridge B(A, f);
+    setup(A, B);
+    rw::Machine M(A);
+    M.setRules(&rs);
+    const NodeId xa = B.import(x), ya = B.import(y);
+    const NodeId n1 = M.mkNum(mpz_class(1L), 8);
+    uint32_t row = 0;
+    {
+      Arena::Speculation spec(A);
+      const NodeId u = M.mk(Op::BAdd, {ya, n1}); // y + 1 - x: not a numeral
+      row = u.v;
+      FactId id(0);
+      llvm::SmallVector<mpz_class, 2> ints;
+      Firing top;
+      const NodeId ux[] = {u, xa};
+      CHECK(!M.prove(top, FactKind::Diff, ux, id, ints),
+            "no diff of y + 1 and x");
+      spec.reject();
+    }
+    const NodeId w = M.mk(Op::BAdd, {xa, n1}); // x + 1 - x = 1
+    CHECK(w.v == row, "the row is reused");
+    rw::Candidate c;
+    c.root = M.mk(Op::Eq, {w, xa});
+    c.rec.ruleId = 3;
+    CHECK(M.dryBuild(dryArgs, c, out, label, nullptr, unsupported) &&
+              !unsupported && c.rec.lemmas.size() == 1 &&
+              c.rec.lemmas[0].ints[0] == 1,
+          "a dry run proves the diff of the node at a reused row");
+  }
+
+  // the estimator of a program replays the fact a match cited from its
+  // candidate: after a build of another candidate (its hint read), and
+  // after a match into another candidate (its lemmas pending there)
+  {
+    Arena A;
+    ExprBridge B(A, f);
+    const NodeId root = setup(A, B);
+    rw::Machine M(A);
+    M.setRules(&rs);
+    rw::Candidate c1;
+    CHECK(M.match(eqNe, root, c1) && c1.rec.hints.size() == 1 &&
+              c1.rec.lemmas.size() == 2,
+          "the match cites a != b, proved by two lemmas");
+    rw::Candidate c2 = c1;
+    c1.rec.lemmas.clear(); // the matched candidate is gone
+    CHECK(M.dryBuild(eqNe, c2, out, label, nullptr, unsupported) &&
+              !unsupported && out.valid(),
+          "a dry run reads its own candidate's pending lemmas");
+  }
+  {
+    Arena A;
+    ExprBridge B(A, f);
+    const NodeId root = setup(A, B);
+    rw::Machine M(A);
+    M.setRules(&rs);
+    rw::Candidate c;
+    CHECK(M.match(eqNe, root, c), "the match cites a != b");
+    {
+      Arena::Speculation spec(A);
+      rw::Candidate b = c;
+      NodeId built;
+      CHECK(M.build(eqNe, b, built, label) && built.valid(),
+            "the build replays the hint");
+      spec.reject();
+    }
+    CHECK(M.dryBuild(eqNe, c, out, label, nullptr, unsupported) &&
+              !unsupported && out.valid(),
+          "a dry run after a build reads the hints from the first");
+  }
+
+  // a fact over a planned node: the dry run gives up (the lemma programs
+  // read nodes in the arena)
+  {
+    Arena A;
+    ExprBridge B(A, f);
+    const NodeId root = setup(A, B);
+    rw::Machine M(A);
+    M.setRules(&rs);
+    rw::Candidate c;
+    c.root = root;
+    c.rec.ruleId = 4;
+    M.dryBuild(dryPlanned, c, out, label, nullptr, unsupported);
+    CHECK(unsupported && M.plan().size() == 1 && c.rec.lemmas.empty(),
+          "a fact over a planned node gives the dry run up");
+  }
+
+  // the memo of stated facts names rows of the table (Rewriter::checkIds)
+  {
+    Arena A;
+    ExprBridge B(A, f);
+    setup(A, B);
+    NodeId a = B.import(ea), b = B.import(eb);
+    rw::Machine M(A);
+    M.setRules(&rs);
+    Firing top;
+    FactId id(0);
+    llvm::SmallVector<mpz_class, 2> ints;
+    const NodeId ab[] = {a, b};
+    CHECK(M.prove(top, FactKind::Ne, ab, id, ints), "a != b");
+    CHECK(!M.factBeyond(A.size()).valid(), "no stated fact yet");
+    M.stateLemmas(top);
+    const uint32_t hi = std::max(a.v, b.v);
+    CHECK(!M.factBeyond(A.size()).valid() && M.factBeyond(hi) == NodeId(hi),
+          "factBeyond names the first node of a stated fact past the rows");
+  }
+  llvm::outs() << "test: facts in dry runs ok\n";
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -2119,6 +2326,7 @@ int main(int argc, char **argv) {
   testRules();
   testWordArith();
   testFacts();
+  testFactsDry();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }
