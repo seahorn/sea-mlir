@@ -83,6 +83,7 @@ The main lines of `sea-vc`:
 | `vc.expand-mem-fill: expanded=<n> cells=<n> kept=<n> expanded-word-layout=<n> expanded-keyed=<n> expanded-other=<n>` | `--lower` of a program with `sea.mem.fill`: fills expanded into cell stores and the stores made (`cells`), fills kept as SeaM `mfill` terms (`--seam`: byte memories), and under `--seam` the fills expanded by kind of memory ([Constant data in memory](../design/MemFill.md#seam-the-mfill-term)) |
 | `vc.widen-memory: bytes=<n> classes=<n> k=<K> other=<n> widened-2=<n> widened-4=<n> widened-8=<n>` | `--widen-memory=<K>`: memory classes, the classes widened to each word size (`widened-<k>` for every size up to $K$, at least 8), byte memories kept as bytes, and classes that are not byte memories (word, keyed or wider-cell memories) |
 | `vc.box-all: dead=<n> empty=<n> expand-max=<K> expanded=<n> guarded=<n> lowered=<n> nondets=<n>` | `--lower` of a program with `sea.box.all`: box ops erased unused, constant empty boxes (true), `--box-all-expand`, boxes expanded at every index, boxes entered behind a non-empty test, ops lowered to one index (guarded ones included), index nondets made ([sea.box.all](../design/BoxAll.md)) |
+| `vc.ptr-load-unwritten: <n>` | `--lower` with `--ptr-meta-root=zero` (default): pointer loads from a memory no pointer store, memset or fill reaches (syntactic: memory operands, memmove sources, block arguments; roots and memhavoc do not count), each warned `fat.ptr-load-unwritten`. Such a pointer has no object (size 0) and is not dereferenceable, so an assume that it is blocks: a harness that means it as an arbitrary input pointer is vacuous there ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
 | `vc.fold: assume-false=<n> assert-false=<n>` | the lowering folded an assume or assert of constant false (warnings `fold.assume-false`, `fold.assert-false`; `sea-merge-asserts` also warns `fold.assert-false` for an assert of constant 0, except the only assert right before the halt without a source location: SeaHorn's error marker `assert false; halt`; canonicalize warns it for a merged assert's branch whose condition a later lowering made 0; an assert that becomes constant only in canonicalize's own folders, such as `icmp ne x, x`, is not reported, though the verdict still shows it); only when one did. The counts are of every program in the file the lowering ran on, not only the selected one |
 | `vc.statically-safe: no reachable sea.halt ...` | no path reaches the assertion (every one is blocked, e.g. by a folded `assume` of false): it cannot fail; the solver still answers (`unsat`) |
 | `seam.ptrint: assumed loads=<n>` | `--ptr-companion=assume`: split pointer loads that rest on A-PTRINT |
@@ -94,7 +95,7 @@ The main lines of `sea-vc`:
 | `assume.addr0-is-null: vc null-uses=<n>` | `--lower`: placement puts the null object at address 0, so the VC identifies null with address 0 (n: uses of its segment); a fact about the target, not discharged |
 | `assume.memhavoc-null-noop: vc sites=<n>` | `--lower`: memhavocs whose pointer may be null, guarded so that the VC runs them only when it is not, or of a fresh object or null and dropped (`sea-drop-fresh-memhavoc`); both rest on `--memhavoc-null=noop` (under `=error` neither happens) |
 | `assume.ptrint-provenance: select=<n> mask=<n>` | `--ptr-int-idiom`: pointer selects written through integers that `sea-ptr-int-idiom` made pointer selects, by form; each result has the object of the pointer that went through the integer, which rests on the assumption that the round trip keeps it ([the pointer sort](../design/PtrSort.md#removing-the-ptr-int-idiom)); not discharged |
-| `assume.ptr-meta-intact: unchecked=<n> loads=<n>` | the fat-pointer lowering: `unchecked` `sea.ptr.base` / `sea.ptr.dereferenceable` of pointers loaded from memory (of `loads` pointer loads) read the offset and size stored with the cell without checking that they belong to the loaded address; an integer store or a pointer store over part of a stored pointer leaves the old ones, and a cell no pointer was stored to has free ones. `--ptr-meta-addr=check` checks it for the `--check-inb` bounds checks ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
+| `assume.ptr-meta-intact: unchecked=<n> loads=<n>` | the fat-pointer lowering: `unchecked` `sea.ptr.base` / `sea.ptr.dereferenceable` of pointers loaded from memory (of `loads` pointer loads) read the offset and size stored with the cell without checking that they belong to the loaded address; an integer store or a pointer store over part of a stored pointer leaves the old ones, and with `--ptr-meta-root=free` a cell no pointer was stored to has free ones (not printed with the default `--ptr-meta-root=zero` when the program has no integer write and no partial pointer write into a pointer-holding memory: `vc.ptr-meta-root: zero intact=syntax unchecked=<n> aligned-ptr-writes=<n>`, the last the pointer stores and memmoves whose trusted `align` says they cover whole pointer cells, which the rule relies on). `--ptr-meta-addr=check` checks it for the `--check-inb` bounds checks ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
 | `assume.ptr-int-copy-inb: checked=<n> int-loads=<n> partial-ptr-writes=<n>` | `--ptr-meta-addr=check`: `checked` bounds checks of `--check-inb` compared a loaded pointer's address with the address its metadata belongs to; bytes of a pointer far outside its object can equal that address, so the checks rest on the assumption that pointer bytes reaching another pointer's cell other than whole come from pointers in their object or one past their end. Only when the program has `int-loads` integer loads from a pointer-holding memory and an integer write into one, or `partial-ptr-writes` pointer stores / memmoves into one that may cover part of a stored pointer (no `align` or one below the pointer's size, or a memmove length that is not a constant multiple of it) (syntactic); not discharged ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
 | `assume.memhavoc-null-noop: uses=<n>` | after `replay.original:` (and in `sea-run`): memhavocs of the null pointer the run executed as no-ops, an open semantics decision (`--memhavoc-null`) |
 | `assume.addr0-is-null: uses=<n>` | after `replay.original:` (and in `sea-run`): steps of the run that rested on the assumption that address 0 is null; only when there are any |
@@ -363,7 +364,7 @@ for the check jobs (`--check-align`, `--check-ptr-index`,
 check-inb: checks=<n> static=<n> left=<n> zero-length=<n>
 check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>)
 check-inb.split: folded=<n> parts=<n> trivial=<n> to-solve=<n>
-check-inb.ptr-meta: addr=check checked=<n> unchecked=<n> aligned-ptr-writes=<n>   (--ptr-meta-addr=check only)
+check-inb.ptr-meta: addr=<off|check> checked=<n> unchecked=<n> aligned-ptr-writes=<n> [root=zero int-writes=<n> partial-ptr-writes=<n> intact=<syntax|assumed> unwritten-loads=<n>]   (--ptr-meta-addr=check, or unchecked queries with --ptr-meta-root=zero)
 check-inb-dir: <path>                       (a kept directory only)
 check-inb.manifest: <path> parts=<k>        (--vcgen-only only)
 check-inb.part: <i> id=<check id> at=<loc> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc>]
@@ -390,7 +391,15 @@ or memmove into one that may cover part of a stored pointer.
 `check-inb.ptr-meta` counts, with `--ptr-meta-addr=check`, the checks of
 loaded pointers that check the metadata's address and the program's own
 queries that do not, and the pointer writes whose `align` says they
-cover whole pointer cells. `result` is the part's
+cover whole pointer cells; with `--ptr-meta-addr=off` it is printed when
+(with `--ptr-meta-root=zero`) some query of a loaded pointer's metadata
+is unchecked. With
+`--ptr-meta-root=zero` (default) the `root=zero` fields follow: the
+integer writes and partial pointer writes into a pointer-holding memory,
+and `intact=syntax` when both are 0 (the unchecked queries then need no
+`ptr-meta-intact`), `assumed` otherwise, and `unwritten-loads`, the
+pointer loads warned `fat.ptr-load-unwritten`: a discharge that needs an
+assume of such a pointer's dereferenceability holds vacuously there. `result` is the part's
 `result:` (`error` or `inconclusive` for a part that ended with status 1,
 2, 5, 6 or 4, whose own `result:` is `unknown` after a solver `sat`);
 `other` counts those. A part whose run failed a premise
@@ -401,7 +410,8 @@ part too, the same) and prints `result: unknown`. In jsonl the records are
 `check-inb`, `check-inb.solver` (solver, reason, ro_arrays (`uf` or `array`),
 ro_arrays_reason (`default`, `--ro-arrays` or `--z3-logic`)),
 `check-inb.split` (folded, parts, trivial, to_solve),
-`check-inb.ptr-meta` (addr, checked, unchecked, aligned_ptr_writes),
+`check-inb.ptr-meta` (addr, checked, unchecked, aligned_ptr_writes,
+[root, int_writes, partial_ptr_writes, intact, unwritten_loads]),
 `check-inb-dir` (path), `check-inb.manifest` (path,
 parts), `check-inb.part`, `premise` (the part's fields and `part`),
 `check-inb.parts`, `check-inb.part-diags`

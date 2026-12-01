@@ -63,16 +63,18 @@
 // stored at c + 4, then r at c (no align): r's store covers half of a's
 // cell, whose companions (keyed at c + 4) keep a's metadata over the mixed
 // bytes. root: a pointer loaded from the root memory, a cell no pointer
-// was stored to; its free companions are constrained by the program's own
-// assume. Check fails the address check in both; overlap2 also names
-// ptr-int-copy-inb (a pointer store that may cover part of another),
-// root names ptr-meta-intact for its own query only.
+// was stored to; with --ptr-meta-root=free (pinned: the default zero makes
+// its own assume false, check-inb-ptr-meta-root.test) its free companions
+// are constrained by the program's own assume. Check fails the address
+// check in both; overlap2 also names ptr-int-copy-inb (a pointer store
+// that may cover part of another), root names ptr-meta-intact for its own
+// query only.
 // RUN: %{job} %t/overlap2.mlir | FileCheck %s --check-prefix=OFF
-// RUN: %{job} %t/root.mlir | FileCheck %s --check-prefix=OFF
+// RUN: %{job} %t/root.mlir --ptr-meta-root=free | FileCheck %s --check-prefix=OFF
 // RUN: %{job} %t/overlap2.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=OVCHK
 // OVCHK: check-inb.ptr-meta: addr=check checked=1 unchecked=0 aligned-ptr-writes=0
 // OVCHK: check-inb.discharges: none under={{.*}}ptr-int-copy-inb
-// RUN: %{job} %t/root.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=ROOTCHK
+// RUN: %{job} %t/root.mlir --ptr-meta-root=free --ptr-meta-addr=check | FileCheck %s --check-prefix=ROOTCHK
 // ROOTCHK: check-inb.discharges: none under=addr0-is-null,ptr-meta-intact{{$}}
 //
 // oob: r = b + (to_int(a) - to_int(b)) has a's address but b's object, far

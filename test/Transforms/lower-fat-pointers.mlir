@@ -11,7 +11,7 @@
 // companion values; pointer-holding memory gets companion memories.
 // The companion memories are keyed (a pointer-width cell at every byte
 // address, never split):
-// LOW: sea.mem.nondet "fat.offset" {{.*}} : !sea.mem<!sea.ptr<64>, i64, keyed>
+// LOW: sea.mem.const {{.*}} : !sea.mem<!sea.ptr<64>, i64, keyed>
 // With --seam, the companion accesses are mirrored by the data accesses at
 // the same addresses: exempt from A-INB accounting, none unmirrored.
 // COMP-NOT: unmirrored

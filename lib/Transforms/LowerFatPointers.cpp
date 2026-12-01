@@ -47,18 +47,53 @@
 //     VC does not: the loaded pointer has the address of the cell's bytes
 //     and the metadata of the pointer stored there before. So do a pointer
 //     store over part of a stored pointer (the companions are keyed by the
-//     store's address: the covered pointer's stay) and a cell no pointer
-//     was stored to (the root's companions are free, and the program's own
-//     assumes about a loaded pointer constrain them). Each query of such
-//     metadata (a sea.ptr.base or sea.ptr.dereferenceable of a pointer
-//     loaded from memory, through ptr.add / ptr.index / select / block
-//     arguments) without the address check below rests on the named
+//     store's address: the covered pointer's stay) and, with free roots
+//     (below), a cell no pointer was stored to (the program's own assumes
+//     about a loaded pointer constrain the free companions). Each query of
+//     such metadata (a sea.ptr.base or sea.ptr.dereferenceable of a
+//     pointer loaded from memory, through ptr.add / ptr.index / select /
+//     block arguments) without the address check below rests on the named
 //     assumption ptr-meta-intact: counted on the program (kPtrMetaAttr;
 //     PtrMetaCounts decides; sea-vc's assume.ptr-meta-intact, --check-inb's
-//     under=). No syntactic condition was found that rules all three out
-//     (every memory has a root), so every such query names it. Clearing the
-//     companions at every integer store was rejected: a cost on every
-//     integer store, and its reach depends on the alignment of the stores.
+//     under=), unless the syntactic condition of zero roots below holds.
+//     Clearing the companions at every integer store was rejected: a cost
+//     on every integer store, and its reach depends on the alignment of the
+//     stores; strict aliasing (and a static analysis to come) is the way
+//     to rule integer writes over pointers out.
+//   Roots (ptr-meta-root, sea-vc --ptr-meta-root): the companions of a
+//     root memory (sea.mem.nondet, sea.mem.const; a program's entry block
+//     has no arguments, so there is no other root). zero (default):
+//     constant 0, the metadata of a pointer made from an integer (from_int,
+//     ptr.nondet: (0, 0)). A pointer loaded from a never-written cell has
+//     size 0 and is not dereferenceable: every dereferenceable of a
+//     non-empty range is false, also in the program's own assumes. Reading
+//     metadata no write made is a read without a write, and a pointer must
+//     point to something: a harness makes its input pointers from objects,
+//     not from unwritten memory. One that does becomes vacuous there; a
+//     pointer load from a memory no pointer store, memset or fill reaches
+//     (def-use, through memmove sources and block arguments; a memset or a
+//     fill gives the bytes a value, e.g. a zero-initialized global: a
+//     genuine null) is warned fat.ptr-load-unwritten and counted
+//     (unwritten_loads). free: unconstrained nondet memories
+//     (sites "fat.offset", "fat.size"), the behaviour before zero was the
+//     default; every unchecked query of a loaded pointer names
+//     ptr-meta-intact. Invariant with zero roots, when the program has no
+//     integer write (int_writes) and no partial pointer write
+//     (partial_ptr_writes) into a pointer-holding memory: at every
+//     address q, the companions are (0, 0) or those of the pointer P stored
+//     whole at q whose bytes the cell holds. Root: (0, 0). A pointer store has
+//     align >= the pointer's size (else it is partial), so it starts at a
+//     multiple of the size and covers no other stored pointer's cell partly: it
+//     writes P's bytes and companions at q, and the other addresses it covers
+//     are not multiples of the size, where no pointer was stored (their
+//     companions are (0, 0)). A whole memmove (both aligns >= the size, length
+//     a constant multiple of it) copies bytes and companions of whole cells
+//     together, and keeps addresses' residues modulo the size. memset /
+//     memhavoc / fill count as integer writes. So a loaded pointer's metadata
+//     is its cell's pointer's, or that of a pointer made from the loaded bytes,
+//     which no bounds check of a non-empty access passes: the queries need
+//     no ptr-meta-intact (PtrMetaCounts::metaIntactBySyntax; root_zero in
+//     kPtrMetaAttr).
 //   ptr-meta-addr=check (sea-vc --ptr-meta-addr=check): a third companion,
 //     the address the metadata belongs to: of a pointer, null (its own
 //     address, by construction) unless loaded from memory, then the
@@ -125,8 +160,9 @@ public:
 
   LowerFatPointersPass() = default;
   LowerFatPointersPass(const LowerFatPointersPass &o) : PassWrapper(o) {}
-  explicit LowerFatPointersPass(PtrMetaAddr mode) {
+  LowerFatPointersPass(PtrMetaAddr mode, PtrMetaRoot root) {
     ptrMetaAddr = mode == PtrMetaAddr::Check ? "check" : "off";
+    ptrMetaRoot = root == PtrMetaRoot::Zero ? "zero" : "free";
   }
 
   Option<std::string> ptrMetaAddr{
@@ -136,6 +172,13 @@ public:
                      "third companion, the address the metadata belongs to; "
                      "the bounds checks of sea-check-inb also check it)"),
       llvm::cl::init("off")};
+  Option<std::string> ptrMetaRoot{
+      *this, "ptr-meta-root",
+      llvm::cl::desc("zero (default: the offset / size companions of a root "
+                     "memory are constant 0, so a pointer loaded from a cell "
+                     "no pointer was stored to has size 0 and is not "
+                     "dereferenceable) or free (unconstrained)"),
+      llvm::cl::init("zero")};
 
   StringRef getArgument() const final { return "sea-lower-fat-pointers"; }
   StringRef getDescription() const final {
@@ -184,7 +227,16 @@ void LowerFatPointersPass::runOnOperation() {
                 program.getLoc());
     return signalPassFailure();
   }
+  if (ptrMetaRoot != "free" && ptrMetaRoot != "zero") {
+    diag::error("fat.ptr-meta-root",
+                "sea-lower-fat-pointers: ptr-meta-root must be free or zero, "
+                "not '" +
+                    ptrMetaRoot.getValue() + "'",
+                program.getLoc());
+    return signalPassFailure();
+  }
   const bool withAddr = ptrMetaAddr == "check";
+  const bool rootZero = ptrMetaRoot == "zero";
   parent.clear();
   auto isPtr = [](Value v) { return isa<PtrType>(v.getType()); };
   auto isMem = [](Value v) { return isa<MemType>(v.getType()); };
@@ -287,6 +339,65 @@ void LowerFatPointersPass::runOnOperation() {
       intLoads += !isPtr(ld.getResult()) && needsMem(ld.getMem());
     }
   });
+
+  // ptr-meta-root=zero: a pointer load from a memory value no pointer
+  // store, memset or fill reaches reads the root's companions, the zeros a
+  // memhavoc wrote, or zeros a memmove copied from such a memory, over
+  // bytes no write gave a value: the loaded pointer has size 0, so it is
+  // not dereferenceable, and nothing in the program made it. A memset or a
+  // fill gives the bytes a value (SeaHorn exports a zero-initialized
+  // global as a memset over a nondet root: a pointer loaded there is a
+  // genuine null), so their results count as written; roots and memhavoc
+  // do not. Syntactic and conservative: a memory value is written when a
+  // pointer store, memset or fill made it, or it is made from a written
+  // one (any op's memory result, a block argument it is passed to); an op
+  // with a memory result other than a root, a store, memmove, memhavoc or
+  // reset_modified counts as written. A load warned here may still sit on
+  // no path that matters.
+  uint64_t unwrittenLoads = 0;
+  if (rootZero && ptrLoads) {
+    llvm::DenseSet<Value> written;
+    SmallVector<Value> work;
+    auto mark = [&](Value v) {
+      if (isMem(v) && written.insert(v).second)
+        work.push_back(v);
+    };
+    program.walk([&](Operation *op) {
+      if (auto st = dyn_cast<StoreOp>(op); st && isPtr(st.getValue()))
+        mark(st.getResult());
+      else if (!isa<MemNondetOp, MemConstOp, StoreOp, MemMoveOp, MemHavocOp,
+                    ResetModifiedOp>(op))
+        for (Value r : op->getResults())
+          mark(r);
+    });
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      for (OpOperand &use : v.getUses()) {
+        Operation *user = use.getOwner();
+        if (auto br = dyn_cast<BranchOpInterface>(user)) {
+          for (unsigned i = 0, n = user->getNumSuccessors(); i < n; ++i) {
+            SuccessorOperands ops = br.getSuccessorOperands(i);
+            for (unsigned j = 0, m = ops.size(); j < m; ++j)
+              if (ops[j] == v)
+                mark(user->getSuccessor(i)->getArgument(j));
+          }
+          continue;
+        }
+        for (Value r : user->getResults())
+          mark(r);
+      }
+    }
+    program.walk([&](LoadOp ld) {
+      if (!isPtr(ld.getResult()) || written.contains(ld.getMem()))
+        return;
+      ++unwrittenLoads;
+      diag::warn("fat.ptr-load-unwritten",
+                 "a pointer loaded from memory no pointer was stored to "
+                 "before the load has no object (size 0): any assume that "
+                 "it is dereferenceable is false",
+                 ld.getLoc());
+    });
+  }
 
   MLIRContext *ctx = &getContext();
   OpBuilder b(ctx);
@@ -480,16 +591,21 @@ void LowerFatPointersPass::runOnOperation() {
         fat[ld.getResult()] = c;
       } else if (isa<MemNondetOp, MemConstOp>(op) &&
                  needsMem(op->getResult(0))) {
-        // The initial companions are never read: the abstract semantics
-        // stops on a pointer load from cells no pointer was stored to. So
-        // they are unconstrained (an all-zero constant array would need
-        // lambdas in some solvers, e.g. Yices).
+        // The initial companions: the abstract semantics stops on a
+        // pointer load from cells no pointer was stored to, but the VC
+        // reads them. zero (default): (0, 0), the metadata of a pointer
+        // made from an integer; free: unconstrained, so the program's own
+        // assumes about such a pointer constrain them (ptr-meta-intact).
         Value m = op->getResult(0);
         auto memTy = companionType(cast<MemType>(m.getType()));
-        Pair c{MemNondetOp::create(b, loc, memTy, b.getStringAttr("fat.offset"),
-                                   b.getI64IntegerAttr(nextSite++)),
-               MemNondetOp::create(b, loc, memTy, b.getStringAttr("fat.size"),
-                                   b.getI64IntegerAttr(nextSite++))};
+        auto root = [&](StringRef name) -> Value {
+          if (rootZero)
+            return MemConstOp::create(b, loc, memTy,
+                                      zero(loc, memTy.getCell()));
+          return MemNondetOp::create(b, loc, memTy, b.getStringAttr(name),
+                                     b.getI64IntegerAttr(nextSite++));
+        };
+        Pair c{root("fat.offset"), root("fat.size")};
         if (withAddr)
           c.addr =
               MemNondetOp::create(b, loc, memTy, b.getStringAttr("fat.addr"),
@@ -598,19 +714,24 @@ void LowerFatPointersPass::runOnOperation() {
     return signalPassFailure();
   for (Operation *op : toErase)
     op->erase();
-  if (ptrLoads && (unchecked || addrChecks))
-    program->setAttr(
-        kPtrMetaAttr,
-        b.getDictionaryAttr(
-            {b.getNamedAttr("loads", b.getI64IntegerAttr(ptrLoads)),
-             b.getNamedAttr("unchecked", b.getI64IntegerAttr(unchecked)),
-             b.getNamedAttr("checked", b.getI64IntegerAttr(addrChecks)),
-             b.getNamedAttr("int_writes", b.getI64IntegerAttr(intWrites)),
-             b.getNamedAttr("int_loads", b.getI64IntegerAttr(intLoads)),
-             b.getNamedAttr("partial_ptr_writes",
-                            b.getI64IntegerAttr(partialPtrWrites)),
-             b.getNamedAttr("aligned_ptr_writes",
-                            b.getI64IntegerAttr(alignedPtrWrites))}));
+  if (ptrLoads && (unchecked || addrChecks || unwrittenLoads)) {
+    SmallVector<NamedAttribute> attrs = {
+        b.getNamedAttr("loads", b.getI64IntegerAttr(ptrLoads)),
+        b.getNamedAttr("unchecked", b.getI64IntegerAttr(unchecked)),
+        b.getNamedAttr("checked", b.getI64IntegerAttr(addrChecks)),
+        b.getNamedAttr("int_writes", b.getI64IntegerAttr(intWrites)),
+        b.getNamedAttr("int_loads", b.getI64IntegerAttr(intLoads)),
+        b.getNamedAttr("partial_ptr_writes",
+                       b.getI64IntegerAttr(partialPtrWrites)),
+        b.getNamedAttr("aligned_ptr_writes",
+                       b.getI64IntegerAttr(alignedPtrWrites))};
+    if (rootZero) {
+      attrs.push_back(b.getNamedAttr("root_zero", b.getI64IntegerAttr(1)));
+      attrs.push_back(b.getNamedAttr("unwritten_loads",
+                                     b.getI64IntegerAttr(unwrittenLoads)));
+    }
+    program->setAttr(kPtrMetaAttr, b.getDictionaryAttr(attrs));
+  }
   program.walk([&](Operation *op) {
     if (isa<PtrBaseOp, PtrDereferenceableOp>(op)) {
       (void)postconditionFailed("sea-lower-fat-pointers", "a fat-pointer query",
@@ -639,11 +760,14 @@ PtrMetaCounts readPtrMetaCounts(Operation *program) {
   c.intLoads = get("int_loads");
   c.partialPtrWrites = get("partial_ptr_writes");
   c.alignedPtrWrites = get("aligned_ptr_writes");
+  c.rootZero = get("root_zero");
+  c.unwrittenLoads = get("unwritten_loads");
   return c;
 }
 
-std::unique_ptr<Pass> createLowerFatPointersPass(PtrMetaAddr metaAddr) {
-  return std::make_unique<LowerFatPointersPass>(metaAddr);
+std::unique_ptr<Pass> createLowerFatPointersPass(PtrMetaAddr metaAddr,
+                                                 PtrMetaRoot metaRoot) {
+  return std::make_unique<LowerFatPointersPass>(metaAddr, metaRoot);
 }
 
 } // namespace sea

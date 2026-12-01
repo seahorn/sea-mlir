@@ -10,7 +10,7 @@
 // do not count.
 
 // CHECK-LABEL: sea.program @writes
-// CHECK-SAME: sea.ptr_meta = {aligned_ptr_writes = 0 : i64, checked = 0 : i64, int_loads = 1 : i64, int_writes = 4 : i64, loads = 1 : i64, partial_ptr_writes = 1 : i64, unchecked = 1 : i64}
+// CHECK-SAME: sea.ptr_meta = {aligned_ptr_writes = 0 : i64, checked = 0 : i64, int_loads = 1 : i64, int_writes = 4 : i64, loads = 1 : i64, partial_ptr_writes = 1 : i64, root_zero = 1 : i64, unchecked = 1 : i64, unwritten_loads = 0 : i64}
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @writes {
   %z = sea.const 0 : i8
@@ -38,7 +38,7 @@ sea.program @writes {
 // -----
 
 // CHECK-LABEL: sea.program @none
-// CHECK-SAME: sea.ptr_meta = {aligned_ptr_writes = 0 : i64, checked = 0 : i64, int_loads = 0 : i64, int_writes = 0 : i64, loads = 1 : i64, partial_ptr_writes = 1 : i64, unchecked = 1 : i64}
+// CHECK-SAME: sea.ptr_meta = {aligned_ptr_writes = 0 : i64, checked = 0 : i64, int_loads = 0 : i64, int_writes = 0 : i64, loads = 1 : i64, partial_ptr_writes = 1 : i64, root_zero = 1 : i64, unchecked = 1 : i64, unwritten_loads = 0 : i64}
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @none {
   %z = sea.const 0 : i8
@@ -58,7 +58,7 @@ sea.program @none {
 // and a length of 16 count as aligned; align 4, a memmove of 12 units, and
 // one with a source align of 4 as partial.
 // CHECK-LABEL: sea.program @ptr_writes
-// CHECK-SAME: sea.ptr_meta = {aligned_ptr_writes = 3 : i64, checked = 0 : i64, int_loads = 0 : i64, int_writes = 0 : i64, loads = 1 : i64, partial_ptr_writes = 3 : i64, unchecked = 1 : i64}
+// CHECK-SAME: sea.ptr_meta = {aligned_ptr_writes = 3 : i64, checked = 0 : i64, int_loads = 0 : i64, int_writes = 0 : i64, loads = 1 : i64, partial_ptr_writes = 3 : i64, root_zero = 1 : i64, unchecked = 1 : i64, unwritten_loads = 0 : i64}
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @ptr_writes {
   %z = sea.const 0 : i8

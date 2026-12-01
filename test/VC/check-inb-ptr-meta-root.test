@@ -1,0 +1,176 @@
+// --ptr-meta-root=zero (default): the offset / size companions of a root
+// memory are 0, the metadata of a pointer made from an integer;
+// --ptr-meta-root=free: unconstrained. A pointer loaded from a never-
+// written cell has size 0: every bounds check of a non-empty access
+// through it fails, and so does the program's own sea.ptr.dereferenceable
+// of it. Then, without integer writes and partial pointer writes into a
+// pointer-holding memory, a loaded pointer's companions are those of the
+// whole pointer whose bytes the cell holds, or (0, 0): the queries of
+// loaded pointers need no ptr-meta-intact.
+// RUN: rm -rf %t && split-file %s %t
+// DEFINE: %{job} = sea-vc --check-inb --lower --seam --ackermannize=off
+//
+// root: a pointer loaded from the root memory, its own assume says it is
+// dereferenceable. free: the assume constrains the free companions, and
+// the job rests on ptr-meta-intact. zero: the assume is false (size 0);
+// nothing rests on ptr-meta-intact. The plain VC turns from sat to unsat:
+// with zero, no execution passes the assume (the interpreter stops on such
+// a load; a harness that means a havoced input pointer becomes vacuous).
+// The load is warned fat.ptr-load-unwritten (zero only): no pointer store
+// reaches its memory, so the loaded pointer has no object and the assume
+// is false; sea-vc counts it, vc.ptr-load-unwritten.
+// RUN: %{job} %t/root.mlir --ptr-meta-root=free | FileCheck %s --check-prefix=FREE
+// RUN: %{job} %t/root.mlir | FileCheck %s --check-prefix=ZERO
+// RUN: %{job} %t/root.mlir --ptr-meta-root=zero | FileCheck %s --check-prefix=ZERO
+// RUN: %{job} %t/root.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=ZEROCHK
+// RUN: sea-vc %t/root.mlir --lower --ptr-meta-root=free 2>&1 | FileCheck %s --check-prefix=VCFREE
+// RUN: sea-vc %t/root.mlir --lower 2>&1 | FileCheck %s --check-prefix=VCZERO
+// RUN: sea-vc %t/root.mlir --lower --ptr-meta-root=zero 2>&1 | FileCheck %s --check-prefix=VCZERO
+// RUN: sea-vc %t/root.mlir --lower --reach 2>&1 | FileCheck %s --check-prefix=REACH
+// FREE: check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null,ptr-meta-intact{{$}}
+// ZERO: check-inb.ptr-meta: addr=off checked=0 unchecked=2 aligned-ptr-writes=0 root=zero int-writes=0 partial-ptr-writes=0 intact=syntax unwritten-loads=1{{$}}
+// ZERO: check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null{{$}}
+// ZEROCHK: check-inb.ptr-meta: addr=check checked=1 unchecked=1 aligned-ptr-writes=0 root=zero int-writes=0 partial-ptr-writes=0 intact=syntax unwritten-loads=1{{$}}
+// ZEROCHK: check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null{{$}}
+// VCFREE-NOT: fat.ptr-load-unwritten
+// VCFREE: assume.ptr-meta-intact: unchecked=1 loads=1
+// VCFREE: result: sat
+// VCZERO: has no object (size 0): any assume that it is dereferenceable is false {{.*}}root.mlir":10:8) [fat.ptr-load-unwritten]
+// VCZERO: vc.ptr-load-unwritten: 1
+// VCZERO-NOT: assume.ptr-meta-intact
+// VCZERO: vc.ptr-meta-root: zero intact=syntax unchecked=1 aligned-ptr-writes=0{{$}}
+// VCZERO-NOT: assume.ptr-meta-intact
+// VCZERO: result: unsat
+// The harness is vacuous past the assume: the reach probe finds the assert
+// unreachable.
+// REACH: [fat.ptr-load-unwritten]
+// REACH: vc.ptr-load-unwritten: 1
+// REACH: reach: root.mlir:15:3 unreachable op=sea.assert
+//
+// root2: the same load without the assume: the bounds check fails in both
+// modes; with zero, by size 0 and without ptr-meta-intact.
+// RUN: %{job} %t/root2.mlir --ptr-meta-root=free | FileCheck %s --check-prefix=FAILFREE
+// RUN: %{job} %t/root2.mlir | FileCheck %s --check-prefix=FAILZERO
+// FAILFREE: check-inb.discharges: none under=addr0-is-null,ptr-meta-intact{{$}}
+// FAILFREE: result: sat
+// FAILZERO: check-inb.discharges: none under=addr0-is-null{{$}}
+// FAILZERO: result: sat
+//
+// An integer store over a stored pointer (intw) or a pointer store over
+// part of one (overlap2, in check-inb-ptr-meta.test) still leaves stale
+// companions: ptr-meta-intact stays.
+// RUN: %{job} %t/intw.mlir | FileCheck %s --check-prefix=INTW
+// RUN: %{job} %t/overlap.mlir | FileCheck %s --check-prefix=OVER
+// INTW: root=zero int-writes=1 partial-ptr-writes=0 intact=assumed
+// INTW: check-inb.discharges: {{.*}} under={{.*}}ptr-meta-intact
+// OVER: root=zero int-writes=0 partial-ptr-writes=2 intact=assumed
+// OVER: check-inb.discharges: {{.*}} under={{.*}}ptr-meta-intact
+//
+// misaligned: a load at c + 4 across two pointers stored whole (align 8)
+// at c and c + 8. No integer write, no partial pointer write: intact by
+// syntax (the rule relies on the 2 aligned stores' trusted align). The
+// cell at c + 4 holds no pointer's metadata, (0, 0): the bounds check of
+// the access through the loaded pointer fails.
+// RUN: %{job} %t/misaligned.mlir | FileCheck %s --check-prefix=MIS
+// MIS: check-inb.ptr-meta: addr=off checked=0 unchecked=1 aligned-ptr-writes=2 root=zero int-writes=0 partial-ptr-writes=0 intact=syntax unwritten-loads=0{{$}}
+// MIS: check-inb.discharges: none under=addr0-is-null{{$}}
+// MIS: result: sat
+//
+// RUN: not sea-vc %t/root.mlir --ptr-meta-root=zero 2>&1 | FileCheck %s --check-prefix=NOLOWER
+// NOLOWER: --ptr-meta-root needs --lower
+
+//--- root.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @root {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.nondet "m" [7] : !m
+  %c1 = sea.const 1 : i64
+  %c8 = sea.const 8 : i64
+  %c16 = sea.const 16 : i64
+  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [4] : i64 -> !sea.ptr<64>
+  %p = sea.load %m0[%c] : !m -> !sea.ptr<64>
+  %ok = sea.ptr.dereferenceable %p, %c1 : !sea.ptr<64>, i64
+  sea.assume %ok
+  %y = sea.load %m0[%p] : !m -> i8
+  %yz = sea.icmp eq, %y, %z : i8
+  sea.assert %yz
+  sea.halt
+}
+
+//--- root2.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @root2 {
+  %m0 = sea.mem.nondet "m" [7] : !m
+  %c8 = sea.const 8 : i64
+  %a = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [4] : i64 -> !sea.ptr<64>
+  %p = sea.load %m0[%c] align 8 : !m -> !sea.ptr<64>
+  %y = sea.load %m0[%p] : !m -> i8
+  %yz = sea.icmp eq, %y, %y : i8
+  sea.assert %yz
+  sea.halt
+}
+
+//--- intw.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @intw {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c8 = sea.const 8 : i64
+  %a = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [2] : i64 -> !sea.ptr<64>
+  %n = sea.nondet "n" [3] : i64
+  %m1 = sea.store %m0[%c], %a inplace align 8 : !m, !sea.ptr<64>
+  %m2 = sea.store %m1[%c], %n inplace align 8 : !m, i64
+  %p = sea.load %m2[%c] align 8 : !m -> !sea.ptr<64>
+  %y = sea.load %m2[%p] : !m -> i8
+  %yz = sea.icmp eq, %y, %y : i8
+  sea.assert %yz
+  sea.halt
+}
+
+//--- misaligned.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @misaligned {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %c8 = sea.const 8 : i64
+  %c16 = sea.const 16 : i64
+  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %b = sea.malloc %c16 align 16 [2] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c16 align 16 [3] : i64 -> !sea.ptr<64>
+  %c8p = sea.ptr.add %c, %c8 : !sea.ptr<64>, i64
+  %c4p = sea.ptr.add %c, %c4 : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%c], %a inplace align 8 : !m, !sea.ptr<64>
+  %m2 = sea.store %m1[%c8p], %b inplace align 8 : !m, !sea.ptr<64>
+  %p = sea.load %m2[%c4p] align 4 : !m -> !sea.ptr<64>
+  %y = sea.load %m2[%p] : !m -> i8
+  %yz = sea.icmp eq, %y, %y : i8
+  sea.assert %yz
+  sea.halt
+}
+
+//--- overlap.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @overlap {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %c16 = sea.const 16 : i64
+  %a = sea.malloc %c16 align 16 [1] : i64 -> !sea.ptr<64>
+  %b = sea.malloc %c16 align 16 [2] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c16 align 16 [3] : i64 -> !sea.ptr<64>
+  %c4p = sea.ptr.add %c, %c4 : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%c4p], %a inplace align 4 : !m, !sea.ptr<64>
+  %m2 = sea.store %m1[%c], %b inplace align 4 : !m, !sea.ptr<64>
+  %p = sea.load %m2[%c4p] align 4 : !m -> !sea.ptr<64>
+  %y = sea.load %m2[%p] : !m -> i8
+  %yz = sea.icmp eq, %y, %y : i8
+  sea.assert %yz
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

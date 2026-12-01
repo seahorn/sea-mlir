@@ -10,14 +10,14 @@
 // ptr-meta-addr=off: no address companion; the check of the access through
 // the loaded pointer reads its metadata unchecked (ptr-meta-intact).
 // OFF-NOT: "fat.addr"
-// OFF: sea.program @meta attributes {{{.*}}sea.ptr_meta = {aligned_ptr_writes = 0 : i64, checked = 0 : i64, int_loads = 0 : i64, int_writes = 1 : i64, loads = 1 : i64, partial_ptr_writes = 1 : i64, unchecked = 1 : i64}
+// OFF: sea.program @meta attributes {{{.*}}sea.ptr_meta = {aligned_ptr_writes = 0 : i64, checked = 0 : i64, int_loads = 0 : i64, int_writes = 1 : i64, loads = 1 : i64, partial_ptr_writes = 1 : i64, root_zero = 1 : i64, unchecked = 1 : i64, unwritten_loads = 0 : i64}
 // OFF-NOT: "fat.addr"
 //
 // ptr-meta-addr=check: a third companion memory, the address each stored
 // pointer's metadata belongs to (the pointer's own: ptr.to_int), read with
 // the pointer; the check of an access through the loaded pointer also
 // requires that its address is that one.
-// CHK: sea.program @meta attributes {{{.*}}sea.ptr_meta = {aligned_ptr_writes = 0 : i64, checked = 1 : i64, int_loads = 0 : i64, int_writes = 1 : i64, loads = 1 : i64, partial_ptr_writes = 1 : i64, unchecked = 0 : i64}
+// CHK: sea.program @meta attributes {{{.*}}sea.ptr_meta = {aligned_ptr_writes = 0 : i64, checked = 1 : i64, int_loads = 0 : i64, int_writes = 1 : i64, loads = 1 : i64, partial_ptr_writes = 1 : i64, root_zero = 1 : i64, unchecked = 0 : i64, unwritten_loads = 0 : i64}
 // CHK-DAG: %[[AM:.*]] = sea.mem.nondet "fat.addr" {{.*}} : !sea.mem<!sea.ptr<64>, i64, keyed>
 // CHK-DAG: %[[A:.*]] = sea.ptr.to_int %{{.*}} : !sea.ptr<64> to i64
 // CHK-DAG: %[[AM1:.*]] = sea.store %[[AM]][%{{.*}}], %[[A]]
