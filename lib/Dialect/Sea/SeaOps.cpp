@@ -435,6 +435,45 @@ static bool mayCarryGepPromise(Value v) {
   return false;
 }
 
+/// True if a user of the memory version \p mem that may consume its buffer
+/// (any user but a load, is_modified, or memmove reading it as its source
+/// only; every memory update runs `inplace`, and a branch passing \p mem on
+/// hands it to a consumer in a successor) may execute before \p read: it
+/// precedes \p read in its block, or its block reaches \p read's block.
+/// The in-place interpreter reads the current buffer, so a read of \p mem
+/// after such a consumer sees what the consumer wrote: the program breaks
+/// its Mem-SSA no-clobber claim, which the replay reports
+/// (no-clobber-violated). A fold of such a read would hide it.
+static bool mayBeClobberedBefore(Value mem, Operation *read) {
+  Block *rb = read->getBlock();
+  SmallVector<Block *> work;
+  for (OpOperand &use : mem.getUses()) {
+    Operation *u = use.getOwner();
+    if (u == read || isa<LoadOp, IsModifiedOp>(u))
+      continue;
+    if (auto mv = dyn_cast<MemMoveOp>(u))
+      if (mv.getMem() != mem)
+        continue;
+    // a consumer in another region: no order to tell, refuse
+    if (u->getParentRegion() != read->getParentRegion())
+      return true;
+    Block *ub = u->getBlock();
+    if (ub == rb && u->isBeforeInBlock(read))
+      return true;
+    llvm::append_range(work, ub->getSuccessors());
+  }
+  // the blocks a consumer reaches: one walk for all of them
+  llvm::SmallPtrSet<Block *, 32> seen;
+  while (!work.empty()) {
+    Block *b = work.pop_back_val();
+    if (b == rb)
+      return true;
+    if (seen.insert(b).second)
+      llvm::append_range(work, b->getSuccessors());
+  }
+  return false;
+}
+
 /// load(mem.const v, a) -> v ++ ... ++ v: every cell of a `sea.mem.const`
 /// holds v (the interpreter's fill, read for any cell of a data or a shadow
 /// memory), and a load is its cells, little-endian (loadCells, the
@@ -450,7 +489,9 @@ static bool mayCarryGepPromise(Value v) {
 /// (sea-check-align: `align`; sea-check-ptr-index: the GEPs on its address
 /// chain); sccp folds before those jobs run, so a load with such a promise
 /// is not folded: `align` above 1, or a flagged ptr.index on the chain
-/// (mayCarryGepPromise).
+/// (mayCarryGepPromise). Nor a load an in-place consumer of the root may
+/// precede (mayBeClobberedBefore): the fold would hide the broken
+/// no-clobber claim the replay reports.
 OpFoldResult LoadOp::fold(FoldAdaptor) {
   auto mc = getMem().getDefiningOp<MemConstOp>();
   auto type = dyn_cast<IntegerType>(getType());
@@ -459,6 +500,8 @@ OpFoldResult LoadOp::fold(FoldAdaptor) {
     return {};
   auto mt = cast<MemType>(getMem().getType());
   if (isa<PtrType>(mt.getIndex()) || mt.isWordLayout())
+    return {};
+  if (mayBeClobberedBefore(getMem(), getOperation()))
     return {};
   const unsigned cw = mt.getCell().getWidth();
   const unsigned n = type.getWidth() / cw;

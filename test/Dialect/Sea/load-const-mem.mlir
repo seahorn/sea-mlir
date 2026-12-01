@@ -151,5 +151,69 @@ sea.program @promises {
   sea.halt
 }
 
+// -----
+
+// an in-place consumer of the sea.mem.const that may run before the load
+// (before it in the block, or in a block that reaches the load's) keeps
+// the load: the in-place interpreter would read what it wrote (a broken
+// no-clobber claim, which the replay reports). A consumer after the load,
+// or in a block the load's block does not reach from it, does not.
+// CHECK-LABEL: @clobber
+// CHECK: ^bb1:
+// CHECK: sea.load
+// CHECK: ^bb2:
+// CHECK-NOT: sea.load
+// CHECK: sea.store
+// CHECK: ^bb3:
+// CHECK-NOT: sea.load
+// CHECK: sea.halt
+sea.program @clobber {
+^bb0:
+  %a = sea.nondet "a" [1] : i64
+  %b = sea.nondet "b" [2] : i1
+  %a0 = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %c = sea.const 0 : i8
+  %k = sea.const 5 : i8
+  %m = sea.mem.const %c : !sea.mem<!sea.addr<64>, i8>
+  %n = sea.mem.const %c : !sea.mem<!sea.addr<64>, i8>
+  %o = sea.mem.const %c : !sea.mem<!sea.addr<64>, i8>
+  sea.cond_br %b, ^bb1, ^bb2
+^bb1:
+  // %m consumed before the load in its block
+  %m1 = sea.store %m[%a0], %k inplace : !sea.mem<!sea.addr<64>, i8>, i8
+  %r = sea.load %m[%a0] : !sea.mem<!sea.addr<64>, i8> -> i8
+  sea.print "r" %r : i8
+  sea.br ^bb3
+^bb2:
+  // %n consumed after the load
+  %s = sea.load %n[%a0] : !sea.mem<!sea.addr<64>, i8> -> i8
+  sea.print "s" %s : i8
+  %n1 = sea.store %n[%a0], %k inplace : !sea.mem<!sea.addr<64>, i8>, i8
+  %o1 = sea.store %o[%a0], %k inplace : !sea.mem<!sea.addr<64>, i8>, i8
+  sea.br ^bb3
+^bb3:
+  sea.halt
+}
+
+// -----
+
+// a consumer in a block that reaches the load's block keeps the load
+// CHECK-LABEL: @clobber_reach
+// CHECK: sea.load
+sea.program @clobber_reach {
+^bb0:
+  %a = sea.nondet "a" [1] : i64
+  %a0 = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %c = sea.const 0 : i8
+  %k = sea.const 5 : i8
+  %m = sea.mem.const %c : !sea.mem<!sea.addr<64>, i8>
+  %m1 = sea.store %m[%a0], %k inplace : !sea.mem<!sea.addr<64>, i8>, i8
+  sea.br ^bb1
+^bb1:
+  %r = sea.load %m[%a0] : !sea.mem<!sea.addr<64>, i8> -> i8
+  sea.print "r" %r : i8
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -1040,9 +1040,14 @@ memory of exact or keyed layout: an abstract load checks memory safety
 (null, freed, out of bounds) and a word-layout load its alignment or
 match, which the interpreter reports and a fold would erase; nor a load
 with a promise the paranoid jobs assert (`align` above 1, a flagged
-sea.ptr.index on the address chain sea-check-ptr-index follows). Data
-and shadow memories alike (the interpreter reads the value from every
-cell of either).
+sea.ptr.index on the address chain sea-check-ptr-index follows). Nor a
+load that an in-place consumer of the `sea.mem.const` may precede (an
+update or a branch passing it on, before the load in its block or in a
+block that reaches the load's): the in-place interpreter would read
+what that consumer wrote, a broken Mem-SSA no-clobber claim that the
+replay reports (no-clobber-violated) and a fold would hide. Data and
+shadow memories alike (the interpreter reads the value from every cell
+of either).
 
 Traits: `AlwaysSpeculatableImplTrait`
 
