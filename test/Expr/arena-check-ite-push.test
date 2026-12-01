@@ -1,0 +1,24 @@
+// utils/arena-check.py, class bool on cmp.ite-push steps
+// (docs/design/Arena.md, "cmp.ite-push"): the push of l = r into the ites
+// of l and r is checked by the ite distribution identities, so a path
+// condition shared by both sides (here an `or` of 16 conjunctions, beyond
+// the truth table's 4096 assignments) is not opened. A leaf decided wrong
+// is rejected, and the report names it.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+DEFINE: %{gen} = %python %S/Inputs/arena-check-gaps.py
+
+RUN: %{gen} push %t/ok 16
+RUN: %{chk} %t/ok.log --input %t/ok.in.smt2 --output %t/ok.out.smt2 | FileCheck %s --check-prefix=OK
+OK: rule.bool: 1
+OK: claim: input <=> output
+OK: verdict: ok
+
+RUN: %{gen} push-wrong %t/bad 16
+RUN: not %{chk} %t/bad.log --input %t/bad.in.smt2 --output %t/bad.out.smt2 | FileCheck %s --check-prefix=BAD
+BAD: error: [e.bool] line {{[0-9]+}} e 0: rule cmp.ite-push [bool]: a is True and b is False
+BAD: detail: ite-push: at the compare of node {{[0-9]+}} (num bv32) and node {{[0-9]+}} (num bv32) (decided true), b's leaf is false
+BAD: verdict: rejected
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

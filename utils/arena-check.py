@@ -54,8 +54,12 @@ label is otherwise untrusted; every class is a sound check on its own):
          for an equation l = r: b true / false / an equation with the form
          of l - r up to sign; false also by low zero bits
   slice  one segment list (concat, extract, zero_ / sign_extend)
-  bool   agreement under every assignment of Boolean atoms (decision tree,
-         ite of any sort, = by class; deeper nodes abstracted, depth 1..6)
+  bool   for an equation l = r: b is its push into the ites of l and r
+         (cmp.ite-push: an ite tree over their conditions, each leaf the
+         compare of its arms or that compare's decision); else agreement
+         under every assignment of Boolean atoms (decision tree, ite of any
+         sort, = by class; deeper nodes abstracted, depth 1..6, at most 4096
+         assignments per depth)
 An e step of an unknown class fails unless its label is given to
 --allow-unchecked (then counted and reported).
 
@@ -106,12 +110,19 @@ OUTPUT (stdout, `key: value` lines):
   error: [<kind>] line <n> <step>: <what differed>     (rejected)
   detail: <text>                    (rejected; optional lines)
 Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
+  d.const-array
   e.dead e.fact e.sort e.rule-unknown e.cong e.eval
   e.ac e.lin e.slice e.bool e.program e.rule-id e.cycle rules.hash rules.format
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out q.not-bool
   q.cycle
   input.parse output.parse internal.
+
+ARRAYS: select, store and every other foreign operator are uninterpreted
+(congruence only). A const-array node (Expr's CONST_ARRAY: a domain sort
+atom bv(N), then the value) is the foreign operator const-array indexed by
+its domain, and binds to ((as const (Array (_ BitVec N) R)) v) of a dump;
+another first argument fails d.const-array.
 
 STEPS: x with "into" is a merge: the node and its survivor must be live
 and equal by the log (x.merge otherwise); the node's uses move to the
@@ -405,6 +416,11 @@ ASSOC = {"and", "or", "xor", "bvadd", "bvmul", "bvand", "bvor", "bvxor"}
 # of binary applications (concat always, the others unless
 # --solver-nary-sums)
 NARY_BV = {"bvadd", "bvmul", "bvand", "bvor", "bvxor"}
+
+
+# Expr's CONST_ARRAY, a foreign operator of the log indexed by its domain
+# (Checker.const_array_domain, Dump.const_array)
+CONST_ARRAY = "opaque:const-array"
 
 
 def width(sort):
@@ -779,6 +795,8 @@ class Dump:
                     else:
                         self.env[n] = old
         if isinstance(h, list):
+            if len(h) == 3 and h[0] == "as" and h[1] == "const":
+                return self.const_array(h, [self.term(a) for a in t[1:]])
             if not (h and h[0] == "_"):
                 self.err("unsupported head %s" % show_sexpr(h))
             args = [self.term(a) for a in t[1:]]
@@ -796,6 +814,21 @@ class Dump:
             self.err("application of a declared symbol %s is not supported" % h)
         args = [self.term(a) for a in t[1:]]
         return self.app(str(h), args)
+
+    def const_array(self, h, args):
+        """((as const (Array D R)) v): the array of v at every index of D.
+        Canonical term: the foreign operator const-array indexed by D, with
+        v its one argument (the log's const-array node, its sort argument
+        dropped: Checker.const_array_domain)."""
+        s = self.sort(h[2])
+        if not isinstance(s, tuple) or len(args) != 1:
+            self.err("unsupported %s with %d arguments" % (show_sexpr(h), len(args)))
+        ((v, vs),) = args
+        if vs != "?" and vs != s[2]:
+            self.err("%s of a value of sort %s" % (show_sexpr(h), vs))
+        if not isinstance(s[1], str):
+            self.err("unsupported const-array domain %s" % show_sexpr(h[2][1]))
+        return self.canon.mk("opaque:const-array", (s[1],), [v]), s
 
     def num(self, v, w):
         if w <= 0:
@@ -917,7 +950,7 @@ class Checker:
             return ("num", prm % (1 << w), w)
         if op == "iff":
             return ("=",)
-        if op in ("extract", "zero_extend", "sign_extend"):
+        if op in ("extract", "zero_extend", "sign_extend", CONST_ARRAY):
             return (op, prm)
         return (op,)
 
@@ -1063,6 +1096,8 @@ class Checker:
         self.param[n] = {"atom": s.text, "num": s.val, "extract": (s.hi, s.lo)}.get(op)
         if op in ("zero_extend", "sign_extend"):
             self.param[n] = width(s.sort)
+        if op == CONST_ARRAY:
+            self.param[n] = self.const_array_domain(s)
         self.dargs[n] = s.args
         self.dline[n] = s.line
         self.cur[n] = list(s.args)
@@ -1071,6 +1106,31 @@ class Checker:
             self.users[a].setdefault(n, []).append(i)
         self.congruence_add(n)
         self.n["d"] += 1
+
+    def const_array_domain(self, s):
+        """The domain sort D of a const-array node (Expr's CONST_ARRAY: the
+        domain sort, imported as an atom of sort other named by its printed
+        form, bv(N), then the value). The node stays a foreign operator,
+        but one indexed by D: D is in its signature and in its canonical
+        term, and its sort argument is not. Sound because every step the
+        checker accepts holds for any function const-array_D(x, v), in
+        particular for one that ignores x and returns the array of v over
+        D; so the sort atom's class, or a patch of it, decides nothing."""
+        if len(s.args) == 2:
+            k = s.args[0]
+            if self.op[k] == "atom" and self.sort[k] == "other":
+                m = re.fullmatch(r"bv\((\d+)\)", str(self.param[k]))
+                if m and int(m.group(1)) > 0:
+                    return "bv" + m.group(1)
+        self.fail(
+            "d.const-array",
+            "const-array needs a bit-vector domain sort atom bv(N) and a "
+            "value: arguments %s"
+            % " ".join(
+                "%s(%s)" % (self.op[a], self.param.get(a) or self.sort[a])
+                for a in s.args
+            ),
+        )
 
     def check_sort(self, s, op):
         srt = s.sort
@@ -2262,6 +2322,107 @@ def check_slice(chk, s, param):
 
 BOOL_LEAVES = 4096
 BOOL_DEPTH = 6
+PUSH_CALLS = 100000
+
+
+def ite_push(chk, a, b, decided, val):
+    """a is an equation l = r and b its push into the ites of l and r, as
+    cmp.ite-push builds it (docs/design/Arena.md, "cmp.ite-push"): b is an
+    ite tree over conditions of the ites of l and r, each leaf the compare of
+    the arms it selects or that compare's decision. Checked top-down on the
+    current structure by the identities
+
+      (ite(c, x, y) = r) = ite(c, x = r, y = r)
+      (ite(c, x, y) = ite(c, u, v)) = ite(c, x = u, y = v)
+      (l = r) = ite(c, l = r, l = r)
+
+    (a condition matched by class), and at a leaf b is in the class of the
+    node l = r or r = l, or b is the constant the compare is decided to:
+    true on one class, false on two distinct constants of one kind, or by
+    a fact the step cites (decided). When b is a constant and the compare
+    is not decided, an ite of l or r is split and both arms must decide to
+    it. Each identity holds in every interpretation of the atoms and of
+    foreign operators, so this is a sufficient condition for a = b. Memoized
+    on (l, r, b), at most PUSH_CALLS calls. None: shown; otherwise not shown
+    (the truth table runs next), with the first leaf that failed, or "" if a
+    is not an equation."""
+    if chk.op[a] not in ("=", "iff") or len(chk.cur[a]) != 2:
+        return ""
+    find, cur, op = chk.find, chk.cur, chk.op
+    memo = {}
+    failed = []
+
+    def const(n):
+        return chk.const[find(n)]
+
+    def decide(l, r):
+        if find(l) == find(r):
+            return True
+        cl, cr = const(l), const(r)
+        if (
+            cl is not None
+            and cr is not None
+            and isinstance(cl, bool) == isinstance(cr, bool)
+            and cl != cr
+        ):
+            return False
+        return decided.get(frozenset((val(l), val(r))))
+
+    def is_eq(l, r, n):
+        if op[n] in ("=", "iff") and len(cur[n]) == 2:
+            if {find(x) for x in cur[n]} == {find(l), find(r)}:
+                return True
+        fb = find(n)
+        for x, y in ((l, r), (r, l)):
+            m = chk.sigtab.get((("=",), find(x), find(y)))
+            if m is not None and find(m) == fb:
+                return True
+        return False
+
+    def arms(n, c):
+        if op[n] == "ite" and find(cur[n][0]) == c:
+            return cur[n][1], cur[n][2]
+        return n, n
+
+    def go(l, r, n):
+        key = (l, r, n)
+        if key in memo:
+            return memo[key]
+        if len(memo) >= PUSH_CALLS:
+            failed.append("ite-push: more than %d calls" % PUSH_CALLS)
+            return False
+        memo[key] = False  # the current structure is acyclic; a guard
+        k = const(n)
+        d = decide(l, r)
+        if (d is not None and k is d) or is_eq(l, r, n):
+            ok = True
+        elif op[n] == "ite" and k is None:
+            c = find(cur[n][0])
+            (l1, l2), (r1, r2) = arms(l, c), arms(r, c)
+            ok = go(l1, r1, cur[n][1]) and go(l2, r2, cur[n][2])
+        elif isinstance(k, bool) and d is None and "ite" in (op[l], op[r]):
+            c = find(cur[l if op[l] == "ite" else r][0])
+            (l1, l2), (r1, r2) = arms(l, c), arms(r, c)
+            ok = go(l1, r1, n) and go(l2, r2, n)
+        else:
+            ok = False
+            failed.append(
+                "ite-push: at the compare of %s and %s (%s), b's %s is %s"
+                % (
+                    chk.describe(l),
+                    chk.describe(r),
+                    "undecided" if d is None else "decided %s" % str(d).lower(),
+                    "leaf" if n != b else "root",
+                    chk.describe(n) if k is None else str(k).lower(),
+                )
+            )
+        memo[key] = ok
+        return ok
+
+    l, r = cur[a]
+    return (
+        None if go(l, r, b) else (failed[:1] or ["ite-push: b is not the push of a"])[0]
+    )
 
 
 class NeedAtom(Exception):
@@ -2271,8 +2432,9 @@ class NeedAtom(Exception):
 
 
 def check_bool(chk, s, param):
-    """a and b agree under every assignment of their Boolean atoms: a
-    decision tree over the atoms met while evaluating both. Interpreted:
+    """a = b by ite_push (a or b an equation, the other its push into the
+    ites of its sides), else: a and b agree under every assignment of their
+    Boolean atoms, a decision tree over the atoms met while evaluating both. Interpreted:
     not and or xor => iff, ite (of any sort: its value is a leaf's class or
     constant), = (bool: iff; otherwise true on one class, false on two
     distinct constants, else the atom {value, value}), the literals, the
@@ -2284,7 +2446,8 @@ def check_bool(chk, s, param):
     assignments per depth. The facts the step cites (ne, diff atoms of f
     steps) decide the compares of their two values: ne false, diff true on
     a difference 0 mod 2^w, false otherwise (sound: each fact was checked
-    when stated)."""
+    when stated). A rejection adds the first leaf at which ite_push
+    failed as a detail line."""
 
     def val(n):
         c = chk.const[chk.find(n)]
@@ -2304,6 +2467,10 @@ def check_bool(chk, s, param):
             decided[pair] = False
         else:
             decided[pair] = at[2][0] % (1 << node_width(chk, at[1][0])) == 0
+
+    pushed = [ite_push(chk, x, y, decided, val) for x, y in ((s.a, s.b), (s.b, s.a))]
+    if None in pushed:
+        return None
 
     def is_bool(n):
         return chk.sort[n] == "bool" or chk.csort[chk.find(n)] == "bool"
@@ -2422,7 +2589,7 @@ def check_bool(chk, s, param):
                 ]
         if why is None:
             return None
-    return why
+    return why + [p for p in pushed if p][:1]
 
 
 # The rule classes (docs/design/Arena.md, "Rule classes"): name -> check, or
@@ -2486,6 +2653,10 @@ def raw_dag(chk, raw, roots, args_of, nary):
             memo[m] = raw.mk(op, prm, kids)
         elif op in ("zero_extend", "sign_extend"):
             memo[m] = raw.mk(op, (prm,), kids)
+        elif op == CONST_ARRAY:
+            # indexed by its domain, the sort argument dropped (Dump's
+            # (as const ...) term; Checker.const_array_domain)
+            memo[m] = raw.mk(op, (prm,), kids[1:])
         elif len(kids) > 2 and (op == "concat" or (op in NARY_BV and not nary)):
             c = kids[-1]
             for k in reversed(kids[:-1]):

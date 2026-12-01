@@ -1187,7 +1187,10 @@ prints its guide). Tests: `test/Expr/arena-check.test` (logs and dumps of
 `sea-arena-test emit <scenario>`, and hand mutations of them by
 `test/Expr/Inputs/arena-mutate.py`), `test/Expr/arena-check-eval.test` (the
 `eval` arithmetic against z3), `test/Expr/arena-check-scale.test` (the
-binding's size on shared and chained sums, under memory and time limits).
+binding's size on shared and chained sums, under memory and time limits),
+`test/Expr/arena-check-const-array.test` and
+`test/Expr/arena-check-ite-push.test` (hand-written logs of
+`test/Expr/Inputs/arena-check-gaps.py`).
 
 The checker replays a log in order and then checks its claim against the
 input and output queries, which it reads from their SMT-LIB dumps. Verdict
@@ -1327,7 +1330,9 @@ The presentation identities, each a semantic identity:
 - `zero_extend` and `sign_extend` name the target width (the log's sort,
   the dump's input width plus k);
 - an atom is (name, sort), with every sort other than Bool and bit-vectors
-  written `other`; a foreign operator is its name.
+  written `other`; a foreign operator is its name;
+- a constant array is the foreign operator `const-array` indexed by its
+  domain sort, with the value its one argument (below).
 
 Soundness does not depend on matching the printer. Every step above
 rewrites a term into an equal one (associativity, the identities), so two
@@ -1357,11 +1362,29 @@ The SMT-LIB reader takes the commands of z3's printer: `set-logic`,
 `set-info`, `set-option`, `declare-fun` and `declare-const` of constants,
 `define-fun` without arguments (a macro), `assert`, `check-sat`. It takes
 the terms `let`, `true`, `false`, `#x`, `#b`, `(_ bvN w)`, the
-operators above, `extract`, the extensions, `select` and `store`. Anything
+operators above, `extract`, the extensions, `select`, `store` and
+`((as const (Array D R)) v)`. Anything
 else is an `input.parse` / `output.parse` error. That includes declared
 functions with arguments, indexed foreign operators such as
-`(_ rotate_left k)`, `(as const ...)` and quantifiers. A symbol declared
+`(_ rotate_left k)` and quantifiers. A symbol declared
 twice is an error.
+
+Constant arrays. Expr's `CONST_ARRAY` has two arguments, the domain sort
+(an Expr term, which the import makes an atom of sort `other` named by its
+printing, `bv(64)`) and the value; z3 prints it `((as const (Array (_
+BitVec 64) R)) v)`. The checker keeps it opaque, as it keeps `select` and
+`store`: the rule classes never evaluate it, so no step can rely on what a
+read of it returns. It does index the operator by its domain D, read from
+the sort atom at the `d` step (anything but an atom `bv(N)` fails
+`d.const-array`): D is in the node's congruence signature and in its
+canonical term, and the sort argument is not in the canonical term; the
+dump's term is `const-array` indexed by D with v as its argument (v must
+have sort R). This is sound because every step the checker accepts holds
+for any function `const-array_D(x, v)`, in particular for the one that
+ignores x and returns the array of v over D, which is what the dump
+means. So the sort atom's class, or a patch of it, decides nothing, and an
+array of one domain never binds to one of another
+(`arena-check-const-array.test`).
 
 Naming (open question of P1, resolved): ExprToZ names a constant's z3
 symbol by its name term: the string, or the printed term otherwise
@@ -1763,7 +1786,8 @@ current structure; none trusts the rule):
   l - r up to sign.
 - `slice`: segment lists (constant bits and slices of terms by class)
   through concat, extract and the extensions.
-- `bool`: a decision tree over the Boolean atoms met while evaluating both
+- `bool`: first the push check below; else a decision tree over the
+  Boolean atoms met while evaluating both
   sides; ite of any sort evaluates to a leaf's class or constant; `=` is
   true on one class, false on two distinct constants, else an atom keyed
   by the unordered pair of values. Nodes deeper than D from a or b are
@@ -1828,8 +1852,8 @@ and term order (by design, `ac-order`). None is a rule that behaves
 differently.
 
 The logs of all 80 runs check except two: their input dump has `(as const
-(Array ...))`, which the checker's reader does not take (a P2 limit, listed
-under "Forward checker").
+(Array ...))`, which the checker's reader did not take then (now bound,
+"Binding the log to the queries").
 
 `cmp.ite-push` with decisions limited to node identity and numerals is a
 pure bit-vector rule (`bv.eq.ite-const` is its two-numeral case); porting
@@ -1903,7 +1927,8 @@ and by `mk` when an argument's sort is unknown.
 - The schedule facts are declared, not checked; a lint that runs two policies
   with permuted free priorities and compares normal forms modulo AC is not
   built.
-- `(as const ...)` in the checker's reader.
+- `(as const ...)` in the checker's reader: done (an opaque operator
+  indexed by its domain).
 
 ## P4a: DAG-aware scheduler
 
@@ -2632,10 +2657,26 @@ bit-vector part:
   alike, that constant (SeaM's `decideEq` answers that case before the
   push).
 
-It is a builtin, class `bool`: the class evaluates both sides over the
-conditions (an `=` of one class is true, of two distinct constants false),
-which is exactly what the rule decides, so the step needs no witness and
-the program check is the label. A step with a leaf decided wrong (an arm's
+It is a builtin, class `bool`, with no rule program, so the class is the
+step's only check (a program step replays its program, whose obligation is
+proved, and runs its class). The class first checks the step against the
+rule's construction, top-down on the current structure: b is an ite on a
+condition c (by class) of an ite of l or r, and its arms are the pushes of
+the arms that c selects, by `(ite(c, x, y) = r) = ite(c, x = r, y = r)`,
+`(ite(c, x, y) = ite(c, u, v)) = ite(c, x = u, y = v)` and `(l = r) =
+ite(c, l = r, l = r)`; at a leaf, b is in the class of the node `l = r` (or
+`r = l`), or it is the constant the compare is decided to (true on one
+class, false on two distinct constants, a cited fact); when b is a constant
+and the compare is open, an ite of l or r is split and both arms must
+decide to it. Each identity holds in every interpretation of the atoms and
+foreign operators, and the check is linear in the trees (memoized on
+(l, r, b)). Only when it fails does the class evaluate both sides over the
+conditions with its truth table. The truth table alone opened a path
+condition that both sides share (an `or` of 16 to 19 conjunctions on
+stellar `scope-*` and a vcc job) at depth 2 and gave up after 4096
+assignments; the push check never opens a condition, it compares it by
+class (`arena-check-ite-push.test`). A rejected step names the first leaf
+at which the push failed (`detail: ite-push: ...`). A step with a leaf decided wrong (an arm's
 true made false; mutation `decide`) is rejected by the class, with and
 without the programs. A decision by a linear difference (`x + 4 = x + 8`,
 SeaM's same-base offsets) would need a class that combines `lin` and
@@ -3810,9 +3851,9 @@ canonical hash to pin a theorem to a program). Not built.
 - `range` has no lemma and no class: the atom, its instructions and its
   obligations exist, nothing proves one in the BV slice.
 - The `bool` class's abstraction bound (4096 assignments at depth 6)
-  rejects one `cmp.ite-push` step on stellar
-  `scope-mut7-id-ignores-ledger-K1` with `--seam-simplify=0`; the log
-  written before P3b has the same step and the same rejection.
+  rejected `cmp.ite-push` steps on stellar `scope-*` jobs and one vcc job
+  (a shared path condition); the push check ("cmp.ite-push") decides them
+  now. The bound stays for Boolean steps of other rules.
 - Port fidelity left: the leaf reduction of `cmp.cancel`, the ite rule of
   `LinearForms`, and the pointer views.
 - The obligations run in lit at widths 1-3 on six rules; the full set at
