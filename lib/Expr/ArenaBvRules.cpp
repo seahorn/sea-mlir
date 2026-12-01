@@ -1475,9 +1475,9 @@ RuleSet makeBvSliceDag() {
   };
   // a flattened shared sum: the equations over it cancel through its terms
   enable("add.normalize", EnableAt::Users, {"bv.eq.linear"});
-  // ite(c, x, ite(d, x, y)) -> ite(c or d, x, y): an equation of the ite
-  // with x decides that arm
-  enable("bv.ite-merge", EnableAt::Users, {"cmp.ite-push"});
+  // (bv.ite-merge enabling cmp.ite-push at its users, ite(c, x, ite(d, x,
+  // y)) under an equation with x, was tried: it closed no run against the
+  // port and made 11 corpus runs costlier; not declared)
   // the compare tree of decided leaves: ite(c, true, e) and the like
   enable("cmp.ite-push", EnableAt::Result,
          {"ite.true", "ite.false", "ite.same", "ite.bool", "bool.ite-and-or"});

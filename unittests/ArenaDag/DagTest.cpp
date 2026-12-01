@@ -755,6 +755,34 @@ void testLookahead() {
                                    << on.reimportFired << " firings)");
   RevRun fast = runRevisit(f, root, true, false, true, true);
   CHECK(fast.out == on.out, "lookahead: the check mode changed the output");
+  // a follow-up that reads a fanout (add.private at the next prefix sum,
+  // rebuilt over the flattened one: that sum's fanout is not the one the
+  // commit sees) is not costed
+  {
+    rw::RuleSet rs = rw::bvSliceDag();
+    for (rw::RuleDef &r : rs.rules)
+      if (r.name == "add.normalize") {
+        rw::Enable e;
+        e.at = rw::EnableAt::Users;
+        e.rules = {"add.private"};
+        r.enables.push_back(e);
+      }
+    rs.finish();
+    ExprFactory g;
+    Expr prefixRoot = family(g, "prefix", 6);
+    Arena A;
+    A.setParanoid(true);
+    ExprBridge B(A, g);
+    B.importRoot(prefixRoot);
+    rw::DagScheduler sched;
+    rw::Rewriter R(A, rs, sched);
+    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+    R.setCheckGain(true);
+    R.setFireLimit(fireLimit(A));
+    R.run();
+    CHECK(R.stats().lookaheadFanout > 0,
+          "lookahead: a follow-up that reads a fanout was not left out");
+  }
   llvm::outs() << "test: lookahead ok\n";
 }
 

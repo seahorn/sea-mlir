@@ -2078,21 +2078,6 @@ bool Rewriter::lookahead(unsigned ri, const Candidate &c0, NodeId n,
                          CandidateView &v, Chain &ch) {
   const RuleDef &r = m_rules.rules[ri];
   ++m_stats.lookaheadRan;
-  // no revisit waits from a joint costing (a rejected joint step is not
-  // woken by what it would make)
-  auto *const savedFrontier = m_frontier;
-  auto *const savedRange = m_fanRange;
-  m_frontier = nullptr;
-  m_fanRange = nullptr;
-  struct Restore {
-    Rewriter &R;
-    std::vector<uint64_t> *f;
-    std::vector<std::array<uint32_t, 3>> *g;
-    ~Restore() {
-      R.m_frontier = f;
-      R.m_fanRange = g;
-    }
-  } restore{*this, savedFrontier, savedRange};
   ch.steps.clear();
   const uint32_t before = m_A.size();
   Arena::Speculation spec(m_A);
@@ -2236,7 +2221,13 @@ bool Rewriter::lookahead(unsigned ri, const Candidate &c0, NodeId n,
       outs.erase(outs.begin());
     }
   }
+  // revisits: the joint view's fanout ranges (shadow) and the new nodes of
+  // its frontier wait as a candidate's do, if every view at the node is
+  // rejected ("Revisiting rejected candidates")
   v = shadow(roots, outs, before);
+  if (m_frontier)
+    for (NodeId o : outs)
+      collectFrontier(o);
   v.rule = ri;
   v.followUps = unsigned(ch.steps.size() - 1);
   if (raises) {
