@@ -307,8 +307,17 @@ loops (cut by havoc, summaries, a VC on loops) would.
 4. Names: only site and block names are stable across bounds; SSA value
    names may shift.
 
+3. A reachable cut is an unwinding assertion that fails: `sea-vc`
+   reports `unroll-bound-reached` with its own exit status, 6 (0 safe,
+   1 error, 2 bug, 3 unknown, 4 premise-dependent answer, 5 premise
+   false), distinct from an unknown and from unsafe.
+5. Context syntax: a `ctx` list after the site, outermost first;
+   iteration indices as integers, call sites (with functions) as
+   `@<site>`: `sea.nondet "nd_int" [7] ctx [3, 0]`, later
+   `ctx [3, @12, 0]`. An empty context prints nothing (loop-free
+   programs unchanged). The VC name appends the entries: `nd.7.3.0`.
+
 ## Open questions
 
-3. The exit code of `unroll-bound-reached` (an unknown whose cause is the
-   bound).
-5. Syntax of the context attribute.
+None for steps 3-6. Functions (step 7) revisit the names of call
+entries.
