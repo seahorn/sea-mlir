@@ -209,6 +209,8 @@ public:
   /// Node slots (killed ones included): ids are below it.
   uint32_t size() const { return uint32_t(m_op.size()); }
   uint32_t numAlive() const { return m_alive; }
+  /// Argument slots of the edge pool (those of killed nodes included).
+  uint32_t numEdges() const { return uint32_t(m_edgeTarget.size()); }
   bool alive(NodeId n) const { return !(m_flags[n.v] & kKilled); }
   bool tentative(NodeId n) const { return m_flags[n.v] & kTentative; }
   Op op(NodeId n) const { return m_op[n.v]; }

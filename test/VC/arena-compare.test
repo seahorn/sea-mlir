@@ -2,7 +2,8 @@
 // arena BV slice and the current rewriter on the query at the place of
 // --x-rewrite-bench, outputs compared modulo term order; the query is not
 // changed (the SMT-LIB is the same with it), and the certificate log of the
-// arena run checks against the dumps it writes.
+// arena run checks against the dumps it writes; the table's size at the end
+// is reported (arena.rows).
 RUN: rm -rf %t && mkdir -p %t
 RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 > %t/plain 2>/dev/null
 RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-log=%t/q > %t/cmp 2>%t/err
@@ -10,6 +11,7 @@ RUN: diff %t/plain %t/cmp
 RUN: FileCheck %s < %t/err
 CHECK: arena.verdict: {{identical|ac-order}}
 CHECK: arena.arena-fired: {{[1-9][0-9]*}}
+CHECK: arena.rows: total={{[1-9][0-9]*}} live={{[1-9][0-9]*}} killed={{[0-9]+}} edges={{[0-9]+}}
 RUN: %python %sea_src_root/utils/arena-check.py %t/q.log --input %t/q.in.smt2 --output %t/q.out.smt2 --rules %t/q.rules.json | FileCheck %s --check-prefix=LOG
 LOG: unchecked: 0
 LOG: verdict: ok

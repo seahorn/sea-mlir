@@ -173,7 +173,7 @@ uint64_t acHash(const Expr &root) {
 
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
               const std::string &logPrefix, rw::Policy policy, bool checkGain,
-              const rw::SchedTuning &tune) {
+              const rw::SchedTuning &tune, SizeHint hint) {
   const rw::RuleSet &rules = rw::rulesFor(policy);
   std::string logText;
   std::unique_ptr<llvm::raw_string_ostream> logOs;
@@ -195,6 +195,9 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
       A.setLog(log.get());
     }
     sea::Stopwatch t;
+    if (hint.nodes)
+      B.reserve(size_t(double(hint.nodes) * kRowHeadroom),
+                size_t(double(hint.edges) * kEdgeHeadroom));
     B.importRoot(root);
     r.importSeconds = t.seconds();
     r.before = rw::coneCounters(A);
@@ -214,6 +217,8 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
     r.out = B.exportRoots().front();
     r.exportSeconds = t.seconds();
     r.arenaNodes = A.size();
+    r.arenaLive = A.numAlive();
+    r.arenaEdges = A.numEdges();
     if (log)
       r.logSteps = log->steps();
     A.setLog(nullptr);
@@ -243,14 +248,16 @@ Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
   Comparison c;
   c.policy = policy;
   c.base = rwbench::run(efac, bases, root, 1, &c.baseOut, opts);
-  if (!runArena(efac, root, c.arena, logPrefix, policy, checkGain, tune)) {
+  const SizeHint rootHint{c.base.before.total, c.base.before.edges};
+  if (!runArena(efac, root, c.arena, logPrefix, policy, checkGain, tune,
+                rootHint)) {
     c.verdict = "log-error"; // the message is on stderr; nothing to compare
     return c;
   }
   c.arenaAfter = rwbench::opCounts(c.arena.out);
   if (policy != rw::Policy::Port) {
     ArenaRun port;
-    runArena(efac, root, port, "", rw::Policy::Port, false, tune);
+    runArena(efac, root, port, "", rw::Policy::Port, false, tune, rootHint);
     c.portCone = port.after;
     c.vsPort = port.out == c.arena.out                   ? "identical"
                : acHash(port.out) == acHash(c.arena.out) ? "ac-order"
@@ -263,7 +270,8 @@ Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
                                                            : "differ";
   {
     ArenaRun again;
-    runArena(efac, c.arena.out, again, "", policy, false, tune);
+    runArena(efac, c.arena.out, again, "", policy, false, tune,
+             SizeHint{c.arenaAfter.total, c.arenaAfter.edges});
     c.fixpointFired = again.stats.fired;
     c.fixpointRules = again.stats.perRule;
   }
@@ -322,6 +330,11 @@ void print(llvm::raw_ostream &os, const Comparison &c, llvm::StringRef p) {
      << " rejected=" << c.arena.stats.rejected << " idle=" << c.arena.stats.idle
      << " fanout-events=" << c.arena.stats.fanoutEvents
      << " rows=" << c.arena.arenaNodes << "\n";
+  // the table at the end of the run (docs/design/Arena.md, "Table sizes")
+  os << p << "rows: total=" << c.arena.arenaNodes
+     << " live=" << c.arena.arenaLive
+     << " killed=" << (c.arena.arenaNodes - c.arena.arenaLive)
+     << " edges=" << c.arena.arenaEdges << "\n";
   os << p << "fixpoint-fired: " << c.fixpointFired << "\n";
   for (const auto &[k, v] : c.fixpointRules)
     os << p << "fixpoint-rule: " << k << " " << v << "\n";

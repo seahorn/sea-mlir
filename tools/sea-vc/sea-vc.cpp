@@ -4414,8 +4414,10 @@ OUTPUT (stdout, `key: value` lines):
                                   port|dag|reject; --x-arena-no-revisit,
                                   --x-arena-no-fanout-revisit,
                                   --x-arena-ties=id|term: the dag
-                                  scheduler switches; sea-rewrite-bench
-                                  --agent lists the keys)
+                                  scheduler switches; arena.rows: total=
+                                  live= killed= edges=, the arena's table
+                                  at the end; sea-rewrite-bench --agent
+                                  lists the keys)
   arith.total: ops=<n> attributed=<n> unattributed=<n> locations=<n>
                shared=<n>          (--arith-stats; with --smt2 on stderr:
                                   the distinct bvmul / bvudiv / bvsdiv /

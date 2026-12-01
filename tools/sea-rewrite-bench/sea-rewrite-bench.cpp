@@ -153,6 +153,9 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
                                   (outputs modulo AC / = order, by hash)
   arena.base-seconds / arena-seconds: <s> ... (coarse; import, rewrite, export)
   arena.arena-fired: <n> calls= rounds= merged= woken= rows=
+  arena.rows: total=<table rows> live=<live nodes> killed=<tombstones>
+    edges=<edge slots>            (the arena's table at the end of the run;
+    docs/design/Arena.md, "Table sizes")
   arena.dag-before / dag-base / dag-arena: <n> edges=<m>
   arena.rule / base-rule: <name> <n>   (firings per rule label)
   arena.base-on-arena / arena-on-base: <name> <n>  (verdict differ: what

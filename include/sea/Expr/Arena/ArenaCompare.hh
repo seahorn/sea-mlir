@@ -32,8 +32,23 @@ struct ArenaRun {
   rw::RewriteStats stats;
   uint64_t logSteps = 0;
   uint64_t arenaNodes = 0; ///< arena rows at the end (killed ones included)
+  uint64_t arenaLive = 0;  ///< live nodes at the end
+  uint64_t arenaEdges = 0; ///< edge slots at the end (killed nodes' included)
   rw::ConeCounters before, after; ///< the roots' cones at import and at end
 };
+
+/// The size of the Expr DAG an import reads, if the caller knows it: distinct
+/// nodes and the sum of their arities (rwbench::OpCounts). runArena reserves
+/// the arena's rows for nodes * kRowHeadroom and its edge slots for edges *
+/// kEdgeHeadroom (nodes 0: no hint, geometric growth).
+struct SizeHint {
+  uint64_t nodes = 0, edges = 0;
+};
+/// Rows and edge slots reserved per Expr node and per argument of the hint:
+/// room for the import and for what a rewrite adds, from the table sizes at
+/// the end of the largest corpus queries (docs/design/Arena.md, "Table
+/// sizes"; a rewrite that needs more grows the tables geometrically).
+constexpr double kRowHeadroom = 1.5, kEdgeHeadroom = 2.0;
 
 /// The counters of \p e's cone (imported into a scratch arena).
 rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e);
@@ -45,11 +60,11 @@ rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e);
 /// (the rule file whose hash is in the log header). False if a file cannot
 /// be written (with a message on stderr). \p policy picks the scheduler and
 /// its rule set (DagScheduler.hh); \p checkGain: Rewriter::setCheckGain; \p
-/// tune: the revisit and tie switches.
+/// tune: the revisit and tie switches; \p hint: the size of \p root's DAG.
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
               const std::string &logPrefix = "",
               rw::Policy policy = rw::Policy::Port, bool checkGain = false,
-              const rw::SchedTuning &tune = {});
+              const rw::SchedTuning &tune = {}, SizeHint hint = {});
 
 struct Comparison {
   rw::Policy policy = rw::Policy::Port;

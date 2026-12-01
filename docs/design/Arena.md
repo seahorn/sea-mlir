@@ -770,6 +770,37 @@ this design; "hinted" passes the query's size to `ExprBridge::reserve`;
   is a prototype format (a binary proof format replaces it later); its
   cost is not optimized.
 
+### Table sizes
+
+`arena.rows: total=<rows> live=<nodes> killed=<tombstones> edges=<slots>`
+(sea-rewrite-bench `--arena`, `sea-vc --x-arena-compare`) is the arena's
+table at the end of a run: every row ever made (ids are not reused), the
+live nodes, the killed ones, and the edge slots of all rows, killed ones
+included.
+
+The client that imports a query of known size reserves the tables first
+(`ExprBridge::reserve`, from `runArena` with the Expr DAG's distinct nodes
+and the sum of their arities, `SizeHint`): rows for 1.5 times the nodes
+and edge slots for twice the arguments (`kRowHeadroom`, `kEdgeHeadroom`
+in `ArenaCompare.hh`). The factors come from the four largest corpus
+queries (two firedancer, one stellar, one vcc), both policies: at the end
+of a normal run the rows were 0.9 to 1.5 times the Expr DAG's nodes, and
+the edge slots 0.9 to 1.9 times its arguments under the port policy and
+1.8 to 3.5 times under the DAG-aware one. Edge slots grow more than rows
+because the DAG-aware policy flattens shared sums: a candidate sum of 30
+terms takes 30 slots, kept or not. So the port policy's tables fit the
+reserve, and the DAG-aware policy's edge pool grows once more.
+
+What the reserve buys is the import: no regrowth of the columns, up to
+about a tenth of the import time. The rewrite time did not change
+measurably with any factor tried (1 to 4). Reserved memory that is never
+touched is not resident, but glibc may place a large block in heap memory
+that is: with both factors at 4, the peak RSS of one of the eight runs
+(vcc, port) rose by about a seventh, by 6% at 2, and by under 2% with a
+fixed `MALLOC_MMAP_THRESHOLD_`; the others did not change. Hence factors
+that just cover the measured tables rather than more. A run that outgrows
+the reserve grows the tables geometrically, as without a hint.
+
 ### Lock-in review
 
 Each design decision that drives import, export or memory cost: what it
@@ -2550,8 +2581,9 @@ stale event. Check mode recomputes every reused probe and stops with
 ### Coverage and results
 
 Counters: `arena.estimate: <rule> estimated= bound= fallback=`,
-`arena.probes: computed= reused= estimate-checks=` and `arena.revisits:`
-("Revisiting rejected candidates") (sea-rewrite-bench,
+`arena.probes: computed= reused= estimate-checks=`, `arena.revisits:`
+("Revisiting rejected candidates") and `arena.rows:` ("Table sizes")
+(sea-rewrite-bench,
 `sea-vc --x-arena-compare`). On the slow firedancer and stellar queries
 every single-root candidate is estimated (no fallback); `bv.eq.linear` is
 mostly bound (cost-gated, negative gain). Probes are reused about half the
