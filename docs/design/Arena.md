@@ -734,23 +734,24 @@ tombstones of before, an A/B switch), `Arena::state`. Tests:
 `sea-arena-test` (`trunc-fuzz`, the `trunc-mutant` runs of
 `test/Expr/arena.test`), check mode in `sea-arena-dag-test`.
 
-Until this change a rejected speculation killed its nodes and left them
-as tombstones. The rejected trials of the DAG-aware policy (every costed
-candidate that is built, the joint costings of "Lookahead", the shadow
-builds of groups) then left most of the table's rows, and because the
-queue breaks rank ties by id and `hashcons` and `mkShared` take the
-smallest id, the ids a rejected trial used could shift later choices
-even when nothing was admitted. Now every node at or above the mark is a
-speculation's, so the rows from the mark up are a suffix of the table and
-of the edge pool. A rejected speculation removes its live nodes from the
-end, users first (their edges leave the use lists of the nodes that stay,
-their fanouts drop, their entries leave the structural index and the
-index of leaves), then truncates the node columns, the cached columns
-(term key, cone flag, structure hash, leaf identity), the edge pool and
-the wide numerals it interned. After a reject the table, the edge pool,
-the use lists (in their order), the fanouts, the live count, both
-indexes (as sets of entries) and the wide numerals are what they were at
-the speculation's start, and the next node made gets the mark's id.
+Without truncation (`setTruncate(false)`), a rejected speculation kills
+its nodes and leaves them as tombstones. The rejected trials of the
+DAG-aware policy (every costed candidate that is built, the joint
+costings of "Lookahead", the shadow builds of groups) then leave most of
+the table's rows, and because the queue breaks rank ties by id and
+`hashcons` and `mkShared` take the smallest id, the ids a rejected trial
+used can shift later choices even when nothing was admitted. Every node
+at or above the mark is a speculation's, so the rows from the mark up
+are a suffix of the table and of the edge pool. A rejected speculation
+removes its live nodes from the end, users first (their edges leave the
+use lists of the nodes that stay, their fanouts drop, their entries
+leave the structural index and the index of leaves), then truncates the
+node columns, the cached columns (term key, cone flag, structure hash,
+leaf identity), the edge pool and the wide numerals it interned. After a
+reject the table, the edge pool, the use lists (in their order), the
+fanouts, the live count, both indexes (as sets of entries) and the wide
+numerals are what they were at the speculation's start, and the next
+node made gets the mark's id.
 
 What a rejected speculation may still leave, by design (none is read as
 anything but a cache of a function of the terms): term keys and cone
@@ -1118,11 +1119,13 @@ post-order, "Structural order keys").
 **u32 ids and tombstones without compaction**.
 
 - Cost: killed rows and their edge slots stay (65 bytes per node in the
-  bench); a run that tries many candidates grows the table; 2^32 - 2
+  bench), except the rows of a rejected speculation and the dropped tail
+  of a commit, which are given back and reused; a run that tries many candidates grows the table; 2^32 - 2
   nodes and edges at most (`arena.ids-exhausted`).
 - Depends on it: the log (ids are single-assignment names), `find`
-  (forwards by id), the bridge's origin and export memo (by id), the
-  P2 checker.
+  (forwards by id), the bridge's origin and export memo (by id; reused
+  ids are safe because export refuses a tentative node,
+  `arena.export-tentative`), the P2 checker.
 - Change later: hard. A compaction that renumbers needs a renaming step in
   the log and a remap of every client table.
 - Recommendation: keep; if P4's candidate churn grows tables by more than
