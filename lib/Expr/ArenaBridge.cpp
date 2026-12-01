@@ -395,7 +395,7 @@ NodeId ExprBridge::import(const Expr &root) {
   return result;
 }
 
-Sort ExprBridge::resolveSort(NodeId n) {
+Sort ExprBridge::peekSort(NodeId n) {
   Sort s = m_arena.sort(n);
   if (s.known())
     return s;
@@ -405,7 +405,13 @@ Sort ExprBridge::resolveSort(NodeId n) {
   if (!m_tc)
     m_tc = std::make_unique<TypeChecker>();
   ++m_stats.sortQueries;
-  s = sortOfExprSort(m_tc->typeOf(o));
+  return sortOfExprSort(m_tc->typeOf(o));
+}
+
+Sort ExprBridge::resolveSort(NodeId n) {
+  if (m_arena.sort(n).known())
+    return m_arena.sort(n);
+  Sort s = peekSort(n);
   if (s.known())
     m_arena.setSort(n, s);
   return s;

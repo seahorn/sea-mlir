@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#pragma once
+// The writer of the arena term format (docs/design/ArenaFormat.md): a query
+// as a line-based DAG, one node per line, every sort explicit.
+//
+//   sea-terms 1
+//   0 atom bv8 "x"
+//   1 num bv8 4
+//   2 bvadd bv8 0 1
+//   3 extract bv4 7 4 2
+//   4 app bv8 "select" 5 6
+//   9 = bool 2 7
+//   assert 9
+//
+// Ids are the arena's node ids, so a log can name the nodes of a file it
+// does not repeat (the input by reference). The reader is the checker's
+// (utils/arena-check.py); there is no C++ reader.
+#include "sea/Expr/Arena/Arena.hh"
+#include "sea/Expr/Arena/ArenaLog.hh"
+
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <string>
+
+namespace expr {
+namespace arena {
+
+/// The header line's version (ArenaFormat.md, "Versions and layers").
+constexpr unsigned kTermFormatVersion = 1;
+
+/// \p name as a quoted name of the format: printable ASCII but `"` and `\`
+/// as is, `\"`, `\\`, every other byte `\xHH`.
+void writeTermName(llvm::raw_ostream &os, llvm::StringRef name);
+
+/// Writes the cone of \p roots through the current arguments: the header,
+/// one line per node in post order (arguments first), one `assert` line per
+/// root, in order. \p sortOf answers for a node whose arena sort is unknown
+/// (ExprBridge::peekSort; it must not change the arena). False, with \p err,
+/// if a node still has no sort; nothing useful is written then.
+bool writeTerms(llvm::raw_ostream &os, const Arena &A,
+                llvm::ArrayRef<NodeId> roots, const LogNames &names,
+                llvm::function_ref<Sort(NodeId)> sortOf, std::string &err);
+
+/// The SHA-256 of \p text as the log header names it: `sha256:<hex>`.
+std::string termsHash(llvm::StringRef text);
+
+} // namespace arena
+} // namespace expr

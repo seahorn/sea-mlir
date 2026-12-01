@@ -20,6 +20,8 @@
 // boost hash templates are only forward-declared by Expr.hh; define them here
 // (a Release build does not export the instantiations from libSeaExpr).
 #include "sea/Expr/Arena/ArenaCompare.hh"
+#include "sea/Expr/Arena/ExprBridge.hh"
+#include "sea/Expr/Arena/TermFormat.hh"
 #include "sea/Expr/DagFamilies.hh"
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/RewriteBench.hh"
@@ -30,6 +32,7 @@
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 #include "sea/Support/Version.h"
+#include "sea/Support/WriteFile.h"
 #include <boost/functional/hash.hpp>
 
 #include "llvm/Support/CommandLine.h"
@@ -110,6 +113,26 @@ static cl::opt<std::string> arenaLog(
     "arena-log",
     cl::desc("With --arena: write <prefix>.log, .in.smt2, .out.smt2 and "
              ".rules.json for utils/arena-check.py"),
+    cl::init(""));
+
+static cl::opt<std::string> arenaDumps(
+    "arena-dumps",
+    cl::desc("With --arena-log: the query files, a comma-separated list of "
+             "smt2 (<prefix>.in.smt2 / .out.smt2, z3's printer) and terms "
+             "(<prefix>.in.terms / .out.terms, docs/design/ArenaFormat.md)"),
+    cl::init("smt2"));
+
+static cl::opt<bool> arenaLogInputRef(
+    "arena-log-input-ref",
+    cl::desc("With --arena-log and terms dumps: the log names "
+             "<prefix>.in.terms and its hash instead of defining the input"),
+    cl::init(false));
+
+static cl::opt<std::string> toTerms(
+    "to-terms",
+    cl::desc("Convert the SMT-LIB file to the term format (import into an "
+             "arena, no rewrite) and write it to this path; an untrusted "
+             "converter (docs/design/ArenaFormat.md)"),
     cl::init(""));
 
 static cl::opt<bool> congruence(
@@ -204,9 +227,18 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   --arena-no-fanout-revisit: do not wake them on a fanout change either
   --arena-no-lookahead: cost every step alone (no follow-ups)
   --arena-ties=id|term|walk: the dag queue's order among nodes of one rank
-  --arena-log=<p>: <p>.log, <p>.in.smt2, <p>.out.smt2, <p>.rules.json; check
-    with utils/arena-check.py <p>.log --input <p>.in.smt2 --output
-    <p>.out.smt2 --rules <p>.rules.json
+  --arena-log=<p>: <p>.log, <p>.rules.json and the query files; check with
+    utils/arena-check.py <p>.log --input <p>.in.smt2 --output <p>.out.smt2
+    --rules <p>.rules.json (or the .terms files)
+  --arena-dumps=smt2|terms|smt2,terms: the query files (default smt2):
+    SMT-LIB as z3 prints them, and / or the term format
+    (docs/design/ArenaFormat.md: <p>.in.terms at import, <p>.out.terms at
+    the end)
+  --arena-log-input-ref: the log names <p>.in.terms and its sha256 in its
+    header and has no d step of the input (needs terms)
+--to-terms=<path>: with an SMT-LIB file: import it into an arena and write
+  it in the term format, no rewrite (an untrusted converter); prints
+  terms.nodes: <n>
 --congruence: SeaM's cmp.congruence decisions in both rewriters (off by
   default, as in the plain slice); in the arena the cmp.congruence lemma
 EXIT: 0 ok, 1 usage or input error.
@@ -259,6 +291,31 @@ int main(int argc, char **argv) {
       return fail("cannot convert " + inputFilename + " to Expr");
     what = "file=" + inputFilename;
   }
+  if (!toTerms.empty()) {
+    if (!family.empty())
+      return fail("--to-terms needs an SMT-LIB file");
+    expr::arena::Arena A;
+    expr::arena::ExprBridge B(A, efac);
+    std::vector<expr::arena::NodeId> roots{A.root(B.importRoot(root))};
+    std::string text, err;
+    raw_string_ostream os(text);
+    if (!expr::arena::writeTerms(
+            os, A, roots, B,
+            [&](expr::arena::NodeId n) { return B.peekSort(n); }, err))
+      return fail(toTerms + ": " + err);
+    os.flush();
+    std::string werr;
+    if (failed(sea::writeFileAtomic(
+            toTerms,
+            [&](raw_ostream &o) {
+              o << text;
+              return success();
+            },
+            werr)))
+      return fail(werr);
+    outs() << "terms.nodes: " << A.size() << "\n";
+    return 0;
+  }
   outs() << "rwbench.input: " << what << "\n";
   expr::arena::rw::Policy policy;
   if (!expr::arena::rw::parsePolicy(arenaPolicy, policy))
@@ -271,9 +328,18 @@ int main(int argc, char **argv) {
     return fail("unknown --arena-ties '" + arenaTies + "'");
   expr::SeaMOptions opts = expr::rwbench::plainSimplifyOptions();
   opts.congruence = congruence;
+  expr::arena::LogFiles logFiles(arenaLog);
+  if (!expr::arena::parseLogDumps(arenaDumps, logFiles))
+    return fail("--arena-dumps: a list of smt2 and terms, not '" + arenaDumps +
+                "'");
+  logFiles.inputByRef = arenaLogInputRef;
+  if (arenaLogInputRef && !logFiles.terms)
+    return fail("--arena-log-input-ref needs --arena-dumps with terms");
+  if ((arenaDumps.getNumOccurrences() || arenaLogInputRef) && arenaLog.empty())
+    return fail("--arena-dumps and --arena-log-input-ref need --arena-log");
   if (arenaCompare) {
     expr::arena::Comparison c = expr::arena::compare(
-        efac, bases, root, opts, arenaLog, policy, arenaCheckGain, tune);
+        efac, bases, root, opts, logFiles, policy, arenaCheckGain, tune);
     expr::arena::print(outs(), c);
     return c.verdict == "log-error" ? 1 : 0;
   }

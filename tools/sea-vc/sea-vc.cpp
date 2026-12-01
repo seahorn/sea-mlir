@@ -1287,6 +1287,18 @@ static cl::opt<std::string>
                       ".out.smt2 and .rules.json for utils/arena-check.py"),
              cl::init(""));
 
+static cl::opt<std::string> arenaDumps(
+    "x-arena-dumps", cl::Hidden,
+    cl::desc("With --x-arena-log: the query files, a comma-separated list of "
+             "smt2 and terms (docs/design/ArenaFormat.md); default smt2"),
+    cl::init("smt2"));
+
+static cl::opt<bool> arenaLogInputRef(
+    "x-arena-log-input-ref", cl::Hidden,
+    cl::desc("With --x-arena-log and terms dumps: the log names "
+             "<prefix>.in.terms and its hash instead of defining the input"),
+    cl::init(false));
+
 static cl::opt<bool> arithStats(
     "arith-stats",
     cl::desc("Print the multiplications, divisions and remainders of the "
@@ -9542,10 +9554,21 @@ int main(int argc, char **argv) {
     arenaTune.lookahead = !arenaNoLookahead;
     if (!expr::arena::rw::parseTies(arenaTies, arenaTune.ties))
       return fail("--x-arena-ties: unknown order '" + arenaTies + "'");
+    expr::arena::LogFiles arenaFiles(arenaLog);
+    if (!expr::arena::parseLogDumps(arenaDumps, arenaFiles))
+      return fail("--x-arena-dumps: a list of smt2 and terms, not '" +
+                  arenaDumps + "'");
+    arenaFiles.inputByRef = arenaLogInputRef;
+    if (arenaLogInputRef && !arenaFiles.terms)
+      return fail("--x-arena-log-input-ref needs --x-arena-dumps with terms");
+    if ((arenaDumps.getNumOccurrences() || arenaLogInputRef) &&
+        arenaLog.empty())
+      return fail("--x-arena-dumps and --x-arena-log-input-ref need "
+                  "--x-arena-log");
     if (arenaCompare) {
       expr::arena::Comparison cmp =
           expr::arena::compare(efac, vcgen.baseRegistry(), query,
-                               expr::plainSimplifyOptions(seamOpts), arenaLog,
+                               expr::plainSimplifyOptions(seamOpts), arenaFiles,
                                policy, false, arenaTune);
       expr::arena::print(statOut(), cmp);
       if (cmp.verdict == "log-error")

@@ -88,6 +88,9 @@ public:
   /// the node's origin (recorded in the arena). Unknown if \p n has no
   /// origin.
   Sort resolveSort(NodeId n);
+  /// resolveSort without recording the answer: the arena is not changed
+  /// (the term writer's sorts, TermFormat.hh, must not change a rewrite).
+  Sort peekSort(NodeId n);
 
   /// The Expr \p n was imported from (null for a node made in the arena).
   Expr origin(NodeId n) const {

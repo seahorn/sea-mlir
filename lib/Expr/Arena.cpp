@@ -1961,7 +1961,8 @@ std::string Arena::state() const {
 // ArenaLog
 //===----------------------------------------------------------------------===//
 
-ArenaLog::ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash)
+ArenaLog::ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash,
+                   llvm::StringRef inputFile, llvm::StringRef inputHash)
     : m_os(os) {
   llvm::json::OStream j(m_os);
   j.object([&] {
@@ -1969,6 +1970,10 @@ ArenaLog::ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash)
     j.attribute("version", 1);
     if (!rulesHash.empty())
       j.attribute("rules", rulesHash);
+    if (!inputFile.empty()) {
+      j.attribute("input", inputFile);
+      j.attribute("input-hash", inputHash);
+    }
   });
   m_os << "\n";
 }

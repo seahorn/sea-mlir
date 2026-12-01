@@ -11,6 +11,7 @@
 #include "sea/Expr/Arena/ArenaCompare.hh"
 #include "sea/Expr/Arena/ArenaLog.hh"
 #include "sea/Expr/Arena/ExprBridge.hh"
+#include "sea/Expr/Arena/TermFormat.hh"
 #include "sea/Expr/Smt/Solver.hh"
 #include "sea/Expr/Smt/SolverFactory.h"
 #include "sea/Expr/TypeChecker.hh"
@@ -178,15 +179,35 @@ std::vector<std::string> machineOptions(const SeaMOptions &opts) {
   return o;
 }
 
+bool parseLogDumps(llvm::StringRef list, LogFiles &f) {
+  llvm::SmallVector<llvm::StringRef, 2> words;
+  list.split(words, ',');
+  f.smt2 = f.terms = false;
+  for (llvm::StringRef w : words) {
+    if (w == "smt2")
+      f.smt2 = true;
+    else if (w == "terms")
+      f.terms = true;
+    else
+      return false;
+  }
+  return f.smt2 || f.terms;
+}
+
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
-              const std::string &logPrefix, rw::Policy policy, bool checkGain,
+              const LogFiles &files, rw::Policy policy, bool checkGain,
               const rw::SchedTuning &tune, SizeHint hint,
               const std::vector<std::string> &options) {
   const rw::RuleSet &rules = rw::rulesFor(policy);
+  const std::string &logPrefix = files.prefix;
   std::string logText;
   std::unique_ptr<llvm::raw_string_ostream> logOs;
   if (!logPrefix.empty()) {
-    if (!writeQuery(efac, root, logPrefix + ".in.smt2"))
+    if (files.inputByRef && !files.terms)
+      return llvm::errs() << "arena: the input by reference needs the term "
+                             "files\n",
+             false;
+    if (files.smt2 && !writeQuery(efac, root, logPrefix + ".in.smt2"))
       return false;
     if (!writeText(logPrefix + ".rules.json", rules.json()))
       return false;
@@ -194,7 +215,7 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
   }
   Arena A;
   std::unique_ptr<ArenaLog> log;
-  if (logOs)
+  if (logOs && !files.inputByRef)
     log = std::make_unique<ArenaLog>(*logOs, rules.hash());
   {
     ExprBridge B(A, efac);
@@ -202,12 +223,42 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
       log->setNames(&B);
       A.setLog(log.get());
     }
+    // the term files: the cone of the roots at import / now (arena ids)
+    auto writeTermFile = [&](const std::string &path,
+                             llvm::ArrayRef<NodeId> roots, std::string *hash) {
+      std::string text, err;
+      llvm::raw_string_ostream os(text);
+      if (!writeTerms(
+              os, A, roots, B, [&](NodeId n) { return B.peekSort(n); }, err))
+        return llvm::errs() << "arena: " << path << ": " << err << "\n", false;
+      os.flush();
+      if (hash)
+        *hash = termsHash(text);
+      return writeText(path, text);
+    };
     sea::Stopwatch t;
     if (hint.nodes)
       B.reserve(size_t(double(hint.nodes) * kRowHeadroom),
                 size_t(double(hint.edges) * kEdgeHeadroom));
     B.importRoot(root);
     r.importSeconds = t.seconds();
+    if (logOs && files.terms) {
+      std::vector<NodeId> in;
+      for (unsigned i = 0; i < A.numRoots(); ++i)
+        in.push_back(A.rootAtStart(i));
+      std::string hash;
+      if (!writeTermFile(logPrefix + ".in.terms", in, &hash))
+        return false;
+      if (files.inputByRef) {
+        // attached after the import: the input's nodes are the file's
+        llvm::StringRef base = logPrefix;
+        base = base.substr(base.find_last_of('/') + 1);
+        log = std::make_unique<ArenaLog>(*logOs, rules.hash(),
+                                         (base + ".in.terms").str(), hash);
+        log->setNames(&B);
+        A.setLog(log.get());
+      }
+    }
     r.before = rw::coneCounters(A);
     t.restart();
     std::unique_ptr<rw::Scheduler> sched = rw::makeScheduler(policy, tune.ties);
@@ -233,13 +284,20 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
     if (log)
       r.logSteps = log->steps();
     A.setLog(nullptr);
+    if (logOs && files.terms) {
+      std::vector<NodeId> out;
+      for (unsigned i = 0; i < A.numRoots(); ++i)
+        out.push_back(A.root(i));
+      if (!writeTermFile(logPrefix + ".out.terms", out, nullptr))
+        return false;
+    }
   }
   if (!logPrefix.empty()) {
     log.reset();
     logOs->flush();
     if (!writeText(logPrefix + ".log", logText))
       return false;
-    if (!writeQuery(efac, r.out, logPrefix + ".out.smt2"))
+    if (files.smt2 && !writeQuery(efac, r.out, logPrefix + ".out.smt2"))
       return false;
   }
   return true;
@@ -254,14 +312,14 @@ rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e) {
 
 Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
                    const Expr &root, const SeaMOptions &opts,
-                   const std::string &logPrefix, rw::Policy policy,
-                   bool checkGain, const rw::SchedTuning &tune) {
+                   const LogFiles &logFiles, rw::Policy policy, bool checkGain,
+                   const rw::SchedTuning &tune) {
   Comparison c;
   c.policy = policy;
   c.base = rwbench::run(efac, bases, root, 1, &c.baseOut, opts);
   const SizeHint rootHint{c.base.before.total, c.base.before.edges};
   const std::vector<std::string> mo = machineOptions(opts);
-  if (!runArena(efac, root, c.arena, logPrefix, policy, checkGain, tune,
+  if (!runArena(efac, root, c.arena, logFiles, policy, checkGain, tune,
                 rootHint, mo)) {
     c.verdict = "log-error"; // the message is on stderr; nothing to compare
     return c;

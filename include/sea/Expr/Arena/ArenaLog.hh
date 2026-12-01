@@ -6,6 +6,10 @@
 // JSON lines, one record per step, written as the arena mutates.
 //
 //   {"t":"arena","version":1}                          first line
+//        + "rules":"<hash>" (below); "input":"<file>","input-hash":
+//          "sha256:<hex>" (the input by reference: the log has no d step
+//          of the input, whose nodes are the lines of that term file,
+//          docs/design/ArenaFormat.md)
 //   {"t":"d","id":N,"op":"bvadd","sort":"bv8","args":[..]}
 //        + "hi","lo" (extract), "val":"<decimal>" (num, as written),
 //          "text":"..." (atom: the printed leaf), "opaque":true (Opaque:
@@ -59,8 +63,13 @@ class ArenaLog {
 
 public:
   /// Writes the header line to \p os; \p rulesHash, if not empty, is the
-  /// hash of the rule file the e steps' rule ids index ("rules").
-  explicit ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash = {});
+  /// hash of the rule file the e steps' rule ids index ("rules"); \p
+  /// inputFile, if not empty, names the term file of the input and \p
+  /// inputHash its hash (TermFormat.hh, termsHash): the log refers to its
+  /// nodes, the caller attaches the log after the import.
+  explicit ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash = {},
+                    llvm::StringRef inputFile = {},
+                    llvm::StringRef inputHash = {});
   void setNames(const LogNames *n) { m_names = n; }
   /// Records written (the header excluded).
   uint64_t steps() const { return m_steps; }

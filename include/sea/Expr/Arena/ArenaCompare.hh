@@ -50,23 +50,44 @@ struct SizeHint {
 /// sizes"; a rewrite that needs more grows the tables geometrically).
 constexpr double kRowHeadroom = 1.5, kEdgeHeadroom = 2.0;
 
+/// The files of a log prefix. Default: the log, the rule file and the
+/// SMT-LIB dumps, as before the term format (a transition default).
+struct LogFiles {
+  std::string prefix; ///< empty: no log, no files
+  /// <prefix>.in.smt2 / .out.smt2: the queries as `sea-vc --smt2` prints
+  /// them (the legacy binding of utils/arena-check.py)
+  bool smt2 = true;
+  /// <prefix>.in.terms / .out.terms: the input and output in the term
+  /// format (docs/design/ArenaFormat.md)
+  bool terms = false;
+  /// the log names <prefix>.in.terms and its hash in its header and has no
+  /// d step of the input (needs terms)
+  bool inputByRef = false;
+  LogFiles() = default;
+  LogFiles(std::string p) : prefix(std::move(p)) {}
+  LogFiles(const char *p) : prefix(p) {}
+};
+
+/// Parses a comma-separated list of smt2 and terms into \p f (at least
+/// one); false on another word.
+bool parseLogDumps(llvm::StringRef list, LogFiles &f);
+
 /// The counters of \p e's cone (imported into a scratch arena).
 rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e);
 
 /// Imports \p root, rewrites it with the BV slice, exports it. With a
-/// non-empty \p logPrefix also writes <prefix>.log (the certificate log),
-/// <prefix>.in.smt2 / .out.smt2 (the input and output queries as `sea-vc
-/// --smt2` prints them; \p root must then be Boolean) and <prefix>.rules.json
-/// (the rule file whose hash is in the log header). False if a file cannot
-/// be written (with a message on stderr). \p policy picks the scheduler and
+/// non-empty \p log prefix also writes <prefix>.log (the certificate log),
+/// <prefix>.rules.json (the rule file whose hash is in the log header) and
+/// the input and output queries (\p root must then be Boolean) as
+/// LogFiles says. False if a file cannot be written (with a message on
+/// stderr). \p policy picks the scheduler and
 /// its rule set (DagScheduler.hh); \p checkGain: Rewriter::setCheckGain; \p
 /// tune: the revisit and tie switches; \p hint: the size of \p root's DAG;
 /// \p options: the machine options (Machine::setOption, e.g. "congruence").
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
-              const std::string &logPrefix = "",
-              rw::Policy policy = rw::Policy::Port, bool checkGain = false,
-              const rw::SchedTuning &tune = {}, SizeHint hint = {},
-              const std::vector<std::string> &options = {});
+              const LogFiles &log = {}, rw::Policy policy = rw::Policy::Port,
+              bool checkGain = false, const rw::SchedTuning &tune = {},
+              SizeHint hint = {}, const std::vector<std::string> &options = {});
 /// The machine options that mirror \p opts (SeaM's cmp.congruence).
 std::vector<std::string> machineOptions(const SeaMOptions &opts);
 
@@ -109,7 +130,7 @@ uint64_t acHash(const Expr &e);
 /// The arena runs (and re-runs) under \p policy.
 Comparison compare(ExprFactory &efac, const BaseRegistry &bases,
                    const Expr &root, const SeaMOptions &opts,
-                   const std::string &logPrefix = "",
+                   const LogFiles &log = {},
                    rw::Policy policy = rw::Policy::Port, bool checkGain = false,
                    const rw::SchedTuning &tune = {});
 
