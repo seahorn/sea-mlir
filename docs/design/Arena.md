@@ -2274,7 +2274,8 @@ By the steps each run costed and rejected:
 - Steps whose collective effect frees a shared sum, each of negative gain
   (the `bv.eq.linear` case under "Termination"): `mffc.users` finds the
   ones where all users of one sum, one step each, pay; groups of steps
-  with follow-up steps (the remaining runs above port) need lookahead or
+  with follow-up steps (the remaining runs above port) need lookahead
+  ("Lookahead": rule-declared follow-ups close part of them) or
   whole-query costing.
 - `mffc.users` costs every user's candidates once per group phase,
   candidates the node pass already costed; across phases a user's probes
@@ -3014,3 +3015,182 @@ closest option is
 an order that is a function of the terms and is a post-order (the roots'
 cones walked with arguments in the term order), with its own cost of
 computing keys ahead of the frontier.
+
+## Lookahead
+
+Code: `RuleDef::enables`, `Enable`, `EnableAt` (`Machine.hh`; resolved by
+`RuleSet::finish`), `Rewriter::lookahead`, `followUp`, `commitChain`
+(`ArenaMachine.cpp`), the declarations at the end of `makeBvSliceDag`
+(`ArenaBvRules.cpp`); `Rewriter::setLookahead` (default
+`kDefaultLookahead`, `Machine.hh`), switched by `sea-rewrite-bench
+--arena-no-lookahead` and `sea-vc --x-arena-no-lookahead`. Tests:
+`sea-arena-dag-test` (`lookahead`, and the `chain` family under
+`families`), `test/Expr/arena-dag.test`, `test/VC/arena-dag-compare.test`.
+
+The DAG-aware policy costs each candidate one step at a time. A step that
+raises the cost alone may pay with the steps it makes possible: the port
+takes them (it fires everything), the policy rejects the first one and
+never sees the rest. `bv.eq.linear-deep` ("virtual flattening") and the
+MFFC groups are hand-made cases of costing more than one step; lookahead
+lets a rule declare what its step enables, and the engine costs the step
+together with those follow-ups.
+
+### Declarations
+
+Each rule-table entry may list follow-up rules by name and where they
+apply (`Enable`, search side only: not in the rule file, so the log header
+and the checker are unchanged):
+
+- `Result`: at the step's replacement, a node the step made;
+- `Users`: at each user of the step's root, rebuilt over the replacement
+  (the user as the commit of the replacement patches it).
+
+At a target the follow-ups are tried in the port order of the target's
+operator; the first that changes it fires. A follow-up's own `Result`
+declarations are followed from its result, so chains compose; `Users`
+declarations are followed only from the first step (a user's users would
+have to be rebuilt over several replacements). The declarations of the
+DAG-aware set, chosen from the runs where its cost was above the port's
+(untuned):
+
+| rule | at | enables |
+|---|---|---|
+| `add.normalize` | users | `bv.eq.linear` |
+| `cmp.ite-push` | result | `ite.true`, `ite.false`, `ite.same`, `ite.bool`, `bool.ite-and-or` |
+
+Tried and not declared: `bv.ite-merge` enabling `cmp.ite-push` at its
+users (`ite(c, x, ite(d, x, y))` under an equation with x, the shape of
+the earlier triage) closed no run against the port and raised the
+DAG-aware cost of 11 corpus runs; `bool.ite-and-or` enabling `bool.or` /
+`bool.and` at its result (flattening `or(c, e)` into c's or) raised 6
+runs by 1 (a later step makes the shared inner or again).
+
+### The joint step
+
+When the policy rejects a candidate alone (`Scheduler::admit`), and its
+rule declares follow-ups, the engine builds the candidate and its
+follow-ups in one speculation (`Rewriter::lookahead`): the step, then the
+`Result` chain from its replacement, then each user u of the root rebuilt
+as u's operator over u's arguments with the root replaced by the end of
+its chain, the follow-up at that node, and the `Result` chain from there.
+One shadow costing over the speculation gives the joint view: the roots
+are the step's root and every user a follow-up rewrote, the replacements
+are the ends of their chains. A root all of whose uses are by such users
+is left out of the roots (its replacement takes those uses at the commit
+and loses them to the users' steps, so it is not kept), and dies with them.
+If the policy admits the joint view, it takes the candidate's place among
+the node's views; `choose` decides as before, so a joint step also
+competes with the node's other candidates by gain. A candidate the policy
+admits alone is never costed jointly, and with lookahead off no joint
+view is computed: the decisions are those of the policy without it.
+
+A follow-up is costed over nodes that the commit will see differently
+than the speculation does, so the engine leaves out what it cannot predict
+exactly:
+
+- a follow-up that reads a fanout (the private AC variants): a tentative
+  node has no users yet (counted, `fanout=`);
+- a result that existed before the step: its rules ran, and its other
+  users would see its replacement too;
+- a user in whose cone the root occurs other than as its argument: the
+  commit patches the nodes between them in place, which the rebuilt user
+  does not show (a walk of the nodes ranked above the root, at most
+  `lookaheadWalk` per user);
+- a user whose rebuilt form already exists (a later hashcons merge), or
+  whose last result is the root, the user, or an existing node over the
+  root.
+
+Budgets (counters, untuned): `lookaheadSteps` (16) follow-up firings per
+joint step, `lookaheadUsers` (64) users of the root (a root with more
+follows no `Users` declaration), `lookaheadWalk` (4096) nodes per user.
+
+### Commit, log and termination
+
+A chosen joint step is committed one step at a time (`commitChain`): the
+candidate's step, then each follow-up matched again at its target as the
+arena is then (the replacement made by the commit before it, or the user,
+patched), built and committed. Every step is logged as its own rule's step
+(rule id, class, bind, witness), exactly as if the policy had fired the
+steps one after the other, so the log format and the checker are
+unchanged. The engine stops with `arena.lookahead` if a follow-up does not
+match or build again, if a user's arguments are not the predicted ones, or
+if the steps' changes (each step's shadow costing, exact as for any
+commit) do not add up to the joint view's gain and potential components.
+
+Termination: the joint view is a change of the potential like a group's,
+computed over the speculation's final nodes. It must lower components 1-8
+when it has more than one root (the order component is computed for a
+single root only), and the steps' sum must be that change, so every joint
+step lowers the potential as one step does. A step inside a joint step
+need not lower it alone; the check mode (`--arena-check-gain`) recounts the
+cost and the potential around the whole joint step (and around each step
+for its gain, as before). Ranks: if a step of the chain ranks its
+replacement above its target, the ranks and order components of the joint
+view do not decide (the commit raises ranks that a later step does not
+lower).
+
+Revisits: a joint view registers waits as a candidate's view does
+("Revisiting rejected candidates"): the fanout ranges its shadow costing
+reads and the frontier of the nodes it would make. Without them, six nki
+runs were not a fixpoint under re-import (a joint step rejected in the
+run was taken in a fresh arena).
+
+### Results
+
+Families: on `chain` (F7) the DAG-aware cost equals the port's with
+lookahead and stays at the input's without it; `enabler-partial` takes a
+flatten with the linear equality at its user where it took
+`bv.eq.linear-deep` before, at the same cost. The other families are
+unchanged.
+
+Corpus (the 1612 runs of "The experiment"; DAG-aware cost against the
+port's, below / equal / above): 662 / 794 / 156 without lookahead, 726 /
+807 / 79 with it.
+
+- 77 of the 156 runs above the port close (cost at or below the port's),
+  all nki `sweep-gather-*` with `--seam-simplify=0`; their summed excess
+  over the port drops by about four fifths. Every committed joint step in
+  the corpus is `add.normalize` with `bv.eq.linear` at the users (560
+  joint steps in 97 runs); the `cmp.ite-push` declaration is costed but
+  never admitted.
+- 81 runs cost less than without lookahead, 4 more: vcc
+  `byte_buf_write_from_whole_buffer` (default mode, +64, now equal to the
+  port) and three firedancer `txn-pf-legacy-reach*` with
+  `--seam-simplify=0` (about +0.8%, still well below the port). Each is a
+  flatten of a shared sum with the linear equality at its users, admitted
+  at gain >= 0, after which other steps that used the unflattened sum do
+  not pay: the greedy limit of "Termination", one step longer.
+- Port costs unchanged; every output is a fixpoint under re-import.
+- What is left above the port: vcc (64 runs, mostly the Boolean ite
+  chains: `cmp.ite-push`, `ite.bool` and `bool.ite-and-or` steps through
+  the users of the users of a shared ite, which a `Users` declaration
+  from the first step does not reach), nki (11), firedancer (4). Among the
+  nki ones, equations between two sums that each need a flatten
+  (`eq(x + (m + 4), x + (m' + 4))`, both shared): the flatten of one is
+  costed with its users, but not with the other sum's flatten.
+
+Time: on the four largest dumps the rewrite time with lookahead is within
+a few percent of the time without it (one to two thousand joint costings
+each, none admitted). With lookahead off the logs, outputs and rule files
+are byte-identical to the engine without it on a sample of dumps under
+both policies; the check mode (`--arena-check-gain`) found no error on
+the dumps of the runs above the port and of the runs that got costlier.
+
+Default: on (`kDefaultLookahead`), for the closed runs; the four costlier
+runs are the open point.
+
+### What a declaration can say (not done)
+
+Bitwuzla's variable substitution splits `concat(a, b) = c` into
+equalities of slices only when every slice simplifies to a non-extract or
+an extract of a constant, that is, only when the split enables solving
+(`_rw_eq_bv_concat`, `src/preprocess/pass/variable_substitution.cpp`; the
+same rule is disabled in its main rewriter). In these terms: a
+concat-equality split whose declaration names the extract rules at the new
+nodes of its result, and requires them to fire (a predicate on the joint
+result, not a cost). The mechanism carries over: the follow-ups are built
+over tentative nodes in the step's speculation; what is new is a target
+"the step's new nodes" and a `required` flag that makes the joint step
+admissible only if those follow-ups fired. Neither is implemented, and no
+rule of the slice splits equalities.
+
