@@ -3019,13 +3019,14 @@ computing keys ahead of the frontier.
 ## Lookahead
 
 Code: `RuleDef::enables`, `Enable`, `EnableAt` (`Machine.hh`; resolved by
-`RuleSet::finish`), `Rewriter::lookahead`, `followUp`, `commitChain`
+`RuleSet::finish`), `Rewriter::lookahead`, `followUp`, `replayChain`,
+`commitChain`
 (`ArenaMachine.cpp`), the declarations at the end of `makeBvSliceDag`
 (`ArenaBvRules.cpp`); `Rewriter::setLookahead` (default
 `kDefaultLookahead`, `Machine.hh`), switched by `sea-rewrite-bench
 --arena-no-lookahead` and `sea-vc --x-arena-no-lookahead`. Tests:
-`sea-arena-dag-test` (`lookahead`, and the `chain` family under
-`families`), `test/Expr/arena-dag.test`, `test/VC/arena-dag-compare.test`.
+`sea-arena-dag-test` (`lookahead`, `lookahead replay`, and the `chain`
+family under `families`), `test/Expr/arena-dag.test`, `test/VC/arena-dag-compare.test`.
 
 The DAG-aware policy costs each candidate one step at a time. A step that
 raises the cost alone may pay with the steps it makes possible: the port
@@ -3112,10 +3113,65 @@ arena is then (the replacement made by the commit before it, or the user,
 patched), built and committed. Every step is logged as its own rule's step
 (rule id, class, bind, witness), exactly as if the policy had fired the
 steps one after the other, so the log format and the checker are
-unchanged. The engine stops with `arena.lookahead` if a follow-up does not
-match or build again, if a user's arguments are not the predicted ones, or
-if the steps' changes (each step's shadow costing, exact as for any
-commit) do not add up to the joint view's gain and potential components.
+unchanged.
+
+The joint view was costed in one speculation, in which every node that
+existed before stays as it was. The commit's steps change what the next
+step's build finds: a replaced target (the root, a rewritten user) is
+forwarded, so a lookup of its structure makes a new node; `collect` kills
+the nodes only a replaced target used, and a lookup of one makes a new
+node of the same structure, whose rank may be below the killed one's
+(ranks are upper bounds after patches); the surviving users of a replaced
+target are patched to its replacement, so a lookup of their new structure
+finds them; and a user's step is built at the user itself, not at its
+rebuilt form (a result that holds the rebuilt form holds the user: a
+cycle). Before committing, the engine therefore replays the chain
+(`replayChain`) in a speculation, in the commit's order, and checks that
+no build depends on one of these differences:
+
+| reason | the replay's step |
+|---|---|
+| `no-match`, `no-build`, `fanout` | does not match or build again, or a follow-up reads a fanout |
+| `user-exists` | a user's rebuilt form is a node that exists (the commit would see a hashcons duplicate) |
+| `user-reused` | the user's result holds its rebuilt form |
+| `forwarded` | the new cone reaches a target replaced earlier in the chain |
+| `rank` | the new cone reaches an existing node in the MFFC of the targets replaced so far whose rank is not that of a new node over its arguments (only if the joint view's ranks are known) |
+| `patched-user` | a new node over the end of a replaced target's chain has the structure of a surviving user of that target, patched |
+| `view` | the replay's joint view is not the costed one |
+
+Then the commit makes the nodes the replay made, or new copies of them of
+the same structure, rank and fanout, and the steps' changes add up to the
+replay's joint view. The MFFC of `rank` is taken over the nodes that exist
+before the chain, without the uses the new nodes add, and `patched-user`
+does not ask whether the patched user is still alive: both are upper
+bounds, so a replay may disagree where the commit would have agreed, never
+the other way round.
+
+If the replay disagrees, the joint step is not committed: the
+candidate's own view takes its place and the policy chooses again among
+the node's views (counted, `fallback=` and `lookahead-fallback: <reason>
+<n>`). The candidate alone was rejected by the policy, so it is not taken
+then; another candidate may be. Rejecting instead of committing the
+candidate's step alone is what keeps the termination argument: the step
+alone need not lower the potential. The engine still stops with
+`arena.lookahead` if a follow-up does not match or build at the commit,
+if a user's arguments are not the predicted ones, or if the steps' changes
+(each step's shadow costing, exact as for any commit) do not add up to the
+joint view's gain and potential components; after an agreeing replay that
+is a bug of the replay. The comparison costs nothing beyond the per-step
+costings the commit makes anyway, so it stays on in every mode.
+`sea-arena-dag-test` (`lookahead replay`) has two cases that stopped the
+run before the replay: a follow-up whose result holds the rebuilt user
+(`arena.cycle` at the commit) and one that makes the patched form of
+another user of the root (`arena.lookahead`); both now fall back, and the
+second agrees and commits without that other user.
+
+The replay costs one more build of the chain per chosen joint step. On
+the corpus (the 1612 runs of "The experiment", 560 committed joint steps)
+every replay agreed (no fallback), the decisions are those without the
+replay, and the summed run time did not change measurably; the check mode
+(`--arena-check-gain`) found no error on the logged dumps of the runs
+with joint steps.
 
 Termination: the joint view is a change of the potential like a group's,
 computed over the speculation's final nodes. It must lower components 1-8

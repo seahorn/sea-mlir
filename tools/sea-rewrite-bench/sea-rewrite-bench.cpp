@@ -186,11 +186,12 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
     woken because a node a rejected candidate would make came into
     existence; fanout=: because a fanout its costing read changed so that
     its view may differ; lookahead: ran= admitted= chosen= follow-ups=
-    fanout=, joint costings of a step rejected alone with the follow-ups
-    its rule enables, joint steps admitted, committed, their follow-up
-    firings, follow-ups not costed because they read a fanout;
-    lookahead-rule: <rule> <joint steps committed>; docs/design/Arena.md,
-    "Lookahead")
+    fanout= fallback=, joint costings of a step rejected alone with the
+    follow-ups its rule enables, joint steps admitted, committed, their
+    follow-up firings, follow-ups not costed because they read a fanout,
+    chosen joint steps whose replay in the commit's order disagreed (not
+    committed); lookahead-rule: <rule> <joint steps committed>;
+    lookahead-fallback: <reason> <n>; docs/design/Arena.md, "Lookahead")
   --arena-no-revisit: do not wake the nodes of rejected candidates
   --arena-no-fanout-revisit: do not wake them on a fanout change either
   --arena-no-lookahead: cost every step alone (no follow-ups)

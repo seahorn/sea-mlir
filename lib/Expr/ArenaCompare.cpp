@@ -405,9 +405,12 @@ void print(llvm::raw_ostream &os, const Comparison &c, llvm::StringRef p) {
        << " admitted=" << st.lookaheadAdmitted
        << " chosen=" << st.lookaheadChosen
        << " follow-ups=" << st.lookaheadFollowUps
-       << " fanout=" << st.lookaheadFanout << "\n";
+       << " fanout=" << st.lookaheadFanout
+       << " fallback=" << st.lookaheadFallback << "\n";
     for (const auto &kv : st.perRuleLookahead)
       os << p << "lookahead-rule: " << kv.first << " " << kv.second << "\n";
+    for (const auto &kv : st.perReasonLookaheadFallback)
+      os << p << "lookahead-fallback: " << kv.first << " " << kv.second << "\n";
   }
   for (const auto &kv : c.base.stats.rules)
     os << p << "base-rule: " << kv.getKey() << " " << kv.getValue() << "\n";

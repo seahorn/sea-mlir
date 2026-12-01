@@ -2204,27 +2204,10 @@ bool Rewriter::lookahead(unsigned ri, const Candidate &c0, NodeId n,
   }
   if (ch.steps.size() == 1)
     return false;
-  // every use of n is by a user the joint step rewrites: n's replacement
-  // gets those uses at the commit and loses them to the users' steps, so
-  // it is not kept (the shadow keeps every replacement), and n dies with
-  // its users
-  {
-    int64_t rest = m_A.fanout(n);
-    for (auto [u, slot] : m_A.users(n)) {
-      (void)slot;
-      if (m_A.tentative(u) ||
-          std::find(roots.begin() + 1, roots.end(), u) != roots.end())
-        --rest;
-    }
-    if (rest == 0) {
-      roots.erase(roots.begin());
-      outs.erase(outs.begin());
-    }
-  }
   // revisits: the joint view's fanout ranges (shadow) and the new nodes of
   // its frontier wait as a candidate's do, if every view at the node is
   // rejected ("Revisiting rejected candidates")
-  v = shadow(roots, outs, before);
+  v = jointShadow(n, roots, outs, before);
   if (m_frontier)
     for (NodeId o : outs)
       collectFrontier(o);
@@ -2234,6 +2217,220 @@ bool Rewriter::lookahead(unsigned ri, const Candidate &c0, NodeId n,
     v.delta.ranksKnown = false;
     v.delta.order = 0;
   }
+  return true;
+}
+
+CandidateView Rewriter::jointShadow(NodeId n,
+                                    llvm::SmallVectorImpl<NodeId> &roots,
+                                    llvm::SmallVectorImpl<NodeId> &outs,
+                                    uint32_t before) {
+  // every use of n is by a user the joint step rewrites: n's replacement
+  // gets those uses at the commit and loses them to the users' steps, so
+  // it is not kept (the shadow keeps every replacement), and n dies with
+  // its users
+  int64_t rest = m_A.fanout(n);
+  for (auto [u, slot] : m_A.users(n)) {
+    (void)slot;
+    if (m_A.tentative(u) ||
+        std::find(roots.begin() + 1, roots.end(), u) != roots.end())
+      --rest;
+  }
+  if (rest == 0) {
+    roots.erase(roots.begin());
+    outs.erase(outs.begin());
+  }
+  return shadow(roots, outs, before);
+}
+
+bool Rewriter::replayChain(NodeId n, const Candidate &c0, const Chain &ch,
+                           const CandidateView &jv, const char *&why) {
+  // The joint view was costed over one speculation in which every node that
+  // existed before stays as it was. The commit runs the steps one after the
+  // other, and each commit changes what the next step's build finds:
+  //  - a replaced target (n, a rewritten user) is forwarded, so a lookup of
+  //    its structure makes a new node;
+  //  - collect kills the nodes only the replaced targets used: a lookup of
+  //    one makes a new node of the same structure, whose rank may be below
+  //    the killed node's (ranks are upper bounds after patches);
+  //  - the surviving users of a replaced target are patched to its
+  //    replacement: a lookup of their new structure finds them;
+  //  - a user's step is built at the user itself, not at its rebuilt form.
+  // The replay builds the chain again in the commit's order in a
+  // speculation and checks that no build depends on one of these
+  // differences; then the commit makes the nodes the replay made (or new
+  // copies of them, with their costs, ranks and fanouts) and its steps add
+  // up to the replay's joint view, which must be jv.
+  const uint32_t before = m_A.size();
+  // the targets that exist now (n, the rewritten users): forwarded by the
+  // commit of their step; and the nodes the commit may kill with them,
+  // their MFFC over the nodes that exist now (fanouts read before the
+  // speculation; the uses the new nodes add are left out, so an upper
+  // bound): node -> the step whose commit forwards or may kill it
+  llvm::DenseMap<uint32_t, size_t> forwardedAt, mayDieAt;
+  {
+    llvm::DenseMap<uint32_t, uint32_t> deadUses;
+    for (size_t k = 0; k < ch.steps.size(); ++k) {
+      const Chain::Step &st = ch.steps[k];
+      if (k != 0 && st.from != Chain::kUser)
+        continue;
+      const NodeId t = k == 0 ? n : st.user;
+      forwardedAt.try_emplace(t.v, k);
+      llvm::SmallVector<uint32_t, 16> stack{t.v};
+      while (!stack.empty()) {
+        const uint32_t x = stack.pop_back_val();
+        if (!mayDieAt.try_emplace(x, k).second)
+          continue;
+        for (NodeId a : m_A.args(NodeId(x)))
+          if (!mayDieAt.count(a.v) && ++deadUses[a.v] == m_A.fanout(a))
+            stack.push_back(a.v);
+      }
+    }
+  }
+  auto stampedBy = [](const llvm::DenseMap<uint32_t, size_t> &m, uint32_t x,
+                      size_t k, bool orAt) {
+    auto it = m.find(x);
+    return it != m.end() && (it->second < k || (orAt && it->second == k));
+  };
+  // the current end of each forwarded target's chain (its surviving users
+  // are patched to it)
+  llvm::DenseMap<uint32_t, uint32_t> endOf, ownerOfEnd;
+  bool raises = false;
+  std::vector<NodeId> res(ch.steps.size());
+  std::vector<uint32_t> owner(ch.steps.size()); // the existing target
+  Arena::Speculation spec(m_A);
+  auto fail = [&](const char *w) {
+    why = w;
+    return false;
+  };
+  for (size_t k = 0; k < ch.steps.size(); ++k) {
+    const Chain::Step &st = ch.steps[k];
+    const RuleDef &r = m_rules.rules[st.rule];
+    NodeId t, up;
+    if (st.from == Chain::kRoot) {
+      t = n;
+      owner[k] = n.v;
+    } else if (st.from == Chain::kUser) {
+      // the user as the commit sees it: its arguments with n replaced by
+      // the end of n's chain (the commit checks they are these)
+      llvm::SmallVector<NodeId, 4> args;
+      for (NodeId a : st.args)
+        args.push_back(a.valid() ? a : res[ch.rootLast]);
+      up = m_A.mkShared(m_A.op(st.user), m_A.sort(st.user), m_A.param(st.user),
+                        args);
+      if (up.v < before)
+        return fail("user-exists");
+      t = up;
+      owner[k] = st.user.v;
+    } else {
+      t = res[size_t(st.from)];
+      owner[k] = owner[size_t(st.from)];
+    }
+    Candidate c;
+    if (k == 0) {
+      c = c0;
+    } else {
+      c.rule = st.rule;
+      c.rec.ruleId = int32_t(st.rule);
+      if (!m_M.match(r, t, c))
+        return fail("no-match");
+    }
+    NodeId out;
+    const char *label = nullptr;
+    m_M.setFanoutGuard(k > 0);
+    const bool built = m_M.build(r, c, out, label);
+    const bool fan = m_M.fanoutRead();
+    m_M.setFanoutGuard(false);
+    if (!built || !out.valid() || out == t)
+      return fail("no-build");
+    if (fan)
+      return fail("fanout");
+    const uint32_t rankT =
+        st.from == Chain::kUser ? m_A.rank(st.user) : m_A.rank(t);
+    raises |= m_A.rank(out) > rankT;
+    // the step's new cone, as its commit keeps it: the tentative nodes
+    // reachable from out, and the existing nodes they reach
+    llvm::SmallVector<NodeId, 16> stack{out};
+    llvm::DenseSet<uint32_t> seen;
+    while (!stack.empty()) {
+      const NodeId x = stack.pop_back_val();
+      if (!seen.insert(x.v).second)
+        continue;
+      if (x == up)
+        return fail("user-reused"); // the commit's result would hold u
+      if (!m_A.tentative(x)) {
+        // a target forwarded by now (or this step's own: a cycle)
+        if (stampedBy(forwardedAt, x.v, k, /*orAt=*/true))
+          return fail("forwarded");
+        // a killed node made again: the same structure, but its rank is
+        // that of a new node
+        if (jv.delta.ranksKnown && stampedBy(mayDieAt, x.v, k, false) &&
+            m_A.arity(x)) {
+          uint32_t fresh = 0;
+          for (NodeId a : m_A.args(x))
+            fresh = std::max(fresh, m_A.rank(a) + 1);
+          if (fresh != m_A.rank(x))
+            return fail("rank");
+        }
+        continue;
+      }
+      // a new node over the end of a replaced target's chain: the
+      // target's surviving users are patched to that end, and one of the
+      // same structure is found instead of made
+      for (NodeId a : m_A.args(x)) {
+        auto oe = ownerOfEnd.find(a.v);
+        if (oe == ownerOfEnd.end())
+          continue;
+        const NodeId tt(oe->second);
+        for (auto [w, slot] : m_A.users(tt)) {
+          (void)slot;
+          if (m_A.tentative(w) || stampedBy(forwardedAt, w.v, k, false) ||
+              m_A.op(w) != m_A.op(x) || m_A.param(w) != m_A.param(x) ||
+              m_A.arity(w) != m_A.arity(x) ||
+              (m_A.op(w) != Op::Opaque && m_A.sort(w) != m_A.sort(x)))
+            continue;
+          bool same = true;
+          for (uint32_t i = 0; same && i < m_A.arity(w); ++i) {
+            NodeId b = m_A.arg(w, i);
+            if (auto e = endOf.find(b.v); e != endOf.end())
+              b = NodeId(e->second);
+            same = b == m_A.arg(x, i);
+          }
+          if (same)
+            return fail("patched-user");
+        }
+      }
+      for (NodeId a : m_A.args(x))
+        stack.push_back(a);
+    }
+    res[k] = out;
+    // the commit: the users of the existing target (and of every target of
+    // its chain) are patched to out
+    const NodeId ow(owner[k]);
+    if (auto e = endOf.find(ow.v); e != endOf.end())
+      ownerOfEnd.erase(e->second);
+    endOf[ow.v] = out.v;
+    ownerOfEnd[out.v] = ow.v;
+  }
+  // the replay's joint view: the roots and replacements of lookahead
+  llvm::SmallVector<NodeId, 8> roots{n}, outs{res[ch.rootLast]};
+  for (size_t k = 0; k < ch.steps.size(); ++k)
+    if (ch.steps[k].from == Chain::kUser) {
+      // the end of the user's chain
+      size_t last = k;
+      for (size_t j = k + 1; j < ch.steps.size(); ++j)
+        if (ch.steps[j].from >= 0 && owner[j] == owner[k])
+          last = j;
+      roots.push_back(ch.steps[k].user);
+      outs.push_back(res[last]);
+    }
+  CandidateView v = jointShadow(n, roots, outs, before);
+  if (raises) {
+    v.delta.ranksKnown = false;
+    v.delta.order = 0;
+  }
+  if (v.gain != jv.gain || !v.delta.sameScalars(jv.delta) ||
+      v.delta.ranksKnown != jv.delta.ranksKnown)
+    return fail("view");
   return true;
 }
 
@@ -2336,6 +2533,9 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
   // the index of a candidate's joint step, -1 for none)
   std::vector<Chain> chains;
   llvm::SmallVector<int, 4> chainOf;
+  // ... and the candidate's own view, in case its joint step's replay does
+  // not agree (replayChain)
+  llvm::SmallVector<CandidateView, 4> alone;
   // the new nodes the candidates would make whose arguments exist: if every
   // candidate is rejected, the node waits for them (a candidate's gain
   // changes when a node it would make exists, made by a later commit)
@@ -2380,6 +2580,7 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
     // lookahead: a step the policy rejects alone, costed with the follow-ups
     // its rule enables; admitted, the joint step takes the step's place
     int chain = -1;
+    alone.push_back(v);
     if (m_lookahead && !r.enables.empty() && !m_sched.admit(m_A, m_rules, v)) {
       CandidateView jv;
       Chain ch;
@@ -2400,7 +2601,22 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
   }
   m_frontier = nullptr;
   m_fanRange = nullptr;
-  const int pick = views.empty() ? -1 : m_sched.choose(m_A, m_rules, views);
+  int pick = views.empty() ? -1 : m_sched.choose(m_A, m_rules, views);
+  // a joint step is replayed in the order of its commit first; if the
+  // replay does not agree with its view, the candidate's own view takes its
+  // place and the policy chooses again (docs/design/Arena.md, "Commit, log
+  // and termination")
+  while (pick >= 0 && size_t(pick) < views.size() && chainOf[pick] >= 0) {
+    const char *why = "";
+    if (replayChain(n, cs[pick], chains[size_t(chainOf[pick])], views[pick],
+                    why))
+      break;
+    ++m_stats.lookaheadFallback;
+    ++m_stats.perReasonLookaheadFallback[why];
+    views[pick] = alone[pick];
+    chainOf[pick] = -1;
+    pick = m_sched.choose(m_A, m_rules, views);
+  }
   if (pick < 0 && !frontier.empty()) {
     std::sort(frontier.begin(), frontier.end());
     frontier.erase(std::unique(frontier.begin(), frontier.end()),

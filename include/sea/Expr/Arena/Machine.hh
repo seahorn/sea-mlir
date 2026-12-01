@@ -617,10 +617,12 @@ struct RewriteStats {
   /// step the policy rejected alone and its follow-ups; joint steps
   /// admitted; joint steps committed (a decision the step alone would not
   /// have taken), by the step's rule; their follow-up firings; follow-ups
-  /// not costed because they read a fanout
+  /// not costed because they read a fanout; chosen joint steps whose replay
+  /// did not agree with the joint view (not committed: the candidate's own
+  /// view took its place), by reason
   uint64_t lookaheadRan = 0, lookaheadAdmitted = 0, lookaheadChosen = 0,
-           lookaheadFollowUps = 0, lookaheadFanout = 0;
-  std::map<std::string, uint64_t> perRuleLookahead;
+           lookaheadFollowUps = 0, lookaheadFanout = 0, lookaheadFallback = 0;
+  std::map<std::string, uint64_t> perRuleLookahead, perReasonLookaheadFallback;
   uint64_t estimateChecks = 0; ///< estimates a check mode compared
   uint64_t overBudget = 0;     ///< candidates or groups a budget dropped
   uint64_t gainChecks = 0;     ///< firings whose gain a whole recount checked
@@ -1052,8 +1054,21 @@ private:
   /// (in the open speculation): its rule and replacement
   bool followUp(const RuleDef &r, EnableAt at, NodeId target, unsigned &rule,
                 NodeId &out);
+  /// the joint view of a speculation's chain: the shadow of replacing \p
+  /// roots by \p outs (\p roots[0] = \p n, the step's root, left out if
+  /// every use of it is by a rewritten user)
+  CandidateView jointShadow(NodeId n, llvm::SmallVectorImpl<NodeId> &roots,
+                            llvm::SmallVectorImpl<NodeId> &outs,
+                            uint32_t before);
+  /// replays a chosen joint step in a speculation, in the order of its
+  /// commit, and compares it with the joint view \p jv: true if the commit
+  /// will add up to it; else \p why says what differs (docs/design/Arena.md,
+  /// "Commit, log and termination")
+  bool replayChain(NodeId n, const Candidate &c, const Chain &ch,
+                   const CandidateView &jv, const char *&why);
   /// commits a joint step: each step in order, logged as its rule's step;
-  /// the sum of their changes must be the joint view's (arena.lookahead)
+  /// the sum of their changes must be the joint view's (arena.lookahead: a
+  /// bug, replayChain agreed)
   void commitChain(NodeId n, Candidate &c, const Chain &ch,
                    const CandidateView &jv);
   /// inside commitChain: a step need not lower the potential alone

@@ -34,6 +34,9 @@
 //    is taken with the follow-ups its rule enables at the users of its
 //    root, when they pay together; on the chain family the DAG-aware cost
 //    is then the port's (above it without lookahead);
+//  - lookahead replay: a chosen joint step whose commit would not add up
+//    to its view (its replay in the commit's order disagrees) is not
+//    committed: the candidate's own view takes its place;
 //  - term ties: with rank ties broken by the term order the DAG-aware
 //    output does not depend on the order of a family's conjuncts (with ties
 //    by id it does, on one family at least);
@@ -738,6 +741,9 @@ void testLookahead() {
                                           "exercises lookahead)");
   CHECK(on.stats.lookaheadChosen == 4,
         "lookahead: " << on.stats.lookaheadChosen << " joint steps, not 4");
+  CHECK(on.stats.lookaheadFallback == 0,
+        "lookahead: " << on.stats.lookaheadFallback
+                      << " joint steps whose replay disagreed");
   CHECK(on.stats.lookaheadFollowUps == 8,
         "lookahead: " << on.stats.lookaheadFollowUps
                       << " follow-ups, not 8 (two users each)");
@@ -784,6 +790,148 @@ void testLookahead() {
           "lookahead: a follow-up that reads a fanout was not left out");
   }
   llvm::outs() << "test: lookahead ok\n";
+}
+
+// ---- the replay of a joint step (docs/design/Arena.md, "Commit, log and
+// termination") ----------------------------------------------------------
+
+/// t.sub: x - y -> x + -y (removes a bvsub: the potential drops)
+bool tSub(rw::Machine &M, NodeId n, NodeId &out, Firing &, const char *&) {
+  Arena &A = M.arena();
+  out = M.mk(Op::BAdd, {A.arg(n, 0), M.mk(Op::BNeg, {A.arg(n, 1)})});
+  return true;
+}
+/// t.and-true: e -> e and true, at an equation: its result holds its target
+bool tAndTrue(rw::Machine &M, NodeId n, NodeId &out, Firing &, const char *&) {
+  Arena &A = M.arena();
+  out =
+      M.mk(Op::And, {M.mk(Op::Eq, {A.arg(n, 0), A.arg(n, 1)}), M.mkBool(true)});
+  return true;
+}
+/// t.eq-not: a = b -> ~a = ~b
+bool tEqNot(rw::Machine &M, NodeId n, NodeId &out, Firing &, const char *&) {
+  Arena &A = M.arena();
+  out = M.mk(Op::Eq,
+             {M.mk(Op::BNot, {A.arg(n, 0)}), M.mk(Op::BNot, {A.arg(n, 1)})});
+  return true;
+}
+
+/// t.sub, enabling \p follow at the users of its root
+rw::RuleSet replayRules(const char *follow, rw::BuiltinFn fn) {
+  rw::RuleSet rs;
+  auto add = [&](const char *name, Op root, rw::BuiltinFn b) {
+    rw::RuleDef r;
+    r.name = name;
+    r.root = root;
+    r.cls = "test";
+    r.builtin = b;
+    r.builtinName = name;
+    r.wakeAny = true;
+    rs.rules.push_back(std::move(r));
+  };
+  add("t.sub", Op::BSub, tSub);
+  add(follow, Op::Eq, fn);
+  rw::Enable e;
+  e.at = rw::EnableAt::Users;
+  e.rules = {follow};
+  rs.rules.front().enables.push_back(e);
+  rs.finish();
+  return rs;
+}
+
+/// A policy for the replay cases: t.sub only with its follow-ups (the
+/// follow-up rule never alone), any step that lowers the potential
+class JointOnly final : public rw::Scheduler {
+  rw::PortScheduler m_port;
+
+public:
+  void start(const Arena &A) override { m_port.start(A); }
+  NodeId next(const Arena &A) override { return m_port.next(A); }
+  void candidates(const Arena &A, const rw::RuleSet &rules, NodeId n,
+                  llvm::SmallVectorImpl<unsigned> &out) override {
+    if (A.op(n) == Op::BSub)
+      m_port.candidates(A, rules, n, out);
+  }
+  bool accept(const Arena &, const rw::RuleDef &, const rw::Candidate &,
+              NodeId) override {
+    return false;
+  }
+  void normal(const Arena &A, NodeId n) override { m_port.normal(A, n); }
+  void added(const Arena &A, NodeId n) override { m_port.added(A, n); }
+  void woken(const Arena &A, NodeId n) override { m_port.woken(A, n); }
+  bool costs() const override { return true; }
+  bool admit(const Arena &, const rw::RuleSet &,
+             const rw::CandidateView &c) override {
+    return !c.bound && c.drops() && c.followUps > 0;
+  }
+  int choose(const Arena &A, const rw::RuleSet &rules,
+             llvm::ArrayRef<rw::CandidateView> cands) override {
+    for (size_t i = 0; i < cands.size(); ++i)
+      if (admit(A, rules, cands[i]))
+        return int(i);
+    return -1;
+  }
+};
+
+/// s = x - y under u = (s = a) and, if \p other, w = ~s under (w = c);
+/// t.sub at s with \p follow at u; returns the run's counters
+rw::RewriteStats runReplayCase(const char *follow, rw::BuiltinFn fn, bool other,
+                               std::string &verify) {
+  rw::RuleSet rs = replayRules(follow, fn);
+  Arena A;
+  A.setParanoid(true);
+  const Sort b8 = Sort::bv(8);
+  NodeId x = A.mk(Op::Atom, b8, 0, {}), y = A.mk(Op::Atom, b8, 1, {}),
+         a = A.mk(Op::Atom, b8, 2, {}), c = A.mk(Op::Atom, b8, 3, {});
+  NodeId s = A.mkApp(Op::BSub, {x, y});
+  NodeId u = A.mkApp(Op::Eq, {s, a});
+  NodeId root = u;
+  if (other)
+    root = A.mkApp(Op::And, {u, A.mkApp(Op::Eq, {A.mkApp(Op::BNot, {s}), c})});
+  A.addRoot(root);
+  JointOnly sched;
+  rw::Rewriter R(A, rs, sched);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  verify = A.verify();
+  return R.stats();
+}
+
+/// A joint step whose commit would not add up to its view is not committed
+/// (the replay disagrees; before the replay these stopped the run):
+///  - the user's follow-up result holds the rebuilt user, which is the user
+///    itself at the commit (u = u and true: a cycle);
+///  - the user's follow-up makes ~(x + -y), and the commit finds the other
+///    user ~s, patched to it, instead of making it (the gain differs).
+void testLookaheadReplay() {
+  std::string v;
+  rw::RewriteStats a = runReplayCase("t.and-true", tAndTrue, false, v);
+  CHECK(v.empty(), "replay (user reused): verify: " << v);
+  CHECK(a.lookaheadAdmitted > 0,
+        "replay (user reused): no joint step was admitted (the case no "
+        "longer exercises the replay)");
+  CHECK(a.lookaheadChosen == 0 && a.lookaheadFallback > 0 &&
+            a.perReasonLookaheadFallback["user-reused"] == a.lookaheadFallback,
+        "replay (user reused): chosen=" << a.lookaheadChosen
+                                        << " fallback=" << a.lookaheadFallback);
+  CHECK(a.fired == 0, "replay (user reused): " << a.fired << " firings");
+  rw::RewriteStats b = runReplayCase("t.eq-not", tEqNot, true, v);
+  CHECK(v.empty(), "replay (patched user): verify: " << v);
+  CHECK(b.lookaheadAdmitted > 0,
+        "replay (patched user): no joint step was admitted (the case no "
+        "longer exercises the replay)");
+  CHECK(b.lookaheadChosen == 0 && b.lookaheadFallback > 0 &&
+            b.perReasonLookaheadFallback["patched-user"] == b.lookaheadFallback,
+        "replay (patched user): chosen=" << b.lookaheadChosen << " fallback="
+                                         << b.lookaheadFallback);
+  // without the other user the same joint step agrees and is committed
+  rw::RewriteStats c = runReplayCase("t.eq-not", tEqNot, false, v);
+  CHECK(v.empty(), "replay (agrees): verify: " << v);
+  CHECK(c.lookaheadChosen == 1 && c.lookaheadFallback == 0,
+        "replay (agrees): chosen=" << c.lookaheadChosen
+                                   << " fallback=" << c.lookaheadFallback);
+  llvm::outs() << "test: lookahead replay ok\n";
 }
 
 /// the DAG-aware output of \p root with rank ties by \p t
@@ -1010,6 +1158,7 @@ int main() {
   testRevisit();
   testFanoutRevisit();
   testLookahead();
+  testLookaheadReplay();
   testTermTies();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";
