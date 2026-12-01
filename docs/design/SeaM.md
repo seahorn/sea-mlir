@@ -528,7 +528,7 @@ source and its assumptions. "Phase" is the planned order of work.
 | Compare | `cmp.congruence`: `a = b ~> false` when `a - b` is `sum c_k x_k + d`, 2^t dividing every `c_k` and not `d` (`--seam-congruence`, default on) | SeaM rule | none | done |
 | ROW | `select(store(a,i,v), j) ~> ite(i = j, v, select(a,j))`, then HIT / SKIP when the compare resolves | Fig 4.6 | as Compare | 1 |
 | ROW | `select(ite(c, m1, m2), j) ~> ite(c, select(m1,j), select(m2,j))` | Fig 2.6 | none | 1 |
-| ROW | `row.const-array`: `select(const-array(v), j) ~> v`; `wide.const-array`: `wselect(const-array(v), j, S) ~> v ++ ... ++ v` (one copy per cell; a numeral for a numeral v). Also with `--simplify` alone (only reads directly over the const array there: no ROW to reach it through stores) | array read axiom | none | done |
+| ROW | `row.const-array`: `select(const-array(v), j) ~> v`; `wide.const-array`: `wselect(const-array(v), j, S) ~> v ++ ... ++ v` (one copy per cell; a numeral for a numeral v). Also with `--simplify` alone (only reads directly over the const array there: no ROW to reach it through stores), and without any rewriter at the encoding of a load whose memory is directly the const array (SeaOpSem::memLoad; the same pointer-marker refusal, `seam::constArrayCell`) | array read axiom | none | done |
 | Compare | `ite(c,x,y) = w ~> ite(c, x = w, y = w)` (ITE-EQ), only when bounded and a leaf resolves | Fig 2.1 | as Compare | 1 |
 | ite / Bool | `ite(true,..)`, `ite(c,a,a)`, `ite(a,true,false)`, `ite(a,b,ite(!a,c,d))`, double negation, negation into ite | Fig 2.1, 2.3 | none | 1 |
 | ARM | `alpha(p) meet alpha(q) = bot  ~>  p != q` (interval per base, no ITE-PUSH); ROW compares only | Ch 5, Thm 4 | A-SEP (different bases); none for one base | 2, done |

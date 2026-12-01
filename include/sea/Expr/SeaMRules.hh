@@ -305,6 +305,25 @@ struct SeaMOptions {
 
 namespace seam {
 
+/// The cell value of a read (select / wselect) of a constant array
+/// `const-array(I, v)`: v, for the read axiom, select(const-array(I, v), i) =
+/// v. Null when v has a pointer marker below it (sea.mem.const of
+/// sea.addr.to_bits p: PTR_TO_BITS p, ADDR, PTR_FROM_*): the read would hand
+/// a later pointer load the provenance of p (ptr.load-resolve sees through
+/// PTR_TO_BITS), while the load's metadata companions come from the root. A
+/// v with no marker is a plain bit-vector term (a pointer enters a
+/// bit-vector only through a marker). No premise, any address, data and
+/// shadow memories alike. Rules::constRead (row.const-array,
+/// wide.const-array) and SeaOpSem's load without a rewriter use it.
+inline Expr constArrayCell(const Expr &read) {
+  const Expr v = read->arg(0)->arg(1);
+  std::vector<Expr> seen;
+  expr::filter(
+      v, [&](Expr e) { return op::ptr::isMarker(e); },
+      std::back_inserter(seen));
+  return seen.empty() ? v : Expr();
+}
+
 /// Answer of the compare.
 enum class Tri { No, Yes, Unknown };
 
@@ -6660,25 +6679,13 @@ public:
   /// stays as it is (the boundary expansion defines it).
   /// Called with memory rules and with simplify alone (sea-vc --simplify):
   /// the rule needs neither objects nor premises.
-  /// A v with a pointer marker below it (sea.mem.const of sea.addr.to_bits p:
-  /// PTR_TO_BITS p, ADDR, PTR_FROM_*) is refused (row.const-array-ptr-
-  /// refused): the read would hand a later pointer load the provenance of p
-  /// (ptr.load-resolve sees through PTR_TO_BITS), while the load's metadata
-  /// companions come from the root. A v with no marker is a plain bit-vector
-  /// term (a pointer enters a bit-vector only through a marker).
+  /// A v with a pointer marker below it is refused (row.const-array-ptr-
+  /// refused; constArrayCell says why).
   RewriteResult constRead(const Expr &exp) {
-    const Expr v = exp->arg(0)->arg(1);
-    {
-      bool marker = false;
-      std::vector<Expr> seen;
-      expr::filter(
-          v, [&](Expr e) { return op::ptr::isMarker(e); },
-          std::back_inserter(seen));
-      marker = !seen.empty();
-      if (marker) {
-        m_stats.count("row.const-array-ptr-refused");
-        return {exp, RWStatus::RW_DONE};
-      }
+    const Expr v = constArrayCell(exp);
+    if (!v) {
+      m_stats.count("row.const-array-ptr-refused");
+      return {exp, RWStatus::RW_DONE};
     }
     if (isOpX<SELECT>(exp)) {
       m_stats.count("row.const-array");
