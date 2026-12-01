@@ -1033,6 +1033,17 @@ that value (no alias reasoning; pointer and address values are not
 forwarded, nor an access wider than the address space, which wraps
 over its own cells).
 
+Folder: an integer load of a `sea.mem.const %v` is %v repeated once per
+cell (a constant for a constant %v; %v itself for one cell; a load of
+several cells of a non-constant %v stays). Only an address-indexed
+memory of exact or keyed layout: an abstract load checks memory safety
+(null, freed, out of bounds) and a word-layout load its alignment or
+match, which the interpreter reports and a fold would erase; nor a load
+with a promise the paranoid jobs assert (`align` above 1, a flagged
+sea.ptr.index on the address chain sea-check-ptr-index follows). Data
+and shadow memories alike (the interpreter reads the value from every
+cell of either).
+
 Traits: `AlwaysSpeculatableImplTrait`
 
 Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`

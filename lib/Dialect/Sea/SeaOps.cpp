@@ -171,7 +171,7 @@ void CondBrOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
 static sea::log::Tag logFold("canon.fold", 2,
                              "each fold of the sea canonicalizers (block "
                              "merge, constant assume / assert, load of a "
-                             "stored value)");
+                             "stored value, load of a constant memory)");
 
 static void noteFold(StringRef kind, Location loc) {
   SEA_LOG(logFold, sea::log::Object).msg(kind).at(loc);
@@ -407,6 +407,70 @@ void AssertOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
 void LoadOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
                                          MLIRContext *context) {
   patterns.add<ForwardStoredValue>(context);
+}
+
+/// True if a flagged `sea.ptr.index` (inbounds / nusw / nuw) is on the
+/// address chain of \p v that sea-check-ptr-index follows to assert the
+/// promises at an access (CheckPtrIndex.cpp): a GEP and its base, the base of
+/// a ptr.add / addr.add, both arms of a select. Any other def ends the chain
+/// there as it does in the job.
+static bool mayCarryGepPromise(Value v) {
+  SmallVector<Value> work{v};
+  llvm::SmallPtrSet<Operation *, 16> seen;
+  while (!work.empty()) {
+    Operation *def = work.pop_back_val().getDefiningOp();
+    if (!def || !seen.insert(def).second)
+      continue;
+    if (auto g = dyn_cast<PtrIndexOp>(def)) {
+      if (g.getInbounds() || g.getNusw() || g.getNuw())
+        return true;
+      work.push_back(g.getBase());
+    } else if (isa<PtrAddOp, AddrAddOp>(def)) {
+      work.push_back(def->getOperand(0));
+    } else if (auto s = dyn_cast<SelectOp>(def)) {
+      work.push_back(s.getTrueValue());
+      work.push_back(s.getFalseValue());
+    }
+  }
+  return false;
+}
+
+/// load(mem.const v, a) -> v ++ ... ++ v: every cell of a `sea.mem.const`
+/// holds v (the interpreter's fill, read for any cell of a data or a shadow
+/// memory), and a load is its cells, little-endian (loadCells, the
+/// interpreter's assembly). Integers only, as ForwardStoredValue. Only an
+/// address-indexed memory of exact or keyed layout: there the interpreter's
+/// load always reads its cells; an abstract load checks memory safety (null,
+/// freed, out of bounds) and a word-layout load its alignment / match, and
+/// a fold would erase the error. A wide load that wraps around the address
+/// space reads the same v from every cell. A constant v: the constant; one
+/// cell (always on a keyed memory): v; several cells of a non-constant v:
+/// not folded (the concatenation is a new op, which a folder cannot make).
+/// The load is an access whose front-end promises the paranoid jobs assert
+/// (sea-check-align: `align`; sea-check-ptr-index: the GEPs on its address
+/// chain); sccp folds before those jobs run, so a load with such a promise
+/// is not folded: `align` above 1, or a flagged ptr.index on the chain
+/// (mayCarryGepPromise).
+OpFoldResult LoadOp::fold(FoldAdaptor) {
+  auto mc = getMem().getDefiningOp<MemConstOp>();
+  auto type = dyn_cast<IntegerType>(getType());
+  if (!mc || !type || getAlign().value_or(1) > 1 ||
+      mayCarryGepPromise(getAddr()))
+    return {};
+  auto mt = cast<MemType>(getMem().getType());
+  if (isa<PtrType>(mt.getIndex()) || mt.isWordLayout())
+    return {};
+  const unsigned cw = mt.getCell().getWidth();
+  const unsigned n = type.getWidth() / cw;
+  APInt v;
+  if (matchPattern(mc.getValue(), m_ConstantInt(&v))) {
+    noteFold("load-const-mem", getLoc());
+    return IntegerAttr::get(type, loadCells(SmallVector<APInt>(n, v)));
+  }
+  if (n != 1)
+    return {};
+  noteFold("load-const-mem", getLoc());
+  return mc.getValue();
 }
 
 //===----------------------------------------------------------------------===//

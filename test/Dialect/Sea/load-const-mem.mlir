@@ -1,0 +1,155 @@
+// RUN: sea-opt %s --canonicalize --split-input-file | FileCheck %s --check-prefixes=CHECK,CANON
+// RUN: sea-opt %s --sccp --split-input-file | FileCheck %s
+
+// A load of a sea.mem.const is the value of its cells, little-endian: a
+// constant cell gives the constant (one cell or several), a non-constant
+// cell gives itself for one cell (always on a keyed memory). Data and
+// shadow memories alike. Each result is observed by a print.
+
+// CHECK-LABEL: @byte
+// CHECK-NOT: sea.load
+// CHECK: sea.print "r" %{{.*}} : i8
+sea.program @byte {
+  %a = sea.nondet "a" [1] : i64
+  %a0 = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %c = sea.const 7 : i8
+  %m = sea.mem.const %c : !sea.mem<!sea.addr<64>, i8>
+  %r = sea.load %m[%a0] : !sea.mem<!sea.addr<64>, i8> -> i8
+  sea.print "r" %r : i8
+  sea.halt
+}
+
+// -----
+
+// four cells of 0x12: 0x12121212
+// CHECK-LABEL: @wide
+// CHECK: %[[K:.*]] = sea.const 303174162 : i32
+// CHECK-NOT: sea.load
+// CHECK: sea.print "r" %[[K]] : i32
+sea.program @wide {
+  %a = sea.nondet "a" [1] : i64
+  %a0 = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %c = sea.const 18 : i8
+  %m = sea.mem.const %c : !sea.mem<!sea.addr<64>, i8>
+  %r = sea.load %m[%a0] : !sea.mem<!sea.addr<64>, i8> -> i32
+  sea.print "r" %r : i32
+  sea.halt
+}
+
+// -----
+
+// CHECK-LABEL: @shadow
+// CHECK: %[[Z:.*]] = sea.const 0 : i8
+// CHECK-NOT: sea.load
+// CHECK: sea.print "r" %[[Z]] : i8
+sea.program @shadow {
+  %a = sea.nondet "a" [1] : i64
+  %a0 = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %c = sea.const 0 : i8
+  %m = sea.mem.const %c shadow : !sea.mem<!sea.addr<64>, i8>
+  %r = sea.load %m[%a0] : !sea.mem<!sea.addr<64>, i8> -> i8
+  sea.print "r" %r : i8
+  sea.halt
+}
+
+// -----
+
+// a keyed cell, non-constant: the value itself (sccp folds to constants
+// only)
+// CHECK-LABEL: @keyed
+// CANON: %[[V:.*]] = sea.nondet "v"
+// CANON-NOT: sea.load
+// CANON: sea.print "r" %[[V]] : i64
+sea.program @keyed {
+  %a = sea.nondet "a" [1] : i64
+  %v = sea.nondet "v" [2] : i64
+  %a0 = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %m = sea.mem.const %v : !sea.mem<!sea.addr<64>, i64, keyed>
+  %r = sea.load %m[%a0] : !sea.mem<!sea.addr<64>, i64, keyed> -> i64
+  sea.print "r" %r : i64
+  sea.halt
+}
+
+// -----
+
+// several cells of a non-constant value: the load stays
+// CHECK-LABEL: @wide_nonconst
+// CHECK: sea.load
+sea.program @wide_nonconst {
+  %a = sea.nondet "a" [1] : i64
+  %v = sea.nondet "v" [2] : i8
+  %a0 = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %m = sea.mem.const %v : !sea.mem<!sea.addr<64>, i8>
+  %r = sea.load %m[%a0] : !sea.mem<!sea.addr<64>, i8> -> i16
+  sea.print "r" %r : i16
+  sea.halt
+}
+
+// -----
+
+// an address result is not folded
+// CHECK-LABEL: @addr_result
+// CHECK: sea.load {{.*}} -> !sea.addr<64>
+sea.program @addr_result {
+  %a = sea.nondet "a" [1] : i64
+  %a0 = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %c = sea.const 0 : i8
+  %m = sea.mem.const %c : !sea.mem<!sea.addr<64>, i8>
+  %r = sea.load %m[%a0] : !sea.mem<!sea.addr<64>, i8> -> !sea.addr<64>
+  %i = sea.addr.to_int %r : !sea.addr<64> to i64
+  sea.print "r" %i : i64
+  sea.halt
+}
+
+// -----
+
+// an abstract memory is not folded: the load checks memory safety
+// CHECK-LABEL: @abstract
+// CHECK: sea.load
+sea.program @abstract {
+  %p = sea.ptr.null : !sea.ptr<64>
+  %c = sea.const 0 : i8
+  %m = sea.mem.const %c : !sea.mem<!sea.ptr<64>, i8>
+  %r = sea.load %m[%p] : !sea.mem<!sea.ptr<64>, i8> -> i8
+  sea.print "r" %r : i8
+  sea.halt
+}
+
+// -----
+
+// a word layout is not folded: the load checks its alignment
+// CHECK-LABEL: @word
+// CHECK: sea.load
+sea.program @word {
+  %a = sea.nondet "a" [1] : i64
+  %a0 = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %c = sea.const 0 : i32
+  %m = sea.mem.const %c : !sea.mem<!sea.addr<64>, i32, aligned>
+  %r = sea.load %m[%a0] : !sea.mem<!sea.addr<64>, i32, aligned> -> i32
+  sea.print "r" %r : i32
+  sea.halt
+}
+
+// -----
+
+// a promise the paranoid jobs check is not folded away: `align` above 1
+// (sea-check-align), a flagged GEP on the address chain (sea-check-ptr-index)
+// CHECK-LABEL: @promises
+// CHECK: sea.load {{.*}} align 4
+// CHECK: sea.load
+sea.program @promises {
+  %a = sea.nondet "a" [1] : i64
+  %i = sea.nondet "i" [2] : i64
+  %a0 = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %c = sea.const 0 : i8
+  %m = sea.mem.const %c : !sea.mem<!sea.addr<64>, i8>
+  %r = sea.load %m[%a0] align 4 : !sea.mem<!sea.addr<64>, i8> -> i8
+  sea.print "r" %r : i8
+  %g = sea.ptr.index %a0 [%i] strides [1] offset 0 nusw : !sea.addr<64>, i64
+  %s = sea.load %m[%g] : !sea.mem<!sea.addr<64>, i8> -> i8
+  sea.print "s" %s : i8
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

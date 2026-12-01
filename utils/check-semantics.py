@@ -21,7 +21,10 @@ z3 computes the expected result with `(simplify ...)` on the SMT-LIB term
   constant operands fold, to the wrapped value, exactly when z3 says the
   promise holds of them; identities with a nondet operand x (`x & 0`,
   `icmp ult x, 0`, `(x ^ k) ^ k`, ...) fold to the constant or to x that
-  z3 proves for every x.
+  z3 proves for every x; a load of a `sea.mem.const` folds to the z3
+  value of its array reads (constant cells), to the cell itself (one cell
+  of a nondet), or stays (several nondet cells, an address result, an
+  abstract memory, a word layout).
 Intrinsic ops (min/max, abs, bswap, ctpop, funnel shifts, overflow bits) are
 checked against reference terms that are their LLVM LangRef / SMT-LIB 2.7
 definitions written in SMT-LIB 2.6 (wide arithmetic, shifts of the
@@ -969,6 +972,159 @@ def check_more_folds(args, tmp, rng, nrandom):
     return len(flagged) + len(idents), bad
 
 
+# Loads of a constant memory (--fold): `sea.load (sea.mem.const v)[a]` of n
+# cells folds to the z3 value of the n array reads, little-endian
+# (concatenation of select((as const ...) v) at a, a + 1, ...; the address
+# wraps), for a constant v of any cell and load width; to v itself for one
+# cell of a nondet v; and stays where the folder must not fold (several
+# cells of a nondet v, an address result, an abstract memory, a word layout).
+# (cell width, cells, address width, layout, shadow)
+LOAD_SHAPES = [
+    (8, 1, 64, "", False),
+    (8, 1, 64, "", True),
+    (8, 2, 64, "", False),
+    (8, 4, 64, "", True),
+    (8, 8, 64, "", False),
+    (8, 16, 64, "", False),
+    (8, 3, 8, "", False),
+    (16, 1, 64, ", keyed", False),
+    (64, 1, 64, ", keyed", False),
+    (32, 1, 64, ", keyed", True),
+]
+
+
+def check_load_folds(args, tmp, rng, nrandom):
+    """The fold of a load of a sea.mem.const (sea-opt --canonicalize);
+    returns (results, mismatches)."""
+    cases = []  # (kind, cw, n, aw, layout, shadow, v, a); kind: c / x / keep
+    for cw, n, aw, layout, shadow in LOAD_SHAPES:
+        addrs = [0, (1 << aw) - 1, (1 << aw) - n + 1 if n > 1 else 1]
+        addrs += [rng.getrandbits(aw) for _ in range(2)]
+        vals = edge_values(cw) + [rng.getrandbits(cw) for _ in range(nrandom)]
+        for a in addrs:
+            for v in rng.sample(vals, min(len(vals), 4)):
+                cases.append(("c", cw, n, aw, layout, shadow, v, a))
+            cases.append(
+                ("x" if n == 1 else "keep", cw, n, aw, layout, shadow, None, a)
+            )
+    # must stay: an address result, an abstract memory, a word layout
+    keep_lines = [
+        (8, "!sea.mem<!sea.addr<64>, i8>", "!sea.addr<64>", "addr"),
+        (8, "!sea.mem<!sea.ptr<64>, i8>", "i8", "ptr"),
+        (32, "!sea.mem<!sea.addr<64>, i32, aligned>", "i32", "addr"),
+        (32, "!sea.mem<!sea.addr<64>, i32, unaligned>", "i32", "addr"),
+    ]
+    q = []
+    for kind, cw, n, aw, _, _, v, a in cases:
+        arr = f"(Array (_ BitVec {aw}) (_ BitVec {cw}))"
+        val = "x" if v is None else bv(v, cw)
+        reads = [
+            f"(select ((as const {arr}) {val}) {bv((a + k) % (1 << aw), aw)})"
+            for k in reversed(range(n))
+        ]
+        t = reads[0] if n == 1 else f"(concat {' '.join(reads)})"
+        if kind == "c":
+            q.append(f"(simplify {t})\n")
+        else:
+            q.append(
+                f"(push)(declare-const x (_ BitVec {cw}))"
+                f"(assert (not (= {t} {'x' if n == 1 else t})))(check-sat)(pop)\n"
+            )
+    out = z3_run(args, tmp, "load.smt2", "".join(q))
+    path = os.path.join(tmp, "load.mlir")
+    obs_lines = []
+    with open(path, "w") as f:
+        f.write("sea.program @loads {\n")
+        line = 2
+        for i, (_kind, cw, n, aw, layout, shadow, v, a) in enumerate(cases):
+            mt = f"!sea.mem<!sea.addr<{aw}>, i{cw}{layout}>"
+            f.write(f"  %a{i} = sea.const {a} : i{aw}\n")
+            f.write(f"  %p{i} = sea.addr.from_int %a{i} : i{aw} to !sea.addr<{aw}>\n")
+            if v is None:
+                f.write(f'  %v{i} = sea.nondet "x" [{2000 + i}] : i{cw}\n')
+            else:
+                f.write(f"  %v{i} = sea.const {v} : i{cw}\n")
+            sh = " shadow" if shadow else ""
+            f.write(f"  %m{i} = sea.mem.const %v{i}{sh} : {mt}\n")
+            f.write(f"  %r{i} = sea.load %m{i}[%p{i}] : {mt} -> i{cw * n}\n")
+            f.write(f'  sea.print "o" %r{i} : i{cw * n}\n')
+            line += 6
+            obs_lines.append(line - 1)
+        base = len(cases)
+        for j, (cw, mt, rt, idx) in enumerate(keep_lines):
+            i = base + j
+            f.write(f"  %v{i} = sea.const 0 : i{cw}\n")
+            if idx == "ptr":
+                f.write(f"  %p{i} = sea.ptr.null : !sea.ptr<64>\n")
+            else:
+                f.write(f"  %a{i} = sea.const 0 : i64\n")
+                f.write(f"  %p{i} = sea.addr.from_int %a{i} : i64 to !sea.addr<64>\n")
+                line += 1
+            f.write(f"  %m{i} = sea.mem.const %v{i} : {mt}\n")
+            f.write(f"  %r{i} = sea.load %m{i}[%p{i}] : {mt} -> {rt}\n")
+            f.write(f'  sea.print "o" %r{i} : {rt}\n')
+            line += 5
+            obs_lines.append(line - 1)
+        f.write("  sea.halt\n}\n")
+    opt = subprocess.run(
+        [
+            args.sea_opt,
+            path,
+            "--canonicalize",
+            "--mlir-print-debuginfo",
+            "--mlir-print-local-scope",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if opt.returncode != 0:
+        sys.exit(f"sea-opt --canonicalize (loads) failed:\n{opt.stderr}")
+    consts, nondets, loads, observed = {}, {}, set(), {}
+    for t in opt.stdout.splitlines():
+        m = re.match(r"\s*(%\w+) = sea\.const (true|false|-?\d+)(?: : i(\d+))? loc", t)
+        if m:
+            v = {"true": 1, "false": 0}.get(m.group(2))
+            if v is None:
+                v = int(m.group(2)) & ((1 << int(m.group(3))) - 1)
+            consts[m.group(1)] = v
+            continue
+        m = re.match(r'\s*(%\w+) = sea\.nondet "x" \[(\d+)\]', t)
+        if m:
+            nondets[m.group(1)] = int(m.group(2))
+            continue
+        m = re.match(r"\s*(%\w+) = sea\.load ", t)
+        if m:
+            loads.add(m.group(1))
+            continue
+        m = re.match(r'\s*sea\.print "o" (%\w+) : \S+ loc\("[^"]*":(\d+):\d+\)', t)
+        if m:
+            observed[int(m.group(2))] = m.group(1)
+    got = [observed.get(l) for l in obs_lines]
+    bad = 0
+    for i, (kind, cw, n, aw, layout, _shadow, v, a) in enumerate(cases):
+        g = got[i]
+        if kind == "c":
+            ok = consts.get(g) == parse_z3(out[i])
+        elif out[i] != "unsat":
+            sys.exit(f"load of a constant memory: z3 refutes case {i}")
+        elif kind == "x":
+            ok = nondets.get(g) == 2000 + i
+        else:
+            ok = g in loads
+        if not ok:
+            bad += 1
+            if bad <= 20:
+                print(
+                    f"MISMATCH folded-load {kind} i{cw}x{n}{layout} addr<{aw}> "
+                    f"v={v} a={a}: folded={g}"
+                )
+    for j, keep in enumerate(keep_lines):
+        if got[len(cases) + j] not in loads:
+            bad += 1
+            print(f"MISMATCH folded-load must stay: {keep[1]} -> {keep[2]}")
+    return len(cases) + len(keep_lines), bad
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sea-run", default="sea-run")
@@ -1004,6 +1160,7 @@ def main():
     rng = random.Random(args.seed)
     cases = build_cases(rng, args.random)
     more = None
+    loads = None
 
     with tempfile.TemporaryDirectory() as tmp:
         smt = os.path.join(tmp, "q.smt2")
@@ -1071,6 +1228,7 @@ def main():
             if args.fold:
                 checked["folded"] = run_folded(args, tmp, cases)
                 more = check_more_folds(args, tmp, rng, args.random)
+                loads = check_load_folds(args, tmp, rng, args.random)
 
         if args.sea_expr_eval:
             terms = os.path.join(tmp, "terms.txt")
@@ -1129,6 +1287,11 @@ def main():
             f"{more[1]} mismatches"
         )
         bad += more[1]
+    if loads:
+        print(
+            f"checked {loads[0]} load folds (constant memories), {loads[1]} mismatches"
+        )
+        bad += loads[1]
     sys.exit(1 if bad else 0)
 
 

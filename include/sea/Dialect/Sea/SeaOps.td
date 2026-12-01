@@ -666,11 +666,23 @@ def Sea_LoadOp : Sea_Op<"load", [Pure, Sea_AddrIndexes<"mem", "addr">]> {
     that value (no alias reasoning; pointer and address values are not
     forwarded, nor an access wider than the address space, which wraps
     over its own cells).
+
+    Folder: an integer load of a `sea.mem.const %v` is %v repeated once per
+    cell (a constant for a constant %v; %v itself for one cell; a load of
+    several cells of a non-constant %v stays). Only an address-indexed
+    memory of exact or keyed layout: an abstract load checks memory safety
+    (null, freed, out of bounds) and a word-layout load its alignment or
+    match, which the interpreter reports and a fold would erase; nor a load
+    with a promise the paranoid jobs assert (`align` above 1, a flagged
+    sea.ptr.index on the address chain sea-check-ptr-index follows). Data
+    and shadow memories alike (the interpreter reads the value from every
+    cell of either).
   }];
   let arguments = (ins Sea_Mem:$mem, Sea_Index:$addr,
                    OptionalAttr<ConfinedAttr<I64Attr, [IntPositive]>>:$align);
   let results = (outs Sea_BVOrAddr:$result);
   let hasCanonicalizer = 1;
+  let hasFolder = 1;
   let assemblyFormat =
       "$mem `[` $addr `]` (`align` $align^)? attr-dict `:` qualified(type($mem)) `->` qualified(type($result))";
   let hasVerifier = 1;
