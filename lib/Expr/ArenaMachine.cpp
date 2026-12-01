@@ -2444,7 +2444,8 @@ bool sameFacts(const Firing &a, const Firing &b) {
   for (size_t i = 0; i < a.lemmas.size(); ++i) {
     const Lemma &x = a.lemmas[i], &y = b.lemmas[i];
     if (x.kind != y.kind || x.nodes != y.nodes || x.ints != y.ints ||
-        std::strcmp(x.label, y.label) != 0 || x.rec.hints != y.rec.hints)
+        std::strcmp(x.label, y.label) != 0 || x.rec.hints != y.rec.hints ||
+        x.rec.premises != y.rec.premises || x.rec.bind != y.rec.bind)
       return false;
   }
   return true;
@@ -3377,6 +3378,7 @@ void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
           same = ps[i].c.rule == e.ps[i].c.rule &&
                  ps[i].c.rec.bind == e.ps[i].c.rec.bind &&
                  ps[i].c.rec.adv == e.ps[i].c.rec.adv &&
+                 sameFacts(ps[i].c.rec, e.ps[i].c.rec) &&
                  ps[i].gain == e.ps[i].gain && ps[i].after == e.ps[i].after;
         if (!same)
           fatalArena("probe-cache",
