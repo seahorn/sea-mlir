@@ -638,7 +638,7 @@ What changes a structure, and where the index follows:
   hash (once, if it uses the node twice); each patched slot updates the
   user's hash; after the patches the user comes back under its new one.
 
-Forwards are not in the index: a forwarded node keeps its entry, and the
+The forward map is not part of the key: a forwarded node keeps its entry, and the
 lookup tests the forward, as the walk does. So a replace, the forward
 `hashcons` adds, and a forward that a later replace drops (the node is a
 representative again) need nothing. A speculation's commit changes no
