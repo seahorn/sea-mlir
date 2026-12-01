@@ -1604,7 +1604,8 @@ bool Rewriter::shadowOver(New &nn, llvm::ArrayRef<NodeId> as,
                           DryReads *reads) {
   v = CandidateView();
   PotentialDelta &d = v.delta;
-  auto lookup = [](const llvm::SmallDenseMap<uint32_t, int64_t, 16> &m, NodeId x) {
+  auto lookup = [](const llvm::SmallDenseMap<uint32_t, int64_t, 16> &m,
+                   NodeId x) {
     auto it = m.find(x.v);
     return it == m.end() ? int64_t(0) : it->second;
   };
@@ -1832,9 +1833,9 @@ CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
   return v;
 }
 
-bool Rewriter::dryShadow(llvm::ArrayRef<NodeId> as,
-                         llvm::ArrayRef<NodeId> outs, int rule,
-                         CandidateView &v, llvm::ArrayRef<NodeId> probes,
+bool Rewriter::dryShadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
+                         int rule, CandidateView &v,
+                         llvm::ArrayRef<NodeId> probes,
                          llvm::SmallVectorImpl<int64_t> *probeAfter,
                          DryReads *reads) {
   PlanNew nn{m_M, m_shapeCost};
