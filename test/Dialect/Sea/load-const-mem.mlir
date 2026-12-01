@@ -243,5 +243,33 @@ sea.program @clobber_disjoint {
   sea.halt
 }
 
+// -----
+
+// in a loop, a store at the load's root plus 1 is no proof of disjointness:
+// it runs in an earlier iteration, when the root (a block argument) had
+// another value, and wrote the cell the load reads now; the load stays
+// CHECK-LABEL: @clobber_loop
+// CHECK: sea.load
+sea.program @clobber_loop {
+  %c0 = sea.const 0 : i8
+  %k = sea.const 7 : i8
+  %base = sea.const 16 : i64
+  %p0 = sea.addr.from_int %base : i64 to !sea.addr<64>
+  %c1 = sea.const 1 : i64
+  %m = sea.mem.const %c0 : !sea.mem<!sea.addr<64>, i8>
+  sea.br ^h(%m, %p0 : !sea.mem<!sea.addr<64>, i8>, !sea.addr<64>)
+^h(%x: !sea.mem<!sea.addr<64>, i8>, %p: !sea.addr<64>):
+  %r = sea.load %m[%p] : !sea.mem<!sea.addr<64>, i8> -> i8
+  sea.print "r" %r : i8
+  %p1 = sea.addr.add %p, %c1 : !sea.addr<64>, i64
+  %y = sea.store %x[%p1], %k inplace : !sea.mem<!sea.addr<64>, i8>, i8
+  %lim = sea.const 18 : i64
+  %pl = sea.addr.from_int %lim : i64 to !sea.addr<64>
+  %c = sea.addr.cmp ult, %p1, %pl : !sea.addr<64>
+  sea.cond_br %c, ^h(%y, %p1 : !sea.mem<!sea.addr<64>, i8>, !sea.addr<64>), ^e
+^e:
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

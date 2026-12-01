@@ -501,8 +501,12 @@ static IndexParts splitIndex(Value v) {
 /// mod 2^w. With d = (b - a) mod 2^w, the ranges [a, a + L) and [b, b + M)
 /// of the address circle are disjoint iff L <= d and d + M <= 2^w (z3, all
 /// w, for L >= 1, M >= 1; M > 2^w wraps over every unit); an empty write
-/// (M = 0) is disjoint from anything. Any other user: false.
-static bool writesOutside(Operation *u, Value addr, uint64_t units) {
+/// (M = 0) is disjoint from anything. A common root that is not a constant
+/// counts only if \p rootFixed (rootFixedOver): with loops, a consumer may
+/// run in an earlier iteration, where the root had another value. Any other
+/// user: false.
+static bool writesOutside(Operation *u, Value addr, uint64_t units,
+                          bool rootFixed) {
   if (!isa<StoreOp, MemFillOp, MemSetOp, MemMoveOp, MemHavocOp>(u))
     return false;
   // operand 0 of each is the memory it consumes, operand 1 its address
@@ -528,10 +532,35 @@ static bool writesOutside(Operation *u, Value addr, uint64_t units) {
   if (m.isZero())
     return true;
   IndexParts r = splitIndex(addr), x = splitIndex(at);
-  if (r.root != x.root)
+  if (r.root != x.root || (r.root && !rootFixed))
     return false;
   APInt d = (x.off - r.off).zext(bw);
   return d.uge(APInt(bw, units)) && (d + m).ule(APInt::getOneBitSet(bw, w));
+}
+
+/// True if \p root has one value over every run of the consumers of \p mem
+/// that can precede a read of \p mem: its definition properly dominates
+/// \p mem's (each path from \p mem's definition to the read that passes the
+/// root's definition again passes \p mem's again too, since \p mem's
+/// dominates the read). Cheap sufficient tests only, otherwise false: the
+/// op defining \p mem has an index operand with that root (the operand's
+/// definitions dominate the op: always so for ForwardStoredValue, whose
+/// store has the load's address); both in one block, the root first (a
+/// block argument before any op, two arguments at once); the root in the
+/// entry block of a region that holds \p mem's definition.
+static bool rootFixedOver(Value root, Value mem) {
+  Operation *def = mem.getDefiningOp();
+  if (def)
+    for (Value o : def->getOperands())
+      if (isa<AddrType, PtrType>(o.getType()) && splitIndex(o).root == root)
+        return true;
+  Block *rb = root.getParentBlock(), *mb = mem.getParentBlock();
+  if (rb == mb) {
+    if (isa<BlockArgument>(root))
+      return true;
+    return def && root.getDefiningOp()->isBeforeInBlock(def);
+  }
+  return rb->isEntryBlock() && rb->getParent()->isAncestor(mb->getParent());
 }
 
 /// True if an in-place consumer of the memory version \p mem may execute
@@ -549,7 +578,11 @@ static bool writesOutside(Operation *u, Value addr, uint64_t units) {
 /// checked: on a path from them to \p read the buffer came through that
 /// consumer (each path that reaches a block argument enters by an edge
 /// whose branch passes it a version; one that is derived from \p mem is
-/// followed from its own branch). The in-place interpreter reads the current
+/// followed from its own branch). Cost: one backward walk over the blocks
+/// that reach \p read's (on first need), so a fold of each of n loads in a
+/// chain of n blocks costs O(n^2); not cached, a shortcut through dominance
+/// (a block \p read's block dominates cannot reach it in a loop-free
+/// region) is not taken. The in-place interpreter reads the current
 /// buffer, so a read of \p mem after a consumer that wrote its cells sees what
 /// the consumer wrote: the program breaks its Mem-SSA no-clobber claim, which
 /// the replay reports (no-clobber-violated). A fold of such a read would
@@ -571,6 +604,11 @@ static bool mayBeClobberedBefore(Value mem, Operation *read, Value addr,
     }
     return reach->contains(b);
   };
+  // the root of the read's address has one value over the consumers checked
+  const bool rootFixed = [&] {
+    Value root = splitIndex(addr).root;
+    return !root || rootFixedOver(root, mem);
+  }();
   SmallVector<Value> versions{mem};
   llvm::SmallPtrSet<void *, 16> seen{mem.getAsOpaquePointer()};
   auto follow = [&](Value next) {
@@ -601,7 +639,7 @@ static bool mayBeClobberedBefore(Value mem, Operation *read, Value addr,
         follow(*arg);
         continue;
       }
-      if (!writesOutside(u, addr, units))
+      if (!writesOutside(u, addr, units, rootFixed))
         return true;
       follow(u->getResult(0));
     }

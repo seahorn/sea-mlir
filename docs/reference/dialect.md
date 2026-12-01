@@ -1043,7 +1043,12 @@ mem.fill of constant extent whose address is the load's SSA root plus
 a constant offset (addr.add, ptr.add, ptr.index of constants), or a
 constant address when the load's is one too (sea.segment,
 addr.from_int of a constant), with a range disjoint from the load's
-modulo 2^w. Such a consumer's own consumers are checked the same way,
+modulo 2^w. A root that is not a constant counts only if its
+definition properly dominates that of the memory read (so it has one
+value over every run of the consumers that can precede the load; in a
+loop, a consumer may run in an earlier iteration, when the root had
+another value): always so for the store's result, whose store has the
+load's address. Such a consumer's own consumers are checked the same way,
 and so are those of the block argument a branch passes the memory to
 (a branch writes nothing). Otherwise the in-place interpreter would
 read what the consumer wrote, a broken Mem-SSA no-clobber claim that

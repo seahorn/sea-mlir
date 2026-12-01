@@ -254,5 +254,24 @@ sea.program @kept_branch {
   sea.halt
 }
 
+// -----
+!am = !sea.mem<!sea.addr<64>, i8>
+
+// print.mem is a reader: a strong print of the store's result before the
+// load does not keep it.
+// CHECK-LABEL: sea.program @fold_print
+// CHECK-NOT: sea.load
+sea.program @fold_print {
+  %m = sea.mem.nondet "m" [0] : !am
+  %v = sea.nondet "v" [1] : i32
+  %k = sea.nondet "k" [2] : i64
+  %a = sea.addr.from_int %k : i64 to !sea.addr<64>
+  %m1 = sea.store %m[%a], %v inplace : !am, i32
+  sea.print.mem "m" %m1[%a] : !am -> i32
+  %x = sea.load %m1[%a] : !am -> i32
+  sea.print "x" %x : i32
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
