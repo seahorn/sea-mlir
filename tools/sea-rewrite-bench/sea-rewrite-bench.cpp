@@ -50,7 +50,8 @@ static cl::opt<std::string>
     family("family",
            cl::desc("Synthetic family: sum-chain, sum-dag, bytes, bool, ac, "
                     "mixed; the DAG experiment's fan, fan-use, prefix, "
-                    "overlap, enabler, enabler-partial, neutral, users"),
+                    "overlap, enabler, enabler-partial, neutral, users, "
+                    "chain"),
            cl::init(""));
 
 static cl::opt<unsigned> scale("scale", cl::desc("Family size parameter N"),
@@ -145,6 +146,8 @@ FAMILIES (N = --scale):
   neutral    (a + b) + (c + 7) = d and nested ands: no shared sum
   users      a shared sum that dies only if all its users are rewritten
              (equalities over m + n + 6; x + y + 7 flattened into + 5, + 9)
+  chain      a shared nested sum x + (m + 4) under two equalities: pays only
+             with the linear equality at its users (lookahead)
 OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   rwbench.seconds: <median> min= max= first=   (wall, rewrite only)
   rwbench.rule-calls / rules-fired / cache-hits / cache-inserts /
