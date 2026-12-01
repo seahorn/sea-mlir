@@ -262,7 +262,9 @@ as in BTOR2, because:
   where JSON needs a JSON parser with escapes, numbers and nested values;
 - the only text that needs quoting is a name, and one rule (`\"`, `\\`,
   `\xHH`) covers every byte;
-- the file is about half the size of the JSON form of the same nodes.
+- the file is well under half the size of the log's d steps for the same
+  nodes (on the largest dump of the corpus sample, the input file is 38% of
+  them), so a log that refers to its input shrinks by most of its d steps.
 
 JSON's advantage is that the same library reads the log and the files.
 The log's d steps are the same records, so the checker maps a node line to

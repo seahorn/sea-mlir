@@ -926,7 +926,7 @@ def show_sexpr(s):
 
 
 class Checker:
-    def __init__(self, allow_unchecked=(), rules=None, programs=True):
+    def __init__(self, allow_unchecked=(), rules=None, programs=True, closure=True):
         # nodes (by log id), immutable as defined by d
         self.op, self.sort, self.param, self.dargs, self.dline = {}, {}, {}, {}, {}
         self.killed = {}  # id -> line of its x
@@ -954,6 +954,9 @@ class Checker:
         self.machine = None  # the rule file's machine version
         self.derived = set()  # premises a replayed program used
         self.n_prog = {"program": 0, "builtin": 0, "unchecked": 0}
+        # congruence closure of the d steps (off for a term file's nodes:
+        # only their d checks and structure are used)
+        self.closure = closure
 
     # ---- union-find and congruence -------------------------------------
     def find(self, a):
@@ -1131,7 +1134,8 @@ class Checker:
         self.users[n] = {}
         for i, a in enumerate(s.args):
             self.users[a].setdefault(n, []).append(i)
-        self.congruence_add(n)
+        if self.closure:
+            self.congruence_add(n)
         self.n["d"] += 1
 
     def const_array_domain(self, s):
@@ -3028,10 +3032,10 @@ def check(args):
     if terms is not None:
         if "input" not in meta:
             isteps, iroots = read_terms(terms[0], args.input, signatures)
-            ichk = Checker()
+            ichk = Checker(closure=False)
             load_terms(ichk, isteps)
         osteps, oroots = read_terms(terms[1], args.output, signatures)
-        ochk = Checker()
+        ochk = Checker(closure=False)
         load_terms(ochk, osteps)
         chk.step = q
         try:
