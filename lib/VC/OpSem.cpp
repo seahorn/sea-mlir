@@ -630,8 +630,16 @@ Expr SeaOpSem::memLoad(Expr mem, Expr ptr, uint64_t units, OpSemContext &ctx) {
   ptr = accessAddr(mem, ptr, units, /*write=*/false, ctx);
   trailAccess("load", units);
   Expr sel = op::array::select(mem, ptr);
-  if (!seamMode)
+  if (!seamMode) {
+    // a read of a constant memory (sea.mem.const) is its value: the read
+    // axiom, exact and premise-free (seam::constArrayCell; with the
+    // rewriter, row.const-array). Only a read directly over the const
+    // array: a read over stores stays a select (no read-over-write here).
+    if (isOpX<CONST_ARRAY>(mem))
+      if (Expr v = seam::constArrayCell(sel))
+        return v;
     return sel;
+  }
   Expr res = seamRw->rewrite(sel);
   // the selects this load leaves at its own address (--narrow-offsets),
   // with the condition under which it executes (the stride rule's model

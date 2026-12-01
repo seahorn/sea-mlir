@@ -334,11 +334,14 @@ sea.program @main {
   %ge = sea.icmp uge, %i, %c4 : i64
   sea.assume %ge loc("o.c":2:1)
   %v = sea.const 7 : i8
-  %y0 = sea.load %m0[%b] : !m -> i8
+  // a store first: a load of the sea.mem.const itself folds (0), and the
+  // assume of 0 == 0 with it
+  %m0b = sea.store %m0[%a], %z inplace : !m, i8
+  %y0 = sea.load %m0b[%b] : !m -> i8
   %e0 = sea.icmp eq, %y0, %z : i8
   sea.assume %e0 loc("o.c":3:1)
   %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
-  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  %m1 = sea.store %m0b[%p], %v inplace : !m, i8
   %y = sea.load %m1[%b] : !m -> i8
   %e = sea.icmp eq, %y, %v : i8
   sea.assume %e loc("o.c":3:1)

@@ -20,7 +20,9 @@ An oracle checks meaning against an independent reference. Today:
   value, and identities with a nondet operand x fold to the constant or
   to x that z3 proves for every x, a flagged one only if z3 proves its
   promise for every x; constant addresses from segments, addr.add and
-  ptr.index fold in addr.cmp, not when the ptr.index promise breaks).
+  ptr.index fold in addr.cmp, not when the ptr.index promise breaks; a
+  load of a `sea.mem.const` folds to the z3 value of its array reads, or
+  stays where the folder must not fold).
 - `VC/fuzz.test` + `utils/fuzz-vc.py`: VC vs interpreter on random programs
   in BMC form (scalars, and memory: in-place stores and loads with aliasing
   3-bit addresses, address ops, versions merged at joins): z3 and Yices

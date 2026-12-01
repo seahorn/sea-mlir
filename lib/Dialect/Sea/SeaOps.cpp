@@ -171,7 +171,7 @@ void CondBrOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
 static sea::log::Tag logFold("canon.fold", 2,
                              "each fold of the sea canonicalizers (block "
                              "merge, constant assume / assert, load of a "
-                             "stored value)");
+                             "stored value, load of a constant memory)");
 
 static void noteFold(StringRef kind, Location loc) {
   SEA_LOG(logFold, sea::log::Object).msg(kind).at(loc);
@@ -407,6 +407,113 @@ void AssertOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
 void LoadOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
                                          MLIRContext *context) {
   patterns.add<ForwardStoredValue>(context);
+}
+
+/// True if a flagged `sea.ptr.index` (inbounds / nusw / nuw) is on the
+/// address chain of \p v that sea-check-ptr-index follows to assert the
+/// promises at an access (CheckPtrIndex.cpp): a GEP and its base, the base of
+/// a ptr.add / addr.add, both arms of a select. Any other def ends the chain
+/// there as it does in the job.
+static bool mayCarryGepPromise(Value v) {
+  SmallVector<Value> work{v};
+  llvm::SmallPtrSet<Operation *, 16> seen;
+  while (!work.empty()) {
+    Operation *def = work.pop_back_val().getDefiningOp();
+    if (!def || !seen.insert(def).second)
+      continue;
+    if (auto g = dyn_cast<PtrIndexOp>(def)) {
+      if (g.getInbounds() || g.getNusw() || g.getNuw())
+        return true;
+      work.push_back(g.getBase());
+    } else if (isa<PtrAddOp, AddrAddOp>(def)) {
+      work.push_back(def->getOperand(0));
+    } else if (auto s = dyn_cast<SelectOp>(def)) {
+      work.push_back(s.getTrueValue());
+      work.push_back(s.getFalseValue());
+    }
+  }
+  return false;
+}
+
+/// True if a user of the memory version \p mem that may consume its buffer
+/// (any user but a load, is_modified, or memmove reading it as its source
+/// only; every memory update runs `inplace`, and a branch passing \p mem on
+/// hands it to a consumer in a successor) may execute before \p read: it
+/// precedes \p read in its block, or its block reaches \p read's block.
+/// The in-place interpreter reads the current buffer, so a read of \p mem
+/// after such a consumer sees what the consumer wrote: the program breaks
+/// its Mem-SSA no-clobber claim, which the replay reports
+/// (no-clobber-violated). A fold of such a read would hide it.
+static bool mayBeClobberedBefore(Value mem, Operation *read) {
+  Block *rb = read->getBlock();
+  SmallVector<Block *> work;
+  for (OpOperand &use : mem.getUses()) {
+    Operation *u = use.getOwner();
+    if (u == read || isa<LoadOp, IsModifiedOp>(u))
+      continue;
+    if (auto mv = dyn_cast<MemMoveOp>(u))
+      if (mv.getMem() != mem)
+        continue;
+    // a consumer in another region: no order to tell, refuse
+    if (u->getParentRegion() != read->getParentRegion())
+      return true;
+    Block *ub = u->getBlock();
+    if (ub == rb && u->isBeforeInBlock(read))
+      return true;
+    llvm::append_range(work, ub->getSuccessors());
+  }
+  // the blocks a consumer reaches: one walk for all of them
+  llvm::SmallPtrSet<Block *, 32> seen;
+  while (!work.empty()) {
+    Block *b = work.pop_back_val();
+    if (b == rb)
+      return true;
+    if (seen.insert(b).second)
+      llvm::append_range(work, b->getSuccessors());
+  }
+  return false;
+}
+
+/// load(mem.const v, a) -> v ++ ... ++ v: every cell of a `sea.mem.const`
+/// holds v (the interpreter's fill, read for any cell of a data or a shadow
+/// memory), and a load is its cells, little-endian (loadCells, the
+/// interpreter's assembly). Integers only, as ForwardStoredValue. Only an
+/// address-indexed memory of exact or keyed layout: there the interpreter's
+/// load always reads its cells; an abstract load checks memory safety (null,
+/// freed, out of bounds) and a word-layout load its alignment / match, and
+/// a fold would erase the error. A wide load that wraps around the address
+/// space reads the same v from every cell. A constant v: the constant; one
+/// cell (always on a keyed memory): v; several cells of a non-constant v:
+/// not folded (the concatenation is a new op, which a folder cannot make).
+/// The load is an access whose front-end promises the paranoid jobs assert
+/// (sea-check-align: `align`; sea-check-ptr-index: the GEPs on its address
+/// chain); sccp folds before those jobs run, so a load with such a promise
+/// is not folded: `align` above 1, or a flagged ptr.index on the chain
+/// (mayCarryGepPromise). Nor a load an in-place consumer of the root may
+/// precede (mayBeClobberedBefore): the fold would hide the broken
+/// no-clobber claim the replay reports.
+OpFoldResult LoadOp::fold(FoldAdaptor) {
+  auto mc = getMem().getDefiningOp<MemConstOp>();
+  auto type = dyn_cast<IntegerType>(getType());
+  if (!mc || !type || getAlign().value_or(1) > 1 ||
+      mayCarryGepPromise(getAddr()))
+    return {};
+  auto mt = cast<MemType>(getMem().getType());
+  if (isa<PtrType>(mt.getIndex()) || mt.isWordLayout())
+    return {};
+  if (mayBeClobberedBefore(getMem(), getOperation()))
+    return {};
+  const unsigned cw = mt.getCell().getWidth();
+  const unsigned n = type.getWidth() / cw;
+  APInt v;
+  if (matchPattern(mc.getValue(), m_ConstantInt(&v))) {
+    noteFold("load-const-mem", getLoc());
+    return IntegerAttr::get(type, loadCells(SmallVector<APInt>(n, v)));
+  }
+  if (n != 1)
+    return {};
+  noteFold("load-const-mem", getLoc());
+  return mc.getValue();
 }
 
 //===----------------------------------------------------------------------===//

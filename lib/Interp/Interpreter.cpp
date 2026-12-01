@@ -1512,7 +1512,7 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
       ptrs[ld.getResult()] = *cells[0].ptr;
       return success();
     }
-    APInt bits = APInt::getZero(width);
+    SmallVector<APInt, 8> parts;
     bool nullBytes = false; // counted once per load
     for (unsigned i = 0; i < n; ++i) {
       if (cells[i].ptr) {
@@ -1520,16 +1520,17 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
         if (options.addr0IsNull && cells[i].ptr->obj == 0 &&
             cells[i].ptr->off.isZero()) {
           nullBytes = true;
-          continue; // bits stay 0
+          parts.push_back(APInt::getZero(buf.cellWidth));
+          continue;
         }
         error = "load of a pointer cell as an integer: pointers have no "
                 "address before placement";
         return failure();
       }
-      bits.insertBits(cells[i].bits, i * buf.cellWidth);
+      parts.push_back(cells[i].bits);
     }
     result.addr0IsNullUses += nullBytes;
-    define(ld.getResult(), bits);
+    define(ld.getResult(), loadCells(parts));
     if (trackProv && cells[0].prov) {
       bool whole = true;
       for (unsigned i = 1; i < n; ++i)

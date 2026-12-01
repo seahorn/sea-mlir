@@ -62,6 +62,12 @@ std::optional<llvm::StringRef>
 brokenPtrIndexPromise(mlir::Operation *op, std::optional<llvm::APInt> base,
                       llvm::ArrayRef<llvm::APInt> indices);
 
+/// The value of a `sea.load` of the cells \p cells (all of one width), read
+/// from its address on: little-endian, the first cell holds the low bits.
+/// The interpreter assembles every integer load with it; the load folder
+/// (a load of a `sea.mem.const`) too.
+llvm::APInt loadCells(llvm::ArrayRef<llvm::APInt> cells);
+
 /// The trip count of one dimension of a `sea.box.all` (docs/design/BoxAll.md):
 /// the number of indices lo, lo + step, ... below ub, unsigned: 0 if
 /// ub <=u lo, else (ub - lo - 1) /u step + 1 (no wrap; step >= 1). All

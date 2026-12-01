@@ -42,10 +42,14 @@
 // VCZERO-NOT: assume.ptr-meta-intact
 // VCZERO: result: unsat
 // The harness is vacuous past the assume: the reach probe finds the assert
-// unreachable.
+// unreachable. The size companion is a load of the zero root
+// (sea.mem.const 0), folded to 0 by the lowering, so the assume is
+// constant false (fold.assume-false) and the assert unreachable by the CFG.
 // REACH: [fat.ptr-load-unwritten]
+// REACH: [fold.assume-false]
 // REACH: vc.ptr-load-unwritten: 1
-// REACH: reach: root.mlir:15:3 unreachable op=sea.assert
+// REACH: vc.statically-safe:
+// REACH: unreachable op=sea.assert reason=cfg
 //
 // root2: the same load without the assume: the bounds check fails in both
 // modes; with zero, by size 0 and without ptr-meta-intact.

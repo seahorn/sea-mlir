@@ -290,6 +290,17 @@ std::optional<StringRef> brokenPtrIndexPromise(Operation *op,
   return std::nullopt;
 }
 
+APInt loadCells(ArrayRef<APInt> cells) {
+  assert(!cells.empty() && "a load reads at least one cell");
+  const unsigned cw = cells.front().getBitWidth();
+  APInt bits = APInt::getZero(cw * cells.size());
+  for (auto [i, c] : llvm::enumerate(cells)) {
+    assert(c.getBitWidth() == cw && "cells of one width");
+    bits.insertBits(c, i * cw);
+  }
+  return bits;
+}
+
 APInt boxTripCount(const APInt &lo, const APInt &step, const APInt &ub) {
   if (ub.ule(lo))
     return APInt::getZero(ub.getBitWidth());
