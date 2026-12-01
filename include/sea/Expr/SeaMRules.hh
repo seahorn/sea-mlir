@@ -808,7 +808,7 @@ public:
   /// (exactly one addend a registered base or a node) is the node it
   /// equals, base + sum x_k * s_k + c (a product by a numeral is the pair
   /// (x, s), any other addend (x, 1), numerals into c), so a flat sum
-  /// (ptrindex.unflagged-flat, a ptr.add) and a node at the same address
+  /// (the bvadd an erased ptr.add node reads as) and a node at the same address
   /// are equated (string_new_from_string: `obj + 8` and the inbounds
   /// node(obj, c = 8), the S2b gate). Any other sum as it is.
   Expr canonSum(const Expr &e) const {
@@ -6660,8 +6660,26 @@ public:
   /// stays as it is (the boundary expansion defines it).
   /// Called with memory rules and with simplify alone (sea-vc --simplify):
   /// the rule needs neither objects nor premises.
+  /// A v with a pointer marker below it (sea.mem.const of sea.addr.to_bits p:
+  /// PTR_TO_BITS p, ADDR, PTR_FROM_*) is refused (row.const-array-ptr-
+  /// refused): the read would hand a later pointer load the provenance of p
+  /// (ptr.load-resolve sees through PTR_TO_BITS), while the load's metadata
+  /// companions come from the root. A v with no marker is a plain bit-vector
+  /// term (a pointer enters a bit-vector only through a marker).
   RewriteResult constRead(const Expr &exp) {
     const Expr v = exp->arg(0)->arg(1);
+    {
+      bool marker = false;
+      std::vector<Expr> seen;
+      expr::filter(
+          v, [&](Expr e) { return op::ptr::isMarker(e); },
+          std::back_inserter(seen));
+      marker = !seen.empty();
+      if (marker) {
+        m_stats.count("row.const-array-ptr-refused");
+        return {exp, RWStatus::RW_DONE};
+      }
+    }
     if (isOpX<SELECT>(exp)) {
       m_stats.count("row.const-array");
       return {v, RWStatus::RW_DONE};

@@ -2437,14 +2437,42 @@ void testConstRead() {
   F.expect("const-array", F.sel(ca, F.p), k, {"row.const-array"});
   // a value that is a term; an ite address (no prune, no premise)
   Expr cz = op::array::constArray(F.ptrSort, F.z);
-  F.expect("const-array-term", F.sel(cz, mk<ITE>(F.a, F.p, F.q)), F.z,
-           {"row.const-array"});
+  {
+    Expr in = F.sel(cz, mk<ITE>(F.a, F.p, F.q));
+    F.expect("const-array-term", in, F.z, {"row.const-array"});
+    RewriteStats st;
+    F.rewrite(in, P1(), st);
+    CHECK(st.get("premise.a-sep") + st.get("premise.a-null") +
+                  st.get("premise.a-nowrap") ==
+              0,
+          "const-array-term: a premise was counted");
+  }
   // simplify alone (sea-vc --simplify: memory rules off)
   SeaMOptions simp = P1();
   simp.memoryRules = false;
   simp.simplify = true;
   F.expect("const-array-simplify", F.sel(ca, F.p), k, {"row.const-array"},
            false, simp);
+  // a value with a pointer marker (sea.mem.const of sea.addr.to_bits p) is
+  // refused: the pointer load of it must not resolve to p
+  {
+    Expr cb = op::array::constArray(F.ptrSort, mk<PTR_TO_BITS>(F.p));
+    Expr in = mk<PTR_FROM_BITS>(F.sel(cb, F.q));
+    for (bool simpOnly : {false, true}) {
+      SeaMOptions o = P1();
+      if (simpOnly) {
+        o.memoryRules = false;
+        o.simplify = true;
+      }
+      RewriteStats st;
+      Expr out = F.rewrite(in, o, st);
+      CHECK(st.get("row.const-array") == 0 &&
+                st.get("row.const-array-ptr-refused") > 0 &&
+                st.get("ptr.load-resolve") == 0,
+            "const-array of pointer bits: folded " << str(out));
+      CHECK(out != F.p, "const-array of pointer bits: resolved to p");
+    }
+  }
   // below a store: the read past the store reaches the const array, and no
   // select over it is left
   {
@@ -2457,6 +2485,10 @@ void testConstRead() {
         std::back_inserter(left));
     CHECK(left.empty(), "store over const-array: " << str(out));
     CHECK(st.get("row.const-array") > 0, "store over const-array: no fold");
+    CHECK(st.get("premise.a-sep") + st.get("premise.a-null") +
+                  st.get("premise.a-nowrap") ==
+              0,
+          "store over const-array: a premise was counted");
     CHECK(F.equivalent(in, out, false), "store over const-array: unsound");
   }
   // wide reads of a byte memory: v repeated, little endian
@@ -2479,6 +2511,7 @@ void testConstRead() {
   ExprVector four(4, v8);
   wide("wide-const-term", v8, mknary<BCONCAT>(four.begin(), four.end()), P1());
   SeaMOptions seamSimp = P1();
+  seamSimp.memoryRules = false;
   seamSimp.simplify = true;
   wide("wide-const-term-simplify", v8,
        mknary<BCONCAT>(four.begin(), four.end()), seamSimp);
