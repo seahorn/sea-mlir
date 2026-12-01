@@ -136,7 +136,11 @@ a decision that is not at an access (a compare operand of ROW, an
   at its address, provenance its object, and keeping either branch would
   change the ite's provenance; no sea-vc input is known to build such a
   sum: under `--seam` every pointer addition is a node, and `--mem=lambda`
-  has no pointer sort) and every access term of t (select,
+  has no pointer sort), also below the root: t and e have one canonical
+  form without that equation (`canonKeepSums`), so that
+  `ite(c2, node(b, k), X)` and `ite(c2, b + k, X)`, X a loaded pointer,
+  stay an ite although both have provenance Unknown (keeping the first
+  would give the leaf `b + k` the view b), and every access term of t (select,
   store, wselect, wstore, store-map, mset, mcopy, mhavoc, mfill,
   `IS_OVERLAP`, also inside node indices and store-map entries) occurs in e
   and no ite, and, or or implication in e has an access below it (then the
@@ -144,7 +148,8 @@ a decision that is not at an access (a compare operand of ROW, an
   bytes included), and the promises agree (`samePromise`). Equal erased
   forms are not enough: `b + to_int(c)` and `c + to_int(b)` are one value
   in two objects. Counted `ite.same-prov-refused` (one canonical form, two
-  provenances), `ite.same-access-refused` (one canonical form,
+  provenances), `ite.same-prov-nested-refused` (one provenance at the
+  root, two below it), `ite.same-access-refused` (one canonical form,
   the access test fails) and `ite.same-erase-refused` (equal erased forms
   only).
 

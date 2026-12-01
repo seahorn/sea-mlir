@@ -777,50 +777,69 @@ public:
   /// innermost pointer operand; the erased forms of sameAddr's fallback do
   /// not), not equal provenances (canonSum's plain sum is Unknown to prov,
   /// the node its object), not equal promises and not the same accesses:
-  /// ite.same keeps a branch only when the provenances agree (prov), the
-  /// promises do (samePromise) and the accesses do (sameAccesses).
+  /// ite.same keeps a branch only when the provenances agree (prov, and
+  /// canonKeepSums below the root), the promises do (samePromise) and the
+  /// accesses do (sameAccesses).
   /// Memoized over the rewriter's life; iterative (memory chains are deep).
-  Expr canon(const Expr &e) const {
+  Expr canon(const Expr &e) const { return canonWith(e, false); }
+
+  /// canon without canonSum's one equation of a sum with a node: a bvadd
+  /// of one pointer and integers is the canonical node of its address
+  /// wrapped in a bvadd with 0, a term no node and no other sum's form
+  /// equals. Equal forms then have one provenance at every position, not
+  /// only at the root: canon keeps every ite, marker and node chain's
+  /// innermost pointer operand, so only canonSum gives a term of
+  /// provenance Unknown the form of one of provenance Obj (ite.same).
+  /// Memoized apart from canon.
+  Expr canonKeepSums(const Expr &e) const { return canonWith(e, true); }
+
+  Expr canonWith(const Expr &e, bool keepSums) const {
     if (e->arity() == 0)
       return e;
-    auto known = m_canonMemo.find(e.get());
-    if (known != m_canonMemo.end())
+    auto &memo = keepSums ? m_canonSumMemo : m_canonMemo;
+    auto known = memo.find(e.get());
+    if (known != memo.end())
       return known->second;
     llvm::SmallVector<std::pair<Expr, bool>, 32> stack;
     stack.push_back({e, false});
     while (!stack.empty()) {
       auto [p, expanded] = stack.back();
       stack.pop_back();
-      if (m_canonMemo.count(p.get()))
+      if (memo.count(p.get()))
         continue;
       if (p->arity() == 0) {
         m_canonPin.push_back(p);
-        m_canonMemo.emplace(p.get(), p);
+        memo.emplace(p.get(), p);
         continue;
       }
       if (!expanded) {
         stack.push_back({p, true});
         for (size_t i = 0; i < p->arity(); ++i)
-          if (!m_canonMemo.count(p->arg(i)))
+          if (!memo.count(p->arg(i)))
             stack.push_back({p->arg(i), false});
         continue;
       }
       ExprVector kids;
       bool changed = false;
       for (size_t i = 0; i < p->arity(); ++i) {
-        kids.push_back(m_canonMemo.find(p->arg(i))->second);
+        kids.push_back(memo.find(p->arg(i))->second);
         changed = changed || kids.back() != p->arg(i);
       }
       Expr res = changed ? p->efac().mkNary(p->op(), kids) : p;
       if (op::ptr::isPtrIndex(res))
         res = canonNode(res);
-      else if (isOpX<BADD>(res))
-        res = canonSum(res);
+      else if (isOpX<BADD>(res)) {
+        Expr node = canonSum(res);
+        // keepSums: the sum's node, marked as a sum (provenance Unknown)
+        if (keepSums && node != res)
+          node = mk<BADD>(node, num(0, std::max(1u, widthOf(node))));
+        res = node;
+      }
       m_canonPin.push_back(p);
       m_canonPin.push_back(res);
-      m_canonMemo.emplace(p.get(), res);
+      memo.emplace(p.get(), res);
     }
-    return m_canonMemo.find(e.get())->second;
+    return memo.find(e.get())->second;
   }
 
   /// canon of a bvadd whose kids are canonical: a pointer plus integers
@@ -5500,9 +5519,11 @@ public:
   ///     sameAddr), kept as one branch only when that drops no path's
   ///     promise (samePromise), the two branches have one provenance (prov:
   ///     canon equates a plain sum, Unknown, with the node at its address,
-  ///     Obj b) and the kept branch makes no access the other does not
-  ///     make unguarded (sameAccesses); otherwise the ite stays
-  ///     (ite.same-promise-kept, ite.same-prov-refused,
+  ///     Obj b), also at every position below the root (canonKeepSums:
+  ///     one form without that equation) and the kept branch makes no
+  ///     access the other does not make unguarded (sameAccesses);
+  ///     otherwise the ite stays (ite.same-promise-kept,
+  ///     ite.same-prov-refused, ite.same-prov-nested-refused,
   ///     ite.same-access-refused, ite.same-erase-refused).
   ///   ite(c, true, false) ~> c: RW_DONE.
   ///   ite(c, false, true) ~> !c: RW_1: `!` at level 0 over the normal kid c
@@ -5534,6 +5555,12 @@ public:
         // (Obj): keeping either branch would change the ite's provenance
         // (a gain from Unknown to Obj, or a loss)
         ++m_stats.rules["ite.same-prov-refused"]; // bookkeeping: ite stays
+      } else if (t != e && canonKeepSums(t) != canonKeepSums(e)) {
+        // the same below the root: one canonical form only through a sum
+        // equated with a node inside t or e (ite(c2, node(b, k), X) and
+        // ite(c2, b + k, X), X a loaded pointer: both Unknown at the root,
+        // but keeping the first gives the leaf b + k the view b)
+        ++m_stats.rules["ite.same-prov-nested-refused"]; // bookkeeping
       } else if (t != e && !sameAccesses(keep, keep == t ? e : t)) {
         ++m_stats.rules["ite.same-access-refused"]; // bookkeeping
       } else {
@@ -6912,6 +6939,8 @@ private:
   /// loadResolveLeaves splits a load on)
   ExprSet m_leafConds;
   mutable std::vector<Expr> m_canonPin;
+  /// canonKeepSums' memo (keys and values pinned in m_canonPin)
+  mutable std::unordered_map<ENode *, Expr> m_canonSumMemo;
   /// decidePair's memo: (a, b, diffBase, shadow) -> answer and reasons;
   /// the keys pinned
   struct PairMemo {

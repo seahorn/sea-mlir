@@ -2127,6 +2127,46 @@ void testProvGuard() {
             "ite.same-prov: the ite stays: " << str(r.exp));
     }
   }
+  // the same below the root: t = ite(b, node, X), e = ite(b, sum, X), X a
+  // loaded pointer (Unknown). prov(t) = prov(e) = Unknown and one canonical
+  // form, but keeping t gives the leaf sum o1's provenance on the path
+  // where the outer condition is false and b holds: the ite stays. A node
+  // chain in place of the sum (one provenance at every position) is kept
+  {
+    Expr n =
+        op::ptr::ptrIndex(op::PtrOpKind::PTR_INDEX, F.o1, {{F.x, 4}}, 0, 0);
+    Expr sum = mk<BADD>(F.o1, mk<BMUL>(F.x, F.num(4)));
+    Expr X = mk<PTR_FROM_BITS>(F.y);
+    Expr tn = mk<ITE>(F.b, n, X), ts = mk<ITE>(F.b, sum, X);
+    {
+      RewriteStats st0;
+      seam::Rules R(F.efac, F.reg, st0, opts);
+      CHECK(R.canon(tn) == R.canon(ts) && R.prov(tn) == R.prov(ts) &&
+                R.prov(tn).kind == K::Unknown,
+            "ite.same-prov-nested: one canonical form, one root provenance");
+    }
+    for (bool flip : {false, true}) {
+      RewriteStats st;
+      seam::Rules R(F.efac, F.reg, st, opts);
+      Expr in = flip ? mk<ITE>(F.a, ts, tn) : mk<ITE>(F.a, tn, ts);
+      RewriteResult r = R.ite(in);
+      CHECK(r.exp == in && st.get("ite.same") == 0 &&
+                st.get("ite.same-prov-nested-refused") == 1,
+            "ite.same-prov-nested: the ite stays: " << str(r.exp));
+    }
+    Expr inner =
+        op::ptr::ptrIndex(op::PtrOpKind::PTR_INDEX, F.o1, {{F.x, 4}}, 0, 0);
+    Expr chain = op::ptr::ptrIndex(op::PtrOpKind::PTR_INDEX, inner, {}, 8, 0);
+    Expr flat =
+        op::ptr::ptrIndex(op::PtrOpKind::PTR_INDEX, F.o1, {{F.x, 4}}, 8, 0);
+    Expr tc = mk<ITE>(F.b, chain, X), tf = mk<ITE>(F.b, flat, X);
+    RewriteStats st;
+    seam::Rules R(F.efac, F.reg, st, opts);
+    RewriteResult r = R.ite(mk<ITE>(F.a, tc, tf));
+    CHECK(st.get("ite.same") == 1 &&
+              st.get("ite.same-prov-nested-refused") == 0,
+          "ite.same-prov-nested: a node chain is kept: " << str(r.exp));
+  }
 }
 
 /// PTR_SEGMENT (docs/design/PtrSegment.md, steps 1 and 2): the term, its
