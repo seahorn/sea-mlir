@@ -136,12 +136,12 @@ a decision that is not at an access (a compare operand of ROW, an
   at its address, provenance its object, and keeping either branch would
   change the ite's provenance; no sea-vc input is known to build such a
   sum: under `--seam` every pointer addition is a node, and `--mem=lambda`
-  has no pointer sort), also below the root: t and e have one canonical
-  form without that equation (`canonKeepSums`), so that
+  has no pointer sort). The same holds below the root: t and e have one
+  canonical form without that equation (`canonKeepSums`), so that
   `ite(c2, node(b, k), X)` and `ite(c2, b + k, X)`, X a loaded pointer,
   stay an ite although both have provenance Unknown (keeping the first
-  would give the leaf `b + k` the view b), and every access term of t (select,
-  store, wselect, wstore, store-map, mset, mcopy, mhavoc, mfill,
+  would give the leaf `b + k` the view b). Also, every access term of t
+  (select, store, wselect, wstore, store-map, mset, mcopy, mhavoc, mfill,
   `IS_OVERLAP`, also inside node indices and store-map entries) occurs in e
   and no ite, and, or or implication in e has an access below it (then the
   kept branch makes no access the other path does not make, at every sort,

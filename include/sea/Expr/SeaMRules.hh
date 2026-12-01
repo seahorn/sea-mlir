@@ -785,11 +785,12 @@ public:
 
   /// canon without canonSum's one equation of a sum with a node: a bvadd
   /// of one pointer and integers is the canonical node of its address
-  /// wrapped in a bvadd with 0, a term no node and no other sum's form
-  /// equals. Equal forms then have one provenance at every position, not
-  /// only at the root: canon keeps every ite, marker and node chain's
-  /// innermost pointer operand, so only canonSum gives a term of
-  /// provenance Unknown the form of one of provenance Obj (ite.same).
+  /// wrapped in a bvadd with 0, a term no node equals (two sums may share
+  /// it: both have provenance Unknown). Equal forms then have one
+  /// provenance at every position, not only at the root: canon keeps every
+  /// ite, marker and node chain's innermost pointer operand, so only
+  /// canonSum gives a term of provenance Unknown the form of one of
+  /// provenance Obj (ite.same).
   /// Memoized apart from canon.
   Expr canonKeepSums(const Expr &e) const { return canonWith(e, true); }
 
