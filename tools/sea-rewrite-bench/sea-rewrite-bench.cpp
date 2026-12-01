@@ -92,6 +92,12 @@ static cl::opt<bool> arenaNoFanoutRevisit(
              "\"Revisiting rejected candidates\")"),
     cl::init(false));
 
+static cl::opt<bool> arenaNoLookahead(
+    "arena-no-lookahead",
+    cl::desc("With --arena: cost every step alone, without the follow-ups "
+             "its rule enables (docs/design/Arena.md, \"Lookahead\")"),
+    cl::init(false));
+
 static cl::opt<std::string> arenaTies(
     "arena-ties",
     cl::desc("With --arena-policy=dag: the queue's order among nodes of one "
@@ -164,7 +170,8 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
     shared-sums= max-arity= cost=   (the roots' cones; cost: adderCost)
   --arena-policy=port|dag|reject: the arena's scheduler; dag and
     --arena-check-gain add arena.costed / rule-rejected / rule-tie /
-    rule-negative / rule-no-drop / group-fired / estimate / probes / revisits lines
+    rule-negative / rule-no-drop / group-fired / estimate / probes / revisits /
+    lookahead lines
     (rule-no-drop: costed candidates whose step does not lower the
     termination potential, bound ones not counted; group-fired: <group
     rule> <groups committed>; estimate: <rule> estimated= bound=
@@ -175,9 +182,15 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
     build; docs/design/Arena.md, "Dry-run estimators"; revisits: nodes
     woken because a node a rejected candidate would make came into
     existence; fanout=: because a fanout its costing read changed so that
-    its view may differ)
+    its view may differ; lookahead: ran= admitted= chosen= follow-ups=
+    fanout=, joint costings of a step rejected alone with the follow-ups
+    its rule enables, joint steps admitted, committed, their follow-up
+    firings, follow-ups not costed because they read a fanout;
+    lookahead-rule: <rule> <joint steps committed>; docs/design/Arena.md,
+    "Lookahead")
   --arena-no-revisit: do not wake the nodes of rejected candidates
   --arena-no-fanout-revisit: do not wake them on a fanout change either
+  --arena-no-lookahead: cost every step alone (no follow-ups)
   --arena-ties=id|term: the dag queue's order among nodes of one rank
   --arena-log=<p>: <p>.log, <p>.in.smt2, <p>.out.smt2, <p>.rules.json; check
     with utils/arena-check.py <p>.log --input <p>.in.smt2 --output
@@ -239,6 +252,7 @@ int main(int argc, char **argv) {
   expr::arena::rw::SchedTuning tune;
   tune.revisit = !arenaNoRevisit;
   tune.fanoutRevisit = !arenaNoFanoutRevisit;
+  tune.lookahead = !arenaNoLookahead;
   if (!expr::arena::rw::parseTies(arenaTies, tune.ties))
     return fail("unknown --arena-ties '" + arenaTies + "'");
   if (arenaCompare) {

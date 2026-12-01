@@ -1267,6 +1267,13 @@ static cl::opt<bool> arenaNoFanoutRevisit(
              "(docs/design/Arena.md, \"Revisiting rejected candidates\")"),
     cl::init(false));
 
+static cl::opt<bool> arenaNoLookahead(
+    "x-arena-no-lookahead", cl::Hidden,
+    cl::desc("With --x-arena-compare: cost every step alone, without the "
+             "follow-ups its rule enables (docs/design/Arena.md, "
+             "\"Lookahead\")"),
+    cl::init(false));
+
 static cl::opt<std::string> arenaTies(
     "x-arena-ties", cl::Hidden,
     cl::desc("With --x-arena-compare --x-arena-policy=dag: the queue's order "
@@ -4413,6 +4420,7 @@ OUTPUT (stdout, `key: value` lines):
                                   order-cascade|differ; --x-arena-policy=
                                   port|dag|reject; --x-arena-no-revisit,
                                   --x-arena-no-fanout-revisit,
+                                  --x-arena-no-lookahead,
                                   --x-arena-ties=id|term: the dag
                                   scheduler switches; arena.rows: total=
                                   live= killed= edges=, the arena's table
@@ -9531,6 +9539,7 @@ int main(int argc, char **argv) {
     expr::arena::rw::SchedTuning arenaTune;
     arenaTune.revisit = !arenaNoRevisit;
     arenaTune.fanoutRevisit = !arenaNoFanoutRevisit;
+    arenaTune.lookahead = !arenaNoLookahead;
     if (!expr::arena::rw::parseTies(arenaTies, arenaTune.ties))
       return fail("--x-arena-ties: unknown order '" + arenaTies + "'");
     if (arenaCompare) {
@@ -9547,9 +9556,11 @@ int main(int argc, char **argv) {
       return fail("--x-arena-policy needs --x-arena-compare");
     } else if (arenaNoRevisit.getNumOccurrences() ||
                arenaNoFanoutRevisit.getNumOccurrences() ||
+               arenaNoLookahead.getNumOccurrences() ||
                arenaTies.getNumOccurrences()) {
-      return fail("--x-arena-no-revisit, --x-arena-no-fanout-revisit and "
-                  "--x-arena-ties need --x-arena-compare");
+      return fail("--x-arena-no-revisit, --x-arena-no-fanout-revisit, "
+                  "--x-arena-no-lookahead and --x-arena-ties need "
+                  "--x-arena-compare");
     }
     // canonical linear forms (the last encoding step of the query; exact,
     // docs/design/CanonicalSums.md)

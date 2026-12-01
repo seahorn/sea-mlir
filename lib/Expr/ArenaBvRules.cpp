@@ -1455,6 +1455,32 @@ RuleSet makeBvSliceDag() {
     r.needsHashcons = true;
     T.rs.rules.push_back(std::move(r));
   }
+  // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,
+  // where the port takes the follow-ups that pay for a step rejected alone.
+  // A first choice from the runs where the DAG-aware cost is above the
+  // port's; untuned.
+  auto enable = [&](const char *name, EnableAt at,
+                    std::vector<std::string> rules) {
+    bool found = false;
+    for (RuleDef &r : T.rs.rules)
+      if (r.name == name) {
+        Enable e;
+        e.at = at;
+        e.rules = rules;
+        r.enables.push_back(std::move(e));
+        found = true;
+      }
+    if (!found)
+      fatalArena("rule", std::string("enables for no rule ") + name);
+  };
+  // a flattened shared sum: the equations over it cancel through its terms
+  enable("add.normalize", EnableAt::Users, {"bv.eq.linear"});
+  // ite(c, x, ite(d, x, y)) -> ite(c or d, x, y): an equation of the ite
+  // with x decides that arm
+  enable("bv.ite-merge", EnableAt::Users, {"cmp.ite-push"});
+  // the compare tree of decided leaves: ite(c, true, e) and the like
+  enable("cmp.ite-push", EnableAt::Result,
+         {"ite.true", "ite.false", "ite.same", "ite.bool", "bool.ite-and-or"});
   T.rs.finish();
   return std::move(T.rs);
 }

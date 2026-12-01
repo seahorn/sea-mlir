@@ -158,8 +158,34 @@ inline Expr users(Builder &b, unsigned n) {
   return b.conj(facts);
 }
 
+/// F7 chain (docs/design/Arena.md, "Lookahead"): N copies of a nested sum
+/// s = x + (m + 4), with m + 4 shared (an opaque root uses it), used by
+/// eq(y + 2, s) and eq(v + 5, s); x + m, y - 2 and v + 1 exist (opaque
+/// roots). Flattening s alone makes x + m + 4 and keeps m + 4 (gain -w);
+/// followed by the linear equality at both users, which then cancel the
+/// constants into the existing sums, s and the users' sums die.
+inline Expr chain(Builder &b, unsigned n) {
+  ExprVector facts;
+  Expr z = b.bv("z", 32);
+  auto num = [&](unsigned v) { return b.num(v, 32); };
+  for (unsigned i = 0; i < n; ++i) {
+    Expr m = b.bv(ix("m", i), 32), x = b.bv(ix("x", i), 32),
+         y = b.bv(ix("y", i), 32), v = b.bv(ix("v", i), 32);
+    Expr k = mk<BADD>(m, num(4));
+    Expr s = mk<BADD>(x, k);
+    facts.push_back(mk<BULT>(k, z));
+    facts.push_back(mk<EQ>(mk<BADD>(y, num(2)), s));
+    facts.push_back(mk<EQ>(mk<BADD>(v, num(5)), s));
+    facts.push_back(mk<BULT>(mk<BADD>(x, m), z));
+    facts.push_back(mk<BULT>(mk<BADD>(y, num(0xfffffffe)), z));
+    facts.push_back(mk<BULT>(mk<BADD>(v, num(1)), z));
+  }
+  return b.conj(facts);
+}
+
 /// The family \p name at scale \p n, or null for an unknown name: fan,
-/// fan-use, prefix, overlap, enabler, enabler-partial, neutral, users.
+/// fan-use, prefix, overlap, enabler, enabler-partial, neutral, users,
+/// chain.
 inline Expr make(ExprFactory &efac, const std::string &name, unsigned n) {
   Builder b(efac);
   if (name == "fan")
@@ -178,6 +204,8 @@ inline Expr make(ExprFactory &efac, const std::string &name, unsigned n) {
     return neutral(b, n);
   if (name == "users")
     return users(b, n);
+  if (name == "chain")
+    return chain(b, n);
   return Expr();
 }
 

@@ -129,6 +129,10 @@ bool estimateProgram(Machine &M, const RuleDef &r, Candidate &c, NodeId &out,
 bool estimateBuiltin(Machine &M, const RuleDef &r, Candidate &c, NodeId &out,
                      const char *&label);
 
+/// Lookahead (Rewriter::setLookahead) when none is asked for: the one line
+/// that sets the default (docs/design/Arena.md, "Lookahead").
+constexpr bool kDefaultLookahead = true;
+
 /// Budgets of a rewriting run, as counters (never time). Exhaustion means
 /// reject (preserve): the input stays as it is.
 struct Budgets {
@@ -141,6 +145,14 @@ struct Budgets {
   unsigned groupUsers = 64;
   /// mffc.users: a group whose build makes more nodes is dropped
   unsigned groupNodes = 4096;
+  /// lookahead (docs/design/Arena.md, "Lookahead"): follow-up firings
+  /// costed with one step; the chain stops there
+  unsigned lookaheadSteps = 16;
+  /// lookahead: a root with more users follows no rule at its users
+  unsigned lookaheadUsers = 64;
+  /// lookahead: nodes walked per user to check that the root occurs in the
+  /// user's cone only as its argument; over it, the user is left out
+  unsigned lookaheadWalk = 4096;
 };
 
 /// A multi-root rule (docs/design/Arena.md, "P4a: DAG-aware scheduler"):
@@ -175,6 +187,21 @@ enum class ArgPre : uint8_t {
 const char *gateName(Gate g);
 const char *argPreName(ArgPre p);
 
+/// Where the follow-up rules of a step apply (docs/design/Arena.md,
+/// "Lookahead"): at the step's replacement (a node the step made), or at
+/// the users of the step's root, each rebuilt over the replacement.
+enum class EnableAt : uint8_t { Result, Users };
+/// A rule's declaration of the rules a step of it enables: the engine
+/// costs a step that the policy rejects alone together with these
+/// follow-ups (the first of them, in table order, that changes the
+/// target), and the follow-ups' own declarations at their results, within
+/// Budgets::lookaheadSteps. Search side only: not in the rule file.
+struct Enable {
+  EnableAt at = EnableAt::Result;
+  std::vector<std::string> rules; ///< by name: every rule of that name
+  std::vector<unsigned> ids;      ///< resolved by RuleSet::finish
+};
+
 struct RuleDef {
   std::string name; ///< log label (a builtin may use one of labels)
   Op root;
@@ -193,6 +220,9 @@ struct RuleDef {
   /// building it in a speculation (the shadow build). Search side only: not
   /// in the rule file.
   EstimateFn estimate = nullptr;
+  /// the follow-up rules a step of this rule enables (lookahead); empty:
+  /// a step is costed alone
+  std::vector<Enable> enables;
   std::string builtinName;         ///< its name in the rule file
   std::vector<std::string> labels; ///< a builtin's labels (name first)
   // schedule facts
@@ -491,6 +521,15 @@ public:
   }
   /// the fanout of an arena node (recorded in a dry run's reads)
   uint32_t fanoutOf(NodeId n);
+  /// Lookahead: while on, a fanout read (fanoutOf) is noted. A follow-up is
+  /// built over nodes whose fanout is not the one its commit sees (a
+  /// tentative replacement has no users yet), so one that reads a fanout
+  /// is not costed.
+  void setFanoutGuard(bool on) {
+    m_fanGuard = on;
+    m_fanRead = false;
+  }
+  bool fanoutRead() const { return m_fanRead; }
   /// orderLess, also when a side is planned: a planned node's term key and
   /// shallow comparison are computed from its parts (Arena::termKeyOfParts);
   /// gives up the dry run where termLess would compare structure (equal
@@ -522,6 +561,7 @@ private:
   bool m_build = false; ///< build mode: pick reads the advice
   size_t m_advPos = 0;
   bool m_dry = false, m_dryFail = false;
+  bool m_fanGuard = false, m_fanRead = false;
   std::vector<PlanNode> m_plan;
   DryReads *m_reads = nullptr;
   bool exec(size_t pc);
@@ -573,6 +613,14 @@ struct RewriteStats {
   /// nodes woken because the fanout of a node their last try's view read
   /// left the range in which that view stays the same (same section)
   uint64_t fanoutRevisits = 0;
+  /// lookahead (docs/design/Arena.md, "Lookahead"): joint costings of a
+  /// step the policy rejected alone and its follow-ups; joint steps
+  /// admitted; joint steps committed (a decision the step alone would not
+  /// have taken), by the step's rule; their follow-up firings; follow-ups
+  /// not costed because they read a fanout
+  uint64_t lookaheadRan = 0, lookaheadAdmitted = 0, lookaheadChosen = 0,
+           lookaheadFollowUps = 0, lookaheadFanout = 0;
+  std::map<std::string, uint64_t> perRuleLookahead;
   uint64_t estimateChecks = 0; ///< estimates a check mode compared
   uint64_t overBudget = 0;     ///< candidates or groups a budget dropped
   uint64_t gainChecks = 0;     ///< firings whose gain a whole recount checked
@@ -717,6 +765,9 @@ struct CandidateView {
   uint32_t rank = 0;    ///< of the first root
   uint64_t termKey = 0; ///< of the first root (Arena::termKey)
   unsigned roots = 1;   ///< > 1: a group
+  /// > 0: a joint view (lookahead): the step and this many follow-up
+  /// firings, costed together; roots > 1 if some are at the root's users
+  unsigned followUps = 0;
 };
 
 /// Scheduling: which node is tried next, which candidates in which order,
@@ -930,6 +981,11 @@ public:
   /// not woken when a fanout their costing read changes (as before; tests
   /// compare)
   void setFanoutRevisit(bool b) { m_fanoutRevisit = b; }
+  /// Off: a step is costed alone; the rules' enables are not read (as
+  /// before; tests compare). On: a step the policy rejects alone is costed
+  /// together with the follow-ups its rule enables (docs/design/Arena.md,
+  /// "Lookahead")
+  void setLookahead(bool b) { m_lookahead = b; }
   void run();
   const RewriteStats &stats() const { return m_stats; }
   /// mffc.users: per shared sum, the users' candidates that drop uses of
@@ -970,6 +1026,38 @@ private:
   bool m_revisit = true;
   bool m_fanoutRevisit = true;
   bool m_estimates = true;
+  bool m_lookahead = kDefaultLookahead;
+  /// a joint step of lookahead: the step, then each follow-up, from its
+  /// target: the result of an earlier step (from >= 0), the candidate's
+  /// root (step 0: from = kRoot) or a user of the root (kUser), patched by
+  /// the root's replacement to \p args (an invalid id: the root's last
+  /// result, step rootLast's)
+  struct Chain {
+    static constexpr int kRoot = -1, kUser = -2;
+    struct Step {
+      int from = kRoot;
+      unsigned rule = 0;
+      NodeId user;
+      llvm::SmallVector<NodeId, 4> args;
+    };
+    std::vector<Step> steps;
+    size_t rootLast = 0;
+  };
+  /// costs candidate \p c of rule \p ri at \p n with its follow-ups (one
+  /// speculation, one shadow over the step's root and the users a
+  /// follow-up rewrites). False: nothing follows (or the step is idle)
+  bool lookahead(unsigned ri, const Candidate &c, NodeId n, CandidateView &v,
+                 Chain &ch);
+  /// the first of rule \p r's follow-ups at \p at that changes \p target
+  /// (in the open speculation): its rule and replacement
+  bool followUp(const RuleDef &r, EnableAt at, NodeId target, unsigned &rule,
+                NodeId &out);
+  /// commits a joint step: each step in order, logged as its rule's step;
+  /// the sum of their changes must be the joint view's (arena.lookahead)
+  void commitChain(NodeId n, Candidate &c, const Chain &ch,
+                   const CandidateView &jv);
+  /// inside commitChain: a step need not lower the potential alone
+  bool m_inChain = false;
   /// rejected candidates waiting for a node to exist (docs/design/Arena.md,
   /// "Revisiting rejected candidates"): structure hash of a new node the
   /// candidate would make whose arguments exist -> (node, try number)

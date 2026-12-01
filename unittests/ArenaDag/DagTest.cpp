@@ -30,6 +30,10 @@
 //    costing read changes so that the costing may differ (a sum the step
 //    would reuse becomes shared); on a case built for it the output is then
 //    a fixpoint under re-import (it is not without);
+//  - lookahead (docs/design/Arena.md, "Lookahead"): a step rejected alone
+//    is taken with the follow-ups its rule enables at the users of its
+//    root, when they pay together; on the chain family the DAG-aware cost
+//    is then the port's (above it without lookahead);
 //  - term ties: with rank ties broken by the term order the DAG-aware
 //    output does not depend on the order of a family's conjuncts (with ties
 //    by id it does, on one family at least);
@@ -214,9 +218,10 @@ Run runPolicy(ExprFactory &f, const Expr &root, rw::Policy p, bool again,
 }
 
 void testFamilies() {
-  for (const char *fam : {"fan", "fan-use", "prefix", "overlap", "enabler",
-                          "enabler-partial", "neutral", "users", "sum-chain",
-                          "sum-dag", "mixed", "bool", "bytes", "ac"}) {
+  for (const char *fam :
+       {"fan", "fan-use", "prefix", "overlap", "enabler", "enabler-partial",
+        "neutral", "users", "chain", "sum-chain", "sum-dag", "mixed", "bool",
+        "bytes", "ac"}) {
     ExprFactory f;
     Expr root = family(f, fam, 30);
     Run d = runPolicy(f, root, rw::Policy::Dag, true);
@@ -591,7 +596,8 @@ struct RevRun {
 /// the DAG-aware policy with revisits on or off, then a run on the output
 /// in a fresh arena (the re-import residue)
 RevRun runRevisit(ExprFactory &f, const Expr &root, bool revisit,
-                  bool check = false, bool fanout = true) {
+                  bool check = false, bool fanout = true,
+                  bool lookahead = true) {
   RevRun r;
   {
     Arena A;
@@ -603,6 +609,7 @@ RevRun runRevisit(ExprFactory &f, const Expr &root, bool revisit,
     R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
     R.setRevisit(revisit);
     R.setFanoutRevisit(fanout);
+    R.setLookahead(lookahead);
     R.setCheckGain(check);
     R.setFireLimit(fireLimit(A));
     R.run();
@@ -708,6 +715,47 @@ void testFanoutRevisit() {
   CHECK(fast.out == on.out,
         "fanout revisit case: the check mode changed the output");
   llvm::outs() << "test: fanout revisit ok\n";
+}
+
+/// F7 chain (docs/design/Arena.md, "Lookahead"): add.normalize at a shared
+/// nested sum is rejected alone (gain -w); costed with the bv.eq.linear
+/// steps it enables at the sum's users, the joint step frees the sum and
+/// the users' sums. Each step is committed and logged as its own rule's.
+void testLookahead() {
+  ExprFactory f;
+  Expr root = family(f, "chain", 4);
+  // check mode: every step's gain and the joint step's potential recounted
+  RevRun off = runRevisit(f, root, true, /*check=*/true, true,
+                          /*lookahead=*/false);
+  RevRun on = runRevisit(f, root, true, /*check=*/true, true,
+                         /*lookahead=*/true);
+  Run port = runPolicy(f, root, rw::Policy::Port, false);
+  CHECK(off.stats.lookaheadRan == 0, "lookahead off: a joint step was costed");
+  CHECK(off.cost > port.costAfter, "lookahead off: the DAG-aware cost "
+                                       << off.cost << " is not above "
+                                       << "the port's " << port.costAfter
+                                       << " (the case no longer "
+                                          "exercises lookahead)");
+  CHECK(on.stats.lookaheadChosen == 4,
+        "lookahead: " << on.stats.lookaheadChosen << " joint steps, not 4");
+  CHECK(on.stats.lookaheadFollowUps == 8,
+        "lookahead: " << on.stats.lookaheadFollowUps
+                      << " follow-ups, not 8 (two users each)");
+  CHECK(on.cost < off.cost && on.cost <= port.costAfter,
+        "lookahead: cost " << on.cost << " (off " << off.cost << ", port "
+                           << port.costAfter << ")");
+  // one logged firing per step: the step's rule and its follow-ups' rule
+  auto at = [](const std::map<std::string, uint64_t> &m, const char *k) {
+    auto it = m.find(k);
+    return it == m.end() ? uint64_t(0) : it->second;
+  };
+  CHECK(at(on.stats.perRule, "bv.eq.linear") >= 8,
+        "lookahead: the follow-ups are not logged as bv.eq.linear steps");
+  CHECK(on.reimportFired == 0, "lookahead: not a fixpoint under re-import ("
+                                   << on.reimportFired << " firings)");
+  RevRun fast = runRevisit(f, root, true, false, true, true);
+  CHECK(fast.out == on.out, "lookahead: the check mode changed the output");
+  llvm::outs() << "test: lookahead ok\n";
 }
 
 /// the DAG-aware output of \p root with rank ties by \p t
@@ -933,6 +981,7 @@ int main() {
   testEstimates();
   testRevisit();
   testFanoutRevisit();
+  testLookahead();
   testTermTies();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";

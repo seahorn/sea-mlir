@@ -394,6 +394,25 @@ void RuleSet::finish() {
     v.erase(me);
     v.insert(std::find_if(v.begin(), v.end(), named), id);
   }
+  // lookahead: the follow-up rules by name (every single-root rule of the
+  // name; a follow-up is tried in the port order of its target's operator)
+  for (RuleDef &r : rules)
+    for (Enable &e : r.enables) {
+      e.ids.clear();
+      for (const std::string &name : e.rules) {
+        bool found = false;
+        for (unsigned k = 0; k < rules.size(); ++k)
+          if (rules[k].name == name && !rules[k].group &&
+              !rules[k].usersGroup) {
+            e.ids.push_back(k);
+            found = true;
+          }
+        if (!found)
+          fatalArena("rule", r.name + ": enables no rule named " + name);
+      }
+      std::sort(e.ids.begin(), e.ids.end());
+      e.ids.erase(std::unique(e.ids.begin(), e.ids.end()), e.ids.end());
+    }
 }
 
 std::string RuleSet::json() const {
@@ -642,6 +661,8 @@ NodeId Machine::lookupOrPlan(PlanNode &&p, NodeId hit) {
 
 uint32_t Machine::fanoutOf(NodeId n) {
   const uint32_t f = m_A.fanout(n);
+  if (m_fanGuard)
+    m_fanRead = true;
   if (m_reads)
     m_reads->fanouts.push_back({n.v, f});
   return f;
@@ -1345,7 +1366,9 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
                      ": the shadow build's change of the potential " +
                      str(v->delta) + " is not the whole recount's " + str(d),
                  as.front().v);
-    if (m_sched.costs() && d.sign() >= 0)
+    // a step of a joint step (lookahead) need not lower it alone: the
+    // joint step must (commitChain)
+    if (m_sched.costs() && !m_inChain && d.sign() >= 0)
       fatalArena("potential",
                  std::string(label) + ": a costed step did not lower the "
                                       "potential",
@@ -1999,6 +2022,314 @@ void Rewriter::tryRules(NodeId n) {
   m_sched.normal(m_A, n);
 }
 
+namespace {
+/// the scalars of two changes of the potential, one after the other
+void addScalars(PotentialDelta &a, const PotentialDelta &b) {
+  a.elim += b.elim;
+  a.cost += b.cost;
+  a.ops += b.ops;
+  a.sharedRefs += b.sharedRefs;
+  a.ranks += b.ranks;
+  a.nest += b.nest;
+  a.negRefs += b.negRefs;
+  a.leaves += b.leaves;
+  a.ranksKnown &= b.ranksKnown;
+}
+} // namespace
+
+bool Rewriter::followUp(const RuleDef &r, EnableAt at, NodeId target,
+                        unsigned &rule, NodeId &out) {
+  const Op op = m_A.op(target);
+  for (const Enable &e : r.enables) {
+    if (e.at != at)
+      continue;
+    // the port order of the target's operator, restricted to the enabled
+    // rules: the first that changes the target fires
+    for (unsigned ri : m_rules.byOp[size_t(op)]) {
+      if (!std::binary_search(e.ids.begin(), e.ids.end(), ri))
+        continue;
+      const RuleDef &f = m_rules.rules[ri];
+      Candidate c;
+      c.rule = ri;
+      c.rec.ruleId = int32_t(ri);
+      if (!m_M.match(f, target, c))
+        continue;
+      NodeId o;
+      const char *label = nullptr;
+      m_M.setFanoutGuard(true);
+      const bool built = m_M.build(f, c, o, label);
+      const bool fan = m_M.fanoutRead();
+      m_M.setFanoutGuard(false);
+      if (fan) {
+        ++m_stats.lookaheadFanout;
+        continue;
+      }
+      if (!built || !o.valid() || o == target)
+        continue;
+      rule = ri;
+      out = o;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Rewriter::lookahead(unsigned ri, const Candidate &c0, NodeId n,
+                         CandidateView &v, Chain &ch) {
+  const RuleDef &r = m_rules.rules[ri];
+  ++m_stats.lookaheadRan;
+  // no revisit waits from a joint costing (a rejected joint step is not
+  // woken by what it would make)
+  auto *const savedFrontier = m_frontier;
+  auto *const savedRange = m_fanRange;
+  m_frontier = nullptr;
+  m_fanRange = nullptr;
+  struct Restore {
+    Rewriter &R;
+    std::vector<uint64_t> *f;
+    std::vector<std::array<uint32_t, 3>> *g;
+    ~Restore() {
+      R.m_frontier = f;
+      R.m_fanRange = g;
+    }
+  } restore{*this, savedFrontier, savedRange};
+  ch.steps.clear();
+  const uint32_t before = m_A.size();
+  Arena::Speculation spec(m_A);
+  Candidate c = c0;
+  NodeId out;
+  const char *label = nullptr;
+  if (!m_M.build(r, c, out, label) || !out.valid() || out == n)
+    return false;
+  ch.steps.push_back({Chain::kRoot, ri, NodeId(), {}});
+  unsigned budget = m_budgets.lookaheadSteps;
+  // a step whose replacement ranks above its target raises ranks at its
+  // commit that a later step does not lower: the joint view's ranks (and
+  // order) do not decide then, as for that step alone
+  bool raises = m_A.rank(out) > m_A.rank(n);
+  // the follow-ups at the results, from step k (rule rk, result x): the
+  // last result. A result that existed before is not followed: its rules
+  // ran, and its other users would see its replacement too.
+  auto follow = [&](size_t k, unsigned rk, NodeId x) {
+    while (budget && x.v >= before) {
+      unsigned next = 0;
+      NodeId y;
+      if (!followUp(m_rules.rules[rk], EnableAt::Result, x, next, y))
+        break;
+      --budget;
+      raises |= m_A.rank(y) > m_A.rank(x);
+      ch.steps.push_back({int(k), next, NodeId(), {}});
+      k = ch.steps.size() - 1;
+      rk = next;
+      x = y;
+    }
+    return x;
+  };
+  const NodeId fin = follow(0, ri, out);
+  if (fin == n)
+    return false;
+  ch.rootLast = ch.steps.size() - 1;
+  llvm::SmallVector<NodeId, 8> roots{n}, outs{fin};
+  bool users = false;
+  for (const Enable &e : r.enables)
+    users |= e.at == EnableAt::Users;
+  if (users && budget) {
+    llvm::SmallVector<NodeId, 8> us;
+    for (auto [u, slot] : m_A.users(n)) {
+      (void)slot;
+      if (!m_A.tentative(u) && std::find(us.begin(), us.end(), u) == us.end())
+        us.push_back(u);
+    }
+    if (us.size() > m_budgets.lookaheadUsers) {
+      ++m_stats.overBudget;
+      us.clear();
+    }
+    const uint32_t rn = m_A.rank(n);
+    for (NodeId u : us) {
+      if (!budget)
+        break;
+      // n occurs in u's cone only as u's argument: then u patched by the
+      // commit of n's replacement is u's operator over the replaced
+      // arguments, and nothing else in its cone changes (a node with n in
+      // its cone ranks above n)
+      bool direct = true;
+      unsigned walked = 0;
+      llvm::SmallVector<NodeId, 16> stack;
+      llvm::DenseSet<uint32_t> seen;
+      for (NodeId a : m_A.args(u))
+        if (a != n)
+          stack.push_back(a);
+      while (direct && !stack.empty()) {
+        const NodeId x = stack.pop_back_val();
+        if (x == n) {
+          direct = false;
+          break;
+        }
+        if (m_A.rank(x) <= rn || !seen.insert(x.v).second)
+          continue;
+        if (++walked > m_budgets.lookaheadWalk) {
+          ++m_stats.overBudget;
+          direct = false;
+          break;
+        }
+        for (NodeId a : m_A.args(x))
+          stack.push_back(a);
+      }
+      if (!direct)
+        continue;
+      llvm::SmallVector<NodeId, 4> args, recorded;
+      for (NodeId a : m_A.args(u)) {
+        args.push_back(a == n ? fin : a);
+        // the commit makes another node of fin's structure
+        recorded.push_back(a == n ? NodeId() : a);
+      }
+      const NodeId up =
+          m_A.mkShared(m_A.op(u), m_A.sort(u), m_A.param(u), args);
+      // an existing node: the patched u is a duplicate (a later hashcons
+      // merge), which the joint view would not see
+      if (up.v < before)
+        continue;
+      unsigned r2 = 0;
+      NodeId o2;
+      if (!followUp(r, EnableAt::Users, up, r2, o2))
+        continue;
+      --budget;
+      const bool raisesBefore = raises;
+      // (the commit's target is u, of u's rank)
+      raises |= m_A.rank(o2) > m_A.rank(u);
+      const size_t mark = ch.steps.size();
+      ch.steps.push_back({Chain::kUser, r2, u, recorded});
+      const NodeId f2 = follow(mark, r2, o2);
+      // the user's last result: not the root, nor an existing node over
+      // it (it is patched by the root's replacement, and the joint view
+      // would cost its old arguments)
+      bool overRoot = f2 == n || f2 == u;
+      if (!overRoot && f2.v < before)
+        for (NodeId a : m_A.args(f2))
+          overRoot |= a == n;
+      if (overRoot) {
+        raises = raisesBefore;
+        budget += unsigned(ch.steps.size() - mark);
+        ch.steps.resize(mark);
+        continue;
+      }
+      roots.push_back(u);
+      outs.push_back(f2);
+    }
+  }
+  if (ch.steps.size() == 1)
+    return false;
+  // every use of n is by a user the joint step rewrites: n's replacement
+  // gets those uses at the commit and loses them to the users' steps, so
+  // it is not kept (the shadow keeps every replacement), and n dies with
+  // its users
+  {
+    int64_t rest = m_A.fanout(n);
+    for (auto [u, slot] : m_A.users(n)) {
+      (void)slot;
+      if (m_A.tentative(u) ||
+          std::find(roots.begin() + 1, roots.end(), u) != roots.end())
+        --rest;
+    }
+    if (rest == 0) {
+      roots.erase(roots.begin());
+      outs.erase(outs.begin());
+    }
+  }
+  v = shadow(roots, outs, before);
+  v.rule = ri;
+  v.followUps = unsigned(ch.steps.size() - 1);
+  if (raises) {
+    v.delta.ranksKnown = false;
+    v.delta.order = 0;
+  }
+  return true;
+}
+
+void Rewriter::commitChain(NodeId n, Candidate &c0, const Chain &ch,
+                           const CandidateView &jv) {
+  const char *first = m_rules.rules[ch.steps.front().rule].name.c_str();
+  Potential pBefore;
+  if (m_checkGain)
+    pBefore = potentialOf(m_A, m_cost);
+  PotentialDelta sum;
+  int64_t gain = 0;
+  std::vector<NodeId> res(ch.steps.size());
+  m_inChain = true;
+  for (size_t k = 0; k < ch.steps.size(); ++k) {
+    const Chain::Step &st = ch.steps[k];
+    const RuleDef &r = m_rules.rules[st.rule];
+    const NodeId t = st.from == Chain::kRoot   ? n
+                     : st.from == Chain::kUser ? st.user
+                                               : res[size_t(st.from)];
+    auto stop = [&](const std::string &why) {
+      fatalArena("lookahead",
+                 std::string(first) + ": follow-up " + std::to_string(k) +
+                     " (" + r.name + "): " + why,
+                 t.v);
+    };
+    if (!m_A.alive(t))
+      stop("its target is no longer alive");
+    if (st.from == Chain::kUser) {
+      auto as = m_A.args(t);
+      bool same = as.size() == st.args.size();
+      for (size_t i = 0; same && i < as.size(); ++i)
+        same = as[i] == (st.args[i].valid() ? st.args[i] : res[ch.rootLast]);
+      if (!same)
+        stop("the user's arguments are not the predicted ones");
+    }
+    Candidate c;
+    if (k == 0) {
+      c = c0;
+    } else {
+      c.rule = st.rule;
+      c.rec.ruleId = int32_t(st.rule);
+      if (!m_M.match(r, t, c))
+        stop("it does not match again");
+    }
+    NodeId out;
+    const char *label = nullptr;
+    const uint32_t before = m_A.size();
+    Arena::Speculation spec(m_A);
+    if (!m_M.build(r, c, out, label) || !out.valid() || out == t)
+      stop("it does not build again");
+    const NodeId as[] = {t}, outs[] = {out};
+    CandidateView v = shadow(as, outs, before);
+    v.rule = st.rule;
+    addScalars(sum, v.delta);
+    gain += v.gain;
+    res[k] = out;
+    commitStep(spec, as, outs, c.rec, label, before, &v);
+  }
+  m_inChain = false;
+  // the steps' changes, each exact, add up to the change of the whole
+  // query: it must be the joint view's (which the policy admitted)
+  if (gain != jv.gain || !sum.sameScalars(jv.delta) ||
+      sum.ranksKnown != jv.delta.ranksKnown)
+    fatalArena("lookahead",
+               std::string(first) + ": the steps' changes (gain " +
+                   std::to_string(gain) + ", " + str(sum) +
+                   ") are not the joint view's (gain " +
+                   std::to_string(jv.gain) + ", " + str(jv.delta) + ")",
+               n.v);
+  ++m_stats.lookaheadChosen;
+  m_stats.lookaheadFollowUps += ch.steps.size() - 1;
+  ++m_stats.perRuleLookahead[first];
+  if (m_checkGain) {
+    const Potential pAfter = potentialOf(m_A, m_cost);
+    if (int64_t(pBefore.cost) - int64_t(pAfter.cost) != jv.gain)
+      fatalArena("gain",
+                 std::string(first) + ": a joint step's gain is not the "
+                                      "whole recount's",
+                 n.v);
+    if (pAfter.minus(pBefore).sign() >= 0)
+      fatalArena("potential",
+                 std::string(first) + ": a joint step did not lower the "
+                                      "potential",
+                 n.v);
+  }
+}
+
 void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
   // each candidate is costed: estimated by a dry run of its rule (no node
   // made), else built in a speculation, shadow-costed and rejected; the
@@ -2010,6 +2341,10 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
   llvm::SmallVector<CandidateView, 4> views;
   llvm::SmallVector<const char *, 4> labels;
   llvm::SmallVector<uint8_t, 4> estimated;
+  // lookahead: the joint steps that replaced a candidate's view (chainOf:
+  // the index of a candidate's joint step, -1 for none)
+  std::vector<Chain> chains;
+  llvm::SmallVector<int, 4> chainOf;
   // the new nodes the candidates would make whose arguments exist: if every
   // candidate is rejected, the node waits for them (a candidate's gain
   // changes when a node it would make exists, made by a later commit)
@@ -2051,6 +2386,20 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
     ++m_stats.costed;
     if (!v.bound && !v.drops())
       ++m_stats.perRuleNoDrop[label];
+    // lookahead: a step the policy rejects alone, costed with the follow-ups
+    // its rule enables; admitted, the joint step takes the step's place
+    int chain = -1;
+    if (m_lookahead && !r.enables.empty() && !m_sched.admit(m_A, m_rules, v)) {
+      CandidateView jv;
+      Chain ch;
+      if (lookahead(ri, fresh, n, jv, ch) && m_sched.admit(m_A, m_rules, jv)) {
+        ++m_stats.lookaheadAdmitted;
+        v = jv;
+        chains.push_back(std::move(ch));
+        chain = int(chains.size() - 1);
+      }
+    }
+    chainOf.push_back(chain);
     cs.push_back(fresh);
     views.push_back(v);
     labels.push_back(label);
@@ -2110,6 +2459,8 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
                    "potential",
                n.v);
   Candidate &c = cs[pick];
+  if (chainOf[pick] >= 0)
+    return commitChain(n, c, chains[size_t(chainOf[pick])], views[pick]);
   const RuleDef &r = m_rules.rules[c.rule];
   NodeId out;
   const char *label = nullptr;

@@ -207,6 +207,7 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
     R.setCheckGain(checkGain);
     R.setRevisit(tune.revisit);
     R.setFanoutRevisit(tune.fanoutRevisit);
+    R.setLookahead(tune.lookahead);
     R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
     R.setFireLimit(100 * uint64_t(A.size()) + 1000000);
     R.run();
@@ -399,6 +400,14 @@ void print(llvm::raw_ostream &os, const Comparison &c, llvm::StringRef p) {
        << " estimate-checks=" << st.estimateChecks << "\n";
     os << p << "revisits: " << st.revisits << " fanout=" << st.fanoutRevisits
        << "\n";
+    // docs/design/Arena.md, "Lookahead"
+    os << p << "lookahead: ran=" << st.lookaheadRan
+       << " admitted=" << st.lookaheadAdmitted
+       << " chosen=" << st.lookaheadChosen
+       << " follow-ups=" << st.lookaheadFollowUps
+       << " fanout=" << st.lookaheadFanout << "\n";
+    for (const auto &kv : st.perRuleLookahead)
+      os << p << "lookahead-rule: " << kv.first << " " << kv.second << "\n";
   }
   for (const auto &kv : c.base.stats.rules)
     os << p << "base-rule: " << kv.getKey() << " " << kv.getValue() << "\n";

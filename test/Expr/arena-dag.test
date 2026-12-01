@@ -12,13 +12,14 @@ UNIT: test: fanout ok
 UNIT: test: groups ok
 UNIT: test: determinism ok
 UNIT: test: estimates ok
+UNIT: test: lookahead ok
 UNIT: test: planted ok
 UNIT: failures: 0
 
 RUN: rm -rf %t && mkdir -p %t
 // F1 fan, F2 prefix chain, F3 overlap, F4 enabler (both kinds), F5 neutral,
-// F6 users
-RUN: %python %S/Inputs/arena-dag-policies.py sea-rewrite-bench %sea_src_root/utils/arena-check.py %t 6 fan prefix overlap enabler enabler-partial neutral users | FileCheck %s --check-prefix=RUNS
+// F6 users, F7 chain
+RUN: %python %S/Inputs/arena-dag-policies.py sea-rewrite-bench %sea_src_root/utils/arena-check.py %t 6 fan prefix overlap enabler enabler-partial neutral users chain | FileCheck %s --check-prefix=RUNS
 // every log checks; all-reject: no e step, the output query is the input
 RUNS: fan port verdict=ok e={{[1-9][0-9]*}} same=0
 RUNS: fan dag verdict=ok
@@ -41,6 +42,9 @@ RUNS: neutral reject verdict=ok e=0 same=1
 RUNS: users port verdict=ok e={{[1-9][0-9]*}} same=0
 RUNS: users dag verdict=ok e={{[1-9][0-9]*}} same=0
 RUNS: users reject verdict=ok e=0 same=1
+RUNS: chain port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: chain dag verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: chain reject verdict=ok e=0 same=1
 
 // the DAG-aware policy fired steps the checker accepted: groups, a linear
 // equality read through a shared sum
@@ -48,7 +52,9 @@ RUN: FileCheck %s --check-prefix=OVER < %t/overlap-dag.out
 OVER: arena.vs-port: differ
 OVER: arena.rule: add.extract
 OVER: groups-fired={{[1-9]}}
-RUN: FileCheck %s --check-prefix=DEEP < %t/enabler-partial-dag.out
+// (with lookahead the flatten of the 2-leaf sum and the linear equality at
+// its user are taken together first, at the same cost)
+RUN: sea-rewrite-bench --arena --scale=6 --family=enabler-partial --arena-policy=dag --arena-no-lookahead | FileCheck %s --check-prefix=DEEP
 DEEP: arena.rule: bv.eq.linear-deep
 // mffc.users groups whose steps (bv.eq.linear, add.normalize) the
 // checker accepts as those rules' steps
@@ -56,6 +62,16 @@ RUN: FileCheck %s --check-prefix=USERS < %t/users-dag.out
 USERS: arena.rule: add.normalize
 USERS: arena.rule: bv.eq.linear
 USERS: arena.group-fired: mffc.users {{[1-9]}}
+// joint steps (lookahead): add.normalize and the bv.eq.linear steps it
+// enables, each logged as its rule's step and accepted by the checker; the
+// DAG-aware cost is the port's
+RUN: FileCheck %s --check-prefix=CHAIN < %t/chain-dag.out
+CHAIN: arena.cone-arena: {{.*}} cost=[[COST:[0-9]+]]
+CHAIN: arena.cone-port: {{.*}} cost=[[COST]]
+CHAIN: arena.rule: add.normalize
+CHAIN: arena.rule: bv.eq.linear
+CHAIN: arena.lookahead: ran={{[1-9][0-9]*}} admitted={{[1-9][0-9]*}} chosen=6 follow-ups=12
+CHAIN: arena.lookahead-rule: add.normalize 6
 RUN: FileCheck %s --check-prefix=NEUTRAL < %t/neutral-dag.out
 NEUTRAL: arena.vs-port: identical
 
@@ -70,6 +86,13 @@ NOFAN: arena.revisits: {{[0-9]+}} fanout=0
 RUN: sea-rewrite-bench --arena --scale=6 --family=overlap --arena-policy=dag --arena-ties=term | FileCheck %s --check-prefix=TIES
 TIES: arena.policy: dag
 TIES: arena.revisits:
+// without lookahead no joint step is costed, and the chain family stays
+// above the port's cost
+RUN: sea-rewrite-bench --arena --scale=6 --family=chain --arena-policy=dag --arena-no-lookahead | FileCheck %s --check-prefix=NOLA
+NOLA: arena.policy: dag
+NOLA: arena.cone-arena: {{.*}} cost=1415
+NOLA: arena.cone-port: {{.*}} cost=839
+NOLA: arena.lookahead: ran=0 admitted=0 chosen=0 follow-ups=0
 RUN: not sea-rewrite-bench --arena --family=overlap --arena-policy=dag --arena-ties=bogus 2>&1 | FileCheck %s --check-prefix=BADTIES
 BADTIES: unknown --arena-ties 'bogus'
 
