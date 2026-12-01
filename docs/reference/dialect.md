@@ -1031,7 +1031,23 @@ Canonicalization: a load of an integer from the memory a `sea.store`
 returns, at the same SSA address and of the stored value's type, is
 that value (no alias reasoning; pointer and address values are not
 forwarded, nor an access wider than the address space, which wraps
-over its own cells).
+over its own cells), unless the load may read a cell that an in-place
+consumer of the store's result wrote before it (below).
+
+Clobbers (both rules): a consumer of the memory read (any user but a
+load, is_modified, print.mem or memmove source) that may execute
+before the load (before it in its block or in a block that reaches
+the load's) keeps the load, unless it provably writes none of the
+load's cells: a store, memset, memmove destination, memhavoc or
+mem.fill of constant extent whose address is the load's SSA root plus
+a constant offset (addr.add, ptr.add, ptr.index of constants), or a
+constant address when the load's is one too (sea.segment,
+addr.from_int of a constant), with a range disjoint from the load's
+modulo 2^w. Such a consumer's own consumers are checked the same way,
+and so are those of the block argument a branch passes the memory to
+(a branch writes nothing). Otherwise the in-place interpreter would
+read what the consumer wrote, a broken Mem-SSA no-clobber claim that
+the replay reports (no-clobber-violated) and a fold would hide.
 
 Folder: an integer load of a `sea.mem.const %v` is %v repeated once per
 cell (a constant for a constant %v; %v itself for one cell; a load of
@@ -1043,13 +1059,9 @@ with a promise the paranoid jobs assert (`align` above 1, a flagged
 sea.ptr.index on the address chain sea-check-ptr-index follows; a
 promise reached through other ops (addr.to_int / from_int, memory) is
 not kept, and the interpreter's interp.ptr-index-promise at such a load
-goes with the fold); nor a load that an in-place consumer of the
-`sea.mem.const` may precede (an update or a branch passing it on,
-before the load in its block or in a block that reaches the load's):
-the in-place interpreter would read what that consumer wrote, a broken
-Mem-SSA no-clobber claim that the replay reports (no-clobber-violated)
-and a fold would hide. Data and shadow memories alike (the interpreter
-reads the value from every cell of either).
+goes with the fold); nor a load that a consumer of the
+`sea.mem.const` may clobber (above). Data and shadow memories alike
+(the interpreter reads the value from every cell of either).
 
 Traits: `AlwaysSpeculatableImplTrait`
 

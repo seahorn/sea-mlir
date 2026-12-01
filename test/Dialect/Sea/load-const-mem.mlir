@@ -215,5 +215,33 @@ sea.program @clobber_reach {
   sea.halt
 }
 
+// -----
+
+// a consumer before the load that provably writes other cells (the same
+// root plus a constant offset, ranges disjoint) does not keep the load;
+// one whose range overlaps the load's does
+// CHECK-LABEL: @clobber_disjoint
+// CHECK-NOT: -> i16
+// CHECK: sea.load %{{.*}} -> i24
+// CHECK: sea.halt
+sea.program @clobber_disjoint {
+^bb0:
+  %a = sea.nondet "a" [1] : i64
+  %a0 = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %c2 = sea.const 2 : i64
+  %a2 = sea.addr.add %a0, %c2 : !sea.addr<64>, i64
+  %c = sea.const 0 : i8
+  %k = sea.const 5 : i8
+  %m = sea.mem.const %c : !sea.mem<!sea.addr<64>, i8>
+  %m1 = sea.store %m[%a2], %k inplace : !sea.mem<!sea.addr<64>, i8>, i8
+  %r = sea.load %m[%a0] : !sea.mem<!sea.addr<64>, i8> -> i16
+  sea.print "r" %r : i16
+  %n = sea.mem.const %c : !sea.mem<!sea.addr<64>, i8>
+  %n1 = sea.store %n[%a2], %k inplace : !sea.mem<!sea.addr<64>, i8>, i8
+  %s = sea.load %n[%a0] : !sea.mem<!sea.addr<64>, i8> -> i24
+  sea.print "s" %s : i24
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
