@@ -3549,6 +3549,20 @@ The facts follow the engine's other per-step state:
   a row given back. Check mode checks it after every round
   (`Rewriter::checkIds`, `arena.stale-id`).
 
+Corpus (the 1612 runs of "The experiment", DAG-aware policy with
+lookahead, against the engine before P3b): the port's costs change as
+above (25 higher, 23 lower); the DAG-aware cost falls on 34 runs and
+rises on none, and the DAG-aware cost against the port's, below / equal
+/ above, goes from 726 / 807 / 79 to 726 / 817 / 69 (ten vcc runs reach
+the port's cost). The committed joint steps are the same 560
+(`add.normalize` with `bv.eq.linear` at its users): `cmp.ite-push`'s
+declaration is still costed and never admitted. Every output is a
+fixpoint under re-import. On a dump of that corpus the arena made a node
+again with the structure of one that `cmp.ite-push` had decided by a
+fact, and the `lin` class rejected the `bv.eq.linear` step to it: it
+read the node's class (false) instead of its equation. It now compares
+the equations first (`arena-lemmas.test`).
+
 ### Side conditions moved out of C++
 
 SeaM's `decidePair` (`SeaMRules.hh`) decides a compare leaf by, among
