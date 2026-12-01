@@ -808,7 +808,7 @@ public:
   /// (exactly one addend a registered base or a node) is the node it
   /// equals, base + sum x_k * s_k + c (a product by a numeral is the pair
   /// (x, s), any other addend (x, 1), numerals into c), so a flat sum
-  /// (ptrindex.unflagged-flat, a ptr.add) and a node at the same address
+  /// (the bvadd an erased ptr.add node reads as) and a node at the same address
   /// are equated (string_new_from_string: `obj + 8` and the inbounds
   /// node(obj, c = 8), the S2b gate). Any other sum as it is.
   Expr canonSum(const Expr &e) const {
@@ -3512,8 +3512,8 @@ public:
   /// A wselect: over a store / wstore (rowWide), through an ite (exact),
   /// across a store-map of another object (A-SEP), over a memop term
   /// (rowWideMemOp); undecided over any of these: the byte fallback; over
-  /// an initial memory or a const array it stays (the boundary makes the
-  /// same byte reads).
+  /// an initial memory it stays (the boundary makes the same byte reads);
+  /// over a const array: constRead, before this (SeaMRewriteConfig).
   RewriteResult rowW(const Expr &exp) {
     const Expr arr = exp->arg(0), j = exp->arg(1), sort = exp->arg(2);
     if (isOpX<W_STORE>(arr) || isOpX<STORE>(arr))
@@ -3537,8 +3537,8 @@ public:
         return *res;
       return byteFallback(exp);
     }
-    // an initial memory, a const array: the wselect stays (the boundary
-    // expands it into the same byte reads)
+    // an initial memory: the wselect stays (the boundary expands it into
+    // the same byte reads)
     return {exp, RWStatus::RW_DONE};
   }
 
@@ -6648,6 +6648,62 @@ public:
             RWStatus::RW_1};
   }
 
+  /// A read of a constant array is its value (the array theory's read
+  /// axiom; no premise, any address, data and shadow memories alike):
+  ///   row.const-array:  select(const-array(I, v), i)     = v
+  ///   wide.const-array: wselect(const-array(I, v), a, S) = v ++ ... ++ v
+  /// (each of the |S| / |v| cells at a, a + 1, ... is v, so their little-
+  /// endian concatenation is v repeated; a numeral v gives the numeral).
+  /// v is a kid, already normal: RW_DONE for v or a numeral, RW_1 for the
+  /// concatenation (its rules at the result, its kids v normal). A wselect
+  /// whose width is not a multiple of the cell width (not built by the VC)
+  /// stays as it is (the boundary expansion defines it).
+  /// Called with memory rules and with simplify alone (sea-vc --simplify):
+  /// the rule needs neither objects nor premises.
+  /// A v with a pointer marker below it (sea.mem.const of sea.addr.to_bits p:
+  /// PTR_TO_BITS p, ADDR, PTR_FROM_*) is refused (row.const-array-ptr-
+  /// refused): the read would hand a later pointer load the provenance of p
+  /// (ptr.load-resolve sees through PTR_TO_BITS), while the load's metadata
+  /// companions come from the root. A v with no marker is a plain bit-vector
+  /// term (a pointer enters a bit-vector only through a marker).
+  RewriteResult constRead(const Expr &exp) {
+    const Expr v = exp->arg(0)->arg(1);
+    {
+      bool marker = false;
+      std::vector<Expr> seen;
+      expr::filter(
+          v, [&](Expr e) { return op::ptr::isMarker(e); },
+          std::back_inserter(seen));
+      marker = !seen.empty();
+      if (marker) {
+        m_stats.count("row.const-array-ptr-refused");
+        return {exp, RWStatus::RW_DONE};
+      }
+    }
+    if (isOpX<SELECT>(exp)) {
+      m_stats.count("row.const-array");
+      return {v, RWStatus::RW_DONE};
+    }
+    const unsigned cw = widthOf(v);
+    const Expr sort = exp->arg(2);
+    const unsigned sw = isOpX<op::BVSORT>(sort) ? op::bv::width(sort) : 0;
+    if (!cw || !sw || sw % cw)
+      return {exp, RWStatus::RW_DONE};
+    m_stats.count("wide.const-array");
+    const unsigned n = sw / cw;
+    if (n == 1)
+      return {v, RWStatus::RW_DONE};
+    unsigned nw;
+    if (op::bv::isBvNum(v, nw)) {
+      mpz_class cell = numVal(v), res = 0;
+      for (unsigned k = 0; k < n; ++k)
+        res = (res << cw) + cell;
+      return {num(res, sw), RWStatus::RW_DONE};
+    }
+    ExprVector parts(n, v);
+    return {mknary<BCONCAT>(parts.begin(), parts.end()), RWStatus::RW_1};
+  }
+
   RewriteResult row(const Expr &exp) {
     if (std::optional<RewriteResult> r = pruneAccess(exp))
       return *r;
@@ -6940,6 +6996,12 @@ public:
       return simp ? m_rules.bv().andOr(exp, true) : m_rules.andOr(exp, true);
     if (isOpX<OR>(exp))
       return simp ? m_rules.bv().andOr(exp, false) : m_rules.andOr(exp, false);
+    // a read of a constant array: its value (memory rules or simplify; no
+    // premise, before the access rules: no address is looked at)
+    if ((isOpX<SELECT>(exp) || isOpX<W_SELECT>(exp)) &&
+        isOpX<CONST_ARRAY>(exp->arg(0)) &&
+        (m_rules.options().memoryRules || simp))
+      return m_rules.constRead(exp);
     if (m_rules.options().memoryRules) {
       if (isOpX<SELECT>(exp))
         return m_rules.row(exp);

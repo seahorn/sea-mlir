@@ -1,7 +1,8 @@
 // sea-seam-export, every lane: three stores into one object (one of them
 // overwriting) and two loads. The memory rules compress them into a
 // store-map (smap: base memory, object, entries newest first) and resolve
-// both reads; without them the store chain stays.
+// both reads (%r0 past the store-map: the const-array's value); without
+// them the store chain stays.
 // RUN: sea-seam-export %s --address-bits=8 | %python %S/Inputs/show.py | FileCheck %s --allow-unused-prefixes --check-prefixes=ALL,SEAMENC,RAW -DLANE=memory-rules0
 // RUN: sea-seam-export %s --rewrite | %python %S/Inputs/show.py | FileCheck %s --allow-unused-prefixes --check-prefixes=ALL,SEAMENC,REW -DLANE=seam-wide-inb0-simplify0-layout0
 // RUN: sea-seam-export %s --lane=raw-wide | %python %S/Inputs/show.py | FileCheck %s --allow-unused-prefixes --check-prefixes=ALL,SEAMENC,RAW -DLANE=raw-wide
@@ -19,10 +20,10 @@
 // RAW: root %r1 sea.load bv: select(store(store(store(
 // REW: root %m3 sea.store memory: smap(constMem(0), segment(obj.s, 8), 1:2, 2:1, 1:nd.0_0)
 // REW: root %r1 sea.load bv: 2
-// REW: root %r0 sea.load bv: select(constMem(0), segment(obj.s, 8))
+// REW: root %r0 sea.load bv: 0
 // SEAM: root %m3 sea.store memory: smap(constMem(0), segment(obj.s, 8), 1:2, 2:1, 1:nd.0_0)
 // SEAM: root %r1 sea.load bv: 2
-// SEAM: root %r0 sea.load bv: select(constMem(0), segment(obj.s, 8))
+// SEAM: root %r0 sea.load bv: 0
 // NOSEAM: root %r1 sea.load bv: select(store(store(store(
 // ALL: probe loc("r1") bytes=1:
 // SEAM: probe loc("r0") bytes=1: smap(constMem(0), segment(obj.s, 8), 1:2, 2:1, 1:nd.0_0) @ segment(obj.s, 8)

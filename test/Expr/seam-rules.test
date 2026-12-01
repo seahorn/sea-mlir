@@ -24,6 +24,7 @@ CHECK: test: node-view ok
 CHECK: test: null ok
 CHECK: test: prune-size0 ok
 CHECK: test: segment ok
+CHECK: test: const-read ok
 CHECK: random: terms=300
 CHECK: random-arm: terms=150
 CHECK: random-segments: terms=150
