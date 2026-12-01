@@ -2,7 +2,8 @@
 // docs/SeamExport.md): in a SeaM lane the fill is the node mfill (memory,
 // destination; data: the bytes), seam-lean's RangeExpr.mfill; a read at a
 // numeral offset in the data is the byte (row.mfill-hit), past it the
-// memory below (row.mfill-skip). Without rules (raw) the boundary
+// memory below (row.mfill-skip; here a const-array, read as its value:
+// row.const-array). Without rules (raw) the boundary
 // translates a read by the read equation: (j - d) <u n, the lookup of j - d
 // in the data, the read below. A lane without SeaM refuses the fill (sea-vc
 // --lower expands it first).
@@ -12,9 +13,11 @@
 // RUN: not sea-seam-export %s --lane=plain 2>&1 | FileCheck %s --check-prefix=PLAIN
 // CHECK: header: schema=5 lane=seam-inb0
 // CHECK: root %r1 sea.load bv: 2
-// CHECK: root %r3 sea.load bv: select(constMem(0), index(segment(obj.s, 8), c=3, K=0, plain))
+// CHECK: root %r3 sea.load bv: 0
 // CHECK-NOT: erased {{.*}}mfill
 // CHECK: firing {{.*}}rules=row.mfill-hit
+// CHECK: firing {{.*}}rules=row.mfill-skip
+// CHECK: firing {{.*}}rules=row.const-array
 // NODE: node mfill memory 2 [1, 2, 3]
 // RAW: erased %r1: ite(ult(sub(add(obj.s, 1), obj.s), 3), ite(eq(sub(add(obj.s, 1), obj.s), 0), 1, ite(eq(sub(add(obj.s, 1), obj.s), 1), 2, 3)), select(constMem(0), add(obj.s, 1)))
 // PLAIN: [vc.mem-fill]

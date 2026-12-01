@@ -92,12 +92,15 @@
 // LOADED: validate: checked={{[0-9]+}} mismatches=0
 // LOADED: result: sat
 // shadow: the load at a and is_modified(a) share the index a; the latter
-// reads the shadow memory (keyed by object identity, not an access), so the
-// index is in no object and its pair with c + j is kept. noshadow: the same
-// without is_modified: dropped.
-// RUN: sea-vc %t/shadow.mlir --lower --seam --ack-own --ackermannize=on 2>&1 | FileCheck %s --check-prefix=SHADOW
-// SHADOW: vc.ackermann-own-pairs: 0
-// SHADOW: vc.ackermann-own-not-eligible: 1
+// reads the shadow memory (keyed by object identity, not an access). A
+// shadow read left in the query makes the index one in no object, and its
+// pair with c + j is kept; here the read reaches the shadow's start, a
+// const-array, and is its value (row.const-array): no shadow read is left,
+// and the pair is dropped as in noshadow (the same without is_modified).
+// RUN: sea-vc %t/shadow.mlir --lower --seam --seam-stats --ack-own --ackermannize=on 2>&1 | FileCheck %s --check-prefix=SHADOW
+// SHADOW: vc.ackermann-own-pairs: 1
+// SHADOW: vc.ackermann-own-not-eligible: 0
+// SHADOW: seam.rule.row.const-array:
 // SHADOW: validate: checked={{[0-9]+}} mismatches=0
 // SHADOW: result: sat
 // RUN: sea-vc %t/noshadow.mlir --lower --seam --ack-own --ackermannize=on 2>&1 | FileCheck %s --check-prefix=NOSHADOW

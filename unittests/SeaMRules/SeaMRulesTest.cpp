@@ -2423,6 +2423,67 @@ void testFill() {
   }
 }
 
+//===----------------------------------------------------------------------===//
+// const-array reads
+//===----------------------------------------------------------------------===//
+
+/// row.const-array / wide.const-array: a read of a constant array is its
+/// value, a wide read the value per cell; with the memory rules and with
+/// simplify alone; never a premise.
+void testConstRead() {
+  Fixture F;
+  Expr k = F.num(7);
+  Expr ca = op::array::constArray(F.ptrSort, k);
+  F.expect("const-array", F.sel(ca, F.p), k, {"row.const-array"});
+  // a value that is a term; an ite address (no prune, no premise)
+  Expr cz = op::array::constArray(F.ptrSort, F.z);
+  F.expect("const-array-term", F.sel(cz, mk<ITE>(F.a, F.p, F.q)), F.z,
+           {"row.const-array"});
+  // simplify alone (sea-vc --simplify: memory rules off)
+  SeaMOptions simp = P1();
+  simp.memoryRules = false;
+  simp.simplify = true;
+  F.expect("const-array-simplify", F.sel(ca, F.p), k, {"row.const-array"},
+           false, simp);
+  // below a store: the read past the store reaches the const array, and no
+  // select over it is left
+  {
+    RewriteStats st;
+    Expr in = F.sel(F.st(ca, F.p, F.num(1)), F.q);
+    Expr out = F.rewrite(in, P1(), st);
+    std::vector<Expr> left;
+    expr::filter(
+        out, [](Expr e) { return isOpX<CONST_ARRAY>(e); },
+        std::back_inserter(left));
+    CHECK(left.empty(), "store over const-array: " << str(out));
+    CHECK(st.get("row.const-array") > 0, "store over const-array: no fold");
+    CHECK(F.equivalent(in, out, false), "store over const-array: unsound");
+  }
+  // wide reads of a byte memory: v repeated, little endian
+  Expr bv32 = op::bv::bvsort(32, F.efac);
+  auto wide = [&](const char *name, const Expr &v, const Expr &expect,
+                  SeaMOptions opts) {
+    Expr in =
+        op::array::wselect(op::array::constArray(F.ptrSort, v), F.p, bv32, 4);
+    RewriteStats st;
+    Expr out = F.rewrite(in, opts, st);
+    CHECK(out == expect,
+          name << ": got " << str(out) << ", expected " << str(expect));
+    CHECK(st.get("wide.const-array") == 1, name << ": no wide.const-array");
+    WideExpander wx;
+    CHECK(F.equivalent(wx.expand(in), out, false), name << ": unsound");
+  };
+  wide("wide-const-num", op::bv::bvnum(mpz_class(0xabUL), 8, F.efac),
+       op::bv::bvnum(mpz_class(0xababababUL), 32, F.efac), P1());
+  Expr v8 = op::bv::bvConst(mkTerm<std::string>("v8", F.efac), 8);
+  ExprVector four(4, v8);
+  wide("wide-const-term", v8, mknary<BCONCAT>(four.begin(), four.end()), P1());
+  SeaMOptions seamSimp = P1();
+  seamSimp.simplify = true;
+  wide("wide-const-term-simplify", v8,
+       mknary<BCONCAT>(four.begin(), four.end()), seamSimp);
+}
+
 int main(int argc, char **argv) {
   unsigned randomCount = 300;
   if (argc > 1)
@@ -2449,7 +2510,8 @@ int main(int argc, char **argv) {
                {"overlap-width", testOverlapWidth},
                {"slots", testSlots},
                {"segment", testSegment},
-               {"fill", testFill}};
+               {"fill", testFill},
+               {"const-read", testConstRead}};
   for (const Test &t : tests) {
     int before = failures;
     t.fn();

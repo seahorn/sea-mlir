@@ -245,8 +245,9 @@ most wide accesses first.
   point (`wide.split-read`) and an undecided byte read over a wstore reads
   its byte stores (`wide.expand-write`): exact; as an encoding it is no
   worse than byte splitting (the same byte reads at worst), which is not a
-  runtime bound. Wide reads of an initial memory or a const array stay terms
-  (the boundary makes the same byte reads). Store-Maps never hold wide
+  runtime bound. Wide reads of an initial memory stay terms
+  (the boundary makes the same byte reads); a wide read of a const array
+  is its value repeated per byte (`wide.const-array`). Store-Maps never hold wide
   writes in this increment (a wide write is not inserted; byte rules stop
   at a wstore), so amendment 1 holds trivially.
 - Tests: sea-memops-test `wide` (hit, sub, little-endian bytes, wrap at
