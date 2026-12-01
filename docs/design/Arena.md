@@ -371,8 +371,11 @@ nor its rules replays it against the input and output queries.
 ### Data layout
 
 Nodes are rows of a struct-of-arrays table, indexed by `NodeId` (u32).
-Ids are never reused. A killed node stays in the table as a tombstone, so an
-id names one term for the life of the arena and of its log.
+A killed node stays in the table as a tombstone, so an id the log names
+names one term for the life of the arena and of its log. The one
+exception is a speculation's nodes that nobody saw: a rejected
+speculation gives its rows back, and the next nodes reuse their ids
+("Speculation").
 
 | column | type | content |
 |---|---|---|
@@ -583,7 +586,7 @@ Killed and tentative nodes:
   any, to the node that replaced it).
 - `mkShared` inside a speculation finds tentative nodes of that
   speculation and nodes that existed before it; a rejected candidate is
-  killed, so it is never found again.
+  removed (its row given back), so it is never found again.
 - A pre-existing node that a candidate reuses keeps its key and is not
   touched by the reject.
 
@@ -632,7 +635,8 @@ What changes a structure, and where the index follows:
 
 - `mk` of a node with arguments: its hash, and an entry;
 - a kill (`kill`, `collect`, the end of a speculation, `hashcons`
-  absorbing a node): its entry goes, under the hash it has then;
+  absorbing a node) or a row given back: its entry goes, under the hash
+  it has then;
 - a patch (`redirect`, from `replace` and `hashcons`): before the edges
   move, every user of the replaced node leaves the index under its old
   hash (once, if it uses the node twice); each patched slot updates the
@@ -710,15 +714,113 @@ noise already with the walk.
   known need to delete pre-existing nodes inside a speculation; a commit
   followed by `collect` does it.
 - `commit(roots)` keeps the tentative nodes reachable from the roots and
-  kills the others.
-- `reject()`, or the destructor without a commit, kills every tentative
-  node, users first.
+  kills the others; the dropped ones after the last kept one give their
+  rows back (below).
+- `reject()`, or the destructor without a commit, removes every tentative
+  node, users first, and gives the rows back (below).
 
 A replace is a commit followed by `replace(a, candidate, why)`.
 The log shows only what a commit keeps (changed in P3): a tentative node
 gets its `d` step at the commit that keeps it, in creation order, and a
-dropped one gets neither `d` nor `x`. A rejected candidate leaves no step,
-only a gap in the node ids; the checker needs fresh ids, not dense ones.
+dropped one gets neither `d` nor `x`. A rejected candidate leaves no step;
+a committed speculation's dropped nodes before its last kept one leave a
+gap in the node ids; the checker needs fresh ids, not dense ones.
+
+#### Rows given back
+
+Code: `Arena::truncate`, `Speculation` (marks of the rows, edge slots and
+wide numerals at its start), `Arena::setTruncate` (default on; off: the
+tombstones of before, an A/B switch), `Arena::state`. Tests:
+`sea-arena-test` (`trunc-fuzz`, the `trunc-mutant` runs of
+`test/Expr/arena.test`), check mode in `sea-arena-dag-test`.
+
+Until this change a rejected speculation killed its nodes and left them
+as tombstones. The rejected trials of the DAG-aware policy (every costed
+candidate that is built, the joint costings of "Lookahead", the shadow
+builds of groups) then left most of the table's rows, and because the
+queue breaks rank ties by id and `hashcons` and `mkShared` take the
+smallest id, the ids a rejected trial used could shift later choices
+even when nothing was admitted. Now every node at or above the mark is a
+speculation's, so the rows from the mark up are a suffix of the table and
+of the edge pool. A rejected speculation removes its live nodes from the
+end, users first (their edges leave the use lists of the nodes that stay,
+their fanouts drop, their entries leave the structural index and the
+index of leaves), then truncates the node columns, the cached columns
+(term key, cone flag, structure hash, leaf identity), the edge pool and
+the wide numerals it interned. After a reject the table, the edge pool,
+the use lists (in their order), the fanouts, the live count, both
+indexes (as sets of entries) and the wide numerals are what they were at
+the speculation's start, and the next node made gets the mark's id.
+
+What a rejected speculation may still leave, by design (none is read as
+anything but a cache of a function of the terms): term keys and cone
+flags of nodes that existed before it, computed while it was open; `find`'s
+path compression of forwards (the same answers); a lookup table built
+inside it (the index or the index of leaves stays built, with the entries
+of the nodes that stay); the structural index's capacity, if it grew; the
+leaf identities of client keys first seen in it; the `made` counter (a
+row given back is not counted as a kill).
+
+A committed speculation keeps its kept nodes and kills the dropped ones
+as before; the dropped ones after the last kept one are a suffix too, and
+give their rows back (not the wide numerals: a kept node may use one).
+The dropped nodes between kept ones stay tombstones (a renumbering would
+change the log's ids).
+
+Who may hold the id of a node a speculation dropped: nobody. The log
+never names one (it defines a tentative node at the commit that keeps
+it). The arena checks at every truncation that no use list of a node
+that stays starts in the edges given back (O(edges given back), always
+on), and `verify()` that every column is one entry per row, the edge pool
+in row order, and no use link, root, forward, leaf or index entry, wide
+numeral or leaf identity names a row or an edge beyond the table. The
+engine records ids only outside a speculation, of nodes that are not
+tentative: the queue refuses a tentative node (`arena.scheduler`), a
+fanout wait on a row given back stops the run (`arena.stale-id`; the
+candidates' fanout ranges are registered after their speculations end),
+and the check mode (`--arena-check-gain`) checks after every round that
+the waits, fanout waits, probes and try counts name rows of the table.
+The bridge's export memo and origins name only nodes that were exported
+or imported, never tentative ones.
+
+The fuzz compares `Arena::state()` (every column as text, the indexes as
+sets) before a speculation with the state after its reject, over random
+small and wide numerals, leaves, nodes over existing and new nodes, term
+keys of new leaves and kills inside the speculation, and checks
+`verify()` after commits that give rows back. Each restore skipped
+(`dropTruncSites`: node columns, edge pool, use lists, index, leaf index,
+cached keys, wide numerals, leaf identities, live count, fanouts) makes it
+stop with `arena.truncate`; without truncation the first reject fails.
+
+Results (DAG-aware policy, lookahead on, against the engine before the
+change):
+
+- Corpus (the 1612 runs of "The experiment"): every run's decisions are
+  the same (firings per rule, the cone's counters; the cost of every run
+  and the counts below / equal / above the port's, 726 / 807 / 79, are
+  unchanged), and so are the lookahead counters (560 committed joint
+  steps). The table has about a fifth fewer rows (killed rows down by
+  45%, edge slots by 19%); the live nodes are the same. Most runs make no
+  rejected node that a build kept (the estimators cost without building)
+  and do not change; the largest drop is to an eighth of the rows.
+- Lookahead on against off, on the 1452 runs where lookahead admits
+  nothing: the decisions were already the same before the change, but
+  the tables differed in 586 runs (the rejected joint costings' rows);
+  now the tables are the same in every run, row for row. In the corpus a
+  rejected trial's ids did not shift a decision by this measure; with
+  the rows given back they cannot.
+- The four largest dumps: rows down by 28% (firedancer `txn-reach-v1`,
+  default mode; killed rows to a third), 9% (`txn-reach-v0-alt`), 2%
+  (stellar `scope-spec-K3`) and 1% (vcc `hash_table_eq`); peak RSS of the
+  whole process down by 5% and 8% on the two firedancer queries, within
+  1% on the others; the rewrite time within noise. With lookahead off
+  the tables are the same as with it on.
+- The port policy also builds its candidates in speculations and rejects
+  the idle ones (a build that changes nothing). On a sample of 41 logged
+  dumps its tables, outputs and logs are byte-identical (its idle builds
+  made no node there); the DAG-aware policy's outputs and rule files are
+  identical and its logs the same up to a dense renaming of the node ids,
+  and the checker's verdicts on the new logs are those of before.
 
 ### Import and export
 
@@ -888,9 +990,9 @@ this design; "hinted" passes the query's size to `ExprBridge::reserve`;
 
 `arena.rows: total=<rows> live=<nodes> killed=<tombstones> edges=<slots>`
 (sea-rewrite-bench `--arena`, `sea-vc --x-arena-compare`) is the arena's
-table at the end of a run: every row ever made (ids are not reused), the
-live nodes, the killed ones, and the edge slots of all rows, killed ones
-included.
+table at the end of a run: every row made and not given back by a
+speculation ("Rows given back"), the live nodes, the killed ones, and the
+edge slots of all rows, killed ones included.
 
 The client that imports a query of known size reserves the tables first
 (`ExprBridge::reserve`, from `runArena` with the Expr DAG's distinct nodes
@@ -1026,7 +1128,8 @@ post-order, "Structural order keys").
 - Recommendation: keep; if P4's candidate churn grows tables by more than
   about 2x, recycle the edge pool and the columns of nodes killed inside a
   rejected speculation (they were never visible outside it), not general
-  compaction.
+  compaction. Done: a rejected speculation gives its rows back ("Rows
+  given back").
 
 **Rank column** (new in this rework, the cycle guard).
 
@@ -1636,7 +1739,8 @@ The rule file's `search` flag is not trusted: only `nsame`, `notop`,
 the current structure, as in `x = x + 0`) fails `e.cycle`; the class checks
 refuse a cycle they meet as well.
 
-A rejected candidate leaves no steps, so node ids in a log have gaps (the
+A rejected candidate leaves no steps, and node ids in a log may have gaps
+(a committed speculation's dropped nodes before its last kept one; the
 `speculation` scenario of `arena-check.test` has them); the checker needs
 fresh ids only.
 

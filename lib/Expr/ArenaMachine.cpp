@@ -2635,6 +2635,9 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
         lo = std::max(lo, ranges[i][1]);
         hi = std::min(hi, ranges[i][2]);
       }
+      // a node of a candidate's speculation would be a row given back
+      if (x >= m_A.size())
+        fatalArena("stale-id", "a fanout wait on a node given back", x);
       if (!m_A.alive(NodeId(x)))
         continue;
       m_fanWaits[x].push_back({n.v, m_tryNo[n.v], lo, hi});
@@ -3084,6 +3087,32 @@ unsigned Rewriter::groupPhase() {
   return fired;
 }
 
+void Rewriter::checkIds() const {
+  // the engine's per-node state names only rows of the table (a node a
+  // rejected speculation made gives its row back; docs/design/Arena.md,
+  // "Speculation")
+  const uint32_t N = m_A.size();
+  auto bad = [&](const char *what, uint32_t x) {
+    fatalArena("stale-id", std::string(what) + " names a row given back", x);
+  };
+  if (m_tryNo.size() > N)
+    bad("the try counts", uint32_t(m_tryNo.size()));
+  for (const auto &[h, ws] : m_waits)
+    for (auto [w, no] : ws)
+      if (w >= N)
+        bad("a wait for a node", w);
+  for (const auto &[x, ws] : m_fanWaits) {
+    if (x >= N)
+      bad("a fanout wait", x);
+    for (const FanWait &w : ws)
+      if (w.node >= N)
+        bad("a fanout wait's waiter", w.node);
+  }
+  for (const auto &[u, e] : m_probes)
+    if (u >= N)
+      bad("a probe", u);
+}
+
 void Rewriter::run() {
   std::vector<NodeId> surv;
   m_A.setFanoutWatch(1, &m_fanoutEvents);
@@ -3115,6 +3144,8 @@ void Rewriter::run() {
       fatalArena("potential", "a hashcons round that merged " +
                                   std::to_string(k) +
                                   " nodes did not lower the potential");
+    if (m_checkGain)
+      checkIds();
     if (k == 0)
       break;
     // the merges' fanout changes, then the waits of nodes that died or
@@ -3150,6 +3181,10 @@ void Rewriter::run() {
 //===----------------------------------------------------------------------===//
 
 void PortScheduler::push(const Arena &A, NodeId n) {
+  // a speculation's node is not queued: its id is given back when the
+  // speculation is rejected (docs/design/Arena.md, "Speculation")
+  if (n.v >= A.size() || A.tentative(n))
+    fatalArena("scheduler", "a node of a speculation queued", n.v);
   if (!A.alive(n) || done(n))
     return;
   m_heap.push_back({A.rank(n), n.v});

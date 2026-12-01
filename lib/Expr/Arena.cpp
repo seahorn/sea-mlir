@@ -1477,7 +1477,9 @@ int Arena::hashCompare(uint32_t a0, uint32_t b0) const {
 // speculation
 //===----------------------------------------------------------------------===//
 
-Arena::Speculation::Speculation(Arena &a) : A(a) {
+Arena::Speculation::Speculation(Arena &a)
+    : A(a), m_rows(a.size()), m_edges(a.numEdges()),
+      m_wide(uint32_t(a.m_wide.size())) {
   if (A.m_spec)
     fatalArena("nested-speculation", "a speculation is already open");
   A.m_spec = &m_nodes;
@@ -1516,6 +1518,91 @@ void Arena::endSpeculation(std::vector<uint32_t> &nodes) {
   m_spec = nullptr;
 }
 
+void Arena::truncate(uint32_t rows, uint32_t edges, uint32_t wide) {
+  const uint32_t N = size();
+  if (rows > N || edges > numEdges() || (N > rows && m_argBegin[rows] != edges))
+    fatalArena("truncate", "the rows to give back are not the table's end",
+               rows);
+  // users first (a node's users were made after it): every node here is a
+  // speculation's; its edges leave the use lists of the nodes that stay
+  for (uint32_t n = N; n-- > rows;) {
+    if (!(m_flags[n] & kTentative))
+      fatalArena("truncate", "a node to give back is not tentative", n);
+    if (m_flags[n] & kKilled)
+      continue; // killed in the speculation: unlinked then
+    if (m_fanout[n] != 0)
+      fatalArena("speculation", "a tentative node is still used", n);
+    const uint32_t b = m_argBegin[n], k = m_arity[n];
+    if (m_indexBuilt && k != 0 && !(m_truncDrop & kTruncIndex))
+      indexErase(n);
+    for (uint32_t e = b; e < b + k; ++e) {
+      if (!(m_truncDrop & kTruncUses))
+        unlinkEdge(e);
+      if (!(m_truncDrop & kTruncFanouts))
+        --m_fanout[m_edgeTarget[e].v];
+    }
+    if (m_leavesBuilt && k == 0 && !(m_truncDrop & kTruncLeaves)) {
+      auto it = m_leaves.find(
+          leafKey(m_op[n], m_sort[n], m_param[n], m_flags[n] & kKeyFlags));
+      if (it != m_leaves.end()) {
+        auto &v = it->second;
+        v.erase(std::remove(v.begin(), v.end(), n), v.end());
+        if (v.empty())
+          m_leaves.erase(it);
+      }
+    }
+    if (!(m_truncDrop & kTruncAlive))
+      --m_alive;
+  }
+  // no node that stays reaches a row given back: every edge into one left
+  // with its user, and a use list that stays starts below the edges given
+  // back (cheap: the edges given back)
+  if (!(m_truncDrop & (kTruncUses | kTruncEdges)))
+    for (uint32_t e = edges; e < numEdges(); ++e) {
+      const uint32_t t = m_edgeTarget[e].v;
+      if (t < rows && m_firstUse[t] != kNil && m_firstUse[t] >= edges)
+        fatalArena("truncate",
+                   "a node that stays still uses an edge given back", t);
+    }
+  if (!(m_truncDrop & kTruncNodes)) {
+    m_op.resize(rows);
+    m_flags.resize(rows);
+    m_sort.resize(rows);
+    m_param.resize(rows);
+    m_argBegin.resize(rows);
+    m_arity.resize(rows);
+    m_fanout.resize(rows);
+    m_rank.resize(rows);
+    m_firstUse.resize(rows);
+  }
+  if (!(m_truncDrop & kTruncKeys)) {
+    m_termKey.resize(rows);
+    m_coneDirty.resize(rows);
+  }
+  if (m_indexBuilt && !(m_truncDrop & kTruncIndex))
+    m_structHash.resize(rows);
+  if (m_leafIdOf.size() > rows && !(m_truncDrop & kTruncLeafIds))
+    m_leafIdOf.resize(rows);
+  if (!(m_truncDrop & kTruncEdges)) {
+    m_edgeTarget.resize(edges);
+    m_edgeUser.resize(edges);
+    m_useNext.resize(edges);
+    m_usePrev.resize(edges);
+  }
+  // wide numerals interned since (none of the nodes that stay has one)
+  if (wide != kNil && !(m_truncDrop & kTruncWide)) {
+    for (uint32_t i = uint32_t(m_wide.size()); i-- > wide;) {
+      auto range = m_wideIndex.equal_range(mpzHash(m_wide[i]));
+      for (auto it = range.first; it != range.second; ++it)
+        if (it->second == i) {
+          m_wideIndex.erase(it);
+          break;
+        }
+    }
+    m_wide.resize(wide);
+  }
+}
+
 void Arena::Speculation::commit(llvm::ArrayRef<NodeId> roots) {
   if (!m_open)
     fatalArena("speculation", "commit of a closed speculation");
@@ -1526,6 +1613,22 @@ void Arena::Speculation::commit(llvm::ArrayRef<NodeId> roots) {
     for (uint32_t n : m_nodes)
       if (A.alive(NodeId(n)) && !A.tentative(NodeId(n)))
         A.m_log->define(A, NodeId(n));
+  // the dropped nodes after the last kept one give their rows back (the
+  // others stay tombstones; the wide numerals stay: a kept node may have
+  // one of them)
+  if (A.m_truncateOn) {
+    uint32_t cut = A.size();
+    while (cut > m_rows && A.tentative(NodeId(cut - 1)))
+      --cut;
+    if (cut < A.size()) {
+      std::vector<uint32_t> keep;
+      for (uint32_t n : m_nodes)
+        if (n < cut)
+          keep.push_back(n);
+      A.truncate(cut, A.m_argBegin[cut], kNil);
+      m_nodes.swap(keep);
+    }
+  }
   A.endSpeculation(m_nodes);
   // the kept nodes' uses count from now on (made inside the speculation:
   // not reported then)
@@ -1539,6 +1642,10 @@ void Arena::Speculation::commit(llvm::ArrayRef<NodeId> roots) {
 void Arena::Speculation::reject() {
   if (!m_open)
     fatalArena("speculation", "reject of a closed speculation");
+  if (A.m_truncateOn) {
+    A.truncate(m_rows, m_edges, m_wide);
+    m_nodes.clear();
+  }
   A.endSpeculation(m_nodes);
   m_open = false;
 }
@@ -1560,6 +1667,41 @@ std::string Arena::verify() const {
     return os.str();
   };
   const uint32_t N = size();
+  // the table's columns are one entry per row, the edge pool one per
+  // argument slot in row order, and nothing names a row or an edge beyond
+  // them (a speculation that gave its rows back left no reference)
+  const uint32_t E = numEdges();
+  for (size_t c :
+       {m_flags.size(), m_sort.size(), m_param.size(), m_argBegin.size(),
+        m_arity.size(), m_fanout.size(), m_termKey.size(), m_rank.size(),
+        m_coneDirty.size(), m_firstUse.size()})
+    if (c != N)
+      return fail("a node column is not one entry per row", uint32_t(c));
+  if (m_edgeUser.size() != E || m_useNext.size() != E || m_usePrev.size() != E)
+    return fail("an edge column is not one entry per edge", E);
+  if (m_leafIdOf.size() > N)
+    return fail("the leaf identity column is longer than the table",
+                uint32_t(m_leafIdOf.size()));
+  for (uint32_t n = 0, at = 0; n < N; at += m_arity[n], ++n) {
+    if (m_argBegin[n] != at)
+      return fail("the edge pool is not in row order", n);
+    if (n + 1 == N && at + m_arity[n] != E)
+      return fail("the edge pool is longer than the rows' arguments", n);
+    if ((m_firstUse[n] != kNil && m_firstUse[n] >= E))
+      return fail("a use list starts beyond the edge pool", n);
+    if ((m_flags[n] & kWideNum) && m_param[n] >= m_wide.size())
+      return fail("a wide numeral beyond the table of values", n);
+  }
+  if (N == 0 && E != 0)
+    return fail("edges without rows", E);
+  for (uint32_t e = 0; e < E; ++e)
+    if ((m_useNext[e] != kNil && m_useNext[e] >= E) ||
+        (m_usePrev[e] != kNil && m_usePrev[e] >= E) || m_edgeUser[e].v >= N)
+      return fail("an edge links beyond the table", e);
+  for (const auto &[k, ns] : m_leaves)
+    for (uint32_t n : ns)
+      if (n >= N || !alive(NodeId(n)))
+        return fail("the index of leaves holds a killed or unknown node", n);
   std::vector<uint32_t> edgesIn(N, 0);
   uint32_t aliveCount = 0;
   for (uint32_t n = 0; n < N; ++n) {
@@ -1667,6 +1809,84 @@ std::string Arena::verify() const {
     }
   }
   return verifyIndex();
+}
+
+std::string Arena::state() const {
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  // (a column of another length than the table prints "?" where it ends:
+  // a broken arena prints, it does not read out of bounds)
+  auto at = [](const auto &col, size_t i) -> std::string {
+    return i < col.size() ? std::to_string(uint64_t(col[i])) : "?";
+  };
+  os << "rows " << size() << " edges " << numEdges() << " alive " << m_alive
+     << " facts " << m_nextFact << " epoch " << m_epoch << "\n";
+  for (uint32_t n = 0; n < size(); ++n) {
+    os << n << ": " << unsigned(m_op[n]) << " f" << at(m_flags, n) << " s"
+       << at(m_sort, n) << " p" << at(m_param, n) << " a" << at(m_argBegin, n)
+       << "+" << at(m_arity, n) << " o" << at(m_fanout, n) << " k"
+       << at(m_termKey, n) << " r" << at(m_rank, n) << " c"
+       << at(m_coneDirty, n) << " u";
+    uint32_t e = n < m_firstUse.size() ? m_firstUse[n] : kNil;
+    for (uint32_t k = 0; e != kNil && k <= numEdges(); ++k) {
+      os << " " << e;
+      e = e < m_useNext.size() ? m_useNext[e] : kNil;
+    }
+    if (m_indexBuilt)
+      os << " h" << at(m_structHash, n);
+    if (n < m_leafIdOf.size() && m_leafIdOf[n] != kNil)
+      os << " l" << m_leafIdOf[n];
+    os << "\n";
+  }
+  for (uint32_t e = 0; e < numEdges(); ++e)
+    os << "e" << e << ": " << m_edgeTarget[e].v << " "
+       << (e < m_edgeUser.size() ? std::to_string(m_edgeUser[e].v) : "?") << " "
+       << at(m_useNext, e) << " " << at(m_usePrev, e) << "\n";
+  os << "roots";
+  for (size_t i = 0; i < m_roots.size(); ++i)
+    os << " " << m_roots[i].v << "/" << m_rootsAtStart[i].v;
+  os << "\n";
+  auto sorted = [&](auto &&pairs, const char *what) {
+    std::sort(pairs.begin(), pairs.end());
+    os << what;
+    for (auto &[a, b] : pairs)
+      os << " " << a << ":" << b;
+    os << "\n";
+  };
+  std::vector<std::pair<uint32_t, uint32_t>> ps;
+  for (auto &[n, slots] : m_rootSlots)
+    for (uint32_t i : slots)
+      ps.push_back({n, i});
+  sorted(ps, "root-slots");
+  // forwards by the end of their chains (find compresses paths, also in a
+  // speculation: the same answers)
+  ps.clear();
+  for (auto [from, to] : m_forward) {
+    uint32_t x = to;
+    for (auto it = m_forward.find(x); it != m_forward.end();
+         it = m_forward.find(x))
+      x = it->second;
+    ps.push_back({from, x});
+  }
+  sorted(ps, "forwards");
+  ps.clear();
+  for (auto &[k, ns] : m_leaves)
+    for (uint32_t n : ns)
+      ps.push_back({n, uint32_t(k.first ^ k.second)});
+  sorted(ps, m_leavesBuilt ? "leaves" : "leaves(not built)");
+  ps.clear();
+  for (const IndexSlot &e : m_index)
+    if (e.node != kNil)
+      ps.push_back({e.node, e.hash});
+  sorted(ps, m_indexBuilt ? "index" : "index(not built)");
+  os << "wide";
+  for (const mpz_class &v : m_wide)
+    os << " " << v.to_string(16);
+  os << "\n";
+  std::vector<std::pair<size_t, uint32_t>> wi(m_wideIndex.begin(),
+                                              m_wideIndex.end());
+  sorted(wi, "wide-index");
+  return os.str();
 }
 
 //===----------------------------------------------------------------------===//

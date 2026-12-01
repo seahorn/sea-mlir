@@ -6,8 +6,10 @@
 // format, the rule engine (rejected candidates leave no trace, a fixpoint,
 // fanout events), the structural index of lookups against the walk of
 // the users (a fuzz; each of its maintenance sites dropped is found: the
-// mutants stop with arena.index); then the primitives' preconditions abort
-// at their cause.
+// mutants stop with arena.index), a rejected speculation gives its rows
+// back and leaves every column as it was (a fuzz; each restore skipped is
+// found: arena.truncate); then the primitives' preconditions abort at
+// their cause.
 RUN: sea-arena-test | FileCheck %s
 CHECK: test: roundtrip ok
 CHECK: test: uses ok
@@ -18,6 +20,7 @@ CHECK: test: memo ok
 CHECK: test: guards ok
 CHECK: test: fuzz ok
 CHECK: test: index-fuzz ok
+CHECK: test: trunc-fuzz ok
 CHECK: test: notrace ok
 CHECK: test: log ok
 CHECK: test: rules ok
@@ -29,6 +32,19 @@ RUN: not --crash sea-arena-test index-mutant patch-in 2>&1 | FileCheck %s --chec
 RUN: not --crash sea-arena-test index-mutant hash 2>&1 | FileCheck %s --check-prefix=IDX
 IDX: error: [arena.index]
 IDX-NOT: no crash
+// a rejected speculation gives its rows back: each restore skipped is found
+RUN: not --crash sea-arena-test trunc-mutant nodes 2>&1 | FileCheck %s --check-prefix=TRUNC
+RUN: not --crash sea-arena-test trunc-mutant edges 2>&1 | FileCheck %s --check-prefix=TRUNC
+RUN: not --crash sea-arena-test trunc-mutant uses 2>&1 | FileCheck %s --check-prefix=TRUNC
+RUN: not --crash sea-arena-test trunc-mutant index 2>&1 | FileCheck %s --check-prefix=TRUNC
+RUN: not --crash sea-arena-test trunc-mutant leaves 2>&1 | FileCheck %s --check-prefix=TRUNC
+RUN: not --crash sea-arena-test trunc-mutant keys 2>&1 | FileCheck %s --check-prefix=TRUNC
+RUN: not --crash sea-arena-test trunc-mutant wide 2>&1 | FileCheck %s --check-prefix=TRUNC
+RUN: not --crash sea-arena-test trunc-mutant leaf-ids 2>&1 | FileCheck %s --check-prefix=TRUNC
+RUN: not --crash sea-arena-test trunc-mutant alive 2>&1 | FileCheck %s --check-prefix=TRUNC
+RUN: not --crash sea-arena-test trunc-mutant fanouts 2>&1 | FileCheck %s --check-prefix=TRUNC
+TRUNC: error: [arena.truncate]
+TRUNC-NOT: no crash
 RUN: not --crash sea-arena-test kill-used 2>&1 | FileCheck %s --check-prefix=KILL
 KILL: error: [arena.kill-used]
 KILL-NOT: no crash

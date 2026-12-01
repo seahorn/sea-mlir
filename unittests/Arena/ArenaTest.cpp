@@ -905,9 +905,16 @@ void testIndexFuzz(unsigned seeds, uint8_t drop = 0) {
           spec.commit({ns.back()});
           if (rnd(2) == 0)
             A.addRoot(ns.back());
+          // the dropped nodes after the last kept one gave their rows back;
+          // the others stay in ns, killed
+          ns.erase(std::remove_if(ns.begin(), ns.end(),
+                                  [&](NodeId x) { return x.v >= A.size(); }),
+                   ns.end());
+        } else {
+          // rejected: its rows are given back, the ids will be reused
+          spec.reject();
+          ns.resize(before);
         }
-        // rejected (or not kept): the dropped nodes stay in ns, killed
-        (void)before;
       }
       if (i >= buildAt)
         probes();
@@ -915,6 +922,147 @@ void testIndexFuzz(unsigned seeds, uint8_t drop = 0) {
   }
   llvm::outs() << "test: index-fuzz ok (" << seeds << " seeds, " << lookups
                << " lookups, " << hits << " hits)\n";
+}
+
+/// A rejected speculation gives its rows back (docs/design/Arena.md,
+/// "Speculation"): under a random sequence of mk, mkShared, replace,
+/// collect, hashcons and committed speculations, every rejected
+/// speculation (numerals small and wide, leaves, nodes over existing and
+/// tentative nodes, term keys of new leaves, kills of new nodes) leaves the
+/// arena's state() exactly as before it, and verify() holds; a committed
+/// one gives back the rows of its dropped nodes after the last kept one
+/// (verify). \p drop: restores to skip (Arena::TruncSite, a mutant); then
+/// the first difference stops the process with arena.truncate.
+void testTruncFuzz(unsigned seeds, uint16_t drop = 0) {
+  unsigned bad = 0, rejects = 0, given = 0;
+  for (unsigned seed = 0; seed < seeds && bad == 0; ++seed) {
+    std::mt19937 rng(seed * 104729u + 3u);
+    Arena A;
+    A.dropTruncSites(drop);
+    auto rnd = [&](size_t n) { return size_t(rng() % n); };
+    std::vector<NodeId> ns;
+    for (unsigned i = 0; i < 3; ++i)
+      ns.push_back(A.mk(Op::Atom, Sort::bv(8), i, {}));
+    ns.push_back(A.mkNum(mpz_class(1L), 8));
+    A.addRoot(ns[0]);
+    auto fail = [&](const char *what, const std::string &v) {
+      ++bad;
+      if (drop)
+        fatalArena("truncate", std::string(what) + " " + v);
+      CHECK(false, "trunc fuzz seed " << seed << ": " << what << " " << v);
+    };
+    auto live = [&]() {
+      NodeId x;
+      do
+        x = ns[rnd(ns.size())];
+      while (!A.alive(x) || A.sort(x) != Sort::bv(8) ||
+             (!A.inSpeculation() && A.tentative(x)));
+      return x;
+    };
+    auto num = [&]() {
+      // small, or wide: interned in the table of values
+      mpz_class v(long(rnd(5)));
+      if (rnd(3) == 0) {
+        v = (mpz_class(1L) << (70 + unsigned(rnd(3)))) +
+            mpz_class(long(rnd(4)));
+      }
+      return v;
+    };
+    auto make = [&]() {
+      switch (rnd(8)) {
+      case 0:
+        return A.mkNum(num(), 8);
+      case 1:
+        return A.mkNumShared(num(), 8);
+      case 2:
+        return A.mk(Op::Atom, Sort::bv(8), rnd(3), {});
+      case 3:
+        return A.mkApp(Op::BNot, {live()});
+      case 4:
+        return A.mkAppShared(Op::BAdd, {live(), live()});
+      case 5:
+        return A.mkApp(Op::BAnd, {live(), live(), live()});
+      default:
+        return A.mkAppShared(Op::BXor, {live(), live()});
+      }
+    };
+    // both lookup tables built: a speculation does not build them
+    (void)A.mkBool(true);
+    (void)A.lookupShared(Op::BNot, Sort::bv(8), 0, {ns[1]});
+    const unsigned steps = 20 + unsigned(rnd(60));
+    for (unsigned i = 0; i < steps && !bad; ++i) {
+      ns.push_back(rnd(2) ? make() : A.mk(Op::BNeg, Sort::bv(8), 0, {live()}));
+      if (rnd(4) == 0)
+        A.addRoot(ns.back());
+      if (rnd(3) == 0) {
+        NodeId a = live(), b = live();
+        if (a != b && A.rank(b) <= A.rank(a))
+          A.replace(a, b, Reason(kTest));
+      }
+      if (rnd(6) == 0) {
+        NodeId x = ns[rnd(ns.size())];
+        if (A.alive(x) && A.fanout(x) == 0)
+          A.collect(x);
+      }
+      if (rnd(8) == 0)
+        A.hashcons();
+      if (rnd(3) != 0)
+        continue;
+      const std::string before = A.state();
+      const size_t mark = ns.size();
+      bool keep = rnd(3) == 0;
+      {
+        Arena::Speculation spec(A);
+        for (unsigned k = 0, m = 1 + unsigned(rnd(6)); k < m; ++k) {
+          NodeId x = make();
+          ns.push_back(x);
+          if (A.tentative(x) && A.arity(x) == 0 && rnd(2))
+            (void)A.termKey(x); // a new leaf's identity column
+          if (rnd(5) == 0) {
+            NodeId y = ns[mark + rnd(ns.size() - mark)];
+            if (A.alive(y) && A.tentative(y) && A.fanout(y) == 0)
+              A.collect(y);
+          }
+        }
+        NodeId last = ns.back();
+        if (keep && A.alive(last)) {
+          const uint32_t rows = A.size();
+          spec.commit({last});
+          given += rows - A.size();
+        } else {
+          keep = false;
+          if (rnd(2))
+            spec.reject();
+          // else: the destructor rejects
+        }
+      }
+      if (!keep) {
+        ++rejects;
+        ns.resize(mark);
+        const std::string after = A.state();
+        if (after != before) {
+          size_t at = 0;
+          while (at < after.size() && at < before.size() &&
+                 after[at] == before[at])
+            ++at;
+          const size_t line = before.rfind('\n', at);
+          fail("a rejected speculation changed the arena at",
+               before.substr(line == std::string::npos ? 0 : line + 1, 80) +
+                   " / " +
+                   after.substr(line == std::string::npos ? 0 : line + 1, 80));
+        }
+      } else {
+        ns.erase(std::remove_if(ns.begin(), ns.end(),
+                                [&](NodeId x) { return x.v >= A.size(); }),
+                 ns.end());
+      }
+      std::string v = A.verify();
+      if (!v.empty())
+        fail("verify", v);
+    }
+  }
+  llvm::outs() << "test: trunc-fuzz ok (" << seeds << " seeds, " << rejects
+               << " rejected, " << given << " rows given back by commits)\n";
 }
 
 /// The live committed nodes in the term order.
@@ -1817,6 +1965,29 @@ int main(int argc, char **argv) {
     llvm::errs() << "no crash\n";
     return 0;
   }
+  if (argc >= 3 && std::strcmp(argv[1], "trunc-mutant") == 0) {
+    // the truncation fuzz with one restore skipped: must stop with
+    // arena.truncate (test/Expr/arena.test)
+    const llvm::StringRef site(argv[2]);
+    const uint16_t drop = site == "nodes"      ? Arena::kTruncNodes
+                          : site == "edges"    ? Arena::kTruncEdges
+                          : site == "uses"     ? Arena::kTruncUses
+                          : site == "index"    ? Arena::kTruncIndex
+                          : site == "leaves"   ? Arena::kTruncLeaves
+                          : site == "keys"     ? Arena::kTruncKeys
+                          : site == "wide"     ? Arena::kTruncWide
+                          : site == "leaf-ids" ? Arena::kTruncLeafIds
+                          : site == "alive"    ? Arena::kTruncAlive
+                          : site == "fanouts"  ? Arena::kTruncFanouts
+                                               : 0;
+    if (!drop) {
+      llvm::errs() << "unknown site\n";
+      return 2;
+    }
+    testTruncFuzz(500, drop);
+    llvm::errs() << "no crash\n";
+    return 0;
+  }
   if (argc >= 4 && std::strcmp(argv[1], "emit") == 0)
     return emit(argv[2], argv[3],
                 argc >= 5 && std::strcmp(argv[4], "nary") == 0);
@@ -1831,6 +2002,7 @@ int main(int argc, char **argv) {
   testGuards();
   testFuzz(500);
   testIndexFuzz(500);
+  testTruncFuzz(500);
   testNoTrace();
   testTermOrder();
   testLog();

@@ -1162,6 +1162,9 @@ private:
                   llvm::SmallVectorImpl<Firing> &recs,
                   llvm::SmallVectorImpl<const char *> &labels, bool rematch);
   void flushFanoutEvents();
+  /// check mode: the per-node state names only rows of the table
+  /// (arena.stale-id)
+  void checkIds() const;
 };
 
 } // namespace rw

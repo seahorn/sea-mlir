@@ -5,10 +5,11 @@
 // The arena: a mutable, transient term DAG for bit-vector and Boolean
 // rewriting with a certificate log (docs/design/Arena.md, "Arena core").
 //
-// Nodes live in a struct-of-arrays table indexed by NodeId (u32). Ids are
-// never reused: a killed node stays a tombstone, so every id names one term
-// for the life of the arena and of its log. The core knows nothing of Expr;
-// ExprBridge.hh imports and exports.
+// Nodes live in a struct-of-arrays table indexed by NodeId (u32). A killed
+// node stays a tombstone, so every id the log names names one term for the
+// life of the arena and of its log; only a rejected speculation gives its
+// rows back (its nodes were never logged), and the next nodes reuse their
+// ids. The core knows nothing of Expr; ExprBridge.hh imports and exports.
 //
 // Mutation goes through three logged primitives (ArenaLog.hh):
 //   mk(...)              d  a node (or the live node of that structure)
@@ -452,17 +453,24 @@ public:
   // ---- speculation -------------------------------------------------------
   /// A scope in which mk makes tentative nodes: not usable by replace or as
   /// a root. commit(roots) keeps the tentative nodes reachable from \p roots
-  /// and kills the rest;
-  /// reject() (also the destructor without commit) kills every tentative
-  /// node. Nodes that existed before the scope are not touched either way,
-  /// so a rejected speculation leaves no trace but the ids it used: the log
-  /// defines (d) a tentative node only when a commit keeps it, at the
-  /// commit, and logs no x for a dropped one. Log ids may have gaps. One
-  /// scope at a time.
+  /// and kills the rest (the dropped ones after the last kept one give their
+  /// rows back); reject() (also the destructor without commit) removes every
+  /// tentative node and gives its rows back: the table, the edge pool, the
+  /// use lists, the indexes, the cached columns and the wide numerals are as
+  /// they were when the scope opened (setTruncate), and the next nodes reuse
+  /// the ids. Nodes that existed before the scope are not touched either
+  /// way, so a rejected speculation leaves no trace: the log defines (d) a
+  /// tentative node only when a commit keeps it, at the commit, and logs no
+  /// x for a dropped one. Log ids may have gaps (dropped nodes of a commit
+  /// that are not at its end). One scope at a time; a client must not keep
+  /// the id of a node a speculation dropped (docs/design/Arena.md,
+  /// "Speculation").
   class Speculation {
     Arena &A;
     bool m_open = true;
     std::vector<uint32_t> m_nodes; ///< tentative nodes, in creation order
+    /// the table when the scope opened: rows, edges, wide numerals
+    uint32_t m_rows, m_edges, m_wide;
 
   public:
     explicit Speculation(Arena &a);
@@ -511,6 +519,25 @@ public:
   /// Expensive checks in the primitives (mk: argument sorts; replace: b does
   /// not depend on a).
   void setParanoid(bool b) { m_paranoid = b; }
+  /// Off: a speculation's dropped nodes stay as tombstones and ids are never
+  /// reused (as before; tests compare). On (the default): they give their
+  /// rows back (Speculation).
+  void setTruncate(bool on) { m_truncateOn = on; }
+  /// Tests only: the restores of a truncation skipped (mutants of the
+  /// truncation test, which must find each).
+  enum TruncSite : uint16_t {
+    kTruncNodes = 1,     ///< the node columns
+    kTruncEdges = 2,     ///< the edge pool
+    kTruncUses = 4,      ///< the use lists of the nodes that stay
+    kTruncIndex = 8,     ///< the structural index and its hash column
+    kTruncLeaves = 16,   ///< the index of leaves
+    kTruncKeys = 32,     ///< the term key and cone columns
+    kTruncWide = 64,     ///< the wide numerals
+    kTruncLeafIds = 128, ///< the leaf identity column
+    kTruncAlive = 256,   ///< the live count
+    kTruncFanouts = 512, ///< the fanouts of the nodes that stay
+  };
+  void dropTruncSites(uint16_t sites) { m_truncDrop = sites; }
   /// The structural index of the lookups of nodes with arguments (mkShared,
   /// lookupShared; docs/design/Arena.md, "Structural index"). On (the
   /// default): built on the first such lookup, then kept by mk, kill and
@@ -541,6 +568,11 @@ public:
   /// grow along edges, forwards are acyclic, the graph is
   /// acyclic. Empty if all hold, else the first violation.
   std::string verify() const;
+  /// Every column of the table as text (tests): two arenas print the same
+  /// text if their rows, edge pool, use lists, roots, forwards, cached
+  /// columns, wide numerals and indexes (as sets of entries) are the same.
+  /// A rejected speculation leaves it as it was (truncation test).
+  std::string state() const;
 
   /// The sort op(args) has, or unknown (an argument it needs is unknown, or
   /// the operator's sort is not a function of its arguments: Num, ZExt,
@@ -732,6 +764,11 @@ private:
   /// that are not)
   void markConeDirty(uint32_t u);
   void endSpeculation(std::vector<uint32_t> &nodes);
+  /// gives the rows from \p rows (edges from \p edges, wide numerals from
+  /// \p wide) back: every node there is a dropped tentative one, killed
+  void truncate(uint32_t rows, uint32_t edges, uint32_t wide);
+  bool m_truncateOn = true;
+  uint16_t m_truncDrop = 0; ///< tests: TruncSite mutants
 
   friend class ArenaLog;
   class LogNames;
