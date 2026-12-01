@@ -24,7 +24,8 @@ z3 computes the expected result with `(simplify ...)` on the SMT-LIB term
   z3 proves for every x; a load of a `sea.mem.const` folds to the z3
   value of its array reads (constant cells), to the cell itself (one cell
   of a nondet), or stays (several nondet cells, an address result, an
-  abstract memory, a word layout).
+  abstract memory, a word layout, `align 4`, a nusw sea.ptr.index address,
+  an in-place consumer of the memory before the load).
 Intrinsic ops (min/max, abs, bswap, ctpop, funnel shifts, overflow bits) are
 checked against reference terms that are their LLVM LangRef / SMT-LIB 2.7
 definitions written in SMT-LIB 2.6 (wide arithmetic, shifts of the
@@ -977,7 +978,9 @@ def check_more_folds(args, tmp, rng, nrandom):
 # (concatenation of select((as const ...) v) at a, a + 1, ...; the address
 # wraps), for a constant v of any cell and load width; to v itself for one
 # cell of a nondet v; and stays where the folder must not fold (several
-# cells of a nondet v, an address result, an abstract memory, a word layout).
+# cells of a nondet v, an address result, an abstract memory, a word layout,
+# `align 4`, an address from a nusw sea.ptr.index, an in-place store of the
+# sea.mem.const before the load).
 # (cell width, cells, address width, layout, shadow)
 LOAD_SHAPES = [
     (8, 1, 64, "", False),
@@ -1007,12 +1010,17 @@ def check_load_folds(args, tmp, rng, nrandom):
             cases.append(
                 ("x" if n == 1 else "keep", cw, n, aw, layout, shadow, None, a)
             )
-    # must stay: an address result, an abstract memory, a word layout
+    # must stay: an address result, an abstract memory, a word layout, an
+    # `align` promise, a flagged GEP address, an in-place consumer first
+    am8 = "!sea.mem<!sea.addr<64>, i8>"
     keep_lines = [
-        (8, "!sea.mem<!sea.addr<64>, i8>", "!sea.addr<64>", "addr"),
-        (8, "!sea.mem<!sea.ptr<64>, i8>", "i8", "ptr"),
-        (32, "!sea.mem<!sea.addr<64>, i32, aligned>", "i32", "addr"),
-        (32, "!sea.mem<!sea.addr<64>, i32, unaligned>", "i32", "addr"),
+        (8, am8, "!sea.addr<64>", "addr", ""),
+        (8, "!sea.mem<!sea.ptr<64>, i8>", "i8", "ptr", ""),
+        (32, "!sea.mem<!sea.addr<64>, i32, aligned>", "i32", "addr", ""),
+        (32, "!sea.mem<!sea.addr<64>, i32, unaligned>", "i32", "addr", ""),
+        (8, am8, "i8", "addr", "align"),
+        (8, am8, "i8", "addr", "gep"),
+        (8, am8, "i8", "addr", "inplace"),
     ]
     q = []
     for kind, cw, n, aw, _, _, v, a in cases:
@@ -1051,7 +1059,7 @@ def check_load_folds(args, tmp, rng, nrandom):
             line += 6
             obs_lines.append(line - 1)
         base = len(cases)
-        for j, (cw, mt, rt, idx) in enumerate(keep_lines):
+        for j, (cw, mt, rt, idx, how) in enumerate(keep_lines):
             i = base + j
             f.write(f"  %v{i} = sea.const 0 : i{cw}\n")
             if idx == "ptr":
@@ -1061,7 +1069,22 @@ def check_load_folds(args, tmp, rng, nrandom):
                 f.write(f"  %p{i} = sea.addr.from_int %a{i} : i64 to !sea.addr<64>\n")
                 line += 1
             f.write(f"  %m{i} = sea.mem.const %v{i} : {mt}\n")
-            f.write(f"  %r{i} = sea.load %m{i}[%p{i}] : {mt} -> {rt}\n")
+            at, al = f"%p{i}", ""
+            if how == "gep":
+                f.write(
+                    f"  %g{i} = sea.ptr.index %p{i} [%a{i}] strides [1] offset 0 "
+                    f"nusw : !sea.addr<64>, i64\n"
+                )
+                at = f"%g{i}"
+                line += 1
+            elif how == "align":
+                al = " align 4"
+            elif how == "inplace":
+                f.write(
+                    f"  %s{i} = sea.store %m{i}[%p{i}], %v{i} inplace : {mt}, i{cw}\n"
+                )
+                line += 1
+            f.write(f"  %r{i} = sea.load %m{i}[{at}]{al} : {mt} -> {rt}\n")
             f.write(f'  sea.print "o" %r{i} : {rt}\n')
             line += 5
             obs_lines.append(line - 1)
@@ -1121,7 +1144,7 @@ def check_load_folds(args, tmp, rng, nrandom):
     for j, keep in enumerate(keep_lines):
         if got[len(cases) + j] not in loads:
             bad += 1
-            print(f"MISMATCH folded-load must stay: {keep[1]} -> {keep[2]}")
+            print(f"MISMATCH folded-load must stay: {keep[1]} -> {keep[2]} {keep[4]}")
     return len(cases) + len(keep_lines), bad
 
 

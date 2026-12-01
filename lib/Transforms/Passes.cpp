@@ -94,8 +94,10 @@
 //                                merges it (not a branch with a source
 //                                position), a load of the value a store
 //                                just wrote at the same SSA address is
-//                                that value (integers). Folding may block
-//                                every path: then the second
+//                                that value (integers); a load of a
+//                                sea.mem.const is its value (the load
+//                                folder; also in sccp at step 0). Folding may
+//                                block every path: then the second
 //                                sea-merge-asserts and sea-vc report the
 //                                program statically safe. Prints: weak ones
 //                                name values and may dangle once a value is
