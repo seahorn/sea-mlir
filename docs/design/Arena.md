@@ -2676,11 +2676,11 @@ condition that both sides share (an `or` of 16 to 19 conjunctions on
 stellar `scope-*` and a vcc job) at depth 2 and gave up after 4096
 assignments; the push check never opens a condition, it compares it by
 class (`arena-check-ite-push.test`). A rejected step names the first leaf
-at which the push failed (`detail: ite-push: ...`). A step with a leaf decided wrong (an arm's
-true made false; mutation `decide`) is rejected by the class, with and
-without the programs. A decision by a linear difference (`x + 4 = x + 8`,
-SeaM's same-base offsets) would need a class that combines `lin` and
-`bool`; not done.
+at which the push failed (`detail: ite-push: ...`). A step with a leaf
+decided wrong (an arm's true made false; mutation `decide`) is rejected by
+the class, with and without the programs. A decision by a linear difference
+(`x + 4 = x + 8`, SeaM's same-base offsets) would need a class that
+combines `lin` and `bool`; not done.
 
 Port order: SeaM's `eq` runs before BvRules' `eq` (`doRewrite`), so the
 rule is tried first at `=`. It is appended to the table (the P3 rule ids

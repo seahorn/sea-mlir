@@ -20,5 +20,25 @@ BAD: error: [e.bool] line {{[0-9]+}} e 0: rule cmp.ite-push [bool]: a is True an
 BAD: detail: ite-push: at the compare of node {{[0-9]+}} (num bv32) and node {{[0-9]+}} (num bv32) (decided true), b's leaf is false
 BAD: verdict: rejected
 
+RUN: %{gen} push-swap %t/swap 16
+RUN: not %{chk} %t/swap.log --input %t/swap.in.smt2 --output %t/swap.out.smt2 | FileCheck %s --check-prefix=SWAP
+SWAP: error: [e.bool]
+SWAP: detail: ite-push: at the compare of
+
+RUN: %{gen} push-cond %t/cond 16
+RUN: not %{chk} %t/cond.log --input %t/cond.in.smt2 --output %t/cond.out.smt2 | FileCheck %s --check-prefix=COND
+COND: error: [e.bool]
+COND: detail: ite-push: at the compare of
+
+RUN: %{gen} push-split %t/split 16
+RUN: %{chk} %t/split.log --input %t/split.in.smt2 --output %t/split.out.smt2 | FileCheck %s --check-prefix=SPLIT
+SPLIT: rule.bool: 1
+SPLIT: verdict: ok
+
+RUN: %{gen} push-split-bad %t/sbad 16
+RUN: not %{chk} %t/sbad.log --input %t/sbad.in.smt2 --output %t/sbad.out.smt2 | FileCheck %s --check-prefix=SBAD
+SBAD: error: [e.bool]
+SBAD: detail: ite-push: {{.*}}(decided true), b's root is false
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

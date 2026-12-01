@@ -2434,7 +2434,8 @@ class NeedAtom(Exception):
 def check_bool(chk, s, param):
     """a = b by ite_push (a or b an equation, the other its push into the
     ites of its sides), else: a and b agree under every assignment of their
-    Boolean atoms, a decision tree over the atoms met while evaluating both. Interpreted:
+    Boolean atoms, a decision tree over the atoms met while evaluating
+    both. Interpreted:
     not and or xor => iff, ite (of any sort: its value is a leaf's class or
     constant), = (bool: iff; otherwise true on one class, false on two
     distinct constants, else the atom {value, value}), the literals, the

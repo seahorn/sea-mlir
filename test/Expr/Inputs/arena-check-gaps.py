@@ -19,6 +19,13 @@ Scenarios:
   push N          (ite(P, 0, ite(C, x, 0)) = 0) pushed into its ites, P an
                   `or` of N conjunctions sharing one atom: accepted
   push-wrong N    the same with the leaf (0 = 0) made false: rejected
+  push-swap N     the push with the arms of its inner ite swapped: rejected
+  push-cond N     the push with its inner ite on a fresh atom c2 instead of
+                  c: rejected
+  push-split N    (ite(P, 5, ite(C, 6, 5)) = 7) = false, every compare
+                  decided false, so the split path decides it: accepted
+  push-split-bad N  the same with the arm 6 replaced by 7 (that compare is
+                  decided true) and b = false: rejected
 """
 
 import json
@@ -119,17 +126,29 @@ def push(prefix, kind, width):
     c = g.d("and", "bool", [c0, q])
     x = g.atom("x", "bv32")
     zero = g.num(0, 32)
+    if kind.startswith("push-split"):
+        push_split(g, prefix, kind, big, c, ps, width)
+        return
     inner = g.d("ite", "bv32", [c, x, zero])
     outer = g.d("ite", "bv32", [big, zero, inner])
     a = g.d("=", "bool", [outer, zero])
     t = g.d("true", "bool")
     leaf = g.d("=", "bool", [x, zero])
     last = g.d("false", "bool") if kind == "push-wrong" else t
-    binner = g.d("ite", "bool", [c, leaf, last])
+    bc, bc_smt = c, "(and c0 q)"
+    if kind == "push-cond":
+        bc = g.atom("c2", "bool")
+        bc_smt = "c2"
+    if kind == "push-swap":
+        binner = g.d("ite", "bool", [bc, t, leaf])
+    else:
+        binner = g.d("ite", "bool", [bc, leaf, last])
     b = g.d("ite", "bool", [big, t, binner])
     g.step(a, b, "cmp.ite-push", "bool")
     g.write(prefix + ".log", [a], [b])
     decls = [("q", "Bool"), ("c0", "Bool"), ("x", "(_ BitVec 32)")]
+    if kind == "push-cond":
+        decls.append(("c2", "Bool"))
     decls += [("p%d" % j, "Bool") for j in range(width)]
     P = "(or %s)" % " ".join("(and p%d q)" % j for j in range(width))
     C = "(and c0 q)"
@@ -139,21 +158,57 @@ def push(prefix, kind, width):
         decls,
         ["(= (ite %s %s (ite %s x %s)) %s)" % (P, z, C, z, z)],
     )
+    if kind == "push-swap":
+        inner_out = "(ite %s true (= x %s))" % (bc_smt, z)
+    else:
+        inner_out = "(ite %s (= x %s) %s)" % (
+            bc_smt,
+            z,
+            "false" if kind == "push-wrong" else "true",
+        )
     dump(
         prefix + ".out.smt2",
         decls,
-        [
-            "(ite %s true (ite %s (= x %s) %s))"
-            % (P, C, z, "false" if kind == "push-wrong" else "true")
-        ],
+        ["(ite %s true %s)" % (P, inner_out)],
     )
+
+
+def push_split(g, prefix, kind, big, c, ps, width):
+    """(ite(big, 5, ite(c, m, 5)) = 7) against false, m = 6 or 7."""
+    m = 7 if kind == "push-split-bad" else 6
+    five = g.num(5, 32)
+    mid = g.num(m, 32)
+    seven = g.num(7, 32)
+    inner = g.d("ite", "bv32", [c, mid, five])
+    outer = g.d("ite", "bv32", [big, five, inner])
+    a = g.d("=", "bool", [outer, seven])
+    b = g.d("false", "bool")
+    g.step(a, b, "cmp.ite-push", "bool")
+    g.write(prefix + ".log", [a], [b])
+    decls = [("q", "Bool"), ("c0", "Bool")]
+    decls += [("p%d" % j, "Bool") for j in range(width)]
+    P = "(or %s)" % " ".join("(and p%d q)" % j for j in range(width))
+    z = lambda n: "#x%08x" % n
+    dump(
+        prefix + ".in.smt2",
+        decls,
+        ["(= (ite %s %s (ite (and c0 q) %s %s)) %s)" % (P, z(5), z(m), z(5), z(7))],
+    )
+    dump(prefix + ".out.smt2", decls, ["false"])
 
 
 def main():
     kind, prefix = sys.argv[1], sys.argv[2]
     if kind.startswith("carray"):
         carray(prefix, kind)
-    elif kind in ("push", "push-wrong"):
+    elif kind in (
+        "push",
+        "push-wrong",
+        "push-swap",
+        "push-cond",
+        "push-split",
+        "push-split-bad",
+    ):
         push(prefix, kind, int(sys.argv[3]))
     else:
         sys.exit("unknown scenario %s" % kind)
