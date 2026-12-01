@@ -961,6 +961,7 @@ bool Machine::dryBuild(const RuleDef &r, Candidate &c, NodeId &out,
   m_dry = true;
   m_dryFail = false;
   m_plan.clear();
+  m_failed.clear(); // prove's failures, per build (as build() and match())
   m_reads = reads;
   out = NodeId();
   const bool built = r.estimate(*this, r, c, out, label);
@@ -982,8 +983,11 @@ bool estimateProgram(Machine &M, const RuleDef &r, Candidate &c, NodeId &out,
   M.m_n[0] = c.root;
   M.m_rule = &r;
   M.m_f = &c.rec;
+  M.m_top = &c.rec;
   M.m_build = true;
+  M.m_lemma = false;
   M.m_advPos = 0;
+  M.m_hintPos = 0; // a fact instruction reads the hints, as build()
   M.m_out = NodeId();
   if (!M.exec(0)) {
     if (M.dryFailed())
@@ -1488,6 +1492,13 @@ bool Machine::prove(Firing &top, FactKind k, llvm::ArrayRef<NodeId> nodes,
                     FactId &id, llvm::SmallVectorImpl<mpz_class> &ints) {
   if (!m_rules || nodes.size() != factNodes(k))
     return false;
+  // a dry run's planned node is not in the arena: the lemma programs read
+  // it there; the candidate is built instead
+  for (NodeId n : nodes)
+    if (planned(n)) {
+      dryGiveUp();
+      return false;
+    }
   const auto key = std::make_tuple(uint8_t(k), nodes[0].v,
                                    nodes.size() > 1 ? nodes[1].v : 0u);
   auto it = m_stated.find(key);
@@ -1605,6 +1616,14 @@ void Machine::stateLemmas(Firing &rec) {
   for (FactId &h : rec.hints)
     h = resolve(h);
   rec.lemmas.clear();
+}
+
+NodeId Machine::factBeyond(uint32_t rows) const {
+  for (const auto &[id, l] : m_byId)
+    for (uint32_t n : l.nodes)
+      if (n >= rows)
+        return NodeId(n);
+  return NodeId();
 }
 
 //===----------------------------------------------------------------------===//
@@ -2415,6 +2434,23 @@ bool sameView(const CandidateView &a, const CandidateView &b) {
 }
 } // namespace
 
+namespace {
+/// the facts two runs of one builder cited and derived (P3b): the dry run
+/// proves what the build proves, in the same order
+bool sameFacts(const Firing &a, const Firing &b) {
+  if (a.hints != b.hints || a.premises != b.premises ||
+      a.lemmas.size() != b.lemmas.size())
+    return false;
+  for (size_t i = 0; i < a.lemmas.size(); ++i) {
+    const Lemma &x = a.lemmas[i], &y = b.lemmas[i];
+    if (x.kind != y.kind || x.nodes != y.nodes || x.ints != y.ints ||
+        std::strcmp(x.label, y.label) != 0 || x.rec.hints != y.rec.hints)
+      return false;
+  }
+  return true;
+}
+} // namespace
+
 bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
                              CandidateView &v, const char *&label,
                              llvm::ArrayRef<NodeId> probes,
@@ -2484,6 +2520,8 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
           why = std::string("label ") + label + " vs " + lx;
         else if (!idle && dc.rec.adv != cc.rec.adv)
           why = "witness";
+        else if (!idle && !sameFacts(dc.rec, cc.rec))
+          why = "facts";
         else if (!idle && v.bound &&
                  (x.gain != v.gain ||
                   !m_sched.rejectsByGain(m_rules, ri, x.gain)))
@@ -3654,6 +3692,9 @@ void Rewriter::checkIds() const {
       bad("a probe", u);
   if (auto [what, x] = m_sched.staleId(N); what)
     bad(what, x);
+  // the memo of stated facts (P3b): a fact names committed nodes only
+  if (const NodeId x = m_M.factBeyond(N); x.valid())
+    bad("a stated fact", x.v);
 }
 
 void Rewriter::run() {

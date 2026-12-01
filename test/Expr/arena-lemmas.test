@@ -48,6 +48,14 @@ CGOK: verdict: ok
 RUN: grep -c '"rule":"cmp.congruence"' %t/cg.log | FileCheck %s --check-prefix=ONE
 ONE: 1
 
+// the DAG-aware policy costs cmp.ite-push by a dry run of its builtin: the
+// dry run proves the facts the build cites (--arena-check-gain compares
+// them, arena.estimate), and the log's facts check as under the port
+RUN: %{bench} %t/lin.smt2 --congruence --arena-policy=dag --arena-check-gain --arena-log=%t/dag | FileCheck %s --check-prefix=DAG
+DAG: arena.rule: cmp.ite-push 3
+DAG: arena.estimate: cmp.ite-push estimated=3 bound=0 fallback=0
+RUN: %{chk} %t/dag.log --input %t/dag.in.smt2 --output %t/dag.out.smt2 --rules %t/dag.rules.json --require-proved | FileCheck %s --check-prefix=CGOK
+
 // a fact with a wrong constant: its class and its program reject it
 RUN: %{mut} %t/lin.log diff-int > %t/m-int.log
 RUN: not %{chk} %t/m-int.log %{files} --rules %t/lin.rules.json --no-programs | FileCheck %s --check-prefix=MINT

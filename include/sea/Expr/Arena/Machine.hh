@@ -650,6 +650,10 @@ public:
   /// order), records them in the memo, and rewrites the pending hints of
   /// \p rec and of the lemmas to the stated facts.
   void stateLemmas(Firing &rec);
+  /// The first node of a stated fact (the memo) that is not a row below
+  /// \p rows, or an invalid id: the memo is keyed by node ids, which a
+  /// row given back would alias (Rewriter::checkIds).
+  NodeId factBeyond(uint32_t rows) const;
   /// LinDiff: lin(a) - lin(b) = sum c_k x_k + c (mod 2^w) through bvadd,
   /// bvsub, bvneg and bvmul with at most one non-numeral argument (any
   /// other node a leaf x_k by identity); t = min(w, tz(c_k)). False unless

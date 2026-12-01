@@ -3521,6 +3521,34 @@ them (`f` steps, dependencies first), then logs the firing's own step,
 whose hints name them. A rejected candidate leaves no fact, as it leaves no
 node. Lemma programs that cite each other are bounded by a depth of 4.
 
+### Facts in the DAG-aware engine
+
+The facts follow the engine's other per-step state:
+
+- Dry runs ("Dry-run estimators"): `cmp.ite-push`'s estimator is its
+  builtin in dry mode, so a dry run proves its leaf decisions with the
+  lemma programs, as the build does, into a copy of the candidate's
+  record. A lemma program reads its nodes in the arena; an atom over a
+  planned node gives the dry run up (the candidate is built). A program's
+  estimator starts with the build's fact state (no hint read yet). The
+  negative memo of `prove` (atoms no lemma proved) is per build, per match
+  and per dry run. Check mode (`--arena-check-gain`) compares the dry run's
+  hints, premises and pending lemmas with the build's (`arena.estimate`,
+  `facts`).
+- Lookahead: a joint step's follow-ups are matched and built again at the
+  commit (`commitChain`), each with a fresh record, and each step goes
+  through `commitStep`, which states its lemmas before its own `e` step.
+  The joint costing and the replay (`replayChain`) are speculations; the
+  lemmas their builds derive stay in records that are dropped. No
+  follow-up of the DAG-aware set cites a fact today; `cmp.ite-push` is a
+  first step, and its leaves are arguments of existing ites.
+- Truncation ("Rows given back"): facts are stated after the commit of the
+  speculation, over live, committed nodes (`Arena::stateFact` refuses a
+  dead, tentative or unknown node), so the memo of stated facts, keyed by
+  node id, names only rows below every later speculation's mark and never
+  a row given back. Check mode checks it after every round
+  (`Rewriter::checkIds`, `arena.stale-id`).
+
 ### Side conditions moved out of C++
 
 SeaM's `decidePair` (`SeaMRules.hh`) decides a compare leaf by, among
