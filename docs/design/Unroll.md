@@ -243,7 +243,7 @@ call-free).
 
 ## Steps
 
-1. Decide nondet in a loop (open question 1).
+1. Decided: nondet per (site, context).
 2. The WTO with a print pass (`sea-print-wto`) and tests: reducible and
    nested CFGs, heads equal to `CFGLoopInfo`'s headers, the same WTO after
    a print/parse round trip.
@@ -261,14 +261,34 @@ iteration i equal for k and k + 1; exits across two levels; `continue` of
 an outer loop; a value used after the loop; a loop whose body runs k - 1
 times is fully covered at bound k and cut at k - 1.
 
+## Structured loops (later)
+
+The unroller works on unrestricted CFG loops in seaimp form. Loops that
+carry more information are a later step:
+
+- a loop whose body is a function: what it reads and modifies is its
+  parameters and results, so a loop can be cut by havocking only that
+  state, or summarized;
+- an affine loop: its trip count is known (or bounded), so it terminates
+  and the bound needed to unroll it fully is known.
+
+Open: whether such loops belong in the sea dialect. A sea loop would be
+functional, unlike a seaimp CFG loop: an op whose region maps the loop
+state (values and memories, as Mem-SSA operands) to the next state, with
+no other effects, so its footprint is in its signature. Unrolling does not
+need it (it runs on seaimp form, before Mem2Reg); a consumer that keeps
+loops (cut by havoc, summaries, a VC on loops) would.
+
+## Decisions
+
+1. Nondet in a loop: one value per (site, context).
+2. Bounds: one loop bound and a separate recursion bound; per-head
+   overrides later.
+4. Names: only site and block names are stable across bounds; SSA value
+   names may shift.
+
 ## Open questions
 
-1. Nondet in a loop: one value per (site, context), as proposed, or one
-   per site (and no replay on the original program).
-2. Bounds: one loop bound (per-head overrides later?) and a separate
-   recursion bound, as proposed.
 3. The exit code of `unroll-bound-reached` (an unknown whose cause is the
    bound).
-4. Value names: derive SSA value names from source names plus context, or
-   promise stability for site and block names only.
 5. Syntax of the context attribute.
