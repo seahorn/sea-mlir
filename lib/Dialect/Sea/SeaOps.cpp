@@ -94,6 +94,9 @@ Block *CondBrOp::getSuccessorForOperands(ArrayRef<Attribute> operands) {
 
 static void noteFold(StringRef kind, Location loc);
 static bool inDeadBlock(Operation *op);
+static uint64_t accessUnits(MemType mt, Type t);
+static bool mayBeClobberedBefore(Value mem, Operation *read, Value addr,
+                                 uint64_t units);
 
 namespace {
 // The constant and identical-successor cases of upstream cf.cond_br.
@@ -363,7 +366,11 @@ struct FoldConstAssert : OpRewritePattern<AssertOp> {
 /// `tracked` changes the set of modified objects, not the contents. Only
 /// integers: a pointer or address read from memory is a value of the VC's
 /// pointer model (PtrSort: from the stored bits, with its companions), not
-/// forwarded without a proof that it is the same.
+/// forwarded without a proof that it is the same. Not a load that an
+/// in-place consumer of the store's result may precede and that may write
+/// the cells read (mayBeClobberedBefore): the in-place interpreter reads
+/// what that consumer wrote, a broken Mem-SSA no-clobber claim the replay
+/// reports, and forwarding would hide it.
 struct ForwardStoredValue : OpRewritePattern<LoadOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -375,12 +382,11 @@ struct ForwardStoredValue : OpRewritePattern<LoadOp> {
         !isa<IntegerType>(op.getType()))
       return failure();
     auto mt = cast<MemType>(op.getMem().getType());
-    // cells covered times units per cell (a keyed access is one cell)
-    const uint64_t units =
-        uint64_t(bitWidthOf(op.getType()) / mt.getCell().getWidth()) *
-        mt.getCellUnits();
+    const uint64_t units = accessUnits(mt, op.getType());
     const unsigned w = mt.getIndexWidth();
     if (w < 64 && units > (uint64_t(1) << w))
+      return failure();
+    if (mayBeClobberedBefore(op.getMem(), op, op.getAddr(), units))
       return failure();
     noteFold("load-stored", op.getLoc());
     rewriter.replaceOp(op, st.getValue());
@@ -435,41 +441,208 @@ static bool mayCarryGepPromise(Value v) {
   return false;
 }
 
-/// True if a user of the memory version \p mem that may consume its buffer
-/// (any user but a load, is_modified, or memmove reading it as its source
-/// only; every memory update runs `inplace`, and a branch passing \p mem on
-/// hands it to a consumer in a successor) may execute before \p read: it
-/// precedes \p read in its block, or its block reaches \p read's block.
-/// The in-place interpreter reads the current buffer, so a read of \p mem
-/// after such a consumer sees what the consumer wrote: the program breaks
-/// its Mem-SSA no-clobber claim, which the replay reports
-/// (no-clobber-violated). A fold of such a read would hide it.
-static bool mayBeClobberedBefore(Value mem, Operation *read) {
-  Block *rb = read->getBlock();
-  SmallVector<Block *> work;
-  for (OpOperand &use : mem.getUses()) {
-    Operation *u = use.getOwner();
-    if (u == read || isa<LoadOp, IsModifiedOp>(u))
+/// Index units an access of a value of type \p t covers: cells times units
+/// per cell (a keyed access is one cell).
+static uint64_t accessUnits(MemType mt, Type t) {
+  return uint64_t(bitWidthOf(t) / mt.getCell().getWidth()) * mt.getCellUnits();
+}
+
+namespace {
+/// An index as root + off (mod 2^w): the root a value, or null for a
+/// constant address (off is then the address).
+struct IndexParts {
+  Value root;
+  APInt off;
+};
+} // namespace
+
+/// \p v split into a root and a constant offset: addr.add / ptr.add of a
+/// constant, ptr.index with constant indices (its value, by ptrIndexOffset
+/// as evalPureOp; the flags never change it), peeled; a sea.segment (its
+/// base) or addr.from_int of a constant ends in a constant address. Values
+/// only, no object: two roots are compared as SSA values.
+static IndexParts splitIndex(Value v) {
+  APInt off(bitWidthOf(v.getType()), 0);
+  while (Operation *def = v.getDefiningOp()) {
+    APInt k;
+    if (auto s = dyn_cast<SegmentOp>(def))
+      return {Value(), off + s.getBase()};
+    if (auto f = dyn_cast<AddrFromIntOp>(def)) {
+      if (!matchPattern(f.getValue(), m_ConstantInt(&k)))
+        break;
+      return {Value(), off + k};
+    }
+    if (isa<AddrAddOp, PtrAddOp>(def)) {
+      if (!matchPattern(def->getOperand(1), m_ConstantInt(&k)))
+        break;
+      off += k;
+      v = def->getOperand(0);
       continue;
-    if (auto mv = dyn_cast<MemMoveOp>(u))
-      if (mv.getMem() != mem)
-        continue;
-    // a consumer in another region: no order to tell, refuse
-    if (u->getParentRegion() != read->getParentRegion())
-      return true;
-    Block *ub = u->getBlock();
-    if (ub == rb && u->isBeforeInBlock(read))
-      return true;
-    llvm::append_range(work, ub->getSuccessors());
+    }
+    auto p = dyn_cast<PtrIndexOp>(def);
+    if (!p)
+      break;
+    SmallVector<APInt> idx;
+    for (Value i : p.getIndices()) {
+      if (!matchPattern(i, m_ConstantInt(&k)))
+        return {v, off};
+      idx.push_back(k);
+    }
+    off += ptrIndexOffset(p, idx);
+    v = p.getBase();
   }
-  // the blocks a consumer reaches: one walk for all of them
-  llvm::SmallPtrSet<Block *, 32> seen;
-  while (!work.empty()) {
-    Block *b = work.pop_back_val();
-    if (b == rb)
+  return {v, off};
+}
+
+/// True if the memory update \p u provably writes no index unit of [addr,
+/// addr + units): a store, memset, memmove (as destination), memhavoc or
+/// mem.fill with a constant extent whose start has the root of \p addr (the
+/// same SSA value, or both constant addresses) and a range disjoint from it
+/// mod 2^w. With d = (b - a) mod 2^w, the ranges [a, a + L) and [b, b + M)
+/// of the address circle are disjoint iff L <= d and d + M <= 2^w (z3, all
+/// w, for L >= 1, M >= 1; M > 2^w wraps over every unit); an empty write
+/// (M = 0) is disjoint from anything. A common root that is not a constant
+/// counts only if \p rootFixed (rootFixedOver): with loops, a consumer may
+/// run in an earlier iteration, where the root had another value. Any other
+/// user: false.
+static bool writesOutside(Operation *u, Value addr, uint64_t units,
+                          bool rootFixed) {
+  if (!isa<StoreOp, MemFillOp, MemSetOp, MemMoveOp, MemHavocOp>(u))
+    return false;
+  // operand 0 of each is the memory it consumes, operand 1 its address
+  auto mt = cast<MemType>(u->getOperand(0).getType());
+  const unsigned w = mt.getIndexWidth();
+  const unsigned bw = std::max(w, 64u) + 2;
+  Value at = u->getOperand(1);
+  APInt m;
+  if (auto st = dyn_cast<StoreOp>(u)) {
+    m = APInt(bw, accessUnits(mt, st.getValue().getType()));
+  } else if (auto f = dyn_cast<MemFillOp>(u)) {
+    m = APInt(bw, f.getNumCells()) * APInt(bw, mt.getCellUnits());
+  } else {
+    // memset, memmove (the destination), memhavoc: the length
+    Value l = isa<MemSetOp>(u)    ? cast<MemSetOp>(u).getLen()
+              : isa<MemMoveOp>(u) ? cast<MemMoveOp>(u).getLen()
+                                  : cast<MemHavocOp>(u).getLen();
+    APInt len;
+    if (!matchPattern(l, m_ConstantInt(&len)))
+      return false;
+    m = len.zext(bw);
+  }
+  if (m.isZero())
+    return true;
+  IndexParts r = splitIndex(addr), x = splitIndex(at);
+  if (r.root != x.root || (r.root && !rootFixed))
+    return false;
+  APInt d = (x.off - r.off).zext(bw);
+  return d.uge(APInt(bw, units)) && (d + m).ule(APInt::getOneBitSet(bw, w));
+}
+
+/// True if \p root has one value over every run of the consumers of \p mem
+/// that can precede a read of \p mem: its definition properly dominates
+/// \p mem's (each path from \p mem's definition to the read that passes the
+/// root's definition again passes \p mem's again too, since \p mem's
+/// dominates the read). Cheap sufficient tests only, otherwise false: the
+/// op defining \p mem has an index operand with that root (the operand's
+/// definitions dominate the op: always so for ForwardStoredValue, whose
+/// store has the load's address); both in one block, the root first (a
+/// block argument before any op, two arguments at once); the root in the
+/// entry block of a region that holds \p mem's definition.
+static bool rootFixedOver(Value root, Value mem) {
+  Operation *def = mem.getDefiningOp();
+  if (def)
+    for (Value o : def->getOperands())
+      if (isa<AddrType, PtrType>(o.getType()) && splitIndex(o).root == root)
+        return true;
+  Block *rb = root.getParentBlock(), *mb = mem.getParentBlock();
+  if (rb == mb) {
+    if (isa<BlockArgument>(root))
       return true;
-    if (seen.insert(b).second)
-      llvm::append_range(work, b->getSuccessors());
+    return def && root.getDefiningOp()->isBeforeInBlock(def);
+  }
+  return rb->isEntryBlock() && rb->getParent()->isAncestor(mb->getParent());
+}
+
+/// True if an in-place consumer of the memory version \p mem may execute
+/// before \p read and may write a unit of [addr, addr + units), the cells
+/// \p read reads. A consumer is any user but a reader: a load,
+/// is_modified, print.mem, or memmove reading the version as its source
+/// only. Every memory update runs `inplace`. A consumer may execute before
+/// \p read if it precedes \p read in its block or its block reaches \p
+/// read's block (a CFG path from it to \p read). One that provably writes
+/// outside the range (writesOutside) does not block, but the consumers of
+/// its result are checked the same way (one buffer: what they write is what
+/// \p read sees); so are those of the block argument a branch passes a
+/// version to (a branch writes nothing; any other user blocks). The
+/// consumers of a consumer that may not execute before \p read are not
+/// checked: on a path from them to \p read the buffer came through that
+/// consumer (each path that reaches a block argument enters by an edge
+/// whose branch passes it a version; one that is derived from \p mem is
+/// followed from its own branch). Cost: one backward walk over the blocks
+/// that reach \p read's (on first need), so a fold of each of n loads in a
+/// chain of n blocks costs O(n^2); not cached, a shortcut through dominance
+/// (a block \p read's block dominates cannot reach it in a loop-free
+/// region) is not taken. The in-place interpreter reads the current
+/// buffer, so a read of \p mem after a consumer that wrote its cells sees what
+/// the consumer wrote: the program breaks its Mem-SSA no-clobber claim, which
+/// the replay reports (no-clobber-violated). A fold of such a read would
+/// hide it.
+static bool mayBeClobberedBefore(Value mem, Operation *read, Value addr,
+                                 uint64_t units) {
+  Block *rb = read->getBlock();
+  // the blocks with a path of at least one edge to rb, on first need
+  std::optional<llvm::SmallPtrSet<Block *, 32>> reach;
+  auto reachesRead = [&](Block *b) {
+    if (!reach) {
+      reach.emplace();
+      SmallVector<Block *> work(rb->getPredecessors());
+      while (!work.empty()) {
+        Block *p = work.pop_back_val();
+        if (reach->insert(p).second)
+          llvm::append_range(work, p->getPredecessors());
+      }
+    }
+    return reach->contains(b);
+  };
+  // the root of the read's address has one value over the consumers checked
+  const bool rootFixed = [&] {
+    Value root = splitIndex(addr).root;
+    return !root || rootFixedOver(root, mem);
+  }();
+  SmallVector<Value> versions{mem};
+  llvm::SmallPtrSet<void *, 16> seen{mem.getAsOpaquePointer()};
+  auto follow = [&](Value next) {
+    if (seen.insert(next.getAsOpaquePointer()).second)
+      versions.push_back(next);
+  };
+  while (!versions.empty()) {
+    Value v = versions.pop_back_val();
+    for (OpOperand &use : v.getUses()) {
+      Operation *u = use.getOwner();
+      if (u == read || isa<LoadOp, IsModifiedOp, PrintMemOp>(u))
+        continue;
+      if (auto mv = dyn_cast<MemMoveOp>(u))
+        if (mv.getMem() != v)
+          continue;
+      // a consumer in another region: no order to tell, refuse
+      if (u->getParentRegion() != read->getParentRegion())
+        return true;
+      Block *ub = u->getBlock();
+      if (!(ub == rb && u->isBeforeInBlock(read)) && !reachesRead(ub))
+        continue;
+      // a branch writes nothing: the buffer goes on as the block argument
+      if (auto br = dyn_cast<BranchOpInterface>(u)) {
+        std::optional<BlockArgument> arg =
+            br.getSuccessorBlockArgument(use.getOperandNumber());
+        if (!arg)
+          return true;
+        follow(*arg);
+        continue;
+      }
+      if (!writesOutside(u, addr, units, rootFixed))
+        return true;
+      follow(u->getResult(0));
+    }
   }
   return false;
 }
@@ -490,8 +663,9 @@ static bool mayBeClobberedBefore(Value mem, Operation *read) {
 /// chain); sccp folds before those jobs run, so a load with such a promise
 /// is not folded: `align` above 1, or a flagged ptr.index on the chain
 /// (mayCarryGepPromise). Nor a load an in-place consumer of the root may
-/// precede (mayBeClobberedBefore): the fold would hide the broken
-/// no-clobber claim the replay reports.
+/// precede and may write the cells of (mayBeClobberedBefore, the rule of
+/// ForwardStoredValue): the fold would hide the broken no-clobber claim the
+/// replay reports.
 OpFoldResult LoadOp::fold(FoldAdaptor) {
   auto mc = getMem().getDefiningOp<MemConstOp>();
   auto type = dyn_cast<IntegerType>(getType());
@@ -501,7 +675,8 @@ OpFoldResult LoadOp::fold(FoldAdaptor) {
   auto mt = cast<MemType>(getMem().getType());
   if (isa<PtrType>(mt.getIndex()) || mt.isWordLayout())
     return {};
-  if (mayBeClobberedBefore(getMem(), getOperation()))
+  if (mayBeClobberedBefore(getMem(), getOperation(), getAddr(),
+                           accessUnits(mt, type)))
     return {};
   const unsigned cw = mt.getCell().getWidth();
   const unsigned n = type.getWidth() / cw;

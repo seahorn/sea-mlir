@@ -172,6 +172,9 @@ enum class PrintRefs { AsIs, Weak, Strong };
 void addPrintRefsPass(mlir::OpPassManager &pm, PrintRefs refs);
 /// sea-test-insert-prints (tests only): prints after every value.
 std::unique_ptr<mlir::Pass> createTestInsertPrintsPass();
+/// sea-print-wto (a module pass, read-only): each program's weak
+/// topological order on stderr (sea/Analysis/Wto.h, PrintWto.cpp).
+std::unique_ptr<mlir::Pass> createPrintWtoPass();
 
 /// sea-scalarize-structs: struct values become their leaves (struct ops,
 /// struct selects and struct block arguments go away).

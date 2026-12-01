@@ -37,6 +37,7 @@ add_mlir_library(SeaTransforms
   LowerSeaImp.cpp
   EraseMemSsa.cpp
   TestInsertPrints.cpp
+  PrintWto.cpp
 
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/sea/Transforms
@@ -44,6 +45,7 @@ add_mlir_library(SeaTransforms
   LINK_LIBS PUBLIC
   MLIRSea
   MLIRSeaImp
+  SeaAnalysis
   MLIRIR
   MLIRPass
   MLIRTransforms

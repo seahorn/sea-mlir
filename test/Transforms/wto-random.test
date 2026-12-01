@@ -1,0 +1,11 @@
+The weak topological order (include/sea/Analysis/Wto.h) on random CFGs
+(unittests/Wto): a WTO of the reachable blocks (every edge forward or
+feedback), edge queries consistent with containment, the irreducible flag
+equal to the dominance characterization of reducibility, and on reducible
+CFGs the heads, depths and innermost loops of CFGLoopInfo.
+
+RUN: sea-wto-test | FileCheck %s
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

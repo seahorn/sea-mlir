@@ -1,0 +1,12 @@
+// 3000 nested loops (6002 blocks) on a 256 KiB stack: the WTO's search, its
+// queries and its printing walk the CFG and the component nesting without
+// recursing per block or per level.
+RUN: %python %S/Inputs/nested-loops.py 3000 > %t.mlir
+RUN: ulimit -s 256
+RUN: sea-opt --sea-print-wto %t.mlir -o /dev/null 2>&1 | FileCheck %s
+CHECK: wto: ^bb0 (^bb1 (^bb2 (^bb3
+CHECK: wto.cfg: reducible
+CHECK: wto.loop-info: match
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

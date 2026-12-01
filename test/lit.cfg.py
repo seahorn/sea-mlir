@@ -62,6 +62,7 @@ llvm_config.add_tool_substitutions(
         "sea-fold-top-eqs-test",
         "sea-canonical-sums-test",
         "sea-expensive-checks-test",
+        "sea-wto-test",
     ],
     [sea_test_bin_dir],
 )

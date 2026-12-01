@@ -135,6 +135,13 @@ strict mode of the verifier forbids such loads, for programs that do not
 rely on the claim (not written, as the `inplace` checker pass itself; the
 interpreter warns interp.load-earlier-version at each such load it runs).
 
+The load folders (a load of a store's result, of a `sea.mem.const`) do
+not fold a load whose claim may fail: one that a consumer of its version
+may precede and that the consumer may write (provably disjoint constant
+ranges from one SSA root do not count; docs/reference/dialect.md,
+sea.load). A fold would replace the load by the version's value and so
+hide the broken claim from the replay.
+
 The other readers follow the same rule. A `memmove` (of nonzero length)
 whose source is an earlier version copies the current contents of the
 source range in the interpreter (warning interp.memmove-earlier-version),

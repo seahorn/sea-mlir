@@ -115,6 +115,12 @@ TYPICAL:
                                           #   root -> `seaimp.var "mem" init
                                           #   %v`; sea.mem.fill ->
                                           #   seaimp.mem.fill
+  sea-opt p.mlir --sea-print-wto[=edges=true] -o /dev/null
+                                          # each program's weak topological
+                                          #   order (wto.* key: value lines
+                                          #   on stderr; edges=true: each
+                                          #   edge's feedback / exits /
+                                          #   entries; docs/design/Unroll.md)
   sea-opt p.mlir --sea-vc-lower           # what sea-vc --lower runs (placed input)
   sea-opt p.mlir --sea-vc-lower='reach=true'
                                           # what sea-vc --lower --reach runs:
@@ -134,7 +140,8 @@ TYPICAL:
   sea-opt --help                          # all passes and flags
 
 OUTPUT: the module on stdout; diagnostics on stderr as
-`<file>:<line>:<col>: error: <message>`.
+`<file>:<line>:<col>: error: <message>`. sea-print-wto writes its wto.*
+lines to stderr.
 
 STATUS CODES: 0 ok; 1 parse, verify or pass failure.
 )";
