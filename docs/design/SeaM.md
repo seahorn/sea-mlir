@@ -550,8 +550,10 @@ Notes:
   a size-0 provenance dropped by `cmp.size0-vacuous`) is refused when the A-INB
   condition of an address cannot name one of its ARM provenances (a node
   over an absolute base whose stride-1 index holds the base: the run would
-  state no condition for that access; counted `arm.skip-no-inb`), unless
-  ARM puts every provenance inside its object. Differences from
+  state no condition for that access; counted `arm.skip-no-inb`). Under
+  the provenance rule ("Soundness stance" above) it is refused also when
+  ARM puts every provenance inside its object, if the walk of `prov` cannot
+  reach that provenance (counted `arm.prov-refused`). Differences from
   the thesis figures: top / bottom and the absolute entry as above; bottom
   absorbs add (Fig. 5.3 has `[a, b] +^ bot = [a, b]`, wrong for a sum of
   sets); a mutation switch for the tests.

@@ -892,17 +892,19 @@ public:
   ///    s*v (v signed for nusw, unsigned for nuw); the operator is kept if
   ///    c' fits n bits (signed / unsigned), else the node is unflagged
   ///    (ptrindex.fold-dropped-flags). No assumption.
-  ///  - an unflagged node with no index left is its flat form (step (a):
-  ///    ptr.add / addr.add stay bvadd). RW_DONE (the flat form of normal
-  ///    kids is normal unless the pull below applies, checked first).
+  ///  - ptrindex.trivial: an unflagged node with no index and c + K = 0 is
+  ///    its base. RW_DONE. Any other node stays a node (S2c).
   ///  - ptrindex.pull-ite: exactly when add.pull-ite would pull the flat
   ///    form (same order, same bound, same pointer test), through the same
-  ///    ite: if it is the base, or the index of a stride-1 index (parity,
-  ///    parity rule), the node is pushed into the branches with its operator,
+  ///    ite: if it is the base, or the index of a stride-1 index (parity
+  ///    rule), the node is pushed into the branches with its operator,
   ///    ite(g, P(p, ...), P(q, ...)) (exact; each leaf's promise is about
-  ///    that leaf under its guard, PtrIndex.md); otherwise the flat form
-  ///    is pulled as add.pull-ite does (ptrindex.pull-ite-flat, the node is
-  ///    lost). RW_1: the ite at level 0, the new leaves at level 1.
+  ///    that leaf under its guard, PtrIndex.md); with --seam-pull-index also
+  ///    through the first ite base or index of any stride
+  ///    (ptrindex.pull-ite-index). Otherwise (an ite inside a bvadd base, a
+  ///    product) the node stays a node (S2c: no flat pull; the node is never
+  ///    replaced by its flat form). RW_1: the ite at level 0, the new leaves
+  ///    at level 1.
   RewriteResult ptrIndex(const Expr &exp) {
     using namespace op;
     Expr e = exp;

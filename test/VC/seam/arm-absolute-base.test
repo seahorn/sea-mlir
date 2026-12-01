@@ -25,8 +25,8 @@
 // too and is refused the same way. For c = 1 the store lands on b1's first
 // cell.
 // RUN: sea-vc %t/zero.mlir --lower --seam --seam-stats 2>&1 | FileCheck %s --check-prefix=ZERO
-// ZERO-NOT: seam.rule.cmp.size0-vacuous
 // ZERO: seam.rule.arm.skip-no-inb: {{[1-9]}}
+// ZERO-NOT: seam.rule.cmp.size0-vacuous
 // ZERO: replay: assert-failed
 // ZERO: result: sat
 // RUN: sea-run %t/zero.mlir --input=1=1 | FileCheck %s --check-prefix=INTERP
@@ -35,8 +35,8 @@
 // operand's, from_int: none), so arm.skip does not decide by A-SEP either
 // (arm.prov-refused); the answer stays unsat (b2 is never written).
 // RUN: sea-vc %t/in.mlir --lower --seam --seam-stats 2>&1 | FileCheck %s --check-prefix=IN
-// IN-NOT: seam.rule.arm.skip-diff-base
 // IN: seam.rule.arm.prov-refused: {{[1-9]}}
+// IN-NOT: seam.rule.arm.skip-diff-base
 // IN: result: unsat
 
 //--- out.mlir
