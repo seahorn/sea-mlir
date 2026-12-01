@@ -2102,6 +2102,31 @@ void testProvGuard() {
     Expr guarded = mk<BADD>(mk<ITE>(F.a, ru, F.x), rf);
     CHECK(!R.sameAccesses(ru, guarded), "ite.same: e reads ru under an ite");
   }
+  // one canonical form, two provenances: canon equates a plain sum o1 + 4x
+  // (prov Unknown; a pointer-sorted bvadd, not built under --seam) with the
+  // node at its address (prov Obj o1). Keeping the node would give the ite
+  // o1's provenance, keeping the sum would drop it: the ite stays
+  {
+    Expr n =
+        op::ptr::ptrIndex(op::PtrOpKind::PTR_INDEX, F.o1, {{F.x, 4}}, 0, 0);
+    Expr sum = mk<BADD>(F.o1, mk<BMUL>(F.x, F.num(4)));
+    {
+      RewriteStats st0;
+      seam::Rules R(F.efac, F.reg, st0, opts);
+      CHECK(R.canon(n) == R.canon(sum), "ite.same-prov: one canonical form");
+      CHECK(R.prov(n).kind == K::Obj && R.prov(sum).kind == K::Unknown,
+            "ite.same-prov: the node is in o1, the sum has no provenance");
+    }
+    for (bool flip : {false, true}) {
+      RewriteStats st;
+      seam::Rules R(F.efac, F.reg, st, opts);
+      Expr in = flip ? mk<ITE>(F.a, sum, n) : mk<ITE>(F.a, n, sum);
+      RewriteResult r = R.ite(in);
+      CHECK(r.exp == in && st.get("ite.same") == 0 &&
+                st.get("ite.same-prov-refused") == 1,
+            "ite.same-prov: the ite stays: " << str(r.exp));
+    }
+  }
 }
 
 /// PTR_SEGMENT (docs/design/PtrSegment.md, steps 1 and 2): the term, its

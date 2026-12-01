@@ -754,12 +754,12 @@ public:
   /// a node with no pair left and c = 0 is its base. A bvadd of one pointer
   /// (a base or a node) and integers is the node it equals (canonSum), so a
   /// plain sum and a node at the same address are equated. Equal canonical
-  /// forms are equal values with the same provenance (prov: canon keeps
-  /// every ite, marker and node chain's innermost pointer operand; the
-  /// erased forms of sameAddr's fallback do not; canonSum's plain sum, which
-  /// prov does not read, is no pointer under the sort), not equal promises and
-  /// not the same accesses: ite.same keeps a branch only when the promises
-  /// agree (samePromise) and the accesses do (sameAccesses).
+  /// forms are equal values (canon keeps every ite, marker and node chain's
+  /// innermost pointer operand; the erased forms of sameAddr's fallback do
+  /// not), not equal provenances (canonSum's plain sum is Unknown to prov,
+  /// the node its object), not equal promises and not the same accesses:
+  /// ite.same keeps a branch only when the provenances agree (prov), the
+  /// promises do (samePromise) and the accesses do (sameAccesses).
   /// Memoized over the rewriter's life; iterative (memory chains are deep).
   Expr canon(const Expr &e) const {
     if (e->arity() == 0)
@@ -5479,10 +5479,12 @@ public:
   ///     RW_DONE (the result is a kid, normal). ite.same: t == e, or t and
   ///     e with one canonical form (canon, not the erased forms of
   ///     sameAddr), kept as one branch only when that drops no path's
-  ///     promise (samePromise) and the kept branch makes no access the
-  ///     other does not make unguarded (sameAccesses); otherwise the ite
-  ///     stays (ite.same-promise-kept, ite.same-access-refused,
-  ///     ite.same-erase-refused).
+  ///     promise (samePromise), the two branches have one provenance (prov:
+  ///     canon equates a plain sum, Unknown, with the node at its address,
+  ///     Obj b) and the kept branch makes no access the other does not
+  ///     make unguarded (sameAccesses); otherwise the ite stays
+  ///     (ite.same-promise-kept, ite.same-prov-refused,
+  ///     ite.same-access-refused, ite.same-erase-refused).
   ///   ite(c, true, false) ~> c: RW_DONE.
   ///   ite(c, false, true) ~> !c: RW_1: `!` at level 0 over the normal kid c
   ///     (!!x is removed by the NEG rule at the root).
@@ -5508,6 +5510,11 @@ public:
       Expr keep = samePromise(t, e);
       if (!keep) {
         ++m_stats.rules["ite.same-promise-kept"]; // bookkeeping: ite stays
+      } else if (t != e && !(prov(t) == prov(e))) {
+        // canon equates a plain sum (Unknown) with the node at its address
+        // (Obj): keeping either branch would change the ite's provenance
+        // (a gain from Unknown to Obj, or a loss)
+        ++m_stats.rules["ite.same-prov-refused"]; // bookkeeping: ite stays
       } else if (t != e && !sameAccesses(keep, keep == t ? e : t)) {
         ++m_stats.rules["ite.same-access-refused"]; // bookkeeping
       } else {
