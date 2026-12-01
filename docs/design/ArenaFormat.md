@@ -354,11 +354,11 @@ reader of the log; the hash is what binds.
 The terms binding adds to the checker: `read_terms` (the reader: tokens,
 header, lines, sorts, numerals, signatures), `load_terms`, `term_ids`
 (interning trees) and `bind_terms` (the comparison and its report), and the
-hash check in `check`: about 200 lines of Python, of which about 140 are
-code. A node line becomes a d step, so the checks of a node are those of
+hash check and the loading of the files in `check`: about 230 lines of
+Python, about 190 of them code (the rest comments and docstrings). A node line becomes a d step, so the checks of a node are those of
 the log's d steps (`Checker.do_d`, `check_sort`), shared with the log.
 The SMT-LIB reader and the canonical form (`Dump`, `Canon`, `raw_dag`,
-`printed_terms`, `bind`, about 450 lines) stay for the legacy binding and
+`printed_terms`, `bind`, about 460 lines) stay for the legacy binding and
 are not used by the terms binding.
 
 ## Converters

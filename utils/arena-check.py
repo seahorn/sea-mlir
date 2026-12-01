@@ -6,14 +6,17 @@
 
 Replays the log of an arena rewrite (docs/design/Arena.md, "Arena core",
 "Log format") against the input and output queries, which it reads itself
+from their term files (docs/design/ArenaFormat.md) or, the legacy binding,
 from their SMT-LIB dumps. Trusted: this file only (the log reader, the
-union-find with congruence closure, the rule classes, the SMT-LIB reader and
-the presentation canonicalizer). The arena, its import and export, its rules
+union-find with congruence closure, the rule classes, the term reader and
+binding, and for the legacy binding the SMT-LIB reader and the presentation
+canonicalizer). The arena, its import and export, its rules
 and heuristics are not trusted. Algorithm and trust base:
 docs/design/Arena.md, "Forward checker". Run with --agent for the guide.
 """
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -23,21 +26,36 @@ AGENT = """arena-check.py agent guide (plain, terse)
 
 WHAT: checks the certificate log of an arena rewrite: every d / e / f / x /
 q step in order, then that the log's claim (each input root equals its output
-root) binds the input query to the output query, both read from their
-SMT-LIB dumps (as sea-vc --smt2 prints them). A failed step names its log
-line, the step, the rule and what differed.
+root) binds the input query to the output query, both read from their term
+files (docs/design/ArenaFormat.md; files whose first line is `sea-terms 1`)
+or, the legacy binding, from their SMT-LIB dumps (as sea-vc --smt2 prints
+them). A failed step names its log line, the step, the rule and what
+differed.
 
 WHY: the arena and its rules are not trusted; this checker is. An ok verdict
-says: the output query is equivalent to the input query (the same
-assignments of the free symbols satisfy them).
+says: the output file is equivalent to the input file (the same
+interpretations of the free symbols and foreign functions satisfy them).
+
+BINDINGS:
+  terms  the input file's roots are, in order and as trees, the d structure
+         of q.in; the output file's roots the current structure of q.out
+         (ids and sharing ignored; numerals by value; the result sort of a
+         foreign app left out, its name and argument sorts fix it)
+  smt2   (legacy) conjunctions of canonical terms, modelling z3's printer
+  A log whose header has "input" / "input-hash" refers to the input term
+  file: it has no d step of the input; --input must be that file (its
+  sha256 must match), its node lines are read as the first d steps.
 
 TYPICAL:
+  arena-check.py run.log --input run.in.terms --output run.out.terms
   arena-check.py run.log --input in.smt2 --output out.smt2
   arena-check.py run.log --unbound            # the log alone: partial
   arena-check.py run.log ... --allow-unchecked bv.comm   # trust one label
   arena-check.py run.log ... --nary-sums   # dumps of --solver-nary-sums
   arena-check.py run.log ... --rules run.rules.json   # replay rule programs
   sea-rewrite-bench --family=bytes --scale=30 --arena --arena-log=out/b
+  sea-rewrite-bench q.smt2 --arena --arena-log=out/q --arena-dumps=terms \
+      --arena-log-input-ref
   sea-arena-test emit merge out/m && arena-check.py out/m.log \\
       --input out/m.in.smt2 --output out/m.out.smt2
 
@@ -103,6 +121,7 @@ OUTPUT (stdout, `key: value` lines):
   unproved: <n>                     (--require-proved)
   premises: none | assume:<name>[<nodes>] oblige:<name>[<nodes>] ...
   unchecked: <n> [<label>=<n> ...]  e steps trusted by --allow-unchecked
+  binding: terms | smt2             (bound runs)
   bound: input=<file> output=<file> | no
   claim: input <=> output [under the premises]   (bound runs)
   verdict: ok | partial | rejected  partial: unbound, unchecked steps, or
@@ -116,7 +135,8 @@ Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out q.not-bool
   q.cycle
-  input.parse output.parse internal.
+  input.parse output.parse (smt2) terms.format log.input-hash (terms)
+  internal.
 
 ARRAYS: select, store and every other foreign operator are uninterpreted
 (congruence only). A const-array node (Expr's CONST_ARRAY: a domain sort
@@ -188,6 +208,7 @@ class Step:
         "atom",
         "ints",
         "premises",
+        "src",
     )
 
     def __init__(self, kind, line):
@@ -285,8 +306,12 @@ def read_json_log(f, meta=None):
                     'line %d: no header {"t":"arena","version":1}' % lineno,
                 )
             header = True
-            if meta is not None and isinstance(o.get("rules"), str):
-                meta["rules"] = o["rules"]
+            if meta is not None:
+                for k in ("rules", "input", "input-hash"):
+                    if isinstance(o.get(k), str):
+                        meta[k] = o[k]
+            if ("input" in o) != ("input-hash" in o):
+                raise Reject("log.format", "line %d: input without input-hash" % lineno)
             continue
         if t == "f":
             s = Step(t, lineno)
@@ -1055,6 +1080,8 @@ class Checker:
     def fail(self, kind, msg, detail=()):
         s = self.step
         where = "line %d %s" % (s.line, s.name().strip()) if s else "end"
+        if s and s.src:
+            where = "%s:%s" % (s.src, where)
         raise Reject(kind, "%s: %s" % (where, msg), detail)
 
     def live(self, n, kind, role):
@@ -2756,57 +2783,288 @@ def bind(chk, canon, dump, roots, args_of, kind, side, nary):
     )
 
 
+# --------------------------------------------------------------------------
+# The term format (docs/design/ArenaFormat.md): its reader and the binding
+# of the log to two term files. With read_json_log's d steps and Checker.do_d
+# (ids, arity, sorts), this is the trust base of the terms binding.
+# --------------------------------------------------------------------------
+
+TERMS_HEADER = ["sea-terms", "1"]
+_TTOK = re.compile(r'[ \t]+|"((?:[ !#-\[\]-~]|\\["\\]|\\x[0-9a-f]{2})*)"|([!#-~]+)')
+_NAT = re.compile(r"0|[1-9][0-9]*")
+
+
+def _tokens(line, fail):
+    """The tokens of a line: (False, word) or (True, decoded name)."""
+    out, i = [], 0
+    while i < len(line):
+        m = _TTOK.match(line, i)
+        if not m:
+            fail("bad character at column %d" % (i + 1))
+        if m.group(1) is not None:
+            raw = re.sub(
+                r'\\(["\\]|x([0-9a-f]{2}))',
+                lambda h: chr(int(h.group(2), 16)) if h.group(2) else h.group(1),
+                m.group(1),
+            )
+            # bytes -> text as the log's JSON has it; injective on any bytes
+            raw = raw.encode("latin-1").decode("utf-8", "surrogateescape")
+            out.append((True, raw))
+        elif m.group(2) is not None:
+            if m.group(2).startswith(";"):
+                break
+            out.append((False, m.group(2)))
+        i = m.end()
+    return out
+
+
+def read_terms(data, src, signatures):
+    """(d steps, root ids) of a term file (bytes). signatures maps (name,
+    argument sorts) to the result sort of a foreign operator, shared by the
+    files of one claim."""
+
+    def fail(msg):
+        raise Reject("terms.format", "%s:%d: %s" % (src, lineno, msg))
+
+    def nat(tok):
+        if tok[0] or not _NAT.fullmatch(tok[1]):
+            fail("%r is not a natural number" % (tok[1],))
+        return int(tok[1])
+
+    steps, roots, sorts, header = [], [], {}, False
+    lineno = 0
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise Reject("terms.format", "%s: not ASCII" % src) from None
+    for lineno, line in enumerate(text.split("\n"), 1):
+        t = _tokens(line, fail)
+        if not t:
+            continue
+        if not header:
+            if t != [(False, w) for w in TERMS_HEADER]:
+                fail("no header %r" % " ".join(TERMS_HEADER))
+            header = True
+            continue
+        if t[0] == (False, "assert"):
+            if len(t) != 2:
+                fail("assert takes one id")
+            r = nat(t[1])
+            if sorts.get(r) != "bool":
+                fail("assert %d: not a defined node of sort bool" % r)
+            roots.append(r)
+            continue
+        if len(t) < 3 or t[1][0] or t[2][0]:
+            fail("a node line is: id op sort parameters arguments")
+        s = Step("d", lineno)
+        s.src = src
+        s.id, s.op, s.sort = nat(t[0]), t[1][1], t[2][1]
+        if not (
+            s.sort in ("bool", "other")
+            or (width(s.sort) and _NAT.fullmatch(s.sort[2:]))
+        ):
+            fail("%r is not a sort" % s.sort)
+        rest = t[3:]
+        if s.op in ("atom", "app"):
+            if not rest or not rest[0][0]:
+                fail("%s needs a quoted name" % s.op)
+            s.text, rest = rest[0][1], rest[1:]
+            if s.op == "app":
+                s.op, s.opaque = s.text, True
+        elif s.op == "num":
+            if not rest:
+                fail("num needs a value")
+            s.val, rest = nat(rest[0]), rest[1:]
+            if width(s.sort) and s.val >> width(s.sort):
+                fail("%d does not fit %s" % (s.val, s.sort))
+        elif s.op == "extract":
+            if len(rest) < 2:
+                fail("extract needs hi and lo")
+            s.hi, s.lo, rest = nat(rest[0]), nat(rest[1]), rest[2:]
+        s.args = tuple(nat(a) for a in rest)
+        if s.opaque:
+            key = (s.op, tuple(sorts.get(a) for a in s.args))
+            if signatures.setdefault(key, s.sort) != s.sort:
+                fail("%s is also of sort %s" % (s.op, signatures[key]))
+        sorts.setdefault(s.id, s.sort)
+        steps.append(s)
+    if not header:
+        raise Reject("terms.format", "%s: empty file" % src)
+    return steps, roots
+
+
+def load_terms(chk, steps):
+    """The d steps of a term file into chk (its checks: ids, arity, sorts)."""
+    for s in steps:
+        chk.step = s
+        chk.do_d(s)
+    chk.step = None
+
+
+def term_ids(chk, table, keys, roots, args_of):
+    """Interned ids of the terms of roots (one id per term: structural
+    equality, sharing and node ids ignored) and the memo node -> id. A key
+    is (operator, sort, parameter, argument ids); a numeral's parameter is
+    its value mod 2^w; a foreign operator's sort is left out, its signature
+    determines it (read_terms)."""
+    memo, stack, open_ = {}, list(roots), set()
+    while stack:
+        m = stack[-1]
+        if m in memo:
+            stack.pop()
+            continue
+        todo = [a for a in args_of(m) if a not in memo]
+        if todo:
+            if m in open_:
+                raise Reject("q.cycle", "node %d contains itself" % m)
+            open_.add(m)
+            stack.extend(todo)
+            continue
+        stack.pop()
+        op, srt, prm = chk.op[m], chk.sort[m], chk.param[m]
+        if op == "num":
+            prm %= 1 << width(srt)
+        key = (
+            op,
+            None if op.startswith("opaque:") else srt,
+            prm,
+            tuple(memo[a] for a in args_of(m)),
+        )
+        memo[m] = table.setdefault(key, len(table))
+        if memo[m] == len(keys):
+            keys.append(key)
+    return [memo[r] for r in roots], memo
+
+
+def bind_terms(kind, side, chk, roots, args_of, fchk, froots):
+    """The log's roots (through args_of) are the term file's roots: equal
+    in number and, in order, the same terms."""
+    table, keys = {}, []
+    mine, mm = term_ids(chk, table, keys, roots, args_of)
+    theirs, fm = term_ids(fchk, table, keys, froots, lambda n: fchk.dargs[n])
+    if len(mine) != len(theirs):
+        raise Reject(
+            kind,
+            "the log has %d %s roots, the file %d" % (len(mine), side, len(theirs)),
+        )
+    for i, (a, b) in enumerate(zip(mine, theirs)):
+        if a == b:
+            continue
+        m, f = roots[i], froots[i]
+        while True:  # descend to the first difference
+            ka, kb = keys[mm[m]], keys[fm[f]]
+            am, af = args_of(m), fchk.dargs[f]
+            j = next((j for j in range(len(am)) if mm[am[j]] != fm[af[j]]), None)
+            if ka[:3] != kb[:3] or len(am) != len(af) or j is None:
+                break
+            m, f = am[j], af[j]
+
+        def show(c, n, k, nargs):
+            prm = "" if k[2] is None else " %s" % (k[2],)
+            return "%s %s%s, %d arguments" % (k[0], c.sort[n], prm, nargs)
+
+        raise Reject(
+            kind,
+            "%s root %d: log node %d (%s) is not file node %d "
+            "(%s)"
+            % (side, i, m, show(chk, m, ka, len(am)), f, show(fchk, f, kb, len(af))),
+        )
+
+
 def check(args):
+    meta = {}
+    with open(args.log) as f:
+        for _ in read_json_log(f, meta):
+            break
     rules = None
     if args.rules:
-        meta = {}
-        with open(args.log) as f:
-            for _ in read_json_log(f, meta):
-                break
         rules, premise_defs, machine = load_rules(args.rules, meta.get("rules"))
     chk = Checker(args.allow_unchecked, rules, programs=not args.no_programs)
     if args.rules:
         chk.premise_defs = premise_defs
         chk.machine = machine
+    terms = None  # the term files: (bytes of input, bytes of output)
+    if not args.unbound:
+        with open(args.input, "rb") as f:
+            din = f.read()
+        with open(args.output, "rb") as f:
+            doubt = f.read()
+        kinds = [
+            d.split(b"\n", 1)[0].split() == [b"sea-terms", b"1"] for d in (din, doubt)
+        ]
+        if kinds[0] != kinds[1]:
+            raise Reject(
+                "terms.format",
+                "one of --input / --output is a term file, the other is not",
+            )
+        if kinds[0]:
+            terms = (din, doubt)
+    signatures = {}
+    if "input" in meta:
+        # the input by reference: its nodes are the term file's lines
+        if terms is None:
+            raise Reject(
+                "log.input-hash",
+                "the log refers to the input term "
+                "file %s: give it as --input" % meta["input"],
+            )
+        h = "sha256:" + hashlib.sha256(terms[0]).hexdigest()
+        if h != meta["input-hash"]:
+            raise Reject(
+                "log.input-hash",
+                "--input %s has %s, the log names "
+                "%s (%s)" % (args.input, h, meta["input-hash"], meta["input"]),
+            )
+        isteps, iroots = read_terms(terms[0], args.input, signatures)
+        load_terms(chk, isteps)
+        ichk = chk
     with open(args.log) as f:
         chk.run(read_json_log(f))
     q = chk.query
     bound = None
-    if not args.unbound:
-        canon = Canon()
-        with open(args.input) as f:
-            din = Dump(canon, f.read(), "input.parse")
-        with open(args.output) as f:
-            doubt = Dump(canon, f.read(), "output.parse")
+    if args.unbound:
+        return chk, bound
+    chk.step = q
+    if terms is not None:
+        if "input" not in meta:
+            isteps, iroots = read_terms(terms[0], args.input, signatures)
+            ichk = Checker()
+            load_terms(ichk, isteps)
+        osteps, oroots = read_terms(terms[1], args.output, signatures)
+        ochk = Checker()
+        load_terms(ochk, osteps)
         chk.step = q
         try:
-            nary = args.nary_sums
-            bind(
-                chk,
-                canon,
-                din,
-                q.ins,
-                lambda m: chk.dargs[m],
-                "q.bind-in",
-                "input",
-                nary,
+            bind_terms(
+                "q.bind-in", "input", chk, q.ins, lambda m: chk.dargs[m], ichk, iroots
             )
-            bind(
-                chk,
-                canon,
-                doubt,
-                q.outs,
-                lambda m: chk.cur[m],
-                "q.bind-out",
-                "output",
-                nary,
+            bind_terms(
+                "q.bind-out", "output", chk, q.outs, lambda m: chk.cur[m], ochk, oroots
             )
         except Reject as r:
-            if r.kind.startswith("q."):
-                chk.fail(r.kind, r.msg, r.detail)
-            raise
-        bound = (args.input, args.output)
-    return chk, bound
+            chk.fail(r.kind, r.msg, r.detail)
+        return chk, (args.input, args.output, "terms")
+    canon = Canon()
+    din = Dump(canon, din.decode(), "input.parse")
+    doubt = Dump(canon, doubt.decode(), "output.parse")
+    try:
+        nary = args.nary_sums
+        bind(chk, canon, din, q.ins, lambda m: chk.dargs[m], "q.bind-in", "input", nary)
+        bind(
+            chk,
+            canon,
+            doubt,
+            q.outs,
+            lambda m: chk.cur[m],
+            "q.bind-out",
+            "output",
+            nary,
+        )
+    except Reject as r:
+        if r.kind.startswith("q."):
+            chk.fail(r.kind, r.msg, r.detail)
+        raise
+    return chk, (args.input, args.output, "smt2")
 
 
 def main(argv=None):
@@ -2910,7 +3168,8 @@ def main(argv=None):
         % (" ".join("%s:%s%s" % (k, nm, list(ns)) for k, nm, ns in prem) or "none")
     )
     if bound:
-        print("bound: input=%s output=%s" % bound)
+        print("binding: %s" % bound[2])
+        print("bound: input=%s output=%s" % bound[:2])
         print("claim: input <=> output%s" % (" under the premises" if prem else ""))
     else:
         print("bound: no")
