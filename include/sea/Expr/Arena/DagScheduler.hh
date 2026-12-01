@@ -108,6 +108,9 @@ public:
   void normal(const Arena &A, NodeId n) override { m_port.normal(A, n); }
   void added(const Arena &A, NodeId n) override { m_port.added(A, n); }
   void woken(const Arena &A, NodeId n) override { m_port.woken(A, n); }
+  std::pair<const char *, uint32_t> staleId(uint32_t rows) const override {
+    return m_port.staleId(rows);
+  }
 
 private:
   PortScheduler m_port;
