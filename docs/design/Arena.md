@@ -396,6 +396,11 @@ to the new target's list.
 Roots are slots of a vector. A side map from a node to the root slots that
 hold it lets a redirect move exactly those slots (no scan of all roots).
 
+Two lookup tables are built on their first search and maintained from
+then on: the index of leaves and the structural index of nodes with
+arguments ("Hash-consing", "Structural index"). An import that no search
+follows builds neither.
+
 The parameter depends on the operator:
 
 - `Extract`: `hi << 32 | lo`;
@@ -537,13 +542,14 @@ root).
 A merge makes no cycle: congruent nodes have the same argument classes,
 and class ids grow along edges.
 
-`mkShared` is the find-or-make mode for rules that want reuse. It needs no
-index for a node with arguments: it scans the users of the argument of
-least fanout and returns the match with the smallest id. Leaves
-have no argument to search from; they use an index of leaves that the
-first `mkShared` of a leaf builds (one scan) and that `mk` keeps up to date
-from then on. Until then, `mk` hashes nothing. `mkBool` is shared.
-Import uses `mk` only.
+`mkShared` is the find-or-make mode for rules that want reuse. A node
+with arguments is searched in the structural index ("Structural index"
+below), whose answer is that of a scan of the users of the argument of
+least fanout: the match with the smallest id. Leaves have no argument to
+search from; they use an index of leaves that the first `mkShared` of a
+leaf builds (one scan) and that `mk` keeps up to date from then on. Both
+indexes are built on their first search; until then, `mk` hashes nothing.
+`mkBool` is shared. Import uses `mk` only.
 
 ### Order keys
 
@@ -580,6 +586,114 @@ Killed and tentative nodes:
   killed, so it is never found again.
 - A pre-existing node that a candidate reuses keeps its key and is not
   touched by the reject.
+
+### Structural index
+
+Code: `Arena::findShared`, `indexFind`, `indexInsert`, `indexErase`,
+`buildStructIndex`, `lookupByWalk`, `verifyIndex`. Tests: `sea-arena-test`
+(`index-fuzz`, the `index-mutant` runs of `test/Expr/arena.test`), check
+mode in `sea-arena-dag-test`.
+
+The search of a node with arguments (`mkShared`, `lookupShared`, and so
+the dry-run estimators) was a walk of the users of the argument of least
+fanout. On queries whose arguments have thousands of users (a constant, a
+shared sum), the estimator of `bv.eq.order` and the idle equation tries
+spent most of their time there. The index answers the same question by
+hashing the structure.
+
+It is an open-addressing table with linear probing. A slot holds a node
+id and the 32-bit hash of the node's current structure (operator, key
+sort, parameter, key flags, argument ids: the structure key above). Its
+invariant: every live node with arguments has exactly one slot, under the
+hash of its current arguments, reachable from the hash's home slot without
+an empty slot between; nothing else has one. A lookup hashes the structure
+it is asked for, scans the cluster from the home slot to the first empty
+slot, and keeps the smallest id among the entries of that hash whose node
+has the structure and no forward. That is the walk's answer: the walk
+returns the smallest id among the live users of the pivot argument with
+the structure and no forward, and a live node with the structure is a
+user of the pivot, so both range over the live nodes with the structure.
+Tentative nodes are live, so a lookup in a speculation finds them, as the
+walk does; outside one there are none. The key sort leaves out the sort of
+`Atom` and `Opaque` nodes, so `setSort` and the sort adoption of
+`replace` and `hashcons`, which set only those (a node of another operator
+has a known sort from `mk` on), change no entry.
+
+The hash is the hash of the shallow part plus one term per argument slot,
+`argHash(i, a)`, summed mod 2^32. A column keeps each node's current hash
+once the index is built (4 bytes per row), so a patch of slot i from a to
+b updates it by `argHash(i, b) - argHash(i, a)` in constant time, and a
+kill or a patch finds the node's slot without hashing its arguments. The
+first version hashed the user's arguments again at every patch: users of
+a replaced node with thousands of users are often wide sums, and on a
+firedancer query that cost more than the index saved.
+
+What changes a structure, and where the index follows:
+
+- `mk` of a node with arguments: its hash, and an entry;
+- a kill (`kill`, `collect`, the end of a speculation, `hashcons`
+  absorbing a node): its entry goes, under the hash it has then;
+- a patch (`redirect`, from `replace` and `hashcons`): before the edges
+  move, every user of the replaced node leaves the index under its old
+  hash (once, if it uses the node twice); each patched slot updates the
+  user's hash; after the patches the user comes back under its new one.
+
+Forwards are not in the index: a forwarded node keeps its entry, and the
+lookup tests the forward, as the walk does. So a replace, the forward
+`hashcons` adds, and a forward that a later replace drops (the node is a
+representative again) need nothing. A speculation's commit changes no
+structure. Deletion shifts the later entries of the cluster back (no
+tombstones), so a scan stops at the first empty slot. The table grows by
+doubling at a load of three quarters (untuned) and starts at twice the
+live nodes with arguments when it is built, at least 16 slots.
+
+Leaves keep their own index (`m_leaves`): their lookups did not walk, and
+numerals made and dropped in speculations are already handled there.
+
+Checks: `verify()` checks the invariant entry by entry. Check mode
+(`Arena::setCheckIndex`, set by `Machine::setCheck`, so by
+`--arena-check-gain`) also walks on every lookup of a node with arguments
+and stops with `arena.index` on a different answer; a missing entry at a
+kill or a patch stops with `arena.index` in every mode. The fuzz of
+`sea-arena-test` compares the index with `lookupByWalk` after every step
+of random `mk`, `mkShared`, `replace`, `collect`, `hashcons`, `setSort`
+and speculations, on the structures of live, killed and forwarded nodes,
+permuted ones and random ones; each of the five maintenance sites dropped
+(`dropIndexSites`: the entry of `mk`, the removal at a kill, the removal
+and the insertion around a patch, the hash update of a patch) makes it
+stop with `arena.index`.
+`Arena::setStructIndex(false)` searches by the walk again (an A/B
+switch).
+
+Results on the four largest corpus queries (two firedancer, one stellar,
+one vcc; median of three runs, both policies; the decisions and logs are
+those of the walk, byte for byte). Rewrite time with the index over the
+time with the walk: stellar about 0.6 under the DAG-aware policy and 0.55
+under the port policy; firedancer 0.87 to 0.96 and 0.77 to 0.82; vcc
+about 0.95 under both. The instruction counts of the whole process agree
+(stellar 0.77 and 0.87, the others 0.89 to 0.98). The import does not
+change: the index is built at the first search, one pass over the rows.
+Memory: 8 bytes per slot, at most twice the nodes with arguments when it
+is built (a load of at most a half then, three quarters before a growth;
+untuned), and the hash column; the peak RSS rose by 1 to 6 MB (up to 3%).
+The first version, which hashed a patched user's arguments again, was
+within noise of this one on the largest queries but took 70% more
+instructions (whole process) on a smaller firedancer query whose
+replaced nodes have thousands of wide users. On a sample of smaller
+queries the instruction counts are within half a percent of the walk's
+or below them: a query with few searches pays the build and the upkeep
+for little.
+
+Only nodes with arguments are indexed. Leaves have their index of leaves,
+which a numeral-heavy speculation keeps without walking; folding them
+into this table would save one hash map and change no answer, a cleanup
+left open.
+
+The memo of self-lookups that was measured and not kept ("Idle tries at
+equations") is redundant with the index: its validity test read a tick
+per argument of the side, which is about what a lookup in the index costs
+(a hash of the arguments and a short scan), and its gain was near the
+noise already with the walk.
 
 ### Speculation
 
@@ -2698,8 +2812,9 @@ stellar queries the same walk dominates the estimator of `bv.eq.order`.
 
 A memo of the self-lookups (reuse the answer while nothing under the sides
 changed) measured a gain near the noise and was not kept. The remaining
-hotspot is `Arena::findShared` from the `bv.eq.order` estimator on queries
-whose arguments have large fanout; a structural hash index is a candidate.
+hotspot was `Arena::findShared` from the `bv.eq.order` estimator on queries
+whose arguments have large fanout; the structural index ("Structural
+index") replaced its walk.
 
 ### Open
 
@@ -2707,8 +2822,9 @@ whose arguments have large fanout; a structural hash index is a candidate.
   cost of the DAG-aware policy over the port (above); an exact skip by
   replaying a try's reads does not pay (above); idle tries at equations
   are cheaper (above).
-- Lookups walk the users of an argument: the main cost of the idle
-  equation tries and of the order rule's estimator on wide fanouts.
+- Lookups walked the users of an argument, the main cost of the idle
+  equation tries and of the order rule's estimator on wide fanouts; the
+  structural index answers them now ("Structural index").
 - The probe cache invalidates on any patch in the user's cone; a narrower
   read set (the nodes a probe compares and walks) would keep more probes,
   but the term keys of the arguments change with any patch below them.

@@ -485,6 +485,13 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   }
   if (LLVM_UNLIKELY(m_leavesBuilt) && as.empty())
     m_leaves[leafKey(op, s.raw, param, keyFlags)].push_back(n);
+  if (m_indexBuilt) {
+    m_structHash.push_back(
+        as.empty() ? 0
+                   : structHash(op, keySort(op, s.raw), param, keyFlags, as));
+    if (!as.empty() && !(m_indexDrop & kIndexSiteMk))
+      indexInsert(n, m_structHash[n]);
+  }
   ++m_alive;
   ++m_stats.made;
   // a tentative node is logged when its speculation commits it (never if
@@ -535,6 +542,30 @@ NodeId Arena::findShared(Op op, Sort s, uint64_t param, uint8_t keyFlags,
                  std::string("mk: ") + opInfo(op).name +
                      " of a killed or unknown node",
                  a.v);
+  if (!m_indexOn)
+    return lookupByWalk(op, s, param, as);
+  if (LLVM_UNLIKELY(!m_indexBuilt))
+    buildStructIndex();
+  const NodeId hit = indexFind(op, ks, param, keyFlags, as);
+  if (LLVM_UNLIKELY(m_checkIndex)) {
+    const NodeId walk = lookupByWalk(op, s, param, as);
+    if (walk != hit)
+      fatalArena("index",
+                 std::string("the structural index finds ") +
+                     (hit.valid() ? std::to_string(hit.v) : "none") +
+                     ", the walk of the users " +
+                     (walk.valid() ? std::to_string(walk.v) : "none") + " (" +
+                     opInfo(op).name + ")",
+                 as[0].v);
+  }
+  return hit;
+}
+
+NodeId Arena::lookupByWalk(Op op, Sort s, uint64_t param,
+                           llvm::ArrayRef<NodeId> as) const {
+  const uint32_t ks = keySort(op, s.raw);
+  // keyFlags: only numerals have one, and a numeral has no arguments
+  const uint8_t keyFlags = 0;
   NodeId pivot = as[0];
   for (NodeId a : as)
     if (m_fanout[a.v] < m_fanout[pivot.v])
@@ -548,6 +579,165 @@ NodeId Arena::findShared(Op op, Sort s, uint64_t param, uint8_t keyFlags,
       best = u.v;
   }
   return best != kNil ? NodeId(best) : NodeId();
+}
+
+//===----------------------------------------------------------------------===//
+// the structural index (docs/design/Arena.md, "Structural index")
+//===----------------------------------------------------------------------===//
+
+namespace {
+uint32_t fold32(uint64_t h) { return uint32_t(h ^ (h >> 32)); }
+} // namespace
+
+uint32_t Arena::argHash(uint32_t i, uint32_t a) {
+  return fold32(mix(0x9e3779b97f4a7c15ULL * (uint64_t(i) + 1), a));
+}
+
+uint32_t Arena::structHash(Op op, uint32_t ks, uint64_t param, uint8_t keyFlags,
+                           llvm::ArrayRef<NodeId> as) {
+  // the shallow part, plus one term per argument slot: a patch of slot i
+  // from a to b adds argHash(i, b) - argHash(i, a) (mod 2^32)
+  uint32_t h =
+      fold32(mix(mix(uint64_t(op) | (uint64_t(keyFlags) << 8), ks), param));
+  for (uint32_t i = 0; i < as.size(); ++i)
+    h += argHash(i, as[i].v);
+  return h;
+}
+
+uint32_t Arena::structHashOf(uint32_t n) const {
+  return structHash(m_op[n], keySort(m_op[n], m_sort[n]), m_param[n],
+                    m_flags[n] & kKeyFlags, args(NodeId(n)));
+}
+
+void Arena::setStructIndex(bool on) {
+  m_indexOn = on;
+  if (!on) {
+    std::vector<IndexSlot>().swap(m_index);
+    std::vector<uint32_t>().swap(m_structHash);
+    m_indexCount = 0;
+    m_indexBuilt = false;
+  }
+}
+
+void Arena::indexGrow(size_t slots) {
+  std::vector<IndexSlot> old;
+  old.swap(m_index);
+  m_index.assign(slots, IndexSlot{kNil, 0});
+  const size_t mask = slots - 1;
+  for (const IndexSlot &e : old) {
+    if (e.node == kNil)
+      continue;
+    size_t i = e.hash & mask;
+    while (m_index[i].node != kNil)
+      i = (i + 1) & mask;
+    m_index[i] = e;
+  }
+}
+
+void Arena::indexInsert(uint32_t n, uint32_t h) {
+  // load at most kIndexLoadNum / kIndexLoadDen: a lookup that misses stops
+  // at an empty slot
+  if ((size_t(m_indexCount) + 1) * kIndexLoadDen >
+      m_index.size() * kIndexLoadNum)
+    indexGrow(std::max<size_t>(16, 2 * m_index.size()));
+  const size_t mask = m_index.size() - 1;
+  size_t i = h & mask;
+  while (m_index[i].node != kNil)
+    i = (i + 1) & mask;
+  m_index[i] = IndexSlot{n, h};
+  ++m_indexCount;
+}
+
+void Arena::indexErase(uint32_t n) {
+  const size_t mask = m_index.size() - 1;
+  size_t i = m_structHash[n] & mask;
+  for (; m_index[i].node != n; i = (i + 1) & mask)
+    if (m_index[i].node == kNil)
+      fatalArena("index", "a node is missing from the structural index", n);
+  // backward shift: move up every later member of the cluster whose home
+  // slot is not in (i, j], so no lookup meets a gap before its entry
+  for (size_t j = i;;) {
+    j = (j + 1) & mask;
+    if (m_index[j].node == kNil)
+      break;
+    const size_t k = m_index[j].hash & mask;
+    if (i <= j ? (k <= i || k > j) : (k <= i && k > j)) {
+      m_index[i] = m_index[j];
+      i = j;
+    }
+  }
+  m_index[i] = IndexSlot{kNil, 0};
+  --m_indexCount;
+}
+
+void Arena::buildStructIndex() {
+  uint32_t count = 0;
+  for (uint32_t n = 0; n < size(); ++n)
+    if (m_arity[n] != 0 && alive(NodeId(n)))
+      ++count;
+  // a load of at most a half: room for the rows a rewrite adds before the
+  // first growth (untuned)
+  size_t slots = 16;
+  while (slots < 2 * size_t(count))
+    slots *= 2;
+  m_index.assign(slots, IndexSlot{kNil, 0});
+  m_indexCount = 0;
+  m_indexBuilt = true;
+  m_structHash.assign(size(), 0);
+  for (uint32_t n = 0; n < size(); ++n)
+    if (m_arity[n] != 0 && alive(NodeId(n)))
+      indexInsert(n, m_structHash[n] = structHashOf(n));
+}
+
+NodeId Arena::indexFind(Op op, uint32_t ks, uint64_t param, uint8_t keyFlags,
+                        llvm::ArrayRef<NodeId> as) const {
+  const uint32_t h = structHash(op, ks, param, keyFlags, as);
+  const size_t mask = m_index.size() - 1;
+  uint32_t best = kNil;
+  // every live node of the structure, forwarded or not, is in the cluster
+  // from h's home slot; the walk's answer is the smallest one no replace
+  // forwarded
+  for (size_t i = h & mask; m_index[i].node != kNil; i = (i + 1) & mask) {
+    const IndexSlot e = m_index[i];
+    if (e.hash == h && e.node < best &&
+        sameKey(e.node, op, ks, param, keyFlags, as) &&
+        !m_forward.count(e.node))
+      best = e.node;
+  }
+  return best != kNil ? NodeId(best) : NodeId();
+}
+
+std::string Arena::verifyIndex() const {
+  if (!m_indexBuilt)
+    return "";
+  if (m_structHash.size() != size())
+    return "index: the structure hash column is not one per row";
+  const size_t mask = m_index.size() - 1;
+  std::vector<char> seen(size(), 0);
+  uint32_t entries = 0;
+  for (size_t i = 0; i < m_index.size(); ++i) {
+    const IndexSlot e = m_index[i];
+    if (e.node == kNil)
+      continue;
+    ++entries;
+    const std::string at = " (node " + std::to_string(e.node) + ")";
+    if (e.node >= size() || !alive(NodeId(e.node)) || m_arity[e.node] == 0)
+      return "index: an entry is not a live node with arguments" + at;
+    if (seen[e.node]++)
+      return "index: a node has two entries" + at;
+    if (e.hash != structHashOf(e.node) || e.hash != m_structHash[e.node])
+      return "index: an entry's hash is not its node's structure" + at;
+    for (size_t j = e.hash & mask; j != i; j = (j + 1) & mask)
+      if (m_index[j].node == kNil)
+        return "index: an entry is past an empty slot of its cluster" + at;
+  }
+  if (entries != m_indexCount)
+    return "index: the entry count is wrong";
+  for (uint32_t n = 0; n < size(); ++n)
+    if (m_arity[n] != 0 && alive(NodeId(n)) && !seen[n])
+      return "index: a live node with arguments is missing (node " +
+             std::to_string(n) + ")";
+  return "";
 }
 
 NodeId Arena::mkSharedRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
@@ -602,6 +792,8 @@ unsigned Arena::addRoot(NodeId n) {
 
 void Arena::killRaw(uint32_t n, uint32_t into) {
   const uint32_t b = m_argBegin[n], k = m_arity[n];
+  if (m_indexBuilt && k != 0 && !(m_indexDrop & kIndexSiteKill))
+    indexErase(n); // under its current structure
   for (uint32_t e = b; e < b + k; ++e) {
     unlinkEdge(e);
     const uint32_t t = m_edgeTarget[e].v;
@@ -746,12 +938,32 @@ void Arena::redirect(uint32_t from, uint32_t to,
     noted = true;
   }
   const uint32_t rt = m_rank[to];
+  // the users' structures change: out of the structural index under the
+  // old one, back under the new one after the patches (a user with two
+  // edges to from once)
+  llvm::SmallVector<uint32_t, 16> reindex;
+  if (m_indexBuilt) {
+    for (uint32_t e = m_firstUse[from]; e != kNil; e = m_useNext[e]) {
+      const uint32_t u = m_edgeUser[e].v;
+      if (m_flags[u] & kReindex)
+        continue;
+      m_flags[u] |= kReindex;
+      reindex.push_back(u);
+      if (!(m_indexDrop & kIndexSitePatchOut))
+        indexErase(u);
+    }
+  }
   if (m_firstUse[from] != kNil && !noted) {
     noteFanout(from);
     noteFanout(to);
   }
   for (uint32_t e = m_firstUse[from], next; e != kNil; e = next) {
     next = m_useNext[e];
+    if (m_indexBuilt && !(m_indexDrop & kIndexSiteHash)) {
+      // the user's structure hash follows the patch of slot i
+      const uint32_t u = m_edgeUser[e].v, i = e - m_argBegin[u];
+      m_structHash[u] += argHash(i, to) - argHash(i, from);
+    }
     m_edgeTarget[e] = NodeId(to);
     linkEdge(e, to);
     --m_fanout[from];
@@ -763,6 +975,11 @@ void Arena::redirect(uint32_t from, uint32_t to,
       raise.push_back(m_edgeUser[e].v);
   }
   m_firstUse[from] = kNil;
+  for (uint32_t u : reindex) {
+    m_flags[u] &= uint8_t(~kReindex);
+    if (!(m_indexDrop & kIndexSitePatchIn))
+      indexInsert(u, m_structHash[u]);
+  }
 }
 
 void Arena::forward(uint32_t from, uint32_t to) {
@@ -1449,7 +1666,7 @@ std::string Arena::verify() const {
       stack.pop_back();
     }
   }
-  return "";
+  return verifyIndex();
 }
 
 //===----------------------------------------------------------------------===//

@@ -431,8 +431,12 @@ public:
   void noteOverBudget() { ++m_overBudget; }
   uint64_t overBudget() const { return m_overBudget; }
   /// Check mode: a builtin that skips work it knows the answer of makes it
-  /// anyway and stops with arena.<kind> on a different answer.
-  void setCheck(bool b) { m_check = b; }
+  /// anyway and stops with arena.<kind> on a different answer; the arena's
+  /// lookups compare the structural index with the walk (arena.index).
+  void setCheck(bool b) {
+    m_check = b;
+    m_A.setCheckIndex(b);
+  }
   bool check() const { return m_check; }
   uint64_t takeOverBudget() {
     uint64_t n = m_overBudget;

@@ -751,6 +751,172 @@ void testFuzz(unsigned seeds) {
   llvm::outs() << "test: fuzz ok (" << seeds << " seeds)\n";
 }
 
+/// The structural index against the walk of the users (lookupByWalk) under a
+/// random sequence of mk, mkShared, replace, collect, hashcons, setSort and
+/// speculations (docs/design/Arena.md, "Structural index"). After each step,
+/// verify() (which checks the index entry by entry) and lookups of the
+/// current structures of live, killed and forwarded nodes, of permuted ones
+/// and of random ones, inside a speculation too. \p drop: maintenance sites
+/// to skip (Arena::IndexSite, a mutant); then check mode is on and every
+/// disagreement stops the process with arena.index.
+void testIndexFuzz(unsigned seeds, uint8_t drop = 0) {
+  unsigned bad = 0, lookups = 0, hits = 0;
+  for (unsigned seed = 0; seed < seeds && bad == 0; ++seed) {
+    std::mt19937 rng(seed * 7919u + 17u);
+    Arena A;
+    if (drop) {
+      A.dropIndexSites(drop);
+      A.setCheckIndex(true);
+    }
+    auto rnd = [&](size_t n) { return size_t(rng() % n); };
+    std::vector<NodeId> ns;
+    for (unsigned i = 0; i < 3; ++i)
+      ns.push_back(A.mk(Op::Atom, Sort::bv(8), i, {}));
+    ns.push_back(A.mkNum(mpz_class(1L), 8));
+    A.addRoot(ns[0]);
+    auto fail = [&](const char *what, const std::string &v) {
+      ++bad;
+      // a mutant: stop as check mode does (verify's index findings start
+      // with "index:")
+      const bool indexKind = !std::strcmp(what, "index and walk differ") ||
+                             llvm::StringRef(v).starts_with("index:");
+      if (drop)
+        fatalArena(indexKind ? "index" : "verify", std::string(what) + " " + v);
+      CHECK(false, "index fuzz seed " << seed << ": " << what << " " << v);
+    };
+    auto live = [&]() {
+      NodeId x;
+      do
+        x = ns[rnd(ns.size())];
+      while (!A.alive(x) || (!A.inSpeculation() && A.tentative(x)));
+      return x;
+    };
+    // a structure: an operator over live bv8 arguments (Opaque: any sort)
+    struct Shape {
+      Op op;
+      Sort s;
+      uint64_t param;
+      llvm::SmallVector<NodeId, 3> args;
+    };
+    auto bv8 = [&]() {
+      NodeId x;
+      do
+        x = live();
+      while (A.sort(x) != Sort::bv(8));
+      return x;
+    };
+    auto shape = [&]() {
+      Shape sh{Op::BAdd, Sort::bv(8), 0, {}};
+      switch (rnd(5)) {
+      case 0:
+        sh.op = Op::BNot;
+        sh.args = {bv8()};
+        break;
+      case 1:
+        sh.op = Op::BAdd;
+        sh.args = {bv8(), bv8()};
+        if (rnd(3) == 0)
+          sh.args.push_back(bv8());
+        break;
+      case 2:
+        sh.op = Op::BAnd;
+        sh.args = {bv8(), bv8()};
+        break;
+      case 3:
+        sh.op = Op::Opaque; // foreign: the sort is not in the key
+        sh.s = Sort::unknown();
+        sh.param = rnd(2);
+        sh.args = {bv8()};
+        break;
+      default:
+        sh.op = Op::Ite;
+        sh.args = {A.mkBool(rnd(2)), bv8(), bv8()};
+        break;
+      }
+      return sh;
+    };
+    auto probe = [&](Op op, Sort s, uint64_t param, llvm::ArrayRef<NodeId> as) {
+      for (NodeId a : as)
+        if (!A.alive(a))
+          return; // lookups need live arguments
+      ++lookups;
+      NodeId x = A.lookupShared(op, s, param, as),
+             w = A.lookupByWalk(op, s, param, as);
+      hits += x.valid();
+      if (x != w)
+        fail("index and walk differ",
+             std::to_string(x.v) + " vs " + std::to_string(w.v));
+    };
+    auto probeNode = [&](NodeId n) {
+      if (A.arity(n) == 0)
+        return;
+      llvm::SmallVector<NodeId, 3> as(A.args(n).begin(), A.args(n).end());
+      probe(A.op(n), A.sort(n), A.param(n), as);
+      std::reverse(as.begin(), as.end());
+      probe(A.op(n), A.sort(n), A.param(n), as);
+    };
+    auto probes = [&]() {
+      for (unsigned k = 0; k < 6; ++k) {
+        probeNode(ns[rnd(ns.size())]); // live, killed or forwarded
+        Shape sh = shape();
+        probe(sh.op, sh.s, sh.param, sh.args);
+      }
+      std::string v = A.verify();
+      if (!v.empty())
+        fail("verify", v);
+    };
+    auto make = [&](bool shared) {
+      Shape sh = shape();
+      ns.push_back(shared ? A.mkShared(sh.op, sh.s, sh.param, sh.args)
+                          : A.mk(sh.op, sh.s, sh.param, sh.args));
+    };
+    // the first lookup builds the index; some steps run before it
+    const unsigned steps = 20 + rnd(60), buildAt = rnd(10);
+    for (unsigned i = 0; i < steps && !bad; ++i) {
+      make(rnd(3) == 0);
+      if (rnd(4) == 0)
+        A.addRoot(ns.back());
+      if (rnd(3) == 0) {
+        // replace without a cycle: b's cone must not hold a
+        NodeId a = live(), b = live();
+        if (a != b && A.sort(a) == A.sort(b) && A.rank(b) <= A.rank(a))
+          A.replace(a, b, Reason(kTest));
+      }
+      if (rnd(6) == 0) {
+        NodeId x = ns[rnd(ns.size())];
+        if (A.alive(x) && A.fanout(x) == 0)
+          A.collect(x);
+      }
+      if (rnd(8) == 0)
+        A.hashcons();
+      if (rnd(8) == 0) {
+        NodeId x = ns[rnd(ns.size())];
+        if (A.alive(x) && A.op(x) == Op::Opaque && !A.sort(x).known())
+          A.setSort(x, Sort::bv(8));
+      }
+      if (rnd(5) == 0) {
+        Arena::Speculation spec(A);
+        const size_t before = ns.size();
+        for (unsigned k = 0, m = 1 + unsigned(rnd(4)); k < m; ++k)
+          make(rnd(2) == 0);
+        if (i >= buildAt)
+          probes();
+        if (rnd(2) == 0) {
+          spec.commit({ns.back()});
+          if (rnd(2) == 0)
+            A.addRoot(ns.back());
+        }
+        // rejected (or not kept): the dropped nodes stay in ns, killed
+        (void)before;
+      }
+      if (i >= buildAt)
+        probes();
+    }
+  }
+  llvm::outs() << "test: index-fuzz ok (" << seeds << " seeds, " << lookups
+               << " lookups, " << hits << " hits)\n";
+}
+
 /// The live committed nodes in the term order.
 std::vector<NodeId> byTermOrder(const Arena &A) {
   std::vector<NodeId> ns;
@@ -1633,6 +1799,24 @@ int main(int argc, char **argv) {
     llvm::outs() << "failures: " << failures << "\n";
     return failures ? 1 : 0;
   }
+  if (argc >= 3 && std::strcmp(argv[1], "index-mutant") == 0) {
+    // the index fuzz with one maintenance site dropped: must stop with
+    // arena.index (test/Expr/arena.test)
+    const llvm::StringRef site(argv[2]);
+    const uint8_t drop = site == "mk"          ? Arena::kIndexSiteMk
+                         : site == "kill"      ? Arena::kIndexSiteKill
+                         : site == "patch-out" ? Arena::kIndexSitePatchOut
+                         : site == "patch-in"  ? Arena::kIndexSitePatchIn
+                         : site == "hash"      ? Arena::kIndexSiteHash
+                                               : 0;
+    if (!drop) {
+      llvm::errs() << "unknown site\n";
+      return 2;
+    }
+    testIndexFuzz(500, drop);
+    llvm::errs() << "no crash\n";
+    return 0;
+  }
   if (argc >= 4 && std::strcmp(argv[1], "emit") == 0)
     return emit(argv[2], argv[3],
                 argc >= 5 && std::strcmp(argv[4], "nary") == 0);
@@ -1646,6 +1830,7 @@ int main(int argc, char **argv) {
   testMemo();
   testGuards();
   testFuzz(500);
+  testIndexFuzz(500);
   testNoTrace();
   testTermOrder();
   testLog();

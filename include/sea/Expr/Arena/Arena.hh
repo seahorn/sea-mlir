@@ -22,8 +22,9 @@
 // and a replace may leave two live nodes of one structure. hashcons() is a
 // separate pass that merges them (one x per absorbed node, the equality by
 // congruence). mkShared() is the find-or-make variant for rules that want
-// reuse. Arguments are ordered (AC operators are n-ary but not sorted here;
-// ordering is a rule).
+// reuse; its search goes through a structural index of the live nodes,
+// built on the first search and maintained from then on. Arguments are ordered
+// (AC operators are n-ary but not sorted here; ordering is a rule).
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
@@ -361,10 +362,12 @@ public:
   /// argument sorts fit (arguments of unknown sort pass).
   NodeId mk(Op op, Sort s, uint64_t param, llvm::ArrayRef<NodeId> args);
   /// Find-or-make: a live node of that structure if there is one (the one
-  /// with the smallest id), else mk. Exact without an index: a node
-  /// with arguments is searched among the users of its argument of least
-  /// fanout; a leaf in an index of leaves, built on the first mkShared of a
-  /// leaf and kept up to date by mk after that.
+  /// with the smallest id), else mk. A node with arguments is searched in
+  /// the structural index (setStructIndex; built on the first such search,
+  /// kept up to date by mk, kill and patches after that), which answers as
+  /// the walk of the users of the argument of least fanout does
+  /// (lookupByWalk); a leaf in an index of leaves, built on the first
+  /// mkShared of a leaf and kept up to date by mk after that.
   NodeId mkShared(Op op, Sort s, uint64_t param, llvm::ArrayRef<NodeId> args);
   /// mk with the sort inferred from the arguments (inferSort); a sort that
   /// cannot be inferred is arena.sort.
@@ -380,6 +383,12 @@ public:
   /// of the rule engine use it (docs/design/Arena.md, "Dry-run estimators").
   NodeId lookupShared(Op op, Sort s, uint64_t param,
                       llvm::ArrayRef<NodeId> args);
+  /// The reference search of a node with arguments, without the
+  /// structural index: the walk of the users of the argument of least fanout
+  /// (the live user of that structure that no replace forwarded, the smallest
+  /// id). lookupShared answers the same; check mode compares the two.
+  NodeId lookupByWalk(Op op, Sort s, uint64_t param,
+                      llvm::ArrayRef<NodeId> args) const;
   /// lookupShared of the numeral mkNumShared(v, width) would find
   NodeId lookupNum(const mpz_class &v, unsigned width);
   /// true / false: shared (one node each, through the leaf index).
@@ -502,6 +511,29 @@ public:
   /// Expensive checks in the primitives (mk: argument sorts; replace: b does
   /// not depend on a).
   void setParanoid(bool b) { m_paranoid = b; }
+  /// The structural index of the lookups of nodes with arguments (mkShared,
+  /// lookupShared; docs/design/Arena.md, "Structural index"). On (the
+  /// default): built on the first such lookup, then kept by mk, kill and
+  /// the patches of replace and hashcons. Off: every lookup walks the users
+  /// of an argument (as before the index; the answers are the same).
+  void setStructIndex(bool on);
+  /// Check mode of the index: every lookup of a node with arguments also
+  /// walks (lookupByWalk), and a different answer stops the process with
+  /// arena.index.
+  void setCheckIndex(bool b) { m_checkIndex = b; }
+  /// Slots and entries of the structural index (0, 0: not built).
+  size_t indexSlots() const { return m_index.size(); }
+  uint32_t indexEntries() const { return m_indexCount; }
+  /// Tests only: the index maintenance sites skipped (mutants of the index
+  /// fuzz, which must find each).
+  enum IndexSite : uint8_t {
+    kIndexSiteMk = 1,       ///< mk adds the node
+    kIndexSiteKill = 2,     ///< a kill removes it
+    kIndexSitePatchOut = 4, ///< a patch removes the user's old structure
+    kIndexSitePatchIn = 8,  ///< and adds its new one
+    kIndexSiteHash = 16,    ///< a patch updates the user's structure hash
+  };
+  void dropIndexSites(uint8_t sites) { m_indexDrop = sites; }
 
   /// The invariants of the table (tests): edges, use lists and fanouts
   /// agree, root slots are recorded, killed nodes are unreachable, no node
@@ -525,6 +557,7 @@ private:
     kWideNum = 4,  ///< Num: param indexes m_wide
     kFanWatch = 8, ///< fanout changes are reported (setFanoutChangeWatch)
     kRoot = 16,    ///< a root slot holds it
+    kReindex = 32, ///< redirect: out of the structural index while patched
   };
   /// a fanout change of node \p t (outside a speculation)
   void noteFanout(uint32_t t) {
@@ -569,6 +602,27 @@ private:
   llvm::DenseMap<std::pair<uint64_t, uint64_t>, llvm::SmallVector<uint32_t, 1>>
       m_leaves;
   bool m_leavesBuilt = false;
+  // the structural index of the nodes with arguments (findShared): open
+  // addressing with linear probing; a slot holds a live node and the 32-bit
+  // hash of its current structure (kNil: empty). Every live node with
+  // arguments has one slot; forwarded nodes too (a lookup skips them, as
+  // the walk does). Built on the first lookup of a node with arguments.
+  struct IndexSlot {
+    uint32_t node, hash;
+  };
+  /// the largest load of m_index (untuned; docs/design/Arena.md,
+  /// "Structural index")
+  static constexpr size_t kIndexLoadNum = 3, kIndexLoadDen = 4;
+  std::vector<IndexSlot> m_index;
+  /// per node (once the index is built): the hash of its current structure
+  /// (0 for a leaf), kept by mk and patches, so that a patch and a kill
+  /// find a node's slot without hashing its arguments
+  std::vector<uint32_t> m_structHash;
+  uint32_t m_indexCount = 0;
+  bool m_indexBuilt = false;
+  bool m_indexOn = true;
+  bool m_checkIndex = false;
+  uint8_t m_indexDrop = 0; ///< tests: IndexSite mutants
 
   uint32_t m_alive = 0;
   uint64_t m_epoch = 0; ///< bumped by every edge patch (replace, hashcons)
@@ -629,6 +683,20 @@ private:
   bool numKey(const mpz_class &v, bool intern, uint64_t &param, uint8_t &flags);
   NodeId mkNumMode(const mpz_class &v, unsigned width, bool shared);
   void buildLeafIndex();
+  /// the structural index (m_index)
+  static uint32_t structHash(Op op, uint32_t keySort, uint64_t param,
+                             uint8_t keyFlags, llvm::ArrayRef<NodeId> args);
+  uint32_t structHashOf(uint32_t n) const;
+  /// the term of argument slot \p i holding node \p a in structHash
+  static uint32_t argHash(uint32_t i, uint32_t a);
+  void buildStructIndex();
+  void indexInsert(uint32_t n, uint32_t hash);
+  void indexErase(uint32_t n);
+  void indexGrow(size_t slots);
+  NodeId indexFind(Op op, uint32_t keySort, uint64_t param, uint8_t keyFlags,
+                   llvm::ArrayRef<NodeId> args) const;
+  /// "" or what is wrong with the structural index (verify)
+  std::string verifyIndex() const;
   void checkMk(Op op, Sort s, llvm::ArrayRef<NodeId> args) const;
   void linkEdge(uint32_t e, uint32_t target);
   void unlinkEdge(uint32_t e);

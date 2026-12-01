@@ -4,7 +4,10 @@
 // find-or-make, find without make and cone tracking, the import memo after
 // mutations, ranks and sorts, no trace of a rejected speculation, the log
 // format, the rule engine (rejected candidates leave no trace, a fixpoint,
-// fanout events); then the primitives' preconditions abort at their cause.
+// fanout events), the structural index of lookups against the walk of
+// the users (a fuzz; each of its maintenance sites dropped is found: the
+// mutants stop with arena.index); then the primitives' preconditions abort
+// at their cause.
 RUN: sea-arena-test | FileCheck %s
 CHECK: test: roundtrip ok
 CHECK: test: uses ok
@@ -14,10 +17,18 @@ CHECK: test: lookup-cone ok
 CHECK: test: memo ok
 CHECK: test: guards ok
 CHECK: test: fuzz ok
+CHECK: test: index-fuzz ok
 CHECK: test: notrace ok
 CHECK: test: log ok
 CHECK: test: rules ok
 CHECK: failures: 0
+RUN: not --crash sea-arena-test index-mutant mk 2>&1 | FileCheck %s --check-prefix=IDX
+RUN: not --crash sea-arena-test index-mutant kill 2>&1 | FileCheck %s --check-prefix=IDX
+RUN: not --crash sea-arena-test index-mutant patch-out 2>&1 | FileCheck %s --check-prefix=IDX
+RUN: not --crash sea-arena-test index-mutant patch-in 2>&1 | FileCheck %s --check-prefix=IDX
+RUN: not --crash sea-arena-test index-mutant hash 2>&1 | FileCheck %s --check-prefix=IDX
+IDX: error: [arena.index]
+IDX-NOT: no crash
 RUN: not --crash sea-arena-test kill-used 2>&1 | FileCheck %s --check-prefix=KILL
 KILL: error: [arena.kill-used]
 KILL-NOT: no crash
