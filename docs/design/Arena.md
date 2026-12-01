@@ -951,6 +951,11 @@ Node ids and fact ids are separate counters. The fields are:
 
 Logging off costs one pointer test per primitive.
 
+The input and output queries the log is checked against are written next
+to it, as SMT-LIB dumps and / or in the term format
+(docs/design/ArenaFormat.md), which also lets the log refer to the input
+file by hash instead of defining it again.
+
 ### Cost
 
 Measured with `sea-arena-test bench N`: a synthetic DAG of byte reassembly,
@@ -1193,7 +1198,11 @@ binding's size on shared and chained sums, under memory and time limits),
 `test/Expr/Inputs/arena-check-gaps.py`).
 
 The checker replays a log in order and then checks its claim against the
-input and output queries, which it reads from their SMT-LIB dumps. Verdict
+input and output queries, which it reads from their SMT-LIB dumps or, by
+the binding of the term format, from the arena's term files
+(docs/design/ArenaFormat.md: the claim is then that the input file is
+equivalent to the output file, and the SMT-LIB binding below is the legacy
+mode). Verdict
 `ok` means: the output query is equivalent to the input query, that is, the
 same assignments of the free symbols satisfy both.
 
@@ -1275,6 +1284,10 @@ slots are not tracked: `q.out` names the roots at the end, and each must be
 live and in the class of its input root.
 
 ### Binding the log to the queries
+
+This section is the legacy binding to SMT-LIB dumps. The binding to term
+files compares trees as written, with no model of a printer
+(docs/design/ArenaFormat.md, "The certificate").
 
 What binds the log to the query is the checker's own reading of both dumps:
 
