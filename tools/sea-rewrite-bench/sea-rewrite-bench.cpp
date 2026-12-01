@@ -102,8 +102,8 @@ static cl::opt<bool> arenaNoLookahead(
 static cl::opt<std::string> arenaTies(
     "arena-ties",
     cl::desc("With --arena-policy=dag: the queue's order among nodes of one "
-             "rank, id or term (docs/design/Arena.md, \"Term-order ties in "
-             "the queue\")"),
+             "rank, id, term or walk (docs/design/Arena.md, \"Term-order ties "
+             "in the queue\")"),
     cl::init(expr::arena::rw::tiesName(expr::arena::rw::kDefaultTies)));
 
 static cl::opt<std::string> arenaLog(
@@ -195,7 +195,7 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   --arena-no-revisit: do not wake the nodes of rejected candidates
   --arena-no-fanout-revisit: do not wake them on a fanout change either
   --arena-no-lookahead: cost every step alone (no follow-ups)
-  --arena-ties=id|term: the dag queue's order among nodes of one rank
+  --arena-ties=id|term|walk: the dag queue's order among nodes of one rank
   --arena-log=<p>: <p>.log, <p>.in.smt2, <p>.out.smt2, <p>.rules.json; check
     with utils/arena-check.py <p>.log --input <p>.in.smt2 --output
     <p>.out.smt2 --rules <p>.rules.json

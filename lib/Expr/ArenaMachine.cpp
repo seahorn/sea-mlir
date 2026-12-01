@@ -1325,6 +1325,7 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
       if (users.empty() || users.back() != u)
         users.push_back(u);
     }
+    m_sched.replacing(m_A, n, out);
     m_A.replace(n, out, Reason(Rule(labels[i]), recs[i]));
     if (m_revisit)
       nowExist.append(users.begin(), users.end());
@@ -3111,6 +3112,8 @@ void Rewriter::checkIds() const {
   for (const auto &[u, e] : m_probes)
     if (u >= N)
       bad("a probe", u);
+  if (auto [what, x] = m_sched.staleId(N); what)
+    bad(what, x);
 }
 
 void Rewriter::run() {
@@ -3187,11 +3190,112 @@ void PortScheduler::push(const Arena &A, NodeId n) {
     fatalArena("scheduler", "a node of a speculation queued", n.v);
   if (!A.alive(n) || done(n))
     return;
-  m_heap.push_back({A.rank(n), n.v});
+  uint32_t key = n.v;
+  if (m_ties == Ties::Walk) {
+    if (walkPos(n) == kNoPos) { // made, and no replacing() reached it
+      if (n.v >= m_pos.size())
+        m_pos.resize(n.v + 1, kNoPos);
+      m_pos[n.v] = m_lastPos;
+    }
+    key = m_pos[n.v];
+  }
+  m_heap.push_back({A.rank(n), key, n.v});
   std::push_heap(m_heap.begin(), m_heap.end(), std::greater<Item>());
 }
 
+void PortScheduler::startWalk(const Arena &A) {
+  // post-order of the roots' cones: roots in the term order, each node's
+  // arguments in the term order, a node at its first finish
+  m_pos.assign(A.size(), kNoPos);
+  // the keys the walk computes are forgotten after it (the cache is as
+  // with ties by id): cached keys above the frontier would make every
+  // patch below report its whole cone stale, and wake its users
+  std::vector<NodeId> uncached;
+  for (uint32_t i = 0; i < A.size(); ++i)
+    if (A.alive(NodeId(i)) && !A.termKeyCached(NodeId(i)))
+      uncached.push_back(NodeId(i));
+  llvm::SmallVector<NodeId, 16> roots;
+  for (unsigned i = 0; i < A.numRoots(); ++i)
+    roots.push_back(A.root(i));
+  auto less = [&](NodeId x, NodeId y) { return A.termLess(x, y); };
+  std::sort(roots.begin(), roots.end(), less);
+  std::vector<uint8_t> entered(A.size(), 0);
+  // (node, its arguments sorted, the next one to enter)
+  struct Frame {
+    NodeId n;
+    llvm::SmallVector<NodeId, 4> args;
+    size_t next = 0;
+  };
+  std::vector<Frame> stack;
+  uint32_t pos = 0;
+  auto enter = [&](NodeId n) {
+    if (entered[n.v])
+      return;
+    entered[n.v] = 1;
+    Frame f{n, {}, 0};
+    f.args.append(A.args(n).begin(), A.args(n).end());
+    std::sort(f.args.begin(), f.args.end(), less);
+    stack.push_back(std::move(f));
+  };
+  for (NodeId r : roots) {
+    enter(r);
+    while (!stack.empty()) {
+      Frame &f = stack.back();
+      if (f.next < f.args.size()) {
+        enter(f.args[f.next++]); // may move f
+        continue;
+      }
+      m_pos[f.n.v] = pos++;
+      stack.pop_back();
+    }
+  }
+  A.forgetTermKeys(uncached);
+}
+
+void PortScheduler::replacing(const Arena &A, NodeId n, NodeId out) {
+  if (m_ties != Ties::Walk)
+    return;
+  // the nodes the commit made below out (no position yet) take n's
+  const uint32_t p = walkPos(n);
+  if (p == kNoPos)
+    return;
+  llvm::SmallVector<NodeId, 16> stack{out};
+  while (!stack.empty()) {
+    const NodeId x = stack.pop_back_val();
+    if (!A.alive(x) || walkPos(x) != kNoPos)
+      continue;
+    // as push(): the commit kept x, so its row is not given back
+    if (A.tentative(x))
+      fatalArena("scheduler", "a node of a speculation positioned", x.v);
+    if (x.v >= m_pos.size())
+      m_pos.resize(x.v + 1, kNoPos);
+    m_pos[x.v] = p;
+    for (NodeId a : A.args(x))
+      stack.push_back(a);
+  }
+}
+
+std::pair<const char *, uint32_t> PortScheduler::staleId(uint32_t rows) const {
+  // the state grows only for nodes that exist outside a speculation (made
+  // nodes are positioned, queued and tried after their commit), so none of
+  // it reaches a row given back
+  if (m_done.size() > rows)
+    return {"the scheduler's tried flags", uint32_t(m_done.size() - 1)};
+  if (m_pos.size() > rows)
+    return {"the walk's positions", uint32_t(m_pos.size() - 1)};
+  for (const Item &it : m_heap)
+    if (it.id >= rows)
+      return {"a queued node", it.id};
+  for (const auto &[rank, b] : m_batches)
+    for (uint32_t id : b.ids)
+      if (id >= rows)
+        return {"a batch", id};
+  return {nullptr, 0};
+}
+
 void PortScheduler::start(const Arena &A) {
+  if (m_ties == Ties::Walk)
+    startWalk(A);
   // every live node of the roots' cones
   std::vector<uint8_t> seen(A.size(), 0);
   std::vector<NodeId> stack;
@@ -3223,6 +3327,8 @@ NodeId PortScheduler::next(const Arena &A) {
       push(A, n);
       continue;
     }
+    if (m_ties == Ties::Walk)
+      m_lastPos = m_pos[n.v];
     return n;
   }
   return NodeId();

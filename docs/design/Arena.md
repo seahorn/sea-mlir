@@ -780,7 +780,8 @@ tentative: the queue refuses a tentative node (`arena.scheduler`), a
 fanout wait on a row given back stops the run (`arena.stale-id`; the
 candidates' fanout ranges are registered after their speculations end),
 and the check mode (`--arena-check-gain`) checks after every round that
-the waits, fanout waits, probes and try counts name rows of the table.
+the waits, fanout waits, probes, try counts and the scheduler's per-node
+state (tried flags, queue, batches, walk positions) name rows of the table.
 The bridge's export memo and origins name only nodes that were exported
 or imported, never tentative ones.
 
@@ -3067,11 +3068,12 @@ Results with fanout waits (the 1612 runs):
 
 ## Term-order ties in the queue
 
-Code: `PortScheduler::Ties`, `PortScheduler::nextByTerm` (`Machine.hh`,
-`ArenaMachine.cpp`); `DagScheduler` takes `kDefaultTies` (`DagScheduler.hh`; `Ties::Id`,
-the one line that sets the default; `Ties::Term` is opt-in), switched by
-`sea-rewrite-bench --arena-ties=id|term` and `sea-vc --x-arena-ties=id|term`.
-Tests: `sea-arena-dag-test` (`term ties`).
+Code: `PortScheduler::Ties`, `PortScheduler::nextByTerm`,
+`PortScheduler::startWalk` (`Machine.hh`, `ArenaMachine.cpp`);
+`DagScheduler` takes `kDefaultTies` (`DagScheduler.hh`; `Ties::Id`, the one
+line that sets the default; `Ties::Term` and `Ties::Walk` are opt-in),
+switched by `sea-rewrite-bench --arena-ties=id|term|walk` and `sea-vc
+--x-arena-ties=id|term|walk`. Tests: `sea-arena-dag-test` (`term ties`).
 
 The DAG-aware policy's steps depend on the order in which it visits the
 nodes of one rank: a step at one node can make another's candidate cheaper
@@ -3095,33 +3097,129 @@ proposals among equal keys.
 
 Results. Families: with the conjuncts rotated, every family's DAG-aware
 output is the same Expr; with ties by id, `bool`'s is not. Corpus (the 1612
-runs; ties by id against ties by the term order, both with revisits):
+runs; ties by id against ties by the term order, both with revisits and
+fanout waits):
 
-- 94 runs change their DAG-aware cost: 83 up (summed +224k, about 0.5% of
-  the total), 11 down (-64). 73 of them are nki (`sweep-scatter-*` with
-  `--seam-simplify=0`, up to 7% each), 10 firedancer, 11 vcc.
+- 87 runs change their DAG-aware cost: 79 up (summed +223k, about 0.5% of
+  the total), 8 down (-774). 73 of them are nki (`sweep-scatter-*` with
+  `--seam-simplify=0`, up to 9% each), 3 firedancer, 11 vcc.
 - Against the port, below / equal / above: 662 / 794 / 156 -> 662 / 798 /
   152.
-- Outputs not a fixpoint under re-import: 18 runs (172 firings) -> 75
-  (462); 57 of the new ones are nki, `bv.eq.linear` steps.
-- The rewrite is 10-20% slower on the largest dumps (the batch sorts, more
-  firings).
+- Outputs not a fixpoint under re-import: none with either order. (Before
+  the fanout waits, the term order had 75 such runs against 18.)
+- The rewrite is about 20% slower on the largest dumps (the batch sorts,
+  more firings).
 
-Examined: nki `sweep-scatter-N2-D5-K4-pmax2-fmax1-good`, `--seam-simplify=0`:
-357 more `bv.eq.linear` firings, 508 shared sums against 411, cost 105344
-against 98816. The direction of the order is not the cause (the reversed
-term order gives 105216). Hypothesis, not traced: the import's post-order
-visits the equations of one part of the query next to the sums they share,
-while the term order interleaves similar equations of every part, and the
-greedy steps make new sums that stay shared.
+### Ties by a term-ordered walk
 
-Decision: ties by id stay the DAG-aware default and the term order is
-opt-in, because of the cost, fixpoint and time results above. Open: an
-order that keeps locality and is still a function of the terms; the
-closest option is
-an order that is a function of the terms and is a post-order (the roots'
-cones walked with arguments in the term order), with its own cost of
-computing keys ahead of the frontier.
+`Ties::Walk` orders the nodes of one rank by their position in a walk made
+at start: a post-order of the roots' cones, the roots and each node's
+arguments sorted by `termLess`, a node placed when it is first finished.
+The walk is a function of the terms (up to the id tie of two nodes of one
+term), and it keeps the nodes of one cone together, as the import's
+post-order does. The queue is the heap of ties by id with the position in
+place of the id: no batches, and no keys read after the walk.
+
+- A node a commit makes takes the position of the root it replaces
+  (`Scheduler::replacing`, called before each `replace` of a commit: the
+  new nodes below the replacement that have no position yet). In a group,
+  a new node shared by two roots takes the first root's. Nodes of one
+  position are ordered by id, which among the nodes of one commit is the
+  creation order. A made node that no `replacing` reached takes the
+  position of the node the queue returned last. Alternatives not taken:
+  the position of the first user (the users are made after their
+  arguments, so it is not known when a node is queued), or a fresh
+  position after every other (that visits new sums after all equations of
+  their rank, away from the cone they came from). Every commit goes
+  through `commitStep`, which calls `replacing` after the speculation's
+  commit: a single step, a group, a revisit and each step of a joint step
+  (lookahead). A follow-up's nodes take the position of its target: a
+  node the joint step made takes the root's, a user step the user's.
+  Positions are recorded only for nodes that are not tentative (the queue
+  and `replacing` stop the run otherwise, `arena.scheduler`), so no
+  position names a row a rejected speculation gives back; the check mode
+  checks the scheduler's per-node state with the engine's
+  (`Scheduler::staleId`, `arena.stale-id`).
+- The walk reads the term key of every node, ahead of the frontier. A
+  cached key above the frontier would make each patch below report its
+  whole cone stale and wake its users (twice the wakes on the nki case
+  below). The walk therefore drops the keys it computed when it ends
+  (`Arena::forgetTermKeys`), so the cache is as with ties by id. Its cost
+  is a sort of each node's arguments and the keys hashed twice. The walk
+  runs in `start`, before any speculation, so the keys it drops are of
+  rows that stay; truncation later cuts the key and cone-flag columns to
+  the table as for any other run.
+- What still depends on the input's order: the id tie of two nodes of one
+  term, and group proposals among equal keys.
+
+Examined: nki `sweep-scatter-N2-D5-K4-pmax2-fmax1-good`,
+`--seam-simplify=0`, DAG-aware cost by tie order:
+
+| order | cost | shared sums | `bv.eq.linear` |
+|---|---|---|---|
+| id | 98816 | 411 | 3235 |
+| term (batches) | 105344 | 508 | 3598 |
+| id scrambled (a hash of the id) | 105664 | 515 | 3620 |
+| walk | 98816 | 411 | 3235 |
+| walk, arguments by id | 98816 | 411 | 3235 |
+| walk, arguments in reverse term order | 106624 | 533 | 3667 |
+| walk, reversed at nodes of > 20 arguments only | 106624 | 533 | 3667 |
+| walk, as above, then stably sorted by operator | 98816 | 411 | 3235 |
+
+The query is one `and` of a `not` (the negated property) and 6076 `and`
+conjuncts; one other node has more than 20 arguments (26). The walk
+sorts the top conjuncts far from the import's order (3061 descents of
+6077) and still gives the id output; reversing every
+other node's arguments changes nothing. The output changes with one
+thing: whether the cone of the `not` is walked before the conjuncts
+(the term order puts `not` before `and`). A hash order of the ids
+(no locality) costs as much as the term order. The hypothesis was that
+the import's post-order visits the equations of one part of the query next
+to the sums they share, while the term order interleaves similar equations
+of every part, and the greedy steps make new sums that stay shared. It
+holds in part: the term order's cost comes from interleaving the cones
+(a hash order of a rank), and a post-order that is a function of the terms
+avoids it; but the order of the cones matters too, here which part comes
+first, and the walk gets it right on this query because of the operator
+order, not by design. Not traced: why the property's cone first makes
+fewer new sums.
+
+The table was measured before lookahead; with lookahead and truncation,
+the id and walk rows are unchanged (98816), the others not measured again.
+
+Corpus, walk against id (the 1612 runs). Before lookahead:
+
+- 6 runs change their DAG-aware cost: 3 down (-322, vcc `ss0`, up to
+  -1.6%), 3 up (+14, firedancer `ss0`). Total -0.001%.
+- Against the port, below / equal / above: 662 / 795 / 155.
+- Outputs not a fixpoint under re-import: none.
+- Rewrite time: about 18% slower on the 20 largest dumps (the term order
+  21%), up to 50% on one (nki `gather-hw-N256D64K128-all-good`, `ss0`:
+  2.4M nodes, the same firings and wakes as with ids). There the walk
+  itself takes about a sixth of the extra time (the sorts by `termLess`).
+  The rest is the visit order: the same walk with the arguments sorted by
+  id visits in about the import's order and takes the time of ties by id.
+  Hypothesis, not measured: the term order visits the nodes far from their
+  memory order (ids), so the rewrite misses the cache more often.
+
+With lookahead and truncation (one run each on a shared machine; two runs
+of ties by id differed by 14% in rewrite time on the 20 largest dumps):
+
+- 12 runs change their DAG-aware cost: 3 down (-322, vcc `ss0`, the same
+  as before), 9 up (+402, firedancer `ss0`, up to +0.4%). Total
+  +0.0002%.
+- Against the port, below / equal / above: 726 / 807 / 79 with ids, 726
+  / 808 / 78 with the walk.
+- Outputs not a fixpoint under re-import: none.
+- Rewrite time: 12% slower on the 20 largest dumps, 34% on nki
+  `gather-hw-N256D64K128-all-good`, `ss0`.
+
+Decision: ties by id stay the DAG-aware default; the term order and the
+walk are opt-in. The term order raises the cost by 0.5% and is slower.
+The walk matches ids in cost and is a function of the terms, at about the
+term order's time. Open: whether to make the walk the default; an import that
+makes the nodes in the walk's order (ids in a term-ordered post-order)
+would give both the order and the memory order of ties by id.
 
 ## Lookahead
 

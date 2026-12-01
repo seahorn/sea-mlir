@@ -117,13 +117,23 @@ bool parseTies(llvm::StringRef s, PortScheduler::Ties &t) {
     t = PortScheduler::Ties::Id;
   else if (s == "term")
     t = PortScheduler::Ties::Term;
+  else if (s == "walk")
+    t = PortScheduler::Ties::Walk;
   else
     return false;
   return true;
 }
 
 const char *tiesName(PortScheduler::Ties t) {
-  return t == PortScheduler::Ties::Id ? "id" : "term";
+  switch (t) {
+  case PortScheduler::Ties::Id:
+    return "id";
+  case PortScheduler::Ties::Term:
+    return "term";
+  case PortScheduler::Ties::Walk:
+    return "walk";
+  }
+  return "?";
 }
 
 std::unique_ptr<Scheduler> makeScheduler(Policy p, PortScheduler::Ties ties) {

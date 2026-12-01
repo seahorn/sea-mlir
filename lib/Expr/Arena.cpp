@@ -1327,6 +1327,17 @@ uint64_t Arena::computeTermKey(uint32_t n) const {
   return m_termKey[n];
 }
 
+void Arena::forgetTermKeys(llvm::ArrayRef<NodeId> ns) const {
+  for (NodeId n : ns)
+    m_termKey[n.v] = 0;
+#ifndef NDEBUG
+  for (NodeId n : ns)
+    for (uint32_t e = m_firstUse[n.v]; e != kNil; e = m_useNext[e])
+      assert(m_termKey[m_edgeUser[e].v] == 0 &&
+             "forgetTermKeys: a user of a forgotten key is still cached");
+#endif
+}
+
 void Arena::markConeDirty(uint32_t u) {
   if (m_coneDirty[u])
     return;

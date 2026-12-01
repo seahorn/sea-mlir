@@ -957,8 +957,9 @@ Expr rotated(const Expr &root, unsigned k) {
 
 void testTermTies() {
   // the families' conjuncts in other orders: with rank ties by the term
-  // order the output is the same Expr; by id it is not on every family
-  // (the case shows the test can tell)
+  // order or by the term-ordered walk the output is the same Expr; by id it
+  // is not on every family (the case shows the test can tell)
+  using Ties = rw::PortScheduler::Ties;
   unsigned idDiffers = 0;
   for (const char *fam : {"fan", "fan-use", "prefix", "overlap", "enabler",
                           "enabler-partial", "neutral", "users", "sum-chain",
@@ -967,16 +968,18 @@ void testTermTies() {
     Expr root = family(f, fam, 12);
     if (!isOpX<AND>(root) || root->arity() < 2)
       continue;
-    const Expr base = runTies(f, root, rw::PortScheduler::Ties::Term);
-    for (unsigned k : {1u, 2u, 5u}) {
-      Expr rot = rotated(root, k);
-      CHECK(runTies(f, rot, rw::PortScheduler::Ties::Term) == base,
-            fam << ": the DAG-aware output depends on the order of the "
-                   "conjuncts (rotation "
-                << k << ")");
-      idDiffers += runTies(f, root, rw::PortScheduler::Ties::Id) !=
-                   runTies(f, rot, rw::PortScheduler::Ties::Id);
+    for (Ties t : {Ties::Term, Ties::Walk}) {
+      const Expr base = runTies(f, root, t);
+      for (unsigned k : {1u, 2u, 5u})
+        CHECK(runTies(f, rotated(root, k), t) == base,
+              fam << ": with " << rw::tiesName(t)
+                  << " ties the DAG-aware output depends on the order of "
+                     "the conjuncts (rotation "
+                  << k << ")");
     }
+    for (unsigned k : {1u, 2u, 5u})
+      idDiffers +=
+          runTies(f, root, Ties::Id) != runTies(f, rotated(root, k), Ties::Id);
   }
   CHECK(idDiffers > 0, "term ties: no family's output depends on the input "
                        "order with id ties (the test no longer tells)");

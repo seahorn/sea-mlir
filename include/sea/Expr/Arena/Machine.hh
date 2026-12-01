@@ -33,6 +33,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace expr {
@@ -801,6 +802,18 @@ public:
   virtual void added(const Arena &A, NodeId n) = 0;
   /// \p n may match again (the wake table, a hashcons merge).
   virtual void woken(const Arena &A, NodeId n) = 0;
+  /// A commit is about to replace \p n by \p out (\p n still alive; the
+  /// nodes the commit made are alive, not yet added()).
+  virtual void replacing(const Arena &A, NodeId n, NodeId out) {
+    (void)A, (void)n, (void)out;
+  }
+  /// Check mode (Rewriter::checkIds): what of the scheduler's per-node
+  /// state names a row at or beyond \p rows (a row a rejected speculation
+  /// gave back), and that id; {nullptr, 0}: nothing.
+  virtual std::pair<const char *, uint32_t> staleId(uint32_t rows) const {
+    (void)rows;
+    return {nullptr, 0};
+  }
   /// \p n's fanout dropped to the watched threshold (1): its users may
   /// match a fanout guard now. No rule of the BV slice reads fanout.
   virtual void fanoutDropped(const Arena &A, NodeId n) { (void)A, (void)n; }
@@ -860,14 +873,19 @@ public:
 /// queued.
 class PortScheduler final : public Scheduler {
 public:
-  /// How nodes of one rank are ordered: by id (the import's post-order,
-  /// then creation order; the port), or by the term order (Arena::termLess;
-  /// the DAG-aware policy): the queued nodes of the lowest rank are taken
-  /// at once, as a batch, and sorted when it starts (their cones are below
-  /// the frontier, so their term keys are about to be read anyway); nodes
-  /// of that rank queued during the batch form the next one
-  /// (docs/design/Arena.md, "Term-order ties in the queue").
-  enum class Ties { Id, Term };
+  /// How nodes of one rank are ordered (docs/design/Arena.md, "Term-order
+  /// ties in the queue"):
+  ///  - Id: by id (the import's post-order, then creation order; the port).
+  ///  - Term: by the term order (Arena::termLess): the queued nodes of the
+  ///    lowest rank are taken at once, as a batch, and sorted when it starts
+  ///    (their cones are below the frontier, so their term keys are about
+  ///    to be read anyway); nodes of that rank queued during the batch form
+  ///    the next one.
+  ///  - Walk: by position in a post-order walk of the roots' cones made at
+  ///    start, roots and each node's arguments in the term order (a
+  ///    function of the terms that keeps a cone's nodes together); a node
+  ///    a commit makes takes the position of the node it replaces, then id.
+  enum class Ties { Id, Term, Walk };
   explicit PortScheduler(Ties t = Ties::Id) : m_ties(t) {}
   void start(const Arena &A) override;
   NodeId next(const Arena &A) override;
@@ -880,18 +898,33 @@ public:
   void normal(const Arena &A, NodeId n) override;
   void added(const Arena &A, NodeId n) override { push(A, n); }
   void woken(const Arena &A, NodeId n) override;
+  void replacing(const Arena &A, NodeId n, NodeId out) override;
+  std::pair<const char *, uint32_t> staleId(uint32_t rows) const override;
 
 private:
   std::vector<uint8_t> m_done;
-  /// a min-heap of (rank, id): ties by id, the import's post-order and
-  /// then creation order (not the term order: docs/design/Arena.md,
-  /// "Structural order keys")
+  /// a min-heap of (rank, key, id): key is the id (Ties::Id, Ties::Term),
+  /// the import's post-order and then creation order (not the term order:
+  /// docs/design/Arena.md, "Structural order keys"), or the walk position
+  /// (Ties::Walk)
   struct Item {
-    uint32_t rank, id;
+    uint32_t rank, key, id;
     bool operator>(const Item &o) const {
-      return rank != o.rank ? rank > o.rank : id > o.id;
+      if (rank != o.rank)
+        return rank > o.rank;
+      return key != o.key ? key > o.key : id > o.id;
     }
   };
+  /// Ties::Walk: the position of each node (kNoPos: none yet), and the
+  /// position of the node last returned by next() (the fallback of a node
+  /// that no replacing() reached)
+  static constexpr uint32_t kNoPos = ~0u;
+  std::vector<uint32_t> m_pos;
+  uint32_t m_lastPos = 0;
+  void startWalk(const Arena &A);
+  uint32_t walkPos(NodeId n) const {
+    return n.v < m_pos.size() ? m_pos[n.v] : kNoPos;
+  }
   std::vector<Item> m_heap;
   Ties m_ties;
   /// Ties::Term: per rank, the batch being taken (sorted ids, next index)

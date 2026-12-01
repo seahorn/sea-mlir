@@ -44,7 +44,8 @@ const char *tiesName(PortScheduler::Ties t);
 /// The DAG-aware policy (with bvSliceDag()).
 class DagScheduler final : public Scheduler {
 public:
-  /// rank ties by id (default) or by the term order (opt-in)
+  /// rank ties by id (default), by the term order or by the term-ordered
+  /// walk (opt-in)
   explicit DagScheduler(PortScheduler::Ties t = kDefaultTies) : m_port(t) {}
   void start(const Arena &A) override { m_port.start(A); }
   NodeId next(const Arena &A) override { return m_port.next(A); }
@@ -59,6 +60,12 @@ public:
   void normal(const Arena &A, NodeId n) override { m_port.normal(A, n); }
   void added(const Arena &A, NodeId n) override { m_port.added(A, n); }
   void woken(const Arena &A, NodeId n) override { m_port.woken(A, n); }
+  void replacing(const Arena &A, NodeId n, NodeId out) override {
+    m_port.replacing(A, n, out);
+  }
+  std::pair<const char *, uint32_t> staleId(uint32_t rows) const override {
+    return m_port.staleId(rows);
+  }
   /// a fanout guard (a private argument) may hold now: wake the users
   void fanoutDropped(const Arena &A, NodeId n) override;
 
@@ -78,8 +85,8 @@ public:
                      int64_t gain) const override;
 
 private:
-  /// rank ties by the term order: the output depends less on the input's
-  /// order (docs/design/Arena.md, "Term-order ties in the queue")
+  /// the queue, ties as asked (docs/design/Arena.md, "Term-order ties in
+  /// the queue")
   PortScheduler m_port;
 };
 

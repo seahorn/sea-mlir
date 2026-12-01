@@ -239,6 +239,14 @@ public:
     const uint64_t k = m_termKey[n.v];
     return LLVM_LIKELY(k != 0) ? k : computeTermKey(n.v);
   }
+  /// True: \p n's term key is cached (termKey reads it without a walk).
+  bool termKeyCached(NodeId n) const { return m_termKey[n.v] != 0; }
+  /// Drop the cached term keys of \p ns, a set that holds every user of
+  /// each of its nodes whose key is cached (the cache stays closed under
+  /// arguments). A reader of keys ahead of the frontier (the walk of
+  /// PortScheduler::Ties::Walk) restores the cache with it, so later
+  /// patches below do not report the cones it read as stale.
+  void forgetTermKeys(llvm::ArrayRef<NodeId> ns) const;
   /// The term order: < 0, 0, > 0 as a's term is below, equal to or above
   /// b's. A total order on terms, lexicographic on the top kLexDepth + 1
   /// levels (operator, sort, parameter, leaf identity, arity; then the

@@ -1277,7 +1277,7 @@ static cl::opt<bool> arenaNoLookahead(
 static cl::opt<std::string> arenaTies(
     "x-arena-ties", cl::Hidden,
     cl::desc("With --x-arena-compare --x-arena-policy=dag: the queue's order "
-             "among nodes of one rank, id or term (docs/design/Arena.md, "
+             "among nodes of one rank, id, term or walk (docs/design/Arena.md, "
              "\"Term-order ties in the queue\")"),
     cl::init(expr::arena::rw::tiesName(expr::arena::rw::kDefaultTies)));
 
@@ -4421,7 +4421,7 @@ OUTPUT (stdout, `key: value` lines):
                                   port|dag|reject; --x-arena-no-revisit,
                                   --x-arena-no-fanout-revisit,
                                   --x-arena-no-lookahead,
-                                  --x-arena-ties=id|term: the dag
+                                  --x-arena-ties=id|term|walk: the dag
                                   scheduler switches; arena.rows: total=
                                   live= killed= edges=, the arena's table
                                   at the end; sea-rewrite-bench --agent
