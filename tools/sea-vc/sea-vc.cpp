@@ -1189,9 +1189,11 @@ static cl::opt<bool> seamRowGroup(
 
 static cl::opt<bool> seamCheckInbPremise(
     "seam-check-inb-premise",
-    cl::desc("With --seam: check that every cmp.diff-base decision's two "
-             "addresses (and those of a read decided apart from a memset / "
-             "memmove / memhavoc range) lie in accesses whose in-bounds "
+    cl::desc("With --seam: check that the addresses of every cross-object "
+             "decision (cmp.diff-base, cmp.size0-vacuous, arm.skip across "
+             "objects, a read decided apart from a memset / memmove / "
+             "memhavoc range, wow.commute, smap.commute and row.smap-skip "
+             "against each entry) lie in accesses whose in-bounds "
              "condition the run "
              "recorded (counters premise.inb-checked / "
              "premise.inb-unrecorded; warning vc.inb-premise-unrecorded). "

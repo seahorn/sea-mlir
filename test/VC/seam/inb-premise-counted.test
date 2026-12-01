@@ -1,0 +1,182 @@
+// The A-INB premise check (--seam-check-inb-premise) covers every rule that
+// counts a pointer premise, not only cmp.diff-base: wow.commute (its two
+// store addresses), smap.commute and row.smap-skip (the address against
+// each entry of the store-map), and cmp.size0-vacuous (both addresses
+// under A-SEP, the size-0 side alone under A-NULL). Each program below
+// uses only that rule's premise, so before the rules called the check it
+// counted nothing (no premise.inb-checked line).
+// RUN: split-file %s %t
+// wow.commute: the store to b (allocated first) at b + (x & 7) commutes
+// below the store to c; one decision, both addresses recorded.
+// RUN: sea-vc %t/wow.mlir --lower --seam --seam-stats --seam-check-inb-premise 2>&1 | FileCheck %s --check-prefix=WOW
+// WOW: seam.rule.premise.inb-checked: 1{{$}}
+// WOW-NOT: premise.inb-unrecorded
+// WOW: seam.rule.wow.commute: 1{{$}}
+// WOW: result: unsat
+// smap.commute: the store to b commutes below the store-map of c's two
+// stores: one decision per entry.
+// RUN: sea-vc %t/smap.mlir --lower --seam --seam-stats --seam-check-inb-premise 2>&1 | FileCheck %s --check-prefix=SMAP
+// SMAP: seam.rule.premise.inb-checked: 2{{$}}
+// SMAP-NOT: premise.inb-unrecorded
+// SMAP: seam.rule.smap.commute: 1{{$}}
+// SMAP: result: unsat
+// row.smap-skip: the read of b skips the store-map of c's two stores.
+// RUN: sea-vc %t/skip.mlir --lower --seam --seam-stats --seam-check-inb-premise 2>&1 | FileCheck %s --check-prefix=SKIP
+// SKIP: seam.rule.premise.inb-checked: 2{{$}}
+// SKIP-NOT: premise.inb-unrecorded
+// SKIP: seam.rule.row.smap-skip: 1{{$}}
+// SKIP: result: unsat
+// cmp.size0-vacuous (decidePair): the read through z (an object of size 0)
+// skips the store to c (A-SEP: two views); anull: the store through an
+// integer-made pointer, no view (A-NULL, the size-0 side alone).
+// RUN: sea-vc %t/size0.mlir --lower --seam --seam-stats --seam-check-inb-premise 2>&1 | FileCheck %s --check-prefix=SIZE0
+// SIZE0: seam.rule.cmp.size0-vacuous: 1{{$}}
+// SIZE0: seam.rule.premise.inb-checked: 1{{$}}
+// SIZE0-NOT: premise.inb-unrecorded
+// SIZE0: result: unsat
+// RUN: sea-vc %t/anull.mlir --lower --seam --seam-stats --seam-check-inb-premise 2>&1 | FileCheck %s --check-prefix=ANULL
+// ANULL: seam.rule.cmp.size0-vacuous: 1{{$}}
+// ANULL: seam.rule.premise.a-null: 1{{$}}
+// ANULL: seam.rule.premise.inb-checked: 1{{$}}
+// ANULL-NOT: premise.inb-unrecorded
+// ANULL: result: unsat
+// The check names an address no recorded access holds: the read of D + 1
+// after memmove(D, c, n) reads c + 1, which R-SKIP decides apart from b's
+// entries; a range of symbolic length is recorded by its first cell only, so
+// c + 1 is reported once per entry (a gap of the matcher: the range's
+// condition covers c + 1 when the read reaches it).
+// RUN: sea-vc %t/unrec.mlir --lower --seam --seam-stats --seam-check-inb-premise 2>&1 | FileCheck %s --check-prefix=UNREC
+// UNREC: ptr-index(segment(obj.heap.2, {{.*}}), 1, 0) [vc.inb-premise-unrecorded]
+// UNREC: seam.rule.premise.inb-unrecorded: 2{{$}}
+// UNREC: seam.rule.row.smap-skip: 2{{$}}
+// UNREC: result: unsat
+
+//--- wow.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @wow {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c7 = sea.const 7 : i64
+  %c8 = sea.const 8 : i64
+  %b = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [2] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [3] : i64
+  %o = sea.and %x, %c7 : i64
+  %p = sea.ptr.add %b, %o : !sea.ptr<64>, i64
+  %v1 = sea.const 1 : i8
+  %v9 = sea.const 9 : i8
+  %m1 = sea.store %m0[%c], %v1 inplace : !m, i8
+  %m2 = sea.store %m1[%p], %v9 inplace : !m, i8
+  %y = sea.load %m2[%c] : !m -> i8
+  %ok = sea.icmp eq, %y, %v1 : i8
+  sea.assert %ok
+  sea.halt
+}
+//--- smap.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @smap {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c1 = sea.const 1 : i64
+  %c7 = sea.const 7 : i64
+  %c8 = sea.const 8 : i64
+  %b = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [2] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [3] : i64
+  %o = sea.and %x, %c7 : i64
+  %p = sea.ptr.add %b, %o : !sea.ptr<64>, i64
+  %c1p = sea.ptr.add %c, %c1 : !sea.ptr<64>, i64
+  %v1 = sea.const 1 : i8
+  %v7 = sea.const 7 : i8
+  %v9 = sea.const 9 : i8
+  %m1 = sea.store %m0[%c], %v1 inplace : !m, i8
+  %m2 = sea.store %m1[%c1p], %v7 inplace : !m, i8
+  %m3 = sea.store %m2[%p], %v9 inplace : !m, i8
+  %y = sea.load %m3[%c] : !m -> i8
+  %ok = sea.icmp eq, %y, %v1 : i8
+  sea.assert %ok
+  sea.halt
+}
+//--- skip.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @skip {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c1 = sea.const 1 : i64
+  %c7 = sea.const 7 : i64
+  %c8 = sea.const 8 : i64
+  %b = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [2] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [3] : i64
+  %o = sea.and %x, %c7 : i64
+  %p = sea.ptr.add %b, %o : !sea.ptr<64>, i64
+  %c1p = sea.ptr.add %c, %c1 : !sea.ptr<64>, i64
+  %v7 = sea.const 7 : i8
+  %v9 = sea.const 9 : i8
+  %m1 = sea.store %m0[%c], %v9 inplace : !m, i8
+  %m2 = sea.store %m1[%c1p], %v7 inplace : !m, i8
+  %y = sea.load %m2[%p] : !m -> i8
+  %ok = sea.icmp eq, %y, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+//--- size0.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @size0 {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c0 = sea.const 0 : i64
+  %c8 = sea.const 8 : i64
+  %n = sea.malloc %c0 align 8 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [2] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [3] : i64
+  %p = sea.ptr.add %n, %x : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %m1 = sea.store %m0[%c], %v9 inplace : !m, i8
+  %y = sea.load %m1[%p] : !m -> i8
+  %ok = sea.icmp eq, %y, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+//--- anull.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @anull {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %n = sea.ptr.null : !sea.ptr<64>
+  %ir = sea.nondet "r" [1] : i64
+  %q = sea.ptr.from_int %ir : i64 to !sea.ptr<64>
+  %x = sea.nondet "x" [3] : i64
+  %p = sea.ptr.add %n, %x : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %m1 = sea.store %m0[%q], %v9 inplace : !m, i8
+  %y = sea.load %m1[%p] : !m -> i8
+  %ok = sea.icmp eq, %y, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+//--- unrec.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @unrec {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c1 = sea.const 1 : i64
+  %c8 = sea.const 8 : i64
+  %b = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [2] : i64 -> !sea.ptr<64>
+  %D = sea.malloc %c8 align 8 [3] : i64 -> !sea.ptr<64>
+  %b1 = sea.ptr.add %b, %c1 : !sea.ptr<64>, i64
+  %D1 = sea.ptr.add %D, %c1 : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %m1 = sea.store %m0[%b], %v9 inplace : !m, i8
+  %m2 = sea.store %m1[%b1], %v9 inplace : !m, i8
+  %n = sea.nondet "n" [4] : i64
+  %m3 = sea.memmove %m2[%D], %m2[%c], %n inplace : !m
+  %y = sea.load %m3[%D1] : !m -> i8
+  %ok = sea.icmp eq, %y, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

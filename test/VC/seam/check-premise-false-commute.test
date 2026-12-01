@@ -1,0 +1,99 @@
+// --seam-check states the premise of wow.commute, row.smap-skip and
+// cmp.size0-vacuous firings (smap.commute: check-premise-false-memory.mlir):
+// the A-INB of the accesses the rule compared. A firing that rests on an
+// access out of its object on every execution is not valid.
+// RUN: split-file %s %t
+// wow.commute: the store at b + 16 * zext(x * x != 2) (b has 8 bytes;
+// always b + 16, which is c) commutes below the store to c: premise-false.
+// RUN: bash -c 'sea-vc %t/wow.mlir --lower --seam --seam-check > %t.wow 2>&1; test $? -eq 5'
+// RUN: FileCheck %s --check-prefix=WOW < %t.wow
+// WOW: seam-check-premise-false: id={{[0-9]+}} rules=wow.commute premises=A-SEP op=store
+// WOW: seam-check: {{.*}}invalid=0 {{.*}}premise-false=1{{$}}
+// row.smap-skip: the read at that address skips c's store-map: premise-false.
+// RUN: bash -c 'sea-vc %t/skip.mlir --lower --seam --seam-check > %t.skip 2>&1; test $? -eq 5'
+// RUN: FileCheck %s --check-prefix=SKIP < %t.skip
+// SKIP: seam-check-premise-false: id={{[0-9]+}} rules=row.smap-skip premises=A-SEP op=load
+// SKIP: seam-check: {{.*}}invalid=0 {{.*}}premise-false=1{{$}}
+// cmp.size0-vacuous: a read through an object of size 0 is out of it on
+// every execution, statically: the premise is unexpressible, never valid
+// (the run reports the access: vc.seam-out-of-object). Status 0: a static
+// violation stays unexpressible, not premise-false (check-premise-dead.mlir).
+// RUN: bash -c 'sea-vc %t/size0.mlir --lower --seam --seam-check > %t.size0 2>&1; test $? -eq 0'
+// RUN: FileCheck %s --check-prefix=SIZE0 < %t.size0
+// SIZE0: [vc.seam-out-of-object]
+// SIZE0: seam-check-unexpressible: id={{[0-9]+}} rules={{.*}}cmp.size0-vacuous{{.*}} why=
+// SIZE0: seam-check: firings={{[0-9]+}} {{.*}}unexpressible=1 {{.*}}premise-false=0{{$}}
+
+//--- wow.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @wow {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c8 = sea.const 8 : i64
+  %c16 = sea.const 16 : i64
+  %b = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [2] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [3] : i64
+  %xx = sea.mul %x, %x : i64
+  %c2 = sea.const 2 : i64
+  %ne = sea.icmp ne, %xx, %c2 : i64
+  %nz = sea.zext %ne : i1 to i64
+  %o = sea.mul %nz, %c16 : i64
+  %p = sea.ptr.add %b, %o : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %v1 = sea.const 1 : i8
+  %m1 = sea.store %m0[%c], %v1 inplace : !m, i8
+  %m2 = sea.store %m1[%p], %v9 inplace : !m, i8
+  %y = sea.load %m2[%c] : !m -> i8
+  %ok = sea.icmp eq, %y, %v1 : i8
+  sea.assert %ok
+  sea.halt
+}
+//--- skip.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @skip {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c1 = sea.const 1 : i64
+  %c8 = sea.const 8 : i64
+  %c16 = sea.const 16 : i64
+  %b = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [2] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [3] : i64
+  %xx = sea.mul %x, %x : i64
+  %c2 = sea.const 2 : i64
+  %ne = sea.icmp ne, %xx, %c2 : i64
+  %nz = sea.zext %ne : i1 to i64
+  %o = sea.mul %nz, %c16 : i64
+  %p = sea.ptr.add %b, %o : !sea.ptr<64>, i64
+  %c1p = sea.ptr.add %c, %c1 : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %v7 = sea.const 7 : i8
+  %m1 = sea.store %m0[%c], %v9 inplace : !m, i8
+  %m2 = sea.store %m1[%c1p], %v7 inplace : !m, i8
+  %y = sea.load %m2[%p] : !m -> i8
+  %ok = sea.icmp eq, %y, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+//--- size0.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @size0 {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c0 = sea.const 0 : i64
+  %c8 = sea.const 8 : i64
+  %n = sea.malloc %c0 align 8 [1] : i64 -> !sea.ptr<64>
+  %c = sea.malloc %c8 align 8 [2] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [3] : i64
+  %p = sea.ptr.add %n, %x : !sea.ptr<64>, i64
+  %v9 = sea.const 9 : i8
+  %m1 = sea.store %m0[%c], %v9 inplace : !m, i8
+  %y = sea.load %m1[%p] : !m -> i8
+  %ok = sea.icmp eq, %y, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
