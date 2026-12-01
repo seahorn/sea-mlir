@@ -180,6 +180,7 @@ rules in docs/agents/rules.md, "IR handles").
   test/VC/erase-mem-ssa-corpus.test),
   `sea-print-strengthen` / `sea-print-weaken` (counterexample print ops,
   weak = by name vs strong = SSA operands, docs/design/Print.md),
+  `sea-print-wto` (read-only: each program's weak topological order, `include/sea/Analysis/Wto.h`, checked against CFGLoopInfo; `edges=true`: feedback / exits / entries per edge; unit test `sea-wto-test`; docs/design/Unroll.md),
   `sea-drop-fresh-memhavoc` (memhavoc of an object nothing wrote or read
   since its allocation is a no-op: removed; others stay), `sea-guard-null-memhavoc`
   (a memhavoc whose pointer may be null runs only when it is not: the open

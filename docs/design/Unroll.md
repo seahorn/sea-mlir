@@ -1,7 +1,8 @@
 # Loops and functions by bounded unrolling (proposal)
 
-Status: proposal, not implemented. Decisions marked "proposed" wait for
-the maintainer; the open questions are at the end.
+Status: proposal; step 2 (the WTO, below) is implemented.
+Decisions marked "proposed" wait for the maintainer; the open questions
+are at the end.
 
 sea-vc reads programs in BMC form: loop-free, no calls
 ([SeaImp.md](SeaImp.md), the BMC form check in `include/sea/VC/VCGen.h`).
@@ -57,6 +58,22 @@ deterministic:
 
 Loops that share a header are one component; the bound counts their
 iterations together.
+
+Implemented (step 2): `sea::Wto` in `include/sea/Analysis/Wto.h` (library
+SeaAnalysis, no dependence on the sea dialect, so the unroller and the
+interpreter can both use it), Bourdoncle's recursive algorithm run on an
+explicit stack. Queries: the head of a component, the nesting depth of a
+block, its innermost component, whether an edge is a feedback edge, and the
+components an edge exits (innermost first) and enters (outermost first).
+The CFG is irreducible iff some edge enters a component other than at its
+head; the WTO is computed either way. `sea-opt --sea-print-wto` prints it
+(`wto: ^bb0 (^bb1 ^bb2) ^bb3`, `wto.cfg: reducible | irreducible
+block=...`; `edges=true` adds the edge queries), naming blocks by the
+first entry of their `sea.block_ids` when every block has a distinct one,
+by `^bbN` otherwise (`wto.names:` says which). On reducible CFGs it checks
+the heads, depths and innermost loops against `CFGLoopInfo`;
+`unittests/Wto` does so on random CFGs, and checks the irreducible flag
+against the dominance characterization of reducibility.
 
 First step: reducible CFGs only. An irreducible CFG is refused
 (`unroll.irreducible`, naming a block of the cycle) until the head choice

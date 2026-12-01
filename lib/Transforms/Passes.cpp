@@ -360,6 +360,7 @@ void registerPasses() {
   registerPass([] { return createPrintStrengthenPass(); });
   registerPass([] { return createPrintWeakenPass(); });
   registerPass([] { return createTestInsertPrintsPass(); });
+  registerPass([] { return createPrintWtoPass(); });
   PassPipelineRegistration<VCLowerOptions>(
       "sea-vc-lower",
       "The lowering sea-vc --lower runs on a placed program (abstract "
