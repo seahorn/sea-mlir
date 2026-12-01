@@ -142,9 +142,13 @@ rules in docs/agents/rules.md, "IR handles").
   read by object identity in the VC, never by a pointer premise),
   `sea-lower-fat-pointers` (offset / size companions of pointers and of
   pointer-holding memories; ptr.base / dereferenceable become arithmetic;
-  an integer store or a partial pointer store over a pointer leaves the
-  old companions, so a query of a loaded pointer rests on the assumption
-  ptr-meta-intact; `ptr-meta-addr=check` / `sea-vc --ptr-meta-addr=check`:
+  a never-written cell has companions 0 (`ptr-meta-root=zero`, default;
+  `free`: unconstrained), so a pointer loaded from it has size 0 and is
+  not dereferenceable (warning `fat.ptr-load-unwritten`); an integer store
+  or a partial pointer store over a pointer leaves the old companions, so
+  a query of a loaded pointer rests on the assumption ptr-meta-intact
+  (not needed with zero roots and neither in the program);
+  `ptr-meta-addr=check` / `sea-vc --ptr-meta-addr=check`:
   a third companion, the address the metadata belongs to, checked by the
   `--check-inb` bounds checks, which then rest on ptr-int-copy-inb when
   pointer bytes can reach another pointer's cell other than whole: an

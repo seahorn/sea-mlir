@@ -70,9 +70,18 @@
   select=<n> mask=<n>`; no check discharges it; check-inb lists it in
   `under=`.
 - A query of a loaded pointer's fat-pointer metadata without the address
-  check rests on `ptr-meta-intact` (`assume.ptr-meta-intact`, not
+  check rests on `ptr-meta-intact`, unless `--ptr-meta-root=zero`
+  (default) and the program has no integer write and no partial pointer
+  write into a pointer-holding memory (`assume.ptr-meta-intact`, not
   discharged; [Stale pointer
   metadata](../design/CheckInb.md#stale-pointer-metadata)).
+- A pointer loaded from a never-written cell has size 0 and is not
+  dereferenceable (`--ptr-meta-root=zero`, the default): an assume that it
+  is dereferenceable blocks, so a harness that loads its input pointers
+  from unwritten memory is vacuous there. Such loads are warned
+  (`fat.ptr-load-unwritten`, syntactic: only loads from a memory no
+  pointer store, memset or fill reaches) and counted (`vc.ptr-load-unwritten`);
+  `--ptr-meta-root=free` gives them free metadata instead.
 - With `--ptr-meta-addr=check` the address checks rest on
   `ptr-int-copy-inb` when pointer bytes can reach another pointer's cell
   other than whole (`assume.ptr-int-copy-inb`, not discharged; [Stale

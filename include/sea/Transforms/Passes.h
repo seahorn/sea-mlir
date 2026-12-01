@@ -307,16 +307,26 @@ std::unique_ptr<mlir::Pass> createLowerTrackingPass();
 ///   memory with the others; every bounds check of sea-check-inb
 ///   (kInbDerefAttr) also requires the pointer's address to be that one.
 enum class PtrMetaAddr { Off, Check };
+/// The offset / size companions of a root memory (sea.mem.nondet,
+/// sea.mem.const) in the fat-pointer lowering (sea-lower-fat-pointers
+/// ptr-meta-root, sea-vc --ptr-meta-root; LowerFatPointers.cpp):
+/// Zero (default): constant 0, the metadata of a pointer made from an
+/// integer: a pointer loaded from a cell no pointer was stored to has size
+/// 0, is not dereferenceable, and fails every bounds check of a non-empty
+/// access; Free: unconstrained (the program's own assumes about such a
+/// pointer constrain them).
+enum class PtrMetaRoot { Free, Zero };
 /// sea-lower-fat-pointers: explicit offset / size companions of pointers
 /// and of pointer-holding memories; sea.ptr.base / dereferenceable become
 /// arithmetic on them.
 std::unique_ptr<mlir::Pass>
-createLowerFatPointersPass(PtrMetaAddr metaAddr = PtrMetaAddr::Off);
+createLowerFatPointersPass(PtrMetaAddr metaAddr = PtrMetaAddr::Off,
+                           PtrMetaRoot metaRoot = PtrMetaRoot::Zero);
 /// On the sea.program after sea-lower-fat-pointers, when some metadata
 /// query (sea.ptr.base / dereferenceable) is about a pointer loaded from
 /// memory (through ptr.add, ptr.index, select, block arguments): a
 /// dictionary of i64 {loads, unchecked, checked, int_writes, int_loads,
-/// partial_ptr_writes, aligned_ptr_writes}.
+/// partial_ptr_writes, aligned_ptr_writes, root_zero, unwritten_loads}.
 /// loads: the pointer loads of the program; unchecked: the queries whose
 /// answer rests on the metadata of a loaded pointer without an address
 /// check (every such query with ptr-meta-addr=off; with check, the
@@ -329,22 +339,36 @@ createLowerFatPointersPass(PtrMetaAddr metaAddr = PtrMetaAddr::Off);
 /// of a stored pointer (align below the pointer's size, or a memmove
 /// length that is not a constant multiple of it); aligned_ptr_writes: the
 /// others, whole cells by their trusted align annotations (all syntactic,
-/// by def-use class of the memory). A pointer block argument
-/// counts as loaded when the program has a pointer load (conservative).
+/// by def-use class of the memory); root_zero: 1 with
+/// ptr-meta-root=zero; unwritten_loads (zero only): the pointer loads
+/// from a memory value no pointer store, memset or fill reaches through
+/// def-use (memory operands, memmove sources, block arguments): each
+/// warned fat.ptr-load-unwritten, the loaded pointer has size 0. The
+/// dictionary is also there when only unwritten_loads is nonzero. A
+/// pointer block argument counts as loaded when the program has a pointer
+/// load (conservative).
 /// Read by readPtrMetaCounts; what rests on which assumption is
 /// PtrMetaCounts' (sea-vc's assume lines, --check-inb's under=).
 inline constexpr llvm::StringLiteral kPtrMetaAttr = "sea.ptr_meta";
 /// The counters of kPtrMetaAttr (all 0 without it).
 struct PtrMetaCounts {
   uint64_t loads = 0, unchecked = 0, checked = 0, intWrites = 0, intLoads = 0,
-           partialPtrWrites = 0, alignedPtrWrites = 0;
+           partialPtrWrites = 0, alignedPtrWrites = 0, unwrittenLoads = 0;
+  bool rootZero = false;
   /// ptr-meta-intact: any query of a loaded pointer's metadata without the
-  /// address check. No syntactic condition rules a mismatch out: an
-  /// integer write, a pointer store over part of another, or a cell no
-  /// pointer was stored to (the root's free companions, which the
+  /// address check, unless the companions provably belong to the cell's
+  /// bytes. An integer write, a pointer store over part of another, or a
+  /// cell no pointer was stored to with free root companions (which the
   /// program's own assumes may constrain) each leave metadata that does
-  /// not belong to the cell's bytes.
-  bool restsOnMetaIntact() const { return unchecked; }
+  /// not. With zero roots (rootZero) and neither integer writes nor
+  /// partial pointer writes into a pointer-holding memory, a cell's
+  /// companions are those of the whole pointer last stored at its address
+  /// if its bytes are that pointer's, and (0, 0) otherwise, the metadata of
+  /// a pointer made from an integer (LowerFatPointers.cpp, "Zero roots").
+  bool metaIntactBySyntax() const {
+    return rootZero && !intWrites && !partialPtrWrites;
+  }
+  bool restsOnMetaIntact() const { return unchecked && !metaIntactBySyntax(); }
   /// ptr-int-copy-inb (ptr-meta-addr=check): an address check, and bytes
   /// of a pointer that can reach a cell holding another one other than as
   /// a whole pointer: copied as integers (an integer load and an integer
@@ -493,7 +517,8 @@ void buildVCLoweringPipeline(
     const PlaceFiles &place = {}, RangeFoldMode rangeFold = RangeFoldMode::Off,
     unsigned expandMemMove = 0, bool ptrCompanion = false,
     unsigned boxAllExpand = kBoxAllExpandDefault, bool widenPerClass = true,
-    bool expandByteFills = true, PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off);
+    bool expandByteFills = true, PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off,
+    PtrMetaRoot ptrMetaRoot = PtrMetaRoot::Zero);
 
 /// The options of the VC lowering (buildVCLoweringPipeline's parameters,
 /// documented there), for its stages one by one.
@@ -518,6 +543,7 @@ struct VCLowerConfig {
   bool widenPerClass = true;
   bool expandByteFills = true;
   PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off;
+  PtrMetaRoot ptrMetaRoot = PtrMetaRoot::Zero;
 };
 /// The stages of the VC lowering, which buildVCLoweringPipeline runs in
 /// this order: prefix (sea-apply-tracking, sea-lower-box-all, sccp, cse,

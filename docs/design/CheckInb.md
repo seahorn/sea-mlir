@@ -360,9 +360,9 @@ leaves its object (`test/VC/check-inb-ptr-meta.test`: an integer copy of
 another pointer's bits, `ptr.to_int`, an integer 0). No integer write is
 needed: a pointer store over part of a stored pointer leaves the covered
 pointer's companions (keyed at its address) over mixed bytes
-(`overlap2.mlir`), and a cell no pointer was stored to has the root's
-free companions, which the program's own assumes about a loaded pointer
-constrain (`root.mlir`).
+(`overlap2.mlir`), and with `--ptr-meta-root=free` a cell no pointer was
+stored to has the root's free companions, which the program's own
+assumes about a loaded pointer constrain (`root.mlir`).
 
 `--ptr-meta-addr` (`sea-lower-fat-pointers{ptr-meta-addr=...}`) chooses:
 
@@ -372,10 +372,8 @@ constrain (`root.mlir`).
   queries of loaded pointers' metadata (`sea.ptr_meta` on the program:
   `loads`, `unchecked`); with any, each part reports
   `assume.ptr-meta-intact: unchecked=<n> loads=<n>`, and the job lists
-  the name in `under=` (also when no part is left). No syntactic
-  condition that drops it was found sound: integer writes, partial
-  pointer writes and root cells each break it, and every memory has a
-  root. Nothing else changes.
+  the name in `under=` (also when no part is left), unless the
+  syntactic condition of zero roots below holds. Nothing else changes.
 - `check`: a third companion, the address the metadata belongs to,
   stored, copied and cleared with the other two (a keyed memory per
   pointer-holding memory, root `fat.addr`). A pointer that is not loaded
@@ -391,6 +389,50 @@ constrain (`root.mlir`).
   `check-inb.ptr-meta: addr=check checked=<n> unchecked=<n>
   aligned-ptr-writes=<n>` counts both, and the pointer writes trusted to
   cover whole pointer cells by their `align` (below).
+
+The companions of a root memory (`sea.mem.nondet`, `sea.mem.const`) are
+chosen by `--ptr-meta-root` (`sea-lower-fat-pointers{ptr-meta-root=...}`):
+
+- `zero` (default): 0, the metadata of a pointer made from an integer. A
+  pointer loaded from a never-written cell has size 0 and is not
+  dereferenceable: it fails every bounds check of a non-empty access, and
+  the program's own `sea.ptr.dereferenceable` of it is false, so an
+  assume of it blocks. A read of metadata no write made is a read without
+  a write, and a pointer must point to something: a harness makes its
+  input pointers from objects, not out of unwritten memory. A harness
+  that loads such a pointer as an arbitrary input becomes vacuous there
+  (`root.mlir` in `test/VC/check-inb-ptr-meta-root.test`: the plain VC
+  answers unsat, with free roots sat). The lowering warns
+  `fat.ptr-load-unwritten` at every pointer load from a memory no
+  pointer store, memset or fill reaches (syntactic, through memory
+  operands, memmove sources and block arguments; conservative: a load
+  from a memory some such write reaches, at another address, is not
+  warned), and sea-vc prints their number, `vc.ptr-load-unwritten: <n>`.
+  A memset or a fill gives the bytes a value: SeaHorn exports a
+  zero-initialized global as a memset over a nondet root, and a pointer
+  loaded there is a genuine null, as in C. A root and a memhavoc do not:
+  a pointer loaded from their cells is warned. A program with no
+  integer write and no partial pointer write into a pointer-holding
+  memory (the syntactic counts of `check` below, memset / memhavoc / fill
+  counting as integer writes) needs no `ptr-meta-intact`: every cell's
+  companions are those of the whole pointer stored at its address, whose
+  bytes it holds, or 0 (the argument is in the header of
+  `LowerFatPointers.cpp`); sea-vc prints `vc.ptr-meta-root: zero
+  intact=syntax unchecked=<n> aligned-ptr-writes=<n>` (the rule relies on
+  the trusted `align` of those pointer writes: counted), and the job's
+  line `check-inb.ptr-meta: ... root=zero int-writes=<n>
+  partial-ptr-writes=<n> intact=syntax|assumed unwritten-loads=<n>`; the
+  last records loads warned `fat.ptr-load-unwritten`, where a discharge
+  can hold only because the harness is vacuous (`root.mlir`). On vcc every program that names
+  `ptr-meta-intact` has integer writes into a pointer-holding memory (114
+  of 114, measured before zero became the default), so the condition
+  drops it nowhere there. Clearing the companions at aligned integer
+  stores, to widen the condition, is not pursued: strict aliasing (and a
+  static analysis to come) rules integer writes over pointers out.
+- `free`: unconstrained (nondet memories `fat.offset`, `fat.size`), the
+  default before: the program's own assumes about a pointer loaded from
+  a never-written cell constrain its metadata, and every unchecked query
+  of a loaded pointer names `ptr-meta-intact`.
 
 The address check passes when the new bytes are the old pointer's
 address, and then the old metadata describes the pointer. It would also

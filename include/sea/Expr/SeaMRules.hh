@@ -160,12 +160,15 @@ struct SeaMOptions {
   /// afterwards (bv.ite-merge) rebuilt a growing disjunction per level,
   /// quadratic. Exact. sea-vc --seam-row-group.
   bool groupSameValueRow = true;
-  /// checkInbPremise (the A-INB premise of cmp.diff-base and of the
-  /// cross-object decisions of a read against a memory-operation range names
-  /// recorded accesses); sea-vc --seam-check-inb-premise. Off by default: on
-  /// vcc-pi2: 9,475 of 11,117 checked addresses are not matched,
-  /// mostly the matcher's gaps (keyed companions recorded through their
-  /// mirror, other normal forms of one address), to be refined.
+  /// checkInbPremise (the A-INB premise of cmp.diff-base, cmp.size0-vacuous,
+  /// the commutes, R-SKIP and of the cross-object decisions of a read
+  /// against a memory-operation range names recorded accesses); sea-vc
+  /// --seam-check-inb-premise. Off by default: on vcc-pi2,
+  /// 30,866 of 56,546 checked addresses are not matched, mostly the
+  /// matcher's gaps (an ite address recorded whole while the rules decide
+  /// its leaves: hash_table_swap, a null leaf; keyed companions recorded
+  /// through their mirror; other normal forms of one address), to be
+  /// refined.
   bool checkInbPremise = false;
   /// Record own reads and boundary-made reads (noteOwnReads,
   /// noteBoundaryRead) for sea-vc --narrow-offsets and --ack-own. Off by
@@ -751,12 +754,12 @@ public:
   /// a node with no pair left and c = 0 is its base. A bvadd of one pointer
   /// (a base or a node) and integers is the node it equals (canonSum), so a
   /// plain sum and a node at the same address are equated. Equal canonical
-  /// forms are equal values with the same provenance (prov: canon keeps
-  /// every ite, marker and node chain's innermost pointer operand; the
-  /// erased forms of sameAddr's fallback do not; canonSum's plain sum, which
-  /// prov does not read, is no pointer under the sort), not equal promises and
-  /// not the same accesses: ite.same keeps a branch only when the promises
-  /// agree (samePromise) and the accesses do (sameAccesses).
+  /// forms are equal values (canon keeps every ite, marker and node chain's
+  /// innermost pointer operand; the erased forms of sameAddr's fallback do
+  /// not), not equal provenances (canonSum's plain sum is Unknown to prov,
+  /// the node its object), not equal promises and not the same accesses:
+  /// ite.same keeps a branch only when the provenances agree (prov), the
+  /// promises do (samePromise) and the accesses do (sameAccesses).
   /// Memoized over the rewriter's life; iterative (memory chains are deep).
   Expr canon(const Expr &e) const {
     if (e->arity() == 0)
@@ -3766,9 +3769,16 @@ public:
                                    ob = objectView(b, pb);
       if ((oa && size0(oa->base)) || (ob && size0(ob->base))) {
         // uses: A-SEP across two provenances (two views, different bases);
-        // A-NULL otherwise (one base of size 0, or a side without a view)
-        d.add("cmp.size0-vacuous",
-              oa && ob && oa->base != ob->base ? PremASep : PremANull);
+        // A-NULL otherwise (one base of size 0, or a side without a view):
+        // then the A-INB of one size-0 side (false whenever it executes)
+        const bool sep = oa && ob && oa->base != ob->base;
+        d.add("cmp.size0-vacuous", sep ? PremASep : PremANull);
+        if (sep)
+          checkInbPremise(a, 1, b, 1);
+        else if (oa && size0(oa->base))
+          checkInbPremise(a, 1);
+        else
+          checkInbPremise(b, 1);
         return Tri::No;
       }
     }
@@ -3979,7 +3989,10 @@ public:
   /// (addition mod 2^w is cancellative). Replaces cancel() on the flat forms.
   /// The premise check: a cmp.diff-base decision rests on A-SEP for both
   /// addresses (and so do the A-SEP / A-NULL decisions of a read against a
-  /// memory-operation range: decideIn, buildIn, rowWideMemOp, rowWideSmap);
+  /// memory-operation range: decideIn, buildIn, rowWideMemOp, rowWideSmap;
+  /// cmp.size0-vacuous, on the size-0 side alone under A-NULL; wow.commute
+  /// for its two store addresses; smap.commute and row.smap-skip for the
+  /// address against each entry of the map);
   /// --seam-check states it as their A-INB (which implies A-SEP),
   /// which the run states only for the accesses OpSem recorded
   /// (accessAddr: the address in normal form and the access's units;
@@ -4024,16 +4037,41 @@ public:
     if (!m_opts.checkInbPremise || m_inbRec.empty())
       return;
     ++m_stats.rules["premise.inb-checked"]; // bookkeeping: not in the trail
-    for (auto [x, sp] : {std::pair<const Expr &, uint64_t>{a, sa}, {b, sb}})
-      if (!inbRecorded(x, sp)) {
-        ++m_stats.rules["premise.inb-unrecorded"];
-        if (m_inbUnrecorded.size() < 4) {
-          std::string t;
-          llvm::raw_string_ostream os(t);
-          os << *x;
-          m_inbUnrecorded.push_back(os.str().substr(0, 200));
-        }
-      }
+    checkInbRecorded(a, sa);
+    checkInbRecorded(b, sb);
+  }
+  /// checkInbPremise of a decision whose premise is the A-INB of one
+  /// address: cmp.size0-vacuous by A-NULL (an access in an object of size 0
+  /// does not execute; the other side has no view or the same object).
+  void checkInbPremise(const Expr &a, uint64_t sa) const {
+    if (!m_opts.checkInbPremise || m_inbRec.empty())
+      return;
+    ++m_stats.rules["premise.inb-checked"]; // bookkeeping: not in the trail
+    checkInbRecorded(a, sa);
+  }
+  /// The commutes and R-SKIP (distinctObjects, A-SEP): the address \p a
+  /// against every entry b + o of the store-map \p ocl over \p b (as
+  /// rowWideSmap): each pair is a cross-object decision.
+  void checkInbPremiseSmap(const Expr &a, const Expr &b,
+                           const Expr &ocl) const {
+    if (!m_opts.checkInbPremise || m_inbRec.empty())
+      return;
+    for (const SMapEntry &e : StoreMapTable::entries(ocl))
+      checkInbPremise(a, 1, ptrAt(b, e.offset), 1);
+  }
+  void checkInbRecorded(const Expr &x, uint64_t sp) const {
+    if (inbRecorded(x, sp))
+      return;
+    ++m_stats.rules["premise.inb-unrecorded"];
+    if (m_inbUnrecorded.size() < 4) {
+      std::string t;
+      llvm::raw_string_ostream os(t);
+      os << *x;
+      std::string sample = os.str().substr(0, 200);
+      // once per address (R-SKIP checks it against every entry of a map)
+      if (llvm::find(m_inbUnrecorded, sample) == m_inbUnrecorded.end())
+        m_inbUnrecorded.push_back(std::move(sample));
+    }
   }
   const std::vector<std::string> &inbUnrecorded() const {
     return m_inbUnrecorded;
@@ -5441,10 +5479,12 @@ public:
   ///     RW_DONE (the result is a kid, normal). ite.same: t == e, or t and
   ///     e with one canonical form (canon, not the erased forms of
   ///     sameAddr), kept as one branch only when that drops no path's
-  ///     promise (samePromise) and the kept branch makes no access the
-  ///     other does not make unguarded (sameAccesses); otherwise the ite
-  ///     stays (ite.same-promise-kept, ite.same-access-refused,
-  ///     ite.same-erase-refused).
+  ///     promise (samePromise), the two branches have one provenance (prov:
+  ///     canon equates a plain sum, Unknown, with the node at its address,
+  ///     Obj b) and the kept branch makes no access the other does not
+  ///     make unguarded (sameAccesses); otherwise the ite stays
+  ///     (ite.same-promise-kept, ite.same-prov-refused,
+  ///     ite.same-access-refused, ite.same-erase-refused).
   ///   ite(c, true, false) ~> c: RW_DONE.
   ///   ite(c, false, true) ~> !c: RW_1: `!` at level 0 over the normal kid c
   ///     (!!x is removed by the NEG rule at the root).
@@ -5470,6 +5510,11 @@ public:
       Expr keep = samePromise(t, e);
       if (!keep) {
         ++m_stats.rules["ite.same-promise-kept"]; // bookkeeping: ite stays
+      } else if (t != e && !(prov(t) == prov(e))) {
+        // canon equates a plain sum (Unknown) with the node at its address
+        // (Obj): keeping either branch would change the ite's provenance
+        // (a gain from Unknown to Obj, or a loss)
+        ++m_stats.rules["ite.same-prov-refused"]; // bookkeeping: ite stays
       } else if (t != e && !sameAccesses(keep, keep == t ? e : t)) {
         ++m_stats.rules["ite.same-access-refused"]; // bookkeeping
       } else {
@@ -5703,6 +5748,7 @@ public:
       if (commutes(vi->base, vj->base)) { // uses: A-SEP (write / write)
         m_stats.count("wow.commute");
         countPremises(PremASep);
+        checkInbPremise(i, 1, j, 1);
         return {op::array::store(op::array::store(a0, i, v), j, w),
                 RWStatus::RW_1};
       }
@@ -5729,6 +5775,7 @@ public:
       if (!shadow && commutes(vi->base, b)) { // uses: A-SEP (write / write)
         m_stats.count("smap.commute");
         countPremises(PremASep);
+        checkInbPremiseSmap(i, b, ocl); // i against every entry
         return {op::array::storeMap(op::array::store(a0, i, v), b, ocl),
                 RWStatus::RW_1};
       }
@@ -5877,6 +5924,7 @@ public:
                distinctObjectsCounted(v->base, b)) { // uses: A-SEP
       m_stats.count("row.smap-skip");
       countPremises(PremASep);
+      checkInbPremiseSmap(idx, b, ocl); // idx against every entry
       return {op::array::select(a0, idx), RWStatus::RW_1};
     }
     m_stats.count("row.smap-abort");

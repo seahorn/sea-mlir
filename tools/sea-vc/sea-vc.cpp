@@ -281,7 +281,8 @@ static cl::opt<sea::PtrMetaAddr> ptrMetaAddrOpt(
                    "ptr-meta-intact (the cell holds the bytes of the pointer "
                    "whose metadata it holds; an integer store or a partial "
                    "pointer store over a pointer leaves the old metadata, "
-                   "a cell no pointer was stored to has free metadata), "
+                   "with --ptr-meta-root=free a cell no pointer was stored "
+                   "to has free metadata), "
                    "`assume.ptr-meta-intact: unchecked=<n> loads=<n>`, and "
                    "--check-inb lists it in under="),
         clEnumValN(sea::PtrMetaAddr::Check, "check",
@@ -300,6 +301,26 @@ static cl::opt<sea::PtrMetaAddr> ptrMetaAddrOpt(
                    "`assume.ptr-int-copy-inb: checked=<n> int-loads=<n> "
                    "partial-ptr-writes=<n>`")),
     cl::init(sea::PtrMetaAddr::Off));
+
+static cl::opt<sea::PtrMetaRoot> ptrMetaRootOpt(
+    "ptr-meta-root",
+    cl::desc("With --lower, the fat-pointer lowering: the offset / size "
+             "companions of a root memory (sea.mem.nondet, sea.mem.const), "
+             "read by a pointer load from a cell no pointer was stored to"),
+    cl::values(
+        clEnumValN(sea::PtrMetaRoot::Zero, "zero",
+                   "constant 0 (default), the metadata of a pointer made "
+                   "from an integer: a pointer loaded from a never-written "
+                   "cell has size 0 and is not dereferenceable (an assume "
+                   "that it is blocks; warning fat.ptr-load-unwritten); "
+                   "without integer writes and partial pointer writes into "
+                   "a pointer-holding memory, the queries of loaded "
+                   "pointers need no ptr-meta-intact"),
+        clEnumValN(sea::PtrMetaRoot::Free, "free",
+                   "unconstrained: the program's own assumes about such a "
+                   "pointer constrain them, and the queries of loaded "
+                   "pointers rest on ptr-meta-intact")),
+    cl::init(sea::PtrMetaRoot::Zero));
 
 static cl::opt<bool> addr0IsNull(
     "addr0-is-null",
@@ -1189,9 +1210,11 @@ static cl::opt<bool> seamRowGroup(
 
 static cl::opt<bool> seamCheckInbPremise(
     "seam-check-inb-premise",
-    cl::desc("With --seam: check that every cmp.diff-base decision's two "
-             "addresses (and those of a read decided apart from a memset / "
-             "memmove / memhavoc range) lie in accesses whose in-bounds "
+    cl::desc("With --seam: check that the addresses of every cross-object "
+             "decision (cmp.diff-base, cmp.size0-vacuous, arm.skip across "
+             "objects, a read decided apart from a memset / memmove / "
+             "memhavoc range, wow.commute, smap.commute and row.smap-skip "
+             "against each entry) lie in accesses whose in-bounds "
              "condition the run "
              "recorded (counters premise.inb-checked / "
              "premise.inb-unrecorded; warning vc.inb-premise-unrecorded). "
@@ -3640,6 +3663,15 @@ OUTPUT (stdout, `key: value` lines):
                                   non-empty test, ops lowered to one index,
                                   index nondets made;
                                   docs/design/BoxAll.md)
+  vc.ptr-load-unwritten: <n>      (--lower, --ptr-meta-root=zero, the
+                                  default: n pointer loads from a memory
+                                  no pointer store, memset or fill
+                                  reaches (roots and memhavoc do not
+                                  count); each such
+                                  pointer has no object (size 0), so an
+                                  assume that it is dereferenceable is
+                                  false: warning fat.ptr-load-unwritten,
+                                  likely a vacuous harness)
   vc.fold: assume-false=<n> assert-false=<n>   (the lowering folded an
                                   assume / assert of constant false:
                                   warnings fold.assume-false (a proved
@@ -4059,7 +4091,18 @@ OUTPUT (stdout, `key: value` lines):
                                   memmoves of pointer memory whose align
                                   (trusted) says they cover whole pointer
                                   cells; under= names ptr-int-copy-inb as
-                                  in assume.ptr-int-copy-inb)
+                                  in assume.ptr-int-copy-inb.
+                                  --ptr-meta-root=zero (default): followed
+                                  by root=zero int-writes=
+                                  partial-ptr-writes= intact=syntax|assumed
+                                  (syntax when both are 0: the unchecked
+                                  queries need no ptr-meta-intact)
+                                  unwritten-loads= (the pointer loads
+                                  warned fat.ptr-load-unwritten: a
+                                  discharge that needs an assume about
+                                  such a pointer is vacuous there); also
+                                  with addr=off when there are unchecked
+                                  queries)
   check-inb-dir: <path>           (a kept job directory: --check-inb-dir,
                                   --check-inb-keep, --vcgen-only)
   check-inb.manifest: <path> parts=<k>
@@ -4310,10 +4353,21 @@ OUTPUT (stdout, `key: value` lines):
                                   cell's metadata without checking that it
                                   belongs to the loaded address; an integer
                                   store or a partial pointer store over a
-                                  pointer leaves the old one, a cell no
-                                  pointer was stored to has a free one.
+                                  pointer leaves the old one; with
+                                  --ptr-meta-root=free a cell no pointer
+                                  was stored to has a free one.
                                   --ptr-meta-addr=check checks it for the
                                   --check-inb bounds checks)
+  vc.ptr-meta-root: zero intact=syntax unchecked=<n> aligned-ptr-writes=<n>
+                                  (--ptr-meta-root=zero, the default: a
+                                  cell no pointer was stored to has
+                                  metadata 0, and the program has no
+                                  integer write and no partial pointer
+                                  write into a pointer-holding memory: the
+                                  n queries need no ptr-meta-intact. The
+                                  rule relies on the trusted align of the
+                                  aligned-ptr-writes pointer stores and
+                                  memmoves that cover whole pointer cells)
   assume.ptr-int-copy-inb: checked=<n> int-loads=<n> partial-ptr-writes=<n>
                                   (--ptr-meta-addr=check: n bounds checks
                                   compared a loaded pointer's address with
@@ -5084,8 +5138,10 @@ Kinds and fields:
   check-inb.split folded (checks the optimize stages removed before the
                 split), parts, trivial (folded to true in their own
                 optimize: not run), to_solve
-  check-inb.ptr-meta addr (check), checked, unchecked, aligned_ptr_writes
-                (--ptr-meta-addr=check)
+  check-inb.ptr-meta addr (off | check), checked, unchecked,
+                aligned_ptr_writes, [root, int_writes, partial_ptr_writes,
+                intact, unwritten_loads] (--ptr-meta-addr=check, or
+                unchecked queries with --ptr-meta-root=zero)
   check-inb-dir path (a kept job directory: --check-inb-dir,
                 --check-inb-keep, --vcgen-only)
   check-inb.manifest path, parts (--check-inb --vcgen-only: the parts and
@@ -5767,6 +5823,8 @@ int main(int argc, char **argv) {
     return fail("--place-redzone must be at least 1");
   if (ptrMetaAddrOpt.getNumOccurrences() && !lower)
     return fail("--ptr-meta-addr needs --lower");
+  if (ptrMetaRootOpt.getNumOccurrences() && !lower)
+    return fail("--ptr-meta-root needs --lower");
   if (placeSlotsOpt.getNumOccurrences() && !placeIn.empty())
     return fail("--place-slots and --place-in exclude each other (the file "
                 "gives the bases)");
@@ -6297,6 +6355,7 @@ int main(int argc, char **argv) {
                                      symbolicSizeOpt, maxSymbolicSizeOpt,
                                      placeSlotsOpt,   placeRedzoneOpt};
     jo.lower.ptrMetaAddr = ptrMetaAddrOpt;
+    jo.lower.ptrMetaRoot = ptrMetaRootOpt;
     jo.lower.rangeFold = rangeFoldOpt;
     jo.lower.expandMemMove = expandMemMoveOpt;
     jo.lower.ptrCompanion = ptrCompanion != CompanionMode::Off;
@@ -6432,7 +6491,7 @@ int main(int argc, char **argv) {
                         placeSlotsOpt, placeRedzoneOpt},
         rangeFoldOpt, expandMemMoveOpt, ptrCompanion != CompanionMode::Off,
         boxAllExpandOpt, widenMemoryPerClass, /*expandByteFills=*/!seam,
-        ptrMetaAddrOpt);
+        ptrMetaAddrOpt, ptrMetaRootOpt);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))
@@ -6614,6 +6673,12 @@ int main(int argc, char **argv) {
       if (auto i = dyn_cast<IntegerAttr>(a.getValue()))
         l.kv(a.getName().getValue(), i.getInt());
   }
+  // --ptr-meta-root=zero (default): the pointer loads no pointer store,
+  // memset or fill reaches, each warned fat.ptr-load-unwritten (the loaded
+  // pointer has size 0; an assume that it is dereferenceable blocks)
+  if (lower)
+    if (uint64_t n = sea::readPtrMetaCounts(program).unwrittenLoads)
+      lowerStats.line("vc.ptr-load-unwritten").value(n);
   uint64_t dropFreshInb = 0;
   if (auto n = program->getAttrOfType<IntegerAttr>(sea::kDropFreshInbAttr))
     dropFreshInb = n.getInt();
@@ -8955,6 +9020,14 @@ int main(int argc, char **argv) {
         vcAssumes.site(Name::PtrMetaIntact, "unchecked", pm.unchecked);
         vcAssumes.site(Name::PtrMetaIntact, "loads", pm.loads);
       }
+      // --ptr-meta-root=zero: the queries of loaded pointers that need no
+      // ptr-meta-intact (no integer write, no partial pointer write)
+      if (pm.unchecked && pm.metaIntactBySyntax())
+        r.line("vc.ptr-meta-root")
+            .value("zero")
+            .kv("intact", "syntax")
+            .kv("unchecked", pm.unchecked)
+            .kv("aligned-ptr-writes", pm.alignedPtrWrites);
       if (pm.restsOnIntCopyInb()) {
         vcAssumes.site(Name::PtrIntCopyInb, "checked", pm.checked);
         vcAssumes.site(Name::PtrIntCopyInb, "int-loads", pm.intLoads);

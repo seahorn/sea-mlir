@@ -293,8 +293,8 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
       "lower", "lower-opt", "lower-disable", "range-fold", "expand-memmove",
       "box-all-expand", "place-in", "place-out", "symbolic-size",
       "max-symbolic-size", "place-slots", "place-redzone", "ptr-meta-addr",
-      "widen-memory", "widen-memory-report", "widen-memory-per-class",
-      "ptr-mode", "ptr-int-idiom",
+      "ptr-meta-root", "widen-memory", "widen-memory-report",
+      "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
       // diagnostic output (logs,
       // crash reproducers, IR dumps):
       // not passed on, so the job
@@ -721,17 +721,40 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   }
   // --ptr-meta-addr=check: the checks that also check the address of a
   // loaded pointer's metadata, and the program's own queries that do not
-  if (o.lower.ptrMetaAddr == PtrMetaAddr::Check) {
+  // --ptr-meta-root=zero (default): also the counts that decide whether
+  // the queries of loaded pointers need ptr-meta-intact (PtrMetaCounts::
+  // metaIntactBySyntax); with addr=off only when there are such queries
+  const bool rootZero = o.lower.ptrMetaRoot == PtrMetaRoot::Zero;
+  if (o.lower.ptrMetaAddr == PtrMetaAddr::Check ||
+      (rootZero && facts.ptrMeta.unchecked)) {
+    const bool check = o.lower.ptrMetaAddr == PtrMetaAddr::Check;
     out::Record rec("check-inb.ptr-meta");
-    rec.str("addr", "check")
+    rec.str("addr", check ? "check" : "off")
         .num("checked", facts.ptrMeta.checked)
         .num("unchecked", facts.ptrMeta.unchecked)
         .num("aligned_ptr_writes", facts.ptrMeta.alignedPtrWrites);
-    rec.text = llvm::formatv("check-inb.ptr-meta: addr=check checked={0} "
-                             "unchecked={1} aligned-ptr-writes={2}",
-                             facts.ptrMeta.checked, facts.ptrMeta.unchecked,
-                             facts.ptrMeta.alignedPtrWrites)
-                   .str();
+    rec.text =
+        llvm::formatv("check-inb.ptr-meta: addr={3} checked={0} "
+                      "unchecked={1} aligned-ptr-writes={2}",
+                      facts.ptrMeta.checked, facts.ptrMeta.unchecked,
+                      facts.ptrMeta.alignedPtrWrites, check ? "check" : "off")
+            .str();
+    if (rootZero) {
+      const char *intact =
+          facts.ptrMeta.metaIntactBySyntax() ? "syntax" : "assumed";
+      rec.str("root", "zero")
+          .num("int_writes", facts.ptrMeta.intWrites)
+          .num("partial_ptr_writes", facts.ptrMeta.partialPtrWrites)
+          .str("intact", intact)
+          .num("unwritten_loads", facts.ptrMeta.unwrittenLoads);
+      rec.text +=
+          llvm::formatv(" root=zero int-writes={0} "
+                        "partial-ptr-writes={1} intact={2} "
+                        "unwritten-loads={3}",
+                        facts.ptrMeta.intWrites, facts.ptrMeta.partialPtrWrites,
+                        intact, facts.ptrMeta.unwrittenLoads)
+              .str();
+    }
     out.emit(rec);
   }
 
@@ -794,8 +817,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     jobUnder.insert("ptrint-provenance");
   // a check read the metadata of a pointer loaded from memory without
   // checking that it belongs to the pointer's address (--ptr-meta-addr=off;
-  // an integer write, a partial pointer write or a root cell can leave it
-  // stale): the check rests on the cell holding the bytes of the pointer
+  // an integer write, a partial pointer write or, with
+  // --ptr-meta-root=free, a root cell can leave it stale; not with zero
+  // roots and neither of the others (PtrMetaCounts::metaIntactBySyntax)):
+  // the check rests on the cell holding the bytes of the pointer
   // whose metadata it holds, even when no part is left to report it
   if (facts.ptrMeta.restsOnMetaIntact())
     jobUnder.insert("ptr-meta-intact");

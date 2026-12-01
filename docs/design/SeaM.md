@@ -131,14 +131,20 @@ a decision that is not at an access (a compare operand of ROW, an
   the A-INB gap alone would have accepted it).
 - `ite.same` keeps a branch t of `ite(c, t, e)` only when t == e, or when
   t and e have one canonical form (`canon`, which keeps every node's
-  pointer operand, so one provenance) and every access term of t (select,
+  pointer operand) and one provenance (`prov(t) = prov(e)`: `canon` also
+  equates a plain pointer-sorted bvadd, provenance Unknown, with the node
+  at its address, provenance its object, and keeping either branch would
+  change the ite's provenance; no sea-vc input is known to build such a
+  sum: under `--seam` every pointer addition is a node, and `--mem=lambda`
+  has no pointer sort) and every access term of t (select,
   store, wselect, wstore, store-map, mset, mcopy, mhavoc, mfill,
   `IS_OVERLAP`, also inside node indices and store-map entries) occurs in e
   and no ite, and, or or implication in e has an access below it (then the
   kept branch makes no access the other path does not make, at every sort,
   bytes included), and the promises agree (`samePromise`). Equal erased
   forms are not enough: `b + to_int(c)` and `c + to_int(b)` are one value
-  in two objects. Counted `ite.same-access-refused` (one canonical form,
+  in two objects. Counted `ite.same-prov-refused` (one canonical form, two
+  provenances), `ite.same-access-refused` (one canonical form,
   the access test fails) and `ite.same-erase-refused` (equal erased forms
   only).
 
