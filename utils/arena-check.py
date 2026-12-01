@@ -2147,6 +2147,16 @@ def check_lin(chk, s, param):
         return ["a is not an equation of bit-vectors"]
     memo = {}
     da = lin_sub(lin_form(chk, l, w, memo), lin_form(chk, r, w, memo), w)
+    m = (1 << w) - 1
+    if chk.op[b] == "=" and node_width(chk, chk.cur[b][0]) == w:
+        # b's own equation, also when b's class is a constant already (a
+        # node made again with the structure of one that a later step
+        # decided: the class reads the decision, b's term does not)
+        lb, rb = chk.cur[b]
+        db = lin_sub(lin_form(chk, lb, w, memo), lin_form(chk, rb, w, memo), w)
+        neg = ({cl: (-co) & m for cl, co in db[0].items()}, (-db[1]) & m)
+        if (da[0], da[1]) in ((db[0], db[1]), neg):
+            return None
     cb = chk.const[chk.find(b)]
     if cb is True:
         return None if not da[0] and not da[1] else ["b is true, but l - r is not 0"]
@@ -2165,12 +2175,6 @@ def check_lin(chk, s, param):
         ]
     if chk.op[b] != "=" or node_width(chk, chk.cur[b][0]) != w:
         return ["b %s is not an equation of width %d" % (chk.describe(b), w)]
-    lb, rb = chk.cur[b]
-    db = lin_sub(lin_form(chk, lb, w, memo), lin_form(chk, rb, w, memo), w)
-    m = (1 << w) - 1
-    neg = ({cl: (-co) & m for cl, co in db[0].items()}, (-db[1]) & m)
-    if (da[0], da[1]) in ((db[0], db[1]), neg):
-        return None
     return ["l - r of a and of b differ as linear forms (also up to sign)"]
 
 

@@ -102,5 +102,23 @@ RUN: %{mut} %t/lin.log premise-extra %t/lin.rules.json %t/prem.json > %t/p-x.log
 RUN: not %{chk} %t/p-x.log %{files} --rules %t/prem.json | FileCheck %s --check-prefix=PX
 PX: error: [f.program] {{.*}} the step lists premises
 
+
+// a node made again with the structure of one that cmp.ite-push decided
+// (t = s: x + 3 and x + 4 against x + 5): the second bv.eq.linear step
+// rewrites to the new node, whose class is false already; the lin class
+// checks the step by the node's own equation
+RUN: echo '(declare-const c Bool)' > %t/again.smt2
+RUN: echo '(declare-const x (_ BitVec 8))' >> %t/again.smt2
+RUN: echo '(declare-const y (_ BitVec 8))' >> %t/again.smt2
+RUN: echo '(declare-const z (_ BitVec 8))' >> %t/again.smt2
+RUN: echo '(define-fun t () (_ BitVec 8) (ite c (bvadd x #x03) (bvadd x #x04)))' >> %t/again.smt2
+RUN: echo '(define-fun s () (_ BitVec 8) (bvadd x #x05))' >> %t/again.smt2
+RUN: echo '(assert (= (bvadd t y) (bvadd s y)))' >> %t/again.smt2
+RUN: echo '(assert (= (bvadd t z) (bvadd s z)))' >> %t/again.smt2
+RUN: %{bench} %t/again.smt2 --arena-log=%t/again | FileCheck %s --check-prefix=AGAIN
+AGAIN: arena.rule: cmp.ite-push 2
+RUN: %{chk} %t/again.log --input %t/again.in.smt2 --output %t/again.out.smt2 --rules %t/again.rules.json --require-proved | FileCheck %s --check-prefix=AGAINOK
+AGAINOK: verdict: ok
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
