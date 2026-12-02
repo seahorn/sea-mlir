@@ -50,16 +50,17 @@ struct SizeHint {
 /// sizes"; a rewrite that needs more grows the tables geometrically).
 constexpr double kRowHeadroom = 1.5, kEdgeHeadroom = 2.0;
 
-/// The files of a log prefix. Default: the log, the rule file and the
-/// SMT-LIB dumps, as before the term format (a transition default).
+/// The files of a log prefix. Default: the log, the rule file and the term
+/// files, which utils/arena-check.py reads.
 struct LogFiles {
   std::string prefix; ///< empty: no log, no files
   /// <prefix>.in.smt2 / .out.smt2: the queries as `sea-vc --smt2` prints
-  /// them (the legacy binding of utils/arena-check.py)
-  bool smt2 = true;
+  /// them, for running solvers on them (opt-in; untrusted: the checker does
+  /// not read SMT-LIB)
+  bool smt2 = false;
   /// <prefix>.in.terms / .out.terms: the input and output in the term
-  /// format (docs/design/ArenaFormat.md)
-  bool terms = false;
+  /// format (docs/design/ArenaFormat.md), the certificate's interface
+  bool terms = true;
   /// the log names <prefix>.in.terms and its hash in its header and has no
   /// d step of the input (needs terms)
   bool inputByRef = false;

@@ -32,8 +32,9 @@ FILE-DAG: {{[0-9]+}} num bv128 1267650600228229401496703205376
 FILE: assert {{[0-9]+}}
 
 // the files of a log: the input file is the converter's, ids included;
-// terms only: no SMT-LIB dumps
-RUN: %{bench} %t/q.smt2 --arena-log=%t/r --arena-dumps=terms > /dev/null
+// terms by default, no SMT-LIB dumps; smt2 is opt-in (for solvers, not
+// read by the checker)
+RUN: %{bench} %t/q.smt2 --arena-log=%t/r > /dev/null
 RUN: diff %t/q.terms %t/r.in.terms
 RUN: not ls %t/r.in.smt2
 RUN: FileCheck %s --check-prefix=OUT < %t/r.out.terms
@@ -53,10 +54,10 @@ RUN: not grep '"t":"d","id":0,' %t/f.log
 RUN: diff %t/q.terms %t/f.in.terms
 
 // usage errors
-RUN: not %{bench} %t/q.smt2 --arena-log=%t/e --arena-log-input-ref 2>&1 | FileCheck %s --check-prefix=NOREF
+RUN: not %{bench} %t/q.smt2 --arena-log=%t/e --arena-dumps=smt2 --arena-log-input-ref 2>&1 | FileCheck %s --check-prefix=NOREF
 NOREF: --arena-log-input-ref needs --arena-dumps with terms
 RUN: not %{bench} %t/q.smt2 --arena-log=%t/e --arena-dumps=btor2 2>&1 | FileCheck %s --check-prefix=BAD
-BAD: --arena-dumps: a list of smt2 and terms, not 'btor2'
+BAD: --arena-dumps: a list of terms and smt2, not 'btor2'
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

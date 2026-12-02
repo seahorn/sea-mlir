@@ -1283,15 +1283,17 @@ static cl::opt<std::string> arenaTies(
 
 static cl::opt<std::string>
     arenaLog("x-arena-log", cl::Hidden,
-             cl::desc("With --x-arena-compare: write <prefix>.log, .in.smt2, "
-                      ".out.smt2 and .rules.json for utils/arena-check.py"),
+             cl::desc("With --x-arena-compare: write <prefix>.log, .in.terms, "
+                      ".out.terms and .rules.json for utils/arena-check.py"),
              cl::init(""));
 
 static cl::opt<std::string> arenaDumps(
     "x-arena-dumps", cl::Hidden,
     cl::desc("With --x-arena-log: the query files, a comma-separated list of "
-             "smt2 and terms (docs/design/ArenaFormat.md); default smt2"),
-    cl::init("smt2"));
+             "terms (docs/design/ArenaFormat.md; what utils/arena-check.py "
+             "reads) and smt2 (for solvers; not read by the checker); "
+             "default terms"),
+    cl::init("terms"));
 
 static cl::opt<bool> arenaLogInputRef(
     "x-arena-log-input-ref", cl::Hidden,
@@ -9556,7 +9558,7 @@ int main(int argc, char **argv) {
       return fail("--x-arena-ties: unknown order '" + arenaTies + "'");
     expr::arena::LogFiles arenaFiles(arenaLog);
     if (!expr::arena::parseLogDumps(arenaDumps, arenaFiles))
-      return fail("--x-arena-dumps: a list of smt2 and terms, not '" +
+      return fail("--x-arena-dumps: a list of terms and smt2, not '" +
                   arenaDumps + "'");
     arenaFiles.inputByRef = arenaLogInputRef;
     if (arenaLogInputRef && !arenaFiles.terms)

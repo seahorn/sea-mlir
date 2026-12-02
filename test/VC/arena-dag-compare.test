@@ -11,7 +11,7 @@ RUN: FileCheck %s < %t/err
 CHECK: arena.policy: dag
 CHECK: arena.vs-port: {{identical|ac-order|differ}}
 CHECK: arena.cone-port: nodes=
-RUN: %python %sea_src_root/utils/arena-check.py %t/q.log --input %t/q.in.smt2 --output %t/q.out.smt2 --rules %t/q.rules.json | FileCheck %s --check-prefix=LOG
+RUN: %python %sea_src_root/utils/arena-check.py %t/q.log --input %t/q.in.terms --output %t/q.out.terms --rules %t/q.rules.json | FileCheck %s --check-prefix=LOG
 LOG: verdict: ok
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-compare --x-arena-policy=bogus 2>&1 | FileCheck %s --check-prefix=BAD
 BAD: --x-arena-policy: unknown policy 'bogus'

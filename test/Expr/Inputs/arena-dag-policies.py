@@ -34,9 +34,9 @@ for f in families:
                 checker,
                 pre + ".log",
                 "--input",
-                pre + ".in.smt2",
+                pre + ".in.terms",
                 "--output",
-                pre + ".out.smt2",
+                pre + ".out.terms",
                 "--rules",
                 pre + ".rules.json",
             ],
@@ -49,6 +49,6 @@ for f in families:
                 verdict = line.split(":", 1)[1].strip()
         with open(pre + ".log") as lg:
             e = sum(1 for line in lg if '"t":"e"' in line)
-        with open(pre + ".in.smt2") as a, open(pre + ".out.smt2") as b:
+        with open(pre + ".in.terms") as a, open(pre + ".out.terms") as b:
             same = int(a.read() == b.read())
         print("%s %s verdict=%s e=%d same=%d" % (f, p, verdict, e, same))

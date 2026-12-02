@@ -1,21 +1,20 @@
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-"""Hand-written arena logs and their dumps for utils/arena-check.py:
-constant arrays (bound by domain, opaque to the rule classes) and
-cmp.ite-push steps under a shared path condition too wide for the bool
-class's truth table.
+"""Hand-written arena logs and their term files for utils/arena-check.py:
+constant arrays (opaque to the rule classes) and cmp.ite-push steps under
+a shared path condition too wide for the bool class's truth table.
 
 usage: arena-check-gaps.py <scenario> <prefix>
-writes <prefix>.log, <prefix>.in.smt2, <prefix>.out.smt2
+writes <prefix>.log, <prefix>.in.terms, <prefix>.out.terms (the input: the
+d structure of q's input roots; the output: the structure of its output
+roots after the e steps' patches, in order)
 
 Scenarios:
   carray          select(K(1 + 1), i) = x, the fold 1 + 1 = 2 inside the
                   constant array: accepted
   carray-select   the wrong step select(K(2), i) = 3: rejected
-  carray-domain   the log's const-array has the domain bv(32), the dumps
-                  bv64: rejected by the binding
-  carray-sort     a const-array whose first argument is not a domain sort
-                  atom: rejected at its d step
+  carray-domain   the log's const-array has the domain bv(32), the files
+                  bv(64): rejected by the binding
   push N          (ite(P, 0, ite(C, x, 0)) = 0) pushed into its ites, P an
                   `or` of N conjunctions sharing one atom: accepted
   push-wrong N    the same with the leaf (0 = 0) made false: rejected
@@ -37,14 +36,18 @@ class Log:
         self.lines = [{"t": "arena", "version": 1}]
         self.n = 0
         self.e = 0
+        self.fsort = {}
 
-    def d(self, op, sort, args=(), **kw):
+    def d(self, op, sort, args=(), fsort=None, **kw):
+        """A d step; fsort: the term files' sort of a node whose log sort is
+        ?."""
         n = self.n
         self.n += 1
         o = {"t": "d", "id": n, "op": op, "sort": sort}
         o.update(kw)
         o["args"] = list(args)
         self.lines.append(o)
+        self.fsort[n] = fsort or sort
         return n
 
     def atom(self, text, sort):
@@ -67,24 +70,50 @@ class Log:
         )
         self.e += 1
 
-    def write(self, path, ins, outs):
+    def write(self, prefix, ins, outs, rename=None):
+        """The log and its term files; rename: atom text -> the files'
+        text."""
         self.lines.append({"t": "q", "in": ins, "out": outs})
-        with open(path, "w") as f:
+        with open(prefix + ".log", "w") as f:
             for o in self.lines:
                 f.write(json.dumps(o, separators=(",", ":")) + "\n")
+        nodes = {o["id"]: o for o in self.lines if o["t"] == "d"}
+        cur = {n: list(o["args"]) for n, o in nodes.items()}
+        for o in self.lines:
+            if o["t"] == "e":
+                for args in cur.values():
+                    args[:] = [o["b"] if a == o["a"] else a for a in args]
+        dargs = {n: o["args"] for n, o in nodes.items()}
+        self.terms(prefix + ".in.terms", nodes, dargs, ins, rename or {})
+        self.terms(prefix + ".out.terms", nodes, cur, outs, rename or {})
 
+    def terms(self, path, nodes, args_of, roots, rename):
+        lines, done = ["sea-terms 1"], set()
 
-def dump(path, decls, asserts):
-    with open(path, "w") as f:
-        for name, sort in decls:
-            f.write("(declare-fun %s () %s)\n" % (name, sort))
-        for a in asserts:
-            f.write("(assert %s)\n" % a)
-        f.write("(check-sat)\n")
+        def visit(n):
+            if n in done:
+                return
+            for a in args_of[n]:
+                visit(a)
+            done.add(n)
+            o = nodes[n]
+            w = [str(n)]
+            if o.get("opaque"):
+                w += ["app", self.fsort[n], '"%s"' % o["op"]]
+            else:
+                w += [o["op"], self.fsort[n]]
+            if o["op"] == "atom":
+                w.append('"%s"' % rename.get(o["text"], o["text"]))
+            elif o["op"] == "num":
+                w.append(o["val"])
+            w += [str(a) for a in args_of[n]]
+            lines.append(" ".join(w))
 
-
-ARR = "(Array (_ BitVec 64) (_ BitVec 8))"
-K = "((as const %s) %%s)" % ARR
+        for r in roots:
+            visit(r)
+        lines += ["assert %d" % r for r in roots]
+        with open(path, "w") as f:
+            f.write("\n".join(lines) + "\n")
 
 
 def carray(prefix, kind):
@@ -96,24 +125,16 @@ def carray(prefix, kind):
     two = g.num(2, 8)
     three = g.num(3, 8)
     s = g.d("bvadd", "bv8", [one, one])
-    first = x if kind == "carray-sort" else dom
-    k = g.d("const-array", "?", [first, s], opaque=True)
-    sel = g.d("select", "?", [k, i], opaque=True)
+    k = g.d("const-array", "?", [dom, s], fsort="other", opaque=True)
+    sel = g.d("select", "?", [k, i], fsort="bv8", opaque=True)
     eq = g.d("=", "bool", [sel, x])
     g.step(s, two, "eval.fold", "eval")
-    out = eq
     if kind == "carray-select":
         # a read of K(2) is 2, not 3; the classes do not read arrays, so the
         # step is rejected whatever its label
         g.step(sel, three, "eval.fold", "eval")
-    g.write(prefix + ".log", [eq], [out])
-    decls = [("i", "(_ BitVec 64)"), ("x", "(_ BitVec 8)")]
-    dump(
-        prefix + ".in.smt2",
-        decls,
-        ["(= (select %s i) x)" % (K % "(bvadd #x01 #x01)")],
-    )
-    dump(prefix + ".out.smt2", decls, ["(= (select %s i) x)" % (K % "#x02")])
+    rename = {"bv(32)": "bv(64)"} if kind == "carray-domain" else None
+    g.write(prefix, [eq], [eq], rename)
 
 
 def push(prefix, kind, width):
@@ -127,7 +148,7 @@ def push(prefix, kind, width):
     x = g.atom("x", "bv32")
     zero = g.num(0, 32)
     if kind.startswith("push-split"):
-        push_split(g, prefix, kind, big, c, ps, width)
+        push_split(g, prefix, kind, big, c)
         return
     inner = g.d("ite", "bv32", [c, x, zero])
     outer = g.d("ite", "bv32", [big, zero, inner])
@@ -135,45 +156,17 @@ def push(prefix, kind, width):
     t = g.d("true", "bool")
     leaf = g.d("=", "bool", [x, zero])
     last = g.d("false", "bool") if kind == "push-wrong" else t
-    bc, bc_smt = c, "(and c0 q)"
-    if kind == "push-cond":
-        bc = g.atom("c2", "bool")
-        bc_smt = "c2"
+    bc = g.atom("c2", "bool") if kind == "push-cond" else c
     if kind == "push-swap":
         binner = g.d("ite", "bool", [bc, t, leaf])
     else:
         binner = g.d("ite", "bool", [bc, leaf, last])
     b = g.d("ite", "bool", [big, t, binner])
     g.step(a, b, "cmp.ite-push", "bool")
-    g.write(prefix + ".log", [a], [b])
-    decls = [("q", "Bool"), ("c0", "Bool"), ("x", "(_ BitVec 32)")]
-    if kind == "push-cond":
-        decls.append(("c2", "Bool"))
-    decls += [("p%d" % j, "Bool") for j in range(width)]
-    P = "(or %s)" % " ".join("(and p%d q)" % j for j in range(width))
-    C = "(and c0 q)"
-    z = "#x00000000"
-    dump(
-        prefix + ".in.smt2",
-        decls,
-        ["(= (ite %s %s (ite %s x %s)) %s)" % (P, z, C, z, z)],
-    )
-    if kind == "push-swap":
-        inner_out = "(ite %s true (= x %s))" % (bc_smt, z)
-    else:
-        inner_out = "(ite %s (= x %s) %s)" % (
-            bc_smt,
-            z,
-            "false" if kind == "push-wrong" else "true",
-        )
-    dump(
-        prefix + ".out.smt2",
-        decls,
-        ["(ite %s true %s)" % (P, inner_out)],
-    )
+    g.write(prefix, [a], [b])
 
 
-def push_split(g, prefix, kind, big, c, ps, width):
+def push_split(g, prefix, kind, big, c):
     """(ite(big, 5, ite(c, m, 5)) = 7) against false, m = 6 or 7."""
     m = 7 if kind == "push-split-bad" else 6
     five = g.num(5, 32)
@@ -184,17 +177,7 @@ def push_split(g, prefix, kind, big, c, ps, width):
     a = g.d("=", "bool", [outer, seven])
     b = g.d("false", "bool")
     g.step(a, b, "cmp.ite-push", "bool")
-    g.write(prefix + ".log", [a], [b])
-    decls = [("q", "Bool"), ("c0", "Bool")]
-    decls += [("p%d" % j, "Bool") for j in range(width)]
-    P = "(or %s)" % " ".join("(and p%d q)" % j for j in range(width))
-    z = lambda n: "#x%08x" % n
-    dump(
-        prefix + ".in.smt2",
-        decls,
-        ["(= (ite %s %s (ite (and c0 q) %s %s)) %s)" % (P, z(5), z(m), z(5), z(7))],
-    )
-    dump(prefix + ".out.smt2", decls, ["false"])
+    g.write(prefix, [a], [b])
 
 
 def main():

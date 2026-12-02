@@ -9,34 +9,34 @@ DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
 DEFINE: %{gen} = %python %S/Inputs/arena-check-gaps.py
 
 RUN: %{gen} push %t/ok 16
-RUN: %{chk} %t/ok.log --input %t/ok.in.smt2 --output %t/ok.out.smt2 | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/ok.log --input %t/ok.in.terms --output %t/ok.out.terms | FileCheck %s --check-prefix=OK
 OK: rule.bool: 1
 OK: claim: input <=> output
 OK: verdict: ok
 
 RUN: %{gen} push-wrong %t/bad 16
-RUN: not %{chk} %t/bad.log --input %t/bad.in.smt2 --output %t/bad.out.smt2 | FileCheck %s --check-prefix=BAD
+RUN: not %{chk} %t/bad.log --input %t/bad.in.terms --output %t/bad.out.terms | FileCheck %s --check-prefix=BAD
 BAD: error: [e.bool] line {{[0-9]+}} e 0: rule cmp.ite-push [bool]: a is True and b is False
 BAD: detail: ite-push: at the compare of node {{[0-9]+}} (num bv32) and node {{[0-9]+}} (num bv32) (decided true), b's leaf is false
 BAD: verdict: rejected
 
 RUN: %{gen} push-swap %t/swap 16
-RUN: not %{chk} %t/swap.log --input %t/swap.in.smt2 --output %t/swap.out.smt2 | FileCheck %s --check-prefix=SWAP
+RUN: not %{chk} %t/swap.log --input %t/swap.in.terms --output %t/swap.out.terms | FileCheck %s --check-prefix=SWAP
 SWAP: error: [e.bool]
 SWAP: detail: ite-push: at the compare of
 
 RUN: %{gen} push-cond %t/cond 16
-RUN: not %{chk} %t/cond.log --input %t/cond.in.smt2 --output %t/cond.out.smt2 | FileCheck %s --check-prefix=COND
+RUN: not %{chk} %t/cond.log --input %t/cond.in.terms --output %t/cond.out.terms | FileCheck %s --check-prefix=COND
 COND: error: [e.bool]
 COND: detail: ite-push: at the compare of
 
 RUN: %{gen} push-split %t/split 16
-RUN: %{chk} %t/split.log --input %t/split.in.smt2 --output %t/split.out.smt2 | FileCheck %s --check-prefix=SPLIT
+RUN: %{chk} %t/split.log --input %t/split.in.terms --output %t/split.out.terms | FileCheck %s --check-prefix=SPLIT
 SPLIT: rule.bool: 1
 SPLIT: verdict: ok
 
 RUN: %{gen} push-split-bad %t/sbad 16
-RUN: not %{chk} %t/sbad.log --input %t/sbad.in.smt2 --output %t/sbad.out.smt2 | FileCheck %s --check-prefix=SBAD
+RUN: not %{chk} %t/sbad.log --input %t/sbad.in.terms --output %t/sbad.out.terms | FileCheck %s --check-prefix=SBAD
 SBAD: error: [e.bool]
 SBAD: detail: ite-push: {{.*}}(decided true), b's root is false
 

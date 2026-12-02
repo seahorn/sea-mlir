@@ -40,14 +40,14 @@
 // setsort-conflict, import-factory. `fuzz [N]`: N random seeds (500).
 // `bench [N]` prints the import / export cost on a synthetic DAG of about
 // N / 3 Expr nodes (not run by lit; docs/design/Arena.md quotes it).
-// `emit <scenario> <prefix> [nary]` writes the log of a scenario to
-// <prefix>.log and the input and output queries (the roots as asserts) to
-// <prefix>.in.smt2 and <prefix>.out.smt2, printed as sea-vc --smt2 prints a
-// query (z3's printer; `nary`: --solver-nary-sums). The certificate
-// checker's tests read them (test/Expr/arena-check*.test,
-// utils/arena-check.py). Scenarios: roundtrip, foreign, merge, speculation,
-// rule, share. `rules-json <path> [dag]` writes the rule file of the BV
-// slice (dag: of the DAG-aware set), which utils/arena-obligations.py reads.
+// `emit <scenario> <prefix>` writes the log of a scenario to <prefix>.log
+// and the input and output (the roots at import and at the end) to
+// <prefix>.in.terms and <prefix>.out.terms in the term format
+// (docs/design/ArenaFormat.md). The certificate checker's tests read them
+// (test/Expr/arena-check*.test, utils/arena-check.py). Scenarios: roundtrip,
+// foreign, merge, speculation, rule, share. `rules-json <path> [dag]` writes
+// the rule file of the BV slice (dag: of the DAG-aware set), which
+// utils/arena-obligations.py reads.
 //
 //===----------------------------------------------------------------------===//
 
@@ -55,10 +55,9 @@
 #include "sea/Expr/Arena/ArenaLog.hh"
 #include "sea/Expr/Arena/ExprBridge.hh"
 #include "sea/Expr/Arena/Machine.hh"
+#include "sea/Expr/Arena/TermFormat.hh"
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/RewriteFamilies.hh"
-#include "sea/Expr/Smt/Solver.hh"
-#include "sea/Expr/Smt/SolverFactory.h"
 #include <boost/functional/hash.hpp>
 
 #include "llvm/ADT/StringRef.h"
@@ -1750,23 +1749,20 @@ void testRules() {
 // emit: a log and its two queries, for the certificate checker
 //===----------------------------------------------------------------------===//
 
-/// Writes \p roots as one query, as sea-vc --smt2 does (z3's printer).
-bool writeQuery(ExprFactory &f, llvm::ArrayRef<Expr> roots,
-                const std::string &path, bool nary) {
-  sea::solver::SolverConfig cfg;
-  cfg.naryBv = nary;
-  auto s = sea::solver::makeSolver(f, sea::solver::Backend::Z3,
-                                   sea::solver::Limits(), cfg);
-  if (!s)
-    return false;
-  for (const Expr &r : roots)
-    s->add(r);
+/// Writes the cone of \p roots in the term format (TermFormat.hh).
+bool writeTermFile(const Arena &A, ExprBridge &B, llvm::ArrayRef<NodeId> roots,
+                   const std::string &path) {
+  std::string text, err;
+  llvm::raw_string_ostream ts(text);
+  if (!writeTerms(
+          ts, A, roots, B, [&](NodeId n) { return B.peekSort(n); }, err))
+    return llvm::errs() << "emit: " << path << ": " << err << "\n", false;
   std::error_code ec;
   llvm::raw_fd_ostream os(path, ec, llvm::sys::fs::OF_Text);
   if (ec)
     return llvm::errs() << "emit: " << path << ": " << ec.message() << "\n",
            false;
-  s->to_smt_lib(os, sea::solver::Smt2Dialect::Native, /*warn=*/false);
+  os << text;
   return true;
 }
 
@@ -1776,13 +1772,16 @@ std::vector<Expr> emitRoots(ExprFactory &f, llvm::StringRef scenario) {
   if (scenario == "roundtrip" || scenario == "foreign") {
     std::vector<Expr> z = zoo(f);
     // the Boolean roots without foreign bit-vector operators (5: rotate,
-    // which z3 cannot take in this form, nand; 6: redor); 9 is a term
+    // nand; 6: redor); 9 is a term. foreign: rotate and nand, and redor
+    // under an extract: Expr's type checker gives bvredor its argument's
+    // sort (z3: bv1), so z[6] is ill-sorted in the term format
     if (scenario == "roundtrip")
       for (unsigned i : {0u, 1u, 2u, 3u, 4u, 7u, 8u})
         r.push_back(z[i]);
     else
-      r = {mk<EQ>(mk<BNAND>(bv(f, "x", 8), bv(f, "y", 8)), bv(f, "x", 8)),
-           z[6]};
+      r = {mk<EQ>(mk<BNAND>(bv(f, "x", 8), bv(f, "y", 8)), bv(f, "x", 8)), z[5],
+           mk<EQ>(op::bv::extract(0, 0, mk<BREDOR>(bv(f, "y", 8))),
+                  z[6]->right())};
     return r;
   }
   Expr x = bv(f, "x", 8), y = bv(f, "y", 8);
@@ -1800,11 +1799,9 @@ std::vector<Expr> emitRoots(ExprFactory &f, llvm::StringRef scenario) {
     return r;
   }
   if (scenario == "share") {
-    // sharing as z3's printer sees it (no rewrite): a doubling sum s_i =
-    // s_(i-1) + s_(i-1) of 40 levels (every level shared: let-bound, or
-    // inline and nested when small); an unshared left chain of 20000 sums
-    // (printed as one flat bvadd); a 3-ary sum whose suffix b + c is also
-    // a root's term (ExprToZ's chain shares it unless --solver-nary-sums)
+    // the binding's size (no rewrite): a doubling sum s_i = s_(i-1) +
+    // s_(i-1) of 40 levels (2^40 leaves as a tree); an unshared left chain
+    // of 20000 sums; a 3-ary sum whose suffix b + c is also a root's term
     Expr s = x;
     for (int i = 0; i < 40; ++i)
       s = mk<BADD>(s, s);
@@ -1821,7 +1818,7 @@ std::vector<Expr> emitRoots(ExprFactory &f, llvm::StringRef scenario) {
   return r;
 }
 
-int emit(llvm::StringRef scenario, const std::string &prefix, bool nary) {
+int emit(llvm::StringRef scenario, const std::string &prefix) {
   ExprFactory f;
   std::vector<Expr> in = emitRoots(f, scenario);
   if (in.empty())
@@ -1832,8 +1829,6 @@ int emit(llvm::StringRef scenario, const std::string &prefix, bool nary) {
     return llvm::errs() << "emit: " << prefix << ".log: " << ec.message()
                         << "\n",
            2;
-  if (!writeQuery(f, in, prefix + ".in.smt2", nary))
-    return 2;
   Arena A;
   A.setParanoid(true);
   ExprBridge B(A, f);
@@ -1842,6 +1837,11 @@ int emit(llvm::StringRef scenario, const std::string &prefix, bool nary) {
   A.setLog(&log);
   for (const Expr &e : in)
     B.importRoot(e);
+  std::vector<NodeId> inRoots;
+  for (unsigned i = 0; i < A.numRoots(); ++i)
+    inRoots.push_back(A.rootAtStart(i));
+  if (!writeTermFile(A, B, inRoots, prefix + ".in.terms"))
+    return 2;
   if (scenario == "merge" || scenario == "speculation") {
     NodeId a = A.arg(A.arg(B.import(in[2]), 0), 0); // -1 + 2 under u
     if (scenario == "speculation") {
@@ -1874,8 +1874,11 @@ int emit(llvm::StringRef scenario, const std::string &prefix, bool nary) {
   std::string v = A.verify();
   if (!v.empty())
     return llvm::errs() << "emit: verify: " << v << "\n", 1;
-  std::vector<Expr> out = B.exportRoots();
-  if (!writeQuery(f, out, prefix + ".out.smt2", nary))
+  B.exportRoots(); // logs the q step
+  std::vector<NodeId> outRoots;
+  for (unsigned i = 0; i < A.numRoots(); ++i)
+    outRoots.push_back(A.root(i));
+  if (!writeTermFile(A, B, outRoots, prefix + ".out.terms"))
     return 2;
   return 0;
 }
@@ -2306,8 +2309,7 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (argc >= 4 && std::strcmp(argv[1], "emit") == 0)
-    return emit(argv[2], argv[3],
-                argc >= 5 && std::strcmp(argv[4], "nary") == 0);
+    return emit(argv[2], argv[3]);
   if (argc >= 2)
     return crash(argv[1]);
   testRoundTrip();

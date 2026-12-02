@@ -863,7 +863,7 @@ Sorts:
 
 `setSort` is not logged: the sort of an `Opaque` or `Atom` node is a
 function of its operator or leaf and its arguments, and the `d` step says
-`?`; the checker reads sorts from the dumps. It is checked instead: a node
+`?`; the checker reads sorts from the term files. It is checked instead: a node
 equals every node on its forward chain, so `setSort` sets the unknown sorts
 along the chain and stops the process (`arena.sort`) at a known one that
 differs. With `replace` adopting a known sort, a node and its replacement
@@ -952,9 +952,10 @@ Node ids and fact ids are separate counters. The fields are:
 Logging off costs one pointer test per primitive.
 
 The input and output queries the log is checked against are written next
-to it, as SMT-LIB dumps and / or in the term format
-(docs/design/ArenaFormat.md), which also lets the log refer to the input
-file by hash instead of defining it again.
+to it in the term format (docs/design/ArenaFormat.md), which also lets the
+log refer to the input file by hash instead of defining it again. SMT-LIB
+dumps of both can be written too (`--arena-dumps=terms,smt2`), for
+solvers; the checker does not read them.
 
 ### Cost
 
@@ -1155,12 +1156,9 @@ no origin map, side tables for `param` and `rank`.
 
 ### Open questions for P2 and P3
 
-- **Binding to the dumps (P2).**
-  - An atom's `text` is Expr's printing of the name. Whether it matches
-    the `--smt2` dump's symbol after the printer's quoting is not checked.
-  - `Opaque` names are Expr operator names (`select`, `store`), not
-    SMT-LIB in every case.
-  - The checker needs a mapping table for both.
+- **Binding to the dumps (P2).** Resolved by the term format: the checker
+  reads the arena's own term files, which name atoms and foreign operators
+  as the log does, and no SMT-LIB.
 - **Explicit congruence (P2 / P5).** Merges and patches emit nothing. If
   the forward checker should not run congruence closure, add a `cong`
   record per merge (see "Patch invariant").
@@ -1188,38 +1186,40 @@ no origin map, side tables for `param` and `rank`.
 ## Forward checker
 
 Code: `utils/arena-check.py` (Python 3, standard library only; `--agent`
-prints its guide). Tests: `test/Expr/arena-check.test` (logs and dumps of
-`sea-arena-test emit <scenario>`, and hand mutations of them by
+prints its guide). Tests: `test/Expr/arena-check.test` (logs and term files
+of `sea-arena-test emit <scenario>`, and hand mutations of them by
 `test/Expr/Inputs/arena-mutate.py`), `test/Expr/arena-check-eval.test` (the
 `eval` arithmetic against z3), `test/Expr/arena-check-scale.test` (the
 binding's size on shared and chained sums, under memory and time limits),
 `test/Expr/arena-check-const-array.test` and
 `test/Expr/arena-check-ite-push.test` (hand-written logs of
-`test/Expr/Inputs/arena-check-gaps.py`).
+`test/Expr/Inputs/arena-check-gaps.py`), `test/Expr/arena-terms.test` (the
+binding) and `test/Expr/arena-check-legacy-sort.test` (logs that the
+removed SMT-LIB binding accepted).
 
 The checker replays a log in order and then checks its claim against the
-input and output queries, which it reads from their SMT-LIB dumps or, by
-the binding of the term format, from the arena's term files
-(docs/design/ArenaFormat.md: the claim is then that the input file is
-equivalent to the output file, and the SMT-LIB binding below is the legacy
-mode). Verdict
-`ok` means: the output query is equivalent to the input query, that is, the
-same assignments of the free symbols satisfy both.
+input and output term files of the arena (docs/design/ArenaFormat.md),
+which it reads itself. It does not read SMT-LIB: an `--input` or
+`--output` that is not a term file is a usage error. Verdict `ok` means:
+the output file is equivalent to the input file, that is, the same
+interpretations of the atoms and foreign functions satisfy both. How the
+files relate to a solver's SMT-LIB query is outside the claim: the
+converters between SMT-LIB and the term format are not trusted.
 
 ### Trust base
 
 Trusted: `arena-check.py` only. That is the log reader, the union-find with
-congruence closure, the derivation of patches, the rule classes, the
-SMT-LIB reader and the canonical form of the binding. Within the canonical
-form, the model of z3's printer (which arguments it splices, ExprToZ's
-chains) affects only completeness; its soundness rests on each step being
-an identity (below).
+congruence closure, the derivation of patches, the rule classes, and the
+binding: the term reader, the trees of the two files and their comparison
+with the log's roots (ArenaFormat.md, "Trust base": about 370 lines, about
+300 of them code; the whole checker is about 2800 lines).
 
-Not trusted: the arena, import and export, the rewriter's rules and
-heuristics, rule labels, the sorts written in `d` steps (checked), and the
-root lists of `q` (checked against the dumps). The dumps are the queries
-the claim is about. `sea-arena-test emit` prints them through
-`Solver::to_smt_lib`, the path of `sea-vc --smt2`.
+Not trusted: the arena, import and export, the term writer, the rewriter's
+rules and heuristics, rule labels, the sorts written in `d` steps (checked;
+the files fix the sort of foreign nodes and atoms), the root lists of `q`
+(checked against the term files), and every converter between SMT-LIB and
+the term format (`sea-rewrite-bench --to-terms`, the SMT-LIB dumps). The
+term files are the queries the claim is about.
 
 ### State and steps
 
@@ -1242,7 +1242,7 @@ The checker keeps:
 | `e f a b` | a, b defined and not killed; f new; hints are earlier facts; equal sorts where known; the rule class holds | union(a, b); every current use of a becomes a use of b |
 | `x n into v` | n and v defined and not killed, n != v; n and v in one class (`x.merge` otherwise) | n's current uses move to v (a merge); n is killed |
 | `x n` | n defined and not killed; n has no users (`x.used` otherwise) | n is killed |
-| `q in out` | the last step; equal lengths; every output root live; in_i and out_i in one class; both root lists bind to the dumps | the claim |
+| `q in out` | the last step; equal lengths; every output root live; in_i and out_i in one class; both root lists bind to the term files | the claim |
 
 The parameter in a signature is the value mod 2^w for a numeral, so `-1`
 and `255` of sort bv8 are one class. It is the (name, sort) pair for an
@@ -1287,132 +1287,57 @@ live and in the class of its input root.
 
 ### Binding the log to the queries
 
-This section is the legacy binding to SMT-LIB dumps. The binding to term
-files compares trees as written, with no model of a printer
-(docs/design/ArenaFormat.md, "The certificate").
+What binds the log to the query is the checker's own reading of the two
+term files (docs/design/ArenaFormat.md, "The certificate"):
 
-What binds the log to the query is the checker's own reading of both dumps:
+- the input file's roots are, in order and as trees, the `d` structure of
+  the roots of `q.in`;
+- the output file's roots are, in order and as trees, the current
+  structure of the roots of `q.out`;
+- each input root is in the class of its output root.
 
-- the input roots' `d` structure must be the input dump's query;
-- the output roots' current structure must be the output dump's query;
-- each input root must be in the class of its output root.
+Trees are compared as written: operator, sort, parameters and arguments,
+numerals by value mod 2^w; ids and sharing do not matter. There is no
+canonical form and no model of a printer, since the arena writes both
+files from its own structure. Interning the trees visits each node of a
+file once, so the binding is linear in the files and the root cones.
 
-Two root lists are compared as conjunctions of canonical terms. The
-conjuncts of a side are its terms with every `and` reached from the top
-through `and`s opened, each node once (associativity, commutativity and
-idempotence of the top-level conjunction); `true` is dropped, and a `false`
-conjunct stands for the whole set. The two sets must be equal. A root that
-is not Boolean fails `q.not-bool`: a query's roots are its assertions.
-
-The comparison is on concrete terms, not in the union-find, because of
-z3's printer. With `pp.flat_assoc` (on by default) it writes an argument of
-an associative operator into its parent's argument list when the argument
-has the same operator and is not shared (`ast_smt2_pp.cpp`, `flat_assoc`;
-shared means two or more argument occurrences in the printed term,
-`shared_occs`). So the nesting in a dump depends on sharing. This does not
-commute with congruence across a patch: after `s := t` with `s = x + y` and
-`t = y + x`, the `d` structure of `s + z` prints as `x + y + z` and the
-output as `y + x + z`, and no congruence relates the two flat forms. With
-the current structure tracked, both sides are concrete terms.
-
-#### Canonical form: the printer's flattening, linear
-
-The dump side is read as printed: every application is a term, interned
-(hash-consed). The log side computes what z3 prints for the roots:
-
-1. The raw DAG: the root cone through `d` (input) or current (output)
-   arguments, interned modulo the presentation identities below, so that
-   two log nodes z3 holds as one term are one raw node. ExprToZ's chains
-   are reproduced: `concat` with three or more arguments, and `bvadd bvmul
-   bvand bvor bvxor` with three or more unless `--nary-sums` (the dumps
-   were written under `--solver-nary-sums`), become right-nested binary
-   applications.
-2. The printed root: `ExprOpBool`'s `land` of the roots (`true` dropped, a
-   `false` root is the whole term, two equal roots are one, else one root
-   or the `and` of all).
-3. Sharing: each raw node's argument occurrences, counted once per parent,
-   from the printed root.
-4. Splicing: an argument with the operator of its parent, an associative
-   one (`and or xor bvadd bvmul bvand bvor bvxor`; z3 does not declare
-   `concat` associative), and one occurrence is written into its parent's
-   argument list; every other raw node is a canonical term of its own.
-
-The presentation identities, each a semantic identity:
-
-- a numeral is its value mod 2^w (`#xff`, `(_ bv255 8)`, `-1`, `255`);
-- `iff` is `=`; a binary `distinct` is `(not (= a b))`, which is how
-  ExprToZ writes `NEQ`;
-- `zero_extend` and `sign_extend` name the target width (the log's sort,
-  the dump's input width plus k);
-- an atom is (name, sort), with every sort other than Bool and bit-vectors
-  written `other`; a foreign operator is its name;
-- a constant array is the foreign operator `const-array` indexed by its
-  domain sort, with the value its one argument (below).
-
-Soundness does not depend on matching the printer. Every step above
-rewrites a term into an equal one (associativity, the identities), so two
-equal canonical terms denote equal terms, and equal conjunct sets mean
-equivalent queries. A wrong guess about z3's sharing or chains only makes
-the binding fail (`q.bind-in`, `q.bind-out`): a completeness limit. The
-sum mode is such a guess, so it is a flag: with the wrong one,
-`arena-check-scale.test` shows `a + (b + c)` (b + c shared in the binary
-chain) against `a + b + c`.
-
-Size: a spliced node has one occurrence, so it is spliced into exactly one
-parent, and the canonical terms have as many argument entries as the raw
-DAG has edges. Building them is linear in the root cone plus the arguments
-added by the chains. Expanding shared arguments, as an earlier version did,
-costs O(n^2) on an unshared left chain of n sums when every prefix is
-interned (16000 sums: 8.9 s, 1.28 GB) and O(2^k) on a sum doubled k times
-(24 levels: 572 MB). Comparing flattened forms without expanding them
-would need equality of compressed sequences or hashing, which is
-probabilistic; following the printer avoids both.
-
-Rejected alternative: flatten every same-operator child, as the earlier
-version did, but share the flattened lists by reference. The canonical
-terms would still have to be compared as sequences, so the expansion moves
-into the comparison.
-
-The SMT-LIB reader takes the commands of z3's printer: `set-logic`,
-`set-info`, `set-option`, `declare-fun` and `declare-const` of constants,
-`define-fun` without arguments (a macro), `assert`, `check-sat`. It takes
-the terms `let`, `true`, `false`, `#x`, `#b`, `(_ bvN w)`, the
-operators above, `extract`, the extensions, `select`, `store` and
-`((as const (Array D R)) v)`. Anything
-else is an `input.parse` / `output.parse` error. That includes declared
-functions with arguments, indexed foreign operators such as
-`(_ rotate_left k)` and quantifiers. A symbol declared
-twice is an error.
+The files also fix the sort of every foreign node and atom of the log
+before a rule class reads it (a `?` becomes the files' sort; another sort,
+or a `?` the files do not fix, is `d.sort`). A foreign function symbol is
+(name, argument sorts, result sort), in congruence and in the tree
+comparison.
 
 Constant arrays. Expr's `CONST_ARRAY` has two arguments, the domain sort
 (an Expr term, which the import makes an atom of sort `other` named by its
-printing, `bv(64)`) and the value; z3 prints it `((as const (Array (_
-BitVec 64) R)) v)`. The checker keeps it opaque, as it keeps `select` and
+printing, `bv(64)`) and the value. In the term files it is the `app`
+`const-array` of those two arguments, uninterpreted like `select` and
 `store`: the rule classes never evaluate it, so no step can rely on what a
-read of it returns. It does index the operator by its domain D, read from
-the sort atom at the `d` step (anything but an atom `bv(N)` fails
-`d.const-array`): D is in the node's congruence signature and in its
-canonical term, and the sort argument is not in the canonical term; the
-dump's term is `const-array` indexed by D with v as its argument (v must
-have sort R). This is sound because every step the checker accepts holds
-for any function `const-array_D(x, v)`, in particular for the one that
-ignores x and returns the array of v over D, which is what the dump
-means. So the sort atom's class, or a patch of it, decides nothing, and an
-array of one domain never binds to one of another
-(`arena-check-const-array.test`).
+read of it returns, and the domain atom is an argument, so an array of one
+domain never binds to one of another (`arena-check-const-array.test`).
 
-Naming (open question of P1, resolved): ExprToZ names a constant's z3
-symbol by its name term: the string, or the printed term otherwise
-(`ExprToZ.def`, `FDECL`). The arena's atom `text` is the same printing, and
-z3's `|...|` quoting is stripped by the reader. Foreign operators are bound
-by name, as uninterpreted function symbols. The only rule that looks at
-them is congruence, which holds in every interpretation. So a foreign name
-that means something else in SMT-LIB than in Expr cannot make a wrong claim
-pass, and `bvnand` and `bvredor` bind as they are.
+Naming. An atom's `text` in the log and its name in the files are the
+same printing of Expr's name term (ExprToZ names a constant's z3 symbol
+the same way, `ExprToZ.def`, `FDECL`). Foreign operators are bound by
+symbol, as uninterpreted functions. The only rule that looks at them is
+congruence, which holds in every interpretation, so a foreign name that
+means something else in SMT-LIB than in Expr cannot make a wrong claim
+pass.
 
-Two constants of one name and of non-bit-vector sorts are one symbol to the
-checker, since both are written `other`. An SMT-LIB dump cannot declare a
-name twice, and the reader rejects that.
+#### The SMT-LIB binding (removed)
+
+The checker first bound the log to SMT-LIB dumps as z3 prints them. It
+compared conjunctions of canonical terms and modelled z3's printer (the
+splicing of `pp.flat_assoc` by sharing, ExprToZ's binary chains, the sum
+mode of `--solver-nary-sums`), with its own SMT-LIB reader: about 470
+lines of trusted code. It was removed because it was complex and because
+it could not fix the sort of a foreign node: a dump's `select` of an array
+of bv16 elements was read as sort `?`, so a log could call it bv8 and
+slice it as if `extract 7 0` were the identity, or leave it `?` in an
+`ite` of sort bv8, and claim two non-equivalent queries equivalent
+(`arena-check-legacy-sort.test` keeps those logs; against term files they
+fail `d.sort`). SMT-LIB dumps can still be written for solvers
+(`--arena-dumps=smt2`); they are outside the certificate.
 
 ### Rule classes
 
@@ -1457,11 +1382,11 @@ verdict: rejected
 
 The line names the kind (a stable tag), the log line, the step and its id,
 the rule label and class for an `e`, and what differed. Binding failures
-print the conjuncts found on one side only, as SMT-LIB text (`detail: only
-in the dump: ...`). The kinds are listed by `--agent`.
+name the first node pair of the log and the file that differs (operator,
+sort, parameter, number of arguments). The kinds are listed by `--agent`.
 
 Exit status: 0 ok or partial (also `-h`, `--agent`); 1 rejected; 2 usage
-error (bad arguments, a missing file). Any other exception, such as a
+error (bad arguments, a missing file, a file that is not a term file). Any other exception, such as a
 `MemoryError` or a checker bug, prints `error: [internal] <exception>` and
 `verdict: rejected`, exit 1: it never passes as ok.
 
@@ -1479,8 +1404,7 @@ n is the number of nodes, E the number of argument edges.
   node, the same work the arena does. An `x` costs O(arity) to drop the
   node from its arguments' user lists.
 - `eval` is memoized per node.
-- The binding is linear in the root cones plus the arguments that
-  ExprToZ's chains add (above).
+- The binding is linear in the term files and the root cones (above).
 
 Measured (Python 3, a shared machine, wall time and peak RSS of the whole
 run):
@@ -1488,27 +1412,27 @@ run):
 | input | steps | total | of which binding |
 |---|---|---|---|
 | logs of one `eval` fold and one `x` per sum, unbound | 40k / 160k / 640k | 1.75 / 5.9 / 23 s | none |
-| unshared chain of n sums, flat dump | 16k / 64k / 256k | 2.1 / 7.3 / 27.6 s, 82 / 275 / 1066 MB | 64k: 3.3 s |
-| sum doubled k times, let-bound dump | 24 / 1000 / 10000 levels | 0.13 / 0.29 / 1.17 s, 16 / 18 / 44 MB | |
-| `sea-arena-test emit share` (z3's dumps, 40k nodes) | 40k | 2.8 s, 93 MB | 1.2 s |
 
-Steps cost about 36-60 µs each, linear; the first row excludes binding.
-Memory is about 4 KB per node, mostly Python dictionaries, also linear.
-The earlier canonical form ran out of 4 GB on the `share` scenario. The
-checker's speed is not a goal of P2.
+Steps cost about 36-60 µs each, linear. Memory is about 4 KB per node,
+mostly Python dictionaries, also linear. The measurements of the removed
+SMT-LIB binding were dropped with it; the terms binding of the `share`
+scenario (a sum doubled 40 times, a chain of 20000 sums) runs within the
+limits of `arena-check-scale.test`. The checker's speed is not a goal of
+P2.
 
 The log reader (`read_json_log`) is the only format-aware code. It yields
 `Step` records, so a compact log format replaces one function.
 
 ### Answers (P2)
 
-- **What binds the log to the query?** The checker parses both dumps
+- **What binds the log to the query?** The checker reads both term files
   itself. The input roots' `d` cone and the output roots' derived current
-  cone, in the canonical form above, must have the conjunct sets of the
-  dumps. `q`'s pairs must be in one class.
+  cone must be, as trees, the files' roots. `q`'s pairs must be in one
+  class. (P2 answered this with SMT-LIB dumps and a model of z3's printer;
+  that binding is removed, "Binding the log to the queries".)
 - **What does a failure report?** One line: kind, log line, step and id,
-  rule, and what differed (values, the first unequal argument, the missing
-  conjuncts), then optional `detail:` lines.
+  rule, and what differed (values, the first unequal argument, the first
+  differing node pair of a binding), then optional `detail:` lines.
 - **Do merges need an explicit `cong` record?** No, not for this checker.
   Congruence closure derives the equality of a merge, and the `x` rule
   checks that the node and its survivor (`into`) are in one class. A `cong` record is for a checker without closure, such as the
@@ -1522,23 +1446,16 @@ The log reader (`read_json_log`) is the only format-aware code. It yields
   moved only some uses would make the derived current structure differ
   from the arena's, and the output binding would fail. That is a
   completeness limit, not a soundness one.
-- sea-vc writes no log and no dumps of the arena's input and output yet.
-  `sea-arena-test emit` is the only producer. P3 needs a flag that writes
-  both dumps beside the log.
-- Foreign operators that z3 prints indexed (`rotate_left`, `repeat`) or
-  that are declared functions with arguments do not bind. They need a
-  mapping table from Expr operators to SMT-LIB heads.
-- The binding follows z3's printer of the pinned version (`flat_assoc`,
-  `shared_occs`) and ExprToZ's chains. A change in either shows up as
-  binding failures, not as wrong verdicts. The dumps do not record the sum
-  mode, so `--nary-sums` must match the dumps' `--solver-nary-sums`; the
-  P3 flag that writes dumps beside the log should write the mode into the
-  log header.
-- A unary `and` / `bvadd` (P1 allows arity 1) is compared as written.
-  [HYP] z3 prints it unchanged; not tested.
-- The dump of an n-ary Boolean `xor` keeps its first two arguments only
-  (`ExprToZ.def`, `BoolOpKind::XOR` takes `zargs[0]` and `zargs[1]`; read,
-  not run). The checker would reject such a binding (`q.bind-out`).
+- Foreign operators with parameter children (`rotate_left`'s amount, a
+  `UINT`) bind as `app`s whose parameter is an atom of sort `other`
+  (`sea-arena-test emit foreign`).
+- Expr's type checker gives `bvredor` its argument's sort (z3: bv1;
+  `ExprOpBv.hh`, `typeCheck::bvType::Unary`), so a query that compares it
+  with a bv1 term is ill-sorted in the term files (`d.sort`): the writer
+  asks that type checker. The `foreign` scenario puts it under an extract.
+- Outside the certificate: the SMT-LIB dump of an n-ary Boolean `xor`
+  keeps its first two arguments only (`ExprToZ.def`, `BoolOpKind::XOR`
+  takes `zargs[0]` and `zargs[1]`; read, not run).
 
 ## P3: BV slice
 
@@ -1867,8 +1784,8 @@ and term order (by design, `ac-order`). None is a rule that behaves
 differently.
 
 The logs of all 80 runs check except two: their input dump has `(as const
-(Array ...))`, which the checker's reader did not take then (now bound,
-"Binding the log to the queries").
+(Array ...))`, which the checker's SMT-LIB reader did not take then (the
+term files now carry it as an `app`, "Binding the log to the queries").
 
 `cmp.ite-push` with decisions limited to node identity and numerals is a
 pure bit-vector rule (`bv.eq.ite-const` is its two-numeral case); porting

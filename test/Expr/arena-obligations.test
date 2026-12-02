@@ -70,18 +70,18 @@ RUN: echo '(declare-const x (_ BitVec 8))' >> %t/lin.smt2
 RUN: echo '(declare-const y (_ BitVec 8))' >> %t/lin.smt2
 RUN: echo '(assert (= (ite c (bvadd x #x04) y) (bvadd x #x08)))' >> %t/lin.smt2
 RUN: sea-rewrite-bench --arena %t/lin.smt2 --arena-log=%t/lin > /dev/null
-DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py %t/lin.log --input %t/lin.in.smt2 --output %t/lin.out.smt2
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py %t/lin.log --input %t/lin.in.terms --output %t/lin.out.terms
 RUN: %{chk} --rules %t/lin.rules.json --require-proved | FileCheck %s --check-prefix=PROVED
 PROVED: obligations: builtin={{[0-9]+}} smt-bounded={{[0-9]+}}
 PROVED: unproved: 0
 PROVED: verdict: ok
 RUN: %python %S/Inputs/arena-mutate-facts.py %t/lin.log unprove %t/lin.rules.json %t/unp.json > %t/unp.log
-RUN: %python %sea_src_root/utils/arena-check.py %t/unp.log --input %t/lin.in.smt2 --output %t/lin.out.smt2 --rules %t/unp.json --require-proved | FileCheck %s --check-prefix=UNP
+RUN: %python %sea_src_root/utils/arena-check.py %t/unp.log --input %t/lin.in.terms --output %t/lin.out.terms --rules %t/unp.json --require-proved | FileCheck %s --check-prefix=UNP
 UNP: unproved: 1
 UNP: verdict: partial
 // a status recorded for another hash is stale, not proved
 RUN: %python %S/Inputs/arena-mutate-facts.py %t/lin.log stale %t/lin.rules.json %t/stale.json > %t/stale.log
-RUN: %python %sea_src_root/utils/arena-check.py %t/stale.log --input %t/lin.in.smt2 --output %t/lin.out.smt2 --rules %t/stale.json --require-proved | FileCheck %s --check-prefix=STALEC
+RUN: %python %sea_src_root/utils/arena-check.py %t/stale.log --input %t/lin.in.terms --output %t/lin.out.terms --rules %t/stale.json --require-proved | FileCheck %s --check-prefix=STALEC
 STALEC: obligations: {{.*}}stale=1
 STALEC: unproved: 1
 STALEC: verdict: partial

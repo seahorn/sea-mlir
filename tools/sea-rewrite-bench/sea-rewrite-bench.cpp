@@ -111,16 +111,18 @@ static cl::opt<std::string> arenaTies(
 
 static cl::opt<std::string> arenaLog(
     "arena-log",
-    cl::desc("With --arena: write <prefix>.log, .in.smt2, .out.smt2 and "
+    cl::desc("With --arena: write <prefix>.log, .in.terms, .out.terms and "
              ".rules.json for utils/arena-check.py"),
     cl::init(""));
 
 static cl::opt<std::string> arenaDumps(
     "arena-dumps",
     cl::desc("With --arena-log: the query files, a comma-separated list of "
-             "smt2 (<prefix>.in.smt2 / .out.smt2, z3's printer) and terms "
-             "(<prefix>.in.terms / .out.terms, docs/design/ArenaFormat.md)"),
-    cl::init("smt2"));
+             "terms (<prefix>.in.terms / .out.terms, "
+             "docs/design/ArenaFormat.md; what utils/arena-check.py reads) "
+             "and smt2 (<prefix>.in.smt2 / .out.smt2, z3's printer, for "
+             "solvers; not read by the checker)"),
+    cl::init("terms"));
 
 static cl::opt<bool> arenaLogInputRef(
     "arena-log-input-ref",
@@ -228,12 +230,12 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   --arena-no-lookahead: cost every step alone (no follow-ups)
   --arena-ties=id|term|walk: the dag queue's order among nodes of one rank
   --arena-log=<p>: <p>.log, <p>.rules.json and the query files; check with
-    utils/arena-check.py <p>.log --input <p>.in.smt2 --output <p>.out.smt2
-    --rules <p>.rules.json (or the .terms files)
-  --arena-dumps=smt2|terms|smt2,terms: the query files (default smt2):
-    SMT-LIB as z3 prints them, and / or the term format
-    (docs/design/ArenaFormat.md: <p>.in.terms at import, <p>.out.terms at
-    the end)
+    utils/arena-check.py <p>.log --input <p>.in.terms --output
+    <p>.out.terms --rules <p>.rules.json
+  --arena-dumps=terms|smt2|terms,smt2: the query files (default terms): the
+    term format (docs/design/ArenaFormat.md: <p>.in.terms at import,
+    <p>.out.terms at the end; the checker reads only these) and / or
+    SMT-LIB as z3 prints them (for solvers; untrusted, not checked)
   --arena-log-input-ref: the log names <p>.in.terms and its sha256 in its
     header and has no d step of the input (needs terms)
 --to-terms=<path>: with an SMT-LIB file: import it into an arena and write
@@ -330,7 +332,7 @@ int main(int argc, char **argv) {
   opts.congruence = congruence;
   expr::arena::LogFiles logFiles(arenaLog);
   if (!expr::arena::parseLogDumps(arenaDumps, logFiles))
-    return fail("--arena-dumps: a list of smt2 and terms, not '" + arenaDumps +
+    return fail("--arena-dumps: a list of terms and smt2, not '" + arenaDumps +
                 "'");
   logFiles.inputByRef = arenaLogInputRef;
   if (arenaLogInputRef && !logFiles.terms)

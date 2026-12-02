@@ -1,0 +1,94 @@
+// A foreign node of a wrong or unknown (?) sort in the log. The SMT-LIB
+// binding, removed, accepted these logs: it read the dumps' select of a
+// bv16 array as sort ?, so a log could call it bv8 and slice it as if
+// extract 7 0 were the identity (ex.log), or leave it ? and use it in an
+// ite of sort bv8 (ex3.log), and claim that the low bytes of m[x] and n[x]
+// are equal iff m[x] and n[x] are. The checker no longer reads SMT-LIB
+// (usage error, status 2); the same logs against the term files of the
+// same queries are rejected at the d step (docs/design/ArenaFormat.md,
+// "The certificate": the files fix a foreign node's sort).
+RUN: rm -rf %t && split-file %s %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+DEFINE: %{status} = %python -c "import subprocess, sys; c = subprocess.call(sys.argv[2:], stdout=subprocess.DEVNULL); print('status: %%d' %% c); sys.exit(c != int(sys.argv[1]))"
+
+RUN: %{status} 2 %{chk} %t/ex.log --input %t/in.smt2 --output %t/out.smt2 2>&1 | FileCheck %s --check-prefix=SMT2
+RUN: %{status} 2 %{chk} %t/ex3.log --input %t/in.smt2 --output %t/out.smt2 2>&1 | FileCheck %s --check-prefix=SMT2
+SMT2: is not a term file (no 'sea-terms 1' header): the checker reads only the arena term format (docs/design/ArenaFormat.md), not SMT-LIB
+
+RUN: not %{chk} %t/ex.log --input %t/in.terms --output %t/out.terms | FileCheck %s --check-prefix=KNOWN
+KNOWN: error: [d.sort] line 4 d 2: opaque:select of sort bv8: the term files' tree has the sorts bv16
+KNOWN: verdict: rejected
+RUN: not %{chk} %t/ex3.log --input %t/in.terms --output %t/out.terms | FileCheck %s --check-prefix=UNKNOWN
+UNKNOWN: error: [d.sort] line 11 d 21: ite of sort bv8: a branch differs from the sort (arguments: bool bv16 bv8)
+UNKNOWN: verdict: rejected
+
+//--- in.smt2
+(declare-fun m () (Array (_ BitVec 8) (_ BitVec 16)))
+(declare-fun n () (Array (_ BitVec 8) (_ BitVec 16)))
+(declare-fun x () (_ BitVec 8))
+(assert (= ((_ extract 7 0) (select m x)) ((_ extract 7 0) (select n x))))
+//--- out.smt2
+(declare-fun m () (Array (_ BitVec 8) (_ BitVec 16)))
+(declare-fun n () (Array (_ BitVec 8) (_ BitVec 16)))
+(declare-fun x () (_ BitVec 8))
+(assert (= (select m x) (select n x)))
+//--- ex.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"other","text":"m","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":2,"op":"select","opaque":true,"sort":"bv8","args":[0,1]}
+{"t":"d","id":3,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[2]}
+{"t":"d","id":10,"op":"atom","sort":"other","text":"n","args":[]}
+{"t":"d","id":11,"op":"select","opaque":true,"sort":"bv8","args":[10,1]}
+{"t":"d","id":12,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[11]}
+{"t":"d","id":13,"op":"=","sort":"bool","args":[3,12]}
+{"t":"e","id":0,"a":3,"b":2,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":3}
+{"t":"e","id":1,"a":12,"b":11,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":12}
+{"t":"q","in":[13],"out":[13]}
+//--- ex3.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"other","text":"m","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":2,"op":"select","opaque":true,"sort":"?","args":[0,1]}
+{"t":"d","id":3,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[2]}
+{"t":"d","id":10,"op":"atom","sort":"other","text":"n","args":[]}
+{"t":"d","id":11,"op":"select","opaque":true,"sort":"?","args":[10,1]}
+{"t":"d","id":12,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[11]}
+{"t":"d","id":13,"op":"=","sort":"bool","args":[3,12]}
+{"t":"d","id":20,"op":"true","sort":"bool","args":[]}
+{"t":"d","id":21,"op":"ite","sort":"bv8","args":[20,2,1]}
+{"t":"d","id":22,"op":"ite","sort":"bv8","args":[20,11,1]}
+{"t":"e","id":0,"a":21,"b":2,"rule":"bool.ite","class":"bool","hints":[]}
+{"t":"e","id":1,"a":22,"b":11,"rule":"bool.ite","class":"bool","hints":[]}
+{"t":"e","id":2,"a":3,"b":2,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":3}
+{"t":"e","id":3,"a":12,"b":11,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":12}
+{"t":"x","id":21}
+{"t":"x","id":22}
+{"t":"q","in":[13],"out":[13]}
+//--- in.terms
+sea-terms 1
+0 atom other "m"
+1 atom bv8 "x"
+2 app bv16 "select" 0 1
+3 extract bv8 7 0 2
+10 atom other "n"
+11 app bv16 "select" 10 1
+12 extract bv8 7 0 11
+13 = bool 3 12
+assert 13
+//--- out.terms
+sea-terms 1
+0 atom other "m"
+1 atom bv8 "x"
+2 app bv16 "select" 0 1
+10 atom other "n"
+11 app bv16 "select" 10 1
+13 = bool 2 11
+assert 13
+//--- unused (the license header of this file)
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

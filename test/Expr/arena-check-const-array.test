@@ -1,35 +1,29 @@
-// utils/arena-check.py on constant arrays (docs/design/Arena.md, "Binding
-// the log to the queries"): the log's const-array node and the dump's
-// ((as const (Array D R)) v) are one foreign operator indexed by the domain
-// D; the rule classes never read an array's meaning.
+// utils/arena-check.py on constant arrays (docs/design/ArenaFormat.md, "The
+// foreign layer"): Expr's const-array is an app of its domain sort atom
+// bv(N) and its value, uninterpreted; the rule classes never read an
+// array's meaning.
 RUN: rm -rf %t && mkdir -p %t
 DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
 DEFINE: %{gen} = %python %S/Inputs/arena-check-gaps.py
 
-// a fold inside the constant array; both dumps bind
+// a fold inside the constant array; both files bind
 RUN: %{gen} carray %t/ok
-RUN: %{chk} %t/ok.log --input %t/ok.in.smt2 --output %t/ok.out.smt2 | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/ok.log --input %t/ok.in.terms --output %t/ok.out.terms | FileCheck %s --check-prefix=OK
 OK: rule.eval: 1
 OK: claim: input <=> output
 OK: verdict: ok
 
 // a wrong read of the constant array
 RUN: %{gen} carray-select %t/sel
-RUN: not %{chk} %t/sel.log --input %t/sel.in.smt2 --output %t/sel.out.smt2 | FileCheck %s --check-prefix=SEL
-SEL: error: [e.eval] line {{[0-9]+}} e 1: rule eval.fold [eval]: node {{[0-9]+}} (opaque:select ?) has no constant value
+RUN: not %{chk} %t/sel.log --input %t/sel.in.terms --output %t/sel.out.terms | FileCheck %s --check-prefix=SEL
+SEL: error: [e.eval] line {{[0-9]+}} e 1: rule eval.fold [eval]: node {{[0-9]+}} (opaque:select bv8) has no constant value
 SEL: verdict: rejected
 
-// the domain is bound: a bv(32) array of the log is not the dump's bv64 one
+// the domain is bound: a bv(32) array of the log is not the files' bv(64)
+// one
 RUN: %{gen} carray-domain %t/dom
-RUN: not %{chk} %t/dom.log --input %t/dom.in.smt2 --output %t/dom.out.smt2 | FileCheck %s --check-prefix=DOM
-DOM: error: [q.bind-in]
-DOM: detail: only in the log: {{.*}}(_ opaque:const-array bv32)
-DOM: detail: only in the dump: {{.*}}(_ opaque:const-array bv64)
-
-// a const-array whose first argument is not a domain sort
-RUN: %{gen} carray-sort %t/srt
-RUN: not %{chk} %t/srt.log --unbound | FileCheck %s --check-prefix=SRT
-SRT: error: [d.const-array] line {{[0-9]+}} d {{[0-9]+}}: const-array needs a bit-vector domain sort atom bv(N)
+RUN: not %{chk} %t/dom.log --input %t/dom.in.terms --output %t/dom.out.terms | FileCheck %s --check-prefix=DOM
+DOM: error: [q.bind-in] {{.*}} (atom other bv(32), 0 arguments) is not file node {{[0-9]+}} (atom other bv(64), 0 arguments)
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

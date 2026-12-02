@@ -5,7 +5,7 @@
 """Hand mutations of an arena log (test/Expr/arena-check.test).
 
 Usage: arena-mutate.py <log> <mutation>  (the mutated log on stdout)
-       arena-mutate.py <dump> dump-<mutation>  (a mutated SMT-LIB dump)
+       arena-mutate.py <file> terms-<mutation>  (a mutated term file)
 
 The log is the `merge` scenario of `sea-arena-test emit`: one e step (an
 eval fold of -1 + 2 to 1) whose patches make users structurally equal, the
@@ -43,9 +43,8 @@ reject for one reason, or (cong-ok, merge-top-down) accept:
   val-bool       the first numeral's val is true (not a string or integer)
   unknown-sort   before q: a bvnot of the unknown sort ? (only atoms and
                  foreign operators may have it)
-  dump-in        (on a dump) the numeral 2 becomes 3
-  dump-hex       (on a dump) the numeral #x02 becomes #x (no digits)
-  dump-bin       (on a dump) the numeral #x02 becomes #b2 (a bad digit)
+  terms-in       (on a term file) the numeral 2 becomes 3
+  terms-neg      (on a term file) the numeral 2 becomes -1 (not a natural)
 """
 
 import json
@@ -55,10 +54,10 @@ import sys
 def main():
     path, what = sys.argv[1], sys.argv[2]
     text = open(path).read()
-    if what.startswith("dump-"):
-        new = {"dump-in": "#x03", "dump-hex": "#x", "dump-bin": "#b2"}[what]
-        assert "#x02" in text
-        sys.stdout.write(text.replace("#x02", new, 1))
+    if what.startswith("terms-"):
+        new = {"terms-in": " num bv8 3\n", "terms-neg": " num bv8 -1\n"}[what]
+        assert " num bv8 2\n" in text
+        sys.stdout.write(text.replace(" num bv8 2\n", new, 1))
         return
     recs = [json.loads(l) for l in text.splitlines() if l.strip()]
     nodes = {r["id"]: r for r in recs if r["t"] == "d"}

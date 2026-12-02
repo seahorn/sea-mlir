@@ -299,7 +299,8 @@ The format defines one spelling per numeral and nothing else: no
 flattening of n-ary operators, no argument order, no conjunction of
 roots. The binding (below) compares the trees as written. The arena writes
 both files from its own structure, so there is nothing to model, unlike
-the SMT-LIB binding, which models z3's printer (Arena.md, "Canonical form").
+the removed SMT-LIB binding, which modelled z3's printer (Arena.md, "The
+SMT-LIB binding (removed)").
 
 ## Versions and layers
 
@@ -327,7 +328,8 @@ The log stays JSON lines (Arena.md, "Log format"). With the term files the
 checker's claim is: the input file is equivalent to the output file.
 
 The binding by the format (`arena-check.py <log> --input <in.terms> --output
-<out.terms>`; the checker recognizes the files by their header):
+<out.terms>`) is the checker's only binding: it reads no SMT-LIB, and a
+file without the header is a usage error (status 2).
 
 - the input file's roots are, in order and as trees, the d structure of
   the roots of the log's `q.in`;
@@ -364,15 +366,14 @@ whole sort rules. A rule class reads the sort of a node or of its class,
 which is the node's sort as a term over the files' function symbols (and
 any new symbol of a known sort the log introduces). Congruence and the
 tree comparison identify an `app` only with an `app` of the same symbol,
-since both include the result sort. In the legacy binding (SMT-LIB dumps)
-the log's `?` stays unknown; that binding does not fix the sorts of
-foreign nodes.
+since both include the result sort. (The removed SMT-LIB binding left the
+log's `?` unknown, and accepted logs that gave a foreign node a sort the
+query does not: Arena.md, "The SMT-LIB binding (removed)".)
 
 ### The input by reference
 
 The log can refer to the input file instead of defining the input again
-(`sea-rewrite-bench --arena-log=<p> --arena-dumps=terms
---arena-log-input-ref`). The log header then names the file and its hash:
+(`sea-rewrite-bench --arena-log=<p> --arena-log-input-ref`). The log header then names the file and its hash:
 
 ```
 {"t":"arena","version":1,"rules":"fnv1a64:...","input":"ex.in.terms","input-hash":"sha256:0c6a..."}
@@ -386,17 +387,18 @@ reader of the log; the hash is what binds.
 
 ### Trust base
 
-The terms binding adds to the checker: `read_terms` (the reader: tokens,
-header, lines, sorts, numerals), `is_terms`, `load_terms`, `tree_key` and
-`term_ids` (interning trees), `Trees` (the files' trees and the sorts they
-fix, `Checker.do_d` calls it), `bind_terms` (the comparison and its
-report), `check_input_hash` and the loading of the files in `check`:
-about 300 lines of Python, about 260 of them code (the rest comments and
-docstrings). A node line becomes a d step, so the checks of a node are
-those of the log's d steps (`Checker.do_d`, `check_sort`), shared with the log.
-The SMT-LIB reader and the canonical form (`Dump`, `Canon`, `raw_dag`,
-`printed_terms`, `bind`, about 460 lines) stay for the legacy binding and
-are not used by the terms binding.
+The binding is part of the checker's trust base (Arena.md, "Trust base"):
+`read_terms` (the reader: tokens, header, lines, sorts, numerals),
+`is_terms`, `load_terms`, `tree_key` and `term_ids` (interning trees),
+`Trees` (the files' trees and the sorts they fix, `Checker.do_d` calls
+it), `bind_terms` (the comparison and its report) and `check_input_hash`:
+273 lines of Python, 216 of them code (the rest comments and docstrings);
+with `read_term_file` and `check`, which load the files and run the log
+(95 lines, 82 code), about 370 lines, about 300 code. A node line becomes
+a d step, so the checks of a node are those of the log's d steps
+(`Checker.do_d`, `check_sort`), shared with the log. The checker has no
+other binding: the SMT-LIB reader and canonical form (about 470 lines)
+were removed, and `arena-check.py` is about 2800 lines in all.
 
 ## Converters
 
@@ -405,14 +407,17 @@ speak about another query; it cannot make the checker accept a wrong
 rewrite of the files it reads.
 
 - Expr to the format: the arena's import (`ExprBridge`) and the writer.
-  `sea-rewrite-bench --arena --arena-log=<p> --arena-dumps=terms` writes
-  `<p>.in.terms` after the import and `<p>.out.terms` at the end; `sea-vc
-  --x-arena-compare --x-arena-log=<p> --x-arena-dumps=terms` does the same
-  on the VC.
+  `sea-rewrite-bench --arena --arena-log=<p>` writes `<p>.in.terms` after
+  the import and `<p>.out.terms` at the end (`--arena-dumps`, default
+  `terms`); `sea-vc --x-arena-compare --x-arena-log=<p>` does the same on
+  the VC (`--x-arena-dumps`).
 - SMT-LIB to the format: `sea-rewrite-bench <file.smt2> --to-terms=<out>`:
   z3 parses the file, Expr imports it, the arena imports Expr, the writer
   writes it. No rewrite.
-- The format to SMT-LIB: not written yet.
+- The format to SMT-LIB: not written yet. Until it is, `--arena-dumps=
+  terms,smt2` (and `--x-arena-dumps`) also writes the input and output as
+  z3 prints them, for solvers. The checker does not read these dumps;
+  they relate to the term files only through Expr and z3's printer.
 
 What the converters do not preserve:
 

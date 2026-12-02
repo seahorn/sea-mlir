@@ -28,16 +28,17 @@ RUN: echo '(declare-const m (Array (_ BitVec 8) (_ BitVec 8)))' >> %t/arr.smt2
 RUN: echo '(assert (= (ite c (bvadd x #x04) y) (bvadd x #x08)))' >> %t/arr.smt2
 RUN: echo '(assert (bvult (select m (bvadd x #xff #x01)) ((_ extract 7 0) ((_ zero_extend 8) y))))' >> %t/arr.smt2
 
-// both bindings accept the running example; the terms binding needs no
-// printer model
+// the running example binds; the checker does not read the SMT-LIB dumps
+// (opt-in, for solvers): giving one is a usage error
 RUN: %{bench} %t/lin.smt2 --arena-log=%t/lin --arena-dumps=smt2,terms > /dev/null
 RUN: %{chk} %t/lin.log --input %t/lin.in.terms --output %t/lin.out.terms --rules %t/lin.rules.json | FileCheck %s --check-prefix=OK
-RUN: %{chk} %t/lin.log --input %t/lin.in.smt2 --output %t/lin.out.smt2 --rules %t/lin.rules.json | FileCheck %s --check-prefix=LEGACY
 OK: binding: terms
 OK: claim: input <=> output
 OK: verdict: ok
-LEGACY: binding: smt2
-LEGACY: verdict: ok
+DEFINE: %{status} = %python -c "import subprocess, sys; c = subprocess.call(sys.argv[2:], stdout=subprocess.DEVNULL); print('status: %%d' %% c); sys.exit(c != int(sys.argv[1]))"
+RUN: %{status} 2 %{chk} %t/lin.log --input %t/lin.in.smt2 --output %t/lin.out.smt2 --rules %t/lin.rules.json 2>&1 | FileCheck %s --check-prefix=SMT2
+RUN: %{status} 2 %{chk} %t/lin.log --input %t/lin.in.terms --output %t/lin.out.smt2 2>&1 | FileCheck %s --check-prefix=SMT2
+SMT2: arena-check: --{{input|output}} {{.*}}lin.{{in|out}}.smt2 is not a term file (no 'sea-terms 1' header): the checker reads only the arena term format
 RUN: %{bench} %t/arr.smt2 --arena-log=%t/arr --arena-dumps=terms --arena-policy=dag > /dev/null
 RUN: %{chk} %t/arr.log --input %t/arr.in.terms --output %t/arr.out.terms --rules %t/arr.rules.json | FileCheck %s --check-prefix=OK
 
@@ -79,8 +80,6 @@ RANGE: error: [terms.format] {{.*}}range.terms:{{[0-9]+}}: 256 does not fit bv8
 // (name, argument sorts, result sort): the file is of the format
 RUN: %{mut} %t/arr.out.terms sig > %t/sig.terms
 RUN: %{chk} %t/arr.log --input %t/arr.in.terms --output %t/sig.terms --rules %t/arr.rules.json | FileCheck %s --check-prefix=OK
-RUN: not %{chk} %t/lin.log --input %t/lin.in.terms --output %t/lin.out.smt2 | FileCheck %s --check-prefix=MIX
-MIX: error: [terms.format] one of --input / --output is a term file, the other is not
 
 // the input by reference: accepted with the file, rejected with a changed
 // file (its hash) or without one

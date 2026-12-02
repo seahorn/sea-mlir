@@ -6,12 +6,11 @@
 
 Replays the log of an arena rewrite (docs/design/Arena.md, "Arena core",
 "Log format") against the input and output queries, which it reads itself
-from their term files (docs/design/ArenaFormat.md) or, the legacy binding,
-from their SMT-LIB dumps. Trusted: this file only (the log reader, the
-union-find with congruence closure, the rule classes, the term reader and
-binding, and for the legacy binding the SMT-LIB reader and the presentation
-canonicalizer). The arena, its import and export, its rules
-and heuristics are not trusted. Algorithm and trust base:
+from their term files (docs/design/ArenaFormat.md). It does not read
+SMT-LIB. Trusted: this file only (the log reader, the union-find with
+congruence closure, the rule classes, the term reader and the binding).
+The arena, its import and export, its rules and heuristics, and the
+converters between SMT-LIB and the term format are not trusted. Algorithm and trust base:
 docs/design/Arena.md, "Forward checker". Run with --agent for the guide.
 """
 
@@ -27,40 +26,36 @@ AGENT = """arena-check.py agent guide (plain, terse)
 WHAT: checks the certificate log of an arena rewrite: every d / e / f / x /
 q step in order, then that the log's claim (each input root equals its output
 root) binds the input query to the output query, both read from their term
-files (docs/design/ArenaFormat.md; files whose first line is `sea-terms 1`)
-or, the legacy binding, from their SMT-LIB dumps (as sea-vc --smt2 prints
-them). A failed step names its log line, the step, the rule and what
-differed.
+files (docs/design/ArenaFormat.md; files whose first line that is not empty
+or a comment is `sea-terms 1`). SMT-LIB is not read: an --input / --output
+that is not a term file is a usage error (status 2). A failed step names
+its log line, the step, the rule and what differed.
 
 WHY: the arena and its rules are not trusted; this checker is. An ok verdict
 says: the output file is equivalent to the input file (the same
 interpretations of the free symbols and foreign functions satisfy them).
+How the files relate to an SMT-LIB query is outside the claim: the
+converters (SMT-LIB to terms, terms to SMT-LIB) are untrusted.
 
-BINDINGS:
-  terms  the input file's roots are, in order and as trees, the d structure
-         of q.in; the output file's roots the current structure of q.out
-         (ids and sharing ignored; numerals by value; a foreign app's
-         result sort is part of its function symbol). The files fix the
-         sort of every foreign node and atom of the log: ? becomes the
-         files' sort of its tree (or the one result sort of its symbol),
-         another sort is d.sort, and so is a ? the files do not fix.
-  smt2   (legacy) conjunctions of canonical terms, modelling z3's printer
-  A log whose header has "input" / "input-hash" refers to the input term
-  file: it has no d step of the input; --input must be that file (its
-  sha256 must match), its node lines are read as the first d steps.
+BINDING: the input file's roots are, in order and as trees, the d structure
+  of q.in; the output file's roots the current structure of q.out (ids and
+  sharing ignored; numerals by value; a foreign app's result sort is part
+  of its function symbol). The files fix the sort of every foreign node and
+  atom of the log: ? becomes the files' sort of its tree (or the one result
+  sort of its symbol), another sort is d.sort, and so is a ? the files do
+  not fix. A log whose header has "input" / "input-hash" refers to the
+  input term file: it has no d step of the input; --input must be that file
+  (its sha256 must match), its node lines are read as the first d steps.
 
 TYPICAL:
   arena-check.py run.log --input run.in.terms --output run.out.terms
-  arena-check.py run.log --input in.smt2 --output out.smt2
   arena-check.py run.log --unbound            # the log alone: partial
   arena-check.py run.log ... --allow-unchecked bv.comm   # trust one label
-  arena-check.py run.log ... --nary-sums   # dumps of --solver-nary-sums
   arena-check.py run.log ... --rules run.rules.json   # replay rule programs
   sea-rewrite-bench --family=bytes --scale=30 --arena --arena-log=out/b
-  sea-rewrite-bench q.smt2 --arena --arena-log=out/q --arena-dumps=terms \
-      --arena-log-input-ref
+  sea-rewrite-bench q.smt2 --arena --arena-log=out/q --arena-log-input-ref
   sea-arena-test emit merge out/m && arena-check.py out/m.log \\
-      --input out/m.in.smt2 --output out/m.out.smt2
+      --input out/m.in.terms --output out/m.out.terms
 
 RULE CLASSES (an e step's class: the rule file's class of its rule id, else
 its "class" field, else the label's first dot-separated component; the
@@ -124,7 +119,7 @@ OUTPUT (stdout, `key: value` lines):
   unproved: <n>                     (--require-proved)
   premises: none | assume:<name>[<nodes>] oblige:<name>[<nodes>] ...
   unchecked: <n> [<label>=<n> ...]  e steps trusted by --allow-unchecked
-  binding: terms | smt2             (bound runs)
+  binding: terms                    (bound runs)
   bound: input=<file> output=<file> | no
   claim: input <=> output [under the premises]   (bound runs)
   verdict: ok | partial | rejected  partial: unbound, unchecked steps, or
@@ -132,20 +127,15 @@ OUTPUT (stdout, `key: value` lines):
   error: [<kind>] line <n> <step>: <what differed>     (rejected)
   detail: <text>                    (rejected; optional lines)
 Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
-  d.const-array
   e.dead e.fact e.sort e.rule-unknown e.cong e.eval
   e.ac e.lin e.slice e.bool e.program e.rule-id e.cycle rules.hash rules.format
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out q.not-bool
   q.cycle
-  input.parse output.parse (smt2) terms.format log.input-hash (terms)
-  internal.
+  terms.format log.input-hash internal.
 
-ARRAYS: select, store and every other foreign operator are uninterpreted
-(congruence only). A const-array node (Expr's CONST_ARRAY: a domain sort
-atom bv(N), then the value) is the foreign operator const-array indexed by
-its domain, and binds to ((as const (Array (_ BitVec N) R)) v) of a dump;
-another first argument fails d.const-array.
+ARRAYS: select, store, const-array and every other foreign operator are
+uninterpreted (congruence only): app nodes of the term format.
 
 STEPS: x with "into" is a merge: the node and its survivor must be live
 and equal by the log (x.merge otherwise); the node's uses move to the
@@ -153,7 +143,8 @@ survivor. x without "into" kills an unused node (x.used otherwise).
 
 STATUS CODES: 0 ok or partial (and --agent, -h); 1 rejected, including
 error: [internal] (a checker bug or exhausted memory); 2 usage error
-(bad arguments, a missing file).
+(bad arguments, a missing file, an --input / --output that is not a term
+file, such as an SMT-LIB dump).
 """
 
 
@@ -449,19 +440,9 @@ for _o in (
 for _o in ("bvult", "bvule", "bvugt", "bvuge", "bvslt", "bvsle", "bvsgt", "bvsge"):
     OPS[_o] = (2, 2, "cmp")
 
-# The operators z3 declares associative: its printer (pp.flat_assoc) writes
-# an unshared argument of the same operator into its parent's argument list.
-# concat is not one of them.
+# The associative-commutative binary operators (lookup: a program's binary
+# mk matches either argument order). concat is not one of them.
 ASSOC = {"and", "or", "xor", "bvadd", "bvmul", "bvand", "bvor", "bvxor"}
-# ExprToZ writes these with three or more arguments as a right-nested chain
-# of binary applications (concat always, the others unless
-# --solver-nary-sums)
-NARY_BV = {"bvadd", "bvmul", "bvand", "bvor", "bvxor"}
-
-
-# Expr's CONST_ARRAY, a foreign operator of the log indexed by its domain
-# (Checker.const_array_domain, Dump.const_array)
-CONST_ARRAY = "opaque:const-array"
 
 
 def width(sort):
@@ -603,342 +584,6 @@ def eval_op(op, w, vals, ws, param=None):
 
 
 # --------------------------------------------------------------------------
-# The canonical form of the binding: concrete terms modulo presentation
-# --------------------------------------------------------------------------
-
-
-class Canon:
-    """Interned terms (op, params, args), each id one term. mk applies only
-    presentation identities, each a semantic identity: iff is =; a binary
-    distinct is (not (= a b)). Numerals are their value mod 2^w, extensions
-    name their target width, atoms are (name, sort) with every non-Boolean,
-    non-bit-vector sort written `other`, a foreign operator is its name (the
-    callers build those parameters). No flattening here: printed_terms
-    splices associative arguments as z3's printer does."""
-
-    def __init__(self):
-        self.table = {}
-        self.nodes = []
-
-    def mk(self, op, params, args):
-        if op == "iff":
-            op = "="
-        if op == "distinct":
-            return self.mk("not", (), [self.mk("=", (), args)])
-        key = (op, params, tuple(args))
-        c = self.table.get(key)
-        if c is None:
-            c = len(self.nodes)
-            self.nodes.append(key)
-            self.table[key] = c
-        return c
-
-    def conjuncts(self, roots):
-        """The set of conjuncts of the conjunction of roots: every `and`
-        reached from the roots through `and`s is opened (associativity,
-        commutativity, idempotence), each node once; true is dropped, and a
-        false conjunct is the whole set."""
-        out, seen, todo = set(), set(), list(roots)
-        while todo:
-            c = todo.pop()
-            if c in seen:
-                continue
-            seen.add(c)
-            op, _, args = self.nodes[c]
-            if op == "and":
-                todo.extend(args)
-            elif op == "false":
-                return {c}
-            elif op != "true":
-                out.add(c)
-        return out
-
-    def show(self, c, budget=160):
-        parts = []
-
-        def go(c):
-            if sum(len(p) for p in parts) > budget:
-                parts.append("...")
-                return
-            op, params, args = self.nodes[c]
-            if op == "atom":
-                parts.append(params[0])
-            elif op == "num":
-                parts.append("(_ bv%d %d)" % (params[0], params[1]))
-            elif not args:
-                parts.append(op)
-            else:
-                head = (
-                    op
-                    if not params
-                    else "(_ %s %s)" % (op, " ".join(str(p) for p in params))
-                )
-                parts.append("(" + head)
-                for a in args:
-                    parts.append(" ")
-                    go(a)
-                parts.append(")")
-
-        go(c)
-        s = "".join(parts)
-        return s if len(s) <= budget + 20 else s[:budget] + "..."
-
-
-# --------------------------------------------------------------------------
-# SMT-LIB reader: the dumps (z3's printer, as sea-vc --smt2 writes them)
-# --------------------------------------------------------------------------
-
-_TOK = re.compile(r'\s+|;[^\n]*|\(|\)|\|[^|]*\||"(?:[^"]|"")*"|[^\s()|";]+')
-
-
-class Quoted(str):
-    """A |quoted| symbol: never a literal or keyword."""
-
-
-def sexprs(text, kind):
-    stack = [[]]
-    pos = 0
-    for m in _TOK.finditer(text):
-        if m.start() != pos:
-            raise Reject(kind, "unreadable text at offset %d" % pos)
-        pos = m.end()
-        t = m.group()
-        if t[0].isspace() or t[0] == ";":
-            continue
-        if t == "(":
-            stack.append([])
-        elif t == ")":
-            if len(stack) == 1:
-                raise Reject(kind, "unbalanced ')' at offset %d" % m.start())
-            done = stack.pop()
-            stack[-1].append(done)
-        elif t[0] == "|":
-            stack[-1].append(Quoted(t[1:-1]))
-        else:
-            stack[-1].append(t)
-    if pos != len(text):
-        raise Reject(kind, "unreadable text at offset %d" % pos)
-    if len(stack) != 1:
-        raise Reject(kind, "unbalanced '('")
-    return stack[0]
-
-
-def sort_key(s):
-    """The log's spelling of a dump sort: bool, bv<w>, other."""
-    if s == "bool" or (isinstance(s, str) and s.startswith("bv")):
-        return s
-    return "other"
-
-
-class Dump:
-    """The asserted formulas of a dump, as canonical terms."""
-
-    def __init__(self, canon, text, kind):
-        self.canon = canon
-        self.kind = kind
-        self.decls = {}  # name -> sort
-        self.env = {}  # let / define-fun names -> (cid, sort)
-        self.asserts = []
-        for cmd in sexprs(text, kind):
-            self.command(cmd)
-
-    def err(self, msg):
-        raise Reject(self.kind, msg)
-
-    def sort(self, s):
-        if s == "Bool":
-            return "bool"
-        if (
-            isinstance(s, list)
-            and len(s) == 3
-            and s[0] == "_"
-            and s[1] == "BitVec"
-            and s[2].isdigit()
-            and int(s[2]) > 0
-        ):
-            return "bv" + s[2]
-        if isinstance(s, list) and len(s) == 3 and s[0] == "Array":
-            return ("array", self.sort(s[1]), self.sort(s[2]))
-        self.err("unsupported sort %s" % show_sexpr(s))
-
-    def command(self, c):
-        if not isinstance(c, list) or not c or not isinstance(c[0], str):
-            self.err("not a command: %s" % show_sexpr(c))
-        h = c[0]
-        if h in ("set-logic", "set-info", "set-option", "check-sat", "exit"):
-            return
-        if h in ("declare-fun", "declare-const"):
-            if h == "declare-fun" and (len(c) != 4 or c[2] != []):
-                self.err(
-                    "declare-fun with arguments is not supported: %s" % show_sexpr(c)
-                )
-            name = c[1]
-            if name in self.decls:
-                self.err("symbol %s declared twice" % name)
-            self.decls[name] = self.sort(c[-1])
-            return
-        if h == "define-fun":
-            if len(c) != 5 or c[2] != []:
-                self.err(
-                    "define-fun with arguments is not supported: %s"
-                    % show_sexpr(c)[:120]
-                )
-            self.env[c[1]] = self.term(c[4])
-            return
-        if h == "assert":
-            if len(c) != 2:
-                self.err("malformed assert")
-            cid, s = self.term(c[1])
-            if s != "bool":
-                self.err("assert of a non-Boolean term")
-            self.asserts.append(cid)
-            return
-        self.err("unsupported command %s" % h)
-
-    def term(self, t):
-        canon = self.canon
-        if isinstance(t, str):
-            if not isinstance(t, Quoted):
-                if t in ("true", "false"):
-                    return canon.mk(t, (), ()), "bool"
-                if t.startswith("#x"):
-                    if not re.fullmatch(r"[0-9a-fA-F]+", t[2:]):
-                        self.err("bad numeral %s" % t)
-                    return self.num(int(t[2:], 16), 4 * (len(t) - 2))
-                if t.startswith("#b"):
-                    if not re.fullmatch(r"[01]+", t[2:]):
-                        self.err("bad numeral %s" % t)
-                    return self.num(int(t[2:], 2), len(t) - 2)
-            if t in self.env:
-                return self.env[t]
-            if t in self.decls:
-                s = self.decls[t]
-                return canon.mk("atom", (str(t), sort_key(s)), ()), s
-            self.err("unknown symbol %s" % t)
-        if not t:
-            self.err("empty application")
-        h = t[0]
-        if h == "let" and not isinstance(h, Quoted):
-            if len(t) != 3 or not isinstance(t[1], list):
-                self.err("malformed let")
-            vals = []
-            for b in t[1]:
-                if not isinstance(b, list) or len(b) != 2:
-                    self.err("malformed let binding")
-                vals.append((b[0], self.term(b[1])))
-            saved = [(n, self.env.get(n)) for n, _ in vals]
-            for n, v in vals:
-                self.env[n] = v
-            try:
-                return self.term(t[2])
-            finally:
-                for n, old in reversed(saved):
-                    if old is None:
-                        self.env.pop(n, None)
-                    else:
-                        self.env[n] = old
-        if isinstance(h, list):
-            if len(h) == 3 and h[0] == "as" and h[1] == "const":
-                return self.const_array(h, [self.term(a) for a in t[1:]])
-            if not (h and h[0] == "_"):
-                self.err("unsupported head %s" % show_sexpr(h))
-            args = [self.term(a) for a in t[1:]]
-            return self.indexed(h, args)
-        if (
-            isinstance(h, str)
-            and h == "_"
-            and len(t) == 3
-            and t[1].startswith("bv")
-            and t[1][2:].isdigit()
-            and t[2].isdigit()
-        ):
-            return self.num(int(t[1][2:]), int(t[2]))
-        if h in self.decls or h in self.env:
-            self.err("application of a declared symbol %s is not supported" % h)
-        args = [self.term(a) for a in t[1:]]
-        return self.app(str(h), args)
-
-    def const_array(self, h, args):
-        """((as const (Array D R)) v): the array of v at every index of D.
-        Canonical term: the foreign operator const-array indexed by D, with
-        v its one argument (the log's const-array node, its sort argument
-        dropped: Checker.const_array_domain)."""
-        s = self.sort(h[2])
-        if not isinstance(s, tuple) or len(args) != 1:
-            self.err("unsupported %s with %d arguments" % (show_sexpr(h), len(args)))
-        ((v, vs),) = args
-        if vs != "?" and vs != s[2]:
-            self.err("%s of a value of sort %s" % (show_sexpr(h), vs))
-        if not isinstance(s[1], str):
-            self.err("unsupported const-array domain %s" % show_sexpr(h[2][1]))
-        return self.canon.mk("opaque:const-array", (s[1],), [v]), s
-
-    def num(self, v, w):
-        if w <= 0:
-            self.err("numeral of width 0")
-        return self.canon.mk("num", (v % (1 << w), w), ()), "bv%d" % w
-
-    def indexed(self, h, args):
-        name = h[1]
-        try:
-            idx = [int(x) for x in h[2:]]
-        except ValueError:
-            self.err("unsupported indexed operator %s" % show_sexpr(h))
-        if len(args) != 1:
-            self.err("%s with %d arguments" % (show_sexpr(h), len(args)))
-        ((a, s),) = args
-        w = width(s) if isinstance(s, str) else None
-        if name == "extract" and len(idx) == 2:
-            hi, lo = idx
-            if w is None or not (lo <= hi < w):
-                self.err("ill-sorted %s" % show_sexpr(h))
-            return self.canon.mk("extract", (hi, lo), [a]), "bv%d" % (hi - lo + 1)
-        if name in ("zero_extend", "sign_extend") and len(idx) == 1:
-            if w is None:
-                self.err("cannot infer the width under %s" % show_sexpr(h))
-            target = w + idx[0]
-            return self.canon.mk(name, (target,), [a]), "bv%d" % target
-        self.err("unsupported indexed operator %s" % show_sexpr(h))
-
-    def app(self, h, args):
-        ids = [a for a, _ in args]
-        sorts = [s for _, s in args]
-        if h == "select" and len(args) == 2:
-            s = sorts[0]
-            r = s[2] if isinstance(s, tuple) else "?"
-            return self.canon.mk("opaque:select", (), ids), r
-        if h == "store" and len(args) == 3:
-            return self.canon.mk("opaque:store", (), ids), sorts[0]
-        info = OPS.get(h)
-        if info is None or info[2] == "leaf":
-            # a foreign operator: a function symbol of that name; it matches
-            # a log node of the same opaque name only
-            return self.canon.mk("opaque:" + h, (), ids), "?"
-        lo, hi, shape = info
-        if len(args) < lo or (hi is not None and len(args) > hi):
-            self.err("%s with %d arguments" % (h, len(args)))
-        if shape in ("bool", "eq", "cmp"):
-            return self.canon.mk(h, (), ids), "bool"
-        if shape == "ite":
-            return self.canon.mk(h, (), ids), sorts[1]
-        if shape == "bv":
-            s = next((x for x in sorts if isinstance(x, str) and width(x)), "?")
-            return self.canon.mk(h, (), ids), s
-        if shape == "concat":
-            ws = [width(x) if isinstance(x, str) else None for x in sorts]
-            if None in ws:
-                self.err("cannot infer the width of a concat")
-            return self.canon.mk(h, (), ids), "bv%d" % sum(ws)
-        self.err("unsupported operator %s" % h)
-
-
-def show_sexpr(s):
-    if isinstance(s, list):
-        return "(" + " ".join(show_sexpr(x) for x in s) + ")"
-    return "|%s|" % s if isinstance(s, Quoted) else str(s)
-
-
-# --------------------------------------------------------------------------
 # The checker
 # --------------------------------------------------------------------------
 
@@ -1004,9 +649,9 @@ class Checker:
         if op in ("extract", "zero_extend", "sign_extend"):
             return (op, prm)
         if op.startswith("opaque:"):
-            # the function symbol: name, result sort (and a const-array's
-            # domain); the argument sorts are those of the argument classes
-            return (op, s, prm)
+            # the function symbol: name and result sort; the argument sorts
+            # are those of the argument classes
+            return (op, s)
         return (op,)
 
     def sig(self, n):
@@ -1155,8 +800,6 @@ class Checker:
         self.param[n] = {"atom": s.text, "num": s.val, "extract": (s.hi, s.lo)}.get(op)
         if op in ("zero_extend", "sign_extend"):
             self.param[n] = width(s.sort)
-        if op == CONST_ARRAY:
-            self.param[n] = self.const_array_domain(s)
         self.dargs[n] = s.args
         self.dline[n] = s.line
         if self.trees is not None:
@@ -1168,31 +811,6 @@ class Checker:
         if self.closure:
             self.congruence_add(n)
         self.n["d"] += 1
-
-    def const_array_domain(self, s):
-        """The domain sort D of a const-array node (Expr's CONST_ARRAY: the
-        domain sort, imported as an atom of sort other named by its printed
-        form, bv(N), then the value). The node stays a foreign operator,
-        but one indexed by D: D is in its signature and in its canonical
-        term, and its sort argument is not. Sound because every step the
-        checker accepts holds for any function const-array_D(x, v), in
-        particular for one that ignores x and returns the array of v over
-        D; so the sort atom's class, or a patch of it, decides nothing."""
-        if len(s.args) == 2:
-            k = s.args[0]
-            if self.op[k] == "atom" and self.sort[k] == "other":
-                m = re.fullmatch(r"bv\((\d+)\)", str(self.param[k]))
-                if m and int(m.group(1)) > 0:
-                    return "bv" + m.group(1)
-        self.fail(
-            "d.const-array",
-            "const-array needs a bit-vector domain sort atom bv(N) and a "
-            "value: arguments %s"
-            % " ".join(
-                "%s(%s)" % (self.op[a], self.param.get(a) or self.sort[a])
-                for a in s.args
-            ),
-        )
 
     def check_sort(self, s, op):
         srt = s.sort
@@ -2674,151 +2292,6 @@ RULE_TABLE = {}
 
 
 # --------------------------------------------------------------------------
-# Binding: the log's roots against the dumps
-# --------------------------------------------------------------------------
-
-
-def raw_dag(chk, raw, roots, args_of, nary):
-    """The terms of roots (through args_of: d or current arguments) as the
-    solver holds them: interned in raw (hash-consed modulo the presentation
-    identities, as z3's terms are), with the chains ExprToZ writes for
-    concat and, unless nary, for n-ary bit-vector operators. Each log node is
-    visited once."""
-    memo = {}
-    stack = list(roots)
-    open_ = set()  # nodes whose arguments are being visited
-    while stack:
-        m = stack[-1]
-        if m in memo:
-            stack.pop()
-            continue
-        args = args_of(m)
-        todo = [a for a in args if a not in memo]
-        if todo:
-            if m in open_:
-                raise Reject(
-                    "q.cycle",
-                    "node %d contains itself through its current arguments" % m,
-                )
-            open_.add(m)
-            stack.extend(todo)
-            continue
-        stack.pop()
-        open_.discard(m)
-        op, srt, prm = chk.op[m], chk.sort[m], chk.param[m]
-        kids = [memo[a] for a in args]
-        if op == "atom":
-            memo[m] = raw.mk("atom", (prm, srt), ())
-        elif op == "num":
-            w = width(srt)
-            memo[m] = raw.mk("num", (prm % (1 << w), w), ())
-        elif op == "extract":
-            memo[m] = raw.mk(op, prm, kids)
-        elif op in ("zero_extend", "sign_extend"):
-            memo[m] = raw.mk(op, (prm,), kids)
-        elif op == CONST_ARRAY:
-            # indexed by its domain, the sort argument dropped (Dump's
-            # (as const ...) term; Checker.const_array_domain)
-            memo[m] = raw.mk(op, (prm,), kids[1:])
-        elif len(kids) > 2 and (op == "concat" or (op in NARY_BV and not nary)):
-            c = kids[-1]
-            for k in reversed(kids[:-1]):
-                c = raw.mk(op, (), [k, c])
-            memo[m] = c
-        else:
-            memo[m] = raw.mk(op, (), kids)
-    return [memo[r] for r in roots]
-
-
-def printed_terms(raw, roots, canon):
-    """The terms z3's printer writes for the conjunction of roots (raw ids),
-    interned in canon. The printed term is ExprOpBool's land of the roots:
-    true dropped, a false root is the whole term, two equal roots are one,
-    otherwise one root or the `and` of all. Its sharing is counted in raw
-    (an argument occurrence per parent, each parent once). An argument of an
-    associative operator is written into its parent's argument list when it
-    has the same operator and occurs once (z3's pp.flat_assoc, shared_occs);
-    every other node is a term of its own. A spliced node has one parent, so
-    the walk is linear in the size of raw."""
-    top = [r for r in roots if raw.nodes[r][0] != "true"]
-    if any(raw.nodes[r][0] == "false" for r in top):
-        top = [next(r for r in top if raw.nodes[r][0] == "false")]
-    elif len(top) == 2 and top[0] == top[1]:
-        top = top[:1]
-    occ = {}
-    parent_op = {}
-    for r in top:
-        occ[r] = occ.get(r, 0) + (1 if len(top) > 1 else 0)
-        parent_op[r] = "and" if len(top) > 1 else None
-    seen = set()
-    todo = list(top)
-    while todo:
-        c = todo.pop()
-        if c in seen:
-            continue
-        seen.add(c)
-        op, _, args = raw.nodes[c]
-        for a in args:
-            occ[a] = occ.get(a, 0) + 1
-            parent_op[a] = op
-            todo.append(a)
-
-    def spliced(a):
-        op = raw.nodes[a][0]
-        return op in ASSOC and occ[a] == 1 and parent_op[a] == op
-
-    final = {}
-    for c in range(len(raw.nodes)):  # ids grow along edges: arguments first
-        if c not in seen or spliced(c):
-            continue
-        op, params, args = raw.nodes[c]
-        out, st = [], list(reversed(args))
-        while st:
-            a = st.pop()
-            if spliced(a):
-                st.extend(reversed(raw.nodes[a][2]))
-            else:
-                out.append(final[a])
-        final[c] = canon.mk(op, params, out)
-    out, st = [], list(reversed(top))
-    while st:
-        a = st.pop()
-        if spliced(a):
-            st.extend(reversed(raw.nodes[a][2]))
-        else:
-            out.append(final[a])
-    return out
-
-
-def bind(chk, canon, dump, roots, args_of, kind, side, nary):
-    for i, r in enumerate(roots):
-        if chk.sort[r] != "bool":
-            raise Reject(
-                "q.not-bool",
-                "%s root %d (node %d) is %s, not an "
-                "assertion" % (side, i, r, chk.sort[r]),
-            )
-    raw = Canon()
-    terms = printed_terms(raw, raw_dag(chk, raw, roots, args_of, nary), canon)
-    mine = canon.conjuncts(terms)
-    theirs = canon.conjuncts(dump.asserts)
-    if mine == theirs:
-        return
-    detail = []
-    for c in sorted(mine - theirs)[:3]:
-        detail.append("only in the log: " + canon.show(c))
-    for c in sorted(theirs - mine)[:3]:
-        detail.append("only in the dump: " + canon.show(c))
-    raise Reject(
-        kind,
-        "the %s roots of q are not the %s query (%d "
-        "conjuncts in the log, %d in the dump, %d in common)"
-        % (side, side, len(mine), len(theirs), len(mine & theirs)),
-        detail,
-    )
-
-
-# --------------------------------------------------------------------------
 # The term format (docs/design/ArenaFormat.md): its reader and the binding
 # of the log to two term files. With read_json_log's d steps and Checker.do_d
 # (ids, arity, sorts), this is the trust base of the terms binding.
@@ -2988,7 +2461,6 @@ class Trees:
             if op == "atom":
                 self.sorts.setdefault((op, prm, args), set()).add(srt)
             elif op.startswith("opaque:"):
-                # a const-array's domain is a function of its arguments
                 self.sorts.setdefault((op, None, args), set()).add(srt)
                 sig = (op, tuple(fchk.sort[a] for a in fchk.dargs[n]))
                 self.results.setdefault(sig, set()).add(srt)
@@ -3098,7 +2570,33 @@ def check_input_hash(args, meta, data):
         )
 
 
+class Usage(Exception):
+    """A usage error (exit status 2), such as a file that is not a term
+    file."""
+
+
+def read_term_file(path, flag):
+    """The bytes of a term file; a file of another format (an SMT-LIB dump)
+    is a usage error: the checker reads the term format only."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if not is_terms(data):
+        raise Usage(
+            "%s %s is not a term file (no 'sea-terms 1' header): the checker "
+            "reads only the arena term format (docs/design/ArenaFormat.md), "
+            "not SMT-LIB; write the files with sea-rewrite-bench "
+            "--arena-dumps=terms or sea-vc --x-arena-dumps=terms" % (flag, path)
+        )
+    return data
+
+
 def check(args):
+    terms = None  # the term files: (bytes of input, bytes of output)
+    if not args.unbound:
+        terms = (
+            read_term_file(args.input, "--input"),
+            read_term_file(args.output, "--output"),
+        )
     meta = {}
     with open(args.log) as f:
         for _ in read_json_log(f, meta):
@@ -3110,20 +2608,6 @@ def check(args):
     if args.rules:
         chk.premise_defs = premise_defs
         chk.machine = machine
-    terms = None  # the term files: (bytes of input, bytes of output)
-    if not args.unbound:
-        with open(args.input, "rb") as f:
-            din = f.read()
-        with open(args.output, "rb") as f:
-            doubt = f.read()
-        kinds = [is_terms(d) for d in (din, doubt)]
-        if kinds[0] != kinds[1]:
-            raise Reject(
-                "terms.format",
-                "one of --input / --output is a term file, the other is not",
-            )
-        if kinds[0]:
-            terms = (din, doubt)
     if terms is not None:
         # both files first: their trees fix the sorts of the log's foreign
         # nodes and atoms (Trees.fix_sort)
@@ -3152,56 +2636,33 @@ def check(args):
     with open(args.log) as f:
         chk.run(read_json_log(f))
     q = chk.query
-    bound = None
     if args.unbound:
-        return chk, bound
+        return chk, None
     chk.step = q
-    if terms is not None:
-        try:
-            bind_terms(
-                "q.bind-in",
-                "input",
-                chk,
-                q.ins,
-                lambda m: chk.dargs[m],
-                trees,
-                ichk,
-                iroots,
-            )
-            bind_terms(
-                "q.bind-out",
-                "output",
-                chk,
-                q.outs,
-                lambda m: chk.cur[m],
-                trees,
-                ochk,
-                oroots,
-            )
-        except Reject as r:
-            chk.fail(r.kind, r.msg, r.detail)
-        return chk, (args.input, args.output, "terms")
-    canon = Canon()
-    din = Dump(canon, din.decode(), "input.parse")
-    doubt = Dump(canon, doubt.decode(), "output.parse")
     try:
-        nary = args.nary_sums
-        bind(chk, canon, din, q.ins, lambda m: chk.dargs[m], "q.bind-in", "input", nary)
-        bind(
+        bind_terms(
+            "q.bind-in",
+            "input",
             chk,
-            canon,
-            doubt,
-            q.outs,
-            lambda m: chk.cur[m],
+            q.ins,
+            lambda m: chk.dargs[m],
+            trees,
+            ichk,
+            iroots,
+        )
+        bind_terms(
             "q.bind-out",
             "output",
-            nary,
+            chk,
+            q.outs,
+            lambda m: chk.cur[m],
+            trees,
+            ochk,
+            oroots,
         )
     except Reject as r:
-        if r.kind.startswith("q."):
-            chk.fail(r.kind, r.msg, r.detail)
-        raise
-    return chk, (args.input, args.output, "smt2")
+        chk.fail(r.kind, r.msg, r.detail)
+    return chk, (args.input, args.output)
 
 
 def main(argv=None):
@@ -3209,8 +2670,8 @@ def main(argv=None):
         description="Forward checker of arena certificate logs (--agent: the guide)."
     )
     ap.add_argument("log", nargs="?")
-    ap.add_argument("--input", help="the input query (SMT-LIB dump)")
-    ap.add_argument("--output", help="the output query (SMT-LIB dump)")
+    ap.add_argument("--input", help="the input term file")
+    ap.add_argument("--output", help="the output term file")
     ap.add_argument(
         "--unbound", action="store_true", help="check the log alone (verdict partial)"
     )
@@ -3221,11 +2682,6 @@ def main(argv=None):
         metavar="RULE",
         help="trust e steps with this label "
         "when no rule class checks them (repeatable)",
-    )
-    ap.add_argument(
-        "--nary-sums",
-        action="store_true",
-        help="the dumps were written with sea-vc --solver-nary-sums",
     )
     ap.add_argument(
         "--rules",
@@ -3261,7 +2717,7 @@ def main(argv=None):
         return 2
     try:
         chk, bound = check(a)
-    except OSError as e:
+    except (OSError, Usage) as e:
         print("arena-check: %s" % e, file=sys.stderr)
         return 2
     except Reject as r:
@@ -3305,8 +2761,8 @@ def main(argv=None):
         % (" ".join("%s:%s%s" % (k, nm, list(ns)) for k, nm, ns in prem) or "none")
     )
     if bound:
-        print("binding: %s" % bound[2])
-        print("bound: input=%s output=%s" % bound[:2])
+        print("binding: terms")
+        print("bound: input=%s output=%s" % bound)
         print("claim: input <=> output%s" % (" under the premises" if prem else ""))
     else:
         print("bound: no")
@@ -3315,8 +2771,8 @@ def main(argv=None):
 
 
 def run_with_stack(fn):
-    """Runs fn in a thread with a large stack (the SMT-LIB reader recurses
-    on term depth). Its exit status: fn's result; argparse's own (2 for a
+    """Runs fn in a thread with a large stack (some rule classes recurse on
+    term depth). Its exit status: fn's result; argparse's own (2 for a
     usage error, 0 for -h); 1 for any other exception, reported as an
     internal error (a checker bug or exhausted resources: never an ok)."""
     sys.setrecursionlimit(1 << 20)

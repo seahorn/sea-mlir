@@ -10,7 +10,7 @@ RUN: rm -rf %t && mkdir -p %t
 DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
 DEFINE: %{mut} = %python %S/Inputs/arena-mutate-facts.py
 DEFINE: %{bench} = sea-rewrite-bench --arena
-DEFINE: %{files} = --input %t/lin.in.smt2 --output %t/lin.out.smt2
+DEFINE: %{files} = --input %t/lin.in.terms --output %t/lin.out.terms
 
 RUN: echo '(declare-const c Bool)' > %t/lin.smt2
 RUN: echo '(declare-const d Bool)' >> %t/lin.smt2
@@ -42,7 +42,7 @@ RUN: %{bench} %t/lin.smt2 --congruence --arena-log=%t/cg | FileCheck %s --check-
 CONG: arena.verdict: ac-order
 CONG: arena.rule: cmp.ite-push 3
 CONG: arena.base-rule: cmp.congruence 1
-RUN: %{chk} %t/cg.log --input %t/cg.in.smt2 --output %t/cg.out.smt2 --rules %t/cg.rules.json | FileCheck %s --check-prefix=CGOK
+RUN: %{chk} %t/cg.log --input %t/cg.in.terms --output %t/cg.out.terms --rules %t/cg.rules.json | FileCheck %s --check-prefix=CGOK
 CGOK: f=5
 CGOK: verdict: ok
 RUN: grep -c '"rule":"cmp.congruence"' %t/cg.log | FileCheck %s --check-prefix=ONE
@@ -54,7 +54,7 @@ ONE: 1
 RUN: %{bench} %t/lin.smt2 --congruence --arena-policy=dag --arena-check-gain --arena-log=%t/dag | FileCheck %s --check-prefix=DAG
 DAG: arena.rule: cmp.ite-push {{[1-9][0-9]*}}
 DAG: arena.estimate: cmp.ite-push estimated={{[1-9][0-9]*}} bound=0 fallback=0
-RUN: %{chk} %t/dag.log --input %t/dag.in.smt2 --output %t/dag.out.smt2 --rules %t/dag.rules.json --require-proved | FileCheck %s --check-prefix=CGOK
+RUN: %{chk} %t/dag.log --input %t/dag.in.terms --output %t/dag.out.terms --rules %t/dag.rules.json --require-proved | FileCheck %s --check-prefix=CGOK
 
 // a fact with a wrong constant: its class and its program reject it
 RUN: %{mut} %t/lin.log diff-int > %t/m-int.log
@@ -117,7 +117,7 @@ RUN: echo '(assert (= (bvadd t y) (bvadd s y)))' >> %t/again.smt2
 RUN: echo '(assert (= (bvadd t z) (bvadd s z)))' >> %t/again.smt2
 RUN: %{bench} %t/again.smt2 --arena-log=%t/again | FileCheck %s --check-prefix=AGAIN
 AGAIN: arena.rule: cmp.ite-push {{[1-9][0-9]*}}
-RUN: %{chk} %t/again.log --input %t/again.in.smt2 --output %t/again.out.smt2 --rules %t/again.rules.json --require-proved | FileCheck %s --check-prefix=AGAINOK
+RUN: %{chk} %t/again.log --input %t/again.in.terms --output %t/again.out.terms --rules %t/again.rules.json --require-proved | FileCheck %s --check-prefix=AGAINOK
 AGAINOK: verdict: ok
 
 // the same property on a written log, checked alone: 8 = x + 5 is decided
