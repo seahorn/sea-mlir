@@ -1,0 +1,10 @@
+sea-lcssa (include/sea/Transforms/Lcssa.h) on random CFGs with values
+(unittests/Lcssa): loop-closed form by a check independent of the pass,
+a verified program, the same interpreter runs (status and prints) on the
+same inputs before and after, and the same output on a second run.
+
+RUN: sea-lcssa-test | FileCheck %s
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

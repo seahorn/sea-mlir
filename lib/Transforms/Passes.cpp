@@ -137,6 +137,7 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/AssumeFold.h"
+#include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
 
@@ -361,6 +362,7 @@ void registerPasses() {
   registerPass([] { return createPrintWeakenPass(); });
   registerPass([] { return createTestInsertPrintsPass(); });
   registerPass([] { return createPrintWtoPass(); });
+  registerPass([] { return createLcssaPass(); });
   PassPipelineRegistration<VCLowerOptions>(
       "sea-vc-lower",
       "The lowering sea-vc --lower runs on a placed program (abstract "

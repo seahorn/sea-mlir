@@ -38,6 +38,7 @@ add_mlir_library(SeaTransforms
   EraseMemSsa.cpp
   TestInsertPrints.cpp
   PrintWto.cpp
+  Lcssa.cpp
 
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/sea/Transforms
