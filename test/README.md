@@ -120,8 +120,9 @@ as UNSUPPORTED. A test that needs Yices for one RUN line only uses
 - Deep terms (an ite, store or sum chain as deep as a large VC) run on a
   small fixed stack, so a walk that recurses once per level fails on every
   build, not only under a sanitizer: `sea::test::runOnSmallStack`
-  (`unittests/Common/SmallStack.h`, 512 KiB) in a unit test, `ulimit -s`
-  before the tool's RUN line in a lit test (`VC/deep-cfg.test`).
+  (`unittests/Common/SmallStack.h`, 512 KiB) in a unit test, `sh -c 'ulimit -s N && exec <tool> ...'`
+  in a lit test (`VC/deep-cfg.test`; lit's own `ulimit` builtin fails on
+  macOS: it cannot lower RLIMIT_STACK from Python).
 
 ## SeaHorn parity (not a lit test)
 

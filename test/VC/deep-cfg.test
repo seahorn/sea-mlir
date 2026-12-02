@@ -2,8 +2,9 @@
 // 1 MiB stack: the BMC-form check (verifyBmcForm, a DFS for loops) and the
 // VC walk the blocks without recursing per block.
 RUN: %python %S/Inputs/diamonds.py 5000 > %t.mlir
-RUN: ulimit -s 1024
-RUN: sea-vc %t.mlir --program=p --vcgen-only | FileCheck %s
+// The shell sets the limit: lit's own `ulimit` cannot lower RLIMIT_STACK
+// from Python on macOS (EINVAL).
+RUN: sh -c 'ulimit -s 1024 && exec sea-vc %t.mlir --program=p --vcgen-only' | FileCheck %s
 CHECK: result: none
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
