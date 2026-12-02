@@ -1116,14 +1116,19 @@ class Checker:
             if m in memo:
                 stack.pop()
                 continue
-            c = self.const[self.find(m)]
+            c = class_const(self, m)
             if c is not None:
-                memo[m] = c
+                memo[m] = c[1]
                 stack.pop()
                 continue
             op, args = self.op[m], self.dargs[m]
+            if args and op in OPS:
+                self.sorted_node(m)
             if op == "ite":
-                c = memo.get(args[0], self.const[self.find(args[0])])
+                c = memo.get(args[0])
+                if c is None:
+                    c = class_const(self, args[0])
+                    c = None if c is None else c[1]
                 if c is None:
                     if self.blocked(args[0]):
                         return None
@@ -1160,6 +1165,17 @@ class Checker:
             memo[m] = v
             stack.pop()
         return memo[n]
+
+    def sorted_node(self, m):
+        """Node m's arguments (dargs) have the sorts its operator takes
+        (check_sort): values are computed and compared with their sorts.
+        The d steps check this already; a rule class run on other
+        structures (a view) is checked here."""
+        p = Step("d", self.step.line if self.step else 0)
+        p.sort, p.args = self.sort[m], self.dargs[m]
+        if self.op[m] == "extract":
+            p.hi, p.lo = self.param[m]
+        self.check_sort(p, self.op[m])
 
     def blocked(self, n):
         """n is a leaf without a value: evaluation stops there."""
@@ -1199,6 +1215,9 @@ def check_cong(chk, s, param):
 def check_eval(chk, s, param):
     """Both sides evaluate to one constant (SMT-LIB semantics; numerals are
     their value mod 2^w, so -1 and 255 are one bv8 value)."""
+    why = sides_sorted(chk, s)
+    if why:
+        return why
     va, vb = chk.value(s.a), chk.value(s.b)
     if va is None or vb is None:
         side = s.a if va is None else s.b
@@ -1232,10 +1251,52 @@ def node_width(chk, n):
     return w
 
 
+def class_sort(chk, n):
+    """The sort of n: its d sort if known, else its class's (or None)."""
+    s = chk.sort[n]
+    return s if known(s) else chk.csort[chk.find(n)]
+
+
+def class_const(chk, n):
+    """(sort, value) of the constant of n's class, or None. A constant is
+    read with its sort (bool, or bv<w> with a value below 2^w): 3 of bv8
+    is not 3 of bv16, true is not 1 of bv1. A class whose constant is not
+    of n's sort is e.sort (the log's sort checks keep every class of one
+    sort; a rule class run on other structures reaches this)."""
+    r = chk.find(n)
+    c = chk.const[r]
+    if c is None:
+        return None
+    cs, ns = chk.csort[r], chk.sort[n]
+    if cs is None or (known(ns) and ns != cs) or isinstance(c, bool) != (cs == "bool"):
+        chk.fail(
+            "e.sort",
+            "%s is in a class of the constant %r of sort %s" % (chk.describe(n), c, cs),
+        )
+    return cs, c
+
+
+def sorts_differ(chk, x, y):
+    """Why nodes x and y may not be compared (both sorts known and
+    different), or None."""
+    sx, sy = class_sort(chk, x), class_sort(chk, y)
+    if sx is not None and sy is not None and sx != sy:
+        return "%s and %s are of different sorts" % (chk.describe(x), chk.describe(y))
+    return None
+
+
+def sides_sorted(chk, s):
+    """A rule class step's sides are of one sort: None, else why not (the
+    e step checks the d sorts; this also covers a class run on other
+    structures)."""
+    why = sorts_differ(chk, s.a, s.b)
+    return ["a and b: " + why] if why else None
+
+
 def class_num(chk, n):
     """The numeral value of n's class (an int), or None."""
-    c = chk.const[chk.find(n)]
-    return c if isinstance(c, int) and not isinstance(c, bool) else None
+    c = class_const(chk, n)
+    return c[1] if c is not None and c[0] != "bool" else None
 
 
 def lookup(chk, head, args):
@@ -1582,18 +1643,27 @@ def check_ac(chk, s, op):
     a, b = s.a, s.b
     if chk.op[a] != op:
         return ["a %s is not a %s" % (chk.describe(a), op)]
+    why = sides_sorted(chk, s)
+    if why:
+        return why
     isbool = op in ("and", "or", "xor")
     w = None if isbool else node_width(chk, a)
     if not isbool and w is None:
         return ["a has no width"]
     m = 0 if isbool else (1 << w) - 1
     unit = m if op == "bvand" else AC_UNIT[op]
+    srt = "bool" if isbool else "bv%d" % w
 
     def const(n):
-        c = chk.const[chk.find(n)]
-        if isbool:
-            return c if isinstance(c, bool) else None
-        return c if isinstance(c, int) and not isinstance(c, bool) else None
+        """The constant of a term of op (its sort srt; a term of another
+        sort is e.sort), or None."""
+        ns = class_sort(chk, n)
+        if ns is not None and ns != srt:
+            chk.fail(
+                "e.sort", "%s is a term of %s of sort %s" % (chk.describe(n), op, srt)
+            )
+        c = class_const(chk, n)
+        return None if c is None else c[1]
 
     def flat(n):
         # a node on the path of its own flattening is a cycle in the
@@ -1716,6 +1786,11 @@ def lin_form(chk, n, w, memo):
             continue
         c = class_num(chk, x)
         if c is not None:
+            if node_width(chk, x) != w:
+                chk.fail(
+                    "e.sort",
+                    "%s in a linear form of width %d" % (chk.describe(x), w),
+                )
             memo[x] = ({}, c & m)
             continue
         op, args = chk.op[x], chk.cur[x]
@@ -1871,6 +1946,9 @@ def check_lin(chk, s, param):
     nonzero constant, or every term of l - r has z low zero bits and its
     constant does not), or an equation with the form of l - r up to sign."""
     a, b = s.a, s.b
+    why = sides_sorted(chk, s)
+    if why:
+        return why
     wa = node_width(chk, a)
     if wa is not None:
         memo = {}
@@ -1885,12 +1963,12 @@ def check_lin(chk, s, param):
         return ["a %s is not a bit-vector term or equation" % chk.describe(a)]
     l, r = chk.cur[a]
     w = node_width(chk, l)
-    if w is None:
-        return ["a is not an equation of bit-vectors"]
+    if w is None or node_width(chk, r) != w:
+        return ["a is not an equation of bit-vectors of one width"]
     memo = {}
     da = lin_sub(lin_form(chk, l, w, memo), lin_form(chk, r, w, memo), w)
     m = (1 << w) - 1
-    if chk.op[b] == "=" and node_width(chk, chk.cur[b][0]) == w:
+    if chk.op[b] == "=" and [node_width(chk, x) for x in chk.cur[b]] == [w, w]:
         # b's own equation, also when b's class is a constant already (a
         # node made again with the structure of one that a later step
         # decided: the class reads the decision, b's term does not)
@@ -1899,7 +1977,8 @@ def check_lin(chk, s, param):
         neg = ({cl: (-co) & m for cl, co in db[0].items()}, (-db[1]) & m)
         if (da[0], da[1]) in ((db[0], db[1]), neg):
             return None
-    cb = chk.const[chk.find(b)]
+    cb = class_const(chk, b)
+    cb = None if cb is None else cb[1]
     if cb is True:
         return None if not da[0] and not da[1] else ["b is true, but l - r is not 0"]
     if cb is False:
@@ -1992,6 +2071,9 @@ def segments(chk, n, memo):
 def check_slice(chk, s, param):
     """Bit-vector a and b have one list of segments: concatenations,
     extracts and extensions read as slices of terms and constant bits."""
+    why = sides_sorted(chk, s)
+    if why:
+        return why
     w = node_width(chk, s.a)
     if w is None or node_width(chk, s.b) != w:
         return ["a and b are not bit-vectors of one width"]
@@ -2020,7 +2102,7 @@ def ite_push(chk, a, b, decided, val):
 
     (a condition matched by class), and at a leaf b is in the class of the
     node l = r or r = l, or b is the constant the compare is decided to:
-    true on one class, false on two distinct constants of one kind, or by
+    true on one class, false on two distinct constants of one sort, or by
     a fact the step cites (decided). When b is a constant and the compare
     is not decided, an ite of l or r is split and both arms must decide to
     it. Each identity holds in every interpretation of the atoms and of
@@ -2035,18 +2117,17 @@ def ite_push(chk, a, b, decided, val):
     failed = []
 
     def const(n):
-        return chk.const[find(n)]
+        c = class_const(chk, n)
+        return None if c is None else c[1]
 
     def decide(l, r):
+        why = sorts_differ(chk, l, r)
+        if why:
+            chk.fail("e.sort", "ite-push: a compare of %s" % why)
         if find(l) == find(r):
             return True
-        cl, cr = const(l), const(r)
-        if (
-            cl is not None
-            and cr is not None
-            and isinstance(cl, bool) == isinstance(cr, bool)
-            and cl != cr
-        ):
+        cl, cr = class_const(chk, l), class_const(chk, r)
+        if cl is not None and cr is not None and cl != cr:
             return False
         return decided.get(frozenset((val(l), val(r))))
 
@@ -2120,7 +2201,7 @@ def check_bool(chk, s, param):
     both. Interpreted:
     not and or xor => iff, ite (of any sort: its value is a leaf's class or
     constant), = (bool: iff; otherwise true on one class, false on two
-    distinct constants, else the atom {value, value}), the literals, the
+    distinct constants of one sort, else the atom {value, value}), the literals, the
     constants of classes. Any other Boolean node is an atom (its class),
     and so is every node below depth D (iterative deepening, D = 1..
     BOOL_DEPTH: a common subterm need not be opened). Atoms are independent
@@ -2133,13 +2214,18 @@ def check_bool(chk, s, param):
     failed as a detail line."""
 
     def val(n):
-        c = chk.const[chk.find(n)]
-        return (
-            ("k", c)
-            if c is not None and not isinstance(c, bool)
-            else ("c", chk.find(n))
-        )
+        """A non-Boolean value: ("k", sort, constant) or ("c", class)."""
+        c = class_const(chk, n)
+        return ("k",) + c if c is not None and c[0] != "bool" else ("c", chk.find(n))
 
+    def vsort(v):
+        if isinstance(v, bool):
+            return "bool"
+        return v[1] if v[0] == "k" else chk.csort[v[1]]
+
+    why = sides_sorted(chk, s)
+    if why:
+        return why
     decided = {}  # frozenset of two values -> truth of their compare
     for h in s.hints or ():
         at = chk.atoms.get(h)
@@ -2168,7 +2254,9 @@ def check_bool(chk, s, param):
             if key not in asg_now[0]:
                 raise NeedAtom(key)
             return asg_now[0][key]
-        raise NeedAtom(("k", v[1]))  # a numeral as a truth value: ill-sorted
+        # a numeral as a truth value is ill-sorted; not an atom (no
+        # assignment of atoms would give it a truth value)
+        chk.fail("e.sort", "the numeral %d of sort %s as a truth value" % (v[2], v[1]))
 
     def evb(n, asg, memo):
         return truth(ev(n, asg, memo))
@@ -2177,10 +2265,10 @@ def check_bool(chk, s, param):
         if n in memo:
             return memo[n]
         r = chk.find(n)
-        c = chk.const[r]
+        c = class_const(chk, n)
         op, args = chk.op[n], chk.cur[n]
         if c is not None:
-            v = c if isinstance(c, bool) else ("k", c)
+            v = c[1] if c[0] == "bool" else ("k",) + c
         elif n not in opened:
             if is_bool(n):
                 key = ("n", r)
@@ -2203,6 +2291,12 @@ def check_bool(chk, s, param):
             v = ev(args[1] if evb(args[0], asg, memo) else args[2], asg, memo)
         elif op in ("=", "iff", "distinct"):
             x, y = ev(args[0], asg, memo), ev(args[1], asg, memo)
+            sx, sy = vsort(x), vsort(y)
+            if sx is not None and sy is not None and sx != sy:
+                chk.fail(
+                    "e.sort",
+                    "%s compares values of sorts %s and %s" % (chk.describe(n), sx, sy),
+                )
             if isinstance(x, bool) or isinstance(y, bool):
                 v = truth(x) == truth(y)
             elif x == y:

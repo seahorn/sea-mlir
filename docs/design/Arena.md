@@ -1704,7 +1704,14 @@ A rejected candidate leaves no steps, and node ids in a log may have gaps
 fresh ids only.
 
 The classes (each a decision procedure over the closed union-find and the
-current structure; none trusts the rule):
+current structure; none trusts the rule). Each reads a constant with its
+sort (3 of bv8 is not 3 of bv16, true is not 1 of bv1) and refuses, as
+`e.sort`, sides of two sorts, a compare of values of two sorts, a numeral
+as a truth value and an evaluated node whose arguments have sorts its
+operator does not take. A log's d and e sort checks refuse these first
+(every node of a bound run has a known sort); the classes check them
+again because they also run on other structures (the views of an
+elaborated log):
 
 - `ac(op)`: both sides flattened through op, numerals folded, then op's
   laws: unit, zero, idempotence (and, or, bvand, bvor), pair cancellation
@@ -1721,7 +1728,7 @@ current structure; none trusts the rule):
 - `bool`: first the push check below; else a decision tree over the
   Boolean atoms met while evaluating both
   sides; ite of any sort evaluates to a leaf's class or constant; `=` is
-  true on one class, false on two distinct constants, else an atom keyed
+  true on one class, false on two distinct constants (of one sort), else an atom keyed
   by the unordered pair of values. Nodes deeper than D from a or b are
   atoms (one treatment per node), D = 1..6, at most 4096 assignments per
   depth. Treating a subterm as a free atom loses completeness, never
