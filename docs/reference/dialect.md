@@ -1054,9 +1054,10 @@ and so are those of the block argument a branch passes the memory to
 read what the consumer wrote, a broken Mem-SSA no-clobber claim that
 the replay reports (no-clobber-violated) and a fold would hide.
 
-Folder: an integer load of a `sea.mem.const %v` is %v repeated once per
-cell (a constant for a constant %v; %v itself for one cell; a load of
-several cells of a non-constant %v stays). Only an address-indexed
+Folder: an integer load of a `sea.mem.const %v` of a constant %v is that
+constant repeated once per cell. A non-constant %v stays a load, for one
+cell too: %v may carry a pointer's bits (`sea.addr.to_bits`), and the
+fold would hand them to a `sea.addr.from_bits` of the load. Only an address-indexed
 memory of exact or keyed layout: an abstract load checks memory safety
 (null, freed, out of bounds) and a word-layout load its alignment or
 match, which the interpreter reports and a fold would erase; nor a load

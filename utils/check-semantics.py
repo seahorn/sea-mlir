@@ -22,8 +22,8 @@ z3 computes the expected result with `(simplify ...)` on the SMT-LIB term
   promise holds of them; identities with a nondet operand x (`x & 0`,
   `icmp ult x, 0`, `(x ^ k) ^ k`, ...) fold to the constant or to x that
   z3 proves for every x; a load of a `sea.mem.const` folds to the z3
-  value of its array reads (constant cells), to the cell itself (one cell
-  of a nondet), or stays (several nondet cells, an address result, an
+  value of its array reads (constant cells), or stays (a nondet cell, one
+  or several, an address result, an
   abstract memory, a word layout, `align 4`, a nusw sea.ptr.index address,
   an in-place consumer of the memory before the load).
 Intrinsic ops (min/max, abs, bswap, ctpop, funnel shifts, overflow bits) are
@@ -976,9 +976,9 @@ def check_more_folds(args, tmp, rng, nrandom):
 # Loads of a constant memory (--fold): `sea.load (sea.mem.const v)[a]` of n
 # cells folds to the z3 value of the n array reads, little-endian
 # (concatenation of select((as const ...) v) at a, a + 1, ...; the address
-# wraps), for a constant v of any cell and load width; to v itself for one
-# cell of a nondet v; and stays where the folder must not fold (several
-# cells of a nondet v, an address result, an abstract memory, a word layout,
+# wraps), for a constant v of any cell and load width; and stays where the
+# folder must not fold (a nondet v, one cell or several: a pointer's bits
+# would pass through; an address result, an abstract memory, a word layout,
 # `align 4`, an address from a nusw sea.ptr.index, an in-place store of the
 # sea.mem.const before the load).
 # (cell width, cells, address width, layout, shadow)
@@ -999,7 +999,7 @@ LOAD_SHAPES = [
 def check_load_folds(args, tmp, rng, nrandom):
     """The fold of a load of a sea.mem.const (sea-opt --canonicalize);
     returns (results, mismatches)."""
-    cases = []  # (kind, cw, n, aw, layout, shadow, v, a); kind: c / x / keep
+    cases = []  # (kind, cw, n, aw, layout, shadow, v, a); kind: c / keep
     for cw, n, aw, layout, shadow in LOAD_SHAPES:
         addrs = [0, (1 << aw) - 1, (1 << aw) - n + 1 if n > 1 else 1]
         addrs += [rng.getrandbits(aw) for _ in range(2)]
@@ -1007,9 +1007,7 @@ def check_load_folds(args, tmp, rng, nrandom):
         for a in addrs:
             for v in rng.sample(vals, min(len(vals), 4)):
                 cases.append(("c", cw, n, aw, layout, shadow, v, a))
-            cases.append(
-                ("x" if n == 1 else "keep", cw, n, aw, layout, shadow, None, a)
-            )
+            cases.append(("keep", cw, n, aw, layout, shadow, None, a))
     # must stay: an address result, an abstract memory, a word layout, an
     # `align` promise, a flagged GEP address, an in-place consumer first
     am8 = "!sea.mem<!sea.addr<64>, i8>"
@@ -1130,8 +1128,6 @@ def check_load_folds(args, tmp, rng, nrandom):
             ok = consts.get(g) == parse_z3(out[i])
         elif out[i] != "unsat":
             sys.exit(f"load of a constant memory: z3 refutes case {i}")
-        elif kind == "x":
-            ok = nondets.get(g) == 2000 + i
         else:
             ok = g in loads
         if not ok:
