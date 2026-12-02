@@ -14,6 +14,7 @@ add_mlir_library(SeaInterp
 
   LINK_LIBS PUBLIC
   MLIRSea
+  SeaAnalysis
   MLIRIR
   MLIRAsmParser
   MLIRBytecodeReader

@@ -12,7 +12,10 @@
 // reducible CFG every loop head has a counter argument (0 on entry, + 1
 // on a feedback edge) and a branch in a loop tests its head's counter
 // against a constant in 1..5, so runs go around loops; elsewhere branches
-// read nondet conditions. For each
+// read nondet conditions. Every reachable block also reads an i32 nondet
+// and prints it, and half of the branches in a loop also read a nondet
+// bit (the counter test and the bit), so a run reads sites in loops, in
+// many contexts, and its path depends on them. For each
 // program, sea::formLcssa must:
 //   - leave a verified program;
 //   - leave loop-closed form, by a check independent of the pass: every
@@ -23,13 +26,21 @@
 //     loop whose conditions do not change runs until it), gives the same
 //     status and the same print lines before and after;
 //   - be deterministic: two runs on two parses print the same program.
-// Then, on reducible CFGs, with the nondet conditions replaced by
-// constants (the interpreter does not look up a site in a context yet),
-// for each such program that halts: sea::unrollProgram (bound 6) must
-// leave a verified loop-free program that runs as the original (a
-// counter limit of at most 5 keeps a halting run within 6 executions of
-// each head per entry). Runs that go around a loop must occur. Programs that
-// the passes change must occur. Prints `failures: N`.
+// Then, on reducible CFGs, the differential test of the unroller and the
+// interpreter's contexts (Unroll.md, "Nondet in a loop and replay"): the
+// original program runs on random inputs, one value per (site, context)
+// with the contexts the interpreter tracks by the WTO; for each run that
+// halts, sea::unrollProgram (bound 6) must leave a verified loop-free
+// program that, given exactly the values the original run read, each for
+// its (site, context) and nothing else (a missing one stops the run),
+// reads the same (site, context, value) sequence, prints the same and
+// halts: so every site copy sea-unroll made on the path has the context
+// the interpreter gave the site. A run that executes a head more than 6
+// times in one context (a counter is tested on some paths only) must
+// instead reach a cut: blocked after a prefix of the original's reads.
+// Runs that go around a loop must occur, and so must reads of one site in
+// several contexts. Programs that the passes change must occur. Prints
+// `failures: N`.
 //
 //===----------------------------------------------------------------------===//
 
@@ -45,6 +56,7 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <functional>
@@ -166,15 +178,14 @@ std::string text(const Cfg &g, llvm::function_ref<std::string(unsigned)> body,
 struct Run {
   std::string status;
   std::vector<std::string> prints;
+  /// the nondet reads, `<site>@<ctx>=<value>` (not compared by ==)
+  std::vector<std::string> reads;
   bool operator==(const Run &o) const {
     return status == o.status && prints == o.prints;
   }
 };
 
-Run run(sea::ProgramOp p, unsigned inputs, unsigned n) {
-  sea::InputSource src(sea::InputSource::Missing::Zero);
-  for (unsigned k = 0; k < n; ++k)
-    src.set(100 + k, std::to_string((inputs >> k) & 1));
+Run run(sea::ProgramOp p, sea::NondetSource &src) {
   sea::RunOptions o;
   o.maxSteps = 400;
   sea::RunResult r = sea::interpret(p, src, o);
@@ -182,7 +193,17 @@ Run run(sea::ProgramOp p, unsigned inputs, unsigned n) {
   out.status = sea::stringifyRunStatus(r.status).str();
   for (const sea::PrintRecord &pr : r.prints)
     out.prints.push_back(pr.text);
+  for (const sea::NondetRead &rd : r.reads)
+    out.reads.push_back(std::to_string(rd.site) + "@" + sea::ctxText(rd.ctx) +
+                        "=" + llvm::toString(rd.value, 10, /*Signed=*/false));
   return out;
+}
+
+Run run(sea::ProgramOp p, unsigned inputs, unsigned n) {
+  sea::InputSource src(sea::InputSource::Missing::Zero);
+  for (unsigned k = 0; k < n; ++k)
+    src.set(100 + k, std::to_string((inputs >> k) & 1));
+  return run(p, src);
 }
 
 std::string printed(ModuleOp m) {
@@ -230,7 +251,7 @@ int main() {
   ctx.loadDialect<sea::SeaDialect>();
   std::mt19937 rng(20261202);
   unsigned programs = 0, changed = 0, joins = 0, exitArgs = 0, unrolled = 0,
-           iterated = 0;
+           iterated = 0, contexts = 0, cutRuns = 0;
   for (unsigned t = 0; t < 2000; ++t) {
     Cfg g = randomCfg(rng);
     // dominance on the skeleton
@@ -284,6 +305,8 @@ int main() {
         s += "  %v" + ks + " = sea.add " + pick(before) + ", %k0 : i32\n";
         s +=
             "  sea.print \"p" + ks + "\" " + pick(avail(k, false)) + " : i32\n";
+        s += "  %n" + ks + " = sea.nondet \"n\" [" + std::to_string(200 + k) +
+             "] : i32\n  sea.print \"n" + ks + "\" %n" + ks + " : i32\n";
       }
       return s;
     };
@@ -295,8 +318,11 @@ int main() {
     Hooks hooks;
     bool counters = !swto.isIrreducible() && swto.numComponents();
     std::vector<unsigned> limit(g.n);
-    for (unsigned k = 0; k < g.n; ++k)
+    std::vector<bool> withBit(g.n);
+    for (unsigned k = 0; k < g.n; ++k) {
       limit[k] = 1 + rng() % 5;
+      withBit[k] = rng() % 2;
+    }
     auto headOf = [&](unsigned k) -> std::optional<unsigned> {
       if (!swto.contains(blocks[k]))
         return std::nullopt;
@@ -320,9 +346,17 @@ int main() {
         if (!h)
           return base(k);
         std::string ks = std::to_string(k);
-        return "  %t" + ks + " = sea.const " + std::to_string(limit[k]) +
-               " : i32\n  %c" + ks + " = sea.icmp ult, %ctr" +
-               std::to_string(*h) + ", %t" + ks + " : i32\n";
+        std::string cmp = "  %t" + ks + " = sea.const " +
+                          std::to_string(limit[k]) + " : i32\n  %" +
+                          (withBit[k] ? "u" : "c") + ks +
+                          " = sea.icmp ult, %ctr" + std::to_string(*h) +
+                          ", %t" + ks + " : i32\n";
+        if (!withBit[k])
+          return cmp;
+        // the counter test and a nondet bit of the iteration
+        return cmp + "  %r" + ks + " = sea.nondet \"r\" [" +
+               std::to_string(300 + k) + "] : i1\n  %c" + ks + " = sea.and %u" +
+               ks + ", %r" + ks + " : i1\n";
       };
       hooks.tail = [&](unsigned k) {
         std::string s;
@@ -388,28 +422,35 @@ int main() {
 
     if (sea::Wto(p.getBody()).isIrreducible())
       continue;
-    // the interpreter does not look up a site in a context yet (Unroll.md
-    // step 4): the conditions become constants, one program per input
+    // the differential test: the original on random inputs, then the
+    // unrolled program on exactly the values it read, by (site, context)
     for (unsigned in = 0; in < std::min(nInputs, 4u); ++in) {
-      unsigned bits = in * 2654435761u >> 4;
-      std::string fixed = src;
-      for (unsigned k = 0; k < g.n; ++k) {
-        std::string nd = "sea.nondet \"c\" [" + std::to_string(100 + k) + "]";
-        size_t at = fixed.find(nd);
-        if (at != std::string::npos)
-          fixed.replace(at, nd.size(),
-                        "sea.const " + std::to_string((bits >> k) & 1));
-      }
-      OwningOpRef<ModuleOp> fm = parseSourceString<ModuleOp>(fixed, &ctx);
-      if (!fm) {
-        llvm::errs() << "FAIL: parse\n" << fixed;
-        return 1;
-      }
+      OwningOpRef<ModuleOp> fm = parseSourceString<ModuleOp>(src, &ctx);
       sea::ProgramOp fp = *fm->getOps<sea::ProgramOp>().begin();
-      Run orig = run(fp, 0, 0);
+      sea::InputSource random(sea::InputSource::Missing::Random, t * 16 + in);
+      Run orig = run(fp, random);
       if (orig.status != "halted")
         continue;
-      std::string fctxt = "\n" + fixed;
+      sea::InputSource given(sea::InputSource::Missing::Error);
+      std::set<std::string> sitesInCtx;
+      // the run executes some head more than 6 times in a context (every
+      // reachable block reads a site, so the reads show it): the unrolled
+      // program reaches a cut there
+      bool beyond = false;
+      for (const std::string &rd : orig.reads) {
+        StringRef k(rd);
+        auto [key, value] = k.split('=');
+        auto [site, c] = key.split('@');
+        uint64_t sn = 0;
+        (void)site.getAsInteger(10, sn);
+        given.set(sn, c == "[]" ? "" : c.str(), value.str());
+        if (c != "[]" && !sitesInCtx.insert(site.str()).second)
+          ++contexts; // a site read again, in another context
+        SmallVector<int64_t, 4> es;
+        (void)sea::parseCtxText(c, es);
+        beyond |= llvm::any_of(es, [](int64_t e) { return e >= 6; });
+      }
+      std::string fctxt = "\n" + src;
       if (failed(sea::formLcssa(fp)))
         continue; // checked above
       FailureOr<sea::UnrollCounts> u = sea::unrollProgram(fp, 6);
@@ -428,17 +469,39 @@ int main() {
             "verifier after unroll" << fctxt << printed(*fm));
       CHECK(sea::Wto(fp.getBody()).numComponents() == 0,
             "a loop after unroll" << fctxt);
-      CHECK(run(fp, 0, 0) == orig,
-            "unrolled run differs" << fctxt << printed(*fm));
+      Run unr = run(fp, given);
+      if (beyond) {
+        // the cut: blocked, after a prefix of the original run
+        ++cutRuns;
+        CHECK(unr.status == "assume-blocked" &&
+                  unr.reads.size() < orig.reads.size() &&
+                  std::equal(unr.reads.begin(), unr.reads.end(),
+                             orig.reads.begin()),
+              "a run beyond the bound does not end at a cut after a prefix "
+              "of the original, inputs "
+                  << in << ": original " << llvm::join(orig.reads, " ")
+                  << "; unrolled " << llvm::join(unr.reads, " ") << " ("
+                  << unr.status << ")" << fctxt << printed(*fm));
+        continue;
+      }
+      CHECK(unr == orig,
+            "unrolled run differs, inputs " << in << fctxt << printed(*fm));
+      CHECK(unr.reads == orig.reads,
+            "unrolled run reads other (site, context) pairs, inputs "
+                << in << ": original " << llvm::join(orig.reads, " ")
+                << "; unrolled " << llvm::join(unr.reads, " ") << " ("
+                << unr.status << ")" << fctxt << printed(*fm));
     }
   }
   CHECK(changed > 200, "too few programs changed");
   CHECK(joins > 20, "too few join arguments");
   CHECK(unrolled > 200, "too few programs unrolled");
   CHECK(iterated > 100, "too few unrolled runs that iterate a loop");
+  CHECK(contexts > 100, "too few sites read in several contexts");
   llvm::outs() << "programs: " << programs << "\nchanged: " << changed
                << "\nexit-args: " << exitArgs << "\njoin-args: " << joins
                << "\nunrolled: " << unrolled << "\niterated: " << iterated
+               << "\ncontexts: " << contexts << "\ncut-runs: " << cutRuns
                << "\nfailures: " << failures << "\n";
   return failures != 0;
 }

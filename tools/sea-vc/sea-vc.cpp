@@ -2619,9 +2619,10 @@ INPUT FORM (checked; anything else is an error, never approximated):
   feedback edge past k goes to a cut (sea.unreachable): the answer holds
   for executions within the bound only (the cut check, exit status 9, is
   not implemented yet); an irreducible CFG is error unroll.irreducible.
-  Line: unroll: bound=<k> copies=<n> cuts=<m> loops=<l>. A sat of an
-  unrolled program with a site in a loop does not replay yet
-  (vc.replay-impossible, interp.site-context). docs/design/Unroll.md.
+  Line: unroll: bound=<k> copies=<n> cuts=<m> loops=<l>. A sat replays
+  with one value per (site, context); --replay-original runs the program
+  with its loops, the interpreter giving each site the context sea-unroll
+  gives its copy. docs/design/Unroll.md.
   sea.box.all (a claim over a box of 1-2 i64 indices, docs/design/BoxAll.md)
   needs --lower: sea-lower-box-all replaces it by its body at one
   arbitrary index (nondet box.all.<tag>.<d>, assume t <u trip count; a box
@@ -4682,8 +4683,7 @@ object base is obj.<segment name>: obj.<kind>.<site or name>,
 obj.nondet.<site> for a ptr.nondet, and obj.null (size 0, address 0) for
 sea.ptr.null (docs/design/SeaM-null.md). A site with a context (an
 unrolled copy, `[7] ctx [3, 0]`) appends the entries: nd.7.3.0,
-obj.stack.7.3.0; its sat answers do not replay yet (vc.replay-impossible,
-interp.site-context).
+obj.stack.7.3.0; the replay's nondet: / memread: lines add ctx=[3,0].
 
 MEMORY: array encoding (single-cell load and store, address ops; memset,
 memmove and memhavoc with a constant length become store chains; a
@@ -5993,10 +5993,19 @@ int main(int argc, char **argv) {
   // module order, first, at the seaimp level (Unroll.md, "Where it runs"):
   // seaimp variables are not SSA values, so sea-lower-seaimp (Mem2Reg)
   // builds their joins on the loop-free result
+  // --replay-original with --unroll: the original is the program with its
+  // loops (the interpreter runs it with the contexts sea-unroll gives the
+  // copies), its asserts tagged first so that the copies keep the ids
+  OwningOpRef<ModuleOp> loopedOriginal;
   if (unrollBound.getNumOccurrences()) {
     if (!lower)
       return fail("--unroll needs --lower (the unrolled program is not in "
                   "BMC form)");
+    if (replayOriginalOpt) {
+      for (auto p : module->getOps<sea::ProgramOp>())
+        sea::tagAsserts(p);
+      loopedOriginal = module->clone();
+    }
     PassManager pm(&context, sea::ProgramOp::getOperationName());
     pm.addPass(sea::createLcssaPass());
     pm.addPass(sea::createUnrollPass(unrollBound));
@@ -6515,7 +6524,19 @@ int main(int argc, char **argv) {
   // abstractly)
   // (each assert tagged with its id first, in both copies: tagAsserts)
   OwningOpRef<ModuleOp> originalModule;
-  if (replayOriginalOpt) {
+  if (replayOriginalOpt && loopedOriginal) {
+    // the steps above that the interpreter needs, on the program with
+    // loops: seaimp lowered (Mem2Reg builds the joins at the loop heads;
+    // the nondet of a variable read before any set is in the entry block,
+    // as in the unrolled program), and --ptr-int-idiom
+    PassManager pm(&context);
+    pm.nest<sea::ProgramOp>().addPass(sea::createLowerSeaImpPass());
+    if (ptrIntIdiom)
+      pm.nest<sea::ProgramOp>().addPass(sea::createPtrIntIdiomPass());
+    if (failed(configurePM(pm)) || failed(pm.run(*loopedOriginal)))
+      return 1;
+    originalModule = std::move(loopedOriginal);
+  } else if (replayOriginalOpt) {
     for (auto p : module->getOps<sea::ProgramOp>())
       sea::tagAsserts(p);
     originalModule = module->clone();
@@ -10424,12 +10445,17 @@ int main(int argc, char **argv) {
     }
     for (const sea::CellRead &cr : replay.run.cellReads) {
       sea::out::Record rec("memread");
-      rec.num("site", sea::memSiteOf(cr.siteOp))
-          .integer("addr", cr.addr)
+      rec.num("site", sea::memSiteOf(cr.siteOp));
+      if (!cr.ctx.empty())
+        rec.str("ctx", sea::ctxText(cr.ctx));
+      rec.integer("addr", cr.addr)
           .num("width", cr.value.getBitWidth())
           .integer("value", cr.value);
       raw_string_ostream os(rec.text);
-      os << "memread: site=" << sea::memSiteOf(cr.siteOp) << " addr=";
+      os << "memread: site=" << sea::memSiteOf(cr.siteOp);
+      if (!cr.ctx.empty())
+        os << " ctx=" << sea::ctxText(cr.ctx);
+      os << " addr=";
       cr.addr.print(os, /*isSigned=*/false);
       os << " width=" << cr.value.getBitWidth() << " value=";
       cr.value.print(os, /*isSigned=*/false);
@@ -10442,13 +10468,18 @@ int main(int argc, char **argv) {
     }
     for (sea::NondetRead &rd : replay.run.reads) {
       sea::out::Record rec("nondet");
-      rec.num("site", rd.site)
-          .str("callee", rd.callee)
+      rec.num("site", rd.site);
+      if (!rd.ctx.empty())
+        rec.str("ctx", sea::ctxText(rd.ctx));
+      rec.str("callee", rd.callee)
           .num("width", rd.value.getBitWidth())
           .integer("value", rd.value);
       raw_string_ostream os(rec.text);
-      os << "nondet: site=" << rd.site << " callee=" << rd.callee
-         << " width=" << rd.value.getBitWidth() << " value=";
+      os << "nondet: site=" << rd.site;
+      if (!rd.ctx.empty())
+        os << " ctx=" << sea::ctxText(rd.ctx);
+      os << " callee=" << rd.callee << " width=" << rd.value.getBitWidth()
+         << " value=";
       rd.value.print(os, /*isSigned=*/false);
       gOut->emit(rec);
     }
@@ -10778,7 +10809,8 @@ int main(int argc, char **argv) {
       for (const sea::NondetRead &rd : replay.run.reads) {
         llvm::SmallString<32> text;
         rd.value.toStringUnsigned(text);
-        inputs.set(rd.site, std::string(text));
+        inputs.set(rd.site, rd.ctx.empty() ? "" : sea::ctxText(rd.ctx),
+                   std::string(text));
       }
       sea::RunOptions absOptions;
       absOptions.addr0IsNull = addr0IsNull;

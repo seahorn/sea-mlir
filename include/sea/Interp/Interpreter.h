@@ -18,6 +18,10 @@
 // errors). Pointers have no address: ptr.to_int, ptr.from_int of a non-zero
 // value, and reading a pointer cell as an integer stop the run.
 //
+// Loops run with contexts (docs/design/Unroll.md): a site in a loop is
+// asked for its value by (site, context), the context being the iteration
+// indices of its enclosing WTO components, as sea-unroll names its copies.
+//
 // Front-end promises are warnings, never stops. A sea.ptr.index whose
 // no-wrap promise breaks is poison in LLVM, UB only when it is used: the
 // interpreter follows LLVM poison (every value op passes its operands'
@@ -31,6 +35,7 @@
 #ifndef SEA_INTERP_INTERPRETER_H
 #define SEA_INTERP_INTERPRETER_H
 
+#include "sea/Analysis/Wto.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Support/Output.h"
 
@@ -41,33 +46,43 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <random>
 #include <string>
 
 namespace sea {
 
-/// Supplies the value of each executed sea.nondet.
+/// The context of a site's execution (docs/design/Unroll.md, "Names"): the
+/// iteration indices of its enclosing loops, outermost first. A site op of
+/// an unrolled copy carries it (`ctx [3, 0]`); a site in a loop of the
+/// program the interpreter runs gets it at run time (Interpreter.cpp,
+/// "Contexts"). Empty outside loops.
+using SiteCtx = llvm::ArrayRef<int64_t>;
+
+/// Supplies the value of each executed sea.nondet. A site has one value per
+/// (site, context) (Unroll.md, "Nondet in a loop and replay").
 class NondetSource {
 public:
   virtual ~NondetSource();
-  /// Returns the value for `op` (of the op's width) and sets `origin` to a
-  /// short name of where it came from, or fails with a message in `error`.
-  virtual mlir::FailureOr<llvm::APInt> get(NondetOp op, std::string &origin,
-                                           std::string &error) = 0;
+  /// Returns the value for `op` executed in context `ctx` (of the op's
+  /// width) and sets `origin` to a short name of where it came from, or
+  /// fails with a message in `error`.
+  virtual mlir::FailureOr<llvm::APInt>
+  get(NondetOp op, SiteCtx ctx, std::string &origin, std::string &error) = 0;
   /// The nondet bit-vector of a sea.struct.nondet (of op.getBitsWidth()
   /// bits). Sources that only see programs without structs (a VC model)
   /// fail.
   virtual mlir::FailureOr<llvm::APInt>
-  get(StructNondetOp op, std::string &origin, std::string &error);
+  get(StructNondetOp op, SiteCtx ctx, std::string &origin, std::string &error);
 
   /// Returns the value of the cell at `addr` in the memory created by
-  /// `siteOp` (a sea.mem.nondet, or the havocked range of a sea.memhavoc).
-  /// For an abstract memory, `object` names the object and `addr` is the
-  /// offset in it; for a concrete memory `object` is empty. Asked at most
-  /// once per cell and version.
+  /// `siteOp` (a sea.mem.nondet, or the havocked range of a sea.memhavoc)
+  /// executed in context `ctx`. For an abstract memory, `object` names the
+  /// object and `addr` is the offset in it; for a concrete memory `object`
+  /// is empty. Asked at most once per cell and version.
   virtual mlir::FailureOr<llvm::APInt>
-  getCell(mlir::Operation *siteOp, const llvm::APInt &addr,
+  getCell(mlir::Operation *siteOp, SiteCtx ctx, const llvm::APInt &addr,
           llvm::StringRef object, unsigned cellWidth, std::string &origin,
           std::string &error) = 0;
 
@@ -75,11 +90,14 @@ public:
   /// (docs/design/Print.md): never fails and never changes the source (no
   /// random draw, nothing recorded). None if the source has no value for it.
   virtual std::optional<llvm::APInt>
-  peekCell(mlir::Operation *siteOp, const llvm::APInt &addr,
+  peekCell(mlir::Operation *siteOp, SiteCtx ctx, const llvm::APInt &addr,
            llvm::StringRef object, unsigned cellWidth, std::string &origin);
 };
 
 /// Values given per nondet site, with a policy for sites that have none.
+/// A value given for a (site, context) wins over one given for the site,
+/// which holds in every context (input syntax `7=v`, `7@[3,0]=v`;
+/// docs/reference/fuzzing.md, "Inputs").
 class InputSource : public NondetSource {
 public:
   enum class Missing { Error, Zero, Random };
@@ -87,41 +105,56 @@ public:
   InputSource(Missing missing = Missing::Error, uint64_t seed = 0)
       : missing(missing), rng(seed) {}
 
-  /// Sets the text of the value for `site`: decimal (optionally negative) or
-  /// 0x-prefixed hex. It is checked against the width when it is read.
-  void set(uint64_t site, std::string text) { inputs[site] = std::move(text); }
+  /// Sets the text of the value for `site` in every context: decimal
+  /// (optionally negative) or 0x-prefixed hex. It is checked against the
+  /// width when it is read.
+  void set(uint64_t site, std::string text) {
+    inputs[{site, ""}] = std::move(text);
+  }
+  /// The same for `site` in one context only (`ctx`: ctxText).
+  void set(uint64_t site, std::string ctx, std::string text) {
+    inputs[{site, std::move(ctx)}] = std::move(text);
+  }
   /// Sets the text of the value of cell `addr` of the memory created at
-  /// `site`. `addr` is the address in unsigned decimal, or, for an abstract
-  /// memory, `<object>+<offset>` with the offset in unsigned decimal.
-  void setCell(uint64_t site, std::string addr, std::string text) {
-    cells[{site, std::move(addr)}] = std::move(text);
+  /// `site` (in context `ctx`, ctxText; empty: in every context). `addr` is
+  /// the address in unsigned decimal, or, for an abstract memory,
+  /// `<object>+<offset>` with the offset in unsigned decimal.
+  void setCell(uint64_t site, std::string addr, std::string text,
+               std::string ctx = "") {
+    cells[{site, std::move(ctx), std::move(addr)}] = std::move(text);
   }
 
-  mlir::FailureOr<llvm::APInt> get(NondetOp op, std::string &origin,
+  mlir::FailureOr<llvm::APInt> get(NondetOp op, SiteCtx ctx,
+                                   std::string &origin,
                                    std::string &error) override;
-  mlir::FailureOr<llvm::APInt> get(StructNondetOp op, std::string &origin,
+  mlir::FailureOr<llvm::APInt> get(StructNondetOp op, SiteCtx ctx,
+                                   std::string &origin,
                                    std::string &error) override;
-  mlir::FailureOr<llvm::APInt> getCell(mlir::Operation *siteOp,
+  mlir::FailureOr<llvm::APInt> getCell(mlir::Operation *siteOp, SiteCtx ctx,
                                        const llvm::APInt &addr,
                                        llvm::StringRef object,
                                        unsigned cellWidth, std::string &origin,
                                        std::string &error) override;
-  std::optional<llvm::APInt> peekCell(mlir::Operation *siteOp,
+  std::optional<llvm::APInt> peekCell(mlir::Operation *siteOp, SiteCtx ctx,
                                       const llvm::APInt &addr,
                                       llvm::StringRef object,
                                       unsigned cellWidth,
                                       std::string &origin) override;
 
 private:
-  mlir::FailureOr<llvm::APInt> bySite(uint64_t site, unsigned width,
-                                      std::string &origin, std::string &error);
+  mlir::FailureOr<llvm::APInt> bySite(uint64_t site, SiteCtx ctx,
+                                      unsigned width, std::string &origin,
+                                      std::string &error);
   mlir::FailureOr<llvm::APInt> missingValue(unsigned width,
                                             const std::string &what,
                                             std::string &origin,
                                             std::string &error);
+  /// the text given for the cell, in `ctx` first, else in every context
+  const std::string *cellText(uint64_t site, SiteCtx ctx,
+                              const std::string &key) const;
 
-  llvm::DenseMap<uint64_t, std::string> inputs;
-  std::map<std::pair<uint64_t, std::string>, std::string> cells;
+  std::map<std::pair<uint64_t, std::string>, std::string> inputs;
+  std::map<std::tuple<uint64_t, std::string, std::string>, std::string> cells;
   Missing missing;
   std::mt19937_64 rng;
 };
@@ -176,6 +209,8 @@ struct NondetRead {
   llvm::StringRef callee;
   llvm::APInt value;
   std::string origin;
+  /// the context the site executed in (SiteCtx; empty outside loops)
+  llvm::SmallVector<int64_t, 4> ctx = {};
 };
 
 /// The site of a sea.mem.nondet or sea.memhavoc.
@@ -189,6 +224,8 @@ struct CellRead {
   llvm::APInt addr;
   llvm::APInt value;
   std::string origin;
+  /// the context the memory's site executed in (SiteCtx)
+  llvm::SmallVector<int64_t, 4> ctx = {};
 };
 
 /// A file position and the call sites it was inlined at, innermost first
@@ -426,9 +463,10 @@ void printAssertContext(llvm::raw_ostream &os, llvm::StringRef prefix,
 struct ProgramFacts {
   bool hasSegments = false;   ///< a placed program: track provenance
   bool hasWeakPrints = false; ///< print ops that name values
-  /// the first site op with a non-empty context (an unrolled copy), which
-  /// runs refuse (siteContextRefusal), or null
-  mlir::Operation *siteWithContext = nullptr;
+  /// The WTO of the program's CFG when it has a loop (null otherwise): a
+  /// run tracks the context of each site in a loop by it (Interpreter.cpp,
+  /// "Contexts").
+  std::shared_ptr<const Wto> wto;
 };
 ProgramFacts programFactsOf(ProgramOp program);
 
@@ -579,13 +617,6 @@ RunResult interpret(ProgramOp program, NondetSource &nondets,
 /// free of a pointer that is not a heap object's start (abstract programs
 /// only: a placed program has no objects to check against)?
 bool isMemorySafetyError(const RunResult &result);
-
-/// The message of the refusal of a program whose site `op` (a
-/// NondetSiteOpInterface op) has a non-empty context (an unrolled copy):
-/// the interpreter looks nondet values up by site only, until Unroll.md
-/// step 4. Interpreter::run returns RunStatus::Error with it; sea-run and
-/// the fuzzer refuse up front with it (kind interp.site-context).
-std::string siteContextRefusal(mlir::Operation *op);
 
 /// Did the run stop (status Error) at an access outside every object: null,
 /// out of bounds, or to a freed object (the accesses A-INB rules out; not a

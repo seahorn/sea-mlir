@@ -63,12 +63,34 @@ LogicalResult parseAssignment(StringRef text, Assignment &out,
   auto [key, value] = text.split('=');
   auto [siteText, addrText] = key.split('@');
   out = Assignment();
+  // `<site>@[<ctx>]...`: the value in one context (ctxText)
+  if (addrText.starts_with("[")) {
+    auto [ctxPart, rest] = addrText.split(']');
+    SmallVector<int64_t, 4> ctx;
+    if (failed(parseCtxText((ctxPart + "]").str(), ctx)) ||
+        (!rest.empty() && !rest.starts_with("@"))) {
+      error = "expected <site>@[<i>,<j>,...]=<value> (a context: "
+              "non-negative iteration indices, outermost first)";
+      return failure();
+    }
+    out.ctx = ctx.empty() ? "" : ctxText(ctx);
+    addrText = rest.drop_front(rest.empty() ? 0 : 1);
+    if (rest.empty()) {
+      if (siteText.getAsInteger(10, out.site) || value.empty()) {
+        error = "expected <site>@[<ctx>]=<value>";
+        return failure();
+      }
+      out.value = value.str();
+      return success();
+    }
+  }
   // `<site>@` (no address) is a cell key without its cell: an error
   if (key.contains('@')) {
     if (siteText.getAsInteger(10, out.site) || !cellKey(addrText, out.cell) ||
         value.empty()) {
       error = "expected <site>@<addr>=<value> or "
-              "<site>@<object>+<offset>=<value>";
+              "<site>@<object>+<offset>=<value> (after the site, "
+              "optionally @[<ctx>])";
       return failure();
     }
     out.value = value.str();
@@ -85,16 +107,19 @@ LogicalResult parseAssignment(StringRef text, Assignment &out,
 void addAssignments(InputSource &source, llvm::ArrayRef<Assignment> as) {
   for (const Assignment &a : as) {
     if (a.cell.empty())
-      source.set(a.site, a.value);
+      source.set(a.site, a.ctx, a.value);
     else
-      source.setCell(a.site, a.cell, a.value);
+      source.setCell(a.site, a.cell, a.value, a.ctx);
   }
 }
 
 std::string formatAssignment(const Assignment &a) {
-  if (a.cell.empty())
-    return std::to_string(a.site) + "=" + a.value;
-  return std::to_string(a.site) + "@" + a.cell + "=" + a.value;
+  std::string k = std::to_string(a.site);
+  if (!a.ctx.empty())
+    k += "@" + a.ctx;
+  if (!a.cell.empty())
+    k += "@" + a.cell;
+  return k + "=" + a.value;
 }
 
 /// Writes `text` to `path` whole (writeFileAtomic): a reader of the
@@ -204,6 +229,12 @@ LogicalResult parseCorpusText(StringRef text, CorpusEntryText &out,
     Assignment a;
     bool ok = f.count("site") && f.count("value") &&
               !StringRef(f["site"]).getAsInteger(10, a.site);
+    // a read in a context (ctx=[3,0]): the value of that context
+    if (ok && f.count("ctx")) {
+      SmallVector<int64_t, 4> ctx;
+      ok = succeeded(parseCtxText(f["ctx"], ctx));
+      a.ctx = ctx.empty() ? "" : ctxText(ctx);
+    }
     if (ok && head == "memread")
       ok = f.count("addr") && cellKey(f["addr"], a.cell);
     if (!ok) {
@@ -439,8 +470,29 @@ static ICmpPredicate predOf(Operation *cmp) {
 
 namespace {
 
-/// A site (cell empty) or a memory cell: the key of an assignment.
-using Key = std::pair<uint64_t, std::string>;
+/// A site (cell empty) or a memory cell, in a context (ctxText; empty: the
+/// empty context, or every context of a given value): the key of an
+/// assignment.
+struct Key {
+  uint64_t site = 0;
+  std::string ctx, cell;
+  auto tie() const { return std::tie(site, ctx, cell); }
+  bool operator<(const Key &o) const { return tie() < o.tie(); }
+  bool operator==(const Key &o) const { return tie() == o.tie(); }
+  /// `site 7`, `site 7 ctx [3,0]`, `cell 16 of memory site 7`
+  std::string text() const {
+    std::string s =
+        cell.empty() ? "site " : "cell " + cell + " of memory site ";
+    s += std::to_string(site);
+    if (!ctx.empty())
+      s += " ctx " + ctx;
+    return s;
+  }
+};
+/// ctxText of a non-empty context, else empty (Key::ctx).
+static std::string keyCtx(SiteCtx ctx) {
+  return ctx.empty() ? std::string() : ctxText(ctx);
+}
 /// The values of one trial's inputs, by key (ordered: deterministic).
 using Entry = std::map<Key, APInt>;
 
@@ -468,30 +520,33 @@ public:
     badSeed = false;
   }
 
-  FailureOr<APInt> get(NondetOp op, std::string &origin,
+  FailureOr<APInt> get(NondetOp op, SiteCtx ctx, std::string &origin,
                        std::string &error) override {
-    return lookup({op.getSite(), ""}, op.getType().getIntOrFloatBitWidth(),
-                  origin, error);
+    return lookup({op.getSite(), keyCtx(ctx), ""},
+                  op.getType().getIntOrFloatBitWidth(), origin, error);
   }
-  FailureOr<APInt> get(StructNondetOp op, std::string &origin,
+  FailureOr<APInt> get(StructNondetOp op, SiteCtx ctx, std::string &origin,
                        std::string &error) override {
-    return lookup({op.getSite(), ""}, op.getBitsWidth(), origin, error);
+    return lookup({op.getSite(), keyCtx(ctx), ""}, op.getBitsWidth(), origin,
+                  error);
   }
-  FailureOr<APInt> getCell(Operation *siteOp, const APInt &addr,
+  FailureOr<APInt> getCell(Operation *siteOp, SiteCtx ctx, const APInt &addr,
                            StringRef object, unsigned cellWidth,
                            std::string &origin, std::string &error) override {
     std::string k = llvm::toString(addr, 10, /*Signed=*/false);
     if (!object.empty())
       k = (object + "+" + k).str();
-    return lookup({memSiteOf(siteOp), std::move(k)}, cellWidth, origin, error);
+    return lookup({memSiteOf(siteOp), keyCtx(ctx), std::move(k)}, cellWidth,
+                  origin, error);
   }
-  std::optional<APInt> peekCell(Operation *siteOp, const APInt &addr,
-                                StringRef object, unsigned cellWidth,
+  std::optional<APInt> peekCell(Operation *siteOp, SiteCtx ctx,
+                                const APInt &addr, StringRef object,
+                                unsigned cellWidth,
                                 std::string &origin) override {
     std::string k = llvm::toString(addr, 10, /*Signed=*/false);
     if (!object.empty())
       k = (object + "+" + k).str();
-    auto it = values.find({memSiteOf(siteOp), k});
+    auto it = find(values, {memSiteOf(siteOp), keyCtx(ctx), k});
     if (it == values.end() || it->second.getBitWidth() != cellWidth)
       return std::nullopt;
     origin = givenOrigin;
@@ -502,10 +557,20 @@ public:
   Entry used;
 
 private:
+  /// The entry of `key` in `m`, else, in a non-empty context, the entry of
+  /// the key without one (a value given for every context).
+  template <typename M>
+  static typename M::const_iterator find(const M &m, const Key &key) {
+    auto it = m.find(key);
+    if (it == m.end() && !key.ctx.empty())
+      it = m.find(Key{key.site, "", key.cell});
+    return it;
+  }
+
   FailureOr<APInt> lookup(Key key, unsigned width, std::string &origin,
                           std::string &error) {
     origin = givenOrigin;
-    if (auto it = values.find(key); it != values.end()) {
+    if (auto it = find(values, key); it != values.end()) {
       // a value of another width (the same key read at another width; a
       // site has one width, so not expected): a fresh value then. A replay
       // that differs is caught by sea-run's check (fuzz.replay-mismatch).
@@ -516,14 +581,11 @@ private:
     }
     APInt v;
     auto it =
-        text ? text->find(key) : std::map<Key, std::string>::const_iterator();
+        text ? find(*text, key) : std::map<Key, std::string>::const_iterator();
     if (text && it != text->end()) {
       FailureOr<APInt> p = parseBitVector(it->second, width);
       if (failed(p)) {
-        error = "corpus value '" + it->second + "' for " +
-                (key.second.empty() ? "site " + std::to_string(key.first)
-                                    : "cell " + key.second + " of site " +
-                                          std::to_string(key.first)) +
+        error = "corpus value '" + it->second + "' for " + key.text() +
                 " is not an i" + std::to_string(width) + " value";
         badSeed = true;
         return failure();
@@ -532,11 +594,8 @@ private:
     } else {
       std::optional<APInt> f = fresh(key, width, values);
       if (!f) {
-        error =
-            "no input for " + (key.second.empty()
-                                   ? "nondet site " + std::to_string(key.first)
-                                   : "cell " + key.second + " of memory site " +
-                                         std::to_string(key.first));
+        error = std::string("no input for ") +
+                (key.cell.empty() ? "nondet " : "") + key.text();
         return failure();
       }
       v = *f;
@@ -790,9 +849,9 @@ private:
 
   /// The range of a value site, if it has one at width `w`.
   const InputRange *rangeOf(const Key &k, unsigned w) const {
-    if (!trialRanges || !k.second.empty())
+    if (!trialRanges || !k.cell.empty())
       return nullptr;
-    auto it = ranges.find(k.first);
+    auto it = ranges.find(k.site);
     return it != ranges.end() && it->second.width == w ? &it->second : nullptr;
   }
 
@@ -807,7 +866,7 @@ private:
       uint64_t v = b.constant;
       bool known = true;
       for (uint64_t t : b.sites) {
-        auto it = values.find({t, ""});
+        auto it = values.find({t, "", ""});
         if (it == values.end() || it->second.getBitWidth() != r.width) {
           known = false;
           break;
@@ -936,7 +995,7 @@ public:
   static std::vector<Assignment> assignmentsOf(const Entry &e) {
     std::vector<Assignment> as;
     for (const auto &[k, v] : e)
-      as.push_back({k.first, k.second, llvm::toString(v, 10, false)});
+      as.push_back({k.site, k.cell, llvm::toString(v, 10, false), k.ctx});
     return as;
   }
 
@@ -1497,7 +1556,7 @@ FailureOr<FuzzReport> Fuzzer::run(llvm::ArrayRef<CorpusEntryText> seeds,
         }
         std::map<Key, std::string> text;
         for (const Assignment &a : entry.front().assignments)
-          text[{a.site, a.cell}] = a.value;
+          text[{a.site, a.ctx, a.cell}] = a.value;
         pickStrategy();
         if (failed(trial({}, &text, f, stop, error, /*imported=*/true)))
           return failure();
@@ -1512,7 +1571,7 @@ FailureOr<FuzzReport> Fuzzer::run(llvm::ArrayRef<CorpusEntryText> seeds,
       break;
     std::map<Key, std::string> text;
     for (const Assignment &a : s.assignments)
-      text[{a.site, a.cell}] = a.value;
+      text[{a.site, a.ctx, a.cell}] = a.value;
     pickStrategy();
     if (failed(trial({}, &text, s.name, stop, error))) {
       error = s.name + ": " + error;
@@ -1632,11 +1691,6 @@ void Fuzzer::writeCoverage(llvm::raw_fd_ostream &os) {
 FailureOr<FuzzReport> fuzz(ProgramOp program,
                            llvm::ArrayRef<CorpusEntryText> seeds,
                            const FuzzOptions &options, std::string &error) {
-  // inputs are keyed by site only (Unroll.md step 4 adds the context)
-  if (Operation *op = findSiteWithContext(program)) {
-    error = siteContextRefusal(op);
-    return failure();
-  }
   Fuzzer f(program, options);
   return f.run(seeds, error);
 }
@@ -1660,7 +1714,6 @@ public:
       blockerId[op] = id;
     for (const InputSite &s : inputSitesOf(program))
       sites[s.site] = s;
-    ctxSite = findSiteWithContext(program);
   }
 
   FailureOr<ServeResult> run(const ServeRequest &req, std::string &error);
@@ -1692,17 +1745,10 @@ private:
   llvm::DenseMap<Block *, unsigned> blockId;
   llvm::DenseMap<Operation *, unsigned> blockerId;
   std::map<uint64_t, InputSite> sites;
-  /// a site with a context (refused by run)
-  Operation *ctxSite = nullptr;
 };
 
 FailureOr<ServeResult> FuzzServerImpl::run(const ServeRequest &req,
                                            std::string &error) {
-  // inputs are keyed by site only (Unroll.md step 4 adds the context)
-  if (ctxSite) {
-    error = siteContextRefusal(ctxSite);
-    return failure();
-  }
   // check the whole request before running: a bad one changes no coverage
   Entry preset;
   for (const Assignment &a : req.inputs) {
@@ -1725,7 +1771,7 @@ FailureOr<ServeResult> FuzzServerImpl::run(const ServeRequest &req,
               std::to_string(s.width) + " value";
       return failure();
     }
-    preset[{a.site, a.cell}] = *v;
+    preset[{a.site, a.ctx, a.cell}] = *v;
   }
   missing = req.missing;
   source.freshOrigin =

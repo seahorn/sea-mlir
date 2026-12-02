@@ -16,8 +16,9 @@
 // file holds one per line; it may also hold the `nondet:` and `memread:`
 // lines of a sea-run or sea-vc output, so a saved run is a seed.
 //
-// A site has one value per trial, as with --input: a site read again (in a
-// loop) reads the same value, so every trial replays through --input-file.
+// A site has one value per (site, context) and trial, as with --input: a
+// site in a loop gets one per iteration context (`7@[3,0]=<value>`), so
+// every trial replays through --input-file.
 //
 //===----------------------------------------------------------------------===//
 
@@ -43,16 +44,20 @@ namespace sea {
 /// One assignment: the value of a nondet site (`cell` empty) or of a memory
 /// cell of the memory created at `site` (`cell`: the address in unsigned
 /// decimal, or `<object>+<offset>` with the offset in unsigned decimal, as
-/// InputSource::setCell keys it).
+/// InputSource::setCell keys it), in one context (`ctx`, ctxText: `[3,0]`)
+/// or, `ctx` empty, in every context.
 struct Assignment {
   uint64_t site = 0;
   std::string cell;
   std::string value;
+  std::string ctx = {};
 };
 
 /// Parses `<site>=<value>`, `<site>@<addr>=<value>` or
-/// `<site>@<object>+<offset>=<value>` (the --input syntax). On failure,
-/// `error` is the expected syntax.
+/// `<site>@<object>+<offset>=<value>` (the --input syntax), each with an
+/// optional context after the site: `<site>@[3,0]=<value>`,
+/// `<site>@[3,0]@<addr>=<value>` (docs/design/Unroll.md; `[]` is the empty
+/// context). On failure, `error` is the expected syntax.
 mlir::LogicalResult parseAssignment(llvm::StringRef text, Assignment &out,
                                     std::string &error);
 

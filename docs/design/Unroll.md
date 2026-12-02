@@ -192,10 +192,9 @@ and `sea-unroll{bound=k}` (`include/sea/Transforms/Unroll.h`). The pass:
 - leaves a program without a loop unchanged (no ids, no attribute);
 - records `sea.unroll = {bound, copies, cuts, loops}` on the program.
 
-Not yet: the cut check (step 5), the interpreter's context tracking (step
-4; until then a sat whose model reads a site in a loop does not replay:
-`vc.replay-impossible`), the count of cuts left after the lowering's
-folds, irreducible CFGs (step 6). A context on a block's terminator
+Not yet in step 3: the cut check (step 5), the interpreter's context
+tracking (step 4), the count of cuts left after the lowering's folds,
+irreducible CFGs (step 6). A context on a block's terminator
 (`sea.block_ctx`) follows the terminator through later passes: a block
 split by a later pass gets no context (`sea.block_ctx` is not copied to
 the new block), and a merge of blocks concatenates their ids across
@@ -286,9 +285,8 @@ ArrayAttr of i64 entries; call entries will be a second element kind),
 its syntax and verifier, and the names built from it (`sea::siteKey`,
 `<site>.<e1>.<e2>...`): VC constants and memhavoc arrays (`nd.7.3.0`),
 placed objects (`stack.4.2.0`), weak print names, sea-seam-export
-sources (`"ctx"`). Until step 4 the interpreter, replay and the fuzzer
-refuse a site with a context (`interp.site-context`; in sea-vc a sat
-ends `vc.replay-impossible`).
+sources (`"ctx"`), the interpreter's objects (`stack.4.2.0`) and its
+lookup of nondet values (step 4).
 - A copied block's name is its source name plus the context.
 
 Stability: with cut = assume, the names of sites and blocks in iteration
@@ -325,6 +323,33 @@ and the nondet lookup uses (site, context). This gives:
 
 Input files stay compatible: `7=v` gives site 7 the value v in every
 context; `7@<ctx>=v` overrides one context. Fuzz ranges stay per site.
+
+Implemented (step 4). The interpreter (`ProgramFacts::wto`,
+`Interpreter.cpp` "Contexts") computes the WTO of a program with a loop
+and updates the context on every edge by sea-unroll's edge rule without
+the bound, so a site gets the context sea-unroll gives its copy, by
+construction. A site op that carries a context (an unrolled copy) uses
+it; one that has a context and is in a loop of the program is refused
+(`interp.site-context`). The nondet sources (`NondetSource`) are asked
+with the context; a memory site's context is recorded when it executes
+(a havoc layer), not when its cells are read. Objects are named
+`<kind>.<siteKey>` in the run's context, as sea-place-static names the
+copies. Text syntax: `<ctx>` is `[i,j,...]` (ctxText; no spaces in
+output, spaces after commas accepted; `[]` the empty context, the same
+as no context), so `7@[3,0]=v`, and a cell `2@[1]@16=v`; the brackets
+tell a context from a cell address. Run reports add `ctx=[3,0]` to
+`nondet:` / `memread:` lines (jsonl field `ctx`), which read back as
+inputs. The fuzzer keys values by (site, context, cell). Replay: sea-vc
+replays an unrolled program's sat (the model names each copy's input),
+and `--replay-original` runs the program with its loops (cloned before
+sea-unroll; its seaimp lowered by Mem2Reg on the loops), finding the
+lowered program's op by (kind, site, context, callee). Tested by
+`unittests/Lcssa` (random reducible CFGs with nondet reads and
+nondet-dependent branches in loops: the unrolled program, given exactly
+the original run's (site, context) values, reads the same sequence and
+runs the same, or, past the bound, stops at a cut after a prefix of it),
+`test/VC/unroll-replay.mlir` (exits across two levels, into another
+head, continue of the outer loop) and `test/Interp/loop-context.mlir`.
 
 ## Where it runs
 

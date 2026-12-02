@@ -245,7 +245,8 @@ AbstractRun runAbstract(ProgramOp abs, const RunResult &placed,
   for (const NondetRead &rd : placed.reads) {
     llvm::SmallString<32> text;
     rd.value.toStringUnsigned(text);
-    inputs.set(rd.site, std::string(text));
+    inputs.set(rd.site, rd.ctx.empty() ? "" : ctxText(rd.ctx),
+               std::string(text));
   }
   AbstractRun a;
   // the options of sea-vc's A-INB check of a counterexample
@@ -312,8 +313,11 @@ bool writeWitness(StringRef path, const ReachTarget &t, StringRef at,
        << "\n";
     os << "# " << replaysOn(options) << "\n";
     for (const NondetRead &rd : run.reads) {
-      os << "nondet: site=" << rd.site << " callee=" << rd.callee
-         << " width=" << rd.value.getBitWidth() << " value=";
+      os << "nondet: site=" << rd.site;
+      if (!rd.ctx.empty())
+        os << " ctx=" << ctxText(rd.ctx);
+      os << " callee=" << rd.callee << " width=" << rd.value.getBitWidth()
+         << " value=";
       rd.value.print(os, /*isSigned=*/false);
       os << "\n";
     }
@@ -324,7 +328,10 @@ bool writeWitness(StringRef path, const ReachTarget &t, StringRef at,
                     "the program first)");
         return failure();
       }
-      os << "memread: site=" << memSiteOf(cr.siteOp) << " addr=";
+      os << "memread: site=" << memSiteOf(cr.siteOp);
+      if (!cr.ctx.empty())
+        os << " ctx=" << ctxText(cr.ctx);
+      os << " addr=";
       cr.addr.print(os, /*isSigned=*/false);
       os << " width=" << cr.value.getBitWidth() << " value=";
       cr.value.print(os, /*isSigned=*/false);
