@@ -1,0 +1,29 @@
+// A one-cell load of a sea.mem.const of a non-constant value must not fold
+// to the value: from_bits(load(const(to_bits a))) would become
+// from_bits(to_bits a), and ptr.load-resolve would give the result a's
+// object. The VC path refuses that case (row.const-array-ptr-refused).
+// RUN: split-file %s %t
+// RUN: sea-vc %t/in.mlir --lower --seam --seam-stats 2>&1 | FileCheck %s
+// CHECK-NOT: seam.rule.ptr.load-resolve:
+// RUN: sea-opt %t/in.mlir --canonicalize | FileCheck %s --check-prefix=CANON
+// CANON: sea.load
+// CANON: sea.addr.from_bits
+
+//--- in.mlir
+!am = !sea.mem<!sea.addr<8>, i8>
+sea.program @ptrbitsint {
+  %a = sea.segment "heap.1" base 16 : i8 size 16 : i8 align 1 kind "heap" : !sea.addr<8>
+  %bits = sea.addr.to_bits %a : !sea.addr<8> to i8
+  %m0 = sea.mem.const %bits : !am
+  %x = sea.nondet "x" [1] : i8
+  %p = sea.addr.add %a, %x : !sea.addr<8>, i8
+  %v = sea.load %m0[%p] : !am -> i8
+  %r = sea.addr.from_bits %v : i8 to !sea.addr<8>
+  %w = sea.addr.to_bits %r : !sea.addr<8> to i8
+  %ok = sea.icmp eq, %w, %bits : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

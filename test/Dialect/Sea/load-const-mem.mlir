@@ -1,10 +1,10 @@
-// RUN: sea-opt %s --canonicalize --split-input-file | FileCheck %s --check-prefixes=CHECK,CANON
+// RUN: sea-opt %s --canonicalize --split-input-file | FileCheck %s
 // RUN: sea-opt %s --sccp --split-input-file | FileCheck %s
 
 // A load of a sea.mem.const is the value of its cells, little-endian: a
 // constant cell gives the constant (one cell or several), a non-constant
-// cell gives itself for one cell (always on a keyed memory). Data and
-// shadow memories alike. Each result is observed by a print.
+// cell stays a load. Data and shadow memories alike. Each result is
+// observed by a print.
 
 // CHECK-LABEL: @byte
 // CHECK-NOT: sea.load
@@ -54,12 +54,10 @@ sea.program @shadow {
 
 // -----
 
-// a keyed cell, non-constant: the value itself (sccp folds to constants
-// only)
+// a keyed cell, non-constant: the load stays (the value may carry a
+// pointer's bits)
 // CHECK-LABEL: @keyed
-// CANON: %[[V:.*]] = sea.nondet "v"
-// CANON-NOT: sea.load
-// CANON: sea.print "r" %[[V]] : i64
+// CHECK: sea.load
 sea.program @keyed {
   %a = sea.nondet "a" [1] : i64
   %v = sea.nondet "v" [2] : i64
@@ -127,6 +125,25 @@ sea.program @word {
   %m = sea.mem.const %c : !sea.mem<!sea.addr<64>, i32, aligned>
   %r = sea.load %m[%a0] : !sea.mem<!sea.addr<64>, i32, aligned> -> i32
   sea.print "r" %r : i32
+  sea.halt
+}
+
+// -----
+
+// pointer bits through a one-cell load: from_bits(load(const(to_bits a)))
+// is not from_bits(to_bits a); the load stays
+// CHECK-LABEL: @ptrbits
+// CHECK: sea.load
+// CHECK: sea.addr.from_bits
+sea.program @ptrbits {
+  %a = sea.segment "heap.1" base 16 : i8 size 16 : i8 align 1 kind "heap" : !sea.addr<8>
+  %bits = sea.addr.to_bits %a : !sea.addr<8> to i8
+  %m0 = sea.mem.const %bits : !sea.mem<!sea.addr<8>, i8>
+  %x = sea.nondet "x" [1] : i8
+  %p = sea.addr.add %a, %x : !sea.addr<8>, i8
+  %v = sea.load %m0[%p] : !sea.mem<!sea.addr<8>, i8> -> i8
+  %r = sea.addr.from_bits %v : i8 to !sea.addr<8>
+  sea.print "r" %r : !sea.addr<8>
   sea.halt
 }
 

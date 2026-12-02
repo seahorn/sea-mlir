@@ -655,9 +655,10 @@ static bool mayBeClobberedBefore(Value mem, Operation *read, Value addr,
 /// load always reads its cells; an abstract load checks memory safety (null,
 /// freed, out of bounds) and a word-layout load its alignment / match, and
 /// a fold would erase the error. A wide load that wraps around the address
-/// space reads the same v from every cell. A constant v: the constant; one
-/// cell (always on a keyed memory): v; several cells of a non-constant v:
-/// not folded (the concatenation is a new op, which a folder cannot make).
+/// space reads the same v from every cell. A constant v: the constant. A
+/// non-constant v is not folded, one cell too: it may carry a pointer's bits
+/// (sea.addr.to_bits), and the fold would pass them to a sea.addr.from_bits
+/// of the load (the VC path refuses that: seam::constArrayCell).
 /// The load is an access whose front-end promises the paranoid jobs assert
 /// (sea-check-align: `align`; sea-check-ptr-index: the GEPs on its address
 /// chain); sccp folds before those jobs run, so a load with such a promise
@@ -685,10 +686,7 @@ OpFoldResult LoadOp::fold(FoldAdaptor) {
     noteFold("load-const-mem", getLoc());
     return IntegerAttr::get(type, loadCells(SmallVector<APInt>(n, v)));
   }
-  if (n != 1)
-    return {};
-  noteFold("load-const-mem", getLoc());
-  return mc.getValue();
+  return {};
 }
 
 //===----------------------------------------------------------------------===//
