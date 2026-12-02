@@ -46,7 +46,7 @@ frag-reach-busy-K1:
   expected: unknown-ok        # sat | unsat | unknown-ok
   tier: hard                  # smoke <5 s | quick <60 s | full <900 s | hard (tracked, not gated)
   time: 189.48                # wall seconds when established
-  established: unknown        # the verdict observed then
+  established: unknown        # the verdict observed then; `replay-mismatch` makes that outcome expected (below)
   harness-expected: sat       # the harness author's expectation, if stated
   tags: [reach]               # proof | reach | mutant | blowup-regression | inb-regression | unsafe | mem-fill | canary
   args: [--ptr-mode=address]  # appended to the configuration's args
@@ -68,6 +68,16 @@ bench.py records such a run as verdict `sat` with `replay=impossible` (the
 `replay` column of `stats.csv`); the gate fails on it (`FAIL:
 replay-impossible ...`) unless the job carries the field, and reports
 `replayed:` (no failure) when a job with the field replayed after all.
+
+`established: replay-mismatch` marks a job whose input makes a false claim
+(for example a no-clobber claim: spec loads of the entry memory read cells the
+kernel overwrote in place, and the replay reports `replay:
+no-clobber-violated`). Such a job that ends with a replay mismatch (sea-vc rc
+2) is an expected outcome: the gate prints `expected-mismatch:` for it, counts
+it as `expected-mismatch: N`, and does not fail on it. A job without the mark
+still fails on a replay mismatch. A marked job that stops mismatching is
+reported as `mismatch-gone:` (no failure; the mark is stale) and judged as
+usual.
 
 ### Premise classes
 
@@ -242,7 +252,8 @@ The gate fails (exit 1) on
   and a sat with a premise signal and fails a clean sat (`misclassified`),
   a class B job fails unsat ([premise classes](#premise-classes));
 - `replay-mismatch` (sea-vc rc 2: the model does not replay), unless a
-  premise violation explains it on a job with `premise-class`;
+  premise violation explains it on a job with `premise-class`, or the job is
+  `established: replay-mismatch`;
 - `replay-impossible` (a sat whose model the interpreter cannot run) on a
   job without `replay: impossible`;
 - `lowering-mismatch` (sea-vc rc 6: the program before the lowering does
@@ -266,7 +277,9 @@ The gate fails (exit 1) on
 It reports, without failing, `slow:` (wall > `--slow` (2) x the manifest
 time and at least 1 s more), `solved:` (an `unknown-ok` job solved),
 `replayed:` (a job with `replay: impossible` whose sat replayed: the field
-is stale), `premise-unconfirmed:` / `premise-inb-violation:` (a declared
+is stale), `expected-mismatch:` (a job with `established: replay-mismatch`
+that ended in a replay mismatch) and `mismatch-gone:` (a marked job that did
+not mismatch: the mark is stale), `premise-unconfirmed:` / `premise-inb-violation:` (a declared
 job's explained sat, with its log and the command that reruns it) and
 `premise-hint:` (a premise signal on a job without `premise-class`).
 

@@ -107,7 +107,7 @@ SUITES (benchmark repos outside sea-mlir, docs/Benchmarks.md): suite roots = $SE
     quick 300, else the config's).
     Every run gets --replay-original when the sea-vc has it (`replay-original: on|off` line; --no-replay-original:
     off): a sat is also replayed on the program before the lowering.
-    FAILS (exit 1) on: verdict != expected (sat/unsat jobs; timeout/unknown counts), replay-mismatch (rc 2),
+    FAILS (exit 1) on: verdict != expected (sat/unsat jobs; timeout/unknown counts), replay-mismatch (rc 2, unless the job is `established: replay-mismatch`),
     lowering-mismatch (rc 6), original-memory-error (rc 4 under --replay-original) on a gated job,
     replay-impossible (a sat whose model cannot be replayed) unless the job has `replay: impossible`,
     error / inb-violation / premise-failed / promise-broken on a gated job (unknown-ok too; memout there is allowed), sat vs unsat between two configs (DISAGREE-SAT-UNSAT),
@@ -128,7 +128,11 @@ SUITES (benchmark repos outside sea-mlir, docs/Benchmarks.md): suite roots = $SE
     inb-violation=N unsat-c=N hints=N`. rows.jsonl: replay_original_status, replay_status, seam_inb,
     replay_no_clobber, replay_mismatch_diag.
     Reports (no failure): `slow:` wall > F x the manifest time (default 2, and +1 s), `solved:` an unknown-ok job solved,
-    `replayed:` a `replay: impossible` job whose sat replayed (the field is stale); `replay-impossible: N allowed=M`.
+    `replayed:` a `replay: impossible` job whose sat replayed (the field is stale); `replay-impossible: N allowed=M`;
+    `expected-mismatch:` a job with `established: replay-mismatch` that ends in replay-mismatch (rc 2): the
+    expected outcome (the input's own claim is false, e.g. `replay: no-clobber-violated`), not a failure, counted
+    as `expected-mismatch: N`; an unmarked job still fails on rc 2. `mismatch-gone:` a marked job that no longer
+    mismatches (the field is stale; the run is then judged as usual). establish writes `established` itself.
     Writes logs to $SEA_BENCH_HOME/results/<stamp>-gate-<tier>/ and appends the record to
     $SEA_BENCH_HOME/gates/<date>-<commit>.yaml. Output: `key: value` lines, `FAIL:` per failure, `gate: pass|fail`.
   gate / establish: --par 4 by default; --min-free-gb and --max-load tune when jobs start (`wait:` line);
@@ -1215,6 +1219,7 @@ def run_suite(
             timeout=to,
             counters=job_counters(m, j, v),
             replay_expected=v.get("replay"),
+            established=v.get("established"),
             premise_class=v.get("premise-class"),
         )
         with lock:
@@ -1317,6 +1322,7 @@ def cmd_gate(a):
     )
     write_csv(outdir, rows)
     fails, slow, solved, cfails, replayed = [], [], [], [], []
+    expected_mm, mm_gone = [], []  # `established: replay-mismatch` jobs
     # premise classes (docs/Benchmarks.md): outcomes of declared jobs, hints on undeclared ones
     premise = {"left-object": [], "unconfirmed": [], "inb-violation": [], "unsat-c": []}
     hints = []
@@ -1340,6 +1346,11 @@ def cmd_gate(a):
             fails.append(
                 f"WRONG {key} verdict=unsat expected={exp}"
                 " (premise-class B: a counterexample that keeps the premises exists)"
+            )
+        elif v == "replay-mismatch" and r.get("established") == "replay-mismatch":
+            # an established replay mismatch (the input's own claim is false): the expected outcome
+            expected_mm.append(
+                f"{key} verdict={v} (manifest established: replay-mismatch)"
             )
         elif v in ("replay-mismatch", "lowering-mismatch"):
             fails.append(f"{v} {key} expected={exp}")
@@ -1412,6 +1423,10 @@ def cmd_gate(a):
                         )
                         + (" (seeded)" if "seeded" in b else "")
                     )
+        if r.get("established") == "replay-mismatch" and v != "replay-mismatch":
+            mm_gone.append(
+                f"{key} verdict={v} (manifest established: replay-mismatch; the field is stale)"
+            )
         if (
             r.get("replay_expected") == "impossible"
             and v == "sat"
@@ -1449,6 +1464,10 @@ def cmd_gate(a):
         print(f"solved: {s_}")
     for s_ in replayed:
         print(f"replayed: {s_}")
+    for s_ in expected_mm:
+        print(f"expected-mismatch: {s_}")
+    for s_ in mm_gone:
+        print(f"mismatch-gone: {s_}")
     for s_ in premise["unconfirmed"]:
         print(f"premise-unconfirmed: {s_}")
     for s_ in premise["inb-violation"]:
@@ -1474,6 +1493,7 @@ def cmd_gate(a):
         + "".join(f" {k}={len(x)}" for k, x in premise.items())
         + f" hints={len(hints)}"
     )
+    print(f"expected-mismatch: {len(expected_mm)}")
     print(f"failures: {len(fails)}")
     print(f"counter-bounds: {nbounds}")
     print(f"counter-failures: {len(cfails)}")
@@ -1506,6 +1526,8 @@ def cmd_gate(a):
         "solved": solved,
         "replay-impossible": len(ri),
         "replayed": replayed,
+        "expected-mismatch": expected_mm,
+        "mismatch-gone": mm_gone,
         "premises": dict(
             {"declared-runs": pruns}, **{k: len(x) for k, x in premise.items()}
         ),

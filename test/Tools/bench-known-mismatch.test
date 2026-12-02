@@ -1,0 +1,23 @@
+// `established: replay-mismatch` makes a replay mismatch (rc 2) the expected
+// outcome of that job: the gate counts it as expected-mismatch and does not
+// fail. An unmarked job still fails on rc 2; a marked job that no longer
+// mismatches is reported as mismatch-gone.
+// UNSUPPORTED: asan
+// RUN: rm -rf %t && mkdir -p %t/s/fam %t/home
+// RUN: cp %S/Inputs/bench-known-mismatch/* %t/s/fam/
+// RUN: env SEA_BENCH_SUITES=%t/s SEA_BENCH_HOME=%t/home not python3 %sea_src_root/utils/bench.py gate smoke --sea-vc %S/Inputs/fake-sea-vc.py --min-free-gb 0 --no-record --par 1 | FileCheck %s
+// CHECK: FAIL: replay-mismatch s.fam.unmarked config=default expected=unknown-ok
+// CHECK-NOT: FAIL:
+// CHECK: expected-mismatch: s.fam.marked config=default verdict=replay-mismatch
+// CHECK: mismatch-gone: s.fam.gone config=default verdict=unsat
+// CHECK: expected-mismatch: 1
+// CHECK: failures: 1
+// CHECK: gate: fail
+// Only the marked job: the gate passes.
+// RUN: env SEA_BENCH_SUITES=%t/s SEA_BENCH_HOME=%t/home python3 %sea_src_root/utils/bench.py gate smoke --sea-vc %S/Inputs/fake-sea-vc.py --min-free-gb 0 --no-record --par 1 --jobs '^s/fam/(marked|gone)$' | FileCheck %s --check-prefix=PASS
+// PASS: expected-mismatch: 1
+// PASS: failures: 0
+// PASS: gate: pass
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
