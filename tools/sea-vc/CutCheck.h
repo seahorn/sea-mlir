@@ -52,6 +52,7 @@
 
 #include <functional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace sea::cutcheck {
@@ -144,12 +145,11 @@ struct Round {
   std::string result, cutName;
 };
 
-/// Runs the job once on \p query; its ledger lines are appended to
-/// \p relayed unless an identical line (text) was relayed by an earlier
-/// round (\p seen).
+/// Runs the job once on \p query; its ledger lines go to \p relayed
+/// (replacing an earlier round's).
 inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
-                      std::vector<out::Record> &relayed,
-                      llvm::StringSet<> &seen, out::Emitter &out) {
+                      std::vector<out::Record> &relayed, out::Emitter &out) {
+  relayed.clear();
   Round round;
   llvm::SmallString<128> mlir, jsonl, err;
   auto tmp = [&](llvm::StringRef suffix, llvm::SmallString<128> &path) {
@@ -208,8 +208,6 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
       llvm::StringRef k =
           key ? *key : (text ? text->split(": ").first : llvm::StringRef());
       if (text && isLedgerKey(k)) {
-        if (!seen.insert(*text).second)
-          continue;
         out::Record r("stat");
         r.str("key", (kRelayPrefix + k).str());
         // the fields in the job's order (a json::Object has none): by the
@@ -265,14 +263,26 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
 /// the run's status whatever was reached before it (a failure of
 /// sea-mlir or of the job outranks the answer), with the cuts reached so
 /// far still listed.
+///
+/// Relayed ledger: the last round's only. Its answer (unsat, unknown, an
+/// error) is the claim that no other cut is reachable, and it rests on
+/// that round's premises; the reached cuts are replayed executions, and
+/// the premise-dependent statuses of their rounds already decide the
+/// run's status. When every cut is reached (no final unsat round), the
+/// last sat round's ledger.
+/// Reached cuts are printed in the order of (head id, context), not in
+/// the order the rounds found them, so the output does not depend on the
+/// solver's models.
 inline int run(const Job &job, out::Emitter &out) {
-  // the jobs' ledger lines, relayed before the answer (it rests on them as
-  // the run's own unsat rests on the run's), each distinct line once
+  // the last round's ledger lines, relayed before the answer
   std::vector<out::Record> relayed;
-  llvm::StringSet<> seen;
   std::vector<unsigned> reached;
   auto status = [&](llvm::StringRef st, int code,
                     llvm::StringRef incomplete = {}) {
+    llvm::sort(reached, [&](unsigned a, unsigned b) {
+      const UnrollCut &x = job.cuts[a], &y = job.cuts[b];
+      return std::tie(x.head, x.ctx) < std::tie(y.head, y.ctx);
+    });
     for (const out::Record &r : relayed)
       out.emit(r);
     for (unsigned i : reached) {
@@ -298,7 +308,8 @@ inline int run(const Job &job, out::Emitter &out) {
     out.flush();
     if (job.answer) {
       job.answer->status = st.str();
-      job.answer->complete = incomplete.empty();
+      job.answer->complete =
+          incomplete.empty() && (st == "unreachable" || st == "reached");
       job.answer->cuts.clear();
       for (unsigned i : reached)
         job.answer->cuts.push_back(job.cuts[i]);
@@ -319,7 +330,7 @@ inline int run(const Job &job, out::Emitter &out) {
     return status("error", code, reached.empty() ? "" : "error");
   };
   for (unsigned n = 0;; ++n) {
-    Round round = runRound(job, n, job.query, relayed, seen, out);
+    Round round = runRound(job, n, job.query, relayed, out);
     if (round.rc < 0)
       return failedRound(round.error, 1);
     if (round.rc == 0 && round.result == "unsat")

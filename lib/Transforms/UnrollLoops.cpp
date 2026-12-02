@@ -150,8 +150,12 @@ void addReachedCuts(json::Object &programObj, const ReachedCuts &r) {
       std::optional<StringRef> head = l->getString("head");
       json::Array reached;
       for (const UnrollCut &c : r.cuts)
-        if (head && c.head == *head)
-          reached.push_back(ctxText(c.ctx));
+        if (head && c.head == *head) {
+          json::Array ctx;
+          for (int64_t i : c.ctx)
+            ctx.push_back(i);
+          reached.push_back(std::move(ctx));
+        }
       (*l)["reached"] = std::move(reached);
       if (json::Array *kids = l->getArray("children"))
         walk(*kids);

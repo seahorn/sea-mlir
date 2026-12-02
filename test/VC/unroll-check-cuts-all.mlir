@@ -10,7 +10,7 @@
 // RUN: FileCheck %s --check-prefix=BEHINDAT < %t.behindat
 // RUN: bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=one_of_two %s > %t.one 2>&1; test $? -eq 9'
 // RUN: FileCheck %s --check-prefix=ONE < %t.one
-// RUN: bash -c 'sea-vc --lower --seam --unroll=3 --unroll-check-cuts --program=two_loops %s > %t.relay 2>&1; test $? -eq 9'
+// RUN: bash -c 'sea-vc --lower --seam --unroll=3 --unroll-check-cuts --program=relay %s > %t.relay 2>&1; test $? -eq 9'
 // RUN: FileCheck %s --check-prefix=RELAY < %t.relay
 // RUN: bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=two_loops --x-cut-query-from-round=1 --x-cut-query-arg=--mem-limit=8 --x-cut-query-arg=--mem-limit-plant=1 %s > %t.late 2>&1; test $? -eq 9'
 // RUN: FileCheck %s --check-prefix=LATE < %t.late
@@ -23,9 +23,10 @@
 // cut, then unroll-cuts: reached cuts=<m> reached=<r>; status 9. Head ids
 // are position ids (sea-unroll stamps them).
 
-// Two sequential loops, both unbounded: both cuts in one run.
-// TWO-DAG: unroll-bound-reached: head=1 ctx=[3]
-// TWO-DAG: unroll-bound-reached: head=4 ctx=[3]
+// Two sequential loops, both unbounded: both cuts in one run, ordered by
+// head id and context (not by the round that found them).
+// TWO: unroll-bound-reached: head=1 ctx=[3]
+// TWO: unroll-bound-reached: head=4 ctx=[3]
 // TWO: unroll-cuts: reached cuts=2 reached=2
 // TWO-NOT: incomplete
 // TWO: result: unknown
@@ -58,10 +59,11 @@ sea.program @two_loops {
 // The outer loop runs its body twice (head 3 times: covered at bound 3,
 // its cut unreachable), the inner loop is unbounded in each outer
 // iteration, by a nondet of its own per context: the inner cut in both
-// contexts (with one bound m for both iterations, reaching [1,3] would
-// pass [0,3] first, so assuming [0,3] unreachable would block it too).
-// NESTED-DAG: unroll-bound-reached: head=3 ctx=[0,3]
-// NESTED-DAG: unroll-bound-reached: head=3 ctx=[1,3]
+// contexts (with one bound m for both iterations, [1,3] would be
+// unreachable in the unrolled program, since every such execution ends
+// at cut [0,3]).
+// NESTED: unroll-bound-reached: head=3 ctx=[0,3]
+// NESTED: unroll-bound-reached: head=3 ctx=[1,3]
 // NESTED-NOT: unroll-bound-reached: head=1
 // NESTED: unroll-cuts: reached cuts=4 reached=2
 sea.program @nested {
@@ -168,11 +170,63 @@ sea.program @one_of_two {
   sea.halt
 }
 
-// The rounds' ledger lines are relayed once each (three rounds here,
-// identical lines).
+// Only the last round's ledger is relayed (two rounds here, whose
+// seam.premises differ: the first round's query has both cuts, the
+// second one): one line per key.
 // RELAY-COUNT-1: unroll-cuts.assume.a-sep:
 // RELAY-NOT: unroll-cuts.assume.a-sep:
+// RELAY-COUNT-1: unroll-cuts.seam.premises:
+// RELAY-NOT: unroll-cuts.seam.premises:
 // RELAY: unroll-cuts: reached cuts=2 reached=2
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @relay {
+  %i = seaimp.var "i" [0] : !seaimp.var<i32>
+  %j = seaimp.var "j" [1] : !seaimp.var<i32>
+  %mem = seaimp.var "mem" [2] : !seaimp.var<!m>
+  %z = sea.const 0 : i32
+  %one = sea.const 1 : i32
+  %n = sea.nondet "n" [5] : i32
+  %m = sea.nondet "m" [6] : i32
+  %c8 = sea.const 8 : i64
+  %p = seaimp.alloca %mem, %c8 align 1 [3] : !seaimp.var<!m>, i64 -> !sea.ptr<64>
+  seaimp.set %i, %z : !seaimp.var<i32>
+  seaimp.set %j, %z : !seaimp.var<i32>
+  sea.br ^h
+^h:
+  %iv = seaimp.get %i : !seaimp.var<i32>
+  %c = sea.icmp ult, %iv, %n : i32
+  sea.cond_br %c, ^body, ^exit
+^body:
+  %iv64 = sea.zext %iv : i32 to i64
+  %q = sea.ptr.add %p, %iv64 : !sea.ptr<64>, i64
+  %b = seaimp.load %mem[%q] : !seaimp.var<!m> -> i8
+  %one8 = sea.const 1 : i8
+  %b1 = sea.add %b, %one8 : i8
+  seaimp.store %mem[%q], %b1 : !seaimp.var<!m>, i8
+  %i1 = sea.add %iv, %one : i32
+  seaimp.set %i, %i1 : !seaimp.var<i32>
+  sea.br ^h
+^exit:
+  sea.br ^h2
+^h2:
+  %jv = seaimp.get %j : !seaimp.var<i32>
+  %d = sea.icmp ult, %jv, %m : i32
+  sea.cond_br %d, ^b2, ^x2
+^b2:
+  %jv64 = sea.zext %jv : i32 to i64
+  %q2 = sea.ptr.add %p, %jv64 : !sea.ptr<64>, i64
+  %b2v = seaimp.load %mem[%q2] : !seaimp.var<!m> -> i8
+  %two8 = sea.const 2 : i8
+  %b21 = sea.add %b2v, %two8 : i8
+  seaimp.store %mem[%q2], %b21 : !seaimp.var<!m>, i8
+  %j1 = sea.add %jv, %one : i32
+  seaimp.set %j, %j1 : !seaimp.var<i32>
+  sea.br ^h2
+^x2:
+  %ok = sea.icmp ule, %jv, %m : i32
+  sea.assert %ok
+  sea.halt
+}
 
 // A later round unknown (a planted memory limit from the second round on): 9, the
 // cut of the first round listed, the list marked incomplete.

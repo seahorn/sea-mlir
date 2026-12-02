@@ -42,7 +42,7 @@ back. The design is in [Unroll.md](../design/Unroll.md).
               "depth": 2,
               "bound": 3,
               "exits": ["4"],
-              "reached": ["[0,3]", "[1,3]"],
+              "reached": [[0, 3], [1, 3]],
               "children": []
             }
           ]
@@ -61,14 +61,14 @@ order.
 | `version` | the format version, 1. A reader refuses another version. |
 | `programs` | one object per program, by its symbol name (`sea.program @main`) |
 | `bound` (program) | the bound of loops without one of their own (`--unroll`), or `null` when none is set |
-| `cut_check` | only after `--unroll-check-cuts`: `status` as in `unroll-cuts:` (`unreachable`, `reached`, `unknown`, `error`), `complete` false when a later round stopped the check (`incomplete=`), so other cuts may be reachable |
+| `cut_check` | only after `--unroll-check-cuts`: `status` as in `unroll-cuts:` (`unreachable`, `reached`, `unknown`, `error`); `complete` is true only when the status is `unreachable` or `reached` and no round stopped the check (`incomplete=`); false for `unknown` and `error`, where other cuts may be reachable |
 | `loops` | the outermost loops, in the order of the program's weak topological order |
 | `head` | the loop's head id: the first entry of the head block's `sea.block_ids`, or its position in the program when the program has no block ids (the ids sea-unroll stamps). It is the id that `unroll-bound-reached: head=` and `--unroll-at` use. |
 | `loc` | the location of the head block's first op, `file:line:col`, or `null` |
 | `depth` | 1 for an outermost loop, 2 for a loop inside it, ... |
 | `bound` (loop) | the bound the loop gets: head executions per context, inside an outer loop per outer iteration; `null` when no bound is set |
 | `exits` | the ids of the blocks outside the loop that an edge from the loop reaches |
-| `reached` | only after `--unroll-check-cuts`: the contexts (`[i,j]`, as `ctx=`) of the loop's cuts the check reached; empty when none |
+| `reached` | only after `--unroll-check-cuts`: the contexts of the loop's cuts the check reached, each an array of integers, outermost first (`ctx=[0,3]` is `[0, 3]`), ordered by context; empty when none |
 | `children` | the loops directly inside this one |
 
 Loops that share a head are one loop. An irreducible CFG is described
@@ -86,6 +86,10 @@ ignored, so the smallest file is
 
 A loop whose `bound` is `null` or absent keeps `--unroll`. `version` may be
 left out; if present it must be 1.
+
+Head ids are per program. `--unroll-at` applies to every program sea-vc
+unrolls: without `--program` it must name a loop head of every selected
+program (a file names heads per program).
 
 Precedence, per loop: `--unroll-at` on the command line, then the file,
 then `--unroll`. `--unroll` is required: it is the bound of the loops that

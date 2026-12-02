@@ -4,7 +4,7 @@
 // The dump: structure, bounds, and after a cut check the reached cuts.
 // RUN: bash -c 'sea-vc --lower --unroll=2 --unroll-check-cuts --program=two --unroll-loops-out=%t.loops.json %s > %t.first 2>&1; test $? -eq 9'
 // RUN: FileCheck %s --check-prefix=FIRST < %t.first
-// RUN: FileCheck %s --check-prefix=DUMP < %t.loops.json
+// RUN: %python -c "import json,sys; f=json.load(open(sys.argv[1])); assert f['version']==1; p=f['programs']['two']; assert p['bound']==2; assert p['cut_check']=={'status':'reached','complete':True}; l=p['loops']; assert [x['head'] for x in l]==['1','4']; assert l[0]['reached']==[[2]] and l[1]['reached']==[]; assert all(x['bound']==2 and x['depth']==1 and x['children']==[] for x in l)" %t.loops.json
 // The loop a tool runs: raise the bound of every loop with a reached cut
 // (by 2), read the file back, and the bounds cover every execution.
 // RUN: %python -c "import json,sys; f=json.load(open(sys.argv[1])); [l.update(bound=l['bound']+2) for p in f['programs'].values() for l in p['loops'] if l['reached']]; json.dump(f, open(sys.argv[2],'w'))" %t.loops.json %t.raised.json
@@ -22,7 +22,8 @@
 // RUN: sea-vc --lower --unroll=2 --unroll-check-cuts --program=two --unroll-bounds=%t.subset.json %s 2>&1 | FileCheck %s --check-prefix=RAISED
 //
 // Without --unroll: the structure, bounds null.
-// RUN: sea-opt --sea-dump-loops %s | FileCheck %s --check-prefix=OPT
+// RUN: sea-opt --sea-dump-loops %s -o /dev/null > %t.opt.json
+// RUN: %python -c "import json,sys; f=json.load(open(sys.argv[1])); assert f['version']==1; p=f['programs']['two']; assert p['bound'] is None; l=p['loops']; assert [x['head'] for x in l]==['1','4']; assert l[0]['bound'] is None and l[0]['depth']==1 and l[0]['children']==[] and l[0]['exits']==['3']; assert l[0]['loc'].split(':')[0].endswith('unroll-loops-file.mlir'); assert 'reached' not in l[0] and 'cut_check' not in p" %t.opt.json
 // RUN: sea-opt '--sea-dump-loops=bound=3 at=4=5' %s -o /dev/null
 // RUN: not sea-opt '--sea-dump-loops=bound=3 at=9=5' %s 2>&1 | FileCheck %s --check-prefix=OPTBAD
 //
@@ -40,31 +41,10 @@
 
 // FIRST: unroll-bound-reached: head=1 ctx=[2]
 // FIRST: unroll-cuts: reached cuts=2 reached=1
-// DUMP: "programs": {
-// DUMP: "two": {
-// DUMP: "bound": 2,
-// DUMP: "cut_check": {
-// DUMP-NEXT: "complete": true,
-// DUMP-NEXT: "status": "reached"
-// DUMP: "head": "1",
-// DUMP: "reached": [
-// DUMP-NEXT: "[2]"
-// DUMP: "head": "4",
-// DUMP: "reached": []
-// DUMP: "version": 1
 // RAISED: unroll-cuts: unreachable cuts=2 reached=0
 // RAISED: result: unsat
 // CLI: unroll: bound=2 {{.*}} at=1:3
 // CLI: unroll-bound-reached: head=1 ctx=[3]
-// OPT: "bound": null,
-// OPT: "children": [],
-// OPT: "depth": 1,
-// OPT: "exits": [
-// OPT-NEXT: "3"
-// OPT: "head": "1",
-// OPT: "loc": "{{.*}}unroll-loops-file.mlir:{{[0-9]+}}:{{[0-9]+}}"
-// OPT: "head": "4",
-// OPT: "version": 1
 // OPTBAD: no loop of the program has the head id '9'; the loop heads are: 1, 4
 // BADHEAD: [unroll.unknown-head]
 // BADPROG: no program 'nope' in the input; its programs are: two

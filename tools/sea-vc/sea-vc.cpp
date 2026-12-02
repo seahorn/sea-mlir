@@ -2693,7 +2693,9 @@ INPUT FORM (checked; anything else is an error, never approximated):
   unroll-cuts: unreachable|reached|unknown|error cuts=<m> reached=<r>
   [incomplete=unknown|error] (a later round unknown: still 9, the list
   may miss cuts; a later round's error: the run's status, the cuts so far
-  listed); before them the jobs' ledger lines, each distinct line once (assume.*,
+  listed; the reached cuts ordered by head id, then context); before them
+  the last round's ledger lines (when every cut is reached, the last sat
+  round's) (assume.*,
   seam.premises, seam.out-of-object*, seam.ptrint*, seam.inb-violation*,
   premise.failed) and the lines that explain a failure status of the job
   (seam-check*, narrow-check*, budget*), with the prefix unroll-cuts.
@@ -2709,7 +2711,8 @@ INPUT FORM (checked; anything else is an error, never approximated):
   "bound"}]}}}, children nested); the command line wins over the file,
   --unroll is the bound of the loops neither names (required). Inside an
   outer loop a bound is per outer iteration. An unknown head is error
-  unroll.unknown-head (naming the heads), an unknown program or a bad file
+  unroll.unknown-head (naming the heads; without --program a head must head
+  a loop in every selected program), an unknown program or a bad file
   unroll.bounds-file. --unroll-loops-out=<file> writes the loops file: each
   loop's head id, location, depth, exits, children and bound; after
   --unroll-check-cuts again, with the reached cuts per loop: raise the
@@ -5366,7 +5369,7 @@ Kinds and fields:
                 unknown, error), cuts, reached, [incomplete] (unknown,
                 error: a later round stopped the check); after the
                 unroll-bound-reached records; the jobs' ledger lines
-                before them (each distinct line once): stat records, key
+                before them (the last round's): stat records, key
                 unroll-cuts.<key> (text unroll-cuts.<line>)
   unroll-bound-reached  head, ctx (a reachable cut; one per cut)
   replay-original  (--replay-original) status, at, match, nondets, cells,

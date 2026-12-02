@@ -45,8 +45,10 @@ llvm::json::Object loopsOf(ProgramOp program, std::optional<unsigned> bound,
                            const UnrollHeadBounds &at);
 
 /// The cut check's answer for one program, added to its object: every
-/// loop gets `"reached"`, the contexts (ctxText) of its reached cuts, and
-/// the program `"cut_check": {"status", "complete"}`.
+/// loop gets `"reached"`, the contexts of its reached cuts (each an
+/// array of integers, outermost first; in the order of \p r, sorted by
+/// the cut check), and the program `"cut_check": {"status", "complete"}`
+/// (complete: unreachable or reached, and no round stopped the check).
 struct ReachedCuts {
   std::string status;
   bool complete = true;
