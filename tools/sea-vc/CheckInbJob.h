@@ -32,6 +32,7 @@
 #include "sea/Support/Version.h"
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/Passes.h"
+#include "sea/Transforms/Unroll.h"
 
 #include "OptionTokens.h"
 
@@ -573,6 +574,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     return std::chrono::duration<double>(Clock::now() - t0).count();
   };
   mlir::MLIRContext *ctx = module.getContext();
+  // read before the job's passes: the bound the checks hold within
+  const std::optional<UnrollBoundOf> unrollBound = unrollBoundOf(program);
   // the selected program only
   for (ProgramOp p : llvm::make_early_inc_range(module.getOps<ProgramOp>()))
     if (p != program)
@@ -812,6 +815,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // the checked address, so the check rests on such bytes being in bounds
   if (facts.ptrMeta.restsOnIntCopyInb())
     jobUnder.insert("ptr-int-copy-inb");
+  // an unrolled program with cuts (sea-unroll's attribute, also on a dumped
+  // unrolled program): the checks hold within the bound only
+  if (unrollBound && unrollBound->cuts)
+    jobUnder.insert("unroll-bound");
   // the lowering's explicit assumptions: the job's own `*-assume` warnings
   for (const std::string &k : diag::warningKinds())
     if (llvm::StringRef(k).ends_with("-assume"))
@@ -1201,6 +1208,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     }
     std::string underText =
         under.empty() ? "none" : llvm::join(under.begin(), under.end(), ",");
+    if (unrollBound && unrollBound->cuts)
+      out.lines() << "assume.unroll-bound: cuts=" << unrollBound->cuts
+                  << " bound=" << unrollBound->bound << "\n";
     out::Record rec("check-inb.discharges");
     rec.str("premises", what).str("under", underText);
     rec.text = "check-inb.discharges: " + what + " under=" + underText;

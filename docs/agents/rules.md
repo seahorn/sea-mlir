@@ -43,7 +43,9 @@ Verify under named assumptions; never drop one silently.
   head more than k times per context; an unsat may be vacuous, and holds
   within the bound only; `--unroll-check-cuts` discharges it by a
   separate query, `unroll-cuts: unreachable`, and a reachable cut is exit
-  status 9, `unroll-bound-reached`: the bound was reached, not a bug),
+  status 9, `unroll-bound-reached`: the bound was reached, not a bug;
+  every job on an unrolled program prints it, `--check-inb` also in
+  `under=`),
   `seam.ptrint`, and any `seam.premises: off (fallback ...)` or
   `seam.premises: off (lowering: ...)`.
 - Front-end annotations (`align`, and the `inbounds`, `nusw` and `nuw`

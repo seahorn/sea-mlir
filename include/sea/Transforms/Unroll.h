@@ -52,6 +52,26 @@ inline constexpr llvm::StringLiteral kUnrollCutAttr = "sea.unroll_cut";
 /// of i64 attributes bound, copies, cuts, loops.
 inline constexpr llvm::StringLiteral kUnrollStatsAttr = "sea.unroll";
 
+/// The bound and the cuts sea-unroll recorded on `program`
+/// (kUnrollStatsAttr; the attribute survives a print / parse, so a
+/// dumped unrolled program has it too); none for a program sea-unroll did
+/// not change. An answer on a program with cuts rests on the named
+/// assumption unroll-bound (docs/agents/rules.md).
+struct UnrollBoundOf {
+  uint64_t bound = 0, cuts = 0;
+};
+inline std::optional<UnrollBoundOf> unrollBoundOf(ProgramOp program) {
+  auto d = program->getAttrOfType<mlir::DictionaryAttr>(kUnrollStatsAttr);
+  if (!d)
+    return std::nullopt;
+  UnrollBoundOf u;
+  if (auto b = d.getAs<mlir::IntegerAttr>("bound"))
+    u.bound = b.getInt();
+  if (auto c = d.getAs<mlir::IntegerAttr>("cuts"))
+    u.cuts = c.getInt();
+  return u;
+}
+
 /// A cut of an unrolled program, as sea-unroll recorded it (kUnrollCutAttr).
 struct UnrollCut {
   std::string head;

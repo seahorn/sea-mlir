@@ -4460,7 +4460,13 @@ OUTPUT (stdout, `key: value` lines):
                                   holds only for executions in which every
                                   loop head runs at most k times per
                                   context; it may be vacuous when every
-                                  execution reaches a cut. Discharged by
+                                  execution reaches a cut. Read from the
+                                  program's sea.unroll attribute, so a
+                                  dumped unrolled program reports it too;
+                                  every job prints it (--check-inb also in
+                                  under=; --smt2 / --split-smt2 queries
+                                  start with `; sea.assume unroll-bound
+                                  cuts=<m> bound=<k>`). Discharged by
                                   --unroll-check-cuts, which drops it)
   assume.memhavoc-null-noop: vc sites=<n>   (n > 0: --lower of an abstract
                                   program guarded or dropped n memhavocs
@@ -6748,7 +6754,13 @@ int main(int argc, char **argv) {
   // sea-unroll (--unroll=k): its copies and cuts (no line without the flag);
   // the cuts, as sea-unroll made them (before the lowering's folds), are
   // the assumption unroll-bound of the answer
-  uint64_t unrollCuts = 0;
+  // read from the program (sea-unroll's attribute), not from the flag: a
+  // dumped unrolled program run without --unroll rests on its cuts too
+  uint64_t unrollCuts = 0, unrollK = 0;
+  if (std::optional<sea::UnrollBoundOf> u = sea::unrollBoundOf(program)) {
+    unrollCuts = u->cuts;
+    unrollK = u->bound;
+  }
   if (unrollBound.getNumOccurrences()) {
     sea::stats::Line &l =
         lowerStats.line("unroll").kv("bound", unrollBound.getValue());
@@ -6756,8 +6768,6 @@ int main(int argc, char **argv) {
     for (StringRef key : {"copies", "cuts", "loops"}) {
       auto i = d ? d.getAs<IntegerAttr>(key) : IntegerAttr();
       l.kv(key, i ? i.getInt() : 0);
-      if (key == "cuts" && i)
-        unrollCuts = i.getInt();
     }
   }
   if (auto d =
@@ -7775,6 +7785,14 @@ int main(int argc, char **argv) {
     };
     // the VC's lines before the objects: BRUNCH_STAT for vc.ptr-mode,
     // vc.int-to-ptr and vc.ptr-from-int-opaque only
+    // a written query of an unrolled program with cuts rests on the bound
+    // (assume.unroll-bound): a comment line first, `; sea.assume
+    // unroll-bound cuts=<m> bound=<k>`
+    auto unrollBoundComment = [&](raw_ostream &os) {
+      if (unrollCuts)
+        os << "; sea.assume unroll-bound cuts=" << unrollCuts
+           << " bound=" << unrollK << "\n";
+    };
     auto vcLines = [&](sea::stats::Report &r) {
       using sea::stats::Brunch;
       r.line("vc.ptr-mode")
@@ -8996,6 +9014,7 @@ int main(int argc, char **argv) {
       if (failed(sea::writeFileAtomic(
               path,
               [&](llvm::raw_ostream &os) {
+                unrollBoundComment(os);
                 ps->to_smt_lib(os, smt2Dialect);
                 return success();
               },
@@ -9180,7 +9199,7 @@ int main(int argc, char **argv) {
       // not unsat)
       if (unrollCuts && !unrollCheckCuts) {
         vcAssumes.site(Name::UnrollBound, "cuts", unrollCuts);
-        vcAssumes.site(Name::UnrollBound, "bound", unrollBound.getValue());
+        vcAssumes.site(Name::UnrollBound, "bound", unrollK);
       }
       // the premises of --seam: the rewrites that rest on each (0: the
       // answer does not), always shown when they are on
@@ -9860,12 +9879,14 @@ int main(int argc, char **argv) {
         // the query is one record
         sea::out::Record rec("smt2");
         raw_string_ostream qs(rec.text);
+        unrollBoundComment(qs);
         solver->to_smt_lib(qs, smt2Dialect);
         blockIdLines(qs);
         if (StringRef(rec.text).ends_with("\n"))
           rec.text.pop_back();
         gOut->emit(rec);
       } else {
+        unrollBoundComment(outs());
         solver->to_smt_lib(outs(), smt2Dialect);
         blockIdLines(outs());
       }

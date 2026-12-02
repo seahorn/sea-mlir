@@ -409,6 +409,9 @@ public:
 
 FailureOr<SmallVector<UnrollCut>> makeCutQuery(ProgramOp program) {
   SmallVector<UnrollCut> cuts;
+  // the cuts become the query's targets: nothing rests on the bound any
+  // more (no assume.unroll-bound for the cut query's job)
+  program->removeAttr(kUnrollStatsAttr);
   SmallVector<UnreachableOp> sites;
   SmallVector<AssertOp> asserts;
   program.walk([&](Operation *op) {

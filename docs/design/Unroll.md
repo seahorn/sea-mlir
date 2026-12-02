@@ -273,6 +273,37 @@ and make the check vacuous: `--check-inb`, `--check-align`,
 `--range-fold=check`, `--ptr-companion=check`, `--reach`; nor with
 `--vcgen-only`, `--smt2` or `--split*`.
 
+The cut check is a vacuity query, as `--reach` is: it asks whether the
+bound's assumption can fail, not whether the program's assertion can.
+Combining it with another query (`--check-inb`, the other check jobs,
+`--reach`) in one run has no single meaning, so sea-vc refuses it.
+Without `--unroll-check-cuts`, `--unroll=k` with a job runs the job on
+the unrolled program, and the job's answer rests on the bound: it prints
+`assume.unroll-bound: cuts=<m> bound=<k>` (`--check-inb` also lists
+`unroll-bound` in `check-inb.discharges ... under=`; a written query,
+`--smt2` or `--split-smt2`, starts with the comment `; sea.assume
+unroll-bound cuts=<m> bound=<k>`). The cuts are read from sea-unroll's
+`sea.unroll` attribute on the program, which a dump keeps. To ask a
+question of one of the two programs as an ordinary program:
+
+```console
+# a job on the unrolled program (the same as --unroll=3 with the job)
+$ sea-opt --sea-lcssa --sea-unroll=bound=3 p.mlir -o p.unrolled.mlir
+$ sea-vc --lower --seam --ackermannize=off --check-inb p.unrolled.mlir
+assume.unroll-bound: cuts=1 bound=3
+check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null,unroll-bound
+
+# a job on the cut query (the vacuity query: each cut an assert of
+# false, the program's asserts assumed); nothing rests on the bound
+$ sea-opt --sea-lcssa --sea-unroll=bound=3 --sea-unroll-cut-query p.mlir -o p.cuts.mlir
+$ sea-vc --lower --seam --ackermannize=off --check-inb p.cuts.mlir
+$ sea-vc --lower --reach p.cuts.mlir
+```
+
+Composition, a cut query built after a job's instrumentation (the bounds
+checks of `--check-inb` assumed, say), is deferred until applications
+show it is needed.
+
 The cut query stops at the cut: an assume after the loop that every
 execution through the cut would fail does not make the cut unreachable
 (test `VC/unroll-check-cuts.mlir`, `@assume_after`). That is why a
