@@ -298,6 +298,9 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
       "max-symbolic-size", "place-slots", "place-redzone", "ptr-meta-addr",
       "ptr-meta-root", "widen-memory", "widen-memory-report",
       "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
+      // the unrolling (a part is unrolled already; the loops file is the
+      // run's)
+      "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
       // diagnostic output (logs,
       // crash reproducers, IR dumps):
       // not passed on, so the job

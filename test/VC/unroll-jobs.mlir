@@ -6,6 +6,8 @@
 // RUN: sea-vc --lower --unroll=3 --vcgen-only %s 2>&1 | FileCheck %s --check-prefix=BOUND
 // RUN: sea-vc --lower --unroll=3 --smt2 %s 2>/dev/null | FileCheck %s --check-prefix=SMT2
 // RUN: sea-vc --lower --unroll=4 --check-align %s 2>&1 | FileCheck %s --check-prefix=NOCUT
+// RUN: sea-vc --lower --seam --ackermannize=off --unroll=4 --check-inb %s 2>&1 | FileCheck %s --check-prefix=PART
+// RUN: sea-vc --lower --seam --ackermannize=off --unroll=3 --unroll-at=1=4 --check-inb %s 2>&1 | FileCheck %s --check-prefix=PARTAT
 
 // A job with --unroll (no cut check) runs on the unrolled program, and
 // its answer rests on the bound (docs/design/Unroll.md, "The cut"): the
@@ -26,6 +28,13 @@
 // away, but the answer still names the cut sea-unroll made (counted
 // before the lowering's folds).
 // NOCUT: assume.unroll-bound: cuts=1 bound=4
+// A check left to a part: the part is unrolled already and gets none of
+// the unrolling's options (it is not lowered again, and --unroll without
+// --lower is an error).
+// PART: check-inb.part: {{.*}} result=unsat
+// PART: result: unsat
+// PARTAT: check-inb.part: {{.*}} result=unsat
+// PARTAT: assume.unroll-bound: cuts=1 bound=3 at=1:4
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @p {
   %i = seaimp.var "i" [0] : !seaimp.var<i32>
