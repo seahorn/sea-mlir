@@ -488,7 +488,7 @@ void PruneEdgesPass::runOnOperation() {
   const bool cleanup = fold || canonicalize || cse;
   OpPassManager clean(ProgramOp::getOperationName());
   if (canonicalize)
-    clean.addPass(createCanonicalizerPass());
+    clean.addPass(createCanonicalizePass());
   if (cse)
     clean.addPass(createCSEPass());
   // Terminates: each round removes at least one edge, and the clean-ups

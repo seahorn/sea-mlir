@@ -392,6 +392,11 @@ struct PtrMetaCounts {
 };
 PtrMetaCounts readPtrMetaCounts(mlir::Operation *program);
 
+/// sea-canonicalize: upstream canonicalize inside a BlockOrderScope (the
+/// driver's listener), so the no-clobber guard of the load folds answers
+/// reachability by a cached topological order (sea/Dialect/Sea/
+/// BlockOrder.h); the same rewrites. The VC lowering's canonicalize.
+std::unique_ptr<mlir::Pass> createCanonicalizePass();
 /// sea-drop-fresh-memhavoc: memhavoc of an object nothing wrote or read
 /// since its allocation is a no-op: removed. A pointer that may be null
 /// follows `memhavocNullNoop` (--memhavoc-null): noop drops it and counts

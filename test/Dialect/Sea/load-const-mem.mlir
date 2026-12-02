@@ -1,5 +1,6 @@
 // RUN: sea-opt %s --canonicalize --split-input-file | FileCheck %s
 // RUN: sea-opt %s --sccp --split-input-file | FileCheck %s
+// RUN: sea-opt %s --sea-canonicalize --split-input-file | FileCheck %s
 
 // A load of a sea.mem.const is the value of its cells, little-endian: a
 // constant cell gives the constant (one cell or several), a non-constant

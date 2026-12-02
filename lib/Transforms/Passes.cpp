@@ -328,6 +328,7 @@ struct VCLowerOptions : public PassPipelineOptions<VCLowerOptions> {
 
 void registerPasses() {
   registerPass([] { return createPlaceStaticPass(); });
+  registerPass([] { return createCanonicalizePass(); });
   registerPass([] { return createScalarizeStructsPass(); });
   registerPass([] { return createExpandMemSetPass(); });
   registerPass([] { return createExpandMemFillPass(); });
@@ -481,7 +482,7 @@ void addVCOptimizeChecks(OpPassManager &prog, const VCLowerConfig &c) {
     prog.addPass(createCSEPass());
   addVCAssumeFold(prog, c);
   if (canonicalize)
-    prog.addPass(createCanonicalizerPass());
+    prog.addPass(createCanonicalizePass());
   if (cse)
     prog.addPass(createCSEPass());
 }
@@ -502,7 +503,7 @@ void addVCLowerTail(OpPassManager &prog, const VCLowerConfig &c) {
     prog.addPass(createRangeFoldPass(c.rangeFold));
   }
   if (canonicalize)
-    prog.addPass(createCanonicalizerPass());
+    prog.addPass(createCanonicalizePass());
   if (cse)
     prog.addPass(createCSEPass());
   // edges on which no execution reaches a check (constant block arguments
