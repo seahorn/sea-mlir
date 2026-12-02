@@ -1,0 +1,41 @@
+sea-unroll against the interpreter on the original program, in the
+lowering's order (sea-lcssa, sea-unroll, sea-lower-seaimp: a no-op on these
+sea-form programs): with a bound
+above every loop's trip count, the unrolled program runs as the original
+(same prints and status, a halt). The programs are the sea-lcssa tests: one
+exit, several exits merging, two exit edges into one block, nested loops
+with an exit across two levels and an inner value used in the outer body,
+a memory version leaving a loop, an exit straight into another loop's
+head, and continue of an outer loop.
+
+RUN: sea-run %S/lcssa-one-exit.mlir | grep -E '^(print|status):' > %t.b0
+RUN: sea-opt --sea-lcssa --sea-unroll=bound=8 --sea-lower-seaimp %S/lcssa-one-exit.mlir | sea-run - | grep -E '^(print|status):' > %t.a0
+RUN: diff %t.b0 %t.a0
+RUN: grep -q 'status: halted' %t.a0
+RUN: sea-run %S/lcssa-several-exits.mlir | grep -E '^(print|status):' > %t.b1
+RUN: sea-opt --sea-lcssa --sea-unroll=bound=8 --sea-lower-seaimp %S/lcssa-several-exits.mlir | sea-run - | grep -E '^(print|status):' > %t.a1
+RUN: diff %t.b1 %t.a1
+RUN: grep -q 'status: halted' %t.a1
+RUN: sea-run %S/lcssa-merging-exits.mlir | grep -E '^(print|status):' > %t.b2
+RUN: sea-opt --sea-lcssa --sea-unroll=bound=8 --sea-lower-seaimp %S/lcssa-merging-exits.mlir | sea-run - | grep -E '^(print|status):' > %t.a2
+RUN: diff %t.b2 %t.a2
+RUN: grep -q 'status: halted' %t.a2
+RUN: sea-run %S/lcssa-nested.mlir | grep -E '^(print|status):' > %t.b3
+RUN: sea-opt --sea-lcssa --sea-unroll=bound=8 --sea-lower-seaimp %S/lcssa-nested.mlir | sea-run - | grep -E '^(print|status):' > %t.a3
+RUN: diff %t.b3 %t.a3
+RUN: grep -q 'status: halted' %t.a3
+RUN: sea-run %S/lcssa-memory.mlir | grep -E '^(print|status):' > %t.b4
+RUN: sea-opt --sea-lcssa --sea-unroll=bound=8 --sea-lower-seaimp %S/lcssa-memory.mlir | sea-run - | grep -E '^(print|status):' > %t.a4
+RUN: diff %t.b4 %t.a4
+RUN: grep -q 'status: halted' %t.a4
+RUN: sea-run %S/lcssa-into-head.mlir | grep -E '^(print|status):' > %t.b5
+RUN: sea-opt --sea-lcssa --sea-unroll=bound=8 --sea-lower-seaimp %S/lcssa-into-head.mlir | sea-run - | grep -E '^(print|status):' > %t.a5
+RUN: diff %t.b5 %t.a5
+RUN: grep -q 'status: halted' %t.a5
+RUN: sea-run %S/unroll-continue-outer.mlir | grep -E '^(print|status):' > %t.b6
+RUN: sea-opt --sea-lcssa --sea-unroll=bound=8 --sea-lower-seaimp %S/unroll-continue-outer.mlir | sea-run - | grep -E '^(print|status):' > %t.a6
+RUN: diff %t.b6 %t.a6
+RUN: grep -q 'status: halted' %t.a6
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -19,7 +19,13 @@
 //     loop whose conditions do not change runs until it), gives the same
 //     status and the same print lines before and after;
 //   - be deterministic: two runs on two parses print the same program.
-// Programs that the pass changes must occur. Prints `failures: N`.
+// Then, on reducible CFGs, with the conditions replaced by constants (the
+// interpreter does not look up a site in a context yet), for each such
+// program that halts: sea::unrollProgram (bound 6) must leave a verified
+// loop-free program that runs as the original (a run that halts executes
+// each head fewer than 6 times here: its conditions do not change, so a
+// loop either exits on its first pass or never). Programs that the passes
+// change must occur. Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
 
@@ -27,6 +33,7 @@
 #include "sea/Analysis/Wto.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Interp/Interpreter.h"
+#include "sea/Transforms/Unroll.h"
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Dominance.h"
@@ -178,7 +185,7 @@ int main() {
   MLIRContext ctx;
   ctx.loadDialect<sea::SeaDialect>();
   std::mt19937 rng(20261202);
-  unsigned programs = 0, changed = 0, joins = 0, exitArgs = 0;
+  unsigned programs = 0, changed = 0, joins = 0, exitArgs = 0, unrolled = 0;
   for (unsigned t = 0; t < 2000; ++t) {
     Cfg g = randomCfg(rng);
     // dominance on the skeleton
@@ -269,11 +276,53 @@ int main() {
     sea::ProgramOp p2 = *again->getOps<sea::ProgramOp>().begin();
     (void)sea::formLcssa(p2);
     CHECK(printed(*again) == printed(*m), "determinism" << ctxt);
+
+    if (sea::Wto(p.getBody()).isIrreducible())
+      continue;
+    // the interpreter does not look up a site in a context yet (Unroll.md
+    // step 4): the conditions become constants, one program per input
+    for (unsigned in = 0; in < std::min(nInputs, 4u); ++in) {
+      unsigned bits = in * 2654435761u >> 4;
+      std::string fixed = src;
+      for (unsigned k = 0; k < g.n; ++k) {
+        std::string nd = "sea.nondet \"c\" [" + std::to_string(100 + k) + "]";
+        size_t at = fixed.find(nd);
+        if (at != std::string::npos)
+          fixed.replace(at, nd.size(),
+                        "sea.const " + std::to_string((bits >> k) & 1));
+      }
+      OwningOpRef<ModuleOp> fm = parseSourceString<ModuleOp>(fixed, &ctx);
+      if (!fm) {
+        llvm::errs() << "FAIL: parse\n" << fixed;
+        return 1;
+      }
+      sea::ProgramOp fp = *fm->getOps<sea::ProgramOp>().begin();
+      Run orig = run(fp, 0, 0);
+      if (orig.status != "halted")
+        continue;
+      std::string fctxt = "\n" + fixed;
+      if (failed(sea::formLcssa(fp)))
+        continue; // checked above
+      FailureOr<sea::UnrollCounts> u = sea::unrollProgram(fp, 6);
+      CHECK(succeeded(u), "unrollProgram failed" << fctxt);
+      if (failed(u))
+        continue;
+      if (u->loops)
+        ++unrolled;
+      CHECK(succeeded(verify(*fm)),
+            "verifier after unroll" << fctxt << printed(*fm));
+      CHECK(sea::Wto(fp.getBody()).numComponents() == 0,
+            "a loop after unroll" << fctxt);
+      CHECK(run(fp, 0, 0) == orig,
+            "unrolled run differs" << fctxt << printed(*fm));
+    }
   }
   CHECK(changed > 200, "too few programs changed");
   CHECK(joins > 20, "too few join arguments");
+  CHECK(unrolled > 200, "too few programs unrolled");
   llvm::outs() << "programs: " << programs << "\nchanged: " << changed
                << "\nexit-args: " << exitArgs << "\njoin-args: " << joins
-               << "\nfailures: " << failures << "\n";
+               << "\nunrolled: " << unrolled << "\nfailures: " << failures
+               << "\n";
   return failures != 0;
 }

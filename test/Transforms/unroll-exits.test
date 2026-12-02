@@ -1,0 +1,21 @@
+The edge rule of sea-unroll on exits (Unroll.md, "Unrolling by context"):
+an exit across two levels drops both indices; an exit straight into the
+head of another loop drops the first loop's index and appends 0 for the
+second. Blocks are named by position ids and context
+(Inputs/unroll-edges.py).
+
+lcssa-nested.mlir: 4 is the inner body, 7 the block after both loops.
+RUN: sea-opt --sea-lcssa --sea-unroll=bound=2 %S/lcssa-nested.mlir | %python %S/Inputs/unroll-edges.py | FileCheck %s --check-prefix=TWO
+TWO-DAG: edge: 4@[0, 0] -> 7@[]
+TWO-DAG: edge: 4@[1, 1] -> 7@[]
+
+lcssa-into-head.mlir: 1 is the first loop (a self loop), 2 the second
+loop's head.
+RUN: sea-opt --sea-lcssa --sea-unroll=bound=2 %S/lcssa-into-head.mlir | %python %S/Inputs/unroll-edges.py | FileCheck %s --check-prefix=HEAD
+HEAD-DAG: edge: 1@[0] -> 2@[0]
+HEAD-DAG: edge: 1@[1] -> 2@[0]
+HEAD-DAG: edge: 1@[1] -> cut:1@[2]
+HEAD-NOT: edge: 1@[{{.*}}] -> 2@[1]
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -43,9 +43,11 @@
 //
 // Contract.
 //   Accepts: any program; irreducible CFGs too (the argument above needs
-//     only dominance). Memory versions are treated as other values: an
-//     exit argument receives a version on each edge, and one edge of a
-//     branch runs, so each version is still used once.
+//     only dominance). seaimp ops are ordinary ops: it runs before
+//     sea-lower-seaimp, and seaimp variables, not being SSA values, never
+//     cross a loop boundary (seaimp.var is in the entry block). Memory versions
+//     are treated as other values: an exit argument receives a version on each
+//     edge, and one edge of a branch runs, so each version is still used once.
 //   Produces: loop-closed form (checkLcssa empty: sea-lcssa.postcondition
 //     otherwise). Values are unchanged; new block arguments and branch
 //     operands only. Deterministic: values and uses are visited in
