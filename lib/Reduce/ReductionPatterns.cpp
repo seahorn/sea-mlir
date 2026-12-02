@@ -116,10 +116,11 @@ struct LoadToNondet : OpRewritePattern<LoadOp> {
       return failure();
     uint64_t site = freshSite(op);
     if (isa<IntegerType>(t))
-      rewriter.replaceOpWithNewOp<NondetOp>(op, t, kReduceNondetCallee, site);
+      rewriter.replaceOpWithNewOp<NondetOp>(op, t, kReduceNondetCallee, site,
+                                            /*ctx=*/ArrayAttr());
     else
-      rewriter.replaceOpWithNewOp<PtrNondetOp>(op, t, kReduceNondetCallee,
-                                               site);
+      rewriter.replaceOpWithNewOp<PtrNondetOp>(op, t, kReduceNondetCallee, site,
+                                               /*ctx=*/ArrayAttr());
     return success();
   }
 };

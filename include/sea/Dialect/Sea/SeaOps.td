@@ -158,16 +158,24 @@ def Sea_NondetOp : Sea_Op<"nondet", [Sea_NondetSiteOpInterface]> {
     family). `callee` is the original function name and `site` the call-site
     id, unique within the program. The site is the stable name of the value:
     the VC names its constant by it and replay looks it up in the model.
+    A copy made by unrolling keeps the site and gets a context, `ctx [3,
+    0]` (the iteration indices of its enclosing loops, outermost first;
+    VC name `nd.7.3.0`); (site, context) is unique, and the empty context
+    prints nothing. Every site op takes the context the same way
+    (docs/design/Unroll.md, "Names").
 
     ```mlir
     %x = sea.nondet "nondet_u32" [3] : i32
+    %y = sea.nondet "nondet_u32" [4] ctx [2, 0] : i32
     ```
   }];
   let arguments = (ins StrAttr:$callee,
-                   ConfinedAttr<I64Attr, [IntNonNegative]>:$site);
+                   ConfinedAttr<I64Attr, [IntNonNegative]>:$site,
+                   OptionalAttr<ArrayAttr>:$ctx);
   let results = (outs Sea_BV:$result);
   let assemblyFormat =
-      "$callee ` ` `[` $site `]` attr-dict `:` type($result)";
+      "$callee ` ` `[` $site `]` `` custom<SiteContext>($ctx) attr-dict `:` "
+      "type($result)";
 }
 
 //===----------------------------------------------------------------------===//
@@ -469,10 +477,12 @@ def Sea_StructNondetOp : Sea_Op<"struct.nondet",
     ```
   }];
   let arguments = (ins StrAttr:$callee,
-                   ConfinedAttr<I64Attr, [IntNonNegative]>:$site);
+                   ConfinedAttr<I64Attr, [IntNonNegative]>:$site,
+                   OptionalAttr<ArrayAttr>:$ctx);
   let results = (outs Sea_Struct:$result);
   let assemblyFormat =
-      "$callee ` ` `[` $site `]` attr-dict `:` qualified(type($result))";
+      "$callee ` ` `[` $site `]` `` custom<SiteContext>($ctx) attr-dict `:` "
+      "qualified(type($result))";
   let extraClassDeclaration = [{
     /// Width of the nondet bit-vector: the sum of the widths of the
     /// integer and address leaves (0 if there are none).
@@ -641,10 +651,12 @@ def Sea_MemNondetOp : Sea_Op<"mem.nondet", [Sea_NondetSiteOpInterface]> {
     ```
   }];
   let arguments = (ins StrAttr:$name,
-                   ConfinedAttr<I64Attr, [IntNonNegative]>:$site);
+                   ConfinedAttr<I64Attr, [IntNonNegative]>:$site,
+                   OptionalAttr<ArrayAttr>:$ctx);
   let results = (outs Sea_Mem:$result);
   let assemblyFormat =
-      "$name ` ` `[` $site `]` attr-dict `:` qualified(type($result))";
+      "$name ` ` `[` $site `]` `` custom<SiteContext>($ctx) attr-dict `:` "
+      "qualified(type($result))";
 }
 
 def Sea_LoadOp : Sea_Op<"load", [Pure, Sea_AddrIndexes<"mem", "addr">]> {
@@ -795,9 +807,11 @@ def Sea_MemHavocOp : Sea_MemUpdateOp<"memhavoc",
   }];
   let arguments = (ins Sea_Mem:$mem, Sea_Index:$addr, Sea_BV:$len,
                    ConfinedAttr<I64Attr, [IntNonNegative]>:$site,
-                   UnitAttr:$inplace, UnitAttr:$tracked);
+                   UnitAttr:$inplace, UnitAttr:$tracked,
+                   OptionalAttr<ArrayAttr>:$ctx);
   let assemblyFormat = [{
-    $mem `[` $addr `]` `,` $len ` ` `[` $site `]` (`inplace` $inplace^)?
+    $mem `[` $addr `]` `,` $len ` ` `[` $site `]` `` custom<SiteContext>($ctx)
+    (`inplace` $inplace^)?
     (`tracked` $tracked^)? attr-dict `:` qualified(type($mem))
   }];
   let hasVerifier = 1;
@@ -905,10 +919,11 @@ class Sea_AllocOp<string mnemonic, string what>
   let arguments = (ins Sea_BV:$size,
                    ConfinedAttr<I64Attr, [IntPositive]>:$align,
                    ConfinedAttr<I64Attr, [IntNonNegative]>:$site,
-                   OptionalAttr<StrAttr>:$label);
+                   OptionalAttr<StrAttr>:$label, OptionalAttr<ArrayAttr>:$ctx);
   let results = (outs Sea_Ptr:$result);
   let assemblyFormat = [{
-    $size `align` $align ` ` `[` $site `]` (`label` $label^)? attr-dict `:` type($size) `->`
+    $size `align` $align ` ` `[` $site `]` `` custom<SiteContext>($ctx)
+    (`label` $label^)? attr-dict `:` type($size) `->`
     qualified(type($result))
   }];
   let hasVerifier = 1;
@@ -1079,10 +1094,12 @@ def Sea_PtrNondetOp : Sea_Op<"ptr.nondet", [Sea_NondetSiteOpInterface]> {
     pointers). `site` is unique with the other nondet sites.
   }];
   let arguments = (ins StrAttr:$name,
-                   ConfinedAttr<I64Attr, [IntNonNegative]>:$site);
+                   ConfinedAttr<I64Attr, [IntNonNegative]>:$site,
+                   OptionalAttr<ArrayAttr>:$ctx);
   let results = (outs Sea_Ptr:$result);
   let assemblyFormat =
-      "$name ` ` `[` $site `]` attr-dict `:` qualified(type($result))";
+      "$name ` ` `[` $site `]` `` custom<SiteContext>($ctx) attr-dict `:` "
+      "qualified(type($result))";
 }
 
 def Sea_PtrNullOp : Sea_Op<"ptr.null", [Pure]> {

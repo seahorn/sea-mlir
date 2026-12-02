@@ -341,7 +341,8 @@ void LowerBoxAllPass::runOnOperation() {
       std::string name = "box.all." + tag + "." + std::to_string(d);
       Location ndLoc = NameLoc::get(StringAttr::get(ctx, name), loc);
       Value t = NondetOp::create(b, ndLoc, i64, b.getStringAttr(name),
-                                 b.getI64IntegerAttr(nextSite++));
+                                 b.getI64IntegerAttr(nextSite++),
+                                 /*ctx=*/ArrayAttr());
       ++nondets;
       AssumeOp::create(b, loc,
                        ICmpOp::create(b, loc, ICmpPredicate::ult, t, trips[d]));

@@ -121,15 +121,17 @@ Value VarOp::getDefaultValue(const MemorySlot &slot, OpBuilder &builder) {
     return c;
   }
   if (isa<IntegerType>(t))
-    return sea::NondetOp::create(builder, loc, t, getNameAttr(), getSiteAttr());
+    return sea::NondetOp::create(builder, loc, t, getNameAttr(), getSiteAttr(),
+                                 /*ctx=*/mlir::ArrayAttr());
   if (isa<sea::StructType>(t))
     return sea::StructNondetOp::create(builder, loc, t, getNameAttr(),
-                                       getSiteAttr());
+                                       getSiteAttr(),
+                                       /*ctx=*/mlir::ArrayAttr());
   if (isa<sea::PtrType>(t))
     return sea::PtrNullOp::create(builder, loc, t);
   if (isa<sea::MemType>(t))
     return sea::MemNondetOp::create(builder, loc, t, getNameAttr(),
-                                    getSiteAttr());
+                                    getSiteAttr(), /*ctx=*/mlir::ArrayAttr());
   // VarType::verify admits only the types above
   llvm_unreachable("seaimp.var of a type without a initial value");
 }

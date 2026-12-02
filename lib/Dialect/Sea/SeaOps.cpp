@@ -25,6 +25,79 @@ using namespace sea;
 #include "sea/Dialect/Sea/SeaOps.cpp.inc"
 
 //===----------------------------------------------------------------------===//
+// Site contexts (docs/design/Unroll.md, "Names")
+//===----------------------------------------------------------------------===//
+
+LogicalResult sea::verifySiteContext(Operation *op, ArrayAttr ctx) {
+  if (!ctx)
+    return success();
+  if (ctx.empty())
+    return op->emitOpError("context must not be empty (the empty context is "
+                           "written by leaving out `ctx`)");
+  for (Attribute e : ctx) {
+    auto i = dyn_cast<IntegerAttr>(e);
+    if (!i || !i.getType().isSignlessInteger(64) || i.getInt() < 0)
+      return op->emitOpError("context entries must be non-negative i64 "
+                             "iteration indices, got ")
+             << e;
+  }
+  return success();
+}
+
+ParseResult sea::parseSiteContext(OpAsmParser &parser, ArrayAttr &ctx) {
+  if (failed(parser.parseOptionalKeyword("ctx")))
+    return success();
+  SmallVector<Attribute> entries;
+  Builder b(parser.getContext());
+  if (parser.parseCommaSeparatedList(
+          OpAsmParser::Delimiter::Square, [&]() -> ParseResult {
+            int64_t v;
+            if (parser.parseInteger(v))
+              return failure();
+            entries.push_back(b.getI64IntegerAttr(v));
+            return success();
+          }))
+    return failure();
+  ctx = b.getArrayAttr(entries);
+  return success();
+}
+
+void sea::printSiteContext(OpAsmPrinter &printer, Operation *, ArrayAttr ctx) {
+  if (!ctx || ctx.empty())
+    return;
+  printer << " ctx [";
+  llvm::interleaveComma(ctx, printer, [&](Attribute e) {
+    printer << cast<IntegerAttr>(e).getInt();
+  });
+  printer << "]";
+}
+
+std::string sea::siteKey(uint64_t site, ArrayAttr ctx) {
+  std::string key = std::to_string(site);
+  if (ctx)
+    for (Attribute e : ctx)
+      key += "." + std::to_string(cast<IntegerAttr>(e).getInt());
+  return key;
+}
+
+std::string sea::siteKey(NondetSiteOpInterface op) {
+  std::optional<uint64_t> s = op.getSite();
+  assert(s && "siteKey of an op without a site");
+  return siteKey(*s, op.getCtxAttr());
+}
+
+Operation *sea::findSiteWithContext(Operation *program) {
+  Operation *found = nullptr;
+  program->walk([&](NondetSiteOpInterface op) {
+    if (!op.getCtxAttr())
+      return WalkResult::advance();
+    found = op;
+    return WalkResult::interrupt();
+  });
+  return found;
+}
+
+//===----------------------------------------------------------------------===//
 // ProgramOp
 //===----------------------------------------------------------------------===//
 
@@ -37,17 +110,25 @@ LogicalResult ProgramOp::verifyRegions() {
 
   // Nondet sites name the program's inputs (scalars, initial memories,
   // havocked ranges, objects; the variables of dialects lowered to sea);
-  // they must be unique.
-  llvm::DenseMap<uint64_t, Operation *> sites;
+  // (site, context) must be unique (unrolled copies share a site).
+  llvm::DenseMap<std::pair<uint64_t, Attribute>, Operation *> sites;
   WalkResult res = body.walk([&](NondetSiteOpInterface op) {
     std::optional<uint64_t> s = op.getSite();
     if (!s)
       return WalkResult::advance();
     uint64_t site = *s;
-    auto [it, inserted] = sites.try_emplace(site, op);
+    ArrayAttr ctx = op.getCtxAttr();
+    auto [it, inserted] = sites.try_emplace({site, ctx}, op);
     if (inserted)
       return WalkResult::advance();
     InFlightDiagnostic diag = op->emitOpError("duplicate nondet site ") << site;
+    if (ctx) {
+      diag << " ctx [";
+      llvm::interleaveComma(ctx, diag, [&](Attribute e) {
+        diag << cast<IntegerAttr>(e).getInt();
+      });
+      diag << "]";
+    }
     diag.attachNote(it->second->getLoc()) << "previous use here";
     return WalkResult::interrupt();
   });
@@ -1610,8 +1691,7 @@ SmallVector<std::string, 2> printNamesOf(Value v) {
   if (Operation *def = v.getDefiningOp()) {
     if (isa<NondetOp, StructNondetOp, PtrNondetOp, MemNondetOp, MemHavocOp>(
             def))
-      if (auto site = def->getAttrOfType<IntegerAttr>("site"))
-        names.push_back("nd." + std::to_string(site.getInt()));
+      names.push_back("nd." + siteKey(cast<NondetSiteOpInterface>(def)));
     if (def->getNumResults() != 1)
       return names;
     loc = def->getLoc();

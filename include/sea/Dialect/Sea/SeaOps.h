@@ -19,7 +19,44 @@
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaTypes.h"
 
+namespace mlir {
+class OpAsmParser;
+class OpAsmPrinter;
+} // namespace mlir
+
+namespace sea {
+/// The context of a nondet site (docs/design/Unroll.md, "Names"): on a copy
+/// of a site op made by unrolling, the stack of iteration indices of its
+/// enclosing loops, outermost first (`ctx [3, 0]`). Represented as an
+/// ArrayAttr of i64 IntegerAttr entries; call-site entries (`@<site>`, with
+/// functions) will be a second kind of element. Null is the empty context,
+/// which prints nothing, so loop-free programs read and print as before.
+/// The verifier of NondetSiteOpInterface: a present context is not empty
+/// and its entries are non-negative i64 integers.
+mlir::LogicalResult verifySiteContext(mlir::Operation *op, mlir::ArrayAttr ctx);
+/// `custom<SiteContext>($ctx)`: ` ctx [3, 0]`, or nothing.
+mlir::ParseResult parseSiteContext(mlir::OpAsmParser &parser,
+                                   mlir::ArrayAttr &ctx);
+void printSiteContext(mlir::OpAsmPrinter &printer, mlir::Operation *op,
+                      mlir::ArrayAttr ctx);
+/// The key of a site in a context, the part of every name built from a
+/// site: `<site>` for the empty context, else `<site>.<e1>.<e2>...`
+/// (`7.3.0`). Distinct (site, context) pairs give distinct keys. The VC
+/// constant of a nondet is `nd.<key>` (sea/VC/Names.h), a placed object
+/// `<kind>.<key>` (sea-place-static).
+std::string siteKey(uint64_t site, mlir::ArrayAttr ctx);
+} // namespace sea
+
 #include "sea/Dialect/Sea/SeaInterfaces.h.inc"
+
+namespace sea {
+/// siteKey of a site op (one with a site).
+std::string siteKey(NondetSiteOpInterface op);
+/// The first op of `program` (a sea.program) whose site has a non-empty
+/// context, or null: tools that do not look up nondet values by context yet
+/// refuse such programs.
+mlir::Operation *findSiteWithContext(mlir::Operation *program);
+} // namespace sea
 
 namespace sea {
 /// The side effect of print ops (sea.print*): an output stream, so prints

@@ -124,8 +124,9 @@ void ScalarizeStructsPass::runOnOperation() {
         Location loc = sn.getLoc();
         Value bits;
         if (unsigned w = sn.getBitsWidth())
-          bits = NondetOp::create(b, loc, b.getIntegerType(w),
-                                  sn.getCalleeAttr(), sn.getSiteAttr());
+          bits =
+              NondetOp::create(b, loc, b.getIntegerType(w), sn.getCalleeAttr(),
+                               sn.getSiteAttr(), sn.getCtxAttr());
         SmallVector<Type> types;
         leafTypes(sn.getType(), types);
         unsigned at = 0;
