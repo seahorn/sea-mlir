@@ -260,8 +260,17 @@ never listed: an answer that is not unsat does not rest on it); sat,
 exit status 9 (result: unknown); unknown, status 3; any other status of
 the job is the run's (error `unroll.cut-check`). A cut that the job's
 lowering folds or prunes away is unreachable by construction: it is not
-in the job's query, and the job's unsat covers it. Not with
-`--check-inb`, `--vcgen-only`, `--smt2`, `--reach` or `--split*`.
+in the job's query, and the job's unsat covers it. The job's ledger lines
+(`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`,
+`seam.inb-violation*`, `premise.failed`), on which its unsat rests, are
+relayed with the prefix `unroll-cuts.`. An assert whose condition is
+built from a `sea.box.all` is dropped from the cut query, not assumed (a
+box.all has no assume form; assuming less is sound). Not with a job that
+drops or replaces the program's asserts, which would drop the cuts' too
+and make the check vacuous: `--check-inb`, `--check-align`,
+`--check-ptr-index` (and `--check-ptr-index-assume-asserts`),
+`--range-fold=check`, `--ptr-companion=check`, `--reach`; nor with
+`--vcgen-only`, `--smt2` or `--split*`.
 
 The cut query stops at the cut: an assume after the loop that every
 execution through the cut would fail does not make the cut unreachable
@@ -361,7 +370,8 @@ context; `7@<ctx>=v` overrides one context. Fuzz ranges stay per site.
 
 Implemented (step 4). The interpreter (`ProgramFacts::wto`,
 `Interpreter.cpp` "Contexts") computes the WTO of a program with a loop
-and updates the context on every edge by sea-unroll's edge rule without
+(not of an irreducible one, which sea-unroll refuses: it runs without
+contexts, one value per site, until step 6) and updates the context on every edge by sea-unroll's edge rule without
 the bound, so a site gets the context sea-unroll gives its copy, by
 construction. A site op that carries a context (an unrolled copy) uses
 it; one that has a context and is in a loop of the program is refused

@@ -418,8 +418,31 @@ FailureOr<SmallVector<UnrollCut>> makeCutQuery(ProgramOp program) {
       asserts.push_back(a);
   });
   OpBuilder b(program.getContext());
+  // an assert whose condition is built from a sea.box.all (through i1
+  // sea.and / sea.or, the shapes sea-lower-box-all accepts): a box.all has
+  // no assume polarity (its lowering is exact only asserted), so the assert
+  // is dropped, not assumed. Sound for the cut query: it assumes less, so
+  // it can only find more reachable cuts.
+  auto usesBoxAll = [](Value c) {
+    SmallVector<Value> work{c};
+    llvm::SmallPtrSet<Operation *, 8> seen;
+    while (!work.empty()) {
+      Operation *d = work.pop_back_val().getDefiningOp();
+      if (!d || !seen.insert(d).second)
+        continue;
+      if (isa<BoxAllOp>(d))
+        return true;
+      if (isa<AndOp, OrOp>(d))
+        work.append(d->operand_begin(), d->operand_end());
+    }
+    return false;
+  };
   // the program's assertion, assumed
   for (AssertOp a : asserts) {
+    if (usesBoxAll(a.getCond())) {
+      a.erase();
+      continue;
+    }
     b.setInsertionPoint(a);
     auto as = AssumeOp::create(b, a.getLoc(), a.getCond());
     for (NamedAttribute attr : a->getDiscardableAttrs())

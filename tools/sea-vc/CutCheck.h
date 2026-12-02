@@ -34,6 +34,8 @@
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/Unroll.h"
 
+#include "OptionTokens.h"
+
 #include "mlir/IR/BuiltinOps.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringSet.h"
@@ -61,9 +63,9 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
   static const llvm::StringSet<> dropped = {
       "unroll",
       "unroll-check-cuts",
+      "x-cut-query-arg",
       "program",
       "format",
-      "config",
       "replay-original",
       "smt2",
       "print-lowered",
@@ -79,30 +81,12 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
       "mlir-pass-pipeline-crash-reproducer",
       "mlir-print-ir-tree-dir",
       "crash-diagnostics-dir"};
-  auto &registered = llvm::cl::getRegisteredOptions();
-  bool positional = false;
-  for (size_t i = 0; i < args.size(); ++i) {
-    llvm::StringRef a(args[i]);
-    if (positional || !a.starts_with("-") || a == "-")
-      continue; // the input file
-    if (a == "--") {
-      positional = true;
-      continue;
-    }
-    auto [name, value] = a.ltrim('-').split('=');
-    bool hasValue = a.contains('=');
-    std::string v = value.str();
-    auto it = registered.find(name);
-    if (!hasValue && it != registered.end() &&
-        it->second->getValueExpectedFlag() == llvm::cl::ValueRequired &&
-        i + 1 < args.size()) {
-      v = args[++i];
-      hasValue = true;
-    }
-    if (dropped.contains(name))
-      continue;
-    out.push_back(hasValue ? "--" + name.str() + "=" + v : "--" + name.str());
-  }
+  forEachOption(args,
+                [&](llvm::StringRef name, bool hasValue, const std::string &v) {
+                  if (!dropped.contains(name))
+                    out.push_back(optionToken(name, hasValue, v));
+                  return true;
+                });
 }
 
 struct Job {
@@ -118,9 +102,29 @@ struct Job {
 
 /// Runs the cut check; returns sea-vc's status. Prints `unroll-cuts:` (and
 /// `unroll-bound-reached:`) and the run's result line.
+/// A line of the job's output that its answer rests on (rules.md, the
+/// assumptions to report with a verdict): the assumption ledger
+/// (`assume.*`), SeaM's premises (`seam.premises`, `seam.out-of-object*`,
+/// `seam.ptrint*`, `seam.inb-violation*`) and a failed premise assert
+/// (`premise.failed`). The key is the record's `key`, else its text's.
+inline bool isLedgerKey(llvm::StringRef key) {
+  return key.starts_with("assume.") || key == "seam.premises" ||
+         key.starts_with("seam.out-of-object") ||
+         key.starts_with("seam.ptrint") ||
+         key.starts_with("seam.inb-violation") || key == "premise.failed";
+}
+
+/// The prefix of the job's ledger lines on the run's output.
+inline constexpr llvm::StringLiteral kRelayPrefix = "unroll-cuts.";
+
 inline int run(const Job &job, out::Emitter &out) {
+  // the job's ledger lines, relayed before its answer (its unsat rests on
+  // them as the run's own unsat rests on the run's)
+  std::vector<out::Record> relayed;
   auto status = [&](llvm::StringRef st, int code,
                     const UnrollCut *cut = nullptr) {
+    for (const out::Record &r : relayed)
+      out.emit(r);
     out::Record rec("unroll-cuts");
     rec.str("status", st).num("cuts", job.cuts.size());
     rec.text =
@@ -191,6 +195,35 @@ inline int run(const Job &job, out::Emitter &out) {
           o ? o->getString("kind") : std::nullopt;
       if (!kind)
         continue;
+      std::optional<llvm::StringRef> text = o->getString("text");
+      std::optional<llvm::StringRef> key = o->getString("key");
+      llvm::StringRef k =
+          key ? *key : (text ? text->split(": ").first : llvm::StringRef());
+      if (text && isLedgerKey(k)) {
+        out::Record r("stat");
+        r.str("key", (kRelayPrefix + k).str());
+        // the fields in the job's order (a json::Object has none): by the
+        // position of `"<name>":` in its line (inside a string value a
+        // quote is escaped, so the first match is the field's)
+        std::vector<std::pair<size_t, std::string>> order;
+        for (const auto &[f, val] : *o)
+          if (f != "kind" && f != "key" && f != "text")
+            order.emplace_back(line.find(("\"" + f + "\":").str()), f.str());
+        llvm::sort(order);
+        for (const auto &[pos, f] : order) {
+          std::string j;
+          llvm::raw_string_ostream js(j);
+          js << *o->get(f);
+          r.set(f, j);
+        }
+        // every line of a multi-line text gets the prefix
+        llvm::SmallVector<llvm::StringRef> ls;
+        text->split(ls, '\n');
+        for (auto [n, l] : llvm::enumerate(ls))
+          r.text += (n ? "\n" : "") + (kRelayPrefix + l).str();
+        relayed.push_back(std::move(r));
+        continue;
+      }
       if (*kind == "result") {
         if (auto s = o->getString("value"))
           result = s->str();

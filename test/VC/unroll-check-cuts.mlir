@@ -11,6 +11,22 @@
 // RUN: FileCheck %s --check-prefix=NESTED < %t.nested
 // RUN: not sea-vc --lower --unroll-check-cuts --program=covered %s 2>&1 | FileCheck %s --check-prefix=NOUNROLL
 
+// RUN: not sea-vc --lower --unroll=2 --unroll-check-cuts --check-align --program=vacuous %s 2>&1 | FileCheck %s --check-prefix=JOB
+// RUN: not sea-vc --lower --unroll=2 --unroll-check-cuts --range-fold=check --program=vacuous %s 2>&1 | FileCheck %s --check-prefix=JOB
+// RUN: sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=seam_mem %s 2>&1 | FileCheck %s --check-prefix=SEAM
+// RUN: sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=seam_mem %s > %t.seam.txt
+// RUN: sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=seam_mem --format=jsonl %s > %t.seam.jsonl
+// RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.seam.txt --jsonl %t.seam.jsonl
+// RUN: bash -c 'sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=seam_mem --x-cut-query-arg=--seam-check --x-cut-query-arg=--seam-plant-bug=row.store-hit %s > %t.five 2>&1; test $? -eq 5'
+// RUN: FileCheck %s --check-prefix=FIVE < %t.five
+// RUN: bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=partly --x-cut-query-arg=--mem-limit=8 --x-cut-query-arg=--mem-limit-plant=1 %s > %t.unknown 2>&1; test $? -eq 3'
+// RUN: FileCheck %s --check-prefix=UNKNOWN < %t.unknown
+// RUN: bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=partly --x-cut-query-arg=--mem-limit=8 --x-cut-query-arg=--x-mem-limit-plant-replay %s > %t.noreplay 2>&1; test $? -eq 3'
+// RUN: FileCheck %s --check-prefix=NOREPLAY < %t.noreplay
+// RUN: not sea-vc --lower --unroll=3 --unroll-check-cuts --program=partly --x-cut-query-arg=--vc-typecheck --x-cut-query-arg=--vc-typecheck-plant %s 2>&1 | FileCheck %s --check-prefix=ERROR
+// RUN: sea-vc --lower --unroll=3 --unroll-check-cuts --program=box %s 2>&1 | FileCheck %s --check-prefix=BOX3
+// RUN: bash -c 'sea-vc --lower --unroll=2 --unroll-check-cuts --program=box %s > %t.box2 2>&1; test $? -eq 9'
+
 // sea-vc --unroll-check-cuts (Unroll.md, "The cut"; step 5): after an
 // unsat, a separate query asks whether some cut is reachable, the
 // program's assertion assumed. Unsat: the bound covers every execution and
@@ -170,6 +186,87 @@ sea.program @nested {
   sea.halt
 }
 // NOUNROLL: --unroll-check-cuts needs --unroll
+
+// A job that drops the program's asserts would drop the cuts' too.
+// JOB: --unroll-check-cuts checks the cuts after an unsat answer
+
+// The cut query's answer rests on its job's ledger, relayed with the
+// prefix unroll-cuts.; a failure status of the job (5: --seam-check,
+// planted in the job only) is the run's.
+// SEAM: unroll-cuts.assume.a-sep:
+// SEAM: unroll-cuts.seam.premises:
+// SEAM: unroll-cuts: unreachable
+// SEAM: result: unsat
+// FIVE: [seam.check-invalid]
+// FIVE: unroll-cuts: error
+// The job's unknown (a planted memory limit), a sat whose replay is not
+// confirmed (the replay hits the limit) and an error of the job.
+// UNKNOWN: unroll-cuts: unknown
+// UNKNOWN: result: unknown
+// NOREPLAY: unroll-cuts: unknown
+// ERROR: [unroll.cut-check]
+// ERROR: unroll-cuts: error
+
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @seam_mem {
+  %i = seaimp.var "i" [0] : !seaimp.var<i32>
+  %mem = seaimp.var "mem" [2] : !seaimp.var<!m>
+  %z = sea.const 0 : i32
+  %one = sea.const 1 : i32
+  %n = sea.nondet "n" [5] : i32
+  %two = sea.const 3 : i32
+  %le = sea.icmp ule, %n, %two : i32
+  sea.assume %le
+  %c4 = sea.const 3 : i64
+  %p = seaimp.alloca %mem, %c4 align 1 [3] : !seaimp.var<!m>, i64 -> !sea.ptr<64>
+  seaimp.set %i, %z : !seaimp.var<i32>
+  sea.br ^h
+^h:
+  %iv = seaimp.get %i : !seaimp.var<i32>
+  %c = sea.icmp ult, %iv, %n : i32
+  sea.cond_br %c, ^body, ^exit
+^body:
+  %iv64 = sea.zext %iv : i32 to i64
+  %q = sea.ptr.add %p, %iv64 : !sea.ptr<64>, i64
+  %b = seaimp.load %mem[%q] : !seaimp.var<!m> -> i8
+  %one8 = sea.const 1 : i8
+  %b1 = sea.add %b, %one8 : i8
+  seaimp.store %mem[%q], %b1 : !seaimp.var<!m>, i8
+  %i1 = sea.add %iv, %one : i32
+  seaimp.set %i, %i1 : !seaimp.var<i32>
+  sea.br ^h
+^exit:
+  %ok = sea.icmp ule, %iv, %two : i32
+  sea.assert %ok
+  sea.halt
+}
+
+// An asserted sea.box.all has no assume form: the cut query drops the
+// assert. At bound 3 the loop is covered, at bound 2 the cut is reached.
+// BOX3: unroll-cuts: unreachable
+sea.program @box {
+  %z = sea.const 0 : i32
+  %one = sea.const 1 : i32
+  %two = sea.const 2 : i32
+  %n = sea.nondet "n" [0] : i32
+  %le = sea.icmp ule, %n, %two : i32
+  sea.assume %le
+  sea.br ^h(%z : i32)
+^h(%i: i32):
+  %c = sea.icmp ult, %i, %n : i32
+  sea.cond_br %c, ^body, ^exit
+^body:
+  %j = sea.add %i, %one : i32
+  sea.br ^h(%j : i32)
+^exit:
+  %m = sea.nondet "m" [1] : i64
+  %all = sea.box.all (%k) = (0) to (%m) {
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+  sea.assert %all
+  sea.halt
+}
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

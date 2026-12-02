@@ -145,6 +145,12 @@ static cl::opt<unsigned> unrollBound(
         "needs it"),
     cl::value_desc("k"), cl::init(0));
 
+static cl::list<std::string> cutQueryArgs(
+    "x-cut-query-arg", cl::Hidden,
+    cl::desc("Test only: an option passed to the cut query's job of "
+             "--unroll-check-cuts only (repeatable), e.g. a planted failure "
+             "there"));
+
 static cl::opt<bool> unrollCheckCuts(
     "unroll-check-cuts",
     cl::desc("With --unroll: when the query is unsat, check that no cut is "
@@ -2636,7 +2642,15 @@ INPUT FORM (checked; anything else is an error, never approximated):
   asserts assumed, each cut an assert of false), lines
   unroll-cuts: unreachable|reached|unknown|error cuts=<m>, and for
   reached unroll-bound-reached: head=<id> ctx=[i,j] (the cut, read before
-  the lowering; status 9); an irreducible CFG is error unroll.irreducible.
+  the lowering; status 9); before them the job's ledger lines (assume.*,
+  seam.premises, seam.out-of-object*, seam.ptrint*, seam.inb-violation*,
+  premise.failed) with the prefix unroll-cuts. (the answer rests on
+  them). Not with a job that drops or replaces the program's asserts
+  (--check-inb, --check-align, --check-ptr-index[-assume-asserts],
+  --range-fold=check, --ptr-companion=check, --reach), nor --vcgen-only,
+  --smt2, --split*. An asserted sea.box.all is dropped from the cut query
+  (it has no assume form; assuming less is sound). An irreducible CFG is
+  error unroll.irreducible.
   Line: unroll: bound=<k> copies=<n> cuts=<m> loops=<l>. A sat replays
   with one value per (site, context); --replay-original runs the program
   with its loops, the interpreter giving each site the context sea-unroll
@@ -4233,8 +4247,10 @@ OUTPUT (stdout, `key: value` lines):
                                   file:line:col, else the location name,
                                   else -; bytes other than printable
                                   ASCII, " \ and space shown as ?)
-  nondet: site=<n> callee=<f> width=<w> value=<unsigned>   (sat: from the model)
-  memread: site=<n> addr=<a> width=<w> value=<v> [obj=&<o>[<off>]]
+  nondet: site=<n> [ctx=[i,j]] callee=<f> width=<w> value=<unsigned>
+                                  (sat: from the model; ctx: the copy's
+                                  context, a site of an unrolled loop)
+  memread: site=<n> [ctx=[i,j]] addr=<a> width=<w> value=<v> [obj=&<o>[<off>]]
                                   (sat: cells from the model; obj: the
                                   placed object the cell lies in)
   replay: <interpreter status, expected assert-failed>   (with
@@ -5251,8 +5267,8 @@ Kinds and fields:
   ite-load-site addr_kind (the text's kind=), loads, loc
   hint          topic (split), open_aliases, ackermann_constraints (only
                 with open_aliases 0), option (--split-candidates)
-  nondet        site, callee, width, value
-  memread       site, addr, width, value, [obj + off] (the object id and
+  nondet        site, [ctx] (a string, `[3,0]`), callee, width, value
+  memread       site, [ctx], addr, width, value, [obj + off] (the object id and
                 the cell's offset in it; text obj=&<obj>[<off>])
   replay        status, [at] [at_inlined] [at_name] (assert-at), [loc]
                 (at:), [op] [op_inlined] [op_name] (assert-op), [path]
@@ -5273,7 +5289,9 @@ Kinds and fields:
                 [obj + off] (an address: the object it points into)
   no-clobber-violated  loc (the load's or memmove's file:line:col)
   unroll-cuts   (--unroll-check-cuts) status (unreachable, reached,
-                unknown, error), cuts
+                unknown, error), cuts; the job's ledger lines before it:
+                stat records, key unroll-cuts.<key> (text
+                unroll-cuts.<line>)
   unroll-bound-reached  head, ctx (the reachable cut)
   replay-original  (--replay-original) status, at, match, nondets, cells,
                 defaulted, unmapped, [box_all_false],
@@ -6037,13 +6055,23 @@ int main(int argc, char **argv) {
         sea::tagAsserts(p);
       loopedOriginal = module->clone();
     }
+    // the cut query's property is its cut asserts: a job that drops or
+    // replaces the program's asserts (the check jobs, --reach) would drop
+    // them too and make the check vacuous; the others give no single
+    // unsat answer to check after
     if (unrollCheckCuts &&
-        (checkInb || vcgenOnly || smt2 || reachKind != sea::ReachKind::Off ||
-         !splitBool.empty() || !splitLeaves.empty() || splitAuto ||
-         splitCandidatesOpt))
-      return fail("--unroll-check-cuts runs after an unsat answer of the "
-                  "query: not with --check-inb, --vcgen-only, --smt2, "
-                  "--reach or --split*");
+        (checkInb || checkAlign || checkPtrIndex ||
+         checkPtrIndexAssumeAsserts ||
+         rangeFoldOpt == sea::RangeFoldMode::Check ||
+         ptrCompanion == CompanionMode::Check || vcgenOnly || smt2 ||
+         reachKind != sea::ReachKind::Off || !splitBool.empty() ||
+         !splitLeaves.empty() || splitAuto || splitCandidatesOpt))
+      return fail("--unroll-check-cuts checks the cuts after an unsat answer "
+                  "of the program's assertion: not with a job that drops or "
+                  "replaces the program's asserts (--check-inb, "
+                  "--check-align, --check-ptr-index[-assume-asserts], "
+                  "--range-fold=check, --ptr-companion=check, --reach), "
+                  "nor with --vcgen-only, --smt2 or --split*");
     PassManager pm(&context, sea::ProgramOp::getOperationName());
     pm.addPass(sea::createLcssaPass());
     pm.addPass(sea::createUnrollPass(unrollBound));
@@ -6078,6 +6106,7 @@ int main(int argc, char **argv) {
       }
       sea::cutcheck::jobArguments(ArrayRef<const char *>(expanded).drop_front(),
                                   cutArgs);
+      cutArgs.insert(cutArgs.end(), cutQueryArgs.begin(), cutQueryArgs.end());
     }
   } else if (unrollCheckCuts) {
     return fail("--unroll-check-cuts needs --unroll");
