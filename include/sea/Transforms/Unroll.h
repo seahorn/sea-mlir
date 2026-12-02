@@ -96,6 +96,13 @@ inline constexpr llvm::StringLiteral kUnrollCutLocPrefix = "unroll.cut.";
 /// cut without its attribute's head and ctx.
 mlir::FailureOr<llvm::SmallVector<UnrollCut>> makeCutQuery(ProgramOp program);
 
+/// In a cut query (makeCutQuery), cut \p index assumed not reached
+/// again: its `sea.assert false; sea.halt` becomes a sea.unreachable, as
+/// in the unrolled program (the cut check's later rounds, Unroll.md "The
+/// cut": every reached cut reported). Fails (unroll.cut-query) when no
+/// assert names that cut.
+mlir::LogicalResult blockCut(ProgramOp query, unsigned index);
+
 /// The cut a location names (kUnrollCutLocPrefix), as an index.
 std::optional<unsigned> cutIndexOf(llvm::StringRef locName);
 

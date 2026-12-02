@@ -14,11 +14,14 @@
 // state). Its answer:
 //   unsat: no cut is reachable; the bound covers every execution, and the
 //     answer of the main query holds without assume.unroll-bound;
-//   sat, confirmed by its replay: `unroll-bound-reached` with the cut
-//     (head id and context) its failing assert names (its location,
-//     kUnrollCutLocPrefix); exit status 9: the bound was reached, not a bug;
-//   unknown: status 3; another status of the job (an error, a replay that
-//     disagrees with its model, ...): that status.
+//   sat, confirmed by its replay: the cut (head id and context) its
+//     failing assert names (its location, kUnrollCutLocPrefix) is reached;
+//     it is assumed unreachable (blockCut) and the job runs again, so
+//     every reachable cut is reported (`unroll-bound-reached`, one each);
+//     exit status 9: the bound was reached, not a bug;
+//   unknown: status 3 (9, incomplete, after a reached cut); another status
+//     of the job (an error, a replay that disagrees with its model, ...):
+//     that status. See run() for the precedence.
 // The cuts are named from the list makeCutQuery read before any lowering,
 // so the passes that merge or split blocks do not matter; a cut the job's
 // lowering removes (folded or pruned) is unreachable by construction and
@@ -64,6 +67,7 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
       "unroll",
       "unroll-check-cuts",
       "x-cut-query-arg",
+      "x-cut-query-from-round",
       "program",
       "format",
       "replay-original",
@@ -93,6 +97,10 @@ struct Job {
   /// this sea-vc
   std::string self;
   std::vector<std::string> args;
+  /// test only (--x-cut-query-arg with --x-cut-query-from-round): options
+  /// added from round `lateFrom` on (0: the first)
+  std::vector<std::string> lateArgs;
+  unsigned lateFrom = 0;
   /// the cut query (one program) and its cuts, by index
   mlir::ModuleOp query;
   llvm::ArrayRef<UnrollCut> cuts;
@@ -121,59 +129,50 @@ inline bool isLedgerKey(llvm::StringRef key) {
 /// The prefix of the job's ledger lines on the run's output.
 inline constexpr llvm::StringLiteral kRelayPrefix = "unroll-cuts.";
 
-inline int run(const Job &job, out::Emitter &out) {
-  // the job's ledger lines, relayed before its answer (its unsat rests on
-  // them as the run's own unsat rests on the run's)
-  std::vector<out::Record> relayed;
-  auto status = [&](llvm::StringRef st, int code,
-                    const UnrollCut *cut = nullptr) {
-    for (const out::Record &r : relayed)
-      out.emit(r);
-    out::Record rec("unroll-cuts");
-    rec.str("status", st).num("cuts", job.cuts.size());
-    rec.text =
-        ("unroll-cuts: " + st + " cuts=" + llvm::Twine(job.cuts.size())).str();
-    out.emit(rec);
-    if (cut) {
-      out::Record r("unroll-bound-reached");
-      r.str("head", cut->head).str("ctx", ctxText(cut->ctx));
-      r.text = "unroll-bound-reached: head=" + cut->head +
-               " ctx=" + ctxText(cut->ctx);
-      out.emit(r);
-    }
-    out.flush();
-    job.emitResult(code == 0 ? "unsat" : "unknown", code);
-    return code;
-  };
-  if (job.cuts.empty())
-    return status("unreachable", 0);
+/// One round of the cut check: the job's run on the query as it is now.
+struct Round {
+  /// the job's exit status (< 0: it did not run; `error` says why)
+  int rc = -1;
+  std::string error;
+  /// its `result:` value, and the failing assert of its replay (sat)
+  std::string result, cutName;
+};
 
+/// Runs the job once on \p query; its ledger lines are appended to
+/// \p relayed unless an identical line (text) was relayed by an earlier
+/// round (\p seen).
+inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
+                      std::vector<out::Record> &relayed,
+                      llvm::StringSet<> &seen, out::Emitter &out) {
+  Round round;
   llvm::SmallString<128> mlir, jsonl, err;
   auto tmp = [&](llvm::StringRef suffix, llvm::SmallString<128> &path) {
     return !llvm::sys::fs::createTemporaryFile("sea-vc-cuts", suffix, path);
   };
-  if (!tmp("mlir", mlir) || !tmp("jsonl", jsonl) || !tmp("err", err)) {
-    diag::error("unroll.cut-check", "cannot create the cut query's files");
-    return status("error", 1);
-  }
   auto cleanup = llvm::scope_exit([&] {
     for (llvm::StringRef p : {mlir.str(), jsonl.str(), err.str()})
-      llvm::sys::fs::remove(p);
+      if (!p.empty())
+        llvm::sys::fs::remove(p);
   });
+  if (!tmp("mlir", mlir) || !tmp("jsonl", jsonl) || !tmp("err", err)) {
+    round.error = "cannot create the cut query's files";
+    return round;
+  }
   std::string error;
   if (failed(writeFileAtomic(
           mlir,
           [&](llvm::raw_ostream &os) {
-            mlir::ModuleOp q = job.query;
-            q->print(os, mlir::OpPrintingFlags().enableDebugInfo());
+            query->print(os, mlir::OpPrintingFlags().enableDebugInfo());
             return mlir::success();
           },
           error))) {
-    diag::error("unroll.cut-check", "cannot write the cut query: " + error);
-    return status("error", 1);
+    round.error = "cannot write the cut query: " + error;
+    return round;
   }
   std::vector<std::string> argv{job.self, mlir.str().str()};
   argv.insert(argv.end(), job.args.begin(), job.args.end());
+  if (n >= job.lateFrom)
+    argv.insert(argv.end(), job.lateArgs.begin(), job.lateArgs.end());
   argv.push_back("--format=jsonl");
   std::vector<llvm::StringRef> refs(argv.begin(), argv.end());
   std::optional<llvm::StringRef> redirects[] = {std::nullopt, jsonl.str(),
@@ -184,7 +183,6 @@ inline int run(const Job &job, out::Emitter &out) {
   // the job's diagnostics (its warnings belong to the answer)
   if (auto buf = llvm::MemoryBuffer::getFile(err))
     llvm::errs() << (*buf)->getBuffer();
-  std::string result, cutName;
   if (auto buf = llvm::MemoryBuffer::getFile(jsonl)) {
     llvm::SmallVector<llvm::StringRef> lines;
     (*buf)->getBuffer().split(lines, '\n', -1, false);
@@ -204,6 +202,8 @@ inline int run(const Job &job, out::Emitter &out) {
       llvm::StringRef k =
           key ? *key : (text ? text->split(": ").first : llvm::StringRef());
       if (text && isLedgerKey(k)) {
+        if (!seen.insert(*text).second)
+          continue;
         out::Record r("stat");
         r.str("key", (kRelayPrefix + k).str());
         // the fields in the job's order (a json::Object has none): by the
@@ -230,36 +230,128 @@ inline int run(const Job &job, out::Emitter &out) {
       }
       if (*kind == "result") {
         if (auto s = o->getString("value"))
-          result = s->str();
+          round.result = s->str();
       } else if (*kind == "replay") {
         if (auto s = o->getString("op_name"))
-          cutName = s->str();
+          round.cutName = s->str();
       }
     }
   }
-  if (rc < 0) {
-    diag::error("unroll.cut-check", "the cut query's run failed: " + error);
-    return status("error", 1);
-  }
-  if (rc == 0 && result == "unsat")
-    return status("unreachable", 0);
-  if (rc == 0 && result == "sat") {
-    std::optional<unsigned> i = cutIndexOf(cutName);
-    if (!i || *i >= job.cuts.size()) {
-      diag::error("unroll.cut-check",
-                  "the cut query's counterexample names no cut (its failing "
-                  "assert is '" +
-                      cutName + "')");
-      return status("error", 1);
+  if (rc < 0)
+    round.error = "the cut query's run failed: " + error;
+  round.rc = rc;
+  return round;
+}
+
+/// Runs the cut check; returns sea-vc's status. Prints the relayed ledger
+/// lines, one `unroll-bound-reached:` per reached cut, `unroll-cuts:` and
+/// the run's result line.
+///
+/// Rounds (Unroll.md, "The cut"): after a sat whose replay reaches cut c,
+/// c is assumed not reached (blockCut: its assert becomes the unroll's
+/// sea.unreachable again) and the job runs again, until unsat, unknown,
+/// an error, or every cut reached: at most one round per cut, plus the
+/// last. One job per round, a process of its own: sea-vc's flow has no
+/// incremental mode to keep a solver across queries.
+/// Status: any reached cut gives 9; an unknown round gives 3 only when no
+/// cut was reached before it, else 9 with `incomplete=unknown` (the list
+/// may miss cuts); an error of a round (any other status of the job) is
+/// the run's status whatever was reached before it (a failure of
+/// sea-mlir or of the job outranks the answer), with the cuts reached so
+/// far still listed.
+inline int run(const Job &job, out::Emitter &out) {
+  // the jobs' ledger lines, relayed before the answer (it rests on them as
+  // the run's own unsat rests on the run's), each distinct line once
+  std::vector<out::Record> relayed;
+  llvm::StringSet<> seen;
+  std::vector<unsigned> reached;
+  auto status = [&](llvm::StringRef st, int code,
+                    llvm::StringRef incomplete = {}) {
+    for (const out::Record &r : relayed)
+      out.emit(r);
+    for (unsigned i : reached) {
+      const UnrollCut &cut = job.cuts[i];
+      out::Record r("unroll-bound-reached");
+      r.str("head", cut.head).str("ctx", ctxText(cut.ctx));
+      r.text =
+          "unroll-bound-reached: head=" + cut.head + " ctx=" + ctxText(cut.ctx);
+      out.emit(r);
     }
-    return status("reached", 9, &job.cuts[*i]);
+    out::Record rec("unroll-cuts");
+    rec.str("status", st)
+        .num("cuts", job.cuts.size())
+        .num("reached", reached.size());
+    rec.text = ("unroll-cuts: " + st + " cuts=" + llvm::Twine(job.cuts.size()) +
+                " reached=" + llvm::Twine(reached.size()))
+                   .str();
+    if (!incomplete.empty()) {
+      rec.str("incomplete", incomplete);
+      rec.text += (" incomplete=" + incomplete).str();
+    }
+    out.emit(rec);
+    out.flush();
+    job.emitResult(code == 0 ? "unsat" : "unknown", code);
+    return code;
+  };
+  if (job.cuts.empty())
+    return status("unreachable", 0);
+  // the error of a round: the run's status, the cuts so far listed
+  auto failedRound = [&](const std::string &msg, int code) {
+    diag::error("unroll.cut-check", msg);
+    if (!reached.empty())
+      diag::warn("unroll.cuts-incomplete",
+                 "the cut check stopped after " +
+                     std::to_string(reached.size()) +
+                     " reached cut(s); others may be reachable too");
+    return status("error", code, reached.empty() ? "" : "error");
+  };
+  for (unsigned n = 0;; ++n) {
+    Round round = runRound(job, n, job.query, relayed, seen, out);
+    if (round.rc < 0)
+      return failedRound(round.error, 1);
+    if (round.rc == 0 && round.result == "unsat")
+      return reached.empty() ? status("unreachable", 0) : status("reached", 9);
+    if (round.rc == 0 && round.result == "sat") {
+      std::optional<unsigned> i = cutIndexOf(round.cutName);
+      if (!i || *i >= job.cuts.size())
+        return failedRound("the cut query's counterexample names no cut (its "
+                           "failing assert is '" +
+                               round.cutName + "')",
+                           1);
+      if (llvm::is_contained(reached, *i))
+        return failedRound("the cut query's counterexample reaches cut " +
+                               std::to_string(*i) +
+                               ", which an earlier round reached and the "
+                               "query assumes unreachable",
+                           1);
+      reached.push_back(*i);
+      if (reached.size() == job.cuts.size())
+        return status("reached", 9);
+      bool blocked = true;
+      mlir::ModuleOp q = job.query;
+      for (auto p : q.getOps<ProgramOp>())
+        blocked = blocked && succeeded(blockCut(p, *i));
+      if (!blocked)
+        return failedRound("cannot assume cut " + std::to_string(*i) +
+                               " unreachable for the next round",
+                           1);
+      continue;
+    }
+    if (round.rc == 3 || (round.rc == 0 && round.result == "unknown")) {
+      if (reached.empty())
+        return status("unknown", 3);
+      diag::warn("unroll.cuts-incomplete",
+                 "a later round of the cut check is unknown: cuts other "
+                 "than the " +
+                     std::to_string(reached.size()) +
+                     " reported may be reachable");
+      return status("reached", 9, "unknown");
+    }
+    return failedRound("the cut query's run ended with status " +
+                           std::to_string(round.rc) +
+                           " (its diagnostics above)",
+                       round.rc ? round.rc : 1);
   }
-  if (rc == 3 || (rc == 0 && result == "unknown"))
-    return status("unknown", 3);
-  diag::error("unroll.cut-check", "the cut query's run ended with status " +
-                                      std::to_string(rc) +
-                                      " (its diagnostics above)");
-  return status("error", rc ? rc : 1);
 }
 
 } // namespace sea::cutcheck

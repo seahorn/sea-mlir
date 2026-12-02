@@ -253,12 +253,28 @@ state), with the command line's options but `--unroll`,
 `--replay-original`, `--program`, `--format` and the options that write
 files; its stderr is relayed. So the encoding, the premises and the
 replay are the main query's: a sat counts only when its replay (step 4)
-reaches the cut. Answers: unsat, `unroll-cuts: unreachable`, and the
-answer has no `assume.unroll-bound` (with the check requested it is
-never listed: an answer that is not unsat does not rest on it); sat,
-`unroll-cuts: reached` and `unroll-bound-reached: head=<id> ctx=[...]`,
-exit status 9 (result: unknown); unknown, status 3; any other status of
-the job is the run's (error `unroll.cut-check`). A cut that the job's
+reaches the cut. The check runs in rounds, to report every reachable
+cut: after a sat whose replay reaches cut c, c's assert of false becomes
+the `sea.unreachable` of the unrolled program again (`blockCut`: c is
+assumed not reached) and the job runs again on the query, until unsat,
+unknown, an error, or every cut reached; so at most one round per cut,
+plus the last. Each round is a sea-vc process of its own: sea-vc has no
+incremental mode that would keep one solver across the rounds, and its
+flow (one main() with global state) cannot run a second query in the
+same process. Answers: unsat in the first round, `unroll-cuts:
+unreachable cuts=<m> reached=0`, and the answer has no
+`assume.unroll-bound` (with the check requested it is never listed: an
+answer that is not unsat does not rest on it); some cut reached, one
+`unroll-bound-reached: head=<id> ctx=[...]` per reached cut (in the
+order the rounds found them), then `unroll-cuts: reached cuts=<m>
+reached=<r>`, exit status 9 (result: unknown). Precedence: an unknown
+round gives status 3 only when no cut was reached before it; after a
+reached cut it gives 9 with `incomplete=unknown` (warning
+`unroll.cuts-incomplete`: other cuts may be reachable). Any other status
+of a round's job is the run's, in any round (error `unroll.cut-check`;
+`incomplete=error` when cuts were reached before it): a failure of the
+job, such as a replay that disagrees with its model, outranks the
+answer. A cut that the job's
 lowering folds or prunes away is unreachable by construction: it is not
 in the job's query, and the job's unsat covers it. The job's ledger lines
 (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`,
@@ -272,6 +288,17 @@ and make the check vacuous: `--check-inb`, `--check-align`,
 `--check-ptr-index` (and `--check-ptr-index-assume-asserts`),
 `--range-fold=check`, `--ptr-companion=check`, `--reach`; nor with
 `--vcgen-only`, `--smt2` or `--split*`.
+
+Which cuts are reached depends on the bounds of the loops before them:
+assuming cut c unreachable removes every execution through c, so a cut
+that only executions past c reach is not reported until c's bound is
+raised (test `VC/unroll-check-cuts-all.mlir`, `@behind`). The list is
+the cuts reachable within the bounds of the others, not every cut some
+bound would reach; a tool that raises the bounds of the reported cuts
+and runs again may find new ones. Likewise, when one input drives an
+inner loop in every outer iteration, reaching the inner cut of a later
+iteration passes the earlier one's first, so only the earlier is
+reported.
 
 The cut check is a vacuity query, as `--reach` is: it asks whether the
 bound's assumption can fail, not whether the program's assertion can.

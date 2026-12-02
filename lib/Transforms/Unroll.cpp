@@ -482,6 +482,33 @@ FailureOr<SmallVector<UnrollCut>> makeCutQuery(ProgramOp program) {
   return cuts;
 }
 
+LogicalResult blockCut(ProgramOp query, unsigned index) {
+  AssertOp found;
+  query.walk([&](AssertOp a) {
+    if (auto n = dyn_cast<NameLoc>(a.getLoc()))
+      if (cutIndexOf(n.getName().getValue()) == index) {
+        found = a;
+        return WalkResult::interrupt();
+      }
+    return WalkResult::advance();
+  });
+  auto halt = found ? dyn_cast_or_null<HaltOp>(found->getNextNode()) : HaltOp();
+  if (!halt) {
+    diag::error("unroll.cut-query",
+                "no assert of cut " + std::to_string(index) +
+                    " (followed by its halt) in the cut query",
+                query.getLoc());
+    return failure();
+  }
+  OpBuilder b(halt);
+  auto u = UnreachableOp::create(b, found.getLoc());
+  if (Attribute ids = halt->getAttr(kBlockIdsAttr))
+    u->setAttr(kBlockIdsAttr, ids);
+  halt.erase();
+  found.erase();
+  return success();
+}
+
 std::optional<unsigned> cutIndexOf(StringRef locName) {
   unsigned n;
   if (!locName.consume_front(kUnrollCutLocPrefix) ||

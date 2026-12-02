@@ -151,6 +151,12 @@ static cl::list<std::string> cutQueryArgs(
              "--unroll-check-cuts only (repeatable), e.g. a planted failure "
              "there"));
 
+static cl::opt<unsigned> cutQueryFromRound(
+    "x-cut-query-from-round", cl::Hidden,
+    cl::desc("Test only: --x-cut-query-arg applies from this round of the "
+             "cut check on (0: every round), e.g. a later round unknown"),
+    cl::init(0));
+
 /// The refusal of --unroll-check-cuts with a job whose property is not the
 /// program's asserts (the cut asserts would go too).
 static constexpr const char *kCutJobsRefused =
@@ -2649,10 +2655,15 @@ INPUT FORM (checked; anything else is an error, never approximated):
   for executions within the bound only (assume.unroll-bound), unless
   --unroll-check-cuts checks the cuts after an unsat: a separate sea-vc
   run (its warnings relayed) on the cut query (sea-unroll-cut-query:
-  asserts assumed, each cut an assert of false), lines
-  unroll-cuts: unreachable|reached|unknown|error cuts=<m>, and for
-  reached unroll-bound-reached: head=<id> ctx=[i,j] (the cut, read before
-  the lowering; status 9); before them the job's ledger lines (assume.*,
+  asserts assumed, each cut an assert of false), run in rounds: after a
+  sat that reaches a cut, that cut is assumed unreachable and the query
+  runs again (one sea-vc run per round, at most one per cut), so every
+  reachable cut is reported: one unroll-bound-reached: head=<id>
+  ctx=[i,j] per reached cut (read before the lowering; status 9), then
+  unroll-cuts: unreachable|reached|unknown|error cuts=<m> reached=<r>
+  [incomplete=unknown|error] (a later round unknown: still 9, the list
+  may miss cuts; a later round's error: the run's status, the cuts so far
+  listed); before them the jobs' ledger lines, each distinct line once (assume.*,
   seam.premises, seam.out-of-object*, seam.ptrint*, seam.inb-violation*,
   premise.failed) and the lines that explain a failure status of the job
   (seam-check*, narrow-check*, budget*), with the prefix unroll-cuts.
@@ -5306,10 +5317,12 @@ Kinds and fields:
                 [obj + off] (an address: the object it points into)
   no-clobber-violated  loc (the load's or memmove's file:line:col)
   unroll-cuts   (--unroll-check-cuts) status (unreachable, reached,
-                unknown, error), cuts; the job's ledger lines before it:
-                stat records, key unroll-cuts.<key> (text
-                unroll-cuts.<line>)
-  unroll-bound-reached  head, ctx (the reachable cut)
+                unknown, error), cuts, reached, [incomplete] (unknown,
+                error: a later round stopped the check); after the
+                unroll-bound-reached records; the jobs' ledger lines
+                before them (each distinct line once): stat records, key
+                unroll-cuts.<key> (text unroll-cuts.<line>)
+  unroll-bound-reached  head, ctx (a reachable cut; one per cut)
   replay-original  (--replay-original) status, at, match, nondets, cells,
                 defaulted, unmapped, [box_all_false],
                 [earlier_version_loads], [earlier_version_memmoves],
@@ -5411,11 +5424,13 @@ the property (premise.failed, vc.premise-failed): an allocation's size
 exceeds its room; inconclusive, before --replay-original (the input
 program has no premise assert). Under --check-inb a part that fails one
 makes the job's status 4, its premise.failed line on the job's output.
-9 (--unroll-check-cuts) the query is unsat within the bound, and a cut is
-reachable: unroll-bound-reached: head=<id> ctx=[...] (result: unknown;
-the bound was reached, not a bug; a path to the cut may still be blocked
-by an assume after it). The cut query's own status 3 is 3, its other
-failures (1, 2, 4, ...) are the run's (error unroll.cut-check).
+9 (--unroll-check-cuts) the query is unsat within the bound, and some cut
+is reachable: one unroll-bound-reached: head=<id> ctx=[...] per cut
+(result: unknown; the bound was reached, not a bug; a path to the cut may
+still be blocked by an assume after it). The cut query's status 3 is 3
+when no cut was reached before it, else 9 with incomplete=unknown; its
+other failures (1, 2, 4, ...) are the run's, in any round (error
+unroll.cut-check).
 8 --max-nodes / --max-rss exceeded (budget: hit, after result: unknown;
 the run stops there, also in a split or --reach; never after the solver's
 answer). Split (--split*): the status of the verdict (0 sat or unsat, 3
@@ -6061,7 +6076,7 @@ int main(int argc, char **argv) {
   // --unroll-check-cuts: the cut query, its cuts, the job's options
   OwningOpRef<ModuleOp> cutModule;
   SmallVector<sea::UnrollCut> cutList;
-  std::vector<std::string> cutArgs;
+  std::vector<std::string> cutArgs, cutLateArgs;
   bool cutCheckDue = false; // the query was unsat: run the cut check
   if (unrollBound.getNumOccurrences()) {
     if (!lower)
@@ -6118,13 +6133,14 @@ int main(int argc, char **argv) {
       }
       sea::cutcheck::jobArguments(ArrayRef<const char *>(expanded).drop_front(),
                                   cutArgs);
-      cutArgs.insert(cutArgs.end(), cutQueryArgs.begin(), cutQueryArgs.end());
+      cutLateArgs.assign(cutQueryArgs.begin(), cutQueryArgs.end());
       if (!cutQueryArgs.empty())
         sea::diag::warn("vc.test-hook", "--x-cut-query-arg: options passed to "
                                         "the cut query only (test hook)");
       // the job's own options: none of the refused jobs (the test hook
       // must not bring one in)
-      for (StringRef t : cutArgs) {
+      for (StringRef t :
+           llvm::concat<const std::string>(cutArgs, cutLateArgs)) {
         auto [name, value] = t.ltrim('-').split('=');
         if (name == "check-inb" || name == "check-align" ||
             name == "check-ptr-index" ||
@@ -11542,6 +11558,8 @@ int main(int argc, char **argv) {
     job.self = llvm::sys::fs::getMainExecutable(
         argv[0], reinterpret_cast<void *>(&printSolverVersions));
     job.args = cutArgs;
+    job.lateArgs = cutLateArgs;
+    job.lateFrom = cutQueryFromRound;
     job.query = *cutModule;
     job.cuts = cutList;
     job.emitResult = [](StringRef v, int status) { printResultNow(v, status); };

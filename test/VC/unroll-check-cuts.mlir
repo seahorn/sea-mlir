@@ -68,8 +68,8 @@ sea.program @covered {
 // The body runs up to 3 times (head 4 times): at bound 3 the failure is
 // missed and the cut at [3] is reachable.
 // PARTLY-NOT: assume.unroll-bound
-// PARTLY: unroll-cuts: reached cuts=1
 // PARTLY: unroll-bound-reached: head=1 ctx=[3]
+// PARTLY: unroll-cuts: reached cuts=1 reached=1
 // PARTLY: result: unknown
 sea.program @partly {
   %z = sea.const 0 : i32
@@ -93,8 +93,8 @@ sea.program @partly {
 
 // No execution leaves the loop: the assert is unreachable at every
 // bound, an unsat that is vacuous; every execution reaches the cut.
-// VACUOUS: unroll-cuts: reached cuts=1
 // VACUOUS: unroll-bound-reached: head=1 ctx=[2]
+// VACUOUS: unroll-cuts: reached cuts=1 reached=1
 sea.program @vacuous {
   %z = sea.const 0 : i32
   %one = sea.const 1 : i32
