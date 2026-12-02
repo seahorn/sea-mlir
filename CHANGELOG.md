@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.1
+
+A patch release of 0.7.0 (docs/Release.md, "Version numbers of the 0.x
+preview"): two fixes. The LLVM and solver pins are those of 0.7.0. No
+verdict changes; triage differences against v0.7.0.
+
+### Fixes
+- `sea-run`, replay and fuzz inputs: `<site>@[]=v` gives the value in the
+  empty context only, as documented. 0.7.0 keyed the empty context like
+  every context, so on an unrolled program `7@[]=v` also fed the copies of
+  site 7 in `[0]`, `[1]`, ... The lookup tries the exact context first,
+  then `<site>=v` (every context), for nondet sites and memory cells. The
+  inputs made from a model use the exact context. The fuzzer still prints
+  a read in the empty context as `<site>=v`. A site, context and cell given
+  twice in `--input` is an error (`interp.input-duplicate`) instead of the
+  last value winning; `--input-file` is unchanged. (#199)
+- macOS: `Transforms/print-wto-deep.test` and `VC/deep-cfg.test` failed,
+  so a build of 0.7.0 from source failed `check-sea` there. lit's built-in
+  `ulimit -s` sets the stack limit through Python's `setrlimit`, which
+  fails on macOS; the tests now set it in `sh`. The programs were not
+  affected. (#200)
+
 ## 0.7.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview"):
