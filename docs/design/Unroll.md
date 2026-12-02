@@ -262,8 +262,9 @@ the job is the run's (error `unroll.cut-check`). A cut that the job's
 lowering folds or prunes away is unreachable by construction: it is not
 in the job's query, and the job's unsat covers it. The job's ledger lines
 (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`,
-`seam.inb-violation*`, `premise.failed`), on which its unsat rests, are
-relayed with the prefix `unroll-cuts.`. An assert whose condition is
+`seam.inb-violation*`, `premise.failed`), on which its unsat rests, and
+the lines that explain a failure status of the job (`seam-check*`,
+`narrow-check*`, `budget*`) are relayed with the prefix `unroll-cuts.`. An assert whose condition is
 built from a `sea.box.all` is dropped from the cut query, not assumed (a
 box.all has no assume form; assuming less is sound). Not with a job that
 drops or replaces the program's asserts, which would drop the cuts' too

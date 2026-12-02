@@ -13,6 +13,7 @@
 
 // RUN: not sea-vc --lower --unroll=2 --unroll-check-cuts --check-align --program=vacuous %s 2>&1 | FileCheck %s --check-prefix=JOB
 // RUN: not sea-vc --lower --unroll=2 --unroll-check-cuts --range-fold=check --program=vacuous %s 2>&1 | FileCheck %s --check-prefix=JOB
+// RUN: not sea-vc --lower --unroll=2 --unroll-check-cuts --x-cut-query-arg=--check-align --program=vacuous %s 2>&1 | FileCheck %s --check-prefix=JOB
 // RUN: sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=seam_mem %s 2>&1 | FileCheck %s --check-prefix=SEAM
 // RUN: sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=seam_mem %s > %t.seam.txt
 // RUN: sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=seam_mem --format=jsonl %s > %t.seam.jsonl
@@ -198,6 +199,7 @@ sea.program @nested {
 // SEAM: unroll-cuts: unreachable
 // SEAM: result: unsat
 // FIVE: [seam.check-invalid]
+// FIVE: unroll-cuts.seam-check:
 // FIVE: unroll-cuts: error
 // The job's unknown (a planted memory limit), a sat whose replay is not
 // confirmed (the replay hits the limit) and an error of the job.

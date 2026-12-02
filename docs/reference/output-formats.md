@@ -60,7 +60,7 @@ The main lines of `sea-vc`:
 | `memread: site= [ctx=] addr= width= value= [obj=&<id>[<off>]]` | a memory cell from the model, with the object and offset it lies in |
 | `unroll-cuts: unreachable\|reached\|unknown\|error cuts=` | `--unroll-check-cuts`, after an unsat: the cut query's answer (jsonl kind `unroll-cuts`, fields `status`, `cuts`) |
 | `unroll-bound-reached: head= ctx=` | `--unroll-check-cuts`: a reachable cut, the head id of its loop and the context of the head copy the bound left out; exit status 9 |
-| `unroll-cuts.<line>` | `--unroll-check-cuts`: a ledger line of the cut query's job (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`, `seam.inb-violation*`, `premise.failed`), relayed with this prefix (jsonl: a `stat` record, key `unroll-cuts.<key>`); the cut check's answer rests on them |
+| `unroll-cuts.<line>` | `--unroll-check-cuts`: a ledger line of the cut query's job (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`, `seam.inb-violation*`, `premise.failed`) or a line that explains its failure status (`seam-check*`, `narrow-check*`, `budget*`), relayed with this prefix (jsonl: a `stat` record, key `unroll-cuts.<key>`); the cut check's answer rests on them |
 | `replay: <status>` | the interpreter's status on the model's inputs, normally `assert-failed` |
 | `replay: assert-at: <where>` | where the failing condition is computed ([below](#where-a-counterexample-fails)) |
 | `at: <MLIR location>` | the whole MLIR location of the op that ended the replay |

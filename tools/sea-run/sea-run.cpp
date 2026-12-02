@@ -2182,7 +2182,9 @@ int main(int argc, char **argv) {
     sea::addAssignments(source, entries.front().assignments);
   }
   // --input takes a comma-separated list; a comma inside a context
-  // (`7@[3,0]=v`) is not a separator
+  // (`7@[3,0]=v`) is not a separator. An unclosed `[` takes the rest of
+  // the list into its entry, which parseAssignment then refuses (no `]`):
+  // an error, never a silently lost entry
   for (StringRef list : inputs) {
     SmallVector<StringRef> items;
     unsigned depth = 0;

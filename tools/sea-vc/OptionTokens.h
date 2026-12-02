@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-//===- OptionTokens.h - sea-vc's options as tokens, for its jobs -*- C++
-//-*-===//
+//===- OptionTokens.h - sea-vc's options as tokens for jobs -*- C++ -*-===//
 //
 // The jobs sea-vc runs as processes of their own (--check-inb's parts,
 // CheckInbJob.h; --unroll-check-cuts's cut query, CutCheck.h) get the

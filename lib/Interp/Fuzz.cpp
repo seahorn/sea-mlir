@@ -67,7 +67,8 @@ LogicalResult parseAssignment(StringRef text, Assignment &out,
   if (addrText.starts_with("[")) {
     auto [ctxPart, rest] = addrText.split(']');
     SmallVector<int64_t, 4> ctx;
-    if (failed(parseCtxText((ctxPart + "]").str(), ctx)) ||
+    if (!addrText.contains(']') ||
+        failed(parseCtxText((ctxPart + "]").str(), ctx)) ||
         (!rest.empty() && !rest.starts_with("@"))) {
       error = "expected <site>@[<i>,<j>,...]=<value> (a context: "
               "non-negative iteration indices, outermost first)";

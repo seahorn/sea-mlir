@@ -106,12 +106,16 @@ struct Job {
 /// assumptions to report with a verdict): the assumption ledger
 /// (`assume.*`), SeaM's premises (`seam.premises`, `seam.out-of-object*`,
 /// `seam.ptrint*`, `seam.inb-violation*`) and a failed premise assert
-/// (`premise.failed`). The key is the record's `key`, else its text's.
+/// (`premise.failed`); and the lines that explain a failure status of the
+/// job (`seam-check*`: 5, `narrow-check*`: 7, `budget*`: 8). The key is
+/// the record's `key`, else its text's.
 inline bool isLedgerKey(llvm::StringRef key) {
   return key.starts_with("assume.") || key == "seam.premises" ||
          key.starts_with("seam.out-of-object") ||
          key.starts_with("seam.ptrint") ||
-         key.starts_with("seam.inb-violation") || key == "premise.failed";
+         key.starts_with("seam.inb-violation") || key == "premise.failed" ||
+         key.starts_with("seam-check") || key.starts_with("narrow-check") ||
+         key.starts_with("budget");
 }
 
 /// The prefix of the job's ledger lines on the run's output.

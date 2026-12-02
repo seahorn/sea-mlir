@@ -151,6 +151,16 @@ static cl::list<std::string> cutQueryArgs(
              "--unroll-check-cuts only (repeatable), e.g. a planted failure "
              "there"));
 
+/// The refusal of --unroll-check-cuts with a job whose property is not the
+/// program's asserts (the cut asserts would go too).
+static constexpr const char *kCutJobsRefused =
+    "--unroll-check-cuts checks the cuts after an unsat answer of the "
+    "program's assertion: not with a job that drops or replaces the "
+    "program's asserts (--check-inb, --check-align, "
+    "--check-ptr-index[-assume-asserts], --range-fold=check, "
+    "--ptr-companion=check, --reach), nor with --vcgen-only, --smt2 or "
+    "--split*";
+
 static cl::opt<bool> unrollCheckCuts(
     "unroll-check-cuts",
     cl::desc("With --unroll: when the query is unsat, check that no cut is "
@@ -2644,8 +2654,9 @@ INPUT FORM (checked; anything else is an error, never approximated):
   reached unroll-bound-reached: head=<id> ctx=[i,j] (the cut, read before
   the lowering; status 9); before them the job's ledger lines (assume.*,
   seam.premises, seam.out-of-object*, seam.ptrint*, seam.inb-violation*,
-  premise.failed) with the prefix unroll-cuts. (the answer rests on
-  them). Not with a job that drops or replaces the program's asserts
+  premise.failed) and the lines that explain a failure status of the job
+  (seam-check*, narrow-check*, budget*), with the prefix unroll-cuts.
+  (the answer rests on them). Not with a job that drops or replaces the program's asserts
   (--check-inb, --check-align, --check-ptr-index[-assume-asserts],
   --range-fold=check, --ptr-companion=check, --reach), nor --vcgen-only,
   --smt2, --split*. An asserted sea.box.all is dropped from the cut query
@@ -6066,12 +6077,7 @@ int main(int argc, char **argv) {
          ptrCompanion == CompanionMode::Check || vcgenOnly || smt2 ||
          reachKind != sea::ReachKind::Off || !splitBool.empty() ||
          !splitLeaves.empty() || splitAuto || splitCandidatesOpt))
-      return fail("--unroll-check-cuts checks the cuts after an unsat answer "
-                  "of the program's assertion: not with a job that drops or "
-                  "replaces the program's asserts (--check-inb, "
-                  "--check-align, --check-ptr-index[-assume-asserts], "
-                  "--range-fold=check, --ptr-companion=check, --reach), "
-                  "nor with --vcgen-only, --smt2 or --split*");
+      return fail(kCutJobsRefused);
     PassManager pm(&context, sea::ProgramOp::getOperationName());
     pm.addPass(sea::createLcssaPass());
     pm.addPass(sea::createUnrollPass(unrollBound));
@@ -6107,6 +6113,22 @@ int main(int argc, char **argv) {
       sea::cutcheck::jobArguments(ArrayRef<const char *>(expanded).drop_front(),
                                   cutArgs);
       cutArgs.insert(cutArgs.end(), cutQueryArgs.begin(), cutQueryArgs.end());
+      if (!cutQueryArgs.empty())
+        sea::diag::warn("vc.test-hook", "--x-cut-query-arg: options passed to "
+                                        "the cut query only (test hook)");
+      // the job's own options: none of the refused jobs (the test hook
+      // must not bring one in)
+      for (StringRef t : cutArgs) {
+        auto [name, value] = t.ltrim('-').split('=');
+        if (name == "check-inb" || name == "check-align" ||
+            name == "check-ptr-index" ||
+            name == "check-ptr-index-assume-asserts" || name == "reach" ||
+            ((name == "range-fold" || name == "ptr-companion") &&
+             value == "check"))
+          if (!(t.contains('=') &&
+                (value == "false" || value == "0" || value == "off")))
+            return fail(kCutJobsRefused);
+      }
     }
   } else if (unrollCheckCuts) {
     return fail("--unroll-check-cuts needs --unroll");

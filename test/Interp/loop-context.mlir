@@ -3,6 +3,7 @@
 // RUN: sea-run --input=7=5 '--input=7@[1]=9' %s | grep -E '^nondet:' > %t.corpus
 // RUN: sea-run --input-file=%t.corpus %s | FileCheck %s
 // RUN: not sea-run '--input=7@[1' %s 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: not sea-run '--input=7@[1=9,7=5' %s 2>&1 | FileCheck %s --check-prefix=BAD
 // RUN: sea-run --input=7=5 '--input=7@[1]=9' --format=jsonl %s > %t.jsonl
 // RUN: sea-run --input=7=5 '--input=7@[1]=9' %s > %t.txt
 // RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.txt --jsonl %t.jsonl
@@ -23,7 +24,8 @@
 // CHECK-NEXT: print: v = 5
 // CHECK: status: halted
 // JSON: "kind":"nondet","site":7,"ctx":"[1]"
-// BAD: expected <site>@[<ctx>]=<value>
+// BAD: expected <site>@[
+
 sea.program @p {
   %z = sea.const 0 : i32
   %one = sea.const 1 : i32
