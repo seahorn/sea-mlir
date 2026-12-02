@@ -10,8 +10,8 @@ from their term files (docs/design/ArenaFormat.md). It does not read
 SMT-LIB. Trusted: this file only (the log reader, the union-find with
 congruence closure, the rule classes, the term reader and the binding).
 The arena, its import and export, its rules and heuristics, and the
-converters between SMT-LIB and the term format are not trusted. Algorithm and trust base:
-docs/design/Arena.md, "Forward checker". Run with --agent for the guide.
+converters between SMT-LIB and the term format are not trusted.
+Algorithm and trust base: docs/design/Arena.md, "Forward checker". Run with --agent for the guide.
 """
 
 import argparse
@@ -130,7 +130,7 @@ Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   e.dead e.fact e.sort e.rule-unknown e.cong e.eval
   e.ac e.lin e.slice e.bool e.program e.rule-id e.cycle rules.hash rules.format
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
-  x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out q.not-bool
+  x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out
   q.cycle
   terms.format log.input-hash internal.
 

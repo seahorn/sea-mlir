@@ -237,8 +237,11 @@ functions with overlapping domains and one symbol (two declarations `f`
 of sorts bv8 -> A and bv8 -> B, A and B both `other`) would be one
 function of the format, and the claim would be about another query. The
 same holds for atoms: two Expr constants of one name and two foreign
-sorts are one atom of the format. The converter does not check for
-either (see "Converters").
+sorts are one atom of the format. Sort atoms are atoms too: the domain
+argument of a constant array is an atom named by its printed sort, such
+as `bv(64)`, so a free constant of the query with that name would be the
+same atom. The converter does not check for any of these (see
+"Converters").
 
 ## Semantics
 
@@ -373,7 +376,8 @@ query does not: Arena.md, "The SMT-LIB binding (removed)".)
 ### The input by reference
 
 The log can refer to the input file instead of defining the input again
-(`sea-rewrite-bench --arena-log=<p> --arena-log-input-ref`). The log header then names the file and its hash:
+(`sea-rewrite-bench --arena-log=<p> --arena-log-input-ref`). The log
+header then names the file and its hash:
 
 ```
 {"t":"arena","version":1,"rules":"fnv1a64:...","input":"ex.in.terms","input-hash":"sha256:0c6a..."}

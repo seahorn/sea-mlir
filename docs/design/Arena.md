@@ -1386,8 +1386,8 @@ name the first node pair of the log and the file that differs (operator,
 sort, parameter, number of arguments). The kinds are listed by `--agent`.
 
 Exit status: 0 ok or partial (also `-h`, `--agent`); 1 rejected; 2 usage
-error (bad arguments, a missing file, a file that is not a term file). Any other exception, such as a
-`MemoryError` or a checker bug, prints `error: [internal] <exception>` and
+error (bad arguments, a missing file, a file that is not a term file).
+Any other exception, such as a `MemoryError` or a checker bug, prints `error: [internal] <exception>` and
 `verdict: rejected`, exit 1: it never passes as ok.
 
 ### Complexity
