@@ -49,9 +49,11 @@
 #include "sea/Support/Version.h"
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/AssumeFold.h"
+#include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
+#include "sea/Transforms/Unroll.h"
 
 #include "mlir/Pass/PassManager.h"
 #include "sea/VC/FoldTopEqs.h"
@@ -128,6 +130,17 @@ static cl::opt<sea::solver::Smt2Dialect> smt2Dialect(
                    "for z3, Yices and Bitwuzla: z3-only predicates (mul "
                    "overflow, bvredor / bvredand) expanded exactly; what "
                    "has no portable form is warned")));
+
+static cl::opt<unsigned> unrollBound(
+    "unroll",
+    cl::desc(
+        "With --lower: unroll the loops of the program to k head "
+        "executions per loop and context (sea-lcssa, then "
+        "sea-unroll{bound=k}, first, before sea-lower-seaimp and "
+        "before anything reads the program; docs/design/Unroll.md). A loop "
+        "cut at k is assumed not reached; the cut check is not "
+        "implemented yet. No default: a program with a loop needs it"),
+    cl::value_desc("k"), cl::init(0));
 
 static cl::opt<bool>
     lower("lower",
@@ -2598,6 +2611,17 @@ INPUT FORM (checked; anything else is an error, never approximated):
   them SSA values right after parsing, one program after the other (a
   read before any set is the nondet of the var's site; pointers start
   null); without --lower they are error vc.seaimp.
+  Loops (back edges in the CFG) need --lower --unroll=k: sea-lcssa, then
+  sea-unroll{bound=k}, first (before sea-lower-seaimp, which then builds
+  the joins of seaimp variables on the loop-free result): k executions of each
+  loop head per context (a loop whose body runs n times needs k = n + 1);
+  copied sites get a context (`[7] ctx [3, 0]`, VC name nd.7.3.0); a
+  feedback edge past k goes to a cut (sea.unreachable): the answer holds
+  for executions within the bound only (the cut check, exit status 9, is
+  not implemented yet); an irreducible CFG is error unroll.irreducible.
+  Line: unroll: bound=<k> copies=<n> cuts=<m> loops=<l>. A sat of an
+  unrolled program with a site in a loop does not replay yet
+  (vc.replay-impossible, interp.site-context). docs/design/Unroll.md.
   sea.box.all (a claim over a box of 1-2 i64 indices, docs/design/BoxAll.md)
   needs --lower: sea-lower-box-all replaces it by its body at one
   arbitrary index (nondet box.all.<tag>.<d>, assume t <u trip count; a box
@@ -5957,6 +5981,23 @@ int main(int argc, char **argv) {
   OwningOpRef<ModuleOp> module = sea::parseInputFile(inputFilename, &context);
   if (!module)
     return 1;
+  // --unroll: loop-closed form, then the unrolling, on each program in
+  // module order, first, at the seaimp level (Unroll.md, "Where it runs"):
+  // seaimp variables are not SSA values, so sea-lower-seaimp (Mem2Reg)
+  // builds their joins on the loop-free result
+  if (unrollBound.getNumOccurrences()) {
+    if (!lower)
+      return fail("--unroll needs --lower (the unrolled program is not in "
+                  "BMC form)");
+    PassManager pm(&context, sea::ProgramOp::getOperationName());
+    pm.addPass(sea::createLcssaPass());
+    pm.addPass(sea::createUnrollPass(unrollBound));
+    if (failed(configurePM(pm)))
+      return 1;
+    for (auto p : module->getOps<sea::ProgramOp>())
+      if (failed(pm.run(p)))
+        return 1;
+  }
   // seaimp has no runtime semantics: --lower lowers it first, before
   // anything reads the program (the copies kept for replay must be sea);
   // the lowering pipeline's own sea-lower-seaimp then finds nothing
@@ -6557,6 +6598,16 @@ int main(int argc, char **argv) {
   // the memhavocs sea-drop-fresh-memhavoc dropped under A-SEP
   // the counters of the lowering passes: sea-range-fold (--range-fold)
   sea::stats::Report lowerStats; // no BRUNCH_STAT lines
+  // sea-unroll (--unroll=k): its copies and cuts (no line without the flag)
+  if (unrollBound.getNumOccurrences()) {
+    sea::stats::Line &l =
+        lowerStats.line("unroll").kv("bound", unrollBound.getValue());
+    auto d = program->getAttrOfType<DictionaryAttr>(sea::kUnrollStatsAttr);
+    for (StringRef key : {"copies", "cuts", "loops"}) {
+      auto i = d ? d.getAs<IntegerAttr>(key) : IntegerAttr();
+      l.kv(key, i ? i.getInt() : 0);
+    }
+  }
   if (auto d =
           program->getAttrOfType<DictionaryAttr>(sea::kRangeFoldStatsAttr)) {
     sea::stats::Line &l =

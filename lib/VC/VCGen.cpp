@@ -107,7 +107,9 @@ LogicalResult verifyBmcForm(ProgramOp program) {
       }
       Block *s = b->getSuccessor(next++);
       if (color.lookup(s) == 1) {
-        b->getTerminator()->emitError("BMC form: the program has a loop");
+        b->getTerminator()->emitError(
+            "BMC form: the program has a loop (sea-vc --lower --unroll=k "
+            "unrolls it)");
         ok = false;
         break;
       }
