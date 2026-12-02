@@ -45,7 +45,9 @@ BINDING: the input file's roots are, in order and as trees, the d structure
   sort of its symbol), another sort is d.sort, and so is a ? the files do
   not fix. A log whose header has "input" / "input-hash" refers to the
   input term file: it has no d step of the input; --input must be that file
-  (its sha256 must match), its node lines are read as the first d steps.
+  (its sha256 must match), its node lines are read as the first d steps,
+  and q.in must be the file's root ids, in order (by ids, not by tree).
+  An app has at least one argument; a constant is an atom.
 
 TYPICAL:
   arena-check.py run.log --input run.in.terms --output run.out.terms
@@ -2378,6 +2380,8 @@ def read_terms(data, src):
                 fail("%s needs a quoted name" % s.op)
             s.text, rest = rest[0][1], rest[1:]
             if s.op == "app":
+                if not rest:
+                    fail("app needs an argument: a constant is an atom")
                 s.op, s.opaque = s.text, True
         elif s.op == "num":
             if not rest:
@@ -2640,6 +2644,12 @@ def check(args):
         return chk, None
     chk.step = q
     try:
+        if ichk is chk and list(q.ins) != iroots:
+            raise Reject(
+                "q.bind-in",
+                "the log refers to the input file: q.in %s is not the "
+                "file's root ids %s" % (list(q.ins), iroots),
+            )
         bind_terms(
             "q.bind-in",
             "input",

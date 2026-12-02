@@ -143,6 +143,20 @@ ILLITE: error: [d.sort] {{.*}}ill_itecond.terms:line 5 d 5: ite of sort bool: th
 RUN: not %{chk} %t/split/bv08.log --input %t/split/ill_eq.terms --output %t/split/ill_eq.terms | FileCheck %s --check-prefix=BV08
 BV08: error: [log.format] line 2: d sort 'bv08' is not canonical
 
+// a constant is an atom: an app with no argument is a format error
+RUN: not %{chk} %t/split/empty.log --input %t/split/nullary.terms --output %t/split/nullary.terms | FileCheck %s --check-prefix=NULLARY
+NULLARY: error: [terms.format] {{.*}}nullary.terms:3: app needs an argument: a constant is an atom
+
+// the input by reference binds by ids: q.in names node 3, which has the
+// tree of the file's root 2, and is rejected; q.in = [2] binds
+RUN: %python -c "import hashlib,sys; print('{\"t\":\"arena\",\"version\":1,\"input\":\"dup.in.terms\",\"input-hash\":\"sha256:' + hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest() + '\"}')" %t/split/dup.in.terms > %t/dup.hdr
+RUN: cat %t/dup.hdr %t/split/dup-ok.body > %t/dup-ok.log
+RUN: cat %t/dup.hdr %t/split/dup-bad.body > %t/dup-bad.log
+RUN: %{chk} %t/dup-ok.log --input %t/split/dup.in.terms --output %t/split/dup.in.terms | FileCheck %s --check-prefix=OK
+RUN: not %{chk} %t/dup-bad.log --input %t/split/dup.in.terms --output %t/split/dup.in.terms | FileCheck %s --check-prefix=BYID
+BYID: error: [q.bind-in] {{.*}}q.in [3] is not the file's root ids [2]
+BYID: verdict: rejected
+
 //--- two.smt2
 (declare-const x (_ BitVec 8))
 (declare-fun f ((_ BitVec 8)) (_ BitVec 8))
@@ -269,6 +283,22 @@ assert 9
 {"t":"arena","version":1}
 {"t":"d","id":1,"op":"atom","sort":"bv08","text":"x","args":[]}
 {"t":"q","in":[],"out":[]}
+//--- nullary.terms
+sea-terms 1
+0 atom bv8 "x"
+1 app bv8 "k"
+2 = bool 0 1
+//--- dup.in.terms
+sea-terms 1
+0 atom bv8 "x"
+1 atom bv8 "y"
+2 = bool 0 1
+3 = bool 0 1
+assert 2
+//--- dup-ok.body
+{"t":"q","in":[2],"out":[2]}
+//--- dup-bad.body
+{"t":"q","in":[3],"out":[2]}
 //--- unused (the license header of this file)
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

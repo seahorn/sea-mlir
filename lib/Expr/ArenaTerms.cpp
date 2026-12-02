@@ -69,8 +69,13 @@ bool writeTerms(llvm::raw_ostream &os, const Arena &A,
               ") has no known sort";
         return false;
       }
-      os << m.v << ' ' << (op == Op::Opaque ? "app" : opInfo(op).name) << ' '
-         << s.str();
+      // a nullary application is a constant: the format spells it `atom`
+      const bool nullaryApp = op == Op::Opaque && args.empty();
+      os << m.v << ' '
+         << (nullaryApp         ? "atom"
+             : op == Op::Opaque ? "app"
+                                : opInfo(op).name)
+         << ' ' << s.str();
       switch (op) {
       case Op::Atom: {
         text.clear();

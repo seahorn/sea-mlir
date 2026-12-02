@@ -204,9 +204,12 @@ Two operators carry what the arena does not interpret:
 | op | parameters | arguments | result | meaning |
 |---|---|---|---|---|
 | `atom` | name | none | any sort | the variable (name, sort) |
-| `app` | name | 0 or more, any sorts | any sort | the function `name` applied |
+| `app` | name | 1 or more, any sorts | any sort | the function `name` applied |
 
-- An `atom` is a free symbol. Its identity is its name and its sort.
+- An `atom` is a free symbol. Its identity is its name and its sort. A
+  constant of a foreign sort or of any other sort is an `atom`: an `app`
+  with no argument is a format error (`terms.format`), since the symbol of
+  that name and sort is the atom. The writer emits `atom` for it.
 - An `app` applies an uninterpreted function. A function symbol is the
   triple (name, argument sorts, result sort): the result sort is the
   node's sort. Two `app`s of one name and one list of argument sorts and
@@ -388,6 +391,12 @@ The log has no d step of the input. The checker reads the file given as
 otherwise: a changed file is rejected before any step), and reads its node
 lines as the log's first d steps. The name in the header is for the
 reader of the log; the hash is what binds.
+
+The binding of the input is then by ids: the file's lines are the log's
+first d steps, so the root node of the log's i-th input root is the file's
+i-th root id, and `q.in[i]` must be that id (`q.bind-in` otherwise, even
+when another node has the same tree). For an input defined inline in the
+log the binding compares trees.
 
 ### Trust base
 
