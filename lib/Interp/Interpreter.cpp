@@ -2193,7 +2193,21 @@ LogicalResult Interpreter::execBoxAll(BoxAllOp box, std::string &error,
   return success();
 }
 
+/// The refusal of a program with a site in a non-empty context (an
+/// unrolled copy, docs/design/Unroll.md "Names"): nondet values are looked
+/// up by site only, so the copies of one site would read one value. Lookup
+/// by (site, context) is step 4 of Unroll.md.
+std::string siteContextRefusal(Operation *op) {
+  auto site = cast<NondetSiteOpInterface>(op);
+  return op->getName().getStringRef().str() + " site " + siteKey(site) +
+         " has a context (an unrolled copy); the interpreter does not look "
+         "up nondet values by (site, context) yet";
+}
+
 RunResult Interpreter::run() {
+  if (Operation *op = findSiteWithContext(program))
+    return finish(RunStatus::Error, op,
+                  siteContextRefusal(op) + " (interp.site-context)");
   Block *block = &program.getBody().front();
   Block *from = nullptr;
   while (true) {

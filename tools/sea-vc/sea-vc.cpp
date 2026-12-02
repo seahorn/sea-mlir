@@ -4648,7 +4648,10 @@ Names in the query are the names `sea-opt --mlir-use-nameloc-as-prefix`
 prints (%x, ^bb1); nondet constants are nd.<site>; with --seam an
 object base is obj.<segment name>: obj.<kind>.<site or name>,
 obj.nondet.<site> for a ptr.nondet, and obj.null (size 0, address 0) for
-sea.ptr.null (docs/design/SeaM-null.md).
+sea.ptr.null (docs/design/SeaM-null.md). A site with a context (an
+unrolled copy, `[7] ctx [3, 0]`) appends the entries: nd.7.3.0,
+obj.stack.7.3.0; its sat answers do not replay yet (vc.replay-impossible,
+interp.site-context).
 
 MEMORY: array encoding (single-cell load and store, address ops; memset,
 memmove and memhavoc with a constant length become store chains; a

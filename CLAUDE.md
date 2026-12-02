@@ -248,7 +248,10 @@ rules in docs/agents/rules.md, "IR handles").
 - Every op is total, SMT-LIB bit-vector semantics (`bvudiv x 0 = ~0`,
   `bvurem x 0 = x`, shifts by >= width give 0 / sign fill). No poison/undef.
 - `sea.nondet "<callee>" [<site>]`: the site is the stable name of the
-  value (VC constant, model lookup on replay); unique per program.
+  value (VC constant, model lookup on replay); unique per program. Site
+  ops may carry a context, `[7] ctx [3, 0]` (an unrolled copy; VC name
+  `nd.7.3.0`, `sea::siteKey`); (site, context) is unique; sea-run, replay
+  and fuzz refuse a context until Unroll.md step 4 (`interp.site-context`).
 - Program forms needed by a consumer (loop-free, single assert, no critical
   edges) are established by passes and checked by verifier passes; the VC
   generator refuses input not in its form. Every program change is a pass.

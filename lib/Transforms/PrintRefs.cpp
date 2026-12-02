@@ -330,7 +330,7 @@ void PrintWeakenPass::runOnOperation() {
     Value mem = pm.getMemValue();
     std::string memName;
     if (MemNondetOp start = regions.start(mem))
-      memName = "nd." + std::to_string(start.getSite());
+      memName = "nd." + siteKey(start);
     else
       memName = nameOf(mem);
     pm.setMemAttr(b.getStringAttr(memName));

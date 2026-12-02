@@ -9,6 +9,7 @@
 #include "sea/Expr/ExprOverflow.hh"
 #include "sea/Expr/SeaMRules.hh"
 #include "sea/Transforms/WidthDomain.h"
+#include "sea/VC/Names.h"
 
 #include "sea/Expr/ExprAPInt.hh"
 #include "sea/Expr/ExprMlir.hh"
@@ -1412,7 +1413,7 @@ void SeaOpSem::execRangeTerm(Operation &op, Value lenV, OpSemContext &ctx) {
     auto mh = cast<MemHavocOp>(op);
     auto memTy = cast<MemType>(op.getOperand(0).getType());
     Expr h = bind::mkConst(
-        mkTerm<std::string>("nd." + std::to_string(mh.getSite()), ef),
+        mkTerm<std::string>(nondetName(mh), ef),
         sort::arrayTy(memIndexSort(memTy, ptrSorted(), ef),
                       bv::bvsort(memTy.getCell().getWidth(), ef)));
     havocs[&op] = h;
@@ -1500,7 +1501,7 @@ LogicalResult SeaOpSem::execRangeOp(Operation &op, OpSemContext &ctx) {
       auto mh = cast<MemHavocOp>(op);
       auto memTy = cast<MemType>(op.getOperand(0).getType());
       Expr h = bind::mkConst(
-          mkTerm<std::string>("nd." + std::to_string(mh.getSite()), ef),
+          mkTerm<std::string>(nondetName(mh), ef),
           sort::arrayTy(memIndexSort(memTy, ptrSorted(), ef),
                         bv::bvsort(memTy.getCell().getWidth(), ef)));
       havocs[&op] = h;
@@ -1592,7 +1593,7 @@ LogicalResult SeaOpSem::execRangeOp(Operation &op, OpSemContext &ctx) {
   } else {
     auto mh = cast<MemHavocOp>(op);
     Expr h = bind::mkConst(
-        mkTerm<std::string>("nd." + std::to_string(mh.getSite()), ef),
+        mkTerm<std::string>(nondetName(mh), ef),
         sort::arrayTy(memIndexSort(memTy, ptrSorted(), ef),
                       bv::bvsort(memTy.getCell().getWidth(), ef)));
     havocs[&op] = h;

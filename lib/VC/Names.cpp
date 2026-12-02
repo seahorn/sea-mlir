@@ -11,6 +11,8 @@ using namespace mlir;
 
 namespace sea {
 
+std::string nondetName(NondetSiteOpInterface op) { return "nd." + siteKey(op); }
+
 ValueNames::ValueNames(ProgramOp program)
     : ctx(program.getContext()),
       state(program->getParentOp() ? program->getParentOp()
@@ -24,9 +26,9 @@ StringAttr ValueNames::name(Value v) {
   std::string text;
   llvm::raw_string_ostream os(text);
   if (auto nd = v.getDefiningOp<NondetOp>())
-    os << "nd." << nd.getSite();
+    os << nondetName(nd);
   else if (auto mn = v.getDefiningOp<MemNondetOp>())
-    os << "nd." << mn.getSite();
+    os << nondetName(mn);
   else
     v.printAsOperand(os, state);
   return values[v] = StringAttr::get(ctx, text);
