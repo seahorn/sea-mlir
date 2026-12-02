@@ -52,6 +52,35 @@ inline constexpr llvm::StringLiteral kUnrollCutAttr = "sea.unroll_cut";
 /// of i64 attributes bound, copies, cuts, loops.
 inline constexpr llvm::StringLiteral kUnrollStatsAttr = "sea.unroll";
 
+/// A cut of an unrolled program, as sea-unroll recorded it (kUnrollCutAttr).
+struct UnrollCut {
+  std::string head;
+  llvm::SmallVector<int64_t, 4> ctx;
+};
+
+/// The prefix of the location name of a cut's assert in the cut query:
+/// `unroll.cut.<n>`, n its index in makeCutQuery's list.
+inline constexpr llvm::StringLiteral kUnrollCutLocPrefix = "unroll.cut.";
+
+/// The cut query of an unrolled program (Unroll.md, "The cut"; step 5):
+/// "some cut is reachable, the program's assertion assumed". Every
+/// sea.assert becomes a sea.assume of its condition, and every cut block's
+/// sea.unreachable (kUnrollCutAttr) becomes `sea.assert false; sea.halt`,
+/// the assert located at loc("unroll.cut.<n>"(<the cut's location>)), n
+/// the cut's index in the returned list (program order). The halts stay:
+/// a run that ends there reaches no cut. The lowering's sea-merge-asserts
+/// makes BMC form of it, so a replay that fails names the cut by its
+/// assert's location (RunResult::assertLoc), whatever later passes do to
+/// the blocks (whose names, ids and context, do not survive them). The
+/// cuts are read here, before any lowering. Fails (unroll.cut-query) on a
+/// cut without its attribute's head and ctx.
+mlir::FailureOr<llvm::SmallVector<UnrollCut>> makeCutQuery(ProgramOp program);
+
+/// The cut a location names (kUnrollCutLocPrefix), as an index.
+std::optional<unsigned> cutIndexOf(llvm::StringRef locName);
+
+std::unique_ptr<mlir::Pass> createUnrollCutQueryPass();
+
 } // namespace sea
 
 #endif // SEA_TRANSFORMS_UNROLL_H

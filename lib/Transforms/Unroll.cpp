@@ -388,7 +388,85 @@ public:
   }
 };
 
+class UnrollCutQueryPass
+    : public PassWrapper<UnrollCutQueryPass, OperationPass<ProgramOp>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(UnrollCutQueryPass)
+
+  StringRef getArgument() const final { return "sea-unroll-cut-query"; }
+  StringRef getDescription() const final {
+    return "The cut query of an unrolled program: asserts -> assumes, each "
+           "cut -> an assert of false (Unroll.md step 5)";
+  }
+
+  void runOnOperation() override {
+    if (failed(makeCutQuery(getOperation())))
+      signalPassFailure();
+  }
+};
+
 } // namespace
+
+FailureOr<SmallVector<UnrollCut>> makeCutQuery(ProgramOp program) {
+  SmallVector<UnrollCut> cuts;
+  SmallVector<UnreachableOp> sites;
+  SmallVector<AssertOp> asserts;
+  program.walk([&](Operation *op) {
+    if (auto u = dyn_cast<UnreachableOp>(op); u && u->hasAttr(kUnrollCutAttr))
+      sites.push_back(u);
+    else if (auto a = dyn_cast<AssertOp>(op))
+      asserts.push_back(a);
+  });
+  OpBuilder b(program.getContext());
+  // the program's assertion, assumed
+  for (AssertOp a : asserts) {
+    b.setInsertionPoint(a);
+    auto as = AssumeOp::create(b, a.getLoc(), a.getCond());
+    for (NamedAttribute attr : a->getDiscardableAttrs())
+      as->setAttr(attr.getName(), attr.getValue());
+    a.erase();
+  }
+  auto i1 = b.getI1Type();
+  for (UnreachableOp u : sites) {
+    auto d = u->getAttrOfType<DictionaryAttr>(kUnrollCutAttr);
+    auto head = d ? d.getAs<StringAttr>("head") : StringAttr();
+    auto ctx = d ? d.getAs<ArrayAttr>("ctx") : ArrayAttr();
+    if (!head || !ctx) {
+      diag::error("unroll.cut-query",
+                  "a cut without its head and context (sea.unroll_cut)",
+                  u.getLoc());
+      return failure();
+    }
+    UnrollCut c{head.str(), ctxEntries(ctx)};
+    Location loc = NameLoc::get(
+        b.getStringAttr(kUnrollCutLocPrefix + std::to_string(cuts.size())),
+        u.getLoc());
+    b.setInsertionPoint(u);
+    Value f = ConstOp::create(b, u.getLoc(), i1, IntegerAttr::get(i1, 0));
+    AssertOp::create(b, loc, f);
+    // a block id of its own, as the copies have theirs (kBlockIdsAttr)
+    HaltOp::create(b, u.getLoc())
+        ->setAttr(
+            kBlockIdsAttr,
+            b.getStrArrayAttr(
+                {(kUnrollCutLocPrefix + std::to_string(cuts.size())).str()}));
+    u.erase();
+    cuts.push_back(std::move(c));
+  }
+  return cuts;
+}
+
+std::optional<unsigned> cutIndexOf(StringRef locName) {
+  unsigned n;
+  if (!locName.consume_front(kUnrollCutLocPrefix) ||
+      locName.getAsInteger(10, n))
+    return std::nullopt;
+  return n;
+}
+
+std::unique_ptr<Pass> createUnrollCutQueryPass() {
+  return std::make_unique<UnrollCutQueryPass>();
+}
 
 FailureOr<UnrollCounts> unrollProgram(ProgramOp program, unsigned bound) {
   return Unroller(program, bound).run();

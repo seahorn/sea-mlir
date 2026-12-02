@@ -94,6 +94,8 @@
 #include "llvm/Support/StringSaver.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include "CutCheck.h"
+
 using namespace mlir;
 using namespace llvm;
 
@@ -138,9 +140,20 @@ static cl::opt<unsigned> unrollBound(
         "executions per loop and context (sea-lcssa, then "
         "sea-unroll{bound=k}, first, before sea-lower-seaimp and "
         "before anything reads the program; docs/design/Unroll.md). A loop "
-        "cut at k is assumed not reached; the cut check is not "
-        "implemented yet. No default: a program with a loop needs it"),
+        "cut at k is assumed not reached (assume.unroll-bound), unless "
+        "--unroll-check-cuts checks it. No default: a program with a loop "
+        "needs it"),
     cl::value_desc("k"), cl::init(0));
+
+static cl::opt<bool> unrollCheckCuts(
+    "unroll-check-cuts",
+    cl::desc("With --unroll: when the query is unsat, check that no cut is "
+             "reachable (a separate query, the program's assertion assumed; "
+             "docs/design/Unroll.md, \"The cut\"): unsat drops "
+             "assume.unroll-bound (unroll-cuts: unreachable); a reachable "
+             "cut is unroll-bound-reached with its head and context, exit "
+             "status 9"),
+    cl::init(false));
 
 static cl::opt<bool>
     lower("lower",
@@ -2617,8 +2630,13 @@ INPUT FORM (checked; anything else is an error, never approximated):
   loop head per context (a loop whose body runs n times needs k = n + 1);
   copied sites get a context (`[7] ctx [3, 0]`, VC name nd.7.3.0); a
   feedback edge past k goes to a cut (sea.unreachable): the answer holds
-  for executions within the bound only (the cut check, exit status 9, is
-  not implemented yet); an irreducible CFG is error unroll.irreducible.
+  for executions within the bound only (assume.unroll-bound), unless
+  --unroll-check-cuts checks the cuts after an unsat: a separate sea-vc
+  run (its warnings relayed) on the cut query (sea-unroll-cut-query:
+  asserts assumed, each cut an assert of false), lines
+  unroll-cuts: unreachable|reached|unknown|error cuts=<m>, and for
+  reached unroll-bound-reached: head=<id> ctx=[i,j] (the cut, read before
+  the lowering; status 9); an irreducible CFG is error unroll.irreducible.
   Line: unroll: bound=<k> copies=<n> cuts=<m> loops=<l>. A sat replays
   with one value per (site, context); --replay-original runs the program
   with its loops, the interpreter giving each site the context sea-unroll
@@ -4415,8 +4433,8 @@ OUTPUT (stdout, `key: value` lines):
                                   holds only for executions in which every
                                   loop head runs at most k times per
                                   context; it may be vacuous when every
-                                  execution reaches a cut. Not discharged
-                                  yet: the cut check is Unroll.md step 5)
+                                  execution reaches a cut. Discharged by
+                                  --unroll-check-cuts, which drops it)
   assume.memhavoc-null-noop: vc sites=<n>   (n > 0: --lower of an abstract
                                   program guarded or dropped n memhavocs
                                   whose pointer may be null: guarded
@@ -5254,6 +5272,9 @@ Kinds and fields:
   mismatch      def (`<op> <loc>`), type, interp, model (null: none),
                 [obj + off] (an address: the object it points into)
   no-clobber-violated  loc (the load's or memmove's file:line:col)
+  unroll-cuts   (--unroll-check-cuts) status (unreachable, reached,
+                unknown, error), cuts
+  unroll-bound-reached  head, ctx (the reachable cut)
   replay-original  (--replay-original) status, at, match, nondets, cells,
                 defaulted, unmapped, [box_all_false],
                 [earlier_version_loads], [earlier_version_memmoves],
@@ -5355,6 +5376,11 @@ the property (premise.failed, vc.premise-failed): an allocation's size
 exceeds its room; inconclusive, before --replay-original (the input
 program has no premise assert). Under --check-inb a part that fails one
 makes the job's status 4, its premise.failed line on the job's output.
+9 (--unroll-check-cuts) the query is unsat within the bound, and a cut is
+reachable: unroll-bound-reached: head=<id> ctx=[...] (result: unknown;
+the bound was reached, not a bug; a path to the cut may still be blocked
+by an assume after it). The cut query's own status 3 is 3, its other
+failures (1, 2, 4, ...) are the run's (error unroll.cut-check).
 8 --max-nodes / --max-rss exceeded (budget: hit, after result: unknown;
 the run stops there, also in a split or --reach; never after the solver's
 answer). Split (--split*): the status of the verdict (0 sat or unsat, 3
@@ -5997,6 +6023,11 @@ int main(int argc, char **argv) {
   // loops (the interpreter runs it with the contexts sea-unroll gives the
   // copies), its asserts tagged first so that the copies keep the ids
   OwningOpRef<ModuleOp> loopedOriginal;
+  // --unroll-check-cuts: the cut query, its cuts, the job's options
+  OwningOpRef<ModuleOp> cutModule;
+  SmallVector<sea::UnrollCut> cutList;
+  std::vector<std::string> cutArgs;
+  bool cutCheckDue = false; // the query was unsat: run the cut check
   if (unrollBound.getNumOccurrences()) {
     if (!lower)
       return fail("--unroll needs --lower (the unrolled program is not in "
@@ -6006,6 +6037,13 @@ int main(int argc, char **argv) {
         sea::tagAsserts(p);
       loopedOriginal = module->clone();
     }
+    if (unrollCheckCuts &&
+        (checkInb || vcgenOnly || smt2 || reachKind != sea::ReachKind::Off ||
+         !splitBool.empty() || !splitLeaves.empty() || splitAuto ||
+         splitCandidatesOpt))
+      return fail("--unroll-check-cuts runs after an unsat answer of the "
+                  "query: not with --check-inb, --vcgen-only, --smt2, "
+                  "--reach or --split*");
     PassManager pm(&context, sea::ProgramOp::getOperationName());
     pm.addPass(sea::createLcssaPass());
     pm.addPass(sea::createUnrollPass(unrollBound));
@@ -6016,6 +6054,33 @@ int main(int argc, char **argv) {
       if ((programName.empty() || p.getSymName() == programName) &&
           failed(pm.run(p)))
         return 1;
+    // --unroll-check-cuts: the cut query of the selected program, made
+    // now, from the program as sea-unroll left it (its cut blocks' names
+    // do not survive the lowering; Unroll.md, "The cut")
+    if (unrollCheckCuts) {
+      cutModule = ModuleOp::create(module->getLoc());
+      for (auto p : module->getOps<sea::ProgramOp>())
+        if (programName.empty() || p.getSymName() == programName) {
+          cutModule->push_back(p->clone());
+          break;
+        }
+      for (auto p : cutModule->getOps<sea::ProgramOp>()) {
+        FailureOr<SmallVector<sea::UnrollCut>> cs = sea::makeCutQuery(p);
+        if (failed(cs))
+          return 1;
+        cutList = std::move(*cs);
+      }
+      SmallVector<const char *> expanded(args.begin(), args.end());
+      cl::ExpansionContext ectx(configAlloc, cl::TokenizeGNUCommandLine);
+      if (Error e = ectx.expandResponseFiles(expanded)) {
+        sea::diag::error("vc.config-read", toString(std::move(e)));
+        return 1;
+      }
+      sea::cutcheck::jobArguments(ArrayRef<const char *>(expanded).drop_front(),
+                                  cutArgs);
+    }
+  } else if (unrollCheckCuts) {
+    return fail("--unroll-check-cuts needs --unroll");
   }
   // seaimp has no runtime semantics: --lower lowers it first, before
   // anything reads the program (the copies kept for replay must be sea);
@@ -9060,7 +9125,9 @@ int main(int argc, char **argv) {
         vcAssumes.site(Name::SymbolicSizeBound, "allocs", sizeBounds);
         vcAssumes.site(Name::SymbolicSizeBound, "room", sizeBoundRoom);
       }
-      if (unrollCuts) {
+      // --unroll-check-cuts: the cut check discharges it (or the answer is
+      // not unsat)
+      if (unrollCuts && !unrollCheckCuts) {
         vcAssumes.site(Name::UnrollBound, "cuts", unrollCuts);
         vcAssumes.site(Name::UnrollBound, "bound", unrollBound.getValue());
       }
@@ -9779,6 +9846,12 @@ int main(int argc, char **argv) {
       // solve) makes the status 5 / 7: no verdict
       if ((v == "sat" || v == "unsat") && (checkInvalid || narrowUnproven))
         v = "unknown";
+      // --unroll-check-cuts: an unsat is settled by the cut check, at the
+      // end of the run
+      if (v == "unsat" && unrollCheckCuts) {
+        cutCheckDue = true;
+        return;
+      }
       emitResultRecord(v);
     };
     {
@@ -11391,6 +11464,17 @@ int main(int argc, char **argv) {
     }
   }
   gOut->flush();
+  // --unroll-check-cuts after an unsat (Unroll.md step 5; CutCheck.h)
+  if (cutCheckDue && rc == 0) {
+    sea::cutcheck::Job job;
+    job.self = llvm::sys::fs::getMainExecutable(
+        argv[0], reinterpret_cast<void *>(&printSolverVersions));
+    job.args = cutArgs;
+    job.query = *cutModule;
+    job.cuts = cutList;
+    job.emitResult = [](StringRef v, int status) { printResultNow(v, status); };
+    rc = sea::cutcheck::run(job, *gOut);
+  }
   // the run's one result line, now that no check can change its status
   settleResult(rc);
   {

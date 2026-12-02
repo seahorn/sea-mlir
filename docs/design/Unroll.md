@@ -1,7 +1,8 @@
 # Loops and functions by bounded unrolling (proposal)
 
-Status: steps 1-3 implemented (the WTO, the context of sites, sea-lcssa,
-sea-unroll, `sea-vc --unroll=k`); steps 4-7 proposed.
+Status: steps 1-5 implemented (the WTO, the context of sites, sea-lcssa,
+sea-unroll, `sea-vc --unroll=k`, the interpreter's contexts and replay,
+the cut check `--unroll-check-cuts`); steps 6-7 proposed.
 Decisions marked "proposed" wait for the maintainer; the decisions taken
 are at the end.
 
@@ -228,11 +229,45 @@ separate check:
    may be blocked by an assume after the loop in the original program, so
    a reachable cut is not a failure.
 
-Until the cut check exists, an answer of `sea-vc --unroll=k` with cuts
+Without the cut check, an answer of `sea-vc --unroll=k` with cuts
 rests on the named assumption `assume.unroll-bound: cuts=<m> bound=<k>`
 (the cuts as sea-unroll made them, before the lowering's folds): an
 unsat holds only for executions within the bound, and is vacuous if
 every execution reaches a cut.
+
+Implemented (step 5): `sea-vc --unroll=k --unroll-check-cuts`. Right
+after sea-unroll, before anything else reads the program, the selected
+program is cloned and `sea-unroll-cut-query` (`makeCutQuery`,
+`include/sea/Transforms/Unroll.h`) makes the cut query of it: every
+`sea.assert c` becomes `sea.assume c` (the assertion assumed), every cut's
+`sea.unreachable {sea.unroll_cut}` becomes `sea.assert false; sea.halt`,
+the assert located at `loc("unroll.cut.<n>"(...))`, n the cut's index in
+the list of (head, ctx) read there. That list is the answer to the
+block-name limitation of step 3: the names are read before the lowering,
+and the location carries the index through it (sea-merge-asserts keeps an
+assert's location on the branches it makes; it does not warn
+`fold.assert-false` for these asserts). When the main query is unsat, the
+cut query is a sea-vc run of its own (`tools/sea-vc/CutCheck.h`, as
+`--check-inb` runs its parts: sea-vc's flow is one main() with global
+state), with the command line's options but `--unroll`,
+`--replay-original`, `--program`, `--format` and the options that write
+files; its stderr is relayed. So the encoding, the premises and the
+replay are the main query's: a sat counts only when its replay (step 4)
+reaches the cut. Answers: unsat, `unroll-cuts: unreachable`, and the
+answer has no `assume.unroll-bound` (with the check requested it is
+never listed: an answer that is not unsat does not rest on it); sat,
+`unroll-cuts: reached` and `unroll-bound-reached: head=<id> ctx=[...]`,
+exit status 9 (result: unknown); unknown, status 3; any other status of
+the job is the run's (error `unroll.cut-check`). A cut that the job's
+lowering folds or prunes away is unreachable by construction: it is not
+in the job's query, and the job's unsat covers it. Not with
+`--check-inb`, `--vcgen-only`, `--smt2`, `--reach` or `--split*`.
+
+The cut query stops at the cut: an assume after the loop that every
+execution through the cut would fail does not make the cut unreachable
+(test `VC/unroll-check-cuts.mlir`, `@assume_after`). That is why a
+reachable cut is status 9, not unsafe; an assume on the path to the cut
+does block it (`@blocked_in_loop`).
 
 Merging the cut into the program's single assertion is rejected: in that
 query the solver may return a model that ends at a cut while a real
