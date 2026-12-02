@@ -1,10 +1,16 @@
-// A site has one value per trial, as with --input: a nondet read again in
-// a loop gives the value of its first read (the assert would fail if a
-// later read differed).
-// RUN: sea-run %s --fuzz=500 --seed=1 | FileCheck %s
+// A site has one value per (site, context) and trial (docs/design/
+// Unroll.md, "Nondet in a loop and replay"): a nondet read again in a loop
+// reads a value of its own in each iteration, so the assert that a later
+// read equals the first fails. Its failing input names the contexts, and
+// replays.
+// RUN: rm -rf %t.d
+// RUN: sea-run %s --fuzz=500 --seed=1 --fuzz-out=%t.d | FileCheck %s
+// RUN: sea-run %s --input-file=%t.d/failure-1.txt | FileCheck %s --check-prefix=REPLAY
 
-// CHECK-NOT: fuzz.failure
-// CHECK: fuzz.status: halted=500 assert-failed=0
+// CHECK: fuzz.failure:
+// CHECK: assert-failed=1
+// REPLAY: nondet: site=0 ctx=[1]
+// REPLAY: status: assert-failed
 sea.program @main {
   %zero = sea.const 0 : i32
   sea.br ^loop(%zero, %zero : i32, i32)

@@ -56,6 +56,7 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
+#include "sea/Transforms/Unroll.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Matchers.h"
@@ -118,9 +119,15 @@ void MergeAssertsPass::runOnOperation() {
     return asserts.size() == 1 && next && isa<HaltOp>(next) &&
            !hasSourcePosition(a.getLoc());
   };
+  // nor a cut of the cut query (sea-unroll-cut-query): reaching it is the
+  // query's failure, as for the marker
+  auto isCut = [](AssertOp a) {
+    auto n = dyn_cast<NameLoc>(a.getLoc());
+    return n && cutIndexOf(n.getName().getValue());
+  };
   for (AssertOp a : asserts)
     if (reportConstFalse && matchPattern(a.getCond(), m_Zero()) &&
-        !isErrorMarker(a))
+        !isErrorMarker(a) && !isCut(a))
       diag::warn("fold.assert-false",
                  "assert of constant false: the check fails whenever it is "
                  "reached",

@@ -32,6 +32,9 @@
 #include "sea/Support/Version.h"
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/Passes.h"
+#include "sea/Transforms/Unroll.h"
+
+#include "OptionTokens.h"
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Matchers.h"
@@ -306,49 +309,29 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
   static const llvm::StringSet<> shared = {
       "smt2",           "print-lowered", "seam-trail",     "ack-dump-pairs",
       "ack-relax-smt2", "split-smt2",    "model-trail-out"};
-  auto &registered = llvm::cl::getRegisteredOptions();
-  bool positional = false;
-  for (size_t i = 0; i < args.size(); ++i) {
-    llvm::StringRef a(args[i]);
-    if (positional || !a.starts_with("-") || a == "-") {
-      // the input file (or standard input)
-      continue;
-    }
-    if (a == "--") {
-      positional = true;
-      continue;
-    }
-    auto [name, value] = a.ltrim('-').split('=');
-    bool hasValue = a.contains('=');
-    std::string v = value.str();
-    auto it = registered.find(name);
-    if (!hasValue && it != registered.end() &&
-        it->second->getValueExpectedFlag() == llvm::cl::ValueRequired &&
-        i + 1 < args.size()) {
-      v = args[++i];
-      hasValue = true;
-    }
-    if (dropped.contains(name))
-      continue;
-    // a shared output option in effect: no value (a flag), or a value
-    // other than false / 0 / empty (a profile may turn one off)
-    auto inEffect = [&] {
-      if (!hasValue)
+  return forEachOption(
+      args, [&](llvm::StringRef name, bool hasValue, const std::string &v) {
+        if (dropped.contains(name))
+          return true;
+        // a shared output option in effect: no value (a flag), or a value
+        // other than false / 0 / empty (a profile may turn one off)
+        auto inEffect = [&] {
+          if (!hasValue)
+            return true;
+          std::string lv = llvm::StringRef(v).lower();
+          return !(lv.empty() || lv == "false" || lv == "0");
+        };
+        if (shared.contains(name) && !inEffect())
+          return true;
+        if (shared.contains(name)) {
+          bad = "--" + name.str() +
+                " writes one output that every part would share; run it on a "
+                "part (--check-inb-dir, the manifest's argv) instead";
+          return false;
+        }
+        out.push_back(optionToken(name, hasValue, v));
         return true;
-      std::string lv = llvm::StringRef(v).lower();
-      return !(lv.empty() || lv == "false" || lv == "0");
-    };
-    if (shared.contains(name) && !inEffect())
-      continue;
-    if (shared.contains(name)) {
-      bad = "--" + name.str() +
-            " writes one output that every part would share; run it on a "
-            "part (--check-inb-dir, the manifest's argv) instead";
-      return false;
-    }
-    out.push_back(hasValue ? "--" + name.str() + "=" + v : "--" + name.str());
-  }
-  return true;
+      });
 }
 
 /// The defaults of the parts' solver (docs/design/CheckInb.md, "The parts'
@@ -591,6 +574,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     return std::chrono::duration<double>(Clock::now() - t0).count();
   };
   mlir::MLIRContext *ctx = module.getContext();
+  // read before the job's passes: the bound the checks hold within
+  const std::optional<UnrollBoundOf> unrollBound = unrollBoundOf(program);
   // the selected program only
   for (ProgramOp p : llvm::make_early_inc_range(module.getOps<ProgramOp>()))
     if (p != program)
@@ -830,6 +815,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // the checked address, so the check rests on such bytes being in bounds
   if (facts.ptrMeta.restsOnIntCopyInb())
     jobUnder.insert("ptr-int-copy-inb");
+  // an unrolled program with cuts (sea-unroll's attribute, also on a dumped
+  // unrolled program): the checks hold within the bound only
+  if (unrollBound && unrollBound->cuts)
+    jobUnder.insert("unroll-bound");
   // the lowering's explicit assumptions: the job's own `*-assume` warnings
   for (const std::string &k : diag::warningKinds())
     if (llvm::StringRef(k).ends_with("-assume"))
@@ -1219,6 +1208,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     }
     std::string underText =
         under.empty() ? "none" : llvm::join(under.begin(), under.end(), ",");
+    if (unrollBound && unrollBound->cuts)
+      out.lines() << "assume.unroll-bound: cuts=" << unrollBound->cuts
+                  << " bound=" << unrollBound->bound << "\n";
     out::Record rec("check-inb.discharges");
     rec.str("premises", what).str("under", underText);
     rec.text = "check-inb.discharges: " + what + " under=" + underText;

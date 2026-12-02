@@ -489,7 +489,8 @@ def trace(out):
 
 
 INPUT = re.compile(
-    r"^(?:nondet: site=(\d+)|memread: site=(\d+) addr=(\d+))"
+    r"^(?:nondet: site=(\d+)( ctx=\[[0-9,]*\])?"
+    r"|memread: site=(\d+)( ctx=\[[0-9,]*\])? addr=(\d+))"
     r" .*value=(\d+)"
 )
 
@@ -501,8 +502,14 @@ def inputs_of(out):
     keys = []
     for m in map(INPUT.match, out.splitlines()):
         if m:
-            site, msite, addr, val = m.groups()
-            keys.append(f"{site}={val}" if site else f"{msite}@{addr}={val}")
+            site, ctx, msite, mctx, addr, val = m.groups()
+            # `site@ctx=`: the value of one context (a site in a loop)
+            if site:
+                c = "@" + ctx[len(" ctx=") :] if ctx else ""
+                keys.append(f"{site}{c}={val}")
+            else:
+                c = "@" + mctx[len(" ctx=") :] if mctx else ""
+                keys.append(f"{msite}{c}@{addr}={val}")
     return ",".join(keys)
 
 
@@ -607,12 +614,17 @@ def cex_inputs(out):
     """sea-run --input items from sea-vc's nondet: and memread: lines."""
     items = []
     for line in out.splitlines():
-        m = re.match(r"nondet: site=(\d+) .* value=(\d+)", line)
+        m = re.match(r"nondet: site=(\d+)(?: ctx=(\[[0-9,]*\]))? .* value=(\d+)", line)
         if m:
-            items.append(f"{m.group(1)}={m.group(2)}")
-        m = re.match(r"memread: site=(\d+) addr=(\d+) width=\d+ value=(\d+)", line)
+            c = "@" + m.group(2) if m.group(2) else ""
+            items.append(f"{m.group(1)}{c}={m.group(3)}")
+        m = re.match(
+            r"memread: site=(\d+)(?: ctx=(\[[0-9,]*\]))? addr=(\d+) width=\d+ value=(\d+)",
+            line,
+        )
         if m:
-            items.append(f"{m.group(1)}@{m.group(2)}={m.group(3)}")
+            c = "@" + m.group(2) if m.group(2) else ""
+            items.append(f"{m.group(1)}{c}@{m.group(3)}={m.group(4)}")
     return items
 
 

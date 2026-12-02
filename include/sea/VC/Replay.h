@@ -29,20 +29,23 @@ std::optional<llvm::APInt> numeralToAPInt(expr::Expr num, unsigned width);
 
 /// Nondet values from a model. Origin `default`: a value the model leaves
 /// unconstrained (its evaluation without completion is a term, not a value),
-/// or a cell no constraint reads (solver::Model::defaultCell).
+/// or a cell no constraint reads (solver::Model::defaultCell). The model
+/// names each site op's input (its VC constant), so the context of a read
+/// is the op's own: the replayed program is loop-free.
 class ModelSource : public NondetSource {
 public:
   ModelSource(solver::Model &model, SeaOpSem &sem, OpSemContext &ctx)
       : model(model), sem(sem), ctx(ctx) {}
 
-  mlir::FailureOr<llvm::APInt> get(NondetOp op, std::string &origin,
+  mlir::FailureOr<llvm::APInt> get(NondetOp op, SiteCtx siteCtx,
+                                   std::string &origin,
                                    std::string &error) override;
-  mlir::FailureOr<llvm::APInt> getCell(mlir::Operation *siteOp,
+  mlir::FailureOr<llvm::APInt> getCell(mlir::Operation *siteOp, SiteCtx siteCtx,
                                        const llvm::APInt &addr,
                                        llvm::StringRef object,
                                        unsigned cellWidth, std::string &origin,
                                        std::string &error) override;
-  std::optional<llvm::APInt> peekCell(mlir::Operation *siteOp,
+  std::optional<llvm::APInt> peekCell(mlir::Operation *siteOp, SiteCtx siteCtx,
                                       const llvm::APInt &addr,
                                       llvm::StringRef object,
                                       unsigned cellWidth,
@@ -117,7 +120,10 @@ ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
 /// --replay-original) on the inputs of the model of the lowered one, and
 /// where each input came from. The origins (NondetRead / CellRead::origin):
 ///  - `model`: the model's value, read lazily through the lowered program's
-///    op of the same site: nondet sites are stable across the lowering; a
+///    op of the same site and context: nondet sites are stable across the
+///    lowering, and a site in a loop of the original program (run with
+///    the contexts of Interpreter.cpp) reads the unrolled copy of its
+///    context (sea-unroll gives it the same one); a
 ///    cell `<object>+<offset>` of an abstract memory is the cell at the
 ///    object's placed base (its sea.segment) plus the offset; a byte of a
 ///    widened memory (aligned k-byte words) is its byte of the word,

@@ -135,8 +135,17 @@ same as those of the generator without ranges, for the same seed.
 `--fuzz-sites` lists the ranges (`fuzz.range` lines,
 [For agents](#for-agents)).
 
-A site has one value per trial, as with `--input`: a site that a loop reads
-again reads the same value. So every trial replays through `--input-file`.
+A site has one value per (site, context) and trial, as with `--input`: a
+site in a loop gets a value per iteration of each enclosing loop, its
+context (`[3,0]`: iteration 3 of the outer loop, 0 of the inner one;
+[Unroll.md](../design/Unroll.md)), the context an unrolled copy of it
+carries. The corpus files name the context (`7@[3,0]=5`; a value without
+one, `7=5`, holds in every context). Ranges stay per site. A known limit:
+a range bound that names another site (`ule sN E`, E a sum of sites) uses
+that site's value outside loops only; a bound site in a loop has values
+per context only, so the bound is not used (the draw keeps the width's
+span), not even for a reader in the same context. So every trial
+replays through `--input-file`.
 
 ## Coverage
 
@@ -981,7 +990,12 @@ A corpus file holds one input: one assignment per line.
 
 An assignment is in the `--input` syntax: `<site>=<value>` for a nondet
 site, `<site>@<addr>=<value>` for a memory cell, `<site>@<object>+<offset>=<value>`
-for a cell of an abstract memory. The `nondet:` and `memread:` lines of a
+for a cell of an abstract memory. A context after the site gives the value
+of one context of a site in a loop: `7@[3,0]=5`, `2@[1]@16=7` (the
+iteration indices of the enclosing loops, outermost first, as `ctx [3, 0]`
+of an unrolled copy and `nd.7.3.0` in a query; `[]` is the empty context).
+It wins over the value without a context, which holds in every context.
+The `nondet:` and `memread:` lines of a
 `sea-run` or `sea-vc` output are read too, and the other `key: value` lines
 of such an output are skipped, so a saved run is a seed:
 

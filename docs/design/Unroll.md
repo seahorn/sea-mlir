@@ -1,7 +1,8 @@
 # Loops and functions by bounded unrolling (proposal)
 
-Status: steps 1-3 implemented (the WTO, the context of sites, sea-lcssa,
-sea-unroll, `sea-vc --unroll=k`); steps 4-7 proposed.
+Status: steps 1-5 implemented (the WTO, the context of sites, sea-lcssa,
+sea-unroll, `sea-vc --unroll=k`, the interpreter's contexts and replay,
+the cut check `--unroll-check-cuts`); steps 6-7 proposed.
 Decisions marked "proposed" wait for the maintainer; the decisions taken
 are at the end.
 
@@ -192,10 +193,9 @@ and `sea-unroll{bound=k}` (`include/sea/Transforms/Unroll.h`). The pass:
 - leaves a program without a loop unchanged (no ids, no attribute);
 - records `sea.unroll = {bound, copies, cuts, loops}` on the program.
 
-Not yet: the cut check (step 5), the interpreter's context tracking (step
-4; until then a sat whose model reads a site in a loop does not replay:
-`vc.replay-impossible`), the count of cuts left after the lowering's
-folds, irreducible CFGs (step 6). A context on a block's terminator
+Not yet in step 3: the cut check (step 5), the interpreter's context
+tracking (step 4), the count of cuts left after the lowering's folds,
+irreducible CFGs (step 6). A context on a block's terminator
 (`sea.block_ctx`) follows the terminator through later passes: a block
 split by a later pass gets no context (`sea.block_ctx` is not copied to
 the new block), and a merge of blocks concatenates their ids across
@@ -229,11 +229,86 @@ separate check:
    may be blocked by an assume after the loop in the original program, so
    a reachable cut is not a failure.
 
-Until the cut check exists, an answer of `sea-vc --unroll=k` with cuts
+Without the cut check, an answer of `sea-vc --unroll=k` with cuts
 rests on the named assumption `assume.unroll-bound: cuts=<m> bound=<k>`
 (the cuts as sea-unroll made them, before the lowering's folds): an
 unsat holds only for executions within the bound, and is vacuous if
 every execution reaches a cut.
+
+Implemented (step 5): `sea-vc --unroll=k --unroll-check-cuts`. Right
+after sea-unroll, before anything else reads the program, the selected
+program is cloned and `sea-unroll-cut-query` (`makeCutQuery`,
+`include/sea/Transforms/Unroll.h`) makes the cut query of it: every
+`sea.assert c` becomes `sea.assume c` (the assertion assumed), every cut's
+`sea.unreachable {sea.unroll_cut}` becomes `sea.assert false; sea.halt`,
+the assert located at `loc("unroll.cut.<n>"(...))`, n the cut's index in
+the list of (head, ctx) read there. That list is the answer to the
+block-name limitation of step 3: the names are read before the lowering,
+and the location carries the index through it (sea-merge-asserts keeps an
+assert's location on the branches it makes; it does not warn
+`fold.assert-false` for these asserts). When the main query is unsat, the
+cut query is a sea-vc run of its own (`tools/sea-vc/CutCheck.h`, as
+`--check-inb` runs its parts: sea-vc's flow is one main() with global
+state), with the command line's options but `--unroll`,
+`--replay-original`, `--program`, `--format` and the options that write
+files; its stderr is relayed. So the encoding, the premises and the
+replay are the main query's: a sat counts only when its replay (step 4)
+reaches the cut. Answers: unsat, `unroll-cuts: unreachable`, and the
+answer has no `assume.unroll-bound` (with the check requested it is
+never listed: an answer that is not unsat does not rest on it); sat,
+`unroll-cuts: reached` and `unroll-bound-reached: head=<id> ctx=[...]`,
+exit status 9 (result: unknown); unknown, status 3; any other status of
+the job is the run's (error `unroll.cut-check`). A cut that the job's
+lowering folds or prunes away is unreachable by construction: it is not
+in the job's query, and the job's unsat covers it. The job's ledger lines
+(`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`,
+`seam.inb-violation*`, `premise.failed`), on which its unsat rests, and
+the lines that explain a failure status of the job (`seam-check*`,
+`narrow-check*`, `budget*`) are relayed with the prefix `unroll-cuts.`. An assert whose condition is
+built from a `sea.box.all` is dropped from the cut query, not assumed (a
+box.all has no assume form; assuming less is sound). Not with a job that
+drops or replaces the program's asserts, which would drop the cuts' too
+and make the check vacuous: `--check-inb`, `--check-align`,
+`--check-ptr-index` (and `--check-ptr-index-assume-asserts`),
+`--range-fold=check`, `--ptr-companion=check`, `--reach`; nor with
+`--vcgen-only`, `--smt2` or `--split*`.
+
+The cut check is a vacuity query, as `--reach` is: it asks whether the
+bound's assumption can fail, not whether the program's assertion can.
+Combining it with another query (`--check-inb`, the other check jobs,
+`--reach`) in one run has no single meaning, so sea-vc refuses it.
+Without `--unroll-check-cuts`, `--unroll=k` with a job runs the job on
+the unrolled program, and the job's answer rests on the bound: it prints
+`assume.unroll-bound: cuts=<m> bound=<k>` (`--check-inb` also lists
+`unroll-bound` in `check-inb.discharges ... under=`; a written query,
+`--smt2` or `--split-smt2`, starts with the comment `; sea.assume
+unroll-bound cuts=<m> bound=<k>`). The cuts are read from sea-unroll's
+`sea.unroll` attribute on the program, which a dump keeps. To ask a
+question of one of the two programs as an ordinary program:
+
+```console
+# a job on the unrolled program (the same as --unroll=3 with the job)
+$ sea-opt --sea-lcssa --sea-unroll=bound=3 p.mlir -o p.unrolled.mlir
+$ sea-vc --lower --seam --ackermannize=off --check-inb p.unrolled.mlir
+assume.unroll-bound: cuts=1 bound=3
+check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null,unroll-bound
+
+# a job on the cut query (the vacuity query: each cut an assert of
+# false, the program's asserts assumed); nothing rests on the bound
+$ sea-opt --sea-lcssa --sea-unroll=bound=3 --sea-unroll-cut-query p.mlir -o p.cuts.mlir
+$ sea-vc --lower --seam --ackermannize=off --check-inb p.cuts.mlir
+$ sea-vc --lower --reach p.cuts.mlir
+```
+
+Composition, a cut query built after a job's instrumentation (the bounds
+checks of `--check-inb` assumed, say), is deferred until applications
+show it is needed.
+
+The cut query stops at the cut: an assume after the loop that every
+execution through the cut would fail does not make the cut unreachable
+(test `VC/unroll-check-cuts.mlir`, `@assume_after`). That is why a
+reachable cut is status 9, not unsafe; an assume on the path to the cut
+does block it (`@blocked_in_loop`).
 
 Merging the cut into the program's single assertion is rejected: in that
 query the solver may return a model that ends at a cut while a real
@@ -286,9 +361,8 @@ ArrayAttr of i64 entries; call entries will be a second element kind),
 its syntax and verifier, and the names built from it (`sea::siteKey`,
 `<site>.<e1>.<e2>...`): VC constants and memhavoc arrays (`nd.7.3.0`),
 placed objects (`stack.4.2.0`), weak print names, sea-seam-export
-sources (`"ctx"`). Until step 4 the interpreter, replay and the fuzzer
-refuse a site with a context (`interp.site-context`; in sea-vc a sat
-ends `vc.replay-impossible`).
+sources (`"ctx"`), the interpreter's objects (`stack.4.2.0`) and its
+lookup of nondet values (step 4).
 - A copied block's name is its source name plus the context.
 
 Stability: with cut = assume, the names of sites and blocks in iteration
@@ -325,6 +399,34 @@ and the nondet lookup uses (site, context). This gives:
 
 Input files stay compatible: `7=v` gives site 7 the value v in every
 context; `7@<ctx>=v` overrides one context. Fuzz ranges stay per site.
+
+Implemented (step 4). The interpreter (`ProgramFacts::wto`,
+`Interpreter.cpp` "Contexts") computes the WTO of a program with a loop
+(not of an irreducible one, which sea-unroll refuses: it runs without
+contexts, one value per site, until step 6) and updates the context on every edge by sea-unroll's edge rule without
+the bound, so a site gets the context sea-unroll gives its copy, by
+construction. A site op that carries a context (an unrolled copy) uses
+it; one that has a context and is in a loop of the program is refused
+(`interp.site-context`). The nondet sources (`NondetSource`) are asked
+with the context; a memory site's context is recorded when it executes
+(a havoc layer), not when its cells are read. Objects are named
+`<kind>.<siteKey>` in the run's context, as sea-place-static names the
+copies. Text syntax: `<ctx>` is `[i,j,...]` (ctxText; no spaces in
+output, spaces after commas accepted; `[]` the empty context, the same
+as no context), so `7@[3,0]=v`, and a cell `2@[1]@16=v`; the brackets
+tell a context from a cell address. Run reports add `ctx=[3,0]` to
+`nondet:` / `memread:` lines (jsonl field `ctx`), which read back as
+inputs. The fuzzer keys values by (site, context, cell). Replay: sea-vc
+replays an unrolled program's sat (the model names each copy's input),
+and `--replay-original` runs the program with its loops (cloned before
+sea-unroll; its seaimp lowered by Mem2Reg on the loops), finding the
+lowered program's op by (kind, site, context, callee). Tested by
+`unittests/Lcssa` (random reducible CFGs with nondet reads and
+nondet-dependent branches in loops: the unrolled program, given exactly
+the original run's (site, context) values, reads the same sequence and
+runs the same, or, past the bound, stops at a cut after a prefix of it),
+`test/VC/unroll-replay.mlir` (exits across two levels, into another
+head, continue of the outer loop) and `test/Interp/loop-context.mlir`.
 
 ## Where it runs
 

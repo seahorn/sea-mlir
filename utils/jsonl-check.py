@@ -82,8 +82,9 @@ def render(r):
     if k == "result":
         return "result: " + f["value"]
     if k == "nondet":
-        s = "nondet: site=%s callee=%s width=%s value=%s" % (
+        s = "nondet: site=%s%s callee=%s width=%s value=%s" % (
             f["site"],
+            " ctx=" + f["ctx"] if "ctx" in f else "",
             f["callee"],
             f["width"],
             raw(f["value"]),
@@ -92,8 +93,9 @@ def render(r):
     if k == "memread":
         # an abstract memory's cell: obj + off, no addr (sea-run)
         where = raw(f["addr"]) if "addr" in f else "%s+%s" % (f["obj"], raw(f["off"]))
-        s = "memread: site=%s addr=%s width=%s value=%s" % (
+        s = "memread: site=%s%s addr=%s width=%s value=%s" % (
             f["site"],
+            " ctx=" + f["ctx"] if "ctx" in f else "",
             where,
             f["width"],
             raw(f["value"]),

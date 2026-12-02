@@ -31,7 +31,8 @@ std::optional<llvm::APInt> numeralToAPInt(Expr num, unsigned width) {
   return toAPInt(width, n);
 }
 
-FailureOr<llvm::APInt> ModelSource::get(NondetOp op, std::string &origin,
+FailureOr<llvm::APInt> ModelSource::get(NondetOp op, SiteCtx,
+                                        std::string &origin,
                                         std::string &error) {
   unsigned width = op.getType().getIntOrFloatBitWidth();
   Expr t = sem.solverTerm(sem.lookup(op.getResult(), ctx));
@@ -53,7 +54,7 @@ FailureOr<llvm::APInt> ModelSource::get(NondetOp op, std::string &origin,
 }
 
 FailureOr<llvm::APInt>
-ModelSource::getCell(Operation *siteOp, const llvm::APInt &addr,
+ModelSource::getCell(Operation *siteOp, SiteCtx, const llvm::APInt &addr,
                      StringRef object, unsigned cellWidth, std::string &origin,
                      std::string &error) {
   if (!object.empty()) {
@@ -102,14 +103,13 @@ ModelSource::getCell(Operation *siteOp, const llvm::APInt &addr,
   return *val;
 }
 
-std::optional<llvm::APInt> ModelSource::peekCell(Operation *siteOp,
-                                                 const llvm::APInt &addr,
-                                                 StringRef object,
-                                                 unsigned cellWidth,
-                                                 std::string &origin) {
+std::optional<llvm::APInt>
+ModelSource::peekCell(Operation *siteOp, SiteCtx siteCtx,
+                      const llvm::APInt &addr, StringRef object,
+                      unsigned cellWidth, std::string &origin) {
   std::string error;
   FailureOr<llvm::APInt> v =
-      getCell(siteOp, addr, object, cellWidth, origin, error);
+      getCell(siteOp, siteCtx, addr, object, cellWidth, origin, error);
   if (failed(v))
     return std::nullopt;
   return *v;
@@ -315,14 +315,16 @@ public:
       : inner(model, sem, ctx) {
     // a site is not enough: a pass may reuse the number of an op it
     // dropped (sea-lower-fat-pointers after a dropped memhavoc); the key is
-    // the kind, the site and the callee / name. A key two ops share maps
-    // to none (unmapped).
+    // the kind, the site, the context and the callee / name. A key two ops
+    // share maps to none (unmapped).
     lowered.walk([&](Operation *op) {
       if (auto seg = dyn_cast<SegmentOp>(op)) {
         bases[seg.getName()] = seg.getBase();
         return;
       }
-      if (std::optional<Key> k = keyOf(op)) {
+      auto s = dyn_cast<NondetSiteOpInterface>(op);
+      if (std::optional<Key> k = keyOf(op, s ? ctxEntries(s.getCtxAttr())
+                                             : SmallVector<int64_t, 4>())) {
         auto [it, inserted] = sites.try_emplace(*k, op);
         if (!inserted)
           it->second = nullptr;
@@ -330,28 +332,31 @@ public:
     });
   }
 
-  FailureOr<llvm::APInt> get(NondetOp op, std::string &origin,
+  FailureOr<llvm::APInt> get(NondetOp op, SiteCtx siteCtx, std::string &origin,
                              std::string &error) override {
-    return bySite(op.getSite(), op.getCallee(),
+    return bySite(op.getSite(), siteCtx, op.getCallee(),
                   op.getType().getIntOrFloatBitWidth(), origin, error);
   }
-  FailureOr<llvm::APInt> get(StructNondetOp op, std::string &origin,
-                             std::string &error) override {
+  FailureOr<llvm::APInt> get(StructNondetOp op, SiteCtx siteCtx,
+                             std::string &origin, std::string &error) override {
     // sea-scalarize-structs: one sea.nondet of the same site and bits
-    return bySite(op.getSite(), op.getCallee(), op.getBitsWidth(), origin,
-                  error);
+    return bySite(op.getSite(), siteCtx, op.getCallee(), op.getBitsWidth(),
+                  origin, error);
   }
 
-  FailureOr<llvm::APInt> getCell(Operation *siteOp, const llvm::APInt &addr,
-                                 StringRef object, unsigned cellWidth,
-                                 std::string &origin,
+  FailureOr<llvm::APInt> getCell(Operation *siteOp, SiteCtx siteCtx,
+                                 const llvm::APInt &addr, StringRef object,
+                                 unsigned cellWidth, std::string &origin,
                                  std::string &error) override {
-    Operation *low = lookup(siteOp);
+    Operation *low = lookup(siteOp, siteCtx);
     // a memhavoc the lowering dropped (sea-drop-fresh-memhavoc): the lowered
-    // program reads these cells from the chain's initial memory
+    // program reads these cells from the chain's initial memory, in the
+    // root's context (rootCtx); a root whose context is not known from the
+    // memhavoc's is unmapped (the replay then decides nothing)
     if (!low && isa<MemHavocOp>(siteOp))
       if (Operation *root = chainRoot(siteOp->getOperand(0)))
-        low = lookup(root);
+        if (std::optional<SiteCtx> rc = rootCtx(root, siteOp, siteCtx))
+          low = lookup(root, *rc);
     if (!low)
       return unmapped(cellWidth, origin);
     auto memTy = cast<MemType>(low->getResult(0).getType());
@@ -370,7 +375,7 @@ public:
     }
     unsigned lowWidth = memTy.getCell().getWidth();
     if (lowWidth == cellWidth)
-      return inner.getCell(low, at, "", cellWidth, origin, error);
+      return inner.getCell(low, siteCtx, at, "", cellWidth, origin, error);
     // sea-widen-memory: aligned k-byte words over byte cells
     if (memTy.getLayout() != MemLayout::aligned || lowWidth % cellWidth) {
       error = "cell of memory site " + std::to_string(memSiteOf(siteOp)) +
@@ -382,42 +387,71 @@ public:
     unsigned k = lowWidth / cellWidth;
     uint64_t byte = at.urem(k);
     FailureOr<llvm::APInt> word =
-        inner.getCell(low, at - byte, "", lowWidth, origin, error);
+        inner.getCell(low, siteCtx, at - byte, "", lowWidth, origin, error);
     if (failed(word))
       return failure();
     return word->extractBits(cellWidth, byte * cellWidth);
   }
 
 private:
-  using Key = std::tuple<StringRef, uint64_t, std::string>;
+  using Key = std::tuple<StringRef, std::string, std::string>;
   /// the op kind (a sea.struct.nondet: the sea.nondet it becomes), site
-  /// and callee / name of a nondet site
-  static std::optional<Key> keyOf(Operation *op) {
+  /// and context (siteKey) and callee / name of a nondet site
+  static std::optional<Key> keyOf(Operation *op, SiteCtx siteCtx) {
     if (auto nd = dyn_cast<NondetOp>(op))
-      return Key{NondetOp::getOperationName(), nd.getSite(),
+      return Key{NondetOp::getOperationName(), siteKey(nd.getSite(), siteCtx),
                  nd.getCallee().str()};
     if (auto mn = dyn_cast<MemNondetOp>(op))
-      return Key{MemNondetOp::getOperationName(), mn.getSite(),
-                 mn.getName().str()};
+      return Key{MemNondetOp::getOperationName(),
+                 siteKey(mn.getSite(), siteCtx), mn.getName().str()};
     if (auto mh = dyn_cast<MemHavocOp>(op))
-      return Key{MemHavocOp::getOperationName(), mh.getSite(), ""};
+      return Key{MemHavocOp::getOperationName(), siteKey(mh.getSite(), siteCtx),
+                 ""};
     return std::nullopt;
   }
-  Operation *lookup(Operation *origOp) {
-    std::optional<Key> k = keyOf(origOp);
+  Operation *lookup(Operation *origOp, SiteCtx siteCtx) {
+    std::optional<Key> k = keyOf(origOp, siteCtx);
     return k ? find(*k) : nullptr;
+  }
+  /// The context of `root` (a chain root, an op of the original program)
+  /// when `siteOp`, executed in context `siteCtx`, reads through it: its
+  /// own context, if it has one; else, when every loop around root also
+  /// contains siteOp (the innermost one does), the prefix of siteCtx of
+  /// root's loop depth: the iteration root ran in is the one siteOp runs
+  /// in. Otherwise (root in a loop siteOp is outside of: the iteration
+  /// root last ran in is not in siteCtx) none.
+  std::optional<SiteCtx> rootCtx(Operation *root, Operation *siteOp,
+                                 SiteCtx siteCtx) {
+    if (auto s = dyn_cast<NondetSiteOpInterface>(root); s && s.getCtxAttr()) {
+      ownCtx = ctxEntries(s.getCtxAttr());
+      return SiteCtx(ownCtx);
+    }
+    if (!wto)
+      wto = std::make_unique<Wto>(*root->getParentRegion());
+    Block *b = root->getBlock();
+    if (!wto->contains(b))
+      return SiteCtx();
+    if (std::optional<unsigned> c = wto->componentOf(b);
+        c && (!wto->contains(siteOp->getBlock()) ||
+              !wto->componentContains(*c, siteOp->getBlock())))
+      return std::nullopt;
+    unsigned d = wto->depth(b);
+    if (d > siteCtx.size())
+      return std::nullopt;
+    return siteCtx.take_front(d);
   }
   Operation *find(const Key &k) {
     auto it = sites.find(k);
     return it == sites.end() ? nullptr : it->second;
   }
-  FailureOr<llvm::APInt> bySite(uint64_t site, StringRef callee, unsigned width,
+  FailureOr<llvm::APInt> bySite(uint64_t site, SiteCtx siteCtx,
+                                StringRef callee, unsigned width,
                                 std::string &origin, std::string &error) {
-    auto low = dyn_cast_or_null<NondetOp>(
-        find(Key{NondetOp::getOperationName(), site, callee.str()}));
+    auto low = dyn_cast_or_null<NondetOp>(find(Key{
+        NondetOp::getOperationName(), siteKey(site, siteCtx), callee.str()}));
     if (!low || low.getType().getIntOrFloatBitWidth() != width)
       return unmapped(width, origin);
-    return inner.get(low, origin, error);
+    return inner.get(low, siteCtx, origin, error);
   }
   static FailureOr<llvm::APInt> unmapped(unsigned width, std::string &origin) {
     origin = "unmapped";
@@ -467,6 +501,8 @@ private:
 
   ModelSource inner;
   std::map<Key, Operation *> sites;
+  std::unique_ptr<Wto> wto; // of the original program (rootCtx)
+  SmallVector<int64_t, 4> ownCtx;
   llvm::StringMap<llvm::APInt> bases;
 };
 } // namespace

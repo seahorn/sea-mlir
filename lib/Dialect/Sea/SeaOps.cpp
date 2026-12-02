@@ -80,6 +80,45 @@ std::string sea::siteKey(uint64_t site, ArrayAttr ctx) {
   return key;
 }
 
+std::string sea::siteKey(uint64_t site, ArrayRef<int64_t> ctx) {
+  std::string key = std::to_string(site);
+  for (int64_t e : ctx)
+    key += "." + std::to_string(e);
+  return key;
+}
+
+SmallVector<int64_t, 4> sea::ctxEntries(ArrayAttr ctx) {
+  SmallVector<int64_t, 4> es;
+  if (ctx)
+    for (Attribute e : ctx)
+      es.push_back(cast<IntegerAttr>(e).getInt());
+  return es;
+}
+
+std::string sea::ctxText(ArrayRef<int64_t> ctx) {
+  std::string s = "[";
+  for (auto [i, e] : llvm::enumerate(ctx))
+    s += (i ? "," : "") + std::to_string(e);
+  return s + "]";
+}
+
+LogicalResult sea::parseCtxText(StringRef text, SmallVectorImpl<int64_t> &ctx) {
+  ctx.clear();
+  if (!text.consume_front("[") || !text.consume_back("]"))
+    return failure();
+  if (text.trim().empty())
+    return success();
+  SmallVector<StringRef> parts;
+  text.split(parts, ',');
+  for (StringRef p : parts) {
+    int64_t v;
+    if (p.trim().getAsInteger(10, v) || v < 0)
+      return failure();
+    ctx.push_back(v);
+  }
+  return success();
+}
+
 std::string sea::siteKey(NondetSiteOpInterface op) {
   std::optional<uint64_t> s = op.getSite();
   assert(s && "siteKey of an op without a site");

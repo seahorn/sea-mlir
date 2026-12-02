@@ -23,21 +23,38 @@ namespace sea {
 
 NondetSource::~NondetSource() = default;
 
-std::optional<APInt> NondetSource::peekCell(Operation *, const APInt &,
+std::optional<APInt> NondetSource::peekCell(Operation *, SiteCtx, const APInt &,
                                             StringRef, unsigned,
                                             std::string &) {
   return std::nullopt;
 }
 
-std::optional<APInt> InputSource::peekCell(Operation *siteOp, const APInt &addr,
-                                           StringRef object, unsigned cellWidth,
-                                           std::string &origin) {
+/// The key of a cell in InputSource's map: the address in unsigned
+/// decimal, or <object>+<offset>.
+static std::string cellKeyOf(const APInt &addr, StringRef object) {
   std::string key = llvm::toString(addr, 10, /*Signed=*/false);
   if (!object.empty())
     key = (object + "+" + key).str();
-  auto it = cells.find({memSiteOf(siteOp), key});
-  if (it != cells.end()) {
-    FailureOr<APInt> v = parseBitVector(it->second, cellWidth);
+  return key;
+}
+
+const std::string *InputSource::cellText(uint64_t site, SiteCtx ctx,
+                                         const std::string &key) const {
+  if (!ctx.empty())
+    if (auto it = cells.find({site, ctxText(ctx), key}); it != cells.end())
+      return &it->second;
+  if (auto it = cells.find({site, "", key}); it != cells.end())
+    return &it->second;
+  return nullptr;
+}
+
+std::optional<APInt> InputSource::peekCell(Operation *siteOp, SiteCtx ctx,
+                                           const APInt &addr, StringRef object,
+                                           unsigned cellWidth,
+                                           std::string &origin) {
+  if (const std::string *t =
+          cellText(memSiteOf(siteOp), ctx, cellKeyOf(addr, object))) {
+    FailureOr<APInt> v = parseBitVector(*t, cellWidth);
     if (failed(v))
       return std::nullopt;
     origin = "input";
@@ -99,39 +116,50 @@ FailureOr<APInt> InputSource::missingValue(unsigned width,
   llvm_unreachable("unknown missing-input policy");
 }
 
-FailureOr<APInt> NondetSource::get(StructNondetOp op, std::string &origin,
-                                   std::string &error) {
+FailureOr<APInt> NondetSource::get(StructNondetOp op, SiteCtx,
+                                   std::string &origin, std::string &error) {
   error = "this nondet source has no values for sea.struct.nondet (site " +
           std::to_string(op.getSite()) + ")";
   return failure();
 }
 
-FailureOr<APInt> InputSource::bySite(uint64_t site, unsigned width,
+/// `site 7`, or `site 7 ctx [3,0]` in a non-empty context.
+static std::string siteText(uint64_t site, SiteCtx ctx) {
+  std::string s = "site " + std::to_string(site);
+  if (!ctx.empty())
+    s += " ctx " + ctxText(ctx);
+  return s;
+}
+
+FailureOr<APInt> InputSource::bySite(uint64_t site, SiteCtx ctx, unsigned width,
                                      std::string &origin, std::string &error) {
-  auto it = inputs.find(site);
+  auto it = inputs.end();
+  if (!ctx.empty())
+    it = inputs.find({site, ctxText(ctx)});
+  if (it == inputs.end())
+    it = inputs.find({site, ""});
   if (it != inputs.end()) {
     FailureOr<APInt> v = parseBitVector(it->second, width);
     if (failed(v)) {
-      error = "input '" + it->second + "' for site " + std::to_string(site) +
+      error = "input '" + it->second + "' for " + siteText(site, ctx) +
               " is not an i" + std::to_string(width) + " value";
       return failure();
     }
     origin = "input";
     return v;
   }
-  return missingValue(width, "nondet site " + std::to_string(site), origin,
-                      error);
+  return missingValue(width, "nondet " + siteText(site, ctx), origin, error);
 }
 
-FailureOr<APInt> InputSource::get(NondetOp op, std::string &origin,
+FailureOr<APInt> InputSource::get(NondetOp op, SiteCtx ctx, std::string &origin,
                                   std::string &error) {
-  return bySite(op.getSite(), op.getType().getIntOrFloatBitWidth(), origin,
+  return bySite(op.getSite(), ctx, op.getType().getIntOrFloatBitWidth(), origin,
                 error);
 }
 
-FailureOr<APInt> InputSource::get(StructNondetOp op, std::string &origin,
-                                  std::string &error) {
-  return bySite(op.getSite(), op.getBitsWidth(), origin, error);
+FailureOr<APInt> InputSource::get(StructNondetOp op, SiteCtx ctx,
+                                  std::string &origin, std::string &error) {
+  return bySite(op.getSite(), ctx, op.getBitsWidth(), origin, error);
 }
 
 uint64_t memSiteOf(Operation *op) {
@@ -140,21 +168,19 @@ uint64_t memSiteOf(Operation *op) {
   return cast<MemHavocOp>(op).getSite();
 }
 
-FailureOr<APInt> InputSource::getCell(Operation *siteOp, const APInt &addr,
-                                      StringRef object, unsigned cellWidth,
-                                      std::string &origin, std::string &error) {
+FailureOr<APInt> InputSource::getCell(Operation *siteOp, SiteCtx ctx,
+                                      const APInt &addr, StringRef object,
+                                      unsigned cellWidth, std::string &origin,
+                                      std::string &error) {
   uint64_t site = memSiteOf(siteOp);
   // Cell inputs are keyed by the address as unsigned decimal, or by
   // <object>+<offset> for abstract memories.
-  std::string key = llvm::toString(addr, 10, /*Signed=*/false);
-  if (!object.empty())
-    key = (object + "+" + key).str();
-  std::string what = "cell " + key + " of memory site " + std::to_string(site);
-  auto it = cells.find({site, key});
-  if (it != cells.end()) {
-    FailureOr<APInt> v = parseBitVector(it->second, cellWidth);
+  std::string key = cellKeyOf(addr, object);
+  std::string what = "cell " + key + " of memory " + siteText(site, ctx);
+  if (const std::string *t = cellText(site, ctx, key)) {
+    FailureOr<APInt> v = parseBitVector(*t, cellWidth);
     if (failed(v)) {
-      error = "input '" + it->second + "' for " + what + " is not an i" +
+      error = "input '" + *t + "' for " + what + " is not an i" +
               std::to_string(cellWidth) + " value";
       return failure();
     }
@@ -517,10 +543,12 @@ struct Buffer {
     Operation *siteOp; // the sea.memhavoc
     APInt start, len;  // keys
     uint64_t seq;
+    SmallVector<int64_t, 4> ctx = {}; // the memhavoc's context
   };
 
-  Value current;             // the version that may be consumed next
-  Operation *baseOp;         // the sea.mem.nondet (or sea.mem.const)
+  Value current;                   // the version that may be consumed next
+  Operation *baseOp;               // the sea.mem.nondet (or sea.mem.const)
+  SmallVector<int64_t, 4> baseCtx; // baseOp's context
   std::optional<APInt> fill; // the value of every base cell (sea.mem.const)
   unsigned cellWidth;
   unsigned units = 1; // index units per cell (k for k-byte words)
@@ -545,7 +573,7 @@ public:
     objects.push_back(null); // object 0
     ProgramFacts facts =
         options.facts ? *options.facts : programFactsOf(program);
-    siteWithContext = facts.siteWithContext;
+    wto = facts.wto;
     preparePrints(facts);
   }
 
@@ -960,8 +988,29 @@ private:
 
   /// Sets up names and provenance tracking for the program's prints.
   void preparePrints(const ProgramFacts &facts);
-  /// ProgramFacts::siteWithContext: run() refuses the program
-  Operation *siteWithContext = nullptr;
+  //===- Contexts (docs/design/Unroll.md, "Nondet in a loop and replay") ===//
+  //
+  // A program with loops is run with the context of its blocks: the
+  // iteration indices of the components of its WTO (sea/Analysis/Wto.h)
+  // that contain the current block, outermost first. Each edge u -> v
+  // updates it by sea-unroll's rule (Unroll.cpp), without the bound: drop
+  // the indices of the components the edge exits, increment the last
+  // index on a feedback edge (v heads a component containing u), append 0
+  // per entered component. So a site executed in a loop gets the context
+  // sea-unroll gives its copy, and the nondet sources are asked by (site,
+  // context). A site op of an unrolled copy carries its context (`ctx
+  // [3, 0]`) and is in no loop; one with both is refused.
+
+  /// the program's WTO when it has a loop (ProgramFacts::wto)
+  std::shared_ptr<const Wto> wto;
+  /// the context of the current block (empty without a loop)
+  SmallVector<int64_t, 4> runCtx;
+  /// Applies the edge rule of u -> v to runCtx.
+  void stepCtx(Block *u, Block *v);
+  /// The context `op` (a site op) executes in: its own (`ctx [...]`) or
+  /// the run's; fails (with `error`) when it has both.
+  LogicalResult siteCtxOf(Operation *op, SmallVectorImpl<int64_t> &ctx,
+                          std::string &error);
   /// Called once an op's results are defined: binds their names, reports
   /// pointers (RunOptions::onPointer).
   void afterValue(Value v);
@@ -1045,7 +1094,7 @@ private:
   llvm::DenseMap<Value, std::shared_ptr<Buffer>> mems;
   std::vector<Object> objects;
   llvm::StringMap<unsigned> namedObjects; // globals and functions
-  llvm::DenseMap<Operation *, unsigned> allocCount;
+  std::map<std::pair<Operation *, std::string>, unsigned> allocCount;
 
   // prints
   bool trackProv = false; // a placed program: address provenance
@@ -1413,13 +1462,15 @@ FailureOr<CellValue> Interpreter::read(Buffer &b, const APInt &addr,
   if (!layer && b.fill)
     return CellValue{*b.fill, std::nullopt};
   Operation *siteOp = layer ? layer->siteOp : b.baseOp;
+  ArrayRef<int64_t> ctx = layer ? ArrayRef(layer->ctx) : ArrayRef(b.baseCtx);
   auto [object, at] = splitKey(b, addr);
   std::string origin;
   FailureOr<APInt> v =
-      nondets.getCell(siteOp, at, object, b.cellWidth, origin, error);
+      nondets.getCell(siteOp, ctx, at, object, b.cellWidth, origin, error);
   if (failed(v))
     return failure();
-  result.cellReads.push_back({siteOp, object, at, *v, origin});
+  result.cellReads.push_back(
+      {siteOp, object, at, *v, origin, SmallVector<int64_t, 4>(ctx)});
   // Cache with the stamp of what it came from, so newer writes still win.
   b.cells[addr] = {CellValue{*v, std::nullopt}, layer ? layer->seq : 0,
                    origin == "default"};
@@ -1447,6 +1498,8 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
     auto b = std::make_shared<Buffer>();
     b->current = op.getResult(0);
     b->baseOp = &op;
+    if (isa<MemNondetOp>(op) && failed(siteCtxOf(&op, b->baseCtx, error)))
+      return failure();
     if (auto mc = dyn_cast<MemConstOp>(op))
       b->fill = env.lookup(mc.getValue());
     b->cellWidth = memTy.getCell().getWidth();
@@ -1781,8 +1834,11 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
     if (buf.abstract &&
         failed(key(mh.getAddr(), len.getZExtValue() - 1, error)))
       return failure(); // the whole range must lie in the object
-    buf.layers.push_back(
-        {&op, *start, len.zextOrTrunc(start->getBitWidth()), ++buf.seq});
+    SmallVector<int64_t, 4> ctx;
+    if (failed(siteCtxOf(&op, ctx, error)))
+      return failure();
+    buf.layers.push_back({&op, *start, len.zextOrTrunc(start->getBitWidth()),
+                          ++buf.seq, std::move(ctx)});
     return success();
   }
   error = "unsupported memory op";
@@ -1792,17 +1848,28 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
 LogicalResult Interpreter::execPtr(Operation &op, std::string &error) {
   auto setPtr = [&](Ptr p) { ptrs[op.getResult(0)] = p; };
   auto ptrOf = [&](Value v) { return ptrs.lookup(v); };
-  auto alloc = [&](StringRef kind, Value size, uint64_t site, bool heap,
-                   uint64_t align) {
-    // Objects are named as in the segment map; an op executed again (in a
-    // loop) gets #n.
-    unsigned n = ++allocCount[&op];
-    std::string name = (kind + "." + llvm::Twine(site)).str();
+  // Objects are named as in the segment map (sea-place-static): by the
+  // site and its context (siteKey); an op executed again in the same
+  // context (a loop the run tracks no context of: none) gets #n.
+  auto siteName = [&](StringRef kind, uint64_t site) -> FailureOr<std::string> {
+    SmallVector<int64_t, 4> ctx;
+    if (failed(siteCtxOf(&op, ctx, error)))
+      return failure();
+    std::string name = (kind + "." + siteKey(site, ArrayRef(ctx))).str();
+    unsigned n = ++allocCount[{&op, name}];
     if (n > 1)
       name += "#" + std::to_string(n);
+    return name;
+  };
+  auto alloc = [&](StringRef kind, Value size, uint64_t site, bool heap,
+                   uint64_t align) -> LogicalResult {
+    FailureOr<std::string> name = siteName(kind, site);
+    if (failed(name))
+      return failure();
     unsigned w = bitWidthOf(op.getResult(0).getType());
-    setPtr({newObject(name, env.lookup(size), heap, align, kind, &op),
+    setPtr({newObject(*name, env.lookup(size), heap, align, kind, &op),
             APInt(w, 0)});
+    return success();
   };
   auto named = [&](std::string name, uint64_t size, uint64_t align) {
     unsigned w = bitWidthOf(op.getResult(0).getType());
@@ -1816,24 +1883,19 @@ LogicalResult Interpreter::execPtr(Operation &op, std::string &error) {
     setPtr({it->second, APInt(w, 0)});
   };
 
-  if (auto a = dyn_cast<AllocaOp>(op)) {
-    alloc("stack", a.getSize(), a.getSite(), false, a.getAlign());
-    return success();
-  }
-  if (auto m = dyn_cast<MallocOp>(op)) {
-    alloc("heap", m.getSize(), m.getSite(), true, m.getAlign());
-    return success();
-  }
+  if (auto a = dyn_cast<AllocaOp>(op))
+    return alloc("stack", a.getSize(), a.getSite(), false, a.getAlign());
+  if (auto m = dyn_cast<MallocOp>(op))
+    return alloc("heap", m.getSize(), m.getSite(), true, m.getAlign());
   if (auto pn = dyn_cast<PtrNondetOp>(op)) {
     // a fresh opaque object of size 0: no access of positive length
     // through it is in bounds
-    unsigned n = ++allocCount[&op];
-    std::string name = "nondet." + std::to_string(pn.getSite());
-    if (n > 1)
-      name += "#" + std::to_string(n);
+    FailureOr<std::string> name = siteName("nondet", pn.getSite());
+    if (failed(name))
+      return failure();
     unsigned w = bitWidthOf(pn.getType());
     setPtr(
-        {newObject(name, APInt(w, 0), false, 1, "nondet", &op), APInt(w, 0)});
+        {newObject(*name, APInt(w, 0), false, 1, "nondet", &op), APInt(w, 0)});
     return success();
   }
   if (auto g = dyn_cast<GlobalOp>(op)) {
@@ -2198,23 +2260,36 @@ LogicalResult Interpreter::execBoxAll(BoxAllOp box, std::string &error,
   return success();
 }
 
-/// The refusal of a program with a site in a non-empty context (an
-/// unrolled copy, docs/design/Unroll.md "Names"): nondet values are looked
-/// up by site only, so the copies of one site would read one value. Lookup
-/// by (site, context) is step 4 of Unroll.md.
-std::string siteContextRefusal(Operation *op) {
-  auto site = cast<NondetSiteOpInterface>(op);
-  return op->getName().getStringRef().str() + " site " + siteKey(site) +
-         " has a context (an unrolled copy); the interpreter does not look "
-         "up nondet values by (site, context) yet";
+void Interpreter::stepCtx(Block *u, Block *v) {
+  WtoEdge e = wto->edge(u, v);
+  runCtx.resize(runCtx.size() - e.exits.size());
+  if (e.feedback)
+    ++runCtx.back();
+  runCtx.append(e.entries.size(), 0);
+}
+
+LogicalResult Interpreter::siteCtxOf(Operation *op,
+                                     SmallVectorImpl<int64_t> &ctx,
+                                     std::string &error) {
+  ArrayAttr own = cast<NondetSiteOpInterface>(op).getCtxAttr();
+  if (own && !runCtx.empty()) {
+    error = op->getName().getStringRef().str() + " site " +
+            siteKey(cast<NondetSiteOpInterface>(op)) +
+            " has a context (an unrolled copy) and is in a loop of the "
+            "program: its context is ambiguous (interp.site-context)";
+    return failure();
+  }
+  if (own)
+    ctx = ctxEntries(own);
+  else
+    ctx.assign(runCtx.begin(), runCtx.end());
+  return success();
 }
 
 RunResult Interpreter::run() {
-  if (siteWithContext)
-    return finish(RunStatus::Error, siteWithContext,
-                  siteContextRefusal(siteWithContext) +
-                      " (interp.site-context)");
   Block *block = &program.getBody().front();
+  if (wto)
+    runCtx.assign(wto->depth(block), 0);
   Block *from = nullptr;
   while (true) {
     if (options.onBlock)
@@ -2325,11 +2400,14 @@ RunResult Interpreter::run() {
         APInt bits;
         if (unsigned w = sn.getBitsWidth()) {
           std::string origin;
-          FailureOr<APInt> v = nondets.get(sn, origin, error);
+          SmallVector<int64_t, 4> ctx;
+          if (failed(siteCtxOf(&op, ctx, error)))
+            return finish(RunStatus::Error, &op, error);
+          FailureOr<APInt> v = nondets.get(sn, ctx, origin, error);
           if (failed(v))
             return finish(RunStatus::Error, &op, error);
           result.reads.push_back(
-              {sn, sn.getSite(), sn.getCallee(), *v, origin});
+              {sn, sn.getSite(), sn.getCallee(), *v, origin, ctx});
           bits = *v;
         }
         SmallVector<Type> types;
@@ -2361,10 +2439,14 @@ RunResult Interpreter::run() {
       }
       if (auto nd = dyn_cast<NondetOp>(op)) {
         std::string origin;
-        FailureOr<APInt> v = nondets.get(nd, origin, error);
+        SmallVector<int64_t, 4> ctx;
+        if (failed(siteCtxOf(&op, ctx, error)))
+          return finish(RunStatus::Error, &op, error);
+        FailureOr<APInt> v = nondets.get(nd, ctx, origin, error);
         if (failed(v))
           return finish(RunStatus::Error, &op, error);
-        result.reads.push_back({nd, nd.getSite(), nd.getCallee(), *v, origin});
+        result.reads.push_back(
+            {nd, nd.getSite(), nd.getCallee(), *v, origin, ctx});
         define(nd.getResult(), *v);
         continue;
       }
@@ -2394,6 +2476,8 @@ RunResult Interpreter::run() {
     if (!next)
       return finish(RunStatus::Error, block->empty() ? nullptr : &block->back(),
                     "block ended without a terminator");
+    if (wto)
+      stepCtx(block, next);
     from = block;
     block = next;
   }
@@ -2412,10 +2496,16 @@ ProgramFacts programFactsOf(ProgramOp program) {
       f.hasWeakPrints |= p.getRef().has_value();
     if (auto p = dyn_cast<PrintMemOp>(op))
       f.hasWeakPrints |= !p.isStrong();
-    if (auto s = dyn_cast<NondetSiteOpInterface>(op);
-        s && s.getCtxAttr() && !f.siteWithContext)
-      f.siteWithContext = op;
   });
+  // a program with a loop: the run tracks contexts by its WTO. Not on an
+  // irreducible CFG: sea-unroll refuses it, so there are no copies whose
+  // contexts to match (Unroll.md step 6), and a site keeps one value per
+  // run there, as before contexts
+  if (!program.getBody().empty()) {
+    auto wto = std::make_shared<const Wto>(program.getBody());
+    if (wto->numComponents() && !wto->isIrreducible())
+      f.wto = std::move(wto);
+  }
   return f;
 }
 
@@ -2770,10 +2860,11 @@ std::optional<CellValue> Interpreter::peekCell(Buffer &b, const APInt &key,
   if (!layer && b.fill)
     return CellValue{*b.fill, std::nullopt};
   Operation *siteOp = layer ? layer->siteOp : b.baseOp;
+  ArrayRef<int64_t> ctx = layer ? ArrayRef(layer->ctx) : ArrayRef(b.baseCtx);
   auto [object, at] = splitKey(b, key);
   std::string origin;
   std::optional<APInt> v =
-      nondets.peekCell(siteOp, at, object, b.cellWidth, origin);
+      nondets.peekCell(siteOp, ctx, at, object, b.cellWidth, origin);
   if (!v)
     return std::nullopt;
   dflt = origin == "default";

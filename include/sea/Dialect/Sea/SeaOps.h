@@ -45,6 +45,18 @@ void printSiteContext(mlir::OpAsmPrinter &printer, mlir::Operation *op,
 /// constant of a nondet is `nd.<key>` (sea/VC/Names.h), a placed object
 /// `<kind>.<key>` (sea-place-static).
 std::string siteKey(uint64_t site, mlir::ArrayAttr ctx);
+/// The same for a context given as its entries (the interpreter's run-time
+/// context of a site in a loop).
+std::string siteKey(uint64_t site, llvm::ArrayRef<int64_t> ctx);
+/// The entries of a context attribute (none for null).
+llvm::SmallVector<int64_t, 4> ctxEntries(mlir::ArrayAttr ctx);
+/// A context in the text of input files and run reports: `[3,0]` (no
+/// spaces; `[]` for the empty context).
+std::string ctxText(llvm::ArrayRef<int64_t> ctx);
+/// Parses ctxText's form (spaces after commas allowed); fails on anything
+/// else, a negative entry included.
+mlir::LogicalResult parseCtxText(llvm::StringRef text,
+                                 llvm::SmallVectorImpl<int64_t> &ctx);
 } // namespace sea
 
 #include "sea/Dialect/Sea/SeaInterfaces.h.inc"

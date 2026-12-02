@@ -65,7 +65,7 @@ static cl::list<std::string>
     inputs("input",
            cl::desc("Value of a nondet site (<site>=<value>) or of a memory "
                     "cell (<site>@<addr>=<value>)"),
-           cl::value_desc("site[@addr]=value"), cl::CommaSeparated);
+           cl::value_desc("site[@addr]=value"));
 
 static cl::opt<sea::InputSource::Missing> missing(
     "missing", cl::desc("What a nondet site without --input gets"),
@@ -379,15 +379,23 @@ TYPICAL:
       --reach-witness=w2                    # reach coverage (see REACH)
 
 INPUTS: a module with sea.program ops (seaimp ops: error run.seaimp; run
-sea-opt --sea-lower-seaimp first; a site with a context, `[7] ctx [3, 0]`
-of an unrolled copy: error interp.site-context, not supported yet).
+sea-opt --sea-lower-seaimp first). Loops run with the context of each
+site: the iteration indices of its enclosing loops (WTO components),
+outermost first, as sea-unroll names its copies (`[7] ctx [3, 0]`); a
+site has one value per (site, context). An irreducible CFG (which
+sea-unroll refuses) runs without contexts: one value per site, no ctx=.
+docs/design/Unroll.md.
 --input values are decimal, negative decimal, or 0x-hex, and must fit
 the nondet's width (a negative v means
 2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`;
+<site>@[<i>,<j>,...] gives a site in one context only (wins over
+<site>, which holds in every context; `[]` is the empty context);
 for a memory cell, <site>@<addr> with the site of `sea.mem.nondet` or
 `sea.memhavoc` (the cell's initial or havocked value), or
 <site>@<object>+<offset> for abstract memories (objects are named as in the
-segment map: stack.<site>, heap.<site>, global.<name>). Cells are asked
+segment map: stack.<site>, heap.<site>, global.<name>; in a context
+stack.<site>.<i>.<j>), and <site>@[<ctx>]@<addr> for a cell of a memory
+made in one context. Cells are asked
 lazily, only when read; --missing applies to them too.
 
 ABSTRACT PROGRAMS (!sea.ptr) run directly: pointers are (object, offset);
@@ -440,8 +448,9 @@ instead (nondet `box.all.<tag>.<d>`); both are runnable.
 
 OUTPUT (stdout, one `key: value` per line, stable order):
   program: @<name>
-  nondet: site=<n> callee=<f> width=<w> value=<unsigned> origin=input|zero|random
-  memread: site=<n> addr=<a> width=<w> value=<unsigned> origin=...
+  nondet: site=<n> [ctx=[i,j]] callee=<f> width=<w> value=<unsigned> origin=input|zero|random
+  memread: site=<n> [ctx=[i,j]] addr=<a> width=<w> value=<unsigned> origin=...
+    (ctx: the context of a site in a loop, or of an unrolled copy)
           [obj=&<o>[<off>]]                (each cell read from a source;
                                            obj: the placed object holding a
                                            concrete address)
@@ -587,8 +596,8 @@ print.object.id, and obj in print / print.mem / memread; join on it.
 Addresses (base, addr) are numbers.
 Kinds and fields:
   program       name
-  nondet        site, callee, width, value, origin
-  memread       site, addr | obj + off (abstract memory: no address),
+  nondet        site, [ctx] (a string, `[3,0]`), callee, width, value, origin
+  memread       site, [ctx], addr | obj + off (abstract memory: no address),
                 width, value, origin, [obj + off] (a placed cell in an
                 object; text obj=&<obj>[<off>])
   value         (--trace) def (op name | block-arg), loc, type, [value],
@@ -650,7 +659,8 @@ bounded by an assume (ult sN K) -> [0,K-1], (ult (add sN M) K) ->
 trial, gets its fresh values and its fresh-random mutation from the range:
 lo, hi, lo+r, hi-r (r < 64) with 1/6 each, uniform 2/6. The other
 mutations may leave the range (the assume then blocks the run). A site has
-one value per trial, as with --input. An input that reaches a new block, edge or passed sea.assume
+one value per (site, context) and trial, as with --input (ranges are per
+site, for every context). An input that reaches a new block, edge or passed sea.assume
 joins the corpus (default --fuzz-keep=blocks; CORPUS). The fuzzer stops at the first failure: an assert
 failure, or with --defer-memory-errors a memory-safety finding (status
 memory-error) (--keep-going: counts them instead). A run that stops with
@@ -1076,14 +1086,19 @@ static void printRun(sea::out::Emitter &out, sea::ProgramOp program,
   }
   for (const sea::NondetRead &rd : r.reads) {
     sea::out::Record rec("nondet");
-    rec.num("site", rd.site)
-        .str("callee", rd.callee)
+    rec.num("site", rd.site);
+    if (!rd.ctx.empty())
+      rec.str("ctx", sea::ctxText(rd.ctx));
+    rec.str("callee", rd.callee)
         .num("width", rd.value.getBitWidth())
         .integer("value", rd.value)
         .str("origin", rd.origin);
     raw_string_ostream os(rec.text);
-    os << "nondet: site=" << rd.site << " callee=" << rd.callee
-       << " width=" << rd.value.getBitWidth() << " value=";
+    os << "nondet: site=" << rd.site;
+    if (!rd.ctx.empty())
+      os << " ctx=" << sea::ctxText(rd.ctx);
+    os << " callee=" << rd.callee << " width=" << rd.value.getBitWidth()
+       << " value=";
     rd.value.print(os, /*isSigned=*/false);
     os << " origin=" << rd.origin;
     out.emit(rec);
@@ -1091,6 +1106,8 @@ static void printRun(sea::out::Emitter &out, sea::ProgramOp program,
   for (const sea::CellRead &cr : r.cellReads) {
     sea::out::Record rec("memread");
     rec.num("site", sea::memSiteOf(cr.siteOp));
+    if (!cr.ctx.empty())
+      rec.str("ctx", sea::ctxText(cr.ctx));
     // an abstract memory's cell: object id + offset (no address)
     if (!cr.object.empty())
       rec.str("obj", cr.object).integer("off", cr.addr);
@@ -1100,7 +1117,10 @@ static void printRun(sea::out::Emitter &out, sea::ProgramOp program,
         .integer("value", cr.value)
         .str("origin", cr.origin);
     raw_string_ostream os(rec.text);
-    os << "memread: site=" << sea::memSiteOf(cr.siteOp) << " addr=";
+    os << "memread: site=" << sea::memSiteOf(cr.siteOp);
+    if (!cr.ctx.empty())
+      os << " ctx=" << sea::ctxText(cr.ctx);
+    os << " addr=";
     if (!cr.object.empty())
       os << cr.object << "+";
     cr.addr.print(os, /*isSigned=*/false);
@@ -1987,10 +2007,14 @@ static int runServe(sea::ProgramOp program) {
     if (traceSites) {
       std::vector<std::string> reads;
       for (const sea::NondetRead &rd : r.reads)
-        reads.push_back("{\"site\":" + sea::out::jnum(rd.site) +
-                        ",\"width\":" + sea::out::jnum(rd.value.getBitWidth()) +
-                        ",\"value\":" + sea::out::jint(rd.value) +
-                        ",\"origin\":" + sea::out::jstr(rd.origin) + "}");
+        reads.push_back(
+            "{\"site\":" + sea::out::jnum(rd.site) +
+            (rd.ctx.empty()
+                 ? std::string()
+                 : ",\"ctx\":" + sea::out::jstr(sea::ctxText(rd.ctx))) +
+            ",\"width\":" + sea::out::jnum(rd.value.getBitWidth()) +
+            ",\"value\":" + sea::out::jint(rd.value) +
+            ",\"origin\":" + sea::out::jstr(rd.origin) + "}");
       for (const sea::CellRead &cr : r.cellReads) {
         std::string addr = cr.object.empty()
                                ? sea::out::jint(cr.addr)
@@ -1998,6 +2022,9 @@ static int runServe(sea::ProgramOp program) {
                                                 toString(cr.addr, 10, false));
         reads.push_back(
             "{\"site\":" + sea::out::jnum(sea::memSiteOf(cr.siteOp)) +
+            (cr.ctx.empty()
+                 ? std::string()
+                 : ",\"ctx\":" + sea::out::jstr(sea::ctxText(cr.ctx))) +
             ",\"addr\":" + addr +
             ",\"width\":" + sea::out::jnum(cr.value.getBitWidth()) +
             ",\"value\":" + sea::out::jint(cr.value) +
@@ -2124,14 +2151,6 @@ int main(int argc, char **argv) {
                      imp->getLoc());
     return 1;
   }
-  // nondet inputs are keyed by site only (docs/design/Unroll.md step 4)
-  for (auto program : module->getOps<sea::ProgramOp>())
-    if (Operation *op = sea::findSiteWithContext(program)) {
-      sea::diag::error("interp.site-context", sea::siteContextRefusal(op),
-                       op->getLoc());
-      return 1;
-    }
-
   if (printRefs != sea::PrintRefs::AsIs) {
     PassManager pm(&context);
     sea::addPrintRefsPass(pm, printRefs);
@@ -2162,12 +2181,32 @@ int main(int argc, char **argv) {
       return fail(error);
     sea::addAssignments(source, entries.front().assignments);
   }
-  for (StringRef in : inputs) {
-    sea::Assignment a;
-    std::string expected;
-    if (failed(sea::parseAssignment(in, a, expected)))
-      return fail("bad --input '" + in + "', " + expected);
-    sea::addAssignments(source, a);
+  // --input takes a comma-separated list; a comma inside a context
+  // (`7@[3,0]=v`) is not a separator. An unclosed `[` takes the rest of
+  // the list into its entry, which parseAssignment then refuses (no `]`):
+  // an error, never a silently lost entry
+  for (StringRef list : inputs) {
+    SmallVector<StringRef> items;
+    unsigned depth = 0;
+    size_t start = 0;
+    for (size_t i = 0; i <= list.size(); ++i) {
+      char c = i < list.size() ? list[i] : ',';
+      depth += c == '[';
+      depth -= c == ']' && depth;
+      // the end closes the last entry, also an unbalanced one (an error
+      // of parseAssignment)
+      if (i == list.size() || (c == ',' && !depth)) {
+        items.push_back(list.slice(start, i));
+        start = i + 1;
+      }
+    }
+    for (StringRef in : items) {
+      sea::Assignment a;
+      std::string expected;
+      if (failed(sea::parseAssignment(in, a, expected)))
+        return fail("bad --input '" + in + "', " + expected);
+      sea::addAssignments(source, a);
+    }
   }
 
   if (fuzzServe)

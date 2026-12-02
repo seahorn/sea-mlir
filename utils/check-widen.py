@@ -76,29 +76,32 @@ def inputs_from(out, ks):
     entries = []
     words = collections.defaultdict(dict)  # (site, object) -> {word: {i: v}}
     for line in out.splitlines():
-        m = re.match(r"nondet: site=(\d+) .*value=(\d+)", line)
+        m = re.match(r"nondet: site=(\d+)(?: ctx=(\[[0-9,]*\]))? .*value=(\d+)", line)
         if m:
-            entries.append(f"{m.group(1)}={m.group(2)}")
+            c = "@" + m.group(2) if m.group(2) else ""
+            entries.append(f"{m.group(1)}{c}={m.group(3)}")
             continue
         m = re.match(
-            r"memread: site=(\d+) addr=(\S+) width=(\d+) "
+            r"memread: site=(\d+)(?: ctx=(\[[0-9,]*\]))? addr=(\S+) width=(\d+) "
             r"value=(\d+)",
             line,
         )
         if not m:
             continue
-        site, addr, width, value = m.groups()
+        site, ctx, addr, width, value = m.groups()
         if width != "8":
             return None  # not a byte memory read: nothing to replay
         obj, _, off = addr.rpartition("+")
         off = int(off)
         k = ks.get(site, 1)
-        words[(site, obj)].setdefault(off - off % k, {})[off % k] = int(value)
-    for (site, obj), ws in words.items():
+        # a cell of a memory made in a context: its key carries it
+        c = "@" + ctx if ctx else ""
+        words[(site, c, obj)].setdefault(off - off % k, {})[off % k] = int(value)
+    for (site, c, obj), ws in words.items():
         for start, parts in ws.items():
             v = sum(b << (8 * i) for i, b in parts.items())
             key = f"{obj}+{start}" if obj else str(start)
-            entries.append(f"{site}@{key}={v}")
+            entries.append(f"{site}{c}@{key}={v}")
     return entries
 
 
