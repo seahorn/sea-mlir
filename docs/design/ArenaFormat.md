@@ -14,8 +14,11 @@ checker is planned with its own term language that mirrors this format
 operator by operator, so every operator has a fixed meaning stated here.
 
 Status: version 1. The writer is `include/sea/Expr/Arena/TermFormat.hh`
-(`lib/Expr/ArenaTerms.cpp`); the reader is `read_terms` in
-`utils/arena-check.py`. There is no C++ reader yet.
+(`lib/Expr/ArenaTerms.cpp`); the checker's reader is `read_terms` in
+`utils/arena-check.py`. The C++ converters to and from Expr are
+`include/sea/Expr/Arena/TermsIO.hh` (`lib/Expr/ArenaTermsIO.cpp`; the
+reader takes the Boolean / bit-vector layer only), used by `sea-vc --terms`
+and `sea-terms` ("Tools").
 
 ## Example
 
@@ -427,10 +430,13 @@ rewrite of the files it reads.
 - SMT-LIB to the format: `sea-rewrite-bench <file.smt2> --to-terms=<out>`:
   z3 parses the file, Expr imports it, the arena imports Expr, the writer
   writes it. No rewrite.
-- The format to SMT-LIB: not written yet. Until it is, `--arena-dumps=
-  terms,smt2` (and `--x-arena-dumps`) also writes the input and output as
-  z3 prints them, for solvers. The checker does not read these dumps;
-  they relate to the term files only through Expr and z3's printer.
+- The VC to the format: `sea-vc --terms`, the query `--smt2` prints
+  ("Tools").
+- The format to Expr: `readTerms` (TermsIO.hh), the Boolean / bit-vector
+  layer; `sea-terms` then writes SMT-LIB through z3's printer or gives
+  Expr to a solver. `--arena-dumps=terms,smt2` (and `--x-arena-dumps`)
+  also writes the input and output as z3 prints them. The checker reads
+  none of these; they relate to the term files only through Expr.
 
 What the converters do not preserve:
 
@@ -441,3 +447,45 @@ What the converters do not preserve:
   (`other`).
 - An atom's name is the constant's name, or the printed leaf for another
   leaf, as in the log.
+
+## Tools
+
+`sea-vc --terms` prints the query that `--smt2` prints, at the same point
+(after the solver boundary, `SeaOpSem::solverTerm`, and every lowering of
+the query), as a term file, and exits as `--smt2` does: stdout is the
+file, the statistics go to stderr (with `--format=jsonl`, one record of
+kind `terms`). The atoms are the VC's constants under their SMT-LIB names
+(`nd.0_0`, `^bb2_0`), so a model of the file names the VC's symbols. Two
+differences from `--smt2`:
+
+- z3's predicates that the format has no row for, mul overflow
+  (`bvumul_noovfl`, `bvsmul_noovfl`, `bvsmul_noudfl`) and `bvredor` /
+  `bvredand`, are written in the exact portable form of
+  `--smt2-dialect=portable` (`Smt2Dialect.hh`); each one is named on stderr
+  as `terms.expanded: <name>`.
+- The query must be pure bit-vector / Boolean: a node that would be an
+  `app` or of sort `other` stops the run with the error
+  `vc.terms-not-bv`, which lists them (`select (app) x2; store (app)
+  x1; ...`). Queries with arrays are not pure: memory without `--seam`
+  (the array encoding), a read that `--seam` leaves to an array (a
+  `select` of a constant array also counts), `--mem=lambda` when lambdas or
+  arrays remain, and uninterpreted functions. `--smt2` prints such a
+  query.
+
+`sea-terms` (`tools/sea-terms`, a test utility, not installed) is the
+driver around the format: it reads a term file (the C++ reader, the
+Boolean / bit-vector layer) or SMT-LIB (z3's parser), optionally rewrites
+it in the arena (`--rewrite=port|dag`, with `--arena-log=<p>` for the
+certificate, checked by `arena-check.py` as above), and writes it
+(`--out-terms`, `--out-smt2` with `--smt2-dialect`) or solves it
+(`--solve=z3|yices|bitwuzla`, `--rlimit` for z3, `--timeout`, `--model`).
+`sea-terms --agent` lists the flags, the output lines and the model file.
+
+`--out-terms` writes a fresh import of the query: ids 0, 1, ... in the
+writer's post order. A file written so, read and written again, is
+byte-identical; a file with ids in another order or with two lines of
+one tree is not (the reader makes one Expr per tree), but it is the same
+term. The reader refuses `app` and `other` (`terms.not-bv`): a foreign
+operator is only a name in the format, and the reader does not guess an
+Expr operator for it. A rewrite runs on the conjunction of the file's
+roots, one root, as `runArena` takes it.

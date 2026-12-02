@@ -1,0 +1,75 @@
+// sea-vc --terms (docs/design/ArenaFormat.md, "Tools"): the query --smt2
+// prints, as a term file. Read back by sea-terms, it is the same query:
+// z3's printer gives the identical SMT-LIB (the portable dialect: --terms
+// writes mul overflow in its portable form), and every solver gives
+// sea-vc's verdict. The atoms are the VC's names. A query with arrays is
+// not pure bit-vector: vc.terms-not-bv names its operators.
+RUN: rm -rf %t && mkdir -p %t
+
+RUN: sea-vc %S/diamond.mlir --program=bug --terms > %t/bug.terms 2>%t/bug.err
+RUN: sea-vc %S/diamond.mlir --program=bug --smt2 --smt2-dialect=portable 2>/dev/null | grep -v '^; sea.block-ids' > %t/bug.vc.smt2
+RUN: sea-terms %t/bug.terms --out-smt2=%t/bug.smt2 --smt2-dialect=portable > /dev/null
+RUN: diff %t/bug.vc.smt2 %t/bug.smt2
+RUN: FileCheck %s --check-prefix=BUG < %t/bug.terms
+BUG: sea-terms 1
+BUG-DAG: atom bv8 "nd.0_0"
+BUG-DAG: atom bool "^bb3_0"
+BUG: assert
+RUN: FileCheck %s --check-prefix=NODES < %t/bug.err
+NODES: terms.nodes: {{[1-9][0-9]*}}
+RUN: sea-vc %S/diamond.mlir --program=bug | FileCheck %s --check-prefix=SAT
+RUN: sea-terms %t/bug.terms --solve=z3 --rlimit=10000000 --model=%t/bug.model | FileCheck %s --check-prefix=SAT
+RUN: %if yices %{ sea-terms %t/bug.terms --solve=yices | FileCheck %s --check-prefix=SAT %}
+RUN: %if bitwuzla %{ sea-terms %t/bug.terms --solve=bitwuzla | FileCheck %s --check-prefix=SAT %}
+SAT: result: sat
+// the model names the VC's symbols: the only counterexample has x = 9
+RUN: FileCheck %s --check-prefix=MODEL < %t/bug.model
+MODEL: sea-terms-model 1
+MODEL: "nd.0_0" bv8 9
+
+RUN: sea-vc %S/diamond.mlir --program=safe --terms > %t/safe.terms 2>/dev/null
+RUN: sea-vc %S/diamond.mlir --program=safe | FileCheck %s --check-prefix=UNSAT
+RUN: sea-terms %t/safe.terms --solve=z3 | FileCheck %s --check-prefix=UNSAT
+RUN: %if yices %{ sea-terms %t/safe.terms --solve=yices | FileCheck %s --check-prefix=UNSAT %}
+RUN: %if bitwuzla %{ sea-terms %t/safe.terms --solve=bitwuzla | FileCheck %s --check-prefix=UNSAT %}
+UNSAT: result: unsat
+
+// mul overflow (native for z3) in its portable form, named on stderr
+RUN: sea-vc %S/mul-overflow.mlir --terms > %t/mulo.terms 2>%t/mulo.err
+RUN: FileCheck %s --check-prefix=EXP < %t/mulo.err
+EXP: terms.expanded: bvsmul_noovfl
+RUN: sea-vc %S/mul-overflow.mlir --smt2 --smt2-dialect=portable 2>/dev/null | grep -v '^; sea.block-ids' > %t/mulo.vc.smt2
+RUN: sea-terms %t/mulo.terms --out-smt2=%t/mulo.smt2 --smt2-dialect=portable > /dev/null
+RUN: diff %t/mulo.vc.smt2 %t/mulo.smt2
+RUN: sea-terms %t/mulo.terms --solve=z3 | FileCheck %s --check-prefix=SAT
+
+// a memory program under --seam: pure bit-vector, the same query
+RUN: sea-vc %S/seam/eraser.mlir --lower --seam --terms > %t/er.terms 2>/dev/null
+RUN: sea-vc %S/seam/eraser.mlir --lower --seam --smt2 --smt2-dialect=portable 2>/dev/null | grep -v '^; sea.block-ids' > %t/er.vc.smt2
+RUN: sea-terms %t/er.terms --out-smt2=%t/er.smt2 --smt2-dialect=portable > /dev/null
+RUN: diff %t/er.vc.smt2 %t/er.smt2
+RUN: sea-vc %S/seam/eraser.mlir --lower --seam | FileCheck %s --check-prefix=SAT
+RUN: sea-terms %t/er.terms --solve=z3 | FileCheck %s --check-prefix=SAT
+RUN: sea-vc %S/seam/inb-ok.mlir --lower --seam --terms > %t/ok.terms 2>/dev/null
+RUN: sea-vc %S/seam/inb-ok.mlir --lower --seam | FileCheck %s --check-prefix=UNSAT
+RUN: sea-terms %t/ok.terms --solve=z3 | FileCheck %s --check-prefix=UNSAT
+
+// with arrays (the same program without Ackermann's reduction; without
+// --seam) the query is not pure bit-vector: an error naming the operators
+RUN: not sea-vc %S/seam/eraser.mlir --lower --seam --ackermannize=off --terms 2>&1 >/dev/null | FileCheck %s --check-prefix=NOTBV
+RUN: not sea-vc %S/check-ptr-index-memory.mlir --lower --terms 2>&1 >/dev/null | FileCheck %s --check-prefix=NOTBV
+NOTBV: the query is not pure bit-vector / Boolean: {{.*}}select (app) x{{[0-9]+}}
+NOTBV-SAME: [vc.terms-not-bv]
+
+// jsonl: the file is one record of kind terms
+RUN: sea-vc %S/diamond.mlir --program=bug --terms --format=jsonl 2>/dev/null | FileCheck %s --check-prefix=JSONL
+JSONL: {"kind":"terms","text":"sea-terms 1\n
+
+// usage
+RUN: not sea-vc %S/diamond.mlir --program=bug --terms --smt2 2>&1 | FileCheck %s --check-prefix=BOTH
+BOTH: --smt2 and --terms both print the query: use one
+RUN: not sea-vc %S/diamond.mlir --program=bug --terms --vcgen-only 2>&1 | FileCheck %s --check-prefix=VCGEN
+VCGEN: --vcgen-only runs no solver; --smt2 / --terms print the solver's query
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

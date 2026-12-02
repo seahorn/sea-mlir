@@ -241,7 +241,10 @@ rules in docs/agents/rules.md, "IR handles").
   with the sea dialect: test-case reduction, `docs/Reducer.md`; its
   patterns and passes `sea-reduce-apply` / `sea-reduce-cleanup` are in
   `lib/Reduce/`, the driver of interestingness tests is
-  `utils/reduce-test.py`)
+  `utils/reduce-test.py`), `tools/sea-terms` (the arena term format's
+  driver: reads `sea-vc --terms` or SMT-LIB, arena rewrite with a
+  certificate log, writes terms / SMT-LIB or solves; not installed;
+  docs/design/ArenaFormat.md, "Tools")
 - `unittests/` — plain-main C++ test drivers run by lit (built into `build/test-bin/`, not `bin/`: `sea-expr-rewriter-test`,
   `sea-seam-rules-test`, `sea-addr-range-test`: ARM, `include/sea/Expr/AddrRangeMap.hh`,
   `sea-store-map-test`: Store-Map, `include/sea/Expr/StoreMap.hh`, `sea-bv-rules-test`: the bit-vector / Boolean normalization rules, `include/sea/Expr/BvRules.hh`, `sea-log-test`: the log selection syntax and event text, `include/sea/Support/Log.h`, `sea-timer-test`: the timers of the `*-time` keys, `include/sea/Support/Timer.h`, `sea-stats-test`: stat lines and their BRUNCH_STAT form, `include/sea/Support/Stats.h`, and the ledger of named assumptions behind every `assume.*` line, `include/sea/Support/Assume.h`, `sea-solver-factory-test`: the solver factory, `include/sea/Expr/Smt/SolverFactory.h`, `sea-inline-loops-test`: sea.loop in the interpreter vs its CFG form (an oracle), `sea-summarize-loops-test`: a summarized sea.loop simulates the loop on sampled runs, `sea-lift-loops-test`: CFG loops vs their lifted and re-inlined forms (an oracle), `sea-small-arith-test`: the small-integer fast paths of the rules' modular arithmetic against GMP, `include/sea/Expr/SmallArith.hh`, `sea-arena-test`: the arena rewriter's core, its certificate log and Expr import / export, `include/sea/Expr/Arena/`, docs/design/Arena.md; `utils/arena-check.py` is the log's forward checker, `utils/arena-obligations.py` the rule programs' proof obligations (z3; status table `lib/Expr/ArenaObligations.def`), `sea-arena-dag-test`: the DAG-aware policy, `include/sea/Expr/Arena/DagScheduler.hh`). `sea-vc --seam`: SeaM, the object-aware rewriting of loads and

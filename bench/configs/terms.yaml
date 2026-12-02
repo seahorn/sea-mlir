@@ -1,0 +1,2 @@
+# --terms (docs/design/ArenaFormat.md, "Tools"): stdout is the query in the term format, no solve; read it with sea-terms
+args: [--terms]

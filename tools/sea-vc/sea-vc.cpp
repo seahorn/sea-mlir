@@ -19,6 +19,7 @@
 #include "sea/Expr/AckRelax.hh"
 #include "sea/Expr/Ackermann.hh"
 #include "sea/Expr/Arena/ArenaCompare.hh"
+#include "sea/Expr/Arena/TermsIO.hh"
 #include "sea/Expr/CanonicalSums.hh"
 #include "sea/Expr/ExprAPInt.hh"
 #include "sea/Expr/ExprMlir.hh"
@@ -122,6 +123,17 @@ static cl::opt<Backend>
 static cl::opt<bool> smt2("smt2",
                           cl::desc("Print the query as SMT-LIB and exit"),
                           cl::init(false));
+
+static cl::opt<bool>
+    terms("terms",
+          cl::desc("Print the query in the arena term format "
+                   "(docs/design/ArenaFormat.md) and exit: the query --smt2 "
+                   "prints, pure bit-vector / Boolean or an error "
+                   "(vc.terms-not-bv); read it with sea-terms"),
+          cl::init(false));
+
+/// --smt2 or --terms: stdout is the query, the statistics go to stderr
+static bool queryOut() { return smt2 || terms; }
 
 static cl::opt<sea::solver::Smt2Dialect> smt2Dialect(
     "smt2-dialect",
@@ -2513,7 +2525,7 @@ static uint64_t countOps(Operation *op) {
     gOut->emit(res);
     gResultPrinted = true;
   }
-  raw_ostream &os = smt2 && !gOut->jsonl() ? errs() : vout();
+  raw_ostream &os = queryOut() && !gOut->jsonl() ? errs() : vout();
   printStats(os, [&](sea::stats::Report &r) {
     sea::stats::Line &l = r.line("budget")
                               .value("hit")
@@ -2998,6 +3010,20 @@ TYPICAL:
                                  #   another (equivalent) query. No portable
                                  #   form: const-array (not Yices), lambda,
                                  #   quantifiers, array-map/-default, as-array
+  sea-vc p.mlir --lower --seam --terms > q.terms  # the query --smt2
+                                 #   prints, in the arena term format
+                                 #   (docs/design/ArenaFormat.md; atoms =
+                                 #   the VC's symbol names; mul overflow /
+                                 #   bvredor / bvredand in the portable
+                                 #   form, terms.expanded: <name> on
+                                 #   stderr; terms.nodes: <n>). Pure bit-
+                                 #   vector / Boolean only: arrays (memory
+                                 #   without --seam, a read --seam leaves
+                                 #   to an array, --mem=lambda), lambdas,
+                                 #   uninterpreted functions stop with
+                                 #   vc.terms-not-bv naming them. Solve,
+                                 #   rewrite or convert it with sea-terms
+                                 #   (sea-terms --agent)
   sea-vc p.mlir --lower --seam --split-leaves=@f.cc:768  # one part per leaf
                                  #   of the address loaded there, each with
                                  #   its counters, answer and time (SPLIT;
@@ -5715,6 +5741,8 @@ Kinds and fields:
   smt2          (--smt2) the query in text (its header, the query, its
                 `; sea.block-ids` lines); the statistics follow as records on stdout (text
                 mode: stderr)
+  terms         (--terms) the query as a term file in text; the statistics
+                follow as records on stdout (text mode: stderr)
   print         path (scope.tag[.leaf|[i]]), [scope], [at], [at_inlined],
                 [at_name], [depth] (tree),
                 and the value: type (iN|ptr|addr), integers fmt + value
@@ -6254,7 +6282,7 @@ int main(int argc, char **argv) {
   // statistics: stderr under --smt2 (stdout is the query), unless jsonl
   // (the query is a record then)
   auto statOut = [&]() -> raw_ostream & {
-    return smt2 && !emitter.jsonl() ? errs() : vout();
+    return queryOut() && !emitter.jsonl() ? errs() : vout();
   };
   // the version first, so that every output (and bug report) carries it
   statOut() << "tool.version: " << sea::versionString() << "\n";
@@ -6272,9 +6300,11 @@ int main(int argc, char **argv) {
   if (smt2Dialect.getNumOccurrences() && backend != Backend::Z3)
     return fail("--smt2-dialect needs --solver=z3 (z3's printer; Bitwuzla "
                 "prints its own query)");
-  if (vcgenOnly && smt2)
-    return fail("--vcgen-only runs no solver; --smt2 prints the solver's "
-                "query: use one");
+  if (vcgenOnly && queryOut())
+    return fail("--vcgen-only runs no solver; --smt2 / --terms print the "
+                "solver's query: use one");
+  if (smt2 && terms)
+    return fail("--smt2 and --terms both print the query: use one");
   const bool reach = reachKind != sea::ReachKind::Off;
   if (!reach &&
       (reachRlimit || !reachWitness.empty() ||
@@ -6381,8 +6411,8 @@ int main(int argc, char **argv) {
     if (failed(sea::readCorpus(c, reachCorpusEntries, error)))
       return fail("--reach-corpus: " + error);
   }
-  if (reach && (smt2 || vcgenOnly))
-    return fail("--reach runs its own queries: not with --smt2 or "
+  if (reach && (queryOut() || vcgenOnly))
+    return fail("--reach runs its own queries: not with --smt2, --terms or "
                 "--vcgen-only");
   if (vcFoldTopEqs && reach)
     return fail("--vc-fold-top-eqs: not with --reach (its targets are "
@@ -6889,10 +6919,11 @@ int main(int argc, char **argv) {
     relaxSel = expr::AckRelaxSelector::parse(ackRelax, err);
     if (!relaxSel)
       return fail(err);
-    if (smt2 || vcgenOnly || reach)
-      return fail("--ack-relax solves the query in rounds: not with --smt2, "
-                  "--vcgen-only or --reach (--ack-relax-smt2 writes the last "
-                  "round's query)");
+    if (queryOut() || vcgenOnly || reach)
+      return fail(
+          "--ack-relax solves the query in rounds: not with --smt2, "
+          "--terms, --vcgen-only or --reach (--ack-relax-smt2 writes the last "
+          "round's query)");
     // a context in one-shot mode takes no assertion after a check
     if (ackRelaxMode == AckRelaxMode::Incremental &&
         backend == Backend::Yices &&
@@ -6958,8 +6989,8 @@ int main(int argc, char **argv) {
     if (splitOn)
       return fail("--split-candidates lists split targets without solving: "
                   "not with --split, --split-leaves or --split-auto");
-    if (smt2 || reach || lambdaMem)
-      return fail("--split-candidates: not with --smt2, --reach or "
+    if (queryOut() || reach || lambdaMem)
+      return fail("--split-candidates: not with --smt2, --terms, --reach or "
                   "--mem=lambda");
     if (!seam)
       return fail("--split-candidates ranks SeaM's open alias questions: "
@@ -7024,9 +7055,9 @@ int main(int argc, char **argv) {
   if ((splitOn || splitCandidatesOpt) && relaxSel)
     return fail("--ack-relax: not with --split, --split-leaves, --split-auto "
                 "or --split-candidates");
-  if (splitOn && (smt2 || reach || lambdaMem))
+  if (splitOn && (queryOut() || reach || lambdaMem))
     return fail("--split, --split-leaves and --split-auto: not with --smt2 "
-                "(use --split-smt2), --reach or --mem=lambda");
+                "(use --split-smt2), --reach or --mem=lambda (nor --terms)");
   if (!splitPlant.empty() && splitPlant != "drop-case" &&
       splitPlant != "wrong-value")
     return fail("--x-split-plant: drop-case or wrong-value");
@@ -8336,7 +8367,7 @@ int main(int argc, char **argv) {
                         "whole VC");
     }
     if (iteCensus) {
-      printIteStats(*iteCensus, program, smt2 && !gOut->jsonl());
+      printIteStats(*iteCensus, program, queryOut() && !gOut->jsonl());
       iteStatsDone = true;
     }
     SEA_PHASE_END(encodePhase)
@@ -9646,7 +9677,7 @@ int main(int argc, char **argv) {
       sea::ArithStats census(query, origins);
       census.emit([&](const sea::out::Record &rec) {
         // with --smt2 (text) the statistics go to stderr
-        if (smt2 && !gOut->jsonl())
+        if (queryOut() && !gOut->jsonl())
           errs() << rec.text << "\n";
         else
           gOut->emit(rec);
@@ -9823,7 +9854,8 @@ int main(int argc, char **argv) {
     }
     // --vcgen-only: no solver at all
     std::unique_ptr<sea::solver::Solver> solver;
-    if (!vcgenOnly) {
+    // --terms: the query is written by the term writer, no solver
+    if (!vcgenOnly && !terms) {
       solver = makeSolver(/*limits=*/true);
       if (!solver)
         return 1;
@@ -10717,6 +10749,68 @@ int main(int argc, char **argv) {
       if (narrowCheck)
         narrowUnproven += nUnknown + nUnexpr;
     };
+    if (terms) {
+      // the query of the solver, in the arena term format
+      // (docs/design/ArenaFormat.md): z3's predicates outside the format
+      // (mul overflow, bvredor / bvredand) in their exact portable form
+      // (Smt2Dialect.hh, as --smt2-dialect=portable); then the Boolean /
+      // bit-vector layer only: an array, a lambda, an uninterpreted
+      // function or another operator the format has no row for stops
+      // with vc.terms-not-bv
+      expr::ExprVector qs{query};
+      sea::solver::Smt2Scan native =
+          sea::solver::smt2Scan(qs, sea::solver::Smt2Dialect::Native);
+      expr::ExprVector ps{query};
+      sea::solver::smt2Scan(ps, sea::solver::Smt2Dialect::Portable);
+      std::string text;
+      raw_string_ostream ts(text);
+      expr::arena::TermsError terr;
+      expr::arena::TermsWritten tw;
+      if (!expr::arena::writeExprTerms(ts, efac, {ps.front()}, true, terr,
+                                       &tw)) {
+        if (terr.kind == "terms.not-bv")
+          sea::diag::error(
+              "vc.terms-not-bv",
+              terr.msg +
+                  " (--terms needs a pure bit-vector query: memory as "
+                  "arrays without --seam, --mem=lambda, a read SeaM leaves "
+                  "to an array, uninterpreted functions are not; "
+                  "--smt2 prints such a query)");
+        else
+          sea::diag::error("vc." + terr.kind, terr.msg);
+        return 1;
+      }
+      ts.flush();
+      if (gOut->jsonl()) {
+        sea::out::Record rec("terms");
+        rec.text = text;
+        if (StringRef(rec.text).ends_with("\n"))
+          rec.text.pop_back();
+        gOut->emit(rec);
+      } else {
+        outs() << text;
+      }
+      gOut->flush();
+      {
+        sea::stats::Report r;
+        vcLines(r);
+        r.line("terms.nodes").value(tw.nodes);
+        // the constructs written in their portable form
+        llvm::SmallVector<std::string, 4> expanded;
+        sea::solver::Smt2Scan after =
+            sea::solver::smt2Scan(ps, sea::solver::Smt2Dialect::Native);
+        for (const sea::solver::Smt2Construct &c : native.left)
+          if (llvm::none_of(after.left,
+                            [&](const auto &a) { return a.name == c.name; }))
+            r.line("terms.expanded").value(c.name);
+        r.print(statOut(), false);
+      }
+      printSeamStats(statOut());
+      runSeamCheck();
+      runNarrowCheck();
+      runEqAudit();
+      return 0;
+    }
     if (smt2) {
       // the block ids of each guard (kBlockIdsAttr), as SMT-LIB comments:
       // `; sea.block-ids <guard> <id>,<id>...` (utils/query-diff.py's

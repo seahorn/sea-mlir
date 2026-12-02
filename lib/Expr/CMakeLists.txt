@@ -24,6 +24,7 @@ add_mlir_library(SeaExpr
   ArenaDag.cpp
   ArenaMachine.cpp
   ArenaTerms.cpp
+  ArenaTermsIO.cpp
   ExprCore.cpp
   ExprToZ.cpp
   Smt2Dialect.cpp

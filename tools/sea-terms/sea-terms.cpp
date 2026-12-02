@@ -1,0 +1,468 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- sea-terms.cpp - read, rewrite, write and solve a term file ---------===//
+//
+// The driver around the arena term format (docs/design/ArenaFormat.md,
+// "Tools"): reads a term file (`sea-vc --terms`, an arena dump; the
+// Boolean / bit-vector layer, TermsIO.hh) or an SMT-LIB file (z3's parser,
+// Expr), optionally rewrites it in the arena (the BV slice, policy port or
+// dag, with the certificate log of utils/arena-check.py), and writes it as
+// a term file, as SMT-LIB, or solves it with z3, Yices or Bitwuzla. The
+// converters are untrusted (ArenaFormat.md, "Converters").
+//
+//===----------------------------------------------------------------------===//
+
+// boost hash templates are only forward-declared by Expr.hh; define them here
+// (a Release build does not export the instantiations from libSeaExpr).
+#include "sea/Expr/Arena/ArenaCompare.hh"
+#include "sea/Expr/Arena/DagScheduler.hh"
+#include "sea/Expr/Arena/TermFormat.hh"
+#include "sea/Expr/Arena/TermsIO.hh"
+#include "sea/Expr/Expr.hh"
+#include "sea/Expr/Smt/EZ3.hh"
+#include "sea/Expr/Smt/Smt2Dialect.hh"
+#include "sea/Expr/Smt/Solver.hh"
+#include "sea/Expr/Smt/SolverFactory.h"
+#include "sea/Expr/Smt/Z3.hh"
+#include "sea/Support/AgentGuide.h"
+#include "sea/Support/Diag.h"
+#include "sea/Support/Log.h"
+#include "sea/Support/Timer.h"
+#include "sea/Support/Version.h"
+#include "sea/Support/WriteFile.h"
+#include <boost/functional/hash.hpp>
+
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Format.h"
+#include "llvm/Support/InitLLVM.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace expr;
+using namespace llvm;
+using sea::solver::Backend;
+
+static cl::opt<std::string> inputFilename(cl::Positional,
+                                          cl::desc("<input: term file or "
+                                                   ".smt2, - for stdin>"),
+                                          cl::init(""));
+
+enum class From { Auto, Terms, Smt2 };
+static cl::opt<From>
+    from("from", cl::desc("The input's format"), cl::init(From::Auto),
+         cl::values(clEnumValN(From::Auto, "auto",
+                               "a term file if its first line is the header "
+                               "`sea-terms <v>`, else SMT-LIB (default)"),
+                    clEnumValN(From::Terms, "terms", "the arena term format"),
+                    clEnumValN(From::Smt2, "smt2", "SMT-LIB (z3's parser)")));
+
+static cl::opt<std::string> rewritePolicy(
+    "rewrite",
+    cl::desc("Rewrite in the arena (the BV slice) with this policy: port or "
+             "dag (docs/design/Arena.md); default: no rewrite"),
+    cl::init(""));
+
+static cl::opt<std::string> arenaLog(
+    "arena-log",
+    cl::desc("With --rewrite: write <prefix>.log, .rules.json, .in.terms and "
+             ".out.terms for utils/arena-check.py (the certificate)"),
+    cl::init(""));
+
+static cl::opt<std::string> arenaDumps(
+    "arena-dumps",
+    cl::desc("With --arena-log: terms, smt2 or terms,smt2 (default terms)"),
+    cl::init("terms"));
+
+static cl::opt<bool> arenaLogInputRef(
+    "arena-log-input-ref",
+    cl::desc("With --arena-log: the log names <prefix>.in.terms and its hash "
+             "instead of defining the input"),
+    cl::init(false));
+
+static cl::opt<std::string>
+    outTerms("out-terms",
+             cl::desc("Write the (rewritten) query as a term file (- for "
+                      "stdout)"),
+             cl::init(""));
+
+static cl::opt<std::string>
+    outSmt2("out-smt2",
+            cl::desc("Write the (rewritten) query as SMT-LIB, z3's printer "
+                     "(- for stdout)"),
+            cl::init(""));
+
+static cl::opt<sea::solver::Smt2Dialect> smt2Dialect(
+    "smt2-dialect", cl::desc("The SMT-LIB of --out-smt2"),
+    cl::init(sea::solver::Smt2Dialect::Native),
+    cl::values(clEnumValN(sea::solver::Smt2Dialect::Native, "z3",
+                          "z3's names (default)"),
+               clEnumValN(sea::solver::Smt2Dialect::Portable, "portable",
+                          "for z3, Yices and Bitwuzla (Smt2Dialect.hh)")));
+
+static cl::opt<std::string>
+    solve("solve",
+          cl::desc("Solve the (rewritten) query: z3, yices or "
+                   "bitwuzla"),
+          cl::init(""));
+
+static cl::opt<uint64_t>
+    rlimit("rlimit",
+           cl::desc("With --solve=z3: z3's resource limit (deterministic; "
+                    "0: none)"),
+           cl::init(0));
+
+static cl::opt<unsigned>
+    timeout("timeout",
+            cl::desc("With --solve: a time limit in seconds (0: none; not "
+                     "deterministic: prefer --rlimit with z3)"),
+            cl::init(0));
+
+static cl::opt<std::string>
+    yicesLogic("yices-logic",
+               cl::desc("With --solve=yices: the context's logic"),
+               cl::init(""));
+
+static cl::list<std::string>
+    yicesParams("yices-param",
+                cl::desc("With --solve=yices: a search parameter key=value "
+                         "(repeatable)"));
+
+static cl::opt<std::string>
+    modelOut("model",
+             cl::desc("With --solve: on sat, write the value of every atom "
+                      "to this file"),
+             cl::init(""));
+
+static cl::opt<bool> agent("agent",
+                           cl::desc("Print a terse guide for agents and exit"),
+                           cl::init(false));
+
+static const char *const agentGuide =
+    R"(sea-terms agent guide (plain, terse)
+WHAT: the driver of the arena term format (docs/design/ArenaFormat.md):
+  reads a term file (sea-vc --terms; the Boolean / bit-vector layer) or an
+  SMT-LIB file, optionally rewrites it in the arena with a certificate log,
+  and writes a term file, SMT-LIB, or solves it. A test utility, not
+  installed. The converters (SMT-LIB -> Expr, term file -> Expr, Expr ->
+  term file / SMT-LIB) are untrusted: the certificate covers only the
+  arena's .in.terms -> .out.terms (utils/arena-check.py).
+TYPICAL:
+  sea-vc p.mlir --seam --terms > q.terms     # the query sea-vc solves
+  sea-terms q.terms --solve=z3 --rlimit=50000000
+  sea-terms q.terms --solve=yices --model=m.txt
+  sea-terms q.terms --out-smt2=q.smt2 --smt2-dialect=portable
+  sea-terms q.terms --rewrite=dag --arena-log=p --out-terms=r.terms
+  python3 utils/arena-check.py p.log --input p.in.terms --output \
+    p.out.terms --rules p.rules.json
+  sea-terms q.smt2 --out-terms=q.terms        # SMT-LIB -> terms (arrays: app)
+INPUT: positional file or - (stdin); --from=auto|terms|smt2 (auto: a term
+  file iff its first non-comment line starts with `sea-terms`). The term
+  reader takes `sea-terms 1` files of the Boolean / bit-vector layer: an
+  atom is the constant of its name and sort; app and the sort other are
+  refused (terms.not-bv). SMT-LIB: z3 parses it, the asserts conjoined.
+REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
+  roots (one root); --arena-log=<p> (with --arena-dumps, --arena-log-input-
+  ref as in sea-rewrite-bench): <p>.log, .rules.json, .in.terms, .out.terms.
+  The outputs below are of the rewritten query.
+OUTPUT FILES: --out-terms=<f> (a fresh import: ids 0.. in post order, so a
+  term file read and written again is byte-identical); --out-smt2=<f>
+  (--smt2-dialect=z3|portable). - is stdout (then no other stdout lines
+  should be parsed with it).
+SOLVE: --solve=z3|yices|bitwuzla on the (rewritten) roots, the backend's
+  default configuration. Limits: --rlimit=N (z3 only; deterministic: use
+  it), --timeout=S (any backend), --yices-logic, --yices-param=k=v.
+  --model=<f>: on sat, every atom's value:
+    sea-terms-model 1
+    "<name>" bool true|false
+    "<name>" bv<w> <decimal value>
+  names quoted as in the term format, lines sorted by name; the names are
+  the atoms' (sea-vc --terms: the VC's symbol names).
+OUTPUT (stdout, key: value):
+  tool.version: <v>
+  input: <path> format=terms|smt2 roots=<n>
+  rewrite: policy=<p> fired=<n> nodes-before=<n> nodes-after=<n>
+  arena-log: <prefix> steps=<n>
+  out-terms: <path> nodes=<n> roots=<n>
+  out-smt2: <path>
+  result: sat|unsat|unknown
+  solve.reason-unknown: <text>      (unknown, if the backend says)
+  solve.rlimit-count: <n>           (z3)
+  solve-time: <seconds>
+  model: <path> atoms=<n>
+DIAG KINDS: terms.format (malformed term file: <src>:<line>: <what>),
+  terms.not-bv (a term outside the Boolean / bit-vector layer), terms.sort,
+  terms.input, terms.usage, terms.write, terms.solve; solver factory kinds
+  with prefix terms. (terms.solver-unavailable, terms.limit-unsupported).
+EXIT: 0 done (any result), 1 usage, input or output error.
+)";
+
+namespace {
+
+int fail(StringRef kind, const Twine &msg) {
+  sea::diag::error(kind, msg);
+  return 1;
+}
+
+bool writeOut(StringRef path, StringRef text, StringRef what) {
+  return succeeded(sea::writeFileAtomic(
+      path,
+      [&](raw_ostream &o) {
+        o << text;
+        return success();
+      },
+      "terms.write", what));
+}
+
+bool isConstant(const Expr &e) {
+  return isOpX<FAPP>(e) && e->arity() == 1 && isOpX<FDECL>(e->first());
+}
+
+/// The constants of \p roots' cones.
+std::vector<Expr> constantsOf(ArrayRef<Expr> roots) {
+  std::vector<Expr> out;
+  std::set<const ENode *> seen;
+  std::vector<Expr> stack(roots.begin(), roots.end());
+  while (!stack.empty()) {
+    Expr e = stack.back();
+    stack.pop_back();
+    if (!seen.insert(e.get()).second)
+      continue;
+    if (isConstant(e)) {
+      out.push_back(e);
+      continue;
+    }
+    for (auto it = e->args_begin(); it != e->args_end(); ++it)
+      stack.push_back(Expr(*it));
+  }
+  return out;
+}
+
+std::string printed(const Expr &e) {
+  std::ostringstream s;
+  s << *e;
+  return s.str();
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  InitLLVM y(argc, argv);
+  sea::log::init();
+  struct Summary {
+    ~Summary() { sea::diag::printSummary(); }
+  } summary;
+  sea::setVersionPrinter("sea-terms");
+  cl::ParseCommandLineOptions(argc, argv,
+                              "Read, rewrite, write and solve a term file\n");
+  if (agent) {
+    sea::printAgentGuide(outs(), agentGuide, argv[0]);
+    return 0;
+  }
+  outs() << "tool.version: " << sea::versionString() << "\n";
+  if (inputFilename.empty())
+    return fail("terms.usage", "give an input file (a term file or SMT-LIB)");
+
+  // usage checks before any work
+  arena::rw::Policy policy = arena::rw::Policy::Port;
+  if (!rewritePolicy.empty() &&
+      (!arena::rw::parsePolicy(rewritePolicy, policy) ||
+       policy == arena::rw::Policy::Reject))
+    return fail("terms.usage",
+                "--rewrite: port or dag, not '" + rewritePolicy + "'");
+  arena::LogFiles logFiles(arenaLog);
+  if (!arena::parseLogDumps(arenaDumps, logFiles))
+    return fail("terms.usage",
+                "--arena-dumps: a list of terms and smt2, not '" + arenaDumps +
+                    "'");
+  logFiles.inputByRef = arenaLogInputRef;
+  if (!arenaLog.empty() && rewritePolicy.empty())
+    return fail("terms.usage", "--arena-log needs --rewrite");
+  if ((arenaDumps.getNumOccurrences() || arenaLogInputRef) && arenaLog.empty())
+    return fail("terms.usage",
+                "--arena-dumps and --arena-log-input-ref need --arena-log");
+  if (arenaLogInputRef && !logFiles.terms)
+    return fail("terms.usage",
+                "--arena-log-input-ref needs --arena-dumps with terms");
+  std::optional<Backend> backend;
+  if (!solve.empty()) {
+    if (solve == "z3")
+      backend = Backend::Z3;
+    else if (solve == "yices")
+      backend = Backend::Yices;
+    else if (solve == "bitwuzla")
+      backend = Backend::Bitwuzla;
+    else
+      return fail("terms.usage",
+                  "--solve: z3, yices or bitwuzla, not '" + solve + "'");
+  }
+  if (rlimit && backend != Backend::Z3)
+    return fail("terms.usage", "--rlimit needs --solve=z3 (z3's resource "
+                               "limit; the others have none: --timeout)");
+  if ((timeout || !modelOut.empty()) && !backend)
+    return fail("terms.usage", "--timeout and --model need --solve");
+  if ((!yicesLogic.empty() || !yicesParams.empty()) &&
+      backend != Backend::Yices)
+    return fail("terms.usage",
+                "--yices-logic and --yices-param need --solve=yices");
+  if (smt2Dialect.getNumOccurrences() && outSmt2.empty())
+    return fail("terms.usage", "--smt2-dialect needs --out-smt2");
+
+  auto buf = MemoryBuffer::getFileOrSTDIN(inputFilename, /*IsText=*/false);
+  if (!buf)
+    return fail("terms.input", "cannot read '" + inputFilename +
+                                   "': " + buf.getError().message());
+  StringRef text = (*buf)->getBuffer();
+  if (text.trim().empty())
+    return fail("terms.input", "'" + inputFilename + "' is empty");
+  const bool isTerms = from == From::Terms ||
+                       (from == From::Auto && arena::looksLikeTerms(text));
+
+  ExprFactory efac;
+  std::vector<Expr> roots;
+  if (isTerms) {
+    arena::TermsError err;
+    if (!arena::readTerms(text, inputFilename, efac, roots, err))
+      return fail(err.kind, err.msg);
+  } else {
+    sea::EZ3 z3(efac);
+    // a parse error ends the process through the z3 error handler
+    // (sea/Expr/Smt/Z3Error.h)
+    Expr e = sea::z3_from_smtlib(z3, text.str());
+    if (!e)
+      return fail("terms.input",
+                  "cannot convert " + inputFilename + " to Expr");
+    roots.push_back(e);
+  }
+  outs() << "input: " << inputFilename
+         << " format=" << (isTerms ? "terms" : "smt2")
+         << " roots=" << roots.size() << "\n";
+
+  if (!rewritePolicy.empty()) {
+    // one root: the arena rewrites one Boolean term (runArena)
+    Expr root = roots.empty()       ? mk<TRUE>(efac)
+                : roots.size() == 1 ? roots.front()
+                                    : mknary<AND>(roots.begin(), roots.end());
+    arena::ArenaRun r;
+    if (!arena::runArena(efac, root, r, logFiles, policy))
+      return fail("terms.write",
+                  "--arena-log: cannot write the files of " + arenaLog);
+    outs() << "rewrite: policy=" << arena::rw::policyName(policy)
+           << " fired=" << r.stats.fired << " nodes-before=" << r.before.nodes
+           << " nodes-after=" << r.after.nodes << "\n";
+    if (!arenaLog.empty())
+      outs() << "arena-log: " << arenaLog << " steps=" << r.logSteps << "\n";
+    roots = {r.out};
+  }
+
+  if (!outTerms.empty()) {
+    std::string out;
+    raw_string_ostream os(out);
+    arena::TermsError err;
+    arena::TermsWritten w;
+    if (!arena::writeExprTerms(os, efac, roots, /*pureBv=*/false, err, &w))
+      return fail(err.kind, err.msg);
+    os.flush();
+    if (!writeOut(outTerms, out, "--out-terms"))
+      return 1;
+    outs() << "out-terms: " << outTerms << " nodes=" << w.nodes
+           << " roots=" << w.roots << "\n";
+  }
+
+  if (!outSmt2.empty()) {
+    auto printer = sea::solver::makeSolver(efac, Backend::Z3);
+    if (!printer)
+      return 1;
+    for (const Expr &r : roots)
+      if (!printer->add(r))
+        return 1;
+    std::string out;
+    raw_string_ostream os(out);
+    printer->to_smt_lib(os, smt2Dialect);
+    os.flush();
+    if (!writeOut(outSmt2, out, "--out-smt2"))
+      return 1;
+    outs() << "out-smt2: " << outSmt2 << "\n";
+  }
+
+  if (backend) {
+    sea::solver::Limits lim;
+    lim.rlimit = rlimit;
+    lim.timeoutMs = timeout * 1000;
+    sea::solver::SolverConfig cfg;
+    cfg.kindPrefix = "terms.";
+    cfg.yicesLogic = yicesLogic;
+    cfg.yicesParams = yicesParams;
+    auto solver = sea::solver::makeSolver(efac, *backend, lim, cfg);
+    if (!solver)
+      return 1;
+    for (const Expr &r : roots)
+      if (!solver->add(r))
+        return fail("terms.solve", "the solver refused the query");
+    sea::Stopwatch watch;
+    sea::solver::SolverResult res = solver->check();
+    const double secs = watch.seconds();
+    using SR = sea::solver::SolverResult;
+    if (res == SR::ERROR)
+      return fail("terms.solve", "the solver reported an error");
+    outs() << "result: "
+           << (res == SR::SAT     ? "sat"
+               : res == SR::UNSAT ? "unsat"
+                                  : "unknown")
+           << "\n";
+    if (res == SR::UNKNOWN) {
+      std::string why = solver->reason_unknown();
+      if (!why.empty())
+        outs() << "solve.reason-unknown: " << why << "\n";
+    }
+    if (auto n = solver->rlimit_count())
+      outs() << "solve.rlimit-count: " << *n << "\n";
+    outs() << "solve-time: " << format("%.3f", secs) << "\n";
+    if (!modelOut.empty() && res == SR::SAT) {
+      auto model = solver->get_model();
+      if (!model)
+        return fail("terms.solve", "sat, but the solver gives no model");
+      std::map<std::string, std::string> lines; // by name
+      for (const Expr &c : constantsOf(roots)) {
+        const std::string name = printed(c->first()->first());
+        Expr sort = bind::rangeTy(c->first());
+        Expr v = model->eval(c, /*complete=*/true);
+        std::string line;
+        raw_string_ostream ls(line);
+        arena::writeTermName(ls, name);
+        if (isOpX<BOOL_TY>(sort)) {
+          if (!isOpX<TRUE>(v) && !isOpX<FALSE>(v))
+            return fail("terms.solve", "no Boolean value for " + name);
+          ls << " bool " << (isOpX<TRUE>(v) ? "true" : "false");
+        } else if (isOpX<op::BVSORT>(sort)) {
+          unsigned w = op::bv::width(sort);
+          if (!op::bv::is_bvnum(v))
+            return fail("terms.solve", "no bit-vector value for " + name);
+          mpz_class val = op::bv::toMpz(v), m, rem;
+          mpz_ui_pow_ui(m.get_mpz_t(), 2, w);
+          mpz_fdiv_r(rem.get_mpz_t(), val.get_mpz_t(), m.get_mpz_t());
+          ls << " bv" << w << " " << rem.to_string();
+        } else {
+          return fail("terms.solve", "the atom " + name +
+                                         " has a sort the model file has "
+                                         "no form for: " +
+                                         printed(sort));
+        }
+        ls.flush();
+        lines[name] = line;
+      }
+      std::string out = "sea-terms-model 1\n";
+      for (const auto &[n, l] : lines)
+        out += l + "\n";
+      if (!writeOut(modelOut, out, "--model"))
+        return 1;
+      outs() << "model: " << modelOut << " atoms=" << lines.size() << "\n";
+    }
+  }
+  return 0;
+}

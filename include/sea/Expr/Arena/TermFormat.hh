@@ -16,7 +16,7 @@
 //
 // Ids are the arena's node ids, so a log can name the nodes of a file it
 // does not repeat (the input by reference). The reader is the checker's
-// (utils/arena-check.py); there is no C++ reader.
+// (utils/arena-check.py); the C++ converters to and from Expr are TermsIO.hh.
 #include "sea/Expr/Arena/Arena.hh"
 #include "sea/Expr/Arena/ArenaLog.hh"
 
