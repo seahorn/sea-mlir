@@ -1,0 +1,39 @@
+// utils/encoding-diff.py on unrolled copies (docs/design/Unroll.md,
+// "Names"): a site key carries the context (nd.7.3.0_0, obj.stack.7.3.0),
+// and the renamed symbols keep it, so the copies of one site stay apart.
+// The two programs number their sites differently and name them alike.
+// REQUIRES: z3
+// RUN: rm -rf %t && split-file %s %t
+// RUN: %python %sea_src_root/utils/encoding-diff.py --sea-vc %sea_vc --z3 %z3 %t/a.mlir %t/b.mlir | FileCheck %s
+// CHECK: result: identical
+
+//--- a.mlir
+sea.program @main {
+  %x = sea.nondet "x" [7] ctx [0] : i32
+  %y = sea.nondet "x" [7] ctx [1] : i32
+  %n = sea.const 8 : i64
+  %p = sea.alloca %n align 8 [3] ctx [0] label "o" : i64 -> !sea.ptr<64>
+  %q = sea.alloca %n align 8 [3] ctx [1] label "o" : i64 -> !sea.ptr<64>
+  %e = sea.icmp eq, %x, %y : i32
+  %f = sea.ptr.cmp eq, %p, %q : !sea.ptr<64>
+  %g = sea.or %e, %f : i1
+  sea.assert %g
+  sea.halt
+}
+
+//--- b.mlir
+sea.program @main {
+  %x = sea.nondet "x" [9] ctx [0] : i32
+  %y = sea.nondet "x" [9] ctx [1] : i32
+  %n = sea.const 8 : i64
+  %p = sea.alloca %n align 8 [4] ctx [0] label "o" : i64 -> !sea.ptr<64>
+  %q = sea.alloca %n align 8 [4] ctx [1] label "o" : i64 -> !sea.ptr<64>
+  %e = sea.icmp eq, %x, %y : i32
+  %f = sea.ptr.cmp eq, %p, %q : !sea.ptr<64>
+  %g = sea.or %e, %f : i1
+  sea.assert %g
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

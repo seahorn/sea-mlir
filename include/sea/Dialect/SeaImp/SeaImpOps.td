@@ -62,6 +62,8 @@ def SeaImp_VarOp : SeaImp_Op<"var", [
     ::mlir::Type getValueType() {
       return ::llvm::cast<VarType>(getResult().getType()).getValueType();
     }
+    /// A variable is in the entry block, never in a loop: no context.
+    ::mlir::ArrayAttr getCtxAttr() { return {}; }
   }];
 }
 
@@ -254,9 +256,10 @@ def SeaImp_MemHavocOp : SeaImp_Op<"memhavoc", [
   let arguments = (ins Arg<SeaImp_MemVar, "", [MemRead, MemWrite]>:$var,
                    SeaImp_Index:$addr, SeaImp_BV:$len,
                    ConfinedAttr<I64Attr, [IntNonNegative]>:$site,
-                   UnitAttr:$tracked);
+                   UnitAttr:$tracked, OptionalAttr<ArrayAttr>:$ctx);
   let assemblyFormat = [{
-    $var `[` $addr `]` `,` $len ` ` `[` $site `]` (`tracked` $tracked^)?
+    $var `[` $addr `]` `,` $len ` ` `[` $site `]` `` custom<SiteContext>($ctx)
+    (`tracked` $tracked^)?
     attr-dict `:` qualified(type($var))
   }];
   let hasVerifier = 1;
@@ -380,12 +383,13 @@ class SeaImp_AllocOp<string mnemonic, string what, string seaop>
   let arguments = (ins SeaImp_MemVar:$var, SeaImp_BV:$size,
                    ConfinedAttr<I64Attr, [IntPositive]>:$align,
                    ConfinedAttr<I64Attr, [IntNonNegative]>:$site,
-                   OptionalAttr<StrAttr>:$label);
+                   OptionalAttr<StrAttr>:$label, OptionalAttr<ArrayAttr>:$ctx);
   // no declared effects, as the sea allocations: an unused allocation stays
   // (it names an object of the program, by its site)
   let results = (outs SeaImp_Ptr:$result);
   let assemblyFormat = [{
-    $var `,` $size `align` $align ` ` `[` $site `]` (`label` $label^)?
+    $var `,` $size `align` $align ` ` `[` $site `]` `` custom<SiteContext>($ctx)
+    (`label` $label^)?
     attr-dict `:` qualified(type($var)) `,` type($size) `->`
     qualified(type($result))
   }];

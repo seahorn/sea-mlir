@@ -28,6 +28,7 @@ constexpr Info kInfo[kNames] = {
     {"ptrint-provenance", false},
     {"ptr-meta-intact", false},
     {"ptr-int-copy-inb", false},
+    {"unroll-bound", false},
 };
 } // namespace
 

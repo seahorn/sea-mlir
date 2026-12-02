@@ -304,12 +304,18 @@ class Failure(Exception):
 
 
 def names(lowered, suffix):
-    """site -> nondet name; object segment name -> label, from --print-lowered."""
+    """site key -> nondet name; object segment name -> label, from
+    --print-lowered. A site key is the site and the context of an unrolled
+    copy (`7.3.0` for `[7] ctx [3, 0]`, sea::siteKey); the name then keeps
+    the context (`x.3.0`): (site, ctx) is unique, the site alone is not."""
     nd, obj, seen = {}, {}, {}
-    for m in re.finditer(r'sea\.(?:\w+\.)?nondet "([^"]*)" \[(\d+)\]', lowered):
+    for m in re.finditer(
+        r'sea\.(?:\w+\.)?nondet "([^"]*)" \[(\d+)\](?: ctx \[([^\]]*)\])?', lowered
+    ):
         if "|" in m[1]:
             raise Failure(f"nondet name contains '|': {m[1]!r}")
-        nd[m[2]] = m[1]
+        ctx = "".join("." + e.strip() for e in m[3].split(",")) if m[3] else ""
+        nd[m[2] + ctx] = (m[1], ctx)
     for m in re.finditer(r'sea\.segment "([^"]*)" .*? label "([^"]*)"', lowered):
         if "|" in m[2]:
             raise Failure(f"label contains '|': {m[2]!r}")
@@ -382,12 +388,13 @@ def query(a, path, flags, alias, drops=()):
 
     def ren(s):
         def nd_name(m):
-            name = nd.get(m[1])
-            if name is None:
+            got = nd.get(m[1])
+            if got is None:
                 raise Failure(
                     f"unresolved site nd.{m[1]}_{m[2]}: no named nondet at site {m[1]}"
                 )
-            f = f"|nd.{alias.get(name, name)}_{m[2]}|"
+            name, ctx = got
+            f = f"|nd.{alias.get(name, name)}{ctx}_{m[2]}|"
             fin[m[0]] = f
             return f
 
@@ -396,8 +403,9 @@ def query(a, path, flags, alias, drops=()):
             fin[m[0]] = f
             return f
 
-        s = re.sub(r"\bnd\.(\d+)_(\d+)\b", nd_name, s)
-        return re.sub(r"\bobj\.([A-Za-z_]+\.\d+)\b", obj_name, s)
+        # a site key may carry a context (nd.7.3.0_0, obj.stack.7.3.0)
+        s = re.sub(r"\bnd\.(\d+(?:\.\d+)*)_(\d+)\b", nd_name, s)
+        return re.sub(r"\bobj\.([A-Za-z_]+\.\d+(?:\.\d+)*)\b", obj_name, s)
 
     decls = [ren(f) for f in fs if f.startswith("(declare-fun")]
     asserts = [
@@ -422,7 +430,7 @@ def query(a, path, flags, alias, drops=()):
     positional = sorted(
         x
         for x in (re.match(r"\(declare-fun (\S+)", d)[1] for d in decls)
-        if re.fullmatch(r"nd\.\d+", x)
+        if re.fullmatch(r"nd\.\d+(?:\.\d+)*", x)
     )
     return decls, asserts, stats, nops, positional
 

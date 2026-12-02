@@ -181,6 +181,8 @@ rules in docs/agents/rules.md, "IR handles").
   `sea-print-strengthen` / `sea-print-weaken` (counterexample print ops,
   weak = by name vs strong = SSA operands, docs/design/Print.md),
   `sea-print-wto` (read-only: each program's weak topological order, `include/sea/Analysis/Wto.h`, checked against CFGLoopInfo; `edges=true`: feedback / exits / entries per edge; unit test `sea-wto-test`; docs/design/Unroll.md),
+  `sea-lcssa` (loop-closed SSA over the WTO: an SSA value used outside a component that defines it goes through block arguments of the exit blocks, joins by on-demand SSA reconstruction; Mem-SSA memory versions alike; seaimp ops are ordinary ops; unit test `sea-lcssa-test`; docs/design/Unroll.md),
+  `sea-unroll{bound=k}` (reducible loops in LCSSA form, at the seaimp level, before sea-lower-seaimp, whose Mem2Reg builds the joins of variables on the loop-free result -> copies per (block, context), `Wto::edge` rule, a feedback edge at k -> a cut block `sea.unreachable {sea.unroll_cut}`; copied sites and blocks get the context; `sea-vc --lower --unroll=k` runs sea-lcssa and sea-unroll first; docs/design/Unroll.md),
   `sea-drop-fresh-memhavoc` (memhavoc of an object nothing wrote or read
   since its allocation is a no-op: removed; others stay), `sea-guard-null-memhavoc`
   (a memhavoc whose pointer may be null runs only when it is not: the open
@@ -248,7 +250,10 @@ rules in docs/agents/rules.md, "IR handles").
 - Every op is total, SMT-LIB bit-vector semantics (`bvudiv x 0 = ~0`,
   `bvurem x 0 = x`, shifts by >= width give 0 / sign fill). No poison/undef.
 - `sea.nondet "<callee>" [<site>]`: the site is the stable name of the
-  value (VC constant, model lookup on replay); unique per program.
+  value (VC constant, model lookup on replay); unique per program. Site
+  ops may carry a context, `[7] ctx [3, 0]` (an unrolled copy; VC name
+  `nd.7.3.0`, `sea::siteKey`); (site, context) is unique; sea-run, replay
+  and fuzz refuse a context until Unroll.md step 4 (`interp.site-context`).
 - Program forms needed by a consumer (loop-free, single assert, no critical
   edges) are established by passes and checked by verifier passes; the VC
   generator refuses input not in its form. Every program change is a pass.

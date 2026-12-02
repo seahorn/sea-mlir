@@ -426,6 +426,9 @@ void printAssertContext(llvm::raw_ostream &os, llvm::StringRef prefix,
 struct ProgramFacts {
   bool hasSegments = false;   ///< a placed program: track provenance
   bool hasWeakPrints = false; ///< print ops that name values
+  /// the first site op with a non-empty context (an unrolled copy), which
+  /// runs refuse (siteContextRefusal), or null
+  mlir::Operation *siteWithContext = nullptr;
 };
 ProgramFacts programFactsOf(ProgramOp program);
 
@@ -576,6 +579,13 @@ RunResult interpret(ProgramOp program, NondetSource &nondets,
 /// free of a pointer that is not a heap object's start (abstract programs
 /// only: a placed program has no objects to check against)?
 bool isMemorySafetyError(const RunResult &result);
+
+/// The message of the refusal of a program whose site `op` (a
+/// NondetSiteOpInterface op) has a non-empty context (an unrolled copy):
+/// the interpreter looks nondet values up by site only, until Unroll.md
+/// step 4. Interpreter::run returns RunStatus::Error with it; sea-run and
+/// the fuzzer refuse up front with it (kind interp.site-context).
+std::string siteContextRefusal(mlir::Operation *op);
 
 /// Did the run stop (status Error) at an access outside every object: null,
 /// out of bounds, or to a freed object (the accesses A-INB rules out; not a

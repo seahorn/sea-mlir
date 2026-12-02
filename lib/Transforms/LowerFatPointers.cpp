@@ -603,13 +603,15 @@ void LowerFatPointersPass::runOnOperation() {
             return MemConstOp::create(b, loc, memTy,
                                       zero(loc, memTy.getCell()));
           return MemNondetOp::create(b, loc, memTy, b.getStringAttr(name),
-                                     b.getI64IntegerAttr(nextSite++));
+                                     b.getI64IntegerAttr(nextSite++),
+                                     /*ctx=*/ArrayAttr());
         };
         Pair c{root("fat.offset"), root("fat.size")};
         if (withAddr)
           c.addr =
               MemNondetOp::create(b, loc, memTy, b.getStringAttr("fat.addr"),
-                                  b.getI64IntegerAttr(nextSite++));
+                                  b.getI64IntegerAttr(nextSite++),
+                                  /*ctx=*/ArrayAttr());
         fat[m] = c;
       } else if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
                      ResetModifiedOp>(op) &&

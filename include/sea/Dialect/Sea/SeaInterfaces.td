@@ -12,15 +12,25 @@ def Sea_NondetSiteOpInterface : OpInterface<"NondetSiteOpInterface"> {
   let description = [{
     An op that names a program input by a nondet site (`[<site>]`): the
     nondet ops, memhavoc, allocations, and ops of dialects lowered to sea
-    that become one of them (`seaimp.var`). `sea.program`'s verifier keeps
-    the sites unique over all of them.
+    that become one of them (`seaimp.var`). A copy of a site made by
+    unrolling keeps the site and gets a context (`ctx [3, 0]`,
+    docs/design/Unroll.md, "Names"); `sea.program`'s verifier keeps (site,
+    context) unique over all of them. The empty context prints nothing.
   }];
   let cppNamespace = "::sea";
   let methods = [
     InterfaceMethod<"The nondet site of the op; none for an op that makes "
                     "no input (a `seaimp.var` with a constant initial "
                     "value).", "std::optional<uint64_t>", "getSite">,
+    InterfaceMethod<"The context of the site (`ctx [3, 0]`: the iteration "
+                    "indices of the enclosing loops of an unrolled copy, "
+                    "outermost first); null for the empty context.",
+                    "::mlir::ArrayAttr", "getCtxAttr">,
   ];
+  let verify = [{
+    return ::sea::verifySiteContext(
+        $_op, ::llvm::cast<::sea::NondetSiteOpInterface>($_op).getCtxAttr());
+  }];
 }
 
 def Sea_BoxBodyReadOpInterface : OpInterface<"BoxBodyReadOpInterface"> {

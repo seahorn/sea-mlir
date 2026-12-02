@@ -36,6 +36,11 @@
 //                                from pointers in their object or one past
 //                                their end: the address checks of loaded
 //                                pointers (VC, --ptr-meta-addr=check)
+//            unroll-bound        no execution reaches a cut of sea-unroll
+//                                (every loop runs within the bound; VC,
+//                                --unroll=k, cuts counted before the
+//                                folds; to be discharged by the cut check,
+//                                Unroll.md step 5)
 //  Ledger  what one run / one VC / one report relied on:
 //            use(name, n)          n steps of a run rested on it (summed;
 //                                  a call with n > 0 counts one run)
@@ -95,8 +100,9 @@ enum class Name : unsigned {
   PtrintProvenance,
   PtrMetaIntact,
   PtrIntCopyInb,
+  UnrollBound,
 };
-constexpr unsigned kNames = 11;
+constexpr unsigned kNames = 12;
 
 /// `memset-bound`, `a-sep`, ...
 llvm::StringRef nameOf(Name a);

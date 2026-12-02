@@ -63,6 +63,7 @@ llvm_config.add_tool_substitutions(
         "sea-canonical-sums-test",
         "sea-expensive-checks-test",
         "sea-wto-test",
+        "sea-lcssa-test",
     ],
     [sea_test_bin_dir],
 )

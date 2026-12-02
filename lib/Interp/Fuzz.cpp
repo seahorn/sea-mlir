@@ -1632,6 +1632,11 @@ void Fuzzer::writeCoverage(llvm::raw_fd_ostream &os) {
 FailureOr<FuzzReport> fuzz(ProgramOp program,
                            llvm::ArrayRef<CorpusEntryText> seeds,
                            const FuzzOptions &options, std::string &error) {
+  // inputs are keyed by site only (Unroll.md step 4 adds the context)
+  if (Operation *op = findSiteWithContext(program)) {
+    error = siteContextRefusal(op);
+    return failure();
+  }
   Fuzzer f(program, options);
   return f.run(seeds, error);
 }
@@ -1655,6 +1660,7 @@ public:
       blockerId[op] = id;
     for (const InputSite &s : inputSitesOf(program))
       sites[s.site] = s;
+    ctxSite = findSiteWithContext(program);
   }
 
   FailureOr<ServeResult> run(const ServeRequest &req, std::string &error);
@@ -1686,10 +1692,17 @@ private:
   llvm::DenseMap<Block *, unsigned> blockId;
   llvm::DenseMap<Operation *, unsigned> blockerId;
   std::map<uint64_t, InputSite> sites;
+  /// a site with a context (refused by run)
+  Operation *ctxSite = nullptr;
 };
 
 FailureOr<ServeResult> FuzzServerImpl::run(const ServeRequest &req,
                                            std::string &error) {
+  // inputs are keyed by site only (Unroll.md step 4 adds the context)
+  if (ctxSite) {
+    error = siteContextRefusal(ctxSite);
+    return failure();
+  }
   // check the whole request before running: a bad one changes no coverage
   Entry preset;
   for (const Assignment &a : req.inputs) {

@@ -208,8 +208,10 @@ OUTPUT (stdout, one JSON document, schema 5; keys sorted):
   roots: [{name, location, operation, term}]  every iN / addr / memory result
   side: [term]          side conditions (no layout: a segment node carries
                         its address)
-  sources: [{site, term} | {fixed, term}]  nondet / mem.nondet / memhavoc
-                        by site; sea.segment with its placed base
+  sources: [{site, [ctx,] term} | {fixed, term}]  nondet / mem.nondet /
+                        memhavoc by site (ctx: the context of an unrolled
+                        copy, [3, 0]; absent if empty); sea.segment with
+                        its placed base
   probes: [{location, bytes, memory, address}]  each load's operands
   erased_roots: [{name, location, term}], erased_side: [term]
                         the same after solverTerm (no pointer sort left);
@@ -697,19 +699,33 @@ int main(int argc, char **argv) {
     }
     Expr source;
     uint64_t site = 0;
+    // an unrolled copy's context (docs/design/Unroll.md, "Names"): (site,
+    // ctx) names the source; absent for the empty context
+    ArrayAttr siteCtx;
     if (auto nd = dyn_cast<sea::NondetOp>(op)) {
       site = nd.getSite();
+      siteCtx = nd.getCtxAttr();
       source = sem.lookup(op.getResult(0), ctx);
     } else if (auto nd = dyn_cast<sea::MemNondetOp>(op)) {
       site = nd.getSite();
+      siteCtx = nd.getCtxAttr();
       source = sem.lookup(op.getResult(0), ctx);
     } else if (auto nd = dyn_cast<sea::MemHavocOp>(op)) {
       site = nd.getSite();
+      siteCtx = nd.getCtxAttr();
       source = sem.havocArray(nd);
     }
-    if (source)
-      sources.push_back(llvm::json::Object{{"site", (int64_t)site},
-                                           {"term", ex.term(source)}});
+    if (source) {
+      llvm::json::Object src{{"site", (int64_t)site},
+                             {"term", ex.term(source)}};
+      if (siteCtx) {
+        llvm::json::Array entries;
+        for (Attribute e : siteCtx)
+          entries.push_back(cast<IntegerAttr>(e).getInt());
+        src["ctx"] = std::move(entries);
+      }
+      sources.push_back(std::move(src));
+    }
   }
   for (Operation &op : body)
     if (isa<sea::LoadOp>(op)) {

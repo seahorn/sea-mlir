@@ -39,6 +39,9 @@ Verify under named assumptions; never drop one silently.
   reach another pointer's cell other than whole come from pointers in
   their object or one past their end; the address check cannot tell them
   apart otherwise),
+  `assume.unroll-bound` (`--unroll=k` left cuts: no execution runs a loop
+  head more than k times per context; an unsat may be vacuous, and holds
+  within the bound only until the cut check exists, Unroll.md step 5),
   `seam.ptrint`, and any `seam.premises: off (fallback ...)` or
   `seam.premises: off (lowering: ...)`.
 - Front-end annotations (`align`, and the `inbounds`, `nusw` and `nuw`

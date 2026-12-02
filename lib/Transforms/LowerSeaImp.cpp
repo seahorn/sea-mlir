@@ -125,9 +125,9 @@ static void expandRegionAccesses(ProgramOp program) {
       imp::SetOp::create(b, loc, mv.getVar(), r);
     } else if (auto mh = dyn_cast<imp::MemHavocOp>(op)) {
       Value m = get(mh.getVar());
-      Value r =
-          MemHavocOp::create(b, loc, m.getType(), m, mh.getAddr(), mh.getLen(),
-                             mh.getSiteAttr(), inplace, mh.getTrackedAttr());
+      Value r = MemHavocOp::create(b, loc, m.getType(), m, mh.getAddr(),
+                                   mh.getLen(), mh.getSiteAttr(), inplace,
+                                   mh.getTrackedAttr(), mh.getCtxAttr());
       imp::SetOp::create(b, loc, mh.getVar(), r);
     } else if (auto mf = dyn_cast<imp::MemFillOp>(op)) {
       Value m = get(mf.getVar());
@@ -157,12 +157,12 @@ static void expandRegionAccesses(ProgramOp program) {
       // sea allocation takes no memory: the region is dropped
       Value r = AllocaOp::create(b, loc, al.getType(), al.getSize(),
                                  al.getAlignAttr(), al.getSiteAttr(),
-                                 al.getLabelAttr());
+                                 al.getLabelAttr(), al.getCtxAttr());
       al.getResult().replaceAllUsesWith(r);
     } else if (auto ma = dyn_cast<imp::MallocOp>(op)) {
       Value r = MallocOp::create(b, loc, ma.getType(), ma.getSize(),
                                  ma.getAlignAttr(), ma.getSiteAttr(),
-                                 ma.getLabelAttr());
+                                 ma.getLabelAttr(), ma.getCtxAttr());
       ma.getResult().replaceAllUsesWith(r);
     } else if (auto gl = dyn_cast<imp::GlobalOp>(op)) {
       Value r = GlobalOp::create(b, loc, gl.getType(), gl.getNameAttr(),

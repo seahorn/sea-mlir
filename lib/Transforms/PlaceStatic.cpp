@@ -64,8 +64,10 @@
 // an error (place.in-unplaced): the file's writer must have every object
 // of the reader (a pass that creates objects is not supported); objects of
 // the file the program does not have are holes. Objects are matched by
-// their segment names (<kind>.<site>, global.<name>, func.<name>,
-// nondet.<site>, null), unique in the program (place.duplicate-name). Two
+// their segment names (<kind>.<key>, global.<name>, func.<name>,
+// nondet.<key>, null; <key> = sea::siteKey, the site and the context of
+// an unrolled copy: stack.4.2.0), unique in the program
+// (place.duplicate-name). Two
 // lowerings of one program that share a file place their common objects
 // at the same bases (utils/cover-diff.py --level=1). With either file the
 // module must hold one program (place.file-programs).
@@ -365,8 +367,9 @@ PlaceStaticPass::collect(ProgramOp program, SmallVector<Object> &objects,
     objects.push_back(o);
   }
   program.walk([&](Operation *op) {
-    auto addAlloc = [&](Value size, uint64_t align, uint64_t site,
-                        StringRef kind) {
+    // objects are named by their site and its context (sea::siteKey):
+    // unrolled copies of an allocation are distinct objects
+    auto addAlloc = [&](Value size, uint64_t align, StringRef kind) {
       if (onCycle(op->getBlock())) {
         diag::error("place.alloc-in-loop",
                     "sea-place-static: an allocation inside a loop cannot be "
@@ -375,7 +378,9 @@ PlaceStaticPass::collect(ProgramOp program, SmallVector<Object> &objects,
         ok = false;
         return;
       }
-      Object o{op, op->getLoc(), (kind + "." + llvm::Twine(site)).str(), kind};
+      Object o{op, op->getLoc(),
+               (kind + "." + siteKey(cast<NondetSiteOpInterface>(op))).str(),
+               kind};
       o.align = align;
       // A size computed from constants (calloc's n * size) is a constant.
       if (std::optional<APInt> c = foldConstant(size)) {
@@ -391,16 +396,15 @@ PlaceStaticPass::collect(ProgramOp program, SmallVector<Object> &objects,
     };
     if (auto pn = dyn_cast<PtrNondetOp>(op)) {
       // size 0, but one unit of address space: distinct from every object
-      Object o{op, op->getLoc(), ("nondet." + llvm::Twine(pn.getSite())).str(),
-               "heap"};
+      Object o{op, op->getLoc(), "nondet." + siteKey(pn), "heap"};
       o.room = 1;
       o.redzone = redzone;
       objectOf[op] = objects.size();
       objects.push_back(o);
     } else if (auto a = dyn_cast<AllocaOp>(op))
-      addAlloc(a.getSize(), a.getAlign(), a.getSite(), "stack");
+      addAlloc(a.getSize(), a.getAlign(), "stack");
     else if (auto m = dyn_cast<MallocOp>(op))
-      addAlloc(m.getSize(), m.getAlign(), m.getSite(), "heap");
+      addAlloc(m.getSize(), m.getAlign(), "heap");
     else if (auto g = dyn_cast<GlobalOp>(op)) {
       auto [it, inserted] =
           byName.try_emplace(("global:" + g.getName()).str(), objects.size());

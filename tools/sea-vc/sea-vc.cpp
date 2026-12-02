@@ -49,9 +49,11 @@
 #include "sea/Support/Version.h"
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/AssumeFold.h"
+#include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
+#include "sea/Transforms/Unroll.h"
 
 #include "mlir/Pass/PassManager.h"
 #include "sea/VC/FoldTopEqs.h"
@@ -128,6 +130,17 @@ static cl::opt<sea::solver::Smt2Dialect> smt2Dialect(
                    "for z3, Yices and Bitwuzla: z3-only predicates (mul "
                    "overflow, bvredor / bvredand) expanded exactly; what "
                    "has no portable form is warned")));
+
+static cl::opt<unsigned> unrollBound(
+    "unroll",
+    cl::desc(
+        "With --lower: unroll the loops of the program to k head "
+        "executions per loop and context (sea-lcssa, then "
+        "sea-unroll{bound=k}, first, before sea-lower-seaimp and "
+        "before anything reads the program; docs/design/Unroll.md). A loop "
+        "cut at k is assumed not reached; the cut check is not "
+        "implemented yet. No default: a program with a loop needs it"),
+    cl::value_desc("k"), cl::init(0));
 
 static cl::opt<bool>
     lower("lower",
@@ -2598,6 +2611,17 @@ INPUT FORM (checked; anything else is an error, never approximated):
   them SSA values right after parsing, one program after the other (a
   read before any set is the nondet of the var's site; pointers start
   null); without --lower they are error vc.seaimp.
+  Loops (back edges in the CFG) need --lower --unroll=k: sea-lcssa, then
+  sea-unroll{bound=k}, first (before sea-lower-seaimp, which then builds
+  the joins of seaimp variables on the loop-free result): k executions of each
+  loop head per context (a loop whose body runs n times needs k = n + 1);
+  copied sites get a context (`[7] ctx [3, 0]`, VC name nd.7.3.0); a
+  feedback edge past k goes to a cut (sea.unreachable): the answer holds
+  for executions within the bound only (the cut check, exit status 9, is
+  not implemented yet); an irreducible CFG is error unroll.irreducible.
+  Line: unroll: bound=<k> copies=<n> cuts=<m> loops=<l>. A sat of an
+  unrolled program with a site in a loop does not replay yet
+  (vc.replay-impossible, interp.site-context). docs/design/Unroll.md.
   sea.box.all (a claim over a box of 1-2 i64 indices, docs/design/BoxAll.md)
   needs --lower: sea-lower-box-all replaces it by its body at one
   arbitrary index (nondet box.all.<tag>.<d>, assume t <u trip count; a box
@@ -4384,6 +4408,14 @@ OUTPUT (stdout, `key: value` lines):
                                   or a memmove length that is not a
                                   constant multiple of it); not
                                   discharged)
+  assume.unroll-bound: cuts=<m> bound=<k>   (m > 0: --unroll=k left m cut
+                                  blocks, counted as sea-unroll made them,
+                                  before the lowering's folds: an unsat
+                                  holds only for executions in which every
+                                  loop head runs at most k times per
+                                  context; it may be vacuous when every
+                                  execution reaches a cut. Not discharged
+                                  yet: the cut check is Unroll.md step 5)
   assume.memhavoc-null-noop: vc sites=<n>   (n > 0: --lower of an abstract
                                   program guarded or dropped n memhavocs
                                   whose pointer may be null: guarded
@@ -4648,7 +4680,10 @@ Names in the query are the names `sea-opt --mlir-use-nameloc-as-prefix`
 prints (%x, ^bb1); nondet constants are nd.<site>; with --seam an
 object base is obj.<segment name>: obj.<kind>.<site or name>,
 obj.nondet.<site> for a ptr.nondet, and obj.null (size 0, address 0) for
-sea.ptr.null (docs/design/SeaM-null.md).
+sea.ptr.null (docs/design/SeaM-null.md). A site with a context (an
+unrolled copy, `[7] ctx [3, 0]`) appends the entries: nd.7.3.0,
+obj.stack.7.3.0; its sat answers do not replay yet (vc.replay-impossible,
+interp.site-context).
 
 MEMORY: array encoding (single-cell load and store, address ops; memset,
 memmove and memhavoc with a constant length become store chains; a
@@ -5260,7 +5295,7 @@ verdict), seam.premises (assumed|off) with seam.premises-accesses /
 seam.premises-conditions, the assume.* lines split the same way
 (assume.a-sep-seam, assume.a-sep-drop-fresh-memhavoc,
 assume.memset-bound-count / -bound, assume.symbolic-size-bound-allocs /
--room, assume.addr0-is-null vc with
+-room, assume.unroll-bound-cuts / -bound, assume.addr0-is-null vc with
 assume.addr0-is-null-null-uses), with --ack-relax vc.ack-relax-stop /
 -rounds / -kept / -conflicts,
 and with --seam-stats every seam.* counter and time (also vc.*-time). With
@@ -5954,6 +5989,25 @@ int main(int argc, char **argv) {
   OwningOpRef<ModuleOp> module = sea::parseInputFile(inputFilename, &context);
   if (!module)
     return 1;
+  // --unroll: loop-closed form, then the unrolling, on each program in
+  // module order, first, at the seaimp level (Unroll.md, "Where it runs"):
+  // seaimp variables are not SSA values, so sea-lower-seaimp (Mem2Reg)
+  // builds their joins on the loop-free result
+  if (unrollBound.getNumOccurrences()) {
+    if (!lower)
+      return fail("--unroll needs --lower (the unrolled program is not in "
+                  "BMC form)");
+    PassManager pm(&context, sea::ProgramOp::getOperationName());
+    pm.addPass(sea::createLcssaPass());
+    pm.addPass(sea::createUnrollPass(unrollBound));
+    if (failed(configurePM(pm)))
+      return 1;
+    // --program: only the selected program (the others are not verified)
+    for (auto p : module->getOps<sea::ProgramOp>())
+      if ((programName.empty() || p.getSymName() == programName) &&
+          failed(pm.run(p)))
+        return 1;
+  }
   // seaimp has no runtime semantics: --lower lowers it first, before
   // anything reads the program (the copies kept for replay must be sea);
   // the lowering pipeline's own sea-lower-seaimp then finds nothing
@@ -6554,6 +6608,21 @@ int main(int argc, char **argv) {
   // the memhavocs sea-drop-fresh-memhavoc dropped under A-SEP
   // the counters of the lowering passes: sea-range-fold (--range-fold)
   sea::stats::Report lowerStats; // no BRUNCH_STAT lines
+  // sea-unroll (--unroll=k): its copies and cuts (no line without the flag);
+  // the cuts, as sea-unroll made them (before the lowering's folds), are
+  // the assumption unroll-bound of the answer
+  uint64_t unrollCuts = 0;
+  if (unrollBound.getNumOccurrences()) {
+    sea::stats::Line &l =
+        lowerStats.line("unroll").kv("bound", unrollBound.getValue());
+    auto d = program->getAttrOfType<DictionaryAttr>(sea::kUnrollStatsAttr);
+    for (StringRef key : {"copies", "cuts", "loops"}) {
+      auto i = d ? d.getAs<IntegerAttr>(key) : IntegerAttr();
+      l.kv(key, i ? i.getInt() : 0);
+      if (key == "cuts" && i)
+        unrollCuts = i.getInt();
+    }
+  }
   if (auto d =
           program->getAttrOfType<DictionaryAttr>(sea::kRangeFoldStatsAttr)) {
     sea::stats::Line &l =
@@ -8969,6 +9038,10 @@ int main(int argc, char **argv) {
       if (sizeBounds) {
         vcAssumes.site(Name::SymbolicSizeBound, "allocs", sizeBounds);
         vcAssumes.site(Name::SymbolicSizeBound, "room", sizeBoundRoom);
+      }
+      if (unrollCuts) {
+        vcAssumes.site(Name::UnrollBound, "cuts", unrollCuts);
+        vcAssumes.site(Name::UnrollBound, "bound", unrollBound.getValue());
       }
       // the premises of --seam: the rewrites that rest on each (0: the
       // answer does not), always shown when they are on

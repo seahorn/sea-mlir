@@ -205,6 +205,14 @@ LogicalResult Eraser::collect() {
         memValues.push_back(r);
         classes.find(r);
         if (isRoot(&op)) {
+          // a variable has no context (it is in the entry block)
+          if (auto mn = dyn_cast<MemNondetOp>(&op); mn && mn.getCtxAttr()) {
+            diag::error("erase-mem-ssa.unsupported",
+                        Twine(kPass) + ": a sea.mem.nondet root with a "
+                                       "context (a variable has none)",
+                        op.getLoc());
+            return failure();
+          }
           roots.push_back(&op);
         } else if (Value m = consumedMem(&op)) {
           classes.unite(r, m);
@@ -537,7 +545,8 @@ void Eraser::rewrite() {
                              mv.getSrcAlignAttr(), mv.getTrackedAttr());
     } else if (auto mh = dyn_cast<MemHavocOp>(op)) {
       imp::MemHavocOp::create(ob, loc, var, mh.getAddr(), mh.getLen(),
-                              mh.getSiteAttr(), mh.getTrackedAttr());
+                              mh.getSiteAttr(), mh.getTrackedAttr(),
+                              mh.getCtxAttr());
     } else if (auto mf = dyn_cast<MemFillOp>(op)) {
       imp::MemFillOp::create(ob, loc, var, mf.getAddr(), mf.getDataAttr(),
                              mf.getTrackedAttr());
@@ -553,7 +562,7 @@ void Eraser::rewrite() {
                al && al.getType() == memType.getIndex()) {
       Value r = imp::AllocaOp::create(ob, loc, al.getType(), var, al.getSize(),
                                       al.getAlignAttr(), al.getSiteAttr(),
-                                      al.getLabelAttr())
+                                      al.getLabelAttr(), al.getCtxAttr())
                     .getResult();
       al.getResult().replaceAllUsesWith(r);
     } else {

@@ -89,6 +89,8 @@ for t in d["side"]:
     print(f"side: {term(t, False)}")
 for s in d["sources"]:
     key = f"site={s['site']}" if "site" in s else f"fixed={s['fixed']}"
+    if "ctx" in s:
+        key += f" ctx={s['ctx']}"
     if (
         "fixed" in s
         and s["term"]["op"] == "segment"
