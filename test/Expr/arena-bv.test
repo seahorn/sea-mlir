@@ -24,17 +24,19 @@ BOOL: arena.fixpoint-fired: 0
 BOOL: arena.rule: cmp.ite-push
 MIXED: arena.verdict:
 
-// every log checks: programs replayed, classes checked
-RUN: %{chk} %t/bytes.log --input %t/bytes.in.terms --output %t/bytes.out.terms --rules %t/bytes.rules.json | FileCheck %s --check-prefix=BYTES
+// every log checks: programs replayed, classes checked (%arena_certify:
+// the Python checker; with the feature arena-lean also the Lean checker,
+// whose verdict must agree)
+RUN: %arena_certify %t/bytes.log --input %t/bytes.in.terms --output %t/bytes.out.terms --rules %t/bytes.rules.json | FileCheck %s --check-prefix=BYTES
 BYTES: rule.eval:
 BYTES: rule.slice:
 BYTES: programs: replayed={{[1-9][0-9]*}} builtin={{[1-9][0-9]*}} unchecked=0
 BYTES: verdict: ok
-RUN: %{chk} %t/ac.log --input %t/ac.in.terms --output %t/ac.out.terms --rules %t/ac.rules.json | FileCheck %s --check-prefix=OK
-RUN: %{chk} %t/sumdag.log --input %t/sumdag.in.terms --output %t/sumdag.out.terms --rules %t/sumdag.rules.json | FileCheck %s --check-prefix=OK
-RUN: %{chk} %t/chain.log --input %t/chain.in.terms --output %t/chain.out.terms --rules %t/chain.rules.json | FileCheck %s --check-prefix=OK
-RUN: %{chk} %t/bool.log --input %t/bool.in.terms --output %t/bool.out.terms --rules %t/bool.rules.json | FileCheck %s --check-prefix=OK
-RUN: %{chk} %t/mixed.log --input %t/mixed.in.terms --output %t/mixed.out.terms --rules %t/mixed.rules.json | FileCheck %s --check-prefix=MIXEDOK
+RUN: %arena_certify %t/ac.log --input %t/ac.in.terms --output %t/ac.out.terms --rules %t/ac.rules.json | FileCheck %s --check-prefix=OK
+RUN: %arena_certify %t/sumdag.log --input %t/sumdag.in.terms --output %t/sumdag.out.terms --rules %t/sumdag.rules.json | FileCheck %s --check-prefix=OK
+RUN: %arena_certify %t/chain.log --input %t/chain.in.terms --output %t/chain.out.terms --rules %t/chain.rules.json | FileCheck %s --check-prefix=OK
+RUN: %arena_certify %t/bool.log --input %t/bool.in.terms --output %t/bool.out.terms --rules %t/bool.rules.json | FileCheck %s --check-prefix=OK
+RUN: %arena_certify %t/mixed.log --input %t/mixed.in.terms --output %t/mixed.out.terms --rules %t/mixed.rules.json | FileCheck %s --check-prefix=MIXEDOK
 OK: unchecked: 0
 OK: verdict: ok
 MIXEDOK: rule.ac:

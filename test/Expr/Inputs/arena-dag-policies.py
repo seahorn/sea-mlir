@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 # Runs each family under each arena policy (sea-rewrite-bench --arena
-# --arena-log) and the checker on each log; prints one line per run:
+# --arena-log) and the checker on each log (the checker: a command line,
+# lit's %arena_certify); prints one line per run:
 #   <family> <policy> verdict=<checker verdict> e=<e steps> same=<0|1>
 # (same: the output query is byte-identical to the input). Used by
 # arena-dag.test (lit's shell has no loops).
+import shlex
 import subprocess
 import sys
 
@@ -29,9 +31,8 @@ for f in families:
                 check=True,
             )
         r = subprocess.run(
-            [
-                sys.executable,
-                checker,
+            shlex.split(checker)
+            + [
                 pre + ".log",
                 "--input",
                 pre + ".in.terms",

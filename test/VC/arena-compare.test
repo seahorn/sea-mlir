@@ -12,7 +12,7 @@ RUN: FileCheck %s < %t/err
 CHECK: arena.verdict: {{identical|ac-order}}
 CHECK: arena.arena-fired: {{[1-9][0-9]*}}
 CHECK: arena.rows: total={{[1-9][0-9]*}} live={{[1-9][0-9]*}} killed={{[0-9]+}} edges={{[0-9]+}}
-RUN: %python %sea_src_root/utils/arena-check.py %t/q.log --input %t/q.in.terms --output %t/q.out.terms --rules %t/q.rules.json | FileCheck %s --check-prefix=LOG
+RUN: %arena_certify %t/q.log --input %t/q.in.terms --output %t/q.out.terms --rules %t/q.rules.json | FileCheck %s --check-prefix=LOG
 LOG: unchecked: 0
 LOG: verdict: ok
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-log=%t/r 2>&1 | FileCheck %s --check-prefix=USAGE

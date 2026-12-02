@@ -20,7 +20,7 @@ UNIT: failures: 0
 RUN: rm -rf %t && mkdir -p %t
 // F1 fan, F2 prefix chain, F3 overlap, F4 enabler (both kinds), F5 neutral,
 // F6 users, F7 chain
-RUN: %python %S/Inputs/arena-dag-policies.py sea-rewrite-bench %sea_src_root/utils/arena-check.py %t 6 fan prefix overlap enabler enabler-partial neutral users chain | FileCheck %s --check-prefix=RUNS
+RUN: %python %S/Inputs/arena-dag-policies.py sea-rewrite-bench "%arena_certify" %t 6 fan prefix overlap enabler enabler-partial neutral users chain | FileCheck %s --check-prefix=RUNS
 // every log checks; all-reject: no e step, the output query is the input
 RUNS: fan port verdict=ok e={{[1-9][0-9]*}} same=0
 RUNS: fan dag verdict=ok

@@ -3,8 +3,10 @@
 The certificate of an arena rewrite (docs/design/Arena.md) claims that two
 files are equivalent: the input file, written when the arena imports a
 query, and the output file, written when the rewrite ends. Both are in the
-term format below. The checker (`utils/arena-check.py`) reads both files
-and the log and checks the claim. How the files relate to a solver query is
+term format below. A checker reads both files and the log and checks the
+claim: the Python reference checker `utils/arena-check.py`, or the Lean
+checker (sea-arena-lean); `utils/arena-certify.py` runs either or both
+(Arena.md, "Checkers"). How the files relate to a solver query is
 outside the certificate: SMT-LIB to the format and the format to SMT-LIB are
 untrusted converters.
 
@@ -477,7 +479,9 @@ differences from `--smt2`:
 driver around the format: it reads a term file (the C++ reader, the
 Boolean / bit-vector layer) or SMT-LIB (z3's parser), optionally rewrites
 it in the arena (`--rewrite=port|dag`, with `--arena-log=<p>` for the
-certificate, checked by `arena-check.py` as above), and writes it
+certificate; `--certify[=auto|lean|python|both]` checks it right away
+through `utils/arena-certify.py` and prints `certify: <verdict>
+checker=<c>`, a rejection is the error `terms.certify`), and writes it
 (`--out-terms`, `--out-smt2` with `--smt2-dialect`) or solves it
 (`--solve=z3|yices|bitwuzla`, `--rlimit` for z3, `--timeout`, `--model`).
 `sea-terms --agent` lists the flags, the output lines and the model file.

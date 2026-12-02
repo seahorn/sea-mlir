@@ -15,6 +15,13 @@ if(BITWUZLA_ROOT)
   find_program(SEA_BITWUZLA_BIN bitwuzla HINTS ${BITWUZLA_ROOT}/bin NO_DEFAULT_PATH)
 endif()
 
+# The Lean checker of arena certificates (sea-arena-elab, sea-arena-vcheck,
+# utils/arena-certify.py): its bin directory, from the environment at the
+# first configure; lit also reads SEA_ARENA_LEAN at test time (feature
+# arena-lean)
+set(SEA_ARENA_LEAN "$ENV{SEA_ARENA_LEAN}" CACHE PATH
+  "bin directory of the Lean arena checker (lit feature arena-lean)")
+
 configure_lit_site_cfg(
   ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
   ${CMAKE_CURRENT_BINARY_DIR}/lit.site.cfg.py

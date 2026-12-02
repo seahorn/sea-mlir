@@ -1221,6 +1221,43 @@ the files fix the sort of foreign nodes and atoms), the root lists of `q`
 the term format (`sea-rewrite-bench --to-terms`, the SMT-LIB dumps). The
 term files are the queries the claim is about.
 
+### Checkers
+
+Two checkers read the same log and term files:
+
+- `utils/arena-check.py`, the Python reference checker described in this
+  section. It also replays rule programs (`--rules`) and reports their
+  obligation status.
+- The Lean checker (the sea-arena-lean repository, not a build
+  dependency): `sea-arena-elab` turns the log into an elaborated log (no
+  union-find needed to check it), and `sea-arena-vcheck` checks that log
+  and binds it to the term files. Its code is the subject of a soundness
+  theorem (`V.check_sound`), and its rule classes (ac, slice, lin, bool)
+  are proved procedures, so `verdict: checked` holds with no hypothesis.
+  It does not replay rule programs; it does not need the rule file.
+
+`utils/arena-certify.py` is the entry point that tools and tests use. It
+takes the arguments of `arena-check.py` (a log, `--input` / `--output`
+or `--unbound`, `--allow-unchecked`, `--rules`) and runs the Lean checker
+when the environment variable `SEA_ARENA_LEAN` names the directory of
+its two binaries, else the Python checker; `--checker=lean|python|both`
+picks one (`both`: the two, and the run fails with `verdict: differ`
+when their verdicts differ). It prints `checker: <c>`, the checker's own
+lines, `python.verdict` / `lean.verdict` and a common `verdict: ok |
+partial | rejected | differ` (Lean `checked` is `ok`, `unbound` is
+`partial`). `--checker=lean` without the variable is a usage error, not
+a fall-back. `--require-proved` is a Python option (a usage error with
+the Lean checker); `--rules` is passed to the Python checker only.
+
+Users: `sea-terms --certify` (ArenaFormat.md, "Tools"), and lit. The
+tests that check certificates of the arena (`arena-bv.test`,
+`arena-dag.test`, `arena-compare.test`, `arena-dag-compare.test`,
+`sea-terms.test`, `arena-certify.test`) call `%arena_certify`: the Python
+checker, or both checkers when the feature `arena-lean` is present
+(`SEA_ARENA_LEAN` set when lit runs, or when CMake configured the build
+directory). The tests of the Python checker itself (rejection kinds,
+rule programs, obligations) call `arena-check.py` directly.
+
 ### State and steps
 
 The checker keeps:

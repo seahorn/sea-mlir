@@ -1296,7 +1296,7 @@ static cl::opt<std::string> arenaTies(
 static cl::opt<std::string>
     arenaLog("x-arena-log", cl::Hidden,
              cl::desc("With --x-arena-compare: write <prefix>.log, .in.terms, "
-                      ".out.terms and .rules.json for utils/arena-check.py"),
+                      ".out.terms and .rules.json for utils/arena-certify.py"),
              cl::init(""));
 
 static cl::opt<std::string> arenaDumps(

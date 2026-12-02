@@ -52,10 +52,23 @@ RUN: sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/r --out-terms=%t/r.term
 RW: rewrite: policy=dag fired={{[1-9][0-9]*}}
 RW: arena-log: {{.*}} steps={{[1-9][0-9]*}}
 RUN: diff %t/lin.terms %t/r.in.terms
-RUN: %python %sea_src_root/utils/arena-check.py %t/r.log --input %t/r.in.terms --output %t/r.out.terms --rules %t/r.rules.json | FileCheck %s --check-prefix=CHK
+RUN: %arena_certify %t/r.log --input %t/r.in.terms --output %t/r.out.terms --rules %t/r.rules.json | FileCheck %s --check-prefix=CHK
 CHK: verdict: ok
 RUN: sea-terms %t/lin.terms --rewrite=port --arena-log=%t/p --arena-log-input-ref > /dev/null
-RUN: %python %sea_src_root/utils/arena-check.py %t/p.log --input %t/p.in.terms --output %t/p.out.terms --rules %t/p.rules.json | FileCheck %s --check-prefix=CHK
+RUN: %arena_certify %t/p.log --input %t/p.in.terms --output %t/p.out.terms --rules %t/p.rules.json | FileCheck %s --check-prefix=CHK
+// --certify: the wrapper on the log just written (auto: lean with
+// SEA_ARENA_LEAN, else python)
+RUN: sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c --certify=python | FileCheck %s --check-prefix=CERT
+CERT: arena-log: {{.*}} steps={{[1-9][0-9]*}}
+CERT: certify: ok checker=python
+RUN: sea-terms %t/lin.terms --rewrite=port --arena-log=%t/c2 --arena-log-input-ref --certify | FileCheck %s --check-prefix=CERTA
+CERTA: certify: ok checker={{lean|python}}
+RUN: %if arena-lean %{ sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c3 --certify=both | FileCheck %s --check-prefix=CERTB %}
+CERTB: certify: ok checker=both
+RUN: not sea-terms %t/lin.terms --rewrite=dag --certify 2>&1 | FileCheck %s --check-prefix=CERTU
+CERTU: --certify needs --arena-log with the terms dumps [terms.usage]
+RUN: not sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c4 --certify=coq 2>&1 | FileCheck %s --check-prefix=CERTV
+CERTV: --certify: auto, lean, python or both, not 'coq' [terms.usage]
 // the rewritten query keeps the verdict
 RUN: sea-terms %t/lin.terms --solve=z3 | grep '^result:' > %t/v0
 RUN: sea-terms %t/r.terms --solve=z3 | grep '^result:' > %t/v1

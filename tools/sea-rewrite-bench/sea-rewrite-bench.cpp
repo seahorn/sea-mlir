@@ -112,7 +112,7 @@ static cl::opt<std::string> arenaTies(
 static cl::opt<std::string> arenaLog(
     "arena-log",
     cl::desc("With --arena: write <prefix>.log, .in.terms, .out.terms and "
-             ".rules.json for utils/arena-check.py"),
+             ".rules.json for utils/arena-certify.py"),
     cl::init(""));
 
 static cl::opt<std::string> arenaDumps(
@@ -230,8 +230,9 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   --arena-no-lookahead: cost every step alone (no follow-ups)
   --arena-ties=id|term|walk: the dag queue's order among nodes of one rank
   --arena-log=<p>: <p>.log, <p>.rules.json and the query files; check with
-    utils/arena-check.py <p>.log --input <p>.in.terms --output
-    <p>.out.terms --rules <p>.rules.json
+    utils/arena-certify.py <p>.log --input <p>.in.terms --output
+    <p>.out.terms --rules <p>.rules.json  (the Lean checker with
+    SEA_ARENA_LEAN, else utils/arena-check.py; same arguments)
   --arena-dumps=terms|smt2|terms,smt2: the query files (default terms): the
     term format (docs/design/ArenaFormat.md: <p>.in.terms at import,
     <p>.out.terms at the end; the checker reads only these) and / or

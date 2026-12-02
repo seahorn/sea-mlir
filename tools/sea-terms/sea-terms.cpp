@@ -27,6 +27,7 @@
 #include "sea/Expr/Smt/Z3.hh"
 #include "sea/Support/AgentGuide.h"
 #include "sea/Support/Diag.h"
+#include "sea/Support/InstallLayout.h"
 #include "sea/Support/Log.h"
 #include "sea/Support/Timer.h"
 #include "sea/Support/Version.h"
@@ -34,9 +35,12 @@
 #include <boost/functional/hash.hpp>
 
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <map>
@@ -71,7 +75,7 @@ static cl::opt<std::string> rewritePolicy(
 static cl::opt<std::string> arenaLog(
     "arena-log",
     cl::desc("With --rewrite: write <prefix>.log, .rules.json, .in.terms and "
-             ".out.terms for utils/arena-check.py (the certificate)"),
+             ".out.terms (the certificate: utils/arena-certify.py)"),
     cl::init(""));
 
 static cl::opt<std::string> arenaDumps(
@@ -84,6 +88,12 @@ static cl::opt<bool> arenaLogInputRef(
     cl::desc("With --arena-log: the log names <prefix>.in.terms and its hash "
              "instead of defining the input"),
     cl::init(false));
+
+static cl::opt<std::string> certify(
+    "certify", cl::ValueOptional,
+    cl::desc("With --arena-log: check the certificate with "
+             "utils/arena-certify.py; =auto (default), lean, python or both"),
+    cl::init(""));
 
 static cl::opt<std::string>
     outTerms("out-terms",
@@ -151,15 +161,17 @@ WHAT: the driver of the arena term format (docs/design/ArenaFormat.md):
   and writes a term file, SMT-LIB, or solves it. A test utility, not
   installed. The converters (SMT-LIB -> Expr, term file -> Expr, Expr ->
   term file / SMT-LIB) are untrusted: the certificate covers only the
-  arena's .in.terms -> .out.terms (utils/arena-check.py).
+  arena's .in.terms -> .out.terms (utils/arena-certify.py: the Lean
+  checker or utils/arena-check.py).
 TYPICAL:
   sea-vc p.mlir --seam --terms > q.terms     # the query sea-vc solves
   sea-terms q.terms --solve=z3 --rlimit=50000000
   sea-terms q.terms --solve=yices --model=m.txt
   sea-terms q.terms --out-smt2=q.smt2 --smt2-dialect=portable
   sea-terms q.terms --rewrite=dag --arena-log=p --out-terms=r.terms
-  python3 utils/arena-check.py p.log --input p.in.terms --output \
+  python3 utils/arena-certify.py p.log --input p.in.terms --output \
     p.out.terms --rules p.rules.json
+  sea-terms q.terms --rewrite=dag --arena-log=p --certify=both
   sea-terms q.smt2 --out-terms=q.terms        # SMT-LIB -> terms (arrays: app)
 INPUT: positional file or - (stdin); --from=auto|terms|smt2 (auto: a term
   file iff its first non-comment line starts with `sea-terms`). The term
@@ -169,7 +181,11 @@ INPUT: positional file or - (stdin); --from=auto|terms|smt2 (auto: a term
 REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   roots (one root); --arena-log=<p> (with --arena-dumps, --arena-log-input-
   ref as in sea-rewrite-bench): <p>.log, .rules.json, .in.terms, .out.terms.
-  The outputs below are of the rewritten query.
+  The outputs below are of the rewritten query. --certify[=auto|lean|
+  python|both]: check the certificate just written with utils/arena-
+  certify.py of this build's source tree (lean: the Lean checker, with
+  SEA_ARENA_LEAN set; python: utils/arena-check.py with the rule file;
+  auto: lean if SEA_ARENA_LEAN is set); rejected -> terms.certify, exit 1.
 OUTPUT FILES: --out-terms=<f> (a fresh import: ids 0.. in post order, so a
   term file read and written again is byte-identical); --out-smt2=<f>
   (--smt2-dialect=z3|portable); --model=<f> (below). - is stdout; then
@@ -189,6 +205,7 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   input: <path> format=terms|smt2 roots=<n>
   rewrite: policy=<p> fired=<n> nodes-before=<n> nodes-after=<n>
   arena-log: <prefix> steps=<n>
+  certify: ok|partial checker=lean|python|both   (--certify)
   out-terms: <path> nodes=<n> roots=<n>
   out-smt2: <path>
   result: sat|unsat|unknown
@@ -198,7 +215,9 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   model: <path> atoms=<n>
 DIAG KINDS: terms.format (malformed term file: <src>:<line>: <what>),
   terms.not-bv (a term outside the Boolean / bit-vector layer), terms.sort,
-  terms.input, terms.usage, terms.write, terms.solve; solver factory kinds
+  terms.input, terms.usage, terms.write, terms.solve, terms.certify
+  (rejected, or the checker did not run), terms.certify-partial (warning:
+  the verdict is partial); solver factory kinds
   with prefix terms. (terms.solver-unavailable, terms.limit-unsupported).
 EXIT: 0 done (any result), 1 usage, input or output error.
 )";
@@ -218,6 +237,61 @@ bool writeOut(StringRef path, StringRef text, StringRef what) {
         return success();
       },
       "terms.write", what));
+}
+
+/// Runs utils/arena-certify.py (this build's source tree) on the files of
+/// --arena-log; \p checker / \p verdict from its lines, \p errors its
+/// error lines. 0, or the exit status after a terms.certify error.
+int runCertify(const char *argv0, StringRef which, std::string &checker,
+               std::string &verdict, std::vector<std::string> &errors) {
+  std::string src = sea::buildSourceTree(sea::mainExecutableRealPath(argv0));
+  std::string script;
+  if (!src.empty())
+    script = std::string(sea::joinClean(src, "utils", "arena-certify.py"));
+  if (script.empty() || !sys::fs::exists(script))
+    return fail("terms.certify",
+                "no utils/arena-certify.py: sea-terms runs from a build "
+                "directory of the source tree");
+  auto python = sys::findProgramByName("python3");
+  if (!python)
+    return fail("terms.certify", "no python3 on PATH");
+  const std::string p = arenaLog;
+  std::vector<std::string> args = {
+      *python,           script,
+      p + ".log",        "--input",
+      p + ".in.terms",   "--output",
+      p + ".out.terms",  "--rules",
+      p + ".rules.json", "--checker=" + which.str()};
+  SmallString<128> outPath;
+  if (sys::fs::createTemporaryFile("sea-terms-certify", "txt", outPath))
+    return fail("terms.certify", "cannot create a temporary file");
+  FileRemover remove(outPath);
+  std::optional<StringRef> redirects[] = {std::nullopt, StringRef(outPath),
+                                          std::nullopt};
+  std::vector<StringRef> argv(args.begin(), args.end());
+  std::string err;
+  int rc =
+      sys::ExecuteAndWait(*python, argv, std::nullopt, redirects, 0, 0, &err);
+  auto buf = MemoryBuffer::getFile(outPath);
+  if (!buf)
+    return fail("terms.certify", "cannot read the checker's output");
+  StringRef text = (*buf)->getBuffer();
+  while (!text.empty()) {
+    auto [line, rest] = text.split('\n');
+    text = rest;
+    if (line.consume_front("checker: "))
+      checker = line.str();
+    else if (line.consume_front("verdict: "))
+      verdict = line.str();
+    else if (line.starts_with("error: ") || line.starts_with("lean.error: "))
+      errors.push_back(line.str());
+  }
+  if (rc < 0 || rc == 2 || verdict.empty())
+    return fail("terms.certify",
+                "arena-certify.py exited " + Twine(rc) +
+                    (err.empty() ? "" : ": " + err) +
+                    " without a verdict (its stderr has the reason)");
+  return 0;
 }
 
 bool isConstant(const Expr &e) {
@@ -295,6 +369,15 @@ int main(int argc, char **argv) {
   if (arenaLogInputRef && !logFiles.terms)
     return fail("terms.usage",
                 "--arena-log-input-ref needs --arena-dumps with terms");
+  const bool doCertify = certify.getNumOccurrences() > 0;
+  std::string certifyChecker = certify.empty() ? "auto" : certify.getValue();
+  if (doCertify &&
+      !llvm::is_contained({"auto", "lean", "python", "both"}, certifyChecker))
+    return fail("terms.usage", "--certify: auto, lean, python or both, not '" +
+                                   certifyChecker + "'");
+  if (doCertify && (arenaLog.empty() || !logFiles.terms))
+    return fail("terms.usage",
+                "--certify needs --arena-log with the terms dumps");
   std::optional<Backend> backend;
   if (!solve.empty()) {
     if (solve == "z3")
@@ -365,6 +448,25 @@ int main(int argc, char **argv) {
           << " nodes-after=" << r.after.nodes << "\n";
     if (!arenaLog.empty())
       lines << "arena-log: " << arenaLog << " steps=" << r.logSteps << "\n";
+    if (doCertify) {
+      std::string checker, verdict;
+      std::vector<std::string> errors;
+      if (int rc =
+              runCertify(argv[0], certifyChecker, checker, verdict, errors))
+        return rc;
+      lines << "certify: " << verdict << " checker=" << checker << "\n";
+      if (verdict == "partial")
+        sea::diag::warn("terms.certify-partial",
+                        "the certificate of " + arenaLog +
+                            " is partial (unbound or unchecked steps)");
+      else if (verdict != "ok") {
+        std::string why;
+        for (const std::string &e : errors)
+          why += "; " + e;
+        return fail("terms.certify",
+                    "the certificate of " + arenaLog + " is " + verdict + why);
+      }
+    }
     roots = {r.out};
   }
 
