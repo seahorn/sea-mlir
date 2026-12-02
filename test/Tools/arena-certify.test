@@ -64,5 +64,16 @@ BOTHBAD: verdict: rejected
 RUN: %if arena-lean %{ not %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=lean --require-proved 2>&1 | FileCheck %s --check-prefix=REQ %}
 REQ: --require-proved is a python option
 
+// differ: the Lean side accepts (fake binaries), Python rejects
+RUN: mkdir -p %t/fakelean
+RUN: echo '#!/bin/sh' > %t/fakelean/sea-arena-elab
+RUN: echo 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then : > "$2"; fi; shift; done' >> %t/fakelean/sea-arena-elab
+RUN: printf '#!/bin/sh\necho "verdict: checked"\n' > %t/fakelean/sea-arena-vcheck
+RUN: chmod +x %t/fakelean/sea-arena-elab %t/fakelean/sea-arena-vcheck
+RUN: not env SEA_ARENA_LEAN=%t/fakelean %{cert} %t/bad.log --input %t/m.in.terms --output %t/m.out.terms --checker=both | FileCheck %s --check-prefix=DIFFER
+DIFFER: python.verdict: rejected
+DIFFER: lean.verdict: checked
+DIFFER: verdict: differ
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

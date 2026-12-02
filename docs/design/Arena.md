@@ -1238,7 +1238,9 @@ Two checkers read the same log and term files:
 
 `utils/arena-certify.py` is the entry point that tools and tests use. It
 takes the arguments of `arena-check.py` (a log, `--input` / `--output`
-or `--unbound`, `--allow-unchecked`, `--rules`) and runs the Lean checker
+or `--unbound`, `--allow-unchecked`, `--rules`; the Lean elaborator
+refuses a step with no class (`elab.unsupported`, exit 2 from the
+wrapper), so `--allow-unchecked` is in practice a Python-only option) and runs the Lean checker
 when the environment variable `SEA_ARENA_LEAN` names the directory of
 its two binaries, else the Python checker; `--checker=lean|python|both`
 picks one (`both`: the two, and the run fails with `verdict: differ`

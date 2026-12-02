@@ -58,8 +58,12 @@ RUN: sea-terms %t/ok.terms --solve=z3 | FileCheck %s --check-prefix=UNSAT
 // --seam) the query is not pure bit-vector: an error naming the operators
 RUN: not sea-vc %S/seam/eraser.mlir --lower --seam --ackermannize=off --terms 2>&1 >/dev/null | FileCheck %s --check-prefix=NOTBV
 RUN: not sea-vc %S/check-ptr-index-memory.mlir --lower --terms 2>&1 >/dev/null | FileCheck %s --check-prefix=NOTBV
+RUN: not sea-vc %S/check-ptr-index-memory.mlir --lower --terms 2>&1 >/dev/null | FileCheck %s --check-prefix=NOSORT
 NOTBV: the query is not pure bit-vector / Boolean: {{.*}}select (app) x{{[0-9]+}}
 NOTBV-SAME: [vc.terms-not-bv]
+// no sort operand is listed after the array constant
+NOSORT: const-array (app) x{{[0-9]+}};
+NOSORT-NOT: of sort
 
 // jsonl: the file is one record of kind terms
 RUN: sea-vc %S/diamond.mlir --program=bug --terms --format=jsonl 2>/dev/null | FileCheck %s --check-prefix=JSONL

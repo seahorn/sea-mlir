@@ -41,7 +41,9 @@ TYPICAL:
       --output ... --checker=both
   arena-certify.py run.log --unbound            # the log alone: partial
 
-OPTIONS passed on: --allow-unchecked LABEL (both checkers); --rules,
+OPTIONS passed on: --allow-unchecked LABEL (both checkers; but the Lean
+  elaborator refuses a step with no class, elab.unsupported, exit 2 from
+  the wrapper, so in practice it is a python-only option); --rules,
   --no-programs (python only: the Lean checker does not replay rule
   programs; its classes are verified, so it needs no rule file: with
   --checker=lean the line `ignored: --rules` says so). --require-proved
@@ -156,8 +158,12 @@ def run_lean(a, d):
             # step its replay refuses): the verdict is that rejection
             lines, verdict = split_verdict(r.stdout)
             if r.returncode == 2 or verdict != "rejected":
+                why = next(
+                    (x.strip() for x in r.stdout.splitlines() if "error:" in x), ""
+                )
                 raise Usage(
-                    "%s exited %d (verdict %s)" % (LEAN_ELAB, r.returncode, verdict)
+                    "%s exited %d (verdict %s)%s"
+                    % (LEAN_ELAB, r.returncode, verdict, ": " + why if why else "")
                 )
             return lines, verdict, time.monotonic() - t0
         cmd = [os.path.join(d, LEAN_VCHECK)]
@@ -168,9 +174,7 @@ def run_lean(a, d):
     secs = time.monotonic() - t0
     lines, verdict = split_verdict(r.stdout)
     if r.returncode == 2 or verdict not in NORMAL:
-        raise Usage(
-            "%s exited %d (verdict %s)" % (LEAN_VCHECK, r.returncode, verdict)
-        )
+        raise Usage("%s exited %d (verdict %s)" % (LEAN_VCHECK, r.returncode, verdict))
     return lines, verdict, secs
 
 
@@ -204,7 +208,9 @@ def main(argv=None):
         if checker == "auto":
             checker = "lean" if d else "python"
         if checker in ("lean", "both") and not d:
-            raise Usage("--checker=%s needs %s (the Lean binaries)" % (checker, LEAN_ENV))
+            raise Usage(
+                "--checker=%s needs %s (the Lean binaries)" % (checker, LEAN_ENV)
+            )
         if checker in ("lean", "both") and a.require_proved:
             raise Usage("--require-proved is a python option (--checker=python)")
         print("checker: %s" % checker)
