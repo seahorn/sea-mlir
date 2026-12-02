@@ -8,7 +8,11 @@
 // allowed, reducible and irreducible), with values: every reachable block
 // defines one i32 from a value of a block that strictly dominates it, and
 // prints one value of a block that dominates it (itself included); some
-// blocks also branch with a dominating value as a block argument. For each
+// blocks also branch with a dominating value as a block argument. On a
+// reducible CFG every loop head has a counter argument (0 on entry, + 1
+// on a feedback edge) and a branch in a loop tests its head's counter
+// against a constant in 1..5, so runs go around loops; elsewhere branches
+// read nondet conditions. For each
 // program, sea::formLcssa must:
 //   - leave a verified program;
 //   - leave loop-closed form, by a check independent of the pass: every
@@ -19,13 +23,13 @@
 //     loop whose conditions do not change runs until it), gives the same
 //     status and the same print lines before and after;
 //   - be deterministic: two runs on two parses print the same program.
-// Then, on reducible CFGs, with the conditions replaced by constants (the
-// interpreter does not look up a site in a context yet), for each such
-// program that halts: sea::unrollProgram (bound 6) must leave a verified
-// loop-free program that runs as the original (a run that halts executes
-// each head fewer than 6 times here: its conditions do not change, so a
-// loop either exits on its first pass or never). Programs that the passes
-// change must occur. Prints `failures: N`.
+// Then, on reducible CFGs, with the nondet conditions replaced by
+// constants (the interpreter does not look up a site in a context yet),
+// for each such program that halts: sea::unrollProgram (bound 6) must
+// leave a verified loop-free program that runs as the original (a
+// counter limit of at most 5 keeps a halting run within 6 executions of
+// each head per entry). Runs that go around a loop must occur. Programs that
+// the passes change must occur. Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
 
@@ -43,7 +47,10 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <functional>
+#include <optional>
 #include <random>
+#include <set>
 #include <string>
 
 using namespace mlir;
@@ -90,21 +97,59 @@ Cfg randomCfg(std::mt19937 &rng) {
   return g;
 }
 
-/// The skeleton (CFG only; block arguments get a constant) to compute
-/// dominance on.
+/// Hooks of the program text: the extra block arguments of a block
+/// (`, %ctr3: i32`), its condition ops (defining `%c<k>`), the ops before
+/// its terminator, and the extra operands of its successor i
+/// (`%x : i32`). Empty hooks give the skeleton's form.
+struct Hooks {
+  std::function<std::string(unsigned)> args = [](unsigned) {
+    return std::string();
+  };
+  std::function<std::string(unsigned)> cond = [](unsigned k) {
+    return "  %c" + std::to_string(k) + " = sea.nondet \"c\" [" +
+           std::to_string(100 + k) + "] : i1\n";
+  };
+  std::function<std::string(unsigned)> tail = [](unsigned) {
+    return std::string();
+  };
+  std::function<std::pair<std::string, std::string>(unsigned, unsigned)> extra =
+      [](unsigned, unsigned) { return std::pair<std::string, std::string>(); };
+};
+
+/// The program text; the skeleton (no values) computes dominance and the
+/// WTO.
 std::string text(const Cfg &g, llvm::function_ref<std::string(unsigned)> body,
-                 llvm::function_ref<std::string(unsigned, unsigned)> arg) {
+                 llvm::function_ref<std::string(unsigned, unsigned)> arg,
+                 const Hooks &h = Hooks()) {
   std::string s = "sea.program @p {\n";
   for (unsigned k = 0; k < g.n; ++k) {
-    if (k)
-      s += "^b" + std::to_string(k) +
-           (g.hasArg[k] ? "(%a" + std::to_string(k) + ": i32)" : "") + ":\n";
+    if (k) {
+      std::string args =
+          (g.hasArg[k] ? "%a" + std::to_string(k) + ": i32" : "");
+      std::string more = h.args(k);
+      if (!args.empty() && !more.empty())
+        args += ", ";
+      args += more;
+      s += "^b" + std::to_string(k) + (args.empty() ? "" : "(" + args + ")") +
+           ":\n";
+    }
     s += body(k);
+    s += h.tail(k);
     auto dest = [&](unsigned i) {
       unsigned t = g.succ[k][i];
       std::string d = "^b" + std::to_string(t);
-      if (g.hasArg[t])
-        d += "(" + arg(k, i) + " : i32)";
+      std::string vals, types;
+      if (g.hasArg[t]) {
+        vals = arg(k, i);
+        types = "i32";
+      }
+      auto [ev, et] = h.extra(k, i);
+      if (!ev.empty()) {
+        vals += (vals.empty() ? "" : ", ") + ev;
+        types += (types.empty() ? "" : ", ") + et;
+      }
+      if (!vals.empty())
+        d += "(" + vals + " : " + types + ")";
       return d;
     };
     if (g.succ[k].empty())
@@ -112,9 +157,8 @@ std::string text(const Cfg &g, llvm::function_ref<std::string(unsigned)> body,
     else if (g.succ[k].size() == 1)
       s += "  sea.br " + dest(0) + "\n";
     else
-      s += "  %c" + std::to_string(k) + " = sea.nondet \"c\" [" +
-           std::to_string(100 + k) + "] : i1\n  sea.cond_br %c" +
-           std::to_string(k) + ", " + dest(0) + ", " + dest(1) + "\n";
+      s += h.cond(k) + "  sea.cond_br %c" + std::to_string(k) + ", " + dest(0) +
+           ", " + dest(1) + "\n";
   }
   return s + "}\n";
 }
@@ -185,7 +229,8 @@ int main() {
   MLIRContext ctx;
   ctx.loadDialect<sea::SeaDialect>();
   std::mt19937 rng(20261202);
-  unsigned programs = 0, changed = 0, joins = 0, exitArgs = 0, unrolled = 0;
+  unsigned programs = 0, changed = 0, joins = 0, exitArgs = 0, unrolled = 0,
+           iterated = 0;
   for (unsigned t = 0; t < 2000; ++t) {
     Cfg g = randomCfg(rng);
     // dominance on the skeleton
@@ -243,7 +288,71 @@ int main() {
       return s;
     };
     auto arg = [&](unsigned k, unsigned) { return pick(avail(k, false)); };
-    std::string src = text(g, body, arg);
+    // loops that iterate: on a reducible CFG every head gets a counter
+    // argument (0 on entry edges, + 1 on feedback edges), and a branch in
+    // a loop tests its innermost head's counter against a constant in
+    // 1..5, so runs take feedback edges a few times and leave
+    Hooks hooks;
+    bool counters = !swto.isIrreducible() && swto.numComponents();
+    std::vector<unsigned> limit(g.n);
+    for (unsigned k = 0; k < g.n; ++k)
+      limit[k] = 1 + rng() % 5;
+    auto headOf = [&](unsigned k) -> std::optional<unsigned> {
+      if (!swto.contains(blocks[k]))
+        return std::nullopt;
+      std::optional<unsigned> c = swto.componentOf(blocks[k]);
+      if (!c)
+        return std::nullopt;
+      Block *h = swto.head(*c);
+      for (unsigned d = 0; d < g.n; ++d)
+        if (blocks[d] == h)
+          return d;
+      return std::nullopt;
+    };
+    if (counters) {
+      hooks.args = [&](unsigned k) {
+        return swto.contains(blocks[k]) && swto.isHead(blocks[k])
+                   ? "%ctr" + std::to_string(k) + ": i32"
+                   : std::string();
+      };
+      hooks.cond = [&, base = hooks.cond](unsigned k) {
+        std::optional<unsigned> h = headOf(k);
+        if (!h)
+          return base(k);
+        std::string ks = std::to_string(k);
+        return "  %t" + ks + " = sea.const " + std::to_string(limit[k]) +
+               " : i32\n  %c" + ks + " = sea.icmp ult, %ctr" +
+               std::to_string(*h) + ", %t" + ks + " : i32\n";
+      };
+      hooks.tail = [&](unsigned k) {
+        std::string s;
+        if (k == 0)
+          s += "  %z0 = sea.const 0 : i32\n  %one0 = sea.const 1 : i32\n";
+        if (!swto.contains(blocks[k]))
+          return s;
+        for (unsigned i = 0; i < g.succ[k].size(); ++i) {
+          Block *t = blocks[g.succ[k][i]];
+          if (swto.isFeedback(blocks[k], t))
+            s += "  %inc" + std::to_string(k) + "_" + std::to_string(i) +
+                 " = sea.add %ctr" + std::to_string(g.succ[k][i]) +
+                 ", %one0 : i32\n";
+        }
+        return s;
+      };
+      hooks.extra = [&](unsigned k, unsigned i) {
+        unsigned tk = g.succ[k][i];
+        Block *t = blocks[tk];
+        if (!swto.contains(t) || !swto.isHead(t))
+          return std::pair<std::string, std::string>();
+        std::string v = "%z0";
+        if (!swto.contains(blocks[k]))
+          v = "%k0"; // an unreachable source: any value
+        else if (swto.isFeedback(blocks[k], t))
+          v = "%inc" + std::to_string(k) + "_" + std::to_string(i);
+        return std::pair<std::string, std::string>(v, "i32");
+      };
+    }
+    std::string src = text(g, body, arg, hooks);
     OwningOpRef<ModuleOp> m = parseSourceString<ModuleOp>(src, &ctx);
     if (!m) {
       llvm::errs() << "FAIL: parse\n" << src;
@@ -309,6 +418,12 @@ int main() {
         continue;
       if (u->loops)
         ++unrolled;
+      // the run went around a loop: some block printed twice
+      std::set<std::string> seen;
+      if (llvm::any_of(orig.prints, [&](const std::string &p) {
+            return !seen.insert(p.substr(0, p.find(' '))).second;
+          }))
+        ++iterated;
       CHECK(succeeded(verify(*fm)),
             "verifier after unroll" << fctxt << printed(*fm));
       CHECK(sea::Wto(fp.getBody()).numComponents() == 0,
@@ -320,9 +435,10 @@ int main() {
   CHECK(changed > 200, "too few programs changed");
   CHECK(joins > 20, "too few join arguments");
   CHECK(unrolled > 200, "too few programs unrolled");
+  CHECK(iterated > 100, "too few unrolled runs that iterate a loop");
   llvm::outs() << "programs: " << programs << "\nchanged: " << changed
                << "\nexit-args: " << exitArgs << "\njoin-args: " << joins
-               << "\nunrolled: " << unrolled << "\nfailures: " << failures
-               << "\n";
+               << "\nunrolled: " << unrolled << "\niterated: " << iterated
+               << "\nfailures: " << failures << "\n";
   return failures != 0;
 }
