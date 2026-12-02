@@ -472,8 +472,8 @@ with the context; a memory site's context is recorded when it executes
 (a havoc layer), not when its cells are read. Objects are named
 `<kind>.<siteKey>` in the run's context, as sea-place-static names the
 copies. Text syntax: `<ctx>` is `[i,j,...]` (ctxText; no spaces in
-output, spaces after commas accepted; `[]` the empty context, the same
-as no context), so `7@[3,0]=v`, and a cell `2@[1]@16=v`; the brackets
+output, spaces after commas accepted; `[]` the empty context: `7@[]=v` holds
+there only; `7=v`, no context, holds in every context, the empty one too), so `7@[3,0]=v`, and a cell `2@[1]@16=v`; the brackets
 tell a context from a cell address. Run reports add `ctx=[3,0]` to
 `nondet:` / `memread:` lines (jsonl field `ctx`), which read back as
 inputs. The fuzzer keys values by (site, context, cell). Replay: sea-vc

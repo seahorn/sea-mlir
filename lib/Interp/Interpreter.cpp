@@ -40,9 +40,8 @@ static std::string cellKeyOf(const APInt &addr, StringRef object) {
 
 const std::string *InputSource::cellText(uint64_t site, SiteCtx ctx,
                                          const std::string &key) const {
-  if (!ctx.empty())
-    if (auto it = cells.find({site, ctxText(ctx), key}); it != cells.end())
-      return &it->second;
+  if (auto it = cells.find({site, ctxText(ctx), key}); it != cells.end())
+    return &it->second;
   if (auto it = cells.find({site, "", key}); it != cells.end())
     return &it->second;
   return nullptr;
@@ -133,9 +132,7 @@ static std::string siteText(uint64_t site, SiteCtx ctx) {
 
 FailureOr<APInt> InputSource::bySite(uint64_t site, SiteCtx ctx, unsigned width,
                                      std::string &origin, std::string &error) {
-  auto it = inputs.end();
-  if (!ctx.empty())
-    it = inputs.find({site, ctxText(ctx)});
+  auto it = inputs.find({site, ctxText(ctx)});
   if (it == inputs.end())
     it = inputs.find({site, ""});
   if (it != inputs.end()) {
