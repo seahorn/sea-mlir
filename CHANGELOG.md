@@ -333,6 +333,9 @@ Each item is described in full in its entry below.
 
 ### Fixes
 
+- Expr type checker: `bvredand` and `bvredor` were typed as their
+  operand's sort (a `bvredor` of a bv8 was bv8); they are bv1, as in
+  SMT-LIB and z3.
 - `bench.py`: the wall-clock kill of a run killed only the parent sea-vc
   and left the running child of `--check-inb`, `--split-asserts` or
   `--unroll-check-cuts` behind, and so did a parent that died on its CPU

@@ -286,6 +286,17 @@ struct Unary : public TypeCheckBase {
   }
 };
 
+/// \return: bv1 (SMT-LIB: bvredand, bvredor reduce to one bit)
+/// Possible types of children: BVSORT
+struct Reduce : public TypeCheckBase {
+  inline Expr inferType(Expr exp, TypeChecker &tc) override {
+    auto bv1Type = [](const Expr &exp, TypeChecker &) {
+      return bv::bvsort(1, exp->efac());
+    };
+    return typeCheck::unary<BVSORT>(exp, tc, bv1Type);
+  }
+};
+
 /// \return: type of children
 /// Possible types of children: BVSORT
 struct Binary : public TypeCheckBase {
@@ -458,8 +469,8 @@ struct Repeat : public TypeCheckBase {
 
 NOP_BASE(BvOp)
 NOP(BNOT, "bvnot", FUNCTIONAL, BvOp, typeCheck::bvType::Unary)
-NOP(BREDAND, "bvredand", FUNCTIONAL, BvOp, typeCheck::bvType::Unary)
-NOP(BREDOR, "bvredor", FUNCTIONAL, BvOp, typeCheck::bvType::Unary)
+NOP(BREDAND, "bvredand", FUNCTIONAL, BvOp, typeCheck::bvType::Reduce)
+NOP(BREDOR, "bvredor", FUNCTIONAL, BvOp, typeCheck::bvType::Reduce)
 NOP(BAND, "bvand", FUNCTIONAL, BvOp, typeCheck::bvType::Nary)
 NOP(BOR, "bvor", FUNCTIONAL, BvOp, typeCheck::bvType::Nary)
 NOP(BXOR, "bvxor", FUNCTIONAL, BvOp, typeCheck::bvType::Nary)

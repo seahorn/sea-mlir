@@ -242,6 +242,11 @@ void testTcWidthsAndErrors() {
   CHECK(!tc.check(bv::zext(x8, 4)), "narrowing zext");
   CHECK(tc.typeOf(bv::sext(x8, 8)) == bvs(E, 8), "sext to the same width");
   CHECK(tc.typeOf(bv::zext(x8, 12)) == bvs(E, 12), "zext");
+  // reductions give bv1 (SMT-LIB), not the operand's sort
+  CHECK(tc.typeOf(mk<BREDOR>(x8)) == bvs(E, 1), "bvredor is bv1");
+  CHECK(tc.typeOf(mk<BREDAND>(x8)) == bvs(E, 1), "bvredand is bv1");
+  CHECK(tc.typeOf(bv::zext(mk<BREDOR>(x8), 8)) == bvs(E, 8), "zext of bvredor");
+  CHECK(!tc.check(mk<BREDOR>(E.b("p"))), "bvredor of a bool");
 
   // one error channel; failures cached and replayed; the culprit is the
   // innermost failure, also when a later query meets it through the cache
