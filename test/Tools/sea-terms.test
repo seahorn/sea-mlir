@@ -4,7 +4,8 @@
 // several); SMT-LIB input converts as sea-rewrite-bench --to-terms does;
 // a rewrite through the driver writes a log the checker accepts; malformed
 // files are rejected with terms.format naming the line, and terms outside
-// the bit-vector layer with terms.not-bv.
+// the bit-vector layer with terms.not-bv. The reader's terms reach every
+// solver backend with the same verdict.
 RUN: rm -rf %t && mkdir -p %t
 RUN: split-file %s %t/in
 
@@ -111,6 +112,57 @@ OTHER: other.terms:2: the sort other is outside the bit-vector layer {{.*}}[term
 // comments and blank lines are allowed anywhere
 RUN: sea-terms %t/in/comments.terms --solve=z3 | FileCheck %s --check-prefix=UNSAT
 UNSAT: result: unsat
+
+// shapes the format admits and the solvers do not: an xor of more than two
+// arguments is its parity (= the nested binary xor), an n-ary operator of
+// one argument is that argument; every backend agrees (unsat)
+DEFINE: %{unsat} = FileCheck %s --check-prefix=UNSAT
+RUN: sea-terms %t/in/xor3.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/xor3.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/xor3.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/xor4.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/xor4.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/xor4.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-xor.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-xor.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-xor.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-and.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-and.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-and.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-or.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-or.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-or.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-bvadd.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-bvadd.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-bvadd.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-bvmul.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-bvmul.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-bvmul.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-bvand.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-bvand.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-bvand.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-bvor.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-bvor.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-bvor.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-bvxor.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-bvxor.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-bvxor.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-concat.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-concat.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-concat.terms --solve=bitwuzla | %{unsat} %}
+// one name, two sorts: refused
+RUN: %{bad} %t/in/twosorts.terms 2>&1 | FileCheck %s --check-prefix=TWOSORTS
+TWOSORTS: twosorts.terms:3: atom 'x' with two sorts {{.*}}[terms.format]
+
+// an output file on stdout: the key: value lines go to stderr
+RUN: sea-terms %t/in/xor3.terms --out-smt2=- 2>%t/stdout-err | %z3 -in | FileCheck %s --check-prefix=PIPE
+PIPE: {{^}}unsat
+RUN: FileCheck %s --check-prefix=PIPE-ERR < %t/stdout-err
+PIPE-ERR: input: {{.*}}xor3.terms format=terms roots=1
+PIPE-ERR: out-smt2: -
+RUN: sea-terms %t/in/multi.terms --out-terms=- 2>/dev/null | diff %t/in/multi.terms -
+RUN: not sea-terms %t/lin.terms --out-terms=- --out-smt2=- 2>&1 | FileCheck %s --check-prefix=U6
+U6: at most one output file on stdout (-) [terms.usage]
 
 // usage
 RUN: not sea-terms %t/lin.terms --arena-log=%t/x 2>&1 | FileCheck %s --check-prefix=U1
@@ -238,6 +290,89 @@ sea-terms 1
 //--- other.terms
 sea-terms 1
 0 atom other "m"
+//--- xor3.terms
+sea-terms 1
+0 atom bool "a"
+1 atom bool "b"
+2 atom bool "c"
+3 xor bool 0 1 2
+4 xor bool 0 1
+5 xor bool 4 2
+6 distinct bool 3 5
+assert 6
+//--- xor4.terms
+sea-terms 1
+0 atom bool "a"
+1 atom bool "b"
+2 atom bool "c"
+3 atom bool "d"
+4 xor bool 0 1 2 3
+5 xor bool 0 1
+6 xor bool 2 3
+7 xor bool 5 6
+8 distinct bool 4 7
+assert 8
+//--- u-xor.terms
+sea-terms 1
+0 atom bool "x"
+1 xor bool 0
+2 distinct bool 1 0
+assert 2
+//--- u-and.terms
+sea-terms 1
+0 atom bool "x"
+1 and bool 0
+2 distinct bool 1 0
+assert 2
+//--- u-or.terms
+sea-terms 1
+0 atom bool "x"
+1 or bool 0
+2 distinct bool 1 0
+assert 2
+//--- u-bvadd.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvadd bv8 0
+2 distinct bool 1 0
+assert 2
+//--- u-bvmul.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvmul bv8 0
+2 distinct bool 1 0
+assert 2
+//--- u-bvand.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvand bv8 0
+2 distinct bool 1 0
+assert 2
+//--- u-bvor.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvor bv8 0
+2 distinct bool 1 0
+assert 2
+//--- u-bvxor.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvxor bv8 0
+2 distinct bool 1 0
+assert 2
+//--- u-concat.terms
+sea-terms 1
+0 atom bv8 "x"
+1 concat bv8 0
+2 distinct bool 1 0
+assert 2
+//--- twosorts.terms
+sea-terms 1
+0 atom bool "x"
+1 atom bv8 "x"
+2 = bool 1 1
+3 and bool 0 2
+assert 3
 //--- license
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

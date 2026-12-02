@@ -172,8 +172,9 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   The outputs below are of the rewritten query.
 OUTPUT FILES: --out-terms=<f> (a fresh import: ids 0.. in post order, so a
   term file read and written again is byte-identical); --out-smt2=<f>
-  (--smt2-dialect=z3|portable). - is stdout (then no other stdout lines
-  should be parsed with it).
+  (--smt2-dialect=z3|portable); --model=<f> (below). - is stdout; then
+  the key: value lines below go to stderr, so stdout is the file alone
+  (sea-terms q.terms --out-smt2=- | z3 -in); one file at most on -.
 SOLVE: --solve=z3|yices|bitwuzla on the (rewritten) roots, the backend's
   default configuration. Limits: --rlimit=N (z3 only; deterministic: use
   it), --timeout=S (any backend), --yices-logic, --yices-param=k=v.
@@ -183,7 +184,7 @@ SOLVE: --solve=z3|yices|bitwuzla on the (rewritten) roots, the backend's
     "<name>" bv<w> <decimal value>
   names quoted as in the term format, lines sorted by name; the names are
   the atoms' (sea-vc --terms: the VC's symbol names).
-OUTPUT (stdout, key: value):
+OUTPUT (stdout, or stderr when an output file is -; key: value):
   tool.version: <v>
   input: <path> format=terms|smt2 roots=<n>
   rewrite: policy=<p> fired=<n> nodes-before=<n> nodes-after=<n>
@@ -264,7 +265,12 @@ int main(int argc, char **argv) {
     sea::printAgentGuide(outs(), agentGuide, argv[0]);
     return 0;
   }
-  outs() << "tool.version: " << sea::versionString() << "\n";
+  // an output file on stdout (-) keeps stdout to itself: the key: value
+  // lines go to stderr (as sea-vc --smt2=-)
+  const bool fileOnStdout =
+      outTerms == "-" || outSmt2 == "-" || modelOut == "-";
+  raw_ostream &lines = fileOnStdout ? errs() : outs();
+  lines << "tool.version: " << sea::versionString() << "\n";
   if (inputFilename.empty())
     return fail("terms.usage", "give an input file (a term file or SMT-LIB)");
 
@@ -310,6 +316,8 @@ int main(int argc, char **argv) {
       backend != Backend::Yices)
     return fail("terms.usage",
                 "--yices-logic and --yices-param need --solve=yices");
+  if ((outTerms == "-") + (outSmt2 == "-") + (modelOut == "-") > 1)
+    return fail("terms.usage", "at most one output file on stdout (-)");
   if (smt2Dialect.getNumOccurrences() && outSmt2.empty())
     return fail("terms.usage", "--smt2-dialect needs --out-smt2");
 
@@ -339,9 +347,9 @@ int main(int argc, char **argv) {
                   "cannot convert " + inputFilename + " to Expr");
     roots.push_back(e);
   }
-  outs() << "input: " << inputFilename
-         << " format=" << (isTerms ? "terms" : "smt2")
-         << " roots=" << roots.size() << "\n";
+  lines << "input: " << inputFilename
+        << " format=" << (isTerms ? "terms" : "smt2")
+        << " roots=" << roots.size() << "\n";
 
   if (!rewritePolicy.empty()) {
     // one root: the arena rewrites one Boolean term (runArena)
@@ -352,11 +360,11 @@ int main(int argc, char **argv) {
     if (!arena::runArena(efac, root, r, logFiles, policy))
       return fail("terms.write",
                   "--arena-log: cannot write the files of " + arenaLog);
-    outs() << "rewrite: policy=" << arena::rw::policyName(policy)
-           << " fired=" << r.stats.fired << " nodes-before=" << r.before.nodes
-           << " nodes-after=" << r.after.nodes << "\n";
+    lines << "rewrite: policy=" << arena::rw::policyName(policy)
+          << " fired=" << r.stats.fired << " nodes-before=" << r.before.nodes
+          << " nodes-after=" << r.after.nodes << "\n";
     if (!arenaLog.empty())
-      outs() << "arena-log: " << arenaLog << " steps=" << r.logSteps << "\n";
+      lines << "arena-log: " << arenaLog << " steps=" << r.logSteps << "\n";
     roots = {r.out};
   }
 
@@ -370,8 +378,8 @@ int main(int argc, char **argv) {
     os.flush();
     if (!writeOut(outTerms, out, "--out-terms"))
       return 1;
-    outs() << "out-terms: " << outTerms << " nodes=" << w.nodes
-           << " roots=" << w.roots << "\n";
+    lines << "out-terms: " << outTerms << " nodes=" << w.nodes
+          << " roots=" << w.roots << "\n";
   }
 
   if (!outSmt2.empty()) {
@@ -387,7 +395,7 @@ int main(int argc, char **argv) {
     os.flush();
     if (!writeOut(outSmt2, out, "--out-smt2"))
       return 1;
-    outs() << "out-smt2: " << outSmt2 << "\n";
+    lines << "out-smt2: " << outSmt2 << "\n";
   }
 
   if (backend) {
@@ -410,24 +418,24 @@ int main(int argc, char **argv) {
     using SR = sea::solver::SolverResult;
     if (res == SR::ERROR)
       return fail("terms.solve", "the solver reported an error");
-    outs() << "result: "
-           << (res == SR::SAT     ? "sat"
-               : res == SR::UNSAT ? "unsat"
-                                  : "unknown")
-           << "\n";
+    lines << "result: "
+          << (res == SR::SAT     ? "sat"
+              : res == SR::UNSAT ? "unsat"
+                                 : "unknown")
+          << "\n";
     if (res == SR::UNKNOWN) {
       std::string why = solver->reason_unknown();
       if (!why.empty())
-        outs() << "solve.reason-unknown: " << why << "\n";
+        lines << "solve.reason-unknown: " << why << "\n";
     }
     if (auto n = solver->rlimit_count())
-      outs() << "solve.rlimit-count: " << *n << "\n";
-    outs() << "solve-time: " << format("%.3f", secs) << "\n";
+      lines << "solve.rlimit-count: " << *n << "\n";
+    lines << "solve-time: " << format("%.3f", secs) << "\n";
     if (!modelOut.empty() && res == SR::SAT) {
       auto model = solver->get_model();
       if (!model)
         return fail("terms.solve", "sat, but the solver gives no model");
-      std::map<std::string, std::string> lines; // by name
+      std::map<std::string, std::string> modelLines; // by name
       for (const Expr &c : constantsOf(roots)) {
         const std::string name = printed(c->first()->first());
         Expr sort = bind::rangeTy(c->first());
@@ -454,14 +462,14 @@ int main(int argc, char **argv) {
                                          printed(sort));
         }
         ls.flush();
-        lines[name] = line;
+        modelLines[name] = line;
       }
       std::string out = "sea-terms-model 1\n";
-      for (const auto &[n, l] : lines)
+      for (const auto &[n, l] : modelLines)
         out += l + "\n";
       if (!writeOut(modelOut, out, "--model"))
         return 1;
-      outs() << "model: " << modelOut << " atoms=" << lines.size() << "\n";
+      lines << "model: " << modelOut << " atoms=" << modelLines.size() << "\n";
     }
   }
   return 0;

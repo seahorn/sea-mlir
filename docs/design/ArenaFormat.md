@@ -462,7 +462,8 @@ differences from `--smt2`:
   (`bvumul_noovfl`, `bvsmul_noovfl`, `bvsmul_noudfl`) and `bvredor` /
   `bvredand`, are written in the exact portable form of
   `--smt2-dialect=portable` (`Smt2Dialect.hh`); each one is named on stderr
-  as `terms.expanded: <name>`.
+  as `terms.expanded: <name>`. This is a decision, not a gap: the format
+  gets no rows for them.
 - The query must be pure bit-vector / Boolean: a node that would be an
   `app` or of sort `other` stops the run with the error
   `vc.terms-not-bv`, which lists them (`select (app) x2; store (app)
@@ -480,6 +481,8 @@ certificate, checked by `arena-check.py` as above), and writes it
 (`--out-terms`, `--out-smt2` with `--smt2-dialect`) or solves it
 (`--solve=z3|yices|bitwuzla`, `--rlimit` for z3, `--timeout`, `--model`).
 `sea-terms --agent` lists the flags, the output lines and the model file.
+When one output file is `-` (stdout), the `key: value` lines go to stderr,
+so `sea-terms q.terms --out-smt2=- | z3 -in` works.
 
 `--out-terms` writes a fresh import of the query: ids 0, 1, ... in the
 writer's post order. A file written so, read and written again, is
@@ -489,3 +492,16 @@ term. The reader refuses `app` and `other` (`terms.not-bv`): a foreign
 operator is only a name in the format, and the reader does not guess an
 Expr operator for it. A rewrite runs on the conjunction of the file's
 roots, one root, as `runArena` takes it.
+
+The reader changes two shapes that the format admits and the solver
+backends do not take: an `and`, `or`, `xor`, `bvadd`, `bvmul`, `bvand`,
+`bvor`, `bvxor` or `concat` of one argument is that argument, and an
+`xor` of more than two arguments is the left fold of binary `xor` (its
+parity). Such a file, read and written again, is the same term but not
+the same text.
+
+Limitation of the reader: an atom name has one sort per file. A file with
+`atom bool "x"` and `atom bv8 "x"` (two atoms in the format, as the
+checker reads it) is refused with `terms.format` ("atom 'x' with two
+sorts"): Expr names a constant by its name, and two constants of one name
+would print alike in SMT-LIB. `sea-vc --terms` never writes such a file.

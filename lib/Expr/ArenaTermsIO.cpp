@@ -64,8 +64,13 @@ bool writeExprTerms(llvm::raw_ostream &os, ExprFactory &efac,
         what += A.args(n).empty() ? " (a foreign constant)" : " (app)";
       } else if (!s.known() || !(s.isBool() || s.isBv())) {
         std::ostringstream ts;
-        if (Expr o = B.origin(n))
-          ts << *tc.typeOf(o);
+        if (Expr o = B.origin(n)) {
+          Expr ty = tc.typeOf(o);
+          // a sort operand (a const-array's index sort): its user is listed
+          if (isOp<op::TYPE_TY>(ty))
+            continue;
+          ts << *ty;
+        }
         // the printed sort on one line
         std::string sortText;
         for (char c : ts.str())
@@ -244,9 +249,36 @@ Expr nary(ExprFactory &f, llvm::ArrayRef<Expr> k) {
   return f.mkNary(T(), k.begin(), k.end());
 }
 
-/// The Expr of op(args), as ExprBridge::rebuild builds it.
+/// The Expr of op(args), as ExprBridge::rebuild builds it, except for the
+/// shapes the format admits and the solver marshallers do not: an n-ary
+/// operator of one argument is that argument, and xor of more than two
+/// arguments is the left fold of binary xor (parity; Expr's XOR is binary
+/// in ExprToZ). bvxor and the other bit-vector operators stay n-ary: the
+/// marshallers chain them.
 Expr build(ExprFactory &f, Op op, Sort s, uint64_t hi, uint64_t lo,
            llvm::ArrayRef<Expr> k) {
+  switch (op) {
+  case Op::And:
+  case Op::Or:
+  case Op::Xor:
+  case Op::BAdd:
+  case Op::BMul:
+  case Op::BAnd:
+  case Op::BOr:
+  case Op::BXor:
+  case Op::Concat:
+    if (k.size() == 1)
+      return k[0];
+    break;
+  default:
+    break;
+  }
+  if (op == Op::Xor && k.size() > 2) {
+    Expr acc = k[0];
+    for (const Expr &x : k.drop_front())
+      acc = f.mkBin(op::XOR(), acc, x);
+    return acc;
+  }
   switch (op) {
   case Op::True:
     return f.mkTerm(op::TRUE());
@@ -434,6 +466,9 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
     Sort s;
   };
   std::unordered_map<uint64_t, Node> nodes;
+  // the sort of each atom name: Expr names a constant by its name, so one
+  // name of two sorts would be two constants that print alike (refused)
+  std::unordered_map<std::string, Sort> atomSorts;
   bool header = false;
   std::vector<Token> t;
   std::string why;
@@ -500,6 +535,11 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
     if (opw == "atom") {
       if (t.size() != 4 || !t[3].quoted)
         return fail("terms.format", "atom needs a quoted name and no argument");
+      auto [as, fresh] = atomSorts.emplace(t[3].text, s);
+      if (!fresh && as->second != s)
+        return fail("terms.format", "atom '" + t[3].text +
+                                        "' with two sorts (this reader "
+                                        "needs one sort per name)");
       Expr name = mkTerm<std::string>(t[3].text, efac);
       Expr e =
           s.isBool() ? bind::boolConst(name) : op::bv::bvConst(name, s.width());
