@@ -54,6 +54,7 @@
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
 #include "sea/Transforms/Unroll.h"
+#include "sea/Transforms/UnrollLoops.h"
 
 #include "mlir/Pass/PassManager.h"
 #include "sea/VC/FoldTopEqs.h"
@@ -144,6 +145,35 @@ static cl::opt<unsigned> unrollBound(
         "--unroll-check-cuts checks it. No default: a program with a loop "
         "needs it"),
     cl::value_desc("k"), cl::init(0));
+
+static cl::list<std::string> unrollAt(
+    "unroll-at",
+    cl::desc("With --unroll: the bound of one loop, <head id>=<k> "
+             "(repeatable; the head id the cuts report, unroll-bound-reached: "
+             "head=<id>): k head executions per context of that loop, "
+             "inside an outer loop per outer iteration; other loops use "
+             "--unroll. An id that heads no loop is error "
+             "unroll.unknown-head, naming the heads"),
+    cl::value_desc("head=k"));
+
+static cl::opt<std::string> unrollBoundsFile(
+    "unroll-bounds",
+    cl::desc("With --unroll: per-loop bounds from a loops file "
+             "(docs/reference/loops-file.md; what --unroll-loops-out "
+             "writes, or a subset: {\"programs\": {<name>: {\"loops\": "
+             "[{\"head\", \"bound\"}]}}}); --unroll-at overrides it, "
+             "--unroll is the bound of the loops neither names. An unknown "
+             "program or head is an error"),
+    cl::value_desc("file"));
+
+static cl::opt<std::string> unrollLoopsOut(
+    "unroll-loops-out",
+    cl::desc("Write the loops file (docs/reference/loops-file.md): each "
+             "selected program's loops as a tree (head id, location, depth, "
+             "exits, children) with the bound each gets (null without "
+             "--unroll); after --unroll-check-cuts, rewritten with the "
+             "reached cuts per loop"),
+    cl::value_desc("file"));
 
 static cl::list<std::string> cutQueryArgs(
     "x-cut-query-arg", cl::Hidden,
@@ -2673,7 +2703,20 @@ INPUT FORM (checked; anything else is an error, never approximated):
   --smt2, --split*. An asserted sea.box.all is dropped from the cut query
   (it has no assume form; assuming less is sound). An irreducible CFG is
   error unroll.irreducible.
-  Line: unroll: bound=<k> copies=<n> cuts=<m> loops=<l>. A sat replays
+  Per-loop bounds: --unroll-at=<head id>=<k> (repeatable; the id of
+  unroll-bound-reached: head=) and --unroll-bounds=<file> (the loops file,
+  docs/reference/loops-file.md: {"programs": {<name>: {"loops": [{"head",
+  "bound"}]}}}, children nested); the command line wins over the file,
+  --unroll is the bound of the loops neither names (required). Inside an
+  outer loop a bound is per outer iteration. An unknown head is error
+  unroll.unknown-head (naming the heads), an unknown program or a bad file
+  unroll.bounds-file. --unroll-loops-out=<file> writes the loops file: each
+  loop's head id, location, depth, exits, children and bound; after
+  --unroll-check-cuts again, with the reached cuts per loop: raise the
+  bounds of the loops with reached cuts and pass it back with
+  --unroll-bounds.
+  Line: unroll: bound=<k> copies=<n> cuts=<m> loops=<l> [at=<head>:<k>,...]
+  (at=: the per-loop bounds, only when given). A sat replays
   with one value per (site, context); --replay-original runs the program
   with its loops, the interpreter giving each site the context sea-unroll
   gives its copy. docs/design/Unroll.md.
@@ -4465,12 +4508,15 @@ OUTPUT (stdout, `key: value` lines):
                                   or a memmove length that is not a
                                   constant multiple of it); not
                                   discharged)
-  assume.unroll-bound: cuts=<m> bound=<k>   (m > 0: --unroll=k left m cut
+  assume.unroll-bound: cuts=<m> bound=<k> [at=<head>:<k>,...]
+                                  (m > 0: --unroll=k left m cut
                                   blocks, counted as sea-unroll made them,
                                   before the lowering's folds: an unsat
                                   holds only for executions in which every
                                   loop head runs at most k times per
-                                  context; it may be vacuous when every
+                                  context (at=: the loops with a bound of
+                                  their own, --unroll-at /
+                                  --unroll-bounds); it may be vacuous when every
                                   execution reaches a cut. Read from the
                                   program's sea.unroll attribute, so a
                                   dumped unrolled program reports it too;
@@ -6078,6 +6124,64 @@ int main(int argc, char **argv) {
   SmallVector<sea::UnrollCut> cutList;
   std::vector<std::string> cutArgs, cutLateArgs;
   bool cutCheckDue = false; // the query was unsat: run the cut check
+  // --unroll-loops-out: the selected programs' loops, before the unrolling
+  // (and, after the cut check, its answer); cutProgram: the program the
+  // cut check runs on
+  json::Object loopsPrograms;
+  std::string cutProgram;
+  sea::ReachedCuts cutAnswer;
+  auto writeLoops = [&]() {
+    json::Value file = sea::loopsFile(loopsPrograms);
+    return sea::writeFileAtomic(
+        unrollLoopsOut,
+        [&](raw_ostream &os) {
+          os << llvm::formatv("{0:2}", file) << "\n";
+          return success();
+        },
+        "unroll.loops-out", "--unroll-loops-out");
+  };
+  // per-loop bounds: --unroll-bounds (by program), then --unroll-at
+  std::map<std::string, sea::UnrollHeadBounds> fileBounds;
+  sea::UnrollHeadBounds cliBounds;
+  if (unrollBound.getNumOccurrences()) {
+    if (!unrollBoundsFile.empty()) {
+      if (failed(sea::readUnrollBounds(unrollBoundsFile, fileBounds)))
+        return 1;
+      for (const auto &[name, b] : fileBounds) {
+        bool found = false;
+        std::string known;
+        for (auto p : module->getOps<sea::ProgramOp>()) {
+          found |= p.getSymName() == name;
+          known += (known.empty() ? "" : ", ") + p.getSymName().str();
+        }
+        if (!found) {
+          sea::diag::error("unroll.bounds-file",
+                           "--unroll-bounds '" + unrollBoundsFile +
+                               "': no program '" + name +
+                               "' in the input; its programs are: " + known);
+          return 1;
+        }
+      }
+    }
+    for (const std::string &t : unrollAt)
+      if (failed(sea::parseUnrollAt(t, "--unroll-at", cliBounds)))
+        return 1;
+  }
+  if (!unrollLoopsOut.empty()) {
+    for (auto p : module->getOps<sea::ProgramOp>())
+      if ((programName.empty() || p.getSymName() == programName) &&
+          !p.getBody().empty()) {
+        sea::UnrollHeadBounds at = fileBounds[p.getSymName().str()];
+        for (const auto &[h, k] : cliBounds)
+          at[h] = k;
+        std::optional<unsigned> k;
+        if (unrollBound.getNumOccurrences())
+          k = unrollBound;
+        loopsPrograms[p.getSymName()] = sea::loopsOf(p, k, at);
+      }
+    if (failed(writeLoops()))
+      return 1;
+  }
   if (unrollBound.getNumOccurrences()) {
     if (!lower)
       return fail("--unroll needs --lower (the unrolled program is not in "
@@ -6099,16 +6203,22 @@ int main(int argc, char **argv) {
          reachKind != sea::ReachKind::Off || !splitBool.empty() ||
          !splitLeaves.empty() || splitAuto || splitCandidatesOpt))
       return fail(kCutJobsRefused);
-    PassManager pm(&context, sea::ProgramOp::getOperationName());
-    pm.addPass(sea::createLcssaPass());
-    pm.addPass(sea::createUnrollPass(unrollBound));
-    if (failed(configurePM(pm)))
-      return 1;
-    // --program: only the selected program (the others are not verified)
-    for (auto p : module->getOps<sea::ProgramOp>())
-      if ((programName.empty() || p.getSymName() == programName) &&
-          failed(pm.run(p)))
+    // --program: only the selected program (the others are not verified);
+    // each program its own bounds: the file's, then the command line's
+    for (auto p : module->getOps<sea::ProgramOp>()) {
+      if (!programName.empty() && p.getSymName() != programName)
+        continue;
+      sea::UnrollHeadBounds at = fileBounds[p.getSymName().str()];
+      for (const auto &[h, k] : cliBounds)
+        at[h] = k;
+      PassManager pm(&context, sea::ProgramOp::getOperationName());
+      pm.addPass(sea::createLcssaPass());
+      pm.addPass(sea::createUnrollPass(unrollBound, at));
+      if (failed(configurePM(pm)))
         return 1;
+      if (failed(pm.run(p)))
+        return 1;
+    }
     // --unroll-check-cuts: the cut query of the selected program, made
     // now, from the program as sea-unroll left it (its cut blocks' names
     // do not survive the lowering; Unroll.md, "The cut")
@@ -6117,6 +6227,7 @@ int main(int argc, char **argv) {
       for (auto p : module->getOps<sea::ProgramOp>())
         if (programName.empty() || p.getSymName() == programName) {
           cutModule->push_back(p->clone());
+          cutProgram = p.getSymName().str();
           break;
         }
       for (auto p : cutModule->getOps<sea::ProgramOp>()) {
@@ -6154,6 +6265,9 @@ int main(int argc, char **argv) {
     }
   } else if (unrollCheckCuts) {
     return fail("--unroll-check-cuts needs --unroll");
+  } else if (!unrollAt.empty() || !unrollBoundsFile.empty()) {
+    return fail("--unroll-at and --unroll-bounds need --unroll (the bound of "
+                "the loops they do not name; there is no default)");
   }
   // seaimp has no runtime semantics: --lower lowers it first, before
   // anything reads the program (the copies kept for replay must be sea);
@@ -6773,9 +6887,12 @@ int main(int argc, char **argv) {
   // read from the program (sea-unroll's attribute), not from the flag: a
   // dumped unrolled program run without --unroll rests on its cuts too
   uint64_t unrollCuts = 0, unrollK = 0;
+  // per-loop bounds (--unroll-at): `<head>:<k>,...`, empty without
+  std::string unrollAtText;
   if (std::optional<sea::UnrollBoundOf> u = sea::unrollBoundOf(program)) {
     unrollCuts = u->cuts;
     unrollK = u->bound;
+    unrollAtText = sea::unrollAtText(u->at);
   }
   if (unrollBound.getNumOccurrences()) {
     sea::stats::Line &l =
@@ -6785,6 +6902,8 @@ int main(int argc, char **argv) {
       auto i = d ? d.getAs<IntegerAttr>(key) : IntegerAttr();
       l.kv(key, i ? i.getInt() : 0);
     }
+    if (!unrollAtText.empty())
+      l.kv("at", unrollAtText);
   }
   if (auto d =
           program->getAttrOfType<DictionaryAttr>(sea::kRangeFoldStatsAttr)) {
@@ -7807,7 +7926,8 @@ int main(int argc, char **argv) {
     auto unrollBoundComment = [&](raw_ostream &os) {
       if (unrollCuts)
         os << "; sea.assume unroll-bound cuts=" << unrollCuts
-           << " bound=" << unrollK << "\n";
+           << " bound=" << unrollK
+           << (unrollAtText.empty() ? "" : " at=" + unrollAtText) << "\n";
     };
     auto vcLines = [&](sea::stats::Report &r) {
       using sea::stats::Brunch;
@@ -9216,6 +9336,8 @@ int main(int argc, char **argv) {
       if (unrollCuts && !unrollCheckCuts) {
         vcAssumes.site(Name::UnrollBound, "cuts", unrollCuts);
         vcAssumes.site(Name::UnrollBound, "bound", unrollK);
+        if (!unrollAtText.empty())
+          vcAssumes.site(Name::UnrollBound, "at", unrollAtText);
       }
       // the premises of --seam: the rewrites that rest on each (0: the
       // answer does not), always shown when they are on
@@ -11563,7 +11685,15 @@ int main(int argc, char **argv) {
     job.query = *cutModule;
     job.cuts = cutList;
     job.emitResult = [](StringRef v, int status) { printResultNow(v, status); };
+    job.answer = &cutAnswer;
     rc = sea::cutcheck::run(job, *gOut);
+    // --unroll-loops-out: the reached cuts, per loop
+    if (!unrollLoopsOut.empty())
+      if (json::Object *o = loopsPrograms.getObject(cutProgram)) {
+        sea::addReachedCuts(*o, cutAnswer);
+        if (failed(writeLoops()) && !rc)
+          rc = 1;
+      }
   }
   // the run's one result line, now that no check can change its status
   settleResult(rc);

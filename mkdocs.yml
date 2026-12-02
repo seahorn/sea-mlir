@@ -118,6 +118,7 @@ nav:
       - The seaimp dialect: reference/seaimp.md
       - Command line: reference/cli.md
       - Output formats and exit codes: reference/output-formats.md
+      - The loops file: reference/loops-file.md
       - Logging: reference/logging.md
       - Fuzzing: reference/fuzzing.md
       - Counterexample notation: reference/print.md

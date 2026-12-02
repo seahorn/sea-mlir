@@ -6,6 +6,8 @@
 // RUN: FileCheck %s --check-prefix=BEHIND3 < %t.behind3
 // RUN: bash -c 'sea-vc --lower --unroll=4 --unroll-check-cuts --program=behind %s > %t.behind4 2>&1; test $? -eq 9'
 // RUN: FileCheck %s --check-prefix=BEHIND4 < %t.behind4
+// RUN: bash -c 'sea-vc --lower --unroll=3 --unroll-at=1=4 --unroll-check-cuts --program=behind %s > %t.behindat 2>&1; test $? -eq 9'
+// RUN: FileCheck %s --check-prefix=BEHINDAT < %t.behindat
 // RUN: bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=one_of_two %s > %t.one 2>&1; test $? -eq 9'
 // RUN: FileCheck %s --check-prefix=ONE < %t.one
 // RUN: bash -c 'sea-vc --lower --seam --unroll=3 --unroll-check-cuts --program=two_loops %s > %t.relay 2>&1; test $? -eq 9'
@@ -99,6 +101,11 @@ sea.program @nested {
 // BEHIND4-NOT: unroll-bound-reached: head=1
 // BEHIND4: unroll-bound-reached: head=5 ctx=[4]
 // BEHIND4: unroll-cuts: reached cuts=2 reached=1
+// Raising only the first loop's bound (--unroll-at) does the same, the
+// second loop at its own bound 3.
+// BEHINDAT-NOT: unroll-bound-reached: head=1
+// BEHINDAT: unroll-bound-reached: head=5 ctx=[3]
+// BEHINDAT: unroll-cuts: reached cuts=2 reached=1
 sea.program @behind {
   %z = sea.const 0 : i32
   %one = sea.const 1 : i32

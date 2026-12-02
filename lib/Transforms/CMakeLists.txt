@@ -41,6 +41,7 @@ add_mlir_library(SeaTransforms
   PrintWto.cpp
   Lcssa.cpp
   Unroll.cpp
+  UnrollLoops.cpp
 
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/sea/Transforms

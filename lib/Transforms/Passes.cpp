@@ -142,6 +142,7 @@
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
 #include "sea/Transforms/Unroll.h"
+#include "sea/Transforms/UnrollLoops.h"
 
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
@@ -368,6 +369,7 @@ void registerPasses() {
   registerPass([] { return createLcssaPass(); });
   registerPass([] { return createUnrollPass(); });
   registerPass([] { return createUnrollCutQueryPass(); });
+  registerPass([] { return createDumpLoopsPass(); });
   PassPipelineRegistration<VCLowerOptions>(
       "sea-vc-lower",
       "The lowering sea-vc --lower runs on a placed program (abstract "

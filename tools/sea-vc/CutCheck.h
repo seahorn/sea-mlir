@@ -36,6 +36,7 @@
 #include "sea/Support/Output.h"
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/Unroll.h"
+#include "sea/Transforms/UnrollLoops.h"
 
 #include "OptionTokens.h"
 
@@ -65,6 +66,9 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
                          std::vector<std::string> &out) {
   static const llvm::StringSet<> dropped = {
       "unroll",
+      "unroll-at",
+      "unroll-bounds",
+      "unroll-loops-out",
       "unroll-check-cuts",
       "x-cut-query-arg",
       "x-cut-query-from-round",
@@ -104,6 +108,8 @@ struct Job {
   /// the cut query (one program) and its cuts, by index
   mlir::ModuleOp query;
   llvm::ArrayRef<UnrollCut> cuts;
+  /// if set: the answer, for the loops file (--unroll-loops-out)
+  ReachedCuts *answer = nullptr;
   /// prints the run's `result:` with a status (sea-vc's printResultNow)
   std::function<void(llvm::StringRef, int)> emitResult;
 };
@@ -290,6 +296,13 @@ inline int run(const Job &job, out::Emitter &out) {
     }
     out.emit(rec);
     out.flush();
+    if (job.answer) {
+      job.answer->status = st.str();
+      job.answer->complete = incomplete.empty();
+      job.answer->cuts.clear();
+      for (unsigned i : reached)
+        job.answer->cuts.push_back(job.cuts[i]);
+    }
     job.emitResult(code == 0 ? "unsat" : "unknown", code);
     return code;
   };

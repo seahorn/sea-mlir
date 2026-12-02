@@ -15,11 +15,33 @@
 
 #include "mlir/Pass/Pass.h"
 
+#include <map>
+#include <string>
+
 namespace sea {
 
+/// Per-loop bounds (Unroll.md decision 2): head id (the id the cuts
+/// report) -> head executions per context of that loop; a loop not named
+/// uses the program's bound. Ordered by id, so every report of them is
+/// deterministic.
+using UnrollHeadBounds = std::map<std::string, unsigned>;
+
+/// `<head>:<k>,...` in id order (the `at=` field of the unroll: line and
+/// of assume.unroll-bound); empty for no override.
+std::string unrollAtText(const UnrollHeadBounds &at);
+
+/// Parses one `<head>=<k>` (sea-unroll's `at`, sea-vc --unroll-at): the
+/// head is everything before the last `=`, k a positive integer. Fails
+/// (unroll.bound) naming \p what.
+mlir::LogicalResult parseUnrollAt(llvm::StringRef text, llvm::StringRef what,
+                                  UnrollHeadBounds &at);
+
 struct UnrollCounts {
-  /// the bound (head executions per component and context)
+  /// the bound (head executions per component and context), of every
+  /// loop without an entry in `at`
   uint64_t bound = 0;
+  /// the per-loop bounds applied (every key is a head of the program)
+  UnrollHeadBounds at;
   /// block copies made (the copies of top-level blocks included)
   uint64_t copies = 0;
   /// cut blocks: one per head copy that would exist at index `bound`
@@ -29,16 +51,22 @@ struct UnrollCounts {
 };
 
 /// Unrolls `program` (reducible, in loop-closed form: sea-lcssa) to
-/// `bound` head executions per component and context. A program without
-/// a loop is unchanged (loops = 0). Errors: unroll.bound (bound 0),
+/// `bound` head executions per component and context, `at[h]` for the
+/// component headed by h (inside an outer loop: per outer iteration, as
+/// the bound is). A program without a loop is unchanged (loops = 0).
+/// Errors: unroll.bound (bound 0, or an override of 0),
+/// unroll.unknown-head (an `at` key that heads no loop of the program,
+/// naming the heads),
 /// unroll.irreducible (naming a block of the cycle), unroll.not-lcssa,
 /// unroll.site-context (a site already has a context),
 /// unroll.block-ids (some blocks have ids and some not, or two heads share
 /// one).
-mlir::FailureOr<UnrollCounts> unrollProgram(ProgramOp program, unsigned bound);
+mlir::FailureOr<UnrollCounts> unrollProgram(ProgramOp program, unsigned bound,
+                                            const UnrollHeadBounds &at = {});
 
 std::unique_ptr<mlir::Pass> createUnrollPass();
-std::unique_ptr<mlir::Pass> createUnrollPass(unsigned bound);
+std::unique_ptr<mlir::Pass> createUnrollPass(unsigned bound,
+                                             UnrollHeadBounds at = {});
 
 /// On the terminator of a block copy with a non-empty context: the
 /// context (an ArrayAttr of i64, outermost first). With the block's ids
@@ -49,7 +77,8 @@ inline constexpr llvm::StringLiteral kBlockCtxAttr = "sea.block_ctx";
 /// last index the bound>}, for the cut check (Unroll.md step 5).
 inline constexpr llvm::StringLiteral kUnrollCutAttr = "sea.unroll_cut";
 /// On the sea.program after sea-unroll, when it had a loop: a dictionary
-/// of i64 attributes bound, copies, cuts, loops.
+/// of i64 attributes bound, copies, cuts, loops, and `at`, a dictionary
+/// head id -> i64 bound, when some loop has a bound of its own.
 inline constexpr llvm::StringLiteral kUnrollStatsAttr = "sea.unroll";
 
 /// The bound and the cuts sea-unroll recorded on `program`
@@ -59,6 +88,7 @@ inline constexpr llvm::StringLiteral kUnrollStatsAttr = "sea.unroll";
 /// assumption unroll-bound (docs/agents/rules.md).
 struct UnrollBoundOf {
   uint64_t bound = 0, cuts = 0;
+  UnrollHeadBounds at;
 };
 inline std::optional<UnrollBoundOf> unrollBoundOf(ProgramOp program) {
   auto d = program->getAttrOfType<mlir::DictionaryAttr>(kUnrollStatsAttr);
@@ -69,6 +99,10 @@ inline std::optional<UnrollBoundOf> unrollBoundOf(ProgramOp program) {
     u.bound = b.getInt();
   if (auto c = d.getAs<mlir::IntegerAttr>("cuts"))
     u.cuts = c.getInt();
+  if (auto at = d.getAs<mlir::DictionaryAttr>("at"))
+    for (mlir::NamedAttribute a : at)
+      if (auto k = llvm::dyn_cast<mlir::IntegerAttr>(a.getValue()))
+        u.at[a.getName().str()] = k.getInt();
   return u;
 }
 

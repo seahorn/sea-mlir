@@ -96,8 +96,8 @@ struct Copy {
 
 class Unroller {
 public:
-  Unroller(ProgramOp program, unsigned bound)
-      : program(program), region(program.getBody()), bound(bound),
+  Unroller(ProgramOp program, unsigned bound, const UnrollHeadBounds &at)
+      : program(program), region(program.getBody()), bound(bound), at(at),
         builder(program.getContext()) {}
 
   FailureOr<UnrollCounts> run();
@@ -125,10 +125,19 @@ private:
   FailureOr<Value> valueIn(Copy &copy, Value w);
   LogicalResult process(Copy &copy);
   LogicalResult checkInput();
+  LogicalResult checkHeads(const llvm::StringMap<Block *> &heads);
+
+  /// the bound of the loop headed by `head`
+  unsigned boundOf(Block *head) {
+    auto it = headBounds.find(head);
+    return it == headBounds.end() ? bound : it->second;
+  }
 
   ProgramOp program;
   Region &region;
   unsigned bound;
+  const UnrollHeadBounds &at;
+  llvm::DenseMap<Block *, unsigned> headBounds;
   OpBuilder builder;
   std::unique_ptr<Wto> wto;
   std::vector<std::unique_ptr<Copy>> copies;
@@ -236,7 +245,7 @@ LogicalResult Unroller::process(Copy &copy) {
     SmallVector<int64_t, 4> idx(copy.idx);
     idx.resize(idx.size() - edge.exits.size());
     if (edge.feedback) {
-      if (++idx.back() >= int64_t(bound)) {
+      if (++idx.back() >= int64_t(boundOf(v))) {
         term->setSuccessor(getCut(v, idx), i);
         continue;
       }
@@ -300,6 +309,31 @@ LogicalResult Unroller::checkInput() {
       return failure();
     }
   }
+  if (failed(checkHeads(heads)))
+    return failure();
+  for (const auto &[id, k] : at)
+    headBounds[heads.lookup(id)] = k;
+  return success();
+}
+
+LogicalResult Unroller::checkHeads(const llvm::StringMap<Block *> &heads) {
+  for (const auto &[id, k] : at) {
+    if (heads.contains(id))
+      continue;
+    std::vector<std::string> ids;
+    for (const auto &h : heads)
+      ids.push_back(h.getKey().str());
+    llvm::sort(ids);
+    std::string known;
+    for (const std::string &h : ids)
+      known += (known.empty() ? "" : ", ") + h;
+    diag::error("unroll.unknown-head",
+                "sea-unroll: no loop of the program has the head id '" + id +
+                    "' (a per-loop bound); the loop heads are: " +
+                    (known.empty() ? std::string("none") : known),
+                program.getLoc());
+    return failure();
+  }
   return success();
 }
 
@@ -312,10 +346,23 @@ FailureOr<UnrollCounts> Unroller::run() {
                 program.getLoc());
     return failure();
   }
+  for (const auto &[id, k] : at)
+    if (k == 0) {
+      diag::error("unroll.bound",
+                  "sea-unroll: the bound of the loop headed by '" + id +
+                      "' must be at least 1",
+                  program.getLoc());
+      return failure();
+    }
   wto = std::make_unique<Wto>(region);
   n.loops = wto->numComponents();
-  if (!n.loops)
+  if (!n.loops) {
+    // a per-loop bound names a head: none here
+    if (failed(checkHeads({})))
+      return failure();
     return n;
+  }
+  n.at = at;
   if (failed(checkInput()))
     return failure();
 
@@ -347,8 +394,12 @@ public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(UnrollPass)
 
   UnrollPass() = default;
-  UnrollPass(const UnrollPass &other) : PassWrapper(other) {}
-  explicit UnrollPass(unsigned k) { bound = k; }
+  UnrollPass(const UnrollPass &other) : PassWrapper(other) {
+    given = other.given;
+  }
+  UnrollPass(unsigned k, UnrollHeadBounds a) : given(std::move(a)) {
+    bound = k;
+  }
 
   StringRef getArgument() const final { return "sea-unroll"; }
   StringRef getDescription() const final {
@@ -360,10 +411,18 @@ public:
                          llvm::cl::desc("head executions per loop and "
                                         "context (required, >= 1)"),
                          llvm::cl::init(0)};
+  ListOption<std::string> atOpt{
+      *this, "at",
+      llvm::cl::desc("per-loop bounds, `<head id>=<k>` each (the head id "
+                     "the cuts report); other loops use `bound`")};
 
   void runOnOperation() override {
     ProgramOp program = getOperation();
-    FailureOr<UnrollCounts> r = Unroller(program, bound).run();
+    UnrollHeadBounds at = given;
+    for (const std::string &t : atOpt)
+      if (failed(parseUnrollAt(t, "sea-unroll{at}", at)))
+        return signalPassFailure();
+    FailureOr<UnrollCounts> r = Unroller(program, bound, at).run();
     if (failed(r))
       return signalPassFailure();
     if (!r->loops)
@@ -379,13 +438,26 @@ public:
     stat("copies", r->copies);
     stat("cuts", r->cuts);
     stat("loops", r->loops);
+    if (!r->at.empty()) {
+      SmallVector<NamedAttribute> heads;
+      for (const auto &[id, k] : r->at)
+        heads.push_back(
+            NamedAttribute(StringAttr::get(ctx, id), IntegerAttr::get(i64, k)));
+      stats.push_back(NamedAttribute(StringAttr::get(ctx, "at"),
+                                     DictionaryAttr::get(ctx, heads)));
+    }
     program->setAttr(kUnrollStatsAttr, DictionaryAttr::get(ctx, stats));
     SEA_LOG(logUnroll, log::Flow)
         .kv("bound", r->bound)
         .kv("copies", r->copies)
         .kv("cuts", r->cuts)
-        .kv("loops", r->loops);
+        .kv("loops", r->loops)
+        .kv("at", r->at.empty() ? std::string("none") : unrollAtText(r->at));
   }
+
+private:
+  /// the per-loop bounds given by the constructor (sea-vc)
+  UnrollHeadBounds given;
 };
 
 class UnrollCutQueryPass
@@ -521,15 +593,37 @@ std::unique_ptr<Pass> createUnrollCutQueryPass() {
   return std::make_unique<UnrollCutQueryPass>();
 }
 
-FailureOr<UnrollCounts> unrollProgram(ProgramOp program, unsigned bound) {
-  return Unroller(program, bound).run();
+FailureOr<UnrollCounts> unrollProgram(ProgramOp program, unsigned bound,
+                                      const UnrollHeadBounds &at) {
+  return Unroller(program, bound, at).run();
+}
+
+std::string unrollAtText(const UnrollHeadBounds &at) {
+  std::string s;
+  for (const auto &[id, k] : at)
+    s += (s.empty() ? "" : ",") + id + ":" + std::to_string(k);
+  return s;
+}
+
+LogicalResult parseUnrollAt(StringRef text, StringRef what,
+                            UnrollHeadBounds &at) {
+  auto [head, k] = text.rsplit('=');
+  unsigned n = 0;
+  if (!text.contains('=') || head.empty() || k.getAsInteger(10, n) || !n) {
+    diag::error(
+        "unroll.bound",
+        (what + ": '" + text + "' is not <head id>=<k> with k >= 1").str());
+    return failure();
+  }
+  at[head.str()] = n;
+  return success();
 }
 
 std::unique_ptr<Pass> createUnrollPass() {
   return std::make_unique<UnrollPass>();
 }
-std::unique_ptr<Pass> createUnrollPass(unsigned bound) {
-  return std::make_unique<UnrollPass>(bound);
+std::unique_ptr<Pass> createUnrollPass(unsigned bound, UnrollHeadBounds at) {
+  return std::make_unique<UnrollPass>(bound, std::move(at));
 }
 
 } // namespace sea

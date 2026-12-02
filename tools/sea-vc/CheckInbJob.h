@@ -1210,7 +1210,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         under.empty() ? "none" : llvm::join(under.begin(), under.end(), ",");
     if (unrollBound && unrollBound->cuts)
       out.lines() << "assume.unroll-bound: cuts=" << unrollBound->cuts
-                  << " bound=" << unrollBound->bound << "\n";
+                  << " bound=" << unrollBound->bound
+                  << (unrollBound->at.empty()
+                          ? std::string()
+                          : " at=" + unrollAtText(unrollBound->at))
+                  << "\n";
     out::Record rec("check-inb.discharges");
     rec.str("premises", what).str("under", underText);
     rec.text = "check-inb.discharges: " + what + " under=" + underText;

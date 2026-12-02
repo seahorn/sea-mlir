@@ -160,6 +160,29 @@ The bound counts head visits: k copies of a component give k executions of
 its head, so a loop that tests at the head runs its body at most k - 1
 times. Tests and documentation use this count.
 
+Per-loop bounds (decision 2, implemented): `sea-unroll{bound=k
+at=<head>=<k'>,...}` gives the component headed by `<head>` the bound
+k' instead of k; in step 2 of the edge rule the last index is compared
+with the bound of the component v heads. The head id is the one the cuts
+report (`unroll-bound-reached: head=`), the first entry of the head's
+`sea.block_ids` or the position id sea-unroll stamps. A loop inside
+another gets its bound per iteration of the outer one, as with k. An id
+that heads no loop of the program is error `unroll.unknown-head`, naming
+the heads; a bound of 0 is `unroll.bound`. Names stay stable: the copies
+of iteration i of a loop are the same for every bound of that loop above
+i, whatever the bounds of the others. sea-vc takes them from
+`--unroll-at=<head>=<k>` (repeatable) and from a loops file,
+`--unroll-bounds=<file>` ([the loops file](../reference/loops-file.md):
+the loop tree of each program with each loop's bound as versioned JSON,
+written by `--unroll-loops-out` and by `sea-dump-loops{out= bound=
+at=}`); the command line wins over the file, and `--unroll=k` is the
+bound of every loop neither names (still required: there is no default).
+The `unroll:` line and `assume.unroll-bound` add `at=<head>:<k>,...`
+when some loop has its own bound, and keep their form otherwise. After a
+cut check the loops file lists the reached cuts per loop, so a tool can
+raise exactly those bounds and run again (test
+`VC/unroll-loops-file.mlir`).
+
 Size: a loop nest of depth d gives up to k^d copies of its innermost
 body; recursion that branches gives exponentially many. sea-vc reports
 the copies and cuts (`unroll: bound=k copies=n cuts=m loops=l`); the cuts
@@ -191,7 +214,9 @@ and `sea-unroll{bound=k}` (`include/sea/Transforms/Unroll.h`). The pass:
   one;
 - drops blocks not reachable from the entry (they have no copy);
 - leaves a program without a loop unchanged (no ids, no attribute);
-- records `sea.unroll = {bound, copies, cuts, loops}` on the program.
+- records `sea.unroll = {bound, copies, cuts, loops}` on the program,
+  and `at = {"<head>" = k, ...}` when some loop has a bound of its own
+  (below).
 
 Not yet in step 3: the cut check (step 5), the interpreter's context
 tracking (step 4), the count of cuts left after the lowering's folds,
@@ -519,7 +544,8 @@ loops (cut by havoc, summaries, a VC on loops) would.
 
 1. Nondet in a loop: one value per (site, context).
 2. Bounds: one loop bound and a separate recursion bound; per-head
-   overrides later.
+   overrides (`--unroll-at`, `--unroll-bounds`; implemented, "Unrolling
+   by context").
 3. A reachable cut is an unwinding assertion that fails: `sea-vc`
    reports `unroll-bound-reached` with its own exit status, 9, distinct
    from an unknown and from unsafe. sea-vc's statuses: 0 safe, 1 error,

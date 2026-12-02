@@ -40,7 +40,7 @@ Verify under named assumptions; never drop one silently.
   their object or one past their end; the address check cannot tell them
   apart otherwise),
   `assume.unroll-bound` (`--unroll=k` left cuts: no execution runs a loop
-  head more than k times per context; an unsat may be vacuous, and holds
+  head more than k times per context, or its own bound, `at=`; an unsat may be vacuous, and holds
   within the bound only; `--unroll-check-cuts` discharges it by a
   separate query, `unroll-cuts: unreachable`, and a reachable cut is exit
   status 9, `unroll-bound-reached`: the bound was reached, not a bug;
