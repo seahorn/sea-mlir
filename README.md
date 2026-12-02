@@ -124,7 +124,7 @@ Linux x86-64 tarball, from the
 (Ubuntu 24.04 or newer):
 
 ```bash
-v=0.6.1
+v=0.7.0
 f=sea-mlir-$v-linux-x86_64.tar.gz       # or sea-mlir-bundle-$v-... with SeaHorn
 curl -LO https://github.com/seahorn/sea-mlir/releases/download/v$v/$f
 curl -LO https://github.com/seahorn/sea-mlir/releases/download/v$v/$f.sha256
