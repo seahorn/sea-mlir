@@ -6,6 +6,7 @@
 // constant offsets, or constant addresses, with ranges disjoint mod 2^w)
 // does not block.
 // RUN: sea-opt %s --split-input-file --canonicalize 2>/dev/null | FileCheck %s
+// RUN: sea-opt %s --split-input-file --sea-canonicalize 2>/dev/null | FileCheck %s
 
 !am = !sea.mem<!sea.addr<64>, i8>
 

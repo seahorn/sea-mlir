@@ -49,7 +49,13 @@ void Ledger::use(Name a, uint64_t n) {
 void Ledger::site(Name a, llvm::StringRef field, uint64_t n) {
   Entry &e = at(a);
   e.hasSites = true;
-  e.sites.emplace_back(field.str(), n);
+  e.sites.emplace_back(field.str(), std::to_string(n));
+}
+
+void Ledger::site(Name a, llvm::StringRef field, llvm::StringRef text) {
+  Entry &e = at(a);
+  e.hasSites = true;
+  e.sites.emplace_back(field.str(), text.str());
 }
 
 void Ledger::add(const Ledger &o) {

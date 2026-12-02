@@ -64,6 +64,7 @@ llvm_config.add_tool_substitutions(
         "sea-expensive-checks-test",
         "sea-wto-test",
         "sea-lcssa-test",
+        "sea-block-order-test",
     ],
     [sea_test_bin_dir],
 )

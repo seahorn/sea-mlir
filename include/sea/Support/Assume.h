@@ -37,8 +37,9 @@
 //                                their end: the address checks of loaded
 //                                pointers (VC, --ptr-meta-addr=check)
 //            unroll-bound        no execution reaches a cut of sea-unroll
-//                                (every loop runs within the bound; VC,
-//                                --unroll=k, cuts counted before the
+//                                (every loop runs within its bound; VC,
+//                                --unroll=k, at=<head>:<k>,... the
+//                                per-loop bounds; cuts counted before the
 //                                folds; discharged by the cut check,
 //                                sea-vc --unroll-check-cuts, which then
 //                                does not report it)
@@ -124,6 +125,8 @@ public:
   }
   /// A fact of the VC: `<field>=<n>` on the VC line of \p a.
   void site(Name a, llvm::StringRef field, uint64_t n);
+  /// A fact of the VC that is not a count: `<field>=<text>`.
+  void site(Name a, llvm::StringRef field, llvm::StringRef text);
   /// Adds the uses, runs and sites of \p o.
   void add(const Ledger &o);
 
@@ -143,7 +146,7 @@ private:
   struct Entry {
     uint64_t uses = 0, runs = 0;
     bool hasSites = false;
-    llvm::SmallVector<std::pair<std::string, uint64_t>, 2> sites;
+    llvm::SmallVector<std::pair<std::string, std::string>, 2> sites;
   };
   const Entry &at(Name a) const { return all[static_cast<unsigned>(a)]; }
   Entry &at(Name a) { return all[static_cast<unsigned>(a)]; }

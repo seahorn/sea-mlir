@@ -4,6 +4,7 @@
 //===- SeaOps.cpp - sea dialect operations ----------------------*- C++ -*-===//
 
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/BlockOrder.h"
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
@@ -698,32 +699,24 @@ static bool rootFixedOver(Value root, Value mem) {
 /// checked: on a path from them to \p read the buffer came through that
 /// consumer (each path that reaches a block argument enters by an edge
 /// whose branch passes it a version; one that is derived from \p mem is
-/// followed from its own branch). Cost: one backward walk over the blocks
-/// that reach \p read's (on first need), so a fold of each of n loads in a
-/// chain of n blocks costs O(n^2); not cached, a shortcut through dominance
-/// (a block \p read's block dominates cannot reach it in a loop-free
-/// region) is not taken. The in-place interpreter reads the current
-/// buffer, so a read of \p mem after a consumer that wrote its cells sees what
-/// the consumer wrote: the program breaks its Mem-SSA no-clobber claim, which
-/// the replay reports (no-clobber-violated). A fold of such a read would
-/// hide it.
+/// followed from its own branch). Cost: the reachability is ReachesBlock's
+/// (BlockOrder.h): inside a BlockOrderScope (sea-canonicalize, the VC
+/// lowering's canonicalize) and in a loop-free region, a comparison of
+/// topological positions for a consumer at or below \p read's block and a
+/// backward walk over the blocks between a consumer and \p read's block
+/// otherwise; elsewhere (a region with a cycle, upstream canonicalize,
+/// sccp) one backward walk over all blocks that reach \p read's (on first
+/// need), so a fold of each of n loads in a chain of n blocks costs O(n^2).
+/// Both answer the same question exactly. The in-place interpreter reads the
+/// current buffer, so a read of \p mem after a consumer that wrote its cells
+/// sees what the consumer wrote: the program breaks its Mem-SSA no-clobber
+/// claim, which the replay reports (no-clobber-violated). A fold of such a read
+/// would hide it.
 static bool mayBeClobberedBefore(Value mem, Operation *read, Value addr,
                                  uint64_t units) {
   Block *rb = read->getBlock();
-  // the blocks with a path of at least one edge to rb, on first need
-  std::optional<llvm::SmallPtrSet<Block *, 32>> reach;
-  auto reachesRead = [&](Block *b) {
-    if (!reach) {
-      reach.emplace();
-      SmallVector<Block *> work(rb->getPredecessors());
-      while (!work.empty()) {
-        Block *p = work.pop_back_val();
-        if (reach->insert(p).second)
-          llvm::append_range(work, p->getPredecessors());
-      }
-    }
-    return reach->contains(b);
-  };
+  // the blocks with a path of at least one edge to rb, on demand
+  ReachesBlock reachesRead(rb);
   // the root of the read's address has one value over the consumers checked
   const bool rootFixed = [&] {
     Value root = splitIndex(addr).root;

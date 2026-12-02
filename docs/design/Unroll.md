@@ -160,6 +160,29 @@ The bound counts head visits: k copies of a component give k executions of
 its head, so a loop that tests at the head runs its body at most k - 1
 times. Tests and documentation use this count.
 
+Per-loop bounds (decision 2, implemented): `sea-unroll{bound=k
+at=<head>=<k'>,...}` gives the component headed by `<head>` the bound
+k' instead of k; in step 2 of the edge rule the last index is compared
+with the bound of the component v heads. The head id is the one the cuts
+report (`unroll-bound-reached: head=`), the first entry of the head's
+`sea.block_ids` or the position id sea-unroll stamps. A loop inside
+another gets its bound per iteration of the outer one, as with k. An id
+that heads no loop of the program is error `unroll.unknown-head`, naming
+the heads; a bound of 0 is `unroll.bound`. Names stay stable: the copies
+of iteration i of a loop are the same for every bound of that loop above
+i, whatever the bounds of the others. sea-vc takes them from
+`--unroll-at=<head>=<k>` (repeatable) and from a loops file,
+`--unroll-bounds=<file>` ([the loops file](../reference/loops-file.md):
+the loop tree of each program with each loop's bound as versioned JSON,
+written by `--unroll-loops-out` and by `sea-dump-loops{out= bound=
+at=}`); the command line wins over the file, and `--unroll=k` is the
+bound of every loop neither names (still required: there is no default).
+The `unroll:` line and `assume.unroll-bound` add `at=<head>:<k>,...`
+when some loop has its own bound, and keep their form otherwise. After a
+cut check the loops file lists the reached cuts per loop, so a tool can
+raise exactly those bounds and run again (test
+`VC/unroll-loops-file.mlir`).
+
 Size: a loop nest of depth d gives up to k^d copies of its innermost
 body; recursion that branches gives exponentially many. sea-vc reports
 the copies and cuts (`unroll: bound=k copies=n cuts=m loops=l`); the cuts
@@ -191,7 +214,9 @@ and `sea-unroll{bound=k}` (`include/sea/Transforms/Unroll.h`). The pass:
   one;
 - drops blocks not reachable from the entry (they have no copy);
 - leaves a program without a loop unchanged (no ids, no attribute);
-- records `sea.unroll = {bound, copies, cuts, loops}` on the program.
+- records `sea.unroll = {bound, copies, cuts, loops}` on the program,
+  and `at = {"<head>" = k, ...}` when some loop has a bound of its own
+  (below).
 
 Not yet in step 3: the cut check (step 5), the interpreter's context
 tracking (step 4), the count of cuts left after the lowering's folds,
@@ -253,18 +278,40 @@ state), with the command line's options but `--unroll`,
 `--replay-original`, `--program`, `--format` and the options that write
 files; its stderr is relayed. So the encoding, the premises and the
 replay are the main query's: a sat counts only when its replay (step 4)
-reaches the cut. Answers: unsat, `unroll-cuts: unreachable`, and the
-answer has no `assume.unroll-bound` (with the check requested it is
-never listed: an answer that is not unsat does not rest on it); sat,
-`unroll-cuts: reached` and `unroll-bound-reached: head=<id> ctx=[...]`,
-exit status 9 (result: unknown); unknown, status 3; any other status of
-the job is the run's (error `unroll.cut-check`). A cut that the job's
+reaches the cut. The check runs in rounds, to report every reachable
+cut: after a sat whose replay reaches cut c, c's assert of false becomes
+the `sea.unreachable` of the unrolled program again (`blockCut`: c is
+assumed not reached) and the job runs again on the query, until unsat,
+unknown, an error, or every cut reached; so at most one round per cut,
+plus the last. Each round is a sea-vc process of its own: sea-vc has no
+incremental mode that would keep one solver across the rounds, and its
+flow (one main() with global state) cannot run a second query in the
+same process. Answers: unsat in the first round, `unroll-cuts:
+unreachable cuts=<m> reached=0`, and the answer has no
+`assume.unroll-bound` (with the check requested it is never listed: an
+answer that is not unsat does not rest on it); some cut reached, one
+`unroll-bound-reached: head=<id> ctx=[...]` per reached cut (ordered by
+head id, then context, not by the round that found it, so the output
+does not depend on the solver's models), then `unroll-cuts: reached cuts=<m>
+reached=<r>`, exit status 9 (result: unknown). Precedence: an unknown
+round gives status 3 only when no cut was reached before it; after a
+reached cut it gives 9 with `incomplete=unknown` (warning
+`unroll.cuts-incomplete`: other cuts may be reachable). Any other status
+of a round's job is the run's, in any round (error `unroll.cut-check`;
+`incomplete=error` when cuts were reached before it): a failure of the
+job, such as a replay that disagrees with its model, outranks the
+answer. A cut that the job's
 lowering folds or prunes away is unreachable by construction: it is not
 in the job's query, and the job's unsat covers it. The job's ledger lines
 (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`,
 `seam.inb-violation*`, `premise.failed`), on which its unsat rests, and
 the lines that explain a failure status of the job (`seam-check*`,
-`narrow-check*`, `budget*`) are relayed with the prefix `unroll-cuts.`. An assert whose condition is
+`narrow-check*`, `budget*`) are relayed with the prefix `unroll-cuts.`,
+those of the last round only: its answer (unsat, unknown or an error)
+is the claim that no other cut is reachable, and rests on its premises;
+the reached cuts are replayed executions, and the premise-dependent
+statuses of their rounds already decide the run's status. When every cut
+is reached, the last (sat) round's ledger. An assert whose condition is
 built from a `sea.box.all` is dropped from the cut query, not assumed (a
 box.all has no assume form; assuming less is sound). Not with a job that
 drops or replaces the program's asserts, which would drop the cuts' too
@@ -272,6 +319,19 @@ and make the check vacuous: `--check-inb`, `--check-align`,
 `--check-ptr-index` (and `--check-ptr-index-assume-asserts`),
 `--range-fold=check`, `--ptr-companion=check`, `--reach`; nor with
 `--vcgen-only`, `--smt2` or `--split*`.
+
+Which cuts are reached depends on the bounds of the loops before them.
+A cut ends its execution (a cut block is a sink of the unrolled
+program), so a cut that only executions running c's loop past its bound
+would reach is unreachable in this unrolling, in every round; assuming c
+unreachable removes only the executions that end at c. Such a cut is
+reported once c's bound is raised (test `VC/unroll-check-cuts-all.mlir`,
+`@behind`). The list is the cuts reachable in this unrolling, not every
+cut some bound would reach; a tool that raises the bounds of the
+reported cuts and runs again may find new ones. Likewise, when one input
+drives an inner loop in every outer iteration, the inner cut of a later
+iteration is unreachable: every such execution ends at the earlier
+iteration's cut, so only that one is reported.
 
 The cut check is a vacuity query, as `--reach` is: it asks whether the
 bound's assumption can fail, not whether the program's assertion can.
@@ -492,7 +552,8 @@ loops (cut by havoc, summaries, a VC on loops) would.
 
 1. Nondet in a loop: one value per (site, context).
 2. Bounds: one loop bound and a separate recursion bound; per-head
-   overrides later.
+   overrides (`--unroll-at`, `--unroll-bounds`; implemented, "Unrolling
+   by context").
 3. A reachable cut is an unwinding assertion that fails: `sea-vc`
    reports `unroll-bound-reached` with its own exit status, 9, distinct
    from an unknown and from unsafe. sea-vc's statuses: 0 safe, 1 error,

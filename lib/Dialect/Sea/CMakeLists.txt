@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 add_mlir_dialect_library(MLIRSea
+  BlockOrder.cpp
   SeaDialect.cpp
   SeaOps.cpp
   SeaIntRanges.cpp

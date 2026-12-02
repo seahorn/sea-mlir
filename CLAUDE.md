@@ -182,7 +182,7 @@ rules in docs/agents/rules.md, "IR handles").
   weak = by name vs strong = SSA operands, docs/design/Print.md),
   `sea-print-wto` (read-only: each program's weak topological order, `include/sea/Analysis/Wto.h`, checked against CFGLoopInfo; `edges=true`: feedback / exits / entries per edge; unit test `sea-wto-test`; docs/design/Unroll.md),
   `sea-lcssa` (loop-closed SSA over the WTO: an SSA value used outside a component that defines it goes through block arguments of the exit blocks, joins by on-demand SSA reconstruction; Mem-SSA memory versions alike; seaimp ops are ordinary ops; unit test `sea-lcssa-test`; docs/design/Unroll.md),
-  `sea-unroll{bound=k}` (reducible loops in LCSSA form, at the seaimp level, before sea-lower-seaimp, whose Mem2Reg builds the joins of variables on the loop-free result -> copies per (block, context), `Wto::edge` rule, a feedback edge at k -> a cut block `sea.unreachable {sea.unroll_cut}`; copied sites and blocks get the context; `sea-vc --lower --unroll=k` runs sea-lcssa and sea-unroll first; `sea-unroll-cut-query`: the cut query of an unrolled program, run as a sea-vc job of its own by `sea-vc --unroll-check-cuts`, `tools/sea-vc/CutCheck.h`; docs/design/Unroll.md),
+  `sea-unroll{bound=k at=<head>=<k>,...}` (per-loop bounds by head id; reducible loops in LCSSA form, at the seaimp level, before sea-lower-seaimp, whose Mem2Reg builds the joins of variables on the loop-free result -> copies per (block, context), `Wto::edge` rule, a feedback edge at k -> a cut block `sea.unreachable {sea.unroll_cut}`; copied sites and blocks get the context; `sea-vc --lower --unroll=k` runs sea-lcssa and sea-unroll first; `sea-unroll-cut-query`: the cut query of an unrolled program, run as a sea-vc job of its own by `sea-vc --unroll-check-cuts` in rounds until every reachable cut is reported, `tools/sea-vc/CutCheck.h`; `sea-dump-loops{out= bound= at=}`: the loops file, each program's loop tree with its bounds as versioned JSON, also `sea-vc --unroll-loops-out`, read by `sea-vc --unroll-bounds`, `include/sea/Transforms/UnrollLoops.h`, docs/reference/loops-file.md; docs/design/Unroll.md),
   `sea-drop-fresh-memhavoc` (memhavoc of an object nothing wrote or read
   since its allocation is a no-op: removed; others stay), `sea-guard-null-memhavoc`
   (a memhavoc whose pointer may be null runs only when it is not: the open
@@ -194,7 +194,12 @@ rules in docs/agents/rules.md, "IR handles").
   in the lowering of abstract programs. `Passes.cpp`: registration and
   the VC lowering order (what `sea-vc --lower` runs; upstream `sccp`
   first, to fold values computed from constants; upstream `cse` after it
-  and `canonicalize` + `cse` before the final `sea-split-critical-edges`,
+  and `sea-canonicalize` (upstream canonicalize inside a
+  `BlockOrderScope`, `include/sea/Dialect/Sea/BlockOrder.h`: the load
+  folds' no-clobber guard asks reachability through a cached topological
+  order of a loop-free region, not a walk of every block above the load;
+  unit test `sea-block-order-test`) + `cse` before the final
+  `sea-split-critical-edges`,
   off with `sea-vc --lower-opt=false` / `sea-vc-lower{opt=false}`). Each pass states its
   contract at the top of its file and checks its postcondition
   (`<pass>.postcondition` = a bug in the pass)

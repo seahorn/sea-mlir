@@ -298,6 +298,9 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
       "max-symbolic-size", "place-slots", "place-redzone", "ptr-meta-addr",
       "ptr-meta-root", "widen-memory", "widen-memory-report",
       "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
+      // the unrolling (a part is unrolled already; the loops file is the
+      // run's)
+      "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
       // diagnostic output (logs,
       // crash reproducers, IR dumps):
       // not passed on, so the job
@@ -1210,7 +1213,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         under.empty() ? "none" : llvm::join(under.begin(), under.end(), ",");
     if (unrollBound && unrollBound->cuts)
       out.lines() << "assume.unroll-bound: cuts=" << unrollBound->cuts
-                  << " bound=" << unrollBound->bound << "\n";
+                  << " bound=" << unrollBound->bound
+                  << (unrollBound->at.empty()
+                          ? std::string()
+                          : " at=" + unrollAtText(unrollBound->at))
+                  << "\n";
     out::Record rec("check-inb.discharges");
     rec.str("premises", what).str("under", underText);
     rec.text = "check-inb.discharges: " + what + " under=" + underText;

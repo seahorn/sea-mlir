@@ -1,0 +1,19 @@
+The reachability of the load folds' no-clobber guard (ReachesBlock,
+include/sea/Dialect/Sea/BlockOrder.h) on random CFGs, loops included
+(unittests/BlockOrder): the walk bounded by a topological order, the full
+walk and an independent forward search agree on every (block, target);
+the order exists exactly when the region has no cycle; and under random
+CFG rewrites (edges retargeted, terminators replaced, uses redirected unseen then the block
+erased, merges, splits, new blocks) the order of a BlockOrderScope that
+listens to the rewriter stays valid or is dropped.
+
+RUN: sea-block-order-test | FileCheck %s
+CHECK: bounded-queries: {{[1-9]}}
+CHECK: silent-merges: {{[1-9]}}
+CHECK: new-branches: {{[1-9]}}
+CHECK: made-cycles: {{[1-9]}}
+CHECK: scoped-orders: {{[1-9]}}
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

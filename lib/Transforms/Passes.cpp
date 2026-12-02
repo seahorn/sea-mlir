@@ -80,7 +80,8 @@
 //                                icmps included); canonicalize then folds
 //                                the constants and branches left
 //                                (docs/design/RangeFold.md)
-//   7. canonicalize, cse         (upstream; opt) the values the lowerings
+//   7. sea-canonicalize (upstream canonicalize in a BlockOrderScope), cse
+//                                (opt) the values the lowerings
 //                                made: folders (evalPureOp), dead pure ops
 //                                and unreachable blocks erased, dead block
 //                                arguments dropped (region simplification
@@ -141,6 +142,7 @@
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
 #include "sea/Transforms/Unroll.h"
+#include "sea/Transforms/UnrollLoops.h"
 
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
@@ -328,6 +330,7 @@ struct VCLowerOptions : public PassPipelineOptions<VCLowerOptions> {
 
 void registerPasses() {
   registerPass([] { return createPlaceStaticPass(); });
+  registerPass([] { return createCanonicalizePass(); });
   registerPass([] { return createScalarizeStructsPass(); });
   registerPass([] { return createExpandMemSetPass(); });
   registerPass([] { return createExpandMemFillPass(); });
@@ -366,6 +369,7 @@ void registerPasses() {
   registerPass([] { return createLcssaPass(); });
   registerPass([] { return createUnrollPass(); });
   registerPass([] { return createUnrollCutQueryPass(); });
+  registerPass([] { return createDumpLoopsPass(); });
   PassPipelineRegistration<VCLowerOptions>(
       "sea-vc-lower",
       "The lowering sea-vc --lower runs on a placed program (abstract "
@@ -481,7 +485,7 @@ void addVCOptimizeChecks(OpPassManager &prog, const VCLowerConfig &c) {
     prog.addPass(createCSEPass());
   addVCAssumeFold(prog, c);
   if (canonicalize)
-    prog.addPass(createCanonicalizerPass());
+    prog.addPass(createCanonicalizePass());
   if (cse)
     prog.addPass(createCSEPass());
 }
@@ -502,7 +506,7 @@ void addVCLowerTail(OpPassManager &prog, const VCLowerConfig &c) {
     prog.addPass(createRangeFoldPass(c.rangeFold));
   }
   if (canonicalize)
-    prog.addPass(createCanonicalizerPass());
+    prog.addPass(createCanonicalizePass());
   if (cse)
     prog.addPass(createCSEPass());
   // edges on which no execution reaches a check (constant block arguments
