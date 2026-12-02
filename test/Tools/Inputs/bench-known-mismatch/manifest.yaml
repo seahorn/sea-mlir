@@ -1,0 +1,10 @@
+# bench-known-mismatch.test: jobs for a fake sea-vc (Inputs/fake-sea-vc.py).
+family: fam
+defaults: {args: [], timeout: 60, mem: 4096}
+jobs:
+  marked: {expected: unknown-ok, tier: smoke, established: replay-mismatch}
+  unmarked: {expected: unknown-ok, tier: smoke, established: unknown}
+  gone: {expected: unknown-ok, tier: smoke, established: replay-mismatch}
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
