@@ -1,7 +1,8 @@
-// RUN: sea-vc --lower --unroll=4 %s | FileCheck %s --check-prefix=FULL
-// RUN: sea-vc --lower --unroll=3 %s | FileCheck %s --check-prefix=CUT
-// RUN: not sea-vc --unroll=4 %s 2>&1 | FileCheck %s --check-prefix=NOLOWER
-// RUN: not sea-vc --lower %s 2>&1 | FileCheck %s --check-prefix=LOOP
+// RUN: sea-vc --lower --unroll=4 --program=cover %s | FileCheck %s --check-prefix=FULL
+// RUN: sea-vc --lower --unroll=3 --program=cover %s | FileCheck %s --check-prefix=CUT
+// RUN: not sea-vc --unroll=4 --program=cover %s 2>&1 | FileCheck %s --check-prefix=NOLOWER
+// RUN: not sea-vc --lower --program=cover %s 2>&1 | FileCheck %s --check-prefix=LOOP
+// RUN: not sea-vc --lower --unroll=4 --program=irreducible %s 2>&1 | FileCheck %s --check-prefix=IRRED
 
 // sea-vc --unroll=k (sea-lcssa, sea-unroll, then the VC lowering, whose
 // BMC form check the unrolled program passes). The bound counts head
@@ -18,6 +19,9 @@
 // CUT: result: unsat
 // NOLOWER: --unroll needs --lower
 // LOOP: the program has a loop
+// --program: only the selected program is unrolled (@irreducible, which
+// sea-unroll refuses, is left alone when @cover is checked).
+// IRRED: [unroll.irreducible]
 sea.program @cover {
   %z = sea.const 0 : i32
   %one = sea.const 1 : i32
@@ -36,6 +40,15 @@ sea.program @cover {
   %ne = sea.icmp ne, %i, %max : i32
   sea.assert %ne
   sea.halt
+}
+
+sea.program @irreducible {
+  %c = sea.nondet "c" [0] : i1
+  sea.cond_br %c, ^a, ^b
+^a:
+  sea.br ^b
+^b:
+  sea.br ^a
 }
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors

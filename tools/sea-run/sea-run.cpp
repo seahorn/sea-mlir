@@ -380,8 +380,9 @@ TYPICAL:
 
 INPUTS: a module with sea.program ops (seaimp ops: error run.seaimp; run
 sea-opt --sea-lower-seaimp first; a site with a context, `[7] ctx [3, 0]`
-of an unrolled copy: error interp.site-context, not supported yet). --input values are decimal, negative
-decimal, or 0x-hex, and must fit the nondet's width (a negative v means
+of an unrolled copy: error interp.site-context, not supported yet).
+--input values are decimal, negative decimal, or 0x-hex, and must fit
+the nondet's width (a negative v means
 2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`;
 for a memory cell, <site>@<addr> with the site of `sea.mem.nondet` or
 `sea.memhavoc` (the cell's initial or havocked value), or

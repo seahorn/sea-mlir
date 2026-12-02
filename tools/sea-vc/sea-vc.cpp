@@ -6002,8 +6002,10 @@ int main(int argc, char **argv) {
     pm.addPass(sea::createUnrollPass(unrollBound));
     if (failed(configurePM(pm)))
       return 1;
+    // --program: only the selected program (the others are not verified)
     for (auto p : module->getOps<sea::ProgramOp>())
-      if (failed(pm.run(p)))
+      if ((programName.empty() || p.getSymName() == programName) &&
+          failed(pm.run(p)))
         return 1;
   }
   // seaimp has no runtime semantics: --lower lowers it first, before

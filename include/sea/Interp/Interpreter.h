@@ -426,6 +426,9 @@ void printAssertContext(llvm::raw_ostream &os, llvm::StringRef prefix,
 struct ProgramFacts {
   bool hasSegments = false;   ///< a placed program: track provenance
   bool hasWeakPrints = false; ///< print ops that name values
+  /// the first site op with a non-empty context (an unrolled copy), which
+  /// runs refuse (siteContextRefusal), or null
+  mlir::Operation *siteWithContext = nullptr;
 };
 ProgramFacts programFactsOf(ProgramOp program);
 

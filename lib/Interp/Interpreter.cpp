@@ -543,7 +543,10 @@ public:
     null.kind = "null";
     null.size = APInt(1, 0);
     objects.push_back(null); // object 0
-    preparePrints();
+    ProgramFacts facts =
+        options.facts ? *options.facts : programFactsOf(program);
+    siteWithContext = facts.siteWithContext;
+    preparePrints(facts);
   }
 
   RunResult run();
@@ -956,7 +959,9 @@ private:
   //===- Counterexample prints (docs/design/Print.md) ---------------------===//
 
   /// Sets up names and provenance tracking for the program's prints.
-  void preparePrints();
+  void preparePrints(const ProgramFacts &facts);
+  /// ProgramFacts::siteWithContext: run() refuses the program
+  Operation *siteWithContext = nullptr;
   /// Called once an op's results are defined: binds their names, reports
   /// pointers (RunOptions::onPointer).
   void afterValue(Value v);
@@ -2205,9 +2210,10 @@ std::string siteContextRefusal(Operation *op) {
 }
 
 RunResult Interpreter::run() {
-  if (Operation *op = findSiteWithContext(program))
-    return finish(RunStatus::Error, op,
-                  siteContextRefusal(op) + " (interp.site-context)");
+  if (siteWithContext)
+    return finish(RunStatus::Error, siteWithContext,
+                  siteContextRefusal(siteWithContext) +
+                      " (interp.site-context)");
   Block *block = &program.getBody().front();
   Block *from = nullptr;
   while (true) {
@@ -2406,12 +2412,14 @@ ProgramFacts programFactsOf(ProgramOp program) {
       f.hasWeakPrints |= p.getRef().has_value();
     if (auto p = dyn_cast<PrintMemOp>(op))
       f.hasWeakPrints |= !p.isStrong();
+    if (auto s = dyn_cast<NondetSiteOpInterface>(op);
+        s && s.getCtxAttr() && !f.siteWithContext)
+      f.siteWithContext = op;
   });
   return f;
 }
 
-void Interpreter::preparePrints() {
-  ProgramFacts facts = options.facts ? *options.facts : programFactsOf(program);
+void Interpreter::preparePrints(const ProgramFacts &facts) {
   trackProv = facts.hasSegments;
   bool weak = facts.hasWeakPrints;
   // the pointer tokens of RunOptions::onPointer need provenance too
