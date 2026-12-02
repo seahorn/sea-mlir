@@ -8,6 +8,8 @@
 // FULL: unroll: bound=4
 // FULL: replay: assert-failed
 // FULL: result: sat
+// The unsat rests on the cut: no execution may reach it.
+// CUT: assume.unroll-bound: cuts=1 bound=3
 // CUT: result: unsat
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @seaimp_loop {

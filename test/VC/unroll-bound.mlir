@@ -14,6 +14,7 @@
 // FULL: replay: assert-failed
 // FULL: result: sat
 // CUT: unroll: bound=3
+// CUT: assume.unroll-bound: cuts=1 bound=3
 // CUT: result: unsat
 // NOLOWER: --unroll needs --lower
 // LOOP: the program has a loop

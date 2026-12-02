@@ -224,6 +224,12 @@ separate check:
    may be blocked by an assume after the loop in the original program, so
    a reachable cut is not a failure.
 
+Until the cut check exists, an answer of `sea-vc --unroll=k` with cuts
+rests on the named assumption `assume.unroll-bound: cuts=<m> bound=<k>`
+(the cuts as sea-unroll made them, before the lowering's folds): an
+unsat holds only for executions within the bound, and is vacuous if
+every execution reaches a cut.
+
 Merging the cut into the program's single assertion is rejected: in that
 query the solver may return a model that ends at a cut while a real
 counterexample exists within the bound, and the user would see

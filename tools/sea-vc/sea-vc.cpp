@@ -4408,6 +4408,14 @@ OUTPUT (stdout, `key: value` lines):
                                   or a memmove length that is not a
                                   constant multiple of it); not
                                   discharged)
+  assume.unroll-bound: cuts=<m> bound=<k>   (m > 0: --unroll=k left m cut
+                                  blocks, counted as sea-unroll made them,
+                                  before the lowering's folds: an unsat
+                                  holds only for executions in which every
+                                  loop head runs at most k times per
+                                  context; it may be vacuous when every
+                                  execution reaches a cut. Not discharged
+                                  yet: the cut check is Unroll.md step 5)
   assume.memhavoc-null-noop: vc sites=<n>   (n > 0: --lower of an abstract
                                   program guarded or dropped n memhavocs
                                   whose pointer may be null: guarded
@@ -5287,7 +5295,7 @@ verdict), seam.premises (assumed|off) with seam.premises-accesses /
 seam.premises-conditions, the assume.* lines split the same way
 (assume.a-sep-seam, assume.a-sep-drop-fresh-memhavoc,
 assume.memset-bound-count / -bound, assume.symbolic-size-bound-allocs /
--room, assume.addr0-is-null vc with
+-room, assume.unroll-bound-cuts / -bound, assume.addr0-is-null vc with
 assume.addr0-is-null-null-uses), with --ack-relax vc.ack-relax-stop /
 -rounds / -kept / -conflicts,
 and with --seam-stats every seam.* counter and time (also vc.*-time). With
@@ -6598,7 +6606,10 @@ int main(int argc, char **argv) {
   // the memhavocs sea-drop-fresh-memhavoc dropped under A-SEP
   // the counters of the lowering passes: sea-range-fold (--range-fold)
   sea::stats::Report lowerStats; // no BRUNCH_STAT lines
-  // sea-unroll (--unroll=k): its copies and cuts (no line without the flag)
+  // sea-unroll (--unroll=k): its copies and cuts (no line without the flag);
+  // the cuts, as sea-unroll made them (before the lowering's folds), are
+  // the assumption unroll-bound of the answer
+  uint64_t unrollCuts = 0;
   if (unrollBound.getNumOccurrences()) {
     sea::stats::Line &l =
         lowerStats.line("unroll").kv("bound", unrollBound.getValue());
@@ -6606,6 +6617,8 @@ int main(int argc, char **argv) {
     for (StringRef key : {"copies", "cuts", "loops"}) {
       auto i = d ? d.getAs<IntegerAttr>(key) : IntegerAttr();
       l.kv(key, i ? i.getInt() : 0);
+      if (key == "cuts" && i)
+        unrollCuts = i.getInt();
     }
   }
   if (auto d =
@@ -9023,6 +9036,10 @@ int main(int argc, char **argv) {
       if (sizeBounds) {
         vcAssumes.site(Name::SymbolicSizeBound, "allocs", sizeBounds);
         vcAssumes.site(Name::SymbolicSizeBound, "room", sizeBoundRoom);
+      }
+      if (unrollCuts) {
+        vcAssumes.site(Name::UnrollBound, "cuts", unrollCuts);
+        vcAssumes.site(Name::UnrollBound, "bound", unrollBound.getValue());
       }
       // the premises of --seam: the rewrites that rest on each (0: the
       // answer does not), always shown when they are on
