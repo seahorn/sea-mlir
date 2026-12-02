@@ -1246,7 +1246,9 @@ The checker keeps:
 
 The parameter in a signature is the value mod 2^w for a numeral, so `-1`
 and `255` of sort bv8 are one class. It is the (name, sort) pair for an
-atom and the name for a foreign operator. `iff` has the signature of `=`.
+atom and the (name, sort) pair for a foreign operator: the result sort is
+part of the function symbol, so `f(x)` of sort bv8 and `f(x)` of sort bv16
+are not congruent. `iff` has the signature of `=`.
 Structurally equal `d` nodes therefore fall into one class by congruence.
 The checker does not assume that `d` nodes are distinct or that hashing
 merged them, so it accepts logs with or without a hash-consing pass.

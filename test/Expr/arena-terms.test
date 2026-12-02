@@ -7,6 +7,7 @@
 // file are rejected; the log that refers to the input by hash binds, and a
 // changed input file is rejected by its hash.
 RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/split
 DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
 DEFINE: %{mut} = %python %S/Inputs/arena-mutate-terms.py
 DEFINE: %{bench} = sea-rewrite-bench --arena
@@ -74,9 +75,10 @@ INOP: error: [q.bind-in] {{.*}} (bvadd bv8, 2 arguments) is not file node {{[0-9
 RUN: %{mut} %t/lin.out.terms range > %t/range.terms
 RUN: not %{lin} --output %t/range.terms | FileCheck %s --check-prefix=RANGE
 RANGE: error: [terms.format] {{.*}}range.terms:{{[0-9]+}}: 256 does not fit bv8
+// a second select with another result sort is another function symbol
+// (name, argument sorts, result sort): the file is of the format
 RUN: %{mut} %t/arr.out.terms sig > %t/sig.terms
-RUN: not %{chk} %t/arr.log --input %t/arr.in.terms --output %t/sig.terms | FileCheck %s --check-prefix=SIG
-SIG: error: [terms.format] {{.*}}sig.terms:{{[0-9]+}}: select is also of sort bv8
+RUN: %{chk} %t/arr.log --input %t/arr.in.terms --output %t/sig.terms --rules %t/arr.rules.json | FileCheck %s --check-prefix=OK
 RUN: not %{chk} %t/lin.log --input %t/lin.in.terms --output %t/lin.out.smt2 | FileCheck %s --check-prefix=MIX
 MIX: error: [terms.format] one of --input / --output is a term file, the other is not
 
@@ -91,5 +93,145 @@ HASH: verdict: rejected
 RUN: not %{chk} %t/ref.log --unbound | FileCheck %s --check-prefix=NOFILE
 NOFILE: error: [log.input-hash] the log refers to the input term file ref.in.terms: give it as --input
 
+RUN: sed 's/"input-hash":"[^"]*"/"input-hash":5/' %t/ref.log > %t/hash5.log
+RUN: not %{chk} %t/hash5.log --input %t/ref.in.terms --output %t/ref.out.terms | FileCheck %s --check-prefix=HASH5
+HASH5: error: [log.format] line 1: input and input-hash are a pair of strings
+
+// the header is the first line that is not empty or a comment
+RUN: printf '; a comment\n\n' > %t/lc.terms
+RUN: cat %t/lc.terms %t/lin.in.terms > %t/lc.in.terms
+RUN: cat %t/lc.terms %t/lin.out.terms > %t/lc.out.terms
+RUN: %{chk} %t/lin.log --input %t/lc.in.terms --output %t/lc.out.terms --rules %t/lin.rules.json | FileCheck %s --check-prefix=OK
+// a quoted name and a word are separate tokens only with a blank between
+RUN: sed 's/ bool "c"$/ bool"c"/' %t/lin.in.terms > %t/touch.terms
+RUN: not %{chk} %t/lin.log --input %t/touch.terms --output %t/lin.out.terms | FileCheck %s --check-prefix=TOUCH
+TOUCH: error: [terms.format] {{.*}}touch.terms:{{[0-9]+}}: no blank after the token at column {{[0-9]+}}
+
+// The result sort is part of a function symbol. Two arrays of one index
+// width and two element widths, and two functions of one argument sort and
+// two result sorts (each an fapp of a declaration atom of sort other), are
+// four function symbols: accepted in both modes.
+RUN: %{bench} %t/split/two.smt2 --arena-log=%t/two --arena-dumps=terms > /dev/null
+RUN: %{chk} %t/two.log --input %t/two.in.terms --output %t/two.out.terms --rules %t/two.rules.json | FileCheck %s --check-prefix=OK
+RUN: %{bench} %t/split/two.smt2 --arena-log=%t/tworef --arena-dumps=terms --arena-log-input-ref > /dev/null
+RUN: %{chk} %t/tworef.log --input %t/tworef.in.terms --output %t/tworef.out.terms --rules %t/tworef.rules.json | FileCheck %s --check-prefix=OK
+
+// The log's sort of a foreign node is the files' sort of its tree. Here
+// fapp(F, x) and fapp(G, x) are bv16 in the files; extracting their low
+// bytes is not the identity, and the input is not the output.
+// A log that calls them bv8 is rejected at the d step:
+DEFINE: %{ex} = %{chk} --input %t/split/ex.in.terms --output %t/split/ex.out.terms
+RUN: not %{ex} %t/split/known.log | FileCheck %s --check-prefix=KNOWN
+KNOWN: error: [d.sort] line 4 d 2: opaque:fapp of sort bv8: the term files' tree has the sorts bv16
+// a log that leaves them ? gets bv16, so its ite of sort bv8 with such a
+// branch is ill-sorted:
+RUN: not %{ex} %t/split/ite.log | FileCheck %s --check-prefix=ITE
+ITE: error: [d.sort] line 11 d 21: ite of sort bv8: a branch differs from the sort (arguments: bool bv16 bv8)
+// a foreign node whose sort the files do not fix is rejected
+RUN: not %{chk} %t/split/unfixed.log --input %t/split/ex.in.terms --output %t/split/ex.in.terms | FileCheck %s --check-prefix=UNFIXED
+UNFIXED: error: [d.sort] line 10 d 30: opaque:h of sort ?: not in the term files, its sort is not fixed (arguments: bv8)
+// a term file whose argument of sort other is used as bool / bv8 is not of
+// the format
+RUN: not %{chk} %t/split/ill.log --input %t/split/ill.terms --output %t/split/ill.terms | FileCheck %s --check-prefix=ILL
+ILL: error: [d.sort] {{.*}}ill.terms:line 4 d 2: bvadd of sort bv8: arguments and result must be bit-vectors of one width (arguments: other bv8)
+
+//--- two.smt2
+(declare-const x (_ BitVec 8))
+(declare-fun f ((_ BitVec 8)) (_ BitVec 8))
+(declare-fun g ((_ BitVec 8)) (_ BitVec 16))
+(declare-const m (Array (_ BitVec 8) (_ BitVec 8)))
+(declare-const n (Array (_ BitVec 8) (_ BitVec 32)))
+(assert (= ((_ zero_extend 8) (f x)) (g x)))
+(assert (= ((_ zero_extend 24) (select m x)) (select n x)))
+//--- ex.in.terms
+sea-terms 1
+0 atom other "F"
+1 atom bv8 "x"
+2 app bv16 "fapp" 0 1
+3 extract bv8 7 0 2
+10 atom other "G"
+11 app bv16 "fapp" 10 1
+12 extract bv8 7 0 11
+13 = bool 3 12
+assert 13
+//--- ex.out.terms
+sea-terms 1
+0 atom other "F"
+1 atom bv8 "x"
+2 app bv16 "fapp" 0 1
+10 atom other "G"
+11 app bv16 "fapp" 10 1
+13 = bool 2 11
+assert 13
+//--- known.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"other","text":"F","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":2,"op":"fapp","opaque":true,"sort":"bv8","args":[0,1]}
+{"t":"d","id":3,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[2]}
+{"t":"d","id":10,"op":"atom","sort":"other","text":"G","args":[]}
+{"t":"d","id":11,"op":"fapp","opaque":true,"sort":"bv8","args":[10,1]}
+{"t":"d","id":12,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[11]}
+{"t":"d","id":13,"op":"=","sort":"bool","args":[3,12]}
+{"t":"e","id":0,"a":3,"b":2,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":3}
+{"t":"e","id":1,"a":12,"b":11,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":12}
+{"t":"q","in":[13],"out":[13]}
+//--- ite.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"other","text":"F","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":2,"op":"fapp","opaque":true,"sort":"?","args":[0,1]}
+{"t":"d","id":3,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[2]}
+{"t":"d","id":10,"op":"atom","sort":"other","text":"G","args":[]}
+{"t":"d","id":11,"op":"fapp","opaque":true,"sort":"?","args":[10,1]}
+{"t":"d","id":12,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[11]}
+{"t":"d","id":13,"op":"=","sort":"bool","args":[3,12]}
+{"t":"d","id":20,"op":"true","sort":"bool","args":[]}
+{"t":"d","id":21,"op":"ite","sort":"bv8","args":[20,2,1]}
+{"t":"d","id":22,"op":"ite","sort":"bv8","args":[20,11,1]}
+{"t":"e","id":0,"a":21,"b":2,"rule":"bool.ite","class":"bool","hints":[]}
+{"t":"e","id":1,"a":22,"b":11,"rule":"bool.ite","class":"bool","hints":[]}
+{"t":"e","id":2,"a":3,"b":2,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":3}
+{"t":"e","id":3,"a":12,"b":11,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":12}
+{"t":"x","id":21}
+{"t":"x","id":22}
+{"t":"q","in":[13],"out":[13]}
+//--- unfixed.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"other","text":"F","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":2,"op":"fapp","opaque":true,"sort":"?","args":[0,1]}
+{"t":"d","id":3,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[2]}
+{"t":"d","id":10,"op":"atom","sort":"other","text":"G","args":[]}
+{"t":"d","id":11,"op":"fapp","opaque":true,"sort":"?","args":[10,1]}
+{"t":"d","id":12,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[11]}
+{"t":"d","id":13,"op":"=","sort":"bool","args":[3,12]}
+{"t":"d","id":30,"op":"h","opaque":true,"sort":"?","args":[1]}
+{"t":"q","in":[13],"out":[13]}
+//--- ill.terms
+sea-terms 1
+0 atom other "m"
+1 atom bv8 "x"
+2 bvadd bv8 0 1
+3 = bool 0 1
+4 and bool 0 3
+5 ite bv8 4 0 2
+6 = bool 5 1
+assert 6
+//--- ill.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"other","text":"m","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":2,"op":"bvadd","sort":"bv8","args":[0,1]}
+{"t":"d","id":3,"op":"=","sort":"bool","args":[0,1]}
+{"t":"d","id":4,"op":"and","sort":"bool","args":[0,3]}
+{"t":"d","id":5,"op":"ite","sort":"bv8","args":[4,0,2]}
+{"t":"d","id":6,"op":"=","sort":"bool","args":[5,1]}
+{"t":"q","in":[6],"out":[6]}
+//--- unused (the license header of this file)
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

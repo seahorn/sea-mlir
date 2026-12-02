@@ -28,7 +28,7 @@ def main(checker, path):
     ac = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ac)
     with open(path, "rb") as f:
-        steps, roots = ac.read_terms(f.read(), path, {})
+        steps, roots = ac.read_terms(f.read(), path)
     print("sea-terms 1")
     for s in steps:
         w = [str(s.id), "app" if s.opaque else s.op, s.sort]

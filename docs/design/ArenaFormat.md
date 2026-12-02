@@ -55,8 +55,9 @@ sea-terms 1
 assert 17
 ```
 
-The arena rewrites `x + 255 + 1` to `x`, and pushes the equation into the
-ite: `x + 4 = x + 8` is false. The output file is:
+With `--arena-policy=dag`, the arena rewrites `x + 255 + 1` to `x`, and
+pushes the equation into the ite: `x + 4 = x + 8` is false. The output file
+is:
 
 ```
 sea-terms 1
@@ -83,8 +84,10 @@ defining them again (below, "The certificate").
 ## Lexical structure
 
 - A file is ASCII text. Lines end with a line feed.
-- A line is a sequence of tokens separated by spaces or tabs. Leading and
-  trailing blanks are ignored.
+- A line is a sequence of tokens separated by blanks (spaces or tabs):
+  after a token comes a blank or the end of the line, so a quoted name
+  never touches a word or another quoted name (`"a"b` is not a line of the
+  format). Leading and trailing blanks are ignored.
 - A token is a word or a quoted name. A word is a run of printable
   characters other than the double quote. A quoted name is `"`, then
   characters, then `"`: a printable character other than `"` and `\`
@@ -116,8 +119,8 @@ assert <id>
   fixed by the operator.
 - The arguments are ids, to the end of the line. Their number is the
   operator's arity, within the bounds of the table.
-- `assert <id>` names a node of sort `bool` as an asserted root. The
-  roots are ordered. A file may have any number of them.
+- `assert <id>` names a node of sort `bool`, defined by an earlier line,
+  as an asserted root. The roots are ordered. A file may have any number of them.
 
 There is no `let`, no `define-fun`, no declaration, no quantifier, no
 named term and no other command. A variable is its `atom` line: two atom
@@ -205,9 +208,10 @@ Two operators carry what the arena does not interpret:
 
 - An `atom` is a free symbol. Its identity is its name and its sort.
 - An `app` applies an uninterpreted function. A function symbol is the
-  pair (name, argument sorts). Its result sort is fixed: within one file,
-  and within the two files of one claim, every `app` of one name and one
-  list of argument sorts has one result sort. The reader enforces this.
+  triple (name, argument sorts, result sort): the result sort is the
+  node's sort. Two `app`s of one name and one list of argument sorts and
+  two result sorts apply two functions (the two selects of two arrays of
+  one index width and two element widths, both arrays of sort `other`).
 - `select`, `store`, the constant array (`app other "const-array" a v`, a
   the atom `bv(N)` of sort `other` naming its domain, as Expr writes
   it) and any other operator that is not in the tables above are `app`s.
@@ -222,11 +226,19 @@ query with arrays: it loses only completeness (a rewrite that needs the
 array axioms cannot be checked).
 
 One sort `other` for all foreign sorts is sound for the same reason: a
-query in which arrays of two different sorts appear is interpreted in U =
-the union of the two, and every term of the query denotes the same value
-there. Its cost is in the converter: two Expr constants of one name and two
-different foreign sorts are one atom of the format. The converter does not
-check for this (see "Converters").
+query in which values of several foreign sorts appear is interpreted in U =
+the disjoint union of their domains, and every typed function of the query
+is a function symbol of the format, extended arbitrarily outside its
+domain. This needs one condition of the converter: each typed function
+of the query maps to its own function symbol (name, argument sorts,
+result sort), or the typed functions that share a symbol have disjoint
+domains (then the symbol's function is the union of theirs). Two typed
+functions with overlapping domains and one symbol (two declarations `f`
+of sorts bv8 -> A and bv8 -> B, A and B both `other`) would be one
+function of the format, and the claim would be about another query. The
+same holds for atoms: two Expr constants of one name and two foreign
+sorts are one atom of the format. The converter does not check for
+either (see "Converters").
 
 ## Semantics
 
@@ -234,7 +246,7 @@ An interpretation I gives:
 
 - a nonempty set U for `other`;
 - a value of each sort for each (name, sort) of an atom;
-- for each function symbol (name, argument sorts) with result sort r, a
+- for each function symbol (name, argument sorts, result sort r), a
   total function from the argument sorts' values to r's values.
 
 A node line denotes, under I, the operator's meaning applied to the
@@ -328,12 +340,33 @@ Root lists of different lengths, a different tree at any position, a
 changed operator, sort, width, parameter, name or argument all fail
 `q.bind-in` or `q.bind-out`, which names the first node pair that differs.
 A file that breaks the format fails `terms.format` (syntax, header,
-sorts of the line, numerals out of range, function signatures) or a `d.*`
-kind (ids, arity, the operator's sort rules: the checks of a log's d step).
+sorts of the line, numerals out of range) or a `d.*` kind (ids, arity, the
+operator's sort rules, `other` being a sort like the others: the checks of
+a log's d step).
 
-The log's own d steps may leave the sort of a foreign node unknown (`?`).
-The tree comparison leaves the result sort of an `app` out, since the
-function symbol (name and argument sorts) fixes it.
+The tree comparison includes every node's sort, the result sort of an
+`app` too. The log's own d steps may leave the sort of a foreign node or
+an atom unknown (`?`); the files fix it before the checker uses it. The
+checker reads both files before the log, and for each d step of a foreign
+node or an atom:
+
+- if the node, with its arguments, is a tree of the files, its sort is the
+  files' sort of that tree: `?` becomes that sort and another sort is
+  `d.sort`; a tree that the files give two sorts leaves `?` unfixed;
+- otherwise, for a foreign node, its sort is the result sort of its
+  function symbol in the files when the files have exactly one for its
+  name and argument sorts (`?` becomes it; a sort that is not among the
+  files' is `d.sort`);
+- a `?` that neither fixes is `d.sort`.
+
+Every node of the log then has a known sort, and the d checks are the
+whole sort rules. A rule class reads the sort of a node or of its class,
+which is the node's sort as a term over the files' function symbols (and
+any new symbol of a known sort the log introduces). Congruence and the
+tree comparison identify an `app` only with an `app` of the same symbol,
+since both include the result sort. In the legacy binding (SMT-LIB dumps)
+the log's `?` stays unknown; that binding does not fix the sorts of
+foreign nodes.
 
 ### The input by reference
 
@@ -354,11 +387,13 @@ reader of the log; the hash is what binds.
 ### Trust base
 
 The terms binding adds to the checker: `read_terms` (the reader: tokens,
-header, lines, sorts, numerals, signatures), `load_terms`, `term_ids`
-(interning trees) and `bind_terms` (the comparison and its report), and the
-hash check and the loading of the files in `check`: about 230 lines of
-Python, about 190 of them code (the rest comments and docstrings). A node line becomes a d step, so the checks of a node are those of
-the log's d steps (`Checker.do_d`, `check_sort`), shared with the log.
+header, lines, sorts, numerals), `is_terms`, `load_terms`, `tree_key` and
+`term_ids` (interning trees), `Trees` (the files' trees and the sorts they
+fix, `Checker.do_d` calls it), `bind_terms` (the comparison and its
+report), `check_input_hash` and the loading of the files in `check`:
+about 300 lines of Python, about 260 of them code (the rest comments and
+docstrings). A node line becomes a d step, so the checks of a node are
+those of the log's d steps (`Checker.do_d`, `check_sort`), shared with the log.
 The SMT-LIB reader and the canonical form (`Dump`, `Canon`, `raw_dag`,
 `printed_terms`, `bind`, about 460 lines) stay for the legacy binding and
 are not used by the terms binding.
@@ -382,7 +417,8 @@ rewrite of the files it reads.
 What the converters do not preserve:
 
 - Expr operators that are not in the tables become `app` by their name
-  (`Operator::name`). Two Expr operators of one name are one function.
+  (`Operator::name`). Two Expr operators of one name, argument sorts and
+  result sort are one function (the condition in "The foreign layer").
 - Two Expr constants of one name and two foreign sorts are one atom
   (`other`).
 - An atom's name is the constant's name, or the printed leaf for another

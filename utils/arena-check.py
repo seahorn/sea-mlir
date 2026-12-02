@@ -39,8 +39,11 @@ interpretations of the free symbols and foreign functions satisfy them).
 BINDINGS:
   terms  the input file's roots are, in order and as trees, the d structure
          of q.in; the output file's roots the current structure of q.out
-         (ids and sharing ignored; numerals by value; the result sort of a
-         foreign app left out, its name and argument sorts fix it)
+         (ids and sharing ignored; numerals by value; a foreign app's
+         result sort is part of its function symbol). The files fix the
+         sort of every foreign node and atom of the log: ? becomes the
+         files' sort of its tree (or the one result sort of its symbol),
+         another sort is d.sort, and so is a ? the files do not fix.
   smt2   (legacy) conjunctions of canonical terms, modelling z3's printer
   A log whose header has "input" / "input-hash" refers to the input term
   file: it has no d step of the input; --input must be that file (its
@@ -306,12 +309,16 @@ def read_json_log(f, meta=None):
                     'line %d: no header {"t":"arena","version":1}' % lineno,
                 )
             header = True
+            ref = [o.get(k) for k in ("input", "input-hash")]
+            if ref != [None, None] and not all(isinstance(v, str) for v in ref):
+                raise Reject(
+                    "log.format",
+                    "line %d: input and input-hash are a pair of strings" % lineno,
+                )
             if meta is not None:
                 for k in ("rules", "input", "input-hash"):
                     if isinstance(o.get(k), str):
                         meta[k] = o[k]
-            if ("input" in o) != ("input-hash" in o):
-                raise Reject("log.format", "line %d: input without input-hash" % lineno)
             continue
         if t == "f":
             s = Step(t, lineno)
@@ -456,7 +463,9 @@ def width(sort):
 
 
 def known(sort):
-    return sort == "bool" or width(sort) is not None
+    """A sort, not the log's unknown ?: bool, bv<w> or other (the one sort of
+    every foreign value, ArenaFormat.md "Sorts")."""
+    return sort in ("bool", "other") or width(sort) is not None
 
 
 # --------------------------------------------------------------------------
@@ -935,7 +944,7 @@ class Checker:
         self.users = {}  # id -> {user: [slots]} (live users)
         # union-find + congruence closure over the d structure
         self.parent, self.size, self.uses, self.const = {}, {}, {}, {}
-        self.csort = {}  # class root -> its known sort (bool / bv<w>), or None
+        self.csort = {}  # class root -> its known sort, or None
         self.sigtab = {}
         self.facts = {}  # fact id -> line
         self.atoms = {}  # fact id of an f step -> (atom, nodes, ints)
@@ -957,6 +966,11 @@ class Checker:
         # congruence closure of the d steps (off for a term file's nodes:
         # only their d checks and structure are used)
         self.closure = closure
+        # the terms binding: the term files' trees (Trees), which fix the
+        # sort of each foreign node and atom of the log, and the tree id of
+        # each log node in them (None: not a tree of the files)
+        self.trees = None
+        self.tid = {}
 
     # ---- union-find and congruence -------------------------------------
     def find(self, a):
@@ -978,8 +992,12 @@ class Checker:
             return ("num", prm % (1 << w), w)
         if op == "iff":
             return ("=",)
-        if op in ("extract", "zero_extend", "sign_extend", CONST_ARRAY):
+        if op in ("extract", "zero_extend", "sign_extend"):
             return (op, prm)
+        if op.startswith("opaque:"):
+            # the function symbol: name, result sort (and a const-array's
+            # domain); the argument sorts are those of the argument classes
+            return (op, s, prm)
         return (op,)
 
     def sig(self, n):
@@ -1121,6 +1139,8 @@ class Checker:
                 self.fail("d.arity", "%s with %d arguments" % (op, len(s.args)))
         for a in s.args:
             self.live(a, "d.dead-arg", "argument")
+        if self.trees is not None and (s.opaque or op == "atom"):
+            s.sort = self.trees.fix_sort(self, s, op)
         self.check_sort(s, op)
         self.op[n], self.sort[n] = op, s.sort
         self.param[n] = {"atom": s.text, "num": s.val, "extract": (s.hi, s.lo)}.get(op)
@@ -1130,6 +1150,8 @@ class Checker:
             self.param[n] = self.const_array_domain(s)
         self.dargs[n] = s.args
         self.dline[n] = s.line
+        if self.trees is not None:
+            self.tid[n] = self.trees.find(self, n, self.tid)
         self.cur[n] = list(s.args)
         self.users[n] = {}
         for i, a in enumerate(s.args):
@@ -2819,13 +2841,13 @@ def _tokens(line, fail):
                 break
             out.append((False, m.group(2)))
         i = m.end()
+        if m.lastindex and i < len(line) and line[i] not in " \t":
+            fail("no blank after the token at column %d" % (m.start() + 1))
     return out
 
 
-def read_terms(data, src, signatures):
-    """(d steps, root ids) of a term file (bytes). signatures maps (name,
-    argument sorts) to the result sort of a foreign operator, shared by the
-    files of one claim."""
+def read_terms(data, src):
+    """(d steps, root ids) of a term file (bytes)."""
 
     def fail(msg):
         raise Reject("terms.format", "%s:%d: %s" % (src, lineno, msg))
@@ -2886,10 +2908,6 @@ def read_terms(data, src, signatures):
                 fail("extract needs hi and lo")
             s.hi, s.lo, rest = nat(rest[0]), nat(rest[1]), rest[2:]
         s.args = tuple(nat(a) for a in rest)
-        if s.opaque:
-            key = (s.op, tuple(sorts.get(a) for a in s.args))
-            if signatures.setdefault(key, s.sort) != s.sort:
-                fail("%s is also of sort %s" % (s.op, signatures[key]))
         sorts.setdefault(s.id, s.sort)
         steps.append(s)
     if not header:
@@ -2905,12 +2923,20 @@ def load_terms(chk, steps):
     chk.step = None
 
 
+def tree_key(chk, m, args):
+    """The key of node m's tree, its arguments' tree ids given: (operator,
+    sort, parameter, argument ids); a numeral's parameter is its value mod
+    2^w. A foreign operator's sort is in it: the function symbol is (name,
+    argument sorts, result sort)."""
+    op, srt, prm = chk.op[m], chk.sort[m], chk.param[m]
+    if op == "num":
+        prm %= 1 << width(srt)
+    return (op, srt, prm, args)
+
+
 def term_ids(chk, table, keys, roots, args_of):
     """Interned ids of the terms of roots (one id per term: structural
-    equality, sharing and node ids ignored) and the memo node -> id. A key
-    is (operator, sort, parameter, argument ids); a numeral's parameter is
-    its value mod 2^w; a foreign operator's sort is left out, its signature
-    determines it (read_terms)."""
+    equality, sharing and node ids ignored) and the memo node -> id."""
     memo, stack, open_ = {}, list(roots), set()
     while stack:
         m = stack[-1]
@@ -2925,27 +2951,94 @@ def term_ids(chk, table, keys, roots, args_of):
             stack.extend(todo)
             continue
         stack.pop()
-        op, srt, prm = chk.op[m], chk.sort[m], chk.param[m]
-        if op == "num":
-            prm %= 1 << width(srt)
-        key = (
-            op,
-            None if op.startswith("opaque:") else srt,
-            prm,
-            tuple(memo[a] for a in args_of(m)),
-        )
+        key = tree_key(chk, m, tuple(memo[a] for a in args_of(m)))
         memo[m] = table.setdefault(key, len(table))
         if memo[m] == len(keys):
             keys.append(key)
     return [memo[r] for r in roots], memo
 
 
-def bind_terms(kind, side, chk, roots, args_of, fchk, froots):
+class Trees:
+    """The trees of the two term files of a claim. They fix the sort of each
+    foreign node and atom of the log (fix_sort), so that every node of the
+    log has a known sort: a tree of the files has the files' sort, another
+    foreign node the one result sort its symbol (name, argument sorts) has
+    in the files."""
+
+    def __init__(self):
+        self.table, self.keys = {}, []
+        self.memo = {}  # id(file checker) -> node -> tree id
+        self.sorts = {}  # (op, parameter, argument ids) -> sorts in the files
+        self.results = {}  # (foreign op, argument sorts) -> result sorts
+
+    def add(self, fchk, nodes):
+        """Interns the trees of the file checker's nodes; their memo."""
+        _, memo = term_ids(fchk, self.table, self.keys, nodes, lambda n: fchk.dargs[n])
+        for n, t in memo.items():
+            op, (_, srt, prm, args) = fchk.op[n], self.keys[t]
+            if op == "atom":
+                self.sorts.setdefault((op, prm, args), set()).add(srt)
+            elif op.startswith("opaque:"):
+                # a const-array's domain is a function of its arguments
+                self.sorts.setdefault((op, None, args), set()).add(srt)
+                sig = (op, tuple(fchk.sort[a] for a in fchk.dargs[n]))
+                self.results.setdefault(sig, set()).add(srt)
+        self.memo[id(fchk)] = memo
+        return memo
+
+    def find(self, chk, n, tid):
+        """The tree id of log node n in the files, or None."""
+        args = tuple(tid.get(a) for a in chk.dargs[n])
+        if None in args:
+            return None
+        return self.table.get(tree_key(chk, n, args))
+
+    def fix_sort(self, chk, s, op):
+        """The sort of the log's foreign node or atom s (d step, arguments
+        defined): ? resolved, a known sort checked. A tree of the files has
+        their sort (? is that sort; another sort is d.sort); a foreign node
+        that is not, the one result sort of its symbol in the files.
+        Otherwise ? is d.sort: a rule class would read an unfixed sort."""
+        prm = s.text if op == "atom" else None
+        args = tuple(chk.tid.get(a) for a in s.args)
+        cand = set()
+        if None not in args:
+            cand = self.sorts.get((op, prm, args), set())
+        what = "the term files' tree"
+        if not cand and op != "atom":
+            cand = self.results.get((op, tuple(chk.sort[a] for a in s.args)), set())
+            what = "its symbol in the term files"
+        if s.sort == "?":
+            if len(cand) == 1:
+                return next(iter(cand))
+            chk.fail(
+                "d.sort",
+                "%s of sort ?: %s (arguments: %s)"
+                % (
+                    op,
+                    "%s has the sorts %s" % (what, " ".join(sorted(cand)))
+                    if cand
+                    else "not in the term files, its sort is not fixed",
+                    " ".join(chk.sort[a] for a in s.args) or "none",
+                ),
+            )
+        if cand and s.sort not in cand:
+            chk.fail(
+                "d.sort",
+                "%s of sort %s: %s has the sorts %s"
+                % (op, s.sort, what, " ".join(sorted(cand))),
+            )
+        return s.sort
+
+
+def bind_terms(kind, side, chk, roots, args_of, trees, fchk, froots):
     """The log's roots (through args_of) are the term file's roots: equal
-    in number and, in order, the same terms."""
-    table, keys = {}, []
-    mine, mm = term_ids(chk, table, keys, roots, args_of)
-    theirs, fm = term_ids(fchk, table, keys, froots, lambda n: fchk.dargs[n])
+    in number and, in order, the same terms (trees: the files' interned
+    trees)."""
+    keys = trees.keys
+    mine, mm = term_ids(chk, trees.table, keys, roots, args_of)
+    fm = trees.memo[id(fchk)]
+    theirs = [fm[r] for r in froots]
     if len(mine) != len(theirs):
         raise Reject(
             kind,
@@ -2975,6 +3068,27 @@ def bind_terms(kind, side, chk, roots, args_of, fchk, froots):
         )
 
 
+def is_terms(data):
+    """The file (bytes) is a term file: its first line that is not empty or
+    a comment is the header (read_terms checks the rest)."""
+    for line in data.split(b"\n"):
+        w = line.split()
+        if w and not w[0].startswith(b";"):
+            return w == [b"sea-terms", b"1"]
+    return False
+
+
+def check_input_hash(args, meta, data):
+    """The input by reference: --input is the file the log names by hash."""
+    h = "sha256:" + hashlib.sha256(data).hexdigest()
+    if h != meta["input-hash"]:
+        raise Reject(
+            "log.input-hash",
+            "--input %s has %s, the log names "
+            "%s (%s)" % (args.input, h, meta["input-hash"], meta["input"]),
+        )
+
+
 def check(args):
     meta = {}
     with open(args.log) as f:
@@ -2993,9 +3107,7 @@ def check(args):
             din = f.read()
         with open(args.output, "rb") as f:
             doubt = f.read()
-        kinds = [
-            d.split(b"\n", 1)[0].split() == [b"sea-terms", b"1"] for d in (din, doubt)
-        ]
+        kinds = [is_terms(d) for d in (din, doubt)]
         if kinds[0] != kinds[1]:
             raise Reject(
                 "terms.format",
@@ -3003,25 +3115,31 @@ def check(args):
             )
         if kinds[0]:
             terms = (din, doubt)
-    signatures = {}
-    if "input" in meta:
-        # the input by reference: its nodes are the term file's lines
-        if terms is None:
-            raise Reject(
-                "log.input-hash",
-                "the log refers to the input term "
-                "file %s: give it as --input" % meta["input"],
-            )
-        h = "sha256:" + hashlib.sha256(terms[0]).hexdigest()
-        if h != meta["input-hash"]:
-            raise Reject(
-                "log.input-hash",
-                "--input %s has %s, the log names "
-                "%s (%s)" % (args.input, h, meta["input-hash"], meta["input"]),
-            )
-        isteps, iroots = read_terms(terms[0], args.input, signatures)
-        load_terms(chk, isteps)
-        ichk = chk
+    if terms is not None:
+        # both files first: their trees fix the sorts of the log's foreign
+        # nodes and atoms (Trees.fix_sort)
+        ichk = Checker(closure=False)
+        if "input" in meta:
+            check_input_hash(args, meta, terms[0])
+            # the input by reference: its nodes are the term file's lines
+            ichk = chk
+        isteps, iroots = read_terms(terms[0], args.input)
+        osteps, oroots = read_terms(terms[1], args.output)
+        load_terms(ichk, isteps)
+        ochk = Checker(closure=False)
+        load_terms(ochk, osteps)
+        trees = Trees()
+        imemo = trees.add(ichk, [s.id for s in isteps])
+        trees.add(ochk, [s.id for s in osteps])
+        if ichk is chk:
+            chk.tid = dict(imemo)
+        chk.trees = trees
+    elif "input" in meta:
+        raise Reject(
+            "log.input-hash",
+            "the log refers to the input term "
+            "file %s: give it as --input" % meta["input"],
+        )
     with open(args.log) as f:
         chk.run(read_json_log(f))
     q = chk.query
@@ -3030,20 +3148,26 @@ def check(args):
         return chk, bound
     chk.step = q
     if terms is not None:
-        if "input" not in meta:
-            isteps, iroots = read_terms(terms[0], args.input, signatures)
-            ichk = Checker(closure=False)
-            load_terms(ichk, isteps)
-        osteps, oroots = read_terms(terms[1], args.output, signatures)
-        ochk = Checker(closure=False)
-        load_terms(ochk, osteps)
-        chk.step = q
         try:
             bind_terms(
-                "q.bind-in", "input", chk, q.ins, lambda m: chk.dargs[m], ichk, iroots
+                "q.bind-in",
+                "input",
+                chk,
+                q.ins,
+                lambda m: chk.dargs[m],
+                trees,
+                ichk,
+                iroots,
             )
             bind_terms(
-                "q.bind-out", "output", chk, q.outs, lambda m: chk.cur[m], ochk, oroots
+                "q.bind-out",
+                "output",
+                chk,
+                q.outs,
+                lambda m: chk.cur[m],
+                trees,
+                ochk,
+                oroots,
             )
         except Reject as r:
             chk.fail(r.kind, r.msg, r.detail)

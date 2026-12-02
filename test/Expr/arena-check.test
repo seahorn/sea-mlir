@@ -122,10 +122,12 @@ RUN: %{mut} %t/m.log bad-width > %t/width.log
 RUN: not %{chk} %t/width.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=WIDTH
 WIDTH: error: [d.sort] line {{[0-9]+}} d {{[0-9]+}}: bvadd of sort bv4: arguments and result must be bit-vectors of one width
 
-// congruence through a foreign operator that d steps give two sorts
+// a foreign operator that d steps give two sorts is two function symbols
+// (the result sort is part of the symbol): no congruence, and an e step
+// that equates them is rejected
 RUN: %{mut} %t/m.log opaque-sort > %t/osort.log
 RUN: not %{chk} %t/osort.log --input %t/m.in.smt2 --output %t/m.out.smt2 | FileCheck %s --check-prefix=OSORT
-OSORT: error: [e.sort] line {{[0-9]+}} d {{[0-9]+}}: nodes {{[0-9]+}} (bv16) and {{[0-9]+}} (bv8) are equal by the log but of different sorts
+OSORT: error: [e.sort] line {{[0-9]+}} e {{[0-9]+}}: a {{[0-9]+}} is bv8, b {{[0-9]+}} is bv16
 
 // the reader: a header version that is not the integer 1, a numeral val
 // that is neither a string nor an integer, the unknown sort on a node that

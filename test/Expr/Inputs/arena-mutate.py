@@ -37,7 +37,8 @@ reject for one reason, or (cong-ok, merge-top-down) accept:
                  is unused, so the patch moves nothing)
   cong-bad       the same e by `cong` against ~y (not a consequence)
   opaque-sort    before q: f(x) of sort bv8 and f(x) of sort bv16 (foreign
-                 f): congruent, so equal, of different sorts
+                 f: two function symbols, not congruent) and an e step
+                 by congruence that equates them
   version-bool   the header's version is true (not the integer 1)
   val-bool       the first numeral's val is true (not a string or integer)
   unknown-sort   before q: a bvnot of the unknown sort ? (only atoms and
@@ -116,6 +117,15 @@ def main():
                 "args": [atom["x"]],
             }
             for i, srt in enumerate(("bv8", "bv16"))
+        ] + [
+            {
+                "t": "e",
+                "id": max(r["id"] for r in recs if r["t"] == "e") + 100,
+                "a": fresh,
+                "b": fresh + 1,
+                "rule": "cong",
+                "hints": [],
+            }
         ]
     elif what == "merge-not-cong":
         del recs[ie]

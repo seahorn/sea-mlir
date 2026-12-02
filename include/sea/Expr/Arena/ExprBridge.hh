@@ -90,6 +90,7 @@ public:
   Sort resolveSort(NodeId n);
   /// resolveSort without recording the answer: the arena is not changed
   /// (the term writer's sorts, TermFormat.hh, must not change a rewrite).
+  /// A type checker query still counts in BridgeStats::sortQueries.
   Sort peekSort(NodeId n);
 
   /// The Expr \p n was imported from (null for a node made in the arena).
