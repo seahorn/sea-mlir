@@ -245,8 +245,7 @@ AbstractRun runAbstract(ProgramOp abs, const RunResult &placed,
   for (const NondetRead &rd : placed.reads) {
     llvm::SmallString<32> text;
     rd.value.toStringUnsigned(text);
-    inputs.set(rd.site, rd.ctx.empty() ? "" : ctxText(rd.ctx),
-               std::string(text));
+    inputs.set(rd.site, ctxText(rd.ctx), std::string(text));
   }
   AbstractRun a;
   // the options of sea-vc's A-INB check of a counterexample
