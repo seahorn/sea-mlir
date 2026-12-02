@@ -1,8 +1,9 @@
 # Loops and functions by bounded unrolling (proposal)
 
-Status: proposal; step 2 (the WTO) and the context of sites (step 3,
-"Names") are implemented. Decisions marked "proposed" wait for the
-maintainer; the decisions taken are at the end.
+Status: steps 1-3 implemented (the WTO, the context of sites, sea-lcssa,
+sea-unroll, `sea-vc --unroll=k`); steps 4-7 proposed.
+Decisions marked "proposed" wait for the maintainer; the decisions taken
+are at the end.
 
 sea-vc reads programs in BMC form: loop-free, no calls
 ([SeaImp.md](SeaImp.md), the BMC form check in `include/sea/VC/VCGen.h`).
@@ -93,7 +94,7 @@ used after it:
 
 After unrolling, `^exit` has one predecessor per copy of `^h` and as many
 copies of `%i`, none of which dominates the use. So unrolling runs on
-loop-closed SSA (LCSSA), made by a pass `sea-lcssa` on plain sea form:
+loop-closed SSA (LCSSA), made by a pass `sea-lcssa`:
 for every WTO component, each value defined in it and used outside it is
 passed on the exit edges into block arguments of the exit blocks, and the
 outside uses read those arguments. Integers, pointers and memory versions
@@ -119,7 +120,16 @@ once, since only one edge of a branch runs.
   dominance there).
 
 `sea-unroll` then routes the values of each copied exit edge into the exit
-block's arguments; no Mem2Reg runs after it, and seaimp is not involved.
+block's arguments.
+
+Both passes run at the seaimp level, before `sea-lower-seaimp`. seaimp
+variables and region memories are not SSA values, so nothing about them
+crosses a loop boundary: the unroller copies `seaimp.get` / `set` and the
+region ops like other ops, and Mem2Reg builds their joins on the
+loop-free result. sea-lcssa handles only the SSA values that do cross:
+integers, pointers and Mem-SSA memory versions, in programs written in sea
+form or in a mix of sea and seaimp. `seaimp.var` stays in the entry
+block, outside every loop (its verifier).
 
 ## Unrolling by context
 
@@ -151,8 +161,8 @@ times. Tests and documentation use this count.
 
 Size: a loop nest of depth d gives up to k^d copies of its innermost
 body; recursion that branches gives exponentially many. sea-vc reports
-the copies and cuts (`unroll: bound=k copies=n cuts=m`), and the cuts
-left after the lowering's folds.
+the copies and cuts (`unroll: bound=k copies=n cuts=m loops=l`); the cuts
+left after the lowering's folds are not reported yet.
 
 Exits from several copies join at one block and make critical edges; the
 lowering's existing `sea-split-critical-edges` splits them.
@@ -164,12 +174,40 @@ loop-free program gets none and is unchanged. A copy keeps its source
 block's ids and carries its context on its terminator; its name is the
 two together.
 
+Implemented (step 3): `sea-lcssa` (`include/sea/Transforms/Lcssa.h`)
+and `sea-unroll{bound=k}` (`include/sea/Transforms/Unroll.h`). The pass:
+
+- refuses an irreducible CFG (`unroll.irreducible`, naming the target of
+  `Wto::irreducibleEdge`), input not in loop-closed form
+  (`unroll.not-lcssa`), a site that already has a context
+  (`unroll.site-context`), partial or shared head ids
+  (`unroll.block-ids`), and a missing or zero bound (`unroll.bound`; there
+  is no default);
+- copies from the entry copy through a FIFO, successors in order, ops
+  cloned in order, so the output is deterministic; a value used in a copy
+  comes from the copy of its defining block in the use's context
+  truncated to that block's depth, which loop-closed form makes the right
+  one;
+- drops blocks not reachable from the entry (they have no copy);
+- leaves a program without a loop unchanged (no ids, no attribute);
+- records `sea.unroll = {bound, copies, cuts, loops}` on the program.
+
+Not yet: the cut check (step 5), the interpreter's context tracking (step
+4; until then a sat whose model reads a site in a loop does not replay:
+`vc.replay-impossible`), the count of cuts left after the lowering's
+folds, irreducible CFGs (step 6). A context on a block's terminator
+(`sea.block_ctx`) follows the terminator through later passes; a pass
+that merges blocks keeps the surviving terminator's.
+
 ## The cut
 
 A feedback edge at index k goes to a cut block ending in `sea.unreachable`
 (not `sea.assume false`, which the canonicalizer reports as
 `fold.assume-false`). Each cut records, for the cut check, the head's id
 and the context of the head copy that would exist (its last index is k).
+All feedback edges to that missing copy share its cut block, which has
+the head's argument types (`sea.unreachable {sea.unroll_cut = {ctx = [0,
+3], head = "3"}}`).
 
 Checking a program then follows the rule of assumptions discharged by a
 separate check:
@@ -280,8 +318,11 @@ context; `7@<ctx>=v` overrides one context. Fuzz ranges stay per site.
 ## Where it runs
 
 At the start of the VC lowering, on the program as read:
-`sea-lower-seaimp`, inline, `sea-lcssa`, `sea-unroll`, then the rest, all
-on plain sea form.
+inline, `sea-lcssa`, `sea-unroll`, then `sea-lower-seaimp` (Mem2Reg, on
+the loop-free result) and the rest. `sea-vc --lower --unroll=k` runs
+sea-lcssa and sea-unroll on each program right after parsing, before its
+seaimp pre-pass and before anything reads the program, so the copies kept
+for replay are of the unrolled program.
 The BMC form check after the lowering verifies the result (loop-free,
 call-free).
 
@@ -318,7 +359,7 @@ times is fully covered at bound k and cut at k - 1.
 
 ## Structured loops (later)
 
-The unroller works on unrestricted CFG loops in loop-closed sea form. Loops that
+The unroller works on unrestricted CFG loops in loop-closed form. Loops that
 carry more information are a later step:
 
 - a loop whose body is a function: what it reads and modifies is its
@@ -352,8 +393,9 @@ loops (cut by havoc, summaries, a VC on loops) would.
    `@<site>`: `sea.nondet "nd_int" [7] ctx [3, 0]`, later
    `ctx [3, @12, 0]`. An empty context prints nothing (loop-free
    programs unchanged). The VC name appends the entries: `nd.7.3.0`.
-6. Values that leave a loop: loop-closed SSA on sea form (`sea-lcssa`),
-   not a demotion to seaimp variables.
+6. Values that leave a loop: loop-closed SSA (`sea-lcssa`), not a
+   demotion to seaimp variables. Unrolling runs at the seaimp level:
+   sea-lcssa, sea-unroll, then sea-lower-seaimp, first in the lowering.
 7. Block names and cuts: `sea-unroll` stamps position ids only when the
    program has a loop; a copy keeps its source ids and puts the context
    on its terminator; a cut holds the head id and the context of the
