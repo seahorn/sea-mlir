@@ -194,10 +194,12 @@ rules in docs/agents/rules.md, "IR handles").
   in the lowering of abstract programs. `Passes.cpp`: registration and
   the VC lowering order (what `sea-vc --lower` runs; upstream `sccp`
   first, to fold values computed from constants; upstream `cse` after it
-  and `sea-canonicalize` (upstream canonicalize inside a `BlockOrderScope`,
-  `include/sea/Dialect/Sea/BlockOrder.h`: the load folds' no-clobber guard
-  asks reachability through a cached topological order of a loop-free
-  region, not a walk of every block above the load; unit test `sea-block-order-test`) + `cse` before the final `sea-split-critical-edges`,
+  and `sea-canonicalize` (upstream canonicalize inside a
+  `BlockOrderScope`, `include/sea/Dialect/Sea/BlockOrder.h`: the load
+  folds' no-clobber guard asks reachability through a cached topological
+  order of a loop-free region, not a walk of every block above the load;
+  unit test `sea-block-order-test`) + `cse` before the final
+  `sea-split-critical-edges`,
   off with `sea-vc --lower-opt=false` / `sea-vc-lower{opt=false}`). Each pass states its
   contract at the top of its file and checks its postcondition
   (`<pass>.postcondition` = a bug in the pass)

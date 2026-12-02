@@ -19,12 +19,13 @@
 // acyclic order must be valid (every block placed, every edge forward).
 // Then, inside a BlockOrderScope that is the listener of an IRRewriter,
 // random CFG rewrites (an edge retargeted in place, which may make a
-// cycle; a block's uses redirected without telling the listener and the
-// block erased, as upstream identical-block merging does; a block merged
-// into its only predecessor; a block split off; a new block made the target
-// of an edge): after each, the scope's order of the region, if any, must
-// be valid, and ReachesBlock(target) (the scope's order) must agree with
-// the oracle. Prints `failures: N` and counts that show each case ran.
+// cycle; a terminator replaced by a new br; a block's uses redirected without
+// telling the listener and the block erased, as upstream identical-block
+// merging does; a block merged into its only predecessor; a block split off; a
+// new block made the target of an edge): after each, the scope's order of the
+// region, if any, must be valid, and ReachesBlock(target) (the scope's order)
+// must agree with the oracle. Prints `failures: N` and counts that show each
+// case ran.
 //
 //===----------------------------------------------------------------------===//
 
@@ -170,7 +171,7 @@ int main() {
   std::mt19937 rng(20261202);
   unsigned programs = 0, acyclic = 0, cyclic = 0, retargets = 0,
            silentMerges = 0, merges = 0, splits = 0, newTargets = 0,
-           scopedOrders = 0, madeCycles = 0;
+           newBranches = 0, scopedOrders = 0, madeCycles = 0;
   for (unsigned t = 0; t < 1500; ++t) {
     const bool dag = rng() % 3 != 0;
     Cfg g = randomCfg(rng, dag);
@@ -201,7 +202,7 @@ int main() {
       std::vector<Block *> bs = blocksOf(r);
       Block *b = bs[rng() % bs.size()];
       Operation *term = &b->back();
-      const unsigned kind = rng() % 5;
+      const unsigned kind = rng() % 6;
       if (kind == 0 && term->getNumSuccessors() && bs.size() > 1) {
         // retarget one edge in place (any non-entry block)
         Block *nt = bs[1 + rng() % (bs.size() - 1)];
@@ -236,6 +237,14 @@ int main() {
         unsigned i = rng() % term->getNumSuccessors();
         rw.modifyOpInPlace(term, [&] { term->setSuccessor(nb, i); });
         ++newTargets;
+      } else if (kind == 5 && bs.size() > 1) {
+        // the terminator replaced by a new br to any non-entry block (an
+        // inserted branch, not a modified one)
+        Block *nt = bs[1 + rng() % (bs.size() - 1)];
+        rw.eraseOp(term);
+        rw.setInsertionPointToEnd(b);
+        sea::BrOp::create(rw, p.getLoc(), ValueRange{}, nt);
+        ++newBranches;
       } else {
         continue;
       }
@@ -261,6 +270,7 @@ int main() {
                << "merges: " << merges << "\n"
                << "splits: " << splits << "\n"
                << "new-targets: " << newTargets << "\n"
+               << "new-branches: " << newBranches << "\n"
                << "made-cycles: " << madeCycles << "\n"
                << "scoped-orders: " << scopedOrders << "\n"
                << "failures: " << failures << "\n";

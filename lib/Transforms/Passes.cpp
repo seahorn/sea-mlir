@@ -80,7 +80,8 @@
 //                                icmps included); canonicalize then folds
 //                                the constants and branches left
 //                                (docs/design/RangeFold.md)
-//   7. canonicalize, cse         (upstream; opt) the values the lowerings
+//   7. sea-canonicalize (upstream canonicalize in a BlockOrderScope), cse
+//                                (opt) the values the lowerings
 //                                made: folders (evalPureOp), dead pure ops
 //                                and unreachable blocks erased, dead block
 //                                arguments dropped (region simplification

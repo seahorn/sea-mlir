@@ -22,14 +22,19 @@
 // canonicalize with this listener); outside a scope, and in a region with a
 // cycle, ReachesBlock walks the whole closure as before. Invalidation (per
 // region; everything for ops with regions):
-//   - a block inserted (new, moved or split off): it has no position;
+//   - a block inserted (new, moved or split off): it has no position.
+//     A second guard: block IDs are fresh and monotonic in a region, so
+//     a new block has no position in the order anyway (position() is
+//     none, and ReachesBlock falls back to the full walk);
 //   - a block erased with its ops (RewriterBase::eraseBlock: a run of
 //     erasures of the block's last op, then the block): the region
-//     simplification of the greedy driver (identical-block merging)
-//     redirects the uses of a block before it erases it, without telling
-//     the listener; an empty block erased (its ops moved into another,
-//     RewriterBase::mergeBlocks: the moves come last) has no uses and
-//     keeps the order;
+//     simplification of the greedy driver merges identical blocks at
+//     region-simplify=aggressive only (simplifyRegions gets mergeBlocks =
+//     level == Aggressive), and redirects the uses of a block before it
+//     erases it, without telling the listener. sea-canonicalize runs at
+//     normal, so this guards other drivers that use the scope; an empty
+//     block erased (its ops moved into another, RewriterBase::mergeBlocks:
+//     the moves come last) has no uses and keeps the order;
 //   - an op with successors inserted, moved or modified whose block's
 //     position is not below each successor's (an edge against the order;
 //     the edges of the others are unchanged). An erased terminator only
@@ -119,8 +124,6 @@ public:
   /// the order of \p r of the active scope (computed on first need), or
   /// null without a scope
   static const BlockOrder *lookup(mlir::Region *r);
-  /// how many orders the scope computed (an invalidation costs one more)
-  unsigned computed() const { return numComputed; }
 
   void notifyBlockInserted(mlir::Block *block, mlir::Region *previous,
                            mlir::Region::iterator previousIt) override;
@@ -141,7 +144,6 @@ private:
   /// the block whose last op the latest notification erased: a block
   /// erase right after one is the erase of a block with ops
   mlir::Block *erasingFrom = nullptr;
-  unsigned numComputed = 0;
 };
 
 } // namespace sea

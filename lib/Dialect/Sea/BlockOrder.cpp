@@ -172,7 +172,6 @@ const BlockOrder *BlockOrderScope::get(Region *r) {
   std::unique_ptr<BlockOrder> &o = orders[r];
   if (!o) {
     o = std::make_unique<BlockOrder>(*r);
-    ++numComputed;
   } else if (kExpensiveChecks && o->acyclic() && !o->validFor(*r)) {
     llvm::report_fatal_error("BlockOrder: a cached order is stale: an IR "
                              "change missed its invalidation (expensive "
