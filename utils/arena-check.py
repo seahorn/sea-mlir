@@ -287,6 +287,9 @@ def _program_fields(s, o, lineno):
     s.premises = _premises(o, lineno)
 
 
+_BVSORT = re.compile(r"bv[1-9][0-9]*")
+
+
 def read_json_log(f, meta=None):
     """Steps of a JSON-lines log (the header is checked, not yielded; its
     rule-file hash goes to meta["rules"] if meta is a dict)."""
@@ -356,6 +359,12 @@ def read_json_log(f, meta=None):
             s.sort = o.get("sort")
             if not isinstance(s.op, str) or not isinstance(s.sort, str):
                 raise Reject("log.format", "line %d: d needs op and sort" % lineno)
+            if s.sort.startswith("bv") and not _BVSORT.fullmatch(s.sort):
+                raise Reject(
+                    "log.format",
+                    "line %d: d sort %r is not canonical (bv<w>, w a natural "
+                    "without leading zeros)" % (lineno, s.sort),
+                )
             s.opaque = o.get("opaque") is True
             s.args = _ids(o, "args", lineno)
             if s.op == "extract" and not s.opaque:

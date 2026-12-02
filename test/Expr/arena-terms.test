@@ -134,6 +134,15 @@ UNFIXED: error: [d.sort] line 10 d 30: opaque:h of sort ?: not in the term files
 // the format
 RUN: not %{chk} %t/split/ill.log --input %t/split/ill.terms --output %t/split/ill.terms | FileCheck %s --check-prefix=ILL
 ILL: error: [d.sort] {{.*}}ill.terms:line 4 d 2: bvadd of sort bv8: arguments and result must be bit-vectors of one width (arguments: other bv8)
+RUN: not %{chk} %t/split/empty.log --input %t/split/ill_eq.terms --output %t/split/ill_eq.terms | FileCheck %s --check-prefix=ILLEQ
+ILLEQ: error: [d.sort] {{.*}}ill_eq.terms:line 5 d 9: = of sort bool: arguments of different sorts (arguments: other bv8)
+RUN: not %{chk} %t/split/empty.log --input %t/split/ill_and.terms --output %t/split/ill_and.terms | FileCheck %s --check-prefix=ILLAND
+ILLAND: error: [d.sort] {{.*}}ill_and.terms:line 5 d 9: and of sort bool: arguments must be bool (arguments: other bool)
+RUN: not %{chk} %t/split/empty.log --input %t/split/ill_itecond.terms --output %t/split/ill_itecond.terms | FileCheck %s --check-prefix=ILLITE
+ILLITE: error: [d.sort] {{.*}}ill_itecond.terms:line 5 d 5: ite of sort bool: the condition must be bool (arguments: other bool bool)
+// a sort string that is not canonical (bv08 for bv8) is a format error
+RUN: not %{chk} %t/split/bv08.log --input %t/split/ill_eq.terms --output %t/split/ill_eq.terms | FileCheck %s --check-prefix=BV08
+BV08: error: [log.format] line 2: d sort 'bv08' is not canonical
 
 //--- two.smt2
 (declare-const x (_ BitVec 8))
@@ -232,6 +241,35 @@ assert 6
 {"t":"d","id":5,"op":"ite","sort":"bv8","args":[4,0,2]}
 {"t":"d","id":6,"op":"=","sort":"bool","args":[5,1]}
 {"t":"q","in":[6],"out":[6]}
+//--- empty.log
+{"t":"arena","version":1}
+{"t":"q","in":[],"out":[]}
+//--- ill_eq.terms
+sea-terms 1
+0 atom other "m"
+1 atom bv8 "x"
+2 atom bool "b"
+9 = bool 0 1
+assert 9
+//--- ill_and.terms
+sea-terms 1
+0 atom other "m"
+1 atom bv8 "x"
+2 atom bool "b"
+9 and bool 0 2
+assert 9
+//--- ill_itecond.terms
+sea-terms 1
+0 atom other "m"
+1 atom bv8 "x"
+2 atom bool "b"
+5 ite bool 0 2 2
+9 = bool 5 2
+assert 9
+//--- bv08.log
+{"t":"arena","version":1}
+{"t":"d","id":1,"op":"atom","sort":"bv08","text":"x","args":[]}
+{"t":"q","in":[],"out":[]}
 //--- unused (the license header of this file)
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
