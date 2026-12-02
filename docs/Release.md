@@ -1,11 +1,13 @@
-# sea-mlir 0.6.1
+# sea-mlir 0.7.0
 
 This release freezes the functionality of sea-mlir so that applications can
 build on a fixed version instead of the development branch. It is a
 research prototype. Expect bugs. There is no promise that the text format of
-the dialect or the options stay compatible across releases. 0.6.1 is a
-patch release of 0.6.0: fixes, and the first version that builds on macOS
-([CHANGELOG.md](../CHANGELOG.md)). Linux (x86-64) is the platform the
+the dialect or the options stay compatible across releases. 0.7.0 is a
+minor release: bounded loop unrolling (`--unroll`), two changed defaults
+that verdicts rest on (`--ptr-meta-root=zero`, `--place-redzone=1`),
+soundness fixes of `--seam` and `--check-inb`, and new exit statuses and
+output lines ([CHANGELOG.md](../CHANGELOG.md)). Linux (x86-64) is the platform the
 release gates run on. On macOS (arm64), sea-mlir builds from source
 ([BuildMacOS.md](BuildMacOS.md)) and as a Homebrew bottle, whose build runs
 `check-sea`. The binary artifacts are in
@@ -61,9 +63,9 @@ is part of SeaHorn, not of this release.
 
 ## Getting the binaries
 
-0.6.1 publishes the two Linux x86-64 tarballs below (the standalone
+0.7.0 publishes the two Linux x86-64 tarballs below (the standalone
 `sea-mlir` tarball and the bundle with SeaHorn), each with its `.sha256`
-and `.json` manifest, as assets of the GitHub release `v0.6.1`
+and `.json` manifest, as assets of the GitHub release `v0.7.0`
 ([github.com/seahorn/sea-mlir/releases](https://github.com/seahorn/sea-mlir/releases)).
 The Homebrew tap `seahorn/homebrew-seahorn` carries the formulae with
 Linux x86-64 bottles. There is no macOS tarball; macOS (arm64) bottles of
@@ -188,7 +190,7 @@ LLVM 24 on, the major version of sea-mlir is the LLVM major it builds on:
 `v24.0.0` is pinned to `llvmorg-24.1.0`, minor versions add features
 within one LLVM major, and patch versions fix bugs or move to a later
 24.1.x. The text format of the dialect can change with each major. Until
-then, the 0.x releases (this one is 0.6.1) are previews pinned to a commit
+then, the 0.x releases (this one is 0.7.0) are previews pinned to a commit
 of LLVM `main`. Between releases the pin moves to a newer LLVM commit about
 once a month.
 `just llvm-drift` prints the pin's age (with an llvm-project checkout,
@@ -627,14 +629,18 @@ proved rules. Format and lanes: [SeamExport.md](SeamExport.md).
 
 The SeaM expression layer of `sea-vc` has a Lean model: terms, rewriting
 rules, the Ackermann lowering and the solver boundary. MLIR passes are
-classified, not proved. The last full parity check against that model was
-at `19a433a`. It classified each rule label of the expression layer: 132
-correspond to a proved theorem, 41 have a theorem but no conformance
-replay yet, and 26 have no proof. A rule without a proof can still be
-checked per run with `--seam-check`.
+classified, not proved. The last parity check against that model was at
+`7d234d2`, with the rules of 0.7.0 (`row.const-array`,
+`wide.const-array`, the provenance guards and the nested check of
+`ite.same`). It classified each of the 210 rule labels of the expression
+layer: 136 correspond to a proved theorem, 47 have a theorem but no
+conformance replay yet, and 27 are gaps (the theorem differs from the
+C++, or rests on a reading that is not proved). Between `7d234d2` and
+0.7.0 the expression layer did not change; the reachability test of the
+load folds and the unrolling are outside the model. A rule with a gap can
+still be checked per run with `--seam-check`.
 
-0.6.1 adds no SeaM rule and was not checked against the model beyond
-0.6.0. For 0.6.0, only the fold of top-level equalities was checked,
+For 0.6.0, only the fold of top-level equalities was checked,
 because it was new and on by default:
 - a code review of `lib/VC/FoldTopEqs.cpp` and its use in `sea-vc`
   against its obligation: the folded query is equisatisfiable with the

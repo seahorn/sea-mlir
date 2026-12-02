@@ -1,5 +1,376 @@
 # Changelog
 
+## 0.7.0
+
+A minor release (docs/Release.md, "Version numbers of the 0.x preview"):
+`sea-vc` can unroll loops to a bound (`--unroll`), and two defaults that
+verdicts rest on change (`--ptr-meta-root=zero` and `--place-redzone=1`).
+The release also fixes `--seam` and `--check-inb` soundness defects, reads
+constant memories as their value in every configuration, and adds the exit
+status 9 and the output lines of the unroll cut check. The LLVM and solver
+pins are those of 0.6.1. Triage verdict differences against v0.6.1.
+
+SeaM gains the rules `row.const-array` and `wide.const-array` (#186), the
+provenance guards (#182, #184, #188) and the premise checks of #184. The
+parity check against the Lean model of SeaM covers them (docs/Release.md,
+"Formal foundations").
+
+### Verdict changes
+- Expected, from the changed defaults (see "Changed defaults"): a harness
+  that assumes that a pointer loaded from a never-written cell is
+  dereferenceable is now vacuous (`fat.ptr-load-unwritten` warns).
+  `--ptr-meta-root=free` restores the previous companions.
+- Expected, from the soundness fixes: a program on which `--seam`
+  answered `unsat` although plain `--lower` was `sat` (#182), a
+  `--check-inb` discharge against stale pointer metadata (#181), and a
+  load folded away that replay reports as a broken no-clobber claim
+  (#191, `sat` before, `unknown` after). A `--seam-check` run with a
+  premise-false firing ends in `result: unknown`, exit 5 (#183).
+- Measured against v0.6.1 with the default configuration: crafted (20
+  jobs), stellar (119), nki (356) and a firedancer sample (83 jobs) give
+  the same verdict on every job (0 verdict changes), with the same
+  warning kinds on the same jobs. The firedancer sample is the 64 smoke
+  and quick jobs and every third full or hard job by name. Both sides ran
+  `bench.py gate hard --par 4 --no-counters` with the same LLVM and
+  solver pins. On 6 firedancer jobs `seam.premises-accesses` grows by 1
+  to 6: #191 keeps one-byte loads that 0.6.1 forwarded from a store a
+  consumer may clobber.
+- `--check-inb` on the same firedancer sample: 81 of 83 jobs keep their
+  status. `h2fc-blowup-rx-end` and `h2fc-blowup-rx-proof-ns1` go from
+  `unknown` (exit 2, replay mismatches) to `sat`, from the zero default:
+  their harness never writes the stream pointers of the connection
+  (`grpc_fc_cb.c:61`), so the first access through one is `sat` (as in
+  0.6.1, now replayed cleanly) and every check behind it is vacuously
+  `unsat`. `fat.ptr-load-unwritten` names those loads; `--ptr-meta-root=free`
+  gives the 0.6.1 result. 34 jobs now list `ptr-meta-intact` in
+  `under=`: 0.6.1 did not report that assumption although the queries
+  rested on it (#181); their statuses are unchanged.
+- Per pull request, on vcc (228 jobs), the queries of the default
+  configuration are identical to the base except where stated: 4
+  `linked_list` queries change under `--ptr-meta-root=zero` (#185); 36
+  queries change under the constant-memory load fold, all both unsat and
+  equivalent by z3 (#187); under `--seam`, 44 queries change under
+  `row.const-array`, all both unsat and equivalent by z3 (#186).
+  `--place-slots=none` gives one model difference (`mem_realloc_unsafe`,
+  sat on both sides) (#181).
+- Under `--reach`, an assume that folds to true stops being a target
+  unless `--reach-keep-sites` is given. This was existing behaviour; the
+  constant-memory load fold reaches it more often (#187).
+
+### Loops: bounded unrolling
+`sea-vc` accepted only programs without loops. With `--unroll=k` it
+removes the loops of a program by unrolling before the VC lowering
+(docs/design/Unroll.md). The SeaHorn exporter emits loop-free programs
+today, so `--unroll` applies to hand-written sea and seaimp programs, not
+to the exports of C programs. (#193, #194, #196)
+- `sea-vc --lower --unroll=k` runs `sea-lcssa`, then `sea-unroll{bound=k}`,
+  then `sea-lower-seaimp`, so unrolling happens at the seaimp level.
+  Programs without loops are unchanged. (#193)
+- `sea-lcssa`: loop-closed SSA over the weak topological order (WTO). A
+  value used outside its loop goes through exit block arguments; memory
+  versions are treated like any value. (#193)
+- `sea-unroll{bound=k}`: reducible loops in LCSSA form get copies per
+  (block, context). A feedback edge at the bound goes to a cut,
+  `sea.unreachable {sea.unroll_cut}`. Irreducible CFGs are refused
+  (`unroll.irreducible`). It reports `unroll: bound=k copies=n cuts=m
+  loops=l`. (#193)
+- The bound is an assumption: an answer with cuts prints
+  `assume.unroll-bound: cuts=<m> bound=<k>`, and the answer holds only for
+  executions in which every loop head runs at most the bound. Every job
+  path (`--check-inb` `under=`, the check jobs, `--reach`, `--split`,
+  `--vcgen-only`, the `--smt2` header) reports it; the count is read from
+  the program's `sea.unroll` attribute, so a dumped unrolled program
+  reports it too. (#193, #194)
+- Contexts on sites: every nondet-site op carries a context,
+  `sea.nondet "x" [7] ctx [3, 0]`, and (site, context) is unique. Every
+  consumer that names a site (VC constants, memhavoc arrays, placement
+  object names, prints, `sea-seam-export`'s `"ctx"`) uses the key
+  `7.3.0` (`sea::siteKey`). `utils/encoding-diff.py` reads site keys with
+  a context. (#193)
+- Replay of loop programs: the interpreter applies the WTO edge rule of
+  `sea-unroll` to a reducible program, so a site gets the same context as
+  its unrolled copy, and nondet values are looked up by (site, context).
+  Inputs: `7=v` holds in every context, `7@[3,0]=v` overrides one, cells
+  are `7@[3,0]@16=v`; `nondet:` and `memread:` lines carry `ctx=[..]`. A
+  sat under `--unroll` replays; `--replay-original` replays on the program
+  with its loops, and a mapping miss is undetermined, not a mismatch.
+  Irreducible programs stay untracked. (#194)
+- `--unroll-check-cuts` (with `--unroll`): after an unsat, a separate
+  query (`sea-unroll-cut-query`, run as a child `sea-vc`, with the
+  program's asserts assumed) asks whether a cut is reachable. Unsat:
+  `unroll-cuts: unreachable`, and the answer no longer rests on the
+  bound. A reachable cut confirmed by replay: `unroll-bound-reached:
+  head=<id> ctx=[..]`, exit status 9 (unknown because of the bound, not
+  unsafe). Unknown: exit 3. After each sat whose replay reaches a cut, the
+  cut is blocked and the query runs again, so every reachable cut is
+  reported: one `unroll-bound-reached:` line per cut, sorted by head and
+  context, then `unroll-cuts: <status> cuts= reached= [incomplete=]`. A
+  cut behind another loop's bound appears only once that bound is raised.
+  The child's ledger lines are relayed as `unroll-cuts.<line>`, those of
+  the last round only. (#194, #196)
+- The cut check is a vacuity query and is refused together with another
+  query (`--check-inb`, the check jobs, `--reach`, `--split*`, `--smt2`,
+  `--vcgen-only`). To combine them, dump the cut query with `sea-opt` and
+  run the job on it (docs/design/Unroll.md shows the commands). (#194)
+- `--unroll-at=<head>=<k>` (pass option `at=`): the bound of one loop. An
+  inner bound applies per outer iteration. An id that heads no loop is
+  `unroll.unknown-head`. (#196)
+- The loops file (docs/reference/loops-file.md, version 1): a JSON loop
+  tree with head id, location, depth, children, exits, bound, reached
+  contexts and `cut_check`. Written by `--unroll-loops-out` or
+  `sea-opt --sea-dump-loops`, read by `--unroll-bounds`. Precedence:
+  `--unroll-at`, then the file, then `--unroll`. A test runs the loop of
+  the tools: dump the reached cuts, raise the bounds, rerun, unreachable.
+  (#196)
+- Fix: `--unroll` with `--check-inb` failed every part, because the parts
+  got `--unroll` without `--lower`. The parts now get the program after
+  unrolling and none of the unroll options. (#196)
+- `sea-print-wto`: prints the WTO of each program on stderr (Bourdoncle's
+  notation; `edges=true` adds the edge classification), and checks it
+  against `mlir::CFGLoopInfo` on reducible CFGs. (#190)
+
+### Changed defaults
+These change what a verdict rests on, which is why this is 0.7.0 and not
+0.6.2.
+- `--ptr-meta-root=zero|free`, default `zero` (`free` is the previous
+  behaviour). The offset and size companions of a root memory
+  (`sea.mem.nondet`, `sea.mem.const`) are the constant 0, the metadata of
+  a pointer made from an integer: the metadata of a never-written cell is
+  0, and a pointer loaded from it has size 0 and is not dereferenceable.
+  An assume that such a pointer is dereferenceable blocks, so a harness
+  that means it as an arbitrary input pointer is vacuous there. The
+  lowering warns `fat.ptr-load-unwritten` for a pointer load from a
+  memory no pointer store, memset or fill reaches (`vc.ptr-load-unwritten:
+  <n>`). Without integer writes and partial pointer writes into a
+  pointer-holding memory, the queries of loaded pointers need no
+  `ptr-meta-intact` (`vc.ptr-meta-root: zero intact=syntax unchecked=<n>
+  aligned-ptr-writes=<n>`; it relies on the trusted `align` of those
+  pointer writes). (#185)
+- `--place-redzone=<units>`, default 1 (0 is refused). Placement leaves a
+  redzone after every object, so one past the end of an object is never
+  the base of the next. Slotted placement (`--place-slots=aligned`, the
+  default) does not move; `--place-slots=none` is SeaHorn packing plus the
+  redzone. A `--place-in` file without the gap is the error
+  `place.in-redzone`, so a `--place-out` file written with
+  `--place-slots=none` by an earlier version is refused. (#181)
+- New named assumption `ptr-meta-intact` (the default `--ptr-meta-addr=off`):
+  every query that reads the metadata of a loaded pointer without an
+  address check names it, in `under=` of `--check-inb` and on an
+  `assume.ptr-meta-intact: unchecked=<n> loads=<n>` line. It is a new
+  line in the output of runs that did not print it. (#181)
+- Constant memories are read as their value in every configuration: a
+  `sea.load` of a `sea.mem.const` folds in MLIR, and the VC reads a
+  constant array as its value without the rewriter. See "Performance and
+  encoding". (#187)
+
+### Soundness fixes
+- Provenance guards in SeaM. `--seam` answered `unsat` on three programs
+  that are `sat` with plain `--lower` (`--check-inb` still discharged):
+  `ite.same` kept one branch of a pointer select whose branches have equal
+  values but point into different objects; the same through memory (the
+  bytes of two stored pointers, then load-resolve); and `view` of a node
+  over a loaded pointer took another object's base. Every object decision
+  now uses an object that is none or the pointer's metadata object
+  (docs/design/SeaM.md, "Soundness stance"). `ite.same` also refuses
+  branches of unequal provenance (#184) and, at nested pointer positions,
+  branches whose canonical forms with every sum wrapped as a node differ
+  (#188). New counters: `view.prov-refused`, `arm.prov-refused`,
+  `ite.same-access-refused`, `ite.same-erase-refused`,
+  `ite.same-walk-cap`, `ite.same-prov-refused`,
+  `ite.same-prov-nested-refused`. On vcc and nki the refusal counters are
+  0, and no `sea-vc` input is known to build the nested sums. (#182, #184,
+  #188)
+- Counted A-INB premises are checked: `--seam-check-inb-premise` now
+  checks the premise of `wow.commute`, `smap.commute`, `row.smap-skip` and
+  `cmp.size0-vacuous`, which counted a premise but never called the
+  check. The rewriting is unchanged; the counters change only under the
+  flag. (#184)
+- `--seam-check` reports a firing whose premise is unsatisfiable as
+  `premise-false` (before: `unexpressible: vacuous premise`, exit 0): a
+  `seam-check-premise-false:` line per firing, `premise-false=` in the
+  summary, error `seam.check-premise-false`, `result: unknown`, exit
+  status 5. There is no dead-path filter. A premise check that ends
+  neither sat nor unsat skips the validity query and counts as `unknown`
+  (`reason=premise-unknown`). `bench.py` reports the verdict
+  `premise-false`; `fuzz-seam.py` accepts status 5 in conditional variants
+  only with `invalid=0 failed=0 premise-false>0`. (#183)
+- `--check-inb` and stale pointer metadata: pointer bytes copied as
+  integers, or partly overwritten by another pointer store, leave stale
+  fat-pointer metadata; `--check-inb` then discharged A-INB against the
+  wrong object, and `--seam` could answer unsat on a satisfiable program.
+  Now `ptr-meta-intact` is named for every unchecked query, partial
+  pointer writes are counted, and placement leaves a redzone (see
+  "Changed defaults"). `--ptr-meta-addr=check` closes it for the
+  `--check-inb` bounds checks (see "New flags"). (#181)
+- The load canonicalization kept a load that an earlier consumer may
+  clobber. `ForwardStoredValue` (`load(store(m, a, v), a) -> v`) did not
+  check the Mem-SSA no-clobber claim: an `inplace` consumer of the stored
+  version that may run before the load, and writes the read cells, makes
+  the program broken; replay reports that (`no-clobber-violated`) only
+  while the load stays, and forwarding hid it (`sat` instead of
+  `unknown`, exit 2). Both load folders now use one guard,
+  `mayBeClobberedBefore`: a consumer that provably writes outside the read
+  cells (exact modulo 2^w, no object premise) does not block, a common
+  non-constant address root counts only when it has one value over the
+  window. On vcc the counts are unchanged (452 `load-stored` folds, 69
+  `load-const-mem`). (#191)
+- A load of a `sea.mem.const` folds only for a constant (splat) value. The
+  fold of one cell of a non-constant value, `from_bits(to_bits(a))`, gave a
+  loaded pointer the object of `a` under `--seam` (a provenance gain). It
+  is not known to matter: `sea.addr.to_bits` exists only after placement.
+  (#192)
+- The const-array fold (`row.const-array`, `wide.const-array`) is refused
+  when the value contains a pointer marker (`addr.to_bits` of a pointer
+  stored as the constant), counted as `row.const-array-ptr-refused`. The
+  VC's own read of a constant array uses the same refusal. (#186, #187)
+- `--vc-fold-top-eqs`: a fact `T = c` could lose its defining conjunct
+  between rounds, which would leave the query weaker than the input (an
+  unsat stayed correct; a sat or a `--smt2` dump could be wrong). The
+  hole is latent: no rule found loses an owner, and the counter is 0 on
+  every completed benchmark job. A lost fact is re-added after the last
+  round; the `vc.fold-top-eqs` line gains `re-added=` and
+  `re-added-const=`. (#176)
+- Deep terms and CFGs overflowed the stack. `flatDeep` and `widthOf` of the
+  SeaM rules, `LinearForms::of`, the Yices const-array select rewrite
+  (which is also no longer exponential on shared memory merges) and
+  `hasConstArrayLeaf`, the chain operators of the Yices marshaller, and the
+  loop check of the BMC form are iterative, in the same order, so terms are
+  created in the same order. (#180)
+- `--check-inb` read the program's attributes after the program split had
+  erased the program (a use-after-free that could crash it with or without
+  `--ptr-int-idiom`). (#177)
+
+### Performance and encoding
+- Constant memories are read as their value in every configuration, not
+  only under `--seam`. In MLIR, a `sea.load` whose memory is a
+  `sea.mem.const` folds to the value over its cells (integers only;
+  refused for pointer-indexed memories, word layouts, `align` above 1, a
+  GEP no-wrap promise on the address chain, and a consumer that may clobber
+  the cells). On vcc it fires 69 times, on shadow-memory reads. In the VC,
+  a read directly over a constant array emits its value. Default-mode
+  queries on vcc that carry the nonportable const-array note: 66 to 42.
+  (#187)
+- Under `--seam` and `--simplify`, SeaM reads a constant array as its value
+  (`row.const-array`, `wide.const-array`), so reads that walk down to a
+  constant start memory (shadow memories, zero metadata roots) now fold. On
+  vcc, `--lower --widen-memory=8 --seam`: it fires 211 times, queries with
+  the const-array note 44 to 0, query bytes -0.3%, premise totals
+  unchanged. (#186)
+- Block-order reachability for the load folds' no-clobber guard
+  (`ReachesBlock`, `BlockOrder.h`): it answers from a cached topological
+  block order in loop-free regions and falls back to the backward walk
+  otherwise. `sea-canonicalize` (upstream canonicalize inside the order's
+  cache scope) replaces canonicalize in the VC lowering and in
+  `sea-prune-edges`; `lower.pass` and `--mlir-timing` name this step
+  `sea-canonicalize`. On unrolled programs (20 diamonds, k=200): wall 17.8
+  to 7.9 s, canonicalize 10.8 to 0.44 s. Lowerings are byte-identical to
+  main on 191 test inputs. A future LLVM bump must check that every CFG
+  change notifies the greedy driver's listener. (#195)
+- Under `--ptr-meta-root=zero`, the 4 changed `linked_list` queries of vcc
+  have fewer Ackermann pairs (3 to 1) and stay unsat on z3, Yices and
+  Bitwuzla in under 0.33 s. (#185)
+- `--ptr-meta-addr=off|check`, `check` opt-in (see "New flags").
+- Against v0.6.1, default configuration, release builds, 4 jobs at a
+  time, CPU time in total: vcc (234 jobs, median of 3 runs) 153.2 to
+  150.8 s (-1.5%), stellar (119) 811.5 to 806.9 s (-0.6%), nki (356) 582.9
+  to 592.9 s (+1.7%), the firedancer sample (83) 11078 to 11075 s (0.0%).
+  Wall time moves the same way; peak RSS of the largest job is unchanged
+  (firedancer 13.8 GB). No job moves by more than 5 s; no verdict
+  changes.
+
+### New flags and features
+- `--ptr-meta-addr=off|check` (default `off`): `check` adds the address
+  the metadata belongs to as a third companion, stored and copied with the
+  others, and every `--check-inb` bounds check of a loaded pointer also
+  requires the pointer's address to be that one (`check-inb.ptr-meta:`
+  lines). The check rests on `ptr-int-copy-inb` when the program has an
+  integer load from a pointer-holding memory and an integer write into
+  one, or a pointer store or memmove that may cover part of a stored
+  pointer (`assume.ptr-int-copy-inb: checked=<n> int-loads=<n>
+  partial-ptr-writes=<n>`). One case is marked a hypothesis in
+  docs/design/CheckInb.md: whether bytes mixed from two in-bounds pointers
+  can form another object's address. On vcc (218 abstract programs) all
+  discharge in both modes. (#181)
+- `--ptr-int-idiom` (off; `sea-opt --sea-ptr-int-idiom`;
+  `--sea-vc-lower='ptr-int-idiom=true'`): `sea-ptr-int-idiom` turns
+  `from_int(select(c, 0, to_int p))` into `select(c, null, p)` and
+  `from_int(and(sext(b : i1), to_int p))` into `select(b, p, null)`. The
+  result keeps `p`'s object, which rests on the named assumption
+  `ptrint-provenance`, reported as `assume.ptrint-provenance: select=<n>
+  mask=<n>` and listed in `--check-inb`'s `under=`. (#177)
+- `--place-redzone`, `--ptr-meta-root`, `--unroll`, `--unroll-at`,
+  `--unroll-check-cuts`, `--unroll-bounds`, `--unroll-loops-out`: see
+  above.
+- Build: `-DSEA_EXPENSIVE_CHECKS=ON|OFF` (default ON for Debug only) builds
+  checks of IR handle lifetimes: `sea-split-asserts` is marked as the pass
+  that consumes its program, the work lists of `sea-ptr-int-idiom` and
+  `sea-box-all` are checked against erased ops, and `sea-vc` compares an
+  IR fingerprint at the start and end of every VC run. `--version` says
+  when they are built in. (#179)
+- Build: `-DLLVM_USE_SANITIZER="Address;Undefined"` builds with ASan and
+  UBSan (docs/agents/gates.md, "Sanitizers"); lit gets the features `asan`
+  and `ubsan`, and 11 tests that set `RLIMIT_AS` are `UNSUPPORTED: asan`.
+  Overflows inside bump-allocated memory are not reported. (#180)
+
+### Output and tools
+- Exit status 9 (`--unroll-check-cuts`: unsat within the bound and a cut is
+  reachable; `result: unknown`). Exit status 5, until now an invalid
+  `--seam-check` rewrite, also covers a premise-false firing and takes
+  precedence over 0, 2, 3 and 4, not over 1 (docs/reference/output-formats.md,
+  exit statuses). (#183, #194)
+- New lines: `unroll:`, `assume.unroll-bound:`, `unroll-cuts:`,
+  `unroll-bound-reached:`, `unroll-cuts.<line>`, `assume.ptr-meta-intact:`,
+  `assume.ptr-int-copy-inb:`, `assume.ptrint-provenance:`,
+  `vc.ptr-load-unwritten:`, `vc.ptr-meta-root:`, `check-inb.ptr-meta:`,
+  `seam-check-premise-false:`, with `premise-false=` on the `seam-check:`
+  line, and `re-added=` on `vc.fold-top-eqs:`. New fatal or warning kinds:
+  `interp.site-context`, `unroll.irreducible`, `unroll.unknown-head`,
+  `seam.check-premise-false`, `place.in-redzone`, `fat.ptr-load-unwritten`.
+  Consumers that parse `under=` of `--check-inb` see the new assumption
+  names.
+- `sea-run`, replay and fuzz inputs accept a context on a site
+  (`7@[3,0]=v`, `7@[3,0]@16=v` for a cell). Until #194, sea-run, replay
+  and fuzz refused every context (`interp.site-context`); it now remains
+  only for a site with a context inside a loop of the program, where the
+  context is ambiguous. (#193, #194)
+- Tools: `sea-print-wto` (#190), `sea-dump-loops` (#196), `sea-lcssa`,
+  `sea-unroll`, `sea-unroll-cut-query`, `sea-ptr-int-idiom` and
+  `sea-canonicalize` as `sea-opt` passes. The loops file:
+  docs/reference/loops-file.md.
+
+### CI, build and docs
+- `release-test.yml` gains a `homebrew-macos` job on `macos-26`, started by
+  hand with a tap ref after the macOS bottle is added: it checks the
+  formula's version and that a bottle exists, installs `sea-mlir` from the
+  bottle, and runs `brew linkage --test --strict`, `brew test` and
+  `docker/smoke/check.sh` on the keg. Off Linux, the smoke checks `libs`
+  and `build-paths` report `skipped` instead of `pass`.
+  `packaging/homebrew/README.md` records three problems of the 0.6.1
+  `arm64_tahoe` bottle build. (#174)
+- The README and "Build and install" start with installing a release
+  (Homebrew, or the Linux tarball). (#175)
+- docs/reference/semantics.md, "Formal semantics (sea-bed)", links the Lean
+  formalization of the core of the dialect. (#178)
+- docs/design/Unroll.md: the design of the unrolling, with the decisions
+  and the implemented steps. (#189)
+- `bench.py gate`: a job marked `established: replay-mismatch` that ends
+  in a replay mismatch (exit 2) is an expected outcome, counted as
+  `expected-mismatch: N`; a marked job that no longer mismatches is
+  reported as `mismatch-gone:` and judged as usual. Unmarked jobs still
+  fail on exit 2 (docs/Benchmarks.md). (#197)
+
+### Known limits
+- `--unroll` applies to hand-written and seaimp programs. The SeaHorn
+  exporter emits loop-free programs, so a C program does not reach it.
+- The cut check is a vacuity query: it does not combine with `--check-inb`,
+  `--reach`, `--split*`, `--smt2` or `--vcgen-only` in one run. A cut
+  behind another loop's bound appears only after that bound is raised.
+  Irreducible CFGs are refused by `sea-unroll`.
+- The no-clobber guard of the load folds falls back to a backward walk
+  over blocks where the block order does not apply (a CFG with a cycle),
+  which is quadratic on long block chains (8000 blocks: 2.9 s against
+  0.26 s, measured on #191 before the block order, #195).
+
 ## 0.6.1
 
 A patch release of 0.6.0 (docs/Release.md, "Version numbers of the 0.x
