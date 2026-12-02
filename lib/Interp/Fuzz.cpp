@@ -74,7 +74,7 @@ LogicalResult parseAssignment(StringRef text, Assignment &out,
               "non-negative iteration indices, outermost first)";
       return failure();
     }
-    out.ctx = ctx.empty() ? "" : ctxText(ctx);
+    out.ctx = ctxText(ctx);
     addrText = rest.drop_front(rest.empty() ? 0 : 1);
     if (rest.empty()) {
       if (siteText.getAsInteger(10, out.site) || value.empty()) {
@@ -116,7 +116,9 @@ void addAssignments(InputSource &source, llvm::ArrayRef<Assignment> as) {
 
 std::string formatAssignment(const Assignment &a) {
   std::string k = std::to_string(a.site);
-  if (!a.ctx.empty())
+  // the empty context (`[]`) is not written: a read in it is also what
+  // `<site>=<value>` gives (the site has no context)
+  if (!a.ctx.empty() && a.ctx != "[]")
     k += "@" + a.ctx;
   if (!a.cell.empty())
     k += "@" + a.cell;
@@ -234,7 +236,7 @@ LogicalResult parseCorpusText(StringRef text, CorpusEntryText &out,
     if (ok && f.count("ctx")) {
       SmallVector<int64_t, 4> ctx;
       ok = succeeded(parseCtxText(f["ctx"], ctx));
-      a.ctx = ctx.empty() ? "" : ctxText(ctx);
+      a.ctx = ctxText(ctx);
     }
     if (ok && head == "memread")
       ok = f.count("addr") && cellKey(f["addr"], a.cell);
@@ -471,8 +473,8 @@ static ICmpPredicate predOf(Operation *cmp) {
 
 namespace {
 
-/// A site (cell empty) or a memory cell, in a context (ctxText; empty: the
-/// empty context, or every context of a given value): the key of an
+/// A site (cell empty) or a memory cell, in a context (ctxText, `[]` for the
+/// empty context; empty: every context, in a given value): the key of an
 /// assignment.
 struct Key {
   uint64_t site = 0;
@@ -485,15 +487,13 @@ struct Key {
     std::string s =
         cell.empty() ? "site " : "cell " + cell + " of memory site ";
     s += std::to_string(site);
-    if (!ctx.empty())
+    if (!ctx.empty() && ctx != "[]")
       s += " ctx " + ctx;
     return s;
   }
 };
-/// ctxText of a non-empty context, else empty (Key::ctx).
-static std::string keyCtx(SiteCtx ctx) {
-  return ctx.empty() ? std::string() : ctxText(ctx);
-}
+/// ctxText of the context (Key::ctx; `[]` for the empty context).
+static std::string keyCtx(SiteCtx ctx) { return ctxText(ctx); }
 /// The values of one trial's inputs, by key (ordered: deterministic).
 using Entry = std::map<Key, APInt>;
 
@@ -871,7 +871,9 @@ private:
         // context. A bound site in a loop has values only in contexts, so
         // such a bound is not used (a known limit, docs/reference/
         // fuzzing.md: the reader's context is not the bound site's)
-        auto it = values.find({t, "", ""});
+        auto it = values.find({t, ctxText({}), ""});
+        if (it == values.end()) // a value for every context holds here too
+          it = values.find({t, "", ""});
         if (it == values.end() || it->second.getBitWidth() != r.width) {
           known = false;
           break;

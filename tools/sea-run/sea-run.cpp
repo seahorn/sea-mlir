@@ -389,7 +389,8 @@ docs/design/Unroll.md.
 the nondet's width (a negative v means
 2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`;
 <site>@[<i>,<j>,...] gives a site in one context only (wins over
-<site>, which holds in every context; `[]` is the empty context);
+<site>, which holds in every context; `[]` is the empty context, and
+`<site>@[]` holds there only); a site given twice in --input is an error;
 for a memory cell, <site>@<addr> with the site of `sea.mem.nondet` or
 `sea.memhavoc` (the cell's initial or havocked value), or
 <site>@<object>+<offset> for abstract memories (objects are named as in the
@@ -2185,6 +2186,8 @@ int main(int argc, char **argv) {
   // (`7@[3,0]=v`) is not a separator. An unclosed `[` takes the rest of
   // the list into its entry, which parseAssignment then refuses (no `]`):
   // an error, never a silently lost entry
+  // a site (same context, same cell) given twice is an error, not last-wins
+  std::set<std::tuple<uint64_t, std::string, std::string>> given;
   for (StringRef list : inputs) {
     SmallVector<StringRef> items;
     unsigned depth = 0;
@@ -2205,6 +2208,13 @@ int main(int argc, char **argv) {
       std::string expected;
       if (failed(sea::parseAssignment(in, a, expected)))
         return fail("bad --input '" + in + "', " + expected);
+      if (!given.insert({a.site, a.ctx, a.cell}).second) {
+        sea::diag::error("interp.input-duplicate",
+                         "--input gives '" + in.split('=').first +
+                             "' twice (one value per site, context and "
+                             "cell)");
+        return 1;
+      }
       sea::addAssignments(source, a);
     }
   }

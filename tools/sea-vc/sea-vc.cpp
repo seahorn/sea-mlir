@@ -11095,8 +11095,7 @@ int main(int argc, char **argv) {
       for (const sea::NondetRead &rd : replay.run.reads) {
         llvm::SmallString<32> text;
         rd.value.toStringUnsigned(text);
-        inputs.set(rd.site, rd.ctx.empty() ? "" : sea::ctxText(rd.ctx),
-                   std::string(text));
+        inputs.set(rd.site, sea::ctxText(rd.ctx), std::string(text));
       }
       sea::RunOptions absOptions;
       absOptions.addr0IsNull = addr0IsNull;
