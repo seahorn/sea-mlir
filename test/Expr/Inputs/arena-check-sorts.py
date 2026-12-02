@@ -35,7 +35,15 @@ if sys.argv[1] == "--log":
         {"t": "d", "id": 4, "op": "=", "sort": "bool", "args": [0, 2]},
         {"t": "d", "id": 5, "op": "xor", "sort": "bool", "args": [3, 4]},
         {"t": "d", "id": 6, "op": "false", "sort": "bool", "args": []},
-        {"t": "e", "id": 0, "a": 5, "b": 6, "rule": "bool.x", "class": "bool", "hints": []},
+        {
+            "t": "e",
+            "id": 0,
+            "a": 5,
+            "b": 6,
+            "rule": "bool.x",
+            "class": "bool",
+            "hints": [],
+        },
         {"t": "q", "in": [5], "out": [6]},
     ]
     with open(sys.argv[2], "w") as f:
@@ -169,7 +177,8 @@ def lin_eq():
 
 
 def slice_sides():
-    """3:bv8 = 3:bv16 as segments"""
+    """3:bv8 = 3:bv16 as segments (a regression guard only: the width
+    check of the slice class already refused it before the sort checks)"""
     c = Case()
     return c.run("slice", c.num(3, 8), c.num(3, 16))
 

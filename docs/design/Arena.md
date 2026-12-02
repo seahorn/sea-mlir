@@ -1705,10 +1705,12 @@ fresh ids only.
 
 The classes (each a decision procedure over the closed union-find and the
 current structure; none trusts the rule). Each reads a constant with its
-sort (3 of bv8 is not 3 of bv16, true is not 1 of bv1) and refuses, as
-`e.sort`, sides of two sorts, a compare of values of two sorts, a numeral
-as a truth value and an evaluated node whose arguments have sorts its
-operator does not take. A log's d and e sort checks refuse these first
+sort (3 of bv8 is not 3 of bv16, true is not 1 of bv1). A class constant
+of another sort, a compare of values of two sorts and a numeral as a
+truth value are refused as `e.sort`; sides of two sorts are refused by
+the class itself (`e.<class>`); an evaluated node whose arguments have
+sorts its operator does not take is refused as `d.sort`. A log's d and e
+sort checks refuse these first
 (every node of a bound run has a known sort); the classes check them
 again because they also run on other structures (the views of an
 elaborated log):
