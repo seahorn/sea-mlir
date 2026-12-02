@@ -350,13 +350,13 @@ public:
                                  std::string &error) override {
     Operation *low = lookup(siteOp, siteCtx);
     // a memhavoc the lowering dropped (sea-drop-fresh-memhavoc): the lowered
-    // program reads these cells from the chain's initial memory (whose
-    // context is that of its own op: a chain root in a loop has the
-    // memhavoc's context or a prefix of it, and the lowered program has
-    // one op per context)
+    // program reads these cells from the chain's initial memory, in the
+    // root's context (rootCtx); a root whose context is not known from the
+    // memhavoc's is unmapped (the replay then decides nothing)
     if (!low && isa<MemHavocOp>(siteOp))
       if (Operation *root = chainRoot(siteOp->getOperand(0)))
-        low = lookup(root, rootCtx(root, siteCtx));
+        if (std::optional<SiteCtx> rc = rootCtx(root, siteOp, siteCtx))
+          low = lookup(root, *rc);
     if (!low)
       return unmapped(cellWidth, origin);
     auto memTy = cast<MemType>(low->getResult(0).getType());
@@ -414,18 +414,31 @@ private:
     return k ? find(*k) : nullptr;
   }
   /// The context of `root` (a chain root, an op of the original program)
-  /// when a site in context `siteCtx` reads through it: the prefix of
-  /// siteCtx of root's loop depth (its own context, if it has one).
-  SiteCtx rootCtx(Operation *root, SiteCtx siteCtx) {
+  /// when `siteOp`, executed in context `siteCtx`, reads through it: its
+  /// own context, if it has one; else, when every loop around root also
+  /// contains siteOp (the innermost one does), the prefix of siteCtx of
+  /// root's loop depth: the iteration root ran in is the one siteOp runs
+  /// in. Otherwise (root in a loop siteOp is outside of: the iteration
+  /// root last ran in is not in siteCtx) none.
+  std::optional<SiteCtx> rootCtx(Operation *root, Operation *siteOp,
+                                 SiteCtx siteCtx) {
     if (auto s = dyn_cast<NondetSiteOpInterface>(root); s && s.getCtxAttr()) {
       ownCtx = ctxEntries(s.getCtxAttr());
-      return ownCtx;
+      return SiteCtx(ownCtx);
     }
     if (!wto)
       wto = std::make_unique<Wto>(*root->getParentRegion());
     Block *b = root->getBlock();
-    unsigned d = wto->contains(b) ? wto->depth(b) : 0;
-    return siteCtx.take_front(std::min<size_t>(d, siteCtx.size()));
+    if (!wto->contains(b))
+      return SiteCtx();
+    if (std::optional<unsigned> c = wto->componentOf(b);
+        c && (!wto->contains(siteOp->getBlock()) ||
+              !wto->componentContains(*c, siteOp->getBlock())))
+      return std::nullopt;
+    unsigned d = wto->depth(b);
+    if (d > siteCtx.size())
+      return std::nullopt;
+    return siteCtx.take_front(d);
   }
   Operation *find(const Key &k) {
     auto it = sites.find(k);

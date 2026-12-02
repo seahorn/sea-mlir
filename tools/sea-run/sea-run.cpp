@@ -65,7 +65,7 @@ static cl::list<std::string>
     inputs("input",
            cl::desc("Value of a nondet site (<site>=<value>) or of a memory "
                     "cell (<site>@<addr>=<value>)"),
-           cl::value_desc("site[@addr]=value"), cl::CommaSeparated);
+           cl::value_desc("site[@addr]=value"));
 
 static cl::opt<sea::InputSource::Missing> missing(
     "missing", cl::desc("What a nondet site without --input gets"),
@@ -382,7 +382,9 @@ INPUTS: a module with sea.program ops (seaimp ops: error run.seaimp; run
 sea-opt --sea-lower-seaimp first). Loops run with the context of each
 site: the iteration indices of its enclosing loops (WTO components),
 outermost first, as sea-unroll names its copies (`[7] ctx [3, 0]`); a
-site has one value per (site, context). docs/design/Unroll.md.
+site has one value per (site, context). An irreducible CFG (which
+sea-unroll refuses) runs without contexts: one value per site, no ctx=.
+docs/design/Unroll.md.
 --input values are decimal, negative decimal, or 0x-hex, and must fit
 the nondet's width (a negative v means
 2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`;
@@ -446,8 +448,9 @@ instead (nondet `box.all.<tag>.<d>`); both are runnable.
 
 OUTPUT (stdout, one `key: value` per line, stable order):
   program: @<name>
-  nondet: site=<n> callee=<f> width=<w> value=<unsigned> origin=input|zero|random
-  memread: site=<n> addr=<a> width=<w> value=<unsigned> origin=...
+  nondet: site=<n> [ctx=[i,j]] callee=<f> width=<w> value=<unsigned> origin=input|zero|random
+  memread: site=<n> [ctx=[i,j]] addr=<a> width=<w> value=<unsigned> origin=...
+    (ctx: the context of a site in a loop, or of an unrolled copy)
           [obj=&<o>[<off>]]                (each cell read from a source;
                                            obj: the placed object holding a
                                            concrete address)
@@ -593,8 +596,8 @@ print.object.id, and obj in print / print.mem / memread; join on it.
 Addresses (base, addr) are numbers.
 Kinds and fields:
   program       name
-  nondet        site, callee, width, value, origin
-  memread       site, addr | obj + off (abstract memory: no address),
+  nondet        site, [ctx] (a string, `[3,0]`), callee, width, value, origin
+  memread       site, [ctx], addr | obj + off (abstract memory: no address),
                 width, value, origin, [obj + off] (a placed cell in an
                 object; text obj=&<obj>[<off>])
   value         (--trace) def (op name | block-arg), loc, type, [value],
@@ -2178,12 +2181,30 @@ int main(int argc, char **argv) {
       return fail(error);
     sea::addAssignments(source, entries.front().assignments);
   }
-  for (StringRef in : inputs) {
-    sea::Assignment a;
-    std::string expected;
-    if (failed(sea::parseAssignment(in, a, expected)))
-      return fail("bad --input '" + in + "', " + expected);
-    sea::addAssignments(source, a);
+  // --input takes a comma-separated list; a comma inside a context
+  // (`7@[3,0]=v`) is not a separator
+  for (StringRef list : inputs) {
+    SmallVector<StringRef> items;
+    unsigned depth = 0;
+    size_t start = 0;
+    for (size_t i = 0; i <= list.size(); ++i) {
+      char c = i < list.size() ? list[i] : ',';
+      depth += c == '[';
+      depth -= c == ']' && depth;
+      // the end closes the last entry, also an unbalanced one (an error
+      // of parseAssignment)
+      if (i == list.size() || (c == ',' && !depth)) {
+        items.push_back(list.slice(start, i));
+        start = i + 1;
+      }
+    }
+    for (StringRef in : items) {
+      sea::Assignment a;
+      std::string expected;
+      if (failed(sea::parseAssignment(in, a, expected)))
+        return fail("bad --input '" + in + "', " + expected);
+      sea::addAssignments(source, a);
+    }
   }
 
   if (fuzzServe)

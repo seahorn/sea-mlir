@@ -866,6 +866,10 @@ private:
       uint64_t v = b.constant;
       bool known = true;
       for (uint64_t t : b.sites) {
+        // a bound names a site by its number: its value in the empty
+        // context. A bound site in a loop has values only in contexts, so
+        // such a bound is not used (a known limit, docs/reference/
+        // fuzzing.md: the reader's context is not the bound site's)
         auto it = values.find({t, "", ""});
         if (it == values.end() || it->second.getBitWidth() != r.width) {
           known = false;

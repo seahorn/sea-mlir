@@ -1,6 +1,9 @@
 // RUN: sea-vc --lower --unroll=4 --replay-original --program=exit2 %s | FileCheck %s --check-prefixes=CHECK,EXIT2
 // RUN: sea-vc --lower --unroll=4 --replay-original --program=into_head %s | FileCheck %s --check-prefixes=CHECK,HEAD
 // RUN: sea-vc --lower --unroll=4 --replay-original --program=continue_outer %s | FileCheck %s --check-prefixes=CHECK,CONT
+// RUN: sea-vc --lower --unroll=4 --program=exit2 %s > %t.txt
+// RUN: sea-vc --lower --unroll=4 --program=exit2 --format=jsonl %s > %t.jsonl
+// RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.txt --jsonl %t.jsonl
 
 // A sat of an unrolled program replays (Unroll.md step 4): the copies of
 // a site carry their contexts, and the model gives one value per (site,

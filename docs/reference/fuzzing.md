@@ -140,7 +140,11 @@ site in a loop gets a value per iteration of each enclosing loop, its
 context (`[3,0]`: iteration 3 of the outer loop, 0 of the inner one;
 [Unroll.md](../design/Unroll.md)), the context an unrolled copy of it
 carries. The corpus files name the context (`7@[3,0]=5`; a value without
-one, `7=5`, holds in every context). Ranges stay per site. So every trial
+one, `7=5`, holds in every context). Ranges stay per site. A known limit:
+a range bound that names another site (`ule sN E`, E a sum of sites) uses
+that site's value outside loops only; a bound site in a loop has values
+per context only, so the bound is not used (the draw keeps the width's
+span), not even for a reader in the same context. So every trial
 replays through `--input-file`.
 
 ## Coverage

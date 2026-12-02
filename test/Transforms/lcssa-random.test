@@ -2,7 +2,8 @@ sea-lcssa (include/sea/Transforms/Lcssa.h) on random CFGs with values
 (unittests/Lcssa): loop-closed form by a check independent of the pass,
 a verified program, the same interpreter runs (status and prints) on the
 same inputs before and after, and the same output on a second run; then
-sea-unroll (bound 6) on the reducible ones: verified, loop-free, and,
+sea-unroll (bounds 2..6) on the reducible ones, with nondet and memory
+sites in loops: verified, loop-free, and,
 given exactly the (site, context) values a random run of the original
 read, the same reads, prints and status (or, past the bound, a cut after
 a prefix of the reads): the interpreter's contexts are sea-unroll's.

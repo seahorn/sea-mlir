@@ -2497,10 +2497,13 @@ ProgramFacts programFactsOf(ProgramOp program) {
     if (auto p = dyn_cast<PrintMemOp>(op))
       f.hasWeakPrints |= !p.isStrong();
   });
-  // a program with a loop: the run tracks contexts by its WTO
+  // a program with a loop: the run tracks contexts by its WTO. Not on an
+  // irreducible CFG: sea-unroll refuses it, so there are no copies whose
+  // contexts to match (Unroll.md step 6), and a site keeps one value per
+  // run there, as before contexts
   if (!program.getBody().empty()) {
     auto wto = std::make_shared<const Wto>(program.getBody());
-    if (wto->numComponents())
+    if (wto->numComponents() && !wto->isIrreducible())
       f.wto = std::move(wto);
   }
   return f;

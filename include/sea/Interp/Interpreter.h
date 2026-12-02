@@ -463,7 +463,8 @@ void printAssertContext(llvm::raw_ostream &os, llvm::StringRef prefix,
 struct ProgramFacts {
   bool hasSegments = false;   ///< a placed program: track provenance
   bool hasWeakPrints = false; ///< print ops that name values
-  /// The WTO of the program's CFG when it has a loop (null otherwise): a
+  /// The WTO of the program's CFG when it has a loop and is reducible
+  /// (null otherwise: an irreducible program is run without contexts): a
   /// run tracks the context of each site in a loop by it (Interpreter.cpp,
   /// "Contexts").
   std::shared_ptr<const Wto> wto;
