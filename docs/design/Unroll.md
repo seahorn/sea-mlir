@@ -196,8 +196,13 @@ Not yet: the cut check (step 5), the interpreter's context tracking (step
 4; until then a sat whose model reads a site in a loop does not replay:
 `vc.replay-impossible`), the count of cuts left after the lowering's
 folds, irreducible CFGs (step 6). A context on a block's terminator
-(`sea.block_ctx`) follows the terminator through later passes; a pass
-that merges blocks keeps the surviving terminator's.
+(`sea.block_ctx`) follows the terminator through later passes: a block
+split by a later pass gets no context (`sea.block_ctx` is not copied to
+the new block), and a merge of blocks concatenates their ids across
+contexts while keeping only the surviving terminator's context. So a
+block name (ids, context) holds only on sea-unroll's output; the cut
+check (step 5) must read the cuts and copies there, or carry the names
+through the lowering.
 
 ## The cut
 
@@ -386,14 +391,14 @@ loops (cut by havoc, summaries, a VC on loops) would.
 1. Nondet in a loop: one value per (site, context).
 2. Bounds: one loop bound and a separate recursion bound; per-head
    overrides later.
-4. Names: only site and block names are stable across bounds; SSA value
-   names may shift.
 3. A reachable cut is an unwinding assertion that fails: `sea-vc`
    reports `unroll-bound-reached` with its own exit status, 9, distinct
    from an unknown and from unsafe. sea-vc's statuses: 0 safe, 1 error,
    2 bug, 3 unknown, 4 premise-dependent answer, 5 premise false, 6
    `--replay-original` mismatch, 7 `--narrow-check`, 8 budget, 16 out of
    memory.
+4. Names: only site and block names are stable across bounds; SSA value
+   names may shift.
 5. Context syntax: a `ctx` list after the site, outermost first;
    iteration indices as integers, call sites (with functions) as
    `@<site>`: `sea.nondet "nd_int" [7] ctx [3, 0]`, later

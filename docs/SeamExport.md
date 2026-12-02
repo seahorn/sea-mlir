@@ -98,7 +98,7 @@ One JSON object with sorted keys:
 | `rewrite` | whether the memory rules ran |
 | `roots` | `[{name, location, operation, term}]`: every `iN`, address and memory result, in program order |
 | `side` | `[term]`: the side conditions. No layout equation: each `segment` node carries its address, and a reader states `addr(obj.<name>) = addr` itself |
-| `sources` | `[{site, term}]` for `sea.nondet`, `sea.mem.nondet` and `sea.memhavoc` (the havoc array), and `[{fixed, term}]` for `sea.segment` with its placed base (in a SeaM lane `fixed` equals the segment node's `addr`) |
+| `sources` | `[{site, ctx?, term}]` for `sea.nondet`, `sea.mem.nondet` and `sea.memhavoc` (the havoc array; `ctx`, optional: the context of an unrolled copy, a list of integers, absent if empty; (site, ctx) is unique, site alone is not), and `[{fixed, term}]` for `sea.segment` with its placed base (in a SeaM lane `fixed` equals the segment node's `addr`) |
 | `probes` | `[{location, bytes, memory, address}]`: the operands of each load |
 | `erased_roots` | `[{name, location, term}]`: the non-memory roots after `solverTerm` (no pointer sort is left) |
 | `erased_side` | `[term]`: the conditions of the erased query: first the layout `eq(obj.<name>, base)` that `sea-vc`'s boundary adds (`SeaOpSem::withLayoutFacts`; an erased object is the variable `obj.<name>`), then the side conditions after `solverTerm` |
