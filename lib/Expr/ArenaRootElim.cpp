@@ -5,6 +5,8 @@
 #include "sea/Expr/Arena/Machine.hh"
 #include "sea/Expr/Arena/RootElim.hh"
 
+#include <cassert>
+
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -50,24 +52,36 @@ bool isConstKind(Kind k) {
 struct Def {
   Kind kind = Kind::None;
   NodeId x, t;
+  /// t is the Boolean constant \p boolVal and may not exist yet (t invalid):
+  /// tryAt makes it inside its speculation, so a candidate that does not
+  /// fire makes no node.
+  bool boolConst = false;
+  bool boolVal = false;
 };
 
 /// The definition conjunct \p c gives, if any (\p A's true / false shared).
 Def classify(Arena &A, NodeId c, const RootElimOptions &o) {
   Def d;
   const Op op = A.op(c);
+  auto bconst = [&](Kind kind, NodeId x, bool v) {
+    Def r{kind, x,
+          A.lookupShared(v ? Op::True : Op::False, Sort::boolean(), 0, {})};
+    r.boolConst = true;
+    r.boolVal = v;
+    return r;
+  };
   auto atom = [&](NodeId n) { return A.op(n) == Op::Atom; };
   if (op == Op::Atom) {
     if (A.sort(c).isBool())
-      d = {Kind::Lit, c, A.mkBool(true)};
+      d = bconst(Kind::Lit, c, true);
     return d;
   }
   if (op == Op::Not) {
     NodeId p = A.arg(c, 0);
     if (atom(p))
-      d = {Kind::Lit, p, A.mkBool(false)};
+      d = bconst(Kind::Lit, p, false);
     else if (o.constTerms && !isConstLeaf(A, p))
-      d = {Kind::ConstTerm, p, A.mkBool(false)};
+      d = bconst(Kind::ConstTerm, p, false);
     return d;
   }
   if (op == Op::Eq || op == Op::Iff) {
@@ -101,7 +115,7 @@ Def classify(Arena &A, NodeId c, const RootElimOptions &o) {
   // otherwise, and true / false are no definition
   if (o.constTerms && A.sort(c).isBool() && op != Op::True && op != Op::False &&
       op != Op::Neq)
-    d = {Kind::ConstTerm, c, A.mkBool(true)};
+    d = bconst(Kind::ConstTerm, c, true);
   return d;
 }
 
@@ -190,10 +204,10 @@ bool RootElim::tryAt(unsigned k, Kind want) {
   const Def d = classify(A, ck, o);
   if (d.kind != want)
     return false;
-  const NodeId x = d.x, t = d.t;
+  const NodeId x = d.x;
+  NodeId t = d.t;
   // does x occur outside conjunct k? (cheap test first: one use is ck's)
-  const bool lit = x == ck;
-  if (!lit && A.fanout(x) < 2 && A.fanout(ck) < 2)
+  if (A.fanout(x) < 2 && A.fanout(ck) < 2)
     return false;
   markAncestors(x);
   const unsigned n = A.arity(R);
@@ -267,6 +281,8 @@ bool RootElim::tryAt(unsigned k, Kind want) {
   // is not this step's gain
   llvm::DenseSet<uint32_t> oldConst, constish, counted;
   Arena::Speculation spec(A);
+  if (d.boolConst && !t.valid())
+    t = A.mkBool(d.boolVal);
   auto made = [&](NodeId old, NodeId v) {
     if (old != ck) {
       const int f = folds(old, oldConst);
@@ -359,6 +375,7 @@ bool RootElim::tryAt(unsigned k, Kind want) {
 }
 
 uint64_t RootElim::round() {
+  assert(!A.inSpeculation());
   if (A.numRoots() != 1 || A.op(A.root(0)) != Op::And)
     return 0;
   uint64_t fired = 0;

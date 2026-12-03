@@ -95,7 +95,8 @@ static cl::opt<int64_t> rootElimMinGain(
 static cl::opt<bool> rootElimConstCosted(
     "root-elim-const-costed",
     cl::desc("With --rewrite-root-elim: cost constant definitions too "
-             "(default off: they fire whenever x occurs elsewhere)"),
+             "(untuned; default off: they fire whenever x occurs "
+             "elsewhere)"),
     cl::init(false));
 
 static cl::opt<unsigned> rootElimMaxDef(
@@ -108,7 +109,7 @@ static cl::opt<bool> rootElimConstTerms(
     "root-elim-const-terms",
     cl::desc("With --rewrite-root-elim: also non-atomic terms with a "
              "constant value (T = numeral, a Boolean conjunct, its "
-             "negation); default on"),
+             "negation); untuned; default on"),
     cl::init(true));
 
 static cl::opt<std::string> arenaLog(
@@ -227,7 +228,7 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   gain >= --root-elim-min-gain (1); each round is followed by the size
   rules. --root-elim-rounds (32), --root-elim-const-costed,
   --root-elim-max-def-nodes (0: none), --root-elim-const-terms (on).
-  Untuned numbers. One log and rule file for all phases.
+  Untuned numbers and switches. One log and rule file for all phases.
   The outputs below are of the rewritten query. --certify[=auto|lean|
   python|both]: check the certificate just written with utils/arena-
   certify.py of this build's source tree (lean: the Lean checker, with
@@ -253,9 +254,12 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   rewrite: policy=<p> fired=<n> nodes-before=<n> nodes-after=<n>
   rewrite.root-elim: rounds=<n> fired=<n> const=<n> lit=<n> const-term=<n>
     atom=<n> term=<n> skip-occurs=<n> skip-gain=<n> skip-size=<n>
-    skip-eliminated=<n> made=<n> gain=<n> size-fired=<n> nodes-size=<n>
-                                    (--rewrite-root-elim; nodes-size: after
-                                    the first size phase)
+    skip-eliminated=<n> made=<n> gain=<n> phases=<n> size-fired=<n>
+    nodes-size=<n>                  (--rewrite-root-elim; phases: the size
+                                    phases after a root-elim round;
+                                    nodes-size: after the first size phase)
+    rewrite: fired= counts the first size phase only; the later phases go to
+    size-fired= of rewrite.root-elim.
   arena-log: <prefix> steps=<n>
   certify: ok|partial checker=lean|python|both   (--certify)
   out-terms: <path> nodes=<n> roots=<n>
@@ -527,7 +531,8 @@ int main(int argc, char **argv) {
             << " term=" << e.firedTerm << " skip-occurs=" << e.skipOccurs
             << " skip-gain=" << e.skipGain << " skip-size=" << e.skipSize
             << " skip-eliminated=" << e.skipEliminated << " made=" << e.made
-            << " gain=" << e.gain << " size-fired=" << r.rootElimSizeFired
+            << " gain=" << e.gain << " phases=" << r.rootElimPhases
+            << " size-fired=" << r.rootElimSizeFired
             << " nodes-size=" << r.afterSize.nodes << "\n";
     }
     if (!arenaLog.empty())

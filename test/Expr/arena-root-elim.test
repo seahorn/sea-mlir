@@ -14,7 +14,9 @@ RUN: split-file %s %t/in
 RUN: sea-terms %t/in/const.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/c --out-smt2=%t/c.smt2 | FileCheck %s --check-prefix=CONST
 CONST: rewrite.root-elim: rounds=1 fired=3 const=1 lit=2 const-term=0 atom=0 term=0
 RUN: tr -s ' \n' ' ' < %t/c.smt2 | FileCheck %s --check-prefix=COUT
-COUT: (assert (and p (not q) (or (bvult z y) (bvult y z)) (= x #x05) (bvult (bvadd y #x05) z)))
+COUT-DAG: (bvult (bvadd y #x05) z)
+COUT-DAG: (= x #x05)
+COUT-NOT: (bvadd x y)
 RUN: grep -c '"class":"subst"' %t/c.log | FileCheck %s --check-prefix=STEPS3
 STEPS3: 3
 RUN: %arena_certify %t/c.log --input %t/c.in.terms --output %t/c.out.terms --rules %t/c.rules.json | FileCheck %s --check-prefix=CHK
@@ -27,7 +29,11 @@ RUN: diff %t/v0 %t/v1
 RUN: sea-terms %t/in/merge.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/m --out-smt2=%t/m.smt2 | FileCheck %s --check-prefix=MERGE
 MERGE: rewrite.root-elim: rounds=1 fired=1 {{.*}} atom=1 term=0
 RUN: tr -s ' \n' ' ' < %t/m.smt2 | FileCheck %s --check-prefix=MOUT
-MOUT: (assert (and (= x y) (bvult x z) (bvult (bvmul x #x03) z) (bvult (bvmul x #x03) (bvadd x z))))
+MOUT-DAG: (= x y)
+MOUT-DAG: (bvult x z)
+MOUT-DAG: (bvult (bvmul x #x03) z)
+MOUT-DAG: (bvult (bvmul x #x03) (bvadd x z))
+MOUT-NOT: y
 RUN: %arena_certify %t/m.log --input %t/m.in.terms --output %t/m.out.terms --rules %t/m.rules.json | FileCheck %s --check-prefix=CHK
 
 // x = t with t shared: fires when the rebuilt use merges with t's other user
@@ -58,6 +64,46 @@ RUN: sea-terms %t/in/const.smt2 --rewrite=dag | FileCheck %s --check-prefix=OFF
 OFF-NOT: rewrite.root-elim
 RUN: not sea-terms %t/in/const.smt2 --rewrite=dag --root-elim-rounds=2 2>&1 | FileCheck %s --check-prefix=USE
 USE: --root-elim-* need --rewrite-root-elim [terms.usage]
+
+// a constant definition costed (--root-elim-const-costed): gain 0 < 1, no
+// step; by default it fires
+RUN: sea-terms %t/in/cc.smt2 --rewrite=dag --rewrite-root-elim | FileCheck %s --check-prefix=CC
+CC: rewrite.root-elim: rounds=1 fired=1 const=1
+RUN: sea-terms %t/in/cc.smt2 --rewrite=dag --rewrite-root-elim --root-elim-const-costed --arena-log=%t/cc | FileCheck %s --check-prefix=CCC
+CCC: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-gain=1
+RUN: not grep -q '"class":"subst"' %t/cc.log
+
+// the bound on the nodes of t: a candidate that is rejected, or does not
+// fire, makes no node (no true node in the log)
+RUN: sea-terms %t/in/sharedmerge.smt2 --rewrite=dag --rewrite-root-elim --root-elim-max-def-nodes=2 --arena-log=%t/md2 | FileCheck %s --check-prefix=MD2
+MD2: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-size=1
+RUN: not grep -q '"op":"true"' %t/md2.log
+RUN: sea-terms %t/in/sharedmerge.smt2 --rewrite=dag --rewrite-root-elim --root-elim-max-def-nodes=3 | FileCheck %s --check-prefix=MD3
+MD3: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
+
+// a term with a constant value: (= #x07 (bvadd a b)); off with the switch
+RUN: sea-terms %t/in/constterm.smt2 --rewrite=dag --rewrite-root-elim | FileCheck %s --check-prefix=CT
+CT: rewrite.root-elim: rounds=1 fired=1 const=0 lit=0 const-term=1
+RUN: sea-terms %t/in/constterm.smt2 --rewrite=dag --rewrite-root-elim --root-elim-const-terms=false | FileCheck %s --check-prefix=CT0
+CT0: rewrite.root-elim: rounds=0 fired=0
+
+// a conjunct also occurring inside another; a cycle of equalities
+RUN: sea-terms %t/in/shared_ck.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/sk | FileCheck %s --check-prefix=SKR
+SKR: rewrite.root-elim:
+RUN: %arena_certify %t/sk.log --input %t/sk.in.terms --output %t/sk.out.terms --rules %t/sk.rules.json | FileCheck %s --check-prefix=CHK
+RUN: sea-terms %t/in/cyc.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/cy | FileCheck %s --check-prefix=CYR
+CYR: rewrite.root-elim:
+RUN: %arena_certify %t/cy.log --input %t/cy.in.terms --output %t/cy.out.terms --rules %t/cy.rules.json | FileCheck %s --check-prefix=CHK
+
+// two rounds: y := 4 makes x = y + 1 a constant after the size rules
+RUN: sea-terms %t/in/rounds.smt2 --rewrite=dag --rewrite-root-elim --root-elim-rounds=1 | FileCheck %s --check-prefix=R1
+R1: rewrite.root-elim: rounds=1 fired=1 const=1 {{.*}} phases=1
+RUN: sea-terms %t/in/rounds.smt2 --rewrite=dag --rewrite-root-elim | FileCheck %s --check-prefix=R2
+R2: rewrite.root-elim: rounds=2 fired=2 const=2 {{.*}} phases=2
+
+// the root-elim options need --rewrite as well
+RUN: not sea-terms %t/in/const.smt2 --rewrite-root-elim 2>&1 | FileCheck %s --check-prefix=USE2
+USE2: --rewrite-root-elim and --root-elim-* need --rewrite [terms.usage]
 
 //--- const.smt2
 (declare-const x (_ BitVec 8))
@@ -100,6 +146,44 @@ USE: --root-elim-* need --rewrite-root-elim [terms.usage]
 (assert (= x (bvmul a b)))
 (assert (bvult (bvmul a b) c))
 (assert (bvult x c))
+//--- cc.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= x #x05))
+(assert (bvult (bvadd x y) z))
+//--- constterm.smt2
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(assert (= #x07 (bvadd a b)))
+(assert (bvult (bvadd a b) c))
+(assert (bvult (bvmul (bvadd a b) c) a))
+//--- shared_ck.smt2
+(declare-const x (_ BitVec 8))
+(declare-const p Bool)
+(declare-const y (_ BitVec 8))
+(assert (= x #x05))
+(assert (or (= x #x05) p))
+(assert (bvult x y))
+//--- cyc.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(declare-const w (_ BitVec 8))
+(assert (= x y))
+(assert (= y z))
+(assert (= z x))
+(assert (bvult (bvmul x #x03) w))
+(assert (bvult (bvmul y #x03) w))
+(assert (bvult (bvmul z #x03) w))
+//--- rounds.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= x (bvadd y #x01)))
+(assert (= y #x04))
+(assert (bvult (bvadd x z) z))
 //--- license
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

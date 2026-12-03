@@ -3938,8 +3938,8 @@ it frees minus that of the nodes it makes:
 
 Why this cost and not a size bound: the rebuild makes at most one node
 per ancestor and the old ancestors die, so a substitution at the root
-never grows the DAG and never reduces sharing (a shared ancestor is
-rebuilt once). The gain is 0 unless nodes merge or fold. The trade of
+grows it by at most one node per copy of c_k inside another conjunct, and
+never reduces sharing (a shared ancestor is rebuilt once). The gain is 0 unless nodes merge or fold. The trade of
 sharing for constants (a numeral that specializes a shared node) appears
 only when a substitution applies to some of a node's users, as a
 contextual rule under a guard would, not at the root.
@@ -3949,7 +3949,8 @@ Policy (the numbers untuned, each an option):
 - const, lit, const-term fire whenever x occurs in another conjunct, also
   at gain 0: a constant shrinks the circuit a bit-blaster makes even when
   the DAG keeps its size (word-level gain 0, bit-level gain from constant
-  propagation). `--root-elim-const-costed` costs them like the others.
+  propagation). That the bit-blaster gains is a hypothesis, not yet
+  ablated. `--root-elim-const-costed` costs them like the others.
 - atom and term fire at gain >= `--root-elim-min-gain` (1): only when
   something merges or folds. A substitution of gain 0 moves uses from x to
   t and changes nothing a size count sees (`skip-gain`).
@@ -4007,10 +4008,11 @@ ss0 629,900 -> 506,286 nodes (0.80), def 253,806 -> 251,193.
 
 Certificates: all 311 logs accepted by both checkers (Python `ok`, Lean
 `checked`; 6,979 subst steps). The Lean checker needed its SAT fallback
-for 548 subst steps of 21 queries (stellar, two vcc): see "Open".
+for 523 subst steps of 21 queries (stellar, two vcc): see "Open". A fix
+to the Lean subst class is pending.
 
 CNF clauses after z3's pipelines (rlimit-bounded; ratio of sums, geometric
-mean of per-query ratios, median):
+mean and median of per-query ratios (A+1) / (B+1), in every row):
 
 | comparison | def sum / gm / med | ss0 sum / gm / med |
 |---|---|---|
@@ -4021,7 +4023,7 @@ mean of per-query ratios, median):
 | simplify + naive (on) / solve-eqs + naive (off) | 0.469 / 0.479 / 0.508 | 0.966 / 0.924 / 1.030 |
 | solve-eqs (max_occs 2) + naive: on / off | 0.976 / 0.829 / 1.000 | 0.477 / 0.433 / 0.556 |
 | full qfbv: on / off | 1.003 / 1.000 / 1.000 | 0.999 / 0.948 / 1.000 |
-| ours (the certified bit-blaster's CNF): on / off | 0.997 / 0.777 / 1.000 | 0.421 / 0.502 / 0.718 |
+| ours (the certified bit-blaster's CNF): on / off | 0.997 / 0.788 / 1.000 | 0.421 / 0.508 / 0.718 |
 | ours, LRAT steps (unsat on both sides) | 0.989 / 0.500 / 1.000 | 0.683 / 0.461 / 0.736 |
 
 No verdict changed (156 unsat, 153 sat on both sides; two queries the
@@ -4037,8 +4039,8 @@ Reading:
   on ss0 our pass matches propagate-values (sum 1.06, gm 0.95) and is
   close to unbounded solve-eqs (sum 0.97, gm 0.92, median 1.03), which
   also drops definitions (our output keeps `x = t`). On def the
-  comparison is dominated by z3's rewriter, not by root facts (F2 left
-  none).
+  comparison is dominated by z3's rewriter, not by root facts
+  (`--vc-fold-top-eqs` left none).
 - z3's own preamble (full qfbv) gains little from the pass: it did the
   same work before.
 - Without `simplify`, `naive (on)` is behind `propagate-values (off)`
@@ -4076,4 +4078,5 @@ examined yet (Open).
   for it), are not done.
 - The vcc query whose CNF after z3's full pipeline grows 1.7x with the
   pass (SAT validation above): mechanism not found yet.
-- Every number (rounds 32, min gain 1, no size bound) is untuned.
+- Every number and switch (rounds 32, min gain 1, no size bound,
+  constants uncosted, const-terms on) is untuned.
