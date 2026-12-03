@@ -3992,3 +3992,88 @@ rules sort sums by the term order and would undo its chains.
 
 One log and one rule file for all phases: the subst steps have no rule
 program (`rid`), only the class.
+
+### Results
+
+Corpus: the 311 pure bit-vector queries of the term-format corpus (140
+with the top-level fold of sea-vc on, `def`; 171 with it off, `ss0`),
+each rewritten from its input by `--rewrite=dag` (off) and `--rewrite=dag
+--rewrite-root-elim` (on), default options.
+
+Steps: 534 (def, 21 queries changed) and 6,445 (ss0, 162 changed): const
+580, lit 4,764, const-term 1,441, atom 194, term 0. Skipped at gain 0:
+1,394 (mostly x = y with nothing to merge), x in t: 32. The output DAG:
+ss0 629,900 -> 506,286 nodes (0.80), def 253,806 -> 251,193.
+
+Certificates: all 311 logs accepted by both checkers (Python `ok`, Lean
+`checked`; 6,979 subst steps). The Lean checker needed its SAT fallback
+for 548 subst steps of 21 queries (stellar, two vcc): see "Open".
+
+CNF clauses after z3's pipelines (rlimit-bounded; ratio of sums, geometric
+mean of per-query ratios, median):
+
+| comparison | def sum / gm / med | ss0 sum / gm / med |
+|---|---|---|
+| naive: on / off | 1.001 / 0.859 / 1.000 | 0.342 / 0.418 / 0.744 |
+| on: propagate-values + naive / naive | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 |
+| simplify + naive: on / off | 0.998 / 0.856 / 1.000 | 0.309 / 0.388 / 0.540 |
+| simplify + naive (on) / propagate-values + naive (off) | 0.482 / 0.586 / 0.556 | 1.058 / 0.954 / 1.000 |
+| simplify + naive (on) / solve-eqs + naive (off) | 0.469 / 0.479 / 0.508 | 0.966 / 0.924 / 1.030 |
+| solve-eqs (max_occs 2) + naive: on / off | 0.976 / 0.829 / 1.000 | 0.477 / 0.433 / 0.556 |
+| full qfbv: on / off | 1.003 / 1.000 / 1.000 | 0.999 / 0.948 / 1.000 |
+| ours (the certified bit-blaster's CNF): on / off | 0.997 / 0.777 / 1.000 | 0.421 / 0.502 / 0.718 |
+| ours, LRAT steps (unsat on both sides) | 0.989 / 0.500 / 1.000 | 0.683 / 0.461 / 0.736 |
+
+No verdict changed (156 unsat, 153 sat on both sides; two queries the
+certified back end did not finish within its SAT limit before are sat
+now).
+
+Reading:
+
+- After root elimination z3's propagate-values finds nothing (1.000 on
+  every query): the pass covers its propagation.
+- propagate-values and solve-eqs run z3's rewriter on what they change, so
+  they are compared with our output plus z3's `simplify` alone. There,
+  on ss0 our pass matches propagate-values (sum 1.06, gm 0.95) and is
+  close to unbounded solve-eqs (sum 0.97, gm 0.92, median 1.03), which
+  also drops definitions (our output keeps `x = t`). On def the
+  comparison is dominated by z3's rewriter, not by root facts (F2 left
+  none).
+- z3's own preamble (full qfbv) gains little from the pass: it did the
+  same work before.
+- Without `simplify`, `naive (on)` is behind `propagate-values (off)`
+  (ss0 sum 1.20): the residue is z3's rewriter (one query: naive 70,723
+  clauses, simplify 5,995, and propagate-values finds nothing on our
+  output), a gap of the size rules, not of root elimination.
+
+SAT validation (z3 default solver, rlimit-bounded, three seeds, median
+rlimit count) on 18 queries whose solving moved under earlier rewrites or
+z3 bumps: geometric mean 0.91 on / off, no verdict changed. Best: a
+firedancer reachability query (ss0) at 0.07 (every seed below every seed
+off). Worst: a vcc query (ss0) at 2.15 (every seed); its CNF after z3's
+full pipeline grows from 16,805 to 29,167 clauses while the size after
+z3's preamble is the same, so the cost is in z3's bit-level passes, not
+examined yet (Open).
+
+### Open
+
+- The Lean checker reads the hypothesis's constant by the view's handle
+  of its class (`skey`: a node whose handle is a `true` / `false`
+  literal). When a step rebuilds a node congruent to one an earlier step
+  proved `false` (`and(false, c)` after the size rules folded the old
+  one), the elaborator can make that node the handle of `false`'s class,
+  and the hypothesis (l, false) no longer matches; the SAT fallback then
+  proves the step. The Python class reads the class's constant and
+  accepts. A fix belongs in the checker (a class constant as the key, or
+  a literal as the handle); the pass is not changed around it.
+- The gain sees merges and constant folds only: a substitution whose gain
+  comes from the rules after it (a cancellation, `(y + 1) - y`) is
+  skipped. No x = t of the corpus fired; 1,394 x = y / x = t were skipped
+  at gain 0. A trial by the size rules themselves would need a
+  speculation that admits replaces.
+- Non-atomic x with a non-constant t (`T = t`), and contextual
+  substitution under `or`, `=>` and `ite` guards (the class is the base
+  for it), are not done.
+- The vcc query whose CNF after z3's full pipeline grows 1.7x with the
+  pass (SAT validation above): mechanism not found yet.
+- Every number (rounds 32, min gain 1, no size bound) is untuned.
