@@ -6188,7 +6188,10 @@ int main(int argc, char **argv) {
         if (unrollBound.getNumOccurrences())
           k = unrollBound;
         // a sea.loop counts as its CFG form (loopsOf inlines a copy)
-        loopsPrograms[p.getSymName()] = sea::loopsOf(p, k, at);
+        mlir::FailureOr<llvm::json::Object> loops = sea::loopsOf(p, k, at);
+        if (failed(loops))
+          return 1;
+        loopsPrograms[p.getSymName()] = std::move(*loops);
       }
     if (failed(writeLoops()))
       return 1;

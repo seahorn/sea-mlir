@@ -366,7 +366,6 @@ void registerPasses() {
   registerPass([] { return createPrintStrengthenPass(); });
   registerPass([] { return createPrintWeakenPass(); });
   registerPass([] { return createTestInsertPrintsPass(); });
-  registerPass([] { return createPrintWtoPass(); });
   registerPass([] { return createInlineLoopsPass(); });
   registerPass([] { return createLcssaPass(); });
   registerPass([] { return createUnrollPass(); });

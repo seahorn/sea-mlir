@@ -68,11 +68,11 @@ explicit stack. Queries: the head of a component, the nesting depth of a
 block, its innermost component, whether an edge is a feedback edge, and the
 components an edge exits (innermost first) and enters (outermost first).
 The CFG is irreducible iff some edge enters a component other than at its
-head; the WTO is computed either way. `sea-opt --sea-print-wto` prints it
-(`wto: ^bb0 (^bb1 ^bb2) ^bb3`, `wto.cfg: reducible | irreducible
-block=...`; `edges=true` adds the edge queries), naming blocks by the
-first entry of their `sea.block_ids` when every block has a distinct one,
-by `^bbN` otherwise (`wto.names:` says which). On reducible CFGs it checks
+head; the WTO is computed either way. `sea-opt
+--sea-dump-loops=format=wto` prints it (`wto: ^bb0 (^bb1 ^bb2) ^bb3`,
+`wto.cfg: reducible | irreducible block=...`; `format=wto edges=true` adds
+the edge queries), naming blocks by the first entry of their
+`sea.block_ids` when every block has a distinct one, by `^bbN` otherwise (`wto.names:` says which). On reducible CFGs it checks
 the heads, depths and innermost loops against `CFGLoopInfo`;
 `unittests/Wto` does so on random CFGs, and checks the irreducible flag
 against the dominance characterization of reducibility.
@@ -513,9 +513,9 @@ call-free).
 ## Steps
 
 1. Decided: nondet per (site, context).
-2. The WTO with a print pass (`sea-print-wto`) and tests: reducible and
-   nested CFGs, heads equal to `CFGLoopInfo`'s headers, the same WTO after
-   a print/parse round trip.
+2. The WTO with a print mode (`sea-dump-loops{format=wto}`, first
+   `sea-print-wto`) and tests: reducible and nested CFGs, heads equal to
+   `CFGLoopInfo`'s headers, the same WTO after a print/parse round trip.
 3. The context attribute on site ops (done); `sea-lcssa`; `sea-unroll` on
    reducible CFGs (irreducible refused), cut = assume.
 4. Interpreter context tracking and the differential test (original vs

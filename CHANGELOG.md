@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changes
+- `sea-print-wto` is removed; `sea-dump-loops` replaces it: `sea-opt
+  --sea-dump-loops=format=wto` prints the same `wto.*` lines on stderr,
+  `--sea-dump-loops="format=wto edges=true"` the edge lines too (the old
+  `edges=true`). `format=json` is the default and the loops file is
+  unchanged. The text form now also sees a `sea.loop` as a loop (it prints
+  the WTO of the inlined clone, as the JSON form does). Diagnostics and the
+  postcondition name `sea-dump-loops`.
+
 ### Fixes
 - `sea-run`: a site, context and cell given twice in one `--input-file`
   (hand-written lines), or in both `--input-file` and `--input`, is also an

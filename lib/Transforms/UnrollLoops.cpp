@@ -6,14 +6,18 @@
 // include/sea/Transforms/UnrollLoops.h; the format is
 // docs/reference/loops-file.md.
 //
-// Contract of sea-dump-loops{out= bound= at=}.
+// Contract of sea-dump-loops{out= bound= at=} (format=json, the default;
+// format=wto edges= prints the WTO as text: DumpLoopsWto.cpp).
 //   Accepts: any module of sea.programs (read-only; a CFG with loops,
 //     irreducible, or without loops).
 //   Produces: the loops file at `out` ("-": stdout), written whole
 //     (writeFileAtomic); the module is unchanged.
-//   Errors: an `at` head that heads no loop of a program
-//     (unroll.unknown-head, naming the heads), as sea-unroll; with several
-//     programs it must head a loop in each.
+//   Errors: a format other than json / wto, edges with format=json, or
+//     out / bound / at with format=wto (unroll.dump-loops-options); a
+//     sea.loop that cannot be inlined (the pass fails, nothing is written or
+//     printed; sea-inline-loops reports why); an `at` head that
+//     heads no loop of a program (unroll.unknown-head, naming the heads), as
+//     sea-unroll; with several programs it must head a loop in each.
 //
 //===----------------------------------------------------------------------===//
 
@@ -83,13 +87,15 @@ json::Value locText(Block *b) {
 
 } // namespace
 
-json::Object loopsOf(ProgramOp program, std::optional<unsigned> bound,
-                     const UnrollHeadBounds &at) {
+FailureOr<json::Object> loopsOf(ProgramOp program,
+                                std::optional<unsigned> bound,
+                                const UnrollHeadBounds &at) {
   // the loops of the CFG form: sea.loop ops inlined as the unrolling sees
   // them (docs/design/PureLoops.md), on a copy (the input stays as read)
   if (findLoopOp(program)) {
     OwningOpRef<ProgramOp> inlined = cast<ProgramOp>(program->clone());
-    (void)inlineLoops(*inlined); // fails only on its postcondition (reported)
+    if (failed(inlineLoops(*inlined))) // reported
+      return failure();
     return loopsOf(*inlined, bound, at);
   }
   Region &region = program.getBody();
@@ -262,9 +268,19 @@ public:
   StringRef getArgument() const final { return "sea-dump-loops"; }
   StringRef getDescription() const final {
     return "Write the loops file: each program's loops (WTO components) "
-           "as JSON, with their bounds (docs/reference/loops-file.md)";
+           "as JSON, with their bounds (docs/reference/loops-file.md); "
+           "format=wto: the WTO as text on stderr";
   }
 
+  Option<std::string> format{
+      *this, "format",
+      llvm::cl::desc("json: the loops file (default); wto: each program's "
+                     "weak topological order as text on stderr"),
+      llvm::cl::init("json")};
+  Option<bool> edges{*this, "edges",
+                     llvm::cl::desc("format=wto: also print each edge's "
+                                    "feedback / exits / entries"),
+                     llvm::cl::init(false)};
   Option<std::string> out{*this, "out",
                           llvm::cl::desc("the file to write ('-': stdout)"),
                           llvm::cl::init("-")};
@@ -277,7 +293,44 @@ public:
       *this, "at",
       llvm::cl::desc("per-loop bounds, `<head id>=<k>` each, as sea-unroll")};
 
+  LogicalResult runWto() {
+    if (out != "-" || bound || !atOpt.empty()) {
+      diag::error("unroll.dump-loops-options",
+                  "sea-dump-loops{format=wto}: out, bound and at belong to "
+                  "format=json");
+      return failure();
+    }
+    for (ProgramOp p : getOperation().getOps<ProgramOp>()) {
+      // the loops of the CFG form, as the JSON form sees them
+      if (findLoopOp(p)) {
+        OwningOpRef<ProgramOp> inlined = cast<ProgramOp>(p->clone());
+        if (failed(inlineLoops(*inlined)) || failed(printWto(*inlined, edges)))
+          return failure();
+      } else if (failed(printWto(p, edges))) {
+        return failure();
+      }
+    }
+    return success();
+  }
+
   void runOnOperation() override {
+    if (format == "wto") {
+      if (failed(runWto()))
+        return signalPassFailure();
+      markAllAnalysesPreserved();
+      return;
+    }
+    if (format != "json") {
+      diag::error("unroll.dump-loops-options", "sea-dump-loops{format}: '" +
+                                                   format.getValue() +
+                                                   "' is not json or wto");
+      return signalPassFailure();
+    }
+    if (edges) {
+      diag::error("unroll.dump-loops-options",
+                  "sea-dump-loops{edges}: only with format=wto");
+      return signalPassFailure();
+    }
     UnrollHeadBounds at;
     for (const std::string &t : atOpt)
       if (failed(parseUnrollAt(t, "sea-dump-loops{at}", at)))
@@ -286,8 +339,11 @@ public:
     for (ProgramOp p : getOperation().getOps<ProgramOp>()) {
       if (p.getBody().empty())
         continue;
-      json::Object o =
+      FailureOr<json::Object> loops =
           loopsOf(p, bound ? std::optional<unsigned>(bound) : std::nullopt, at);
+      if (failed(loops))
+        return signalPassFailure();
+      json::Object o = std::move(*loops);
       // every `at` head heads a loop of the program (as sea-unroll checks)
       llvm::StringSet<> heads;
       std::function<void(const json::Array &)> walk =

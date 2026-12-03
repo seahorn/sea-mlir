@@ -1,11 +1,12 @@
-// sea-print-wto: the weak topological order of each program (Bourdoncle's
-// notation; sea/Analysis/Wto.h). Each program is one shape of loop. Blocks
-// are named ^bbN in region order; the search visits a cond_br's true target
-// first, which fixes the order of the elements. On reducible CFGs the pass
-// checks the WTO against CFGLoopInfo (wto.loop-info: match). With
-// edges=true each edge says which components it exits / enters and whether
-// it is a feedback edge (the edge rule of the unroller).
-// RUN: sea-opt --sea-print-wto=edges=true %s -o /dev/null 2>&1 | FileCheck %s
+// sea-dump-loops{format=wto}: the weak topological order of each program
+// (Bourdoncle's notation; sea/Analysis/Wto.h). Each program is one shape of
+// loop. Blocks are named ^bbN in region order; the search visits a
+// cond_br's true target first, which fixes the order of the elements. On
+// reducible CFGs the pass checks the WTO against CFGLoopInfo
+// (wto.loop-info: match). With edges=true each edge says which components
+// it exits / enters and whether it is a feedback edge (the edge rule of the
+// unroller).
+// RUN: sea-opt --sea-dump-loops="format=wto edges=true" %s -o /dev/null 2>&1 | FileCheck %s
 
 // No loop: no component.
 // CHECK-LABEL: wto.program: straight

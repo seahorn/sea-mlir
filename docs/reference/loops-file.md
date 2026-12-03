@@ -12,9 +12,11 @@ back. The design is in [Unroll.md](../design/Unroll.md).
   the bounds are `null` and the run goes on as without the flag.
 - `sea-opt --sea-dump-loops='out=<file> bound=<k> at=<head>=<k>,...'`
   writes it for every program of the module (`out` defaults to stdout,
-  `bound` to none). It is a pass of its own, not an option of
-  `sea-print-wto`: that pass prints a text form for people and tests,
-  while this file is a versioned format with bounds.
+  `bound` to none). `sea-opt --sea-dump-loops='format=wto'` (with
+  `edges=true` for the edge queries) prints the same loop structure as the
+  weak topological order, a text form for people and tests on stderr; it
+  has no bounds, no version and no `out`, `bound` or `at`. `format=json` is
+  the default.
 - `sea-vc --unroll=k --unroll-bounds=<file>` reads the per-loop bounds
   from it.
 
