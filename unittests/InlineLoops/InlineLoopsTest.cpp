@@ -40,6 +40,14 @@
 // two sea.loops), at a sea.loop iteration index 2 and in the second CFG
 // iteration, havocked cell reads in a loop, runs through the one-edge
 // memory branch.
+// --level=abstract: the same programs over !sea.ptr memories (an object
+// from sea.malloc or sea.alloca before the loops, passed in as an `ins`,
+// sea.ptr.index accesses in bounds) and with no sea.print: the values are
+// observed by sea.assert against a constant, the break exit by a read of
+// cell 6. Same checks on status and reads (cells by object and offset);
+// the one-edge memory path has no print to count, so it is not counted.
+// --programs=N, --seeds=a,b,c (no coverage checks), --dump <dir>: see
+// test/Transforms/inline-loops-dump.test; --dump writes the corpus.
 // Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
@@ -86,13 +94,24 @@ int failures = 0;
 /// The program text of one random structured program.
 class Gen {
 public:
-  explicit Gen(unsigned seed) : rng(seed) {}
+  /// `abstract`: memories of !sea.ptr, objects from sea.malloc / sea.alloca
+  /// made before the loops and passed in as an `ins`, accesses by
+  /// sea.ptr.index / sea.ptr.add (in bounds), no sea.print (a sea.assert
+  /// on the value instead).
+  Gen(unsigned seed, bool abstract) : rng(seed), abstract(abstract) {}
 
   std::string program() {
-    std::string s = "!m = !sea.mem<!sea.addr<64>, i8>\nsea.program @p {\n";
+    std::string s = std::string("!m = !sea.mem<!sea.") +
+                    (abstract ? "ptr" : "addr") +
+                    "<64>, i8>\nsea.program @p {\n";
     s += "  %mstart = sea.mem.nondet \"m\" [1] : !m\n";
     s += "  %inm = sea.mem.nondet \"in\" [2] : !m\n";
     s += "  %z = sea.const 0 : i32\n";
+    if (abstract) {
+      s += "  %osz = sea.const 8 : i64\n";
+      s += std::string("  %pa = sea.") + (coin(2) ? "malloc" : "alloca") +
+           " %osz align 8 [3] : i64 -> !sea.ptr<64>\n";
+    }
     bool brk = coin(2);
     unsigned cfgTrips = 1 + rng() % 2;
     s += "  sea.br ^ch(%z, %z, %mstart : i32, i32, !m)\n";
@@ -101,31 +120,55 @@ public:
     s += "  %clt = sea.icmp ult, %k, %ck : i32\n";
     s += "  sea.cond_br %clt, ^cb, ^done(%cacc, %cm : i32, !m)\n";
     s += "^cb:\n";
-    s += loop(0, "%cacc", "%cm", "%inm", "%k", "^ch", brk ? "^brk" : "");
-    s += "^done(%da: i32, %dm: !m):\n"
-         "  sea.print \"done\" %da : i32\n";
+    s += loop(0, "%cacc", "%cm", "%inm", "%k", "%pa", "^ch", brk ? "^brk" : "");
+    s += "^done(%da: i32, %dm: !m):\n";
+    s += show("done", "%da", "i32");
     for (unsigned a = 0; a < 4; ++a) {
       std::string n = std::to_string(a);
       s += "  %dk" + n + " = sea.const " + n + " : i64\n";
-      s += "  %dp" + n + " = sea.addr.from_int %dk" + n +
-           " : i64 to !sea.addr<64>\n";
+      if (abstract)
+        s += "  %dp" + n + " = sea.ptr.add %pa, %dk" + n +
+             " : !sea.ptr<64>, i64\n";
+      else
+        s += "  %dp" + n + " = sea.addr.from_int %dk" + n +
+             " : i64 to !sea.addr<64>\n";
       s += "  %dv" + n + " = sea.load %dm[%dp" + n + "] : !m -> i8\n";
-      s += "  sea.print \"cell\" %dv" + n + " : i8\n";
+      s += show("cell", "%dv" + n, "i8");
     }
     s += "  sea.halt\n";
-    if (brk)
-      s += "^brk(%ba: i32, %bm: !m):\n"
-           "  sea.print \"brk\" %ba : i32\n"
-           "  sea.halt\n";
+    if (brk) {
+      s += "^brk(%ba: i32, %bm: !m):\n";
+      if (abstract)
+        // the only read of cell 6 of the object: marks a halt by the break
+        s += "  %bk6 = sea.const 6 : i64\n"
+             "  %bp6 = sea.ptr.add %pa, %bk6 : !sea.ptr<64>, i64\n"
+             "  %bv6 = sea.load %bm[%bp6] : !m -> i8\n" +
+             show("brk6", "%bv6", "i8");
+      s += show("brk", "%ba", "i32");
+      s += "  sea.halt\n";
+    }
     return s + "}\n";
   }
 
 private:
   std::mt19937 rng;
-  unsigned ids = 0;
+  bool abstract;
+  unsigned ids = 0, shows = 0;
   unsigned sites = 10;
 
   bool coin(unsigned n) { return rng() % n == 0; }
+  /// Makes the value of `v` (type `ty`) observable: a print, or, with no
+  /// prints, an assert that it differs from a random constant.
+  std::string show(const char *tag, const std::string &v, const char *ty,
+                   const std::string &ind = "  ") {
+    if (!abstract)
+      return ind + "sea.print \"" + tag + "\" " + v + " : " + ty + "\n";
+    std::string n = std::to_string(shows++);
+    std::string c = std::to_string(rng() % (StringRef(ty) == "i8" ? 16 : 64));
+    return ind + "%oc" + n + " = sea.const " + c + " : " + ty + "\n" + ind +
+           "%on" + n + " = sea.icmp ne, " + v + ", %oc" + n + " : " + ty +
+           "\n" + ind + "sea.assert %on" + n + "\n";
+  }
   std::string site() { return std::to_string(sites++); }
 
   /// A sea.loop (a terminator) with state (0, acc, mem), inputs `in` (a
@@ -134,8 +177,8 @@ private:
   /// where it goes to the CFG loop's head with (kin + 1, acc, mem).
   std::string loop(unsigned depth, const std::string &acc,
                    const std::string &mem, const std::string &in,
-                   const std::string &kin, const std::string &normal,
-                   const std::string &brk) {
+                   const std::string &kin, const std::string &pin,
+                   const std::string &normal, const std::string &brk) {
     std::string id = std::to_string(ids++);
     auto v = [&](const char *n) { return "%" + std::string(n) + id; };
     auto b = [&](const char *n) { return "^" + std::string(n) + id; };
@@ -143,10 +186,12 @@ private:
     std::string s;
     s += ind + v("c0_") + " = sea.const 0 : i32\n";
     s += ind + "sea.loop iter(" + v("c0_") + ", " + acc + ", " + mem +
-         " : i32, i32, !m) ins(" + in + ", " + kin + " : !m, i32) exits [" +
-         normal + (brk.empty() ? "" : ", " + brk) + "] {\n";
+         " : i32, i32, !m) ins(" + in + ", " + kin +
+         (abstract ? ", " + pin + " : !m, i32, !sea.ptr<64>" : " : !m, i32") +
+         ") exits [" + normal + (brk.empty() ? "" : ", " + brk) + "] {\n";
     s += b("h") + "(" + v("i") + ": i32, " + v("a") + ": i32, " + v("m") +
-         ": !m, " + v("in") + ": !m, " + v("kin") + ": i32):\n";
+         ": !m, " + v("in") + ": !m, " + v("kin") + ": i32" +
+         (abstract ? ", " + v("pa") + ": !sea.ptr<64>" : "") + "):\n";
     unsigned trips = 1 + rng() % 3;
     s += "  " + v("K") + " = sea.const " + std::to_string(trips) + " : i32\n";
     s += "  " + v("lt") + " = sea.icmp ult, " + v("i") + ", " + v("K") +
@@ -168,8 +213,12 @@ private:
     s += "  " + v("k3_") + " = sea.const 3 : i64\n";
     s +=
         "  " + v("ai") + " = sea.and " + v("ii") + ", " + v("k3_") + " : i64\n";
-    s += "  " + v("ad") + " = sea.addr.from_int " + v("ai") +
-         " : i64 to !sea.addr<64>\n";
+    if (abstract)
+      s += "  " + v("ad") + " = sea.ptr.index " + v("pa") + " [" + v("ai") +
+           "] strides [1] offset 0 inbounds : !sea.ptr<64>, i64\n";
+    else
+      s += "  " + v("ad") + " = sea.addr.from_int " + v("ai") +
+           " : i64 to !sea.addr<64>\n";
     s += "  " + v("old") + " = sea.load " + v("in") + "[" + v("ad") +
          "] : !m -> i8\n";
     s += "  " + v("oldw") + " = sea.zext " + v("old") + " : i8 to i32\n";
@@ -207,17 +256,18 @@ private:
       s += "  " + v("one_p") + " = sea.const 1 : i32\n";
       s += "  " + v("ip") + " = sea.add " + v("i") + ", " + v("one_p") +
            " : i32\n";
-      s += "  sea.print \"edge\" " + v("ip") + " : i32\n";
+      if (!abstract)
+        s += "  sea.print \"edge\" " + v("ip") + " : i32\n";
       s += "  sea.loop.next " + v("ip") + ", " + accNow + ", " + v("pm2_") +
            " : i32, i32, !m\n";
       s += b("q") + ":\n";
     }
-    s += "  sea.print \"acc\" " + accNow + " : i32\n";
+    s += show("acc", accNow, "i32");
     if (depth < 2 && coin(2)) {
       // a nested loop; its break exit leaves this loop by its break exit
       // (if it has one) or continues it
       bool inner = coin(2);
-      s += loop(depth + 1, accNow, memNow, v("in"), v("i"), b("c"),
+      s += loop(depth + 1, accNow, memNow, v("in"), v("i"), v("pa"), b("c"),
                 inner ? b("nb") : "");
       if (inner) {
         s += b("nb") + "(" + v("ba") + ": i32, " + v("bm") + ": !m):\n";
@@ -277,13 +327,16 @@ public:
     return llvm::APInt(w, w == 1 ? h & 1 : h % 8);
   }
   FailureOr<llvm::APInt> getCell(Operation *siteOp, sea::SiteCtx ctx,
-                                 const llvm::APInt &addr, StringRef,
+                                 const llvm::APInt &addr, StringRef object,
                                  unsigned cellWidth, std::string &origin,
                                  std::string &) override {
     origin = "hash";
+    uint64_t o = 0; // abstract memories: the object too (0 if none)
+    for (char c : object)
+      o = (o ^ uint64_t(c)) * 0x100000001B3ull;
     return llvm::APInt(
         cellWidth,
-        hash(sea::memSiteOf(siteOp), ctx, 1 + addr.getZExtValue()) % 16);
+        hash(sea::memSiteOf(siteOp), ctx, 1 + addr.getZExtValue() + o) % 16);
   }
 
 private:
@@ -300,6 +353,13 @@ private:
   }
 };
 
+/// A cell as sea-run's input syntax names it: `<addr>`, or for an abstract
+/// memory `<object>+<offset>`.
+std::string cellAddr(const sea::CellRead &cr) {
+  std::string a = llvm::toString(cr.addr, 10, false);
+  return cr.object.empty() ? a : cr.object + "+" + a;
+}
+
 struct Run {
   std::string status;
   std::vector<std::string> prints;
@@ -310,6 +370,7 @@ struct Run {
   int64_t maxCfgIndex = 0; ///< the CFG loop's index (the first entry)
   bool edge = false;       ///< ran the one-edge memory branch
   bool havocRead = false;
+  bool brkRead = false; ///< abstract mode: read cell 6, in the break block
   bool operator==(const Run &o) const {
     return status == o.status && prints == o.prints && reads == o.reads;
   }
@@ -343,13 +404,12 @@ Run run(sea::ProgramOp p, uint64_t seed) {
   }
   for (const sea::CellRead &cr : r.cellReads) {
     out.reads.push_back("m" + std::to_string(sea::memSiteOf(cr.siteOp)) + "@" +
-                        sea::ctxText(cr.ctx) + "@" +
-                        llvm::toString(cr.addr, 10, false) + "=" +
+                        sea::ctxText(cr.ctx) + "@" + cellAddr(cr) + "=" +
                         llvm::toString(cr.value, 10, false));
     out.keys.push_back(std::to_string(sea::memSiteOf(cr.siteOp)) + "@" +
-                       sea::ctxText(cr.ctx) + "@" +
-                       llvm::toString(cr.addr, 10, false) + "=" +
+                       sea::ctxText(cr.ctx) + "@" + cellAddr(cr) + "=" +
                        llvm::toString(cr.value, 10, false));
+    out.brkRead |= cr.addr == 6;
     if (isa<sea::MemHavocOp>(cr.siteOp) && !cr.ctx.empty())
       out.havocRead = true;
   }
@@ -388,8 +448,7 @@ Run runOnFile(sea::ProgramOp p, const std::string &inputText) {
                         "=" + llvm::toString(rd.value, 10, false));
   for (const sea::CellRead &cr : r.cellReads)
     out.reads.push_back("m" + std::to_string(sea::memSiteOf(cr.siteOp)) + "@" +
-                        sea::ctxText(cr.ctx) + "@" +
-                        llvm::toString(cr.addr, 10, false) + "=" +
+                        sea::ctxText(cr.ctx) + "@" + cellAddr(cr) + "=" +
                         llvm::toString(cr.value, 10, false));
   return out;
 }
@@ -445,7 +504,19 @@ int main(int argc, char **argv) {
       "seeds", llvm::cl::CommaSeparated,
       llvm::cl::desc("run these seeds only (default: all; the coverage "
                      "checks are skipped)"));
+  llvm::cl::opt<unsigned> programs(
+      "programs", llvm::cl::init(400),
+      llvm::cl::desc("generate seeds 0 .. N-1 (default 400)"));
+  llvm::cl::opt<std::string> level(
+      "level", llvm::cl::init("placed"),
+      llvm::cl::desc("placed (addresses, prints) or abstract (objects, "
+                     "pointers, no prints)"));
   llvm::cl::ParseCommandLineOptions(argc, argv, "sea.loop random oracle\n");
+  if (level != "placed" && level != "abstract") {
+    llvm::errs() << "--level: placed or abstract\n";
+    return 2;
+  }
+  const bool abstract = level == "abstract";
   if (!dump.empty()) {
     std::error_code ec = llvm::sys::fs::create_directories(dump);
     if (ec) {
@@ -457,14 +528,14 @@ int main(int argc, char **argv) {
   ctx.loadDialect<sea::SeaDialect>();
   ctx.printOpOnDiagnostic(true);
 
-  const unsigned kPrograms = 400, kInputs = 8;
+  const unsigned kPrograms = programs, kInputs = 8;
   unsigned runs = 0, assertFailed = 0, blocked = 0, halted = 0, brkHalts = 0,
            depth3 = 0, index2 = 0, cfgIndex1 = 0, havocReads = 0, edges = 0,
            nested = 0;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
     if (!only.empty() && !llvm::is_contained(only, seed))
       continue;
-    std::string text = Gen(seed).program();
+    std::string text = Gen(seed, abstract).program();
     OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
     CHECK(orig && succeeded(verify(*orig)),
           "seed " << seed << ": the generated program does not verify\n"
@@ -512,8 +583,10 @@ int main(int argc, char **argv) {
       assertFailed += a.status == "assert-failed";
       blocked += a.status == "assume-blocked";
       halted += a.status == "halted";
-      brkHalts += a.status == "halted" && !a.prints.empty() &&
-                  StringRef(a.prints.back()).contains("brk");
+      brkHalts +=
+          a.status == "halted" &&
+          ((!a.prints.empty() && StringRef(a.prints.back()).contains("brk")) ||
+           a.brkRead);
       depth3 += a.maxDepth >= 3;
       index2 += a.maxIndex >= 2;
       cfgIndex1 += a.maxCfgIndex >= 1;
@@ -530,14 +603,15 @@ int main(int argc, char **argv) {
                << "\nassume-blocked: " << blocked << "\nruns-depth3: " << depth3
                << "\nruns-index2: " << index2
                << "\nruns-cfg-index1: " << cfgIndex1
-               << "\nruns-havoc-read: " << havocReads
-               << "\nruns-one-edge-memory: " << edges << "\n";
+               << "\nruns-havoc-read: " << havocReads << "\n";
+  if (!abstract) // the edge path is told by its print
+    llvm::outs() << "runs-one-edge-memory: " << edges << "\n";
   if (only.empty()) {
     CHECK(nested > 0, "no nested loops");
     CHECK(assertFailed > 0 && blocked > 0 && halted > 0 && brkHalts > 0,
           "coverage of the outcomes");
     CHECK(depth3 > 0 && index2 > 0 && cfgIndex1 > 0 && havocReads > 0 &&
-              edges > 0,
+              (abstract || edges > 0),
           "coverage of contexts and paths");
   }
   llvm::outs() << "failures: " << failures << "\n";
