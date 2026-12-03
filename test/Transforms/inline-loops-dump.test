@@ -30,7 +30,7 @@ RUN: diff %t/got-100.sel %t/want-100.sel
 RUN: FileCheck %s --check-prefix=BLOCK --input-file=%t/want-100.sel
 BLOCK: status: assume-blocked
 
-The abstract level (--level=abstract: objects, pointers, no prints; memory
+The abstract level (--level=abstract: objects, pointers, the dumped program without prints; memory
 keys `site@[ctx]@<object>+<offset>`): the same on seed 0 input 2 (halted),
 seed 3 input 5 (assert-failed) and seed 3 input 7 (assume-blocked).
 

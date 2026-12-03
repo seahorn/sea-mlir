@@ -14,11 +14,9 @@ CHECK: failures: 0
 
 The abstract level (--level=abstract): memories of !sea.ptr, a malloc or
 alloca object made before the loops and passed to each sea.loop as an
-`ins`, accesses by sea.ptr.index (in bounds), no sea.print (a sea.assert
-that a value differs from a constant instead); the same checks on status
-and reads (memory cells by object and offset). The first 150 seeds, with
-the same coverage checks, except the one-edge memory path, which was told
-by its print.
+`ins`, accesses by sea.ptr.index (in bounds); each printed value is also
+tested by a sea.assert against a constant, so a dump without the prints
+still tells value bugs by status. The same checks, on the first 150 seeds.
 
 RUN: sea-inline-loops-test --level=abstract --programs=150 | FileCheck %s --check-prefix=ABS
 ABS: failures: 0

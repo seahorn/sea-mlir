@@ -70,7 +70,17 @@ An oracle checks meaning against an independent reference. Today:
   inputs, a version passed on one branch edge only, nondet / memhavoc
   sites, asserts and assumes that fire in some iteration): on the same
   (site, context) inputs the same status, prints and reads
-  (docs/design/PureLoops.md).
+  (docs/design/PureLoops.md). Three more runs of the same checks:
+  `--level=abstract` (memories of `!sea.ptr`, a malloc or alloca object
+  made before the loops and passed in as an `ins`, in-bounds
+  `sea.ptr.index` accesses; each printed value is also tested by a
+  `sea.assert` against a constant), `--level=abstract --outer=loop` (the
+  CFG loop is a `sea.loop` too: no CFG cycle, contexts `[k, i, ...]`), and
+  `--outer=none`. `--dump <dir>` writes the corpus (program, per-input
+  `--input-file` and expected status/reads) for an external checker; in
+  abstract mode the dumped program has no `sea.print` (prints read nothing
+  and change no status), and the test replays it on the written inputs
+  (`Transforms/inline-loops-dump.test`).
 
 - `Transforms/summarize-loops-random.test` + `unittests/SummarizeLoops`:
   the simulation half of the loop summary theorem

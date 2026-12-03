@@ -620,6 +620,12 @@ Implemented, with these choices beyond the list above:
 - The oracle also runs `sea-lcssa` + `sea-unroll` (bound 6, above every
   head count of the generated programs) on the inlined form, against the
   `sea.loop` run.
+- The oracle also runs two more generator modes: `--level=abstract`
+  (`!sea.ptr` memories, an object made before the loops and passed in as
+  an `ins`, no addresses) and `--level=abstract --outer=loop` (the loop
+  around the `sea.loop` is a `sea.loop` too, so the program has no CFG
+  cycle; the contexts stay `[k, i]`). `--dump <dir>` writes the programs
+  and their inputs for an external checker.
 
 ### Summaries: first slice
 
