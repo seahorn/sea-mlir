@@ -1,0 +1,183 @@
+// RUN: sea-opt --split-input-file --sea-lift-loops %s --log=warn.lift.memory-linearity:2 2>&1 >/dev/null | FileCheck %s
+// RUN: sea-opt --split-input-file --sea-lift-loops %s 2>/dev/null | FileCheck %s --check-prefix=KEEP
+
+// sea-lift-loops refuses visibly: one warning lift.<reason> per loop, and
+// the loop (with its whole nest) stays a CFG loop.
+// KEEP-NOT: sea.loop
+
+// An irreducible CFG: every loop stays.
+// CHECK: [lift.irreducible]
+sea.program @irreducible {
+  %c = sea.nondet "c" [1] : i1
+  sea.cond_br %c, ^a, ^b
+^a:
+  %d = sea.nondet "d" [2] : i1
+  sea.cond_br %d, ^b, ^x
+^b:
+  %e = sea.nondet "e" [3] : i1
+  sea.cond_br %e, ^a, ^x
+^x:
+  sea.halt
+}
+
+// -----
+
+// An object named in the loop.
+// CHECK: 'sea.segment' creates or names an object in the loop{{.*}}[lift.allocation]
+sea.program @allocation {
+  %c = sea.nondet "c" [1] : i1
+  sea.br ^h
+^h:
+  %s = sea.segment "heap.1" base 16 : i64 size 8 : i64 align 8 kind "heap" : !sea.addr<64>
+  sea.cond_br %c, ^h, ^x
+^x:
+  sea.halt
+}
+
+// -----
+
+// A site that already has a context (an unrolled copy).
+// CHECK: [lift.site-context]
+sea.program @site_context {
+  sea.br ^h
+^h:
+  %c = sea.nondet "c" [1] ctx [0] : i1
+  sea.cond_br %c, ^h, ^x
+^x:
+  sea.halt
+}
+
+// -----
+
+// seaimp ops: the pass runs after sea-lower-seaimp.
+// CHECK: [lift.seaimp]
+sea.program @seaimp {
+  %v = seaimp.var "v" [1] : !seaimp.var<i1>
+  sea.br ^h
+^h:
+  %c = seaimp.get %v : !seaimp.var<i1>
+  sea.cond_br %c, ^h, ^x
+^x:
+  sea.halt
+}
+
+// -----
+
+// A value of the loop used after it without an exit argument.
+// CHECK: run sea-lcssa first{{.*}}[lift.not-lcssa]
+sea.program @not_lcssa {
+  %z = sea.const 0 : i32
+  sea.br ^h(%z : i32)
+^h(%i: i32):
+  %c = sea.nondet "c" [1] : i1
+  %one = sea.const 1 : i32
+  %i1 = sea.add %i, %one : i32
+  sea.cond_br %c, ^h(%i1 : i32), ^x
+^x:
+  sea.print "i" %i1 : i32
+  sea.halt
+}
+
+// -----
+
+// A memory read in the loop that is also its initial state.
+// CHECK: consumed before the loop is entered{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @state_and_input {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %z = sea.const 0 : i64
+  %a = sea.addr.from_int %z : i64 to !sea.addr<64>
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  %v = sea.load %m0[%a] : !m -> i8
+  %m1 = sea.store %m[%a], %v inplace : !m, i8
+  %c = sea.nondet "c" [2] : i1
+  sea.cond_br %c, ^h(%m1 : !m), ^x(%m1 : !m)
+^x(%mx: !m):
+  sea.halt
+}
+
+// -----
+
+// An exit that passes a version an earlier op of the iteration consumed.
+// CHECK: that an earlier op of the iteration consumed{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @consumed_then_passed {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %z = sea.const 0 : i64
+  %a = sea.addr.from_int %z : i64 to !sea.addr<64>
+  %b = sea.const 1 : i8
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  %m1 = sea.store %m[%a], %b inplace : !m, i8
+  %c = sea.nondet "c" [2] : i1
+  sea.cond_br %c, ^h(%m1 : !m), ^x(%m : !m)
+^x(%mx: !m):
+  sea.halt
+}
+
+// -----
+
+// A memory input updated in the loop.
+// CHECK: a memory input of the loop is consumed in it{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @input_updated {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %z = sea.const 0 : i64
+  %a = sea.addr.from_int %z : i64 to !sea.addr<64>
+  %b = sea.const 1 : i8
+  sea.br ^h
+^h:
+  %m1 = sea.store %m0[%a], %b inplace : !m, i8
+  %c = sea.nondet "c" [2] : i1
+  sea.cond_br %c, ^h, ^x
+^x:
+  sea.halt
+}
+
+// -----
+
+// An unreachable block branches into the middle of the loop.
+// CHECK: an unreachable block uses a value of the loop or branches into it{{.*}}[lift.dead-code]
+sea.program @dead_code {
+  sea.br ^h
+^h:
+  %c = sea.nondet "c" [1] : i1
+  sea.cond_br %c, ^b, ^x
+^b:
+  sea.br ^h
+^dead:
+  sea.br ^b
+^x:
+  sea.halt
+}
+
+// -----
+
+// A loop is lifted only with its whole nest: the inner loop updates the
+// outer loop's state version, a memory input of the inner loop; the outer
+// loop is fine by itself and stays too.
+// CHECK: a memory input of the loop is consumed in it{{.*}}[lift.memory-linearity]
+// CHECK: another loop of its nest is not lifted{{.*}}[lift.nest]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @nest {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %z = sea.const 0 : i64
+  %a = sea.addr.from_int %z : i64 to !sea.addr<64>
+  %b = sea.const 1 : i8
+  sea.br ^oh(%m0 : !m)
+^oh(%m: !m):
+  %c = sea.nondet "c" [2] : i1
+  sea.cond_br %c, ^ih, ^x(%m : !m)
+^ih:
+  %m1 = sea.store %m[%a], %b inplace : !m, i8
+  %d = sea.nondet "d" [3] : i1
+  sea.cond_br %d, ^ih, ^ol(%m1 : !m)
+^ol(%mm: !m):
+  sea.br ^oh(%mm : !m)
+^x(%mx: !m):
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

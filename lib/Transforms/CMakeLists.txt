@@ -41,6 +41,7 @@ add_mlir_library(SeaTransforms
   DumpLoopsWto.cpp
   InlineLoops.cpp
   SummarizeLoops.cpp
+  LiftLoops.cpp
   Lcssa.cpp
   Unroll.cpp
   UnrollLoops.cpp

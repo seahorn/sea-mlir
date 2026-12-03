@@ -30,6 +30,17 @@
   keeps a site with a context outside every loop, so a summarized loop
   composes with `--unroll` of the others. `--seam` with summaries is
   refused (`summarize.seam`). Without the flag summaries are ignored. New oracle `Transforms/summarize-loops-random.test`.
+- `sea-opt --sea-lift-loops`: CFG loops (the components of the weak
+  topological order) become `sea.loop` ops, the inverse of
+  `sea-inline-loops`, for programs in sea form after `sea-lower-seaimp`
+  and `sea-lcssa` (docs/design/PureLoops.md, section 2). A loop that cannot
+  be lifted stays a CFG loop with its whole nest, with one warning
+  `lift.<reason>` per loop (`irreducible`, `allocation`, `site-context`,
+  `seaimp`, `not-lcssa`, `memory-linearity`, `dead-code`, `nest`). Runs of
+  the lifted program read the same (site, context) values as the CFG
+  program. sea-vc does not lift. A new oracle,
+  `test/Transforms/lift-loops-random.test`, checks the lift on random
+  programs.
 
 ### Changes
 - `sea-print-wto` is removed; `sea-dump-loops` replaces it: `sea-opt

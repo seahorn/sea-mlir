@@ -92,6 +92,16 @@ An oracle checks meaning against an independent reference. Today:
   run's, an unconstrained one changed and expected in the prints), ends
   with the same status at the same op and the same prints after the loop
 
+- `Transforms/lift-loops-random.test` + `unittests/LiftLoops`:
+  sea-lift-loops on random seaimp programs over random CFGs (nested loops,
+  exits across levels, irreducible CFGs, unreachable blocks, objects named
+  in loops), lowered by sea-lower-seaimp and sea-lcssa: on the same
+  (site, context) inputs the CFG program, its lift and the lift inlined
+  again reach the same status with the same prints and reads; sea-unroll
+  of the program and of the inlined lift make the same cuts and runs; at
+  least 80% of the loops of reducible programs are lifted
+  (docs/design/PureLoops.md).
+
 Coming: expected verdicts of benchmark programs, verdict diffs against
 SeaHorn BMC.
 

@@ -7,8 +7,10 @@ the `vc.loop-unlowered` refusal, and the differential oracle
 for what is in and out. `assert-ctx:` (D7) is implemented. Summaries, first
 slice: the `inv` / `post j` regions, the context entry `*`,
 `sea-summarize-loops` (`sea-vc --summarize-loops`) and its oracle; see
-"Summaries: first slice". Not implemented: `sea-lift-loops`, the
-footprint-restricted havoc (D8).
+"Summaries: first slice". `sea-lift-loops` is implemented as a standalone
+pass (section 2, "Implemented"; oracle
+`test/Transforms/lift-loops-random.test`); sea-vc does not lift (D5). Not
+implemented: the footprint-restricted havoc (D8).
 
 Today loops exist only as cycles in the CFG of a `sea.program`. `seaimp`
 has no functions, and neither dialect has a loop or function op. Loops are
@@ -242,9 +244,78 @@ position ids, as sea-unroll does (`Unroll.cpp:37`, `tagBlockIds`).
 Otherwise the moved blocks would change position and head ids would
 change. The head of a `sea.loop` is its entry block's id, the same id the
 WTO component had. The pass refuses an irreducible CFG
-(`lift-loops.irreducible`), as sea-unroll does until Unroll.md step 6. It
-lifts all components or none, so a program never mixes the two forms
-(section 4).
+(`lift.irreducible`), as sea-unroll does until Unroll.md step 6. It
+lifts a loop nest (an outermost component with its inner ones) whole or
+not at all, so no CFG cycle is in a `sea.loop` body and no `sea.loop` it
+makes is inside a CFG loop (section 4). Nests side by side may differ:
+one lifted, one kept.
+
+Implemented (`lib/Transforms/LiftLoops.cpp`, `sea-opt --sea-lift-loops`),
+with these choices beyond the steps above:
+
+- Refusal per nest. A loop that cannot be lifted stays a CFG loop with
+  its whole nest, with one warning per loop: `lift.<reason>` for the loop
+  that fails a check, `lift.nest` for the others of its nest. The checks
+  run on the input's WTO before anything changes: `irreducible` (the
+  whole program), `allocation` (sea.alloca, malloc, ptr.nondet, global,
+  segment in the loop), `site-context` (a site with a `ctx`), `seaimp` (a
+  seaimp op), `not-lcssa` (a value of the loop used outside it in a
+  reachable block), `memory-linearity` (the verifier's memory rules
+  stated on the CFG, below), `dead-code` (an unreachable block uses a
+  value of the loop, which sea-lcssa leaves alone, or branches into it
+  other than at the head: the moved blocks would be referenced from
+  outside their region), `terminator` (a terminator other than the five
+  a loop can have; none is known). `sea.halt` and `sea.unreachable` end
+  blocks without successors, which are never in a component, so they need
+  no check: they stay exit blocks. The postcondition
+  (`sea-lift-loops.postcondition`) checks that the program verifies, that
+  the CFG loops left are exactly the refused ones and that one sea.loop
+  was made per accepted loop; the WTO is checked against CFGLoopInfo first.
+- Memory rules on the CFG, with reachability through the edges of one
+  iteration (no feedback edge): a memory input (defined outside, used in
+  the loop) is consumed in the loop only on an exit edge; no consumer of
+  it reaches the head (it is the current version at entry, which the
+  interpreter requires, and no version is both state and input); an exit
+  or feedback edge passes a version once, and no other consumer of it
+  reaches the edge's block in the same iteration. These imply the
+  verifier's rules on the lifted loop; the postcondition checks them
+  again.
+- An exit edge that passes a memory input goes to a new block outside
+  the body (`<id>.w<k>`), which passes the input itself; the body passes
+  only the values it defines (a `loop.exit` of an input would consume
+  it). So does a `loop.next` / `loop.exit` of the enclosing sea.loop that
+  ends a block of an inner loop (lifted outermost first): it moves to such
+  a block. A `continue` of the outer loop that passes the outer state
+  memory, read by the inner loop, takes this path.
+- Always a new preheader P (`<id>.p<k>`, the id on the sea.loop) and,
+  for an exit or feedback edge of a `cond_br` or of a nested sea.loop, a
+  new body block (`<id>.e<k>`) that takes the edge's values. Exits are
+  numbered in the WTO order of their first edge. Constants used from
+  outside are cloned at the start of the head, not passed as inputs.
+- Input: the pass is meant for sea form after sea-lower-seaimp and
+  sea-lcssa (D4 a). sea-inline-loops' output is not in loop-closed form
+  for the WTO (a body block that ends in `loop.exit` is outside the
+  component it came from and may read the head's arguments), so
+  `inline` then `lift` needs sea-lcssa in between. Lifting the inlined
+  program again adds a new preheader and edge blocks each time: lift and
+  inline are inverse up to these one-op blocks, not exactly.
+- Contexts. The interpreter's contexts agree: the edge into P changes
+  nothing (P is outside every component of the remaining CFG), entering
+  the sea.loop pushes 0 where the CFG edge into the head appended 0,
+  `loop.next` increments where the feedback edge did, and an edge that
+  left k loops is k nested `loop.exit`s, each popping one index; a
+  `continue` of an outer loop is an inner exit then the outer
+  `loop.next`; the exit of a sea.loop in the program's region also takes
+  the WTO edge rule of P -> exit (entering a head that stays a CFG head
+  appends 0). The oracle checks it: `unittests/LiftLoops` (random
+  seaimp programs over random CFGs, lowered by sea-lower-seaimp and
+  sea-lcssa: the same status, prints and (site, context) reads for P,
+  lift(P) and inline(lift(P)), and the same cuts and runs for
+  sea-unroll(P) and sea-unroll(sea-lcssa(inline(lift(P)))); it lifts
+  about 85% of the loops of its reducible programs, the rest are its
+  injected objects and dead code).
+- No sea-vc flag (D5 a): the pass is for `sea-opt`, for example to put
+  summaries on loops that came from a CFG.
 
 The footprint comes out of SSA form. The pass never looks at seaimp ops.
 Lifting at the seaimp level instead would need the set of variables and
@@ -366,13 +437,13 @@ program. The verdict rests on Inv, a named premise discharged by the
   first slice. The interpreter's WTO covers the program region only. A
   `sea.loop` inside a CFG loop works for the interpreter, since `runCtx`
   is one stack, but needs (b)'s nested-context fix for a direct unroller.
-  The lifter lifts all components, so neither case arises from it.
+  The lifter lifts whole nests, so neither case arises from it.
 - assert, assume, nondet, memhavoc and print in the body are allowed as
   run effects (D3 a). Under fixed inputs the body is still a function.
   Object creation (`sea.alloca`, `sea.malloc`, `sea.ptr.nondet`) is not
   allowed in the first slice (section 1). The lifter refuses a CFG loop
-  that creates an object (`lift-loops.allocation`), and such a program
-  keeps the CFG path.
+  that creates an object (`lift.allocation`); that loop's nest stays a
+  CFG nest.
 - A failing assert in iteration n ends the run with `assert-failed`, at
   that assert, with context c·[n]. `assert-ctx: [i,j]` is printed on
   `assert-failed` when the context is not empty, for both CFG loops (from
@@ -768,8 +839,9 @@ Follow-ups of the summaries (open, none started):
   `--reach` and `--seam` with summaries;
 - summaries of abstract vs placed programs (D8, open).
 
-Next step: `sea-lift-loops`, tested on the random reducible CFGs of
-`unittests/Lcssa`. The tests check that run(lift(P)) = run(P), and that
-sea-unroll(inline(lift(P))) has the same site and cut names as
-sea-unroll(P). [HYP] Mem2Reg before unrolling instead of after gives the
-same program up to trivial block arguments. The differential tests that.
+Next step, done: `sea-lift-loops` (section 2, "Implemented"). Its oracle
+checks that run(lift(P)) = run(P) and that sea-unroll(inline(lift(P)))
+has the same cuts and runs as sea-unroll(P). [HYP] Mem2Reg before
+unrolling instead of after gives the same program up to trivial block
+arguments; the lift oracle unrolls after Mem2Reg on both sides, so it
+does not test this.
