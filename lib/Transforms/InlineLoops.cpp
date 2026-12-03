@@ -29,9 +29,11 @@
 // its copies of the inlined loop as the interpreter names the iterations
 // of the sea.loop. Values: the body reads only its arguments (the op is
 // isolated from above), so replacing the inputs by the operands, which
-// dominate P and so the head, keeps SSA form; the results of the loop
-// leave only through the exit blocks' arguments, which is loop-closed
-// form for the new component already. Memory: the state's versions are
+// dominate P and so the head, keeps SSA form. The result is not in
+// loop-closed form: a body block that ends in `loop.exit` is on no cycle,
+// so it lies outside the new WTO component, and it may read the head's
+// arguments (sea-vc runs sea-lcssa after this pass, before sea-unroll).
+// Memory: the state's versions are
 // passed by branches as by the loop ops (each consumed once, linear as
 // the sea.loop verifier required); a memory input is read in place by the
 // body, as in the CFG loop.
