@@ -1,0 +1,229 @@
+// The subst rule class of utils/arena-check.py (docs/design/Arena.md,
+// "Rule classes"): A = and(a_1..a_n) equals B = and(b_1..b_n) when the
+// defining conjunct a_k (k: the step's adv) is in b_k's class and every
+// other pair is equal under a_k's hypothesis pair. Accepted: an equation
+// (x = 5 substituted into x + y = 7, bound to its term files), a negated
+// literal (p, false), a literal (p, true), and a shared DAG of 2^400 paths
+// (eqh is memoized per pair). Rejected: a wrong k, no k, a b_k that is not
+// a_k's class (5 = 5 for x = 5: unsound if accepted), a pair that needs a
+// hypothesis other than a_k's, a comparison as a_k (its pair is
+// (a_k, true), not x = 5), the wrong literal, an arity mismatch.
+RUN: rm -rf %t && split-file %s %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+
+RUN: %{chk} %t/ok.log --input %t/ok.in.terms --output %t/ok.out.terms | FileCheck %s --check-prefix=OK
+OK: rule.subst: 1
+OK: claim: input <=> output
+OK: verdict: ok
+
+RUN: %{chk} %t/not.log --unbound | FileCheck %s --check-prefix=UNB
+RUN: %{chk} %t/lit.log --unbound | FileCheck %s --check-prefix=UNB
+RUN: %python %t/dag.py %t/dag.log 400
+RUN: %{chk} %t/dag.log --unbound | FileCheck %s --check-prefix=UNB
+UNB: rule.subst: 1
+UNB: verdict: partial
+
+RUN: not %{chk} %t/wrong-k.log --unbound | FileCheck %s --check-prefix=WRONGK
+WRONGK: error: [e.subst] line 13 e 0: rule root.subst [subst]: conjunct 1: 6 and 9 are not one class
+RUN: not %{chk} %t/no-adv.log --unbound | FileCheck %s --check-prefix=NOADV
+NOADV: error: [e.subst] {{.*}}: the witness (adv) is not one conjunct index k < 2
+RUN: not %{chk} %t/kept.log --unbound | FileCheck %s --check-prefix=KEPT
+KEPT: error: [e.subst] {{.*}}: conjunct 0: 3 and 11 are not one class
+RUN: not %{chk} %t/other-hyp.log --unbound | FileCheck %s --check-prefix=OTHER
+OTHER: error: [e.subst] {{.*}}: conjunct 2: node 1 (atom bv8) and node 2 (num bv8): not one class, not the hypothesis pair
+RUN: not %{chk} %t/cmp.log --unbound | FileCheck %s --check-prefix=CMP
+CMP: error: [e.subst] {{.*}}: conjunct 1: node 0 (atom bv8) and node 2 (num bv8): not one class, not the hypothesis pair
+RUN: not %{chk} %t/lit-wrong.log --unbound | FileCheck %s --check-prefix=LITW
+LITW: error: [e.subst] {{.*}}: conjunct 1: node 0 (atom bool) and node 5 (false bool): not one class, not the hypothesis pair
+RUN: not %{chk} %t/arity.log --unbound | FileCheck %s --check-prefix=ARITY
+ARITY: error: [e.subst] {{.*}}: a has 2 conjuncts, b has 3
+
+//--- ok.in.terms
+sea-terms 1
+0 atom bv8 "x"
+1 atom bv8 "y"
+2 num bv8 5
+3 = bool 0 2
+4 bvadd bv8 0 1
+5 num bv8 7
+6 = bool 4 5
+7 and bool 3 6
+assert 7
+//--- ok.out.terms
+sea-terms 1
+0 atom bv8 "x"
+1 atom bv8 "y"
+2 num bv8 5
+3 = bool 0 2
+8 bvadd bv8 2 1
+5 num bv8 7
+9 = bool 8 5
+10 and bool 3 9
+assert 10
+//--- ok.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":3,"op":"=","sort":"bool","args":[0,2]}
+{"t":"d","id":4,"op":"bvadd","sort":"bv8","args":[0,1]}
+{"t":"d","id":5,"op":"num","sort":"bv8","val":"7","args":[]}
+{"t":"d","id":6,"op":"=","sort":"bool","args":[4,5]}
+{"t":"d","id":7,"op":"and","sort":"bool","args":[3,6]}
+{"t":"d","id":8,"op":"bvadd","sort":"bv8","args":[2,1]}
+{"t":"d","id":9,"op":"=","sort":"bool","args":[8,5]}
+{"t":"d","id":10,"op":"and","sort":"bool","args":[3,9]}
+{"t":"e","id":0,"a":7,"b":10,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
+{"t":"x","id":7}
+{"t":"x","id":6}
+{"t":"x","id":4}
+{"t":"q","in":[7],"out":[10]}
+//--- wrong-k.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":3,"op":"=","sort":"bool","args":[0,2]}
+{"t":"d","id":4,"op":"bvadd","sort":"bv8","args":[0,1]}
+{"t":"d","id":5,"op":"num","sort":"bv8","val":"7","args":[]}
+{"t":"d","id":6,"op":"=","sort":"bool","args":[4,5]}
+{"t":"d","id":7,"op":"and","sort":"bool","args":[3,6]}
+{"t":"d","id":8,"op":"bvadd","sort":"bv8","args":[2,1]}
+{"t":"d","id":9,"op":"=","sort":"bool","args":[8,5]}
+{"t":"d","id":10,"op":"and","sort":"bool","args":[3,9]}
+{"t":"e","id":0,"a":7,"b":10,"rule":"root.subst","class":"subst","hints":[],"adv":[1]}
+{"t":"q","in":[7],"out":[10]}
+//--- no-adv.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":3,"op":"=","sort":"bool","args":[0,2]}
+{"t":"d","id":4,"op":"bvadd","sort":"bv8","args":[0,1]}
+{"t":"d","id":5,"op":"num","sort":"bv8","val":"7","args":[]}
+{"t":"d","id":6,"op":"=","sort":"bool","args":[4,5]}
+{"t":"d","id":7,"op":"and","sort":"bool","args":[3,6]}
+{"t":"d","id":8,"op":"bvadd","sort":"bv8","args":[2,1]}
+{"t":"d","id":9,"op":"=","sort":"bool","args":[8,5]}
+{"t":"d","id":10,"op":"and","sort":"bool","args":[3,9]}
+{"t":"e","id":0,"a":7,"b":10,"rule":"root.subst","class":"subst","hints":[]}
+{"t":"q","in":[7],"out":[10]}
+//--- kept.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":3,"op":"=","sort":"bool","args":[0,2]}
+{"t":"d","id":4,"op":"bvadd","sort":"bv8","args":[0,1]}
+{"t":"d","id":5,"op":"num","sort":"bv8","val":"7","args":[]}
+{"t":"d","id":6,"op":"=","sort":"bool","args":[4,5]}
+{"t":"d","id":7,"op":"and","sort":"bool","args":[3,6]}
+{"t":"d","id":8,"op":"bvadd","sort":"bv8","args":[2,1]}
+{"t":"d","id":9,"op":"=","sort":"bool","args":[8,5]}
+{"t":"d","id":10,"op":"and","sort":"bool","args":[3,9]}
+{"t":"d","id":11,"op":"=","sort":"bool","args":[2,2]}
+{"t":"d","id":12,"op":"and","sort":"bool","args":[11,9]}
+{"t":"e","id":0,"a":7,"b":12,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
+{"t":"q","in":[7],"out":[12]}
+//--- cmp.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":3,"op":"bvult","sort":"bool","args":[0,2]}
+{"t":"d","id":4,"op":"bvadd","sort":"bv8","args":[0,1]}
+{"t":"d","id":5,"op":"num","sort":"bv8","val":"7","args":[]}
+{"t":"d","id":6,"op":"=","sort":"bool","args":[4,5]}
+{"t":"d","id":7,"op":"and","sort":"bool","args":[3,6]}
+{"t":"d","id":8,"op":"bvadd","sort":"bv8","args":[2,1]}
+{"t":"d","id":9,"op":"=","sort":"bool","args":[8,5]}
+{"t":"d","id":10,"op":"and","sort":"bool","args":[3,9]}
+{"t":"e","id":0,"a":7,"b":10,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
+{"t":"q","in":[7],"out":[10]}
+//--- other-hyp.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":3,"op":"=","sort":"bool","args":[0,2]}
+{"t":"d","id":4,"op":"bvadd","sort":"bv8","args":[0,1]}
+{"t":"d","id":5,"op":"num","sort":"bv8","val":"7","args":[]}
+{"t":"d","id":6,"op":"=","sort":"bool","args":[4,5]}
+{"t":"d","id":11,"op":"=","sort":"bool","args":[1,2]}
+{"t":"d","id":12,"op":"and","sort":"bool","args":[3,11,6]}
+{"t":"d","id":13,"op":"bvadd","sort":"bv8","args":[2,2]}
+{"t":"d","id":14,"op":"=","sort":"bool","args":[13,5]}
+{"t":"d","id":15,"op":"and","sort":"bool","args":[3,11,14]}
+{"t":"e","id":0,"a":12,"b":15,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
+{"t":"q","in":[12],"out":[15]}
+//--- arity.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":3,"op":"=","sort":"bool","args":[0,2]}
+{"t":"d","id":4,"op":"bvadd","sort":"bv8","args":[0,1]}
+{"t":"d","id":5,"op":"num","sort":"bv8","val":"7","args":[]}
+{"t":"d","id":6,"op":"=","sort":"bool","args":[4,5]}
+{"t":"d","id":7,"op":"and","sort":"bool","args":[3,6]}
+{"t":"d","id":8,"op":"bvadd","sort":"bv8","args":[2,1]}
+{"t":"d","id":9,"op":"=","sort":"bool","args":[8,5]}
+{"t":"d","id":10,"op":"and","sort":"bool","args":[3,9]}
+{"t":"d","id":11,"op":"true","sort":"bool","args":[]}
+{"t":"d","id":12,"op":"and","sort":"bool","args":[3,9,11]}
+{"t":"e","id":0,"a":7,"b":12,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
+{"t":"q","in":[7],"out":[12]}
+//--- not.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bool","text":"p","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bool","text":"q","args":[]}
+{"t":"d","id":2,"op":"not","sort":"bool","args":[0]}
+{"t":"d","id":3,"op":"or","sort":"bool","args":[0,1]}
+{"t":"d","id":4,"op":"and","sort":"bool","args":[2,3]}
+{"t":"d","id":5,"op":"false","sort":"bool","args":[]}
+{"t":"d","id":6,"op":"or","sort":"bool","args":[5,1]}
+{"t":"d","id":7,"op":"and","sort":"bool","args":[2,6]}
+{"t":"e","id":0,"a":4,"b":7,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
+{"t":"q","in":[4],"out":[7]}
+//--- lit.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bool","text":"p","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bool","text":"q","args":[]}
+{"t":"d","id":3,"op":"or","sort":"bool","args":[0,1]}
+{"t":"d","id":4,"op":"and","sort":"bool","args":[0,3]}
+{"t":"d","id":5,"op":"true","sort":"bool","args":[]}
+{"t":"d","id":6,"op":"or","sort":"bool","args":[5,1]}
+{"t":"d","id":7,"op":"and","sort":"bool","args":[0,6]}
+{"t":"e","id":0,"a":4,"b":7,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
+{"t":"q","in":[4],"out":[7]}
+//--- lit-wrong.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bool","text":"p","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bool","text":"q","args":[]}
+{"t":"d","id":3,"op":"or","sort":"bool","args":[0,1]}
+{"t":"d","id":4,"op":"and","sort":"bool","args":[0,3]}
+{"t":"d","id":5,"op":"false","sort":"bool","args":[]}
+{"t":"d","id":6,"op":"or","sort":"bool","args":[5,1]}
+{"t":"d","id":7,"op":"and","sort":"bool","args":[0,6]}
+{"t":"e","id":0,"a":4,"b":7,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
+{"t":"q","in":[4],"out":[7]}
+//--- dag.py
+# A = and(x = 5, c_n = 0), B = and(x = 5, c'_n = 0), c_{i+1} = c_i + c_i,
+# c_0 = x, c'_0 = 5: 2^n paths, n + 1 pairs
+import sys
+n = int(sys.argv[2])
+L = ['{"t":"arena","version":1}']
+def d(i, op, sort, args=(), extra=""):
+    L.append('{"t":"d","id":%d,"op":"%s","sort":"%s"%s,"args":%s}' % (i, op, sort, extra, list(args)))
+d(0, "atom", "bv8", extra=',"text":"x"'); d(1, "num", "bv8", extra=',"val":"5"')
+d(2, "=", "bool", [0, 1]); d(3, "num", "bv8", extra=',"val":"0"')
+a, b, k = 0, 1, 4
+for _ in range(n):
+    d(k, "bvadd", "bv8", [a, a]); d(k + 1, "bvadd", "bv8", [b, b]); a, b, k = k, k + 1, k + 2
+d(k, "=", "bool", [a, 3]); d(k + 1, "=", "bool", [b, 3]); d(k + 2, "and", "bool", [2, k]); d(k + 3, "and", "bool", [2, k + 1])
+L.append('{"t":"e","id":0,"a":%d,"b":%d,"rule":"root.subst","class":"subst","adv":[0],"hints":[]}' % (k + 2, k + 3))
+L.append('{"t":"q","in":[%d],"out":[%d]}' % (k + 2, k + 3))
+open(sys.argv[1], "w").write("\n".join(L) + "\n")
+//--- unused (the license header of this file)
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

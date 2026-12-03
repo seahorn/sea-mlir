@@ -1232,7 +1232,7 @@ Two checkers read the same log and term files:
   dependency): `sea-arena-elab` turns the log into an elaborated log (no
   union-find needed to check it), and `sea-arena-vcheck` checks that log
   and binds it to the term files. Its code is the subject of a soundness
-  theorem (`V.check_sound`), and its rule classes (ac, slice, lin, bool)
+  theorem (`V.check_sound`), and its rule classes (ac, slice, lin, bool, subst)
   are proved procedures, so `verdict: checked` holds with no hypothesis.
   It does not replay rule programs; it does not need the rule file.
 
@@ -1409,6 +1409,22 @@ changes it. Implemented:
 P3 added `ac(op)`, `lin`, `slice` and `bool` and the replay of rule
 programs (see "P3: BV slice", "Checker"). Hints are checked to be earlier
 facts. No class needs them, because each reads the closed union-find.
+
+`subst` decides the elimination of a defined symbol inside
+a conjunction: a = and(a_1..a_n) and b = and(b_1..b_n) of one arity, and
+the step's witness `adv` is `[k]`, the index of the defining conjunct
+(explicit, so the check is one pass). a_k and b_k must be in one class.
+a_k gives the hypothesis pair: (p, q) for `= p q` or `iff p q`, (l,
+false) for `not l`, else (a_k, true). Every other pair a_i, b_i must be
+equal under the hypothesis (eqh): one class or one constant, the
+hypothesis pair in either order, or one head (operator, parameters) and
+sort with pairwise eqh arguments of the current structure. eqh is
+memoized per node pair, so a shared DAG costs the pairs met, not its
+paths. Soundness: if a_k is false, a and b are false (b_k is a_k's
+class); if it is true, the pair is equal and eqh's pairs are equal by
+congruence. So a = b holds without assumption, and the claim is the
+plain q claim. The class is the base for contextual simplification
+(or, =>, ite) later; `arena-check-subst.test` pins it.
 
 ### Failure report
 
@@ -1774,6 +1790,8 @@ elaborated log):
   atoms (one treatment per node), D = 1..6, at most 4096 assignments per
   depth. Treating a subterm as a free atom loses completeness, never
   soundness.
+- `subst`: and(a_1..a_n) = and(b_1..b_n) by substitution of the
+  defining conjunct a_k (`adv` [k]), kept in both: see "Rule classes".
 
 Mutations (`arena-bv.test`): a step of each class whose b is a fresh atom
 is rejected by the class alone (`--no-programs`) and by the program; a

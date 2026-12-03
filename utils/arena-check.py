@@ -78,6 +78,11 @@ label is otherwise untrusted; every class is a sound check on its own):
          under every assignment of Boolean atoms (decision tree, ite of any
          sort, = by class; deeper nodes abstracted, depth 1..6, at most 4096
          assignments per depth)
+  subst  a = and(a_1..a_n), b = and(b_1..b_n); adv [k]: the defining
+         conjunct a_k is b_k's class; its pair (p, q) (= p q, iff p q),
+         (l, false) (not l) or (a_k, true); every other a_i, b_i is equal
+         under it: one class or constant, the pair either way, or one head
+         and sort over such arguments (a_k false: both sides false)
 An e step of an unknown class fails unless its label is given to
 --allow-unchecked (then counted and reported).
 
@@ -130,7 +135,7 @@ OUTPUT (stdout, `key: value` lines):
   detail: <text>                    (rejected; optional lines)
 Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   e.dead e.fact e.sort e.rule-unknown e.cong e.eval
-  e.ac e.lin e.slice e.bool e.program e.rule-id e.cycle rules.hash rules.format
+  e.ac e.lin e.slice e.bool e.subst e.program e.rule-id e.cycle rules.hash rules.format
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out
   q.cycle
@@ -2369,6 +2374,70 @@ def check_bool(chk, s, param):
     return why + [p for p in pushed if p][:1]
 
 
+def check_subst(chk, s, param):
+    """a = and(a_1..a_n), b = and(b_1..b_n), and the defining conjunct a_k
+    (k = adv[0]) is in b_k's class. Its hypothesis pair: (p, q) for a_k
+    `= p q` or `iff p q`, (l, false) for `not l`, else (a_k, true). Every
+    other pair a_i, b_i is equal under it (eqh: one class or one constant,
+    the hypothesis pair either way, or one head and sort over eqh
+    arguments; memoized per pair, so linear in the pairs met). Sound: a_k
+    false makes both sides false; a_k true makes the pair equal, so every
+    a_i equals b_i by congruence. a = b is a plain equality."""
+    a, b = s.a, s.b
+    if chk.op[a] != "and" or chk.op[b] != "and":
+        return ["a %s and b %s are not both and" % (chk.describe(a), chk.describe(b))]
+    xs, ys = chk.cur[a], chk.cur[b]
+    if len(xs) != len(ys):
+        return ["a has %d conjuncts, b has %d" % (len(xs), len(ys))]
+    if not s.adv or len(s.adv) != 1 or not 0 <= s.adv[0] < len(xs):
+        return ["the witness (adv) is not one conjunct index k < %d" % len(xs)]
+    k = s.adv[0]
+    d = xs[k]
+    if chk.find(d) != chk.find(ys[k]):
+        return ["conjunct %d: %s and %s are not one class" % (k, d, ys[k])]
+
+    def key(n):
+        c = class_const(chk, n)
+        return ("k",) + c if c is not None else ("c", chk.find(n))
+
+    if chk.op[d] in ("=", "iff"):
+        hyp = frozenset(key(x) for x in chk.cur[d])
+    elif chk.op[d] == "not":
+        hyp = frozenset((key(chk.cur[d][0]), ("k", "bool", False)))
+    else:
+        hyp = frozenset((key(d), ("k", "bool", True)))
+    done = set()
+
+    def eqh(x, y):
+        if (x, y) in done:
+            return None
+        kx, ky = key(x), key(y)
+        if kx == ky or frozenset((kx, ky)) == hyp:
+            return None
+        ax, ay = chk.cur[x], chk.cur[y]
+        if chk.head(x) != chk.head(y) or sorts_differ(chk, x, y) or len(ax) != len(ay):
+            return (
+                "%s and %s: not one class, not the hypothesis pair %s, not one head"
+                % (
+                    chk.describe(x),
+                    chk.describe(y),
+                    sorted(hyp, key=str),
+                )
+            )
+        for u, v in zip(ax, ay):
+            why = eqh(u, v)
+            if why:
+                return why
+        done.add((x, y))
+        return None
+
+    for i, (x, y) in enumerate(zip(xs, ys)):
+        why = i != k and eqh(x, y)
+        if why:
+            return ["conjunct %d: %s" % (i, why)]
+    return None
+
+
 # The rule classes (docs/design/Arena.md, "Rule classes"): name -> check, or
 # None for a class not implemented yet. A check takes (checker, step,
 # parameter) and returns None (the fact holds) or a list of strings (what
@@ -2381,6 +2450,7 @@ RULE_CLASSES = {
     "lin": check_lin,
     "slice": check_slice,
     "bool": check_bool,
+    "subst": check_subst,
 }
 # Labels that do not start with a class name -> (class, parameter); P3
 # fills it for the rewriter's rule names.
