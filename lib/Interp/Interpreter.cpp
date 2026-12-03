@@ -960,7 +960,21 @@ private:
   LogicalResult execPtr(Operation &op, std::string &error);
 
   /// Binds `dest`'s arguments to `operands` (a parallel copy).
-  LogicalResult jump(Block *dest, ValueRange operands, std::string &error);
+  LogicalResult jump(Block *dest, ValueRange operands, std::string &error) {
+    return bindArgs(dest->getArguments(), operands, error);
+  }
+  /// Binds `args` to `operands`, a parallel copy (a branch's edge; also the
+  /// state arguments of a sea.loop head on sea.loop.next).
+  LogicalResult bindArgs(ArrayRef<BlockArgument> args, ValueRange operands,
+                         std::string &error);
+  /// Control transfers of sea.loop (docs/design/PureLoops.md): enter the
+  /// head with the initial state and the inputs (context c·[0]), the next
+  /// iteration (c·[n+1]), and leave to exit successor j (context c, the
+  /// inputs' buffers back to the outer versions). Each returns the block
+  /// to run next, or null with `error` set.
+  Block *enterLoop(LoopOp loop, std::string &error);
+  Block *nextIteration(LoopNextOp next, std::string &error);
+  Block *exitLoop(LoopExitOp exit, std::string &error);
 
   unsigned newObject(std::string name, APInt size, bool heap, uint64_t align,
                      StringRef kind, Operation *at) {
@@ -2074,8 +2088,8 @@ void Interpreter::execStruct(Operation &op) {
   defineLeaves(ins.getResult(), leaves);
 }
 
-LogicalResult Interpreter::jump(Block *dest, ValueRange operands,
-                                std::string &error) {
+LogicalResult Interpreter::bindArgs(ArrayRef<BlockArgument> args,
+                                    ValueRange operands, std::string &error) {
   // Parallel copy: every incoming value is read before any argument is bound
   // (an edge may pass the block's own arguments back, permuted).
   SmallVector<APInt> vals;
@@ -2116,7 +2130,7 @@ LogicalResult Interpreter::jump(Block *dest, ValueRange operands,
     inProv.push_back(pv);
     inPoison.push_back(poisonOf(from));
   }
-  for (auto [i, arg] : llvm::enumerate(dest->getArguments())) {
+  for (auto [i, arg] : llvm::enumerate(args)) {
     if (isa<MemType>(arg.getType())) {
       bufs[i]->current = arg;
       mems[arg] = bufs[i];
@@ -2141,9 +2155,71 @@ LogicalResult Interpreter::jump(Block *dest, ValueRange operands,
     if (inProv[i])
       prov[arg] = *inProv[i];
   }
-  for (BlockArgument arg : dest->getArguments())
+  for (BlockArgument arg : args)
     afterValue(arg);
   return success();
+}
+
+Block *Interpreter::enterLoop(LoopOp loop, std::string &error) {
+  // A memory input is read in place: it must be the current version of
+  // its chain and its buffer no state's, else the body would read updates
+  // the semantics does not see (the verifier checks what it can
+  // statically: no consumer of an input, no version both state and input).
+  llvm::SmallPtrSet<Buffer *, 4> stateBufs;
+  for (Value v : loop.getIterInit())
+    if (isa<MemType>(v.getType()))
+      stateBufs.insert(mems.lookup(v).get());
+  for (Value v : loop.getIns()) {
+    if (!isa<MemType>(v.getType()))
+      continue;
+    std::shared_ptr<Buffer> buf = mems.lookup(v);
+    assert(buf && "memory version without a buffer");
+    if (buf->current != v || stateBufs.contains(buf.get())) {
+      error = "a memory input of sea.loop is an earlier version of a chain "
+              "(or of the loop's state); the interpreter executes memory in "
+              "place (interp.loop-input-version)";
+      return nullptr;
+    }
+  }
+  Block &head = loop.getHead();
+  if (failed(bindArgs(loop.getStateArgs(), loop.getIterInit(), error)))
+    return nullptr;
+  for (auto [arg, v] : llvm::zip_equal(loop.getInArgs(), loop.getIns())) {
+    if (isa<MemType>(v.getType())) {
+      std::shared_ptr<Buffer> buf = mems.lookup(v);
+      buf->current = arg;
+      mems[arg] = buf;
+      afterValue(arg);
+      continue;
+    }
+    if (failed(bindArgs({arg}, ValueRange{v}, error)))
+      return nullptr;
+  }
+  runCtx.push_back(0);
+  return &head;
+}
+
+Block *Interpreter::nextIteration(LoopNextOp next, std::string &error) {
+  auto loop = cast<LoopOp>(next->getParentOp());
+  if (failed(bindArgs(loop.getStateArgs(), next.getValues(), error)))
+    return nullptr;
+  ++runCtx.back();
+  return &loop.getHead();
+}
+
+Block *Interpreter::exitLoop(LoopExitOp exit, std::string &error) {
+  auto loop = cast<LoopOp>(exit->getParentOp());
+  Block *dest = loop.getExits()[exit.getExit()];
+  if (failed(jump(dest, exit.getValues(), error)))
+    return nullptr;
+  for (auto [arg, v] : llvm::zip_equal(loop.getInArgs(), loop.getIns()))
+    if (isa<MemType>(v.getType()))
+      mems.lookup(arg)->current = v;
+  runCtx.pop_back();
+  // the edge sea.loop -> dest is an edge of the enclosing CFG
+  if (wto && loop->getParentRegion() == &program.getBody())
+    stepCtx(loop->getBlock(), dest);
+  return dest;
 }
 
 LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
@@ -2285,6 +2361,7 @@ LogicalResult Interpreter::siteCtxOf(Operation *op,
 
 RunResult Interpreter::run() {
   Block *block = &program.getBody().front();
+  runCtx.clear();
   if (wto)
     runCtx.assign(wto->depth(block), 0);
   Block *from = nullptr;
@@ -2292,6 +2369,7 @@ RunResult Interpreter::run() {
     if (options.onBlock)
       options.onBlock(from, block);
     Block *next = nullptr;
+    bool loopEdge = false;
     for (Operation &op : *block) {
       if (++result.steps > options.maxSteps)
         return finish(RunStatus::StepLimit, &op);
@@ -2343,6 +2421,19 @@ RunResult Interpreter::run() {
                               : cbr.getFalseDestOperands(),
                         error)))
           return finish(RunStatus::Error, &op, error);
+        break;
+      }
+      // sea.loop: the context changes here, not by the WTO edge rule
+      if (isa<LoopOp, LoopNextOp, LoopExitOp>(op)) {
+        if (auto loop = dyn_cast<LoopOp>(op))
+          next = enterLoop(loop, error);
+        else if (auto n = dyn_cast<LoopNextOp>(op))
+          next = nextIteration(n, error);
+        else
+          next = exitLoop(cast<LoopExitOp>(op), error);
+        if (!next)
+          return finish(RunStatus::Error, &op, error);
+        loopEdge = true;
         break;
       }
       if (auto assume = dyn_cast<AssumeOp>(op)) {
@@ -2473,7 +2564,9 @@ RunResult Interpreter::run() {
     if (!next)
       return finish(RunStatus::Error, block->empty() ? nullptr : &block->back(),
                     "block ended without a terminator");
-    if (wto)
+    // a branch inside a sea.loop body is no edge of the program's WTO (the
+    // body is acyclic: no context change)
+    if (wto && !loopEdge && block->getParent() == &program.getBody())
       stepCtx(block, next);
     from = block;
     block = next;

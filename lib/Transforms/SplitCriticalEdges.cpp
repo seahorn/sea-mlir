@@ -11,7 +11,9 @@
 //
 // Contract.
 //   Accepts: any CFG of sea.br / sea.cond_br (the only terminators with
-//     several successors).
+//     several successors). A sea.loop (also a terminator with successors,
+//     but no operands for them) is refused, split-critical-edges.loop-op:
+//     sea-inline-loops makes it a CFG loop first.
 //   Produces: no critical edge, and so no cond_br with equal targets
 //     (checked). New blocks only branch; values are unchanged.
 //
@@ -19,6 +21,7 @@
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Builders.h"
@@ -47,6 +50,13 @@ static unsigned numPredecessorEdges(Block *b) {
 }
 
 void SplitCriticalEdgesPass::runOnOperation() {
+  if (Operation *loop = findLoopOp(getOperation())) {
+    diag::error("split-critical-edges.loop-op",
+                "sea.loop: inline it first (sea-inline-loops; "
+                "docs/design/PureLoops.md)",
+                loop->getLoc());
+    return signalPassFailure();
+  }
   OpBuilder b(&getContext());
   BlockIdNamer ids(getOperation());
   SmallVector<Block *> blocks;

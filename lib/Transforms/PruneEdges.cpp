@@ -45,7 +45,8 @@
 // Contract.
 //   Accepts: any sea.program (single-region CFG). One with a cycle among
 //     its reachable blocks is left alone: not BMC form, and sea-vc refuses
-//     it (a removed loop that never reaches a check would hide that).
+//     it (a removed loop that never reaches a check would hide that). A
+//     sea.loop is refused (prune-edges.loop-op): sea-inline-loops first.
 //   Produces: no block reachable from the entry has a dead edge (checked:
 //     the analysis runs again after the last rewrite and finds none). The
 //     new ops: the assume at the cond_br's location, the negation (sea.xor
@@ -67,6 +68,7 @@
 #include "sea/Transforms/PruneEdges.h"
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 #include "sea/Transforms/AssumeFold.h"
 #include "sea/Transforms/Passes.h"
@@ -476,6 +478,13 @@ static uint64_t countEdges(Region &r) {
 
 void PruneEdgesPass::runOnOperation() {
   ProgramOp program = getOperation();
+  if (Operation *loop = findLoopOp(program)) {
+    diag::error("prune-edges.loop-op",
+                "sea.loop: inline it first (sea-inline-loops; "
+                "docs/design/PureLoops.md)",
+                loop->getLoc());
+    return signalPassFailure();
+  }
   MLIRContext *ctx = &getContext();
   Region &region = program->getRegion(0);
   if (region.empty())

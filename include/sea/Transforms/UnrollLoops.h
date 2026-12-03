@@ -41,6 +41,8 @@ inline constexpr int64_t kLoopsFileVersion = 1;
 /// file's program object: `{"bound": <bound or null>, "loops": [...]}`,
 /// each loop `{"head", "loc", "depth", "bound", "exits", "children"}`;
 /// `bound` of a loop is at[head], else \p bound, else null.
+/// A program with sea.loop ops: the loops of its CFG form (sea-inline-loops
+/// on a copy).
 llvm::json::Object loopsOf(ProgramOp program, std::optional<unsigned> bound,
                            const UnrollHeadBounds &at);
 

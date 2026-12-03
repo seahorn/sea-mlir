@@ -71,6 +71,17 @@ mlir::Operation *findSiteWithContext(mlir::Operation *program);
 } // namespace sea
 
 namespace sea {
+/// True if `use` consumes a memory version (Memory.md, "In place"): operand
+/// 0 of an update that returns the next version, an operand of a
+/// terminator (a branch passes it to a block argument), a state (`iter`)
+/// operand of a sea.loop (not its `ins`). Readers (load, memmove's
+/// source, is_modified) are not consumers.
+bool isMemConsumer(mlir::OpOperand &use);
+/// The first sea.loop in `root` (docs/design/PureLoops.md), or null.
+mlir::Operation *findLoopOp(mlir::Operation *root);
+} // namespace sea
+
+namespace sea {
 /// The side effect of print ops (sea.print*): an output stream, so prints
 /// are not dead and keep their order; no program state.
 struct PrintResource : public mlir::SideEffects::Resource::Base<PrintResource> {

@@ -38,7 +38,12 @@ llvm::APInt bvAShr(const llvm::APInt &x, const llvm::APInt &y);
 
 /// Evaluates a pure value op (`sea.const`, bit-vector ops, `sea.icmp`,
 /// `sea.select`, casts, address ops, intrinsics) on concrete operands.
-/// Returns std::nullopt if `op` is not one of them.
+/// Returns std::nullopt if `op` is not one of them. Control ops compute no
+/// value and are not here: `sea.br`, `sea.cond_br`, `sea.box.all` and
+/// `sea.loop` with `sea.loop.next` / `sea.loop.exit` (docs/design/
+/// PureLoops.md), which the interpreter runs; sea.loop's oracle is the
+/// differential test against its CFG form (test/Transforms/
+/// inline-loops-random.test).
 std::optional<llvm::APInt> evalPureOp(mlir::Operation *op,
                                       llvm::ArrayRef<llvm::APInt> operands);
 

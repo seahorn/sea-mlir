@@ -47,7 +47,8 @@
 //     one is refused, unroll.irreducible, naming a block of the cycle), in
 //     loop-closed form (unroll.not-lcssa: run sea-lcssa first), with no
 //     site context yet (unroll.site-context), block ids on all blocks or
-//     none, distinct on heads (unroll.block-ids), and bound >= 1
+//     none, distinct on heads (unroll.block-ids), no sea.loop
+//     (unroll.loop-op: sea-inline-loops first), and bound >= 1
 //     (unroll.bound; there is no default).
 //   Produces: a loop-free program (checked: sea-unroll.postcondition) of
 //     the copies, in the order they were made (deterministic: a FIFO from
@@ -335,6 +336,15 @@ LogicalResult Unroller::checkHeads(const llvm::StringMap<Block *> &heads) {
 
 FailureOr<UnrollCounts> Unroller::run() {
   n.bound = bound;
+  // a sea.loop is unrolled only through its CFG form (sea-vc inlines it
+  // first; docs/design/PureLoops.md)
+  if (Operation *loop = findLoopOp(program)) {
+    diag::error("unroll.loop-op",
+                "sea.loop: inline it first (sea-inline-loops; "
+                "docs/design/PureLoops.md)",
+                loop->getLoc());
+    return failure();
+  }
   if (bound == 0) {
     diag::error("unroll.bound",
                 "sea-unroll: bound must be at least 1 (head executions per "

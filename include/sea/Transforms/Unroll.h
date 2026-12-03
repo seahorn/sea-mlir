@@ -67,6 +67,7 @@ void extendSiteContexts(mlir::Operation *root, mlir::ArrayAttr prefix);
 /// naming the heads),
 /// unroll.irreducible (naming a block of the cycle), unroll.not-lcssa,
 /// unroll.site-context (a site already has a context),
+/// unroll.loop-op (a sea.loop: sea-inline-loops first),
 /// unroll.block-ids (some blocks have ids and some not, or two heads share
 /// one).
 mlir::FailureOr<UnrollCounts> unrollProgram(ProgramOp program, unsigned bound,

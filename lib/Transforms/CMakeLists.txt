@@ -39,6 +39,7 @@ add_mlir_library(SeaTransforms
   EraseMemSsa.cpp
   TestInsertPrints.cpp
   PrintWto.cpp
+  InlineLoops.cpp
   Lcssa.cpp
   Unroll.cpp
   UnrollLoops.cpp

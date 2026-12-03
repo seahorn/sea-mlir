@@ -41,6 +41,10 @@ by `sea.addr.to_int`. It has no folder (address-valued ops never fold:
 provenance; `sea.addr.cmp`, an i1, is in the identity check of --fold),
 so it is excluded from the fold check (maintainer-approved exception); the
 --sea-opt run also applies sea-lower-ptr-index, so its lowering is checked.
+Control ops compute no value and are not checked here: sea.br,
+sea.cond_br, sea.box.all, and sea.loop with sea.loop.next / sea.loop.exit
+(docs/design/PureLoops.md), whose oracle is the differential test against
+its CFG form, test/Transforms/inline-loops-random.test.
 Any difference is a bug in the checked side.
 
 ORACLE (see test/README.md): changing what it accepts needs sign-off.

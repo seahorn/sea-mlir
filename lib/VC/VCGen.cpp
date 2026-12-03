@@ -48,6 +48,18 @@ LogicalResult verifyBmcForm(ProgramOp program) {
   if (box.wasInterrupted())
     return failure();
 
+  // a structured loop is encoded only through its CFG form, unrolled
+  WalkResult loop = program.walk([&](LoopOp op) {
+    diag::error("vc.loop-unlowered",
+                "sea.loop needs the lowering (sea-vc --lower --unroll=k, "
+                "which inlines it into a CFG loop first; sea-opt "
+                "--sea-inline-loops; docs/design/PureLoops.md)",
+                op.getLoc());
+    return WalkResult::interrupt();
+  });
+  if (loop.wasInterrupted())
+    return failure();
+
   SmallVector<HaltOp> halts;
   program.walk([&](HaltOp h) { halts.push_back(h); });
   SmallVector<AssertOp> asserts;

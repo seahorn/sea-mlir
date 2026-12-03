@@ -52,11 +52,17 @@
 //     otherwise). Values are unchanged; new block arguments and branch
 //     operands only. Deterministic: values and uses are visited in
 //     program order, predecessors in block order then successor order.
+//   Errors: a value leaving a component that needs a block argument in a
+//     block a sea.loop branches to (an exit block, or a join block of the
+//     exit arguments) (lcssa.loop-exit): a sea.loop's exit edges take no
+//     operands; sea-vc inlines sea.loop first (sea-inline-loops). A
+//     sea.loop in a component is otherwise an ordinary block terminator.
 //   Reports: kLcssaStatsAttr on the program when it changed it.
 //
 //===----------------------------------------------------------------------===//
 
 #include "sea/Transforms/Lcssa.h"
+#include "sea/Support/Diag.h"
 
 #include "PassUtils.h"
 #include "sea/Analysis/Wto.h"
@@ -122,6 +128,8 @@ private:
   Wto wto;
   Order order;
   std::string error;
+  /// an input the pass refuses was met (an error is reported)
+  bool refused = false;
 };
 
 SmallVector<InEdge> Closer::inEdges(Block *b) {
@@ -227,7 +235,20 @@ LogicalResult Closer::closeValue(unsigned c, Value v, LcssaCounts &n) {
         in = v;
       else
         in = valueAtStart(e.pred);
-      auto br = cast<BranchOpInterface>(e.pred->getTerminator());
+      // a sea.loop's exit edge carries no operands of its own (its exit
+      // values come from sea.loop.exit inside): the loop must be inlined
+      // first (sea-inline-loops; docs/design/PureLoops.md)
+      auto br = dyn_cast<BranchOpInterface>(e.pred->getTerminator());
+      if (!br) {
+        diag::error("lcssa.loop-exit",
+                    "a value leaving a loop needs a block argument in a "
+                    "block (an exit or a join) that a sea.loop branches to, "
+                    "and a sea.loop's exit edges take no operands: run "
+                    "sea-inline-loops first",
+                    e.pred->getTerminator()->getLoc());
+        refused = true;
+        return failure();
+      }
       br.getSuccessorOperands(e.succ).append(in);
     }
   }
@@ -311,6 +332,8 @@ LogicalResult Closer::run(LcssaCounts &n) {
   visit(wto.elements());
   for (unsigned c : post) {
     closeComponent(c, n);
+    if (refused)
+      return failure();
     if (!error.empty())
       return postconditionFailed("sea-lcssa", error, region.getParentOp());
   }

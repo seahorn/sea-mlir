@@ -384,7 +384,11 @@ site: the iteration indices of its enclosing loops (WTO components),
 outermost first, as sea-unroll names its copies (`[7] ctx [3, 0]`); a
 site has one value per (site, context). An irreducible CFG (which
 sea-unroll refuses) runs without contexts: one value per site, no ctx=.
-docs/design/Unroll.md.
+docs/design/Unroll.md. A sea.loop (docs/design/PureLoops.md) runs its
+body per iteration: a site in iteration n of a loop in context c reads
+(site, c+[n]); a memory input must be the current version of its chain
+(else error interp.loop-input-version); a loop that never exits stops at
+--max-steps (step-limit, a cut-off, not a verdict).
 --input values are decimal, negative decimal, or 0x-hex, and must fit
 the nondet's width (a negative v means
 2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`;
