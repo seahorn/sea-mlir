@@ -20,9 +20,16 @@ namespace sea {
 
 /// The number of loops sea-summarize-loops replaced, on the program (i64,
 /// added up over runs; it survives a print / parse, so a dumped summarized
-/// program keeps it): sea-vc reports a sat of such a program as
-/// unconfirmed, not a run of the original (docs/design/PureLoops.md, D6).
+/// program keeps it): sea-vc reports a sat of such a program, or of one
+/// with a site at a context with `*`, as unconfirmed, not a run of the
+/// original (docs/design/PureLoops.md, D6).
 inline constexpr llvm::StringLiteral kSummarizedAttr = "sea.summarized";
+
+/// On the cut query sea-vc --unroll-check-cuts makes of a summarized
+/// program (unit): a sat of it is a reached cut, reported as such, not an
+/// unconfirmed counterexample.
+inline constexpr llvm::StringLiteral kSummaryCutQueryAttr =
+    "sea.summary_cut_query";
 
 /// What sea-summarize-loops did to a program.
 struct SummarizeCounts {

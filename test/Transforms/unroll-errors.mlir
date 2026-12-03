@@ -31,12 +31,13 @@ sea.program @not_lcssa {
 
 // -----
 
-// A site with a context: unrolled already.
+// A site with a context in a loop: unrolled already. (One outside every
+// loop is never copied and keeps its context: summarize-loops-unroll.mlir.)
 // CHECK: [unroll.site-context]
 sea.program @twice {
-  %c = sea.nondet "c" [0] ctx [1] : i1
   sea.br ^h
 ^h:
+  %c = sea.nondet "c" [0] ctx [1] : i1
   sea.cond_br %c, ^h, ^x
 ^x:
   sea.halt

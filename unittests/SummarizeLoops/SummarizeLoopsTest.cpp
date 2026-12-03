@@ -14,21 +14,30 @@
 //   I'(fresh exit site k, [*]) = v_k      (the values R leaves with)
 //   I' = I elsewhere,
 // and that run ends with R's status at the same op (same source location),
-// with the same prints after the loop. The summaries are true of every run
+// with the same prints after the loop. A fresh memory (sea.mem.nondet at
+// [*]) is given the contents R's memory has there (its root's cells,
+// overwritten by R's stores before iteration n for the state, up to the
+// exit for an exit value). An exit value no Post constrains (the
+// accumulator) is given another value than R's, where nothing after the
+// loop branches on it, and S must print that value: S continues with v',
+// not with the body's v. The summaries are true of every run
 // (Inv `true` or `i <= T`; Post_j `true`, `v_i == T` on the normal exit,
 // `v_i < T` on the break), so no obligation of S fails on I'; Inv `true`
 // with Post `v_i == T` is not inductive in general, which the oracle does
 // not need (it checks runs, not the obligations).
 //
 // Random programs (fixed seeds): one top-level sea.loop with an i32
-// counter and an i32 accumulator as state, an input memory and an i32 as
-// `ins`, trip count T in 1..3; its body reads an i32 nondet, sometimes
-// asserts or assumes on it, loads the input memory, may break on a
-// nondet bit (exit 1); after the loop a print and sometimes an assert.
+// counter, an i32 accumulator and a memory as state, an input memory and
+// an i32 as `ins`, trip count T in 1..3; its body reads an i32 nondet,
+// stores it into the state memory, sometimes asserts or assumes on it,
+// loads the input memory, may break on a nondet bit (exit 1); after the
+// loop prints of the accumulator and of a cell of the memory, and
+// sometimes an assert.
 //
 // Also: S verifies and holds no sea.loop. Coverage that must occur:
 // assert failures in iteration >= 1, assume blocks, halts by both exits,
-// summaries with a post on each exit.
+// summaries with a post on each exit, changed fresh exit values, memory
+// cells read after the loop.
 // Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
@@ -69,7 +78,7 @@ struct Gen {
   bool coin(unsigned pct) { return rng() % 100 < pct; }
   int pick(int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); }
 
-  bool post0 = false, post1 = false;
+  bool post0 = false, post1 = false, doneAssert = false;
 
   std::string program() {
     std::string t = std::to_string(pick(1, 3));
@@ -77,17 +86,24 @@ struct Gen {
                     "  %c = sea.mem.nondet \"c\" [1] : !m\n"
                     "  %k = sea.nondet \"k\" [2] : i32\n"
                     "  %a0 = sea.nondet \"a0\" [3] : i32\n"
+                    "  %ms0 = sea.mem.nondet \"ms\" [6] : !m\n"
                     "  %z = sea.const 0 : i32\n"
-                    "  sea.loop iter(%z, %a0 : i32, i32) ins(%c, %k : !m, i32) "
-                    "exits [^done, ^brk] {\n"
-                    "  ^h(%i: i32, %a: i32, %cm: !m, %kk: i32):\n"
+                    "  sea.loop iter(%z, %a0, %ms0 : i32, i32, !m) "
+                    "ins(%c, %k : !m, i32) exits [^done, ^brk] {\n"
+                    "  ^h(%i: i32, %a: i32, %sm: !m, %cm: !m, %kk: i32):\n"
                     "    %t = sea.const " +
                     t +
                     " : i32\n"
                     "    %lt = sea.icmp ult, %i, %t : i32\n"
                     "    sea.cond_br %lt, ^b, ^o\n"
                     "  ^b:\n"
-                    "    %x = sea.nondet \"x\" [4] : i32\n";
+                    "    %x = sea.nondet \"x\" [4] : i32\n"
+                    "    %si64 = sea.zext %i : i32 to i64\n"
+                    "    %s3 = sea.const 3 : i64\n"
+                    "    %sai = sea.and %si64, %s3 : i64\n"
+                    "    %sad = sea.addr.from_int %sai : i64 to !sea.addr<64>\n"
+                    "    %sb = sea.trunc %x : i32 to i8\n"
+                    "    %sm1 = sea.store %sm[%sad], %sb inplace : !m, i8\n";
     std::string acc = "%x";
     if (coin(50))
       s += "    %ka = sea.const " + std::to_string(pick(0, 7)) +
@@ -115,14 +131,14 @@ struct Gen {
       s += "    %bit = sea.trunc %x : i32 to i1\n"
            "    sea.cond_br %bit, ^x, ^n\n"
            "  ^x:\n"
-           "    sea.loop.exit 1 (%i, %a2 : i32, i32)\n"
+           "    sea.loop.exit 1 (%i, %a2, %sm1 : i32, i32, !m)\n"
            "  ^n:\n";
     }
-    s += "    sea.loop.next %i1, %a2 : i32, i32\n"
+    s += "    sea.loop.next %i1, %a2, %sm1 : i32, i32, !m\n"
          "  ^o:\n"
-         "    sea.loop.exit 0 (%i, %a : i32, i32)\n"
+         "    sea.loop.exit 0 (%i, %a, %sm : i32, i32, !m)\n"
          "  } inv {\n"
-         "  ^bb0(%si: i32, %sa: i32, %sc: !m, %sk: i32):\n";
+         "  ^bb0(%si: i32, %sa: i32, %ssm: !m, %sc: !m, %sk: i32):\n";
     if (coin(50))
       s += "    %ok = sea.const 1 : i1\n";
     else
@@ -133,8 +149,8 @@ struct Gen {
     post1 = coin(50);
     if (post0)
       s += " post 0 {\n"
-           "  ^bb0(%pc: !m, %pk: i32, %pi0: i32, %pa0: i32, %vi: i32, "
-           "%va: i32):\n"
+           "  ^bb0(%pc: !m, %pk: i32, %pi0: i32, %pa0: i32, %pm0: !m, "
+           "%vi: i32, %va: i32, %vm: !m):\n"
            "    %pt = sea.const " +
            t +
            " : i32\n"
@@ -142,16 +158,21 @@ struct Gen {
            "    sea.yield %ok\n  }";
     if (post1)
       s += " post 1 {\n"
-           "  ^bb0(%pc: !m, %pk: i32, %pi0: i32, %pa0: i32, %vi: i32, "
-           "%va: i32):\n"
+           "  ^bb0(%pc: !m, %pk: i32, %pi0: i32, %pa0: i32, %pm0: !m, "
+           "%vi: i32, %va: i32, %vm: !m):\n"
            "    %pt = sea.const " +
            t +
            " : i32\n"
            "    %ok = sea.icmp ult, %vi, %pt : i32\n"
            "    sea.yield %ok\n  }";
-    s += "\n^done(%ri: i32, %ra: i32):\n"
-         "  sea.print \"done\" %ra : i32\n";
-    if (coin(50))
+    s += "\n^done(%ri: i32, %ra: i32, %rm: !m):\n"
+         "  sea.print \"done\" %ra : i32\n"
+         "  %d1 = sea.const 1 : i64\n"
+         "  %dad = sea.addr.from_int %d1 : i64 to !sea.addr<64>\n"
+         "  %dv = sea.load %rm[%dad] : !m -> i8\n"
+         "  sea.print \"cell\" %dv : i8\n";
+    doneAssert = coin(50);
+    if (doneAssert)
       s += "  %y = sea.nondet \"y\" [5] : i32\n"
            "  %ry = sea.add %ra, %y : i32\n"
            "  %kd = sea.const " +
@@ -159,8 +180,12 @@ struct Gen {
            " : i32\n  %nd = sea.icmp ne, %ry, %kd : i32\n"
            "  sea.assert %nd\n";
     s += "  sea.halt\n"
-         "^brk(%bi: i32, %ba: i32):\n"
+         "^brk(%bi: i32, %ba: i32, %bm: !m):\n"
          "  sea.print \"brk\" %ba : i32\n"
+         "  %b2 = sea.const 2 : i64\n"
+         "  %bad = sea.addr.from_int %b2 : i64 to !sea.addr<64>\n"
+         "  %bv = sea.load %bm[%bad] : !m -> i8\n"
+         "  sea.print \"bcell\" %bv : i8\n"
          "  sea.halt\n}\n";
     return s;
   }
@@ -185,6 +210,13 @@ public:
   bool star = false;
   int64_t n = 0;
   std::vector<llvm::APInt> state, exitVals;
+  /// the stores of the original's loop: (iteration, address, value)
+  struct Store {
+    int64_t iter;
+    uint64_t addr;
+    llvm::APInt value;
+  };
+  std::vector<Store> stores;
 
   FailureOr<llvm::APInt> get(sea::NondetOp op, sea::SiteCtx ctx,
                              std::string &origin, std::string &err) override {
@@ -212,9 +244,27 @@ public:
                                  unsigned cellWidth, std::string &origin,
                                  std::string &) override {
     origin = "hash";
+    // the fresh state memory: the state memory at the head of iteration n;
+    // the fresh exit memory: the memory the run leaves with
+    if (auto mn = dyn_cast<sea::MemNondetOp>(siteOp);
+        mn && (mn.getName() == "sea.summary.state" ||
+               mn.getName() == "sea.summary.exit")) {
+      int64_t upTo = mn.getName() == "sea.summary.state" ? n : n + 1;
+      std::optional<llvm::APInt> last;
+      for (const Store &st : stores)
+        if (st.iter < upTo && st.addr == addr.getZExtValue())
+          last = st.value;
+      if (last)
+        return *last;
+      return initialCell(addr, cellWidth);
+    }
     return llvm::APInt(cellWidth, hashOf(seed, sea::memSiteOf(siteOp), ctx,
                                          1 + addr.getZExtValue()) %
                                       16);
+  }
+  /// a cell of the state memory's root (sea.mem.nondet "ms" [6], ctx [])
+  llvm::APInt initialCell(const llvm::APInt &addr, unsigned w) const {
+    return llvm::APInt(w, hashOf(seed, 6, {}, 1 + addr.getZExtValue()) % 16);
   }
 
 private:
@@ -260,6 +310,17 @@ Run run(sea::ProgramOp p, Source &src, Block *head,
   sea::RunOptions o;
   o.maxSteps = 100000;
   if (head)
+    o.onOp = [&](Operation &op,
+                 llvm::function_ref<std::optional<llvm::APInt>(Value)> val) {
+      auto st = dyn_cast<sea::StoreOp>(op);
+      if (!st || visits->empty())
+        return;
+      std::optional<llvm::APInt> a = val(st.getAddr()), v = val(st.getValue());
+      if (a && v)
+        src.stores.push_back(
+            {int64_t(visits->size()) - 1, a->getZExtValue(), *v});
+    };
+  if (head)
     o.onValue = [&](Value v, const llvm::APInt &val) {
       auto arg = dyn_cast<BlockArgument>(v);
       if (!arg)
@@ -297,7 +358,8 @@ int main() {
 
   const unsigned kPrograms = 300, kInputs = 8;
   unsigned runs = 0, assertLater = 0, blocked = 0, haltDone = 0, haltBrk = 0,
-           withPost0 = 0, withPost1 = 0, viaPost = 0;
+           withPost0 = 0, withPost1 = 0, viaPost = 0, perturbed = 0,
+           cellReads = 0;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
     Gen g(seed);
     std::string text = g.program();
@@ -337,9 +399,28 @@ int main() {
       src2.n = int64_t(visits.size()) - 1;
       src2.state = visits.back();
       src2.exitVals = exitVals;
+      src2.stores = src.stores;
+      bool done =
+          !a.prints.empty() && StringRef(a.prints.front()).starts_with("done");
+      bool brk =
+          !a.prints.empty() && StringRef(a.prints.front()).starts_with("brk");
+      // an exit value no Post constrains (the accumulator) is fresh in S:
+      // give it another value, which S must print (catches a v' not used);
+      // only where nothing after the loop branches on it
+      std::vector<std::string> want = a.prints;
+      if (((done && g.post0 && !g.doneAssert) || (brk && g.post1)) &&
+          exitVals.size() == 2) {
+        src2.exitVals[1] = exitVals[1] + 1;
+        std::string t = want.front();
+        size_t eq = t.find(" = "), colon = t.find(" : ");
+        want.front() = t.substr(0, eq + 3) +
+                       llvm::toString(src2.exitVals[1], 10, false) +
+                       t.substr(colon);
+        ++perturbed;
+      }
       Run b = run(q, src2, nullptr, nullptr, nullptr);
       // R's prints after the loop are S's (the body prints nothing)
-      CHECK(a.status == b.status && a.at == b.at && a.prints == b.prints,
+      CHECK(a.status == b.status && a.at == b.at && want == b.prints,
             "seed " << seed << " input " << in
                     << ": the summarized run differs (n=" << src2.n
                     << ")\n--- original\n"
@@ -347,10 +428,7 @@ int main() {
                     << b.show() << text);
       assertLater += a.status == "assert-failed" && src2.n >= 1;
       blocked += a.status == "assume-blocked";
-      bool done =
-          !a.prints.empty() && StringRef(a.prints.back()).starts_with("done");
-      bool brk =
-          !a.prints.empty() && StringRef(a.prints.back()).starts_with("brk");
+      cellReads += !a.prints.empty() && a.status == "halted";
       haltDone += a.status == "halted" && done;
       haltBrk += a.status == "halted" && brk;
       viaPost += (done && g.post0) || (brk && g.post1);
@@ -361,9 +439,11 @@ int main() {
                << "\nassert-failed-iteration>=1: " << assertLater
                << "\nassume-blocked: " << blocked << "\nhalted: done "
                << haltDone << ", brk " << haltBrk
-               << "\nruns-through-post: " << viaPost << "\n";
+               << "\nruns-through-post: " << viaPost
+               << "\nruns-fresh-exit-value-changed: " << perturbed
+               << "\nruns-memory-state-read-after: " << cellReads << "\n";
   CHECK(assertLater > 0 && blocked > 0 && haltDone > 0 && haltBrk > 0 &&
-            viaPost > 0,
+            viaPost > 0 && perturbed > 0 && cellReads > 0,
         "coverage");
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;

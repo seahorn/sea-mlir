@@ -3,9 +3,11 @@ ORACLE (test/README.md): a summarized sea.loop simulates the loop
 unittests/SummarizeLoops): on random programs with one top-level sea.loop
 carrying a summary that holds on every run, for each sampled run of the
 original that ends in or leaves iteration n, the summarized program with
-the inputs of D6 (the body's sites at [*] read as at [n], the fresh state
-as the state at iteration n, the fresh exit values as the values the run
-leaves with) ends with the same status at the same op and the same prints.
+the inputs of D6 (the body's sites at [*] read as at [n], the fresh state,
+a memory included, as the state at iteration n, the fresh exit values as
+the values the run leaves with, except an unconstrained one, changed and
+expected in the prints) ends with the same status at the same op and the
+same prints.
 
 RUN: sea-summarize-loops-test | FileCheck %s
 CHECK: failures: 0

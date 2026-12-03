@@ -26,8 +26,10 @@
   original; a confirmed sat is `summary-cex: unconfirmed`, `result:
   unknown`, exit status 10. Loops the first slice refuses
   (`summarize.nested`, `.inner-loop`, `.state-type`,
-  `.mem-pointer-pieces`, `.mem-tracked`) keep unrolling. Without the flag
-  summaries are ignored. New oracle `Transforms/summarize-loops-random.test`.
+  `.mem-pointer-pieces`, `.mem-tracked`) keep unrolling; `sea-unroll`
+  keeps a site with a context outside every loop, so a summarized loop
+  composes with `--unroll` of the others. `--seam` with summaries is
+  refused (`summarize.seam`). Without the flag summaries are ignored. New oracle `Transforms/summarize-loops-random.test`.
 
 ### Changes
 - `sea-print-wto` is removed; `sea-dump-loops` replaces it: `sea-opt

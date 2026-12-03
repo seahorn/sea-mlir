@@ -77,9 +77,10 @@ An oracle checks meaning against an independent reference. Today:
   (docs/design/PureLoops.md, "Formal semantics and summaries") on sampled
   runs: for a run of a random top-level `sea.loop` that ends in or leaves
   iteration n, sea-summarize-loops of the program, run on the inputs of
-  D6 (body sites at `[*]` as at `[n]`, the fresh state as the state at
-  iteration n, the fresh exit values as the run's), ends with the same
-  status at the same op and the same prints after the loop
+  D6 (body sites at `[*]` as at `[n]`, the fresh state, a memory
+  included, as the state at iteration n, the fresh exit values as the
+  run's, an unconstrained one changed and expected in the prints), ends
+  with the same status at the same op and the same prints after the loop
 
 Coming: expected verdicts of benchmark programs, verdict diffs against
 SeaHorn BMC.

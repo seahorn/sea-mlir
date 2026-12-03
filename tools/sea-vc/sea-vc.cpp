@@ -1618,6 +1618,9 @@ static void printResultNow(StringRef v, int status) {
 /// The loops sea-summarize-loops replaced in the encoded program
 /// (sea::kSummarizedAttr); a sat of that program is no run of the original
 static uint64_t gSummarized = 0;
+/// the encoded program is summarized: gSummarized, or a site at a
+/// context with the summary entry `*`
+static bool gSummaryProgram = false;
 /// a confirmed sat was reported unconfirmed (exit status 10)
 static bool gSummaryCex = false;
 
@@ -1627,7 +1630,7 @@ static bool gSummaryCex = false;
 /// obligation, so it is not a run of the original until confirmed
 /// (docs/design/PureLoops.md, D6).
 static void emitResultRecord(StringRef v) {
-  if (v == "sat" && gSummarized) {
+  if (v == "sat" && gSummaryProgram) {
     sea::out::Record rec("summary-cex");
     rec.str("value", "unconfirmed").num("loops", gSummarized);
     rec.text = "summary-cex: unconfirmed loops=" + std::to_string(gSummarized);
@@ -2780,7 +2783,9 @@ INPUT FORM (checked; anything else is an error, never approximated):
   that is not an integer or a memory), summarize.mem-pointer-pieces /
   summarize.mem-tracked (a memory is havocked and the program stores a
   pointer / tracks modifications). Not with --replay-original, --check-inb
-  or --reach. Line: summarize: loops=<n> refused=<m>.
+  or --reach; --seam is error summarize.seam (an unsat would rest on
+  A-INB, whose --check-inb job does not run on a summarized program yet).
+  Line: summarize: loops=<n> refused=<m>.
   sea.box.all (a claim over a box of 1-2 i64 indices, docs/design/BoxAll.md)
   needs --lower: sea-lower-box-all replaces it by its body at one
   arbitrary index (nondet box.all.<tag>.<d>, assume t <u trip count; a box
@@ -5547,13 +5552,15 @@ still be blocked by an assume after it). The cut query's status 3 is 3
 when no cut was reached before it, else 9 with incomplete=unknown; its
 other failures (1, 2, 4, ...) are the run's, in any round (error
 unroll.cut-check).
-10 (--summarize-loops, or a program sea-summarize-loops made) sat of the
-summarized program, confirmed on it, but no run of the original: it reads
-the fresh values at [*] or fails a summary obligation (summary-cex:
-unconfirmed; result: unknown).
 8 --max-nodes / --max-rss exceeded (budget: hit, after result: unknown;
 the run stops there, also in a split or --reach; never after the solver's
-answer). Split (--split*): the status of the verdict (0 sat or unsat, 3
+answer).
+10 (--summarize-loops, or a program sea-summarize-loops made, or one with
+a site at a context with *) sat of the summarized program, confirmed on
+it, but no run of the original: it reads the fresh values at [*], fails
+a summary obligation, or fails elsewhere (not classified yet)
+(summary-cex: unconfirmed; result: unknown).
+Split (--split*): the status of the verdict (0 sat or unsat, 3
 unknown); a part's status 1, 2, 4, 5 or 6 stops the split with that status; 5 also for
 a failed --split-check.
 )";
@@ -6274,6 +6281,43 @@ int main(int argc, char **argv) {
       if (failed(sea::parseUnrollAt(t, "--unroll-at", cliBounds)))
         return 1;
   }
+  // --summarize-loops: summarized loops first, before the loops file and
+  // the unrolling see them (docs/design/PureLoops.md); refused ones stay
+  if (summarizeLoopsOpt) {
+    if (!lower)
+      return fail("--summarize-loops needs --lower (the summarized program "
+                  "is lowered like any other)");
+    // jobs whose sat or part answers mean something else, or that rerun
+    // the original: not yet with summaries
+    if (replayOriginalOpt || checkInb || reachKind != sea::ReachKind::Off)
+      return fail("--summarize-loops is not supported with "
+                  "--replay-original, --check-inb or --reach (a "
+                  "counterexample of the summarized program reads fresh "
+                  "values the original does not have)");
+    // an unsat under --seam rests on A-INB, discharged by --check-inb,
+    // which has no job for a summarized program yet
+    // (docs/design/PureLoops.md, "Summaries: first slice")
+    if (seam) {
+      sea::diag::error("summarize.seam",
+                       "--summarize-loops with --seam: an unsat would rest "
+                       "on A-INB, and --check-inb, its discharge, does not "
+                       "run on a summarized program yet");
+      return 1;
+    }
+    uint64_t summarized = 0, refused = 0;
+    for (auto p : module->getOps<sea::ProgramOp>()) {
+      if (!programName.empty() && p.getSymName() != programName)
+        continue;
+      FailureOr<sea::SummarizeCounts> n = sea::summarizeLoops(p);
+      if (failed(n))
+        return 1;
+      summarized += n->summarized;
+      refused += n->refused;
+    }
+    printStats([&](sea::stats::Report &r) {
+      r.line("summarize").kv("loops", summarized).kv("refused", refused);
+    });
+  }
   if (!unrollLoopsOut.empty()) {
     for (auto p : module->getOps<sea::ProgramOp>())
       if ((programName.empty() || p.getSymName() == programName) &&
@@ -6292,33 +6336,6 @@ int main(int argc, char **argv) {
       }
     if (failed(writeLoops()))
       return 1;
-  }
-  // --summarize-loops: summarized loops first, before the loops file and
-  // the unrolling see them (docs/design/PureLoops.md); refused ones stay
-  if (summarizeLoopsOpt) {
-    if (!lower)
-      return fail("--summarize-loops needs --lower (the summarized program "
-                  "is lowered like any other)");
-    // jobs whose sat or part answers mean something else, or that rerun
-    // the original: not yet with summaries
-    if (replayOriginalOpt || checkInb || reachKind != sea::ReachKind::Off)
-      return fail("--summarize-loops is not supported with "
-                  "--replay-original, --check-inb or --reach (a "
-                  "counterexample of the summarized program reads fresh "
-                  "values the original does not have)");
-    uint64_t summarized = 0, refused = 0;
-    for (auto p : module->getOps<sea::ProgramOp>()) {
-      if (!programName.empty() && p.getSymName() != programName)
-        continue;
-      FailureOr<sea::SummarizeCounts> n = sea::summarizeLoops(p);
-      if (failed(n))
-        return 1;
-      summarized += n->summarized;
-      refused += n->refused;
-    }
-    printStats([&](sea::stats::Report &r) {
-      r.line("summarize").kv("loops", summarized).kv("refused", refused);
-    });
   }
   // the lowering runs over every program of the module: the programs
   // --program does not select get their sea.loop ops inlined (their CFG
@@ -6437,8 +6454,10 @@ int main(int argc, char **argv) {
         if (programName.empty() || p.getSymName() == programName) {
           cutModule->push_back(p->clone());
           // the cut query's sat is a reached cut (of the summarized
-          // program, an over-approximation: still a cut to report)
-          cutModule->getBody()->back().removeAttr(sea::kSummarizedAttr);
+          // program, an over-approximation: still a cut to report), not
+          // an unconfirmed counterexample
+          cutModule->getBody()->back().setAttr(sea::kSummaryCutQueryAttr,
+                                               UnitAttr::get(&context));
           cutProgram = p.getSymName().str();
           break;
         }
@@ -7152,6 +7171,19 @@ int main(int argc, char **argv) {
   // the cuts below; a sat is then unconfirmed (emitResultRecord)
   if (auto a = program->getAttrOfType<IntegerAttr>(sea::kSummarizedAttr))
     gSummarized = a.getInt();
+  // a site at a summary context marks a summarized program too (its
+  // inputs are no inputs of the original), attribute or not
+  program.walk([&](sea::NondetSiteOpInterface s) {
+    if (!llvm::is_contained(sea::ctxEntries(s.getCtxAttr()),
+                            sea::kSummaryCtxEntry))
+      return WalkResult::advance();
+    gSummaryProgram = true;
+    return WalkResult::interrupt();
+  });
+  if (gSummarized)
+    gSummaryProgram = true;
+  if (program->hasAttr(sea::kSummaryCutQueryAttr))
+    gSummaryProgram = false;
   uint64_t unrollCuts = 0, unrollK = 0;
   // per-loop bounds (--unroll-at): `<head>:<k>,...`, empty without
   std::string unrollAtText;

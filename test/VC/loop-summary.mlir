@@ -3,6 +3,10 @@
 // RUN: FileCheck %s --check-prefix=UNROLL < %t.unr
 // RUN: bash -c 'sea-vc --lower --summarize-loops --program=bad_init %s > %t.init 2>&1; test $? -eq 10'
 // RUN: FileCheck %s --check-prefix=INIT < %t.init
+// RUN: bash -c 'sea-vc --lower --summarize-loops --program=bad_init --format=jsonl %s > %t.init.jsonl 2>/dev/null; test $? -eq 10'
+// RUN: bash -c 'sea-vc --lower --summarize-loops --program=bad_init %s > %t.init.txt 2>/dev/null; test $? -eq 10'
+// RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.init.txt --jsonl %t.init.jsonl --require summary-cex
+// RUN: not sea-vc --lower --summarize-loops --seam --program=count %s 2>&1 | FileCheck %s --check-prefix=SEAM
 // RUN: bash -c 'sea-vc --lower --summarize-loops --program=bad_step %s > %t.step 2>&1; test $? -eq 10'
 // RUN: FileCheck %s --check-prefix=STEP < %t.step
 // RUN: bash -c 'sea-vc --lower --summarize-loops --program=bad_post %s > %t.post 2>&1; test $? -eq 10'
@@ -43,6 +47,7 @@
 // IGNORED-NOT: summarize:
 // FLAGS: --summarize-loops needs --lower
 // FLAGS2: --summarize-loops is not supported with --replay-original
+// SEAM: [summarize.seam]
 
 sea.program @count {
   %n = sea.nondet "n" [1] : i32

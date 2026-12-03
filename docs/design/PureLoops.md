@@ -524,7 +524,11 @@ and run reports (`7@[3,*]=v`, `ctx=[3,*]`), and `s` in VC names
 (`nd.7.3.s`); stored as the i64 entry -1 (`sea::kSummaryCtxEntry`), which
 no iteration index takes. The fresh state and `v'` get new sites, numbered
 after every site of the program (as `sea-lower-box-all` numbers its
-indices), one per value, read at c·[*].
+indices), one per value, read at c·[*]. Post_j's fresh `v'` have sites
+of their own, distinct from the fresh state's and from the body's (which
+keep their sites, at c·[*]); the numbering continues across loops, so
+two summarized loops never share a fresh site
+(`test/Transforms/summarize-loops.mlir`, `@two`).
 
 - Formal encoding: a context entry is either an iteration index n or the
   summary entry `*`. A loop nested in a summarized body extends the
@@ -675,36 +679,88 @@ special forms, until a use needs more.
   chain: conservative. Open, D8: summaries of abstract programs vs
   placed ones (the pass runs on the program as read, before placement).
 - `sea-vc --summarize-loops` (needs `--lower`) runs the pass first, on
-  the selected programs, before the loops file, `sea-inline-loops` and
+  the selected programs, before the loops file (which lists the loops
+  left to unroll, refused ones included), `sea-inline-loops` and
   `sea-unroll`; refused and unsummarized loops then take the `--unroll`
-  path (or `vc.loop-unlowered` without it). Without the flag summaries
+  path (or `vc.loop-unlowered` without it). sea-unroll keeps a site
+  with a context outside every loop (the summarized iteration at `[*]`:
+  never copied), and still refuses one inside a loop
+  (`unroll.site-context`), so a summarized loop and an unrolled one
+  compose (`test/VC/loop-summary-mixed.mlir`). Without the flag summaries
   are ignored. unsat proves the original, under the theorem, with no
   separate premise: the obligations are asserts of the same query. A
   confirmed sat is a run of the summarized program, not of the original:
   `summary-cex: unconfirmed loops=<n>`, `result: unknown`, exit status
-  10, decided from the program's `sea.summarized` attribute (so a dumped
-  summarized program keeps it). The failing assert's name says whether
-  an obligation failed. Not yet with `--replay-original` (its exit 6
-  would call a summary's run a lowering bug), `--check-inb` or `--reach`
-  (refused). The cut check of `--unroll-check-cuts` runs on the
-  summarized program; a cut it reaches is reported as usual.
+  10, decided from the program's `sea.summarized` attribute or from any
+  site at a context with `*` (so a dumped summarized program keeps it).
+  The failing assert's name says whether an obligation failed. Every sat
+  is unconfirmed, also one that reads no `[*]` key and fails an assert
+  outside the summarized iteration (in a loop unrolled after it): the
+  run is not classified yet. Not yet with `--replay-original` (its exit
+  6 would call a summary's run a lowering bug), `--check-inb` or
+  `--reach` (refused). The cut check of `--unroll-check-cuts` runs on the
+  summarized program, marked `sea.summary_cut_query` so that its sat is
+  a reached cut, reported as usual (exit 9).
+- `--seam` is refused (`summarize.seam`): an unsat under `--seam` rests
+  on A-INB, discharged by `--check-inb`, which does not run on a
+  summarized program yet. Follow-up: a summarized `--check-inb` job.
+  [HYP] By the simulation argument, A-INB discharged on the original (the
+  unrolled loop, with its cuts checked) might suffice: every access of
+  a mapped run of the summarized program is an access of a run of the
+  original, but the summarized program has runs no original run maps to
+  (fresh states that satisfy Inv only), whose accesses that discharge
+  does not cover; so it would need A-INB as an obligation of the
+  summarized program, or Inv strong enough.
+- The premises plain `--lower` reports, against a summarized program
+  ([HYP], argued, not proved): `assume.addr0-is-null` is a fact of
+  placement, the same for both programs; `assume.memset-bound` and
+  `assume.symbolic-size-bound` are per-run premises the summarized
+  program states over its own runs, a superset of the mapped ones
+  (`--symbolic-size=assert` checks them in the same query; no object is
+  made in a summarized body, section 1); `assume.ptr-meta-intact` is
+  about pointers loaded from memory, and a havocked memory holds no
+  pointer (D8 refusal); `assume.unroll-bound` is the other loops', and
+  `--unroll-check-cuts` discharges it as before. None is relied on in a
+  way the summary changes.
 - Tests: `test/Dialect/Sea/loop-summary.mlir`, `loop-summary-invalid.mlir`,
   `test/Transforms/summarize-loops.mlir` (the rewrite and each refusal),
   `test/VC/loop-summary.mlir` (a counter to a nondet bound that
   unrolling cannot bound, proved by its invariant; a wrong Init, Step,
   Post; Body safety), `test/VC/loop-summary-d8.mlir`,
   `test/Interp/loop-summary.mlir` (the interpreter ignores a summary;
-  inputs at `[*]`). Oracle `test/Transforms/summarize-loops-random.test`
+  inputs at `[*]`), `test/VC/loop-summary-mixed.mlir` (a summarized
+  loop before an unrolled sea.loop or CFG loop: safe, unsafe, a reached
+  cut, the loops file). Oracle `test/Transforms/summarize-loops-random.test`
   (`unittests/SummarizeLoops`): the simulation half of the theorem on
   sampled runs. For a run of the original that ends in or leaves
   iteration n, the summarized program with the inputs of D6 (body sites
-  at [*] as at [n], the fresh state as the state at iteration n, fresh
-  exit values as the values the run leaves with) ends with the same
-  status at the same op and prints the same after the loop. The
+  at [*] as at [n], the fresh state as the state at iteration n, a
+  memory state included, fresh exit values as the values the run leaves
+  with, except an exit value no Post constrains, which is changed and
+  must show in the prints) ends with the same status at the same op and
+  prints the same after the loop. The
   generated summaries hold on every run (Inv `true` or `i <= T`; Post
   `v_i == T` / `v_i < T`), not necessarily inductively: the oracle
   checks the construction of the summarized program, not the
   obligations, which the VC tests cover.
+
+Follow-ups of the summaries (open, none started):
+- loads in Inv / Post, so an invariant can speak of memory contents (the
+  next widening, when a use needs it); no-failure then becomes a VC
+  obligation (or a bounds premise);
+- a havoc restricted to the body's write footprint, per object or range,
+  with Inv over s0 (D8), and a per-chain D8 check instead of the
+  program-wide one;
+- summaries of a loop in a CFG loop or a sea.loop body (a context that is
+  not a constant), and of a body that holds a sea.loop (c·[*]·[m]);
+- a fresh pointer or struct state (object creation by context, section
+  1);
+- classifying a summarized sat: which assert failed, whether the run
+  read a `[*]` key; a run that reads none and fails outside the
+  summarized iteration could be confirmed on the original;
+- `--replay-original`, `--check-inb` (with the A-INB question above),
+  `--reach` and `--seam` with summaries;
+- summaries of abstract vs placed programs (D8, open).
 
 Next step: `sea-lift-loops`, tested on the random reducible CFGs of
 `unittests/Lcssa`. The tests check that run(lift(P)) = run(P), and that

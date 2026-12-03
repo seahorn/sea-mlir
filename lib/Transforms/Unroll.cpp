@@ -46,7 +46,10 @@
 //   Accepts: a program whose reachable CFG is reducible (an irreducible
 //     one is refused, unroll.irreducible, naming a block of the cycle), in
 //     loop-closed form (unroll.not-lcssa: run sea-lcssa first), with no
-//     site context yet (unroll.site-context), block ids on all blocks or
+//     site context yet in a loop (unroll.site-context; a site with a
+//     context outside every loop, such as a summarized sea.loop's
+//     iteration at [*], is never copied and keeps it), block ids on all
+//     blocks or
 //     none, distinct on heads (unroll.block-ids), no sea.loop
 //     (unroll.loop-op: sea-inline-loops first), and bound >= 1
 //     (unroll.bound; there is no default).
@@ -265,10 +268,26 @@ LogicalResult Unroller::checkInput() {
         e->second->empty() ? program.getLoc() : e->second->front().getLoc());
     return failure();
   }
-  if (Operation *op = findSiteWithContext(program)) {
+  // a site with a context outside every component is never copied (its
+  // copy has the empty context): accepted (the summarized iteration of a
+  // sea.loop, at [*]: sea-summarize-loops); inside a component its
+  // context would be extended again
+  Operation *ctxSite = nullptr;
+  program.walk([&](NondetSiteOpInterface s) {
+    if (!s.getCtxAttr())
+      return WalkResult::advance();
+    Operation *top = region.findAncestorOpInRegion(*s);
+    Block *b = top ? top->getBlock() : nullptr;
+    if (b && wto->contains(b) && wto->depth(b) == 0)
+      return WalkResult::advance();
+    ctxSite = s;
+    return WalkResult::interrupt();
+  });
+  if (ctxSite) {
     diag::error("unroll.site-context",
-                "sea-unroll: a site already has a context (unrolled twice?)",
-                op->getLoc());
+                "sea-unroll: a site in a loop already has a context "
+                "(unrolled twice?)",
+                ctxSite->getLoc());
     return failure();
   }
   std::string bad = checkLcssa(program);

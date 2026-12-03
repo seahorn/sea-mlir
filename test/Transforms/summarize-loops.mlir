@@ -207,6 +207,51 @@ sea.program @tracked {
   sea.halt
 }
 
+// Two summarized loops in sequence: fresh sites continue across loops
+// (state of the first, its exit value, state of the second), each read at
+// [*]; the body sites keep theirs at [*].
+// CHECK-LABEL: sea.program @two attributes {sea.summarized = 2 : i64}
+// CHECK: sea.nondet "sea.summary.state" [3] ctx [*] : i32
+// CHECK: sea.nondet "x" [2] ctx [*] : i32
+// CHECK: sea.nondet "sea.summary.exit" [4] ctx [*] : i32
+// CHECK: sea.nondet "sea.summary.state" [5] ctx [*] : i32
+// CHECK-NOT: sea.loop {{.*}}{
+sea.program @two {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) ins(%n : i32) exits [^mid] {
+  ^h(%i: i32, %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^b, ^o
+  ^b:
+    %x = sea.nondet "x" [2] : i32
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1 : i32
+  ^o:
+    sea.loop.exit 0 (%i : i32)
+  } inv {
+  ^bb0(%i: i32, %n_: i32):
+    %ok = sea.icmp ule, %i, %n_ : i32
+    sea.yield %ok
+  } post 0 {
+  ^bb0(%n_: i32, %i0: i32, %v: i32):
+    %ok = sea.icmp eq, %v, %n_ : i32
+    sea.yield %ok
+  }
+^mid(%r: i32):
+  sea.loop iter(%r : i32) exits [^end] {
+  ^h2(%j: i32):
+    sea.loop.exit 0
+  } inv {
+  ^bb0(%j: i32):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^end:
+  sea.halt
+}
+
 // A loop without a summary is left alone.
 // CHECK-LABEL: sea.program @plain {
 // CHECK: sea.loop exits

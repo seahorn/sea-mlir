@@ -204,8 +204,10 @@ and `sea-unroll{bound=k}` (`include/sea/Transforms/Unroll.h`). The pass:
 
 - refuses an irreducible CFG (`unroll.irreducible`, naming the target of
   `Wto::irreducibleEdge`), input not in loop-closed form
-  (`unroll.not-lcssa`), a site that already has a context
-  (`unroll.site-context`), partial or shared head ids
+  (`unroll.not-lcssa`), a site in a loop that already has a context
+  (`unroll.site-context`; a site with a context outside every loop is
+  never copied and keeps its context: the summarized iteration of a
+  `sea.loop`, at `[*]`, PureLoops.md), partial or shared head ids
   (`unroll.block-ids`), and a missing or zero bound (`unroll.bound`; there
   is no default);
 - copies from the entry copy through a FIFO, successors in order, ops
