@@ -47,6 +47,7 @@ frag-reach-busy-K1:
   tier: hard                  # smoke <5 s | quick <60 s | full <900 s | hard (tracked, not gated)
   time: 189.48                # wall seconds when established
   established: unknown        # the verdict observed then; `replay-mismatch` makes that outcome expected (below)
+  established-by: {rev, sea-vc-sha256, date}  # written by a subset establish (below)
   harness-expected: sat       # the harness author's expectation, if stated
   tags: [reach]               # proof | reach | mutant | blowup-regression | inb-regression | unsafe | mem-fill | canary
   args: [--ptr-mode=address]  # appended to the configuration's args
@@ -302,6 +303,18 @@ verdict differs from the harness author's `harness-expected`. Review the
 diff in the benchmark repository before committing it: an expected verdict
 is an observation, and one that disagrees with the harness or the
 application notes needs an explanation, not a silent record.
+
+The manifest's `established:` block describes a run of the whole family. When
+`--jobs` leaves out some job of a family, the block and
+its note stay as they are, and each job that was run gets
+`established-by: {rev, sea-vc-sha256, date}` (sea-mlir commit, sea-vc hash, time
+of that run; `dirty: true` when the tree was dirty). The block counts a run as
+whole when every job of the family has a result in it. A later run of every job rewrites the block and removes these
+fields. `gate` and `suites` do not read `established-by`. The manifest's
+leading comment block is kept as written; the built-in header is used only
+for a manifest without one. A manifest whose content establish does not change
+is not rewritten; one it changes is written in bench.py's YAML form (line
+wrapping and quoting may differ from a hand-edited file).
 
 `--record-counters KEY,...` also writes the observed value of each KEY as a
 seeded bound `{max: <value>, seeded: <date> sea-vc <sha>}` for every solved
