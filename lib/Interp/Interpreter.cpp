@@ -444,6 +444,8 @@ void printAssertContext(llvm::raw_ostream &os, StringRef prefix,
   if (std::string l = result.assertLoc ? formatLoc(*result.assertLoc) : "";
       !l.empty())
     os << prefix << "assert-op: " << l << "\n";
+  if (!result.assertCtx.empty())
+    os << prefix << "assert-ctx: " << ctxText(result.assertCtx) << "\n";
   if (const auto &f = result.boxAllFalse) {
     os << prefix << "box-all-false: index=" << boxAllFalseText(result);
     if (std::string l = formatLoc(f->op->getLoc()); !l.empty())
@@ -591,6 +593,12 @@ private:
     if (status == RunStatus::AssertFailed) {
       result.assertLoc = mergedAssertLoc ? *mergedAssertLoc : at->getLoc();
       result.assertOp = mergedAssertLoc ? mergedAssertOp : at;
+      // the original assert's context under sea-merge-asserts: the run
+      // left the loop on the way to the merged landing block
+      if (mergedAssertLoc)
+        result.assertCtx = mergedCtx;
+      else
+        result.assertCtx.assign(runCtx.begin(), runCtx.end());
       Value cond;
       if (mergedAssertLoc)
         cond = mergedCond;
@@ -758,6 +766,7 @@ private:
         return;
       mergedAssertLoc = n.getChildLoc();
       mergedAssertOp = &op;
+      mergedCtx.assign(runCtx.begin(), runCtx.end());
       mergedAssertFile = f;
       // the original assert's condition, when the cond_br takes its
       // landing (false) side
@@ -1092,6 +1101,8 @@ private:
   std::optional<Location> mergedAssertLoc;
   /// The branch it came from.
   Operation *mergedAssertOp = nullptr;
+  /// The run context at that branch.
+  SmallVector<int64_t, 4> mergedCtx;
   /// Its file location, if any.
   std::optional<FileLineColLoc> mergedAssertFile;
   /// Its condition, when the run took the branch to the merged assert's

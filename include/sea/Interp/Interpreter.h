@@ -301,6 +301,10 @@ struct RunResult {
   /// through a branch sea-merge-asserts put in its place
   /// (kMergedAssertLocName), else `at`'s own. Set for AssertFailed.
   std::optional<mlir::Location> assertLoc;
+  /// The loop context the failing assert ran in (the interpreter's run
+  /// context: CFG loop iterations of the program's WTO and `sea.loop`
+  /// iterations, outermost first; empty outside loops). Set with assertLoc.
+  llvm::SmallVector<int64_t, 4> assertCtx;
   /// The op that stands for that assert: the branch sea-merge-asserts put
   /// in its place (the one assertLoc comes from), else the failing
   /// sea.assert. It carries the assert's id (kAssertIdAttr), if any. Set
@@ -448,6 +452,8 @@ void addPathFields(out::Record &rec,
 /// at a failing sea.assert), each `<prefix><key>: <value>`:
 ///   <prefix>assert-op: <file>:<line>:<col> [inlined-at=..] [name=<name>]
 ///                                               (RunResult::assertLoc)
+///   <prefix>assert-ctx: [i,j]                    (RunResult::assertCtx;
+///                                   only when not empty)
 ///   <prefix>assert-path: <loc> <- <loc> ...      (recent branches; each
 ///                                   <file:line:col>[ inlined-at=..])
 /// Nothing for a missing location.

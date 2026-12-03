@@ -4,8 +4,8 @@ Status: first step implemented: the ops and their verifier,
 the interpreter, `sea-inline-loops` (run by `sea-vc --lower --unroll`),
 the `vc.loop-unlowered` refusal, and the differential oracle
 (`test/Transforms/inline-loops-random.test`); see "Minimal first step"
-for what is in and out. Not implemented: `sea-lift-loops`, summaries,
-`assert-ctx:` (D7).
+for what is in and out. `assert-ctx:` (D7) is implemented. Not implemented:
+`sea-lift-loops`, summaries.
 
 Today loops exist only as cycles in the CFG of a `sea.program`. `seaimp`
 has no functions, and neither dialect has a loop or function op. Loops are
@@ -369,10 +369,9 @@ program. The verdict rests on Inv, a named premise discharged by the
   that creates an object (`lift-loops.allocation`), and such a program
   keeps the CFG path.
 - A failing assert in iteration n ends the run with `assert-failed`, at
-  that assert, with context c·[n]. Today `assert-at` reports a location
-  and no context (`tools/sea-run/sea-run.cpp:473`). Only site reads print
-  `ctx=`. Proposed: `assert-ctx: [i,j]` on `assert-failed` when the
-  context is not empty, for both CFG loops (from `runCtx`) and `sea.loop`.
+  that assert, with context c·[n]. `assert-ctx: [i,j]` is printed on
+  `assert-failed` when the context is not empty, for both CFG loops (from
+  `runCtx`) and `sea.loop`.
   In the unrolled program the asserts are merged by the lowering, and
   `sea.block_ctx` does not survive it (Unroll.md, step 3), so the context
   comes from `--replay-original`.
@@ -533,7 +532,10 @@ input syntax. Deferred to the summaries step.
   for example by unrolling or by a concrete run.
 
 D7. `assert-ctx:` in run reports (section 4). It is independent of
-`sea.loop` and useful for CFG loops now.
+`sea.loop` and useful for CFG loops now. Implemented: `sea-run` prints
+`assert-ctx: [i,j]` (jsonl `assert_ctx`) from the interpreter's run
+context, and `sea-vc --replay-original` prints `replay.original:
+assert-ctx:` for the original program's run.
 
 D8. Summary havoc of a carried memory with pointer pieces or tracked
 marks. Havocking a carried memory whole (section 3, "Summaries") also

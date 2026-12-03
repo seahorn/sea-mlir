@@ -917,7 +917,7 @@ All fields are optional. As in `--fuzz`, a site has one value per run.
 |---|---|
 | `request` | the request's number, counting non-blank lines from 1 |
 | `id` | the request's `id`, if it has one |
-| `status`, `loc`, `at`, `op`, `path`, `reached`, `reached_at`, `message`, `deferred`, `deferred_kind`, `deferred_at` | the fields of the `status` record of `sea-run --format=jsonl` ([Output formats](output-formats.md)): `loc` is the `at:` line (where the run stopped), `at`, `op` and `path` are `assert-at`, `assert-op` and `assert-path`; the `deferred*` and `reached*` fields come with `--defer-memory-errors` |
+| `status`, `loc`, `at`, `op`, `assert_ctx`, `path`, `reached`, `reached_at`, `message`, `deferred`, `deferred_kind`, `deferred_at` | the fields of the `status` record of `sea-run --format=jsonl` ([Output formats](output-formats.md)): `loc` is the `at:` line (where the run stopped), `at`, `op`, `assert_ctx` and `path` are `assert-at`, `assert-op`, `assert-ctx` and `assert-path`; the `deferred*` and `reached*` fields come with `--defer-memory-errors` |
 | `blocked`, `blocked_at` | for a blocked run, the id of the blocking `sea.assume` or `sea.unreachable` (the number of its `fuzz.assume` line in `--fuzz-sites`) and its location; join on the id, not on the location, which inlined code can share between several operations and which may carry `inlined-at=` |
 | `new` | what no earlier request reached: `blocks` (a block's position in the program body; the entry is 0), `edges` (`[from, to]`; from `-1` is the entry of the run), `assumes` (`sea.assume` ids that held) |
 | `coverage` | the totals over all requests so far, as in `fuzz.coverage`; `assumes` and `assumes_total` count `sea.assume` ops only, as `assumes=` of `fuzz.sites` |

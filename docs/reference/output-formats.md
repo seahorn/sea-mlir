@@ -296,7 +296,8 @@ at=<where> [site=<k>]` line per target, then `reach.programs: <n> dir=<dir>`. `s
 The lines of `sea-run`: `program:`, `nondet:` and `memread:` (with an
 `origin`: `input`, `zero` or `random`), `value:` (with `--trace`), the
 `print` lines, `status:`, `at:`, `assert-at:`, `assert-op:`,
-`assert-path:`, `box-all-false: index=(<k>[, <k>]) op=<where>` (an
+`assert-ctx: [<i>,<j>]` (an `assert-failed` run in a loop), `assert-path:`,
+`box-all-false: index=(<k>[, <k>]) op=<where>` (an
 `assert-failed` run in which a `sea.box.all` was false: the first such op
 and its first false index, [sea.box.all](../design/BoxAll.md)),
 `reached:` (for a `memory-error`), `message:` (for an
@@ -355,7 +356,9 @@ Otherwise:
   the next object).
 
 It is off by default. It runs only on `sat`, costs one interpreter run, and
-adds the `replay.original:` line. Without a lowering (`--lower` or
+adds the `replay.original:` line, and, when its failing assert ran in a
+loop, a line `replay.original: assert-ctx: [<i>,<j>]` (jsonl `assert_ctx` of
+the `replay-original` record). Without a lowering (`--lower` or
 `--sink-assumes`) it prints `replay.original: skipped (...)`, and the same
 for the check jobs (`--check-align`, `--check-ptr-index`,
 `--ptr-companion=check`), whose assertions are not the program's.
@@ -442,6 +445,14 @@ After `replay: assert-failed` (`sea-vc`) or `status: assert-failed`
 - `assert-op` is the failing `sea.assert`. When `sea-merge-asserts` (part
   of `--lower`) merged several asserts into one, it is the original assert
   that failed, and `at:` shows that assert's whole MLIR location.
+- `assert-ctx` (only when not empty) is the loop context of the failing
+  assert, written as `ctx=` of a nondet: `[3,0]` is iteration 3 of the
+  outer loop and iteration 0 of the inner loop, outermost first. It covers
+  CFG loops (the iterations of the interpreter's loop forest) and
+  `sea.loop`. A run outside loops prints no line. The replay of a lowered
+  program is loop-free, so `sea-vc` gives the context with
+  `--replay-original`: `replay.original: assert-ctx` is the context of the
+  failing assert in the original program, which still has its loops.
 - `assert-at` is where the failing condition is computed: the op that
   defines it, or, for a chain of `sea.and`, the first false conjunct. For
   a constant or block-argument condition (SeaHorn merges its checks into
@@ -605,7 +616,7 @@ The record kinds of `sea-vc`:
 | `no-clobber-violated` | `loc` (a load or a memmove) |
 | `ptrint` | `status` (`violated` or `unstored`), `at`, `addr`, [`obj`, `off`], `bits`, [`stored`] |
 | `ptrint-replay` | `loads`, `holds`, `violated`, `unstored` |
-| `replay-original` | `status`, `at`, `match`, `nondets`, `cells`, `defaulted`, `unmapped`, [`earlier_version_loads`], [`earlier_version_memmoves`], [`earlier_version_is_modified`], [`expected`, `got`, `message`] (not a match); skipped: `status` `skipped`, `reason` |
+| `replay-original` | `status`, `at`, `match`, `nondets`, `cells`, `defaulted`, `unmapped`, [`earlier_version_loads`], [`earlier_version_memmoves`], [`earlier_version_is_modified`], [`assert_ctx`], [`expected`, `got`, `message`] (not a match); skipped: `status` `skipped`, `reason` |
 | `smt2` | the query (with `--smt2`) |
 | `split-part-start` | `part` (`--split*`: the part's own records follow) |
 | `split-part` | `part`, `choice`, `result`, `vc_time`, `solve_time`, `dag`, `alias_open`, `alias_open_pairs`, `alias_open_memop`, `rows`, `ack_reads`, `ack_pairs`, `ack_constraints`, `check` |

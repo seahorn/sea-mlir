@@ -11,6 +11,14 @@
   the WTO of the inlined clone, as the JSON form does). Diagnostics and the
   postcondition name `sea-dump-loops`.
 
+### Interpreter (`sea-run`)
+- `sea-run` prints `assert-ctx: [i,j]` for an `assert-failed` run inside a
+  loop (CFG loop or `sea.loop`): the iteration context of the failing
+  assert, as `ctx=` of a nondet read (jsonl `assert_ctx`); it survives
+  `sea-merge-asserts`. `sea-vc --replay-original` prints
+  `replay.original: assert-ctx:` for the original program's run, since the
+  lowered unrolled program has no contexts. No line outside loops.
+
 ### Fixes
 - `sea-run`: a site, context and cell given twice in one `--input-file`
   (hand-written lines), or in both `--input-file` and `--input`, is also an

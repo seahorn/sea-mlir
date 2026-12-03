@@ -4474,6 +4474,9 @@ OUTPUT (stdout, `key: value` lines):
                                   `replay.original: expected: <loc>
                                   [assert=<id>]`, `got:`, `message:` lines
                                   follow)
+  replay.original: assert-ctx: [i,j]   (the original's failing assert ran in
+                                  a loop: its iteration context, outermost
+                                  loop first; no line outside loops)
   replay.original: skipped (<reason>)   (no lowering ran, a check job, or
                                   --ptr-companion=check)
   assume.ptrint-provenance: select=<n> mask=<n>   (--ptr-int-idiom: the
@@ -5382,7 +5385,7 @@ Kinds and fields:
   replay-original  (--replay-original) status, at, match, nondets, cells,
                 defaulted, unmapped, [box_all_false],
                 [earlier_version_loads], [earlier_version_memmoves],
-                [earlier_version_is_modified], [expected,
+                [earlier_version_is_modified], [assert_ctx], [expected,
                 got, message] (not a match); skipped: status `skipped`,
                 reason; one record for the `replay.original:` lines
   smt2          (--smt2) the query in text (its header, the query, its
@@ -7446,6 +7449,15 @@ int main(int argc, char **argv) {
            << o.run.earlierVersionIsModified.size();
         rec.num("earlier_version_is_modified",
                 o.run.earlierVersionIsModified.size());
+      }
+      // the context of the original's failing assert: the lowered
+      // program has none (an unrolled copy's block context does not
+      // survive the lowering)
+      if (o.run.status == sea::RunStatus::AssertFailed &&
+          !o.run.assertCtx.empty()) {
+        std::string c = sea::ctxText(o.run.assertCtx);
+        os << "\nreplay.original: assert-ctx: " << c;
+        rec.str("assert_ctx", c);
       }
       if (!match) {
         auto withId = [&](std::optional<Location> l,
@@ -10835,6 +10847,8 @@ int main(int argc, char **argv) {
           os << "\n" << StringRef(ctx).drop_back();
         if (replay.run.assertLoc)
           sea::addLocFields(rec, "op", *replay.run.assertLoc);
+        if (!replay.run.assertCtx.empty())
+          rec.str("assert_ctx", sea::ctxText(replay.run.assertCtx));
         sea::addPathFields(rec, replay.run.branchPath);
       }
       if (!replay.run.message.empty()) {

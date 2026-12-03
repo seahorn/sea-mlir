@@ -102,6 +102,8 @@ chosen:
 - `assert-op` is the `sea.assert` in the MLIR file, and `at` is its whole
   MLIR location. When `--lower` merged several asserts into one, both name
   the original assert that failed.
+- `assert-ctx` appears when the failing assert ran in a loop: the
+  iteration context, outermost loop first (`[3,0]`).
 - `assert-path` lists up to five source locations of the branches the run
   took on its way to the failure, most recent first. A branch without a
   source location is shown at its condition's location, or left out.
