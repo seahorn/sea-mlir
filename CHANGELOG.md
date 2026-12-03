@@ -20,6 +20,9 @@
   lowered unrolled program has no contexts. No line outside loops.
 
 ### Fixes
+- `sea-merge-asserts` refuses a program with a `sea.loop`
+  (`merge-asserts.loop-op`, inline it first with `sea-inline-loops`); it
+  produced invalid IR (a branch to a block of another region).
 - `sea-run`: a site, context and cell given twice in one `--input-file`
   (hand-written lines), or in both `--input-file` and `--input`, is also an
   `interp.input-duplicate` error; the records of a saved run are exempt.

@@ -1,18 +1,21 @@
 // RUN: not sea-opt --sea-lcssa %s 2>&1 | FileCheck %s --check-prefix=LCSSA
 // RUN: not sea-opt --sea-split-critical-edges %s 2>&1 | FileCheck %s --check-prefix=SCE
 // RUN: not sea-opt --sea-prune-edges %s 2>&1 | FileCheck %s --check-prefix=PRUNE
+// RUN: not sea-opt --sea-merge-asserts %s 2>&1 | FileCheck %s --check-prefix=MERGE
 // RUN: not sea-opt --sea-unroll=bound=3 %s 2>&1 | FileCheck %s --check-prefix=UNROLL
 // RUN: sea-opt --sea-inline-loops --sea-lcssa %s | FileCheck %s --check-prefix=INLINED
 
 // Passes that rewrite CFG edges refuse a sea.loop, whose exit edges take
 // no operands (docs/design/PureLoops.md): sea-lcssa when a value would
 // leave a CFG loop on such an edge (here %i, used after the loop),
-// sea-split-critical-edges and sea-prune-edges always; sea-unroll refuses
-// any sea.loop (a loop's copies would need contexts on its body sites).
+// sea-split-critical-edges, sea-prune-edges and sea-merge-asserts always
+// (the landing and exit blocks would be branch targets inside the body);
+// sea-unroll refuses any sea.loop (a loop's copies would need contexts on its body sites).
 // After sea-inline-loops they run as on any CFG.
 // LCSSA: lcssa.loop-exit
 // SCE: split-critical-edges.loop-op
 // PRUNE: prune-edges.loop-op
+// MERGE: merge-asserts.loop-op
 // UNROLL: unroll.loop-op
 // INLINED-NOT: sea.loop
 // INLINED: sea.halt

@@ -33,8 +33,9 @@
 // of its failure (kAssertFailMarker; inert, a print).
 //
 // Contract.
-//   Accepts: a program with any asserts and halts (loops are fine: the
-//     pass is structural).
+//   Accepts: a program with any asserts and halts (CFG loops are fine: the
+//     pass is structural). A sea.loop is refused (merge-asserts.loop-op):
+//     sea-inline-loops first.
 //   Reports: every assert of constant 0 (warning fold.assert-false) but
 //     the error-location marker of SeaHorn's error slice (the only assert,
 //     right before a sea.halt, print ops aside, with no source position:
@@ -93,6 +94,15 @@ public:
 
 void MergeAssertsPass::runOnOperation() {
   ProgramOp program = getOperation();
+  // the landing blocks and the exit block would be branch targets inside
+  // a sea.loop body: sea-inline-loops first
+  if (Operation *loop = findLoopOp(program)) {
+    diag::error("merge-asserts.loop-op",
+                "sea.loop: inline it first (sea-inline-loops; "
+                "docs/design/PureLoops.md)",
+                loop->getLoc());
+    return signalPassFailure();
+  }
   SmallVector<AssertOp> asserts;
   SmallVector<HaltOp> halts;
   program.walk([&](AssertOp a) { asserts.push_back(a); });
