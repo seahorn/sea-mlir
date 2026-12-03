@@ -47,6 +47,7 @@
 #include "sea/Transforms/InlineLoops.h"
 #include "sea/Analysis/Wto.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Interp/Fuzz.h"
 #include "sea/Interp/Interpreter.h"
 #include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/Unroll.h"
@@ -55,10 +56,15 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -298,6 +304,7 @@ struct Run {
   std::string status;
   std::vector<std::string> prints;
   std::vector<std::string> reads;
+  std::vector<std::string> keys; ///< reads as sea-run --input-file lines
   unsigned maxDepth = 0;
   int64_t maxIndex = 0; ///< a sea.loop index (context entries after the first)
   int64_t maxCfgIndex = 0; ///< the CFG loop's index (the first entry)
@@ -329,6 +336,9 @@ Run run(sea::ProgramOp p, uint64_t seed) {
   for (const sea::NondetRead &rd : r.reads) {
     out.reads.push_back(std::to_string(rd.site) + "@" + sea::ctxText(rd.ctx) +
                         "=" + llvm::toString(rd.value, 10, false));
+
+    out.keys.push_back(std::to_string(rd.site) + "@" + sea::ctxText(rd.ctx) +
+                       "=" + llvm::toString(rd.value, 10, false));
     note(rd.ctx);
   }
   for (const sea::CellRead &cr : r.cellReads) {
@@ -336,6 +346,10 @@ Run run(sea::ProgramOp p, uint64_t seed) {
                         sea::ctxText(cr.ctx) + "@" +
                         llvm::toString(cr.addr, 10, false) + "=" +
                         llvm::toString(cr.value, 10, false));
+    out.keys.push_back(std::to_string(sea::memSiteOf(cr.siteOp)) + "@" +
+                       sea::ctxText(cr.ctx) + "@" +
+                       llvm::toString(cr.addr, 10, false) + "=" +
+                       llvm::toString(cr.value, 10, false));
     if (isa<sea::MemHavocOp>(cr.siteOp) && !cr.ctx.empty())
       out.havocRead = true;
   }
@@ -351,13 +365,94 @@ std::string show(const Run &r) {
   return s;
 }
 
+/// The run of `p` on the keys the hash run read, parsed back from the text
+/// of the dumped input file (the --input-file syntax of sea-run).
+Run runOnFile(sea::ProgramOp p, const std::string &inputText) {
+  sea::CorpusEntryText e;
+  std::string err;
+  sea::InputSource src;
+  if (failed(sea::parseCorpusText(inputText, e, err))) {
+    CHECK(false, "dumped input does not parse: " << err);
+    return {};
+  }
+  sea::addAssignments(src, e.assignments);
+  sea::RunOptions o;
+  o.maxSteps = 100000;
+  sea::RunResult r = sea::interpret(p, src, o);
+  Run out;
+  out.status = sea::stringifyRunStatus(r.status).str();
+  for (const sea::PrintRecord &pr : r.prints)
+    out.prints.push_back(pr.text);
+  for (const sea::NondetRead &rd : r.reads)
+    out.reads.push_back(std::to_string(rd.site) + "@" + sea::ctxText(rd.ctx) +
+                        "=" + llvm::toString(rd.value, 10, false));
+  for (const sea::CellRead &cr : r.cellReads)
+    out.reads.push_back("m" + std::to_string(sea::memSiteOf(cr.siteOp)) + "@" +
+                        sea::ctxText(cr.ctx) + "@" +
+                        llvm::toString(cr.addr, 10, false) + "=" +
+                        llvm::toString(cr.value, 10, false));
+  return out;
+}
+
+/// Writes `text` to `dir/name`.
+void writeFile(const std::string &dir, const std::string &name,
+               const std::string &text) {
+  std::error_code ec;
+  llvm::raw_fd_ostream os(dir + "/" + name, ec);
+  CHECK(!ec, "cannot write " << dir << "/" << name);
+  if (!ec)
+    os << text;
+}
+
+/// The --dump files of one input of seed n, and the round trip check: the
+/// program on the written input file runs as on the hash source.
+void dumpInput(const std::string &dir, unsigned seed, unsigned in,
+               sea::ProgramOp p, const Run &a) {
+  std::string input =
+      "# seed " + std::to_string(seed) + " input " + std::to_string(in) + "\n";
+  std::set<std::string> seen;
+  for (const std::string &k : a.keys)
+    if (seen.insert(k).second)
+      input += k + "\n";
+  std::string expect = "status: " + a.status + "\n";
+  for (const std::string &s : a.prints)
+    expect += "print: " + s + "\n";
+  for (const std::string &s : a.reads)
+    expect += "read: " + s + "\n";
+  std::string stem = "seed-" + std::to_string(seed);
+  writeFile(dir, stem + ".input-" + std::to_string(in) + ".txt", input);
+  writeFile(dir, stem + ".expect-" + std::to_string(in) + ".txt", expect);
+  Run f = runOnFile(p, input);
+  CHECK(a == f, "seed " << seed << " input " << in
+                        << ": the dumped input gives another run\n--- hash\n"
+                        << show(a) << "--- input file\n"
+                        << show(f));
+}
+
 sea::ProgramOp programOf(ModuleOp m) {
   return *m.getOps<sea::ProgramOp>().begin();
 }
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  llvm::cl::opt<std::string> dump(
+      "dump",
+      llvm::cl::desc("write each program, its inputs and expected "
+                     "results to this directory"),
+      llvm::cl::value_desc("dir"));
+  llvm::cl::list<unsigned> only(
+      "seeds", llvm::cl::CommaSeparated,
+      llvm::cl::desc("run these seeds only (default: all; the coverage "
+                     "checks are skipped)"));
+  llvm::cl::ParseCommandLineOptions(argc, argv, "sea.loop random oracle\n");
+  if (!dump.empty()) {
+    std::error_code ec = llvm::sys::fs::create_directories(dump);
+    if (ec) {
+      llvm::errs() << "cannot create " << dump << ": " << ec.message() << "\n";
+      return 2;
+    }
+  }
   MLIRContext ctx;
   ctx.loadDialect<sea::SeaDialect>();
   ctx.printOpOnDiagnostic(true);
@@ -367,6 +462,8 @@ int main() {
            depth3 = 0, index2 = 0, cfgIndex1 = 0, havocReads = 0, edges = 0,
            nested = 0;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
+    if (!only.empty() && !llvm::is_contained(only, seed))
+      continue;
     std::string text = Gen(seed).program();
     OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
     CHECK(orig && succeeded(verify(*orig)),
@@ -375,6 +472,8 @@ int main() {
     if (!orig)
       continue;
     sea::ProgramOp p = programOf(*orig);
+    if (!dump.empty())
+      writeFile(dump, "seed-" + std::to_string(seed) + ".mlir", text);
     unsigned loops = 0;
     p.walk([&](sea::LoopOp) { ++loops; });
     nested += loops > 1;
@@ -400,6 +499,8 @@ int main() {
       uint64_t s = seed * 1000 + in;
       Run a = run(p, s), b = run(q, s), c = run(u, s);
       ++runs;
+      if (!dump.empty())
+        dumpInput(dump, seed, in, p, a);
       CHECK(a == b, "seed " << seed << " input " << in
                             << ": sea.loop vs inlined differ\n--- sea.loop\n"
                             << show(a) << "--- inlined\n"
@@ -431,12 +532,14 @@ int main() {
                << "\nruns-cfg-index1: " << cfgIndex1
                << "\nruns-havoc-read: " << havocReads
                << "\nruns-one-edge-memory: " << edges << "\n";
-  CHECK(nested > 0, "no nested loops");
-  CHECK(assertFailed > 0 && blocked > 0 && halted > 0 && brkHalts > 0,
-        "coverage of the outcomes");
-  CHECK(depth3 > 0 && index2 > 0 && cfgIndex1 > 0 && havocReads > 0 &&
-            edges > 0,
-        "coverage of contexts and paths");
+  if (only.empty()) {
+    CHECK(nested > 0, "no nested loops");
+    CHECK(assertFailed > 0 && blocked > 0 && halted > 0 && brkHalts > 0,
+          "coverage of the outcomes");
+    CHECK(depth3 > 0 && index2 > 0 && cfgIndex1 > 0 && havocReads > 0 &&
+              edges > 0,
+          "coverage of contexts and paths");
+  }
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }

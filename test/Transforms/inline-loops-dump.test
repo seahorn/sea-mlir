@@ -1,0 +1,34 @@
+sea-inline-loops-test --dump writes each random program, the keys one run
+read (sea-run --input-file syntax) and the expected status and prints. The
+dumped input, given to sea-run, gives the dumped status and prints: a
+halted run (seed 3), an assert failure (seed 0) and an assume block (seed
+100). The test also checks, for these seeds, that the program on the
+written input file runs as on the hash source (failures: 0).
+
+RUN: rm -rf %t && mkdir -p %t
+RUN: sea-inline-loops-test --seeds=0,3,100 --dump %t | FileCheck %s
+CHECK: failures: 0
+
+RUN: sea-run %t/seed-3.mlir --input-file=%t/seed-3.input-0.txt > %t/got-3.txt || true
+RUN: grep -E '^(status|print):' %t/got-3.txt | sort > %t/got-3.sel
+RUN: grep -E '^(status|print):' %t/seed-3.expect-0.txt | sort > %t/want-3.sel
+RUN: diff %t/got-3.sel %t/want-3.sel
+RUN: FileCheck %s --check-prefix=HALT --input-file=%t/want-3.sel
+HALT: status: halted
+
+RUN: sea-run %t/seed-0.mlir --input-file=%t/seed-0.input-1.txt > %t/got-0.txt || true
+RUN: grep -E '^(status|print):' %t/got-0.txt | sort > %t/got-0.sel
+RUN: grep -E '^(status|print):' %t/seed-0.expect-1.txt | sort > %t/want-0.sel
+RUN: diff %t/got-0.sel %t/want-0.sel
+RUN: FileCheck %s --check-prefix=ASSERT --input-file=%t/want-0.sel
+ASSERT: status: assert-failed
+
+RUN: sea-run %t/seed-100.mlir --input-file=%t/seed-100.input-6.txt > %t/got-100.txt || true
+RUN: grep -E '^(status|print):' %t/got-100.txt | sort > %t/got-100.sel
+RUN: grep -E '^(status|print):' %t/seed-100.expect-6.txt | sort > %t/want-100.sel
+RUN: diff %t/got-100.sel %t/want-100.sel
+RUN: FileCheck %s --check-prefix=BLOCK --input-file=%t/want-100.sel
+BLOCK: status: assume-blocked
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
