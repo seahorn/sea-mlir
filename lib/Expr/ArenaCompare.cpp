@@ -197,7 +197,8 @@ bool parseLogDumps(llvm::StringRef list, LogFiles &f) {
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
               const LogFiles &files, rw::Policy policy, bool checkGain,
               const rw::SchedTuning &tune, SizeHint hint,
-              const std::vector<std::string> &options) {
+              const std::vector<std::string> &options,
+              const RootElimOptions *rootElim) {
   const rw::RuleSet &rules = rw::rulesFor(policy);
   const std::string &logPrefix = files.prefix;
   std::string logText;
@@ -261,20 +262,39 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
     }
     r.before = rw::coneCounters(A);
     t.restart();
-    std::unique_ptr<rw::Scheduler> sched = rw::makeScheduler(policy, tune.ties);
-    rw::Rewriter R(A, rules, *sched);
-    R.setCheckGain(checkGain);
-    R.setRevisit(tune.revisit);
-    R.setFanoutRevisit(tune.fanoutRevisit);
-    R.setLookahead(tune.lookahead);
-    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
-    for (const std::string &o : options)
-      R.machine().setOption(o, true);
-    R.setFireLimit(100 * uint64_t(A.size()) + 1000000);
-    R.run();
-    r.rewriteSeconds = t.seconds();
-    r.stats = R.stats();
+    // the size rules, to their normal form
+    auto sizePhase = [&]() {
+      std::unique_ptr<rw::Scheduler> sched =
+          rw::makeScheduler(policy, tune.ties);
+      rw::Rewriter R(A, rules, *sched);
+      R.setCheckGain(checkGain);
+      R.setRevisit(tune.revisit);
+      R.setFanoutRevisit(tune.fanoutRevisit);
+      R.setLookahead(tune.lookahead);
+      R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+      for (const std::string &o : options)
+        R.machine().setOption(o, true);
+      R.setFireLimit(100 * uint64_t(A.size()) + 1000000);
+      R.run();
+      return R.stats();
+    };
+    r.stats = sizePhase();
     r.after = rw::coneCounters(A);
+    if (rootElim) {
+      // rounds of root elimination, each followed by the size rules; a
+      // round that substitutes nothing ends the loop
+      r.rootElim = true;
+      r.afterSize = r.after;
+      llvm::DenseSet<uint32_t> eliminated;
+      for (unsigned i = 0; i < rootElim->rounds; ++i) {
+        if (!rootElimRound(A, *rootElim, r.rootElimStats, eliminated))
+          break;
+        r.rootElimSizeFired += sizePhase().fired;
+        ++r.rootElimPhases;
+      }
+      r.after = rw::coneCounters(A);
+    }
+    r.rewriteSeconds = t.seconds();
     t.restart();
     r.out = B.exportRoots().front();
     r.exportSeconds = t.seconds();

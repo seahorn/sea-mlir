@@ -1,0 +1,105 @@
+// Root elimination after the size rules (docs/design/Arena.md, "Root
+// elimination"; sea-terms --rewrite-root-elim). A root conjunct that
+// defines x lets x become its value in the other conjuncts; the definition
+// stays. Each substitution is one e step of class subst, checked by
+// %arena_certify (both checkers with the feature arena-lean).
+// Fires: constants, a literal and a negated literal (always); x = y and
+// x = t when the substitution merges nodes (gain > 0). Does not fire: x in
+// t; x = t with t shared and nothing merged (gain 0 < 1, the untuned
+// --root-elim-min-gain; with 0 it fires); without the flag.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// constants and literals: x := 5, p := true, q := false
+RUN: sea-terms %t/in/const.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/c --out-smt2=%t/c.smt2 | FileCheck %s --check-prefix=CONST
+CONST: rewrite.root-elim: rounds=1 fired=3 const=1 lit=2 const-term=0 atom=0 term=0
+RUN: tr -s ' \n' ' ' < %t/c.smt2 | FileCheck %s --check-prefix=COUT
+COUT: (assert (and p (not q) (or (bvult z y) (bvult y z)) (= x #x05) (bvult (bvadd y #x05) z)))
+RUN: grep -c '"class":"subst"' %t/c.log | FileCheck %s --check-prefix=STEPS3
+STEPS3: 3
+RUN: %arena_certify %t/c.log --input %t/c.in.terms --output %t/c.out.terms --rules %t/c.rules.json | FileCheck %s --check-prefix=CHK
+CHK: verdict: ok
+RUN: sea-terms %t/in/const.smt2 --solve=z3 | grep '^result:' > %t/v0
+RUN: sea-terms %t/c.smt2 --solve=z3 | grep '^result:' > %t/v1
+RUN: diff %t/v0 %t/v1
+
+// x = y: the atom with fewer uses (y) goes; y * 3 and x * 3 merge
+RUN: sea-terms %t/in/merge.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/m --out-smt2=%t/m.smt2 | FileCheck %s --check-prefix=MERGE
+MERGE: rewrite.root-elim: rounds=1 fired=1 {{.*}} atom=1 term=0
+RUN: tr -s ' \n' ' ' < %t/m.smt2 | FileCheck %s --check-prefix=MOUT
+MOUT: (assert (and (= x y) (bvult x z) (bvult (bvmul x #x03) z) (bvult (bvmul x #x03) (bvadd x z))))
+RUN: %arena_certify %t/m.log --input %t/m.in.terms --output %t/m.out.terms --rules %t/m.rules.json | FileCheck %s --check-prefix=CHK
+
+// x = t with t shared: fires when the rebuilt use merges with t's other user
+RUN: sea-terms %t/in/sharedmerge.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/sm --out-smt2=%t/sm.smt2 | FileCheck %s --check-prefix=SM
+SM: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
+RUN: tr -s ' \n' ' ' < %t/sm.smt2 | FileCheck %s --check-prefix=SMOUT
+SMOUT: (assert (and (= x (bvmul a b)) (bvult (bvmul a b) c)))
+RUN: %arena_certify %t/sm.log --input %t/sm.in.terms --output %t/sm.out.terms --rules %t/sm.rules.json | FileCheck %s --check-prefix=CHK
+
+// not fired: x occurs in t
+RUN: sea-terms %t/in/occurs.smt2 --rewrite=dag --rewrite-root-elim | FileCheck %s --check-prefix=OCC
+OCC: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-occurs=1
+
+// not fired: t shared, nothing merges (gain 0); fired with min gain 0
+RUN: sea-terms %t/in/shared.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/s --out-smt2=%t/s.smt2 | FileCheck %s --check-prefix=SH
+SH: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-gain=1
+RUN: not grep -q '"class":"subst"' %t/s.log
+RUN: tr -s ' \n' ' ' < %t/s.smt2 | FileCheck %s --check-prefix=SHOUT
+SHOUT: (bvslt x c)
+RUN: sea-terms %t/in/shared.smt2 --rewrite=dag --rewrite-root-elim --root-elim-min-gain=0 --arena-log=%t/s0 --out-smt2=%t/s0.smt2 | FileCheck %s --check-prefix=SH0
+SH0: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
+RUN: tr -s ' \n' ' ' < %t/s0.smt2 | FileCheck %s --check-prefix=SH0OUT
+SH0OUT: (bvslt (bvmul a b) c)
+RUN: %arena_certify %t/s0.log --input %t/s0.in.terms --output %t/s0.out.terms --rules %t/s0.rules.json | FileCheck %s --check-prefix=CHK
+
+// off by default; the options need the flag
+RUN: sea-terms %t/in/const.smt2 --rewrite=dag | FileCheck %s --check-prefix=OFF
+OFF-NOT: rewrite.root-elim
+RUN: not sea-terms %t/in/const.smt2 --rewrite=dag --root-elim-rounds=2 2>&1 | FileCheck %s --check-prefix=USE
+USE: --root-elim-* need --rewrite-root-elim [terms.usage]
+
+//--- const.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(declare-const p Bool)
+(declare-const q Bool)
+(assert (= x #x05))
+(assert (bvult (bvadd x y) z))
+(assert p)
+(assert (not q))
+(assert (or (and p (bvult y z)) q (bvult z y)))
+//--- merge.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= x y))
+(assert (bvult x z))
+(assert (bvult (bvmul y #x03) z))
+(assert (bvult (bvmul x #x03) (bvadd y z)))
+//--- occurs.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= x (bvmul x y)))
+(assert (bvult x z))
+//--- shared.smt2
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const x (_ BitVec 8))
+(assert (= x (bvmul a b)))
+(assert (bvult (bvmul a b) c))
+(assert (bvslt x c))
+//--- sharedmerge.smt2
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const x (_ BitVec 8))
+(assert (= x (bvmul a b)))
+(assert (bvult (bvmul a b) c))
+(assert (bvult x c))
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

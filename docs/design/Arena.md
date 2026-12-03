@@ -3858,3 +3858,137 @@ canonical hash to pin a theorem to a program). Not built.
   `LinearForms`, and the pointer views.
 - The obligations run in lit at widths 1-3 on six rules; the full set at
   all widths is a gate (docs/agents/gates.md, "arena obligations").
+
+## Root elimination
+
+Code: `include/sea/Expr/Arena/RootElim.hh`, `lib/Expr/ArenaRootElim.cpp`,
+`runArena`'s `rootElim` (`ArenaCompare.hh`). Front end: `sea-terms
+--rewrite=dag --rewrite-root-elim` (off by default) and the
+`--root-elim-*` options. Test: `test/Expr/arena-root-elim.test`.
+
+A costed, DAG-aware replacement for the root-level passes of a solver
+preamble (z3's `propagate-values` and `solve-eqs`): a root conjunct that
+defines a term lets the term's other occurrences become its value. Unlike
+those passes it keeps the defining conjunct, so the output is equivalent
+to the input, not only equisatisfiable (a definition `x = t` can itself be
+unsat when neither side is free; FoldTopEqs.md keeps its facts for the
+same reason). It is generic: it reads no sea-vc structure, so it applies to
+queries of any producer.
+
+### Candidates
+
+The root is one conjunction `and(c_1..c_n)` (sea-terms rewrites the
+conjunction of a file's roots as one root). A conjunct c_k defines x := t
+when it is:
+
+| conjunct | x := t | kind |
+|---|---|---|
+| `x = c`, `c = x`, `iff` alike; x an atom, c a numeral, `true` or `false` | x := c | const |
+| `x` (a Boolean atom), `not x` | x := true, x := false | lit |
+| `T = c`, `not T`, any other Boolean conjunct T (not `=`, `iff`, `not`, `distinct`) | T := c, T := false, T := true | const-term |
+| `x = y`, both atoms | the one with fewer uses := the other | atom |
+| `x = t`, `t = x`, x an atom, t not a constant | x := t | term |
+
+These are the pairs the `subst` class takes from a conjunct ((p, q) of `=`
+/ `iff`, (l, false) of `not l`, (c, true) of another conjunct), so every
+substitution is one checked step. const-term (non-atomic x) is
+`--root-elim-const-terms` (on). `x = y` eliminates the atom with fewer
+uses (fewer nodes to rebuild); a tie keeps the one first in the term
+order. A non-atomic term defined by a non-constant (`T = t`) is not a
+candidate (open).
+
+A candidate needs x to occur in another conjunct, and x must not occur in
+t (`skip-occurs`). x occurs in t exactly when t is an ancestor of x, which
+the step computes anyway (below).
+
+### The step
+
+For x := t at conjunct k: mark the ancestors of x (its users,
+transitively, through the use lists), rebuild every marked node below the
+root except through conjunct k, over the rebuilt arguments, with x
+replaced by t (`mkShared`: a rebuilt node that exists is reused), and
+make the new root `and` with c_k at position k. Then `replace(old root,
+new root)` as one e step of class `subst`, `adv [k]`, labels
+`root-elim.<kind>`, and `collect` of the old root. The step is a pure
+substitution: no folding inside it. The size rules fold what it exposes,
+in the size phase after the round.
+
+The rebuild runs in a speculation. Its gain decides (below); a rejected
+candidate leaves no trace (no node, no step).
+
+Work per step: the ancestors of x. On the ss0 half of the corpus the
+ancestors of the substituted constants sum to about the size of the DAG
+(0.94x, at most 5.4x on one query), so one step per definition is
+affordable; a class with several hypotheses per step would cut the log,
+not needed here.
+
+### Cost
+
+The gain of a step is adderCost (the size rules' node cost) of the nodes
+it frees minus that of the nodes it makes:
+
+- freed: every rebuilt ancestor (all die: none is in c_k's cone except c_k,
+  since t does not contain x), c_k excluded;
+- made: the new nodes of the rebuild (a node `mkShared` found is free).
+  A new node is free also when the size rules will fold it: every argument
+  a constant (or such a node), `=` / `iff` of one node, `or` with `true`,
+  `and` with `false`, `=>` from `false` or to `true`; an `ite` with a
+  constant condition goes too. The same test on the old ancestors: a fold
+  that was possible before the step is not its gain.
+
+Why this cost and not a size bound: the rebuild makes at most one node
+per ancestor and the old ancestors die, so a substitution at the root
+never grows the DAG and never reduces sharing (a shared ancestor is
+rebuilt once). The gain is 0 unless nodes merge or fold. The trade of
+sharing for constants (a numeral that specializes a shared node) appears
+only when a substitution applies to some of a node's users, as a
+contextual rule under a guard would, not at the root.
+
+Policy (the numbers untuned, each an option):
+
+- const, lit, const-term fire whenever x occurs in another conjunct, also
+  at gain 0: a constant shrinks the circuit a bit-blaster makes even when
+  the DAG keeps its size (word-level gain 0, bit-level gain from constant
+  propagation). `--root-elim-const-costed` costs them like the others.
+- atom and term fire at gain >= `--root-elim-min-gain` (1): only when
+  something merges or folds. A substitution of gain 0 moves uses from x to
+  t and changes nothing a size count sees (`skip-gain`).
+- term: `--root-elim-max-def-nodes` bounds t's cone (default 0, no bound:
+  the gain already bounds the DAG; the bound is for consumers that expand
+  terms).
+
+The gain is an estimate: values other than `true` / `false` are not
+computed (so `and(c, ...)` with a folded c is not seen), and what other
+rules make of the result (a cancellation such as `(y + 1) - y`) is not
+seen. Such a substitution is skipped at gain 0.
+
+### Orientation, cycles, order
+
+- Orientation: a constant side is t; an atom side is x; two atoms by uses.
+- No cycles: x does not occur in t. A non-constant definition eliminates x
+  for the rest of the run, and a later x = t whose x or t holds an
+  eliminated atom is skipped (`skip-eliminated`), so a definition is never
+  read back the other way. After x := t, x occurs only in c_k.
+- Order in a round: const, then lit, then const-term, then atom, then
+  term; within a kind by conjunct position. Positions are stable within a
+  round (a step keeps the root's arity), and each step re-reads its
+  conjunct from the current root (an earlier step may have rewritten it).
+
+### Rounds and the other phases
+
+`runArena`: the size phase (the policy's rules, as without the flag),
+then rounds of root elimination, each followed by a fresh size phase on
+the same arena and log; a round that substitutes nothing ends the loop;
+at most `--root-elim-rounds` (32) rounds. The size phase folds what a
+round exposed: new constant conjuncts (`and` flattened into the root,
+`x = 5 + 3` folded) are the next round's definitions. Literals cascade
+through guards: on the corpus, root elimination converged in at most 24
+rounds; with a bound of 8, 32 of the 311 queries stopped at the bound.
+
+The size rules never undo a substitution (no rule replaces a constant by
+a term). The bit-blast rule set (a phase after the size rules on another
+line of work) would run after the last size phase of the loop: the size
+rules sort sums by the term order and would undo its chains.
+
+One log and one rule file for all phases: the subst steps have no rule
+program (`rid`), only the class.

@@ -15,6 +15,7 @@
 // name what the other one did not do.
 #include "sea/Expr/Arena/DagScheduler.hh"
 #include "sea/Expr/Arena/Machine.hh"
+#include "sea/Expr/Arena/RootElim.hh"
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/RewriteBench.hh"
 
@@ -35,6 +36,13 @@ struct ArenaRun {
   uint64_t arenaLive = 0;  ///< live nodes at the end
   uint64_t arenaEdges = 0; ///< edge slots at the end (killed nodes' included)
   rw::ConeCounters before, after; ///< the roots' cones at import and at end
+  /// with root elimination (runArena's rootElim): the cone after the first
+  /// size phase, its counters, the size phases after its rounds and their
+  /// firings
+  bool rootElim = false;
+  rw::ConeCounters afterSize;
+  RootElimStats rootElimStats;
+  uint64_t rootElimPhases = 0, rootElimSizeFired = 0;
 };
 
 /// The size of the Expr DAG an import reads, if the caller knows it: distinct
@@ -84,11 +92,14 @@ rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e);
 /// stderr). \p policy picks the scheduler and
 /// its rule set (DagScheduler.hh); \p checkGain: Rewriter::setCheckGain; \p
 /// tune: the revisit and tie switches; \p hint: the size of \p root's DAG;
-/// \p options: the machine options (Machine::setOption, e.g. "congruence").
+/// \p options: the machine options (Machine::setOption, e.g. "congruence");
+/// \p rootElim (if given): after the size rules, rounds of root elimination
+/// (RootElim.hh), each followed by the size rules again, in one log.
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
               const LogFiles &log = {}, rw::Policy policy = rw::Policy::Port,
               bool checkGain = false, const rw::SchedTuning &tune = {},
-              SizeHint hint = {}, const std::vector<std::string> &options = {});
+              SizeHint hint = {}, const std::vector<std::string> &options = {},
+              const RootElimOptions *rootElim = nullptr);
 /// The machine options that mirror \p opts (SeaM's cmp.congruence).
 std::vector<std::string> machineOptions(const SeaMOptions &opts);
 

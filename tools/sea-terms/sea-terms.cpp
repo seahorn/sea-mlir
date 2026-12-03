@@ -72,6 +72,45 @@ static cl::opt<std::string> rewritePolicy(
              "dag (docs/design/Arena.md); default: no rewrite"),
     cl::init(""));
 
+static cl::opt<bool> rewriteRootElim(
+    "rewrite-root-elim",
+    cl::desc("With --rewrite: after the size rules, rounds of root "
+             "elimination (substitute root definitions x = t into the other "
+             "conjuncts, keep the definition; docs/design/Arena.md, \"Root "
+             "elimination\"), each followed by the size rules; default off"),
+    cl::init(false));
+
+static cl::opt<unsigned> rootElimRounds(
+    "root-elim-rounds",
+    cl::desc("With --rewrite-root-elim: the most rounds (untuned; default "
+             "32)"),
+    cl::init(32));
+
+static cl::opt<int64_t> rootElimMinGain(
+    "root-elim-min-gain",
+    cl::desc("With --rewrite-root-elim: the least estimated gain (adder cost) "
+             "of an x = y or x = t substitution (untuned; default 1)"),
+    cl::init(1));
+
+static cl::opt<bool> rootElimConstCosted(
+    "root-elim-const-costed",
+    cl::desc("With --rewrite-root-elim: cost constant definitions too "
+             "(default off: they fire whenever x occurs elsewhere)"),
+    cl::init(false));
+
+static cl::opt<unsigned> rootElimMaxDef(
+    "root-elim-max-def-nodes",
+    cl::desc("With --rewrite-root-elim: the most nodes of t in x = t (0: no "
+             "bound; untuned; default 0)"),
+    cl::init(0));
+
+static cl::opt<bool> rootElimConstTerms(
+    "root-elim-const-terms",
+    cl::desc("With --rewrite-root-elim: also non-atomic terms with a "
+             "constant value (T = numeral, a Boolean conjunct, its "
+             "negation); default on"),
+    cl::init(true));
+
 static cl::opt<std::string> arenaLog(
     "arena-log",
     cl::desc("With --rewrite: write <prefix>.log, .rules.json, .in.terms and "
@@ -181,6 +220,14 @@ INPUT: positional file or - (stdin); --from=auto|terms|smt2 (auto: a term
 REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   roots (one root); --arena-log=<p> (with --arena-dumps, --arena-log-input-
   ref as in sea-rewrite-bench): <p>.log, .rules.json, .in.terms, .out.terms.
+  --rewrite-root-elim (off by default): after the size rules, rounds of
+  root elimination: a root conjunct x = t (t = x, iff, a literal) defines
+  x, and x becomes t in the other conjuncts (one subst step each; the
+  definition stays); constants always, x = y / x = t when the estimated
+  gain >= --root-elim-min-gain (1); each round is followed by the size
+  rules. --root-elim-rounds (32), --root-elim-const-costed,
+  --root-elim-max-def-nodes (0: none), --root-elim-const-terms (on).
+  Untuned numbers. One log and rule file for all phases.
   The outputs below are of the rewritten query. --certify[=auto|lean|
   python|both]: check the certificate just written with utils/arena-
   certify.py of this build's source tree (lean: the Lean checker, with
@@ -204,6 +251,11 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   tool.version: <v>
   input: <path> format=terms|smt2 roots=<n>
   rewrite: policy=<p> fired=<n> nodes-before=<n> nodes-after=<n>
+  rewrite.root-elim: rounds=<n> fired=<n> const=<n> lit=<n> const-term=<n>
+    atom=<n> term=<n> skip-occurs=<n> skip-gain=<n> skip-size=<n>
+    skip-eliminated=<n> made=<n> gain=<n> size-fired=<n> nodes-size=<n>
+                                    (--rewrite-root-elim; nodes-size: after
+                                    the first size phase)
   arena-log: <prefix> steps=<n>
   certify: ok|partial checker=lean|python|both   (--certify)
   out-terms: <path> nodes=<n> roots=<n>
@@ -361,6 +413,20 @@ int main(int argc, char **argv) {
                 "--arena-dumps: a list of terms and smt2, not '" + arenaDumps +
                     "'");
   logFiles.inputByRef = arenaLogInputRef;
+  if (rewritePolicy.empty() &&
+      (rewriteRootElim || rootElimRounds.getNumOccurrences() ||
+       rootElimMinGain.getNumOccurrences() ||
+       rootElimConstCosted.getNumOccurrences() ||
+       rootElimMaxDef.getNumOccurrences() ||
+       rootElimConstTerms.getNumOccurrences()))
+    return fail("terms.usage", "--rewrite-root-elim and --root-elim-* need "
+                               "--rewrite");
+  if (!rewriteRootElim && (rootElimRounds.getNumOccurrences() ||
+                           rootElimMinGain.getNumOccurrences() ||
+                           rootElimConstCosted.getNumOccurrences() ||
+                           rootElimMaxDef.getNumOccurrences() ||
+                           rootElimConstTerms.getNumOccurrences()))
+    return fail("terms.usage", "--root-elim-* need --rewrite-root-elim");
   if (!arenaLog.empty() && rewritePolicy.empty())
     return fail("terms.usage", "--arena-log needs --rewrite");
   if ((arenaDumps.getNumOccurrences() || arenaLogInputRef) && arenaLog.empty())
@@ -440,12 +506,30 @@ int main(int argc, char **argv) {
                 : roots.size() == 1 ? roots.front()
                                     : mknary<AND>(roots.begin(), roots.end());
     arena::ArenaRun r;
-    if (!arena::runArena(efac, root, r, logFiles, policy))
+    arena::RootElimOptions reOpts;
+    reOpts.rounds = rootElimRounds;
+    reOpts.minGain = rootElimMinGain;
+    reOpts.constCosted = rootElimConstCosted;
+    reOpts.maxDefNodes = rootElimMaxDef;
+    reOpts.constTerms = rootElimConstTerms;
+    if (!arena::runArena(efac, root, r, logFiles, policy, false, {}, {}, {},
+                         rewriteRootElim ? &reOpts : nullptr))
       return fail("terms.write",
                   "--arena-log: cannot write the files of " + arenaLog);
     lines << "rewrite: policy=" << arena::rw::policyName(policy)
           << " fired=" << r.stats.fired << " nodes-before=" << r.before.nodes
           << " nodes-after=" << r.after.nodes << "\n";
+    if (r.rootElim) {
+      const arena::RootElimStats &e = r.rootElimStats;
+      lines << "rewrite.root-elim: rounds=" << e.rounds << " fired=" << e.fired
+            << " const=" << e.firedConst << " lit=" << e.firedLit
+            << " const-term=" << e.firedConstTerm << " atom=" << e.firedAtom
+            << " term=" << e.firedTerm << " skip-occurs=" << e.skipOccurs
+            << " skip-gain=" << e.skipGain << " skip-size=" << e.skipSize
+            << " skip-eliminated=" << e.skipEliminated << " made=" << e.made
+            << " gain=" << e.gain << " size-fired=" << r.rootElimSizeFired
+            << " nodes-size=" << r.afterSize.nodes << "\n";
+    }
     if (!arenaLog.empty())
       lines << "arena-log: " << arenaLog << " steps=" << r.logSteps << "\n";
     if (doCertify) {
