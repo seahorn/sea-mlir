@@ -255,7 +255,8 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   the speculation, --root-elim-trial-steps (16) firings per node, and the
   costed kinds only in a round without a constant step);
   --root-elim-term-terms (off): also T = t with T not an atom, and t := x
-  of x = t, the orientation of larger gain. Untuned numbers and switches. One log and rule file for all phases.
+  of x = t, the orientation of larger gain.
+  Untuned numbers and switches. One log and rule file for all phases.
   The outputs below are of the rewritten query. --certify[=auto|lean|
   python|both]: check the certificate just written with utils/arena-
   certify.py of this build's source tree (lean: the Lean checker, with

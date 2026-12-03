@@ -60,8 +60,8 @@ struct RootElimOptions {
   /// absorbing Boolean constants). Trial: the rebuild with the size rules
   /// applied to every new node (the port order of its operator, the first
   /// rule that changes it, up to trialSteps times) inside the speculation,
-  /// costed by a trial dereference of the old root; also non-atomic and
-  /// non-constant definitions are costed then only in a round in which no
+  /// costed by a trial dereference of the old root; under Trial the
+  /// costed kinds (atom, term, term-term) run only in a round in which no
   /// constant definition fired. Folds is the default (Trial: untuned).
   enum class Estimate { Folds, Trial };
   Estimate estimate = Estimate::Folds;

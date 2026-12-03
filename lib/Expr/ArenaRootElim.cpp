@@ -314,7 +314,6 @@ bool RootElim::build(Kind kind, NodeId x, NodeId t, const Def &d, unsigned k,
                      Mode mode, int64_t &gain) {
   const NodeId R = A.root(0);
   const NodeId ck = A.arg(R, k);
-  const unsigned n = A.arity(R);
   const bool estimate = mode != Mode::Commit;
   // the substitution, in a speculation: every ancestor of x outside
   // conjunct k is rebuilt over its rebuilt arguments (find-or-make), x
@@ -415,7 +414,6 @@ bool RootElim::build(Kind kind, NodeId x, NodeId t, const Def &d, unsigned k,
   llvm::SmallVector<NodeId, 16> rootArgs(A.args(R).begin(), A.args(R).end());
   for (unsigned i : slots)
     rootArgs[i] = rebuild(rootArgs[i]);
-  (void)n;
   NodeId R2 = A.mkShared(Op::And, A.sort(R), A.param(R), rootArgs);
   made(R, R2);
   if (mode == Mode::FoldsEstimate)
@@ -624,8 +622,10 @@ bool RootElim::tryAt(unsigned k, Kind want) {
   }
   const Ori &r = oris[best];
   // the marks and slots of the chosen orientation
-  if (oris.size() > 1 && check(r.kind, r.x, r.t, k) != Why::Ok)
-    return false; // not reached: the same checks passed above
+  if (oris.size() > 1) {
+    [[maybe_unused]] const Why again = check(r.kind, r.x, r.t, k);
+    assert(again == Why::Ok && "the checks passed above");
+  }
   if (best > 0 && d.kind == Kind::Term)
     ++s.reversed;
   int64_t unused;

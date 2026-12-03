@@ -3981,8 +3981,8 @@ trial estimate (next) sees them.
 default stays `folds`). The gain of a costed definition is measured on
 the substitution as the size rules would leave it:
 
-- The rebuild runs in a speculation, as the step does. Each node it makes
-  (not one `mkShared` found: that one is in normal form) gets the size
+- The rebuild runs in a speculation, as the step does. Each tentative node it makes or finds
+  (an existing node is in normal form) gets the size
   rules before its users are rebuilt over it: the rules of its operator in
   the port order, the first that changes it fires, again on the result,
   up to `--root-elim-trial-steps` (16) firings or a node that existed.
@@ -4039,6 +4039,13 @@ terms), the term order breaking a rank tie. A step whose x is not an atom
 is labelled `root-elim.term-term`; `reversed=` counts the x = t read as
 t := x. The certificate is unchanged: `subst` reads (p, q) from the `=`
 in either order.
+
+The reversal t := x wins only through rule folds that are asymmetric
+between x and t, since the other effects (merges, nodes freed) are the
+same in both orientations and a tie keeps x := t. No small input where it
+wins strictly has been found (the size rules treated the atom and the
+term alike in every shape tried), so `reversed=` is 0 in the tests and
+this path is untested.
 
 A non-atomic x joins the eliminated set (its node id) as an atom does,
 and the cone walk of t refuses any eliminated node, not only atoms, so a
@@ -4187,12 +4194,12 @@ verdict changed. Certificates: the 11 changed logs (388 subst steps)
 are accepted by both checkers, with no step left to the Lean checker's
 SAT fallback.
 
-Cost: the rounds themselves (size phases excluded) take 5.5 s in total
-under either estimate on the corpus (at most 0.37 s on one query), so
-the trial costs about what the folds estimate does: it does not build
-the root node of a rejected candidate, which the folds estimate does,
-and that pays for its rule tries. The rewrite time of the pass is
-dominated by the size phases after the rounds, not by the estimate.
+Cost: the rounds themselves (size phases excluded) take about the same
+time under either estimate on the corpus, so the trial costs about what
+the folds estimate does: it does not build the root node of a rejected
+candidate, which the folds estimate does, and that pays for its rule
+tries. The overhead of the pass is in the size phases after each round,
+not in the estimate.
 
 ### Open
 
@@ -4225,7 +4232,9 @@ dominated by the size phases after the rounds, not by the estimate.
 
 z3's `solve_eqs` (the tactic and the simplifier) eliminates variables:
 it orients `x = t` by its own tests (x an uninterpreted constant, no
-occurrence of x in t, `max_occs`), substitutes over the whole goal and
+occurrence of x in t, `max_occs`), and also solves linear equations for a variable through its
+theory solvers (`extract_eqs`, `solve_eqs.theory_solver`) and, with
+`context_solve`, under guards; it substitutes over the whole goal and
 moves the definition to the model converter, so its result is only
 equisatisfiable. A z3-native form of this pass would keep the definition
 (no model converter needed), take a non-atomic left side through
@@ -4238,6 +4247,6 @@ Reference counting frees the dropped terms, so a rejected trial needs no
 speculation machinery; what z3 would need is a cheap way to find the
 conjuncts that contain x (a parent index over the goal, which the
 arena's use lists give for free), a rewriter cache that survives the
-trials, and a per-term cost the simplifier can read. The proof of a
+trials, and a per-term cost the simplifier can read. Hypothesis: the proof of a
 step is z3's `subst`-like rewrite under the hypothesis `x = t`, which its
 proof objects can express as a `rewrite` justified by the definition.
