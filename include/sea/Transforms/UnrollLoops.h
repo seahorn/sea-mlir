@@ -42,9 +42,10 @@ inline constexpr int64_t kLoopsFileVersion = 1;
 /// each loop `{"head", "loc", "depth", "bound", "exits", "children"}`;
 /// `bound` of a loop is at[head], else \p bound, else null.
 /// A program with sea.loop ops: the loops of its CFG form (sea-inline-loops
-/// on a copy).
-llvm::json::Object loopsOf(ProgramOp program, std::optional<unsigned> bound,
-                           const UnrollHeadBounds &at);
+/// on a copy); fails (reported) if that inlining fails.
+mlir::FailureOr<llvm::json::Object> loopsOf(ProgramOp program,
+                                            std::optional<unsigned> bound,
+                                            const UnrollHeadBounds &at);
 
 /// The cut check's answer for one program, added to its object: every
 /// loop gets `"reached"`, the contexts of its reached cuts (each an
@@ -70,7 +71,14 @@ mlir::LogicalResult
 readUnrollBounds(llvm::StringRef path,
                  std::map<std::string, UnrollHeadBounds> &out);
 
-/// sea-dump-loops{out= bound= at=}: writes the loops file of the module.
+/// The text form of the program's WTO on stderr (the `wto.*` lines,
+/// DumpLoopsWto.cpp; `edges`: one line per edge). Fails (reported) only if
+/// the WTO differs from CFGLoopInfo on a reducible CFG.
+mlir::LogicalResult printWto(ProgramOp program, bool edges);
+
+/// sea-dump-loops{format= out= bound= at= edges=}: writes the loops file of
+/// the module (format=json, the default), or prints each program's WTO as
+/// text on stderr (format=wto).
 std::unique_ptr<mlir::Pass> createDumpLoopsPass();
 
 } // namespace sea

@@ -140,8 +140,10 @@
 #include "sea/Transforms/AssumeFold.h"
 #include "sea/Transforms/InlineLoops.h"
 #include "sea/Transforms/Lcssa.h"
+#include "sea/Transforms/LiftLoops.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
+#include "sea/Transforms/SummarizeLoops.h"
 #include "sea/Transforms/Unroll.h"
 #include "sea/Transforms/UnrollLoops.h"
 
@@ -366,8 +368,9 @@ void registerPasses() {
   registerPass([] { return createPrintStrengthenPass(); });
   registerPass([] { return createPrintWeakenPass(); });
   registerPass([] { return createTestInsertPrintsPass(); });
-  registerPass([] { return createPrintWtoPass(); });
   registerPass([] { return createInlineLoopsPass(); });
+  registerPass([] { return createSummarizeLoopsPass(); });
+  registerPass([] { return createLiftLoopsPass(); });
   registerPass([] { return createLcssaPass(); });
   registerPass([] { return createUnrollPass(); });
   registerPass([] { return createUnrollCutQueryPass(); });

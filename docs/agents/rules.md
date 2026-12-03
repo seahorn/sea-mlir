@@ -45,7 +45,9 @@ Verify under named assumptions; never drop one silently.
   separate query, `unroll-cuts: unreachable`, and a reachable cut is exit
   status 9, `unroll-bound-reached`: the bound was reached, not a bug;
   every job on an unrolled program prints it, `--check-inb` also in
-  `under=`),
+  `under=`; with `--check-inb` or `--reach` the cut check asks about the
+  executions the job considers, other jobs are refused,
+  `unroll.cut-check-job`, Unroll.md "Composition with a job"),
   `seam.ptrint`, and any `seam.premises: off (fallback ...)` or
   `seam.premises: off (lowering: ...)`.
 - Front-end annotations (`align`, and the `inbounds`, `nusw` and `nuw`

@@ -3,9 +3,9 @@
 // WTO, also with stable block ids (sea.block_ids) as the names.
 // The wto.* lines go to stderr: the module printed by a run of the pass
 // parses again.
-// RUN: sea-opt --sea-print-wto=edges=true %s -o /dev/null 2> %t.direct
-// RUN: sea-opt --sea-print-wto %s 2>/dev/null | sea-opt --sea-print-wto=edges=true -o /dev/null 2> %t.custom
-// RUN: sea-opt %s --mlir-print-op-generic | sea-opt --sea-print-wto=edges=true -o /dev/null 2> %t.generic
+// RUN: sea-opt --sea-dump-loops="format=wto edges=true" %s -o /dev/null 2> %t.direct
+// RUN: sea-opt --sea-dump-loops=format=wto %s 2>/dev/null | sea-opt --sea-dump-loops="format=wto edges=true" -o /dev/null 2> %t.custom
+// RUN: sea-opt %s --mlir-print-op-generic | sea-opt --sea-dump-loops="format=wto edges=true" -o /dev/null 2> %t.generic
 // RUN: diff %t.direct %t.custom
 // RUN: diff %t.direct %t.generic
 // RUN: FileCheck %s < %t.direct

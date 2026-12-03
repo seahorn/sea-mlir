@@ -157,6 +157,8 @@ def render(r):
             lines.append("at: " + f["loc"])
         if "op" in f or "op_name" in f:
             lines.append(p + "assert-op: " + where("op"))
+        if "assert_ctx" in f:
+            lines.append(p + "assert-ctx: " + f["assert_ctx"])
         if "box_all_false" in f:
             s = p + "box-all-false: index=" + f["box_all_false"]
             if "box_all_op" in f or "box_all_op_name" in f:
@@ -187,6 +189,7 @@ def render(r):
                 "at: ",
                 "assert-at",
                 "assert-op",
+                "assert-ctx",
                 "box-all-false",
                 "assert-path",
                 "reached",

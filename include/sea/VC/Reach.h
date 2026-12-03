@@ -112,6 +112,11 @@ struct ReachOptions {
   /// TEST ONLY (sea-vc --x-reach-plant=mismatch): count one mismatch on
   /// each replay, to exercise the reporting
   bool plantMismatch = false;
+  /// if set: each target's answer (`reachable`, `unreachable`, `unknown`),
+  /// in the order of the targets, also when the run stops early (a target
+  /// not answered is `unknown`); sea-vc --unroll-check-cuts reads the
+  /// cuts' answers from it
+  std::vector<std::string> *verdicts = nullptr;
 };
 
 /// The concrete runs before the queries (sea-vc --reach-corpus,

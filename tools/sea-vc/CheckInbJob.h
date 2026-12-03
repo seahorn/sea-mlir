@@ -34,6 +34,7 @@
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/Unroll.h"
 
+#include "CutCheck.h"
 #include "OptionTokens.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -101,7 +102,20 @@ struct JobOptions {
   /// the job's answer (`none`, its verdict): sea-vc holds it and prints the
   /// run's one `result:` line once the status is final (a verdict only with
   /// status 0); unset: a `result:` record on the emitter at once
-  std::function<void(llvm::StringRef)> emitResult;
+  std::function<void(llvm::StringRef, int)> emitResult;
+  /// --unroll-check-cuts (docs/design/Unroll.md, "Composition with a
+  /// job"): called with the instrumented program (the bounds checks in,
+  /// the program's asserts dropped), before anything else changes it; it
+  /// makes the cut query of a copy. Unset: no cut check.
+  std::function<mlir::LogicalResult(ProgramOp)> cutQuery;
+  /// Runs the cut check (its lines on the emitter, no `result:`) and
+  /// returns its status (0: no cut reachable, 9: some cut reachable, ...);
+  /// called only for an unsat verdict with status 0, before
+  /// `check-inb.discharges`, whose `under=` keeps `unroll-bound` unless
+  /// the status is 0; then `under=` adds the assumptions in effect of the
+  /// cut query's answer (its `assume.*` names, filled in \p assumes), on
+  /// which the discharge of the bound rests. Set with cutQuery.
+  std::function<int(std::vector<std::string> &assumes)> cutCheck;
 };
 
 /// What one part's run said.
@@ -174,15 +188,7 @@ inline void readPartOutput(llvm::StringRef path, PartRun &r) {
       }
       // a named assumption in effect: a nonzero count or `vc`
       if (key && key->starts_with("assume.")) {
-        bool active = false;
-        for (const auto &[k, val] : *o) {
-          if (k == "kind" || k == "key" || k == "text")
-            continue;
-          if (auto n = val.getAsNumber())
-            active |= *n != 0;
-          else if (auto s = val.getAsString())
-            active |= !s->empty() && *s != "0";
-        }
+        bool active = cutcheck::assumeInEffect(*o);
         std::string name =
             key->drop_front(llvm::StringRef("assume.").size()).str();
         if (active && !llvm::is_contained(r.assumes, name))
@@ -299,8 +305,9 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
       "ptr-meta-root", "widen-memory", "widen-memory-report",
       "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
       // the unrolling (a part is unrolled already; the loops file is the
-      // run's)
+      // run's) and the cut check (the job's, after the parts)
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
+      "unroll-check-cuts", "x-cut-query-arg", "x-cut-query-from-round",
       // diagnostic output (logs,
       // crash reproducers, IR dumps):
       // not passed on, so the job
@@ -470,9 +477,9 @@ inline std::string sha256Of(llvm::StringRef path) {
 
 /// The job's answer \p v: to JobOptions::emitResult, else a `result:` record
 inline void emitJobResult(const JobOptions &o, out::Emitter &out,
-                          llvm::StringRef v) {
+                          llvm::StringRef v, int status) {
   if (o.emitResult) {
-    o.emitResult(v);
+    o.emitResult(v, status);
     return;
   }
   out::Record rec("result");
@@ -600,6 +607,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         prog.addPass(createLowerBoxAllPass(o.boxAllExpand));
         prog.addPass(createCheckInbPass(o.staticDischarge, o.memhavocNullNoop));
       })))
+    return 1;
+  // --unroll-check-cuts: the cut query of the instrumented program
+  if (o.cutQuery && mlir::failed(o.cutQuery(program)))
     return 1;
   // what the job reports of the program, read from it before the split
   // consumes it (the pass counters travel on the program as attributes,
@@ -981,7 +991,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                             dir, specs.size())
                   .str();
     out.emit(pr);
-    emitJobResult(o, out, "none");
+    emitJobResult(o, out, "none", 0);
     out.flush();
     return 0;
   }
@@ -1170,6 +1180,16 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     rec.text = text;
     out.emit(rec);
   }
+  // the status of the parts: a verdict only with status 0
+  const int partsStatus = worst != 0 && worst != 3 ? worst
+                          : verdict == "unknown"   ? 3
+                                                   : 0;
+  // --unroll-check-cuts after an unsat (-1: not run): its status is the
+  // run's
+  int cutRc = -1;
+  std::vector<std::string> cutAssumes;
+  if (o.cutCheck && partsStatus == 0 && verdict == "unsat")
+    cutRc = o.cutCheck(cutAssumes);
   {
     // what an unsat discharges (docs/design/CheckInb.md): A-INB, and the
     // premises of --seam it implies. A-NOWRAP reads an offset as signed,
@@ -1198,20 +1218,37 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // as place.symbolic-size-assume: an allocation of symbolic size is
     // assumed to fit its room); sorted, `none` without any
     std::set<std::string> under = jobUnder;
+    // a premise the job discharges: A-SEP, A-NULL, A-NOWRAP only when
+    // listed. Not in under= for a part, nor for the cut query, whose
+    // accesses up to the cut are all checks it assumes (Unroll.md,
+    // "Composition with a job")
+    auto discharged = [&](const std::string &a) {
+      return a == "a-sep" || a == "a-null" ||
+             (a == "a-nowrap" &&
+              llvm::StringRef(what).find("a-nowrap") != llvm::StringRef::npos);
+    };
     for (const PartRun &r : runs) {
       for (const std::string &a : r.assumes)
-        // a part's use of A-NOWRAP is discharged only with it listed
-        if (a != "a-sep" && a != "a-null" &&
-            (a != "a-nowrap" ||
-             llvm::StringRef(what).find("a-nowrap") == llvm::StringRef::npos))
+        if (!discharged(a))
           under.insert(a);
       for (const std::string &k : r.diagKinds)
         if (llvm::StringRef(k).ends_with("-assume"))
           under.insert(k);
     }
+    // --unroll-check-cuts: no cut reachable discharges the bound, under
+    // the cut query's own assumptions
+    if (cutRc == 0) {
+      under.erase("unroll-bound");
+      for (const std::string &a : cutAssumes)
+        if (!discharged(a))
+          under.insert(a);
+    }
     std::string underText =
         under.empty() ? "none" : llvm::join(under.begin(), under.end(), ",");
-    if (unrollBound && unrollBound->cuts)
+    // with the cut check requested the line is never printed (as for the
+    // safety query): `unroll-cuts:` says whether the bound is discharged,
+    // and `under=` names it while it is not
+    if (unrollBound && unrollBound->cuts && !o.cutCheck)
       out.lines() << "assume.unroll-bound: cuts=" << unrollBound->cuts
                   << " bound=" << unrollBound->bound
                   << (unrollBound->at.empty()
@@ -1224,10 +1261,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     out.emit(rec);
   }
   // the status, then the run's one `result:`: a verdict only with status 0
-  const int status = worst != 0 && worst != 3 ? worst
-                     : verdict == "unknown"   ? 3
-                                              : 0;
-  emitJobResult(o, out, status == 0 ? verdict : "unknown");
+  const int status = cutRc >= 0 ? cutRc : partsStatus;
+  emitJobResult(o, out, status == 0 ? verdict : "unknown", status);
   out.flush();
   return status;
 }

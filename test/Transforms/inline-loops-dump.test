@@ -1,0 +1,92 @@
+sea-inline-loops-test --dump writes each random program, the keys one run
+read (sea-run --input-file syntax) and the expected status and prints. The
+dumped input, given to sea-run, gives the dumped status and prints: a
+halted run (seed 3), an assert failure (seed 0) and an assume block (seed
+100). The test also checks, for these seeds, that the program on the
+written input file runs as on the hash source (failures: 0).
+
+RUN: rm -rf %t && mkdir -p %t
+RUN: sea-inline-loops-test --seeds=0,3,100 --dump %t | FileCheck %s
+CHECK: failures: 0
+
+RUN: sea-run %t/seed-3.mlir --input-file=%t/seed-3.input-0.txt > %t/got-3.txt || true
+RUN: grep -E '^(status|print):' %t/got-3.txt | sort > %t/got-3.sel
+RUN: grep -E '^(status|print):' %t/seed-3.expect-0.txt | sort > %t/want-3.sel
+RUN: diff %t/got-3.sel %t/want-3.sel
+RUN: FileCheck %s --check-prefix=HALT --input-file=%t/want-3.sel
+HALT: status: halted
+
+RUN: sea-run %t/seed-0.mlir --input-file=%t/seed-0.input-1.txt > %t/got-0.txt || true
+RUN: grep -E '^(status|print):' %t/got-0.txt | sort > %t/got-0.sel
+RUN: grep -E '^(status|print):' %t/seed-0.expect-1.txt | sort > %t/want-0.sel
+RUN: diff %t/got-0.sel %t/want-0.sel
+RUN: FileCheck %s --check-prefix=ASSERT --input-file=%t/want-0.sel
+ASSERT: status: assert-failed
+
+RUN: sea-run %t/seed-100.mlir --input-file=%t/seed-100.input-6.txt > %t/got-100.txt || true
+RUN: grep -E '^(status|print):' %t/got-100.txt | sort > %t/got-100.sel
+RUN: grep -E '^(status|print):' %t/seed-100.expect-6.txt | sort > %t/want-100.sel
+RUN: diff %t/got-100.sel %t/want-100.sel
+RUN: FileCheck %s --check-prefix=BLOCK --input-file=%t/want-100.sel
+BLOCK: status: assume-blocked
+
+The abstract level (--level=abstract: objects, pointers, the dumped program without prints; memory
+keys `site@[ctx]@<object>+<offset>`): the same on seed 0 input 2 (halted),
+seed 3 input 5 (assert-failed) and seed 3 input 7 (assume-blocked).
+
+RUN: mkdir -p %t/abs
+RUN: sea-inline-loops-test --level=abstract --seeds=0,3 --dump %t/abs | FileCheck %s --check-prefix=ABS
+ABS: failures: 0
+
+RUN: sea-run %t/abs/seed-0.mlir --input-file=%t/abs/seed-0.input-2.txt > %t/abs-a.txt || true
+RUN: grep '^status:' %t/abs-a.txt > %t/abs-a.sel
+RUN: grep '^status:' %t/abs/seed-0.expect-2.txt > %t/abs-a.want
+RUN: diff %t/abs-a.sel %t/abs-a.want
+RUN: FileCheck %s --check-prefix=AHALT --input-file=%t/abs-a.want
+AHALT: status: halted
+
+RUN: sea-run %t/abs/seed-3.mlir --input-file=%t/abs/seed-3.input-5.txt > %t/abs-b.txt || true
+RUN: grep '^status:' %t/abs-b.txt > %t/abs-b.sel
+RUN: grep '^status:' %t/abs/seed-3.expect-5.txt > %t/abs-b.want
+RUN: diff %t/abs-b.sel %t/abs-b.want
+RUN: FileCheck %s --check-prefix=AASSERT --input-file=%t/abs-b.want
+AASSERT: status: assert-failed
+
+RUN: sea-run %t/abs/seed-3.mlir --input-file=%t/abs/seed-3.input-7.txt > %t/abs-c.txt || true
+RUN: grep '^status:' %t/abs-c.txt > %t/abs-c.sel
+RUN: grep '^status:' %t/abs/seed-3.expect-7.txt > %t/abs-c.want
+RUN: diff %t/abs-c.sel %t/abs-c.want
+RUN: FileCheck %s --check-prefix=ABLOCK --input-file=%t/abs-c.want
+ABLOCK: status: assume-blocked
+
+With --outer=loop (the outer loop a sea.loop: a program with no CFG cycle):
+seed 0 input 3 (halted), seed 3 input 5 (assert-failed), seed 3 input 7
+(assume-blocked).
+
+RUN: mkdir -p %t/lp
+RUN: sea-inline-loops-test --level=abstract --outer=loop --seeds=0,3 --dump %t/lp | FileCheck %s --check-prefix=LP
+LP: failures: 0
+
+RUN: sea-run %t/lp/seed-0.mlir --input-file=%t/lp/seed-0.input-3.txt > %t/lp-a.txt || true
+RUN: grep '^status:' %t/lp-a.txt > %t/lp-a.sel
+RUN: grep '^status:' %t/lp/seed-0.expect-3.txt > %t/lp-a.want
+RUN: diff %t/lp-a.sel %t/lp-a.want
+RUN: FileCheck %s --check-prefix=LHALT --input-file=%t/lp-a.want
+LHALT: status: halted
+
+RUN: sea-run %t/lp/seed-3.mlir --input-file=%t/lp/seed-3.input-5.txt > %t/lp-b.txt || true
+RUN: grep '^status:' %t/lp-b.txt > %t/lp-b.sel
+RUN: grep '^status:' %t/lp/seed-3.expect-5.txt > %t/lp-b.want
+RUN: diff %t/lp-b.sel %t/lp-b.want
+RUN: FileCheck %s --check-prefix=LASSERT --input-file=%t/lp-b.want
+LASSERT: status: assert-failed
+
+RUN: sea-run %t/lp/seed-3.mlir --input-file=%t/lp/seed-3.input-7.txt > %t/lp-c.txt || true
+RUN: grep '^status:' %t/lp-c.txt > %t/lp-c.sel
+RUN: grep '^status:' %t/lp/seed-3.expect-7.txt > %t/lp-c.want
+RUN: diff %t/lp-c.sel %t/lp-c.want
+RUN: FileCheck %s --check-prefix=LBLOCK --input-file=%t/lp-c.want
+LBLOCK: status: assume-blocked
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

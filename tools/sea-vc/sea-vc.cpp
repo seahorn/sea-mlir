@@ -54,6 +54,7 @@
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
+#include "sea/Transforms/SummarizeLoops.h"
 #include "sea/Transforms/Unroll.h"
 #include "sea/Transforms/UnrollLoops.h"
 
@@ -188,16 +189,6 @@ static cl::opt<unsigned> cutQueryFromRound(
              "cut check on (0: every round), e.g. a later round unknown"),
     cl::init(0));
 
-/// The refusal of --unroll-check-cuts with a job whose property is not the
-/// program's asserts (the cut asserts would go too).
-static constexpr const char *kCutJobsRefused =
-    "--unroll-check-cuts checks the cuts after an unsat answer of the "
-    "program's assertion: not with a job that drops or replaces the "
-    "program's asserts (--check-inb, --check-align, "
-    "--check-ptr-index[-assume-asserts], --range-fold=check, "
-    "--ptr-companion=check, --reach), nor with --vcgen-only, --smt2 or "
-    "--split*";
-
 static cl::opt<bool> unrollCheckCuts(
     "unroll-check-cuts",
     cl::desc("With --unroll: when the query is unsat, check that no cut is "
@@ -205,7 +196,21 @@ static cl::opt<bool> unrollCheckCuts(
              "docs/design/Unroll.md, \"The cut\"): unsat drops "
              "assume.unroll-bound (unroll-cuts: unreachable); a reachable "
              "cut is unroll-bound-reached with its head and context, exit "
-             "status 9"),
+             "status 9. With --check-inb the query is made of the job's "
+             "instrumented program; with --reach the cuts are its targets "
+             "(\"Composition with a job\"); other jobs are refused"),
+    cl::init(false));
+
+static cl::opt<bool> summarizeLoopsOpt(
+    "summarize-loops",
+    cl::desc("With --lower: replace each sea.loop that carries a summary "
+             "(inv, post) by the summary and its obligations "
+             "(sea-summarize-loops, first, before --unroll; "
+             "docs/design/PureLoops.md); unsat proves the original, a "
+             "confirmed sat is not a run of the original "
+             "(summary-cex: unconfirmed, result: unknown, exit status 10); "
+             "a loop the first slice refuses keeps unrolling (warning "
+             "summarize.<why>). Without it summaries are ignored"),
     cl::init(false));
 
 static cl::opt<bool>
@@ -1610,9 +1615,30 @@ static void printResultNow(StringRef v, int status) {
   gResultPrinted = true;
 }
 
+/// The loops sea-summarize-loops replaced in the encoded program
+/// (sea::kSummarizedAttr); a sat of that program is no run of the original
+static uint64_t gSummarized = 0;
+/// the encoded program is summarized: gSummarized, or a site at a
+/// context with the summary entry `*`
+static bool gSummaryProgram = false;
+/// a confirmed sat was reported unconfirmed (exit status 10)
+static bool gSummaryCex = false;
+
 /// The run's settled answer \p v (sat / unsat: status 0; `none`: no
-/// verdict; unknown)
+/// verdict; unknown). A sat of a summarized program is `unknown` with
+/// status 10: its model reads fresh values at c·[*], or fails an
+/// obligation, so it is not a run of the original until confirmed
+/// (docs/design/PureLoops.md, D6).
 static void emitResultRecord(StringRef v) {
+  if (v == "sat" && gSummaryProgram) {
+    sea::out::Record rec("summary-cex");
+    rec.str("value", "unconfirmed").num("loops", gSummarized);
+    rec.text = "summary-cex: unconfirmed loops=" + std::to_string(gSummarized);
+    gOut->emit(rec);
+    gSummaryCex = true;
+    printResultNow("unknown", 10);
+    return;
+  }
   printResultNow(v, v == "unknown" ? 3 : 0);
 }
 
@@ -2700,11 +2726,21 @@ INPUT FORM (checked; anything else is an error, never approximated):
   seam.premises, seam.out-of-object*, seam.ptrint*, seam.inb-violation*,
   premise.failed) and the lines that explain a failure status of the job
   (seam-check*, narrow-check*, budget*), with the prefix unroll-cuts.
-  (the answer rests on them). Not with a job that drops or replaces the program's asserts
-  (--check-inb, --check-align, --check-ptr-index[-assume-asserts],
-  --range-fold=check, --ptr-companion=check, --reach), nor --vcgen-only,
-  --smt2, --split*. An asserted sea.box.all is dropped from the cut query
-  (it has no assume form; assuming less is sound). An irreducible CFG is
+  (the answer rests on them). With a job, the cut check asks whether an
+  execution the job considers reaches a cut: --check-inb: the cut query
+  is made of the instrumented program (bounds checks assumed, the
+  program's asserts dropped as the job drops them) and runs after an
+  unsat of every part, before check-inb.discharges (under= keeps
+  unroll-bound unless no cut is reachable, then adds the cut query's
+  assume.* in effect); --reach (=checks): the cuts
+  are targets of the run, read after reach.summary: (a reachable cut:
+  status 9 over 0 and 3). A finding (sat) wins: no cut check. Other jobs
+  are error unroll.cut-check-job with the reason (--check-align,
+  --check-ptr-index[-assume-asserts], --range-fold=check,
+  --ptr-companion=check, --reach=blocks, --reach-fold-facts,
+  --reach-programs, --vcgen-only, --smt2, --split*). An asserted
+  sea.box.all is dropped from the cut query (it has no assume form;
+  assuming less is sound). An irreducible CFG is
   error unroll.irreducible.
   Per-loop bounds: --unroll-at=<head id>=<k> (repeatable; the id of
   unroll-bound-reached: head=) and --unroll-bounds=<file> (the loops file,
@@ -2730,6 +2766,26 @@ INPUT FORM (checked; anything else is an error, never approximated):
   iterations) before sea-lcssa and sea-unroll, so it unrolls, cuts and
   writes the loops file as that CFG loop; --replay-original replays on the
   sea.loop itself. Without --unroll: error vc.loop-unlowered.
+  A sea.loop summary (inv, post j regions; docs/design/PureLoops.md) is
+  ignored unless --summarize-loops (needs --lower): sea-summarize-loops
+  runs first and replaces each summarized loop by assert Inv(s0)
+  (sea.summary.init), a fresh state at context [*] (nd.<site>.s) with Inv
+  assumed, one copy of the body (its sites at [*], its asserts kept),
+  assert Inv(s') on loop.next (sea.summary.step, then blocked), and on an
+  exit with post j: assert Post_j (sea.summary.exit), fresh exit values
+  with Post_j assumed. unsat proves the original (the obligations are in
+  the query). A confirmed sat is no run of the original (fresh values, or
+  a wrong summary; the failing assert's name= says which obligation):
+  summary-cex: unconfirmed loops=<n>, result: unknown, status 10; confirm
+  by unrolling. First slice, refused per loop with a warning (the loop
+  stays, so --unroll unrolls it): summarize.nested (in a sea.loop body or
+  a CFG loop), summarize.inner-loop, summarize.state-type (a fresh value
+  that is not an integer or a memory), summarize.mem-pointer-pieces /
+  summarize.mem-tracked (a memory is havocked and the program stores a
+  pointer / tracks modifications). Not with --replay-original, --check-inb
+  or --reach; --seam is error summarize.seam (an unsat would rest on
+  A-INB, whose --check-inb job does not run on a summarized program yet).
+  Line: summarize: loops=<n> refused=<m>.
   sea.box.all (a claim over a box of 1-2 i64 indices, docs/design/BoxAll.md)
   needs --lower: sea-lower-box-all replaces it by its body at one
   arbitrary index (nondet box.all.<tag>.<d>, assume t <u trip count; a box
@@ -4474,6 +4530,9 @@ OUTPUT (stdout, `key: value` lines):
                                   `replay.original: expected: <loc>
                                   [assert=<id>]`, `got:`, `message:` lines
                                   follow)
+  replay.original: assert-ctx: [i,j]   (the original's failing assert ran in
+                                  a loop: its iteration context, outermost
+                                  loop first; no line outside loops)
   replay.original: skipped (<reason>)   (no lowering ran, a check job, or
                                   --ptr-companion=check)
   assume.ptrint-provenance: select=<n> mask=<n>   (--ptr-int-idiom: the
@@ -5373,16 +5432,21 @@ Kinds and fields:
                 [obj + off] (an address: the object it points into)
   no-clobber-violated  loc (the load's or memmove's file:line:col)
   unroll-cuts   (--unroll-check-cuts) status (unreachable, reached,
-                unknown, error), cuts, reached, [incomplete] (unknown,
-                error: a later round stopped the check); after the
+                unknown, error), cuts, reached, [folded] (--reach: cuts
+                erased with their dead blocks, no target; unreachable),
+                [incomplete] (unknown, error: a later round stopped the
+                check); after the
                 unroll-bound-reached records; the jobs' ledger lines
-                before them (the last round's): stat records, key
-                unroll-cuts.<key> (text unroll-cuts.<line>)
+                before them (the last round's; none under --reach):
+                stat records, key unroll-cuts.<key> (text
+                unroll-cuts.<line>)
   unroll-bound-reached  head, ctx (a reachable cut; one per cut)
+  summary-cex   value (unconfirmed), loops (--summarize-loops: a confirmed
+                sat of a summarized program; then result: unknown, status 10)
   replay-original  (--replay-original) status, at, match, nondets, cells,
                 defaulted, unmapped, [box_all_false],
                 [earlier_version_loads], [earlier_version_memmoves],
-                [earlier_version_is_modified], [expected,
+                [earlier_version_is_modified], [assert_ctx], [expected,
                 got, message] (not a match); skipped: status `skipped`,
                 reason; one record for the `replay.original:` lines
   smt2          (--smt2) the query in text (its header, the query, its
@@ -5480,7 +5544,8 @@ the property (premise.failed, vc.premise-failed): an allocation's size
 exceeds its room; inconclusive, before --replay-original (the input
 program has no premise assert). Under --check-inb a part that fails one
 makes the job's status 4, its premise.failed line on the job's output.
-9 (--unroll-check-cuts) the query is unsat within the bound, and some cut
+9 (--unroll-check-cuts) the query (--check-inb: every part) is unsat
+within the bound, or (--reach) a cut target is reachable, and some cut
 is reachable: one unroll-bound-reached: head=<id> ctx=[...] per cut
 (result: unknown; the bound was reached, not a bug; a path to the cut may
 still be blocked by an assume after it). The cut query's status 3 is 3
@@ -5489,7 +5554,13 @@ other failures (1, 2, 4, ...) are the run's, in any round (error
 unroll.cut-check).
 8 --max-nodes / --max-rss exceeded (budget: hit, after result: unknown;
 the run stops there, also in a split or --reach; never after the solver's
-answer). Split (--split*): the status of the verdict (0 sat or unsat, 3
+answer).
+10 (--summarize-loops, or a program sea-summarize-loops made, or one with
+a site at a context with *) sat of the summarized program, confirmed on
+it, but no run of the original: it reads the fresh values at [*], fails
+a summary obligation, or fails elsewhere (not classified yet)
+(summary-cex: unconfirmed; result: unknown).
+Split (--split*): the status of the verdict (0 sat or unsat, 3
 unknown); a part's status 1, 2, 4, 5 or 6 stops the split with that status; 5 also for
 a failed --split-check.
 )";
@@ -6150,6 +6221,39 @@ int main(int argc, char **argv) {
         },
         "unroll.loops-out", "--unroll-loops-out");
   };
+  // --unroll-loops-out after the cut check: the reached cuts, per loop;
+  // the status \p rc, 1 if the file cannot be written
+  auto writeReachedCuts = [&](int rc) {
+    if (!unrollLoopsOut.empty())
+      if (json::Object *o = loopsPrograms.getObject(cutProgram)) {
+        sea::addReachedCuts(*o, cutAnswer);
+        if (failed(writeLoops()) && !rc)
+          rc = 1;
+      }
+    return rc;
+  };
+  // the cut check: the cut query job's rounds (CutCheck.h); \p printResult:
+  // it prints the run's `result:` (not under --check-inb, which prints its
+  // own after check-inb.discharges); \p assumes: the names of the cut
+  // query's assume.* lines in effect
+  auto runCutCheck = [&](bool printResult,
+                         std::vector<std::string> *assumes = nullptr) {
+    sea::cutcheck::Job job;
+    job.self = llvm::sys::fs::getMainExecutable(
+        argv[0], reinterpret_cast<void *>(&printSolverVersions));
+    job.args = cutArgs;
+    job.lateArgs = cutLateArgs;
+    job.lateFrom = cutQueryFromRound;
+    job.query = *cutModule;
+    job.cuts = cutList;
+    job.emitResult = [printResult](StringRef v, int status) {
+      if (printResult)
+        printResultNow(v, status);
+    };
+    job.answer = &cutAnswer;
+    job.assumes = assumes;
+    return writeReachedCuts(sea::cutcheck::run(job, *gOut));
+  };
   // per-loop bounds: --unroll-bounds (by program), then --unroll-at
   std::map<std::string, sea::UnrollHeadBounds> fileBounds;
   sea::UnrollHeadBounds cliBounds;
@@ -6177,6 +6281,43 @@ int main(int argc, char **argv) {
       if (failed(sea::parseUnrollAt(t, "--unroll-at", cliBounds)))
         return 1;
   }
+  // --summarize-loops: summarized loops first, before the loops file and
+  // the unrolling see them (docs/design/PureLoops.md); refused ones stay
+  if (summarizeLoopsOpt) {
+    if (!lower)
+      return fail("--summarize-loops needs --lower (the summarized program "
+                  "is lowered like any other)");
+    // jobs whose sat or part answers mean something else, or that rerun
+    // the original: not yet with summaries
+    if (replayOriginalOpt || checkInb || reachKind != sea::ReachKind::Off)
+      return fail("--summarize-loops is not supported with "
+                  "--replay-original, --check-inb or --reach (a "
+                  "counterexample of the summarized program reads fresh "
+                  "values the original does not have)");
+    // an unsat under --seam rests on A-INB, discharged by --check-inb,
+    // which has no job for a summarized program yet
+    // (docs/design/PureLoops.md, "Summaries: first slice")
+    if (seam) {
+      sea::diag::error("summarize.seam",
+                       "--summarize-loops with --seam: an unsat would rest "
+                       "on A-INB, and --check-inb, its discharge, does not "
+                       "run on a summarized program yet");
+      return 1;
+    }
+    uint64_t summarized = 0, refused = 0;
+    for (auto p : module->getOps<sea::ProgramOp>()) {
+      if (!programName.empty() && p.getSymName() != programName)
+        continue;
+      FailureOr<sea::SummarizeCounts> n = sea::summarizeLoops(p);
+      if (failed(n))
+        return 1;
+      summarized += n->summarized;
+      refused += n->refused;
+    }
+    printStats([&](sea::stats::Report &r) {
+      r.line("summarize").kv("loops", summarized).kv("refused", refused);
+    });
+  }
   if (!unrollLoopsOut.empty()) {
     for (auto p : module->getOps<sea::ProgramOp>())
       if ((programName.empty() || p.getSymName() == programName) &&
@@ -6188,7 +6329,10 @@ int main(int argc, char **argv) {
         if (unrollBound.getNumOccurrences())
           k = unrollBound;
         // a sea.loop counts as its CFG form (loopsOf inlines a copy)
-        loopsPrograms[p.getSymName()] = sea::loopsOf(p, k, at);
+        mlir::FailureOr<llvm::json::Object> loops = sea::loopsOf(p, k, at);
+        if (failed(loops))
+          return 1;
+        loopsPrograms[p.getSymName()] = std::move(*loops);
       }
     if (failed(writeLoops()))
       return 1;
@@ -6211,18 +6355,63 @@ int main(int argc, char **argv) {
         sea::tagAsserts(p);
       loopedOriginal = module->clone();
     }
-    // the cut query's property is its cut asserts: a job that drops or
-    // replaces the program's asserts (the check jobs, --reach) would drop
-    // them too and make the check vacuous; the others give no single
-    // unsat answer to check after
-    if (unrollCheckCuts &&
-        (checkInb || checkAlign || checkPtrIndex ||
-         checkPtrIndexAssumeAsserts ||
-         rangeFoldOpt == sea::RangeFoldMode::Check ||
-         ptrCompanion == CompanionMode::Check || vcgenOnly || smt2 ||
-         reachKind != sea::ReachKind::Off || !splitBool.empty() ||
-         !splitLeaves.empty() || splitAuto || splitCandidatesOpt))
-      return fail(kCutJobsRefused);
+    // --unroll-check-cuts with a job (Unroll.md, "Composition with a
+    // job"): the cut check asks whether an execution the job considers
+    // reaches a cut. --check-inb: the cut query of its instrumented
+    // program; --reach (=checks): the cuts are targets of the run. Every
+    // other job is refused, with its reason.
+    if (unrollCheckCuts) {
+      std::string with, why;
+      if (checkAlign || checkPtrIndex) {
+        with = checkAlign ? "--check-align" : "--check-ptr-index";
+        why = "not composed: the job instruments the program inside the "
+              "lowering, and no cut query is made there (no use yet)";
+      }
+      if (checkPtrIndexAssumeAsserts) {
+        with = "--check-ptr-index-assume-asserts";
+        why = "a diagnostic, never a discharge: no answer for the cut "
+              "check to extend past the bound";
+      }
+      if (rangeFoldOpt == sea::RangeFoldMode::Check) {
+        with = "--range-fold=check";
+        why = "its answer is about the folds of the unrolled program's own "
+              "lowering, not about executions past the bound: nothing rests "
+              "on the bound";
+      }
+      if (ptrCompanion == CompanionMode::Check) {
+        with = "--ptr-companion=check";
+        why = "its property is in the encoding (the split pointer loads), "
+              "not in a program a cut query can be made of";
+      }
+      if (reachKind == sea::ReachKind::Blocks) {
+        with = "--reach=blocks";
+        why = "a target is the top of a block, and the lowering merges a "
+              "cut into a block with other ops; --reach (=checks) has "
+              "every cut as a target";
+      }
+      if (reachKind != sea::ReachKind::Off && reachFoldFacts) {
+        with = "--reach-fold-facts";
+        why = "sea-prune-edges turns the edge into a cut into an assume (a "
+              "cut reaches no assert), so a reachable cut would leave the "
+              "targets";
+      }
+      if (reachKind != sea::ReachKind::Off && !reachPrograms.empty()) {
+        with = "--reach-programs";
+        why = "it writes programs and answers no target";
+      }
+      if (vcgenOnly || smt2 || !splitBool.empty() || !splitLeaves.empty() ||
+          splitAuto || splitCandidatesOpt) {
+        with = vcgenOnly ? "--vcgen-only" : smt2 ? "--smt2" : "--split*";
+        why = "no answer to check the cuts after";
+      }
+      if (!with.empty()) {
+        sea::diag::error("unroll.cut-check-job",
+                         "--unroll-check-cuts with " + with + ": " + why +
+                             " (docs/design/Unroll.md, \"Composition with a "
+                             "job\")");
+        return 1;
+      }
+    }
     // --program: only the selected program (the others are not verified);
     // each program its own bounds: the file's, then the command line's
     for (auto p : module->getOps<sea::ProgramOp>()) {
@@ -6244,11 +6433,31 @@ int main(int argc, char **argv) {
     // --unroll-check-cuts: the cut query of the selected program, made
     // now, from the program as sea-unroll left it (its cut blocks' names
     // do not survive the lowering; Unroll.md, "The cut")
-    if (unrollCheckCuts) {
+    // --reach: only the list of cuts (they are targets of the run; no cut
+    // query, no job; Unroll.md, "Composition with a job")
+    if (unrollCheckCuts && reachKind != sea::ReachKind::Off) {
+      if (!cutQueryArgs.empty() || cutQueryFromRound.getNumOccurrences())
+        return fail("--x-cut-query-arg / --x-cut-query-from-round: under "
+                    "--reach there is no cut query job");
+      for (auto p : module->getOps<sea::ProgramOp>())
+        if (programName.empty() || p.getSymName() == programName) {
+          cutProgram = p.getSymName().str();
+          FailureOr<SmallVector<sea::UnrollCut>> cs = sea::unrollCuts(p);
+          if (failed(cs))
+            return 1;
+          cutList = std::move(*cs);
+          break;
+        }
+    } else if (unrollCheckCuts) {
       cutModule = ModuleOp::create(module->getLoc());
       for (auto p : module->getOps<sea::ProgramOp>())
         if (programName.empty() || p.getSymName() == programName) {
           cutModule->push_back(p->clone());
+          // the cut query's sat is a reached cut (of the summarized
+          // program, an over-approximation: still a cut to report), not
+          // an unconfirmed counterexample
+          cutModule->getBody()->back().setAttr(sea::kSummaryCutQueryAttr,
+                                               UnitAttr::get(&context));
           cutProgram = p.getSymName().str();
           break;
         }
@@ -6270,8 +6479,8 @@ int main(int argc, char **argv) {
       if (!cutQueryArgs.empty())
         sea::diag::warn("vc.test-hook", "--x-cut-query-arg: options passed to "
                                         "the cut query only (test hook)");
-      // the job's own options: none of the refused jobs (the test hook
-      // must not bring one in)
+      // the cut query's job is a safety job: no job of its own (the test
+      // hook must not bring one in: it would drop the cut asserts)
       for (StringRef t :
            llvm::concat<const std::string>(cutArgs, cutLateArgs)) {
         auto [name, value] = t.ltrim('-').split('=');
@@ -6282,7 +6491,9 @@ int main(int argc, char **argv) {
              value == "check"))
           if (!(t.contains('=') &&
                 (value == "false" || value == "0" || value == "off")))
-            return fail(kCutJobsRefused);
+            return fail("--unroll-check-cuts: the cut query's job is a "
+                        "safety job; '" +
+                        t + "' would replace its cut asserts");
       }
     }
   } else if (unrollCheckCuts) {
@@ -6737,7 +6948,40 @@ int main(int argc, char **argv) {
     jo.source = inputFilename;
     for (int i = 1; i < argc; ++i)
       jo.jobArgs.push_back(argv[i]);
-    jo.emitResult = [](llvm::StringRef v) { emitResultRecord(v); };
+    jo.emitResult = [](llvm::StringRef v, int status) {
+      printResultNow(v, status);
+    };
+    // --unroll-check-cuts (Unroll.md, "Composition with a job"): the cut
+    // query of the instrumented program replaces the one made after
+    // sea-unroll; the instrumentation keeps the cuts, so the list is the
+    // same (checked)
+    if (unrollCheckCuts) {
+      jo.cutQuery = [&](sea::ProgramOp p) -> LogicalResult {
+        OwningOpRef<ModuleOp> q = ModuleOp::create(p.getLoc());
+        q->push_back(p->clone());
+        for (auto c : q->getOps<sea::ProgramOp>()) {
+          FailureOr<SmallVector<sea::UnrollCut>> cs = sea::makeCutQuery(c);
+          if (failed(cs))
+            return failure();
+          if (cs->size() != cutList.size() ||
+              !llvm::all_of(llvm::zip(*cs, cutList), [](auto pr) {
+                const auto &[x, y] = pr;
+                return x.head == y.head && x.ctx == y.ctx;
+              })) {
+            sea::diag::error("unroll.cut-query",
+                             "the --check-inb instrumentation changed the "
+                             "cuts of the unrolled program (a bug)",
+                             p.getLoc());
+            return failure();
+          }
+        }
+        cutModule = std::move(q);
+        return success();
+      };
+      jo.cutCheck = [&](std::vector<std::string> &assumes) {
+        return runCutCheck(/*printResult=*/false, &assumes);
+      };
+    }
     const int jrc = sea::checkinb::runJob(*module, program, jo, *gOut);
     settleResult(jrc);
     return jrc;
@@ -6923,6 +7167,23 @@ int main(int argc, char **argv) {
   // the assumption unroll-bound of the answer
   // read from the program (sea-unroll's attribute), not from the flag: a
   // dumped unrolled program run without --unroll rests on its cuts too
+  // sea-summarize-loops (--summarize-loops): read from the program, as
+  // the cuts below; a sat is then unconfirmed (emitResultRecord)
+  if (auto a = program->getAttrOfType<IntegerAttr>(sea::kSummarizedAttr))
+    gSummarized = a.getInt();
+  // a site at a summary context marks a summarized program too (its
+  // inputs are no inputs of the original), attribute or not
+  program.walk([&](sea::NondetSiteOpInterface s) {
+    if (!llvm::is_contained(sea::ctxEntries(s.getCtxAttr()),
+                            sea::kSummaryCtxEntry))
+      return WalkResult::advance();
+    gSummaryProgram = true;
+    return WalkResult::interrupt();
+  });
+  if (gSummarized)
+    gSummaryProgram = true;
+  if (program->hasAttr(sea::kSummaryCutQueryAttr))
+    gSummaryProgram = false;
   uint64_t unrollCuts = 0, unrollK = 0;
   // per-loop bounds (--unroll-at): `<head>:<k>,...`, empty without
   std::string unrollAtText;
@@ -7443,6 +7704,15 @@ int main(int argc, char **argv) {
            << o.run.earlierVersionIsModified.size();
         rec.num("earlier_version_is_modified",
                 o.run.earlierVersionIsModified.size());
+      }
+      // the context of the original's failing assert: the lowered
+      // program has none (an unrolled copy's block context does not
+      // survive the lowering)
+      if (o.run.status == sea::RunStatus::AssertFailed &&
+          !o.run.assertCtx.empty()) {
+        std::string c = sea::ctxText(o.run.assertCtx);
+        os << "\nreplay.original: assert-ctx: " << c;
+        rec.str("assert_ctx", c);
       }
       if (!match) {
         auto withId = [&](std::optional<Location> l,
@@ -10280,6 +10550,9 @@ int main(int argc, char **argv) {
       if (reachRuns)
         vout() << " corpus=" << reachRuns->seedTrials << " fuzz=" << reachFuzz;
       vout() << "\n";
+      std::vector<std::string> reachVerdicts;
+      if (unrollCheckCuts)
+        ropts.verdicts = &reachVerdicts;
       Phase reachPhase("reach");
       int rc =
           sea::runReach(program, reachTargets, vcgen, query, sem, ctx, ropts,
@@ -10288,6 +10561,12 @@ int main(int argc, char **argv) {
       if (gMemWatch)
         gMemWatch->disarm();
       SEA_PHASE_END(reachPhase).kv("targets", reachTargets.size());
+      // --unroll-check-cuts: the cuts are targets of this run (Unroll.md,
+      // "Composition with a job")
+      if (unrollCheckCuts)
+        rc = writeReachedCuts(sea::cutcheck::reachAnswer(
+            cutList, sea::reachTargetOps(reachTargets), reachVerdicts, rc,
+            &cutAnswer, *gOut));
       return rc;
     }
     Phase solvePhase("solve");
@@ -10832,6 +11111,8 @@ int main(int argc, char **argv) {
           os << "\n" << StringRef(ctx).drop_back();
         if (replay.run.assertLoc)
           sea::addLocFields(rec, "op", *replay.run.assertLoc);
+        if (!replay.run.assertCtx.empty())
+          rec.str("assert_ctx", sea::ctxText(replay.run.assertCtx));
         sea::addPathFields(rec, replay.run.branchPath);
       }
       if (!replay.run.message.empty()) {
@@ -11711,26 +11992,11 @@ int main(int argc, char **argv) {
   }
   gOut->flush();
   // --unroll-check-cuts after an unsat (Unroll.md step 5; CutCheck.h)
-  if (cutCheckDue && rc == 0) {
-    sea::cutcheck::Job job;
-    job.self = llvm::sys::fs::getMainExecutable(
-        argv[0], reinterpret_cast<void *>(&printSolverVersions));
-    job.args = cutArgs;
-    job.lateArgs = cutLateArgs;
-    job.lateFrom = cutQueryFromRound;
-    job.query = *cutModule;
-    job.cuts = cutList;
-    job.emitResult = [](StringRef v, int status) { printResultNow(v, status); };
-    job.answer = &cutAnswer;
-    rc = sea::cutcheck::run(job, *gOut);
-    // --unroll-loops-out: the reached cuts, per loop
-    if (!unrollLoopsOut.empty())
-      if (json::Object *o = loopsPrograms.getObject(cutProgram)) {
-        sea::addReachedCuts(*o, cutAnswer);
-        if (failed(writeLoops()) && !rc)
-          rc = 1;
-      }
-  }
+  if (cutCheckDue && rc == 0)
+    rc = runCutCheck(/*printResult=*/true);
+  // a summarized program's sat: unconfirmed (emitResultRecord)
+  if (gSummaryCex && rc == 0)
+    rc = 10;
   // the run's one result line, now that no check can change its status
   settleResult(rc);
   {

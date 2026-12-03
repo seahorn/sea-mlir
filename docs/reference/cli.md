@@ -219,6 +219,9 @@ assert-op: double-bad.mlir:9:3
 steps: 8
 ```
 
+An `assert-failed` run in a loop also prints `assert-ctx: [<i>,<j>]`, the
+iteration context of the failing assert, outermost loop first.
+
 The status is `halted`, `assert-failed`, `assume-blocked` (the run is
 infeasible), `step-limit`, or `error`.
 

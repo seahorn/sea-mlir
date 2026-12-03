@@ -46,7 +46,11 @@
 //   Accepts: a program whose reachable CFG is reducible (an irreducible
 //     one is refused, unroll.irreducible, naming a block of the cycle), in
 //     loop-closed form (unroll.not-lcssa: run sea-lcssa first), with no
-//     site context yet (unroll.site-context), block ids on all blocks or
+//     site context yet in a loop (unroll.site-context; a site with a
+//     context outside every loop or in an unreachable block, such as a
+//     summarized sea.loop's iteration at [*], is never copied and keeps
+//     it, or goes with its block), block ids on all
+//     blocks or
 //     none, distinct on heads (unroll.block-ids), no sea.loop
 //     (unroll.loop-op: sea-inline-loops first), and bound >= 1
 //     (unroll.bound; there is no default).
@@ -265,10 +269,27 @@ LogicalResult Unroller::checkInput() {
         e->second->empty() ? program.getLoc() : e->second->front().getLoc());
     return failure();
   }
-  if (Operation *op = findSiteWithContext(program)) {
+  // a site with a context outside every component, or in an unreachable
+  // block (dropped), is never copied (its copy has the empty context):
+  // accepted (the summarized iteration of a
+  // sea.loop, at [*]: sea-summarize-loops); inside a component its
+  // context would be extended again
+  Operation *ctxSite = nullptr;
+  program.walk([&](NondetSiteOpInterface s) {
+    if (!s.getCtxAttr())
+      return WalkResult::advance();
+    Operation *top = region.findAncestorOpInRegion(*s);
+    Block *b = top ? top->getBlock() : nullptr;
+    if (b && (!wto->contains(b) || wto->depth(b) == 0))
+      return WalkResult::advance();
+    ctxSite = s;
+    return WalkResult::interrupt();
+  });
+  if (ctxSite) {
     diag::error("unroll.site-context",
-                "sea-unroll: a site already has a context (unrolled twice?)",
-                op->getLoc());
+                "sea-unroll: a site in a loop already has a context "
+                "(unrolled twice?)",
+                ctxSite->getLoc());
     return failure();
   }
   std::string bad = checkLcssa(program);
@@ -502,6 +523,37 @@ void extendSiteContexts(Operation *root, ArrayAttr prefix) {
   });
 }
 
+/// The cut of a cut block's sea.unreachable (kUnrollCutAttr); fails
+/// (unroll.cut-query) without its head and ctx.
+static FailureOr<UnrollCut> cutOf(UnreachableOp u) {
+  auto d = u->getAttrOfType<DictionaryAttr>(kUnrollCutAttr);
+  auto head = d ? d.getAs<StringAttr>("head") : StringAttr();
+  auto ctx = d ? d.getAs<ArrayAttr>("ctx") : ArrayAttr();
+  if (!head || !ctx) {
+    diag::error("unroll.cut-query",
+                "a cut without its head and context (sea.unroll_cut)",
+                u.getLoc());
+    return failure();
+  }
+  return UnrollCut{head.str(), ctxEntries(ctx)};
+}
+
+FailureOr<SmallVector<UnrollCut>> unrollCuts(ProgramOp program) {
+  SmallVector<UnrollCut> cuts;
+  WalkResult r = program.walk([&](UnreachableOp u) {
+    if (!u->hasAttr(kUnrollCutAttr))
+      return WalkResult::advance();
+    FailureOr<UnrollCut> c = cutOf(u);
+    if (failed(c))
+      return WalkResult::interrupt();
+    cuts.push_back(std::move(*c));
+    return WalkResult::advance();
+  });
+  if (r.wasInterrupted())
+    return failure();
+  return cuts;
+}
+
 FailureOr<SmallVector<UnrollCut>> makeCutQuery(ProgramOp program) {
   SmallVector<UnrollCut> cuts;
   // the cuts become the query's targets: nothing rests on the bound any
@@ -549,16 +601,10 @@ FailureOr<SmallVector<UnrollCut>> makeCutQuery(ProgramOp program) {
   }
   auto i1 = b.getI1Type();
   for (UnreachableOp u : sites) {
-    auto d = u->getAttrOfType<DictionaryAttr>(kUnrollCutAttr);
-    auto head = d ? d.getAs<StringAttr>("head") : StringAttr();
-    auto ctx = d ? d.getAs<ArrayAttr>("ctx") : ArrayAttr();
-    if (!head || !ctx) {
-      diag::error("unroll.cut-query",
-                  "a cut without its head and context (sea.unroll_cut)",
-                  u.getLoc());
+    FailureOr<UnrollCut> fc = cutOf(u);
+    if (failed(fc))
       return failure();
-    }
-    UnrollCut c{head.str(), ctxEntries(ctx)};
+    UnrollCut c = std::move(*fc);
     Location loc = NameLoc::get(
         b.getStringAttr(kUnrollCutLocPrefix + std::to_string(cuts.size())),
         u.getLoc());

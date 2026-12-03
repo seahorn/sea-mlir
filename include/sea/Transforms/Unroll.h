@@ -139,6 +139,10 @@ inline constexpr llvm::StringLiteral kUnrollCutLocPrefix = "unroll.cut.";
 /// cut without its attribute's head and ctx.
 mlir::FailureOr<llvm::SmallVector<UnrollCut>> makeCutQuery(ProgramOp program);
 
+/// The cuts of an unrolled program, in makeCutQuery's order (program
+/// order), without changing it. Fails (unroll.cut-query) as makeCutQuery.
+mlir::FailureOr<llvm::SmallVector<UnrollCut>> unrollCuts(ProgramOp program);
+
 /// In a cut query (makeCutQuery), cut \p index assumed not reached
 /// again: its `sea.assert false; sea.halt` becomes a sea.unreachable, as
 /// in the unrolled program (the cut check's later rounds, Unroll.md "The

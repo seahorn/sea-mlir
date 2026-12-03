@@ -394,7 +394,9 @@ the nondet's width (a negative v means
 2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`;
 <site>@[<i>,<j>,...] gives a site in one context only (wins over
 <site>, which holds in every context; `[]` is the empty context, and
-`<site>@[]` holds there only); a site given twice in --input, in
+`<site>@[]` holds there only; an entry `*` is the summary context of a
+summarized sea.loop, `<site>@[*]`, docs/design/PureLoops.md D6); a site
+given twice in --input, in
 --input-file or between them is an error;
 for a memory cell, <site>@<addr> with the site of `sea.mem.nondet` or
 `sea.memhavoc` (the cell's initial or havocked value), or
@@ -496,6 +498,10 @@ OUTPUT (stdout, one `key: value` per line, stable order):
   assert-op: <where>                (assert-failed; see LOCATIONS: the
                                     sea.assert's own; the original one
                                     under sea-merge-asserts)
+  assert-ctx: [i,j]                 (assert-failed in a loop: the iteration
+                                    context of the failing assert, outermost
+                                    loop first, like ctx= of a site read;
+                                    no line outside loops)
   assert-path: <loc> <- <loc> ...   (assert-failed: up to 5 distinct
                                     locations of executed branches, most
                                     recent first; each <loc> is
@@ -610,6 +616,7 @@ Kinds and fields:
                 [ptr] (the pointer token)
   status        status, [loc] (at:), [at] [at_inlined] [at_name]
                 (assert-at), [op] [op_inlined] [op_name] (assert-op),
+                [assert_ctx] (a string, `[3,0]`: assert-ctx),
                 [path] (array) [path_inlined], [box_all_false]
                 [box_all_op] [box_all_op_inlined] [box_all_op_name],
                 [reached] [reached_at]
@@ -1010,7 +1017,8 @@ Request: {"inputs": {"<site>": <v>, "<site>@<addr>": <v>, ...},
   (error: the run stops, status error, as plain sea-run).
 Response (kind "response"): request (1-based line count), [id], then the
 fields of a jsonl status record (status, loc = the at: line, at / op /
-path = assert-at / assert-op / assert-path, reached*, message, deferred*;
+assert_ctx / path = assert-at / assert-op / assert-ctx / assert-path,
+reached*, message, deferred*;
 text = the status lines of a plain run), and:
   addr0_is_null, memhavoc_null_noop   the run's uses of the assumption
                         addr0-is-null and of the open decision
@@ -1179,6 +1187,8 @@ static sea::out::Record statusRecord(const sea::RunResult &r) {
       }
       if (r.assertLoc)
         sea::addLocFields(rec, "op", *r.assertLoc);
+      if (!r.assertCtx.empty())
+        rec.str("assert_ctx", sea::ctxText(r.assertCtx));
       sea::addPathFields(rec, r.branchPath);
     }
     if (r.status == sea::RunStatus::MemoryError) {

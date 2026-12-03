@@ -397,6 +397,9 @@ Where a counterexample fails (`sea-vc` after `replay: assert-failed`,
   `sea-merge-asserts` (part of `--lower`) merged several asserts into one,
   this is the original assert that failed. `at:` shows the same op with
   its whole MLIR location.
+- `assert-ctx`: the loop context of the failing assert (`[3,0]`: iteration
+  3 of the outer loop, iteration 0 of the inner one), only in a loop. For
+  an unrolled program it is on the `replay.original:` line instead.
 - `assert-at`: where the failing condition is computed. If the condition
   is computed by an op, this is that op's location. If the condition is a
   chain of `sea.and`, it is the first false conjunct's location. If the

@@ -2,7 +2,67 @@
 
 ## Unreleased
 
+### New
+- `sea-vc --unroll-check-cuts` with `--check-inb` or `--reach`
+  (docs/design/Unroll.md, "Composition with a job"): the cut check asks
+  whether an execution that the job considers reaches a cut. With
+  `--check-inb` the cut query is made of the instrumented program (the
+  bounds checks assumed, the program's asserts dropped) and runs after an
+  unsat of every part; `check-inb.discharges` keeps `unroll-bound` in
+  `under=` unless no cut is reachable, and then lists the cut query's
+  assumptions. With `--reach` (=checks) the cuts are targets of the run:
+  a reachable cut gives status 9; cuts the lowering erased with their
+  dead blocks are counted as `folded=` on `unroll-cuts:`. A finding
+  (`sat`) wins and runs no cut check. The other jobs stay refused, now
+  each with its reason (error `unroll.cut-check-job`).
+- `sea.loop` summaries, first slice (docs/design/PureLoops.md,
+  "Summaries: first slice"): optional `inv` and `post j` regions on
+  `sea.loop` (pure integer ops ending in `sea.yield`, checked by the
+  verifier), the context entry `*` (`ctx [*]`, input `7@[*]=v`, VC name
+  `nd.7.s`), and the pass `sea-summarize-loops`, run first by `sea-vc
+  --lower --summarize-loops`: each summarized loop becomes its
+  obligations (asserts named `sea.summary.init` / `.step` / `.exit`) and
+  one iteration from a fresh state at `[*]`. An unsat proves the
+  original; a confirmed sat is `summary-cex: unconfirmed`, `result:
+  unknown`, exit status 10. Loops the first slice refuses
+  (`summarize.nested`, `.inner-loop`, `.state-type`,
+  `.mem-pointer-pieces`, `.mem-tracked`) keep unrolling; `sea-unroll`
+  keeps a site with a context outside every loop, so a summarized loop
+  composes with `--unroll` of the others. `--seam` with summaries is
+  refused (`summarize.seam`). Without the flag summaries are ignored. New oracle `Transforms/summarize-loops-random.test`.
+- `sea-opt --sea-lift-loops`: CFG loops (the components of the weak
+  topological order) become `sea.loop` ops, the inverse of
+  `sea-inline-loops`, for programs in sea form after `sea-lower-seaimp`
+  and `sea-lcssa` (docs/design/PureLoops.md, section 2). A loop that cannot
+  be lifted stays a CFG loop with its whole nest, with one warning
+  `lift.<reason>` per loop (`irreducible`, `allocation`, `site-context`,
+  `seaimp`, `not-lcssa`, `memory-linearity`, `dead-code`, `terminator`,
+  `nest`). Runs of the lifted program read the same (site, context)
+  values as the CFG program. sea-vc does not lift. A new oracle,
+  `test/Transforms/lift-loops-random.test`, checks the lift on random
+  programs.
+
+### Changes
+- `sea-print-wto` is removed; `sea-dump-loops` replaces it: `sea-opt
+  --sea-dump-loops=format=wto` prints the same `wto.*` lines on stderr,
+  `--sea-dump-loops="format=wto edges=true"` the edge lines too (the old
+  `edges=true`). `format=json` is the default and the loops file is
+  unchanged. The text form now also sees a `sea.loop` as a loop (it prints
+  the WTO of the inlined clone, as the JSON form does). Diagnostics and the
+  postcondition name `sea-dump-loops`.
+
+### Interpreter (`sea-run`)
+- `sea-run` prints `assert-ctx: [i,j]` for an `assert-failed` run inside a
+  loop (CFG loop or `sea.loop`): the iteration context of the failing
+  assert, as `ctx=` of a nondet read (jsonl `assert_ctx`); it survives
+  `sea-merge-asserts`. `sea-vc --replay-original` prints
+  `replay.original: assert-ctx:` for the original program's run, since the
+  lowered unrolled program has no contexts. No line outside loops.
+
 ### Fixes
+- `sea-merge-asserts` refuses a program with a `sea.loop`
+  (`merge-asserts.loop-op`, inline it first with `sea-inline-loops`); it
+  produced invalid IR (a branch to a block of another region).
 - `sea-run`: a site, context and cell given twice in one `--input-file`
   (hand-written lines), or in both `--input-file` and `--input`, is also an
   `interp.input-duplicate` error; the records of a saved run are exempt.

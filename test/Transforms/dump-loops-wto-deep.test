@@ -4,7 +4,7 @@
 RUN: %python %S/Inputs/nested-loops.py 3000 > %t.mlir
 // The shell sets the limit: lit's own `ulimit` cannot lower RLIMIT_STACK
 // from Python on macOS (EINVAL).
-RUN: sh -c 'ulimit -s 256 && exec sea-opt --sea-print-wto %t.mlir -o /dev/null' 2>&1 | FileCheck %s
+RUN: sh -c 'ulimit -s 256 && exec sea-opt --sea-dump-loops=format=wto %t.mlir -o /dev/null' 2>&1 | FileCheck %s
 CHECK: wto: ^bb0 (^bb1 (^bb2 (^bb3
 CHECK: wto.cfg: reducible
 CHECK: wto.loop-info: match

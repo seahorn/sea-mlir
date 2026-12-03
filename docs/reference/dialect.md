@@ -1109,6 +1109,7 @@ Syntax:
 operation ::= `sea.loop` (`iter` `(` $iterInit^ `:` type($iterInit) `)`)?
               (`ins` `(` $ins^ `:` type($ins) `)`)?
               `exits` `[` $exits `]` attr-dict-with-keyword $body
+              custom<LoopSummary>($inv, $posts, ref($exits))
 ```
 
 A terminator. Its operands are the initial state (`iter`, the carried
@@ -1146,6 +1147,31 @@ and `sea.loop.exit` pass the last version of each memory on their
 path (no consumer of an operand reaches the terminator; a branch
 consumes a version only on the edges that carry it), and a memory
 input (`ins`) is only read in the body.
+
+Summary (optional; docs/design/PureLoops.md, "Formal semantics and
+summaries"): an `inv` region after the body, the invariant Inv over
+(state..., ins...), and `post j` regions, Post_j over (ins..., s0...,
+v_j...) where s0 is the initial state and v_j the operands of
+`sea.loop.exit j`. Each is one block ending in `sea.yield` of an i1;
+its ops are pure integer ops (every operand and result an integer, no
+memory effect, no region, no `nsw` / `nuw` promise), so it cannot fail.
+A `post` needs an `inv`; at most one per exit, in exit order.
+
+```mlir
+} inv {
+^bb0(%i: i32, %n_: i32):
+  %ok = sea.icmp ule, %i, %n_ : i32
+  sea.yield %ok
+} post 0 {
+^bb0(%n_: i32, %i0: i32, %v: i32):
+  %ok = sea.icmp eq, %v, %n_ : i32
+  sea.yield %ok
+}
+```
+
+The interpreter and `sea-inline-loops` ignore the summary;
+`sea-summarize-loops` (`sea-vc --summarize-loops`) replaces the loop
+by it, with its obligations.
 
 The interpreter runs the op directly. The VC needs it inlined into a
 CFG loop first (`sea-inline-loops`, run by `sea-vc --lower --unroll`);
@@ -3394,7 +3420,7 @@ Effects: `MemoryEffects::Effect{}`
 
 ### `sea.yield` (::sea::YieldOp)
 
-_The value of a sea.box.all body at one index_
+_The value of a sea.box.all body at one index, or of a sea.loop summary (inv, post)_
 
 Syntax:
 
@@ -3402,7 +3428,7 @@ Syntax:
 operation ::= `sea.yield` $value attr-dict
 ```
 
-Traits: `AlwaysSpeculatableImplTrait`, `HasParent<BoxAllOp>`, `Terminator`
+Traits: `AlwaysSpeculatableImplTrait`, `HasParent<BoxAllOp, LoopOp>`, `Terminator`
 
 Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`
 

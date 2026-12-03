@@ -70,6 +70,37 @@ An oracle checks meaning against an independent reference. Today:
   inputs, a version passed on one branch edge only, nondet / memhavoc
   sites, asserts and assumes that fire in some iteration): on the same
   (site, context) inputs the same status, prints and reads
+  (docs/design/PureLoops.md). Three more runs of the same checks:
+  `--level=abstract` (memories of `!sea.ptr`, a malloc or alloca object
+  made before the loops and passed in as an `ins`, in-bounds
+  `sea.ptr.index` accesses; each printed value is also tested by a
+  `sea.assert` against a constant), `--level=abstract --outer=loop` (the
+  CFG loop is a `sea.loop` too: no CFG cycle, contexts `[k, i, ...]`), and
+  `--outer=none`. `--dump <dir>` writes the corpus (program, per-input
+  `--input-file` and expected status/reads) for an external checker; in
+  abstract mode the dumped program has no `sea.print` (prints read nothing
+  and change no status), and the test replays it on the written inputs
+  (`Transforms/inline-loops-dump.test`).
+
+- `Transforms/summarize-loops-random.test` + `unittests/SummarizeLoops`:
+  the simulation half of the loop summary theorem
+  (docs/design/PureLoops.md, "Formal semantics and summaries") on sampled
+  runs: for a run of a random top-level `sea.loop` that ends in or leaves
+  iteration n, sea-summarize-loops of the program, run on the inputs of
+  D6 (body sites at `[*]` as at `[n]`, the fresh state, a memory
+  included, as the state at iteration n, the fresh exit values as the
+  run's, an unconstrained one changed and expected in the prints), ends
+  with the same status at the same op and the same prints after the loop
+
+- `Transforms/lift-loops-random.test` + `unittests/LiftLoops`:
+  sea-lift-loops on random seaimp programs over random CFGs (nested loops,
+  exits across levels, irreducible CFGs, unreachable blocks, objects named
+  in loops, two inputs of one type, loops that only read the outer state
+  memory and pass it on their exits, stale memory reads), lowered by sea-lower-seaimp and sea-lcssa: on the same
+  (site, context) inputs the CFG program, its lift and the lift inlined
+  again reach the same status with the same prints and reads; sea-unroll
+  of the program and of the inlined lift make the same cuts and runs; at
+  least 80% of the loops of reducible programs are lifted
   (docs/design/PureLoops.md).
 
 Coming: expected verdicts of benchmark programs, verdict diffs against
