@@ -50,6 +50,14 @@ struct UnrollCounts {
   uint64_t loops = 0;
 };
 
+/// Gives every site op in \p root (the op and the ops of its nested
+/// regions) the context \p prefix followed by the site's own context:
+/// a site in a nested region of a copied op keeps what its region says
+/// (a future loop op's iteration) and gets the copy's context in front,
+/// outermost first, as the interpreter's run context is. A null or empty
+/// \p prefix changes nothing.
+void extendSiteContexts(mlir::Operation *root, mlir::ArrayAttr prefix);
+
 /// Unrolls `program` (reducible, in loop-closed form: sea-lcssa) to
 /// `bound` head executions per component and context, `at[h]` for the
 /// component headed by h (inside an outer loop: per outer iteration, as

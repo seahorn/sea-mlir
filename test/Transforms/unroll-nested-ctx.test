@@ -1,0 +1,11 @@
+sea::extendSiteContexts (include/sea/Transforms/Unroll.h, used by sea-unroll
+to give a block copy's sites the copy's context): a site in a nested region
+of a copied op gets the copy's context in front of its own, not in place of
+it (unittests/UnrollCtx). No op admits a site in a region today, so the unit
+test builds one under an unregistered op.
+
+RUN: sea-unroll-ctx-test | FileCheck %s
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

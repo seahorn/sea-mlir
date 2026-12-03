@@ -230,11 +230,7 @@ LogicalResult Unroller::process(Copy &copy) {
     if (!ok)
       return failure();
     Operation *c = builder.clone(op, copy.map);
-    if (copy.ctx)
-      c->walk([&](NondetSiteOpInterface s) {
-        if (s.getSite())
-          s->setAttr("ctx", copy.ctx);
-      });
+    extendSiteContexts(c, copy.ctx);
   }
   Operation *term = copy.block->getTerminator();
   if (copy.ctx)
@@ -478,6 +474,23 @@ public:
 };
 
 } // namespace
+
+void extendSiteContexts(Operation *root, ArrayAttr prefix) {
+  if (!prefix || prefix.empty())
+    return;
+  root->walk([&](NondetSiteOpInterface s) {
+    if (!s.getSite())
+      return;
+    ArrayAttr own = s.getCtxAttr();
+    if (!own) {
+      s->setAttr("ctx", prefix);
+      return;
+    }
+    SmallVector<Attribute> es(prefix.begin(), prefix.end());
+    es.append(own.begin(), own.end());
+    s->setAttr("ctx", ArrayAttr::get(s->getContext(), es));
+  });
+}
 
 FailureOr<SmallVector<UnrollCut>> makeCutQuery(ProgramOp program) {
   SmallVector<UnrollCut> cuts;
