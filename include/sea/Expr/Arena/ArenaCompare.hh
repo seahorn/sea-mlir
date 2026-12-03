@@ -43,6 +43,7 @@ struct ArenaRun {
   rw::ConeCounters afterSize;
   RootElimStats rootElimStats;
   uint64_t rootElimPhases = 0, rootElimSizeFired = 0;
+  double rootElimSeconds = 0; ///< in the rounds (the size phases excluded)
 };
 
 /// The size of the Expr DAG an import reads, if the caller knows it: distinct

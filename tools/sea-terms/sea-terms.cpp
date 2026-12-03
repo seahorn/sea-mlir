@@ -112,6 +112,28 @@ static cl::opt<bool> rootElimConstTerms(
              "negation); untuned; default on"),
     cl::init(true));
 
+static cl::opt<std::string> rootElimEstimate(
+    "root-elim-estimate",
+    cl::desc("With --rewrite-root-elim: the gain estimate of a costed "
+             "definition, folds (the merges and immediate folds of the "
+             "rebuild; default) or trial (the size rules applied to the "
+             "rebuilt nodes in the speculation, a trial dereference; "
+             "untuned)"),
+    cl::init("folds"));
+
+static cl::opt<unsigned> rootElimTrialSteps(
+    "root-elim-trial-steps",
+    cl::desc("With --root-elim-estimate=trial: rule firings per rebuilt node "
+             "(untuned; default 16)"),
+    cl::init(16));
+
+static cl::opt<bool> rootElimTermTerms(
+    "root-elim-term-terms",
+    cl::desc("With --rewrite-root-elim: also T = t with neither side a "
+             "constant and T not an atom (and t := x of x = t), the "
+             "orientation of larger gain; default off"),
+    cl::init(false));
+
 static cl::opt<std::string> arenaLog(
     "arena-log",
     cl::desc("With --rewrite: write <prefix>.log, .rules.json, .in.terms and "
@@ -228,7 +250,12 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   gain >= --root-elim-min-gain (1); each round is followed by the size
   rules. --root-elim-rounds (32), --root-elim-const-costed,
   --root-elim-max-def-nodes (0: none), --root-elim-const-terms (on).
-  Untuned numbers and switches. One log and rule file for all phases.
+  --root-elim-estimate=folds|trial (folds: the merges and immediate folds
+  of the rebuild; trial: the size rules applied to the rebuilt nodes in
+  the speculation, --root-elim-trial-steps (16) firings per node, and the
+  costed kinds only in a round without a constant step);
+  --root-elim-term-terms (off): also T = t with T not an atom, and t := x
+  of x = t, the orientation of larger gain. Untuned numbers and switches. One log and rule file for all phases.
   The outputs below are of the rewritten query. --certify[=auto|lean|
   python|both]: check the certificate just written with utils/arena-
   certify.py of this build's source tree (lean: the Lean checker, with
@@ -260,6 +287,13 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
                                     nodes-size: after the first size phase)
     rewrite: fired= counts the first size phase only; the later phases go to
     size-fired= of rewrite.root-elim.
+  rewrite.root-elim2: term-term=<n> reversed=<n> trials=<n> trial-steps=<n>
+    trial-fanout=<n> seconds=<s>    (only with --root-elim-estimate=trial or
+                                    --root-elim-term-terms; reversed: x = t
+                                    used as t := x; trial-fanout: rule builds
+                                    skipped in a trial for reading a fanout;
+                                    seconds: in the rounds, size phases
+                                    excluded)
   arena-log: <prefix> steps=<n>
   certify: ok|partial checker=lean|python|both   (--certify)
   out-terms: <path> nodes=<n> roots=<n>
@@ -422,15 +456,27 @@ int main(int argc, char **argv) {
        rootElimMinGain.getNumOccurrences() ||
        rootElimConstCosted.getNumOccurrences() ||
        rootElimMaxDef.getNumOccurrences() ||
-       rootElimConstTerms.getNumOccurrences()))
+       rootElimConstTerms.getNumOccurrences() ||
+       rootElimEstimate.getNumOccurrences() ||
+       rootElimTrialSteps.getNumOccurrences() ||
+       rootElimTermTerms.getNumOccurrences()))
     return fail("terms.usage", "--rewrite-root-elim and --root-elim-* need "
                                "--rewrite");
   if (!rewriteRootElim && (rootElimRounds.getNumOccurrences() ||
                            rootElimMinGain.getNumOccurrences() ||
                            rootElimConstCosted.getNumOccurrences() ||
                            rootElimMaxDef.getNumOccurrences() ||
-                           rootElimConstTerms.getNumOccurrences()))
+                           rootElimConstTerms.getNumOccurrences() ||
+                           rootElimEstimate.getNumOccurrences() ||
+                           rootElimTrialSteps.getNumOccurrences() ||
+                           rootElimTermTerms.getNumOccurrences()))
     return fail("terms.usage", "--root-elim-* need --rewrite-root-elim");
+  if (rootElimEstimate != "folds" && rootElimEstimate != "trial")
+    return fail("terms.usage", "--root-elim-estimate: folds or trial, not '" +
+                                   rootElimEstimate + "'");
+  if (rootElimTrialSteps.getNumOccurrences() && rootElimEstimate != "trial")
+    return fail("terms.usage",
+                "--root-elim-trial-steps needs --root-elim-estimate=trial");
   if (!arenaLog.empty() && rewritePolicy.empty())
     return fail("terms.usage", "--arena-log needs --rewrite");
   if ((arenaDumps.getNumOccurrences() || arenaLogInputRef) && arenaLog.empty())
@@ -516,6 +562,11 @@ int main(int argc, char **argv) {
     reOpts.constCosted = rootElimConstCosted;
     reOpts.maxDefNodes = rootElimMaxDef;
     reOpts.constTerms = rootElimConstTerms;
+    reOpts.estimate = rootElimEstimate == "trial"
+                          ? arena::RootElimOptions::Estimate::Trial
+                          : arena::RootElimOptions::Estimate::Folds;
+    reOpts.trialSteps = rootElimTrialSteps;
+    reOpts.termTerms = rootElimTermTerms;
     if (!arena::runArena(efac, root, r, logFiles, policy, false, {}, {}, {},
                          rewriteRootElim ? &reOpts : nullptr))
       return fail("terms.write",
@@ -534,6 +585,14 @@ int main(int argc, char **argv) {
             << " gain=" << e.gain << " phases=" << r.rootElimPhases
             << " size-fired=" << r.rootElimSizeFired
             << " nodes-size=" << r.afterSize.nodes << "\n";
+      // the keys of the options that are off by default, only with them
+      if (reOpts.termTerms ||
+          reOpts.estimate == arena::RootElimOptions::Estimate::Trial)
+        lines << "rewrite.root-elim2: term-term=" << e.firedTermTerm
+              << " reversed=" << e.reversed << " trials=" << e.trials
+              << " trial-steps=" << e.trialSteps
+              << " trial-fanout=" << e.trialFanout
+              << " seconds=" << format("%.3f", r.rootElimSeconds) << "\n";
     }
     if (!arenaLog.empty())
       lines << "arena-log: " << arenaLog << " steps=" << r.logSteps << "\n";

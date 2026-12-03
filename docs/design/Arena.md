@@ -3864,7 +3864,8 @@ canonical hash to pin a theorem to a program). Not built.
 Code: `include/sea/Expr/Arena/RootElim.hh`, `lib/Expr/ArenaRootElim.cpp`,
 `runArena`'s `rootElim` (`ArenaCompare.hh`). Front end: `sea-terms
 --rewrite=dag --rewrite-root-elim` (off by default) and the
-`--root-elim-*` options. Test: `test/Expr/arena-root-elim.test`.
+`--root-elim-*` options. Tests: `test/Expr/arena-root-elim.test`,
+`test/Expr/arena-root-elim-trial.test` (the trial estimate, T = t).
 
 A costed, DAG-aware replacement for the root-level passes of a solver
 preamble (z3's `propagate-values` and `solve-eqs`): a root conjunct that
@@ -3888,18 +3889,28 @@ when it is:
 | `T = c`, `not T`, any other Boolean conjunct T (not `=`, `iff`, `not`, `distinct`) | T := c, T := false, T := true | const-term |
 | `x = y`, both atoms | the one with fewer uses := the other | atom |
 | `x = t`, `t = x`, x an atom, t not a constant | x := t | term |
+| `T = t`, neither side an atom or a constant (`--root-elim-term-terms`) | T := t or t := T | term-term |
 
 These are the pairs the `subst` class takes from a conjunct ((p, q) of `=`
 / `iff`, (l, false) of `not l`, (c, true) of another conjunct), so every
 substitution is one checked step. const-term (non-atomic x) is
 `--root-elim-const-terms` (on). `x = y` eliminates the atom with fewer
 uses (fewer nodes to rebuild); a tie keeps the one first in the term
-order. A non-atomic term defined by a non-constant (`T = t`) is not a
-candidate (open).
+order. `T = t` with neither side an atom or a constant is a candidate
+under `--root-elim-term-terms` (off), in both orientations (below); the
+same switch also costs `x = t` the other way, t := x.
 
 A candidate needs x to occur in another conjunct, and x must not occur in
 t (`skip-occurs`). x occurs in t exactly when t is an ancestor of x, which
-the step computes anyway (below).
+the step computes anyway (below). Whether x occurs in another conjunct is
+read from the same walk: an edge from the root to a marked node (or to x)
+at a slot other than k. The walk also gives the slots to rebuild, so a
+candidate costs the ancestors of x, not the arity of the root `and` (a
+scan of the root's arguments did, once per candidate). The rebuilt root
+is still a node of n arguments, once per step that fires (the log's `d`
+of the root is that size anyway), and once per candidate under the folds
+estimate, which costs the root node in the speculation; the trial
+estimate does not build it (the old and the new root cost the same).
 
 ### The step
 
@@ -3960,8 +3971,79 @@ Policy (the numbers untuned, each an option):
 
 The gain is an estimate: values other than `true` / `false` are not
 computed (so `and(c, ...)` with a folded c is not seen), and what other
-rules make of the result (a cancellation such as `(y + 1) - y`) is not
-seen. Such a substitution is skipped at gain 0.
+rules make of the result (`x - y` after x := y, a linear equation after
+x := a * b) is not seen. Such a substitution is skipped at gain 0. The
+trial estimate (next) sees them.
+
+### The trial estimate
+
+`--root-elim-estimate=trial` (`RootElimOptions::Estimate::Trial`; the
+default stays `folds`). The gain of a costed definition is measured on
+the substitution as the size rules would leave it:
+
+- The rebuild runs in a speculation, as the step does. Each node it makes
+  (not one `mkShared` found: that one is in normal form) gets the size
+  rules before its users are rebuilt over it: the rules of its operator in
+  the port order, the first that changes it fires, again on the result,
+  up to `--root-elim-trial-steps` (16) firings or a node that existed.
+  The rules run through a `Machine` of the run's rule set, options and
+  sort resolver (`runArena` makes it); its builds make tentative nodes,
+  as a lookahead chain does ("Lookahead").
+- A rule whose match or build reads a fanout is skipped (counted,
+  `trial-fanout=`): a new node has no users yet, so it would read 0, not
+  what the commit leaves. This drops the private AC variants of the
+  DAG-aware set.
+- The gain is a trial dereference over fanout, as the shadow build's
+  ("Gain by shadow build"): the new nodes a commit would keep are the
+  tentative nodes reachable from the new conjuncts (each costs its
+  adderCost); an arena node loses the uses of the dropped tentative nodes
+  and of the old root at the rebuilt slots, and gains the new root's; a
+  node whose fanout drops to 0 is freed (it gains its adderCost) and its
+  arguments lose a use. So a cone that becomes unused below a folded
+  ancestor counts too, which the folds estimate missed.
+- Then the speculation is rejected, and a candidate that passes is built
+  again as the pure substitution and committed: the step and its
+  certificate are those of the folds estimate. The size phase after the
+  round makes the folds the trial predicted.
+
+What the trial does not model: the DAG-aware policy's cost gates (a trial
+fires the first rule that changes a node, as the port does), rules at
+the nodes a rule build makes below its result, and rules at the old
+nodes (normal already after a size phase). Within a round, an earlier
+step leaves its substitution unnormalized until the size phase; a trial
+over it would credit that step's folds to the next candidate. So under
+the trial the costed kinds (atom, term, term-term) run only in a round
+in which no constant definition fired: constants propagate first, and a
+costed candidate sees the size rules' normal form, except for the costed
+steps of its own round.
+
+A trial can see only what the size rules do. They do not cancel a
+linear term outside an equation: `add.normalize` flattens a sum, folds
+its constants and sorts it, but does not merge `y` and `(bvmul y #xff)`,
+and `bvsub` of a sum stays. So `(y + 1) - y` stays as it is, with or
+without the substitution, and x := y + 1 is skipped at gain 0 by the
+trial too (`cancel` in the test). Linear facts are folded in equations
+only (`bv.eq.linear`).
+
+### T = t and the orientation
+
+`--root-elim-term-terms` (`RootElimOptions::termTerms`, off). A root
+`T = t` whose sides are neither atoms nor constants is a definition in
+both orientations, and so is an `x = t` with x an atom (t := x, which
+replaces the occurrences of t by x). Both orientations go through the
+checks (x occurs elsewhere, x not in t, nothing eliminated in t) and the
+estimate; the one of larger gain is taken, against `--root-elim-min-gain`
+as before. Ties keep the base orientation: x := t for an atom x, and for
+T = t the side of higher rank replaced by the other (toward smaller
+terms), the term order breaking a rank tie. A step whose x is not an atom
+is labelled `root-elim.term-term`; `reversed=` counts the x = t read as
+t := x. The certificate is unchanged: `subst` reads (p, q) from the `=`
+in either order.
+
+A non-atomic x joins the eliminated set (its node id) as an atom does,
+and the cone walk of t refuses any eliminated node, not only atoms, so a
+later definition never reads T = t back the other way. With the switch
+off the set holds atoms only, as before.
 
 ### Orientation, cycles, order
 
@@ -3971,7 +4053,9 @@ seen. Such a substitution is skipped at gain 0.
   eliminated atom is skipped (`skip-eliminated`), so a definition is never
   read back the other way. After x := t, x occurs only in c_k.
 - Order in a round: const, then lit, then const-term, then atom, then
-  term; within a kind by conjunct position. Positions are stable within a
+  term (then term-term); within a kind by conjunct position. Under the
+  trial estimate the last three run only in a round without a constant
+  step. Positions are stable within a
   round (a step keeps the root's arity), and each step re-reads its
   conjunct from the current root (an earlier step may have rewritten it).
 
@@ -4057,6 +4141,59 @@ full pipeline grows from 16,805 to 29,167 clauses while the size after
 z3's preamble is the same, so the cost is in z3's bit-level passes, not
 examined yet (Open).
 
+### Results: the trial estimate and T = t
+
+The same 311 queries, from the same inputs, against the base pass
+(default options, `folds`): `trial` is `--root-elim-estimate=trial`,
+`trial+tt` adds `--root-elim-term-terms`, `folds+tt` is the switch alone.
+With both options off, every log and output term file is byte-identical
+to the base pass's.
+
+| arm | steps | const | lit | const-term | atom | term | term-term | skip-gain | skip-occurs |
+|---|---|---|---|---|---|---|---|---|---|
+| base | 6,979 | 580 | 4,764 | 1,441 | 194 | 0 | 0 | 1,394 | 32 |
+| trial | 7,070 | 580 | 4,764 | 1,449 | 277 | 0 | 0 | 1,228 | 83 |
+| trial+tt | 7,070 | 580 | 4,764 | 1,449 | 277 | 0 | 0 | 1,228 | 83 |
+| folds+tt | 6,979 | 580 | 4,764 | 1,441 | 194 | 0 | 0 | 1,394 | 32 |
+
+The skip counters count attempts, one per candidate and round, so they
+also move with the number of rounds that reach the costed kinds. The
+trial adds 83 atom steps and 8 const-term steps that the constants
+they expose make, in 11 queries (firedancer step queries, one nki, one
+stellar); the other 300 logs are the base's. The output DAG: ss0 506,286
+-> 505,709 nodes (0.9989), def 251,193 -> 251,161. No x = t fires under
+either estimate, and `--root-elim-term-terms` changes nothing: after the
+size rules the corpus has no root `T = t` and no root `x = t` with t not
+a constant. A census of the output's root conjuncts finds `x = y` (1,070,
+in 18 queries; the remaining skip-gain candidates: nothing merges or
+folds), `T = c` (484, mostly `bvand` of two `ite`s and `concat` of atoms
+equal to a numeral) and Boolean terms. The kinds are for producers whose
+queries have such roots; this corpus has none.
+
+CNF clauses on the 11 changed queries (the other 300 outputs are the
+base's), z3's naive pipeline (`bit-blast`, `tseitin-cnf`) and the
+certified back end's CNF:
+
+| | DAG nodes | z3 naive | ours |
+|---|---|---|---|
+| base | 35,824 | 1,338,562 | 1,906,134 |
+| trial | 35,215 | 1,289,450 | 1,840,308 |
+| trial / base | 0.983 | 0.963 | 0.965 |
+
+Most of it is three firedancer queries (`step-claims-cancel`,
+`step-claims-frag`, `step-revert`: 180 nodes, about 14,000 z3 clauses
+and 20,000 of ours each); three grow slightly (at most 0.3%). No
+verdict changed. Certificates: the 11 changed logs (388 subst steps)
+are accepted by both checkers, with no step left to the Lean checker's
+SAT fallback.
+
+Cost: the rounds themselves (size phases excluded) take 5.5 s in total
+under either estimate on the corpus (at most 0.37 s on one query), so
+the trial costs about what the folds estimate does: it does not build
+the root node of a rejected candidate, which the folds estimate does,
+and that pays for its rule tries. The rewrite time of the pass is
+dominated by the size phases after the rounds, not by the estimate.
+
 ### Open
 
 - The Lean checker reads the hypothesis's constant by the view's handle
@@ -4068,15 +4205,39 @@ examined yet (Open).
   proves the step. The Python class reads the class's constant and
   accepts. A fix belongs in the checker (a class constant as the key, or
   a literal as the handle); the pass is not changed around it.
-- The gain sees merges and constant folds only: a substitution whose gain
-  comes from the rules after it (a cancellation, `(y + 1) - y`) is
-  skipped. No x = t of the corpus fired; 1,394 x = y / x = t were skipped
-  at gain 0. A trial by the size rules themselves would need a
-  speculation that admits replaces.
-- Non-atomic x with a non-constant t (`T = t`), and contextual
-  substitution under `or`, `=>` and `ite` guards (the class is the base
-  for it), are not done.
+- The folds estimate sees merges and immediate folds only; the trial
+  estimate sees the size rules (up to the limits above) and is not the
+  default: on the corpus it gains 0.1% of the DAG at no extra cost, too
+  little to decide. The size rules do not cancel linear terms outside
+  equations, so cancellations stay invisible to both, and to the solver's
+  input; that is a gap of the size rules.
+- A root `concat(a, b) = c` stays one const-term definition; splitting it
+  into `a = c_hi`, `b = c_lo` (a size rule) would make the atoms constants.
+- Contextual substitution under `or`, `=>` and `ite` guards (the class is
+  the base for it) is not done.
 - The vcc query whose CNF after z3's full pipeline grows 1.7x with the
   pass (SAT validation above): mechanism not found yet.
 - Every number and switch (rounds 32, min gain 1, no size bound,
-  constants uncosted, const-terms on) is untuned.
+  constants uncosted, const-terms on, the folds estimate, 16 trial steps,
+  term-terms off) is untuned.
+
+### In z3
+
+z3's `solve_eqs` (the tactic and the simplifier) eliminates variables:
+it orients `x = t` by its own tests (x an uninterpreted constant, no
+occurrence of x in t, `max_occs`), substitutes over the whole goal and
+moves the definition to the model converter, so its result is only
+equisatisfiable. A z3-native form of this pass would keep the definition
+(no model converter needed), take a non-atomic left side through
+`expr_substitution`, which already maps arbitrary terms, and decide each
+substitution by its effect: apply the substitution and `th_rewriter` to
+the conjuncts that contain x, compare the shared size of the old and the
+new conjuncts (`get_num_exprs` counts a shared subterm once, a stand-in
+for the adder cost), and drop the new terms if it did not shrink.
+Reference counting frees the dropped terms, so a rejected trial needs no
+speculation machinery; what z3 would need is a cheap way to find the
+conjuncts that contain x (a parent index over the goal, which the
+arena's use lists give for free), a rewriter cache that survives the
+trials, and a per-term cost the simplifier can read. The proof of a
+step is z3's `subst`-like rewrite under the hypothesis `x = t`, which its
+proof objects can express as a `rewrite` justified by the definition.

@@ -286,8 +286,21 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
       r.rootElim = true;
       r.afterSize = r.after;
       llvm::DenseSet<uint32_t> eliminated;
+      // the trial estimate applies the size rules inside its speculation
+      std::unique_ptr<rw::Machine> trial;
+      if (rootElim->estimate == RootElimOptions::Estimate::Trial) {
+        trial = std::make_unique<rw::Machine>(A);
+        trial->setRules(&rules);
+        trial->setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+        for (const std::string &o : options)
+          trial->setOption(o, true);
+      }
       for (unsigned i = 0; i < rootElim->rounds; ++i) {
-        if (!rootElimRound(A, *rootElim, r.rootElimStats, eliminated))
+        sea::Stopwatch re;
+        const uint64_t fired = rootElimRound(A, *rootElim, r.rootElimStats,
+                                             eliminated, trial.get());
+        r.rootElimSeconds += re.seconds();
+        if (!fired)
           break;
         r.rootElimSizeFired += sizePhase().fired;
         ++r.rootElimPhases;

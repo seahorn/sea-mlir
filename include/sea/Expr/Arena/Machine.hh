@@ -635,6 +635,7 @@ public:
   // ---- facts (P3b) --------------------------------------------------------
   /// The rule set whose lemma programs prove() runs (Rewriter sets it).
   void setRules(const RuleSet *rs) { m_rules = rs; }
+  const RuleSet *rules() const { return m_rules; }
   /// Enables the rules of option \p name in search (RuleDef::option).
   void setOption(const std::string &name, bool on);
   bool option(const std::string &name) const;
