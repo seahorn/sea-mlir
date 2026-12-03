@@ -172,6 +172,9 @@ struct Budgets {
   unsigned groupArity = 16;        ///< sums above it propose no pair
   unsigned eqLeaves = 64; ///< bv.eq.linear-deep: leaves per side read through
                           ///< sums; above it the rule does nothing
+  /// lin.sum: bases of a sum's arguments read through linear nodes; above
+  /// it the rule does nothing (untuned)
+  unsigned linLeaves = 64;
   /// mffc.users: a shared sum with more users proposes no group
   unsigned groupUsers = 64;
   /// mffc.users: a group whose build makes more nodes is dropped

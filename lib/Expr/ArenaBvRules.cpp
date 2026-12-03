@@ -808,6 +808,212 @@ bool eqLinearDeepOpen(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
 }
 
 //===--------------------------------------------------------------------===//
+// linear sums outside equations
+//===--------------------------------------------------------------------===//
+
+/// The machine option that enables lin.sum (sea-terms --rewrite-lin-sums).
+constexpr const char *kLinSumOption = "lin.sum";
+
+/// a linear operator lin.sum reads through: bvadd, bvsub, bvneg
+bool linOp(Op o) { return o == Op::BAdd || o == Op::BSub || o == Op::BNeg; }
+
+/// x * k (a binary bvmul, k a numeral last, as bv.ac.mul leaves it): x, k
+bool mulByNum(Machine &M, NodeId e, NodeId &x, mpz_class &k) {
+  if (M.opOf(e) != Op::BMul || M.argsOf(e).size() != 2)
+    return false;
+  if (!M.numVal(M.argsOf(e)[1], k))
+    return false;
+  x = M.argsOf(e)[0];
+  return true;
+}
+
+/// The bases (no linear operator, no numeral; x of x * k) of \p e read
+/// through bvadd, bvsub and bvneg; false when there are more than \p cap.
+bool linLeaves(Machine &M, NodeId e, LeafSet &out, size_t cap) {
+  llvm::SmallVector<NodeId, 16> stack{e};
+  llvm::SmallDenseSet<uint32_t, 16> seen;
+  mpz_class k;
+  while (!stack.empty()) {
+    NodeId x = stack.pop_back_val();
+    if (!seen.insert(x.v).second)
+      continue;
+    NodeId b;
+    if (linOp(M.opOf(x))) {
+      for (NodeId y : M.argsOf(x))
+        stack.push_back(y);
+    } else if (M.opOf(x) == Op::Num) {
+      continue;
+    } else {
+      out.insert(mulByNum(M, x, b, k) ? b.v : x.v);
+      if (out.size() > cap)
+        return false;
+    }
+  }
+  return true;
+}
+
+/// lin.sum (docs/design/Arena.md, "Linear sums"): a bvadd or bvsub as a
+/// canonical linear combination mod 2^w. The root's arguments are read
+/// through bvadd, bvsub and bvneg; a nested linear node is opened when it
+/// dies with the root (fanout 1 under opened nodes that die) or when its
+/// bases meet another argument's (a cancellation or a merge is possible);
+/// any other node is a term. x * k is the base x with coefficient k (x is
+/// not opened: a constant is not distributed over a sum). Coefficients of
+/// one base (node identity) are added, zero ones dropped, numerals folded.
+/// Emitted: P + c, or P + c - N with N the terms of coefficient above
+/// 2^(w-1), negated (coefficient 1: the term, else t * k); -N (bvneg) when
+/// P and c are empty. A bvsub is emitted only when the step frees one (the
+/// root, or an opened bvsub that dies): the potential counts bvsub nodes
+/// first (elim), so a step that makes one is never admitted; otherwise
+/// P + c + -N. Cost-gated:
+/// opening a shared node keeps it alive, and the gain decides. Budget: the
+/// bases of all arguments (Budgets::linLeaves). Class lin.
+bool linSumBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                   const char *&label) {
+  (void)f;
+  (void)label;
+  if (!M.option(kLinSumOption))
+    return false;
+  const size_t budget = M.budgets().linLeaves;
+  const Op rop = M.opOf(n);
+  const unsigned w = M.widthOf(n);
+  if (!w || (rop != Op::BAdd && rop != Op::BSub))
+    return false;
+  const mpz_class mod = pow2(w);
+  // the bases of each argument; a base met by two arguments is common
+  llvm::SmallDenseMap<uint32_t, unsigned, 16> seenIn;
+  size_t total = 0;
+  for (NodeId x : M.argsOf(n)) {
+    LeafSet l;
+    if (!linLeaves(M, x, l, budget) || (total += l.size()) > budget) {
+      M.noteOverBudget();
+      return false;
+    }
+    for (uint32_t b : l)
+      ++seenIn[b];
+  }
+  llvm::SmallDenseSet<uint32_t, 16> common;
+  for (auto &[b, k] : seenIn)
+    if (k > 1)
+      common.insert(b);
+  auto meets = [&](NodeId x) {
+    if (common.empty())
+      return false;
+    LeafSet l;
+    linLeaves(M, x, l, ~size_t(0));
+    for (uint32_t y : l)
+      if (common.count(y))
+        return true;
+    return false;
+  };
+  // the linear form: coefficient per base (first-met order), constant
+  llvm::SmallVector<NodeId, 8> bases;
+  llvm::SmallDenseMap<uint32_t, mpz_class, 16> coef;
+  mpz_class c(0L), v, k;
+  bool freesSub = rop == Op::BSub;
+  struct Item {
+    NodeId x;
+    mpz_class k;     // the multiplier of x
+    bool parentDies; // x's user here dies with the root
+  };
+  llvm::SmallVector<Item, 16> stack;
+  {
+    auto args = M.argsOf(n);
+    for (size_t i = args.size(); i-- > 0;)
+      stack.push_back(
+          {args[i], rop == Op::BSub && i == 1 ? mpz_class(-1L) : mpz_class(1L),
+           true});
+  }
+  auto addTerm = [&](NodeId b, const mpz_class &m) {
+    auto [it, fresh] = coef.try_emplace(b.v, mpz_class(0L));
+    if (fresh)
+      bases.push_back(b);
+    it->second = modPow2(it->second + m, w);
+  };
+  while (!stack.empty()) {
+    Item it = stack.pop_back_val();
+    const NodeId x = it.x;
+    if (M.numVal(x, v)) {
+      c = modPow2(c + it.k * v, w);
+      continue;
+    }
+    const Op o = M.opOf(x);
+    NodeId b;
+    if (linOp(o)) {
+      // x dies with the root at fanout 1 under a user that dies (the root
+      // dies: it is replaced)
+      const bool dies = it.parentDies && M.fanoutOf(x) == 1;
+      if (dies || meets(x)) {
+        if (o == Op::BSub && dies)
+          freesSub = true;
+        auto xs = M.argsOf(x);
+        for (size_t i = xs.size(); i-- > 0;) {
+          const bool neg = (o == Op::BSub && i == 1) || o == Op::BNeg;
+          stack.push_back(
+              {xs[i], neg ? mpz_class(mpz_class(0L) - it.k) : it.k, dies});
+        }
+        continue;
+      }
+      addTerm(x, it.k);
+    } else if (mulByNum(M, x, b, k)) {
+      addTerm(b, it.k * k);
+    } else {
+      addTerm(x, it.k);
+    }
+  }
+  // P (coefficient at most 2^(w-1)) and N (the others, negated)
+  const mpz_class half = pow2(w - 1);
+  llvm::SmallVector<std::pair<NodeId, mpz_class>, 8> P, N;
+  for (NodeId b : bases) {
+    const mpz_class &kb = coef[b.v];
+    if (kb == 0)
+      continue;
+    if (kb <= half)
+      P.push_back({b, kb});
+    else
+      N.push_back({b, mod - kb});
+  }
+  auto term = [&](NodeId b, const mpz_class &m) {
+    return m == 1 ? b : M.mk(Op::BMul, {b, M.mkNum(m, w)});
+  };
+  auto sortTerms = [&](llvm::SmallVectorImpl<NodeId> &ts) {
+    sortByRuns(ts, [&](NodeId a, NodeId b2) { return M.orderLessDry(a, b2); });
+  };
+  // the sum of terms (sorted, numeral last, none if 0); 0 for no term
+  auto sum = [&](llvm::SmallVectorImpl<NodeId> &ts, const mpz_class &d) {
+    sortTerms(ts);
+    if (d != 0)
+      ts.push_back(M.mkNum(d, w));
+    if (ts.empty())
+      return M.mkNum(mpz_class(0L), w);
+    return ts.size() == 1 ? ts[0] : M.mk(Op::BAdd, ts);
+  };
+  // Emitted (docs/design/Arena.md, "Linear sums"): a negative coefficient
+  // goes through a subtraction, never as t * (2^w - k): adderCost counts a
+  // bvmul as w whatever its constant, but a bit-blaster makes a shift-add
+  // tree with one adder per set bit of k, and -k has the high bits set. P - N
+  // and P + bvneg(N) tie under adderCost; P - N is one adder with a carry-in
+  // in a bit-blaster, so it is taken where the potential allows a bvsub
+  // (the step frees one: elim, above).
+  llvm::SmallVector<NodeId, 8> ps, ns;
+  for (auto &t : P)
+    ps.push_back(term(t.first, t.second));
+  for (auto &t : N)
+    ns.push_back(term(t.first, t.second));
+  if (ns.empty())
+    out = sum(ps, c);
+  else if (ps.empty() && c == 0)
+    out = M.mk(Op::BNeg, {sum(ns, mpz_class(0L))});
+  else if (freesSub)
+    out = M.mk(Op::BSub, {sum(ps, c), sum(ns, mpz_class(0L))});
+  else {
+    ps.push_back(M.mk(Op::BNeg, {sum(ns, mpz_class(0L))}));
+    out = sum(ps, c);
+  }
+  return out != n;
+}
+
+//===--------------------------------------------------------------------===//
 // a group rule: common pairs of sums
 //===--------------------------------------------------------------------===//
 
@@ -1518,6 +1724,13 @@ RuleSet makeBvSliceDag() {
     r.measure = "size";
     r.needsHashcons = true;
     T.rs.rules.push_back(std::move(r));
+  }
+  // canonical linear sums outside equations (docs/design/Arena.md, "Linear
+  // sums"): off unless the machine option lin.sum is on; cost-gated (opens
+  // shared linear nodes whose bases meet another argument's)
+  for (Op o : {Op::BAdd, Op::BSub}) {
+    T.builtin("lin.sum", o, "lin", "lin-sum", linSumBuiltin, {}, any, true);
+    facts(Gate::CostGated, ArgPre::Any, "size", 1);
   }
   // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,
   // where the port takes the follow-ups that pay for a step rejected alone.

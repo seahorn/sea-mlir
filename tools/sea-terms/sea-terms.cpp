@@ -134,6 +134,13 @@ static cl::opt<bool> rootElimTermTerms(
              "orientation of larger gain; default off"),
     cl::init(false));
 
+static cl::opt<bool> rewriteLinSums(
+    "rewrite-lin-sums",
+    cl::desc("With --rewrite=dag: the rule lin.sum, canonical linear sums "
+             "outside equations (docs/design/Arena.md, \"Linear sums\"); "
+             "default off"),
+    cl::init(false));
+
 static cl::opt<std::string> arenaLog(
     "arena-log",
     cl::desc("With --rewrite: write <prefix>.log, .rules.json, .in.terms and "
@@ -257,6 +264,10 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   --root-elim-term-terms (off): also T = t with T not an atom, and t := x
   of x = t, the orientation of larger gain.
   Untuned numbers and switches. One log and rule file for all phases.
+  --rewrite-lin-sums (with --rewrite=dag; off by default): the size rules
+  also make every bvadd / bvsub a canonical linear combination (lin.sum:
+  coefficients of one term merged, zero ones dropped, constants folded,
+  shared linear nodes opened only when the gain allows).
   The outputs below are of the rewritten query. --certify[=auto|lean|
   python|both]: check the certificate just written with utils/arena-
   certify.py of this build's source tree (lean: the Lean checker, with
@@ -478,6 +489,8 @@ int main(int argc, char **argv) {
   if (rootElimTrialSteps.getNumOccurrences() && rootElimEstimate != "trial")
     return fail("terms.usage",
                 "--root-elim-trial-steps needs --root-elim-estimate=trial");
+  if (rewriteLinSums && policy != arena::rw::Policy::Dag)
+    return fail("terms.usage", "--rewrite-lin-sums needs --rewrite=dag");
   if (!arenaLog.empty() && rewritePolicy.empty())
     return fail("terms.usage", "--arena-log needs --rewrite");
   if ((arenaDumps.getNumOccurrences() || arenaLogInputRef) && arenaLog.empty())
@@ -568,8 +581,11 @@ int main(int argc, char **argv) {
                           : arena::RootElimOptions::Estimate::Folds;
     reOpts.trialSteps = rootElimTrialSteps;
     reOpts.termTerms = rootElimTermTerms;
-    if (!arena::runArena(efac, root, r, logFiles, policy, false, {}, {}, {},
-                         rewriteRootElim ? &reOpts : nullptr))
+    std::vector<std::string> machineOpts;
+    if (rewriteLinSums)
+      machineOpts.push_back("lin.sum");
+    if (!arena::runArena(efac, root, r, logFiles, policy, false, {}, {},
+                         machineOpts, rewriteRootElim ? &reOpts : nullptr))
       return fail("terms.write",
                   "--arena-log: cannot write the files of " + arenaLog);
     lines << "rewrite: policy=" << arena::rw::policyName(policy)
