@@ -47,8 +47,9 @@
 //     one is refused, unroll.irreducible, naming a block of the cycle), in
 //     loop-closed form (unroll.not-lcssa: run sea-lcssa first), with no
 //     site context yet in a loop (unroll.site-context; a site with a
-//     context outside every loop, such as a summarized sea.loop's
-//     iteration at [*], is never copied and keeps it), block ids on all
+//     context outside every loop or in an unreachable block, such as a
+//     summarized sea.loop's iteration at [*], is never copied and keeps
+//     it, or goes with its block), block ids on all
 //     blocks or
 //     none, distinct on heads (unroll.block-ids), no sea.loop
 //     (unroll.loop-op: sea-inline-loops first), and bound >= 1
@@ -268,8 +269,9 @@ LogicalResult Unroller::checkInput() {
         e->second->empty() ? program.getLoc() : e->second->front().getLoc());
     return failure();
   }
-  // a site with a context outside every component is never copied (its
-  // copy has the empty context): accepted (the summarized iteration of a
+  // a site with a context outside every component, or in an unreachable
+  // block (dropped), is never copied (its copy has the empty context):
+  // accepted (the summarized iteration of a
   // sea.loop, at [*]: sea-summarize-loops); inside a component its
   // context would be extended again
   Operation *ctxSite = nullptr;
@@ -278,7 +280,7 @@ LogicalResult Unroller::checkInput() {
       return WalkResult::advance();
     Operation *top = region.findAncestorOpInRegion(*s);
     Block *b = top ? top->getBlock() : nullptr;
-    if (b && wto->contains(b) && wto->depth(b) == 0)
+    if (b && (!wto->contains(b) || wto->depth(b) == 0))
       return WalkResult::advance();
     ctxSite = s;
     return WalkResult::interrupt();

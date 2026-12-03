@@ -20,11 +20,12 @@
 // exit for an exit value). An exit value no Post constrains (the
 // accumulator) is given another value than R's, where nothing after the
 // loop branches on it, and S must print that value: S continues with v',
-// not with the body's v. The summaries are true of every run
-// (Inv `true` or `i <= T`; Post_j `true`, `v_i == T` on the normal exit,
-// `v_i < T` on the break), so no obligation of S fails on I'; Inv `true`
-// with Post `v_i == T` is not inductive in general, which the oracle does
-// not need (it checks runs, not the obligations).
+// not with the body's v. Likewise, in every other run through an exit
+// with Post, the cell printed from the fresh exit memory. The summaries are
+// true of every run (Inv `true` or `i <= T`; Post_j `true`, `v_i == T` on the
+// normal exit, `v_i < T` on the break), so no obligation of S fails on I'; Inv
+// `true` with Post `v_i == T` is not inductive in general, which the oracle
+// does not need (it checks runs, not the obligations).
 //
 // Random programs (fixed seeds): one top-level sea.loop with an i32
 // counter, an i32 accumulator and a memory as state, an input memory and
@@ -36,8 +37,9 @@
 //
 // Also: S verifies and holds no sea.loop. Coverage that must occur:
 // assert failures in iteration >= 1, assume blocks, halts by both exits,
-// summaries with a post on each exit, changed fresh exit values, memory
-// cells read after the loop.
+// summaries with a post on each exit, changed fresh exit values and
+// exit memory cells, cells printed after the loop that the loop changed
+// (so the memory state's path is observable).
 // Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
@@ -217,6 +219,8 @@ public:
     llvm::APInt value;
   };
   std::vector<Store> stores;
+  /// a cell of the fresh exit memory given another value than the run's
+  std::optional<std::pair<uint64_t, llvm::APInt>> exitCell;
 
   FailureOr<llvm::APInt> get(sea::NondetOp op, sea::SiteCtx ctx,
                              std::string &origin, std::string &err) override {
@@ -249,7 +253,10 @@ public:
     if (auto mn = dyn_cast<sea::MemNondetOp>(siteOp);
         mn && (mn.getName() == "sea.summary.state" ||
                mn.getName() == "sea.summary.exit")) {
-      int64_t upTo = mn.getName() == "sea.summary.state" ? n : n + 1;
+      bool exit = mn.getName() == "sea.summary.exit";
+      if (exit && exitCell && exitCell->first == addr.getZExtValue())
+        return exitCell->second;
+      int64_t upTo = exit ? n + 1 : n;
       std::optional<llvm::APInt> last;
       for (const Store &st : stores)
         if (st.iter < upTo && st.addr == addr.getZExtValue())
@@ -345,6 +352,20 @@ Run run(sea::ProgramOp p, Source &src, Block *head,
   return out;
 }
 
+/// `<name> = <v> : <type>` with another value
+std::string withValue(StringRef t, const llvm::APInt &v) {
+  size_t eq = t.find(" = "), colon = t.find(" : ");
+  return (t.substr(0, eq + 3) + llvm::toString(v, 10, false) + t.substr(colon))
+      .str();
+}
+/// the value of `<name> = <v> : <type>`
+uint64_t valueOf(StringRef t) {
+  size_t eq = t.find(" = "), colon = t.find(" : ");
+  uint64_t v = 0;
+  (void)t.substr(eq + 3, colon - eq - 3).getAsInteger(10, v);
+  return v;
+}
+
 sea::ProgramOp programOf(ModuleOp m) {
   return *m.getOps<sea::ProgramOp>().begin();
 }
@@ -359,7 +380,7 @@ int main() {
   const unsigned kPrograms = 300, kInputs = 8;
   unsigned runs = 0, assertLater = 0, blocked = 0, haltDone = 0, haltBrk = 0,
            withPost0 = 0, withPost1 = 0, viaPost = 0, perturbed = 0,
-           cellReads = 0;
+           cellReads = 0, exitCells = 0;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
     Gen g(seed);
     std::string text = g.program();
@@ -411,12 +432,18 @@ int main() {
       if (((done && g.post0 && !g.doneAssert) || (brk && g.post1)) &&
           exitVals.size() == 2) {
         src2.exitVals[1] = exitVals[1] + 1;
-        std::string t = want.front();
-        size_t eq = t.find(" = "), colon = t.find(" : ");
-        want.front() = t.substr(0, eq + 3) +
-                       llvm::toString(src2.exitVals[1], 10, false) +
-                       t.substr(colon);
+        want.front() = withValue(want.front(), src2.exitVals[1]);
         ++perturbed;
+      }
+      // the memory an exit with Post leaves with is fresh in S: in every
+      // other such run, give the printed cell another value
+      bool viaPostExit = (done && g.post0) || (brk && g.post1);
+      if (viaPostExit && want.size() == 2 && in % 2 == 0) {
+        uint64_t addr = done ? 1 : 2;
+        llvm::APInt v(8, (valueOf(want[1]) + 1) % 256);
+        src2.exitCell = std::make_pair(addr, v);
+        want[1] = withValue(want[1], v);
+        ++exitCells;
       }
       Run b = run(q, src2, nullptr, nullptr, nullptr);
       // R's prints after the loop are S's (the body prints nothing)
@@ -428,7 +455,12 @@ int main() {
                     << b.show() << text);
       assertLater += a.status == "assert-failed" && src2.n >= 1;
       blocked += a.status == "assume-blocked";
-      cellReads += !a.prints.empty() && a.status == "halted";
+      // the cell printed after the loop differs from its root's: the
+      // memory state's path (fresh memory at [*] in S) is observable
+      if (a.status == "halted" && a.prints.size() == 2) {
+        llvm::APInt init = src.initialCell(llvm::APInt(64, done ? 1 : 2), 8);
+        cellReads += valueOf(a.prints[1]) != init.getZExtValue();
+      }
       haltDone += a.status == "halted" && done;
       haltBrk += a.status == "halted" && brk;
       viaPost += (done && g.post0) || (brk && g.post1);
@@ -441,9 +473,10 @@ int main() {
                << haltDone << ", brk " << haltBrk
                << "\nruns-through-post: " << viaPost
                << "\nruns-fresh-exit-value-changed: " << perturbed
-               << "\nruns-memory-state-read-after: " << cellReads << "\n";
+               << "\nruns-memory-cell-changed-by-loop: " << cellReads
+               << "\nruns-fresh-exit-memory-changed: " << exitCells << "\n";
   CHECK(assertLater > 0 && blocked > 0 && haltDone > 0 && haltBrk > 0 &&
-            viaPost > 0 && perturbed > 0 && cellReads > 0,
+            viaPost > 0 && perturbed > 0 && cellReads > 0 && exitCells > 0,
         "coverage");
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
