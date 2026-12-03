@@ -23,5 +23,14 @@ by its print.
 RUN: sea-inline-loops-test --level=abstract --programs=150 | FileCheck %s --check-prefix=ABS
 ABS: failures: 0
 
+With --outer=loop the CFG loop around the sea.loop is a sea.loop too (the
+inner one exits into a block of its body that continues it, its break exit
+into a block that leaves it), so the program has no CFG cycle and the
+contexts stay [k, i, ...]; the first 100 seeds, abstract level, with the
+same coverage checks and a run that fails at outer index 1 or later.
+
+RUN: sea-inline-loops-test --level=abstract --outer=loop --programs=100 | FileCheck %s --check-prefix=LOOP
+LOOP: failures: 0
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -48,6 +48,11 @@
 // the one-edge memory path has no print to count, so it is not counted.
 // --programs=N, --seeds=a,b,c (no coverage checks), --dump <dir>: see
 // test/Transforms/inline-loops-dump.test; --dump writes the corpus.
+// --outer=loop: the CFG loop is a sea.loop too (the inner sea.loop exits into
+// a block of its body that continues it, so no CFG cycle: contexts stay
+// [k, i, ...]); --outer=none: no outer loop (contexts [i, ...]). Either
+// with both levels; in these runs the first context entry is the outer
+// loop's (or, with none, the first sea.loop's) index.
 // Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
@@ -98,7 +103,10 @@ public:
   /// made before the loops and passed in as an `ins`, accesses by
   /// sea.ptr.index / sea.ptr.add (in bounds), no sea.print (a sea.assert
   /// on the value instead).
-  Gen(unsigned seed, bool abstract) : rng(seed), abstract(abstract) {}
+  /// `outer`: "cfg" (a CFG loop around the sea.loop), "loop" (a sea.loop
+  /// around it: no CFG cycle) or "none".
+  Gen(unsigned seed, bool abstract, std::string outer = "cfg")
+      : rng(seed), abstract(abstract), outer(std::move(outer)) {}
 
   std::string program() {
     std::string s = std::string("!m = !sea.mem<!sea.") +
@@ -114,13 +122,47 @@ public:
     }
     bool brk = coin(2);
     unsigned cfgTrips = 1 + rng() % 2;
-    s += "  sea.br ^ch(%z, %z, %mstart : i32, i32, !m)\n";
-    s += "^ch(%k: i32, %cacc: i32, %cm: !m):\n";
-    s += "  %ck = sea.const " + std::to_string(cfgTrips) + " : i32\n";
-    s += "  %clt = sea.icmp ult, %k, %ck : i32\n";
-    s += "  sea.cond_br %clt, ^cb, ^done(%cacc, %cm : i32, !m)\n";
-    s += "^cb:\n";
-    s += loop(0, "%cacc", "%cm", "%inm", "%k", "%pa", "^ch", brk ? "^brk" : "");
+    if (outer == "none") {
+      s += loop(0, "%z", "%mstart", "%inm", "%z", "%pa", "^nx",
+                brk ? "^brk" : "");
+      s += "^nx(%nk: i32, %na: i32, %nm: !m):\n"
+           "  sea.br ^done(%na, %nm : i32, !m)\n";
+    } else if (outer == "loop") {
+      // the outer sea.loop (state k, acc, mem); the inner one exits into a
+      // block that continues it, its break into one that leaves it
+      s += "  sea.loop iter(%z, %z, %mstart : i32, i32, !m) ins(%inm";
+      if (abstract)
+        s += ", %pa";
+      s += std::string(" : !m") + (abstract ? ", !sea.ptr<64>" : "") +
+           ") exits [^done" + (brk ? ", ^brk" : "") + "] {\n";
+      s += "^oh(%k: i32, %cacc: i32, %cm: !m, %oin: !m";
+      if (abstract)
+        s += ", %opa: !sea.ptr<64>";
+      s += "):\n";
+      s += "  %ck = sea.const " + std::to_string(cfgTrips) + " : i32\n";
+      s += "  %clt = sea.icmp ult, %k, %ck : i32\n";
+      s += "  sea.cond_br %clt, ^cb, ^oexit\n";
+      s += "^cb:\n";
+      s += loop(0, "%cacc", "%cm", "%oin", "%k", "%opa", "^onext",
+                brk ? "^obrk" : "");
+      s += "^onext(%nk: i32, %na: i32, %nm: !m):\n"
+           "  sea.loop.next %nk, %na, %nm : i32, i32, !m\n"
+           "^oexit:\n"
+           "  sea.loop.exit 0 (%cacc, %cm : i32, !m)\n";
+      if (brk)
+        s += "^obrk(%ba: i32, %bm: !m):\n"
+             "  sea.loop.exit 1 (%ba, %bm : i32, !m)\n";
+      s += "  }\n";
+    } else {
+      s += "  sea.br ^ch(%z, %z, %mstart : i32, i32, !m)\n";
+      s += "^ch(%k: i32, %cacc: i32, %cm: !m):\n";
+      s += "  %ck = sea.const " + std::to_string(cfgTrips) + " : i32\n";
+      s += "  %clt = sea.icmp ult, %k, %ck : i32\n";
+      s += "  sea.cond_br %clt, ^cb, ^done(%cacc, %cm : i32, !m)\n";
+      s += "^cb:\n";
+      s += loop(0, "%cacc", "%cm", "%inm", "%k", "%pa", "^ch",
+                brk ? "^brk" : "");
+    }
     s += "^done(%da: i32, %dm: !m):\n";
     s += show("done", "%da", "i32");
     for (unsigned a = 0; a < 4; ++a) {
@@ -153,6 +195,7 @@ public:
 private:
   std::mt19937 rng;
   bool abstract;
+  std::string outer;
   unsigned ids = 0, shows = 0;
   unsigned sites = 10;
 
@@ -507,6 +550,10 @@ int main(int argc, char **argv) {
   llvm::cl::opt<unsigned> programs(
       "programs", llvm::cl::init(400),
       llvm::cl::desc("generate seeds 0 .. N-1 (default 400)"));
+  llvm::cl::opt<std::string> outer(
+      "outer", llvm::cl::init("cfg"),
+      llvm::cl::desc("the loop around the sea.loop: a CFG loop (cfg), a "
+                     "sea.loop (loop) or none"));
   llvm::cl::opt<std::string> level(
       "level", llvm::cl::init("placed"),
       llvm::cl::desc("placed (addresses, prints) or abstract (objects, "
@@ -514,6 +561,10 @@ int main(int argc, char **argv) {
   llvm::cl::ParseCommandLineOptions(argc, argv, "sea.loop random oracle\n");
   if (level != "placed" && level != "abstract") {
     llvm::errs() << "--level: placed or abstract\n";
+    return 2;
+  }
+  if (outer != "cfg" && outer != "loop" && outer != "none") {
+    llvm::errs() << "--outer: cfg, loop or none\n";
     return 2;
   }
   const bool abstract = level == "abstract";
@@ -529,13 +580,13 @@ int main(int argc, char **argv) {
   ctx.printOpOnDiagnostic(true);
 
   const unsigned kPrograms = programs, kInputs = 8;
-  unsigned runs = 0, assertFailed = 0, blocked = 0, halted = 0, brkHalts = 0,
-           depth3 = 0, index2 = 0, cfgIndex1 = 0, havocReads = 0, edges = 0,
-           nested = 0;
+  unsigned assertAtK1 = 0, runs = 0, assertFailed = 0, blocked = 0, halted = 0,
+           brkHalts = 0, depth3 = 0, index2 = 0, cfgIndex1 = 0, havocReads = 0,
+           edges = 0, nested = 0;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
     if (!only.empty() && !llvm::is_contained(only, seed))
       continue;
-    std::string text = Gen(seed, abstract).program();
+    std::string text = Gen(seed, abstract, outer).program();
     OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
     CHECK(orig && succeeded(verify(*orig)),
           "seed " << seed << ": the generated program does not verify\n"
@@ -590,6 +641,7 @@ int main(int argc, char **argv) {
       depth3 += a.maxDepth >= 3;
       index2 += a.maxIndex >= 2;
       cfgIndex1 += a.maxCfgIndex >= 1;
+      assertAtK1 += a.status == "assert-failed" && a.maxCfgIndex >= 1;
       havocReads += a.havocRead;
       edges += a.edge;
       CHECK(a.status != "error" && a.status != "step-limit",
@@ -606,7 +658,11 @@ int main(int argc, char **argv) {
                << "\nruns-havoc-read: " << havocReads << "\n";
   if (!abstract) // the edge path is told by its print
     llvm::outs() << "runs-one-edge-memory: " << edges << "\n";
+  if (outer != "cfg")
+    llvm::outs() << "runs-assert-failed-at-outer-index1: " << assertAtK1
+                 << "\n";
   if (only.empty()) {
+    CHECK(outer == "cfg" || assertAtK1 > 0, "no failure at outer index 1");
     CHECK(nested > 0, "no nested loops");
     CHECK(assertFailed > 0 && blocked > 0 && halted > 0 && brkHalts > 0,
           "coverage of the outcomes");

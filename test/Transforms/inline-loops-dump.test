@@ -59,5 +59,34 @@ RUN: diff %t/abs-c.sel %t/abs-c.want
 RUN: FileCheck %s --check-prefix=ABLOCK --input-file=%t/abs-c.want
 ABLOCK: status: assume-blocked
 
+With --outer=loop (the outer loop a sea.loop: a program with no CFG cycle):
+seed 0 input 3 (halted), seed 3 input 5 (assert-failed), seed 3 input 7
+(assume-blocked).
+
+RUN: mkdir -p %t/lp
+RUN: sea-inline-loops-test --level=abstract --outer=loop --seeds=0,3 --dump %t/lp | FileCheck %s --check-prefix=LP
+LP: failures: 0
+
+RUN: sea-run %t/lp/seed-0.mlir --input-file=%t/lp/seed-0.input-3.txt > %t/lp-a.txt || true
+RUN: grep '^status:' %t/lp-a.txt > %t/lp-a.sel
+RUN: grep '^status:' %t/lp/seed-0.expect-3.txt > %t/lp-a.want
+RUN: diff %t/lp-a.sel %t/lp-a.want
+RUN: FileCheck %s --check-prefix=LHALT --input-file=%t/lp-a.want
+LHALT: status: halted
+
+RUN: sea-run %t/lp/seed-3.mlir --input-file=%t/lp/seed-3.input-5.txt > %t/lp-b.txt || true
+RUN: grep '^status:' %t/lp-b.txt > %t/lp-b.sel
+RUN: grep '^status:' %t/lp/seed-3.expect-5.txt > %t/lp-b.want
+RUN: diff %t/lp-b.sel %t/lp-b.want
+RUN: FileCheck %s --check-prefix=LASSERT --input-file=%t/lp-b.want
+LASSERT: status: assert-failed
+
+RUN: sea-run %t/lp/seed-3.mlir --input-file=%t/lp/seed-3.input-7.txt > %t/lp-c.txt || true
+RUN: grep '^status:' %t/lp-c.txt > %t/lp-c.sel
+RUN: grep '^status:' %t/lp/seed-3.expect-7.txt > %t/lp-c.want
+RUN: diff %t/lp-c.sel %t/lp-c.want
+RUN: FileCheck %s --check-prefix=LBLOCK --input-file=%t/lp-c.want
+LBLOCK: status: assume-blocked
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
