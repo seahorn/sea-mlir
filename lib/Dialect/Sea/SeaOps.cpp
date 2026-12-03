@@ -22,6 +22,15 @@ using namespace sea;
 
 #include "sea/Dialect/Sea/SeaInterfaces.cpp.inc"
 
+// custom<LoopSummary> of sea.loop (defined with the loop ops below)
+static ParseResult
+parseLoopSummary(OpAsmParser &parser, Region &inv,
+                 SmallVectorImpl<std::unique_ptr<Region>> &posts,
+                 ArrayRef<Block *> exits);
+static void printLoopSummary(OpAsmPrinter &p, Operation *op, Region &inv,
+                             MutableArrayRef<Region> posts,
+                             SuccessorRange exits);
+
 #define GET_OP_CLASSES
 #include "sea/Dialect/Sea/SeaOps.cpp.inc"
 
@@ -37,9 +46,11 @@ LogicalResult sea::verifySiteContext(Operation *op, ArrayAttr ctx) {
                            "written by leaving out `ctx`)");
   for (Attribute e : ctx) {
     auto i = dyn_cast<IntegerAttr>(e);
-    if (!i || !i.getType().isSignlessInteger(64) || i.getInt() < 0)
+    if (!i || !i.getType().isSignlessInteger(64) ||
+        (i.getInt() < 0 && i.getInt() != kSummaryCtxEntry))
       return op->emitOpError("context entries must be non-negative i64 "
-                             "iteration indices, got ")
+                             "iteration indices or the summary entry `*`, "
+                             "got ")
              << e;
   }
   return success();
@@ -52,9 +63,18 @@ ParseResult sea::parseSiteContext(OpAsmParser &parser, ArrayAttr &ctx) {
   Builder b(parser.getContext());
   if (parser.parseCommaSeparatedList(
           OpAsmParser::Delimiter::Square, [&]() -> ParseResult {
+            if (succeeded(parser.parseOptionalStar())) {
+              entries.push_back(b.getI64IntegerAttr(kSummaryCtxEntry));
+              return success();
+            }
             int64_t v;
+            SMLoc at = parser.getCurrentLocation();
             if (parser.parseInteger(v))
               return failure();
+            if (v < 0)
+              return parser.emitError(at, "context entries must be "
+                                          "non-negative iteration indices "
+                                          "or `*`");
             entries.push_back(b.getI64IntegerAttr(v));
             return success();
           }))
@@ -68,23 +88,23 @@ void sea::printSiteContext(OpAsmPrinter &printer, Operation *, ArrayAttr ctx) {
     return;
   printer << " ctx [";
   llvm::interleaveComma(ctx, printer, [&](Attribute e) {
-    printer << cast<IntegerAttr>(e).getInt();
+    int64_t v = cast<IntegerAttr>(e).getInt();
+    if (v == kSummaryCtxEntry)
+      printer << "*";
+    else
+      printer << v;
   });
   printer << "]";
 }
 
 std::string sea::siteKey(uint64_t site, ArrayAttr ctx) {
-  std::string key = std::to_string(site);
-  if (ctx)
-    for (Attribute e : ctx)
-      key += "." + std::to_string(cast<IntegerAttr>(e).getInt());
-  return key;
+  return siteKey(site, ArrayRef<int64_t>(ctxEntries(ctx)));
 }
 
 std::string sea::siteKey(uint64_t site, ArrayRef<int64_t> ctx) {
   std::string key = std::to_string(site);
   for (int64_t e : ctx)
-    key += "." + std::to_string(e);
+    key += e == kSummaryCtxEntry ? std::string(".s") : "." + std::to_string(e);
   return key;
 }
 
@@ -99,7 +119,8 @@ SmallVector<int64_t, 4> sea::ctxEntries(ArrayAttr ctx) {
 std::string sea::ctxText(ArrayRef<int64_t> ctx) {
   std::string s = "[";
   for (auto [i, e] : llvm::enumerate(ctx))
-    s += (i ? "," : "") + std::to_string(e);
+    s += (i ? "," : "") +
+         (e == kSummaryCtxEntry ? std::string("*") : std::to_string(e));
   return s + "]";
 }
 
@@ -113,6 +134,10 @@ LogicalResult sea::parseCtxText(StringRef text, SmallVectorImpl<int64_t> &ctx) {
   text.split(parts, ',');
   for (StringRef p : parts) {
     int64_t v;
+    if (p.trim() == "*") {
+      ctx.push_back(kSummaryCtxEntry);
+      continue;
+    }
     if (p.trim().getAsInteger(10, v) || v < 0)
       return failure();
     ctx.push_back(v);
@@ -164,8 +189,11 @@ LogicalResult ProgramOp::verifyRegions() {
     InFlightDiagnostic diag = op->emitOpError("duplicate nondet site ") << site;
     if (ctx) {
       diag << " ctx [";
-      llvm::interleaveComma(ctx, diag, [&](Attribute e) {
-        diag << cast<IntegerAttr>(e).getInt();
+      llvm::interleaveComma(ctxEntries(ctx), diag, [&](int64_t e) {
+        if (e == kSummaryCtxEntry)
+          diag << "*";
+        else
+          diag << e;
       });
       diag << "]";
     }
@@ -1615,6 +1643,98 @@ static void reachableFrom(Block *from, llvm::SmallPtrSetImpl<Block *> &seen) {
   }
 }
 
+// Why `op` may not be in a summary region (inv, post) of a sea.loop
+// (empty: it may). The rule makes Inv and Post_j pure and unable to fail
+// (docs/design/PureLoops.md, "Formal semantics and summaries"): integer
+// ops are total, and a load (a memory operand), a pointer op or a broken
+// no-wrap promise could fail or block.
+static std::string summaryOpRefusal(Operation *op) {
+  if (isa<YieldOp>(op))
+    return op == &op->getBlock()->back() ? "" : "a sea.yield before the end";
+  if (!isa<SeaDialect>(op->getDialect()))
+    return "an op of another dialect";
+  if (op->getNumRegions() || op->getNumSuccessors() ||
+      op->hasTrait<OpTrait::IsTerminator>())
+    return "control flow or a nested region";
+  if (!isMemoryEffectFree(op))
+    return "an op with effects (nondet, assume, assert, store, print)";
+  auto isInt = llvm::IsaPred<IntegerType>;
+  if (!llvm::all_of(op->getOperandTypes(), isInt) ||
+      !llvm::all_of(op->getResultTypes(), isInt))
+    return "a non-integer operand or result (memory, pointer, address or "
+           "struct: a load or pointer op could fail)";
+  if (op->hasAttr("nsw") || op->hasAttr("nuw"))
+    return "a no-wrap promise (nsw / nuw)";
+  return "";
+}
+
+static LogicalResult verifySummaryRegion(LoopOp loop, Region &r,
+                                         ArrayRef<Type> want, StringRef what) {
+  Block &b = r.front();
+  if (b.getArgumentTypes() != want)
+    return loop.emitOpError()
+           << what << " region arguments must be "
+           << (what == "inv" ? "the iter types followed by the ins "
+                               "types"
+                             : "the ins types, the iter types (the "
+                               "initial state) and the exit's "
+                               "argument types");
+  if (b.empty() || !isa<YieldOp>(b.back()))
+    return loop.emitOpError() << what << " region must end with sea.yield";
+  for (Operation &op : b)
+    if (std::string why = summaryOpRefusal(&op); !why.empty())
+      return op.emitOpError("not allowed in a sea.loop summary (")
+             << what << "): " << why;
+  return success();
+}
+
+static ParseResult
+parseLoopSummary(OpAsmParser &parser, Region &inv,
+                 SmallVectorImpl<std::unique_ptr<Region>> &posts,
+                 ArrayRef<Block *> exits) {
+  if (failed(parser.parseOptionalKeyword("inv"))) {
+    if (succeeded(parser.parseOptionalKeyword("post")))
+      return parser.emitError(parser.getCurrentLocation(),
+                              "a sea.loop `post` region needs an `inv`");
+    return success();
+  }
+  if (parser.parseRegion(inv))
+    return failure();
+  for (size_t j = 0; j < exits.size(); ++j)
+    posts.push_back(std::make_unique<Region>());
+  int64_t last = -1;
+  while (succeeded(parser.parseOptionalKeyword("post"))) {
+    SMLoc at = parser.getCurrentLocation();
+    int64_t j;
+    if (parser.parseInteger(j))
+      return failure();
+    if (j < 0 || j >= int64_t(exits.size()))
+      return parser.emitError(at, "post ")
+             << j << ": the sea.loop has " << exits.size() << " exits";
+    if (j <= last)
+      return parser.emitError(at, "post regions must be in increasing exit "
+                                  "order, one per exit");
+    last = j;
+    if (parser.parseRegion(*posts[j]))
+      return failure();
+  }
+  return success();
+}
+
+static void printLoopSummary(OpAsmPrinter &p, Operation *, Region &inv,
+                             MutableArrayRef<Region> posts, SuccessorRange) {
+  if (inv.empty())
+    return;
+  p << "inv ";
+  p.printRegion(inv, /*printEntryBlockArgs=*/true);
+  for (auto [j, r] : llvm::enumerate(posts)) {
+    if (r.empty())
+      continue;
+    p << " post " << j << " ";
+    p.printRegion(r, /*printEntryBlockArgs=*/true);
+  }
+}
+
 LogicalResult LoopOp::verifyRegions() {
   Block &head = getHead();
   SmallVector<Type> want(getIterInit().getTypes());
@@ -1622,6 +1742,35 @@ LogicalResult LoopOp::verifyRegions() {
   if (head.getArgumentTypes() != ArrayRef<Type>(want))
     return emitOpError("head arguments must be the iter types followed by "
                        "the ins types");
+
+  // the summary (docs/design/PureLoops.md, "Formal semantics and
+  // summaries"): Inv over (state, ins), Post_j over (ins, s0, v_j)
+  if (!hasSummary()) {
+    if (!getPosts().empty())
+      return emitOpError("has post regions but no inv region");
+  } else {
+    if (getPosts().size() != getExits().size())
+      return emitOpError("with a summary needs one post region (possibly "
+                         "empty) per exit");
+    if (failed(verifySummaryRegion(*this, getInv(), want, "inv")))
+      return failure();
+    for (unsigned j = 0, e = getExits().size(); j < e; ++j) {
+      Region *post = getPost(j);
+      if (!post)
+        continue;
+      SmallVector<Type> pw(getIns().getTypes());
+      llvm::append_range(pw, getIterInit().getTypes());
+      llvm::append_range(pw, getExits()[j]->getArgumentTypes());
+      if (failed(verifySummaryRegion(*this, *post, pw,
+                                     ("post " + Twine(j)).str())))
+        return failure();
+    }
+  }
+  for (Block &b : getBody())
+    if (isa<YieldOp>(b.getTerminator()))
+      return b.getTerminator()->emitOpError(
+          "in a sea.loop body (the body ends with sea.loop.next or "
+          "sea.loop.exit; sea.yield ends a summary region)");
 
   // object creation, sites with a context (nested loops included). A
   // global or segment names its object, made on first execution: also
@@ -1738,6 +1887,9 @@ LogicalResult LoopOp::verify() {
 
 LogicalResult LoopNextOp::verify() {
   auto loop = cast<LoopOp>((*this)->getParentOp());
+  if ((*this)->getParentRegion() != &loop.getBody())
+    return emitOpError("only in the body of its sea.loop (not in a summary "
+                       "region)");
   if (getValues().getTypes() != loop.getIterInit().getTypes())
     return emitOpError("operand types must be the sea.loop's iter types");
   return success();
@@ -1745,6 +1897,9 @@ LogicalResult LoopNextOp::verify() {
 
 LogicalResult LoopExitOp::verify() {
   auto loop = cast<LoopOp>((*this)->getParentOp());
+  if ((*this)->getParentRegion() != &loop.getBody())
+    return emitOpError("only in the body of its sea.loop (not in a summary "
+                       "region)");
   uint64_t j = getExit();
   if (j >= loop.getExits().size())
     return emitOpError("exit ") << j << " out of range: the sea.loop has "

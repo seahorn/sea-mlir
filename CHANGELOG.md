@@ -15,6 +15,19 @@
   dead blocks are counted as `folded=` on `unroll-cuts:`. A finding
   (`sat`) wins and runs no cut check. The other jobs stay refused, now
   each with its reason (error `unroll.cut-check-job`).
+- `sea.loop` summaries, first slice (docs/design/PureLoops.md,
+  "Summaries: first slice"): optional `inv` and `post j` regions on
+  `sea.loop` (pure integer ops ending in `sea.yield`, checked by the
+  verifier), the context entry `*` (`ctx [*]`, input `7@[*]=v`, VC name
+  `nd.7.s`), and the pass `sea-summarize-loops`, run first by `sea-vc
+  --lower --summarize-loops`: each summarized loop becomes its
+  obligations (asserts named `sea.summary.init` / `.step` / `.exit`) and
+  one iteration from a fresh state at `[*]`. An unsat proves the
+  original; a confirmed sat is `summary-cex: unconfirmed`, `result:
+  unknown`, exit status 10. Loops the first slice refuses
+  (`summarize.nested`, `.inner-loop`, `.state-type`,
+  `.mem-pointer-pieces`, `.mem-tracked`) keep unrolling. Without the flag
+  summaries are ignored. New oracle `Transforms/summarize-loops-random.test`.
 
 ### Changes
 - `sea-print-wto` is removed; `sea-dump-loops` replaces it: `sea-opt

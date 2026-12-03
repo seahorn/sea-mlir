@@ -54,6 +54,7 @@
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
+#include "sea/Transforms/SummarizeLoops.h"
 #include "sea/Transforms/Unroll.h"
 #include "sea/Transforms/UnrollLoops.h"
 
@@ -198,6 +199,18 @@ static cl::opt<bool> unrollCheckCuts(
              "status 9. With --check-inb the query is made of the job's "
              "instrumented program; with --reach the cuts are its targets "
              "(\"Composition with a job\"); other jobs are refused"),
+    cl::init(false));
+
+static cl::opt<bool> summarizeLoopsOpt(
+    "summarize-loops",
+    cl::desc("With --lower: replace each sea.loop that carries a summary "
+             "(inv, post) by the summary and its obligations "
+             "(sea-summarize-loops, first, before --unroll; "
+             "docs/design/PureLoops.md); unsat proves the original, a "
+             "confirmed sat is not a run of the original "
+             "(summary-cex: unconfirmed, result: unknown, exit status 10); "
+             "a loop the first slice refuses keeps unrolling (warning "
+             "summarize.<why>). Without it summaries are ignored"),
     cl::init(false));
 
 static cl::opt<bool>
@@ -1602,9 +1615,27 @@ static void printResultNow(StringRef v, int status) {
   gResultPrinted = true;
 }
 
+/// The loops sea-summarize-loops replaced in the encoded program
+/// (sea::kSummarizedAttr); a sat of that program is no run of the original
+static uint64_t gSummarized = 0;
+/// a confirmed sat was reported unconfirmed (exit status 10)
+static bool gSummaryCex = false;
+
 /// The run's settled answer \p v (sat / unsat: status 0; `none`: no
-/// verdict; unknown)
+/// verdict; unknown). A sat of a summarized program is `unknown` with
+/// status 10: its model reads fresh values at c·[*], or fails an
+/// obligation, so it is not a run of the original until confirmed
+/// (docs/design/PureLoops.md, D6).
 static void emitResultRecord(StringRef v) {
+  if (v == "sat" && gSummarized) {
+    sea::out::Record rec("summary-cex");
+    rec.str("value", "unconfirmed").num("loops", gSummarized);
+    rec.text = "summary-cex: unconfirmed loops=" + std::to_string(gSummarized);
+    gOut->emit(rec);
+    gSummaryCex = true;
+    printResultNow("unknown", 10);
+    return;
+  }
   printResultNow(v, v == "unknown" ? 3 : 0);
 }
 
@@ -2732,6 +2763,24 @@ INPUT FORM (checked; anything else is an error, never approximated):
   iterations) before sea-lcssa and sea-unroll, so it unrolls, cuts and
   writes the loops file as that CFG loop; --replay-original replays on the
   sea.loop itself. Without --unroll: error vc.loop-unlowered.
+  A sea.loop summary (inv, post j regions; docs/design/PureLoops.md) is
+  ignored unless --summarize-loops (needs --lower): sea-summarize-loops
+  runs first and replaces each summarized loop by assert Inv(s0)
+  (sea.summary.init), a fresh state at context [*] (nd.<site>.s) with Inv
+  assumed, one copy of the body (its sites at [*], its asserts kept),
+  assert Inv(s') on loop.next (sea.summary.step, then blocked), and on an
+  exit with post j: assert Post_j (sea.summary.exit), fresh exit values
+  with Post_j assumed. unsat proves the original (the obligations are in
+  the query). A confirmed sat is no run of the original (fresh values, or
+  a wrong summary; the failing assert's name= says which obligation):
+  summary-cex: unconfirmed loops=<n>, result: unknown, status 10; confirm
+  by unrolling. First slice, refused per loop with a warning (the loop
+  stays, so --unroll unrolls it): summarize.nested (in a sea.loop body or
+  a CFG loop), summarize.inner-loop, summarize.state-type (a fresh value
+  that is not an integer or a memory), summarize.mem-pointer-pieces /
+  summarize.mem-tracked (a memory is havocked and the program stores a
+  pointer / tracks modifications). Not with --replay-original, --check-inb
+  or --reach. Line: summarize: loops=<n> refused=<m>.
   sea.box.all (a claim over a box of 1-2 i64 indices, docs/design/BoxAll.md)
   needs --lower: sea-lower-box-all replaces it by its body at one
   arbitrary index (nondet box.all.<tag>.<d>, assume t <u trip count; a box
@@ -5387,6 +5436,8 @@ Kinds and fields:
                 stat records, key unroll-cuts.<key> (text
                 unroll-cuts.<line>)
   unroll-bound-reached  head, ctx (a reachable cut; one per cut)
+  summary-cex   value (unconfirmed), loops (--summarize-loops: a confirmed
+                sat of a summarized program; then result: unknown, status 10)
   replay-original  (--replay-original) status, at, match, nondets, cells,
                 defaulted, unmapped, [box_all_false],
                 [earlier_version_loads], [earlier_version_memmoves],
@@ -5496,6 +5547,10 @@ still be blocked by an assume after it). The cut query's status 3 is 3
 when no cut was reached before it, else 9 with incomplete=unknown; its
 other failures (1, 2, 4, ...) are the run's, in any round (error
 unroll.cut-check).
+10 (--summarize-loops, or a program sea-summarize-loops made) sat of the
+summarized program, confirmed on it, but no run of the original: it reads
+the fresh values at [*] or fails a summary obligation (summary-cex:
+unconfirmed; result: unknown).
 8 --max-nodes / --max-rss exceeded (budget: hit, after result: unknown;
 the run stops there, also in a split or --reach; never after the solver's
 answer). Split (--split*): the status of the verdict (0 sat or unsat, 3
@@ -6238,6 +6293,33 @@ int main(int argc, char **argv) {
     if (failed(writeLoops()))
       return 1;
   }
+  // --summarize-loops: summarized loops first, before the loops file and
+  // the unrolling see them (docs/design/PureLoops.md); refused ones stay
+  if (summarizeLoopsOpt) {
+    if (!lower)
+      return fail("--summarize-loops needs --lower (the summarized program "
+                  "is lowered like any other)");
+    // jobs whose sat or part answers mean something else, or that rerun
+    // the original: not yet with summaries
+    if (replayOriginalOpt || checkInb || reachKind != sea::ReachKind::Off)
+      return fail("--summarize-loops is not supported with "
+                  "--replay-original, --check-inb or --reach (a "
+                  "counterexample of the summarized program reads fresh "
+                  "values the original does not have)");
+    uint64_t summarized = 0, refused = 0;
+    for (auto p : module->getOps<sea::ProgramOp>()) {
+      if (!programName.empty() && p.getSymName() != programName)
+        continue;
+      FailureOr<sea::SummarizeCounts> n = sea::summarizeLoops(p);
+      if (failed(n))
+        return 1;
+      summarized += n->summarized;
+      refused += n->refused;
+    }
+    printStats([&](sea::stats::Report &r) {
+      r.line("summarize").kv("loops", summarized).kv("refused", refused);
+    });
+  }
   // the lowering runs over every program of the module: the programs
   // --program does not select get their sea.loop ops inlined (their CFG
   // loops stay, as those of a CFG program do; they are not verified), so
@@ -6354,6 +6436,9 @@ int main(int argc, char **argv) {
       for (auto p : module->getOps<sea::ProgramOp>())
         if (programName.empty() || p.getSymName() == programName) {
           cutModule->push_back(p->clone());
+          // the cut query's sat is a reached cut (of the summarized
+          // program, an over-approximation: still a cut to report)
+          cutModule->getBody()->back().removeAttr(sea::kSummarizedAttr);
           cutProgram = p.getSymName().str();
           break;
         }
@@ -7063,6 +7148,10 @@ int main(int argc, char **argv) {
   // the assumption unroll-bound of the answer
   // read from the program (sea-unroll's attribute), not from the flag: a
   // dumped unrolled program run without --unroll rests on its cuts too
+  // sea-summarize-loops (--summarize-loops): read from the program, as
+  // the cuts below; a sat is then unconfirmed (emitResultRecord)
+  if (auto a = program->getAttrOfType<IntegerAttr>(sea::kSummarizedAttr))
+    gSummarized = a.getInt();
   uint64_t unrollCuts = 0, unrollK = 0;
   // per-loop bounds (--unroll-at): `<head>:<k>,...`, empty without
   std::string unrollAtText;
@@ -11873,6 +11962,9 @@ int main(int argc, char **argv) {
   // --unroll-check-cuts after an unsat (Unroll.md step 5; CutCheck.h)
   if (cutCheckDue && rc == 0)
     rc = runCutCheck(/*printResult=*/true);
+  // a summarized program's sat: unconfirmed (emitResultRecord)
+  if (gSummaryCex && rc == 0)
+    rc = 10;
   // the run's one result line, now that no check can change its status
   settleResult(rc);
   {

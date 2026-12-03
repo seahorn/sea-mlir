@@ -34,6 +34,12 @@ namespace sea {
 /// The verifier of NondetSiteOpInterface: a present context is not empty
 /// and its entries are non-negative i64 integers.
 mlir::LogicalResult verifySiteContext(mlir::Operation *op, mlir::ArrayAttr ctx);
+/// The summary entry `*` of a context (docs/design/PureLoops.md, D6): the
+/// context c·[*] of a summarized loop's one iteration, which no execution
+/// produces (iteration indices are non-negative), so its keys are disjoint
+/// from every c·[n]. Stored as this i64 value; printed `*` in the IR and
+/// in ctxText, `s` in siteKey (`nd.7.s`).
+inline constexpr int64_t kSummaryCtxEntry = -1;
 /// `custom<SiteContext>($ctx)`: ` ctx [3, 0]`, or nothing.
 mlir::ParseResult parseSiteContext(mlir::OpAsmParser &parser,
                                    mlir::ArrayAttr &ctx);
@@ -41,7 +47,8 @@ void printSiteContext(mlir::OpAsmPrinter &printer, mlir::Operation *op,
                       mlir::ArrayAttr ctx);
 /// The key of a site in a context, the part of every name built from a
 /// site: `<site>` for the empty context, else `<site>.<e1>.<e2>...`
-/// (`7.3.0`). Distinct (site, context) pairs give distinct keys. The VC
+/// (`7.3.0`; the summary entry is `s`: `7.s`). Distinct (site, context)
+/// pairs give distinct keys. The VC
 /// constant of a nondet is `nd.<key>` (sea/VC/Names.h), a placed object
 /// `<kind>.<key>` (sea-place-static).
 std::string siteKey(uint64_t site, mlir::ArrayAttr ctx);
@@ -51,7 +58,7 @@ std::string siteKey(uint64_t site, llvm::ArrayRef<int64_t> ctx);
 /// The entries of a context attribute (none for null).
 llvm::SmallVector<int64_t, 4> ctxEntries(mlir::ArrayAttr ctx);
 /// A context in the text of input files and run reports: `[3,0]` (no
-/// spaces; `[]` for the empty context).
+/// spaces; `[]` for the empty context; the summary entry is `*`).
 std::string ctxText(llvm::ArrayRef<int64_t> ctx);
 /// Parses ctxText's form (spaces after commas allowed); fails on anything
 /// else, a negative entry included.

@@ -13,7 +13,9 @@
 //   - `sea.loop.next %s...` becomes `sea.br ^head(%s...)` (the feedback
 //     edge), `sea.loop.exit j (%v...)` becomes `sea.br ^exit_j(%v...)`.
 // Each new branch keeps the discardable attributes of the op it replaces
-// (sea.block_ids). Loops are inlined outermost first; a nested loop's
+// (sea.block_ids). A summary (`inv`, `post j`) goes with the op: the loop
+// means its body, the summary is a claim about it that only
+// sea-summarize-loops uses. Loops are inlined outermost first; a nested loop's
 // blocks end up in the program's region too. Constants stay where the
 // body had them (rematerialized in the body; cse / canonicalize may merge
 // them later).

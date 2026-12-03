@@ -394,7 +394,9 @@ the nondet's width (a negative v means
 2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`;
 <site>@[<i>,<j>,...] gives a site in one context only (wins over
 <site>, which holds in every context; `[]` is the empty context, and
-`<site>@[]` holds there only); a site given twice in --input, in
+`<site>@[]` holds there only; an entry `*` is the summary context of a
+summarized sea.loop, `<site>@[*]`, docs/design/PureLoops.md D6); a site
+given twice in --input, in
 --input-file or between them is an error;
 for a memory cell, <site>@<addr> with the site of `sea.mem.nondet` or
 `sea.memhavoc` (the cell's initial or havocked value), or

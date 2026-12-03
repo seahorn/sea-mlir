@@ -4,8 +4,11 @@ Status: first step implemented: the ops and their verifier,
 the interpreter, `sea-inline-loops` (run by `sea-vc --lower --unroll`),
 the `vc.loop-unlowered` refusal, and the differential oracle
 (`test/Transforms/inline-loops-random.test`); see "Minimal first step"
-for what is in and out. `assert-ctx:` (D7) is implemented. Not implemented:
-`sea-lift-loops`, summaries.
+for what is in and out. `assert-ctx:` (D7) is implemented. Summaries, first
+slice: the `inv` / `post j` regions, the context entry `*`,
+`sea-summarize-loops` (`sea-vc --summarize-loops`) and its oracle; see
+"Summaries: first slice". Not implemented: `sea-lift-loops`, the
+footprint-restricted havoc (D8).
 
 Today loops exist only as cycles in the CFG of a `sea.program`. `seaimp`
 has no functions, and neither dialect has a loop or function op. Loops are
@@ -333,7 +336,9 @@ The interpreter runs `sea.loop` directly (section 1). That is the point of
 having its semantics: a counterexample of the unrolled program replays on
 the program with loops.
 
-### Summaries and havoc cuts (future)
+### Summaries and havoc cuts
+
+First slice implemented: "Summaries: first slice" below.
 
 A summary is keyed by the signature: the state types, the input types, and
 the head id. Its contract and the summarized program are in "Formal
@@ -391,7 +396,7 @@ input keys. This is what makes havoc-based summaries sound: one iteration
 with inputs at a key no other part of the program reads stands for every
 iteration n.
 
-Summary contract, carried by a later extension of `sea.loop`:
+Summary contract, carried by the `inv` and `post j` regions of `sea.loop`:
 
 - an `Inv` region over (state..., ins...) -> i1;
 - optional `Post_j` regions, one per exit, over (ins..., s0..., v_j...)
@@ -513,9 +518,13 @@ Lifting pays once summaries exist.
 
 D6. Names of a havoc cut's fresh values. The note picks the context c·[*]
 (section "Formal semantics and summaries"), disjoint from every c·[n].
-Open: the sites of the fresh state and of `v'` (the body has none for
-them), the text and VC form of `*` (`ctx [3, *]`, `nd.7.3.s`), and the
-input syntax. Deferred to the summaries step.
+Resolved in the summaries step ("Summaries: first slice"): `*` is a
+context entry, written `ctx [3, *]` in the IR, `[3,*]` in input files
+and run reports (`7@[3,*]=v`, `ctx=[3,*]`), and `s` in VC names
+(`nd.7.3.s`); stored as the i64 entry -1 (`sea::kSummaryCtxEntry`), which
+no iteration index takes. The fresh state and `v'` get new sites, numbered
+after every site of the program (as `sea-lower-box-all` numbers its
+indices), one per value, read at c·[*].
 
 - Formal encoding: a context entry is either an iteration index n or the
   summary entry `*`. A loop nested in a summarized body extends the
@@ -542,8 +551,9 @@ marks. Havocking a carried memory whole (section 3, "Summaries") also
 havocs the pointer pieces it holds (fat-pointer companions, provenance)
 and its tracked marks, which the body may never touch.
 - First slice of summaries: summarize only loops whose carried memories
-  have no pointer pieces and no tracked marks (a check when summaries
-  come; other loops keep unrolling).
+  have no pointer pieces and no tracked marks; other loops keep
+  unrolling. Implemented as a program-wide check ("Summaries: first
+  slice").
 - Later: a havoc restricted to the body's write footprint: the written
   cells are havocked, the others (pieces and marks included) are kept
   from s0, and Inv may refer to s0.
@@ -606,6 +616,95 @@ Implemented, with these choices beyond the list above:
 - The oracle also runs `sea-lcssa` + `sea-unroll` (bound 6, above every
   head count of the generated programs) on the inlined form, against the
   `sea.loop` run.
+
+### Summaries: first slice
+
+The contract is "Formal semantics and summaries" above; this is how sea
+carries it. Rule followed: restrict and refuse by name rather than add
+special forms, until a use needs more.
+
+- Attachment: optional regions of `sea.loop` itself, after the body:
+  `inv { ^bb0(state..., ins...): ... sea.yield %ok }` and `post j {
+  ^bb0(ins..., s0..., v_j...): ... }`, at most one per exit, in exit
+  order. In the op, `inv` is an optional region and `posts` a variadic
+  region with one entry per exit (empty for an exit without Post_j)
+  when there is an `inv`, none otherwise. Rejected: a separate summary
+  op (it would have to name its loop and repeat the signature; the op
+  is keyed by the signature already, D2). `sea.yield` (the terminator of
+  a `sea.box.all` body) ends a summary region; the verifier refuses it in
+  the body, and `loop.next` / `loop.exit` in a summary.
+- Purity and no failure, checked by the verifier: a summary region is
+  one block whose ops are sea ops without memory effects, regions or
+  successors, with integer operands and results only, and no `nsw` /
+  `nuw`. Integer ops are total, so Inv and Post_j cannot fail; a load
+  (a memory operand) or a pointer op could, and is refused rather than
+  made a VC obligation. A memory or pointer argument is allowed but
+  unusable: an invariant about memory contents needs loads (later).
+- The interpreter and `sea-inline-loops` ignore summaries: the loop
+  means its body (section 1), the summary is a claim about it. No
+  run-time check of Inv at the head: the VC checks the obligations for
+  every state, a run-time check would add a second semantics of Inv (a
+  failure kind and output) for a debugging aid only, and a Step failure
+  of the VC is a state at c·[*], which no run of the original visits.
+- `sea-summarize-loops` (`lib/Transforms/SummarizeLoops.cpp`) replaces a
+  summarized loop in block P by the program of "Formal semantics and
+  summaries": in P `assert Inv(s0, x)`, the fresh state (`sea.nondet` /
+  `sea.mem.nondet` "sea.summary.state" at c·[*]), `assume Inv(s, x)`,
+  a branch to the head; the body's blocks moved into P's region, the
+  inputs replaced by the operands, its sites at c·[*]; `loop.next s'`
+  becomes `assert Inv(s', x)` and `sea.unreachable`; `loop.exit j (v)`
+  a branch to exit j, after `assert Post_j(x, s0, v)`, fresh v'
+  ("sea.summary.exit") and `assume Post_j(x, s0, v')` when Post_j is
+  given. The three obligation asserts carry the names `sea.summary.init`,
+  `.step`, `.exit` (a NameLoc around the loop's or the terminator's
+  location), which a replay prints with the failing assert. The program
+  gets `sea.summarized = <n>`.
+- Refusals (warning `summarize.<why>`, the loop and its summary stay):
+  `nested` (in a sea.loop body or a CFG loop: c is not a constant, so
+  the copy's sites cannot carry c·[*] as attributes; a sea.loop body's
+  sites carry no ctx at all), `inner-loop` (a sea.loop in the body: its
+  sites would need c·[*]·[m]), `state-type` (a fresh value that is not an
+  integer or a memory: `sea.ptr.nondet` makes an object, against the
+  frame of section 1, and `sea.struct.nondet` makes null pointer
+  leaves), and D8's `mem-pointer-pieces` / `mem-tracked`: some memory is
+  havocked (a memory state, or a memory value of an exit with Post) and
+  the program has a `sea.store` of a non-integer value (pointer pieces
+  can enter a memory only that way, a memmove copies what is there) or
+  a tracked update or tracking marker. A fresh memory has neither, so it
+  would not cover such a state. The check is program-wide, not per
+  chain: conservative. Open, D8: summaries of abstract programs vs
+  placed ones (the pass runs on the program as read, before placement).
+- `sea-vc --summarize-loops` (needs `--lower`) runs the pass first, on
+  the selected programs, before the loops file, `sea-inline-loops` and
+  `sea-unroll`; refused and unsummarized loops then take the `--unroll`
+  path (or `vc.loop-unlowered` without it). Without the flag summaries
+  are ignored. unsat proves the original, under the theorem, with no
+  separate premise: the obligations are asserts of the same query. A
+  confirmed sat is a run of the summarized program, not of the original:
+  `summary-cex: unconfirmed loops=<n>`, `result: unknown`, exit status
+  10, decided from the program's `sea.summarized` attribute (so a dumped
+  summarized program keeps it). The failing assert's name says whether
+  an obligation failed. Not yet with `--replay-original` (its exit 6
+  would call a summary's run a lowering bug), `--check-inb` or `--reach`
+  (refused). The cut check of `--unroll-check-cuts` runs on the
+  summarized program; a cut it reaches is reported as usual.
+- Tests: `test/Dialect/Sea/loop-summary.mlir`, `loop-summary-invalid.mlir`,
+  `test/Transforms/summarize-loops.mlir` (the rewrite and each refusal),
+  `test/VC/loop-summary.mlir` (a counter to a nondet bound that
+  unrolling cannot bound, proved by its invariant; a wrong Init, Step,
+  Post; Body safety), `test/VC/loop-summary-d8.mlir`,
+  `test/Interp/loop-summary.mlir` (the interpreter ignores a summary;
+  inputs at `[*]`). Oracle `test/Transforms/summarize-loops-random.test`
+  (`unittests/SummarizeLoops`): the simulation half of the theorem on
+  sampled runs. For a run of the original that ends in or leaves
+  iteration n, the summarized program with the inputs of D6 (body sites
+  at [*] as at [n], the fresh state as the state at iteration n, fresh
+  exit values as the values the run leaves with) ends with the same
+  status at the same op and prints the same after the loop. The
+  generated summaries hold on every run (Inv `true` or `i <= T`; Post
+  `v_i == T` / `v_i < T`), not necessarily inductively: the oracle
+  checks the construction of the summarized program, not the
+  obligations, which the VC tests cover.
 
 Next step: `sea-lift-loops`, tested on the random reducible CFGs of
 `unittests/Lcssa`. The tests check that run(lift(P)) = run(P), and that
