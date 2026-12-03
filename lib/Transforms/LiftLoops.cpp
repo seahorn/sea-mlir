@@ -17,18 +17,19 @@
 //     cloned into h (rematerialized);
 //   - a feedback edge u -> h becomes `sea.loop.next`, an exit edge to a
 //     block s outside C `sea.loop.exit j` with exit successor j = s (exits
-//     numbered in WTO order of their first edge). A `sea.br` is replaced
-//     in place; another terminator's edge (cond_br, a nested sea.loop's
-//     exit) goes through a new block of the body that takes the edge's
-//     values and does the next / exit;
+//     numbered in WTO order of their first edge). A `sea.br` (always a
+//     feedback edge) is replaced in place; another terminator's edge (cond_br,
+//     a nested sea.loop's exit) goes through a new block of the body that takes
+//     the edge's values and does the next / exit;
 //   - an exit edge that passes a memory input of C goes to a new block W
 //     of R instead, which branches to s with that input itself (the body
 //     must not consume a memory input: the sea.loop verifier); the body
 //     passes only the values it defines;
-//   - a terminator of C that is the next / exit of an enclosing sea.loop
-//     (outermost first: the enclosing component was lifted already) leaves
-//     C: it moves to a new block W of R, and C exits to W with the values
-//     it defines.
+//     A `continue` of an outer loop that passes the outer state memory,
+//     which the inner loop only reads, takes this path. (A block of C never
+//     ends in an enclosing loop's next / exit, nor in a `sea.br` that leaves
+//     C: such a block has one successor, outside C, so it lies on no cycle
+//     of C. Both are internal errors.)
 // Components are lifted outermost first; the pass then lifts the
 // components of each new region, by that region's WTO (the same blocks:
 // removing the feedback edges of C leaves the inner components as they
@@ -150,8 +151,8 @@ private:
 
   std::string headName(Block *h);
   Refusal refusal(const Wto &w, unsigned c);
-  void liftRegion(Region &r);
-  LoopOp liftOne(Region &r, const Wto &w, unsigned c);
+  LogicalResult liftRegion(Region &r);
+  FailureOr<LoopOp> liftOne(Region &r, const Wto &w, unsigned c);
   LogicalResult postcondition();
 };
 
@@ -323,9 +324,7 @@ Refusal Lifter::refusal(const Wto &w, unsigned c) {
         continue; // dead code
       if (inC(ob)) {
         // allowed only on edges that leave C (they go through a block
-        // outside the body) or as an enclosing loop's next / exit
-        if (isa<LoopNextOp, LoopExitOp>(o))
-          continue;
+        // outside the body)
         bool inside = true;
         if (auto br = dyn_cast<BranchOpInterface>(o)) {
           inside = false;
@@ -371,13 +370,10 @@ Refusal Lifter::refusal(const Wto &w, unsigned c) {
                     t);
           break;
         }
-        if (!definedInC(v)) {
-          if (s == h)
-            memRefuse("a feedback edge passes a memory input of the loop "
-                      "as the next state",
-                      t);
-          continue; // an exit: passed by a block outside the body
-        }
+        // an input: on an exit, passed by a block outside the body; on the
+        // feedback edge, consumed in the loop (refused above)
+        if (!definedInC(v))
+          continue;
         for (OpOperand &use : v.getUses()) {
           if (use.getOwner() == t || !isMemConsumer(use))
             continue;
@@ -468,14 +464,15 @@ FailureOr<LiftCounts> Lifter::run() {
                                  bld.getStrArrayAttr({std::to_string(i)}));
   }
   namer.emplace(program);
-  liftRegion(top);
+  if (failed(liftRegion(top)))
+    return failure();
   counts.lifted = made;
   if (failed(postcondition()))
     return failure();
   return counts;
 }
 
-void Lifter::liftRegion(Region &r) {
+LogicalResult Lifter::liftRegion(Region &r) {
   SmallVector<LoopOp> mine;
   while (true) {
     Wto w(r);
@@ -487,14 +484,19 @@ void Lifter::liftRegion(Region &r) {
       }
     if (!next)
       break;
-    mine.push_back(liftOne(r, w, *next));
+    FailureOr<LoopOp> l = liftOne(r, w, *next);
+    if (failed(l))
+      return failure();
+    mine.push_back(*l);
     ++made;
   }
   for (LoopOp l : mine)
-    liftRegion(l.getBody());
+    if (failed(liftRegion(l.getBody())))
+      return failure();
+  return success();
 }
 
-LoopOp Lifter::liftOne(Region &r, const Wto &w, unsigned c) {
+FailureOr<LoopOp> Lifter::liftOne(Region &r, const Wto &w, unsigned c) {
   MLIRContext *ctx = program.getContext();
   Block *h = w.head(c);
   auto inC = [&](Block *b) {
@@ -530,11 +532,10 @@ LoopOp Lifter::liftOne(Region &r, const Wto &w, unsigned c) {
     return it->second;
   };
   Block *wAfter = pre; // W blocks follow the preheader, in creation order
-  auto newW = [&](Block *from) {
+  auto newW = [&]() {
     auto *wb = new Block();
     r.getBlocks().insert(std::next(wAfter->getIterator()), wb);
     wAfter = wb;
-    (void)from;
     return wb;
   };
   // W's arguments: the values `vals` defined in C (once each); `map` maps
@@ -558,20 +559,16 @@ LoopOp Lifter::liftOne(Region &r, const Wto &w, unsigned c) {
   for (Block *b : order) {
     Operation *t = b->getTerminator();
     Location loc = t->getLoc();
-    if (isa<LoopNextOp, LoopExitOp>(t)) {
-      // an enclosing loop's next / exit leaves C: it moves to W
-      Block *wb = newW(b);
-      IRMapping map;
-      SmallVector<Value> inside;
-      bindInside(wb, t->getOperands(), loc, map, inside);
-      bld.setInsertionPointToEnd(wb);
-      Operation *moved = bld.clone(*t, map);
-      moved->removeAttr(kBlockIdsAttr);
-      bld.setInsertionPoint(t);
-      replaceBy(t, LoopExitOp::create(bld, loc, exitOf(wb), inside));
-      setId(wb, b, "w");
-      continue;
-    }
+    // An enclosing loop's next / exit ends no block of C: such a block
+    // came from a `sea.br` that left the enclosing component, so it has
+    // one successor outside C and lies on no cycle of C.
+    if (isa<LoopNextOp, LoopExitOp>(t))
+      return (void)postconditionFailed(
+                 "sea-lift-loops",
+                 "a block of a loop ends in the next / exit of the "
+                 "enclosing sea.loop",
+                 t),
+             failure();
     for (unsigned i = 0, e = t->getNumSuccessors(); i < e; ++i) {
       Block *s = t->getSuccessor(i);
       bool feedback = s == h;
@@ -590,7 +587,7 @@ LoopOp Lifter::liftOne(Region &r, const Wto &w, unsigned c) {
       Block *wb = nullptr;
       if (!feedback && memInput) {
         // exit through W, which passes the memory input itself
-        wb = newW(b);
+        wb = newW();
         IRMapping map;
         pass.clear();
         bindInside(wb, ops, loc, map, pass);
@@ -607,10 +604,14 @@ LoopOp Lifter::liftOne(Region &r, const Wto &w, unsigned c) {
         return LoopExitOp::create(bld, loc, exitOf(target), vals);
       };
       if (isa<BrOp>(t)) {
+        // a block of C that ends in `sea.br` lies on a cycle of C, so its
+        // one edge is internal or the feedback edge
+        if (!feedback)
+          return (void)postconditionFailed("sea-lift-loops",
+                                           "a `sea.br` in a loop leaves it", t),
+                 failure();
         bld.setInsertionPoint(t);
         replaceBy(t, makeEnd(pass));
-        if (wb)
-          setId(wb, b, "w");
         break;
       }
       // through a new block of the body

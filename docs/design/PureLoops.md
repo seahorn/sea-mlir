@@ -277,16 +277,21 @@ with these choices beyond the steps above:
   it reaches the head (it is the current version at entry, which the
   interpreter requires, and no version is both state and input); an exit
   or feedback edge passes a version once, and no other consumer of it
-  reaches the edge's block in the same iteration. These imply the
-  verifier's rules on the lifted loop; the postcondition checks them
-  again.
+  reaches the edge's block in the same iteration. For a `sea.br` back
+  edge these are the verifier's rules on the lifted loop, which the
+  postcondition checks again. For an edge of a `cond_br`, which goes
+  through a new body block, the verifier's last-version check sees only
+  that block's own argument and holds trivially: there the CFG check is
+  the only guard.
 - An exit edge that passes a memory input goes to a new block outside
   the body (`<id>.w<k>`), which passes the input itself; the body passes
   only the values it defines (a `loop.exit` of an input would consume
-  it). So does a `loop.next` / `loop.exit` of the enclosing sea.loop that
-  ends a block of an inner loop (lifted outermost first): it moves to such
-  a block. A `continue` of the outer loop that passes the outer state
-  memory, read by the inner loop, takes this path.
+  it). A `continue` of the outer loop that passes the outer state
+  memory, which the inner loop only reads, takes this path. No block of
+  a loop ends in the next / exit of an enclosing sea.loop, nor in a
+  `sea.br` that leaves the loop: such a block has one successor, outside
+  the loop, so it is on no cycle of it. Both are internal errors
+  (`sea-lift-loops.postcondition`).
 - Always a new preheader P (`<id>.p<k>`, the id on the sea.loop) and,
   for an exit or feedback edge of a `cond_br` or of a nested sea.loop, a
   new body block (`<id>.e<k>`) that takes the edge's values. Exits are
@@ -312,10 +317,13 @@ with these choices beyond the steps above:
   sea-lcssa: the same status, prints and (site, context) reads for P,
   lift(P) and inline(lift(P)), and the same cuts and runs for
   sea-unroll(P) and sea-unroll(sea-lcssa(inline(lift(P)))); it lifts
-  about 85% of the loops of its reducible programs, the rest are its
-  injected objects and dead code).
+  over 80% of the loops of its reducible programs, the rest are its
+  injected objects, stale memory reads and dead code; it covers exits
+  that pass a memory input and `lift.memory-linearity` refusals).
 - No sea-vc flag (D5 a): the pass is for `sea-opt`, for example to put
   summaries on loops that came from a CFG.
+- Follow-up: lift the reducible nests of an irreducible program (today
+  every loop of an irreducible CFG stays a CFG loop).
 
 The footprint comes out of SSA form. The pass never looks at seaimp ops.
 Lifting at the seaimp level instead would need the set of variables and

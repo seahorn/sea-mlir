@@ -36,9 +36,9 @@
   and `sea-lcssa` (docs/design/PureLoops.md, section 2). A loop that cannot
   be lifted stays a CFG loop with its whole nest, with one warning
   `lift.<reason>` per loop (`irreducible`, `allocation`, `site-context`,
-  `seaimp`, `not-lcssa`, `memory-linearity`, `dead-code`, `nest`). Runs of
-  the lifted program read the same (site, context) values as the CFG
-  program. sea-vc does not lift. A new oracle,
+  `seaimp`, `not-lcssa`, `memory-linearity`, `dead-code`, `terminator`,
+  `nest`). Runs of the lifted program read the same (site, context)
+  values as the CFG program. sea-vc does not lift. A new oracle,
   `test/Transforms/lift-loops-random.test`, checks the lift on random
   programs.
 

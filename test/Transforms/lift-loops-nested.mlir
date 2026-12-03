@@ -26,18 +26,18 @@
 // loop.exit. Runs (contexts [i, j]) equal those of the CFG loops and of the
 // inlined lift.
 // CHECK-LABEL: sea.program @nested
-// CHECK: sea.loop iter({{.*}}) exits[^{{.*}}, ^{{.*}}] attributes {sea.block_ids = ["1.p0"]}
-// CHECK: ^bb0(%[[I:.*]]: i32, %[[M:.*]]: !sea.mem<!sea.addr<64>, i8>):
-// CHECK: sea.loop iter(%{{.*}} : i32) ins(%[[M]] : !sea.mem<!sea.addr<64>, i8>) exits[^[[W:bb[0-9]+]], ^[[BRK:bb[0-9]+]], ^{{.*}}] attributes {sea.block_ids = ["2.p0"]}
+// CHECK: sea.loop iter({{.*}}) exits[{{.*}}] attributes {sea.block_ids = ["1.p0"]}
+// CHECK: ^bb0(%{{.*}}: i32, %[[M:.*]]: !sea.mem<!sea.addr<64>, i8>):
+// CHECK: sea.loop iter(%{{.*}} : i32) ins(%[[M]] : !sea.mem<!sea.addr<64>, i8>) exits[{{.*}}] attributes {sea.block_ids = ["2.p0"]}
 // CHECK: sea.load
-// CHECK: sea.loop.exit 0 {sea.block_ids = ["2.e1"]}
 // CHECK: sea.loop.next %{{.*}} : i32
-// CHECK: ^[[W]]:
-// CHECK-NEXT: sea.br ^[[NEXT:bb[0-9]+]](%{{.*}}, %[[M]] : i32, !sea.mem<!sea.addr<64>, i8>) {sea.block_ids = ["2.w0"]}
+// The continue passes the outer memory itself, from a block outside the
+// inner body:
+// CHECK: sea.br ^[[NEXT:bb[0-9]+]](%{{.*}}, %[[M]] : i32, !sea.mem<!sea.addr<64>, i8>) {sea.block_ids = ["2.w{{[0-9]+}}"]}
 // CHECK: ^[[NEXT]](%[[NI:.*]]: i32, %[[NM:.*]]: !sea.mem<!sea.addr<64>, i8>):
 // CHECK-NEXT: sea.loop.next %[[NI]], %[[NM]]
-// CHECK: ^[[BRK]](%[[R:.*]]: i32):
-// CHECK-NEXT: sea.loop.exit 1(%[[R]] : i32)
+// The break of both loops: the outer exit, after the inner loop.
+// CHECK: sea.loop.exit {{[0-9]+}}(%{{.*}} : i32)
 !m = !sea.mem<!sea.addr<64>, i8>
 sea.program @nested {
   %m0 = sea.mem.nondet "m" [1] : !m

@@ -13,11 +13,19 @@
 // head, unreachable blocks), written in seaimp and put in the form the pass
 // takes by sea-lower-seaimp (Mem2Reg: the loop-carried variables and the
 // memory become head arguments) and sea-lcssa. State: a fuel counter, an
-// i32 accumulator and a memory; inputs: an i32 nondet and a second memory
-// defined before every loop and only read. Every block decrements the
+// i32 accumulator and a memory; inputs: two i32 nondets, used
+// asymmetrically (acc + n + in - in2: swapped inputs of one type change
+// the values), a second memory defined before every loop and only read,
+// and a sea-form memory read in some blocks. Every block decrements the
 // fuel, reads an i32 nondet (sites in loops: contexts), sometimes asserts
-// or assumes on it, stores into the memory, loads from both memories,
-// sometimes havocs a cell (a memory site) and prints; a cond_br takes its
+// or assumes on it, loads from the memories and prints; two thirds of the
+// blocks store into the memory (and sometimes havoc a cell, a memory
+// site), the others only read it, so some loops, inner ones in
+// particular, read the outer loop's state memory as an input and pass it
+// on their exits (the lift's exit block outside the body). In a quarter
+// of the programs the sea-form memory's root is consumed in place before
+// the loops that read it (a stale read): those loops are refused
+// (lift.memory-linearity); a cond_br takes its
 // first target on a nondet bit while fuel is left, else the second, which
 // is on a shortest path to a halt, so every run ends. A few blocks (1 in
 // 40) hold a sea.segment, which the pass refuses (lift.allocation); a
@@ -37,11 +45,12 @@
 //     same cuts (head id, context) and run the same: the lift keeps the
 //     names sea-unroll gives (head ids, site contexts).
 // Coverage that must occur: most loops of reducible programs lifted
-// (at least 80%), nested sea.loops, sea.loops with a memory input, runs
+// (at least 80%), nested sea.loops, sea.loops with a memory input and
+// sea.loops with an exit that passes a memory input, runs
 // that read in a loop at depth 2 and at iteration index 2, assert
 // failures, assume blocks, halts, reached cuts, and refusals for
-// allocation, dead code and irreducibility. Prints the counts and
-// `failures: N`.
+// allocation, memory linearity, dead code and irreducibility. Prints the counts
+// and `failures: N`.
 //
 //===----------------------------------------------------------------------===//
 
@@ -97,6 +106,17 @@ public:
     s += "  %mem = seaimp.var \"mem\" [3] : !seaimp.var<!m>\n";
     s += "  %inm = seaimp.var \"inm\" [4] : !seaimp.var<!m>\n";
     s += "  %in = sea.nondet \"in\" [5] : i32\n";
+    s += "  %in2 = sea.nondet \"in2\" [6] : i32\n";
+    // a sea-form memory read in some loops; in some programs its root is
+    // consumed (in place) before them: a stale read, which the lift
+    // refuses (lift.memory-linearity: not the current version at entry)
+    s += "  %q0 = sea.mem.nondet \"q\" [7] : !m\n";
+    if (coin(4)) {
+      s += "  %qk = sea.const 1 : i64\n";
+      s += "  %qa = sea.addr.from_int %qk : i64 to !sea.addr<64>\n";
+      s += "  %qv = sea.const 5 : i8\n";
+      s += "  %q1 = sea.store %q0[%qa], %qv inplace : !m, i8\n";
+    }
     s += "  %fuel = sea.const " + std::to_string(3 + rng() % 10) + " : i32\n";
     s += "  seaimp.set %f, %fuel : !seaimp.var<i32>\n";
     s += "  %zero = sea.const 0 : i32\n";
@@ -219,19 +239,25 @@ private:
     s += "  " + v("xv") + " = seaimp.get %x : !seaimp.var<i32>\n";
     s += "  " + v("x1") + " = sea.add " + v("xv") + ", " + v("n") + " : i32\n";
     s += "  " + v("x2") + " = sea.add " + v("x1") + ", %in : i32\n";
-    s += "  seaimp.set %x, " + v("x2") + " : !seaimp.var<i32>\n";
+    // two i32 inputs used asymmetrically: swapped inputs change the value
+    s += "  " + v("x3") + " = sea.sub " + v("x2") + ", %in2 : i32\n";
+    s += "  seaimp.set %x, " + v("x3") + " : !seaimp.var<i32>\n";
     s += "  " + v("w") + " = sea.zext " + v("n") + " : i32 to i64\n";
     s += "  " + v("k3") + " = sea.const 3 : i64\n";
     s += "  " + v("ai") + " = sea.and " + v("w") + ", " + v("k3") + " : i64\n";
     s += "  " + v("a") + " = sea.addr.from_int " + v("ai") +
          " : i64 to !sea.addr<64>\n";
     s += "  " + v("t") + " = sea.trunc " + v("x2") + " : i32 to i8\n";
-    s += "  seaimp.store %mem[" + v("a") + "], " + v("t") +
-         " : !seaimp.var<!m>, i8\n";
+    // a third of the blocks only read the memory: loops (inner ones in
+    // particular) that read the outer state memory as an input
+    bool writes = !coin(3);
+    if (writes)
+      s += "  seaimp.store %mem[" + v("a") + "], " + v("t") +
+           " : !seaimp.var<!m>, i8\n";
     s += "  " + v("l") + " = seaimp.load %inm[" + v("a") +
          "] : !seaimp.var<!m> -> i8\n";
     s += "  sea.print \"in\" " + v("l") + " : i8\n";
-    if (coin(4)) {
+    if (writes && coin(4)) {
       s += "  " + v("c1") + " = sea.const 1 : i64\n";
       s += "  seaimp.memhavoc %mem[" + v("a") + "], " + v("c1") + " [" +
            site() + "] : !seaimp.var<!m>\n";
@@ -243,7 +269,11 @@ private:
     s += "  " + v("r") + " = seaimp.load %mem[" + v("b") +
          "] : !seaimp.var<!m> -> i8\n";
     s += "  sea.print \"m" + id + "\" " + v("r") + " : i8\n";
-    s += "  sea.print \"x" + id + "\" " + v("x2") + " : i32\n";
+    s += "  sea.print \"x" + id + "\" " + v("x3") + " : i32\n";
+    if (coin(6)) {
+      s += "  " + v("qr") + " = sea.load %q0[" + v("a") + "] : !m -> i8\n";
+      s += "  sea.print \"q" + id + "\" " + v("qr") + " : i8\n";
+    }
     if (coin(40))
       s += "  " + v("seg") + " = sea.segment \"heap." + id + "\" base " +
            std::to_string(4096 * (k + 1)) +
@@ -387,10 +417,21 @@ std::vector<std::string> cuts(sea::ProgramOp p) {
 }
 
 unsigned countLoops(Operation *op, unsigned *nested = nullptr,
-                    unsigned *withMemInput = nullptr) {
+                    unsigned *withMemInput = nullptr,
+                    unsigned *memInputExit = nullptr) {
   unsigned k = 0;
   op->walk([&](sea::LoopOp l) {
     ++k;
+    // an exit block that passes a memory input of the loop itself (the
+    // lift's block outside the body for such an exit edge)
+    if (memInputExit && llvm::any_of(l.getExits(), [&](Block *e) {
+          auto br = dyn_cast<sea::BrOp>(e->getTerminator());
+          return br && llvm::any_of(br->getOperands(), [&](Value v) {
+                   return isa<sea::MemType>(v.getType()) &&
+                          llvm::is_contained(l.getIns(), v);
+                 });
+        }))
+      ++*memInputExit;
     if (nested && l->getParentOfType<sea::LoopOp>())
       ++*nested;
     if (withMemInput && llvm::any_of(l.getIns(), [](Value v) {
@@ -411,7 +452,7 @@ int main() {
   const unsigned kPrograms = 300, kInputs = 4;
   unsigned runs = 0, assertFailed = 0, blocked = 0, halted = 0, depth2 = 0,
            index2 = 0, reachedCut = 0, nested = 0, memInputs = 0,
-           irreducibleProgs = 0;
+           memInputExits = 0, irreducibleProgs = 0;
   uint64_t lifted = 0, reducibleLoops = 0, refusedReducible = 0;
   std::map<std::string, uint64_t> refused;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
@@ -449,7 +490,7 @@ int main() {
       refusedReducible += nRefused;
     CHECK(lc->lifted + nRefused == loops,
           "seed " << seed << ": lifted + refused != loops");
-    CHECK(countLoops(q, &nested, &memInputs) == lc->lifted,
+    CHECK(countLoops(q, &nested, &memInputs, &memInputExits) == lc->lifted,
           "seed " << seed << ": sea.loop count != lifted");
     CHECK(sea::Wto(q.getBody()).numComponents() == nRefused,
           "seed " << seed << ": CFG loops left != refused");
@@ -524,6 +565,7 @@ int main() {
                << " (refused: " << refusedReducible << ")\n"
                << "sea-loops-nested: " << nested
                << "\nsea-loops-memory-input: " << memInputs
+               << "\nsea-loops-memory-input-exit: " << memInputExits
                << "\nruns: " << runs << "\nhalted: " << halted
                << "\nassert-failed: " << assertFailed
                << "\nassume-blocked: " << blocked << "\nruns-depth2: " << depth2
@@ -531,9 +573,10 @@ int main() {
                << "\nruns-unrolled-cut: " << reachedCut << "\n";
   CHECK(reducibleLoops > 0 && 5 * refusedReducible <= reducibleLoops,
         "fewer than 80% of the loops of reducible programs lifted");
-  CHECK(nested > 0 && memInputs > 0, "coverage of the sea.loop forms");
+  CHECK(nested > 0 && memInputs > 0 && memInputExits > 0,
+        "coverage of the sea.loop forms");
   CHECK(refused["allocation"] > 0 && refused["irreducible"] > 0 &&
-            refused["dead-code"] > 0,
+            refused["dead-code"] > 0 && refused["memory-linearity"] > 0,
         "coverage of the refusals");
   CHECK(assertFailed > 0 && blocked > 0 && halted > 0 && reachedCut > 0,
         "coverage of the outcomes");

@@ -21,14 +21,13 @@
 // CHECK: ^[[P:bb[0-9]+]](%[[I0:.*]]: i32, %[[M0:.*]]: !sea.mem
 // CHECK-NEXT: sea.loop iter(%[[I0]], %[[M0]] : i32, !sea.mem<!sea.addr<64>, i8>) ins(%[[N]], %[[IN]] : i32, !sea.mem<!sea.addr<64>, i8>) exits[^[[X:bb[0-9]+]]] attributes {sea.block_ids = ["1.p0"]}
 // CHECK-NEXT: ^bb0(%[[I:.*]]: i32, %[[M:.*]]: !sea.mem<!sea.addr<64>, i8>, %[[N_:.*]]: i32, %[[IN_:.*]]: !sea.mem<!sea.addr<64>, i8>):
-// CHECK-NEXT: %[[ONE:.*]] = sea.const 1 : i32
 // CHECK: sea.icmp ult, %[[I]], %[[N_]]
 // CHECK: sea.cond_br %{{.*}}, ^[[B:bb[0-9]+]], ^[[E:bb[0-9]+]](%[[I]], %[[M]] : {{.*}}) {sea.block_ids = ["1"]}
 // CHECK: ^[[E]](%[[EI:.*]]: i32, %[[EM:.*]]: !sea.mem<!sea.addr<64>, i8>):
-// CHECK-NEXT: sea.loop.exit 0(%[[EI]], %[[EM]] : {{.*}}) {sea.block_ids = ["1.e0"]}
+// CHECK-NEXT: sea.loop.exit 0(%[[EI]], %[[EM]] : {{.*}}) {sea.block_ids = ["1.e{{[0-9]+}}"]}
 // CHECK: ^[[B]]:
 // CHECK: sea.load %[[IN_]]
-// CHECK: sea.add %[[I]], %[[ONE]]
+// CHECK: sea.add %[[I]], %{{.*}} : i32
 // CHECK: sea.loop.next {{.*}} {sea.block_ids = ["2"]}
 // CHECK: ^[[X]](%{{.*}}: i32, %{{.*}}: !sea.mem
 // CHECK-NOT: sea.loop

@@ -2,7 +2,9 @@ ORACLE (test/README.md): sea-lift-loops vs the interpreter
 (docs/design/PureLoops.md, section 2, "Lifting CFG loops";
 unittests/LiftLoops): on random seaimp programs over random CFGs (nested
 loops, exits across levels, continue of an outer loop, irreducible CFGs,
-unreachable blocks, objects named in loops), lowered by sea-lower-seaimp
+unreachable blocks, objects named in loops, two inputs of one type,
+loops that only read the outer state memory and pass it on their exits,
+stale reads of a consumed memory version), lowered by sea-lower-seaimp
 and sea-lcssa, the interpreter on P, on sea-lift-loops(P) and on
 sea-inline-loops of it, given the same (site, context) inputs, reaches the
 same status with the same prints and the same reads (site, context,

@@ -137,6 +137,38 @@ sea.program @input_updated {
 
 // -----
 
+// An exit that passes one memory version twice.
+// CHECK: an exit or feedback edge passes one memory version twice{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @passed_twice {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  %c = sea.nondet "c" [2] : i1
+  sea.cond_br %c, ^h(%m : !m), ^x(%m, %m : !m, !m)
+^x(%ma: !m, %mb: !m):
+  sea.halt
+}
+
+// -----
+
+// A feedback edge that passes a memory input as the next state: the
+// branch consumes the input in the loop.
+// CHECK: a memory input of the loop is consumed in it{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @input_as_next_state {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %n0 = sea.mem.nondet "n" [2] : !m
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  %c = sea.nondet "c" [3] : i1
+  sea.cond_br %c, ^h(%n0 : !m), ^x(%m : !m)
+^x(%mx: !m):
+  sea.halt
+}
+
+// -----
+
 // An unreachable block branches into the middle of the loop.
 // CHECK: an unreachable block uses a value of the loop or branches into it{{.*}}[lift.dead-code]
 sea.program @dead_code {
