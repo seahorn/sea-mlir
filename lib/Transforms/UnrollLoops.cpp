@@ -22,6 +22,7 @@
 #include "sea/Analysis/Wto.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/WriteFile.h"
+#include "sea/Transforms/InlineLoops.h"
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
@@ -84,6 +85,13 @@ json::Value locText(Block *b) {
 
 json::Object loopsOf(ProgramOp program, std::optional<unsigned> bound,
                      const UnrollHeadBounds &at) {
+  // the loops of the CFG form: sea.loop ops inlined as the unrolling sees
+  // them (docs/design/PureLoops.md), on a copy (the input stays as read)
+  if (findLoopOp(program)) {
+    OwningOpRef<ProgramOp> inlined = cast<ProgramOp>(program->clone());
+    (void)inlineLoops(*inlined); // fails only on its postcondition (reported)
+    return loopsOf(*inlined, bound, at);
+  }
   Region &region = program.getBody();
   Wto wto(region);
   BlockNames names(region);

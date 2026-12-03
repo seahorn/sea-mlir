@@ -1,0 +1,16 @@
+ORACLE (test/README.md): sea.loop in the interpreter vs its CFG form
+(docs/design/PureLoops.md, "Minimal first step", 4; unittests/InlineLoops):
+on random structured programs (a CFG loop around a sea.loop that exits
+into the CFG loop's head, nested sea.loops, several exits, a break across
+two levels, memory state and a memory and a scalar input, the state memory
+passed on one edge of a cond_br only, nondet / memhavoc sites, asserts and
+assumes that fire in some iteration), the interpreter on P, on
+sea-inline-loops(P) and on its sea-lcssa + sea-unroll, given the same
+(site, context) inputs, reaches the same status with the same prints and
+the same reads (site, context, value; memory cells too).
+
+RUN: sea-inline-loops-test | FileCheck %s
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

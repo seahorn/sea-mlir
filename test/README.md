@@ -61,6 +61,17 @@ An oracle checks meaning against an independent reference. Today:
   unsigned and signed intervals sampled at width 3): every value of every
   operand-range tuple lands in the inferred range.
 
+- `Transforms/inline-loops-random.test` + `unittests/InlineLoops`:
+  `sea.loop` in the interpreter (contexts c·[n], state, exits) vs its CFG
+  form (sea-inline-loops, contexts by the WTO edge rule) and that form
+  unrolled (sea-lcssa + sea-unroll), on random structured programs (a CFG
+  loop around a sea.loop exiting into its head, nested loops, several
+  exits, a break across two levels, memory state, memory and scalar
+  inputs, a version passed on one branch edge only, nondet / memhavoc
+  sites, asserts and assumes that fire in some iteration): on the same
+  (site, context) inputs the same status, prints and reads
+  (docs/design/PureLoops.md).
+
 Coming: expected verdicts of benchmark programs, verdict diffs against
 SeaHorn BMC.
 

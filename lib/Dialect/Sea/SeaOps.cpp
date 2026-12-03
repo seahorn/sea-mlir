@@ -1573,6 +1573,190 @@ LogicalResult BoxAllOp::verifyRegions() {
 }
 
 //===----------------------------------------------------------------------===//
+// Pure loops (docs/design/PureLoops.md)
+//===----------------------------------------------------------------------===//
+
+namespace sea {
+bool isMemConsumer(OpOperand &use) {
+  Operation *owner = use.getOwner();
+  if (!isa<MemType>(use.get().getType()))
+    return false;
+  // a nested loop consumes its state operands; its inputs are only read
+  if (auto loop = dyn_cast<LoopOp>(owner))
+    return use.getOperandNumber() < loop.getIterInit().size();
+  if (owner->hasTrait<OpTrait::IsTerminator>())
+    return true;
+  // an update (store, memset, memmove's destination, memhavoc, mem.fill,
+  // reset_modified) consumes its operand 0 and returns the next version
+  return use.getOperandNumber() == 0 && owner->getNumResults() == 1 &&
+         isa<MemType>(owner->getResult(0).getType());
+}
+
+Operation *findLoopOp(Operation *root) {
+  Operation *found = nullptr;
+  root->walk([&](LoopOp l) {
+    found = l;
+    return WalkResult::interrupt();
+  });
+  return found;
+}
+} // namespace sea
+
+/// The blocks of `body` reachable from `from` (inclusive) along the
+/// successors of the terminators (a nested loop's exits included).
+static void reachableFrom(Block *from, llvm::SmallPtrSetImpl<Block *> &seen) {
+  SmallVector<Block *> work{from};
+  while (!work.empty()) {
+    Block *b = work.pop_back_val();
+    if (!seen.insert(b).second)
+      continue;
+    for (Block *s : b->getSuccessors())
+      work.push_back(s);
+  }
+}
+
+LogicalResult LoopOp::verifyRegions() {
+  Block &head = getHead();
+  SmallVector<Type> want(getIterInit().getTypes());
+  llvm::append_range(want, getIns().getTypes());
+  if (head.getArgumentTypes() != ArrayRef<Type>(want))
+    return emitOpError("head arguments must be the iter types followed by "
+                       "the ins types");
+
+  // object creation, sites with a context (nested loops included). A
+  // global or segment names its object, made on first execution: also
+  // refused, so the object table is the same before and after the loop
+  WalkResult res = getBody().walk([&](Operation *op) {
+    if (isa<AllocaOp, MallocOp, PtrNondetOp, GlobalOp, SegmentOp>(op)) {
+      op->emitOpError("creates an object in a sea.loop body (not allowed "
+                      "in the first slice: docs/design/PureLoops.md)");
+      return WalkResult::interrupt();
+    }
+    if (auto site = dyn_cast<NondetSiteOpInterface>(op))
+      if (site.getCtxAttr()) {
+        op->emitOpError("site in a sea.loop body must not carry a ctx (its "
+                        "context is computed when it runs)");
+        return WalkResult::interrupt();
+      }
+    return WalkResult::advance();
+  });
+  if (res.wasInterrupted())
+    return failure();
+
+  // no CFG cycle in the body: the only way back to the head is
+  // sea.loop.next (the head has no predecessors, an MLIR rule)
+  {
+    enum : char { White = 0, Grey, Black };
+    llvm::DenseMap<Block *, char> color;
+    for (Block &root : getBody()) {
+      if (color.lookup(&root) != White)
+        continue;
+      SmallVector<std::pair<Block *, unsigned>> stack{{&root, 0}};
+      color[&root] = Grey;
+      while (!stack.empty()) {
+        auto &[b, i] = stack.back();
+        if (i == b->getNumSuccessors()) {
+          color[b] = Black;
+          stack.pop_back();
+          continue;
+        }
+        Block *s = b->getSuccessor(i++);
+        char c = color.lookup(s);
+        if (c == Grey)
+          return emitOpError("body has a CFG cycle (an inner loop must be a "
+                             "nested sea.loop)");
+        if (c == White) {
+          color[s] = Grey;
+          stack.push_back({s, 0});
+        }
+      }
+    }
+  }
+
+  // memory: an input is only read; next / exit pass the last version
+  for (BlockArgument a : getInArgs())
+    for (OpOperand &use : a.getUses())
+      if (isMemConsumer(use))
+        return use.getOwner()->emitOpError(
+            "consumes a memory input (`ins`) of its sea.loop; a memory the "
+            "body updates must be state (`iter`)");
+  for (Block &b : getBody()) {
+    Operation *t = b.getTerminator();
+    if (!isa<LoopNextOp, LoopExitOp>(t))
+      continue;
+    llvm::SmallPtrSet<Value, 4> seenMem;
+    for (Value v : t->getOperands()) {
+      if (!isa<MemType>(v.getType()))
+        continue;
+      if (!seenMem.insert(v).second)
+        return t->emitOpError("passes one memory version twice");
+      for (OpOperand &use : v.getUses()) {
+        Operation *c = use.getOwner();
+        if (c == t || !isMemConsumer(use))
+          continue;
+        // a branch consumes v on the edges that carry it only: reach from
+        // those successors; an update or a nested loop's iter consumes it
+        // in its own block
+        llvm::SmallPtrSet<Block *, 16> seen;
+        if (auto br = dyn_cast<BranchOpInterface>(c)) {
+          for (unsigned i = 0, e = c->getNumSuccessors(); i < e; ++i)
+            if (llvm::is_contained(
+                    br.getSuccessorOperands(i).getForwardedOperands(), v))
+              reachableFrom(c->getSuccessor(i), seen);
+        } else {
+          reachableFrom(c->getBlock(), seen);
+        }
+        if (seen.contains(&b)) {
+          InFlightDiagnostic d =
+              t->emitOpError("passes a memory version that an earlier op "
+                             "consumed (not the last version on its path)");
+          d.attachNote(c->getLoc()) << "consumed here";
+          return d;
+        }
+      }
+    }
+  }
+  return success();
+}
+
+LogicalResult LoopOp::verify() {
+  // one memory version is not both state and input (in place, the input
+  // would see the state's updates)
+  llvm::SmallPtrSet<Value, 4> state;
+  for (Value v : getIterInit())
+    if (isa<MemType>(v.getType()) && !state.insert(v).second)
+      return emitOpError("passes one memory version twice as state");
+  llvm::SmallPtrSet<Value, 4> inputs;
+  for (Value v : getIns()) {
+    if (state.contains(v))
+      return emitOpError("passes one memory version as state and as input");
+    if (isa<MemType>(v.getType()) && !inputs.insert(v).second)
+      return emitOpError("passes one memory version twice as input");
+  }
+  return success();
+}
+
+LogicalResult LoopNextOp::verify() {
+  auto loop = cast<LoopOp>((*this)->getParentOp());
+  if (getValues().getTypes() != loop.getIterInit().getTypes())
+    return emitOpError("operand types must be the sea.loop's iter types");
+  return success();
+}
+
+LogicalResult LoopExitOp::verify() {
+  auto loop = cast<LoopOp>((*this)->getParentOp());
+  uint64_t j = getExit();
+  if (j >= loop.getExits().size())
+    return emitOpError("exit ") << j << " out of range: the sea.loop has "
+                                << loop.getExits().size() << " exits";
+  Block *dest = loop.getExits()[j];
+  if (getValues().getTypes() != dest->getArgumentTypes())
+    return emitOpError("operand types must be the argument types of exit ")
+           << j;
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // Print ops (docs/design/Print.md)
 //===----------------------------------------------------------------------===//
 

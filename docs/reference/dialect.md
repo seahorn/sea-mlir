@@ -349,7 +349,8 @@ _Allocate a new stack object_
 Syntax:
 
 ```
-operation ::= `sea.alloca` $size `align` $align ` ` `[` $site `]` (`label` $label^)? attr-dict `:` type($size) `->`
+operation ::= `sea.alloca` $size `align` $align ` ` `[` $site `]` `` custom<SiteContext>($ctx)
+              (`label` $label^)? attr-dict `:` type($size) `->`
               qualified(type($result))
 ```
 
@@ -369,6 +370,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 <tr><td><code>align</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is positive</td></tr>
 <tr><td><code>site</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
 <tr><td><code>label</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>ctx</code></td><td>::mlir::ArrayAttr</td><td>array attribute</td></tr>
 </table>
 
 #### Operands:
@@ -1097,6 +1099,147 @@ Effects: `MemoryEffects::Effect{}`
 
 
 
+### `sea.loop` (::sea::LoopOp)
+
+_A structured loop: a body applied to a state until it exits_
+
+Syntax:
+
+```
+operation ::= `sea.loop` (`iter` `(` $iterInit^ `:` type($iterInit) `)`)?
+              (`ins` `(` $ins^ `:` type($ins) `)`)?
+              `exits` `[` $exits `]` attr-dict-with-keyword $body
+```
+
+A terminator. Its operands are the initial state (`iter`, the carried
+values) and the read-only inputs (`ins`); its successors (`exits`) are
+blocks of the enclosing region. The region is a CFG whose entry block
+is the loop head; the entry block's arguments are the state followed
+by the inputs. The region is isolated from above: the body reads
+nothing but its arguments (constants are rematerialized inside).
+
+```mlir
+sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>)
+    exits [^done] {
+^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+  ...
+  sea.loop.next %i1, %m1 : i32, !m
+^out:
+  sea.loop.exit 0 (%m : !m)
+}
+```
+
+One iteration runs the body from the head with the current state. It
+ends with `sea.loop.next` (the next state; the iteration index grows
+by one) or `sea.loop.exit j` (control goes to exit successor j with
+the operands as its block arguments). The meaning is the least
+fixpoint: a run that never exits fails no assert. A site op in the
+body (iteration n of a loop in context c) reads the input at (site,
+c·[n]); it carries no `ctx` itself.
+
+Verifier: the body has no CFG cycle (the only way back to the head is
+`sea.loop.next`; an inner loop is a nested `sea.loop`), no op that
+creates or names an object (`sea.alloca`, `sea.malloc`,
+`sea.ptr.nondet`, `sea.global`, `sea.segment`), no `sea.halt` /
+`sea.unreachable`, no site op with a `ctx`. Memory: `sea.loop.next`
+and `sea.loop.exit` pass the last version of each memory on their
+path (no consumer of an operand reaches the terminator; a branch
+consumes a version only on the edges that carry it), and a memory
+input (`ins`) is only read in the body.
+
+The interpreter runs the op directly. The VC needs it inlined into a
+CFG loop first (`sea-inline-loops`, run by `sea-vc --lower --unroll`);
+otherwise sea-vc refuses it (`vc.loop-unlowered`), and so does the
+first pass of the VC lowering (`lower.loop-op`). sea-unroll,
+sea-split-critical-edges and sea-prune-edges refuse it; sea-lcssa
+refuses a value that would leave a loop on one of its edges.
+
+Traits: `AttrSizedOperandSegments`, `IsolatedFromAbove`, `Terminator`
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `iterInit` | variadic of any non-token type |
+| `ins` | variadic of any non-token type |
+
+#### Successors:
+
+| Successor | Description |
+| :-------: | ----------- |
+| `exits` | any successor |
+
+
+
+### `sea.loop.exit` (::sea::LoopExitOp)
+
+_Leave the enclosing sea.loop to its exit successor `exit`_
+
+Syntax:
+
+```
+operation ::= `sea.loop.exit` $exit (`(` $values^ `:` type($values) `)`)? attr-dict
+```
+
+Control goes to exit successor `exit` of the enclosing sea.loop, whose
+block arguments get the operands (their types must match). Different
+exits pass different values, so no placeholder values are needed. A
+memory operand must be the last version on its path.
+
+```mlir
+sea.loop.exit 1 (%i, %m : i32, !m)
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `HasParent<LoopOp>`, `Terminator`
+
+Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>exit</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `values` | variadic of any non-token type |
+
+
+
+### `sea.loop.next` (::sea::LoopNextOp)
+
+_End an iteration of the enclosing sea.loop: the next state_
+
+Syntax:
+
+```
+operation ::= `sea.loop.next` ($values^ `:` type($values))? attr-dict
+```
+
+The operands are the next state, with the types of the loop's `iter`
+operands. The next iteration starts at the head with them (and the same
+inputs); its iteration index is one more. A memory operand must be the
+last version on its path (no op before it on the path consumed it).
+
+Traits: `AlwaysSpeculatableImplTrait`, `HasParent<LoopOp>`, `Terminator`
+
+Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `values` | variadic of any non-token type |
+
+
+
 ### `sea.lshr` (::sea::LShrOp)
 
 _Bit-vector `bvlshr`_
@@ -1135,7 +1278,8 @@ _Allocate a new heap object_
 Syntax:
 
 ```
-operation ::= `sea.malloc` $size `align` $align ` ` `[` $site `]` (`label` $label^)? attr-dict `:` type($size) `->`
+operation ::= `sea.malloc` $size `align` $align ` ` `[` $site `]` `` custom<SiteContext>($ctx)
+              (`label` $label^)? attr-dict `:` type($size) `->`
               qualified(type($result))
 ```
 
@@ -1155,6 +1299,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 <tr><td><code>align</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is positive</td></tr>
 <tr><td><code>site</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
 <tr><td><code>label</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>ctx</code></td><td>::mlir::ArrayAttr</td><td>array attribute</td></tr>
 </table>
 
 #### Operands:
@@ -1323,7 +1468,7 @@ _Unconstrained initial contents of a memory region_
 Syntax:
 
 ```
-operation ::= `sea.mem.nondet` $name ` ` `[` $site `]` attr-dict `:` qualified(type($result))
+operation ::= `sea.mem.nondet` $name ` ` `[` $site `]` `` custom<SiteContext>($ctx) attr-dict `:` qualified(type($result))
 ```
 
 `site` is the replay key, unique per program together with the sites of
@@ -1341,6 +1486,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>name</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
 <tr><td><code>site</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
+<tr><td><code>ctx</code></td><td>::mlir::ArrayAttr</td><td>array attribute</td></tr>
 </table>
 
 #### Results:
@@ -1393,7 +1539,8 @@ _Make `len` cells from `addr` nondeterministic_
 Syntax:
 
 ```
-operation ::= `sea.memhavoc` $mem `[` $addr `]` `,` $len ` ` `[` $site `]` (`inplace` $inplace^)?
+operation ::= `sea.memhavoc` $mem `[` $addr `]` `,` $len ` ` `[` $site `]` `` custom<SiteContext>($ctx)
+              (`inplace` $inplace^)?
               (`tracked` $tracked^)? attr-dict `:` qualified(type($mem))
 ```
 
@@ -1409,6 +1556,7 @@ Interfaces: `InferTypeOpInterface`, `Sea_NondetSiteOpInterface`
 <tr><td><code>site</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
 <tr><td><code>inplace</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
 <tr><td><code>tracked</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
+<tr><td><code>ctx</code></td><td>::mlir::ArrayAttr</td><td>array attribute</td></tr>
 </table>
 
 #### Operands:
@@ -1599,16 +1747,22 @@ _A nondeterministic bit-vector_
 Syntax:
 
 ```
-operation ::= `sea.nondet` $callee ` ` `[` $site `]` attr-dict `:` type($result)
+operation ::= `sea.nondet` $callee ` ` `[` $site `]` `` custom<SiteContext>($ctx) attr-dict `:` type($result)
 ```
 
 Exported 1:1 from a call to a nondet function (`nondet_u32()`, the `nd_*`
 family). `callee` is the original function name and `site` the call-site
 id, unique within the program. The site is the stable name of the value:
 the VC names its constant by it and replay looks it up in the model.
+A copy made by unrolling keeps the site and gets a context, `ctx [3,
+0]` (the iteration indices of its enclosing loops, outermost first;
+VC name `nd.7.3.0`); (site, context) is unique, and the empty context
+prints nothing. Every site op takes the context the same way
+(docs/design/Unroll.md, "Names").
 
 ```mlir
 %x = sea.nondet "nondet_u32" [3] : i32
+%y = sea.nondet "nondet_u32" [4] ctx [2, 0] : i32
 ```
 
 Interfaces: `Sea_NondetSiteOpInterface`
@@ -1619,6 +1773,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>callee</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
 <tr><td><code>site</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
+<tr><td><code>ctx</code></td><td>::mlir::ArrayAttr</td><td>array attribute</td></tr>
 </table>
 
 #### Results:
@@ -2136,7 +2291,7 @@ _A pointer value that can never be dereferenced_
 Syntax:
 
 ```
-operation ::= `sea.ptr.nondet` $name ` ` `[` $site `]` attr-dict `:` qualified(type($result))
+operation ::= `sea.ptr.nondet` $name ` ` `[` $site `]` `` custom<SiteContext>($ctx) attr-dict `:` qualified(type($result))
 ```
 
 Each execution makes a fresh opaque object of size 0 (named
@@ -2155,6 +2310,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>name</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
 <tr><td><code>site</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
+<tr><td><code>ctx</code></td><td>::mlir::ArrayAttr</td><td>array attribute</td></tr>
 </table>
 
 #### Results:
@@ -2828,7 +2984,7 @@ _A struct with nondeterministic fields_
 Syntax:
 
 ```
-operation ::= `sea.struct.nondet` $callee ` ` `[` $site `]` attr-dict `:` qualified(type($result))
+operation ::= `sea.struct.nondet` $callee ` ` `[` $site `]` `` custom<SiteContext>($ctx) attr-dict `:` qualified(type($result))
 ```
 
 The explicit nondet initialization of a struct (LLVM's `insertvalue
@@ -2851,6 +3007,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>callee</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
 <tr><td><code>site</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
+<tr><td><code>ctx</code></td><td>::mlir::ArrayAttr</td><td>array attribute</td></tr>
 </table>
 
 #### Results:

@@ -124,6 +124,114 @@ def Sea_CondBrOp : Sea_Op<"cond_br", [AttrSizedOperandSegments,
 }
 
 //===----------------------------------------------------------------------===//
+// Pure loops (docs/design/PureLoops.md)
+//===----------------------------------------------------------------------===//
+
+def Sea_LoopOp : Sea_Op<"loop", [IsolatedFromAbove, Terminator,
+                                 AttrSizedOperandSegments]> {
+  let summary = "A structured loop: a body applied to a state until it exits";
+  let description = [{
+    A terminator. Its operands are the initial state (`iter`, the carried
+    values) and the read-only inputs (`ins`); its successors (`exits`) are
+    blocks of the enclosing region. The region is a CFG whose entry block
+    is the loop head; the entry block's arguments are the state followed
+    by the inputs. The region is isolated from above: the body reads
+    nothing but its arguments (constants are rematerialized inside).
+
+    ```mlir
+    sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>)
+        exits [^done] {
+    ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+      ...
+      sea.loop.next %i1, %m1 : i32, !m
+    ^out:
+      sea.loop.exit 0 (%m : !m)
+    }
+    ```
+
+    One iteration runs the body from the head with the current state. It
+    ends with `sea.loop.next` (the next state; the iteration index grows
+    by one) or `sea.loop.exit j` (control goes to exit successor j with
+    the operands as its block arguments). The meaning is the least
+    fixpoint: a run that never exits fails no assert. A site op in the
+    body (iteration n of a loop in context c) reads the input at (site,
+    c·[n]); it carries no `ctx` itself.
+
+    Verifier: the body has no CFG cycle (the only way back to the head is
+    `sea.loop.next`; an inner loop is a nested `sea.loop`), no op that
+    creates or names an object (`sea.alloca`, `sea.malloc`,
+    `sea.ptr.nondet`, `sea.global`, `sea.segment`), no `sea.halt` /
+    `sea.unreachable`, no site op with a `ctx`. Memory: `sea.loop.next`
+    and `sea.loop.exit` pass the last version of each memory on their
+    path (no consumer of an operand reaches the terminator; a branch
+    consumes a version only on the edges that carry it), and a memory
+    input (`ins`) is only read in the body.
+
+    The interpreter runs the op directly. The VC needs it inlined into a
+    CFG loop first (`sea-inline-loops`, run by `sea-vc --lower --unroll`);
+    otherwise sea-vc refuses it (`vc.loop-unlowered`), and so does the
+    first pass of the VC lowering (`lower.loop-op`). sea-unroll,
+    sea-split-critical-edges and sea-prune-edges refuse it; sea-lcssa
+    refuses a value that would leave a loop on one of its edges.
+  }];
+  let arguments = (ins Variadic<AnyType>:$iterInit, Variadic<AnyType>:$ins);
+  let successors = (successor VariadicSuccessor<AnySuccessor>:$exits);
+  let regions = (region MinSizedRegion<1>:$body);
+  let assemblyFormat = [{
+    (`iter` `(` $iterInit^ `:` type($iterInit) `)`)?
+    (`ins` `(` $ins^ `:` type($ins) `)`)?
+    `exits` `[` $exits `]` attr-dict-with-keyword $body
+  }];
+  let hasRegionVerifier = 1;
+  let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    ::mlir::Block &getHead() { return getBody().front(); }
+    /// The head's arguments that carry the state (one per `iter`).
+    ::mlir::Block::BlockArgListType getStateArgs() {
+      return getHead().getArguments().take_front(getIterInit().size());
+    }
+    /// The head's arguments that stand for the `ins` operands.
+    ::mlir::Block::BlockArgListType getInArgs() {
+      return getHead().getArguments().drop_front(getIterInit().size());
+    }
+  }];
+}
+
+def Sea_LoopNextOp : Sea_Op<"loop.next", [Pure, Terminator,
+                                          HasParent<"LoopOp">]> {
+  let summary = "End an iteration of the enclosing sea.loop: the next state";
+  let description = [{
+    The operands are the next state, with the types of the loop's `iter`
+    operands. The next iteration starts at the head with them (and the same
+    inputs); its iteration index is one more. A memory operand must be the
+    last version on its path (no op before it on the path consumed it).
+  }];
+  let arguments = (ins Variadic<AnyType>:$values);
+  let assemblyFormat = "($values^ `:` type($values))? attr-dict";
+  let hasVerifier = 1;
+}
+
+def Sea_LoopExitOp : Sea_Op<"loop.exit", [Pure, Terminator,
+                                          HasParent<"LoopOp">]> {
+  let summary = "Leave the enclosing sea.loop to its exit successor `exit`";
+  let description = [{
+    Control goes to exit successor `exit` of the enclosing sea.loop, whose
+    block arguments get the operands (their types must match). Different
+    exits pass different values, so no placeholder values are needed. A
+    memory operand must be the last version on its path.
+
+    ```mlir
+    sea.loop.exit 1 (%i, %m : i32, !m)
+    ```
+  }];
+  let arguments = (ins ConfinedAttr<I64Attr, [IntNonNegative]>:$exit,
+                   Variadic<AnyType>:$values);
+  let assemblyFormat =
+      "$exit (`(` $values^ `:` type($values) `)`)? attr-dict";
+  let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
 // Verification and nondeterminism
 //===----------------------------------------------------------------------===//
 

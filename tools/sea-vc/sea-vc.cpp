@@ -49,6 +49,7 @@
 #include "sea/Support/Version.h"
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/AssumeFold.h"
+#include "sea/Transforms/InlineLoops.h"
 #include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/PruneEdges.h"
@@ -2723,6 +2724,12 @@ INPUT FORM (checked; anything else is an error, never approximated):
   with one value per (site, context); --replay-original runs the program
   with its loops, the interpreter giving each site the context sea-unroll
   gives its copy. docs/design/Unroll.md.
+  sea.loop (a structured loop, docs/design/PureLoops.md) needs --lower
+  --unroll=k too: sea-inline-loops makes each a CFG loop (the head keeps
+  its block id, sites get the contexts the interpreter gives the
+  iterations) before sea-lcssa and sea-unroll, so it unrolls, cuts and
+  writes the loops file as that CFG loop; --replay-original replays on the
+  sea.loop itself. Without --unroll: error vc.loop-unlowered.
   sea.box.all (a claim over a box of 1-2 i64 indices, docs/design/BoxAll.md)
   needs --lower: sea-lower-box-all replaces it by its body at one
   arbitrary index (nondet box.all.<tag>.<d>, assume t <u trip count; a box
@@ -6180,11 +6187,21 @@ int main(int argc, char **argv) {
         std::optional<unsigned> k;
         if (unrollBound.getNumOccurrences())
           k = unrollBound;
+        // a sea.loop counts as its CFG form (loopsOf inlines a copy)
         loopsPrograms[p.getSymName()] = sea::loopsOf(p, k, at);
       }
     if (failed(writeLoops()))
       return 1;
   }
+  // the lowering runs over every program of the module: the programs
+  // --program does not select get their sea.loop ops inlined (their CFG
+  // loops stay, as those of a CFG program do; they are not verified), so
+  // no pass of the lowering meets a sea.loop
+  if (lower && !programName.empty())
+    for (auto p : module->getOps<sea::ProgramOp>())
+      if (p.getSymName() != programName && sea::findLoopOp(p) &&
+          failed(sea::inlineLoops(p)))
+        return 1;
   if (unrollBound.getNumOccurrences()) {
     if (!lower)
       return fail("--unroll needs --lower (the unrolled program is not in "
@@ -6215,6 +6232,8 @@ int main(int argc, char **argv) {
       for (const auto &[h, k] : cliBounds)
         at[h] = k;
       PassManager pm(&context, sea::ProgramOp::getOperationName());
+      // sea.loop -> CFG loops first (docs/design/PureLoops.md, section 3)
+      pm.addPass(sea::createInlineLoopsPass());
       pm.addPass(sea::createLcssaPass());
       pm.addPass(sea::createUnrollPass(unrollBound, at));
       if (failed(configurePM(pm)))
@@ -6271,6 +6290,21 @@ int main(int argc, char **argv) {
   } else if (!unrollAt.empty() || !unrollBoundsFile.empty()) {
     return fail("--unroll-at and --unroll-bounds need --unroll (the bound of "
                 "the loops they do not name; there is no default)");
+  } else if (Operation *loop = [&]() -> Operation * {
+               for (auto p : module->getOps<sea::ProgramOp>())
+                 if (programName.empty() || p.getSymName() == programName)
+                   if (Operation *l = sea::findLoopOp(p))
+                     return l;
+               return nullptr;
+             }()) {
+    // without --unroll a sea.loop is refused, as a CFG loop is (the VC
+    // reads loop-free programs); early, before a lowering pass meets it
+    sea::diag::error("vc.loop-unlowered",
+                     "sea.loop needs --lower --unroll=k (sea-inline-loops "
+                     "makes it a CFG loop, then sea-unroll unrolls it; "
+                     "docs/design/PureLoops.md)",
+                     loop->getLoc());
+    return 1;
   }
   // seaimp has no runtime semantics: --lower lowers it first, before
   // anything reads the program (the copies kept for replay must be sea);

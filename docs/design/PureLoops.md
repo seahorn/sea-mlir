@@ -1,0 +1,612 @@
+# Pure loops in sea (proposal)
+
+Status: first step implemented: the ops and their verifier,
+the interpreter, `sea-inline-loops` (run by `sea-vc --lower --unroll`),
+the `vc.loop-unlowered` refusal, and the differential oracle
+(`test/Transforms/inline-loops-random.test`); see "Minimal first step"
+for what is in and out. Not implemented: `sea-lift-loops`, summaries,
+`assert-ctx:` (D7).
+
+Today loops exist only as cycles in the CFG of a `sea.program`. `seaimp`
+has no functions, and neither dialect has a loop or function op. Loops are
+unrolled by `sea-lcssa` and `sea-unroll` before the VC lowering
+([Unroll.md](Unroll.md)). This note proposes a structured, functional loop
+op in sea. The body of a `sea.loop` is a function from the loop state
+(integers, pointers, Mem-SSA memory values) to either the next state or an
+exit. The footprint of the loop is its signature. An iteration applies the
+body once.
+
+Pure functions (`sea.func`, application as a call) follow the same model.
+They are later work: first without memory, and limited to what SeaHorn can
+export. This note covers loops only.
+
+Words: [Unroll.md](Unroll.md) uses "context" for the stack of iteration
+indices that names a site copy (`nd.7.3.0`). This note keeps that meaning.
+The values a loop takes and returns are its *state*.
+
+## Facts the design rests on
+
+- The VC reads only BMC form: loop-free, one halt, one assert
+  (`lib/VC/VCGen.cpp:95-115` refuses a cycle with "BMC form: the program
+  has a loop"). Region ops are refused before OpSem. `sea.box.all` is the
+  precedent: `vc.box-all-unlowered`, `lib/VC/VCGen.cpp:40-49`.
+- `sea.box.all` is the only sea op with a region other than
+  `sea.program` (`include/sea/Dialect/Sea/SeaOps.td:1190`). The interpreter
+  evaluates its body directly (`execBoxAll`,
+  `lib/Interp/Interpreter.cpp:2191`). The VC needs it lowered
+  (`sea-lower-box-all`, `lib/Transforms/Passes.cpp:408`).
+  `utils/check-semantics.py` does not mention it: the z3 oracle covers
+  value ops, not control ops.
+- `sea.halt` and `sea.unreachable` are `HasParent<"ProgramOp">`
+  (`SeaOps.td:76`, `:82`).
+- sea-vc runs `sea-lcssa` and `sea-unroll` on the program as read, before
+  the seaimp pre-pass (`tools/sea-vc/sea-vc.cpp:6188-6222`, then `:6276-6296`;
+  Unroll.md decision 6).
+- `sea-lower-seaimp` works on programs with loops: Mem2Reg gives the head a
+  block argument for every variable and region the loop updates
+  (SeaImp.md, "Lowering"). `--replay-original` already relies on this when
+  it lowers the looped original (`sea-vc.cpp:6782-6793`). After Mem2Reg,
+  the head's block arguments are exactly the loop-carried state. Values
+  defined before the loop and only read in it stay free values.
+- After `sea-lcssa`, a value defined in a loop reaches outside uses only
+  through block arguments of exit blocks (`include/sea/Transforms/Lcssa.h`,
+  `checkLcssa`).
+- The seaimp verifier admits a variable handle only in its own region,
+  except for reads in a `sea.box.all` body
+  (`lib/Dialect/SeaImp/SeaImpOps.cpp:160-172`).
+- Upstream Mem2Reg at the `LLVM_REVISION` pin promotes through region ops
+  that implement `PromotableRegionOpInterface`
+  (`mlir/include/mlir/Interfaces/MemorySlotInterfaces.td`, upstream).
+  `scf.for` and `scf.while` implement it
+  (`mlir/lib/Dialect/SCF/IR/MemorySlot.cpp`, `WhileOp::setupPromotion`):
+  a promoted slot becomes an added iteration argument.
+- sea-unroll's edge rule (`lib/Transforms/Unroll.cpp:242-256`) drops the
+  indices of the exited components, increments the last index on a
+  feedback edge (or goes to the cut at the bound), and appends 0 for each
+  entered component. The interpreter applies the same rule without the
+  bound (`stepCtx`, `Interpreter.cpp:2260`). Its WTO covers the program's
+  region only (`Interpreter.cpp:2501-2504`).
+- sea-unroll sets the copy's context on every site in an op's nested
+  regions, overwriting any context already there (`Unroll.cpp:232-236`).
+- SeaHorn's exporter emits loop-free programs. Loops are unrolled by the
+  front end or replaced by cuts in the harness
+  (`docs/reference/limitations.md:14-16`).
+
+## 1. The op
+
+```mlir
+// for (i = 0; i < n; ++i) a[i] = 0;
+^bb0:
+  sea.loop iter(%c0_i32, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>)
+      exits [^done] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):  // sea.block_ids ["1"]
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:                                                // sea.block_ids ["2"]
+    %p = sea.ptr.index %a_, ...
+    %m1 = sea.store %m[%p], %z inplace align 4 : !m, i32
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  }
+^done(%m2: !m):
+  ...
+```
+
+- `sea.loop` is a terminator of its block. Its operands are the initial
+  state (`iter`, the carried values) and the read-only inputs (`ins`). Its
+  region is a CFG, and the entry block is the loop head. The entry block's
+  arguments are the state followed by the inputs. The successors (`exits`)
+  are blocks of the enclosing region.
+- `sea.loop.next %s'` ends an iteration. It passes the next state, with
+  the types of `iter`.
+- `sea.loop.exit j (%v...)` leaves the loop to exit successor j with
+  operands of that block's argument types. Leaving by different exits with
+  different values needs no placeholder values.
+- The op is `IsolatedFromAbove`: everything the body reads is an operand,
+  so the footprint is in the signature (decision D2). Constants are
+  rematerialized inside the region.
+- The body may contain any sea op allowed in a program block, nested
+  `sea.loop`s included. It may not contain `sea.halt` or `sea.unreachable`
+  (already `HasParent<ProgramOp>`). It may not contain a CFG cycle that is
+  not a nested `sea.loop`: an MLIR region's entry block has no
+  predecessors, so the only way back to the head is `loop.next`, and a
+  cycle elsewhere in the body would be an unstructured inner loop (refused
+  in the first slice, see section 4).
+- Memory follows Mem-SSA as everywhere else. `iter` consumes the initial
+  version, as a branch to a block argument does. Linearity and `inplace`
+  stay as in Memory.md. A memory the loop only reads is an `ins` operand.
+- Verifier rule: `loop.next` and `loop.exit` pass the last version of each
+  memory on their path, never an earlier version. Precisely: no consumer
+  of a memory operand (Memory.md, "In place": an update's memory operand,
+  a branch operand, a nested loop's `iter` operand; `sea::isMemConsumer`)
+  other than the terminator itself reaches the terminator's block in the
+  (acyclic) body, and no memory version is passed twice. An update or a
+  nested loop consumes the version in its own block, so the search starts
+  there; a branch consumes it only on the edges that carry it, so the
+  search starts at those successors (`cond_br %c, ^x(%m), ^y` with `^y:
+  loop.exit 0 (%m)` is linear). A memory input (`ins`) has no consumer in the
+  body, and no version is both state and input of one loop. Reads of an earlier
+  version are where sea-run and the formal semantics diverge: sea-run
+  reads the current buffer, and the semantics reads the version named
+  (Memory.md, "In place"). A state that carries such a version would make
+  the loop's meaning depend on that divergence.
+- Verifier rule (first slice): no op that creates an object in the body:
+  `sea.alloca`, `sea.malloc` and `sea.ptr.nondet` (which creates object
+  `nondet.<site>`, `Interpreter.cpp:1887-1895`), and no op that names an
+  object made on its first execution, `sea.global` and `sea.segment`, so
+  that "the object table is unchanged across the loop" holds literally. The interpreter names an
+  object by its site and context, plus a counter `#n` for repeats in one
+  context (`allocCount`, `lib/Interp/Interpreter.cpp:1848-1858`). That
+  counter lives in the object table, which is state outside `iter`, so B
+  below would not be a function of (s, x, n). With these three ops
+  excluded, the object table is the same before and after the loop: the
+  frame the summary theorem needs. Later alternative: objects named by
+  context alone, `heap.<site>@c·[n]`, and a summary clause "the object
+  table only grows".
+- A site op in the body carries no `ctx` attribute. Its context is
+  computed when it runs (below). (Considered and rejected for now: a
+  `ctx` on body sites as the context of an unrolled copy that holds the
+  loop, which sea-unroll of a CFG loop around a `sea.loop` would need;
+  instead sea-unroll refuses a `sea.loop`, `unroll.loop-op`, and sea-vc
+  inlines every loop first.)
+
+### Semantics
+
+Fix the run's inputs I, a map from (site, context) to values, as in
+Unroll.md "Nondet in a loop and replay". Let c be the context of the
+`sea.loop` op. One run of the body region from its entry, with state s,
+inputs x and iteration n, has one outcome:
+
+    B(s, x, n) in { next(s'), exit_j(v), assert-failed, assume-blocked,
+                    error }
+
+Sites in the body read I at context c·[n]. Given I, B is a function. This
+is the sense in which the loop is pure: its state is its signature, and
+nondeterminism comes only from inputs indexed by (site, context). The
+loop's outcome is L(s0, 0), where
+
+    L(s, n) = B(s, x, n)        if that is not next(_)
+    L(s, n) = L(s', n + 1)      if B(s, x, n) = next(s')
+
+This is the least fixpoint: L is defined when some iteration n ends in a
+non-`next` outcome. Otherwise the run does not terminate. A
+non-terminating run has no final state and fails no assert: it is safe
+(partial correctness). exit_j(v) continues at exit successor j with
+arguments v. assert-failed and assume-blocked end the run, as they do in
+a CFG body. `step-limit` is not an outcome: a run cut off by `--max-steps`
+is a prefix of a longer or non-terminating run.
+
+- Interpreter (the golden semantics, `lib/Interp/Interpreter.cpp`):
+  `sea.loop` is a terminator, so the block loop of `run()` needs no
+  region of its own: entering binds the head arguments (`enterLoop`),
+  pushes 0 on `runCtx` and continues at the head, a block of the body;
+  `loop.next` rebinds the state and increments the last index;
+  `loop.exit j` pops the index, binds exit j's arguments and continues
+  there (and applies the WTO edge rule to the edge sea.loop -> exit j when
+  the loop is in the program's region, so a sea.loop inside a CFG loop
+  works). Branches inside a body change no context. Sites read with
+  `runCtx`, so (site, context) is the same as for the CFG loop and as
+  sea-unroll gives its copies. A memory input is
+  read in place: it must be the current version of its chain and no
+  state's buffer (error `interp.loop-input-version`); on exit the buffer
+  goes back to the outer version. A long or non-terminating loop stops at
+  `--max-steps`, and sea-run reports `step-limit` as an interpreter
+  cut-off, not a verdict, as for a CFG loop.
+- `Semantics.cpp` / `evalPureOp`: nothing. `sea.loop` is control and
+  computes no value, the same as `sea.br` and `sea.box.all`. The new-op
+  rule's oracle part (`check-semantics.py`) does not apply. The oracle is
+  the differential against the CFG loop (section 5).
+- VC (OpSem): no encoding. `verifyBmcForm` (or a check next to the
+  box.all one) refuses it with `vc.loop-unlowered`, so the error is not
+  the generic `vc.unsupported-op` (`OpSem.cpp:1130`). The VC sees either
+  the unrolled program L_k (L with the call at n = k replaced by the cut,
+  blocked) or a summary (section 3). L_k under-approximates L by the
+  executions whose head runs at most k times. The cut query decides
+  whether that loses a reachable state, exactly as now.
+
+## 2. Where it comes from
+
+### Lifting CFG loops: `sea-lift-loops`
+
+Input: a reducible program in sea form after `sea-lower-seaimp` (Mem2Reg on
+the loops) and `sea-lcssa`. For each WTO component, outermost first:
+
+1. State: the head's block arguments. After Mem2Reg these include every
+   seaimp variable and region the loop sets. Inputs: the values defined
+   outside the component and used in it.
+2. Preheader: a new block P with the head's argument types. Every edge
+   into the head from outside the component goes to P. P ends with
+   `sea.loop iter(P's arguments) ins(...)`.
+3. Exits: the distinct blocks outside the component that it branches to,
+   in WTO order, become `exits`. sea-lcssa has already put the escaping
+   values on those edges.
+4. The component's blocks move into the region, head first, with their
+   `sea.block_ids`. A feedback edge u -> head becomes `loop.next`. An edge
+   to exit j becomes `loop.exit j`. A `sea.br` is replaced in place; a
+   `cond_br` edge goes through a new one-op block. An edge that leaves two
+   levels gets one such block per level: the inner loop exits to a block
+   of the outer body that does `loop.exit` of the outer loop. `continue`
+   of an outer loop is an inner exit to a block that does the outer
+   `loop.next`.
+5. The pass recurses into the new region, using the WTO of that region
+   (`Wto(Region &)`, `include/sea/Analysis/Wto.h:106`).
+
+Names: when the program has no `sea.block_ids`, the lifter first stamps
+position ids, as sea-unroll does (`Unroll.cpp:37`, `tagBlockIds`).
+Otherwise the moved blocks would change position and head ids would
+change. The head of a `sea.loop` is its entry block's id, the same id the
+WTO component had. The pass refuses an irreducible CFG
+(`lift-loops.irreducible`), as sea-unroll does until Unroll.md step 6. It
+lifts all components or none, so a program never mixes the two forms
+(section 4).
+
+The footprint comes out of SSA form. The pass never looks at seaimp ops.
+Lifting at the seaimp level instead would need the set of variables and
+regions the component writes, computed from `seaimp.set` and the region
+ops. Mem2Reg already computes that set. Also, the seaimp verifier does not
+allow a handle inside a nested region (SeaImpOps.cpp:160-172).
+
+### Structured input: `seaimp.loop` (later)
+
+A structured imperative loop over variables (`seaimp.loop`) is another
+possible source. Its lowering would be Mem2Reg with
+`PromotableRegionOpInterface` on `seaimp.loop`, the way `scf.while` adds
+an iteration argument per promoted slot. Upstream has the mechanism at our
+pin. [HYP] The interface forbids changing successor-bearing terminators
+in `setupPromotion`, so a terminator-with-exits form (D1 a) would need a
+single-exit `seaimp.loop`, or exits handled after promotion. No producer
+needs this today.
+
+### The SeaHorn exporter
+
+Recommendation: the exporter never emits `sea.loop`. If SeaHorn exports
+loops at all, it emits them as CFG cycles with its Mem-SSA phis at the
+heads. That is already the input `sea-lcssa` / `sea-lift-loops` expects,
+so the exporter's contract stays CFG plus Mem-SSA. [HYP] SeaHorn's shadow
+memory phis at loop heads map to head block arguments with no new export
+code. This is untested: the exporter emits loop-free programs today.
+Pure functions differ: their boundary is the C function, which only the
+exporter knows. That is one reason they wait.
+
+## 3. What consumers do with it
+
+### Unrolling
+
+Unrolling is k-fold application: copy n of the body gets state
+s_n = next of copy n-1 and context c·[n]. `loop.next` of copy k-1 goes to
+a cut, and `loop.exit j` goes to exit successor j. This is sea-unroll's
+edge rule, with the WTO component replaced by the op:
+
+| sea-unroll on the CFG | k-fold on `sea.loop` |
+|---|---|
+| entering edge appends 0 | entering the op: context c·[0] |
+| feedback edge increments the last index | `loop.next`: c·[n+1] |
+| at index k: cut block, `sea.unroll_cut = {head, ctx}` | `loop.next` of copy k-1: the same cut, ctx c·[k] |
+| exit edge drops the indices of exited components | `loop.exit j` |
+| copy keeps `sea.block_ids`, `sea.block_ctx` on its terminator | same |
+
+Site contexts and VC names (`nd.7.3.0`, `stack.4.2.0`), block names, and
+cut names (head id, ctx) can all be preserved. The head is the region's
+entry block and has the component's id, and the op nesting equals the WTO
+component nesting. The bound counts head visits as before: k copies of the
+body.
+
+There are two ways to get it:
+
+- (a) `sea-inline-loops`: turn `sea.loop` back into a CFG loop. The region
+  is inlined, the head takes the `iter` operands from the preheader,
+  `loop.next` becomes `sea.br` to the head, `loop.exit j` becomes `sea.br`
+  to successor j, and the `ins` arguments are replaced by the operands.
+  Then sea-unroll runs unchanged. This is the definition for the VC, the
+  way the seaimp lowering defines seaimp.
+- (b) a direct unroller on `sea.loop`. It needs its own copy of the cut
+  bookkeeping, and the fix of `Unroll.cpp:232-236` (overwriting nested
+  contexts) for a `sea.loop` inside a CFG loop.
+
+Recommendation: (a). It reuses the contexts, the cuts, `makeCutQuery`, the
+loops file and the per-loop bounds as they are. Counts such as
+`unroll: copies=` change by the one-op blocks that the lift adds. That is
+incidental output.
+
+### What changes
+
+- `--unroll-check-cuts`: with (a), nothing. The cut query is made from
+  sea-unroll's output (`sea-vc.cpp:6225-6240`), after inlining.
+- Loops file: `loopsOf` reads the WTO of the program's region
+  (`UnrollLoops.h`). A program given with `sea.loop` ops has no top-level
+  components. sea-vc writes the file after `sea-inline-loops`, or
+  `loopsOf` walks `sea.loop` nesting (same heads, depths and exits).
+  Format version 1 is unchanged.
+- Replay: replay of the unrolled program is unchanged. `--replay-original`
+  on input with `sea.loop` runs it through `execLoop`. Input files
+  (`7@[3,0]=v`) and `ctx=` report fields do not change.
+- Pipeline: for input with `sea.loop`, `sea-inline-loops` runs first in
+  `sea-vc --lower`, before `sea-lcssa` and `sea-unroll`. CFG input keeps
+  the decision-6 order. sea-vc does not lift unless asked (D5).
+
+### The interpreter
+
+The interpreter runs `sea.loop` directly (section 1). That is the point of
+having its semantics: a counterexample of the unrolled program replays on
+the program with loops.
+
+### Summaries and havoc cuts (future)
+
+A summary is keyed by the signature: the state types, the input types, and
+the head id. Its contract and the summarized program are in "Formal
+semantics and summaries" below. Only the state is havocked, and the inputs
+stay fixed. That is exact for the footprint. The memory granularity is the region: a carried memory is
+havocked whole, including objects the loop never writes. [HYP] With the
+one or few regions of a SeaHorn export this will be too coarse for C
+loops. A per-object or written-range footprint is future work.
+
+The fresh state needs sites, with names disjoint from every c·[n] (D6).
+A `sat` of a cut
+program is not a run of the original. Under "Counterexamples are runs"
+(docs/agents/rules.md) it is an unknown unless it replays on the original
+program. The verdict rests on Inv, a named premise discharged by the
+`assert`s above.
+
+## 4. Nesting, exits, asserts
+
+- Nesting: an inner loop is a `sea.loop` in the outer body. Its context is
+  c·[n_outer]·[n_inner], which is Unroll.md's context.
+- Break or exit from several levels: one `loop.exit` per level through a
+  one-op block (section 2). A loop with several exits has several `exits`.
+  No exit index value or union of exit values is needed.
+- Mixed forms: a CFG cycle inside a `sea.loop` body is refused in the
+  first slice. The interpreter's WTO covers the program region only. A
+  `sea.loop` inside a CFG loop works for the interpreter, since `runCtx`
+  is one stack, but needs (b)'s nested-context fix for a direct unroller.
+  The lifter lifts all components, so neither case arises from it.
+- assert, assume, nondet, memhavoc and print in the body are allowed as
+  run effects (D3 a). Under fixed inputs the body is still a function.
+  Object creation (`sea.alloca`, `sea.malloc`, `sea.ptr.nondet`) is not
+  allowed in the first slice (section 1). The lifter refuses a CFG loop
+  that creates an object (`lift-loops.allocation`), and such a program
+  keeps the CFG path.
+- A failing assert in iteration n ends the run with `assert-failed`, at
+  that assert, with context c·[n]. Today `assert-at` reports a location
+  and no context (`tools/sea-run/sea-run.cpp:473`). Only site reads print
+  `ctx=`. Proposed: `assert-ctx: [i,j]` on `assert-failed` when the
+  context is not empty, for both CFG loops (from `runCtx`) and `sea.loop`.
+  In the unrolled program the asserts are merged by the lowering, and
+  `sea.block_ctx` does not survive it (Unroll.md, step 3), so the context
+  comes from `--replay-original`.
+
+## Formal semantics and summaries
+
+This is the plan. It is to be proved in the formal semantics of the
+dialect (see docs/reference/semantics.md), not in sea-mlir. sea's meaning
+of `sea.loop`, the interpreter and this note follow that formalization
+and are kept in sync with it.
+
+Definition. The loop's semantics is fuel-indexed: L_f runs at most f
+iterations, and an execution that needs more has no outcome under L_f.
+L is the union over f, which is the least fixpoint of section 1. Iteration
+n reads inputs only at keys c·[n], so distinct iterations have disjoint
+input keys. This is what makes havoc-based summaries sound: one iteration
+with inputs at a key no other part of the program reads stands for every
+iteration n.
+
+Summary contract, carried by a later extension of `sea.loop`:
+
+- an `Inv` region over (state..., ins...) -> i1;
+- optional `Post_j` regions, one per exit, over (ins..., s0..., v_j...)
+  -> i1. There is no default: an exit without `Post_j` continues with the
+  value the summarized iteration computes.
+- Both are pure: no nondet, no object creation, no asserts. Both must not
+  fail: Inv (Post_j) evaluates without error in every state it is applied
+  to. The verifier checks this where it is decidable (no op that can fail,
+  such as a load); otherwise it is a VC obligation.
+
+Obligations. Step, Exit and Body safety hold for all inputs I and all
+iterations n:
+
+- Init: Inv(s0, x). In the summarized program this is the `assert` below,
+  so a VC discharges it.
+- Step: Inv(s, x) and B(s, x, n) = next(s') imply Inv(s', x).
+- Exit (only for an exit with `Post_j`): Inv(s, x) and B(s, x, n) =
+  exit_j(v) imply Post_j(x, s0, v).
+- Body safety: Inv(s, x) implies that B(s, x, n) is not a violation: not
+  assert-failed, not a memory error, not a limit or another error kind.
+  Keeping the body's asserts in the summarized program replaces this
+  obligation. The summarized program below keeps them (the body runs once
+  in it), so there it is implied.
+
+Summary context. The summarized iteration reads its inputs at c·[*], a
+context entry `*` that no execution produces: iteration indices are
+integers, and call entries (`@<site>`, Unroll.md decision 5) are another
+kind. So c·[*] is disjoint from every key the rest of the program reads,
+by construction. The alternative, c·[k] for some k, is rejected: every
+integer k is the key of a real iteration of the original, so a model of
+the summarized program would replay as iteration k of the original, and
+the key would be "fresh" only because the loop was removed. The VC and
+the formal semantics use the same c·[*]; the fresh state s is read there
+too, at sites of its own (D6).
+
+The summarized program replaces the loop by:
+
+    assert Inv(s0, x)
+    s := fresh at c·[*];  assume Inv(s, x)
+    one iteration of the body, inputs at c·[*]:
+      next(s')   -> assert Inv(s', x); block
+      exit_j(v)  -> without Post_j: continue at exit j with v
+                    with Post_j:    assert Post_j(x, s0, v);
+                                    v' := fresh at c·[*];
+                                    assume Post_j(x, s0, v');
+                                    continue at exit j with v'
+
+Assuming Post_j without the assert would be unsound: a wrong Post_j would
+be taken silently.
+
+Theorem (planned), as a simulation, under the obligations and with no
+object creation in the body:
+
+- every run of the original that reaches exit j of the loop with v (and
+  the same object table) has a run of the summarized program that reaches
+  exit j with v;
+- every violating outcome of the original inside the loop is reachable in
+  the summarized program, or is ruled out by the obligations.
+
+Safety follows: if the summarized program is safe, so is the original
+(partial correctness).
+
+## 5. Open decisions
+
+D1. Exit form.
+- (a) `sea.loop` is a terminator with exit successors; `loop.exit j`
+  passes that exit's values.
+- (b) A value op returning (exit index, the values of every exit). The
+  fields of the untaken exits need a value, and sea has no undef.
+- (c) Single exit only. A pre-pass funnels the exits into one block with a
+  tag argument, which has the same placeholder problem as (b).
+
+Recommendation: (a). MLIR accepts an op with both regions and successors
+(checked at the `LLVM_REVISION` pin of the first step: ODS with a region,
+variadic successors and `Terminator` parses, prints and verifies;
+block predecessors count the loop's exits; canonicalize, cse and sccp
+treat it as a terminator that is no `BranchOpInterface`, so they keep
+the exit blocks' arguments). The fallback was (b) with zero placeholders.
+
+D2. Read-only values.
+- (a) Implicit capture (non-isolated region, like `scf.for`).
+- (b) `IsolatedFromAbove` with explicit `ins`.
+- (c) Implicit capture, with the footprint computed on demand
+  (`getUsedValuesDefinedAbove`).
+
+Recommendation: (b). The footprint is in the printed op, which is what
+summaries key on. The cost is rematerialized constants.
+
+D3. Effects in the body.
+- (a) assert, assume, nondet and memhavoc allowed, with sites per (site,
+  context). No object creation (`sea.alloca`, `sea.malloc`,
+  `sea.ptr.nondet`) and no object naming on first execution (`sea.global`,
+  `sea.segment`; section 1) until objects are named by context and
+  summaries get the "table only grows" clause.
+- (b) Strict: assert becomes a carried "ok" flag, and nondet becomes
+  explicit input operands.
+- (c) As (a), and the summary consumer refuses the bodies it cannot
+  handle.
+
+Recommendation: (a) now, and (c) when summaries come. (b) changes the
+program's shape and its replay names.
+
+D4. Where lifting runs.
+- (a) Sea form after `sea-lower-seaimp` and `sea-lcssa` (`sea-lift-loops`).
+- (b) The seaimp level, with the footprint computed from seaimp ops. This
+  conflicts with the seaimp verifier.
+- (c) A structured `seaimp.loop` from front ends, lowered by Mem2Reg.
+
+Recommendation: (a). (c) only when a front end produces structured loops.
+
+D5. VC elimination and pipeline.
+- (a) `sea-inline-loops` then sea-unroll; sea-vc lifts only on request.
+- (b) A direct k-fold unroller.
+- (c) Always lift CFG loops (one path).
+
+Recommendation: (a). Lifting by default would change the decision-6
+order for every looped program with no consumer that gains from it.
+Lifting pays once summaries exist.
+
+D6. Names of a havoc cut's fresh values. The note picks the context c·[*]
+(section "Formal semantics and summaries"), disjoint from every c·[n].
+Open: the sites of the fresh state and of `v'` (the body has none for
+them), the text and VC form of `*` (`ctx [3, *]`, `nd.7.3.s`), and the
+input syntax. Deferred to the summaries step.
+
+- Formal encoding: a context entry is either an iteration index n or the
+  summary entry `*`. A loop nested in a summarized body extends the
+  context as usual, so its iteration m reads at c·[*]·[m].
+- Why disjointness is what the proof needs: take a run of the original
+  with inputs I that violates or exits in iteration n. The summarized run
+  uses I' with I' = I outside the loop and I'(c·[*]·rest) =
+  I(c·[n]·rest). I' is well defined only because no execution of the
+  original reads a c·[*] key. With c·[k] instead, I'(c·[k]·rest) would
+  have to equal both I(c·[n]·rest) and the value I gives at iteration k.
+- Replay: a model of the summarized program that reads c·[*] keys is not
+  an input of the original, so it does not replay there. This is
+  expected. A summary's counterexample is spurious until it is confirmed,
+  for example by unrolling or by a concrete run.
+
+D7. `assert-ctx:` in run reports (section 4). It is independent of
+`sea.loop` and useful for CFG loops now.
+
+D8. Summary havoc of a carried memory with pointer pieces or tracked
+marks. Havocking a carried memory whole (section 3, "Summaries") also
+havocs the pointer pieces it holds (fat-pointer companions, provenance)
+and its tracked marks, which the body may never touch.
+- First slice of summaries: summarize only loops whose carried memories
+  have no pointer pieces and no tracked marks (a check when summaries
+  come; other loops keep unrolling).
+- Later: a havoc restricted to the body's write footprint: the written
+  cells are havocked, the others (pieces and marks included) are kept
+  from s0, and Inv may refer to s0.
+- Open: summaries of abstract programs vs of placed ones.
+
+### Minimal first step
+
+The smallest useful slice: the op, its interpreter semantics, and its
+elimination for the VC.
+
+1. ODS for `sea.loop`, `sea.loop.next` and `sea.loop.exit`, with parser,
+   printer and verifier. The verifier checks: state and `next` types equal;
+   `exit j` types equal successor j's arguments; entry arguments = state
+   followed by inputs; no `ctx` on sites inside; no CFG cycle in the region
+   other than through nested `sea.loop`; no `sea.alloca`, `sea.malloc` or
+   `sea.ptr.nondet`; `next` / `exit`
+   pass the last version of each memory. Tests:
+   `test/Dialect/Sea/loop.mlir`, `loop-invalid.mlir`.
+2. Interpreter `execLoop` with contexts. Test `test/Interp/sea-loop.mlir`:
+   a nondet read per iteration reported with `ctx=[n]`; nested loops with
+   `ctx=[i,j]`; break of the outer loop from the inner one; a failing
+   assert in iteration 2; a loop that does not terminate stops with the
+   `step-limit` cut-off and no assert failure.
+3. `sea-inline-loops`, first in `sea-vc --lower`, and the `vc.loop-unlowered`
+   refusal without `--lower`. Test `test/VC/sea-loop-unroll.mlir`: a
+   `sea.loop` program and its hand-written CFG twin give the same cut
+   (head, ctx), the same `nd.<site>.<ctx>` names in the model, and the same
+   verdicts at bounds below and at the trip count, including
+   `--unroll-check-cuts` exit 9.
+4. Oracle: a differential unittest. It generates random structured
+   `sea.loop` programs and checks that the interpreter on P and on
+   `sea-inline-loops(P)`, given the same (site, context) inputs, takes the
+   same run (same reads, same outcome). This follows `unittests/Lcssa`.
+
+Implemented, with these choices beyond the list above:
+
+- Step 0 held (D1 above). `sea.loop` has no successor operands: the exit
+  blocks' arguments come from `loop.exit` inside the region, so the loop
+  does not implement `BranchOpInterface`. Passes of the VC lowering that
+  rewrite edges do not handle a `sea.loop`; in sea-vc none sees one,
+  since `sea-inline-loops` runs first, and run alone they refuse it:
+  sea-split-critical-edges, sea-prune-edges and sea-unroll any `sea.loop`
+  (`*.loop-op`), sea-lcssa a value that needs a block argument in a block
+  a `sea.loop` branches to (`lcssa.loop-exit`). The first pass of the VC
+  lowering refuses a `sea.loop` (`lower.loop-op`), so no lowering pass
+  sees one.
+- A `sea.loop` inside a CFG loop runs in the interpreter (its context
+  follows the CFG loop's, and its exit edge takes the WTO edge rule); for
+  the VC it is inlined first like any other.
+- sea-vc: `sea-inline-loops` runs in the `--unroll` pre-pass, before
+  `sea-lcssa` and `sea-unroll`. Without `--unroll` a selected program with
+  a `sea.loop` is refused right after parsing (`vc.loop-unlowered`), with
+  or without `--lower`; `verifyBmcForm` refuses one too. The loops file
+  (`--unroll-loops-out`, `sea-dump-loops`) is computed on an inlined
+  copy; the program kept for `--replay-original` keeps its `sea.loop` ops.
+  Programs `--program` does not select are inlined (the lowering runs
+  over the module).
+- Interpreter: a memory input must be the current version of its chain
+  and share no buffer with the state (`interp.loop-input-version`).
+- The oracle also runs `sea-lcssa` + `sea-unroll` (bound 6, above every
+  head count of the generated programs) on the inlined form, against the
+  `sea.loop` run.
+
+Next step: `sea-lift-loops`, tested on the random reducible CFGs of
+`unittests/Lcssa`. The tests check that run(lift(P)) = run(P), and that
+sea-unroll(inline(lift(P))) has the same site and cut names as
+sea-unroll(P). [HYP] Mem2Reg before unrolling instead of after gives the
+same program up to trivial block arguments. The differential tests that.
