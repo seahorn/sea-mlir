@@ -352,7 +352,7 @@ file without the header is a usage error (status 2).
 Each e step is checked by its rule class (Arena.md, "Rule classes":
 `cong`, `eval`, `ac(op)`, `lin`, `slice`, `bool`, `subst`). Every class
 decides a plain equality of its sides, so the claim adds no assumption
-(the premises of rule programs aside).
+(the premises of rule programs and labels trusted by `--allow-unchecked` aside).
 
 Root lists of different lengths, a different tree at any position, a
 changed operator, sort, width, parameter, name or argument all fail

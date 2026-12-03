@@ -7,7 +7,11 @@
 // (eqh is memoized per pair). Rejected: a wrong k, no k, a b_k that is not
 // a_k's class (5 = 5 for x = 5: unsound if accepted), a pair that needs a
 // hypothesis other than a_k's, a comparison as a_k (its pair is
-// (a_k, true), not x = 5), the wrong literal, an arity mismatch.
+// (a_k, true), not x = 5), the wrong literal, an arity mismatch, an inner
+// node whose arguments differ in arity (or of 2 vs or of 3).
+// Also accepted: the hypothesis pair in reverse order (a has 5 where b has
+// x), an iff as a_k whose argument is an and (iff(p, and(q, r)), then
+// xor(p, x = 5) against xor(and(q, r), x = 5)), and a_k at k = 1.
 RUN: rm -rf %t && split-file %s %t
 DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
 
@@ -20,6 +24,9 @@ RUN: %{chk} %t/not.log --unbound | FileCheck %s --check-prefix=UNB
 RUN: %{chk} %t/lit.log --unbound | FileCheck %s --check-prefix=UNB
 RUN: %python %t/dag.py %t/dag.log 400
 RUN: %{chk} %t/dag.log --unbound | FileCheck %s --check-prefix=UNB
+RUN: %{chk} %t/reverse.log --unbound | FileCheck %s --check-prefix=UNB
+RUN: %{chk} %t/iff.log --unbound | FileCheck %s --check-prefix=UNB
+RUN: %{chk} %t/k1.log --unbound | FileCheck %s --check-prefix=UNB
 UNB: rule.subst: 1
 UNB: verdict: partial
 
@@ -37,6 +44,8 @@ RUN: not %{chk} %t/lit-wrong.log --unbound | FileCheck %s --check-prefix=LITW
 LITW: error: [e.subst] {{.*}}: conjunct 1: node 0 (atom bool) and node 5 (false bool): not one class, not the hypothesis pair
 RUN: not %{chk} %t/arity.log --unbound | FileCheck %s --check-prefix=ARITY
 ARITY: error: [e.subst] {{.*}}: a has 2 conjuncts, b has 3
+RUN: not %{chk} %t/inner-arity.log --unbound | FileCheck %s --check-prefix=INNER
+INNER: error: [e.subst] {{.*}}: conjunct 1: node 10 (or bool) and node 11 (or bool): not one class
 
 //--- ok.in.terms
 sea-terms 1
@@ -196,6 +205,65 @@ assert 10
 {"t":"d","id":7,"op":"and","sort":"bool","args":[0,6]}
 {"t":"e","id":0,"a":4,"b":7,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
 {"t":"q","in":[4],"out":[7]}
+//--- inner-arity.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":2,"op":"=","sort":"bool","args":[0,1]}
+{"t":"d","id":3,"op":"atom","sort":"bool","text":"p","args":[]}
+{"t":"d","id":4,"op":"atom","sort":"bool","text":"q","args":[]}
+{"t":"d","id":5,"op":"atom","sort":"bool","text":"r","args":[]}
+{"t":"d","id":10,"op":"or","sort":"bool","args":[3,4]}
+{"t":"d","id":11,"op":"or","sort":"bool","args":[3,4,5]}
+{"t":"d","id":12,"op":"and","sort":"bool","args":[2,10]}
+{"t":"d","id":13,"op":"and","sort":"bool","args":[2,11]}
+{"t":"e","id":0,"a":12,"b":13,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
+{"t":"q","in":[12],"out":[13]}
+//--- reverse.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":2,"op":"=","sort":"bool","args":[0,1]}
+{"t":"d","id":3,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":4,"op":"bvadd","sort":"bv8","args":[1,3]}
+{"t":"d","id":5,"op":"bvadd","sort":"bv8","args":[0,3]}
+{"t":"d","id":6,"op":"=","sort":"bool","args":[4,1]}
+{"t":"d","id":7,"op":"=","sort":"bool","args":[5,1]}
+{"t":"d","id":8,"op":"and","sort":"bool","args":[2,6]}
+{"t":"d","id":9,"op":"and","sort":"bool","args":[2,7]}
+{"t":"e","id":0,"a":8,"b":9,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
+{"t":"q","in":[8],"out":[9]}
+//--- iff.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":2,"op":"=","sort":"bool","args":[0,1]}
+{"t":"d","id":3,"op":"atom","sort":"bool","text":"p","args":[]}
+{"t":"d","id":4,"op":"atom","sort":"bool","text":"q","args":[]}
+{"t":"d","id":5,"op":"atom","sort":"bool","text":"r","args":[]}
+{"t":"d","id":6,"op":"and","sort":"bool","args":[4,5]}
+{"t":"d","id":7,"op":"iff","sort":"bool","args":[3,6]}
+{"t":"d","id":8,"op":"xor","sort":"bool","args":[3,2]}
+{"t":"d","id":9,"op":"xor","sort":"bool","args":[6,2]}
+{"t":"d","id":10,"op":"and","sort":"bool","args":[7,8]}
+{"t":"d","id":11,"op":"and","sort":"bool","args":[7,9]}
+{"t":"e","id":0,"a":10,"b":11,"rule":"root.subst","class":"subst","hints":[],"adv":[0]}
+{"t":"q","in":[10],"out":[11]}
+//--- k1.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":2,"op":"=","sort":"bool","args":[0,1]}
+{"t":"d","id":3,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":4,"op":"bvadd","sort":"bv8","args":[0,3]}
+{"t":"d","id":5,"op":"bvadd","sort":"bv8","args":[1,3]}
+{"t":"d","id":6,"op":"num","sort":"bv8","val":"7","args":[]}
+{"t":"d","id":7,"op":"=","sort":"bool","args":[4,6]}
+{"t":"d","id":8,"op":"=","sort":"bool","args":[5,6]}
+{"t":"d","id":9,"op":"and","sort":"bool","args":[7,2]}
+{"t":"d","id":10,"op":"and","sort":"bool","args":[8,2]}
+{"t":"e","id":0,"a":9,"b":10,"rule":"root.subst","class":"subst","hints":[],"adv":[1]}
+{"t":"q","in":[9],"out":[10]}
 //--- lit-wrong.log
 {"t":"arena","version":1}
 {"t":"d","id":0,"op":"atom","sort":"bool","text":"p","args":[]}

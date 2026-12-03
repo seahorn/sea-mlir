@@ -1423,7 +1423,9 @@ memoized per node pair, so a shared DAG costs the pairs met, not its
 paths. Soundness: if a_k is false, a and b are false (b_k is a_k's
 class); if it is true, the pair is equal and eqh's pairs are equal by
 congruence. So a = b holds without assumption, and the claim is the
-plain q claim. The class is the base for contextual simplification
+plain q claim. The one-head comparison counts `iff` and `=` as one
+operator; the Lean class does not, and such steps go to its fallback.
+The class is the base for contextual simplification
 (or, =>, ite) later; `arena-check-subst.test` pins it.
 
 ### Failure report
