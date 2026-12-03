@@ -26,6 +26,10 @@
 // so the passes that merge or split blocks do not matter; a cut the job's
 // lowering removes (folded or pruned) is unreachable by construction and
 // cannot be the answer.
+// With a job (Unroll.md, "Composition with a job"): --check-inb makes the
+// cut query of its instrumented program and calls run() after an unsat of
+// every part; under --reach the cuts are targets of the run itself, and
+// reachAnswer() reads their answers (no cut query).
 //
 //===----------------------------------------------------------------------===//
 #ifndef SEA_VC_TOOL_CUTCHECK_H
@@ -41,8 +45,10 @@
 #include "OptionTokens.h"
 
 #include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/JSON.h"
@@ -66,36 +72,37 @@ namespace sea::cutcheck {
 inline void jobArguments(llvm::ArrayRef<const char *> args,
                          std::vector<std::string> &out) {
   static const llvm::StringSet<> dropped = {
-      "unroll",
-      "unroll-at",
-      "unroll-bounds",
-      "unroll-loops-out",
-      "unroll-check-cuts",
-      "x-cut-query-arg",
-      "x-cut-query-from-round",
-      "program",
-      "format",
-      "replay-original",
-      "smt2",
-      "print-lowered",
-      "seam-trail",
-      "ack-dump-pairs",
-      "ack-relax-smt2",
-      "split-smt2",
-      "model-trail-out",
-      "place-out",
-      "log-file",
-      "info-output-file",
-      "brunch-stats",
-      "mlir-pass-pipeline-crash-reproducer",
-      "mlir-print-ir-tree-dir",
-      "crash-diagnostics-dir"};
+      "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
+      "unroll-check-cuts", "x-cut-query-arg", "x-cut-query-from-round",
+      // --check-inb: the cut query is made of its instrumented program
+      // and runs as a safety job (Unroll.md, "Composition with a job")
+      "check-inb", "check-inb-dir", "check-inb-static", "check-inb-keep",
+      "check-inb-max-time", "program", "format", "replay-original", "smt2",
+      "print-lowered", "seam-trail", "ack-dump-pairs", "ack-relax-smt2",
+      "split-smt2", "model-trail-out", "place-out", "log-file",
+      "info-output-file", "brunch-stats", "mlir-pass-pipeline-crash-reproducer",
+      "mlir-print-ir-tree-dir", "crash-diagnostics-dir"};
   forEachOption(args,
                 [&](llvm::StringRef name, bool hasValue, const std::string &v) {
                   if (!dropped.contains(name))
                     out.push_back(optionToken(name, hasValue, v));
                   return true;
                 });
+}
+
+/// A job's `assume.<name>` record (jsonl) in effect: some field other
+/// than kind / key / text is a nonzero number or a nonempty string other
+/// than "0" (a count, or `vc`). Also --check-inb's rule for its parts.
+inline bool assumeInEffect(const llvm::json::Object &o) {
+  for (const auto &[k, val] : o) {
+    if (k == "kind" || k == "key" || k == "text")
+      continue;
+    if (auto n = val.getAsNumber(); n && *n != 0)
+      return true;
+    if (auto str = val.getAsString(); str && !str->empty() && *str != "0")
+      return true;
+  }
+  return false;
 }
 
 struct Job {
@@ -111,6 +118,9 @@ struct Job {
   llvm::ArrayRef<UnrollCut> cuts;
   /// if set: the answer, for the loops file (--unroll-loops-out)
   ReachedCuts *answer = nullptr;
+  /// if set: the names of the `assume.*` lines in effect of the round
+  /// whose ledger is relayed (the last), which the answer rests on
+  std::vector<std::string> *assumes = nullptr;
   /// prints the run's `result:` with a status (sea-vc's printResultNow)
   std::function<void(llvm::StringRef, int)> emitResult;
 };
@@ -143,6 +153,8 @@ struct Round {
   std::string error;
   /// its `result:` value, and the failing assert of its replay (sat)
   std::string result, cutName;
+  /// its `assume.*` lines in effect (assumeInEffect), by name
+  std::vector<std::string> assumes;
 };
 
 /// Runs the job once on \p query; its ledger lines go to \p relayed
@@ -208,6 +220,8 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
       llvm::StringRef k =
           key ? *key : (text ? text->split(": ").first : llvm::StringRef());
       if (text && isLedgerKey(k)) {
+        if (k.starts_with("assume.") && assumeInEffect(*o))
+          round.assumes.push_back(k.drop_front(7).str());
         out::Record r("stat");
         r.str("key", (kRelayPrefix + k).str());
         // the fields in the job's order (a json::Object has none): by the
@@ -216,7 +230,8 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
         std::vector<std::pair<size_t, std::string>> order;
         for (const auto &[f, val] : *o)
           if (f != "kind" && f != "key" && f != "text")
-            order.emplace_back(line.find(("\"" + f + "\":").str()), f.str());
+            order.emplace_back(
+                line.find(("\"" + llvm::StringRef(f) + "\":").str()), f.str());
         llvm::sort(order);
         for (const auto &[pos, f] : order) {
           std::string j;
@@ -245,6 +260,58 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
     round.error = "the cut query's run failed: " + error;
   round.rc = rc;
   return round;
+}
+
+/// The cut check's answer: the relayed ledger lines, one
+/// `unroll-bound-reached:` per reached cut (by head id, then context, not
+/// in the order they were found, so the output does not depend on the
+/// solver's models), then `unroll-cuts:`; and, if \p answer is set, the
+/// answer for the loops file. \p st: unreachable, reached, unknown or
+/// error; \p incomplete: empty, unknown or error; \p folded (--reach): the
+/// cuts that are no target, printed when nonzero. Shared by the cut query
+/// job (run) and --reach, whose targets include the cuts.
+inline void emitAnswer(llvm::ArrayRef<UnrollCut> cuts,
+                       std::vector<unsigned> reached,
+                       llvm::ArrayRef<out::Record> relayed, llvm::StringRef st,
+                       llvm::StringRef incomplete, ReachedCuts *answer,
+                       out::Emitter &out, unsigned folded = 0) {
+  llvm::sort(reached, [&](unsigned a, unsigned b) {
+    const UnrollCut &x = cuts[a], &y = cuts[b];
+    return std::tie(x.head, x.ctx) < std::tie(y.head, y.ctx);
+  });
+  for (const out::Record &r : relayed)
+    out.emit(r);
+  for (unsigned i : reached) {
+    const UnrollCut &cut = cuts[i];
+    out::Record r("unroll-bound-reached");
+    r.str("head", cut.head).str("ctx", ctxText(cut.ctx));
+    r.text =
+        "unroll-bound-reached: head=" + cut.head + " ctx=" + ctxText(cut.ctx);
+    out.emit(r);
+  }
+  out::Record rec("unroll-cuts");
+  rec.str("status", st).num("cuts", cuts.size()).num("reached", reached.size());
+  rec.text = ("unroll-cuts: " + st + " cuts=" + llvm::Twine(cuts.size()) +
+              " reached=" + llvm::Twine(reached.size()))
+                 .str();
+  if (folded) {
+    rec.num("folded", folded);
+    rec.text += (" folded=" + llvm::Twine(folded)).str();
+  }
+  if (!incomplete.empty()) {
+    rec.str("incomplete", incomplete);
+    rec.text += (" incomplete=" + incomplete).str();
+  }
+  out.emit(rec);
+  out.flush();
+  if (answer) {
+    answer->status = st.str();
+    answer->complete =
+        incomplete.empty() && (st == "unreachable" || st == "reached");
+    answer->cuts.clear();
+    for (unsigned i : reached)
+      answer->cuts.push_back(cuts[i]);
+  }
 }
 
 /// Runs the cut check; returns sea-vc's status. Prints the relayed ledger
@@ -276,44 +343,13 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
 inline int run(const Job &job, out::Emitter &out) {
   // the last round's ledger lines, relayed before the answer
   std::vector<out::Record> relayed;
+  std::vector<std::string> lastAssumes;
   std::vector<unsigned> reached;
   auto status = [&](llvm::StringRef st, int code,
                     llvm::StringRef incomplete = {}) {
-    llvm::sort(reached, [&](unsigned a, unsigned b) {
-      const UnrollCut &x = job.cuts[a], &y = job.cuts[b];
-      return std::tie(x.head, x.ctx) < std::tie(y.head, y.ctx);
-    });
-    for (const out::Record &r : relayed)
-      out.emit(r);
-    for (unsigned i : reached) {
-      const UnrollCut &cut = job.cuts[i];
-      out::Record r("unroll-bound-reached");
-      r.str("head", cut.head).str("ctx", ctxText(cut.ctx));
-      r.text =
-          "unroll-bound-reached: head=" + cut.head + " ctx=" + ctxText(cut.ctx);
-      out.emit(r);
-    }
-    out::Record rec("unroll-cuts");
-    rec.str("status", st)
-        .num("cuts", job.cuts.size())
-        .num("reached", reached.size());
-    rec.text = ("unroll-cuts: " + st + " cuts=" + llvm::Twine(job.cuts.size()) +
-                " reached=" + llvm::Twine(reached.size()))
-                   .str();
-    if (!incomplete.empty()) {
-      rec.str("incomplete", incomplete);
-      rec.text += (" incomplete=" + incomplete).str();
-    }
-    out.emit(rec);
-    out.flush();
-    if (job.answer) {
-      job.answer->status = st.str();
-      job.answer->complete =
-          incomplete.empty() && (st == "unreachable" || st == "reached");
-      job.answer->cuts.clear();
-      for (unsigned i : reached)
-        job.answer->cuts.push_back(job.cuts[i]);
-    }
+    if (job.assumes)
+      *job.assumes = lastAssumes;
+    emitAnswer(job.cuts, reached, relayed, st, incomplete, job.answer, out);
     job.emitResult(code == 0 ? "unsat" : "unknown", code);
     return code;
   };
@@ -331,6 +367,7 @@ inline int run(const Job &job, out::Emitter &out) {
   };
   for (unsigned n = 0;; ++n) {
     Round round = runRound(job, n, job.query, relayed, out);
+    lastAssumes = round.assumes;
     if (round.rc < 0)
       return failedRound(round.error, 1);
     if (round.rc == 0 && round.result == "unsat")
@@ -376,6 +413,83 @@ inline int run(const Job &job, out::Emitter &out) {
                            " (its diagnostics above)",
                        round.rc ? round.rc : 1);
   }
+}
+
+/// --reach with --unroll-check-cuts (Unroll.md, "Composition with a
+/// job"): the cuts are targets of the reach run itself (each cut's
+/// sea.unreachable, kUnrollCutAttr, is a target of --reach=checks), with
+/// the reach semantics of every other target, so no cut query is made.
+/// \p targetOps / \p verdicts: the targets and reach's answers;
+/// \p reachRc: reach's status. Prints the answer (emitAnswer; no relayed
+/// lines: the ledger is the run's own) and returns the run's status: a
+/// reached cut gives 9 (over reach's 0 and 3; `incomplete=unknown` when
+/// another cut is unknown); no cut reached and one unknown gives 3; no cut
+/// reachable keeps reach's status. Any other status of reach is the run's
+/// (`unroll-cuts: error`). A cut that is no target is one the lowering
+/// erased with its dead block (A3, Unroll.md): unreachable, counted as
+/// `folded=` on `unroll-cuts:`.
+inline int reachAnswer(llvm::ArrayRef<UnrollCut> cuts,
+                       llvm::ArrayRef<mlir::Operation *> targetOps,
+                       llvm::ArrayRef<std::string> verdicts, int reachRc,
+                       ReachedCuts *answer, out::Emitter &out) {
+  std::vector<unsigned> reached;
+  // the cuts that are targets; the others the lowering folded away
+  llvm::SmallDenseSet<unsigned> targeted;
+  bool unknown = false;
+  for (auto [op, v] : llvm::zip(targetOps, verdicts)) {
+    auto u = llvm::dyn_cast<UnreachableOp>(op);
+    auto d = u ? u->getAttrOfType<mlir::DictionaryAttr>(kUnrollCutAttr)
+               : mlir::DictionaryAttr();
+    if (!d)
+      continue;
+    auto head = d.getAs<mlir::StringAttr>("head");
+    auto ctx = d.getAs<mlir::ArrayAttr>("ctx");
+    const UnrollCut *c =
+        head && ctx
+            ? llvm::find_if(cuts,
+                            [&](const UnrollCut &x) {
+                              return x.head == head.getValue() &&
+                                     llvm::ArrayRef(x.ctx) ==
+                                         llvm::ArrayRef(ctxEntries(ctx));
+                            })
+            : cuts.end();
+    if (c == cuts.end()) {
+      diag::error("unroll.cut-check",
+                  "a reach target is a cut the unrolled program did not "
+                  "list (a bug)",
+                  op->getLoc());
+      emitAnswer(cuts, reached, {}, "error", reached.empty() ? "" : "error",
+                 answer, out);
+      return 1;
+    }
+    targeted.insert(unsigned(c - cuts.begin()));
+    if (v == "reachable")
+      reached.push_back(unsigned(c - cuts.begin()));
+    else if (v != "unreachable")
+      unknown = true;
+  }
+  const unsigned folded = cuts.size() - targeted.size();
+  if (reachRc != 0 && reachRc != 3) {
+    emitAnswer(cuts, reached, {}, "error", reached.empty() ? "" : "error",
+               answer, out, folded);
+    return reachRc;
+  }
+  if (!reached.empty()) {
+    if (unknown)
+      diag::warn("unroll.cuts-incomplete",
+                 "a cut is unknown to reach: cuts other than the " +
+                     std::to_string(reached.size()) +
+                     " reported may be reachable");
+    emitAnswer(cuts, reached, {}, "reached", unknown ? "unknown" : "", answer,
+               out, folded);
+    return 9;
+  }
+  if (unknown) {
+    emitAnswer(cuts, reached, {}, "unknown", "", answer, out, folded);
+    return 3;
+  }
+  emitAnswer(cuts, reached, {}, "unreachable", "", answer, out, folded);
+  return reachRc;
 }
 
 } // namespace sea::cutcheck

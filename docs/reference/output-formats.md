@@ -58,11 +58,11 @@ The main lines of `sea-vc`:
 | `arith.loc: op= width= operands= count= [conds-max=] loc=` | `--arith-stats`, per source location of the sea op (mul, div, rem, umulo, smulo, ptr.index) that made the node; `loc` is the last field (it may carry ` inlined-at=` and ` name=`) |
 | `nondet: site= [ctx=] callee= width= value=` | an input from the model; `ctx=[3,0]` (jsonl `ctx`, a string): the context of an unrolled copy of the site ([Unroll.md](../design/Unroll.md)) |
 | `memread: site= [ctx=] addr= width= value= [obj=&<id>[<off>]]` | a memory cell from the model, with the object and offset it lies in |
-| `unroll-cuts: unreachable\|reached\|unknown\|error cuts= reached= [incomplete=]` | `--unroll-check-cuts`, after an unsat: the cut check's answer over its rounds (jsonl kind `unroll-cuts`, fields `status`, `cuts`, `reached`, `incomplete`): `reached` cuts reported; `incomplete=unknown` or `error` when a round after the first reached cut stopped the check, so other cuts may be reachable |
+| `unroll-cuts: unreachable\|reached\|unknown\|error cuts= reached= [folded=] [incomplete=]` | `--unroll-check-cuts`, after an unsat (with `--check-inb`: after an unsat of every part, before `check-inb.discharges:`; with `--reach`: after `reach.summary:`, from the cut targets' answers, no rounds): the cut check's answer over its rounds (jsonl kind `unroll-cuts`, fields `status`, `cuts`, `reached`, `folded`, `incomplete`): `reached` cuts reported; `folded` (`--reach`, when nonzero): the cuts that are no reach target, erased by the lowering with their dead blocks, unreachable; `incomplete=unknown` or `error` when a round after the first reached cut stopped the check (`--reach`: another cut is unknown, or reach ended with an error), so other cuts may be reachable. Not printed after a `sat`: a finding wins ([Unroll.md](../design/Unroll.md), "Composition with a job") |
 | `unroll-bound-reached: head= ctx=` | `--unroll-check-cuts`: a reachable cut, the head id of its loop and the context of the head copy the bound left out; one line per reached cut, ordered by head id (as text), then context, before `unroll-cuts:`; exit status 9 |
 | `unroll: bound= copies= cuts= loops= [at=]` | `--unroll=k`: sea-unroll's bound (of loops without their own), the block copies, cut blocks and loops; `at=<head>:<k>,...` the per-loop bounds (`--unroll-at`, `--unroll-bounds`; [the loops file](loops-file.md)), only when there are any |
 | `assume.unroll-bound: cuts= bound= [at=]` | `--unroll=k` left cuts: the answer holds only for executions in which every loop head runs at most its bound per context (`bound`, or the loop's own in `at=<head>:<k>,...`, only when some loop has one); discharged by `--unroll-check-cuts`, which then does not print it |
-| `unroll-cuts.<line>` | `--unroll-check-cuts`: a ledger line of the cut query's job (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`, `seam.inb-violation*`, `premise.failed`) or a line that explains its failure status (`seam-check*`, `narrow-check*`, `budget*`), relayed with this prefix, those of the last round only (the round whose answer ends the check; when every cut is reached, the last sat round) (jsonl: a `stat` record, key `unroll-cuts.<key>`); the cut check's answer rests on them |
+| `unroll-cuts.<line>` | `--unroll-check-cuts` (not with `--reach`, whose ledger is the run's own): a ledger line of the cut query's job (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`, `seam.inb-violation*`, `premise.failed`) or a line that explains its failure status (`seam-check*`, `narrow-check*`, `budget*`), relayed with this prefix, those of the last round only (the round whose answer ends the check; when every cut is reached, the last sat round) (jsonl: a `stat` record, key `unroll-cuts.<key>`); the cut check's answer rests on them |
 | `replay: <status>` | the interpreter's status on the model's inputs, normally `assert-failed` |
 | `replay: assert-at: <where>` | where the failing condition is computed ([below](#where-a-counterexample-fails)) |
 | `at: <MLIR location>` | the whole MLIR location of the op that ended the replay |
@@ -379,6 +379,7 @@ check-inb.part: <i> id=<check id> at=<loc> result=<r> status=<exit> time=<s> [so
 premise.failed: <name> size=<n> room=<r> at=<loc> part=<i>   (a part that failed a premise assert)
 check-inb.parts: total=<n> unsat=<n> sat=<n> unknown=<n> other=<n> skipped=<n> premise=<n> median-time=<s> max-time=<s> solve-time=<s> time=<s>
 check-inb.part-diags: none | <kind>=<parts> ...
+[unroll-cuts.<line> ... / unroll-bound-reached: ... / unroll-cuts: ...]   (--unroll-check-cuts, after an unsat of every part)
 check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none under=<name>,... | none
 ```
 
@@ -396,6 +397,10 @@ default), and `ptr-int-copy-inb` when a check compared the address
 (`--ptr-meta-addr=check`) and the program has an integer load from a
 pointer-holding memory and an integer write into one, or a pointer store
 or memmove into one that may cover part of a stored pointer.
+`unroll-bound` is listed when the program has cuts, unless
+`--unroll-check-cuts` answered `unroll-cuts: unreachable`; then
+`under=` also has the cut query's `unroll-cuts.assume.*` names in
+effect (but the premises the job discharges).
 `check-inb.ptr-meta` counts, with `--ptr-meta-addr=check`, the checks of
 loaded pointers that check the metadata's address and the program's own
 queries that do not, and the pointer writes whose `align` says they
@@ -677,7 +682,7 @@ other output is unchanged. The benchmark harness runs with it.
 | 4 | with `--seam`: a `sat` whose replay leaves an object; the in-bounds assumption does not hold, the answer is inconclusive, and the program has a memory-safety error. With `--replay-original`: the original program's run makes a memory-safety violation and does not fail the same assertion. With `--symbolic-size=assert`: the replayed run fails a premise assert (`premise.failed`), not the property; inconclusive (decided before `--replay-original`: the input program has no premise assert). With `--ack-stride`: a `sat` whose model puts two executed reads whose constraint the stride rule dropped at one index, and whose replay fails and breaks a GEP promise at an access (`vc.ack-stride-promise-broken`): the answer is that run; it takes precedence over 2 (a mismatch the Mem-SSA no-clobber claim explains, `replay: no-clobber-violated`, is printed too) and, as for the in-bounds case, can hide a bug on that run |
 | 5 | with `--seam-check`: an invalid rewrite (a bug), or a premise-false firing (a SeaM premise false on every execution: a bug, an access out of its object, or a firing on a dead path); do not trust the verdict. It takes precedence over 0, 2, 3 and 4, not over 1 |
 | 6 | with `--replay-original`: `sat` confirmed on the lowered program, but the original program on the same inputs does not fail the same assertion: the lowering changed what the program does (a bug in a pass, or a program whose behavior depends on where placement puts its objects) |
-| 9 | with `--unroll-check-cuts`: the query is unsat within the unroll bound, and some cut is reachable (`unroll-bound-reached:`, one per cut): the bound was reached, `result: unknown`, not unsafe. The cut query's status 3 is 3 when no cut was reached before it, else 9 with `incomplete=unknown`; its other failures are the run's status in any round |
+| 9 | with `--unroll-check-cuts`: the query (with `--check-inb`: every part) is unsat within the unroll bound, and some cut is reachable (`unroll-bound-reached:`, one per cut): the bound was reached, `result: unknown`, not unsafe. The cut query's status 3 is 3 when no cut was reached before it, else 9 with `incomplete=unknown`; its other failures are the run's status in any round. With `--reach`: some cut target is reachable; 9 over reach's 0 and 3, not over 1, 2 or 4 |
 | 8 | `--max-nodes` or `--max-rss` exceeded in encoding or solving: `result: unknown` and `budget: hit` with the census; also in a split or `--reach` run. Not an answer of the solver (never printed after its `sat` / `unsat`) and not the `unknown` 3 of a timeout or memory limit |
 
 With `--reach` the status is not a verdict: 0 when every target is
@@ -685,7 +690,8 @@ decided and every reachable one replays to it; 3 when some target is
 `unknown`; 4 when a replay stops at a memory-safety violation before its
 target; 2 for a replay that disagrees with the model; 1 for an error; 8 when a
 budget stops the run (before the reach summary). Each
-takes precedence over the ones before it in this list.
+takes precedence over the ones before it in this list. With
+`--unroll-check-cuts`, a reachable cut target makes 0 or 3 status 9.
 
 | tool | exit codes |
 |---|---|

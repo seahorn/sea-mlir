@@ -13,6 +13,7 @@
 #include "sea/VC/Replay.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
@@ -492,6 +493,15 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
   for (size_t k = 0; k < order.size(); ++k)
     order[k] = options.order == ReachOrder::Deepest ? order.size() - 1 - k : k;
   std::vector<Verdict> verdicts(targets.size(), Verdict::Unknown);
+  // ReachOptions::verdicts: the answers, on every return (a target not
+  // answered yet is unknown)
+  auto copyVerdicts = llvm::scope_exit([&] {
+    if (options.verdicts) {
+      options.verdicts->clear();
+      for (Verdict v : verdicts)
+        options.verdicts->push_back(verdictName(v));
+    }
+  });
   std::vector<bool> hitByRun(targets.size(), false);
   unsigned nReach = 0, nUnreach = 0, nUnknown = 0, queries = 0;
   // steps of the reach runs that rested on the interpreter's assumptions

@@ -502,6 +502,37 @@ void extendSiteContexts(Operation *root, ArrayAttr prefix) {
   });
 }
 
+/// The cut of a cut block's sea.unreachable (kUnrollCutAttr); fails
+/// (unroll.cut-query) without its head and ctx.
+static FailureOr<UnrollCut> cutOf(UnreachableOp u) {
+  auto d = u->getAttrOfType<DictionaryAttr>(kUnrollCutAttr);
+  auto head = d ? d.getAs<StringAttr>("head") : StringAttr();
+  auto ctx = d ? d.getAs<ArrayAttr>("ctx") : ArrayAttr();
+  if (!head || !ctx) {
+    diag::error("unroll.cut-query",
+                "a cut without its head and context (sea.unroll_cut)",
+                u.getLoc());
+    return failure();
+  }
+  return UnrollCut{head.str(), ctxEntries(ctx)};
+}
+
+FailureOr<SmallVector<UnrollCut>> unrollCuts(ProgramOp program) {
+  SmallVector<UnrollCut> cuts;
+  WalkResult r = program.walk([&](UnreachableOp u) {
+    if (!u->hasAttr(kUnrollCutAttr))
+      return WalkResult::advance();
+    FailureOr<UnrollCut> c = cutOf(u);
+    if (failed(c))
+      return WalkResult::interrupt();
+    cuts.push_back(std::move(*c));
+    return WalkResult::advance();
+  });
+  if (r.wasInterrupted())
+    return failure();
+  return cuts;
+}
+
 FailureOr<SmallVector<UnrollCut>> makeCutQuery(ProgramOp program) {
   SmallVector<UnrollCut> cuts;
   // the cuts become the query's targets: nothing rests on the bound any
@@ -549,16 +580,10 @@ FailureOr<SmallVector<UnrollCut>> makeCutQuery(ProgramOp program) {
   }
   auto i1 = b.getI1Type();
   for (UnreachableOp u : sites) {
-    auto d = u->getAttrOfType<DictionaryAttr>(kUnrollCutAttr);
-    auto head = d ? d.getAs<StringAttr>("head") : StringAttr();
-    auto ctx = d ? d.getAs<ArrayAttr>("ctx") : ArrayAttr();
-    if (!head || !ctx) {
-      diag::error("unroll.cut-query",
-                  "a cut without its head and context (sea.unroll_cut)",
-                  u.getLoc());
+    FailureOr<UnrollCut> fc = cutOf(u);
+    if (failed(fc))
       return failure();
-    }
-    UnrollCut c{head.str(), ctxEntries(ctx)};
+    UnrollCut c = std::move(*fc);
     Location loc = NameLoc::get(
         b.getStringAttr(kUnrollCutLocPrefix + std::to_string(cuts.size())),
         u.getLoc());

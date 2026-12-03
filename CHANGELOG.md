@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### New
+- `sea-vc --unroll-check-cuts` with `--check-inb` or `--reach`
+  (docs/design/Unroll.md, "Composition with a job"): the cut check asks
+  whether an execution that the job considers reaches a cut. With
+  `--check-inb` the cut query is made of the instrumented program (the
+  bounds checks assumed, the program's asserts dropped) and runs after an
+  unsat of every part; `check-inb.discharges` keeps `unroll-bound` in
+  `under=` unless no cut is reachable, and then lists the cut query's
+  assumptions. With `--reach` (=checks) the cuts are targets of the run:
+  a reachable cut gives status 9; cuts the lowering erased with their
+  dead blocks are counted as `folded=` on `unroll-cuts:`. A finding
+  (`sat`) wins and runs no cut check. The other jobs stay refused, now
+  each with its reason (error `unroll.cut-check-job`).
+
 ### Changes
 - `sea-print-wto` is removed; `sea-dump-loops` replaces it: `sea-opt
   --sea-dump-loops=format=wto` prints the same `wto.*` lines on stderr,

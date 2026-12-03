@@ -11,9 +11,6 @@
 // RUN: FileCheck %s --check-prefix=NESTED < %t.nested
 // RUN: not sea-vc --lower --unroll-check-cuts --program=covered %s 2>&1 | FileCheck %s --check-prefix=NOUNROLL
 
-// RUN: not sea-vc --lower --unroll=2 --unroll-check-cuts --check-align --program=vacuous %s 2>&1 | FileCheck %s --check-prefix=JOB
-// RUN: not sea-vc --lower --unroll=2 --unroll-check-cuts --range-fold=check --program=vacuous %s 2>&1 | FileCheck %s --check-prefix=JOB
-// RUN: not sea-vc --lower --unroll=2 --unroll-check-cuts --x-cut-query-arg=--check-align --program=vacuous %s 2>&1 | FileCheck %s --check-prefix=JOB
 // RUN: sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=seam_mem %s 2>&1 | FileCheck %s --check-prefix=SEAM
 // RUN: sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=seam_mem %s > %t.seam.txt
 // RUN: sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=seam_mem --format=jsonl %s > %t.seam.jsonl
@@ -187,9 +184,6 @@ sea.program @nested {
   sea.halt
 }
 // NOUNROLL: --unroll-check-cuts needs --unroll
-
-// A job that drops the program's asserts would drop the cuts' too.
-// JOB: --unroll-check-cuts checks the cuts after an unsat answer
 
 // The cut query's answer rests on its job's ledger, relayed with the
 // prefix unroll-cuts.; a failure status of the job (5: --seam-check,

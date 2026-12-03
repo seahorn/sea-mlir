@@ -188,16 +188,6 @@ static cl::opt<unsigned> cutQueryFromRound(
              "cut check on (0: every round), e.g. a later round unknown"),
     cl::init(0));
 
-/// The refusal of --unroll-check-cuts with a job whose property is not the
-/// program's asserts (the cut asserts would go too).
-static constexpr const char *kCutJobsRefused =
-    "--unroll-check-cuts checks the cuts after an unsat answer of the "
-    "program's assertion: not with a job that drops or replaces the "
-    "program's asserts (--check-inb, --check-align, "
-    "--check-ptr-index[-assume-asserts], --range-fold=check, "
-    "--ptr-companion=check, --reach), nor with --vcgen-only, --smt2 or "
-    "--split*";
-
 static cl::opt<bool> unrollCheckCuts(
     "unroll-check-cuts",
     cl::desc("With --unroll: when the query is unsat, check that no cut is "
@@ -205,7 +195,9 @@ static cl::opt<bool> unrollCheckCuts(
              "docs/design/Unroll.md, \"The cut\"): unsat drops "
              "assume.unroll-bound (unroll-cuts: unreachable); a reachable "
              "cut is unroll-bound-reached with its head and context, exit "
-             "status 9"),
+             "status 9. With --check-inb the query is made of the job's "
+             "instrumented program; with --reach the cuts are its targets "
+             "(\"Composition with a job\"); other jobs are refused"),
     cl::init(false));
 
 static cl::opt<bool>
@@ -2700,11 +2692,21 @@ INPUT FORM (checked; anything else is an error, never approximated):
   seam.premises, seam.out-of-object*, seam.ptrint*, seam.inb-violation*,
   premise.failed) and the lines that explain a failure status of the job
   (seam-check*, narrow-check*, budget*), with the prefix unroll-cuts.
-  (the answer rests on them). Not with a job that drops or replaces the program's asserts
-  (--check-inb, --check-align, --check-ptr-index[-assume-asserts],
-  --range-fold=check, --ptr-companion=check, --reach), nor --vcgen-only,
-  --smt2, --split*. An asserted sea.box.all is dropped from the cut query
-  (it has no assume form; assuming less is sound). An irreducible CFG is
+  (the answer rests on them). With a job, the cut check asks whether an
+  execution the job considers reaches a cut: --check-inb: the cut query
+  is made of the instrumented program (bounds checks assumed, the
+  program's asserts dropped as the job drops them) and runs after an
+  unsat of every part, before check-inb.discharges (under= keeps
+  unroll-bound unless no cut is reachable, then adds the cut query's
+  assume.* in effect); --reach (=checks): the cuts
+  are targets of the run, read after reach.summary: (a reachable cut:
+  status 9 over 0 and 3). A finding (sat) wins: no cut check. Other jobs
+  are error unroll.cut-check-job with the reason (--check-align,
+  --check-ptr-index[-assume-asserts], --range-fold=check,
+  --ptr-companion=check, --reach=blocks, --reach-fold-facts,
+  --reach-programs, --vcgen-only, --smt2, --split*). An asserted
+  sea.box.all is dropped from the cut query (it has no assume form;
+  assuming less is sound). An irreducible CFG is
   error unroll.irreducible.
   Per-loop bounds: --unroll-at=<head id>=<k> (repeatable; the id of
   unroll-bound-reached: head=) and --unroll-bounds=<file> (the loops file,
@@ -5376,11 +5378,14 @@ Kinds and fields:
                 [obj + off] (an address: the object it points into)
   no-clobber-violated  loc (the load's or memmove's file:line:col)
   unroll-cuts   (--unroll-check-cuts) status (unreachable, reached,
-                unknown, error), cuts, reached, [incomplete] (unknown,
-                error: a later round stopped the check); after the
+                unknown, error), cuts, reached, [folded] (--reach: cuts
+                erased with their dead blocks, no target; unreachable),
+                [incomplete] (unknown, error: a later round stopped the
+                check); after the
                 unroll-bound-reached records; the jobs' ledger lines
-                before them (the last round's): stat records, key
-                unroll-cuts.<key> (text unroll-cuts.<line>)
+                before them (the last round's; none under --reach):
+                stat records, key unroll-cuts.<key> (text
+                unroll-cuts.<line>)
   unroll-bound-reached  head, ctx (a reachable cut; one per cut)
   replay-original  (--replay-original) status, at, match, nondets, cells,
                 defaulted, unmapped, [box_all_false],
@@ -5483,7 +5488,8 @@ the property (premise.failed, vc.premise-failed): an allocation's size
 exceeds its room; inconclusive, before --replay-original (the input
 program has no premise assert). Under --check-inb a part that fails one
 makes the job's status 4, its premise.failed line on the job's output.
-9 (--unroll-check-cuts) the query is unsat within the bound, and some cut
+9 (--unroll-check-cuts) the query (--check-inb: every part) is unsat
+within the bound, or (--reach) a cut target is reachable, and some cut
 is reachable: one unroll-bound-reached: head=<id> ctx=[...] per cut
 (result: unknown; the bound was reached, not a bug; a path to the cut may
 still be blocked by an assume after it). The cut query's status 3 is 3
@@ -6153,6 +6159,39 @@ int main(int argc, char **argv) {
         },
         "unroll.loops-out", "--unroll-loops-out");
   };
+  // --unroll-loops-out after the cut check: the reached cuts, per loop;
+  // the status \p rc, 1 if the file cannot be written
+  auto writeReachedCuts = [&](int rc) {
+    if (!unrollLoopsOut.empty())
+      if (json::Object *o = loopsPrograms.getObject(cutProgram)) {
+        sea::addReachedCuts(*o, cutAnswer);
+        if (failed(writeLoops()) && !rc)
+          rc = 1;
+      }
+    return rc;
+  };
+  // the cut check: the cut query job's rounds (CutCheck.h); \p printResult:
+  // it prints the run's `result:` (not under --check-inb, which prints its
+  // own after check-inb.discharges); \p assumes: the names of the cut
+  // query's assume.* lines in effect
+  auto runCutCheck = [&](bool printResult,
+                         std::vector<std::string> *assumes = nullptr) {
+    sea::cutcheck::Job job;
+    job.self = llvm::sys::fs::getMainExecutable(
+        argv[0], reinterpret_cast<void *>(&printSolverVersions));
+    job.args = cutArgs;
+    job.lateArgs = cutLateArgs;
+    job.lateFrom = cutQueryFromRound;
+    job.query = *cutModule;
+    job.cuts = cutList;
+    job.emitResult = [printResult](StringRef v, int status) {
+      if (printResult)
+        printResultNow(v, status);
+    };
+    job.answer = &cutAnswer;
+    job.assumes = assumes;
+    return writeReachedCuts(sea::cutcheck::run(job, *gOut));
+  };
   // per-loop bounds: --unroll-bounds (by program), then --unroll-at
   std::map<std::string, sea::UnrollHeadBounds> fileBounds;
   sea::UnrollHeadBounds cliBounds;
@@ -6217,18 +6256,63 @@ int main(int argc, char **argv) {
         sea::tagAsserts(p);
       loopedOriginal = module->clone();
     }
-    // the cut query's property is its cut asserts: a job that drops or
-    // replaces the program's asserts (the check jobs, --reach) would drop
-    // them too and make the check vacuous; the others give no single
-    // unsat answer to check after
-    if (unrollCheckCuts &&
-        (checkInb || checkAlign || checkPtrIndex ||
-         checkPtrIndexAssumeAsserts ||
-         rangeFoldOpt == sea::RangeFoldMode::Check ||
-         ptrCompanion == CompanionMode::Check || vcgenOnly || smt2 ||
-         reachKind != sea::ReachKind::Off || !splitBool.empty() ||
-         !splitLeaves.empty() || splitAuto || splitCandidatesOpt))
-      return fail(kCutJobsRefused);
+    // --unroll-check-cuts with a job (Unroll.md, "Composition with a
+    // job"): the cut check asks whether an execution the job considers
+    // reaches a cut. --check-inb: the cut query of its instrumented
+    // program; --reach (=checks): the cuts are targets of the run. Every
+    // other job is refused, with its reason.
+    if (unrollCheckCuts) {
+      std::string with, why;
+      if (checkAlign || checkPtrIndex) {
+        with = checkAlign ? "--check-align" : "--check-ptr-index";
+        why = "not composed: the job instruments the program inside the "
+              "lowering, and no cut query is made there (no use yet)";
+      }
+      if (checkPtrIndexAssumeAsserts) {
+        with = "--check-ptr-index-assume-asserts";
+        why = "a diagnostic, never a discharge: no answer for the cut "
+              "check to extend past the bound";
+      }
+      if (rangeFoldOpt == sea::RangeFoldMode::Check) {
+        with = "--range-fold=check";
+        why = "its answer is about the folds of the unrolled program's own "
+              "lowering, not about executions past the bound: nothing rests "
+              "on the bound";
+      }
+      if (ptrCompanion == CompanionMode::Check) {
+        with = "--ptr-companion=check";
+        why = "its property is in the encoding (the split pointer loads), "
+              "not in a program a cut query can be made of";
+      }
+      if (reachKind == sea::ReachKind::Blocks) {
+        with = "--reach=blocks";
+        why = "a target is the top of a block, and the lowering merges a "
+              "cut into a block with other ops; --reach (=checks) has "
+              "every cut as a target";
+      }
+      if (reachKind != sea::ReachKind::Off && reachFoldFacts) {
+        with = "--reach-fold-facts";
+        why = "sea-prune-edges turns the edge into a cut into an assume (a "
+              "cut reaches no assert), so a reachable cut would leave the "
+              "targets";
+      }
+      if (reachKind != sea::ReachKind::Off && !reachPrograms.empty()) {
+        with = "--reach-programs";
+        why = "it writes programs and answers no target";
+      }
+      if (vcgenOnly || smt2 || !splitBool.empty() || !splitLeaves.empty() ||
+          splitAuto || splitCandidatesOpt) {
+        with = vcgenOnly ? "--vcgen-only" : smt2 ? "--smt2" : "--split*";
+        why = "no answer to check the cuts after";
+      }
+      if (!with.empty()) {
+        sea::diag::error("unroll.cut-check-job",
+                         "--unroll-check-cuts with " + with + ": " + why +
+                             " (docs/design/Unroll.md, \"Composition with a "
+                             "job\")");
+        return 1;
+      }
+    }
     // --program: only the selected program (the others are not verified);
     // each program its own bounds: the file's, then the command line's
     for (auto p : module->getOps<sea::ProgramOp>()) {
@@ -6250,7 +6334,22 @@ int main(int argc, char **argv) {
     // --unroll-check-cuts: the cut query of the selected program, made
     // now, from the program as sea-unroll left it (its cut blocks' names
     // do not survive the lowering; Unroll.md, "The cut")
-    if (unrollCheckCuts) {
+    // --reach: only the list of cuts (they are targets of the run; no cut
+    // query, no job; Unroll.md, "Composition with a job")
+    if (unrollCheckCuts && reachKind != sea::ReachKind::Off) {
+      if (!cutQueryArgs.empty() || cutQueryFromRound.getNumOccurrences())
+        return fail("--x-cut-query-arg / --x-cut-query-from-round: under "
+                    "--reach there is no cut query job");
+      for (auto p : module->getOps<sea::ProgramOp>())
+        if (programName.empty() || p.getSymName() == programName) {
+          cutProgram = p.getSymName().str();
+          FailureOr<SmallVector<sea::UnrollCut>> cs = sea::unrollCuts(p);
+          if (failed(cs))
+            return 1;
+          cutList = std::move(*cs);
+          break;
+        }
+    } else if (unrollCheckCuts) {
       cutModule = ModuleOp::create(module->getLoc());
       for (auto p : module->getOps<sea::ProgramOp>())
         if (programName.empty() || p.getSymName() == programName) {
@@ -6276,8 +6375,8 @@ int main(int argc, char **argv) {
       if (!cutQueryArgs.empty())
         sea::diag::warn("vc.test-hook", "--x-cut-query-arg: options passed to "
                                         "the cut query only (test hook)");
-      // the job's own options: none of the refused jobs (the test hook
-      // must not bring one in)
+      // the cut query's job is a safety job: no job of its own (the test
+      // hook must not bring one in: it would drop the cut asserts)
       for (StringRef t :
            llvm::concat<const std::string>(cutArgs, cutLateArgs)) {
         auto [name, value] = t.ltrim('-').split('=');
@@ -6288,7 +6387,9 @@ int main(int argc, char **argv) {
              value == "check"))
           if (!(t.contains('=') &&
                 (value == "false" || value == "0" || value == "off")))
-            return fail(kCutJobsRefused);
+            return fail("--unroll-check-cuts: the cut query's job is a "
+                        "safety job; '" +
+                        t + "' would replace its cut asserts");
       }
     }
   } else if (unrollCheckCuts) {
@@ -6743,7 +6844,40 @@ int main(int argc, char **argv) {
     jo.source = inputFilename;
     for (int i = 1; i < argc; ++i)
       jo.jobArgs.push_back(argv[i]);
-    jo.emitResult = [](llvm::StringRef v) { emitResultRecord(v); };
+    jo.emitResult = [](llvm::StringRef v, int status) {
+      printResultNow(v, status);
+    };
+    // --unroll-check-cuts (Unroll.md, "Composition with a job"): the cut
+    // query of the instrumented program replaces the one made after
+    // sea-unroll; the instrumentation keeps the cuts, so the list is the
+    // same (checked)
+    if (unrollCheckCuts) {
+      jo.cutQuery = [&](sea::ProgramOp p) -> LogicalResult {
+        OwningOpRef<ModuleOp> q = ModuleOp::create(p.getLoc());
+        q->push_back(p->clone());
+        for (auto c : q->getOps<sea::ProgramOp>()) {
+          FailureOr<SmallVector<sea::UnrollCut>> cs = sea::makeCutQuery(c);
+          if (failed(cs))
+            return failure();
+          if (cs->size() != cutList.size() ||
+              !llvm::all_of(llvm::zip(*cs, cutList), [](auto pr) {
+                const auto &[x, y] = pr;
+                return x.head == y.head && x.ctx == y.ctx;
+              })) {
+            sea::diag::error("unroll.cut-query",
+                             "the --check-inb instrumentation changed the "
+                             "cuts of the unrolled program (a bug)",
+                             p.getLoc());
+            return failure();
+          }
+        }
+        cutModule = std::move(q);
+        return success();
+      };
+      jo.cutCheck = [&](std::vector<std::string> &assumes) {
+        return runCutCheck(/*printResult=*/false, &assumes);
+      };
+    }
     const int jrc = sea::checkinb::runJob(*module, program, jo, *gOut);
     settleResult(jrc);
     return jrc;
@@ -10295,6 +10429,9 @@ int main(int argc, char **argv) {
       if (reachRuns)
         vout() << " corpus=" << reachRuns->seedTrials << " fuzz=" << reachFuzz;
       vout() << "\n";
+      std::vector<std::string> reachVerdicts;
+      if (unrollCheckCuts)
+        ropts.verdicts = &reachVerdicts;
       Phase reachPhase("reach");
       int rc =
           sea::runReach(program, reachTargets, vcgen, query, sem, ctx, ropts,
@@ -10303,6 +10440,12 @@ int main(int argc, char **argv) {
       if (gMemWatch)
         gMemWatch->disarm();
       SEA_PHASE_END(reachPhase).kv("targets", reachTargets.size());
+      // --unroll-check-cuts: the cuts are targets of this run (Unroll.md,
+      // "Composition with a job")
+      if (unrollCheckCuts)
+        rc = writeReachedCuts(sea::cutcheck::reachAnswer(
+            cutList, sea::reachTargetOps(reachTargets), reachVerdicts, rc,
+            &cutAnswer, *gOut));
       return rc;
     }
     Phase solvePhase("solve");
@@ -11728,26 +11871,8 @@ int main(int argc, char **argv) {
   }
   gOut->flush();
   // --unroll-check-cuts after an unsat (Unroll.md step 5; CutCheck.h)
-  if (cutCheckDue && rc == 0) {
-    sea::cutcheck::Job job;
-    job.self = llvm::sys::fs::getMainExecutable(
-        argv[0], reinterpret_cast<void *>(&printSolverVersions));
-    job.args = cutArgs;
-    job.lateArgs = cutLateArgs;
-    job.lateFrom = cutQueryFromRound;
-    job.query = *cutModule;
-    job.cuts = cutList;
-    job.emitResult = [](StringRef v, int status) { printResultNow(v, status); };
-    job.answer = &cutAnswer;
-    rc = sea::cutcheck::run(job, *gOut);
-    // --unroll-loops-out: the reached cuts, per loop
-    if (!unrollLoopsOut.empty())
-      if (json::Object *o = loopsPrograms.getObject(cutProgram)) {
-        sea::addReachedCuts(*o, cutAnswer);
-        if (failed(writeLoops()) && !rc)
-          rc = 1;
-      }
-  }
+  if (cutCheckDue && rc == 0)
+    rc = runCutCheck(/*printResult=*/true);
   // the run's one result line, now that no check can change its status
   settleResult(rc);
   {

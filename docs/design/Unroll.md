@@ -2,7 +2,8 @@
 
 Status: steps 1-5 implemented (the WTO, the context of sites, sea-lcssa,
 sea-unroll, `sea-vc --unroll=k`, the interpreter's contexts and replay,
-the cut check `--unroll-check-cuts`); steps 6-7 proposed.
+the cut check `--unroll-check-cuts`, also with `--check-inb` and
+`--reach`); steps 6-7 proposed.
 Decisions marked "proposed" wait for the maintainer; the decisions taken
 are at the end.
 
@@ -313,12 +314,8 @@ the reached cuts are replayed executions, and the premise-dependent
 statuses of their rounds already decide the run's status. When every cut
 is reached, the last (sat) round's ledger. An assert whose condition is
 built from a `sea.box.all` is dropped from the cut query, not assumed (a
-box.all has no assume form; assuming less is sound). Not with a job that
-drops or replaces the program's asserts, which would drop the cuts' too
-and make the check vacuous: `--check-inb`, `--check-align`,
-`--check-ptr-index` (and `--check-ptr-index-assume-asserts`),
-`--range-fold=check`, `--ptr-companion=check`, `--reach`; nor with
-`--vcgen-only`, `--smt2` or `--split*`.
+box.all has no assume form; assuming less is sound). With a job, see
+"Composition with a job" below.
 
 Which cuts are reached depends on the bounds of the loops before them.
 A cut ends its execution (a cut block is a sink of the unrolled
@@ -335,8 +332,8 @@ iteration's cut, so only that one is reported.
 
 The cut check is a vacuity query, as `--reach` is: it asks whether the
 bound's assumption can fail, not whether the program's assertion can.
-Combining it with another query (`--check-inb`, the other check jobs,
-`--reach`) in one run has no single meaning, so sea-vc refuses it.
+With a job, it asks the same of the executions the job considers (next
+section).
 Without `--unroll-check-cuts`, `--unroll=k` with a job runs the job on
 the unrolled program, and the job's answer rests on the bound: it prints
 `assume.unroll-bound: cuts=<m> bound=<k>` (`--check-inb` also lists
@@ -360,10 +357,6 @@ $ sea-vc --lower --seam --ackermannize=off --check-inb p.cuts.mlir
 $ sea-vc --lower --reach p.cuts.mlir
 ```
 
-Composition, a cut query built after a job's instrumentation (the bounds
-checks of `--check-inb` assumed, say), is deferred until applications
-show it is needed.
-
 The cut query stops at the cut: an assume after the loop that every
 execution through the cut would fail does not make the cut unreachable
 (test `VC/unroll-check-cuts.mlir`, `@assume_after`). That is why a
@@ -374,6 +367,126 @@ Merging the cut into the program's single assertion is rejected: in that
 query the solver may return a model that ends at a cut while a real
 counterexample exists within the bound, and the user would see
 `unroll-bound-reached` instead of the bug.
+
+### Composition with a job
+
+`--unroll-check-cuts` with a job asks: can an execution that the job
+considers reach a cut? The job's answer is about the executions of its
+instrumented program I(P_k), P_k the unrolled program. A job that
+instruments each op where it stands (a check before an access, an
+assert dropped) instruments the program with loops the same way, so
+I(P_k) is the unrolling of I(P). An execution of I(P) that fails one of
+I's asserts past the bound runs through a cut first, and the prefix up
+to the cut holds every assume and every assert of I. So the cut query of
+the job is the cut query of I(P_k): I's asserts assumed, I's assumes
+kept, each cut an assert of false. Its unsat extends an unsat of the job
+to every iteration count. Its assumes are those the job's answer rests
+on, and only those: the program's asserts are assumed only when the job
+keeps them. Assuming what the job drops would hide cuts that the job's
+executions reach; dropping what it assumes would report cuts that no
+execution the job considers reaches.
+
+When the cut check runs, and which answer wins:
+
+- After an unsat of the job (status 0), as for the safety query. The
+  cut check's status is the run's: 0 (no cut reachable, the bound
+  discharged), 9 (some cut reachable, `result: unknown`), 3, or an
+  error, with the precedence of the rounds above.
+- Not after a finding (sat). A finding is a replayed execution within
+  the bound; it is an execution at every bound, so nothing rests on the
+  bound. The finding wins: the run's status and result are the job's,
+  and no `unroll-cuts:` line is printed. Status 9 is for answers that
+  the bound leaves open.
+- Not after unknown or an error: the job's status stands.
+
+The allowed combinations:
+
+- `--check-inb`. Its instrumentation adds asserts only (a bounds check
+  before every access), drops the program's asserts and keeps its
+  assumes. Right after the instrumentation (sea-apply-tracking,
+  sea-lower-box-all, sea-check-inb with its static discharge), before the
+  job's optimize and lowering, the program is copied and the copy is
+  made the cut query (`makeCutQuery`): the bounds checks are assumed,
+  the program's asserts are gone. The cut query made after sea-unroll is
+  replaced; the instrumentation keeps the cuts, so the list of cuts is
+  the same (checked: error `unroll.cut-query`). After the parts, if
+  every part is unsat, the cut query runs as above, a safety job with
+  the command line's options but `--check-inb*`. The A-INB premises the
+  cut query's `--seam` encoding uses hold on its executions up to the
+  cut, because every access there is a check it assumes; the same
+  argument justifies the premises of the job's parts
+  ([CheckInb.md](CheckInb.md)). Output, in order: the parts' lines, the
+  relayed ledger of the cut query (`unroll-cuts.*`), the
+  `unroll-bound-reached:` lines and `unroll-cuts:`, then
+  `check-inb.discharges:`, then `result:`. Its `under=` names
+  `unroll-bound` unless the cut check answered unreachable. Then the
+  discharge of the bound rests on the cut query's own assumptions, so
+  `under=` adds the `assume.*` names in effect of the cut query's last
+  round (relayed as `unroll-cuts.assume.*`), but A-SEP, A-NULL and
+  A-NOWRAP (when the job lists it), which the job discharges, by the
+  argument above. Both are lowerings of the same instrumented program
+  with the same options, so the sets usually agree (addr0-is-null); the
+  union is the rule for when they do not. The cut query's `*-assume`
+  warnings are not read (its stderr is relayed); the job's own lowering
+  of the same program reports them in `under=`. `assume.unroll-bound`
+  is not printed. Test `VC/unroll-check-cuts-jobs.mlir`, `@past_assert`:
+  the program's assert inside the loop fails before the cut; the cut
+  query of the uninstrumented program assumes it and finds the cut
+  unreachable, while the job's executions continue past it and reach the
+  cut (status 9).
+- `--reach` (`=checks`). Reach adds no instrumentation, and its targets
+  are every assume, assert and `sea.unreachable` of the lowered program,
+  the cuts included. A cut target's answer is reachability with every
+  earlier assume holding, the semantics of every other target. A target
+  that is unreachable within the bound is unreachable at every bound if
+  no cut is reachable: an execution that reaches it past the bound runs
+  through a cut first. So the cut check under `--reach` is the run's own
+  answers for the cut targets, with no cut query and no rounds (one run
+  answers every cut). Invariant A3: under `--reach` (=checks, without
+  `--reach-fold-facts`) no pass of the lowering removes a reachable
+  cut. Only sea-prune-edges rewrites an edge into a `sea.unreachable`,
+  and it is off under `--reach`; the canonicalizer erases a cut only
+  with its dead block. So a cut that is no target is unreachable, as in
+  the plain flow, and `unroll-cuts:` counts these as `folded=<n>` (when
+  n > 0), the visible trace of A3. A cut whose `sea.unreachable` lost its
+  attribute while its block stays live would look the same; telling the
+  two apart needs the cut blocks tagged before the lowering and tracked
+  through it, which is not done. Output: the `reach:` lines and
+  `reach.summary:`, then the `unroll-bound-reached:` lines and
+  `unroll-cuts:` (no relayed lines: the ledger is the run's own;
+  `--reach` prints no `result:`). Status: a reachable cut gives 9 (with
+  `incomplete=unknown` when another cut is unknown), over reach's 0 and
+  3; no cut reached and one unknown gives 3; no cut reachable keeps
+  reach's status; reach's other statuses (1, 2, 4) stand, with
+  `unroll-cuts: error`. Here a finding and a reached cut come together:
+  the reachable targets stand, and status 9 says that the unreachable
+  ones hold within the bound only.
+
+Refused, each with error `unroll.cut-check-job` and its reason:
+
+- `--check-align`, `--check-ptr-index`: meaningful, the same case as
+  `--check-inb` (asserts only, the program's asserts dropped), but the
+  instrumentation runs inside the job's lowering pipeline, where no cut
+  query is made. Not composed until there is a use.
+- `--check-ptr-index-assume-asserts`: a diagnostic, never a discharge;
+  there is no answer to extend past the bound.
+- `--range-fold=check`: its answer is about the folds of the unrolled
+  program's own lowering, a check of the tool, not about executions past
+  the bound; nothing in it rests on the bound.
+- `--ptr-companion=check`: its property is in the encoding (the split
+  pointer loads), not in a program that a cut query can be made of.
+- `--reach=blocks`: a target is the top of a block, and the lowering
+  merges a cut into a block with other ops, so the block's answer is not
+  the cut's. `--reach` (=checks) has each cut as a target.
+- `--reach-fold-facts`: its sea-prune-edges turns the edge into a cut
+  into an assume (a cut reaches no assert or halt), so a reachable cut
+  would leave the targets and look unreachable.
+- `--reach-programs`, `--vcgen-only`, `--smt2`, `--split*`: no answer to
+  check the cuts after.
+
+The cut query's own job is a safety job: `--x-cut-query-arg` (test only)
+cannot bring a job into it, and under `--reach`, which has no cut query
+job, it is an error.
 
 ## Functions (after loops)
 
