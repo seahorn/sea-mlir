@@ -141,6 +141,10 @@ SUITES (benchmark repos outside sea-mlir, docs/Benchmarks.md): suite roots = $SE
        [--record-counters KEY,... [--counters-only]]
     runs the default configuration and writes expected / tier / time into the manifests (curation; review the
     diff in the benchmark repo; sat/unsat -> expected, timeout/unknown/memout/budget -> unknown-ok + hard).
+    A run of only some jobs of a family (--jobs) leaves the family `established:` block and its note
+    as they are and writes `established-by: {rev, sea-vc-sha256, date[, dirty]}` on each job it ran; a run of every job
+    rewrites the block and drops the per-job fields. The manifest's leading comment block is kept as written
+    (the built-in header only for a manifest without one).
     --record-counters: for each solved job and KEY without a deliberate bound, writes the observed value as
     {max: value, seeded: <date> <sea-vc sha>} (replacing an older seeded bound); a deliberate bound (no
     `seeded`) is never changed: a run that breaks it prints COUNTER-OVER. --counters-only: only that.
@@ -615,10 +619,9 @@ def cmd_run(a):
         sys.exit(f"bench: no corpus for {a.jobset}; run `bench.py export {a.jobset}`")
     cfgs = {c: load_yaml("configs", c) for c in a.configs}
     stamp = datetime.datetime.now()
-    outdir = os.path.join(
-        HOME, "results", stamp.strftime("%Y-%m-%d_%H%M%S") + "-" + (a.name or a.jobset)
+    outdir = make_results_dir(
+        stamp.strftime("%Y-%m-%d_%H%M%S") + "-" + (a.name or a.jobset)
     )
-    os.makedirs(outdir)
     manifest = {
         "jobset": a.jobset,
         "jobset-contents": load_yaml("jobsets", a.jobset),
@@ -688,6 +691,20 @@ def write_csv(outdir, rows):
 
 
 # ---------------------------------------------------------------- compare
+def make_results_dir(name):
+    """Create $HOME/results/<name>; when it exists (two runs in one second) append -2, -3, ..."""
+    base = os.path.join(HOME, "results", name)
+    os.makedirs(os.path.dirname(base), exist_ok=True)
+    for i in range(1, 1000):
+        path = base if i == 1 else f"{base}-{i}"
+        try:
+            os.mkdir(path)
+            return path
+        except FileExistsError:
+            pass
+    sys.exit(f"bench: cannot create a results dir {base}")
+
+
 def resolve_dir(d):
     if os.path.isdir(d):
         return d
@@ -834,9 +851,30 @@ def _flow(x):
     return x
 
 
+def manifest_header(path):
+    """The manifest's leading comment block as written (byte for byte); the template only when absent."""
+    head = []
+    try:
+        with open(path) as f:
+            for line in f:
+                if not line.startswith("#"):
+                    break
+                head.append(line)
+    except FileNotFoundError:
+        pass
+    return "".join(head) or MANIFEST_HEADER
+
+
 def write_manifest(path, m):
+    """Write the manifest in this tool's YAML form; a manifest whose content is unchanged is not touched."""
+    try:
+        if yaml.safe_load(open(path)) == m:
+            return
+    except FileNotFoundError:
+        pass
+    header = manifest_header(path)
     with open(path + ".tmp", "w") as f:
-        f.write(MANIFEST_HEADER)
+        f.write(header)
         yaml.dump(_flow(m), f, Dumper=_Dumper, sort_keys=False, width=120)
     os.replace(path + ".tmp", path)
 
@@ -1281,10 +1319,7 @@ def cmd_gate(a):
             "bench: no jobs (connect suites with `bench.py connect`, or check the tier / --suite / --jobs)"
         )
     stamp = datetime.datetime.now()
-    outdir = os.path.join(
-        HOME, "results", stamp.strftime("%Y-%m-%d_%H%M%S") + f"-gate-{a.tier}"
-    )
-    os.makedirs(outdir)
+    outdir = make_results_dir(stamp.strftime("%Y-%m-%d_%H%M%S") + f"-gate-{a.tier}")
     gs = git_state()
     print(
         f"gate: {a.tier} configs={','.join(cfgs)} jobs={len(tasks)} runs={len(tasks) * len(cfgs)} par={a.par}"
@@ -1586,10 +1621,7 @@ def cmd_establish(a):
     check_replay_fields(tasks)
     check_premise_fields(tasks)
     stamp = datetime.datetime.now()
-    outdir = os.path.join(
-        HOME, "results", stamp.strftime("%Y-%m-%d_%H%M%S") + "-establish"
-    )
-    os.makedirs(outdir)
+    outdir = make_results_dir(stamp.strftime("%Y-%m-%d_%H%M%S") + "-establish")
     print(f"establish: jobs={len(tasks)} par={a.par} out={outdir}", flush=True)
     prior = []
     if a.resume:  # reuse the finished runs of an interrupted establish
@@ -1691,7 +1723,22 @@ def cmd_establish(a):
                     f"HARNESS-DISAGREE: {sn}/{fam}/{j} verdict={r['verdict']} harness-expected={he}"
                 )
         if not a.counters_only:
-            m["established"] = dict(est, config=gate_config("default", m))
+            if set(rs) >= set(
+                m["jobs"]
+            ):  # every job of the family has a result: the family block
+                m["established"] = dict(est, config=gate_config("default", m))
+                for j in rs:
+                    m["jobs"][j].pop("established-by", None)
+            else:  # a subset: the family block and its note stay, the jobs carry the run
+                by_run = {
+                    "rev": est["sea-mlir"]["rev"],
+                    "sea-vc-sha256": est["sea-vc-sha256"],
+                    "date": est["date"],
+                }
+                if est["sea-mlir"]["dirty"]:
+                    by_run["dirty"] = True
+                for j in rs:
+                    m["jobs"][j]["established-by"] = dict(by_run)
         write_manifest(os.path.join(d, "manifest.yaml"), m)
         print(f"manifest: {d}/manifest.yaml")
     counts = {}

@@ -1,0 +1,38 @@
+// `establish --jobs` on a subset of a family leaves the family `established:`
+// block, its note and the header comment as they are and records the run on the
+// job (`established-by`); establish of every job rewrites the family block.
+// UNSUPPORTED: asan
+// RUN: rm -rf %t && mkdir -p %t/s/fam %t/home
+// RUN: cp %S/Inputs/bench-establish-subset/* %t/s/fam/
+// RUN: cp %t/s/fam/manifest.yaml %t/orig.yaml
+// RUN: env SEA_BENCH_SUITES=%t/s SEA_BENCH_HOME=%t/home python3 %sea_src_root/utils/bench.py establish s --sea-vc %S/Inputs/fake-sea-vc.py --min-free-gb 0 --par 1 --jobs '^s/fam/a$' | FileCheck %s --check-prefix=RUN1
+// RUN1: establish: jobs=1
+// RUN: head -2 %t/orig.yaml > %t/h0 && head -2 %t/s/fam/manifest.yaml > %t/h1 && cmp %t/h0 %t/h1
+// RUN: FileCheck %s --check-prefix=SUB --input-file=%t/s/fam/manifest.yaml
+// SUB: established:
+// SUB-NEXT: sea-mlir:
+// SUB-NEXT: rev: abc1234
+// SUB-NEXT: branch: main
+// SUB-NEXT: dirty: false
+// SUB-NEXT: sea-vc-sha256: old
+// SUB-NEXT: date: '2026-11-04T00:00:00'
+// SUB-NEXT: note: keep this note
+// SUB: a:
+// SUB: expected: unsat
+// SUB: established-by:
+// SUB: sea-vc-sha256:
+// SUB-NOT: established-by
+// A resume over the whole family holding only job a's rows is still a subset:
+// the family block and note stay.
+// RUN: env SEA_BENCH_SUITES=%t/s SEA_BENCH_HOME=%t/home python3 %sea_src_root/utils/bench.py establish s --sea-vc %S/Inputs/fake-sea-vc.py --resume %t/home/results/* --no-run | FileCheck %s --check-prefix=RES
+// RES: resume: 1 runs
+// RUN: FileCheck %s --check-prefix=SUB --input-file=%t/s/fam/manifest.yaml
+// RUN: env SEA_BENCH_SUITES=%t/s SEA_BENCH_HOME=%t/home python3 %sea_src_root/utils/bench.py establish s --sea-vc %S/Inputs/fake-sea-vc.py --min-free-gb 0 --par 1 | FileCheck %s --check-prefix=RUN2
+// RUN2: establish: jobs=2
+// RUN: FileCheck %s --check-prefix=ALL --implicit-check-not='keep this note' --implicit-check-not=established-by --input-file=%t/s/fam/manifest.yaml
+// ALL: established:
+// ALL: host:
+// RUN: head -2 %t/orig.yaml > %t/h0 && head -2 %t/s/fam/manifest.yaml > %t/h1 && cmp %t/h0 %t/h1
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

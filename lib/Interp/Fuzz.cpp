@@ -246,6 +246,7 @@ LogicalResult parseCorpusText(StringRef text, CorpusEntryText &out,
       return failure();
     }
     a.value = f["value"];
+    a.record = true;
     out.assignments.push_back(std::move(a));
   }
   return success();

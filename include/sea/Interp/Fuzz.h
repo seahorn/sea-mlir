@@ -51,6 +51,9 @@ struct Assignment {
   std::string cell;
   std::string value;
   std::string ctx = {};
+  /// Read from a `nondet:` / `memread:` record of a saved run (not a
+  /// hand-written line): the same key may repeat there, last wins.
+  bool record = false;
 };
 
 /// Parses `<site>=<value>`, `<site>@<addr>=<value>` or

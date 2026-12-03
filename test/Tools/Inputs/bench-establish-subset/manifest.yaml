@@ -1,0 +1,12 @@
+# A hand-written header: establish must not reflow it
+# (even this line, which is longer than the template's wrapping would keep it).
+family: fam
+defaults: {args: [], timeout: 60, mem: 4096}
+established:
+  sea-mlir: {rev: abc1234, branch: main, dirty: false}
+  sea-vc-sha256: old
+  date: '2026-11-04T00:00:00'
+  note: keep this note
+jobs:
+  a: {expected: sat, tier: quick, established: sat}
+  b: {expected: sat, tier: quick, established: sat}

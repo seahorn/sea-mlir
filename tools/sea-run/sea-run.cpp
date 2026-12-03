@@ -390,7 +390,8 @@ the nondet's width (a negative v means
 2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`;
 <site>@[<i>,<j>,...] gives a site in one context only (wins over
 <site>, which holds in every context; `[]` is the empty context, and
-`<site>@[]` holds there only); a site given twice in --input is an error;
+`<site>@[]` holds there only); a site given twice in --input, in
+--input-file or between them is an error;
 for a memory cell, <site>@<addr> with the site of `sea.mem.nondet` or
 `sea.memhavoc` (the cell's initial or havocked value), or
 <site>@<object>+<offset> for abstract memories (objects are named as in the
@@ -2172,6 +2173,19 @@ int main(int argc, char **argv) {
                                     : "no program named '" + programName + "'");
 
   sea::InputSource source(missing, seed);
+  // a site (same context, same cell) given twice, in one file or list or
+  // between --input-file and --input, is an error, not last-wins
+  using GivenKey = std::tuple<uint64_t, std::string, std::string>;
+  // key -> {hand-written, from --input-file}
+  std::map<GivenKey, std::pair<bool, bool>> given;
+  auto keyText = [](const sea::Assignment &a) {
+    std::string k = std::to_string(a.site);
+    if (!a.ctx.empty())
+      k += "@" + a.ctx;
+    if (!a.cell.empty())
+      k += "@" + a.cell;
+    return k;
+  };
   if (!inputFile.empty()) {
     if (sys::fs::is_directory(inputFile))
       return fail("--input-file '" + inputFile +
@@ -2180,14 +2194,26 @@ int main(int argc, char **argv) {
     std::string error;
     if (failed(sea::readCorpus(inputFile, entries, error)))
       return fail(error);
+    // a key given twice is an error unless both lines are records of a
+    // saved run (last wins there)
+    for (const sea::Assignment &a : entries.front().assignments) {
+      GivenKey key{a.site, a.ctx, a.cell};
+      auto it = given.find(key);
+      if (it != given.end() && (!a.record || it->second.first)) {
+        sea::diag::error("interp.input-duplicate",
+                         "--input-file gives '" + keyText(a) +
+                             "' twice (one value per site, context and "
+                             "cell)");
+        return 1;
+      }
+      given[key] = {!a.record, true};
+    }
     sea::addAssignments(source, entries.front().assignments);
   }
   // --input takes a comma-separated list; a comma inside a context
   // (`7@[3,0]=v`) is not a separator. An unclosed `[` takes the rest of
   // the list into its entry, which parseAssignment then refuses (no `]`):
   // an error, never a silently lost entry
-  // a site (same context, same cell) given twice is an error, not last-wins
-  std::set<std::tuple<uint64_t, std::string, std::string>> given;
   for (StringRef list : inputs) {
     SmallVector<StringRef> items;
     unsigned depth = 0;
@@ -2208,13 +2234,20 @@ int main(int argc, char **argv) {
       std::string expected;
       if (failed(sea::parseAssignment(in, a, expected)))
         return fail("bad --input '" + in + "', " + expected);
-      if (!given.insert({a.site, a.ctx, a.cell}).second) {
+      auto it = given.find({a.site, a.ctx, a.cell});
+      if (it != given.end()) {
         sea::diag::error("interp.input-duplicate",
-                         "--input gives '" + in.split('=').first +
-                             "' twice (one value per site, context and "
-                             "cell)");
+                         it->second.second
+                             ? "'" + keyText(a) +
+                                   "' is given in --input-file and in "
+                                   "--input (one value per site, context "
+                                   "and cell)"
+                             : "--input gives '" + keyText(a) +
+                                   "' twice (one value per site, context "
+                                   "and cell)");
         return 1;
       }
+      given[{a.site, a.ctx, a.cell}] = {true, false};
       sea::addAssignments(source, a);
     }
   }
