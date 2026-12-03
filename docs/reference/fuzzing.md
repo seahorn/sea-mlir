@@ -996,11 +996,13 @@ iteration indices of the enclosing loops, outermost first, as `ctx [3, 0]`
 of an unrolled copy and `nd.7.3.0` in a query; `[]` is the empty context).
 It wins over the value without a context, which holds in every context
 (the empty one too); `7@[]=5` holds in the empty context only. A site given
-twice in `--input` (same context, same cell) is an error
-(`interp.input-duplicate`).
+twice (same context, same cell) in `--input`, in one `--input-file`, or in
+both is an error (`interp.input-duplicate`).
 The `nondet:` and `memread:` lines of a
 `sea-run` or `sea-vc` output are read too, and the other `key: value` lines
-of such an output are skipped, so a saved run is a seed:
+of such an output are skipped, so a saved run is a seed. A key repeated
+among these lines is not an error (the last value wins), unless one of its
+lines is hand-written or it is also given in `--input`:
 
 ```console
 $ sea-run p.mlir --input=0=1234 > seed.txt

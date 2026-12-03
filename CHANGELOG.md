@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- `sea-run`: a site, context and cell given twice in one `--input-file`
+  (hand-written lines), or in both `--input-file` and `--input`, is also an
+  `interp.input-duplicate` error; the records of a saved run are exempt.
+
 ## 0.7.1
 
 A patch release of 0.7.0 (docs/Release.md, "Version numbers of the 0.x

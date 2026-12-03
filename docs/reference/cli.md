@@ -187,7 +187,7 @@ sea-run <file.mlir> [options]
 | `--program=<name>` | the program to run, if the module has several |
 | `--format=text|jsonl` | output format |
 | `--print`, `--print-refs`, `--print-limit`, `--print-locs` | as for `sea-vc` |
-| `--input-file=<file>` | inputs from a corpus file ([Fuzzing](fuzzing.md)) |
+| `--input-file=<file>` | inputs from a corpus file ([Fuzzing](fuzzing.md)); a site given twice in it or again in `--input` is an error |
 | `--fuzz=<n>`, `--fuzz-time=<s>` | fuzz: run trials on generated inputs ([Fuzzing](fuzzing.md)) |
 | `--fuzz-ranges=false`, `--fuzz-range-share=<p>` | with `--fuzz`: no range draws, or the probability `p` that a trial uses them (default on, `p` = 0.5: in a range trial a value site that an assume bounds gets values from its range, biased to the ends; the other trials use the generator without ranges) ([Ranges](fuzzing.md#ranges)) |
 | `--fuzz-dict=false`, `--fuzz-dict-share=<p>` | with `--fuzz`: no dictionary values, or the probability `p` that a fresh value and that a mutation is one (default: 1/2 of fresh values, 1/5 of mutations) ([Trials](fuzzing.md#trials)) |
