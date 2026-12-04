@@ -515,7 +515,7 @@ std::string denseIds(const std::string &log) {
 }
 
 /// adderCost's shape plus one per node with arguments: not the node cost
-uint64_t offByOneShape(Op op, Sort s, unsigned arity) {
+uint64_t offByOneShape(Op op, Sort s, unsigned arity, Sort) {
   return rw::adderShapeCost(op, s, arity) + (arity ? 1 : 0);
 }
 

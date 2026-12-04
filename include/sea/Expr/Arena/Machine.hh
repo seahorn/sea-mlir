@@ -776,14 +776,23 @@ struct RewriteStats {
 /// the node itself (not on fanout) and be nonnegative: the termination
 /// argument and the shadow build rely on it.
 using NodeCost = uint64_t (*)(const Arena &A, NodeId n);
-/// The same cost as a function of the node's operator, sort and arity: the
-/// cost of a planned node (dry runs). A cost without one disables the
-/// estimators (every candidate is shadow-built).
-using ShapeCost = uint64_t (*)(Op op, Sort s, unsigned arity);
+/// The same cost as a function of the node's operator, sort, arity and its
+/// first argument's sort (unknown without arguments): the cost of a planned
+/// node (dry runs). A cost without one disables the estimators (every
+/// candidate is shadow-built).
+using ShapeCost = uint64_t (*)(Op op, Sort s, unsigned arity, Sort arg);
 /// w * (arity - 1) for an n-ary AC operator, w for any other operator, 0 for
 /// a leaf; w is the width of a bit-vector node, 1 otherwise. Untuned.
 uint64_t adderCost(const Arena &A, NodeId n);
-uint64_t adderShapeCost(Op op, Sort s, unsigned arity);
+uint64_t adderShapeCost(Op op, Sort s, unsigned arity, Sort arg = Sort());
+/// adderCost, except that an order comparison of bit-vectors (bvult ...
+/// bvsge) costs its operands' width w instead of 1 (a comparator is a w-bit
+/// carry chain) and an extract costs 0 (wiring; adderCost's w would count
+/// a narrow compare twice). The cost of sea-terms --rewrite-cmp
+/// (docs/design/Arena.md, "Comparisons with numerals"); = keeps adderCost's
+/// 1. Untuned.
+uint64_t cmpCost(const Arena &A, NodeId n);
+uint64_t cmpShapeCost(Op op, Sort s, unsigned arity, Sort arg);
 
 /// The order of the AC builtins' arguments and of the equation
 /// orientations: the term order (Arena::termLess), a numeral last (two
@@ -1127,7 +1136,10 @@ public:
   /// shape cost no candidate is estimated.
   void setCost(NodeCost c, ShapeCost shape = nullptr) {
     m_cost = c;
-    m_shapeCost = shape ? shape : c == adderCost ? adderShapeCost : nullptr;
+    m_shapeCost = shape            ? shape
+                  : c == adderCost ? adderShapeCost
+                  : c == cmpCost   ? cmpShapeCost
+                                   : nullptr;
   }
   void setBudgets(const Budgets &b) {
     m_budgets = b;

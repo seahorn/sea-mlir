@@ -1,0 +1,77 @@
+// Comparisons with numerals (docs/design/Arena.md, "Comparisons with
+// numerals"; sea-terms --rewrite=dag --rewrite-cmp, off by default):
+// cmp.slice rewrites x op c as zero / all-ones tests of high slices of x and
+// a narrow compare (the sign bit for x <s 0, x >=s 0); cmp.range rewrites
+// (x + k) op c, the sum private, as x in an interval with its bounds
+// narrowed alike. Each step is one e step of class cmp, checked by
+// %arena_certify (both checkers with the feature arena-lean). Gated by
+// cmpCost: a comparison costs its operands' width.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// every shape fires: unsigned upper and lower bounds, signed sign tests,
+// the range split of a private x + 4 (wrapping, so an or of two tests),
+// 64 bits
+RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --rewrite-cmp --arena-log=%t/f --out-smt2=%t/f.smt2
+RUN: tr -s ' \n' ' ' < %t/f.smt2 | FileCheck %s --check-prefix=FOLD
+FOLD-DAG: (= ((_ extract 7 4) x) #x0)
+FOLD-DAG: (= ((_ extract 7 7) y) #b1)
+FOLD-DAG: (= ((_ extract 7 7) w) #b0)
+FOLD-DAG: (bvult ((_ extract 5 2) u) #xb)
+FOLD-DAG: (= ((_ extract 7 2) v) #b111111)
+FOLD-DAG: (= ((_ extract 63 8) z) #x00000000000000)
+FOLD-NOT: bvadd
+RUN: grep -c '"rule":"cmp.range","rid":[0-9]*,"class":"cmp"' %t/f.log | FileCheck %s --check-prefix=ONE
+ONE: 1
+RUN: %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=CHK
+CHK: verdict: ok
+RUN: sea-terms %t/in/fold.smt2 --solve=z3 | grep '^result:' > %t/v0
+RUN: sea-terms %t/f.smt2 --solve=z3 | grep '^result:' > %t/v1
+RUN: diff %t/v0 %t/v1
+
+// off by default: no comparison rule fires
+RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --arena-log=%t/off --out-smt2=%t/off.smt2
+RUN: not grep -q '"rule":"cmp\.' %t/off.log
+RUN: tr -s ' \n' ' ' < %t/off.smt2 | FileCheck %s --check-prefix=OFF
+OFF-DAG: (bvult x #x10)
+OFF-DAG: (bvult (bvadd v #x04) #x1c)
+
+// must not fire: cmp.range on a shared s + 4 (its bit 7 is used too: the
+// bound stays on the shared sum, as slices of it, and no compare of s
+// alone appears); cmp.slice where the narrowed form costs more than the
+// comparator (x <u #xb5: a high-ones test and a 7-bit compare, 10 > 8)
+RUN: sea-terms %t/in/shared.smt2 --rewrite=dag --rewrite-cmp --arena-log=%t/s --out-smt2=%t/s.smt2
+RUN: tr -s ' \n' ' ' < %t/s.smt2 | FileCheck %s --check-prefix=SHARED
+SHARED-DAG: (= ((_ extract 7 5) (bvadd s #x04)) #b000)
+SHARED-DAG: (= ((_ extract 7 7) (bvadd s #x04)) #b1)
+SHARED-DAG: (bvult x #xb5)
+SHARED-NOT: ((_ extract {{[0-9]+}} {{[0-9]+}}) s)
+RUN: not grep -q '"rule":"cmp.range","rid"' %t/s.log
+RUN: %arena_certify %t/s.log --input %t/s.in.terms --output %t/s.out.terms --rules %t/s.rules.json | FileCheck %s --check-prefix=CHK
+
+// the flag needs the DAG-aware policy
+RUN: not sea-terms %t/in/fold.smt2 --rewrite=port --rewrite-cmp 2>&1 | FileCheck %s --check-prefix=USE
+USE: --rewrite-cmp needs --rewrite=dag [terms.usage]
+
+//--- fold.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const u (_ BitVec 8))
+(declare-const v (_ BitVec 8))
+(declare-const w (_ BitVec 8))
+(declare-const z (_ BitVec 64))
+(assert (bvult x #x10))
+(assert (bvslt y #x00))
+(assert (bvule #x2c u))
+(assert (bvult (bvadd v #x04) #x1c))
+(assert (bvsge w #x00))
+(assert (bvult z #x0000000000000100))
+//--- shared.smt2
+(declare-const s (_ BitVec 8))
+(declare-const x (_ BitVec 8))
+(assert (bvult (bvadd s #x04) #x1c))
+(assert (= ((_ extract 7 7) (bvadd s #x04)) #b1))
+(assert (bvult x #xb5))
+//--- unused (the license header of this file)
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

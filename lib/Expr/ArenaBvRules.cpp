@@ -855,6 +855,297 @@ bool linLeaves(Machine &M, NodeId e, LeafSet &out, size_t cap) {
   return true;
 }
 
+/// The machine option that enables cmp.slice and cmp.range (sea-terms
+/// --rewrite-cmp; docs/design/Arena.md, "Comparisons with numerals").
+constexpr const char *kCmpOption = "cmp";
+
+/// a + b (the wrapper's operator+ is not const)
+mpz_class zadd(const mpz_class &a, const mpz_class &b) {
+  mpz_class r;
+  mpz_add(r.get_mpz_t(), a.get_mpz_t(), b.get_mpz_t());
+  return r;
+}
+
+/// Comparisons with numerals (docs/design/Arena.md, "Comparisons with
+/// numerals"): the narrowed forms, built through the Machine (dry-safe).
+struct CmpBuild {
+  Machine &M;
+  NodeId x;   ///< the compared term
+  unsigned w; ///< its width
+  /// x is bits lo0 + w - 1..lo0 of inner (an extract): the slices of x are
+  /// slices of inner, so that the step reads one base term
+  NodeId inner = NodeId();
+  unsigned lo0 = 0;
+  /// bits hi..lo of x (x itself for all of them)
+  NodeId ext(unsigned hi, unsigned lo) {
+    if (lo == 0 && hi + 1 == w)
+      return x;
+    if (inner.valid())
+      return M.mk(Op::Extract, {inner},
+                  (uint64_t(hi + lo0) << 32) | (lo + lo0));
+    return M.mk(Op::Extract, {x}, (uint64_t(hi) << 32) | lo);
+  }
+  NodeId eq(NodeId e, const mpz_class &v, unsigned ew) {
+    return M.mk(Op::Eq, {e, M.mkNum(v, ew)});
+  }
+  NodeId neg(NodeId b) {
+    if (M.opOf(b) == Op::True || M.opOf(b) == Op::False)
+      return M.mkBool(M.opOf(b) == Op::False);
+    if (M.opOf(b) == Op::Not)
+      return M.argsOf(b)[0];
+    return M.mk(Op::Not, {b});
+  }
+  /// x[hi:lo] <u c, 0 < c < 2^(hi-lo+1): a zero or all-ones test of a
+  /// slice when c is 2^j or the low zeros of c follow ones only, else the
+  /// compare
+  NodeId narrow(unsigned hi, unsigned lo, const mpz_class &c) {
+    const unsigned j = unsigned(mpz_scan1(c.get_mpz_t(), 0));
+    mpz_class C;
+    mpz_fdiv_q_2exp(C.get_mpz_t(), c.get_mpz_t(), j);
+    const unsigned m = hi - lo + 1 - j;
+    if (C == 1L)
+      return eq(ext(hi, lo + j), mpz_class(0L), m);
+    if (C == pow2(m) - mpz_class(1L))
+      return neg(eq(ext(hi, lo + j), C, m));
+    return M.mk(Op::BUlt, {ext(hi, lo), M.mkNum(c, hi - lo + 1)});
+  }
+  /// x <u c, 0 < c < 2^w: the low zero bits of c dropped (x[w-1:j] <u c >>
+  /// j), then a zero high slice and a narrow compare (z3's bv_le2extract), or
+  /// for a bound with high ones the negated all-ones test of the high bits
+  /// or a narrow compare; c >> j = 1: the zero test alone
+  NodeId lt(const mpz_class &c) {
+    const unsigned j = unsigned(mpz_scan1(c.get_mpz_t(), 0));
+    mpz_class C;
+    mpz_fdiv_q_2exp(C.get_mpz_t(), c.get_mpz_t(), j);
+    const unsigned m = w - j;
+    const unsigned p = unsigned(mpz_sizeinbase(C.get_mpz_t(), 2));
+    if (C == 1L)
+      return eq(ext(w - 1, j), mpz_class(0L), m);
+    if (p < m) // high zeros: x[w-1:j+p] = 0 and x[j+p-1:j] <u C
+      return M.mk(Op::And, {eq(ext(w - 1, j + p), mpz_class(0L), m - p),
+                            narrow(j + p - 1, j, C)});
+    // high ones: q leading ones, then a zero (C is odd, so not all bits
+    // are zero below the ones unless C is all ones)
+    unsigned q = 0;
+    while (q < m && mpz_tstbit(C.get_mpz_t(), m - 1 - q))
+      ++q;
+    const mpz_class ones = pow2(q) - mpz_class(1L);
+    NodeId notOnes = neg(eq(ext(w - 1, w - q), ones, q));
+    if (q == m)
+      return notOnes;
+    const mpz_class r = C - ones * pow2(m - q);
+    return M.mk(Op::Or, {notOnes, narrow(j + m - q - 1, j, r)});
+  }
+  /// x in [a, zadd(a, len)) mod 2^w, 0 < len < 2^w
+  NodeId range(const mpz_class &a, const mpz_class &len) {
+    const mpz_class b = modPow2(zadd(a, len), w);
+    if (a == 0L)
+      return lt(b);
+    if (b == 0L)
+      return neg(lt(a));
+    if (a < b)
+      return M.mk(Op::And, {neg(lt(a)), lt(b)});
+    return M.mk(Op::Or, {lt(b), neg(lt(a))});
+  }
+};
+
+/// The root cmp(l, r) with exactly one numeral, as t op c (op as if the
+/// numeral were on the right): false otherwise
+bool cmpWithNum(Machine &M, NodeId n, NodeId &t, Op &op, mpz_class &c) {
+  Arena &A = M.arena();
+  if (A.arity(n) != 2)
+    return false;
+  NodeId l = A.arg(n, 0), r = A.arg(n, 1);
+  op = A.op(n);
+  const bool ln = A.op(l) == Op::Num, rn = A.op(r) == Op::Num;
+  if (ln == rn)
+    return false;
+  if (ln) {
+    std::swap(l, r);
+    switch (op) {
+    case Op::BUlt:
+      op = Op::BUgt;
+      break;
+    case Op::BUle:
+      op = Op::BUge;
+      break;
+    case Op::BUgt:
+      op = Op::BUlt;
+      break;
+    case Op::BUge:
+      op = Op::BUle;
+      break;
+    case Op::BSlt:
+      op = Op::BSgt;
+      break;
+    case Op::BSle:
+      op = Op::BSge;
+      break;
+    case Op::BSgt:
+      op = Op::BSlt;
+      break;
+    case Op::BSge:
+      op = Op::BSle;
+      break;
+    default:
+      return false;
+    }
+  }
+  t = l;
+  return M.widthOf(t) != 0 && M.numVal(r, c);
+}
+
+/// t op c as the unsigned set [start, start + len) of t + shift (shift:
+/// 2^(w-1) for a signed op, which makes it an unsigned one), len in
+/// 0..2^w
+void cmpInterval(Op op, const mpz_class &c, unsigned w, mpz_class &start,
+                 mpz_class &len, mpz_class &shift) {
+  const mpz_class mod = pow2(w);
+  const bool sgn =
+      op == Op::BSlt || op == Op::BSle || op == Op::BSgt || op == Op::BSge;
+  shift = sgn ? pow2(w - 1) : mpz_class(0L);
+  const mpz_class cc = modPow2(zadd(c, shift), w);
+  switch (op) {
+  case Op::BUlt:
+  case Op::BSlt:
+    start = 0L;
+    len = cc;
+    break;
+  case Op::BUle:
+  case Op::BSle:
+    start = 0L;
+    len = zadd(cc, mpz_class(1L));
+    break;
+  case Op::BUgt:
+  case Op::BSgt:
+    start = zadd(cc, mpz_class(1L));
+    len = mod - cc - mpz_class(1L);
+    break;
+  default:
+    start = cc;
+    len = mod - cc;
+    break;
+  }
+}
+
+/// cmp.slice: t op c as zero / all-ones tests of high slices of t and
+/// narrow compares (CmpBuild::lt); a signed op tests the sign bit: t <s c
+/// is sign or t <u c (c >= 0), sign and t <u c (c < 0), the sign test
+/// alone for c = 0. Class cmp, cost-gated (cmpCost).
+bool cmpSliceBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                     const char *&label) {
+  (void)f;
+  (void)label;
+  NodeId t;
+  Op op;
+  mpz_class c;
+  if (!cmpWithNum(M, n, t, op, c))
+    return false;
+  const unsigned w = M.widthOf(t);
+  CmpBuild B{M, t, w};
+  if (M.opOf(t) == Op::Extract) {
+    B.inner = M.argsOf(t)[0];
+    B.lo0 = unsigned(M.arena().param(t) & 0xffffffffu);
+  }
+  const mpz_class mod = pow2(w), half = pow2(w - 1);
+  const bool sgn =
+      op == Op::BSlt || op == Op::BSle || op == Op::BSgt || op == Op::BSge;
+  // strict lower form: t < k (negate: t >= k), with k in 0..2^w
+  mpz_class k = c;
+  bool negate = false;
+  switch (op) {
+  case Op::BUle:
+  case Op::BSle:
+    k = zadd(c, mpz_class(1L));
+    break;
+  case Op::BUgt:
+  case Op::BSgt:
+    k = zadd(c, mpz_class(1L));
+    negate = true;
+    break;
+  case Op::BUge:
+  case Op::BSge:
+    negate = true;
+    break;
+  default:
+    break;
+  }
+  NodeId r;
+  if (!sgn) {
+    r = k == 0L ? M.mkBool(false) : k == mod ? M.mkBool(true) : B.lt(k);
+  } else {
+    // signed: t <s ks, ks the signed value of c (+ 1), in -2^(w-1)..2^(w-1)
+    mpz_class ks = c >= half ? mpz_class(c - mod) : c;
+    if (k != c)
+      ks = zadd(ks, mpz_class(1L));
+    if (ks == mpz_class(mpz_class(0L) - half)) {
+      r = M.mkBool(false);
+    } else if (ks == half) {
+      r = M.mkBool(true);
+    } else {
+      NodeId sign = B.eq(B.ext(w - 1, w - 1), mpz_class(1L), 1);
+      if (ks == 0L) {
+        if (negate) { // t >=s 0: the sign bit is 0
+          out = B.eq(B.ext(w - 1, w - 1), mpz_class(0L), 1);
+          return out != n;
+        }
+        r = sign;
+      } else if (ks > 0L) {
+        r = M.mk(Op::Or, {sign, B.lt(ks)});
+      } else {
+        r = M.mk(Op::And, {sign, B.lt(mpz_class(zadd(ks, mod)))});
+      }
+    }
+  }
+  out = negate ? B.neg(r) : r;
+  return out != n;
+}
+
+/// cmp.range: (x + k) op c, the sum private, as x in [a, b) mod 2^w: one
+/// bound (a = 0 or b = 0), else both, and for a wrapping range or; each
+/// bound narrowed as cmp.slice narrows it. Class cmp, cost-gated. A shared
+/// x + k is not rewritten: its other users keep it, and the bound must stay
+/// on the term they share (docs/design/Arena.md, "Comparisons with
+/// numerals", Sage2).
+bool cmpRangeBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                     const char *&label) {
+  (void)f;
+  (void)label;
+  NodeId t;
+  Op op;
+  mpz_class c, k;
+  if (!cmpWithNum(M, n, t, op, c))
+    return false;
+  if (M.opOf(t) != Op::BAdd || M.argsOf(t).size() != 2 || M.fanoutOf(t) != 1)
+    return false;
+  NodeId x = M.argsOf(t)[0], kn = M.argsOf(t)[1];
+  if (M.opOf(x) == Op::Num)
+    std::swap(x, kn);
+  if (M.opOf(x) == Op::Num || !M.numVal(kn, k))
+    return false;
+  // the class cmp reads x + k as k added to the base x from its bit 0: an
+  // extract (its compare reads through it) or another x' + k' (opened once)
+  // as x would make the step's atoms read two base terms
+  if (M.opOf(x) == Op::Extract ||
+      (M.opOf(x) == Op::BAdd && M.argsOf(x).size() == 2 &&
+       (M.opOf(M.argsOf(x)[0]) == Op::Num) !=
+           (M.opOf(M.argsOf(x)[1]) == Op::Num)))
+    return false;
+  const unsigned w = M.widthOf(t);
+  const mpz_class mod = pow2(w);
+  mpz_class start, len, shift;
+  cmpInterval(op, c, w, start, len, shift);
+  if (len == 0L || len == mod) {
+    out = M.mkBool(len != 0L);
+    return true;
+  }
+  // x + k + shift in [start, start + len)
+  const mpz_class a = modPow2(start - shift - k, w);
+  CmpBuild B{M, x, w};
+  out = B.range(a, len);
+  return out != n;
+}
+
 /// lin.sum (docs/design/Arena.md, "Linear sums"): a bvadd or bvsub as a
 /// canonical linear combination mod 2^w. The root's arguments are read
 /// through bvadd, bvsub and bvneg; a nested linear node is opened when it
@@ -1804,6 +2095,22 @@ RuleSet makeBvSliceDag() {
                .mk(11, Op::Ite, {N(1), N(8), N(10)})
                .mk(12, Op::Ite, {N(11), N(4), N(6)})
                .result(12));
+  // comparisons with numerals (docs/design/Arena.md, "Comparisons with
+  // numerals"): off unless the machine option cmp is on (sea-terms
+  // --rewrite-cmp, which also sets the cost cmpCost); cost-gated. cmp.range
+  // first: on a private x + k both propose, the policy takes the larger
+  // gain.
+  for (Op o : {Op::BUlt, Op::BUle, Op::BUgt, Op::BUge, Op::BSlt, Op::BSle,
+               Op::BSgt, Op::BSge}) {
+    T.builtin("cmp.range", o, "cmp", "cmp-range", cmpRangeBuiltin, {}, any,
+              true);
+    T.rs.rules.back().option = kCmpOption;
+    facts(Gate::CostGated, ArgPre::Any, "size", 1);
+    T.builtin("cmp.slice", o, "cmp", "cmp-slice", cmpSliceBuiltin, {}, any,
+              true);
+    T.rs.rules.back().option = kCmpOption;
+    facts(Gate::CostGated, ArgPre::Any, "size", 1);
+  }
   // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,
   // where the port takes the follow-ups that pay for a step rejected alone.
   // A first choice from the runs where the DAG-aware cost is above the

@@ -2152,7 +2152,10 @@ struct PlanNew {
   uint32_t rank(NodeId x) const { return M.rankOf(x); }
   uint64_t newCost(NodeId x) const {
     const PlanNode &p = M.planNode(x);
-    return cost(p.op, p.sort, unsigned(p.args.size()));
+    return cost(p.op, p.sort, unsigned(p.args.size()),
+                p.args.empty()         ? Sort()
+                : M.planned(p.args[0]) ? M.planNode(p.args[0]).sort
+                                       : M.arena().sort(p.args[0]));
   }
   int64_t newUses(NodeId) const { return 0; }
   DryAcc &order() { return acc; }
@@ -4020,7 +4023,7 @@ ConeCounters coneCounters(const Arena &A) {
   return c;
 }
 
-uint64_t adderShapeCost(Op op, Sort s, unsigned k) {
+uint64_t adderShapeCost(Op op, Sort s, unsigned k, Sort) {
   if (k == 0)
     return 0;
   const uint64_t w = s.isBv() ? s.width() : 1;
@@ -4029,6 +4032,32 @@ uint64_t adderShapeCost(Op op, Sort s, unsigned k) {
 
 uint64_t adderCost(const Arena &A, NodeId n) {
   return adderShapeCost(A.op(n), A.sort(n), A.arity(n));
+}
+
+uint64_t cmpShapeCost(Op op, Sort s, unsigned k, Sort arg) {
+  switch (op) {
+  case Op::BUlt:
+  case Op::BUle:
+  case Op::BUgt:
+  case Op::BUge:
+  case Op::BSlt:
+  case Op::BSle:
+  case Op::BSgt:
+  case Op::BSge:
+    if (k == 2 && arg.isBv())
+      return arg.width();
+    break;
+  case Op::Extract:
+    return 0;
+  default:
+    break;
+  }
+  return adderShapeCost(op, s, k);
+}
+
+uint64_t cmpCost(const Arena &A, NodeId n) {
+  const unsigned k = A.arity(n);
+  return cmpShapeCost(A.op(n), A.sort(n), k, k ? A.sort(A.arg(n, 0)) : Sort());
 }
 
 Potential potentialOf(const Arena &A, NodeCost cost) {

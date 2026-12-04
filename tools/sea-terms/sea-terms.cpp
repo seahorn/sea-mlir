@@ -148,6 +148,14 @@ static cl::opt<bool> rewriteIteChains(
              "on, --rewrite-ite-chains=false turns it off"),
     cl::init(true));
 
+static cl::opt<bool> rewriteCmp(
+    "rewrite-cmp",
+    cl::desc("With --rewrite=dag: the rules cmp.slice and cmp.range, "
+             "comparisons with numerals as slice tests and range splits, "
+             "gated by cmpCost (docs/design/Arena.md, \"Comparisons with "
+             "numerals\"); default off"),
+    cl::init(false));
+
 static cl::opt<std::string> arenaLog(
     "arena-log",
     cl::desc("With --rewrite: write <prefix>.log, .rules.json, .in.terms and "
@@ -281,6 +289,12 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   or not d, x, y) and its mirror, two inner ites over one arm pair -> one
   ite on a Boolean ite); cost-gated, a shared inner ite stays unless the
   step still pays.
+  --rewrite-cmp (with --rewrite=dag; off by default): the size rules also
+  rewrite a comparison with a numeral (cmp.slice: x <u 16 -> x[w-1:4] = 0,
+  a zero high slice and a narrow compare, the sign bit for x <s 0;
+  cmp.range: (x + k) <u c, x + k private, -> x in an interval, its bounds
+  narrowed alike); the gain is counted with cmpCost (a comparison costs
+  its operands' width); certified by the class cmp.
   The outputs below are of the rewritten query. --certify[=auto|lean|
   python|both]: check the certificate just written with utils/arena-
   certify.py of this build's source tree (lean: the Lean checker, with
@@ -502,6 +516,8 @@ int main(int argc, char **argv) {
   if (rootElimTrialSteps.getNumOccurrences() && rootElimEstimate != "trial")
     return fail("terms.usage",
                 "--root-elim-trial-steps needs --root-elim-estimate=trial");
+  if (rewriteCmp && policy != arena::rw::Policy::Dag)
+    return fail("terms.usage", "--rewrite-cmp needs --rewrite=dag");
   if (rewriteLinSums && policy != arena::rw::Policy::Dag)
     return fail("terms.usage", "--rewrite-lin-sums needs --rewrite=dag");
   if (rewriteIteChains.getNumOccurrences() && rewriteIteChains &&
@@ -602,6 +618,8 @@ int main(int argc, char **argv) {
       machineOpts.push_back("lin.sum");
     if (rewriteIteChains && policy == arena::rw::Policy::Dag)
       machineOpts.push_back("ite.chain");
+    if (rewriteCmp)
+      machineOpts.push_back("cmp");
     if (!arena::runArena(efac, root, r, logFiles, policy, false, {}, {},
                          machineOpts, rewriteRootElim ? &reOpts : nullptr))
       return fail("terms.write",
