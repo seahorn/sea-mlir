@@ -1,0 +1,16 @@
+// RUN: %python %S/../Inputs/shadow-havoc.py shared 8 > %t.shared.mlir
+// RUN: %python %S/../Inputs/shadow-havoc.py split 8 > %t.split.mlir
+// RUN: sea-vc %t.shared.mlir --lower --seam --dag-stats > %t.shared.out
+// RUN: sea-vc %t.split.mlir --lower --seam --dag-stats > %t.split.out
+// RUN: %python %S/../Inputs/stat-equal.py %t.shared.out %t.split.out -- vc.dag-size vc.ackermann-constraints result | FileCheck %s
+// Havocked metadata of 8 objects in one shadow memory (pair keys) costs
+// what one memory per object costs: each havoc array is read at keys of its
+// own object only, so the Ackermann constraints are the same-object pairs
+// (8: one per object), and the VC has the same size
+// (docs/design/ShadowMemories.md, section 5).
+// CHECK: vc.dag-size equal
+// CHECK: vc.ackermann-constraints equal 8
+// CHECK: result equal unsat
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -3041,6 +3041,18 @@ Interpreter::PeekedByte Interpreter::peekByte(Buffer &b, unsigned obj,
   if (b.cellWidth != 8 * b.units)
     return out;
   unsigned w = off.getBitWidth();
+  // a shadow memory's cells: (object, offset) keys with an offset of w + 1
+  // bits (shadowKey), any object, in bounds or not
+  if (b.abstract && b.shadow) {
+    APInt key = (APInt(w + 33, obj) << (w + 1)) | off.zext(w + 33);
+    bool dflt = false;
+    std::optional<CellValue> c = peekCell(b, key, dflt);
+    if (!c || c->ptr)
+      return out;
+    out.byte.value = c->bits.extractBitsAsZExtValue(8, 0);
+    out.byte.dflt = dflt;
+    return out;
+  }
   if (b.abstract) {
     const Object &o = objects[obj];
     if (obj == 0 || !o.alive || off.uge(o.size.zextOrTrunc(w)))

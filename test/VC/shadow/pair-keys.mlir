@@ -2,6 +2,7 @@
 // RUN: sea-vc %s --lower --seam --program=alias --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --lower --seam --place-slots=none --program=alias --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
 // RUN: sea-run %s --program=alias | FileCheck %s --check-prefix=RUN-FAIL
+// RUN: sea-vc %s --lower --seam --program=alias | FileCheck %s --check-prefix=OPAQUE
 // RUN: sea-vc %s --lower --program=carry --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --lower --place-slots=none --program=carry --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --lower --seam --place-slots=none --program=carry --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
@@ -25,6 +26,10 @@
 // UNSAT-NOT: seam.premises: assumed accesses={{[1-9]}}
 // UNSAT: result: unsat
 // RUN-FAIL: status: assert-failed
+// The key is no address made from an integer: the default pointer mode
+// stays opaque.
+// OPAQUE: vc.ptr-mode: opaque
+// OPAQUE: vc.int-to-ptr: 0
 
 // b + 8 is outside b; placement puts b 8 below a, so an address key of
 // (b, 8) would meet (a, 0). The pair keys keep them apart: (a, 0) holds 1.
