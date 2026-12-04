@@ -200,9 +200,12 @@ static DenseIntElementsAttr packFillData(DenseIntElementsAttr data,
   return DenseIntElementsAttr::get(t, words);
 }
 
-/// An exact byte memory (i8 cells, byte addresses): a candidate.
+/// An exact byte memory (i8 cells, byte addresses): a candidate. Not a
+/// shadow memory with pair keys (!sea.key): its keys are no addresses.
 static bool isByteMemory(Value v) {
   auto t = cast<MemType>(v.getType());
+  if (isa<KeyType>(t.getIndex()))
+    return false;
   bool byteAddr =
       isa<PtrType>(t.getIndex()) || cast<AddrType>(t.getIndex()).getUnit() == 8;
   return !t.isWordLayout() && t.getCell().getWidth() == 8 && byteAddr;

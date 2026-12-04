@@ -2,6 +2,9 @@
 // RUN: sea-vc %s --lower --seam --program=alias --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --lower --seam --place-slots=none --program=alias --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
 // RUN: sea-run %s --program=alias | FileCheck %s --check-prefix=RUN-FAIL
+// RUN: sea-vc %s --lower --seam --widen-memory=4 --program=alias --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
+// RUN: sea-vc %s --lower --widen-memory=8 --program=alias --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
+// RUN: sea-vc %s --lower --seam --program=havoc --replay-original 2>&1 | FileCheck %s --check-prefix=HAVOC
 // RUN: sea-vc %s --lower --seam --program=alias | FileCheck %s --check-prefix=OPAQUE
 // RUN: sea-vc %s --lower --program=carry --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --lower --place-slots=none --program=carry --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
@@ -116,6 +119,30 @@ sea.program @apart {
   %t = sea.load %S2[%ai] : !m -> i8
   %ok = sea.icmp eq, %t, %one : i8
   sea.assert %ok
+  sea.halt
+}
+
+// A havocked range of a pair-keyed memory: the model's havoc cells replay on
+// the input program by their (object, offset) keys.
+// HAVOC: replay.original: status=assert-failed {{.*}}match=yes {{.*}}unmapped=0
+// HAVOC: result: sat
+sea.program @havoc {
+  %c4 = sea.const 4 : i8
+  %z = sea.const 0 : i8
+  %one = sea.const 1 : i8
+  %a = sea.alloca %c4 align 1 [0] : i8 -> !sea.ptr<8>
+  %b = sea.alloca %c4 align 1 [1] : i8 -> !sea.ptr<8>
+  %n = sea.nondet "n" [2] : i8
+  %k = sea.nondet "k" [3] : i8
+  %j = sea.nondet "j" [6] : i8
+  %bj = sea.ptr.add %b, %j : !sea.ptr<8>, i8
+  %bk = sea.ptr.add %b, %k : !sea.ptr<8>, i8
+  %S0 = sea.mem.const %z shadow : !m8
+  %S1 = sea.store %S0[%a], %one inplace : !m8, i8
+  %S2 = sea.memhavoc %S1[%bj], %n [5] inplace : !m8
+  %t = sea.load %S2[%bk] : !m8 -> i8
+  %t7 = sea.icmp ne, %t, %c4 : i8
+  sea.assert %t7
   sea.halt
 }
 
