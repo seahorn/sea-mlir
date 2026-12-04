@@ -43,6 +43,16 @@
   programs.
 
 ### Changes
+- `sea-vc` prints `vc.goal-constant: true cause=folded|no-assert` (jsonl:
+  a `stat` record with `cause`; `BRUNCH_STAT vc.goal-constant true`,
+  `vc.goal-constant-cause`) when the safety goal was decided before the
+  solver: every assertion true as encoded (`folded`: by the lowering's
+  folds, which may use the program's facts, or by identity such as
+  `x == x`), or none reachable (`no-assert`: vacuity), with `--lower` or
+  without. The verdict and the exit status
+  are unchanged. Under `--reach-keep-sites` the marker of a check that
+  folded to true has `cond=true`, as the reference said
+  (docs/reference/output-formats.md).
 - `sea-print-wto` is removed; `sea-dump-loops` replaces it: `sea-opt
   --sea-dump-loops=format=wto` prints the same `wto.*` lines on stderr,
   `--sea-dump-loops="format=wto edges=true"` the edge lines too (the old

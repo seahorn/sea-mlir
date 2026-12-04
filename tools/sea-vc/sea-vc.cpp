@@ -3882,6 +3882,21 @@ OUTPUT (stdout, `key: value` lines):
   vc.statically-safe: no reachable sea.halt ...   (no path reaches the
                                   assertion: it cannot fail; the solver
                                   still answers, unsat)
+  vc.goal-constant: true cause=folded|no-assert
+                                  (the safety goal was decided before the
+                                  solver (folds or no reachable assertion),
+                                  not by it: folded = every assertion true
+                                  as encoded (the lowering's folds, which
+                                  may use the program's facts, or x = x);
+                                  no-assert = none in a block a path
+                                  reaches (vacuity, vc.statically-safe);
+                                  no claim either way that the
+                                  answer is the intended one; status
+                                  unchanged; not under --reach; match the
+                                  key at line start (the cut query's is
+                                  unroll-cuts.vc.goal-constant);
+                                  BRUNCH_STAT vc.goal-constant true,
+                                  vc.goal-constant-cause <c>)
   vc.ptr-companion: loads=<n> stores=<n> copies=<n> fresh=<n>
                                   (--ptr-companion: split pointer loads read
                                   through the companion, pointer stores /
@@ -5092,8 +5107,11 @@ of=sea.assert.fail site=<k>) in a block of its own, reached iff an
 execution reaches the assert with its condition false
 (sea-split-assert-failures; for a merged assert, sea-merge-asserts'
 landing block). A check of the
-constant true (canonicalize erases it) also has cond=true [next=<k>]: k
-is the site of the next target in its block, reached iff it is.
+constant true also has cond=true [next=<k>]: k is the site of the next
+target in its block, reached iff it is. Canonicalize (--lower) erases
+such a check; with --reach-keep-sites its marker (op=sea.print
+of=<op>) has cond=true (an input assert that folded to true); markers of
+jobs that drop the asserts (--check-inb, ...) have none.
   reach.config: kind=checks|blocks solver=incremental|separate rlimit=<n>
                 splits=<n> model-runs=0|1 order=program|deepest
                 [query=0] [corpus=<n> fuzz=<n>]
@@ -5487,7 +5505,9 @@ seam.premises-conditions, the assume.* lines split the same way
 (assume.a-sep-seam, assume.a-sep-drop-fresh-memhavoc,
 assume.memset-bound-count / -bound, assume.symbolic-size-bound-allocs /
 -room, assume.unroll-bound-cuts / -bound, assume.addr0-is-null vc with
-assume.addr0-is-null-null-uses), with --ack-relax vc.ack-relax-stop /
+assume.addr0-is-null-null-uses), vc.goal-constant true with
+vc.goal-constant-cause folded|no-assert (decided before the solver),
+with --ack-relax vc.ack-relax-stop /
 -rounds / -kept / -conflicts,
 and with --seam-stats every seam.* counter and time (also vc.*-time). With
 --smt2 they go to stderr with the other statistics. Existing output unchanged.
@@ -5497,7 +5517,9 @@ or premise-false: a firing whose SeaM premise is false on every execution
 (a provenance the rules got wrong, an access out of its object, which the
 A-INB job --check-inb finds, or a firing on a dead path); the verdict is
 not to be trusted (takes precedence over 0, 2, 3, 4; not
-over 1). 0 unsat, or sat confirmed by replay (the replayed run fails an
+over 1). 0 unsat (with vc.goal-constant: true, decided before the
+solver (folds or no reachable assertion), not by it), or
+sat confirmed by replay (the replayed run fails an
 assertion; with --ptr-companion=check, whose property is A-PTRINT and not
 the assertions, a split pointer load fails its guard: seam.ptrint-violated
 or seam.ptrint-unstored, whatever the run's status); 1 error (bad input, form,
@@ -8025,6 +8047,15 @@ int main(int argc, char **argv) {
         e = sem.simplify(e);
     }
     lap("simplify-sides");
+    // the safety goal is decided before the solver (vc.goal-constant):
+    // no guarantee is left (cause no-assert: no assert in a block a path
+    // reaches), or each one is true by identity as encoded, after
+    // --simplify when on (cause folded: the lowering's folds, which may
+    // use the program's facts, or an identity such as x == x). The solver
+    // then decides nothing; whether the answer is the intended claim is
+    // the user's to check. Not under --reach, whose queries are about the
+    // targets.
+    const char *goalConstant = reach ? nullptr : sea::goalConstantCause(ctx);
     // the memory values may hold store-maps, which no solver knows: the
     // query goes through the boundary (StoreMap.hh)
     expr::Expr query = reach ? sea::mkReachQuery(ctx) : sea::mkQuery(ctx);
@@ -8251,6 +8282,11 @@ int main(int argc, char **argv) {
         r.line("vc.sink-assumes").value(sunkAssumes);
       r.append(lowerStats);
       foldLines(r);
+      if (goalConstant)
+        r.line("vc.goal-constant")
+            .value("true")
+            .kv("cause", goalConstant)
+            .brunch(Brunch::Parts);
       companionLines(r);
       if (vcgen.joinCases())
         vcgen.joinCases()->report(r);

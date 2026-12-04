@@ -49,8 +49,9 @@
 // reach-site marker (sea.print, op=sea.print of=<op>), a target; the
 // lowering is otherwise the normal one.
 // RUN: sea-vc %t/true.mlir --lower --reach --reach-keep-sites 2>/dev/null | FileCheck %s --check-prefix=KEEP
-// KEEP: reach: t.c:2:1 reachable op=sea.print {{.*}} site=0 of=sea.assume
-// KEEP: reach: t.c:5:1 reachable op=sea.print {{.*}} site=2 of=sea.assume
+// It stands for a check of true: cond=true, and the next target's site.
+// KEEP: reach: t.c:2:1 reachable op=sea.print {{.*}} site=0 of=sea.assume cond=true next=1
+// KEEP: reach: t.c:5:1 reachable op=sea.print {{.*}} site=2 of=sea.assume cond=true next=3
 // RUN: sea-vc %t/true.mlir --lower --reach 2>/dev/null | FileCheck %s --check-prefix=NOKEEP
 // NOKEEP-NOT: op=sea.print
 // NOKEEP: reach.summary: targets=2

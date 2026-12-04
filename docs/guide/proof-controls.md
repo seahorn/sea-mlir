@@ -16,6 +16,14 @@ the same harness. Their expected answers test the proof, not the code.
 - An `unsat` holds under the assumptions the run reports, such as
   `assume.a-sep: seam=<n>` and `seam.premises: assumed`, and any
   `seam.out-of-object:` line.
+- An `unsat` with `vc.goal-constant: true` was decided before the
+  solver, not by it. With `cause=folded` every assertion is true as
+  encoded: the lowering's folds decided it, which may use the program's
+  facts (an assume that bounds a value, a load of a stored value), or it
+  is true by identity (a value compared with itself). Check that the claim
+  is the intended one. With `cause=no-assert` no assertion is reachable:
+  the proof is vacuous (`vc.statically-safe`). Match the key at the start
+  of a line: the cut query's line is `unroll-cuts.vc.goal-constant`.
 - `unknown`, a timeout or a memory-limit stop never counts, for a proof or
   for a control.
 
