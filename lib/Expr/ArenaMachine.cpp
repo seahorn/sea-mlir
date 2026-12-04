@@ -3788,9 +3788,9 @@ void Rewriter::run() {
   m_fanChanged.clear();
   m_staleEvents.clear();
   m_sched.start(m_A);
-  m_mixedCosts = std::any_of(
-      m_rules.rules.begin(), m_rules.rules.end(),
-      [&](const RuleDef &r) { return r.cost && r.cost != m_cost; });
+  m_mixedCosts =
+      std::any_of(m_rules.rules.begin(), m_rules.rules.end(),
+                  [&](const RuleDef &r) { return r.cost && r.cost != m_cost; });
   for (;;) {
     for (NodeId n = m_sched.next(m_A); n.valid(); n = m_sched.next(m_A)) {
       if (!m_A.alive(n))

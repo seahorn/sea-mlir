@@ -1131,11 +1131,12 @@ void plantedGreedyPolicy() {
 }
 
 /// per-rule costs (docs/design/Arena.md, "Per-rule costs"): x <u 16 and
-/// x <u 19 (cmp.slice; the second makes a narrow compare), (y + 4) <u 28 on a private sum (a cmp.range), and the low
-/// half of a shared concat of eight bytes (bv.extract.concat: gain 0 under
-/// adderCost, -32 under cmpCost, where an extract is free). Option cmp on
-/// or off, the run's cost \p cost; check mode (each step recounted under
-/// its rule's cost, the termination premise checked).
+/// x <u 19 (cmp.slice; the second makes a narrow compare), (y + 4) <u 28 on a
+/// private sum (a cmp.range), and the low half of a shared concat of eight
+/// bytes (bv.extract.concat: gain 0 under adderCost, -32 under cmpCost, where
+/// an extract is free). Option cmp on or off, the run's cost \p cost; check
+/// mode (each step recounted under its rule's cost, the termination premise
+/// checked).
 rw::RewriteStats runRuleCost(bool cmp, rw::NodeCost cost) {
   Arena A;
   A.setParanoid(true);
