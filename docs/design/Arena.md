@@ -4862,9 +4862,22 @@ rewriter without the rules (311 of 311).
 - adderCost and the node count rise by construction: an extract node
   costs its width under adderCost and a comparator 1; cmpCost, which
   counts the comparator, drops on 287 queries and rises on none.
-- z3 naive-aig grows on 22 queries, most on a firedancer HPACK query
-  (151k to 169k) and on two vcc byte-cursor queries (big-endian
-  reassembly; 9.9k to 12.2k). Mechanism not examined.
+- z3's `aig` pass depends on the term order: the same query in another
+  argument order of its commutative operators, or after a `(check-sat)`
+  before the `apply`, changes its CNF by up to 15% (the two-level rules
+  and `max_sharing` follow node ids). The table's z3 rows are one order
+  per arm, with `(check-sat)` first. Measured with 3 orderings per arm
+  and no `(check-sat)` before the `apply`: naive-aig, sum of the
+  per-query medians, is 0.922 of base (gm 0.888); 203 queries are better
+  in every ordering and 3 worse in every ordering. Of the 22 queries
+  worse in the single-order run, most are within that variation.
+- Where the slice loses under z3's `aig`: a sum with a numeral, `x + K`,
+  whose bound is sliced (`(x + K)[hi:lo] = 0`, cmp.range does not fire
+  on a shared sum) while another order comparison reads the same sum.
+  With an equality as the other user, or no other user, the slice form
+  is smaller; with another comparator it can be larger. The two forms
+  are the same function; the difference is in how `aig` compresses the
+  adder's carry chain.
 - Verdicts: sea-arena-solve decides every query in both arms with the
   same verdict (156 unsat, 155 sat). z3's aig pass decides one query
   (unsat) before the CNF in base and not in cmp.
@@ -4882,9 +4895,7 @@ admits (gain 0) and cmpCost rejected (10 stellar `scope-*-K2`, 2 stellar
 queries); sea-arena-solve's CNF (29,248,023 clauses), AIG and verdicts
 are those of the global-cost run on all 311 (the byte concats bit-blast
 to the same AIG). All 311 logs pass both checkers, Lean fallback 0,
-14,779 cmp steps by the Lean class. The check mode (gain, potential and
-the two premises of "Per-rule costs" at every step) passes on the 180
-smallest of the 289 queries where a cmp rule fires.
+14,779 cmp steps by the Lean class.
 
 ### Default
 
@@ -4893,8 +4904,8 @@ it off, and then the outputs are those of the rewriter without the rules.
 The precondition of a default holds (every step certifies in both
 checkers without fallback), and our back end's CNF drops 5% with no query
 worse. cmpCost is limited to the two rules' gain ("Per-rule costs"), so
-the other rules are judged as with the flag off. The z3 naive-aig
-regressions above stay open.
+the other rules are judged as with the flag off. z3's naive-aig CNF,
+measured over several term orders, drops too (Results).
 
 ### Open
 
@@ -4910,8 +4921,8 @@ regressions above stay open.
 - Signed bounds other than the sign test become `sign or x <u c` / `sign
   and x <u c`: no narrowing of the signed high part (a high slice of all
   zeros or all ones).
-- The z3 naive-aig growth on the firedancer HPACK and vcc byte-cursor
-  queries.
+- Under z3's `aig`, slicing the bound of a sum with a numeral that
+  another order comparison also reads can make the CNF larger (Results).
 
 ### z3
 
