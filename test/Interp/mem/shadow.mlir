@@ -1,6 +1,7 @@
 // RUN: sea-run %s --program=outside --input=1=10 | FileCheck %s --check-prefix=OUT
 // RUN: sea-run %s --program=keys | FileCheck %s --check-prefix=KEYS
 // RUN: not sea-run %s --program=wrap 2>&1 | FileCheck %s --check-prefix=WRAP
+// RUN: sea-run %s --program=loop | FileCheck %s --check-prefix=LOOP
 // A shadow access (a memory started at `sea.mem.const ... shadow`) is no
 // program access (docs/design/ShadowMemories.md): no bounds, null or
 // liveness check. Keys are (object, offset), as for any abstract memory;
@@ -74,6 +75,31 @@ sea.program @wrap {
   %q = sea.ptr.add %p, %c255 : !sea.ptr<8>, i8
   %S0 = sea.mem.const %z shadow : !m8
   %t = sea.load %S0[%q] : !m8 -> i16
+  sea.halt
+}
+
+// The count is per executed access: one store outside its object, run
+// three times.
+// LOOP: status: halted
+// LOOP: interp.shadow-outside: 3
+sea.program @loop {
+  %c4 = sea.const 4 : i64
+  %c8 = sea.const 8 : i64
+  %c0 = sea.const 0 : i64
+  %c1 = sea.const 1 : i64
+  %c3 = sea.const 3 : i64
+  %z = sea.const 0 : i8
+  %v = sea.const 1 : i8
+  %p = sea.alloca %c4 align 1 [0] : i64 -> !sea.ptr<64>
+  %q = sea.ptr.add %p, %c8 : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m
+  sea.br ^h(%c0, %S0 : i64, !m)
+^h(%i: i64, %S: !m):
+  %S1 = sea.store %S[%q], %v inplace : !m, i8
+  %i1 = sea.add %i, %c1 : i64
+  %d = sea.icmp ult, %i1, %c3 : i64
+  sea.cond_br %d, ^h(%i1, %S1 : i64, !m), ^e
+^e:
   sea.halt
 }
 

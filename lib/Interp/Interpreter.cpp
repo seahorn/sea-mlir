@@ -894,7 +894,8 @@ private:
   /// RunResult::shadowOutside); a cell past offset 2^w - 1 stops the run
   /// (its meaning is not decided yet).
   FailureOr<APInt> shadowKey(Value idx, uint64_t k, std::string &error);
-  /// The op whose shadow access was last counted outside its object.
+  /// The op whose shadow access was counted outside its object in this
+  /// execution of it (reset per executed memory op).
   Operation *shadowOutsideOp = nullptr;
   /// The memory op being executed (execMem).
   Operation *memOp = nullptr;
@@ -1555,6 +1556,7 @@ FailureOr<Buffer *> Interpreter::consume(Value from, Value to,
 
 LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
   memOp = &op;
+  shadowOutsideOp = nullptr; // one count per executed access
   if (isa<MemNondetOp, MemConstOp>(op)) {
     auto memTy = cast<MemType>(op.getResult(0).getType());
     auto b = std::make_shared<Buffer>();
