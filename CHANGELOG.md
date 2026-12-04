@@ -53,6 +53,11 @@
   are unchanged. Under `--reach-keep-sites` the marker of a check that
   folded to true has `cond=true`, as the reference said
   (docs/reference/output-formats.md).
+- `--unroll-check-cuts`: the diagnostics of the cut query's job carry the
+  prefix of its other lines, `[unroll-cuts.<kind>]` (e.g.
+  `unroll-cuts.merge-asserts.no-assertions` when the lowering decides
+  every cut), and its `vc.goal-constant` line is relayed as
+  `unroll-cuts.vc.goal-constant`; they read as the main query's before.
 - `sea-print-wto` is removed; `sea-dump-loops` replaces it: `sea-opt
   --sea-dump-loops=format=wto` prints the same `wto.*` lines on stderr,
   `--sea-dump-loops="format=wto edges=true"` the edge lines too (the old

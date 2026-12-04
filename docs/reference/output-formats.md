@@ -5,8 +5,10 @@
 `sea-vc` and `sea-run` print `key: value [k=v ...]` lines on stdout, one
 fact per line, in a stable order. Diagnostics go to stderr as
 `Warning: <message> [kind]` and `Error: <message> [kind]`, where `kind` is
-a short stable tag. With `--smt2`, the query goes to stdout and the
-statistics to stderr.
+a short stable tag. The diagnostics of a job that sea-vc runs and relays
+(the cut query of `--unroll-check-cuts`) carry the job's prefix,
+`[unroll-cuts.<kind>]`, so that they are not taken for the run's own. With
+`--smt2`, the query goes to stdout and the statistics to stderr.
 
 The main lines of `sea-vc`:
 
@@ -64,7 +66,7 @@ The main lines of `sea-vc`:
 | `summary-cex: unconfirmed loops=` | a confirmed `sat` of a program `sea-summarize-loops` made (`loops=` summarized loops): not a run of the original program, since it reads fresh values at context `[*]` or fails a summary obligation (the failing assert's `name=sea.summary.init\|step\|exit`); then `result: unknown`, exit status 10 |
 | `unroll: bound= copies= cuts= loops= [at=]` | `--unroll=k`: sea-unroll's bound (of loops without their own), the block copies, cut blocks and loops; `at=<head>:<k>,...` the per-loop bounds (`--unroll-at`, `--unroll-bounds`; [the loops file](loops-file.md)), only when there are any |
 | `assume.unroll-bound: cuts= bound= [at=]` | `--unroll=k` left cuts: the answer holds only for executions in which every loop head runs at most its bound per context (`bound`, or the loop's own in `at=<head>:<k>,...`, only when some loop has one); discharged by `--unroll-check-cuts`, which then does not print it |
-| `unroll-cuts.<line>` | `--unroll-check-cuts` (not with `--reach`, whose ledger is the run's own): a ledger line of the cut query's job (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`, `seam.inb-violation*`, `premise.failed`) or a line that explains its failure status (`seam-check*`, `narrow-check*`, `budget*`), relayed with this prefix, those of the last round only (the round whose answer ends the check; when every cut is reached, the last sat round) (jsonl: a `stat` record, key `unroll-cuts.<key>`); the cut check's answer rests on them |
+| `unroll-cuts.<line>` | `--unroll-check-cuts` (not with `--reach`, whose ledger is the run's own): a ledger line of the cut query's job (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`, `seam.inb-violation*`, `premise.failed`, and `vc.goal-constant`: the lowering erased every cut, so none is reachable) or a line that explains its failure status (`seam-check*`, `narrow-check*`, `budget*`), relayed with this prefix, those of the last round only (the round whose answer ends the check; when every cut is reached, the last sat round) (jsonl: a `stat` record, key `unroll-cuts.<key>`); the cut check's answer rests on them |
 | `replay: <status>` | the interpreter's status on the model's inputs, normally `assert-failed` |
 | `replay: assert-at: <where>` | where the failing condition is computed ([below](#where-a-counterexample-fails)) |
 | `at: <MLIR location>` | the whole MLIR location of the op that ended the replay |

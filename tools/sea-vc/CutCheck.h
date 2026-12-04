@@ -74,6 +74,7 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
   static const llvm::StringSet<> dropped = {
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
       "unroll-check-cuts", "x-cut-query-arg", "x-cut-query-from-round",
+      "x-diag-kind-prefix",
       // --check-inb: the cut query is made of its instrumented program
       // and runs as a safety job (Unroll.md, "Composition with a job")
       "check-inb", "check-inb-dir", "check-inb-static", "check-inb-keep",
@@ -130,13 +131,14 @@ struct Job {
 /// A line of the job's output that its answer rests on (rules.md, the
 /// assumptions to report with a verdict): the assumption ledger
 /// (`assume.*`), SeaM's premises (`seam.premises`, `seam.out-of-object*`,
-/// `seam.ptrint*`, `seam.inb-violation*`) and a failed premise assert
-/// (`premise.failed`); and the lines that explain a failure status of the
+/// `seam.ptrint*`, `seam.inb-violation*`), a failed premise assert
+/// (`premise.failed`) and a constant goal (`vc.goal-constant`: the lowering
+/// erased every cut); and the lines that explain a failure status of the
 /// job (`seam-check*`: 5, `narrow-check*`: 7, `budget*`: 8). The key is
 /// the record's `key`, else its text's.
 inline bool isLedgerKey(llvm::StringRef key) {
   return key.starts_with("assume.") || key == "seam.premises" ||
-         key.starts_with("seam.out-of-object") ||
+         key == "vc.goal-constant" || key.starts_with("seam.out-of-object") ||
          key.starts_with("seam.ptrint") ||
          key.starts_with("seam.inb-violation") || key == "premise.failed" ||
          key.starts_with("seam-check") || key.starts_with("narrow-check") ||
@@ -192,6 +194,9 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
   if (n >= job.lateFrom)
     argv.insert(argv.end(), job.lateArgs.begin(), job.lateArgs.end());
   argv.push_back("--format=jsonl");
+  // its diagnostics are relayed: `[unroll-cuts.<kind>]`, not to be taken
+  // for the run's own (a fold of the cut query is not one of the query)
+  argv.push_back(("--x-diag-kind-prefix=" + kRelayPrefix).str());
   std::vector<llvm::StringRef> refs(argv.begin(), argv.end());
   std::optional<llvm::StringRef> redirects[] = {std::nullopt, jsonl.str(),
                                                 err.str()};

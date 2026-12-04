@@ -183,6 +183,12 @@ static cl::list<std::string> cutQueryArgs(
              "--unroll-check-cuts only (repeatable), e.g. a planted failure "
              "there"));
 
+static cl::opt<std::string> diagKindPrefix(
+    "x-diag-kind-prefix", cl::Hidden,
+    cl::desc("Internal: print every diagnostic kind with this prefix "
+             "(`[<prefix><kind>]`); --unroll-check-cuts gives its cut "
+             "query's job `unroll-cuts.`, whose diagnostics it relays"));
+
 static cl::opt<unsigned> cutQueryFromRound(
     "x-cut-query-from-round", cl::Hidden,
     cl::desc("Test only: --x-cut-query-arg applies from this round of the "
@@ -2724,9 +2730,10 @@ INPUT FORM (checked; anything else is an error, never approximated):
   the last round's ledger lines (when every cut is reached, the last sat
   round's) (assume.*,
   seam.premises, seam.out-of-object*, seam.ptrint*, seam.inb-violation*,
-  premise.failed) and the lines that explain a failure status of the job
-  (seam-check*, narrow-check*, budget*), with the prefix unroll-cuts.
-  (the answer rests on them). With a job, the cut check asks whether an
+  premise.failed, vc.goal-constant) and the lines that explain a failure
+  status of the job (seam-check*, narrow-check*, budget*), with the prefix
+  unroll-cuts. (the answer rests on them); the job's diagnostics (stderr)
+  are relayed with kinds [unroll-cuts.<kind>]. With a job, the cut check asks whether an
   execution the job considers reaches a cut: --check-inb: the cut query
   is made of the instrumented program (bounds checks assumed, the
   program's asserts dropped as the job drops them) and runs after an
@@ -5939,6 +5946,8 @@ int main(int argc, char **argv) {
   sea::setVersionPrinter("sea-vc", printSolverVersions);
   cl::ParseCommandLineOptions(args.size(), args.data(),
                               "Verify a sea program with a VC\n");
+  if (!diagKindPrefix.empty())
+    sea::diag::setKindPrefix(diagKindPrefix);
   for (const std::string &kv :
        llvm::concat<std::string>(yicesParams, yicesConfig)) {
     auto [k, v] = StringRef(kv).split('=');
