@@ -4,6 +4,8 @@
 // RUN: sea-run %s --program=loop | FileCheck %s --check-prefix=LOOP
 // RUN: sea-run %s --program=print --input=1=0 | FileCheck %s --check-prefix=PRINT
 // RUN: sea-vc %s --program=print --lower --seam | FileCheck %s --check-prefix=PRINT
+// RUN: sea-run %s --program=weakprint --input=1=0 | FileCheck %s --check-prefix=PRINT
+// RUN: sea-vc %s --program=weakprint --lower --seam | FileCheck %s --check-prefix=PRINT
 // A shadow access (a memory started at `sea.mem.const ... shadow`) is no
 // program access (docs/design/ShadowMemories.md): no bounds, null or
 // liveness check. Keys are (object, offset), as for any abstract memory;
@@ -129,6 +131,26 @@ sea.program @print {
   %S0 = sea.mem.const %z shadow : !m
   %S1 = sea.store %S0[%q], %five inplace : !m, i8
   sea.print.mem "tags" %S1[%p] : !m -> i8 {count = 2}
+  %t = sea.load %S1[%p] : !m -> i8
+  %ok = sea.icmp eq, %t, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// A weak print (names) of a shadow memory with pair keys in the lowered
+// program: the named address's object gives the key.
+sea.program @weakprint {
+  %c8 = sea.const 8 : i64
+  %z = sea.const 0 : i8
+  %five = sea.const 5 : i8
+  %p = sea.alloca %c8 align 1 [0] : i64 -> !sea.ptr<64> loc("p")
+  %x = sea.nondet "x" [1] : i64
+  %r = sea.icmp ult, %x, %c8 : i64
+  sea.assume %r
+  %q = sea.ptr.add %p, %x : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m loc("tags")
+  %S1 = sea.store %S0[%q], %five inplace : !m, i8 loc("tags")
+  sea.print.mem "tags" = "tags"["p"] : i8 {count = 2}
   %t = sea.load %S1[%p] : !m -> i8
   %ok = sea.icmp eq, %t, %z : i8
   sea.assert %ok

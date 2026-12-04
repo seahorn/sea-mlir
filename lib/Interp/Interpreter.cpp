@@ -3179,9 +3179,28 @@ void Interpreter::execPrintMem(PrintMemOp op) {
     return "[0x" + llvm::toString(start, 16, false) + "..0x" +
            llvm::toString(start + len, 16, false) + "]";
   };
+  // a pair-keyed shadow memory (sea-lower-shadow) named by a weak print
+  // with an address: its cells are concat(object base, offset), the object
+  // from the address's provenance (docs/design/ShadowMemories.md)
+  APInt peekStart = start;
+  if (auto kt = dyn_cast<KeyType>(cast<MemType>(mem.getType()).getIndex());
+      kt && !isa<KeyType>(addr.getType())) {
+    if (!p || !objects[p->obj].base) {
+      emitLine(tag,
+               tag + " = <no object for a shadow key: the address has "
+                     "no provenance>",
+               {}, op, {{"error", out::jstr("shadow-key")}});
+      return;
+    }
+    unsigned kw = 2 * kt.getWidth() + 1;
+    APInt base = objects[p->obj].base->zextOrTrunc(w);
+    peekStart =
+        (base.zext(kw) << (kt.getWidth() + 1)) | (start - base).zext(kw);
+  }
+  unsigned pw = peekStart.getBitWidth();
   SmallVector<PeekedByte> bytes;
   for (uint64_t i = 0; i < count * elemBytes; ++i)
-    bytes.push_back(peekByte(buf, obj, start + APInt(w, i)));
+    bytes.push_back(peekByte(buf, obj, peekStart + APInt(pw, i)));
 
   if (op.getFmt() && *op.getFmt() == "hexdump") {
     SmallVector<DumpByte> dump;
