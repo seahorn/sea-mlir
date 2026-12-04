@@ -85,7 +85,9 @@
 //     zero-length (constant length 0: no check), and null-noop (when not
 //     0: the memhavoc checks, of a pointer that may be null, that pass
 //     for the null pointer itself under memhavoc-null-noop; the job's
-//     result rests on that decision).
+//     result rests on that decision), and shadow-room (when not 0: the
+//     shadow accesses checked because their VC address keys rest on
+//     A-SHADOW-ROOM; the job's unsat discharges it).
 //
 //===----------------------------------------------------------------------===//
 
@@ -93,8 +95,8 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
-
 #include "sea/Transforms/Passes.h"
+
 #include "llvm/ADT/DenseSet.h"
 
 #include "mlir/IR/Builders.h"
@@ -385,6 +387,17 @@ void CheckInbPass::runOnOperation() {
                        b.getNamedAttr("static", i64(discharged)),
                        b.getNamedAttr("zero-length", i64(zeroLength)),
                    }));
+  // the shadow accesses whose address keys rest on A-SHADOW-ROOM, all
+  // checked above: the job lists a-shadow-room among its discharges
+  if (!room.empty())
+    program->setAttr(
+        kCheckInbStatsAttr, DictionaryAttr::get(ctx, [&] {
+          SmallVector<NamedAttribute> a(
+              program->getAttrOfType<DictionaryAttr>(kCheckInbStatsAttr)
+                  .getValue());
+          a.push_back(b.getNamedAttr("shadow-room", i64(room.size())));
+          return a;
+        }()));
   if (nullNoopChecks)
     program->setAttr(
         kCheckInbStatsAttr, DictionaryAttr::get(ctx, [&] {

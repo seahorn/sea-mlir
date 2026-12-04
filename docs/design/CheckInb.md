@@ -237,7 +237,7 @@ ignores fields it does not know and checks `format` and `version`.
 | `args` | the job's command line, without the binary |
 | `counters` | `{checks, static, left, zero_length}`, as on the `check-inb:` line, and `{folded, parts, trivial}`, as on `check-inb.split:` |
 | `parts` | one object per part that needs a solver, in order (a trivial part, whose assert folded to true, is counted, not listed) |
-| `discharge` | the job-level inputs of `check-inb.discharges` (below): `pointer_width`; `largest_object` (decimal string, units: the largest placed object, null aside); `nowrap_implied` (`largest_object` < 2^(pointer_width-1)); `null_noop` (checks that pass for memhavoc(null), plus memhavocs the lowering guarded or dropped for it); `under` (the job's own contributions to `under=`, sorted: `addr0-is-null`, `memhavoc-null-noop` when `null_noop` > 0, `ptrint-provenance` when `--ptr-int-idiom` rewrote any idiom, `symbolic-size-bound`, `ptr-meta-intact` when a check or the program's own query read a loaded pointer's metadata without the address check, `ptr-int-copy-inb` when a check compared the address and the program has an integer load from a pointer-holding memory and an integer write into one or a pointer store or memmove that may cover part of a stored pointer, the job's `*-assume` warning kinds) |
+| `discharge` | the job-level inputs of `check-inb.discharges` (below): `pointer_width`; `largest_object` (decimal string, units: the largest placed object, null aside); `nowrap_implied` (`largest_object` < 2^(pointer_width-1)); `null_noop` (checks that pass for memhavoc(null), plus memhavocs the lowering guarded or dropped for it); `shadow_room` (the shadow accesses checked because their VC address keys rest on A-SHADOW-ROOM, docs/design/ShadowMemories.md); `under` (the job's own contributions to `under=`, sorted: `addr0-is-null`, `memhavoc-null-noop` when `null_noop` > 0, `ptrint-provenance` when `--ptr-int-idiom` rewrote any idiom, `symbolic-size-bound`, `ptr-meta-intact` when a check or the program's own query read a loaded pointer's metadata without the address check, `ptr-int-copy-inb` when a check compared the address and the program has an integer load from a pointer-holding memory and an integer write into one or a pointer store or memmove that may cover part of a stored pointer, the job's `*-assume` warning kinds) |
 
 Each part:
 
@@ -262,7 +262,10 @@ the parts' outputs:
 - premises: if every listed part's `result` is `unsat` and it exited
   with status 0 (no part listed: vacuously), `a-inb a-sep a-null`, plus
   ` a-nowrap` when
-  `discharge.nowrap_implied`; otherwise `none`;
+  `discharge.nowrap_implied`, then ` a-shadow-room` when
+  `discharge.shadow_room` (the shadow accesses sea-check-inb checked for
+  A-SHADOW-ROOM, docs/design/ShadowMemories.md) is above 0; otherwise
+  `none`;
 - under: the union of `discharge.under`; over the parts, the names
   `<n>` of their `assume.<n>` stat records in effect (some field other
   than `kind`, `key`, `text` is a nonzero number or a nonempty string

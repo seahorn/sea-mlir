@@ -3131,6 +3131,9 @@ TYPICAL:
                                  #   by object identity, never by a premise:
                                  #   their accesses are not counted in
                                  #   seam.premises (seam.rule.shadow.access),
+                                 #   except accesses that rest on
+                                 #   A-SHADOW-ROOM (assume.a-shadow-room),
+                                 #   which are counted,
                                  #   two different bases at offset 0 are
                                  #   different cells (shadow.distinct-base,
                                  #   premise LAYOUT: the obj.k = <address>
@@ -4338,7 +4341,7 @@ OUTPUT (stdout, `key: value` lines):
   check-inb.parts: total= unsat= sat= unknown= other= skipped= premise=
                   median-time= max-time= solve-time= time=
   check-inb.part-diags: none | <kind>=<parts> ...
-  check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none
+  check-inb.discharges: a-inb a-sep a-null [a-nowrap] [a-shadow-room] | none
                   under=<name>,... | none   (the premises an unsat
                                   discharges; under= the assumptions the
                                   result rests on; docs/design/CheckInb.md)
@@ -7855,7 +7858,14 @@ int main(int argc, char **argv) {
             ", not at the failing assertion " + locText(lowLoc) +
             ": the lowering changed what the program does (a bug in a pass, "
             "or a program whose behavior depends on where placement puts "
-            "its objects, such as a pointer compare across objects)");
+            "its objects, such as a pointer compare across objects" +
+            (shadowRoom
+                 ? "; or a shadow access out of its object: the VC "
+                   "rests on A-SHADOW-ROOM (assume.a-shadow-room: "
+                   "accesses=" +
+                       llvm::Twine(shadowRoom) + "), which --check-inb checks"
+                 : llvm::Twine("")) +
+            ")");
     return 6;
   };
   CompanionMode companionMode = ptrCompanion;

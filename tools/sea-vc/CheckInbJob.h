@@ -494,6 +494,8 @@ struct ProgramFacts {
   /// sea-check-inb's counters (kCheckInbStatsAttr), the memhavocs the
   /// lowering guarded or dropped as no-ops on null added to null-noop
   uint64_t checks = 0, staticN = 0, left = 0, zero = 0, nullNoop = 0;
+  /// the shadow accesses checked for A-SHADOW-ROOM (shadow-room)
+  uint64_t shadowRoom = 0;
   /// the pointer width (the narrowest one, if several)
   unsigned ptrWidth = 64;
   /// the largest placed object (A-NOWRAP)
@@ -532,6 +534,7 @@ inline ProgramFacts readCheckInbFacts(ProgramOp program) {
     f.left = get("left");
     f.zero = get("zero-length");
     f.nullNoop = get("null-noop");
+    f.shadowRoom = get("shadow-room");
   }
   return f;
 }
@@ -967,6 +970,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
               llvm::toString(facts.largestObject, 10, /*Signed=*/false)},
              {"nowrap_implied", nowrapImplied},
              {"null_noop", int64_t(facts.nullNoop)},
+             {"shadow_room", int64_t(facts.shadowRoom)},
              {"under", [&] {
                 llvm::json::Array a;
                 for (const std::string &u : jobUnder)
@@ -1222,14 +1226,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // listed. Not in under= for a part, nor for the cut query, whose
     // accesses up to the cut are all checks it assumes (Unroll.md,
     // "Composition with a job")
-    // A-SHADOW-ROOM: the job checks every access it is about (sea-check-
-    // inb, docs/design/ShadowMemories.md); named in the discharges only
-    // when a part rests on it, so a program without such accesses keeps
-    // its line
-    bool shadowRoom = false;
-    for (const PartRun &r : runs)
-      shadowRoom |= llvm::is_contained(r.assumes, "a-shadow-room");
-    if (verdict == "unsat" && shadowRoom)
+    // A-SHADOW-ROOM: sea-check-inb checked every access it is about
+    // (docs/design/ShadowMemories.md) and counted them; named in the
+    // discharges only when it checked some, so a program without such
+    // accesses keeps its line. Not from the parts: they are placed
+    // programs, whose lowering finds no pointer-indexed shadow memory
+    if (verdict == "unsat" && facts.shadowRoom)
       what += " a-shadow-room";
     auto discharged = [&](const std::string &a) {
       return a == "a-sep" || a == "a-null" || a == "a-shadow-room" ||

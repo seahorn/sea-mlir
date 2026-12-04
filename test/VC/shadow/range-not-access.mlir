@@ -1,4 +1,7 @@
 // RUN: sea-vc %s --lower --seam --program=ptr 2>&1 | FileCheck %s --check-prefix=PTR
+// RUN: sea-vc %s --lower --seam --ackermannize=off --check-inb --program=ptr 2>&1 | FileCheck %s --check-prefix=JOB
+// RUN: rm -rf %t.d && sea-vc %s --lower --seam --ackermannize=off --check-inb --program=ptr --check-inb-dir=%t.d > %t.d.out 2>/dev/null
+// RUN: %python %S/../Inputs/rebuild-discharges.py %t.d %t.d.out | FileCheck %s --check-prefix=REBUILD
 // RUN: sea-vc %s --lower --seam --program=keyed 2>&1 | FileCheck %s --check-prefix=KEYED
 // RUN: sea-vc %s --lower --seam --program=fill 2>&1 | FileCheck %s --check-prefix=FILL
 // A range operation of a shadow memory is no program access, as a shadow
@@ -12,6 +15,11 @@
 // A pointer-indexed shadow memset and a load inside it, not at a
 // sea.ptr.base: both rest on A-SHADOW-ROOM, both in bounds here.
 // PTR: assume.a-shadow-room: accesses=2
+// --check-inb checks both, and its unsat discharges the premise.
+// JOB: check-inb.discharges: a-inb a-sep a-null a-nowrap a-shadow-room
+// JOB: result: unsat
+// The outside rule rebuilds the same line from the job directory.
+// REBUILD: discharges-match
 // PTR: seam.premises: assumed accesses=2 conditions=
 // PTR: result: unsat
 !m = !sea.mem<!sea.ptr<64>, i8>

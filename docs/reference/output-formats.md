@@ -393,7 +393,7 @@ premise.failed: <name> size=<n> room=<r> at=<loc> part=<i>   (a part that failed
 check-inb.parts: total=<n> unsat=<n> sat=<n> unknown=<n> other=<n> skipped=<n> premise=<n> median-time=<s> max-time=<s> solve-time=<s> time=<s>
 check-inb.part-diags: none | <kind>=<parts> ...
 [unroll-cuts.<line> ... / unroll-bound-reached: ... / unroll-cuts: ...]   (--unroll-check-cuts, after an unsat of every part)
-check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none under=<name>,... | none
+check-inb.discharges: a-inb a-sep a-null [a-nowrap] [a-shadow-room] | none under=<name>,... | none
 ```
 
 One `check-inb.part` line per part, as it ends. `a-nowrap` is listed only
