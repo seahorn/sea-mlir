@@ -64,7 +64,9 @@ static cl::opt<std::string>
 static cl::list<std::string>
     inputs("input",
            cl::desc("Value of a nondet site (<site>=<value>) or of a memory "
-                    "cell (<site>@<addr>=<value>)"),
+                    "cell (<site>@<addr>=<value>); the site may be a "
+                    "callee (memory: a sea.mem.nondet name) that names "
+                    "one site"),
            cl::value_desc("site[@addr]=value"));
 
 static cl::opt<sea::InputSource::Missing> missing(
@@ -136,6 +138,18 @@ static cl::opt<std::string>
               cl::desc("Read inputs from a corpus file (one --input "
                        "assignment, or nondet: / memread: line, per line)"),
               cl::value_desc("file"));
+
+enum class InputMatch { Site, Callee };
+static cl::opt<InputMatch> inputMatch(
+    "input-match", cl::desc("How --input-file's nondet: lines name their site"),
+    cl::init(InputMatch::Site),
+    cl::values(clEnumValN(InputMatch::Site, "site",
+                          "by site= (default; a callee= that differs from "
+                          "the site's is warned)"),
+               clEnumValN(InputMatch::Callee, "callee",
+                          "by callee=, which must name one value site (a "
+                          "saved run of another program; memread: lines "
+                          "are an error)")));
 
 static cl::opt<uint64_t>
     fuzzTrials("fuzz",
@@ -371,6 +385,8 @@ TYPICAL:
   sea-run p.mlir --print-refs=strong        # resolve weak prints to operands
   sea-run m.mlir --program=main             # pick one of several programs
   sea-run p.mlir --input-file=f.txt         # inputs from a corpus file
+  sea-run p.mlir --input=pick=1             # by callee (one site of that name)
+  sea-run p.mlir --input-file=run.txt --input-match=callee  # another program's run
   sea-run p.mlir --fuzz=10000 --seed=1 --fuzz-out=out   # fuzz (see FUZZING)
   sea-run p.mlir --defer-memory-errors      # classify memory errors (DEFERRED)
   sea-run p.mlir --fuzz-sites               # list the input sites and exit
@@ -391,7 +407,17 @@ body per iteration: a site in iteration n of a loop in context c reads
 --max-steps (step-limit, a cut-off, not a verdict).
 --input values are decimal, negative decimal, or 0x-hex, and must fit
 the nondet's width (a negative v means
-2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`;
+2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`,
+or a callee that names exactly one value site (a cell key: a
+sea.mem.nondet name of one memory site), in --input and in --input-file
+lines (`pick=3`, `m@5=1`); a key of decimal digits is always a site
+number; an unknown or ambiguous name is an error listing the sites or
+names. --input-file's `nondet:` lines (a saved run) match by site=; one
+whose callee= is not that site's callee is warned
+interp.input-callee-mismatch (a run of another program; the value is still
+used). --input-match=callee matches them by callee= instead (one value
+site per callee; memread: lines are an error then; two sites of the run
+onto one site here are an error);
 <site>@[<i>,<j>,...] gives a site in one context only (wins over
 <site>, which holds in every context; `[]` is the empty context, and
 `<site>@[]` holds there only; an entry `*` is the summary context of a
@@ -525,6 +551,10 @@ OUTPUT (stdout, one `key: value` per line, stable order):
             at=<where>              (--defer-memory-errors, a run that went
                                     past n violations: the first one)
   steps: <ops executed>
+  interp.shadow-outside: <n>        (n > 0: accesses of pointer-indexed
+                                    shadow memories with a cell outside its
+                                    object; no error: a shadow access is no
+                                    program access)
   assume.addr0-is-null: uses=<n>    (n > 0: steps that rested on the
                                     assumption that address 0 is null: zero
                                     bytes loaded as a pointer, null's bytes
@@ -772,12 +802,14 @@ prints; the fuzzer checks the replay ends the same way), then stat lines:
   fuzz.trials: <n> seeds=<n> time=<s> execs/s=<n> steps=<n> steps/s=<n>
                                (steps: ops executed over all trials)
   fuzz.ranges: <sites> value-sites=<n> assumes=<n> skipped=<n> draws=<n>
-               mode=mix|edge|off share=<p> range-trials=<n>
+               mode=mix|edge|off share=<p> range-trials=<n> unread=<n>
                                (value sites with a range; the assumes used;
                                 recognized but unused; values drawn; mode:
                                 both generators, range draws only, none;
                                 the share asked for; the trials that used
-                                range draws)
+                                range draws; the comparisons of sites that
+                                gave no range, listed by --fuzz-sites as
+                                fuzz.range-unread)
   fuzz.status: halted=<n> assert-failed=<n> assume-blocked=<n>
                step-limit=<n> error=<n> [memory-error=<n>]
   fuzz.deferred: <runs> memory-error=<n> assume-blocked=<n> step-limit=<n>
@@ -928,6 +960,13 @@ FUZZ SITES (--fuzz-sites: list and exit, no run; not with --fuzz, --input,
               assumes=<id,...>   (each value site with a range: lo + [0,
                                  span] mod 2^w, span also <= each bound
                                  sum `s<N>+...+<const>` per trial)
+  fuzz.range-unread: <assume id> site=<n> reason=<why>
+                                 (a conjunct of an assume that compares a
+                                 site, or a cast of one, by <, <=, >, >=
+                                 and gives no range; why:
+                                 signed-without-lower, lower-bound,
+                                 bound-form, cast, empty, offset-conflict,
+                                 cycle; docs/reference/fuzzing.md Ranges)
   fuzz.sites: <n> value=<n> memory=<n> assumes=<n> unreachables=<n>
                                           (last; 0: no input sites;
                                           assumes: sea.assume ops, as
@@ -1011,7 +1050,9 @@ Request: {"inputs": {"<site>": <v>, "<site>@<addr>": <v>, ...},
           "missing": "zero"|"random"|"error", "seed": <n>,
           "trace_sites": true, "id": <any>}   (all optional)
   <v>: an integer, or a string (decimal, negative, 0x-hex); it must fit
-  the site's width. A cell the run never reads is ignored (as --input);
+  the site's width. A key may name its site by callee as in --input
+  (`"pick"`, `"m@16"`); one site given twice (by name and number) is an
+  error. A cell the run never reads is ignored (as --input);
   object names (stack.1) come from earlier responses' input / reads.
   missing: what sites the request does not set get
   (error: the run stops, status error, as plain sea-run).
@@ -1152,6 +1193,9 @@ static void printRun(sea::out::Emitter &out, sea::ProgramOp program,
   sea::printPrintRecords(out, r, printMode, printLocs);
   out.emit(statusRecord(r));
   out.emit(sea::out::parseLine("steps: " + std::to_string(r.steps)));
+  if (r.shadowOutside)
+    out.emit(sea::out::parseLine("interp.shadow-outside: " +
+                                 std::to_string(r.shadowOutside)));
   sea::assume::Ledger used;
   used.useRun(r);
   printAssumptions(out, used);
@@ -1290,6 +1334,10 @@ static int listSites(sea::ProgramOp program) {
                 << " bounds=" << (bounds.empty() ? "-" : join(bounds, ","))
                 << " assumes=" << ids(r.assumes) << "\n";
   }
+  // the comparisons of sites that gave no range (docs/reference/fuzzing.md)
+  for (const sea::RangeUnread &u : rstats.unread)
+    out.lines() << "fuzz.range-unread: " << u.assume << " site=" << u.site
+                << " reason=" << u.reason << "\n";
   out.lines() << "fuzz.sites: " << sites.size()
               << " value=" << sites.size() - memories << " memory=" << memories
               << " assumes="
@@ -1587,8 +1635,9 @@ static int runFuzz(sea::ProgramOp program) {
                 "--missing");
   std::vector<sea::CorpusEntryText> seeds;
   std::string error;
+  sea::SiteNames siteNames = sea::SiteNames::of(program);
   for (const std::string &c : corpus)
-    if (failed(sea::readCorpus(c, seeds, error)))
+    if (failed(sea::readCorpus(c, seeds, error, {&siteNames})))
       return fail(error);
   ReachableBlocks reachable;
   if (!fuzzReachable.empty() &&
@@ -1733,7 +1782,8 @@ static int runFuzz(sea::ProgramOp program) {
          : fuzzRangeShare >= 1              ? "edge"
                                             : "mix")
      << " share=" << format("%g", fuzzRanges ? double(fuzzRangeShare) : 0.0)
-     << " range-trials=" << rep->rangeTrials << "\n";
+     << " range-trials=" << rep->rangeTrials
+     << " unread=" << rep->ranges.unread.size() << "\n";
   os << "fuzz.status:";
   for (sea::RunStatus st :
        {sea::RunStatus::Halted, sea::RunStatus::AssertFailed,
@@ -1854,6 +1904,7 @@ static std::string coverageJson(const sea::ServeCoverage &c) {
 /// Parses one --fuzz-serve request line; `trace` is its trace_sites.
 static LogicalResult parseRequest(StringRef line, sea::ServeRequest &req,
                                   bool &trace, std::optional<json::Value> &id,
+                                  const sea::SiteNames &names,
                                   std::string &error) {
   Expected<json::Value> v = json::parse(line);
   if (!v) {
@@ -1900,10 +1951,17 @@ static LogicalResult parseRequest(StringRef line, sea::ServeRequest &req,
         }
         sea::Assignment a;
         std::string expected;
-        if (failed(sea::parseAssignment(k + "=" + text, a, expected))) {
+        if (failed(sea::parseAssignment(k + "=" + text, a, expected, &names))) {
           error = "bad input \"" + k + "\": " + expected;
           return failure();
         }
+        // a name and a number (or two spellings) of one key: one value
+        for (const sea::Assignment &b : req.inputs)
+          if (b.site == a.site && b.ctx == a.ctx && b.cell == a.cell) {
+            error = "input \"" + k +
+                    "\": its site is given twice (by name and number)";
+            return failure();
+          }
         req.inputs.push_back(std::move(a));
       }
       continue;
@@ -1964,6 +2022,7 @@ static int runServe(sea::ProgramOp program) {
   fo.addr0IsNull = addr0IsNull;
   fo.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
   sea::FuzzServer server(program, fo);
+  sea::SiteNames siteNames = sea::SiteNames::of(program);
   sea::out::Emitter out(outs(), sea::out::Format::Jsonl);
   uint64_t requests = 0, errors = 0;
   std::string line;
@@ -1976,7 +2035,7 @@ static int runServe(sea::ProgramOp program) {
     std::optional<json::Value> id;
     std::string error;
     FailureOr<sea::ServeResult> res = failure();
-    if (succeeded(parseRequest(line, req, traceSites, id, error)))
+    if (succeeded(parseRequest(line, req, traceSites, id, siteNames, error)))
       res = server.run(req, error);
     if (failed(res)) {
       ++errors;
@@ -2186,6 +2245,9 @@ int main(int argc, char **argv) {
     return fail(programName.empty() ? "no sea.program in input"
                                     : "no program named '" + programName + "'");
 
+  if (inputMatch.getNumOccurrences() && inputFile.empty())
+    return fail("--input-match applies to --input-file");
+  sea::SiteNames siteNames = sea::SiteNames::of(program);
   sea::InputSource source(missing, seed);
   // a site (same context, same cell) given twice, in one file or list or
   // between --input-file and --input, is an error, not last-wins
@@ -2206,8 +2268,12 @@ int main(int argc, char **argv) {
                   "' is a directory; give one corpus file");
     std::vector<sea::CorpusEntryText> entries;
     std::string error;
-    if (failed(sea::readCorpus(inputFile, entries, error)))
+    if (failed(sea::readCorpus(inputFile, entries, error,
+                               {&siteNames, inputMatch == InputMatch::Callee})))
       return fail(error);
+    // a saved run of another program, matched by site number
+    if (inputMatch == InputMatch::Site)
+      sea::checkInputCallees(siteNames, entries.front());
     // a key given twice is an error unless both lines are records of a
     // saved run (last wins there)
     for (const sea::Assignment &a : entries.front().assignments) {
@@ -2246,7 +2312,7 @@ int main(int argc, char **argv) {
     for (StringRef in : items) {
       sea::Assignment a;
       std::string expected;
-      if (failed(sea::parseAssignment(in, a, expected)))
+      if (failed(sea::parseAssignment(in, a, expected, &siteNames)))
         return fail("bad --input '" + in + "', " + expected);
       auto it = given.find({a.site, a.ctx, a.cell});
       if (it != given.end()) {

@@ -58,11 +58,82 @@ static bool cellKey(StringRef addrText, std::string &key) {
   return true;
 }
 
+SiteNames SiteNames::of(ProgramOp program) {
+  SiteNames n;
+  for (const InputSite &s : inputSitesOf(program)) {
+    if (!s.memory) {
+      n.values[s.callee].insert(s.site);
+      n.valueCallees[s.site].insert(s.callee);
+    } else if (isa<MemNondetOp>(s.op)) {
+      n.memories[s.callee].insert(s.site);
+    }
+  }
+  return n;
+}
+
+LogicalResult SiteNames::resolve(StringRef name, bool memory, uint64_t &site,
+                                 std::string &error) const {
+  const auto &by = memory ? memories : values;
+  const char *what = memory ? "the sea.mem.nondet name" : "the callee";
+  const char *sites = memory ? "memory sites" : "value sites";
+  auto it = by.find(name.str());
+  if (it != by.end() && it->second.size() == 1) {
+    site = *it->second.begin();
+    return success();
+  }
+  // at most kShown entries of a list, then the count
+  constexpr size_t kShown = 20;
+  auto shown = [&](const std::vector<std::string> &xs) {
+    std::string list = llvm::join(
+        llvm::ArrayRef(xs).take_front(std::min(xs.size(), kShown)), ", ");
+    if (xs.size() > kShown)
+      list += ", ... (" + std::to_string(xs.size()) + ")";
+    return list;
+  };
+  if (it != by.end()) {
+    std::vector<std::string> ids;
+    for (uint64_t x : it->second)
+      ids.push_back(std::to_string(x));
+    error = "'" + name.str() + "' is " + what + " of " +
+            std::to_string(it->second.size()) + " " + sites + ": " +
+            shown(ids) + "; give the site number";
+    return failure();
+  }
+  // unknown: the names there are, but those of decimal digits (such a key
+  // is a site number, never a name)
+  std::vector<std::string> known;
+  for (const auto &[k, ss] : by)
+    if (k.empty() || !llvm::all_of(k, llvm::isDigit))
+      known.push_back(k);
+  error = "'" + name.str() + "' is " + what + " of no " + sites +
+          " of the program" +
+          (known.empty() ? std::string(" (it has none)")
+                         : "; names: " + shown(known));
+  return failure();
+}
+
 LogicalResult parseAssignment(StringRef text, Assignment &out,
-                              std::string &error) {
+                              std::string &error, const SiteNames *names) {
   auto [key, value] = text.split('=');
-  auto [siteText, addrText] = key.split('@');
+  auto [siteKey, addrRest] = key.split('@');
+  StringRef siteText = siteKey, addrText = addrRest;
   out = Assignment();
+  // the site: a number (decimal digits: always a number), or with `names`
+  // a name of a value / memory site. resolved: an error message is set
+  bool resolved = false;
+  auto siteOf = [&](bool memory) {
+    if (!siteText.getAsInteger(10, out.site))
+      return true;
+    if (!names || siteText.empty() || llvm::all_of(siteText, llvm::isDigit))
+      return false;
+    resolved = true;
+    return succeeded(names->resolve(siteText, memory, out.site, error));
+  };
+  auto bad = [&](const char *expected) {
+    if (!resolved)
+      error = expected;
+    return failure();
+  };
   // `<site>@[<ctx>]...`: the value in one context (ctxText)
   if (addrText.starts_with("[")) {
     auto [ctxPart, rest] = addrText.split(']');
@@ -77,30 +148,30 @@ LogicalResult parseAssignment(StringRef text, Assignment &out,
     out.ctx = ctxText(ctx);
     addrText = rest.drop_front(rest.empty() ? 0 : 1);
     if (rest.empty()) {
-      if (siteText.getAsInteger(10, out.site) || value.empty()) {
-        error = "expected <site>@[<ctx>]=<value>";
-        return failure();
-      }
+      if (value.empty())
+        return bad("expected <site>@[<ctx>]=<value>");
+      if (!siteOf(/*memory=*/false))
+        return bad("expected <site>@[<ctx>]=<value>");
       out.value = value.str();
       return success();
     }
   }
   // `<site>@` (no address) is a cell key without its cell: an error
   if (key.contains('@')) {
-    if (siteText.getAsInteger(10, out.site) || !cellKey(addrText, out.cell) ||
-        value.empty()) {
-      error = "expected <site>@<addr>=<value> or "
-              "<site>@<object>+<offset>=<value> (after the site, "
-              "optionally @[<ctx>])";
-      return failure();
-    }
+    const char *expected = "expected <site>@<addr>=<value> or "
+                           "<site>@<object>+<offset>=<value> (after the "
+                           "site, optionally @[<ctx>])";
+    if (!cellKey(addrText, out.cell) || value.empty())
+      return bad(expected);
+    if (!siteOf(/*memory=*/true))
+      return bad(expected);
     out.value = value.str();
     return success();
   }
-  if (siteText.getAsInteger(10, out.site) || value.empty()) {
-    error = "expected <site>=<value>";
-    return failure();
-  }
+  if (value.empty())
+    return bad("expected <site>=<value>");
+  if (!siteOf(/*memory=*/false))
+    return bad("expected <site>=<value>");
   out.value = value.str();
   return success();
 }
@@ -200,7 +271,10 @@ static std::map<std::string, std::string> recordFields(StringRef rest) {
 }
 
 LogicalResult parseCorpusText(StringRef text, CorpusEntryText &out,
-                              std::string &error) {
+                              std::string &error, CorpusNames names) {
+  assert((!names.byCallee || names.names) && "byCallee needs the names");
+  // byCallee: the site of the run's program each target site came from
+  std::map<std::pair<uint64_t, std::string>, uint64_t> fromSite;
   llvm::SmallVector<StringRef> lines;
   text.split(lines, '\n');
   unsigned lineNo = 0;
@@ -217,10 +291,11 @@ LogicalResult parseCorpusText(StringRef text, CorpusEntryText &out,
     if (!isRecord) {
       Assignment a;
       std::string why;
-      if (failed(parseAssignment(line, a, why))) {
+      if (failed(parseAssignment(line, a, why, names.names))) {
         error = "bad corpus line " + where() + ", " + why;
         return failure();
       }
+      a.line = lineNo;
       out.assignments.push_back(std::move(a));
       continue;
     }
@@ -247,6 +322,41 @@ LogicalResult parseCorpusText(StringRef text, CorpusEntryText &out,
     }
     a.value = f["value"];
     a.record = true;
+    a.line = lineNo;
+    if (f.count("callee"))
+      a.callee = f["callee"];
+    if (names.byCallee) {
+      // the site of this program that the line's callee names
+      if (head == "memread") {
+        error = "bad corpus line " + where() +
+                ", a memread line has no callee: matching by callee "
+                "takes nondet lines only";
+        return failure();
+      }
+      if (a.callee.empty()) {
+        error = "bad corpus line " + where() +
+                ", matching by callee needs callee=<f>";
+        return failure();
+      }
+      uint64_t site = 0;
+      std::string why;
+      if (failed(names.names->resolve(a.callee, /*memory=*/false, site, why))) {
+        error = "bad corpus line " + where() + ", " + why;
+        return failure();
+      }
+      // two sites of the run's program onto one site here: not a
+      // last-wins repeat of one read
+      auto [it, fresh] = fromSite.try_emplace({site, a.ctx}, a.site);
+      if (!fresh && it->second != a.site) {
+        error = "bad corpus line " + where() + ", callee '" + a.callee +
+                "' is at sites " + std::to_string(it->second) + " and " +
+                std::to_string(a.site) +
+                " of the run's program; one site here (" +
+                std::to_string(site) + ")";
+        return failure();
+      }
+      a.site = site;
+    }
     out.assignments.push_back(std::move(a));
   }
   return success();
@@ -254,7 +364,8 @@ LogicalResult parseCorpusText(StringRef text, CorpusEntryText &out,
 
 static LogicalResult readCorpusFile(StringRef path,
                                     std::vector<CorpusEntryText> &out,
-                                    std::string &error) {
+                                    std::string &error,
+                                    CorpusNames names = {}) {
   auto buf = llvm::MemoryBuffer::getFile(path, /*IsText=*/true);
   if (!buf) {
     error = "cannot read corpus file '" + path.str() +
@@ -263,16 +374,16 @@ static LogicalResult readCorpusFile(StringRef path,
   }
   CorpusEntryText e;
   e.name = path.str();
-  if (failed(parseCorpusText((*buf)->getBuffer(), e, error)))
+  if (failed(parseCorpusText((*buf)->getBuffer(), e, error, names)))
     return failure();
   out.push_back(std::move(e));
   return success();
 }
 
 LogicalResult readCorpus(StringRef path, std::vector<CorpusEntryText> &out,
-                         std::string &error) {
+                         std::string &error, CorpusNames names) {
   if (!llvm::sys::fs::is_directory(path))
-    return readCorpusFile(path, out, error);
+    return readCorpusFile(path, out, error, names);
   std::vector<std::string> files;
   std::error_code ec;
   for (llvm::sys::fs::directory_iterator it(path, ec), end; it != end && !ec;
@@ -287,9 +398,34 @@ LogicalResult readCorpus(StringRef path, std::vector<CorpusEntryText> &out,
   }
   llvm::sort(files);
   for (const std::string &f : files)
-    if (failed(readCorpusFile(f, out, error)))
+    if (failed(readCorpusFile(f, out, error, names)))
       return failure();
   return success();
+}
+
+unsigned checkInputCallees(const SiteNames &names,
+                           const CorpusEntryText &entry) {
+  unsigned n = 0;
+  for (const Assignment &a : entry.assignments) {
+    if (a.callee.empty() || !a.cell.empty())
+      continue;
+    auto it = names.valueCallees.find(a.site);
+    if (it != names.valueCallees.end() && it->second.count(a.callee))
+      continue;
+    ++n;
+    std::string here = it == names.valueCallees.end()
+                           ? std::string("the program has no value site ") +
+                                 std::to_string(a.site)
+                           : "the program's site " + std::to_string(a.site) +
+                                 " is callee=" + llvm::join(it->second, ",");
+    diag::warn("interp.input-callee-mismatch",
+               entry.name + ":" + std::to_string(a.line) +
+                   ": site=" + std::to_string(a.site) + " callee=" + a.callee +
+                   ", " + here +
+                   " (a saved run of another program? its value is used "
+                   "by site number)");
+  }
+  return n;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1699,6 +1835,12 @@ void Fuzzer::writeCoverage(llvm::raw_fd_ostream &os) {
 FailureOr<FuzzReport> fuzz(ProgramOp program,
                            llvm::ArrayRef<CorpusEntryText> seeds,
                            const FuzzOptions &options, std::string &error) {
+  // a saved run of another program, applied by site number: say so
+  if (!seeds.empty()) {
+    SiteNames names = SiteNames::of(program);
+    for (const CorpusEntryText &s : seeds)
+      checkInputCallees(names, s);
+  }
   Fuzzer f(program, options);
   return f.run(seeds, error);
 }

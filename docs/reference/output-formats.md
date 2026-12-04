@@ -5,8 +5,10 @@
 `sea-vc` and `sea-run` print `key: value [k=v ...]` lines on stdout, one
 fact per line, in a stable order. Diagnostics go to stderr as
 `Warning: <message> [kind]` and `Error: <message> [kind]`, where `kind` is
-a short stable tag. With `--smt2`, the query goes to stdout and the
-statistics to stderr.
+a short stable tag. The diagnostics of a job that sea-vc runs and relays
+(the cut query of `--unroll-check-cuts`) carry the job's prefix,
+`[unroll-cuts.<kind>]`, so that they are not taken for the run's own. With
+`--smt2`, the query goes to stdout and the statistics to stderr.
 
 The main lines of `sea-vc`:
 
@@ -64,7 +66,7 @@ The main lines of `sea-vc`:
 | `summary-cex: unconfirmed loops=` | a confirmed `sat` of a program `sea-summarize-loops` made (`loops=` summarized loops): not a run of the original program, since it reads fresh values at context `[*]` or fails a summary obligation (the failing assert's `name=sea.summary.init\|step\|exit`); then `result: unknown`, exit status 10 |
 | `unroll: bound= copies= cuts= loops= [at=]` | `--unroll=k`: sea-unroll's bound (of loops without their own), the block copies, cut blocks and loops; `at=<head>:<k>,...` the per-loop bounds (`--unroll-at`, `--unroll-bounds`; [the loops file](loops-file.md)), only when there are any |
 | `assume.unroll-bound: cuts= bound= [at=]` | `--unroll=k` left cuts: the answer holds only for executions in which every loop head runs at most its bound per context (`bound`, or the loop's own in `at=<head>:<k>,...`, only when some loop has one); discharged by `--unroll-check-cuts`, which then does not print it |
-| `unroll-cuts.<line>` | `--unroll-check-cuts` (not with `--reach`, whose ledger is the run's own): a ledger line of the cut query's job (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`, `seam.inb-violation*`, `premise.failed`) or a line that explains its failure status (`seam-check*`, `narrow-check*`, `budget*`), relayed with this prefix, those of the last round only (the round whose answer ends the check; when every cut is reached, the last sat round) (jsonl: a `stat` record, key `unroll-cuts.<key>`); the cut check's answer rests on them |
+| `unroll-cuts.<line>` | `--unroll-check-cuts` (not with `--reach`, whose ledger is the run's own): a ledger line of the cut query's job (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`, `seam.inb-violation*`, `premise.failed`, and `vc.goal-constant`: the lowering erased every cut, so none is reachable) or a line that explains its failure status (`seam-check*`, `narrow-check*`, `budget*`), relayed with this prefix, those of the last round only (the round whose answer ends the check; when every cut is reached, the last sat round) (jsonl: a `stat` record, key `unroll-cuts.<key>`); the cut check's answer rests on them |
 | `replay: <status>` | the interpreter's status on the model's inputs, normally `assert-failed` |
 | `replay: assert-at: <where>` | where the failing condition is computed ([below](#where-a-counterexample-fails)) |
 | `at: <MLIR location>` | the whole MLIR location of the op that ended the replay |
@@ -92,6 +94,7 @@ The main lines of `sea-vc`:
 | `vc.box-all: dead=<n> empty=<n> expand-max=<K> expanded=<n> guarded=<n> lowered=<n> nondets=<n>` | `--lower` of a program with `sea.box.all`: box ops erased unused, constant empty boxes (true), `--box-all-expand`, boxes expanded at every index, boxes entered behind a non-empty test, ops lowered to one index (guarded ones included), index nondets made ([sea.box.all](../design/BoxAll.md)) |
 | `vc.ptr-load-unwritten: <n>` | `--lower` with `--ptr-meta-root=zero` (default): pointer loads from a memory no pointer store, memset or fill reaches (syntactic: memory operands, memmove sources, block arguments; roots and memhavoc do not count), each warned `fat.ptr-load-unwritten`. Such a pointer has no object (size 0) and is not dereferenceable, so an assume that it is blocks: a harness that means it as an arbitrary input pointer is vacuous there ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
 | `vc.fold: assume-false=<n> assert-false=<n>` | the lowering folded an assume or assert of constant false (warnings `fold.assume-false`, `fold.assert-false`; `sea-merge-asserts` also warns `fold.assert-false` for an assert of constant 0, except the only assert right before the halt without a source location: SeaHorn's error marker `assert false; halt`; canonicalize warns it for a merged assert's branch whose condition a later lowering made 0; an assert that becomes constant only in canonicalize's own folders, such as `icmp ne x, x`, is not reported, though the verdict still shows it); only when one did. The counts are of every program in the file the lowering ran on, not only the selected one |
+| `vc.goal-constant: true cause=folded\|no-assert` | the safety goal was decided before the solver, not by it (the line makes no claim that the answer is or is not the intended proof). `folded`: every assertion is true as encoded, by identity (`true`, `x = x` of one term, the connectives over them; after `--simplify` when it is on), whatever made it so: the lowering's folds, which may use the program's facts (`--range-fold` from an assume, load-store forwarding, `sea-assume-fold`), or a claim true by identity. `no-assert`: no assertion is left in a block a path reaches (vacuity, with `vc.statically-safe`). The line only reports (no warning, the status is the unsat's): check that the claim is the intended one. Not under `--reach`; match the key at the start of a line (the cut query's is relayed as `unroll-cuts.vc.goal-constant`); with `--brunch-stats`, `BRUNCH_STAT vc.goal-constant true` and `vc.goal-constant-cause <cause>`. The exit status is the unsat's |
 | `vc.statically-safe: no reachable sea.halt ...` | no path reaches the assertion (every one is blocked, e.g. by a folded `assume` of false): it cannot fail; the solver still answers (`unsat`) |
 | `seam.ptrint: assumed loads=<n>` | `--ptr-companion=assume`: split pointer loads that rest on A-PTRINT |
 | `seam.ptrint: checked loads=<n>`, then `seam.ptrint: holds` or `seam.ptrint: not discharged` | `--ptr-companion=check`: the loads checked, and the answer (`holds` for `unsat`) |
@@ -99,6 +102,7 @@ The main lines of `sea-vc`:
 | `seam.ptrint-unstored: <where> addr= [obj=] bits=` | `--ptr-companion=check`, `sat`: a split pointer load from a cell no pointer was stored to |
 | `seam.ptrint-replay: loads= holds= violated= unstored=` | `--ptr-companion=check`, `sat`: the split pointer loads of the replay; the `sat` is confirmed if one fails |
 | `assume.a-sep: drop-fresh-memhavoc=<n>` | `--lower` of an abstract program dropped n memhavocs of fresh objects whose no-op rests on A-SEP: a run that executes the memhavoc may also access (read or write, through any pointer, in any order) the memory as it was before it, or the memhavoc's range is not provably in its object (also without `--seam` and with `--seam-premises=0`; the latter also warns `drop-fresh-memhavoc.range`, since the static out-of-object report does not see a dropped memhavoc); a separate memory-safety check discharges it |
+| `assume.a-shadow-room: accesses=<n>` | the n accesses of pointer-indexed shadow memories (`sea.mem.const ... shadow`) not of the per-object form (single-cell loads and stores at `sea.ptr.base`): the VC keys such a memory by address, which agrees with the contract's (object, offset) keys only if each access stays in its object (A-SHADOW-ROOM); any encoding, under `--seam` also counted in `seam.premises`; `--check-inb` checks each and lists `a-shadow-room` in `check-inb.discharges` |
 | `assume.addr0-is-null: vc null-uses=<n>` | `--lower`: placement puts the null object at address 0, so the VC identifies null with address 0 (n: uses of its segment); a fact about the target, not discharged |
 | `assume.memhavoc-null-noop: vc sites=<n>` | `--lower`: memhavocs whose pointer may be null, guarded so that the VC runs them only when it is not, or of a fresh object or null and dropped (`sea-drop-fresh-memhavoc`); both rest on `--memhavoc-null=noop` (under `=error` neither happens) |
 | `assume.ptrint-provenance: select=<n> mask=<n>` | `--ptr-int-idiom`: pointer selects written through integers that `sea-ptr-int-idiom` made pointer selects, by form; each result has the object of the pointer that went through the integer, which rests on the assumption that the round trip keeps it ([the pointer sort](../design/PtrSort.md#removing-the-ptr-int-idiom)); not discharged |
@@ -141,14 +145,18 @@ a safety verdict.
   once the assert holds; an assert of constant true becomes only that
   assume, with no branch). Checks the lowering makes have none. Two
   lowerings of one input match their targets by site
-  (`utils/cover-diff.py`). A check of the constant true (which
-  canonicalize erases) also has `cond=true`, and `next=<k>`, the site of
-  the next target in its block, if there is one: the check is reached iff
-  that target is. With `--reach-keep-sites`, canonicalize replaces such a
-  check (tagged) by a reach-site marker, `sea.print "<op>"` with the tag,
-  which is a target too: `op=sea.print ... site=<k> of=<op>` (`of` the
-  check it stands for; jsonl field `of`). With `--reach-failures`, the
-  failure of each tagged assert is a target too: a marker `of=sea.assert.fail`
+  (`utils/cover-diff.py`). A check of the constant true also has
+  `cond=true`, and `next=<k>`, the site of the next target in its block,
+  if there is one: the check is reached iff that target is. Canonicalize
+  (in `--lower`) erases such a check, and the site is not listed. With
+  `--reach-keep-sites`, canonicalize replaces it (tagged) by a reach-site
+  marker, `sea.print "<op>"` with the tag, which is a target too:
+  `op=sea.print ... site=<k> of=<op> cond=true` (`of` the check it stands
+  for; jsonl field `of`): an input assert whose marker has `cond=true`
+  folded to true. The markers of the jobs that drop the program's asserts
+  (`--check-inb`, `--check-align`, `--check-ptr-index`,
+  `--range-fold=check`) have no `cond=true`. With `--reach-failures`,
+  the failure of each tagged assert is a target too: a marker `of=sea.assert.fail`
   with the assert's site and the id `<assert id>.fail`, alone in a block
   reached iff an execution reaches the assert with its condition false
   (`sea-split-assert-failures` before the targets are listed; for a merged
@@ -304,7 +312,10 @@ The lines of `sea-run`: `program:`, `nondet:` and `memread:` (with an
 and its first false index, [sea.box.all](../design/BoxAll.md)),
 `reached:` (for a `memory-error`), `message:` (for an
 error), `deferred:` (with `--defer-memory-errors`, when the run went past a
-memory-safety violation) and `steps:`. See
+memory-safety violation), `steps:` and `interp.shadow-outside: <n>` (only
+when n > 0: accesses of pointer-indexed shadow memories with a cell outside
+its object, which are not errors; see `sea.mem.const` in
+[the dialect reference](dialect.md)). See
 [Deferred memory errors](fuzzing.md#deferred-memory-errors).
 
 ### Replay on the original program
@@ -382,7 +393,7 @@ premise.failed: <name> size=<n> room=<r> at=<loc> part=<i>   (a part that failed
 check-inb.parts: total=<n> unsat=<n> sat=<n> unknown=<n> other=<n> skipped=<n> premise=<n> median-time=<s> max-time=<s> solve-time=<s> time=<s>
 check-inb.part-diags: none | <kind>=<parts> ...
 [unroll-cuts.<line> ... / unroll-bound-reached: ... / unroll-cuts: ...]   (--unroll-check-cuts, after an unsat of every part)
-check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none under=<name>,... | none
+check-inb.discharges: a-inb a-sep a-null [a-nowrap] [a-shadow-room] | none under=<name>,... | none
 ```
 
 One `check-inb.part` line per part, as it ends. `a-nowrap` is listed only
@@ -557,6 +568,9 @@ shrinks by it. A file written before the redzone under
 `--place-in` now (`place.in-redzone`); write it again. The order and the
 windows stay: functions, globals and heap upwards from 0x08048000, stack
 downwards from 0xC0000000 within 9 MiB, the compact layout upwards from 1.
+A stack object that does not fit its window is the error
+`place.out-of-space`, which names the window and the bytes the stack
+objects request; the heap has room for large objects (`sea.malloc`).
 A symbolic size takes its room. If a slot does not fit, every object is
 placed without slots (warning `place.slots-fallback`, `place.slots:
 fallback`). The file format does not change; a file written under slots is
@@ -611,7 +625,7 @@ The record kinds of `sea-vc`:
 | `line` | `text` only: a line not of the form `key: ...` |
 | `program` | `name` |
 | `object` | `id`, `symbol` (the query constant, `obj.<id>`), `order`, `objkind`, `base`, `size`, `align` |
-| `result` | `value` |
+| `result` | `value`, [`reason`] (`unknown` only: `replay-impossible`, a `sat` whose model the interpreter cannot run; the text line stays `result: unknown`) |
 | `nondet` | `site`, `callee`, `width`, `value` |
 | `memread` | `site`, `addr`, `width`, `value`, [`obj`, `off`] |
 | `replay` | `status`, [`at`, `at_inlined`, `at_name`] (assert-at), [`loc`] (`at:`), [`op`, `op_inlined`, `op_name`] (assert-op), [`path`] (most recent first), [`path_inlined`], [`message`] |
@@ -677,8 +691,8 @@ other output is unchanged. The benchmark harness runs with it.
 
 | status | `sea-vc` |
 |---|---|
-| 0 | `unsat`, or `sat` confirmed by replay: the replayed run fails an assertion; with `--ptr-companion=check`, a split pointer load fails its A-PTRINT guard (`seam.ptrint-violated` or `seam.ptrint-unstored`) |
-| 1 | error: bad input, not in BMC form, unsupported operation, replay impossible |
+| 0 | `unsat` (with `vc.goal-constant: true`, decided before the solver: folds or no reachable assertion), or `sat` confirmed by replay: the replayed run fails an assertion; with `--ptr-companion=check`, a split pointer load fails its A-PTRINT guard (`seam.ptrint-violated` or `seam.ptrint-unstored`) |
+| 1 | error: bad input, not in BMC form, unsupported operation, replay impossible (a `sat` of a program with a memory update without `inplace`, which the interpreter cannot run: error `vc.replay-impossible`, `result: unknown`, jsonl `reason` `replay-impossible`; the warning `vc.update-not-inplace` names such updates on every run, whatever the verdict) |
 | 2 | `sat`, but the replay disagrees with the model (a value differs, or the run shows no failure of the property: `vc.replay-no-failure`): a bug, or a load of an earlier memory version whose cell was overwritten (counted as `interp.earlier-version-loads`). Also the model of the Ackermann lowering not a function on an array (`vc.ackermann-inconsistent`), except under `--ack-own` or `--ack-arm` when every such pair is one the ownership drop (or ARM's premise classes: across bases, size 0) dropped and the replay fails the assertion with no mismatch: then 0 with the warning `vc.ack-own-collision-excused` |
 | 3 | `unknown`, including a timeout or a memory limit |
 | 4 | with `--seam`: a `sat` whose replay leaves an object; the in-bounds assumption does not hold, the answer is inconclusive, and the program has a memory-safety error. With `--replay-original`: the original program's run makes a memory-safety violation and does not fail the same assertion. With `--symbolic-size=assert`: the replayed run fails a premise assert (`premise.failed`), not the property; inconclusive (decided before `--replay-original`: the input program has no premise assert). With `--ack-stride`: a `sat` whose model puts two executed reads whose constraint the stride rule dropped at one index, and whose replay fails and breaks a GEP promise at an access (`vc.ack-stride-promise-broken`): the answer is that run; it takes precedence over 2 (a mismatch the Mem-SSA no-clobber claim explains, `replay: no-clobber-violated`, is printed too) and, as for the in-bounds case, can hide a bug on that run |

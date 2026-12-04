@@ -125,6 +125,11 @@ inline constexpr llvm::StringLiteral kKeepReachSitesAttr =
 /// sea-merge-asserts starts the landing block of a tagged assert with the
 /// reach-site marker of its failure (kAssertFailMarker).
 inline constexpr llvm::StringLiteral kReachFailuresAttr = "sea.reach_failures";
+/// On a reach-site marker that stands for a check of the constant true (a
+/// unit attribute; the canonicalizer under kKeepReachSitesAttr): reported
+/// as `cond=true`. Markers of a check a job dropped (sea-check-inb, ...)
+/// have none.
+inline constexpr llvm::StringLiteral kReachCondTrueAttr = "sea.reach_cond_true";
 /// A reach-site marker: `sea.print "<op name>"`, a tag line with the
 /// reach site (kReachSiteAttr) of the check of true it replaced (its op
 /// name: sea.assume or sea.assert). Prints are inert (the VC encodes no

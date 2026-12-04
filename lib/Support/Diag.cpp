@@ -50,6 +50,11 @@ bool useColor(raw_ostream &os) {
   return os.has_colors() && !std::getenv("NO_COLOR");
 }
 
+std::string &kindPrefix() {
+  static std::string prefix;
+  return prefix;
+}
+
 bool logEnabled(StringRef kind) { return log::warningSelected(kind); }
 
 void print(raw_ostream::Colors color, StringRef prefix, StringRef kind,
@@ -68,7 +73,7 @@ void print(raw_ostream::Colors color, StringRef prefix, StringRef kind,
   os << msg;
   if (!where.empty())
     os << " at " << where;
-  os << " [" << kind << "]\n";
+  os << " [" << kindPrefix() << kind << "]\n";
   os.flush();
 }
 } // namespace
@@ -92,6 +97,11 @@ void error(StringRef kind, const Twine &msg,
   if (++e.count == 1)
     e.first = locString(loc);
   print(raw_ostream::RED, "Error: ", kind, msg, locString(loc));
+}
+
+void setKindPrefix(StringRef prefix) {
+  std::lock_guard<std::mutex> guard(lock());
+  kindPrefix() = prefix.str();
 }
 
 unsigned count(StringRef kind) {
@@ -126,7 +136,7 @@ void printSummary(raw_ostream &os) {
     os << "Warning: ";
     if (c)
       os.resetColor();
-    os << "[" << k << "] occurred " << e.count << " times";
+    os << "[" << kindPrefix() << k << "] occurred " << e.count << " times";
     if (!e.first.empty())
       os << " (first at " << e.first << ")";
     os << "; --log=warn." << k << ":2 shows each\n";

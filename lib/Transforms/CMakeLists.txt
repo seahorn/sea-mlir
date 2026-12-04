@@ -24,6 +24,7 @@ add_mlir_library(SeaTransforms
   WidenMemory.cpp
   ApplyTracking.cpp
   LowerTracking.cpp
+  VerifyShadow.cpp
   LowerFatPointers.cpp
   DropFreshMemHavoc.cpp
   GuardNullMemHavoc.cpp

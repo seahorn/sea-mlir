@@ -14,6 +14,7 @@
 #include "MemWatch.h"
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
 #include "sea/Expr/AckCellsPlan.hh"
 #include "sea/Expr/AckRelax.hh"
@@ -183,6 +184,12 @@ static cl::list<std::string> cutQueryArgs(
              "--unroll-check-cuts only (repeatable), e.g. a planted failure "
              "there"));
 
+static cl::opt<std::string> diagKindPrefix(
+    "x-diag-kind-prefix", cl::Hidden,
+    cl::desc("Internal: print every diagnostic kind with this prefix "
+             "(`[<prefix><kind>]`); --unroll-check-cuts gives its cut "
+             "query's job `unroll-cuts.`, whose diagnostics it relays"));
+
 static cl::opt<unsigned> cutQueryFromRound(
     "x-cut-query-from-round", cl::Hidden,
     cl::desc("Test only: --x-cut-query-arg applies from this round of the "
@@ -218,7 +225,8 @@ static cl::opt<bool>
           cl::desc("Run the VC lowering pipeline first (sea-opt "
                    "--sea-vc-lower; lib/Transforms/Passes.cpp): "
                    "sea-lower-seaimp (seaimp variables; run right after "
-                   "parsing), sea-apply-tracking, sccp, "
+                   "parsing), sea-verify-shadow (the shadow-memory "
+                   "refusals), sea-apply-tracking, sccp, "
                    "sea-scalarize-structs; for "
                    "abstract pointers sea-drop-fresh-memhavoc, "
                    "sea-lower-tracking, sea-lower-fat-pointers, "
@@ -1602,10 +1610,17 @@ static void resultLine(sea::stats::Report &r, StringRef v) {
   r.line("result").value(v).brunch(sea::stats::Brunch::Value).brunchOnly();
 }
 
+/// Why an `unknown` verdict is one, when a field can say it (jsonl
+/// `reason` of the `result` record; the text line is `result: unknown`):
+/// `replay-impossible`, a sat the interpreter cannot replay
+static std::string gResultReason;
+
 /// The `result:` record now (and its BRUNCH_STAT line, but in a split)
 static void printResultNow(StringRef v, int status) {
   sea::out::Record rec("result");
   rec.str("value", v);
+  if (v == "unknown" && !gResultReason.empty())
+    rec.str("reason", gResultReason);
   rec.text = ("result: " + v).str();
   gOut->emit(rec);
   if (!gSplitRun)
@@ -2724,9 +2739,10 @@ INPUT FORM (checked; anything else is an error, never approximated):
   the last round's ledger lines (when every cut is reached, the last sat
   round's) (assume.*,
   seam.premises, seam.out-of-object*, seam.ptrint*, seam.inb-violation*,
-  premise.failed) and the lines that explain a failure status of the job
-  (seam-check*, narrow-check*, budget*), with the prefix unroll-cuts.
-  (the answer rests on them). With a job, the cut check asks whether an
+  premise.failed, vc.goal-constant) and the lines that explain a failure
+  status of the job (seam-check*, narrow-check*, budget*), with the prefix
+  unroll-cuts. (the answer rests on them); the job's diagnostics (stderr)
+  are relayed with kinds [unroll-cuts.<kind>]. With a job, the cut check asks whether an
   execution the job considers reaches a cut: --check-inb: the cut query
   is made of the instrumented program (bounds checks assumed, the
   program's asserts dropped as the job drops them) and runs after an
@@ -3115,6 +3131,9 @@ TYPICAL:
                                  #   by object identity, never by a premise:
                                  #   their accesses are not counted in
                                  #   seam.premises (seam.rule.shadow.access),
+                                 #   except accesses that rest on
+                                 #   A-SHADOW-ROOM (assume.a-shadow-room),
+                                 #   which are counted,
                                  #   two different bases at offset 0 are
                                  #   different cells (shadow.distinct-base,
                                  #   premise LAYOUT: the obj.k = <address>
@@ -3882,6 +3901,21 @@ OUTPUT (stdout, `key: value` lines):
   vc.statically-safe: no reachable sea.halt ...   (no path reaches the
                                   assertion: it cannot fail; the solver
                                   still answers, unsat)
+  vc.goal-constant: true cause=folded|no-assert
+                                  (the safety goal was decided before the
+                                  solver (folds or no reachable assertion),
+                                  not by it: folded = every assertion true
+                                  as encoded (the lowering's folds, which
+                                  may use the program's facts, or x = x);
+                                  no-assert = none in a block a path
+                                  reaches (vacuity, vc.statically-safe);
+                                  no claim either way that the
+                                  answer is the intended one; status
+                                  unchanged; not under --reach; match the
+                                  key at line start (the cut query's is
+                                  unroll-cuts.vc.goal-constant);
+                                  BRUNCH_STAT vc.goal-constant true,
+                                  vc.goal-constant-cause <c>)
   vc.ptr-companion: loads=<n> stores=<n> copies=<n> fresh=<n>
                                   (--ptr-companion: split pointer loads read
                                   through the companion, pointer stores /
@@ -4307,7 +4341,7 @@ OUTPUT (stdout, `key: value` lines):
   check-inb.parts: total= unsat= sat= unknown= other= skipped= premise=
                   median-time= max-time= solve-time= time=
   check-inb.part-diags: none | <kind>=<parts> ...
-  check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none
+  check-inb.discharges: a-inb a-sep a-null [a-nowrap] [a-shadow-room] | none
                   under=<name>,... | none   (the premises an unsat
                                   discharges; under= the assumptions the
                                   result rests on; docs/design/CheckInb.md)
@@ -4650,6 +4684,13 @@ OUTPUT (stdout, `key: value` lines):
                                   its object), m pairs of them compared at
                                   k bits; a bounds check of the program
                                   discharges it)
+  assume.a-shadow-room: accesses=<n>   (n > 0: n accesses of pointer-indexed
+                                  shadow memories not of the per-object
+                                  form: the VC keys them by address, right
+                                  only if each stays in its object; any
+                                  encoding; under --seam also in
+                                  seam.premises; --check-inb checks and
+                                  discharges them)
   assume.memset-bound: count=<n> bound=<K>   (n > 0: --lower without --seam
                                   expanded n symbolic-length memsets /
                                   memmoves with assume(len <= K), counted
@@ -5092,8 +5133,11 @@ of=sea.assert.fail site=<k>) in a block of its own, reached iff an
 execution reaches the assert with its condition false
 (sea-split-assert-failures; for a merged assert, sea-merge-asserts'
 landing block). A check of the
-constant true (canonicalize erases it) also has cond=true [next=<k>]: k
-is the site of the next target in its block, reached iff it is.
+constant true also has cond=true [next=<k>]: k is the site of the next
+target in its block, reached iff it is. Canonicalize (--lower) erases
+such a check; with --reach-keep-sites its marker (op=sea.print
+of=<op>) has cond=true (an input assert that folded to true); markers of
+jobs that drop the asserts (--check-inb, ...) have none.
   reach.config: kind=checks|blocks solver=incremental|separate rlimit=<n>
                 splits=<n> model-runs=0|1 order=program|deepest
                 [query=0] [corpus=<n> fuzz=<n>]
@@ -5126,7 +5170,9 @@ deep target's model passes the targets before it; =program: in order.
 CONCRETE FIRST (--reach-corpus=<dir|file,...>, --reach-fuzz=<N>): before any
 query the corpus files run, in order, then N fuzz trials (sea-run --fuzz
 mutations), on the program the targets are on (after the lowering and the
-splits), with the reach replays' interpreter options; the queries of the
+splits), with the reach replays' interpreter options (sites by number:
+a nondet: line whose callee= is not the site's callee is warned
+interp.input-callee-mismatch, its value still used); the queries of the
 rest use a fresh solver each (--reach-incremental=false) unless
 --reach-incremental is given. A run that is about
 to execute a target's op reached it (its prefix is an execution with every
@@ -5342,7 +5388,8 @@ Kinds and fields:
   program       name
   object        id (<seg>), symbol (the VC constant obj.<seg> of the text's
                 name=), order, objkind, base, size, align
-  result        value: sat|unsat|unknown|none
+  result        value: sat|unsat|unknown|none, [reason] (unknown only:
+                replay-impossible, a sat the interpreter cannot replay)
   check-inb     (--check-inb) checks, static, left, zero_length
   check-inb.solver solver, reason (default | --solver | --z3-<option> | no
                 yices in this build), ro_arrays (uf | array),
@@ -5485,7 +5532,9 @@ seam.premises-conditions, the assume.* lines split the same way
 (assume.a-sep-seam, assume.a-sep-drop-fresh-memhavoc,
 assume.memset-bound-count / -bound, assume.symbolic-size-bound-allocs /
 -room, assume.unroll-bound-cuts / -bound, assume.addr0-is-null vc with
-assume.addr0-is-null-null-uses), with --ack-relax vc.ack-relax-stop /
+assume.addr0-is-null-null-uses), vc.goal-constant true with
+vc.goal-constant-cause folded|no-assert (decided before the solver),
+with --ack-relax vc.ack-relax-stop /
 -rounds / -kept / -conflicts,
 and with --seam-stats every seam.* counter and time (also vc.*-time). With
 --smt2 they go to stderr with the other statistics. Existing output unchanged.
@@ -5495,11 +5544,15 @@ or premise-false: a firing whose SeaM premise is false on every execution
 (a provenance the rules got wrong, an access out of its object, which the
 A-INB job --check-inb finds, or a firing on a dead path); the verdict is
 not to be trusted (takes precedence over 0, 2, 3, 4; not
-over 1). 0 unsat, or sat confirmed by replay (the replayed run fails an
+over 1). 0 unsat (with vc.goal-constant: true, decided before the
+solver (folds or no reachable assertion), not by it), or
+sat confirmed by replay (the replayed run fails an
 assertion; with --ptr-companion=check, whose property is A-PTRINT and not
 the assertions, a split pointer load fails its guard: seam.ptrint-violated
 or seam.ptrint-unstored, whatever the run's status); 1 error (bad input, form,
-unsupported op, replay impossible); 2 sat but replay disagrees with the
+unsupported op, replay impossible: a memory update without inplace, which
+the warning vc.update-not-inplace names on every run, result: unknown with
+jsonl reason replay-impossible); 2 sat but replay disagrees with the
 model (a value differs, or the run shows no failure of the property:
 vc.replay-no-failure): a bug in the VC or the interpreter, or a load of an earlier memory
 version whose cell was clobbered (the in-place interpreter sees the new
@@ -5915,6 +5968,8 @@ int main(int argc, char **argv) {
   sea::setVersionPrinter("sea-vc", printSolverVersions);
   cl::ParseCommandLineOptions(args.size(), args.data(),
                               "Verify a sea program with a VC\n");
+  if (!diagKindPrefix.empty())
+    sea::diag::setKindPrefix(diagKindPrefix);
   for (const std::string &kv :
        llvm::concat<std::string>(yicesParams, yicesConfig)) {
     auto [k, v] = StringRef(kv).split('=');
@@ -6793,6 +6848,33 @@ int main(int argc, char **argv) {
   if (!program)
     return fail(programName.empty() ? "no sea.program in input"
                                     : "no program named '" + programName + "'");
+  // memory updates without `inplace`: the VC is exact, but the interpreter
+  // runs updates in place only, so no counterexample of this program
+  // replays (a sat ends in the error vc.replay-impossible; the message
+  // does not name it: utils/bench.py classifies by that name); said on
+  // every run, whatever the verdict and the job (--check-inb, --reach)
+  {
+    unsigned notInplace = 0;
+    Operation *first = nullptr;
+    program.walk([&](Operation *op) {
+      if (isa<sea::StoreOp, sea::MemSetOp, sea::MemMoveOp, sea::MemHavocOp,
+              sea::MemFillOp, sea::ResetModifiedOp>(op) &&
+          !op->hasAttr("inplace")) {
+        ++notInplace;
+        if (!first)
+          first = op;
+      }
+    });
+    if (notInplace)
+      sea::diag::warn(
+          "vc.update-not-inplace",
+          Twine(notInplace) + " memory update(s) without `inplace` (first: " +
+              first->getName().getStringRef() +
+              "): the interpreter runs updates in place only (a sat or a "
+              "reach model then cannot be replayed: exit status 1); the VC "
+              "is exact",
+          first->getLoc());
+  }
   bool abstract = sea::isAbstract(program);
   // --place-slots places objects: a placed program (its sea.segment ops
   // fix the bases) has none left; a program without pointers has nothing
@@ -7331,6 +7413,12 @@ int main(int argc, char **argv) {
   uint64_t dropFreshInb = 0;
   if (auto n = program->getAttrOfType<IntegerAttr>(sea::kDropFreshInbAttr))
     dropFreshInb = n.getInt();
+  // A-SHADOW-ROOM: the shadow accesses whose address keys rest on staying
+  // in their objects (sea-verify-shadow counts them; docs/design/
+  // ShadowMemories.md), in every encoding
+  uint64_t shadowRoom = 0;
+  if (auto n = program->getAttrOfType<IntegerAttr>(sea::kShadowRoomCountAttr))
+    shadowRoom = n.getInt();
   // the bounded expansions of symbolic memset / memmove lengths
   // (sea-expand-memset, without --seam): assume(n <= K), an
   // under-approximation the result rests on (assume.memset-bound), counted
@@ -7770,7 +7858,14 @@ int main(int argc, char **argv) {
             ", not at the failing assertion " + locText(lowLoc) +
             ": the lowering changed what the program does (a bug in a pass, "
             "or a program whose behavior depends on where placement puts "
-            "its objects, such as a pointer compare across objects)");
+            "its objects, such as a pointer compare across objects" +
+            (shadowRoom
+                 ? "; or a shadow access out of its object: the VC "
+                   "rests on A-SHADOW-ROOM (assume.a-shadow-room: "
+                   "accesses=" +
+                       llvm::Twine(shadowRoom) + "), which --check-inb checks"
+                 : llvm::Twine("")) +
+            ")");
     return 6;
   };
   CompanionMode companionMode = ptrCompanion;
@@ -8023,6 +8118,15 @@ int main(int argc, char **argv) {
         e = sem.simplify(e);
     }
     lap("simplify-sides");
+    // the safety goal is decided before the solver (vc.goal-constant):
+    // no guarantee is left (cause no-assert: no assert in a block a path
+    // reaches), or each one is true by identity as encoded, after
+    // --simplify when on (cause folded: the lowering's folds, which may
+    // use the program's facts, or an identity such as x == x). The solver
+    // then decides nothing; whether the answer is the intended claim is
+    // the user's to check. Not under --reach, whose queries are about the
+    // targets.
+    const char *goalConstant = reach ? nullptr : sea::goalConstantCause(ctx);
     // the memory values may hold store-maps, which no solver knows: the
     // query goes through the boundary (StoreMap.hh)
     expr::Expr query = reach ? sea::mkReachQuery(ctx) : sea::mkQuery(ctx);
@@ -8249,6 +8353,11 @@ int main(int argc, char **argv) {
         r.line("vc.sink-assumes").value(sunkAssumes);
       r.append(lowerStats);
       foldLines(r);
+      if (goalConstant)
+        r.line("vc.goal-constant")
+            .value("true")
+            .kv("cause", goalConstant)
+            .brunch(Brunch::Parts);
       companionLines(r);
       if (vcgen.joinCases())
         vcgen.joinCases()->report(r);
@@ -9669,6 +9778,8 @@ int main(int argc, char **argv) {
       // object's cells
       if (dropFreshInb)
         vcAssumes.site(Name::ASep, "drop-fresh-memhavoc", dropFreshInb);
+      if (shadowRoom)
+        vcAssumes.site(Name::AShadowRoom, "accesses", shadowRoom);
       // placement makes null address 0 (the segment "null"): every VC of a
       // lowered program identifies null with address 0 (a fact of the
       // target: no check discharges it)
@@ -11449,6 +11560,7 @@ int main(int argc, char **argv) {
     // The interpreter could not run the program (e.g. memory updates that are
     // not in place): no counterexample, but no evidence of a VC bug either.
     if (replay.run.status == sea::RunStatus::Error) {
+      gResultReason = "replay-impossible";
       sea::diag::error("vc.replay-impossible",
                        "sat, but the counterexample cannot be replayed: " +
                            replay.run.message,

@@ -110,6 +110,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Format.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
@@ -583,6 +584,37 @@ LogicalResult PlaceStaticPass::place(ProgramOp program, unsigned width,
   }
   if (const Object *at =
           layoutObjects(objects, seahorn, limit, /*slots=*/false)) {
+    // the seahorn layout places stack objects in a window of its own: a
+    // stack object that does not fit has filled that window, not the
+    // address space; the heap has the room
+    if (seahorn && at->kind == "stack") {
+      uint64_t need = 0;
+      for (const Object &o : objects)
+        if (o.kind == "stack" &&
+            __builtin_add_overflow(need, addressRoom(o), &need))
+          need = ~uint64_t(0);
+      auto hex = [](uint64_t v) {
+        std::string t;
+        llvm::raw_string_ostream(t) << llvm::format_hex(v, 10);
+        return t;
+      };
+      diag::error("place.out-of-space",
+                  "sea-place-static: no room for " + at->name + " (" +
+                      llvm::Twine(at->room) + " units and a redzone of " +
+                      llvm::Twine(at->redzone) +
+                      ") in the stack window of the seahorn layout: " +
+                      llvm::Twine(kMaxStackAddr - kMinStackAddr) + " bytes (" +
+                      llvm::Twine((kMaxStackAddr - kMinStackAddr) >> 20) +
+                      " MiB) from " + hex(kMinStackAddr) + " up to " +
+                      hex(kMaxStackAddr) + "; the stack objects request " +
+                      llvm::Twine(need) +
+                      " bytes with their redzones (before alignment); "
+                      "allocate large objects with sea.malloc (the heap "
+                      "grows upwards from " +
+                      hex(kTextSegmentStart) + ")",
+                  at->loc);
+      return failure();
+    }
     diag::error("place.out-of-space",
                 "sea-place-static: no room for " + at->name + " (" +
                     llvm::Twine(at->room) + " units and a redzone of " +

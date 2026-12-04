@@ -23,10 +23,10 @@
 // RUN: sea-vc %s --program=keyedload --seam 2>&1 | FileCheck %s --check-prefix=KLOAD
 // PLAIN: result: sat
 // INTERP: status: assert-failed
-// KIND: Warning: a keyed (companion) access with no program access {{.*}}companion-mirror-kind.mlir":[[@LINE+24]]:{{.*}}[vc.seam-companion-unmirrored]
+// KIND: Warning: a keyed access that no data access of its kind mirrors {{.*}}companion-mirror-kind.mlir":[[@LINE+24]]:{{.*}}[vc.seam-companion-unmirrored]
 // KIND: seam.rule.companion.access: 3
 // KIND: seam.rule.companion.unmirrored: 2
-// RANGE: Warning: a keyed (companion) access with no program access {{.*}}companion-mirror-kind.mlir":[[@LINE+37]]:{{.*}}[vc.seam-companion-unmirrored]
+// RANGE: Warning: a keyed access that no data access of its kind mirrors {{.*}}companion-mirror-kind.mlir":[[@LINE+37]]:{{.*}}[vc.seam-companion-unmirrored]
 // RANGE: seam.rule.companion.unmirrored: 1
 // KLOAD: vc.seam-companion-unmirrored
 // KLOAD-NOT: lands=shared

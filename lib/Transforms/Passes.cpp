@@ -5,6 +5,9 @@
 //
 // The VC lowering brings a program into the form sea-vc encodes (see
 // sea-vc --agent, INPUT FORM). Order and why:
+//  -2. sea-verify-shadow         the shadow-memory refusals (a verifier;
+//                                docs/design/ShadowMemories.md), on the
+//                                program as written
 //  -1. sea-apply-tracking        tracking markers -> `tracked` updates (part
 //                                of the meaning, not an optimization)
 //  -1'. sea-lower-box-all        sea.box.all in assert polarity -> its
@@ -345,6 +348,7 @@ void registerPasses() {
   registerPass([] { return createWidenMemoryPass(); });
   registerPass([] { return createApplyTrackingPass(); });
   registerPass([] { return createLowerTrackingPass(); });
+  registerPass([] { return createVerifyShadowPass(); });
   registerPass([] { return createLowerFatPointersPass(); });
   registerPass([] { return createDropFreshMemHavocPass(); });
   registerPass([] { return createGuardNullMemHavocPass(); });
@@ -410,6 +414,9 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
   // seaimp variables -> SSA values, before any pass reads the program
   // (a no-op without seaimp ops)
   prog.addPass(createLowerSeaImpPass());
+  // the shadow-memory refusals, on the program as written (the interpreter
+  // runs the same check)
+  prog.addPass(createVerifyShadowPass());
   prog.addPass(createApplyTrackingPass());
   // claims over index boxes, before anything else sees a region op
   prog.addPass(createLowerBoxAllPass(c.boxAllExpand));

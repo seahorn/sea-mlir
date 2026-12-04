@@ -137,6 +137,12 @@ rules in docs/agents/rules.md, "IR handles").
   memory -> aligned words when every access provably fits, per memory the
   largest size <= k; in the lowering with `sea-vc --widen-memory=k`), `sea-apply-tracking`
   (tracking_on/off markers -> `tracked` updates; first in the lowering after sea-lower-seaimp),
+  `sea-verify-shadow` (the shadow-memory refusals, `shadow.mixed-chain` /
+  `memmove-mixed` / `pointer-cell`, `sea::verifyShadowMemories`, also run by
+  the interpreter before a run; marks the shadow memories whose VC address
+  keys rest on A-SHADOW-ROOM, `assume.a-shadow-room`, checked by
+  `--check-inb`; first in the lowering after sea-lower-seaimp;
+  `include/sea/Dialect/Sea/ShadowMemory.h`, docs/design/ShadowMemories.md),
   `sea-lower-tracking` (tracking -> a shadow memory chain per tracked
   memory, keyed by sea.ptr.base, starting as sea.mem.const 0 shadow:
   read by object identity in the VC, never by a pointer premise),

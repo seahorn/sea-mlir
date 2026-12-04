@@ -29,7 +29,8 @@ _Allocate a new stack object in a region_
 Syntax:
 
 ```
-operation ::= `seaimp.alloca` $var `,` $size `align` $align ` ` `[` $site `]` (`label` $label^)?
+operation ::= `seaimp.alloca` $var `,` $size `align` $align ` ` `[` $site `]` `` custom<SiteContext>($ctx)
+              (`label` $label^)?
               attr-dict `:` qualified(type($var)) `,` type($size) `->`
               qualified(type($result))
 ```
@@ -55,6 +56,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 <tr><td><code>align</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is positive</td></tr>
 <tr><td><code>site</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
 <tr><td><code>label</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>ctx</code></td><td>::mlir::ArrayAttr</td><td>array attribute</td></tr>
 </table>
 
 #### Operands:
@@ -244,7 +246,8 @@ _Allocate a new heap object in a region_
 Syntax:
 
 ```
-operation ::= `seaimp.malloc` $var `,` $size `align` $align ` ` `[` $site `]` (`label` $label^)?
+operation ::= `seaimp.malloc` $var `,` $size `align` $align ` ` `[` $site `]` `` custom<SiteContext>($ctx)
+              (`label` $label^)?
               attr-dict `:` qualified(type($var)) `,` type($size) `->`
               qualified(type($result))
 ```
@@ -270,6 +273,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 <tr><td><code>align</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is positive</td></tr>
 <tr><td><code>site</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
 <tr><td><code>label</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>ctx</code></td><td>::mlir::ArrayAttr</td><td>array attribute</td></tr>
 </table>
 
 #### Operands:
@@ -330,7 +334,8 @@ _Make `len` cells of a region nondeterministic_
 Syntax:
 
 ```
-operation ::= `seaimp.memhavoc` $var `[` $addr `]` `,` $len ` ` `[` $site `]` (`tracked` $tracked^)?
+operation ::= `seaimp.memhavoc` $var `[` $addr `]` `,` $len ` ` `[` $site `]` `` custom<SiteContext>($ctx)
+              (`tracked` $tracked^)?
               attr-dict `:` qualified(type($var))
 ```
 
@@ -350,6 +355,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>site</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
 <tr><td><code>tracked</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
+<tr><td><code>ctx</code></td><td>::mlir::ArrayAttr</td><td>array attribute</td></tr>
 </table>
 
 #### Operands:

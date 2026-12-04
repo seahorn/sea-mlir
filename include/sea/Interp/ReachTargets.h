@@ -70,8 +70,9 @@ struct ReachTarget {
   /// the reach site of the next target in the same block (-1: none, or it
   /// has none); with `trueCheck`, T is reached iff that target is
   int64_t nextSite = -1;
-  /// an assume or assert of the constant true: it blocks and checks
-  /// nothing (canonicalize erases it), reported as `cond=true`
+  /// an assume or assert of the constant true, or the reach-site marker
+  /// canonicalize put in its place (kReachCondTrueAttr): it blocks and
+  /// checks nothing, reported as `cond=true`
   bool trueCheck = false;
   /// a reach-site marker (isReachSiteMarker, sea-vc --reach-keep-sites):
   /// the op name of the check of true it replaced, reported as `of=`

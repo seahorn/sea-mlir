@@ -43,6 +43,27 @@
   programs.
 
 ### Changes
+- `sea-vc` prints `vc.goal-constant: true cause=folded|no-assert` (jsonl:
+  a `stat` record with `cause`; `BRUNCH_STAT vc.goal-constant true`,
+  `vc.goal-constant-cause`) when the safety goal was decided before the
+  solver: every assertion true as encoded (`folded`: by the lowering's
+  folds, which may use the program's facts, or by identity such as
+  `x == x`), or none reachable (`no-assert`: vacuity), with `--lower` or
+  without. The verdict and the exit status
+  are unchanged. Under `--reach-keep-sites` the marker of a check that
+  folded to true has `cond=true`, as the reference said
+  (docs/reference/output-formats.md).
+- `--unroll-check-cuts`: the diagnostics of the cut query's job carry the
+  prefix of its other lines, `[unroll-cuts.<kind>]` (e.g.
+  `unroll-cuts.merge-asserts.no-assertions` when the lowering decides
+  every cut), and its `vc.goal-constant` line is relayed as
+  `unroll-cuts.vc.goal-constant`; they read as the main query's before.
+- `sea-vc` warns `vc.update-not-inplace` on every run of a program with a
+  memory update (store, memset, memmove, mem.fill, memhavoc,
+  mem.reset_modified) without `inplace`, whatever the verdict: the
+  interpreter cannot run it, so a counterexample cannot be replayed. The
+  `result: unknown` of such a sat has the jsonl field `reason:
+  "replay-impossible"`.
 - `sea-print-wto` is removed; `sea-dump-loops` replaces it: `sea-opt
   --sea-dump-loops=format=wto` prints the same `wto.*` lines on stderr,
   `--sea-dump-loops="format=wto edges=true"` the edge lines too (the old
@@ -50,14 +71,68 @@
   unchanged. The text form now also sees a `sea.loop` as a loop (it prints
   the WTO of the inlined clone, as the JSON form does). Diagnostics and the
   postcondition name `sea-dump-loops`.
+- Shadow memories (`sea.mem.const ... shadow`) are a supported memory for
+  application metadata, with one contract (`sea.mem.const` in the dialect
+  reference; docs/design/ShadowMemories.md): their values may be asserted
+  on, and their accesses are no program accesses (no memory-safety check
+  in `sea-run`, no premise rule in SeaM). The VC still keys a
+  pointer-indexed shadow memory by address, so its answers rest on the new
+  named premise A-SHADOW-ROOM (every access of such a memory in its
+  object; exempt: the per-object form, single-cell loads and stores at
+  `sea.ptr.base`): `assume.a-shadow-room: accesses=<n>`, under `--seam`
+  also counted in `seam.premises`, and `sea-vc --check-inb` checks each
+  such access (and lists `a-shadow-room` among its discharges). Other
+  shadow accesses (address-indexed, per-object form) get no A-INB
+  condition, no count and no `--check-inb` check; under `--seam` this now
+  holds for memset, memmove, memhavoc and fill too, and a keyed shadow
+  range no longer warns `vc.seam-companion-unmirrored`.
+  `sea-guard-null-memhavoc` and `sea-drop-fresh-memhavoc` leave a shadow
+  memhavoc alone (before, a shadow memhavoc of null was dropped as a
+  fresh-object havoc). A data memory whose start term equals a shadow one
+  (`vc.seam-shadow-shared-start`) keeps its A-INB accounting (before, its
+  loads and stores were not counted). New refusals, in `sea-vc`'s
+  lowering (`sea-verify-shadow`) and in `sea-run`: `shadow.mixed-chain`,
+  `shadow.memmove-mixed`, `shadow.pointer-cell`; sea-summarize-loops
+  refuses a loop whose state holds a shadow memory
+  (`summarize.shadow-state`). The `vc.seam-companion-unmirrored` warning
+  now says what to do.
 
 ### Interpreter (`sea-run`)
+- Shadow-memory accesses are no longer bounds-, null- or
+  liveness-checked: a key outside its object is a key (counted:
+  `interp.shadow-outside: <n>` after `steps:` when n > 0), and a shadow
+  memhavoc of null is not the `--memhavoc-null` no-op. This also holds for
+  a program lowered by `sea-lower-tracking` and run by `sea-run`: its
+  shadow loads at `sea.ptr.base` of null or of a freed object no longer
+  stop the run. A shadow cell past offset 2^w - 1 of its object stops the
+  run (not defined yet).
 - `sea-run` prints `assert-ctx: [i,j]` for an `assert-failed` run inside a
   loop (CFG loop or `sea.loop`): the iteration context of the failing
   assert, as `ctx=` of a nondet read (jsonl `assert_ctx`); it survives
   `sea-merge-asserts`. `sea-vc --replay-original` prints
   `replay.original: assert-ctx:` for the original program's run, since the
   lowered unrolled program has no contexts. No line outside loops.
+- Inputs by name: `sea-run --input=<callee>=<v>` (a memory cell:
+  `<mem.nondet name>@<addr>=<v>`), also in the hand-written lines of
+  `--input-file` and `--corpus` and the keys of `--fuzz-serve` requests,
+  when the name is the callee of exactly one site; an unknown or ambiguous name is an error listing the names or
+  the sites. A key of decimal digits stays a site number.
+- A saved run's `nondet:` line whose `callee=` is not the callee of the
+  site it names is warned `interp.input-callee-mismatch` (`sea-run
+  --input-file`, `--corpus`, `sea-vc --reach-corpus`); the value is still
+  used by site number. `sea-run --input-file=<f> --input-match=callee`
+  takes the site the callee names instead (one value site per callee;
+  `memread:` lines are an error then).
+- Fuzz ranges (docs/reference/fuzzing.md, Ranges): each conjunct of an
+  assume is normalised before it is matched, so `(and (sge x 0) (slt x
+  K))` (also in two assumes when the `sge` one dominates, and `sle`), `(ult (sub n 1) K)`, `(ugt K x)`
+  and `(ult x n)` with n another site now give ranges, as `(ult x K)` and
+  `(ule x E)` did. `--fuzz-sites` lists a comparison of a site that gives
+  no range as `fuzz.range-unread: <assume> site=<n> reason=<why>`;
+  `fuzz.ranges` ends with `unread=<n>`. With such bounds, far fewer trials
+  are blocked: 8 sites bounded by `sge 0` / `slt 16`, 98.4 % blocked
+  before, 66.1 % after; 8 sites bounded by `ult k n`, 100 % before,
+  67.2 % after (`ult k 16`: 67.0 %).
 
 ### Fixes
 - `sea-merge-asserts` refuses a program with a `sea.loop`
@@ -66,6 +141,10 @@
 - `sea-run`: a site, context and cell given twice in one `--input-file`
   (hand-written lines), or in both `--input-file` and `--input`, is also an
   `interp.input-duplicate` error; the records of a saved run are exempt.
+- `place.out-of-space` for a stack object (the seahorn layout) names the
+  stack window (its base, 9 MiB) and the bytes the stack objects request,
+  and suggests `sea.malloc` for large objects; it said "a 64-bit address
+  space".
 
 ## 0.7.1
 

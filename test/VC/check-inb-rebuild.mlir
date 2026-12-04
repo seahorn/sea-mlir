@@ -19,6 +19,7 @@
 // MANIFEST-NEXT: "nowrap_implied": false,
 // MANIFEST-NEXT: "null_noop": 0,
 // MANIFEST-NEXT: "pointer_width": 32,
+// MANIFEST-NEXT: "shadow_room": 0,
 // MANIFEST-NEXT: "under": [
 // MANIFEST-NEXT: "addr0-is-null"
 
