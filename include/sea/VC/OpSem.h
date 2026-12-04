@@ -19,6 +19,7 @@
 #define SEA_VC_OPSEM_H
 
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Expr/BaseRegistry.hh"
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/RewriteTrail.hh"
@@ -372,9 +373,13 @@ private:
   void execRangeTerm(mlir::Operation &op, mlir::Value len, OpSemContext &ctx);
   /// With SeaM, a sea.mem.fill of a byte memory as one mfill term.
   void execFillTerm(MemFillOp op, OpSemContext &ctx);
-  /// A-INB bookkeeping of the range [d, d + n) of a memory operation;
-  /// \p write: the range is written (not a memmove's source).
-  void accessRange(expr::Expr d, expr::Expr n, bool write, OpSemContext &ctx);
+  /// A-INB bookkeeping of the range [d, d + n) of a memory operation on
+  /// \p mem (the memory the range is in: a memmove's source memory for its
+  /// source); \p write: the range is written (not a memmove's source). A
+  /// range of a shadow memory is no program access (docs/design/
+  /// ShadowMemories.md): no condition, not counted.
+  void accessRange(expr::Expr mem, expr::Expr d, expr::Expr n, bool write,
+                   OpSemContext &ctx);
 
   /// select / store as the VC encodes them: with SeaM, rewritten.
   /// \p units is the size of the access in address units.
@@ -412,6 +417,20 @@ private:
   expr::ExprSet dataConstRoots;
   /// the program's shadow starts were registered (exec, first call)
   bool shadowScanned = false;
+  /// The program's memory classes (sea/Dialect/Sea/ShadowMemory.h), built
+  /// with the scan: an access is a shadow access (no program access) only
+  /// if its term is over a shadow start (Rules::shadowMemory) and its
+  /// memory operand's class is a shadow chain. A data memory whose start
+  /// term equals a shadow start (vc.seam-shadow-shared-start) is read
+  /// without premises but keeps its A-INB accounting.
+  std::unique_ptr<MemoryRoles> memRoles;
+  /// Is the access of \p mem (its term) through the memory value \p memV a
+  /// shadow access?
+  bool shadowAccess(const expr::Expr &mem, mlir::Value memV) const;
+  /// Does the shadow memory \p memV rest on A-SHADOW-ROOM (its root marked
+  /// by sea-verify-shadow, kShadowRoomAttr)? Its accesses then state and
+  /// count their in-object conditions as A-INB accesses do.
+  bool shadowRoom(mlir::Value memV) const;
   /// registers a shadow memory start (BaseRegistry::addShadowRoot)
   void addShadowRoot(expr::Expr start);
   unsigned inbAccesses = 0, inbStaticViolations = 0;

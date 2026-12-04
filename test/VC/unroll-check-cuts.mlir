@@ -192,7 +192,7 @@ sea.program @nested {
 // SEAM: unroll-cuts.seam.premises:
 // SEAM: unroll-cuts: unreachable
 // SEAM: result: unsat
-// FIVE: [seam.check-invalid]
+// FIVE: [unroll-cuts.seam.check-invalid]
 // FIVE: unroll-cuts.seam-check:
 // FIVE: unroll-cuts: error
 // The job's unknown (a planted memory limit), a sat whose replay is not

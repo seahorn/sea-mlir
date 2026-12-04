@@ -91,23 +91,50 @@ Many harnesses bound an input with an assume: `assume(n < 64)`, or
 `assume(n - 1 < 64)` for n in 1..64. Random 64-bit values almost never
 pass such an assume, and the runs that pass rarely reach the ends of the
 range, where off-by-one bugs are. The fuzzer reads a range off each
-`sea.assume` whose condition has one of these forms (seen through block
-arguments with one incoming value), for a `sea.nondet` site `sN` of at most
-64 bits:
+`sea.assume` for a `sea.nondet` site `sN` of at most 64 bits. It takes the
+conjuncts of the condition (`sea.and` of `i1`, seen through block arguments
+with one incoming value) and normalises each comparison before it matches:
 
-| condition | range of `sN` |
+- either side may be the bounded one: `(ugt K x)` is `(ult x K)`;
+- the bounded side is `sN + M`: `sN`, `(add sN M)`, or `(sub sN c)` as
+  `(add sN -c)`; it is the offset d = -M modulo 2^w;
+- the bound E is a sum of value sites and constants (`add`, and `sub` of a
+  constant as above), evaluated in each trial on the values read so far.
+
+| normal form | range of `sN` |
 |---|---|
-| `(ult sN K)`, K > 0 | `[0, K-1]` |
-| `(ult (add sN M) K)`, K > 0 | `[d, d+K-1]` modulo 2^w, d = -M modulo 2^w |
-| `(ule sN E)` | `[0, E]`, E a sum (`add`) of value sites and constants, evaluated in each trial on the values read so far |
+| `(ult (sN + M) E)`, E a constant K > 0 | `[d, d+K-1]` modulo 2^w |
+| `(ule (sN + M) E)`, E a constant K | `[d, d+K]` modulo 2^w |
+| `(ult (sN + M) E)`, `(ule (sN + M) E)`, E with sites | `[d, d+E-1]`, `[d, d+E]` |
+| `(slt (sN + M) E)` or `(sle (sN + M) E)`, with `(sge (sN + M) 0)` or `(sgt (sN + M) -1)` in the same assume or in an assume that dominates it | as `ult` / `ule`; a constant E must be positive (`slt`) or non-negative (`sle`) |
 
-Several such assumes of one site intersect when their low ends agree; one
-with another low end is not used, nor is `(ult sN 0)` (no value passes
-it), nor a bound whose sites lead back to the site. A bound that names a
-site the trial has not read yet is not used in that trial. Such unused
-assumes are counted as `skipped` in `fuzz.ranges`. An assume need not
-dominate the site's other uses: a range read off an assume on one path
-also shapes the values on paths that do not pass it.
+So `(ult x 100)`, `(and (sge x 0) (slt x 100))` and `(ult (sub x 1) 100)`
+are all read, and `(ult x n)`, n another site, gives `[0, n-1]`. The
+signed pair is read only when both halves bound the same `sN + M` and the
+lower half holds wherever the upper one does: a conjunct of the same
+assume, or an assume that dominates the upper one (an `sge 0` on another
+path, or only after the upper bound, is not used; the upper bound then
+reads as `signed-without-lower`). Then 0 s<= v s< E means v u< E (when E
+s<= 0, no value passes either). Several such conjuncts of one site intersect
+when their low ends agree; one with another low end is not used, nor is
+`(ult .. 0)` (no value passes it), nor a bound whose sites lead back to the
+site. A bound that names a site the trial has not read yet is not used in
+that trial. Such unused assumes are counted as `skipped` in `fuzz.ranges`.
+An assume need not dominate the site's other uses: a range read off an
+assume on one path also shapes the values on paths that do not pass it.
+
+A conjunct that compares a site (or a `zext` / `sext` / `trunc` of one) by
+`<`, `<=`, `>` or `>=` and gives no range is listed by `--fuzz-sites` as
+`fuzz.range-unread: <assume id> site=<n> reason=<why>`, and counted as
+`unread` in `fuzz.ranges`. The reasons: `signed-without-lower` (`slt` /
+`sle` with no `sge 0` of the same `sN + M` in its assume or a dominating one), `lower-bound` (`ugt`, `uge`,
+another signed lower bound, or `sge 0` without its upper half; listed only
+for a site with no range and no other comparison), `bound-form` (the bound is not a sum of sites and constants),
+`cast` (a cast of the site is compared), `empty`, `offset-conflict`,
+`cycle` (as above). A generator that bounds its inputs should emit the
+bounds as `ult` (`(ult x K)`, or `(ult x n)` with n a site): the form is
+read whatever else the condition holds, needs no partner, and says the
+range in one comparison.
 
 A site with a range gets its fresh values from it, and so does the
 mutation "a fresh random value" (and, with `--fuzz-dict=false`, the
@@ -636,7 +663,7 @@ Then come the `fuzz.*` lines:
 ```text
 fuzz.failure: 1 trial=32 file=out/failure-32.txt at=p.mlir:12:3 time=0.001
 fuzz.trials: 32 seeds=0 time=0.001 execs/s=54659 steps=139 steps/s=211841
-fuzz.ranges: 0 value-sites=1 assumes=0 skipped=0 draws=0 mode=mix share=0.5 range-trials=0
+fuzz.ranges: 0 value-sites=1 assumes=0 skipped=0 draws=0 mode=mix share=0.5 range-trials=0 unread=0
 fuzz.status: halted=1 assert-failed=1 assume-blocked=30 step-limit=0 error=0
 fuzz.coverage: blocks=3 blocks-total=3 edges=3 assumes=1 assumes-total=1 paths=3
 fuzz.corpus: 3 seeds=0 skipped-lines=0 files=3 dictionary=6 keep=blocks kept-blocks=3 kept-cmp=0 kept-frontier=0 dropped=0
@@ -654,7 +681,7 @@ fuzz.blocked: 30 op=sea.assume at=p.mlir:5:3 sites=0 cond=(eq s0 1234)
 | `fuzz.limit: <runs> trial=<n> [file=<path>] op=<op> [site=<n>] at=<where> time=<s>` | one per operation that stopped runs at an interpreter limit or a layout error |
 | `fuzz.limit-message: <text>` | the message of the first such run |
 | `fuzz.trials: <n> seeds=<n> time=<s> execs/s=<n> steps=<n> steps/s=<n>` | trials run (seed runs included), time, trials per second, interpreter steps over all trials and per second ([Progress](#progress)) |
-| `fuzz.ranges: <sites> value-sites=<n> assumes=<n> skipped=<n> draws=<n> mode=mix\|edge\|off share=<p> range-trials=<n>` | value sites with a range, of all value sites; the range assumes they come from, the recognized ones not used, and the values drawn from a range; the mode (`mix`: both generators, `edge`: range trials only, `off`: none, with `--fuzz-ranges=false` or a share of 0), the share of range trials asked for, and the trials that were range trials ([Ranges](#ranges)) |
+| `fuzz.ranges: <sites> value-sites=<n> assumes=<n> skipped=<n> draws=<n> mode=mix\|edge\|off share=<p> range-trials=<n> unread=<n>` | value sites with a range, of all value sites; the range assumes they come from, the recognized ones not used, and the values drawn from a range; the mode (`mix`: both generators, `edge`: range trials only, `off`: none, with `--fuzz-ranges=false` or a share of 0), the share of range trials asked for, the trials that were range trials, and the comparisons of sites that gave no range (`fuzz.range-unread` of `--fuzz-sites`) ([Ranges](#ranges)) |
 | `fuzz.status: halted=.. assert-failed=.. assume-blocked=.. step-limit=.. error=.. [memory-error=..]` | runs per status (`memory-error` with `--defer-memory-errors`) |
 | `fuzz.deferred: <runs> memory-error=.. assume-blocked=.. step-limit=.. error=..` | `--defer-memory-errors`: the runs that went past a violation, by how they ended |
 | `fuzz.blocked-before-assert-false: <runs> assumes=<n> deferred=<n>` | when the program has an assume directly followed by `assert false`: the runs blocked at such an assume, the number of them, and of the runs those that went past a deferred memory-safety violation first (`--defer-memory-errors`) ([SeaHorn's export form](#seahorns-export-form)); these runs are also counted as `assume-blocked` |
@@ -794,6 +821,14 @@ fuzz.range: 28 width=64 lo=0 span=- bounds=s12+s15+s18+18446744073709551615 assu
 | `bounds` | `,`-separated sums (sites `s<N>` and an unsigned constant, joined by `+`) that also bound the span, evaluated in each trial; `-`: none |
 | `assumes` | the ids of the assumes the range comes from |
 
+Then comes one `fuzz.range-unread` line per conjunct of an assume that
+compares a site by `<`, `<=`, `>` or `>=` and gives no range, with the
+reason ([Ranges](#ranges)):
+
+```text
+fuzz.range-unread: 0 site=3 reason=signed-without-lower
+```
+
 The last line, `fuzz.sites: <n> value=<n> memory=<n> assumes=<n> unreachables=<n>`,
 counts the sites, the `sea.assume` ops and the `sea.unreachable` ops (the
 `fuzz.assume` lines are both); `assumes` is the `assumes-total` of
@@ -893,7 +928,7 @@ of requests without a seed of their own). It refuses the options of
 
 | field | meaning |
 |---|---|
-| `inputs` | values by site, `"<site>"` or `"<site>@<addr>"` (`"<site>@<object>+<offset>"` for an abstract memory), as in `--input`; a value is an integer or a string (decimal, negative, `0x` hex) and must fit the site's width. A cell the run never reads is ignored, as with `--input`. The object names of abstract memories (`stack.1`) are those in the `input` and `reads` of earlier responses |
+| `inputs` | values by site, `"<site>"` or `"<site>@<addr>"` (`"<site>@<object>+<offset>"` for an abstract memory), as in `--input` (also by name: `"pick"`, `"m@16"`; one site given twice, by name and number, is an error); a value is an integer or a string (decimal, negative, `0x` hex) and must fit the site's width. A cell the run never reads is ignored, as with `--input`. The object names of abstract memories (`stack.1`) are those in the `input` and `reads` of earlier responses |
 | `missing` | what a site or cell the request does not set gets: `"zero"`, `"random"`, or `"error"` (the run stops with status `error`, as in a plain run); default: the server's `--missing` |
 | `seed` | the seed of this run's random values; without it, the server's stream continues |
 | `trace_sites` | `true`: the response lists every value the run read (`reads`) |
@@ -1002,7 +1037,16 @@ The `nondet:` and `memread:` lines of a
 `sea-run` or `sea-vc` output are read too, and the other `key: value` lines
 of such an output are skipped, so a saved run is a seed. A key repeated
 among these lines is not an error (the last value wins), unless one of its
-lines is hand-written or it is also given in `--input`:
+lines is hand-written or it is also given in `--input`. A `nondet:` line
+names its site by number; its `callee=` must be that site's callee, else
+the warning `interp.input-callee-mismatch` names the line (a saved run of
+another program: the value still goes to the site of that number). This
+holds for `--input-file`, `--corpus` and `sea-vc --reach-corpus`;
+`sea-run --input-file` with `--input-match=callee` takes the site that the
+`callee=` names instead. In `sea-run --input`, `--input-file` and
+`--corpus` (and the keys of `--fuzz-serve` requests), a hand-written line may name its site by a callee that names
+one site (`pick=3`; a memory cell: `m@16=7` with a `sea.mem.nondet`
+name):
 
 ```console
 $ sea-run p.mlir --input=0=1234 > seed.txt

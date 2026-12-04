@@ -1355,12 +1355,53 @@ operation ::= `sea.mem.const` $value (`shadow` $shadow^)? attr-dict `:` qualifie
 Shadow memories start this way (an empty set of modified objects is an
 all-zero shadow).
 
-`shadow` marks a memory a tool made for metadata keyed by object
-identity (sea-lower-tracking: one cell per object base), not program
-data: no value depends on it (the interpreter ignores it); the VC (SeaM)
-reads every memory that starts here as a shadow memory and applies no
-premise rule (A-SEP, A-NULL) to its accesses (docs/design/SeaM-null.md,
-"Shadow memories").
+`shadow` starts a shadow memory: metadata about the program's objects or
+addresses (tags, owners, counters; sea-lower-tracking's modification
+flags), not program data. Every version of its Mem-SSA chain is a
+shadow memory. Contract (docs/design/ShadowMemories.md):
+
+- Its cells hold ordinary values: asserts, branches and data may depend
+  on them.
+- Its accesses (load, store, memset, memmove, memhavoc, mem.fill) are no
+  program accesses: `sea-run` checks no bounds, null or liveness of them
+  (a key outside its object is a key; `interp.shadow-outside: <n>`
+  counts such accesses), and SeaM applies no premise rule (A-SEP,
+  A-NULL) to them (docs/design/SeaM-null.md, "Shadow memories").
+- Keys: on a pointer-indexed memory the pointer's (object, offset), as
+  for any abstract memory (`sea-run`); a cell past offset 2^w - 1 of
+  its object stops `sea-run` (not defined yet). On an address-indexed
+  memory the address.
+- The VC, for now, keys a pointer-indexed shadow memory by address
+  (after placement), so its answers rest on the named premise
+  A-SHADOW-ROOM: every access of such a memory lies in its object.
+  Exempt: a memory of the per-object form (every access a single-cell
+  load or store at a `sea.ptr.base`, as sea-lower-tracking's), whose
+  keys are the objects' own bases. The other accesses are counted
+  (`assume.a-shadow-room: accesses=<n>`; under `--seam` also in
+  `seam.premises`, each with its in-object condition), and
+  `sea-vc --check-inb` checks each of them, which discharges the
+  premise; an access out of its object makes the VC's answer rest on a
+  violated premise, which `--check-inb` reports. Planned: pair keys
+  that remove the premise (docs/design/ShadowMemories.md). Accesses of
+  an address-indexed or per-object shadow memory get no condition and
+  no check.
+- Refused (sea-verify-shadow, and `sea-run` before a run): a memory value
+  that may be a shadow memory on one path and a data memory on another
+  (`shadow.mixed-chain`), a memmove between a shadow and a data memory
+  (`shadow.memmove-mixed`), a pointer or address in a shadow cell
+  (`shadow.pointer-cell`). sea-summarize-loops does not havoc a shadow
+  memory (`summarize.shadow-state`).
+
+For metadata over integer indices use an address-indexed shadow memory;
+for a cell wider than a byte at every address use the `keyed` layout
+with `shadow`. A `keyed` memory without `shadow` is a data memory.
+
+SeaM separates two shadow cells of different objects only when both keys
+are the objects' bases at offset 0 (shadow.distinct-base). A shadow
+memory that holds per-byte (base + offset) metadata of several objects
+is resolved against every write to every object, so the query grows
+quadratically in the number of objects: use one shadow memory per
+object.
 
 Not Pure: the result is an allocation (a new buffer of the in-place
 interpreter, the head of its own Mem-SSA chain). Two mem.const ops with

@@ -73,7 +73,8 @@ run: the program updates memory without `inplace`, so `sea-vc` prints
 `solver-answer: sat`, then the error `vc.replay-impossible` and
 `result: unknown`, and exits with status 1. bench.py records the verdict
 `sat` (from `solver-answer:`); the gate fails on such a run unless the
-job carries the field.
+job carries the field. Every run of such a program, `unsat` included,
+also warns `vc.update-not-inplace`; bench.py does not read warnings.
 
 `premise-class` is for a job whose counterexamples may leave their object
 (a mutant that drops a precondition): `sea-vc --seam` assumes the pointer

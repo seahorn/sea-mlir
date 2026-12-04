@@ -69,6 +69,8 @@ std::vector<ReachTarget> collectReachTargets(ProgramOp program,
           t.site = a.getInt();
         if (isa<AssumeOp, AssertOp>(op))
           t.trueCheck = matchPattern(op.getOperand(0), m_One());
+        else if (op.hasAttr(kReachCondTrueAttr))
+          t.trueCheck = true; // the marker of a check of true
         if (auto p = dyn_cast<PrintOp>(op))
           t.of = p.getTag().str();
         // the target before it in this block: T's next target

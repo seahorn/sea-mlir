@@ -23,6 +23,7 @@ constexpr Info kInfo[kNames] = {
     {"a-null", false},
     {"a-nowrap", false},
     {"a-inb", false},
+    {"a-shadow-room", false},
     {"addr0-is-null", true},
     {"memhavoc-null-noop", true},
     {"ptrint-provenance", false},

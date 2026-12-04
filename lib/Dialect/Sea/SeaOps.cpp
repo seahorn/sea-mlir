@@ -416,8 +416,9 @@ static bool keepReachSite(Operation *op, PatternRewriter &rewriter) {
   if (!site || !prog || !prog->hasAttr(kKeepReachSitesAttr))
     return false;
   rewriter.setInsertionPoint(op);
-  createReachSiteMarker(rewriter, op->getLoc(), op->getName().getStringRef(),
-                        site);
+  Operation *marker = createReachSiteMarker(rewriter, op->getLoc(),
+                                            op->getName().getStringRef(), site);
+  marker->setAttr(kReachCondTrueAttr, rewriter.getUnitAttr());
   rewriter.eraseOp(op);
   return true;
 }

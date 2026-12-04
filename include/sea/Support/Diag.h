@@ -46,6 +46,13 @@ unsigned count(llvm::StringRef kind);
 /// The kinds of the warnings reported so far, sorted.
 std::vector<std::string> warningKinds();
 
+/// A prefix printed before every kind (`[<prefix><kind>]`, in warnings,
+/// errors and the summary), for a tool run as a job of another whose
+/// diagnostics are relayed (sea-vc's cut query: `unroll-cuts.`), so they
+/// cannot be taken for the other run's. count(), warningKinds() and the
+/// --log selection use the kind without it. Empty: none (the default).
+void setKindPrefix(llvm::StringRef prefix);
+
 /// Prints one line per warning kind that occurred more than once. Call at
 /// tool exit.
 void printSummary(llvm::raw_ostream &os = llvm::errs());

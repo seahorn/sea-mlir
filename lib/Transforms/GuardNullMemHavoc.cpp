@@ -21,7 +21,8 @@
 //   Accepts: abstract programs (pointer-indexed memory), after
 //     sea-drop-fresh-memhavoc (a dropped memhavoc needs no guard) and
 //     before sea-lower-tracking (a guarded-off memhavoc marks nothing).
-//   Produces: every memhavoc whose pointer may be null (it is not, through
+//   Produces: every memhavoc of a data memory (not a shadow memory, whose
+//     null keys are keys) whose pointer may be null (it is not, through
 //     ptr.add / ptr.index bases, select and block arguments, only
 //     allocations, globals and function addresses) in a block of its own,
 //     entered only when the pointer is not null. The number of guards is
@@ -34,6 +35,7 @@
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Builders.h"
@@ -62,8 +64,12 @@ public:
 void GuardNullMemHavocPass::runOnOperation() {
   ProgramOp program = getOperation();
   SmallVector<MemHavocOp> havocs;
+  // not of a shadow memory: null is a key like any other there
+  // (docs/design/ShadowMemories.md), and the interpreter havocs it
+  MemoryRoles roles(program.getOperation());
   program.walk([&](MemHavocOp op) {
-    if (isa<PtrType>(op.getAddr().getType()) && mayBeNullPointer(op.getAddr()))
+    if (isa<PtrType>(op.getAddr().getType()) &&
+        mayBeNullPointer(op.getAddr()) && !roles.isShadow(op.getMem()))
       havocs.push_back(op);
   });
   Region &body = program.getBody();

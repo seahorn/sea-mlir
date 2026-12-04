@@ -6404,8 +6404,9 @@ public:
     };
     Decision dec;
     Expr k;
-    // no premise over a shadow memory (none is made by the VC generator: a
-    // shadow has loads and stores only)
+    // no premise over a shadow memory: its ranges (a program's metadata
+    // memsets, memmoves, memhavocs; docs/design/ShadowMemories.md) are read
+    // by the premise-free rules only
     Range r = decideIn(idx, memOpDst(t), memOpLen(t), dec, k,
                        /*inb=*/!shadowMemory(t));
     if (!k)

@@ -57,6 +57,8 @@ for p in m["parts"]:
 
 if all_unsat:
     premises = "a-inb a-sep a-null" + (" a-nowrap" if dis["nowrap_implied"] else "")
+    if dis.get("shadow_room", 0) > 0:
+        premises += " a-shadow-room"
 else:
     premises = "none"
 under = set(dis["under"])

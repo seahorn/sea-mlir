@@ -14,12 +14,14 @@
 
 #include "sea/Interp/Fuzz.h"
 
+#include "mlir/IR/Dominance.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <functional>
 #include <map>
@@ -278,8 +280,10 @@ static std::optional<uint64_t> constOf(Value v) {
   return a.getValue().getZExtValue();
 }
 
-/// `v` as a sum of constants and value sites (sea.add, any flags: the value
-/// does not depend on them), within describeCondition's bounds.
+/// `v` as a sum of constants and value sites, within describeCondition's
+/// bounds: sea.add (any flags: the value does not depend on them), and
+/// sea.sub of a constant read as the add of its negation (`n - c` is
+/// `n + (-c)` modulo 2^w).
 static bool sumOf(Value v, unsigned depth, unsigned &nodes, uint64_t mask,
                   InputRange::Sum &out) {
   if (++nodes > kConditionNodes)
@@ -292,110 +296,254 @@ static bool sumOf(Value v, unsigned depth, unsigned &nodes, uint64_t mask,
     out.sites.push_back(*s);
     return true;
   }
-  auto add = strip(v).getDefiningOp<AddOp>();
-  if (!add || depth >= kConditionDepth)
+  Operation *def = strip(v).getDefiningOp();
+  if (!def || depth >= kConditionDepth)
     return false;
-  return sumOf(add.getLhs(), depth + 1, nodes, mask, out) &&
-         sumOf(add.getRhs(), depth + 1, nodes, mask, out);
+  if (auto add = dyn_cast<AddOp>(def))
+    return sumOf(add.getLhs(), depth + 1, nodes, mask, out) &&
+           sumOf(add.getRhs(), depth + 1, nodes, mask, out);
+  if (auto sub = dyn_cast<SubOp>(def)) {
+    std::optional<uint64_t> c = constOf(sub.getRhs());
+    if (!c)
+      return false;
+    out.constant = (out.constant - *c) & mask;
+    return sumOf(sub.getLhs(), depth + 1, nodes, mask, out);
+  }
+  return false;
+}
+
+/// The conjuncts of an assume's condition: through i1 sea.and (and block
+/// arguments with one incoming value), at most kConditionDepth deep.
+static void conjunctsOf(Value v, unsigned depth, SmallVectorImpl<Value> &out) {
+  Value s = strip(v);
+  if (auto a = s.getDefiningOp<AndOp>();
+      a && a.getType().isInteger(1) && depth < kConditionDepth) {
+    conjunctsOf(a.getLhs(), depth + 1, out);
+    conjunctsOf(a.getRhs(), depth + 1, out);
+    return;
+  }
+  out.push_back(s);
 }
 
 namespace {
-/// One recognized range assume: site in lo + [0, span or bound].
-struct RangeFact {
+/// What one comparison says about one of its sites, in a normal form: the
+/// subject is the site plus a constant (`sN + M`, or `sN - c`), seen as the
+/// offset lo = -M; the other side is a sum of value sites and constants.
+/// A comparison gives one per side that is a subject (`ule s6 s7` gives an
+/// upper bound of s6 and a lower bound of s7).
+enum class BoundKind {
+  Upper,        // subject - lo in [0, span or bound], unsigned
+  SignedUpper,  // subject - lo s<= span or bound
+  SignedLower0, // subject - lo s>= 0
+  Unread,       // a comparison of a site that gives no range (reason)
+};
+
+struct Atom {
+  unsigned assume = 0;     // the assume's id (blockingOpsOf)
+  Operation *op = nullptr; // the assume
+  unsigned conj = 0;       // its conjunct, numbered over the program
   uint64_t site = 0;
   unsigned width = 0;
   uint64_t lo = 0;
+  BoundKind kind = BoundKind::Unread;
   std::optional<uint64_t> span;
   std::optional<InputRange::Sum> bound;
-  bool empty = false; // (ult .. 0)
+  bool empty = false;           // no value passes
+  bool used = false;            // a range uses it
+  const char *reason = nullptr; // why it gives no range
 };
 } // namespace
 
-static std::optional<RangeFact> rangeFactOf(AssumeOp a) {
-  auto cmp = strip(a.getCond()).getDefiningOp<ICmpOp>();
-  if (!cmp)
+static bool isOrder(ICmpPredicate p) {
+  return p != ICmpPredicate::eq && p != ICmpPredicate::ne;
+}
+
+/// `b p a` for `a q b`.
+static ICmpPredicate swapped(ICmpPredicate p) {
+  switch (p) {
+  case ICmpPredicate::ult:
+    return ICmpPredicate::ugt;
+  case ICmpPredicate::ule:
+    return ICmpPredicate::uge;
+  case ICmpPredicate::ugt:
+    return ICmpPredicate::ult;
+  case ICmpPredicate::uge:
+    return ICmpPredicate::ule;
+  case ICmpPredicate::slt:
+    return ICmpPredicate::sgt;
+  case ICmpPredicate::sle:
+    return ICmpPredicate::sge;
+  case ICmpPredicate::sgt:
+    return ICmpPredicate::slt;
+  case ICmpPredicate::sge:
+    return ICmpPredicate::sle;
+  default:
+    return p;
+  }
+}
+
+/// `c` (a w-bit value) as a signed number.
+static int64_t signedOf(uint64_t c, unsigned w) {
+  return w == 64 ? int64_t(c) : llvm::SignExtend64(c, w);
+}
+
+/// The site under a zext / sext / trunc of a sea.nondet, if `v` is one.
+static std::optional<uint64_t> castSite(Value v) {
+  Operation *def = strip(v).getDefiningOp();
+  if (!isa_and_nonnull<ZExtOp, SExtOp, TruncOp>(def))
     return std::nullopt;
+  if (auto n = strip(def->getOperand(0)).getDefiningOp<NondetOp>())
+    return n.getSite();
+  return std::nullopt;
+}
+
+/// The atoms of comparison `cmp`, conjunct `conj` of assume `assume`.
+static void atomsOf(ICmpOp cmp, Operation *assumeOp, unsigned assume,
+                    unsigned conj, std::vector<Atom> &out) {
+  if (!isOrder(cmp.getPredicate()))
+    return;
   unsigned w = cmp.getLhs().getType().getIntOrFloatBitWidth();
   if (w > 64)
-    return std::nullopt;
+    return;
   uint64_t mask = w == 64 ? ~uint64_t(0) : (uint64_t(1) << w) - 1;
-  RangeFact f;
-  f.width = w;
-  ICmpPredicate pred = cmp.getPredicate();
-  if (pred == ICmpPredicate::ult) {
-    std::optional<uint64_t> k = constOf(cmp.getRhs());
-    if (!k)
-      return std::nullopt;
-    if (std::optional<uint64_t> s = rangeSite(cmp.getLhs())) {
-      f.site = *s;
-    } else if (auto add = strip(cmp.getLhs()).getDefiningOp<AddOp>()) {
-      // (ult (add sN M) K): sN - (-M) in [0, K-1]
-      std::optional<uint64_t> s = rangeSite(add.getLhs());
-      std::optional<uint64_t> m = constOf(add.getRhs());
-      if (!s || !m) {
-        s = rangeSite(add.getRhs());
-        m = constOf(add.getLhs());
-      }
-      if (!s || !m)
-        return std::nullopt;
-      f.site = *s;
-      f.lo = (0 - *m) & mask;
-    } else {
-      return std::nullopt;
-    }
-    if (*k == 0)
-      f.empty = true;
-    else
-      f.span = *k - 1;
-    return f;
-  }
-  if (pred == ICmpPredicate::ule) {
-    std::optional<uint64_t> s = rangeSite(cmp.getLhs());
-    if (!s)
-      return std::nullopt;
-    f.site = *s;
-    InputRange::Sum e;
+  for (bool swap : {false, true}) {
+    Value subj = swap ? cmp.getRhs() : cmp.getLhs();
+    Value other = swap ? cmp.getLhs() : cmp.getRhs();
+    ICmpPredicate p = swap ? swapped(cmp.getPredicate()) : cmp.getPredicate();
+    Atom a;
+    a.assume = assume;
+    a.op = assumeOp;
+    a.conj = conj;
+    a.width = w;
+    InputRange::Sum s;
     unsigned nodes = 0;
-    if (!sumOf(cmp.getRhs(), 0, nodes, mask, e))
-      return std::nullopt;
-    if (e.sites.empty())
-      f.span = e.constant;
-    else
-      f.bound = std::move(e);
-    return f;
+    if (!sumOf(subj, 0, nodes, mask, s) || s.sites.size() != 1) {
+      // a cast of a site: a comparison of the site the reader cannot use
+      if (std::optional<uint64_t> c = castSite(subj)) {
+        a.site = *c;
+        a.reason = "cast";
+        out.push_back(a);
+      }
+      continue;
+    }
+    a.site = s.sites.front();
+    a.lo = (0 - s.constant) & mask;
+    InputRange::Sum o;
+    nodes = 0;
+    bool sum = sumOf(other, 0, nodes, mask, o);
+    switch (p) {
+    case ICmpPredicate::ult:
+    case ICmpPredicate::ule:
+    case ICmpPredicate::slt:
+    case ICmpPredicate::sle: {
+      bool isSigned = p == ICmpPredicate::slt || p == ICmpPredicate::sle;
+      bool strict = p == ICmpPredicate::ult || p == ICmpPredicate::slt;
+      if (!sum) {
+        a.reason = "bound-form";
+        break;
+      }
+      a.kind = isSigned ? BoundKind::SignedUpper : BoundKind::Upper;
+      if (!o.sites.empty()) {
+        // x < E is x <= E - 1; E = 0 (or, signed, E <= 0) lets no
+        // subject value pass, so the wrapped bound is never used for one
+        o.constant = (o.constant - (strict ? 1 : 0)) & mask;
+        a.bound = std::move(o);
+      } else if (isSigned) {
+        int64_t k = signedOf(o.constant, w);
+        if (strict ? k <= 0 : k < 0)
+          a.empty = true;
+        else
+          a.span = uint64_t(strict ? k - 1 : k);
+      } else if (strict && o.constant == 0) {
+        a.empty = true;
+      } else {
+        a.span = strict ? o.constant - 1 : o.constant;
+      }
+      break;
+    }
+    case ICmpPredicate::sge:
+    case ICmpPredicate::sgt:
+      if (sum && o.sites.empty() &&
+          signedOf(o.constant, w) == (p == ICmpPredicate::sge ? 0 : -1))
+        a.kind = BoundKind::SignedLower0;
+      else
+        a.reason = "lower-bound";
+      break;
+    default: // ugt, uge
+      a.reason = "lower-bound";
+      break;
+    }
+    out.push_back(std::move(a));
   }
-  return std::nullopt;
 }
 
 std::vector<InputRange> inputRangesOf(ProgramOp program, RangeStats &stats) {
   stats = RangeStats();
-  std::map<uint64_t, InputRange> bySite;
+  // every comparison of a site in a conjunct of an assume, normalised
+  std::vector<Atom> atoms;
+  unsigned conjuncts = 0;
   for (auto [id, op] : llvm::enumerate(blockingOpsOf(program))) {
     auto a = dyn_cast<AssumeOp>(op);
     if (!a)
       continue;
-    std::optional<RangeFact> f = rangeFactOf(a);
-    if (!f)
+    SmallVector<Value, 4> cs;
+    conjunctsOf(a.getCond(), 0, cs);
+    for (Value c : cs) {
+      if (auto cmp = c.getDefiningOp<ICmpOp>())
+        atomsOf(cmp, op, id, conjuncts, atoms);
+      ++conjuncts;
+    }
+  }
+  // a signed upper bound of a subject that is also s>= 0 is an unsigned
+  // one: 0 s<= x s<= E means x u<= E (and nothing passes when E s< 0).
+  // The subject's (site, lo) must match exactly, and the s>= 0 must hold
+  // where the upper bound does: a conjunct of the same assume, or an
+  // assume that dominates it (an s>= 0 on another path, or only after the
+  // upper bound, says nothing about the values that pass it)
+  DominanceInfo dom(program);
+  // upper atom -> its s>= 0 partners
+  std::map<size_t, std::vector<size_t>> partners;
+  for (Atom &a : atoms)
+    if (a.kind == BoundKind::SignedLower0)
+      a.reason = "lower-bound";
+  for (auto [i, a] : llvm::enumerate(atoms)) {
+    if (a.kind != BoundKind::SignedUpper)
       continue;
-    if (f->empty) {
-      ++stats.skipped;
+    for (auto [j, l] : llvm::enumerate(atoms))
+      if (l.kind == BoundKind::SignedLower0 && l.site == a.site &&
+          l.lo == a.lo &&
+          (l.assume == a.assume || dom.properlyDominates(l.op, a.op)))
+        partners[i].push_back(j);
+    if (partners.count(i))
+      a.kind = BoundKind::Upper;
+    else
+      a.reason = "signed-without-lower";
+  }
+
+  std::map<uint64_t, InputRange> bySite;
+  for (auto [i, a] : llvm::enumerate(atoms)) {
+    if (a.kind != BoundKind::Upper)
+      continue;
+    if (a.empty) {
+      a.reason = "empty";
       continue;
     }
-    auto [it, fresh] = bySite.try_emplace(f->site);
+    auto [it, fresh] = bySite.try_emplace(a.site);
     InputRange &r = it->second;
     if (fresh) {
-      r.site = f->site;
-      r.width = f->width;
-      r.lo = f->lo;
-    } else if (r.lo != f->lo) {
-      ++stats.skipped; // another offset: intervals do not intersect simply
+      r.site = a.site;
+      r.width = a.width;
+      r.lo = a.lo;
+    } else if (r.lo != a.lo || r.width != a.width) {
+      a.reason = "offset-conflict"; // intervals do not intersect simply
       continue;
     }
-    if (f->span)
-      r.spanConst = r.spanConst ? std::min(*r.spanConst, *f->span) : *f->span;
-    if (f->bound)
-      r.bounds.push_back(std::move(*f->bound));
-    r.assumes.push_back(id);
+    if (a.span)
+      r.spanConst = r.spanConst ? std::min(*r.spanConst, *a.span) : *a.span;
+    if (a.bound)
+      r.bounds.push_back(*a.bound);
+    r.assumes.push_back(a.assume);
+    a.used = true;
   }
   // drop the ranges whose bounds reach back to themselves (cycles)
   std::map<uint64_t, int> state; // 0 new, 1 on the stack, 2 done
@@ -417,15 +565,67 @@ std::vector<InputRange> inputRangesOf(ProgramOp program, RangeStats &stats) {
       cyclic.insert(s);
     return ok;
   };
-  std::vector<InputRange> out;
-  for (auto &[s, r] : bySite) {
-    if (!visit(s)) {
-      stats.skipped += r.assumes.size();
-      continue;
+  for (auto &[s, r] : bySite)
+    if (!visit(s))
+      cyclic.insert(s);
+  for (Atom &a : atoms)
+    if (a.used && cyclic.count(a.site)) {
+      a.used = false;
+      a.reason = "cycle";
     }
+  // the s>= 0 halves of the signed bounds used
+  for (auto &[i, js] : partners)
+    if (atoms[i].used)
+      for (size_t j : js)
+        if (!atoms[j].used) {
+          atoms[j].used = true;
+          bySite[atoms[j].site].assumes.push_back(atoms[j].assume);
+        }
+
+  std::vector<InputRange> out;
+  std::set<unsigned> usedAssumes;
+  for (auto &[s, r] : bySite) {
+    if (cyclic.count(s))
+      continue;
+    llvm::sort(r.assumes);
+    r.assumes.erase(llvm::unique(r.assumes), r.assumes.end());
+    usedAssumes.insert(r.assumes.begin(), r.assumes.end());
     ++stats.sites;
-    stats.assumes += r.assumes.size();
     out.push_back(std::move(r));
+  }
+  stats.assumes = usedAssumes.size();
+  // skipped: assumes with a range form (an unsigned upper bound, after the
+  // signed pairing) of which no range uses anything
+  std::set<unsigned> rangeForm;
+  for (const Atom &a : atoms)
+    if (a.kind == BoundKind::Upper && !usedAssumes.count(a.assume))
+      rangeForm.insert(a.assume);
+  stats.skipped = rangeForm.size();
+  // unread: one line per conjunct that compares a site and gives no range;
+  // upper bounds first. A lower bound is listed only for a site that has
+  // nothing else: no range, and no other comparison whose line says why
+  std::set<uint64_t> notOnlyLower;
+  for (const Atom &a : atoms)
+    if (StringRef(a.reason) != "lower-bound")
+      notOnlyLower.insert(a.site);
+  auto hasRange = [&](uint64_t s) {
+    return (bySite.count(s) && !cyclic.count(s)) || notOnlyLower.count(s);
+  };
+  for (size_t i = 0; i < atoms.size();) {
+    size_t j = i;
+    bool used = false;
+    const Atom *best = nullptr;
+    for (; j < atoms.size() && atoms[j].conj == atoms[i].conj; ++j) {
+      used |= atoms[j].used;
+      bool lower = StringRef(atoms[j].reason) == "lower-bound";
+      if (!best || (StringRef(best->reason) == "lower-bound" && !lower))
+        best = &atoms[j];
+    }
+    i = j;
+    if (used || !best->reason ||
+        (StringRef(best->reason) == "lower-bound" && hasRange(best->site)))
+      continue;
+    stats.unread.push_back({best->assume, best->site, best->reason});
   }
   return out;
 }

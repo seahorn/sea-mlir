@@ -199,11 +199,21 @@ and SeaM read the shadow access in a size-0 object as vacuous under A-INB
    shadow `sea.mem.const` in the base registry (before the first block is
    executed, so no term is classified first), and `Rules::shadowMemory`
    says whether a memory term (stores, store-maps, ites, memory-operation
-   terms) is built over one. A load or store of a shadow memory:
+   terms) is built over one. A load, store or range operation (memset,
+   memmove, memhavoc, fill) of a shadow memory:
    - is not a program access: no A-INB condition, no static violation, no
-     fallback (`accessAddr`; counter `shadow.access`). Querying or resetting
-     metadata is not dereferencing application storage, and an application
-     bounds check cannot discharge it;
+     fallback (`accessAddr`, `accessRange`; counter `shadow.access`), no
+     companion mirror check. Querying or resetting metadata is not
+     dereferencing application storage, and an application bounds check
+     cannot discharge it. Only an access whose memory operand is a shadow
+     chain (`MemoryRoles`, sea/Dialect/Sea/ShadowMemory.h) is exempt: a data
+     memory whose start term equals a shadow start (point 5) is read
+     without premises but keeps its A-INB accounting. A pointer-indexed
+     shadow memory whose root sea-verify-shadow marked (A-SHADOW-ROOM:
+     the VC keys it by address) states and counts each access's
+     in-object condition as an A-INB access, still with no premise rule. Application metadata
+     uses the same memories; their contract is
+     docs/design/ShadowMemories.md;
    - gets no A-INB rule: no `cmp.diff-base`, no `cmp.size0-vacuous`, no
      ARM, no R-SKIP or WOSMAP-COMMUTE, no memops skip by objects;
    - instead: two keys that are two different registered bases at offset

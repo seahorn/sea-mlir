@@ -354,6 +354,11 @@ struct RunResult {
   /// The memhavocs of null the run executed as no-ops
   /// (RunOptions::memhavocNullNoop).
   uint64_t memhavocNullNoopUses = 0;
+  /// Accesses of pointer-indexed shadow memories (sea.mem.const ... shadow)
+  /// with a cell outside its object (null, freed, out of bounds): not
+  /// errors (docs/design/ShadowMemories.md), counted (sea-run prints
+  /// `interp.shadow-outside: <n>` when it is not 0).
+  uint64_t shadowOutside = 0;
   /// The first sea.box.all of the run whose value was 0, and the first index
   /// (one value per dimension, row-major order) where its body yielded 0
   /// (docs/design/BoxAll.md).

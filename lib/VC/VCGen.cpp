@@ -15,6 +15,7 @@
 #include "llvm/ADT/StringMap.h"
 
 #include <sstream>
+#include <unordered_map>
 
 using namespace mlir;
 using namespace expr;
@@ -339,6 +340,66 @@ Expr mkQuery(OpSemContext &ctx) {
   ExprVector props(ctx.guarantees().begin(), ctx.guarantees().end());
   conj.push_back(boolop::lneg(boolop::land(props, efac)));
   return boolop::land(conj, efac);
+}
+
+namespace {
+/// True by identity alone, without a solver: `true`, `x = x` (hash-consed
+/// terms: one node), `ite(c, t, e)` read as t when c is, and the Boolean
+/// connectives over such terms. Exact (each rule is an identity); not
+/// complete. Memoized: the terms are DAGs.
+class TrivialTruth {
+public:
+  bool isTrue(const Expr &e) {
+    if (auto it = memo.find(e.get()); it != memo.end())
+      return it->second;
+    bool v = compute(e);
+    memo[e.get()] = v;
+    return v;
+  }
+
+private:
+  /// \p e with every leading ite whose condition is trivially true
+  /// replaced by its then-branch
+  Expr resolve(Expr e) {
+    while (isOpX<ITE>(e) && isTrue(e->arg(0)))
+      e = e->arg(1);
+    return e;
+  }
+  bool isFalse(const Expr &e) {
+    return isOpX<FALSE>(e) || (isOpX<NEG>(e) && isTrue(e->arg(0)));
+  }
+  bool compute(const Expr &e) {
+    if (isOpX<TRUE>(e))
+      return true;
+    if (isOpX<NEG>(e))
+      return isOpX<FALSE>(e->arg(0));
+    if (isOpX<EQ>(e) || isOpX<IFF>(e))
+      return e->arity() == 2 && resolve(e->arg(0)) == resolve(e->arg(1));
+    if (isOpX<IMPL>(e))
+      return isTrue(e->arg(1)) || isFalse(e->arg(0));
+    if (isOpX<AND>(e))
+      return llvm::all_of(llvm::make_range(e->args_begin(), e->args_end()),
+                          [&](const Expr &a) { return isTrue(a); });
+    if (isOpX<OR>(e))
+      return llvm::any_of(llvm::make_range(e->args_begin(), e->args_end()),
+                          [&](const Expr &a) { return isTrue(a); });
+    if (isOpX<ITE>(e))
+      return isTrue(e->arg(0)) ? isTrue(e->arg(1))
+                               : isTrue(e->arg(1)) && isTrue(e->arg(2));
+    return false;
+  }
+  std::unordered_map<const ENode *, bool> memo;
+};
+} // namespace
+
+const char *goalConstantCause(const OpSemContext &ctx) {
+  if (ctx.guarantees().empty())
+    return "no-assert";
+  TrivialTruth t;
+  if (llvm::all_of(ctx.guarantees(),
+                   [&](const Expr &g) { return t.isTrue(g); }))
+    return "folded";
+  return nullptr;
 }
 
 LogicalResult verifyUniqueNames(Expr e, std::string &clash) {

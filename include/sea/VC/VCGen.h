@@ -136,6 +136,15 @@ private:
 /// The query: satisfiable iff some execution fails the assertion.
 expr::Expr mkQuery(OpSemContext &ctx);
 
+/// Why the safety goal is decided before the solver, if it is (sea-vc's
+/// `vc.goal-constant`): "no-assert" when \p ctx has no guarantee (no
+/// assertion in a block a path reaches), "folded" when every guarantee is
+/// true by identity alone as encoded (`true`, `x = x`, the connectives
+/// over them; no solver); null otherwise. Says nothing about whether the
+/// answer is a proof: the folds that made an assertion true may use the
+/// program's facts.
+const char *goalConstantCause(const OpSemContext &ctx);
+
 /// Checks that distinct constants in `e` have distinct names (solvers
 /// identify constants by name, so a clash would merge two variables).
 mlir::LogicalResult verifyUniqueNames(expr::Expr e, std::string &clash);

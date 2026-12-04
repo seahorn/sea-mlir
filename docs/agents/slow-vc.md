@@ -162,6 +162,13 @@ job.
 - Other solvers: `--solver=yices`, and `--solver=bitwuzla
   --ackermannize=on`. A solver that is not slow on the query points at the
   step that z3 lacks or gets wrong; its source often shows the guard.
+- Many reads of one read-only memory at symbolic indices: the Ackermann
+  lowering adds constraints quadratic in the reads
+  (`vc.ackermann-constraints` in the thousands). Try `--ackermannize=off`
+  as a control. z3 and Yices can time out on the lowered query where the
+  array form answers quickly: a claim true by congruence over 96 such reads
+  timed out at 60 s with the default and with `--solver=yices`, and was
+  solved in under 0.1 s with `--ackermannize=off` (z3 and Yices).
 - Seeds that matter. For a QF_BV query solved by bit-blasting, the seed is
   `sat.random_seed`; also set `smt.random_seed`:
   `--z3-param=sat.random_seed=3,smt.random_seed=3`. Run several seeds

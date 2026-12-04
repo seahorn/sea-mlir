@@ -5,6 +5,7 @@
 
 #include "sea/Interp/Interpreter.h"
 #include "sea/Dialect/Sea/Semantics.h"
+#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
@@ -553,6 +554,9 @@ struct Buffer {
   unsigned units = 1; // index units per cell (k for k-byte words)
   MemLayout layout = MemLayout::exact;
   bool abstract = false;
+  /// started at `sea.mem.const ... shadow`: its accesses are no program
+  /// accesses (docs/design/ShadowMemories.md): no memory-safety check
+  bool shadow = false;
   uint64_t seq = 0;
   llvm::DenseMap<APInt, Cell> cells;
   SmallVector<Layer> layers;
@@ -884,6 +888,17 @@ private:
   /// against its object for abstract memories.
   FailureOr<APInt> key(Value idx, uint64_t k, std::string &error,
                        uint64_t span = 1);
+  /// The key of cell `k` from `idx` in a shadow memory: an abstract
+  /// pointer's (object, offset) as key() makes it, without its checks (null,
+  /// freed and out-of-object keys are keys; counted once per access in
+  /// RunResult::shadowOutside); a cell past offset 2^w - 1 stops the run
+  /// (its meaning is not decided yet).
+  FailureOr<APInt> shadowKey(Value idx, uint64_t k, std::string &error);
+  /// The op whose shadow access was counted outside its object in this
+  /// execution of it (reset per executed memory op).
+  Operation *shadowOutsideOp = nullptr;
+  /// The memory op being executed (execMem).
+  Operation *memOp = nullptr;
   /// The key of the cell `k` units from `idx` in `b`, checked against the
   /// layout: whole cell in its object; aligned: the address (abstract: the
   /// offset, and the object's alignment) a multiple of the cell; unaligned:
@@ -1156,6 +1171,30 @@ private:
 };
 } // namespace
 
+FailureOr<APInt> Interpreter::shadowKey(Value idx, uint64_t k,
+                                        std::string &error) {
+  if (!isa<PtrType>(idx.getType()))
+    return env.lookup(idx) + k;
+  Ptr p = ptrs.lookup(idx);
+  unsigned w = p.off.getBitWidth();
+  bool wrap = false;
+  APInt off = p.off.uadd_ov(APInt(w, k), wrap);
+  if (wrap) {
+    error = "a shadow access past offset 2^" + std::to_string(w) +
+            " - 1 of its object (its meaning is not decided yet; "
+            "docs/design/ShadowMemories.md)";
+    return failure();
+  }
+  const Object &o = objects[p.obj];
+  unsigned m = std::max(w, o.size.getBitWidth());
+  bool outside = p.obj == 0 || !o.alive || off.zext(m).uge(o.size.zext(m));
+  if (outside && memOp && shadowOutsideOp != memOp) {
+    shadowOutsideOp = memOp;
+    ++result.shadowOutside;
+  }
+  return (APInt(w + 32, p.obj) << w) | off.zext(w + 32);
+}
+
 FailureOr<APInt> Interpreter::key(Value idx, uint64_t k, std::string &error,
                                   uint64_t span) {
   if (!isa<PtrType>(idx.getType()))
@@ -1394,7 +1433,8 @@ void Interpreter::checkPromise(Operation &op, Value addr) {
 
 FailureOr<APInt> Interpreter::cellKey(Buffer &b, Value idx, uint64_t k,
                                       std::string &error) {
-  FailureOr<APInt> at = key(idx, k, error, b.units);
+  FailureOr<APInt> at =
+      b.shadow ? shadowKey(idx, k, error) : key(idx, k, error, b.units);
   // keyed: a cell per address, independent (no overlap to check)
   if (failed(at) || b.layout == MemLayout::exact ||
       b.layout == MemLayout::keyed)
@@ -1515,6 +1555,8 @@ FailureOr<Buffer *> Interpreter::consume(Value from, Value to,
 }
 
 LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
+  memOp = &op;
+  shadowOutsideOp = nullptr; // one count per executed access
   if (isa<MemNondetOp, MemConstOp>(op)) {
     auto memTy = cast<MemType>(op.getResult(0).getType());
     auto b = std::make_shared<Buffer>();
@@ -1522,8 +1564,10 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
     b->baseOp = &op;
     if (isa<MemNondetOp>(op) && failed(siteCtxOf(&op, b->baseCtx, error)))
       return failure();
-    if (auto mc = dyn_cast<MemConstOp>(op))
+    if (auto mc = dyn_cast<MemConstOp>(op)) {
       b->fill = env.lookup(mc.getValue());
+      b->shadow = mc.getShadow();
+    }
     b->cellWidth = memTy.getCell().getWidth();
     b->units = memTy.getCellUnits();
     b->layout = memTy.getLayout();
@@ -1681,14 +1725,17 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
   // is an address computed from null, a different case, and stays an
   // error. A placed program havocs address 0, as the VC does.
   bool nullNoop = false;
+  // Not in a shadow memory: null is a key like any other there.
   if (auto mh = dyn_cast<MemHavocOp>(op);
       mh && options.memhavocNullNoop && isa<PtrType>(mh.getAddr().getType()) &&
-      !env.lookup(mh.getLen()).isZero()) {
+      !mems.lookup(mh.getMem())->shadow && !env.lookup(mh.getLen()).isZero()) {
     Ptr p = ptrs.lookup(mh.getAddr());
     nullNoop = p.obj == 0 && p.off.getBitWidth() && p.off.isZero();
   }
   bool skip = false;
-  if (options.deferMemoryErrors && !nullNoop) {
+  // a shadow update is no program access: nothing to defer (a memmove's
+  // source is a shadow memory iff its destination is: sea-verify-shadow)
+  if (options.deferMemoryErrors && !nullNoop && !mems.lookup(mem)->shadow) {
     LogicalResult inObject = success();
     if (auto st = dyn_cast<StoreOp>(op)) {
       Buffer &b = *mems.lookup(mem);
@@ -1850,12 +1897,15 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
       return failure();
     if (failed(cellKey(buf, mh.getAddr(), 0, error)))
       return failure();
-    FailureOr<APInt> start = key(mh.getAddr(), 0, error);
+    FailureOr<APInt> start = buf.shadow ? shadowKey(mh.getAddr(), 0, error)
+                                        : key(mh.getAddr(), 0, error);
     if (failed(start))
       return failure();
     if (buf.abstract &&
-        failed(key(mh.getAddr(), len.getZExtValue() - 1, error)))
-      return failure(); // the whole range must lie in the object
+        failed(buf.shadow
+                   ? shadowKey(mh.getAddr(), len.getZExtValue() - 1, error)
+                   : key(mh.getAddr(), len.getZExtValue() - 1, error)))
+      return failure(); // the whole range must lie in the object (data)
     SmallVector<int64_t, 4> ctx;
     if (failed(siteCtxOf(&op, ctx, error)))
       return failure();
@@ -2372,6 +2422,12 @@ LogicalResult Interpreter::siteCtxOf(Operation *op,
 
 RunResult Interpreter::run() {
   Block *block = &program.getBody().front();
+  // the shadow-memory refusals, as sea-vc's lowering makes them
+  // (sea-verify-shadow): both refuse the same programs
+  if (failed(verifyShadowMemories(program)))
+    return finish(RunStatus::Error, &block->front(),
+                  "the program breaks the shadow-memory contract (the errors "
+                  "above)");
   runCtx.clear();
   if (wto)
     runCtx.assign(wto->depth(block), 0);
