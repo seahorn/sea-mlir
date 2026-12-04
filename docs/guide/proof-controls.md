@@ -43,6 +43,56 @@ A program with an inductive cut (below) needs a second twin, with the
 `assert(false)` at the end of the cut loop body. The first twin can be
 `sat` through the loop exit alone, a path on which the body never ran.
 
+## Reach analysis instead of a twin
+
+`sea-vc --reach --reach-failures` answers, for every assume and assert
+site of the job, whether some execution gets there with the earlier
+assumes holding. A twin answers once per job; `--reach` answers once per
+site, so the site that is dead shows up by its location. With
+`--reach-failures` the failure of each assert is a target too
+(`<id>.fail`): `unreachable` for a proof, `reachable` for an expected
+`sat`. A site the lowering folds away is not listed;
+`--reach-keep-sites` keeps it as a target with `of=sea.assert`, which
+marks a claim that was folded before the query. See
+[Reach](../reference/output-formats.md#reach) for the output.
+
+```sh
+sea-vc job.mlir --lower --seam --reach --reach-failures --reach-keep-sites
+```
+
+A site is reachable when an execution gets to the top of the assume, not
+when it gets past it. What `--reach` cannot see:
+
+- A nondet pick among facts inside one assert. The site is reachable
+  through the other facts, so a fact whose domain is empty is not
+  reported. A twin does not see it either.
+- A value that is always the trivial one, such as a metadata read that
+  always returns 0. The site is reachable with that value.
+
+The controls for these:
+
+- Write one block per fact: the fact's assume, then an assert of its
+  own. The assert is the fact's site: for a dead fact it is
+  `unreachable` (the assume itself is reached). A job per fact with the
+  pick pinned to it and `assert(false)` (a twin per fact) does the same:
+  `unsat` for a dead fact.
+- A cover job asserts that the value is the trivial one
+  (`assert tag == 0`) and expects `sat`. An `unsat` shows that the value
+  is always the trivial one, so the checks that compare it with a
+  non-trivial value never see the case they were written for.
+
+An empty `sea.box.all` range is seen: the lowering makes a block and an
+assume for it, and these are unreachable (`--reach=blocks` lists the
+block).
+
+`--reach-incremental=false` can be much faster. The default
+runs one solver and checks each target under assumptions; with `false`
+each target gets a solver of its own. As an example, on a job built from a
+sum of 16 terms read from a read-only memory
+(`--lower --seam --reach --reach-failures`), the default did not finish
+the second query in 60 s, and `--reach-incremental=false` finished both
+in 2 s. Time both modes when the reach run is the slow part.
+
 ## Reach jobs
 
 A reach job asserts the negation of one condition that the proof should

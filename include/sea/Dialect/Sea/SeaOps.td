@@ -770,6 +770,12 @@ def Sea_MemConstOp : Sea_Op<"mem.const", [
     premise rule (A-SEP, A-NULL) to its accesses (docs/design/SeaM-null.md,
     "Shadow memories").
 
+    SeaM separates two shadow cells of different objects only when both keys
+    are the objects' bases at offset 0 (shadow.distinct-base). A shadow memory that holds
+    per-byte (base + offset) metadata of several objects is resolved against
+    every write to every object, so the query grows quadratically in the
+    number of objects: use one shadow memory per object.
+
     Not Pure: the result is an allocation (a new buffer of the in-place
     interpreter, the head of its own Mem-SSA chain). Two mem.const ops with
     the same value must stay two memories: merged (cse), both chains would

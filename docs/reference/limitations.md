@@ -16,7 +16,9 @@
   [Applications](../tutorials/index.md).
 - Vacuity is checked per assertion only on request: `sea-vc --reach`
   reports which checks an execution can reach
-  ([Reach](output-formats.md#reach)); an ordinary `sea-vc` run does not.
+  ([Reach](output-formats.md#reach)); an ordinary `sea-vc` run does not. What
+  `--reach` cannot see, and what to use for it, is in
+  [Proof controls](../guide/proof-controls.md#reach-analysis-instead-of-a-twin).
 
 ## Assumptions that are not discharged
 
