@@ -311,7 +311,10 @@ The lines of `sea-run`: `program:`, `nondet:` and `memread:` (with an
 and its first false index, [sea.box.all](../design/BoxAll.md)),
 `reached:` (for a `memory-error`), `message:` (for an
 error), `deferred:` (with `--defer-memory-errors`, when the run went past a
-memory-safety violation) and `steps:`. See
+memory-safety violation), `steps:` and `interp.shadow-outside: <n>` (only
+when n > 0: accesses of pointer-indexed shadow memories with a cell outside
+its object, which are not errors; see `sea.mem.const` in
+[the dialect reference](dialect.md)). See
 [Deferred memory errors](fuzzing.md#deferred-memory-errors).
 
 ### Replay on the original program

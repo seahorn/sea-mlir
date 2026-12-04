@@ -551,6 +551,10 @@ OUTPUT (stdout, one `key: value` per line, stable order):
             at=<where>              (--defer-memory-errors, a run that went
                                     past n violations: the first one)
   steps: <ops executed>
+  interp.shadow-outside: <n>        (n > 0: accesses of pointer-indexed
+                                    shadow memories with a cell outside its
+                                    object; no error: a shadow access is no
+                                    program access)
   assume.addr0-is-null: uses=<n>    (n > 0: steps that rested on the
                                     assumption that address 0 is null: zero
                                     bytes loaded as a pointer, null's bytes
@@ -1189,6 +1193,9 @@ static void printRun(sea::out::Emitter &out, sea::ProgramOp program,
   sea::printPrintRecords(out, r, printMode, printLocs);
   out.emit(statusRecord(r));
   out.emit(sea::out::parseLine("steps: " + std::to_string(r.steps)));
+  if (r.shadowOutside)
+    out.emit(sea::out::parseLine("interp.shadow-outside: " +
+                                 std::to_string(r.shadowOutside)));
   sea::assume::Ledger used;
   used.useRun(r);
   printAssumptions(out, used);

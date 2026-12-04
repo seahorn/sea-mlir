@@ -293,6 +293,10 @@ mlir::LogicalResult buildReachTargetProgram(ProgramOp program,
 /// sea-apply-tracking: tracking_on/off markers -> `tracked` updates.
 std::unique_ptr<mlir::Pass> createApplyTrackingPass();
 
+/// sea-verify-shadow: the shadow-memory refusals (verifyShadowMemories,
+/// sea/Dialect/Sea/ShadowMemory.h); the program is not changed.
+std::unique_ptr<mlir::Pass> createVerifyShadowPass();
+
 /// sea-lower-tracking: modification tracking -> shadow memory chains keyed
 /// by object base.
 std::unique_ptr<mlir::Pass> createLowerTrackingPass();
