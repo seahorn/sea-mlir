@@ -35,6 +35,12 @@ Decision-tree steps of the class bool around a node P on both sides, P an
   shared-open N   and(P, q) = P, true by P's structure only (every
                   conjunct of P has q): accepted when P can be opened
   shared-open-wrong N  and(P, r) = P, r fresh: rejected
+
+False steps of the class bool whose two sides share a node, all rejected:
+  ite-false       I = ite(c, x, y) of sort bv32, shared: (= I x) against
+                  and(c, (= I I)), false when c is false and y = x
+  polar-false     and(not P, z) against and(P, z), P = (= I y) shared
+  sub-false       or(a, r) against a: one side is a child of the other
 """
 
 import json
@@ -217,6 +223,28 @@ def shared(prefix, kind, width):
     g.write(prefix, [top], [b if top == a else top])
 
 
+def shared_false(prefix, kind):
+    g = Log()
+    c = g.atom("c", "bool")
+    x = g.atom("x", "bv32")
+    y = g.atom("y", "bv32")
+    i = g.d("ite", "bv32", [c, x, y])
+    if kind == "ite-false":
+        a = g.d("=", "bool", [i, x])
+        b = g.d("and", "bool", [c, g.d("=", "bool", [i, i])])
+    elif kind == "polar-false":
+        p = g.d("=", "bool", [i, y])
+        z = g.atom("z", "bool")
+        a = g.d("and", "bool", [g.d("not", "bool", [p]), z])
+        b = g.d("and", "bool", [p, z])
+    else:
+        r = g.atom("r", "bool")
+        b = g.d("=", "bool", [i, x])
+        a = g.d("or", "bool", [b, r])
+    g.step(a, b, "bool.shared", "bool")
+    g.write(prefix, [a], [b])
+
+
 def main():
     kind, prefix = sys.argv[1], sys.argv[2]
     if kind.startswith("carray"):
@@ -232,6 +260,8 @@ def main():
         push(prefix, kind, int(sys.argv[3]))
     elif kind.startswith("shared"):
         shared(prefix, kind, int(sys.argv[3]))
+    elif kind in ("ite-false", "polar-false", "sub-false"):
+        shared_false(prefix, kind)
     else:
         sys.exit("unknown scenario %s" % kind)
 

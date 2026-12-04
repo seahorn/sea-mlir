@@ -1792,8 +1792,9 @@ elaborated log):
   atoms (one treatment per node), D = 1..6. At each depth the class tries
   twice: first the nodes within depth D + 1 of both a and b are atoms too
   (a subterm both sides share, such as a wide condition, is not
-  expanded), then they are opened; the second try runs only when the
-  first fails and some shared node would be opened. At most 4096
+  expanded), then they are opened; the first try runs only when some
+  shared node would be opened, and the second runs when the first fails or
+  did not run. At most 4096
   assignments per try, at most 12 tries. Treating a subterm as a free
   atom loses completeness, never soundness: if a = b holds for every
   value of the atom, it holds for the subterm's value. A step true only
