@@ -2135,6 +2135,7 @@ are unchanged):
 | `bv.eq.linear-deep` (+ low-zero, low-zero2) | = | builtin | lin | cost-gated |
 | `add.extract` | bvadd (group) | group | ac(bvadd) | cost-gated |
 | `mffc.users` | the users of a shared bvadd (group) | engine | the members' | cost-gated |
+| `lin.sum` (option `lin.sum`) | bvadd, bvsub | builtin | lin | cost-gated |
 
 - The `private` variants are the P3 AC builtins opening only arguments of
   fanout 1: they die with their user, so the step never raises the cost.
@@ -2148,6 +2149,8 @@ are unchanged):
   equation is then built directly (the tail of `bv.eq.linear`), as one `lin`
   step. Nothing is materialized and nothing is nested. Budget: 64 leaves
   per side; over it, the rule does nothing.
+- `lin.sum`: canonical linear sums, off unless the machine option is on
+  (`sea-terms --rewrite-lin-sums`); see "Linear sums".
 - `add.extract`: a pair of terms (x, y) that occurs in two or more sums of
   arity >= 3 (or in one, when a live x + y exists) becomes t = x + y, and
   each sum is rebuilt over t. The gain is (k - 1) * w for k sums. It is
@@ -4215,9 +4218,9 @@ not in the estimate.
 - The folds estimate sees merges and immediate folds only; the trial
   estimate sees the size rules (up to the limits above) and is not the
   default: on the corpus it gains 0.1% of the DAG at no extra cost, too
-  little to decide. The size rules do not cancel linear terms outside
-  equations, so cancellations stay invisible to both, and to the solver's
-  input; that is a gap of the size rules.
+  little to decide. Without `lin.sum` ("Linear sums") the size rules do
+  not cancel linear terms outside equations, so a cancellation such as
+  `(y + 1) - y` after a substitution stays invisible to both estimates.
 - A root `concat(a, b) = c` stays one const-term definition; splitting it
   into `a = c_hi`, `b = c_lo` (a size rule) would make the atoms constants.
 - Contextual substitution under `or`, `=>` and `ite` guards (the class is
@@ -4250,3 +4253,138 @@ arena's use lists give for free), a rewriter cache that survives the
 trials, and a per-term cost the simplifier can read. Hypothesis: the proof of a
 step is z3's `subst`-like rewrite under the hypothesis `x = t`, which its
 proof objects can express as a `rewrite` justified by the definition.
+
+## Linear sums
+
+Code: `linSumBuiltin` (`lib/Expr/ArenaBvRules.cpp`), the rule `lin.sum`
+of `bvSliceDag`, `Budgets::linLeaves`. Front end: `sea-terms
+--rewrite=dag --rewrite-lin-sums` (off by default; the machine option
+`lin.sum`). Test: `test/Expr/arena-lin-sum.test`.
+
+The size rules normalize a sum as a multiset of terms (`add.normalize`,
+`add.private`: flatten, fold numerals, sort) and decide equations as
+linear forms (`bv.eq.linear`). Outside equations nothing reads a sum as
+a linear combination: `y + y * 255` keeps both terms, and `(y + 1) - y`
+and `x - (x - z)` stay, because `bvsub` is folded only for a numeral
+(`sub.const`) or one node on both sides (`sub.self`). Root elimination
+exposed it: a substitution whose gain comes from such a cancellation is
+estimated at gain 0 and skipped ("Root elimination", Open).
+
+### The rule
+
+`lin.sum` (class `lin`, cost-gated) rewrites a `bvadd` or `bvsub` as one
+linear combination mod 2^w:
+
+- The root's arguments are read through `bvadd`, `bvsub` and `bvneg`. A
+  nested linear node is opened when it dies with the root (fanout 1 under
+  opened nodes that die), or when its bases meet another argument's (a
+  cancellation or merge is possible). Any other node is a term with
+  coefficient 1; `t * k` (a binary `bvmul` by a numeral) is the base t
+  with coefficient k, and t is not opened: a constant is not distributed
+  over a sum.
+- Coefficients of one base (node identity) are added mod 2^w, zero ones
+  dropped, numerals folded into one constant.
+- Emitted: a coefficient k at most 2^(w-1) is positive (the term, or
+  `t * k`); a larger one is negative, -k mod 2^w, and its term goes to N.
+  With N empty the result is the sum of P, the constant last (the form of
+  `add.normalize`). Otherwise it is `P + c - N`, `-N` (`bvneg`) when P
+  and c are empty, or `P + c + -N` when no `bvsub` may be made (below).
+- Budget: 64 bases over all arguments (`Budgets::linLeaves`, untuned);
+  over it the rule does nothing (counted, `RewriteStats::overBudget`).
+
+Constraints from the engine:
+
+- The potential counts `bvsub` nodes first (elim: "Termination"), so a
+  step that makes a `bvsub` and frees none is never admitted. The rule
+  emits `P - N` only when the step frees one: the root is a `bvsub`, or
+  an opened `bvsub` dies with it. Otherwise it emits `P + c + -N`. The
+  termination argument is unchanged.
+- Cost guard: the rule is cost-gated, so the policy fires it at gain >= 0
+  and only if the potential drops. Opening a shared node keeps it alive:
+  `(a + b + c + d) - a` with the sum used elsewhere would make `b + c +
+  d` next to it (gain -w) and is rejected; `x - (x - z)` with `x - z`
+  shared folds to z (gain w: the outer `bvsub` goes, the shared one
+  stays).
+- The form by cost: `P - N` and `P + -N` cost the same under adderCost,
+  and `P - N` is one adder with a carry-in in a bit-blaster, so it is
+  taken where allowed. adderCost would prefer `t * (2^w - k)` for a
+  negative term (one `bvmul`, w, against a `bvneg` or the `bvsub`), but it
+  counts a `bvmul` as w whatever its constant, while a bit-blaster builds
+  one adder per set bit of the constant, and -k has the high bits set. A
+  first corpus run with that choice turned `0 - 4 * a` (64 bits) into `a
+  * #xff..fc`. Negative coefficients therefore never become multipliers:
+  a bit-level decision that adderCost cannot express, and a reason to give
+  bvmul by a numeral a cost by its constant (open).
+
+The `~x + 1` forms of the bit-blast rule study ("Bit-blast rules" on its
+branch) made the CNF larger and are not used; `bvneg` appears only where
+no `bvsub` may be made or nothing is positive.
+
+Certification: each step is one `e` step of class `lin`, which compares
+the linear forms of both sides read through every linear node (shared
+ones too), so no widening was needed.
+
+### Results
+
+On the 311 pure corpus queries (`--rewrite=dag`, with and without root
+elimination), with the flag off the outputs are byte-identical to the
+rewriter without the rule (311 of 311 in both arms). With it on:
+
+| measure | dag def | dag ss0 | dag+root-elim def | dag+root-elim ss0 |
+|---|---|---|---|---|
+| queries changed | 43 | 30 | 43 | 30 |
+| adderCost, sum ratio | 0.9986 | 0.9978 | 0.9985 | 0.9994 |
+| DAG nodes, sum ratio | 0.9999 | 0.9997 | 0.9999 | 0.9999 |
+| z3 naive CNF clauses, sum ratio | 1.0014 | 0.9957 | 1.0018 | 1.0024 |
+| our back end's CNF clauses, sum ratio | 0.9974 | 0.9968 | 0.9974 | 0.9982 |
+| our back end's LRAT steps (unsat), sum ratio | 1.136 | 0.964 | 1.137 | 0.995 |
+
+- adderCost drops on 33 queries and rises on none; the node count rises
+  on 6 (a `bvneg` or an `x * 2` with its numeral in place of a `bvsub`
+  or `x + x` of equal cost).
+- 329 `lin.sum` steps in 74 queries (333 with root elimination); every
+  changed query certifies with both checkers, no Lean fallback.
+- No sat / unsat verdict of our back end changed; one query that hit the
+  SAT limit is now solved (sat).
+- The LRAT steps of the def queries are dominated by six nki scatter
+  queries whose unsat proofs grow from 41k to 216k steps (three) and from
+  313k to 454k (three) at the same clause count: solver search on a
+  reordered CNF, not CNF size. The z3 naive CNF grows most on
+  three vcc byte-buffer queries (up to 15%) where `(a + b) - a` became b
+  and a shared `x + 16` became `y - 16`; mechanism not examined.
+- Root elimination's decisions are the same (its gain estimate does not
+  run the size rules: `skip-gain` stays at 1,394).
+
+Default: off. The rule never raises adderCost and certifies, but its
+effect on this corpus is small and mixed at the bit level. The gain it
+was built for, cancellations exposed by root substitution, needs the
+root-elimination estimate to see it first.
+
+Open:
+
+- The root-elimination estimate does not see what `lin.sum` folds after
+  a substitution (a trial run of the size rules, "Root elimination",
+  Open).
+- `bv.eq.linear` still cancels by node identity only: `x * 3 = x + y`
+  is not `x * 2 = y`. The same coefficient merge applies there.
+- adderCost counts a `bvmul` by a numeral as w whatever the constant.
+- The z3 naive CNF regressions on the vcc queries.
+- `Budgets::linLeaves` (64) is untuned.
+
+### z3
+
+z3's polynomial rewriter (`poly_rewriter`, the `bvadd` / `bvmul` part of
+`bv_rewriter`) does the same normalization by term: `bvsub` becomes
+`a + (-1) * b`, monomials with one power product are merged and zero ones
+dropped, and with `flat` every nested sum is opened (`som` also
+multiplies out products). It has no notion of a shared sum: flattening
+a sum used by several users copies its terms into each, which on a sum
+chain grows the adders by orders of magnitude (the `sum-chain` family,
+"Candidates, engine, scheduler"), and its normal form keeps negation as
+a multiplication by -1 for the bit-blaster. The DAG-aware version adds a
+use count per node (open a nested sum only when it dies with its user or
+when a cancellation needs it), a cost guard on the whole step (adders
+freed minus made, reused nodes free), and an emitted form chosen by
+adder cost (a subtraction for negative coefficients). In z3 this would
+be a `dependent_expr_state` simplifier, or a mode of `poly_rewriter`
+that reads formula-local use counts.
