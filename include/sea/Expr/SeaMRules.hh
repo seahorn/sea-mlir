@@ -3746,12 +3746,163 @@ public:
     return t;
   }
 
+  /// A shadow pair key (sea.shadow.key after placement, docs/design/
+  /// ShadowMemories.md): concat(B, lo) [+ c] of 2w + 1 bits, B (w bits) one
+  /// registered base plus summands that cancel (the fat-pointer base
+  /// p + (0 - off(p)) leaves x + (0 - x)), lo the (w + 1)-bit offset. \p ub
+  /// gets an upper bound of lo + c as integers (2^(w+1) - 1 when unknown).
+  /// Null if the term is no such key.
+  struct PairKey {
+    const ObjectBase *obj = nullptr;
+    unsigned w = 0;
+    mpz_class ub;
+    Expr lo; // the offset part (with c folded in when it is a numeral)
+  };
+  /// An upper bound of the bit-vector term \p e as an integer.
+  mpz_class keyUpperBound(const Expr &e) const {
+    unsigned w = widthOf(e);
+    mpz_class top;
+    mpz_ui_pow_ui(top.get_mpz_t(), 2, w);
+    mpz_sub_ui(top.get_mpz_t(), top.get_mpz_t(), 1);
+    unsigned nw;
+    if (op::bv::isBvNum(e, nw))
+      return numVal(e);
+    if (isOpX<BZEXT>(e) && e->arity() >= 1) {
+      mpz_class r;
+      mpz_ui_pow_ui(r.get_mpz_t(), 2, widthOf(e->arg(0)));
+      mpz_sub_ui(r.get_mpz_t(), r.get_mpz_t(), 1);
+      return r < top ? r : top;
+    }
+    if (isOpX<BCONCAT>(e)) {
+      mpz_class r = 0;
+      for (size_t i = 0; i < e->arity(); ++i) {
+        unsigned kw = widthOf(e->arg(i));
+        mpz_mul_2exp(r.get_mpz_t(), r.get_mpz_t(), kw);
+        smallarith::addTo(r, keyUpperBound(e->arg(i)));
+      }
+      return r < top ? r : top;
+    }
+    if (isOpX<BADD>(e)) {
+      mpz_class r = 0;
+      for (size_t i = 0; i < e->arity(); ++i)
+        smallarith::addTo(r, keyUpperBound(e->arg(i)));
+      return r < top ? r : top; // a sum past top may wrap: no bound
+    }
+    return top;
+  }
+  std::optional<PairKey> pairKey(const Expr &e0) const {
+    if (m_pairKeyMemo.count(e0.get()))
+      return m_pairKeyMemo.find(e0.get())->second.second;
+    std::optional<PairKey> r = pairKeyOnce(e0);
+    m_pairKeyMemo.emplace(e0.get(), std::make_pair(e0, r));
+    return r;
+  }
+  std::optional<PairKey> pairKeyOnce(const Expr &e0) const {
+    Expr e = op::ptr::stripObservation(e0);
+    while (isOpX<PTR_FROM_INT>(e) || isOpX<PTR_FROM_BITS>(e))
+      e = op::ptr::stripObservation(e->arg(0));
+    mpz_class c = 0;
+    if (isOpX<BADD>(e) && e->arity() == 2) {
+      unsigned nw;
+      if (op::bv::isBvNum(e->arg(0), nw)) {
+        c = numVal(e->arg(0));
+        e = e->arg(1);
+      } else if (op::bv::isBvNum(e->arg(1), nw)) {
+        c = numVal(e->arg(1));
+        e = e->arg(0);
+      }
+    }
+    if (!isOpX<BCONCAT>(e) || e->arity() < 2)
+      return std::nullopt;
+    const unsigned total = widthOf(e);
+    if (total % 2 == 0)
+      return std::nullopt;
+    const unsigned w = (total - 1) / 2;
+    Expr hi = op::ptr::stripObservation(e->arg(0));
+    if (widthOf(e->arg(0)) != w)
+      return std::nullopt;
+    llvm::SmallVector<Expr, 4> loKids(e->args_begin() + 1, e->args_end());
+    Expr lo = loKids.size() == 1
+                  ? loKids[0]
+                  : mknary<BCONCAT>(loKids.begin(), loKids.end());
+    // the base: one registered base, the other summands cancel pairwise
+    // (x and 0 - x), no numeral
+    llvm::SmallVector<Expr, 8> sa;
+    mpz_class ca = 0;
+    unsigned sw = 0;
+    deciderSummands(hi, sa, ca, sw);
+    if (ca != 0)
+      return std::nullopt;
+    const ObjectBase *ob = nullptr;
+    for (size_t i = 0; i < sa.size();) {
+      if (const ObjectBase *o =
+              m_bases.lookup(op::ptr::stripObservation(sa[i]))) {
+        if (ob)
+          return std::nullopt;
+        ob = o;
+        sa.erase(sa.begin() + i);
+        continue;
+      }
+      ++i;
+    }
+    for (size_t i = 0; i < sa.size();) {
+      bool found = false;
+      for (size_t j = 0; j < sa.size() && !found; ++j) {
+        const Expr &n = sa[j];
+        if (j != i && isOpX<BSUB>(n) && n->arity() == 2 && numVal0(n->arg(0)) &&
+            n->arg(1) == sa[i]) {
+          sa.erase(sa.begin() + std::max(i, j));
+          sa.erase(sa.begin() + std::min(i, j));
+          found = true;
+        }
+      }
+      i = found ? 0 : i + 1;
+    }
+    if (!ob || !sa.empty() || ob->base.getBitWidth() != w)
+      return std::nullopt;
+    PairKey k;
+    k.obj = ob;
+    k.w = w;
+    k.ub = keyUpperBound(lo);
+    smallarith::addTo(k.ub, c);
+    k.lo = lo;
+    return k;
+  }
+  /// The block bound of a key of width 2w + 1: offsets below 2^(w+1).
+  static mpz_class pairBlock(unsigned w) {
+    mpz_class r;
+    mpz_ui_pow_ui(r.get_mpz_t(), 2, w + 1);
+    return r;
+  }
+  /// shadow.key-apart (docs/design/ShadowMemories.md, 3.3): two pair keys
+  /// of objects whose placed numerals differ, each offset below 2^(w+1)
+  /// (\p spanA, \p spanB: the cells after it that must stay in the block,
+  /// a range's length), never meet. uses: LAYOUT.
+  bool pairKeysApart(const Expr &a, const Expr &b, const mpz_class &spanA,
+                     const mpz_class &spanB) const {
+    std::optional<PairKey> ka = pairKey(a), kb = pairKey(b);
+    if (!ka || !kb || ka->w != kb->w || ka->obj->base == kb->obj->base)
+      return false;
+    const mpz_class block = pairBlock(ka->w);
+    mpz_class ea = ka->ub, eb = kb->ub;
+    smallarith::addTo(ea, spanA);
+    smallarith::addTo(eb, spanB);
+    return ea <= block && eb <= block;
+  }
+  mutable std::map<ENode *, std::pair<Expr, std::optional<PairKey>>>
+      m_pairKeyMemo;
+
   /// decidePair on \p a, \p b without their observation markers.
   Tri decidePairUncached(const Expr &a, const Expr &b, Decision &d,
                          bool diffBase, bool shadow) const {
     if (sameAddr(a, b)) {
       d.add("cmp.refl");
       return Tri::Yes;
+    }
+    // two pair keys of a shadow memory in two objects (one cell each)
+    if (shadow && pairKeysApart(a, b, 1, 1)) {
+      d.add("shadow.key-apart", PremLayout); // uses: LAYOUT
+      return Tri::No;
     }
     mpz_class va, vb;
     if (ptrNumerals(a, b, va, vb)) {
@@ -6204,6 +6355,14 @@ public:
   Range decideInPair(const Expr &j, const Expr &d, bool haveN,
                      const mpz_class &nlo, const mpz_class &nhi, Decision &dec,
                      mpz_class *k, bool inb = true, uint64_t span = 1) const {
+    // a shadow memory's pair keys (not inb): the read's span and the range
+    // [d, d + n) stay in their objects' key blocks (n <= nhi), which differ
+    // (shadow.key-apart, uses: LAYOUT; docs/design/ShadowMemories.md 3.3)
+    if (!inb && haveN &&
+        pairKeysApart(j, d, mpz_class((unsigned long)span), nhi)) {
+      dec.add("shadow.key-apart", PremLayout);
+      return Range::Out;
+    }
     // different objects: no cell of [d, d + n) is j (uses: A-SEP, the range
     // is accessed through d's provenance, j through another, whatever n is)
     std::optional<PtrView> vj = view(j), vd = view(d);

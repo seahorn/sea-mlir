@@ -10,6 +10,7 @@
 // RUN: sea-vc %s --lower --seam --program=apart 2>&1 | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --lower --seam --place-slots=none --program=apart 2>&1 | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-opt %s --sea-lower-shadow | FileCheck %s --check-prefix=LOWER
+// RUN: sea-vc %s --lower --seam --seam-stats --seam-check --program=apart 2>&1 | FileCheck %s --check-prefix=RULE
 // Pair keys (docs/design/ShadowMemories.md): a pointer-indexed shadow memory
 // not of the per-object form is keyed by (object base, offset) in the VC,
 // as by (object, offset) in sea-run, in every layout and with no premise:
@@ -85,6 +86,8 @@ sea.program @carrynull {
 
 // Per-byte tags of two objects in one memory, a symbolic offset in each:
 // distinct objects never meet (shadow.key-apart), whatever the offsets.
+// RULE: seam.rule.shadow.key-apart: {{[1-9]}}
+// RULE: seam-check: {{.*}} invalid=0
 // LOWER-LABEL: sea.program @apart
 // LOWER: sea.mem.const %{{.*}} shadow : !sea.mem<!sea.key<64>, i8>
 // LOWER: sea.shadow.key
