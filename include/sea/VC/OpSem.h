@@ -19,6 +19,7 @@
 #define SEA_VC_OPSEM_H
 
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Expr/BaseRegistry.hh"
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/RewriteTrail.hh"
@@ -416,6 +417,16 @@ private:
   expr::ExprSet dataConstRoots;
   /// the program's shadow starts were registered (exec, first call)
   bool shadowScanned = false;
+  /// The program's memory classes (sea/Dialect/Sea/ShadowMemory.h), built
+  /// with the scan: an access is a shadow access (no program access) only
+  /// if its term is over a shadow start (Rules::shadowMemory) and its
+  /// memory operand's class is a shadow chain. A data memory whose start
+  /// term equals a shadow start (vc.seam-shadow-shared-start) is read
+  /// without premises but keeps its A-INB accounting.
+  std::unique_ptr<MemoryRoles> memRoles;
+  /// Is the access of \p mem (its term) through the memory value \p memV a
+  /// shadow access?
+  bool shadowAccess(const expr::Expr &mem, mlir::Value memV) const;
   /// registers a shadow memory start (BaseRegistry::addShadowRoot)
   void addShadowRoot(expr::Expr start);
   unsigned inbAccesses = 0, inbStaticViolations = 0;

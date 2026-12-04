@@ -512,6 +512,11 @@ Expr SeaOpSem::accessPremise(const RewriteTrail &trail,
 /// (seam::Rules::outOfObjectSpans, then pairwise: classifyOutOfObject),
 /// and keeps the premises (they fail
 /// only if the access executes).
+bool SeaOpSem::shadowAccess(const Expr &mem, Value memV) const {
+  return seamRw->rules().shadowMemory(mem) && memRoles && memV &&
+         memRoles->isShadow(memV);
+}
+
 Expr SeaOpSem::accessAddr(Expr mem, Expr ptr, uint64_t units, bool write,
                           OpSemContext &ctx) {
   if (!seamMode)
@@ -522,7 +527,7 @@ Expr SeaOpSem::accessAddr(Expr mem, Expr ptr, uint64_t units, bool write,
   ptr = seamRw->rewrite(ptr);
   // a shadow access (keyed by object identity, SeaM-null.md "Shadow
   // memories") is not a program access: no A-INB condition, no violation
-  if (seamRw->rules().shadowMemory(mem)) {
+  if (shadowAccess(mem, curOp ? curOp->getOperand(0) : Value())) {
     ++seamRw->stats().rules["shadow.access"];
     return ptr;
   }
@@ -791,6 +796,7 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
   // term is then read as shadow from its first access).
   if (seamMode && !shadowScanned) {
     shadowScanned = true;
+    memRoles = std::make_unique<MemoryRoles>(b.getParentOp());
     b.getParentOp()->walk([&](MemConstOp mc) {
       auto c = mc.getValue().getDefiningOp<ConstOp>();
       if (!mc.getShadow() || !c)
@@ -1227,7 +1233,7 @@ void SeaOpSem::settleKeyed(OpSemContext &ctx) {
                "the same address in its block (a fat-pointer companion "
                "always has one): counted as a program access under A-INB; for "
                "metadata, start the memory at `sea.mem.const ... shadow` "
-               "(reference/semantics.md, \"Shadow memories\")",
+               "(reference/dialect.md, sea.mem.const)",
                loc);
     ++inbAccesses;
     if (!isOpX<TRUE>(inb))
@@ -1360,7 +1366,10 @@ void SeaOpSem::accessRange(Expr mem, Expr d, Expr n, bool write,
                            OpSemContext &ctx) {
   // a shadow range (docs/design/ShadowMemories.md) is not a program access,
   // as a shadow load or store (accessAddr): no A-INB condition, not counted
-  if (seamRw->rules().shadowMemory(mem)) {
+  Value memV = curOp ? curOp->getOperand(0) : Value();
+  if (auto mv = dyn_cast_if_present<MemMoveOp>(curOp); mv && !write)
+    memV = mv.getSrc();
+  if (shadowAccess(mem, memV)) {
     ++seamRw->stats().rules["shadow.access"];
     return;
   }
@@ -1470,7 +1479,7 @@ LogicalResult SeaOpSem::execRangeOp(Operation &op, OpSemContext &ctx) {
   // not for a shadow memory, whose ranges are no program accesses: neither
   // companions to mirror nor mirrors of one (docs/design/ShadowMemories.md)
   if (seamMode &&
-      !seamRw->rules().shadowMemory(lookup(op.getOperand(0), ctx))) {
+      !shadowAccess(lookup(op.getOperand(0), ctx), op.getOperand(0))) {
     // (address, written): the destination is written, a memmove's source
     // read
     SmallVector<std::pair<Value, bool>, 2> addrs{{op.getOperand(1), true}};

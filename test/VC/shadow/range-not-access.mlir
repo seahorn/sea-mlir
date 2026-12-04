@@ -1,10 +1,13 @@
 // RUN: sea-vc %s --lower --seam --program=ptr 2>&1 | FileCheck %s --check-prefix=PTR
 // RUN: sea-vc %s --lower --seam --program=keyed 2>&1 | FileCheck %s --check-prefix=KEYED
+// RUN: sea-vc %s --lower --seam --program=fill 2>&1 | FileCheck %s --check-prefix=FILL
 // A range operation of a shadow memory is no program access, as a shadow
 // load or store is not (docs/design/ShadowMemories.md): no A-INB condition,
 // not counted in seam.premises, no mirror check of a keyed memory.
 
-// A pointer-indexed shadow memset and a load inside it.
+// A pointer-indexed shadow memset and a load inside it. Not at a
+// sea.ptr.base: the interim warning (the VC keys it by address).
+// PTR: [vc.shadow-address-keyed]
 // PTR: seam.premises: assumed accesses=0 conditions=0
 // PTR: result: unsat
 !m = !sea.mem<!sea.ptr<64>, i8>
@@ -44,6 +47,27 @@ sea.program @keyed {
   %S1 = sea.memset %S0[%pa], %v, %n inplace : !k
   %t = sea.load %S1[%pa] : !k -> i16
   %ok = sea.icmp eq, %t, %w : i16
+  sea.assert %ok
+  sea.halt
+}
+
+// A fill of a shadow memory (the mfill term under --seam) is a range
+// operation too.
+// FILL: seam.premises: assumed accesses=0 conditions=0
+// FILL: result: unsat
+sea.program @fill {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %z = sea.const 0 : i8
+  %p = sea.alloca %c8 align 1 [0] : i64 -> !sea.ptr<64>
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.mem.fill %S0[%p], dense<[1, 2, 3, 4]> : tensor<4xi8> inplace : !m
+  %i = sea.nondet "i" [1] : i64
+  %r = sea.icmp ult, %i, %c4 : i64
+  sea.assume %r
+  %q = sea.ptr.add %p, %i : !sea.ptr<64>, i64
+  %t = sea.load %S1[%q] : !m -> i8
+  %ok = sea.icmp ne, %t, %z : i8
   sea.assert %ok
   sea.halt
 }
