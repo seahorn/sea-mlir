@@ -58,6 +58,12 @@
   `unroll-cuts.merge-asserts.no-assertions` when the lowering decides
   every cut), and its `vc.goal-constant` line is relayed as
   `unroll-cuts.vc.goal-constant`; they read as the main query's before.
+- `sea-vc` warns `vc.update-not-inplace` on every run of a program with a
+  memory update (store, memset, memmove, mem.fill, memhavoc,
+  mem.reset_modified) without `inplace`, whatever the verdict: the
+  interpreter cannot run it, so a counterexample cannot be replayed. The
+  `result: unknown` of such a sat has the jsonl field `reason:
+  "replay-impossible"`.
 - `sea-print-wto` is removed; `sea-dump-loops` replaces it: `sea-opt
   --sea-dump-loops=format=wto` prints the same `wto.*` lines on stderr,
   `--sea-dump-loops="format=wto edges=true"` the edge lines too (the old

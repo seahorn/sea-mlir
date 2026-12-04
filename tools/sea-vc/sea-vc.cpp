@@ -1608,10 +1608,17 @@ static void resultLine(sea::stats::Report &r, StringRef v) {
   r.line("result").value(v).brunch(sea::stats::Brunch::Value).brunchOnly();
 }
 
+/// Why an `unknown` verdict is one, when a field can say it (jsonl
+/// `reason` of the `result` record; the text line is `result: unknown`):
+/// `replay-impossible`, a sat the interpreter cannot replay
+static std::string gResultReason;
+
 /// The `result:` record now (and its BRUNCH_STAT line, but in a split)
 static void printResultNow(StringRef v, int status) {
   sea::out::Record rec("result");
   rec.str("value", v);
+  if (v == "unknown" && !gResultReason.empty())
+    rec.str("reason", gResultReason);
   rec.text = ("result: " + v).str();
   gOut->emit(rec);
   if (!gSplitRun)
@@ -5369,7 +5376,8 @@ Kinds and fields:
   program       name
   object        id (<seg>), symbol (the VC constant obj.<seg> of the text's
                 name=), order, objkind, base, size, align
-  result        value: sat|unsat|unknown|none
+  result        value: sat|unsat|unknown|none, [reason] (unknown only:
+                replay-impossible, a sat the interpreter cannot replay)
   check-inb     (--check-inb) checks, static, left, zero_length
   check-inb.solver solver, reason (default | --solver | --z3-<option> | no
                 yices in this build), ro_arrays (uf | array),
@@ -5530,7 +5538,9 @@ sat confirmed by replay (the replayed run fails an
 assertion; with --ptr-companion=check, whose property is A-PTRINT and not
 the assertions, a split pointer load fails its guard: seam.ptrint-violated
 or seam.ptrint-unstored, whatever the run's status); 1 error (bad input, form,
-unsupported op, replay impossible); 2 sat but replay disagrees with the
+unsupported op, replay impossible: a memory update without inplace, which
+the warning vc.update-not-inplace names on every run, result: unknown with
+jsonl reason replay-impossible); 2 sat but replay disagrees with the
 model (a value differs, or the run shows no failure of the property:
 vc.replay-no-failure): a bug in the VC or the interpreter, or a load of an earlier memory
 version whose cell was clobbered (the in-place interpreter sees the new
@@ -6826,6 +6836,33 @@ int main(int argc, char **argv) {
   if (!program)
     return fail(programName.empty() ? "no sea.program in input"
                                     : "no program named '" + programName + "'");
+  // memory updates without `inplace`: the VC is exact, but the interpreter
+  // runs updates in place only, so no counterexample of this program
+  // replays (a sat ends in the error vc.replay-impossible; the message
+  // does not name it: utils/bench.py classifies by that name); said on
+  // every run, whatever the verdict and the job (--check-inb, --reach)
+  {
+    unsigned notInplace = 0;
+    Operation *first = nullptr;
+    program.walk([&](Operation *op) {
+      if (isa<sea::StoreOp, sea::MemSetOp, sea::MemMoveOp, sea::MemHavocOp,
+              sea::MemFillOp, sea::ResetModifiedOp>(op) &&
+          !op->hasAttr("inplace")) {
+        ++notInplace;
+        if (!first)
+          first = op;
+      }
+    });
+    if (notInplace)
+      sea::diag::warn(
+          "vc.update-not-inplace",
+          Twine(notInplace) + " memory update(s) without `inplace` (first: " +
+              first->getName().getStringRef() +
+              "): the interpreter runs updates in place only (a sat or a "
+              "reach model then cannot be replayed: exit status 1); the VC "
+              "is exact",
+          first->getLoc());
+  }
   bool abstract = sea::isAbstract(program);
   // --place-slots places objects: a placed program (its sea.segment ops
   // fix the bases) has none left; a program without pointers has nothing
@@ -11496,6 +11533,7 @@ int main(int argc, char **argv) {
     // The interpreter could not run the program (e.g. memory updates that are
     // not in place): no counterexample, but no evidence of a VC bug either.
     if (replay.run.status == sea::RunStatus::Error) {
+      gResultReason = "replay-impossible";
       sea::diag::error("vc.replay-impossible",
                        "sat, but the counterexample cannot be replayed: " +
                            replay.run.message,

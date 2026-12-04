@@ -115,7 +115,9 @@ operand is dead after it, so the result may reuse the operand's storage:
 - The interpreter accepts only programs in which every consumer is
   `inplace` (and every block argument merge of memory is a consumer of a
   dead version); anything else is refused with an error. No copies, no
-  copy-on-write in the interpreter.
+  copy-on-write in the interpreter. `sea-vc` warns
+  `vc.update-not-inplace` on every run of a program with an update without
+  `inplace`, whatever the verdict: its counterexamples cannot be replayed.
 - A verifier pass checks the promise: on every path, a version consumed by
   an `inplace` op has no other consumer.
 - The SeaHorn exporter sets `inplace` everywhere (Mem-SSA guarantees it).

@@ -621,7 +621,7 @@ The record kinds of `sea-vc`:
 | `line` | `text` only: a line not of the form `key: ...` |
 | `program` | `name` |
 | `object` | `id`, `symbol` (the query constant, `obj.<id>`), `order`, `objkind`, `base`, `size`, `align` |
-| `result` | `value` |
+| `result` | `value`, [`reason`] (`unknown` only: `replay-impossible`, a `sat` whose model the interpreter cannot run; the text line stays `result: unknown`) |
 | `nondet` | `site`, `callee`, `width`, `value` |
 | `memread` | `site`, `addr`, `width`, `value`, [`obj`, `off`] |
 | `replay` | `status`, [`at`, `at_inlined`, `at_name`] (assert-at), [`loc`] (`at:`), [`op`, `op_inlined`, `op_name`] (assert-op), [`path`] (most recent first), [`path_inlined`], [`message`] |
@@ -688,7 +688,7 @@ other output is unchanged. The benchmark harness runs with it.
 | status | `sea-vc` |
 |---|---|
 | 0 | `unsat` (with `vc.goal-constant: true`, decided before the solver: folds or no reachable assertion), or `sat` confirmed by replay: the replayed run fails an assertion; with `--ptr-companion=check`, a split pointer load fails its A-PTRINT guard (`seam.ptrint-violated` or `seam.ptrint-unstored`) |
-| 1 | error: bad input, not in BMC form, unsupported operation, replay impossible |
+| 1 | error: bad input, not in BMC form, unsupported operation, replay impossible (a `sat` of a program with a memory update without `inplace`, which the interpreter cannot run: error `vc.replay-impossible`, `result: unknown`, jsonl `reason` `replay-impossible`; the warning `vc.update-not-inplace` names such updates on every run, whatever the verdict) |
 | 2 | `sat`, but the replay disagrees with the model (a value differs, or the run shows no failure of the property: `vc.replay-no-failure`): a bug, or a load of an earlier memory version whose cell was overwritten (counted as `interp.earlier-version-loads`). Also the model of the Ackermann lowering not a function on an array (`vc.ackermann-inconsistent`), except under `--ack-own` or `--ack-arm` when every such pair is one the ownership drop (or ARM's premise classes: across bases, size 0) dropped and the replay fails the assertion with no mismatch: then 0 with the warning `vc.ack-own-collision-excused` |
 | 3 | `unknown`, including a timeout or a memory limit |
 | 4 | with `--seam`: a `sat` whose replay leaves an object; the in-bounds assumption does not hold, the answer is inconclusive, and the program has a memory-safety error. With `--replay-original`: the original program's run makes a memory-safety violation and does not fail the same assertion. With `--symbolic-size=assert`: the replayed run fails a premise assert (`premise.failed`), not the property; inconclusive (decided before `--replay-original`: the input program has no premise assert). With `--ack-stride`: a `sat` whose model puts two executed reads whose constraint the stride rule dropped at one index, and whose replay fails and breaks a GEP promise at an access (`vc.ack-stride-promise-broken`): the answer is that run; it takes precedence over 2 (a mismatch the Mem-SSA no-clobber claim explains, `replay: no-clobber-violated`, is printed too) and, as for the in-bounds case, can hide a bug on that run |
