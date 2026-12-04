@@ -427,10 +427,6 @@ private:
   /// Is the access of \p mem (its term) through the memory value \p memV a
   /// shadow access?
   bool shadowAccess(const expr::Expr &mem, mlir::Value memV) const;
-  /// Does the shadow memory \p memV rest on A-SHADOW-ROOM (its root marked
-  /// by sea-verify-shadow, kShadowRoomAttr)? Its accesses then state and
-  /// count their in-object conditions as A-INB accesses do.
-  bool shadowRoom(mlir::Value memV) const;
   /// registers a shadow memory start (BaseRegistry::addShadowRoot)
   void addShadowRoot(expr::Expr start);
   unsigned inbAccesses = 0, inbStaticViolations = 0;

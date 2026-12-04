@@ -47,6 +47,7 @@
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
@@ -174,6 +175,8 @@ void LowerTrackingPass::runOnOperation() {
         auto start = MemConstOp::create(b, loc, shadowType(op->getResult(0)),
                                         cst(loc, i8, 0));
         start.setShadow(true);
+        // keyed at sea.ptr.base only (docs/design/ShadowMemories.md)
+        start->setAttr(kShadowPerObjectAttr, UnitAttr::get(ctx));
         shadow[op->getResult(0)] = start;
         continue;
       }

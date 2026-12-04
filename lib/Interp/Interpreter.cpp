@@ -891,8 +891,8 @@ private:
   /// The key of cell `k` from `idx` in a shadow memory: an abstract
   /// pointer's (object, offset) as key() makes it, without its checks (null,
   /// freed and out-of-object keys are keys; counted once per access in
-  /// RunResult::shadowOutside); a cell past offset 2^w - 1 stops the run
-  /// (its meaning is not decided yet).
+  /// RunResult::shadowOutside); offsets do not wrap (off + k in w + 1
+  /// bits), as the VC's pair keys (docs/design/ShadowMemories.md).
   FailureOr<APInt> shadowKey(Value idx, uint64_t k, std::string &error);
   /// The op whose shadow access was counted outside its object in this
   /// execution of it (reset per executed memory op).
@@ -1177,22 +1177,18 @@ FailureOr<APInt> Interpreter::shadowKey(Value idx, uint64_t k,
     return env.lookup(idx) + k;
   Ptr p = ptrs.lookup(idx);
   unsigned w = p.off.getBitWidth();
-  bool wrap = false;
-  APInt off = p.off.uadd_ov(APInt(w, k), wrap);
-  if (wrap) {
-    error = "a shadow access past offset 2^" + std::to_string(w) +
-            " - 1 of its object (its meaning is not decided yet; "
-            "docs/design/ShadowMemories.md)";
-    return failure();
-  }
+  // offsets do not wrap: off + k in w + 1 bits (k < 2^w: a range or the
+  // cells of one access), as the VC's pair key's spare bit holds it
+  APInt off = p.off.zext(w + 1) + APInt(w + 1, k);
   const Object &o = objects[p.obj];
   unsigned m = std::max(w, o.size.getBitWidth());
+  m = std::max(m, w + 1);
   bool outside = p.obj == 0 || !o.alive || off.zext(m).uge(o.size.zext(m));
   if (outside && memOp && shadowOutsideOp != memOp) {
     shadowOutsideOp = memOp;
     ++result.shadowOutside;
   }
-  return (APInt(w + 32, p.obj) << w) | off.zext(w + 32);
+  return (APInt(w + 33, p.obj) << (w + 1)) | off.zext(w + 33);
 }
 
 FailureOr<APInt> Interpreter::key(Value idx, uint64_t k, std::string &error,

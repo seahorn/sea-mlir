@@ -38,7 +38,10 @@
 //   1. sea-scalarize-structs     first real lowering: placement retypes
 //                                pointers, not the pointer fields of struct
 //                                types
-//   2. sea-lower-tracking,       abstract programs only: modification
+//   2. sea-lower-shadow,         abstract programs only: pair keys
+//                                (sea.shadow.key) of the shadow memories
+//                                not of the per-object form
+//      sea-lower-tracking,       abstract programs only: modification
 //      (sea-drop-fresh-memhavoc first: a no-op memhavoc is not a tracked
 //      modification either)
 //      sea-lower-fat-pointers    tracking -> shadow memory keyed by object
@@ -365,6 +368,7 @@ void registerPasses() {
   registerPass([] { return createWidenMemoryPass(); });
   registerPass([] { return createApplyTrackingPass(); });
   registerPass([] { return createLowerTrackingPass(); });
+  registerPass([] { return createLowerShadowPass(); });
   registerPass([] { return createVerifyShadowPass(); });
   registerPass([] { return createLowerFatPointersPass(); });
   registerPass([] { return createDropFreshMemHavocPass(); });
@@ -446,6 +450,9 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
 
 void addVCLowerMemory(OpPassManager &prog, const VCLowerConfig &c) {
   if (c.abstract) {
+    // the pair keys of shadow memories (docs/design/ShadowMemories.md),
+    // first: their ptr.base / ptr.diff go through the fat-pointer lowering
+    prog.addPass(createLowerShadowPass());
     // object metadata, while pointers still know their objects
     prog.addPass(createDropFreshMemHavocPass(c.memhavocNullNoop));
     // memhavoc of null is a no-op (an open semantics decision, as in the

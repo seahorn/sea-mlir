@@ -50,7 +50,10 @@
 //     sea.ptr.null, a segment "null" (kind null, base 0, size 0) whose result
 //     replaces every sea.ptr.null; its value is 0, as the numeral was. Only
 //     sea.ptr.null is null: an integer 0 cast to a pointer stays a number.
-//   Errors: place.struct, place.reuse-unimplemented, and the size and
+//   Errors: place.struct, place.shadow-unlowered (a pointer-indexed shadow
+//     memory sea-lower-shadow did not mark of the per-object form:
+//     sea-lower-shadow first),
+//     place.reuse-unimplemented, and the size and
 //     layout errors below.
 //
 // External placement (place-in / place-out, sea-vc --place-in /
@@ -100,6 +103,7 @@
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/Passes.h"
@@ -740,6 +744,26 @@ void PlaceStaticPass::runOnOperation() {
                 "sea-scalarize-structs first)",
                 program.getLoc());
     return signalPassFailure();
+  }
+  // a pointer-indexed shadow memory not marked of the per-object form
+  // (sea-lower-shadow, sea-lower-tracking): placement would key it by
+  // address, where an access outside its object meets another object's
+  // cell (docs/design/ShadowMemories.md)
+  {
+    MemConstOp bad;
+    program.walk([&](MemConstOp mc) {
+      if (!bad && mc.getShadow() && isa<PtrType>(mc.getType().getIndex()) &&
+          !mc->hasAttr(kShadowPerObjectAttr))
+        bad = mc;
+    });
+    if (bad) {
+      diag::error("place.shadow-unlowered",
+                  "sea-place-static: a pointer-indexed shadow memory not "
+                  "lowered by sea-lower-shadow (pair keys or the per-object "
+                  "form)",
+                  bad.getLoc());
+      return signalPassFailure();
+    }
   }
   if (reuse) {
     diag::error("place.reuse-unimplemented",

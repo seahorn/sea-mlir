@@ -19,12 +19,6 @@
 //                                address does not wrap" (VC)
 //            a-inb               every access stays in its object, used
 //                                directly: --narrow-offsets (VC)
-//            a-shadow-room       every access of a pointer-indexed shadow
-//                                memory not of the per-object form stays
-//                                in its object: the VC keys such a memory
-//                                by address (docs/design/
-//                                ShadowMemories.md; discharged by
-//                                --check-inb) (VC)
 //            addr0-is-null       address 0 is null (VC and runs)
 //            memhavoc-null-noop  memhavoc(null) is a no-op (VC and runs)
 //            ptrint-provenance   a pointer select written through integers
@@ -103,7 +97,6 @@ enum class Name : unsigned {
   ANull,
   ANoWrap,
   AInb,
-  AShadowRoom,
   Addr0IsNull,
   MemhavocNullNoop,
   PtrintProvenance,
@@ -111,7 +104,7 @@ enum class Name : unsigned {
   PtrIntCopyInb,
   UnrollBound,
 };
-constexpr unsigned kNames = 13;
+constexpr unsigned kNames = 12;
 
 /// `memset-bound`, `a-sep`, ...
 llvm::StringRef nameOf(Name a);

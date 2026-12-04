@@ -512,14 +512,6 @@ Expr SeaOpSem::accessPremise(const RewriteTrail &trail,
 /// (seam::Rules::outOfObjectSpans, then pairwise: classifyOutOfObject),
 /// and keeps the premises (they fail
 /// only if the access executes).
-bool SeaOpSem::shadowRoom(Value memV) const {
-  if (!memRoles || !memV)
-    return false;
-  Value root = memRoles->shadowRootOf(memV);
-  Operation *def = root ? root.getDefiningOp() : nullptr;
-  return def && def->hasAttr(kShadowRoomAttr);
-}
-
 bool SeaOpSem::shadowAccess(const Expr &mem, Value memV) const {
   return seamRw->rules().shadowMemory(mem) && memRoles && memV &&
          memRoles->isShadow(memV);
@@ -533,26 +525,19 @@ Expr SeaOpSem::accessAddr(Expr mem, Expr ptr, uint64_t units, bool write,
   // access size for its firings (an A-INB firing there is unexpressible)
   trailAccess("addr", 0);
   ptr = seamRw->rewrite(ptr);
-  // a shadow access (keyed by object identity, SeaM-null.md "Shadow
-  // memories") is not a program access: no A-INB condition, no violation;
-  // unless its memory rests on A-SHADOW-ROOM (shadowRoom): then its
-  // in-object condition is stated and counted as an A-INB access's (the
-  // rules still use no premise for it), so that --check-inb's check of it
-  // discharges what the address keys rest on
-  Value memV = curOp ? curOp->getOperand(0) : Value();
-  const bool shadow = shadowAccess(mem, memV);
-  if (shadow) {
+  // a shadow access (keyed by object identity or by pair keys,
+  // docs/design/ShadowMemories.md) is not a program access: no A-INB
+  // condition, no violation
+  if (shadowAccess(mem, curOp ? curOp->getOperand(0) : Value())) {
     ++seamRw->stats().rules["shadow.access"];
-    if (!shadowRoom(memV))
-      return ptr;
-    ++seamRw->stats().rules["shadow.room-access"];
-  } else if (keyedAccess()) {
+    return ptr;
+  }
+  if (keyedAccess()) {
     ++seamRw->stats().rules["companion.access"];
     pendingKeyed.push_back({ptr, write, curOp->getLoc()});
     return ptr;
   }
-  if (!shadow)
-    (write ? blockStoreAddrs : blockLoadAddrs).insert(ptr);
+  (write ? blockStoreAddrs : blockLoadAddrs).insert(ptr);
   seamRw->rules().noteInbAccess(ptr, units);
   ++inbAccesses;
   bool violated = false;
@@ -1391,15 +1376,13 @@ void SeaOpSem::accessRange(Expr mem, Expr d, Expr n, bool write,
   Value memV = curOp ? curOp->getOperand(0) : Value();
   if (auto mv = dyn_cast_if_present<MemMoveOp>(curOp); mv && !write)
     memV = mv.getSrc();
-  const bool shadow = shadowAccess(mem, memV);
-  if (shadow) {
+  if (shadowAccess(mem, memV)) {
     ++seamRw->stats().rules["shadow.access"];
-    if (!shadowRoom(memV))
-      return;
-    ++seamRw->stats().rules["shadow.room-access"]; // A-SHADOW-ROOM
-  } else if (keyedAccess()) {
-    // a companion range (memset / memmove of a keyed memory) mirrors the
-    // data range op, which states the condition
+    return;
+  }
+  // a companion range (memset / memmove of a keyed memory) mirrors the data
+  // range op, which states the condition
+  if (keyedAccess()) {
     ++seamRw->stats().rules["companion.access"];
     return; // its mirror is checked on the op's operands (execRangeOp)
   }

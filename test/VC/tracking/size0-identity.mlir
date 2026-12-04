@@ -43,7 +43,7 @@
 // SAT: result: sat
 // UNSAT: result: unsat
 // CHK: seam-check: {{.*}} invalid=0 unknown=0 unexpressible=0
-// LOW: sea.mem.const %{{.*}} shadow : !sea.mem<!sea.ptr<64>, i8>
+// LOW: sea.mem.const %{{.*}} shadow {sea.shadow_per_object} : !sea.mem<!sea.ptr<64>, i8>
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @track {
   %m0 = sea.mem.nondet "m" [0] : !m

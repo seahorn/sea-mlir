@@ -14,7 +14,6 @@
 #include "MemWatch.h"
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaOps.h"
-#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
 #include "sea/Expr/AckCellsPlan.hh"
 #include "sea/Expr/AckRelax.hh"
@@ -3131,9 +3130,6 @@ TYPICAL:
                                  #   by object identity, never by a premise:
                                  #   their accesses are not counted in
                                  #   seam.premises (seam.rule.shadow.access),
-                                 #   except accesses that rest on
-                                 #   A-SHADOW-ROOM (assume.a-shadow-room),
-                                 #   which are counted,
                                  #   two different bases at offset 0 are
                                  #   different cells (shadow.distinct-base,
                                  #   premise LAYOUT: the obj.k = <address>
@@ -4341,7 +4337,7 @@ OUTPUT (stdout, `key: value` lines):
   check-inb.parts: total= unsat= sat= unknown= other= skipped= premise=
                   median-time= max-time= solve-time= time=
   check-inb.part-diags: none | <kind>=<parts> ...
-  check-inb.discharges: a-inb a-sep a-null [a-nowrap] [a-shadow-room] | none
+  check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none
                   under=<name>,... | none   (the premises an unsat
                                   discharges; under= the assumptions the
                                   result rests on; docs/design/CheckInb.md)
@@ -4684,13 +4680,6 @@ OUTPUT (stdout, `key: value` lines):
                                   its object), m pairs of them compared at
                                   k bits; a bounds check of the program
                                   discharges it)
-  assume.a-shadow-room: accesses=<n>   (n > 0: n accesses of pointer-indexed
-                                  shadow memories not of the per-object
-                                  form: the VC keys them by address, right
-                                  only if each stays in its object; any
-                                  encoding; under --seam also in
-                                  seam.premises; --check-inb checks and
-                                  discharges them)
   assume.memset-bound: count=<n> bound=<K>   (n > 0: --lower without --seam
                                   expanded n symbolic-length memsets /
                                   memmoves with assume(len <= K), counted
@@ -7413,12 +7402,6 @@ int main(int argc, char **argv) {
   uint64_t dropFreshInb = 0;
   if (auto n = program->getAttrOfType<IntegerAttr>(sea::kDropFreshInbAttr))
     dropFreshInb = n.getInt();
-  // A-SHADOW-ROOM: the shadow accesses whose address keys rest on staying
-  // in their objects (sea-verify-shadow counts them; docs/design/
-  // ShadowMemories.md), in every encoding
-  uint64_t shadowRoom = 0;
-  if (auto n = program->getAttrOfType<IntegerAttr>(sea::kShadowRoomCountAttr))
-    shadowRoom = n.getInt();
   // the bounded expansions of symbolic memset / memmove lengths
   // (sea-expand-memset, without --seam): assume(n <= K), an
   // under-approximation the result rests on (assume.memset-bound), counted
@@ -7858,14 +7841,7 @@ int main(int argc, char **argv) {
             ", not at the failing assertion " + locText(lowLoc) +
             ": the lowering changed what the program does (a bug in a pass, "
             "or a program whose behavior depends on where placement puts "
-            "its objects, such as a pointer compare across objects" +
-            (shadowRoom
-                 ? "; or a shadow access out of its object: the VC "
-                   "rests on A-SHADOW-ROOM (assume.a-shadow-room: "
-                   "accesses=" +
-                       llvm::Twine(shadowRoom) + "), which --check-inb checks"
-                 : llvm::Twine("")) +
-            ")");
+            "its objects, such as a pointer compare across objects)");
     return 6;
   };
   CompanionMode companionMode = ptrCompanion;
@@ -9778,8 +9754,6 @@ int main(int argc, char **argv) {
       // object's cells
       if (dropFreshInb)
         vcAssumes.site(Name::ASep, "drop-fresh-memhavoc", dropFreshInb);
-      if (shadowRoom)
-        vcAssumes.site(Name::AShadowRoom, "accesses", shadowRoom);
       // placement makes null address 0 (the segment "null"): every VC of a
       // lowered program identifies null with address 0 (a fact of the
       // target: no check discharges it)
