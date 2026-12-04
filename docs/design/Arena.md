@@ -4454,3 +4454,151 @@ freed minus made, reused nodes free), and an emitted form chosen by
 adder cost (a subtraction for negative coefficients). In z3 this would
 be a `dependent_expr_state` simplifier, or a mode of `poly_rewriter`
 that reads formula-local use counts.
+
+## ite chains
+
+Code: the four `ite.chain` programs of `bvSliceDag`
+(`lib/Expr/ArenaBvRules.cpp`). Front end: `sea-terms --rewrite=dag
+--rewrite-ite-chains` (off by default; the machine option `ite.chain`).
+Test: `test/Expr/arena-ite-chain.test`.
+
+An ite whose arm repeats an arm of an inner ite selects between two
+values only, under a combined condition. `bv.ite-merge` covers two of
+z3's four one-sided cases (`ite(c, x, ite(d, x, y))` and `ite(c, ite(d,
+x, y), y)`); the size rules had no rule for the other two, and none for
+two inner ites over one pair of arms. Example: `ite(a or b, 0, ite(c, v,
+0))` stays as two 8-bit multiplexers.
+
+### The rule
+
+`ite.chain` (class `bool`, cost-gated), four programs, any sort:
+
+| program | left | right |
+|---|---|---|
+| 1 | `ite(c, x, ite(d, y, x))` | `ite(c or not d, x, y)` |
+| 2 | `ite(c, ite(d, x, y), x)` | `ite(c and not d, y, x)` |
+| 3 | `ite(c, ite(d, x, y), ite(e, x, y))` | `ite(ite(c, d, e), x, y)` |
+| 4 | `ite(c, ite(d, x, y), ite(e, y, x))` | `ite(ite(c, d, not e), x, y)` |
+
+Arms are compared by node identity (`same`). `d != c` (1, 2) and two
+distinct inner nodes (3) or arms (4) are search-only tests: in those
+cases `bool.ite-same-cond` and `ite.same` give the smaller result, and
+the rewrite is sound without the test. The combined condition is left to
+the other rules (`bool.or` flattens `or(or(a, b), not c)`, `bool.neg`
+folds `not not d`, `bool.ite-and-or` turns a Boolean ite with a constant
+or repeated arm into a connective).
+
+The gate. The rule never decides on sharing itself; it is cost-gated,
+and the engine's gain ("Gain by shadow build") decides. For an ite of
+width w (adderCost: w per ite, 1 per not, and, or, Boolean ite):
+
+- programs 1, 2: the root is replaced by an ite (w for w), the inner ite
+  is freed only if it dies with the root (w), and the new connective and
+  not cost 1 each unless they exist: gain w - 2 for a private inner ite,
+  -2 for a shared one. A width-1 ite never pays (gain -1);
+- programs 3, 4: two inner ites, a Boolean ite (1) and for 4 a not:
+  gain 2w - 1 (or 2w - 2) when both are private, w - 1 (w - 2) when one
+  is shared, below 0 when both are.
+
+Programs 1 and 2 at gain 0 (w = 2) do not pass: the potential's cost
+component stays and its ops component rises. The test pins the rejected
+cases: a shared inner ite under program 1, both inner ites shared under
+program 3, width 1.
+
+Certification: every step is one `e` step of class `bool`, which
+decides it as a truth table over the conditions with the arms as leaves
+(both checkers; the corpus counts and one limit are under Results). The four
+programs are `smt-bounded` (22 instances each). `Machine::match` now
+skips a rule whose machine option is off for every rule; before, only
+lemmas read `RuleDef::option`.
+
+### Results
+
+On the 311 pure corpus queries, `--rewrite=dag --rewrite-root-elim`
+without (re) and with (ite) the flag. The rule fires on 100 queries
+(19,422 steps: program 1 17,029, program 2 2,118, program 3 226, program
+4 49) and changes exactly those outputs.
+
+| measure (sum over 311) | re | ite | ratio | better / worse |
+|---|---|---|---|---|
+| adderCost | 3,789,697 | 3,645,201 | 0.962 | 98 / 1 |
+| DAG nodes | 757,479 | 748,533 | 0.988 | 50 / 41 |
+| z3 naive-aig CNF clauses | 20,428,347 | 20,117,883 | 0.985 | 78 / 19 |
+| z3 simplify + naive-aig CNF clauses | 16,806,587 | 16,844,682 | 1.002 | 44 / 51 |
+| sea-arena-solve CNF clauses | 31,298,269 | 30,791,776 | 0.984 | 93 / 6 |
+| sea-arena-solve AIG nodes | 15,750,148 | 15,424,288 | 0.979 | 94 / 5 |
+
+By suite (adderCost; z3 naive-aig; sea-arena-solve clauses): stellar
+(41 queries fire) 0.937; 0.931; 0.927, firedancer (25) 0.979; 0.996;
+0.992, vcc (33) 0.973; 0.994; 0.994, nki (1) 1.000 in all three.
+
+- The gap that z3's `simplify` still finds on our output (naive-aig
+  minus simplify + naive-aig) shrinks from 3.62M to 3.27M clauses, 9.6%.
+  After
+  `simplify` both arms are within noise (+0.2%): z3 makes the same merges
+  itself, so the remaining difference is the shapes the two orders leave.
+- Verdicts: sea-arena-solve decides every query in both arms with the
+  same verdict (156 unsat, 155 sat); z3's aig pass decides one more query
+  (unsat) before the CNF in the ite arm.
+- adderCost rises on one query (+1, a vcc query, through a different
+  later rewrite) and DAG nodes on 41 (a not and a connective replace an
+  ite; the measure is not node count).
+- z3 naive-aig grows on 19 queries, most on two vcc `string_eq_*
+  _ignore_case` queries (+5.3%, +6.8%), where 16 steps of program 1
+  rewrite `ite(g, x, ite(i = k, 0, x))` to `ite(not(i = k) or g, x, 0)`
+  for byte loads x with one guard g. sea-arena-solve shrinks on both. The
+  pattern alone, 8 copies with a shared guard, shrinks z3's naive-aig
+  CNF (1767 to 1396 clauses), so the growth comes from the context
+  (hypothesis: the bit-level products of g with x that other ites over g
+  and x share before the step; not examined).
+- Certification (both checkers, on the 100 queries where the rule
+  fires): 99 pass both with no Lean fallback. On one stellar query
+  (`scope-spec-K2`, def) a program 1 step has a condition c that is an
+  `or` of 22 arguments; the Python `bool` class opens c at every
+  abstraction depth (its truth table needs the inner ite and `or(c, not
+  d)` opened, and c sits at depth 1 and 2) and gives up after 4096
+  assignments, so the verdict is rejected; the Lean checker checks it
+  with 2 SAT fallbacks in `bool`. The same query without the flag passes
+  both with no fallback. Not unsound: a resource limit of the class (the
+  limit `cmp.ite-push` met and solved in the class, "cmp.ite-push").
+- With the flag off the outputs are byte-identical to the rewriter
+  without the rule (311 of 311).
+
+### Default
+
+The rule lowers adderCost on 98 of 100 queries where it fires, our back
+end's CNF on 93 (6 worse), and z3's naive-aig CNF on 78 (19 worse); the
+gate keeps every shared inner ite. Proposed: on by default in the size
+rules (the DAG-aware set) once every step certifies in both checkers
+without fallback: the `bool` class needs to keep a condition that both
+sides share as one atom (as the `cmp.ite-push` check does) instead of
+opening it. Not done in this change; the flag stays until then.
+
+### Open
+
+- Per-candidate gain only: a shared inner ite whose every user is an
+  ite.chain root dies only when all of them fire, and no single step sees
+  that (gain -2 each). `mffc.users` groups the users of a shared sum
+  only; extending it to an ite is the same mechanism.
+- The z3 naive-aig growth on the vcc `string_eq_*` queries.
+- The `bool` class opens a shared condition (above); `bv.ite-merge` has
+  the same exposure, since its combined condition is built the same way.
+- `ite(c, k, x) = k` -> `c or x = k` is already done by `cmp.ite-push`
+  (then `bool.ite-and-or`), cost-gated the same way: it fires when the
+  ite is private and the compare tree pays.
+
+### z3
+
+z3's `bool_rewriter::mk_ite_core` with `ite_extra_rules` (and
+`elim_ite`) has the same four one-sided rules and the two two-ite merges,
+plus the same-condition cases (`bool.ite-same-cond` here), and
+`try_ite_value` lifts an equation with a value over ite arms (`cmp.ite-
+push` here). It applies them to every ite whatever the inner ite's other
+users: on a shared inner ite the rewrite keeps the inner multiplexer for
+the other users and adds the combined condition, so it costs gates. The
+DAG-aware version is the same rule set with one gate: the step's gain,
+computed with sharing (the inner ite counted as freed only when it dies
+with the root, reused nodes free), must be nonnegative and the potential
+must drop. In z3 this would be a use count in `mk_ite_core`'s callers (a
+`dependent_expr_state` simplifier that reads formula-local use counts),
+the same change "Linear sums" proposes for `poly_rewriter`.
