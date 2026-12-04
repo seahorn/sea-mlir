@@ -286,6 +286,11 @@ and memhavoc (n units), and memmove (n units, destination and source),
 sea.assert %ok {sea.inb_check = <id>}
 ```
 
+An access of a shadow memory (a chain started at `sea.mem.const ...
+shadow`; docs/design/ShadowMemories.md) gets no check: it is no program
+access, and the VC states no A-INB condition for it. A memmove is checked
+side by side (the verifier keeps both sides of one kind).
+
 `sea-lower-fat-pointers` lowers it to `p != null && off <=u size &&
 n <=u size - off`, with `off` and `size` the offset and object-size
 companions of `p` (SeaHorn's fat pointers).

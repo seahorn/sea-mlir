@@ -207,6 +207,26 @@ sea.program @tracked {
   sea.halt
 }
 
+// A shadow memory in the state: its fresh value would be a sea.mem.nondet,
+// a data memory (docs/design/ShadowMemories.md).
+// WARN-DAG: the summary would havoc a shadow memory{{.*}}[summarize.shadow-state]
+// CHECK-LABEL: sea.program @shadow_state
+// CHECK: sea.loop
+sea.program @shadow_state {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z shadow : !m
+  sea.loop iter(%m0 : !m) exits [^end] {
+  ^h(%m: !m):
+    sea.loop.exit 0
+  } inv {
+  ^bb0(%m: !m):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^end:
+  sea.halt
+}
+
 // Two summarized loops in sequence: fresh sites continue across loops
 // (state of the first, its exit value, state of the second), each read at
 // [*]; the body sites keep theirs at [*].

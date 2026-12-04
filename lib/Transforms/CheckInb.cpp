@@ -60,6 +60,11 @@
 // which each check's continuation starts with `assume` of it: an access after a
 // check runs only with the check true.
 //
+// An access of a shadow memory (a chain started at `sea.mem.const ...
+// shadow`, docs/design/ShadowMemories.md) gets no check: it is no program
+// access, and the VC states no A-INB condition for it. A memmove is checked
+// per side.
+//
 // Run on the abstract program (pointers still know their objects), before
 // sea-lower-fat-pointers, which lowers the checks to the offset and size
 // companions, and before sea-drop-fresh-memhavoc and
@@ -83,6 +88,7 @@
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
@@ -303,9 +309,25 @@ void CheckInbPass::runOnOperation() {
   if (boxes.wasInterrupted())
     return signalPassFailure();
 
+  // a shadow access is no program access (docs/design/ShadowMemories.md):
+  // no check. Only a memory whose class is a shadow chain; a class that may
+  // be either (shadow.mixed-chain, refused by the lowering) is checked
+  MemoryRoles roles(program.getOperation());
+  auto shadow = [&](Value mem) { return roles.isShadow(mem); };
   for (Block &block : program.getBody()) {
     for (Operation &opRef : llvm::make_early_inc_range(block)) {
       Operation *op = &opRef;
+      if (auto mv = dyn_cast<MemMoveOp>(op)) {
+        auto [l, c] = lenOf(mv.getLen());
+        if (!shadow(mv.getMem()))
+          check(op, mv.getAddr(), l, c, false);
+        if (!shadow(mv.getSrc()))
+          check(op, mv.getSrcAddr(), l, c, false);
+        continue;
+      }
+      if (op->getNumOperands() && shadow(op->getOperand(0)) &&
+          isa<LoadOp, StoreOp, MemSetOp, MemFillOp, MemHavocOp>(op))
+        continue;
       if (auto ld = dyn_cast<LoadOp>(op)) {
         check(op, ld.getAddr(), Value(),
               unitsOf(ld.getResult().getType(), ld.getMem().getType()), false);
@@ -321,10 +343,6 @@ void CheckInbPass::runOnOperation() {
             op, mf.getAddr(), Value(),
             APInt(64, mf.getNumCells() * mf.getMem().getType().getCellUnits()),
             false);
-      } else if (auto mv = dyn_cast<MemMoveOp>(op)) {
-        auto [l, c] = lenOf(mv.getLen());
-        check(op, mv.getAddr(), l, c, false);
-        check(op, mv.getSrcAddr(), l, c, false);
       } else if (auto mh = dyn_cast<MemHavocOp>(op)) {
         auto [l, c] = lenOf(mh.getLen());
         check(op, mh.getAddr(), l, c, memhavocNullNoop);

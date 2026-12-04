@@ -75,6 +75,7 @@
 #include "sea/Transforms/SummarizeLoops.h"
 #include "PassUtils.h"
 #include "sea/Analysis/Wto.h"
+#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 
@@ -95,10 +96,14 @@ namespace {
 struct ProgramFacts {
   Operation *pointerStore = nullptr; // a store of a non-integer value
   Operation *tracking = nullptr;     // tracked update or tracking marker
+  /// the memory classes: a shadow chain is never replaced by a fresh
+  /// sea.mem.nondet, which would make it a data memory
+  std::shared_ptr<MemoryRoles> roles;
 };
 
 ProgramFacts programFacts(ProgramOp program) {
   ProgramFacts f;
+  f.roles = std::make_shared<MemoryRoles>(program.getOperation());
   program.walk([&](Operation *op) {
     if (auto st = dyn_cast<StoreOp>(op);
         st && !isa<IntegerType>(st.getValue().getType()) && !f.pointerStore)
@@ -149,6 +154,24 @@ refusal(LoopOp loop, ProgramOp program, const Wto &wto,
         std::string("a state value or a value of an exit with post is "
                     "neither an integer nor a memory (no fresh pointer or "
                     "struct in the first slice)"));
+  // a shadow memory in the state (or a post exit's values): its fresh
+  // value would be a sea.mem.nondet, a data memory (no shadow start), and
+  // its accesses would become program accesses
+  auto shadowIn = [&](ValueRange vs) {
+    return llvm::any_of(vs, [&](Value v) {
+      return facts.roles->roleOf(v) != MemoryRoles::Role::Data;
+    });
+  };
+  bool shadowState = shadowIn(loop.getStateArgs());
+  for (unsigned j = 0, e = loop.getExits().size(); j < e; ++j)
+    if (loop.getPost(j))
+      shadowState |= shadowIn(loop.getExits()[j]->getArguments());
+  if (shadowState)
+    return std::make_pair(
+        std::string("summarize.shadow-state"),
+        std::string("the summary would havoc a shadow memory (a fresh "
+                    "memory is a data memory; docs/design/"
+                    "ShadowMemories.md)"));
   if (havocsMem && facts.pointerStore)
     return std::make_pair(
         std::string("summarize.mem-pointer-pieces"),
