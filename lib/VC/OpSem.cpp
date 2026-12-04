@@ -1109,6 +1109,12 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
                                     : mk<NEG>(mk<PTR_EQ>(in(0), in(1))));
               return fromBool(mkICmp(pr, in(0), in(1)));
             })
+            // a shadow key (docs/design/ShadowMemories.md): the base's
+            // address (an observation, ADDR: no escape) above the offset
+            .Case([&](ShadowKeyOp) {
+              Expr a = ptrSorted() ? mk<ADDR>(in(0)) : in(0);
+              return bv::concat(a, in(1));
+            })
             .Case([&](AddrToIntOp) {
               // an escape (PTR_TO_INT, S1.6c)
               return ptrSorted() ? mk<PTR_TO_INT>(in(0)) : in(0);

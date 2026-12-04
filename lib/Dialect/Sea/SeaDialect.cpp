@@ -34,11 +34,19 @@ LogicalResult PtrType::verify(function_ref<InFlightDiagnostic()> emitError,
   return success();
 }
 
+LogicalResult KeyType::verify(function_ref<InFlightDiagnostic()> emitError,
+                              unsigned width) {
+  if (width < 1 || width > 64)
+    return emitError() << "key width must be in 1..64, got " << width;
+  return success();
+}
+
 LogicalResult MemType::verify(function_ref<InFlightDiagnostic()> emitError,
                               Type index, IntegerType cell, MemLayout layout) {
-  if (!isa<AddrType, PtrType>(index))
-    return emitError() << "memory index must be !sea.addr or !sea.ptr, got "
-                       << index;
+  if (!isa<AddrType, PtrType, KeyType>(index))
+    return emitError()
+           << "memory index must be !sea.addr, !sea.ptr or !sea.key, got "
+           << index;
   if (!cell.isSignless())
     return emitError() << "memory cells must be signless integers";
   // Keyed: a cell at every byte address, of whole bytes, independent.
@@ -122,6 +130,8 @@ unsigned sea::bitWidthOf(Type t) {
     return a.getWidth();
   if (auto p = dyn_cast<PtrType>(t))
     return p.getWidth();
+  if (auto k = dyn_cast<KeyType>(t))
+    return 2 * k.getWidth() + 1;
   return t.getIntOrFloatBitWidth();
 }
 

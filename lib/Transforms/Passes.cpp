@@ -245,6 +245,23 @@ bool mayBeNullPointer(Value p) {
 std::optional<APInt> foldConstant(Value v) { return foldConstant(v, 0); }
 
 Value offsetIndex(OpBuilder &b, Location loc, Value base, Value off) {
+  // a shadow key (sea-lower-shadow): the same base, the offset stepped in
+  // its w + 1 bits (no wrap: the spare bit; docs/design/ShadowMemories.md)
+  if (auto kt = dyn_cast<KeyType>(base.getType())) {
+    auto k = base.getDefiningOp<ShadowKeyOp>();
+    if (!k)
+      llvm::report_fatal_error("offsetIndex: a shadow key that is not a "
+                               "sea.shadow.key result");
+    auto ow = IntegerType::get(b.getContext(), kt.getWidth() + 1);
+    unsigned n = bitWidthOf(off.getType());
+    Value d = off;
+    if (n > ow.getWidth())
+      d = TruncOp::create(b, loc, ow, off);
+    else if (n < ow.getWidth())
+      d = ZExtOp::create(b, loc, ow, off);
+    Value o = AddOp::create(b, loc, ow, k.getOffset(), d);
+    return ShadowKeyOp::create(b, loc, kt, k.getBase(), o);
+  }
   if (isa<PtrType>(base.getType()))
     return PtrAddOp::create(b, loc, base.getType(), base, off);
   return AddrAddOp::create(b, loc, base.getType(), base, off);

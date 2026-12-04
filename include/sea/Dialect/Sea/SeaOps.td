@@ -22,6 +22,8 @@ def Sea_Addr : Type<CPred<"::llvm::isa<::sea::AddrType>($_self)">, "address",
                     "::sea::AddrType">;
 def Sea_Ptr : Type<CPred<"::llvm::isa<::sea::PtrType>($_self)">, "pointer",
                    "::sea::PtrType">;
+def Sea_Key : Type<CPred<"::llvm::isa<::sea::KeyType>($_self)">, "shadow key",
+                   "::sea::KeyType">;
 def Sea_Mem : Type<CPred<"::llvm::isa<::sea::MemType>($_self)">, "memory",
                    "::sea::MemType">;
 def Sea_Struct : Type<CPred<"::llvm::isa<::sea::StructType>($_self)">,
@@ -31,7 +33,7 @@ def Sea_BVOrAddr : AnyTypeOf<[Sea_BV, Sea_Addr, Sea_Ptr]>;
 // A register value, structs included.
 def Sea_RegValue : AnyTypeOf<[Sea_BV, Sea_Addr, Sea_Ptr, Sea_Struct]>;
 // What indexes a memory.
-def Sea_Index : AnyTypeOf<[Sea_Addr, Sea_Ptr]>;
+def Sea_Index : AnyTypeOf<[Sea_Addr, Sea_Ptr, Sea_Key]>;
 
 // The index operand `addr` (an address or a pointer) indexes memory `mem`.
 class Sea_AddrIndexes<string mem, string addr> : TypesMatchWith<
@@ -1286,6 +1288,35 @@ def Sea_PtrNondetOp : Sea_Op<"ptr.nondet", [Sea_NondetSiteOpInterface]> {
   let assemblyFormat =
       "$name ` ` `[` $site `]` `` custom<SiteContext>($ctx) attr-dict `:` "
       "qualified(type($result))";
+}
+
+def Sea_ShadowKeyOp : Sea_Op<"shadow.key", [Pure]> {
+  let summary = "The key of a shadow cell: an object's base and an offset";
+  let description = [{
+    `base` is a pointer to the start of an object (or its address after
+    placement), `offset` a (w + 1)-bit offset in it; the result is the key
+    of that cell of a pair-form shadow memory (docs/design/
+    ShadowMemories.md). Placed: concat(address of `base`, `offset`), 2w + 1
+    bits. Abstract (the interpreter): (object of `base`) << (w + 1) |
+    `offset`. Made by sea-lower-shadow from an access's pointer p as
+    `sea.shadow.key (sea.ptr.base p), zext(sea.ptr.diff p, base)`, and by
+    the passes that step through cells (offset + k). The key is not an
+    address: it is never dereferenced or turned into a pointer, so it is no
+    provenance escape in opaque pointer mode.
+
+    ```mlir
+    %k = sea.shadow.key %b, %o : !sea.ptr<64>, i65 -> !sea.key<64>
+    ```
+  }];
+  let arguments = (ins AnyTypeOf<[Sea_Addr, Sea_Ptr]>:$base, Sea_BV:$offset);
+  let results = (outs Sea_Key:$result);
+  let assemblyFormat = [{
+    $base `,` $offset attr-dict `:` qualified(type($base)) `,` type($offset)
+    `->` qualified(type($result))
+  }];
+  // No folder: a key is no integer (sea.const cannot hold one), and its
+  // base is a sea.segment or a pointer, never a constant
+  let hasVerifier = 1;
 }
 
 def Sea_PtrNullOp : Sea_Op<"ptr.null", [Pure]> {

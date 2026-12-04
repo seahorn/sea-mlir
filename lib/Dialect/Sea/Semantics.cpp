@@ -160,6 +160,8 @@ std::optional<APInt> evalPureOp(Operation *op, ArrayRef<APInt> v) {
       .Case([&](SExtOp s) { return v[0].sext(resultWidth(s)); })
       .Case([&](TruncOp t) { return v[0].trunc(resultWidth(t)); })
       .Case([&](ConcatOp) { return v[0].concat(v[1]); })
+      // a placed key: the base address above the (w + 1)-bit offset
+      .Case([&](ShadowKeyOp) { return v[0].concat(v[1]); })
       .Case([&](ExtractOp e) {
         return v[0].extractBits(resultWidth(e), e.getLow());
       })

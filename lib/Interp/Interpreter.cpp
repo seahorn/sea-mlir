@@ -2533,6 +2533,16 @@ RunResult Interpreter::run() {
         continue;
       }
 
+      // a shadow key of an abstract base: (object, offset), as the abstract
+      // shadow cells are keyed (shadowKey); a placed base is evalPureOp's
+      if (auto sk = dyn_cast<ShadowKeyOp>(op);
+          sk && isa<PtrType>(sk.getBase().getType())) {
+        unsigned w = sk.getResult().getType().getWidth();
+        APInt k(2 * w + 1, ptrs.lookup(sk.getBase()).obj);
+        define(sk.getResult(),
+               (k << (w + 1)) | env.lookup(sk.getOffset()).zext(2 * w + 1));
+        continue;
+      }
       if (isa<AllocaOp, MallocOp, GlobalOp, FuncAddrOp, FreeOp, PtrAddOp,
               PtrIndexOp, PtrDiffOp, PtrCmpOp, PtrNullOp, PtrToIntOp,
               PtrFromIntOp, PtrBaseOp, PtrDereferenceableOp, PtrNondetOp>(op)) {

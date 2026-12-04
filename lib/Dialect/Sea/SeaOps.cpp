@@ -1152,6 +1152,15 @@ LogicalResult PtrDiffOp::verify() {
   return success();
 }
 
+LogicalResult ShadowKeyOp::verify() {
+  unsigned w = bitWidthOf(getBase().getType());
+  if (getResult().getType().getWidth() != w)
+    return emitOpError("the key's width must be the base's width");
+  if (bitWidthOf(getOffset().getType()) != w + 1)
+    return emitOpError("the offset must have the base's width + 1 bits");
+  return success();
+}
+
 LogicalResult PtrDereferenceableOp::verify() {
   if (bitWidthOf(getLen().getType()) != getPtr().getType().getWidth())
     return emitOpError("length must have the pointer width");
