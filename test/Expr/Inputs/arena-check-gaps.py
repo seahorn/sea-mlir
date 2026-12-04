@@ -25,6 +25,16 @@ Scenarios:
                   decided false, so the split path decides it: accepted
   push-split-bad N  the same with the arm 6 replaced by 7 (that compare is
                   decided true) and b = false: rejected
+
+Decision-tree steps of the class bool around a node P on both sides, P an
+`or` of N conjunctions (p_j and q):
+  shared N        ite(P, x, ite(d, y, x)) = ite(or(P, not d), x, y):
+                  accepted with P an atom
+  shared-wrong N  the same with b's condition or(P, d): rejected
+  shared-absorb N  or(P, and(P, r)) = P: accepted with P an atom
+  shared-open N   and(P, q) = P, true by P's structure only (every
+                  conjunct of P has q): accepted when P can be opened
+  shared-open-wrong N  and(P, r) = P, r fresh: rejected
 """
 
 import json
@@ -180,6 +190,33 @@ def push_split(g, prefix, kind, big, c):
     g.write(prefix, [a], [b])
 
 
+def shared(prefix, kind, width):
+    g = Log()
+    q = g.atom("q", "bool")
+    ps = [g.atom("p%d" % j, "bool") for j in range(width)]
+    big = g.d("or", "bool", [g.d("and", "bool", [p, q]) for p in ps])
+    if kind in ("shared", "shared-wrong"):
+        d = g.atom("d", "bool")
+        x = g.atom("x", "bv32")
+        y = g.atom("y", "bv32")
+        a = g.d("ite", "bv32", [big, x, g.d("ite", "bv32", [d, y, x])])
+        nd = d if kind == "shared-wrong" else g.d("not", "bool", [d])
+        b = g.d("ite", "bv32", [g.d("or", "bool", [big, nd]), x, y])
+        top = g.d("=", "bool", [a, x])
+    elif kind == "shared-absorb":
+        r = g.atom("r", "bool")
+        a = g.d("or", "bool", [big, g.d("and", "bool", [big, r])])
+        b = big
+        top = a
+    else:
+        r = q if kind == "shared-open" else g.atom("r", "bool")
+        a = g.d("and", "bool", [big, r])
+        b = big
+        top = a
+    g.step(a, b, "bool.shared", "bool")
+    g.write(prefix, [top], [b if top == a else top])
+
+
 def main():
     kind, prefix = sys.argv[1], sys.argv[2]
     if kind.startswith("carray"):
@@ -193,6 +230,8 @@ def main():
         "push-split-bad",
     ):
         push(prefix, kind, int(sys.argv[3]))
+    elif kind.startswith("shared"):
+        shared(prefix, kind, int(sys.argv[3]))
     else:
         sys.exit("unknown scenario %s" % kind)
 

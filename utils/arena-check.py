@@ -77,7 +77,8 @@ label is otherwise untrusted; every class is a sound check on its own):
          compare of its arms or that compare's decision); else agreement
          under every assignment of Boolean atoms (decision tree, ite of any
          sort, = by class; deeper nodes abstracted, depth 1..6, at most 4096
-         assignments per depth)
+         assignments per try; at each depth first with the nodes met from
+         both sides as atoms, then with them opened)
   subst  a = and(a_1..a_n), b = and(b_1..b_n); adv [k]: the defining
          conjunct a_k is b_k's class; its pair (p, q) (= p q, iff p q),
          (l, false) (not l) or (a_k, true); every other a_i, b_i is equal
@@ -2209,10 +2210,13 @@ def check_bool(chk, s, param):
     distinct constants of one sort, else the atom {value, value}), the literals, the
     constants of classes. Any other Boolean node is an atom (its class),
     and so is every node below depth D (iterative deepening, D = 1..
-    BOOL_DEPTH: a common subterm need not be opened). Atoms are independent
+    BOOL_DEPTH: a common subterm need not be opened). At each depth the
+    first try also keeps as atoms the nodes within depth D + 1 of both a
+    and b (a subterm both sides share, such as a wide condition, is then
+    not expanded); the second opens them. Atoms are independent
     variables, so agreement over all assignments implies equality (an
     abstraction loses completeness, never soundness). At most BOOL_LEAVES
-    assignments per depth. The facts the step cites (ne, diff atoms of f
+    assignments per try. The facts the step cites (ne, diff atoms of f
     steps) decide the compares of their two values: ne false, diff true on
     a difference 0 mod 2^w, false otherwise (sound: each fact was checked
     when stated). A rejection adds the first leaf at which ite_push
@@ -2327,19 +2331,33 @@ def check_bool(chk, s, param):
         memo[n] = v
         return v
 
-    why = None
-    asg_now = [{}]
-    for depth in range(1, BOOL_DEPTH + 1):
-        # the nodes within depth of a or b are opened, the others are atoms
-        # (one treatment per node, so a node met twice is one atom)
-        opened, frontier = set(), [s.a, s.b]
-        for _ in range(depth + 1):
+    def within(rounds, roots):
+        seen, frontier = set(), roots
+        for _ in range(rounds):
             nxt = []
             for n in frontier:
-                if n not in opened:
-                    opened.add(n)
+                if n not in seen:
+                    seen.add(n)
                     nxt.extend(chk.cur[n])
             frontier = nxt
+        return seen
+
+    def tries():
+        # the nodes within depth of a or b are opened, the others are atoms
+        # (one treatment per node, so a node met twice is one atom); first
+        # without the nodes met from both sides (within depth + 1 of a and
+        # of b): each is an atom then
+        for depth in range(1, BOOL_DEPTH + 1):
+            opened = within(depth + 1, [s.a, s.b])
+            both = within(depth + 2, [s.a]) & within(depth + 2, [s.b])
+            if opened & both:
+                yield depth, opened - both
+            yield depth, opened
+
+    why = None
+    asg_now = [{}]
+    for depth, now in tries():
+        opened = now  # read by ev
         stack, leaves, why = [{}], 0, None
         while stack and why is None:
             asg = stack.pop()

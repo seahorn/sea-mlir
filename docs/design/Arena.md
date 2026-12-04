@@ -1789,9 +1789,16 @@ elaborated log):
   sides; ite of any sort evaluates to a leaf's class or constant; `=` is
   true on one class, false on two distinct constants (of one sort), else an atom keyed
   by the unordered pair of values. Nodes deeper than D from a or b are
-  atoms (one treatment per node), D = 1..6, at most 4096 assignments per
-  depth. Treating a subterm as a free atom loses completeness, never
-  soundness.
+  atoms (one treatment per node), D = 1..6. At each depth the class tries
+  twice: first the nodes within depth D + 1 of both a and b are atoms too
+  (a subterm both sides share, such as a wide condition, is not
+  expanded), then they are opened; the second try runs only when the
+  first fails and some shared node would be opened. At most 4096
+  assignments per try, at most 12 tries. Treating a subterm as a free
+  atom loses completeness, never soundness: if a = b holds for every
+  value of the atom, it holds for the subterm's value. A step true only
+  by the structure of a shared node is accepted by the second try when
+  that fits the bound, rejected otherwise (`arena-check-bool-shared.test`).
 - `subst`: and(a_1..a_n) = and(b_1..b_n) by substitution of the
   defining conjunct a_k (`adv` [k]), kept in both: see "Rule classes".
 
