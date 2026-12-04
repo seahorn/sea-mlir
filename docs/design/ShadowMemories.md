@@ -1,16 +1,15 @@
 # Shadow memories for application metadata
 
-Status: rev 3. Stage 1 (the contract without new keys, section 8) is
-implemented, with the interim premise A-SHADOW-ROOM (section 4); stage 2
-(pair keys) is a design. Measurements come from a prototype of the VC rule
-only (section 9); the prototype is not part of the tree. Rev 2 changes,
-after review: the pair key gets a spare bit (2w + 1 bits) and needs no
-placement gap (rev 1's claim "bases differ by at least 2" is false:
-section 3.2); the range clause of the rule states its side condition; the
-key is a dedicated value, not an address made by `sea.addr.from_int` (rev
-1's form breaks opaque pointer mode); the premises of loaded keys are
-named; cost parity needs a per-base index of the write chain (section 9),
-which rev 1 dismissed.
+Status: rev 4. Stage 1 (the contract) and stage 2 (pair keys, the rule
+`shadow.key-apart`, the per-base chain index) are implemented; the
+decisions of section 7 are taken. Release measurements of the
+implementation are in section 9; the interim premise A-SHADOW-ROOM of
+stage 1 is gone (section 4). Rev 2 changed, after review: the pair key
+gets a spare bit (2w + 1 bits) and needs no placement gap (rev 1's claim
+"bases differ by at least 2" is false); the range clause of the rule
+states its side condition; the key is a dedicated value, not an address
+made by `sea.addr.from_int`; the premises of loaded keys are named; cost
+parity needs a per-base index of the write chain.
 
 A `shadow` memory was a tool's memory: `sea-lower-tracking` makes one per
 tracked memory, keyed by `sea.ptr.base`, and SeaM reads it by object
@@ -86,8 +85,8 @@ absence of a memory-safety condition on the access, nothing about values.
 A program whose only "violations" are shadow accesses outside their
 objects is memory-safe.
 
-**Premises.** With pair keys (stage 2) none about bounds; until then
-A-SHADOW-ROOM (section 4). The pair encoding (section 3) uses one
+**Premises.** None about bounds (stage 1's interim A-SHADOW-ROOM went
+with pair keys, section 4). The pair encoding (section 3) uses one
 LAYOUT fact, already a postcondition of `sea-place-static`: two objects
 have different bases. What keys of some pointers rest on, all already
 named and reported elsewhere, none new:
@@ -128,19 +127,22 @@ often what the metadata is meant to check.
 
 ### 3.1 The key value
 
-A dedicated op and index type, `%k = sea.shadow.key %p : !sea.ptr<w> ->
-!sea.key<w>`, a value of 2w + 1 bits: concat(base address, 0:i1, offset)
-after placement, (object, offset) before. A shadow memory of the pair form
-is `!sea.mem<!sea.key<w>, iC, layout>`. Why not `sea.addr.from_int` of a
+A dedicated op and index type, `%k = sea.shadow.key %b, %o : !sea.ptr<w>,
+i(w+1) -> !sea.key<w>`, a value of 2w + 1 bits: concat(address of the base
+b, the (w + 1)-bit offset o) after placement, (object of b, o) before (the
+interpreter). sea-lower-shadow makes b = `sea.ptr.base p` and o =
+zext(`sea.ptr.diff p, b`); `offsetIndex` steps a key by stepping its
+offset operand (the passes that walk the cells of an access or a range
+need no key add op). A shadow memory of the pair form is
+`!sea.mem<!sea.key<w>, iC, layout>`. Why not `sea.addr.from_int` of a
 concat (rev 1): `sea-vc --ptr-mode=auto` classifies the input before the
-lowering (sea-vc.cpp, the mode choice), so an opaque-mode program would see
-an int-to-ptr made by the lowering and stop (`vc.int-to-ptr`); and
-`AddrType` is capped at 64 bits. A key is no address and no pointer: it
-is never dereferenced, never converted back, so it is no provenance escape
-in opaque mode. The VC encodes `sea.shadow.key` from the fat-pointer
-companions (base = p - off(p), offset = off(p)) as a bv(2w + 1) term; the
-interpreter as `(obj << (w + 1)) | off`. Rev 1's measurements built the key
-with `sea.addr.from_int` and ran in address pointer mode.
+lowering, so an opaque-mode program would see an int-to-ptr made by the
+lowering and stop (`vc.int-to-ptr`); and `AddrType` is capped at 64 bits.
+A key is no address and no pointer: it is never dereferenced, never
+converted back, so it is no provenance escape in opaque mode (the VC
+reads the base through ADDR, an observation; test: pair-keys.mlir,
+`vc.ptr-mode: opaque`). No folder: a key is no integer constant.
+check-semantics.py checks the placed form at widths 1..64.
 
 ### 3.2 `sea-lower-shadow` (new pass)
 
@@ -247,36 +249,25 @@ of null alone has no allocation, and its freshness test held vacuously:
 rev 1 wrongly said a constant start kept it); `sea.mem.fill` of a shadow
 memory is a range operation like memset.
 
-Stage 1 interim: the VC keys a pointer-indexed shadow memory by address
-until stage 2, while `sea-run` keys it by (object, offset). Where a key
-leaves its object, the VC may meet another object's cell that `sea-run`
-keeps apart: a wrong unsat without a premise (example,
-test/VC/shadow/room-premise.mlir: two 4-byte allocas a, b with b placed 8
+Stage 1 interim (gone with stage 2): until pair keys, the VC keyed a
+pointer-indexed shadow memory by address while `sea-run` keyed it by
+(object, offset); an access outside its object could meet another
+object's cell in the VC only (two 4-byte allocas a, b with b placed 8
 below a; shadow[a] = 1, shadow[b + 8] = 2; assert shadow[a] == 2 fails in
-`sea-run`, `sea-vc` answered unsat). So VC
-verdicts rest on a named premise until pair keys exist:
+`sea-run`; the address-keyed VC answered unsat). Stage 1 therefore named
+the premise A-SHADOW-ROOM (every such access in its object), counted it
+and checked it in `--check-inb`. With pair keys the same program is sat
+in every layout and replays (test/VC/shadow/pair-keys.mlir), and the
+premise, its counts and its checks are removed (the `check-inb` manifest
+keeps `shadow_room`, always 0, since fields are only added).
 
-- A-SHADOW-ROOM (`assume.a-shadow-room: accesses=<n>`): every access of a
-  pointer-indexed shadow memory not of the per-object form lies in its
-  object (`shadowRoomAccesses`, sea/Dialect/Sea/ShadowMemory.h: all
-  accesses of a class, once one is not a single-cell load or store at a
-  `sea.ptr.base`). The per-object form needs none: its keys are the
-  objects' own bases.
-- sea-verify-shadow marks the roots of those classes and counts their
-  accesses on the program; sea-vc reports the count in every encoding,
-  and under `--seam` states each access's in-object condition and counts
-  it in `seam.premises` (SeaM still applies no premise rule to it).
-- `sea-check-inb` checks each of those accesses like a data access (a
-  memhavoc without the null pass), so `sea-vc --check-inb` discharges the
-  premise (`check-inb.discharges: ... a-shadow-room`, from the job's own
-  count of the checks) or reports the access that breaks it (the example:
-  a part `result=sat`, `check-inb.discharges: none`). An out-of-object shadow
-  access is not a run error (`sea-run` counts it), but the VC's answer then
-  rests on a violated premise.
-- The VC does not promise (object, offset) semantics before stage 2.
-
-This replaces rev 2's interim warning `vc.shadow-address-keyed`, which
-made the gap visible but let an unsat stand with no premise counted.
+Stage 2 refusals, in sea-lower-shadow: `shadow.key-from-int`,
+`shadow.tracked`. Not implemented: `shadow.layout` (the VC refuses word
+layouts anyway, `vc.mem-layout`). sea-place-static refuses a
+pointer-indexed shadow memory that sea-lower-shadow (or
+sea-lower-tracking) did not mark of the per-object form
+(`place.shadow-unlowered`): a hand pipeline that skips the pass cannot
+place an address-keyed one.
 
 ## 5. What changes for internal memories
 
@@ -284,7 +275,7 @@ made the gap visible but let an unsat stand with no premise counted.
 |---|---|---|---|---|
 | tracking shadow | sea-lower-tracking | `sea.ptr.base`, one cell per object | shadow: no premise rule, `shadow.distinct-base` (LAYOUT) | reads resolve to the constant start (row.const-array): no array is lowered |
 | fat-pointer companions | sea-lower-fat-pointers | the data access's address | keyed, exempt from their own A-INB when a data access of the same kind and address mirrors them (A-INB shared with the data access) | like data |
-| application shadow | the program | (object, offset) | shadow: no premise rule; per-object form `shadow.distinct-base`, pair form `shadow.key-apart` (LAYOUT) | const start: as tracking. A memhavoc'd range: its array is read only at keys of its own base, so its pairs are same-base pairs as in the split form (hypothesis; test planned in stage 2: a memhavoc'd pair memory against split-shadow, `vc.ackermann-constraints`) |
+| application shadow | the program | (object, offset) | shadow: no premise rule; per-object form `shadow.distinct-base`, pair form `shadow.key-apart` (LAYOUT) | const start: as tracking. A memhavoc'd range: its array is read only at keys of its own base, so its pairs are same-base pairs as in the split form (pinned by test/VC/shadow/pair-havoc.test: the same constraints as split) |
 
 The companions are cheap because they share the data access's A-INB.
 That is a premise, which application metadata must not rest on; the cost
@@ -321,7 +312,7 @@ it as a program access. Stage 1 rewords the warning (it names the shadow
 form for metadata). Open question 4 proposes marking companion roots so the
 warning fires only for a companion that lost its mirror.
 
-## 7. Open questions (recommendation each)
+## 7. Decisions (the recommendations were taken)
 
 1. **Key representation.** A dedicated `sea.shadow.key` op and
    `!sea.key<w>` index type (2w + 1 bits, admitted in opaque mode, no
@@ -362,86 +353,97 @@ warning fires only for a companion that lost its mirror.
    sea-summarize-loops; the interpreter without checks
    (`interp.shadow-outside`, per executed access); the interim premise
    A-SHADOW-ROOM with its checks; docs and CHANGELOG.
-2. **Pair keys** (~700 + tests): `sea.shadow.key` and `!sea.key<w>`;
-   sea-lower-shadow (per-object and pair forms); interpreter keys with the
-   spare bit; `shadow.key-apart` with its memo, side condition and the
-   same-base compare; the per-base chain index; the remaining refusals;
-   replay prints. Tests:
-   - two objects 1 unit apart (size-0 objects with `--place-slots=none`,
-     null at 0 and an object at 1): a store at offset 2^w - 1 + 1 of one
-     must not meet the other's offset 0 (rev 1's key gives a wrong unsat
-     there; both layouts must answer as `sea-run`);
-   - the alias case (a store at q + 16 where placement puts p): unsat in
-     `--seam`, plain and `--mem=lambda`, and `sea-run` agrees;
-   - `shadow-oob`, `shadow-assert`: sat, `--replay-original` `match=yes`;
-   - opaque pointer mode with a pair memory;
-   - the per-object form gives the tracking query (`utils/encoding-diff.py`:
-     identical);
-   - a linear-size test of the shared form against split-shadow, and the
-     memhavoc Ackermann comparison of section 5;
-   - `--seam-check` checks the firings of `shadow.key-apart`.
-3. **Parity polish** (~150, with measurements): the PTR_DIFF identity
-   concat(B, 0, x) - concat(B, 0, y) = zext(x) - zext(y) for the range test
-   of a same-base pair (hypothesis: brings the size to split-shadow's;
-   test: the dag-size comparison of section 9); concat in Ackermann's
-   linear forms if the memhavoc test shows constraints the split form does
-   not.
+2. **Pair keys** (done): `sea.shadow.key` and `!sea.key<w>` (semantics,
+   check-semantics.py, roundtrip, verifier and interpreter tests);
+   sea-lower-shadow (per-object and pair forms, its refusals, the
+   per-object mark and placement's guard); interpreter keys with the spare
+   bit and its prints; `shadow.key-apart` with its side condition;
+   `shadow.key-index` (the per-base chain index, `--seam-shadow-index`);
+   the removal of A-SHADOW-ROOM. Tests (test/VC/shadow/): pair-keys.mlir
+   (the alias case sat in every layout with `--replay-original
+   match=yes`; carries past offset 2^w - 1 from an object and from null
+   into an object placed one unit above, with `--place-slots=none`; the
+   opaque default pointer mode; the rule and its `--seam-check`),
+   pair-linear.test (shared linear in K and equal to split; the index and
+   its `--seam-check`), pair-havoc.test (havocked metadata: the VC size and
+   the Ackermann constraints of split), range-not-access.mlir,
+   check-inb-shadow.mlir, test/Interp/mem/shadow*.mlir.
+3. **Parity polish** (~150, with measurements; open): the range test of
+   a same-base pair is computed at 2w + 1 bits, (concat(B, x) -
+   concat(B, y)) <u n, where an address-keyed memory has a w-bit one; the
+   identity with (zext_{w+2}(x) - zext_{w+2}(y)) <u n (n < 2^(w+1)) would
+   bring the VC to the address-keyed size (hypothesis; section 9 measures
+   the gap).
 4. **Companion marking** (~100 + tests), open question 4.
 
 ## 9. Measurements
 
-`shadow_asep`-style programs: K objects of M * R bytes in one memory, M
-memsets of R bytes per object, then one load per object at a symbolic
-offset below the object's size, all asserted non-zero (unsat). M = 16,
-R = 8. Forms: **shared-shadow** (one `sea.mem.const 0 shadow`
-pointer-indexed memory), **split-shadow** (one shadow memory per object),
-**shared-plain** (one data memory: A-SEP), **pair** (rev 1's 2w-bit key
-written by hand: one `!sea.addr<128>` shadow memory, keys
-`addr.from_int(concat(to_int(base(p)), diff(p, base(p))))`, address pointer
-mode), **pair + rule** (the same with a prototype of `shadow.key-apart`).
-`sea-vc --lower --seam --dag-stats`, Debug build, one run each; times in
-seconds.
+### 9.1 Stage 2, Release
 
-| K | shared-shadow | split-shadow | shared-plain | pair | pair + rule |
+`shadow_asep`-style programs (test/VC/Inputs/shadow-asep.py): K objects of
+M * R bytes, M memsets of R bytes per object, then one load per object at
+a symbolic offset below its size, all asserted non-zero (unsat). M = 16,
+R = 8. Forms: **shared** (one `sea.mem.const 0 shadow` memory: pair
+keys), **shared, no index** (`--seam-shadow-index=0`), **split** (one
+shadow memory per object: pair keys too, as its memsets leave the
+per-object form), **plain** (one data memory: A-SEP, address keys).
+`sea-vc --lower --seam --dag-stats`, Release build of the branch, 3 runs
+each (median; the spread was within 0.002 s for vc-time and solve-time);
+times in seconds, wall includes the process.
+
+| K | form | vc.dag-size | ack constraints | vc-time | solve-time | wall |
+|---|---|---|---|---|---|---|
+| 8 | shared | 725 | 0 | 0.016 | 0.025 | 0.097 |
+| 8 | shared, no index | 725 | 0 | 0.017 | 0.025 | 0.097 |
+| 8 | split | 725 | 0 | 0.016 | 0.025 | 0.096 |
+| 8 | plain | 523 | 0 | 0.012 | 0.015 | 0.071 |
+| 16 | shared | 1,372 | 0 | 0.028 | 0.044 | 0.150 |
+| 16 | shared, no index | 1,372 | 0 | 0.034 | 0.044 | 0.156 |
+| 16 | split | 1,372 | 0 | 0.027 | 0.044 | 0.150 |
+| 16 | plain | 971 | 0 | 0.023 | 0.024 | 0.102 |
+| 32 | shared | 2,666 | 0 | 0.053 | 0.097 | 0.274 |
+| 32 | shared, no index | 2,666 | 0 | 0.082 | 0.097 | 0.304 |
+| 32 | split | 2,666 | 0 | 0.052 | 0.097 | 0.276 |
+| 32 | plain | 1,867 | 0 | 0.054 | 0.042 | 0.175 |
+
+Reading:
+
+- Shared and split are the same VC (same size, same times): per-byte
+  metadata of K objects in one shadow memory costs what one memory per
+  object costs, linear in K (1.9x per doubling). Before stage 2 (stage 1,
+  address keys, Debug, section 9.2) the shared form was 50,083 nodes at
+  K = 32.
+- The index removes the K^2 M walk: without it vc-time grows 2.4x per
+  doubling (0.082 s at K = 32), with it 1.9x, as split.
+- Against address keys with a premise (plain, A-SEP), pair keys cost 1.4x
+  in VC size and 2.3x in solve-time at K = 32 (0.097 vs 0.042 s): the
+  2w + 1-bit keys and their range tests (section 8, stage 3). That is the
+  price of no premise; per-object metadata (single-cell accesses at
+  `sea.ptr.base`) keeps tracking's address keys and costs exactly what
+  tracking costs.
+- No array is lowered by Ackermann (every read resolves to the constant
+  start). With havocked metadata (pair-havoc.test, 8 objects) shared and
+  split have the same VC and 8 constraints, one per object.
+
+### 9.2 Rev 1 prototype, Debug (history)
+
+Forms as above; **pair** is rev 1's 2w-bit key written by hand
+(`addr.from_int(concat(...))`, address pointer mode), **pair + rule** the
+same with a prototype of the rule, without the index. One run each.
+
+| K | shared (address keys) | split (address keys) | plain | pair | pair + rule |
 |---|---|---|---|---|---|
 | vc.dag-size, 8 | 3,382 | 523 | 523 | 3,403 | 715 |
 | vc.dag-size, 16 | 12,805 | 971 | 971 | 12,874 | 1,354 |
 | vc.dag-size, 32 | 50,083 | 1,867 | 1,867 | 50,248 | 2,632 |
-| vc-time, 8 | 0.34 | 0.08 | 0.10 | 0.34 | 0.16 |
-| vc-time, 16 | 1.36 | 0.15 | 0.24 | 1.26 | 0.36 |
 | vc-time, 32 | 4.92 | 0.28 | 0.64 | 4.47 | 0.93 |
-| solve-time, 8 | 0.107 | 0.016 | 0.017 | 0.097 | 0.027 |
-| solve-time, 16 | 0.54 | 0.026 | 0.025 | 0.38 | 0.047 |
 | solve-time, 32 | 2.26 | 0.043 | 0.043 | 1.51 | 0.100 |
-
-`vc.ackermann-constraints` is 0 in every run: every read resolves to the
-constant start (row.const-array). All answers are unsat. Before stage 1,
-`seam.premises` counted K * M assumed accesses for every shadow form (the
-memsets); stage 1 counts 0.
-
-Reading:
-
-- The pair key alone changes nothing (two concat keys have no rule). With
-  the rule the size is linear (1.9x per doubling of K, as split-shadow and
-  shared-plain) at 1.4x their size: per memset key one `concat`, and the
-  range test of a same-base pair at 2w bits where split has a w-bit
-  `bvadd`. The ite and compare counts equal split-shadow's (136 each at
-  K = 8).
-- Cost parity is not met. At K = 32, pair + rule is 3.3x split-shadow in
-  vc-time and 2.3x in solve-time, and its vc-time grows 2.4x per doubling
-  of K: the read-over-write walk visits the K M writes of the shared chain
-  for each of K loads. shared-plain has the same walk (2.7x per doubling).
-  Section 3.4's index removes the walk (hypothesis; stage 2 measures it in
-  Release, several runs, against split-shadow); stage 3's identity removes
-  the extra size (hypothesis).
-- The prototype used rev 1's 2w-bit key; the 2w + 1 key adds one zero bit
-  per key, not a node per access (hypothesis, to remeasure).
 
 ## 10. Docs
 
-Stage 1 (done): `sea.mem.const` in SeaOps.td (the contract; regenerated
-into dialect.md), `docs/reference/output-formats.md`
-(`interp.shadow-outside`), SeaM-null.md "Shadow memories" point 2,
-CheckInb.md "The check", PureLoops.md (`summarize.shadow-state`), the
-CHANGELOG. Stage 2: the key op and type in the dialect reference,
-SeaM-null.md for `shadow.key-apart`.
+Done: `sea.mem.const` in SeaOps.td (the contract; regenerated into
+dialect.md, with the key type and op), `docs/reference/output-formats.md`
+(`interp.shadow-outside`), SeaM-null.md "Shadow memories" point 2 (pair
+keys and the rules), CheckInb.md "The check" and the rebuild rule,
+PureLoops.md (`summarize.shadow-state`), CLAUDE.md's pass list, the
+CHANGELOG.
