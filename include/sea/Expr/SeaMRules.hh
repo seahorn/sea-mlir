@@ -128,6 +128,7 @@
 #include "sea/Expr/TypeChecker.hh"
 #include "sea/Support/Timer.h"
 
+#include "llvm/ADT/ImmutableMap.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstring>
@@ -160,6 +161,12 @@ struct SeaMOptions {
   /// afterwards (bv.ite-merge) rebuilt a growing disjunction per level,
   /// quadratic. Exact. sea-vc --seam-row-group.
   bool groupSameValueRow = true;
+  /// A read of a pair-keyed shadow memory jumps past the writes of other
+  /// objects by the per-base index of the write chain (shadow.key-index,
+  /// uses: LAYOUT; docs/design/ShadowMemories.md 3.4): the same decisions
+  /// as shadow.key-apart one write at a time, in one step. sea-vc
+  /// --seam-shadow-index.
+  bool shadowIndex = true;
   /// checkInbPremise (the A-INB premise of cmp.diff-base, cmp.size0-vacuous,
   /// the commutes, R-SKIP and of the cross-object decisions of a read
   /// against a memory-operation range names recorded accesses); sea-vc
@@ -3861,7 +3868,9 @@ public:
     if (!ob || !sa.empty() || ob->base.getBitWidth() != w)
       return std::nullopt;
     PairKey k;
-    k.obj = ob;
+    // one object per placed numeral (two objects at one numeral, a hand
+    // placement, are one key block): the index and the rule compare these
+    k.obj = m_numeralObj.try_emplace(ob->base, ob).first->second;
     k.w = w;
     k.ub = keyUpperBound(lo);
     smallarith::addTo(k.ub, c);
@@ -3891,6 +3900,7 @@ public:
   }
   mutable std::map<ENode *, std::pair<Expr, std::optional<PairKey>>>
       m_pairKeyMemo;
+  mutable llvm::DenseMap<llvm::APInt, const ObjectBase *> m_numeralObj;
 
   /// decidePair on \p a, \p b without their observation markers.
   Tri decidePairUncached(const Expr &a, const Expr &b, Decision &d,
@@ -6899,8 +6909,100 @@ public:
     return {mknary<BCONCAT>(parts.begin(), parts.end()), RWStatus::RW_1};
   }
 
+  /// The per-base index of a pair-keyed shadow memory's write chain
+  /// (docs/design/ShadowMemories.md, 3.4). For a memory term M: the latest
+  /// write of each object at or below M, back to the nearest barrier (a
+  /// write that is not indexable: no pair key, an offset bound past its
+  /// block, an unknown length; or a term that is no write: the chain's
+  /// start, an ite). A read of object k at M continues at k's latest write
+  /// (or the barrier): every write it skips is of another object, whose
+  /// cells shadow.key-apart separates from the read one by one.
+  using ObjWriteMap = llvm::ImmutableMap<const ObjectBase *, ENode *>;
+  struct ChainIndex {
+    ObjWriteMap last;
+    ENode *floor;          // the nearest barrier at or below
+    const ObjectBase *obj; // the object M writes (null: a barrier)
+  };
+  /// The object a write term writes, if indexable (its pair key's offset
+  /// bound plus its extent stays in its block), else null.
+  const ObjectBase *indexedWriteObject(const Expr &m) const {
+    Expr key;
+    mpz_class span = 1;
+    if (isOpX<STORE>(m)) {
+      key = m->arg(1);
+    } else if (isMemOpTerm(m)) {
+      key = memOpDst(m);
+      mpz_class lo;
+      if (!lenRange(memOpLen(m), lo, span))
+        return nullptr;
+    } else {
+      return nullptr;
+    }
+    std::optional<PairKey> k = pairKey(key);
+    if (!k)
+      return nullptr;
+    mpz_class end = k->ub;
+    smallarith::addTo(end, span);
+    return end <= pairBlock(k->w) ? k->obj : nullptr;
+  }
+  const ChainIndex &chainIndex(const Expr &m) const {
+    // iterative: chains are as long as the program
+    llvm::SmallVector<Expr, 16> todo;
+    Expr cur = m;
+    while (!m_chainIndex.count(cur.get())) {
+      todo.push_back(cur);
+      if (!indexedWriteObject(cur))
+        break; // a barrier: its entry needs nothing below
+      cur = cur->arg(0);
+    }
+    for (auto it = todo.rbegin(); it != todo.rend(); ++it) {
+      const Expr &n = *it;
+      const ObjectBase *o = indexedWriteObject(n);
+      ChainIndex ci{m_objWrites.getEmptyMap(), n.get(), nullptr};
+      if (o) {
+        const ChainIndex &below = m_chainIndex.find(n->arg(0))->second;
+        ci.last = m_objWrites.add(below.last, o, n.get());
+        ci.floor = below.floor;
+        ci.obj = o;
+      }
+      m_chainPin.push_back(n);
+      m_chainIndex.try_emplace(n.get(), ci);
+    }
+    return m_chainIndex.find(m.get())->second;
+  }
+  /// select(M, j) of a pair-keyed shadow memory, j in its block: where the
+  /// read continues past the writes of other objects (shadow.key-index,
+  /// uses: LAYOUT). None when no write is skipped.
+  std::optional<RewriteResult> shadowIndexJump(const Expr &exp) {
+    const Expr arr = exp->arg(0), idx = exp->arg(1);
+    if (!m_opts.shadowIndex || !shadowMemory(arr) || !indexedWriteObject(arr))
+      return std::nullopt;
+    std::optional<PairKey> kj = pairKey(idx);
+    if (!kj)
+      return std::nullopt;
+    mpz_class end = kj->ub;
+    smallarith::addTo(end, mpz_class(1UL));
+    if (!(end <= pairBlock(kj->w)))
+      return std::nullopt;
+    const ChainIndex &ci = chainIndex(arr);
+    if (ci.obj == kj->obj)
+      return std::nullopt; // the top write is the read's own object
+    ENode *const *t = ci.last.lookup(kj->obj);
+    ENode *target = t ? *t : ci.floor;
+    if (target == arr.get() || target == arr->arg(0))
+      return std::nullopt; // one step: the plain rules take it
+    m_stats.count("shadow.key-index");
+    countPremises(PremLayout);
+    return RewriteResult{op::array::select(Expr(target), idx), RWStatus::RW_1};
+  }
+  mutable ObjWriteMap::Factory m_objWrites;
+  mutable llvm::DenseMap<ENode *, ChainIndex> m_chainIndex;
+  mutable std::vector<Expr> m_chainPin;
+
   RewriteResult row(const Expr &exp) {
     if (std::optional<RewriteResult> r = pruneAccess(exp))
+      return *r;
+    if (std::optional<RewriteResult> r = shadowIndexJump(exp))
       return *r;
     const Expr arr = exp->arg(0);
     const Expr idx = exp->arg(1);

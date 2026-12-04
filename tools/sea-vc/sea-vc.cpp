@@ -1290,6 +1290,15 @@ static cl::opt<bool> seamRowExpand(
              "decides some)"),
     cl::init(true));
 
+static cl::opt<bool> seamShadowIndex(
+    "seam-shadow-index",
+    cl::desc("With --seam: a read of a shadow memory with pair keys "
+             "continues past the writes of other objects at once, by a "
+             "per-base index of the write chain (shadow.key-index; uses "
+             "LAYOUT; docs/design/ShadowMemories.md). Default on; =0 for "
+             "comparison"),
+    cl::init(true));
+
 static cl::opt<bool> seamRowGroup(
     "seam-row-group",
     cl::desc("With --seam: an expanded read over consecutive undecided "
@@ -6599,15 +6608,16 @@ int main(int argc, char **argv) {
     program = p;
   }
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
-       !seamRowGroup || seamCheckInbPremise || !seamLayout || !seamArm ||
-       !seamPruneSize0 || seamWide || seamWideIteOpen || !seamLeafSplit ||
-       seamLeafSplitPartial || seamPullIndex ||
-       seamOffsetLeaves.getNumOccurrences() || seamResolveIteNodes ||
-       seamPullConcat || seamCongruence.getNumOccurrences() ||
+       !seamRowGroup || !seamShadowIndex || seamCheckInbPremise ||
+       !seamLayout || !seamArm || !seamPruneSize0 || seamWide ||
+       seamWideIteOpen || !seamLeafSplit || seamLeafSplitPartial ||
+       seamPullIndex || seamOffsetLeaves.getNumOccurrences() ||
+       seamResolveIteNodes || seamPullConcat ||
+       seamCongruence.getNumOccurrences() ||
        ptrCompanion != CompanionMode::Off || !seamStoreMap || !seamSimplify) &&
       !seam)
     return fail("--seam-premises, --seam-out-of-object, --seam-row-expand, "
-                "--seam-row-group, "
+                "--seam-row-group, --seam-shadow-index, "
                 "--seam-check-inb-premise, --seam-layout, --seam-prune-size0, "
                 "--seam-wide, --seam-wide-ite-open, --seam-leaf-split, "
                 "--seam-leaf-split-partial, --seam-offset-leaves, "
@@ -7867,6 +7877,7 @@ int main(int argc, char **argv) {
     seamOpts.assumePremises = inb;
     seamOpts.expandUnknownRow = seamRowExpand;
     seamOpts.groupSameValueRow = seamRowGroup;
+    seamOpts.shadowIndex = seamShadowIndex;
     seamOpts.checkInbPremise = seamCheckInbPremise;
     // own reads with their loads' execution conditions: also for the
     // stride rule's model check (AckermannModel::strideBroken)

@@ -5,12 +5,22 @@
 // RUN: sea-vc %t.16.mlir --lower --seam --dag-stats --vcgen-only > %t.16.out
 // RUN: sea-vc %t.s16.mlir --lower --seam --dag-stats --vcgen-only > %t.s16.out
 // RUN: %python %S/../Inputs/dag-ratio.py %t.8.out %t.16.out %t.s16.out | FileCheck %s
+// RUN: %python %S/../Inputs/shadow-asep.py shared-shadow -K 3 -M 3 > %t.3.mlir
+// RUN: sea-vc %t.3.mlir --lower --seam --seam-stats --seam-check 2>&1 | FileCheck %s --check-prefix=INDEX
+// RUN: sea-vc %t.3.mlir --lower --seam --seam-stats --seam-shadow-index=0 2>&1 | FileCheck %s --check-prefix=NOINDEX
 // Per-byte metadata of K objects in one shadow memory (pair keys,
 // shadow.key-apart; docs/design/ShadowMemories.md): the VC grows linearly
 // in K (about 2x from K = 8 to 16, not the 4x of a resolution against every
 // object), and is the size of one shadow memory per object.
 // CHECK: growth-linear
 // CHECK: shared-equals-split
+// A read jumps past the other objects' writes by the per-base index of the
+// chain (shadow.key-index), each jump checked (LAYOUT) by --seam-check.
+// INDEX: seam.rule.shadow.key-index: {{[1-9]}}
+// INDEX: result: unsat
+// INDEX: seam-check: {{.*}} invalid=0
+// NOINDEX-NOT: shadow.key-index
+// NOINDEX: result: unsat
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
