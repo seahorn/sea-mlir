@@ -139,10 +139,16 @@ rules in docs/agents/rules.md, "IR handles").
   (tracking_on/off markers -> `tracked` updates; first in the lowering after sea-lower-seaimp),
   `sea-verify-shadow` (the shadow-memory refusals, `shadow.mixed-chain` /
   `memmove-mixed` / `pointer-cell`, `sea::verifyShadowMemories`, also run by
-  the interpreter before a run; marks the shadow memories whose VC address
-  keys rest on A-SHADOW-ROOM, `assume.a-shadow-room`, checked by
-  `--check-inb`; first in the lowering after sea-lower-seaimp;
-  `include/sea/Dialect/Sea/ShadowMemory.h`, docs/design/ShadowMemories.md),
+  the interpreter before a run; first in the lowering after
+  sea-lower-seaimp; `include/sea/Dialect/Sea/ShadowMemory.h`,
+  docs/design/ShadowMemories.md), `sea-lower-shadow` (pair keys,
+  `sea.shadow.key` of `!sea.key<w>` = concat(base, (w + 1)-bit offset),
+  for every pointer-indexed shadow memory not of the per-object form
+  (single-cell loads / stores at sea.ptr.base, which it marks
+  `sea.shadow_per_object`, as sea-lower-tracking does its roots);
+  sea-place-static refuses an unmarked pointer-indexed shadow memory,
+  `place.shadow-unlowered`; first in the lowering of abstract programs;
+  SeaM rules `shadow.key-apart` / `shadow.key-index`),
   `sea-lower-tracking` (tracking -> a shadow memory chain per tracked
   memory, keyed by sea.ptr.base, starting as sea.mem.const 0 shadow:
   read by object identity in the VC, never by a pointer premise),
