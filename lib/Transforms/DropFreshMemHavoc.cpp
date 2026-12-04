@@ -41,7 +41,8 @@
 //     modification either (verify-c-common allocates and havocs inputs
 //     after sea_tracking_on and expects them unmodified, as SeaHorn, whose
 //     memhavoc writes nothing).
-//   Produces: no memhavoc on a fresh, unread object (by the rules above);
+//   Produces: no memhavoc of a data memory on a fresh, unread object (by
+//     the rules above; a shadow memory's memhavocs all stay);
 //     the others unchanged. Premise A-SEP (no cell accessed through two
 //     provenances): a drop is sound only if no access through another
 //     object touches a cell this one's accesses touch (after placement,
@@ -75,6 +76,7 @@
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
@@ -473,8 +475,12 @@ static bool rangeInObject(MemHavocOp op) {
 void DropFreshMemHavocPass::runOnOperation() {
   ProgramOp program = getOperation();
   SmallVector<MemHavocOp> havocs;
+  // not of a shadow memory: null is a key there, and a shadow chain starts
+  // at a constant (a memhavoc of null with no allocation would pass the
+  // freshness test vacuously; docs/design/ShadowMemories.md)
+  MemoryRoles roles(program.getOperation());
   program.walk([&](MemHavocOp op) {
-    if (isa<PtrType>(op.getAddr().getType()))
+    if (isa<PtrType>(op.getAddr().getType()) && !roles.isShadow(op.getMem()))
       havocs.push_back(op);
   });
   if (havocs.empty())
