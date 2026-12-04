@@ -2032,7 +2032,8 @@ group's members are compared by gain, and the group is costed with the
 run's cost). The root elimination's estimates (folds, trial) count
 `adderCost` throughout; the trial applies the size rules ungated, so with
 `cmp` on it also takes `cmp.slice` steps and counts their extracts at
-their width. Not changed here; the trial is opt-in and
+their width (`arena-root-elim-trial.test` runs that case with
+`--rewrite-cmp=false`). Not changed here; the trial is opt-in and
 untuned.
 
 Termination with two costs: each step lowers the potential under its own
@@ -2233,6 +2234,10 @@ are unchanged):
 - `ite.chain`: ite chains with a repeated arm, on in `sea-terms
   --rewrite=dag` (`--rewrite-ite-chains=false` turns it off; the machine
   option `ite.chain`); see "ite chains".
+- `cmp.slice`, `cmp.range`: comparisons with numerals, on in `sea-terms
+  --rewrite=dag` (`--rewrite-cmp=false` turns them off; the machine
+  option `cmp`), judged by their own cost, cmpCost ("Per-rule costs");
+  see "Comparisons with numerals".
 - `add.extract`: a pair of terms (x, y) that occurs in two or more sums of
   arity >= 3 (or in one, when a live x + y exists) becomes t = x + y, and
   each sum is rebuilt over t. The gain is (k - 1) * w for k sums. It is
@@ -4697,8 +4702,10 @@ the same change "Linear sums" proposes for `poly_rewriter`.
 
 Code: `cmpSliceBuiltin`, `cmpRangeBuiltin`, `CmpBuild`
 (`lib/Expr/ArenaBvRules.cpp`), `cmpCost` (`ArenaMachine.cpp`), the class
-`check_cmp` (`utils/arena-check.py`). Front end: `sea-terms --rewrite=dag
---rewrite-cmp` (off by default; the machine option `cmp`). Tests: `test/Expr/arena-cmp.test` (the rules,
+`check_cmp` (`utils/arena-check.py`). Front end: `sea-terms --rewrite=dag`
+(on by default, `--rewrite-cmp=false` turns it off; the machine option
+`cmp`; sea-rewrite-bench and sea-vc --x-arena-compare pass their own
+options and leave it off). Tests: `test/Expr/arena-cmp.test` (the rules,
 the cost scoping), `test/Expr/arena-check-cmp.test` (the class),
 `sea-arena-dag-test` ("rule cost").
 
@@ -4866,13 +4873,29 @@ rewriter without the rules (311 of 311).
   --checker=both`), Lean fallback 0; the Lean checker decides 14,779 cmp
   steps by the class (the rest are trimmed by the elaborator as unused).
 
+The cmp column is the run in which `--rewrite-cmp` made cmpCost the
+whole run's cost. With the cost scoped to the two rules ("Per-rule
+costs"; the same 311 queries, the defaults with cmp on): 12 outputs
+differ from that run, all by `bv.extract.concat` steps that adderCost
+admits (gain 0) and cmpCost rejected (10 stellar `scope-*-K2`, 2 stellar
+`ttl-*`). adderCost 4,025,674 and the node count 778,065 are unchanged
+(no query differs); cmpCost rises by 1,344 (3,641,081 to 3,642,425, 12
+queries); sea-arena-solve's CNF (29,248,023 clauses), AIG and verdicts
+are those of the global-cost run on all 311 (the byte concats bit-blast
+to the same AIG). All 311 logs pass both checkers, Lean fallback 0,
+14,779 cmp steps by the Lean class. The check mode (gain, potential and
+the two premises of "Per-rule costs" at every step) passes on the 180
+smallest of the 289 queries where a cmp rule fires.
+
 ### Default
 
-Off (`--rewrite-cmp`). The precondition of a default holds (every step
-certifies in both checkers without fallback), and our back end's CNF
-drops 5% with no query worse. cmpCost is limited to the two rules' gain
-("Per-rule costs"), so the other rules are judged as with the flag off.
-The z3 naive-aig regressions above stay open.
+On by default in `sea-terms --rewrite=dag`; `--rewrite-cmp=false` turns
+it off, and then the outputs are those of the rewriter without the rules.
+The precondition of a default holds (every step certifies in both
+checkers without fallback), and our back end's CNF drops 5% with no query
+worse. cmpCost is limited to the two rules' gain ("Per-rule costs"), so
+the other rules are judged as with the flag off. The z3 naive-aig
+regressions above stay open.
 
 ### Open
 

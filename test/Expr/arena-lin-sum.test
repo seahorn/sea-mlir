@@ -8,7 +8,8 @@
 RUN: rm -rf %t && mkdir -p %t
 RUN: split-file %s %t/in
 
-RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --rewrite-lin-sums --arena-log=%t/f --out-smt2=%t/f.smt2
+// (cmp off: the comparisons with the folded numerals stay as they are)
+RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --rewrite-lin-sums --rewrite-cmp=false --arena-log=%t/f --out-smt2=%t/f.smt2
 RUN: tr -s ' \n' ' ' < %t/f.smt2 | FileCheck %s --check-prefix=FOLD
 FOLD-DAG: (bvult #x01 p)
 FOLD-DAG: (bvult #x00 q)

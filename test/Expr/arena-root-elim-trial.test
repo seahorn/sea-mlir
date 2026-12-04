@@ -20,7 +20,8 @@ AT: rewrite.root-elim: rounds=1 fired=1 {{.*}} atom=1
 AT: rewrite.root-elim2: term-term=0 reversed=0 trials=1
 RUN: tr -s ' \n' ' ' < %t/a.smt2 | FileCheck %s --check-prefix=AEQ
 AEQ-DAG: (= x y)
-AEQ-DAG: (bvult #x00 z)
+// (0 <u z, by cmp.slice)
+AEQ-DAG: (not (= z #x00))
 AEQ-NOT: bvsub
 RUN: %arena_certify %t/a.log --input %t/a.in.terms --output %t/a.out.terms --rules %t/a.rules.json | FileCheck %s --check-prefix=CHK
 CHK: verdict: ok
@@ -55,7 +56,9 @@ RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%
 RUN: cmp %t/c.log %t/cf.log
 // ... with lin.sum the trial sees (y + 1) - y -> 1: its fanout read of the
 // sum answers "shared", and the sum is opened because its bases meet y's
-RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-lin-sums --rewrite-root-elim --root-elim-estimate=trial --arena-log=%t/cl --out-smt2=%t/cl.smt2 | FileCheck %s --check-prefix=CL
+// (cmp off: the trial applies the size rules ungated and counts adderCost,
+// so it would also turn 1 <u z into a 7-bit zero test and skip on gain)
+RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-lin-sums --rewrite-cmp=false --rewrite-root-elim --root-elim-estimate=trial --arena-log=%t/cl --out-smt2=%t/cl.smt2 | FileCheck %s --check-prefix=CL
 CL: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
 CL: rewrite.root-elim2: {{.*}} trial-fanout=1
 RUN: tr -s ' \n' ' ' < %t/cl.smt2 | FileCheck %s --check-prefix=CLOUT

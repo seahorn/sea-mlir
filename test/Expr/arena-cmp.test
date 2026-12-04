@@ -1,5 +1,6 @@
 // Comparisons with numerals (docs/design/Arena.md, "Comparisons with
-// numerals"; sea-terms --rewrite=dag --rewrite-cmp, off by default):
+// numerals"; sea-terms --rewrite=dag, on by default; --rewrite-cmp=false
+// turns it off):
 // cmp.slice rewrites x op c as zero / all-ones tests of high slices of x and
 // a narrow compare (the sign bit for x <s 0, x >=s 0); cmp.range rewrites
 // (x + k) op c, the sum private, as x in an interval with its bounds
@@ -11,8 +12,10 @@ RUN: split-file %s %t/in
 
 // every shape fires: unsigned upper and lower bounds, signed sign tests,
 // the range split of a private x + 4 (wrapping, so an or of two tests),
-// 64 bits
-RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --rewrite-cmp --arena-log=%t/f --out-smt2=%t/f.smt2
+// 64 bits; by default and with the flag
+RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --rewrite-cmp --arena-log=%t/g --out-smt2=%t/g.smt2
+RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --arena-log=%t/f --out-smt2=%t/f.smt2
+RUN: diff %t/f.smt2 %t/g.smt2
 RUN: tr -s ' \n' ' ' < %t/f.smt2 | FileCheck %s --check-prefix=FOLD
 FOLD-DAG: (= ((_ extract 7 4) x) #x0)
 FOLD-DAG: (= ((_ extract 7 7) y) #b1)
@@ -42,8 +45,8 @@ MORE-DAG: (= ((_ extract 7 2) d) #b111111)
 MORE-NOT: bvadd
 RUN: %arena_certify %t/m.log --input %t/m.in.terms --output %t/m.out.terms --rules %t/m.rules.json | FileCheck %s --check-prefix=CHK
 
-// off by default: no comparison rule fires
-RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --arena-log=%t/off --out-smt2=%t/off.smt2
+// explicitly off: no comparison rule fires
+RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --rewrite-cmp=false --arena-log=%t/off --out-smt2=%t/off.smt2
 RUN: not grep -q '"rule":"cmp\.' %t/off.log
 RUN: tr -s ' \n' ' ' < %t/off.smt2 | FileCheck %s --check-prefix=OFF
 OFF-DAG: (bvult x #x10)
@@ -71,7 +74,11 @@ RUN: grep -q '"rule":"bv.extract.concat","rid"' %t/sc.log
 RUN: not grep -q extract %t/sc.smt2
 RUN: %arena_certify %t/sc.log --input %t/sc.in.terms --output %t/sc.out.terms --rules %t/sc.rules.json | FileCheck %s --check-prefix=CHK
 
-// the flag needs the DAG-aware policy
+// the flag needs the DAG-aware policy when given; the default does not
+// change the other policies
+RUN: sea-terms %t/in/fold.smt2 --rewrite=port --out-smt2=%t/p.smt2 --arena-log=%t/p
+RUN: not grep -q '"rule":"cmp\.' %t/p.log
+RUN: sea-terms %t/in/fold.smt2 --rewrite=port --rewrite-cmp=false
 RUN: not sea-terms %t/in/fold.smt2 --rewrite=port --rewrite-cmp 2>&1 | FileCheck %s --check-prefix=USE
 USE: --rewrite-cmp needs --rewrite=dag [terms.usage]
 

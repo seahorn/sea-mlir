@@ -153,8 +153,8 @@ static cl::opt<bool> rewriteCmp(
     cl::desc("With --rewrite=dag: the rules cmp.slice and cmp.range, "
              "comparisons with numerals as slice tests and range splits, "
              "judged by cmpCost (docs/design/Arena.md, \"Comparisons with "
-             "numerals\"); default off"),
-    cl::init(false));
+             "numerals\"); default on, --rewrite-cmp=false turns it off"),
+    cl::init(true));
 
 static cl::opt<std::string> arenaLog(
     "arena-log",
@@ -289,8 +289,8 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   or not d, x, y) and its mirror, two inner ites over one arm pair -> one
   ite on a Boolean ite); cost-gated, a shared inner ite stays unless the
   step still pays.
-  --rewrite-cmp (with --rewrite=dag; off by default): the size rules also
-  rewrite a comparison with a numeral
+  --rewrite-cmp (with --rewrite=dag; on by default, --rewrite-cmp=false
+  turns it off): the size rules also rewrite a comparison with a numeral
   (cmp.slice: x <u 16 -> x[w-1:4] = 0, a zero high slice and a narrow
   compare, the sign bit for x <s 0; cmp.range: (x + k) <u c, x + k
   private, -> x in an interval, its bounds narrowed alike); these two
@@ -518,7 +518,8 @@ int main(int argc, char **argv) {
   if (rootElimTrialSteps.getNumOccurrences() && rootElimEstimate != "trial")
     return fail("terms.usage",
                 "--root-elim-trial-steps needs --root-elim-estimate=trial");
-  if (rewriteCmp && policy != arena::rw::Policy::Dag)
+  if (rewriteCmp.getNumOccurrences() && rewriteCmp &&
+      policy != arena::rw::Policy::Dag)
     return fail("terms.usage", "--rewrite-cmp needs --rewrite=dag");
   if (rewriteLinSums && policy != arena::rw::Policy::Dag)
     return fail("terms.usage", "--rewrite-lin-sums needs --rewrite=dag");
@@ -620,7 +621,7 @@ int main(int argc, char **argv) {
       machineOpts.push_back("lin.sum");
     if (rewriteIteChains && policy == arena::rw::Policy::Dag)
       machineOpts.push_back("ite.chain");
-    if (rewriteCmp)
+    if (rewriteCmp && policy == arena::rw::Policy::Dag)
       machineOpts.push_back("cmp");
     if (!arena::runArena(efac, root, r, logFiles, policy, false, {}, {},
                          machineOpts, rewriteRootElim ? &reOpts : nullptr))
