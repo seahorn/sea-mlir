@@ -1,5 +1,6 @@
 // RUN: sea-run %s --program=abstract | FileCheck %s
 // RUN: sea-run %s --program=placed --trace | FileCheck %s --check-prefix=PLACED
+// RUN: not sea-run %s --program=many 2>&1 | FileCheck %s --check-prefix=MANY
 // sea.shadow.key (docs/design/ShadowMemories.md): keys of a key-indexed
 // shadow memory. Abstract: (object, offset), so the same offset of two
 // objects is two cells; placed: concat(base address, offset).
@@ -35,6 +36,20 @@ sea.program @placed {
   %o3 = sea.const 3 : i9
   %a = sea.addr.from_int %c4 : i8 to !sea.addr<8>
   %k = sea.shadow.key %a, %o3 : !sea.addr<8>, i9 -> !sea.key<8>
+  sea.halt
+}
+
+// An abstract key holds the object id in its w base bits: a fifth object
+// of a 2-bit program has none (an error, not a truncated key).
+// MANY: message: sea.shadow.key: object 4 has no key in 2 base bits
+sea.program @many {
+  %c1 = sea.const 1 : i2
+  %o = sea.const 0 : i3
+  %a1 = sea.alloca %c1 align 1 [1] : i2 -> !sea.ptr<2>
+  %a2 = sea.alloca %c1 align 1 [2] : i2 -> !sea.ptr<2>
+  %a3 = sea.alloca %c1 align 1 [3] : i2 -> !sea.ptr<2>
+  %a4 = sea.alloca %c1 align 1 [4] : i2 -> !sea.ptr<2>
+  %k = sea.shadow.key %a4, %o : !sea.ptr<2>, i3 -> !sea.key<2>
   sea.halt
 }
 

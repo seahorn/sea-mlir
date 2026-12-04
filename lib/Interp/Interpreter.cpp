@@ -2534,7 +2534,15 @@ RunResult Interpreter::run() {
       if (auto sk = dyn_cast<ShadowKeyOp>(op);
           sk && isa<PtrType>(sk.getBase().getType())) {
         unsigned w = sk.getResult().getType().getWidth();
-        APInt k(2 * w + 1, ptrs.lookup(sk.getBase()).obj);
+        unsigned obj = ptrs.lookup(sk.getBase()).obj;
+        // the object id fills the key's w base bits: more objects than
+        // 2^w have no key (an abstract run of a w-bit program)
+        if (w < 32 && obj >> w)
+          return finish(RunStatus::Error, &op,
+                        "sea.shadow.key: object " + std::to_string(obj) +
+                            " has no key in " + std::to_string(w) +
+                            " base bits");
+        APInt k(2 * w + 1, obj);
         define(sk.getResult(),
                (k << (w + 1)) | env.lookup(sk.getOffset()).zext(2 * w + 1));
         continue;
