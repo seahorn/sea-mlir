@@ -256,7 +256,9 @@ static APInt valueUpperBound(Value v, unsigned W) {
   APInt top = APInt::getLowBitsSet(W, std::min(n, W));
   APInt k;
   if (matchPattern(v, m_ConstantInt(&k)))
-    return k.zextOrTrunc(W);
+    // a constant too wide for W bits has no bound below 2^W (cut to W bits
+    // it would look small)
+    return k.getActiveBits() > W ? APInt::getAllOnes(W) : k.zextOrTrunc(W);
   Operation *def = v.getDefiningOp();
   APInt r = top;
   if (auto z = dyn_cast_if_present<ZExtOp>(def))
@@ -326,6 +328,14 @@ Value offsetIndex(OpBuilder &b, Location loc, Value base, Value off) {
 Value offsetIndex(OpBuilder &b, Location loc, Value base, uint64_t i) {
   if (i == 0)
     return base;
+  // a shadow key: the step whole (64 bits), not cut to the key's width,
+  // so that the step check sees it (a cut step would look small)
+  if (isa<KeyType>(base.getType())) {
+    auto i64 = IntegerType::get(b.getContext(), 64);
+    return offsetIndex(
+        b, loc, base,
+        ConstOp::create(b, loc, i64, IntegerAttr::get(i64, APInt(64, i))));
+  }
   unsigned w = bitWidthOf(base.getType());
   auto iW = IntegerType::get(b.getContext(), w);
   // the offset modulo 2^w: addresses wrap (an access wider than the

@@ -1,0 +1,97 @@
+// The passes that step through the cells of an access or a range step a
+// shadow key's offset; a key's meaning is its whole 2w + 1 bits plus the
+// step, so a step must be provably free of carry into the base
+// (docs/design/ShadowMemories.md). Hand-written keys with an unbounded
+// (w + 1)-bit offset, or steps of 2^(w+1) or more, are refused by each pass
+// that steps them.
+// RUN: split-file %s %t
+// sea-split-wide-access: a two-cell store at an unbounded offset.
+// RUN: not sea-vc %t/hand.mlir --lower 2>&1 | FileCheck %s
+// sea-expand-memset: a symbolic length from an unbounded offset.
+// RUN: not sea-vc %t/handset.mlir --lower 2>&1 | FileCheck %s
+// sea-split-wide-access: cells of 64 units on a 3-bit key, a step of 64
+// (2^(w+3)), which a bound cut to w + 3 bits would read as 0.
+// RUN: not sea-vc %t/widecell.mlir --lower 2>&1 | FileCheck %s
+// sea-expand-mem-fill: a fill at an unbounded offset.
+// RUN: not sea-vc %t/fill.mlir --lower 2>&1 | FileCheck %s
+// sea-expand-small-memmove: a memmove of 4 cells from an unbounded offset.
+// RUN: not sea-vc %t/mm.mlir --lower --seam --expand-memmove=8 2>&1 | FileCheck %s
+// CHECK: [shadow.key-step]
+
+//--- hand.mlir
+!k = !sea.mem<!sea.key<8>, i8>
+sea.program @hand {
+  %a = sea.segment "stack.0" base 1 : i8 size 0 : i8 align 1 kind "stack" : !sea.addr<8>
+  %o = sea.nondet "o" [1] : i9
+  %ka = sea.shadow.key %a, %o : !sea.addr<8>, i9 -> !sea.key<8>
+  %z = sea.const 0 : i8
+  %v = sea.const 4660 : i16
+  %S0 = sea.mem.const %z shadow : !k
+  %S1 = sea.store %S0[%ka], %v inplace : !k, i16
+  sea.halt
+}
+
+//--- handset.mlir
+!k = !sea.mem<!sea.key<8>, i8>
+sea.program @handset {
+  %a = sea.segment "stack.0" base 1 : i8 size 0 : i8 align 1 kind "stack" : !sea.addr<8>
+  %o = sea.nondet "o" [1] : i9
+  %n = sea.nondet "n" [2] : i17
+  %c2 = sea.const 2 : i17
+  %r = sea.icmp ule, %n, %c2 : i17
+  sea.assume %r
+  %ka = sea.shadow.key %a, %o : !sea.addr<8>, i9 -> !sea.key<8>
+  %z = sea.const 0 : i8
+  %v = sea.const 7 : i8
+  %S0 = sea.mem.const %z shadow : !k
+  %S1 = sea.memset %S0[%ka], %v, %n inplace : !k
+  sea.halt
+}
+
+//--- widecell.mlir
+!m = !sea.mem<!sea.key<3>, i512, aligned>
+sea.program @widecell {
+  %a = sea.segment "stack.0" base 4 : i3 size 0 : i3 align 1 kind "stack" : !sea.addr<3>
+  %z4 = sea.const 0 : i4
+  %ka = sea.shadow.key %a, %z4 : !sea.addr<3>, i4 -> !sea.key<3>
+  %z = sea.const 0 : i512
+  %S0 = sea.mem.const %z shadow : !m
+  %one = sea.const 1 : i1024
+  %S1 = sea.store %S0[%ka], %one inplace : !m, i1024
+  %t = sea.load %S1[%ka] : !m -> i512
+  %c1 = sea.const 1 : i512
+  %ok = sea.icmp eq, %t, %c1 : i512
+  sea.assert %ok
+  sea.halt
+}
+
+//--- fill.mlir
+!m = !sea.mem<!sea.key<8>, i8>
+sea.program @fill {
+  %a = sea.segment "stack.0" base 1 : i8 size 0 : i8 align 1 kind "stack" : !sea.addr<8>
+  %o = sea.nondet "o" [1] : i9
+  %ka = sea.shadow.key %a, %o : !sea.addr<8>, i9 -> !sea.key<8>
+  %z = sea.const 0 : i8
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.mem.fill %S0[%ka], dense<[1, 2]> : tensor<2xi8> inplace : !m
+  sea.halt
+}
+
+//--- mm.mlir
+!m = !sea.mem<!sea.key<8>, i8>
+sea.program @mm {
+  %a = sea.segment "stack.0" base 1 : i8 size 0 : i8 align 1 kind "stack" : !sea.addr<8>
+  %b = sea.segment "stack.1" base 2 : i8 size 0 : i8 align 1 kind "stack" : !sea.addr<8>
+  %o = sea.nondet "o" [1] : i9
+  %z9 = sea.const 0 : i9
+  %ka = sea.shadow.key %a, %o : !sea.addr<8>, i9 -> !sea.key<8>
+  %kb = sea.shadow.key %b, %z9 : !sea.addr<8>, i9 -> !sea.key<8>
+  %z = sea.const 0 : i8
+  %S0 = sea.mem.const %z shadow : !m
+  %c4 = sea.const 4 : i17
+  %S1 = sea.memmove %S0[%kb], %S0[%ka], %c4 inplace : !m
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
