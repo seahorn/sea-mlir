@@ -1,6 +1,6 @@
 // Check publication inputs and exercise rejection/allowlist behavior.
 REQUIRES: sea-git-tree
-RUN: %python %sea_src_root/utils/privacy-check.py --root %sea_src_root | FileCheck %s
+RUN: %python %sea_src_root/utils/privacy-check.py --root %sea_src_root --no-terms | FileCheck %s
 CHECK: privacy: 0 finding(s)
 RUN: %python %S/Inputs/privacy-check.py %sea_src_root/utils/privacy-check.py
 

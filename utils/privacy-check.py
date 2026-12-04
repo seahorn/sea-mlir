@@ -4,10 +4,17 @@
 
 """Check publishable source files for machine-local and unpublished provenance.
 
-Run from any directory: python3 utils/privacy-check.py [--root DIR] [--terms FILE].
-Optional project-specific regexes come from FILE or ROOT/.privacy-terms.
+Run from any directory:
+python3 utils/privacy-check.py [--root DIR] [--terms FILE | --no-terms].
+Project-specific regexes come from the first of: --terms FILE, the
+SEA_PRIVACY_TERMS variable, ROOT/.privacy-terms, or .privacy-terms in the
+main checkout's root (found through git, so linked worktrees need no copy).
 Use one regex per line; blank lines and lines starting with # are ignored.
-Keep that file untracked. Missing default files are allowed.
+Keep that file untracked. If none of these exists the check fails (exit 2)
+and says how to get the file: copy it from the main checkout or from the
+maintainers' private terms list. Under GitHub Actions (GITHUB_ACTIONS set) a
+missing list is only a warning, as the secret is absent on forks. Pass
+--no-terms to run the generic patterns alone on purpose.
 Scans tracked files (including staged additions), using working-tree contents.
 Outside a Git checkout, scans the directory tree without Git metadata.
 Build outputs, connected corpora and Git metadata are not publication inputs.
@@ -16,6 +23,7 @@ scanner. New findings should add a precise pattern and a regression case.
 """
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -34,6 +42,26 @@ PATTERNS = {
 }
 # END DETECTION VOCABULARY
 RULES = {name: re.compile(pattern, re.I) for name, pattern in PATTERNS.items()}
+
+
+def find_default_terms(root):
+    """Return ROOT/.privacy-terms, else the main checkout's file, else None."""
+    candidates = [root / ".privacy-terms"]
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0 and result.stdout.strip():
+        candidates.append(Path(result.stdout.strip()).parent / ".privacy-terms")
+    return next((c for c in candidates if c.is_file()), None)
 
 
 def load_terms(path):
@@ -113,17 +141,43 @@ def main():
     parser.add_argument(
         "--root", type=Path, default=Path(__file__).resolve().parent.parent
     )
-    parser.add_argument(
-        "--terms", type=Path, help="local regex file (default: ROOT/.privacy-terms)"
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--terms",
+        type=Path,
+        help="regex file (default: $SEA_PRIVACY_TERMS, ROOT/.privacy-terms, "
+        "or .privacy-terms in the main checkout's root)",
+    )
+    group.add_argument(
+        "--no-terms",
+        action="store_true",
+        help="run the generic patterns only, without a private terms file",
     )
     args = parser.parse_args()
-    terms_path = args.terms or args.root / ".privacy-terms"
-    try:
-        local_terms = (
-            load_terms(terms_path) if args.terms or terms_path.exists() else []
-        )
-    except (OSError, re.error) as error:
-        parser.error(f"cannot load terms: {error}")
+    local_terms = []
+    if not args.no_terms:
+        terms_path = args.terms
+        if terms_path is None and os.environ.get("SEA_PRIVACY_TERMS"):
+            terms_path = Path(os.environ["SEA_PRIVACY_TERMS"])
+        if terms_path is None:
+            terms_path = find_default_terms(args.root)
+        if terms_path is None:
+            message = (
+                "private terms file .privacy-terms not found (looked in the "
+                "repository root and the main checkout's root). Copy it from "
+                "the main checkout or from the maintainers' private terms "
+                "list, or pass --terms FILE; --no-terms runs the generic "
+                "patterns only."
+            )
+            if os.environ.get("GITHUB_ACTIONS"):
+                print(f"privacy: warning: {message}", file=sys.stderr)
+            else:
+                parser.error(message)
+        else:
+            try:
+                local_terms = load_terms(terms_path)
+            except (OSError, re.error) as error:
+                parser.error(f"cannot load terms: {error}")
     count = 0
     for name in source_files(args.root):
         path = args.root / name

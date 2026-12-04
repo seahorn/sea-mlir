@@ -38,10 +38,18 @@ each commit.
 - Spelling: typos. A correct word it flags goes into `_typos.toml` with
   the reason.
 - Licensing: the SPDX headers (`just spdx`) and `reuse lint`.
-- Privacy: `utils/privacy-check.py`, the generic patterns. Project terms
-  that must not be published live outside the repository: put them in an
-  untracked `.privacy-terms` file (one regex per line), or pass
-  `--terms FILE`.
+- Privacy: `utils/privacy-check.py`, the generic patterns plus the project
+  terms that must not be published. The terms live outside the repository,
+  in an untracked `.privacy-terms` file (one regex per line). The check
+  takes the first of `--terms FILE`, `$SEA_PRIVACY_TERMS`,
+  `.privacy-terms` in the repository root, or `.privacy-terms` in the main
+  checkout's root (found with `git rev-parse --git-common-dir`, so a fresh
+  linked worktree needs no copy). If none exists the check fails with exit
+  code 2 and names the file: copy it from the main checkout or from the
+  maintainers' private terms list. Under GitHub Actions (`GITHUB_ACTIONS`
+  set) a missing list is a warning only, because forks have no secret.
+  `--no-terms` runs the generic patterns alone on purpose (the lit test
+  does).
 - Whitespace, final newlines, YAML / TOML syntax and merge markers.
   The vendored KaTeX files and the license texts are excluded; the
   generated dialect reference skips the whitespace fixes.

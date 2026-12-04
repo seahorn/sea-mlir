@@ -5,6 +5,7 @@
 """Exercise the scanner with generated disclosure fixtures and a scratch tree."""
 
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -67,23 +68,41 @@ with tempfile.TemporaryDirectory() as directory:
     (root / "generated").mkdir()
     (root / "generated" / "log").write_text(local)
 
-    def run(*extra):
+    def run(*extra, env=None):
         return subprocess.run(
             [sys.executable, sys.argv[1], "--root", directory, *extra],
             text=True,
             capture_output=True,
+            env=env,
         )
 
-    assert run().returncode == 0  # Git metadata and ignored output are excluded.
+    clean = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("SEA_PRIVACY_TERMS", "GITHUB_ACTIONS")
+    }
+    # No terms anywhere: fail with a message naming the file; --no-terms and
+    # GitHub Actions (no secret on forks) only run the generic patterns.
+    missing = run(env=clean)
+    assert missing.returncode == 2 and ".privacy-terms" in missing.stderr
+    assert run("--no-terms", env=clean).returncode == 0
+    actions = run(env={**clean, "GITHUB_ACTIONS": "true"})
+    assert actions.returncode == 0 and ".privacy-terms" in actions.stderr
+
+    assert (
+        run("--no-terms").returncode == 0
+    )  # Git metadata and ignored output are excluded.
     (root / "untracked.md").write_text(local)
-    assert run().returncode == 0  # Untracked scratch files are not published.
+    assert (
+        run("--no-terms").returncode == 0
+    )  # Untracked scratch files are not published.
     subprocess.run(["git", "-C", directory, "add", "untracked.md"], check=True)
-    bad = run()
+    bad = run("--no-terms")
     assert bad.returncode == 1 and "untracked.md:1: local-path" in bad.stdout
     (root / "untracked.md").unlink()
-    # The generic scanner works without local configuration.
+    # The generic scanner works with --no-terms.
     (root / "tracked.md").write_text("examplehost")
-    assert run().returncode == 0
+    assert run("--no-terms").returncode == 0
     terms_file = root / ".privacy-terms"
     terms_file.write_text("# synthetic local terms\n\nexamplehost\nexample-notes\n")
     assert len(module.load_terms(terms_file)) == 2
@@ -96,22 +115,27 @@ with tempfile.TemporaryDirectory() as directory:
     alternate = root / "generated" / "terms"
     alternate.write_text("other-example\n")
     (root / "tracked.md").write_text("other-example")
-    assert run().returncode == 0
+    assert run("--no-terms").returncode == 0
+    env_run = run(env={**clean, "SEA_PRIVACY_TERMS": str(alternate)})
+    assert env_run.returncode == 1
     assert run("--terms", str(alternate)).returncode == 1
     assert run("--terms", str(root / "missing")).returncode == 2
     alternate.write_text("[\n")
     assert run("--terms", str(alternate)).returncode == 2
     (root / "tracked.md").unlink()
+    terms_file.unlink()
     (root / "link").symlink_to(local)
     subprocess.run(["git", "-C", directory, "add", "link"], check=True)
-    assert run().returncode == 1  # Check even a tracked dangling link's target.
+    assert (
+        run("--no-terms").returncode == 1
+    )  # Check even a tracked dangling link's target.
 
 # Source archives still receive a scan without requiring Git metadata.
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     (root / "source.md").write_text(local)
     result = subprocess.run(
-        [sys.executable, sys.argv[1], "--root", directory],
+        [sys.executable, sys.argv[1], "--root", directory, "--no-terms"],
         text=True,
         capture_output=True,
     )
