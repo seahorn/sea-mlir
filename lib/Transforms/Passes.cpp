@@ -153,6 +153,7 @@
 #include "sea/Transforms/Unroll.h"
 #include "sea/Transforms/UnrollLoops.h"
 
+#include "mlir/IR/Matchers.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
 #include "mlir/Transforms/Passes.h"
@@ -247,15 +248,67 @@ bool mayBeNullPointer(Value p) {
 
 std::optional<APInt> foldConstant(Value v) { return foldConstant(v, 0); }
 
+/// An upper bound of the unsigned value of the integer \p v, at width
+/// \p W (wide enough not to wrap the sums below): constants, zero
+/// extensions, sums and selects; any other value its type's maximum.
+static APInt valueUpperBound(Value v, unsigned W) {
+  unsigned n = bitWidthOf(v.getType());
+  APInt top = APInt::getLowBitsSet(W, std::min(n, W));
+  APInt k;
+  if (matchPattern(v, m_ConstantInt(&k)))
+    return k.zextOrTrunc(W);
+  Operation *def = v.getDefiningOp();
+  APInt r = top;
+  if (auto z = dyn_cast_if_present<ZExtOp>(def))
+    r = valueUpperBound(z.getOperand(), W);
+  else if (auto a = dyn_cast_if_present<AddOp>(def)) {
+    bool ov = false;
+    r = valueUpperBound(a.getLhs(), W)
+            .uadd_ov(valueUpperBound(a.getRhs(), W), ov);
+    if (ov)
+      r = top;
+  } else if (auto sel = dyn_cast_if_present<SelectOp>(def)) {
+    APInt t = valueUpperBound(sel.getTrueValue(), W),
+          f = valueUpperBound(sel.getFalseValue(), W);
+    r = t.ugt(f) ? t : f;
+  }
+  return r.ugt(top) ? top : r;
+}
+
 Value offsetIndex(OpBuilder &b, Location loc, Value base, Value off) {
   // a shadow key (sea-lower-shadow): the same base, the offset stepped in
-  // its w + 1 bits (no wrap: the spare bit; docs/design/ShadowMemories.md)
+  // its w + 1 bits (docs/design/ShadowMemories.md). The key's semantics is
+  // the whole 2w + 1-bit value plus the step; the two agree only while
+  // offset + step stays below 2^(w+1) (no carry into the base), which must
+  // be provable here: a sea-lower-shadow key's offset is a zero-extended
+  // w-bit value, and a step is below 2^w. Otherwise refused
+  // (shadow.key-step; the pass that asked fails: keyStepRefused).
   if (auto kt = dyn_cast<KeyType>(base.getType())) {
-    auto k = base.getDefiningOp<ShadowKeyOp>();
-    if (!k)
-      llvm::report_fatal_error("offsetIndex: a shadow key that is not a "
-                               "sea.shadow.key result");
     auto ow = IntegerType::get(b.getContext(), kt.getWidth() + 1);
+    auto k = base.getDefiningOp<ShadowKeyOp>();
+    unsigned W = kt.getWidth() + 3;
+    bool ok = bool(k);
+    if (k) {
+      bool ov = false;
+      APInt end = valueUpperBound(k.getOffset(), W)
+                      .uadd_ov(valueUpperBound(off, W), ov);
+      ok = !ov && end.ult(APInt::getOneBitSet(W, kt.getWidth() + 1));
+    }
+    if (!ok) {
+      diag::error("shadow.key-step",
+                  "a step through the cells of a shadow key whose offset "
+                  "may carry into its base (offset + step not provably below "
+                  "2^(w+1)); keys from sea-lower-shadow have bounded "
+                  "offsets",
+                  loc);
+      Operation *prog = b.getInsertionBlock()->getParentOp();
+      if (!isa<ProgramOp>(prog))
+        if (auto p = prog->getParentOfType<ProgramOp>())
+          prog = p;
+      prog->setAttr(kKeyStepRefusedAttr, UnitAttr::get(b.getContext()));
+      if (!k)
+        return base; // well-formed IR; the pass fails
+    }
     unsigned n = bitWidthOf(off.getType());
     Value d = off;
     if (n > ow.getWidth())
@@ -281,6 +334,13 @@ Value offsetIndex(OpBuilder &b, Location loc, Value base, uint64_t i) {
   return offsetIndex(
       b, loc, base,
       ConstOp::create(b, loc, iW, IntegerAttr::get(iW, APInt(w, m))));
+}
+
+bool keyStepRefused(Operation *program) {
+  if (!program->hasAttr(kKeyStepRefusedAttr))
+    return false;
+  program->removeAttr(kKeyStepRefusedAttr);
+  return true;
 }
 
 Value ptrIndexOffsetValue(OpBuilder &b, PtrIndexOp p) {
