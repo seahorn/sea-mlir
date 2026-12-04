@@ -557,6 +557,9 @@ shrinks by it. A file written before the redzone under
 `--place-in` now (`place.in-redzone`); write it again. The order and the
 windows stay: functions, globals and heap upwards from 0x08048000, stack
 downwards from 0xC0000000 within 9 MiB, the compact layout upwards from 1.
+A stack object that does not fit its window is the error
+`place.out-of-space`, which names the window and the bytes the stack
+objects request; the heap has room for large objects (`sea.malloc`).
 A symbolic size takes its room. If a slot does not fit, every object is
 placed without slots (warning `place.slots-fallback`, `place.slots:
 fallback`). The file format does not change; a file written under slots is

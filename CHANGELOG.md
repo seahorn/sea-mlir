@@ -87,6 +87,10 @@
 - `sea-run`: a site, context and cell given twice in one `--input-file`
   (hand-written lines), or in both `--input-file` and `--input`, is also an
   `interp.input-duplicate` error; the records of a saved run are exempt.
+- `place.out-of-space` for a stack object (the seahorn layout) names the
+  stack window (its base, 9 MiB) and the bytes the stack objects request,
+  and suggests `sea.malloc` for large objects; it said "a 64-bit address
+  space".
 
 ## 0.7.1
 
