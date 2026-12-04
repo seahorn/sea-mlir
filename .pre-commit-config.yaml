@@ -74,8 +74,8 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-      # Generic patterns only, unless the checkout has a .privacy-terms file
-      # (untracked; docs/agents/gates.md)
+      # Needs the untracked .privacy-terms (this or the main checkout; fails if
+      # missing, docs/agents/gates.md)
       - id: privacy
         name: privacy check (utils/privacy-check.py)
         entry: python3 utils/privacy-check.py
