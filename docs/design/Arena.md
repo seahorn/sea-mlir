@@ -2160,8 +2160,9 @@ are unchanged):
   per side; over it, the rule does nothing.
 - `lin.sum`: canonical linear sums, off unless the machine option is on
   (`sea-terms --rewrite-lin-sums`); see "Linear sums".
-- `ite.chain`: ite chains with a repeated arm, off unless the machine
-  option is on (`sea-terms --rewrite-ite-chains`); see "ite chains".
+- `ite.chain`: ite chains with a repeated arm, on in `sea-terms
+  --rewrite=dag` (`--rewrite-ite-chains=false` turns it off; the machine
+  option `ite.chain`); see "ite chains".
 - `add.extract`: a pair of terms (x, y) that occurs in two or more sums of
   arity >= 3 (or in one, when a live x + y exists) becomes t = x + y, and
   each sum is rebuilt over t. The gain is (k - 1) * w for k sums. It is
@@ -4468,7 +4469,8 @@ that reads formula-local use counts.
 
 Code: the four `ite.chain` programs of `bvSliceDag`
 (`lib/Expr/ArenaBvRules.cpp`). Front end: `sea-terms --rewrite=dag
---rewrite-ite-chains` (off by default; the machine option `ite.chain`).
+--rewrite-ite-chains` (on by default, `=false` turns it off; the machine
+option `ite.chain`).
 Test: `test/Expr/arena-ite-chain.test`.
 
 An ite whose arm repeats an arm of an inner ite selects between two
@@ -4576,13 +4578,23 @@ By suite (adderCost; z3 naive-aig; sea-arena-solve clauses): stellar
 
 ### Default
 
-The rule lowers adderCost on 98 of 100 queries where it fires, our back
-end's CNF on 93 (6 worse), and z3's naive-aig CNF on 78 (19 worse); the
-gate keeps every shared inner ite. Proposed: on by default in the size
-rules (the DAG-aware set) once every step certifies in both checkers
-without fallback. That holds now on the 100 queries (the `bool` class
-keeps a condition both sides share as one atom); turning the flag on by
-default is a separate change.
+On by default in `sea-terms --rewrite=dag`, the size rules of the
+DAG-aware set; `--rewrite-ite-chains=false` turns it off, and then the
+outputs are those of the rewriter without the rule. The precondition for
+the default was that every step certifies in both checkers without
+fallback: it holds (see Results: 100 of 100 queries where the rule fires,
+no Lean fallback; the same check with the default on, 10 of those queries across the four suites: both checkers ok, Lean fallback 0 on all). The rule
+lowers adderCost on 98 of 100 queries where it fires, our back end's CNF
+on 93 (6 worse), and z3's naive-aig CNF on 78 (19 worse); the gate keeps
+every shared inner ite.
+
+Where the default does not apply: other policies (the rule is in the
+DAG-aware set only), and the comparison against SeaM (`sea-rewrite-bench
+--arena`, `sea-vc --x-arena-compare`), which mirror SeaM's own options
+(`machineOptions`) and have no flag for it: SeaM has no ite.chain, so the
+comparison keeps the rule off to stay a comparison of the same rules.
+`runArena` takes the machine options from its caller and has no default of
+its own.
 
 ### Open
 

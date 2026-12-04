@@ -145,8 +145,8 @@ static cl::opt<bool> rewriteIteChains(
     "rewrite-ite-chains",
     cl::desc("With --rewrite=dag: the rule ite.chain, ite chains with a "
              "repeated arm (docs/design/Arena.md, \"ite chains\"); default "
-             "off"),
-    cl::init(false));
+             "on, --rewrite-ite-chains=false turns it off"),
+    cl::init(true));
 
 static cl::opt<std::string> arenaLog(
     "arena-log",
@@ -275,11 +275,12 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   also make every bvadd / bvsub a canonical linear combination (lin.sum:
   coefficients of one term merged, zero ones dropped, constants folded,
   shared linear nodes opened only when the gain allows).
-  --rewrite-ite-chains (with --rewrite=dag; off by default): the size rules
-  also merge ite chains with a repeated arm (ite.chain: ite(c, x, ite(d,
-  y, x)) -> ite(c or not d, x, y) and its mirror, two inner ites over one
-  arm pair -> one ite on a Boolean ite); cost-gated, a shared inner ite
-  stays unless the step still pays.
+  --rewrite-ite-chains (with --rewrite=dag; on by default,
+  --rewrite-ite-chains=false turns it off): the size rules also merge ite
+  chains with a repeated arm (ite.chain: ite(c, x, ite(d, y, x)) -> ite(c
+  or not d, x, y) and its mirror, two inner ites over one arm pair -> one
+  ite on a Boolean ite); cost-gated, a shared inner ite stays unless the
+  step still pays.
   The outputs below are of the rewritten query. --certify[=auto|lean|
   python|both]: check the certificate just written with utils/arena-
   certify.py of this build's source tree (lean: the Lean checker, with
@@ -503,7 +504,8 @@ int main(int argc, char **argv) {
                 "--root-elim-trial-steps needs --root-elim-estimate=trial");
   if (rewriteLinSums && policy != arena::rw::Policy::Dag)
     return fail("terms.usage", "--rewrite-lin-sums needs --rewrite=dag");
-  if (rewriteIteChains && policy != arena::rw::Policy::Dag)
+  if (rewriteIteChains.getNumOccurrences() && rewriteIteChains &&
+      policy != arena::rw::Policy::Dag)
     return fail("terms.usage", "--rewrite-ite-chains needs --rewrite=dag");
   if (!arenaLog.empty() && rewritePolicy.empty())
     return fail("terms.usage", "--arena-log needs --rewrite");
@@ -598,7 +600,7 @@ int main(int argc, char **argv) {
     std::vector<std::string> machineOpts;
     if (rewriteLinSums)
       machineOpts.push_back("lin.sum");
-    if (rewriteIteChains)
+    if (rewriteIteChains && policy == arena::rw::Policy::Dag)
       machineOpts.push_back("ite.chain");
     if (!arena::runArena(efac, root, r, logFiles, policy, false, {}, {},
                          machineOpts, rewriteRootElim ? &reOpts : nullptr))

@@ -1,5 +1,6 @@
 // ite chains with a repeated arm (docs/design/Arena.md, "ite chains";
-// sea-terms --rewrite=dag --rewrite-ite-chains): ite.chain merges
+// sea-terms --rewrite=dag, on by default; --rewrite-ite-chains=false turns it
+// off): ite.chain merges
 // ite(c, x, ite(d, y, x)), ite(c, ite(d, x, y), x) and two inner ites over
 // one arm pair. Each step is one e step of class bool, checked by
 // %arena_certify (both checkers with the feature arena-lean). Cost-gated:
@@ -8,8 +9,10 @@
 RUN: rm -rf %t && mkdir -p %t
 RUN: split-file %s %t/in
 
-// private inner ites: every pattern fires
-RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --rewrite-ite-chains --arena-log=%t/f --out-smt2=%t/f.smt2
+// private inner ites: every pattern fires, by default and with the flag
+RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --rewrite-ite-chains --arena-log=%t/g --out-smt2=%t/g.smt2
+RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --arena-log=%t/f --out-smt2=%t/f.smt2
+RUN: diff %t/f.smt2 %t/g.smt2
 RUN: tr -s ' \n' ' ' < %t/f.smt2 | FileCheck %s --check-prefix=FOLD
 FOLD-DAG: (ite (or a b (not c)) #x00 x)
 FOLD-DAG: (ite (and d (not e)) y x)
@@ -23,8 +26,8 @@ RUN: sea-terms %t/in/fold.smt2 --solve=z3 | grep '^result:' > %t/v0
 RUN: sea-terms %t/f.smt2 --solve=z3 | grep '^result:' > %t/v1
 RUN: diff %t/v0 %t/v1
 
-// without the flag: nothing of the above merges
-RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --arena-log=%t/off --out-smt2=%t/off.smt2
+// explicitly off: nothing of the above merges
+RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --rewrite-ite-chains=false --arena-log=%t/off --out-smt2=%t/off.smt2
 RUN: not grep -q '"rule":"ite.chain","rid"' %t/off.log
 RUN: tr -s ' \n' ' ' < %t/off.smt2 | FileCheck %s --check-prefix=OFF
 OFF-DAG: (ite (or a b) #x00 (ite c x #x00))
@@ -37,7 +40,7 @@ OFF-DAG: (ite g (ite c u w) (ite d w u))
 // two-ite merge are shared (gain -1); a private inner ite of width 1 frees
 // less than the new or and not (gain -1). Fires: one of the two inner ites
 // shared (the private one dies: gain 7)
-RUN: sea-terms %t/in/shared.smt2 --rewrite=dag --rewrite-ite-chains --arena-log=%t/s --out-smt2=%t/s.smt2
+RUN: sea-terms %t/in/shared.smt2 --rewrite=dag --arena-log=%t/s --out-smt2=%t/s.smt2
 RUN: tr -s ' \n' ' ' < %t/s.smt2 | FileCheck %s --check-prefix=SHARED
 SHARED-DAG: (ite a #x00 (ite c x #x00))
 SHARED-DAG: (ite d (ite e x y) (ite a x y))
@@ -47,7 +50,12 @@ RUN: grep -c '"rule":"ite.chain","rid"' %t/s.log | FileCheck %s --check-prefix=O
 ONE: 1
 RUN: %arena_certify %t/s.log --input %t/s.in.terms --output %t/s.out.terms --rules %t/s.rules.json | FileCheck %s --check-prefix=CHK
 
-// the flag needs the DAG-aware policy
+// the flag needs the DAG-aware policy when given; the default does not
+// change the other policies
+RUN: sea-terms %t/in/fold.smt2 --rewrite=port --out-smt2=%t/p.smt2 --arena-log=%t/p
+RUN: not grep -q '"rule":"ite.chain","rid"' %t/p.log
+RUN: sea-terms %t/in/fold.smt2 --rewrite=port --rewrite-ite-chains=false
+RUN: not sea-terms %t/in/fold.smt2 --rewrite=port --rewrite-ite-chains 2>&1 | FileCheck %s --check-prefix=USE
 RUN: not sea-terms %t/in/fold.smt2 --rewrite=port --rewrite-ite-chains 2>&1 | FileCheck %s --check-prefix=USE
 USE: --rewrite-ite-chains needs --rewrite=dag [terms.usage]
 
