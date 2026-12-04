@@ -247,8 +247,9 @@ firings):
 - 2w + 1-bit compares. A read of a range at a key of the range's own
   object tested (concat(B, x) - concat(B, y)) <u n at 2w + 1 bits;
   `shadow.key-in` tests (zext_{w+2}(x) - zext_{w+2}(y)) <u n[w+1:0]
-  instead. Derived with z3 at w = 1..16: equivalent iff n <= 2^(w+1)
-  (false without the bound, w >= 2), which the rule checks on n's range;
+  instead. Derived with z3 at w = 1..16: equivalent for n <= 2^(w+1) +
+  1, not at 2^(w+1) + 2 (w >= 2); the rule asks n <= 2^(w+1) on n's
+  range;
   both keys have the same base object (the same term up to cancelling
   summands) and no numeral outside the concat. A store's compare
   concat(B, x) = concat(B, y) becomes x = y (`shadow.key-eq`), on the
@@ -408,7 +409,7 @@ warning fires only for a companion that lost its mirror.
 3. **Parity** (done; section 3.6): the fat-pointer base cancels, and
    same-object compares narrow to the offsets. Loose ends of stage 2: weak
    prints of pair-keyed memories in the replay, the loaded-pointer keys
-   pinned by a test.
+   characterized by a test (loaded-keys.mlir).
 4. **Companion marking** (~100 + tests), open question 4.
 
 ## 9. Measurements
@@ -506,8 +507,8 @@ branch, 3 runs each, medians (spread within 0.002 s); seconds.
 
 Reading: with no premise, shared metadata is within 2% of the plain
 program's VC under A-SEP (1,900 vs 1,867 at K = 32: one zero extension
-per read) and within 5% in solve time; stores are equal; vc-time is
-lower than plain's (the per-base index; plain walks every write). The
+per read) and within 5% in solve time; stores are equal; vc-time at
+K = 32 is lower than plain's (the per-base index; plain walks every write). The
 havocked form keeps 2w + 1-bit keys in its reads (1.17x size, equal
 constraints and times).
 
@@ -519,7 +520,8 @@ _cat2, _write_from_whole_buffer2, _write_from_whole_cursor2: one or two
 `add.cancel-neg` / `ptrindex.cancel-neg` firings each, 2 to 59 fewer
 nodes). In-process solve-time of byte_buf_cat2 went 0.54 -> 0.61 s (5
 runs); the z3 binary on the two written queries takes the same time at
-seeds 0..5 (0.46 to 0.57 s each), so it is the solver's search path, not
+seeds 0..5 (0.46 to 0.57 s each) with equal sat-conflicts and
+sat-decisions per seed, so it is the solver's search path, not
 the query's difficulty.
 
 ## 10. Docs

@@ -1383,7 +1383,8 @@ shadow memory. Contract (docs/design/ShadowMemories.md):
   object from the fat-pointer metadata (ptr-meta-intact, reported when
   the program can break it). Per-byte metadata of K objects in one
   shadow memory costs what one memory per object costs
-  (shadow.key-apart, shadow.key-index).
+  (shadow.key-apart, shadow.key-index), and a same-object read
+  compares offsets (shadow.key-in, shadow.key-eq).
 - Refused (sea-lower-shadow): a pair key that may come from
   `sea.ptr.from_int` of a value other than 0 (`shadow.key-from-int`:
   for integer keys use an address-indexed shadow memory), and tracking

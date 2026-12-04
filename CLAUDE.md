@@ -148,7 +148,8 @@ rules in docs/agents/rules.md, "IR handles").
   `sea.shadow_per_object`, as sea-lower-tracking does its roots);
   sea-place-static refuses an unmarked pointer-indexed shadow memory,
   `place.shadow-unlowered`; first in the lowering of abstract programs;
-  SeaM rules `shadow.key-apart` / `shadow.key-index`),
+  SeaM rules `shadow.key-apart` / `shadow.key-index` / `shadow.key-in` /
+  `shadow.key-eq`),
   `sea-lower-tracking` (tracking -> a shadow memory chain per tracked
   memory, keyed by sea.ptr.base, starting as sea.mem.const 0 shadow:
   read by object identity in the VC, never by a pointer premise),

@@ -2,8 +2,9 @@
 // RUN: sea-vc %s --lower --program=written --replay-original 2>&1 | FileCheck %s --check-prefix=WRITTEN
 // RUN: sea-run %s --program=unwritten --missing=zero | FileCheck %s --check-prefix=INTERP
 // RUN: sea-vc %s --lower --seam --program=unwritten --replay-original 2>&1 | FileCheck %s --check-prefix=UNWRITTEN
-// The key of a pointer loaded from memory (docs/design/ShadowMemories.md,
-// section 1, premises): its object comes from the fat-pointer companions.
+// A characterization of stage 2 behavior (passes before stage 3 too): the
+// key of a pointer loaded from memory (docs/design/ShadowMemories.md,
+// section 1, premises) takes its object from the fat-pointer companions.
 //
 // written: the cell holds a + 3; the shadow store through the loaded
 // pointer is the cell (a, 3), as in sea-run: sat, and the input program

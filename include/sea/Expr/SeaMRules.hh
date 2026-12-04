@@ -4950,7 +4950,11 @@ public:
     // add.cancel-neg: x + (0 - x) = 0 (mod 2^w), each pair dropped; exact.
     // The fat-pointer base p - off(p) leaves these in a key's base and
     // offset (sea-lower-shadow; docs/design/ShadowMemories.md, stage 3).
-    if (m_opts.cancelNeg && terms.size() > 1) {
+    // (a pre-scan: most sums have no 0 - x term)
+    if (m_opts.cancelNeg && terms.size() > 1 &&
+        llvm::any_of(terms, [&](const Expr &t) {
+          return isOpX<BSUB>(t) && t->arity() == 2 && numVal0(t->arg(0));
+        })) {
       for (size_t i = 0; i < terms.size();) {
         bool found = false;
         for (size_t j = 0; j < terms.size() && !found; ++j) {
@@ -6630,7 +6634,8 @@ public:
   /// a read of a pair-keyed shadow memory at a key of the range's own
   /// object, (concat(B, x) - concat(B, y)) <u n with n <= 2^(w+1), is
   /// (zext(x) - zext(y)) <u n at w + 2 bits (n's low w + 2 bits): exact
-  /// (derived with z3 at w = 1..16; false without the bound on n). Both
+  /// (derived with z3 at w = 1..16: valid for n <= 2^(w+1) + 1, false from
+  /// 2^(w+1) + 2; the rule asks n <= 2^(w+1)). Both
   /// keys have no numeral outside the concat and the same base object (the
   /// same term up to cancelling summands: no premise). Null otherwise.
   Expr shadowKeyIn(const Expr &t, const Expr &idx, const Expr &d) {
