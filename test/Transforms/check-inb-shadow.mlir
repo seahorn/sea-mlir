@@ -1,12 +1,8 @@
 // RUN: sea-opt %s --sea-check-inb=static=false | FileCheck %s
 // RUN: sea-opt %s --sea-guard-null-memhavoc | FileCheck %s --check-prefix=GUARD
 // A shadow access is no program access (docs/design/ShadowMemories.md):
-// sea-check-inb puts no check before an access of a shadow memory of the
-// per-object form (single-cell loads and stores at sea.ptr.base). Every
-// access of another pointer-indexed shadow memory rests on A-SHADOW-ROOM
-// (the VC keys it by address) and is checked like a data access, ranges
-// included; a shadow memhavoc that may be null fails its check at null (it
-// is no no-op there). A shadow memhavoc gets no null guard.
+// sea-check-inb puts no check before it, of the per-object form or not
+// (pair keys). A shadow memhavoc gets no null guard.
 
 !m = !sea.mem<!sea.ptr<64>, i8>
 
@@ -31,12 +27,11 @@ sea.program @perobject {
   sea.halt
 }
 
-// The shadow store, memset, memhavoc and load are checked, with the data
-// load: five checks; the memhavoc's check is a plain dereferenceable (no
-// null pass).
+// Only the data load is checked; the shadow store, memset, memhavoc and
+// load are not.
 // CHECK-LABEL: sea.program @room
-// CHECK-SAME: sea.check_inb = {checks = 5 : i64, left = 5 : i64
-// CHECK-COUNT-5: sea.ptr.dereferenceable
+// CHECK-SAME: sea.check_inb = {checks = 1 : i64, left = 1 : i64
+// CHECK-COUNT-1: sea.ptr.dereferenceable
 // CHECK-NOT: sea.ptr.dereferenceable
 // GUARD: sea.program @room {
 // GUARD-NOT: sea.cond_br

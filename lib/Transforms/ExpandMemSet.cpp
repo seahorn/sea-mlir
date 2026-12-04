@@ -329,6 +329,9 @@ void ExpandMemSetPass::runOnOperation() {
       signalPassFailure();
     }
   });
+  // a shadow key step offsetIndex could not prove (shadow.key-step)
+  if (keyStepRefused(getOperation()))
+    signalPassFailure();
 }
 
 } // namespace

@@ -1,7 +1,11 @@
 // RUN: sea-run %s --program=outside --input=1=10 | FileCheck %s --check-prefix=OUT
 // RUN: sea-run %s --program=keys | FileCheck %s --check-prefix=KEYS
-// RUN: not sea-run %s --program=wrap 2>&1 | FileCheck %s --check-prefix=WRAP
+// RUN: sea-run %s --program=wrap 2>&1 | FileCheck %s --check-prefix=WRAP
 // RUN: sea-run %s --program=loop | FileCheck %s --check-prefix=LOOP
+// RUN: sea-run %s --program=print --input=1=0 | FileCheck %s --check-prefix=PRINT
+// RUN: sea-vc %s --program=print --lower --seam | FileCheck %s --check-prefix=PRINT
+// RUN: sea-run %s --program=weakprint --input=1=0 | FileCheck %s --check-prefix=PRINT
+// RUN: sea-vc %s --program=weakprint --lower --seam | FileCheck %s --check-prefix=PRINT
 // A shadow access (a memory started at `sea.mem.const ... shadow`) is no
 // program access (docs/design/ShadowMemories.md): no bounds, null or
 // liveness check. Keys are (object, offset), as for any abstract memory;
@@ -64,17 +68,25 @@ sea.program @keys {
   sea.halt
 }
 
-// A cell past offset 2^w - 1 of its object: not defined yet, the run stops.
-// WRAP: status: error
-// WRAP: message: a shadow access past offset 2^8 - 1 of its object
+// A cell past offset 2^w - 1 of its object: offsets do not wrap, the cell
+// (p, 256) is its own (the VC's pair keys hold it in their spare bit). The
+// two bytes written at offset 255 read back whole, and (p, 0) is untouched.
+// WRAP: status: halted
 sea.program @wrap {
   %c4 = sea.const 4 : i8
   %c255 = sea.const 255 : i8
   %z = sea.const 0 : i8
+  %v = sea.const 772 : i16
   %p = sea.alloca %c4 align 1 [0] : i8 -> !sea.ptr<8>
   %q = sea.ptr.add %p, %c255 : !sea.ptr<8>, i8
   %S0 = sea.mem.const %z shadow : !m8
-  %t = sea.load %S0[%q] : !m8 -> i16
+  %S1 = sea.store %S0[%q], %v inplace : !m8, i16
+  %t = sea.load %S1[%q] : !m8 -> i16
+  %u = sea.load %S1[%p] : !m8 -> i8
+  %e1 = sea.icmp eq, %t, %v : i16
+  %e2 = sea.icmp eq, %u, %z : i8
+  %ok = sea.and %e1, %e2 : i1
+  sea.assert %ok
   sea.halt
 }
 
@@ -100,6 +112,48 @@ sea.program @loop {
   %d = sea.icmp ult, %i1, %c3 : i64
   sea.cond_br %d, ^h(%i1, %S1 : i64, !m), ^e
 ^e:
+  sea.halt
+}
+
+// A print of a shadow memory reads its (object, offset) cells (sea-run), or
+// the pair-keyed cells of the lowered program (sea-vc's replay).
+// PRINT: print: tags[0] = 5
+// PRINT: print: tags[1] = 0
+sea.program @print {
+  %c8 = sea.const 8 : i64
+  %z = sea.const 0 : i8
+  %five = sea.const 5 : i8
+  %p = sea.alloca %c8 align 1 [0] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [1] : i64
+  %r = sea.icmp ult, %x, %c8 : i64
+  sea.assume %r
+  %q = sea.ptr.add %p, %x : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.store %S0[%q], %five inplace : !m, i8
+  sea.print.mem "tags" %S1[%p] : !m -> i8 {count = 2}
+  %t = sea.load %S1[%p] : !m -> i8
+  %ok = sea.icmp eq, %t, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// A weak print (names) of a shadow memory with pair keys in the lowered
+// program: the named address's object gives the key.
+sea.program @weakprint {
+  %c8 = sea.const 8 : i64
+  %z = sea.const 0 : i8
+  %five = sea.const 5 : i8
+  %p = sea.alloca %c8 align 1 [0] : i64 -> !sea.ptr<64> loc("p")
+  %x = sea.nondet "x" [1] : i64
+  %r = sea.icmp ult, %x, %c8 : i64
+  sea.assume %r
+  %q = sea.ptr.add %p, %x : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m loc("tags")
+  %S1 = sea.store %S0[%q], %five inplace : !m, i8 loc("tags")
+  sea.print.mem "tags" = "tags"["p"] : i8 {count = 2}
+  %t = sea.load %S1[%p] : !m -> i8
+  %ok = sea.icmp eq, %t, %z : i8
+  sea.assert %ok
   sea.halt
 }
 

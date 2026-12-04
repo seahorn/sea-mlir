@@ -360,6 +360,24 @@ public:
     if (!low)
       return unmapped(cellWidth, origin);
     auto memTy = cast<MemType>(low->getResult(0).getType());
+    // a shadow memory with pair keys (sea-lower-shadow): the cell (object,
+    // offset) is the key concat(object's base, (w + 1)-bit offset)
+    if (auto kt = dyn_cast<KeyType>(memTy.getIndex())) {
+      unsigned w = kt.getWidth(), kw = 2 * w + 1;
+      auto it = bases.find(object);
+      if (object.empty() || it == bases.end())
+        return unmapped(cellWidth, origin); // never accessed after lowering
+      llvm::APInt at = (it->second.zextOrTrunc(kw) << (w + 1)) |
+                       addr.zextOrTrunc(w + 1).zext(kw);
+      if (memTy.getCell().getWidth() != cellWidth) {
+        error =
+            "cell of memory site " + std::to_string(memSiteOf(siteOp)) + ": i" +
+            std::to_string(cellWidth) + " in the original program, i" +
+            std::to_string(memTy.getCell().getWidth()) + " in the lowered one";
+        return failure();
+      }
+      return inner.getCell(low, siteCtx, at, "", cellWidth, origin, error);
+    }
     auto idxTy = dyn_cast<AddrType>(memTy.getIndex());
     if (!idxTy) {
       error = "the lowered memory of site " +

@@ -531,6 +531,10 @@ by terms.
   (section 4). The ite push of a node whose ite has an unflagged leaf
   (pullIteNode) made the other form, so byte k of one address had two
   terms. Same value; F's promise is about b + O, without K.
+- `ptrindex.cancel-neg`: an unflagged node's index pairs (x, s) and
+  (0 - x, s) are both dropped (x * s - x * s = 0 mod 2^n; indices are n
+  bits, OpSem sign-extends narrower ones first). Off with
+  `--seam-cancel-neg=0`.
 
 **Eligibility: when a term carries a promise (S2).** A promise is
 read only from a term whose operator is PTR_INDEX_NUSW or PTR_INDEX_NUW

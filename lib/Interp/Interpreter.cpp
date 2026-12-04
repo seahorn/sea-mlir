@@ -891,8 +891,8 @@ private:
   /// The key of cell `k` from `idx` in a shadow memory: an abstract
   /// pointer's (object, offset) as key() makes it, without its checks (null,
   /// freed and out-of-object keys are keys; counted once per access in
-  /// RunResult::shadowOutside); a cell past offset 2^w - 1 stops the run
-  /// (its meaning is not decided yet).
+  /// RunResult::shadowOutside); offsets do not wrap (off + k in w + 1
+  /// bits), as the VC's pair keys (docs/design/ShadowMemories.md).
   FailureOr<APInt> shadowKey(Value idx, uint64_t k, std::string &error);
   /// The op whose shadow access was counted outside its object in this
   /// execution of it (reset per executed memory op).
@@ -1177,22 +1177,18 @@ FailureOr<APInt> Interpreter::shadowKey(Value idx, uint64_t k,
     return env.lookup(idx) + k;
   Ptr p = ptrs.lookup(idx);
   unsigned w = p.off.getBitWidth();
-  bool wrap = false;
-  APInt off = p.off.uadd_ov(APInt(w, k), wrap);
-  if (wrap) {
-    error = "a shadow access past offset 2^" + std::to_string(w) +
-            " - 1 of its object (its meaning is not decided yet; "
-            "docs/design/ShadowMemories.md)";
-    return failure();
-  }
+  // offsets do not wrap: off + k in w + 1 bits (k < 2^w: a range or the
+  // cells of one access), as the VC's pair key's spare bit holds it
+  APInt off = p.off.zext(w + 1) + APInt(w + 1, k);
   const Object &o = objects[p.obj];
   unsigned m = std::max(w, o.size.getBitWidth());
+  m = std::max(m, w + 1);
   bool outside = p.obj == 0 || !o.alive || off.zext(m).uge(o.size.zext(m));
   if (outside && memOp && shadowOutsideOp != memOp) {
     shadowOutsideOp = memOp;
     ++result.shadowOutside;
   }
-  return (APInt(w + 32, p.obj) << w) | off.zext(w + 32);
+  return (APInt(w + 33, p.obj) << (w + 1)) | off.zext(w + 33);
 }
 
 FailureOr<APInt> Interpreter::key(Value idx, uint64_t k, std::string &error,
@@ -2533,6 +2529,24 @@ RunResult Interpreter::run() {
         continue;
       }
 
+      // a shadow key of an abstract base: (object, offset), as the abstract
+      // shadow cells are keyed (shadowKey); a placed base is evalPureOp's
+      if (auto sk = dyn_cast<ShadowKeyOp>(op);
+          sk && isa<PtrType>(sk.getBase().getType())) {
+        unsigned w = sk.getResult().getType().getWidth();
+        unsigned obj = ptrs.lookup(sk.getBase()).obj;
+        // the object id fills the key's w base bits: more objects than
+        // 2^w have no key (an abstract run of a w-bit program)
+        if (w < 32 && obj >> w)
+          return finish(RunStatus::Error, &op,
+                        "sea.shadow.key: object " + std::to_string(obj) +
+                            " has no key in " + std::to_string(w) +
+                            " base bits");
+        APInt k(2 * w + 1, obj);
+        define(sk.getResult(),
+               (k << (w + 1)) | env.lookup(sk.getOffset()).zext(2 * w + 1));
+        continue;
+      }
       if (isa<AllocaOp, MallocOp, GlobalOp, FuncAddrOp, FreeOp, PtrAddOp,
               PtrIndexOp, PtrDiffOp, PtrCmpOp, PtrNullOp, PtrToIntOp,
               PtrFromIntOp, PtrBaseOp, PtrDereferenceableOp, PtrNondetOp>(op)) {
@@ -3035,6 +3049,18 @@ Interpreter::PeekedByte Interpreter::peekByte(Buffer &b, unsigned obj,
   if (b.cellWidth != 8 * b.units)
     return out;
   unsigned w = off.getBitWidth();
+  // a shadow memory's cells: (object, offset) keys with an offset of w + 1
+  // bits (shadowKey), any object, in bounds or not
+  if (b.abstract && b.shadow) {
+    APInt key = (APInt(w + 33, obj) << (w + 1)) | off.zext(w + 33);
+    bool dflt = false;
+    std::optional<CellValue> c = peekCell(b, key, dflt);
+    if (!c || c->ptr)
+      return out;
+    out.byte.value = c->bits.extractBitsAsZExtValue(8, 0);
+    out.byte.dflt = dflt;
+    return out;
+  }
   if (b.abstract) {
     const Object &o = objects[obj];
     if (obj == 0 || !o.alive || off.uge(o.size.zextOrTrunc(w)))
@@ -3153,9 +3179,28 @@ void Interpreter::execPrintMem(PrintMemOp op) {
     return "[0x" + llvm::toString(start, 16, false) + "..0x" +
            llvm::toString(start + len, 16, false) + "]";
   };
+  // a pair-keyed shadow memory (sea-lower-shadow) named by a weak print
+  // with an address: its cells are concat(object base, offset), the object
+  // from the address's provenance (docs/design/ShadowMemories.md)
+  APInt peekStart = start;
+  if (auto kt = dyn_cast<KeyType>(cast<MemType>(mem.getType()).getIndex());
+      kt && !isa<KeyType>(addr.getType())) {
+    if (!p || !objects[p->obj].base) {
+      emitLine(tag,
+               tag + " = <no object for a shadow key: the address has "
+                     "no provenance>",
+               {}, op, {{"error", out::jstr("shadow-key")}});
+      return;
+    }
+    unsigned kw = 2 * kt.getWidth() + 1;
+    APInt base = objects[p->obj].base->zextOrTrunc(w);
+    peekStart =
+        (base.zext(kw) << (kt.getWidth() + 1)) | (start - base).zext(kw);
+  }
+  unsigned pw = peekStart.getBitWidth();
   SmallVector<PeekedByte> bytes;
   for (uint64_t i = 0; i < count * elemBytes; ++i)
-    bytes.push_back(peekByte(buf, obj, start + APInt(w, i)));
+    bytes.push_back(peekByte(buf, obj, peekStart + APInt(pw, i)));
 
   if (op.getFmt() && *op.getFmt() == "hexdump") {
     SmallVector<DumpByte> dump;

@@ -1089,7 +1089,7 @@ Effects: `MemoryEffects::Effect{}`
 | Operand | Description |
 | :-----: | ----------- |
 | `mem` | memory |
-| `addr` | address or pointer |
+| `addr` | address or pointer or shadow key |
 
 #### Results:
 
@@ -1365,26 +1365,30 @@ shadow memory. Contract (docs/design/ShadowMemories.md):
 - Its accesses (load, store, memset, memmove, memhavoc, mem.fill) are no
   program accesses: `sea-run` checks no bounds, null or liveness of them
   (a key outside its object is a key; `interp.shadow-outside: <n>`
-  counts such accesses), and SeaM applies no premise rule (A-SEP,
-  A-NULL) to them (docs/design/SeaM-null.md, "Shadow memories").
-- Keys: on a pointer-indexed memory the pointer's (object, offset), as
-  for any abstract memory (`sea-run`); a cell past offset 2^w - 1 of
-  its object stops `sea-run` (not defined yet). On an address-indexed
-  memory the address.
-- The VC, for now, keys a pointer-indexed shadow memory by address
-  (after placement), so its answers rest on the named premise
-  A-SHADOW-ROOM: every access of such a memory lies in its object.
-  Exempt: a memory of the per-object form (every access a single-cell
-  load or store at a `sea.ptr.base`, as sea-lower-tracking's), whose
-  keys are the objects' own bases. The other accesses are counted
-  (`assume.a-shadow-room: accesses=<n>`; under `--seam` also in
-  `seam.premises`, each with its in-object condition), and
-  `sea-vc --check-inb` checks each of them, which discharges the
-  premise; an access out of its object makes the VC's answer rest on a
-  violated premise, which `--check-inb` reports. Planned: pair keys
-  that remove the premise (docs/design/ShadowMemories.md). Accesses of
-  an address-indexed or per-object shadow memory get no condition and
-  no check.
+  counts such accesses), the VC states no A-INB condition for them and
+  does not count them in `seam.premises`, `sea-vc --check-inb` puts no
+  check before them, and SeaM applies no premise rule (A-SEP, A-NULL)
+  to them (docs/design/SeaM-null.md, "Shadow memories").
+- Keys: on a pointer-indexed memory the pointer's (object, offset); the
+  cells of an access of k units from p are (object, offset(p) + j),
+  offsets not wrapping (a cell past offset 2^w - 1 is a cell of the same
+  object that no pointer reaches directly). On an address-indexed memory
+  the address, modulo 2^w.
+- The VC keys a pointer-indexed shadow memory the same way, with no
+  premise: sea-lower-shadow gives it pair keys (`sea.shadow.key`, the
+  object's base address above a (w + 1)-bit offset), unless every
+  access is a single-cell load or store at a `sea.ptr.base` (the
+  per-object form, sea-lower-tracking's: its keys are the objects'
+  own bases). A key through a pointer loaded from memory takes its
+  object from the fat-pointer metadata (ptr-meta-intact, reported when
+  the program can break it). Per-byte metadata of K objects in one
+  shadow memory costs what one memory per object costs
+  (shadow.key-apart, shadow.key-index), and a same-object read
+  compares offsets (shadow.key-in, shadow.key-eq).
+- Refused (sea-lower-shadow): a pair key that may come from
+  `sea.ptr.from_int` of a value other than 0 (`shadow.key-from-int`:
+  for integer keys use an address-indexed shadow memory), and tracking
+  of a pair-keyed memory (`shadow.tracked`).
 - Refused (sea-verify-shadow, and `sea-run` before a run): a memory value
   that may be a shadow memory on one path and a data memory on another
   (`shadow.mixed-chain`), a memmove between a shadow and a data memory
@@ -1395,13 +1399,6 @@ shadow memory. Contract (docs/design/ShadowMemories.md):
 For metadata over integer indices use an address-indexed shadow memory;
 for a cell wider than a byte at every address use the `keyed` layout
 with `shadow`. A `keyed` memory without `shadow` is a data memory.
-
-SeaM separates two shadow cells of different objects only when both keys
-are the objects' bases at offset 0 (shadow.distinct-base). A shadow
-memory that holds per-byte (base + offset) metadata of several objects
-is resolved against every write to every object, so the query grows
-quadratically in the number of objects: use one shadow memory per
-object.
 
 Not Pure: the result is an allocation (a new buffer of the in-place
 interpreter, the head of its own Mem-SSA chain). Two mem.const ops with
@@ -1479,7 +1476,7 @@ Interfaces: `InferTypeOpInterface`
 | Operand | Description |
 | :-----: | ----------- |
 | `mem` | memory |
-| `addr` | address or pointer |
+| `addr` | address or pointer or shadow key |
 
 #### Results:
 
@@ -1631,7 +1628,7 @@ Interfaces: `InferTypeOpInterface`, `Sea_NondetSiteOpInterface`
 | Operand | Description |
 | :-----: | ----------- |
 | `mem` | memory |
-| `addr` | address or pointer |
+| `addr` | address or pointer or shadow key |
 | `len` | signless integer |
 
 #### Results:
@@ -1679,9 +1676,9 @@ Interfaces: `InferTypeOpInterface`
 | Operand | Description |
 | :-----: | ----------- |
 | `mem` | memory |
-| `addr` | address or pointer |
+| `addr` | address or pointer or shadow key |
 | `src` | memory |
-| `srcAddr` | address or pointer |
+| `srcAddr` | address or pointer or shadow key |
 | `len` | signless integer |
 
 #### Results:
@@ -1724,7 +1721,7 @@ Interfaces: `InferTypeOpInterface`
 | Operand | Description |
 | :-----: | ----------- |
 | `mem` | memory |
-| `addr` | address or pointer |
+| `addr` | address or pointer or shadow key |
 | `value` | signless integer |
 | `len` | signless integer |
 
@@ -2340,14 +2337,14 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `base` | address or pointer |
+| `base` | address or pointer or shadow key |
 | `indices` | variadic of signless integer |
 
 #### Results:
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | address or pointer |
+| `result` | address or pointer or shadow key |
 
 
 
@@ -2675,6 +2672,53 @@ Effects: `MemoryEffects::Effect{}`
 
 
 
+### `sea.shadow.key` (::sea::ShadowKeyOp)
+
+_The key of a shadow cell: an object's base and an offset_
+
+Syntax:
+
+```
+operation ::= `sea.shadow.key` $base `,` $offset attr-dict `:` qualified(type($base)) `,` type($offset)
+              `->` qualified(type($result))
+```
+
+`base` is a pointer to the start of an object (or its address after
+placement), `offset` a (w + 1)-bit offset in it; the result is the key
+of that cell of a pair-form shadow memory (docs/design/
+ShadowMemories.md). Placed: concat(address of `base`, `offset`), 2w + 1
+bits. Abstract (the interpreter): (object of `base`) << (w + 1) |
+`offset`. Made by sea-lower-shadow from an access's pointer p as
+`sea.shadow.key (sea.ptr.base p), zext(sea.ptr.diff p, base)`, and by
+the passes that step through cells (offset + k). The key is not an
+address: it is never dereferenced or turned into a pointer, so it is no
+provenance escape in opaque pointer mode.
+
+```mlir
+%k = sea.shadow.key %b, %o : !sea.ptr<64>, i65 -> !sea.key<64>
+```
+
+Traits: `AlwaysSpeculatableImplTrait`
+
+Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `base` | address or pointer |
+| `offset` | signless integer |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | shadow key |
+
+
+
 ### `sea.shl` (::sea::ShlOp)
 
 _Bit-vector `bvshl`, optionally with no-wrap promises_
@@ -2914,7 +2958,7 @@ Interfaces: `InferTypeOpInterface`
 | Operand | Description |
 | :-----: | ----------- |
 | `mem` | memory |
-| `addr` | address or pointer |
+| `addr` | address or pointer or shadow key |
 | `value` | signless integer or address or pointer |
 
 #### Results:
@@ -3543,6 +3587,36 @@ only address operations accept it (no arithmetic on addresses).
 | :-------: | :-------: | ----------- |
 | width | `unsigned` |  |
 | unit | `unsigned` |  |
+
+### KeyType
+
+_A shadow-memory key: (object base, offset)_
+
+Syntax:
+
+```
+!sea.key<
+  unsigned   # width
+>
+```
+
+The key of a cell of a pointer-indexed shadow memory after
+sea-lower-shadow (docs/design/ShadowMemories.md): 2 * `width` + 1 bits,
+the object's base address (`width` bits) above an offset of `width` + 1
+bits. Made by `sea.shadow.key` only; it indexes a memory and is never
+an address or a pointer (no provenance, never dereferenced). Two keys
+with different bases are different, whatever their offsets: the spare
+offset bit holds the carry of an access past offset 2^width - 1.
+
+```mlir
+!sea.key<64>   // 129 bits
+```
+
+#### Parameters:
+
+| Parameter | C++ type | Description |
+| :-------: | :-------: | ----------- |
+| width | `unsigned` |  |
 
 ### MemType
 

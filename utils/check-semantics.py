@@ -41,6 +41,11 @@ by `sea.addr.to_int`. It has no folder (address-valued ops never fold:
 provenance; `sea.addr.cmp`, an i1, is in the identity check of --fold),
 so it is excluded from the fold check (maintainer-approved exception); the
 --sea-opt run also applies sea-lower-ptr-index, so its lowering is checked.
+`sea.shadow.key` (docs/design/ShadowMemories.md) is checked on address
+bases of widths 1..64, made by `sea.addr.from_int` (its abstract form keys
+an object id, the interpreter's own); no folder (a key is no integer
+constant), so it is excluded from the fold check, and the VC encodes it
+over the base's ADDR (no Expr case).
 Control ops compute no value and are not checked here: sea.br,
 sea.cond_br, sea.box.all, and sea.loop with sea.loop.next / sea.loop.exit
 (docs/design/PureLoops.md), whose oracle is the differential test against
@@ -385,6 +390,22 @@ def build_cases(rng, nrandom):
                     None,
                 )
             )
+    # sea.shadow.key (docs/design/ShadowMemories.md): a placed base address
+    # above a (w + 1)-bit offset; the base is made by sea.addr.from_int on
+    # the op's line (see emit_case), the key traced as its 2w + 1 bits
+    for w in range(1, 65):
+        a = rng.choice(edge_values(w) + [rng.getrandbits(w)])
+        o = rng.choice(edge_values(w + 1) + [rng.getrandbits(w + 1)])
+        cases.append(
+            (
+                "sea.shadow.key",
+                w,
+                [(a, w), (o, w + 1)],
+                f"{{0}}, {{1}} : !sea.addr<{w}>, i{w + 1} -> !sea.key<{w}>",
+                f"(concat {bv(a, w)} {bv(o, w + 1)})",
+                None,
+            )
+        )
     # sea.addr.from_bits / to_bits (docs/design/PtrSort.md D2): a pointer's
     # own bits reassembled / split; checked as the pair, to_bits(from_bits
     # x) = x (the case's line has both ops, see emit_case)
@@ -404,7 +425,7 @@ def build_cases(rng, nrandom):
 
 
 # ops without a folder by design (address arithmetic keeps provenance)
-NO_FOLD = {"sea.ptr.index", "sea.addr.from_bits"}
+NO_FOLD = {"sea.ptr.index", "sea.addr.from_bits", "sea.shadow.key"}
 
 
 def emit_case(f, i, case):
@@ -424,6 +445,11 @@ def emit_case(f, i, case):
             f"%r{i} = sea.addr.to_bits %r{i}_a : !sea.addr<{w}> to i{w}\n"
         )
         return lines + 1
+    if name == "sea.shadow.key":
+        f.write(f"  %v{i}_a = sea.addr.from_int {names[0]} : i{w} to !sea.addr<{w}>\n")
+        names[0] = f"%v{i}_a"
+        f.write(f"  %r{i} = {name} {template.format(*names)}\n")
+        return lines + 2
     if name == "sea.ptr.index":
         f.write(f"  %v{i}_a = sea.addr.from_int {names[0]} : i{w} to !sea.addr<{w}>\n")
         lines += 1
@@ -441,6 +467,8 @@ def result_width(case):
     """Width of a case's result: i1 for predicates, the written result type
     for casts, concat and extract, else the operand width."""
     name, w, _, template = case[:4]
+    if name == "sea.shadow.key":
+        return 2 * w + 1
     if name in ("sea.icmp", "sea.nego") or re.fullmatch(r"sea\.\w+o", name):
         return 1
     m = re.search(r"(?:to|->) i(\d+)$", template)

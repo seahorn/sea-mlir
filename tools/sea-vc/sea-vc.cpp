@@ -14,7 +14,6 @@
 #include "MemWatch.h"
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaOps.h"
-#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
 #include "sea/Expr/AckCellsPlan.hh"
 #include "sea/Expr/AckRelax.hh"
@@ -228,7 +227,8 @@ static cl::opt<bool>
                    "parsing), sea-verify-shadow (the shadow-memory "
                    "refusals), sea-apply-tracking, sccp, "
                    "sea-scalarize-structs; for "
-                   "abstract pointers sea-drop-fresh-memhavoc, "
+                   "abstract pointers sea-lower-shadow (pair keys of "
+                   "shadow memories), sea-drop-fresh-memhavoc, "
                    "sea-lower-tracking, sea-lower-fat-pointers, "
                    "sea-place-static; sea-widen-memory (--widen-memory=k); "
                    "sea-expand-memset (not with --seam); sea-merge-asserts, "
@@ -1289,6 +1289,31 @@ static cl::opt<bool> seamRowExpand(
              "--seam-row-expand=0 keeps such a select for the solver (smaller "
              "queries when most compares stay unknown; ARM, --seam-arm, "
              "decides some)"),
+    cl::init(true));
+
+static cl::opt<bool> seamCancelNeg(
+    "seam-cancel-neg",
+    cl::desc("With --seam: x + (0 - x) cancels in a sum and in a pointer "
+             "node's index pairs (add.cancel-neg, ptrindex.cancel-neg; "
+             "exact). Default on; =0 for comparison"),
+    cl::init(true));
+
+static cl::opt<bool> seamShadowKeyIn(
+    "seam-shadow-key-in",
+    cl::desc("With --seam: a read of a shadow memory with pair keys at its "
+             "own object's key compares offsets, not whole keys "
+             "(shadow.key-in for a range, shadow.key-eq for a store; "
+             "exact; docs/design/ShadowMemories.md). Default on; =0 for "
+             "comparison"),
+    cl::init(true));
+
+static cl::opt<bool> seamShadowIndex(
+    "seam-shadow-index",
+    cl::desc("With --seam: a read of a shadow memory with pair keys "
+             "continues past the writes of other objects at once, by a "
+             "per-base index of the write chain (shadow.key-index; uses "
+             "LAYOUT; docs/design/ShadowMemories.md). Default on; =0 for "
+             "comparison"),
     cl::init(true));
 
 static cl::opt<bool> seamRowGroup(
@@ -3127,16 +3152,23 @@ TYPICAL:
                                  #   alternative of a mixed pointer is only
                                  #   false in its condition.
                                  #   Shadow memories (sea.mem.const ...
-                                 #   shadow: sea-lower-tracking) are read
-                                 #   by object identity, never by a premise:
-                                 #   their accesses are not counted in
-                                 #   seam.premises (seam.rule.shadow.access),
-                                 #   except accesses that rest on
-                                 #   A-SHADOW-ROOM (assume.a-shadow-room),
-                                 #   which are counted,
-                                 #   two different bases at offset 0 are
-                                 #   different cells (shadow.distinct-base,
-                                 #   premise LAYOUT: the obj.k = <address>
+                                 #   shadow) are read by object identity,
+                                 #   never by a premise: their accesses are
+                                 #   not counted in seam.premises
+                                 #   (seam.rule.shadow.access). Two
+                                 #   different bases at offset 0 are
+                                 #   different cells (shadow.distinct-base);
+                                 #   a pointer-indexed one not of the
+                                 #   per-object form has pair keys
+                                 #   (sea-lower-shadow), two objects' keys
+                                 #   never meet (shadow.key-apart), and a
+                                 #   read skips the other objects' writes
+                                 #   at once (shadow.key-index;
+                                 #   --seam-shadow-index=0 off); a read at
+                                 #   its own object's key compares
+                                 #   offsets (shadow.key-in / key-eq;
+                                 #   --seam-shadow-key-in=0 off). All use
+                                 #   LAYOUT (the obj.k = <address>
                                  #   equations; not an assumption)
                                  #   The premises are assumed and reported
                                  #   (`assume.a-sep: seam=<n>` ...: the
@@ -4341,7 +4373,7 @@ OUTPUT (stdout, `key: value` lines):
   check-inb.parts: total= unsat= sat= unknown= other= skipped= premise=
                   median-time= max-time= solve-time= time=
   check-inb.part-diags: none | <kind>=<parts> ...
-  check-inb.discharges: a-inb a-sep a-null [a-nowrap] [a-shadow-room] | none
+  check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none
                   under=<name>,... | none   (the premises an unsat
                                   discharges; under= the assumptions the
                                   result rests on; docs/design/CheckInb.md)
@@ -4684,13 +4716,6 @@ OUTPUT (stdout, `key: value` lines):
                                   its object), m pairs of them compared at
                                   k bits; a bounds check of the program
                                   discharges it)
-  assume.a-shadow-room: accesses=<n>   (n > 0: n accesses of pointer-indexed
-                                  shadow memories not of the per-object
-                                  form: the VC keys them by address, right
-                                  only if each stays in its object; any
-                                  encoding; under --seam also in
-                                  seam.premises; --check-inb checks and
-                                  discharges them)
   assume.memset-bound: count=<n> bound=<K>   (n > 0: --lower without --seam
                                   expanded n symbolic-length memsets /
                                   memmoves with assume(len <= K), counted
@@ -6610,7 +6635,8 @@ int main(int argc, char **argv) {
     program = p;
   }
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
-       !seamRowGroup || seamCheckInbPremise || !seamLayout || !seamArm ||
+       !seamRowGroup || !seamShadowIndex || !seamCancelNeg ||
+       !seamShadowKeyIn || seamCheckInbPremise || !seamLayout || !seamArm ||
        !seamPruneSize0 || seamWide || seamWideIteOpen || !seamLeafSplit ||
        seamLeafSplitPartial || seamPullIndex ||
        seamOffsetLeaves.getNumOccurrences() || seamResolveIteNodes ||
@@ -6618,7 +6644,8 @@ int main(int argc, char **argv) {
        ptrCompanion != CompanionMode::Off || !seamStoreMap || !seamSimplify) &&
       !seam)
     return fail("--seam-premises, --seam-out-of-object, --seam-row-expand, "
-                "--seam-row-group, "
+                "--seam-row-group, --seam-shadow-index, --seam-cancel-neg, "
+                "--seam-shadow-key-in, "
                 "--seam-check-inb-premise, --seam-layout, --seam-prune-size0, "
                 "--seam-wide, --seam-wide-ite-open, --seam-leaf-split, "
                 "--seam-leaf-split-partial, --seam-offset-leaves, "
@@ -7413,12 +7440,6 @@ int main(int argc, char **argv) {
   uint64_t dropFreshInb = 0;
   if (auto n = program->getAttrOfType<IntegerAttr>(sea::kDropFreshInbAttr))
     dropFreshInb = n.getInt();
-  // A-SHADOW-ROOM: the shadow accesses whose address keys rest on staying
-  // in their objects (sea-verify-shadow counts them; docs/design/
-  // ShadowMemories.md), in every encoding
-  uint64_t shadowRoom = 0;
-  if (auto n = program->getAttrOfType<IntegerAttr>(sea::kShadowRoomCountAttr))
-    shadowRoom = n.getInt();
   // the bounded expansions of symbolic memset / memmove lengths
   // (sea-expand-memset, without --seam): assume(n <= K), an
   // under-approximation the result rests on (assume.memset-bound), counted
@@ -7858,14 +7879,7 @@ int main(int argc, char **argv) {
             ", not at the failing assertion " + locText(lowLoc) +
             ": the lowering changed what the program does (a bug in a pass, "
             "or a program whose behavior depends on where placement puts "
-            "its objects, such as a pointer compare across objects" +
-            (shadowRoom
-                 ? "; or a shadow access out of its object: the VC "
-                   "rests on A-SHADOW-ROOM (assume.a-shadow-room: "
-                   "accesses=" +
-                       llvm::Twine(shadowRoom) + "), which --check-inb checks"
-                 : llvm::Twine("")) +
-            ")");
+            "its objects, such as a pointer compare across objects)");
     return 6;
   };
   CompanionMode companionMode = ptrCompanion;
@@ -7891,6 +7905,9 @@ int main(int argc, char **argv) {
     seamOpts.assumePremises = inb;
     seamOpts.expandUnknownRow = seamRowExpand;
     seamOpts.groupSameValueRow = seamRowGroup;
+    seamOpts.shadowIndex = seamShadowIndex;
+    seamOpts.cancelNeg = seamCancelNeg;
+    seamOpts.shadowKeyIn = seamShadowKeyIn;
     seamOpts.checkInbPremise = seamCheckInbPremise;
     // own reads with their loads' execution conditions: also for the
     // stride rule's model check (AckermannModel::strideBroken)
@@ -9778,8 +9795,6 @@ int main(int argc, char **argv) {
       // object's cells
       if (dropFreshInb)
         vcAssumes.site(Name::ASep, "drop-fresh-memhavoc", dropFreshInb);
-      if (shadowRoom)
-        vcAssumes.site(Name::AShadowRoom, "accesses", shadowRoom);
       // placement makes null address 0 (the segment "null"): every VC of a
       // lowered program identifies null with address 0 (a fact of the
       // target: no check discharges it)

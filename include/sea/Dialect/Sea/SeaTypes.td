@@ -49,6 +49,26 @@ def Sea_PtrType : Sea_Type<"Ptr", "ptr"> {
   let genVerifyDecl = 1;
 }
 
+def Sea_KeyType : Sea_Type<"Key", "key"> {
+  let summary = "A shadow-memory key: (object base, offset)";
+  let description = [{
+    The key of a cell of a pointer-indexed shadow memory after
+    sea-lower-shadow (docs/design/ShadowMemories.md): 2 * `width` + 1 bits,
+    the object's base address (`width` bits) above an offset of `width` + 1
+    bits. Made by `sea.shadow.key` only; it indexes a memory and is never
+    an address or a pointer (no provenance, never dereferenced). Two keys
+    with different bases are different, whatever their offsets: the spare
+    offset bit holds the carry of an access past offset 2^width - 1.
+
+    ```mlir
+    !sea.key<64>   // 129 bits
+    ```
+  }];
+  let parameters = (ins "unsigned":$width);
+  let assemblyFormat = "`<` $width `>`";
+  let genVerifyDecl = 1;
+}
+
 def Sea_MemLayout : I32EnumAttr<"MemLayout", "memory cell layout", [
     I32EnumAttrCase<"exact", 0>,
     I32EnumAttrCase<"aligned", 1>,

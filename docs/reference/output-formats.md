@@ -102,7 +102,6 @@ The main lines of `sea-vc`:
 | `seam.ptrint-unstored: <where> addr= [obj=] bits=` | `--ptr-companion=check`, `sat`: a split pointer load from a cell no pointer was stored to |
 | `seam.ptrint-replay: loads= holds= violated= unstored=` | `--ptr-companion=check`, `sat`: the split pointer loads of the replay; the `sat` is confirmed if one fails |
 | `assume.a-sep: drop-fresh-memhavoc=<n>` | `--lower` of an abstract program dropped n memhavocs of fresh objects whose no-op rests on A-SEP: a run that executes the memhavoc may also access (read or write, through any pointer, in any order) the memory as it was before it, or the memhavoc's range is not provably in its object (also without `--seam` and with `--seam-premises=0`; the latter also warns `drop-fresh-memhavoc.range`, since the static out-of-object report does not see a dropped memhavoc); a separate memory-safety check discharges it |
-| `assume.a-shadow-room: accesses=<n>` | the n accesses of pointer-indexed shadow memories (`sea.mem.const ... shadow`) not of the per-object form (single-cell loads and stores at `sea.ptr.base`): the VC keys such a memory by address, which agrees with the contract's (object, offset) keys only if each access stays in its object (A-SHADOW-ROOM); any encoding, under `--seam` also counted in `seam.premises`; `--check-inb` checks each and lists `a-shadow-room` in `check-inb.discharges` |
 | `assume.addr0-is-null: vc null-uses=<n>` | `--lower`: placement puts the null object at address 0, so the VC identifies null with address 0 (n: uses of its segment); a fact about the target, not discharged |
 | `assume.memhavoc-null-noop: vc sites=<n>` | `--lower`: memhavocs whose pointer may be null, guarded so that the VC runs them only when it is not, or of a fresh object or null and dropped (`sea-drop-fresh-memhavoc`); both rest on `--memhavoc-null=noop` (under `=error` neither happens) |
 | `assume.ptrint-provenance: select=<n> mask=<n>` | `--ptr-int-idiom`: pointer selects written through integers that `sea-ptr-int-idiom` made pointer selects, by form; each result has the object of the pointer that went through the integer, which rests on the assumption that the round trip keeps it ([the pointer sort](../design/PtrSort.md#removing-the-ptr-int-idiom)); not discharged |
@@ -393,7 +392,7 @@ premise.failed: <name> size=<n> room=<r> at=<loc> part=<i>   (a part that failed
 check-inb.parts: total=<n> unsat=<n> sat=<n> unknown=<n> other=<n> skipped=<n> premise=<n> median-time=<s> max-time=<s> solve-time=<s> time=<s>
 check-inb.part-diags: none | <kind>=<parts> ...
 [unroll-cuts.<line> ... / unroll-bound-reached: ... / unroll-cuts: ...]   (--unroll-check-cuts, after an unsat of every part)
-check-inb.discharges: a-inb a-sep a-null [a-nowrap] [a-shadow-room] | none under=<name>,... | none
+check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none under=<name>,... | none
 ```
 
 One `check-inb.part` line per part, as it ends. `a-nowrap` is listed only

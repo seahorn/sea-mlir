@@ -297,6 +297,10 @@ std::unique_ptr<mlir::Pass> createApplyTrackingPass();
 /// sea/Dialect/Sea/ShadowMemory.h); the program is not changed.
 std::unique_ptr<mlir::Pass> createVerifyShadowPass();
 
+/// sea-lower-shadow: pair keys (sea.shadow.key) for the pointer-indexed
+/// shadow memories not of the per-object form.
+std::unique_ptr<mlir::Pass> createLowerShadowPass();
+
 /// sea-lower-tracking: modification tracking -> shadow memory chains keyed
 /// by object base.
 std::unique_ptr<mlir::Pass> createLowerTrackingPass();

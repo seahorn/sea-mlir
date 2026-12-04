@@ -62,11 +62,9 @@
 //
 // An access of a shadow memory (a chain started at `sea.mem.const ...
 // shadow`, docs/design/ShadowMemories.md) gets no check: it is no program
-// access, and the VC states no A-INB condition for it; except an access
-// whose VC address key rests on A-SHADOW-ROOM (shadowRoomAccesses: a
-// pointer-indexed shadow memory not of the per-object form), which is
-// checked like a data access, so that the job discharges the premise. A
-// memmove is checked per side.
+// access, and the VC states no A-INB condition for it (its keys are the
+// objects' bases or pair keys, sea-lower-shadow). A memmove is checked per
+// side.
 //
 // Run on the abstract program (pointers still know their objects), before
 // sea-lower-fat-pointers, which lowers the checks to the offset and size
@@ -85,9 +83,7 @@
 //     zero-length (constant length 0: no check), and null-noop (when not
 //     0: the memhavoc checks, of a pointer that may be null, that pass
 //     for the null pointer itself under memhavoc-null-noop; the job's
-//     result rests on that decision), and shadow-room (when not 0: the
-//     shadow accesses checked because their VC address keys rest on
-//     A-SHADOW-ROOM; the job's unsat discharges it).
+//     result rests on that decision).
 //
 //===----------------------------------------------------------------------===//
 
@@ -96,8 +92,6 @@
 #include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
-
-#include "llvm/ADT/DenseSet.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/Pass/Pass.h"
@@ -320,14 +314,8 @@ void CheckInbPass::runOnOperation() {
   // no check. Only a memory whose class is a shadow chain; a class that may
   // be either (shadow.mixed-chain, refused by the lowering) is checked
   MemoryRoles roles(program.getOperation());
-  // ... unless its address keys rest on A-SHADOW-ROOM (shadowRoomAccesses):
-  // then it is checked like a data access, which discharges that premise
-  llvm::DenseSet<std::pair<Operation *, Value>> room;
-  for (const ShadowRoomAccess &a :
-       shadowRoomAccesses(program.getOperation(), roles))
-    room.insert({a.op, a.addr});
-  auto skip = [&](Operation *op, Value mem, Value addr) {
-    return roles.isShadow(mem) && !room.contains({op, addr});
+  auto skip = [&](Operation *, Value mem, Value) {
+    return roles.isShadow(mem);
   };
   for (Block &block : program.getBody()) {
     for (Operation &opRef : llvm::make_early_inc_range(block)) {
@@ -360,9 +348,7 @@ void CheckInbPass::runOnOperation() {
             false);
       } else if (auto mh = dyn_cast<MemHavocOp>(op)) {
         auto [l, c] = lenOf(mh.getLen());
-        // a shadow memhavoc of null is no no-op (null is a key there)
-        check(op, mh.getAddr(), l, c,
-              memhavocNullNoop && !roles.isShadow(mh.getMem()));
+        check(op, mh.getAddr(), l, c, memhavocNullNoop);
       }
     }
   }
@@ -387,17 +373,6 @@ void CheckInbPass::runOnOperation() {
                        b.getNamedAttr("static", i64(discharged)),
                        b.getNamedAttr("zero-length", i64(zeroLength)),
                    }));
-  // the shadow accesses whose address keys rest on A-SHADOW-ROOM, all
-  // checked above: the job lists a-shadow-room among its discharges
-  if (!room.empty())
-    program->setAttr(
-        kCheckInbStatsAttr, DictionaryAttr::get(ctx, [&] {
-          SmallVector<NamedAttribute> a(
-              program->getAttrOfType<DictionaryAttr>(kCheckInbStatsAttr)
-                  .getValue());
-          a.push_back(b.getNamedAttr("shadow-room", i64(room.size())));
-          return a;
-        }()));
   if (nullNoopChecks)
     program->setAttr(
         kCheckInbStatsAttr, DictionaryAttr::get(ctx, [&] {

@@ -139,10 +139,17 @@ rules in docs/agents/rules.md, "IR handles").
   (tracking_on/off markers -> `tracked` updates; first in the lowering after sea-lower-seaimp),
   `sea-verify-shadow` (the shadow-memory refusals, `shadow.mixed-chain` /
   `memmove-mixed` / `pointer-cell`, `sea::verifyShadowMemories`, also run by
-  the interpreter before a run; marks the shadow memories whose VC address
-  keys rest on A-SHADOW-ROOM, `assume.a-shadow-room`, checked by
-  `--check-inb`; first in the lowering after sea-lower-seaimp;
-  `include/sea/Dialect/Sea/ShadowMemory.h`, docs/design/ShadowMemories.md),
+  the interpreter before a run; first in the lowering after
+  sea-lower-seaimp; `include/sea/Dialect/Sea/ShadowMemory.h`,
+  docs/design/ShadowMemories.md), `sea-lower-shadow` (pair keys,
+  `sea.shadow.key` of `!sea.key<w>` = concat(base, (w + 1)-bit offset),
+  for every pointer-indexed shadow memory not of the per-object form
+  (single-cell loads / stores at sea.ptr.base, which it marks
+  `sea.shadow_per_object`, as sea-lower-tracking does its roots);
+  sea-place-static refuses an unmarked pointer-indexed shadow memory,
+  `place.shadow-unlowered`; first in the lowering of abstract programs;
+  SeaM rules `shadow.key-apart` / `shadow.key-index` / `shadow.key-in` /
+  `shadow.key-eq`),
   `sea-lower-tracking` (tracking -> a shadow memory chain per tracked
   memory, keyed by sea.ptr.base, starting as sea.mem.const 0 shadow:
   read by object identity in the VC, never by a pointer premise),
@@ -356,7 +363,7 @@ rules in docs/agents/rules.md, "IR handles").
   roundtrip and interpreter tests in the same change (not seaimp ops: they
   mean their lowering, docs/design/SeaImp.md). A pure value op gets
   a folder through `evalPureOp` (`foldByEval`, SeaOps.cpp), never its own
-  arithmetic; an op with nsw / nuw folds only constants that keep its promise (`brokenWrapPromise`) and identities that never wrap. Identity folders (`x & 0`, `icmp eq x, x`, `(x ^ k) ^ k`, `addr.cmp` of one address or two constant ones) take their value from `evalPureOp` with the free operand set to 0, or return the operand; each is proved with z3 and checked by `check-semantics.py --fold`. `sea.segment` is in `evalPureOp` but has no folder on purpose (sccp would erase the object it names), and it is not in `check-semantics.py`: that oracle folds every case to a constant and checks bit-vector arithmetic against z3, while a segment's value is its `base` attribute (checked by `test/Interp/ptr/segment.mlir` and `test/VC/segment-replay.mlir`).
+  arithmetic; an op with nsw / nuw folds only constants that keep its promise (`brokenWrapPromise`) and identities that never wrap. Identity folders (`x & 0`, `icmp eq x, x`, `(x ^ k) ^ k`, `addr.cmp` of one address or two constant ones) take their value from `evalPureOp` with the free operand set to 0, or return the operand; each is proved with z3 and checked by `check-semantics.py --fold`. `sea.segment` is in `evalPureOp` but has no folder on purpose (sccp would erase the object it names), and it is not in `check-semantics.py`: that oracle folds every case to a constant and checks bit-vector arithmetic against z3, while a segment's value is its `base` attribute (checked by `test/Interp/ptr/segment.mlir` and `test/VC/segment-replay.mlir`). `sea.shadow.key` has no folder either (a key is no integer constant, so sea.const cannot hold one): it is in check-semantics.py's NO_FOLD, and its placed form (a `sea.addr.from_int` base above the offset) is checked at widths 1..64.
 - Tag conjectures in comments and notes as hypotheses; cite SeaHorn
   source (file:line, commit) when porting behavior from it.
 - Tool output is line-oriented `key: value` text so agents can parse it.

@@ -74,38 +74,52 @@
 - Shadow memories (`sea.mem.const ... shadow`) are a supported memory for
   application metadata, with one contract (`sea.mem.const` in the dialect
   reference; docs/design/ShadowMemories.md): their values may be asserted
-  on, and their accesses are no program accesses (no memory-safety check
-  in `sea-run`, no premise rule in SeaM). The VC still keys a
-  pointer-indexed shadow memory by address, so its answers rest on the new
-  named premise A-SHADOW-ROOM (every access of such a memory in its
-  object; exempt: the per-object form, single-cell loads and stores at
-  `sea.ptr.base`): `assume.a-shadow-room: accesses=<n>`, under `--seam`
-  also counted in `seam.premises`, and `sea-vc --check-inb` checks each
-  such access (and lists `a-shadow-room` among its discharges). Other
-  shadow accesses (address-indexed, per-object form) get no A-INB
-  condition, no count and no `--check-inb` check; under `--seam` this now
-  holds for memset, memmove, memhavoc and fill too, and a keyed shadow
-  range no longer warns `vc.seam-companion-unmirrored`.
-  `sea-guard-null-memhavoc` and `sea-drop-fresh-memhavoc` leave a shadow
-  memhavoc alone (before, a shadow memhavoc of null was dropped as a
-  fresh-object havoc). A data memory whose start term equals a shadow one
+  on, their accesses are no program accesses (no memory-safety check in
+  `sea-run`, no A-INB condition or `seam.premises` count in the VC, no
+  `sea-vc --check-inb` check, no premise rule in SeaM; under `--seam` this
+  now holds for memset, memmove, memhavoc and fill too, and a keyed shadow
+  range no longer warns `vc.seam-companion-unmirrored`), and a
+  pointer-indexed one is keyed by (object, offset) in the interpreter and
+  the VC alike, offsets not wrapping. New: the index type `!sea.key<w>`
+  and the op `sea.shadow.key` (2w + 1 bits: an object's base address
+  above a (w + 1)-bit offset), the pass `sea-lower-shadow` (first in the
+  lowering of abstract programs: pair keys for every pointer-indexed
+  shadow memory not of the per-object form, single-cell loads and stores
+  at `sea.ptr.base`; refusals `shadow.key-from-int`, `shadow.tracked`),
+  and the SeaM rules `shadow.key-apart` (two objects' pair keys never
+  meet; LAYOUT) and `shadow.key-index` (a read skips the other objects'
+  writes at once; `--seam-shadow-index`, default on): per-byte metadata of
+  K objects in one shadow memory costs what one memory per object costs,
+  linear in K (it was quadratic), and within 2% of the same program on a
+  plain memory under A-SEP: `shadow.key-in` and `shadow.key-eq` compare a
+  same-object read at its offsets (`--seam-shadow-key-in`, default on), and
+  the general rewrites `add.cancel-neg` / `ptrindex.cancel-neg` cancel
+  x + (0 - x) in sums and pointer nodes (`--seam-cancel-neg`, default on;
+  any VC with the pattern can change). A weak `print.mem` of a pair-keyed
+  memory prints the pair-keyed cells in sea-vc's replay. `sea-place-static` refuses a
+  pointer-indexed shadow memory `sea-lower-shadow` did not mark of the
+  per-object form (`place.shadow-unlowered`). `sea-guard-null-memhavoc`
+  and `sea-drop-fresh-memhavoc` leave a shadow memhavoc alone (before, a
+  shadow memhavoc of null was dropped as a fresh-object havoc). A data
+  memory whose start term equals a shadow one
   (`vc.seam-shadow-shared-start`) keeps its A-INB accounting (before, its
   loads and stores were not counted). New refusals, in `sea-vc`'s
   lowering (`sea-verify-shadow`) and in `sea-run`: `shadow.mixed-chain`,
   `shadow.memmove-mixed`, `shadow.pointer-cell`; sea-summarize-loops
   refuses a loop whose state holds a shadow memory
   (`summarize.shadow-state`). The `vc.seam-companion-unmirrored` warning
-  now says what to do.
+  now says what to do. The `check-inb` manifest's `discharge` object has
+  `shadow_room` (always 0).
 
 ### Interpreter (`sea-run`)
 - Shadow-memory accesses are no longer bounds-, null- or
   liveness-checked: a key outside its object is a key (counted:
-  `interp.shadow-outside: <n>` after `steps:` when n > 0), and a shadow
-  memhavoc of null is not the `--memhavoc-null` no-op. This also holds for
-  a program lowered by `sea-lower-tracking` and run by `sea-run`: its
-  shadow loads at `sea.ptr.base` of null or of a freed object no longer
-  stop the run. A shadow cell past offset 2^w - 1 of its object stops the
-  run (not defined yet).
+  `interp.shadow-outside: <n>` after `steps:` when n > 0), offsets of a
+  pointer-indexed shadow memory do not wrap (a cell past offset 2^w - 1 is
+  its own), and a shadow memhavoc of null is not the `--memhavoc-null`
+  no-op. This also holds for a program lowered by `sea-lower-tracking`
+  and run by `sea-run`: its shadow loads at `sea.ptr.base` of null or of a
+  freed object no longer stop the run.
 - `sea-run` prints `assert-ctx: [i,j]` for an `assert-failed` run inside a
   loop (CFG loop or `sea.loop`): the iteration context of the failing
   assert, as `ctx=` of a nondet read (jsonl `assert_ctx`); it survives

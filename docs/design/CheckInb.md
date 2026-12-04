@@ -237,7 +237,7 @@ ignores fields it does not know and checks `format` and `version`.
 | `args` | the job's command line, without the binary |
 | `counters` | `{checks, static, left, zero_length}`, as on the `check-inb:` line, and `{folded, parts, trivial}`, as on `check-inb.split:` |
 | `parts` | one object per part that needs a solver, in order (a trivial part, whose assert folded to true, is counted, not listed) |
-| `discharge` | the job-level inputs of `check-inb.discharges` (below): `pointer_width`; `largest_object` (decimal string, units: the largest placed object, null aside); `nowrap_implied` (`largest_object` < 2^(pointer_width-1)); `null_noop` (checks that pass for memhavoc(null), plus memhavocs the lowering guarded or dropped for it); `shadow_room` (the shadow accesses checked because their VC address keys rest on A-SHADOW-ROOM, docs/design/ShadowMemories.md); `under` (the job's own contributions to `under=`, sorted: `addr0-is-null`, `memhavoc-null-noop` when `null_noop` > 0, `ptrint-provenance` when `--ptr-int-idiom` rewrote any idiom, `symbolic-size-bound`, `ptr-meta-intact` when a check or the program's own query read a loaded pointer's metadata without the address check, `ptr-int-copy-inb` when a check compared the address and the program has an integer load from a pointer-holding memory and an integer write into one or a pointer store or memmove that may cover part of a stored pointer, the job's `*-assume` warning kinds) |
+| `discharge` | the job-level inputs of `check-inb.discharges` (below): `pointer_width`; `largest_object` (decimal string, units: the largest placed object, null aside); `nowrap_implied` (`largest_object` < 2^(pointer_width-1)); `null_noop` (checks that pass for memhavoc(null), plus memhavocs the lowering guarded or dropped for it); `shadow_room` (0: the shadow accesses an interim premise once checked, before pair keys, docs/design/ShadowMemories.md); `under` (the job's own contributions to `under=`, sorted: `addr0-is-null`, `memhavoc-null-noop` when `null_noop` > 0, `ptrint-provenance` when `--ptr-int-idiom` rewrote any idiom, `symbolic-size-bound`, `ptr-meta-intact` when a check or the program's own query read a loaded pointer's metadata without the address check, `ptr-int-copy-inb` when a check compared the address and the program has an integer load from a pointer-holding memory and an integer write into one or a pointer store or memmove that may cover part of a stored pointer, the job's `*-assume` warning kinds) |
 
 Each part:
 
@@ -263,9 +263,9 @@ the parts' outputs:
   with status 0 (no part listed: vacuously), `a-inb a-sep a-null`, plus
   ` a-nowrap` when
   `discharge.nowrap_implied`, then ` a-shadow-room` when
-  `discharge.shadow_room` (the shadow accesses sea-check-inb checked for
-  A-SHADOW-ROOM, docs/design/ShadowMemories.md) is above 0; otherwise
-  `none`;
+  `discharge.shadow_room` is above 0 (an interim premise before pair
+  keys; since then always 0, kept because manifest fields are only
+  added); otherwise `none`;
 - under: the union of `discharge.under`; over the parts, the names
   `<n>` of their `assume.<n>` stat records in effect (some field other
   than `kind`, `key`, `text` is a nonzero number or a nonempty string
@@ -291,13 +291,9 @@ sea.assert %ok {sea.inb_check = <id>}
 
 An access of a shadow memory (a chain started at `sea.mem.const ...
 shadow`; docs/design/ShadowMemories.md) gets no check: it is no program
-access, and the VC states no A-INB condition for it. Except while the VC
-keys a pointer-indexed shadow memory by address: an access of such a
-memory not of the per-object form (`shadowRoomAccesses`) rests on
-A-SHADOW-ROOM and is checked like a data access (a memhavoc without the
-null pass: a shadow memhavoc of null is no no-op), so the job discharges
-the premise (`a-shadow-room` in `check-inb.discharges`). A memmove is
-checked side by side (the verifier keeps both sides of one kind).
+access, and the VC states no A-INB condition for it (its keys are pair
+keys or the objects' own bases). A memmove is checked side by side (the
+verifier keeps both sides of one kind).
 
 `sea-lower-fat-pointers` lowers it to `p != null && off <=u size &&
 n <=u size - off`, with `off` and `size` the offset and object-size

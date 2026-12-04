@@ -80,34 +80,29 @@ private:
 /// lowering, after sea-lower-seaimp) and by the interpreter before a run.
 mlir::LogicalResult verifyShadowMemories(mlir::Operation *program);
 
-/// One access that rests on the shadow-room premise: the op, the memory and
-/// the address it accesses (a memmove has two, one per side).
-struct ShadowRoomAccess {
+/// One access of a pair-form shadow memory: the op, the memory and the
+/// address it accesses (a memmove has two, one per side).
+struct PairFormAccess {
   mlir::Operation *op;
   mlir::Value mem, addr; // the memory and the address of this side
 };
 
-/// The accesses that rest on A-SHADOW-ROOM (`a-shadow-room`), until the
-/// pair keys of docs/design/ShadowMemories.md exist. The VC keys a
-/// pointer-indexed shadow memory by address after placement, while its
-/// contract (and the interpreter) keys it by (object, offset); the two agree
-/// when every access of the memory lies in its object, which is the premise.
-/// A class of the per-object form (every access a single-cell load or store
-/// at a sea.ptr.base: one cell at each object's own base, sea-lower-
-/// tracking's form) needs none. Every access (load, store, memset, memmove
-/// per side, memhavoc, fill) of every other pointer-indexed shadow class
-/// does. sea-check-inb checks each of them (a discharge job); the VC counts
-/// them (`assume.a-shadow-room: accesses=<n>`, and as A-INB accesses under
-/// --seam).
-llvm::SmallVector<ShadowRoomAccess>
-shadowRoomAccesses(mlir::Operation *program, const MemoryRoles &roles);
+/// The accesses of the pointer-indexed shadow classes that sea-lower-shadow
+/// gives pair keys (docs/design/ShadowMemories.md): every access (load,
+/// store, memset, memmove per side, memhavoc, fill) of a class that is not
+/// of the per-object form. The per-object form (every access a single-cell
+/// load or store at a sea.ptr.base: one cell at each object's own base,
+/// sea-lower-tracking's form) keeps its pointer keys: after placement they
+/// are the objects' distinct bases.
+llvm::SmallVector<PairFormAccess> pairFormAccesses(mlir::Operation *program,
+                                                   const MemoryRoles &roles);
 
-/// On a shadow root (sea.mem.const ... shadow): its class rests on
-/// A-SHADOW-ROOM (set by sea-verify-shadow, read by the VC).
-inline constexpr llvm::StringLiteral kShadowRoomAttr = "sea.shadow_room";
-/// On the sea.program: the number of accesses that rest on it.
-inline constexpr llvm::StringLiteral kShadowRoomCountAttr =
-    "sea.a_shadow_room.accesses";
+/// On a pointer-indexed shadow root (sea.mem.const ... shadow): its class
+/// is of the per-object form, keys at sea.ptr.base (set by sea-lower-shadow
+/// and sea-lower-tracking). sea-place-static refuses any other
+/// pointer-indexed shadow root: placement would key it by address.
+inline constexpr llvm::StringLiteral kShadowPerObjectAttr =
+    "sea.shadow_per_object";
 
 } // namespace sea
 

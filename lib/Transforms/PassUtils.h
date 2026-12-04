@@ -30,13 +30,21 @@ std::optional<llvm::APInt> foldConstant(mlir::Value v);
 /// sea-guard-null-memhavoc and sea-check-inb.
 bool mayBeNullPointer(mlir::Value p);
 
-/// The index `base` plus `off` units (an address or a pointer; `off` has
-/// the index width).
+/// The index `base` plus `off` units (an address, a pointer or a shadow
+/// key; `off` has the index width). A shadow key's step must be provably
+/// free of carry into its base; else error shadow.key-step, the program is
+/// marked and keyStepRefused tells the calling pass to fail.
 mlir::Value offsetIndex(mlir::OpBuilder &b, mlir::Location loc,
                         mlir::Value base, mlir::Value off);
 /// The index `base` plus the constant `i` units.
 mlir::Value offsetIndex(mlir::OpBuilder &b, mlir::Location loc,
                         mlir::Value base, uint64_t i);
+/// Did offsetIndex refuse a key step in `program` since the last call
+/// (clears the mark)?
+bool keyStepRefused(mlir::Operation *program);
+inline constexpr llvm::StringLiteral kKeyStepRefusedAttr =
+    "sea.key_step_refused";
+
 /// The offset of a sea.ptr.index as plain arithmetic (n bits, modular):
 /// sext(i_1)*s_1 + ... + c (docs/design/PtrIndex.md). No flags.
 mlir::Value ptrIndexOffsetValue(mlir::OpBuilder &b, PtrIndexOp p);

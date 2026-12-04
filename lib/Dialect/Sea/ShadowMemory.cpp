@@ -202,15 +202,15 @@ LogicalResult verifyShadowMemories(Operation *program) {
   return success(ok);
 }
 
-SmallVector<ShadowRoomAccess> shadowRoomAccesses(Operation *program,
-                                                 const MemoryRoles &roles) {
-  SmallVector<ShadowRoomAccess> out;
+SmallVector<PairFormAccess> pairFormAccesses(Operation *program,
+                                             const MemoryRoles &roles) {
+  SmallVector<PairFormAccess> out;
   if (!roles.anyShadow())
     return out;
   // the accesses of each pointer-indexed shadow class, by its root; a class
   // leaves the per-object form at its first access that is not a single-cell
   // load or store at a sea.ptr.base
-  llvm::DenseMap<Value, SmallVector<ShadowRoomAccess>> byRoot;
+  llvm::DenseMap<Value, SmallVector<PairFormAccess>> byRoot;
   llvm::DenseSet<Value> notPerObject;
   SmallVector<Value> order;
   auto note = [&](Operation *op, Value mem, Value addr, bool perObject) {
