@@ -1,0 +1,44 @@
+// The cmp rule class of utils/arena-check.py (docs/design/Arena.md, "Rule
+// classes"): Boolean combinations of comparisons of slices / offsets of one
+// base term with numerals, decided by a bit-serial automaton over every
+// value of the base. Accepted: a compare with a numeral as a zero high
+// slice (unsigned, signed sign bit, high ones), with a narrow compare, the
+// range split of x + 4 against a numeral (with and without the narrowing),
+// signed, a kept shared sum, 64 bits, an empty range. Rejected: an off-by-
+// one slice, signed read as unsigned, the range as and instead of or, the
+// wrap dropped, two base terms, an atom that is not a compare with a
+// numeral. fuzz: random steps at widths 3..6 against their truth tables;
+// the class never accepts a false step.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{gen} = %python %S/Inputs/arena-check-cmp.py
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+
+RUN: %{gen} slice %t/slice && %{chk} %t/slice.log --input %t/slice.in.terms --output %t/slice.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} narrow %t/narrow && %{chk} %t/narrow.log --input %t/narrow.in.terms --output %t/narrow.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} lower %t/lower && %{chk} %t/lower.log --input %t/lower.in.terms --output %t/lower.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} sign %t/sign && %{chk} %t/sign.log --input %t/sign.in.terms --output %t/sign.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} ones %t/ones && %{chk} %t/ones.log --input %t/ones.in.terms --output %t/ones.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} range %t/range && %{chk} %t/range.log --input %t/range.in.terms --output %t/range.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} range-narrow %t/range-narrow && %{chk} %t/range-narrow.log --input %t/range-narrow.in.terms --output %t/range-narrow.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} range-signed %t/range-signed && %{chk} %t/range-signed.log --input %t/range-signed.in.terms --output %t/range-signed.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} shared-sum %t/shared-sum && %{chk} %t/shared-sum.log --input %t/shared-sum.in.terms --output %t/shared-sum.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} wide %t/wide && %{chk} %t/wide.log --input %t/wide.in.terms --output %t/wide.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} empty %t/empty && %{chk} %t/empty.log --input %t/empty.in.terms --output %t/empty.out.terms | FileCheck %s --check-prefix=OK
+OK: rule.cmp: 1
+OK: verdict: ok
+
+RUN: %{gen} slice-off %t/a && not %{chk} %t/a.log --unbound | FileCheck %s --check-prefix=DIFF
+RUN: %{gen} sign-unsigned %t/b && not %{chk} %t/b.log --unbound | FileCheck %s --check-prefix=DIFF
+RUN: %{gen} range-and %t/c && not %{chk} %t/c.log --unbound | FileCheck %s --check-prefix=DIFF
+RUN: %{gen} range-wrap %t/d && not %{chk} %t/d.log --unbound | FileCheck %s --check-prefix=DIFF
+DIFF: error: [e.cmp] {{.*}}: a and b differ at atom values
+RUN: %{gen} two-bases %t/e && not %{chk} %t/e.log --unbound | FileCheck %s --check-prefix=BASES
+BASES: error: [e.cmp] {{.*}}: 2 base terms, 2 atoms: one base
+RUN: %{gen} not-cmp %t/f && not %{chk} %t/f.log --unbound | FileCheck %s --check-prefix=NOTCMP
+NOTCMP: error: [e.cmp] {{.*}}: node 5 (= bool) is not a comparison of a view of a term with a numeral
+
+RUN: %{gen} fuzz %sea_src_root/utils/arena-check.py %t/fz 600 7 | FileCheck %s --check-prefix=FUZZ
+FUZZ: unsound: 0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

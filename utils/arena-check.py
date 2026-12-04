@@ -84,6 +84,11 @@ label is otherwise untrusted; every class is a sound check on its own):
          (l, false) (not l) or (a_k, true); every other a_i, b_i is equal
          under it: one class or constant, the pair either way, or one head
          and sort over such arguments (a_k false: both sides false)
+  cmp    a and b are not / and / or of comparisons (orders, =, distinct) of
+         numerals with views of one base term t: t, t + k, extract of
+         either; decided over every value of t by a bit-serial automaton
+         per comparison (ripple carry, compare from bit 0), all explored
+         together (at most 4096 states per bit)
 An e step of an unknown class fails unless its label is given to
 --allow-unchecked (then counted and reported).
 
@@ -136,7 +141,7 @@ OUTPUT (stdout, `key: value` lines):
   detail: <text>                    (rejected; optional lines)
 Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   e.dead e.fact e.sort e.rule-unknown e.cong e.eval
-  e.ac e.lin e.slice e.bool e.subst e.program e.rule-id e.cycle rules.hash rules.format
+  e.ac e.lin e.slice e.bool e.subst e.cmp e.program e.rule-id e.cycle rules.hash rules.format
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out
   q.cycle
@@ -2456,6 +2461,149 @@ def check_subst(chk, s, param):
     return None
 
 
+CMP_REL = {
+    "bvult": "lt",
+    "bvule": "le",
+    "bvugt": "gt",
+    "bvuge": "ge",
+    "bvslt": "lt",
+    "bvsle": "le",
+    "bvsgt": "gt",
+    "bvsge": "ge",
+    "=": "eq",
+    "distinct": "ne",
+}
+CMP_SIGNED = ("bvslt", "bvsle", "bvsgt", "bvsge")
+CMP_FLIP = {"lt": "gt", "le": "ge", "gt": "lt", "ge": "le", "eq": "eq", "ne": "ne"}
+CMP_HOLDS = {
+    "lt": lambda o: o < 0,
+    "le": lambda o: o <= 0,
+    "gt": lambda o: o > 0,
+    "ge": lambda o: o >= 0,
+    "eq": lambda o: o == 0,
+    "ne": lambda o: o != 0,
+}
+CMP_ATOMS, CMP_STATES = 64, 4096
+
+
+def cmp_atom(chk, n):
+    """A comparison n of a view of a base term with a numeral, as (base
+    class, base width w, kf, lo, hi, ks, c, rel): n holds iff
+    rel(((((v + kf) mod 2^w) >> lo) mod 2^m + ks) mod 2^m, c), v the base's
+    value, m = hi - lo + 1. The view: [extract hi lo of] [t + kf, a bvadd
+    of t and one numeral, read as t, else] the base; a signed order is the
+    unsigned one of value + 2^(m-1) and c + 2^(m-1) (ks). None otherwise."""
+    op, args = chk.op[n], chk.cur[n]
+    if op not in CMP_REL or len(args) != 2:
+        return None
+    x, y = args
+    rel = CMP_REL[op]
+    if class_num(chk, x) is not None:
+        x, y, rel = y, x, CMP_FLIP[rel]
+    c, m = class_num(chk, y), node_width(chk, x)
+    if c is None or m is None or class_num(chk, x) is not None:
+        return None
+    lo = 0
+    if chk.op[x] == "extract":
+        lo = chk.param[x][1]
+        x = chk.cur[x][0]
+    kf, xs = 0, chk.cur[x]
+    if chk.op[x] == "bvadd" and len(xs) == 2:
+        k0, k1 = class_num(chk, xs[0]), class_num(chk, xs[1])
+        if (k0 is None) != (k1 is None):
+            kf, x = (k0, xs[1]) if k1 is None else (k1, xs[0])
+    w = node_width(chk, x)
+    if w is None or lo + m > w:
+        return None
+    ks = 1 << (m - 1) if op in CMP_SIGNED else 0
+    return (chk.find(x), w, kf % (1 << w), lo, lo + m - 1, ks, (c + ks) % (1 << m), rel)
+
+
+def cmp_bit(at, st, i, v):
+    """The state (carry of + kf, carry of + ks, order so far) of atom at after
+    bit i of the base is v: the sum bits of v + kf (from bit 0) in lo..hi,
+    plus ks, compared with c from the least significant bit up (a differing
+    higher bit decides)."""
+    _, _, kf, lo, hi, ks, c, _ = at
+    cf, cs, o = st
+    if i > hi:
+        return st
+    t = v + (kf >> i & 1) + cf
+    if i < lo:
+        return (t >> 1, cs, o)
+    j = i - lo
+    u = (t & 1) + (ks >> j & 1) + cs
+    cb = c >> j & 1
+    return (t >> 1, u >> 1, o if u & 1 == cb else (1 if u & 1 > cb else -1))
+
+
+def check_cmp(chk, s, param):
+    """Boolean a and b are not / and / or combinations of comparisons (an
+    order, = or distinct) of views of one base term with numerals
+    (cmp_atom): bit slices of the base or of the base plus a numeral,
+    signed or unsigned. Every atom is a function of the base's value v
+    computed by a bit-serial automaton (cmp_bit: ripple-carry adders and
+    the compare, from bit 0 up); the class explores the states of all
+    atoms together over the w bits of v (each level the successors of the
+    previous level under bit 0 and 1, at most CMP_STATES), and a and b must
+    agree on the atom values of every final state. Every v reaches one of
+    them, so a = b under every interpretation. Decides z3's bv_le2extract
+    (a compare with a numeral as a zero high slice and a narrow compare)
+    and the range split of x + c against numerals, mod 2^w exactly."""
+    why = sides_sorted(chk, s)
+    if why:
+        return why
+    atoms, bases, nodes, stack = {}, set(), set(), [s.a, s.b]
+    while stack:
+        n = stack.pop()
+        if n in nodes:
+            continue
+        nodes.add(n)
+        cc = class_const(chk, n)
+        if cc is not None and cc[0] == "bool":
+            continue
+        if chk.op[n] in ("not", "and", "or"):
+            stack.extend(chk.cur[n])
+            continue
+        at = cmp_atom(chk, n)
+        if at is None:
+            return [
+                "%s is not a comparison of a view of a term with a numeral"
+                % chk.describe(n)
+            ]
+        atoms[n] = at
+        bases.add(at[:2])
+    if len(bases) > 1 or len(atoms) > CMP_ATOMS:
+        return [
+            "%d base terms, %d atoms: one base, at most %d atoms"
+            % (len(bases), len(atoms), CMP_ATOMS)
+        ]
+    ns, w = list(atoms), next(iter(bases))[1] if bases else 0
+    states = {tuple((0, 0, 0) for _ in ns)}
+    for i in range(w):
+        states = {
+            tuple(cmp_bit(atoms[n], q, i, v) for n, q in zip(ns, st))
+            for st in states
+            for v in (0, 1)
+        }
+        if len(states) > CMP_STATES:
+            return ["more than %d atom states at bit %d" % (CMP_STATES, i)]
+
+    def ev(n, val):
+        cc = class_const(chk, n)
+        if cc is not None and cc[0] == "bool":
+            return cc[1]
+        if n not in val:
+            val[n] = eval_op(chk.op[n], 0, [ev(y, val) for y in chk.cur[n]], None)
+        return val[n]
+
+    for st in states:
+        val = {n: CMP_HOLDS[atoms[n][7]](q[2]) for n, q in zip(ns, st)}
+        if ev(s.a, val) != ev(s.b, val):
+            return ["a and b differ at atom values %r" % sorted(val.items())]
+    return None
+
+
 # The rule classes (docs/design/Arena.md, "Rule classes"): name -> check, or
 # None for a class not implemented yet. A check takes (checker, step,
 # parameter) and returns None (the fact holds) or a list of strings (what
@@ -2469,6 +2617,7 @@ RULE_CLASSES = {
     "slice": check_slice,
     "bool": check_bool,
     "subst": check_subst,
+    "cmp": check_cmp,
 }
 # Labels that do not start with a class name -> (class, parameter); P3
 # fills it for the rewriter's rule names.
