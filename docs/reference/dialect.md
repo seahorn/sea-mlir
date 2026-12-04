@@ -1355,12 +1355,40 @@ operation ::= `sea.mem.const` $value (`shadow` $shadow^)? attr-dict `:` qualifie
 Shadow memories start this way (an empty set of modified objects is an
 all-zero shadow).
 
-`shadow` marks a memory a tool made for metadata keyed by object
-identity (sea-lower-tracking: one cell per object base), not program
-data: no value depends on it (the interpreter ignores it); the VC (SeaM)
-reads every memory that starts here as a shadow memory and applies no
-premise rule (A-SEP, A-NULL) to its accesses (docs/design/SeaM-null.md,
-"Shadow memories").
+`shadow` starts a shadow memory: metadata about the program's objects or
+addresses (tags, owners, counters; sea-lower-tracking's modification
+flags), not program data. Every version of its Mem-SSA chain is a
+shadow memory. Contract (docs/design/ShadowMemories.md):
+
+- Its cells hold ordinary values: asserts, branches and data may depend
+  on them.
+- Its accesses (load, store, memset, memmove, memhavoc, mem.fill) are no
+  program accesses: `sea-run` checks no bounds, null or liveness of them
+  (a key outside its object is a key; `interp.shadow-outside: <n>`
+  counts such accesses), the VC states no A-INB condition for them and
+  does not count them in `seam.premises`, `sea-vc --check-inb` puts no
+  check before them, and SeaM applies no premise rule (A-SEP, A-NULL)
+  to them (docs/design/SeaM-null.md, "Shadow memories").
+- Keys: on a pointer-indexed memory the pointer's (object, offset), as
+  for any abstract memory; a cell past offset 2^w - 1 of its object
+  stops `sea-run` (not defined yet). On an address-indexed memory the
+  address.
+- Refused (sea-verify-shadow, and `sea-run` before a run): a memory value
+  that may be a shadow memory on one path and a data memory on another
+  (`shadow.mixed-chain`), a memmove between a shadow and a data memory
+  (`shadow.memmove-mixed`), a pointer or address in a shadow cell
+  (`shadow.pointer-cell`). sea-summarize-loops does not havoc a shadow
+  memory (`summarize.shadow-state`).
+
+Pointer-indexed shadow memories are keyed by addresses in the VC (after
+placement): an access outside its object may meet another object's
+cells there, where `sea-run` keeps them apart; sea-vc warns
+`vc.shadow-address-keyed` for such a memory unless every key is a
+`sea.ptr.base`.
+
+For metadata over integer indices use an address-indexed shadow memory;
+for a cell wider than a byte at every address use the `keyed` layout
+with `shadow`. A `keyed` memory without `shadow` is a data memory.
 
 SeaM separates two shadow cells of different objects only when both keys
 are the objects' bases at offset 0 (shadow.distinct-base). A shadow memory that holds

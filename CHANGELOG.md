@@ -72,7 +72,36 @@
   the WTO of the inlined clone, as the JSON form does). Diagnostics and the
   postcondition name `sea-dump-loops`.
 
+- Shadow memories (`sea.mem.const ... shadow`) are a supported memory for
+  application metadata, with one contract (`sea.mem.const` in the dialect
+  reference; docs/design/ShadowMemories.md): their values may be asserted
+  on, and their accesses are no program accesses anywhere. Under `--seam`
+  a memset, memmove, memhavoc or fill of a shadow memory no longer states
+  an A-INB condition or counts in `seam.premises` (loads and stores
+  already did not), and a keyed shadow range no longer warns
+  `vc.seam-companion-unmirrored`; `sea-vc --check-inb` puts no check
+  before a shadow access; `sea-guard-null-memhavoc` leaves a shadow
+  memhavoc alone. A data memory whose start term equals a shadow one
+  (`vc.seam-shadow-shared-start`) keeps its A-INB accounting (before, its
+  loads and stores were not counted). New refusals, in `sea-vc`'s
+  lowering (`sea-verify-shadow`) and in `sea-run`: `shadow.mixed-chain`,
+  `shadow.memmove-mixed`, `shadow.pointer-cell`; sea-summarize-loops
+  refuses a loop whose state holds a shadow memory
+  (`summarize.shadow-state`). Warning `vc.shadow-address-keyed`: the VC
+  still keys a pointer-indexed shadow memory by address, so an access
+  outside its object's room may meet another object's cells (pair keys
+  are planned). The `vc.seam-companion-unmirrored` warning now says what
+  to do.
+
 ### Interpreter (`sea-run`)
+- Shadow-memory accesses are no longer bounds-, null- or
+  liveness-checked: a key outside its object is a key (counted:
+  `interp.shadow-outside: <n>` after `steps:` when n > 0), and a shadow
+  memhavoc of null is not the `--memhavoc-null` no-op. This also holds for
+  a program lowered by `sea-lower-tracking` and run by `sea-run`: its
+  shadow loads at `sea.ptr.base` of null or of a freed object no longer
+  stop the run. A shadow cell past offset 2^w - 1 of its object stops the
+  run (not defined yet).
 - `sea-run` prints `assert-ctx: [i,j]` for an `assert-failed` run inside a
   loop (CFG loop or `sea.loop`): the iteration context of the failing
   assert, as `ctx=` of a nondet read (jsonl `assert_ctx`); it survives
