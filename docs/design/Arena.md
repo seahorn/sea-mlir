@@ -2136,6 +2136,7 @@ are unchanged):
 | `add.extract` | bvadd (group) | group | ac(bvadd) | cost-gated |
 | `mffc.users` | the users of a shared bvadd (group) | engine | the members' | cost-gated |
 | `lin.sum` (option `lin.sum`) | bvadd, bvsub | builtin | lin | cost-gated |
+| `ite.chain` (option `ite.chain`) | ite | program x4 | bool | cost-gated |
 
 - The `private` variants are the P3 AC builtins opening only arguments of
   fanout 1: they die with their user, so the step never raises the cost.
@@ -2151,6 +2152,8 @@ are unchanged):
   per side; over it, the rule does nothing.
 - `lin.sum`: canonical linear sums, off unless the machine option is on
   (`sea-terms --rewrite-lin-sums`); see "Linear sums".
+- `ite.chain`: ite chains with a repeated arm, off unless the machine
+  option is on (`sea-terms --rewrite-ite-chains`); see "ite chains".
 - `add.extract`: a pair of terms (x, y) that occurs in two or more sums of
   arity >= 3 (or in one, when a live x + y exists) becomes t = x + y, and
   each sum is rebuilt over t. The gain is (k - 1) * w for k sums. It is

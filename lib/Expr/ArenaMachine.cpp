@@ -1042,6 +1042,10 @@ bool Machine::match(const RuleDef &r, NodeId root, Candidate &c) {
   c.root = root;
   c.rec.cls = r.cls.c_str();
   m_failed.clear();
+  // a rule of a machine option that is off proposes nothing (search only:
+  // the checker replays it either way)
+  if (!option(r.option))
+    return false;
   if (r.builtin) {
     c.rec.bind.assign({root.v});
     return m_A.op(root) == r.root;

@@ -813,6 +813,9 @@ bool eqLinearDeepOpen(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
 
 /// The machine option that enables lin.sum (sea-terms --rewrite-lin-sums).
 constexpr const char *kLinSumOption = "lin.sum";
+/// The machine option that enables ite.chain (sea-terms
+/// --rewrite-ite-chains).
+constexpr const char *kIteChainOption = "ite.chain";
 
 /// a linear operator lin.sum reads through: bvadd, bvsub, bvneg
 bool linOp(Op o) { return o == Op::BAdd || o == Op::BSub || o == Op::BNeg; }
@@ -1732,6 +1735,75 @@ RuleSet makeBvSliceDag() {
     T.builtin("lin.sum", o, "lin", "lin-sum", linSumBuiltin, {}, any, true);
     facts(Gate::CostGated, ArgPre::Any, "size", 1);
   }
+  // ite chains with a repeated arm (docs/design/Arena.md, "ite chains"):
+  // the cases of z3's mk_ite extra rules that bv.ite-merge does not cover.
+  // Off unless the machine option ite.chain is on. Cost-gated: the inner
+  // ites stay when shared, and the step pays only if one dies (gain w - 2
+  // for a private inner ite and a new not and connective, -2 for a shared
+  // one: rejected). d != c and inner ites not one node are priorities
+  // (search-only): bool.ite-same-cond and ite.same own those cases.
+  auto iteChain = [&](Asm a) {
+    T.prog("ite.chain", Op::Ite, "bool", std::move(a));
+    T.rs.rules.back().option = kIteChainOption;
+    facts(Gate::CostGated, ArgPre::Any, "size", 1);
+  };
+  // ite(c, x, ite(d, y, x)) -> ite(c or not d, x, y)
+  iteChain(with(Op::Ite, 3)
+               .op(3, Op::Ite)
+               .arg(3, 2, 4)
+               .same(4, 2)
+               .arg(3, 0, 5)
+               .nsame(5, 1)
+               .arg(3, 1, 6)
+               .mk(7, Op::Not, {N(5)})
+               .mk(8, Op::Or, {N(1), N(7)})
+               .mk(9, Op::Ite, {N(8), N(2), N(6)})
+               .result(9));
+  // ite(c, ite(d, x, y), x) -> ite(c and not d, y, x)
+  iteChain(with(Op::Ite, 3)
+               .op(2, Op::Ite)
+               .arg(2, 1, 4)
+               .same(4, 3)
+               .arg(2, 0, 5)
+               .nsame(5, 1)
+               .arg(2, 2, 6)
+               .mk(7, Op::Not, {N(5)})
+               .mk(8, Op::And, {N(1), N(7)})
+               .mk(9, Op::Ite, {N(8), N(6), N(3)})
+               .result(9));
+  // ite(c, ite(d, x, y), ite(e, x, y)) -> ite(ite(c, d, e), x, y)
+  iteChain(with(Op::Ite, 3)
+               .op(2, Op::Ite)
+               .op(3, Op::Ite)
+               .nsame(2, 3)
+               .arg(2, 1, 4)
+               .arg(3, 1, 5)
+               .same(4, 5)
+               .arg(2, 2, 6)
+               .arg(3, 2, 7)
+               .same(6, 7)
+               .arg(2, 0, 8)
+               .arg(3, 0, 9)
+               .mk(10, Op::Ite, {N(1), N(8), N(9)})
+               .mk(11, Op::Ite, {N(10), N(4), N(6)})
+               .result(11));
+  // ite(c, ite(d, x, y), ite(e, y, x)) -> ite(ite(c, d, not e), x, y)
+  iteChain(with(Op::Ite, 3)
+               .op(2, Op::Ite)
+               .op(3, Op::Ite)
+               .arg(2, 1, 4)
+               .arg(3, 2, 5)
+               .same(4, 5)
+               .arg(2, 2, 6)
+               .arg(3, 1, 7)
+               .same(6, 7)
+               .nsame(4, 6)
+               .arg(2, 0, 8)
+               .arg(3, 0, 9)
+               .mk(10, Op::Not, {N(9)})
+               .mk(11, Op::Ite, {N(1), N(8), N(10)})
+               .mk(12, Op::Ite, {N(11), N(4), N(6)})
+               .result(12));
   // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,
   // where the port takes the follow-ups that pay for a step rejected alone.
   // A first choice from the runs where the DAG-aware cost is above the
