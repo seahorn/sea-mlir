@@ -1,15 +1,16 @@
 # Shadow memories for application metadata
 
-Status: rev 2. Stage 1 (the contract without new keys, section 8) is
-implemented; stage 2 (pair keys) is a design. Measurements come from a
-prototype of the VC rule only (section 9); the prototype is not part of the
-tree. Rev 2 changes, after review: the pair key gets a spare bit (2w + 1
-bits) and needs no placement gap (rev 1's claim "bases differ by at least 2"
-is false: section 3.2); the range clause of the rule states its side
-condition; the key is a dedicated value, not an address made by
-`sea.addr.from_int` (rev 1's form breaks opaque pointer mode); the premises
-of loaded keys are named; cost parity needs a per-base index of the write
-chain (section 9), which rev 1 dismissed.
+Status: rev 3. Stage 1 (the contract without new keys, section 8) is
+implemented, with the interim premise A-SHADOW-ROOM (section 4); stage 2
+(pair keys) is a design. Measurements come from a prototype of the VC rule
+only (section 9); the prototype is not part of the tree. Rev 2 changes,
+after review: the pair key gets a spare bit (2w + 1 bits) and needs no
+placement gap (rev 1's claim "bases differ by at least 2" is false:
+section 3.2); the range clause of the rule states its side condition; the
+key is a dedicated value, not an address made by `sea.addr.from_int` (rev
+1's form breaks opaque pointer mode); the premises of loaded keys are
+named; cost parity needs a per-base index of the write chain (section 9),
+which rev 1 dismissed.
 
 A `shadow` memory was a tool's memory: `sea-lower-tracking` makes one per
 tracked memory, keyed by `sea.ptr.base`, and SeaM reads it by object
@@ -77,13 +78,16 @@ absence of a memory-safety condition on the access, nothing about values.
   whose memory operand is statically a shadow chain is exempt (a data
   memory whose start term equals a shadow one keeps its accounting);
 - `sea-check-inb` puts no check before it;
+- until stage 2, except the accesses that rest on A-SHADOW-ROOM (section
+  4, "Stage 1 interim"): those get a condition, a count and a check.
 - SeaM applies no premise rule to it (no A-SEP, A-NULL, A-NOWRAP, ARM
   skip by objects, size-0 vacuity).
 
 A program whose only "violations" are shadow accesses outside their
 objects is memory-safe.
 
-**Premises.** None about bounds. The pair encoding (section 3) uses one
+**Premises.** With pair keys (stage 2) none about bounds; until then
+A-SHADOW-ROOM (section 4). The pair encoding (section 3) uses one
 LAYOUT fact, already a postcondition of `sea-place-static`: two objects
 have different bases. What keys of some pointers rest on, all already
 named and reported elsewhere, none new:
@@ -238,15 +242,39 @@ no check before a shadow access (a memmove per side);
 `sea-guard-null-memhavoc` leaves a shadow memhavoc alone, and the
 interpreter does not run a shadow memhavoc of null as the
 `--memhavoc-null` no-op (null is a key like any other);
-`sea-drop-fresh-memhavoc` is unchanged (a shadow chain starts at a
-constant, so its memhavocs are never dropped); `sea.mem.fill` of a shadow
-memory is a range operation like memset (no A-INB, no check).
+`sea-drop-fresh-memhavoc` leaves every shadow memhavoc alone (a memhavoc
+of null alone has no allocation, and its freshness test held vacuously:
+rev 1 wrongly said a constant start kept it); `sea.mem.fill` of a shadow
+memory is a range operation like memset.
 
-Stage 1 interim: the VC keys a pointer-indexed shadow memory by addresses
-until stage 2. Where a key leaves its object's address room, the VC may
-meet another object's cell that `sea-run` keeps apart; `sea-vc` warns
-`vc.shadow-address-keyed` (once per program) for a pointer-indexed shadow
-access that is not a load or store at a `sea.ptr.base`.
+Stage 1 interim: the VC keys a pointer-indexed shadow memory by address
+until stage 2, while `sea-run` keys it by (object, offset). Where a key
+leaves its object, the VC may meet another object's cell that `sea-run`
+keeps apart: a wrong unsat without a premise (review probe: two 4-byte
+allocas a, b with b placed 8 below a; shadow[a] = 1, shadow[b + 8] = 2;
+assert shadow[a] == 2 fails in `sea-run`, `sea-vc` answered unsat). So VC
+verdicts rest on a named premise until pair keys exist:
+
+- A-SHADOW-ROOM (`assume.a-shadow-room: accesses=<n>`): every access of a
+  pointer-indexed shadow memory not of the per-object form lies in its
+  object (`shadowRoomAccesses`, sea/Dialect/Sea/ShadowMemory.h: all
+  accesses of a class, once one is not a single-cell load or store at a
+  `sea.ptr.base`). The per-object form needs none: its keys are the
+  objects' own bases.
+- sea-verify-shadow marks the roots of those classes and counts their
+  accesses on the program; sea-vc reports the count in every encoding,
+  and under `--seam` states each access's in-object condition and counts
+  it in `seam.premises` (SeaM still applies no premise rule to it).
+- `sea-check-inb` checks each of those accesses like a data access (a
+  memhavoc without the null pass), so `sea-vc --check-inb` discharges the
+  premise or reports the access that breaks it (the probe: a part
+  `result=sat`, `check-inb.discharges: none`). An out-of-object shadow
+  access is not a run error (`sea-run` counts it), but the VC's answer then
+  rests on a violated premise.
+- The VC does not promise (object, offset) semantics before stage 2.
+
+This replaces rev 2's interim warning `vc.shadow-address-keyed`, which
+made the gap visible but let an unsat stand with no premise counted.
 
 ## 5. What changes for internal memories
 
@@ -314,8 +342,13 @@ warning fires only for a companion that lost its mirror.
 6. **Cancellation of `x + (0 - x)` in the normalizer.** Recommendation:
    inside the rule in stage 2; a global normalization changes tracking's
    queries and is its own change.
-7. **Stage-1 interim** (address keys with `vc.shadow-address-keyed`).
-   Recommendation: accept until stage 2; the warning makes the gap visible.
+7. **Stage-1 interim**: address keys with the counted premise
+   A-SHADOW-ROOM, discharged by `--check-inb` (the coordinator's decision,
+   option (a), under the conditional-soundness rule). Alternatives: refuse
+   pointer-indexed shadow memories not of the per-object form until stage
+   2, or keep the interpreter's bounds checks for them. Recommendation:
+   keep the premise; it costs one check per access in the discharge job
+   and no change to a program without such memories.
 
 ## 8. Plan
 
@@ -323,9 +356,10 @@ warning fires only for a companion that lost its mirror.
    shadow class, the keyed mirror check, the reworded warning, the rowMemOp
    comment; `MemoryRoles` and `sea-verify-shadow` (mixed-chain,
    memmove-mixed, pointer-cell) in the lowering and the interpreter;
-   sea-check-inb, sea-guard-null-memhavoc, sea-summarize-loops; the
-   interpreter without checks (`interp.shadow-outside`); the interim
-   warning; docs and CHANGELOG.
+   sea-check-inb, sea-guard-null-memhavoc, sea-drop-fresh-memhavoc,
+   sea-summarize-loops; the interpreter without checks
+   (`interp.shadow-outside`, per executed access); the interim premise
+   A-SHADOW-ROOM with its checks; docs and CHANGELOG.
 2. **Pair keys** (~700 + tests): `sea.shadow.key` and `!sea.key<w>`;
    sea-lower-shadow (per-object and pair forms); interpreter keys with the
    spare bit; `shadow.key-apart` with its memo, side condition and the
