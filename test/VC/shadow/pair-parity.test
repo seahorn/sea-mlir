@@ -1,0 +1,32 @@
+// RUN: %python %S/../Inputs/shadow-asep.py shared-shadow -K 8 > %t.s.mlir
+// RUN: %python %S/../Inputs/shadow-asep.py shared-plain -K 8 > %t.p.mlir
+// RUN: %python %S/../Inputs/shadow-asep.py shared-shadow -K 8 --stores > %t.ss.mlir
+// RUN: %python %S/../Inputs/shadow-asep.py shared-plain -K 8 --stores > %t.ps.mlir
+// RUN: sea-vc %t.s.mlir --lower --seam --dag-stats --seam-stats > %t.s.out
+// RUN: sea-vc %t.p.mlir --lower --seam --dag-stats > %t.p.out
+// RUN: sea-vc %t.ss.mlir --lower --seam --dag-stats --seam-stats > %t.ss.out
+// RUN: sea-vc %t.ps.mlir --lower --seam --dag-stats > %t.ps.out
+// RUN: %python %S/../Inputs/dag-near.py %t.s.out %t.p.out 0.05 | FileCheck %s --check-prefix=RANGE
+// RUN: %python %S/../Inputs/dag-near.py %t.ss.out %t.ps.out 0.05 | FileCheck %s --check-prefix=STORE
+// RUN: FileCheck %s --check-prefix=RULES < %t.s.out
+// RUN: FileCheck %s --check-prefix=EQ < %t.ss.out
+// RUN: %python %S/../Inputs/shadow-asep.py shared-shadow -K 2 -M 2 > %t.small.mlir
+// RUN: %python %S/../Inputs/shadow-asep.py shared-shadow -K 2 -M 2 --stores > %t.smalls.mlir
+// RUN: sea-vc %t.small.mlir --lower --seam --seam-check 2>&1 | FileCheck %s --check-prefix=CHECK-FIRINGS
+// RUN: sea-vc %t.smalls.mlir --lower --seam --seam-check 2>&1 | FileCheck %s --check-prefix=CHECK-FIRINGS
+// Pair keys at the size of address keys under A-SEP (docs/design/
+// ShadowMemories.md, stage 3): per-byte metadata of 8 objects in one shadow
+// memory, written by memsets or by stores, gives a VC within 5% of the same
+// program on a plain memory, with no premise: the fat-pointer base cancels
+// (ptrindex.cancel-neg), a same-object read compares offsets at w + 2 bits
+// (shadow.key-in) or w bits (shadow.key-eq). Each firing is checked by
+// --seam-check.
+// RANGE: dag-near
+// STORE: dag-near
+// RULES: seam.rule.ptrindex.cancel-neg: {{[1-9]}}
+// RULES: seam.rule.shadow.key-in: {{[1-9]}}
+// EQ: seam.rule.shadow.key-eq: {{[1-9]}}
+// CHECK-FIRINGS: seam-check: {{.*}} invalid=0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -167,6 +167,12 @@ struct SeaMOptions {
   /// as shadow.key-apart one write at a time, in one step. sea-vc
   /// --seam-shadow-index.
   bool shadowIndex = true;
+  /// add.cancel-neg: x + (0 - x) cancels in a sum (exact). sea-vc
+  /// --seam-cancel-neg.
+  bool cancelNeg = true;
+  /// shadow.key-in: the in-test of a same-object read of a pair-keyed
+  /// shadow memory at w + 2 bits. sea-vc --seam-shadow-key-in.
+  bool shadowKeyIn = true;
   /// checkInbPremise (the A-INB premise of cmp.diff-base, cmp.size0-vacuous,
   /// the commutes, R-SKIP and of the cross-object decisions of a read
   /// against a memory-operation range names recorded accesses); sea-vc
@@ -1051,6 +1057,35 @@ public:
         k = k - pow2(n);
       m_stats.count("ptrindex.absorb-k");
       return {ptr::withByteOffset(ptr::base(e), k), RWStatus::RW_DONE};
+    }
+    // ptrindex.cancel-neg: an unflagged node's pairs (x, s) and (0 - x, s)
+    // add x * s - x * s = 0 (mod 2^n): both dropped (exact, as
+    // add.cancel-neg; the fat-pointer base p - off(p) of a shadow key)
+    if (m_opts.cancelNeg && !ptr::isFlagged(e.get()) &&
+        ptr::numIndices(e) > 1) {
+      std::vector<std::pair<Expr, mpz_class>> idx;
+      for (size_t k = 0; k < ptr::numIndices(e); ++k)
+        idx.push_back({ptr::index(e, k), ptr::stride(e, k)});
+      bool any = false;
+      for (size_t i = 0; i < idx.size();) {
+        bool found = false;
+        for (size_t j = 0; j < idx.size() && !found; ++j) {
+          const Expr &x = idx[j].first;
+          if (j != i && idx[i].second == idx[j].second && isOpX<BSUB>(x) &&
+              x->arity() == 2 && numVal0(x->arg(0)) &&
+              x->arg(1) == idx[i].first) {
+            idx.erase(idx.begin() + std::max(i, j));
+            idx.erase(idx.begin() + std::min(i, j));
+            found = any = true;
+          }
+        }
+        i = found ? 0 : i + 1;
+      }
+      if (any) {
+        m_stats.count("ptrindex.cancel-neg");
+        e = ptr::ptrIndex(PtrOpKind::PTR_INDEX, ptr::base(e), idx,
+                          ptr::constant(e), ptr::byteOffset(e));
+      }
     }
     if (std::optional<RewriteResult> r = pullIteNode(e))
       return *r;
@@ -3763,7 +3798,9 @@ public:
     const ObjectBase *obj = nullptr;
     unsigned w = 0;
     mpz_class ub;
-    Expr lo; // the offset part (with c folded in when it is a numeral)
+    Expr lo;         // the offset part (w + 1 bits), without c
+    mpz_class c = 0; // the numeral added to the concat (0 for most keys)
+    const ObjectBase *real = nullptr; // the base's own object
   };
   /// An upper bound of the bit-vector term \p e as an integer.
   mpz_class keyUpperBound(const Expr &e) const {
@@ -3868,6 +3905,8 @@ public:
     if (!ob || !sa.empty() || ob->base.getBitWidth() != w)
       return std::nullopt;
     PairKey k;
+    k.real = ob;
+    k.c = c;
     // one object per placed numeral (two objects at one numeral, a hand
     // placement, are one key block): the index and the rule compare these
     k.obj = m_numeralObj.try_emplace(ob->base, ob).first->second;
@@ -4908,6 +4947,25 @@ public:
     if (!w)
       w = widthOf(exp);
     sum = modPow2(sum, w);
+    // add.cancel-neg: x + (0 - x) = 0 (mod 2^w), each pair dropped; exact.
+    // The fat-pointer base p - off(p) leaves these in a key's base and
+    // offset (sea-lower-shadow; docs/design/ShadowMemories.md, stage 3).
+    if (m_opts.cancelNeg && terms.size() > 1) {
+      for (size_t i = 0; i < terms.size();) {
+        bool found = false;
+        for (size_t j = 0; j < terms.size() && !found; ++j) {
+          const Expr &n = terms[j];
+          if (j != i && isOpX<BSUB>(n) && n->arity() == 2 &&
+              numVal0(n->arg(0)) && n->arg(1) == terms[i]) {
+            terms.erase(terms.begin() + std::max(i, j));
+            terms.erase(terms.begin() + std::min(i, j));
+            m_stats.count("add.cancel-neg");
+            found = true;
+          }
+        }
+        i = found ? 0 : i + 1;
+      }
+    }
 
     // bases first, numeral last; with simplify the others sorted by id
     // (BvRules.hh), else in the order they came (stable)
@@ -6008,6 +6066,12 @@ public:
   /// access context).
   Expr rowCompare(const Expr &i, const Expr &idx, unsigned &depth,
                   bool &reduced, unsigned &premises, bool shadow = false) {
+    if (shadow)
+      if (Expr e = shadowKeyEq(i, idx)) {
+        depth = 0;
+        reduced = false;
+        return e;
+      }
     Expr cmp = rowCompareEq(i, idx, depth, reduced, premises, shadow);
     return shadow ? cmp : markAlias(cmp);
   }
@@ -6562,6 +6626,68 @@ public:
   ///     the premises of the resolved pairs (A-SEP across objects).
   ///   RW_FULL for the source read of mcopy and for the ite: the new selects
   ///   start their own chains below new sums (s + k, idx - d).
+  /// shadow.key-in (docs/design/ShadowMemories.md, stage 3): the in-test of
+  /// a read of a pair-keyed shadow memory at a key of the range's own
+  /// object, (concat(B, x) - concat(B, y)) <u n with n <= 2^(w+1), is
+  /// (zext(x) - zext(y)) <u n at w + 2 bits (n's low w + 2 bits): exact
+  /// (derived with z3 at w = 1..16; false without the bound on n). Both
+  /// keys have no numeral outside the concat and the same base object (the
+  /// same term up to cancelling summands: no premise). Null otherwise.
+  Expr shadowKeyIn(const Expr &t, const Expr &idx, const Expr &d) {
+    if (!m_opts.shadowKeyIn || !shadowMemory(t))
+      return Expr();
+    std::optional<PairKey> kj = pairKey(idx), kd = pairKey(d);
+    if (!kj || !kd || kj->real != kd->real || kj->w != kd->w || kj->c != 0 ||
+        kd->c != 0)
+      return Expr();
+    mpz_class nlo, nhi;
+    const Expr n = memOpLen(t);
+    if (!lenRange(n, nlo, nhi) || nhi > pairBlock(kj->w))
+      return Expr();
+    const unsigned w2 = kj->w + 2;
+    // a zero-extended offset widens once (zext of a zext is one zext)
+    auto widen = [&](const Expr &lo) {
+      if (isOpX<BZEXT>(lo) && lo->arity() >= 1)
+        return bv::zext(Expr(lo->arg(0)), w2);
+      return bv::zext(lo, w2);
+    };
+    Expr x = widen(kj->lo), y = widen(kd->lo);
+    Expr nn = bv::extract(w2 - 1, 0, n);
+    m_stats.count("shadow.key-in");
+    return memOpIn(mk<BSUB>(x, y), nn);
+  }
+
+  /// shadow.key-eq (docs/design/ShadowMemories.md, stage 3): two pair keys
+  /// of the same base object, concat(B, x) = concat(B, y), compare their
+  /// offsets, x = y; zero-extended offsets compare unextended (zext(a) =
+  /// zext(b) iff a = b, a numeral below 2^w unextended too). Exact; both
+  /// keys without a numeral outside the concat. Null otherwise.
+  Expr shadowKeyEq(const Expr &a, const Expr &b) {
+    if (!m_opts.shadowKeyIn)
+      return Expr();
+    std::optional<PairKey> ka = pairKey(a), kb = pairKey(b);
+    if (!ka || !kb || ka->real != kb->real || ka->w != kb->w || ka->c != 0 ||
+        kb->c != 0)
+      return Expr();
+    Expr x = ka->lo, y = kb->lo;
+    // unextend: zext(u) of w bits against zext(v) or a numeral below 2^w
+    auto inner = [&](const Expr &e) -> Expr {
+      if (isOpX<BZEXT>(e) && e->arity() >= 1 && widthOf(e->arg(0)) == ka->w)
+        return e->arg(0);
+      unsigned nw;
+      if (op::bv::isBvNum(e, nw) && numVal(e) < pairBlock(ka->w - 1))
+        return num(numVal(e), ka->w);
+      return Expr();
+    };
+    Expr ux = inner(x), uy = inner(y);
+    if (ux && uy && (isOpX<BZEXT>(x) || isOpX<BZEXT>(y))) {
+      x = ux;
+      y = uy;
+    }
+    m_stats.count("shadow.key-eq");
+    return mk<EQ>(x, y);
+  }
+
   RewriteResult rowMemOp(const Expr &exp, const Expr &t, const Expr &idx) {
     if (isOpX<MEM_FILL>(t))
       return rowFill(exp, t, idx);
@@ -6604,6 +6730,8 @@ public:
     // decided In / Out are true / false, the rest stay open
     Expr in = memOpIn(k, memOpLen(t));
     const Expr d = memOpDst(t);
+    if (Expr narrow = shadowKeyIn(t, idx, d))
+      in = narrow;
     llvm::SmallVector<std::pair<Expr, Expr>, 8> pairs;
     if ((isOpX<ITE>(op::ptr::stripObservation(idx)) ||
          isOpX<ITE>(op::ptr::stripObservation(d))) &&

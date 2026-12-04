@@ -1291,6 +1291,22 @@ static cl::opt<bool> seamRowExpand(
              "decides some)"),
     cl::init(true));
 
+static cl::opt<bool> seamCancelNeg(
+    "seam-cancel-neg",
+    cl::desc("With --seam: x + (0 - x) cancels in a sum and in a pointer "
+             "node's index pairs (add.cancel-neg, ptrindex.cancel-neg; "
+             "exact). Default on; =0 for comparison"),
+    cl::init(true));
+
+static cl::opt<bool> seamShadowKeyIn(
+    "seam-shadow-key-in",
+    cl::desc("With --seam: a read of a shadow memory with pair keys at its "
+             "own object's key compares offsets, not whole keys "
+             "(shadow.key-in for a range, shadow.key-eq for a store; "
+             "exact; docs/design/ShadowMemories.md). Default on; =0 for "
+             "comparison"),
+    cl::init(true));
+
 static cl::opt<bool> seamShadowIndex(
     "seam-shadow-index",
     cl::desc("With --seam: a read of a shadow memory with pair keys "
@@ -6616,16 +6632,17 @@ int main(int argc, char **argv) {
     program = p;
   }
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
-       !seamRowGroup || !seamShadowIndex || seamCheckInbPremise ||
-       !seamLayout || !seamArm || !seamPruneSize0 || seamWide ||
-       seamWideIteOpen || !seamLeafSplit || seamLeafSplitPartial ||
-       seamPullIndex || seamOffsetLeaves.getNumOccurrences() ||
-       seamResolveIteNodes || seamPullConcat ||
-       seamCongruence.getNumOccurrences() ||
+       !seamRowGroup || !seamShadowIndex || !seamCancelNeg ||
+       !seamShadowKeyIn || seamCheckInbPremise || !seamLayout || !seamArm ||
+       !seamPruneSize0 || seamWide || seamWideIteOpen || !seamLeafSplit ||
+       seamLeafSplitPartial || seamPullIndex ||
+       seamOffsetLeaves.getNumOccurrences() || seamResolveIteNodes ||
+       seamPullConcat || seamCongruence.getNumOccurrences() ||
        ptrCompanion != CompanionMode::Off || !seamStoreMap || !seamSimplify) &&
       !seam)
     return fail("--seam-premises, --seam-out-of-object, --seam-row-expand, "
-                "--seam-row-group, --seam-shadow-index, "
+                "--seam-row-group, --seam-shadow-index, --seam-cancel-neg, "
+                "--seam-shadow-key-in, "
                 "--seam-check-inb-premise, --seam-layout, --seam-prune-size0, "
                 "--seam-wide, --seam-wide-ite-open, --seam-leaf-split, "
                 "--seam-leaf-split-partial, --seam-offset-leaves, "
@@ -7886,6 +7903,8 @@ int main(int argc, char **argv) {
     seamOpts.expandUnknownRow = seamRowExpand;
     seamOpts.groupSameValueRow = seamRowGroup;
     seamOpts.shadowIndex = seamShadowIndex;
+    seamOpts.cancelNeg = seamCancelNeg;
+    seamOpts.shadowKeyIn = seamShadowKeyIn;
     seamOpts.checkInbPremise = seamCheckInbPremise;
     // own reads with their loads' execution conditions: also for the
     // stride rule's model check (AckermannModel::strideBroken)

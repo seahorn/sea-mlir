@@ -11,6 +11,7 @@ per object at a symbolic offset in it, all asserted non-zero. Forms:
   split-shadow   one shadow memory per object
 
   shadow-asep.py {shared-shadow,shared-plain,split-shadow} [-K 16] [-M 16] [-R 8]
+      [--stores]  (one-byte stores at the run starts instead of memsets)
 """
 
 import argparse
@@ -22,6 +23,9 @@ def main():
     ap.add_argument("-K", type=int, default=16)
     ap.add_argument("-M", type=int, default=16)
     ap.add_argument("-R", type=int, default=8)
+    ap.add_argument(
+        "--stores", action="store_true", help="one-byte stores, not memsets"
+    )
     a = ap.parse_args()
     L, n = [], [0]
 
@@ -60,15 +64,16 @@ def main():
             L.append(f"  {q} = sea.ptr.add {objs[k]}, {off} : !sea.ptr<64>, i64")
             val = c((k + j) % 250 + 1, "i8")
             r = v()
-            if a.form == "split-shadow":
-                L.append(
-                    f"  {r} = sea.memset {mems[k]}[{q}], {val}, {lenr} inplace : !m"
-                )
-                mems[k] = r
+            target = mems[k] if a.form == "split-shadow" else mems[0]
+            if a.stores:
+                L.append(f"  {r} = sea.store {target}[{q}], {val} inplace : !m, i8")
             else:
                 L.append(
-                    f"  {r} = sea.memset {mems[0]}[{q}], {val}, {lenr} inplace : !m"
+                    f"  {r} = sea.memset {target}[{q}], {val}, {lenr} inplace : !m"
                 )
+            if a.form == "split-shadow":
+                mems[k] = r
+            else:
                 for kk in mems:
                     mems[kk] = r
     ok = None
