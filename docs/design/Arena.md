@@ -3866,7 +3866,8 @@ canonical hash to pin a theorem to a program). Not built.
 - The `bool` class's abstraction bound (4096 assignments at depth 6)
   rejected `cmp.ite-push` steps on stellar `scope-*` jobs and one vcc job
   (a shared path condition); the push check ("cmp.ite-push") decides them
-  now. The bound stays for Boolean steps of other rules.
+  now, and the decision tree's first try keeps a shared node as an atom.
+  The bound stays for a step that needs a wide node opened.
 - Port fidelity left: the leaf reduction of `cmp.cancel`, the ite rule of
   `LinearForms`, and the pointer views.
 - The obligations run in lit at widths 1-3 on six rules; the full set at
@@ -4559,15 +4560,16 @@ By suite (adderCost; z3 naive-aig; sea-arena-solve clauses): stellar
   (hypothesis: the bit-level products of g with x that other ites over g
   and x share before the step; not examined).
 - Certification (both checkers, on the 100 queries where the rule
-  fires): 99 pass both with no Lean fallback. On one stellar query
+  fires): 100 pass both with no Lean fallback. On one stellar query
   (`scope-spec-K2`, def) a program 1 step has a condition c that is an
-  `or` of 22 arguments; the Python `bool` class opens c at every
+  `or` of 22 arguments on both sides. The `bool` class opened c at every
   abstraction depth (its truth table needs the inner ite and `or(c, not
-  d)` opened, and c sits at depth 1 and 2) and gives up after 4096
-  assignments, so the verdict is rejected; the Lean checker checks it
-  with 2 SAT fallbacks in `bool`. The same query without the flag passes
-  both with no fallback. Not unsound: a resource limit of the class (the
-  limit `cmp.ite-push` met and solved in the class, "cmp.ite-push").
+  d)` opened, and c sits at depth 1 and 2) and gave up after 4096
+  assignments: Python rejected the step, Lean needed 2 SAT fallbacks.
+  The class now first keeps the nodes both sides share as atoms ("Rule
+  classes", bool), and both checkers decide the step in the class. A
+  sample of 30 queries without the flag certifies alike before and after
+  (no fallback, the same Lean class counts).
 - With the flag off the outputs are byte-identical to the rewriter
   without the rule (311 of 311).
 
@@ -4577,9 +4579,9 @@ The rule lowers adderCost on 98 of 100 queries where it fires, our back
 end's CNF on 93 (6 worse), and z3's naive-aig CNF on 78 (19 worse); the
 gate keeps every shared inner ite. Proposed: on by default in the size
 rules (the DAG-aware set) once every step certifies in both checkers
-without fallback: the `bool` class needs to keep a condition that both
-sides share as one atom (as the `cmp.ite-push` check does) instead of
-opening it. Not done in this change; the flag stays until then.
+without fallback. That holds now on the 100 queries (the `bool` class
+keeps a condition both sides share as one atom); turning the flag on by
+default is a separate change.
 
 ### Open
 
@@ -4588,8 +4590,6 @@ opening it. Not done in this change; the flag stays until then.
   that (gain -2 each). `mffc.users` groups the users of a shared sum
   only; extending it to an ite is the same mechanism.
 - The z3 naive-aig growth on the vcc `string_eq_*` queries.
-- The `bool` class opens a shared condition (above); `bv.ite-merge` has
-  the same exposure, since its combined condition is built the same way.
 - `ite(c, k, x) = k` -> `c or x = k` is already done by `cmp.ite-push`
   (then `bool.ite-and-or`), cost-gated the same way: it fires when the
   ite is private and the compare tree pays.
