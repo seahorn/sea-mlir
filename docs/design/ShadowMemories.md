@@ -1,6 +1,7 @@
 # Shadow memories for application metadata
 
-Status: rev 4. Stage 1 (the contract) and stage 2 (pair keys, the rule
+Status: rev 5. Stage 3 (parity with address keys, section 3.6) is
+implemented. Stage 1 (the contract) and stage 2 (pair keys, the rule
 `shadow.key-apart`, the per-base chain index) are implemented; the
 decisions of section 7 are taken. Release measurements of the
 implementation are in section 9; the interim premise A-SHADOW-ROOM of
@@ -228,6 +229,36 @@ differ. Through a loaded pointer they agree under the premises of section
 offset) already: no decoding. The replay of the lowered program prints a
 key as `<object>+<offset>`, decoded through the placement.
 
+### 3.6 Parity with address keys (stage 3)
+
+Stage 2 left pair keys at 1.4x the VC size and 2.3x the solve time of the
+same program on a plain memory under A-SEP (section 9.1). Two sources,
+each removed by an exact rewrite (SeaM; `--seam-check` checks the
+firings):
+
+- The fat-pointer base. sea-lower-shadow's key reads `sea.ptr.base p` and
+  `sea.ptr.diff p, base`, which sea-lower-fat-pointers makes p + (0 -
+  off(p)) and off(p) - off(base): the summands x and 0 - x stayed in the
+  key's base (a pointer node) and offset (a sum). `ptrindex.cancel-neg`
+  drops a node's index pairs (x, s), (0 - x, s); `add.cancel-neg` drops x
+  and 0 - x in a sum. Both are identities mod 2^w and general: any VC
+  with the pattern changes (`--seam-cancel-neg=0` turns them off; the
+  query-diff of section 9.3 shows what changes).
+- 2w + 1-bit compares. A read of a range at a key of the range's own
+  object tested (concat(B, x) - concat(B, y)) <u n at 2w + 1 bits;
+  `shadow.key-in` tests (zext_{w+2}(x) - zext_{w+2}(y)) <u n[w+1:0]
+  instead. Derived with z3 at w = 1..16: equivalent iff n <= 2^(w+1)
+  (false without the bound, w >= 2), which the rule checks on n's range;
+  both keys have the same base object (the same term up to cancelling
+  summands) and no numeral outside the concat. A store's compare
+  concat(B, x) = concat(B, y) becomes x = y (`shadow.key-eq`), on the
+  unextended w-bit offsets when both sides are zero extensions of w bits
+  or numerals below 2^w. `--seam-shadow-key-in=0` turns both off.
+
+Not changed: a havocked range's reads and their Ackermann constraints
+compare 2w + 1-bit keys (section 9.3: 1.17x the size of the plain
+program, the same constraints and times).
+
 ## 4. Refusals
 
 `sea-verify-shadow` (stage 1, done) runs first in the VC lowering after
@@ -374,12 +405,10 @@ warning fires only for a companion that lost its mirror.
    its `--seam-check`), pair-havoc.test (havocked metadata: the VC size and
    the Ackermann constraints of split), range-not-access.mlir,
    check-inb-shadow.mlir, test/Interp/mem/shadow*.mlir.
-3. **Parity polish** (~150, with measurements; open): the range test of
-   a same-base pair is computed at 2w + 1 bits, (concat(B, x) -
-   concat(B, y)) <u n, where an address-keyed memory has a w-bit one; the
-   identity with (zext_{w+2}(x) - zext_{w+2}(y)) <u n (n < 2^(w+1)) would
-   bring the VC to the address-keyed size (hypothesis; section 9 measures
-   the gap).
+3. **Parity** (done; section 3.6): the fat-pointer base cancels, and
+   same-object compares narrow to the offsets. Loose ends of stage 2: weak
+   prints of pair-keyed memories in the replay, the loaded-pointer keys
+   pinned by a test.
 4. **Companion marking** (~100 + tests), open question 4.
 
 ## 9. Measurements
@@ -447,6 +476,51 @@ same with a prototype of the rule, without the index. One run each.
 | vc.dag-size, 32 | 50,083 | 1,867 | 1,867 | 50,248 | 2,632 |
 | vc-time, 32 | 4.92 | 0.28 | 0.64 | 4.47 | 0.93 |
 | solve-time, 32 | 2.26 | 0.043 | 0.043 | 1.51 | 0.100 |
+
+### 9.3 Stage 3, Release
+
+The forms of 9.1 plus: **shared, stage 2** (`--seam-cancel-neg=0
+--seam-shadow-key-in=0`), **stores** (`shadow-asep.py --stores`: one-byte
+stores instead of memsets; unconstrained cells, so sat), **havoc**
+(test/VC/Inputs/shadow-havoc.py: one memhavoc per object, two reads each;
+shadow vs the same program on a plain memory). Release build of the
+branch, 3 runs each, medians (spread within 0.002 s); seconds.
+
+| K | form | vc.dag-size | ack constraints | vc-time | solve-time |
+|---|---|---|---|---|---|
+| 8 | shared | 532 | 0 | 0.014 | 0.015 |
+| 8 | shared, stage 2 | 725 | 0 | 0.016 | 0.025 |
+| 8 | split | 532 | 0 | 0.014 | 0.016 |
+| 8 | plain | 523 | 0 | 0.012 | 0.015 |
+| 16 | shared | 988 | 0 | 0.024 | 0.025 |
+| 16 | shared, stage 2 | 1,372 | 0 | 0.028 | 0.044 |
+| 16 | plain | 971 | 0 | 0.023 | 0.024 |
+| 32 | shared | 1,900 | 0 | 0.045 | 0.044 |
+| 32 | shared, stage 2 | 2,666 | 0 | 0.053 | 0.098 |
+| 32 | split | 1,900 | 0 | 0.044 | 0.044 |
+| 32 | plain | 1,867 | 0 | 0.053 | 0.042 |
+| 32 | stores, shared | 1,382 | 0 | 0.048 | 0.034 |
+| 32 | stores, plain | 1,382 | 0 | 0.057 | 0.034 |
+| 32 | havoc, shared | 1,330 | 32 | 0.021 | 0.003 |
+| 32 | havoc, plain | 1,135 | 32 | 0.022 | 0.003 |
+
+Reading: with no premise, shared metadata is within 2% of the plain
+program's VC under A-SEP (1,900 vs 1,867 at K = 32: one zero extension
+per read) and within 5% in solve time; stores are equal; vc-time is
+lower than plain's (the per-base index; plain walks every write). The
+havocked form keeps 2w + 1-bit keys in its reads (1.17x size, equal
+constraints and times).
+
+The general rewrites on the public vcc corpus (query-diff, stage 2 head
+against this branch, Release): `--lower` 234/234 identical;
+`--lower --widen-memory=8 --seam` 228 identical and 6 both-unsat with the
+same premises (byte_buf_append2, _append_dynamic2, _append_with_lookup2,
+_cat2, _write_from_whole_buffer2, _write_from_whole_cursor2: one or two
+`add.cancel-neg` / `ptrindex.cancel-neg` firings each, 2 to 59 fewer
+nodes). In-process solve-time of byte_buf_cat2 went 0.54 -> 0.61 s (5
+runs); the z3 binary on the two written queries takes the same time at
+seeds 0..5 (0.46 to 0.57 s each), so it is the solver's search path, not
+the query's difficulty.
 
 ## 10. Docs
 

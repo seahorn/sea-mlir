@@ -3164,7 +3164,10 @@ TYPICAL:
                                  #   never meet (shadow.key-apart), and a
                                  #   read skips the other objects' writes
                                  #   at once (shadow.key-index;
-                                 #   --seam-shadow-index=0 off). All use
+                                 #   --seam-shadow-index=0 off); a read at
+                                 #   its own object's key compares
+                                 #   offsets (shadow.key-in / key-eq;
+                                 #   --seam-shadow-key-in=0 off). All use
                                  #   LAYOUT (the obj.k = <address>
                                  #   equations; not an assumption)
                                  #   The premises are assumed and reported

@@ -53,11 +53,11 @@ def main():
         out.append(f"  %e{o} = sea.icmp eq, %i{o}_0, %i{o}_1 : i64")
         out.append(f"  %d{o} = sea.icmp eq, %v{o}_0, %v{o}_1 : i8")
         out.append(f"  %ne{o} = sea.xor %e{o}, %t1 : i1")
-        out.append(f"  %c{o} = sea.or %ne{o}, %d{o} : i1")
+        out.append(f"  %cl{o} = sea.or %ne{o}, %d{o} : i1")
         if acc is None:
-            acc = f"%c{o}"
+            acc = f"%cl{o}"
         else:
-            out.append(f"  %a{o} = sea.and {acc}, %c{o} : i1")
+            out.append(f"  %a{o} = sea.and {acc}, %cl{o} : i1")
             acc = f"%a{o}"
     out += [f"  sea.assert {acc}", "  sea.halt", "}"]
     print("\n".join(out))

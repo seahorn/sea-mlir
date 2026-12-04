@@ -90,7 +90,13 @@
   meet; LAYOUT) and `shadow.key-index` (a read skips the other objects'
   writes at once; `--seam-shadow-index`, default on): per-byte metadata of
   K objects in one shadow memory costs what one memory per object costs,
-  linear in K (it was quadratic). `sea-place-static` refuses a
+  linear in K (it was quadratic), and within 2% of the same program on a
+  plain memory under A-SEP: `shadow.key-in` and `shadow.key-eq` compare a
+  same-object read at its offsets (`--seam-shadow-key-in`, default on), and
+  the general rewrites `add.cancel-neg` / `ptrindex.cancel-neg` cancel
+  x + (0 - x) in sums and pointer nodes (`--seam-cancel-neg`, default on;
+  any VC with the pattern can change). A weak `print.mem` of a pair-keyed
+  memory prints the pair-keyed cells in sea-vc's replay. `sea-place-static` refuses a
   pointer-indexed shadow memory `sea-lower-shadow` did not mark of the
   per-object form (`place.shadow-unlowered`). `sea-guard-null-memhavoc`
   and `sea-drop-fresh-memhavoc` leave a shadow memhavoc alone (before, a
