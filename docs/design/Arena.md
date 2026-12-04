@@ -4025,13 +4025,15 @@ in which no constant definition fired: constants propagate first, and a
 costed candidate sees the size rules' normal form, except for the costed
 steps of its own round.
 
-A trial can see only what the size rules do. They do not cancel a
-linear term outside an equation: `add.normalize` flattens a sum, folds
-its constants and sorts it, but does not merge `y` and `(bvmul y #xff)`,
-and `bvsub` of a sum stays. So `(y + 1) - y` stays as it is, with or
-without the substitution, and x := y + 1 is skipped at gain 0 by the
-trial too (`cancel` in the test). Linear facts are folded in equations
-only (`bv.eq.linear`).
+A trial can see only what the size rules do. Without `lin.sum` they do
+not cancel a linear term outside an equation: `add.normalize` flattens a
+sum, folds its constants and sorts it, but does not merge `y` and
+`(bvmul y #xff)`, and `bvsub` of a sum stays. So `(y + 1) - y` stays as
+it is, with or without the substitution, and x := y + 1 is skipped at
+gain 0 by the trial too (`cancel` in the test). With
+`--rewrite-lin-sums` the trial's rules include `lin.sum`, which opens
+`y + 1` because its base meets `y`, and x := y + 1 fires ("Linear sums",
+"With the trial estimate").
 
 ### T = t and the orientation
 
@@ -4223,9 +4225,10 @@ not in the estimate.
 - The folds estimate sees merges and immediate folds only; the trial
   estimate sees the size rules (up to the limits above) and is not the
   default: on the corpus it gains 0.1% of the DAG at no extra cost, too
-  little to decide. Without `lin.sum` ("Linear sums") the size rules do
-  not cancel linear terms outside equations, so a cancellation such as
-  `(y + 1) - y` after a substitution stays invisible to both estimates.
+  little to decide. With `lin.sum` the trial sees a cancellation such as
+  `(y + 1) - y` after a substitution, but the corpus has no root
+  definition with an arithmetic side ("Linear sums", "With the trial
+  estimate").
 - A root `concat(a, b) = c` stays one const-term definition; splitting it
   into `a = c_hi`, `b = c_lo` (a size rule) would make the atoms constants.
 - Contextual substitution under `or`, `=>` and `ite` guards (the class is
@@ -4363,13 +4366,68 @@ rewriter without the rule (311 of 311 in both arms). With it on:
 Default: off. The rule never raises adderCost and certifies, but its
 effect on this corpus is small and mixed at the bit level. The gain it
 was built for, cancellations exposed by root substitution, needs the
-root-elimination estimate to see it first.
+root-elimination estimate to see it first (next).
+
+### With the trial estimate
+
+The trial estimate runs the size rules through a `Machine` with the run's
+options, so `lin.sum` is in its rule set when the flag is on. A first
+version of the trial skipped every rule that read a fanout, and `lin.sum`
+reads one for each linear argument, so it never fired on `(y + 1) - y`;
+the trial now answers such a read "shared" ("The trial estimate").
+
+The 311 queries, four arms, all with `--rewrite=dag --rewrite-root-elim`:
+(a) the defaults, (b) `--rewrite-lin-sums`, (c) `--root-elim-estimate=
+trial`, (d) both.
+
+| arm | steps | const | atom | skip-gain | queries changed | DAG nodes | adderCost |
+|---|---|---|---|---|---|---|---|
+| (a) | 6,979 | 580 | 194 | 1,394 | | 1 | 1 |
+| (b) | 6,973 | 574 | 194 | 1,394 | 73 | 0.9999 | 0.9992 |
+| (c) | 7,070 | 580 | 277 | 1,228 | 11 | 0.9992 | 0.9997 |
+| (d) | 7,064 | 574 | 277 | 1,228 | 77 | 0.9991 | 0.9989 |
+
+(lit and const-term steps: 4,764 and 1,441 in (a) and (b), 1,449 in (c)
+and (d); no x = t step in any arm. Ratios are of sums over the corpus
+against (a).)
+
+On the 77 queries that change in some arm, CNF clauses and the LRAT
+steps of our back end (unsat in every arm), as ratios of sums against
+(a); z3's naive pipeline is the P8c one (`bit-blast`, `tseitin-cnf`, the
+division operators as their `_i` forms):
+
+| arm | z3 naive CNF | our CNF | our LRAT steps | LRAT without nki scatter |
+|---|---|---|---|---|
+| (b) | 0.9972 | 0.9969 | 1.046 | 0.977 |
+| (c) | 0.9981 | 0.9970 | 1.006 | 1.007 |
+| (d) | 0.9951 | 0.9939 | 1.048 | 0.979 |
+
+- The two switches do not interact on this corpus: (d) is (b) plus (c).
+  The root-elimination counters of (d) are those of (c), the trial makes
+  the same number of rule firings with and without `lin.sum`, and no
+  trial reads a fanout. The DAG and adderCost changes of (d) are the sums
+  of those of (b) and (c), and so are our CNF changes.
+- The reason is the corpus, not the estimate: no root conjunct of any
+  input query is an equation with an arithmetic side (75 such equations
+  sit under an implication guard), and after the size rules the root
+  equations are `x = c`, `x = y` and `T = c` with T a `bvand`, `bvxor` or
+  `concat`. Root elimination substitutes atoms by atoms and constants
+  only, so there is no `y + 1` to cancel.
+- No verdict of our back end changes; 77 of 77 changed logs of (d)
+  certify with both checkers, no step left to the Lean checker's SAT
+  fallback.
+- The LRAT rise of (b) and (d) is the six nki scatter queries of
+  "Results" above (same clause count, more search); without the 18 nki
+  scatter queries (23 unsat queries left) LRAT drops by about 2% in (b)
+  and (d).
+
+Defaults stay off for both. Each gives a fraction of a percent; the
+combination gives the sum of the two, not more. Cancellations after
+substitution need definitions with arithmetic sides, which on this
+corpus appear only under guards: contextual substitution ("Root
+elimination", Open) is the place where they could matter.
 
 Open:
-
-- The root-elimination estimate does not see what `lin.sum` folds after
-  a substitution (a trial run of the size rules, "Root elimination",
-  Open).
 - `bv.eq.linear` still cancels by node identity only: `x * 3 = x + y`
   is not `x * 2 = y`. The same coefficient merge applies there.
 - adderCost counts a `bvmul` by a numeral as w whatever the constant.
