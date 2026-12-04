@@ -439,6 +439,11 @@ NodeId RootElim::normalize(NodeId v) {
     bool changed = false;
     for (unsigned ri : rules.byOp[size_t(A.op(v))]) {
       const rw::RuleDef &r = rules.rules[ri];
+      // a rule with a cost of its own is judged by that cost, and the
+      // trial counts adderCost only: it takes no step of such a rule
+      // (docs/design/Arena.md, "Per-rule costs")
+      if (r.cost)
+        continue;
       rw::Candidate c;
       c.rule = ri;
       c.rec.ruleId = int32_t(ri);

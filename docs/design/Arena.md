@@ -2030,11 +2030,10 @@ Joint views have one cost, the run's. So `RuleSet::finish` rejects
 And `mffc.users` takes no candidate of such a rule into a group (a
 group's members are compared by gain, and the group is costed with the
 run's cost). The root elimination's estimates (folds, trial) count
-`adderCost` throughout; the trial applies the size rules ungated, so with
-`cmp` on it also takes `cmp.slice` steps and counts their extracts at
-their width (`arena-root-elim-trial.test` runs that case with
-`--rewrite-cmp=false`). Not changed here; the trial is opt-in and
-untuned.
+`adderCost` throughout. The trial applies the size rules ungated, so it
+takes no step of a rule with a cost of its own (`RootElim::normalize`):
+with `cmp` on it does not narrow comparisons, whose extracts it would
+count at their width (`arena-root-elim-trial.test`, the lin.sum case).
 
 Termination with two costs: each step lowers the potential under its own
 rule's cost, so no single Phi covers a run. The argument for the present
@@ -4901,8 +4900,8 @@ regressions above stay open.
 
 - cmpCost: an order comparison at width w, an extract at 0, `=` at 1
   (untuned; the zero tests are underestimated). It judges the two rules
-  only; the root elimination's trial estimate still counts their steps
-  with adderCost ("Per-rule costs").
+  only; the root elimination's trial estimate takes no step of them
+  ("Per-rule costs").
 - A shared `x + k` whose every user is a comparison would die if all were
   split together (`mffc.users` does that for sums whose users have
   candidates; `cmp.range` proposes none on a shared sum).

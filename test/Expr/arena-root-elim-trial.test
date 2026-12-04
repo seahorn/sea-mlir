@@ -56,13 +56,14 @@ RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%
 RUN: cmp %t/c.log %t/cf.log
 // ... with lin.sum the trial sees (y + 1) - y -> 1: its fanout read of the
 // sum answers "shared", and the sum is opened because its bases meet y's
-// (cmp off: the trial applies the size rules ungated and counts adderCost,
-// so it would also turn 1 <u z into a 7-bit zero test and skip on gain)
-RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-lin-sums --rewrite-cmp=false --rewrite-root-elim --root-elim-estimate=trial --arena-log=%t/cl --out-smt2=%t/cl.smt2 | FileCheck %s --check-prefix=CL
+// (the trial takes no cmp step: cmp.slice and cmp.range carry their own
+// cost, and the trial counts adderCost)
+RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-lin-sums --rewrite-root-elim --root-elim-estimate=trial --arena-log=%t/cl --out-smt2=%t/cl.smt2 | FileCheck %s --check-prefix=CL
 CL: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
 CL: rewrite.root-elim2: {{.*}} trial-fanout=1
 RUN: tr -s ' \n' ' ' < %t/cl.smt2 | FileCheck %s --check-prefix=CLOUT
-CLOUT: (bvult #x01 z)
+// (1 <u z, by cmp.slice in the size rules after the substitution)
+CLOUT: (not (= ((_ extract 7 1) z) #b0000000))
 CLOUT-NOT: bvsub
 RUN: %arena_certify %t/cl.log --input %t/cl.in.terms --output %t/cl.out.terms --rules %t/cl.rules.json | FileCheck %s --check-prefix=CHK
 // ... and the folds estimate does not
