@@ -59,6 +59,29 @@ MemoryRoles::MemoryRoles(Operation *root) {
         unite(v, head.getArgument(i++));
       for (Value v : loop.getIns())
         unite(v, head.getArgument(i++));
+      // a summary's regions read the same values: Inv over (state, ins),
+      // Post_j over (ins, s0, v_j)
+      if (loop.hasSummary()) {
+        Block &inv = loop.getInv().front();
+        for (unsigned k = 0, n = std::min(inv.getNumArguments(),
+                                          head.getNumArguments());
+             k < n; ++k)
+          unite(inv.getArgument(k), head.getArgument(k));
+      }
+      for (unsigned j = 0, e = loop.getExits().size(); j < e; ++j) {
+        Region *post = loop.getPost(j);
+        if (!post)
+          continue;
+        SmallVector<Value> outer(loop.getIns());
+        outer.append(loop.getIterInit().begin(), loop.getIterInit().end());
+        for (BlockArgument a : loop.getExits()[j]->getArguments())
+          outer.push_back(a);
+        Block &pb = post->front();
+        for (unsigned k = 0, n = std::min<unsigned>(pb.getNumArguments(),
+                                                    outer.size());
+             k < n; ++k)
+          unite(pb.getArgument(k), outer[k]);
+      }
     } else if (auto next = dyn_cast<LoopNextOp>(op)) {
       Block &head = next->getParentOfType<LoopOp>().getHead();
       for (auto [i, v] : llvm::enumerate(next.getValues()))
@@ -84,6 +107,13 @@ MemoryRoles::MemoryRoles(Operation *root) {
   this->shadowRoots = shadowRoots;
   for (Value r : dataRoots)
     roots[find(r)].data = r;
+}
+
+Value MemoryRoles::shadowRootOf(Value mem) const {
+  if (!hasShadow || !isMem(mem))
+    return Value();
+  auto it = roots.find(find(mem));
+  return it == roots.end() ? Value() : it->second.shadow;
 }
 
 MemoryRoles::Role MemoryRoles::roleOf(Value mem) const {
@@ -159,6 +189,58 @@ LogicalResult verifyShadowMemories(Operation *program) {
     }
   });
   return success(ok);
+}
+
+SmallVector<ShadowRoomAccess> shadowRoomAccesses(Operation *program,
+                                                 const MemoryRoles &roles) {
+  SmallVector<ShadowRoomAccess> out;
+  if (!roles.anyShadow())
+    return out;
+  // the accesses of each pointer-indexed shadow class, by its root; a class
+  // leaves the per-object form at its first access that is not a single-cell
+  // load or store at a sea.ptr.base
+  llvm::DenseMap<Value, SmallVector<ShadowRoomAccess>> byRoot;
+  llvm::DenseSet<Value> notPerObject;
+  SmallVector<Value> order;
+  auto note = [&](Operation *op, Value mem, Value addr, bool perObject) {
+    if (roles.roleOf(mem) != MemoryRoles::Role::Shadow ||
+        !isa<PtrType>(addr.getType()))
+      return;
+    Value root = roles.shadowRootOf(mem);
+    auto [it, fresh] = byRoot.try_emplace(root);
+    if (fresh)
+      order.push_back(root);
+    it->second.push_back({op, addr});
+    if (!perObject)
+      notPerObject.insert(root);
+  };
+  auto singleCell = [](Value mem, Type value) {
+    auto t = cast<MemType>(mem.getType());
+    return t.isKeyed() ||
+           value.getIntOrFloatBitWidth() == t.getCell().getWidth();
+  };
+  auto atBase = [](Value addr) {
+    return bool(addr.getDefiningOp<PtrBaseOp>());
+  };
+  program->walk([&](Operation *op) {
+    if (auto ld = dyn_cast<LoadOp>(op))
+      note(op, ld.getMem(), ld.getAddr(),
+           atBase(ld.getAddr()) &&
+               singleCell(ld.getMem(), ld.getResult().getType()));
+    else if (auto st = dyn_cast<StoreOp>(op))
+      note(op, st.getMem(), st.getAddr(),
+           atBase(st.getAddr()) &&
+               singleCell(st.getMem(), st.getValue().getType()));
+    else if (auto mv = dyn_cast<MemMoveOp>(op)) {
+      note(op, mv.getMem(), mv.getAddr(), false);
+      note(op, mv.getSrc(), mv.getSrcAddr(), false);
+    } else if (isa<MemSetOp, MemHavocOp, MemFillOp>(op))
+      note(op, op->getOperand(0), op->getOperand(1), false);
+  });
+  for (Value root : order)
+    if (notPerObject.contains(root))
+      out.append(byRoot[root]);
+  return out;
 }
 
 } // namespace sea

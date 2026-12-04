@@ -3,21 +3,22 @@
 
 //===- VerifyShadow.cpp - the shadow-memory refusals ------------*- C++ -*-===//
 //
-// docs/design/ShadowMemories.md, section 4. A verifier: the program is not
-// changed. The refusals that keep the contract of a shadow memory (a
-// memory whose chain starts at `sea.mem.const ... shadow`: no memory-safety
-// condition on its accesses, read by the interpreter and the VC alike) are
-// sea::verifyShadowMemories (include/sea/Dialect/Sea/ShadowMemory.h); the
-// interpreter runs the same function before a run, so both refuse the same
-// programs.
+// docs/design/ShadowMemories.md, section 4. A verifier, which also marks
+// the accesses that rest on A-SHADOW-ROOM. The refusals that keep the contract
+// of a shadow memory (a memory whose chain starts at `sea.mem.const ...
+// shadow`: no memory-safety condition on its accesses, read by the interpreter
+// and the VC alike) are sea::verifyShadowMemories
+// (include/sea/Dialect/Sea/ShadowMemory.h); the interpreter runs the same
+// function before a run, so both refuse the same programs.
 //
 // Contract.
 //   Accepts: any program (seaimp ops lowered: run after sea-lower-seaimp).
-//   Produces: the program unchanged, or errors shadow.mixed-chain,
-//     shadow.memmove-mixed, shadow.pointer-cell and a pass failure. Warns
-//     vc.shadow-address-keyed (once) for a pointer-indexed shadow access
-//     that is not a load or store at a sea.ptr.base: the VC keys it by its
-//     address until pair keys exist (docs/design/ShadowMemories.md).
+//   Produces: errors shadow.mixed-chain, shadow.memmove-mixed,
+//     shadow.pointer-cell and a pass failure; otherwise the program, its
+//     ops unchanged, with the marks of A-SHADOW-ROOM: kShadowRoomAttr on
+//     the root of each shadow class whose accesses rest on it, and
+//     kShadowRoomCountAttr (their number) on the program
+//     (shadowRoomAccesses, sea/Dialect/Sea/ShadowMemory.h).
 //
 //===----------------------------------------------------------------------===//
 
@@ -46,32 +47,23 @@ public:
     ProgramOp program = getOperation();
     if (failed(verifyShadowMemories(program)))
       return signalPassFailure();
-    // The VC keys a pointer-indexed shadow memory by addresses (after
-    // placement), the interpreter by (object, offset): they agree when every
-    // key stays in its object's address room, which a key at sea.ptr.base
-    // does (sea-lower-tracking's form). Pair keys, which make them agree
-    // everywhere, are stage 2 of docs/design/ShadowMemories.md.
+    // The VC keys a pointer-indexed shadow memory by address (after
+    // placement), the interpreter by (object, offset): until pair keys
+    // exist, an answer rests on A-SHADOW-ROOM for the accesses
+    // shadowRoomAccesses lists. Their roots are marked (the VC counts their
+    // accesses as A-INB accesses under --seam), and their number goes on
+    // the program (sea-vc: assume.a-shadow-room: accesses=<n>).
     MemoryRoles roles(program.getOperation());
-    if (!roles.anyShadow())
+    SmallVector<ShadowRoomAccess> room = shadowRoomAccesses(program, roles);
+    if (room.empty())
       return;
-    program.walk([&](Operation *op) {
-      if (!isa<LoadOp, StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp>(
-              op) ||
-          !roles.isShadow(op->getOperand(0)) ||
-          !isa<PtrType>(op->getOperand(1).getType()))
-        return WalkResult::advance();
-      if (op->getOperand(1).getDefiningOp<PtrBaseOp>() &&
-          (isa<LoadOp, StoreOp>(op)))
-        return WalkResult::advance();
-      diag::warn("vc.shadow-address-keyed",
-                 "a pointer-indexed shadow access not at a sea.ptr.base: "
-                 "the VC keys it by its address, the interpreter by "
-                 "(object, offset); they differ if it leaves its object's "
-                 "address room (a counterexample then does not replay on "
-                 "the input program; docs/design/ShadowMemories.md)",
-                 op->getLoc());
-      return WalkResult::interrupt();
-    });
+    MLIRContext *ctx = &getContext();
+    for (const ShadowRoomAccess &a : room)
+      if (Value root = roles.shadowRootOf(a.op->getOperand(0)))
+        if (Operation *def = root.getDefiningOp())
+          def->setAttr(kShadowRoomAttr, UnitAttr::get(ctx));
+    program->setAttr(kShadowRoomCountAttr,
+                     IntegerAttr::get(IntegerType::get(ctx, 64), room.size()));
   }
 };
 } // namespace

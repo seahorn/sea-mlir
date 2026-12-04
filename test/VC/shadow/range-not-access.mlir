@@ -2,13 +2,17 @@
 // RUN: sea-vc %s --lower --seam --program=keyed 2>&1 | FileCheck %s --check-prefix=KEYED
 // RUN: sea-vc %s --lower --seam --program=fill 2>&1 | FileCheck %s --check-prefix=FILL
 // A range operation of a shadow memory is no program access, as a shadow
-// load or store is not (docs/design/ShadowMemories.md): no A-INB condition,
-// not counted in seam.premises, no mirror check of a keyed memory.
+// load or store is not (docs/design/ShadowMemories.md): no mirror check of
+// a keyed memory, and no A-INB condition unless the VC's address keys of a
+// pointer-indexed memory rest on A-SHADOW-ROOM (until pair keys exist):
+// then each access, ranges included, states its in-object condition and
+// is counted (assume.a-shadow-room, seam.premises), for --check-inb to
+// discharge.
 
-// A pointer-indexed shadow memset and a load inside it. Not at a
-// sea.ptr.base: the interim warning (the VC keys it by address).
-// PTR: [vc.shadow-address-keyed]
-// PTR: seam.premises: assumed accesses=0 conditions=0
+// A pointer-indexed shadow memset and a load inside it, not at a
+// sea.ptr.base: both rest on A-SHADOW-ROOM, both in bounds here.
+// PTR: assume.a-shadow-room: accesses=2
+// PTR: seam.premises: assumed accesses=2 conditions=
 // PTR: result: unsat
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @ptr {
@@ -32,6 +36,7 @@ sea.program @ptr {
 // A keyed shadow memory over integer keys: its memset mirrors no data
 // access and is no companion; no warning.
 // KEYED-NOT: vc.seam-companion-unmirrored
+// KEYED-NOT: assume.a-shadow-room
 // KEYED: seam.premises: assumed accesses=0 conditions=0
 // KEYED-NOT: vc.seam-companion-unmirrored
 // KEYED: result: unsat
@@ -52,8 +57,9 @@ sea.program @keyed {
 }
 
 // A fill of a shadow memory (the mfill term under --seam) is a range
-// operation too.
-// FILL: seam.premises: assumed accesses=0 conditions=0
+// operation too: counted under A-SHADOW-ROOM with the load.
+// FILL: assume.a-shadow-room: accesses=2
+// FILL: seam.premises: assumed accesses=2 conditions=
 // FILL: result: unsat
 sea.program @fill {
   %c8 = sea.const 8 : i64

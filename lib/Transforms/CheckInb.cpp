@@ -62,8 +62,11 @@
 //
 // An access of a shadow memory (a chain started at `sea.mem.const ...
 // shadow`, docs/design/ShadowMemories.md) gets no check: it is no program
-// access, and the VC states no A-INB condition for it. A memmove is checked
-// per side.
+// access, and the VC states no A-INB condition for it; except an access
+// whose VC address key rests on A-SHADOW-ROOM (shadowRoomAccesses: a
+// pointer-indexed shadow memory not of the per-object form), which is
+// checked like a data access, so that the job discharges the premise. A
+// memmove is checked per side.
 //
 // Run on the abstract program (pointers still know their objects), before
 // sea-lower-fat-pointers, which lowers the checks to the offset and size
@@ -90,7 +93,9 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
+
 #include "sea/Transforms/Passes.h"
+#include "llvm/ADT/DenseSet.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/Pass/Pass.h"
@@ -313,20 +318,28 @@ void CheckInbPass::runOnOperation() {
   // no check. Only a memory whose class is a shadow chain; a class that may
   // be either (shadow.mixed-chain, refused by the lowering) is checked
   MemoryRoles roles(program.getOperation());
-  auto shadow = [&](Value mem) { return roles.isShadow(mem); };
+  // ... unless its address keys rest on A-SHADOW-ROOM (shadowRoomAccesses):
+  // then it is checked like a data access, which discharges that premise
+  llvm::DenseSet<std::pair<Operation *, Value>> room;
+  for (const ShadowRoomAccess &a :
+       shadowRoomAccesses(program.getOperation(), roles))
+    room.insert({a.op, a.addr});
+  auto skip = [&](Operation *op, Value mem, Value addr) {
+    return roles.isShadow(mem) && !room.contains({op, addr});
+  };
   for (Block &block : program.getBody()) {
     for (Operation &opRef : llvm::make_early_inc_range(block)) {
       Operation *op = &opRef;
       if (auto mv = dyn_cast<MemMoveOp>(op)) {
         auto [l, c] = lenOf(mv.getLen());
-        if (!shadow(mv.getMem()))
+        if (!skip(op, mv.getMem(), mv.getAddr()))
           check(op, mv.getAddr(), l, c, false);
-        if (!shadow(mv.getSrc()))
+        if (!skip(op, mv.getSrc(), mv.getSrcAddr()))
           check(op, mv.getSrcAddr(), l, c, false);
         continue;
       }
-      if (op->getNumOperands() && shadow(op->getOperand(0)) &&
-          isa<LoadOp, StoreOp, MemSetOp, MemFillOp, MemHavocOp>(op))
+      if (isa<LoadOp, StoreOp, MemSetOp, MemFillOp, MemHavocOp>(op) &&
+          skip(op, op->getOperand(0), op->getOperand(1)))
         continue;
       if (auto ld = dyn_cast<LoadOp>(op)) {
         check(op, ld.getAddr(), Value(),
@@ -345,7 +358,9 @@ void CheckInbPass::runOnOperation() {
             false);
       } else if (auto mh = dyn_cast<MemHavocOp>(op)) {
         auto [l, c] = lenOf(mh.getLen());
-        check(op, mh.getAddr(), l, c, memhavocNullNoop);
+        // a shadow memhavoc of null is no no-op (null is a key there)
+        check(op, mh.getAddr(), l, c,
+              memhavocNullNoop && !roles.isShadow(mh.getMem()));
       }
     }
   }

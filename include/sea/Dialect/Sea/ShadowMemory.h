@@ -29,6 +29,7 @@
 #include "mlir/IR/Value.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 
 namespace sea {
 
@@ -52,6 +53,9 @@ public:
   };
   llvm::SmallVector<MixedClass> mixedClasses() const;
 
+  /// The shadow root of \p mem's class (null if its class has none).
+  mlir::Value shadowRootOf(mlir::Value mem) const;
+
 private:
   mlir::Value find(mlir::Value v) const;
   void unite(mlir::Value a, mlir::Value b);
@@ -73,6 +77,35 @@ private:
 /// Failure if any was reported. Run by sea-verify-shadow (first in the VC
 /// lowering, after sea-lower-seaimp) and by the interpreter before a run.
 mlir::LogicalResult verifyShadowMemories(mlir::Operation *program);
+
+/// One access that rests on the shadow-room premise: the op and its address
+/// operand (a memmove has two, one per side).
+struct ShadowRoomAccess {
+  mlir::Operation *op;
+  mlir::Value addr;
+};
+
+/// The accesses that rest on A-SHADOW-ROOM (`a-shadow-room`), until the
+/// pair keys of docs/design/ShadowMemories.md exist. The VC keys a
+/// pointer-indexed shadow memory by address after placement, while its
+/// contract (and the interpreter) keys it by (object, offset); the two agree
+/// when every access of the memory lies in its object, which is the premise.
+/// A class of the per-object form (every access a single-cell load or store
+/// at a sea.ptr.base: one cell at each object's own base, sea-lower-
+/// tracking's form) needs none. Every access (load, store, memset, memmove
+/// per side, memhavoc, fill) of every other pointer-indexed shadow class
+/// does. sea-check-inb checks each of them (a discharge job); the VC counts
+/// them (`assume.a-shadow-room: accesses=<n>`, and as A-INB accesses under
+/// --seam).
+llvm::SmallVector<ShadowRoomAccess>
+shadowRoomAccesses(mlir::Operation *program, const MemoryRoles &roles);
+
+/// On a shadow root (sea.mem.const ... shadow): its class rests on
+/// A-SHADOW-ROOM (set by sea-verify-shadow, read by the VC).
+inline constexpr llvm::StringLiteral kShadowRoomAttr = "sea.shadow_room";
+/// On the sea.program: the number of accesses that rest on it.
+inline constexpr llvm::StringLiteral kShadowRoomCountAttr =
+    "sea.a_shadow_room.accesses";
 
 } // namespace sea
 

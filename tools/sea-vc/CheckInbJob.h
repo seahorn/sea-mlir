@@ -1222,8 +1222,17 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // listed. Not in under= for a part, nor for the cut query, whose
     // accesses up to the cut are all checks it assumes (Unroll.md,
     // "Composition with a job")
+    // A-SHADOW-ROOM: the job checks every access it is about (sea-check-
+    // inb, docs/design/ShadowMemories.md); named in the discharges only
+    // when a part rests on it, so a program without such accesses keeps
+    // its line
+    bool shadowRoom = false;
+    for (const PartRun &r : runs)
+      shadowRoom |= llvm::is_contained(r.assumes, "a-shadow-room");
+    if (verdict == "unsat" && shadowRoom)
+      what += " a-shadow-room";
     auto discharged = [&](const std::string &a) {
-      return a == "a-sep" || a == "a-null" ||
+      return a == "a-sep" || a == "a-null" || a == "a-shadow-room" ||
              (a == "a-nowrap" &&
               llvm::StringRef(what).find("a-nowrap") != llvm::StringRef::npos);
     };
