@@ -14,6 +14,7 @@ UNIT: test: determinism ok
 UNIT: test: estimates ok
 UNIT: test: lookahead ok
 UNIT: test: lookahead replay ok
+UNIT: test: rule cost ok
 UNIT: test: planted ok
 UNIT: failures: 0
 

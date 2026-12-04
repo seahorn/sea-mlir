@@ -5,7 +5,7 @@
 // (x + k) op c, the sum private, as x in an interval with its bounds
 // narrowed alike. Each step is one e step of class cmp, checked by
 // %arena_certify (both checkers with the feature arena-lean). Gated by
-// cmpCost: a comparison costs its operands' width.
+// cmpCost (the two rules' own cost): a comparison costs its operands' width.
 RUN: rm -rf %t && mkdir -p %t
 RUN: split-file %s %t/in
 
@@ -62,6 +62,15 @@ SHARED-NOT: ((_ extract {{[0-9]+}} {{[0-9]+}}) s)
 RUN: not grep -q '"rule":"cmp.range","rid"' %t/s.log
 RUN: %arena_certify %t/s.log --input %t/s.in.terms --output %t/s.out.terms --rules %t/s.rules.json | FileCheck %s --check-prefix=CHK
 
+// the cost is the two rules' own: every other rule keeps adderCost with
+// the flag on. The low half of a shared concat of bytes resolves
+// (bv.extract.concat, gain 0 under adderCost); under cmpCost, where an
+// extract is free, it would cost 32 and the extract would stay
+RUN: sea-terms %t/in/scope.smt2 --rewrite=dag --rewrite-cmp --arena-log=%t/sc --out-smt2=%t/sc.smt2
+RUN: grep -q '"rule":"bv.extract.concat","rid"' %t/sc.log
+RUN: not grep -q extract %t/sc.smt2
+RUN: %arena_certify %t/sc.log --input %t/sc.in.terms --output %t/sc.out.terms --rules %t/sc.rules.json | FileCheck %s --check-prefix=CHK
+
 // the flag needs the DAG-aware policy
 RUN: not sea-terms %t/in/fold.smt2 --rewrite=port --rewrite-cmp 2>&1 | FileCheck %s --check-prefix=USE
 USE: --rewrite-cmp needs --rewrite=dag [terms.usage]
@@ -94,6 +103,20 @@ USE: --rewrite-cmp needs --rewrite=dag [terms.usage]
 (assert (bvult (bvadd s #x04) #x1c))
 (assert (= ((_ extract 7 7) (bvadd s #x04)) #b1))
 (assert (bvult x #xb5))
+//--- scope.smt2
+(declare-fun a () (_ BitVec 8))
+(declare-fun b () (_ BitVec 8))
+(declare-fun c () (_ BitVec 8))
+(declare-fun d () (_ BitVec 8))
+(declare-fun e () (_ BitVec 8))
+(declare-fun f () (_ BitVec 8))
+(declare-fun g () (_ BitVec 8))
+(declare-fun h () (_ BitVec 8))
+(declare-fun x () (_ BitVec 64))
+(declare-fun y () (_ BitVec 32))
+(assert (= (concat a b c d e f g h) x))
+(assert (= ((_ extract 31 0) (concat a b c d e f g h)) y))
+(check-sat)
 //--- unused (the license header of this file)
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -272,13 +272,9 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
       R.setFanoutRevisit(tune.fanoutRevisit);
       R.setLookahead(tune.lookahead);
       R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
-      for (const std::string &o : options) {
+      // (the comparison rules carry their own cost, cmpCost: RuleDef::cost)
+      for (const std::string &o : options)
         R.machine().setOption(o, true);
-        // the comparison rules are gated by a cost that sees a comparator's
-        // width (docs/design/Arena.md, "Comparisons with numerals")
-        if (o == "cmp")
-          R.setCost(rw::cmpCost);
-      }
       R.setFireLimit(100 * uint64_t(A.size()) + 1000000);
       R.run();
       return R.stats();

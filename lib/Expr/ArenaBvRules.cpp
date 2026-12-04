@@ -1031,7 +1031,7 @@ void cmpInterval(Op op, const mpz_class &c, unsigned w, mpz_class &start,
 /// cmp.slice: t op c as zero / all-ones tests of high slices of t and
 /// narrow compares (CmpBuild::lt); a signed op tests the sign bit: t <s c
 /// is sign or t <u c (c >= 0), sign and t <u c (c < 0), the sign test
-/// alone for c = 0. Class cmp, cost-gated (cmpCost).
+/// alone for c = 0. Class cmp, cost-gated, judged by cmpCost (RuleDef::cost).
 bool cmpSliceBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
                      const char *&label) {
   (void)f;
@@ -2097,18 +2097,20 @@ RuleSet makeBvSliceDag() {
                .result(12));
   // comparisons with numerals (docs/design/Arena.md, "Comparisons with
   // numerals"): off unless the machine option cmp is on (sea-terms
-  // --rewrite-cmp, which also sets the cost cmpCost); cost-gated. cmp.range
-  // first: on a private x + k both propose, the policy takes the larger
-  // gain.
+  // --rewrite-cmp); cost-gated, judged by cmpCost (RuleDef::cost; every
+  // other rule keeps the run's cost). cmp.range first: on a private x + k
+  // both propose, the policy takes the larger gain.
   for (Op o : {Op::BUlt, Op::BUle, Op::BUgt, Op::BUge, Op::BSlt, Op::BSle,
                Op::BSgt, Op::BSge}) {
     T.builtin("cmp.range", o, "cmp", "cmp-range", cmpRangeBuiltin, {}, any,
               true);
     T.rs.rules.back().option = kCmpOption;
+    T.rs.rules.back().cost = cmpCost;
     facts(Gate::CostGated, ArgPre::Any, "size", 1);
     T.builtin("cmp.slice", o, "cmp", "cmp-slice", cmpSliceBuiltin, {}, any,
               true);
     T.rs.rules.back().option = kCmpOption;
+    T.rs.rules.back().cost = cmpCost;
     facts(Gate::CostGated, ArgPre::Any, "size", 1);
   }
   // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,

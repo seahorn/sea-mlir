@@ -152,7 +152,7 @@ static cl::opt<bool> rewriteCmp(
     "rewrite-cmp",
     cl::desc("With --rewrite=dag: the rules cmp.slice and cmp.range, "
              "comparisons with numerals as slice tests and range splits, "
-             "gated by cmpCost (docs/design/Arena.md, \"Comparisons with "
+             "judged by cmpCost (docs/design/Arena.md, \"Comparisons with "
              "numerals\"); default off"),
     cl::init(false));
 
@@ -290,11 +290,13 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   ite on a Boolean ite); cost-gated, a shared inner ite stays unless the
   step still pays.
   --rewrite-cmp (with --rewrite=dag; off by default): the size rules also
-  rewrite a comparison with a numeral (cmp.slice: x <u 16 -> x[w-1:4] = 0,
-  a zero high slice and a narrow compare, the sign bit for x <s 0;
-  cmp.range: (x + k) <u c, x + k private, -> x in an interval, its bounds
-  narrowed alike); the gain is counted with cmpCost (a comparison costs
-  its operands' width); certified by the class cmp.
+  rewrite a comparison with a numeral
+  (cmp.slice: x <u 16 -> x[w-1:4] = 0, a zero high slice and a narrow
+  compare, the sign bit for x <s 0; cmp.range: (x + k) <u c, x + k
+  private, -> x in an interval, its bounds narrowed alike); these two
+  rules' gain is counted with cmpCost (a comparison costs its operands'
+  width), every other rule's with the adder cost; certified by the class
+  cmp.
   The outputs below are of the rewritten query. --certify[=auto|lean|
   python|both]: check the certificate just written with utils/arena-
   certify.py of this build's source tree (lean: the Lean checker, with

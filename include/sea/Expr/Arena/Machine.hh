@@ -236,6 +236,17 @@ struct Enable {
   std::vector<unsigned> ids;      ///< resolved by RuleSet::finish
 };
 
+/// A pluggable additive cost: the cost of one node; the cost of a DAG is the
+/// sum over its nodes. adderCost is the initial one. It must depend only on
+/// the node itself (not on fanout) and be nonnegative: the termination
+/// argument and the shadow build rely on it.
+using NodeCost = uint64_t (*)(const Arena &A, NodeId n);
+/// The same cost as a function of the node's operator, sort, arity and its
+/// first argument's sort (unknown without arguments): the cost of a planned
+/// node (dry runs). A cost without one disables the estimators (every
+/// candidate is shadow-built).
+using ShapeCost = uint64_t (*)(Op op, Sort s, unsigned arity, Sort arg);
+
 struct RuleDef {
   std::string name; ///< log label (a builtin may use one of labels)
   Op root;
@@ -268,6 +279,13 @@ struct RuleDef {
   /// the follow-up rules a step of this rule enables (lookahead); empty:
   /// a step is costed alone
   std::vector<Enable> enables;
+  /// the cost a step of this rule is judged by (its gain, the potential's
+  /// cost component; docs/design/Arena.md, "Per-rule costs"); null: the
+  /// run's (Rewriter::setCost). Rules that share a root operator share it,
+  /// and a rule with a cost of its own neither enables nor is enabled
+  /// (RuleSet::finish); its candidates join no mffc.users group. Search
+  /// side only: not in the rule file.
+  NodeCost cost = nullptr;
   std::string builtinName;         ///< its name in the rule file
   std::vector<std::string> labels; ///< a builtin's labels (name first)
   // schedule facts
@@ -771,16 +789,6 @@ struct RewriteStats {
   int64_t gainTotal = 0;       ///< sum of the gains of the firings
 };
 
-/// A pluggable additive cost: the cost of one node; the cost of a DAG is the
-/// sum over its nodes. adderCost is the initial one. It must depend only on
-/// the node itself (not on fanout) and be nonnegative: the termination
-/// argument and the shadow build rely on it.
-using NodeCost = uint64_t (*)(const Arena &A, NodeId n);
-/// The same cost as a function of the node's operator, sort, arity and its
-/// first argument's sort (unknown without arguments): the cost of a planned
-/// node (dry runs). A cost without one disables the estimators (every
-/// candidate is shadow-built).
-using ShapeCost = uint64_t (*)(Op op, Sort s, unsigned arity, Sort arg);
 /// w * (arity - 1) for an n-ary AC operator, w for any other operator, 0 for
 /// a leaf; w is the width of a bit-vector node, 1 otherwise. Untuned.
 uint64_t adderCost(const Arena &A, NodeId n);
@@ -788,11 +796,14 @@ uint64_t adderShapeCost(Op op, Sort s, unsigned arity, Sort arg = Sort());
 /// adderCost, except that an order comparison of bit-vectors (bvult ...
 /// bvsge) costs its operands' width w instead of 1 (a comparator is a w-bit
 /// carry chain) and an extract costs 0 (wiring; adderCost's w would count
-/// a narrow compare twice). The cost of sea-terms --rewrite-cmp
-/// (docs/design/Arena.md, "Comparisons with numerals"); = keeps adderCost's
-/// 1. Untuned.
+/// a narrow compare twice). The cost of the rules cmp.slice and cmp.range
+/// (RuleDef::cost; docs/design/Arena.md, "Comparisons with numerals"); =
+/// keeps adderCost's 1. Untuned.
 uint64_t cmpCost(const Arena &A, NodeId n);
 uint64_t cmpShapeCost(Op op, Sort s, unsigned arity, Sort arg);
+/// The shape cost of \p c: adderShapeCost, cmpShapeCost, or null for a
+/// cost without one.
+ShapeCost shapeCostOf(NodeCost c);
 
 /// The order of the AC builtins' arguments and of the equation
 /// orientations: the term order (Arena::termLess), a numeral last (two
@@ -1134,12 +1145,10 @@ public:
   /// The cost of the shadow builds (default adderCost) and of planned
   /// nodes (\p shape; adderShapeCost for adderCost if not given). Without a
   /// shape cost no candidate is estimated.
+  /// A rule with a cost of its own (RuleDef::cost) is judged by that one.
   void setCost(NodeCost c, ShapeCost shape = nullptr) {
     m_cost = c;
-    m_shapeCost = shape            ? shape
-                  : c == adderCost ? adderShapeCost
-                  : c == cmpCost   ? cmpShapeCost
-                                   : nullptr;
+    m_shapeCost = shape ? shape : shapeCostOf(c);
   }
   void setBudgets(const Budgets &b) {
     m_budgets = b;
@@ -1315,13 +1324,27 @@ private:
   /// the open speculation that made the ids from \p before on; \p probes
   /// (nodes that existed before): their fanout after the commit, in \p
   /// probeAfter
-  CandidateView shadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
-                       uint32_t before, llvm::ArrayRef<NodeId> probes = {},
+  /// (\p cost: the cost of the view, costOf of its rule)
+  CandidateView shadow(NodeCost cost, llvm::ArrayRef<NodeId> as,
+                       llvm::ArrayRef<NodeId> outs, uint32_t before,
+                       llvm::ArrayRef<NodeId> probes = {},
                        llvm::SmallVectorImpl<int64_t> *probeAfter = nullptr);
+  /// the cost a step of rule \p rule is judged by: its own (RuleDef::cost),
+  /// else the run's; a joint step (lookahead) and a group are judged by the
+  /// run's
+  NodeCost costOf(unsigned rule) const {
+    const NodeCost c = m_rules.rules[rule].cost;
+    return c ? c : m_cost;
+  }
+  /// the shape cost of costOf(\p rule) (null: no estimates)
+  ShapeCost shapeCostOfRule(unsigned rule) const {
+    const NodeCost c = m_rules.rules[rule].cost;
+    return c && c != m_cost ? shapeCostOf(c) : m_shapeCost;
+  }
   /// the costing of shadow and dryShadow over the step's new nodes (\p nn:
   /// the tentative nodes of a speculation or the planned ones of a dry run)
   template <class New>
-  bool shadowOver(New &nn, llvm::ArrayRef<NodeId> as,
+  bool shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
                   llvm::ArrayRef<NodeId> outs, int rule, CandidateView &v,
                   llvm::ArrayRef<NodeId> probes,
                   llvm::SmallVectorImpl<int64_t> *probeAfter, DryReads *reads);
@@ -1330,8 +1353,9 @@ private:
   /// rule >= 0: stops after the gain if the scheduler rejects the rule at it
   /// (a bound view). false: the costing needs what a planned node does not
   /// have (the term order of one); build instead.
-  bool dryShadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
-                 int rule, CandidateView &v, llvm::ArrayRef<NodeId> probes,
+  bool dryShadow(NodeCost cost, ShapeCost shape, llvm::ArrayRef<NodeId> as,
+                 llvm::ArrayRef<NodeId> outs, int rule, CandidateView &v,
+                 llvm::ArrayRef<NodeId> probes,
                  llvm::SmallVectorImpl<int64_t> *probeAfter, DryReads *reads);
   /// costs candidate \p c of rule \p ri at \p n: estimated if it can be,
   /// else built and shadow-costed in a speculation. False: the builder

@@ -504,6 +504,27 @@ void RuleSet::finish() {
       std::sort(e.ids.begin(), e.ids.end());
       e.ids.erase(std::unique(e.ids.begin(), e.ids.end()), e.ids.end());
     }
+  // per-rule costs (docs/design/Arena.md, "Per-rule costs"): the policy
+  // compares the gains of a node's candidates, so the rules of an operator
+  // share one cost; a joint step is costed with one cost, the run's
+  for (unsigned o = 0; o < byOp.size(); ++o)
+    for (unsigned id : byOp[o])
+      if (rules[id].cost != rules[byOp[o].front()].cost)
+        fatalArena("rule", rules[id].name + ": its cost is not that of " +
+                               rules[byOp[o].front()].name +
+                               ", a rule of the same operator");
+  for (const RuleDef &r : rules) {
+    if (r.cost && (r.group || r.usersGroup))
+      fatalArena("rule", r.name + ": a group rule with a cost of its own");
+    if (r.cost && !r.enables.empty())
+      fatalArena("rule", r.name + ": a rule with a cost of its own enables "
+                                  "follow-ups");
+    for (const Enable &e : r.enables)
+      for (unsigned k : e.ids)
+        if (rules[k].cost)
+          fatalArena("rule", r.name + ": enables " + rules[k].name +
+                                 ", a rule with a cost of its own");
+  }
 }
 
 namespace {
@@ -1706,6 +1727,7 @@ void Rewriter::flushFanoutEvents() {
 
 namespace {
 std::string str(const PotentialDelta &d);
+unsigned orderWidth(const Arena &A, NodeId n);
 
 /// a hash of a node's structure as lookupShared matches it: operator, sort,
 /// parameter and argument ids; a numeral by its value (Opaque and Atom:
@@ -1859,9 +1881,14 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
       v && v->roots > 1 ? m_rules.rules[v->rule].name.c_str() : labels.front();
   const int64_t gain = v ? v->gain : 0;
   const bool check = m_checkGain && v;
+  // the cost the step was judged by (a group's rule has none of its own)
+  const NodeCost cost = v ? costOf(v->rule) : m_cost;
   Potential pBefore;
   if (check)
-    pBefore = potentialOf(m_A, m_cost);
+    pBefore = potentialOf(m_A, cost);
+  // the termination premise of per-rule costs (docs/design/Arena.md,
+  // "Per-rule costs"): the root's comparator width, if it is an order
+  const unsigned rootOrderWidth = check ? orderWidth(m_A, as.front()) : 0;
   spec.commit(outs);
   // the lemmas the firings derived are stated first (P3b); the records are
   // copied only then (stating rewrites their pending hints)
@@ -1917,7 +1944,7 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
   m_stats.gainTotal += gain;
   if (check) {
     m_stats.gainChecks += as.size(); // a group: one recount, its roots
-    const Potential pAfter = potentialOf(m_A, m_cost);
+    const Potential pAfter = potentialOf(m_A, cost);
     const int64_t recount = int64_t(pBefore.cost) - int64_t(pAfter.cost);
     if (recount != gain)
       fatalArena("gain",
@@ -1939,6 +1966,20 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
                  std::string(label) + ": a costed step did not lower the "
                                       "potential",
                  as.front().v);
+    // per-rule costs: only a step judged by a cost of its own makes an
+    // order comparison, and only narrower than its root (the measure that
+    // the run's cost never raises and such a step lowers)
+    const bool own = costOf(v->rule) != m_cost;
+    for (uint32_t id = before; id < m_A.size(); ++id) {
+      const unsigned w = orderWidth(m_A, NodeId(id));
+      if (w && (!own || w >= rootOrderWidth))
+        fatalArena("potential",
+                   std::string(label) + ": made an order comparison of width " +
+                       std::to_string(w) +
+                       (own ? " not narrower than its root's"
+                            : " under the run's cost"),
+                   id);
+    }
   }
   flushFanoutEvents();
   flushFanoutWaits();
@@ -1954,6 +1995,27 @@ std::string str(const PotentialDelta &d) {
          (d.ranksKnown ? std::to_string(d.ranks) : std::string("?")) + " " +
          std::to_string(d.nest) + " " + std::to_string(d.negRefs) + " " +
          std::to_string(d.leaves) + " " + std::to_string(d.order) + ")";
+}
+
+/// the comparator width of a live order comparison (its operands'), else 0
+unsigned orderWidth(const Arena &A, NodeId n) {
+  if (!A.alive(n) || A.arity(n) != 2)
+    return 0;
+  switch (A.op(n)) {
+  case Op::BUlt:
+  case Op::BUle:
+  case Op::BUgt:
+  case Op::BUge:
+  case Op::BSlt:
+  case Op::BSle:
+  case Op::BSgt:
+  case Op::BSge: {
+    const Sort s = A.sort(A.arg(n, 0));
+    return s.isBv() ? s.width() : 0;
+  }
+  default:
+    return 0;
+  }
 }
 
 /// operators no rule makes: a step that removes one lowers the potential
@@ -2189,7 +2251,7 @@ std::array<uint32_t, 3> sharedRefsRange(int64_t fb, int64_t delta,
 } // namespace
 
 template <class New>
-bool Rewriter::shadowOver(New &nn, llvm::ArrayRef<NodeId> as,
+bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
                           llvm::ArrayRef<NodeId> outs, int rule,
                           CandidateView &v, llvm::ArrayRef<NodeId> probes,
                           llvm::SmallVectorImpl<int64_t> *probeAfter,
@@ -2260,7 +2322,7 @@ bool Rewriter::shadowOver(New &nn, llvm::ArrayRef<NodeId> as,
       stack.push_back(a);
   while (!stack.empty()) {
     const NodeId x = stack.pop_back_val();
-    v.freedCost += m_cost(m_A, x);
+    v.freedCost += cost(m_A, x);
     scalarsOf(m_A, x, -1, d);
     d.ranks -= m_A.rank(x);
     for (NodeId a : m_A.args(x)) {
@@ -2415,23 +2477,24 @@ bool Rewriter::shadowOver(New &nn, llvm::ArrayRef<NodeId> as,
   return true;
 }
 
-CandidateView Rewriter::shadow(llvm::ArrayRef<NodeId> as,
+CandidateView Rewriter::shadow(NodeCost cost, llvm::ArrayRef<NodeId> as,
                                llvm::ArrayRef<NodeId> outs, uint32_t before,
                                llvm::ArrayRef<NodeId> probes,
                                llvm::SmallVectorImpl<int64_t> *probeAfter) {
-  SpecNew nn(m_A, m_cost, before);
+  SpecNew nn(m_A, cost, before);
   CandidateView v;
-  shadowOver(nn, as, outs, -1, v, probes, probeAfter, nullptr);
+  shadowOver(nn, cost, as, outs, -1, v, probes, probeAfter, nullptr);
   return v;
 }
 
-bool Rewriter::dryShadow(llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
+bool Rewriter::dryShadow(NodeCost cost, ShapeCost shape,
+                         llvm::ArrayRef<NodeId> as, llvm::ArrayRef<NodeId> outs,
                          int rule, CandidateView &v,
                          llvm::ArrayRef<NodeId> probes,
                          llvm::SmallVectorImpl<int64_t> *probeAfter,
                          DryReads *reads) {
-  PlanNew nn{m_M, m_shapeCost};
-  return shadowOver(nn, as, outs, rule, v, probes, probeAfter, reads);
+  PlanNew nn{m_M, shape};
+  return shadowOver(nn, cost, as, outs, rule, v, probes, probeAfter, reads);
 }
 
 namespace {
@@ -2482,14 +2545,14 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
       return false;
     }
     const NodeId outs[] = {out};
-    vb = shadow(as, outs, before, probes, after);
+    vb = shadow(costOf(ri), as, outs, before, probes, after);
     vb.rule = ri;
     if (frontier && m_frontier)
       collectFrontier(out);
     spec.reject();
     return true;
   };
-  if (m_estimates && m_shapeCost && r.estimate) {
+  if (m_estimates && shapeCostOfRule(ri) && r.estimate) {
     Candidate dc = c; // a builtin appends its witness
     NodeId out;
     bool unsupported = true;
@@ -2499,8 +2562,8 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
     const bool idle = ok && (!built || !out.valid() || out == n);
     if (ok && !idle) {
       const NodeId outs[] = {out};
-      ok = dryShadow(as, outs, bound ? int(ri) : -1, v, probes, probeAfter,
-                     reads);
+      ok = dryShadow(costOf(ri), shapeCostOfRule(ri), as, outs,
+                     bound ? int(ri) : -1, v, probes, probeAfter, reads);
       v.rule = ri;
       if (ok && m_frontier)
         collectFrontier(out);
@@ -2601,7 +2664,8 @@ void Rewriter::tryRules(NodeId n) {
     }
     const NodeId as[] = {n}, outs[] = {out};
     if (m_checkGain) {
-      const CandidateView v = shadow(as, outs, before);
+      CandidateView v = shadow(costOf(ri), as, outs, before);
+      v.rule = ri;
       commitStep(spec, as, outs, c.rec, label, before, &v);
     } else {
       commitStep(spec, as, outs, c.rec, label, before, nullptr);
@@ -2828,7 +2892,8 @@ CandidateView Rewriter::jointShadow(NodeId n,
     roots.erase(roots.begin());
     outs.erase(outs.begin());
   }
-  return shadow(roots, outs, before);
+  // the run's cost: no rule with a cost of its own takes part
+  return shadow(m_cost, roots, outs, before);
 }
 
 bool Rewriter::replayChain(NodeId n, const Candidate &c0, const Chain &ch,
@@ -3071,7 +3136,7 @@ void Rewriter::commitChain(NodeId n, Candidate &c0, const Chain &ch,
     if (!m_M.build(r, c, out, label) || !out.valid() || out == t)
       stop("it does not build again");
     const NodeId as[] = {t}, outs[] = {out};
-    CandidateView v = shadow(as, outs, before);
+    CandidateView v = shadow(m_cost, as, outs, before);
     v.rule = st.rule;
     addScalars(sum, v.delta);
     gain += v.gain;
@@ -3269,7 +3334,7 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
     fatalArena("rule", r.name + ": a chosen candidate does not build again",
                n.v);
   const NodeId as[] = {n}, outs[] = {out};
-  CandidateView v = shadow(as, outs, before);
+  CandidateView v = shadow(costOf(c.rule), as, outs, before);
   v.rule = c.rule;
   // the winner's estimate (or first build) against its build
   if (!sameView(v, views[pick]))
@@ -3307,6 +3372,10 @@ void Rewriter::computeProbes(NodeId u, ProbeEntry &e) {
       fatalArena("scheduler", "candidate rule " + std::to_string(ri) +
                                   " is not in the rule set");
     const RuleDef &r = m_rules.rules[ri];
+    // a group is judged by the run's cost: a rule with a cost of its own
+    // takes no part (RuleDef::cost)
+    if (costOf(ri) != m_cost)
+      continue;
     ++m_stats.calls;
     Candidate c;
     c.rule = ri;
@@ -3597,7 +3666,7 @@ unsigned Rewriter::groupPhase() {
       spec.reject();
       continue;
     }
-    CandidateView v = shadow(g.roots, outs, before);
+    CandidateView v = shadow(m_cost, g.roots, outs, before);
     v.rule = g.rule;
     spec.reject();
     ++m_stats.costed;
@@ -3646,7 +3715,7 @@ unsigned Rewriter::groupPhase() {
       spec.reject();
       continue;
     }
-    CandidateView v = shadow(g.roots, outs, before);
+    CandidateView v = shadow(m_cost, g.roots, outs, before);
     v.rule = g.rule;
     if (!m_sched.admit(m_A, m_rules, v)) {
       ++m_stats.rejected;
@@ -4058,6 +4127,12 @@ uint64_t cmpShapeCost(Op op, Sort s, unsigned k, Sort arg) {
 uint64_t cmpCost(const Arena &A, NodeId n) {
   const unsigned k = A.arity(n);
   return cmpShapeCost(A.op(n), A.sort(n), k, k ? A.sort(A.arg(n, 0)) : Sort());
+}
+
+ShapeCost shapeCostOf(NodeCost c) {
+  return c == adderCost ? adderShapeCost
+         : c == cmpCost ? cmpShapeCost
+                        : nullptr;
 }
 
 Potential potentialOf(const Arena &A, NodeCost cost) {

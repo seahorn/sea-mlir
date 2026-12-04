@@ -1981,7 +1981,8 @@ now costed without a build ("Dry-run estimators"); the shadow build is the
 fallback and the check. A group (several
 roots) is costed the same way with every root dereferenced at once.
 
-The cost is pluggable (`Rewriter::setCost`, additive per node). The
+The cost is pluggable (`Rewriter::setCost`, additive per node; a rule may
+carry its own, "Per-rule costs"). The
 initial one, `adderCost`, is untuned: w * (arity - 1) for an n-ary AC
 operator (bvadd, bvmul, bvand, bvor, bvxor, and, or, xor), w for every
 other operator, 0 for a leaf; w is the width of a bit-vector node and 1
@@ -2000,10 +2001,69 @@ criterion "per-cone gain disagrees with the recount" is not hit, for this
 additive cost. The same mode recounts the potential below and checks the
 shadow build's change of it.
 
+### Per-rule costs
+
+A rule may carry its own cost (`RuleDef::cost`, a `NodeCost`; null: the
+run's, `Rewriter::setCost`). Its steps are judged by that cost and every
+other rule's by the run's: `cmp.slice` and `cmp.range` carry `cmpCost`
+("Comparisons with numerals"), and the other rules keep `adderCost`
+whether the option `cmp` is on or not. Like `RuleDef::option`, the cost is
+search side only: it is not in the rule file, and the certificate does
+not change.
+
+Where it is honoured (`Rewriter::costOf`): the shadow build and the
+dry-run estimate of a candidate (with the cost's shape cost,
+`shapeCostOf`; a cost without one is shadow-built), the bound of
+`rejectsByGain`, the rebuild of the chosen candidate, and the check mode
+(`setCheckGain`), which recounts the gain and the potential around the
+step under the rule's cost. `RewriteStats::gainTotal` sums each step's
+gain in its own rule's cost.
+
+Joint views have one cost, the run's. So `RuleSet::finish` rejects
+(`arena.rule`) a table in which:
+
+- two rules of one root operator differ in cost: the policy compares the
+  gains of a node's candidates;
+- a rule with a cost of its own enables follow-ups or is enabled by one
+  (lookahead's joint step), or is a group rule.
+
+And `mffc.users` takes no candidate of such a rule into a group (a
+group's members are compared by gain, and the group is costed with the
+run's cost). The root elimination's estimates (folds, trial) count
+`adderCost` throughout; the trial applies the size rules ungated, so with
+`cmp` on it also takes `cmp.slice` steps and counts their extracts at
+their width. Not changed here; the trial is opt-in and
+untuned.
+
+Termination with two costs: each step lowers the potential under its own
+rule's cost, so no single Phi covers a run. The argument for the present
+table adds a component in front of Phi: N, the multiset of the
+comparator widths of the order comparisons (bvult ... bvsge) in the
+roots' cones, under the multiset order (well-founded: Dershowitz and
+Manna). Two premises:
+
+1. No step judged by the run's cost makes an order comparison: in the
+   table only `cmp.slice` and `cmp.range` build one. Such a step lowers
+   Phi under the run's cost and leaves N or lowers it (a freed or merged
+   comparison; a patch keeps a comparison's width).
+2. Every order comparison a `cmp` step makes is narrower than its root's
+   comparator, and the root dies (it is replaced at every use). So the
+   step replaces one element w of N by elements below w: N drops,
+   whatever the step does to Phi under the run's cost.
+
+A hashcons round leaves N or lowers it and lowers Phi, as before. Hence
+(N, Phi under the run's cost) drops lexicographically at every step and
+merging round. The check mode checks both premises at every commit
+(`arena.potential`: "made an order comparison ... under the run's cost" /
+"... not narrower than its root's"). A new rule with a cost of its own
+needs its own premise of this kind; the fire limit
+(`Rewriter::setFireLimit`, `arena.rw-limit`) stays the backstop.
+
 ### Termination
 
 Every step the DAG-aware engine commits lowers a potential Phi of the
-roots' cones, compared lexicographically (`Potential` in `Machine.hh`):
+roots' cones, compared lexicographically (`Potential` in `Machine.hh`;
+the cost component is that of the step's rule, "Per-rule costs"):
 
 1. elim: nodes of distinct, bvsub and =>. No rule makes one, so
    `cmp.neq`, `sub.const` and `bool.impl` lower it, whatever they cost.
@@ -2154,7 +2214,7 @@ are unchanged):
 | `mffc.users` | the users of a shared bvadd (group) | engine | the members' | cost-gated |
 | `lin.sum` (option `lin.sum`) | bvadd, bvsub | builtin | lin | cost-gated |
 | `ite.chain` (option `ite.chain`) | ite | program x4 | bool | cost-gated |
-| `cmp.slice`, `cmp.range` (option `cmp`) | the eight orders | builtin | cmp | cost-gated (cmpCost) |
+| `cmp.slice`, `cmp.range` (option `cmp`) | the eight orders | builtin | cmp | cost-gated, own cost cmpCost |
 
 - The `private` variants are the P3 AC builtins opening only arguments of
   fanout 1: they die with their user, so the step never raises the cost.
@@ -4638,9 +4698,9 @@ the same change "Linear sums" proposes for `poly_rewriter`.
 Code: `cmpSliceBuiltin`, `cmpRangeBuiltin`, `CmpBuild`
 (`lib/Expr/ArenaBvRules.cpp`), `cmpCost` (`ArenaMachine.cpp`), the class
 `check_cmp` (`utils/arena-check.py`). Front end: `sea-terms --rewrite=dag
---rewrite-cmp` (off by default; the machine option `cmp`, which also
-sets the cost). Tests: `test/Expr/arena-cmp.test` (the rules),
-`test/Expr/arena-check-cmp.test` (the class).
+--rewrite-cmp` (off by default; the machine option `cmp`). Tests: `test/Expr/arena-cmp.test` (the rules,
+the cost scoping), `test/Expr/arena-check-cmp.test` (the class),
+`sea-arena-dag-test` ("rule cost").
 
 A comparison of a term with a numeral is a w-bit comparator. When the
 numeral has low zero bits or high zero (or one) bits, the comparison reads
@@ -4690,17 +4750,21 @@ to x from its bit 0).
 
 Under adderCost a comparison costs 1 (a Boolean node) and an extract its
 width, so no narrowing can pay: `x <u 16` (1) against `x[7:4] = 0` (4 +
-1). With `--rewrite-cmp` the run uses `cmpCost`: adderCost, except that an
-order comparison costs its operands' width w (a comparator is a w-bit
-carry chain) and an extract costs 0 (wiring; it would otherwise count a
-narrow compare twice). `=` keeps adderCost's 1, so a zero test of a slice
-costs 1: cmpCost underestimates the slice tests and favours the rewrite,
-like z3, which applies it unconditionally. Untuned.
+1). The two rules are judged by `cmpCost` (their own cost, "Per-rule
+costs"): adderCost, except that an order comparison costs its operands'
+width w (a comparator is a w-bit carry chain) and an extract costs 0
+(wiring; it would otherwise count a narrow compare twice). `=` keeps
+adderCost's 1, so a zero test of a slice costs 1: cmpCost underestimates
+the slice tests and favours the rewrite, like z3, which applies it
+unconditionally. Untuned. Every other rule keeps adderCost.
 
-The cost change alone (the option's cost with both rules off) changes 12
-of the 311 corpus outputs and neither adderCost nor the node count
-(through rules that free comparisons or make extracts and are now costed
-differently).
+Before the rules carried their cost, `--rewrite-cmp` made cmpCost the
+whole run's cost. That alone (both rules off) changed 12 of the 311
+corpus outputs and neither adderCost nor the node count: under cmpCost
+an extract is free, so `bv.extract.concat` on the low half of a shared
+concat costs its width (32 in the stellar `scope-*` queries) and was
+rejected; under adderCost it ties and fires. With the cost scoped, the
+same 12 outputs differ from the global-cost run, by these steps.
 
 ### Sharing and Sage2 family (a)
 
@@ -4806,18 +4870,16 @@ rewriter without the rules (311 of 311).
 
 Off (`--rewrite-cmp`). The precondition of a default holds (every step
 certifies in both checkers without fallback), and our back end's CNF
-drops 5% with no query worse. Two things are open before turning it on:
-the cost (cmpCost is a second cost model, chosen for these rules; under
-it the size rules also see comparators at their width) and the z3
-naive-aig regressions above. Recommendation: on by default once cmpCost
-is either made the default cost or limited to these rules' gain.
+drops 5% with no query worse. cmpCost is limited to the two rules' gain
+("Per-rule costs"), so the other rules are judged as with the flag off.
+The z3 naive-aig regressions above stay open.
 
 ### Open
 
 - cmpCost: an order comparison at width w, an extract at 0, `=` at 1
-  (untuned; the zero tests are underestimated). The cost alone, with the
-  rules off, changes 12 outputs (a second cost model for the other
-  rules).
+  (untuned; the zero tests are underestimated). It judges the two rules
+  only; the root elimination's trial estimate still counts their steps
+  with adderCost ("Per-rule costs").
 - A shared `x + k` whose every user is a comparison would die if all were
   split together (`mffc.users` does that for sums whose users have
   candidates; `cmp.range` proposes none on a shared sum).

@@ -1130,6 +1130,65 @@ void plantedGreedyPolicy() {
   R.run();
 }
 
+/// per-rule costs (docs/design/Arena.md, "Per-rule costs"): x <u 16 (a
+/// cmp.slice), (y + 4) <u 28 on a private sum (a cmp.range), and the low
+/// half of a shared concat of eight bytes (bv.extract.concat: gain 0 under
+/// adderCost, -32 under cmpCost, where an extract is free). Option cmp on
+/// or off, the run's cost \p cost; check mode (each step recounted under
+/// its rule's cost, the termination premise checked).
+rw::RewriteStats runRuleCost(bool cmp, rw::NodeCost cost) {
+  Arena A;
+  A.setParanoid(true);
+  auto atom = [&](uint64_t i, unsigned w) {
+    return A.mk(Op::Atom, Sort::bv(w), i, {});
+  };
+  auto num = [&](long v) { return A.mkNum(mpz_class(v), 8); };
+  const NodeId x = atom(0, 8), y = atom(1, 8);
+  A.addRoot(A.mkApp(Op::BUlt, {x, num(16)}));
+  A.addRoot(A.mkApp(Op::BUlt, {A.mkApp(Op::BAdd, {y, num(4)}), num(28)}));
+  llvm::SmallVector<NodeId, 8> bytes;
+  for (uint64_t i = 0; i < 8; ++i)
+    bytes.push_back(atom(2 + i, 8));
+  const NodeId c = A.mkApp(Op::Concat, bytes);
+  A.addRoot(A.mkApp(Op::Eq, {c, atom(10, 64)}));
+  A.addRoot(A.mkApp(Op::Eq, {A.mkExtract(31, 0, c), atom(11, 32)}));
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setCost(cost);
+  R.machine().setOption("cmp", cmp);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  return R.stats();
+}
+
+// cmp.slice and cmp.range are judged by their own cost, cmpCost; every
+// other rule keeps the run's (adderCost), whether cmp is on or not. A run
+// whose cost is cmpCost (sea-terms --rewrite-cmp before the rules carried
+// their cost) leaves the extract: an extract is free under it.
+void testRuleCost() {
+  auto fired = [](const rw::RewriteStats &s, const char *r) {
+    auto it = s.perRule.find(r);
+    return it == s.perRule.end() ? uint64_t(0) : it->second;
+  };
+  const rw::RewriteStats on = runRuleCost(true, rw::adderCost);
+  CHECK(fired(on, "cmp.slice") >= 1, "cmp.slice fires under cmpCost");
+  CHECK(fired(on, "cmp.range") == 1, "cmp.range fires under cmpCost");
+  CHECK(fired(on, "bv.extract.concat") == 1,
+        "bv.extract.concat is judged by adderCost with cmp on");
+  CHECK(on.gainChecks == on.fired, "every firing's gain recounted");
+  const rw::RewriteStats off = runRuleCost(false, rw::adderCost);
+  CHECK(fired(off, "cmp.slice") + fired(off, "cmp.range") == 0,
+        "no comparison rule without the option");
+  CHECK(fired(off, "bv.extract.concat") == 1,
+        "bv.extract.concat fires with cmp off");
+  const rw::RewriteStats global = runRuleCost(true, rw::cmpCost);
+  CHECK(fired(global, "bv.extract.concat") == 0,
+        "a run cost of cmpCost judges bv.extract.concat by it");
+  llvm::outs() << "test: rule cost ok\n";
+}
+
 void testPlanted() {
   CHECK(abortsWith(plantedNonAdditiveCost, "[arena.gain]"),
         "a non-additive cost is not caught by the gain check");
@@ -1163,6 +1222,7 @@ int main() {
   testLookahead();
   testLookaheadReplay();
   testTermTies();
+  testRuleCost();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
