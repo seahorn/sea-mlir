@@ -250,9 +250,10 @@ memory is a range operation like memset.
 Stage 1 interim: the VC keys a pointer-indexed shadow memory by address
 until stage 2, while `sea-run` keys it by (object, offset). Where a key
 leaves its object, the VC may meet another object's cell that `sea-run`
-keeps apart: a wrong unsat without a premise (review probe: two 4-byte
-allocas a, b with b placed 8 below a; shadow[a] = 1, shadow[b + 8] = 2;
-assert shadow[a] == 2 fails in `sea-run`, `sea-vc` answered unsat). So VC
+keeps apart: a wrong unsat without a premise (example,
+test/VC/shadow/room-premise.mlir: two 4-byte allocas a, b with b placed 8
+below a; shadow[a] = 1, shadow[b + 8] = 2; assert shadow[a] == 2 fails in
+`sea-run`, `sea-vc` answered unsat). So VC
 verdicts rest on a named premise until pair keys exist:
 
 - A-SHADOW-ROOM (`assume.a-shadow-room: accesses=<n>`): every access of a
@@ -267,8 +268,9 @@ verdicts rest on a named premise until pair keys exist:
   it in `seam.premises` (SeaM still applies no premise rule to it).
 - `sea-check-inb` checks each of those accesses like a data access (a
   memhavoc without the null pass), so `sea-vc --check-inb` discharges the
-  premise or reports the access that breaks it (the probe: a part
-  `result=sat`, `check-inb.discharges: none`). An out-of-object shadow
+  premise (`check-inb.discharges: ... a-shadow-room`, from the job's own
+  count of the checks) or reports the access that breaks it (the example:
+  a part `result=sat`, `check-inb.discharges: none`). An out-of-object shadow
   access is not a run error (`sea-run` counts it), but the VC's answer then
   rests on a violated premise.
 - The VC does not promise (object, offset) semantics before stage 2.
@@ -343,8 +345,8 @@ warning fires only for a companion that lost its mirror.
    inside the rule in stage 2; a global normalization changes tracking's
    queries and is its own change.
 7. **Stage-1 interim**: address keys with the counted premise
-   A-SHADOW-ROOM, discharged by `--check-inb` (the coordinator's decision,
-   option (a), under the conditional-soundness rule). Alternatives: refuse
+   A-SHADOW-ROOM, discharged by `--check-inb` (under the
+   conditional-soundness rule). Alternatives: refuse
    pointer-indexed shadow memories not of the per-object form until stage
    2, or keep the interpreter's bounds checks for them. Recommendation:
    keep the premise; it costs one check per access in the discharge job
