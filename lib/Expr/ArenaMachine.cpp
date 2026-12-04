@@ -1968,9 +1968,10 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
                  as.front().v);
     // per-rule costs: only a step judged by a cost of its own makes an
     // order comparison, and only narrower than its root (the measure that
-    // the run's cost never raises and such a step lowers)
+    // the run's cost never raises and such a step lowers). Only when the
+    // table has a cost other than the run's: else Phi alone decides
     const bool own = costOf(v->rule) != m_cost;
-    for (uint32_t id = before; id < m_A.size(); ++id) {
+    for (uint32_t id = before; m_mixedCosts && id < m_A.size(); ++id) {
       const unsigned w = orderWidth(m_A, NodeId(id));
       if (w && (!own || w >= rootOrderWidth))
         fatalArena("potential",
@@ -3787,6 +3788,9 @@ void Rewriter::run() {
   m_fanChanged.clear();
   m_staleEvents.clear();
   m_sched.start(m_A);
+  m_mixedCosts = std::any_of(
+      m_rules.rules.begin(), m_rules.rules.end(),
+      [&](const RuleDef &r) { return r.cost && r.cost != m_cost; });
   for (;;) {
     for (NodeId n = m_sched.next(m_A); n.valid(); n = m_sched.next(m_A)) {
       if (!m_A.alive(n))

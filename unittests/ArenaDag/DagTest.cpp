@@ -1130,8 +1130,8 @@ void plantedGreedyPolicy() {
   R.run();
 }
 
-/// per-rule costs (docs/design/Arena.md, "Per-rule costs"): x <u 16 (a
-/// cmp.slice), (y + 4) <u 28 on a private sum (a cmp.range), and the low
+/// per-rule costs (docs/design/Arena.md, "Per-rule costs"): x <u 16 and
+/// x <u 19 (cmp.slice; the second makes a narrow compare), (y + 4) <u 28 on a private sum (a cmp.range), and the low
 /// half of a shared concat of eight bytes (bv.extract.concat: gain 0 under
 /// adderCost, -32 under cmpCost, where an extract is free). Option cmp on
 /// or off, the run's cost \p cost; check mode (each step recounted under
@@ -1145,6 +1145,8 @@ rw::RewriteStats runRuleCost(bool cmp, rw::NodeCost cost) {
   auto num = [&](long v) { return A.mkNum(mpz_class(v), 8); };
   const NodeId x = atom(0, 8), y = atom(1, 8);
   A.addRoot(A.mkApp(Op::BUlt, {x, num(16)}));
+  // a narrow compare: x <u 19 is x[7:5] = 0 and x[4:0] <u 19
+  A.addRoot(A.mkApp(Op::BUlt, {x, num(19)}));
   A.addRoot(A.mkApp(Op::BUlt, {A.mkApp(Op::BAdd, {y, num(4)}), num(28)}));
   llvm::SmallVector<NodeId, 8> bytes;
   for (uint64_t i = 0; i < 8; ++i)

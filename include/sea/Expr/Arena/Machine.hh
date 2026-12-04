@@ -1270,6 +1270,9 @@ private:
                    const CandidateView &jv);
   /// inside commitChain: a step need not lower the potential alone
   bool m_inChain = false;
+  /// some rule's own cost is not the run's (set by run): the check mode
+  /// checks the termination premises of per-rule costs
+  bool m_mixedCosts = false;
   /// rejected candidates waiting for a node to exist (docs/design/Arena.md,
   /// "Revisiting rejected candidates"): structure hash of a new node the
   /// candidate would make whose arguments exist -> (node, try number)
