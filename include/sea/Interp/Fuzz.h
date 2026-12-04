@@ -36,6 +36,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -54,15 +55,39 @@ struct Assignment {
   /// Read from a `nondet:` / `memread:` record of a saved run (not a
   /// hand-written line): the same key may repeat there, last wins.
   bool record = false;
+  /// A `nondet:` record's callee= field (empty: none), and the line of the
+  /// corpus file it came from (0: not from a file).
+  std::string callee = {};
+  unsigned line = 0;
+};
+
+/// The input sites of a program by name: a value site by its callee
+/// (sea.nondet, sea.struct.nondet), a memory site by its sea.mem.nondet
+/// name (sea.memhavoc has none). An unrolled copy shares its site and
+/// callee with the original.
+struct SiteNames {
+  std::map<std::string, std::set<uint64_t>> values, memories;
+  /// value site -> its callees (one, unless the program is malformed)
+  std::map<uint64_t, std::set<std::string>> valueCallees;
+
+  static SiteNames of(ProgramOp program);
+  /// The one value (memory: memory) site named `name`; an unknown name or
+  /// one of several sites is an error naming the candidates.
+  mlir::LogicalResult resolve(llvm::StringRef name, bool memory, uint64_t &site,
+                              std::string &error) const;
 };
 
 /// Parses `<site>=<value>`, `<site>@<addr>=<value>` or
 /// `<site>@<object>+<offset>=<value>` (the --input syntax), each with an
 /// optional context after the site: `<site>@[3,0]=<value>`,
 /// `<site>@[3,0]@<addr>=<value>` (docs/design/Unroll.md; `[]` is the empty
-/// context). On failure, `error` is the expected syntax.
+/// context). With `names`, the site may also be a name (SiteNames::resolve;
+/// a cell key names a memory site); a site of decimal digits is a site
+/// number, never a name. On failure, `error` is the expected syntax or why
+/// the name does not resolve.
 mlir::LogicalResult parseAssignment(llvm::StringRef text, Assignment &out,
-                                    std::string &error);
+                                    std::string &error,
+                                    const SiteNames *names = nullptr);
 
 /// Gives each assignment to `source` (set / setCell).
 void addAssignments(InputSource &source, llvm::ArrayRef<Assignment> as);
@@ -75,32 +100,56 @@ struct CorpusEntryText {
   unsigned skippedLines = 0;
 };
 
+/// How corpus lines name sites. `names`: hand-written lines may name a
+/// site (parseAssignment). `byCallee` (needs `names`): a `nondet:` record
+/// gets the site its callee= names (SiteNames::resolve), not its site=,
+/// for a saved run of another program; `memread:` records have no callee
+/// and are an error then.
+struct CorpusNames {
+  const SiteNames *names = nullptr;
+  bool byCallee = false;
+};
+
 /// Parses a corpus file's text: one assignment per line in --input syntax,
 /// or a `nondet: site=.. value=..` / `memread: site=.. addr=.. value=..`
 /// record line; blank lines and `#` comments are skipped, as are other
 /// `key: ...` lines (counted). Anything else is an error (with its line).
 mlir::LogicalResult parseCorpusText(llvm::StringRef text, CorpusEntryText &out,
-                                    std::string &error);
+                                    std::string &error, CorpusNames names = {});
 
 /// Reads corpus files: a file, or every regular file of a directory (not
 /// recursive), in name order.
 mlir::LogicalResult readCorpus(llvm::StringRef path,
                                std::vector<CorpusEntryText> &out,
-                               std::string &error);
+                               std::string &error, CorpusNames names = {});
+
+/// Warns interp.input-callee-mismatch for each `nondet:` record of `entry`
+/// whose callee= is not the callee of that value site of the program (or
+/// that names no value site of it): a saved run of another program applied
+/// by site number. Returns the number of such lines.
+unsigned checkInputCallees(const SiteNames &names,
+                           const CorpusEntryText &entry);
 
 /// A range of a value site, read off the assumes that bound it: the site
 /// takes values lo + x (mod 2^width) with x in [0, span], where span is the
-/// least of `spanConst` and of each bound's value in the trial. Recognized
-/// (the condition operand of a sea.assume, through block arguments with
-/// one incoming value, as describeCondition walks):
-///   (ult sN K)          -> lo = 0, span = K - 1   (K > 0)
-///   (ult (add sN M) K)  -> lo = -M, span = K - 1  (K > 0)
-///   (ule sN E)          -> lo = 0, span = E, E a sum (add) of value sites
-///                          and constants, evaluated per trial on the
-///                          values read so far (not used if a site of E
-///                          has none yet)
-/// with sN a sea.nondet of at most 64 bits. Several such assumes of one
-/// site intersect when their lo agrees; one with another lo is not used.
+/// least of `spanConst` and of each bound's value in the trial. Read from
+/// the conjuncts (i1 sea.and) of the condition operand of a sea.assume,
+/// through block arguments with one incoming value, as describeCondition
+/// walks. Each comparison is normalised first: either side may be the
+/// subject (`ugt K x` is `ult x K`); a subject is `sN + M` (sea.add, or
+/// sea.sub of a constant c as M = -c), lo = -M; the other side E is a sum
+/// of value sites and constants (sea.sub of a constant alike). Read:
+///   (ult subj E)        -> span = E - 1 (a constant K > 0: K - 1)
+///   (ule subj E)        -> span = E
+///   (slt subj E), (sle subj E) with (sge subj 0) or (sgt subj -1) of the
+///                          same site and lo, a conjunct of the same assume
+///                          or of an assume that dominates it -> as ult /
+///                          ule (a constant E: positive for slt,
+///                          non-negative for sle)
+/// with sN a sea.nondet of at most 64 bits; a bound E with sites is
+/// evaluated per trial on the values read so far (not used if a site of E
+/// has none yet). Several such assumes of one site intersect when their lo
+/// agrees; one with another lo is not used.
 struct InputRange {
   /// A sum c + s_1 + ... (mod 2^width) of constants and value sites.
   struct Sum {
@@ -116,13 +165,27 @@ struct InputRange {
   std::vector<unsigned> assumes;
 };
 
-/// inputRangesOf's counts. Skipped: assumes of a recognized form that no
-/// range uses: a lo that differs from the site's first one, `(ult .. 0)`
-/// (no value passes), or a range whose bounds form a cycle through sites.
+/// A conjunct of an assume that compares a site (a site plus a constant, or
+/// a cast of a site) by <, <=, > or >= and gives no range.
+struct RangeUnread {
+  unsigned assume = 0; // id (blockingOpsOf)
+  uint64_t site = 0;
+  /// signed-without-lower, lower-bound, bound-form, cast, empty,
+  /// offset-conflict, cycle
+  std::string reason;
+};
+
+/// inputRangesOf's counts. Skipped: assumes of a recognized form (an
+/// unsigned upper bound, after the signed pairing) that no range uses: a lo
+/// that differs from the site's first one, `(ult .. 0)` (no value passes),
+/// or a range whose bounds form a cycle through sites.
 struct RangeStats {
   unsigned sites = 0;   // sites with a range
   unsigned assumes = 0; // assumes used by them
   unsigned skipped = 0; // recognized but not used
+  /// The comparisons of sites that gave no range, in program order; a lower
+  /// bound only for a site with no range and no other comparison.
+  std::vector<RangeUnread> unread;
 };
 
 /// The distinct paths FuzzReport::paths counts at most (2^20 hashes, about 16

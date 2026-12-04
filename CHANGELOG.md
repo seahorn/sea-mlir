@@ -58,6 +58,27 @@
   `sea-merge-asserts`. `sea-vc --replay-original` prints
   `replay.original: assert-ctx:` for the original program's run, since the
   lowered unrolled program has no contexts. No line outside loops.
+- Inputs by name: `sea-run --input=<callee>=<v>` (a memory cell:
+  `<mem.nondet name>@<addr>=<v>`), also in the hand-written lines of
+  `--input-file` and `--corpus` and the keys of `--fuzz-serve` requests,
+  when the name is the callee of exactly one site; an unknown or ambiguous name is an error listing the names or
+  the sites. A key of decimal digits stays a site number.
+- A saved run's `nondet:` line whose `callee=` is not the callee of the
+  site it names is warned `interp.input-callee-mismatch` (`sea-run
+  --input-file`, `--corpus`, `sea-vc --reach-corpus`); the value is still
+  used by site number. `sea-run --input-file=<f> --input-match=callee`
+  takes the site the callee names instead (one value site per callee;
+  `memread:` lines are an error then).
+- Fuzz ranges (docs/reference/fuzzing.md, Ranges): each conjunct of an
+  assume is normalised before it is matched, so `(and (sge x 0) (slt x
+  K))` (also in two assumes when the `sge` one dominates, and `sle`), `(ult (sub n 1) K)`, `(ugt K x)`
+  and `(ult x n)` with n another site now give ranges, as `(ult x K)` and
+  `(ule x E)` did. `--fuzz-sites` lists a comparison of a site that gives
+  no range as `fuzz.range-unread: <assume> site=<n> reason=<why>`;
+  `fuzz.ranges` ends with `unread=<n>`. With such bounds, far fewer trials
+  are blocked: 8 sites bounded by `sge 0` / `slt 16`, 98.4 % blocked
+  before, 66.1 % after; 8 sites bounded by `ult k n`, 100 % before,
+  67.2 % after (`ult k 16`: 67.0 %).
 
 ### Fixes
 - `sea-merge-asserts` refuses a program with a `sea.loop`

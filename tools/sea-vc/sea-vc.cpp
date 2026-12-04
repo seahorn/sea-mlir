@@ -5126,7 +5126,9 @@ deep target's model passes the targets before it; =program: in order.
 CONCRETE FIRST (--reach-corpus=<dir|file,...>, --reach-fuzz=<N>): before any
 query the corpus files run, in order, then N fuzz trials (sea-run --fuzz
 mutations), on the program the targets are on (after the lowering and the
-splits), with the reach replays' interpreter options; the queries of the
+splits), with the reach replays' interpreter options (sites by number:
+a nondet: line whose callee= is not the site's callee is warned
+interp.input-callee-mismatch, its value still used); the queries of the
 rest use a fresh solver each (--reach-incremental=false) unless
 --reach-incremental is given. A run that is about
 to execute a target's op reached it (its prefix is an execution with every
