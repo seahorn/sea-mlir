@@ -6,8 +6,9 @@
 // range split of x + 4 against a numeral (with and without the narrowing),
 // signed, a kept shared sum, 64 bits, an empty range. Rejected: an off-by-
 // one slice, signed read as unsigned, the range as and instead of or, the
-// wrap dropped, two base terms, an atom that is not a compare with a
-// numeral. fuzz: random steps at widths 3..6 against their truth tables;
+// wrap dropped, two base terms (also a nested or 3-argument bvadd beside its
+// term), an atom that is not a compare with a
+// numeral. fuzz: random steps at widths 1..6 against their truth tables;
 // the class never accepts a false step.
 RUN: rm -rf %t && mkdir -p %t
 DEFINE: %{gen} = %python %S/Inputs/arena-check-cmp.py
@@ -33,7 +34,9 @@ RUN: %{gen} range-and %t/c && not %{chk} %t/c.log --unbound | FileCheck %s --che
 RUN: %{gen} range-wrap %t/d && not %{chk} %t/d.log --unbound | FileCheck %s --check-prefix=DIFF
 DIFF: error: [e.cmp] {{.*}}: a and b differ at atom values
 RUN: %{gen} two-bases %t/e && not %{chk} %t/e.log --unbound | FileCheck %s --check-prefix=BASES
-BASES: error: [e.cmp] {{.*}}: 2 base terms, 2 atoms: one base
+BASES: error: [e.cmp] {{.*}}: 2 base term(s), 2 atoms: one base
+RUN: %{gen} nested-add %t/g && not %{chk} %t/g.log --unbound | FileCheck %s --check-prefix=BASES
+RUN: %{gen} add3 %t/h && not %{chk} %t/h.log --unbound | FileCheck %s --check-prefix=BASES
 RUN: %{gen} not-cmp %t/f && not %{chk} %t/f.log --unbound | FileCheck %s --check-prefix=NOTCMP
 NOTCMP: error: [e.cmp] {{.*}}: node 5 (= bool) is not a comparison of a view of a term with a numeral
 

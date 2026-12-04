@@ -27,8 +27,10 @@ Rejected:
   range-wrap      (x + 4) <u 28 = (x <u 24)
   two-bases       x <u 16 = (y[7:4] = 0)
   not-cmp         x <u 16 = (x[7:4] = y)
+  nested-add      ((x + 1) + 2) <u 5 = (x <u 5): two base terms
+  add3            bvadd(x, 1, 2) <u 5 = (x <u 5): two base terms
 
-fuzz: n random steps over one base of width 3..6 (comparisons of slices
+fuzz: n random steps over one base of width 1..6 (comparisons of slices
 and offsets with numerals, combined by not / and / or); the class's
 verdict against the truth table over every value of the base. Prints the
 counts; any step the class accepts that is false is a failure (exit 1).
@@ -178,6 +180,13 @@ def scenario(kind, prefix):
                 b = lo
             else:
                 b = g.d("and" if kind == "range-and" else "or", "bool", [lo, hi])
+    elif kind in ("nested-add", "add3"):
+        if kind == "add3":
+            s = g.d("bvadd", "bv8", [x, g.num(1, 8), g.num(2, 8)])
+        else:
+            s1 = g.d("bvadd", "bv8", [x, g.num(1, 8)])
+            s = g.d("bvadd", "bv8", [s1, g.num(2, 8)])
+        a, b = g.cmp("bvult", s, 5, 8), g.cmp("bvult", x, 5, 8)
     elif kind == "wide":
         y = g.atom("y", "bv64")
         s = g.d("bvadd", "bv64", [y, g.num(1 << 63, 64)])
@@ -224,7 +233,10 @@ def random_atom(g, rnd, x, w, sums):
     if k:
         t = sums.get(k)
         if t is None:
-            t = sums[k] = g.d("bvadd", "bv%d" % w, [x, g.num(k, w)])
+            kn = g.num(k, w)
+            t = sums[k] = g.d(
+                "bvadd", "bv%d" % w, [kn, x] if rnd.random() < 0.3 else [x, kn]
+            )
     lo, hi = 0, w - 1
     if rnd.random() < 0.5:
         lo = rnd.randrange(w)
@@ -266,7 +278,7 @@ def fuzz(checker, d, n, seed):
     os.makedirs(d, exist_ok=True)
     stats = {"true": 0, "false": 0, "accepted": 0, "rejected-true": 0, "unsound": 0}
     for i in range(n):
-        w = rnd.randrange(3, 7)
+        w = rnd.randrange(1, 7)
         g = Log()
         x = g.atom("x", "bv%d" % w)
         sums = {}

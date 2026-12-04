@@ -2575,7 +2575,7 @@ def check_cmp(chk, s, param):
         bases.add(at[:2])
     if len(bases) > 1 or len(atoms) > CMP_ATOMS:
         return [
-            "%d base terms, %d atoms: one base, at most %d atoms"
+            "%d base term(s), %d atoms: one base, at most %d atoms"
             % (len(bases), len(atoms), CMP_ATOMS)
         ]
     ns, w = list(atoms), next(iter(bases))[1] if bases else 0

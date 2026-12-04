@@ -29,6 +29,19 @@ RUN: sea-terms %t/in/fold.smt2 --solve=z3 | grep '^result:' > %t/v0
 RUN: sea-terms %t/f.smt2 --solve=z3 | grep '^result:' > %t/v1
 RUN: diff %t/v0 %t/v1
 
+// more shapes: a signed cmp.range ((a + 3) <s 5), a signed cmp.slice with
+// c != 0 (b <s 16), cmp.slice on an extract operand (c[7:2] <u 4), and a
+// bvadd with the numeral first (4 + d <u 28)
+RUN: sea-terms %t/in/more.smt2 --rewrite=dag --rewrite-cmp --arena-log=%t/m --out-smt2=%t/m.smt2
+RUN: tr -s ' \n' ' ' < %t/m.smt2 | FileCheck %s --check-prefix=MORE
+MORE-DAG: (= ((_ extract 7 7) a) #b0)
+MORE-DAG: (= ((_ extract 7 1) a) #b0000000)
+MORE-DAG: (or (= ((_ extract 7 4) b) #x0) (= ((_ extract 7 7) b) #b1))
+MORE-DAG: (= ((_ extract 7 4) c) #x0)
+MORE-DAG: (= ((_ extract 7 2) d) #b111111)
+MORE-NOT: bvadd
+RUN: %arena_certify %t/m.log --input %t/m.in.terms --output %t/m.out.terms --rules %t/m.rules.json | FileCheck %s --check-prefix=CHK
+
 // off by default: no comparison rule fires
 RUN: sea-terms %t/in/fold.smt2 --rewrite=dag --arena-log=%t/off --out-smt2=%t/off.smt2
 RUN: not grep -q '"rule":"cmp\.' %t/off.log
@@ -66,6 +79,15 @@ USE: --rewrite-cmp needs --rewrite=dag [terms.usage]
 (assert (bvult (bvadd v #x04) #x1c))
 (assert (bvsge w #x00))
 (assert (bvult z #x0000000000000100))
+//--- more.smt2
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const d (_ BitVec 8))
+(assert (bvslt (bvadd a #x03) #x05))
+(assert (bvslt b #x10))
+(assert (bvult ((_ extract 7 2) c) #b000100))
+(assert (bvult (bvadd #x04 d) #x1c))
 //--- shared.smt2
 (declare-const s (_ BitVec 8))
 (declare-const x (_ BitVec 8))

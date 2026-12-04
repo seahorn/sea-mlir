@@ -2046,7 +2046,7 @@ engine stops with `arena.scheduler` if a policy picks a step that does not
 lower Phi, so the argument does not rest on the policy. A hashcons round
 that merges lowers ops, or (merging leaves only) lowers leaves and changes
 none of 1-7, since the users of a leaf keep their ranks. This assumes the
-cost of a node depends only on the node (operator, sort, arity), not on
+cost of a node depends only on the node (operator, sort, arity, and for cmpCost its first argument's sort, which a patch keeps), not on
 its uses, and is nonnegative; `adderCost` is.
 
 Why this terminates: components 1-8 are natural numbers and each admitted
@@ -4734,7 +4734,7 @@ numeral side (by class constant), the other side a view of a base term t
 The atom holds iff rel(y, c) with y = ((((v + kf) mod 2^w) >> lo) mod 2^m
 + ks) mod 2^m, v the value of t, m the width of the view; a signed order
 sets ks = 2^(m-1) and adds it to c, which makes it the unsigned order. All
-atoms must read one base t (at most 64 atoms).
+atoms must read one base t (at most 64 atoms); the Lean class bounds 128 entries with repeats and the not / and / or depth at 16, and a step outside its bounds goes to its fallback.
 
 The decision is by bits. Each atom is a small automaton over the bits of
 v from bit 0 up: the carry of + kf from bit 0, the carry of + ks from bit
