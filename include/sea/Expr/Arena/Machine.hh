@@ -613,9 +613,13 @@ public:
   /// Lookahead: while on, a fanout read (fanoutOf) is noted. A follow-up is
   /// built over nodes whose fanout is not the one its commit sees (a
   /// tentative replacement has no users yet), so one that reads a fanout
-  /// is not costed.
-  void setFanoutGuard(bool on) {
+  /// is not costed. With \p assumeShared a read is noted and answers at
+  /// least 2 (shared): the rules read a fanout only to open a node of
+  /// fanout 1, so "shared" opens less, never more (root elimination's trial
+  /// estimate, where the fanouts after the commit are not known).
+  void setFanoutGuard(bool on, bool assumeShared = false) {
     m_fanGuard = on;
+    m_fanShared = on && assumeShared;
     m_fanRead = false;
   }
   bool fanoutRead() const { return m_fanRead; }
@@ -679,7 +683,7 @@ private:
   bool m_build = false; ///< build mode: pick reads the advice
   size_t m_advPos = 0;
   bool m_dry = false, m_dryFail = false;
-  bool m_fanGuard = false, m_fanRead = false;
+  bool m_fanGuard = false, m_fanShared = false, m_fanRead = false;
   std::vector<PlanNode> m_plan;
   DryReads *m_reads = nullptr;
   // P3b

@@ -3992,10 +3992,15 @@ the substitution as the size rules would leave it:
   The rules run through a `Machine` of the run's rule set, options and
   sort resolver (`runArena` makes it); its builds make tentative nodes,
   as a lookahead chain does ("Lookahead").
-- A rule whose match or build reads a fanout is skipped (counted,
-  `trial-fanout=`): a new node has no users yet, so it would read 0, not
-  what the commit leaves. This drops the private AC variants of the
-  DAG-aware set.
+- A fanout read in a rule's match or build answers "shared" (at least 2;
+  firings that read one are counted, `trial-fanout=`): a new node has no
+  users yet and an arena node's fanout after the commit is not known.
+  Every rule that reads a fanout reads it only to open a node of fanout
+  1 (the private AC variants, `lin.sum`), so "shared" opens less, never
+  more. `lin.sum` still opens a linear node whose bases meet another
+  argument's, which is the cancellation of `(y + 1) - y`. (A first
+  version skipped such a rule, which also skipped `lin.sum` on every sum
+  with a linear argument.)
 - The gain is a trial dereference over fanout, as the shadow build's
   ("Gain by shadow build"): the new nodes a commit would keep are the
   tentative nodes reachable from the new conjuncts (each costs its

@@ -442,21 +442,22 @@ NodeId RootElim::normalize(NodeId v) {
       rw::Candidate c;
       c.rule = ri;
       c.rec.ruleId = int32_t(ri);
-      // a new node has no users yet: a rule that reads a fanout (in its
-      // match or its build) would see 0, not the commit's count
-      M->setFanoutGuard(true);
+      // a new node has no users yet, and an arena node's fanout after the
+      // commit is not known: a fanout read (in the match or the build)
+      // answers "shared", so the rule opens no node for its fanout (lin.sum
+      // still opens a linear node whose bases meet another argument's: the
+      // cancellation of (y + 1) - y)
+      M->setFanoutGuard(true, /*assumeShared=*/true);
       bool ok = M->match(r, v, c);
       NodeId out;
       const char *label = nullptr;
       ok = ok && M->build(r, c, out, label);
       const bool fan = M->fanoutRead();
       M->setFanoutGuard(false);
-      if (fan) {
-        ++s.trialFanout;
-        continue;
-      }
       if (!ok || !out.valid() || out == v)
         continue;
+      if (fan)
+        ++s.trialFanout;
       ++s.trialSteps;
       v = out;
       changed = true;

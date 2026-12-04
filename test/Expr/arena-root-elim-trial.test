@@ -46,13 +46,24 @@ RUN: sea-terms %t/in/lin.smt2 --rewrite=dag --rewrite-root-elim --root-elim-esti
 LTT: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
 LTT: rewrite.root-elim2: term-term=0 reversed=0 trials=2
 
-// not fired under the trial either: bvsub of a sum is not cancelled by the
-// size rules, and nothing merges
+// not fired under the trial either: without lin.sum bvsub of a sum is not
+// cancelled by the size rules, and nothing merges
 RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-root-elim --root-elim-estimate=trial --arena-log=%t/c | FileCheck %s --check-prefix=CT
 CT: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-gain=1
 RUN: not grep -q '"class":"subst"' %t/c.log
 RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/cf
 RUN: cmp %t/c.log %t/cf.log
+// ... with lin.sum the trial sees (y + 1) - y -> 1: its fanout read of the
+// sum answers "shared", and the sum is opened because its bases meet y's
+RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-lin-sums --rewrite-root-elim --root-elim-estimate=trial --arena-log=%t/cl --out-smt2=%t/cl.smt2 | FileCheck %s --check-prefix=CL
+CL: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
+CL: rewrite.root-elim2: {{.*}} trial-fanout=1
+RUN: tr -s ' \n' ' ' < %t/cl.smt2 | FileCheck %s --check-prefix=CLOUT
+CLOUT: (bvult #x01 z)
+CLOUT-NOT: bvsub
+RUN: %arena_certify %t/cl.log --input %t/cl.in.terms --output %t/cl.out.terms --rules %t/cl.rules.json | FileCheck %s --check-prefix=CHK
+// ... and the folds estimate does not
+RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-lin-sums --rewrite-root-elim | FileCheck %s --check-prefix=CT
 
 // T = t (neither side an atom or a constant): only with --root-elim-term-terms
 RUN: sea-terms %t/in/tt.smt2 --rewrite=dag --rewrite-root-elim --root-elim-estimate=trial | FileCheck %s --check-prefix=TT0

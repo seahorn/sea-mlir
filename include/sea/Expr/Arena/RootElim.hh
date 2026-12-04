@@ -85,8 +85,8 @@ struct RootElimStats {
   /// a non-atomic term := a non-constant (termTerms); of them, those whose
   /// conjunct read x = t with x an atom (the reversed orientation won)
   uint64_t firedTermTerm = 0, reversed = 0;
-  /// Trial: costed candidates, rule firings inside them, rule builds
-  /// skipped because they read a fanout (a new node has no users yet)
+  /// Trial: costed candidates, rule firings inside them, of those the ones
+  /// that read a fanout (answered "shared": Machine::setFanoutGuard)
   uint64_t trials = 0, trialSteps = 0, trialFanout = 0;
   /// definitions not used: x in t, the gain below minGain, t over
   /// maxDefNodes, x or an atom of t eliminated before (non-constant only)

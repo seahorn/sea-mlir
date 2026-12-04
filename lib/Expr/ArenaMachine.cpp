@@ -876,9 +876,11 @@ NodeId Machine::lookupOrPlan(PlanNode &&p, NodeId hit) {
 }
 
 uint32_t Machine::fanoutOf(NodeId n) {
-  const uint32_t f = m_A.fanout(n);
+  uint32_t f = m_A.fanout(n);
   if (m_fanGuard)
     m_fanRead = true;
+  if (m_fanShared)
+    f = std::max<uint32_t>(f, 2);
   if (m_reads)
     m_reads->fanouts.push_back({n.v, f});
   return f;
