@@ -76,9 +76,9 @@ absence of a memory-safety condition on the access, nothing about values.
   count it (loads, stores and range operations alike); only an access
   whose memory operand is statically a shadow chain is exempt (a data
   memory whose start term equals a shadow one keeps its accounting);
-- `sea-check-inb` puts no check before it;
-- until stage 2, except the accesses that rest on A-SHADOW-ROOM (section
-  4, "Stage 1 interim"): those get a condition, a count and a check.
+- `sea-check-inb` puts no check before it (stage 1's interim premise
+  A-SHADOW-ROOM, which counted and checked some of them, went with pair
+  keys: section 4);
 - SeaM applies no premise rule to it (no A-SEP, A-NULL, A-NOWRAP, ARM
   skip by objects, size-0 vacuity).
 
@@ -133,7 +133,13 @@ b, the (w + 1)-bit offset o) after placement, (object of b, o) before (the
 interpreter). sea-lower-shadow makes b = `sea.ptr.base p` and o =
 zext(`sea.ptr.diff p, b`); `offsetIndex` steps a key by stepping its
 offset operand (the passes that walk the cells of an access or a range
-need no key add op). A shadow memory of the pair form is
+need no key add op). That step equals the key's own meaning (the whole
+2w + 1 bits plus the step) only while offset + step stays below
+2^(w+1), so `offsetIndex` proves it from the offset's bound (zero
+extensions, constants, sums, selects) and refuses otherwise
+(`shadow.key-step`, the pass fails): every sea-lower-shadow key passes; a
+hand-written key with an unbounded offset does not (test/VC/shadow/
+key-step.mlir). A shadow memory of the pair form is
 `!sea.mem<!sea.key<w>, iC, layout>`. Why not `sea.addr.from_int` of a
 concat (rev 1): `sea-vc --ptr-mode=auto` classifies the input before the
 lowering, so an opaque-mode program would see an int-to-ptr made by the
@@ -408,6 +414,9 @@ times in seconds, wall includes the process.
 
 Reading:
 
+- Split pays the pair-key size too (its memsets leave the per-object
+  form): 2,666 nodes at K = 32, where stage 1's address-keyed split had
+  1,867.
 - Shared and split are the same VC (same size, same times): per-byte
   metadata of K objects in one shadow memory costs what one memory per
   object costs, linear in K (1.9x per doubling). Before stage 2 (stage 1,

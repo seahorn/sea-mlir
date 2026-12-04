@@ -3136,13 +3136,20 @@ TYPICAL:
                                  #   alternative of a mixed pointer is only
                                  #   false in its condition.
                                  #   Shadow memories (sea.mem.const ...
-                                 #   shadow: sea-lower-tracking) are read
-                                 #   by object identity, never by a premise:
-                                 #   their accesses are not counted in
-                                 #   seam.premises (seam.rule.shadow.access),
-                                 #   two different bases at offset 0 are
-                                 #   different cells (shadow.distinct-base,
-                                 #   premise LAYOUT: the obj.k = <address>
+                                 #   shadow) are read by object identity,
+                                 #   never by a premise: their accesses are
+                                 #   not counted in seam.premises
+                                 #   (seam.rule.shadow.access). Two
+                                 #   different bases at offset 0 are
+                                 #   different cells (shadow.distinct-base);
+                                 #   a pointer-indexed one not of the
+                                 #   per-object form has pair keys
+                                 #   (sea-lower-shadow), two objects' keys
+                                 #   never meet (shadow.key-apart), and a
+                                 #   read skips the other objects' writes
+                                 #   at once (shadow.key-index;
+                                 #   --seam-shadow-index=0 off). All use
+                                 #   LAYOUT (the obj.k = <address>
                                  #   equations; not an assumption)
                                  #   The premises are assumed and reported
                                  #   (`assume.a-sep: seam=<n>` ...: the
