@@ -1,0 +1,52 @@
+// RUN: sea-vc %s --lower --seam --program=ptr 2>&1 | FileCheck %s --check-prefix=PTR
+// RUN: sea-vc %s --lower --seam --program=keyed 2>&1 | FileCheck %s --check-prefix=KEYED
+// A range operation of a shadow memory is no program access, as a shadow
+// load or store is not (docs/design/ShadowMemories.md): no A-INB condition,
+// not counted in seam.premises, no mirror check of a keyed memory.
+
+// A pointer-indexed shadow memset and a load inside it.
+// PTR: seam.premises: assumed accesses=0 conditions=0
+// PTR: result: unsat
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @ptr {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %z = sea.const 0 : i8
+  %v = sea.const 7 : i8
+  %p = sea.alloca %c8 align 1 [0] : i64 -> !sea.ptr<64>
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memset %S0[%p], %v, %c4 inplace : !m
+  %i = sea.nondet "i" [1] : i64
+  %r = sea.icmp ult, %i, %c4 : i64
+  sea.assume %r
+  %q = sea.ptr.add %p, %i : !sea.ptr<64>, i64
+  %t = sea.load %S1[%q] : !m -> i8
+  %ok = sea.icmp eq, %t, %v : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// A keyed shadow memory over integer keys: its memset mirrors no data
+// access and is no companion; no warning.
+// KEYED-NOT: vc.seam-companion-unmirrored
+// KEYED: seam.premises: assumed accesses=0 conditions=0
+// KEYED-NOT: vc.seam-companion-unmirrored
+// KEYED: result: unsat
+!k = !sea.mem<!sea.addr<64>, i16, keyed>
+sea.program @keyed {
+  %z = sea.const 0 : i16
+  %v = sea.const 7 : i8
+  %w = sea.const 1799 : i16
+  %n = sea.const 4 : i64
+  %a = sea.nondet "a" [1] : i64
+  %pa = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %S0 = sea.mem.const %z shadow : !k
+  %S1 = sea.memset %S0[%pa], %v, %n inplace : !k
+  %t = sea.load %S1[%pa] : !k -> i16
+  %ok = sea.icmp eq, %t, %w : i16
+  sea.assert %ok
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

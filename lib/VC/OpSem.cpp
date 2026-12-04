@@ -1223,9 +1223,11 @@ void SeaOpSem::settleKeyed(OpSemContext &ctx) {
   auto fallback = [&](Expr inb, Location loc) {
     ++seamRw->stats().rules["companion.unmirrored"];
     diag::warn("vc.seam-companion-unmirrored",
-               "a keyed (companion) access with no program access of its "
-               "kind at the same address in its block: counted as a "
-               "program access",
+               "a keyed access that no data access of its kind mirrors at "
+               "the same address in its block (a fat-pointer companion "
+               "always has one): counted as a program access under A-INB; for "
+               "metadata, start the memory at `sea.mem.const ... shadow` "
+               "(reference/semantics.md, \"Shadow memories\")",
                loc);
     ++inbAccesses;
     if (!isOpX<TRUE>(inb))
@@ -1354,7 +1356,14 @@ bool SeaOpSem::keyedAccess() const {
          cast<MemType>(curOp->getOperand(0).getType()).isKeyed();
 }
 
-void SeaOpSem::accessRange(Expr d, Expr n, bool write, OpSemContext &ctx) {
+void SeaOpSem::accessRange(Expr mem, Expr d, Expr n, bool write,
+                           OpSemContext &ctx) {
+  // a shadow range (docs/design/ShadowMemories.md) is not a program access,
+  // as a shadow load or store (accessAddr): no A-INB condition, not counted
+  if (seamRw->rules().shadowMemory(mem)) {
+    ++seamRw->stats().rules["shadow.access"];
+    return;
+  }
   // a companion range (memset / memmove of a keyed memory) mirrors the data
   // range op, which states the condition
   if (keyedAccess()) {
@@ -1398,7 +1407,7 @@ void SeaOpSem::execRangeTerm(Operation &op, Value lenV, OpSemContext &ctx) {
   Expr n = seamRw->rewrite(lookup(lenV, ctx));
   Expr mem = in(0);
   Expr dst = seamRw->rewrite(in(1));
-  accessRange(dst, n, /*write=*/true, ctx);
+  accessRange(mem, dst, n, /*write=*/true, ctx);
   Expr res;
   if (isa<MemSetOp>(op)) {
     res = op::array::memSet(
@@ -1407,7 +1416,7 @@ void SeaOpSem::execRangeTerm(Operation &op, Value lenV, OpSemContext &ctx) {
   } else if (isa<MemMoveOp>(op)) {
     // the source as it was before the op: its own memory version
     Expr from = seamRw->rewrite(in(3));
-    accessRange(from, n, /*write=*/false, ctx);
+    accessRange(in(2), from, n, /*write=*/false, ctx);
     res = op::array::memCopy(mem, in(2), dst, from, n);
   } else {
     auto mh = cast<MemHavocOp>(op);
@@ -1443,7 +1452,7 @@ void SeaOpSem::execFillTerm(MemFillOp op, OpSemContext &ctx) {
   Expr dst = seamRw->rewrite(lookup(op.getAddr(), ctx));
   unsigned w = bitWidthOf(op.getAddr().getType());
   Expr n = bvnum(llvm::APInt(w, bytes.size()));
-  accessRange(dst, n, /*write=*/true, ctx);
+  accessRange(mem, dst, n, /*write=*/true, ctx);
   Expr res = op::array::memFill(mem, dst, n, op::array::fillData(bytes, ef));
   // the term's own rules (mem.fill-replicate, addr.prune-size0 over its
   // range)
@@ -1457,8 +1466,11 @@ LogicalResult SeaOpSem::execRangeOp(Operation &op, OpSemContext &ctx) {
                    .Case([](MemSetOp o) { return o.getLen(); })
                    .Case([](MemMoveOp o) { return o.getLen(); })
                    .Case([](MemHavocOp o) { return o.getLen(); });
-  // the mirror check of companion ranges (settleKeyed), on the operands
-  if (seamMode) {
+  // the mirror check of companion ranges (settleKeyed), on the operands;
+  // not for a shadow memory, whose ranges are no program accesses: neither
+  // companions to mirror nor mirrors of one (docs/design/ShadowMemories.md)
+  if (seamMode &&
+      !seamRw->rules().shadowMemory(lookup(op.getOperand(0), ctx))) {
     // (address, written): the destination is written, a memmove's source
     // read
     SmallVector<std::pair<Value, bool>, 2> addrs{{op.getOperand(1), true}};
