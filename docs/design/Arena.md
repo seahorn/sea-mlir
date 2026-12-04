@@ -1232,7 +1232,7 @@ Two checkers read the same log and term files:
   dependency): `sea-arena-elab` turns the log into an elaborated log (no
   union-find needed to check it), and `sea-arena-vcheck` checks that log
   and binds it to the term files. Its code is the subject of a soundness
-  theorem (`V.check_sound`), and its rule classes (ac, slice, lin, bool, subst)
+  theorem (`V.check_sound`), and its rule classes (ac, slice, lin, bool, subst, cmp)
   are proved procedures, so `verdict: checked` holds with no hypothesis.
   It does not replay rule programs; it does not need the rule file.
 
@@ -1427,6 +1427,13 @@ plain q claim. The one-head comparison counts `iff` and `=` as one
 operator; the Lean class does not, and such steps go to its fallback.
 The class is the base for contextual simplification
 (or, =>, ite) later; `arena-check-subst.test` pins it.
+
+`cmp` decides comparisons with numerals ("Comparisons with numerals",
+"The class cmp"): a and b are not / and / or of comparisons (an order, =
+or distinct) of a numeral with a view of one base term, decided over
+every value of the base by a bit-serial automaton per comparison.
+`arena-check-cmp.test` pins it, with a differential against truth tables
+at widths 3 to 6.
 
 ### Failure report
 
@@ -1802,6 +1809,8 @@ elaborated log):
   that fits the bound, rejected otherwise (`arena-check-bool-shared.test`).
 - `subst`: and(a_1..a_n) = and(b_1..b_n) by substitution of the
   defining conjunct a_k (`adv` [k]), kept in both: see "Rule classes".
+- `cmp`: Boolean combinations of comparisons of one base term's views
+  with numerals: see "The class cmp".
 
 Mutations (`arena-bv.test`): a step of each class whose b is a fresh atom
 is rejected by the class alone (`--no-programs`) and by the program; a
@@ -2145,6 +2154,7 @@ are unchanged):
 | `mffc.users` | the users of a shared bvadd (group) | engine | the members' | cost-gated |
 | `lin.sum` (option `lin.sum`) | bvadd, bvsub | builtin | lin | cost-gated |
 | `ite.chain` (option `ite.chain`) | ite | program x4 | bool | cost-gated |
+| `cmp.slice`, `cmp.range` (option `cmp`) | the eight orders | builtin | cmp | cost-gated (cmpCost) |
 
 - The `private` variants are the P3 AC builtins opening only arguments of
   fanout 1: they die with their user, so the step never raises the cost.
@@ -4622,3 +4632,212 @@ with the root, reused nodes free), must be nonnegative and the potential
 must drop. In z3 this would be a use count in `mk_ite_core`'s callers (a
 `dependent_expr_state` simplifier that reads formula-local use counts),
 the same change "Linear sums" proposes for `poly_rewriter`.
+
+## Comparisons with numerals
+
+Code: `cmpSliceBuiltin`, `cmpRangeBuiltin`, `CmpBuild`
+(`lib/Expr/ArenaBvRules.cpp`), `cmpCost` (`ArenaMachine.cpp`), the class
+`check_cmp` (`utils/arena-check.py`). Front end: `sea-terms --rewrite=dag
+--rewrite-cmp` (off by default; the machine option `cmp`, which also
+sets the cost). Tests: `test/Expr/arena-cmp.test` (the rules),
+`test/Expr/arena-check-cmp.test` (the class).
+
+A comparison of a term with a numeral is a w-bit comparator. When the
+numeral has low zero bits or high zero (or one) bits, the comparison reads
+fewer bits: `x <u 16` is `x[7:4] = 0`. z3's `bv_le2extract`
+(`bv_rewriter::mk_leq_core`) makes this rewrite on every comparison it
+sees, and its `(bvule r1 (+ r2 a))` case splits a range only for `r1 =
+r2` ("other cases ... TBD"). The arena had no comparison rule at all.
+
+### The rules
+
+`cmp.slice` (class `cmp`, cost-gated), for the eight orders with one
+numeral side, normalized to `x < k` or its negation:
+
+- unsigned `x <u c`, 0 < c < 2^w: drop the j low zero bits of c (`x <u c`
+  iff `x[w-1:j] <u c >> j`); with C = c >> j odd and p its bit length,
+  - C = 1: `x[w-1:j] = 0`;
+  - high zeros (p < w - j): `x[w-1:j+p] = 0 and x[j+p-1:j] <u C`;
+  - high ones (C has q leading ones, then a zero): `not(x[w-1:w-q] =
+    ones) or x[w-q-1:j] <u r`, r the bits below the ones; C all ones:
+    `not(x[w-1:j] = ones)`;
+  - a narrow compare `x[hi:lo] <u C'` is itself a zero or all-ones test
+    when C' is a power of two or its low zeros follow ones only;
+- signed `x <s c`: the sign test `x[w-1:w-1] = 1` for c = 0, `sign or x <u
+  c` for c > 0, `sign and x <u c` for c < 0 (the unsigned part narrowed as
+  above); `x >=s 0` is `x[w-1:w-1] = 0`;
+- `<=`, `>`, `>=` through `x < c + 1` and the negation; the bounds of the
+  domain decide to true or false.
+
+When x is an extract, the slices are taken of its argument (one base term
+for the class).
+
+`cmp.range` (class `cmp`, cost-gated): `(x + k) op c`, with `x + k` a
+`bvadd` of two arguments, one a numeral, and **private** (fanout 1). The
+set of values of `x + k` that satisfy op c is an interval mod 2^w (a
+signed order shifts by 2^(w-1)); subtracting k gives an interval [a, b)
+of x, mod 2^w:
+
+- empty or everything: false or true;
+- a = 0: `x <u b`; b = 0: `x >=u a`;
+- a < b: `x >=u a and x <u b`; a > b (it wraps): `x <u b or x >=u a`;
+
+each bound narrowed as `cmp.slice` narrows it, in the same step. x must
+not be an extract or another `y + k'` (the class reads `x + k` as k added
+to x from its bit 0).
+
+### The cost
+
+Under adderCost a comparison costs 1 (a Boolean node) and an extract its
+width, so no narrowing can pay: `x <u 16` (1) against `x[7:4] = 0` (4 +
+1). With `--rewrite-cmp` the run uses `cmpCost`: adderCost, except that an
+order comparison costs its operands' width w (a comparator is a w-bit
+carry chain) and an extract costs 0 (wiring; it would otherwise count a
+narrow compare twice). `=` keeps adderCost's 1, so a zero test of a slice
+costs 1: cmpCost underestimates the slice tests and favours the rewrite,
+like z3, which applies it unconditionally. Untuned.
+
+The cost change alone (the option's cost with both rules off) changes 12
+of the 311 corpus outputs and neither adderCost nor the node count
+(through rules that free comparisons or make extracts and are now costed
+differently).
+
+### Sharing and Sage2 family (a)
+
+Sage2 family (a) (the z3 study of QF_BV Sage2 files) is `bit7(u) = 1 and u <u 63` on
+one 32-bit `u = 4200 - S`: z3 turns the bound into a slice of u and its
+extract push turns the bit into a narrower sum, so bound and bit sit on
+two terms and the SAT solver does not relate them. The rule here does
+not split them:
+
+- `cmp.slice` reads slices of the compared node itself; the node stays,
+  and its other users (the bit) read the same node. The arena has no
+  extract-over-arithmetic push (the parity study lists it as not to
+  adopt), so the slice is never moved into the sum.
+- `cmp.range` moves a bound from `x + k` to x. That would put the bound
+  and the bit on two terms when `x + k` has other users, so the rule
+  fires only on a private `x + k`. A shared one keeps its comparison,
+  which `cmp.slice` may still narrow on the sum (`arena-cmp.test`, the
+  shared case: bit and bound both on slices of `s + 4`).
+
+### The class cmp
+
+`check_cmp` (about 110 trusted code lines, 144 with docstrings): a and b are
+Boolean; not / and / or are opened, Boolean constants are values, every
+other node must be an atom: an order, = or distinct with exactly one
+numeral side (by class constant), the other side a view of a base term t
+(by class):
+
+    [extract hi lo of] [t + kf, a bvadd of t and one numeral, read as t,
+    else] t
+
+The atom holds iff rel(y, c) with y = ((((v + kf) mod 2^w) >> lo) mod 2^m
++ ks) mod 2^m, v the value of t, m the width of the view; a signed order
+sets ks = 2^(m-1) and adds it to c, which makes it the unsigned order. All
+atoms must read one base t (at most 64 atoms).
+
+The decision is by bits. Each atom is a small automaton over the bits of
+v from bit 0 up: the carry of + kf from bit 0, the carry of + ks from bit
+lo, and the order of the sum bits against c so far (a differing higher
+bit decides). The class runs all atoms together: level 0 is the initial
+vector, level i + 1 the successors of every vector of level i under bit 0
+and bit 1, merged (at most 4096 vectors per level). After w levels each
+vector gives every atom's value; a and b must agree on each.
+
+Soundness: every value v of t takes a path through the levels, so its
+vector is among the final ones, and that vector's atom values are the
+atoms' values at v (the automaton computes the compare exactly, mod 2^w).
+So a and b agree under every interpretation: a plain equality, and the q
+claim is unchanged. Complete for the fragment (one base, the bounds).
+The Lean checker's class (sea-arena-lean `V/Cmp.lean`, `cmp_sound`) is
+the same procedure on the step's view, proved: the automaton's invariant
+(ripple-carry adders and the compare from the least significant bit,
+`crun_inv`, `crun_final`), the exploration's coverage (`cexplore_covers`),
+the atoms' meaning through extract, bvadd, the numerals and the signed
+orders (`cAtom_ok`), and the Boolean evaluation (`cEval_ok`).
+
+Cost: the levels hold few vectors (a vector is determined by the prefix
+of v up to O(atoms) breakpoints), so a step costs about w * atoms *
+vectors; a rule step has at most four atoms.
+
+The class reads one level of extract and one `t + k`; a range over an
+extract (an 8-bit field of a 64-bit word plus a numeral) would need the
+adder to start at the field's bit, and `cmp.range` does not fire on it
+(14 firedancer queries had such steps before the guard).
+
+### Results
+
+On the 311 pure corpus queries, `--rewrite=dag --rewrite-root-elim` (the
+current defaults, ite chains on) without (base) and with `--rewrite-cmp`
+(cmp). 14,905 cmp steps (cmp.slice about 13,000, cmp.range about 1,900)
+in 289 queries; with the flag off the outputs are those of the
+rewriter without the rules (311 of 311).
+
+| measure (sum over 311) | base | cmp | ratio | better / worse |
+|---|---|---|---|---|
+| adderCost | 3,645,201 | 4,025,674 | 1.104 | 10 / 277 |
+| cmpCost | 4,332,994 | 3,641,081 | 0.840 | 287 / 0 |
+| DAG nodes | 748,533 | 778,065 | 1.039 | 4 / 283 |
+| z3 naive-aig CNF clauses | 20,117,883 | 18,289,600 | 0.909 (gm 0.865) | 234 / 22 |
+| z3 simplify + naive-aig CNF clauses | 16,844,682 | 16,991,666 | 1.009 (gm 0.978) | 125 / 79 |
+| sea-arena-solve CNF clauses | 30,791,776 | 29,248,023 | 0.950 | 284 / 0 |
+| sea-arena-solve AIG nodes | 15,424,288 | 14,789,052 | 0.959 | 283 / 1 |
+
+(better / worse for z3: by more than 1%.)
+
+- The gap that z3's `simplify` still finds on our output (naive-aig minus
+  simplify + naive-aig) shrinks from 3.27M to 1.30M clauses: 60% of it
+  closes. After `simplify` the arms are within 1% (z3 makes these
+  rewrites itself; nki is 4.6% larger there, vcc 5% smaller).
+- adderCost and the node count rise by construction: an extract node
+  costs its width under adderCost and a comparator 1; cmpCost, which
+  counts the comparator, drops on 287 queries and rises on none.
+- z3 naive-aig grows on 22 queries, most on a firedancer HPACK query
+  (151k to 169k) and on two vcc byte-cursor queries (big-endian
+  reassembly; 9.9k to 12.2k). Mechanism not examined.
+- Verdicts: sea-arena-solve decides every query in both arms with the
+  same verdict (156 unsat, 155 sat). z3's aig pass decides one query
+  (unsat) before the CNF in base and not in cmp.
+- Certification: all 311 logs pass both checkers (`arena-certify
+  --checker=both`), Lean fallback 0; the Lean checker decides 14,779 cmp
+  steps by the class (the rest are trimmed by the elaborator as unused).
+
+### Default
+
+Off (`--rewrite-cmp`). The precondition of a default holds (every step
+certifies in both checkers without fallback), and our back end's CNF
+drops 5% with no query worse. Two things are open before turning it on:
+the cost (cmpCost is a second cost model, chosen for these rules; under
+it the size rules also see comparators at their width) and the z3
+naive-aig regressions above. Recommendation: on by default once cmpCost
+is either made the default cost or limited to these rules' gain.
+
+### Open
+
+- cmpCost: an order comparison at width w, an extract at 0, `=` at 1
+  (untuned; the zero tests are underestimated). The cost alone, with the
+  rules off, changes 12 outputs (a second cost model for the other
+  rules).
+- A shared `x + k` whose every user is a comparison would die if all were
+  split together (`mffc.users` does that for sums whose users have
+  candidates; `cmp.range` proposes none on a shared sum).
+- `cmp.range` over an extract operand (a field plus a numeral): the class
+  would need the adder to start at the field's bit.
+- Signed bounds other than the sign test become `sign or x <u c` / `sign
+  and x <u c`: no narrowing of the signed high part (a high slice of all
+  zeros or all ones).
+- The z3 naive-aig growth on the firedancer HPACK and vcc byte-cursor
+  queries.
+
+### z3
+
+z3's `bv_rewriter::mk_leq_core` applies `bv_le2extract` to every `bvule`
+(and through `mk_ult`'s negation to the strict orders): `a <=u b` with b's
+bits above lnz zero becomes `a[w-1:lnz+1] = 0 and a[lnz:0] <=u b[lnz:0]`,
+and the mirror for a numeral on the left; it drops no low bits (the
+narrow compare keeps all of them) and has no high-ones case. Its
+`(bvule r1 (+ r2 a))` case handles one constant shape. Neither reads
+sharing; z3's extract push over sums then moves a slice of a sum into a
+narrower sum, which is what separates bound and bit in Sage2 family (a).
+The DAG-aware version: slices of the compared node itself, the range
+split only on a private sum, and a cost that counts the comparator.
