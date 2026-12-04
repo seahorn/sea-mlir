@@ -53,8 +53,10 @@ public:
   };
   llvm::SmallVector<MixedClass> mixedClasses() const;
 
-  /// The shadow root of \p mem's class (null if its class has none).
+  /// A shadow root of \p mem's class (null if its class has none).
   mlir::Value shadowRootOf(mlir::Value mem) const;
+  /// Every shadow root of \p mem's class (a join of chains has several).
+  llvm::SmallVector<mlir::Value> shadowRootsOf(mlir::Value mem) const;
 
 private:
   mlir::Value find(mlir::Value v) const;
@@ -78,11 +80,11 @@ private:
 /// lowering, after sea-lower-seaimp) and by the interpreter before a run.
 mlir::LogicalResult verifyShadowMemories(mlir::Operation *program);
 
-/// One access that rests on the shadow-room premise: the op and its address
-/// operand (a memmove has two, one per side).
+/// One access that rests on the shadow-room premise: the op, the memory and
+/// the address it accesses (a memmove has two, one per side).
 struct ShadowRoomAccess {
   mlir::Operation *op;
-  mlir::Value addr;
+  mlir::Value mem, addr; // the memory and the address of this side
 };
 
 /// The accesses that rest on A-SHADOW-ROOM (`a-shadow-room`), until the

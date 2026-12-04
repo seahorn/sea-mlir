@@ -116,6 +116,17 @@ Value MemoryRoles::shadowRootOf(Value mem) const {
   return it == roots.end() ? Value() : it->second.shadow;
 }
 
+SmallVector<Value> MemoryRoles::shadowRootsOf(Value mem) const {
+  SmallVector<Value> out;
+  if (!hasShadow || !isMem(mem))
+    return out;
+  Value leader = find(mem);
+  for (Value r : shadowRoots)
+    if (find(r) == leader)
+      out.push_back(r);
+  return out;
+}
+
 MemoryRoles::Role MemoryRoles::roleOf(Value mem) const {
   if (!hasShadow || !isMem(mem))
     return Role::Data;
@@ -210,7 +221,7 @@ SmallVector<ShadowRoomAccess> shadowRoomAccesses(Operation *program,
     auto [it, fresh] = byRoot.try_emplace(root);
     if (fresh)
       order.push_back(root);
-    it->second.push_back({op, addr});
+    it->second.push_back({op, mem, addr});
     if (!perObject)
       notPerObject.insert(root);
   };

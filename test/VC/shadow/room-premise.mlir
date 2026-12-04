@@ -3,6 +3,8 @@
 // RUN: sea-vc %s --lower --seam --ackermannize=off --check-inb --program=alias 2>&1 | FileCheck %s --check-prefix=JOB
 // RUN: sea-vc %s --lower --seam --program=base 2>&1 | FileCheck %s --check-prefix=BASE
 // RUN: sea-run %s --program=alias | FileCheck %s --check-prefix=INTERP
+// RUN: sea-vc %s --lower --seam --program=two 2>&1 | FileCheck %s --check-prefix=TWO
+// RUN: sea-opt %s --sea-verify-shadow | FileCheck %s --check-prefix=MARK
 // Until pair keys exist (docs/design/ShadowMemories.md), the VC keys a
 // pointer-indexed shadow memory by address: an answer rests on
 // A-SHADOW-ROOM, every access of such a memory in its object. Here b + 8
@@ -59,6 +61,38 @@ sea.program @base {
   %S1 = sea.store %S0[%ba], %one inplace : !m, i8
   %t = sea.load %S1[%bb] : !m -> i8
   %ok = sea.icmp eq, %t, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// One class with two shadow roots (a join of two chains): both roots are
+// marked, and every access is counted.
+// TWO: assume.a-shadow-room: accesses=3
+// TWO: seam.premises: assumed accesses=3
+// MARK-LABEL: sea.program @two
+// MARK-COUNT-2: sea.mem.const {{.*}}shadow {sea.shadow_room}
+sea.program @two {
+  %c4 = sea.const 4 : i64
+  %c8 = sea.const 8 : i64
+  %z = sea.const 0 : i8
+  %one = sea.const 1 : i8
+  %two = sea.const 2 : i8
+  %a = sea.alloca %c4 align 1 [0] : i64 -> !sea.ptr<64>
+  %b = sea.alloca %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %b8 = sea.ptr.add %b, %c8 : !sea.ptr<64>, i64
+  %c = sea.nondet "c" [2] : i1
+  sea.cond_br %c, ^x, ^y
+^x:
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.store %S0[%b8], %two inplace : !m, i8
+  sea.br ^j(%S1 : !m)
+^y:
+  %T0 = sea.mem.const %one shadow : !m
+  %T1 = sea.store %T0[%b8], %two inplace : !m, i8
+  sea.br ^j(%T1 : !m)
+^j(%M: !m):
+  %t = sea.load %M[%a] : !m -> i8
+  %ok = sea.icmp ne, %t, %two : i8
   sea.assert %ok
   sea.halt
 }

@@ -58,8 +58,10 @@ public:
     if (room.empty())
       return;
     MLIRContext *ctx = &getContext();
+    // every shadow root of the class (a join of chains has several; the VC
+    // asks the one it finds)
     for (const ShadowRoomAccess &a : room)
-      if (Value root = roles.shadowRootOf(a.op->getOperand(0)))
+      for (Value root : roles.shadowRootsOf(a.mem))
         if (Operation *def = root.getDefiningOp())
           def->setAttr(kShadowRoomAttr, UnitAttr::get(ctx));
     program->setAttr(kShadowRoomCountAttr,
