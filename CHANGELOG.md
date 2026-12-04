@@ -71,27 +71,31 @@
   unchanged. The text form now also sees a `sea.loop` as a loop (it prints
   the WTO of the inlined clone, as the JSON form does). Diagnostics and the
   postcondition name `sea-dump-loops`.
-
 - Shadow memories (`sea.mem.const ... shadow`) are a supported memory for
   application metadata, with one contract (`sea.mem.const` in the dialect
   reference; docs/design/ShadowMemories.md): their values may be asserted
-  on, and their accesses are no program accesses anywhere. Under `--seam`
-  a memset, memmove, memhavoc or fill of a shadow memory no longer states
-  an A-INB condition or counts in `seam.premises` (loads and stores
-  already did not), and a keyed shadow range no longer warns
-  `vc.seam-companion-unmirrored`; `sea-vc --check-inb` puts no check
-  before a shadow access; `sea-guard-null-memhavoc` leaves a shadow
-  memhavoc alone. A data memory whose start term equals a shadow one
+  on, and their accesses are no program accesses (no memory-safety check
+  in `sea-run`, no premise rule in SeaM). The VC still keys a
+  pointer-indexed shadow memory by address, so its answers rest on the new
+  named premise A-SHADOW-ROOM (every access of such a memory in its
+  object; exempt: the per-object form, single-cell loads and stores at
+  `sea.ptr.base`): `assume.a-shadow-room: accesses=<n>`, under `--seam`
+  also counted in `seam.premises`, and `sea-vc --check-inb` checks each
+  such access (and lists `a-shadow-room` among its discharges). Other
+  shadow accesses (address-indexed, per-object form) get no A-INB
+  condition, no count and no `--check-inb` check; under `--seam` this now
+  holds for memset, memmove, memhavoc and fill too, and a keyed shadow
+  range no longer warns `vc.seam-companion-unmirrored`.
+  `sea-guard-null-memhavoc` and `sea-drop-fresh-memhavoc` leave a shadow
+  memhavoc alone (before, a shadow memhavoc of null was dropped as a
+  fresh-object havoc). A data memory whose start term equals a shadow one
   (`vc.seam-shadow-shared-start`) keeps its A-INB accounting (before, its
   loads and stores were not counted). New refusals, in `sea-vc`'s
   lowering (`sea-verify-shadow`) and in `sea-run`: `shadow.mixed-chain`,
   `shadow.memmove-mixed`, `shadow.pointer-cell`; sea-summarize-loops
   refuses a loop whose state holds a shadow memory
-  (`summarize.shadow-state`). Warning `vc.shadow-address-keyed`: the VC
-  still keys a pointer-indexed shadow memory by address, so an access
-  outside its object's room may meet another object's cells (pair keys
-  are planned). The `vc.seam-companion-unmirrored` warning now says what
-  to do.
+  (`summarize.shadow-state`). The `vc.seam-companion-unmirrored` warning
+  now says what to do.
 
 ### Interpreter (`sea-run`)
 - Shadow-memory accesses are no longer bounds-, null- or

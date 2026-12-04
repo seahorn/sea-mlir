@@ -208,7 +208,10 @@ and SeaM read the shadow access in a size-0 object as vacuous under A-INB
      cannot discharge it. Only an access whose memory operand is a shadow
      chain (`MemoryRoles`, sea/Dialect/Sea/ShadowMemory.h) is exempt: a data
      memory whose start term equals a shadow start (point 5) is read
-     without premises but keeps its A-INB accounting. Application metadata
+     without premises but keeps its A-INB accounting. A pointer-indexed
+     shadow memory whose root sea-verify-shadow marked (A-SHADOW-ROOM:
+     the VC keys it by address) states and counts each access's
+     in-object condition as an A-INB access, still with no premise rule. Application metadata
      uses the same memories; their contract is
      docs/design/ShadowMemories.md;
    - gets no A-INB rule: no `cmp.diff-base`, no `cmp.size0-vacuous`, no

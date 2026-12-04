@@ -288,8 +288,13 @@ sea.assert %ok {sea.inb_check = <id>}
 
 An access of a shadow memory (a chain started at `sea.mem.const ...
 shadow`; docs/design/ShadowMemories.md) gets no check: it is no program
-access, and the VC states no A-INB condition for it. A memmove is checked
-side by side (the verifier keeps both sides of one kind).
+access, and the VC states no A-INB condition for it. Except while the VC
+keys a pointer-indexed shadow memory by address: an access of such a
+memory not of the per-object form (`shadowRoomAccesses`) rests on
+A-SHADOW-ROOM and is checked like a data access (a memhavoc without the
+null pass: a shadow memhavoc of null is no no-op), so the job discharges
+the premise (`a-shadow-room` in `check-inb.discharges`). A memmove is
+checked side by side (the verifier keeps both sides of one kind).
 
 `sea-lower-fat-pointers` lowers it to `p != null && off <=u size &&
 n <=u size - off`, with `off` and `size` the offset and object-size

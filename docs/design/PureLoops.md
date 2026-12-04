@@ -763,8 +763,9 @@ special forms, until a use needs more.
   would not cover such a state. The check is program-wide, not per
   chain: conservative. `shadow-state`: a shadow memory in the state or in
   the values of an exit with Post; its fresh value would be a
-  `sea.mem.nondet`, a data memory (docs/design/ShadowMemories.md). Open, D8: summaries of abstract programs vs
-  placed ones (the pass runs on the program as read, before placement).
+  `sea.mem.nondet`, a data memory (docs/design/ShadowMemories.md).
+  Open, D8: summaries of abstract programs vs placed ones (the pass runs
+  on the program as read, before placement).
 - `sea-vc --summarize-loops` (needs `--lower`) runs the pass first, on
   the selected programs, before the loops file (which lists the loops
   left to unroll, refused ones included), `sea-inline-loops` and

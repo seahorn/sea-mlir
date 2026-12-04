@@ -773,26 +773,32 @@ def Sea_MemConstOp : Sea_Op<"mem.const", [
     - Its accesses (load, store, memset, memmove, memhavoc, mem.fill) are no
       program accesses: `sea-run` checks no bounds, null or liveness of them
       (a key outside its object is a key; `interp.shadow-outside: <n>`
-      counts such accesses), the VC states no A-INB condition for them and
-      does not count them in `seam.premises`, `sea-vc --check-inb` puts no
-      check before them, and SeaM applies no premise rule (A-SEP, A-NULL)
-      to them (docs/design/SeaM-null.md, "Shadow memories").
+      counts such accesses), and SeaM applies no premise rule (A-SEP,
+      A-NULL) to them (docs/design/SeaM-null.md, "Shadow memories").
     - Keys: on a pointer-indexed memory the pointer's (object, offset), as
-      for any abstract memory; a cell past offset 2^w - 1 of its object
-      stops `sea-run` (not defined yet). On an address-indexed memory the
-      address.
+      for any abstract memory (`sea-run`); a cell past offset 2^w - 1 of
+      its object stops `sea-run` (not defined yet). On an address-indexed
+      memory the address.
+    - The VC, for now, keys a pointer-indexed shadow memory by address
+      (after placement), so its answers rest on the named premise
+      A-SHADOW-ROOM: every access of such a memory lies in its object.
+      Exempt: a memory of the per-object form (every access a single-cell
+      load or store at a `sea.ptr.base`, as sea-lower-tracking's), whose
+      keys are the objects' own bases. The other accesses are counted
+      (`assume.a-shadow-room: accesses=<n>`; under `--seam` also in
+      `seam.premises`, each with its in-object condition), and
+      `sea-vc --check-inb` checks each of them, which discharges the
+      premise; an access out of its object makes the VC's answer rest on a
+      violated premise, which `--check-inb` reports. Planned: pair keys
+      that remove the premise (docs/design/ShadowMemories.md). Accesses of
+      an address-indexed or per-object shadow memory get no condition and
+      no check.
     - Refused (sea-verify-shadow, and `sea-run` before a run): a memory value
       that may be a shadow memory on one path and a data memory on another
       (`shadow.mixed-chain`), a memmove between a shadow and a data memory
       (`shadow.memmove-mixed`), a pointer or address in a shadow cell
       (`shadow.pointer-cell`). sea-summarize-loops does not havoc a shadow
       memory (`summarize.shadow-state`).
-
-    Pointer-indexed shadow memories are keyed by addresses in the VC (after
-    placement): an access outside its object may meet another object's
-    cells there, where `sea-run` keeps them apart; sea-vc warns
-    `vc.shadow-address-keyed` for such a memory unless every key is a
-    `sea.ptr.base`.
 
     For metadata over integer indices use an address-indexed shadow memory;
     for a cell wider than a byte at every address use the `keyed` layout
