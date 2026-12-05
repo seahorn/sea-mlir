@@ -76,6 +76,8 @@ private:
 ///   shadow.memmove-mixed  a memmove between a shadow and a data memory
 ///   shadow.pointer-cell   a pointer- or address-valued load, store or
 ///                         strong print.mem of a shadow memory
+///   box-set.stride-layout a sea.box.set with a stride above 1 on a data
+///                         memory of the exact layout (docs/design/BoxSet.md)
 /// Failure if any was reported. Run by sea-verify-shadow (first in the VC
 /// lowering, after sea-lower-seaimp) and by the interpreter before a run.
 mlir::LogicalResult verifyShadowMemories(mlir::Operation *program);

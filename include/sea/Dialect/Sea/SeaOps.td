@@ -1453,12 +1453,74 @@ def Sea_BoxAllOp : Sea_Op<"box.all", [SingleBlock, RecursiveMemoryEffects]> {
   }];
 }
 
+//===----------------------------------------------------------------------===//
+// A run of cells written with a function of the index (docs/design/BoxSet.md)
+//===----------------------------------------------------------------------===//
+
+def Sea_BoxSetOp : Sea_MemUpdateOp<"box.set", [SingleBlock]> {
+  let summary = "Write cell p + stride * t := f(t) for t in [0, n)";
+  let description = [{
+    A memory update whose value is a function of the index: cell `t` of a
+    run of `n` cells, at index `addr + stride * t`, gets the value the body
+    yields at `t`:
+
+    ```mlir
+    %m1 = sea.box.set %m0[%p] (%t) = 0 to %n stride 4 {
+      %k = sea.mul %t, %step : i64
+      %v0 = sea.add %a, %k : i64
+      %v = sea.trunc %v0 : i64 to i16
+      sea.yield %v : i16
+    } inplace : !sea.mem<!sea.addr<64>, i16, keyed>
+    ```
+
+    `n` is an i64 count of cells; `stride` a power of two in index units
+    (default 1, printed only when not 1). The body is one block with one
+    i64 argument `t`, holds pure integer ops over `t` and values defined
+    outside, and yields one value of the memory's cell type. With
+    k = j - addr (index width w) and a = log2(stride), the result is
+
+        M'[j] = (aligned(k) and (k >>u a) <u n) ? f(k >>u a) : M[j]
+
+    with aligned(k) = (k[a-1:0] = 0), true for a = 0. This is the store
+    loop when n <= 2^(w-a); a larger n writes the cells with
+    stride * t < 2^w only (the clamp). Refused (op verifier): a word
+    layout, a key index, a stride that is not a power of two or above
+    2^w, a yield of another type than the cell type, and a body op that
+    is not a pure integer op (loads, pointers, nondets, effects, nested
+    regions, nsw / nuw). sea-verify-shadow refuses a stride above 1 on a
+    data memory of the exact layout. `inplace` and `tracked` are those of
+    the other updates.
+  }];
+  let arguments = (ins Sea_Mem:$mem, Sea_Index:$addr, I64:$count,
+                   DefaultValuedAttr<ConfinedAttr<I64Attr, [IntPositive]>,
+                                     "1">:$stride,
+                   UnitAttr:$inplace, UnitAttr:$tracked);
+  let regions = (region SizedRegion<1>:$body);
+  let hasCustomAssemblyFormat = 1;
+  let hasRegionVerifier = 1;
+  let extraClassDeclaration = [{
+    ::mlir::Block &getBodyBlock() { return getBody().front(); }
+    /// The body's index argument t.
+    ::mlir::BlockArgument getIndexArg() { return getBodyBlock().getArgument(0); }
+    /// The value the body yields.
+    ::mlir::Value getYielded();
+    /// log2(stride).
+    unsigned getStrideLog2() { return ::llvm::Log2_64(getStride()); }
+  }];
+}
+
 def Sea_YieldOp : Sea_Op<"yield", [Pure, Terminator,
-                                   ParentOneOf<["BoxAllOp", "LoopOp"]>]> {
-  let summary = "The value of a sea.box.all body at one index, or of a "
-                "sea.loop summary (inv, post)";
-  let arguments = (ins I1:$value);
-  let assemblyFormat = "$value attr-dict";
+                                   ParentOneOf<["BoxAllOp", "LoopOp",
+                                                "BoxSetOp"]>]> {
+  let summary = "The value of a sea.box.all body at one index, of a "
+                "sea.loop summary (inv, post), or of a sea.box.set cell";
+  let description = [{
+    An i1 in a sea.box.all body and a sea.loop summary; the cell value
+    (the memory's cell type) in a sea.box.set body.
+  }];
+  let arguments = (ins Sea_BV:$value);
+  // `: <type>` unless i1
+  let hasCustomAssemblyFormat = 1;
 }
 
 //===----------------------------------------------------------------------===//

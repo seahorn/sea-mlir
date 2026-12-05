@@ -50,7 +50,7 @@ MemoryRoles::MemoryRoles(Operation *root) {
       dataRoots.push_back(mn.getResult());
       parent.try_emplace(mn.getResult(), mn.getResult());
     } else if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
-                   ResetModifiedOp>(op)) {
+                   BoxSetOp, ResetModifiedOp>(op)) {
       unite(op->getOperand(0), op->getResult(0));
     } else if (auto loop = dyn_cast<LoopOp>(op)) {
       Block &head = loop.getHead();
@@ -150,9 +150,22 @@ SmallVector<MemoryRoles::MixedClass> MemoryRoles::mixedClasses() const {
 
 LogicalResult verifyShadowMemories(Operation *program) {
   MemoryRoles roles(program);
-  if (!roles.anyShadow())
-    return success();
   bool ok = true;
+  // a stride above 1 on a data memory of the exact layout: not in v1
+  // (docs/design/BoxSet.md; the bounds check of a strided data run is the
+  // convex extent, not built yet)
+  program->walk([&](BoxSetOp set) {
+    if (set.getStride() != 1 && !set.getMem().getType().isKeyed() &&
+        roles.roleOf(set.getMem()) != MemoryRoles::Role::Shadow) {
+      diag::error("box-set.stride-layout",
+                  "sea.box.set with a stride above 1 on a data memory of the "
+                  "exact layout (strides need a keyed or a shadow memory)",
+                  set.getLoc());
+      ok = false;
+    }
+  });
+  if (!roles.anyShadow())
+    return success(ok);
   for (const MemoryRoles::MixedClass &m : roles.mixedClasses()) {
     diag::error("shadow.mixed-chain",
                 "a memory value may be a shadow memory (started by the "
@@ -245,7 +258,7 @@ SmallVector<PairFormAccess> pairFormAccesses(Operation *program,
     else if (auto mv = dyn_cast<MemMoveOp>(op)) {
       note(op, mv.getMem(), mv.getAddr(), false);
       note(op, mv.getSrc(), mv.getSrcAddr(), false);
-    } else if (isa<MemSetOp, MemHavocOp, MemFillOp>(op))
+    } else if (isa<MemSetOp, MemHavocOp, MemFillOp, BoxSetOp>(op))
       note(op, op->getOperand(0), op->getOperand(1), false);
   });
   for (Value root : order)
