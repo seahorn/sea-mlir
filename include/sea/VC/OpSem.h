@@ -144,10 +144,10 @@ public:
   /// an Expr-only memory M.ptr : array(ptr(w), ptr(w)) holds the pointer of
   /// a pointer store at its address: written at a pointer store (whole, or
   /// the offset-0 byte of a split one), copied by a memmove (mcopy), kept
-  /// by memset / memhavoc and integer stores (a stale cell is harmless: see
-  /// below), joined as an ite (joinCompanions), fresh where nothing is
-  /// known (a memory constant, an unrecognized producer). A split pointer
-  /// load from_bits(bits) at q of M is
+  /// by memset / memhavoc / box.set / mem.fill and integer stores (a stale
+  /// cell is harmless: see below), joined as an ite (joinCompanions), fresh
+  /// where nothing is known (a memory constant, an unrecognized producer). A
+  /// split pointer load from_bits(bits) at q of M is
   ///   ite(to_bits(c) = bits, c, from_bits(bits)),  c = select(M.ptr, q)
   /// (ptr.load-resolve-split): address-exact whatever c is (the guard), and
   /// c when the bytes are the stored pointer's.

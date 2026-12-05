@@ -274,7 +274,8 @@ address 0 in the placed program before it.
   off).
   - Written at pointer stores (whole, or the offset-0 byte of a split one),
     copied by a memmove (`mcopy` over the companions) and kept by
-    memset / memhavoc / integer stores. A stale cell fails the guard.
+    memset / memhavoc / box.set / mem.fill / integer stores. A stale cell
+    fails the guard.
     Memories with no recorded producer get a fresh array (`ptrc.*`).
   - The split load `from_bits(bits)` at q is
     `ite(to_bits(c) = bits, c, from_bits(bits))`, `c = M.ptr[q]`.

@@ -77,11 +77,12 @@ GATES (contexts):
                        job and are not compared.
 RECORDS: $SEA_BENCH_HOME/attest/<sha>.json: the results dirs of every bench gate run at <sha>
   with the families it ran (sea-vc sha256 included). The base of bench-perf is --base
-  (default: merge-base of HEAD and the public main (`public` remote, else origin), or
-  HEAD~1 on main itself); a base run counts
+  (default: merge-base of HEAD and `public/main` if a `public` remote exists, else
+  `origin/main`; HEAD~1 on main itself); a base run counts
   only if it ran every family HEAD's run did (older vcc-only records never do). Without
   one, pass --base-sea-vc PATH (a sea-vc built at the base): attest runs the base gate,
-  then HEAD's (the two gates alternate, base first), and records both. A record entry
+  then HEAD's (the two gates alternate, base first), and records both (the base only when its --version
+  names a clean commit of this repository). A record entry
   whose results dir or rows.jsonl is gone is dropped (`stale-record: <sha> <dir>`) and
   treated as never recorded.
 OPTIONS:
@@ -436,12 +437,28 @@ def perf_description(c, threshold, factor, base_label, runs):
     )
 
 
+UNVERSIONED = "unversioned build"
+
+
 def parse_version_revision(text):
-    """The git hash a `sea-vc --version` text names (`...-g<hash>[-dirty]`), or None."""
-    m = re.search(
-        r"-g([0-9a-f]{7,40})(-dirty)?\)", text.splitlines()[0] if text else ""
-    )
-    return m and m.group(1)[:10] + (m.group(2) or "")
+    """The revision a `sea-vc --version` text names, as (rev, dirty).
+
+    The last parenthesis of the first line is git describe: `<tag>-<n>-g<hash>`,
+    a bare `<hash>` or a `<tag>`, each with an optional `-dirty`. rev is the
+    hash or tag as printed, or None.
+    """
+    m = re.findall(r"\(([^()]*)\)", text.splitlines()[0] if text else "")
+    if not m:
+        return None, False
+    d = m[-1]
+    dirty = d.endswith("-dirty")
+    d = d.removesuffix("-dirty")
+    g = re.fullmatch(r".*-g([0-9a-f]{7,40})", d)
+    if g:
+        return g.group(1), dirty
+    if re.fullmatch(r"[0-9a-f]{7,40}", d) or re.fullmatch(r"v?[0-9][^\s]*", d):
+        return d, dirty
+    return None, dirty
 
 
 def binary_version(path):
@@ -454,20 +471,25 @@ def binary_version(path):
         return ""
 
 
-def binary_label(path):
-    """What a perf base binary is: its build's git hash, else its path."""
-    return parse_version_revision(binary_version(path)) or path
+def binary_revision(path):
+    return parse_version_revision(binary_version(path))
 
 
-def supplied_base(label, resolve):
+def revision_label(rev, dirty):
+    """Never a path: the revision as printed, or a fixed token."""
+    return UNVERSIONED if rev is None else rev + ("-dirty" if dirty else "")
+
+
+def supplied_base(rev, dirty, resolve):
     """The record key of a --base-sea-vc binary, or None (not recorded).
 
-    The key is the full commit of a clean build; a -dirty build or a hash
-    this repository does not know is never filed under a commit.
+    The key is the full commit of a clean build; a -dirty build, an
+    unversioned one, or a revision this repository does not know is never
+    filed under a commit.
     """
-    if label.endswith("-dirty") or not re.fullmatch(r"[0-9a-f]{7,40}", label):
+    if rev is None or dirty:
         return None
-    return resolve(label)
+    return resolve(rev)
 
 
 def resolve_commit(rev):
@@ -478,8 +500,9 @@ def resolve_commit(rev):
 
 
 def default_base(sha):
-    # the published main: the `public` remote when a checkout has one
-    # (development in a private mirror), else `origin`, as for the statuses
+    # the published main: `public/main` when a checkout has a `public` remote
+    # (development in a private mirror; refused if it is missing), else
+    # `origin/main`, as for the statuses
     remote = "public" if "public" in git("remote").split() else "origin"
     try:
         upstream = git("rev-parse", f"{remote}/main")
@@ -523,6 +546,8 @@ def attest(a):
     bad = [g for g in only if g not in GATES]
     if bad:
         raise Refuse(f"unknown gate {bad} (gates: {','.join(GATES)})")
+    if "bench-perf" in only and getattr(a, "base_sea_vc", None):
+        perf_base(a, sha)  # refuses a base binary that is not the base, early
     print(f"sha: {sha}")
     print(f"repo: {a.repo}")
     print(f"gates: {','.join(only)}", flush=True)
@@ -577,15 +602,28 @@ def attest(a):
     return 0 if all(r[0] == "success" for r in results.values()) else 1
 
 
-def gate_bench_perf(a, sha, sea_vc, families):
-    # --base-sea-vc alone: the base is the binary's own build, never the
-    # merge base
-    if a.base_sea_vc and not a.base:
-        label = binary_label(a.base_sea_vc)
-        base = supplied_base(label, resolve_commit)
-    else:
+def perf_base(a, sha, version=binary_revision):
+    """The base commit of bench-perf (None: not recordable) and its label."""
+    if not a.base_sea_vc:
         base = git("rev-parse", a.base) if a.base else default_base(sha)
-        label = base[:10]
+        return base, base[:10]
+    rev, dirty = version(a.base_sea_vc)
+    label = revision_label(rev, dirty)
+    key = supplied_base(rev, dirty, resolve_commit)
+    if not a.base:
+        return key, label
+    ref = git("rev-parse", a.base)
+    if key != ref:
+        raise Refuse(
+            f"--base {a.base} is {ref}, but {a.base_sea_vc} reports {label}"
+            + (f" ({key})" if key else "")
+            + ": pass the sea-vc built at that commit"
+        )
+    return ref, label
+
+
+def gate_bench_perf(a, sha, sea_vc, families):
+    base, label = perf_base(a, sha)
     print(f"perf-base: {base or label}", flush=True)
     base_dirs = bench_dirs(load_record(base), families) if base else []
     head_dirs = bench_dirs(load_record(sha), families)
@@ -692,16 +730,52 @@ def self_test():
     assert compare_perf(base, dict(base, x=[2.5]), 10)["pass"]  # +1.5 s: no blowup
     assert compare_perf(base, head, 10, factor=10)["pass"]
     v = "sea-vc (sea-mlir 0.7.1 (v0.7.1-91-g1bcb09472074-dirty))\n  z3 5.4.2.0\n"
-    assert parse_version_revision(v) == "1bcb094720-dirty"
-    assert parse_version_revision(v.replace("-dirty", "")) == "1bcb094720"
-    assert parse_version_revision("sea-vc (sea-mlir 0.7.1)\n") is None
-    assert parse_version_revision("") is None
-    assert binary_label("/nonexistent/sea-vc") == "/nonexistent/sea-vc"
+    assert parse_version_revision(v) == ("1bcb09472074", True)
+    assert parse_version_revision(v.replace("-dirty", "")) == ("1bcb09472074", False)
+    assert parse_version_revision("sea-vc (sea-mlir 0.7.1 (v0.7.1))\n") == (
+        "v0.7.1",
+        False,
+    )
+    assert parse_version_revision("sea-vc (sea-mlir (1bcb09472074))\n")[0] == (
+        "1bcb09472074"
+    )
+    assert parse_version_revision("sea-vc (sea-mlir unknown)\n")[0] is None
+    assert parse_version_revision("")[0] is None
+    assert revision_label(*binary_revision("/nonexistent/sea-vc")) == UNVERSIONED
+    assert revision_label("1bcb09472074", True) == "1bcb09472074-dirty"
     head = git("rev-parse", "HEAD")
-    assert supplied_base(head[:10], resolve_commit) == head
-    assert supplied_base(head[:10] + "-dirty", resolve_commit) is None
-    assert supplied_base("0" * 10, resolve_commit) is None
-    assert supplied_base("/path/to/sea-vc", resolve_commit) is None
+    assert supplied_base(head[:10], False, resolve_commit) == head
+    assert supplied_base(head, False, resolve_commit) == head
+    assert supplied_base(head[:10], True, resolve_commit) is None
+    assert supplied_base("0" * 10, False, resolve_commit) is None
+    assert supplied_base(None, False, resolve_commit) is None
+    # the base of bench-perf: --base alone, --base-sea-vc alone, both
+    ns = argparse.Namespace
+    prev = git("rev-parse", "HEAD~1")
+    assert perf_base(ns(base=prev, base_sea_vc=None), head) == (prev, prev[:10])
+    assert perf_base(
+        ns(base=None, base_sea_vc="/b/sea-vc"), head, lambda p: (head, False)
+    ) == (head, head)
+    assert perf_base(
+        ns(base=None, base_sea_vc="/b/sea-vc"), head, lambda p: (head, True)
+    ) == (None, head + "-dirty")
+    assert perf_base(
+        ns(base=None, base_sea_vc="/b/sea-vc"), head, lambda p: (None, False)
+    ) == (None, UNVERSIONED)
+    assert perf_base(
+        ns(base=head, base_sea_vc="/b/sea-vc"), prev, lambda p: (head[:10], False)
+    ) == (head, head[:10])
+    for rev, dirty in ((prev, False), (head, True), (None, False)):
+        try:
+            perf_base(
+                ns(base=head, base_sea_vc="/b/sea-vc"),
+                prev,
+                lambda p, r=(rev, dirty): r,
+            )
+            raise AssertionError("mismatch not refused")
+        except Refuse as e:
+            assert head in str(e) and "/b/sea-vc" in str(e), e
+    assert "/" not in perf_description(c, 10, 2, UNVERSIONED, 1)
     d = perf_description(c, 10, 2, "0" * 10, 1)
     assert "1 over 2x" in d and len(d) <= DESC_MAX, d
     assert len(clip("x" * 200)) == DESC_MAX
