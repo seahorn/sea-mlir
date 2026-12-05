@@ -54,6 +54,15 @@ drop-def (w steps, final phase; E replaced by true at positive positions):
                   before the drop of x in root 1: rejected (q.hidden: x in
                   the output)
   drop-premise    q lists a premise over x: rejected (q.hidden)
+  drop-shared-neg and(E, not E): E reached positive and negative:
+                  rejected (w.polarity)
+  drop-ite-both   ite(E, E, q): E as a condition and a branch: rejected
+                  (w.polarity)
+  drop-double-not and(not (not E), q): accepted
+  drop-overlap    two roots and(p, r1), and(q, r2) without x; bool steps
+                  make them and(p, r1, or(x = 0, true)) and and(q, r2,
+                  or(x = 1, true)); x dropped in both: rejected (q.hidden:
+                  the hidden sets overlap, x in neither input)
 
 drop-def over several definitions in one w step ("defs"):
   mdrop-ok        and(x = y + 1, u = z + 1, y <u z) -> and(true, true,
@@ -222,6 +231,34 @@ def scenario(kind, prefix):
     p, q = g.atom("p", "bool"), g.atom("q", "bool")
     one = g.num(1)
     t = g.app("true")
+    if kind in ("drop-shared-neg", "drop-ite-both", "drop-double-not"):
+        e = g.app("=", x, g.app("bvadd", y, one))
+        if kind == "drop-shared-neg":
+            a = g.app("and", e, g.app("not", e))
+            b = g.app("and", t, g.app("not", t))
+        elif kind == "drop-ite-both":
+            a = g.app("ite", e, e, q, sort="bool")
+            b = g.app("ite", t, t, q, sort="bool")
+        else:
+            a = g.app("and", g.app("not", g.app("not", e)), q)
+            b = g.app("and", g.app("not", g.app("not", t)), q)
+        g.drop(a, b, e, x)
+        g.write(prefix, [a], [b])
+        return
+    if kind == "drop-overlap":
+        r1, r2 = g.atom("r1", "bool"), g.atom("r2", "bool")
+        a1, a2 = g.app("and", p, r1), g.app("and", q, r2)
+        e1, e2 = g.app("=", x, g.num(0)), g.app("=", x, one)
+        c1 = g.app("and", p, r1, g.app("or", e1, t))
+        c2 = g.app("and", q, r2, g.app("or", e2, t))
+        g.step(a1, c1, "bool.or-true", "bool")
+        g.step(a2, c2, "bool.or-true", "bool")
+        tt = g.app("or", t, t)
+        b1, b2 = g.app("and", p, r1, tt), g.app("and", q, r2, tt)
+        g.drop(c1, b1, e1, x)
+        g.drop(c2, b2, e2, x)
+        g.write(prefix, [a1, a2], [b1, b2])
+        return
     if kind.startswith("mdrop-"):
         u = g.atom("u")
         c = g.app("bvult", y, z)
@@ -368,6 +405,10 @@ SCENARIOS = [
     "drop-other",
     "drop-output",
     "drop-premise",
+    "drop-shared-neg",
+    "drop-ite-both",
+    "drop-double-not",
+    "drop-overlap",
     "mdrop-ok",
     "mdrop-dupvar",
     "mdrop-cross",

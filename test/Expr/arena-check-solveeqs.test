@@ -95,6 +95,19 @@ RUN: not %{chk} %t/dou.log --input %t/dou.in.terms --output %t/dou.out.terms | F
 RUN: %{gen} drop-premise %t/dpr
 RUN: not %{chk} %t/dpr.log --input %t/dpr.in.terms --output %t/dpr.out.terms | FileCheck %s --check-prefix=HID
 
+// reached both ways, as an ite condition and branch: rejected; under two
+// nots: accepted
+RUN: %{gen} drop-shared-neg %t/sn
+RUN: not %{chk} %t/sn.log --input %t/sn.in.terms --output %t/sn.out.terms | FileCheck %s --check-prefix=POL
+RUN: %{gen} drop-ite-both %t/ib
+RUN: not %{chk} %t/ib.log --input %t/ib.in.terms --output %t/ib.out.terms | FileCheck %s --check-prefix=POL
+RUN: %{gen} drop-double-not %t/dn2
+RUN: %{chk} %t/dn2.log --input %t/dn2.in.terms --output %t/dn2.out.terms | FileCheck %s --check-prefix=DOK
+// two roots hide x, which neither input holds (bool steps brought it in):
+// only the disjointness of the hidden sets rejects it
+RUN: %{gen} drop-overlap %t/ov
+RUN: not %{chk} %t/ov.log --input %t/ov.in.terms --output %t/ov.out.terms | FileCheck %s --check-prefix=HID
+
 // several definitions in one w step ("defs"): accepted; a var twice, x_i
 // in E_j, an E inside another E, one E not positive: rejected
 RUN: %{gen} mdrop-ok %t/mk

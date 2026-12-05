@@ -392,7 +392,9 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
         }
         engine.checkMust();
         if (solveEqs->dropDefsOutput)
-          solve::dropDefs(A, r.solveEqsStats);
+          solve::dropDefs(A, r.solveEqsStats, [&](NodeId x) {
+            return client.tag(A, x) == solve::Tag::Keep;
+          });
       }
       r.after = rw::coneCounters(A);
     }

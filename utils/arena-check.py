@@ -3288,7 +3288,7 @@ def main(argv=None):
         print("binding: terms")
         print("bound: input=%s output=%s" % bound)
         under = " under the premises" if prem else ""
-        if chk.hidden is None:
+        if not chk.hidden:
             print("claim: input <=> output%s" % under)
         else:
             print("hidden: %s" % " ".join(sorted("%s:%s" % h[1:] for h in chk.hidden)))

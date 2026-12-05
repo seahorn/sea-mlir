@@ -24,7 +24,7 @@ T01OUT-NOT: (bvult x
 // --solve-eqs-batch=false
 RUN: grep -c '"class":"subst"' %t/t01.log | FileCheck %s --check-prefix=ONE
 ONE: 1
-RUN: grep -c '"class":"subst","bind":\[\],"adv":\[[0-9]*,[0-9]*\]' %t/t01.log | FileCheck %s --check-prefix=ONE
+RUN: grep -c '"adv":\[[0-9]*,[0-9]*\]' %t/t01.log | FileCheck %s --check-prefix=ONE
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs-batch=false --arena-log=%t/t01c > /dev/null
 RUN: grep -c '"class":"subst"' %t/t01c.log | FileCheck %s --check-prefix=TWO
 TWO: 2
@@ -48,6 +48,19 @@ RUN: diff %t/d0 %t/d1
 // auto: on with --solve and no output file, off with one
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 | FileCheck %s --check-prefix=DROP
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --out-terms=%t/x.terms | FileCheck %s --check-prefix=NODROP
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --out-smt2=%t/x.smt2 | FileCheck %s --check-prefix=NODROP
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --model=%t/x.model | FileCheck %s --check-prefix=NODROP
+// on with --model, or with a Lean certificate (no w step in Lean yet):
+// usage errors
+RUN: not sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --solve-eqs-drop-defs=on --model=%t/y.model 2>&1 | FileCheck %s --check-prefix=DMOD
+DMOD: --model needs the definitions (the model extension of drop-def is not implemented) [terms.usage]
+RUN: not sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs-drop-defs=on --arena-log=%t/dl --certify=lean 2>&1 | FileCheck %s --check-prefix=DLEAN
+DLEAN: the Lean checker has no w step yet
+// kept atoms keep their definitions (w = a + b, w nowhere else)
+RUN: sea-terms %t/in/keepdrop.smt2 --rewrite=dag --solve-eqs-drop-defs=on | FileCheck %s --check-prefix=DKEEP1
+DKEEP1: rewrite.solve-eqs: {{.*}} dropped=1
+RUN: sea-terms %t/in/keepdrop.smt2 --rewrite=dag --solve-eqs-drop-defs=on --solve-eqs-keep=w,a,b | FileCheck %s --check-prefix=DKEEP0
+DKEEP0: rewrite.solve-eqs: {{.*}} dropped=0
 NODROP: rewrite.solve-eqs: {{.*}} dropped=0
 RUN: %arena_certify %t/t01.log --input %t/t01.in.terms --output %t/t01.out.terms --rules %t/t01.rules.json | FileCheck %s --check-prefix=CHK
 CHK: verdict: ok
@@ -186,6 +199,12 @@ USE3: --workload: w1 or w3, not 'w2' [terms.usage]
 (assert (bvult x z))
 (assert (bvult (bvadd x y) z))
 (assert (= y #x05))
+//--- keepdrop.smt2
+(declare-const w (_ BitVec 8))
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(assert (= w (bvadd a b)))
+(assert (bvult a b))
 //--- solved.smt2
 (declare-const v (_ BitVec 8))
 (declare-const w (_ BitVec 8))

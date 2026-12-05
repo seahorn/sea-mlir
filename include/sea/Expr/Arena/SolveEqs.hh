@@ -39,6 +39,7 @@
 #include "sea/Expr/Arena/Machine.hh"
 
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstdint>
@@ -334,7 +335,9 @@ private:
 /// checker refuses one). The output is then equivalent to the input up to the
 /// dropped atoms (exists-claim). Returns the conjuncts dropped (added to
 /// s.dropped).
-uint64_t dropDefs(Arena &A, Stats &s);
+/// \p keep: atoms whose definitions stay (the client's keep tags).
+uint64_t dropDefs(Arena &A, Stats &s,
+                  llvm::function_ref<bool(NodeId)> keep = nullptr);
 
 /// The root conjuncts that drop-def would remove (x = t or t = x, x an
 /// atom, x not in t, x in no other conjunct: x has one use, the

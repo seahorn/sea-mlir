@@ -1698,7 +1698,7 @@ uint64_t Engine::checkMust() { return m->checkMust(); }
 // Residual
 //===----------------------------------------------------------------------===//
 
-uint64_t dropDefs(Arena &A, Stats &s) {
+uint64_t dropDefs(Arena &A, Stats &s, llvm::function_ref<bool(NodeId)> keep) {
   uint64_t dropped = 0;
   auto droppable = [&](NodeId c, NodeId &x) {
     const Op op = A.op(c);
@@ -1706,7 +1706,8 @@ uint64_t dropDefs(Arena &A, Stats &s) {
       return false;
     for (unsigned side = 0; side < 2; ++side) {
       x = A.arg(c, side);
-      if (A.op(x) == Op::Atom && A.fanout(x) == 1 && A.arg(c, 1 - side) != x)
+      if (A.op(x) == Op::Atom && A.fanout(x) == 1 && A.arg(c, 1 - side) != x &&
+          !(keep && keep(x)))
         return true;
     }
     return false;

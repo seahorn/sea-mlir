@@ -44,6 +44,7 @@
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <sstream>
@@ -237,10 +238,11 @@ static cl::opt<bool> solveEqsBatch(
 
 static cl::opt<std::string> solveEqsDropDefs(
     "solve-eqs-drop-defs",
-    cl::desc("With --solve-eqs: drop the definitions of eliminated atoms as "
-             "the final phase (w steps; the claim becomes output <=> exists "
-             "hidden . input): auto (on with --solve and no output file or "
-             "--model, else off; default), on, off"),
+    cl::desc("With --solve-eqs: drop each root definition x = t whose atom "
+             "x has no other use (kept atoms excepted) as the final phase (w "
+             "steps; the claim becomes output <=> exists hidden . input): "
+             "auto (on with --solve and no output file, --model or Lean "
+             "certificate, else off; default), on, off"),
     cl::init("auto"));
 
 static cl::opt<bool> reportCost(
@@ -475,11 +477,14 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   solved form (l = r -> x = t) and one batch subst step per phase for the
   terms and one for the atoms (--solve-eqs-batch=false: one subst step
   per elimination); the definitions stay, unless --solve-eqs-drop-defs=
-  on, or auto (default) with --solve and no output file or --model: then
-  each definition left alone at the root becomes true (one w step for all)
+  on, or auto (default) with --solve and no output file, --model or Lean
+  certificate: then drop each root definition x = t whose atom x has no
+  other use (kept atoms excepted): it becomes true (one w step for all),
   and the claim is output <=> exists hidden . input (certify: claim=
-  exists). Root elimination stays an option: --rewrite-root-elim (then
-  root elimination's rounds run first). --solve-eqs-tier=1|2|3 (3), --solve-eqs-rounds (32),
+  exists). =on with --model or a Lean certificate is a usage error (no
+  model extension; no w step in the Lean checker yet). Root elimination
+  stays an option: --rewrite-root-elim (then root elimination's rounds
+  run first). --solve-eqs-tier=1|2|3 (3), --solve-eqs-rounds (32),
   --solve-eqs-trials (1000 per phase), --solve-eqs-min-gain (1),
   --solve-eqs-cost=dropped|kept (the cost oracle prices the output without
   or with the eliminated definitions; dropped), --solve-eqs-nonlinear-
@@ -566,8 +571,8 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
                                     remove)
   workload: kind=w1|w3 named=<n> reversed=<n> moved=<n> cyclic=<n> odd=<n>
   arena-log: <prefix> steps=<n>
-  certify: ok|partial checker=lean|python|both claim=equivalence|exists
-                                    (--certify)
+  certify: ok|partial checker=lean|python|both claim=equivalence|exists|none
+                                    (--certify; the checker's claim line)
   out-terms: <path> nodes=<n> roots=<n>
   out-smt2: <path>
   result: sat|unsat|unknown
@@ -606,7 +611,8 @@ bool writeOut(StringRef path, StringRef text, StringRef what) {
 /// --arena-log; \p checker / \p verdict from its lines, \p errors its
 /// error lines. 0, or the exit status after a terms.certify error.
 int runCertify(const char *argv0, StringRef which, std::string &checker,
-               std::string &verdict, std::vector<std::string> &errors) {
+               std::string &verdict, std::string &claim,
+               std::vector<std::string> &errors) {
   std::string src = sea::buildSourceTree(sea::mainExecutableRealPath(argv0));
   std::string script;
   if (!src.empty())
@@ -646,6 +652,10 @@ int runCertify(const char *argv0, StringRef which, std::string &checker,
       checker = line.str();
     else if (line.consume_front("verdict: "))
       verdict = line.str();
+    else if (line.consume_front("claim: ") ||
+             line.consume_front("lean.claim: "))
+      // the checker's claim: the exists-claim names "exists"
+      claim = line.contains("exists") ? "exists" : "equivalence";
     else if (line.starts_with("error: ") || line.starts_with("lean.error: "))
       errors.push_back(line.str());
   }
@@ -815,6 +825,21 @@ int main(int argc, char **argv) {
                 "--arena-log-input-ref needs --arena-dumps with terms");
   const bool doCertify = certify.getNumOccurrences() > 0;
   std::string certifyChecker = certify.empty() ? "auto" : certify.getValue();
+  // TODO: remove once the Lean checker supports w steps
+  // (docs/design/SolveEqs.md, "drop-def"): until then drop-def and a
+  // certificate checked by Lean do not go together
+  const char *leanEnv = std::getenv("SEA_ARENA_LEAN");
+  const bool certifyLean =
+      doCertify && (certifyChecker == "lean" || certifyChecker == "both" ||
+                    (certifyChecker == "auto" && leanEnv && *leanEnv));
+  if (solveEqsDropDefs == "on" && certifyLean)
+    return fail("terms.usage",
+                "--solve-eqs-drop-defs=on with a Lean certificate: the Lean "
+                "checker has no w step yet (--certify=python)");
+  if (solveEqsDropDefs == "on" && !modelOut.empty())
+    return fail("terms.usage",
+                "--model needs the definitions (the model extension of "
+                "drop-def is not implemented)");
   if (doCertify &&
       !llvm::is_contained({"auto", "lean", "python", "both"}, certifyChecker))
     return fail("terms.usage", "--certify: auto, lean, python or both, not '" +
@@ -969,10 +994,11 @@ int main(int argc, char **argv) {
     // drop-def: on when the output goes to a solver, off when the rewritten
     // file is the output (or a model of the input is asked for: the model
     // extension over dropped definitions is not implemented)
+    // (auto stays off with a Lean certificate: see certifyLean)
     seRun.dropDefsOutput =
         solveEqsDropDefs == "on" ||
         (solveEqsDropDefs == "auto" && !solve.empty() && outTerms.empty() &&
-         outSmt2.empty() && modelOut.empty());
+         outSmt2.empty() && modelOut.empty() && !certifyLean);
     arena::LinEqOptions leOpts;
     if (linEqsForm == "bal")
       leOpts.form = arena::LinEqOptions::Form::Bal;
@@ -1097,12 +1123,12 @@ int main(int argc, char **argv) {
     if (doCertify) {
       std::string checker, verdict;
       std::vector<std::string> errors;
-      if (int rc =
-              runCertify(argv[0], certifyChecker, checker, verdict, errors))
+      std::string claim = "none";
+      if (int rc = runCertify(argv[0], certifyChecker, checker, verdict, claim,
+                              errors))
         return rc;
       lines << "certify: " << verdict << " checker=" << checker
-            << " claim=" << (r.solveEqsStats.dropped ? "exists" : "equivalence")
-            << "\n";
+            << " claim=" << claim << "\n";
       if (verdict == "partial")
         sea::diag::warn("terms.certify-partial",
                         "the certificate of " + arenaLog +
