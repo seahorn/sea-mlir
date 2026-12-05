@@ -1118,6 +1118,38 @@ FactId Arena::replace(NodeId a, NodeId b, const Reason &why) {
   return f;
 }
 
+void Arena::weaken(NodeId a, NodeId b, NodeId e, NodeId var,
+                   const char *label) {
+  if (a.v >= size() || b.v >= size() || !alive(a) || !alive(b) || a == b)
+    fatalArena("dead-arg", "weaken of a killed or unknown node", a.v);
+  if (m_spec)
+    fatalArena("replace-in-speculation", "weaken while a speculation is open",
+               a.v);
+  auto it = m_rootSlots.find(a.v);
+  if (!(m_flags[a.v] & kRoot) || it == m_rootSlots.end() ||
+      m_fanout[a.v] != it->second.size())
+    fatalArena("weaken", "weaken of a node that is not a root without users",
+               a.v);
+  if (LLVM_UNLIKELY(m_log != nullptr))
+    m_log->weaken(a, b, e, var, label);
+  // the root slots move to b (the root-slot part of redirect)
+  ++m_epoch;
+  llvm::SmallVector<uint32_t, 1> slots = std::move(it->second);
+  m_rootSlots.erase(it);
+  m_flags[a.v] &= ~kRoot;
+  const uint32_t n = uint32_t(slots.size());
+  for (uint32_t i : slots)
+    m_roots[i] = b;
+  auto &dst = m_rootSlots[b.v];
+  dst.append(slots.begin(), slots.end());
+  m_flags[b.v] |= kRoot;
+  m_fanout[a.v] -= n;
+  m_fanout[b.v] += n;
+  noteFanout(a.v);
+  noteFanout(b.v);
+  m_stats.patches += n;
+}
+
 //===----------------------------------------------------------------------===//
 // hashcons
 //===----------------------------------------------------------------------===//
@@ -2103,6 +2135,21 @@ void ArenaLog::fact(FactId f, const Lemma &l) {
         j.value(h.v);
     });
     premisesOut(j, l.rec.premises);
+  });
+  m_os << "\n";
+  ++m_steps;
+}
+
+void ArenaLog::weaken(NodeId a, NodeId b, NodeId e, NodeId var,
+                      const char *label) {
+  llvm::json::OStream j(m_os);
+  j.object([&] {
+    j.attribute("t", "w");
+    j.attribute("a", a.v);
+    j.attribute("b", b.v);
+    j.attribute("e", e.v);
+    j.attribute("var", var.v);
+    j.attribute("rule", label);
   });
   m_os << "\n";
   ++m_steps;

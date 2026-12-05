@@ -1,10 +1,13 @@
 # Solving equations: one engine for solve-eqs and QEL
 
 Status: the engine is implemented as a library component
-with the BV and Bool instances (units +-1), committed with the existing
-checker classes only (`sea-terms --solve-eqs`); the W1 / W3 workload
+with the BV and Bool instances (units +-1), on by default in `sea-terms
+--rewrite=dag`; it commits a phase as batch `subst` steps, and with
+drop-def on (the solver path) ends with `w` steps. The W1 / W3 workload
 generator exists (`sea-terms --workload`). The checker extensions (batch
-`subst`, drop-def) are specified below for approval, not implemented.
+`subst`, the positive drop-def) are approved and implemented in the
+Python checker; the Lean checker follows (until then it proves a batch
+`subst` step by its SAT fallback and refuses a `w` step).
 "Implementation (v1)" says what the code does and which questions it
 settled. Statements marked [HYP] are hypotheses that the experiments under
 "Milestones" test. Everything else describes code that exists (sea-mlir,
@@ -815,10 +818,22 @@ wants in between (runArena runs the size rules after each phase).
    its costed kinds only in a round without constants.
 6. Commit: for each T3, one `e` step of class `lin` (rule
    `solve-eqs.orient`) replaces `l = r` by `x = t` (a new node, t in
-   `P + c - N` form); then one `subst` step (rule `solve-eqs.t<k>`, `adv
-   [k]`) per orientation, T0 first, then the others with each term after
-   the terms it mentions, each re-reading its conjunct from the current
-   root. The definitions stay; the claim stays equivalence.
+   `P + c - N` form; `Theory::orient`); then two batch `subst` steps
+   (rule `solve-eqs.batch`, "Batch subst"): the vars that are terms (T0
+   const-term, T2) with their raw terms and their definitions untouched,
+   then the atoms with substituted terms and definitions x = sigma(t), in
+   witness order (T0 first, then each term after the terms it mentions).
+   A group of one is the single step (`adv [k]`). The definitions stay;
+   the claim stays equivalence. `--solve-eqs-batch=false`: one single
+   step per orientation (chains), the v1 commit.
+7. drop-def (`--solve-eqs-drop-defs=auto|on|off`; auto: on with `--solve`
+   and neither an output file nor `--model`): after the last size phase,
+   every root conjunct x = t whose atom has that one use becomes `true`,
+   one `w` step each (`dropDefs`; the checker also accepts nested
+   positive positions, not emitted yet). The claim is the exists-claim;
+   `sea-terms --certify` prints `claim=exists`. A sat model of the input
+   needs the model extension (x := t in reverse drop order), not
+   implemented: auto stays off with `--model`.
 
 The client of runArena is `AdderClient`: adderCost by a trial
 dereference of the planned conjuncts (`derefDelta`, as root
@@ -881,9 +896,11 @@ equal clause count on 73, lower on 16, higher on none; sum ratio se / re
 0.9936; no verdict changed.
 
 Decision with this evidence: solve-eqs's T0 / T1 slice can replace root
-elimination's selection (no query worse in adderCost or in our CNF);
-root elimination stays until the certificate gate over the 311 queries
-(both checkers, no Lean fallback) holds on the branch.
+elimination's selection (no query worse in adderCost or in our CNF).
+The certificate gate passed (311 / 311, both checkers, no fallback), and
+solve-eqs is now the default of `--rewrite=dag`; root elimination stays
+an option (`--rewrite-root-elim`, its rounds first; `--solve-eqs=false`
+for root elimination alone).
 
 ### Results: workloads
 
@@ -921,6 +938,17 @@ remove; ratios against the reference (sum, geometric mean of (A+1) /
 - The milestone-1 reading: sequential root elimination does not recover
   W1 (renames are gain 0), so the batch engine is needed for W1; T3 and
   cycles fire on W3 only.
+- With batch `subst` (two steps per phase) on the same 29 queries, the
+  outputs unchanged: W1 log 418.8 -> 20.9 MB (steps 1,419,175 ->
+  335,284), the largest 160.8 -> 4.2 MB, rewrite wall 16.4 -> 5.6 s; W3
+  428.5 -> 23.6 MB, largest 163.6 -> 5.0 MB. The largest W3 log, which
+  the Python checker did not finish in 11 minutes as a chain, is checked
+  `ok`. The quadratic growth is gone.
+- drop-def has the same growth: one `w` step per definition redefines
+  the root. W1 with drop-def on: 26,083 drops, the log 20.9 -> 393.1 MB
+  (largest 126.4 MB). A `w` step over several definitions at once would
+  make it linear (each x_j occurs only in its E_j, so the drops are
+  independent); the approved syntax has one E per step (open).
 - Fixed on the way: a solved term that is, by sharing, the node of a T2
   var in the same plan (sea-arena-solveeqs-test, planning).
 

@@ -41,6 +41,10 @@ struct SolveEqsRun {
   std::vector<std::string> keep, must;
   /// QEL: these are must, every other atom keep
   std::vector<std::string> project;
+  /// drop-def as the final phase (solve::dropDefs): on when the output
+  /// goes to a solver, off when the rewritten file is the output (the
+  /// claim stays equivalence)
+  bool dropDefsOutput = false;
 };
 
 struct ArenaRun {

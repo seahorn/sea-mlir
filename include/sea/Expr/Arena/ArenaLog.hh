@@ -78,6 +78,8 @@ public:
   void equal(FactId f, NodeId a, NodeId b, const Reason &why);
   /// x of \p n; \p into: the survivor of a merge (hashcons), else none
   void kill(NodeId n, NodeId into = NodeId());
+  /// a drop-def step: {"t":"w","a":a,"b":b,"e":e,"var":var,"rule":..}
+  void weaken(NodeId a, NodeId b, NodeId e, NodeId var, const char *label);
   /// f of lemma \p l, stated as fact \p f
   void fact(FactId f, const Lemma &l);
   void query(llvm::ArrayRef<NodeId> in, llvm::ArrayRef<NodeId> out,

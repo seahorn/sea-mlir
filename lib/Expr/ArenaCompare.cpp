@@ -357,6 +357,8 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
           ++r.solveEqsPhases;
         }
         engine.checkMust();
+        if (solveEqs->dropDefsOutput)
+          solve::dropDefs(A, r.solveEqsStats);
       }
       r.after = rw::coneCounters(A);
     }

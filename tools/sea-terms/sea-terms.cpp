@@ -165,7 +165,8 @@ static cl::opt<bool> rewriteSolveEqs(
     "solve-eqs",
     cl::desc("With --rewrite: after the size rules (and root elimination, "
              "if on), phases of solve-eqs (docs/design/SolveEqs.md); "
-             "default off"),
+             "default on with --rewrite=dag, off with --rewrite=port; "
+             "--solve-eqs=false turns it off"),
     cl::init(false));
 
 static cl::opt<unsigned> solveEqsRounds(
@@ -219,6 +220,20 @@ static cl::list<std::string> solveEqsProject(
     "solve-eqs-project", cl::CommaSeparated,
     cl::desc("With --solve-eqs: QEL-style projection: these atoms must go, "
              "every other atom is kept"));
+
+static cl::opt<bool> solveEqsBatch(
+    "solve-eqs-batch",
+    cl::desc("With --solve-eqs: commit a phase as batch subst steps "
+             "(default on; false: one subst step per elimination)"),
+    cl::init(true));
+
+static cl::opt<std::string> solveEqsDropDefs(
+    "solve-eqs-drop-defs",
+    cl::desc("With --solve-eqs: drop the definitions of eliminated atoms as "
+             "the final phase (w steps; the claim becomes output <=> exists "
+             "hidden . input): auto (on with --solve and no output file or "
+             "--model, else off; default), on, off"),
+    cl::init("auto"));
 
 static cl::opt<bool> reportCost(
     "report-cost",
@@ -390,14 +405,21 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   rules' gain is counted with cmpCost (a comparison costs its operands'
   width), every other rule's with the adder cost; certified by the class
   cmp.
-  --solve-eqs (off by default; docs/design/SolveEqs.md): after the size
+  --solve-eqs (on by default with --rewrite=dag, --solve-eqs=false turns
+  it off; off with --rewrite=port; docs/design/SolveEqs.md): after the size
   rules (and root elimination, if on), phases of solve-eqs, each followed
   by the size rules: the root equations' orientations x = t are selected
   (T0 constants and T1 original definitions always, one per symbol and per
   equation, cycles broken by fewest uses; then T2 T = t and T3 solved
   forms with units +-1 by trial gain) and committed as one lin step per
-  solved form (l = r -> x = t) and one subst step per elimination; the
-  definitions stay. --solve-eqs-tier=1|2|3 (3), --solve-eqs-rounds (32),
+  solved form (l = r -> x = t) and one batch subst step per phase for the
+  terms and one for the atoms (--solve-eqs-batch=false: one subst step
+  per elimination); the definitions stay, unless --solve-eqs-drop-defs=
+  on, or auto (default) with --solve and no output file or --model: then
+  each definition left alone at the root becomes true (one w step each)
+  and the claim is output <=> exists hidden . input (certify: claim=
+  exists). Root elimination stays an option: --rewrite-root-elim (then
+  root elimination's rounds run first). --solve-eqs-tier=1|2|3 (3), --solve-eqs-rounds (32),
   --solve-eqs-trials (1000 per phase), --solve-eqs-min-gain (1),
   --solve-eqs-cost=dropped|kept (the cost oracle prices the output without
   or with the eliminated definitions; dropped), --solve-eqs-nonlinear-
@@ -452,12 +474,14 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
                                     skipped in a trial for reading a fanout;
                                     seconds: in the rounds, size phases
                                     excluded)
-  rewrite.solve-eqs: phases=<n> fired=<n> t0=<n> t1=<n> t2=<n> t3=<n>
+  rewrite.solve-eqs: phases=<n> fired=<n> steps=<n> dropped=<n> t0=<n>
+    t1=<n> t2=<n> t3=<n>
     oriented=<n> t4-odd=<n> t4-even=<n> cycle-dropped=<n> skip-keep=<n>
     skip-eliminated=<n> skip-occurs=<n> skip-quiet=<n> skip-reserved=<n>
     unowned=<n> stale=<n> vanished=<n> must-left=<n> size-phases=<n>
-    size-fired=<n>                  (--solve-eqs; fired: subst steps by
-                                    tier; oriented: lin steps; t4: reserved
+    size-fired=<n>                  (--solve-eqs; fired: eliminations,
+                                    by tier t0..t3; steps: subst steps;
+                                    dropped: w steps; oriented: lin steps; t4: reserved
                                     units counted; skip-*: candidates not
                                     used, per phase)
   rewrite.solve-eqs2: candidates=<t0>,<t1>,<t2>,<t3>,<t4> trials=<n>
@@ -472,7 +496,8 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
                                     remove)
   workload: kind=w1|w3 named=<n> reversed=<n> moved=<n> cyclic=<n> odd=<n>
   arena-log: <prefix> steps=<n>
-  certify: ok|partial checker=lean|python|both   (--certify)
+  certify: ok|partial checker=lean|python|both claim=equivalence|exists
+                                    (--certify)
   out-terms: <path> nodes=<n> roots=<n>
   out-smt2: <path>
   result: sat|unsat|unknown
@@ -660,15 +685,27 @@ int main(int argc, char **argv) {
       solveEqsCost.getNumOccurrences() ||
       solveEqsNonlinear.getNumOccurrences() ||
       solveEqsTrials.getNumOccurrences() ||
-      solveEqsMinGain.getNumOccurrences() || !solveEqsKeep.empty() ||
+      solveEqsMinGain.getNumOccurrences() ||
+      solveEqsBatch.getNumOccurrences() ||
+      solveEqsDropDefs.getNumOccurrences() || !solveEqsKeep.empty() ||
       !solveEqsMust.empty() || !solveEqsProject.empty();
-  if (rewritePolicy.empty() && (rewriteSolveEqs || reportCost))
+  // solve-eqs: on by default with --rewrite=dag (root elimination stays
+  // an option, --rewrite-root-elim)
+  const bool solveEqsOn =
+      rewriteSolveEqs.getNumOccurrences()
+          ? bool(rewriteSolveEqs)
+          : policy == arena::rw::Policy::Dag && !rewritePolicy.empty();
+  if (rewritePolicy.empty() &&
+      (rewriteSolveEqs.getNumOccurrences() || reportCost))
     return fail("terms.usage", "--solve-eqs and --report-cost need --rewrite");
-  if (!rewriteSolveEqs && solveEqsOpts)
+  if (!solveEqsOn && solveEqsOpts)
     return fail("terms.usage", "--solve-eqs-* need --solve-eqs");
   if (solveEqsTier < 1 || solveEqsTier > 3)
     return fail("terms.usage", "--solve-eqs-tier: 1, 2 or 3, not " +
                                    std::to_string(solveEqsTier));
+  if (!llvm::is_contained({"auto", "on", "off"}, solveEqsDropDefs.getValue()))
+    return fail("terms.usage", "--solve-eqs-drop-defs: auto, on or off, not '" +
+                                   solveEqsDropDefs + "'");
   if (solveEqsCost != "dropped" && solveEqsCost != "kept")
     return fail("terms.usage", "--solve-eqs-cost: dropped or kept, not '" +
                                    solveEqsCost + "'");
@@ -810,7 +847,7 @@ int main(int argc, char **argv) {
       machineOpts.push_back("ite.chain");
     if (rewriteCmp && policy == arena::rw::Policy::Dag)
       machineOpts.push_back("cmp");
-    if (rewriteSolveEqs) {
+    if (solveEqsOn) {
       // tag names: atoms of the query, keep and must disjoint; checked
       // before runArena writes any file
       std::set<std::string> atomNames;
@@ -843,10 +880,18 @@ int main(int argc, char **argv) {
     seRun.keep.assign(solveEqsKeep.begin(), solveEqsKeep.end());
     seRun.must.assign(solveEqsMust.begin(), solveEqsMust.end());
     seRun.project.assign(solveEqsProject.begin(), solveEqsProject.end());
+    seRun.options.batch = solveEqsBatch;
+    // drop-def: on when the output goes to a solver, off when the rewritten
+    // file is the output (or a model of the input is asked for: the model
+    // extension over dropped definitions is not implemented)
+    seRun.dropDefsOutput =
+        solveEqsDropDefs == "on" ||
+        (solveEqsDropDefs == "auto" && !solve.empty() && outTerms.empty() &&
+         outSmt2.empty() && modelOut.empty());
     if (!arena::runArena(efac, root, r, logFiles, policy, false, {}, {},
                          machineOpts, rewriteRootElim ? &reOpts : nullptr,
-                         rewriteSolveEqs ? &seRun : nullptr,
-                         reportCost || rewriteSolveEqs))
+                         solveEqsOn ? &seRun : nullptr,
+                         reportCost || solveEqsOn))
       return fail("terms.write",
                   "--arena-log: cannot write the files of " + arenaLog);
     lines << "rewrite: policy=" << arena::rw::policyName(policy)
@@ -883,6 +928,7 @@ int main(int argc, char **argv) {
     if (r.solveEqs) {
       const arena::solve::Stats &e = r.solveEqsStats;
       lines << "rewrite.solve-eqs: phases=" << e.phases << " fired=" << e.fired
+            << " steps=" << e.steps << " dropped=" << e.dropped
             << " t0=" << e.byTier[0] << " t1=" << e.byTier[1]
             << " t2=" << e.byTier[2] << " t3=" << e.byTier[3]
             << " oriented=" << e.oriented << " t4-odd=" << e.t4Odd
@@ -922,7 +968,9 @@ int main(int argc, char **argv) {
       if (int rc =
               runCertify(argv[0], certifyChecker, checker, verdict, errors))
         return rc;
-      lines << "certify: " << verdict << " checker=" << checker << "\n";
+      lines << "certify: " << verdict << " checker=" << checker
+            << " claim=" << (r.solveEqsStats.dropped ? "exists" : "equivalence")
+            << "\n";
       if (verdict == "partial")
         sea::diag::warn("terms.certify-partial",
                         "the certificate of " + arenaLog +

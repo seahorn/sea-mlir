@@ -19,8 +19,36 @@ RUN: tr -s ' \n' ' ' < %t/t01.smt2 | FileCheck %s --check-prefix=T01OUT
 T01OUT-DAG: (= x (bvmul a b))
 T01OUT-DAG: (bvult (bvadd (bvmul a b) #x05) z)
 T01OUT-NOT: (bvult x
-RUN: grep -c '"class":"subst"' %t/t01.log | FileCheck %s --check-prefix=TWO
+// one batch subst step (adv of both definitions, x after y: none mentions
+// the other, constants first), or two single steps with
+// --solve-eqs-batch=false
+RUN: grep -c '"class":"subst"' %t/t01.log | FileCheck %s --check-prefix=ONE
+ONE: 1
+RUN: grep -c '"class":"subst","bind":\[\],"adv":\[[0-9]*,[0-9]*\]' %t/t01.log | FileCheck %s --check-prefix=ONE
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs-batch=false --arena-log=%t/t01c > /dev/null
+RUN: grep -c '"class":"subst"' %t/t01c.log | FileCheck %s --check-prefix=TWO
 TWO: 2
+RUN: %arena_certify %t/t01c.log --input %t/t01c.in.terms --output %t/t01c.out.terms --rules %t/t01c.rules.json | FileCheck %s --check-prefix=CHK
+
+// drop-def (on: our solver path; off by default when the rewritten file is
+// the output): the definitions become true, one w step each, the claim is
+// the exists-claim (the Python checker; the Lean checker has no w step yet)
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs-drop-defs=on --arena-log=%t/dd --out-smt2=%t/dd.smt2 | FileCheck %s --check-prefix=DROP
+DROP: rewrite.solve-eqs: {{.*}} dropped=2
+RUN: %python %sea_src_root/utils/arena-check.py %t/dd.log --input %t/dd.in.terms --output %t/dd.out.terms | FileCheck %s --check-prefix=DCHK
+DCHK: hidden: x:bv8 y:bv8
+DCHK: claim: output <=> exists hidden . input
+DCHK: verdict: ok
+RUN: tr -s ' \n' ' ' < %t/dd.smt2 | FileCheck %s --check-prefix=DOUT
+DOUT-NOT: (= x
+DOUT-NOT: (= y
+RUN: sea-terms %t/in/t01.smt2 --solve=z3 | grep '^result:' > %t/d0
+RUN: sea-terms %t/dd.smt2 --solve=z3 | grep '^result:' > %t/d1
+RUN: diff %t/d0 %t/d1
+// auto: on with --solve and no output file, off with one
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 | FileCheck %s --check-prefix=DROP
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --out-terms=%t/x.terms | FileCheck %s --check-prefix=NODROP
+NODROP: rewrite.solve-eqs: {{.*}} dropped=0
 RUN: %arena_certify %t/t01.log --input %t/t01.in.terms --output %t/t01.out.terms --rules %t/t01.rules.json | FileCheck %s --check-prefix=CHK
 CHK: verdict: ok
 RUN: sea-terms %t/in/t01.smt2 --solve=z3 | grep '^result:' > %t/v0
@@ -122,9 +150,9 @@ W1: rewrite.solve-eqs: phases={{[0-9]+}} fired=7
 RUN: sea-terms %t/in/w.smt2 --workload=w1 --rewrite=dag --solve-eqs | sed -n 's/^rewrite.cost: .*residual=\([0-9]*\) .*/\1/p' > %t/w1s
 RUN: diff %t/orig %t/w1s
 RUN: %arena_certify %t/w1.log --input %t/w1.in.terms --output %t/w1.out.terms --rules %t/w1.rules.json | FileCheck %s --check-prefix=CHK
-RUN: sea-terms %t/in/w.smt2 --workload=w1 --rewrite=dag --report-cost | sed -n 's/^rewrite.cost: .*residual=\([0-9]*\) .*/\1/p' > %t/w1n
+RUN: sea-terms %t/in/w.smt2 --workload=w1 --rewrite=dag --solve-eqs=false --report-cost | sed -n 's/^rewrite.cost: .*residual=\([0-9]*\) .*/\1/p' > %t/w1n
 RUN: not diff %t/orig %t/w1n
-RUN: sea-terms %t/in/w.smt2 --workload=w1 --rewrite=dag --rewrite-root-elim --report-cost | sed -n 's/^rewrite.cost: .*residual=\([0-9]*\) .*/\1/p' > %t/w1r
+RUN: sea-terms %t/in/w.smt2 --workload=w1 --rewrite=dag --rewrite-root-elim --solve-eqs=false --report-cost | sed -n 's/^rewrite.cost: .*residual=\([0-9]*\) .*/\1/p' > %t/w1r
 RUN: not diff %t/orig %t/w1r
 
 // W3 (adversarial orientations, cyclic pairs): seeded, certified
@@ -134,10 +162,14 @@ RUN: diff %t/w3a.terms %t/w3b.terms
 RUN: sea-terms %t/w3a.terms --rewrite=dag --solve-eqs --arena-log=%t/w3
 RUN: %arena_certify %t/w3.log --input %t/w3.in.terms --output %t/w3.out.terms --rules %t/w3.rules.json | FileCheck %s --check-prefix=CHK
 
-// off by default; the options need the flag
-RUN: sea-terms %t/in/t01.smt2 --rewrite=dag | FileCheck %s --check-prefix=OFF
+// on by default with --rewrite=dag; off with --rewrite=port or
+// --solve-eqs=false; the options need it on
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag | FileCheck %s --check-prefix=ON
+ON: rewrite.solve-eqs:
+RUN: sea-terms %t/in/t01.smt2 --rewrite=port | FileCheck %s --check-prefix=OFF
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs=false | FileCheck %s --check-prefix=OFF
 OFF-NOT: rewrite.solve-eqs
-RUN: not sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs-tier=2 2>&1 | FileCheck %s --check-prefix=USE
+RUN: not sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs=false --solve-eqs-tier=2 2>&1 | FileCheck %s --check-prefix=USE
 USE: --solve-eqs-* need --solve-eqs [terms.usage]
 RUN: not sea-terms %t/in/t01.smt2 --solve-eqs 2>&1 | FileCheck %s --check-prefix=USE2
 USE2: need --rewrite [terms.usage]

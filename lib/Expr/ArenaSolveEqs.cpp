@@ -1233,36 +1233,26 @@ public:
       c.at = VarAt::Lhs;
       ++s.oriented;
     }
+    if (o.batch) {
+      // the terms (T0 const-term, T2) first, raw and their definitions
+      // untouched, then the atoms with their substituted terms; each group
+      // one subst step (docs/design/SolveEqs.md, "Batch subst")
+      std::vector<uint32_t> terms, atoms;
+      for (uint32_t i : order)
+        if (live[i])
+          (A.op(plan[i].var) == Op::Atom ? atoms : terms).push_back(i);
+      return batchStep(plan, terms, /*raw=*/true) +
+             batchStep(plan, atoms, /*raw=*/false);
+    }
     uint64_t fired = 0;
     for (uint32_t i : order) {
       if (!live[i])
         continue;
       const Candidate &c = plan[i];
-      const NodeId conj = A.arg(A.root(0), c.slot);
       NodeId x, t;
-      const Op op = A.op(conj);
-      switch (c.at) {
-      case VarAt::Self:
-        x = conj;
-        break;
-      case VarAt::NotArg:
-        if (op == Op::Not)
-          x = A.arg(conj, 0);
-        break;
-      case VarAt::Lhs:
-      case VarAt::Rhs:
-        if ((op == Op::Eq || op == Op::Iff) && A.arity(conj) == 2) {
-          const unsigned side = c.at == VarAt::Lhs ? 0 : 1;
-          x = A.arg(conj, side);
-          t = A.arg(conj, 1 - side);
-        }
-        break;
-      }
-      const bool atom = A.op(c.var) == Op::Atom;
-      if (!x.valid() || (atom && x != c.var)) {
-        ++s.stale;
+      if (!reread(c, x, t))
         continue;
-      }
+      const bool atom = A.op(c.var) == Op::Atom;
       const Step st = substStep(x, t, c.boolConst, c.slot, label(c.tier));
       if (st != Step::Stale && (atom || c.tier == Tier::T2))
         elim.insert(x.v);
@@ -1270,9 +1260,204 @@ public:
         continue;
       ++fired;
       ++s.fired;
+      ++s.steps;
       ++s.byTier[size_t(c.tier)];
     }
     return fired;
+  }
+
+  /// the var and term of c from its conjunct in the current root; false
+  /// (counted stale) when the conjunct changed shape
+  bool reread(const Candidate &c, NodeId &x, NodeId &t) {
+    const NodeId conj = A.arg(A.root(0), c.slot);
+    const Op op = A.op(conj);
+    x = t = NodeId();
+    switch (c.at) {
+    case VarAt::Self:
+      x = conj;
+      break;
+    case VarAt::NotArg:
+      if (op == Op::Not)
+        x = A.arg(conj, 0);
+      break;
+    case VarAt::Lhs:
+    case VarAt::Rhs:
+      if ((op == Op::Eq || op == Op::Iff) && A.arity(conj) == 2) {
+        const unsigned side = c.at == VarAt::Lhs ? 0 : 1;
+        x = A.arg(conj, side);
+        t = A.arg(conj, 1 - side);
+      }
+      break;
+    }
+    if (!x.valid() || (A.op(c.var) == Op::Atom && x != c.var)) {
+      ++s.stale;
+      return false;
+    }
+    return true;
+  }
+
+  /// The orientations \p idx of \p plan (in witness order) as one subst
+  /// step: every var occurrence outside its definition becomes its term.
+  /// raw: the terms as they are and the definitions untouched (terms
+  /// that are vars: a term occurrence is replaced whole); else each term
+  /// is substituted too and each definition becomes x = sigma(t). One
+  /// orientation: the single step. Returns the eliminations committed.
+  uint64_t batchStep(const std::vector<Candidate> &plan,
+                     llvm::ArrayRef<uint32_t> idx, bool raw) {
+    struct E {
+      uint32_t i;
+      NodeId x, t;
+    };
+    std::vector<E> es;
+    for (uint32_t i : idx) {
+      NodeId x, t;
+      if (reread(plan[i], x, t))
+        es.push_back({i, x, t});
+    }
+    auto done = [&](const E &e) {
+      const Candidate &c = plan[e.i];
+      if (A.op(c.var) == Op::Atom || c.tier == Tier::T2)
+        elim.insert(e.x.v);
+    };
+    if (es.size() == 1) {
+      const Candidate &c = plan[es[0].i];
+      const Step st =
+          substStep(es[0].x, es[0].t, c.boolConst, c.slot, label(c.tier));
+      if (st != Step::Stale)
+        done(es[0]);
+      if (st != Step::Fired)
+        return 0;
+      ++s.fired, ++s.steps, ++s.byTier[size_t(c.tier)];
+      return 1;
+    }
+    if (es.empty())
+      return 0;
+    const NodeId R = A.root(0);
+    const uint32_t mark0 = A.size();
+    newStamp();
+    llvm::DenseMap<uint32_t, uint32_t> varIdx, defAt;
+    llvm::SmallVector<NodeId, 32> stack;
+    for (uint32_t j = 0; j < es.size(); ++j) {
+      varIdx[es[j].x.v] = j;
+      defAt[plan[es[j].i].slot] = j;
+      stack.push_back(es[j].x);
+    }
+    while (!stack.empty()) {
+      const NodeId m = stack.pop_back_val();
+      for (auto [u, slot] : A.users(m)) {
+        (void)slot;
+        if (u.v < mark.size() && mark[u.v] != stamp) {
+          mark[u.v] = stamp;
+          stack.push_back(u);
+        }
+      }
+    }
+    Arena::Speculation spec(A);
+    std::vector<NodeId> term(es.size());
+    std::vector<uint8_t> state(es.size(), 0);
+    llvm::DenseMap<uint32_t, NodeId> memo;
+    std::function<NodeId(uint32_t)> termOf;
+    bool failed = false;
+    // the rebuild of n (iterative post-order): a var becomes its term; a
+    // node above no var stays
+    auto direct = [&](NodeId n, NodeId &out) {
+      if (auto it = varIdx.find(n.v); it != varIdx.end())
+        return out = termOf(it->second), true;
+      if (!(n.v < mark0 && marked(n)) && !(n.v >= mark0 && A.tentative(n)))
+        return out = n, true;
+      if (auto it = memo.find(n.v); it != memo.end())
+        return out = it->second, true;
+      return false;
+    };
+    std::function<NodeId(NodeId)> rebuild = [&](NodeId top) -> NodeId {
+      NodeId res;
+      if (direct(top, res))
+        return res;
+      llvm::SmallVector<std::pair<NodeId, bool>, 32> st{{top, false}};
+      llvm::SmallVector<NodeId, 8> args;
+      while (!st.empty()) {
+        auto [u, expanded] = st.pop_back_val();
+        NodeId tmp;
+        if (direct(u, tmp))
+          continue;
+        if (!expanded) {
+          st.push_back({u, true});
+          for (NodeId a : A.args(u))
+            if (!varIdx.count(a.v) && !direct(a, tmp))
+              st.push_back({a, false});
+          continue;
+        }
+        args.clear();
+        for (NodeId a : A.args(u)) {
+          NodeId b;
+          direct(a, b);
+          args.push_back(b);
+        }
+        memo[u.v] = A.mkShared(A.op(u), A.sort(u), A.param(u), args);
+      }
+      direct(top, res);
+      return res;
+    };
+    termOf = [&](uint32_t j) -> NodeId {
+      if (state[j] == 2)
+        return term[j];
+      if (state[j] == 1) {
+        failed = true;
+        return es[j].x;
+      }
+      state[j] = 1;
+      const Candidate &c = plan[es[j].i];
+      NodeId base = c.boolConst >= 0 ? A.mkBool(c.boolConst == 1) : es[j].t;
+      term[j] = raw ? base : rebuild(base);
+      state[j] = 2;
+      return term[j];
+    };
+    for (uint32_t j = 0; j < es.size(); ++j)
+      termOf(j);
+    llvm::SmallVector<NodeId, 16> args(A.args(R).begin(), A.args(R).end());
+    for (uint32_t k = 0; k < args.size(); ++k) {
+      auto it = defAt.find(k);
+      if (it == defAt.end()) {
+        args[k] = rebuild(args[k]);
+        continue;
+      }
+      const E &e = es[it->second];
+      const Candidate &c = plan[e.i];
+      if (raw || c.at == VarAt::Self || c.at == VarAt::NotArg)
+        continue; // the definition stays
+      const NodeId t = term[it->second];
+      args[k] = A.mkShared(A.op(args[k]), Sort::boolean(), 0,
+                           c.at == VarAt::Lhs ? llvm::ArrayRef<NodeId>{e.x, t}
+                                              : llvm::ArrayRef<NodeId>{t, e.x});
+    }
+    if (failed)
+      fatalArena("solve-eqs", "a cyclic batch (the plan must be acyclic)");
+    const NodeId R2 = A.mkShared(Op::And, A.sort(R), A.param(R), args);
+    if (R2 == R) {
+      spec.reject();
+      s.vanished += es.size();
+      for (const E &e : es)
+        done(e);
+      return 0;
+    }
+    uint64_t made = 0;
+    for (uint32_t id = mark0; id < A.size(); ++id)
+      made += A.alive(NodeId(id)) && A.tentative(NodeId(id));
+    spec.commit({R2});
+    s.made += made;
+    Firing f;
+    f.cls = "subst";
+    for (const E &e : es)
+      f.adv.push_back(int64_t(plan[e.i].slot));
+    A.replace(R, R2, Reason(Rule("solve-eqs.batch"), f));
+    A.collect(R);
+    ++s.steps;
+    for (const E &e : es) {
+      done(e);
+      ++s.fired;
+      ++s.byTier[size_t(plan[e.i].tier)];
+    }
+    return es.size();
   }
 
   //===--------------------------------------------------------------------===//
@@ -1512,6 +1697,48 @@ uint64_t Engine::checkMust() { return m->checkMust(); }
 //===----------------------------------------------------------------------===//
 // Residual
 //===----------------------------------------------------------------------===//
+
+uint64_t dropDefs(Arena &A, Stats &s) {
+  uint64_t dropped = 0;
+  auto droppable = [&](NodeId c, NodeId &x) {
+    const Op op = A.op(c);
+    if ((op != Op::Eq && op != Op::Iff) || A.arity(c) != 2 || A.fanout(c) != 1)
+      return false;
+    for (unsigned side = 0; side < 2; ++side) {
+      x = A.arg(c, side);
+      if (A.op(x) == Op::Atom && A.fanout(x) == 1 && A.arg(c, 1 - side) != x)
+        return true;
+    }
+    return false;
+  };
+  for (bool changed = true; changed;) {
+    changed = false;
+    if (A.numRoots() != 1)
+      break;
+    // root conjuncts only (the positive drop's simplest case; nested
+    // positive positions are later work)
+    for (unsigned k = 0; k < A.arity(A.root(0)); ++k) {
+      const NodeId R = A.root(0);
+      if (A.op(R) != Op::And || A.fanout(R) != 1)
+        return dropped;
+      const NodeId e = A.arg(R, k);
+      NodeId x;
+      if (!droppable(e, x))
+        continue;
+      llvm::SmallVector<NodeId, 16> args(A.args(R).begin(), A.args(R).end());
+      args[k] = A.mkBool(true);
+      const NodeId b = A.mkShared(Op::And, A.sort(R), A.param(R), args);
+      if (b == R || A.fanout(b) != 0)
+        continue; // b is in use elsewhere: not a fresh root (rare)
+      A.weaken(R, b, e, x, "drop-def");
+      A.collect(R);
+      ++dropped;
+      changed = true;
+    }
+  }
+  s.dropped += dropped;
+  return dropped;
+}
 
 Residual residualCost(const Arena &A) {
   Residual r;

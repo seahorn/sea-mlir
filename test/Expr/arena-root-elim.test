@@ -11,7 +11,7 @@ RUN: rm -rf %t && mkdir -p %t
 RUN: split-file %s %t/in
 
 // constants and literals: x := 5, p := true, q := false
-RUN: sea-terms %t/in/const.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/c --out-smt2=%t/c.smt2 | FileCheck %s --check-prefix=CONST
+RUN: sea-terms %t/in/const.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --arena-log=%t/c --out-smt2=%t/c.smt2 | FileCheck %s --check-prefix=CONST
 CONST: rewrite.root-elim: rounds=1 fired=3 const=1 lit=2 const-term=0 atom=0 term=0
 RUN: tr -s ' \n' ' ' < %t/c.smt2 | FileCheck %s --check-prefix=COUT
 COUT-DAG: (bvult (bvadd y #x05) z)
@@ -26,7 +26,7 @@ RUN: sea-terms %t/c.smt2 --solve=z3 | grep '^result:' > %t/v1
 RUN: diff %t/v0 %t/v1
 
 // x = y: the atom with fewer uses (y) goes; y * 3 and x * 3 merge
-RUN: sea-terms %t/in/merge.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/m --out-smt2=%t/m.smt2 | FileCheck %s --check-prefix=MERGE
+RUN: sea-terms %t/in/merge.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --arena-log=%t/m --out-smt2=%t/m.smt2 | FileCheck %s --check-prefix=MERGE
 MERGE: rewrite.root-elim: rounds=1 fired=1 {{.*}} atom=1 term=0
 RUN: tr -s ' \n' ' ' < %t/m.smt2 | FileCheck %s --check-prefix=MOUT
 MOUT-DAG: (= x y)
@@ -37,23 +37,23 @@ MOUT-NOT: y
 RUN: %arena_certify %t/m.log --input %t/m.in.terms --output %t/m.out.terms --rules %t/m.rules.json | FileCheck %s --check-prefix=CHK
 
 // x = t with t shared: fires when the rebuilt use merges with t's other user
-RUN: sea-terms %t/in/sharedmerge.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/sm --out-smt2=%t/sm.smt2 | FileCheck %s --check-prefix=SM
+RUN: sea-terms %t/in/sharedmerge.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --arena-log=%t/sm --out-smt2=%t/sm.smt2 | FileCheck %s --check-prefix=SM
 SM: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
 RUN: tr -s ' \n' ' ' < %t/sm.smt2 | FileCheck %s --check-prefix=SMOUT
 SMOUT: (assert (and (= x (bvmul a b)) (bvult (bvmul a b) c)))
 RUN: %arena_certify %t/sm.log --input %t/sm.in.terms --output %t/sm.out.terms --rules %t/sm.rules.json | FileCheck %s --check-prefix=CHK
 
 // not fired: x occurs in t
-RUN: sea-terms %t/in/occurs.smt2 --rewrite=dag --rewrite-root-elim | FileCheck %s --check-prefix=OCC
+RUN: sea-terms %t/in/occurs.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false | FileCheck %s --check-prefix=OCC
 OCC: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-occurs=1
 
 // not fired: t shared, nothing merges (gain 0); fired with min gain 0
-RUN: sea-terms %t/in/shared.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/s --out-smt2=%t/s.smt2 | FileCheck %s --check-prefix=SH
+RUN: sea-terms %t/in/shared.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --arena-log=%t/s --out-smt2=%t/s.smt2 | FileCheck %s --check-prefix=SH
 SH: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-gain=1
 RUN: not grep -q '"class":"subst"' %t/s.log
 RUN: tr -s ' \n' ' ' < %t/s.smt2 | FileCheck %s --check-prefix=SHOUT
 SHOUT: (bvslt x c)
-RUN: sea-terms %t/in/shared.smt2 --rewrite=dag --rewrite-root-elim --root-elim-min-gain=0 --arena-log=%t/s0 --out-smt2=%t/s0.smt2 | FileCheck %s --check-prefix=SH0
+RUN: sea-terms %t/in/shared.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-min-gain=0 --arena-log=%t/s0 --out-smt2=%t/s0.smt2 | FileCheck %s --check-prefix=SH0
 SH0: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
 RUN: tr -s ' \n' ' ' < %t/s0.smt2 | FileCheck %s --check-prefix=SH0OUT
 SH0OUT: (bvslt (bvmul a b) c)
@@ -67,38 +67,38 @@ USE: --root-elim-* need --rewrite-root-elim [terms.usage]
 
 // a constant definition costed (--root-elim-const-costed): gain 0 < 1, no
 // step; by default it fires
-RUN: sea-terms %t/in/cc.smt2 --rewrite=dag --rewrite-root-elim | FileCheck %s --check-prefix=CC
+RUN: sea-terms %t/in/cc.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false | FileCheck %s --check-prefix=CC
 CC: rewrite.root-elim: rounds=1 fired=1 const=1
-RUN: sea-terms %t/in/cc.smt2 --rewrite=dag --rewrite-root-elim --root-elim-const-costed --arena-log=%t/cc | FileCheck %s --check-prefix=CCC
+RUN: sea-terms %t/in/cc.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-const-costed --arena-log=%t/cc | FileCheck %s --check-prefix=CCC
 CCC: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-gain=1
 RUN: not grep -q '"class":"subst"' %t/cc.log
 
 // the bound on the nodes of t: a candidate that is rejected, or does not
 // fire, makes no node (no true node in the log)
-RUN: sea-terms %t/in/sharedmerge.smt2 --rewrite=dag --rewrite-root-elim --root-elim-max-def-nodes=2 --arena-log=%t/md2 | FileCheck %s --check-prefix=MD2
+RUN: sea-terms %t/in/sharedmerge.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-max-def-nodes=2 --arena-log=%t/md2 | FileCheck %s --check-prefix=MD2
 MD2: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-size=1
 RUN: not grep -q '"op":"true"' %t/md2.log
-RUN: sea-terms %t/in/sharedmerge.smt2 --rewrite=dag --rewrite-root-elim --root-elim-max-def-nodes=3 | FileCheck %s --check-prefix=MD3
+RUN: sea-terms %t/in/sharedmerge.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-max-def-nodes=3 | FileCheck %s --check-prefix=MD3
 MD3: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
 
 // a term with a constant value: (= #x07 (bvadd a b)); off with the switch
-RUN: sea-terms %t/in/constterm.smt2 --rewrite=dag --rewrite-root-elim | FileCheck %s --check-prefix=CT
+RUN: sea-terms %t/in/constterm.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false | FileCheck %s --check-prefix=CT
 CT: rewrite.root-elim: rounds=1 fired=1 const=0 lit=0 const-term=1
-RUN: sea-terms %t/in/constterm.smt2 --rewrite=dag --rewrite-root-elim --root-elim-const-terms=false | FileCheck %s --check-prefix=CT0
+RUN: sea-terms %t/in/constterm.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-const-terms=false | FileCheck %s --check-prefix=CT0
 CT0: rewrite.root-elim: rounds=0 fired=0
 
 // a conjunct also occurring inside another; a cycle of equalities
-RUN: sea-terms %t/in/shared_ck.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/sk | FileCheck %s --check-prefix=SKR
+RUN: sea-terms %t/in/shared_ck.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --arena-log=%t/sk | FileCheck %s --check-prefix=SKR
 SKR: rewrite.root-elim:
 RUN: %arena_certify %t/sk.log --input %t/sk.in.terms --output %t/sk.out.terms --rules %t/sk.rules.json | FileCheck %s --check-prefix=CHK
-RUN: sea-terms %t/in/cyc.smt2 --rewrite=dag --rewrite-root-elim --arena-log=%t/cy | FileCheck %s --check-prefix=CYR
+RUN: sea-terms %t/in/cyc.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --arena-log=%t/cy | FileCheck %s --check-prefix=CYR
 CYR: rewrite.root-elim:
 RUN: %arena_certify %t/cy.log --input %t/cy.in.terms --output %t/cy.out.terms --rules %t/cy.rules.json | FileCheck %s --check-prefix=CHK
 
 // two rounds: y := 4 makes x = y + 1 a constant after the size rules
-RUN: sea-terms %t/in/rounds.smt2 --rewrite=dag --rewrite-root-elim --root-elim-rounds=1 | FileCheck %s --check-prefix=R1
+RUN: sea-terms %t/in/rounds.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-rounds=1 | FileCheck %s --check-prefix=R1
 R1: rewrite.root-elim: rounds=1 fired=1 const=1 {{.*}} phases=1
-RUN: sea-terms %t/in/rounds.smt2 --rewrite=dag --rewrite-root-elim | FileCheck %s --check-prefix=R2
+RUN: sea-terms %t/in/rounds.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false | FileCheck %s --check-prefix=R2
 R2: rewrite.root-elim: rounds=2 fired=2 const=2 {{.*}} phases=2
 
 // the root-elim options need --rewrite as well

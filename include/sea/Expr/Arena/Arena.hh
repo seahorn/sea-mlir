@@ -468,6 +468,12 @@ public:
   /// b's cone above rank(a); a full walk under setParanoid as a cross
   /// check), no open speculation.
   FactId replace(NodeId a, NodeId b, const Reason &why);
+  /// drop-def (docs/design/SolveEqs.md, "drop-def"): the root a, a node
+  /// with no users, is replaced at its root slots by b = a with the
+  /// definition e of the atom var replaced by true. Not an equality: no
+  /// forward, one `w` step in the log. The caller checks the definition
+  /// and its polarity (the checker does too) and collects a.
+  void weaken(NodeId a, NodeId b, NodeId e, NodeId var, const char *label);
 
   /// States lemma \p l (logged f): an atom over live, committed nodes, with
   /// the firing of its lemma program (hints: earlier facts, none pending).

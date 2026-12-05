@@ -234,12 +234,17 @@ struct Options {
   unsigned trials = 1000;
   /// the least trial gain of an improvement move (must symbols: any)
   int64_t minGain = 1;
+  /// commit a phase's eliminations as batch subst steps (the terms, then
+  /// the atoms); false: one single-hypothesis subst step each (chains)
+  bool batch = true;
 };
 
 /// Counters, summed over the phases.
 struct Stats {
-  uint64_t phases = 0; ///< phases that committed
-  uint64_t fired = 0;  ///< subst steps
+  uint64_t phases = 0;  ///< phases that committed
+  uint64_t fired = 0;   ///< eliminations committed
+  uint64_t steps = 0;   ///< subst steps (one per batch, one per chain link)
+  uint64_t dropped = 0; ///< definitions dropped (w steps, dropDefs)
   uint64_t byTier[5] = {};
   uint64_t oriented = 0;       ///< lin orientation steps (T3)
   uint64_t candidates[5] = {}; ///< candidates offered (T4: the census)
@@ -319,6 +324,17 @@ private:
   std::unique_ptr<Impl> m;
   llvm::DenseSet<uint32_t> m_eliminated;
 };
+
+/// drop-def (docs/design/SolveEqs.md, "drop-def"), the final phase: while
+/// the root and(c_1..c_n) has a conjunct x = t or t = x (iff alike) with x
+/// an atom of one use (the conjunct) and the conjunct of one use (the
+/// root), the conjunct becomes true: one `w` step each (Arena::weaken),
+/// the old root collected. Root conjuncts only; the checker also accepts
+/// nested positive positions. After it no e step may follow (the checker
+/// refuses one). The output is then equivalent to the input up to the
+/// dropped atoms (exists-claim). Returns the conjuncts dropped (added to
+/// s.dropped).
+uint64_t dropDefs(Arena &A, Stats &s);
 
 /// The root conjuncts that drop-def would remove (x = t or t = x, x an
 /// atom, x not in t, x in no other conjunct: x has one use, the
