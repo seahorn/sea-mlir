@@ -82,9 +82,10 @@ memory and an uninterpreted body, for every width w and every a <= w:
 | wraps | the loop of 2^(w-a) + 1 iterations differs (a < w): the clamp is a choice | sat |
 | index | k = stride*t, t < 2^(w-a) implies aligned(k) and idx(k) = t | unsat |
 | onto | aligned(k) implies k = stride*idx(k) | unsat |
-| expand | the expansion's min(n, 2^(w-a)) stores = the definition, n <= 2^(w-a) + 2 | unsat |
+| expand | the expansion's min(n, 2^(w-a)) stores = the definition, every 64-bit n (2^(w-a) stores guarded by t < n), and each constant n <= 2^(w-a) + 2 when 2^(w-a) <= 16 | unsat |
 
-Run at w = 1..8; the lit test runs w = 1..4.
+Run at w = 1..7 (w = 7 takes about 70 s); w = 8 did not finish in 30
+minutes. The lit test runs w = 1..4.
 
 ### Decisions of this design
 

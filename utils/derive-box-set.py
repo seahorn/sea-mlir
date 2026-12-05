@@ -4,7 +4,7 @@
 
 """Derivations of the sea.box.set semantics with z3 (docs/design/BoxSet.md).
 
-For every index width w in a range (default 1..8) and every stride
+For every index width w in a range (default 1..7) and every stride
 s = 2^a with a <= w, z3 decides, over symbolic p, j, n, the memory M and an
 uninterpreted body f (i64 -> i8):
 
@@ -12,7 +12,8 @@ uninterpreted body f (i64 -> i8):
   with k = j - p (w bits), aligned(k) = (k[a-1:0] = 0) for a >= 1, true for a = 0
 
   loop    def(n) = the store loop  M[p + s*t := f(t)] for t = 0 .. n-1,
-          for every n <= 2^(w-a)                                  (unsat)
+          for every n <= 2^(w-a) (symbolic n: the loop's 2^(w-a)
+          stores, each guarded by t < n)                          (unsat)
   clamp   def(n) = def(min(n, 2^(w-a))) for every 64-bit n        (unsat)
   wraps   the store loop of 2^(w-a) + 1 iterations differs from
           def (the loop overwrites cell p): the clamp is a choice, a < w (sat)
@@ -20,12 +21,14 @@ uninterpreted body f (i64 -> i8):
   onto    aligned(k)  =>  k = s * idx(k)                          (unsat)
   expand  the store chain of sea-expand-box-set at constant n
           (min(n, 2^(w-a)) stores at p + (s*t mod 2^w)) = def(n), for
-          every n <= 2^(w-a) + 2                                   (unsat)
+          every 64-bit n (symbolic: 2^(w-a) stores guarded by t < n),
+          and for every concrete n <= 2^(w-a) + 2 when 2^(w-a) <= 16 (unsat)
 
 The expected answers are in parentheses; any other answer is printed as a
-FAIL and the exit status is 1. One z3 process per width (push / pop).
+FAIL and the exit status is 1. One z3 process per width, (reset) between
+queries (incremental mode was much slower).
 
-Usage: derive-box-set.py --z3 <z3> [--widths 1-8]
+Usage: derive-box-set.py --z3 <z3> [--widths 1-7]
 """
 
 import argparse
@@ -66,6 +69,20 @@ def store_loop(w, a, count):
     return t
 
 
+def guarded_loop(w, a, count):
+    """The store chain for symbolic n: store t is made iff t < n.
+
+    Each step names the previous memory with a let: the step mentions it
+    twice, so the term without the lets doubles per step."""
+    t = "M"
+    opens = []
+    for k in range(count):
+        st = f"(store m{k} (bvadd p {bv((k << a), w)}) (f {bv(k, 64)}))"
+        opens.append(f"(let ((m{k} {t})) ")
+        t = f"(ite (bvult {bv(k, 64)} n) {st} m{k})"
+    return "".join(opens) + t + ")" * count
+
+
 def queries(w):
     """(name, expected, smt) per check at width w."""
     decl = (
@@ -78,15 +95,16 @@ def queries(w):
     out = []
     for a in range(0, w + 1):
         cap = 1 << (w - a)
-        for n0 in range(0, cap + 1):
-            out.append(
-                (
-                    f"loop w={w} a={a} n={n0}",
-                    "unsat",
-                    decl + f"(assert (not (= (select {store_loop(w, a, n0)} j) "
-                    f"{definition(w, a, bv(n0, 64))})))",
-                )
+        out.append(
+            (
+                f"loop w={w} a={a}",
+                "unsat",
+                decl
+                + f"(assert (bvule n {bv(cap, 64)}))"
+                + f"(assert (not (= (select {guarded_loop(w, a, cap)} j) "
+                f"{definition(w, a, 'n')})))",
             )
+        )
         clamp = f"(ite (bvult n {bv(cap, 64)}) n {bv(cap, 64)})"
         out.append(
             (
@@ -126,7 +144,15 @@ def queries(w):
                 + f"(assert (not (= k (bvmul {bv(1 << a, w)} {idx(w, a)}))))",
             )
         )
-        for n0 in range(0, cap + 3):
+        out.append(
+            (
+                f"expand w={w} a={a}",
+                "unsat",
+                decl + f"(assert (not (= (select {guarded_loop(w, a, cap)} j) "
+                f"{definition(w, a, 'n')})))",
+            )
+        )
+        for n0 in range(0, cap + 3) if cap <= 16 else []:
             out.append(
                 (
                     f"expand w={w} a={a} n={n0}",
@@ -142,14 +168,14 @@ def queries(w):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--z3", default="z3")
-    ap.add_argument("--widths", default="1-8")
+    ap.add_argument("--widths", default="1-7")
     args = ap.parse_args()
     lo, _, hi = args.widths.partition("-")
     widths = range(int(lo), int(hi or lo) + 1)
     bad = total = 0
     for w in widths:
         qs = queries(w)
-        text = "".join(f"(push){q}(check-sat)(pop)\n" for _, _, q in qs)
+        text = "".join(f"{q}(check-sat)(reset)\n" for _, _, q in qs)
         run = subprocess.run(
             [args.z3, "-in"], input=text, capture_output=True, text=True
         )
