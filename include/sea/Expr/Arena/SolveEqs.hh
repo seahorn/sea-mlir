@@ -124,6 +124,9 @@ public:
   /// (mkShared; tentative inside a speculation). Invalid: the candidate
   /// no longer holds (its equation changed).
   virtual NodeId build(Arena &A, const Candidate &c);
+  /// The oriented conjunct var = t of a T3 candidate (default: = of var
+  /// and t; mkShared), which the orientation step puts in place of l = r.
+  virtual NodeId orient(Arena &A, const Candidate &c, NodeId t);
   /// The checker class (and witness) of the orientation step l = r ->
   /// var = t of a T3 candidate.
   struct Cert {
@@ -162,7 +165,10 @@ struct PlanView {
   llvm::ArrayRef<NodeId> before, after;
   /// the symbols the plan eliminates, and for each its occurrences in the
   /// current formula outside its defining conjunct (operator and slot of
-  /// every user: A.op(user))
+  /// every user: A.op(user)). Users inside the definition (the conjunct
+  /// and the nodes private to it, reached through nodes of one use, such
+  /// as the pivot's user of a solved form) are excluded; a user shared
+  /// with another conjunct is included.
   llvm::ArrayRef<NodeId> vars;
   llvm::ArrayRef<llvm::SmallVector<Occurrence, 4>> occurrences;
 };

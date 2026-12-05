@@ -45,6 +45,10 @@ void Theory::termLeaves(const Arena &, const Candidate &c,
 
 NodeId Theory::build(Arena &, const Candidate &c) { return c.term; }
 
+NodeId Theory::orient(Arena &A, const Candidate &c, NodeId t) {
+  return A.mkShared(Op::Eq, Sort::boolean(), 0, {c.var, t});
+}
+
 namespace {
 
 bool isConstLeaf(const Arena &A, NodeId n) {
@@ -1056,10 +1060,12 @@ public:
             break;
           case VarAt::Lhs:
           case VarAt::Rhs: {
-            const Op eqOp = d.tier == Tier::T3 ? Op::Eq : A.op(c);
-            nc = d.at == VarAt::Lhs
-                     ? A.mkShared(eqOp, Sort::boolean(), 0, {v, t})
-                     : A.mkShared(eqOp, Sort::boolean(), 0, {t, v});
+            if (d.tier == Tier::T3)
+              nc = theoryOf(d).orient(A, d, t);
+            else
+              nc = d.at == VarAt::Lhs
+                       ? A.mkShared(A.op(c), Sort::boolean(), 0, {v, t})
+                       : A.mkShared(A.op(c), Sort::boolean(), 0, {t, v});
             break;
           }
           }
@@ -1077,9 +1083,20 @@ public:
     std::vector<llvm::SmallVector<Occurrence, 4>> occs;
     for (const Candidate &c : plan) {
       vars.push_back(c.var);
+      // the definition and the nodes private to it (reached from it
+      // through nodes of one use): their uses of var are not occurrences;
+      // a user shared with another conjunct is
+      llvm::DenseSet<uint32_t> priv{c.eq.v};
+      llvm::SmallVector<NodeId, 8> st{c.eq};
+      while (!st.empty()) {
+        const NodeId m = st.pop_back_val();
+        for (NodeId a : A.args(m))
+          if (!A.tentative(a) && A.fanout(a) == 1 && priv.insert(a.v).second)
+            st.push_back(a);
+      }
       llvm::SmallVector<Occurrence, 4> os;
       for (auto [u, slot] : A.users(c.var))
-        if (!A.tentative(u) && u != c.eq)
+        if (!A.tentative(u) && !priv.count(u.v))
           os.push_back({u, slot});
       occs.push_back(std::move(os));
     }
@@ -1199,7 +1216,7 @@ public:
         live[i] = 0;
         continue;
       }
-      const NodeId eq2 = A.mkShared(Op::Eq, Sort::boolean(), 0, {c.var, t});
+      const NodeId eq2 = theoryOf(c).orient(A, c, t);
       if (eq2 == c.eq) {
         ++s.stale;
         live[i] = 0;
@@ -1302,15 +1319,16 @@ public:
         if (usedSlot.count(c.slot) || usedVar.count(c.var.v) ||
             rejected.count({c.slot, c.var.v}))
           continue;
+        // a client that is not node-additive costs T1 (improvement step,
+        // which checks and counts it)
+        if (tier == Tier::T1 && !additive)
+          continue;
         const Why w = admissible(c, R);
         if (w != Why::Ok) {
           count(w);
           bad[i] = 1;
           continue;
         }
-        // a client that is not node-additive costs T1 (improvement step)
-        if (tier == Tier::T1 && !additive)
-          continue;
         plan.push_back(c);
         usedSlot.insert(c.slot);
         usedVar.insert(c.var.v);
@@ -1373,9 +1391,26 @@ public:
       size_t j = i;
       while (j < cands.size() && cands[j].slot == cands[i].slot)
         ++j;
-      int best = -1;
-      int64_t bestGain = 0, bestDelta = 0;
-      bool bestMust = false;
+      // the best candidate, and the best whose var is tagged must (taken
+      // when no candidate reaches minGain)
+      struct Best {
+        int idx = -1;
+        int64_t gain = 0, delta = 0;
+      } best, bestMust;
+      // ties: the written orientation, then fewer uses of var (less to
+      // rebuild), then the term order
+      auto better = [&](const Best &b, size_t c, int64_t gain) {
+        if (b.idx < 0 || gain > b.gain)
+          return true;
+        if (gain != b.gain)
+          return false;
+        const Candidate &cd = cands[c], &bc = cands[size_t(b.idx)];
+        if (bc.written || cd.written)
+          return false;
+        return A.fanout(cd.var) != A.fanout(bc.var)
+                   ? A.fanout(cd.var) < A.fanout(bc.var)
+                   : A.termLess(cd.var, bc.var);
+      };
       for (size_t c = i; c < j; ++c) {
         const Candidate &cd = cands[c];
         const bool eligible =
@@ -1407,27 +1442,18 @@ public:
         if (d == std::numeric_limits<int64_t>::max())
           continue;
         const int64_t gain = cost - d;
-        const bool must = client.tag(A, cd.var) == Tag::Must;
-        // ties: the written orientation, then fewer uses of var (less to
-        // rebuild), then the term order
-        const bool better =
-            best < 0 || gain > bestGain ||
-            (gain == bestGain && !cands[size_t(best)].written && !cd.written &&
-             (A.fanout(cd.var) != A.fanout(cands[size_t(best)].var)
-                  ? A.fanout(cd.var) < A.fanout(cands[size_t(best)].var)
-                  : A.termLess(cd.var, cands[size_t(best)].var)));
-        if (better) {
-          best = int(c);
-          bestGain = gain;
-          bestDelta = d;
-          bestMust = must;
-        }
+        if (better(best, c, gain))
+          best = {int(c), gain, d};
+        if (client.tag(A, cd.var) == Tag::Must && better(bestMust, c, gain))
+          bestMust = {int(c), gain, d};
       }
-      if (best >= 0 && (bestGain >= o.minGain || bestMust)) {
-        plan.push_back(cands[size_t(best)]);
-        usedVar.insert(cands[size_t(best)].var.v);
-        cost = bestDelta;
-        s.gain += bestGain;
+      const Best &take =
+          best.idx >= 0 && best.gain >= o.minGain ? best : bestMust;
+      if (take.idx >= 0) {
+        plan.push_back(cands[size_t(take.idx)]);
+        usedVar.insert(cands[size_t(take.idx)].var.v);
+        cost = take.delta;
+        s.gain += take.gain;
       }
       i = j;
     }
@@ -1445,10 +1471,28 @@ public:
     uint64_t left = 0;
     llvm::SmallVector<NodeId, 8> must;
     client.mustSymbols(must);
+    // eliminated: x occurs in no root conjunct, or in one that defines it
+    // (x = t, t = x, iff, x, not x); read from the arena, not from the
+    // eliminated set
+    const bool oneRoot = A.numRoots() == 1 && A.op(A.root(0)) == Op::And;
+    auto defines = [&](NodeId c, NodeId x) {
+      const Op op = A.op(c);
+      if (c == x)
+        return true;
+      if (op == Op::Not)
+        return A.arg(c, 0) == x;
+      return (op == Op::Eq || op == Op::Iff) && A.arity(c) == 2 &&
+             (A.arg(c, 0) == x || A.arg(c, 1) == x);
+    };
     for (NodeId x : must) {
-      // eliminated: x occurs in one conjunct only, its definition
-      if (!A.alive(x) || elim.count(x.v))
+      if (!A.alive(x))
         continue;
+      if (oneRoot) {
+        markAncestors(x, A.root(0), ~0u);
+        if (slots.empty() ||
+            (slots.size() == 1 && defines(A.arg(A.root(0), slots[0]), x)))
+          continue;
+      }
       ++left;
     }
     s.mustLeft = left;

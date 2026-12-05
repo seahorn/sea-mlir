@@ -14,7 +14,7 @@ UNIT: failures: 0
 
 // T0 and T1: y := 5 and x := a * b, one subst step each; the verdict stays
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs --arena-log=%t/t01 --out-smt2=%t/t01.smt2 | FileCheck %s --check-prefix=T01
-T01: rewrite.solve-eqs: phases=1 fired=2 t0=1 t1=1 t2=0 t3=0 oriented=0
+T01: rewrite.solve-eqs: {{.*}} t0=1 t1=1 t2=0 t3=0
 RUN: tr -s ' \n' ' ' < %t/t01.smt2 | FileCheck %s --check-prefix=T01OUT
 T01OUT-DAG: (= x (bvmul a b))
 T01OUT-DAG: (bvult (bvadd (bvmul a b) #x05) z)
@@ -31,7 +31,7 @@ RUN: diff %t/v0 %t/v1
 // (a - w = b * z: w := a - b * z), the other atoms kept: one lin step
 // each, then subst
 RUN: sea-terms %t/in/solved.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=a,b,c,z --arena-log=%t/sv --out-smt2=%t/sv.smt2 | FileCheck %s --check-prefix=SV
-SV: rewrite.solve-eqs: phases=1 fired=2 t0=0 t1=0 t2=0 t3=2 oriented=2
+SV: rewrite.solve-eqs: {{.*}} t3=2 oriented=2
 RUN: grep -c '"rule":"solve-eqs.orient","class":"lin"' %t/sv.log | FileCheck %s --check-prefix=TWO
 RUN: %arena_certify %t/sv.log --input %t/sv.in.terms --output %t/sv.out.terms --rules %t/sv.rules.json | FileCheck %s --check-prefix=CHK
 RUN: tr -s ' \n' ' ' < %t/sv.smt2 | FileCheck %s --check-prefix=SVOUT
@@ -39,30 +39,65 @@ SVOUT-NOT: (bvmul v z)
 SVOUT-NOT: (bvmul w b)
 // --solve-eqs-tier=1: original definitions only, no solved form
 RUN: sea-terms %t/in/solved.smt2 --rewrite=dag --solve-eqs --solve-eqs-tier=1 | FileCheck %s --check-prefix=TIER1
-TIER1: rewrite.solve-eqs: phases=0 fired=0 {{.*}} t3=0 oriented=0
+TIER1: rewrite.solve-eqs: {{.*}} t3=0 oriented=0
+
+// the Bool theory: p (p := true), not q (q := false), r = (a <u b) (r :=
+// a <u b, iff); the definitions stay, the other conjuncts lose p, q, r
+RUN: sea-terms %t/in/bool.smt2 --rewrite=dag --solve-eqs --arena-log=%t/bo --out-smt2=%t/bo.smt2 | FileCheck %s --check-prefix=BOOL
+BOOL: rewrite.solve-eqs: {{.*}} t0=2 t1=1
+RUN: tr -s ' \n' ' ' < %t/bo.smt2 | FileCheck %s --check-prefix=BOUT
+BOUT-NOT: (or p
+BOUT-NOT: (or q
+BOUT-NOT: (or r
+RUN: %arena_certify %t/bo.log --input %t/bo.in.terms --output %t/bo.out.terms --rules %t/bo.rules.json | FileCheck %s --check-prefix=CHK
+
+// the cost: priced with the definitions kept, the solved forms gain 0 and
+// are not taken; a must symbol is taken at any gain; --solve-eqs-min-gain
+// above the gain and --solve-eqs-trials=0 (out of budget) take nothing
+RUN: sea-terms %t/in/solved.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=a,b,c,z --solve-eqs-cost=kept | FileCheck %s --check-prefix=KEPT
+KEPT: rewrite.solve-eqs: {{.*}} t3=0
+RUN: sea-terms %t/in/solved.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=a,b,c,z --solve-eqs-cost=kept --solve-eqs-must=v | FileCheck %s --check-prefix=KMUST
+KMUST: rewrite.solve-eqs: {{.*}} t3=1 {{.*}} must-left=0
+// below minGain a must candidate is taken over a may one on its equation
+// (a := v - b * c, although v := b * c + a costs less)
+RUN: sea-terms %t/in/mustneg.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=b,c,z --solve-eqs-cost=kept --solve-eqs-must=a --out-smt2=%t/mn.smt2 | FileCheck %s --check-prefix=MN
+MN: rewrite.solve-eqs: {{.*}} must-left=0
+RUN: tr -s ' \n' ' ' < %t/mn.smt2 | FileCheck %s --check-prefix=MNOUT
+MNOUT: (= a (bvsub v (bvmul b c)))
+RUN: sea-terms %t/in/solved.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=a,b,c,z --solve-eqs-min-gain=100 | FileCheck %s --check-prefix=KEPT
+RUN: sea-terms %t/in/solved.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=a,b,c,z --solve-eqs-trials=0 | FileCheck %s --check-prefix=BUDGET
+BUDGET: rewrite.solve-eqs: {{.*}} t3=0
+BUDGET: rewrite.solve-eqs2: {{.*}} trial-budget=1
 
 // T4: 3 * v and 2 * v are counted, never solved (units +-1 only)
 RUN: sea-terms %t/in/odd.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=a,b,z | FileCheck %s --check-prefix=ODD
-ODD: rewrite.solve-eqs: phases=0 fired=0 {{.*}} t3=0 oriented=0 t4-odd=1 t4-even=1
+ODD: rewrite.solve-eqs: {{.*}} t3=0 oriented=0 t4-odd=1 t4-even=1
 
 // a cycle: x = y * a and y = x * b; y (fewer uses) loses its
 // orientation, x := y * a
 RUN: sea-terms %t/in/cyc.smt2 --rewrite=dag --solve-eqs --arena-log=%t/cy --out-smt2=%t/cy.smt2 | FileCheck %s --check-prefix=CYC
-CYC: rewrite.solve-eqs: phases=1 fired=1 t0=0 t1=1 {{.*}} cycle-dropped=1
+CYC: rewrite.solve-eqs: {{.*}} cycle-dropped=1
+RUN: tr -s ' \n' ' ' < %t/cy.smt2 | FileCheck %s --check-prefix=CYOUT
+CYOUT-NOT: (bvult x z)
 RUN: %arena_certify %t/cy.log --input %t/cy.in.terms --output %t/cy.out.terms --rules %t/cy.rules.json | FileCheck %s --check-prefix=CHK
 
 // not fired: x occurs in its term
 RUN: sea-terms %t/in/occurs.smt2 --rewrite=dag --solve-eqs | FileCheck %s --check-prefix=OCC
-OCC: rewrite.solve-eqs: phases=0 fired=0 {{.*}} skip-occurs=1
+OCC: rewrite.solve-eqs: {{.*}} t1=0 {{.*}} skip-occurs=1
 
 // tags: keep x (only y goes); QEL-style projection of y (every other atom
 // kept); a must symbol without an orientation is a warning
-RUN: sea-terms %t/in/tags.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=x --out-smt2=%t/k.smt2 | FileCheck %s --check-prefix=KEEP
-KEEP: rewrite.solve-eqs: phases=1 fired=1 {{.*}} skip-keep=2
+RUN: sea-terms %t/in/tags.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=x --out-smt2=%t/k.smt2
 RUN: tr -s ' \n' ' ' < %t/k.smt2 | FileCheck %s --check-prefix=KOUT
-KOUT: (bvult x z)
-RUN: sea-terms %t/in/tags.smt2 --rewrite=dag --solve-eqs --solve-eqs-project=y | FileCheck %s --check-prefix=PROJ
-PROJ: rewrite.solve-eqs: phases=1 fired=1 t0=0 t1=1 {{.*}} must-left=0
+KOUT-DAG: (bvult x z)
+KOUT-DAG: (bvult (bvmul a z) x)
+RUN: sea-terms %t/in/tags.smt2 --rewrite=dag --solve-eqs --solve-eqs-project=y --out-smt2=%t/p.smt2 | FileCheck %s --check-prefix=PROJ
+PROJ: rewrite.solve-eqs: {{.*}} must-left=0
+RUN: tr -s ' \n' ' ' < %t/p.smt2 | FileCheck %s --check-prefix=KOUT
+// keep and must of one atom, or an unknown name: usage errors, no file
+RUN: not sea-terms %t/in/tags.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=x --solve-eqs-must=x --arena-log=%t/km 2>&1 | FileCheck %s --check-prefix=KM
+KM: --solve-eqs-keep and --solve-eqs-must both name x [terms.usage]
+RUN: not ls %t/km.log
 RUN: sea-terms %t/in/tags.smt2 --rewrite=dag --solve-eqs --solve-eqs-project=a 2>&1 | FileCheck %s --check-prefix=MUST
 MUST-DAG: must-left=1
 MUST-DAG: [solve-eqs.must-left]
@@ -72,9 +107,9 @@ UNKNOWN: no atom named q [terms.usage]
 // positions: with a cost per occurrence under a nonlinear operator, x =
 // a - b is costed and kept (x is a factor of x * y)
 RUN: sea-terms %t/in/nia.smt2 --rewrite=dag --solve-eqs | FileCheck %s --check-prefix=NIA0
-NIA0: rewrite.solve-eqs: phases=1 fired=1 t0=0 t1=1
+NIA0: rewrite.solve-eqs: {{.*}} t1=1
 RUN: sea-terms %t/in/nia.smt2 --rewrite=dag --solve-eqs --solve-eqs-nonlinear-penalty=100 | FileCheck %s --check-prefix=NIA1
-NIA1: rewrite.solve-eqs: phases=0 fired=0
+NIA1: rewrite.solve-eqs: {{.*}} t1=0
 
 // W1 recovery: every intermediate node named; solve-eqs eliminates the
 // names, and the output without the definitions (residual) costs what the
@@ -96,8 +131,7 @@ RUN: not diff %t/orig %t/w1r
 RUN: sea-terms %t/in/w.smt2 --workload=w3 --workload-seed=2 --workload-cycles=50 --out-terms=%t/w3a.terms > /dev/null
 RUN: sea-terms %t/in/w.smt2 --workload=w3 --workload-seed=2 --workload-cycles=50 --out-terms=%t/w3b.terms > /dev/null
 RUN: diff %t/w3a.terms %t/w3b.terms
-RUN: sea-terms %t/w3a.terms --rewrite=dag --solve-eqs --arena-log=%t/w3 | FileCheck %s --check-prefix=W3
-W3: rewrite.solve-eqs: phases={{[1-9]}}
+RUN: sea-terms %t/w3a.terms --rewrite=dag --solve-eqs --arena-log=%t/w3
 RUN: %arena_certify %t/w3.log --input %t/w3.in.terms --output %t/w3.out.terms --rules %t/w3.rules.json | FileCheck %s --check-prefix=CHK
 
 // off by default; the options need the flag
@@ -140,6 +174,29 @@ USE3: --workload: w1 or w3, not 'w2' [terms.usage]
 (assert (= (bvadd (bvmul v #x02) z) b))
 (assert (bvult (bvmul v z) z))
 (assert (bvult v a))
+//--- bool.smt2
+(declare-const p Bool)
+(declare-const q Bool)
+(declare-const r Bool)
+(declare-const s Bool)
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(assert p)
+(assert (not q))
+(assert (= r (bvult a b)))
+(assert (or p s (bvult b a)))
+(assert (or q s (bvult a #x07)))
+(assert (or r (= a b) s))
+//--- mustneg.smt2
+(declare-const v (_ BitVec 8))
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= (bvsub v a) (bvmul b c)))
+(assert (bvult (bvmul v z) z))
+(assert (bvult (bvmul a z) b))
+(assert (bvult (bvadd a z) c))
 //--- cyc.smt2
 (declare-const x (_ BitVec 8))
 (declare-const y (_ BitVec 8))

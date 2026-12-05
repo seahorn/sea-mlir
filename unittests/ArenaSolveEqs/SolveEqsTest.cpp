@@ -20,6 +20,8 @@
 //    (T4), never solved; one lin step orients, one subst step eliminates;
 //  - positions: under a client that prices an occurrence under a nonlinear
 //    product, a T1 definition whose symbol is a factor is not taken;
+//  - reserved: a candidate with side conditions or fresh symbols (a stub
+//    theory) is refused;
 //  - planning: a solved term that is (by sharing) the node of another
 //    planned var gets that var's term, whatever the plan's order;
 //  - classes: the congruence closure merges f(x) and f(y) after x = y.
@@ -31,6 +33,7 @@
 
 #include "llvm/Support/raw_ostream.h"
 
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -334,6 +337,47 @@ void testPlanSharedTerm() {
   VERIFY(q.A);
 }
 
+/// A theory whose candidates carry a side condition or a fresh symbol
+/// (reserved fields): the engine must refuse them.
+class ReservedTheory final : public Theory {
+public:
+  bool fresh = false;
+  const char *name() const override { return "reserved"; }
+  bool owns(Sort s) const override { return s.isBv(); }
+  void solve(Arena &A, NodeId eq, uint32_t slot, Tier,
+             std::vector<Candidate> &out, TheoryCensus &) override {
+    if (A.op(eq) != Op::Eq || A.op(A.arg(eq, 0)) != Op::Atom)
+      return;
+    Candidate c;
+    c.eq = eq;
+    c.slot = slot;
+    c.var = c.pivot = A.arg(eq, 0);
+    c.term = A.arg(eq, 1);
+    c.tier = Tier::T1;
+    (fresh ? c.fresh : c.sides).push_back(A.arg(eq, 1));
+    out.push_back(c);
+  }
+  Cert certify(const Candidate &) const override { return Cert(); }
+};
+
+void testReserved() {
+  for (bool fresh : {false, true}) {
+    Q q;
+    NodeId x = q.atom(), a = q.atom(), b = q.atom(), z = q.atom();
+    q.root({q.eq(x, q.app(Op::BMul, {a, b})), q.ult(x, z)});
+    AdderClient c;
+    Stats s;
+    Options o;
+    Engine e(q.A, c, o, s);
+    auto t = std::make_unique<ReservedTheory>();
+    t->fresh = fresh;
+    e.addTheory(std::move(t));
+    CHECK(e.phase() == 0, "nothing fired");
+    CHECK(s.skipReserved == 1, "the candidate refused, got " << s.skipReserved);
+    CHECK(q.slotsOf(x).size() == 2, "x stays");
+  }
+}
+
 void testClasses() {
   Q q;
   NodeId x = q.atom(), y = q.atom(), z = q.atom(), w = q.atom();
@@ -360,6 +404,7 @@ int main() {
   testSolvedForms();
   testPositions();
   testPlanSharedTerm();
+  testReserved();
   testClasses();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;

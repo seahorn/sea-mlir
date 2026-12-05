@@ -45,6 +45,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -403,7 +404,8 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   penalty=N (0: cost per occurrence of an eliminated symbol under a
   nonlinear operator; nonzero also costs T1), --solve-eqs-keep=<atoms>,
   --solve-eqs-must=<atoms>, --solve-eqs-project=<atoms> (QEL-style: these
-  must go, every other atom stays). Untuned numbers and switches.
+  must go, every other atom stays); an unknown atom name, or one both
+  kept and must, is a usage error. Untuned numbers and switches.
   --report-cost (on with --solve-eqs): the line rewrite.cost.
 WORKLOAD: --workload=w1|w3 transforms the input first (a test and
   benchmark generator of solve-eqs): w1 names every intermediate node by a
@@ -480,10 +482,10 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   model: <path> atoms=<n>
 DIAG KINDS: terms.format (malformed term file: <src>:<line>: <what>),
   terms.not-bv (a term outside the Boolean / bit-vector layer), terms.sort,
-  terms.input, terms.usage, terms.write, terms.solve, terms.certify,
-  solve-eqs.must-left (warning: a must symbol was not eliminated)
+  terms.input, terms.usage, terms.write, terms.solve, terms.certify
   (rejected, or the checker did not run), terms.certify-partial (warning:
-  the verdict is partial); solver factory kinds
+  the verdict is partial), solve-eqs.must-left (warning: a must symbol
+  was not eliminated); solver factory kinds
   with prefix terms. (terms.solver-unavailable, terms.limit-unsupported).
 EXIT: 0 done (any result), 1 usage, input or output error.
 )";
@@ -808,6 +810,29 @@ int main(int argc, char **argv) {
       machineOpts.push_back("ite.chain");
     if (rewriteCmp && policy == arena::rw::Policy::Dag)
       machineOpts.push_back("cmp");
+    if (rewriteSolveEqs) {
+      // tag names: atoms of the query, keep and must disjoint; checked
+      // before runArena writes any file
+      std::set<std::string> atomNames;
+      for (const Expr &c : constantsOf({root}))
+        atomNames.insert(printed(c->first()->first()));
+      std::set<std::string> keepSet(solveEqsKeep.begin(), solveEqsKeep.end());
+      std::string unknown, both;
+      for (const auto *names : {&solveEqsKeep, &solveEqsMust, &solveEqsProject})
+        for (const std::string &n : *names)
+          if (!atomNames.count(n))
+            unknown += (unknown.empty() ? "" : ", ") + n;
+      for (const std::string &n : solveEqsMust)
+        if (keepSet.count(n))
+          both += (both.empty() ? "" : ", ") + n;
+      if (!unknown.empty())
+        return fail("terms.usage",
+                    "--solve-eqs-keep / -must / -project: no atom named " +
+                        unknown);
+      if (!both.empty())
+        return fail("terms.usage",
+                    "--solve-eqs-keep and --solve-eqs-must both name " + both);
+    }
     arena::SolveEqsRun seRun;
     seRun.options.rounds = solveEqsRounds;
     seRun.options.maxTier = arena::solve::Tier(solveEqsTier.getValue());
