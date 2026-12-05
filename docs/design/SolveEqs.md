@@ -947,10 +947,22 @@ The certificate gate passed on the chain commit (single-hypothesis
 `subst` steps, `e42d303d`: 311 / 311 with both checkers, no Lean
 fallback). solve-eqs is now the default of `--rewrite=dag`; root
 elimination stays an option (`--rewrite-root-elim`, its rounds first;
-`--solve-eqs=false` for root elimination alone). The gate on the batch
-default is pending: the Lean checker proves a batch `subst` step by its
-SAT fallback until its batch class lands, so the fallback count is not
-yet 0 there.
+`--solve-eqs=false` for root elimination alone). On the batch default
+(the commit that made it the default) the 311 queries rewrite in every
+arm and certify 311 / 311 with the Python checker, with and without
+drop-def; CNF against root elimination: 295 equal, 16 lower, none
+higher, no verdict changed. The Lean side of that gate is pending: the
+Lean checker proves a batch `subst` step by its SAT fallback until its
+batch class lands, and has no `w` step yet.
+
+drop-def leaves our CNF unchanged (identical clause counts on all 311):
+the certified back end (`sea-arena-solve` of the sea-arena-lean
+repository) already drops the free definitions among the roots before it
+bit-blasts (`V.freeDefs`, with its own model extension), so a definition
+drop-def removes is one the back end would not have blasted anyway. The
+arena's drop-def matters for the other consumers (a solver given the
+rewritten query, the size of the output) and for the certificate of the
+projection, not for our CNF.
 
 ### Results: workloads
 
