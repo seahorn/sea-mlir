@@ -1,8 +1,9 @@
 // sea-terms --rewrite-effort=fast (docs/design/Arena.md, "Root
 // elimination", effort): root elimination and solve-eqs stop at 32 rounds
 // / phases, without the whole-cone check of the fixpoint and without the
-// round-cap warning (capped= is still reported); an explicit round option
-// overrides the preset; the steps certify as with full. The input: a chain
+// round-cap warning at that preset bound (capped= is still reported); an
+// explicit round option replaces the preset bound and warns when reached;
+// fast never runs the whole-cone check; the steps certify as with full. The input: a chain
 // x0, x_i => x_i+1 of 40 links, one round per link.
 RUN: rm -rf %t && mkdir -p %t
 RUN: split-file %s %t/in
@@ -32,6 +33,20 @@ SE-NOT: round-cap
 RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --rewrite-effort=fast --root-elim-rounds=100 --out-smt2=%t/ov.smt2 | FileCheck %s --check-prefix=OV
 OV: capped=0
 RUN: not grep -q '(or' %t/ov.smt2
+
+// fast with an explicit bound: the user's safeguard, so it warns
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --rewrite-effort=fast --root-elim-rounds=20 2>&1 | FileCheck %s --check-prefix=WARN
+WARN: capped=1
+WARN: [root-elim.round-cap]
+
+// the whole-cone check: full folds something after the incremental
+// fixpoint (sweep-fired > 0); fast never runs it, even with a high
+// explicit bound, and its output differs
+RUN: sea-terms %t/in/sweep.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --rewrite-lin-eqs=false --out-smt2=%t/sf.smt2 | FileCheck %s --check-prefix=SWF
+SWF: rewrite.root-elim: {{.*}} sweep-fired={{[1-9][0-9]*}}
+RUN: sea-terms %t/in/sweep.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --rewrite-lin-eqs=false --rewrite-effort=fast --root-elim-rounds=100 --out-smt2=%t/ss.smt2 | FileCheck %s --check-prefix=SWS
+SWS: rewrite.root-elim: {{.*}} capped=0 sweep-fired=0
+RUN: not cmp -s %t/sf.smt2 %t/ss.smt2
 
 RUN: not sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-effort=slow 2>&1 | FileCheck %s --check-prefix=BAD
 BAD: --rewrite-effort: full or fast{{.*}}[terms.usage]
@@ -124,6 +139,60 @@ NOREW: --rewrite-effort needs --rewrite [terms.usage]
 (assert (or (not x39) x40))
 (assert (or (not x40) (= y #x07)))
 (assert (bvult y #x09))
+//--- sweep.smt2
+; reduced from a corpus query (conjunct ddmin)
+(set-info :status unknown)
+(declare-fun ^bb234_0 () Bool)
+(declare-fun ^bb233_0 () Bool)
+(declare-fun ^bb236_0 () Bool)
+(declare-fun nd.27_0 () (_ BitVec 32))
+(declare-fun ^bb200_0 () Bool)
+(declare-fun ^bb207_0 () Bool)
+(declare-fun ^bb214_0 () Bool)
+(declare-fun ^bb215_0 () Bool)
+(declare-fun ^bb229_0 () Bool)
+(declare-fun ^bb230_0 () Bool)
+(declare-fun ^bb231_0 () Bool)
+(declare-fun ^bb232_0 () Bool)
+(declare-fun ^bb240_0 () Bool)
+(declare-fun ^bb239_0 () Bool)
+(declare-fun ^bb237_0 () Bool)
+(declare-fun ^bb245_0 () Bool)
+(declare-fun ^bb244_0 () Bool)
+(assert
+ (let (($x369 (and ^bb233_0 ^bb234_0)))
+ (=> ^bb234_0 $x369)))
+(assert
+ (let (($x369 (and ^bb233_0 ^bb234_0)))
+ (not $x369)))
+(assert
+ (let (($x375 (and ^bb234_0 ^bb236_0)))
+ (=> ^bb236_0 $x375)))
+(assert
+ (let (($x49 (and ^bb200_0 ^bb233_0)))
+ (let (($x47 (and ^bb207_0 ^bb233_0)))
+ (let (($x50 (or $x47 $x49)))
+ (let (($x44 (and ^bb214_0 ^bb233_0)))
+ (let (($x42 (and ^bb215_0 ^bb233_0)))
+ (let (($x40 (and ^bb229_0 ^bb233_0)))
+ (let (($x38 (and ^bb230_0 ^bb233_0)))
+ (let (($x36 (and ^bb231_0 ^bb233_0)))
+ (let (($x34 (and ^bb232_0 ^bb233_0)))
+ (let (($x45 (or $x34 $x36 $x38 $x40 $x42 $x44)))
+ (let ((?x63 (ite $x45 (_ bv1 8) (ite $x50 (ite (= nd.27_0 (_ bv0 32)) (_ bv1 8) (_ bv0 8)) (_ bv1 8)))))
+ (let ((?x73 (ite $x45 (_ bv1 8) (ite (and (= nd.27_0 (_ bv0 32)) $x50) (_ bv0 8) (_ bv1 8)))))
+ (let (($x68 (and ^bb239_0 ^bb240_0)))
+ (let ((?x78 (ite $x68 ?x73 (_ bv1 8))))
+ (let (($x54 (not $x47)))
+ (let (($x20 (= nd.27_0 (_ bv0 32))))
+ (let (($x55 (or $x20 $x34 $x36 $x38 $x40 $x42 $x44 $x54)))
+ (let ((?x112 (ite $x55 ?x78 ?x63)))
+ (let (($x109 (= (ite $x55 (ite (or $x68 (and ^bb236_0 ^bb237_0)) ?x73 (_ bv1 8)) ?x63) (_ bv0 8))))
+ (let ((?x115 (ite $x109 (_ bv0 1) (_ bv1 1))))
+ (let (($x428 (= (bvxor ?x115 (ite (bvslt ?x112 (_ bv1 8)) (_ bv1 1) (_ bv0 1))) (_ bv1 1))))
+ (let (($x404 (and ^bb244_0 ^bb245_0)))
+ (=> $x404 $x428))))))))))))))))))))))))
+
 //--- license
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

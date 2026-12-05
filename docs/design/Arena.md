@@ -4261,10 +4261,12 @@ folds something on 3 of them.
 
 Effort (`sea-terms --rewrite-effort=full|fast`, full by default): fast
 bounds root elimination and solve-eqs to 32 rounds / phases each (the
-old bounds), skips the whole-cone check of the fixpoint, and does not
-warn when the bound is reached (`capped=` is still reported). The steps
-are those of full, fewer: every log certifies the same way. An explicit
-`--root-elim-rounds` or `--solve-eqs-rounds` overrides the preset. On the
+old bounds), never runs the whole-cone check of the fixpoint, and does
+not warn when that preset bound is reached (`capped=` is still
+reported). The steps are those of full, fewer: every log certifies the
+same way. An explicit `--root-elim-rounds` or `--solve-eqs-rounds`
+replaces the preset bound and warns when it is reached (the user asked
+for that bound as a safeguard); the whole-cone check stays off. On the
 35 gap queries and the two other txn-pf-v1 queries (`--rewrite=dag
 --rewrite-root-elim`; rewrite time, our back end's CNF clauses):
 

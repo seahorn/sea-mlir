@@ -79,9 +79,11 @@ static cl::opt<std::string> rewriteEffort(
     "rewrite-effort",
     cl::desc("With --rewrite: full (default: root elimination and solve-eqs "
              "to their fixpoint, checked by a whole-cone size phase) or fast "
-             "(at most 32 rounds / phases each, no whole-cone check: faster, "
-             "less reduced; every step certified as with full). An explicit "
-             "--root-elim-rounds or --solve-eqs-rounds overrides the preset"),
+             "(at most 32 rounds / phases each, no warning at that bound, "
+             "never the whole-cone check: faster, less reduced; every step "
+             "certified as with full). An explicit --root-elim-rounds or "
+             "--solve-eqs-rounds replaces the preset bound and warns when "
+             "reached"),
     cl::init("full"));
 
 static cl::opt<bool> rewriteRootElim(
@@ -96,7 +98,8 @@ static cl::opt<unsigned> rootElimRounds(
     "root-elim-rounds",
     cl::desc("With --rewrite-root-elim: the most rounds, a safeguard (the "
              "loop runs to the fixpoint; a run that reaches the bound warns "
-             "root-elim.round-cap; 0: none; default 10000)"),
+             "root-elim.round-cap; 0: none; default 10000; 32 with "
+             "--rewrite-effort=fast)"),
     cl::init(10000));
 
 static cl::opt<bool> rootElimIncremental(
@@ -192,7 +195,7 @@ static cl::opt<unsigned> solveEqsRounds(
     cl::desc("With --solve-eqs: the most phases, each followed by the size "
              "rules, a safeguard (the loop runs to the fixpoint; a run that "
              "reaches the bound warns solve-eqs.round-cap; 0: none; default "
-             "10000)"),
+             "10000; 32 with --rewrite-effort=fast)"),
     cl::init(10000));
 
 static cl::opt<bool> solveEqsIncremental(
@@ -475,9 +478,10 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   ref as in sea-rewrite-bench): <p>.log, .rules.json, .in.terms, .out.terms.
   --rewrite-effort=full|fast (full): fast bounds root elimination and
   solve-eqs to 32 rounds / phases each and skips the whole-cone check of
-  their fixpoint (no round-cap warning; capped= still reported): faster,
-  less reduced, every step certified as with full. An explicit
-  --root-elim-rounds / --solve-eqs-rounds overrides the preset.
+  their fixpoint (no round-cap warning at the preset bound; capped= still
+  reported): faster, less reduced, every step certified as with full. An
+  explicit --root-elim-rounds / --solve-eqs-rounds replaces the preset
+  bound and warns when reached; fast never runs the whole-cone check.
   --rewrite-root-elim (off by default): after the size rules, rounds of
   root elimination: a root conjunct x = t (t = x, iff, a literal) defines
   x, and x becomes t in the other conjuncts (one subst step each; the
@@ -1160,7 +1164,9 @@ int main(int argc, char **argv) {
             << " nodes-size=" << r.afterSize.nodes
             << " capped=" << r.rootElimCapped
             << " sweep-fired=" << r.rootElimSweepFired << "\n";
-      if (r.rootElimCapped && !fast)
+      // fast: the preset bound is expected to be reached; an explicit one
+      // is the user's safeguard and warns
+      if (r.rootElimCapped && (!fast || rootElimRounds.getNumOccurrences()))
         sea::diag::warn("root-elim.round-cap",
                         "root elimination stopped at --root-elim-rounds=" +
                             std::to_string(reOpts.rounds) +
@@ -1200,7 +1206,7 @@ int main(int argc, char **argv) {
             << " size-fired=" << r.solveEqsSizeFired
             << " capped=" << r.solveEqsCapped
             << " sweep-fired=" << r.solveEqsSweepFired << "\n";
-      if (r.solveEqsCapped && !fast)
+      if (r.solveEqsCapped && (!fast || solveEqsRounds.getNumOccurrences()))
         sea::diag::warn("solve-eqs.round-cap",
                         "solve-eqs stopped at --solve-eqs-rounds=" +
                             std::to_string(seRun.options.rounds) +

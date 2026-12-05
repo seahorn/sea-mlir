@@ -53,9 +53,11 @@
   (class lin; no checker change). Outputs of `--rewrite=dag` change.
 - `sea-terms --rewrite-effort=full|fast` (full): fast bounds root
   elimination and solve-eqs to 32 rounds / phases each, without the
-  whole-cone check of their fixpoint and without the round-cap warning:
-  a faster, less reduced rewrite, certified as with full. Explicit
-  `--root-elim-rounds` / `--solve-eqs-rounds` override it. New key
+  whole-cone check of their fixpoint and without the round-cap warning
+  at that preset bound: a faster, less reduced rewrite, certified as with
+  full. An explicit `--root-elim-rounds` / `--solve-eqs-rounds` replaces
+  the preset bound and warns when reached; fast never runs the
+  whole-cone check. New key
   `effort=` on `rewrite:`.
 - `sea-terms --rewrite=dag`: an order comparison of two numerals folds to
   true / false (`bv.cmp.num`, class eval).
