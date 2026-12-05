@@ -11,6 +11,13 @@
 // RUN: sea-vc %s --lower --seam --seam-stats --seam-check --replay-original --program=symwrap200 2>&1 | FileCheck %s --check-prefix=WIDE
 // RUN: sea-vc %s --lower --seam --seam-shadow-key-copy=0 --program=copywrap 2>&1 | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --lower --program=copywrap 2>&1 | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %s --lower --seam --seam-stats --program=residue 2>&1 | FileCheck %s --check-prefix=RESIDUE
+// RUN: sea-vc %s --lower --seam --seam-check --program=residue 2>&1 | FileCheck %s --check-prefix=CHECKED
+// RUN: sea-vc %s --lower --seam --program=residuesat --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
+// RUN: sea-vc %s --lower --seam --seam-stats --program=residueeq 2>&1 | FileCheck %s --check-prefix=RESIDUE
+// RUN: sea-vc %s --lower --seam --program=rowwrap 2>&1 | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %s --lower --seam --seam-stats --seam-check --program=rowwrap 2>&1 | FileCheck %s --check-prefix=RULE
+// RUN: sea-vc %s --lower --seam --program=rowwrapsat --replay-original 2>&1 | FileCheck %s --check-prefix=SAT
 // The w-bit in-test of shadow.key-in and the source key of shadow.key-copy
 // (docs/design/ShadowMemories.md, 3.6) at the corner they must keep: a
 // range of a pair-keyed shadow memory that passes offset 2^w - 1 covers
@@ -29,6 +36,9 @@
 // COPY: seam.rule.shadow.key-copy: {{[1-9]}}
 // COPY: seam.rule.shadow.key-in-low: {{[1-9]}}
 // COPY: seam-check: {{.*}} invalid=0
+// RESIDUE: seam.rule.shadow.key-in-residue: {{[1-9]}}
+// RESIDUE: result: unsat
+// CHECKED: seam-check: {{.*}} invalid=0
 // n = 200 > 2^7: no k < 8 with n <= 2^k, so the w + 2-bit form stays.
 // WIDE-NOT: shadow.key-in-low
 // WIDE: seam.rule.shadow.key-in: 1
@@ -232,6 +242,131 @@ sea.program @copywrapsat {
   %q = sea.ptr.add %a, %o : !sea.ptr<8>, i8
   %t = sea.load %A1[%q] : !m8 -> i8
   %ok = sea.icmp eq, %t, %seven : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// Runs of 4 cells at 32 j and a read at 32 i + 5: the low 5 bits of the
+// two offsets differ by 5 >= 4, so the in-test is false whatever i and j
+// are (shadow.key-in-residue); the read is 0.
+sea.program @residue {
+  %c64 = sea.const 64 : i8
+  %c32 = sea.const 32 : i8
+  %five = sea.const 5 : i8
+  %four = sea.const 4 : i8
+  %z = sea.const 0 : i8
+  %seven = sea.const 7 : i8
+  %a = sea.alloca %c64 align 1 [0] : i8 -> !sea.ptr<8>
+  %i = sea.nondet "i" [1] : i8
+  %j = sea.nondet "j" [2] : i8
+  %S0 = sea.mem.const %z shadow : !m8
+  %oj = sea.mul %j, %c32 : i8
+  %pj = sea.ptr.add %a, %oj : !sea.ptr<8>, i8
+  %S1 = sea.memset %S0[%pj], %seven, %four inplace : !m8
+  %oi = sea.mul %i, %c32 : i8
+  %oi5 = sea.add %oi, %five : i8
+  %q = sea.ptr.add %a, %oi5 : !sea.ptr<8>, i8
+  %t = sea.load %S1[%q] : !m8 -> i8
+  %ok = sea.icmp eq, %t, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// The same read at 32 i + 2: in the run when i = j.
+sea.program @residuesat {
+  %c64 = sea.const 64 : i8
+  %c32 = sea.const 32 : i8
+  %two = sea.const 2 : i8
+  %four = sea.const 4 : i8
+  %z = sea.const 0 : i8
+  %seven = sea.const 7 : i8
+  %a = sea.alloca %c64 align 1 [0] : i8 -> !sea.ptr<8>
+  %i = sea.nondet "i" [1] : i8
+  %j = sea.nondet "j" [2] : i8
+  %S0 = sea.mem.const %z shadow : !m8
+  %oj = sea.mul %j, %c32 : i8
+  %pj = sea.ptr.add %a, %oj : !sea.ptr<8>, i8
+  %S1 = sea.memset %S0[%pj], %seven, %four inplace : !m8
+  %oi = sea.mul %i, %c32 : i8
+  %oi2 = sea.add %oi, %two : i8
+  %q = sea.ptr.add %a, %oi2 : !sea.ptr<8>, i8
+  %t = sea.load %S1[%q] : !m8 -> i8
+  %ok = sea.icmp eq, %t, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// The residue equal to n: a read at 32 i + 4 against runs of 4 cells at
+// 32 j (4 >= 4: out; shadow.key-in-residue, unsat).
+sea.program @residueeq {
+  %c64 = sea.const 64 : i8
+  %c32 = sea.const 32 : i8
+  %k = sea.const 4 : i8
+  %four = sea.const 4 : i8
+  %z = sea.const 0 : i8
+  %seven = sea.const 7 : i8
+  %a = sea.alloca %c64 align 1 [0] : i8 -> !sea.ptr<8>
+  %i = sea.nondet "i" [1] : i8
+  %j = sea.nondet "j" [2] : i8
+  %S0 = sea.mem.const %z shadow : !m8
+  %oj = sea.mul %j, %c32 : i8
+  %pj = sea.ptr.add %a, %oj : !sea.ptr<8>, i8
+  %S1 = sea.memset %S0[%pj], %seven, %four inplace : !m8
+  %oi = sea.mul %i, %c32 : i8
+  %oik = sea.add %oi, %k : i8
+  %q = sea.ptr.add %a, %oik : !sea.ptr<8>, i8
+  %t = sea.load %S1[%q] : !m8 -> i8
+  %ok = sea.icmp eq, %t, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// Runs of 4 cells at 32 j + 29: 29 + 4 > 32, so the run is not inside an
+// aligned row and at j = 7 it covers (a, 253) .. (a, 256). No run covers
+// offset 0, but its w-bit difference to 253 is 3 < 4: the borrow must stay
+// to keep it out (unsat; dropping it at c + n = 2^m + 1 is sat).
+sea.program @rowwrap {
+  %c64 = sea.const 64 : i8
+  %c32 = sea.const 32 : i8
+  %c29 = sea.const 29 : i8
+  %four = sea.const 4 : i8
+  %z = sea.const 0 : i8
+  %seven = sea.const 7 : i8
+  %a = sea.alloca %c64 align 1 [0] : i8 -> !sea.ptr<8>
+  %j = sea.nondet "j" [2] : i8
+  %S0 = sea.mem.const %z shadow : !m8
+  %oj = sea.mul %j, %c32 : i8
+  %oj29 = sea.add %oj, %c29 : i8
+  %pj = sea.ptr.add %a, %oj29 : !sea.ptr<8>, i8
+  %S1 = sea.memset %S0[%pj], %seven, %four inplace : !m8
+  %t = sea.load %S1[%a] : !m8 -> i8
+  %ok = sea.icmp eq, %t, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// The same runs and a read at 32 i + 30: in the run when i = j.
+sea.program @rowwrapsat {
+  %c64 = sea.const 64 : i8
+  %c32 = sea.const 32 : i8
+  %c29 = sea.const 29 : i8
+  %k = sea.const 30 : i8
+  %four = sea.const 4 : i8
+  %z = sea.const 0 : i8
+  %seven = sea.const 7 : i8
+  %a = sea.alloca %c64 align 1 [0] : i8 -> !sea.ptr<8>
+  %i = sea.nondet "i" [1] : i8
+  %j = sea.nondet "j" [2] : i8
+  %S0 = sea.mem.const %z shadow : !m8
+  %oj = sea.mul %j, %c32 : i8
+  %oj29 = sea.add %oj, %c29 : i8
+  %pj = sea.ptr.add %a, %oj29 : !sea.ptr<8>, i8
+  %S1 = sea.memset %S0[%pj], %seven, %four inplace : !m8
+  %oi = sea.mul %i, %c32 : i8
+  %oik = sea.add %oi, %k : i8
+  %q = sea.ptr.add %a, %oik : !sea.ptr<8>, i8
+  %t = sea.load %S1[%q] : !m8 -> i8
+  %ok = sea.icmp eq, %t, %z : i8
   sea.assert %ok
   sea.halt
 }

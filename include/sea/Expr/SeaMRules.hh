@@ -6644,24 +6644,88 @@ public:
   /// common summands.
   Expr keyLow(const Expr &e, unsigned w) const { return m_lowBits.of(e, w); }
 
-  /// The low \p k bits of \p e are 0 for every assignment, by its shape: a
-  /// numeral, a product with such a factor, a sum or difference of such
-  /// terms, a shift left by at least k.
-  static bool lowZero(const Expr &e, unsigned k) {
-    unsigned nw;
-    if (op::bv::isBvNum(e, nw))
-      return modPow2(numVal(e), k) == 0;
-    if (isOpX<BMUL>(e))
-      return llvm::any_of(llvm::make_range(e->args_begin(), e->args_end()),
-                          [&](const Expr &a) { return lowZero(a, k); });
-    if (isOpX<BADD>(e) || isOpX<BSUB>(e))
-      return llvm::all_of(llvm::make_range(e->args_begin(), e->args_end()),
-                          [&](const Expr &a) { return lowZero(a, k); });
-    if (isOpX<BSHL>(e) && e->arity() == 2 && op::bv::isBvNum(e->arg(1), nw))
-      return numVal(e->arg(1)) >= mpz_class(k) || lowZero(e->arg(0), k);
-    if (isOpX<BZEXT>(e) && e->arity() >= 1)
-      return lowZero(e->arg(0), k);
-    return false;
+  /// A number of low bits of \p e that are 0 for every assignment, by its
+  /// shape (at most \p cap): a numeral's trailing zeros, the sum of its
+  /// factors' for a product, the least of its operands' for a sum or a
+  /// difference, s more for a shift left by a numeral s, the argument's for
+  /// a zero extension; 0 otherwise. Memoized per call (shared subterms).
+  static unsigned lowZeros(const Expr &e, unsigned cap) {
+    llvm::DenseMap<ENode *, unsigned> memo;
+    return lowZerosM(e, cap, memo);
+  }
+  static unsigned lowZerosM(const Expr &e, unsigned cap,
+                            llvm::DenseMap<ENode *, unsigned> &memo) {
+    if (auto it = memo.find(&*e); it != memo.end())
+      return it->second;
+    unsigned r = 0, nw;
+    if (op::bv::isBvNum(e, nw)) {
+      const mpz_class v = numVal(e);
+      r = v == 0 ? cap : std::min<unsigned>(cap, mpz_scan1(v.get_mpz_t(), 0));
+    } else if (isOpX<BMUL>(e)) {
+      for (size_t i = 0; i < e->arity() && r < cap; ++i)
+        r += lowZerosM(e->arg(i), cap, memo);
+      r = std::min(r, cap);
+    } else if ((isOpX<BADD>(e) || isOpX<BSUB>(e)) && e->arity() >= 1) {
+      r = cap;
+      for (size_t i = 0; i < e->arity() && r > 0; ++i)
+        r = std::min(r, lowZerosM(e->arg(i), cap, memo));
+    } else if (isOpX<BSHL>(e) && e->arity() == 2 &&
+               op::bv::isBvNum(e->arg(1), nw)) {
+      const mpz_class s = numVal(e->arg(1));
+      r = s >= mpz_class(cap)
+              ? cap
+              : std::min<unsigned>(cap, lowZerosM(e->arg(0), cap, memo) +
+                                            s.get_ui());
+    } else if (isOpX<BZEXT>(e) && e->arity() >= 1) {
+      r = lowZerosM(e->arg(0), cap, memo);
+    }
+    memo[&*e] = r;
+    return r;
+  }
+
+  /// The w-bit term \p e split by its shape as R + c: c the sum of the
+  /// numerals of a sum (or of \p e itself), R the rest. Returns m <= w with
+  /// R's low m bits 0 (lowZeros; w when R is empty) and sets \p c.
+  static unsigned splitLowSum(const Expr &e, unsigned w, mpz_class &c) {
+    llvm::DenseMap<ENode *, unsigned> memo;
+    c = 0;
+    unsigned m = w, nw;
+    auto term = [&](const Expr &t) {
+      if (op::bv::isBvNum(t, nw))
+        smallarith::addTo(c, numVal(t));
+      else
+        m = std::min(m, lowZerosM(t, w, memo));
+    };
+    if (isOpX<BADD>(e))
+      for (size_t i = 0; i < e->arity(); ++i)
+        term(e->arg(i));
+    else
+      term(e);
+    return m;
+  }
+
+  /// The low bits of the w-bit term \p e known by its shape: e = R + c
+  /// (splitLowSum), so e's low m bits are c's. Returns m (0: nothing
+  /// known) and sets \p val to c mod 2^m.
+  static unsigned knownLowBits(const Expr &e, unsigned w, mpz_class &val) {
+    mpz_class c;
+    const unsigned m = splitLowSum(e, w, c);
+    val = modPow2(c, m);
+    return m;
+  }
+
+  /// The w-bit offset \p y plus any length up to \p nhi stays at most 2^w,
+  /// by its shape: y = R + c (splitLowSum) with c + nhi <= 2^m. R is a
+  /// multiple of 2^m below 2^w, so R <= 2^w - 2^m and y + n <= R + 2^m <=
+  /// 2^w (a run in an aligned row).
+  static bool rangeEndsByShape(const Expr &y, const mpz_class &nhi,
+                               unsigned w) {
+    mpz_class c;
+    const unsigned m = splitLowSum(y, w, c);
+    mpz_class room = 1;
+    mpz_mul_2exp(room.get_mpz_t(), room.get_mpz_t(), m);
+    smallarith::addTo(c, nhi);
+    return c <= room;
   }
 
   /// Bit w of a (w + 1)-bit key offset \p e as a Boolean: null when it is
@@ -6687,8 +6751,9 @@ public:
   ///   at w bits, when n <= 2^k with k < w (n's range): with x, y the low
   ///     w bits of X, Y (keyLow), hx, hy their bit w (keyHigh), D = x - y
   ///     and borrow = x <u D, the borrow of D (given D < n: x[w-1:k] = 0
-  ///     and x[k-1:0] <u y[k-1:0]; none when k = 0, when y[k-1:0] = 0
-  ///     or when ub(Y) + n <= 2^w: y + D then has no borrow),
+  ///     and x[k-1:0] <u y[k-1:0]; none when k = 0, when y[k-1:0] = 0,
+  ///     when ub(Y) + n <= 2^w, or by y's shape (y = R + c, R's low m bits
+  ///     0, c + n <= 2^m): y + D then has no borrow),
   ///       D <u n  and  hx = hy xor borrow  and  not (hy and borrow)
   ///     (X - Y = (hx - hy - borrow) 2^w + D given D < n; derived with z3 at
   ///     w = 1..10, every k < w). D is a w-bit difference of the program's
@@ -6696,6 +6761,9 @@ public:
   ///     compares the low k bits of the two offsets (shared by the reads
   ///     and ranges), not of D. Offsets that are zero extensions (every
   ///     sea-lower-shadow key) have no bit w: D <u n and not borrow.
+  ///     shadow.key-in-residue: when the low m bits of x and y are known by
+  ///     shape (x = R + c, R's low m bits 0) and the residue
+  ///     (c_x - c_y) mod 2^m of D is at least ub(n), the test is false.
   ///   at w + 2 bits otherwise: (zext(X) - zext(Y)) <u n (n's low w + 2
   ///     bits; derived with z3 at w = 1..16: valid for n <= 2^(w+1) + 1,
   ///     false from 2^(w+1) + 2; the rule asks n <= 2^(w+1)). A sum inside
@@ -6720,18 +6788,31 @@ public:
       m_stats.count("shadow.key-in");
       m_stats.count("shadow.key-in-low");
       const Expr x = keyLow(kj->lo, w), y = keyLow(kd->lo, w);
+      // The low m bits of x and y known by shape: D's low m bits are
+      // (x0 - y0) mod 2^m, a numeral; when that is at least nhi, D >= nhi
+      // >= n and the in-test is false
+      {
+        mpz_class x0, y0;
+        const unsigned m =
+            std::min(knownLowBits(x, w, x0), knownLowBits(y, w, y0));
+        // (x0 - y0) mod 2^m < 2^m, so a residue >= nhi implies nhi < 2^m
+        if (m > 0 && modPow2(x0 - y0, m) >= nhi) {
+          m_stats.count("shadow.key-in-residue");
+          return mk<FALSE>(m_efac);
+        }
+      }
       const Expr dd = mk<BSUB>(x, y);
       Expr in = memOpIn(dd, keyLow(n, w));
       Expr borrow;
       // x <u D given D <u n <= 2^k: x < 2^k and x_k <u y_k. None when the
-      // range ends by 2^w (Y + n <= 2^w: y + D has no borrow) or y_k = 0.
+      // range ends by 2^w (Y + n <= 2^w, by Y's bound or by its shape: y +
+      // D has no borrow) or y_k = 0.
       mpz_class yEnd = kd->ub;
       smallarith::addTo(yEnd, nhi);
-      if (k > 0 && yEnd > pairBlock(w - 1)) {
-        if (!lowZero(y, k))
-          borrow = mk<AND>(mk<EQ>(bv::extract(w - 1, k, x), num(0, w - k)),
-                           mk<BULT>(m_lowBits.of(x, k), m_lowBits.of(y, k)));
-      }
+      if (k > 0 && yEnd > pairBlock(w - 1) && lowZeros(y, k) < k &&
+          !rangeEndsByShape(y, nhi, w))
+        borrow = mk<AND>(mk<EQ>(bv::extract(w - 1, k, x), num(0, w - k)),
+                         mk<BULT>(m_lowBits.of(x, k), m_lowBits.of(y, k)));
       const Expr hx = keyHigh(kj->lo, w), hy = keyHigh(kd->lo, w);
       llvm::SmallVector<Expr, 3> conj{in};
       if (!hy) {
