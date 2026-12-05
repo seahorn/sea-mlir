@@ -41,14 +41,17 @@ memset, which repeats one value.
   next version, with `inplace` and `tracked`. A tracked fill marks the
   object of `%p` as modified (it always writes at least one cell).
 
-The interpreter writes the cells in place, after the range check of the
-whole fill (an out-of-bounds fill is a memory-safety error); the A-INB
-job (`sea-check-inb`) checks its range once, and `sea-check-ptr-index`
-treats it as an access of its address.
-Under deferred memory errors an out-of-object fill writes nothing, while
-its store expansion writes the in-object cells. Memset and its expansion
-differ the same way; this only matters for runs that are already
-inconclusive.
+The interpreter writes the cells in place, one at a time, in order. Each
+cell is checked as it is written (null, freed, bounds), and the first
+failing cell stops the run with a memory-safety error; the cells before
+it are already written, which no one sees after the stop. A fill of more
+than 2^20 cells (the interpreter's limit for range ops) is refused
+first. The A-INB job (`sea-check-inb`) checks its range once, and
+`sea-check-ptr-index` treats it as an access of its address.
+Under deferred memory errors the whole range is checked first, and an
+out-of-object fill writes nothing, while its store expansion writes the
+in-object cells. Memset and its expansion differ the same way; this only
+matters for runs that are already inconclusive.
 
 ## The VC: stores of the memory's cells
 
