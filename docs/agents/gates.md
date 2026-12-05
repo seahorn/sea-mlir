@@ -533,9 +533,10 @@ just attest --only check-sea --build build-release
 - The bench gate runs every family of every connected suite
   (`bench.py suites`) at tiers smoke and quick: the public families and
   those of any other suite the machine connects (a local, private one).
-  Full and hard jobs are left to the refresh of the suites. About 13
-  minutes at `--par 4` with public and a private suite of 9 families
-  connected.
+  Full and hard jobs are left to the refresh of the suites. With public
+  and a private suite of 9 families connected (1,120 jobs) the gate
+  takes about 12 minutes at `--par 4`; a bench-perf without a recorded
+  base run adds as much again, and check-sea about 4 minutes.
 - A posted description carries counts only: the families of `public`
   and the families of the other suites (`private N fam`). The name of a
   suite other than `public`, and its families and jobs, appear only in
