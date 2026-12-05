@@ -1,7 +1,5 @@
 // RUN: not sea-run %s --program=base_offset --input=1=4 2>&1 | FileCheck %s --check-prefix=BASE
 // RUN: sea-run %s --program=base_offset --input=1=0 | FileCheck %s --check-prefix=OK
-// RUN: not sea-run %s --program=base_const 2>&1 | FileCheck %s --check-prefix=STATIC
-// RUN: not sea-opt %s --sea-verify-shadow 2>&1 | FileCheck %s --check-prefix=STATIC
 // RUN: not sea-run %s --program=step_store 2>&1 | FileCheck %s --check-prefix=STEP
 // RUN: not sea-run %s --program=step_havoc 2>&1 | FileCheck %s --check-prefix=STEP
 // RUN: not sea-run %s --program=step_placed 2>&1 | FileCheck %s --check-prefix=STEP
@@ -22,18 +20,6 @@ sea.program @base_offset {
   %p = sea.alloca %c8 align 1 [0] : i8 -> !sea.ptr<8>
   %n = sea.nondet "n" [1] : i8
   %q = sea.ptr.add %p, %n : !sea.ptr<8>, i8
-  %k = sea.shadow.key %q, %o : !sea.ptr<8>, i9 -> !k
-  sea.halt
-}
-
-// Visibly past the start: refused before the run.
-// STATIC: [shadow.key-base]
-sea.program @base_const {
-  %c8 = sea.const 8 : i8
-  %c4 = sea.const 4 : i8
-  %o = sea.const 0 : i9
-  %p = sea.alloca %c8 align 1 [0] : i8 -> !sea.ptr<8>
-  %q = sea.ptr.add %p, %c4 : !sea.ptr<8>, i8
   %k = sea.shadow.key %q, %o : !sea.ptr<8>, i9 -> !k
   sea.halt
 }

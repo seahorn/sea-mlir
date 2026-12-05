@@ -79,8 +79,6 @@ private:
 ///                         strong print.mem of a shadow memory
 ///   box-set.stride-layout a sea.box.set with a stride above 1 on a data
 ///                         memory of the exact layout (docs/design/BoxSet.md)
-///   shadow.key-base       a sea.shadow.key whose base is a sea.ptr.add of a
-///                         nonzero constant (not the start of an object)
 /// Failure if any was reported. Run by sea-verify-shadow (first in the VC
 /// lowering, after sea-lower-seaimp) and by the interpreter before a run.
 mlir::LogicalResult verifyShadowMemories(mlir::Operation *program);

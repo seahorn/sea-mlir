@@ -804,8 +804,7 @@ def Sea_MemConstOp : Sea_Op<"mem.const", [
       that may be a shadow memory on one path and a data memory on another
       (`shadow.mixed-chain`), a memmove between a shadow and a data memory
       (`shadow.memmove-mixed`), a pointer or address in a shadow cell
-      (`shadow.pointer-cell`), a `sea.shadow.key` base that is a
-      `sea.ptr.add` of a nonzero constant (`shadow.key-base`). sea-summarize-loops does not havoc a shadow
+      (`shadow.pointer-cell`). sea-summarize-loops does not havoc a shadow
       memory (`summarize.shadow-state`).
 
     For metadata over integer indices use an address-indexed shadow memory;
@@ -1306,10 +1305,9 @@ def Sea_ShadowKeyOp : Sea_Op<"shadow.key", [Pure]> {
     Preconditions, which sea-lower-shadow's keys meet: `base` is the start
     of its object, and a step through the cells of a key (a multi-cell
     access or a range from it) stays in the w + 1 offset bits. `sea-run`
-    refuses a program that breaks one (an error, not a run): a base with a
-    nonzero offset, and a step that carries out of the offset bits.
-    sea-verify-shadow refuses a base that is visibly past the start,
-    `sea.ptr.add` of a nonzero constant (`shadow.key-base`). The VC checks
+    refuses a program that breaks one (an error, not a run): an abstract
+    (`!sea.ptr`) base with a nonzero offset (an `!sea.addr` base is not
+    checked), and a step that carries out of the offset bits. The VC checks
     neither: it computes concat(address of `base`, `offset`) for any base
     and steps the key in 2w + 1 bits, so a carry lands in the base bits
     (docs/design/ShadowMemories.md, 3.1).

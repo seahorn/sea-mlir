@@ -13,7 +13,6 @@
 
 #include "llvm/ADT/DenseSet.h"
 
-#include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 
 using namespace mlir;
@@ -151,22 +150,6 @@ LogicalResult verifyShadowMemories(Operation *program) {
                   "sea.box.set with a stride above 1 on a data memory of the "
                   "exact layout (strides need a keyed or a shadow memory)",
                   set.getLoc());
-      ok = false;
-    }
-  });
-  // a key's base points to the start of an object (sea.shadow.key's
-  // contract): a base visibly past it, sea.ptr.add of a nonzero constant,
-  // is refused here; the interpreter refuses any other at run time
-  program->walk([&](ShadowKeyOp sk) {
-    auto add = sk.getBase().getDefiningOp<PtrAddOp>();
-    APInt off;
-    if (add && matchPattern(add.getOffset(), m_ConstantInt(&off)) &&
-        !off.isZero()) {
-      diag::error("shadow.key-base",
-                  "sea.shadow.key of a base that is not the start of an "
-                  "object (sea.ptr.add of a nonzero constant); use "
-                  "sea.ptr.base",
-                  sk.getLoc());
       ok = false;
     }
   });

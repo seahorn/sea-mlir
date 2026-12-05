@@ -14,8 +14,7 @@
 // Contract.
 //   Accepts: any program (seaimp ops lowered: run after sea-lower-seaimp).
 //   Produces: the program unchanged, or errors shadow.mixed-chain,
-//     shadow.memmove-mixed, shadow.pointer-cell, shadow.key-base and a pass
-//     failure.
+//     shadow.memmove-mixed, shadow.pointer-cell and a pass failure.
 //
 //===----------------------------------------------------------------------===//
 

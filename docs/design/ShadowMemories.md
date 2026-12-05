@@ -159,10 +159,12 @@ program may break them.
   (object, offset) has no room for the base's own offset, and the placed
   key concat(address of base, offset) differs from it: with base p + 4,
   the abstract key would equal the key of (p, offset), the placed one
-  would not. `sea-run` refuses a base with a nonzero offset (status
-  error); `sea-verify-shadow` refuses one that is visibly past the start,
-  a `sea.ptr.add` of a nonzero constant (`shadow.key-base`). The VC
-  checks nothing: it computes concat(address of base, offset) for any
+  would not. `sea-run` refuses an abstract (`!sea.ptr`) base with a
+  nonzero offset (status error); an `!sea.addr` base (a placed program)
+  is not checked: an address carries no object start. There is no static
+  check: after sea-lower-fat-pointers and canonicalize a valid base can
+  be `sea.ptr.add` of a nonzero constant (p + 4 - 4). The VC checks
+  nothing: it computes concat(address of base, offset) for any
   base, and SeaM reads that term like any other key (a program with
   `assume n = 4` and keys at p + n and p: unsat, where the abstract
   interpreter without the refusal failed the assert).
@@ -345,7 +347,6 @@ kind.
 | `shadow.tracked` | a `tracked` update of a shadow memory, `is_modified` / `reset_modified` of one | tracking of metadata is not defined; harmless today (the interpreter and sea-lower-tracking treat it as data tracking), refused when a use is not seen | 2 |
 | `shadow.key-from-int` | a key of a pointer-indexed shadow memory that may come from `sea.ptr.from_int` of a non-zero value | a diagnostic, not a soundness guard: the abstract interpreter already stops on such a pointer. The message points to address-indexed shadow memories for integer keys | 2 |
 | `shadow.layout` | a shadow memory of `aligned` or `unaligned` layout | not needed yet; the VC refuses word layouts anyway | 2 |
-| `shadow.key-base` | a `sea.shadow.key` whose base is a `sea.ptr.add` of a nonzero constant (sea-verify-shadow); `sea-run` refuses any base with a nonzero offset at run time | the key's precondition (3.1): the abstract and placed keys of such a base differ | 3 |
 
 Passes that change for the contract (stage 1, done): `sea-check-inb` puts
 no check before a shadow access (a memmove per side);

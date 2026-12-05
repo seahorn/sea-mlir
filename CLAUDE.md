@@ -151,7 +151,7 @@ rules in docs/agents/rules.md, "IR handles").
   largest size <= k; in the lowering with `sea-vc --widen-memory=k`), `sea-apply-tracking`
   (tracking_on/off markers -> `tracked` updates; first in the lowering after sea-lower-seaimp),
   `sea-verify-shadow` (the shadow-memory refusals, `shadow.mixed-chain` /
-  `memmove-mixed` / `pointer-cell` / `key-base`, `sea::verifyShadowMemories`, also run by
+  `memmove-mixed` / `pointer-cell`, `sea::verifyShadowMemories`, also run by
   the interpreter before a run; first in the lowering after
   sea-lower-seaimp; `include/sea/Dialect/Sea/ShadowMemory.h`,
   docs/design/ShadowMemories.md), `sea-lower-shadow` (pair keys,
