@@ -95,5 +95,20 @@ RUN: not %{chk} %t/dou.log --input %t/dou.in.terms --output %t/dou.out.terms | F
 RUN: %{gen} drop-premise %t/dpr
 RUN: not %{chk} %t/dpr.log --input %t/dpr.in.terms --output %t/dpr.out.terms | FileCheck %s --check-prefix=HID
 
+// several definitions in one w step ("defs"): accepted; a var twice, x_i
+// in E_j, an E inside another E, one E not positive: rejected
+RUN: %{gen} mdrop-ok %t/mk
+RUN: %{chk} %t/mk.log --input %t/mk.in.terms --output %t/mk.out.terms | FileCheck %s --check-prefix=MOK
+MOK: hidden: u:bv8 x:bv8
+MOK: verdict: ok
+RUN: %{gen} mdrop-dupvar %t/md
+RUN: not %{chk} %t/md.log --input %t/md.in.terms --output %t/md.out.terms | FileCheck %s --check-prefix=DDEF
+RUN: %{gen} mdrop-cross %t/mc
+RUN: not %{chk} %t/mc.log --input %t/mc.in.terms --output %t/mc.out.terms | FileCheck %s --check-prefix=DOCC
+RUN: %{gen} mdrop-nested %t/mn
+RUN: not %{chk} %t/mn.log --input %t/mn.in.terms --output %t/mn.out.terms | FileCheck %s --check-prefix=DOCC
+RUN: %{gen} mdrop-polarity %t/mp
+RUN: not %{chk} %t/mp.log --input %t/mp.in.terms --output %t/mp.out.terms | FileCheck %s --check-prefix=POL
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

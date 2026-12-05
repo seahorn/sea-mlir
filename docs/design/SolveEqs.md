@@ -867,7 +867,7 @@ wants in between (runArena runs the size rules after each phase).
 7. drop-def (`--solve-eqs-drop-defs=auto|on|off`; auto: on with `--solve`
    and neither an output file nor `--model`): after the last size phase,
    every root conjunct x = t whose atom has that one use becomes `true`,
-   one `w` step each (`dropDefs`; the checker also accepts nested
+   one `w` step per round for all of them (`dropDefs`; the checker also accepts nested
    positive positions, not emitted yet). The claim is the exists-claim;
    `sea-terms --certify` prints `claim=exists`. A sat model of the input
    needs the model extension (x := t in reverse drop order), not
@@ -985,7 +985,10 @@ remove; ratios against the reference (sum, geometric mean of (A+1) /
 - drop-def with one definition per `w` step has the same growth: each
   step redefines the root. W1 with drop-def on: 26,083 drops, the log
   20.9 -> 393.1 MB (largest 126.4 MB). Hence the step over several
-  definitions (approved; "drop-def").
+  definitions (approved; "drop-def"): one `w` step per round, the same
+  drops, W1 22.5 MB (largest 4.4 MB), W3 25.2 MB (largest 5.3 MB),
+  against 20.9 and 23.6 MB without drops; the largest logs of both check
+  `ok` with the Python checker.
 - Fixed on the way: a solved term that is, by sharing, the node of a T2
   var in the same plan (sea-arena-solveeqs-test, planning).
 

@@ -328,10 +328,10 @@ private:
 /// drop-def (docs/design/SolveEqs.md, "drop-def"), the final phase: while
 /// the root and(c_1..c_n) has a conjunct x = t or t = x (iff alike) with x
 /// an atom of one use (the conjunct) and the conjunct of one use (the
-/// root), the conjunct becomes true: one `w` step each (Arena::weaken),
-/// the old root collected. Root conjuncts only; the checker also accepts
-/// nested positive positions. After it no e step may follow (the checker
-/// refuses one). The output is then equivalent to the input up to the
+/// root), the conjunct becomes true: one `w` step per round for all
+/// (Arena::weaken), the old root collected. Root conjuncts only; the checker
+/// also accepts nested positive positions. After it no e step may follow (the
+/// checker refuses one). The output is then equivalent to the input up to the
 /// dropped atoms (exists-claim). Returns the conjuncts dropped (added to
 /// s.dropped).
 uint64_t dropDefs(Arena &A, Stats &s);

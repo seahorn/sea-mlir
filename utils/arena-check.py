@@ -110,9 +110,10 @@ then holds under them.
 
 DROPS (w steps, docs/design/SolveEqs.md, "drop-def"; the final phase:
 only d, w, x and q after the first w): {"t":"w","a":A,"b":B,"e":E,
-"var":X}: b is the root a with every occurrence of E (X = t or t = X,
-iff alike) replaced by true, when X (by symbol: name and sort) occurs
-neither in t nor in a outside E, every path from a to E is positive
+"var":X} or "defs":[[E,X],..]: b is the root a with every occurrence of
+each E (X = t or t = X, iff alike) replaced by true, when the E and the
+X are distinct, no X (by symbol: name and sort) occurs in a t nor in a
+outside the E, every path from a to each E is positive
 (and, or, => consequent, ite branches; not and => antecedent flip; any
 other position fails) and a has no users; a weak edge class(a) ->
 class(b), at most one out of a class. At q each root's
@@ -419,7 +420,15 @@ def read_json_log(f, meta=None):
             if "into" in o:
                 s.into = _int(o, "into", lineno)
         elif t == "w":
-            s.a, s.b, s.id, s.var = (_int(o, k, lineno) for k in ("a", "b", "e", "var"))
+            s.a, s.b = _int(o, "a", lineno), _int(o, "b", lineno)
+            d = o.get("defs", [[o.get("e"), o.get("var")]])
+            if ("defs" in o) == ("e" in o or "var" in o) or not isinstance(d, list):
+                raise Reject(
+                    "log.format", "line %d: w needs e and var, or defs" % lineno
+                )
+            s.var = [_ids({"p": p}, "p", lineno) for p in d]
+            if not s.var or any(len(p) != 2 for p in s.var):
+                raise Reject("log.format", "line %d: w defs are [E, X] pairs" % lineno)
         elif t == "q":
             s.ins, s.outs = _ids(o, "in", lineno), _ids(o, "out", lineno)
             s.premises = _premises(o, lineno)
@@ -926,12 +935,12 @@ class Checker:
         if self.weak:
             self.fail("w.phase", "a step after a w step (drops are the final phase)")
 
-    def symbols(self, roots, args_of, stop=None):
+    def symbols(self, roots, args_of, stop=()):
         """The atom symbols (head) in the cones of roots, not below stop."""
         out, seen, stack = set(), set(), list(roots)
         while stack:
             m = stack.pop()
-            if m in seen or m == stop:
+            if m in seen or m in stop:
                 continue
             seen.add(m)
             if self.op[m] == "atom":
@@ -939,14 +948,14 @@ class Checker:
             stack.extend(args_of(m))
         return out
 
-    def positive(self, a, e):
-        """Every path from a to e is positive: through and, or, the
-        consequent of =>, ite branches; not and the antecedent of => flip
-        the polarity; any other position is mixed (0)."""
+    def positive(self, a, es):
+        """Every path from a to a node of es is positive: through and, or,
+        the consequent of =>, ite branches; not and the antecedent of =>
+        flip the polarity; any other position is mixed (0)."""
         seen, stack = set(), [(a, 1)]
         while stack:
             n, pol = stack.pop()
-            if n == e:
+            if n in es:
                 if pol != 1:
                     return False
                 continue
@@ -968,40 +977,48 @@ class Checker:
         return True
 
     def do_w(self, s):
-        """drop-def: b is a with E replaced by true, E = (X = t) positive
-        in a, X nowhere else in a nor in t, a without users."""
-        a, b, e, x = s.a, s.b, s.id, s.var
-        for n, role in ((a, "a"), (b, "b"), (e, "e"), (x, "var")):
-            self.live(n, "w.shape", role)
+        """drop-def: b is a with every E_j replaced by true, E_j = (X_j =
+        t_j) positive in a, no X in any t_j nor in a outside the E_j, the
+        E_j distinct, the X_j distinct symbols, a without users."""
+        a, b = s.a, s.b
+        es = {e: x for e, x in s.var}
+        for n in [a, b] + [m for p in s.var for m in p]:
+            self.live(n, "w.shape", "node")
         seen, stack = set(), [(a, b)]
         while stack:
             u, v = stack.pop()
-            if (u, v) in seen or (u == e and self.op[v] == "true"):
+            if (u, v) in seen or (u in es and self.op[v] == "true"):
                 continue
             seen.add((u, v))
             cu, cv = self.cur[u], self.cur[v]
-            if u == e or self.head(u) != self.head(v) or sorts_differ(self, u, v):
-                self.fail("w.shape", "b is not a with node %d replaced by true" % e)
+            if u in es or self.head(u) != self.head(v) or sorts_differ(self, u, v):
+                self.fail("w.shape", "b is not a with the definitions replaced by true")
             if len(cu) != len(cv):
-                self.fail("w.shape", "b is not a with node %d replaced by true" % e)
+                self.fail("w.shape", "b is not a with the definitions replaced by true")
             stack.extend(zip(cu, cv))
         if any(self.find(w[0]) == self.find(a) for w in self.weak):
             self.fail("w.shape", "a second w step out of the class of node %d" % a)
-        if (
-            self.op[x] != "atom"
-            or self.op[e] not in ("=", "iff")
-            or x not in self.cur[e]
-        ):
-            self.fail("w.def", "node %d is not = / iff with the atom %d" % (e, x))
-        t = self.cur[e][1] if self.cur[e][0] == x else self.cur[e][0]
-        sym, cur = self.head(x), lambda m: self.cur[m]
-        if sym in self.symbols([t], cur) or sym in self.symbols([a], cur, stop=e):
-            self.fail("w.occurs", "%s occurs in its term or outside it" % (sym,))
-        if not self.positive(a, e):
-            self.fail("w.polarity", "node %d is not positive in node %d" % (e, a))
+        ts, syms = [], {self.head(x) for _, x in s.var if self.op[x] == "atom"}
+        for e, x in s.var:
+            if (
+                self.op[x] != "atom"
+                or self.op[e] not in ("=", "iff")
+                or x not in self.cur[e]
+            ):
+                self.fail("w.def", "node %d is not = / iff with the atom %d" % (e, x))
+            ts.append(self.cur[e][1] if self.cur[e][0] == x else self.cur[e][0])
+        if len(es) != len(s.var) or len(syms) != len(s.var):
+            self.fail("w.def", "the definitions or their atoms are not distinct")
+        cur = lambda m: self.cur[m]  # noqa: E731
+        if syms & (self.symbols(ts, cur) | self.symbols([a], cur, stop=es)):
+            self.fail(
+                "w.occurs", "a dropped atom occurs in a term or outside its definition"
+            )
+        if not self.positive(a, es):
+            self.fail("w.polarity", "a definition is not positive in node %d" % a)
         if self.users[a]:
             self.fail("w.used", "node %d has users" % a)
-        self.weak.append((a, b, x))
+        self.weak.append((a, b, [x for _, x in s.var]))
 
     def do_e(self, s):
         self.phase()
@@ -1215,8 +1232,8 @@ class Checker:
             c, xs, seen = self.find(a), set(), set()
             while c != self.find(b) and c in weak and c not in seen:
                 seen.add(c)
-                nb, x = weak[c]
-                xs.add(self.head(x))
+                nb, vs = weak[c]
+                xs.update(self.head(x) for x in vs)
                 c = self.find(nb)
             if c != self.find(b):
                 self.fail(

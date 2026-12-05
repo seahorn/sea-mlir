@@ -1118,7 +1118,8 @@ FactId Arena::replace(NodeId a, NodeId b, const Reason &why) {
   return f;
 }
 
-void Arena::weaken(NodeId a, NodeId b, NodeId e, NodeId var,
+void Arena::weaken(NodeId a, NodeId b,
+                   llvm::ArrayRef<std::pair<NodeId, NodeId>> defs,
                    const char *label) {
   if (a.v >= size() || b.v >= size() || !alive(a) || !alive(b) || a == b)
     fatalArena("dead-arg", "weaken of a killed or unknown node", a.v);
@@ -1131,7 +1132,7 @@ void Arena::weaken(NodeId a, NodeId b, NodeId e, NodeId var,
     fatalArena("weaken", "weaken of a node that is not a root without users",
                a.v);
   if (LLVM_UNLIKELY(m_log != nullptr))
-    m_log->weaken(a, b, e, var, label);
+    m_log->weaken(a, b, defs, label);
   // the root slots move to b (the root-slot part of redirect)
   ++m_epoch;
   llvm::SmallVector<uint32_t, 1> slots = std::move(it->second);
@@ -2140,15 +2141,26 @@ void ArenaLog::fact(FactId f, const Lemma &l) {
   ++m_steps;
 }
 
-void ArenaLog::weaken(NodeId a, NodeId b, NodeId e, NodeId var,
+void ArenaLog::weaken(NodeId a, NodeId b,
+                      llvm::ArrayRef<std::pair<NodeId, NodeId>> defs,
                       const char *label) {
   llvm::json::OStream j(m_os);
   j.object([&] {
     j.attribute("t", "w");
     j.attribute("a", a.v);
     j.attribute("b", b.v);
-    j.attribute("e", e.v);
-    j.attribute("var", var.v);
+    if (defs.size() == 1) {
+      j.attribute("e", defs[0].first.v);
+      j.attribute("var", defs[0].second.v);
+    } else {
+      j.attributeArray("defs", [&] {
+        for (auto [e, x] : defs)
+          j.array([&] {
+            j.value(e.v);
+            j.value(x.v);
+          });
+      });
+    }
     j.attribute("rule", label);
   });
   m_os << "\n";

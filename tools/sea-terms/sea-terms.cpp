@@ -476,7 +476,7 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   terms and one for the atoms (--solve-eqs-batch=false: one subst step
   per elimination); the definitions stay, unless --solve-eqs-drop-defs=
   on, or auto (default) with --solve and no output file or --model: then
-  each definition left alone at the root becomes true (one w step each)
+  each definition left alone at the root becomes true (one w step for all)
   and the claim is output <=> exists hidden . input (certify: claim=
   exists). Root elimination stays an option: --rewrite-root-elim (then
   root elimination's rounds run first). --solve-eqs-tier=1|2|3 (3), --solve-eqs-rounds (32),

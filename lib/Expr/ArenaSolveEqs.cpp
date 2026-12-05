@@ -1716,25 +1716,30 @@ uint64_t dropDefs(Arena &A, Stats &s) {
     if (A.numRoots() != 1)
       break;
     // root conjuncts only (the positive drop's simplest case; nested
-    // positive positions are later work)
-    for (unsigned k = 0; k < A.arity(A.root(0)); ++k) {
-      const NodeId R = A.root(0);
-      if (A.op(R) != Op::And || A.fanout(R) != 1)
-        return dropped;
-      const NodeId e = A.arg(R, k);
+    // positive positions are later work); every droppable conjunct of the
+    // root in one w step: each atom has one use, its definition, so the
+    // definitions are distinct and no term holds another's atom
+    const NodeId R = A.root(0);
+    if (A.op(R) != Op::And || A.fanout(R) != 1)
+      break;
+    llvm::SmallVector<NodeId, 16> args(A.args(R).begin(), A.args(R).end());
+    llvm::SmallVector<std::pair<NodeId, NodeId>, 16> defs;
+    for (unsigned k = 0; k < args.size(); ++k) {
       NodeId x;
-      if (!droppable(e, x))
+      if (!droppable(args[k], x))
         continue;
-      llvm::SmallVector<NodeId, 16> args(A.args(R).begin(), A.args(R).end());
+      defs.push_back({args[k], x});
       args[k] = A.mkBool(true);
-      const NodeId b = A.mkShared(Op::And, A.sort(R), A.param(R), args);
-      if (b == R || A.fanout(b) != 0)
-        continue; // b is in use elsewhere: not a fresh root (rare)
-      A.weaken(R, b, e, x, "drop-def");
-      A.collect(R);
-      ++dropped;
-      changed = true;
     }
+    if (defs.empty())
+      break;
+    const NodeId b = A.mkShared(Op::And, A.sort(R), A.param(R), args);
+    if (b == R || A.fanout(b) != 0)
+      break; // b is in use elsewhere: not a fresh root (rare)
+    A.weaken(R, b, defs, "drop-def");
+    A.collect(R);
+    dropped += defs.size();
+    changed = true;
   }
   s.dropped += dropped;
   return dropped;
