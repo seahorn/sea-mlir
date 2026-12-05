@@ -200,6 +200,11 @@ inline constexpr uint64_t kVCWarnExpandedCells = 1024;
 /// (option keep; sea-vc --mem=lambda): every sea.box.set stays.
 std::unique_ptr<mlir::Pass> createExpandBoxSetPass();
 std::unique_ptr<mlir::Pass> createExpandBoxSetPass(bool keep);
+/// Which sets sea-expand-box-set keeps: none (expand constant counts,
+/// refuse others), all (--mem=lambda), or the sets SeaM encodes as mgen
+/// terms (--seam): those of a symbolic count only, or every one.
+enum class BoxSetKeep { None, All, SeamSymbolic, SeamAll };
+std::unique_ptr<mlir::Pass> createExpandBoxSetPass(BoxSetKeep keep);
 /// On the sea.program after sea-expand-mem-fill, when it has a fill: its
 /// counters (a dictionary of i64 attributes, the keys of
 /// `vc.expand-mem-fill`).
@@ -543,7 +548,8 @@ void buildVCLoweringPipeline(
     unsigned expandMemMove = 0, bool ptrCompanion = false,
     unsigned boxAllExpand = kBoxAllExpandDefault, bool widenPerClass = true,
     bool expandByteFills = true, PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off,
-    PtrMetaRoot ptrMetaRoot = PtrMetaRoot::Zero, bool keepBoxSet = false);
+    PtrMetaRoot ptrMetaRoot = PtrMetaRoot::Zero,
+    BoxSetKeep keepBoxSet = BoxSetKeep::None);
 
 /// The options of the VC lowering (buildVCLoweringPipeline's parameters,
 /// documented there), for its stages one by one.
@@ -567,8 +573,9 @@ struct VCLowerConfig {
   unsigned boxAllExpand = kBoxAllExpandDefault;
   bool widenPerClass = true;
   bool expandByteFills = true;
-  /// keep every sea.box.set (--mem=lambda encodes them directly)
-  bool keepBoxSet = false;
+  /// the sea.box.set ops kept: every one (--mem=lambda encodes them
+  /// directly), the mgen ones (--seam), none
+  BoxSetKeep keepBoxSet = BoxSetKeep::None;
   PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off;
   PtrMetaRoot ptrMetaRoot = PtrMetaRoot::Zero;
 };

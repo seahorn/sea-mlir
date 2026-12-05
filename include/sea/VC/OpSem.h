@@ -374,9 +374,16 @@ private:
   /// With SeaM, a sea.mem.fill of a byte memory as one mfill term.
   void execFillTerm(MemFillOp op, OpSemContext &ctx);
   /// A sea.box.set under --mem=lambda: its definition as a lambda
-  /// (docs/design/BoxSet.md); an error in the other encodings, where the
-  /// lowering expands it (sea-expand-box-set).
+  /// (docs/design/BoxSet.md); under --seam an mgen term (execGenTerm); an
+  /// error in the array encoding, where the lowering expands it
+  /// (sea-expand-box-set).
   mlir::LogicalResult execBoxSet(BoxSetOp op, OpSemContext &ctx);
+  /// With SeaM, a sea.box.set as one mgen term (MemOps.hh); \p bodyAt
+  /// encodes the body at an index term (null after an error).
+  mlir::LogicalResult
+  execGenTerm(BoxSetOp op, expr::Expr mem, expr::Expr d, expr::Expr n,
+              const std::function<expr::Expr(expr::Expr)> &bodyAt,
+              OpSemContext &ctx);
   /// The term of a pure integer op over its operands' terms; null if
   /// `op` is no such op.
   expr::Expr intOpTerm(mlir::Operation &op,

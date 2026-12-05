@@ -82,6 +82,8 @@ inline Expr memOpBase(const Expr &t) { return t->arg(0); }
 inline Expr memOpDst(const Expr &t) {
   return t->arg(isOpX<MEM_SET>(t) || isOpX<MEM_FILL>(t) ? 1 : 2);
 }
+/// The destination address d of an mgen term.
+inline Expr memOpDstGen(const Expr &t) { return t->arg(1); }
 /// The length n of a term (index units).
 inline Expr memOpLen(const Expr &t) {
   return isOpX<MEM_COPY>(t)                        ? t->arg(4)
@@ -205,13 +207,158 @@ inline Expr memopRead(const Expr &t, const Expr &j) {
                  op::array::select(memOpBase(t), j));
 }
 
+/// mgen (sea.box.set, docs/design/BoxSet.md "SeaM"): not one of the
+/// range terms above (its count is in cells, i64, and its run is strided),
+/// so it has its own helpers and every user of isMemOpTerm handles it on
+/// its own.
+inline bool isGenTerm(const Expr &e) { return isOpX<MEM_GEN>(e); }
+
+/// The index width of an mgen term \p t (its destination's).
+inline unsigned genIndexWidth(const Expr &t) {
+  TypeChecker tc;
+  return op::ptr::addrWidth(memOpDstGen(t), tc);
+}
+
+/// The cell number of the offset \p k (w bits) from an mgen's start:
+/// k >>u a.
+inline Expr genIdx(const Expr &k, unsigned w, unsigned a) {
+  return a ? mk<BLSHR>(k,
+                       op::bv::bvnum(mpz_class((unsigned long)a), w, k->efac()))
+           : k;
+}
+
+/// The body's 64-bit index t of the cell number \p idx (w bits):
+/// zero-extended below 64 bits, truncated above (exact below n).
+inline Expr genT(const Expr &idx, unsigned w) {
+  return w < 64   ? op::bv::zext(idx, 64)
+         : w > 64 ? op::bv::extract(63, 0, idx)
+                  : idx;
+}
+
+/// The alignment part of an mgen membership: k[a-1:0] = 0 (true for a = 0,
+/// no zero-width extract).
+inline Expr genAligned(const Expr &k, unsigned a) {
+  if (!a)
+    return mk<TRUE>(k->efac());
+  return mk<EQ>(op::bv::extract(a - 1, 0, k),
+                op::bv::bvnum(mpz_class(0UL), a, k->efac()));
+}
+
+/// The count part of an mgen membership: zext(k >>u a) <u zext(n) in
+/// max(w, 64) bits (n is the i64 count).
+inline Expr genBelowCount(const Expr &k, const Expr &n, unsigned w,
+                          unsigned a) {
+  const unsigned m = std::max(w, 64u);
+  const Expr idx = genIdx(k, w, a);
+  return mk<BULT>(w < m ? op::bv::zext(idx, m) : idx,
+                  m > 64 ? op::bv::zext(n, m) : n);
+}
+
+/// The membership of the offset \p k (w bits) in an mgen run of the i64
+/// count \p n and stride 2^a: k[a-1:0] = 0 and zext(k >>u a) <u zext(n), in
+/// max(w, 64) bits (BoxSet.md, "Semantics"; utils/derive-box-set.py).
+inline Expr genIn(const Expr &k, const Expr &n, unsigned w, unsigned a) {
+  Expr in = genBelowCount(k, n, w, a);
+  return a ? mk<AND>(genAligned(k, a), in) : in;
+}
+
+/// body[tv := v] for an mgen body: iterative, memoized by node across
+/// calls; a node without tv is shared, not copied (outer values of a body
+/// may be large terms). One instance per user: destroy it before the
+/// ExprFactory.
+class GenSubst {
+public:
+  Expr apply(const Expr &body, const Expr &tv, const Expr &v) {
+    if (!has(body, tv))
+      return body;
+    std::unordered_map<ENode *, Expr> memo;
+    std::vector<std::pair<Expr, bool>> stack{{body, false}};
+    while (!stack.empty()) {
+      auto [e, expanded] = stack.back();
+      stack.pop_back();
+      if (memo.count(e.get()))
+        continue;
+      if (e == tv) {
+        memo.emplace(e.get(), v);
+        continue;
+      }
+      if (!has(e, tv)) {
+        memo.emplace(e.get(), e);
+        continue;
+      }
+      if (!expanded) {
+        stack.push_back({e, true});
+        for (size_t i = 0; i < e->arity(); ++i)
+          if (!memo.count(e->arg(i)))
+            stack.push_back({Expr(e->arg(i)), false});
+        continue;
+      }
+      ExprVector kids;
+      for (size_t i = 0; i < e->arity(); ++i)
+        kids.push_back(memo.at(e->arg(i)));
+      memo.emplace(e.get(), e->efac().mkNary(e->op(), kids));
+    }
+    return memo.at(body.get());
+  }
+
+  /// Does \p e mention \p tv? Memoized per (node, tv), iterative.
+  bool has(const Expr &e, const Expr &tv) {
+    auto key = [&](ENode *n) { return std::make_pair(n, tv.get()); };
+    if (auto it = m_has.find(key(e.get())); it != m_has.end())
+      return it->second;
+    std::vector<std::pair<ENode *, bool>> stack{{e.get(), false}};
+    while (!stack.empty()) {
+      auto [n, expanded] = stack.back();
+      stack.pop_back();
+      if (m_has.count(key(n)))
+        continue;
+      if (n == tv.get() || n->arity() == 0) {
+        m_has.emplace(key(n), n == tv.get());
+        m_pin.push_back(Expr(n));
+        continue;
+      }
+      if (!expanded) {
+        stack.push_back({n, true});
+        for (size_t i = 0; i < n->arity(); ++i)
+          if (!m_has.count(key(n->arg(i))))
+            stack.push_back({n->arg(i), false});
+        continue;
+      }
+      bool h = false;
+      for (size_t i = 0; i < n->arity() && !h; ++i)
+        h = m_has.at(key(n->arg(i)));
+      m_has.emplace(key(n), h);
+      m_pin.push_back(Expr(n));
+    }
+    return m_has.at(key(e.get()));
+  }
+
+private:
+  struct PairHash {
+    size_t operator()(const std::pair<ENode *, ENode *> &p) const {
+      return std::hash<ENode *>()(p.first) * 31 +
+             std::hash<ENode *>()(p.second);
+    }
+  };
+  std::unordered_map<std::pair<ENode *, ENode *>, bool, PairHash> m_has;
+  std::vector<Expr> m_pin; ///< the keys of m_has (tv is pinned by its term)
+};
+
+/// The hit of a read of mgen \p t at the offset \p k from its start (w
+/// bits): body[tv := t(k >>u a)].
+inline Expr genHit(GenSubst &gs, const Expr &t, const Expr &body, const Expr &k,
+                   unsigned w) {
+  return gs.apply(body, op::array::genIndexVar(t),
+                  genT(genIdx(k, w, op::array::genStrideLog2(t)), w));
+}
+
 /// Is \p e a memory (an array value) by its head: a store, a store-map, a
 /// term, a constant array, an ite of memories, an array-sorted constant?
 inline bool isMemoryHead(Expr e) {
   while (isOpX<ITE>(e))
     e = e->arg(1);
   if (isOpX<STORE>(e) || isOpX<STORE_MAP>(e) || isMemOpTerm(e) ||
-      isOpX<CONST_ARRAY>(e) || isOpX<W_STORE>(e))
+      isGenTerm(e) || isOpX<CONST_ARRAY>(e) || isOpX<W_STORE>(e))
     return true;
   // a constant of an array sort (its declared sort, no inference)
   return op::bind::isArrayConst(e);
@@ -435,7 +582,7 @@ public:
             stack.push_back({n->arg(i), false});
         continue;
       }
-      bool h = isMemOpTerm(Expr(n));
+      bool h = isMemOpTerm(Expr(n)) || isGenTerm(Expr(n));
       for (size_t i = 0; i < n->arity() && !h; ++i)
         h = m_has.find(n->arg(i))->second;
       m_has.emplace(n, h);
@@ -616,6 +763,27 @@ private:
       st.pop_back();
       return true;
     }
+    if (isGenTerm(m)) {
+      // the read equation of mgen (ExprOpArray.hh, BoxSet.md): one
+      // membership test, the body at the cell number, the read below
+      if (f.stage == 0) {
+        st[top].stage = 1;
+        needT(st, memOpDstGen(m));
+        needT(st, m->arg(2));
+        needT(st, op::array::genBody(m));
+        needR(st, memOpBase(m), j);
+        return true;
+      }
+      const unsigned w = genIndexWidth(m), a = op::array::genStrideLog2(m);
+      Expr k = mk<PTR_DIFF>(j, t(memOpDstGen(m))); // erased with the nodes
+      ++m_translated;
+      setR(m, j,
+           mk<ITE>(genIn(k, t(m->arg(2)), w, a),
+                   genHit(m_subst, m, t(op::array::genBody(m)), k, w),
+                   r(memOpBase(m), j)));
+      st.pop_back();
+      return true;
+    }
     if (isMemOpTerm(m)) {
       // the operands that are values: d, n, and s (mcopy) / v (mset)
       const Expr d = memOpDst(m), n = memOpLen(m);
@@ -668,6 +836,7 @@ private:
     return false;
   }
 
+  GenSubst m_subst;
   std::unordered_map<ENode *, bool> m_has;
   std::unordered_map<ENode *, Expr> m_memoT;
   std::unordered_map<ReadKey, ReadVal, ReadKeyHash> m_memoR;
