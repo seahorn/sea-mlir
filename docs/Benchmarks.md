@@ -9,8 +9,9 @@ repositories and are connected to a checkout on demand:
 |---|---|---|
 | `public` ([seahorn/sea-mlir-bench](https://github.com/seahorn/sea-mlir-bench)) | `vcc` (aws-c-common via verify-c-common), `firedancer`, `stellar`, `nki`, `crafted` | Apache-2.0 with attribution |
 
-No git submodules: `just` recipes connect benchmark checkouts into the
-working directory. The whole suite is too expensive for CI; gates are run by
+Other suites (a private one, say) are connected the same way from
+`bench/sources.local.yaml`. No git submodules: `just` recipes connect
+benchmark checkouts into the working directory. The whole suite is too expensive for CI; gates are run by
 hand (smoke is the CI candidate) and their records are committed here.
 
 ## Connect
@@ -290,6 +291,19 @@ With `--no-record`, no gate record is written; logs and results stay in
 The gate record (date, tier, configs, sea-mlir commit and dirty flag, sea-vc
 sha256, suite revisions, verdict counts, failures, slow jobs) is appended to
 `$SEA_BENCH_HOME/gates/<date>-<commit>.yaml` alongside benchmark results.
+
+### attest
+
+`utils/attest.py` (`just attest`, [the contributor gates](agents/gates.md#continuous-integration-and-attestation))
+runs `bench.py gate quick --no-record` over every connected suite (tiers
+smoke and quick) and compares each job's CPU time with a recorded run at
+the base commit. Its posted status descriptions carry counts only: the
+number of families of `public` and of the other suites, never the name
+of a suite other than `public` or of its families and jobs. A machine
+that connects `public` alone runs it and says `private: not connected`.
+A family that should be part of the gate needs its jobs in tiers smoke
+and quick, with counter bounds for the effects to watch; jobs of tier
+full and hard are run at the refresh of a suite, not by attest.
 
 ### establish
 
