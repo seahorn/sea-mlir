@@ -65,6 +65,7 @@ llvm_config.add_tool_substitutions(
         "sea-canonical-sums-test",
         "sea-arena-test",
         "sea-arena-dag-test",
+        "sea-arena-solveeqs-test",
         "sea-expensive-checks-test",
         "sea-wto-test",
         "sea-lcssa-test",

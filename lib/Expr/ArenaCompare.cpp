@@ -9,6 +9,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Expr/Arena/ArenaCompare.hh"
+
 #include "sea/Expr/Arena/ArenaLog.hh"
 #include "sea/Expr/Arena/ExprBridge.hh"
 #include "sea/Expr/Arena/TermFormat.hh"
@@ -17,6 +18,7 @@
 #include "sea/Expr/TypeChecker.hh"
 #include "sea/Support/Timer.h"
 #include "sea/Support/WriteFile.h"
+#include "llvm/ADT/StringMap.h"
 #include <boost/functional/hash.hpp>
 
 #include "llvm/Support/FileSystem.h"
@@ -198,7 +200,8 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
               const LogFiles &files, rw::Policy policy, bool checkGain,
               const rw::SchedTuning &tune, SizeHint hint,
               const std::vector<std::string> &options,
-              const RootElimOptions *rootElim) {
+              const RootElimOptions *rootElim, const SolveEqsRun *solveEqs,
+              bool reportCost) {
   const rw::RuleSet &rules = rw::rulesFor(policy);
   const std::string &logPrefix = files.prefix;
   std::string logText;
@@ -307,6 +310,60 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
         ++r.rootElimPhases;
       }
       r.after = rw::coneCounters(A);
+    }
+    if (solveEqs) {
+      r.solveEqs = true;
+      if (!r.rootElim)
+        r.afterSize = r.after;
+      // the tags by the atoms' printed names
+      llvm::StringMap<uint32_t> atoms;
+      for (uint32_t id = 0; id < A.size(); ++id) {
+        const NodeId n(id);
+        if (A.alive(n) && A.op(n) == Op::Atom) {
+          std::string name;
+          llvm::raw_string_ostream os(name);
+          B.atomText(A.param(n), os);
+          atoms.try_emplace(os.str(), id);
+        }
+      }
+      solve::AdderClient client;
+      client.drop = solveEqs->dropDefs;
+      client.nonlinearPenalty = solveEqs->nonlinearPenalty;
+      auto tagAll = [&](const std::vector<std::string> &names,
+                        llvm::DenseSet<uint32_t> &set) {
+        for (const std::string &nm : names) {
+          auto it = atoms.find(nm);
+          if (it == atoms.end())
+            r.solveEqsUnknown.push_back(nm);
+          else
+            set.insert(it->second);
+        }
+      };
+      tagAll(solveEqs->keep, client.keep);
+      tagAll(solveEqs->must, client.must);
+      tagAll(solveEqs->project, client.must);
+      client.keepOthers = !solveEqs->project.empty();
+      if (r.solveEqsUnknown.empty()) {
+        solve::Engine engine(A, client, solveEqs->options, r.solveEqsStats);
+        engine.addTheory(solve::makeBvTheory());
+        engine.addTheory(solve::makeBoolTheory());
+        for (unsigned i = 0; i < solveEqs->options.rounds; ++i) {
+          sea::Stopwatch se;
+          const uint64_t fired = engine.phase();
+          r.solveEqsSeconds += se.seconds();
+          if (!fired)
+            break;
+          r.solveEqsSizeFired += sizePhase().fired;
+          ++r.solveEqsPhases;
+        }
+        engine.checkMust();
+      }
+      r.after = rw::coneCounters(A);
+    }
+    if (reportCost) {
+      r.costReported = true;
+      r.costAfter = r.after.cost;
+      r.residual = solve::residualCost(A);
     }
     r.rewriteSeconds = t.seconds();
     t.restart();

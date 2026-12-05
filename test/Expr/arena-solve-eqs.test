@@ -1,0 +1,156 @@
+// Solve-eqs (docs/design/SolveEqs.md; sea-terms --solve-eqs): after the
+// size rules, phases that select orientations of root equations and
+// commit them as certified steps of the existing classes: a solved form
+// is one lin step (l = r -> x = t, units +-1), each elimination one subst
+// step; the definitions stay. Each certificate is checked by
+// %arena_certify (both checkers with the feature arena-lean).
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// the engine's unit tests (SCC, selection, cycles, tags, solved forms,
+// positions, classes)
+RUN: sea-arena-solveeqs-test | FileCheck %s --check-prefix=UNIT
+UNIT: failures: 0
+
+// T0 and T1: y := 5 and x := a * b, one subst step each; the verdict stays
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs --arena-log=%t/t01 --out-smt2=%t/t01.smt2 | FileCheck %s --check-prefix=T01
+T01: rewrite.solve-eqs: phases=1 fired=2 t0=1 t1=1 t2=0 t3=0 oriented=0
+RUN: tr -s ' \n' ' ' < %t/t01.smt2 | FileCheck %s --check-prefix=T01OUT
+T01OUT-DAG: (= x (bvmul a b))
+T01OUT-DAG: (bvult (bvadd (bvmul a b) #x05) z)
+T01OUT-NOT: (bvult x
+RUN: grep -c '"class":"subst"' %t/t01.log | FileCheck %s --check-prefix=TWO
+TWO: 2
+RUN: %arena_certify %t/t01.log --input %t/t01.in.terms --output %t/t01.out.terms --rules %t/t01.rules.json | FileCheck %s --check-prefix=CHK
+CHK: verdict: ok
+RUN: sea-terms %t/in/t01.smt2 --solve=z3 | grep '^result:' > %t/v0
+RUN: sea-terms %t/t01.smt2 --solve=z3 | grep '^result:' > %t/v1
+RUN: diff %t/v0 %t/v1
+
+// T3, solved forms with units +1 (v - a = b * c: v := b * c + a) and -1
+// (a - w = b * z: w := a - b * z), the other atoms kept: one lin step
+// each, then subst
+RUN: sea-terms %t/in/solved.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=a,b,c,z --arena-log=%t/sv --out-smt2=%t/sv.smt2 | FileCheck %s --check-prefix=SV
+SV: rewrite.solve-eqs: phases=1 fired=2 t0=0 t1=0 t2=0 t3=2 oriented=2
+RUN: grep -c '"rule":"solve-eqs.orient","class":"lin"' %t/sv.log | FileCheck %s --check-prefix=TWO
+RUN: %arena_certify %t/sv.log --input %t/sv.in.terms --output %t/sv.out.terms --rules %t/sv.rules.json | FileCheck %s --check-prefix=CHK
+RUN: tr -s ' \n' ' ' < %t/sv.smt2 | FileCheck %s --check-prefix=SVOUT
+SVOUT-NOT: (bvmul v z)
+SVOUT-NOT: (bvmul w b)
+// --solve-eqs-tier=1: original definitions only, no solved form
+RUN: sea-terms %t/in/solved.smt2 --rewrite=dag --solve-eqs --solve-eqs-tier=1 | FileCheck %s --check-prefix=TIER1
+TIER1: rewrite.solve-eqs: phases=0 fired=0 {{.*}} t3=0 oriented=0
+
+// T4: 3 * v and 2 * v are counted, never solved (units +-1 only)
+RUN: sea-terms %t/in/odd.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=a,b,z | FileCheck %s --check-prefix=ODD
+ODD: rewrite.solve-eqs: phases=0 fired=0 {{.*}} t3=0 oriented=0 t4-odd=1 t4-even=1
+
+// a cycle: x = y * a and y = x * b; y (fewer uses) loses its
+// orientation, x := y * a
+RUN: sea-terms %t/in/cyc.smt2 --rewrite=dag --solve-eqs --arena-log=%t/cy --out-smt2=%t/cy.smt2 | FileCheck %s --check-prefix=CYC
+CYC: rewrite.solve-eqs: phases=1 fired=1 t0=0 t1=1 {{.*}} cycle-dropped=1
+RUN: %arena_certify %t/cy.log --input %t/cy.in.terms --output %t/cy.out.terms --rules %t/cy.rules.json | FileCheck %s --check-prefix=CHK
+
+// not fired: x occurs in its term
+RUN: sea-terms %t/in/occurs.smt2 --rewrite=dag --solve-eqs | FileCheck %s --check-prefix=OCC
+OCC: rewrite.solve-eqs: phases=0 fired=0 {{.*}} skip-occurs=1
+
+// tags: keep x (only y goes); QEL-style projection of y (every other atom
+// kept); a must symbol without an orientation is a warning
+RUN: sea-terms %t/in/tags.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=x --out-smt2=%t/k.smt2 | FileCheck %s --check-prefix=KEEP
+KEEP: rewrite.solve-eqs: phases=1 fired=1 {{.*}} skip-keep=2
+RUN: tr -s ' \n' ' ' < %t/k.smt2 | FileCheck %s --check-prefix=KOUT
+KOUT: (bvult x z)
+RUN: sea-terms %t/in/tags.smt2 --rewrite=dag --solve-eqs --solve-eqs-project=y | FileCheck %s --check-prefix=PROJ
+PROJ: rewrite.solve-eqs: phases=1 fired=1 t0=0 t1=1 {{.*}} must-left=0
+RUN: sea-terms %t/in/tags.smt2 --rewrite=dag --solve-eqs --solve-eqs-project=a 2>&1 | FileCheck %s --check-prefix=MUST
+MUST-DAG: must-left=1
+MUST-DAG: [solve-eqs.must-left]
+RUN: not sea-terms %t/in/tags.smt2 --rewrite=dag --solve-eqs --solve-eqs-keep=q 2>&1 | FileCheck %s --check-prefix=UNKNOWN
+UNKNOWN: no atom named q [terms.usage]
+
+// positions: with a cost per occurrence under a nonlinear operator, x =
+// a - b is costed and kept (x is a factor of x * y)
+RUN: sea-terms %t/in/nia.smt2 --rewrite=dag --solve-eqs | FileCheck %s --check-prefix=NIA0
+NIA0: rewrite.solve-eqs: phases=1 fired=1 t0=0 t1=1
+RUN: sea-terms %t/in/nia.smt2 --rewrite=dag --solve-eqs --solve-eqs-nonlinear-penalty=100 | FileCheck %s --check-prefix=NIA1
+NIA1: rewrite.solve-eqs: phases=0 fired=0
+
+// off by default; the options need the flag
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag | FileCheck %s --check-prefix=OFF
+OFF-NOT: rewrite.solve-eqs
+RUN: not sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs-tier=2 2>&1 | FileCheck %s --check-prefix=USE
+USE: --solve-eqs-* need --solve-eqs [terms.usage]
+RUN: not sea-terms %t/in/t01.smt2 --solve-eqs 2>&1 | FileCheck %s --check-prefix=USE2
+USE2: need --rewrite [terms.usage]
+
+//--- t01.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(assert (= x (bvmul a b)))
+(assert (bvult x z))
+(assert (bvult (bvadd x y) z))
+(assert (= y #x05))
+//--- solved.smt2
+(declare-const v (_ BitVec 8))
+(declare-const w (_ BitVec 8))
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= (bvsub v a) (bvmul b c)))
+(assert (= (bvsub a w) (bvmul b z)))
+(assert (bvult (bvmul v z) z))
+(assert (bvult (bvmul w b) v))
+//--- odd.smt2
+(declare-const v (_ BitVec 8))
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= (bvadd (bvmul v #x03) a) b))
+(assert (= (bvadd (bvmul v #x02) z) b))
+(assert (bvult (bvmul v z) z))
+(assert (bvult v a))
+//--- cyc.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= x (bvmul y a)))
+(assert (= y (bvmul x b)))
+(assert (bvult x z))
+(assert (bvult z x))
+(assert (bvult (bvmul x #x03) z))
+//--- occurs.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= x (bvmul x y)))
+(assert (bvult x z))
+//--- tags.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= x (bvmul a b)))
+(assert (= y (bvmul a z)))
+(assert (bvult x z))
+(assert (bvult y x))
+(assert (bvult (bvmul x y) b))
+//--- nia.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= x (bvsub a b)))
+(assert (bvult (bvmul x y) z))
+(assert (bvult x y))
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -16,6 +16,7 @@
 #include "sea/Expr/Arena/DagScheduler.hh"
 #include "sea/Expr/Arena/Machine.hh"
 #include "sea/Expr/Arena/RootElim.hh"
+#include "sea/Expr/Arena/SolveEqs.hh"
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/RewriteBench.hh"
 
@@ -26,6 +27,21 @@
 
 namespace expr {
 namespace arena {
+
+/// The solve-eqs phase of runArena (SolveEqs.hh): the engine's switches,
+/// the client's cost and its tags by atom name (the printed name of the
+/// atom; a name that is no atom of the query is reported in
+/// ArenaRun::solveEqsUnknown and the phase does not run).
+struct SolveEqsRun {
+  solve::Options options;
+  /// the cost oracle prices the projected output (eliminated definitions
+  /// dropped, as drop-def would); false: with the definitions
+  bool dropDefs = true;
+  int64_t nonlinearPenalty = 0;
+  std::vector<std::string> keep, must;
+  /// QEL: these are must, every other atom keep
+  std::vector<std::string> project;
+};
 
 struct ArenaRun {
   Expr out;
@@ -44,6 +60,18 @@ struct ArenaRun {
   RootElimStats rootElimStats;
   uint64_t rootElimPhases = 0, rootElimSizeFired = 0;
   double rootElimSeconds = 0; ///< in the rounds (the size phases excluded)
+  /// with solve-eqs (runArena's solveEqs): its counters, the size phases
+  /// after its phases and their firings, the time in its phases
+  bool solveEqs = false;
+  solve::Stats solveEqsStats;
+  uint64_t solveEqsPhases = 0, solveEqsSizeFired = 0;
+  double solveEqsSeconds = 0;
+  std::vector<std::string> solveEqsUnknown; ///< tag names not found
+  /// reportCost: adderCost of the output's cone and of its projection
+  /// without the definitions drop-def would remove (solve::residualCost)
+  bool costReported = false;
+  uint64_t costAfter = 0;
+  solve::Residual residual;
 };
 
 /// The size of the Expr DAG an import reads, if the caller knows it: distinct
@@ -96,11 +124,15 @@ rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e);
 /// \p options: the machine options (Machine::setOption, e.g. "congruence");
 /// \p rootElim (if given): after the size rules, rounds of root elimination
 /// (RootElim.hh), each followed by the size rules again, in one log.
+/// \p solveEqs (if given): then phases of solve-eqs (SolveEqs.hh), each
+/// followed by the size rules, in the same log. \p reportCost: fill
+/// ArenaRun's cost fields.
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
               const LogFiles &log = {}, rw::Policy policy = rw::Policy::Port,
               bool checkGain = false, const rw::SchedTuning &tune = {},
               SizeHint hint = {}, const std::vector<std::string> &options = {},
-              const RootElimOptions *rootElim = nullptr);
+              const RootElimOptions *rootElim = nullptr,
+              const SolveEqsRun *solveEqs = nullptr, bool reportCost = false);
 /// The machine options that mirror \p opts (SeaM's cmp.congruence).
 std::vector<std::string> machineOptions(const SeaMOptions &opts);
 
