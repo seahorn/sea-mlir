@@ -76,8 +76,11 @@ std::optional<uint64_t> z3AigMaxMemory();
 /// \p peakMb, z3's peak allocation in this process (statistic `max
 /// memory`), at or above z3AigMaxMemory() is warning smt.aig-limit-exceeded
 /// (the steps after bit-blasting may have been skipped). The peak bounds
-/// the allocation the guard reads, so a skip always warns; a warning can be
-/// a false alarm (the peak came later, or from earlier queries).
+/// the allocation the guard reads, so a skip on a non-incremental check
+/// always warns; a warning can be a false alarm (the peak came later, or
+/// from earlier queries). Missed: an incremental check that z3 hands back
+/// to its tactic when the incremental solver gives up (z3's
+/// combined_solver.cpp, use_solver1_when_undef); the guard runs there too.
 void z3NoteTacticSatCheck(uint64_t peakMb);
 
 /// Test hook (sea-vc --z3-plant-error): an invalid z3 API call on \p ctx

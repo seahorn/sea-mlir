@@ -9,6 +9,7 @@
 #include "sea/Expr/Smt/Z3Error.h"
 #include "sea/Expr/Smt/Z3ModelImpl.hh"
 #include "sea/Support/Diag.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <optional>
@@ -34,15 +35,19 @@ class z3_solver_impl : public Solver {
 
   /// After a check by the tactic: z3's peak allocation against the limit of
   /// the QF_BV tactic's steps after bit-blasting (z3NoteTacticSatCheck);
-  /// `sat conflicts`: the tactic ended in the SAT engine, as the QF_BV
-  /// tactic does
+  /// a statistic `sat ...` (any: z3 drops a zero count, so `sat
+  /// conflicts` alone misses a check without conflicts): the tactic ended
+  /// in the SAT engine, as the QF_BV tactic does
   void noteTacticCheck() {
+    // a memory-out is its own outcome; z3 is at its memory limit
+    if (m_solver->memout())
+      return;
     z3::stats st = m_solver->stats();
     std::optional<uint64_t> peak;
     bool sat = false;
     for (unsigned i = 0, e = st.size(); i < e; ++i) {
       std::string k = st.key(i);
-      if (k == "sat conflicts")
+      if (llvm::StringRef(k).starts_with("sat "))
         sat = true;
       else if (k == "max memory")
         peak = st.is_uint(i) ? uint64_t(st.uint_value(i))
@@ -199,6 +204,14 @@ public:
         n += st.is_uint(i) ? uint64_t(st.uint_value(i))
                            : uint64_t(st.double_value(i));
     return n;
+  }
+
+  bool has_statistic_prefix(const std::string &prefix) override {
+    z3::stats st = m_solver->stats();
+    for (unsigned i = 0, e = st.size(); i < e; ++i)
+      if (llvm::StringRef(st.key(i)).starts_with(prefix))
+        return true;
+    return false;
   }
 
   std::optional<uint64_t> statistic(const std::string &key) override {

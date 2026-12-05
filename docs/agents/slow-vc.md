@@ -50,9 +50,13 @@ Read the step list for steps that did not happen or did nothing:
   earlier queries of one sea-vc run count). A query over the limit loses
   the steps: their lines are absent. sea-vc prints z3's peak allocation
   as `smt.z3-max-memory-mb:` and warns `smt.aig-limit-exceeded` when a
-  check that ended in z3's SAT engine saw the peak at or above the limit.
-  A skip always warns; the warning can be a false alarm (the peak came
-  after the steps ran, or from an earlier query), so confirm with
+  check whose z3 tactic ran its SAT engine saw the peak at or above the
+  limit. A skip on a non-incremental check always warns. Not noted: a
+  check after the solver went incremental (push, pop, assumptions, or an
+  assertion after a check) that z3 hands back to its tactic when the
+  incremental solver gives up (z3's `combined_solver.cpp`); the guard runs
+  there too. The warning can be a false alarm (the peak came after the
+  steps ran, or from an earlier query), so confirm with
   `--z3-param=verbose=10`: no `(aig` line after `(bit-blast`. The low
   default is deliberate: crossing it is a signal to look at the encoding
   (it exposes a query that grew). To see what the steps do for one job,

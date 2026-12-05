@@ -4024,13 +4024,17 @@ OUTPUT (stdout, `key: value` lines):
                                   statistic `max memory`) and the limit of
                                   its QF_BV tactic's steps after
                                   bit-blasting (--z3-aig-max-memory). When
-                                  a check that z3's tactic ended in its SAT
+                                  a check whose z3 tactic ran its SAT
                                   engine (as the QF_BV tactic does) sees
                                   the peak at or above the limit: warning
                                   smt.aig-limit-exceeded, the steps may
-                                  have been skipped. A skip always warns;
-                                  a warning can be a false alarm (the peak
-                                  came after the steps, or from an earlier
+                                  have been skipped. A skip on a
+                                  non-incremental check always warns (not
+                                  noted: an incremental check that z3
+                                  hands back to its tactic when the
+                                  incremental solver gives up); a warning
+                                  can be a false alarm (the peak came
+                                  after the steps, or from an earlier
                                   query: the guard reads the allocation
                                   after bit-blasting, the peak bounds it).
                                   Check: --z3-param=verbose=10 prints no
@@ -6079,8 +6083,11 @@ int main(int argc, char **argv) {
     }
   }
   if (z3AigMaxMemory.getNumOccurrences()) {
+    // z3 reads a name case-insensitively, `-` as `_`
     if (llvm::any_of(z3Params, [](const std::string &kv) {
-          return StringRef(kv).starts_with("tactic.qfbv.aig.max_memory=");
+          std::string k = StringRef(kv).split('=').first.lower();
+          llvm::replace(k, '-', '_');
+          return k == "tactic.qfbv.aig.max_memory";
         })) {
       sea::diag::error("smt.z3-param",
                        "--z3-aig-max-memory and --z3-param="
@@ -10827,9 +10834,11 @@ int main(int argc, char **argv) {
           rd.engine = "tactic";
           return;
         }
-        rd.engine = s.statistic("conflicts")       ? "smt"
-                    : s.statistic("sat conflicts") ? "sat"
-                                                   : "incremental";
+        // any `sat ` statistic: z3 drops a zero count, so `sat conflicts`
+        // is missing on a check without conflicts
+        rd.engine = s.statistic("conflicts")         ? "smt"
+                    : s.has_statistic_prefix("sat ") ? "sat"
+                                                     : "incremental";
         if (rd.conflicts) {
           uint64_t now = *rd.conflicts;
           rd.conflicts = now >= incConflicts ? now - incConflicts : now;
@@ -11023,8 +11032,9 @@ int main(int argc, char **argv) {
         r.line("solver.z3-logic").value(z3Logic);
       // z3's peak allocation in this process (MB), and the limit of the
       // QF_BV tactic's steps after bit-blasting (warning
-      // smt.aig-limit-exceeded, sea::z3NoteTacticSatCheck)
-      if (backend == Backend::Z3)
+      // smt.aig-limit-exceeded, sea::z3NoteTacticSatCheck); not after a
+      // memory-out (z3 is at its limit, and the outcome says so)
+      if (backend == Backend::Z3 && solver->reason_unknown() != "memout")
         if (std::optional<uint64_t> mb = solver->statistic("max memory")) {
           auto &l = r.line("smt.z3-max-memory-mb").value(*mb);
           if (std::optional<uint64_t> lim = sea::z3AigMaxMemory())

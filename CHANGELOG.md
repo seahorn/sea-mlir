@@ -9,9 +9,9 @@
   less than this (default 300 MB, unchanged on purpose: crossing it points
   at a query that grew). After the check of the verdict, z3's peak
   allocation in the process is the stat line `smt.z3-max-memory-mb: <n>
-  aig-max-memory=<m>`. A z3 check that its tactic ended in the SAT engine
-  with the peak at or above the limit is warning `smt.aig-limit-exceeded`:
-  the steps may have been skipped (confirm with `--z3-param=verbose=10`:
+  aig-max-memory=<m>`. A z3 check whose tactic ran the SAT engine, with
+  the peak at or above the limit, warns `smt.aig-limit-exceeded`: the
+  steps may have been skipped (confirm with `--z3-param=verbose=10`:
   no `(aig` line). The `--check-inb` parts get the option and keep z3.
 - `sea-vc --unroll-check-cuts` with `--check-inb` or `--reach`
   (docs/design/Unroll.md, "Composition with a job"): the cut check asks
