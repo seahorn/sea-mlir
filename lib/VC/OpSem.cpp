@@ -1834,7 +1834,7 @@ Expr SeaOpSem::companionOf(Value mem, OpSemContext &ctx) {
       break;
     }
     Operation *def = v.getDefiningOp();
-    if (def && isa<StoreOp, MemSetOp, MemHavocOp, MemMoveOp>(def)) {
+    if (def && isa<StoreOp, MemSetOp, MemHavocOp, MemMoveOp, BoxSetOp>(def)) {
       chain.push_back(def);
       v = def->getOperand(0);
       continue;
@@ -1866,8 +1866,9 @@ Expr SeaOpSem::companionOf(Value mem, OpSemContext &ctx) {
         ++numCompanionCopies;
       }
     }
-    // memset / memhavoc / an integer store: the companion is kept (a stale
-    // cell fails the guard)
+    // memset / memhavoc / box.set / an integer store: the companion is kept
+    // (a stale cell fails the guard; box.set writes integers only, so its
+    // stride and a symbolic count need no range here)
     companions[op->getResult(0)] = c;
   }
   return c;

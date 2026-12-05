@@ -36,7 +36,8 @@
   refused. sea-run executes it (a data memory's run checked as memset's
   range). The VC lowering expands a constant count into stores
   (`sea-expand-box-set`, up to 2^16 cells as memset, a warning above 1024;
-  also under `--seam` by default); a symbolic count is
+  under `--seam` only with `--seam-box-set=symbolic` or for a set mgen
+  does not take); a symbolic count is
   error `vc.box-set-symbolic` except under `--mem=lambda`, which encodes
   the definition for any count, and `--seam` (the mgen term below).
   `--check-inb` checks a data memory's set as one range. `sea.yield` takes any integer type (printed unless i1).

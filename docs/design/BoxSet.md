@@ -211,6 +211,10 @@ sets mgen takes; the others are expanded (a constant count) or refused
 | data, exact layout, index of at least 64 bits | yes | its run (stride 1) is one A-INB range of n units, n itself at w >= 64 |
 | data, exact layout, index below 64 bits | no | a w-bit length cannot hold a count of 2^w or more cells; the range premise would have to say so |
 | keyed, not shadow (companion form) | no | its ranges need a mirror (memset's companion treatment) |
+
+Stage 2 narrows the "keyed address memories" of the plan to keyed shadow
+memories: a keyed data memory (the companion form) is expanded (a
+constant count) or refused (a symbolic count).
 | shadow, pointer index (pair keys) | no | stage 3 |
 
 `sea-vc --seam-box-set=all` (default) keeps constant counts too;
@@ -256,6 +260,12 @@ the boundary read equation (no firing is covered by a theorem):
 expansion at an 8-bit index past the clamp (stride 4, n = 70 > 2^6; n >=
 300 > 2^8 at stride 1; n = 0).
 
+**Pointer companion.** `--ptr-companion` steps through a kept box.set
+as through a memset: the set writes integers only, so the companion is
+kept, and a cell the set overwrote fails the guard (any stride, any
+count; `test/VC/box-set/ptr-companion.mlir`). sea-lower-fat-pointers
+likewise leaves its companions as for an integer write.
+
 **Export.** `sea-seam-export` refuses a program with a sea.box.set: mgen
 has no schema node yet, and seam-lean no counterpart (stage 4; the rules
 count as modelled only then).
@@ -293,7 +303,7 @@ that is not a shadow memory is expanded in both.
 ## Pass audit
 
 sea.box.set is the first region op that survives the lowering (under
-`--mem=lambda`). Its body holds integer ops only, so the pointer and
+`--mem=lambda`, and under `--seam` for the sets mgen takes). Its body holds integer ops only, so the pointer and
 memory passes need not look inside; what matters is every pass that lists
 memory updates or walks ops. Status of each pass:
 
@@ -327,7 +337,7 @@ memory updates or walks ops. Status of each pass:
 | sea-erase-mem-ssa | standalone | refused |
 | sea-reduce (memory bypass) | standalone | an update |
 | VC form check (`verifyBmcForm`) | | walks for halts / asserts; a body has none |
-| `--split` | | refused with `--mem=lambda` already |
+| `--split` | | refused with `--mem=lambda` already; under `--seam` each part encodes the mgen term (checked: a split on an i1 after a symbolic-count set, both parts exact and unsat) |
 | replay (pointer monitor, chain roots) | | an update like memset |
 
 ## Stages
@@ -358,6 +368,3 @@ count) or refused. Until stage 4, sea-seam-export refuses a set.
   extent of a symbolic count is rarely known: a hit or a count-decided
   skip of a symbolic count needs a numeral count today (a read decided by
   another object, or unaligned, needs none).
-- The pointer companion (`--ptr-companion`) treats an mgen of a
-  pointer-holding memory as a chain root (a fresh companion), not as the
-  integer write it is (memset is stepped through); sound, less precise.
