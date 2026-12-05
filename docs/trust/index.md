@@ -11,7 +11,7 @@ in the end to a better tool.
 
 Each part of the specification gets the techniques that fit it: unit
 tests, fuzzing, equivalence checking, coverage and, for the foundations,
-formal proofs in Lean. Each technique has its own strengths and
+formal proofs in Lean ([Formal developments](formal.md)). Each technique has its own strengths and
 weaknesses. Together they make a tool that is both efficient and
 trusted.
 
@@ -22,6 +22,14 @@ What this means for an answer from `sea-vc`:
 - **A proof holds under the assumptions the run reports.** Each run names
   the assumptions it used and counts how much of the proof depends on
   each.
+- **The foundations are proved in Lean.** The SeaM rewrite rules
+  ([seam-lean](https://github.com/seahorn/seam-lean)), the semantics of
+  the `sea` dialect ([sea-bed](https://github.com/seahorn/sea-bed)) and a
+  checker for rewrite certificates
+  ([sea-arena-lean](https://github.com/seahorn/sea-arena-lean)) are
+  formalized in their own public repositories; [Formal
+  developments](formal.md) says what each covers and how it connects to
+  sea-mlir.
 - **The limits are stated.** This page says which parts are proved, which
   are tested, and [what is not checked](#what-is-not-checked).
 
@@ -113,11 +121,14 @@ check in Lean confirms that each term, and its translation to
 bit-vectors, evaluates to the same value as the interpreter. In addition,
 a reviewer independent of its authors has compared the C++ code of the
 proved rules with the Lean statements. The formalization lives in its own
-repository: [seam-lean](https://github.com/agurfinkel/seam-lean).
+repository: [seam-lean](https://github.com/seahorn/seam-lean).
 
 The semantics of the core of the `sea` dialect itself is formalized in
 Lean as well, in sea-bed, and checked against the interpreter
-([Formal semantics](../reference/semantics.md)).
+([Formal semantics](../reference/semantics.md)). A third development,
+[sea-arena-lean](https://github.com/seahorn/sea-arena-lean), is a
+certified checker for the certificates of a term rewriter. [Formal
+developments](formal.md) describes all three.
 
 ### Gates on every change
 

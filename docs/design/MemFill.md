@@ -138,7 +138,7 @@ n, the destination range is an access (`accessRange`: counted, its
 A-INB condition stated, a static violation reported), cross-object
 decisions are `decideIn`'s with the premises it names (A-SEP), the
 firing premise states the range (`accessRanges`), and a shadow memory
-gets no premise. The model is seam-lean's `rangeFill`
+gets no premise. The model is [seam-lean](https://github.com/seahorn/seam-lean)'s `rangeFill`
 (`SeaM/MemOps/Basic.lean`; its `docs/MemFill.md`): the cell at circular
 distance k from d holds byte k when k < data.length, and keeps its value
 otherwise. Scope, as there: byte memories, full bytes (no holes).

@@ -935,7 +935,7 @@ Constant-expression GEPs take the same path.
 
 ## 8. Lean model (seam-lean)
 
-The operators map to constructors carrying the arguments, with the same
+The model is in [seam-lean](https://github.com/seahorn/seam-lean). The operators map to constructors carrying the arguments, with the same
 pattern as the alignment increment:
 - erasure: interpretation and compilation do not depend on the operator
   (eval of PTR_INDEX_NUSW = eval of PTR_INDEX), as eval_eraseAlign;

@@ -153,7 +153,7 @@ never wraps.
 
 The pointer semantics of SeaM, its translation to bit-vectors, and its
 rewrite rules are formalized in Lean in
-[seam-lean](https://github.com/agurfinkel/seam-lean). `sea-seam-export`
+[seam-lean](https://github.com/seahorn/seam-lean). `sea-seam-export`
 exports the terms and rule firings that production runs build, for the
 conformance checks in seam-lean ([SeaM export](seam-export.md)). The
 formalization is not part of a sea-mlir release.

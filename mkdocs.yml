@@ -78,6 +78,7 @@ plugins:
 nav:
   - Home: index.md
   - Why trust it: trust/index.md
+  - Formal developments: trust/formal.md
   - Get started:
       - Build and install: guide/build.md
       - First proof: guide/getting-started.md

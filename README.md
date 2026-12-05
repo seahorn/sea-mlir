@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>A verification toolkit for low-level code, built for AI agents as well as people.</b><br>
-  Bit-precise programs in a small MLIR dialect · SMT-backed proofs · every counterexample replayed
+  Bit-precise programs in a small MLIR dialect · SMT-backed proofs · every counterexample replayed · foundations proved in Lean
 </p>
 
 <p align="center">
@@ -12,6 +12,7 @@
   <a href="https://github.com/seahorn/sea-mlir/releases/latest"><img src="https://img.shields.io/github/v/release/seahorn/sea-mlir" alt="Latest release"></a>
   <a href="https://github.com/seahorn/sea-mlir/actions/workflows/ci.yml"><img src="https://github.com/seahorn/sea-mlir/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0%20WITH%20LLVM--exception-green" alt="License: Apache-2.0 WITH LLVM-exception"></a>
+  <a href="docs/trust/formal.md"><img src="https://img.shields.io/badge/formal-Lean-8a2be2" alt="Formal developments in Lean"></a>
   <a href="https://github.com/seahorn/sea-mlir-bench"><img src="https://img.shields.io/badge/benchmarks-sea--mlir--bench-lightgrey" alt="Benchmarks"></a>
 </p>
 
@@ -89,7 +90,19 @@ run. With the bound `20` instead of `18` the answer is `result: unsat`.
 
 ## 🦀 Why trust the results
 
-sea-mlir checks itself in several independent ways:
+sea-mlir checks itself in several independent ways. The foundations are
+proved in Lean, in three public repositories
+([overview](docs/trust/formal.md)):
+
+- 📐 **[seam-lean](https://github.com/seahorn/seam-lean):** the SeaM memory
+  rewriter. Its rewrite rules are proved sound, and a conformance check
+  ties the proved rules to the terms the C++ code builds;
+- 📐 **[sea-bed](https://github.com/seahorn/sea-bed):** a formal semantics of
+  the `sea` dialect, checked against the interpreter;
+- 📐 **[sea-arena-lean](https://github.com/seahorn/sea-arena-lean):** a
+  verified checker for the certificates of a term rewriter.
+
+The other checks run on every change or on every answer:
 
 - 🔁 **replay:** every counterexample runs in the interpreter and is checked
   value by value;
@@ -97,9 +110,7 @@ sea-mlir checks itself in several independent ways:
   the solver;
 - ⚖️ **differential runs** against SeaHorn, and benchmark gates with
   expected verdicts and counter bounds;
-- 🧪 **fuzzing:** random programs and mutants against the interpreter;
-- 📐 **Lean:** machine-checked proofs of the foundations of the rewriting
-  rules, and an independent review of how they match the code.
+- 🧪 **fuzzing:** random programs and mutants against the interpreter.
 
 Results are conditional on named assumptions, such as A-SEP (no memory
 cell is accessed through two different objects), and the output reports

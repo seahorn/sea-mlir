@@ -99,7 +99,7 @@ no VC constant starts with `def.` (an error otherwise), and the unique-name
 check runs again after the step. The origins of `--arith-stats` follow the
 query through the step (`SumNamer::image`).
 
-The statements of this section are machine-checked in seam-lean (module
+The statements of this section are machine-checked in [seam-lean](https://github.com/seahorn/seam-lean) (module
 `SeaM/VCDefs`; the proofs are to be published), over a
 one-width model of terms with nested sums, for every plan that meets the
 invariants the step establishes (the parent rule above among them):
