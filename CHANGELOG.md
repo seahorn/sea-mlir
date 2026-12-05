@@ -22,7 +22,8 @@
   New keys `rewrite.solve-eqs` (with `fired=` counting eliminations,
   `steps=` the subst steps, `dropped=` the dropped definitions),
   `rewrite.solve-eqs2`, `rewrite.cost`, and `claim=` on `certify:` (the
-  checker's claim: `equivalence`, or `exists` after drop-def).
+  checker's claim: `equivalence`, `exists` after drop-def, or `none` when
+  the checker printed no claim).
 - `utils/arena-check.py`: batch `subst` (several definitions in one step)
   and drop-def (`w` steps, the claim `output <=> exists hidden . input`).
 - `sea-terms --rewrite-root-elim` runs root elimination to its fixpoint:

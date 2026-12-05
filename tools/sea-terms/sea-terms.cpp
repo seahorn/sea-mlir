@@ -654,8 +654,12 @@ int runCertify(const char *argv0, StringRef which, std::string &checker,
       verdict = line.str();
     else if (line.consume_front("claim: ") ||
              line.consume_front("lean.claim: "))
-      // the checker's claim: the exists-claim names "exists"
-      claim = line.contains("exists") ? "exists" : "equivalence";
+      // the checker's claim: the exists-claim names "exists", the
+      // equivalence "<=>" (Python) or "equivalent" (Lean); else none
+      claim = line.contains("exists") ? "exists"
+              : line.contains("<=>") || line.contains("equivalent")
+                  ? "equivalence"
+                  : "none";
     else if (line.starts_with("error: ") || line.starts_with("lean.error: "))
       errors.push_back(line.str());
   }

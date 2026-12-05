@@ -422,7 +422,8 @@ def read_json_log(f, meta=None):
         elif t == "w":
             s.a, s.b = _int(o, "a", lineno), _int(o, "b", lineno)
             d = o.get("defs", [[o.get("e"), o.get("var")]])
-            if ("defs" in o) == ("e" in o or "var" in o) or not isinstance(d, list):
+            single = ("e" in o) + ("var" in o)
+            if ("defs" in o) == (single > 0) or single == 1 or not isinstance(d, list):
                 raise Reject(
                     "log.format", "line %d: w needs e and var, or defs" % lineno
                 )

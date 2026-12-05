@@ -944,7 +944,7 @@ equal clause count on 73, lower on 16, higher on none; sum ratio se / re
 Decision with this evidence: solve-eqs's T0 / T1 slice can replace root
 elimination's selection (no query worse in adderCost or in our CNF).
 The certificate gate passed on the chain commit (single-hypothesis
-`subst` steps, `e42d303d`: 311 / 311 with both checkers, no Lean
+`subst` steps: 311 / 311 with both checkers, no Lean
 fallback). solve-eqs is now the default of `--rewrite=dag`; root
 elimination stays an option (`--rewrite-root-elim`, its rounds first;
 `--solve-eqs=false` for root elimination alone). On the batch default

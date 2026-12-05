@@ -75,6 +75,12 @@ drop-def over several definitions in one w step ("defs"):
                   rejected (w.occurs)
   mdrop-polarity  and(x = y + 1, not (u = z + 1), y <u z): rejected
                   (w.polarity)
+  mdrop-overlap   root 1 drops x = 0 and u = 1, root 2 drops u = 2:
+                  rejected (q.hidden)
+  mdrop-absent    root 1's defs also name (u = 1, u), which a does not
+                  hold; u is in root 2's input: rejected (q.hidden)
+  drop-nohidden   and(x = 0, p) -> and(true, p), but q names p alone: no
+                  root crosses the w step, no hidden atom, the plain claim
 """
 
 import json
@@ -259,6 +265,30 @@ def scenario(kind, prefix):
         g.drop(c2, b2, e2, x)
         g.write(prefix, [a1, a2], [b1, b2])
         return
+    if kind == "drop-nohidden":
+        d0 = g.app("=", x, g.num(0))
+        g.drop(g.app("and", d0, p), g.app("and", t, p), d0, x)
+        g.write(prefix, [p], [p])
+        return
+    if kind in ("mdrop-overlap", "mdrop-absent"):
+        u = g.atom("u")
+        d0, du1 = g.app("=", x, g.num(0)), g.app("=", u, one)
+        du2 = g.app("=", u, g.num(2))
+        if kind == "mdrop-overlap":
+            a1 = g.app("and", d0, du1, p)
+            b1 = g.app("and", t, t, p)
+        else:
+            a1 = g.app("and", d0, p)
+            b1 = g.app("and", t, p)
+        g.mdrop(a1, b1, [(d0, x), (du1, u)])
+        a2 = g.app("and", du2, q)
+        if kind == "mdrop-overlap":
+            b2 = g.app("and", t, q)
+            g.drop(a2, b2, du2, u)
+        else:
+            b2 = a2
+        g.write(prefix, [a1, a2], [b1, b2])
+        return
     if kind.startswith("mdrop-"):
         u = g.atom("u")
         c = g.app("bvult", y, z)
@@ -414,6 +444,9 @@ SCENARIOS = [
     "mdrop-cross",
     "mdrop-nested",
     "mdrop-polarity",
+    "mdrop-overlap",
+    "mdrop-absent",
+    "drop-nohidden",
 ]
 
 if __name__ == "__main__":

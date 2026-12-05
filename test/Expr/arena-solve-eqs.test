@@ -50,6 +50,10 @@ RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 | FileCheck %s --check-pr
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --out-terms=%t/x.terms | FileCheck %s --check-prefix=NODROP
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --out-smt2=%t/x.smt2 | FileCheck %s --check-prefix=NODROP
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --model=%t/x.model | FileCheck %s --check-prefix=NODROP
+// a Lean certificate keeps auto off (the certificate itself fails without
+// SEA_ARENA_LEAN; the rewrite line comes first)
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --arena-log=%t/nl --certify=lean > %t/nl.out 2>/dev/null || true
+RUN: FileCheck %s --check-prefix=NODROP --input-file=%t/nl.out
 // on with --model, or with a Lean certificate (no w step in Lean yet):
 // usage errors
 RUN: not sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --solve-eqs-drop-defs=on --model=%t/y.model 2>&1 | FileCheck %s --check-prefix=DMOD
@@ -60,6 +64,7 @@ DLEAN: the Lean checker has no w step yet
 RUN: sea-terms %t/in/keepdrop.smt2 --rewrite=dag --solve-eqs-drop-defs=on | FileCheck %s --check-prefix=DKEEP1
 DKEEP1: rewrite.solve-eqs: {{.*}} dropped=1
 RUN: sea-terms %t/in/keepdrop.smt2 --rewrite=dag --solve-eqs-drop-defs=on --solve-eqs-keep=w,a,b | FileCheck %s --check-prefix=DKEEP0
+RUN: sea-terms %t/in/keepdrop.smt2 --rewrite=dag --solve-eqs-drop-defs=on --solve-eqs-project=c 2>&1 | FileCheck %s --check-prefix=DKEEP0
 DKEEP0: rewrite.solve-eqs: {{.*}} dropped=0
 NODROP: rewrite.solve-eqs: {{.*}} dropped=0
 RUN: %arena_certify %t/t01.log --input %t/t01.in.terms --output %t/t01.out.terms --rules %t/t01.rules.json | FileCheck %s --check-prefix=CHK
@@ -203,8 +208,10 @@ USE3: --workload: w1 or w3, not 'w2' [terms.usage]
 (declare-const w (_ BitVec 8))
 (declare-const a (_ BitVec 8))
 (declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
 (assert (= w (bvadd a b)))
 (assert (bvult a b))
+(assert (bvult b c))
 //--- solved.smt2
 (declare-const v (_ BitVec 8))
 (declare-const w (_ BitVec 8))

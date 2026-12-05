@@ -122,6 +122,25 @@ RUN: %{gen} mdrop-nested %t/mn
 RUN: not %{chk} %t/mn.log --input %t/mn.in.terms --output %t/mn.out.terms | FileCheck %s --check-prefix=DOCC
 RUN: %{gen} mdrop-polarity %t/mp
 RUN: not %{chk} %t/mp.log --input %t/mp.in.terms --output %t/mp.out.terms | FileCheck %s --check-prefix=POL
+// overlapping hidden sets of a multi-definition step; a listed
+// definition a does not hold, whose atom is in another root's input
+RUN: %{gen} mdrop-overlap %t/mo
+RUN: not %{chk} %t/mo.log --input %t/mo.in.terms --output %t/mo.out.terms | FileCheck %s --check-prefix=HID
+RUN: %{gen} mdrop-absent %t/ma
+RUN: not %{chk} %t/ma.log --input %t/ma.in.terms --output %t/ma.out.terms | FileCheck %s --check-prefix=HID
+// a w step no root crosses: no hidden atom, the plain claim
+RUN: %{gen} drop-nohidden %t/nh
+RUN: %{chk} %t/nh.log --input %t/nh.in.terms --output %t/nh.out.terms | FileCheck %s --check-prefix=NOHID
+NOHID-NOT: hidden:
+NOHID: claim: input <=> output
+NOHID-NOT: hidden:
+NOHID: verdict: ok
+
+// a w step with e but no var: a format error
+RUN: %{gen} drop-ok %t/fmt
+RUN: sed -i 's/,"var":[0-9]*//' %t/fmt.log
+RUN: not %{chk} %t/fmt.log --input %t/fmt.in.terms --output %t/fmt.out.terms | FileCheck %s --check-prefix=FMT
+FMT: error: [log.format] {{.*}}w needs e and var, or defs
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
