@@ -1896,6 +1896,11 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
   if (auto mf = dyn_cast<MemFillOp>(op)) {
     // cell k at addr + k cells (the verifier: the data's cells are the
     // memory's, and they fit the index space)
+    if (mf.getNumCells() > options.maxMemOpCells) {
+      error = "fill of " + std::to_string(mf.getNumCells()) +
+              " cells exceeds the interpreter limit";
+      return failure();
+    }
     for (auto [k, cell] : llvm::enumerate(mf.getData().getValues<APInt>())) {
       FailureOr<APInt> at = cellKey(buf, mf.getAddr(), k * buf.units, error);
       if (failed(at))
