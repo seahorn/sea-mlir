@@ -1,0 +1,78 @@
+// utils/arena-check.py on the solve-eqs extensions (docs/design/SolveEqs.md,
+// "Checker extensions"): batch subst (adv [k_1..k_m] in witness order, the
+// hypotheses read from b) and drop-def (w steps in the final phase, the
+// hidden atoms checked at q). One rejection per check; the fixtures are
+// hand-written logs of Inputs/arena-check-solveeqs.py.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+DEFINE: %{gen} = %python %S/Inputs/arena-check-solveeqs.py
+
+RUN: %{gen} batch-ok %t/batch-ok
+RUN: %{chk} %t/batch-ok.log --input %t/batch-ok.in.terms --output %t/batch-ok.out.terms | FileCheck %s --check-prefix=BOK
+BOK: rule.subst: 1
+BOK: claim: input <=> output
+BOK: verdict: ok
+
+// the definition of x2 needs H_1 (x1 = 5), which the witness puts after it
+RUN: %{gen} batch-order %t/bo
+RUN: not %{chk} %t/bo.log --input %t/bo.in.terms --output %t/bo.out.terms | FileCheck %s --check-prefix=BORDER
+BORDER: error: [e.subst] {{.*}} definition 1 (witness 0) under H_<0
+
+// a definition compared under its own hypothesis is unsound: rejected
+RUN: %{gen} batch-own %t/bw
+RUN: not %{chk} %t/bw.log --input %t/bw.in.terms --output %t/bw.out.terms | FileCheck %s --check-prefix=BOWN
+BOWN: error: [e.subst] {{.*}} definition 0 (witness 1) under H_<1
+
+RUN: %{gen} batch-dup %t/bd
+RUN: not %{chk} %t/bd.log --input %t/bd.in.terms --output %t/bd.out.terms | FileCheck %s --check-prefix=BDUP
+BDUP: error: [e.subst] {{.*}} not distinct conjunct indices
+
+RUN: %{gen} drop-ok %t/dk
+RUN: %{chk} %t/dk.log --input %t/dk.in.terms --output %t/dk.out.terms | FileCheck %s --check-prefix=DOK
+DOK: hidden: x:bv8
+DOK: claim: output <=> exists hidden . input
+DOK: verdict: ok
+
+RUN: %{gen} drop-chain %t/dc
+RUN: %{chk} %t/dc.log --input %t/dc.in.terms --output %t/dc.out.terms | FileCheck %s --check-prefix=DCH
+DCH: hidden: x1:bv8 x2:bv8
+DCH: verdict: ok
+
+RUN: %{gen} drop-shape %t/ds
+RUN: not %{chk} %t/ds.log --input %t/ds.in.terms --output %t/ds.out.terms | FileCheck %s --check-prefix=DSH
+DSH: error: [w.shape]
+RUN: %{gen} drop-def %t/dd
+RUN: not %{chk} %t/dd.log --input %t/dd.in.terms --output %t/dd.out.terms | FileCheck %s --check-prefix=DDEF
+DDEF: error: [w.def]
+RUN: %{gen} drop-occurs %t/do
+RUN: not %{chk} %t/do.log --input %t/do.in.terms --output %t/do.out.terms | FileCheck %s --check-prefix=DOCC
+DOCC: error: [w.occurs]
+RUN: %{gen} drop-in-t %t/dt
+RUN: not %{chk} %t/dt.log --input %t/dt.in.terms --output %t/dt.out.terms | FileCheck %s --check-prefix=DOCC
+// another atom node of the same symbol is an occurrence
+RUN: %{gen} drop-symbol %t/dy
+RUN: not %{chk} %t/dy.log --input %t/dy.in.terms --output %t/dy.out.terms | FileCheck %s --check-prefix=DOCC
+RUN: %{gen} drop-used %t/du
+RUN: not %{chk} %t/du.log --input %t/du.in.terms --output %t/du.out.terms | FileCheck %s --check-prefix=DUSED
+DUSED: error: [w.used]
+RUN: %{gen} drop-fork %t/df
+RUN: not %{chk} %t/df.log --input %t/df.in.terms --output %t/df.out.terms | FileCheck %s --check-prefix=DFORK
+DFORK: error: [w.shape] {{.*}} a second w step
+RUN: %{gen} drop-phase %t/dp
+RUN: not %{chk} %t/dp.log --input %t/dp.in.terms --output %t/dp.out.terms | FileCheck %s --check-prefix=DPH
+DPH: error: [w.phase]
+
+// in_1 = and(x = 0, p), in_2 = and(x = 1, p): the outputs p, p are sat,
+// the input is not; x is hidden in both roots
+RUN: %{gen} drop-roots %t/dr
+RUN: not %{chk} %t/dr.log --input %t/dr.in.terms --output %t/dr.out.terms | FileCheck %s --check-prefix=HID
+HID: error: [q.hidden]
+RUN: %{gen} drop-other %t/dto
+RUN: not %{chk} %t/dto.log --input %t/dto.in.terms --output %t/dto.out.terms | FileCheck %s --check-prefix=HID
+RUN: %{gen} drop-output %t/dou
+RUN: not %{chk} %t/dou.log --input %t/dou.in.terms --output %t/dou.out.terms | FileCheck %s --check-prefix=HID
+RUN: %{gen} drop-premise %t/dpr
+RUN: not %{chk} %t/dpr.log --input %t/dpr.in.terms --output %t/dpr.out.terms | FileCheck %s --check-prefix=HID
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

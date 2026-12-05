@@ -83,7 +83,10 @@ label is otherwise untrusted; every class is a sound check on its own):
          conjunct a_k is b_k's class; its pair (p, q) (= p q, iff p q),
          (l, false) (not l) or (a_k, true); every other a_i, b_i is equal
          under it: one class or constant, the pair either way, or one head
-         and sort over such arguments (a_k false: both sides false)
+         and sort over such arguments (a_k false: both sides false).
+         adv [k_1..k_m], m >= 2 (batch, in witness order): the pairs H_j
+         are read from b_kj; a_kj equals b_kj under H_1..H_(j-1), every
+         other a_i equals b_i under all of them (docs/design/SolveEqs.md)
   cmp    a and b are not / and / or of comparisons (orders, =, distinct) of
          numerals with views of one base term t: t, t + k, extract of
          either; decided over every value of t by a bit-serial automaton
@@ -104,6 +107,17 @@ premise of the rule file over nodes; a replayed step must list exactly the
 premises its program used ("assume" / "oblige": [[name, node..]]), and q
 must list every premise the steps used (q.premise otherwise); the claim
 then holds under them.
+
+DROPS (w steps, docs/design/SolveEqs.md, "drop-def"; the final phase:
+only d, w, x and q after the first w): {"t":"w","a":A,"b":B,"adv":[k],
+"var":X} removes the definition a_k (X = t or t = X, iff alike) from the
+root a, b = a without a_k (n >= 2), when X (by symbol: name and sort)
+occurs neither in t nor in another conjunct and a has no users; a weak
+edge class(a) -> class(b), at most one out of a class. At q each root's
+input reaches its output by classes and weak edges; its hidden atoms are
+the edges' X. They must be pairwise disjoint between roots and absent
+from the other roots' inputs, the output and q's premises (q.hidden).
+The claim is then output <=> exists hidden . input.
 
 RULE PROGRAMS (--rules <file>: the rule file, its hash must be the log
 header's "rules"): an e step with a rule id ("rid") is replayed as an
@@ -134,7 +148,9 @@ OUTPUT (stdout, `key: value` lines):
   unchecked: <n> [<label>=<n> ...]  e steps trusted by --allow-unchecked
   binding: terms                    (bound runs)
   bound: input=<file> output=<file> | no
+  hidden: <name>:<sort> ...         (w steps) the projected atoms
   claim: input <=> output [under the premises]   (bound runs)
+  claim: output <=> exists hidden . input [under the premises]   (w steps)
   verdict: ok | partial | rejected  partial: unbound, unchecked steps, or
                                     unproved rules (--require-proved)
   error: [<kind>] line <n> <step>: <what differed>     (rejected)
@@ -144,7 +160,7 @@ Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   e.ac e.lin e.slice e.bool e.subst e.cmp e.program e.rule-id e.cycle rules.hash rules.format
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out
-  q.cycle
+  q.cycle w.shape w.def w.occurs w.used w.phase q.hidden
   terms.format log.input-hash internal.
 
 ARRAYS: select, store, const-array and every other foreign operator are
@@ -216,6 +232,7 @@ class Step:
         "ints",
         "premises",
         "src",
+        "var",
     )
 
     def __init__(self, kind, line):
@@ -225,7 +242,7 @@ class Step:
             setattr(self, s, None)
 
     def name(self):
-        return "%s %s" % (self.kind, self.id if self.kind != "q" else "")
+        return "%s %s" % (self.kind, self.id if self.kind not in "qw" else "")
 
 
 def _int(o, key, lineno):
@@ -399,6 +416,11 @@ def read_json_log(f, meta=None):
             s.id = _int(o, "id", lineno)
             if "into" in o:
                 s.into = _int(o, "into", lineno)
+        elif t == "w":
+            s.a, s.b, s.var = (_int(o, k, lineno) for k in ("a", "b", "var"))
+            s.adv = _ids(o, "adv", lineno)
+            if len(s.adv) != 1:
+                raise Reject("log.format", "line %d: w adv is not [k]" % lineno)
         elif t == "q":
             s.ins, s.outs = _ids(o, "in", lineno), _ids(o, "out", lineno)
             s.premises = _premises(o, lineno)
@@ -624,6 +646,10 @@ class Checker:
         self.unchecked = {}
         self.query = None  # the q step
         self.step = None
+        # drop-def: the w steps' weak edges (a, b, var); after the first w
+        # step only d, w and x steps may follow
+        self.weak = []
+        self.hidden = None  # the union of the roots' hidden atoms, at q
         self.rules = rules  # the rule file's rules (by id), or None
         self.programs = programs  # run rule programs in check mode
         self.premise_defs = []  # the rule file's premises
@@ -897,7 +923,55 @@ class Checker:
             if (known(args[0]) and w is None) or t is None or (w is not None and t < w):
                 bad("needs an argument width at most the result width")
 
+    def phase(self):
+        if self.weak:
+            self.fail("w.phase", "a step after a w step (drops are the final phase)")
+
+    def symbols(self, roots, args_of, stop=None):
+        """The atom symbols (head) in the cones of roots, not below stop."""
+        out, seen, stack = set(), set(), list(roots)
+        while stack:
+            m = stack.pop()
+            if m in seen or m == stop:
+                continue
+            seen.add(m)
+            if self.op[m] == "atom":
+                out.add(self.head(m))
+            stack.extend(args_of(m))
+        return out
+
+    def do_w(self, s):
+        a, b, k, x = s.a, s.b, s.adv[0], s.var
+        for n, role in ((a, "a"), (b, "b"), (x, "var")):
+            self.live(n, "w.shape", role)
+        xs, ys = self.cur[a], self.cur[b]
+        if (
+            self.op[a] != "and"
+            or self.op[b] != "and"
+            or len(xs) < 2
+            or not 0 <= k < len(xs)
+            or ys != xs[:k] + xs[k + 1 :]
+        ):
+            self.fail("w.shape", "b is not a without conjunct %d (n >= 2)" % k)
+        if any(self.find(e[0]) == self.find(a) for e in self.weak):
+            self.fail("w.shape", "a second w step out of the class of node %d" % a)
+        d = xs[k]
+        if (
+            self.op[x] != "atom"
+            or self.op[d] not in ("=", "iff")
+            or x not in self.cur[d]
+        ):
+            self.fail("w.def", "conjunct %d is not = / iff with the atom %d" % (k, x))
+        t = self.cur[d][1] if self.cur[d][0] == x else self.cur[d][0]
+        sym, cur = self.head(x), lambda m: self.cur[m]
+        if sym in self.symbols([t], cur) or sym in self.symbols(ys, cur):
+            self.fail("w.occurs", "%s occurs in its term or another conjunct" % (sym,))
+        if self.users[a]:
+            self.fail("w.used", "node %d has users" % a)
+        self.weak.append((a, b, x))
+
     def do_e(self, s):
+        self.phase()
         self.live(s.a, "e.dead", "a")
         self.live(s.b, "e.dead", "b")
         if s.id in self.facts:
@@ -996,6 +1070,7 @@ class Checker:
         self.n_prog["builtin" if rdef["kind"] == "builtin" else "program"] += 1
 
     def do_f(self, s):
+        self.phase()
         if s.id in self.facts:
             self.fail(
                 "f.fact",
@@ -1101,13 +1176,34 @@ class Checker:
                 self.fail("q.shape", "input root %d is not defined" % n)
         for n in s.outs:
             self.live(n, "q.dead", "output root")
+        hid = []  # per root: its hidden atoms (heads), along the weak edges
+        weak = {self.find(a): (b, x) for a, b, x in self.weak}
         for i, (a, b) in enumerate(zip(s.ins, s.outs)):
-            if self.find(a) != self.find(b):
+            c, xs, seen = self.find(a), set(), set()
+            while c != self.find(b) and c in weak and c not in seen:
+                seen.add(c)
+                nb, x = weak[c]
+                xs.add(self.head(x))
+                c = self.find(nb)
+            if c != self.find(b):
                 self.fail(
                     "q.class",
                     "root %d: input %d and output %d are "
                     "not equal by the log" % (i, a, b),
                 )
+            hid.append(xs)
+        if self.weak:
+            darg, cur = (lambda m: self.dargs[m]), (lambda m: self.cur[m])
+            for i, xs in enumerate(hid):
+                for j, r in enumerate(s.ins):
+                    if j != i and xs & (hid[j] | self.symbols([r], darg)):
+                        self.fail(
+                            "q.hidden", "a hidden atom of root %d in root %d" % (i, j)
+                        )
+            self.hidden = set().union(*hid)
+            pnodes = [m for _, _, ns in s.premises for m in ns if m in self.op]
+            if self.hidden & (self.symbols(s.outs, cur) | self.symbols(pnodes, darg)):
+                self.fail("q.hidden", "a hidden atom in the output or a premise")
         missing = self.premises - s.premises
         if missing:
             self.fail(
@@ -2412,30 +2508,48 @@ def check_subst(chk, s, param):
     xs, ys = chk.cur[a], chk.cur[b]
     if len(xs) != len(ys):
         return ["a has %d conjuncts, b has %d" % (len(xs), len(ys))]
+    if s.adv and len(s.adv) >= 2:
+        return check_subst_batch(chk, s, xs, ys)
     if not s.adv or len(s.adv) != 1 or not 0 <= s.adv[0] < len(xs):
         return ["the witness (adv) is not one conjunct index k < %d" % len(xs)]
     k = s.adv[0]
     d = xs[k]
     if chk.find(d) != chk.find(ys[k]):
         return ["conjunct %d: %s and %s are not one class" % (k, d, ys[k])]
+    eqh, hyps = subst_eqh(chk)
+    hyps.add(subst_pair(chk, d))
+    for i, (x, y) in enumerate(zip(xs, ys)):
+        why = i != k and eqh(x, y)
+        if why:
+            return ["conjunct %d: %s" % (i, why)]
+    return None
 
-    def key(n):
-        c = class_const(chk, n)
-        return ("k",) + c if c is not None else ("c", chk.find(n))
 
+def subst_key(chk, n):
+    c = class_const(chk, n)
+    return ("k",) + c if c is not None else ("c", chk.find(n))
+
+
+def subst_pair(chk, d):
+    """The hypothesis pair of a conjunct d: (p, q) of `= p q` or `iff p q`,
+    (l, false) of `not l`, else (d, true); by keys."""
     if chk.op[d] in ("=", "iff"):
-        hyp = frozenset(key(x) for x in chk.cur[d])
-    elif chk.op[d] == "not":
-        hyp = frozenset((key(chk.cur[d][0]), ("k", "bool", False)))
-    else:
-        hyp = frozenset((key(d), ("k", "bool", True)))
-    done = set()
+        return frozenset(subst_key(chk, x) for x in chk.cur[d])
+    if chk.op[d] == "not":
+        return frozenset((subst_key(chk, chk.cur[d][0]), ("k", "bool", False)))
+    return frozenset((subst_key(chk, d), ("k", "bool", True)))
+
+
+def subst_eqh(chk):
+    """eqh and its hypothesis set (the caller adds pairs, never removes):
+    x and y are one class or constant, a hypothesis pair either way, or one
+    head and sort over eqh arguments. Successes are memoized, which stays
+    valid while the set only grows."""
+    hyps, done = set(), set()
 
     def eqh(x, y):
-        if (x, y) in done:
-            return None
-        kx, ky = key(x), key(y)
-        if kx == ky or frozenset((kx, ky)) == hyp:
+        kx, ky = subst_key(chk, x), subst_key(chk, y)
+        if (x, y) in done or kx == ky or frozenset((kx, ky)) in hyps:
             return None
         ax, ay = chk.cur[x], chk.cur[y]
         if chk.head(x) != chk.head(y) or sorts_differ(chk, x, y) or len(ax) != len(ay):
@@ -2444,7 +2558,7 @@ def check_subst(chk, s, param):
                 % (
                     chk.describe(x),
                     chk.describe(y),
-                    sorted(hyp, key=str),
+                    sorted(map(sorted, hyps), key=str),
                 )
             )
         for u, v in zip(ax, ay):
@@ -2454,8 +2568,27 @@ def check_subst(chk, s, param):
         done.add((x, y))
         return None
 
+    return eqh, hyps
+
+
+def check_subst_batch(chk, s, xs, ys):
+    """adv [k_1..k_m], m >= 2, in witness order. H_j: the pair of b_kj (as
+    the single class reads a conjunct). Each a_kj equals b_kj under H_<j
+    (in increasing j), then every other a_i equals b_i under all of H.
+    Successes only are memoized: H only grows along that order. Sound: if
+    all H_j hold, a = b by congruence; else for the least false H_j, a_kj
+    = b_kj (it used H_<j only) is false, so a and b are both false."""
+    ks = list(s.adv)
+    if len(set(ks)) != len(ks) or not all(0 <= k < len(xs) for k in ks):
+        return ["the witness (adv) is not distinct conjunct indices < %d" % len(xs)]
+    eqh, hyps = subst_eqh(chk)
+    for j, k in enumerate(ks):
+        why = eqh(xs[k], ys[k])
+        if why:
+            return ["definition %d (witness %d) under H_<%d: %s" % (k, j, j, why)]
+        hyps.add(subst_pair(chk, ys[k]))
     for i, (x, y) in enumerate(zip(xs, ys)):
-        why = i != k and eqh(x, y)
+        why = i not in ks and eqh(x, y)
         if why:
             return ["conjunct %d: %s" % (i, why)]
     return None
@@ -3104,7 +3237,12 @@ def main(argv=None):
     if bound:
         print("binding: terms")
         print("bound: input=%s output=%s" % bound)
-        print("claim: input <=> output%s" % (" under the premises" if prem else ""))
+        under = " under the premises" if prem else ""
+        if chk.hidden is None:
+            print("claim: input <=> output%s" % under)
+        else:
+            print("hidden: %s" % " ".join(sorted("%s:%s" % h[1:] for h in chk.hidden)))
+            print("claim: output <=> exists hidden . input%s" % under)
     else:
         print("bound: no")
     print("verdict: %s" % ("ok" if bound and not nun and not unproved else "partial"))

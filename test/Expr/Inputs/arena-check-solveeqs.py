@@ -232,7 +232,7 @@ def scenario(kind, prefix):
     else:
         b = g.app("and", c)
     if kind == "drop-def":
-        g.drop(a, b, 1, x)
+        g.drop(a, g.app("and", d), 1, x)
         g.write(prefix, [a], [b])
         return
     if kind == "drop-used":
