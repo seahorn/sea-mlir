@@ -46,6 +46,14 @@ bases of widths 1..64, made by `sea.addr.from_int` (its abstract form keys
 an object id, the interpreter's own); no folder (a key is no integer
 constant), so it is excluded from the fold check, and the VC encodes it
 over the base's ADDR (no Expr case).
+`sea.box.set` (docs/design/BoxSet.md), a memory update with a body, is
+checked by its reads: at index widths 1..8, every stride 2^a (a <= w), on
+exact (stride 1) and keyed memories, counts around the clamp 2^(w-a) and
+2^64 - 1, a body `trunc(t * K + C)`; each read of the result is compared
+with z3's value of the definition (the read equation over the initial
+cell) for sea-run, for sea-run after sea-expand-box-set (with --sea-opt),
+and for sea-vc --mem=lambda (with --sea-vc: one program asserting every
+read equals the reference, which must be unsat).
 Control ops compute no value and are not checked here: sea.br,
 sea.cond_br, sea.box.all, and sea.loop with sea.loop.next / sea.loop.exit
 (docs/design/PureLoops.md), whose oracle is the differential test against
@@ -1176,6 +1184,170 @@ def check_load_folds(args, tmp, rng, nrandom):
     return len(cases) + len(keep_lines), bad
 
 
+def box_set_def(w, a, p, n, k_mul, c_add, base, j):
+    """The SMT-LIB term of the read at j of a sea.box.set (the definition,
+    docs/design/BoxSet.md) over an initial cell `base` (i8), body
+    trunc(t * K + C)."""
+    k = f"(bvsub {bv(j, w)} {bv(p, w)})"
+    idx = f"(bvlshr {k} {bv(a, w)})"
+    idx64 = idx if w == 64 else f"((_ zero_extend {64 - w}) {idx})"
+    aligned = "true" if a == 0 else f"(= ((_ extract {a - 1} 0) {k}) {bv(0, a)})"
+    f = f"((_ extract 7 0) (bvadd (bvmul {idx64} {bv(k_mul, 64)}) {bv(c_add, 64)}))"
+    return f"(ite (and {aligned} (bvult {idx64} {bv(n, 64)})) {f} {bv(base, 8)})"
+
+
+def check_box_set(args, tmp, rng):
+    """sea.box.set reads vs z3's definition; returns (results, mismatches,
+    implementations)."""
+    sets = []  # (w, a, layout, p, n, K, C, base, [j...])
+    for w in range(1, 9):
+        for a in range(0, w + 1):
+            cap = 1 << (w - a)
+            for layout in ["", ", keyed"] if a == 0 else [", keyed"]:
+                counts = {
+                    0,
+                    1,
+                    cap - 1,
+                    cap,
+                    cap + 1,
+                    (1 << 64) - 1,
+                    rng.randrange(0, (1 << w) + 3),
+                }
+                for n in sorted(counts):
+                    p = rng.getrandbits(w)
+                    js = (
+                        list(range(1 << w))
+                        if w <= 4
+                        else sorted(
+                            {p, (p + (1 << a)) % (1 << w), (p - 1) % (1 << w)}
+                            | {rng.getrandbits(w) for _ in range(5)}
+                        )
+                    )
+                    sets.append(
+                        (
+                            w,
+                            a,
+                            layout,
+                            p,
+                            n,
+                            rng.getrandbits(64),
+                            rng.getrandbits(64),
+                            rng.getrandbits(8),
+                            js,
+                        )
+                    )
+    refs = []
+    for w, a, _layout, p, n, k_mul, c_add, base, js in sets:
+        for j in js:
+            refs.append(box_set_def(w, a, p, n, k_mul, c_add, base, j))
+    out = z3_run(args, tmp, "boxset.smt2", "".join(f"(simplify {t})\n" for t in refs))
+    expected = [parse_z3(t) for t in out]
+    path = os.path.join(tmp, "boxset.mlir")
+    read_lines = []
+    eq_names = []
+    with open(path, "w") as f:
+        f.write("sea.program @boxset {\n")
+        line = 2
+
+        def emit(text):
+            nonlocal line
+            f.write(f"  {text}\n")
+            line += 1
+
+        r = 0
+        for i, (w, a, layout, p, n, k_mul, c_add, base, js) in enumerate(sets):
+            mt = f"!sea.mem<!sea.addr<{w}>, i8{layout}>"
+            emit(f"%b{i} = sea.const {base} : i8")
+            emit(f"%m{i} = sea.mem.const %b{i} : {mt}")
+            emit(f"%pa{i} = sea.const {p} : i{w}")
+            emit(f"%p{i} = sea.addr.from_int %pa{i} : i{w} to !sea.addr<{w}>")
+            emit(f"%n{i} = sea.const {n} : i64")
+            emit(f"%k{i} = sea.const {k_mul} : i64")
+            emit(f"%c{i} = sea.const {c_add} : i64")
+            stride = f" stride {1 << a}" if a else ""
+            emit(f"%s{i} = sea.box.set %m{i}[%p{i}] (%t{i}) = 0 to %n{i}{stride} {{")
+            emit(f"  %x{i} = sea.mul %t{i}, %k{i} : i64")
+            emit(f"  %y{i} = sea.add %x{i}, %c{i} : i64")
+            emit(f"  %v{i} = sea.trunc %y{i} : i64 to i8")
+            emit(f"  sea.yield %v{i} : i8")
+            emit(f"}} inplace : {mt}")
+            for j in js:
+                emit(f"%ja{r} = sea.const {j} : i{w}")
+                emit(f"%j{r} = sea.addr.from_int %ja{r} : i{w} to !sea.addr<{w}>")
+                emit(f"%r{r} = sea.load %s{i}[%j{r}] : {mt} -> i8")
+                read_lines.append(line - 1)
+                emit(f"%e{r} = sea.const {expected[r]} : i8")
+                emit(f"%q{r} = sea.icmp eq, %r{r}, %e{r} : i8")
+                eq_names.append(f"%q{r}")
+                r += 1
+        acc = eq_names[0]
+        for idx, q in enumerate(eq_names[1:]):
+            emit(f"%all{idx} = sea.and {acc}, {q} : i1")
+            acc = f"%all{idx}"
+        emit(f"sea.assert {acc}")
+        f.write("  sea.halt\n}\n")
+
+    def traced(what, prog):
+        run = subprocess.run(
+            [args.sea_run, prog, "--trace", "--max-steps=100000000"],
+            capture_output=True,
+            text=True,
+        )
+        if run.returncode != 0 and "status: halted" not in run.stdout:
+            sys.exit(f"{what} (box.set) failed:\n{run.stdout[-2000:]}{run.stderr}")
+        at = {}
+        for t in run.stdout.splitlines():
+            m = re.match(r'value: \S+ loc\("[^"]*":(\d+):\d+\) .* = (\d+)$', t)
+            if m:
+                at[int(m.group(1))] = int(m.group(2))
+        return [at.get(l) for l in read_lines]
+
+    got = {"sea-run": traced("sea-run", path)}
+    if args.sea_opt:
+        xp = os.path.join(tmp, "boxset-x.mlir")
+        opt = subprocess.run(
+            [
+                args.sea_opt,
+                path,
+                "--sea-expand-box-set",
+                "-o",
+                xp,
+                "--mlir-print-debuginfo",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if opt.returncode != 0:
+            sys.exit(f"sea-opt --sea-expand-box-set failed:\n{opt.stderr}")
+        got["expanded"] = traced("sea-run (expanded box.set)", xp)
+    bad = total = 0
+    for name, vals in got.items():
+        for idx, (g, e) in enumerate(zip(vals, expected)):
+            total += 1
+            if g != e:
+                bad += 1
+                if bad <= 20:
+                    print(
+                        f"MISMATCH box.set {name}: read {idx} ({refs[idx]}): "
+                        f"z3={e} {name}={g}"
+                    )
+    if args.sea_vc:
+        vc = subprocess.run(
+            [args.sea_vc, path, "--lower", "--mem=lambda"],
+            capture_output=True,
+            text=True,
+        )
+        total += 1
+        if "result: unsat" not in vc.stdout:
+            bad += 1
+            print(
+                f"MISMATCH box.set sea-vc --mem=lambda: not unsat\n"
+                f"{vc.stdout[-2000:]}{vc.stderr[-2000:]}"
+            )
+        got["lambda"] = None
+    return total, bad, list(got)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sea-run", default="sea-run")
@@ -1192,6 +1364,7 @@ def main():
         help="also check Expr -> Bitwuzla (needs --sea-expr-eval built with Bitwuzla)",
     )
     ap.add_argument("--sea-opt", help="also check sea-run after sea-expand-intrinsics")
+    ap.add_argument("--sea-vc", help="also check sea.box.set under sea-vc --mem=lambda")
     ap.add_argument(
         "--fold",
         action="store_true",
@@ -1203,7 +1376,7 @@ def main():
     )
     args = ap.parse_args()
     # Tools run from a temporary directory: make relative paths absolute.
-    for attr in ("sea_run", "sea_expr_eval", "sea_opt", "z3"):
+    for attr in ("sea_run", "sea_expr_eval", "sea_opt", "sea_vc", "z3"):
         v = getattr(args, attr)
         if v and os.sep in v:
             setattr(args, attr, os.path.abspath(v))
@@ -1212,6 +1385,7 @@ def main():
     cases = build_cases(rng, args.random)
     more = None
     loads = None
+    boxset = None
 
     with tempfile.TemporaryDirectory() as tmp:
         smt = os.path.join(tmp, "q.smt2")
@@ -1281,6 +1455,8 @@ def main():
                 more = check_more_folds(args, tmp, rng, args.random)
                 loads = check_load_folds(args, tmp, rng, args.random)
 
+        boxset = check_box_set(args, tmp, rng)
+
         if args.sea_expr_eval:
             terms = os.path.join(tmp, "terms.txt")
             solvers = (
@@ -1343,6 +1519,11 @@ def main():
             f"checked {loads[0]} load folds (constant memories), {loads[1]} mismatches"
         )
         bad += loads[1]
+    print(
+        f"checked {boxset[0]} box.set reads ({', '.join(boxset[2])}), "
+        f"{boxset[1]} mismatches"
+    )
+    bad += boxset[1]
     sys.exit(1 if bad else 0)
 
 

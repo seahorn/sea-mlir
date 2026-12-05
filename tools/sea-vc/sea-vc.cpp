@@ -6965,7 +6965,7 @@ int main(int argc, char **argv) {
     Operation *first = nullptr;
     program.walk([&](Operation *op) {
       if (isa<sea::StoreOp, sea::MemSetOp, sea::MemMoveOp, sea::MemHavocOp,
-              sea::MemFillOp, sea::ResetModifiedOp>(op) &&
+              sea::MemFillOp, sea::BoxSetOp, sea::ResetModifiedOp>(op) &&
           !op->hasAttr("inplace")) {
         ++notInplace;
         if (!first)
@@ -7114,6 +7114,7 @@ int main(int argc, char **argv) {
     jo.lower.boxAllExpand = boxAllExpandOpt;
     jo.lower.widenPerClass = widenMemoryPerClass;
     jo.lower.expandByteFills = !seam;
+    jo.lower.keepBoxSet = lambdaMem;
     // the pointer mode of the input (the parts are lowered programs)
     {
       bool intToPtr = false;
@@ -7288,7 +7289,7 @@ int main(int argc, char **argv) {
                         placeSlotsOpt, placeRedzoneOpt},
         rangeFoldOpt, expandMemMoveOpt, ptrCompanion != CompanionMode::Off,
         boxAllExpandOpt, widenMemoryPerClass, /*expandByteFills=*/!seam,
-        ptrMetaAddrOpt, ptrMetaRootOpt);
+        ptrMetaAddrOpt, ptrMetaRootOpt, /*keepBoxSet=*/lambdaMem);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))

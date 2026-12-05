@@ -11,6 +11,7 @@
 // object,
 //     load / store of k units at p             assert deref(p, k)
 //     memset / memhavoc of n units at p        assert deref(p, n)
+//     box.set of n cells at p (stride 1, data) assert deref(p, n)
 //     memmove of n units from s to d           assert deref(d, n)
 //                                              assert deref(s, n)
 // with deref = sea.ptr.dereferenceable: p is not null, off <=u size and
@@ -328,7 +329,7 @@ void CheckInbPass::runOnOperation() {
           check(op, mv.getSrcAddr(), l, c, false);
         continue;
       }
-      if (isa<LoadOp, StoreOp, MemSetOp, MemFillOp, MemHavocOp>(op) &&
+      if (isa<LoadOp, StoreOp, MemSetOp, MemFillOp, MemHavocOp, BoxSetOp>(op) &&
           skip(op, op->getOperand(0), op->getOperand(1)))
         continue;
       if (auto ld = dyn_cast<LoadOp>(op)) {
@@ -349,6 +350,25 @@ void CheckInbPass::runOnOperation() {
       } else if (auto mh = dyn_cast<MemHavocOp>(op)) {
         auto [l, c] = lenOf(mh.getLen());
         check(op, mh.getAddr(), l, c, memhavocNullNoop);
+      } else if (auto bs = dyn_cast<BoxSetOp>(op)) {
+        // a data memory's run as memset's range (docs/design/BoxSet.md):
+        // n cells of one unit from addr, nothing when n = 0. v1: stride 1
+        // and 64-bit pointers (the count is an i64); a strided run (keyed
+        // data memories) needs the convex extent, not built yet
+        auto pt = dyn_cast<PtrType>(bs.getAddr().getType());
+        MemType mt = bs.getMem().getType();
+        if (bs.getStride() != 1 || mt.getCellUnits() != 1 || !pt ||
+            pt.getWidth() != 64) {
+          diag::error("check-inb.unsupported",
+                      "sea-check-inb: a sea.box.set of a data memory with a "
+                      "stride, or not over 64-bit pointers, is not checked "
+                      "yet",
+                      op->getLoc());
+          ok = false;
+          continue;
+        }
+        auto [l, c] = lenOf(bs.getCount());
+        check(op, bs.getAddr(), l, c, false);
       }
     }
   }

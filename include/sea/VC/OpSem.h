@@ -373,6 +373,14 @@ private:
   void execRangeTerm(mlir::Operation &op, mlir::Value len, OpSemContext &ctx);
   /// With SeaM, a sea.mem.fill of a byte memory as one mfill term.
   void execFillTerm(MemFillOp op, OpSemContext &ctx);
+  /// A sea.box.set under --mem=lambda: its definition as a lambda
+  /// (docs/design/BoxSet.md); an error in the other encodings, where the
+  /// lowering expands it (sea-expand-box-set).
+  mlir::LogicalResult execBoxSet(BoxSetOp op, OpSemContext &ctx);
+  /// The term of a pure integer op over its operands' terms; null if
+  /// `op` is no such op.
+  expr::Expr intOpTerm(mlir::Operation &op,
+                       const std::function<expr::Expr(unsigned)> &in);
   /// A-INB bookkeeping of the range [d, d + n) of a memory operation on
   /// \p mem (the memory the range is in: a memmove's source memory for its
   /// source); \p write: the range is written (not a memmove's source). A

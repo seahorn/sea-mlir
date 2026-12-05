@@ -782,6 +782,54 @@ void SeaOpSem::addShadowRoot(Expr start) {
   seamRw->rules().forgetShadowMemo();
 }
 
+/// The term of a pure integer op (the value ops of sea-expand-intrinsics'
+/// output: arithmetic, bitwise, shifts, icmp, select, casts, concat,
+/// extract, native mul overflow) over its operands' terms `in(i)`; null for
+/// any other op. Shared by the op loop and the body of a sea.box.set.
+Expr SeaOpSem::intOpTerm(Operation &op,
+                         const std::function<Expr(unsigned)> &in) {
+  return llvm::TypeSwitch<Operation *, Expr>(&op)
+      .Case([&](ConstOp c) {
+        return bvnum(cast<IntegerAttr>(c.getValue()).getValue());
+      })
+      .Case([&](AddOp) { return mk<BADD>(in(0), in(1)); })
+      .Case([&](SubOp) { return mk<BSUB>(in(0), in(1)); })
+      .Case([&](MulOp) { return mk<BMUL>(in(0), in(1)); })
+      .Case([&](UDivOp) { return mk<BUDIV>(in(0), in(1)); })
+      .Case([&](SDivOp) { return mk<BSDIV>(in(0), in(1)); })
+      .Case([&](URemOp) { return mk<BUREM>(in(0), in(1)); })
+      .Case([&](SRemOp) { return mk<BSREM>(in(0), in(1)); })
+      .Case([&](AndOp) { return mk<BAND>(in(0), in(1)); })
+      .Case([&](OrOp) { return mk<BOR>(in(0), in(1)); })
+      .Case([&](XorOp) { return mk<BXOR>(in(0), in(1)); })
+      .Case([&](ShlOp) { return mk<BSHL>(in(0), in(1)); })
+      .Case([&](LShrOp) { return mk<BLSHR>(in(0), in(1)); })
+      .Case([&](AShrOp) { return mk<BASHR>(in(0), in(1)); })
+      .Case([&](ICmpOp c) {
+        return fromBool(mkICmp(c.getPredicate(), in(0), in(1)));
+      })
+      .Case([&](SelectOp) { return mk<ITE>(toBool(in(0)), in(1), in(2)); })
+      .Case([&](ZExtOp z) { return bv::zext(in(0), widthOf(z.getResult())); })
+      .Case([&](SExtOp s) { return bv::sext(in(0), widthOf(s.getResult())); })
+      .Case([&](TruncOp t) {
+        return bv::extract(widthOf(t.getResult()) - 1, 0, in(0));
+      })
+      .Case([&](ConcatOp) { return bv::concat(in(0), in(1)); })
+      // Native mul overflow (z3's Z3_mk_bvmul_no_overflow /
+      // _no_underflow; SMT-LIB 2.7 bvumulo / bvsmulo).
+      .Case([&](UMulOOp) {
+        return fromBool(bv::mulOverflows(false, in(0), in(1)));
+      })
+      .Case([&](SMulOOp) {
+        return fromBool(bv::mulOverflows(true, in(0), in(1)));
+      })
+      .Case([&](ExtractOp e) {
+        return bv::extract(e.getLow() + widthOf(e.getResult()) - 1, e.getLow(),
+                           in(0));
+      })
+      .Default([](Operation *) { return Expr(); });
+}
+
 LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
   // the pointer companion (S6) only where a split pointer load reads it
   if (ptrCompanion() && !companionNeeded) {
@@ -1026,119 +1074,85 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
         return failure();
       continue;
     }
+    if (auto set = dyn_cast<BoxSetOp>(op)) {
+      if (failed(execBoxSet(set, ctx)))
+        return failure();
+      continue;
+    }
 
-    Expr val =
-        llvm::TypeSwitch<Operation *, Expr>(&op)
-            .Case([&](ConstOp c) {
-              return bvnum(cast<IntegerAttr>(c.getValue()).getValue());
-            })
-            .Case([&](AddOp) { return mk<BADD>(in(0), in(1)); })
-            .Case([&](SubOp) { return mk<BSUB>(in(0), in(1)); })
-            .Case([&](MulOp) { return mk<BMUL>(in(0), in(1)); })
-            .Case([&](UDivOp) { return mk<BUDIV>(in(0), in(1)); })
-            .Case([&](SDivOp) { return mk<BSDIV>(in(0), in(1)); })
-            .Case([&](URemOp) { return mk<BUREM>(in(0), in(1)); })
-            .Case([&](SRemOp) { return mk<BSREM>(in(0), in(1)); })
-            .Case([&](AndOp) { return mk<BAND>(in(0), in(1)); })
-            .Case([&](OrOp) { return mk<BOR>(in(0), in(1)); })
-            .Case([&](XorOp) { return mk<BXOR>(in(0), in(1)); })
-            .Case([&](ShlOp) { return mk<BSHL>(in(0), in(1)); })
-            .Case([&](LShrOp) { return mk<BLSHR>(in(0), in(1)); })
-            .Case([&](AShrOp) { return mk<BASHR>(in(0), in(1)); })
-            .Case([&](ICmpOp c) {
-              return fromBool(mkICmp(c.getPredicate(), in(0), in(1)));
-            })
-            .Case(
-                [&](SelectOp) { return mk<ITE>(toBool(in(0)), in(1), in(2)); })
-            .Case([&](ZExtOp z) {
-              return bv::zext(in(0), widthOf(z.getResult()));
-            })
-            .Case([&](SExtOp s) {
-              return bv::sext(in(0), widthOf(s.getResult()));
-            })
-            .Case([&](TruncOp t) {
-              return bv::extract(widthOf(t.getResult()) - 1, 0, in(0));
-            })
-            .Case([&](ConcatOp) { return bv::concat(in(0), in(1)); })
-            // Native mul overflow (z3's Z3_mk_bvmul_no_overflow /
-            // _no_underflow; SMT-LIB 2.7 bvumulo / bvsmulo).
-            .Case([&](UMulOOp) {
-              return fromBool(bv::mulOverflows(false, in(0), in(1)));
-            })
-            .Case([&](SMulOOp) {
-              return fromBool(bv::mulOverflows(true, in(0), in(1)));
-            })
-            .Case([&](ExtractOp e) {
-              return bv::extract(e.getLow() + widthOf(e.getResult()) - 1,
-                                 e.getLow(), in(0));
-            })
-            .Case([&](PtrIndexOp p) { return ptrIndexTerm(p, ctx); })
-            // Addresses are bit-vectors in the VC.
-            .Case([&](AddrAddOp) { return addrAdd(in(0), in(1)); })
-            .Case([&](AddrDiffOp) {
-              // a PTR_DIFF (SeaM: its diff.* rules), else the bvsub
-              return ptrSorted() ? mk<PTR_DIFF>(in(0), in(1))
-                                 : mk<BSUB>(in(0), in(1));
-            })
-            .Case([&](AddrCmpOp c) {
-              // an ordered compare observes the addresses (ADDR, S1.6);
-              // eq / ne compare pointers (PTR_EQ, PtrSort.md D6)
-              ICmpPredicate pr = c.getPredicate();
-              bool ordered = pr != ICmpPredicate::eq && pr != ICmpPredicate::ne;
-              if (ptrSorted() && ordered)
-                return fromBool(mkICmp(pr, mk<ADDR>(in(0)), mk<ADDR>(in(1))));
-              // eq / ne: pointer equality (PTR_EQ, S2d), erased to EQ
-              if (ptrSorted())
-                return fromBool(pr == ICmpPredicate::eq
-                                    ? mk<PTR_EQ>(in(0), in(1))
-                                    : mk<NEG>(mk<PTR_EQ>(in(0), in(1))));
-              return fromBool(mkICmp(pr, in(0), in(1)));
-            })
-            // a shadow key (docs/design/ShadowMemories.md): the base's
-            // address (an observation, ADDR: no escape) above the offset
-            .Case([&](ShadowKeyOp) {
-              Expr a = ptrSorted() ? mk<ADDR>(in(0)) : in(0);
-              return bv::concat(a, in(1));
-            })
-            .Case([&](AddrToIntOp) {
-              // an escape (PTR_TO_INT, S1.6c)
-              return ptrSorted() ? mk<PTR_TO_INT>(in(0)) : in(0);
-            })
-            .Case([&](AddrFromIntOp) {
-              // provenance lost (PTR_FROM_INT, S1.6d; D17: no
-              // reprovenance); address mode only (checked above)
-              if (!ptrSorted())
-                return in(0);
-              ++numPtrFromInt;
-              return Expr(mk<PTR_FROM_INT>(in(0)));
-            })
-            // a pointer's own bits, split / reassembled (PtrSort.md D2)
-            .Case([&](AddrToBitsOp) {
-              return ptrSorted() ? mk<PTR_TO_BITS>(in(0)) : in(0);
-            })
-            .Case([&](AddrFromBitsOp fb) {
-              if (!ptrSorted())
-                return in(0);
-              if (companionNeeded.value_or(false))
-                if (Expr r = companionLoad(fb, in(0), ctx))
-                  return r;
-              return Expr(mk<PTR_FROM_BITS>(in(0)));
-            })
-            .Case([&](LoadOp) {
-              Expr r = memLoad(in(0), in(1), unitsOf(op), ctx);
-              // a cell holds bits: a loaded address is a pointer built
-              // from them (PTR_FROM_BITS; S2e, as the wide path, S1.6b)
-              if (r && ptrSorted() && isa<AddrType>(op.getResult(0).getType()))
-                r = mk<PTR_FROM_BITS>(r);
-              return r;
-            })
-            .Case([&](StoreOp) {
-              Expr v = in(2);
-              if (ptrSorted() && isa<AddrType>(op.getOperand(2).getType()))
-                v = mk<PTR_TO_BITS>(v); // a stored address: its bits
-              return memStore(in(0), in(1), v, unitsOf(op), ctx);
-            })
-            .Default([](Operation *) { return Expr(); });
+    Expr val = intOpTerm(op, in);
+    if (!val)
+      val =
+          llvm::TypeSwitch<Operation *, Expr>(&op)
+              .Case([&](PtrIndexOp p) { return ptrIndexTerm(p, ctx); })
+              // Addresses are bit-vectors in the VC.
+              .Case([&](AddrAddOp) { return addrAdd(in(0), in(1)); })
+              .Case([&](AddrDiffOp) {
+                // a PTR_DIFF (SeaM: its diff.* rules), else the bvsub
+                return ptrSorted() ? mk<PTR_DIFF>(in(0), in(1))
+                                   : mk<BSUB>(in(0), in(1));
+              })
+              .Case([&](AddrCmpOp c) {
+                // an ordered compare observes the addresses (ADDR, S1.6);
+                // eq / ne compare pointers (PTR_EQ, PtrSort.md D6)
+                ICmpPredicate pr = c.getPredicate();
+                bool ordered =
+                    pr != ICmpPredicate::eq && pr != ICmpPredicate::ne;
+                if (ptrSorted() && ordered)
+                  return fromBool(mkICmp(pr, mk<ADDR>(in(0)), mk<ADDR>(in(1))));
+                // eq / ne: pointer equality (PTR_EQ, S2d), erased to EQ
+                if (ptrSorted())
+                  return fromBool(pr == ICmpPredicate::eq
+                                      ? mk<PTR_EQ>(in(0), in(1))
+                                      : mk<NEG>(mk<PTR_EQ>(in(0), in(1))));
+                return fromBool(mkICmp(pr, in(0), in(1)));
+              })
+              // a shadow key (docs/design/ShadowMemories.md): the base's
+              // address (an observation, ADDR: no escape) above the offset
+              .Case([&](ShadowKeyOp) {
+                Expr a = ptrSorted() ? mk<ADDR>(in(0)) : in(0);
+                return bv::concat(a, in(1));
+              })
+              .Case([&](AddrToIntOp) {
+                // an escape (PTR_TO_INT, S1.6c)
+                return ptrSorted() ? mk<PTR_TO_INT>(in(0)) : in(0);
+              })
+              .Case([&](AddrFromIntOp) {
+                // provenance lost (PTR_FROM_INT, S1.6d; D17: no
+                // reprovenance); address mode only (checked above)
+                if (!ptrSorted())
+                  return in(0);
+                ++numPtrFromInt;
+                return Expr(mk<PTR_FROM_INT>(in(0)));
+              })
+              // a pointer's own bits, split / reassembled (PtrSort.md D2)
+              .Case([&](AddrToBitsOp) {
+                return ptrSorted() ? mk<PTR_TO_BITS>(in(0)) : in(0);
+              })
+              .Case([&](AddrFromBitsOp fb) {
+                if (!ptrSorted())
+                  return in(0);
+                if (companionNeeded.value_or(false))
+                  if (Expr r = companionLoad(fb, in(0), ctx))
+                    return r;
+                return Expr(mk<PTR_FROM_BITS>(in(0)));
+              })
+              .Case([&](LoadOp) {
+                Expr r = memLoad(in(0), in(1), unitsOf(op), ctx);
+                // a cell holds bits: a loaded address is a pointer built
+                // from them (PTR_FROM_BITS; S2e, as the wide path, S1.6b)
+                if (r && ptrSorted() &&
+                    isa<AddrType>(op.getResult(0).getType()))
+                  r = mk<PTR_FROM_BITS>(r);
+                return r;
+              })
+              .Case([&](StoreOp) {
+                Expr v = in(2);
+                if (ptrSorted() && isa<AddrType>(op.getOperand(2).getType()))
+                  v = mk<PTR_TO_BITS>(v); // a stored address: its bits
+                return memStore(in(0), in(1), v, unitsOf(op), ctx);
+              })
+              .Default([](Operation *) { return Expr(); });
     if (!val) {
       diag::error("vc.unsupported-op",
                   op.getName().getStringRef() +
@@ -1475,6 +1489,86 @@ void SeaOpSem::execFillTerm(MemFillOp op, OpSemContext &ctx) {
   trailAccess("range", 1);
   res = seamRw->rewrite(res);
   ctx.write(mkSymbReg(op.getResult()), res);
+}
+
+/// docs/design/BoxSet.md: with k = i - d (w bits) and a = log2(stride),
+///   lambda i. ite(aligned(k) and idx <u n, body[t := idx], M(i))
+/// with idx = k >>u a and aligned(k) = (k[a-1:0] = 0), true for a = 0 (no
+/// zero-width extract); idx is compared with the i64 count n in
+/// max(w, 64) bits and is the body's i64 index (zero-extended; w > 64:
+/// truncated, exact below n). utils/derive-box-set.py derives it.
+LogicalResult SeaOpSem::execBoxSet(BoxSetOp op, OpSemContext &ctx) {
+  if (!lambdaMode) {
+    diag::error("vc.box-set",
+                "sea.box.set reaches the VC only under --mem=lambda; the "
+                "lowering expands a constant count into stores "
+                "(sea-expand-box-set, sea-vc --lower)",
+                op.getLoc());
+    return failure();
+  }
+  MemType mt = op.getMem().getType();
+  const unsigned w = mt.getIndexWidth(), a = op.getStrideLog2();
+  Expr mem = lookup(op.getMem(), ctx), d = lookup(op.getAddr(), ctx),
+       n = lookup(op.getCount(), ctx);
+  // the body over the index term `t`, once per encoding; outer values by
+  // their terms
+  Block &body = op.getBodyBlock();
+  for (Operation &bop : body.without_terminator()) {
+    if (isa<UMulOOp, SMulOOp>(bop) && !nativeMulOverflow) {
+      diag::error("vc.intrinsic",
+                  bop.getName().getStringRef() +
+                      " in a sea.box.set body is an intrinsic the VC does not "
+                      "encode for this solver (run sea-expand-intrinsics, or "
+                      "sea-vc --lower)",
+                  bop.getLoc());
+      return failure();
+    }
+  }
+  bool ok = true;
+  auto bodyAt = [&](Expr t) -> Expr {
+    llvm::DenseMap<Value, Expr> local;
+    local[op.getIndexArg()] = t;
+    auto term = [&](Value v) {
+      auto it = local.find(v);
+      return it != local.end() ? it->second : lookup(v, ctx);
+    };
+    for (Operation &bop : body.without_terminator()) {
+      Expr r =
+          intOpTerm(bop, [&](unsigned i) { return term(bop.getOperand(i)); });
+      if (!r) {
+        diag::error("vc.unsupported-op",
+                    bop.getName().getStringRef() +
+                        " in a sea.box.set body is an op the VC does not "
+                        "encode",
+                    bop.getLoc());
+        ok = false;
+        return Expr();
+      }
+      local[bop.getResult(0)] = r;
+    }
+    return term(op.getYielded());
+  };
+  const unsigned m = std::max(w, 64u);
+  Expr res = mkLambda(curIndexSort(op, ef), [&](Expr i) {
+    Expr k = mk<BSUB>(i, d);
+    Expr idx = a ? mk<BLSHR>(k, bvnum(llvm::APInt(w, a))) : k;
+    Expr in =
+        mk<BULT>(w < m ? bv::zext(idx, m) : idx, m > 64 ? bv::zext(n, m) : n);
+    if (a)
+      in = mk<AND>(
+          mk<EQ>(bv::extract(a - 1, 0, k), bvnum(llvm::APInt::getZero(a))), in);
+    Expr t = w < 64   ? bv::zext(idx, 64)
+             : w > 64 ? bv::extract(63, 0, idx)
+                      : idx;
+    Expr v = bodyAt(t);
+    if (!v)
+      return bind::fapp(mem, i); // an error was reported (ok = false)
+    return mk<ITE>(in, v, bind::fapp(mem, i));
+  });
+  if (!ok)
+    return failure();
+  ctx.write(mkSymbReg(op.getResult()), res);
+  return success();
 }
 
 LogicalResult SeaOpSem::execRangeOp(Operation &op, OpSemContext &ctx) {
