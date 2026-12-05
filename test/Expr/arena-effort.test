@@ -1,0 +1,129 @@
+// sea-terms --rewrite-effort=fast (docs/design/Arena.md, "Root
+// elimination", effort): root elimination and solve-eqs stop at 32 rounds
+// / phases, without the whole-cone check of the fixpoint and without the
+// round-cap warning (capped= is still reported); an explicit round option
+// overrides the preset; the steps certify as with full. The input: a chain
+// x0, x_i => x_i+1 of 40 links, one round per link.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// full (default): to the fixpoint
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --out-smt2=%t/full.smt2 | FileCheck %s --check-prefix=FULL
+FULL: effort=full
+FULL: rewrite.root-elim: {{.*}} capped=0
+RUN: not grep -q '(or' %t/full.smt2
+
+// fast: 32 rounds, links left, no warning; certified
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --rewrite-effort=fast --arena-log=%t/f --out-smt2=%t/fast.smt2 > %t/fast.out 2>&1
+RUN: FileCheck %s --check-prefix=FAST < %t/fast.out
+FAST: effort=fast
+FAST: rewrite.root-elim: rounds=32 {{.*}} capped=1 sweep-fired=0
+RUN: not grep -q 'round-cap' %t/fast.out
+RUN: grep -q '(or' %t/fast.smt2
+RUN: %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=CHK
+CHK: verdict: ok
+
+// the default path (solve-eqs): the same bound
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-effort=fast 2>&1 | FileCheck %s --check-prefix=SE
+SE: rewrite.solve-eqs: phases=32 {{.*}} capped=1 sweep-fired=0
+SE-NOT: round-cap
+
+// an explicit bound overrides the preset
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --rewrite-effort=fast --root-elim-rounds=100 --out-smt2=%t/ov.smt2 | FileCheck %s --check-prefix=OV
+OV: capped=0
+RUN: not grep -q '(or' %t/ov.smt2
+
+RUN: not sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-effort=slow 2>&1 | FileCheck %s --check-prefix=BAD
+BAD: --rewrite-effort: full or fast{{.*}}[terms.usage]
+RUN: not sea-terms %t/in/chain.smt2 --rewrite-effort=fast 2>&1 | FileCheck %s --check-prefix=NOREW
+NOREW: --rewrite-effort needs --rewrite [terms.usage]
+
+//--- chain.smt2
+(declare-fun x0 () Bool)
+(declare-fun x1 () Bool)
+(declare-fun x2 () Bool)
+(declare-fun x3 () Bool)
+(declare-fun x4 () Bool)
+(declare-fun x5 () Bool)
+(declare-fun x6 () Bool)
+(declare-fun x7 () Bool)
+(declare-fun x8 () Bool)
+(declare-fun x9 () Bool)
+(declare-fun x10 () Bool)
+(declare-fun x11 () Bool)
+(declare-fun x12 () Bool)
+(declare-fun x13 () Bool)
+(declare-fun x14 () Bool)
+(declare-fun x15 () Bool)
+(declare-fun x16 () Bool)
+(declare-fun x17 () Bool)
+(declare-fun x18 () Bool)
+(declare-fun x19 () Bool)
+(declare-fun x20 () Bool)
+(declare-fun x21 () Bool)
+(declare-fun x22 () Bool)
+(declare-fun x23 () Bool)
+(declare-fun x24 () Bool)
+(declare-fun x25 () Bool)
+(declare-fun x26 () Bool)
+(declare-fun x27 () Bool)
+(declare-fun x28 () Bool)
+(declare-fun x29 () Bool)
+(declare-fun x30 () Bool)
+(declare-fun x31 () Bool)
+(declare-fun x32 () Bool)
+(declare-fun x33 () Bool)
+(declare-fun x34 () Bool)
+(declare-fun x35 () Bool)
+(declare-fun x36 () Bool)
+(declare-fun x37 () Bool)
+(declare-fun x38 () Bool)
+(declare-fun x39 () Bool)
+(declare-fun x40 () Bool)
+(declare-fun y () (_ BitVec 8))
+(assert x0)
+(assert (or (not x0) x1))
+(assert (or (not x1) x2))
+(assert (or (not x2) x3))
+(assert (or (not x3) x4))
+(assert (or (not x4) x5))
+(assert (or (not x5) x6))
+(assert (or (not x6) x7))
+(assert (or (not x7) x8))
+(assert (or (not x8) x9))
+(assert (or (not x9) x10))
+(assert (or (not x10) x11))
+(assert (or (not x11) x12))
+(assert (or (not x12) x13))
+(assert (or (not x13) x14))
+(assert (or (not x14) x15))
+(assert (or (not x15) x16))
+(assert (or (not x16) x17))
+(assert (or (not x17) x18))
+(assert (or (not x18) x19))
+(assert (or (not x19) x20))
+(assert (or (not x20) x21))
+(assert (or (not x21) x22))
+(assert (or (not x22) x23))
+(assert (or (not x23) x24))
+(assert (or (not x24) x25))
+(assert (or (not x25) x26))
+(assert (or (not x26) x27))
+(assert (or (not x27) x28))
+(assert (or (not x28) x29))
+(assert (or (not x29) x30))
+(assert (or (not x30) x31))
+(assert (or (not x31) x32))
+(assert (or (not x32) x33))
+(assert (or (not x33) x34))
+(assert (or (not x34) x35))
+(assert (or (not x35) x36))
+(assert (or (not x36) x37))
+(assert (or (not x37) x38))
+(assert (or (not x38) x39))
+(assert (or (not x39) x40))
+(assert (or (not x40) (= y #x07)))
+(assert (bvult y #x09))
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

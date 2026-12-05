@@ -4259,6 +4259,30 @@ against 46,026 on the root-elimination-only arm; our back end's CNF
 `scope-mut3-adoptfrom-nomark-K1`, same CNF, 1,672 clauses); the sweep
 folds something on 3 of them.
 
+Effort (`sea-terms --rewrite-effort=full|fast`, full by default): fast
+bounds root elimination and solve-eqs to 32 rounds / phases each (the
+old bounds), skips the whole-cone check of the fixpoint, and does not
+warn when the bound is reached (`capped=` is still reported). The steps
+are those of full, fewer: every log certifies the same way. An explicit
+`--root-elim-rounds` or `--solve-eqs-rounds` overrides the preset. On the
+35 gap queries and the two other txn-pf-v1 queries (`--rewrite=dag
+--rewrite-root-elim`; rewrite time, our back end's CNF clauses):
+
+| queries | full | fast |
+|---|---|---|
+| all 37 (sum) | 216 s, 7.90M | 38 s, 11.40M |
+| txn-pf-v1-reach-acct | 98 s, 0.61M | 13 s, 2.75M |
+| txn-pf-v1-mut-read | 49 s, 0.96M | 7 s, 1.57M |
+| txn-pf-v1-reads | 58 s, 0.96M | 8 s, 1.71M |
+
+Only the three txn-pf-v1 queries change in CNF; of the other 34, 33
+outputs are byte-identical and stellar `scope-mut3-adoptfrom-nomark-K1`
+differs with the same CNF (the sweep's work); no verdict changes. On the
+default path (`--rewrite=dag`, solve-eqs) the three take 129 / 85 / 79 s
+full and 10 / 5 / 5 s fast (CNF 0.61M / 0.96M / 0.96M against 2.87M /
+1.56M / 1.72M). Fast logs of nki N2-D2-K4, step-vs-cancel and
+txn-pf-v1-mut-read certify with both checkers, Lean fallback 0.
+
 Where the time goes now (perf, the default `--rewrite-root-elim` path,
 122 s): the size phases 86%, root elimination's rounds 3.8%. The group
 phase takes 39% (`proposeUsers` 20%: it still walks the whole cone for

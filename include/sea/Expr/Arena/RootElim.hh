@@ -54,6 +54,9 @@ struct RootElimOptions {
   /// and the users of nodes it left private, not from every node of the
   /// cones (runArena; Scheduler::restrictStart)
   bool incremental = true;
+  /// incremental: a whole-cone size phase checks the fixpoint when a round
+  /// substitutes nothing (off: sea-terms --rewrite-effort=fast)
+  bool sweep = true;
   /// x = y and x = t: the least estimated gain (adderCost) to substitute
   int64_t minGain = 1;
   /// constant definitions costed too (against minGain); off: they fire

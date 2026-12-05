@@ -75,6 +75,15 @@ static cl::opt<std::string> rewritePolicy(
              "dag (docs/design/Arena.md); default: no rewrite"),
     cl::init(""));
 
+static cl::opt<std::string> rewriteEffort(
+    "rewrite-effort",
+    cl::desc("With --rewrite: full (default: root elimination and solve-eqs "
+             "to their fixpoint, checked by a whole-cone size phase) or fast "
+             "(at most 32 rounds / phases each, no whole-cone check: faster, "
+             "less reduced; every step certified as with full). An explicit "
+             "--root-elim-rounds or --solve-eqs-rounds overrides the preset"),
+    cl::init("full"));
+
 static cl::opt<bool> rewriteRootElim(
     "rewrite-root-elim",
     cl::desc("With --rewrite: after the size rules, rounds of root "
@@ -464,6 +473,11 @@ INPUT: positional file or - (stdin); --from=auto|terms|smt2 (auto: a term
 REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   roots (one root); --arena-log=<p> (with --arena-dumps, --arena-log-input-
   ref as in sea-rewrite-bench): <p>.log, .rules.json, .in.terms, .out.terms.
+  --rewrite-effort=full|fast (full): fast bounds root elimination and
+  solve-eqs to 32 rounds / phases each and skips the whole-cone check of
+  their fixpoint (no round-cap warning; capped= still reported): faster,
+  less reduced, every step certified as with full. An explicit
+  --root-elim-rounds / --solve-eqs-rounds overrides the preset.
   --rewrite-root-elim (off by default): after the size rules, rounds of
   root elimination: a root conjunct x = t (t = x, iff, a literal) defines
   x, and x becomes t in the other conjuncts (one subst step each; the
@@ -577,6 +591,7 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   tool.version: <v>
   input: <path> format=terms|smt2 roots=<n>
   rewrite: policy=<p> fired=<n> nodes-before=<n> nodes-after=<n>
+    effort=full|fast
   rewrite.root-elim: rounds=<n> fired=<n> const=<n> lit=<n> const-term=<n>
     atom=<n> term=<n> skip-occurs=<n> skip-gain=<n> skip-size=<n>
     skip-eliminated=<n> made=<n> gain=<n> phases=<n> size-fired=<n>
@@ -819,6 +834,11 @@ int main(int argc, char **argv) {
                            rootElimTermTerms.getNumOccurrences() ||
                            rootElimIncremental.getNumOccurrences()))
     return fail("terms.usage", "--root-elim-* need --rewrite-root-elim");
+  if (rewriteEffort != "full" && rewriteEffort != "fast")
+    return fail("terms.usage",
+                "--rewrite-effort: full or fast, not '" + rewriteEffort + "'");
+  if (rewriteEffort.getNumOccurrences() && rewritePolicy.empty())
+    return fail("terms.usage", "--rewrite-effort needs --rewrite");
   if (rootElimEstimate != "folds" && rootElimEstimate != "trial")
     return fail("terms.usage", "--root-elim-estimate: folds or trial, not '" +
                                    rootElimEstimate + "'");
@@ -1010,7 +1030,14 @@ int main(int argc, char **argv) {
                                     : mknary<AND>(roots.begin(), roots.end());
     arena::ArenaRun r;
     arena::RootElimOptions reOpts;
-    reOpts.rounds = rootElimRounds;
+    // --rewrite-effort=fast: the old bounds, no whole-cone check; explicit
+    // round options win
+    const bool fast = rewriteEffort == "fast";
+    constexpr unsigned kFastRounds = 32;
+    reOpts.rounds = fast && !rootElimRounds.getNumOccurrences()
+                        ? kFastRounds
+                        : unsigned(rootElimRounds);
+    reOpts.sweep = !fast;
     reOpts.incremental = rootElimIncremental;
     reOpts.minGain = rootElimMinGain;
     reOpts.constCosted = rootElimConstCosted;
@@ -1056,7 +1083,10 @@ int main(int argc, char **argv) {
                     "--solve-eqs-keep and --solve-eqs-must both name " + both);
     }
     arena::SolveEqsRun seRun;
-    seRun.options.rounds = solveEqsRounds;
+    seRun.options.rounds = fast && !solveEqsRounds.getNumOccurrences()
+                               ? kFastRounds
+                               : unsigned(solveEqsRounds);
+    seRun.sweep = !fast;
     seRun.incremental = solveEqsIncremental;
     seRun.options.maxTier = arena::solve::Tier(solveEqsTier.getValue());
     seRun.options.trials = solveEqsTrials;
@@ -1115,7 +1145,8 @@ int main(int argc, char **argv) {
                   "--arena-log: cannot write the files of " + arenaLog);
     lines << "rewrite: policy=" << arena::rw::policyName(policy)
           << " fired=" << r.stats.fired << " nodes-before=" << r.before.nodes
-          << " nodes-after=" << r.after.nodes << "\n";
+          << " nodes-after=" << r.after.nodes << " effort=" << rewriteEffort
+          << "\n";
     if (r.rootElim) {
       const arena::RootElimStats &e = r.rootElimStats;
       lines << "rewrite.root-elim: rounds=" << e.rounds << " fired=" << e.fired
@@ -1129,7 +1160,7 @@ int main(int argc, char **argv) {
             << " nodes-size=" << r.afterSize.nodes
             << " capped=" << r.rootElimCapped
             << " sweep-fired=" << r.rootElimSweepFired << "\n";
-      if (r.rootElimCapped)
+      if (r.rootElimCapped && !fast)
         sea::diag::warn("root-elim.round-cap",
                         "root elimination stopped at --root-elim-rounds=" +
                             std::to_string(reOpts.rounds) +
@@ -1169,7 +1200,7 @@ int main(int argc, char **argv) {
             << " size-fired=" << r.solveEqsSizeFired
             << " capped=" << r.solveEqsCapped
             << " sweep-fired=" << r.solveEqsSweepFired << "\n";
-      if (r.solveEqsCapped)
+      if (r.solveEqsCapped && !fast)
         sea::diag::warn("solve-eqs.round-cap",
                         "solve-eqs stopped at --solve-eqs-rounds=" +
                             std::to_string(seRun.options.rounds) +

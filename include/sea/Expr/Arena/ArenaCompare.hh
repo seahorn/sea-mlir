@@ -50,6 +50,9 @@ struct SolveEqsRun {
   /// private and the nodes the last size phase left waiting (as root
   /// elimination's, RootElimOptions::incremental); false: every node
   bool incremental = true;
+  /// incremental: the whole-cone check of the fixpoint (as
+  /// RootElimOptions::sweep)
+  bool sweep = true;
 };
 
 struct ArenaRun {

@@ -355,7 +355,7 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
           // the incremental phases' fixpoint, checked by a whole-cone size
           // phase (the engine's wakes do not cover every retry a whole-cone
           // phase makes); what it folds may expose more definitions
-          if (!rootElim->incremental)
+          if (!rootElim->incremental || !rootElim->sweep)
             break;
           const uint64_t f = sizePhase().fired;
           r.rootElimSweepFired += f;
@@ -426,7 +426,7 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
           if (!fired) {
             // the fixpoint checked by a whole-cone size phase, as after
             // root elimination's rounds
-            if (!solveEqs->incremental)
+            if (!solveEqs->incremental || !solveEqs->sweep)
               break;
             const uint64_t f = sizePhase().fired;
             r.solveEqsSweepFired += f;
