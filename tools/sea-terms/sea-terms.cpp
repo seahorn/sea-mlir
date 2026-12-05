@@ -262,14 +262,15 @@ static cl::opt<bool> rewriteLinEqs(
              "differences D = c (lin.eq-diff / -num / -const, class lin), "
              "gated by an AIG estimate of the whole query, then the size "
              "rules (docs/design/Arena.md, \"Linear equations\"); default "
-             "off"),
+             "on with --rewrite=dag, off with --rewrite=port; "
+             "--rewrite-lin-eqs=false turns it off"),
     cl::init(false));
 
 static cl::opt<std::string> linEqsForm(
     "lin-eqs-form",
-    cl::desc("With --rewrite-lin-eqs: diff (P - N = c, default), bal (P + "
-             "c' = N) or best (per site, the gate's choice); untuned"),
-    cl::init("diff"));
+    cl::desc("With --rewrite-lin-eqs: bal (P + c' = N, default), diff (P - "
+             "N = c) or best (per site, the gate's choice); untuned"),
+    cl::init("bal"));
 
 static cl::opt<std::string> linEqsGate(
     "lin-eqs-gate",
@@ -440,11 +441,12 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   also make every bvadd / bvsub a canonical linear combination (lin.sum:
   coefficients of one term merged, zero ones dropped, constants folded,
   shared linear nodes opened only when the gain allows).
-  --rewrite-lin-eqs (off by default): last, a phase that makes each
+  --rewrite-lin-eqs (on with --rewrite=dag, off with --rewrite=port;
+  --rewrite-lin-eqs=false turns it off): last, a phase that makes each
   bit-vector equation with a linear side D = c, D the linear form of l - r
   (lin.eq-diff / -num / -const, class lin), gated by an AIG estimate of
   the whole query; --lin-eqs-form=diff|bal|best (P - N = c, P + c' = N, or
-  per site; diff), --lin-eqs-gate=global|site|none, --lin-eqs-order=
+  per site; bal), --lin-eqs-gate=global|site|none, --lin-eqs-order=
   freq|key, --lin-eqs-cost=<eq>,<eq-num>,<adder>,<sub>,<add-num> (4,1,7,
   10,4 per effective bit), --lin-eqs-max-bases (64). Untuned.
   --rewrite-ite-chains (with --rewrite=dag; on by default,
@@ -743,12 +745,16 @@ int main(int argc, char **argv) {
   if (rootElimTrialSteps.getNumOccurrences() && rootElimEstimate != "trial")
     return fail("terms.usage",
                 "--root-elim-trial-steps needs --root-elim-estimate=trial");
-  if (!rewriteLinEqs &&
+  const bool linEqsOn =
+      rewriteLinEqs.getNumOccurrences()
+          ? bool(rewriteLinEqs)
+          : policy == arena::rw::Policy::Dag && !rewritePolicy.empty();
+  if (!linEqsOn &&
       (linEqsForm.getNumOccurrences() || linEqsGate.getNumOccurrences() ||
        linEqsOrder.getNumOccurrences() || linEqsCost.getNumOccurrences() ||
        linEqsMaxBases.getNumOccurrences()))
     return fail("terms.usage", "--lin-eqs-* need --rewrite-lin-eqs");
-  if (rewriteLinEqs && rewritePolicy.empty())
+  if (rewriteLinEqs.getNumOccurrences() && rewritePolicy.empty())
     return fail("terms.usage", "--rewrite-lin-eqs needs --rewrite");
   const bool solveEqsOpts =
       solveEqsRounds.getNumOccurrences() || solveEqsTier.getNumOccurrences() ||
@@ -964,7 +970,9 @@ int main(int argc, char **argv) {
       leOpts.form = arena::LinEqOptions::Form::Bal;
     else if (linEqsForm == "best")
       leOpts.form = arena::LinEqOptions::Form::Best;
-    else if (linEqsForm != "diff")
+    else if (linEqsForm == "diff")
+      leOpts.form = arena::LinEqOptions::Form::Diff;
+    else
       return fail("terms.usage", "--lin-eqs-form: diff, bal or best");
     if (linEqsGate == "site")
       leOpts.gate = arena::LinEqOptions::Gate::Site;
@@ -989,7 +997,7 @@ int main(int argc, char **argv) {
     if (!arena::runArena(
             efac, root, r, logFiles, policy, false, {}, {}, machineOpts,
             rewriteRootElim ? &reOpts : nullptr, solveEqsOn ? &seRun : nullptr,
-            reportCost || solveEqsOn, rewriteLinEqs ? &leOpts : nullptr))
+            reportCost || solveEqsOn, linEqsOn ? &leOpts : nullptr))
       return fail("terms.write",
                   "--arena-log: cannot write the files of " + arenaLog);
     lines << "rewrite: policy=" << arena::rw::policyName(policy)

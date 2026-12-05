@@ -4209,6 +4209,19 @@ same fixpoint uncapped (408 phases, 273 s) but stops at 32 phases by
 default. On the other 34 queries of the gap sample the fixpoint and the
 incremental phases change no output (term files byte-identical).
 
+Under `sea-terms --rewrite=dag` alone (solve-eqs on, root elimination
+off) the query stops at solve-eqs' 32 phases: 53,880 nodes against
+46,026 at the fixpoint, 2.95M CNF clauses.
+
+Where the time goes (perf, the fixpoint with incremental phases, 152 s):
+the size phases take 86%, root elimination's rounds 2.9% (the copy of
+the root's arguments in its rebuilds 1.5%). Of the size phases, the
+group phase takes 56%: `proposeUsers` walks the whole cone for shared
+sums and recosts every user's candidates (`bv.eq.linear-deep` and its
+leaf walks, 33%), because each size phase is a new Rewriter and the
+probe cache starts empty; the rules at the nodes take 24% (the `and`
+rules on the 30k-argument root, 12%).
+
 ### Results
 
 Corpus: the 311 pure bit-vector queries of the term-format corpus (140
@@ -4970,8 +4983,9 @@ split only on a private sum, and a cost that counts the comparator.
 ## Linear equations
 
 Code: `lib/Expr/ArenaLinEq.cpp` (`include/sea/Expr/Arena/LinEq.hh`),
-`runArena`'s linEq. Front end: `sea-terms --rewrite-lin-eqs` (off by
-default) and the `--lin-eqs-*` options. Test: `test/Expr/arena-lin-eq.test`.
+`runArena`'s linEq. Front end: `sea-terms --rewrite-lin-eqs` (on by
+default with `--rewrite=dag`, off with `--rewrite=port`;
+`--rewrite-lin-eqs=false` turns it off) and the `--lin-eqs-*` options. Test: `test/Expr/arena-lin-eq.test`.
 
 The gap sample (35 queries, our back end's CNF against z3 and Bitwuzla)
 showed that most of Bitwuzla's normalize gain over the arena output is
@@ -5037,8 +5051,8 @@ with a numeral about w. `--lin-eqs-cost` sets them; untuned.
 in the form that lowers the estimate most; `global` (default) also starts
 from all equations in their first new form and puts each in its best
 form given the others, passes until nothing moves, and keeps the better
-of the two; `none` takes every equation. `--lin-eqs-form`: `diff`
-(default; untuned), `bal`, or `best` (the gate chooses per equation).
+of the two; `none` takes every equation. `--lin-eqs-form`: `bal`
+(default; untuned), `diff`, or `best` (the gate chooses per equation).
 Counters: `rewrite.lin-eqs` (`sites`, `fired`, `gated`, `bal`, the
 estimate before and its change).
 
@@ -5072,9 +5086,13 @@ larger than today by more than 0.5%.
 - Time in the phase: at most 0.18 s per query (nki N4-D5-K4: 15k
   equations).
 
+### Default
+
+On by default in `sea-terms --rewrite=dag`, form `bal`: bal is the form with no query of the sample above today
+(diff loses step-vs-cancel by 4%; bal is 0.8% larger in sum). The 311
+corpus sweep is the gate of the default.
+
 Open:
-- Default form (diff, as decided, loses one query by 4%; bal loses none
-  and is 0.8% larger in sum) and whether the phase is on by default.
 - The estimate's misses (step-vs-cancel; bal on nki N2-D2-K4).
 - Order comparisons with linear sides (not done).
 - The phase runs after solve-eqs' drop-def when the output goes to a

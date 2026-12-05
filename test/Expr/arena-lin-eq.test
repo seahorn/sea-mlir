@@ -9,7 +9,7 @@ RUN: split-file %s %t/in
 
 // x*3 + y = x + z: the coefficients of x merge (bv.eq.linear cancels by
 // node identity only); 5 - t*3 = 2: t*3 = 3; x*2 + 1 = x + x: false
-RUN: sea-terms %t/in/rules.smt2 --rewrite=dag --rewrite-lin-eqs --arena-log=%t/r --out-smt2=%t/r.smt2 | FileCheck %s --check-prefix=STAT
+RUN: sea-terms %t/in/rules.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-form=diff --arena-log=%t/r --out-smt2=%t/r.smt2 | FileCheck %s --check-prefix=STAT
 STAT: rewrite.lin-eqs: sites=3 fired=3 diff=1 num=1 const=1
 RUN: tr -s ' \n' ' ' < %t/r.smt2 | FileCheck %s --check-prefix=RULES
 RULES-DAG: (= (bvmul t #x03) #x03)
@@ -23,23 +23,25 @@ RUN: grep -q '"rule":"lin.eq-const"' %t/r.log
 RUN: %arena_certify %t/r.log --input %t/r.in.terms --output %t/r.out.terms --rules %t/r.rules.json | FileCheck %s --check-prefix=CHK
 CHK: verdict: ok
 
-// without the flag: none of it
-RUN: sea-terms %t/in/rules.smt2 --rewrite=dag --out-smt2=%t/off.smt2
+// on by default with --rewrite=dag (form bal); off: none of it
+RUN: sea-terms %t/in/rules.smt2 --rewrite=dag | FileCheck %s --check-prefix=DEF
+DEF: rewrite.lin-eqs: {{.*}} form=bal
+RUN: sea-terms %t/in/rules.smt2 --rewrite=dag --rewrite-lin-eqs=false --out-smt2=%t/off.smt2
 RUN: tr -s ' \n' ' ' < %t/off.smt2 | FileCheck %s --check-prefix=OFF
 OFF: (bvmul x #x03)
 
 // the balanced form: P + c' = N
-RUN: sea-terms %t/in/rules.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-form=bal --arena-log=%t/b --out-smt2=%t/b.smt2
+RUN: sea-terms %t/in/rules.smt2 --rewrite=dag --rewrite-lin-eqs --arena-log=%t/b --out-smt2=%t/b.smt2
 RUN: tr -s ' \n' ' ' < %t/b.smt2 | FileCheck %s --check-prefix=BAL
 BAL-NOT: bvsub
 RUN: %arena_certify %t/b.log --input %t/b.in.terms --output %t/b.out.terms --rules %t/b.rules.json | FileCheck %s --check-prefix=CHK
 
 // zero-extended sums: the difference would be a 64-bit subtraction; the
 // gate keeps the equation, --lin-eqs-gate=none rewrites it
-RUN: sea-terms %t/in/zext.smt2 --rewrite=dag --rewrite-lin-eqs --out-smt2=%t/z.smt2 | FileCheck %s --check-prefix=ZSTAT
+RUN: sea-terms %t/in/zext.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-form=diff --out-smt2=%t/z.smt2 | FileCheck %s --check-prefix=ZSTAT
 ZSTAT: rewrite.lin-eqs: sites=1 fired=0 {{.*}} gated=1
 RUN: not grep -q bvsub %t/z.smt2
-RUN: sea-terms %t/in/zext.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-gate=none --out-smt2=%t/zn.smt2
+RUN: sea-terms %t/in/zext.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-form=diff --lin-eqs-gate=none --out-smt2=%t/zn.smt2
 RUN: grep -q bvsub %t/zn.smt2
 
 //--- rules.smt2

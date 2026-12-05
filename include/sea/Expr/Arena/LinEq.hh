@@ -48,7 +48,7 @@ struct LinEqOptions {
   /// D = c with D = P - N (Diff), or P + c' = N (Bal), or per site the
   /// one the gate prefers (Best); untuned
   enum class Form { Diff, Bal, Best };
-  Form form = Form::Diff;
+  Form form = Form::Bal;
   /// None: every site; Site: greedy from none; Global: the better of Site
   /// and greedy return from all
   enum class Gate { None, Site, Global };
