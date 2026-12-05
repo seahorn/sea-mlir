@@ -266,9 +266,11 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
     r.before = rw::coneCounters(A);
     t.restart();
     // the size rules, to their normal form
-    auto sizePhase = [&]() {
+    // only: an incremental phase from these nodes (Scheduler::restrictStart)
+    auto sizePhase = [&](const std::vector<NodeId> *only = nullptr) {
       std::unique_ptr<rw::Scheduler> sched =
           rw::makeScheduler(policy, tune.ties);
+      sched->restrictStart(only);
       rw::Rewriter R(A, rules, *sched);
       R.setCheckGain(checkGain);
       R.setRevisit(tune.revisit);
@@ -299,14 +301,38 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
         for (const std::string &o : options)
           trial->setOption(o, true);
       }
-      for (unsigned i = 0; i < rootElim->rounds; ++i) {
+      // incremental: the size phase after a round starts from the nodes
+      // the round made and the users of nodes it left private (a fanout
+      // guard may hold now), not from every node
+      std::vector<NodeId> seed, privat;
+      for (unsigned i = 0; !rootElim->rounds || i < rootElim->rounds; ++i) {
         sea::Stopwatch re;
+        const uint32_t mark = A.size();
+        privat.clear();
+        if (rootElim->incremental)
+          A.setFanoutWatch(1, &privat);
         const uint64_t fired = rootElimRound(A, *rootElim, r.rootElimStats,
                                              eliminated, trial.get());
+        A.setFanoutWatch(1, nullptr);
         r.rootElimSeconds += re.seconds();
         if (!fired)
           break;
-        r.rootElimSizeFired += sizePhase().fired;
+        seed.clear();
+        if (rootElim->incremental) {
+          for (uint32_t id = mark; id < A.size(); ++id)
+            seed.push_back(NodeId(id));
+          for (NodeId n : privat) {
+            if (!A.alive(n))
+              continue;
+            seed.push_back(n);
+            for (auto [u, slot] : A.users(n)) {
+              (void)slot;
+              seed.push_back(u);
+            }
+          }
+        }
+        r.rootElimSizeFired +=
+            sizePhase(rootElim->incremental ? &seed : nullptr).fired;
         ++r.rootElimPhases;
       }
       r.after = rw::coneCounters(A);

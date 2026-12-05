@@ -978,6 +978,11 @@ public:
   /// \p n's fanout dropped to the watched threshold (1): its users may
   /// match a fanout guard now. No rule of the BV slice reads fanout.
   virtual void fanoutDropped(const Arena &A, NodeId n) { (void)A, (void)n; }
+  /// The next start() queues only these nodes (the dead ones and those
+  /// outside every cone skipped) instead of the roots' cones: an
+  /// incremental size phase after a change that made or touched only them
+  /// (root elimination's rounds). Null: the whole cones.
+  virtual void restrictStart(const std::vector<NodeId> *only) { (void)only; }
 
   // ---- costed choice (P4a) ------------------------------------------------
   /// True: the engine builds and costs the candidates at a node (each in a
@@ -1049,6 +1054,9 @@ public:
   enum class Ties { Id, Term, Walk };
   explicit PortScheduler(Ties t = Ties::Id) : m_ties(t) {}
   void start(const Arena &A) override;
+  void restrictStart(const std::vector<NodeId> *only) override {
+    m_only = only;
+  }
   NodeId next(const Arena &A) override;
   void candidates(const Arena &A, const RuleSet &rules, NodeId n,
                   llvm::SmallVectorImpl<unsigned> &out) override;
@@ -1083,6 +1091,7 @@ private:
   std::vector<uint32_t> m_pos;
   uint32_t m_lastPos = 0;
   void startWalk(const Arena &A);
+  const std::vector<NodeId> *m_only = nullptr; ///< restrictStart
   uint32_t walkPos(NodeId n) const {
     return n.v < m_pos.size() ? m_pos[n.v] : kNoPos;
   }

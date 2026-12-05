@@ -43,8 +43,13 @@ namespace arena {
 /// --root-elim-* options). Every number here is untuned.
 struct RootElimOptions {
   /// rounds of substitution, each followed by a size phase (runArena); a
-  /// round that substitutes nothing ends the loop
-  unsigned rounds = 32;
+  /// round that substitutes nothing ends the loop; 0: no bound (each round
+  /// eliminates a definition, so the loop ends)
+  unsigned rounds = 0;
+  /// the size phase after a round starts from the nodes the round made
+  /// and the users of nodes it left private, not from every node of the
+  /// cones (runArena; Scheduler::restrictStart)
+  bool incremental = true;
   /// x = y and x = t: the least estimated gain (adderCost) to substitute
   int64_t minGain = 1;
   /// constant definitions costed too (against minGain); off: they fire

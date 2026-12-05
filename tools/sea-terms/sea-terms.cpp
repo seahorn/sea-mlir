@@ -84,9 +84,16 @@ static cl::opt<bool> rewriteRootElim(
 
 static cl::opt<unsigned> rootElimRounds(
     "root-elim-rounds",
-    cl::desc("With --rewrite-root-elim: the most rounds (untuned; default "
-             "32)"),
-    cl::init(32));
+    cl::desc("With --rewrite-root-elim: the most rounds (0: no bound, to "
+             "the fixpoint; default 0)"),
+    cl::init(0));
+
+static cl::opt<bool> rootElimIncremental(
+    "root-elim-incremental",
+    cl::desc("With --rewrite-root-elim: the size phase after a round starts "
+             "from the nodes the round made or left private (default on; "
+             "false: from every node)"),
+    cl::init(true));
 
 static cl::opt<int64_t> rootElimMinGain(
     "root-elim-min-gain",
@@ -871,6 +878,7 @@ int main(int argc, char **argv) {
     arena::ArenaRun r;
     arena::RootElimOptions reOpts;
     reOpts.rounds = rootElimRounds;
+    reOpts.incremental = rootElimIncremental;
     reOpts.minGain = rootElimMinGain;
     reOpts.constCosted = rootElimConstCosted;
     reOpts.maxDefNodes = rootElimMaxDef;

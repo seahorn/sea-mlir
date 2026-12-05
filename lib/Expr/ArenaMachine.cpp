@@ -3959,6 +3959,15 @@ std::pair<const char *, uint32_t> PortScheduler::staleId(uint32_t rows) const {
 }
 
 void PortScheduler::start(const Arena &A) {
+  if (m_only && m_ties != Ties::Walk) {
+    // an incremental phase: the nodes a change made or touched
+    for (NodeId n : *m_only)
+      if (n.v < A.size() && A.alive(n) && !A.tentative(n) && A.fanout(n))
+        push(A, n);
+    for (unsigned i = 0; i < A.numRoots(); ++i)
+      push(A, A.root(i));
+    return;
+  }
   if (m_ties == Ties::Walk)
     startWalk(A);
   // every live node of the roots' cones

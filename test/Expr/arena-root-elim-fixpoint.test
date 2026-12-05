@@ -1,0 +1,107 @@
+// Root elimination to its fixpoint (docs/design/Arena.md, "Root
+// elimination", "Rounds and the other phases"): a chain x0, x_i => x_i+1
+// needs one round per link (each literal appears only after the size rules
+// fold the previous one). 40 links: the default (no round bound,
+// incremental size phases) takes every one; --root-elim-rounds=32 leaves
+// a link. --root-elim-incremental=false (whole-cone size phases) reaches
+// the same fixpoint. solve-eqs off: it would take the rest itself.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --arena-log=%t/c --out-smt2=%t/c.smt2
+RUN: not grep -q '(or' %t/c.smt2
+RUN: %arena_certify %t/c.log --input %t/c.in.terms --output %t/c.out.terms --rules %t/c.rules.json | FileCheck %s --check-prefix=CHK
+CHK: verdict: ok
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-incremental=false --out-smt2=%t/f.smt2
+RUN: not grep -q '(or' %t/f.smt2
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-rounds=32 --out-smt2=%t/b.smt2
+RUN: grep -q '(or' %t/b.smt2
+
+//--- chain.smt2
+(declare-fun x0 () Bool)
+(declare-fun x1 () Bool)
+(declare-fun x2 () Bool)
+(declare-fun x3 () Bool)
+(declare-fun x4 () Bool)
+(declare-fun x5 () Bool)
+(declare-fun x6 () Bool)
+(declare-fun x7 () Bool)
+(declare-fun x8 () Bool)
+(declare-fun x9 () Bool)
+(declare-fun x10 () Bool)
+(declare-fun x11 () Bool)
+(declare-fun x12 () Bool)
+(declare-fun x13 () Bool)
+(declare-fun x14 () Bool)
+(declare-fun x15 () Bool)
+(declare-fun x16 () Bool)
+(declare-fun x17 () Bool)
+(declare-fun x18 () Bool)
+(declare-fun x19 () Bool)
+(declare-fun x20 () Bool)
+(declare-fun x21 () Bool)
+(declare-fun x22 () Bool)
+(declare-fun x23 () Bool)
+(declare-fun x24 () Bool)
+(declare-fun x25 () Bool)
+(declare-fun x26 () Bool)
+(declare-fun x27 () Bool)
+(declare-fun x28 () Bool)
+(declare-fun x29 () Bool)
+(declare-fun x30 () Bool)
+(declare-fun x31 () Bool)
+(declare-fun x32 () Bool)
+(declare-fun x33 () Bool)
+(declare-fun x34 () Bool)
+(declare-fun x35 () Bool)
+(declare-fun x36 () Bool)
+(declare-fun x37 () Bool)
+(declare-fun x38 () Bool)
+(declare-fun x39 () Bool)
+(declare-fun x40 () Bool)
+(declare-fun y () (_ BitVec 8))
+(assert x0)
+(assert (or (not x0) x1))
+(assert (or (not x1) x2))
+(assert (or (not x2) x3))
+(assert (or (not x3) x4))
+(assert (or (not x4) x5))
+(assert (or (not x5) x6))
+(assert (or (not x6) x7))
+(assert (or (not x7) x8))
+(assert (or (not x8) x9))
+(assert (or (not x9) x10))
+(assert (or (not x10) x11))
+(assert (or (not x11) x12))
+(assert (or (not x12) x13))
+(assert (or (not x13) x14))
+(assert (or (not x14) x15))
+(assert (or (not x15) x16))
+(assert (or (not x16) x17))
+(assert (or (not x17) x18))
+(assert (or (not x18) x19))
+(assert (or (not x19) x20))
+(assert (or (not x20) x21))
+(assert (or (not x21) x22))
+(assert (or (not x22) x23))
+(assert (or (not x23) x24))
+(assert (or (not x24) x25))
+(assert (or (not x25) x26))
+(assert (or (not x26) x27))
+(assert (or (not x27) x28))
+(assert (or (not x28) x29))
+(assert (or (not x29) x30))
+(assert (or (not x30) x31))
+(assert (or (not x31) x32))
+(assert (or (not x32) x33))
+(assert (or (not x33) x34))
+(assert (or (not x34) x35))
+(assert (or (not x35) x36))
+(assert (or (not x36) x37))
+(assert (or (not x37) x38))
+(assert (or (not x38) x39))
+(assert (or (not x39) x40))
+(assert (or (not x40) (= y #x07)))
+(assert (bvult y #x09))
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

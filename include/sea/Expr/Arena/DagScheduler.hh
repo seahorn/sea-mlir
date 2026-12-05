@@ -48,6 +48,9 @@ public:
   /// walk (opt-in)
   explicit DagScheduler(PortScheduler::Ties t = kDefaultTies) : m_port(t) {}
   void start(const Arena &A) override { m_port.start(A); }
+  void restrictStart(const std::vector<NodeId> *only) override {
+    m_port.restrictStart(only);
+  }
   NodeId next(const Arena &A) override { return m_port.next(A); }
   void candidates(const Arena &A, const RuleSet &rules, NodeId n,
                   llvm::SmallVectorImpl<unsigned> &out) override {
