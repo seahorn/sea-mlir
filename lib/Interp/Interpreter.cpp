@@ -1181,6 +1181,25 @@ private:
 
 FailureOr<APInt> Interpreter::shadowKey(Value idx, uint64_t k,
                                         std::string &error) {
+  if (auto kt = dyn_cast<KeyType>(idx.getType())) {
+    // a pair key (sea.shadow.key): the step stays in the w + 1 offset bits.
+    // A carry into the base bits is refused, not run: it would be (object +
+    // 1, ...) here and concat(base + 1, ...) after placement, cells of no
+    // object or of another one (docs/design/ShadowMemories.md, 3.1)
+    const APInt &key = env.lookup(idx);
+    unsigned w = kt.getWidth();
+    unsigned m = std::max(w + 2, 66u);
+    APInt end = key.trunc(w + 1).zext(m) + APInt(m, k);
+    if (end.getActiveBits() > w + 1) {
+      errKind = RunErrorKind::Limit;
+      error = "shadow key step: offset " +
+              llvm::toString(key.trunc(w + 1), 10, false) + " + " +
+              std::to_string(k) + " carries out of the key's " +
+              std::to_string(w + 1) + " offset bits into its base";
+      return failure();
+    }
+    return key + APInt(key.getBitWidth(), k);
+  }
   if (!isa<PtrType>(idx.getType()))
     return env.lookup(idx) + k;
   Ptr p = ptrs.lookup(idx);
@@ -1201,6 +1220,8 @@ FailureOr<APInt> Interpreter::shadowKey(Value idx, uint64_t k,
 
 FailureOr<APInt> Interpreter::key(Value idx, uint64_t k, std::string &error,
                                   uint64_t span) {
+  if (isa<KeyType>(idx.getType()))
+    return shadowKey(idx, k, error); // a pair key of a data memory alike
   if (!isa<PtrType>(idx.getType()))
     return env.lookup(idx) + k;
   Ptr p = ptrs.lookup(idx);
@@ -1905,7 +1926,7 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
                                         : key(mh.getAddr(), 0, error);
     if (failed(start))
       return failure();
-    if (buf.abstract &&
+    if ((buf.abstract || isa<KeyType>(mh.getAddr().getType())) &&
         failed(buf.shadow
                    ? shadowKey(mh.getAddr(), len.getZExtValue() - 1, error)
                    : key(mh.getAddr(), len.getZExtValue() - 1, error)))
@@ -2631,7 +2652,18 @@ RunResult Interpreter::run() {
       if (auto sk = dyn_cast<ShadowKeyOp>(op);
           sk && isa<PtrType>(sk.getBase().getType())) {
         unsigned w = sk.getResult().getType().getWidth();
-        unsigned obj = ptrs.lookup(sk.getBase()).obj;
+        const Ptr &bp = ptrs.lookup(sk.getBase());
+        unsigned obj = bp.obj;
+        // the base must point to the start of its object (the op's
+        // contract; sea-lower-shadow's base is sea.ptr.base): the abstract
+        // key has no room for the base's offset, and the placed key
+        // concat(addr(base), offset) would differ from it
+        if (!bp.off.isZero())
+          return finish(RunStatus::Error, &op,
+                        "sea.shadow.key: the base is not the start of an "
+                        "object (offset " +
+                            llvm::toString(bp.off, 10, false) + " in " +
+                            objects[obj].name + ")");
         // the object id fills the key's w base bits: more objects than
         // 2^w have no key (an abstract run of a w-bit program)
         if (w < 32 && obj >> w)

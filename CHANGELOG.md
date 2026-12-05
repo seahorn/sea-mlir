@@ -153,6 +153,15 @@
   `shadow_room` (always 0).
 
 ### Interpreter (`sea-run`)
+- `sea-run` refuses the two preconditions of `sea.shadow.key`
+  (docs/design/ShadowMemories.md, 3.1) instead of running past them: a
+  base that is not the start of its object (before, the abstract key
+  ignored the base's offset, so key(p + 4, o) was key(p, o), unlike the
+  placed key), and a step through a key's cells that carries out of its
+  w + 1 offset bits (before, the carry reached the next object's keys).
+  `sea-verify-shadow` (and `sea-run` before a run) refuses a key base
+  that is a `sea.ptr.add` of a nonzero constant (`shadow.key-base`).
+  sea-lower-shadow's keys meet both; the VC checks neither.
 - Shadow-memory accesses are no longer bounds-, null- or
   liveness-checked: a key outside its object is a key (counted:
   `interp.shadow-outside: <n>` after `steps:` when n > 0), offsets of a
