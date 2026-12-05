@@ -42,7 +42,8 @@
 //   Produces: no sea.ptr.base / sea.ptr.dereferenceable (checked); the
 //     companions are ordinary values and memories (dead ones are harmless).
 //   Not modeled: an integer store into a pointer-holding memory (a store,
-//     memset, fill) leaves the companions at that address unchanged; the
+//     memset, fill, box.set) leaves the companions at that address
+//     unchanged; the
 //     abstract semantics stops on a pointer load from such cells, but the
 //     VC does not: the loaded pointer has the address of the cell's bytes
 //     and the metadata of the pointer stored there before. So do a pointer
@@ -130,6 +131,7 @@
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Support/Diag.h"
+#include "sea/Support/UnionFind.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Builders.h"
@@ -189,15 +191,10 @@ public:
   void runOnOperation() override;
 
 private:
-  Value find(Value v) {
-    Value &p = parent[v];
-    if (!p)
-      p = v;
-    return p == v ? v : (p = find(p));
-  }
-  void unite(Value a, Value b) { parent[find(a)] = find(b); }
+  Value find(Value v) { return parent.find(v); }
+  void unite(Value a, Value b) { parent.unite(a, b); }
 
-  llvm::DenseMap<Value, Value> parent;
+  UnionFind<Value> parent;
 };
 
 /// Companions: of a pointer, its offset and size; of a memory, its offset
@@ -243,7 +240,7 @@ void LowerFatPointersPass::runOnOperation() {
 
   // Memories that hold pointers (def-use classes).
   program.walk([&](Operation *op) {
-    if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
+    if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp,
             ResetModifiedOp>(op))
       unite(op->getOperand(0), op->getResult(0));
     if (auto mv = dyn_cast<MemMoveOp>(op))
@@ -333,7 +330,7 @@ void LowerFatPointersPass::runOnOperation() {
                    alignedTo(mv.getSrcAlign(), k) && len &&
                    len->getActiveBits() <= 64 && len->getZExtValue() % k == 0;
       ++(whole ? alignedPtrWrites : partialPtrWrites);
-    } else if (isa<MemSetOp, MemHavocOp, MemFillOp>(op)) {
+    } else if (isa<MemSetOp, MemHavocOp, MemFillOp, BoxSetOp>(op)) {
       intWrites += needsMem(op->getOperand(0));
     } else if (auto ld = dyn_cast<LoadOp>(op)) {
       intLoads += !isPtr(ld.getResult()) && needsMem(ld.getMem());
@@ -614,7 +611,7 @@ void LowerFatPointersPass::runOnOperation() {
                                   /*ctx=*/ArrayAttr());
         fat[m] = c;
       } else if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
-                     ResetModifiedOp>(op) &&
+                     BoxSetOp, ResetModifiedOp>(op) &&
                  needsMem(op->getOperand(0))) {
         auto m = lookup(op->getOperand(0), op);
         if (!m)

@@ -3,6 +3,32 @@
 ## Unreleased
 
 ### New
+- `sea-vc --z3-aig-max-memory=<MB>` sets z3's
+  `tactic.qfbv.aig.max_memory`: z3's QF_BV tactic runs `simplify;
+  solve-eqs; aig` after bit-blasting only while the process has allocated
+  less than this (default 300 MB, unchanged on purpose: crossing it points
+  at a query that grew). After the check of the verdict, z3's peak
+  allocation in the process is the stat line `smt.z3-max-memory-mb: <n>
+  aig-max-memory=<m>`. A z3 check whose tactic ran the SAT engine, with
+  the peak at or above the limit, warns `smt.aig-limit-exceeded`: the
+  steps may have been skipped (confirm with `--z3-param=verbose=10`:
+  no `(aig` line). The `--check-inb` parts get the option and keep z3.
+- `sea.box.set` (docs/design/BoxSet.md): `%m1 = sea.box.set %m0[%p] (%t)
+  = 0 to %n stride s { ... sea.yield %v : <cell> }` writes cell
+  p + s*t := f(t) for t < min(n, 2^(w - log2 s)), a pure integer body, the
+  value of the memory's cell type. Stride 1 on data memories of the exact
+  layout; any power of two on keyed and shadow memories; word layouts
+  refused. sea-run executes it (a data memory's run checked as memset's
+  range). The VC lowering expands a constant count into stores
+  (`sea-expand-box-set`, up to 2^16 cells as memset, a warning above 1024;
+  also under `--seam` for now); a symbolic count is
+  error `vc.box-set-symbolic` except under `--mem=lambda`, which encodes
+  the definition for any count. `--check-inb` checks a data memory's set
+  as one range (a symbolic count: error `vc.box-set-symbolic` in the job
+  until the SeaM term). `sea.yield` takes any integer type (printed unless i1).
+  The semantics oracle checks box.set reads against z3;
+  `utils/derive-box-set.py` derives the definition against the store
+  loop.
 - `sea-vc --unroll-check-cuts` with `--check-inb` or `--reach`
   (docs/design/Unroll.md, "Composition with a job"): the cut check asks
   whether an execution that the job considers reaches a cut. With
@@ -149,6 +175,15 @@
   67.2 % after (`ult k 16`: 67.0 %).
 
 ### Fixes
+- SeaM, pair-keyed shadow memories: a same-object in-test compares the
+  w-bit offsets with a borrow test (`shadow.key-in`, exact), not their
+  w + 2-bit zero extensions, which z3 could not cancel; a read through a
+  memmove between pair-keyed memories reads the source at a pair key of
+  the source object (`shadow.key-copy`, exact; `--seam-shadow-key-copy`,
+  default on). Programs with shared row offsets in metadata keys went
+  from a timeout back to the time of address keys
+  (docs/design/ShadowMemories.md, 9.4). Queries without shadow memories
+  do not change.
 - `sea-merge-asserts` refuses a program with a `sea.loop`
   (`merge-asserts.loop-op`, inline it first with `sea-inline-loops`); it
   produced invalid IR (a branch to a block of another region).

@@ -9,9 +9,9 @@
 // execution reaching a later memory update passes), so whether an update
 // is tracked is static: it is tracked iff the closest marker that
 // dominates it is tracking_on. This pass sets `tracked` on
-// those updates (store, memset, memmove, memhavoc) and erases the markers;
-// it makes the start of tracking unconditional, so the set of modified
-// objects starts empty there (no tracked update came before it).
+// those updates (store, memset, memmove, memhavoc, mem.fill, box.set) and
+// erases the markers; it makes the start of tracking unconditional, so the set
+// of modified objects starts empty there (no tracked update came before it).
 //
 // Contract.
 //   Accepts: a program in which every memory update reachable from a
@@ -62,7 +62,8 @@ void ApplyTrackingPass::runOnOperation() {
   DominanceInfo dom(program);
   bool ok = true;
   auto isUpdate = [](Operation *op) {
-    return isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp>(op);
+    return isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp>(
+        op);
   };
   // Every update a marker can reach must come after it on every path (be
   // dominated by it): then whether an update is tracked does not depend on
@@ -98,7 +99,7 @@ void ApplyTrackingPass::runOnOperation() {
 
   MLIRContext *ctx = &getContext();
   program.walk([&](Operation *op) {
-    if (!isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp>(op))
+    if (!isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp>(op))
       return;
     // the markers dominating op lie on its dominator path: take the last
     Operation *closest = nullptr;

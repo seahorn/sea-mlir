@@ -169,7 +169,7 @@ public:
       return;
     }
     // a fill writes integers: as its expansion's integer stores, kept
-    if (isa<MemSetOp, MemHavocOp, MemFillOp>(op)) {
+    if (isa<MemSetOp, MemHavocOp, MemFillOp, BoxSetOp>(op)) {
       handOn(op.getOperand(0), op.getResult(0)); // kept
       return;
     }
@@ -509,7 +509,7 @@ private:
         root = def;
         continue;
       }
-      if (!isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
+      if (!isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp,
                ResetModifiedOp>(def))
         return nullptr;
       work.push_back(def->getOperand(0));

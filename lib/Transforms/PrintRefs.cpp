@@ -68,7 +68,7 @@ public:
               classes.insert(a.getAsOpaquePointer());
     });
     program.walk([&](Operation *op) {
-      if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
+      if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp,
               ResetModifiedOp>(op))
         unite(op->getOperand(0), op->getResult(0));
       if (auto br = dyn_cast<BranchOpInterface>(op))

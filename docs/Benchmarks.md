@@ -9,8 +9,9 @@ repositories and are connected to a checkout on demand:
 |---|---|---|
 | `public` ([seahorn/sea-mlir-bench](https://github.com/seahorn/sea-mlir-bench)) | `vcc` (aws-c-common via verify-c-common), `firedancer`, `stellar`, `nki`, `crafted` | Apache-2.0 with attribution |
 
-No git submodules: `just` recipes connect benchmark checkouts into the
-working directory. The whole suite is too expensive for CI; gates are run by
+Other suites (a private one, say) are connected the same way from
+`bench/sources.local.yaml`. No git submodules: `just` recipes connect
+benchmark checkouts into the working directory. The whole suite is too expensive for CI; gates are run by
 hand (smoke is the CI candidate) and their records are committed here.
 
 ## Connect
@@ -49,7 +50,7 @@ frag-reach-busy-K1:
   established: unknown        # the verdict observed then; `replay-mismatch` makes that outcome expected (below)
   established-by: {rev, sea-vc-sha256, date}  # written by a subset establish (below)
   harness-expected: sat       # the harness author's expectation, if stated
-  tags: [reach]               # proof | reach | mutant | blowup-regression | inb-regression | unsafe | mem-fill | canary
+  tags: [reach]               # proof | reach | mutant | blowup-regression | inb-regression | regression | unsafe | mem-fill | canary
   args: [--ptr-mode=address]  # appended to the configuration's args
   mutant: mut-bounds-1        # for tag mutant
   export: {...}               # how the .mlir was made (repo, commit, command, bound, patches)
@@ -57,7 +58,16 @@ frag-reach-busy-K1:
   replay: impossible          # a sat of this job may not replay (below); the only value
   premise-class: B            # B | C: the --seam premises may fail on its counterexamples (below)
   sha256: ...
+  regression: {cause, why, <release>: {result, time}, when-fixed: {expected, tier}}  # tag regression (below)
 ```
+
+A job that a known regression moved out of its tier (a timeout:
+`unknown-ok` in hard; or a slowdown to a higher tier) keeps its
+established outcome so the gates stay green, carries the tag
+`regression` (`bench.py gate hard --tag regression` runs them all) and a
+`regression` field: the cause, the outcome and time on the last release
+without it, and the `expected` and `tier` to restore when it is fixed.
+bench.py does not read the field; it is curation.
 
 `replay: impossible` is for a sat job whose model the interpreter cannot
 run: the program updates memory without `inplace`
@@ -241,6 +251,9 @@ in parallel.
 
 Gate and establish start jobs only when available memory and load average
 meet `--min-free-gb` and `--max-load`; otherwise they wait (`wait:` line).
+Two job starts are at least `--stagger` seconds apart (default 1), so
+that the memory check sees the last job's growth; for a gate of many
+small jobs this is a floor on the wall time (jobs x seconds).
 The free-memory threshold defaults to the smaller of 60 GB and one quarter
 of total memory; the maximum load average defaults to 32. Adjust these for the
 host, and use `--par` and `--mem` to control concurrency and per-job memory
@@ -290,6 +303,21 @@ With `--no-record`, no gate record is written; logs and results stay in
 The gate record (date, tier, configs, sea-mlir commit and dirty flag, sea-vc
 sha256, suite revisions, verdict counts, failures, slow jobs) is appended to
 `$SEA_BENCH_HOME/gates/<date>-<commit>.yaml` alongside benchmark results.
+
+### attest
+
+`utils/attest.py` (`just attest`, [the contributor gates](agents/gates.md#continuous-integration-and-attestation))
+runs `bench.py gate quick --no-record` over every connected suite (tiers
+smoke and quick) and compares each job's CPU time with a recorded run at
+the base commit. Its posted status descriptions carry counts only: the
+number of families of `public` and of the other suites, never the name
+of a suite other than `public` or of its families and jobs. A machine
+that connects `public` alone runs it and says `private: not connected`.
+Its status is named `sea-mlir/bench-vcc`; the name is historical, the gate
+covers every connected suite.
+A family that should be part of the gate needs its jobs in tiers smoke
+and quick, with counter bounds for the effects to watch; jobs of tier
+full and hard are run at the refresh of a suite, not by attest.
 
 ### establish
 

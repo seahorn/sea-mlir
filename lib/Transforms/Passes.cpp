@@ -430,6 +430,7 @@ void registerPasses() {
   registerPass([] { return createScalarizeStructsPass(); });
   registerPass([] { return createExpandMemSetPass(); });
   registerPass([] { return createExpandMemFillPass(); });
+  registerPass([] { return createExpandBoxSetPass(); });
   registerPass([] { return createExpandSmallMemMovePass(); });
   registerPass([] { return createSplitCriticalEdgesPass(); });
   registerPass([] { return createSplitAtChecksPass(); });
@@ -515,6 +516,10 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
     prog.addPass(createSCCPPass());
   if (cse)
     prog.addPass(createCSEPass());
+  // sea.box.set of a constant count -> stores, after sccp (counts computed
+  // from constants), before every pass that walks memory updates; with
+  // --mem=lambda the others stay, encoded directly (docs/design/BoxSet.md)
+  prog.addPass(createExpandBoxSetPass(c.keepBoxSet));
   prog.addPass(createScalarizeStructsPass());
 }
 
@@ -641,8 +646,9 @@ void buildVCLoweringPipeline(
     bool memhavocNullNoop, unsigned disable, const PlaceFiles &place,
     RangeFoldMode rangeFold, unsigned expandMemMove, bool ptrCompanion,
     unsigned boxAllExpand, bool widenPerClass, bool expandByteFills,
-    PtrMetaAddr ptrMetaAddr, PtrMetaRoot ptrMetaRoot) {
+    PtrMetaAddr ptrMetaAddr, PtrMetaRoot ptrMetaRoot, bool keepBoxSet) {
   VCLowerConfig c;
+  c.keepBoxSet = keepBoxSet;
   c.abstract = abstract;
   c.nativeMulOverflow = nativeMulOverflow;
   c.fold = fold;

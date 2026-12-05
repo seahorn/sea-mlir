@@ -122,6 +122,7 @@
 #include "sea/Expr/ExprRewriteRules.hh"
 #include "sea/Expr/ExprRewriter.hh"
 #include "sea/Expr/InitialWords.hh"
+#include "sea/Expr/LowBits.hh"
 #include "sea/Expr/MemOps.hh"
 #include "sea/Expr/SmallArith.hh"
 #include "sea/Expr/StoreMap.hh"
@@ -173,6 +174,10 @@ struct SeaMOptions {
   /// shadow.key-in: the in-test of a same-object read of a pair-keyed
   /// shadow memory at w + 2 bits. sea-vc --seam-shadow-key-in.
   bool shadowKeyIn = true;
+  /// shadow.key-copy: the source key of a read through a copy between
+  /// pair-keyed shadow memories is a pair key of the source object, its
+  /// offset at w + 1 bits. sea-vc --seam-shadow-key-copy.
+  bool shadowKeyCopy = true;
   /// checkInbPremise (the A-INB premise of cmp.diff-base, cmp.size0-vacuous,
   /// the commutes, R-SKIP and of the cross-object decisions of a read
   /// against a memory-operation range names recorded accesses); sea-vc
@@ -3939,6 +3944,8 @@ public:
   }
   mutable std::map<ENode *, std::pair<Expr, std::optional<PairKey>>>
       m_pairKeyMemo;
+  /// The low bits of key offsets (keyLow, shadow.key-in).
+  mutable LowBits m_lowBits;
   mutable llvm::DenseMap<llvm::APInt, const ObjectBase *> m_numeralObj;
 
   /// decidePair on \p a, \p b without their observation markers.
@@ -6630,14 +6637,138 @@ public:
   ///     the premises of the resolved pairs (A-SEP across objects).
   ///   RW_FULL for the source read of mcopy and for the ite: the new selects
   ///   start their own chains below new sums (s + k, idx - d).
+  /// The low w bits of a (w + 1)-bit key offset \p e (or of a length), at
+  /// w bits (LowBits: a zero extension of w bits is its argument, sums
+  /// are rebuilt from their operands' low bits). Keeps the w-bit sums of
+  /// the program visible, so that the solver's simplifier cancels their
+  /// common summands.
+  Expr keyLow(const Expr &e, unsigned w) const { return m_lowBits.of(e, w); }
+
+  /// A number of low bits of \p e that are 0 for every assignment, by its
+  /// shape (at most \p cap): a numeral's trailing zeros, the sum of its
+  /// factors' for a product, the least of its operands' for a sum or a
+  /// difference, s more for a shift left by a numeral s, the argument's for
+  /// a zero extension; 0 otherwise. Memoized per call (shared subterms).
+  static unsigned lowZeros(const Expr &e, unsigned cap) {
+    llvm::DenseMap<ENode *, unsigned> memo;
+    return lowZerosM(e, cap, memo);
+  }
+  static unsigned lowZerosM(const Expr &e, unsigned cap,
+                            llvm::DenseMap<ENode *, unsigned> &memo) {
+    if (auto it = memo.find(&*e); it != memo.end())
+      return it->second;
+    unsigned r = 0, nw;
+    if (op::bv::isBvNum(e, nw)) {
+      const mpz_class v = numVal(e);
+      r = v == 0 ? cap : std::min<unsigned>(cap, mpz_scan1(v.get_mpz_t(), 0));
+    } else if (isOpX<BMUL>(e)) {
+      for (size_t i = 0; i < e->arity() && r < cap; ++i)
+        r += lowZerosM(e->arg(i), cap, memo);
+      r = std::min(r, cap);
+    } else if ((isOpX<BADD>(e) || isOpX<BSUB>(e)) && e->arity() >= 1) {
+      r = cap;
+      for (size_t i = 0; i < e->arity() && r > 0; ++i)
+        r = std::min(r, lowZerosM(e->arg(i), cap, memo));
+    } else if (isOpX<BSHL>(e) && e->arity() == 2 &&
+               op::bv::isBvNum(e->arg(1), nw)) {
+      const mpz_class s = numVal(e->arg(1));
+      r = s >= mpz_class(cap)
+              ? cap
+              : std::min<unsigned>(cap, lowZerosM(e->arg(0), cap, memo) +
+                                            s.get_ui());
+    } else if (isOpX<BZEXT>(e) && e->arity() >= 1) {
+      r = lowZerosM(e->arg(0), cap, memo);
+    }
+    memo[&*e] = r;
+    return r;
+  }
+
+  /// The w-bit term \p e split by its shape as R + c: c the sum of the
+  /// numerals of a sum (or of \p e itself), R the rest. Returns m <= w with
+  /// R's low m bits 0 (lowZeros; w when R is empty) and sets \p c.
+  static unsigned splitLowSum(const Expr &e, unsigned w, mpz_class &c) {
+    llvm::DenseMap<ENode *, unsigned> memo;
+    c = 0;
+    unsigned m = w, nw;
+    auto term = [&](const Expr &t) {
+      if (op::bv::isBvNum(t, nw))
+        smallarith::addTo(c, numVal(t));
+      else
+        m = std::min(m, lowZerosM(t, w, memo));
+    };
+    if (isOpX<BADD>(e))
+      for (size_t i = 0; i < e->arity(); ++i)
+        term(e->arg(i));
+    else
+      term(e);
+    return m;
+  }
+
+  /// The low bits of the w-bit term \p e known by its shape: e = R + c
+  /// (splitLowSum), so e's low m bits are c's. Returns m (0: nothing
+  /// known) and sets \p val to c mod 2^m.
+  static unsigned knownLowBits(const Expr &e, unsigned w, mpz_class &val) {
+    mpz_class c;
+    const unsigned m = splitLowSum(e, w, c);
+    val = modPow2(c, m);
+    return m;
+  }
+
+  /// The w-bit offset \p y plus any length up to \p nhi stays at most 2^w,
+  /// by its shape: y = R + c (splitLowSum) with c + nhi <= 2^m. R is a
+  /// multiple of 2^m below 2^w, so R <= 2^w - 2^m and y + n <= R + 2^m <=
+  /// 2^w (a run in an aligned row).
+  static bool rangeEndsByShape(const Expr &y, const mpz_class &nhi,
+                               unsigned w) {
+    mpz_class c;
+    const unsigned m = splitLowSum(y, w, c);
+    mpz_class room = 1;
+    mpz_mul_2exp(room.get_mpz_t(), room.get_mpz_t(), m);
+    smallarith::addTo(c, nhi);
+    return c <= room;
+  }
+
+  /// Bit w of a (w + 1)-bit key offset \p e as a Boolean: null when it is
+  /// 0 (a zero extension of at most w bits, a numeral below 2^w).
+  Expr keyHigh(const Expr &e, unsigned w) const {
+    unsigned nw;
+    if (op::bv::isBvNum(e, nw))
+      return mpz_tstbit(numVal(e).get_mpz_t(), w) ? mk<TRUE>(m_efac) : Expr();
+    if (isOpX<BZEXT>(e) && e->arity() >= 1) {
+      const unsigned aw = widthOf(e->arg(0));
+      if (aw != 0 && aw <= w)
+        return Expr();
+    }
+    return mk<EQ>(bv::extract(w, w, e), num(1, 1));
+  }
+
   /// shadow.key-in (docs/design/ShadowMemories.md, stage 3): the in-test of
   /// a read of a pair-keyed shadow memory at a key of the range's own
-  /// object, (concat(B, x) - concat(B, y)) <u n with n <= 2^(w+1), is
-  /// (zext(x) - zext(y)) <u n at w + 2 bits (n's low w + 2 bits): exact
-  /// (derived with z3 at w = 1..16: valid for n <= 2^(w+1) + 1, false from
-  /// 2^(w+1) + 2; the rule asks n <= 2^(w+1)). Both
-  /// keys have no numeral outside the concat and the same base object (the
-  /// same term up to cancelling summands: no premise). Null otherwise.
+  /// object, (concat(B, X) - concat(B, Y)) <u n with n <= 2^(w+1), X and Y
+  /// the (w + 1)-bit offsets. Both keys have no numeral outside the concat
+  /// and the same base object (the same term up to cancelling summands: no
+  /// premise). Null otherwise. Two forms, both exact:
+  ///   at w bits, when n <= 2^k with k < w (n's range): with x, y the low
+  ///     w bits of X, Y (keyLow), hx, hy their bit w (keyHigh), D = x - y
+  ///     and borrow = x <u D, the borrow of D (given D < n: x[w-1:k] = 0
+  ///     and x[k-1:0] <u y[k-1:0]; none when k = 0, when y[k-1:0] = 0,
+  ///     when ub(Y) + n <= 2^w, or by y's shape (y = R + c, R's low m bits
+  ///     0, c + n <= 2^m): y + D then has no borrow),
+  ///       D <u n  and  hx = hy xor borrow  and  not (hy and borrow)
+  ///     (X - Y = (hx - hy - borrow) 2^w + D given D < n; derived with z3 at
+  ///     w = 1..10, every k < w). D is a w-bit difference of the program's
+  ///     own sums, whose common summands the solver cancels; the borrow
+  ///     compares the low k bits of the two offsets (shared by the reads
+  ///     and ranges), not of D. Offsets that are zero extensions (every
+  ///     sea-lower-shadow key) have no bit w: D <u n and not borrow.
+  ///     shadow.key-in-residue: when the low m bits of x and y are known by
+  ///     shape (x = R + c, R's low m bits 0) and the residue
+  ///     (c_x - c_y) mod 2^m of D is at least ub(n), the test is false.
+  ///   at w + 2 bits otherwise: (zext(X) - zext(Y)) <u n (n's low w + 2
+  ///     bits; derived with z3 at w = 1..16: valid for n <= 2^(w+1) + 1,
+  ///     false from 2^(w+1) + 2; the rule asks n <= 2^(w+1)). A sum inside
+  ///     a zero extension does not cancel: a w + 2-bit subtractor per
+  ///     (read, range) pair, which is why the first form exists.
   Expr shadowKeyIn(const Expr &t, const Expr &idx, const Expr &d) {
     if (!m_opts.shadowKeyIn || !shadowMemory(t))
       return Expr();
@@ -6649,7 +6780,58 @@ public:
     const Expr n = memOpLen(t);
     if (!lenRange(n, nlo, nhi) || nhi > pairBlock(kj->w))
       return Expr();
-    const unsigned w2 = kj->w + 2;
+    const unsigned w = kj->w;
+    unsigned k = 0; // the least k with n <= 2^k
+    for (mpz_class p = 1; p < nhi; p = p * 2)
+      ++k;
+    if (k < w) {
+      m_stats.count("shadow.key-in");
+      m_stats.count("shadow.key-in-low");
+      const Expr x = keyLow(kj->lo, w), y = keyLow(kd->lo, w);
+      // The low m bits of x and y known by shape: D's low m bits are
+      // (x0 - y0) mod 2^m, a numeral; when that is at least nhi, D >= nhi
+      // >= n and the in-test is false
+      {
+        mpz_class x0, y0;
+        const unsigned m =
+            std::min(knownLowBits(x, w, x0), knownLowBits(y, w, y0));
+        // (x0 - y0) mod 2^m < 2^m, so a residue >= nhi implies nhi < 2^m
+        if (m > 0 && modPow2(x0 - y0, m) >= nhi) {
+          m_stats.count("shadow.key-in-residue");
+          return mk<FALSE>(m_efac);
+        }
+      }
+      const Expr dd = mk<BSUB>(x, y);
+      Expr in = memOpIn(dd, keyLow(n, w));
+      Expr borrow;
+      // x <u D given D <u n <= 2^k: x < 2^k and x_k <u y_k. None when the
+      // range ends by 2^w (Y + n <= 2^w, by Y's bound or by its shape: y +
+      // D has no borrow) or y_k = 0.
+      mpz_class yEnd = kd->ub;
+      smallarith::addTo(yEnd, nhi);
+      if (k > 0 && yEnd > pairBlock(w - 1) && lowZeros(y, k) < k &&
+          !rangeEndsByShape(y, nhi, w))
+        borrow = mk<AND>(mk<EQ>(bv::extract(w - 1, k, x), num(0, w - k)),
+                         mk<BULT>(m_lowBits.of(x, k), m_lowBits.of(y, k)));
+      const Expr hx = keyHigh(kj->lo, w), hy = keyHigh(kd->lo, w);
+      llvm::SmallVector<Expr, 3> conj{in};
+      if (!hy) {
+        // X - Y = (hx - borrow) 2^w + D: hx = borrow
+        if (hx && borrow)
+          conj.push_back(mk<NEG>(mk<XOR>(hx, borrow)));
+        else if (hx)
+          conj.push_back(mk<NEG>(hx));
+        else if (borrow)
+          conj.push_back(mk<NEG>(borrow));
+      } else {
+        const Expr f = mk<FALSE>(m_efac);
+        const Expr c = borrow ? borrow : f, h = hx ? hx : f;
+        conj.push_back(mk<NEG>(mk<XOR>(h, hy, c)));
+        conj.push_back(mk<NEG>(mk<AND>(hy, c)));
+      }
+      return conj.size() == 1 ? conj[0] : mknary<AND>(conj.begin(), conj.end());
+    }
+    const unsigned w2 = w + 2;
     // a zero-extended offset widens once (zext of a zext is one zext)
     auto widen = [&](const Expr &lo) {
       if (isOpX<BZEXT>(lo) && lo->arity() >= 1)
@@ -6693,6 +6875,44 @@ public:
     return mk<EQ>(x, y);
   }
 
+  /// shadow.key-copy (docs/design/ShadowMemories.md, stage 3): the source
+  /// key of a read at \p idx through a copy T between pair-keyed shadow
+  /// memories, s + (idx - d) at 2w + 1 bits (copySource), is
+  /// concat(B_s, S + (X - Y)) with the (w + 1)-bit offsets S, X, Y of s,
+  /// idx, d, when idx and d are keys of one object and s a key, none with
+  /// a numeral outside the concat, and ub(S) + n <= 2^(w+1) (n's range).
+  /// Exact where the source key is read: the hit of the copy, which holds
+  /// only when (idx - d) <u n, so X - Y is an integer in [0, n) and S + (X
+  /// - Y) stays below 2^(w+1) (derived with z3 at w = 1..8). The key keeps
+  /// the pair form, so the source chain's reads stay in its object
+  /// (shadow.key-apart, shadow.key-index) and its in-tests compare offsets
+  /// (shadow.key-in), where s + (idx - d) is a sum of three keys that
+  /// neither decides. Null otherwise.
+  Expr shadowCopySource(const Expr &t, const Expr &idx) {
+    if (!m_opts.shadowKeyCopy || !shadowMemory(t))
+      return Expr();
+    std::optional<PairKey> kj = pairKey(idx), kd = pairKey(memOpDst(t)),
+                           ks = pairKey(t->arg(3));
+    if (!kj || !kd || !ks || kj->real != kd->real || kj->w != kd->w ||
+        ks->w != kj->w || kj->c != 0 || kd->c != 0 || ks->c != 0)
+      return Expr();
+    mpz_class nlo, nhi;
+    if (!lenRange(memOpLen(t), nlo, nhi))
+      return Expr();
+    mpz_class end = ks->ub;
+    smallarith::addTo(end, nhi);
+    if (end > pairBlock(ks->w))
+      return Expr();
+    // the base half of s as it is (pairKey matched it)
+    Expr e = op::ptr::stripObservation(t->arg(3));
+    while (isOpX<PTR_FROM_INT>(e) || isOpX<PTR_FROM_BITS>(e))
+      e = op::ptr::stripObservation(e->arg(0));
+    if (!isOpX<BCONCAT>(e))
+      return Expr();
+    m_stats.count("shadow.key-copy");
+    return bv::concat(e->arg(0), mk<BADD>(ks->lo, mk<BSUB>(kj->lo, kd->lo)));
+  }
+
   RewriteResult rowMemOp(const Expr &exp, const Expr &t, const Expr &idx) {
     if (isOpX<MEM_FILL>(t))
       return rowFill(exp, t, idx);
@@ -6717,9 +6937,14 @@ public:
       countPremises(dec.premises);
       return {op::array::select(memOpBase(t), idx), RWStatus::RW_1};
     }
-    Expr hit = isOpX<MEM_COPY>(t) ? noteBoundaryRead(op::array::select(
-                                        t->arg(1), copySource(t->arg(3), k)))
-                                  : memOpHit(t, idx, k);
+    Expr hit;
+    if (isOpX<MEM_COPY>(t)) {
+      Expr src = shadowCopySource(t, idx);
+      if (!src)
+        src = copySource(t->arg(3), k);
+      hit = noteBoundaryRead(op::array::select(t->arg(1), src));
+    } else
+      hit = memOpHit(t, idx, k);
     if (r == Range::In) {
       counter("-hit");
       countReasons(dec);

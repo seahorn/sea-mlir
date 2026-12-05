@@ -80,6 +80,12 @@ llvm::APInt loadCells(llvm::ArrayRef<llvm::APInt> cells);
 llvm::APInt boxTripCount(const llvm::APInt &lo, const llvm::APInt &step,
                          const llvm::APInt &ub);
 
+/// The number of cells a `sea.box.set` writes (docs/design/BoxSet.md): the
+/// clamp min(n, 2^(w - a)) for n cells of stride 2^a in a w-bit index
+/// space (the cells with stride * t < 2^w), as a 64-bit count (saturated
+/// at 2^64 - 1, which no run reaches).
+uint64_t boxSetCells(const llvm::APInt &n, unsigned a, unsigned w);
+
 } // namespace sea
 
 #endif // SEA_DIALECT_SEA_SEMANTICS_H

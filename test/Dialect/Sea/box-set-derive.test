@@ -1,0 +1,9 @@
+REQUIRES: z3
+The sea.box.set definition vs the store loop, the clamp, the index
+extraction and the expansion's store chain, derived with z3 at index widths
+1..4 (utils/derive-box-set.py; docs/design/BoxSet.md: 1..7 by hand).
+RUN: %python %sea_src_root/utils/derive-box-set.py --z3 %z3 --widths 1-4 | FileCheck %s
+CHECK: box-set derivations: {{[0-9]+}} checks, 0 failed
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

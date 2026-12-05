@@ -348,7 +348,8 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
 /// solver"), applied to \p args (the parts' options, partArguments'
 /// output). An explicit --solver= of the command line wins and is passed
 /// through. Else a z3-only option (--z3-tactic, --z3-logic, --z3-param,
-/// --z3-plant-error, --seam-check-rlimit) keeps z3 (reason: the option);
+/// --z3-aig-max-memory, --z3-plant-error, --seam-check-rlimit) keeps z3
+/// (reason: the option);
 /// else the solver is Yices when the binary has it (\p haveYices), z3
 /// otherwise (said in \p reason). With z3, `--ro-arrays=uf` unless the
 /// command line gave --ro-arrays=: exact, and it cuts z3's time on the
@@ -367,9 +368,9 @@ inline bool partDefaults(std::vector<std::string> &args, bool haveYices,
                          std::string &solver, std::string &reason,
                          std::string &roNote, std::vector<std::string> &ignored,
                          std::string &error) {
-  static const llvm::StringSet<> z3Only = {"z3-tactic", "z3-logic", "z3-param",
-                                           "z3-plant-error",
-                                           "seam-check-rlimit"};
+  static const llvm::StringSet<> z3Only = {
+      "z3-tactic",      "z3-logic",          "z3-param",
+      "z3-plant-error", "z3-aig-max-memory", "seam-check-rlimit"};
   std::string explicitRo, logic;
   std::vector<std::string> z3Opts;
   bool hasSolver = false, hasRo = false;
@@ -631,6 +632,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // optimize, lower once (placement, fat pointers), optimize again
   if (mlir::failed(run([&](mlir::OpPassManager &prog) {
         addVCOptimizeChecks(prog, o.lower);
+        // a sea.box.set was checked as one range (sea-check-inb), now
+        // expanded as in the lowering, after sccp folded its count
+        // (docs/design/BoxSet.md)
+        prog.addPass(createExpandBoxSetPass(o.lower.keepBoxSet));
         prog.addPass(createScalarizeStructsPass());
         addVCLowerMemory(prog, o.lower);
       })))
