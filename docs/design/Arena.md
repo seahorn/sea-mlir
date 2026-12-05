@@ -4172,8 +4172,14 @@ off the set holds atoms only, as before.
 
 `runArena`: the size phase (the policy's rules, as without the flag),
 then rounds of root elimination, each followed by a fresh size phase on
-the same arena and log; a round that substitutes nothing ends the loop;
-at most `--root-elim-rounds` (32) rounds. The size phase folds what a
+the same arena and log; a round that substitutes nothing ends the loop.
+`--root-elim-rounds` bounds the rounds (0, the default: no bound, the
+fixpoint; each round eliminates a definition, so the loop ends; the bound
+was 32 until firedancer `txn-pf-v1-reach-acct` needed 440, below). The
+size phase after a round is incremental (`--root-elim-incremental`, on):
+it starts from the nodes the round made and the users of nodes the round
+left private (a fanout guard may hold now), not from every node
+(`Scheduler::restrictStart`). The size phase folds what a
 round exposed: new constant conjuncts (`and` flattened into the root,
 `x = 5 + 3` folded) are the next round's definitions. Literals cascade
 through guards: on the corpus, root elimination converged in at most 24
@@ -4186,6 +4192,22 @@ rules sort sums by the term order and would undo its chains.
 
 One log and one rule file for all phases: the subst steps have no rule
 program (`rid`), only the class.
+
+A chain of guard literals needs one round per link: firedancer
+`txn-pf-v1-reach-acct.ss0` has 440 (690 substitutions, 678 of them
+literals), each literal exposed only by the size rules folding the
+previous one. Under the old bound of 32 its output stayed at 2.91M CNF
+clauses of our back end; at the fixpoint 2.41M (and 0.67M with linear
+equations, "Linear equations"). Rewrite time: 21 s capped, 237 s to the
+fixpoint with whole-cone size phases, 157 s with incremental ones (same
+fixpoint up to 0.6% of the nodes: 46,297 against 46,026). The remaining
+cost is the root conjunction of about 30k conjuncts that every round
+rebuilds and the and-rules re-sort; more passes per round do not help (a
+pass inside the round found no more literals: they need the size
+rules). solve-eqs, now the default after root elimination, reaches the
+same fixpoint uncapped (408 phases, 273 s) but stops at 32 phases by
+default. On the other 34 queries of the gap sample the fixpoint and the
+incremental phases change no output (term files byte-identical).
 
 ### Results
 
@@ -4944,3 +4966,116 @@ sharing; z3's extract push over sums then moves a slice of a sum into a
 narrower sum, which is what separates bound and bit in Sage2 family (a).
 The DAG-aware version: slices of the compared node itself, the range
 split only on a private sum, and a cost that counts the comparator.
+
+## Linear equations
+
+Code: `lib/Expr/ArenaLinEq.cpp` (`include/sea/Expr/Arena/LinEq.hh`),
+`runArena`'s linEq. Front end: `sea-terms --rewrite-lin-eqs` (off by
+default) and the `--lin-eqs-*` options. Test: `test/Expr/arena-lin-eq.test`.
+
+The gap sample (35 queries, our back end's CNF against z3 and Bitwuzla)
+showed that most of Bitwuzla's normalize gain over the arena output is
+equalities between linear forms of 64-bit sums: cancellations across the
+two sides, negative terms moved over, one canonical difference shared by
+several equations. `bv.eq.linear` cancels terms by node identity only
+and does not read through `bvsub`, `bvneg` or a product by a numeral.
+
+### The rule
+
+A phase after root elimination and solve-eqs, followed by the size rules.
+Every live equation `l = r` of bit-vectors with a linear side (`bvadd`,
+`bvsub`, `bvneg`, `bvmul` by a numeral) is read as linear forms over its
+bases (every other node, by identity after a hashcons pass; a product by
+a numeral is distributed, as the class `lin` reads it). D is the form of
+l - r without its constant c0, its terms in the chain order, the leading
+coefficient at most 2^(w-1) (else D and c0 are negated). The equation
+becomes:
+
+- no base: true or false (`lin.eq-const`);
+- one base: `k * T = c` (`lin.eq-num`; `(c1 - k * T) = c2` gives `k * T =
+  c1 - c2`);
+- more: `P - N = c` (`diff`) or `P + c' = N` (`bal`; c' = -c), P and N the
+  terms of positive and negative coefficient (negated), each a
+  left-associated chain of binary sums, a term `t` or `t * k`
+  (`lin.eq-diff`).
+
+The chain order (`--lin-eqs-order`): bases that occur in more equations
+first, ties by term key (`freq`, default), or the term key (`key`); a
+family of equations over common bases then shares the prefixes of its
+chains (hash-consing). One `e` step per equation, class `lin`, which
+accepts an equation whose l - r has the input's form up to sign: no new
+checker code in either checker.
+
+### The gate
+
+A single equation rarely pays: the first equation of a family pays for
+the chain the others reuse. The phase therefore decides for all
+equations at once: an AIG estimate of the whole query, by reference
+counts over the DAG in which every candidate equation is a switch
+between its forms (the old one, diff, bal); a node that exists and stays
+costs nothing. Moving a switch adds the nodes that become live and
+removes the ones that die. Costs per effective bit (e: the bits that are
+not constant; a sum of zero-extended k-bit terms has k + ceil(log2
+terms), a product by a numeral adds its bit length, a numeral has its
+bit length; for a `bvsub` and for the `=` that reads it, the larger
+operand width plus one, the high bits being copies of one borrow):
+
+| node | AND gates |
+|---|---|
+| `=` of two terms | 4 e |
+| `=` with a numeral | 1 e |
+| `bvadd` of k terms | 7 e per adder, 4 e for the numeral |
+| `bvsub` | 10 e |
+| `bvmul` by k | 7 (w - tz(k)) per set bit of k after the first |
+
+Measured on sea-arena-solve's blaster (64-bit, one operator in a
+non-eliminable context): adder 6.9 w, adder with a numeral 3.4 w, `bvsub`
+9.9 w (it negates, then adds), `bvneg` 3 w, `=` of terms about 4 w and
+with a numeral about w. `--lin-eqs-cost` sets them; untuned.
+
+`--lin-eqs-gate`: `site` takes the equations one by one from none, each
+in the form that lowers the estimate most; `global` (default) also starts
+from all equations in their first new form and puts each in its best
+form given the others, passes until nothing moves, and keeps the better
+of the two; `none` takes every equation. `--lin-eqs-form`: `diff`
+(default; untuned), `bal`, or `best` (the gate chooses per equation).
+Counters: `rewrite.lin-eqs` (`sites`, `fired`, `gated`, `bal`, the
+estimate before and its change).
+
+### Results
+
+The 35 gap queries, `sea-terms --rewrite=dag --rewrite-root-elim` with
+the defaults of this branch (solve-eqs on), our back end's CNF clauses
+(sea-arena-solve, `--sat-limit 1`), sums in millions; worse: queries
+larger than today by more than 0.5%.
+
+| arm | sum | worse | nki N4-D5-K4 | txn-pf-v1 |
+|---|---|---|---|---|
+| today (root elimination capped at 32) | 10.66 | | 3.53 | 2.91 |
+| root elimination to the fixpoint | 10.16 | 0 | 3.53 | 2.41 |
+| + lin-eqs diff | 5.93 | 1 | 1.19 | 0.67 |
+| + lin-eqs bal | 5.98 | 0 | 1.43 | 0.61 |
+| + lin-eqs best | 5.87 | 2 | 1.20 | 0.66 |
+| (z3 full; Bitwuzla) | (5.74; 7.22) | | (1.14; 2.63) | (; 0.66) |
+
+- Before the estimate was calibrated (adder 7 for a `bvsub`, ties
+  accepted) diff gave 8.27M over the capped baseline with 9 queries
+  worse; the calibrated `bvsub` cost and strict improvements took them
+  out except one.
+- The query diff loses: firedancer `step-vs-cancel.ss0` (+4.0%: 85
+  equations `zext(a) * k1 + c = T * k2` to `T - zext(a) * m = c'`); the
+  estimate calls them a gain and is insensitive to the constants within
+  25%. Mechanism not examined.
+- bal against diff: nki N2-D2-K4 0.069M against 0.094M, nki N4-D5-K4
+  1.43M against 1.19M. `best` follows the estimate, which prefers diff on
+  both: the estimate does not see what makes bal smaller there.
+- Time in the phase: at most 0.18 s per query (nki N4-D5-K4: 15k
+  equations).
+
+Open:
+- Default form (diff, as decided, loses one query by 4%; bal loses none
+  and is 0.8% larger in sum) and whether the phase is on by default.
+- The estimate's misses (step-vs-cancel; bal on nki N2-D2-K4).
+- Order comparisons with linear sides (not done).
+- The phase runs after solve-eqs' drop-def when the output goes to a
+  solver; equations of dropped definitions are not seen.

@@ -425,7 +425,9 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   x, and x becomes t in the other conjuncts (one subst step each; the
   definition stays); constants always, x = y / x = t when the estimated
   gain >= --root-elim-min-gain (1); each round is followed by the size
-  rules. --root-elim-rounds (32), --root-elim-const-costed,
+  rules. --root-elim-rounds (0: to the fixpoint),
+  --root-elim-incremental (on: the size phase after a round starts from
+  what the round made or left private), --root-elim-const-costed,
   --root-elim-max-def-nodes (0: none), --root-elim-const-terms (on).
   --root-elim-estimate=folds|trial (folds: the merges and immediate folds
   of the rebuild; trial: the size rules applied to the rebuilt nodes in
@@ -438,6 +440,13 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   also make every bvadd / bvsub a canonical linear combination (lin.sum:
   coefficients of one term merged, zero ones dropped, constants folded,
   shared linear nodes opened only when the gain allows).
+  --rewrite-lin-eqs (off by default): last, a phase that makes each
+  bit-vector equation with a linear side D = c, D the linear form of l - r
+  (lin.eq-diff / -num / -const, class lin), gated by an AIG estimate of
+  the whole query; --lin-eqs-form=diff|bal|best (P - N = c, P + c' = N, or
+  per site; diff), --lin-eqs-gate=global|site|none, --lin-eqs-order=
+  freq|key, --lin-eqs-cost=<eq>,<eq-num>,<adder>,<sub>,<add-num> (4,1,7,
+  10,4 per effective bit), --lin-eqs-max-bases (64). Untuned.
   --rewrite-ite-chains (with --rewrite=dag; on by default,
   --rewrite-ite-chains=false turns it off): the size rules also merge ite
   chains with a repeated arm (ite.chain: ite(c, x, ite(d, y, x)) -> ite(c
@@ -514,6 +523,12 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
                                     nodes-size: after the first size phase)
     rewrite: fired= counts the first size phase only; the later phases go to
     size-fired= of rewrite.root-elim.
+  rewrite.lin-eqs: sites=<n> fired=<n> diff=<n> num=<n> const=<n> gated=<n>
+    bal=<n> idle=<n> over-budget=<n> est-before=<n> est-delta=<n> form=<f>
+    gate=<g> size-fired=<n> seconds=<s>   (--rewrite-lin-eqs; sites: equations
+                                    that would change; gated: kept by the
+                                    gate; bal: fired as P + c' = N; est-*:
+                                    the AIG estimate before, its change)
   rewrite.root-elim2: term-term=<n> reversed=<n> trials=<n> trial-steps=<n>
     trial-fanout=<n> seconds=<s>    (only with --root-elim-estimate=trial or
                                     --root-elim-term-terms; reversed: x = t
@@ -719,7 +734,8 @@ int main(int argc, char **argv) {
                            rootElimConstTerms.getNumOccurrences() ||
                            rootElimEstimate.getNumOccurrences() ||
                            rootElimTrialSteps.getNumOccurrences() ||
-                           rootElimTermTerms.getNumOccurrences()))
+                           rootElimTermTerms.getNumOccurrences() ||
+                           rootElimIncremental.getNumOccurrences()))
     return fail("terms.usage", "--root-elim-* need --rewrite-root-elim");
   if (rootElimEstimate != "folds" && rootElimEstimate != "trial")
     return fail("terms.usage", "--root-elim-estimate: folds or trial, not '" +
@@ -727,6 +743,13 @@ int main(int argc, char **argv) {
   if (rootElimTrialSteps.getNumOccurrences() && rootElimEstimate != "trial")
     return fail("terms.usage",
                 "--root-elim-trial-steps needs --root-elim-estimate=trial");
+  if (!rewriteLinEqs &&
+      (linEqsForm.getNumOccurrences() || linEqsGate.getNumOccurrences() ||
+       linEqsOrder.getNumOccurrences() || linEqsCost.getNumOccurrences() ||
+       linEqsMaxBases.getNumOccurrences()))
+    return fail("terms.usage", "--lin-eqs-* need --rewrite-lin-eqs");
+  if (rewriteLinEqs && rewritePolicy.empty())
+    return fail("terms.usage", "--rewrite-lin-eqs needs --rewrite");
   const bool solveEqsOpts =
       solveEqsRounds.getNumOccurrences() || solveEqsTier.getNumOccurrences() ||
       solveEqsCost.getNumOccurrences() ||
