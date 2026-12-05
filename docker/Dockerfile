@@ -14,7 +14,7 @@ ARG UBUNTU=ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cec
 ARG LLVM_BASE=base
 # z3: release z3-5.5.0, pinned by its commit (the tag names it)
 ARG Z3_REVISION=a73b5d76aeb833b3e5a7cc4be0d5d4a300994b6c
-ARG BITWUZLA_TAG=0.9.1
+ARG BITWUZLA_TAG=0.11.1
 ARG YICES_TAG=yices-2.8.0
 # CMake: LLVM needs 3.31 or later, Ubuntu 24.04 has 3.28; Kitware's binary
 ARG CMAKE_VERSION=3.31.10
@@ -106,7 +106,7 @@ RUN set -eux; \
     cd /src/bitwuzla; \
     meson setup build --buildtype=release --prefix=/opt/solvers \
       --libdir=lib -Ddefault_library=shared \
-      -Dtesting=disabled -Dunit_testing=disabled; \
+      -Dtesting=disabled -Dunit_testing=disabled -Dmimalloc=disabled; \
     ninja -C build -j"$JOBS" install; \
     mkdir -p /opt/solvers/share/pins; \
     cp subprojects/cadical.wrap subprojects/symfpu.wrap /opt/solvers/share/pins/; \

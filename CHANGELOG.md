@@ -17,6 +17,13 @@
   BV sharing rewrites to bit-vector applications.
   `sea-vc --version` shows z3 5.5.0.0; the shared library is
   `libz3.so.5.5`. Models and timings can differ.
+- Bitwuzla pin moved to 0.11.1, from 0.9.1, with the CaDiCaL (3.0.1, was
+  2.1.2) and SymFPU (unchanged revision) of its wraps, each with the two
+  patches the wraps name. The bit-vector, bit-blasting and local-search
+  libraries are now part of `libbitwuzla.so`. The Bitwuzla binary is built
+  without mimalloc (`-Dmimalloc=disabled`; only the library is shipped).
+  sea-vc uses the C++ API, which needed no change. `sea-vc --version` shows
+  bitwuzla 0.11.1.
 
 ## 0.8.0
 

@@ -41,16 +41,17 @@ class SeaMlir < Formula
     sha256 "45f37483056a82aa2067b50d930879cc44a924980eab6fa975b061823f6f54aa"
   end
 
-  # Bitwuzla 0.9.1: BITWUZLA_TAG; CaDiCaL and SymFPU at the revisions of its
-  # subprojects/*.wrap
+  # Bitwuzla 0.11.1: BITWUZLA_TAG; CaDiCaL and SymFPU at the revisions of its
+  # subprojects/*.wrap (each wrap also names two patches, in the Bitwuzla
+  # source)
   resource "bitwuzla" do
-    url "https://github.com/bitwuzla/bitwuzla/archive/refs/tags/0.9.1.tar.gz"
-    sha256 "42707f38900a20bb18108e426ba667560d1fd2ccce0d4f75aa60439b546488b4"
+    url "https://github.com/bitwuzla/bitwuzla/archive/refs/tags/0.11.1.tar.gz"
+    sha256 "592d0b33ac73f817df6a394b00d3483a2d3424f86527dc0caed5b7f5c23578fb"
   end
 
   resource "cadical" do
-    url "https://github.com/arminbiere/cadical/archive/refs/tags/rel-2.1.2.tar.gz"
-    sha256 "292c2bb8d712d6d05fce3d3df63b922b8fa45e03974a79f7bae5bf68c284f131"
+    url "https://github.com/arminbiere/cadical/archive/refs/tags/rel-3.0.1.tar.gz"
+    sha256 "0a8ea563b5a25f5aa064634814edab45cc0e45111ea0f5d412a565f806fd7e11"
   end
 
   resource "symfpu" do
@@ -122,17 +123,25 @@ class SeaMlir < Formula
 
     resource("bitwuzla").stage do
       # the wraps' sources, offline: CaDiCaL from the package cache (meson
-      # checks its hash), SymFPU (a git wrap) unpacked with its overlay
+      # checks its hash and applies the wrap's patches), SymFPU (a git wrap)
+      # unpacked with its overlay and the wrap's patches (meson applies
+      # neither to a directory that exists)
       mkdir_p "subprojects/packagecache"
       # (the download Homebrew fetched and verified before the build: a
       # fetch here takes a lock in HOMEBREW_PREFIX, which the macOS build
       # sandbox denies)
-      cp resource("cadical").cached_download, "subprojects/packagecache/cadical-2.1.2.tar.gz"
+      cp resource("cadical").cached_download, "subprojects/packagecache/cadical-3.0.1.tar.gz"
       resource("symfpu").stage(Pathname.pwd/"subprojects/symfpu")
       cp_r "subprojects/packagefiles/symfpu/.", "subprojects/symfpu"
+      wrap = File.read("subprojects/symfpu.wrap")
+      wrap[/^diff_files *=(.*?)(?=^\S|^$)/m, 1].split(",").map(&:strip).each do |patch|
+        system "patch", "-p1", "-d", "subprojects/symfpu", "-i", "../packagefiles/#{patch}"
+      end
+      # mimalloc (the Bitwuzla binary's allocator on Linux release builds)
+      # is off: only the library is used
       system "meson", "setup", "build", "--prefix=#{solvers}", "--libdir=#{solvers}/lib",
              "--buildtype=release", "--wrap-mode=nodownload", "-Ddefault_library=shared",
-             "-Dtesting=disabled", "-Dunit_testing=disabled"
+             "-Dtesting=disabled", "-Dunit_testing=disabled", "-Dmimalloc=disabled"
       system "meson", "compile", "-C", "build", "-j", ENV.make_jobs.to_s
       system "meson", "install", "-C", "build"
       notices.install "COPYING" => "Bitwuzla-COPYING.txt"

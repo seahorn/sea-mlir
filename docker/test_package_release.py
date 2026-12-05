@@ -212,7 +212,7 @@ VERSION = """sea-vc (sea-mlir 0.5.0 (v0.5.0))
   build: Release, assertions on
   z3 5.5.0.0
   yices 2.8.0
-  bitwuzla 0.9.1
+  bitwuzla 0.11.1
 """
 
 

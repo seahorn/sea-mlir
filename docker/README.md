@@ -45,10 +45,10 @@ this table in sync.
 | CMake | `3.31.10` (`CMAKE_VERSION`, `CMAKE_SHA256`), Kitware's Linux x86_64 tarball: LLVM needs 3.31 or later, Ubuntu 24.04 has 3.28 | BSD 3-Clause |
 | LLVM + MLIR | the `commit:` line of `LLVM_REVISION` | Apache-2.0 WITH LLVM-exception |
 | z3 | release 5.5.0: tag `z3-5.5.0`, commit `a73b5d7` (`Z3_REVISION`); fetched by commit | MIT |
-| Bitwuzla | tag `0.9.1` (`BITWUZLA_TAG`) | MIT |
+| Bitwuzla | tag `0.11.1` (`BITWUZLA_TAG`); its binary without mimalloc (`-Dmimalloc=disabled`: the release ships only the library) | MIT |
 | Yices | tag `yices-2.8.0` (`YICES_TAG`), without MCSAT; left out with `YICES=0` | BSD 3-Clause (GPLv3 before 2.8.0) |
-| CaDiCaL | tag from Bitwuzla's `subprojects/cadical.wrap` (currently `rel-2.1.2`); not set by hand | MIT |
-| SymFPU | revision from Bitwuzla's `subprojects/symfpu.wrap` (currently `40bdec0`); not set by hand | GPL-3.0 or BSD 3-Clause, at the user's choice; the release uses BSD 3-Clause |
+| CaDiCaL | tag from Bitwuzla's `subprojects/cadical.wrap` (currently `rel-3.0.1`, with the wrap's two patches); not set by hand | MIT |
+| SymFPU | revision from Bitwuzla's `subprojects/symfpu.wrap` (currently `40bdec0`, with the wrap's two patches); not set by hand | GPL-3.0 or BSD 3-Clause, at the user's choice; the release uses BSD 3-Clause |
 | SeaHorn | `SEAHORN_REVISION`, `docker/SeaHorn.Dockerfile` (dev18 `1f57510`) | Apache-2.0 WITH LLVM-exception |
 | sea-dsa | `SEADSA_REVISION` (dev18 `1e33f16`) | Apache-2.0 WITH LLVM-exception |
 | llvm-seahorn | `LLVM_SEAHORN_REVISION` (dev18 `9225814`) | Apache-2.0 WITH LLVM-exception |

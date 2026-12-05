@@ -249,7 +249,7 @@ stage_bitwuzla() {
     PKG_CONFIG_PATH="$(brew_prefix gmp)/lib/pkgconfig:$(brew_prefix mpfr)/lib/pkgconfig" \
       meson setup build --buildtype=release --prefix="$SOLVERS" \
       --libdir=lib -Ddefault_library=shared \
-      -Dtesting=disabled -Dunit_testing=disabled
+      -Dtesting=disabled -Dunit_testing=disabled -Dmimalloc=disabled
     ninja -C build -j"$JOBS" install
   )
   mkdir -p "$SOLVERS/share/pins"
