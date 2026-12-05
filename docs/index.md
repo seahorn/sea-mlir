@@ -86,6 +86,14 @@ inspect, transform and run. Its role is easiest to see at the boundaries:
 
 ## Why trust the results
 
+The foundations are proved in Lean, in three public repositories
+([Formal developments](trust/formal.md)):
+[seam-lean](https://github.com/seahorn/seam-lean) proves the SeaM rewrite
+rules sound, [sea-bed](https://github.com/seahorn/sea-bed) gives the `sea`
+dialect a formal semantics checked against the interpreter, and
+[sea-arena-lean](https://github.com/seahorn/sea-arena-lean) is a verified
+checker for rewrite certificates.
+
 Counterexamples are replayed as part of an ordinary verification run.
 With `--seam-check`, the solver also checks each memory rewrite against
 its premises. Development QA compares independent components through

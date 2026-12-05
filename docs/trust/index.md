@@ -22,6 +22,14 @@ What this means for an answer from `sea-vc`:
 - **A proof holds under the assumptions the run reports.** Each run names
   the assumptions it used and counts how much of the proof depends on
   each.
+- **The foundations are proved in Lean.** The SeaM rewrite rules
+  ([seam-lean](https://github.com/seahorn/seam-lean)), the semantics of
+  the `sea` dialect ([sea-bed](https://github.com/seahorn/sea-bed)) and a
+  checker for rewrite certificates
+  ([sea-arena-lean](https://github.com/seahorn/sea-arena-lean)) are
+  formalized in their own public repositories; [Formal
+  developments](formal.md) says what each covers and how it connects to
+  sea-mlir.
 - **The limits are stated.** This page says which parts are proved, which
   are tested, and [what is not checked](#what-is-not-checked).
 
