@@ -3966,6 +3966,10 @@ unsat when neither side is free; FoldTopEqs.md keeps its facts for the
 same reason). It is generic: it reads no sea-vc structure, so it applies to
 queries of any producer.
 
+SolveEqs.md designs its generalization: solve-eqs and QEL as one costed
+extraction over the classes of the root equalities, with solved forms,
+batch substitution and the dropping of eliminated definitions.
+
 ### Candidates
 
 The root is one conjunction `and(c_1..c_n)` (sea-terms rewrites the
@@ -4325,6 +4329,9 @@ not in the estimate.
 - Every number and switch (rounds 32, min gain 1, no size bound,
   constants uncosted, const-terms on, the folds estimate, 16 trial steps,
   term-terms off) is untuned.
+- Orientation by cost over all candidates of a class, solved forms of
+  linear equations, one step for a batch of substitutions and dropping
+  the eliminated definitions: SolveEqs.md (design).
 
 ### In z3
 
