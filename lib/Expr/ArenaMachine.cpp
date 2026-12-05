@@ -3411,6 +3411,44 @@ void Rewriter::computeProbes(NodeId u, ProbeEntry &e) {
   m_A.cleanCone(u);
 }
 
+void Rewriter::WaitCarry::triggered(const Arena &A, uint32_t mark,
+                                    std::vector<NodeId> &out) const {
+  for (const Fan &f : fans) {
+    const NodeId x(f.x);
+    if (!A.alive(NodeId(f.node)))
+      continue;
+    if (!A.alive(x) || A.fanout(x) < f.lo || A.fanout(x) > f.hi)
+      out.push_back(NodeId(f.node));
+  }
+  if (structs.empty())
+    return;
+  for (uint32_t id = mark; id < A.size(); ++id) {
+    const NodeId x(id);
+    if (!A.alive(x) || A.tentative(x))
+      continue;
+    const mpz_class v = A.op(x) == Op::Num ? A.numValue(x) : mpz_class();
+    auto it =
+        structs.find(structHash(A.op(x), A.sort(x).raw, A.param(x), A.args(x),
+                                A.op(x) == Op::Num ? &v : nullptr));
+    if (it == structs.end())
+      continue;
+    for (uint32_t w : it->second)
+      if (w != id && A.alive(NodeId(w)))
+        out.push_back(NodeId(w));
+  }
+}
+
+std::unique_ptr<Rewriter::ProbeStore> Rewriter::takeProbes() {
+  auto s = std::make_unique<ProbeStore>();
+  s->map.swap(m_store->map);
+  return s;
+}
+
+void Rewriter::giveProbes(std::unique_ptr<ProbeStore> s) {
+  if (s)
+    m_store->map.swap(s->map);
+}
+
 void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
   // a shared sum: the node the group frees
   auto shared = [&](NodeId n) {
@@ -3788,6 +3826,25 @@ void Rewriter::run() {
   m_fanChanged.clear();
   m_staleEvents.clear();
   m_sched.start(m_A);
+  if (m_hasCarry) {
+    // the previous run's open waits (giveWaits), with this run's try numbers
+    if (m_tryNo.size() < m_A.size())
+      m_tryNo.resize(m_A.size(), 0);
+    for (const WaitCarry::Fan &f : m_carry.fans) {
+      const NodeId x(f.x), w(f.node);
+      if (!m_A.alive(w) || !m_A.alive(x) || m_A.fanout(x) < f.lo ||
+          m_A.fanout(x) > f.hi)
+        continue; // fired before the run: queued by the caller
+      m_fanWaits[f.x].push_back({f.node, m_tryNo[f.node], f.lo, f.hi});
+      m_A.watchFanout(x);
+    }
+    for (const auto &[h, ws] : m_carry.structs)
+      for (uint32_t w : ws)
+        if (m_A.alive(NodeId(w)))
+          m_waits[h].push_back({w, m_tryNo[w]});
+    m_carry = WaitCarry();
+    m_hasCarry = false;
+  }
   m_mixedCosts =
       std::any_of(m_rules.rules.begin(), m_rules.rules.end(),
                   [&](const RuleDef &r) { return r.cost && r.cost != m_cost; });
@@ -3837,16 +3894,18 @@ void Rewriter::run() {
   m_A.setFanoutWatch(1, nullptr);
   m_A.setStaleWatch(nullptr);
   m_A.setFanoutChangeWatch(nullptr);
-  m_leftWaiting.clear();
+  m_leftWaits = WaitCarry();
   for (auto &[x, ws] : m_fanWaits) {
     if (m_A.alive(NodeId(x)))
       m_A.unwatchFanout(NodeId(x));
     for (const FanWait &w : ws)
-      m_leftWaiting.push_back(NodeId(w.node));
+      if (m_A.alive(NodeId(w.node)) && m_tryNo[w.node] == w.tryNo)
+        m_leftWaits.fans.push_back({x, w.lo, w.hi, w.node});
   }
   for (auto &[h, ws] : m_waits)
-    for (const auto &w : ws)
-      m_leftWaiting.push_back(NodeId(w.first));
+    for (auto [w, no] : ws)
+      if (m_A.alive(NodeId(w)) && m_tryNo[w] == no)
+        m_leftWaits.structs[h].push_back(w);
   m_fanWaits.clear();
   m_stats.overBudget += m_M.takeOverBudget();
 }

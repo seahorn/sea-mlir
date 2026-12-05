@@ -267,10 +267,14 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
     t.restart();
     // the size rules, to their normal form
     // only: an incremental phase from these nodes (Scheduler::restrictStart);
-    // waiting: the nodes whose rejected candidates the last phase left
-    // waiting (Rewriter::leftWaiting), queued again by the next incremental
-    // phase
-    std::vector<NodeId> waiting;
+    // waits: the rejected candidates' waits the last phase left open
+    // (Rewriter::leftWaits); the next incremental phase queues the waiters
+    // whose trigger fired
+    rw::Rewriter::WaitCarry waits;
+    // the mffc.users probes, kept from one size phase to the next
+    // (Rewriter::takeProbes); off: each phase starts with none
+    std::unique_ptr<rw::Rewriter::ProbeStore> probes;
+    const bool keepProbes = tune.keepProbes;
     auto sizePhase = [&](const std::vector<NodeId> *only = nullptr) {
       std::unique_ptr<rw::Scheduler> sched =
           rw::makeScheduler(policy, tune.ties);
@@ -285,9 +289,36 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
       for (const std::string &o : options)
         R.machine().setOption(o, true);
       R.setFireLimit(100 * uint64_t(A.size()) + 1000000);
+      if (keepProbes)
+        R.giveProbes(std::move(probes));
+      if (only)
+        R.giveWaits(std::move(waits));
       R.run();
-      waiting = R.leftWaiting();
+      waits = R.leftWaits();
+      if (keepProbes)
+        probes = R.takeProbes();
       return R.stats();
+    };
+    // the seed of an incremental size phase after a change outside the
+    // engine (a root-elim round, a solve-eqs phase): the nodes made since
+    // \p mark, the nodes the change left private and their users (a fanout
+    // guard may hold now), and the waiters of the last phase whose trigger
+    // the change fired
+    auto seedOf = [&](uint32_t mark, const std::vector<NodeId> &privat,
+                      std::vector<NodeId> &seed) {
+      seed.clear();
+      for (uint32_t id = mark; id < A.size(); ++id)
+        seed.push_back(NodeId(id));
+      waits.triggered(A, mark, seed);
+      for (NodeId n : privat) {
+        if (!A.alive(n))
+          continue;
+        seed.push_back(n);
+        for (auto [u, slot] : A.users(n)) {
+          (void)slot;
+          seed.push_back(u);
+        }
+      }
     };
     r.stats = sizePhase();
     r.after = rw::coneCounters(A);
@@ -320,23 +351,19 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
                                              eliminated, trial.get());
         A.setFanoutWatch(1, nullptr);
         r.rootElimSeconds += re.seconds();
-        if (!fired)
-          break;
-        seed.clear();
-        if (rootElim->incremental) {
-          for (uint32_t id = mark; id < A.size(); ++id)
-            seed.push_back(NodeId(id));
-          seed.insert(seed.end(), waiting.begin(), waiting.end());
-          for (NodeId n : privat) {
-            if (!A.alive(n))
-              continue;
-            seed.push_back(n);
-            for (auto [u, slot] : A.users(n)) {
-              (void)slot;
-              seed.push_back(u);
-            }
-          }
+        if (!fired) {
+          // the incremental phases' fixpoint, checked by a whole-cone size
+          // phase (the engine's wakes do not cover every retry a whole-cone
+          // phase makes); what it folds may expose more definitions
+          if (!rootElim->incremental)
+            break;
+          const uint64_t f = sizePhase().fired;
+          r.rootElimSweepFired += f;
+          if (!f)
+            break;
+          continue;
         }
+        seedOf(mark, privat, seed);
         r.rootElimSizeFired +=
             sizePhase(rootElim->incremental ? &seed : nullptr).fired;
         ++r.rootElimPhases;

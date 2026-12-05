@@ -46,6 +46,10 @@ struct SolveEqsRun {
   /// goes to a solver, off when the rewritten file is the output (the
   /// claim stays equivalence)
   bool dropDefsOutput = false;
+  /// the size phase after a phase starts from what the phase made or left
+  /// private and the nodes the last size phase left waiting (as root
+  /// elimination's, RootElimOptions::incremental); false: every node
+  bool incremental = true;
 };
 
 struct ArenaRun {
@@ -67,6 +71,9 @@ struct ArenaRun {
   /// the rounds stopped at RootElimOptions::rounds with the last round
   /// still substituting (not the fixpoint)
   bool rootElimCapped = false;
+  /// incremental: firings of the whole-cone size phases that check the
+  /// fixpoint (0: the incremental phases missed nothing)
+  uint64_t rootElimSweepFired = 0;
   double rootElimSeconds = 0; ///< in the rounds (the size phases excluded)
   /// with solve-eqs (runArena's solveEqs): its counters, the size phases
   /// after its phases and their firings, the time in its phases

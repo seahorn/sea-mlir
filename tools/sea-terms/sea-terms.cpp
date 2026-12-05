@@ -332,6 +332,20 @@ static cl::opt<bool> rewriteEqExt(
              "on, --rewrite-eq-ext=false turns it off"),
     cl::init(true));
 
+static cl::opt<bool> arenaKeepProbes(
+    "arena-keep-probes", cl::Hidden,
+    cl::desc("With --rewrite: keep the mffc.users probe cache across the "
+             "size phases (default on; false: each phase starts empty, an "
+             "A/B switch)"),
+    cl::init(true));
+
+static cl::opt<bool> arenaCheckGain(
+    "arena-check-gain", cl::Hidden,
+    cl::desc("With --rewrite: the engine's check mode (Rewriter::"
+             "setCheckGain: estimates, reused probes and potentials "
+             "recomputed and compared; slow)"),
+    cl::init(false));
+
 static cl::opt<std::string> arenaLog(
     "arena-log",
     cl::desc("With --rewrite: write <prefix>.log, .rules.json, .in.terms and "
@@ -556,11 +570,14 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   rewrite.root-elim: rounds=<n> fired=<n> const=<n> lit=<n> const-term=<n>
     atom=<n> term=<n> skip-occurs=<n> skip-gain=<n> skip-size=<n>
     skip-eliminated=<n> made=<n> gain=<n> phases=<n> size-fired=<n>
-    nodes-size=<n> capped=0|1       (--rewrite-root-elim; phases: the size
+    nodes-size=<n> capped=0|1 sweep-fired=<n>
+                                    (--rewrite-root-elim; phases: the size
                                     phases after a root-elim round;
                                     nodes-size: after the first size phase;
                                     capped: stopped at --root-elim-rounds
-                                    before the fixpoint)
+                                    before the fixpoint; sweep-fired: steps
+                                    of the whole-cone size phases that
+                                    check the incremental fixpoint)
     rewrite: fired= counts the first size phase only; the later phases go to
     size-fired= of rewrite.root-elim.
   rewrite.lin-eqs: sites=<n> fired=<n> diff=<n> num=<n> const=<n> gated=<n>
@@ -1071,10 +1088,13 @@ int main(int argc, char **argv) {
       leOpts.cost.addConstBit = linEqsCost[4];
     }
     leOpts.maxBases = linEqsMaxBases;
-    if (!arena::runArena(
-            efac, root, r, logFiles, policy, false, {}, {}, machineOpts,
-            rewriteRootElim ? &reOpts : nullptr, solveEqsOn ? &seRun : nullptr,
-            reportCost || solveEqsOn, linEqsOn ? &leOpts : nullptr))
+    arena::rw::SchedTuning tune;
+    tune.keepProbes = arenaKeepProbes;
+    if (!arena::runArena(efac, root, r, logFiles, policy, arenaCheckGain, tune,
+                         {}, machineOpts, rewriteRootElim ? &reOpts : nullptr,
+                         solveEqsOn ? &seRun : nullptr,
+                         reportCost || solveEqsOn,
+                         linEqsOn ? &leOpts : nullptr))
       return fail("terms.write",
                   "--arena-log: cannot write the files of " + arenaLog);
     lines << "rewrite: policy=" << arena::rw::policyName(policy)
@@ -1091,7 +1111,8 @@ int main(int argc, char **argv) {
             << " gain=" << e.gain << " phases=" << r.rootElimPhases
             << " size-fired=" << r.rootElimSizeFired
             << " nodes-size=" << r.afterSize.nodes
-            << " capped=" << r.rootElimCapped << "\n";
+            << " capped=" << r.rootElimCapped
+            << " sweep-fired=" << r.rootElimSweepFired << "\n";
       if (r.rootElimCapped)
         sea::diag::warn("root-elim.round-cap",
                         "root elimination stopped at --root-elim-rounds=" +

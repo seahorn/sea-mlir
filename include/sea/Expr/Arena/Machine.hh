@@ -1196,17 +1196,48 @@ public:
   void setLookahead(bool b) { m_lookahead = b; }
   void run();
   const RewriteStats &stats() const { return m_stats; }
-  /// The nodes whose rejected candidates were still waiting at the end of
-  /// run() (a fanout change or a structure to appear: "Revisiting rejected
-  /// candidates"). The waits end with the run; an incremental phase after
-  /// a change outside the engine queues these nodes again
-  /// (Scheduler::restrictStart), since the change may be their trigger.
-  const std::vector<NodeId> &leftWaiting() const { return m_leftWaiting; }
+  /// The waits of rejected candidates still open at the end of run() (a
+  /// fanout to change, a structure to appear: "Revisiting rejected
+  /// candidates"). They end with the run; an incremental phase after a
+  /// change outside the engine (Scheduler::restrictStart) queues the
+  /// waiters whose trigger the change fired (WaitCarry::triggered).
+  struct WaitCarry {
+    struct Fan {
+      uint32_t x, lo, hi, node;
+    };
+    std::vector<Fan> fans;
+    /// structure hash -> waiting nodes
+    std::unordered_map<uint64_t, llvm::SmallVector<uint32_t, 1>> structs;
+    /// appends the waiters whose trigger fired since the run: a watched
+    /// fanout out of its range (or the node dead), or a live node made at
+    /// or after \p mark with a waited-for structure
+    void triggered(const Arena &A, uint32_t mark,
+                   std::vector<NodeId> &out) const;
+  };
+  const WaitCarry &leftWaits() const { return m_leftWaits; }
+  /// The waits of the previous run on this arena, open again in the next
+  /// run(): a structure that appears or a fanout that changes during it
+  /// wakes their waiters as if one Rewriter had run both (the waits whose
+  /// trigger fired before the run are the caller's to queue:
+  /// WaitCarry::triggered)
+  void giveWaits(WaitCarry c) {
+    m_carry = std::move(c);
+    m_hasCarry = true;
+  }
   /// mffc.users: per shared sum, the users' candidates that drop uses of
   /// it, as groups (roots in the cone of another root left out). Public
   /// so that a unit test can inspect the proposal; run() calls it per
   /// group phase.
   void proposeUsers(std::vector<GroupCandidate> &out);
+  /// The mffc.users probe cache (proposeUsers): handed from one Rewriter
+  /// to the next on the same arena (runArena's size phases), so that a
+  /// phase reuses the probes of users whose cone and reads did not change.
+  /// Its validity is the arena's (Arena::coneClean, DryReads::valid), not
+  /// the Rewriter's; entries of dead users are dropped at the next
+  /// proposal, and killed rows are never reused (tombstones).
+  struct ProbeStore;
+  std::unique_ptr<ProbeStore> takeProbes();
+  void giveProbes(std::unique_ptr<ProbeStore> s);
 
 private:
   Arena &m_A;
@@ -1232,7 +1263,15 @@ private:
     DryReads reads;
     bool cacheable = false; ///< every candidate was estimated
   };
-  std::unordered_map<uint32_t, ProbeEntry> m_probes;
+
+public:
+  struct ProbeStore {
+    std::unordered_map<uint32_t, ProbeEntry> map;
+  };
+
+private:
+  std::unique_ptr<ProbeStore> m_store = std::make_unique<ProbeStore>();
+  std::unordered_map<uint32_t, ProbeEntry> &m_probes = m_store->map;
   /// computes the probes of \p u (cacheable if every candidate was
   /// estimated)
   void computeProbes(NodeId u, ProbeEntry &e);
@@ -1311,7 +1350,9 @@ private:
     uint32_t node, tryNo, lo, hi;
   };
   std::unordered_map<uint32_t, llvm::SmallVector<FanWait, 1>> m_fanWaits;
-  std::vector<NodeId> m_leftWaiting; ///< leftWaiting()
+  WaitCarry m_leftWaits; ///< leftWaits()
+  WaitCarry m_carry;     ///< giveWaits()
+  bool m_hasCarry = false;
   /// (watched node, lo, hi) of the candidates being costed (set by
   /// tryRulesCosted around its costing; null: not collected)
   std::vector<std::array<uint32_t, 3>> *m_fanRange = nullptr;

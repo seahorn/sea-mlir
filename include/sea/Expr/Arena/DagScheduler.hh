@@ -37,6 +37,9 @@ struct SchedTuning {
   bool fanoutRevisit = true;               ///< Rewriter::setFanoutRevisit
   bool lookahead = kDefaultLookahead;      ///< Rewriter::setLookahead
   PortScheduler::Ties ties = kDefaultTies; ///< DagScheduler's tie order
+  /// runArena: the mffc.users probe cache kept across its size phases
+  /// (Rewriter::takeProbes); off: each phase starts with none
+  bool keepProbes = true;
 };
 bool parseTies(llvm::StringRef s, PortScheduler::Ties &t);
 const char *tiesName(PortScheduler::Ties t);
