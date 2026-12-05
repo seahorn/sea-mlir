@@ -1790,7 +1790,9 @@ elaborated log):
   lower bound, and its constant does not), or an equation with the form of
   l - r up to sign.
 - `slice`: segment lists (constant bits and slices of terms by class)
-  through concat, extract and the extensions.
+  through concat, extract and the extensions. Boolean sides are
+  equations against a constant, read as sets of bit literals ("Equations
+  of extensions").
 - `bool`: first the push check below; else a decision tree over the
   Boolean atoms met while evaluating both
   sides; ite of any sort evaluates to a leaf's class or constant; `=` is
@@ -2215,6 +2217,8 @@ are unchanged):
 | `lin.sum` (option `lin.sum`) | bvadd, bvsub | builtin | lin | cost-gated |
 | `ite.chain` (option `ite.chain`) | ite | program x4 | bool | cost-gated |
 | `cmp.slice`, `cmp.range` (option `cmp`) | the eight orders | builtin | cmp | cost-gated, own cost cmpCost |
+| `bv.extract.ext` (option `extract.ext`) | extract | builtin | slice | cost-gated |
+| `bv.eq.ext` (option `eq.ext`) | = | builtin | slice | cost-gated |
 
 - The `private` variants are the P3 AC builtins opening only arguments of
   fanout 1: they die with their user, so the step never raises the cost.
@@ -2237,6 +2241,12 @@ are unchanged):
   --rewrite=dag` (`--rewrite-cmp=false` turns them off; the machine
   option `cmp`), judged by their own cost, cmpCost ("Per-rule costs");
   see "Comparisons with numerals".
+- `bv.extract.ext`, `bv.eq.ext`: an extract of an extension read through
+  it, and an equation of an extension (or a slice of one) with a numeral
+  narrowed to the source; on in `sea-terms --rewrite=dag`
+  (`--rewrite-extract-ext=false`, `--rewrite-eq-ext=false`; the machine
+  options `extract.ext`, `eq.ext`), judged by adderCost; see "Extracts of
+  extensions" and "Equations of extensions".
 - `add.extract`: a pair of terms (x, y) that occurs in two or more sums of
   arity >= 3 (or in one, when a live x + y exists) becomes t = x + y, and
   each sum is rebuilt over t. The gain is (k - 1) * w for k sums. It is
@@ -4974,8 +4984,10 @@ measured over several term orders, drops too (Results).
 - `cmp.range` over an extract operand (a field plus a numeral): the class
   would need the adder to start at the field's bit.
 - Signed bounds other than the sign test become `sign or x <u c` / `sign
-  and x <u c`: no narrowing of the signed high part (a high slice of all
-  zeros or all ones).
+  and x <u c`. When x is an extension, the slice tests are narrowed to
+  its source by `bv.extract.ext` and `bv.eq.ext` ("Extracts of
+  extensions", "Equations of extensions"); otherwise the signed high part
+  stays a high slice of all zeros or all ones.
 - Under z3's `aig`, slicing the bound of a sum with a numeral that
   another order comparison also reads can make the CNF larger (Results).
 
@@ -4991,6 +5003,161 @@ sharing; z3's extract push over sums then moves a slice of a sum into a
 narrower sum, which is what separates bound and bit in Sage2 family (a).
 The DAG-aware version: slices of the compared node itself, the range
 split only on a private sum, and a cost that counts the comparator.
+
+## Extracts of extensions
+
+Code: `extractExtBuiltin` (`lib/Expr/ArenaBvRules.cpp`). Front end:
+`sea-terms --rewrite=dag` (on by default, `--rewrite-extract-ext=false`
+turns it off; the machine option `extract.ext`). Test:
+`test/Expr/arena-extract-ext.test`.
+
+`bv.extract.ext` (class `slice`, cost-gated under adderCost, like the
+other extract rules) reads `extract(hi, lo, zext / sext(v))`, v of width
+n, through the extension:
+
+- hi < n: `extract(hi, lo, v)` (v itself for all of its bits);
+- zero_extend, lo >= n: the numeral 0;
+- lo < n <= hi: the extension of v's part, `zext / sext(hi - n + 1,
+  v[n-1:lo])`;
+- sign_extend, lo >= n: copies of the sign bit, `sext(hi - lo,
+  v[n-1:n-1])` (the sign bit itself for one bit).
+
+z3 reads a zero_extend as `concat(0, v)` and pushes the extract into the
+concat; this is the same rewrite for both extensions. It is wiring: the
+bit-blasted form does not change, and the gain is in what reads the
+result (a test of zero bits is decided, a test of v's bits reads v).
+Under adderCost a slice inside v replaces an extract by an extract (gain
+0, plus the extension when it dies; the potential's rank component
+admits it), and a straddling slice or a slice of sign copies of a
+shared extension adds a node and is rejected.
+
+It is not an extract over arithmetic (which the arena does not push):
+an extract of an extension is wiring on both sides.
+
+Results (311 pure corpus queries, the defaults of `sea-terms --rewrite=dag
+--rewrite-root-elim`, against the same run with `--rewrite-extract-ext=false
+--rewrite-eq-ext=false`, whose outputs are those of the rewriter before
+the two rules on all 311): 973 steps in 168 queries.
+
+| measure (sum over 311) | base | extract.ext | ratio | better / worse |
+|---|---|---|---|---|
+| adderCost | 4,025,674 | 4,011,959 | 0.9966 | 23 / 7 |
+| DAG nodes | 778,065 | 776,294 | 0.9977 | 23 / 5 |
+| sea-arena-solve CNF clauses | 22,297,740 | 22,295,895 | 0.9999 | 17 / 0 |
+| sea-arena-solve AIG nodes | 14,550,660 | 14,549,875 | 0.9999 | 19 / 0 |
+| z3 naive-aig CNF clauses, sum of medians of 3 orders | 17,802,457 | 17,781,929 | 0.9988 (gm 0.9992) | 10 / 4 |
+
+- Every step has gain >= 0 under adderCost; the 7 queries with a larger
+  adderCost (+0.03% to +1.4%) take another order of greedy steps
+  afterwards (one `bv.concat.merge` fewer).
+- z3 naive-aig: better / worse by the median over 3 argument orders (no
+  `(check-sat)` before the `apply`), by more than 1%; better or worse in
+  every pairing of orders: 2 / 1.
+- Verdicts: the same in both arms (156 unsat, 155 sat). All 311 logs pass
+  both checkers, Lean fallback 0.
+
+## Equations of extensions
+
+Code: `eqExtBuiltin` (`lib/Expr/ArenaBvRules.cpp`), `seg_eq_lits` and
+`check_slice` (`utils/arena-check.py`). Front end: `sea-terms
+--rewrite=dag` (on by default, `--rewrite-eq-ext=false` turns it off; the
+machine option `eq.ext`). Tests: `test/Expr/arena-eq-ext.test` (the
+rule), `test/Expr/arena-check-slice-eq.test` (the class, with a
+differential against truth tables).
+
+`cmp.slice` turns a bound on an extension into tests of its slices:
+`(sext32 v) <s 2` becomes `sign = 1 or (sext32 v)[63:1] = 0`.
+`bv.extract.ext` reads the sign bit as `v[31:31]`, and the 63-bit slice
+as `sext32(v[31:1])`, which no rule narrows further. An equation of a
+zero_extend with a numeral, `zext(c) = 97`, is common on its own (byte
+compares widened to a word).
+
+### The rule
+
+`bv.eq.ext` (class `slice`, cost-gated, adderCost: every rule of `=`
+carries the run's cost, `RuleSet::finish`): `X = K`, K a numeral on
+either side, X `zext / sext(v)` or `extract(hi, lo, zext / sext(v))`, v
+of width n. Bit j of X is bit lo + j of v below n, then a zero bit
+(zero_extend) or a copy of v's sign bit (sign_extend):
+
+- zero_extend: a one bit of K at a zero bit of X makes it false; X all
+  zero bits (lo >= n) and K = 0 makes it true;
+- sign_extend: the bits of K at the copies and at v's sign bit (when the
+  slice holds it) not all equal make it false;
+- otherwise `v[min(hi, n-1):lo'] = K'`, lo' = min(lo, n - 1), K' the bits
+  of K over v's part (the sign bit's for a slice of copies only); v
+  itself for all of its bits.
+
+It covers the zero tests, the all-ones tests (`cmp.slice`'s
+`not(... = ones)`; the not stays) and any numeral. It makes no order
+comparison, so the termination argument with two costs ("Per-rule
+costs") is unchanged.
+
+### The class: an equation against a constant
+
+The class `slice` decides bit-vector sides by their segment lists. For
+Boolean sides it reads each side as an equation against a constant:
+
+- a side is a Boolean constant (the constant of its class): true is the
+  empty set of literals, false is false;
+- or `S = T` (the operator `=`, two arguments) with S and T bit-vectors
+  of one width w, and the segment list of T all constant bits, else that
+  of S (the other side is then S); any other Boolean node is outside the
+  fragment and the step is rejected;
+- the constant side gives a w-bit value K. Bit j of the other side's
+  segment list (from bit 0, the last segment) against bit j of K: a
+  constant bit that differs makes the side false; bit i of a term class c
+  gives the literal ((c, i), K's bit j); one (c, i) required 0 and 1
+  makes the side false. Otherwise the side is its set of literals.
+
+a = b holds iff both sides are false, or both have one set of literals.
+Soundness: an equation holds iff each of its bits agrees, and bit j of a
+segment list is the constant bit or bit i of term c (the segment lists'
+meaning, as for bit-vector sides); so it holds iff every literal holds,
+and it is false in every interpretation when two of its bits cannot
+agree. Two sides with one set of literals are therefore equal, and two
+false sides are equal. The literal sets of a false side are not compared.
+`arena-check-slice-eq.test` pins it: the narrowings the rule makes, five
+rejections, and 600 random steps over views of two atoms (extensions,
+extracts, concats with numerals, widths 1 to 4) against their truth
+tables, none accepted false, none true rejected.
+
+The Lean checker's class (sea-arena-lean `V/Slice.lean`, `sliceEq`, in
+`slice_sound`) is the same procedure on the step's view; the reference's
+constant of a class is a view entry to a constant there. With a Lean
+checker that does not have the class, these steps go to its fallback.
+
+### Results
+
+The same 311 queries, both rules on (the defaults) against both off:
+`bv.eq.ext` 14,235 steps in 189 queries, `bv.extract.ext` 975.
+
+| measure (sum over 311) | base | both rules | ratio | better / worse |
+|---|---|---|---|---|
+| adderCost | 4,025,674 | 3,997,286 | 0.9929 | 173 / 7 |
+| DAG nodes | 778,065 | 775,664 | 0.9969 | 38 / 40 |
+| sea-arena-solve CNF clauses | 22,297,740 | 22,293,294 | 0.9998 | 31 / 0 |
+| sea-arena-solve AIG nodes | 14,550,660 | 14,535,936 | 0.9990 | 163 / 0 |
+| z3 naive-aig CNF clauses, sum of medians of 3 orders | 17,802,457 | 17,813,330 | 1.0006 (gm 1.0002) | 13 / 12 |
+
+- Nodes rise on 40 queries: a narrowed equation has a new, narrower
+  numeral while the old one stays with its other users.
+- z3 naive-aig: better or worse in every pairing of orders, 2 / 3. Two of
+  the worse have thousands of `zext(c) = K` (byte compares), +6% and +11%
+  by the median. The bit-blasted function is the same (our CNF does not
+  change there); z3's `aig` builds another structure from it. z3's QF_BV
+  solve of the two, 3 seeds each, is in the same range in both arms.
+- Verdicts: the same in both arms. All 311 logs pass both checkers with
+  the Lean class `sliceEq`, Lean fallback 0.
+- The signed bound of the opening example ends as `v[31:31] = 1 or
+  v[31:1] = 0`.
+
+### Open
+
+- An equation of two non-constant sides (`zext(a) = zext(b)`) is outside
+  the class, and the rule does not fire on it.
+- Default on. The Lean class must be in the checker that certifies; with
+  an older Lean checker the steps fall back.
 
 ## Linear equations
 
