@@ -187,6 +187,13 @@ std::unique_ptr<mlir::Pass> createExpandMemSetPass();
 /// (MemType::isByteCells) are kept, SeaM encodes them as terms.
 std::unique_ptr<mlir::Pass> createExpandMemFillPass();
 std::unique_ptr<mlir::Pass> createExpandMemFillPass(bool keepBytes);
+/// The VC's expansion of a memory operation into stores: refused above
+/// kVCMaxExpandedCells cells (vc.mem-op-too-long, vc.box-set-large), a
+/// warning above kVCWarnExpandedCells (vc.mem-op-expanded-large,
+/// vc.box-set-expanded-large). Shared by memset/memhavoc (OpSem) and
+/// sea-expand-box-set.
+inline constexpr uint64_t kVCMaxExpandedCells = uint64_t(1) << 16;
+inline constexpr uint64_t kVCWarnExpandedCells = 1024;
 /// sea-expand-box-set: each sea.box.set of a constant count -> one store
 /// per written cell, the body cloned at each index (docs/design/BoxSet.md).
 /// A non-constant count is an error (vc.box-set-symbolic). \p keep

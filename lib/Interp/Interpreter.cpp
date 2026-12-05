@@ -881,7 +881,8 @@ private:
   /// stopped the run and the status says why (Error or StepLimit).
   LogicalResult execBoxAll(BoxAllOp box, std::string &error, Operation *&at,
                            RunStatus &status);
-  /// One op of a sea.box.all body (the ops its verifier admits).
+  /// One op of a sea.box.all or sea.box.set body (the ops their verifiers
+  /// admit).
   LogicalResult execBodyOp(Operation &op, std::string &error);
   /// Executes a sea.box.set (docs/design/BoxSet.md): the body once per
   /// written cell, t = 0 .. min(n, 2^(w-a)) - 1, cell addr + stride * t.
@@ -2317,8 +2318,8 @@ LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
                    "sea-wrap-flags to assume or assert it)",
                op.getLoc());
   if (!v || op.getNumResults() != 1) {
-    error = "unsupported op '" + op.getName().getStringRef().str() +
-            "' in a sea.box.all body";
+    error = "unsupported op '" + op.getName().getStringRef().str() + "' in a " +
+            op.getParentOp()->getName().getStringRef().str() + " body";
     return failure();
   }
   define(op.getResult(0), *v);

@@ -1,15 +1,16 @@
 # A run of cells written with a function of the index: sea.box.set
 
 `sea.box.set` (ODS: `include/sea/Dialect/Sea/SeaOps.td`; parser, printer,
-verifier: `lib/Dialect/Sea/SeaOps.cpp`), its semantics helpers
-(`boxSetCells`, `boxSetIndex`, `include/sea/Dialect/Sea/Semantics.h`), its
+verifier: `lib/Dialect/Sea/SeaOps.cpp`), its cell count
+(`boxSetCells`, `include/sea/Dialect/Sea/Semantics.h`), its
 interpreter execution (`lib/Interp/Interpreter.cpp`, `execBoxSet`), the
 expansion `sea-expand-box-set` (`lib/Transforms/ExpandBoxSet.cpp`) and
 the `--mem=lambda` encoding (`lib/VC/OpSem.cpp`, `SeaOpSem::execBoxSet`).
 Derivations: `utils/derive-box-set.py`.
 Tests: `test/Dialect/Sea/box-set.mlir`, `test/Dialect/Sea/box-set-invalid.mlir`,
 `test/Dialect/Sea/box-set-derive.test`, `test/Interp/mem/box-set.mlir`,
-`test/Transforms/box-set-passes.mlir`, `test/VC/box-set/*.mlir`, and the
+`test/Transforms/box-set-passes.mlir`, `test/Transforms/box-set-loops.mlir`,
+`test/VC/box-set/*.mlir`, and the
 box.set reads of the semantics oracle (`utils/check-semantics.py`,
 `test/Interp/semantics-z3.test`).
 
@@ -96,7 +97,10 @@ The points below are decided here.
    written, checked for the whole run before any cell is written; nothing
    (no access, no premise, no tracked mark) when n = 0. The
    interpreter's 2^20-cell limit (`RunOptions::maxMemOpCells`) applies to
-   the cells written, min(n, 2^(w-a)), which is n at w = 64.
+   the cells written, min(n, 2^(w-a)), which is n at w = 64. Unlike
+   memset without `--defer-memory-errors`, the range is checked before
+   the limit: an out-of-bounds run is a memory error even when its count
+   is above the limit.
 2. Pointer pieces of the written cells are cleared, as memset and
    mem.fill clear them; a tracked set of at least one cell marks the
    object of `p`. The fat-pointer companions are left, as for an integer
@@ -122,7 +126,7 @@ The points below are decided here.
 | `box-set.body` | op verifier | a body op that is not a pure integer op: loads, pointer / address / key / struct ops, nondets and other effects, nested regions, nsw / nuw |
 | `box-set.stride-layout` | sea-verify-shadow (and the interpreter) | a stride above 1 on a data memory of the exact layout |
 | `vc.box-set-symbolic` | sea-expand-box-set | a count that is not a constant, outside `--mem=lambda` |
-| `vc.box-set-large` | sea-expand-box-set | more than 2^20 cells to expand |
+| `vc.box-set-large` | sea-expand-box-set | more than 2^16 cells to expand (memset's VC bound; above 1024 the warning `vc.box-set-expanded-large`) |
 | `vc.box-set` | VC | a set that reaches the array or SeaM encoding (not lowered) |
 | `shadow.box-set-pair` | sea-lower-shadow | a kept set of a pair-key shadow memory |
 | `check-inb.unsupported` | sea-check-inb | a strided set of a data memory, or pointers other than 64 bits |
@@ -141,7 +145,7 @@ memory of a set (the variable verifier admits seaimp ops only); a
 | arrays (default) | sea-expand-box-set: one store per cell | error vc.box-set-symbolic |
 | `--seam` (stage 1) | sea-expand-box-set, as arrays | error vc.box-set-symbolic |
 | `--mem=lambda` | the definition, a lambda | the definition, a lambda |
-| `--check-inb` | one range check, then expanded | one range check (`n == 0 or deref(p, n)`) |
+| `--check-inb` | one range check, then expanded | one range check (`n == 0 or deref(p, n)`); the job then errors with vc.box-set-symbolic until stage 2 |
 
 **Expansion.** `sea-expand-box-set` runs in the VC lowering right after
 sea-lower-box-all and the first sccp / cse (a count computed from
@@ -161,7 +165,12 @@ sea-expand-intrinsics (which walks the body) like any other.
 
 **A-INB.** `sea-check-inb` checks a data memory's set as memset's range
 (n cells of one unit from p; v1: stride 1). The `--check-inb` job
-instruments first and expands after, so the job sees one check per set.
+instruments first and expands after its first sccp / assume-fold /
+canonicalize (a count computed from constants is a constant there), so
+the job sees one check per set. The job needs `--seam`, which expands
+only constant counts: a set of a symbolic count is error
+vc.box-set-symbolic in the job until stage 2 (the instrumentation alone,
+`sea-opt --sea-check-inb`, handles it).
 Shadow sets get none.
 
 **Replay.** A sat model with a large n replays through the interpreter,
@@ -201,7 +210,7 @@ memory updates or walks ops. Status of each pass:
 | sea-expand-intrinsics | no | walks the body: intrinsics there are expanded |
 | sea-wrap-flags | no | no flags in a body (refused) |
 | print refs | yes | an update |
-| sea-lcssa, sea-unroll, sea-inline-loops, sea-lift-loops | yes (before the lowering) | outer values used in a body are found by walks (tested: a set in a CFG loop lifts, inlines and unrolls) |
+| sea-lcssa, sea-unroll, sea-inline-loops, sea-lift-loops | yes (before the lowering) | outer values used in a body are found by walks (test/Transforms/box-set-loops.mlir: a set in a loop body using the index and one after the loop using a loop value; sea-run before and after lcssa / lift / inline, unrolled VC under arrays and lambda) |
 | sea-summarize-loops | yes | generic cloning |
 | sea-erase-mem-ssa | standalone | refused |
 | sea-reduce (memory bypass) | standalone | an update |

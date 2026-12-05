@@ -14,6 +14,7 @@
 // RUN: not sea-run %s --program=not_inplace --missing=zero 2>&1 | FileCheck %s --check-prefix=INPLACE
 // RUN: not sea-run %s --program=stride_exact --missing=zero 2>&1 | FileCheck %s --check-prefix=STRIDE
 // RUN: sea-run %s --program=freed_shadow --missing=zero | FileCheck %s --check-prefix=OK
+// RUN: not sea-run %s --program=freed_data --missing=zero 2>&1 | FileCheck %s --check-prefix=FREED
 
 // sea.box.set (docs/design/BoxSet.md): cell p + s*t := f(t) for t < n,
 // the clamp min(n, 2^(w-a)), data-memory checks as memset, none on a
@@ -25,6 +26,7 @@
 // LIMIT: exceeds the interpreter limit
 // INPLACE: in place only
 // STRIDE: box-set.stride-layout
+// FREED: after it was freed
 
 !m8 = !sea.mem<!sea.addr<8>, i8>
 !k8 = !sea.mem<!sea.addr<8>, i16, keyed>
@@ -312,6 +314,20 @@ sea.program @freed_shadow {
     %v = sea.trunc %t : i64 to i8
     sea.yield %v : i8
   } inplace : !s
+  sea.halt
+}
+
+// a data memory: a set in a freed object is a memory error
+sea.program @freed_data {
+  %m0 = sea.mem.nondet "m" [0] : !m
+  %c8 = sea.const 8 : i64
+  %a = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  sea.free %a : !sea.ptr<64>
+  %n = sea.const 3 : i64
+  %m1 = sea.box.set %m0[%a] (%t) = 0 to %n {
+    %v = sea.trunc %t : i64 to i8
+    sea.yield %v : i8
+  } inplace : !m
   sea.halt
 }
 

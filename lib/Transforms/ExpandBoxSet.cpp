@@ -31,8 +31,10 @@
 // encoding takes the definition directly, for any count. Without it a set
 // of a non-constant count is an error, vc.box-set-symbolic (no bounded
 // expansion with an assume).
-// A constant count above max-cells (default 2^20, the interpreter's
-// RunOptions::maxMemOpCells) is an error too, vc.box-set-large.
+// A constant count above max-cells (default 2^16, memset's VC expansion
+// limit, kVCMaxExpandedCells) is an error too, vc.box-set-large; above
+// kVCWarnExpandedCells (1024) cells the expansion warns,
+// vc.box-set-expanded-large. The interpreter's limit (2^20) is separate.
 //
 // Contract.
 //   Accepts: any program.
@@ -82,8 +84,8 @@ public:
   Option<uint64_t> maxCells{
       *this, "max-cells",
       llvm::cl::desc("The most cells a constant count may expand into "
-                     "(default: the interpreter's limit, 2^20)"),
-      llvm::cl::init(uint64_t(1) << 20)};
+                     "(default: memset's VC expansion limit, 2^16)"),
+      llvm::cl::init(kVCMaxExpandedCells)};
 };
 
 void ExpandBoxSetPass::runOnOperation() {
@@ -116,6 +118,12 @@ void ExpandBoxSetPass::runOnOperation() {
       ok = false;
       continue;
     }
+    if (cells > kVCWarnExpandedCells)
+      diag::warn("vc.box-set-expanded-large",
+                 "sea.box.set of " + std::to_string(cells) +
+                     " cells expanded into " + std::to_string(cells) +
+                     " stores",
+                 op.getLoc());
     OpBuilder b(op);
     Location loc = op.getLoc();
     Value mem = op.getMem();

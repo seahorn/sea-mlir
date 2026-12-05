@@ -101,7 +101,8 @@ rules in docs/agents/rules.md, "IR handles").
   the VC refuses a fill: `vc.mem-fill`; docs/design/MemFill.md),
   `sea-expand-box-set` (`sea.box.set`, cell p + stride*t := f(t) for
   t < min(n, 2^(w-a)), a pure integer body -> one store per cell, the
-  body cloned at each t, for a constant count; a symbolic count is an
+  body cloned at each t, for a constant count of at most 2^16 cells
+  (memset's bound, `vc.box-set-large`); a symbolic count is an
   error, `vc.box-set-symbolic`; `keep` (sea-vc --mem=lambda) keeps every
   set, encoded as its definition; right after sea-lower-box-all and sccp
   in the lowering; derivations `utils/derive-box-set.py`;

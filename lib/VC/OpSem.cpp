@@ -8,6 +8,7 @@
 #include "sea/Expr/ExprOpBinder.hh"
 #include "sea/Expr/ExprOverflow.hh"
 #include "sea/Expr/SeaMRules.hh"
+#include "sea/Transforms/Passes.h"
 #include "sea/Transforms/WidthDomain.h"
 #include "sea/VC/Names.h"
 
@@ -1362,10 +1363,11 @@ Expr SeaOpSem::cellOfUnit(Expr unit, MemType memTy) {
 }
 
 /// Lengths up to this many cells are expanded into store chains; above it
-/// the encoding refuses (the formula would be huge).
-static constexpr uint64_t kMaxExpandedCells = 1 << 16;
+/// the encoding refuses (the formula would be huge). Shared with
+/// sea-expand-box-set.
+static constexpr uint64_t kMaxExpandedCells = kVCMaxExpandedCells;
 /// Above this many cells, expansion works but warns (large formulas).
-static constexpr uint64_t kWarnExpandedCells = 1024;
+static constexpr uint64_t kWarnExpandedCells = kVCWarnExpandedCells;
 
 /// A-INB for the range [d, d + n) of a memory operation (with SeaM): the
 /// range is an access (counted, its condition recorded as for a load or a

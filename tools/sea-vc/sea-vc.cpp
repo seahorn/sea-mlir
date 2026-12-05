@@ -2868,11 +2868,12 @@ INPUT FORM (checked; anything else is an error, never approximated):
   sea.box.set (cell p + stride*t := f(t) for t < n, a pure integer body;
   docs/design/BoxSet.md) needs --lower: sea-expand-box-set turns a
   constant count into one store per cell (arrays and --seam); a symbolic
-  count is error vc.box-set-symbolic, more than 2^20 cells
-  vc.box-set-large. --mem=lambda keeps every set and encodes its
+  count is error vc.box-set-symbolic, more than 2^16 cells
+  vc.box-set-large (memset's bound; above 1024 a warning). --mem=lambda keeps every set and encodes its
   definition (any count); a set of a pair-key shadow memory is then error
   shadow.box-set-pair. --check-inb checks a data memory's set as one
-  range (n == 0 or deref(p, n)).
+  range (n == 0 or deref(p, n)); a symbolic count is then error
+  vc.box-set-symbolic (the job runs --seam) until the SeaM term.
 
 TYPICAL:
   sea-vc p.mlir                  # solve with z3, replay if sat

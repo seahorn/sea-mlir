@@ -1,6 +1,8 @@
 // RUN: not sea-opt %s --sea-erase-mem-ssa 2>&1 | FileCheck %s --check-prefix=ERASE
 // RUN: sea-opt %s --sea-drop-fresh-memhavoc | FileCheck %s --check-prefix=FRESH
 // RUN: sea-opt %s --sea-lower-tracking | FileCheck %s --check-prefix=TRACK
+// RUN: sea-opt %s --sea-check-ptr-index | FileCheck %s --check-prefix=PTRIDX
+// RUN: sea-opt %s --pass-pipeline='builtin.module(sea.program(sea-print-strengthen))' | FileCheck %s --check-prefix=STRONG
 
 // The passes that walk memory updates and see a kept sea.box.set
 // (docs/design/BoxSet.md, the audit): sea-erase-mem-ssa refuses it (no
@@ -20,6 +22,16 @@
 // TRACK: sea.select %[[NZ]]
 // TRACK: sea.box.set
 // TRACK-NOT: tracked
+// sea-check-ptr-index: a flagged GEP used only as a set's address gets its
+// promise asserted before the set.
+// PTRIDX-LABEL: sea.program @gep
+// PTRIDX: sea.assert
+// PTRIDX-NEXT: sea.box.set
+// sea-print-strengthen: a memory name resolves to the version after the
+// set (the set is an update of the named memory).
+// STRONG-LABEL: sea.program @print
+// STRONG: %[[M1:.*]] = sea.box.set
+// STRONG: sea.print.mem "m" %[[M1]][
 
 !m = !sea.mem<!sea.ptr<64>, i8>
 
@@ -53,6 +65,33 @@ sea.program @other {
   %z = sea.const 0 : i8
   %ok = sea.icmp eq, %x, %z : i8
   sea.assert %ok
+  sea.halt
+}
+
+sea.program @gep {
+  %m0 = sea.mem.nondet "m" [0] : !m
+  %c96 = sea.const 96 : i64
+  %p = sea.malloc %c96 align 8 [1] : i64 -> !sea.ptr<64>
+  %i = sea.nondet "i" [2] : i64
+  %a = sea.ptr.index %p [%i] strides [24] offset 8 inbounds nuw : !sea.ptr<64>, i64
+  %n = sea.const 4 : i64
+  %m1 = sea.box.set %m0[%a] (%t) = 0 to %n {
+    %v = sea.trunc %t : i64 to i8
+    sea.yield %v : i8
+  } inplace : !m
+  sea.halt
+}
+
+sea.program @print {
+  %c8 = sea.const 8 : i64
+  %m0 = sea.mem.nondet "heap" [1] : !m loc("mem")
+  %p = sea.malloc %c8 align 8 [2] : i64 -> !sea.ptr<64> loc("p")
+  %n = sea.const 2 : i64
+  %m1 = sea.box.set %m0[%p] (%t) = 0 to %n {
+    %v = sea.trunc %t : i64 to i8
+    sea.yield %v : i8
+  } inplace : !m
+  sea.print.mem "m" = "mem"["p"] : i8
   sea.halt
 }
 

@@ -315,14 +315,4 @@ uint64_t boxSetCells(const APInt &n, unsigned a, unsigned w) {
   return std::min(nn, cap);
 }
 
-std::optional<APInt> boxSetIndex(const APInt &k, unsigned a, const APInt &n) {
-  if (a > 0 && !k.extractBits(a, 0).isZero())
-    return std::nullopt;
-  APInt idx = k.lshr(a); // a = w: 0
-  unsigned m = std::max(idx.getBitWidth(), n.getBitWidth());
-  if (!idx.zext(m).ult(n.zext(m)))
-    return std::nullopt;
-  return idx.zextOrTrunc(64);
-}
-
 } // namespace sea

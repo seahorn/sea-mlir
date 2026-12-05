@@ -631,10 +631,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   }
   // optimize, lower once (placement, fat pointers), optimize again
   if (mlir::failed(run([&](mlir::OpPassManager &prog) {
-        // a sea.box.set was checked as one range (sea-check-inb), now
-        // expanded as in the lowering (docs/design/BoxSet.md)
-        prog.addPass(createExpandBoxSetPass(o.lower.keepBoxSet));
         addVCOptimizeChecks(prog, o.lower);
+        // a sea.box.set was checked as one range (sea-check-inb), now
+        // expanded as in the lowering, after sccp folded its count
+        // (docs/design/BoxSet.md)
+        prog.addPass(createExpandBoxSetPass(o.lower.keepBoxSet));
         prog.addPass(createScalarizeStructsPass());
         addVCLowerMemory(prog, o.lower);
       })))

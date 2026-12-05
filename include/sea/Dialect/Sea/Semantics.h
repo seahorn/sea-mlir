@@ -86,13 +86,6 @@ llvm::APInt boxTripCount(const llvm::APInt &lo, const llvm::APInt &step,
 /// at 2^64 - 1, which no run reaches).
 uint64_t boxSetCells(const llvm::APInt &n, unsigned a, unsigned w);
 
-/// The index t of the cell of a `sea.box.set` at j - p = k (w bits) with
-/// stride 2^a, or none if no cell of a run of n cells is there: k is
-/// aligned (k mod 2^a = 0) and k >>u a <u n. The definition the encodings
-/// follow.
-std::optional<llvm::APInt> boxSetIndex(const llvm::APInt &k, unsigned a,
-                                       const llvm::APInt &n);
-
 } // namespace sea
 
 #endif // SEA_DIALECT_SEA_SEMANTICS_H
