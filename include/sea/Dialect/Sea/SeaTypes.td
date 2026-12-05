@@ -99,7 +99,16 @@ def Sea_MemType : Sea_Type<"Mem", "mem"> {
     - aligned: k-byte cells (k > 1, `cell` = 8k bits) at byte offsets that
       are multiples of k; accesses and range-op lengths are whole cells.
     - unaligned: k-byte cells at any byte offset (ignore-alignment); sound
-      only if every access to a cell matches the one that stored it.
+      only if every access to a cell matches the one that stored it. An
+      access whose cell overlaps a cell that starts elsewhere is an error
+      in `sea-run`, in any order: every cell an access touched counts (a
+      read of an input, a store, a read of the `sea.mem.const` fill, each
+      cell of a memhavoc, whose edge cells must not run past its range).
+      `sea-vc` encodes the cells as independent array cells keyed by their
+      start (warning `vc.unaligned-layout`, given for a `sea.mem.nondet`
+      root only): it does not see an overlap,
+      and a counterexample through one does not replay in `sea-run`
+      (`vc.replay-impossible`, result unknown).
     - keyed: a cell of any width at every index unit, keyed by its address.
       Cells are independent: a cell does not cover the bytes after its
       address, so a store at a + 1 leaves the cell at a as it was. An

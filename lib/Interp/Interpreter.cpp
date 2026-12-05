@@ -560,6 +560,11 @@ struct Buffer {
   uint64_t seq = 0;
   llvm::DenseMap<APInt, Cell> cells;
   SmallVector<Layer> layers;
+  /// unaligned layout: the start of every cell an access touched (a read,
+  /// a write, a cell of a memhavoc), whatever gave its value (a written or
+  /// cached cell, the fill of sea.mem.const, a havoc layer): the overlap
+  /// check sees them all, so it does not depend on the order of accesses
+  llvm::DenseSet<APInt> starts;
   /// Objects written by `tracked` updates (modification tracking).
   llvm::DenseSet<unsigned> modified;
 };
@@ -1499,10 +1504,11 @@ FailureOr<APInt> Interpreter::cellKey(Buffer &b, Value idx, uint64_t k,
     return at;
   }
   // unaligned: a cell overlapping this one, starting elsewhere, means two
-  // accesses to these bytes do not match
+  // accesses to these bytes do not match; every cell touched so far counts
+  // (Buffer::starts), so the error does not depend on the order
   for (uint64_t d = 1; d < b.units; ++d)
     for (APInt other : {*at - d, *at + d})
-      if (b.cells.count(other)) {
+      if (b.starts.count(other)) {
         auto [o2, off2] = splitKey(b, other);
         errKind = RunErrorKind::Layout;
         error = "unaligned word layout: the access at " +
@@ -1512,6 +1518,7 @@ FailureOr<APInt> Interpreter::cellKey(Buffer &b, Value idx, uint64_t k,
                 llvm::toString(off2, 10, false) + " (accesses do not match)";
         return failure();
       }
+  b.starts.insert(*at);
   return at;
 }
 
@@ -1930,10 +1937,15 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
     // An empty range touches no cell (its start may be one past the end).
     if (len.isZero())
       return success();
-    if (failed(rangeCells(buf, len, "memhavoc", error)))
+    FailureOr<uint64_t> n = rangeCells(buf, len, "memhavoc", error);
+    if (failed(n))
       return failure();
-    if (failed(cellKey(buf, mh.getAddr(), 0, error)))
-      return failure();
+    // every cell of the range: an unaligned cell that overlaps the range's
+    // edge is an overlap, not a cell havocked past the range
+    for (uint64_t c = 0, e = buf.layout == MemLayout::unaligned ? *n : 1; c < e;
+         ++c)
+      if (failed(cellKey(buf, mh.getAddr(), c * buf.units, error)))
+        return failure();
     FailureOr<APInt> start = buf.shadow ? shadowKey(mh.getAddr(), 0, error)
                                         : key(mh.getAddr(), 0, error);
     if (failed(start))

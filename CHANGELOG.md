@@ -153,6 +153,18 @@
   `shadow_room` (always 0).
 
 ### Interpreter (`sea-run`)
+- The overlap check of the `unaligned` word layout no longer depends on
+  the order of accesses: every cell an access touched counts, also a read
+  of the `sea.mem.const` fill and each cell of a memhavoc (before, only
+  stored and input cells: a fill read then an overlapping store ran, the
+  reverse order stopped; two overlapping fill reads gave one byte two
+  values). A memhavoc cell that runs past the range's edge (a havoc of
+  [0, 8) and a cell at 6) is the same overlap error (before, the cell at 6
+  was havocked whole, bytes 8..9 included). sea-vc is unchanged: it keys
+  unaligned cells by their start, independent (`vc.unaligned-layout`, warned for a `sea.mem.nondet` root
+  only), so
+  a counterexample through an overlap ends `vc.replay-impossible`, result
+  unknown.
 - `sea-run` refuses the two preconditions of `sea.shadow.key`
   (docs/design/ShadowMemories.md, 3.1) instead of running past them: a
   base that is not the start of its object (before, the abstract key

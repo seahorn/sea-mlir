@@ -472,7 +472,9 @@ Word layouts (`!sea.mem<..., iC, aligned|unaligned>`): a cell is k bytes;
 an input cell is keyed by its start byte. aligned: an access off a word
 boundary, or to an object aligned below k, is an error; unaligned: an
 access overlapping a cell that starts elsewhere is an error (accesses must
-match). Range-op lengths must be whole cells.
+match), in any order: every cell touched counts (inputs, stores, the
+mem.const fill, each cell of a memhavoc). Range-op lengths must be whole
+cells.
 
 CLAIMS OVER AN INDEX BOX: `sea.box.all` (docs/design/BoxAll.md) is
 evaluated at every index of its box (unsigned, upper bound exclusive; an

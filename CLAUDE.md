@@ -322,7 +322,8 @@ rules in docs/agents/rules.md, "IR handles").
   (`!sea.mem<I, iC[, aligned|unaligned]>`): exact (default) = one cell per
   index unit (pointer-indexed: i8; address-indexed: the unit); aligned =
   k-byte words at offsets 0 mod k; unaligned = k-byte words anywhere, sound
-  only if accesses match; keyed = a cell of any width at every byte
+  only if accesses match (sea-run: an overlapping access is an error in any
+  order; sea-vc: independent cells, `vc.unaligned-layout`); keyed = a cell of any width at every byte
   address, independent cells (more storage than the bytes: metadata
   memories, the fat-pointer companions). Offsets and lengths are in index units (bytes);
   memset's value is one unit (i8), repeated per word. The interpreter
