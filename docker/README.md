@@ -44,7 +44,7 @@ this table in sync.
 | base image | `ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852` | |
 | CMake | `3.31.10` (`CMAKE_VERSION`, `CMAKE_SHA256`), Kitware's Linux x86_64 tarball: LLVM needs 3.31 or later, Ubuntu 24.04 has 3.28 | BSD 3-Clause |
 | LLVM + MLIR | the `commit:` line of `LLVM_REVISION` | Apache-2.0 WITH LLVM-exception |
-| z3 | master commit `bbd46c9` (`Z3_REVISION`; it reports 5.4.2), not a release; fetched by commit | MIT |
+| z3 | release 5.5.0: tag `z3-5.5.0`, commit `a73b5d7` (`Z3_REVISION`); fetched by commit | MIT |
 | Bitwuzla | tag `0.9.1` (`BITWUZLA_TAG`) | MIT |
 | Yices | tag `yices-2.8.0` (`YICES_TAG`), without MCSAT; left out with `YICES=0` | BSD 3-Clause (GPLv3 before 2.8.0) |
 | CaDiCaL | tag from Bitwuzla's `subprojects/cadical.wrap` (currently `rel-2.1.2`); not set by hand | MIT |
@@ -179,7 +179,7 @@ Yices headers and `libyices.so.2.8` from the `solvers` image
 the build refuses a Yices other than `YICES_TAG` or older than 2.8.0.
 SeaHorn's test corpus (`share/seahorn/test`) is left out: it contains
 inputs derived from Linux kernel sources (GPL-2.0). SeaHorn uses
-Z3 4.12; sea-mlir uses a z3 master commit (5.4.2). The bundle preserves their distinct shared
+Z3 4.12; sea-mlir uses z3 5.5.0. The bundle preserves their distinct shared
 library names. The builders exchange programs through the exported MLIR
 text format and do not share an LLVM installation.
 

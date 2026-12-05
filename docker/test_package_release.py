@@ -210,7 +210,7 @@ class RelocatableTests(PrefixCase):
 VERSION = """sea-vc (sea-mlir 0.5.0 (v0.5.0))
   LLVM/MLIR 24.0.0git at 302c842d6601
   build: Release, assertions on
-  z3 5.4.2.0
+  z3 5.5.0.0
   yices 2.8.0
   bitwuzla 0.9.1
 """
@@ -218,9 +218,9 @@ VERSION = """sea-vc (sea-mlir 0.5.0 (v0.5.0))
 
 class SolverTests(unittest.TestCase):
     def test_z3_version(self):
-        commit = "bbd46c9ebdd5955333682fe9f3cefc2b7c883e9c"
-        text = "Z3 version 5.4.2 - 64 bit - build hashcode " + commit + "\n"
-        self.assertEqual(pr.z3_version(text, commit), "5.4.2")
+        commit = "a73b5d76aeb833b3e5a7cc4be0d5d4a300994b6c"
+        text = "Z3 version 5.5.0 - 64 bit - build hashcode " + commit + "\n"
+        self.assertEqual(pr.z3_version(text, commit), "5.5.0")
         self.assertEqual(
             pr.z3_version("Z3 version 5.3.3 - 64 bit\n", "z3-5.3.3"), "5.3.3"
         )
@@ -228,16 +228,16 @@ class SolverTests(unittest.TestCase):
             pr.z3_version("z3: command not found", "z3-5.3.3")
 
     def test_z3_other_commit_refused(self):
-        commit = "bbd46c9ebdd5955333682fe9f3cefc2b7c883e9c"
+        commit = "a73b5d76aeb833b3e5a7cc4be0d5d4a300994b6c"
         with self.assertRaisesRegex(RuntimeError, "expected the pin"):
             pr.z3_version(
-                "Z3 version 5.4.2 - 64 bit - build hashcode " + "0" * 40, commit
+                "Z3 version 5.5.0 - 64 bit - build hashcode " + "0" * 40, commit
             )
         with self.assertRaisesRegex(RuntimeError, "no commit"):
-            pr.z3_version("Z3 version 5.4.2 - 64 bit\n", commit)
+            pr.z3_version("Z3 version 5.5.0 - 64 bit\n", commit)
 
     def test_pinned_solvers_accepted(self):
-        pr.check_solvers(VERSION, "5.4.2", "2.8.0")
+        pr.check_solvers(VERSION, "5.5.0", "2.8.0")
 
     def test_release_without_yices_refused(self):
         text = VERSION.replace(
@@ -246,13 +246,13 @@ class SolverTests(unittest.TestCase):
         with self.assertRaisesRegex(
             RuntimeError, "reports 'yices: not built.*expected yices 2.8.0"
         ):
-            pr.check_solvers(text, "5.4.2", "2.8.0")
+            pr.check_solvers(text, "5.5.0", "2.8.0")
 
     def test_other_solver_version_refused(self):
         with self.assertRaisesRegex(RuntimeError, "expected z3 5.3.3"):
             pr.check_solvers(VERSION, "5.3.3", "2.8.0")
         with self.assertRaisesRegex(RuntimeError, "expected yices 2.8"):
-            pr.check_solvers(VERSION.replace("2.8.0", "2.8.10"), "5.4.2", "2.8.0")
+            pr.check_solvers(VERSION.replace("2.8.0", "2.8.10"), "5.5.0", "2.8.0")
 
 
 class PinTests(PrefixCase):

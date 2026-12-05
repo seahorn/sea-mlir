@@ -6,6 +6,17 @@
 - LLVM/MLIR pin moved to `3ef8b8cd3ba3` (the upstream base of an IREE LLVM
   integrate), from `302c842d6601`. LLVM now needs CMake 3.31 or later: the
   Docker image installs Kitware's CMake 3.31.10 (Ubuntu 24.04 has 3.28).
+- z3 pin moved to the release 5.5.0 (tag `z3-5.5.0`, commit `a73b5d7`),
+  from the master commit `bbd46c9` (5.4.2), 41 commits later. Two z3
+  defaults change: the QF_BV preamble runs `bv-canonical-sums` (off:
+  `--z3-param=tactic.qfbv.preamble.canonical_sums.enabled=false`), and the
+  SAT solver branches with `sat.branching.stale_lowest` (off:
+  `--z3-param=sat.branching.stale_lowest=false`); sea-vc sets neither. The
+  other commits fix z3 crashes and wrong answers (arrays over domains of
+  unknown size, arithmetic, datatypes, quantifier elimination) and restrict
+  BV sharing rewrites to bit-vector applications.
+  `sea-vc --version` shows z3 5.5.0.0; the shared library is
+  `libz3.so.5.5`. Models and timings can differ.
 
 ## 0.8.0
 

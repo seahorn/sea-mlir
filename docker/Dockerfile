@@ -12,8 +12,8 @@
 # The pins: keep docker/README.md ("Pins") in sync.
 ARG UBUNTU=ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
 ARG LLVM_BASE=base
-# z3: a commit of master (it reports 5.4.2), not a release
-ARG Z3_REVISION=bbd46c9ebdd5955333682fe9f3cefc2b7c883e9c
+# z3: release z3-5.5.0, pinned by its commit (the tag names it)
+ARG Z3_REVISION=a73b5d76aeb833b3e5a7cc4be0d5d4a300994b6c
 ARG BITWUZLA_TAG=0.9.1
 ARG YICES_TAG=yices-2.8.0
 # CMake: LLVM needs 3.31 or later, Ubuntu 24.04 has 3.28; Kitware's binary

@@ -8,7 +8,7 @@ section 3.
 | formula | what |
 |---|---|
 | `sea-mlir-llvm` | LLVM + MLIR at `LLVM_REVISION`, keg-only, a build dependency of `sea-mlir` only |
-| `sea-mlir` | the sea-mlir tools; z3 `bbd46c9`, Bitwuzla 0.9.1 (CaDiCaL, SymFPU) and Yices 2.8.0 built from resources into `libexec` |
+| `sea-mlir` | the sea-mlir tools; z3 5.5.0 (`a73b5d7`), Bitwuzla 0.9.1 (CaDiCaL, SymFPU) and Yices 2.8.0 built from resources into `libexec` |
 | `seahorn` | SeaHorn dev18 without clam, z3 4.12.0 in `libexec`, Yices from `sea-mlir`; `sea` runs llvm@18's clang |
 
 The pins are those of `docker/Dockerfile`, `docker/SeaHorn.Dockerfile` and

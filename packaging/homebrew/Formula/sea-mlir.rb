@@ -35,10 +35,10 @@ class SeaMlir < Formula
     depends_on "llvm@18" => :build
   end
 
-  # z3 master bbd46c9 (reports 5.4.2): Z3_REVISION
+  # z3 5.5.0 (tag z3-5.5.0, commit a73b5d7): Z3_REVISION
   resource "z3" do
-    url "https://github.com/Z3Prover/z3/archive/bbd46c9ebdd5955333682fe9f3cefc2b7c883e9c.tar.gz"
-    sha256 "cff07556c6b7c33478c60044fc41308923b873dca24b3eccc34a9bfb5d4b9d48"
+    url "https://github.com/Z3Prover/z3/archive/a73b5d76aeb833b3e5a7cc4be0d5d4a300994b6c.tar.gz"
+    sha256 "45f37483056a82aa2067b50d930879cc44a924980eab6fa975b061823f6f54aa"
   end
 
   # Bitwuzla 0.9.1: BITWUZLA_TAG; CaDiCaL and SymFPU at the revisions of its
