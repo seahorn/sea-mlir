@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
@@ -942,13 +943,22 @@ public:
     }
     const std::vector<uint32_t> order = commitOrder(plan);
     std::vector<NodeId> term(plan.size());
+    std::vector<uint8_t> state(plan.size(), 0); // 1 in progress, 2 done
+    bool failed = false;
+    std::function<NodeId(uint32_t)> termOf;
     llvm::DenseMap<uint32_t, NodeId> memo;
     auto rebuild = [&](NodeId top) -> NodeId {
       llvm::SmallVector<std::pair<NodeId, bool>, 32> st{{top, false}};
       llvm::SmallVector<NodeId, 8> args;
       auto direct = [&](NodeId n, NodeId &out) {
         if (auto it = varIdx.find(n.v); it != varIdx.end()) {
-          out = term[it->second];
+          // a term built later may be (mkShared) the node of another
+          // planned var: its term is made on demand; a cycle fails the plan
+          out = termOf(it->second);
+          if (!out.valid()) {
+            failed = true;
+            out = n;
+          }
           return true;
         }
         if (!(n.v < mark0 && marked(n)) && !(n.v >= mark0 && A.tentative(n))) {
@@ -996,18 +1006,29 @@ public:
         args.push_back(rebuild(a));
       return A.mkShared(A.op(n), A.sort(n), A.param(n), args);
     };
-    for (uint32_t i : order) {
+    termOf = [&](uint32_t i) -> NodeId {
+      if (state[i] == 2)
+        return term[i];
+      if (state[i] == 1)
+        return NodeId();
+      state[i] = 1;
       const Candidate &c = plan[i];
       NodeId base = c.term;
       if (c.boolConst >= 0)
         base = A.mkBool(c.boolConst == 1);
       else if (c.tier == Tier::T3)
         base = theoryOf(c).build(A, c);
-      if (!base.valid()) {
-        spec.reject();
-        return std::numeric_limits<int64_t>::max();
-      }
-      term[i] = rebuild(base);
+      term[i] = base.valid() ? rebuild(base) : NodeId();
+      if (!term[i].valid())
+        failed = true;
+      state[i] = 2;
+      return term[i];
+    };
+    for (uint32_t i : order)
+      termOf(i);
+    if (failed) {
+      spec.reject();
+      return std::numeric_limits<int64_t>::max();
     }
     // the planned conjuncts
     llvm::DenseMap<uint32_t, uint32_t> defAt; // slot -> plan index
@@ -1061,6 +1082,10 @@ public:
         if (!A.tentative(u) && u != c.eq)
           os.push_back({u, slot});
       occs.push_back(std::move(os));
+    }
+    if (failed) {
+      spec.reject();
+      return std::numeric_limits<int64_t>::max();
     }
     PlanView view{A, mark0, vslots, before, after, vars, occs};
     const int64_t d = client.delta(view);

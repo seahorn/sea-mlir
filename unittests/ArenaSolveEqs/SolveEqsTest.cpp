@@ -20,6 +20,8 @@
 //    (T4), never solved; one lin step orients, one subst step eliminates;
 //  - positions: under a client that prices an occurrence under a nonlinear
 //    product, a T1 definition whose symbol is a factor is not taken;
+//  - planning: a solved term that is (by sharing) the node of another
+//    planned var gets that var's term, whatever the plan's order;
 //  - classes: the congruence closure merges f(x) and f(y) after x = y.
 //
 //===----------------------------------------------------------------------===//
@@ -311,6 +313,27 @@ void testPositions() {
   }
 }
 
+void testPlanSharedTerm() {
+  // the solved term of v - a = b is a + b, the node a T2 var T = a + b
+  // also names: planning the T3 move first and the T2 move second, the
+  // T3 term (mkShared) is T itself, whose term the plan must make first
+  // (it is not in the mention graph, which reads the leaves a and b)
+  Q q;
+  NodeId v = q.atom(), a = q.atom(), b = q.atom(), c = q.atom(), d = q.atom(),
+         z = q.atom();
+  NodeId T = q.app(Op::BAdd, {a, b}), cd = q.app(Op::BMul, {c, d});
+  q.root({q.eq(q.app(Op::BSub, {v, a}), b), q.eq(T, cd), q.ult(T, z),
+          q.ult(cd, z), q.ult(q.app(Op::BMul, {v, z}), z)});
+  AdderClient c0;
+  for (NodeId k : {a, b, c, d, z})
+    c0.keep.insert(k.v);
+  Stats s;
+  q.run(c0, s);
+  CHECK(s.byTier[3] == 1, "v solved, got " << s.byTier[3]);
+  CHECK(s.byTier[2] == 1, "T = c * d taken, got " << s.byTier[2]);
+  VERIFY(q.A);
+}
+
 void testClasses() {
   Q q;
   NodeId x = q.atom(), y = q.atom(), z = q.atom(), w = q.atom();
@@ -336,6 +359,7 @@ int main() {
   testTags();
   testSolvedForms();
   testPositions();
+  testPlanSharedTerm();
   testClasses();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
