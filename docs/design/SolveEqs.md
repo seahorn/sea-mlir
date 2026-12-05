@@ -440,10 +440,13 @@ chain of single-hypothesis `subst` steps, and the definitions kept (the
 claim stays equivalence). The batch class shortens the log; drop-def and
 the second claim are what make the output smaller than the input.
 
-## Checker extensions: specification (proposed, for approval)
+## Checker extensions: specification (approved)
 
-Two extensions, specified for both checkers; neither is implemented. v1
-commits without them (chains of single `subst` steps, definitions kept).
+Two extensions, specified for both checkers (approved for
+implementation; the log syntax below is fixed). Fixtures:
+`test/Expr/Inputs/arena-check-solveeqs.py` writes the accepted and
+rejected example logs with their term files; the expected verdict of
+each scenario is in its docstring.
 
 ### Batch subst
 
@@ -487,6 +490,44 @@ prefix length.
 
 Reject otherwise: `e.subst` with the first failing conjunct, as today.
 
+Log syntax. An ordinary `e` step of class `subst` whose `adv` has two or
+more entries; the list order is the witness order (it is not sorted):
+
+```
+batch-subst := {"t":"e","id":F,"a":A,"b":B,"rule":R,"class":"subst",
+                "adv":[k_1,k_2,...,k_m],"hints":[]}       m >= 2
+```
+
+`bind` may be present and empty; `hints` are earlier facts as for any
+`e` step and are not read by the class. Example (x_1 := 5, then x_2 :=
+x_1 + y; the definition of x_2 mentions x_1, so it comes second):
+
+```
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x1","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x2","args":[]}
+{"t":"d","id":2,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":3,"op":"atom","sort":"bv8","text":"z","args":[]}
+{"t":"d","id":4,"op":"num","sort":"bv8","val":"5","args":[]}
+{"t":"d","id":5,"op":"=","sort":"bool","args":[0,4]}
+{"t":"d","id":6,"op":"bvadd","sort":"bv8","args":[0,2]}
+{"t":"d","id":7,"op":"=","sort":"bool","args":[1,6]}
+{"t":"d","id":8,"op":"bvult","sort":"bool","args":[1,3]}
+{"t":"d","id":9,"op":"bvult","sort":"bool","args":[0,2]}
+{"t":"d","id":10,"op":"and","sort":"bool","args":[5,7,8,9]}
+{"t":"d","id":11,"op":"bvadd","sort":"bv8","args":[4,2]}
+{"t":"d","id":12,"op":"=","sort":"bool","args":[1,11]}
+{"t":"d","id":13,"op":"bvult","sort":"bool","args":[11,3]}
+{"t":"d","id":14,"op":"bvult","sort":"bool","args":[4,2]}
+{"t":"d","id":15,"op":"and","sort":"bool","args":[5,12,13,14]}
+{"t":"e","id":0,"a":10,"b":15,"rule":"solve-eqs.batch","class":"subst","adv":[0,1],"hints":[]}
+{"t":"q","in":[10],"out":[15]}
+```
+
+H_1 = (x1, 5) from b_0 and H_2 = (x2, 5 + y) from b_1. Check 4: b_0 is
+a_0; a_1 = (x2 = x1 + y) against b_1 = (x2 = 5 + y) under {H_1}. Check
+5: (x2 <u z) against (5 + y <u z) by H_2, (x1 <u y) against (5 <u y) by
+H_1. With `adv [1, 0]` check 4 fails at j = 1 (`e.subst`).
+
 Soundness. If every H_j holds, eqh gives a_i = b_i for every i by
 congruence (4 and 5), so a = b. Otherwise let j be the least index with
 H_j false. Every hypothesis 4 used for j is true (it uses only H_<j), so
@@ -512,30 +553,67 @@ is the bulk of the log growth (the root `and` of n arguments per step).
 
 ### drop-def
 
-A new step kind (not an `e`, it states no equality):
+A new step kind (not an `e`: it states no equality, and has no fact
+id). Log syntax:
 
 ```
-{"t":"w","id":<fact>,"a":<node>,"b":<node>,"adv":[k],"var":<atom>}
+drop-def := {"t":"w","a":A,"b":B,"adv":[k],"var":X}      "rule": optional label
 ```
 
-Accept when all of:
+A, B, X are node ids; k an index into a's arguments. Example, the
+definition x = y + 1 dropped from and(x = y + 1, y <u z):
 
-1. a and b are live; a = and(a_1..a_n) and b = and(a_1..a_(k-1),
-   a_(k+1)..a_n) in current structure, the same nodes at the other
-   positions; b was defined by a `d` step.
-2. a_k is `= p q` or `iff p q` with one side the atom `var` (by node
-   identity of the current structure) and the other side t.
-3. `var` does not occur in the cone of t (syntactic, current
-   structure).
-4. `var` occurs in no a_i, i != k (syntactic, current structure).
-5. a has no users (it is a root; its only uses are root slots, which
-   the checker does not track).
+```
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"atom","sort":"bv8","text":"z","args":[]}
+{"t":"d","id":3,"op":"num","sort":"bv8","val":"1","args":[]}
+{"t":"d","id":4,"op":"bvadd","sort":"bv8","args":[1,3]}
+{"t":"d","id":5,"op":"=","sort":"bool","args":[0,4]}
+{"t":"d","id":6,"op":"bvult","sort":"bool","args":[1,2]}
+{"t":"d","id":7,"op":"and","sort":"bool","args":[5,6]}
+{"t":"d","id":8,"op":"and","sort":"bool","args":[6]}
+{"t":"w","a":7,"b":8,"adv":[0],"var":0,"rule":"drop-def"}
+{"t":"q","in":[7],"out":[8]}
+```
 
-Effect: a's root slot moves to b: the checker records the weak edge
-class(a) -> class(b) with the hidden symbol `var`; no union. At `q`,
-in_i and out_i must be in one class, or connected by a path of union-find
-classes and weak edges from class(in_i) to class(out_i); the hidden set
-X_i is the vars of the weak edges on that path.
+The output file holds and(y <u z); the claim is `output <=> exists x .
+input`.
+
+Final phase only. After the first `w` step the log may hold only `d`,
+`w` and `x` steps and then `q`; an `e` step after a `w` step is rejected
+(`w.phase`). The union-find classes are therefore fixed from the first
+`w` on.
+
+Occurrence. "s occurs in n" means: some node of the cone of n (the
+current structure, unless said otherwise) is an atom of the same symbol
+as s: the same name and sort (the atom's signature in the congruence
+closure). Two atom nodes of one symbol are one symbol; node identity is
+not enough.
+
+Accept a `w` step when all of:
+
+1. a and b are live, `and` nodes; a = and(a_1..a_n), n >= 2, and b =
+   and(a_1..a_(k-1), a_(k+1)..a_n) in current structure, the same nodes
+   at the other positions (`w.shape`; n = 1 would need and() and is
+   refused).
+2. X is an atom; a_k is `= p q` or `iff p q` with p = X or q = X (node
+   identity of the current structure); t is the other side (`w.def`).
+3. X does not occur in t (`w.occurs`).
+4. X occurs in no a_i, i != k (`w.occurs`).
+5. a has no users: users(a) is empty (`w.used`; its only uses are root
+   slots, which the checker does not track).
+6. No earlier `w` step has its a in the class of this a (`w.shape`: one
+   weak edge out of a class, so the path at `q` is unique).
+
+Effect: the weak edge class(a) -> class(b) labelled X; no union, no
+patch. a may then be killed by an `x` step.
+
+At `q`, for each root i: in_i and out_i are in one class (X_i empty), or
+the walk from class(in_i) along weak edges (each edge leaves the class it
+arrives in, by check 6 at most one) reaches class(out_i) without
+revisiting a class; X_i is the set of labels on the walk. Otherwise
+`q.class`, as today.
 
 The hidden sets must also be checked across roots and premises; per root
 alone they are unsound. Counterexample: in_1 = and(x = 0, p) and in_2 =
@@ -552,8 +630,17 @@ union of the X_i:
 
 Any violation is `q.hidden`. With one root (sea-terms rewrites the
 conjunction of a file's roots as one root) the first two are vacuous.
-Reject kinds: `w.shape` (1), `w.def` (2), `w.occurs` (3, 4), `w.used`
-(5), `q.hidden` (the checks at `q` above).
+Reject kinds: `w.shape` (1, 6), `w.def` (2), `w.occurs` (3, 4),
+`w.used` (5), `w.phase`, `q.hidden` (the checks at `q` above, each by
+symbol: the X_i pairwise disjoint; no X_i symbol in the `d` structure
+of another root's in_j; no X symbol in the output roots' current
+structure; no X symbol in the `d` structure of the nodes of a premise
+`q` lists).
+
+Verdict lines (Python checker) with drops: `hidden: <name>:<sort> ...`
+(the union X, names as in the term files, sorted) and `claim: output
+<=> exists hidden . input` (with ` under the premises` appended as
+today); `verdict: ok`. Without `w` steps the lines are as today.
 
 The claim with drops is the second kind (Certification): for every I,
 input(I) implies output(I); and for every I with output(I) there is an
@@ -582,19 +669,11 @@ checker: the model converter evaluates the dropped definitions in reverse
 order of the log's `w` steps (sea-terms `--model` would apply it; not
 specified further here).
 
-Open for the approval:
-
-- Where `w` may appear. As specified, anywhere; then the checks at `q`
-  are over weak-edge paths, and a later step could reintroduce a hidden
-  symbol into a root that the path does not cover, so the path checks
-  must also cover every node a later step builds over the hidden symbol.
-  Proposed instead: drop-def only as the final phase (after the last
-  rewriting step, right before `q`), so the hidden sets are read off the
-  final roots and the checks at `q` are the whole story.
-- The hidden set in the term file header makes the claim readable from
-  the files alone (which symbols are projected away). It does not make
-  a model converter: the converter needs the dropped definitions
-  themselves (x_j = t_j, in drop order), which only the log has.
+Decided at approval: `w` only in the final phase (above). Not done: the
+hidden set in the term file header. It would make the claim readable
+from the files alone, but not a model converter: the converter needs the
+dropped definitions themselves (x_j = t_j, in drop order), which only
+the log has.
 
 ## Workloads
 
