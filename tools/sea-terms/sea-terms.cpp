@@ -315,6 +315,14 @@ static cl::opt<bool> rewriteCmp(
              "numerals\"); default on, --rewrite-cmp=false turns it off"),
     cl::init(true));
 
+static cl::opt<bool> rewriteExtractExt(
+    "rewrite-extract-ext",
+    cl::desc("With --rewrite=dag: the rule bv.extract.ext, an extract of a "
+             "zero_extend / sign_extend read through the extension "
+             "(docs/design/Arena.md, \"Extracts of extensions\"); default "
+             "on, --rewrite-extract-ext=false turns it off"),
+    cl::init(true));
+
 static cl::opt<std::string> arenaLog(
     "arena-log",
     cl::desc("With --rewrite: write <prefix>.log, .rules.json, .in.terms and "
@@ -467,6 +475,12 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   rules' gain is counted with cmpCost (a comparison costs its operands'
   width), every other rule's with the adder cost; certified by the class
   cmp.
+  --rewrite-extract-ext (with --rewrite=dag; on by default,
+  --rewrite-extract-ext=false turns it off): the size rules also read an
+  extract of a zero_extend / sign_extend through the extension
+  (bv.extract.ext: a slice of v's bits -> a slice of v, of the zero bits
+  -> 0, of sign copies -> the sign bit extended); cost-gated under the
+  adder cost; certified by the class slice.
   --solve-eqs (on by default with --rewrite=dag, --solve-eqs=false turns
   it off; off with --rewrite=port; docs/design/SolveEqs.md): after the size
   rules (and root elimination, if on), phases of solve-eqs, each followed
@@ -814,6 +828,9 @@ int main(int argc, char **argv) {
   if (rewriteCmp.getNumOccurrences() && rewriteCmp &&
       policy != arena::rw::Policy::Dag)
     return fail("terms.usage", "--rewrite-cmp needs --rewrite=dag");
+  if (rewriteExtractExt.getNumOccurrences() && rewriteExtractExt &&
+      policy != arena::rw::Policy::Dag)
+    return fail("terms.usage", "--rewrite-extract-ext needs --rewrite=dag");
   if (rewriteLinSums && policy != arena::rw::Policy::Dag)
     return fail("terms.usage", "--rewrite-lin-sums needs --rewrite=dag");
   if (rewriteIteChains.getNumOccurrences() && rewriteIteChains &&
@@ -961,6 +978,8 @@ int main(int argc, char **argv) {
       machineOpts.push_back("ite.chain");
     if (rewriteCmp && policy == arena::rw::Policy::Dag)
       machineOpts.push_back("cmp");
+    if (rewriteExtractExt && policy == arena::rw::Policy::Dag)
+      machineOpts.push_back("extract.ext");
     if (solveEqsOn) {
       // tag names: atoms of the query, keep and must disjoint; checked
       // before runArena writes any file

@@ -333,6 +333,55 @@ bool extractConcatBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   return out != x || parts.size() != 1;
 }
 
+/// The machine option that enables bv.extract.ext (sea-terms
+/// --rewrite-extract-ext; docs/design/Arena.md, "Extracts of extensions").
+constexpr const char *kExtractExtOption = "extract.ext";
+
+/// bv.extract.ext: extract(hi, lo, zext / sext(v)), v of width n, read
+/// through the extension (z3 reads a zero_extend as concat(0, v) and pushes
+/// the extract):
+///   - hi < n: extract(hi, lo, v) (v itself for all of its bits);
+///   - zero_extend, lo >= n: the numeral 0;
+///   - zero_extend, lo < n <= hi: zero_extend(hi - n + 1, v[n-1:lo]);
+///   - sign_extend, lo < n <= hi: sign_extend(hi - n + 1, v[n-1:lo]);
+///   - sign_extend, lo >= n: sign_extend(hi - lo, v[n-1:n-1]) (copies of
+///     the sign bit; the sign bit itself for a 1-bit slice).
+/// Class slice, cost-gated (adderCost: a slice in the extension bits frees
+/// the old extract, the extension when it dies; a straddling slice of a
+/// shared extension adds nodes and is rejected).
+bool extractExtBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                       const char *&label) {
+  (void)f;
+  (void)label;
+  Arena &A = M.arena();
+  const NodeId x = A.arg(n, 0);
+  const Op xo = A.op(x);
+  if (xo != Op::ZExt && xo != Op::SExt)
+    return false;
+  const NodeId v = A.arg(x, 0);
+  const unsigned nw = M.widthOf(v);
+  if (!nw)
+    return false;
+  const unsigned hi = A.extractHi(n), lo = A.extractLo(n);
+  auto slice = [&](unsigned h, unsigned l) {
+    return (l == 0 && h + 1 == nw)
+               ? v
+               : M.mk(Op::Extract, {v}, (uint64_t(h) << 32) | l);
+  };
+  auto extend = [&](Op o, unsigned by, NodeId y) {
+    return by == 0 ? y : M.mk(o, {y}, 0, M.widthOf(y) + by);
+  };
+  if (hi < nw)
+    out = slice(hi, lo);
+  else if (xo == Op::ZExt && lo >= nw)
+    out = M.mkNum(mpz_class(0L), hi - lo + 1);
+  else if (lo < nw)
+    out = extend(xo, hi - nw + 1, slice(nw - 1, lo));
+  else
+    out = extend(Op::SExt, hi - lo, slice(nw - 1, nw - 1));
+  return out != n;
+}
+
 /// A lower bound of the low bits of \p e that are zero in every value
 /// (BvRules.hh, zeroLow), looking \p depth levels down.
 unsigned zeroLow(Machine &M, NodeId e, unsigned w, unsigned depth) {
@@ -2113,6 +2162,17 @@ RuleSet makeBvSliceDag() {
     T.rs.rules.back().cost = cmpCost;
     facts(Gate::CostGated, ArgPre::Any, "size", 1);
   }
+  // extracts of extensions (docs/design/Arena.md, "Extracts of
+  // extensions"): off unless the machine option extract.ext is on (sea-terms
+  // --rewrite-extract-ext); cost-gated under the run's cost, like every
+  // other extract rule
+  T.builtin("bv.extract.ext", Op::Extract, "slice", "extract-ext",
+            extractExtBuiltin, {},
+            (uint64_t(1) << unsigned(Op::ZExt)) |
+                (uint64_t(1) << unsigned(Op::SExt)),
+            false);
+  T.rs.rules.back().option = kExtractExtOption;
+  facts(Gate::CostGated, ArgPre::Any, "size", 0);
   // an order of two numerals: true / false (class eval). The comparison
   // rules above read one numeral side only, so `#x7 <u #x9` stayed when
   // a substitution made both sides numerals
