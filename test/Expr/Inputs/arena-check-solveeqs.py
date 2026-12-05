@@ -21,24 +21,33 @@ Batch subst (one e step of class subst, adv = the witness order):
                   accepting it would be unsound (a holds with x != y)
   batch-dup       batch-ok with adv [0, 0]: rejected (e.subst)
 
-drop-def (w steps, final phase):
-  drop-ok         and(x = y + 1, y <u z) -> and(y <u z), var x: accepted,
-                  hidden x
+drop-def (w steps, final phase; E replaced by true at positive positions):
+  drop-ok         and(x = y + 1, y <u z) -> and(true, y <u z), var x:
+                  accepted, hidden x
   drop-chain      batch-ok, then drop x2's and x1's definitions: accepted,
                   hidden x1 x2
-  drop-shape      b keeps a conjunct a does not have: rejected (w.shape)
-  drop-def        a_k = (y <u z) is no definition of x: rejected (w.def)
+  drop-nested     and(or(x = y + 1, p), q) -> and(or(true, p), q):
+                  accepted
+  drop-implies    and(p => x = y + 1, q) (the consequent): accepted
+  drop-branch     ite(p, x = y + 1, q) (an ite branch): accepted
+  drop-shape      b is not a with E replaced by true: rejected (w.shape)
+  drop-def        E = (y <u z) is no definition of x: rejected (w.def)
   drop-occurs     x also in another conjunct (x <u z): rejected (w.occurs)
   drop-in-t       x = x + 1: x in its own term: rejected (w.occurs)
   drop-symbol     x in another conjunct through a second atom node of the
                   same symbol: rejected (w.occurs)
+  drop-not        and(not (x = 1), q): rejected (w.polarity)
+  drop-ite-cond   and(ite(x = 1, p, q), r): rejected (w.polarity)
+  drop-iff        and(iff(x = 1, p), q): rejected (w.polarity)
+  drop-xor        and(xor(x = 1, p), q): rejected (w.polarity)
+  drop-antecedent and((x = 1) => p, q): rejected (w.polarity)
   drop-used       a is an argument of another node: rejected (w.used)
   drop-fork       and(x = y + 1, u = z + 1, y <u z): x dropped, then u
                   dropped from the same a: rejected (w.shape)
   drop-phase      an e step after the w step: rejected (w.phase)
   drop-roots      in_1 = and(x = 0, p), in_2 = and(x = 1, p), x dropped in
-                  both (outputs p and p are sat, the input is not):
-                  rejected (q.hidden: the hidden sets overlap)
+                  both (outputs and(true, p) twice are sat, the input is
+                  not): rejected (q.hidden: the hidden sets overlap)
   drop-other      in_1 = and(x = 0, p), in_2 = (x <u z), x dropped in root
                   1 only: rejected (q.hidden: x in another root's input)
   drop-output     root 2's y + 1 becomes (y + x) + (1 - x) by a lin step
@@ -85,9 +94,9 @@ class Log:
         self.lines.append(o)
         self.e += 1
 
-    def drop(self, a, b, k, var):
+    def drop(self, a, b, e, var):
         self.lines.append(
-            {"t": "w", "a": a, "b": b, "adv": [k], "var": var, "rule": "drop-def"}
+            {"t": "w", "a": a, "b": b, "e": e, "var": var, "rule": "drop-def"}
         )
 
     def write(self, prefix, ins, outs, premises=None):
@@ -133,7 +142,7 @@ class Log:
             f.write("\n".join(lines) + "\n")
 
 
-BOOL_OPS = {"=", "iff", "and", "or", "not", "bvult"}
+BOOL_OPS = {"=", "iff", "and", "or", "not", "bvult", "xor", "=>", "true"}
 
 
 def batch(g, adv):
@@ -179,46 +188,58 @@ def scenario(kind, prefix):
         return
     if kind == "drop-chain":
         a, b, n = batch(g, [0, 1])
-        b2 = g.app("and", n["d1"], n["f1"], n["f2"])
-        g.drop(b, b2, 1, n["x2"])
-        b3 = g.app("and", n["f1"], n["f2"])
-        g.drop(b2, b3, 0, n["x1"])
+        t = g.app("true")
+        b2 = g.app("and", n["d1"], t, n["f1"], n["f2"])
+        g.drop(b, b2, n["e2"], n["x2"])
+        b3 = g.app("and", t, t, n["f1"], n["f2"])
+        g.drop(b2, b3, n["d1"], n["x1"])
         g.write(prefix, [a], [b3])
         return
+    x, y, z = g.atom("x"), g.atom("y"), g.atom("z")
+    p, q = g.atom("p", "bool"), g.atom("q", "bool")
+    one = g.num(1)
+    t = g.app("true")
     if kind in ("drop-roots", "drop-other", "drop-output", "drop-premise"):
-        x, p, z, y = g.atom("x"), g.atom("p", "bool"), g.atom("z"), g.atom("y")
         d0 = g.app("=", x, g.num(0))
         a1 = g.app("and", d0, p)
-        b1 = g.app("and", p)
+        b1 = g.app("and", t, p)
         if kind == "drop-roots":
-            d1 = g.app("=", x, g.num(1))
+            d1 = g.app("=", x, one)
             a2 = g.app("and", d1, p)
-            b2 = g.app("and", p)
-            g.drop(a1, b1, 0, x)
-            g.drop(a2, b2, 0, x)
-            g.write(prefix, [a1, a2], [b1, b2])
+            g.drop(a1, b1, d0, x)
+            g.drop(a2, g.app("and", t, p), d1, x)
+            g.write(prefix, [a1, a2], [b1, b1])
             return
         if kind == "drop-other":
             r2 = g.app("bvult", x, z)
-            g.drop(a1, b1, 0, x)
+            g.drop(a1, b1, d0, x)
             g.write(prefix, [a1, r2], [b1, r2])
             return
         if kind == "drop-output":
-            one = g.num(1)
             t2 = g.app("bvadd", y, one)
             r2 = g.app("bvult", t2, z)
             # y + 1 = (y + x) + (1 - x): a lin step that brings x into root 2
             t3 = g.app("bvadd", g.app("bvadd", y, x), g.app("bvsub", one, x))
             g.step(t2, t3, "lin.sum", "lin")
-            g.drop(a1, b1, 0, x)
+            g.drop(a1, b1, d0, x)
             g.write(prefix, [a1, r2], [b1, r2])
             return
-        # drop-premise
-        g.drop(a1, b1, 0, x)
+        g.drop(a1, b1, d0, x)  # drop-premise
         g.write(prefix, [a1], [b1], premises=[["nonzero", x]])
         return
-    x, y, z = g.atom("x"), g.atom("y"), g.atom("z")
-    one = g.num(1)
+    if kind in ("drop-not", "drop-ite-cond", "drop-iff", "drop-xor", "drop-antecedent"):
+        e = g.app("=", x, one)
+        wrap = {
+            "drop-not": lambda u: g.app("not", u),
+            "drop-ite-cond": lambda u: g.app("ite", u, p, q, sort="bool"),
+            "drop-iff": lambda u: g.app("iff", u, p),
+            "drop-xor": lambda u: g.app("xor", u, p),
+            "drop-antecedent": lambda u: g.app("=>", u, p),
+        }[kind]
+        a = g.app("and", wrap(e), q)
+        g.drop(a, g.app("and", wrap(t), q), e, x)
+        g.write(prefix, [a], [g.lines[-1]["b"]])
+        return
     c = g.app("bvult", y, z)
     d = g.app("=", x, g.app("bvadd", y, one))
     if kind == "drop-in-t":
@@ -226,18 +247,31 @@ def scenario(kind, prefix):
     if kind in ("drop-occurs", "drop-symbol"):
         xx = x if kind == "drop-occurs" else g.atom("x")
         c = g.app("bvult", xx, z)
+    if kind in ("drop-nested", "drop-implies", "drop-branch"):
+        wrap = {
+            "drop-nested": lambda u: g.app("and", g.app("or", u, p), q),
+            "drop-implies": lambda u: g.app("and", g.app("=>", p, u), q),
+            "drop-branch": lambda u: g.app("ite", p, u, q, sort="bool"),
+        }[kind]
+        a = wrap(d)
+        b = wrap(t)
+        g.drop(a, b, d, x)
+        g.write(prefix, [a], [b])
+        return
     a = g.app("and", d, c)
+    b = g.app("and", t, c)
     if kind == "drop-shape":
-        b = g.app("and", c, c)
-    else:
-        b = g.app("and", c)
+        g.drop(a, g.app("and", c, c), d, x)
+        g.write(prefix, [a], [g.lines[-1]["b"]])
+        return
     if kind == "drop-def":
-        g.drop(a, g.app("and", d), 1, x)
+        b = g.app("and", d, t)
+        g.drop(a, b, c, x)
         g.write(prefix, [a], [b])
         return
     if kind == "drop-used":
         n = g.app("not", a)
-        g.drop(a, b, 0, x)
+        g.drop(a, b, d, x)
         g.write(prefix, [a, n], [b, n])
         return
     if kind == "drop-fork":
@@ -246,12 +280,12 @@ def scenario(kind, prefix):
         u = g.atom("u")
         du = g.app("=", u, g.app("bvadd", z, one))
         a = g.app("and", d, du, c)
-        b = g.app("and", du, c)
-        g.drop(a, b, 0, x)
-        g.drop(a, g.app("and", d, c), 1, u)
+        b = g.app("and", t, du, c)
+        g.drop(a, b, d, x)
+        g.drop(a, g.app("and", d, t, c), du, u)
         g.write(prefix, [a], [b])
         return
-    g.drop(a, b, 0, x)
+    g.drop(a, b, d, x)
     if kind == "drop-phase":
         # any e step after the first w step
         two = g.app("bvadd", one, one)
@@ -266,11 +300,19 @@ SCENARIOS = [
     "batch-dup",
     "drop-ok",
     "drop-chain",
+    "drop-nested",
+    "drop-implies",
+    "drop-branch",
     "drop-shape",
     "drop-def",
     "drop-occurs",
     "drop-in-t",
     "drop-symbol",
+    "drop-not",
+    "drop-ite-cond",
+    "drop-iff",
+    "drop-xor",
+    "drop-antecedent",
     "drop-used",
     "drop-fork",
     "drop-phase",

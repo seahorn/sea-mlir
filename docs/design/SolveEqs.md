@@ -553,15 +553,22 @@ is the bulk of the log growth (the root `and` of n arguments per step).
 
 ### drop-def
 
+A definition E = (x = t) whose atom x occurs nowhere else in the root
+is replaced by `true`, at every occurrence of E, provided every path
+from the root to E is positive (the positive drop; the root conjunct is
+the special case). The result is equisatisfiable; the model extension is
+x := t.
+
 A new step kind (not an `e`: it states no equality, and has no fact
 id). Log syntax:
 
 ```
-drop-def := {"t":"w","a":A,"b":B,"adv":[k],"var":X}      "rule": optional label
+drop-def := {"t":"w","a":A,"b":B,"e":E,"var":X}      "rule": optional label
 ```
 
-A, B, X are node ids; k an index into a's arguments. Example, the
-definition x = y + 1 dropped from and(x = y + 1, y <u z):
+A is the root before, B the root after, E the definition, X its atom;
+all node ids. Example, the definition x = y + 1 dropped from and(x = y +
+1, y <u z) (a root conjunct):
 
 ```
 {"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
@@ -572,13 +579,15 @@ definition x = y + 1 dropped from and(x = y + 1, y <u z):
 {"t":"d","id":5,"op":"=","sort":"bool","args":[0,4]}
 {"t":"d","id":6,"op":"bvult","sort":"bool","args":[1,2]}
 {"t":"d","id":7,"op":"and","sort":"bool","args":[5,6]}
-{"t":"d","id":8,"op":"and","sort":"bool","args":[6]}
-{"t":"w","a":7,"b":8,"adv":[0],"var":0,"rule":"drop-def"}
-{"t":"q","in":[7],"out":[8]}
+{"t":"d","id":8,"op":"true","sort":"bool","args":[]}
+{"t":"d","id":9,"op":"and","sort":"bool","args":[8,6]}
+{"t":"w","a":7,"b":9,"e":5,"var":0,"rule":"drop-def"}
+{"t":"q","in":[7],"out":[9]}
 ```
 
-The output file holds and(y <u z); the claim is `output <=> exists x .
-input`.
+The output file holds and(true, y <u z); the claim is `output <=>
+exists x . input`. Nested (accepted): and(or(x = y + 1, p), q) ->
+and(or(true, p), q).
 
 Final phase only. After the first `w` step the log may hold only `d`,
 `w` and `x` steps and then `q`; an `e` step after a `w` step is rejected
@@ -591,19 +600,30 @@ as s: the same name and sort (the atom's signature in the congruence
 closure). Two atom nodes of one symbol are one symbol; node identity is
 not enough.
 
+Polarity. Walk the current structure from a; each node is reached with
+a polarity, + at a. The arguments of `and` and `or`, the consequent of
+`=>` and the branches of `ite` keep it; the argument of `not` and the
+antecedent of `=>` flip it (a negation); every other position (an `ite`
+condition, an argument of `=`, `iff`, `xor`, `distinct` or of any other
+operator) makes it mixed. E is positive when every path from a reaches
+it with +: it is never reached with - or mixed.
+
 Accept a `w` step when all of:
 
-1. a and b are live, `and` nodes; a = and(a_1..a_n), n >= 2, and b =
-   and(a_1..a_(k-1), a_(k+1)..a_n) in current structure, the same nodes
-   at the other positions (`w.shape`; n = 1 would need and() and is
-   refused).
-2. X is an atom; a_k is `= p q` or `iff p q` with p = X or q = X (node
+1. a and b are live; b is a with every occurrence of E replaced by a
+   `true` node: a parallel walk of the current structure, a pair (u, v)
+   holds when u is E and v is `true`, or u and v have one head
+   (operator, parameters) and sort and their arguments hold pairwise
+   (`w.shape`).
+2. X is an atom; E is `= p q` or `iff p q` with p = X or q = X (node
    identity of the current structure); t is the other side (`w.def`).
 3. X does not occur in t (`w.occurs`).
-4. X occurs in no a_i, i != k (`w.occurs`).
-5. a has no users: users(a) is empty (`w.used`; its only uses are root
+4. X occurs in a only inside E: the cone of a without descending into E
+   has no atom of X's symbol (`w.occurs`).
+5. E is positive in a (`w.polarity`).
+6. a has no users: users(a) is empty (`w.used`; its only uses are root
    slots, which the checker does not track).
-6. No earlier `w` step has its a in the class of this a (`w.shape`: one
+7. No earlier `w` step has its a in the class of this a (`w.shape`: one
    weak edge out of a class, so the path at `q` is unique).
 
 Effect: the weak edge class(a) -> class(b) labelled X; no union, no
@@ -611,7 +631,7 @@ patch. a may then be killed by an `x` step.
 
 At `q`, for each root i: in_i and out_i are in one class (X_i empty), or
 the walk from class(in_i) along weak edges (each edge leaves the class it
-arrives in, by check 6 at most one) reaches class(out_i) without
+arrives in, by check 7 at most one) reaches class(out_i) without
 revisiting a class; X_i is the set of labels on the walk. Otherwise
 `q.class`, as today.
 
@@ -630,8 +650,8 @@ union of the X_i:
 
 Any violation is `q.hidden`. With one root (sea-terms rewrites the
 conjunction of a file's roots as one root) the first two are vacuous.
-Reject kinds: `w.shape` (1, 6), `w.def` (2), `w.occurs` (3, 4),
-`w.used` (5), `w.phase`, `q.hidden` (the checks at `q` above, each by
+Reject kinds: `w.shape` (1, 7), `w.def` (2), `w.occurs` (3, 4),
+`w.polarity` (5), `w.used` (6), `w.phase`, `q.hidden` (the checks at `q` above, each by
 symbol: the X_i pairwise disjoint; no X_i symbol in the `d` structure
 of another root's in_j; no X symbol in the output roots' current
 structure; no X symbol in the `d` structure of the nodes of a premise
@@ -645,15 +665,16 @@ today); `verdict: ok`. Without `w` steps the lines are as today.
 The claim with drops is the second kind (Certification): for every I,
 input(I) implies output(I); and for every I with output(I) there is an
 I' that agrees with I outside X and satisfies the input. Proof sketch:
-every `e` step is an equivalence under every interpretation, and a drop
-only removes a conjunct, which gives the first half. For the second,
-undo the drops in reverse order. At drop j, var_j occurs only in a_k
-and not in t_j, and a holds every conjunct dropped later; so setting
-var_j to the value of t_j makes a_k true and changes no other conjunct of
-a, the later definitions included. t_j may mention a var dropped later;
-that var was set before (reverse order), so t_j is evaluated with its
-final value. No dropped var occurs in the output. The extension is the model
-converter.
+every `e` step is an equivalence under every interpretation. A drop
+replaces E by `true` at positive positions only, and the formula is
+monotone in a positive position, so a implies b: the first half. For the
+second, undo the drops in reverse order. At drop j, var_j occurs in a
+only inside E_j and not in t_j; setting var_j to the value of t_j makes
+E_j true, so a and b agree, and changes no other subterm of a (the
+definitions dropped later included, which hold var_j nowhere). t_j may
+mention a var dropped later; that var was set before (reverse order), so
+t_j is evaluated with its final value. No dropped var occurs in the
+output. The extension is the model converter.
 
 Output: the checkers print `claim: output <=> exists X . input` with X
 listed, instead of `claim: input <=> output`; `arena-certify.py`, the
@@ -661,15 +682,18 @@ Lean wrapper and `sea-terms --certify` pass the claim kind through, and
 sea-terms prints it next to `certify:`. A tool that writes the output as
 the rewritten term file (drop-def off) keeps the equivalence claim.
 
-Cost: about 20-30 trusted Python lines (the step, the occurrence walks,
-the weak edges at `q`), the binding check of X, and in Lean the claim
+Cost: about 50-80 trusted Python lines (the step, the parallel walk,
+the occurrence walks, the polarity walk of about 30 lines, the weak edges
+and the hidden-set checks at `q`), the binding check of X, and in Lean the claim
 `Claim2 in out X` with one lemma per drop and its composition with the
 equivalence steps. The model extension for a sat answer is outside the
 checker: the model converter evaluates the dropped definitions in reverse
 order of the log's `w` steps (sea-terms `--model` would apply it; not
 specified further here).
 
-Decided at approval: `w` only in the final phase (above). Not done: the
+Decided at approval: `w` only in the final phase (above); the
+positive drop (above), with the root conjunct as its special case; the
+emission stays at root conjuncts for now (nested scopes later). Not done: the
 hidden set in the term file header. It would make the claim readable
 from the files alone, but not a model converter: the converter needs the
 dropped definitions themselves (x_j = t_j, in drop order), which only
