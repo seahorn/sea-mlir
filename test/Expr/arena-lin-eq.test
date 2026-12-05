@@ -1,0 +1,65 @@
+// Linear equations as canonical differences (docs/design/Arena.md, "Linear
+// equations"; sea-terms --rewrite-lin-eqs): l = r with a linear side
+// becomes D = c, D the form of l - r without its constant. One e step per
+// site, class lin (lin.eq-diff / -num / -const), checked by
+// %arena_certify. Gate: an AIG estimate of the whole query; a difference
+// of zero-extended sums would be a full-width subtraction and stays.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// x*3 + y = x + z: the coefficients of x merge (bv.eq.linear cancels by
+// node identity only); 5 - t*3 = 2: t*3 = 3; x*2 + 1 = x + x: false
+RUN: sea-terms %t/in/rules.smt2 --rewrite=dag --rewrite-lin-eqs --arena-log=%t/r --out-smt2=%t/r.smt2 | FileCheck %s --check-prefix=STAT
+STAT: rewrite.lin-eqs: sites=3 fired=3 diff=1 num=1 const=1
+RUN: tr -s ' \n' ' ' < %t/r.smt2 | FileCheck %s --check-prefix=RULES
+RULES-DAG: (= (bvmul t #x03) #x03)
+RULES-DAG: (not r)
+RULES-DAG: (bvmul x #x02)
+RULES-NOT: #x05
+RULES-NOT: (bvmul x #x03)
+RUN: grep -q '"rule":"lin.eq-diff"' %t/r.log
+RUN: grep -q '"rule":"lin.eq-num"' %t/r.log
+RUN: grep -q '"rule":"lin.eq-const"' %t/r.log
+RUN: %arena_certify %t/r.log --input %t/r.in.terms --output %t/r.out.terms --rules %t/r.rules.json | FileCheck %s --check-prefix=CHK
+CHK: verdict: ok
+
+// without the flag: none of it
+RUN: sea-terms %t/in/rules.smt2 --rewrite=dag --out-smt2=%t/off.smt2
+RUN: tr -s ' \n' ' ' < %t/off.smt2 | FileCheck %s --check-prefix=OFF
+OFF: (bvmul x #x03)
+
+// the balanced form: P + c' = N
+RUN: sea-terms %t/in/rules.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-form=bal --arena-log=%t/b --out-smt2=%t/b.smt2
+RUN: tr -s ' \n' ' ' < %t/b.smt2 | FileCheck %s --check-prefix=BAL
+BAL-NOT: bvsub
+RUN: %arena_certify %t/b.log --input %t/b.in.terms --output %t/b.out.terms --rules %t/b.rules.json | FileCheck %s --check-prefix=CHK
+
+// zero-extended sums: the difference would be a 64-bit subtraction; the
+// gate keeps the equation, --lin-eqs-gate=none rewrites it
+RUN: sea-terms %t/in/zext.smt2 --rewrite=dag --rewrite-lin-eqs --out-smt2=%t/z.smt2 | FileCheck %s --check-prefix=ZSTAT
+ZSTAT: rewrite.lin-eqs: sites=1 fired=0 {{.*}} gated=1
+RUN: not grep -q bvsub %t/z.smt2
+RUN: sea-terms %t/in/zext.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-gate=none --out-smt2=%t/zn.smt2
+RUN: grep -q bvsub %t/zn.smt2
+
+//--- rules.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun y () (_ BitVec 8))
+(declare-fun z () (_ BitVec 8))
+(declare-fun t () (_ BitVec 8))
+(declare-fun p () Bool)
+(declare-fun q () Bool)
+(declare-fun r () Bool)
+(assert (= p (= (bvadd (bvmul x #x03) y) (bvadd x z))))
+(assert (= q (= (bvsub #x05 (bvmul t #x03)) #x02)))
+(assert (= r (= (bvadd (bvmul x #x02) #x01) (bvadd x x))))
+//--- zext.smt2
+(declare-fun a () (_ BitVec 8))
+(declare-fun b () (_ BitVec 8))
+(declare-fun c () (_ BitVec 8))
+(declare-fun d () (_ BitVec 8))
+(declare-fun p () Bool)
+(assert (= p (= (bvadd ((_ zero_extend 56) a) ((_ zero_extend 56) b)) (bvadd ((_ zero_extend 56) c) ((_ zero_extend 56) d)))))
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

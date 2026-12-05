@@ -14,6 +14,7 @@
 // each rewriter is run on the other's output: the rules that fire there
 // name what the other one did not do.
 #include "sea/Expr/Arena/DagScheduler.hh"
+#include "sea/Expr/Arena/LinEq.hh"
 #include "sea/Expr/Arena/Machine.hh"
 #include "sea/Expr/Arena/RootElim.hh"
 #include "sea/Expr/Arena/SolveEqs.hh"
@@ -71,6 +72,12 @@ struct ArenaRun {
   uint64_t solveEqsPhases = 0, solveEqsSizeFired = 0;
   double solveEqsSeconds = 0;
   std::vector<std::string> solveEqsUnknown; ///< tag names not found
+  /// with linear equations (runArena's linEq): its counters, the size
+  /// phases after its phases and their firings, the time in its phases
+  bool linEq = false;
+  LinEqStats linEqStats;
+  uint64_t linEqSizeFired = 0;
+  double linEqSeconds = 0;
   /// reportCost: adderCost of the output's cone and of its projection
   /// without the definitions drop-def would remove (solve::residualCost)
   bool costReported = false;
@@ -130,13 +137,15 @@ rw::ConeCounters coneCountersOf(ExprFactory &efac, const Expr &e);
 /// (RootElim.hh), each followed by the size rules again, in one log.
 /// \p solveEqs (if given): then phases of solve-eqs (SolveEqs.hh), each
 /// followed by the size rules, in the same log. \p reportCost: fill
-/// ArenaRun's cost fields.
+/// ArenaRun's cost fields. \p linEq (if given): last, a phase of linear
+/// equations (LinEq.hh) followed by the size rules.
 bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
               const LogFiles &log = {}, rw::Policy policy = rw::Policy::Port,
               bool checkGain = false, const rw::SchedTuning &tune = {},
               SizeHint hint = {}, const std::vector<std::string> &options = {},
               const RootElimOptions *rootElim = nullptr,
-              const SolveEqsRun *solveEqs = nullptr, bool reportCost = false);
+              const SolveEqsRun *solveEqs = nullptr, bool reportCost = false,
+              const LinEqOptions *linEq = nullptr);
 /// The machine options that mirror \p opts (SeaM's cmp.congruence).
 std::vector<std::string> machineOptions(const SeaMOptions &opts);
 

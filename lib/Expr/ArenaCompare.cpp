@@ -201,7 +201,7 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
               const rw::SchedTuning &tune, SizeHint hint,
               const std::vector<std::string> &options,
               const RootElimOptions *rootElim, const SolveEqsRun *solveEqs,
-              bool reportCost) {
+              bool reportCost, const LinEqOptions *linEq) {
   const rw::RuleSet &rules = rw::rulesFor(policy);
   const std::string &logPrefix = files.prefix;
   std::string logText;
@@ -360,6 +360,15 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
         if (solveEqs->dropDefsOutput)
           solve::dropDefs(A, r.solveEqsStats);
       }
+      r.after = rw::coneCounters(A);
+    }
+    if (linEq) {
+      r.linEq = true;
+      sea::Stopwatch le;
+      const uint64_t fired = linEqPhase(A, *linEq, r.linEqStats);
+      r.linEqSeconds += le.seconds();
+      if (fired)
+        r.linEqSizeFired += sizePhase().fired;
       r.after = rw::coneCounters(A);
     }
     if (reportCost) {

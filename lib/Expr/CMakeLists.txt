@@ -22,6 +22,7 @@ add_mlir_library(SeaExpr
   ArenaBvRules.cpp
   ArenaCompare.cpp
   ArenaDag.cpp
+  ArenaLinEq.cpp
   ArenaMachine.cpp
   ArenaRootElim.cpp
   ArenaSolveEqs.cpp

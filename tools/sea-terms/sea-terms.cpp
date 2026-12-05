@@ -249,6 +249,46 @@ static cl::opt<bool> rewriteLinSums(
              "default off"),
     cl::init(false));
 
+static cl::opt<bool> rewriteLinEqs(
+    "rewrite-lin-eqs",
+    cl::desc("With --rewrite: last, a phase of linear equations as canonical "
+             "differences D = c (lin.eq-diff / -num / -const, class lin), "
+             "gated by an AIG estimate of the whole query, then the size "
+             "rules (docs/design/Arena.md, \"Linear equations\"); default "
+             "off"),
+    cl::init(false));
+
+static cl::opt<std::string> linEqsForm(
+    "lin-eqs-form",
+    cl::desc("With --rewrite-lin-eqs: diff (P - N = c, default), bal (P + "
+             "c' = N) or best (per site, the gate's choice); untuned"),
+    cl::init("diff"));
+
+static cl::opt<std::string> linEqsGate(
+    "lin-eqs-gate",
+    cl::desc("With --rewrite-lin-eqs: global (default: the better of site and "
+             "the greedy return from all sites), site (greedy from none) or "
+             "none (every site)"),
+    cl::init("global"));
+
+static cl::opt<std::string> linEqsOrder(
+    "lin-eqs-order",
+    cl::desc("With --rewrite-lin-eqs: the chain order of D, freq (bases in "
+             "more sites first, default) or key (term key)"),
+    cl::init("freq"));
+
+static cl::list<unsigned> linEqsCost(
+    "lin-eqs-cost", cl::CommaSeparated,
+    cl::desc("With --rewrite-lin-eqs: the AIG estimate per effective bit, "
+             "<eq>,<eq-num>,<adder>,<sub>,<add-num> (untuned; default "
+             "4,1,7,10,4)"));
+
+static cl::opt<unsigned> linEqsMaxBases(
+    "lin-eqs-max-bases",
+    cl::desc("With --rewrite-lin-eqs: bases of one equation (untuned; default "
+             "64)"),
+    cl::init(64));
+
 static cl::opt<bool> rewriteIteChains(
     "rewrite-ite-chains",
     cl::desc("With --rewrite=dag: the rule ite.chain, ite chains with a "
@@ -888,10 +928,37 @@ int main(int argc, char **argv) {
         solveEqsDropDefs == "on" ||
         (solveEqsDropDefs == "auto" && !solve.empty() && outTerms.empty() &&
          outSmt2.empty() && modelOut.empty());
-    if (!arena::runArena(efac, root, r, logFiles, policy, false, {}, {},
-                         machineOpts, rewriteRootElim ? &reOpts : nullptr,
-                         solveEqsOn ? &seRun : nullptr,
-                         reportCost || solveEqsOn))
+    arena::LinEqOptions leOpts;
+    if (linEqsForm == "bal")
+      leOpts.form = arena::LinEqOptions::Form::Bal;
+    else if (linEqsForm == "best")
+      leOpts.form = arena::LinEqOptions::Form::Best;
+    else if (linEqsForm != "diff")
+      return fail("terms.usage", "--lin-eqs-form: diff, bal or best");
+    if (linEqsGate == "site")
+      leOpts.gate = arena::LinEqOptions::Gate::Site;
+    else if (linEqsGate == "none")
+      leOpts.gate = arena::LinEqOptions::Gate::None;
+    else if (linEqsGate != "global")
+      return fail("terms.usage", "--lin-eqs-gate: global, site or none");
+    if (linEqsOrder == "key")
+      leOpts.order = arena::LinEqOptions::Order::Key;
+    else if (linEqsOrder != "freq")
+      return fail("terms.usage", "--lin-eqs-order: freq or key");
+    if (!linEqsCost.empty()) {
+      if (linEqsCost.size() != 5)
+        return fail("terms.usage", "--lin-eqs-cost: five numbers");
+      leOpts.cost.eqBit = linEqsCost[0];
+      leOpts.cost.eqNumBit = linEqsCost[1];
+      leOpts.cost.adderBit = linEqsCost[2];
+      leOpts.cost.subBit = linEqsCost[3];
+      leOpts.cost.addConstBit = linEqsCost[4];
+    }
+    leOpts.maxBases = linEqsMaxBases;
+    if (!arena::runArena(
+            efac, root, r, logFiles, policy, false, {}, {}, machineOpts,
+            rewriteRootElim ? &reOpts : nullptr, solveEqsOn ? &seRun : nullptr,
+            reportCost || solveEqsOn, rewriteLinEqs ? &leOpts : nullptr))
       return fail("terms.write",
                   "--arena-log: cannot write the files of " + arenaLog);
     lines << "rewrite: policy=" << arena::rw::policyName(policy)
@@ -955,6 +1022,17 @@ int main(int argc, char **argv) {
                         std::to_string(e.mustLeft) +
                             " must symbol(s) not eliminated (no admissible "
                             "orientation)");
+    }
+    if (r.linEq) {
+      const arena::LinEqStats &e = r.linEqStats;
+      lines << "rewrite.lin-eqs: sites=" << e.sites
+            << " fired=" << (e.diff + e.num + e.konst) << " diff=" << e.diff
+            << " num=" << e.num << " const=" << e.konst << " gated=" << e.gated
+            << " bal=" << e.bal << " idle=" << e.idle
+            << " over-budget=" << e.overBudget << " est-before=" << e.costBefore
+            << " est-delta=" << e.costDelta << " form=" << linEqsForm
+            << " gate=" << linEqsGate << " size-fired=" << r.linEqSizeFired
+            << " seconds=" << format("%.3f", r.linEqSeconds) << "\n";
     }
     if (r.costReported)
       lines << "rewrite.cost: after=" << r.costAfter
