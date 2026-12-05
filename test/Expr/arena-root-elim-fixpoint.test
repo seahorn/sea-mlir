@@ -5,7 +5,8 @@
 // safeguard bound of 10000; incremental size phases) takes every one;
 // --root-elim-rounds=32 leaves a link and warns.
 // --root-elim-incremental=false (whole-cone size phases) reaches the same
-// fixpoint. solve-eqs off: it would take the rest itself.
+// fixpoint, and so do the phases without the kept probes
+// (--arena-keep-probes=false, the same output). solve-eqs off there.
 RUN: rm -rf %t && mkdir -p %t
 RUN: split-file %s %t/in
 RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --arena-log=%t/c --out-smt2=%t/c.smt2
@@ -14,6 +15,21 @@ RUN: %arena_certify %t/c.log --input %t/c.in.terms --output %t/c.out.terms --rul
 CHK: verdict: ok
 RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-incremental=false --out-smt2=%t/f.smt2
 RUN: not grep -q '(or' %t/f.smt2
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --arena-keep-probes=false --out-smt2=%t/k.smt2
+RUN: cmp %t/c.smt2 %t/k.smt2
+
+// solve-eqs alone (the default path): to its fixpoint as well, incremental
+// or not; --solve-eqs-rounds=5 leaves links and warns. The whole-cone
+// check of the fixpoint is reported (sweep-fired=).
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-lin-eqs=false --out-smt2=%t/s.smt2 | FileCheck %s --check-prefix=SWEEP
+SWEEP: rewrite.solve-eqs: {{.*}} capped=0 sweep-fired={{[0-9]+}}
+RUN: not grep -q '(or' %t/s.smt2
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-lin-eqs=false --solve-eqs-incremental=false --out-smt2=%t/sf.smt2
+RUN: not grep -q '(or' %t/sf.smt2
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-lin-eqs=false --solve-eqs-rounds=5 --out-smt2=%t/s5.smt2 2>&1 | FileCheck %s --check-prefix=SECAP
+SECAP: capped=1
+SECAP: [solve-eqs.round-cap]
+RUN: grep -q '(or' %t/s5.smt2
 RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-rounds=32 --out-smt2=%t/b.smt2 2>&1 | FileCheck %s --check-prefix=CAP
 CAP: capped=1
 CAP: [root-elim.round-cap]

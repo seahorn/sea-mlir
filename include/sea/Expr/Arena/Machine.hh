@@ -1217,9 +1217,11 @@ public:
   const WaitCarry &leftWaits() const { return m_leftWaits; }
   /// The waits of the previous run on this arena, open again in the next
   /// run(): a structure that appears or a fanout that changes during it
-  /// wakes their waiters as if one Rewriter had run both (the waits whose
-  /// trigger fired before the run are the caller's to queue:
-  /// WaitCarry::triggered)
+  /// wakes their waiters as if one Rewriter had run both, except for a
+  /// structure that appears by patching an existing node and a fanout that
+  /// leaves its range and returns between the runs (the caller's
+  /// whole-cone sweep covers those). The waits whose trigger fired before
+  /// the run are the caller's to queue (WaitCarry::triggered).
   void giveWaits(WaitCarry c) {
     m_carry = std::move(c);
     m_hasCarry = true;

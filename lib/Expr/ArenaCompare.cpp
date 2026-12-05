@@ -361,6 +361,9 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
           r.rootElimSweepFired += f;
           if (!f)
             break;
+          // the sweep folded something, but the bound ends the rounds
+          if (rootElim->rounds && i + 1 == rootElim->rounds)
+            r.rootElimCapped = true;
           continue;
         }
         seedOf(mark, privat, seed);
@@ -429,6 +432,8 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
             r.solveEqsSweepFired += f;
             if (!f)
               break;
+            if (cap && i + 1 == cap)
+              r.solveEqsCapped = true;
             continue;
           }
           seedOf(mark, privat, seed);

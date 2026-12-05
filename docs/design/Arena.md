@@ -4229,7 +4229,10 @@ loop the same, `--solve-eqs-incremental`):
   in the next one (`Rewriter::giveWaits`), as if one Rewriter had run
   both, and so is the mffc.users probe cache (`Rewriter::takeProbes`,
   `giveProbes`; valid by the arena's cone flags and the probes' reads, as
-  within a run).
+  within a run). Two triggers are not seen across the runs: a structure
+  that appears by patching an existing node between them, and a fanout
+  that leaves its range and returns between them; the sweep below covers
+  those.
 - The engine's wakes do not cover every retry that a whole-cone phase
   makes. On txn the incremental fixpoint left 134 steps for a whole-cone
   phase (bv.eq.linear 96, add.private 18, add.extract 8, add.normalize 7,
@@ -4409,8 +4412,8 @@ not in the estimate.
   the base for it) is not done.
 - The vcc query whose CNF after z3's full pipeline grows 1.7x with the
   pass (SAT validation above): mechanism not found yet.
-- Every number and switch (rounds 32, min gain 1, no size bound,
-  constants uncosted, const-terms on, the folds estimate, 16 trial steps,
+- Every number and switch (rounds (10000, a safeguard), min gain 1, no
+  size bound, constants uncosted, const-terms on, the folds estimate, 16 trial steps,
   term-terms off) is untuned.
 - Orientation by cost over all candidates of a class, solved forms of
   linear equations, one step for a batch of substitutions and dropping
