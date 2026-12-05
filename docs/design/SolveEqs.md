@@ -566,11 +566,15 @@ A new step kind (not an `e`: it states no equality, and has no fact
 id). Log syntax:
 
 ```
-drop-def := {"t":"w","a":A,"b":B,"e":E,"var":X}      "rule": optional label
+drop-def := {"t":"w","a":A,"b":B,"e":E,"var":X}                    (one definition)
+          | {"t":"w","a":A,"b":B,"defs":[[E_1,X_1],...,[E_m,X_m]]}   m >= 1
+                                                   "rule": optional label
 ```
 
-A is the root before, B the root after, E the definition, X its atom;
-all node ids. Example, the definition x = y + 1 dropped from and(x = y +
+A is the root before, B the root after, E_j the definitions, X_j their
+atoms; all node ids. Both forms are valid; a step has exactly one of
+`e`/`var` and `defs`, and the first form is `defs` of one pair (kept so
+that logs and checkers of the single form stay valid). Example, the definition x = y + 1 dropped from and(x = y +
 1, y <u z) (a root conjunct):
 
 ```
@@ -592,6 +596,27 @@ The output file holds and(true, y <u z); the claim is `output <=>
 exists x . input`. Nested (accepted): and(or(x = y + 1, p), q) ->
 and(or(true, p), q).
 
+Several definitions in one step, and(x = y + 1, u = z + 1, y <u z) ->
+and(true, true, y <u z):
+
+```
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"atom","sort":"bv8","text":"z","args":[]}
+{"t":"d","id":3,"op":"atom","sort":"bv8","text":"u","args":[]}
+{"t":"d","id":4,"op":"num","sort":"bv8","val":"1","args":[]}
+{"t":"d","id":5,"op":"bvadd","sort":"bv8","args":[1,4]}
+{"t":"d","id":6,"op":"=","sort":"bool","args":[0,5]}
+{"t":"d","id":7,"op":"bvadd","sort":"bv8","args":[2,4]}
+{"t":"d","id":8,"op":"=","sort":"bool","args":[3,7]}
+{"t":"d","id":9,"op":"bvult","sort":"bool","args":[1,2]}
+{"t":"d","id":10,"op":"and","sort":"bool","args":[6,8,9]}
+{"t":"d","id":11,"op":"true","sort":"bool","args":[]}
+{"t":"d","id":12,"op":"and","sort":"bool","args":[11,11,9]}
+{"t":"w","a":10,"b":12,"defs":[[6,0],[8,3]],"rule":"drop-def"}
+{"t":"q","in":[10],"out":[12]}
+```
+
 Final phase only. After the first `w` step the log may hold only `d`,
 `w` and `x` steps and then `q`; an `e` step after a `w` step is rejected
 (`w.phase`). The union-find classes are therefore fixed from the first
@@ -611,26 +636,36 @@ condition, an argument of `=`, `iff`, `xor`, `distinct` or of any other
 operator) makes it mixed. E is positive when every path from a reaches
 it with +: it is never reached with - or mixed.
 
-Accept a `w` step when all of:
+Accept a `w` step with the definitions (E_1, X_1) .. (E_m, X_m) when
+all of:
 
-1. a and b are live; b is a with every occurrence of E replaced by a
-   `true` node: a parallel walk of the current structure, a pair (u, v)
-   holds when u is E and v is `true`, or u and v have one head
-   (operator, parameters) and sort and their arguments hold pairwise
-   (`w.shape`).
-2. X is an atom; E is `= p q` or `iff p q` with p = X or q = X (node
-   identity of the current structure); t is the other side (`w.def`).
-3. X does not occur in t (`w.occurs`).
-4. X occurs in a only inside E: the cone of a without descending into E
-   has no atom of X's symbol (`w.occurs`).
-5. E is positive in a (`w.polarity`).
+1. a and b are live; b is a with every occurrence of every E_j replaced
+   by a `true` node: a parallel walk of the current structure, a pair
+   (u, v) holds when u is some E_j and v is `true`, or u and v have one
+   head (operator, parameters) and sort and their arguments hold
+   pairwise (`w.shape`).
+2. Each X_j is an atom; E_j is `= p q` or `iff p q` with p = X_j or q =
+   X_j (node identity of the current structure); t_j is the other side
+   (`w.def`). The E_j are distinct nodes and the X_j distinct symbols
+   (`w.def`).
+3. No X symbol (of any X_j) occurs in any t_j (`w.occurs`). This also
+   rules out an E_i inside another E_j (its X_i would occur in t_j) and
+   X_i in E_j for i != j.
+4. No X symbol occurs in a outside the E_j: the cone of a without
+   descending into any E_j (`w.occurs`). With 3: each X_j occurs only in
+   its own E_j, as the side of the definition.
+5. Every E_j is positive in a (`w.polarity`; one walk for all of them).
 6. a has no users: users(a) is empty (`w.used`; its only uses are root
    slots, which the checker does not track).
 7. No earlier `w` step has its a in the class of this a (`w.shape`: one
    weak edge out of a class, so the path at `q` is unique).
 
-Effect: the weak edge class(a) -> class(b) labelled X; no union, no
-patch. a may then be killed by an `x` step.
+Linear: checks 1, 4 and 5 walk a's cone once each, check 3 walks the
+union of the t_j's cones once (one visited set), check 2 is constant per
+definition.
+
+Effect: the weak edge class(a) -> class(b) labelled X_1 .. X_m; no
+union, no patch. a may then be killed by an `x` step.
 
 At `q`, for each root i: in_i and out_i are in one class (X_i empty), or
 the walk from class(in_i) along weak edges (each edge leaves the class it
@@ -674,7 +709,10 @@ monotone in a positive position, so a implies b: the first half. For the
 second, undo the drops in reverse order. At drop j, var_j occurs in a
 only inside E_j and not in t_j; setting var_j to the value of t_j makes
 E_j true, so a and b agree, and changes no other subterm of a (the
-definitions dropped later included, which hold var_j nowhere). t_j may
+definitions dropped later included, which hold var_j nowhere). A step of
+several definitions is undone at once: no t_i holds any X of the step,
+so each X_i := t_i is evaluated independently and every E_i becomes
+true. t_j may
 mention a var dropped later; that var was set before (reverse order), so
 t_j is evaluated with its final value. No dropped var occurs in the
 output. The extension is the model converter.
@@ -944,11 +982,10 @@ remove; ratios against the reference (sum, geometric mean of (A+1) /
   428.5 -> 23.6 MB, largest 163.6 -> 5.0 MB. The largest W3 log, which
   the Python checker did not finish in 11 minutes as a chain, is checked
   `ok`. The quadratic growth is gone.
-- drop-def has the same growth: one `w` step per definition redefines
-  the root. W1 with drop-def on: 26,083 drops, the log 20.9 -> 393.1 MB
-  (largest 126.4 MB). A `w` step over several definitions at once would
-  make it linear (each x_j occurs only in its E_j, so the drops are
-  independent); the approved syntax has one E per step (open).
+- drop-def with one definition per `w` step has the same growth: each
+  step redefines the root. W1 with drop-def on: 26,083 drops, the log
+  20.9 -> 393.1 MB (largest 126.4 MB). Hence the step over several
+  definitions (approved; "drop-def").
 - Fixed on the way: a solved term that is, by sharing, the node of a T2
   var in the same plan (sea-arena-solveeqs-test, planning).
 

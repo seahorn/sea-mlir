@@ -54,6 +54,18 @@ drop-def (w steps, final phase; E replaced by true at positive positions):
                   before the drop of x in root 1: rejected (q.hidden: x in
                   the output)
   drop-premise    q lists a premise over x: rejected (q.hidden)
+
+drop-def over several definitions in one w step ("defs"):
+  mdrop-ok        and(x = y + 1, u = z + 1, y <u z) -> and(true, true,
+                  y <u z): accepted, hidden u x
+  mdrop-dupvar    and(x = y + 1, x = z + 1, y <u z), x twice: rejected
+                  (w.def)
+  mdrop-cross     and(x = y + 1, u = x + 1, y <u z): x in u's definition:
+                  rejected (w.occurs)
+  mdrop-nested    and(p iff (x = 1), q), E_2 = (x = 1) inside E_1:
+                  rejected (w.occurs)
+  mdrop-polarity  and(x = y + 1, not (u = z + 1), y <u z): rejected
+                  (w.polarity)
 """
 
 import json
@@ -97,6 +109,17 @@ class Log:
     def drop(self, a, b, e, var):
         self.lines.append(
             {"t": "w", "a": a, "b": b, "e": e, "var": var, "rule": "drop-def"}
+        )
+
+    def mdrop(self, a, b, defs):
+        self.lines.append(
+            {
+                "t": "w",
+                "a": a,
+                "b": b,
+                "defs": [list(d) for d in defs],
+                "rule": "drop-def",
+            }
         )
 
     def write(self, prefix, ins, outs, premises=None):
@@ -199,6 +222,31 @@ def scenario(kind, prefix):
     p, q = g.atom("p", "bool"), g.atom("q", "bool")
     one = g.num(1)
     t = g.app("true")
+    if kind.startswith("mdrop-"):
+        u = g.atom("u")
+        c = g.app("bvult", y, z)
+        d1 = g.app("=", x, g.app("bvadd", y, one))
+        if kind == "mdrop-nested":
+            e2 = g.app("=", x, one)
+            e1 = g.app("iff", p, e2)
+            a = g.app("and", e1, q)
+            b = g.app("and", t, q)
+            g.mdrop(a, b, [(e1, p), (e2, x)])
+            g.write(prefix, [a], [b])
+            return
+        rhs = {"mdrop-dupvar": x, "mdrop-cross": None}.get(kind, u)
+        if kind == "mdrop-cross":
+            d2 = g.app("=", u, g.app("bvadd", x, one))
+            var2 = u
+        else:
+            d2 = g.app("=", rhs, g.app("bvadd", z, one))
+            var2 = rhs
+        e2 = g.app("not", d2) if kind == "mdrop-polarity" else d2
+        a = g.app("and", d1, e2, c)
+        b = g.app("and", t, g.app("not", t) if kind == "mdrop-polarity" else t, c)
+        g.mdrop(a, b, [(d1, x), (d2, var2)])
+        g.write(prefix, [a], [b])
+        return
     if kind in ("drop-roots", "drop-other", "drop-output", "drop-premise"):
         d0 = g.app("=", x, g.num(0))
         a1 = g.app("and", d0, p)
@@ -320,6 +368,11 @@ SCENARIOS = [
     "drop-other",
     "drop-output",
     "drop-premise",
+    "mdrop-ok",
+    "mdrop-dupvar",
+    "mdrop-cross",
+    "mdrop-nested",
+    "mdrop-polarity",
 ]
 
 if __name__ == "__main__":
