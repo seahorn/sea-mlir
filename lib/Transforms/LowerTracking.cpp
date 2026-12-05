@@ -100,7 +100,7 @@ void LowerTrackingPass::runOnOperation() {
   bool any = false;
   program.walk([&](Operation *op) {
     any = any || isTrackingUse(op);
-    if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
+    if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp,
             ResetModifiedOp>(op))
       unite(op->getOperand(0), op->getResult(0));
     if (auto br = dyn_cast<BranchOpInterface>(op))
@@ -191,7 +191,7 @@ void LowerTrackingPass::runOnOperation() {
         toErase.push_back(op);
         continue;
       }
-      if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
+      if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp,
               ResetModifiedOp>(op) &&
           needs(op->getOperand(0))) {
         Value s = shadow.lookup(op->getOperand(0));
@@ -209,8 +209,11 @@ void LowerTrackingPass::runOnOperation() {
         } else if (isa<StoreOp, MemFillOp>(op)) {
           mark = cst(loc, i8, 1); // writes at least one cell
         } else {
+          // a box.set writes a cell iff its count is not 0 (the clamp
+          // min(n, 2^(w-a)) is at least 1 then: docs/design/BoxSet.md)
           Value len = isa<MemSetOp>(op)    ? cast<MemSetOp>(op).getLen()
                       : isa<MemMoveOp>(op) ? cast<MemMoveOp>(op).getLen()
+                      : isa<BoxSetOp>(op)  ? cast<BoxSetOp>(op).getCount()
                                            : cast<MemHavocOp>(op).getLen();
           Value old = LoadOp::create(b, loc, i8, s, base, IntegerAttr());
           Value wrote = ICmpOp::create(b, loc, ICmpPredicate::ne, len,

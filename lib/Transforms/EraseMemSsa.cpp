@@ -108,6 +108,8 @@ Value consumedMem(Operation *op) {
     return s.getMem();
   if (auto s = dyn_cast<MemFillOp>(op))
     return s.getMem();
+  if (auto s = dyn_cast<BoxSetOp>(op))
+    return s.getMem();
   if (auto s = dyn_cast<ResetModifiedOp>(op))
     return s.getMem();
   return {};
@@ -339,6 +341,10 @@ void Eraser::unsupported(Operation *op, const Twine &what) {
 LogicalResult Eraser::checkRegionForm(Operation *op) {
   if (!llvm::any_of(op->getOperands(), isMem))
     return success();
+  if (isa<BoxSetOp>(op)) {
+    unsupported(op, "has no seaimp form yet (docs/design/BoxSet.md)");
+    return failure();
+  }
   if (isa<LoadOp, IsModifiedOp, ResetModifiedOp, BranchOpInterface>(op))
     return success();
   if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp>(op))

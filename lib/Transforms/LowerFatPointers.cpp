@@ -42,7 +42,8 @@
 //   Produces: no sea.ptr.base / sea.ptr.dereferenceable (checked); the
 //     companions are ordinary values and memories (dead ones are harmless).
 //   Not modeled: an integer store into a pointer-holding memory (a store,
-//     memset, fill) leaves the companions at that address unchanged; the
+//     memset, fill, box.set) leaves the companions at that address
+//     unchanged; the
 //     abstract semantics stops on a pointer load from such cells, but the
 //     VC does not: the loaded pointer has the address of the cell's bytes
 //     and the metadata of the pointer stored there before. So do a pointer
@@ -243,7 +244,7 @@ void LowerFatPointersPass::runOnOperation() {
 
   // Memories that hold pointers (def-use classes).
   program.walk([&](Operation *op) {
-    if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
+    if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp,
             ResetModifiedOp>(op))
       unite(op->getOperand(0), op->getResult(0));
     if (auto mv = dyn_cast<MemMoveOp>(op))
@@ -333,7 +334,7 @@ void LowerFatPointersPass::runOnOperation() {
                    alignedTo(mv.getSrcAlign(), k) && len &&
                    len->getActiveBits() <= 64 && len->getZExtValue() % k == 0;
       ++(whole ? alignedPtrWrites : partialPtrWrites);
-    } else if (isa<MemSetOp, MemHavocOp, MemFillOp>(op)) {
+    } else if (isa<MemSetOp, MemHavocOp, MemFillOp, BoxSetOp>(op)) {
       intWrites += needsMem(op->getOperand(0));
     } else if (auto ld = dyn_cast<LoadOp>(op)) {
       intLoads += !isPtr(ld.getResult()) && needsMem(ld.getMem());
@@ -614,7 +615,7 @@ void LowerFatPointersPass::runOnOperation() {
                                   /*ctx=*/ArrayAttr());
         fat[m] = c;
       } else if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
-                     ResetModifiedOp>(op) &&
+                     BoxSetOp, ResetModifiedOp>(op) &&
                  needsMem(op->getOperand(0))) {
         auto m = lookup(op->getOperand(0), op);
         if (!m)
