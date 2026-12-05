@@ -180,7 +180,8 @@ macOS before 14 were not considered.
 | Bitwuzla | 0.9 (>= 0.5, the C++ `TermManager` API) | optional: `-DBITWUZLA_ROOT=<install>` enables `--solver=bitwuzla` |
 | Boost | >= 1.71 (headers only; tested with 1.83) | |
 | GMP | with `gmpxx` (tested with 6.3) | |
-| CMake, Ninja, a C++17 compiler | tested with clang 18 and lld | |
+| CMake | 3.31 or later (LLVM's minimum; sea-mlir alone needs 3.20) | |
+| Ninja, a C++17 compiler | tested with clang 18 and lld | |
 | lit, FileCheck | from the LLVM install (`LLVM_INSTALL_UTILS`) or `pip install lit` | tests only |
 | Python 3 (+ PyYAML for `utils/bench.py`) | | tests, `sea-reduce-test`, benchmarks |
 
