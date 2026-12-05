@@ -444,15 +444,37 @@ def parse_version_revision(text):
     return m and m.group(1)[:10] + (m.group(2) or "")
 
 
-def binary_label(path):
-    """What a perf base binary is: its build's git hash, else its path."""
+def binary_version(path):
+    """The `--version` text of a binary, or ""."""
     try:
-        out = subprocess.run(
+        return subprocess.run(
             [path, "--version"], capture_output=True, text=True, timeout=60
         ).stdout
     except (OSError, subprocess.SubprocessError):
-        out = ""
-    return parse_version_revision(out) or path
+        return ""
+
+
+def binary_label(path):
+    """What a perf base binary is: its build's git hash, else its path."""
+    return parse_version_revision(binary_version(path)) or path
+
+
+def supplied_base(label, resolve):
+    """The record key of a --base-sea-vc binary, or None (not recorded).
+
+    The key is the full commit of a clean build; a -dirty build or a hash
+    this repository does not know is never filed under a commit.
+    """
+    if label.endswith("-dirty") or not re.fullmatch(r"[0-9a-f]{7,40}", label):
+        return None
+    return resolve(label)
+
+
+def resolve_commit(rev):
+    try:
+        return git("rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
+    except subprocess.CalledProcessError:
+        return None
 
 
 def default_base(sha):
@@ -556,20 +578,30 @@ def attest(a):
 
 
 def gate_bench_perf(a, sha, sea_vc, families):
-    base = git("rev-parse", a.base) if a.base else default_base(sha)
-    print(f"perf-base: {base}", flush=True)
-    base_dirs = bench_dirs(load_record(base), families)
+    # --base-sea-vc alone: the base is the binary's own build, never the
+    # merge base
+    if a.base_sea_vc and not a.base:
+        label = binary_label(a.base_sea_vc)
+        base = supplied_base(label, resolve_commit)
+    else:
+        base = git("rev-parse", a.base) if a.base else default_base(sha)
+        label = base[:10]
+    print(f"perf-base: {base or label}", flush=True)
+    base_dirs = bench_dirs(load_record(base), families) if base else []
     head_dirs = bench_dirs(load_record(sha), families)
     interleave = not base_dirs
     if interleave and not a.base_sea_vc:
         raise Skip(
             f"no recorded bench gate of these {len(families)} families at the base "
-            f"{base[:12]}: --base-sea-vc PATH"
+            f"{label}: --base-sea-vc PATH"
         )
     for i in range(a.perf_runs):
         if interleave:
             g = run_bench_gate(os.path.abspath(a.base_sea_vc), a.par)
-            add_record(base, os.path.abspath(a.base_sea_vc), g, families, supplied=True)
+            if base:
+                add_record(
+                    base, os.path.abspath(a.base_sea_vc), g, families, supplied=True
+                )
             base_dirs.append(g["out"])
         if len(head_dirs) <= i:
             g = run_bench_gate(sea_vc, a.par)
@@ -594,9 +626,6 @@ def gate_bench_perf(a, sha, sea_vc, families):
     state = "success" if c["pass"] else "failure"
     if state == "failure" and runs < 3:
         print("perf-hint: rerun with --perf-runs 3 to rule out timing noise")
-    # a supplied base binary names its own build; the commit above only keys
-    # the record
-    label = binary_label(a.base_sea_vc) if a.base_sea_vc else base[:10]
     return state, perf_description(c, a.perf_threshold, a.perf_job_factor, label, runs)
 
 
@@ -668,6 +697,11 @@ def self_test():
     assert parse_version_revision("sea-vc (sea-mlir 0.7.1)\n") is None
     assert parse_version_revision("") is None
     assert binary_label("/nonexistent/sea-vc") == "/nonexistent/sea-vc"
+    head = git("rev-parse", "HEAD")
+    assert supplied_base(head[:10], resolve_commit) == head
+    assert supplied_base(head[:10] + "-dirty", resolve_commit) is None
+    assert supplied_base("0" * 10, resolve_commit) is None
+    assert supplied_base("/path/to/sea-vc", resolve_commit) is None
     d = perf_description(c, 10, 2, "0" * 10, 1)
     assert "1 over 2x" in d and len(d) <= DESC_MAX, d
     assert len(clip("x" * 200)) == DESC_MAX
