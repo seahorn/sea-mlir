@@ -77,7 +77,8 @@ GATES (contexts):
                        job and are not compared.
 RECORDS: $SEA_BENCH_HOME/attest/<sha>.json: the results dirs of every bench gate run at <sha>
   with the families it ran (sea-vc sha256 included). The base of bench-perf is --base
-  (default: merge-base of HEAD and origin/main, or HEAD~1 on main itself); a base run counts
+  (default: merge-base of HEAD and the public main (`public` remote, else origin), or
+  HEAD~1 on main itself); a base run counts
   only if it ran every family HEAD's run did (older vcc-only records never do). Without
   one, pass --base-sea-vc PATH (a sea-vc built at the base): attest runs the base gate,
   then HEAD's (the two gates alternate, base first), and records both. A record entry
@@ -426,20 +427,42 @@ def compare_perf(base, head, threshold, factor=2.0, min_time=1.0):
     }
 
 
-def perf_description(c, threshold, factor, base_sha, runs):
+def perf_description(c, threshold, factor, base_label, runs):
     pct = (c["ratio"] - 1) * 100
     return (
         f"z3 cpu {c['head']:.0f}s vs {c['base']:.0f}s ({pct:+.1f}%, limit "
         f"+{threshold:g}%) over {c['jobs']} jobs; {len(c['slower'])} slower, "
-        f"{len(c['blowups'])} over {factor:g}x; base {base_sha[:10]}, {runs} runs"
+        f"{len(c['blowups'])} over {factor:g}x; base {base_label}, {runs} runs"
     )
 
 
-def default_base(sha):
+def parse_version_revision(text):
+    """The git hash a `sea-vc --version` text names (`...-g<hash>[-dirty]`), or None."""
+    m = re.search(
+        r"-g([0-9a-f]{7,40})(-dirty)?\)", text.splitlines()[0] if text else ""
+    )
+    return m and m.group(1)[:10] + (m.group(2) or "")
+
+
+def binary_label(path):
+    """What a perf base binary is: its build's git hash, else its path."""
     try:
-        upstream = git("rev-parse", "origin/main")
+        out = subprocess.run(
+            [path, "--version"], capture_output=True, text=True, timeout=60
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    return parse_version_revision(out) or path
+
+
+def default_base(sha):
+    # the published main: the `public` remote when a checkout has one
+    # (development in a private mirror), else `origin`, as for the statuses
+    remote = "public" if "public" in git("remote").split() else "origin"
+    try:
+        upstream = git("rev-parse", f"{remote}/main")
     except subprocess.CalledProcessError as e:
-        raise Refuse("no origin/main: pass --base REF") from e
+        raise Refuse(f"no {remote}/main: pass --base REF") from e
     base = git("merge-base", sha, upstream)
     return git("rev-parse", f"{sha}~1") if base == sha else base
 
@@ -571,7 +594,10 @@ def gate_bench_perf(a, sha, sea_vc, families):
     state = "success" if c["pass"] else "failure"
     if state == "failure" and runs < 3:
         print("perf-hint: rerun with --perf-runs 3 to rule out timing noise")
-    return state, perf_description(c, a.perf_threshold, a.perf_job_factor, base, runs)
+    # a supplied base binary names its own build; the commit above only keys
+    # the record
+    label = binary_label(a.base_sea_vc) if a.base_sea_vc else base[:10]
+    return state, perf_description(c, a.perf_threshold, a.perf_job_factor, label, runs)
 
 
 # ---------------------------------------------------------------- self-test
@@ -636,7 +662,13 @@ def self_test():
     assert not c["pass"], c
     assert compare_perf(base, dict(base, x=[2.5]), 10)["pass"]  # +1.5 s: no blowup
     assert compare_perf(base, head, 10, factor=10)["pass"]
-    d = perf_description(c, 10, 2, "0" * 40, 1)
+    v = "sea-vc (sea-mlir 0.7.1 (v0.7.1-91-g1bcb09472074-dirty))\n  z3 5.4.2.0\n"
+    assert parse_version_revision(v) == "1bcb094720-dirty"
+    assert parse_version_revision(v.replace("-dirty", "")) == "1bcb094720"
+    assert parse_version_revision("sea-vc (sea-mlir 0.7.1)\n") is None
+    assert parse_version_revision("") is None
+    assert binary_label("/nonexistent/sea-vc") == "/nonexistent/sea-vc"
+    d = perf_description(c, 10, 2, "0" * 10, 1)
     assert "1 over 2x" in d and len(d) <= DESC_MAX, d
     assert len(clip("x" * 200)) == DESC_MAX
     assert repo_slug("https://github.com/seahorn/sea-mlir.git") == "seahorn/sea-mlir"
