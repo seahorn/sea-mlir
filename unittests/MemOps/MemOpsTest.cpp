@@ -192,6 +192,21 @@ struct Fixture {
       return mk<ITE>(mk<EQ>(m->arg(1), j), m->arg(2), refB(m->arg(0), j));
     if (isOpX<ITE>(m))
       return mk<ITE>(m->arg(0), refB(m->arg(1), j), refB(m->arg(2), j));
+    if (isGenTerm(m)) {
+      // mgen: the store loop for t < 2^(w-a) (distinct cells), each store
+      // guarded by zext(t) <u n (BoxSet.md: the clamp is the loop's bound)
+      const unsigned a = op::array::genStrideLog2(m);
+      Expr res = refB(memOpBase(m), j);
+      for (unsigned long t = 0; t < (1ul << (kW - a)); ++t) {
+        Expr tt = op::bv::bvnum(mpz_class(t), 64, efac);
+        Expr cell = add(m->arg(1), num(t << a));
+        Expr val =
+            m_subst.apply(op::array::genBody(m), op::array::genIndexVar(m), tt);
+        res = mk<ITE>(mk<AND>(mk<BULT>(tt, m->arg(2)), mk<EQ>(cell, j)), val,
+                      res);
+      }
+      return res;
+    }
     if (!isMemOpTerm(m))
       return sel(m, j);
     Expr dd = memOpDst(m), nn = memOpLen(m);
@@ -215,6 +230,7 @@ struct Fixture {
     return res;
   }
 
+  GenSubst m_subst;
   /// `premises and a != b` is unsat (Yices); the store-maps of the terms are
   /// expanded first (StoreMapExpander), then the terms translated.
   bool equivalent(const Expr &a, const Expr &b, const ExprVector &prem = {}) {
@@ -236,7 +252,8 @@ struct Fixture {
     if (countOp<MEM_COPY>(ta) + countOp<MEM_SET>(ta) + countOp<MEM_HAVOC>(ta) +
             countOp<MEM_FILL>(ta) + countOp<MEM_COPY>(tb) +
             countOp<MEM_SET>(tb) + countOp<MEM_HAVOC>(tb) +
-            countOp<MEM_FILL>(tb) !=
+            countOp<MEM_FILL>(tb) + countOp<MEM_GEN>(ta) +
+            countOp<MEM_GEN>(tb) !=
         0)
       return false;
     sea::solver::yices_solver_impl sv(efac);
@@ -1509,6 +1526,121 @@ void testFill() {
   }
 }
 
+//===----------------------------------------------------------------------===//
+// mgen (docs/design/BoxSet.md, "SeaM")
+//===----------------------------------------------------------------------===//
+
+void testGen() {
+  Fixture F;
+  Expr tv = op::bv::bvConst(mkTerm<std::string>("mgen.t", F.efac), 64);
+  Expr z = op::bv::bvConst(mkTerm<std::string>("z", F.efac), 64);
+  Expr n64 = op::bv::bvConst(mkTerm<std::string>("n64", F.efac), 64);
+  auto n64of = [&](unsigned long v) {
+    return op::bv::bvnum(mpz_class(v), 64, F.efac);
+  };
+  // body: the low byte of 3 * t + z
+  Expr body = op::bv::extract(7, 0, mk<BADD>(mk<BMUL>(tv, n64of(3)), z));
+  auto bodyAt = [&](unsigned long t) {
+    return op::bv::extract(7, 0, mk<BADD>(mk<BMUL>(n64of(t), n64of(3)), z));
+  };
+  auto gen = [&](const Expr &m, const Expr &d, const Expr &n, unsigned a,
+                 const Expr &b) {
+    return op::array::memGen(m, d, n, a, tv, b);
+  };
+  // the read equation (the boundary) against the guarded-store loop, every
+  // stride 2^a <= 2^w, symbolic d, j, n (n past the clamp included)
+  {
+    bool allEq = true;
+    for (unsigned a = 0; a <= kW; ++a) {
+      Expr t = gen(F.Md, F.d, n64, a, body);
+      bool ok = F.equivalent(F.sel(t, F.j), F.ref(t, F.j));
+      CHECK(ok, "mgen read equation, a = " << a);
+      allEq = allEq && ok;
+    }
+    llvm::outs() << "read-eq: mgen " << (allEq ? "ok" : "FAILED") << "\n";
+    Expr over = gen(op::array::store(F.Md, F.x, F.y), F.d, n64, 1, body);
+    CHECK(F.equivalent(F.sel(over, F.j), F.ref(over, F.j)),
+          "mgen over a store");
+    Expr under = op::array::memSet(gen(F.Md, F.d, n64, 2, body), F.x, F.n, F.v);
+    CHECK(F.equivalent(F.sel(under, F.j), F.ref(under, F.j)),
+          "mset over an mgen");
+    // the clamp: stride 4, 5 cells requested, 4 written; cell 0 is t = 0
+    Expr c = gen(F.Md, F.pnum(3), n64of(5), 2, body);
+    CHECK(F.equivalent(F.sel(c, F.pnum(3)), bodyAt(0)), "clamp: cell 0 kept");
+    CHECK(F.equivalent(F.sel(c, F.pnum(15)), bodyAt(3)), "clamp: t = 3");
+    CHECK(F.equivalent(F.sel(c, F.pnum(4)), F.sel(F.Md, F.pnum(4))),
+          "unaligned: below");
+  }
+  // row.mgen-hit / -skip at numeral offsets (a numeral count under the
+  // bound), no premise
+  {
+    RuleRun R(F);
+    Expr t = gen(F.Md, F.at(F.oa, 1), n64of(2), 0, body);
+    Expr hit = R.read(t, F.at(F.oa, 2));
+    Expr skip = R.read(t, F.at(F.oa, 3));
+    CHECK(R.get("row.mgen-hit") == 1 && R.get("row.mgen-skip") == 1 &&
+              R.premises() == 0 && countOp<MEM_GEN>(hit) == 0 &&
+              skip == F.sel(F.Md, F.at(F.oa, 3)),
+          "mgen hit / skip: " << str(hit) << " " << str(skip));
+    CHECK(F.equivalent(F.ref(t, F.at(F.oa, 2)), hit) &&
+              F.equivalent(hit, bodyAt(1)),
+          "mgen hit exact");
+  }
+  // row.mgen-skip-unaligned: stride 4 at a symbolic start, a read at +2
+  {
+    RuleRun R(F);
+    Expr t = gen(F.Md, F.d, n64, 2, body);
+    Expr r = R.read(t, F.at(F.d, 2));
+    CHECK(R.get("row.mgen-skip-unaligned") == 1 && R.premises() == 0 &&
+              r == F.sel(F.Md, F.at(F.d, 2)),
+          "mgen unaligned skip: " << str(r));
+    CHECK(F.equivalent(F.ref(t, F.at(F.d, 2)), r), "mgen unaligned exact");
+  }
+  // row.mgen: a symbolic offset, a symbolic count: one ite, exact
+  {
+    RuleRun R(F);
+    Expr t = gen(F.Md, F.d, n64, 1, body);
+    Expr r = R.read(t, F.j);
+    CHECK(R.get("row.mgen") == 1 && countOp<MEM_GEN>(r) == 0 &&
+              R.premises() == 0,
+          "mgen undecided: " << str(r));
+    CHECK(F.equivalent(F.ref(t, F.j), r), "mgen undecided exact");
+    // the clamp: a numeral count past 2^(w-a) has no extent: no hit
+    RuleRun R2(F);
+    Expr c = gen(F.Md, F.pnum(3), n64of(5), 2, body);
+    Expr r2 = R2.read(c, F.pnum(3));
+    CHECK(R2.get("row.mgen-hit") == 0 && F.equivalent(F.ref(c, F.pnum(3)), r2),
+          "mgen past the clamp: undecided, exact: " << str(r2));
+  }
+  // no A-SEP decision without the run's A-INB range (a 4-bit index: none
+  // is stated, genExtentUnits)
+  {
+    RuleRun R(F);
+    Expr t = gen(F.Md, F.add(F.oa, F.x), n64, 0, body);
+    Expr r = R.read(t, F.add(F.ob, F.k));
+    CHECK(R.get("row.mgen-skip") == 0 && R.premises() == 0,
+          "mgen: no cross-object skip without a stated range: " << str(r));
+    CHECK(F.equivalent(F.ref(t, F.add(F.ob, F.k)), r), "mgen exact");
+  }
+  // mem.gen-const: a body without t, stride 1, byte cells: an mset (the
+  // count's range below 2^w at a 4-bit index)
+  {
+    RuleRun R(F);
+    Expr t = gen(F.Md, F.d, n64of(9), 0, F.v);
+    Expr r = R.rewrite(t);
+    CHECK(isOpX<MEM_SET>(r) && R.get("mem.gen-const") == 1,
+          "gen-const: " << str(r));
+    CHECK(F.equivalent(F.sel(t, F.j), F.sel(r, F.j)), "gen-const exact");
+    RuleRun R2(F);
+    Expr big = gen(F.Md, F.d, n64of(16), 0, F.v);
+    CHECK(R2.rewrite(big) == big && R2.get("mem.gen-const") == 0,
+          "gen-const: no w-bit length for 16 cells");
+    RuleRun R3(F);
+    Expr strided = gen(F.Md, F.d, n64of(3), 1, F.v);
+    CHECK(R3.rewrite(strided) == strided, "gen-const: stride 1 only");
+  }
+}
+
 } // namespace
 
 /// The log tag yices.const-array: an assertion in which a const-array
@@ -1552,7 +1684,8 @@ int main(int argc, char **argv) {
                {"boundary", testBoundary},
                {"ptr-index", testPtrIndex},
                {"ite-offset", testIteOffset},
-               {"fill", testFill}};
+               {"fill", testFill},
+               {"gen", testGen}};
   // its own run: yices refuses the assertion after the event (fatal)
   if (argc > 1 && llvm::StringRef(argv[1]) == "const-array-log") {
     testConstArrayLog();

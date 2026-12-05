@@ -1,14 +1,16 @@
 // RUN: sea-vc %s --program=ramp --lower --mem=lambda | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --program=ramp_bad --lower --mem=lambda | FileCheck %s --check-prefix=SAT
 // RUN: not sea-vc %s --program=ramp --lower 2>&1 | FileCheck %s --check-prefix=SYMBOLIC
-// RUN: not sea-vc %s --program=ramp --lower --seam 2>&1 | FileCheck %s --check-prefix=SYMBOLIC
+// RUN: sea-vc %s --program=ramp --lower --seam | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %s --program=ramp_bad --lower --seam | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --program=mix --lower --mem=lambda | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --program=mix --lower --mem=lambda --widen-memory=4 | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --program=mix_bad --lower --mem=lambda | FileCheck %s --check-prefix=SAT
 
 // sea.box.set in the VC (docs/design/BoxSet.md): --mem=lambda encodes the
-// definition for any count; the array and SeaM encodings expand a constant
-// count into stores and refuse a symbolic one. A sat replays.
+// definition for any count, SeaM a symbolic count as the mgen term; the
+// array encoding expands a constant count into stores and refuses a
+// symbolic one. A sat replays.
 
 // UNSAT: result: unsat
 // SAT: replay: assert-failed

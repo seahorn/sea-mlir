@@ -505,6 +505,20 @@ static cl::opt<bool> seamWide(
              "is left. Experimental, default off"),
     cl::init(false));
 
+enum class SeamBoxSet { Symbolic, All };
+static cl::opt<SeamBoxSet> seamBoxSet(
+    "seam-box-set",
+    cl::desc("With --seam: which sea.box.set ops of a shadow memory with an "
+             "address index, or of an exact data memory with an index of at "
+             "least 64 bits, are one mgen term (docs/design/BoxSet.md, "
+             "\"SeaM\"); the others are expanded into stores"),
+    cl::values(clEnumValN(SeamBoxSet::Symbolic, "symbolic",
+                          "those of a count that is not a constant (a "
+                          "constant count is expanded)"),
+               clEnumValN(SeamBoxSet::All, "all",
+                          "every one, constant counts too (default)")),
+    cl::init(SeamBoxSet::All));
+
 enum class WordsMode { Off, Auto, All };
 static cl::opt<WordsMode> seamWords(
     "seam-words",
@@ -3240,6 +3254,20 @@ TYPICAL:
                                  #   store per byte, as without --seam); a
                                  #   fill of one repeated byte is an mset
                                  #   (mem.fill-replicate)
+                                 #   sea.box.set of a symbolic count (a
+                                 #   data memory, exact, 64-bit index, or a
+                                 #   shadow memory with an address index) is
+                                 #   one term, mgen: a read in the run is
+                                 #   the body at its cell number
+                                 #   (row.mgen-hit), outside it, unaligned
+                                 #   or in another object below it
+                                 #   (row.mgen-skip / -skip-unaligned), an
+                                 #   ite address per leaf (row.mgen-split),
+                                 #   else one ite (row.mgen); a body without
+                                 #   the index on byte cells is an mset
+                                 #   (mem.gen-const). Constant counts too;
+                                 #   --seam-box-set=symbolic expands
+                                 #   those into stores
   sea-vc p.mlir --lower --seam --seam-prune-size0=0   # no addr.prune-size0
                                  #   (default on, uses A-NULL): an access
                                  #   address ite(c, null + o, B + x) is
@@ -6811,6 +6839,12 @@ int main(int argc, char **argv) {
                 "on by default (--seam-simplify=0 turns it off)");
   const bool simplify = seam ? seamSimplify : simplifyOpt;
   const bool lambdaMem = memEncoding == MemEncoding::Lambda;
+  // the sea.box.set ops the lowering keeps (docs/design/BoxSet.md)
+  const sea::BoxSetKeep boxSetKeep =
+      lambdaMem ? sea::BoxSetKeep::All
+      : seam    ? (seamBoxSet == SeamBoxSet::All ? sea::BoxSetKeep::SeamAll
+                                                 : sea::BoxSetKeep::SeamSymbolic)
+                : sea::BoxSetKeep::None;
   if (lambdaMem && (seam || simplifyOpt))
     return fail("--mem=lambda is an alternative to --seam / --simplify "
                 "(docs/design/Lambda.md): not with them");
@@ -7123,7 +7157,7 @@ int main(int argc, char **argv) {
     jo.lower.boxAllExpand = boxAllExpandOpt;
     jo.lower.widenPerClass = widenMemoryPerClass;
     jo.lower.expandByteFills = !seam;
-    jo.lower.keepBoxSet = lambdaMem;
+    jo.lower.keepBoxSet = boxSetKeep;
     // the pointer mode of the input (the parts are lowered programs)
     {
       bool intToPtr = false;
@@ -7298,7 +7332,7 @@ int main(int argc, char **argv) {
                         placeSlotsOpt, placeRedzoneOpt},
         rangeFoldOpt, expandMemMoveOpt, ptrCompanion != CompanionMode::Off,
         boxAllExpandOpt, widenMemoryPerClass, /*expandByteFills=*/!seam,
-        ptrMetaAddrOpt, ptrMetaRootOpt, /*keepBoxSet=*/lambdaMem);
+        ptrMetaAddrOpt, ptrMetaRootOpt, boxSetKeep);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))

@@ -3,6 +3,21 @@
 ## Unreleased
 
 ### New
+- `sea-vc --seam` encodes a `sea.box.set`, of a symbolic or a constant
+  count, as one SeaM term, `mgen` (docs/design/BoxSet.md, "SeaM"), for a data memory of the
+  exact layout with a 64-bit index and for a shadow memory with an
+  address index; other sets are expanded (constant count) or refused
+  (`vc.box-set-symbolic`, naming why). A read over it is decided once:
+  `row.mgen-hit` (in the run, aligned: the body at the cell number),
+  `row.mgen-skip` (no cells, outside the run under a bound of the count,
+  another object under A-SEP), `row.mgen-skip-unaligned` (no premise),
+  `row.mgen-split` (an ite address, per leaf), else `row.mgen`, one ite;
+  `mem.gen-const`: a body without the index on byte cells is an mset.
+  Alignment is decided by shape only. The boundary translates a residual
+  read by the read equation of the definition; `--seam-check` checks
+  every firing. `--seam-box-set=symbolic` expands constant counts into
+  stores instead (default `all`; see the measurement in BoxSet.md). sea-seam-export refuses a program
+  with a box.set (no schema node yet).
 - `sea-vc --z3-aig-max-memory=<MB>` sets z3's
   `tactic.qfbv.aig.max_memory`: z3's QF_BV tactic runs `simplify;
   solve-eqs; aig` after bit-blasting only while the process has allocated
@@ -21,11 +36,11 @@
   refused. sea-run executes it (a data memory's run checked as memset's
   range). The VC lowering expands a constant count into stores
   (`sea-expand-box-set`, up to 2^16 cells as memset, a warning above 1024;
-  also under `--seam` for now); a symbolic count is
+  under `--seam` only with `--seam-box-set=symbolic` or for a set mgen
+  does not take); a symbolic count is
   error `vc.box-set-symbolic` except under `--mem=lambda`, which encodes
-  the definition for any count. `--check-inb` checks a data memory's set
-  as one range (a symbolic count: error `vc.box-set-symbolic` in the job
-  until the SeaM term). `sea.yield` takes any integer type (printed unless i1).
+  the definition for any count, and `--seam` (the mgen term below).
+  `--check-inb` checks a data memory's set as one range. `sea.yield` takes any integer type (printed unless i1).
   The semantics oracle checks box.set reads against z3;
   `utils/derive-box-set.py` derives the definition against the store
   loop.
@@ -175,6 +190,9 @@
   67.2 % after (`ult k 16`: 67.0 %).
 
 ### Fixes
+- `sea-vc --seam --ptr-companion`: the pointer companion steps through a
+  `sea.mem.fill` kept as mfill as through a memset (it restarted fresh, so a
+  pointer stored before the fill was not discharged).
 - SeaM, pair-keyed shadow memories: a same-object in-test compares the
   w-bit offsets with a borrow test (`shadow.key-in`, exact), not their
   w + 2-bit zero extensions, which z3 could not cancel; a read through a

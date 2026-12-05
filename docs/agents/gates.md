@@ -554,11 +554,19 @@ just attest --only check-sea --build build-release
   failure, rerun with `--perf-runs 3` before looking for a cause.
   Yices times vary with its random seed and need
   several seeds per job; they are not compared. The base is `--base`
-  (default: the merge base with `origin/main`). Each bench gate run is
+  (default: the merge base with `public/main` if the checkout has a
+  `public` remote, refused if that ref is missing, else with
+  `origin/main`). Each bench gate run is
   recorded per SHA in `$SEA_BENCH_HOME/attest/` with the families it
   ran; a base run counts only if it ran every family of HEAD's run.
   Without one, pass `--base-sea-vc` (a sea-vc built at the base): the
-  base and HEAD gates alternate (base first), which doubles the bench time. A
+  base and HEAD gates alternate (base first), which doubles the bench time.
+  With `--base-sea-vc` and no `--base`, the base is the commit in the
+  binary's `--version` (a hash, or a tag, resolved in this repository), and
+  the status names it. A dirty, unknown or unversioned build (the status
+  says `unversioned build`) is not recorded and reruns on every attest. With
+  both options, a binary whose `--version` is not the commit of `--base` is
+  refused (exit 2, naming both revisions). A
   record entry whose results directory is gone is dropped
   (`stale-record:` line) and counts as never recorded.
 - Without `--dry-run`, posting needs `gh` logged in with write access to

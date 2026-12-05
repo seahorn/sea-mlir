@@ -29,6 +29,8 @@ CHECK: test: ptr-index ok
 CHECK-DAG: read-eq: mfill ok
 CHECK-DAG: fill-stores: ok
 CHECK: test: fill ok
+CHECK: read-eq: mgen ok
+CHECK: test: gen ok
 CHECK: failures: 0
 
 // The log tag yices.const-array (docs/reference/logging.md): the assertion

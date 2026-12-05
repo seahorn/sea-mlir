@@ -42,6 +42,7 @@ The input is a module with a `sea.program` in BMC form, or a program that
 | `--seam` | the SeaM memory rewriter ([Background: SeaM](seam.md)) |
 | `--seam-premises=0` | SeaM without the pointer premises (A-SEP, A-NULL, A-NOWRAP) |
 | `--seam-congruence=false` | SeaM without `cmp.congruence`, which decides two addresses apart when their difference is $\sum c_k x_k + d$ with $2^t$ dividing every $c_k$ and not $d$ (exact, no premise; on by default) |
+| `--seam-box-set=symbolic\|all` | which `sea.box.set` ops SeaM encodes as one `mgen` term (a data memory of the exact layout with a 64-bit index, or a shadow memory with an address index): every one (default), or those of a symbolic count (`symbolic`: a constant count is expanded into stores); see [sea.box.set](../design/BoxSet.md#seam-the-mgen-term) |
 | `--seam-out-of-object=fallback` | a static out-of-object access reruns without the premises (default `report`: warn, report, keep them) |
 | `--widen-memory=<k>` | with `--lower`: each byte memory becomes a word memory of the largest size among $k$, $k/2$, ..., 2 bytes for which all its accesses are aligned whole words; counters in `vc.widen-memory` |
 | `--widen-memory-per-class=false` | with `--widen-memory=<k>`: $k$-byte words only, one word size for the program |

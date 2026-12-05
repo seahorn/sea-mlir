@@ -144,10 +144,10 @@ public:
   /// an Expr-only memory M.ptr : array(ptr(w), ptr(w)) holds the pointer of
   /// a pointer store at its address: written at a pointer store (whole, or
   /// the offset-0 byte of a split one), copied by a memmove (mcopy), kept
-  /// by memset / memhavoc and integer stores (a stale cell is harmless: see
-  /// below), joined as an ite (joinCompanions), fresh where nothing is
-  /// known (a memory constant, an unrecognized producer). A split pointer
-  /// load from_bits(bits) at q of M is
+  /// by memset / memhavoc / box.set / mem.fill and integer stores (a stale
+  /// cell is harmless: see below), joined as an ite (joinCompanions), fresh
+  /// where nothing is known (a memory constant, an unrecognized producer). A
+  /// split pointer load from_bits(bits) at q of M is
   ///   ite(to_bits(c) = bits, c, from_bits(bits)),  c = select(M.ptr, q)
   /// (ptr.load-resolve-split): address-exact whatever c is (the guard), and
   /// c when the bytes are the stored pointer's.
@@ -374,9 +374,16 @@ private:
   /// With SeaM, a sea.mem.fill of a byte memory as one mfill term.
   void execFillTerm(MemFillOp op, OpSemContext &ctx);
   /// A sea.box.set under --mem=lambda: its definition as a lambda
-  /// (docs/design/BoxSet.md); an error in the other encodings, where the
-  /// lowering expands it (sea-expand-box-set).
+  /// (docs/design/BoxSet.md); under --seam an mgen term (execGenTerm); an
+  /// error in the array encoding, where the lowering expands it
+  /// (sea-expand-box-set).
   mlir::LogicalResult execBoxSet(BoxSetOp op, OpSemContext &ctx);
+  /// With SeaM, a sea.box.set as one mgen term (MemOps.hh); \p bodyAt
+  /// encodes the body at an index term (null after an error).
+  mlir::LogicalResult
+  execGenTerm(BoxSetOp op, expr::Expr mem, expr::Expr d, expr::Expr n,
+              const std::function<expr::Expr(expr::Expr)> &bodyAt,
+              OpSemContext &ctx);
   /// The term of a pure integer op over its operands' terms; null if
   /// `op` is no such op.
   expr::Expr intOpTerm(mlir::Operation &op,

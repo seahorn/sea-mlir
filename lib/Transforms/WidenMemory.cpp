@@ -274,7 +274,8 @@ void WidenMemoryPass::analyze(
     } else if (auto bs = dyn_cast<BoxSetOp>(op)) {
       // one cell per index, of the memory's cell type: a byte memory stays
       // bytes (docs/design/BoxSet.md; a constant count is expanded into
-      // stores before this pass)
+      // stores before this pass, except under --seam, where
+      // sea-expand-box-set keeps it as mgen)
       refuse(bs.getMem(), "a sea.box.set (cells of the memory's type)", op);
     } else if (isa<PrintMemOp>(op)) {
       // a strong print reads bytes out of whatever cells the memory has (no

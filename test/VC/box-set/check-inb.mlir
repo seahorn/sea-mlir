@@ -1,6 +1,7 @@
 // RUN: sea-opt %s --sea-check-inb | FileCheck %s --check-prefix=INSTR
 // RUN: sea-vc %s --program=fits --lower --seam --check-inb --ackermannize=off | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --program=past_end --lower --seam --check-inb --ackermannize=off | FileCheck %s --check-prefix=SAT
+// RUN: sea-vc %s --program=symbolic --lower --seam --check-inb --ackermannize=off | FileCheck %s --check-prefix=SYM
 // RUN: sea-vc %s --program=folded_count --lower --seam --check-inb --ackermannize=off | FileCheck %s --check-prefix=FOLD
 
 // A sea.box.set of a data memory is one range access for the A-INB job
@@ -18,6 +19,9 @@
 // INSTR-LABEL: sea.program @fits
 
 // UNSAT: result: unsat
+// A symbolic count (the mgen term in the job) may exceed the object:
+// SYM: check-inb.part: 0 {{.*}}result=sat
+// SYM: result: sat
 
 !m = !sea.mem<!sea.ptr<64>, i8>
 !s = !sea.mem<!sea.ptr<64>, i8, keyed>

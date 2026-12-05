@@ -2131,7 +2131,7 @@ public:
       else if (isOpX<ITE>(e)) {
         out.push_back(e->arg(1));
         out.push_back(e->arg(2));
-      } else if (isMemOpTerm(e)) {
+      } else if (isMemOpTerm(e) || isGenTerm(e)) {
         out.push_back(memOpBase(e));
       }
     };
@@ -3611,6 +3611,9 @@ public:
       RewriteResult res = rowWideMemOp(exp, arr);
       return res.exp == exp ? byteFallback(exp) : res;
     }
+    // an mgen (BoxSet.md): no wide rule; the byte reads, each by rowGen
+    if (isGenTerm(arr))
+      return byteFallback(exp);
     if (isOpX<ITE>(arr)) {
       m_stats.count("wide.ite");
       const uint64_t al = op::array::promisedAlign(exp);
@@ -3637,6 +3640,13 @@ public:
     if ((isOpX<SELECT>(lhs) || isOpX<W_SELECT>(lhs)) &&
         isMemOpTerm(lhs->arg(0)))
       out.emplace_back(memOpDst(lhs->arg(0)), memOpLen(lhs->arg(0)));
+    // an mgen of a data memory: its run of n cells (stride 1, w >= 64)
+    if ((isOpX<SELECT>(lhs) || isOpX<W_SELECT>(lhs)) && isGenTerm(lhs->arg(0)))
+      if (Expr e = genExtentUnits(lhs->arg(0)))
+        out.emplace_back(memOpDstGen(lhs->arg(0)), e);
+    if (isGenTerm(lhs))
+      if (Expr e = genExtentUnits(lhs))
+        out.emplace_back(memOpDstGen(lhs), e);
     // a firing at the term itself (addr.prune-size0 over ranges): its own
     // ranges, as they were before the rewrite (the lhs is the original term)
     if (isMemOpTerm(lhs)) {
@@ -5649,7 +5659,7 @@ public:
     return isOpX<SELECT>(n) || isOpX<STORE>(n) || isOpX<W_SELECT>(n) ||
            isOpX<W_STORE>(n) || isOpX<STORE_MAP>(n) || isOpX<MEM_SET>(n) ||
            isOpX<MEM_COPY>(n) || isOpX<MEM_HAVOC>(n) || isOpX<MEM_FILL>(n) ||
-           isOpX<IS_OVERLAP>(n);
+           isOpX<MEM_GEN>(n) || isOpX<IS_OVERLAP>(n);
   }
 
   /// Does \p e hold an access term (isAccessTerm), at any depth (node
@@ -7107,6 +7117,324 @@ public:
     return RewriteResult{res, RWStatus::RW_FULL};
   }
 
+  /// mgen (sea.box.set; docs/design/BoxSet.md, "SeaM"). The extent of
+  /// mgen \p t in index units, s * n with n's range [nlo, nhi] (lenRange of
+  /// the i64 count), as [elo, ehi]: only when s * nhi < 2^w (then no cell
+  /// number reaches the clamp 2^(w-a), and the run is the interval [d, d +
+  /// s * n) of offsets, its aligned ones written). False otherwise: a
+  /// symbolic n is never shifted, an extent is never used unbounded.
+  bool genExtent(const Expr &t, mpz_class &elo, mpz_class &ehi) const {
+    mpz_class nlo, nhi;
+    if (!lenRange(t->arg(2), nlo, nhi))
+      return false;
+    const unsigned w = widthOf(memOpDstGen(t)), a = op::array::genStrideLog2(t);
+    if (!w)
+      return false;
+    mpz_class top = 1;
+    mpz_mul_2exp(top.get_mpz_t(), top.get_mpz_t(), w);
+    mpz_mul_2exp(ehi.get_mpz_t(), nhi.get_mpz_t(), a);
+    if (ehi >= top)
+      return false;
+    mpz_mul_2exp(elo.get_mpz_t(), nlo.get_mpz_t(), a);
+    return true;
+  }
+
+  /// The range of index units an mgen of a data memory writes, as a w-bit
+  /// length for rangeInBounds (the A-INB of the run): n itself for stride 1
+  /// at w >= 64 (n < 2^64 <= 2^w: no clamp). Null otherwise (a shadow
+  /// memory has no A-INB range; sea-expand-box-set keeps no other data
+  /// set under --seam).
+  Expr genExtentUnits(const Expr &t) const {
+    const unsigned w = widthOf(memOpDstGen(t));
+    if (op::array::genStrideLog2(t) != 0 || w < 64 || shadowMemory(t))
+      return Expr();
+    return w == 64 ? Expr(t->arg(2)) : op::bv::zext(t->arg(2), w);
+  }
+
+  /// k[a-1:0] for k = j - d by shape alone: the summands of j and d
+  /// (deciderSummands, nodes included) with the common ones cancelled;
+  /// when every summand left has at least a low zero bits (lowZeros: a
+  /// product with a numeral factor 2^a, a shift), k's low a bits are those
+  /// of the difference of the numerals. Exact over bit-vectors (addition
+  /// mod 2^w is cancellative). Never from an interval, an `align` promise
+  /// or A-INB (BoxSet.md, "SeaM": alignment is decided syntactically).
+  std::optional<bool> genAlignedByShape(const Expr &j, const Expr &d,
+                                        unsigned a) const {
+    llvm::SmallVector<Expr, 8> sj, sd;
+    mpz_class cj = 0, cd = 0;
+    unsigned w = 0;
+    deciderSummands(j, sj, cj, w);
+    deciderSummands(d, sd, cd, w);
+    for (size_t i = 0; i < sj.size();) {
+      auto it = std::find(sd.begin(), sd.end(), sj[i]);
+      if (it == sd.end()) {
+        ++i;
+        continue;
+      }
+      sd.erase(it);
+      sj.erase(sj.begin() + i);
+    }
+    llvm::DenseMap<ENode *, unsigned> memo;
+    for (const Expr &e : sj)
+      if (lowZerosM(e, a, memo) < a)
+        return std::nullopt;
+    for (const Expr &e : sd)
+      if (lowZerosM(e, a, memo) < a)
+        return std::nullopt;
+    return modPow2(cj - cd, a) == 0;
+  }
+
+  /// One leaf pair of a read at \p j of mgen \p t with start \p d (neither an
+  /// ite, or the whole terms past the leaf cap):
+  ///   Skip: decideInPair over the extent [d, d + E) says Out (E only under
+  ///     genExtent's bound; cross-object decisions need no length);
+  ///   Unaligned: k's low a bits a nonzero numeral (by k exact, or by shape,
+  ///     genAlignedByShape): no cell of the run, whatever n is; no premise;
+  ///   Hit: In over the extent and aligned: idx = k >>u a < nlo <= n;
+  ///   Open: else, with \p open the undecided part of the membership (the
+  ///     alignment test, the count test, or both).
+  /// \p dec gets the leaf's reasons; \p kv the exact offset (-1: none).
+  enum class GenLeaf { Hit, Skip, Unaligned, Open };
+  GenLeaf genLeaf(const Expr &t, const Expr &j, const Expr &d, bool haveE,
+                  const mpz_class &elo, const mpz_class &ehi, bool inb,
+                  Decision &dec, mpz_class &kv, Expr &open) const {
+    const unsigned a = op::array::genStrideLog2(t), w = widthOf(d);
+    kv = -1;
+    Decision dr;
+    Range r = decideInPair(j, d, haveE, elo, ehi, dr, &kv, inb);
+    if (r == Range::Out) {
+      dec.add(dr);
+      return GenLeaf::Skip;
+    }
+    std::optional<bool> aligned;
+    if (!a)
+      aligned = true;
+    else if (kv.sgn() >= 0)
+      aligned = modPow2(kv, a) == 0;
+    else if ((aligned = genAlignedByShape(j, d, a)))
+      dr.add("mem.gen-aligned-shape");
+    if (aligned && !*aligned) {
+      dec.add("mem.gen-unaligned");
+      return GenLeaf::Unaligned;
+    }
+    if (r == Range::In && aligned) {
+      dec.add(dr);
+      return GenLeaf::Hit;
+    }
+    const Expr k = kv.sgn() >= 0 ? num(kv, w) : mk<PTR_DIFF>(j, d);
+    const Expr n = t->arg(2);
+    // an open leaf keeps the reasons of what was decided (the alignment by
+    // shape): no premise among them
+    dec.add(dr);
+    if (r == Range::In) // aligned open: In and aligned imply idx < nlo <= n
+      open = genAligned(k, a);
+    else if (aligned)
+      open = genBelowCount(k, n, w, a);
+    else
+      open = genIn(k, n, w, a);
+    return GenLeaf::Open;
+  }
+
+  /// The membership of a read at \p l in mgen \p t over the leaf pairs of
+  /// the ites of l and the start \p r (as buildIn): a decided pair is true
+  /// (Hit) / false (Skip, Unaligned), an open one its own test. On the
+  /// path that selects a pair, the read and the start are that pair, so the
+  /// tree is the membership of the whole terms. Counts per leaf outcome.
+  struct GenTreeCounts {
+    unsigned hits = 0, skips = 0, unaligned = 0, open = 0;
+    Decision all;
+    llvm::SmallVector<std::pair<Expr, Expr>, 4> premised;
+  };
+  Expr genTree(const Expr &t, const Expr &l, const Expr &r, bool haveE,
+               const mpz_class &elo, const mpz_class &ehi, bool inb,
+               GenTreeCounts &c) const {
+    const Expr a = op::ptr::stripObservation(l),
+               b = op::ptr::stripObservation(r);
+    auto branches = [&](const Expr &cond, const Expr &lt, const Expr &rt,
+                        const Expr &le, const Expr &re) {
+      Expr th = genTree(t, lt, rt, haveE, elo, ehi, inb, c);
+      Expr el = genTree(t, le, re, haveE, elo, ehi, inb, c);
+      return mk<ITE>(cond, th, el);
+    };
+    if (isOpX<ITE>(a) && isOpX<ITE>(b) && a->arg(0) == b->arg(0))
+      return branches(a->arg(0), a->arg(1), b->arg(1), a->arg(2), b->arg(2));
+    if (isOpX<ITE>(a))
+      return branches(a->arg(0), a->arg(1), b, a->arg(2), b);
+    if (isOpX<ITE>(b))
+      return branches(b->arg(0), a, b->arg(1), a, b->arg(2));
+    Decision d;
+    mpz_class kv;
+    Expr open;
+    GenLeaf g = genLeaf(t, a, b, haveE, elo, ehi, inb, d, kv, open);
+    c.all.add(d);
+    if (d.premises & (PremASep | PremANull))
+      c.premised.emplace_back(a, b);
+    switch (g) {
+    case GenLeaf::Hit:
+      ++c.hits;
+      return mk<TRUE>(m_efac);
+    case GenLeaf::Skip:
+      ++c.skips;
+      return mk<FALSE>(m_efac);
+    case GenLeaf::Unaligned:
+      ++c.unaligned;
+      return mk<FALSE>(m_efac);
+    case GenLeaf::Open:
+      break;
+    }
+    ++c.open;
+    return open;
+  }
+
+  /// select(T, idx) over an mgen T = mgen(M, d, n, a, tv, body)
+  /// (docs/design/BoxSet.md, "SeaM"; the definition in ExprOpArray.hh), with
+  /// k = idx - d and E = 2^a * n the extent, used only when genExtent bounds
+  /// it below 2^w:
+  ///   row.mgen-hit: In over [d, d + E) and k's low a bits 0 (k exact, or by
+  ///     shape): body[tv := k >>u a]. RW_FULL (the body's terms over the new
+  ///     index). Premises: the decision's (LAYOUT for mem.in-layout).
+  ///   row.mgen-skip: n = 0 (mem.empty), or Out of [d, d + E) (mem.in-exact,
+  ///     arm.range under the bound; another object: cmp.diff-base / arm.skip,
+  ///     A-SEP; an object of size 0: cmp.size0-vacuous, A-NULL; a data
+  ///     memory only, its run's A-INB): select(M, idx). RW_1.
+  ///   row.mgen-skip-unaligned: k's low a bits a nonzero numeral (k exact or
+  ///     by shape): select(M, idx). No premise. RW_1.
+  ///   row.mgen: anything else: ite(in, body[tv := k >>u a], select(M, idx))
+  ///     with in the undecided part of the membership (both parts, or the
+  ///     one left). No premise. RW_FULL. Kept as it is when expandUnknownRow
+  ///     is off (the boundary translates it by its read equation).
+  ///   row.mgen-split: idx or d an ite with at least one leaf pair decided:
+  ///     the membership as the tree of the leaf pairs (genTree), per leaf
+  ///     the rule of that leaf (row.mgen-hit / -skip / -skip-unaligned,
+  ///     each once in the trail, the count of leaves in the counter), the
+  ///     tree true: the hit, false: below, else one ite. Premises: the
+  ///     leaves'.
+  /// Every firing is checked by --seam-check through the read equation.
+  RewriteResult rowGen(const Expr &exp, const Expr &t, const Expr &idx) {
+    const Expr d = memOpDstGen(t), n = t->arg(2);
+    const Expr below = op::array::select(memOpBase(t), idx);
+    const unsigned w = widthOf(d);
+    if (!w)
+      return {exp, RWStatus::RW_DONE};
+    mpz_class nlo, nhi;
+    if (lenRange(n, nlo, nhi) && nhi.sgn() == 0) {
+      m_stats.count("row.mgen-skip");
+      Decision de;
+      de.add("mem.empty");
+      countReasons(de);
+      return {below, RWStatus::RW_1};
+    }
+    mpz_class elo, ehi;
+    const bool haveE = genExtent(t, elo, ehi);
+    // the premise decisions (another object, A-SEP / A-NULL) only where the
+    // run's A-INB range is stated (genExtentUnits: a data memory, stride
+    // 1, w >= 64); a shadow memory's run is no program access
+    const bool inb = !shadowMemory(t) && genExtentUnits(t);
+    auto hitAt = [&](const Expr &k) {
+      return genHit(m_genSubst, t, op::array::genBody(t), k, w);
+    };
+    const bool ites = isOpX<ITE>(op::ptr::stripObservation(idx)) ||
+                      isOpX<ITE>(op::ptr::stripObservation(d));
+    llvm::SmallVector<std::pair<Expr, Expr>, 8> pairs;
+    if (ites && eqPairs(idx, d, pairs, m_opts.maxDecideLeaves)) {
+      GenTreeCounts c;
+      RewriteStats scratch;
+      scratchEnter(scratch);
+      Expr tree = genTree(t, idx, d, haveE, elo, ehi, inb, c);
+      scratchLeave(scratch);
+      if (c.hits + c.skips + c.unaligned > 0) {
+        if (c.open && !m_opts.expandUnknownRow)
+          return {exp, RWStatus::RW_DONE};
+        m_stats.merge(scratch);
+        for (const auto &[lj, ld] : c.premised)
+          checkInbPremise(lj, 1, ld, 1); // as decideIn
+        auto leaves = [&](const char *rule, unsigned k) {
+          if (!k)
+            return;
+          m_stats.count(rule);
+          m_stats.rules[rule] += k - 1;
+        };
+        m_stats.count("row.mgen-split");
+        leaves("row.mgen-hit", c.hits);
+        leaves("row.mgen-skip", c.skips);
+        leaves("row.mgen-skip-unaligned", c.unaligned);
+        countReasons(c.all);
+        countPremises(c.all.premises);
+        const Expr k = mk<PTR_DIFF>(idx, d);
+        if (c.open == 0 && c.hits == 0)
+          return {below, RWStatus::RW_1};
+        if (c.open == 0 && c.skips + c.unaligned == 0)
+          return {hitAt(k), RWStatus::RW_FULL};
+        return {mk<ITE>(tree, hitAt(k), below), RWStatus::RW_FULL};
+      }
+      // nothing decided: the membership of the whole terms
+    }
+    Decision dec;
+    mpz_class kv;
+    Expr open;
+    GenLeaf g = genLeaf(t, idx, d, haveE, elo, ehi, inb, dec, kv, open);
+    const Expr k = kv.sgn() >= 0 ? num(kv, w) : mk<PTR_DIFF>(idx, d);
+    switch (g) {
+    case GenLeaf::Skip:
+    case GenLeaf::Unaligned:
+    case GenLeaf::Hit:
+      m_stats.count(g == GenLeaf::Hit    ? "row.mgen-hit"
+                    : g == GenLeaf::Skip ? "row.mgen-skip"
+                                         : "row.mgen-skip-unaligned");
+      countReasons(dec);
+      countPremises(dec.premises);
+      if (dec.premises & (PremASep | PremANull))
+        checkInbPremise(idx, 1, d, 1); // as decideIn
+      if (g == GenLeaf::Hit)
+        return {hitAt(k), RWStatus::RW_FULL};
+      return {below, RWStatus::RW_1};
+    case GenLeaf::Open:
+      break;
+    }
+    if (!m_opts.expandUnknownRow)
+      return {exp, RWStatus::RW_DONE};
+    m_stats.count("row.mgen");
+    // what was decided (mem.gen-aligned-shape; an In of the count part:
+    // mem.in-exact, or mem.in-layout with LAYOUT)
+    countReasons(dec);
+    countPremises(dec.premises);
+    return {mk<ITE>(open, hitAt(k), below), RWStatus::RW_FULL};
+  }
+
+  /// mem.gen-const: an mgen whose body does not mention its index, of
+  /// stride 1 and a byte cell (8 bits), is mset(M, d, n', body) with n' the
+  /// count at the index width: n at w = 64, zext(n) above, the low w bits
+  /// of n below when n's range is below 2^w (then no clamp); kept
+  /// otherwise. Exact, no premise: each cell j of both is body when (j - d)
+  /// <u n (the clamp min(n, 2^w) = n in each case), else M[j]. Byte cells
+  /// only: mset's value is one cell, and the seam-lean model of mset is a
+  /// byte memory's (BoxSet.md, "SeaM").
+  RewriteResult genOp(const Expr &exp) {
+    const Expr body = op::array::genBody(exp), n = exp->arg(2);
+    const unsigned w = widthOf(memOpDstGen(exp));
+    if (op::array::genStrideLog2(exp) != 0 || widthOf(body) != 8 || !w ||
+        m_genSubst.has(body, op::array::genIndexVar(exp)))
+      return {exp, RWStatus::RW_DONE};
+    Expr len;
+    if (w == 64)
+      len = n;
+    else if (w > 64)
+      len = op::bv::zext(n, w);
+    else {
+      mpz_class nlo, nhi, top = 1;
+      mpz_mul_2exp(top.get_mpz_t(), top.get_mpz_t(), w);
+      if (!lenRange(n, nlo, nhi) || nhi >= top)
+        return {exp, RWStatus::RW_DONE};
+      len = op::bv::extract(w - 1, 0, n);
+    }
+    m_stats.count("mem.gen-const");
+    // the mset's own rules at the result; its kids are normal but the
+    // length of a narrower index (a new extract)
+    return {op::array::memSet(memOpBase(exp), memOpDstGen(exp), len, body),
+            w < 64 ? RWStatus::RW_2 : RWStatus::RW_1};
+  }
+  mutable GenSubst m_genSubst;
+
   /// Fig. 4.6 / 2.6, with HIT and SKIP decided by the compare:
   ///   select(store(a, i, v), j) ~> v                  (decideEq: i = j)
   ///   select(store(a, i, v), j) ~> select(a, j)       (decideEq: i != j)
@@ -7467,6 +7795,8 @@ public:
       return rowStoreMap(arr, idx);
     if (isMemOpTerm(arr))
       return rowMemOp(exp, arr, idx);
+    if (isGenTerm(arr))
+      return rowGen(exp, arr, idx);
     if (isOpX<ITE>(arr)) {
       m_stats.count("row.ite");
       return {mk<ITE>(arr->arg(0), op::array::select(arr->arg(1), idx),
@@ -7666,6 +7996,8 @@ public:
         return m_rules.wow(exp);
       if (isMemOpTerm(exp))
         return m_rules.memOp(exp);
+      if (isGenTerm(exp))
+        return m_rules.genOp(exp);
       if (isOpX<W_SELECT>(exp))
         return m_rules.rowW(exp);
     }

@@ -26,6 +26,7 @@ enum class ArrayOpKind {
   MEM_SET,
   MEM_HAVOC,
   MEM_FILL,
+  MEM_GEN,
   W_STORE,
   W_SELECT
 };
@@ -168,6 +169,17 @@ NOP(MEM_HAVOC, "mhavoc", FUNCTIONAL, ArrayOp, typeCheck::arrayType::MemOp<4>)
 ///   mfill(M, d, n, data):    in(j, d, n) ? data[j - d] : M[j]
 /// (seam-lean `rangeFill`). Byte memories only.
 NOP(MEM_FILL, "mfill", FUNCTIONAL, ArrayOp, typeCheck::arrayType::MemOp<4>)
+/// mgen(M, d, n, a, tv, body) (docs/design/BoxSet.md, "SeaM"): sea.box.set,
+/// cell p + 2^a * t := body[tv := t] for t < n, the rest of M. With w the
+/// index width, k = j - d (mod 2^w), idx = k >>u a:
+///   mgen(M, d, n, a, tv, body):  (k[a-1:0] = 0 and idx <u n) ? body[tv :=
+///                                idx] : M[j]
+/// n is the i64 count of cells (compared in max(w, 64) bits; the clamp of
+/// the definition), a the stride's log2 (an unsigned terminal), tv the
+/// body's index (a 64-bit constant unique to the op, free in body only),
+/// body a term of the cell sort over tv and outer values. Not SMT-LIB: the
+/// boundary translates a read by its read equation (MemOps.hh).
+NOP(MEM_GEN, "mgen", FUNCTIONAL, ArrayOp, typeCheck::arrayType::MemOp<6>)
 /// Width terms of byte memories (docs/design/SeaM-mixed-width.md):
 ///   wstore(M, a, v):  the w = bits(v) / 8 bytes of v, little endian, at
 ///                     a, a + 1, ..., a + w - 1 (bits [8k, 8k + 8) at a + k)
@@ -293,6 +305,19 @@ inline Expr memFill(const Expr &m, const Expr &d, const Expr &n,
   ExprVector args{m, d, n, data};
   return mknary<MEM_FILL>(args.begin(), args.end());
 }
+/// mgen(M, d, n, a, tv, body): M with cell d + 2^a * t set to body[tv := t]
+/// for t < n (clamped: 2^a * t < 2^w); \p a is the stride's log2.
+inline Expr memGen(const Expr &m, const Expr &d, const Expr &n, unsigned a,
+                   const Expr &tv, const Expr &body) {
+  ExprVector args{m, d, n, mkTerm<unsigned>(a, m->efac()), tv, body};
+  return mknary<MEM_GEN>(args.begin(), args.end());
+}
+/// The stride log2, the index constant and the body of an mgen term.
+inline unsigned genStrideLog2(const Expr &t) {
+  return getTerm<unsigned>(t->arg(3));
+}
+inline Expr genIndexVar(const Expr &t) { return t->arg(4); }
+inline Expr genBody(const Expr &t) { return t->arg(5); }
 /// The bytes of an mfill term \p t.
 inline const std::vector<uint8_t> &fillBytes(const Expr &t) {
   return getTerm<FillData>(t->arg(3)).get();

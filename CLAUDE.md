@@ -104,9 +104,12 @@ rules in docs/agents/rules.md, "IR handles").
   `sea-expand-box-set` (`sea.box.set`, cell p + stride*t := f(t) for
   t < min(n, 2^(w-a)), a pure integer body -> one store per cell, the
   body cloned at each t, for a constant count of at most 2^16 cells
-  (memset's bound, `vc.box-set-large`); a symbolic count is an
-  error, `vc.box-set-symbolic`; `keep` (sea-vc --mem=lambda) keeps every
-  set, encoded as its definition; right after sea-lower-box-all and sccp
+  (memset's bound, `vc.box-set-large`); a symbolic count it does not
+  keep is an error, `vc.box-set-symbolic`; `keep` (sea-vc --mem=lambda) keeps every
+  set, encoded as its definition; `keep-seam=symbolic|all` (sea-vc --seam,
+  `--seam-box-set`) keeps the sets of SeaM's `mgen` term (a data memory of
+  the exact layout with a 64-bit index, a shadow memory with an address
+  index); right after sea-lower-box-all and sccp
   in the lowering; derivations `utils/derive-box-set.py`;
   docs/design/BoxSet.md),
   `sea-expand-small-memmove` (constant length <= K -> all source loads,
@@ -246,7 +249,8 @@ rules in docs/agents/rules.md, "IR handles").
   `SeaOpSem::solverTerm`, which expands it into stores; `--seam` also encodes memset / memmove / memhavoc as
   memory-valued terms (`mset` / `mcopy` / `mhavoc`, `include/sea/Expr/MemOps.hh`,
   `docs/design/SeaM-memops.md`) read through one range test each, and a
-  byte-memory `sea.mem.fill` as `mfill` (docs/design/MemFill.md), and
+  byte-memory `sea.mem.fill` as `mfill` (docs/design/MemFill.md), a
+  `sea.box.set` as `mgen` (docs/design/BoxSet.md), and
   skips `sea-expand-memset` (symbolic lengths exact); `solverTerm`
   removes them by their read equations only (semantics-only boundary)
 - `test/` — lit + FileCheck; `utils/check-semantics.py` — z3 oracle

@@ -161,6 +161,7 @@ its default solver z3 (and Bitwuzla). For Yices sea-vc --lower expands
 them first (sea-expand-intrinsics); without --lower it refuses them
 (vc.intrinsic).
 Memories must be byte memories indexed by addresses of width N.
+sea.box.set (the SeaM term mgen) is refused: no schema node yet.
 Pointer mode: address if the program has sea.addr.from_int, else opaque
 (as sea-vc --ptr-mode=auto decides it).
 
@@ -457,6 +458,9 @@ struct Exporter {
       o["constant"] = getTerm<mpz_class>(e->arg(e->arity() - 2)).to_string();
       o["byte_offset"] = getTerm<mpz_class>(e->arg(e->arity() - 1)).to_string();
     }
+    else if (isOpX<MEM_GEN>(e)) {
+      bad("mgen (sea.box.set) has no export schema node yet");
+    }
     else if (isOpX<MEM_FILL>(e)) {
       // seam-lean RangeExpr.mfill / MapExpr.mfill (m, dst, data): the
       // length is the data's (the Expr term's n, a numeral, is checked)
@@ -615,6 +619,11 @@ int main(int argc, char **argv) {
     fail("single block without arguments required");
   if (!isa<sea::HaltOp>(p.getBody().front().getTerminator()))
     fail("straight-line program must end in sea.halt");
+  // the mgen term of a sea.box.set has no schema node yet (docs/design/
+  // BoxSet.md, stage 4): refused, as is any MEM_GEN a term would hold
+  if (!p.getBody().getOps<sea::BoxSetOp>().empty())
+    fail("sea.box.set (the SeaM term mgen) has no export schema node yet "
+         "(docs/design/BoxSet.md, stage 4)");
   // as sea-vc refuses it: OpSem encodes placed programs only
   if (sea::isAbstract(p)) {
     sea::diag::error("vc.abstract-program",

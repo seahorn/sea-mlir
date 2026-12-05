@@ -173,6 +173,11 @@ terms do; its premises are those `decideIn` names.
 (`N * c < 2^w`), so the term is the whole data. `rangeFill_append` (a fill
 split in two) is not used by a rule.
 
+**Pointer companion.** `--ptr-companion` steps through a kept mfill as
+through a memset: the fill writes integers only, so the companion is kept,
+and a cell the fill overwrote fails the guard
+(`test/VC/box-set/ptr-companion-mem-fill.mlir`).
+
 ### The fallback: the store expansion
 
 A read whose offset from d is not decided falls back to the store

@@ -444,7 +444,7 @@ Expr SeaOpSem::accessPremise(const RewriteTrail &trail,
   // term's original ranges (the lhs, before the rewrite), whatever access
   // the rewriting happened under; the obligation is the equality of the two
   // memories (firingObligation)
-  if (isMemOpTerm(f.lhs)) {
+  if (isMemOpTerm(f.lhs) || isGenTerm(f.lhs)) {
     ExprVector conj;
     layoutConjuncts(conj);
     llvm::SmallVector<std::pair<Expr, Expr>, 2> ranges;
@@ -1500,10 +1500,10 @@ void SeaOpSem::execFillTerm(MemFillOp op, OpSemContext &ctx) {
 /// max(w, 64) bits and is the body's i64 index (zero-extended; w > 64:
 /// truncated, exact below n). utils/derive-box-set.py derives it.
 LogicalResult SeaOpSem::execBoxSet(BoxSetOp op, OpSemContext &ctx) {
-  if (!lambdaMode) {
+  if (!lambdaMode && !seamMode) {
     diag::error("vc.box-set",
-                "sea.box.set reaches the VC only under --mem=lambda; the "
-                "lowering expands a constant count into stores "
+                "sea.box.set reaches the VC only under --mem=lambda or "
+                "--seam; the lowering expands a constant count into stores "
                 "(sea-expand-box-set, sea-vc --lower)",
                 op.getLoc());
     return failure();
@@ -1550,6 +1550,8 @@ LogicalResult SeaOpSem::execBoxSet(BoxSetOp op, OpSemContext &ctx) {
     }
     return term(op.getYielded());
   };
+  if (!lambdaMode)
+    return execGenTerm(op, mem, d, n, bodyAt, ctx);
   const unsigned m = std::max(w, 64u);
   Expr res = mkLambda(curIndexSort(op, ef), [&](Expr i) {
     Expr k = mk<BSUB>(i, d);
@@ -1569,6 +1571,53 @@ LogicalResult SeaOpSem::execBoxSet(BoxSetOp op, OpSemContext &ctx) {
   });
   if (!ok)
     return failure();
+  ctx.write(mkSymbReg(op.getResult()), res);
+  return success();
+}
+
+/// With SeaM, a sea.box.set is one term, mgen(M, d, n, a, tv, body)
+/// (MemOps.hh; docs/design/BoxSet.md, "SeaM"): the body encoded once over
+/// tv, a 64-bit constant of the op's own (`mgen.t.<result>`), free in the
+/// body only. sea-expand-box-set (keep-seam) keeps the sets of a shadow
+/// memory with an address index and of an exact data memory with an index
+/// of at least 64 bits; a data memory's run is a range access of n units
+/// from d (A-INB, as a memset's; stride 1: the verifier). The rules decide
+/// a read over it (SeaMRules.hh rowGen); the boundary translates what is
+/// left by its read equation.
+LogicalResult SeaOpSem::execGenTerm(BoxSetOp op, Expr mem, Expr d, Expr n,
+                                    const std::function<Expr(Expr)> &bodyAt,
+                                    OpSemContext &ctx) {
+  MemType mt = op.getMem().getType();
+  const unsigned w = mt.getIndexWidth(), a = op.getStrideLog2();
+  Expr tv = bind::mkConst(
+      mkTerm<std::string>("mgen.t." + names.name(op.getResult()).str(), ef),
+      bv::bvsort(64, ef));
+  Expr body = bodyAt(tv);
+  if (!body)
+    return failure();
+  seamRw->noteMemOps();
+  trailAccess("addr", 0);
+  Expr dst = seamRw->rewrite(d);
+  Expr cnt = seamRw->rewrite(n);
+  if (!shadowAccess(mem, op.getMem())) {
+    if (mt.isKeyed() || a != 0 || w < 64) {
+      diag::error("vc.box-set",
+                  "sea.box.set of a data memory reaches the SeaM encoding "
+                  "only for the exact layout, stride 1, an index of at least "
+                  "64 bits (sea-expand-box-set keep-seam expands or refuses "
+                  "the others)",
+                  op.getLoc());
+      return failure();
+    }
+    accessRange(mem, dst, w == 64 ? cnt : bv::zext(cnt, w), /*write=*/true,
+                ctx);
+  } else {
+    ++seamRw->stats().rules["shadow.access"];
+  }
+  Expr res = op::array::memGen(mem, dst, cnt, a, tv, body);
+  // the term's own rules (mem.gen-const)
+  trailAccess("range", 1);
+  res = seamRw->rewrite(res);
   ctx.write(mkSymbReg(op.getResult()), res);
   return success();
 }
@@ -1785,7 +1834,9 @@ Expr SeaOpSem::companionOf(Value mem, OpSemContext &ctx) {
       break;
     }
     Operation *def = v.getDefiningOp();
-    if (def && isa<StoreOp, MemSetOp, MemHavocOp, MemMoveOp>(def)) {
+    if (def &&
+        isa<StoreOp, MemSetOp, MemHavocOp, MemMoveOp, BoxSetOp, MemFillOp>(
+            def)) {
       chain.push_back(def);
       v = def->getOperand(0);
       continue;
@@ -1817,8 +1868,10 @@ Expr SeaOpSem::companionOf(Value mem, OpSemContext &ctx) {
         ++numCompanionCopies;
       }
     }
-    // memset / memhavoc / an integer store: the companion is kept (a stale
-    // cell fails the guard)
+    // memset / memhavoc / box.set / mem.fill / an integer store: the
+    // companion is kept (a stale cell fails the guard; box.set and mem.fill
+    // write integers only, so their stride and a symbolic count need no
+    // range here)
     companions[op->getResult(0)] = c;
   }
   return c;

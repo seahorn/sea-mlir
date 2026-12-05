@@ -150,6 +150,11 @@ decimal.
 | `index` | one arg (the base); `indices` `[{stride, value}]`, `constant`, `byte_offset`, `flag` (`plain`, `nusw`, `nuw`) |
 | `offset` | no arg; `indices`, `constant`, `byte_offset` |
 
+A program with `sea.box.set` is refused (`sea.box.set (the SeaM term mgen)
+has no export schema node yet`): mgen, its SeaM term
+(docs/design/BoxSet.md, "SeaM"), carries a body over a bound index and
+waits for its schema node and seam-lean counterpart (stage 4).
+
 ### Firings
 
 With `--firings` (a lane with rules), the tool records the rewriter's trail

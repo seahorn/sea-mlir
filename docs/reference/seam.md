@@ -50,6 +50,10 @@ global initializer: a read at a known offset from its start is the
 initializer's byte, or the memory before it; any other read sees the
 initializer's bytes as stores
 ([Constant data in memory](../design/MemFill.md#seam-the-mfill-term)).
+A `sea.box.set`, a run of cells written with a
+function of the index, is one term too: a read in the run is one instance
+of the function, a read outside it the memory before it, anything else
+one `ite` ([sea.box.set](../design/BoxSet.md#seam-the-mgen-term)).
 
 ## How it decides
 

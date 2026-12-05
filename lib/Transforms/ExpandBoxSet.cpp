@@ -31,6 +31,15 @@
 // encoding takes the definition directly, for any count. Without it a set
 // of a non-constant count is an error, vc.box-set-symbolic (no bounded
 // expansion with an assume).
+// Option keep-seam (sea-vc --seam; docs/design/BoxSet.md, "SeaM"): the sets
+// the SeaM term mgen encodes stay: those of a shadow memory with an
+// address index (a pointer-indexed one gets pair keys, stage 3), and of a
+// data memory of the exact layout with an index of at least 64 bits (its
+// run is one A-INB range of n units: a w-bit length holds every count only
+// at w >= 64). `symbolic` keeps them when the count is not a constant
+// (constants are expanded as without the option), `all` keeps every one.
+// Any other set is expanded or refused as without the option, the refusal
+// naming why mgen does not take it.
 // A constant count above max-cells (default 2^16, memset's VC expansion
 // limit, kVCMaxExpandedCells) is an error too, vc.box-set-large; above
 // kVCWarnExpandedCells (1024) cells the expansion warns,
@@ -38,7 +47,8 @@
 //
 // Contract.
 //   Accepts: any program.
-//   Produces: no sea.box.set, or with keep the input unchanged (checked:
+//   Produces: no sea.box.set, or with keep the input unchanged, or with
+//     keep-seam only sets mgen takes (checked:
 //     sea-expand-box-set.postcondition).
 //
 //===----------------------------------------------------------------------===//
@@ -46,6 +56,7 @@
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
+#include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
@@ -67,6 +78,12 @@ public:
   ExpandBoxSetPass() = default;
   ExpandBoxSetPass(const ExpandBoxSetPass &other) : PassWrapper(other) {}
   explicit ExpandBoxSetPass(bool k) { keep = k; }
+  explicit ExpandBoxSetPass(BoxSetKeep k) {
+    keep = k == BoxSetKeep::All;
+    keepSeam = k == BoxSetKeep::SeamSymbolic ? "symbolic"
+               : k == BoxSetKeep::SeamAll    ? "all"
+                                             : "off";
+  }
 
   StringRef getArgument() const final { return "sea-expand-box-set"; }
   StringRef getDescription() const final {
@@ -81,6 +98,12 @@ public:
       llvm::cl::desc("Keep every sea.box.set (sea-vc --mem=lambda encodes "
                      "them); else a non-constant count is an error"),
       llvm::cl::init(false)};
+  Option<std::string> keepSeam{
+      *this, "keep-seam",
+      llvm::cl::desc("off | symbolic | all: keep the sets SeaM encodes as "
+                     "mgen terms (sea-vc --seam): those of a non-constant "
+                     "count, or every one"),
+      llvm::cl::init("off")};
   Option<uint64_t> maxCells{
       *this, "max-cells",
       llvm::cl::desc("The most cells a constant count may expand into "
@@ -94,14 +117,53 @@ void ExpandBoxSetPass::runOnOperation() {
   program.walk([&](BoxSetOp op) { sets.push_back(op); });
   if (sets.empty() || keep)
     return markAllAnalysesPreserved();
+  if (keepSeam != "off" && keepSeam != "symbolic" && keepSeam != "all") {
+    diag::error("box-set.option",
+                "sea-expand-box-set: keep-seam must be off, symbolic or all, "
+                "not '" +
+                    keepSeam + "'");
+    return signalPassFailure();
+  }
+  const bool seam = keepSeam != "off";
+  std::optional<MemoryRoles> roles;
+  if (seam)
+    roles.emplace(program);
+  // why SeaM's mgen does not take a set (empty: it does)
+  auto notGen = [&](BoxSetOp op) -> std::string {
+    MemType mt = op.getMem().getType();
+    if (roles->isShadow(op.getMem()))
+      return isa<PtrType>(mt.getIndex())
+                 ? "a pointer-indexed shadow memory (pair keys: not yet)"
+                 : "";
+    if (roles->roleOf(op.getMem()) != MemoryRoles::Role::Data)
+      return "a memory of no single role";
+    if (mt.isKeyed())
+      return "a keyed memory that is not a shadow memory (start it at "
+             "`sea.mem.const ... shadow`)";
+    if (mt.getIndexWidth() < 64)
+      return "a data memory with an index of fewer than 64 bits";
+    return "";
+  };
   bool ok = true;
+  SmallVector<BoxSetOp> expand;
   for (BoxSetOp op : sets) {
+    const bool constant = matchPattern(op.getCount(), m_Constant());
+    if (seam && (keepSeam == "all" || !constant) && notGen(op).empty())
+      continue; // an mgen term
+    expand.push_back(op);
+  }
+  for (BoxSetOp op : expand) {
     APInt n;
     if (!matchPattern(op.getCount(), m_ConstantInt(&n))) {
       diag::error("vc.box-set-symbolic",
-                  "sea.box.set with a count that is not a constant: the "
-                  "array encoding expands constant counts only (use "
-                  "--mem=lambda)",
+                  seam ? "sea.box.set of " + notGen(op) +
+                             " with a count that is not a constant: SeaM's "
+                             "mgen does not encode it and the expansion "
+                             "needs a constant count (use --mem=lambda)"
+                       : std::string("sea.box.set with a count that is not "
+                                     "a constant: the array encoding expands "
+                                     "constant counts only (use --seam or "
+                                     "--mem=lambda)"),
                   op.getLoc());
       ok = false;
       continue;
@@ -148,6 +210,8 @@ void ExpandBoxSetPass::runOnOperation() {
   if (!ok)
     return signalPassFailure();
   WalkResult left = program.walk([&](BoxSetOp op) {
+    if (seam && notGen(op).empty())
+      return WalkResult::advance(); // kept for mgen
     (void)postconditionFailed("sea-expand-box-set", "a sea.box.set", op);
     return WalkResult::interrupt();
   });
@@ -164,6 +228,10 @@ std::unique_ptr<Pass> createExpandBoxSetPass() {
 }
 
 std::unique_ptr<Pass> createExpandBoxSetPass(bool keep) {
+  return std::make_unique<ExpandBoxSetPass>(keep);
+}
+
+std::unique_ptr<Pass> createExpandBoxSetPass(BoxSetKeep keep) {
   return std::make_unique<ExpandBoxSetPass>(keep);
 }
 

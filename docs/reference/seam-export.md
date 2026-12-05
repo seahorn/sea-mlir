@@ -145,6 +145,9 @@ are signed decimal.
 | `index` | the base; `indices` `[{stride, value}]`, `constant`, `byte_offset`, `flag` (`plain`, `nusw`, `nuw`) |
 | `offset` | `indices`, `constant`, `byte_offset` |
 
+A program with `sea.box.set` (SeaM's `mgen` term, docs/design/BoxSet.md) is
+refused: the term has no schema node yet (stage 4).
+
 ### Firings
 
 With `--firings`, each rule call that changed its term gives one record,

@@ -518,7 +518,8 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
     prog.addPass(createCSEPass());
   // sea.box.set of a constant count -> stores, after sccp (counts computed
   // from constants), before every pass that walks memory updates; with
-  // --mem=lambda the others stay, encoded directly (docs/design/BoxSet.md)
+  // --mem=lambda the others stay, encoded directly, with --seam those of
+  // the mgen term (docs/design/BoxSet.md)
   prog.addPass(createExpandBoxSetPass(c.keepBoxSet));
   prog.addPass(createScalarizeStructsPass());
 }
@@ -646,7 +647,7 @@ void buildVCLoweringPipeline(
     bool memhavocNullNoop, unsigned disable, const PlaceFiles &place,
     RangeFoldMode rangeFold, unsigned expandMemMove, bool ptrCompanion,
     unsigned boxAllExpand, bool widenPerClass, bool expandByteFills,
-    PtrMetaAddr ptrMetaAddr, PtrMetaRoot ptrMetaRoot, bool keepBoxSet) {
+    PtrMetaAddr ptrMetaAddr, PtrMetaRoot ptrMetaRoot, BoxSetKeep keepBoxSet) {
   VCLowerConfig c;
   c.keepBoxSet = keepBoxSet;
   c.abstract = abstract;
