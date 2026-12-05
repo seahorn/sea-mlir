@@ -511,8 +511,8 @@ result as a commit status on the SHA it tested:
 | context | gate | description |
 |---|---|---|
 | `sea-mlir/check-sea` | build, then `ninja check-sea` | `398/398 passed, 1 unsupported (1m30s)` |
-| `sea-mlir/bench-vcc` | `bench.py gate quick --suite public/vcc --par 4 --no-record` | jobs, failures, counter failures, wall time |
-| `sea-mlir/bench-perf` | CPU time of the vcc gate against the base commit | total change, jobs slower, base, runs |
+| `sea-mlir/bench-vcc` | `bench.py gate quick --par 4 --stagger 0.25 --no-record`: tiers smoke and quick of every connected suite (the name is historical: the gate covers every connected suite) | jobs, families per suite kind, failures, counter failures, wall time |
+| `sea-mlir/bench-perf` | CPU time per job of the bench gate against the base commit | total change, jobs slower, jobs over the per-job factor, base, runs |
 
 ```bash
 just bench-connect                       # once: the benchmark suites
@@ -529,24 +529,43 @@ just attest --only check-sea --build build-release
 - `--build DIR` reuses a build of this source tree; without
   `CMakeCache.txt` it configures one (Release) with the CMake arguments
   after `--`. The build is brought up to date first.
+- The bench gate runs every family of every connected suite
+  (`bench.py suites`) at tiers smoke and quick: the public families and
+  those of any other suite the machine connects (a local, private one).
+  Full and hard jobs are left to the refresh of the suites. With public
+  and a private suite of 9 families connected (1,120 jobs) the gate
+  takes about 12 minutes at `--par 4`; a bench-perf without a recorded
+  base run adds as much again, and check-sea about 4 minutes.
+- A posted description carries counts only: the families of `public`
+  and the families of the other suites (`private N fam`). The name of a
+  suite other than `public`, and its families and jobs, appear only in
+  attest's own output and records, which stay on the machine. With
+  `public` alone the description says `private: not connected`, and the
+  gate runs; without a `public` family attest refuses with exit code 2
+  before running any bench gate and posts nothing (`--only check-sea`
+  needs no suites).
 - bench-perf compares the CPU time per job of one run per side
   (`--perf-runs N`: N runs, medians) of the default configuration, which
-  uses z3, and fails when the total over the jobs both sides solve grows
-  by more than 10 % (`--perf-threshold`). z3 times vary little; after a
+  uses z3, over the jobs both sides solve. It fails when the total grows
+  by more than 10 % (`--perf-threshold`), or when one job grows by more
+  than a factor of 2 (`--perf-job-factor`) and by more than 2 s, so that
+  one job's blowup does not hide in the total of the whole set (both
+  limits are untuned guards). z3 times vary little; after a
   failure, rerun with `--perf-runs 3` before looking for a cause.
   Yices times vary with its random seed and need
   several seeds per job; they are not compared. The base is `--base`
-  (default: the merge base with `origin/main`). Each vcc gate run is
-  recorded per SHA in `$SEA_BENCH_HOME/attest/`; without a record for
-  the base, pass `--base-sea-vc` (a sea-vc built at the base) and the
-  base and HEAD runs alternate. A record entry whose results
-  directory is gone is dropped (`stale-record:` line) and counts as
-  never recorded.
-- Without the benchmark suites (`just bench-connect`, or
-  `SEA_BENCH_SUITES`), attest refuses with exit code 2 before running
-  any bench gate and posts nothing; `--only check-sea` needs no suites.
+  (default: the merge base with `origin/main`). Each bench gate run is
+  recorded per SHA in `$SEA_BENCH_HOME/attest/` with the families it
+  ran; a base run counts only if it ran every family of HEAD's run.
+  Without one, pass `--base-sea-vc` (a sea-vc built at the base): the
+  base and HEAD gates alternate (base first), which doubles the bench time. A
+  record entry whose results directory is gone is dropped
+  (`stale-record:` line) and counts as never recorded.
 - Without `--dry-run`, posting needs `gh` logged in with write access to
   the repository.
+- The local output of attest and of bench.py names private suites,
+  families and jobs. Do not paste it into PRs, issues or comments; only
+  the posted descriptions, which carry counts, are public.
 
 The ruleset of `main`, the default branch (`.github/rulesets/main.json`,
 applied with `gh api repos/seahorn/sea-mlir/rulesets --input .github/rulesets/main.json`)

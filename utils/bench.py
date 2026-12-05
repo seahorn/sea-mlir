@@ -136,6 +136,7 @@ SUITES (benchmark repos outside sea-mlir, docs/Benchmarks.md): suite roots = $SE
     Writes logs to $SEA_BENCH_HOME/results/<stamp>-gate-<tier>/ and appends the record to
     $SEA_BENCH_HOME/gates/<date>-<commit>.yaml. Output: `key: value` lines, `FAIL:` per failure, `gate: pass|fail`.
   gate / establish: --par 4 by default; --min-free-gb and --max-load tune when jobs start (`wait:` line);
+    --stagger S: seconds between two job starts (default 1; a floor of jobs x S on the wall time);
     --mem MB overrides the manifests' cap (16 GB).
   bench.py establish <SEL>... [--par N] [--sea-vc PATH] [--jobs REGEX] [--resume RESULTSDIR [--no-run]]
        [--record-counters KEY,... [--counters-only]]
@@ -1211,7 +1212,8 @@ def wait_for_machine(a):
                 )
                 warned = True
             time.sleep(15)
-        time.sleep(1)  # stagger starts
+        # stagger starts, so that the memory check sees the last job's growth
+        time.sleep(getattr(a, "stagger", 1.0))
 
 
 def run_suite(
@@ -1747,6 +1749,16 @@ def cmd_establish(a):
     print("verdicts: " + " ".join(f"{k}={v}" for k, v in sorted(counts.items())))
 
 
+def nonneg_float(text):
+    try:
+        v = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not v >= 0:
+        raise argparse.ArgumentTypeError(f"must be >= 0: {text!r}")
+    return v
+
+
 def main():
     if "--agent" in sys.argv:
         print(AGENT, end="")
@@ -1807,6 +1819,12 @@ def main():
         default=32,
         help="start a job only below this load average",
     )
+    g.add_argument(
+        "--stagger",
+        type=nonneg_float,
+        default=1.0,
+        help="seconds between two job starts (a floor of jobs x S on the wall time)",
+    )
     g.add_argument("--slow", type=float, default=2.0)
     g.add_argument("--jobs", help="regex over suite/family/job")
     g.add_argument(
@@ -1855,6 +1873,12 @@ def main():
         type=float,
         default=32,
         help="start a job only below this load average",
+    )
+    e.add_argument(
+        "--stagger",
+        type=nonneg_float,
+        default=1.0,
+        help="seconds between two job starts (a floor of jobs x S on the wall time)",
     )
     e.add_argument("--jobs", help="regex over suite/family/job")
     e.add_argument(
