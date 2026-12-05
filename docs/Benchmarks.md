@@ -242,6 +242,9 @@ in parallel.
 
 Gate and establish start jobs only when available memory and load average
 meet `--min-free-gb` and `--max-load`; otherwise they wait (`wait:` line).
+Two job starts are at least `--stagger` seconds apart (default 1), so
+that the memory check sees the last job's growth; for a gate of many
+small jobs this is a floor on the wall time (jobs x seconds).
 The free-memory threshold defaults to the smaller of 60 GB and one quarter
 of total memory; the maximum load average defaults to 32. Adjust these for the
 host, and use `--par` and `--mem` to control concurrency and per-job memory

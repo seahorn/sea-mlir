@@ -511,7 +511,7 @@ result as a commit status on the SHA it tested:
 | context | gate | description |
 |---|---|---|
 | `sea-mlir/check-sea` | build, then `ninja check-sea` | `398/398 passed, 1 unsupported (1m30s)` |
-| `sea-mlir/bench` | `bench.py gate quick --par 4 --no-record`: tiers smoke and quick of every connected suite | jobs, families per suite kind, failures, counter failures, wall time |
+| `sea-mlir/bench` | `bench.py gate quick --par 4 --stagger 0.25 --no-record`: tiers smoke and quick of every connected suite | jobs, families per suite kind, failures, counter failures, wall time |
 | `sea-mlir/bench-vcc` | the same result as `sea-mlir/bench` (the name the ruleset requires; below) | as `sea-mlir/bench` |
 | `sea-mlir/bench-perf` | CPU time per job of the bench gate against the base commit | total change, jobs slower, jobs over the per-job factor, base, runs |
 

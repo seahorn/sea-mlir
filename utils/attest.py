@@ -48,6 +48,9 @@ ALIASES = {"bench": ["bench-vcc"]}
 # The bench gate: every connected suite, tiers smoke and quick.
 BENCH_TIER = "quick"
 GATED_TIERS = ("smoke", "quick")
+# Seconds between two job starts of the bench gate (bench.py --stagger, default
+# 1 s: 1,100 jobs would spend 18 minutes in it). Untuned.
+BENCH_STAGGER = 0.25
 # The suite every machine can connect (bench/sources.yaml); every other suite
 # (a local, private one) is described by counts only.
 PUBLIC_SUITE = "public"
@@ -63,7 +66,7 @@ WHEN: after the last commit of a pull request is pushed; a new push needs a new 
 GATES (contexts):
   sea-mlir/check-sea   ninja -C BUILD, then ninja -C BUILD check-sea (LIT_OPTS default -j4 -s);
                        description: `N/M passed[, K unsupported]`.
-  sea-mlir/bench       bench.py gate quick --par 4 --no-record --sea-vc BUILD/bin/sea-vc: tiers smoke
+  sea-mlir/bench       bench.py gate quick --par 4 --stagger 0.25 --no-record --sea-vc BUILD/bin/sea-vc: tiers smoke
                        and quick of every connected suite (`just bench-connect`; `bench.py suites`
                        lists them), verdicts and counter bounds. Also posted as sea-mlir/bench-vcc
                        (same state and description) while the ruleset requires that name.
@@ -295,7 +298,8 @@ def census_families(census):
 
 def run_bench_gate(sea_vc, par):
     cmd = [sys.executable, os.path.join(REPO, "utils", "bench.py"), "gate", BENCH_TIER]
-    cmd += ["--par", str(par), "--no-record", "--sea-vc", sea_vc]
+    cmd += ["--par", str(par), "--stagger", str(BENCH_STAGGER)]
+    cmd += ["--no-record", "--sea-vc", sea_vc]
     print(f"run: {shlex.join(cmd)}", flush=True)
     p = run(cmd, capture_output=True)
     sys.stdout.write(p.stdout)
