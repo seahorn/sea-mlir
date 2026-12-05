@@ -68,7 +68,7 @@ spdx-fix:
 lint *args="--all-files":
     if command -v prek >/dev/null; then prek run {{args}}; else pre-commit run {{args}}; fi
 
-# run the local gates (check-sea, the vcc gate, vcc performance) on the clean HEAD and post them as GitHub commit statuses (utils/attest.py --agent; --dry-run prints them)
+# run the local gates (check-sea, bench-vcc: the bench gate of every connected suite, bench-perf) on the clean HEAD and post them as GitHub commit statuses (utils/attest.py --agent; --dry-run prints them)
 attest *args="":
     python3 utils/attest.py {{args}}
 

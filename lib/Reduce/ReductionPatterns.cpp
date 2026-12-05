@@ -52,7 +52,7 @@ static uint64_t freshSite(Operation *op) {
 }
 
 static bool isMemUpdate(Operation *op) {
-  return isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
+  return isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp,
              ResetModifiedOp>(op);
 }
 

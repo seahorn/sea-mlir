@@ -4,6 +4,7 @@
 add_mlir_library(SeaTransforms
   Canonicalize.cpp
   ExpandIntrinsics.cpp
+  ExpandBoxSet.cpp
   ExpandMemFill.cpp
   ExpandMemSet.cpp
   ExpandSmallMemMove.cpp

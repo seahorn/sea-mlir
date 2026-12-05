@@ -5,6 +5,7 @@
 
 #include "sea/Support/Diag.h"
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstdlib>
@@ -183,6 +184,37 @@ void plantZ3Error(Z3_context ctx) {
   Z3_inc_ref(ctx, a);
   (void)Z3_get_numeral_string(ctx, a);
   Z3_dec_ref(ctx, a);
+}
+
+std::optional<uint64_t> z3AigMaxMemory() {
+  QuietWarnings quiet;
+  Z3_string v = nullptr;
+  if (!Z3_global_param_get("tactic.qfbv.aig.max_memory", &v) || !v)
+    return std::nullopt;
+  uint64_t mb = 0;
+  if (llvm::StringRef(v).getAsInteger(10, mb))
+    return std::nullopt;
+  return mb;
+}
+
+void z3NoteTacticSatCheck(uint64_t peakMb) {
+  std::optional<uint64_t> limit = z3AigMaxMemory();
+  if (!limit || peakMb < *limit)
+    return;
+  sea::diag::warn(
+      "smt.aig-limit-exceeded",
+      llvm::Twine("z3's peak allocation in this process reached "
+                  "tactic.qfbv.aig.max_memory (") +
+          llvm::Twine(*limit) +
+          " MB; the peak is smt.z3-max-memory-mb): if z3 solved the query "
+          "with its QF_BV tactic, it may have skipped the steps after "
+          "bit-blasting (simplify, solve-eqs, aig), which it runs only while "
+          "the process has allocated less than the limit. The peak counts "
+          "earlier queries of this process and may have come after those "
+          "steps ran: check with --z3-param=verbose=10 (no `(aig` line after "
+          "`(bit-blast`: skipped). The low default is deliberate: look at "
+          "why the query grew; raise the limit for one job with "
+          "--z3-aig-max-memory=<MB>");
 }
 
 } // namespace sea

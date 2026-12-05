@@ -6,8 +6,10 @@
 #include "sea/Expr/Smt/EZ3.hh"
 #include "sea/Expr/Smt/LogicGuard.h"
 #include "sea/Expr/Smt/Solver.hh"
+#include "sea/Expr/Smt/Z3Error.h"
 #include "sea/Expr/Smt/Z3ModelImpl.hh"
 #include "sea/Support/Diag.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <optional>
@@ -25,6 +27,35 @@ class z3_solver_impl : public Solver {
   /// the logic guard of a solver made for a logic (LogicGuard.h)
   std::optional<LogicScan> m_guard;
   std::string m_guardKind;
+  /// z3's combined solver answers with its tactic until a push, a pop,
+  /// assumptions or an assertion after a check (z3's combined_solver.cpp);
+  /// then with its incremental solver
+  bool m_checked = false;
+  bool m_incremental = false;
+
+  /// After a check by the tactic: z3's peak allocation against the limit of
+  /// the QF_BV tactic's steps after bit-blasting (z3NoteTacticSatCheck);
+  /// a statistic `sat ...` (any: z3 drops a zero count, so `sat
+  /// conflicts` alone misses a check without conflicts): the tactic ended
+  /// in the SAT engine, as the QF_BV tactic does
+  void noteTacticCheck() {
+    // a memory-out is its own outcome; z3 is at its memory limit
+    if (m_solver->memout())
+      return;
+    z3::stats st = m_solver->stats();
+    std::optional<uint64_t> peak;
+    bool sat = false;
+    for (unsigned i = 0, e = st.size(); i < e; ++i) {
+      std::string k = st.key(i);
+      if (llvm::StringRef(k).starts_with("sat "))
+        sat = true;
+      else if (k == "max memory")
+        peak = st.is_uint(i) ? uint64_t(st.uint_value(i))
+                             : uint64_t(st.double_value(i));
+    }
+    if (sat && peak)
+      z3NoteTacticSatCheck(*peak);
+  }
 
   /// Whether \p e is inside the guarded logic (always, without a guard);
   /// else a diag::error of the guard's kind
@@ -75,12 +106,17 @@ public:
     if (!admitted(exp))
       return false;
     m_solver->assertExpr(exp);
+    if (m_checked)
+      m_incremental = true;
     return true;
   }
 
   /** Check for satisfiability */
   virtual SolverResult check() override {
     auto res = m_solver->solve();
+    if (!m_incremental)
+      noteTacticCheck();
+    m_checked = true;
     if (res) {
       m_last_result = SolverResult::SAT;
     } else if (!res) {
@@ -96,6 +132,7 @@ public:
     for (const expr::Expr &l : lits)
       if (!admitted(l))
         return m_last_result = SolverResult::UNKNOWN;
+    m_checked = m_incremental = true;
     auto res = m_solver->solveAssuming(lits);
     if (res) {
       m_last_result = SolverResult::SAT;
@@ -112,13 +149,22 @@ public:
   }
 
   /** Push a context */
-  virtual void push() override { m_solver->push(); }
+  virtual void push() override {
+    m_incremental = true;
+    m_solver->push();
+  }
 
   /** Pop a context */
-  virtual void pop() override { m_solver->pop(); }
+  virtual void pop() override {
+    m_incremental = true;
+    m_solver->pop();
+  }
 
-  /** Clear all assertions */
-  virtual void reset() override { m_solver->reset(); }
+  /** Clear all assertions (z3 makes the solver anew) */
+  virtual void reset() override {
+    m_checked = m_incremental = false;
+    m_solver->reset();
+  }
 
   /** Get a model */
   virtual model_ref get_model() override {
@@ -158,6 +204,14 @@ public:
         n += st.is_uint(i) ? uint64_t(st.uint_value(i))
                            : uint64_t(st.double_value(i));
     return n;
+  }
+
+  bool has_statistic_prefix(const std::string &prefix) override {
+    z3::stats st = m_solver->stats();
+    for (unsigned i = 0, e = st.size(); i < e; ++i)
+      if (llvm::StringRef(st.key(i)).starts_with(prefix))
+        return true;
+    return false;
   }
 
   std::optional<uint64_t> statistic(const std::string &key) override {

@@ -691,6 +691,17 @@ static cl::list<std::string>
                       "separated), set before any z3 solver is made"),
              cl::CommaSeparated, cl::value_desc("key=value"));
 
+static cl::opt<unsigned> z3AigMaxMemory(
+    "z3-aig-max-memory",
+    cl::desc("z3's global parameter tactic.qfbv.aig.max_memory: its QF_BV "
+             "tactic runs the steps after bit-blasting (simplify, solve-eqs, "
+             "aig) only while the process has allocated fewer than this many "
+             "MB (the whole process: earlier queries count). The low default "
+             "is deliberate: crossing it (warning smt.aig-limit-exceeded) "
+             "points at a query that grew; raise it per job. Not with "
+             "--z3-param=tactic.qfbv.aig.max_memory=. default: z3's (300)"),
+    cl::value_desc("MB"));
+
 static cl::opt<bool> sinkAssumes(
     "sink-assumes",
     cl::desc("Before the VC: replace every sea.assume by one assume of the "
@@ -1304,6 +1315,15 @@ static cl::opt<bool> seamShadowKeyIn(
              "own object's key compares offsets, not whole keys "
              "(shadow.key-in for a range, shadow.key-eq for a store; "
              "exact; docs/design/ShadowMemories.md). Default on; =0 for "
+             "comparison"),
+    cl::init(true));
+
+static cl::opt<bool> seamShadowKeyCopy(
+    "seam-shadow-key-copy",
+    cl::desc("With --seam: a read through a memmove between shadow "
+             "memories with pair keys reads the source at a pair key of "
+             "the source object (shadow.key-copy; exact; "
+             "docs/design/ShadowMemories.md). Default on; =0 for "
              "comparison"),
     cl::init(true));
 
@@ -2845,6 +2865,15 @@ INPUT FORM (checked; anything else is an error, never approximated):
   claim whose instances are each matched by an assumption instance (e.g.
   pairwise distinctness assumed and asserted) as explicit conjunctions:
   one arbitrary instance hides the match and was measured slower.
+  sea.box.set (cell p + stride*t := f(t) for t < n, a pure integer body;
+  docs/design/BoxSet.md) needs --lower: sea-expand-box-set turns a
+  constant count into one store per cell (arrays and --seam); a symbolic
+  count is error vc.box-set-symbolic, more than 2^16 cells
+  vc.box-set-large (memset's bound; above 1024 a warning). --mem=lambda keeps every set and encodes its
+  definition (any count); a set of a pair-key shadow memory is then error
+  shadow.box-set-pair. --check-inb checks a data memory's set as one
+  range (n == 0 or deref(p, n)); a symbolic count is then error
+  vc.box-set-symbolic (the job runs --seam) until the SeaM term.
 
 TYPICAL:
   sea-vc p.mlir                  # solve with z3, replay if sat
@@ -3167,7 +3196,10 @@ TYPICAL:
                                  #   --seam-shadow-index=0 off); a read at
                                  #   its own object's key compares
                                  #   offsets (shadow.key-in / key-eq;
-                                 #   --seam-shadow-key-in=0 off). All use
+                                 #   --seam-shadow-key-in=0 off), a read
+                                 #   through a memmove its source object's
+                                 #   key (shadow.key-copy;
+                                 #   --seam-shadow-key-copy=0 off). All use
                                  #   LAYOUT (the obj.k = <address>
                                  #   equations; not an assumption)
                                  #   The premises are assumed and reported
@@ -3589,6 +3621,18 @@ TYPICAL:
                                  #   UF, ...) is an error
                                  #   vc.z3-logic-mismatch (z3 would drop it:
                                  #   a wrong sat)
+  sea-vc p.mlir --z3-aig-max-memory=16000   # z3's QF_BV tactic runs
+                                 #   simplify, solve-eqs and aig after
+                                 #   bit-blasting only while the process
+                                 #   has allocated less than this many MB
+                                 #   (tactic.qfbv.aig.max_memory; z3's
+                                 #   default 300; earlier queries of the
+                                 #   process count). The low default is
+                                 #   deliberate: crossing it (warning
+                                 #   smt.aig-limit-exceeded) is a signal
+                                 #   to look at the encoding; raise it per
+                                 #   job. Not with --z3-param=
+                                 #   tactic.qfbv.aig.max_memory=
   sea-vc p.mlir --seam --ack-decider=false  # (default on) the difference decider in
                                  #   the Ackermann lowering: a pair whose
                                  #   indices are never equal by ranges of
@@ -3983,6 +4027,28 @@ OUTPUT (stdout, `key: value` lines):
                                   rewriting every load and store, and
                                   building the query; with --smt2 on stderr)
   solve-time: <seconds>           (the solver's check, not with --smt2)
+  smt.z3-max-memory-mb: <n> aig-max-memory=<m>
+                                  (z3: after the check of the verdict, z3's
+                                  peak allocation in this process (MB,
+                                  statistic `max memory`) and the limit of
+                                  its QF_BV tactic's steps after
+                                  bit-blasting (--z3-aig-max-memory). When
+                                  a check whose z3 tactic ran its SAT
+                                  engine (as the QF_BV tactic does) sees
+                                  the peak at or above the limit: warning
+                                  smt.aig-limit-exceeded, the steps may
+                                  have been skipped. A skip on a
+                                  non-incremental check always warns (not
+                                  noted: an incremental check that z3
+                                  hands back to its tactic when the
+                                  incremental solver gives up); a warning
+                                  can be a false alarm (the peak came
+                                  after the steps, or from an earlier
+                                  query: the guard reads the allocation
+                                  after bit-blasting, the peak bounds it).
+                                  Check: --z3-param=verbose=10 prints no
+                                  `(aig` line after `(bit-blast` when
+                                  skipped)
   vc.ro-arrays: uf=<n> kept-array=<n> reads=<n> | off-ackermann
                                   (--ro-arrays=uf only: arrays stated as
                                   functions, arrays kept (used other than
@@ -6025,6 +6091,28 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
+  if (z3AigMaxMemory.getNumOccurrences()) {
+    // z3 reads a name case-insensitively, `-` as `_`
+    if (llvm::any_of(z3Params, [](const std::string &kv) {
+          std::string k = StringRef(kv).split('=').first.lower();
+          llvm::replace(k, '-', '_');
+          return k == "tactic.qfbv.aig.max_memory";
+        })) {
+      sea::diag::error("smt.z3-param",
+                       "--z3-aig-max-memory and --z3-param="
+                       "tactic.qfbv.aig.max_memory set one parameter: give "
+                       "one");
+      return 1;
+    }
+    std::string perr;
+    if (!sea::z3SetGlobalParam("tactic.qfbv.aig.max_memory",
+                               std::to_string(z3AigMaxMemory), perr)) {
+      sea::diag::error("smt.z3-param", "z3 rejects --z3-aig-max-memory=" +
+                                           std::to_string(z3AigMaxMemory) +
+                                           ": " + perr);
+      return 1;
+    }
+  }
   if (agent) {
     sea::printAgentGuide(outs(), agentGuide, argv[0]);
     return 0;
@@ -6636,16 +6724,17 @@ int main(int argc, char **argv) {
   }
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
        !seamRowGroup || !seamShadowIndex || !seamCancelNeg ||
-       !seamShadowKeyIn || seamCheckInbPremise || !seamLayout || !seamArm ||
-       !seamPruneSize0 || seamWide || seamWideIteOpen || !seamLeafSplit ||
-       seamLeafSplitPartial || seamPullIndex ||
-       seamOffsetLeaves.getNumOccurrences() || seamResolveIteNodes ||
-       seamPullConcat || seamCongruence.getNumOccurrences() ||
+       !seamShadowKeyIn || !seamShadowKeyCopy || seamCheckInbPremise ||
+       !seamLayout || !seamArm || !seamPruneSize0 || seamWide ||
+       seamWideIteOpen || !seamLeafSplit || seamLeafSplitPartial ||
+       seamPullIndex || seamOffsetLeaves.getNumOccurrences() ||
+       seamResolveIteNodes || seamPullConcat ||
+       seamCongruence.getNumOccurrences() ||
        ptrCompanion != CompanionMode::Off || !seamStoreMap || !seamSimplify) &&
       !seam)
     return fail("--seam-premises, --seam-out-of-object, --seam-row-expand, "
                 "--seam-row-group, --seam-shadow-index, --seam-cancel-neg, "
-                "--seam-shadow-key-in, "
+                "--seam-shadow-key-in, --seam-shadow-key-copy, "
                 "--seam-check-inb-premise, --seam-layout, --seam-prune-size0, "
                 "--seam-wide, --seam-wide-ite-open, --seam-leaf-split, "
                 "--seam-leaf-split-partial, --seam-offset-leaves, "
@@ -6885,7 +6974,7 @@ int main(int argc, char **argv) {
     Operation *first = nullptr;
     program.walk([&](Operation *op) {
       if (isa<sea::StoreOp, sea::MemSetOp, sea::MemMoveOp, sea::MemHavocOp,
-              sea::MemFillOp, sea::ResetModifiedOp>(op) &&
+              sea::MemFillOp, sea::BoxSetOp, sea::ResetModifiedOp>(op) &&
           !op->hasAttr("inplace")) {
         ++notInplace;
         if (!first)
@@ -7034,6 +7123,7 @@ int main(int argc, char **argv) {
     jo.lower.boxAllExpand = boxAllExpandOpt;
     jo.lower.widenPerClass = widenMemoryPerClass;
     jo.lower.expandByteFills = !seam;
+    jo.lower.keepBoxSet = lambdaMem;
     // the pointer mode of the input (the parts are lowered programs)
     {
       bool intToPtr = false;
@@ -7208,7 +7298,7 @@ int main(int argc, char **argv) {
                         placeSlotsOpt, placeRedzoneOpt},
         rangeFoldOpt, expandMemMoveOpt, ptrCompanion != CompanionMode::Off,
         boxAllExpandOpt, widenMemoryPerClass, /*expandByteFills=*/!seam,
-        ptrMetaAddrOpt, ptrMetaRootOpt);
+        ptrMetaAddrOpt, ptrMetaRootOpt, /*keepBoxSet=*/lambdaMem);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))
@@ -7908,6 +7998,7 @@ int main(int argc, char **argv) {
     seamOpts.shadowIndex = seamShadowIndex;
     seamOpts.cancelNeg = seamCancelNeg;
     seamOpts.shadowKeyIn = seamShadowKeyIn;
+    seamOpts.shadowKeyCopy = seamShadowKeyCopy;
     seamOpts.checkInbPremise = seamCheckInbPremise;
     // own reads with their loads' execution conditions: also for the
     // stride rule's model check (AckermannModel::strideBroken)
@@ -10753,9 +10844,11 @@ int main(int argc, char **argv) {
           rd.engine = "tactic";
           return;
         }
-        rd.engine = s.statistic("conflicts")       ? "smt"
-                    : s.statistic("sat conflicts") ? "sat"
-                                                   : "incremental";
+        // any `sat ` statistic: z3 drops a zero count, so `sat conflicts`
+        // is missing on a check without conflicts
+        rd.engine = s.statistic("conflicts")         ? "smt"
+                    : s.has_statistic_prefix("sat ") ? "sat"
+                                                     : "incremental";
         if (rd.conflicts) {
           uint64_t now = *rd.conflicts;
           rd.conflicts = now >= incConflicts ? now - incConflicts : now;
@@ -10947,6 +11040,16 @@ int main(int argc, char **argv) {
         r.line("solver.z3-tactic").value(z3Tactic);
       if (backend == Backend::Z3 && !z3Logic.empty())
         r.line("solver.z3-logic").value(z3Logic);
+      // z3's peak allocation in this process (MB), and the limit of the
+      // QF_BV tactic's steps after bit-blasting (warning
+      // smt.aig-limit-exceeded, sea::z3NoteTacticSatCheck); not after a
+      // memory-out (z3 is at its limit, and the outcome says so)
+      if (backend == Backend::Z3 && solver->reason_unknown() != "memout")
+        if (std::optional<uint64_t> mb = solver->statistic("max memory")) {
+          auto &l = r.line("smt.z3-max-memory-mb").value(*mb);
+          if (std::optional<uint64_t> lim = sea::z3AigMaxMemory())
+            l.kv("aig-max-memory", *lim);
+        }
       if (backend == Backend::Yices) {
         if (!yicesLogic.empty())
           r.line("solver.yices-logic").value(yicesLogic);

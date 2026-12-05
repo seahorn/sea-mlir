@@ -99,6 +99,14 @@ rules in docs/agents/rules.md, "IR handles").
   packs a widened memory's fill bytes into words; `keep-bytes` (sea-vc
   --seam) keeps the fills of byte memories, SeaM's `mfill` term; otherwise
   the VC refuses a fill: `vc.mem-fill`; docs/design/MemFill.md),
+  `sea-expand-box-set` (`sea.box.set`, cell p + stride*t := f(t) for
+  t < min(n, 2^(w-a)), a pure integer body -> one store per cell, the
+  body cloned at each t, for a constant count of at most 2^16 cells
+  (memset's bound, `vc.box-set-large`); a symbolic count is an
+  error, `vc.box-set-symbolic`; `keep` (sea-vc --mem=lambda) keeps every
+  set, encoded as its definition; right after sea-lower-box-all and sccp
+  in the lowering; derivations `utils/derive-box-set.py`;
+  docs/design/BoxSet.md),
   `sea-expand-small-memmove` (constant length <= K -> all source loads,
   then the stores: exact; `sea-vc --expand-memmove=K`, off by default,
   for --seam reads whose mcopy range test stays open;
@@ -149,7 +157,7 @@ rules in docs/agents/rules.md, "IR handles").
   sea-place-static refuses an unmarked pointer-indexed shadow memory,
   `place.shadow-unlowered`; first in the lowering of abstract programs;
   SeaM rules `shadow.key-apart` / `shadow.key-index` / `shadow.key-in` /
-  `shadow.key-eq`),
+  `shadow.key-eq` / `shadow.key-copy`),
   `sea-lower-tracking` (tracking -> a shadow memory chain per tracked
   memory, keyed by sea.ptr.base, starting as sea.mem.const 0 shadow:
   read by object identity in the VC, never by a pointer premise),
@@ -328,7 +336,7 @@ rules in docs/agents/rules.md, "IR handles").
 
 ## Rules
 
-- Commits: Conventional Commits, header <= 72 (`.commitlintrc.yml`); `just lint` before committing; `just attest` posts check-sea and the vcc gates as commit statuses on a clean HEAD (docs/agents/gates.md).
+- Commits: Conventional Commits, header <= 72 (`.commitlintrc.yml`); `just lint` before committing; `just attest` posts `sea-mlir/check-sea` and `sea-mlir/bench-vcc` (the bench gate: smoke + quick of every connected suite; the name is historical) as commit statuses on a clean HEAD (docs/agents/gates.md).
 
 - Publish curated branches with `just publish <branch> --strict`; install the public-remote guard with `just install-hooks` (docs/agents/gates.md).
 

@@ -86,6 +86,9 @@ namespace sea {
 bool isMemConsumer(mlir::OpOperand &use);
 /// The first sea.loop in `root` (docs/design/PureLoops.md), or null.
 mlir::Operation *findLoopOp(mlir::Operation *root);
+/// Why `op` may not be in a sea.box.set body (empty: it may): a pure
+/// integer op, total, no effect, no nsw / nuw (docs/design/BoxSet.md).
+std::string boxSetBodyRefusal(mlir::Operation *op);
 } // namespace sea
 
 namespace sea {

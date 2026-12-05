@@ -104,6 +104,15 @@ public:
     (void)key;
     return std::nullopt;
   }
+
+  /// Whether the backend lists a statistic whose key starts with \p prefix
+  /// (z3: `sat ` for its SAT engine; z3 drops a zero count, so one key such
+  /// as `sat conflicts` can be missing when the engine ran); false for a
+  /// backend without statistics here (Yices, Bitwuzla)
+  virtual bool has_statistic_prefix(const std::string &prefix) {
+    (void)prefix;
+    return false;
+  }
 };
 } // namespace solver
 } // namespace sea

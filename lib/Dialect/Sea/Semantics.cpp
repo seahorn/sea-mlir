@@ -309,4 +309,10 @@ APInt boxTripCount(const APInt &lo, const APInt &step, const APInt &ub) {
   return (ub - lo - 1).udiv(step) + 1;
 }
 
+uint64_t boxSetCells(const APInt &n, unsigned a, unsigned w) {
+  uint64_t cap = w - a >= 64 ? ~uint64_t(0) : uint64_t(1) << (w - a);
+  uint64_t nn = n.getActiveBits() > 64 ? ~uint64_t(0) : n.getZExtValue();
+  return std::min(nn, cap);
+}
+
 } // namespace sea

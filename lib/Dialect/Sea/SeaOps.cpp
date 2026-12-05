@@ -1604,9 +1604,160 @@ LogicalResult BoxAllOp::verifyRegions() {
     return emitOpError("body needs one i64 argument per dimension");
   if (body.empty() || !isa<YieldOp>(body.back()))
     return emitOpError("body must end with sea.yield");
+  if (!getYielded().getType().isInteger(1))
+    return emitOpError("body must yield an i1");
   for (Operation &op : body)
     if (std::string why = boxBodyRefusal(&op, *this); !why.empty())
       return op.emitOpError("not allowed in a sea.box.all body: ") << why;
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// BoxSetOp (docs/design/BoxSet.md)
+//===----------------------------------------------------------------------===//
+
+// %m0[%p] (%t) = 0 to %n [stride s] { body } [inplace] [tracked]
+// [attributes {...}] : !mem
+ParseResult BoxSetOp::parse(OpAsmParser &parser, OperationState &result) {
+  Builder &b = parser.getBuilder();
+  OpAsmParser::UnresolvedOperand mem, addr, count;
+  OpAsmParser::Argument t;
+  int64_t lo;
+  SMLoc loAt;
+  if (parser.parseOperand(mem) || parser.parseLSquare() ||
+      parser.parseOperand(addr) || parser.parseRSquare() ||
+      parser.parseLParen() || parser.parseArgument(t) || parser.parseRParen() ||
+      parser.parseEqual() ||
+      (loAt = parser.getCurrentLocation(), parser.parseInteger(lo)))
+    return failure();
+  if (lo != 0)
+    return parser.emitError(loAt, "a sea.box.set index starts at 0");
+  if (parser.parseKeyword("to") || parser.parseOperand(count))
+    return failure();
+  if (succeeded(parser.parseOptionalKeyword("stride"))) {
+    int64_t s;
+    if (parser.parseInteger(s))
+      return failure();
+    result.addAttribute(getStrideAttrName(result.name), b.getI64IntegerAttr(s));
+  }
+  t.type = b.getI64Type();
+  Region *body = result.addRegion();
+  if (parser.parseRegion(*body, {t}))
+    return failure();
+  if (succeeded(parser.parseOptionalKeyword("inplace")))
+    result.addAttribute(getInplaceAttrName(result.name), b.getUnitAttr());
+  if (succeeded(parser.parseOptionalKeyword("tracked")))
+    result.addAttribute(getTrackedAttrName(result.name), b.getUnitAttr());
+  Type memTy;
+  if (parser.parseOptionalAttrDictWithKeyword(result.attributes) ||
+      parser.parseColonType(memTy))
+    return failure();
+  auto mt = dyn_cast<MemType>(memTy);
+  if (!mt)
+    return parser.emitError(parser.getCurrentLocation(),
+                            "sea.box.set needs a memory type");
+  if (parser.resolveOperand(mem, mt, result.operands) ||
+      parser.resolveOperand(addr, mt.getIndex(), result.operands) ||
+      parser.resolveOperand(count, b.getI64Type(), result.operands))
+    return failure();
+  result.addTypes(mt);
+  return success();
+}
+
+void BoxSetOp::print(OpAsmPrinter &p) {
+  p << " " << getMem() << "[" << getAddr() << "] (";
+  p.printOperand(getIndexArg());
+  p << ") = 0 to " << getCount();
+  if (getStride() != 1)
+    p << " stride " << getStride();
+  p << " ";
+  p.printRegion(getBody(), /*printEntryBlockArgs=*/false);
+  if (getInplace())
+    p << " inplace";
+  if (getTracked())
+    p << " tracked";
+  p.printOptionalAttrDictWithKeyword(
+      (*this)->getAttrs(),
+      {getStrideAttrName(), getInplaceAttrName(), getTrackedAttrName()});
+  p << " : " << getMem().getType();
+}
+
+// sea.yield %v [attr-dict] [: type], the type printed unless i1
+ParseResult YieldOp::parse(OpAsmParser &parser, OperationState &result) {
+  OpAsmParser::UnresolvedOperand v;
+  Type t = parser.getBuilder().getI1Type();
+  if (parser.parseOperand(v) ||
+      parser.parseOptionalAttrDict(result.attributes) ||
+      (succeeded(parser.parseOptionalColon()) && parser.parseType(t)) ||
+      parser.resolveOperand(v, t, result.operands))
+    return failure();
+  return success();
+}
+
+void YieldOp::print(OpAsmPrinter &p) {
+  p << " " << getValue();
+  p.printOptionalAttrDict((*this)->getAttrs());
+  if (!getValue().getType().isInteger(1))
+    p << " : " << getValue().getType();
+}
+
+Value BoxSetOp::getYielded() {
+  return cast<YieldOp>(getBodyBlock().getTerminator()).getValue();
+}
+
+namespace sea {
+std::string boxSetBodyRefusal(Operation *op) {
+  if (isa<YieldOp>(op))
+    return op == &op->getBlock()->back() ? "" : "a sea.yield before the end";
+  if (!isa<SeaDialect>(op->getDialect()))
+    return "an op of another dialect";
+  if (op->getNumRegions() || op->getNumSuccessors() ||
+      op->hasTrait<OpTrait::IsTerminator>())
+    return "control flow or a nested region";
+  if (!isMemoryEffectFree(op))
+    return "an op with effects (nondet, assume, assert, store, print)";
+  if (op->getNumResults() != 1)
+    return "an op without one result";
+  auto isInt = llvm::IsaPred<IntegerType>;
+  if (!llvm::all_of(op->getOperandTypes(), isInt) ||
+      !llvm::all_of(op->getResultTypes(), isInt))
+    return "a non-integer operand or result (a load, a pointer, address, "
+           "key or struct op)";
+  if (op->hasAttr("nsw") || op->hasAttr("nuw"))
+    return "a no-wrap promise (nsw / nuw)";
+  return "";
+}
+} // namespace sea
+
+LogicalResult BoxSetOp::verifyRegions() {
+  MemType mt = getMem().getType();
+  if (mt.isWordLayout())
+    return emitOpError("needs a memory of the exact or keyed layout, not a "
+                       "word layout (box-set.layout)");
+  if (isa<KeyType>(getAddr().getType()))
+    return emitOpError("on a pair-keyed shadow memory is not supported yet "
+                       "(box-set.key-index)");
+  uint64_t s = getStride();
+  if (!llvm::isPowerOf2_64(s))
+    return emitOpError("stride must be a power of two, got ")
+           << s << " (box-set.stride)";
+  if (llvm::Log2_64(s) > mt.getIndexWidth())
+    return emitOpError("stride ") << s << " exceeds 2^" << mt.getIndexWidth()
+                                  << ", the index space (box-set.stride)";
+  Block &body = getBodyBlock();
+  if (body.getNumArguments() != 1 ||
+      !body.getArgument(0).getType().isInteger(64))
+    return emitOpError("body needs one i64 argument");
+  if (body.empty() || !isa<YieldOp>(body.back()))
+    return emitOpError("body must end with sea.yield");
+  if (getYielded().getType() != mt.getCell())
+    return emitOpError("body must yield the memory's cell type ")
+           << mt.getCell() << ", got " << getYielded().getType()
+           << " (box-set.value-type)";
+  for (Operation &op : body)
+    if (std::string why = boxSetBodyRefusal(&op); !why.empty())
+      return op.emitOpError("not allowed in a sea.box.set body: ")
+             << why << " (box-set.body)";
   return success();
 }
 
@@ -1691,6 +1842,8 @@ static LogicalResult verifySummaryRegion(LoopOp loop, Region &r,
                                "argument types");
   if (b.empty() || !isa<YieldOp>(b.back()))
     return loop.emitOpError() << what << " region must end with sea.yield";
+  if (!cast<YieldOp>(b.back()).getValue().getType().isInteger(1))
+    return loop.emitOpError() << what << " region must yield an i1";
   for (Operation &op : b)
     if (std::string why = summaryOpRefusal(&op); !why.empty())
       return op.emitOpError("not allowed in a sea.loop summary (")

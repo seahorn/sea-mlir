@@ -158,6 +158,18 @@ void LowerShadowPass::runOnOperation() {
       ok = false;
     }
   });
+  // a sea.box.set of a pair-key memory: its keys (obj, off + s * t) are
+  // not lowered yet (docs/design/BoxSet.md, stage 3); a constant count is
+  // expanded into stores before this pass (sea-expand-box-set)
+  for (const PairFormAccess &a : accesses)
+    if (isa<BoxSetOp>(a.op)) {
+      diag::error("shadow.box-set-pair",
+                  "sea.box.set of a pointer-indexed shadow memory with pair "
+                  "keys is not supported yet (a constant count is expanded "
+                  "into stores; this one stays, e.g. under --mem=lambda)",
+                  a.op->getLoc());
+      ok = false;
+    }
   for (const PairFormAccess &a : accesses)
     if (mayComeFromInt(a.addr)) {
       diag::error("shadow.key-from-int",

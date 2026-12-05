@@ -27,6 +27,7 @@
 
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
+#include "sea/Support/UnionFind.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -61,7 +62,7 @@ public:
 private:
   mlir::Value find(mlir::Value v) const;
   void unite(mlir::Value a, mlir::Value b);
-  mutable llvm::DenseMap<mlir::Value, mlir::Value> parent;
+  UnionFind<mlir::Value> classes;
   struct Roots {
     mlir::Value shadow, data;
   };
@@ -76,6 +77,8 @@ private:
 ///   shadow.memmove-mixed  a memmove between a shadow and a data memory
 ///   shadow.pointer-cell   a pointer- or address-valued load, store or
 ///                         strong print.mem of a shadow memory
+///   box-set.stride-layout a sea.box.set with a stride above 1 on a data
+///                         memory of the exact layout (docs/design/BoxSet.md)
 /// Failure if any was reported. Run by sea-verify-shadow (first in the VC
 /// lowering, after sea-lower-seaimp) and by the interpreter before a run.
 mlir::LogicalResult verifyShadowMemories(mlir::Operation *program);

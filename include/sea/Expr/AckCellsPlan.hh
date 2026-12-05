@@ -275,11 +275,17 @@ inline CellsPlan planCells(
     // the known reads' bases; union-find over the bases read together
     std::vector<std::vector<unsigned>> bases(rs.size());
     std::unordered_map<unsigned, unsigned> parent;
-    std::function<unsigned(unsigned)> find = [&](unsigned x) {
-      unsigned p = parent.at(x);
-      if (p == x)
-        return x;
-      return parent[x] = find(p);
+    // iterative, with path compression (no recursion along a long chain)
+    auto find = [&](unsigned x) {
+      unsigned root = x;
+      while (parent.at(root) != root)
+        root = parent.at(root);
+      while (x != root) {
+        unsigned next = parent.at(x);
+        parent[x] = root;
+        x = next;
+      }
+      return root;
     };
     uint64_t unknown = 0;
     for (size_t k = 0; k < rs.size(); ++k) {

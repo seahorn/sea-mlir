@@ -881,8 +881,16 @@ private:
   /// stopped the run and the status says why (Error or StepLimit).
   LogicalResult execBoxAll(BoxAllOp box, std::string &error, Operation *&at,
                            RunStatus &status);
-  /// One op of a sea.box.all body (the ops its verifier admits).
+  /// One op of a sea.box.all or sea.box.set body (the ops their verifiers
+  /// admit).
   LogicalResult execBodyOp(Operation &op, std::string &error);
+  /// Executes a sea.box.set (docs/design/BoxSet.md): the body once per
+  /// written cell, t = 0 .. min(n, 2^(w-a)) - 1, cell addr + stride * t.
+  /// A data memory checks the whole extent first, as memset (null, bounds,
+  /// liveness; nothing when no cell is written); a shadow memory checks
+  /// nothing. On failure as execBoxAll.
+  LogicalResult execBoxSet(BoxSetOp op, std::string &error, Operation *&at,
+                           RunStatus &status);
 
   /// The key of cell `k` of a range starting at index value `idx`, checked
   /// against its object for abstract memories.
@@ -2310,8 +2318,8 @@ LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
                    "sea-wrap-flags to assume or assert it)",
                op.getLoc());
   if (!v || op.getNumResults() != 1) {
-    error = "unsupported op '" + op.getName().getStringRef().str() +
-            "' in a sea.box.all body";
+    error = "unsupported op '" + op.getName().getStringRef().str() + "' in a " +
+            op.getParentOp()->getName().getStringRef().str() + " body";
     return failure();
   }
   define(op.getResult(0), *v);
@@ -2387,6 +2395,88 @@ LogicalResult Interpreter::execBoxAll(BoxAllOp box, std::string &error,
   }
   define(box.getResult(), APInt(1, all ? 1 : 0));
   setPoison(box.getResult(), marks);
+  return success();
+}
+
+LogicalResult Interpreter::execBoxSet(BoxSetOp op, std::string &error,
+                                      Operation *&at, RunStatus &status) {
+  memOp = op;
+  shadowOutsideOp = nullptr; // one count per executed op
+  if (!op.getInplace()) {
+    error = "memory update without inplace; the interpreter executes memory "
+            "in place only";
+    return failure();
+  }
+  Value mem = op.getMem();
+  Buffer &old = *mems.lookup(mem);
+  MemType mt = op.getMem().getType();
+  const unsigned a = op.getStrideLog2(), w = mt.getIndexWidth();
+  // the cells written: the clamp min(n, 2^(w-a)) (docs/design/BoxSet.md)
+  const uint64_t cells = boxSetCells(env.lookup(op.getCount()), a, w);
+  if (cells)
+    checkPromise(*op, op.getAddr());
+  bool skip = false;
+  // a data memory: the whole extent first, as memset (no cell written when
+  // it is not in its object); a shadow memory is no program access
+  if (cells && !old.shadow) {
+    // first cell to the end of the last: stride * (cells - 1) + a cell
+    APInt extent = APInt(128, cells - 1).shl(a) + APInt(128, old.units);
+    if (failed(checkRange(op.getAddr(), extent, old.units, error))) {
+      if (!deferViolation(*op, error))
+        return failure();
+      skip = true;
+    }
+  }
+  if (!skip && cells > options.maxMemOpCells) {
+    error = "box.set of " + std::to_string(cells) +
+            " cells exceeds the interpreter limit";
+    return failure();
+  }
+  if (!skip && cells > 1 && a + llvm::Log2_64_Ceil(cells) > 63) {
+    error = "box.set: offsets beyond 2^63 are not supported by the "
+            "interpreter";
+    return failure();
+  }
+  FailureOr<Buffer *> b = consume(mem, op.getResult(), error);
+  if (failed(b))
+    return failure();
+  Buffer &buf = **b;
+  if (skip || !cells)
+    return success(); // the new version is the old contents
+  if (op.getTracked()) {
+    if (!buf.abstract) {
+      error = "modification tracking on placed memory is not supported yet";
+      return failure();
+    }
+    buf.modified.insert(ptrs.lookup(op.getAddr()).obj);
+  }
+  Block &body = op.getBodyBlock();
+  Value yielded = op.getYielded();
+  for (uint64_t t = 0; t < cells; ++t) {
+    // one step per cell, so a body without ops still reaches the limit
+    if (++result.steps > options.maxSteps) {
+      status = RunStatus::StepLimit;
+      return failure();
+    }
+    define(op.getIndexArg(), APInt(64, t));
+    for (Operation &bop : body.without_terminator()) {
+      if (++result.steps > options.maxSteps) {
+        at = &bop;
+        status = RunStatus::StepLimit;
+        return failure();
+      }
+      if (failed(execBodyOp(bop, error))) {
+        at = &bop;
+        return failure();
+      }
+    }
+    FailureOr<APInt> k = cellKey(buf, op.getAddr(), t << a, error);
+    if (failed(k))
+      return failure();
+    // an integer cell: a pointer piece there is gone, as under memset
+    write(buf, *k,
+          CellValue{env.lookup(yielded), std::nullopt, 0, poisonOf(yielded)});
+  }
   return success();
 }
 
@@ -2515,6 +2605,13 @@ RunResult Interpreter::run() {
         Operation *at = &op;
         RunStatus status = RunStatus::Error;
         if (failed(execBoxAll(box, error, at, status)))
+          return finish(status, at, error);
+        continue;
+      }
+      if (auto set = dyn_cast<BoxSetOp>(op)) {
+        Operation *at = &op;
+        RunStatus status = RunStatus::Error;
+        if (failed(execBoxSet(set, error, at, status)))
           return finish(status, at, error);
         continue;
       }

@@ -187,6 +187,19 @@ std::unique_ptr<mlir::Pass> createExpandMemSetPass();
 /// (MemType::isByteCells) are kept, SeaM encodes them as terms.
 std::unique_ptr<mlir::Pass> createExpandMemFillPass();
 std::unique_ptr<mlir::Pass> createExpandMemFillPass(bool keepBytes);
+/// The VC's expansion of a memory operation into stores: refused above
+/// kVCMaxExpandedCells cells (vc.mem-op-too-long, vc.box-set-large), a
+/// warning above kVCWarnExpandedCells (vc.mem-op-expanded-large,
+/// vc.box-set-expanded-large). Shared by memset/memhavoc (OpSem) and
+/// sea-expand-box-set.
+inline constexpr uint64_t kVCMaxExpandedCells = uint64_t(1) << 16;
+inline constexpr uint64_t kVCWarnExpandedCells = 1024;
+/// sea-expand-box-set: each sea.box.set of a constant count -> one store
+/// per written cell, the body cloned at each index (docs/design/BoxSet.md).
+/// A non-constant count is an error (vc.box-set-symbolic). \p keep
+/// (option keep; sea-vc --mem=lambda): every sea.box.set stays.
+std::unique_ptr<mlir::Pass> createExpandBoxSetPass();
+std::unique_ptr<mlir::Pass> createExpandBoxSetPass(bool keep);
 /// On the sea.program after sea-expand-mem-fill, when it has a fill: its
 /// counters (a dictionary of i64 attributes, the keys of
 /// `vc.expand-mem-fill`).
@@ -530,7 +543,7 @@ void buildVCLoweringPipeline(
     unsigned expandMemMove = 0, bool ptrCompanion = false,
     unsigned boxAllExpand = kBoxAllExpandDefault, bool widenPerClass = true,
     bool expandByteFills = true, PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off,
-    PtrMetaRoot ptrMetaRoot = PtrMetaRoot::Zero);
+    PtrMetaRoot ptrMetaRoot = PtrMetaRoot::Zero, bool keepBoxSet = false);
 
 /// The options of the VC lowering (buildVCLoweringPipeline's parameters,
 /// documented there), for its stages one by one.
@@ -554,6 +567,8 @@ struct VCLowerConfig {
   unsigned boxAllExpand = kBoxAllExpandDefault;
   bool widenPerClass = true;
   bool expandByteFills = true;
+  /// keep every sea.box.set (--mem=lambda encodes them directly)
+  bool keepBoxSet = false;
   PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off;
   PtrMetaRoot ptrMetaRoot = PtrMetaRoot::Zero;
 };

@@ -599,6 +599,9 @@ private:
   z3::context &ctx;
   z3::solver solver;
   ExprFactory &efac;
+  /// the last check ended in a memory-out: read when it returns, as a
+  /// later API call (Z3_solver_get_statistics) resets the error code
+  bool m_memout = false;
 
 public:
   typedef ZSolver<Z> this_type;
@@ -713,18 +716,22 @@ public:
     // a memory-out is read below, as unknown
     Z3ExpectErrors expect;
     boost::tribool res = z3l_to_tribool(Z3_solver_check(ctx, solver));
+    m_memout = Z3_get_error_code(ctx) == Z3_MEMOUT_FAIL;
     checkCheckError();
     return res;
   }
 
   z3::stats stats() { return solver.statistics(); }
 
+  /// Whether the last check ended in a memory-out
+  bool memout() const { return m_memout; }
+
   /// z3's reason for the last unknown ("timeout", "canceled",
   /// "max. memory exceeded", ...)
   std::string reasonUnknown() {
     // a memory-out (z3's memory_max_size, or a failed allocation under
     // RLIMIT_AS) is an error of the check, not always a reason
-    if (Z3_get_error_code(ctx) == Z3_MEMOUT_FAIL)
+    if (m_memout)
       return "max. memory exceeded";
     Z3_string r = Z3_solver_get_reason_unknown(ctx, solver);
     return r ? std::string(r) : std::string();
@@ -743,6 +750,7 @@ public:
     Z3ExpectErrors expect;
     boost::tribool res = z3l_to_tribool(
         Z3_solver_check_assumptions(ctx, solver, raw_av.size(), &raw_av[0]));
+    m_memout = Z3_get_error_code(ctx) == Z3_MEMOUT_FAIL;
     checkCheckError();
     return res;
   }

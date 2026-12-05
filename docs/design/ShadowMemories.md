@@ -1,7 +1,8 @@
 # Shadow memories for application metadata
 
-Status: rev 5. Stage 3 (parity with address keys, section 3.6) is
-implemented. Stage 1 (the contract) and stage 2 (pair keys, the rule
+Status: rev 6. Stage 3 (parity with address keys, section 3.6) is
+implemented, with w-bit in-tests and copy source keys (rev 6, section
+9.4). Stage 1 (the contract) and stage 2 (pair keys, the rule
 `shadow.key-apart`, the per-base chain index) are implemented; the
 decisions of section 7 are taken. Release measurements of the
 implementation are in section 9; the interim premise A-SHADOW-ROOM of
@@ -255,6 +256,47 @@ firings):
   concat(B, x) = concat(B, y) becomes x = y (`shadow.key-eq`), on the
   unextended w-bit offsets when both sides are zero extensions of w bits
   or numerals below 2^w. `--seam-shadow-key-in=0` turns both off.
+- w-bit in-tests. The w + 2-bit form is exact but costs the solver when
+  the two offsets share a symbolic summand, the usual case of a run and a
+  read at a row offset A + c: z3 cancels A in the w-bit difference
+  (A + b) - (A + c), not in zext(A + b) - zext(A + c), so every (read,
+  range) pair bit-blasts a w + 2-bit subtractor of uncancelled sums.
+  `shadow.key-in` uses the w-bit form when n <= 2^k for some k < w (n's
+  range): with x, y the low w bits of the offsets X, Y, hx, hy their bit
+  w, D = x - y and borrow = (x[w-1:k] = 0 and x[k-1:0] <u y[k-1:0]),
+
+  `D <u n  and  hx = hy xor borrow  and  not (hy and borrow)`
+
+  (X - Y = (hx - hy - borrow) 2^w + D when D < n; derived with z3 at
+  w = 1..10, every k < w). The borrow keeps the corner exact: a range that
+  passes offset 2^w - 1 covers the cells past it, not the object's first
+  cells (test/VC/shadow/key-in-low.mlir). It compares k bits of the two
+  offsets, shared by all pairs of a read and a range, and is left out when
+  the range ends by 2^w: by Y's bound (ub(Y) + n <= 2^w), or by its shape,
+  y = R + c with R's low m bits 0 and c + n <= 2^m (a run in an aligned
+  row: R <= 2^w - 2^m), or when y's low k bits are 0 by shape. Offsets of
+  sea-lower-shadow keys are zero extensions (hx, hy = 0). Otherwise the
+  w + 2-bit form stays.
+- Residues (`shadow.key-in-residue`). When the low m bits of x and y are
+  known by their shape (x = R + c, R's low m bits 0), D's low m bits are
+  the residue (c_x - c_y) mod 2^m; if that residue is at least n's upper
+  bound, D >= n and the in-test is false. A row-strided read
+  (x = 32 i + 4096 r + c1) against runs at 4096 r + c2 is decided for
+  every pair with (c1 - c2) mod 32 at least n, which the w + 2-bit form
+  left to the bit-blaster's constant folding: with the w-bit difference
+  z3 cancels 4096 r at the word level and no longer sees the constant low
+  bits, so those pairs bit-blasted (section 9.4).
+- Reads through a copy. A read at k through mcopy(d, s, n) reads the
+  source at s + (k - d) (copySource), a sum of three keys at 2w + 1
+  bits that no rule decides: the source chain's in-tests were 2w + 1-bit
+  compares. `shadow.key-copy`: when k and d are keys of one object and s
+  a key, none with a numeral outside the concat, and ub(S) + n <=
+  2^(w+1), the source key is concat(B_s, S + (X - Y)) at w + 1 bits.
+  Exact where it is read, in the copy's hit (X - Y is an integer in
+  [0, n) there; derived with z3 at w = 1..8). The key keeps the pair
+  form, so key-apart, the index and key-in apply in the source chain;
+  its offset is no zero extension (hx is bit w of S + (X - Y)).
+  `--seam-shadow-key-copy=0` turns it off.
 
 Not changed: a havocked range's reads and their Ackermann constraints
 compare 2w + 1-bit keys (section 9.3: 1.17x the size of the plain
@@ -523,6 +565,63 @@ runs); the z3 binary on the two written queries takes the same time at
 seeds 0..5 (0.46 to 0.57 s each) with equal sat-conflicts and
 sat-decisions per seed, so it is the solver's search path, not
 the query's difficulty.
+
+### 9.4 Shared summands, Release
+
+Two application jobs with byte-plane tag memories (one shadow memory
+per tag object, 4,704 memsets and 8 memmoves at row offsets
+nd * 512 + c, 196 reads) were solved by stage 1 (address keys) in 5.3 s
+and timed out at 300 s with the w + 2-bit form. z3 (`-v:10`): bit-blast
+1.03M expressions before, 11.7M after, so the `aig` step after it was
+skipped (z3 runs it only under 300 MB); 17,198 (read, run) pairs with
+a w + 2-bit subtractor each, and 581 source keys of reads through the
+copies in 2w + 1-bit arithmetic. Mapping the in-tests back to w bits
+alone gave 1.5M expressions (still no `aig`, still a timeout); also
+mapping the copy keys gave 1.03M and 9 s. With the
+w-bit in-test and `shadow.key-copy`, 3 seeds each, in-process solve-time:
+
+| job | form | vc.dag-size | bit-blast | solve-time |
+|---|---|---|---|---|
+| job A | stage 1 (address keys, A-SHADOW-ROOM) | 81,506 | 1,032,238 | 5.2-5.4 |
+| job A | w + 2-bit key-in | 83,116 | 11,709,388 | timeout (300) |
+| job A | w-bit key-in, key-copy | 82,958 | 1,078,066 | 5.4-5.6 |
+| job B | stage 1 | 163,073 | 474,634 | 3.1-3.3 |
+| job B | w + 2-bit key-in | | 2,086,321 | timeout (300) |
+| job B | w-bit key-in, key-copy | 165,837 | 477,638 | 3.1-3.2 |
+
+The 4% more bit-blast in the last job A row was the borrow of the 48-cell
+runs; with the borrow dropped for runs inside aligned rows (below) job A
+bit-blasts to 1,036,813 expressions against stage 1's 1,032,238 (0.4%
+more; one run each). The
+reduced family is test/VC/Inputs/shadow-sum.py (one object, M runs, L
+reads, `--copy`): at M = 48, L = 16 the w + 2-bit form took 1.7 s (5.3 s
+with the copy) where the plain memory takes 0.06 s; the w-bit form takes
+0.06 s and the VC of the runs and reads equals the plain one in size
+(test/VC/shadow/pair-sum.test).
+
+Residues. The first w-bit form made the smaller jobs of the same family
+cheaper to bit-blast but two larger ones slower (job C: 28 -> 74 s
+in-process, job D: 23 -> 39 s): their reads
+are row-strided, x = 32 i + 4096 r + c1 against runs at 4096 r + c2 with
+n = 1. In the w + 2-bit form the low 5 bits of both offsets are constants
+at the bit level, so z3's bit-blaster folded 31 of 32 pairs to false
+(bit-blast 167k expressions); the w-bit difference 32 i + (c1 - c2) hides
+them from it (1.14M on job D, the same with the w-bit test written into
+the base query, so the in-test form alone). `shadow.key-in-residue`
+decides those pairs in SeaM, and the borrow is dropped for runs in
+aligned rows:
+
+| job | vc.dag-size base | fix | bit-blast base | fix | solve-time base | fix |
+|---|---|---|---|---|---|---|
+| job C | 420,143 | 34,934 | 866k | 96k | 26.8-27.8 | 0.47-0.52 |
+| job D | 515,524 | 31,408 | 167k | 21k | 20.0-21.1 | 0.35-0.37 |
+
+Base is the w + 2-bit form, 3 seeds each, in-process. Jobs A and B keep
+their times; measured in one later session (so not
+comparable to the table above), job A took 5.6-6.3 s against stage 1's
+5.7-5.8 s; the four
+smallest jobs of the family solve 2.3-8.4x faster than the w + 2-bit form
+with 1-2% fewer DAG nodes.
 
 ## 10. Docs
 

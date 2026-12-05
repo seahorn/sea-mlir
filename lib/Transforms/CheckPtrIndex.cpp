@@ -239,6 +239,8 @@ void CheckPtrIndexPass::runOnOperation() {
       check(op, ms.getAddr());
     else if (auto mf = dyn_cast<MemFillOp>(op))
       check(op, mf.getAddr());
+    else if (auto bs = dyn_cast<BoxSetOp>(op))
+      check(op, bs.getAddr());
     else if (auto mv = dyn_cast<MemMoveOp>(op)) {
       check(op, mv.getAddr());
       check(op, mv.getSrcAddr());
