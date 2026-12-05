@@ -2865,6 +2865,14 @@ INPUT FORM (checked; anything else is an error, never approximated):
   claim whose instances are each matched by an assumption instance (e.g.
   pairwise distinctness assumed and asserted) as explicit conjunctions:
   one arbitrary instance hides the match and was measured slower.
+  sea.box.set (cell p + stride*t := f(t) for t < n, a pure integer body;
+  docs/design/BoxSet.md) needs --lower: sea-expand-box-set turns a
+  constant count into one store per cell (arrays and --seam); a symbolic
+  count is error vc.box-set-symbolic, more than 2^20 cells
+  vc.box-set-large. --mem=lambda keeps every set and encodes its
+  definition (any count); a set of a pair-key shadow memory is then error
+  shadow.box-set-pair. --check-inb checks a data memory's set as one
+  range (n == 0 or deref(p, n)).
 
 TYPICAL:
   sea-vc p.mlir                  # solve with z3, replay if sat

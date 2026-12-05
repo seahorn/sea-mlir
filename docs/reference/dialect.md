@@ -555,6 +555,70 @@ Interfaces: `InferTypeOpInterface`
 
 
 
+### `sea.box.set` (::sea::BoxSetOp)
+
+_Write cell p + stride * t := f(t) for t in [0, n)_
+
+A memory update whose value is a function of the index: cell `t` of a
+run of `n` cells, at index `addr + stride * t`, gets the value the body
+yields at `t`:
+
+```mlir
+%m1 = sea.box.set %m0[%p] (%t) = 0 to %n stride 4 {
+  %k = sea.mul %t, %step : i64
+  %v0 = sea.add %a, %k : i64
+  %v = sea.trunc %v0 : i64 to i16
+  sea.yield %v : i16
+} inplace : !sea.mem<!sea.addr<64>, i16, keyed>
+```
+
+`n` is an i64 count of cells; `stride` a power of two in index units
+(default 1, printed only when not 1). The body is one block with one
+i64 argument `t`, holds pure integer ops over `t` and values defined
+outside, and yields one value of the memory's cell type. With
+k = j - addr (index width w) and a = log2(stride), the result is
+
+    M'[j] = (aligned(k) and (k >>u a) <u n) ? f(k >>u a) : M[j]
+
+with aligned(k) = (k[a-1:0] = 0), true for a = 0. This is the store
+loop when n <= 2^(w-a); a larger n writes the cells with
+stride * t < 2^w only (the clamp). Refused (op verifier): a word
+layout, a key index, a stride that is not a power of two or above
+2^w, a yield of another type than the cell type, and a body op that
+is not a pure integer op (loads, pointers, nondets, effects, nested
+regions, nsw / nuw). sea-verify-shadow refuses a stride above 1 on a
+data memory of the exact layout. `inplace` and `tracked` are those of
+the other updates.
+
+Traits: `SingleBlock`
+
+Interfaces: `InferTypeOpInterface`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>stride</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is positive</td></tr>
+<tr><td><code>inplace</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
+<tr><td><code>tracked</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `mem` | memory |
+| `addr` | address or pointer or shadow key |
+| `count` | 64-bit signless integer |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | memory |
+
+
+
 ### `sea.br` (::sea::BrOp)
 
 _Unconditional branch_
@@ -3506,15 +3570,12 @@ Effects: `MemoryEffects::Effect{}`
 
 ### `sea.yield` (::sea::YieldOp)
 
-_The value of a sea.box.all body at one index, or of a sea.loop summary (inv, post)_
+_The value of a sea.box.all body at one index, of a sea.loop summary (inv, post), or of a sea.box.set cell_
 
-Syntax:
+An i1 in a sea.box.all body and a sea.loop summary; the cell value
+(the memory's cell type) in a sea.box.set body.
 
-```
-operation ::= `sea.yield` $value attr-dict
-```
-
-Traits: `AlwaysSpeculatableImplTrait`, `HasParent<BoxAllOp, LoopOp>`, `Terminator`
+Traits: `AlwaysSpeculatableImplTrait`, `HasParent<BoxAllOp, LoopOp, BoxSetOp>`, `Terminator`
 
 Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`
 
@@ -3524,7 +3585,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `value` | 1-bit signless integer |
+| `value` | signless integer |
 
 
 

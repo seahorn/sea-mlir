@@ -22,7 +22,10 @@ An oracle checks meaning against an independent reference. Today:
   promise for every x; constant addresses from segments, addr.add and
   ptr.index fold in addr.cmp, not when the ptr.index promise breaks; a
   load of a `sea.mem.const` folds to the z3 value of its array reads, or
-  stays where the folder must not fold).
+  stays where the folder must not fold); and the reads of `sea.box.set`
+  results at index widths 1..8, every stride, counts around the clamp,
+  against z3's value of its definition, for sea-run, for sea-run after
+  sea-expand-box-set and for sea-vc --mem=lambda (docs/design/BoxSet.md).
 - `VC/fuzz.test` + `utils/fuzz-vc.py`: VC vs interpreter on random programs
   in BMC form (scalars, and memory: in-place stores and loads with aliasing
   3-bit addresses, address ops, versions merged at joins): z3 and Yices

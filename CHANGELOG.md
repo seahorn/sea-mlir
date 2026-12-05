@@ -13,6 +13,20 @@
   the peak at or above the limit, warns `smt.aig-limit-exceeded`: the
   steps may have been skipped (confirm with `--z3-param=verbose=10`:
   no `(aig` line). The `--check-inb` parts get the option and keep z3.
+- `sea.box.set` (docs/design/BoxSet.md): `%m1 = sea.box.set %m0[%p] (%t)
+  = 0 to %n stride s { ... sea.yield %v : <cell> }` writes cell
+  p + s*t := f(t) for t < min(n, 2^(w - log2 s)), a pure integer body, the
+  value of the memory's cell type. Stride 1 on data memories of the exact
+  layout; any power of two on keyed and shadow memories; word layouts
+  refused. sea-run executes it (a data memory's run checked as memset's
+  range). The VC lowering expands a constant count into stores
+  (`sea-expand-box-set`; also under `--seam` for now); a symbolic count is
+  error `vc.box-set-symbolic` except under `--mem=lambda`, which encodes
+  the definition for any count. `--check-inb` checks a data memory's set
+  as one range. `sea.yield` takes any integer type (printed unless i1).
+  The semantics oracle checks box.set reads against z3;
+  `utils/derive-box-set.py` derives the definition against the store
+  loop.
 - `sea-vc --unroll-check-cuts` with `--check-inb` or `--reach`
   (docs/design/Unroll.md, "Composition with a job"): the cut check asks
   whether an execution that the job considers reaches a cut. With

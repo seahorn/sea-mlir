@@ -479,6 +479,10 @@ evaluated at every index of its box (unsigned, upper bound exclusive; an
 empty box is 1), each body op one step: a box too large to run ends at the
 step limit. The lowered program (sea-vc) checks one arbitrary index
 instead (nondet `box.all.<tag>.<d>`); both are runnable.
+`sea.box.set` (docs/design/BoxSet.md) runs its body once per written cell,
+t = 0 .. min(n, 2^(w-a)) - 1 (the clamp), each body op one step; a data
+memory's run is checked whole first, as memset (nothing when n = 0), at
+most 2^20 cells; a shadow memory's is not checked.
 
 OUTPUT (stdout, one `key: value` per line, stable order):
   program: @<name>

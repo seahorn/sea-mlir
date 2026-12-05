@@ -99,6 +99,13 @@ rules in docs/agents/rules.md, "IR handles").
   packs a widened memory's fill bytes into words; `keep-bytes` (sea-vc
   --seam) keeps the fills of byte memories, SeaM's `mfill` term; otherwise
   the VC refuses a fill: `vc.mem-fill`; docs/design/MemFill.md),
+  `sea-expand-box-set` (`sea.box.set`, cell p + stride*t := f(t) for
+  t < min(n, 2^(w-a)), a pure integer body -> one store per cell, the
+  body cloned at each t, for a constant count; a symbolic count is an
+  error, `vc.box-set-symbolic`; `keep` (sea-vc --mem=lambda) keeps every
+  set, encoded as its definition; right after sea-lower-box-all and sccp
+  in the lowering; derivations `utils/derive-box-set.py`;
+  docs/design/BoxSet.md),
   `sea-expand-small-memmove` (constant length <= K -> all source loads,
   then the stores: exact; `sea-vc --expand-memmove=K`, off by default,
   for --seam reads whose mcopy range test stays open;
