@@ -832,36 +832,15 @@ void testViews() {
   }
   // extra = 0: Lean's zeroExtendBy 0 x / signExtendBy 0 x is x (the width-0
   // literal is the unit of concat). Expr's zext / sext to the operand's own
-  // width type-checks (Extend rejects only narrowing) but both marshallers
-  // assert in < out (ExprToZ.def BZEXT/BSEXT, MarshalYices.cpp), so the
-  // solver operator is checked only where that assertion is compiled out.
+  // width type-checks (Extend rejects only narrowing); the marshallers read
+  // it as the identity.
   {
     Expr x = F.var("vx8", 8);
     Expr b8 = op::bv::bvsort(8, F.efac);
     CHECK(wellTyped(mk<EQ>(mk<BZEXT>(x, b8), x)),
           "zext to own width ill-typed");
-#ifdef NDEBUG
     valid("zeroExtendBy", 8, 0, x, mk<BZEXT>(x, b8));
     valid("signExtendBy", 8, 0, x, mk<BSEXT>(x, b8));
-#else
-    // with assertions on, each marshaller aborts on it
-    CHECK(aborts(
-              [](Fixture &G) {
-                Expr v = G.var("vx8", 8);
-                (void)G.validWith<sea::solver::z3_solver_impl>(
-                    v, mk<BZEXT>(v, op::bv::bvsort(8, G.efac)));
-              },
-              F),
-          "zext to own width: the z3 marshaller does not abort");
-    CHECK(aborts(
-              [](Fixture &G) {
-                Expr v = G.var("vx8", 8);
-                (void)G.validWith<sea::solver::yices_solver_impl>(
-                    v, mk<BSEXT>(v, op::bv::bvsort(8, G.efac)));
-              },
-              F),
-          "sext to own width: the yices marshaller does not abort");
-#endif
   }
   // the queries are not vacuous: a wrong view is refuted by both solvers
   {

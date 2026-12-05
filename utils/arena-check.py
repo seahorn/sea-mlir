@@ -2162,6 +2162,8 @@ def check_lin(chk, s, param):
 def seg_norm(segs):
     out = []
     for g in segs:
+        if seg_width(g) == 0:  # an extension by 0 adds no bits
+            continue
         if out:
             p = out[-1]
             if p[0] == "k" and g[0] == "k":

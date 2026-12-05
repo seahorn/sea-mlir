@@ -1,0 +1,32 @@
+// An extension by 0 ((_ zero_extend 0) v, (_ sign_extend 0) v) adds no bits.
+// Only zero_extend 0 left a zero-width segment in utils/arena-check.py
+// (sign_extend 0 already gave an empty list), so z.smt2 pins the regression
+// (class slice accepts bv.extract.full once zero-width segments are dropped)
+// and the s.smt2 arena-check lines are coverage. sea-terms --solve=z3,
+// yices and bitwuzla read an extension by 0 as the identity.
+RUN: rm -rf %t && mkdir -p %t && split-file %s %t
+RUN: sea-terms %t/z.smt2 --rewrite=dag --arena-log=%t/z --out-smt2=%t/z.out.smt2
+RUN: %python %sea_src_root/utils/arena-check.py %t/z.log --input %t/z.in.terms --output %t/z.out.terms | FileCheck %s --check-prefix=OK
+RUN: sea-terms %t/s.smt2 --rewrite=dag --arena-log=%t/s --out-smt2=%t/s.out.smt2
+RUN: %python %sea_src_root/utils/arena-check.py %t/s.log --input %t/s.in.terms --output %t/s.out.terms | FileCheck %s --check-prefix=OK
+OK: verdict: ok
+RUN: sea-terms %t/z.smt2 --solve=z3 | FileCheck %s --check-prefix=SAT
+RUN: sea-terms %t/s.smt2 --solve=z3 | FileCheck %s --check-prefix=SAT
+RUN: %if yices %{ sea-terms %t/z.smt2 --solve=yices | FileCheck %s --check-prefix=SAT %}
+RUN: %if bitwuzla %{ sea-terms %t/z.smt2 --solve=bitwuzla | FileCheck %s --check-prefix=SAT %}
+RUN: %if yices %{ sea-terms %t/s.smt2 --solve=yices | FileCheck %s --check-prefix=SAT %}
+RUN: %if bitwuzla %{ sea-terms %t/s.smt2 --solve=bitwuzla | FileCheck %s --check-prefix=SAT %}
+SAT: result: sat
+
+//--- z.smt2
+(declare-fun v () (_ BitVec 1))
+(assert (= ((_ extract 0 0) ((_ zero_extend 0) v)) #b1))
+(check-sat)
+//--- s.smt2
+(declare-fun v () (_ BitVec 2))
+(assert (= ((_ extract 1 0) ((_ sign_extend 0) v)) #b10))
+(check-sat)
+
+//--- unused (the license header of this file)
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

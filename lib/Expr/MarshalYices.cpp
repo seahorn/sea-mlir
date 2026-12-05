@@ -376,8 +376,10 @@ term_t marshal_yices::encode_term(Expr e, ycache_t &cache, bool naryBv) {
       uint32_t t1_sz = yices_term_bitsize(t1);
       unsigned t2_sz = bv::width(e->arg(1));
       assert(t1_sz > 0);
-      assert(t1_sz < t2_sz);
-      if (isOpX<BSEXT>(e)) {
+      assert(t1_sz <= t2_sz);
+      if (t1_sz == t2_sz) { // extension by 0
+        res = t1;
+      } else if (isOpX<BSEXT>(e)) {
         res = yices_sign_extend(t1, t2_sz - t1_sz);
       } else {
         res = yices_zero_extend(t1, t2_sz - t1_sz);
