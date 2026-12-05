@@ -76,6 +76,30 @@ NIA0: rewrite.solve-eqs: phases=1 fired=1 t0=0 t1=1
 RUN: sea-terms %t/in/nia.smt2 --rewrite=dag --solve-eqs --solve-eqs-nonlinear-penalty=100 | FileCheck %s --check-prefix=NIA1
 NIA1: rewrite.solve-eqs: phases=0 fired=0
 
+// W1 recovery: every intermediate node named; solve-eqs eliminates the
+// names, and the output without the definitions (residual) costs what the
+// rewrite of the original costs. The named query does not (without
+// solve-eqs, and with root elimination: renames have gain 0).
+RUN: sea-terms %t/in/w.smt2 --rewrite=dag --report-cost | sed -n 's/^rewrite.cost: after=\([0-9]*\) .*/\1/p' > %t/orig
+RUN: sea-terms %t/in/w.smt2 --workload=w1 --rewrite=dag --solve-eqs --arena-log=%t/w1 | FileCheck %s --check-prefix=W1
+W1: workload: kind=w1 named=7
+W1: rewrite.solve-eqs: phases={{[0-9]+}} fired=7
+RUN: sea-terms %t/in/w.smt2 --workload=w1 --rewrite=dag --solve-eqs | sed -n 's/^rewrite.cost: .*residual=\([0-9]*\) .*/\1/p' > %t/w1s
+RUN: diff %t/orig %t/w1s
+RUN: %arena_certify %t/w1.log --input %t/w1.in.terms --output %t/w1.out.terms --rules %t/w1.rules.json | FileCheck %s --check-prefix=CHK
+RUN: sea-terms %t/in/w.smt2 --workload=w1 --rewrite=dag --report-cost | sed -n 's/^rewrite.cost: .*residual=\([0-9]*\) .*/\1/p' > %t/w1n
+RUN: not diff %t/orig %t/w1n
+RUN: sea-terms %t/in/w.smt2 --workload=w1 --rewrite=dag --rewrite-root-elim --report-cost | sed -n 's/^rewrite.cost: .*residual=\([0-9]*\) .*/\1/p' > %t/w1r
+RUN: not diff %t/orig %t/w1r
+
+// W3 (adversarial orientations, cyclic pairs): seeded, certified
+RUN: sea-terms %t/in/w.smt2 --workload=w3 --workload-seed=2 --workload-cycles=50 --out-terms=%t/w3a.terms > /dev/null
+RUN: sea-terms %t/in/w.smt2 --workload=w3 --workload-seed=2 --workload-cycles=50 --out-terms=%t/w3b.terms > /dev/null
+RUN: diff %t/w3a.terms %t/w3b.terms
+RUN: sea-terms %t/w3a.terms --rewrite=dag --solve-eqs --arena-log=%t/w3 | FileCheck %s --check-prefix=W3
+W3: rewrite.solve-eqs: phases={{[1-9]}}
+RUN: %arena_certify %t/w3.log --input %t/w3.in.terms --output %t/w3.out.terms --rules %t/w3.rules.json | FileCheck %s --check-prefix=CHK
+
 // off by default; the options need the flag
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag | FileCheck %s --check-prefix=OFF
 OFF-NOT: rewrite.solve-eqs
@@ -83,6 +107,8 @@ RUN: not sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs-tier=2 2>&1 | FileCh
 USE: --solve-eqs-* need --solve-eqs [terms.usage]
 RUN: not sea-terms %t/in/t01.smt2 --solve-eqs 2>&1 | FileCheck %s --check-prefix=USE2
 USE2: need --rewrite [terms.usage]
+RUN: not sea-terms %t/in/t01.smt2 --workload=w2 2>&1 | FileCheck %s --check-prefix=USE3
+USE3: --workload: w1 or w3, not 'w2' [terms.usage]
 
 //--- t01.smt2
 (declare-const x (_ BitVec 8))
@@ -151,6 +177,14 @@ USE2: need --rewrite [terms.usage]
 (assert (= x (bvsub a b)))
 (assert (bvult (bvmul x y) z))
 (assert (bvult x y))
+//--- w.smt2
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const p Bool)
+(assert (bvult (bvadd a (bvmul b c)) (bvsub c a)))
+(assert (or p (= (bvadd a b) (bvmul (bvadd a (bvmul b c)) #x03))))
+(assert (bvslt (bvadd (bvadd a b) c) #x10))
 //--- license
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

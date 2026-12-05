@@ -15,6 +15,7 @@
 
 // boost hash templates are only forward-declared by Expr.hh; define them here
 // (a Release build does not export the instantiations from libSeaExpr).
+#include "Workload.h"
 #include "sea/Expr/Arena/ArenaCompare.hh"
 #include "sea/Expr/Arena/DagScheduler.hh"
 #include "sea/Expr/Arena/TermFormat.hh"
@@ -133,6 +134,31 @@ static cl::opt<bool> rootElimTermTerms(
              "constant and T not an atom (and t := x of x = t), the "
              "orientation of larger gain; default off"),
     cl::init(false));
+
+static cl::opt<std::string> workload(
+    "workload",
+    cl::desc("Transform the input first: w1 (every intermediate node "
+             "named by a fresh atom and a definition) or w3 (w1 with "
+             "adversarial orientations, cyclic pairs, a shuffled root); a "
+             "test and benchmark generator of solve-eqs"),
+    cl::init(""));
+
+static cl::opt<uint64_t> workloadSeed("workload-seed",
+                                      cl::desc("With --workload=w3: the seed "
+                                               "(default 1)"),
+                                      cl::init(1));
+
+static cl::opt<unsigned> workloadCycles(
+    "workload-cycles",
+    cl::desc("With --workload=w3: percent of named sums with a cyclic pair "
+             "(default 20)"),
+    cl::init(20));
+
+static cl::opt<unsigned> workloadOdd(
+    "workload-odd",
+    cl::desc("With --workload=w3: percent of named sums written with the "
+             "unit 3 (default 0)"),
+    cl::init(0));
 
 static cl::opt<bool> rewriteSolveEqs(
     "solve-eqs",
@@ -379,6 +405,13 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   --solve-eqs-must=<atoms>, --solve-eqs-project=<atoms> (QEL-style: these
   must go, every other atom stays). Untuned numbers and switches.
   --report-cost (on with --solve-eqs): the line rewrite.cost.
+WORKLOAD: --workload=w1|w3 transforms the input first (a test and
+  benchmark generator of solve-eqs): w1 names every intermediate node by a
+  fresh atom sew.<n> and a root definition; w3 also writes definitions in
+  adversarial forms (n = v, v - a = b + ..., v + b = a), adds cyclic pairs
+  (--workload-cycles=<percent>, 20) and unit-3 sums (--workload-odd, 0)
+  and shuffles the root; --workload-seed (1). The output files and the
+  rewrite take the transformed query.
   The outputs below are of the rewritten query. --certify[=auto|lean|
   python|both]: check the certificate just written with utils/arena-
   certify.py of this build's source tree (lean: the Lean checker, with
@@ -435,6 +468,7 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
                                     (--report-cost, --solve-eqs; residual:
                                     without the definitions drop-def would
                                     remove)
+  workload: kind=w1|w3 named=<n> reversed=<n> moved=<n> cyclic=<n> odd=<n>
   arena-log: <prefix> steps=<n>
   certify: ok|partial checker=lean|python|both   (--certify)
   out-terms: <path> nodes=<n> roots=<n>
@@ -688,6 +722,14 @@ int main(int argc, char **argv) {
                 "--yices-logic and --yices-param need --solve=yices");
   if ((outTerms == "-") + (outSmt2 == "-") + (modelOut == "-") > 1)
     return fail("terms.usage", "at most one output file on stdout (-)");
+  if (!workload.empty() && workload != "w1" && workload != "w3")
+    return fail("terms.usage", "--workload: w1 or w3, not '" + workload + "'");
+  if (workload != "w3" &&
+      (workloadSeed.getNumOccurrences() || workloadCycles.getNumOccurrences() ||
+       workloadOdd.getNumOccurrences()))
+    return fail("terms.usage", "--workload-* need --workload=w3");
+  if (workloadCycles > 100 || workloadOdd > 100)
+    return fail("terms.usage", "--workload-cycles / -odd: a percent");
   if (smt2Dialect.getNumOccurrences() && outSmt2.empty())
     return fail("terms.usage", "--smt2-dialect needs --out-smt2");
 
@@ -720,6 +762,27 @@ int main(int argc, char **argv) {
   lines << "input: " << inputFilename
         << " format=" << (isTerms ? "terms" : "smt2")
         << " roots=" << roots.size() << "\n";
+
+  if (!workload.empty()) {
+    Expr root = roots.empty()       ? mk<TRUE>(efac)
+                : roots.size() == 1 ? roots.front()
+                                    : mknary<AND>(roots.begin(), roots.end());
+    sea_terms::WorkloadOptions wo;
+    wo.kind = workload == "w1" ? sea_terms::WorkloadOptions::Kind::W1
+                               : sea_terms::WorkloadOptions::Kind::W3;
+    wo.seed = workloadSeed;
+    wo.cycles = workloadCycles;
+    wo.odd = workloadOdd;
+    sea_terms::WorkloadStats ws;
+    std::string err;
+    Expr named;
+    if (!sea_terms::makeWorkload(efac, root, wo, named, ws, err))
+      return fail("terms.input", "--workload: " + err);
+    roots = {named};
+    lines << "workload: kind=" << workload << " named=" << ws.named
+          << " reversed=" << ws.reversed << " moved=" << ws.moved
+          << " cyclic=" << ws.cyclic << " odd=" << ws.odd << "\n";
+  }
 
   if (!rewritePolicy.empty()) {
     // one root: the arena rewrites one Boolean term (runArena)
