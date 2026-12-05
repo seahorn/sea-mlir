@@ -1196,6 +1196,12 @@ public:
   void setLookahead(bool b) { m_lookahead = b; }
   void run();
   const RewriteStats &stats() const { return m_stats; }
+  /// The nodes whose rejected candidates were still waiting at the end of
+  /// run() (a fanout change or a structure to appear: "Revisiting rejected
+  /// candidates"). The waits end with the run; an incremental phase after
+  /// a change outside the engine queues these nodes again
+  /// (Scheduler::restrictStart), since the change may be their trigger.
+  const std::vector<NodeId> &leftWaiting() const { return m_leftWaiting; }
   /// mffc.users: per shared sum, the users' candidates that drop uses of
   /// it, as groups (roots in the cone of another root left out). Public
   /// so that a unit test can inspect the proposal; run() calls it per
@@ -1305,6 +1311,7 @@ private:
     uint32_t node, tryNo, lo, hi;
   };
   std::unordered_map<uint32_t, llvm::SmallVector<FanWait, 1>> m_fanWaits;
+  std::vector<NodeId> m_leftWaiting; ///< leftWaiting()
   /// (watched node, lo, hi) of the candidates being costed (set by
   /// tryRulesCosted around its costing; null: not collected)
   std::vector<std::array<uint32_t, 3>> *m_fanRange = nullptr;

@@ -43,9 +43,13 @@ namespace arena {
 /// --root-elim-* options). Every number here is untuned.
 struct RootElimOptions {
   /// rounds of substitution, each followed by a size phase (runArena); a
-  /// round that substitutes nothing ends the loop; 0: no bound (each round
-  /// eliminates a definition, so the loop ends)
-  unsigned rounds = 0;
+  /// round that substitutes nothing ends the loop (the fixpoint). The bound
+  /// is a safeguard, not a tuning: an atom substituted by a constant or a
+  /// term never occurs outside its definition again (no rule makes an
+  /// atom), but a non-atomic term with a constant value (const-term) can
+  /// be made again by the size rules, so no measure bounds the rounds. A
+  /// run that reaches it is reported (ArenaRun::rootElimCapped). 0: none.
+  unsigned rounds = 10000;
   /// the size phase after a round starts from the nodes the round made
   /// and the users of nodes it left private, not from every node of the
   /// cones (runArena; Scheduler::restrictStart)

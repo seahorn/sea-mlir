@@ -4173,9 +4173,13 @@ off the set holds atoms only, as before.
 `runArena`: the size phase (the policy's rules, as without the flag),
 then rounds of root elimination, each followed by a fresh size phase on
 the same arena and log; a round that substitutes nothing ends the loop.
-`--root-elim-rounds` bounds the rounds (0, the default: no bound, the
-fixpoint; each round eliminates a definition, so the loop ends; the bound
-was 32 until firedancer `txn-pf-v1-reach-acct` needed 440, below). The
+The loop runs to the fixpoint. `--root-elim-rounds` (10000) is a
+safeguard, not a tuning: an atom that a round substitutes by a constant
+or a term never occurs outside its definition again (no rule makes an
+atom), but a non-atomic term with a constant value (`const-term`) can be
+made again by the size rules, so no measure bounds the rounds. A run that
+reaches the bound prints `capped=1` and warns `root-elim.round-cap`. (The
+bound was 32 until firedancer `txn-pf-v1-reach-acct` needed 440, below.) The
 size phase after a round is incremental (`--root-elim-incremental`, on):
 it starts from the nodes the round made and the users of nodes the round
 left private (a fanout guard may hold now), not from every node
@@ -4199,12 +4203,18 @@ literals), each literal exposed only by the size rules folding the
 previous one. Under the old bound of 32 its output stayed at 2.91M CNF
 clauses of our back end; at the fixpoint 2.41M (and 0.67M with linear
 equations, "Linear equations"). Rewrite time: 21 s capped, 237 s to the
-fixpoint with whole-cone size phases, 157 s with incremental ones (same
-fixpoint up to 0.6% of the nodes: 46,297 against 46,026). The remaining
-cost is the root conjunction of about 30k conjuncts that every round
-rebuilds and the and-rules re-sort; more passes per round do not help (a
-pass inside the round found no more literals: they need the size
-rules). solve-eqs, now the default after root elimination, reaches the
+fixpoint with whole-cone size phases. The incremental phase also queues
+the nodes whose rejected candidates the previous phase left waiting
+(`Rewriter::leftWaiting`: a fanout change or a structure to appear;
+those waits end with each Rewriter). Without them it missed folds: a
+whole-cone size phase after its fixpoint fired 134 steps (bv.eq.linear
+96, add.private 18, add.extract 8, add.normalize 7, bool.and 5) and the
+output had 46,297 nodes against 46,026. With them the output is
+byte-identical to the whole-cone fixpoint and a whole-cone phase after
+it fires nothing, but the waiters make the phases nearly whole-cone
+again (about 220 s on a loaded machine; the profile below is of the
+version without them). More passes per round do not help (a pass inside
+the round found no more literals: they need the size rules). solve-eqs, now the default after root elimination, reaches the
 same fixpoint uncapped (408 phases, 273 s) but stops at 32 phases by
 default. On the other 34 queries of the gap sample the fixpoint and the
 incremental phases change no output (term files byte-identical).
@@ -5016,7 +5026,11 @@ becomes:
 The chain order (`--lin-eqs-order`): bases that occur in more equations
 first, ties by term key (`freq`, default), or the term key (`key`); a
 family of equations over common bases then shares the prefixes of its
-chains (hash-consing). One `e` step per equation, class `lin`, which
+chains (hash-consing). The size phase after the phase flattens a prefix
+that only one equation uses (`add.private`); that changes neither the
+adder count nor the AIG (k terms are k - 1 adders either way), and a
+shared prefix stays a node, so the gate's estimate of shared prefixes
+holds; the phase runs once, so no later lin-eqs phase loses the chain. One `e` step per equation, class `lin`, which
 accepts an equation whose l - r has the input's form up to sign: no new
 checker code in either checker.
 
@@ -5059,7 +5073,10 @@ estimate before and its change).
 ### Results
 
 The 35 gap queries, `sea-terms --rewrite=dag --rewrite-root-elim` with
-the defaults of this branch (solve-eqs on), our back end's CNF clauses
+`--rewrite-cmp`, `--rewrite-ite-chains` and solve-eqs on (`--solve-eqs-rounds=32`,
+`--solve-eqs-tier=3`), the lin-eqs options `--lin-eqs-gate=global
+--lin-eqs-order=freq --lin-eqs-cost=4,1,7,10,4 --lin-eqs-max-bases=64`
+and the form of each row, our back end's CNF clauses
 (sea-arena-solve, `--sat-limit 1`), sums in millions; worse: queries
 larger than today by more than 0.5%.
 

@@ -44,6 +44,29 @@ RUN: not grep -q bvsub %t/z.smt2
 RUN: sea-terms %t/in/zext.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-form=diff --lin-eqs-gate=none --out-smt2=%t/zn.smt2
 RUN: grep -q bvsub %t/zn.smt2
 
+// a site's old cone holds a node a later site's form reuses (x - y = 5
+// under an ite and as the form of x + 7y - 5 = 8y): collected only after
+// every replace (it was killed before the later replace: arena.dead-arg);
+// under best, a form that is another candidate's equation is not offered
+RUN: sea-terms %t/in/reuse.smt2 --rewrite=dag --rewrite-lin-eqs --arena-log=%t/u --out-smt2=%t/u.smt2
+RUN: %arena_certify %t/u.log --input %t/u.in.terms --output %t/u.out.terms --rules %t/u.rules.json | FileCheck %s --check-prefix=CHK
+RUN: sea-terms %t/in/reuse.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-form=diff --arena-log=%t/ud --out-smt2=%t/ud.smt2
+RUN: %arena_certify %t/ud.log --input %t/ud.in.terms --output %t/ud.out.terms --rules %t/ud.rules.json | FileCheck %s --check-prefix=CHK
+RUN: sea-terms %t/in/reuse.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-form=best --arena-log=%t/ub --out-smt2=%t/ub.smt2 | FileCheck %s --check-prefix=ALIAS
+ALIAS: rewrite.lin-eqs: {{.*}} aliased=1
+RUN: %arena_certify %t/ub.log --input %t/ub.in.terms --output %t/ub.out.terms --rules %t/ub.rules.json | FileCheck %s --check-prefix=CHK
+
+//--- reuse.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun y () (_ BitVec 8))
+(declare-fun a () (_ BitVec 8))
+(declare-fun b () (_ BitVec 8))
+(declare-fun c () (_ BitVec 8))
+(declare-fun d () (_ BitVec 8))
+(declare-fun p () Bool)
+(declare-fun q () Bool)
+(assert (= p (= (bvadd (ite (= (bvsub x y) #x05) a b) c) (bvsub d (bvneg (ite (= (bvsub x y) #x05) a b))))))
+(assert (= q (= (bvadd x (bvmul y #x07) #xfb) (bvadd (bvmul y #x09) (bvneg y)))))
 //--- rules.smt2
 (declare-fun x () (_ BitVec 8))
 (declare-fun y () (_ BitVec 8))

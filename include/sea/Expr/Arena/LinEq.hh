@@ -71,6 +71,8 @@ struct LinEqStats {
   uint64_t diff = 0, num = 0, konst = 0; ///< fired, by label
   uint64_t gated = 0;                    ///< sites the gate kept as they are
   uint64_t bal = 0;                      ///< fired in the form P + c' = N
+  /// forms not offered: another candidate's equation node (hash-consed)
+  uint64_t aliased = 0;
   /// the estimate (LinEqCost) of the query before and after the phases
   /// (the first phase's before, the last one's after; summed deltas)
   int64_t costBefore = 0, costDelta = 0;

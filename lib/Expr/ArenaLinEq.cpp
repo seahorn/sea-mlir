@@ -92,6 +92,7 @@ private:
   // ---- the estimate --------------------------------------------------------
   std::vector<uint32_t> ewMemo; ///< 0: not computed, else e + 1
   unsigned ew(NodeId n);        ///< bits that may be nonzero (unsigned)
+  unsigned ewOne(NodeId n);     ///< ew of n, its arguments' known
   unsigned sigw(NodeId n);      ///< bits that are not copies of one bit
   uint64_t aig(NodeId n);
 };
@@ -172,11 +173,56 @@ const Form &LinEq::formOf(NodeId root) {
   return forms[root.v];
 }
 
-unsigned LinEq::ew(NodeId n) {
-  if (n.v < ewMemo.size() && ewMemo[n.v])
-    return ewMemo[n.v] - 1;
-  if (!A.sort(n).isBv())
-    return 1;
+unsigned LinEq::ew(NodeId root) {
+  auto memo = [&](NodeId n) -> int {
+    if (!A.sort(n).isBv())
+      return 1;
+    return n.v < ewMemo.size() && ewMemo[n.v] ? int(ewMemo[n.v]) - 1 : -1;
+  };
+  // the arguments ewOne reads (an iterative post order: sum chains are
+  // deep)
+  auto reads = [&](NodeId n) {
+    switch (A.op(n)) {
+    case Op::ZExt:
+    case Op::BAdd:
+    case Op::BMul:
+    case Op::BAnd:
+    case Op::BOr:
+    case Op::BXor:
+    case Op::Ite:
+      return true;
+    default:
+      return false;
+    }
+  };
+  if (memo(root) >= 0)
+    return unsigned(memo(root));
+  std::vector<NodeId> stack{root};
+  while (!stack.empty()) {
+    const NodeId n = stack.back();
+    if (memo(n) >= 0) {
+      stack.pop_back();
+      continue;
+    }
+    bool ready = true;
+    if (reads(n))
+      for (NodeId a : A.args(n))
+        if (memo(a) < 0) {
+          stack.push_back(a);
+          ready = false;
+        }
+    if (!ready)
+      continue;
+    stack.pop_back();
+    const unsigned e = ewOne(n);
+    if (ewMemo.size() <= n.v)
+      ewMemo.resize(A.size(), 0);
+    ewMemo[n.v] = e + 1;
+  }
+  return unsigned(memo(root));
+}
+
+unsigned LinEq::ewOne(NodeId n) {
   const unsigned w = width(n);
   unsigned e = w;
   NodeId x;
@@ -219,11 +265,7 @@ unsigned LinEq::ew(NodeId n) {
   default:
     break;
   }
-  e = std::min(e, w);
-  if (ewMemo.size() <= n.v)
-    ewMemo.resize(A.size(), 0);
-  ewMemo[n.v] = e + 1;
-  return e;
+  return std::min(e, w);
 }
 
 unsigned LinEq::sigw(NodeId n) {
@@ -257,6 +299,8 @@ uint64_t LinEq::aig(NodeId n) {
   case Op::BAdd: {
     const bool num =
         llvm::any_of(A.args(n), [&](NodeId a) { return isNum(a); });
+    if (k < 2)
+      return 0; // a unary sum (not made by the rules) is its argument
     return (uint64_t(C.adderBit) * (k - 1 - num) + (num ? C.addConstBit : 0)) *
            ew(n);
   }
@@ -439,6 +483,15 @@ uint64_t LinEq::run() {
   llvm::DenseMap<uint32_t, uint32_t> sw; // site node -> switch
   for (uint32_t i = 0; i < K; ++i)
     sw[cands[i].eq.v] = i;
+  // a form that is another candidate's equation node is not offered: that
+  // node may itself be replaced (and collected), and the switches would
+  // not model it
+  for (uint32_t i = 0; i < K; ++i)
+    for (unsigned f = 1; f < 3; ++f)
+      if (cands[i].alt[f].valid() && sw.count(cands[i].alt[f].v)) {
+        cands[i].alt[f] = NodeId();
+        ++s.aliased;
+      }
   std::vector<uint32_t> ref(N + K, 0);
   std::vector<uint8_t> on(K, 0); // the form in use
   std::vector<uint64_t> cost(N, 0);
@@ -515,7 +568,9 @@ uint64_t LinEq::run() {
     set(i, best);
   };
   auto firstNew = [&](uint32_t i) {
-    return uint8_t(cands[i].alt[1].valid() ? 1 : 2);
+    return uint8_t(cands[i].alt[1].valid()   ? 1
+                   : cands[i].alt[2].valid() ? 2
+                                             : 0);
   };
   for (unsigned i = 0; i < A.numRoots(); ++i)
     inc(slotOf(A.root(i)));
@@ -573,7 +628,6 @@ uint64_t LinEq::run() {
     A.replace(st.eq, st.alt[choice[i]], Reason(Rule(st.label)));
     if (choice[i] == 2)
       ++s.bal;
-    A.collect(st.eq);
     ++fired;
     if (st.label[7] == 'd')
       ++s.diff;
@@ -582,6 +636,12 @@ uint64_t LinEq::run() {
     else
       ++s.konst;
   }
+  // collected after every replace: a site's old cone may hold a node a
+  // later site's form reuses (hash-consed), which must stay alive until its
+  // replace
+  for (uint32_t i = 0; i < K; ++i)
+    if (choice[i] && A.alive(cands[i].eq) && !A.fanout(cands[i].eq))
+      A.collect(cands[i].eq);
   return fired;
 }
 

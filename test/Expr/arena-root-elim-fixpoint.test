@@ -1,10 +1,11 @@
 // Root elimination to its fixpoint (docs/design/Arena.md, "Root
 // elimination", "Rounds and the other phases"): a chain x0, x_i => x_i+1
 // needs one round per link (each literal appears only after the size rules
-// fold the previous one). 40 links: the default (no round bound,
-// incremental size phases) takes every one; --root-elim-rounds=32 leaves
-// a link. --root-elim-incremental=false (whole-cone size phases) reaches
-// the same fixpoint. solve-eqs off: it would take the rest itself.
+// fold the previous one). 40 links: the default (to the fixpoint, a
+// safeguard bound of 10000; incremental size phases) takes every one;
+// --root-elim-rounds=32 leaves a link and warns.
+// --root-elim-incremental=false (whole-cone size phases) reaches the same
+// fixpoint. solve-eqs off: it would take the rest itself.
 RUN: rm -rf %t && mkdir -p %t
 RUN: split-file %s %t/in
 RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --arena-log=%t/c --out-smt2=%t/c.smt2
@@ -13,7 +14,9 @@ RUN: %arena_certify %t/c.log --input %t/c.in.terms --output %t/c.out.terms --rul
 CHK: verdict: ok
 RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-incremental=false --out-smt2=%t/f.smt2
 RUN: not grep -q '(or' %t/f.smt2
-RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-rounds=32 --out-smt2=%t/b.smt2
+RUN: sea-terms %t/in/chain.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-rounds=32 --out-smt2=%t/b.smt2 2>&1 | FileCheck %s --check-prefix=CAP
+CAP: capped=1
+CAP: [root-elim.round-cap]
 RUN: grep -q '(or' %t/b.smt2
 
 //--- chain.smt2

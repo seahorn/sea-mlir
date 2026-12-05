@@ -64,6 +64,9 @@ struct ArenaRun {
   rw::ConeCounters afterSize;
   RootElimStats rootElimStats;
   uint64_t rootElimPhases = 0, rootElimSizeFired = 0;
+  /// the rounds stopped at RootElimOptions::rounds with the last round
+  /// still substituting (not the fixpoint)
+  bool rootElimCapped = false;
   double rootElimSeconds = 0; ///< in the rounds (the size phases excluded)
   /// with solve-eqs (runArena's solveEqs): its counters, the size phases
   /// after its phases and their firings, the time in its phases

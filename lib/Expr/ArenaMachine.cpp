@@ -3837,9 +3837,16 @@ void Rewriter::run() {
   m_A.setFanoutWatch(1, nullptr);
   m_A.setStaleWatch(nullptr);
   m_A.setFanoutChangeWatch(nullptr);
-  for (auto &[x, ws] : m_fanWaits)
+  m_leftWaiting.clear();
+  for (auto &[x, ws] : m_fanWaits) {
     if (m_A.alive(NodeId(x)))
       m_A.unwatchFanout(NodeId(x));
+    for (const FanWait &w : ws)
+      m_leftWaiting.push_back(NodeId(w.node));
+  }
+  for (auto &[h, ws] : m_waits)
+    for (const auto &w : ws)
+      m_leftWaiting.push_back(NodeId(w.first));
   m_fanWaits.clear();
   m_stats.overBudget += m_M.takeOverBudget();
 }

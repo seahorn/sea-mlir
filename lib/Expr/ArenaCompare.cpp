@@ -266,7 +266,11 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
     r.before = rw::coneCounters(A);
     t.restart();
     // the size rules, to their normal form
-    // only: an incremental phase from these nodes (Scheduler::restrictStart)
+    // only: an incremental phase from these nodes (Scheduler::restrictStart);
+    // waiting: the nodes whose rejected candidates the last phase left
+    // waiting (Rewriter::leftWaiting), queued again by the next incremental
+    // phase
+    std::vector<NodeId> waiting;
     auto sizePhase = [&](const std::vector<NodeId> *only = nullptr) {
       std::unique_ptr<rw::Scheduler> sched =
           rw::makeScheduler(policy, tune.ties);
@@ -282,6 +286,7 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
         R.machine().setOption(o, true);
       R.setFireLimit(100 * uint64_t(A.size()) + 1000000);
       R.run();
+      waiting = R.leftWaiting();
       return R.stats();
     };
     r.stats = sizePhase();
@@ -321,6 +326,7 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
         if (rootElim->incremental) {
           for (uint32_t id = mark; id < A.size(); ++id)
             seed.push_back(NodeId(id));
+          seed.insert(seed.end(), waiting.begin(), waiting.end());
           for (NodeId n : privat) {
             if (!A.alive(n))
               continue;
@@ -334,6 +340,8 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
         r.rootElimSizeFired +=
             sizePhase(rootElim->incremental ? &seed : nullptr).fired;
         ++r.rootElimPhases;
+        if (rootElim->rounds && i + 1 == rootElim->rounds)
+          r.rootElimCapped = true;
       }
       r.after = rw::coneCounters(A);
     }

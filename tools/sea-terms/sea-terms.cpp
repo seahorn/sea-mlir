@@ -84,9 +84,10 @@ static cl::opt<bool> rewriteRootElim(
 
 static cl::opt<unsigned> rootElimRounds(
     "root-elim-rounds",
-    cl::desc("With --rewrite-root-elim: the most rounds (0: no bound, to "
-             "the fixpoint; default 0)"),
-    cl::init(0));
+    cl::desc("With --rewrite-root-elim: the most rounds, a safeguard (the "
+             "loop runs to the fixpoint; a run that reaches the bound warns "
+             "root-elim.round-cap; 0: none; default 10000)"),
+    cl::init(10000));
 
 static cl::opt<bool> rootElimIncremental(
     "root-elim-incremental",
@@ -426,7 +427,8 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   x, and x becomes t in the other conjuncts (one subst step each; the
   definition stays); constants always, x = y / x = t when the estimated
   gain >= --root-elim-min-gain (1); each round is followed by the size
-  rules. --root-elim-rounds (0: to the fixpoint),
+  rules, to the fixpoint. --root-elim-rounds (10000: a safeguard; reaching
+  it warns root-elim.round-cap),
   --root-elim-incremental (on: the size phase after a round starts from
   what the round made or left private), --root-elim-const-costed,
   --root-elim-max-def-nodes (0: none), --root-elim-const-terms (on).
@@ -520,15 +522,19 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   rewrite.root-elim: rounds=<n> fired=<n> const=<n> lit=<n> const-term=<n>
     atom=<n> term=<n> skip-occurs=<n> skip-gain=<n> skip-size=<n>
     skip-eliminated=<n> made=<n> gain=<n> phases=<n> size-fired=<n>
-    nodes-size=<n>                  (--rewrite-root-elim; phases: the size
+    nodes-size=<n> capped=0|1       (--rewrite-root-elim; phases: the size
                                     phases after a root-elim round;
-                                    nodes-size: after the first size phase)
+                                    nodes-size: after the first size phase;
+                                    capped: stopped at --root-elim-rounds
+                                    before the fixpoint)
     rewrite: fired= counts the first size phase only; the later phases go to
     size-fired= of rewrite.root-elim.
   rewrite.lin-eqs: sites=<n> fired=<n> diff=<n> num=<n> const=<n> gated=<n>
-    bal=<n> idle=<n> over-budget=<n> est-before=<n> est-delta=<n> form=<f>
-    gate=<g> size-fired=<n> seconds=<s>   (--rewrite-lin-eqs; sites: equations
-                                    that would change; gated: kept by the
+    bal=<n> aliased=<n> idle=<n> over-budget=<n> est-before=<n>
+    est-delta=<n> form=<f> gate=<g> size-fired=<n> seconds=<s>   (--rewrite-lin-eqs; sites: equations
+                                    that would change; aliased: forms
+                                    that are another candidate's node,
+                                    not offered; gated: kept by the
                                     gate; bal: fired as P + c' = N; est-*:
                                     the AIG estimate before, its change)
   rewrite.root-elim2: term-term=<n> reversed=<n> trials=<n> trial-steps=<n>
@@ -753,7 +759,9 @@ int main(int argc, char **argv) {
       (linEqsForm.getNumOccurrences() || linEqsGate.getNumOccurrences() ||
        linEqsOrder.getNumOccurrences() || linEqsCost.getNumOccurrences() ||
        linEqsMaxBases.getNumOccurrences()))
-    return fail("terms.usage", "--lin-eqs-* need --rewrite-lin-eqs");
+    return fail("terms.usage",
+                "--lin-eqs-* need the lin-eqs phase (on with --rewrite=dag; "
+                "--rewrite-lin-eqs with --rewrite=port)");
   if (rewriteLinEqs.getNumOccurrences() && rewritePolicy.empty())
     return fail("terms.usage", "--rewrite-lin-eqs needs --rewrite");
   const bool solveEqsOpts =
@@ -1013,7 +1021,13 @@ int main(int argc, char **argv) {
             << " skip-eliminated=" << e.skipEliminated << " made=" << e.made
             << " gain=" << e.gain << " phases=" << r.rootElimPhases
             << " size-fired=" << r.rootElimSizeFired
-            << " nodes-size=" << r.afterSize.nodes << "\n";
+            << " nodes-size=" << r.afterSize.nodes
+            << " capped=" << r.rootElimCapped << "\n";
+      if (r.rootElimCapped)
+        sea::diag::warn("root-elim.round-cap",
+                        "root elimination stopped at --root-elim-rounds=" +
+                            std::to_string(reOpts.rounds) +
+                            " before its fixpoint");
       // the keys of the options that are off by default, only with them
       if (reOpts.termTerms ||
           reOpts.estimate == arena::RootElimOptions::Estimate::Trial)
@@ -1067,10 +1081,11 @@ int main(int argc, char **argv) {
       lines << "rewrite.lin-eqs: sites=" << e.sites
             << " fired=" << (e.diff + e.num + e.konst) << " diff=" << e.diff
             << " num=" << e.num << " const=" << e.konst << " gated=" << e.gated
-            << " bal=" << e.bal << " idle=" << e.idle
-            << " over-budget=" << e.overBudget << " est-before=" << e.costBefore
-            << " est-delta=" << e.costDelta << " form=" << linEqsForm
-            << " gate=" << linEqsGate << " size-fired=" << r.linEqSizeFired
+            << " bal=" << e.bal << " aliased=" << e.aliased
+            << " idle=" << e.idle << " over-budget=" << e.overBudget
+            << " est-before=" << e.costBefore << " est-delta=" << e.costDelta
+            << " form=" << linEqsForm << " gate=" << linEqsGate
+            << " size-fired=" << r.linEqSizeFired
             << " seconds=" << format("%.3f", r.linEqSeconds) << "\n";
     }
     if (r.costReported)

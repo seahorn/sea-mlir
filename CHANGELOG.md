@@ -10,6 +10,30 @@
 ### Packaging
 - Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
 
+### Changes
+- `sea-terms --rewrite-root-elim` runs root elimination to its fixpoint:
+  `--root-elim-rounds` defaults to 10000, a safeguard (was 32); a run
+  that reaches it prints `capped=1` on `rewrite.root-elim` and warns
+  `root-elim.round-cap`. Outputs change where more than 32 rounds were
+  needed. New `--root-elim-incremental` (on): the size phase after a
+  round starts from the nodes the round made or left private;
+  `=false` runs it over every node, as before.
+- `sea-terms --rewrite=dag`: a new last phase, linear equations as
+  canonical differences (`--rewrite-lin-eqs`, on by default with
+  `--rewrite=dag`, off with `--rewrite=port`; `--rewrite-lin-eqs=false`
+  turns it off). Options: `--lin-eqs-form=bal|diff|best` (bal),
+  `--lin-eqs-gate=global|site|none` (global), `--lin-eqs-order=freq|key`
+  (freq), `--lin-eqs-cost=<eq>,<eq-num>,<adder>,<sub>,<add-num>`
+  (4,1,7,10,4), `--lin-eqs-max-bases` (64); all untuned. New output line
+  `rewrite.lin-eqs` (docs/design/Arena.md, "Linear equations"). New
+  certificate step labels `lin.eq-diff`, `lin.eq-num`, `lin.eq-const`
+  (class lin; no checker change). Outputs of `--rewrite=dag` change.
+- `sea-terms --rewrite=dag`: an order comparison of two numerals folds to
+  true / false (`bv.cmp.num`, class eval).
+- Usage errors (`terms.usage`): `--lin-eqs-*` where the phase is off,
+  `--rewrite-lin-eqs` without `--rewrite`, `--root-elim-incremental`
+  without `--rewrite-root-elim`.
+
 ## 0.9.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")
