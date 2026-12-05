@@ -691,6 +691,17 @@ static cl::list<std::string>
                       "separated), set before any z3 solver is made"),
              cl::CommaSeparated, cl::value_desc("key=value"));
 
+static cl::opt<unsigned> z3AigMaxMemory(
+    "z3-aig-max-memory",
+    cl::desc("z3's global parameter tactic.qfbv.aig.max_memory: its QF_BV "
+             "tactic runs the steps after bit-blasting (simplify, solve-eqs, "
+             "aig) only while the process has allocated fewer than this many "
+             "MB (the whole process: earlier queries count). The low default "
+             "is deliberate: crossing it (warning smt.aig-limit-exceeded) "
+             "points at a query that grew; raise it per job. Not with "
+             "--z3-param=tactic.qfbv.aig.max_memory=. default: z3's (300)"),
+    cl::value_desc("MB"));
+
 static cl::opt<bool> sinkAssumes(
     "sink-assumes",
     cl::desc("Before the VC: replace every sea.assume by one assume of the "
@@ -3601,6 +3612,18 @@ TYPICAL:
                                  #   UF, ...) is an error
                                  #   vc.z3-logic-mismatch (z3 would drop it:
                                  #   a wrong sat)
+  sea-vc p.mlir --z3-aig-max-memory=16000   # z3's QF_BV tactic runs
+                                 #   simplify, solve-eqs and aig after
+                                 #   bit-blasting only while the process
+                                 #   has allocated less than this many MB
+                                 #   (tactic.qfbv.aig.max_memory; z3's
+                                 #   default 300; earlier queries of the
+                                 #   process count). The low default is
+                                 #   deliberate: crossing it (warning
+                                 #   smt.aig-limit-exceeded) is a signal
+                                 #   to look at the encoding; raise it per
+                                 #   job. Not with --z3-param=
+                                 #   tactic.qfbv.aig.max_memory=
   sea-vc p.mlir --seam --ack-decider=false  # (default on) the difference decider in
                                  #   the Ackermann lowering: a pair whose
                                  #   indices are never equal by ranges of
@@ -3995,6 +4018,28 @@ OUTPUT (stdout, `key: value` lines):
                                   rewriting every load and store, and
                                   building the query; with --smt2 on stderr)
   solve-time: <seconds>           (the solver's check, not with --smt2)
+  smt.z3-max-memory-mb: <n> aig-max-memory=<m>
+                                  (z3: after the check of the verdict, z3's
+                                  peak allocation in this process (MB,
+                                  statistic `max memory`) and the limit of
+                                  its QF_BV tactic's steps after
+                                  bit-blasting (--z3-aig-max-memory). When
+                                  a check whose z3 tactic ran its SAT
+                                  engine (as the QF_BV tactic does) sees
+                                  the peak at or above the limit: warning
+                                  smt.aig-limit-exceeded, the steps may
+                                  have been skipped. A skip on a
+                                  non-incremental check always warns (not
+                                  noted: an incremental check that z3
+                                  hands back to its tactic when the
+                                  incremental solver gives up); a warning
+                                  can be a false alarm (the peak came
+                                  after the steps, or from an earlier
+                                  query: the guard reads the allocation
+                                  after bit-blasting, the peak bounds it).
+                                  Check: --z3-param=verbose=10 prints no
+                                  `(aig` line after `(bit-blast` when
+                                  skipped)
   vc.ro-arrays: uf=<n> kept-array=<n> reads=<n> | off-ackermann
                                   (--ro-arrays=uf only: arrays stated as
                                   functions, arrays kept (used other than
@@ -6034,6 +6079,28 @@ int main(int argc, char **argv) {
     if (!sea::z3SetGlobalParam(k.str(), v.str(), perr)) {
       sea::diag::error("smt.z3-param",
                        "z3 rejects --z3-param " + kv + ": " + perr);
+      return 1;
+    }
+  }
+  if (z3AigMaxMemory.getNumOccurrences()) {
+    // z3 reads a name case-insensitively, `-` as `_`
+    if (llvm::any_of(z3Params, [](const std::string &kv) {
+          std::string k = StringRef(kv).split('=').first.lower();
+          llvm::replace(k, '-', '_');
+          return k == "tactic.qfbv.aig.max_memory";
+        })) {
+      sea::diag::error("smt.z3-param",
+                       "--z3-aig-max-memory and --z3-param="
+                       "tactic.qfbv.aig.max_memory set one parameter: give "
+                       "one");
+      return 1;
+    }
+    std::string perr;
+    if (!sea::z3SetGlobalParam("tactic.qfbv.aig.max_memory",
+                               std::to_string(z3AigMaxMemory), perr)) {
+      sea::diag::error("smt.z3-param", "z3 rejects --z3-aig-max-memory=" +
+                                           std::to_string(z3AigMaxMemory) +
+                                           ": " + perr);
       return 1;
     }
   }
@@ -10767,9 +10834,11 @@ int main(int argc, char **argv) {
           rd.engine = "tactic";
           return;
         }
-        rd.engine = s.statistic("conflicts")       ? "smt"
-                    : s.statistic("sat conflicts") ? "sat"
-                                                   : "incremental";
+        // any `sat ` statistic: z3 drops a zero count, so `sat conflicts`
+        // is missing on a check without conflicts
+        rd.engine = s.statistic("conflicts")         ? "smt"
+                    : s.has_statistic_prefix("sat ") ? "sat"
+                                                     : "incremental";
         if (rd.conflicts) {
           uint64_t now = *rd.conflicts;
           rd.conflicts = now >= incConflicts ? now - incConflicts : now;
@@ -10961,6 +11030,16 @@ int main(int argc, char **argv) {
         r.line("solver.z3-tactic").value(z3Tactic);
       if (backend == Backend::Z3 && !z3Logic.empty())
         r.line("solver.z3-logic").value(z3Logic);
+      // z3's peak allocation in this process (MB), and the limit of the
+      // QF_BV tactic's steps after bit-blasting (warning
+      // smt.aig-limit-exceeded, sea::z3NoteTacticSatCheck); not after a
+      // memory-out (z3 is at its limit, and the outcome says so)
+      if (backend == Backend::Z3 && solver->reason_unknown() != "memout")
+        if (std::optional<uint64_t> mb = solver->statistic("max memory")) {
+          auto &l = r.line("smt.z3-max-memory-mb").value(*mb);
+          if (std::optional<uint64_t> lim = sea::z3AigMaxMemory())
+            l.kv("aig-max-memory", *lim);
+        }
       if (backend == Backend::Yices) {
         if (!yicesLogic.empty())
           r.line("solver.yices-logic").value(yicesLogic);
