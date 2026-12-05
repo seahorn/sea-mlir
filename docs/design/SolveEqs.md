@@ -1,9 +1,15 @@
 # Solving equations: one engine for solve-eqs and QEL
 
-Status: design, nothing implemented. Statements marked
-[HYP] are hypotheses that the experiments under "Milestones" test.
-Everything else describes code that exists (sea-mlir, z3 at the pin
-`bbd46c9` of docs/Release.md; z3 line numbers refer to that commit).
+Status: the engine is implemented as a library component
+with the BV and Bool instances (units +-1), committed with the existing
+checker classes only (`sea-terms --solve-eqs`); the W1 / W3 workload
+generator exists (`sea-terms --workload`). The checker extensions (batch
+`subst`, drop-def) are specified below for approval, not implemented.
+"Implementation (v1)" says what the code does and which questions it
+settled. Statements marked [HYP] are hypotheses that the experiments under
+"Milestones" test. Everything else describes code that exists (sea-mlir,
+z3 at the pin `bbd46c9` of docs/Release.md; z3 line numbers refer to that
+commit).
 
 Related: Arena.md, "Root elimination" (the pass this design generalizes),
 "Linear sums" (the `lin` class and the `lin.sum` rule), "Per-rule costs"
@@ -434,6 +440,127 @@ chain of single-hypothesis `subst` steps, and the definitions kept (the
 claim stays equivalence). The batch class shortens the log; drop-def and
 the second claim are what make the output smaller than the input.
 
+## Checker extensions: specification (proposed, for approval)
+
+Two extensions, specified for both checkers; neither is implemented. v1
+commits without them (chains of single `subst` steps, definitions kept).
+
+### Batch subst
+
+A step `e a b` of class `subst` with `adv [k_1 .. k_m]`, m >= 2 (m = 1
+is today's class, unchanged).
+
+Accept when all of:
+
+1. a = and(a_1..a_n) and b = and(b_1..b_n) (current structure), one
+   arity n.
+2. The k_j are distinct, 0 <= k_j < n.
+3. Each b_kj gives a hypothesis pair H_j as today's class reads a
+   conjunct: (p, q) of `= p q` or `iff p q`, (l, false) of `not l`, else
+   (b_kj, true). The pairs are read from b, not from a: b's definitions
+   are already rewritten by the other substitutions (x_j = sigma(t_j)),
+   so every occurrence of x_j in b's other conjuncts was replaced by
+   exactly the other side of H_j, and eqh needs no chain case.
+4. For each j: eqh(a_kj, b_kj) under {H_1 .. H_(j-1)} (the hypotheses
+   before it in the witness order).
+5. For each i not among the k_j: eqh(a_i, b_i) under {H_1 .. H_m}.
+
+eqh(x, y) under a set H: one class or one class constant; or {key(x),
+key(y)} equals some H_j (either order); or one head (operator,
+parameters) and sort with pairwise eqh arguments of the current
+structure. Keys as today (a class's constant, else its class). Memoized
+per node pair, linear in the pairs met; H is indexed by key, so a lookup
+is constant time.
+
+Reject otherwise: `e.subst` with the first failing conjunct, as today.
+
+Soundness. If every H_j holds, eqh gives a_i = b_i for every i by
+congruence (4 and 5), so a = b. Otherwise let j be the least index with
+H_j false. Every hypothesis 4 used for j is true (it uses only H_<j), so
+a_kj = b_kj; b_kj is false (its pair H_j is false), hence a_kj is false
+and both a and b are false. So a = b under every interpretation; the
+claim stays the plain equivalence. The witness order replaces an
+acyclicity check: the engine lists the definitions with each after the
+symbols its term mentions (its commit order), and 4 then holds by
+construction. The doc's earlier "chain case" (hypotheses read from a,
+eqh following x_j to t_j) is not needed with the pairs read from b and is
+not proposed.
+
+Cost: about 30 trusted Python lines (the witness loop, the prefix sets,
+eqh over a set). Lean: `hypOf` per index, `eqh` over a list of pairs,
+and `subst_sound` generalized: the all-true case as today, the
+least-false case by induction over the witness order.
+
+Effect on the log: one step and one root `d` for a batch instead of one
+per definition; the `d` steps of the rebuilt nodes are the same. With
+the v1 numbers (+1.6% steps over root elimination on the corpus) the
+saving is the root `d` per elimination: on queries with large roots this
+is the bulk of the log growth (the root `and` of n arguments per step).
+
+### drop-def
+
+A new step kind (not an `e`, it states no equality):
+
+```
+{"t":"w","id":<fact>,"a":<node>,"b":<node>,"adv":[k],"var":<atom>}
+```
+
+Accept when all of:
+
+1. a and b are live; a = and(a_1..a_n) and b = and(a_1..a_(k-1),
+   a_(k+1)..a_n) in current structure, the same nodes at the other
+   positions; b was defined by a `d` step.
+2. a_k is `= p q` or `iff p q` with one side the atom `var` (by node
+   identity of the current structure) and the other side t.
+3. `var` does not occur in the cone of t (syntactic, current
+   structure).
+4. `var` occurs in no a_i, i != k (syntactic, current structure).
+5. a has no users (it is a root; its only uses are root slots, which
+   the checker does not track).
+
+Effect: a's root slot moves to b: the checker records the weak edge
+class(a) -> class(b) with the hidden symbol `var`; no union. At `q`,
+in_i and out_i must be in one class, or connected by a path of union-find
+classes and weak edges from class(in_i) to class(out_i); the hidden set
+X_i is the vars of the weak edges on that path. No symbol of X_i may occur
+in the output file (checked by the binding, `q.hidden`).
+
+Reject kinds: `w.shape` (1), `w.def` (2), `w.occurs` (3, 4), `w.used`
+(5), `q.hidden`.
+
+The claim with drops is the second kind (Certification): for every I,
+input(I) implies output(I); and for every I with output(I) there is an
+I' that agrees with I outside X and satisfies the input. Proof sketch:
+every `e` step is an equivalence under every interpretation, and a drop
+only removes a conjunct, which gives the first half. For the second,
+undo the drops in reverse order. At drop j, var_j occurs only in a_k
+and not in t_j, and a holds every conjunct dropped later; so setting
+var_j to the value of t_j makes a_k true and changes no other conjunct of
+a, the later definitions included. t_j may mention a var dropped later;
+that var was set before (reverse order), so t_j is evaluated with its
+final value. No dropped var occurs in the output. The extension is the model
+converter.
+
+Output: the checkers print `claim: output <=> exists X . input` with X
+listed, instead of `claim: input <=> output`; `arena-certify.py`, the
+Lean wrapper and `sea-terms --certify` pass the claim kind through, and
+sea-terms prints it next to `certify:`. A tool that writes the output as
+the rewritten term file (drop-def off) keeps the equivalence claim.
+
+Cost: about 20-30 trusted Python lines (the step, the occurrence walks,
+the weak edges at `q`), the binding check of X, and in Lean the claim
+`Claim2 in out X` with one lemma per drop and its composition with the
+equivalence steps. The model extension for a sat answer is outside the
+checker: the model converter evaluates the dropped definitions in reverse
+order of the log's `w` steps (sea-terms `--model` would apply it; not
+specified further here).
+
+Open for the approval: whether `w` may appear before later rewriting
+steps (as specified) or only as a final phase (the checker would then
+need only the `q` form: `q.out` naming the dropped conjuncts), and
+whether the hidden set goes into the term file header so that the claim
+is checkable from the files alone.
+
 ## Workloads
 
 The corpus exercises only T0 and T1 ("The problem"). The workloads are
@@ -487,6 +614,171 @@ Two goals, measured separately:
   apart: the effect of keeping x is expected there and on G-Z3 only
   ("The NIA example").
 
+## Implementation (v1)
+
+Code: `include/sea/Expr/Arena/SolveEqs.hh`, `lib/Expr/ArenaSolveEqs.cpp`;
+`runArena`'s `solveEqs` (`ArenaCompare.hh`, `SolveEqsRun`). Front end:
+`sea-terms --rewrite=dag --solve-eqs` and the `--solve-eqs-*` options;
+`--report-cost`; `--workload=w1|w3` (`tools/sea-terms/Workload.cpp`).
+Tests: `sea-arena-solveeqs-test` (unittests/ArenaSolveEqs),
+`test/Expr/arena-solve-eqs.test`.
+
+The component is independent of sea-vc and of root elimination: a client
+constructs an `Engine` over an arena with its theories and a `Client`,
+and calls `phase()` until it returns 0, with whatever other phases it
+wants in between (runArena runs the size rules after each phase).
+
+### What a phase does
+
+1. The batch congruence closure (`EqClasses`): the root equalities
+   unioned (`x` with true, `not x` with false), closed under congruence
+   by passes over the root's cone (a signature table per pass, at most
+   64 passes). Search only; in v1 its only output is the census
+   (`cc-classes`, `cc-members`, `cc-merges`, `cc-const-atoms`).
+   Selection does not read it: the batch substitution composes chains
+   (x := y, y := 5 gives x the term 5), and `mkShared` finds the merges
+   congruence predicts.
+2. Candidates from the theories (`Theory::solve`), all tiers up to
+   `--solve-eqs-tier`, for every conjunct (records only: no solved term
+   is built; the T3 records cost one linear reading of the equation per
+   phase, not the lazy enumeration of the design). A candidate is skipped (and
+   counted) when its var is tagged keep, was eliminated in an earlier
+   phase, occurs in no other conjunct, occurs in its term, its term
+   mentions an eliminated symbol, or it carries side conditions or fresh
+   symbols (reserved).
+3. T0, then T1 in the written orientation (the atom on the left: `x =
+   t`, `x = y`), then the other T1 orientations (`t = x`, y := x of `x =
+   y`), each in slot order, one per symbol and per equation. A T1 that is
+   not written, on an equation that also offers T3 candidates, is a
+   choice and goes to step 5 (the cost decides between `b := v - a` and
+   `v := a + b` for `v - a = b`). Under a client that is not
+   node-additive every T1 goes to step 5.
+4. Cycles: Tarjan's SCC over the mention graph of the selection; in each
+   non-trivial component the var with the fewest uses (ties: later in
+   the term order) loses its orientation; its var and equation are free
+   again and the T1 passes run again, the removed (equation, var) pairs
+   excluded, to a fixpoint. A selection is committed and the phase ends.
+5. Only when nothing was selected in 3 and 4: the improvement step. The
+   remaining candidates (T2, T3, the deferred T1), per conjunct in slot
+   order; each is costed by the client over the batch plan so far plus
+   the candidate (`planDelta`: the whole plan's substitution built in a
+   speculation, mentioned terms first, then rejected: planned by building
+   tentative nodes, as root elimination's trial, not by `lookupShared`
+   alone; a rejected plan leaves no trace); the largest gain
+   per conjunct is taken if it is at least `--solve-eqs-min-gain` (1;
+   a must symbol: any gain) and acyclic with the plan. Ties: the written
+   orientation, then fewer uses of var, then the term order. At most
+   `--solve-eqs-trials` (1000) trials per phase. Settled here: the
+   design's step 4 ("each alternative orientation of a selected one") is
+   not done; T0 / T1 are committed first and the next phase costs the
+   rest on the size rules' normal form, as root elimination's trial runs
+   its costed kinds only in a round without constants.
+6. Commit: for each T3, one `e` step of class `lin` (rule
+   `solve-eqs.orient`) replaces `l = r` by `x = t` (a new node, t in
+   `P + c - N` form); then one `subst` step (rule `solve-eqs.t<k>`, `adv
+   [k]`) per orientation, T0 first, then the others with each term after
+   the terms it mentions, each re-reading its conjunct from the current
+   root. The definitions stay; the claim stays equivalence.
+
+The client of runArena is `AdderClient`: adderCost by a trial
+dereference of the planned conjuncts (`derefDelta`, as root
+elimination's trial), the projected output by default (definitions of
+eliminated atoms dropped, `--solve-eqs-cost=dropped`; `kept` prices the
+output as committed), plus `--solve-eqs-nonlinear-penalty` per
+occurrence of an eliminated symbol as an argument of a bvmul of two
+non-numerals, a division or remainder, or a foreign operator. The
+default `dropped` is an open choice: it is what the engine is for
+(eliminating symbols) and what drop-def will make the output, but the
+committed output keeps the definitions, so on the committed output a T3
+move of positive projected gain can have gain 0. Tags: `--solve-eqs-
+keep`, `--solve-eqs-must` (a must symbol left: warning
+`solve-eqs.must-left`), `--solve-eqs-project` (QEL: these must, every
+other atom keep); names are the atoms' printed names, an unknown name is
+a usage error.
+
+`--report-cost` prints `rewrite.cost: after= residual= droppable=`:
+adderCost of the output's cone, and of the cone without the conjuncts
+drop-def would remove (`residualCost`: `x = t` or `t = x` with x an
+atom of one use, the conjunct of one use; to a fixpoint). The residual is
+the projected size of the output with drop-def; it is computed the same
+way for every arm, root elimination's included.
+
+### Results: the 311 queries
+
+`sea-terms --rewrite=dag` on the 311 pure bit-vector queries of the
+corpus (term files `terms-c4740a8/inline`), three arms: root elimination
+with its defaults (re), solve-eqs alone with its defaults (se), and both
+(re+se: root elimination's rounds, then solve-eqs's phases).
+
+| arm | adderCost after | residual | DAG nodes | log steps | log bytes | rewrite wall (sum) |
+|---|---|---|---|---|---|---|
+| re | 4,025,674 | 4,021,838 | 778,065 | 6,178,403 | 447.2 MB | 82.6 s |
+| se | 4,021,384 | 4,015,996 | 777,264 | 6,280,107 | 453.2 MB | 96.2 s |
+| re+se | 4,013,976 | 4,008,586 | 775,858 | 6,911,788 | 510.4 MB | 105.4 s |
+
+- se against re: adderCost equal on 298 queries, lower on 13, higher on
+  none. 89 output files differ (most by renames x := y with the same
+  cost). Steps: T0 7,008, T1 1,075 (root elimination: 199 atom steps;
+  solve-eqs eliminates every acyclic `x = y`, root elimination only at
+  gain >= 1), 28 orientations dropped for cycles (`x = y` chains that
+  close), no T2 / T3 (the corpus has no root equation with an
+  arithmetic side after the size rules), no T4.
+- re+se against se: lower on 4 queries, and all four hit the phase bound
+  (32) in both arms; re+se gives them up to 64 rounds. The rest is
+  equal. Running beside root elimination adds nothing but rounds.
+- Log growth: se +1.6% steps, +1.3% bytes over re (one `subst` step per
+  elimination, each with the root `and` again, as root elimination).
+  Time: +16% (the T1 steps and the census).
+
+CNF of the certified back end (`sea-arena-solve`) on the 89 queries whose
+output files differ between re and se (the other 222 are byte-identical):
+equal clause count on 73, lower on 16, higher on none; sum ratio se / re
+0.9936; no verdict changed.
+
+Decision with this evidence: solve-eqs's T0 / T1 slice can replace root
+elimination's selection (no query worse in adderCost or in our CNF);
+root elimination stays until the certificate gate over the 311 queries
+(both checkers, no Lean fallback) holds on the branch.
+
+### Results: workloads
+
+29 corpus queries of 200 to 6,000 term lines (every eighth by size;
+16,438 names under W1), each rewritten as is with solve-eqs (the
+reference: residual of solve-eqs on the original query), and under W1
+and W3 (seed 1, cyclic pairs 20%) with solve-eqs and with root
+elimination. Residual = adderCost without the definitions drop-def would
+remove; ratios against the reference (sum, geometric mean of (A+1) /
+(B+1)).
+
+| arm | residual sum | gm | max | <= reference | log steps | log MB | wall (sum) |
+|---|---|---|---|---|---|---|---|
+| original, size rules only | 1.133 | 1.105 | 1.340 | 11 / 29 | 79,174 | 5.1 | 1.8 s |
+| original, solve-eqs (reference) | 1 | 1 | 1 | 29 / 29 | 106,986 | 6.6 | 2.1 s |
+| W1, solve-eqs | 1.023 | 0.998 | 1.439 | 7 / 29 | 1,419,175 | 418.8 | 17.1 s |
+| W1, root elimination | 1.708 | 1.771 | 2.737 | 2 / 29 | 201,765 | 92.2 | 30.5 s |
+| W3, solve-eqs | 1.121 | 1.104 | 1.611 | 3 / 29 | 1,424,045 | 428.5 | 17.7 s |
+| W3, root elimination | 1.811 | 1.884 | 2.972 | 2 / 29 | 217,562 | 96.9 | 32.8 s |
+
+- Recovery: solve-eqs recovers W1 to within 2% of the reference in sum
+  (root elimination leaves 71% more: a rename has gain 0, so it keeps
+  the names), and W3 to within 12%. Not exactly: the size phase before
+  the first solve-eqs phase rewrites the named definitions (sides
+  swapped, equations normalized), and on an equation with a choice the
+  cost can pick an input atom over the name (`b := v - a` for `v - a =
+  b`); the lit test's small query is recovered exactly.
+- Log growth: one `subst` step per elimination redefines the root `and`
+  (as many arguments as there are definitions): on W1 the log is 63
+  times the reference's (419 MB against 6.6 MB) for 13 times the steps.
+  The growth is quadratic in the number of definitions: the largest W3
+  query of the sample (365 KB input, 4,279 eliminations) has a 164 MB
+  log, which the Python checker did not finish in 11 minutes. Batch
+  `subst` ("Checker extensions") makes that one root per phase.
+- The milestone-1 reading: sequential root elimination does not recover
+  W1 (renames are gain 0), so the batch engine is needed for W1; T3 and
+  cycles fire on W3 only.
+- Fixed on the way: a solved term that is, by sharing, the node of a T2
+  var in the same plan (sea-arena-solveeqs-test, planning).
+
 ## Milestones
 
 Estimates in working days.
@@ -532,7 +824,20 @@ the open question is W3 and W2; steps 3 to 6 depend on its outcome.
   multiplication by the inverse, which adderCost prices at w whatever the
   constant (Arena.md, "Linear sums", Open); they stay reserved.
 - Cycles are broken by fewest uses first; a feedback set chosen by the
-  cost oracle is later work.
+  cost oracle is later work. (v1: the removed orientation's var and
+  equation are free for another T1 orientation in the same phase.)
+- (v1) T0 and T1 are committed before any costed move; the
+  improvement step runs only in a phase with no T0 / T1 selection, on the
+  size rules' normal form, so its trial plans never include uncommitted
+  T1 substitutions.
+- (v1) A T1 whose atom is not on the left (`t = x`) is the
+  written orientation only when no solved form competes: on an equation
+  with T3 candidates it is costed with them.
+- (v1) The orientation step needs no unit hint for +-1:
+  the `lin` class's equation case already accepts "up to sign" in both
+  checkers (Lean `linEqB`: `da == db || da == db.neg`).
+- (v1) Batch `subst` reads its hypotheses from b and orders
+  them by the witness ("Checker extensions"); no chain case in eqh.
 
 ## Hypotheses
 
@@ -558,7 +863,17 @@ the open question is W3 and W2; steps 3 to 6 depend on its outcome.
 - A root of 1e5 conjuncts: one batch step rebuilds it once, but its `d`
   step is that size.
 - Root elimination's future: the engine's T0 and T1 slice is root
-  elimination; it stays until the gate of milestone 3 holds.
+  elimination. On the 311 queries solve-eqs alone is never worse in
+  adderCost and lower on 13 ("Results: the 311 queries"); root
+  elimination stays until the CNF and certificate gates hold, then its
+  selection can be replaced.
+- The census of the closure counts a kept definition `x = c` as a class
+  of two members; with definitions kept the census cannot answer the
+  census hypothesis. It needs the classes without the definitions of
+  eliminated symbols (with drop-def, or by excluding them).
+- The cost of the improvement step's trials: each costs the whole plan's
+  substitution; with many T3 moves in one phase this is quadratic, bounded
+  by `--solve-eqs-trials`.
 - Contextual elimination under guards (or, =>, ite) is out of scope;
   on the corpus the definitions with arithmetic sides are all under
   guards.
