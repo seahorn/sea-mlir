@@ -147,6 +147,24 @@ sea.program @lower_bound {
 
 // -----
 
+!k = !sea.mem<!sea.key<8>, i8>
+sea.program @key_index {
+  %a = sea.segment "stack.0" base 1 : i8 size 4 : i8 align 1 kind "stack" : !sea.addr<8>
+  %o = sea.const 0 : i9
+  %ka = sea.shadow.key %a, %o : !sea.addr<8>, i9 -> !sea.key<8>
+  %z = sea.const 0 : i8
+  %n = sea.const 2 : i64
+  %s0 = sea.mem.const %z shadow : !k
+  // expected-error@+1 {{box-set.key-index}}
+  %s1 = sea.box.set %s0[%ka] (%t) = 0 to %n {
+    %v = sea.trunc %t : i64 to i8
+    sea.yield %v : i8
+  } inplace : !k
+  sea.halt
+}
+
+// -----
+
 sea.program @yield_i1 {
   %n = sea.const 2 : i64
   // expected-error@+1 {{body must yield an i1}}
