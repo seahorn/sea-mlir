@@ -700,7 +700,7 @@ What it does not apply to:
 ### Machine-checked
 
 The lemmas of this section are proved in
-seam-lean (module `SeaM/VCDefs`; the proofs are to be published), over
+[seam-lean](https://github.com/seahorn/seam-lean) (module `SeaM/VCDefs`; the proofs are to be published), over
 a model of the index terms at one width w:
 
 - B1: `low_k(e) = extract(k-1, 0, e)` for every term the rebuild handles

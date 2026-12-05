@@ -2,7 +2,7 @@
 
 `sea-seam-export` prints the SeaM terms of one straight-line
 `sea.program` as one JSON document. It is the exporter for the conformance
-checks of [seam-lean](https://github.com/agurfinkel/seam-lean), where the
+checks of [seam-lean](https://github.com/seahorn/seam-lean), where the
 pointer semantics of SeaM, its translation to bit-vectors, and its rewrite
 rules are formalized in Lean. The formalization is not part of a sea-mlir
 release; the checks run from seam-lean against a pinned sea-mlir revision.

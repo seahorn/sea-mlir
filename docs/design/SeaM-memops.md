@@ -261,7 +261,7 @@ the fourth memory-operation term: `isMemOpTerm`, `memOpDst`, `memOpLen`
 cover it, so the range machinery (decideIn, accessRanges, rangeInBounds,
 addr.prune-size0 over its range, shadow memories, leaf splitting) is
 shared. What differs, and why (docs/design/MemFill.md, "SeaM", has the
-rule table with the seam-lean theorem of each rule):
+rule table with the [seam-lean](https://github.com/seahorn/seam-lean) theorem of each rule):
 
 - the hit form: a numeral offset only (the data byte); a read whose
   offset is not decided falls back to the store expansion of the fill

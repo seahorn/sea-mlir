@@ -239,7 +239,7 @@ address 0 in the placed program before it.
 
 - S4: precision, measured in both modes (pull-ite parity,
   `ptr.load-resolve` through `wselect` and store-map hits, `IS_OVERLAP`).
-- S5: Lean (`Ty.ptr`, the erasure lemma, rules restated; seam-lean).
+- S5: Lean (`Ty.ptr`, the erasure lemma, rules restated; [seam-lean](https://github.com/seahorn/seam-lean)).
 - S6: opaque mode's pointer companion (reconstruction of split pointer
   loads; 207 in 22 vcc jobs). First pull shared conditions out of concatenations. The 116 split loads left on vcc are not ones the companion
   resolves: its guard `PTR_TO_BITS(c) = bits` folds only when the bytes

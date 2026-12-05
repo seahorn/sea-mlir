@@ -35,6 +35,8 @@ rules in docs/agents/rules.md, "IR handles").
 
 ## Layout
 
+- Lean counterparts: seam-lean (SeaM rules), sea-bed (dialect semantics), sea-arena-lean (rewrite certificates); `docs/trust/formal.md`.
+
 - `include/sea/Dialect/Sea/*.td` — the dialect (ODS); `lib/Dialect/Sea/`
 - `include/sea/Dialect/SeaImp/`, `lib/Dialect/SeaImp/` — `seaimp`, the
   imperative layer over sea: variables (`seaimp.var` / `get` / `set`),

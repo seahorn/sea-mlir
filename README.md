@@ -107,6 +107,15 @@ which ones a result used.
 See [Why trust it](docs/trust/index.md) and
 [Known limitations](docs/reference/limitations.md).
 
+Formal developments in Lean, each in its own repository
+([overview](docs/trust/formal.md)):
+[seam-lean](https://github.com/seahorn/seam-lean) (the SeaM rewriter,
+proved),
+[sea-bed](https://github.com/seahorn/sea-bed) (semantics of the `sea`
+dialect) and
+[sea-arena-lean](https://github.com/seahorn/sea-arena-lean) (certified
+checking of rewrite certificates).
+
 ## 📦 Install
 
 Homebrew, on Linux x86-64 (Ubuntu 24.04 or newer) and macOS arm64

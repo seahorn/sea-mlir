@@ -11,7 +11,7 @@ in the end to a better tool.
 
 Each part of the specification gets the techniques that fit it: unit
 tests, fuzzing, equivalence checking, coverage and, for the foundations,
-formal proofs in Lean. Each technique has its own strengths and
+formal proofs in Lean ([Formal developments](formal.md)). Each technique has its own strengths and
 weaknesses. Together they make a tool that is both efficient and
 trusted.
 
@@ -113,11 +113,14 @@ check in Lean confirms that each term, and its translation to
 bit-vectors, evaluates to the same value as the interpreter. In addition,
 a reviewer independent of its authors has compared the C++ code of the
 proved rules with the Lean statements. The formalization lives in its own
-repository: [seam-lean](https://github.com/agurfinkel/seam-lean).
+repository: [seam-lean](https://github.com/seahorn/seam-lean).
 
 The semantics of the core of the `sea` dialect itself is formalized in
 Lean as well, in sea-bed, and checked against the interpreter
-([Formal semantics](../reference/semantics.md)).
+([Formal semantics](../reference/semantics.md)). A third development,
+[sea-arena-lean](https://github.com/seahorn/sea-arena-lean), is a
+certified checker for the certificates of a term rewriter. [Formal
+developments](formal.md) describes all three.
 
 ### Gates on every change
 
