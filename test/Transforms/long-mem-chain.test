@@ -1,0 +1,13 @@
+RUN: %python %s.py 65536 > %t.mlir
+RUN: sea-opt %t.mlir --sea-verify-shadow --sea-lower-tracking --sea-lower-fat-pointers -o /dev/null
+RUN: sea-opt %t.mlir --sea-erase-mem-ssa -o /dev/null
+RUN: sea-opt %t.mlir --sea-widen-memory -o /dev/null
+
+The memory classes of a program (sea::MemoryRoles in sea-verify-shadow,
+sea-lower-tracking, sea-lower-fat-pointers, sea-erase-mem-ssa,
+sea-widen-memory) follow its
+Mem-SSA chains; a union-find that recursed along a chain of 65536 stores
+overflowed the stack (include/sea/Support/UnionFind.h).
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

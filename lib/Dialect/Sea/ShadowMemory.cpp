@@ -21,23 +21,12 @@ namespace sea {
 
 static bool isMem(Value v) { return v && isa<MemType>(v.getType()); }
 
-Value MemoryRoles::find(Value v) const {
-  auto it = parent.find(v);
-  if (it == parent.end() || it->second == v)
-    return v;
-  Value r = find(it->second);
-  parent[v] = r;
-  return r;
-}
+Value MemoryRoles::find(Value v) const { return classes.find(v); }
 
 void MemoryRoles::unite(Value a, Value b) {
   if (!isMem(a) || !isMem(b))
     return;
-  parent.try_emplace(a, a);
-  parent.try_emplace(b, b);
-  Value ra = find(a), rb = find(b);
-  if (ra != rb)
-    parent[ra] = rb;
+  classes.unite(a, b);
 }
 
 MemoryRoles::MemoryRoles(Operation *root) {
@@ -45,10 +34,10 @@ MemoryRoles::MemoryRoles(Operation *root) {
   root->walk([&](Operation *op) {
     if (auto mc = dyn_cast<MemConstOp>(op)) {
       (mc.getShadow() ? shadowRoots : dataRoots).push_back(mc.getResult());
-      parent.try_emplace(mc.getResult(), mc.getResult());
+      classes.insert(mc.getResult());
     } else if (auto mn = dyn_cast<MemNondetOp>(op)) {
       dataRoots.push_back(mn.getResult());
-      parent.try_emplace(mn.getResult(), mn.getResult());
+      classes.insert(mn.getResult());
     } else if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
                    BoxSetOp, ResetModifiedOp>(op)) {
       unite(op->getOperand(0), op->getResult(0));

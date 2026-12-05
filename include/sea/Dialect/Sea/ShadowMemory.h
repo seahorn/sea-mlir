@@ -27,6 +27,7 @@
 
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
+#include "sea/Support/UnionFind.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -61,7 +62,7 @@ public:
 private:
   mlir::Value find(mlir::Value v) const;
   void unite(mlir::Value a, mlir::Value b);
-  mutable llvm::DenseMap<mlir::Value, mlir::Value> parent;
+  UnionFind<mlir::Value> classes;
   struct Roots {
     mlir::Value shadow, data;
   };

@@ -51,6 +51,7 @@
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Support/Diag.h"
+#include "sea/Support/UnionFind.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Builders.h"
@@ -95,15 +96,8 @@ public:
                       llvm::cl::init(false)};
 
 private:
-  Value find(Value v) {
-    Value &p = parent[v];
-    if (!p)
-      p = v;
-    if (p == v)
-      return v;
-    return p = find(p);
-  }
-  void unite(Value a, Value b) { parent[find(a)] = find(b); }
+  Value find(Value v) { return parent.find(v); }
+  void unite(Value a, Value b) { parent.unite(a, b); }
   bool aligned(Value addr, std::optional<uint64_t> align);
   bool provenAligned(Value v, unsigned depth);
   bool constMultiple(Value len);
@@ -113,7 +107,7 @@ private:
   analyze(ArrayRef<Value> members,
           llvm::DenseMap<Value, std::pair<std::string, Operation *>> &refused);
 
-  llvm::DenseMap<Value, Value> parent;
+  UnionFind<Value> parent;
   llvm::DenseMap<Value, bool> alignedCache;
   /// the word size analyze() checks
   uint64_t wordBytes = 0;

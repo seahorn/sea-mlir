@@ -62,6 +62,7 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/SeaImp/SeaImpOps.h"
 #include "sea/Support/Diag.h"
+#include "sea/Support/UnionFind.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Builders.h"
@@ -116,22 +117,7 @@ Value consumedMem(Operation *op) {
 }
 
 /// Union-find over memory values.
-struct Classes {
-  DenseMap<Value, Value> parent;
-  Value find(Value v) {
-    auto it = parent.find(v);
-    if (it == parent.end()) {
-      parent[v] = v;
-      return v;
-    }
-    if (it->second == v)
-      return v;
-    Value r = find(it->second);
-    parent[v] = r;
-    return r;
-  }
-  void unite(Value a, Value b) { parent[find(a)] = find(b); }
-};
+using Classes = UnionFind<Value>;
 
 /// The current memory version at a point.
 struct State {
@@ -198,14 +184,14 @@ LogicalResult Eraser::collect() {
     for (BlockArgument a : b.getArguments())
       if (isMem(a)) {
         memValues.push_back(a);
-        classes.find(a);
+        classes.insert(a);
       }
     for (Operation &op : b) {
       for (Value r : op.getResults()) {
         if (!isMem(r))
           continue;
         memValues.push_back(r);
-        classes.find(r);
+        classes.insert(r);
         if (isRoot(&op)) {
           // a variable has no context (it is in the entry block)
           if (auto mn = dyn_cast<MemNondetOp>(&op); mn && mn.getCtxAttr()) {

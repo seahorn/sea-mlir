@@ -49,6 +49,7 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
+#include "sea/Support/UnionFind.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Builders.h"
@@ -76,15 +77,10 @@ public:
   void runOnOperation() override;
 
 private:
-  Value find(Value v) {
-    Value &p = parent[v];
-    if (!p)
-      p = v;
-    return p == v ? v : (p = find(p));
-  }
-  void unite(Value a, Value b) { parent[find(a)] = find(b); }
+  Value find(Value v) { return parent.find(v); }
+  void unite(Value a, Value b) { parent.unite(a, b); }
 
-  llvm::DenseMap<Value, Value> parent;
+  UnionFind<Value> parent;
 };
 
 static bool isTrackingUse(Operation *op) {
