@@ -602,17 +602,27 @@ def attest(a):
     return 0 if all(r[0] == "success" for r in results.values()) else 1
 
 
-def perf_base(a, sha, version=binary_revision):
-    """The base commit of bench-perf (None: not recordable) and its label."""
+def perf_base(
+    a,
+    sha,
+    version=binary_revision,
+    resolve=resolve_commit,
+    rev_parse=lambda ref: git("rev-parse", ref),
+):
+    """The base commit of bench-perf (None: not recordable) and its label.
+
+    `version`, `resolve` and `rev_parse` are parameters so the self-test runs
+    without a build and without history (CI checks out one commit).
+    """
     if not a.base_sea_vc:
-        base = git("rev-parse", a.base) if a.base else default_base(sha)
+        base = rev_parse(a.base) if a.base else default_base(sha)
         return base, base[:10]
     rev, dirty = version(a.base_sea_vc)
     label = revision_label(rev, dirty)
-    key = supplied_base(rev, dirty, resolve_commit)
+    key = supplied_base(rev, dirty, resolve)
     if not a.base:
         return key, label
-    ref = git("rev-parse", a.base)
+    ref = rev_parse(a.base)
     if key != ref:
         raise Refuse(
             f"--base {a.base} is {ref}, but {a.base_sea_vc} reports {label}"
@@ -749,32 +759,40 @@ def self_test():
     assert supplied_base(head[:10], True, resolve_commit) is None
     assert supplied_base("0" * 10, False, resolve_commit) is None
     assert supplied_base(None, False, resolve_commit) is None
-    # the base of bench-perf: --base alone, --base-sea-vc alone, both
+    # the base of bench-perf: --base alone, --base-sea-vc alone, both; two
+    # made-up commits, resolved by stubs (no history needed)
     ns = argparse.Namespace
-    prev = git("rev-parse", "HEAD~1")
-    assert perf_base(ns(base=prev, base_sea_vc=None), head) == (prev, prev[:10])
-    assert perf_base(
-        ns(base=None, base_sea_vc="/b/sea-vc"), head, lambda p: (head, False)
-    ) == (head, head)
-    assert perf_base(
-        ns(base=None, base_sea_vc="/b/sea-vc"), head, lambda p: (head, True)
-    ) == (None, head + "-dirty")
-    assert perf_base(
-        ns(base=None, base_sea_vc="/b/sea-vc"), head, lambda p: (None, False)
-    ) == (None, UNVERSIONED)
-    assert perf_base(
-        ns(base=head, base_sea_vc="/b/sea-vc"), prev, lambda p: (head[:10], False)
-    ) == (head, head[:10])
-    for rev, dirty in ((prev, False), (head, True), (None, False)):
+    h1, h2 = "1" * 40, "2" * 40
+    known = {h1: h1, h1[:10]: h1, h2: h2, h2[:10]: h2}
+
+    def res(r):
+        return known.get(r)
+
+    def rp(r):
+        return known[r]
+
+    def pb(base, ver, sha=h2):
+        return perf_base(
+            ns(base=base, base_sea_vc=None if ver is None else "/b/sea-vc"),
+            sha,
+            ver,
+            res,
+            rp,
+        )
+
+    assert pb(h2, None) == (h2, h2[:10])
+    assert pb(None, lambda p: (h1, False)) == (h1, h1)
+    assert pb(None, lambda p: (h1[:10], False)) == (h1, h1[:10])
+    assert pb(None, lambda p: (h1, True)) == (None, h1 + "-dirty")
+    assert pb(None, lambda p: ("3" * 10, False)) == (None, "3" * 10)
+    assert pb(None, lambda p: (None, False)) == (None, UNVERSIONED)
+    assert pb(h1, lambda p: (h1[:10], False)) == (h1, h1[:10])
+    for rev, dirty in ((h2, False), (h1, True), (None, False), ("3" * 10, False)):
         try:
-            perf_base(
-                ns(base=head, base_sea_vc="/b/sea-vc"),
-                prev,
-                lambda p, r=(rev, dirty): r,
-            )
+            pb(h1, lambda p, r=(rev, dirty): r)
             raise AssertionError("mismatch not refused")
         except Refuse as e:
-            assert head in str(e) and "/b/sea-vc" in str(e), e
+            assert h1 in str(e) and "/b/sea-vc" in str(e), e
     assert "/" not in perf_description(c, 10, 2, UNVERSIONED, 1)
     d = perf_description(c, 10, 2, "0" * 10, 1)
     assert "1 over 2x" in d and len(d) <= DESC_MAX, d
