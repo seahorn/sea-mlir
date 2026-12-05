@@ -468,9 +468,22 @@ Accept when all of:
 eqh(x, y) under a set H: one class or one class constant; or {key(x),
 key(y)} equals some H_j (either order); or one head (operator,
 parameters) and sort with pairwise eqh arguments of the current
-structure. Keys as today (a class's constant, else its class). Memoized
-per node pair, linear in the pairs met; H is indexed by key, so a lookup
-is constant time.
+structure. Keys as today (a class's constant, else its class). H is
+indexed by key, so a lookup is constant time.
+
+Memo discipline. eqh is memoized per node pair, so the check stays linear
+in the pairs met, but the hypothesis set differs between the checks:
+check 4 for j uses H_<j, check 5 uses all of H. A pair proved under a
+larger set is not proved under a smaller one, so one memo shared without
+care would be a false acceptance: a pair (u, v) proved in check 5 (or for
+a later j) with the help of H_j, then found in the memo while checking
+a_kj against b_kj under H_<j, would let the definition of x_j be compared
+under its own hypothesis, which the least-false argument below does not
+allow. The checker therefore runs check 4 in increasing j and then check
+5, and memoizes successes only: the sets only grow along that order, so
+a success remains a success under every later set. (Equivalently: key the
+memo by (pair, prefix length).) Failures are not memoized, or only per
+prefix length.
 
 Reject otherwise: `e.subst` with the first failing conjunct, as today.
 
@@ -522,11 +535,25 @@ Effect: a's root slot moves to b: the checker records the weak edge
 class(a) -> class(b) with the hidden symbol `var`; no union. At `q`,
 in_i and out_i must be in one class, or connected by a path of union-find
 classes and weak edges from class(in_i) to class(out_i); the hidden set
-X_i is the vars of the weak edges on that path. No symbol of X_i may occur
-in the output file (checked by the binding, `q.hidden`).
+X_i is the vars of the weak edges on that path.
 
+The hidden sets must also be checked across roots and premises; per root
+alone they are unsound. Counterexample: in_1 = and(x = 0, p) and in_2 =
+and(x = 1, p), each dropping its definition of x, give the outputs p and
+p: the output is satisfiable, the input (both roots) is not; the
+extension must give x one value for both roots. So at `q`, with X the
+union of the X_i:
+
+- the X_i are pairwise disjoint;
+- no symbol of X_i occurs in another root's input structure (the `d`
+  structure of in_j, j != i);
+- no symbol of X occurs in the output file (the binding);
+- no symbol of X occurs in a premise that `q` lists.
+
+Any violation is `q.hidden`. With one root (sea-terms rewrites the
+conjunction of a file's roots as one root) the first two are vacuous.
 Reject kinds: `w.shape` (1), `w.def` (2), `w.occurs` (3, 4), `w.used`
-(5), `q.hidden`.
+(5), `q.hidden` (the checks at `q` above).
 
 The claim with drops is the second kind (Certification): for every I,
 input(I) implies output(I); and for every I with output(I) there is an
@@ -555,11 +582,19 @@ checker: the model converter evaluates the dropped definitions in reverse
 order of the log's `w` steps (sea-terms `--model` would apply it; not
 specified further here).
 
-Open for the approval: whether `w` may appear before later rewriting
-steps (as specified) or only as a final phase (the checker would then
-need only the `q` form: `q.out` naming the dropped conjuncts), and
-whether the hidden set goes into the term file header so that the claim
-is checkable from the files alone.
+Open for the approval:
+
+- Where `w` may appear. As specified, anywhere; then the checks at `q`
+  are over weak-edge paths, and a later step could reintroduce a hidden
+  symbol into a root that the path does not cover, so the path checks
+  must also cover every node a later step builds over the hidden symbol.
+  Proposed instead: drop-def only as the final phase (after the last
+  rewriting step, right before `q`), so the hidden sets are read off the
+  final roots and the checks at `q` are the whole story.
+- The hidden set in the term file header makes the claim readable from
+  the files alone (which symbols are projected away). It does not make
+  a model converter: the converter needs the dropped definitions
+  themselves (x_j = t_j, in drop order), which only the log has.
 
 ## Workloads
 
@@ -667,7 +702,9 @@ wants in between (runArena runs the size rules after each phase).
    alone; a rejected plan leaves no trace); the largest gain
    per conjunct is taken if it is at least `--solve-eqs-min-gain` (1;
    a must symbol: any gain) and acyclic with the plan. Ties: the written
-   orientation, then fewer uses of var, then the term order. At most
+   orientation, then fewer uses of var, then the term order. When no
+   candidate of a conjunct reaches the least gain, its best must
+   candidate is taken, if it has one. At most
    `--solve-eqs-trials` (1000) trials per phase. Settled here: the
    design's step 4 ("each alternative orientation of a selected one") is
    not done; T0 / T1 are committed first and the next phase costs the
@@ -685,16 +722,21 @@ dereference of the planned conjuncts (`derefDelta`, as root
 elimination's trial), the projected output by default (definitions of
 eliminated atoms dropped, `--solve-eqs-cost=dropped`; `kept` prices the
 output as committed), plus `--solve-eqs-nonlinear-penalty` per
-occurrence of an eliminated symbol as an argument of a bvmul of two
+occurrence of an eliminated symbol (outside its definition: the
+conjunct and the nodes private to it, such as a solved form's pivot
+user, are excluded; a user shared with another conjunct counts) as an
+argument of a bvmul of two
 non-numerals, a division or remainder, or a foreign operator. The
 default `dropped` is an open choice: it is what the engine is for
 (eliminating symbols) and what drop-def will make the output, but the
 committed output keeps the definitions, so on the committed output a T3
 move of positive projected gain can have gain 0. Tags: `--solve-eqs-
 keep`, `--solve-eqs-must` (a must symbol left: warning
-`solve-eqs.must-left`), `--solve-eqs-project` (QEL: these must, every
-other atom keep); names are the atoms' printed names, an unknown name is
-a usage error.
+`solve-eqs.must-left`: a must symbol that still occurs in a conjunct
+other than one defining it, read from the arena), `--solve-eqs-project`
+(QEL: these must, every other atom keep); names are the atoms' printed
+names; an unknown name, or one both kept and must, is a usage error,
+checked before any file is written.
 
 `--report-cost` prints `rewrite.cost: after= residual= droppable=`:
 adderCost of the output's cone, and of the cone without the conjuncts
@@ -706,7 +748,7 @@ way for every arm, root elimination's included.
 ### Results: the 311 queries
 
 `sea-terms --rewrite=dag` on the 311 pure bit-vector queries of the
-corpus (term files `terms-c4740a8/inline`), three arms: root elimination
+term-format corpus, three arms: root elimination
 with its defaults (re), solve-eqs alone with its defaults (se), and both
 (re+se: root elimination's rounds, then solve-eqs's phases).
 
