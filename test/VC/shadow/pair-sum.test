@@ -1,0 +1,31 @@
+// RUN: %python %S/../Inputs/shadow-sum.py shadow -M 16 -L 4 > %t.s.mlir
+// RUN: %python %S/../Inputs/shadow-sum.py plain -M 16 -L 4 > %t.p.mlir
+// RUN: %python %S/../Inputs/shadow-sum.py shadow -M 16 -L 4 --copy > %t.sc.mlir
+// RUN: sea-vc %t.s.mlir --lower --seam --dag-stats > %t.s.out
+// RUN: sea-vc %t.p.mlir --lower --seam --dag-stats > %t.p.out
+// RUN: %python %S/../Inputs/dag-near.py %t.s.out %t.p.out 0.01 | FileCheck %s --check-prefix=NEAR
+// RUN: sea-vc %t.s.mlir --lower --seam --smt2 | FileCheck %s --check-prefix=QUERY
+// RUN: sea-vc %t.sc.mlir --lower --seam --smt2 | FileCheck %s --check-prefix=QUERY
+// RUN: FileCheck %s --check-prefix=UNSAT < %t.s.out
+// RUN: sea-vc %t.sc.mlir --lower --seam | FileCheck %s --check-prefix=UNSAT
+// RUN: %python %S/../Inputs/shadow-sum.py shadow -M 2 -L 1 --copy > %t.small.mlir
+// RUN: sea-vc %t.small.mlir --lower --seam --seam-check 2>&1 | FileCheck %s --check-prefix=CHECK-FIRINGS
+// Metadata runs and reads of one object at a symbolic row offset A + c
+// (docs/design/ShadowMemories.md, 3.6): a same-object in-test compares the
+// program's w-bit offsets, so the solver cancels A in x - y as in the
+// plain program's address difference; a w + 2-bit difference of zero
+// extensions does not cancel and each (read, run) pair costs a subtractor
+// in the bit-blast. A read through a copy keeps a pair key of the source
+// object (shadow.key-copy), whose in-tests are the same w-bit compares,
+// not 2w + 1-bit key arithmetic. The VC of the runs and reads equals the
+// plain memory's (A-SEP) in size, with no premise.
+// NEAR: dag-near
+// QUERY-NOT: (_ zero_extend 2)
+// QUERY-NOT: #b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+// QUERY: (check-sat)
+// A 2w + 1-bit key compare has numerals of 129 bits; none is left.
+// UNSAT: result: unsat
+// CHECK-FIRINGS: seam-check: {{.*}} invalid=0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -1307,6 +1307,15 @@ static cl::opt<bool> seamShadowKeyIn(
              "comparison"),
     cl::init(true));
 
+static cl::opt<bool> seamShadowKeyCopy(
+    "seam-shadow-key-copy",
+    cl::desc("With --seam: a read through a memmove between shadow "
+             "memories with pair keys reads the source at a pair key of "
+             "the source object (shadow.key-copy; exact; "
+             "docs/design/ShadowMemories.md). Default on; =0 for "
+             "comparison"),
+    cl::init(true));
+
 static cl::opt<bool> seamShadowIndex(
     "seam-shadow-index",
     cl::desc("With --seam: a read of a shadow memory with pair keys "
@@ -3167,7 +3176,10 @@ TYPICAL:
                                  #   --seam-shadow-index=0 off); a read at
                                  #   its own object's key compares
                                  #   offsets (shadow.key-in / key-eq;
-                                 #   --seam-shadow-key-in=0 off). All use
+                                 #   --seam-shadow-key-in=0 off), a read
+                                 #   through a memmove its source object's
+                                 #   key (shadow.key-copy;
+                                 #   --seam-shadow-key-copy=0 off). All use
                                  #   LAYOUT (the obj.k = <address>
                                  #   equations; not an assumption)
                                  #   The premises are assumed and reported
@@ -6636,16 +6648,17 @@ int main(int argc, char **argv) {
   }
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
        !seamRowGroup || !seamShadowIndex || !seamCancelNeg ||
-       !seamShadowKeyIn || seamCheckInbPremise || !seamLayout || !seamArm ||
-       !seamPruneSize0 || seamWide || seamWideIteOpen || !seamLeafSplit ||
-       seamLeafSplitPartial || seamPullIndex ||
-       seamOffsetLeaves.getNumOccurrences() || seamResolveIteNodes ||
-       seamPullConcat || seamCongruence.getNumOccurrences() ||
+       !seamShadowKeyIn || !seamShadowKeyCopy || seamCheckInbPremise ||
+       !seamLayout || !seamArm || !seamPruneSize0 || seamWide ||
+       seamWideIteOpen || !seamLeafSplit || seamLeafSplitPartial ||
+       seamPullIndex || seamOffsetLeaves.getNumOccurrences() ||
+       seamResolveIteNodes || seamPullConcat ||
+       seamCongruence.getNumOccurrences() ||
        ptrCompanion != CompanionMode::Off || !seamStoreMap || !seamSimplify) &&
       !seam)
     return fail("--seam-premises, --seam-out-of-object, --seam-row-expand, "
                 "--seam-row-group, --seam-shadow-index, --seam-cancel-neg, "
-                "--seam-shadow-key-in, "
+                "--seam-shadow-key-in, --seam-shadow-key-copy, "
                 "--seam-check-inb-premise, --seam-layout, --seam-prune-size0, "
                 "--seam-wide, --seam-wide-ite-open, --seam-leaf-split, "
                 "--seam-leaf-split-partial, --seam-offset-leaves, "
@@ -7908,6 +7921,7 @@ int main(int argc, char **argv) {
     seamOpts.shadowIndex = seamShadowIndex;
     seamOpts.cancelNeg = seamCancelNeg;
     seamOpts.shadowKeyIn = seamShadowKeyIn;
+    seamOpts.shadowKeyCopy = seamShadowKeyCopy;
     seamOpts.checkInbPremise = seamCheckInbPremise;
     // own reads with their loads' execution conditions: also for the
     // stride rule's model check (AckermannModel::strideBroken)

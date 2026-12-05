@@ -149,6 +149,15 @@
   67.2 % after (`ult k 16`: 67.0 %).
 
 ### Fixes
+- SeaM, pair-keyed shadow memories: a same-object in-test compares the
+  w-bit offsets with a borrow test (`shadow.key-in`, exact), not their
+  w + 2-bit zero extensions, which z3 could not cancel; a read through a
+  memmove between pair-keyed memories reads the source at a pair key of
+  the source object (`shadow.key-copy`, exact; `--seam-shadow-key-copy`,
+  default on). Programs with shared row offsets in metadata keys went
+  from a timeout back to the time of address keys
+  (docs/design/ShadowMemories.md, 9.4). Queries without shadow memories
+  do not change.
 - `sea-merge-asserts` refuses a program with a `sea.loop`
   (`merge-asserts.loop-op`, inline it first with `sea-inline-loops`); it
   produced invalid IR (a branch to a block of another region).

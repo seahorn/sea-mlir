@@ -794,7 +794,8 @@ def Sea_MemConstOp : Sea_Op<"mem.const", [
       the program can break it). Per-byte metadata of K objects in one
       shadow memory costs what one memory per object costs
       (shadow.key-apart, shadow.key-index), and a same-object read
-      compares offsets (shadow.key-in, shadow.key-eq).
+      compares offsets (shadow.key-in, shadow.key-eq), and a read through a
+      copy keeps a pair key of the source object (shadow.key-copy).
     - Refused (sea-lower-shadow): a pair key that may come from
       `sea.ptr.from_int` of a value other than 0 (`shadow.key-from-int`:
       for integer keys use an address-indexed shadow memory), and tracking
