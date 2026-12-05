@@ -141,7 +141,7 @@ a decision that is not at an access (a compare operand of ROW, an
   `ite(c2, node(b, k), X)` and `ite(c2, b + k, X)`, X a loaded pointer,
   stay an ite although both have provenance Unknown (keeping the first
   would give the leaf `b + k` the view b). Also, every access term of t
-  (select, store, wselect, wstore, store-map, mset, mcopy, mhavoc, mfill,
+  (select, store, wselect, wstore, store-map, mset, mcopy, mhavoc, mfill, mgen,
   `IS_OVERLAP`, also inside node indices and store-map entries) occurs in e
   and no ite, and, or or implication in e has an access below it (then the
   kept branch makes no access the other path does not make, at every sort,

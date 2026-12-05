@@ -278,6 +278,12 @@ rule table with the [seam-lean](https://github.com/seahorn/seam-lean) theorem of
 The [OPEN] above on store-map entries stays open for MFILL: a fill is a
 term, and ends the store-map run below it as the others do.
 
+`MEM_GEN` (`mgen(M, d, n, a, tv, body)`, sea.box.set) is not one of these
+range terms: its count is in cells (i64) and its run strided, so
+`isMemOpTerm` excludes it and each user handles it on its own
+(`isGenTerm`). Its rules, boundary and limits: docs/design/BoxSet.md,
+"SeaM".
+
 ## Order
 
 1. MCOPY / MSET / MHAVOC terms, the read rules, `solverTerm`; `--seam`

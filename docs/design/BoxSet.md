@@ -5,18 +5,24 @@ verifier: `lib/Dialect/Sea/SeaOps.cpp`), its cell count
 (`boxSetCells`, `include/sea/Dialect/Sea/Semantics.h`), its
 interpreter execution (`lib/Interp/Interpreter.cpp`, `execBoxSet`), the
 expansion `sea-expand-box-set` (`lib/Transforms/ExpandBoxSet.cpp`) and
-the `--mem=lambda` encoding (`lib/VC/OpSem.cpp`, `SeaOpSem::execBoxSet`).
+the `--mem=lambda` encoding (`lib/VC/OpSem.cpp`, `SeaOpSem::execBoxSet`),
+the SeaM term `mgen` (`include/sea/Expr/ExprOpArray.hh`, its read
+equation and boundary in `include/sea/Expr/MemOps.hh`, its rules in
+`include/sea/Expr/SeaMRules.hh` `rowGen` / `genOp`, its encoding
+`SeaOpSem::execGenTerm`).
 Derivations: `utils/derive-box-set.py`.
 Tests: `test/Dialect/Sea/box-set.mlir`, `test/Dialect/Sea/box-set-invalid.mlir`,
 `test/Dialect/Sea/box-set-derive.test`, `test/Interp/mem/box-set.mlir`,
 `test/Transforms/box-set-passes.mlir`, `test/Transforms/box-set-loops.mlir`,
-`test/VC/box-set/*.mlir`, and the
+`test/VC/box-set/*.mlir` (SeaM: `seam-rules.mlir`, `seam-agree.mlir`,
+`seam-agree-const.mlir`), `test/SeamExport/box-set.mlir`, and the
 box.set reads of the semantics oracle (`utils/check-semantics.py`,
 `test/Interp/semantics-z3.test`).
 
-Status: stage 1 (the op, the interpreter, the expansion, the lambda
-encoding, the A-INB check). The SeaM term and pair-key shadow memories are
-stages 2 and 3 (section "Stages").
+Status: stages 1 (the op, the interpreter, the expansion, the lambda
+encoding, the A-INB check) and 2 (the SeaM term mgen, section "SeaM").
+Pair-key shadow memories and the exported term are stages 3 and 4
+(section "Stages").
 
 ## Why
 
@@ -125,9 +131,9 @@ The points below are decided here.
 | `box-set.value-type` | op verifier | a yield of another type than the cell type |
 | `box-set.body` | op verifier | a body op that is not a pure integer op: loads, pointer / address / key / struct ops, nondets and other effects, nested regions, nsw / nuw |
 | `box-set.stride-layout` | sea-verify-shadow (and the interpreter) | a stride above 1 on a data memory of the exact layout |
-| `vc.box-set-symbolic` | sea-expand-box-set | a count that is not a constant, outside `--mem=lambda` |
+| `vc.box-set-symbolic` | sea-expand-box-set | a count that is not a constant, outside `--mem=lambda`; under `--seam` a set mgen does not take (the message names why: a pointer-indexed shadow memory, a keyed memory that is not a shadow memory, a data memory with an index of fewer than 64 bits) |
 | `vc.box-set-large` | sea-expand-box-set | more than 2^16 cells to expand (memset's VC bound; above 1024 the warning `vc.box-set-expanded-large`) |
-| `vc.box-set` | VC | a set that reaches the array or SeaM encoding (not lowered) |
+| `vc.box-set` | VC | a set that reaches the array encoding (not lowered), or the SeaM encoding outside mgen's memories |
 | `shadow.box-set-pair` | sea-lower-shadow | a kept set of a pair-key shadow memory |
 | `check-inb.unsupported` | sea-check-inb | a strided set of a data memory, or pointers other than 64 bits |
 | `erase-mem-ssa.unsupported` | sea-erase-mem-ssa | the set has no seaimp form |
@@ -143,9 +149,9 @@ memory of a set (the variable verifier admits seaimp ops only); a
 |---|---|---|
 | interpreter (sea-run) | the body at t = 0 .. min(n, 2^(w-a)) - 1 | same |
 | arrays (default) | sea-expand-box-set: one store per cell | error vc.box-set-symbolic |
-| `--seam` (stage 1) | sea-expand-box-set, as arrays | error vc.box-set-symbolic |
+| `--seam` | the mgen term (`--seam-box-set=symbolic`: sea-expand-box-set, as arrays) | the mgen term (section "SeaM"); a set it does not take: error vc.box-set-symbolic |
 | `--mem=lambda` | the definition, a lambda | the definition, a lambda |
-| `--check-inb` | one range check, then expanded | one range check (`n == 0 or deref(p, n)`); the job then errors with vc.box-set-symbolic until stage 2 |
+| `--check-inb` | one range check, then expanded | one range check (`n == 0 or deref(p, n)`), then the mgen term |
 
 **Expansion.** `sea-expand-box-set` runs in the VC lowering right after
 sea-lower-box-all and the first sccp / cse (a count computed from
@@ -167,16 +173,122 @@ sea-expand-intrinsics (which walks the body) like any other.
 (n cells of one unit from p; v1: stride 1). The `--check-inb` job
 instruments first and expands after its first sccp / assume-fold /
 canonicalize (a count computed from constants is a constant there), so
-the job sees one check per set. The job needs `--seam`, which expands
-only constant counts: a set of a symbolic count is error
-vc.box-set-symbolic in the job until stage 2 (the instrumentation alone,
-`sea-opt --sea-check-inb`, handles it).
+the job sees one check per set. The job runs `--seam`: a set of a
+symbolic count is the mgen term there.
 Shadow sets get none.
 
 **Replay.** A sat model with a large n replays through the interpreter,
 which runs the body once per cell up to the step limit; a model with
 n above 2^20 cells cannot be replayed (unconfirmed, as `--replay-original`
 with box.all).
+
+## SeaM: the mgen term
+
+With `--seam` a sea.box.set is one memory-valued term,
+
+    mgen(M, d, n, a, tv, body)
+      cell j: (k[a-1:0] = 0 and zext(k >>u a) <u zext(n)) ? body[tv := k >>u a] : M[j]
+      with k = j - d (w bits), the compare in max(w, 64) bits
+
+the definition of section "Semantics" (the clamp included: the cell
+number k >>u a is below 2^(w-a)). `tv` is a 64-bit constant of the op's
+own (`mgen.t.<result>`), free in the body only; the body is the term of
+the region's ops with `%t = tv`, encoded once (`SeaOpSem::intOpTerm`).
+No binder: the body reads no memory, so a hit is `body[tv := idx]`, a
+substitution (`GenSubst`, which copies only the nodes above tv). `a` is
+log2 of the stride, n the i64 count. The term is not one of the range
+terms of SeaM-memops.md (`isMemOpTerm`): its count is in cells and its
+run is strided, so every user of those terms handles it on its own
+(`isGenTerm`).
+
+**Which sets.** `sea-expand-box-set{keep-seam=symbolic|all}` keeps the
+sets mgen takes; the others are expanded (a constant count) or refused
+(vc.box-set-symbolic, naming why):
+
+| memory | mgen | why |
+|---|---|---|
+| shadow, address index (exact or keyed) | yes | no A-INB range |
+| data, exact layout, index of at least 64 bits | yes | its run (stride 1) is one A-INB range of n units, n itself at w >= 64 |
+| data, exact layout, index below 64 bits | no | a w-bit length cannot hold a count of 2^w or more cells; the range premise would have to say so |
+| keyed, not shadow (companion form) | no | its ranges need a mirror (memset's companion treatment) |
+| shadow, pointer index (pair keys) | no | stage 3 |
+
+`sea-vc --seam-box-set=all` (default) keeps constant counts too;
+`--seam-box-set=symbolic` keeps a set of a symbolic count only and
+expands a constant count into stores, as without `--seam` (section
+"Measurement").
+
+**Encoding.** `SeaOpSem::execGenTerm`: on a data memory the run is a
+range access of n units from d, A-INB as a memset's (`accessRange`: the
+condition `n = 0 or deref(d, n)`, counted); a shadow memory's is no
+program access. Then the term's own rules (mem.gen-const).
+
+**Rules** (`SeaMRules.hh`, `rowGen`, `genOp`). With E = 2^a * n the
+extent in units, used only when n's range [nlo, nhi] (a numeral, or an
+ARM interval) gives 2^a * nhi < 2^w (`genExtent`; never a shift of a
+symbolic n): then no cell number reaches the clamp and the run is the
+aligned offsets of [d, d + E). Alignment is decided only by shape
+(`genAlignedByShape`: the summands of j and d with the common ones
+cancelled, each left with at least a low zero bits, then the numerals'
+difference), never from an interval, an `align` promise or A-INB.
+
+| rule | when | result | premise |
+|---|---|---|---|
+| `row.mgen-hit` | k in [0, 2^a * nlo) (mem.in-exact, arm.range, mem.in-layout) and k aligned (exact, or `mem.gen-aligned-shape`) | body[tv := k >>u a] | the decision's (LAYOUT for mem.in-layout) |
+| `row.mgen-skip` | n = 0 (`mem.empty`); k outside [0, E) under the bound; another object (cmp.diff-base / arm.skip) or an object of size 0 (cmp.size0-vacuous), only where the run is a stated A-INB range (a data memory, stride 1, index of at least 64 bits; never a shadow memory) | select(M, j) | A-SEP / A-NULL for the object decisions; none otherwise |
+| `row.mgen-skip-unaligned` | k's low a bits a nonzero numeral (exact or by shape; `mem.gen-unaligned`) | select(M, j) | none |
+| `row.mgen` | anything else | ite(in, body[tv := k >>u a], select(M, j)), in the undecided part of the membership: the alignment test, the count test, or both | none (what was decided: its reasons) |
+| `row.mgen-split` | j or d an ite, a leaf pair decided | the membership as a tree over the leaf pairs (true / false / the leaf's open test), then the hit, below, or one ite; each leaf's rule counted | the leaves' |
+| `mem.gen-const` | body without tv, stride 1, an 8-bit cell | mset(M, d, n', body), n' = n at w = 64, zext(n) above, its low w bits below 64 when n's range is below 2^w | none |
+| boundary (`MemOpTranslator`) | a read left over | the read equation above | none |
+
+A wide read (`--seam-wide`) over an mgen is split into byte reads, each
+read by the rules (no wide rule). A store over an mgen starts a new
+store-map run (an mgen ends a run, as the other terms). A pair-key
+write index (`shadow.key-index`) treats an mgen as a barrier.
+`mem.gen-const` is for byte cells only: the mset's value is one cell, and
+seam-lean's model of mset is a byte memory's.
+
+**`--seam-check`.** Every firing above is checked by the solver through
+the boundary read equation (no firing is covered by a theorem):
+`test/VC/box-set/seam-rules.mlir` checks each rule firing and not firing,
+`seam-agree*.mlir` compare the verdicts with `--mem=lambda` and with the
+expansion at an 8-bit index past the clamp (stride 4, n = 70 > 2^6; n >=
+300 > 2^8 at stride 1; n = 0).
+
+**Export.** `sea-seam-export` refuses a program with a sea.box.set: mgen
+has no schema node yet, and seam-lean no counterpart (stage 4; the rules
+count as modelled only then).
+
+### Measurement
+
+A ramp written over L cells of a byte memory and read at one symbolic
+cell below L (unsat), in three forms: the box.set as mgen (`all`), the
+same box.set expanded into stores (`symbolic`) and a `sea.mem.fill` of
+the same bytes (mfill, which expands it). Release build, z3 master;
+proof: the size of z3's `(get-proof)` output.
+
+| L | form | vc.dag-size | solve (s) | z3 rlimit | proof (bytes) |
+|---|---|---|---|---|---|
+| 64 | mgen | 25 | 0.001 | 138 | 1.6 K |
+| 64 | stores / fill | 378 | 0.014 | 31,742 | 842 K |
+| 256 | mgen | 25 | 0.001 | 138 | 1.6 K |
+| 256 | stores / fill | 1,300 | 0.038 | 173,528 | 12 M |
+| 1024 | mgen | 25 | 0.001 | 138 | 1.6 K |
+| 1024 | stores / fill | 4,372 | 0.35 | 3,088,990 | 138 M |
+| 4096 | mgen | 25 | 0.001 | 138 | 1.6 K |
+| 4096 | stores / fill | 16,660 | 2.1 | 8,458,576 | none in 600 s, 16 GB |
+
+The read is one `row.mgen` ite whose hit is the body at the cell number;
+the expansion is a chain of L stores that the solver walks. A symbolic
+count (n <= L) gives the same 30-node query. On synthetic jobs that
+write 16-bit per-cell tags (two byte planes; values constant, ramp,
+symbolic ramp, row coordinate; L = 64 .. 4096; R = 1 or 16 reads; a sat
+twin of each), mgen answered all 48 jobs in at most 0.11 s (vc.dag-size
+30 .. 330); the expansion answered 40 in up to 39 s (up to 87,538 nodes)
+and timed out at 120 s on 8. The verdicts agree where both answer.
+Hence `all` is the default; `symbolic` stays selectable. A keyed memory
+that is not a shadow memory is expanded in both.
 
 ## Pass audit
 
@@ -222,14 +334,13 @@ memory updates or walks ops. Status of each pass:
 
 | stage | content |
 |---|---|
-| 1 (this) | op, verifier, interpreter, expansion, lambda encoding, A-INB check, pass audit |
-| 2 | SeaM term `mgen(M, d, n, s, tv, body)`: read rules (hit, skip, unaligned skip, undecided ite, split over ites), the boundary read equation, `--seam-check`, `mem.gen-const` (a body without t and stride 1 -> mset); measured against fills and stores on ramp reads |
+| 1 (done) | op, verifier, interpreter, expansion, lambda encoding, A-INB check, pass audit |
+| 2 (done) | SeaM term `mgen(M, d, n, a, tv, body)` for data memories (exact, 64-bit index) and address-indexed shadow memories: read rules (hit, skip, unaligned skip, undecided ite, split over ites), the boundary read equation, `--seam-check`, `mem.gen-const` (a body without t, stride 1, byte cells -> mset); measured against fills and stores on ramp reads |
 | 3 | pair-key shadow memories: sea-lower-shadow keys (obj(p), off(p) + stride*t), the narrowed in-test, key-apart with the extent, the per-base chain index |
 | 4 | the exported term and its model |
 
-Until stage 2, `--seam` expands a constant count and refuses a symbolic
-one. Until stage 3, a set of a pair-key shadow memory is expanded (constant
-count) or refused.
+Until stage 3, a set of a pair-key shadow memory is expanded (constant
+count) or refused. Until stage 4, sea-seam-export refuses a set.
 
 ## Open
 
@@ -240,3 +351,13 @@ count) or refused.
   `offsetIndex` the same way.
 - Non-power-of-two strides, 2-D runs, loads in the body, multi-cell
   elements on byte memories: each waits for a use.
+- A data memory with an index below 64 bits under `--seam`: its run's
+  A-INB range would need a length of 2^w units when n >= 2^w; refused
+  (symbolic count) until a use shows how the premise should state it.
+- ARM has no interval for a zero extension or a bounded nondet, so the
+  extent of a symbolic count is rarely known: a hit or a count-decided
+  skip of a symbolic count needs a numeral count today (a read decided by
+  another object, or unaligned, needs none).
+- The pointer companion (`--ptr-companion`) treats an mgen of a
+  pointer-holding memory as a chain root (a fresh companion), not as the
+  integer write it is (memset is stepped through); sound, less precise.
