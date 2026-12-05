@@ -71,7 +71,9 @@ label is otherwise untrusted; every class is a sound check on its own):
   lin    one linear form mod 2^w (bvadd bvsub bvneg, bvmul by a numeral);
          for an equation l = r: b true / false / an equation with the form
          of l - r up to sign; false also by low zero bits
-  slice  one segment list (concat, extract, zero_ / sign_extend)
+  slice  one segment list (concat, extract, zero_ / sign_extend); for
+         Boolean sides, each true / false or S = T with T all constant
+         bits: both false, or one set of bit literals (term bit = value)
   bool   for an equation l = r: b is its push into the ites of l and r
          (cmp.ite-push: an ite tree over their conditions, each leaf the
          compare of its arms or that compare's decision); else agreement
@@ -2226,12 +2228,73 @@ def segments(chk, n, memo):
     return r
 
 
+def seg_eq_lits(chk, n, memo):
+    """A Boolean n as an equation against a constant (docs/design/Arena.md,
+    "Equations of extensions"): None when n is outside the fragment, False
+    when n is false in every interpretation, else the frozenset of its bit
+    literals ((class, bit), value) (true: the empty set). n is a Boolean
+    constant (by class), or S = T with S and T bit-vectors of one width and
+    the segment list of T, or else of S, all constant bits. Bit j of the
+    other side's segment list against bit j of the constant: two constant
+    bits that differ make it False; bit i of a term class c gives the
+    literal ((c, i), value); one term bit required 0 and 1 makes it False."""
+    c = class_const(chk, n)
+    if c is not None:
+        if c[0] != "bool":
+            return None
+        return frozenset() if c[1] else False
+    if chk.op[n] != "=" or len(chk.cur[n]) != 2:
+        return None
+    x, y = chk.cur[n]
+    w = node_width(chk, x)
+    if w is None or node_width(chk, y) != w:
+        return None
+    sx, sy = segments(chk, x, memo), segments(chk, y, memo)
+    if any(g[0] != "k" for g in sy):
+        sx, sy = sy, sx
+    if any(g[0] != "k" for g in sy):
+        return None
+    k = 0
+    for g in sy:
+        k = (k << g[2]) | g[1]
+    lits, base = {}, 0
+    for g in reversed(sx):
+        gw = seg_width(g)
+        kb = (k >> base) & ((1 << gw) - 1)
+        if g[0] == "k":
+            if g[1] != kb:
+                return False
+        else:
+            for i in range(gw):
+                b = (kb >> i) & 1
+                if lits.setdefault((g[1], g[3] + i), b) != b:
+                    return False
+        base += gw
+    return frozenset(lits.items())
+
+
 def check_slice(chk, s, param):
     """Bit-vector a and b have one list of segments: concatenations,
-    extracts and extensions read as slices of terms and constant bits."""
+    extracts and extensions read as slices of terms and constant bits.
+    Boolean a and b: each is an equation against a constant (seg_eq_lits);
+    both are false, or both have one set of bit literals."""
     why = sides_sorted(chk, s)
     if why:
         return why
+    if class_sort(chk, s.a) == "bool" or class_sort(chk, s.b) == "bool":
+        memo = {}
+        la, lb = seg_eq_lits(chk, s.a, memo), seg_eq_lits(chk, s.b, memo)
+        if la is None or lb is None:
+            return ["a or b is not an equation against a constant"]
+        if la is False or lb is False:
+            if la is lb:
+                return None
+            return ["one side is false, the other is not"]
+        if la != lb:
+            return [
+                "the bit literals differ: %r vs %r" % (sorted(la)[:6], sorted(lb)[:6])
+            ]
+        return None
     w = node_width(chk, s.a)
     if w is None or node_width(chk, s.b) != w:
         return ["a and b are not bit-vectors of one width"]

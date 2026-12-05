@@ -382,6 +382,88 @@ bool extractExtBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   return out != n;
 }
 
+/// The machine option that enables bv.eq.ext (sea-terms --rewrite-eq-ext;
+/// docs/design/Arena.md, "Equations of extensions").
+constexpr const char *kEqExtOption = "eq.ext";
+
+/// bv.eq.ext: X = K, K a numeral (either side), X = [extract hi lo of]
+/// zext / sext(v), v of width n: the bits of X are bits lo.. of v, then
+/// zeros (zero_extend) or copies of v's sign bit (sign_extend). The
+/// equation is decided on the extension bits and narrowed to v:
+///   - a zero bit of X against a one bit of K: false; X all zero bits:
+///     true (K = 0) or false;
+///   - sign copies (and v's sign bit when the slice holds it) against bits
+///     of K that are not all equal: false;
+///   - otherwise v[min(hi, n-1):lo'] = K' with lo' = min(lo, n-1) and K'
+///     the bits of K over v's part (one bit, the sign, when the slice
+///     holds copies only); v itself for all of its bits.
+/// Class slice (an equation against a constant: one set of bit literals),
+/// cost-gated (adderCost, like every rule of =).
+bool eqExtBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                  const char *&label) {
+  (void)f;
+  (void)label;
+  Arena &A = M.arena();
+  if (A.arity(n) != 2)
+    return false;
+  NodeId x = A.arg(n, 0), kn = A.arg(n, 1);
+  if (A.op(x) == Op::Num)
+    std::swap(x, kn);
+  mpz_class k;
+  if (A.op(x) == Op::Num || !M.numVal(kn, k))
+    return false;
+  const unsigned m = M.widthOf(x);
+  if (!m)
+    return false;
+  unsigned lo = 0;
+  NodeId e = x;
+  if (A.op(x) == Op::Extract) {
+    lo = A.extractLo(x);
+    e = A.arg(x, 0);
+  }
+  const Op eo = A.op(e);
+  if (eo != Op::ZExt && eo != Op::SExt)
+    return false;
+  const NodeId v = A.arg(e, 0);
+  const unsigned nw = M.widthOf(v);
+  if (!nw)
+    return false;
+  const unsigned hi = lo + m - 1;
+  auto bit = [&](unsigned j) { return mpz_tstbit(k.get_mpz_t(), j) != 0; };
+  if (eo == Op::ZExt) {
+    // bits j >= nw - lo of X are zero
+    for (unsigned j = lo >= nw ? 0 : nw - lo; j < m; ++j)
+      if (bit(j)) {
+        out = M.mkBool(false);
+        return true;
+      }
+    if (lo >= nw) {
+      out = M.mkBool(true);
+      return true;
+    }
+  } else {
+    // bits j >= s of X are copies of v's sign bit, and so is bit s - 1 when
+    // the slice holds the sign bit (s = nw - 1 - lo + 1)
+    const unsigned s = lo >= nw ? 0 : nw - 1 - lo;
+    for (unsigned j = s + 1; j < m; ++j)
+      if (bit(j) != bit(s)) {
+        out = M.mkBool(false);
+        return true;
+      }
+  }
+  const unsigned l2 = std::min(lo, nw - 1), h2 = std::min(hi, nw - 1);
+  NodeId y = (l2 == 0 && h2 + 1 == nw)
+                 ? v
+                 : M.mk(Op::Extract, {v}, (uint64_t(h2) << 32) | l2);
+  mpz_class k2;
+  if (lo >= nw) // copies only (sign_extend): the sign bit
+    k2 = bit(0) ? 1L : 0L;
+  else
+    mpz_fdiv_r_2exp(k2.get_mpz_t(), k.get_mpz_t(), h2 - l2 + 1);
+  out = M.mk(Op::Eq, {y, M.mkNum(k2, h2 - l2 + 1)});
+  return out != n;
+}
+
 /// A lower bound of the low bits of \p e that are zero in every value
 /// (BvRules.hh, zeroLow), looking \p depth levels down.
 unsigned zeroLow(Machine &M, NodeId e, unsigned w, unsigned depth) {
@@ -2172,6 +2254,20 @@ RuleSet makeBvSliceDag() {
                 (uint64_t(1) << unsigned(Op::SExt)),
             false);
   T.rs.rules.back().option = kExtractExtOption;
+  facts(Gate::CostGated, ArgPre::Any, "size", 0);
+  // equations of extensions with a numeral (docs/design/Arena.md,
+  // "Equations of extensions"): off unless the machine option eq.ext is on
+  // (sea-terms --rewrite-eq-ext); cost-gated under the run's cost, like
+  // every rule of =
+  T.builtin("bv.eq.ext", Op::Eq, "slice", "eq-ext", eqExtBuiltin, {},
+            (uint64_t(1) << unsigned(Op::ZExt)) |
+                (uint64_t(1) << unsigned(Op::SExt)) |
+                (uint64_t(1) << unsigned(Op::Extract)) |
+                (uint64_t(1) << unsigned(Op::Num)),
+            false);
+  T.rs.rules.back().wake2 =
+      (uint64_t(1) << unsigned(Op::ZExt)) | (uint64_t(1) << unsigned(Op::SExt));
+  T.rs.rules.back().option = kEqExtOption;
   facts(Gate::CostGated, ArgPre::Any, "size", 0);
   // an order of two numerals: true / false (class eval). The comparison
   // rules above read one numeral side only, so `#x7 <u #x9` stayed when

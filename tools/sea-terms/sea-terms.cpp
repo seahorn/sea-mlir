@@ -323,6 +323,15 @@ static cl::opt<bool> rewriteExtractExt(
              "on, --rewrite-extract-ext=false turns it off"),
     cl::init(true));
 
+static cl::opt<bool> rewriteEqExt(
+    "rewrite-eq-ext",
+    cl::desc("With --rewrite=dag: the rule bv.eq.ext, an equation of a "
+             "zero_extend / sign_extend (or a slice of one) with a numeral "
+             "decided on the extension bits and narrowed to the source "
+             "(docs/design/Arena.md, \"Equations of extensions\"); default "
+             "on, --rewrite-eq-ext=false turns it off"),
+    cl::init(true));
+
 static cl::opt<std::string> arenaLog(
     "arena-log",
     cl::desc("With --rewrite: write <prefix>.log, .rules.json, .in.terms and "
@@ -481,6 +490,12 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   (bv.extract.ext: a slice of v's bits -> a slice of v, of the zero bits
   -> 0, of sign copies -> the sign bit extended); cost-gated under the
   adder cost; certified by the class slice.
+  --rewrite-eq-ext (with --rewrite=dag; on by default,
+  --rewrite-eq-ext=false turns it off): the size rules also rewrite X = K,
+  K a numeral and X a zero_extend / sign_extend of v or a slice of one
+  (bv.eq.ext): false when K disagrees with the zero bits or the sign
+  copies, else a slice of v = K's bits over it; cost-gated under the adder
+  cost; certified by the class slice (an equation against a constant).
   --solve-eqs (on by default with --rewrite=dag, --solve-eqs=false turns
   it off; off with --rewrite=port; docs/design/SolveEqs.md): after the size
   rules (and root elimination, if on), phases of solve-eqs, each followed
@@ -831,6 +846,9 @@ int main(int argc, char **argv) {
   if (rewriteExtractExt.getNumOccurrences() && rewriteExtractExt &&
       policy != arena::rw::Policy::Dag)
     return fail("terms.usage", "--rewrite-extract-ext needs --rewrite=dag");
+  if (rewriteEqExt.getNumOccurrences() && rewriteEqExt &&
+      policy != arena::rw::Policy::Dag)
+    return fail("terms.usage", "--rewrite-eq-ext needs --rewrite=dag");
   if (rewriteLinSums && policy != arena::rw::Policy::Dag)
     return fail("terms.usage", "--rewrite-lin-sums needs --rewrite=dag");
   if (rewriteIteChains.getNumOccurrences() && rewriteIteChains &&
@@ -980,6 +998,8 @@ int main(int argc, char **argv) {
       machineOpts.push_back("cmp");
     if (rewriteExtractExt && policy == arena::rw::Policy::Dag)
       machineOpts.push_back("extract.ext");
+    if (rewriteEqExt && policy == arena::rw::Policy::Dag)
+      machineOpts.push_back("eq.ext");
     if (solveEqsOn) {
       // tag names: atoms of the query, keep and must disjoint; checked
       // before runArena writes any file
