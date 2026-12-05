@@ -50,7 +50,7 @@ frag-reach-busy-K1:
   established: unknown        # the verdict observed then; `replay-mismatch` makes that outcome expected (below)
   established-by: {rev, sea-vc-sha256, date}  # written by a subset establish (below)
   harness-expected: sat       # the harness author's expectation, if stated
-  tags: [reach]               # proof | reach | mutant | blowup-regression | inb-regression | unsafe | mem-fill | canary
+  tags: [reach]               # proof | reach | mutant | blowup-regression | inb-regression | regression | unsafe | mem-fill | canary
   args: [--ptr-mode=address]  # appended to the configuration's args
   mutant: mut-bounds-1        # for tag mutant
   export: {...}               # how the .mlir was made (repo, commit, command, bound, patches)
@@ -58,7 +58,16 @@ frag-reach-busy-K1:
   replay: impossible          # a sat of this job may not replay (below); the only value
   premise-class: B            # B | C: the --seam premises may fail on its counterexamples (below)
   sha256: ...
+  regression: {cause, why, <release>: {result, time}, when-fixed: {expected, tier}}  # tag regression (below)
 ```
+
+A job that a known regression moved out of its tier (a timeout:
+`unknown-ok` in hard; or a slowdown to a higher tier) keeps its
+established outcome so the gates stay green, carries the tag
+`regression` (`bench.py gate hard --tag regression` runs them all) and a
+`regression` field: the cause, the outcome and time on the last release
+without it, and the `expected` and `tier` to restore when it is fixed.
+bench.py does not read the field; it is curation.
 
 `replay: impossible` is for a sat job whose model the interpreter cannot
 run: the program updates memory without `inplace`
