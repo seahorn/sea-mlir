@@ -180,9 +180,18 @@ static cl::opt<bool> rewriteSolveEqs(
 
 static cl::opt<unsigned> solveEqsRounds(
     "solve-eqs-rounds",
-    cl::desc("With --solve-eqs: phases, each followed by the size rules "
-             "(default 32)"),
-    cl::init(32));
+    cl::desc("With --solve-eqs: the most phases, each followed by the size "
+             "rules, a safeguard (the loop runs to the fixpoint; a run that "
+             "reaches the bound warns solve-eqs.round-cap; 0: none; default "
+             "10000)"),
+    cl::init(10000));
+
+static cl::opt<bool> solveEqsIncremental(
+    "solve-eqs-incremental",
+    cl::desc("With --solve-eqs: the size phase after a phase starts from "
+             "what the phase made or left private (default on; false: from "
+             "every node)"),
+    cl::init(true));
 
 static cl::opt<unsigned> solveEqsTier(
     "solve-eqs-tier",
@@ -527,7 +536,8 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   exists). =on with --model or a Lean certificate is a usage error (no
   model extension; no w step in the Lean checker yet). Root elimination
   stays an option: --rewrite-root-elim (then root elimination's rounds
-  run first). --solve-eqs-tier=1|2|3 (3), --solve-eqs-rounds (32),
+  run first). --solve-eqs-tier=1|2|3 (3), --solve-eqs-rounds (10000, a
+  safeguard: to the fixpoint), --solve-eqs-incremental (on),
   --solve-eqs-trials (1000 per phase), --solve-eqs-min-gain (1),
   --solve-eqs-cost=dropped|kept (the cost oracle prices the output without
   or with the eliminated definitions; dropped), --solve-eqs-nonlinear-
@@ -600,7 +610,11 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
     oriented=<n> t4-odd=<n> t4-even=<n> cycle-dropped=<n> skip-keep=<n>
     skip-eliminated=<n> skip-occurs=<n> skip-quiet=<n> skip-reserved=<n>
     unowned=<n> stale=<n> vanished=<n> must-left=<n> size-phases=<n>
-    size-fired=<n>                  (--solve-eqs; fired: eliminations,
+    size-fired=<n> capped=0|1 sweep-fired=<n>
+                                    (--solve-eqs; capped: stopped at
+                                    --solve-eqs-rounds before the
+                                    fixpoint; sweep-fired: as for
+                                    root-elim; fired: eliminations,
                                     by tier t0..t3; steps: subst steps;
                                     dropped: w steps; oriented: lin steps; t4: reserved
                                     units counted; skip-*: candidates not
@@ -825,8 +839,9 @@ int main(int argc, char **argv) {
   if (rewriteLinEqs.getNumOccurrences() && rewritePolicy.empty())
     return fail("terms.usage", "--rewrite-lin-eqs needs --rewrite");
   const bool solveEqsOpts =
-      solveEqsRounds.getNumOccurrences() || solveEqsTier.getNumOccurrences() ||
-      solveEqsCost.getNumOccurrences() ||
+      solveEqsRounds.getNumOccurrences() ||
+      solveEqsIncremental.getNumOccurrences() ||
+      solveEqsTier.getNumOccurrences() || solveEqsCost.getNumOccurrences() ||
       solveEqsNonlinear.getNumOccurrences() ||
       solveEqsTrials.getNumOccurrences() ||
       solveEqsMinGain.getNumOccurrences() ||
@@ -1042,6 +1057,7 @@ int main(int argc, char **argv) {
     }
     arena::SolveEqsRun seRun;
     seRun.options.rounds = solveEqsRounds;
+    seRun.incremental = solveEqsIncremental;
     seRun.options.maxTier = arena::solve::Tier(solveEqsTier.getValue());
     seRun.options.trials = solveEqsTrials;
     seRun.options.minGain = solveEqsMinGain;
@@ -1150,7 +1166,14 @@ int main(int argc, char **argv) {
             << " stale=" << e.stale << " vanished=" << e.vanished
             << " must-left=" << e.mustLeft
             << " size-phases=" << r.solveEqsPhases
-            << " size-fired=" << r.solveEqsSizeFired << "\n";
+            << " size-fired=" << r.solveEqsSizeFired
+            << " capped=" << r.solveEqsCapped
+            << " sweep-fired=" << r.solveEqsSweepFired << "\n";
+      if (r.solveEqsCapped)
+        sea::diag::warn("solve-eqs.round-cap",
+                        "solve-eqs stopped at --solve-eqs-rounds=" +
+                            std::to_string(seRun.options.rounds) +
+                            " before its fixpoint");
       lines << "rewrite.solve-eqs2: candidates=" << e.candidates[0] << ","
             << e.candidates[1] << "," << e.candidates[2] << ","
             << e.candidates[3] << "," << e.candidates[4]

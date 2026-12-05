@@ -4215,34 +4215,59 @@ literals), each literal exposed only by the size rules folding the
 previous one. Under the old bound of 32 its output stayed at 2.91M CNF
 clauses of our back end; at the fixpoint 2.41M (and 0.67M with linear
 equations, "Linear equations"). Rewrite time: 21 s capped, 237 s to the
-fixpoint with whole-cone size phases. The incremental phase also queues
-the nodes whose rejected candidates the previous phase left waiting
-(`Rewriter::leftWaiting`: a fanout change or a structure to appear;
-those waits end with each Rewriter). Without them it missed folds: a
-whole-cone size phase after its fixpoint fired 134 steps (bv.eq.linear
-96, add.private 18, add.extract 8, add.normalize 7, bool.and 5) and the
-output had 46,297 nodes against 46,026. With them the output is
-byte-identical to the whole-cone fixpoint and a whole-cone phase after
-it fires nothing, but the waiters make the phases nearly whole-cone
-again (about 220 s on a loaded machine; the profile below is of the
-version without them). More passes per round do not help (a pass inside
-the round found no more literals: they need the size rules). solve-eqs, now the default after root elimination, reaches the
-same fixpoint uncapped (408 phases, 273 s) but stops at 32 phases by
-default. On the other 34 queries of the gap sample the fixpoint and the
-incremental phases change no output (term files byte-identical).
+fixpoint with whole-cone size phases.
 
-Under `sea-terms --rewrite=dag` alone (solve-eqs on, root elimination
-off) the query stops at solve-eqs' 32 phases: 53,880 nodes against
-46,026 at the fixpoint, 2.95M CNF clauses.
+Incremental size phases (`--root-elim-incremental`, on; solve-eqs' phase
+loop the same, `--solve-eqs-incremental`):
 
-Where the time goes (perf, the fixpoint with incremental phases, 152 s):
-the size phases take 86%, root elimination's rounds 2.9% (the copy of
-the root's arguments in its rebuilds 1.5%). Of the size phases, the
-group phase takes 56%: `proposeUsers` walks the whole cone for shared
-sums and recosts every user's candidates (`bv.eq.linear-deep` and its
-leaf walks, 33%), because each size phase is a new Rewriter and the
-probe cache starts empty; the rules at the nodes take 24% (the `and`
-rules on the 30k-argument root, 12%).
+- A phase starts from the nodes the round made, the nodes it left
+  private and their users, and the waiters of the last phase whose
+  trigger the round fired (`Rewriter::WaitCarry::triggered`: a watched
+  fanout out of its range, a node made with a waited-for structure).
+- The last phase's open waits (rejected candidates waiting for a fanout
+  change or a structure, "Revisiting rejected candidates") are open again
+  in the next one (`Rewriter::giveWaits`), as if one Rewriter had run
+  both, and so is the mffc.users probe cache (`Rewriter::takeProbes`,
+  `giveProbes`; valid by the arena's cone flags and the probes' reads, as
+  within a run).
+- The engine's wakes do not cover every retry that a whole-cone phase
+  makes. On txn the incremental fixpoint left 134 steps for a whole-cone
+  phase (bv.eq.linear 96, add.private 18, add.extract 8, add.normalize 7,
+  bool.and 5). So when a round substitutes nothing, a whole-cone size
+  phase checks the fixpoint (`sweep-fired=` on the output line); if it
+  folds anything, the rounds go on. A whole-cone phase after the result
+  fires nothing.
+- Queuing every waiter instead (not only those whose trigger fired)
+  reaches the whole-cone path's output byte for byte, at 177 s.
+
+txn-pf-v1, rewrite time (one machine, other load; the same arm before and
+after):
+
+| path | whole-cone phases | incremental, every waiter | incremental + sweep (default) |
+|---|---|---|---|
+| `--rewrite-root-elim` (440 rounds) | 237 s | 236 s (177 s with the probes kept) | 122 s |
+| `--rewrite=dag`, solve-eqs uncapped (408 phases) | 273 s | 204 s (147 s with the probes kept) | 93 s |
+
+The default path's output is not byte-identical to the whole-cone one: a
+different order of the same rules reaches another fixpoint (45,527 nodes
+against 46,026 on the root-elimination-only arm; our back end's CNF
+609,785 against 609,393 clauses with linear equations, +0.06%). Of the
+35 gap queries one other output differs (stellar
+`scope-mut3-adoptfrom-nomark-K1`, same CNF, 1,672 clauses); the sweep
+folds something on 3 of them.
+
+Where the time goes now (perf, the default `--rewrite-root-elim` path,
+122 s): the size phases 86%, root elimination's rounds 3.8%. The group
+phase takes 39% (`proposeUsers` 20%: it still walks the whole cone for
+shared sums each phase; the probes it recomputes 14%), the rules at the
+nodes 38% (the `and` rules on the 30k-argument root 17%,
+`bv.eq.linear-deep` and its leaf walks 21%). Next: propose only for the
+shared sums whose users the phase touched; the root conjunction.
+
+Before (the first incremental version, each phase a new Rewriter with
+an empty probe cache, 152 s): the size phases 86%, 56% in the group phase
+(`proposeUsers` 43%), the rules at the nodes 24% (the `and` rules on the
+root 12%), root elimination's rounds 2.9%.
 
 ### Results
 

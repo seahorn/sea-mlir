@@ -80,6 +80,10 @@ struct ArenaRun {
   bool solveEqs = false;
   solve::Stats solveEqsStats;
   uint64_t solveEqsPhases = 0, solveEqsSizeFired = 0;
+  /// the phases stopped at solve::Options::rounds with the last one still
+  /// committing (not the fixpoint)
+  bool solveEqsCapped = false;
+  uint64_t solveEqsSweepFired = 0; ///< as rootElimSweepFired
   double solveEqsSeconds = 0;
   std::vector<std::string> solveEqsUnknown; ///< tag names not found
   /// with linear equations (runArena's linEq): its counters, the size

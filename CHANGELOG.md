@@ -33,6 +33,14 @@
   needed. New `--root-elim-incremental` (on): the size phase after a
   round starts from the nodes the round made or left private;
   `=false` runs it over every node, as before.
+  The incremental phases keep the previous phase's open waits and its
+  mffc.users probes, and a whole-cone size phase checks the fixpoint
+  (`sweep-fired=` on `rewrite.root-elim`). The same for solve-eqs' phase
+  loop: `--solve-eqs-rounds` defaults to 10000, a safeguard (was 32;
+  `capped=` and `sweep-fired=` on `rewrite.solve-eqs`, warning
+  `solve-eqs.round-cap`), and `--solve-eqs-incremental` (on). Outputs of
+  `--rewrite=dag` change where more than 32 phases were needed, or where
+  the incremental order reaches another fixpoint.
 - `sea-terms --rewrite=dag`: a new last phase, linear equations as
   canonical differences (`--rewrite-lin-eqs`, on by default with
   `--rewrite=dag`, off with `--rewrite=port`; `--rewrite-lin-eqs=false`

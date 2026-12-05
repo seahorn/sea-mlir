@@ -226,8 +226,10 @@ public:
 /// The switches of the engine. Every number is untuned.
 struct Options {
   /// phases, each followed by a size phase (runArena); a phase that
-  /// commits nothing ends the loop
-  unsigned rounds = 32;
+  /// commits nothing ends the loop (the fixpoint). The bound is a
+  /// safeguard, not a tuning (a run that reaches it is reported,
+  /// ArenaRun::solveEqsCapped); 0: none
+  unsigned rounds = 10000;
   /// the highest tier selected (T1: original definitions only; T2: also
   /// T = t; T3: also solved forms)
   Tier maxTier = Tier::T3;

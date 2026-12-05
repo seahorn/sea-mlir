@@ -408,14 +408,35 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
         solve::Engine engine(A, client, solveEqs->options, r.solveEqsStats);
         engine.addTheory(solve::makeBvTheory());
         engine.addTheory(solve::makeBoolTheory());
-        for (unsigned i = 0; i < solveEqs->options.rounds; ++i) {
+        // incremental size phases, as after root elimination's rounds
+        std::vector<NodeId> seed, privat;
+        const unsigned cap = solveEqs->options.rounds;
+        for (unsigned i = 0; !cap || i < cap; ++i) {
           sea::Stopwatch se;
+          const uint32_t mark = A.size();
+          privat.clear();
+          if (solveEqs->incremental)
+            A.setFanoutWatch(1, &privat);
           const uint64_t fired = engine.phase();
+          A.setFanoutWatch(1, nullptr);
           r.solveEqsSeconds += se.seconds();
-          if (!fired)
-            break;
-          r.solveEqsSizeFired += sizePhase().fired;
+          if (!fired) {
+            // the fixpoint checked by a whole-cone size phase, as after
+            // root elimination's rounds
+            if (!solveEqs->incremental)
+              break;
+            const uint64_t f = sizePhase().fired;
+            r.solveEqsSweepFired += f;
+            if (!f)
+              break;
+            continue;
+          }
+          seedOf(mark, privat, seed);
+          r.solveEqsSizeFired +=
+              sizePhase(solveEqs->incremental ? &seed : nullptr).fired;
           ++r.solveEqsPhases;
+          if (cap && i + 1 == cap)
+            r.solveEqsCapped = true;
         }
         engine.checkMust();
         if (solveEqs->dropDefsOutput)
