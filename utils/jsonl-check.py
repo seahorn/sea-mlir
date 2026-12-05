@@ -9,7 +9,8 @@
 1. Every line of J is one JSON object with a string "kind" and "text".
 2. The "text" fields, one per line, are T (timings masked: two runs;
    also time=<s>, execs/s=<n> and steps/s=<n> fields, and the memory
-   sizes rss-mb=, vm-mb=, peak-rss-mb= of the --mem-limit notes, and the
+   sizes rss-mb=, vm-mb=, peak-rss-mb= of the --mem-limit notes and the
+   value of a `<key>-mb: <n>` line (z3's peak allocation), and the
    slowest-op=, slowest-op-at= fields: the slowest op depends on timing).
 3. Records with a fixed rendering are rendered from their fields and must
    equal their "text": stat (key: value k=v ...; BRUNCH_STAT), program,
@@ -29,10 +30,12 @@ TIME = re.compile(r"(\S*time\S*:? )-?[0-9]+\.[0-9]+")
 TIME_KV = re.compile(r"\b((?:time|execs/s|steps/s)=)-?[0-9]+(?:\.[0-9]+)?")
 MEM_KV = re.compile(r"(?<![\w-])((?:rss|vm|peak-rss)-mb=)[0-9]+")
 SLOWEST = re.compile(r"(?<![\w-])(slowest-op(?:-at)?=)\S+")
+MB_LINE = re.compile(r"^(\S*-mb: )[0-9]+", re.M)
 
 
 def mask(s):
     s = MEM_KV.sub(r"\1M", TIME_KV.sub(r"\1T", TIME.sub(r"\1T", s)))
+    s = MB_LINE.sub(r"\1M", s)
     return SLOWEST.sub(r"\1X", s)
 
 

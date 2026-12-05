@@ -21,6 +21,8 @@
 
 #include "z3.h"
 
+#include <cstdint>
+#include <optional>
 #include <string>
 
 namespace sea {
@@ -62,6 +64,21 @@ bool z3SetGlobalParam(const std::string &name, const std::string &value,
 /// and runs it on a trivial query in a context of its own (once per tactic).
 /// False, with z3's reason in \p err, when it does not.
 bool z3CheckTactic(const std::string &tactic, std::string &err);
+
+/// The global parameter tactic.qfbv.aig.max_memory (MB; z3's default
+/// unless set): z3's QF_BV tactic runs its steps after bit-blasting
+/// (simplify, solve-eqs, aig) only while the process has allocated less
+/// than this. None when z3 does not know the parameter.
+std::optional<uint64_t> z3AigMaxMemory();
+
+/// After a check that z3 answered with its solver's tactic (not its
+/// incremental solver) and its SAT engine, as its QF_BV tactic does:
+/// \p peakMb, z3's peak allocation in this process (statistic `max
+/// memory`), at or above z3AigMaxMemory() is warning smt.aig-limit-exceeded
+/// (the steps after bit-blasting may have been skipped). The peak bounds
+/// the allocation the guard reads, so a skip always warns; a warning can be
+/// a false alarm (the peak came later, or from earlier queries).
+void z3NoteTacticSatCheck(uint64_t peakMb);
 
 /// Test hook (sea-vc --z3-plant-error): an invalid z3 API call on \p ctx
 void plantZ3Error(Z3_context ctx);

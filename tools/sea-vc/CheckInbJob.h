@@ -348,13 +348,13 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
 /// solver"), applied to \p args (the parts' options, partArguments'
 /// output). An explicit --solver= of the command line wins and is passed
 /// through. Else a z3-only option (--z3-tactic, --z3-logic, --z3-param,
-/// --z3-plant-error, --seam-check-rlimit) keeps z3 (reason: the option);
-/// else the solver is Yices when the binary has it (\p haveYices), z3
-/// otherwise (said in \p reason). With z3, `--ro-arrays=uf` unless the
-/// command line gave --ro-arrays=: exact, and it cuts z3's time on the
-/// parts' read-only arrays; not passed for Yices and Bitwuzla (not
-/// measured with it). With z3 and --z3-logic=L (the parts' queries keep
-/// the memory they read as arrays or, with --ro-arrays=uf, functions:
+/// --z3-aig-max-memory, --z3-plant-error, --seam-check-rlimit) keeps z3
+/// (reason: the option); else the solver is Yices when the binary has it (\p
+/// haveYices), z3 otherwise (said in \p reason). With z3, `--ro-arrays=uf`
+/// unless the command line gave --ro-arrays=: exact, and it cuts z3's time on
+/// the parts' read-only arrays; not passed for Yices and Bitwuzla (not measured
+/// with it). With z3 and --z3-logic=L (the parts' queries keep the memory they
+/// read as arrays or, with --ro-arrays=uf, functions:
 /// --check-inb needs --ackermannize=off), the default follows L, which
 /// the logic guard holds every part to (sea/Expr/Smt/LogicGuard.h): L
 /// with UF keeps `uf`; L with arrays but no UF gets `--ro-arrays=array`
@@ -367,9 +367,9 @@ inline bool partDefaults(std::vector<std::string> &args, bool haveYices,
                          std::string &solver, std::string &reason,
                          std::string &roNote, std::vector<std::string> &ignored,
                          std::string &error) {
-  static const llvm::StringSet<> z3Only = {"z3-tactic", "z3-logic", "z3-param",
-                                           "z3-plant-error",
-                                           "seam-check-rlimit"};
+  static const llvm::StringSet<> z3Only = {
+      "z3-tactic",      "z3-logic",          "z3-param",
+      "z3-plant-error", "z3-aig-max-memory", "seam-check-rlimit"};
   std::string explicitRo, logic;
   std::vector<std::string> z3Opts;
   bool hasSolver = false, hasRo = false;

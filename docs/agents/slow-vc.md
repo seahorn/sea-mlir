@@ -45,8 +45,18 @@ decides which of the two it is, without a third solve.
 Read the step list for steps that did not happen or did nothing:
 
 - z3's QF_BV tactic runs `simplify; solve-eqs; aig` after `bit-blast`
-  only when the memory is under 300 MB. A query that is just over the
-  limit loses the step silently: the line is absent.
+  only while the process has allocated less than
+  `tactic.qfbv.aig.max_memory` MB (default 300; the whole process, so
+  earlier queries of one sea-vc run count). A query over the limit loses
+  the steps: their lines are absent. sea-vc prints z3's peak allocation
+  as `smt.z3-max-memory-mb:` and warns `smt.aig-limit-exceeded` when a
+  check that ended in z3's SAT engine saw the peak at or above the limit.
+  A skip always warns; the warning can be a false alarm (the peak came
+  after the steps ran, or from an earlier query), so confirm with
+  `--z3-param=verbose=10`: no `(aig` line after `(bit-blast`. The low
+  default is deliberate: crossing it is a signal to look at the encoding
+  (it exposes a query that grew). To see what the steps do for one job,
+  raise the limit with `--z3-aig-max-memory=<MB>`.
 - A step whose `num-exprs` does not change (here `max-bv-sharing`) did not
   do its job.
 

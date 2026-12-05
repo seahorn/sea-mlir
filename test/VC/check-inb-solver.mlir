@@ -22,6 +22,9 @@
 // reason; uf applies as usual.
 // RUN: sea-vc %s --check-inb --lower --seam --ackermannize=off --z3-logic=QF_UFBV | FileCheck %s --check-prefix=LOGIC
 // RUN: sea-vc %s --check-inb --lower --seam --ackermannize=off --z3-param=verbose=0 | FileCheck %s --check-prefix=PARAM
+// RUN: rm -rf %t.a
+// RUN: sea-vc %s --check-inb --lower --seam --ackermannize=off --z3-aig-max-memory=1000 --vcgen-only --check-inb-dir=%t.a | FileCheck %s --check-prefix=AIG
+// RUN: FileCheck %s --check-prefix=CFG-AIG < %t.a/parts.cfg
 // With an explicit non-z3 solver the option is ignored: one warning at the job.
 // RUN: %if yices %{ sea-vc %s --check-inb --lower --seam --ackermannize=off --solver=yices --z3-tactic=smtfd 2>&1 | FileCheck %s --check-prefix=IGN %}
 // A neutral value (the option's default) does not count: Yices stays.
@@ -50,6 +53,8 @@
 // CFG-B-NOT: --ro-arrays
 // LOGIC: check-inb.solver: z3 (--z3-logic) ro-arrays=uf (default)
 // PARAM: check-inb.solver: z3 (--z3-param) ro-arrays=uf (default)
+// AIG: check-inb.solver: z3 (--z3-aig-max-memory) ro-arrays=uf (default)
+// CFG-AIG: --z3-aig-max-memory=1000
 // NEUTRAL: check-inb.solver: yices (default) ro-arrays=array (default)
 // IGN: Warning: the parts' verdict solver is yices, which ignores --z3-tactic [check-inb.z3-option-ignored]
 // IGN-NOT: check-inb.z3-option-ignored
