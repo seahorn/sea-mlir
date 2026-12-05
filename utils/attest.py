@@ -39,12 +39,9 @@ BENCH_HOME = os.path.abspath(
         )
     )
 )
-GATES = ["check-sea", "bench", "bench-perf"]
+GATES = ["check-sea", "bench-vcc", "bench-perf"]
 CONTEXT = "sea-mlir/{}"
-# Contexts posted with a gate's result besides its own: the ruleset of main
-# required `sea-mlir/bench-vcc` when the bench gate ran public/vcc only. Drop
-# the alias once the ruleset requires `sea-mlir/bench` (docs/agents/gates.md).
-ALIASES = {"bench": ["bench-vcc"]}
+# The name `bench-vcc` is historical: the bench gate covers every connected suite.
 # The bench gate: every connected suite, tiers smoke and quick.
 BENCH_TIER = "quick"
 GATED_TIERS = ("smoke", "quick")
@@ -60,16 +57,16 @@ AGENT = """attest.py agent guide (plain, terse)
 WHAT: run the gates GitHub Actions cannot run (they need LLVM, the solvers and the
   benchmark suites) on the current HEAD and post each result as a GitHub commit status
   on that exact SHA. The ruleset of branch main requires sea-mlir/check-sea and
-  sea-mlir/bench (an older applied ruleset: sea-mlir/bench-vcc; docs/agents/gates.md).
+  sea-mlir/bench-vcc.
 WHEN: after the last commit of a pull request is pushed; a new push needs a new attest
   (statuses belong to a SHA). Refuses a dirty tree (untracked files included).
 GATES (contexts):
   sea-mlir/check-sea   ninja -C BUILD, then ninja -C BUILD check-sea (LIT_OPTS default -j4 -s);
                        description: `N/M passed[, K unsupported]`.
-  sea-mlir/bench       bench.py gate quick --par 4 --stagger 0.25 --no-record --sea-vc BUILD/bin/sea-vc: tiers smoke
+  sea-mlir/bench-vcc   bench.py gate quick --par 4 --stagger 0.25 --no-record --sea-vc BUILD/bin/sea-vc: tiers smoke
                        and quick of every connected suite (`just bench-connect`; `bench.py suites`
-                       lists them), verdicts and counter bounds. Also posted as sea-mlir/bench-vcc
-                       (same state and description) while the ruleset requires that name.
+                       lists them), verdicts and counter bounds. The name is historical: the gate
+                       covers every connected suite.
                        Description: jobs, families of `public` and of the other suites (counts only:
                        no name of a non-public suite, family or job is posted; `private: not
                        connected` when only public is), failures, counter failures, wall.
@@ -87,7 +84,7 @@ RECORDS: $SEA_BENCH_HOME/attest/<sha>.json: the results dirs of every bench gate
   whose results dir or rows.jsonl is gone is dropped (`stale-record: <sha> <dir>`) and
   treated as never recorded.
 OPTIONS:
-  --only check-sea,bench,bench-perf   (default: all three)
+  --only check-sea,bench-vcc,bench-perf   (default: all three)
   --build DIR         build directory (default: build-attest); configured with
                       -G Ninja -DCMAKE_BUILD_TYPE=Release and the CMAKE_ARGs after `--`
                       if it has no CMakeCache.txt; it must be a build of this source tree
@@ -498,7 +495,7 @@ def attest(a):
                 results[gate] = ("failure", "the build failed")
             elif gate == "check-sea":
                 results[gate] = gate_check_sea(a, build)
-            elif gate == "bench":
+            elif gate == "bench-vcc":
                 g = run_bench_gate(sea_vc, a.par)
                 add_record(sha, sea_vc, g, families)
                 results[gate] = (
@@ -520,17 +517,16 @@ def attest(a):
             "HEAD moved or the tree changed while the gates ran: nothing posted"
         )
     for gate in only:
-        for ctx in [gate, *ALIASES.get(gate, [])]:
-            if results[gate]:
-                post(a, sha, CONTEXT.format(ctx), *results[gate])
-            else:
-                post(
-                    a,
-                    sha,
-                    CONTEXT.format(ctx),
-                    "error",
-                    "could not run (utils/attest.py)",
-                )
+        if results[gate]:
+            post(a, sha, CONTEXT.format(gate), *results[gate])
+        else:
+            post(
+                a,
+                sha,
+                CONTEXT.format(gate),
+                "error",
+                "could not run (utils/attest.py)",
+            )
     if any(r is None for r in results.values()):
         return 3
     return 0 if all(r[0] == "success" for r in results.values()) else 1
@@ -740,19 +736,12 @@ def self_test():
         )
         try:
             fake_bench("import sys\nsys.exit('bench: no family matches public/vcc')\n")
-            ns = argparse.Namespace(repo=None, only="bench,check-sea")
+            ns = argparse.Namespace(repo=None, only="bench-vcc,check-sea")
             try:
                 attest(ns)
                 raise AssertionError("no refusal")
             except Refuse as e:
                 assert "no benchmark suites connected" in str(e), e
-            # the old gate name is refused, not silently mapped
-            try:
-                attest(argparse.Namespace(repo=None, only="bench-vcc"))
-                raise AssertionError("no refusal")
-            except Refuse as e:
-                assert "unknown gate" in str(e), e
-            # every gate: the bench result is also posted under its alias
             fake_bench(f"print({suites!r})\n")
             posted = []
             g.update(
@@ -777,25 +766,22 @@ def self_test():
             ctx = [c for c, _, _ in posted]
             assert ctx == [
                 "sea-mlir/check-sea",
-                "sea-mlir/bench",
                 "sea-mlir/bench-vcc",
                 "sea-mlir/bench-perf",
             ], posted
-            assert posted[1][1:] == posted[2][1:], posted  # same state, description
-            assert posted[1][1] == "failure" and posted[3][2] == "3", posted
+            assert posted[1][1] == "failure" and posted[2][2] == "3", posted
             assert all("secret" not in desc for _, _, desc in posted), posted
 
-            # a gate that could not run: the alias gets the same error
+            # a gate that could not run gets an error status
             def skipped(v, par):
                 raise Skip("test")
 
             posted.clear()
             g.update(run_bench_gate=skipped)
             with contextlib.redirect_stdout(io.StringIO()):
-                rc = attest(argparse.Namespace(repo=None, only="bench", par=4))
+                rc = attest(argparse.Namespace(repo=None, only="bench-vcc", par=4))
             assert rc == 3, rc
             assert [(c, st) for c, st, _ in posted] == [
-                ("sea-mlir/bench", "error"),
                 ("sea-mlir/bench-vcc", "error"),
             ], posted
         finally:

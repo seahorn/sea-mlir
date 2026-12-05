@@ -511,8 +511,7 @@ result as a commit status on the SHA it tested:
 | context | gate | description |
 |---|---|---|
 | `sea-mlir/check-sea` | build, then `ninja check-sea` | `398/398 passed, 1 unsupported (1m30s)` |
-| `sea-mlir/bench` | `bench.py gate quick --par 4 --stagger 0.25 --no-record`: tiers smoke and quick of every connected suite | jobs, families per suite kind, failures, counter failures, wall time |
-| `sea-mlir/bench-vcc` | the same result as `sea-mlir/bench` (the name the ruleset requires; below) | as `sea-mlir/bench` |
+| `sea-mlir/bench-vcc` | `bench.py gate quick --par 4 --stagger 0.25 --no-record`: tiers smoke and quick of every connected suite (the name is historical: the gate covers every connected suite) | jobs, families per suite kind, failures, counter failures, wall time |
 | `sea-mlir/bench-perf` | CPU time per job of the bench gate against the base commit | total change, jobs slower, jobs over the per-job factor, base, runs |
 
 ```bash
@@ -569,17 +568,12 @@ just attest --only check-sea --build build-release
   the posted descriptions, which carry counts, are public.
 
 The ruleset of `main`, the default branch (`.github/rulesets/main.json`,
-created with `gh api -X POST repos/seahorn/sea-mlir/rulesets --input .github/rulesets/main.json`,
-updated with `gh api -X PUT repos/seahorn/sea-mlir/rulesets/<id> --input .github/rulesets/main.json`,
-the id from `gh api repos/seahorn/sea-mlir/rulesets`)
+applied with `gh api repos/seahorn/sea-mlir/rulesets --input .github/rulesets/main.json`)
 requires a pull request approved by one reviewer other than its author
 (an approval counts only if it comes after the last push), the `lint`,
 `commits` and `docs` jobs, and the
-`sea-mlir/check-sea` and `sea-mlir/bench` statuses on the branch's
-latest commit, up to date with `main`. A ruleset applied from an older
-version of the file requires `sea-mlir/bench-vcc`, the earlier name of
-the bench gate, instead; attest posts the bench result under both names
-until the applied ruleset names `sea-mlir/bench`. It blocks force pushes and
+`sea-mlir/check-sea` and `sea-mlir/bench-vcc` statuses on the branch's
+latest commit, up to date with `main`. It blocks force pushes and
 deleting the branch, and allows only merge commits: they keep the
 pull request's commits, with the SHAs attest posted statuses on, and the
 merge's tree is the attested head (the branch must be up to date). A

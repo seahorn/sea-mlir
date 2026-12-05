@@ -59,7 +59,7 @@
             "context": "sea-mlir/check-sea"
           },
           {
-            "context": "sea-mlir/bench"
+            "context": "sea-mlir/bench-vcc"
           }
         ]
       }

@@ -328,7 +328,7 @@ rules in docs/agents/rules.md, "IR handles").
 
 ## Rules
 
-- Commits: Conventional Commits, header <= 72 (`.commitlintrc.yml`); `just lint` before committing; `just attest` posts check-sea and the bench gates (smoke + quick of every connected suite) as commit statuses on a clean HEAD (docs/agents/gates.md).
+- Commits: Conventional Commits, header <= 72 (`.commitlintrc.yml`); `just lint` before committing; `just attest` posts `sea-mlir/check-sea` and `sea-mlir/bench-vcc` (the bench gate: smoke + quick of every connected suite; the name is historical) as commit statuses on a clean HEAD (docs/agents/gates.md).
 
 - Publish curated branches with `just publish <branch> --strict`; install the public-remote guard with `just install-hooks` (docs/agents/gates.md).
 

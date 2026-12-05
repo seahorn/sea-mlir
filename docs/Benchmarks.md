@@ -313,6 +313,8 @@ the base commit. Its posted status descriptions carry counts only: the
 number of families of `public` and of the other suites, never the name
 of a suite other than `public` or of its families and jobs. A machine
 that connects `public` alone runs it and says `private: not connected`.
+Its status is named `sea-mlir/bench-vcc`; the name is historical, the gate
+covers every connected suite.
 A family that should be part of the gate needs its jobs in tiers smoke
 and quick, with counter bounds for the effects to watch; jobs of tier
 full and hard are run at the refresh of a suite, not by attest.
