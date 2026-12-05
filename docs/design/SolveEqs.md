@@ -136,8 +136,10 @@ An orientation of an equation is a solved form x = t: the equation, a
 pivot (the occurrence of x it solves for), a unit u and the term t, with
 u * (l - r) = x - t as linear forms. For an original `x = t` the
 orientation is the equation itself (u = 1). For `a + x = b` with x the
-pivot it is x = b - a (u = 1); for `3 * x + a = b` at width w it is
-x = 3^-1 * (b - a) (u = 3^-1 mod 2^w).
+pivot it is x = b - a (u = 1), for `a - x = b` it is x = a - b
+(u = -1). For `3 * x + a = b` at width w it would be x = 3^-1 * (b - a)
+(u = 3^-1 mod 2^w); the first BV version takes units +-1 only
+("Decisions"), so odd units other than +-1 are reserved.
 
 Orientation nodes are virtual. A candidate is a record (equation, pivot,
 unit, tier, ...; "Interface"), costed by planning its term with
@@ -153,8 +155,8 @@ where the theory can solve, and the tiers above T1 enumerated lazily.
 | T0 | x = c, c = x, a Boolean literal, T = c (constants) |
 | T1 | an original x = t or x = y, in its written orientation |
 | T2 | T = t, neither side an atom or a constant (both orientations) |
-| T3 | a solved form with a unit coefficient (BV: odd; Int: +-1) |
-| T4 | non-unit coefficients (BV even, Int other): counted, not taken |
+| T3 | a solved form with a unit coefficient (BV v1 and Int: +-1; BV later: odd) |
+| T4 | other coefficients (BV odd other than +-1 in v1, BV even, Int other): counted, not taken |
 
 ### Extraction
 
@@ -179,7 +181,8 @@ greedy, as both z3 instances are, but costed:
 3. Strongly connected components (Tarjan) of the mention graph: in each
    non-trivial one, orientations are removed until it is acyclic, the
    symbol with the fewest uses first; a removed equation stays a
-   conjunct.
+   conjunct. Choosing the feedback set by the cost oracle is later work
+   ("Decisions").
 4. Improvement: for each T2 and T3 candidate and each alternative
    orientation of a selected one, the trial gain of the plan with the
    candidate (and without what it conflicts with) is computed; a move of
@@ -209,15 +212,16 @@ A selected plan is committed as certified arena steps (Arena.md,
 
 1. Orientation: for each selected T3 candidate, one `e` step of class
    `lin` replaces the conjunct `l = r` by `x = t`, with the unit as hint.
-   The step's claim is u * (l - r) = x - t as linear forms.
+   The step's claim is u * (l - r) = x - t as linear forms. With units
+   +-1 (BV v1) this is the `lin` class as it is (up to sign).
 2. Substitution: one batch `subst` step rebuilds the root with every
    selected substitution at once, in the order of the mention graph (the
    term of x is rebuilt over the terms of the symbols it mentions), with
    `mkShared` (an existing node is reused). The defining conjuncts stay at
    their positions; the step's witness lists them (`adv [k1 ... km]`).
-3. Drop: for each eliminated symbol that the client allows to drop, a
-   drop-def step removes its defining conjunct once the symbol occurs
-   nowhere else.
+3. Drop: under the drop-def option ("Decisions"), for each eliminated
+   symbol, a drop-def step removes its defining conjunct once the symbol
+   occurs nowhere else.
 4. `collect` of the old root.
 
 The substitution is pure: no folding inside it. The size rules of the
@@ -244,7 +248,7 @@ a client wants. The engine between them knows neither.
   | eq | the equation (node id of the conjunct) |
   | var | the symbol solved for |
   | pivot | the occurrence of var in eq |
-  | unit | u with u * (l - r) = var - t (BV: odd; Int: +-1) |
+  | unit | u with u * (l - r) = var - t (BV v1 and Int: +-1; BV later: odd) |
   | tier | T0 ... T4 |
   | exact | whether var = t is equivalent to eq without side conditions |
   | side conditions | reserved: conjuncts that must be added (BV even coefficients: low bits of t zero; Int: divisibility) |
@@ -266,26 +270,37 @@ a client wants. The engine between them knows neither.
   planned substitution. It is search side only and never in a
   certificate, as `RuleDef::cost` (Arena.md, "Per-rule costs"). In the
   arena the client is the root elimination's trial estimate (Arena.md,
-  "The trial estimate") under adderCost.
+  "The trial estimate") under adderCost. The oracle sees, besides the
+  planned DAG, the occurrence positions of each symbol to eliminate: the
+  operator and argument slot of every user (a linear sum, a nonlinear
+  product, an uninterpreted function, a comparison, an array index), so
+  a client can price an elimination by where the symbol occurs and not
+  only by DAG size ("The NIA example").
 - The tie-break: the written orientation first, then the term order.
 
 The cost belongs to the client, not to the theory: one bit-vector query
-may be solved by bit-blasting (adder cost) or by int-blasting (where
-products of sums cost more than products of symbols, as in NIA).
+may be solved by bit-blasting (adder cost), by int-blasting (where
+products of sums cost more than products of symbols, as in NIA), or by
+an SMT core with theory combination, where a symbol shared between
+theories costs differently from a compound shared term ("The NIA
+example").
 
 ### Engine
 
 Theory-free: the congruence closure, the occurs check and SCC
 acyclicity, selection, the sharing lookups (`lookupShared`), the batch
 substitution and drop-def. The engine never reads a width or a
-coefficient: units, pivots and side conditions come from the theory.
+coefficient: units, pivots and side conditions come from the theory. It
+reports occurrence positions (operator and slot, from the use lists) to
+the cost oracle without interpreting them.
 
 ### Instances
 
 | instance | where | units | status |
 |---|---|---|---|
 | Bool | sea-mlir | none (T0 literals, T = c) | with BV |
-| BV | sea-mlir | odd coefficients | first instance |
+| BV | sea-mlir | +-1 | first instance |
+| BV odd coefficients | sea-mlir | odd, inverse multiply | reserved |
 | BV even coefficients | | 2^k * odd: low-bit slice, side condition, fresh high bits | reserved |
 | Int | z3 port | +-1 | deferred |
 | Int divisibility, mod | z3 port | side conditions, fresh symbols | deferred |
@@ -301,32 +316,62 @@ closure; a cost for nonlinear arithmetic.
 ## The NIA example
 
 ```
-x = a - b,  x * y = c,  x * z = d        (Int, or BV under int-blasting)
+x = a - b  and  x * y ~ 0  and  f(x)        (Int, or BV under int-blasting)
 ```
+
+Here `~` is any comparison and f an uninterpreted function (or any term
+of another theory that takes x as an argument).
 
 z3's basic plugin offers x := a - b; once z3's simplifier has written
 a - b as a + -1 * b, the arith plugin also offers a := x + b and
 b := a - x. The first safe one in variable order is taken. With x := a -
-b the substitution gives `(a - b) * y = c` and `(a - b) * z = d`: each
-product is still one node with a factored sum. The expansion into
+b the substitution gives `(a - b) * y ~ 0` and `f(a - b)`.
+
+The product is still one node with a factored sum. Its expansion into
 `a * y - b * y` comes from the rewriter that runs afterwards with `som`
 (sum of monomials) set: in QF_NIA the simplify steps set it
 (`qfnia_tactic.cpp:109`, `:120`), in QF_BV the second simplify of the
 preamble (`qfbv_tactic.cpp:60`). solve_eqs itself runs the rewriter on
 every changed formula (`solve_eqs.cpp:235`), with the parameters of its
-tactic.
+tactic. So rewriting after the substitution, not the substitution, is
+what expands the product, and this design substitutes without rewriting
+(the arena has no distribution rule).
 
-So the substitution is not what grows the formula; rewriting after it
-is. This design substitutes without rewriting (the arena has no
-distribution rule), and lets the cost decide between the plans. With x
-tagged may-eliminate, "keep x" is a plan: x * y and x * z are products
-of symbols, which a back end that linearizes products (NLA, int-blasting)
-may handle better than products of a sum. A QEL client that must
-eliminate x does not have that plan, and gets the factored form.
+Keeping the product factored is not enough, because of `f(x)`. A solver
+with theory combination (arithmetic and EUF over shared terms, as z3's
+SMT core) abstracts terms: the arithmetic solver allocates a variable (a
+slack) for the term a - b, and the same term now also sits under f, in
+another theory. Before the substitution x was a variable shared between
+the theories; after it, the interface term between the theories is the
+compound a - b, and x no longer exists. For the solver's term
+abstraction that is a different and harder problem, although the DAG
+did not grow.
 
-[HYP] Under int-blasting, the factored form and keeping x both beat the
-expanded form, and which of the two is better depends on how many
-products x is in. The in-house proxy below tests it.
+Consequences for the design:
+
+1. The cost of eliminating x is not DAG size. It depends on the positions
+   x occurs in: an argument of a nonlinear product, of an uninterpreted
+   function, or of any term across a theory boundary. The client's cost
+   oracle therefore sees occurrence positions ("Client"), and "keep x" is
+   the plan to choose when x is shared between theories or occurs under a
+   nonlinear operator. With x tagged may-eliminate, keeping x is a plan
+   of the search; a QEL client that must eliminate x does not have it.
+2. For the bit-blasting back end of our pipeline (G-CERT) the same
+   substitution is a rename in the DAG: a - b stays one shared node, and
+   its bits are its bits whoever uses them. The effect is specific to
+   solvers with term abstraction (G-Z3: z3's SMT core with arithmetic,
+   EUF and its nonlinear solver). One substitution has two costs on two
+   back ends, which is why the cost belongs to the client and not to the
+   theory.
+3. The workloads include such occurrences: W3 and the Int selection gate
+   have queries in which the solved variable also occurs under an
+   uninterpreted function or a nonlinear product ("Workloads").
+
+[HYP] On z3's SMT core, keeping x beats both the factored and the
+expanded substitution when x also occurs under an uninterpreted function
+or a nonlinear product; on our bit-blasting back end the three plans
+differ only by the size rules' folds. The in-house proxy and the Int
+selection gate test it.
 
 ## Certification
 
@@ -349,10 +394,10 @@ What exists:
 
 What is new:
 
-- `lin` in unit form: b's l' - r' equals u * (l - r) as linear forms for
-  a unit u given as hint (BV: odd u, checked odd; the inverse is not
-  needed). Up to sign is the case u = -1. A small change of the class in
-  both checkers.
+- `lin` in unit form, reserved for odd units: b's l' - r' equals u * (l
+  - r) as linear forms for a unit u given as hint (BV: odd u, checked
+  odd; the inverse is not needed). Up to sign is the case u = -1, so the
+  first BV version (units +-1) needs no change of the class.
 - Batch `subst`: `adv [k1 ... km]`, hypotheses H = {(x_j, t_j)} read from
   the conjuncts at those positions. `eqh` gets a chain case: x_j is equal
   to q under H when t_j is (the substitution rebuilt x_j's term over the
@@ -405,17 +450,21 @@ to every query of the corpus with the original query as ground truth:
 - W3, adversarial: W1 with orientations reversed (`op(args') = v`), linear
   equations rearranged (`v + b = a` for `v = a - b`, odd multiples),
   cyclic pairs (two equations each defining one symbol through the
-  other) and redundant equations. The only workload that exercises T2,
-  T3 and the SCC step.
+  other) and redundant equations, and queries in which a solved symbol
+  also occurs under an uninterpreted function or a nonlinear product
+  ("The NIA example"). The only workload that exercises T2, T3, the SCC
+  step and the occurrence positions of the cost oracle.
 
 Outside the term format:
 
 - The Int selection gate: z3py over SMT-LIB QF_LIA and QF_NIA. Three
   selection policies (first safe as z3 does, written orientation first,
   costed by shared size) implemented in Python over z3's terms;
-  substitution without rewriting; then z3 with its solve_eqs off. Decides
-  whether costed selection matters on Int before any Int work in the
-  arena.
+  substitution without rewriting; then z3 with its solve_eqs off. The
+  set includes queries in which the solved variable also occurs under an
+  uninterpreted function (QF_UFLIA, QF_UFNIA) or a nonlinear product, and
+  the costed policy prices those positions ("keep x"). Decides whether
+  costed selection matters on Int before any Int work in the arena.
 - The in-house NIA proxy: W3-style BV queries `x = a - b`, `x * y = 0`
   (and more products of x) under z3's int-blasting, in three arms: keep
   x, substitute, substitute and expand.
@@ -433,7 +482,10 @@ Two goals, measured separately:
   rlimit counts (deterministic), three seeds and the median, as z3's
   seed noise is large; CNF clauses after z3's bit-vector pipeline; the
   kinds of variables z3's solve_eqs eliminates on our output. Also z3 with
-  its preamble solve_eqs off after the pass.
+  its preamble solve_eqs off after the pass. Queries with variables
+  shared between theories or under nonlinear products are reported
+  apart: the effect of keeping x is expected there and on G-Z3 only
+  ("The NIA example").
 
 ## Milestones
 
@@ -462,12 +514,25 @@ Estimates in working days.
 4. Batch `subst` in both checkers, about 2-3 days.
 5. drop-def and the second claim (Python, Lean, and the model extension
    for sat answers), about 3-4 days.
-6. T3 solved forms: `lin` in unit form in both checkers, trial-gain
-   selection, W3, about 3-4 days.
+6. T3 solved forms with units +-1 (no checker change), trial-gain
+   selection, occurrence positions in the cost oracle, W3, about 3-4
+   days. Odd units (`lin` in unit form in both checkers) later.
 7. The z3 port (deferred items under "Instances"): not scheduled.
 
 [HYP] Milestone 1 shows that W1 is recovered by today's pass and that
 the open question is W3 and W2; steps 3 to 6 depend on its outcome.
+
+## Decisions
+
+- drop-def is an option. It is off when the rewritten term file is the
+  output (the claim stays equivalence, as for root elimination today),
+  and on when the output goes straight to our solver (the claim is the
+  second kind, with the model extension for sat answers).
+- BV units in the first version are +-1 only. Odd units need a
+  multiplication by the inverse, which adderCost prices at w whatever the
+  constant (Arena.md, "Linear sums", Open); they stay reserved.
+- Cycles are broken by fewest uses first; a feedback set chosen by the
+  cost oracle is later work.
 
 ## Hypotheses
 
@@ -483,17 +548,8 @@ the open question is W3 and W2; steps 3 to 6 depend on its outcome.
 
 ## Open questions
 
-- drop-def per client: on by default for solve-eqs, or only on request?
-  Today's root elimination keeps definitions so that the claim is
-  equivalence; the choice changes the claim of every certificate that
-  uses it.
 - The format rule a checker without congruence closure needs (bottom-up
   merges, hash-consed import) and whether batch `subst` must state it.
-- The feedback set of a cycle: fewest uses (as root elimination's `x =
-  y`) or the cost oracle.
-- BV units in the first version: every odd unit, or +-1 only? An odd
-  unit needs a multiplication by its inverse, which adderCost prices at
-  w whatever the constant (Arena.md, "Linear sums", Open).
 - The form of a solved term: `P + c - N` as `lin.sum` emits it, or the
   theory's own.
 - Bit-level blindness: a word-level gain can be a bit-level loss (the
@@ -506,5 +562,8 @@ the open question is W3 and W2; steps 3 to 6 depend on its outcome.
 - Contextual elimination under guards (or, =>, ite) is out of scope;
   on the corpus the definitions with arithmetic sides are all under
   guards.
+- The form of the occurrence positions the oracle sees (operator and
+  slot only, or a theory tag per user) and how the z3 client prices a
+  symbol shared between theories.
 - sea-mlir has no QEL client; the must-eliminate path is exercised only
   by tests until the z3 port.
