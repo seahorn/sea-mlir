@@ -32,13 +32,14 @@ The rest of this page builds from source.
 
 | Dependency | Version | Notes |
 |---|---|---|
-| LLVM and MLIR | the commit in `LLVM_REVISION` (`302c842d6601`) | built with `-DLLVM_ENABLE_PROJECTS=mlir -DLLVM_ENABLE_ASSERTIONS=ON -DLLVM_INSTALL_UTILS=ON`, then installed; other revisions are not supported |
+| LLVM and MLIR | the commit in `LLVM_REVISION` (`3ef8b8cd3ba3`) | built with `-DLLVM_ENABLE_PROJECTS=mlir -DLLVM_ENABLE_ASSERTIONS=ON -DLLVM_INSTALL_UTILS=ON`, then installed; other revisions are not supported |
 | z3 | pinned to master commit `bbd46c9` (it reports 5.4.2), not a release; 5.3.3 and 4.12.0 were tested up to 0.4.0 | the supported solver |
 | Yices 2 | pinned to 2.8.0; 2.6.4 and 2.7.0 were tested up to 0.4.0 | optional secondary solver (`-DSEA_ENABLE_YICES=AUTO\|ON\|OFF`); in release binaries (BSD-3-Clause from 2.8.0) |
 | Bitwuzla | 0.9 (at least 0.5) | optional secondary solver |
 | Boost | 1.71 or later, headers only | tested with 1.83 |
 | GMP | with `gmpxx` | tested with 6.3 |
-| CMake, Ninja, a C++17 compiler | | tested with clang 18 and lld |
+| CMake | 3.31 or later | LLVM's minimum (sea-mlir alone needs 3.20) |
+| Ninja, a C++17 compiler | | tested with clang 18 and lld |
 | lit, FileCheck | from the LLVM install or `pip install lit` | tests only |
 | Python 3, PyYAML | | tests, `sea-reduce-test`, benchmarks |
 
@@ -81,7 +82,7 @@ pin, z3, Bitwuzla and Yices at their pins, sea-mlir with `check-sea`
 ```console
 $ sea-vc --version
 sea-vc (sea-mlir 0.8.0 (...))
-  LLVM/MLIR 24.0.0git at 302c842d6601
+  LLVM/MLIR 24.0.0git at 3ef8b8cd3ba3
   build: Release, assertions on
   z3 5.4.2.0
   yices 2.8.0

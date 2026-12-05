@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Other
+- LLVM/MLIR pin moved to `3ef8b8cd3ba3` (the upstream base of an IREE LLVM
+  integrate), from `302c842d6601`. LLVM now needs CMake 3.31 or later: the
+  Docker image installs Kitware's CMake 3.31.10 (Ubuntu 24.04 has 3.28).
+
 ## 0.8.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview"):

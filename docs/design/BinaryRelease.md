@@ -29,7 +29,7 @@ sea-mlir links LLVM/MLIR statically, and SeaHorn links LLVM 18 statically
 
 | component | pin | where the pin is defined | license |
 |---|---|---|---|
-| LLVM + MLIR (sea-mlir) | `302c842d6601` (LLVM 24 `main`) | `LLVM_REVISION` | Apache-2.0 WITH LLVM-exception |
+| LLVM + MLIR (sea-mlir) | `3ef8b8cd3ba3` (LLVM 24 `main`) | `LLVM_REVISION` | Apache-2.0 WITH LLVM-exception |
 | z3 (sea-mlir) | master `bbd46c9` (reports 5.4.2) | `Z3_REVISION`, `docker/Dockerfile` | MIT |
 | Bitwuzla | 0.9.1 (with CaDiCaL, SymFPU from its wraps) | `BITWUZLA_TAG` | MIT; SymFPU GPL-3.0 or BSD-3-Clause, used under BSD-3-Clause |
 | Yices | 2.8.0, without MCSAT; linked by sea-vc and SeaHorn | `YICES_TAG` | BSD-3-Clause |
@@ -267,7 +267,7 @@ A tap is a GitHub repository named `homebrew-<name>`. The tap is
 
 | formula | contents | dependencies |
 |---|---|---|
-| `sea-mlir-llvm` | LLVM + MLIR at the pin, keg-only, versioned by the pin (`24.0.0-git.302c842d6601`); Release with assertions, `FileCheck` and lit, no optional system libraries | build-only for `sea-mlir`; build: `cmake`, `ninja`, `python@3.15`, Linux: `llvm@18` |
+| `sea-mlir-llvm` | LLVM + MLIR at the pin, keg-only, versioned by the pin (`24.0.0-git.3ef8b8cd3ba3`); Release with assertions, `FileCheck` and lit, no optional system libraries | build-only for `sea-mlir`; build: `cmake`, `ninja`, `python@3.15`, Linux: `llvm@18` |
 | `sea-mlir` | sea-vc, sea-run, sea-opt, sea-reduce, sea-seam-export, sea-reduce-test, profiles, docs; the pinned z3, Bitwuzla (CaDiCaL, SymFPU) and Yices as resources built into `libexec`; `check-sea` runs in the build | `gmp`, `mpfr`; build: `cmake`, `ninja`, `meson`, `pkgconf`, `gperf`, `boost`, `python@3.15`, `sea-mlir-llvm`, Linux: `autoconf`, `llvm@18` |
 | `seahorn` | `sea`, seahorn, seapp, seaopt, seainspect, seadsa (without clam), SeaHorn's own layout in `libexec`; z3 4.12.0 as a resource in `libexec/z3`; Yices from `sea-mlir`'s `libexec`; PyYAML (pure Python) | `llvm@18`, `gmp`, `zstd`, `python@3.15`, `sea-mlir` (Yices and the export flow), Linux: `ncurses`; build: `cmake`, `ninja`, `boost` |
 

@@ -12,6 +12,10 @@ extend-exclude = [
   "LICENSES/",
 ]
 
+[default]
+# commit hashes (LLVM_REVISION, pins): 12 or 40 hex digits
+extend-ignore-re = ["\\b[0-9a-f]{12}\\b", "\\b[0-9a-f]{40}\\b"]
+
 [default.extend-words]
 # domain abbreviations
 nd = "nd"       # nondet (sea.nondet sites: nd.<site>)
