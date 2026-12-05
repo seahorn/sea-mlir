@@ -2113,6 +2113,37 @@ RuleSet makeBvSliceDag() {
     T.rs.rules.back().cost = cmpCost;
     facts(Gate::CostGated, ArgPre::Any, "size", 1);
   }
+  // an order of two numerals: true / false (class eval). The comparison
+  // rules above read one numeral side only, so `#x7 <u #x9` stayed when
+  // a substitution made both sides numerals
+  for (Op o : {Op::BUlt, Op::BUle, Op::BUgt, Op::BUge, Op::BSlt, Op::BSle,
+               Op::BSgt, Op::BSge}) {
+    const bool sgn =
+        o == Op::BSlt || o == Op::BSle || o == Op::BSgt || o == Op::BSge;
+    const bool strict =
+        o == Op::BUlt || o == Op::BUgt || o == Op::BSlt || o == Op::BSgt;
+    const bool flip =
+        o == Op::BUgt || o == Op::BUge || o == Op::BSgt || o == Op::BSge;
+    for (bool val : {true, false}) {
+      Asm a = with(o, 2).num(1, 0).num(2, 1);
+      uint8_t l = 0, r = 1;
+      if (sgn) {
+        a.width(1, 2).isext(3, 0, 2).isext(4, 1, 2);
+        l = 3, r = 4;
+      }
+      if (flip)
+        std::swap(l, r);
+      // l op r: strict l < r, else l <= r; false: the negation
+      if (val)
+        strict ? a.ilt(l, r) : a.ile(l, r);
+      else
+        strict ? a.ile(r, l) : a.ilt(r, l);
+      T.prog("bv.cmp.num", o, "eval", a.mkbool(5, val).result(5));
+      // the cost of the operator's other rules (one cost per operator)
+      T.rs.rules.back().cost = cmpCost;
+      facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
+    }
+  }
   // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,
   // where the port takes the follow-ups that pay for a step rejected alone.
   // A first choice from the runs where the DAG-aware cost is above the

@@ -1,0 +1,27 @@
+// bv.cmp.num (sea-terms --rewrite=dag): an order of two numerals folds to
+// true / false (class eval); the comparison rules read one numeral side
+// only, so `#x7 <u #x9` stayed when a substitution left both. bv4: #x9 is
+// -7 signed.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+RUN: sea-terms %t/in/n.smt2 --rewrite=dag --solve-eqs=false --arena-log=%t/n --out-smt2=%t/n.smt2
+RUN: tr -s ' \n' ' ' < %t/n.smt2 | FileCheck %s
+CHECK-DAG: (not r)
+CHECK-DAG: (not q)
+RUN: not grep -qE 'bv[us](lt|ge)' %t/n.smt2
+RUN: grep -q '"rule":"bv.cmp.num"' %t/n.log
+RUN: %arena_certify %t/n.log --input %t/n.in.terms --output %t/n.out.terms --rules %t/n.rules.json | FileCheck %s --check-prefix=CHK
+CHK: verdict: ok
+
+//--- n.smt2
+(declare-fun p () Bool)
+(declare-fun q () Bool)
+(declare-fun r () Bool)
+(declare-fun s () Bool)
+(assert (= p (bvult #x7 #x9)))
+(assert (= q (bvslt #x7 #x9)))
+(assert (= r (bvsge #b1001 #b0111)))
+(assert (= s (bvuge #b1001 #b0111)))
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
