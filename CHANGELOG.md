@@ -190,6 +190,9 @@
   67.2 % after (`ult k 16`: 67.0 %).
 
 ### Fixes
+- `sea-vc --seam --ptr-companion`: the pointer companion steps through a
+  `sea.mem.fill` kept as mfill as through a memset (it restarted fresh, so a
+  pointer stored before the fill was not discharged).
 - SeaM, pair-keyed shadow memories: a same-object in-test compares the
   w-bit offsets with a borrow test (`shadow.key-in`, exact), not their
   w + 2-bit zero extensions, which z3 could not cancel; a read through a
