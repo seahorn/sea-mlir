@@ -18,13 +18,13 @@
 // ShadowMemories.md, stage 3): per-byte metadata of 8 objects in one shadow
 // memory, written by memsets or by stores, gives a VC within 5% of the same
 // program on a plain memory, with no premise: the fat-pointer base cancels
-// (ptrindex.cancel-neg), a same-object read compares offsets at w + 2 bits
-// (shadow.key-in) or w bits (shadow.key-eq). Each firing is checked by
+// (ptrindex.cancel-neg), a same-object read compares offsets at w bits
+// (shadow.key-in, w-bit form) or unextended (shadow.key-eq). Each firing is checked by
 // --seam-check.
 // RANGE: dag-near
 // STORE: dag-near
 // RULES: seam.rule.ptrindex.cancel-neg: {{[1-9]}}
-// RULES: seam.rule.shadow.key-in: {{[1-9]}}
+// RULES: seam.rule.shadow.key-in{{(-low)?}}: {{[1-9]}}
 // EQ: seam.rule.shadow.key-eq: {{[1-9]}}
 // CHECK-FIRINGS: seam-check: {{.*}} invalid=0
 
