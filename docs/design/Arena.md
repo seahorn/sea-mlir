@@ -3966,8 +3966,10 @@ unsat when neither side is free; FoldTopEqs.md keeps its facts for the
 same reason). It is generic: it reads no sea-vc structure, so it applies to
 queries of any producer.
 
-SolveEqs.md designs its generalization (implemented as `sea-terms
---solve-eqs`, "Implementation (v1)"): solve-eqs and QEL as one costed
+SolveEqs.md designs its generalization, implemented as solve-eqs, the
+default of `sea-terms --rewrite=dag` ("Implementation (v1)"; root
+elimination alone: `--rewrite-root-elim --solve-eqs=false`): solve-eqs
+and QEL as one costed
 extraction over the classes of the root equalities, with solved forms,
 batch substitution and the dropping of eliminated definitions.
 

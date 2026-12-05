@@ -695,10 +695,11 @@ of another root's in_j; no X symbol in the output roots' current
 structure; no X symbol in the `d` structure of the nodes of a premise
 `q` lists).
 
-Verdict lines (Python checker) with drops: `hidden: <name>:<sort> ...`
-(the union X, names as in the term files, sorted) and `claim: output
-<=> exists hidden . input` (with ` under the premises` appended as
-today); `verdict: ok`. Without `w` steps the lines are as today.
+Verdict lines (Python checker) when some root hides an atom (X not
+empty): `hidden: <name>:<sort> ...` (the union X, names as in the term
+files, sorted) and `claim: output <=> exists hidden . input` (with `
+under the premises` appended as today); `verdict: ok`. Otherwise (no `w`
+step, or none on a root's path) the lines are as today.
 
 The claim with drops is the second kind (Certification): for every I,
 input(I) implies output(I); and for every I with output(I) there is an
@@ -865,13 +866,20 @@ wants in between (runArena runs the size rules after each phase).
    the claim stays equivalence. `--solve-eqs-batch=false`: one single
    step per orientation (chains), the v1 commit.
 7. drop-def (`--solve-eqs-drop-defs=auto|on|off`; auto: on with `--solve`
-   and neither an output file nor `--model`): after the last size phase,
-   every root conjunct x = t whose atom has that one use becomes `true`,
-   one `w` step per round for all of them (`dropDefs`; the checker also accepts nested
-   positive positions, not emitted yet). The claim is the exists-claim;
-   `sea-terms --certify` prints `claim=exists`. A sat model of the input
-   needs the model extension (x := t in reverse drop order), not
-   implemented: auto stays off with `--model`.
+   and neither an output file, `--model` nor a certificate checked by
+   Lean): after the last size phase, each root definition x = t whose
+   atom x has no other use (kept atoms excepted: `--solve-eqs-keep`, and
+   every atom not must under `--solve-eqs-project`) becomes `true`, one
+   `w` step per round for all of them (`dropDefs`, one root rebuilt per
+   round; the checker also accepts nested positive positions, not emitted
+   yet). The claim is the exists-claim; `sea-terms --certify` prints the
+   checker's claim (`claim=exists`). A sat model of the input needs the
+   model extension (x := t in reverse drop order), not implemented:
+   `=on` with `--model` is a usage error, and so is `=on` with a Lean
+   certificate until the Lean checker has the `w` step (auto stays off
+   then). The `true` conjuncts stay in the output: the final phase admits
+   no `e` step that would remove them, and b is a with each E replaced by
+   `true` exactly.
 
 The client of runArena is `AdderClient`: adderCost by a trial
 dereference of the planned conjuncts (`derefDelta`, as root
@@ -935,10 +943,14 @@ equal clause count on 73, lower on 16, higher on none; sum ratio se / re
 
 Decision with this evidence: solve-eqs's T0 / T1 slice can replace root
 elimination's selection (no query worse in adderCost or in our CNF).
-The certificate gate passed (311 / 311, both checkers, no fallback), and
-solve-eqs is now the default of `--rewrite=dag`; root elimination stays
-an option (`--rewrite-root-elim`, its rounds first; `--solve-eqs=false`
-for root elimination alone).
+The certificate gate passed on the chain commit (single-hypothesis
+`subst` steps, `e42d303d`: 311 / 311 with both checkers, no Lean
+fallback). solve-eqs is now the default of `--rewrite=dag`; root
+elimination stays an option (`--rewrite-root-elim`, its rounds first;
+`--solve-eqs=false` for root elimination alone). The gate on the batch
+default is pending: the Lean checker proves a batch `subst` step by its
+SAT fallback until its batch class lands, so the fallback count is not
+yet 0 there.
 
 ### Results: workloads
 

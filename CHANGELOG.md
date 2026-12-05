@@ -11,6 +11,20 @@
 - Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
 
 ### Changes
+- `sea-terms --rewrite=dag` runs solve-eqs by default
+  (docs/design/SolveEqs.md): root equations are oriented and eliminated
+  with certified batch `subst` steps, so the rewritten query changes (its
+  root definitions substituted); `--solve-eqs=false` turns it off, and
+  `--rewrite-root-elim` keeps root elimination as an option. New flags:
+  `--solve-eqs-*` (tier, rounds, trials, min-gain, cost, nonlinear-penalty,
+  keep, must, project, batch, drop-defs), `--report-cost`, `--workload`.
+  `--solve-eqs` and `--report-cost` without `--rewrite` are usage errors.
+  New keys `rewrite.solve-eqs` (with `fired=` counting eliminations,
+  `steps=` the subst steps, `dropped=` the dropped definitions),
+  `rewrite.solve-eqs2`, `rewrite.cost`, and `claim=` on `certify:` (the
+  checker's claim: `equivalence`, or `exists` after drop-def).
+- `utils/arena-check.py`: batch `subst` (several definitions in one step)
+  and drop-def (`w` steps, the claim `output <=> exists hidden . input`).
 - `sea-terms --rewrite-root-elim` runs root elimination to its fixpoint:
   `--root-elim-rounds` defaults to 10000, a safeguard (was 32); a run
   that reaches it prints `capped=1` on `rewrite.root-elim` and warns
