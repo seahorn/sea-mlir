@@ -1,7 +1,8 @@
 // utils/arena-check.py on the solve-eqs extensions (docs/design/SolveEqs.md,
 // "Checker extensions"): batch subst (adv [k_1..k_m] in witness order, the
-// hypotheses read from b) and drop-def (w steps in the final phase, the
-// hidden atoms checked at q). One rejection per check; the fixtures are
+// hypotheses read from b) and drop-def (w steps in the final phase: a
+// definition replaced by true at positive positions, the hidden atoms
+// checked at q). One rejection per check; the fixtures are
 // hand-written logs of Inputs/arena-check-solveeqs.py.
 RUN: rm -rf %t && mkdir -p %t
 DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
@@ -37,6 +38,26 @@ RUN: %{gen} drop-chain %t/dc
 RUN: %{chk} %t/dc.log --input %t/dc.in.terms --output %t/dc.out.terms | FileCheck %s --check-prefix=DCH
 DCH: hidden: x1:bv8 x2:bv8
 DCH: verdict: ok
+
+// positive positions: in an or, the consequent of =>, an ite branch
+RUN: %{gen} drop-nested %t/dn
+RUN: %{chk} %t/dn.log --input %t/dn.in.terms --output %t/dn.out.terms | FileCheck %s --check-prefix=DOK
+RUN: %{gen} drop-implies %t/di
+RUN: %{chk} %t/di.log --input %t/di.in.terms --output %t/di.out.terms | FileCheck %s --check-prefix=DOK
+RUN: %{gen} drop-branch %t/db
+RUN: %{chk} %t/db.log --input %t/db.in.terms --output %t/db.out.terms | FileCheck %s --check-prefix=DOK
+// not positive: under not, an ite condition, iff, xor, an antecedent
+RUN: %{gen} drop-not %t/pn
+RUN: not %{chk} %t/pn.log --input %t/pn.in.terms --output %t/pn.out.terms | FileCheck %s --check-prefix=POL
+POL: error: [w.polarity]
+RUN: %{gen} drop-ite-cond %t/pc
+RUN: not %{chk} %t/pc.log --input %t/pc.in.terms --output %t/pc.out.terms | FileCheck %s --check-prefix=POL
+RUN: %{gen} drop-iff %t/pi
+RUN: not %{chk} %t/pi.log --input %t/pi.in.terms --output %t/pi.out.terms | FileCheck %s --check-prefix=POL
+RUN: %{gen} drop-xor %t/px
+RUN: not %{chk} %t/px.log --input %t/px.in.terms --output %t/px.out.terms | FileCheck %s --check-prefix=POL
+RUN: %{gen} drop-antecedent %t/pa
+RUN: not %{chk} %t/pa.log --input %t/pa.in.terms --output %t/pa.out.terms | FileCheck %s --check-prefix=POL
 
 RUN: %{gen} drop-shape %t/ds
 RUN: not %{chk} %t/ds.log --input %t/ds.in.terms --output %t/ds.out.terms | FileCheck %s --check-prefix=DSH

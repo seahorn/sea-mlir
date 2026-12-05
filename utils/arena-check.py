@@ -109,11 +109,13 @@ must list every premise the steps used (q.premise otherwise); the claim
 then holds under them.
 
 DROPS (w steps, docs/design/SolveEqs.md, "drop-def"; the final phase:
-only d, w, x and q after the first w): {"t":"w","a":A,"b":B,"adv":[k],
-"var":X} removes the definition a_k (X = t or t = X, iff alike) from the
-root a, b = a without a_k (n >= 2), when X (by symbol: name and sort)
-occurs neither in t nor in another conjunct and a has no users; a weak
-edge class(a) -> class(b), at most one out of a class. At q each root's
+only d, w, x and q after the first w): {"t":"w","a":A,"b":B,"e":E,
+"var":X}: b is the root a with every occurrence of E (X = t or t = X,
+iff alike) replaced by true, when X (by symbol: name and sort) occurs
+neither in t nor in a outside E, every path from a to E is positive
+(and, or, => consequent, ite branches; not and => antecedent flip; any
+other position fails) and a has no users; a weak edge class(a) ->
+class(b), at most one out of a class. At q each root's
 input reaches its output by classes and weak edges; its hidden atoms are
 the edges' X. They must be pairwise disjoint between roots and absent
 from the other roots' inputs, the output and q's premises (q.hidden).
@@ -160,7 +162,7 @@ Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   e.ac e.lin e.slice e.bool e.subst e.cmp e.program e.rule-id e.cycle rules.hash rules.format
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out
-  q.cycle w.shape w.def w.occurs w.used w.phase q.hidden
+  q.cycle w.shape w.def w.occurs w.polarity w.used w.phase q.hidden
   terms.format log.input-hash internal.
 
 ARRAYS: select, store, const-array and every other foreign operator are
@@ -417,10 +419,7 @@ def read_json_log(f, meta=None):
             if "into" in o:
                 s.into = _int(o, "into", lineno)
         elif t == "w":
-            s.a, s.b, s.var = (_int(o, k, lineno) for k in ("a", "b", "var"))
-            s.adv = _ids(o, "adv", lineno)
-            if len(s.adv) != 1:
-                raise Reject("log.format", "line %d: w adv is not [k]" % lineno)
+            s.a, s.b, s.id, s.var = (_int(o, k, lineno) for k in ("a", "b", "e", "var"))
         elif t == "q":
             s.ins, s.outs = _ids(o, "in", lineno), _ids(o, "out", lineno)
             s.premises = _premises(o, lineno)
@@ -940,32 +939,66 @@ class Checker:
             stack.extend(args_of(m))
         return out
 
+    def positive(self, a, e):
+        """Every path from a to e is positive: through and, or, the
+        consequent of =>, ite branches; not and the antecedent of => flip
+        the polarity; any other position is mixed (0)."""
+        seen, stack = set(), [(a, 1)]
+        while stack:
+            n, pol = stack.pop()
+            if n == e:
+                if pol != 1:
+                    return False
+                continue
+            if (n, pol) in seen:
+                continue
+            seen.add((n, pol))
+            op, args = self.op[n], self.cur[n]
+            for i, m in enumerate(args):
+                if (
+                    op in ("and", "or")
+                    or (op == "=>" and i == 1)
+                    or (op == "ite" and i)
+                ):
+                    stack.append((m, pol))
+                elif op == "not" or op == "=>":
+                    stack.append((m, -pol))
+                else:
+                    stack.append((m, 0))
+        return True
+
     def do_w(self, s):
-        a, b, k, x = s.a, s.b, s.adv[0], s.var
-        for n, role in ((a, "a"), (b, "b"), (x, "var")):
+        """drop-def: b is a with E replaced by true, E = (X = t) positive
+        in a, X nowhere else in a nor in t, a without users."""
+        a, b, e, x = s.a, s.b, s.id, s.var
+        for n, role in ((a, "a"), (b, "b"), (e, "e"), (x, "var")):
             self.live(n, "w.shape", role)
-        xs, ys = self.cur[a], self.cur[b]
-        if (
-            self.op[a] != "and"
-            or self.op[b] != "and"
-            or len(xs) < 2
-            or not 0 <= k < len(xs)
-            or ys != xs[:k] + xs[k + 1 :]
-        ):
-            self.fail("w.shape", "b is not a without conjunct %d (n >= 2)" % k)
-        if any(self.find(e[0]) == self.find(a) for e in self.weak):
+        seen, stack = set(), [(a, b)]
+        while stack:
+            u, v = stack.pop()
+            if (u, v) in seen or (u == e and self.op[v] == "true"):
+                continue
+            seen.add((u, v))
+            cu, cv = self.cur[u], self.cur[v]
+            if u == e or self.head(u) != self.head(v) or sorts_differ(self, u, v):
+                self.fail("w.shape", "b is not a with node %d replaced by true" % e)
+            if len(cu) != len(cv):
+                self.fail("w.shape", "b is not a with node %d replaced by true" % e)
+            stack.extend(zip(cu, cv))
+        if any(self.find(w[0]) == self.find(a) for w in self.weak):
             self.fail("w.shape", "a second w step out of the class of node %d" % a)
-        d = xs[k]
         if (
             self.op[x] != "atom"
-            or self.op[d] not in ("=", "iff")
-            or x not in self.cur[d]
+            or self.op[e] not in ("=", "iff")
+            or x not in self.cur[e]
         ):
-            self.fail("w.def", "conjunct %d is not = / iff with the atom %d" % (k, x))
-        t = self.cur[d][1] if self.cur[d][0] == x else self.cur[d][0]
+            self.fail("w.def", "node %d is not = / iff with the atom %d" % (e, x))
+        t = self.cur[e][1] if self.cur[e][0] == x else self.cur[e][0]
         sym, cur = self.head(x), lambda m: self.cur[m]
-        if sym in self.symbols([t], cur) or sym in self.symbols(ys, cur):
-            self.fail("w.occurs", "%s occurs in its term or another conjunct" % (sym,))
+        if sym in self.symbols([t], cur) or sym in self.symbols([a], cur, stop=e):
+            self.fail("w.occurs", "%s occurs in its term or outside it" % (sym,))
+        if not self.positive(a, e):
+            self.fail("w.polarity", "node %d is not positive in node %d" % (e, a))
         if self.users[a]:
             self.fail("w.used", "node %d has users" % a)
         self.weak.append((a, b, x))
