@@ -556,7 +556,7 @@ OUTPUT (stdout, one `key: value` per line, stable order):
   deferred: <n> kind=null|out-of-bounds|use-after-free|double-free|bad-free
             at=<where>              (--defer-memory-errors, a run that went
                                     past n violations: the first one)
-  steps: <ops executed>
+  steps: <ops executed>             (print ops are not counted)
   interp.shadow-outside: <n>        (n > 0: accesses of pointer-indexed
                                     shadow memories with a cell outside its
                                     object; no error: a shadow access is no

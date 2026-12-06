@@ -2613,7 +2613,9 @@ RunResult Interpreter::run() {
     Block *next = nullptr;
     bool loopEdge = false;
     for (Operation &op : *block) {
-      if (++result.steps > options.maxSteps)
+      // print ops change nothing: no step (a program with prints reaches
+      // the step limit where its print-free twin does, prints on or off)
+      if (!isPrintOp(&op) && ++result.steps > options.maxSteps)
         return finish(RunStatus::StepLimit, &op);
       if (prevOp) {
         noteOp(*prevOp);

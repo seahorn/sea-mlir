@@ -162,7 +162,8 @@ location, by range).
 ## 4. Running prints
 
 - Interpreter (`RunOptions::prints`, `printLimit`): executes print ops on
-  the executed path; nothing changes the run. A memory read is a peek
+  the executed path; nothing changes the run, the step count included
+  (a print op is no step, prints on or off). A memory read is a peek
   (`NondetSource::peekCell`): never fails, never draws a random input,
   never recorded as a `memread`; `InputSource` gives an input or, with
   `--missing=zero`, 0, else nothing (`??`). `ModelSource` evaluates the

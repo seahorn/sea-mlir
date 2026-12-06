@@ -159,6 +159,10 @@
   cells used to verify without `--seam` and are now refused.
 
 ### Interpreter (`sea-run`)
+- Print ops (`sea.print`, `sea.print.mem`, scopes) no longer count as
+  steps: a program with prints reaches `--max-steps` where its print-free
+  twin does, with or without `--print=off`, and `steps:` counts the
+  other ops only.
 - A `sea.shadow.key` of an abstract base in a `sea.box.all` body is the
   key outside a body, (object << (w + 1)) | offset, with the same
   refusals (a base off its object's start, an object id that does not fit
