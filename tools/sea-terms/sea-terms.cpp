@@ -270,7 +270,8 @@ static cl::opt<std::string> solveEqsDropDefs(
              "x has no other use (kept atoms excepted) as the final phase (w "
              "steps; the claim becomes output <=> exists hidden . input): "
              "auto (on with --solve and no output file, --model or Lean "
-             "certificate, else off; default), on, off"),
+             "certificate, else off; default), on (also with a Lean "
+             "certificate), off"),
     cl::init("auto"));
 
 static cl::opt<bool> reportCost(
@@ -577,8 +578,8 @@ REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   certificate: then drop each root definition x = t whose atom x has no
   other use (kept atoms excepted): it becomes true (one w step for all),
   and the claim is output <=> exists hidden . input (certify: claim=
-  exists). =on with --model or a Lean certificate is a usage error (no
-  model extension; no w step in the Lean checker yet). Root elimination
+  exists). =on with --model is a usage error (no model extension); =on
+  with a Lean certificate is checked (the w step; auto stays off then). Root elimination
   stays an option: --rewrite-root-elim (then root elimination's rounds
   run first). --solve-eqs-tier=1|2|3 (3), --solve-eqs-rounds (10000, a
   safeguard: to the fixpoint), --solve-eqs-incremental (on),
@@ -993,17 +994,12 @@ int main(int argc, char **argv) {
                 "--arena-log-input-ref needs --arena-dumps with terms");
   const bool doCertify = certify.getNumOccurrences() > 0;
   std::string certifyChecker = certify.empty() ? "auto" : certify.getValue();
-  // TODO: remove once the Lean checker supports w steps
-  // (docs/design/SolveEqs.md, "drop-def"): until then drop-def and a
-  // certificate checked by Lean do not go together
+  // auto keeps drop-def off under a Lean certificate (a deliberate default,
+  // docs/design/SolveEqs.md, "drop-def"); =on is checked by Lean's w step
   const char *leanEnv = std::getenv("SEA_ARENA_LEAN");
   const bool certifyLean =
       doCertify && (certifyChecker == "lean" || certifyChecker == "both" ||
                     (certifyChecker == "auto" && leanEnv && *leanEnv));
-  if (solveEqsDropDefs == "on" && certifyLean)
-    return fail("terms.usage",
-                "--solve-eqs-drop-defs=on with a Lean certificate: the Lean "
-                "checker has no w step yet (--certify=python)");
   if (solveEqsDropDefs == "on" && !modelOut.empty())
     return fail("terms.usage",
                 "--model needs the definitions (the model extension of "

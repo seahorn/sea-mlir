@@ -22,8 +22,9 @@ WHAT: a study driver: decides one QF_BV query (SMT-LIB, z3's parser, or a
 sea-terms term file) with the arena rewriter in front. Not an SMT-LIB
 solver: no incremental commands, no models, no options; the asserts only.
 MODES:
-  --mode=cert  sea-terms --rewrite=dag --arena-log (no drop-def: the claim
-               is an equivalence), sea-arena-vcheck --arena on the log
+  --mode=cert  sea-terms --rewrite=dag --arena-log (no drop-def unless
+               --drop-defs: the claim is an equivalence, with it
+               out <=> exists hidden . in, claim=exists), sea-arena-vcheck --arena on the log
                (exit 5: sea-arena-elab, then sea-arena-vcheck on the
                elaborated log), sea-arena-solve on the output (CaDiCaL,
                LRAT or model check). sat / unsat only when every verified
@@ -35,7 +36,8 @@ MODES:
                bitblast: (then bit-blast sat); default: z3's own). The sea-terms default
                applies to a pure bit-vector input; any other gets z3's own. --check: also the
                log through sea-arena-vcheck; the answer only if it passes.
-OPTIONS: --rewrite-effort=full|fast (fast), --timeout S (overall wall, 300),
+OPTIONS: --drop-defs (cert mode: drop-def, default off),
+  --rewrite-effort=full|fast (fast), --timeout S (overall wall, 300),
   --rewrite-timeout / --check-timeout / --solve-timeout S (per stage; default
   what is left), --rlimit N (z3 mode: z3's deterministic budget),
   --keep DIR (the intermediate files), --bin DIR (sea-terms; default
@@ -160,6 +162,8 @@ class Driver:
         ]
         if prefix:
             argv.append("--arena-log=" + prefix)
+        if a.drop_defs and not solve:
+            argv.append("--solve-eqs-drop-defs=on")
         if solve:
             argv += ["--solve=z3", "--z3-tactic=" + a.z3_tactic]
             if a.rlimit:
@@ -310,6 +314,7 @@ def main():
     ap.add_argument("--mode", choices=["cert", "z3"], default="cert")
     ap.add_argument("--rewrite-effort", choices=["full", "fast"], default="fast")
     ap.add_argument("--z3-tactic", default="aig")
+    ap.add_argument("--drop-defs", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--timeout", type=float, default=300.0)
     ap.add_argument("--rewrite-timeout", type=float)
@@ -328,6 +333,8 @@ def main():
         ap.error("give an input file")
     if a.check and a.mode != "z3":
         ap.error("--check needs --mode=z3 (cert mode always checks)")
+    if a.drop_defs and a.mode != "cert":
+        ap.error("--drop-defs needs --mode=cert (z3 mode drops by itself)")
     if a.rlimit and a.mode != "z3":
         ap.error("--rlimit needs --mode=z3")
     if a.z3_tactic != "aig" and a.mode != "z3":

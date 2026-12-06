@@ -31,6 +31,12 @@ CUNSAT: {{^unsat$}}
 RUN: %if arena-lean %{ %{qfbv} %t/in/unsat.smt2 --mode=z3 --check | FileCheck %s --check-prefix=CHK %}
 CHK: {{^unsat$}}
 CHK-NEXT: stats: {{.*}}claim={{equivalence|exists}} reason=ok
+// drop-def under the Lean certificate: the exists claim is accepted
+RUN: %if arena-lean %{ %{qfbv} %t/in/def.smt2 --mode=cert --drop-defs | FileCheck %s --check-prefix=CDROP %}
+CDROP: {{^sat$}}
+CDROP-NEXT: stats: mode=cert {{.*}}claim=exists {{.*}}reason=ok
+RUN: not %{qfbv} %t/in/sat.smt2 --mode=z3 --drop-defs 2>&1 | FileCheck %s --check-prefix=DDUSAGE
+DDUSAGE: --drop-defs needs --mode=cert
 RUN: %if arena-lean %{ %{qfbv} %t/in/uaddo.smt2 --mode=cert | FileCheck %s --check-prefix=UNSUP %}
 
 // bvxnor of three arguments is the left-associative chain, not the
@@ -56,6 +62,15 @@ USAGE: --rlimit needs --mode=z3
 (declare-fun y () (_ BitVec 8))
 (assert (= (bvudiv x #x02) y))
 (assert (bvugt y #x7f))
+(check-sat)
+//--- def.smt2
+(set-logic QF_BV)
+(declare-fun a () (_ BitVec 8))
+(declare-fun b () (_ BitVec 8))
+(declare-fun w () (_ BitVec 8))
+(assert (= w (bvadd a b)))
+(assert (bvult w #x05))
+(assert (bvugt a #x01))
 (check-sat)
 //--- uaddo.smt2
 (declare-fun x () (_ BitVec 4))

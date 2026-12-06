@@ -6,7 +6,7 @@ with the BV and Bool instances (units +-1), on by default in `sea-terms
 drop-def on (the solver path) ends with `w` steps. The W1 / W3 workload
 generator exists (`sea-terms --workload`). The checker extensions (batch
 `subst`, the positive drop-def) are implemented in the Python checker
-and in the Lean checker (sea-arena-lean main ba6c51c: batch `subst` and
+and in the Lean checker (sea-arena-lean main: batch `subst` and
 the `w` step, on the elaborated and the direct path).
 "Implementation (v1)" says what the code does and which questions it
 settled. Statements marked [HYP] are hypotheses that the experiments under
@@ -867,7 +867,7 @@ wants in between (runArena runs the size rules after each phase).
    step per orientation (chains), the v1 commit.
 7. drop-def (`--solve-eqs-drop-defs=auto|on|off`; auto: on with `--solve`
    and neither an output file, `--model` nor a certificate checked by
-   Lean): after the last size phase, each root definition x = t whose
+   Lean; `on` overrides the last): after the last size phase, each root definition x = t whose
    atom x has no other use (kept atoms excepted: `--solve-eqs-keep`, and
    every atom not must under `--solve-eqs-project`) becomes `true`, one
    `w` step per round for all of them (`dropDefs`, one root rebuilt per
@@ -875,9 +875,11 @@ wants in between (runArena runs the size rules after each phase).
    yet). The claim is the exists-claim; `sea-terms --certify` prints the
    checker's claim (`claim=exists`). A sat model of the input needs the
    model extension (x := t in reverse drop order), not implemented:
-   `=on` with `--model` is a usage error, and so is `=on` with a Lean
-   certificate until the Lean checker has the `w` step (auto stays off
-   then). The `true` conjuncts stay in the output: the final phase admits
+   `=on` with `--model` is a usage error. The Lean checker has the `w`
+   step (batch subst and drop-def, `ClaimUpTo`; sea-arena-lean main, on
+   the elaborated and the direct path), so `=on` is allowed with a Lean
+   certificate; `auto` stays off then, as before (a default kept
+   unchanged, not a restriction of the checker). The `true` conjuncts stay in the output: the final phase admits
    no `e` step that would remove them, and b is a with each E replaced by
    `true` exactly.
 

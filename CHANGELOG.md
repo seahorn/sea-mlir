@@ -16,6 +16,10 @@
   remainder; non-BV input still gets z3's own tactic). On the 435-file
   sample it answers as many as `bitblast` and its solve time summed is
   about 20% less. `--z3-tactic=bitblast` stays; `utils/sea-qfbv` follows.
+- `sea-terms --solve-eqs-drop-defs=on` with `--certify=lean` or `both` is
+  allowed: the Lean checker has the `w` step. `auto` stays off under a
+  Lean certificate. `utils/sea-qfbv --mode=cert --drop-defs` passes
+  `=on` (default off; the claim is `exists`).
 - `utils/sea-qfbv`: a study driver for QF_BV queries
   (docs/design/QfbvDriver.md). `--mode=cert`: sea-terms' arena rewrite,
   its log checked by `sea-arena-vcheck` (the elaborated path when the

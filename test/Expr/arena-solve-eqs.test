@@ -54,12 +54,15 @@ RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --model=%t/x.model | File
 // SEA_ARENA_LEAN; the rewrite line comes first)
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --arena-log=%t/nl --certify=lean > %t/nl.out 2>/dev/null || true
 RUN: FileCheck %s --check-prefix=NODROP --input-file=%t/nl.out
-// on with --model, or with a Lean certificate (no w step in Lean yet):
-// usage errors
+// on with --model: a usage error
 RUN: not sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --solve-eqs-drop-defs=on --model=%t/y.model 2>&1 | FileCheck %s --check-prefix=DMOD
 DMOD: --model needs the definitions (the model extension of drop-def is not implemented) [terms.usage]
-RUN: not sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs-drop-defs=on --arena-log=%t/dl --certify=lean 2>&1 | FileCheck %s --check-prefix=DLEAN
-DLEAN: the Lean checker has no w step yet
+// on with a Lean certificate (and both): the w step is checked by Lean;
+// the claim is the exists-claim
+RUN: %if arena-lean %{ sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs-drop-defs=on --arena-log=%t/dl --certify=lean | FileCheck %s --check-prefix=DLEAN %}
+RUN: %if arena-lean %{ sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs-drop-defs=on --arena-log=%t/db --certify=both | FileCheck %s --check-prefix=DLEAN %}
+DLEAN: rewrite.solve-eqs: {{.*}} dropped=2
+DLEAN: certify: ok checker={{lean|both}} claim=exists
 // kept atoms keep their definitions (w = a + b, w nowhere else)
 RUN: sea-terms %t/in/keepdrop.smt2 --rewrite=dag --solve-eqs-drop-defs=on | FileCheck %s --check-prefix=DKEEP1
 DKEEP1: rewrite.solve-eqs: {{.*}} dropped=1

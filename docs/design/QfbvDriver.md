@@ -40,7 +40,9 @@ deterministic budget. `--keep DIR` keeps the intermediate files.
 
 1. `sea-terms --bv-only --rewrite=dag --arena-log=q` rewrites the query
    and writes the certificate log with `q.in.terms` and `q.out.terms`.
-   No `--solve`, so drop-def stays off and the claim is an equivalence.
+   No `--solve`, so drop-def stays off and the claim is an equivalence. `--drop-defs` passes
+   `--solve-eqs-drop-defs=on`: the Lean checker checks the `w` steps and the
+   claim is `exists` (default off; not yet measured).
 2. `sea-arena-vcheck --arena` checks the log against the two files; exit
    5 (a step outside the direct path) sends the log through
    `sea-arena-elab` and `sea-arena-vcheck` on the elaborated log.
