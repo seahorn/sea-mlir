@@ -5537,3 +5537,57 @@ numeral; `arena-obligations.py` enumerates every amount up to the bound
 that the guard before the shift states (`amount < w`), and reports a
 symbolic amount without such a guard as unsupported
 (`arena-obligations.test`).
+
+## Profile of the arena pipeline
+
+A perf profile (2026-12, `--call-graph fp`, Release with `-g
+-fno-omit-frame-pointer`) of `sea-terms --rewrite=dag` over txn-pf-v1,
+vcc, nki, stellar, h2fc, uclid catchconv, stp testcase15, Wolf and Sage2
+queries found four algorithmic costs, fixed without changing any output
+(the out terms, the log and the stat lines are byte-identical on every
+query below):
+
+- `bool.and` / `bool.or` looked for x and not x by a scan of the terms per
+  not term, quadratic in the arity, and every dry build of a root `and`
+  ran it (stp testcase15: 297k conjuncts, 41% of the time). Now one hash
+  set of the terms.
+- `Rewriter::exists` hashed every node a commit made over all its
+  arguments, the rebuilt root included (stp: 29%). Wide nodes now pass a
+  cheap key filter first ("Revisiting rejected candidates", "Wide
+  nodes").
+- solve-eqs: the congruence closure's signature table was a
+  `std::map<std::vector<uint64_t>, uint32_t>` per pass (15% of a fast
+  txn rewrite), now a hash map over a bump-allocated pool; `admissible`
+  sorted the reaching root slots with `llvm::sort`, which hands unsigned
+  to qsort (19% of uclid 1152), and needs only whether one exists.
+- `bv.eq.linear-deep` walked the nested sums of each side per try (18.6%
+  of a full txn-pf-v1-reach-acct rewrite); sum leaf sets are memoized
+  per epoch ("Dry-run estimators" above, `Machine::sumLeaves`).
+
+CPU seconds (user, Release `-O2 -g`, the best of three runs, one run for
+the full reach and stp, on a loaded machine: differences under 10% on
+the small queries are noise):
+
+| query | before | + and / or | + wide filter | + solve-eqs | + sum leaves |
+|---|---|---|---|---|---|
+| txn-pf-v1-reach-acct, full | 118.8 | 113.0 | 117.7 | 116.1 | 94.4 |
+| txn-pf-v1-reach-acct, fast | 15.3 | 15.0 | 15.5 | 12.8 | 11.9 |
+| txn-pf-v1-reads, fast | 8.7 | 9.0 | 8.6 | 7.4 | 7.6 |
+| txn-pf-v1-mut-read, fast | 7.2 | 7.2 | 7.9 | 6.5 | 6.6 |
+| uclid catchconv 1152, fast | 5.6 | 4.9 | 5.3 | 3.5 | 3.1 |
+| Wolf VexRiscv regch0-15, fast | 1.5 | 1.6 | 1.5 | 1.0 | 1.0 |
+| Wolf picorv32 mutAY, fast | 2.8 | 2.8 | 2.4 | 2.5 | 2.5 |
+| stp testcase15, fast | 1298 | 472 | 390 | 332 | 348 |
+
+vcc, nki, stellar, h2fc and two Sage2 queries (0.1-1.9 s) do not change
+beyond noise. The stp runs of the last three columns ran side by side
+(the last under perf); the sum leaves are 0.1% of its profile, and a run
+of the last build alone took 391 s. solve-eqs now takes most of stp
+(65% of the profile, `planDelta` 54%; 212-263 s against 478 s before).
+
+Open, from the same profile: the root is redefined in the log at every
+change of a conjunct (57% of a full txn log); the group phase walks the
+whole cone in incremental phases (`proposeUsers`, 30-41% of a full txn
+rewrite); `Arena::hashcons` of the whole arena per round (4-6%). The
+congruence closure is rebuilt per solve-eqs phase, as "Classes" in
+SolveEqs.md decides, and only its census (`cc-*`) reads it.

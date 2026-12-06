@@ -29,6 +29,17 @@
   `bvshl`, `bvlshr` and `bvashr` (class eval) and `bvneg(bvneg x) = x`
   (class lin). `utils/arena-obligations.py` enumerates a shift by a
   numeral's value up to its guard's bound.
+- The arena rewrite (`sea-terms --rewrite=dag`) is faster on large
+  queries, with the same output (terms, log and stat lines byte-identical
+  on the profiled queries): stp testcase15 1298 s to about 350 s, uclid
+  catchconv 1152 5.6 s to 3.1 s, txn-pf-v1-reach-acct full 119 s to
+  94 s and fast 15 s to 12 s (CPU, a loaded machine). The `and` / `or`
+  complement test is linear, the waits of rejected candidates filter wide
+  nodes before hashing them, solve-eqs' congruence table is a hash map
+  and its admissibility test sorts nothing, and the leaves of nested sums
+  are memoized for `bv.eq.linear-deep` (docs/design/Arena.md, "Profile
+  of the arena pipeline"). Check mode has two new stops,
+  `arena.wide-key` and `arena.sum-leaves`.
 - `sea-terms --solve=z3` uses `--z3-tactic=aig` by default,
   `(then bit-blast aig sat)` (`simplify` first with a division or
   remainder; non-BV input still gets z3's own tactic). On the 435-file
