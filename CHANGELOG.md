@@ -11,133 +11,80 @@
 - Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
 
 ### Changes
-- Arena rewriter, DAG-aware set: `bv.not.not`, `bvnot(bvnot x) = x`
-  (class lin). The lin class of `utils/arena-check.py` reads `bvnot x` as
-  `-x - 1` (two's complement), as sea-arena-lean's lin class does from
-  its release with `LForm.not`; an older Lean checker needs its SAT
-  fallback for the step. The `lindiff` builtin is unchanged (it does not
-  read `bvnot`).
-- Arena rewriter, drop-def on (`--solve-eqs-drop-defs`): lin-eqs and a
-  last size phase run before drop-def and see the definitions it will
-  remove as gone (their uses no longer make a term shared for the fanout
-  guards and the gain; docs/design/Arena.md, "The size phase before
-  drop-def"). A family of commutativity miters now rewrites to `false`. New
-  counters `drop-pending=` and `drop-size-fired=` on `rewrite.solve-eqs`.
-  Fixed: with drop-def on and lin-eqs firing, the certificate was
-  rejected (`w.phase`: lin-eqs' steps followed the `w` step).
-- Arena rewriter, DAG-aware set: numeral folds of `bvnot`, `bvneg`,
-  `bvshl`, `bvlshr` and `bvashr` (class eval) and `bvneg(bvneg x) = x`
-  (class lin). `utils/arena-obligations.py` enumerates a shift by a
-  numeral's value up to its guard's bound.
-- The arena rewrite (`sea-terms --rewrite=dag`) is faster on large
-  queries, with the same output (terms, log and stat lines byte-identical
-  on the profiled queries): a 58 MB SMT-LIB file with a 300k-conjunct root
-  from 1298 s to 350-390 s, an SMT-LIB query with a long guard chain from
-  5.6 s to 3.1 s, a large sea-vc query from 119 s to 94 s in the full
-  pipeline and from 15 s to 12 s in the fast one (CPU, a loaded machine).
-  The `and` / `or`
-  complement test is linear, the waits of rejected candidates filter wide
-  nodes before hashing them, solve-eqs' congruence table is a hash map
-  and its admissibility test sorts nothing, and the leaves of nested sums
-  are memoized for `bv.eq.linear-deep` (docs/design/Arena.md, "Profile
-  of the arena pipeline"). Check mode has two new stops,
-  `arena.wide-key` and `arena.sum-leaves`.
-- `sea-terms --solve=z3` uses `--z3-tactic=aig` by default,
-  `(then bit-blast aig sat)` (`simplify` first with a division or
-  remainder; non-BV input still gets z3's own tactic). On the 435-file
-  sample it answers as many as `bitblast` and its solve time summed is
-  about 20% less. `--z3-tactic=bitblast` stays; `utils/sea-qfbv` follows.
-- `sea-terms --solve-eqs-drop-defs=on` with `--certify=lean` or `both` is
-  allowed: the Lean checker has the `w` step. `auto` stays off under a
-  Lean certificate. `utils/sea-qfbv --mode=cert --drop-defs` passes
-  `=on` (default off; the claim is `exists`).
-- `utils/sea-qfbv`: a study driver for QF_BV queries
-  (docs/design/QfbvDriver.md). `--mode=cert`: sea-terms' arena rewrite,
-  its log checked by `sea-arena-vcheck` (the elaborated path when the
-  direct one exits 5), the output decided by `sea-arena-solve`; sat /
-  unsat only when every verified step accepts. `--mode=z3`: the rewrite,
-  then z3 with a bit-blasting tactic (`--check`: the log checked too).
-  One answer line and one `stats:` line with stage times, sizes and the
-  reason of an unknown; per-stage and overall wall limits.
-- `sea-terms --solve=z3` uses `--z3-tactic=bitblast` by default:
-  `(then bit-blast sat)`, with `simplify` first when the query has a
-  division or remainder (z3's bit-blaster takes them only as its
-  rewriter expands them). It used z3's default solver, which runs the
-  `qfbv` tactic with its word-level preamble; `--z3-tactic=default` keeps
-  that, `aig` is `(then bit-blast aig sat)`, and any other value is a
-  tactic expression. New keys `solve.z3-tactic` and `rewrite-time` (from
-  the start to the end of the rewrite); the key lines are flushed before
-  the check. The default applies to an input of the Boolean /
-  bit-vector layer only; any other (an Int or Real term, an
-  uninterpreted function or sort) gets z3's own tactic, reported as
-  `solve.z3-tactic: default (non-bv input)`. Verdicts are the same;
-  times and `solve.rlimit-count` change.
-- The SMT-LIB reader (z3's parser and the converter of its terms to
-  Expr) writes `distinct` of n arguments as pairwise disequalities,
-  `bvcomp` as an `ite`, `rotate_left` / `rotate_right` as `concat` of
-  extracts, `ext_rotate_left` / `ext_rotate_right` with shifts, `repeat`
-  as a `concat`, `bvnand` / `bvnor` as the complement of
-  `bvand` / `bvor`, `bvxnor` (n arguments, left-associative as in z3)
-  as the chain of `bvnot` of `bvxor`, and `bvredor` / `bvredand` as an `ite`;
-  these crashed before (the first five) or became foreign `app` nodes in
-  the arena. Another operator the converter has no form for is the error
-  `smt.unsupported` naming it, never a crash (the same for z3 terms read
-  back from a model or a simplification). New `sea-terms --bv-only`:
-  refuse a term outside the Boolean / bit-vector layer
-  (`terms.not-bv`).
 - `sea-terms --rewrite=dag` runs solve-eqs by default
   (docs/design/SolveEqs.md): root equations are oriented and eliminated
-  with certified batch `subst` steps, so the rewritten query changes (its
-  root definitions substituted); `--solve-eqs=false` turns it off, and
-  `--rewrite-root-elim` keeps root elimination as an option. New flags:
-  `--solve-eqs-*` (tier, rounds, trials, min-gain, cost, nonlinear-penalty,
-  keep, must, project, batch, drop-defs), `--report-cost`, `--workload`.
-  `--solve-eqs` and `--report-cost` without `--rewrite` are usage errors.
-  New keys `rewrite.solve-eqs` (with `fired=` counting eliminations,
-  `steps=` the subst steps, `dropped=` the dropped definitions),
-  `rewrite.solve-eqs2`, `rewrite.cost`, and `claim=` on `certify:` (the
-  checker's claim: `equivalence`, `exists` after drop-def, or `none` when
-  the checker printed no claim).
+  with certified batch `subst` steps, so the rewritten query changes;
+  `--solve-eqs=false` turns it off, and `--rewrite-root-elim` keeps root
+  elimination as an option. New flags `--solve-eqs-*` (tier, rounds,
+  trials, min-gain, cost, nonlinear-penalty, keep, must, project, batch,
+  drop-defs, incremental), `--report-cost`, `--workload`. New keys
+  `rewrite.solve-eqs` (`fired=`, `steps=`, `dropped=`, `capped=`,
+  `sweep-fired=`, `drop-pending=`, `drop-size-fired=`),
+  `rewrite.solve-eqs2`, `rewrite.cost`, and `claim=` on `certify:`
+  (`equivalence`, `exists` after drop-def, or `none`).
+- `sea-terms --rewrite=dag`: a last phase writes linear equations as
+  canonical differences (`--rewrite-lin-eqs`, on with `--rewrite=dag`,
+  off with `--rewrite=port`). Options `--lin-eqs-form`, `--lin-eqs-gate`,
+  `--lin-eqs-order`, `--lin-eqs-cost`, `--lin-eqs-max-bases`, all
+  untuned. New line `rewrite.lin-eqs`; new step labels `lin.eq-diff`,
+  `lin.eq-num`, `lin.eq-const` (class lin; docs/design/Arena.md,
+  "Linear equations").
+- Root elimination and solve-eqs run to their fixpoint: `--root-elim-rounds`
+  and `--solve-eqs-rounds` default to 10000, a safeguard (was 32); a run
+  that reaches it prints `capped=1` and warns `root-elim.round-cap` /
+  `solve-eqs.round-cap`. The size phase after a round starts from the
+  nodes the round changed (`--root-elim-incremental`,
+  `--solve-eqs-incremental`, on), and a whole-cone size phase checks the
+  fixpoint (`sweep-fired=`). Outputs change where more than 32 rounds were
+  needed.
+- `sea-terms --rewrite-effort=full|fast` (full): fast bounds root
+  elimination and solve-eqs to 32 rounds each, without the whole-cone
+  check, for a faster and less reduced rewrite, certified as with full.
+  New key `effort=` on `rewrite:`.
+- Drop-def (`--solve-eqs-drop-defs`): lin-eqs and a last size phase run
+  before it and treat the definitions it removes as gone
+  (docs/design/Arena.md, "The size phase before drop-def"). Allowed with
+  `--certify=lean` or `both` when set to `on` (the Lean checker has the
+  `w` step); `auto` stays off under a Lean certificate. Fixed: with
+  drop-def on and lin-eqs firing, the certificate was rejected
+  (`w.phase`).
+- New rules of the DAG-aware set: numeral folds of `bvnot`, `bvneg`,
+  `bvshl`, `bvlshr`, `bvashr` and of order comparisons (`bv.cmp.num`)
+  (class eval); `bvneg(bvneg x) = x` and `bvnot(bvnot x) = x` (class
+  lin). The lin class of `utils/arena-check.py` reads `bvnot x` as
+  `-x - 1`, as the Lean checker does from its release with `LForm.not`;
+  an older Lean checker needs its SAT fallback for that step.
+  `utils/arena-obligations.py` enumerates a shift by a numeral up to its
+  guard's bound.
 - `utils/arena-check.py`: batch `subst` (several definitions in one step)
   and drop-def (`w` steps, the claim `output <=> exists hidden . input`).
-- `sea-terms --rewrite-root-elim` runs root elimination to its fixpoint:
-  `--root-elim-rounds` defaults to 10000, a safeguard (was 32); a run
-  that reaches it prints `capped=1` on `rewrite.root-elim` and warns
-  `root-elim.round-cap`. Outputs change where more than 32 rounds were
-  needed. New `--root-elim-incremental` (on): the size phase after a
-  round starts from the nodes the round made or left private;
-  `=false` runs it over every node, as before.
-  The incremental phases keep the previous phase's open waits and its
-  mffc.users probes, and a whole-cone size phase checks the fixpoint
-  (`sweep-fired=` on `rewrite.root-elim`). The same for solve-eqs' phase
-  loop: `--solve-eqs-rounds` defaults to 10000, a safeguard (was 32;
-  `capped=` and `sweep-fired=` on `rewrite.solve-eqs`, warning
-  `solve-eqs.round-cap`), and `--solve-eqs-incremental` (on). Outputs of
-  `--rewrite=dag` change where more than 32 phases were needed, or where
-  the incremental order reaches another fixpoint.
-- `sea-terms --rewrite=dag`: a new last phase, linear equations as
-  canonical differences (`--rewrite-lin-eqs`, on by default with
-  `--rewrite=dag`, off with `--rewrite=port`; `--rewrite-lin-eqs=false`
-  turns it off). Options: `--lin-eqs-form=bal|diff|best` (bal),
-  `--lin-eqs-gate=global|site|none` (global), `--lin-eqs-order=freq|key`
-  (freq), `--lin-eqs-cost=<eq>,<eq-num>,<adder>,<sub>,<add-num>`
-  (4,1,7,10,4), `--lin-eqs-max-bases` (64); all untuned. New output line
-  `rewrite.lin-eqs` (docs/design/Arena.md, "Linear equations"). New
-  certificate step labels `lin.eq-diff`, `lin.eq-num`, `lin.eq-const`
-  (class lin; no checker change). Outputs of `--rewrite=dag` change.
-- `sea-terms --rewrite-effort=full|fast` (full): fast bounds root
-  elimination and solve-eqs to 32 rounds / phases each, without the
-  whole-cone check of their fixpoint and without the round-cap warning
-  at that preset bound: a faster, less reduced rewrite, certified as with
-  full. An explicit `--root-elim-rounds` / `--solve-eqs-rounds` replaces
-  the preset bound and warns when reached; fast never runs the
-  whole-cone check. New key
-  `effort=` on `rewrite:`.
-- `sea-terms --rewrite=dag`: an order comparison of two numerals folds to
-  true / false (`bv.cmp.num`, class eval).
-- Usage errors (`terms.usage`): `--lin-eqs-*` where the phase is off,
-  `--rewrite-lin-eqs` without `--rewrite`, `--root-elim-incremental`
-  without `--rewrite-root-elim`.
+- The arena rewrite is faster on large queries, with the same output
+  (docs/design/Arena.md, "Performance notes"). Check mode has two new
+  stops, `arena.wide-key` and `arena.sum-leaves`.
+- `sea-terms --solve=z3` uses `--z3-tactic=aig` by default,
+  `(then bit-blast aig sat)`, with `simplify` first when the query has a
+  division or remainder. It used z3's default solver; `--z3-tactic=default`
+  keeps that, `bitblast` is `(then bit-blast sat)`, and any other value
+  is a tactic expression. An input outside the Boolean / bit-vector layer
+  gets z3's own tactic (`solve.z3-tactic: default (non-bv input)`). New
+  keys `solve.z3-tactic` and `rewrite-time`. Verdicts are the same; times
+  and `solve.rlimit-count` change.
+- `utils/sea-qfbv`: a driver for QF_BV queries
+  (docs/design/QfbvDriver.md). `--mode=cert`: the arena rewrite, its log
+  checked by `sea-arena-vcheck`, the output decided by `sea-arena-solve`;
+  sat / unsat only when every verified step accepts. `--mode=z3`: the
+  rewrite, then z3 with a bit-blasting tactic. One answer line and one
+  `stats:` line; per-stage and overall wall limits.
+- The SMT-LIB reader writes `distinct` of n arguments, `bvcomp`, the
+  rotations, `repeat`, `bvnand`, `bvnor`, `bvxnor`, `bvredor` and
+  `bvredand` in terms of core operators; these crashed before or became
+  foreign `app` nodes in the arena. Any other operator without a form is
+  the error `smt.unsupported`, never a crash. New `sea-terms --bv-only`:
+  refuse a term outside the Boolean / bit-vector layer (`terms.not-bv`).
+- Usage errors (`terms.usage`): `--solve-eqs` and `--report-cost` without
+  `--rewrite`, `--lin-eqs-*` where the phase is off, `--rewrite-lin-eqs`
+  without `--rewrite`, `--root-elim-incremental` without
+  `--rewrite-root-elim`.
 
 ## 0.9.0
 
