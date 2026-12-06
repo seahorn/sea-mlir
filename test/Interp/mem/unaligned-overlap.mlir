@@ -12,18 +12,22 @@
 // RUN: sea-run %s --program=read_havoc_match --missing=zero | FileCheck %s --check-prefix=OK
 // RUN: sea-run %s --program=aligned_a --missing=zero | FileCheck %s --check-prefix=OK
 // RUN: sea-run %s --program=aligned_b --missing=zero | FileCheck %s --check-prefix=OK
+// RUN: sea-vc %s --program=fill_read_store --lower 2>&1 | FileCheck %s --check-prefix=VCU
 // The overlap check of the unaligned word layout does not depend on the
-// order of accesses (docs/design/Memory.md, word layouts): every cell an
-// access touched counts, whatever gave its value (an input, a store, the
-// fill of sea.mem.const, a memhavoc). Each pair of programs runs the same
-// two accesses in both orders and gets the same result. The aligned
-// layout's cells cannot overlap: its programs run.
+// order of accesses (`!sea.mem` layouts,
+// include/sea/Dialect/Sea/SeaTypes.td / docs/reference/dialect.md): every
+// cell an access touched counts, whatever gave its value (an input, a
+// store, the fill of sea.mem.const, a memhavoc). Each pair of programs runs
+// the same two accesses in both orders and gets the same result. The
+// aligned layout's cells cannot overlap: its programs run. sea-vc warns
+// `vc.unaligned-layout` for a sea.mem.const root too.
 
 !u = !sea.mem<!sea.addr<64>, i32, unaligned>
 !w = !sea.mem<!sea.addr<64>, i32, aligned>
 
 // OVL: unaligned word layout: the access at {{[0-9]+}} overlaps the 4-byte cell at {{[0-9]+}} (accesses do not match)
 // OK: status: halted
+// VCU: [vc.unaligned-layout]
 
 sea.program @nd_0_2 {
   %m0 = sea.mem.nondet "m" [0] : !u

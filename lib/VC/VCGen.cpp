@@ -29,13 +29,17 @@ LogicalResult verifyBmcForm(ProgramOp program) {
 
   // Unaligned word memory is encoded as if every access matched the cell
   // stored there (the ignore-alignment model): an assumption, so say so.
-  program.walk([&](MemNondetOp op) {
-    if (op.getType().getLayout() == MemLayout::unaligned)
+  // The memory roots are sea.mem.nondet and sea.mem.const.
+  program.walk([&](Operation *op) {
+    if (!isa<MemNondetOp, MemConstOp>(op))
+      return;
+    if (cast<MemType>(op->getResult(0).getType()).getLayout() ==
+        MemLayout::unaligned)
       diag::warn("vc.unaligned-layout",
                  "unaligned word memory: the VC assumes every access matches "
                  "the cell stored at its address (accesses that overlap "
                  "differently are not modeled)",
-                 op.getLoc());
+                 op->getLoc());
   });
 
   // a claim over an index box is encoded only by its lowering

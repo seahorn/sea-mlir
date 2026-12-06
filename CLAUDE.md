@@ -323,12 +323,13 @@ rules in docs/agents/rules.md, "IR handles").
   index unit (pointer-indexed: i8; address-indexed: the unit); aligned =
   k-byte words at offsets 0 mod k; unaligned = k-byte words anywhere, sound
   only if accesses match (sea-run: an overlapping access is an error in any
-  order; sea-vc: independent cells, `vc.unaligned-layout`); keyed = a cell of any width at every byte
-  address, independent cells (more storage than the bytes: metadata
-  memories, the fat-pointer companions). Offsets and lengths are in index units (bytes);
-  memset's value is one unit (i8), repeated per word. The interpreter
-  runs all three and checks alignment / matching accesses; the VC and
-  sea-expand-memset refuse word layouts for now (`vc.mem-layout`). `align` on load / store / memset / memmove
+  order; sea-vc: independent cells, `vc.unaligned-layout`); keyed = a cell
+  of any width at every byte address, independent cells (more storage than
+  the bytes: metadata memories, the fat-pointer companions). Offsets and
+  lengths are in index units (bytes); memset's value is one unit (i8),
+  repeated per word. The interpreter runs all three and checks alignment /
+  matching accesses; the VC and sea-expand-memset refuse word layouts for
+  now (`vc.mem-layout`). `align` on load / store / memset / memmove
   (`src_align`) is LLVM's promise in bytes: no value depends on it, the
   interpreter warns `interp.align-promise` when it is broken (also when the
   object is less aligned), passes may drop it.

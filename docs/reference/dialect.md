@@ -3723,8 +3723,7 @@ always in index units (bytes, for byte-addressed indices).
   read of an input, a store, a read of the `sea.mem.const` fill, each
   cell of a memhavoc, whose edge cells must not run past its range).
   `sea-vc` encodes the cells as independent array cells keyed by their
-  start (warning `vc.unaligned-layout`, given for a `sea.mem.nondet`
-  root only): it does not see an overlap,
+  start (warning `vc.unaligned-layout`): it does not see an overlap,
   and a counterexample through one does not replay in `sea-run`
   (`vc.replay-impossible`, result unknown).
 - keyed: a cell of any width at every index unit, keyed by its address.

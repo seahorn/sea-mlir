@@ -160,11 +160,11 @@
   reverse order stopped; two overlapping fill reads gave one byte two
   values). A memhavoc cell that runs past the range's edge (a havoc of
   [0, 8) and a cell at 6) is the same overlap error (before, the cell at 6
-  was havocked whole, bytes 8..9 included). sea-vc is unchanged: it keys
-  unaligned cells by their start, independent (`vc.unaligned-layout`, warned for a `sea.mem.nondet` root
-  only), so
-  a counterexample through an overlap ends `vc.replay-impossible`, result
-  unknown.
+  was havocked whole, bytes 8..9 included). sea-vc keys unaligned cells by
+  their start, independent (warning `vc.unaligned-layout`, now also for a
+  `sea.mem.const` root: before it was given for a `sea.mem.nondet` root
+  only), so a counterexample through an overlap ends
+  `vc.replay-impossible`, result unknown.
 - `sea-run` refuses the two preconditions of `sea.shadow.key`
   (docs/design/ShadowMemories.md, 3.1) instead of running past them: a
   base that is not the start of its object (before, the abstract key
