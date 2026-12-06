@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
+
+A minor release (docs/Release.md, "Version numbers of the 0.x preview"):
+shadow memories become a supported memory for application metadata, with
+pair keys (`!sea.key<w>`, `sea.shadow.key`) and their SeaM rules;
+`sea.box.set` writes a range of cells from a pure body, with the SeaM term
+`mgen`; `sea.loop` gets the first slice of summaries
+(`--summarize-loops`) and `sea-opt --sea-lift-loops` lifts CFG loops into
+it. `sea-print-wto` is removed (`sea-dump-loops` replaces it). The LLVM
+and solver pins are those of 0.7.1. Triage verdict differences against
+v0.7.1.
+
+### Verdict changes
+- Expected, from the shadow-memory contract (see "Changes" and the
+  interpreter's entries): shadow accesses are no program accesses. A run
+  of `sea-run` no longer stops at a shadow access outside its object, of
+  null or of a freed object (also in a program lowered by
+  `sea-lower-tracking`), and under `--seam` a shadow memset, memmove,
+  memhavoc or fill no longer counts as an A-INB condition.
+- Expected, from the fixes: `--seam --ptr-companion` discharges a pointer
+  stored before a `sea.mem.fill` kept as mfill.
 
 ### New
 - `sea-vc --seam` encodes a `sea.box.set`, of a symbolic or a constant

@@ -53,7 +53,7 @@ assumption holds.
 
 ```console
 $ sea-vc double.mlir
-tool.version: sea-mlir 0.7.1 (...)
+tool.version: sea-mlir 0.8.0 (...)
 vc.typecheck-time: 0.000
 program: @main
 ...
