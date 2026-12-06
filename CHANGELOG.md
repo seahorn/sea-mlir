@@ -18,7 +18,7 @@
   `sea-vc --version` shows z3 5.5.0.0; the shared library is
   `libz3.so.5.5`. Models and timings can differ. On the benchmark gate
   total CPU time drops 11%, but some proofs get slower: two unsat jobs
-  of byte stores in a ramp take 3.4 times as long, and turning off
+  over keyed and shadow memories take 3.4 times as long, and turning off
   `sat.branching.stale_lowest` alone restores their old time. Other jobs
   move both ways with each of the two switches.
 - Bitwuzla pin moved to 0.11.1, from 0.9.1, with the CaDiCaL (3.0.1, was
