@@ -152,7 +152,17 @@
   now says what to do. The `check-inb` manifest's `discharge` object has
   `shadow_room` (always 0).
 
+### Fixes (VC)
+- `sea-expand-mem-fill` is bounded as memset and box.set: a fill of more
+  than 2^16 cells is error `vc.mem-fill-large` (`--seam` keeps the fills
+  of byte memories as one term), above 1024 cells a warning
+  `vc.mem-fill-expanded-large`. Before, a fill expanded to any number of
+  stores.
+
 ### Interpreter (`sea-run`)
+- `sea.mem.fill` stops at the interpreter's cell limit (2^20, as memset):
+  a larger fill is refused with the limit error instead of running for
+  hours.
 - The overlap check of the `unaligned` word layout no longer depends on
   the order of accesses: every cell an access touched counts, also a read
   of the `sea.mem.const` fill and each cell of a memhavoc (before, only

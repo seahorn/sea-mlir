@@ -7,6 +7,9 @@
 // RUN: %python %S/Inputs/mem-fill-4k.py > %t/fill4k.mlir
 // RUN: sea-opt %t/fill4k.mlir --sea-expand-mem-fill | grep -c 'sea.store' | FileCheck %s --check-prefix=STORES
 // RUN: sea-vc %t/fill4k.mlir --lower --vcgen-only --dag-stats | FileCheck %s --check-prefix=VC
+// The expansion warns above 1024 cells (kVCWarnExpandedCells).
+// RUN: sea-vc %t/fill4k.mlir --lower --vcgen-only 2>&1 >/dev/null | FileCheck %s --check-prefix=WARN
+// WARN: sea.mem.fill of 4096 cells expanded into 4096 stores {{.*}}[vc.mem-fill-expanded-large]
 // STORES: 4096
 // VC: vc.dag-size:
 

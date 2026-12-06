@@ -73,6 +73,14 @@ kept=<fills> expanded-word-layout= expanded-keyed= expanded-other=` (the
 last three: fills expanded under `keep-bytes`, by why they are not
 terms).
 
+The expansion is bounded as memset's and box.set's: a fill of more than
+2^16 cells (`kVCMaxExpandedCells`, after sea-widen-memory, so counted in
+the memory's cells) is error `vc.mem-fill-large`, which names `--seam`;
+above 1024 cells (`kVCWarnExpandedCells`) the expansion warns
+`vc.mem-fill-expanded-large`. A byte-memory fill kept under `--seam` is
+one term, has no bound and no warning; the fills the pass expands under
+`--seam` (word, keyed) are bounded as above.
+
 The expansion is exact: the stores write the cells the fill writes, with
 its values, and nothing else. It does not rest on any assumption.
 

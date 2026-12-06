@@ -100,7 +100,9 @@ rules in docs/agents/rules.md, "IR handles").
   memory's cell type; in the lowering right after sea-widen-memory, which
   packs a widened memory's fill bytes into words; `keep-bytes` (sea-vc
   --seam) keeps the fills of byte memories, SeaM's `mfill` term; otherwise
-  the VC refuses a fill: `vc.mem-fill`; docs/design/MemFill.md),
+  the VC refuses a fill: `vc.mem-fill`; an expansion of more than 2^16
+  cells is error `vc.mem-fill-large`, above 1024 a warning
+  `vc.mem-fill-expanded-large`, as box.set; docs/design/MemFill.md),
   `sea-expand-box-set` (`sea.box.set`, cell p + stride*t := f(t) for
   t < min(n, 2^(w-a)), a pure integer body -> one store per cell, the
   body cloned at each t, for a constant count of at most 2^16 cells
