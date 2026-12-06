@@ -1,14 +1,14 @@
-# sea-mlir 0.8.0
+# sea-mlir 0.9.0
 
 This release freezes the functionality of sea-mlir so that applications can
 build on a fixed version instead of the development branch. It is a
 research prototype. Expect bugs. There is no promise that the text format of
-the dialect or the options stay compatible across releases. 0.8.0 is a
-minor release: shadow memories become a supported memory for application
-metadata (pair keys, `sea.shadow.key`), `sea.box.set` and its SeaM term,
-the first slice of `sea.loop` summaries, `sea-opt --sea-lift-loops`,
-soundness fixes of `--seam --seam-wide` and `--seam --ptr-companion`, and
-incompatible changes of the command line (`sea-print-wto` is removed)
+the dialect or the options stay compatible across releases. 0.9.0 is a
+minor release that moves the pins: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0
+(with its two new defaults), Bitwuzla 0.11.1, and in the bundle SeaHorn
+`84714fb` and sea-dsa `7ac3bc8`. The code of sea-mlir is that of 0.8.0;
+verdicts rest on the same semantics, and timings and models change with
+the solvers
 ([CHANGELOG.md](../CHANGELOG.md)). Linux (x86-64) is the platform the
 release gates run on. On macOS (arm64), sea-mlir builds from source
 ([BuildMacOS.md](BuildMacOS.md)) and as a Homebrew bottle, whose build runs
@@ -65,9 +65,9 @@ is part of SeaHorn, not of this release.
 
 ## Getting the binaries
 
-0.8.0 publishes the two Linux x86-64 tarballs below (the standalone
+0.9.0 publishes the two Linux x86-64 tarballs below (the standalone
 `sea-mlir` tarball and the bundle with SeaHorn), each with its `.sha256`
-and `.json` manifest, as assets of the GitHub release `v0.8.0`
+and `.json` manifest, as assets of the GitHub release `v0.9.0`
 ([github.com/seahorn/sea-mlir/releases](https://github.com/seahorn/sea-mlir/releases)).
 The Homebrew tap `seahorn/homebrew-seahorn` carries the formulae with
 Linux x86-64 bottles. There is no macOS tarball; macOS (arm64) bottles of
@@ -193,7 +193,7 @@ LLVM 24 on, the major version of sea-mlir is the LLVM major it builds on:
 `v24.0.0` is pinned to `llvmorg-24.1.0`, minor versions add features
 within one LLVM major, and patch versions fix bugs or move to a later
 24.1.x. The text format of the dialect can change with each major. Until
-then, the 0.x releases (this one is 0.8.0) are previews pinned to a commit
+then, the 0.x releases (this one is 0.9.0) are previews pinned to a commit
 of LLVM `main`. Between releases the pin moves to a newer LLVM commit about
 once a month.
 `just llvm-drift` prints the pin's age (with an llvm-project checkout,
