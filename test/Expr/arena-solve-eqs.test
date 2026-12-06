@@ -183,6 +183,13 @@ RUN: diff %t/w3a.terms %t/w3b.terms
 RUN: sea-terms %t/w3a.terms --rewrite=dag --solve-eqs --arena-log=%t/w3
 RUN: %arena_certify %t/w3.log --input %t/w3.in.terms --output %t/w3.out.terms --rules %t/w3.rules.json | FileCheck %s --check-prefix=CHK
 
+// --workload-odd: unit-3 sums in the w3 definitions; without it none
+RUN: sea-terms %t/in/w.smt2 --workload=w3 --workload-odd=100 --out-terms=%t/w3o.terms > /dev/null
+RUN: sea-terms %t/in/w.smt2 --workload=w3 --out-terms=%t/w3n.terms > /dev/null
+RUN: not diff %t/w3n.terms %t/w3o.terms
+RUN: sea-terms %t/w3o.terms --rewrite=dag --solve-eqs --arena-log=%t/w3o
+RUN: %arena_certify %t/w3o.log --input %t/w3o.in.terms --output %t/w3o.out.terms --rules %t/w3o.rules.json | FileCheck %s --check-prefix=CHK
+
 // on by default with --rewrite=dag; off with --rewrite=port or
 // --solve-eqs=false; the options need it on
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag | FileCheck %s --check-prefix=ON

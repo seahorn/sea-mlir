@@ -56,6 +56,14 @@ RUN: sea-terms %t/in/reuse.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-form=b
 ALIAS: rewrite.lin-eqs: {{.*}} aliased=1
 RUN: %arena_certify %t/ub.log --input %t/ub.in.terms --output %t/ub.out.terms --rules %t/ub.rules.json | FileCheck %s --check-prefix=CHK
 
+// --lin-eqs-max-bases: equations whose difference has more atoms than the
+// budget are counted and left alone; the log certifies
+RUN: sea-terms %t/in/rules.smt2 --rewrite=dag --rewrite-lin-eqs | FileCheck %s --check-prefix=NOBUD
+NOBUD: rewrite.lin-eqs: {{.*}} over-budget=0
+RUN: sea-terms %t/in/rules.smt2 --rewrite=dag --rewrite-lin-eqs --lin-eqs-max-bases=1 --arena-log=%t/mb | FileCheck %s --check-prefix=BUD
+BUD: rewrite.lin-eqs: {{.*}} over-budget={{[1-9][0-9]*}}
+RUN: %arena_certify %t/mb.log --input %t/mb.in.terms --output %t/mb.out.terms --rules %t/mb.rules.json | FileCheck %s --check-prefix=CHK
+
 //--- reuse.smt2
 (declare-fun x () (_ BitVec 8))
 (declare-fun y () (_ BitVec 8))
