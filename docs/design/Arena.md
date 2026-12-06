@@ -5380,9 +5380,10 @@ gain, the group phase, the lookahead and the probe cache (whose recorded
 fanouts then differ and are recomputed). The edges follow the table: a
 patch of a dying node's argument moves the discount from the old target to
 the new one (redirect), a kill ends it. The engine tries no rule at a
-dying node, the group phase does not walk into one, and neither the group
-phase nor the lookahead counts one as a user, so no step changes a
-definition into a form drop-def cannot remove. Kill and collect read every
+dying node, the group phase (`mffc.users`, `add.extract`) does not walk
+into one or take one as a root (`arena.group` if a proposal does), and
+neither the group phase nor the lookahead counts one as a user, so no
+step changes a definition into a form drop-def cannot remove. Kill and collect read every
 use (`fanoutAll` is that count), so no node a dying definition still
 uses is removed.
 
@@ -5395,19 +5396,39 @@ structure at its time (`dropDefs`: atom of one use, conjunct of one use);
 a definition the phase made not droppable stays (the counters show it as
 `drop-pending` larger than `dropped`).
 
-A node that only dying nodes use (fanout 0 in this view: an atom of a
-definition, a term private to the dropped conjuncts, or a term whose last
-other use a step of the phase removed) is gone for the search, and the
-gain charges a step that uses it again. The trial dereference of the gain
-frees a node once its last counted use goes; a step whose replacement
-hash-consing finds among such nodes (Rewriter::shadowOver) counts their
-cost as new, with their arguments that are gone too. Without that charge
-the view was inconsistent and the phase cycled: with `s = (a + b) + c`
-kept and `x = (a + b) + d` dying, add.normalize flattened s (a + b
-private, its cost freed) and add.extract rebuilt `a + b` from the
-flattened sum at no cost (the definition still held the node), until the
-fire limit; on queries with thousands of definitions the run did not end
-(test/Expr/arena-drop-cycle.test).
+The set is closed after every change outside a speculation
+(`Arena::settleDying`): a node that is still held but only by dying nodes
+(an atom of a definition, a term private to the dropped conjuncts, a term
+whose last kept use a step of the phase removed) becomes dying, so its
+own argument edges leave the fanouts too, to any depth; a dying node that
+a node not dying uses again (a step's hash-consing hit) stops being dying,
+and its arguments count its edges again. The dropped conjuncts are pinned:
+the root `and`, which is not dying, uses them, and they stay dying while
+they live. So the search sees the cone of the roots through nodes that
+are not dying, and fanout 0 says a node is gone.
+
+The gain is that view's: the trial dereference frees a node once its last
+counted use goes (a freed dying node, a pinned conjunct, takes no use from
+its arguments), and a step that uses a gone node again (Rewriter::
+shadowOver) pays its cost; if the node is dying and not pinned, its
+argument edges count again before the trial dereference, and the
+arguments that were gone are paid too, to any depth. Freeing a set and
+building it again cost the same. The check mode (`--arena-check-gain`)
+recounts the potential over the cones of the roots without entering
+dying nodes (`potentialOf`) and compares it with every costed step's
+gain and change of the potential, as in the other phases.
+
+Without the charge the phase cycled: with `s = (a + b) + c` kept and
+`x = (a + b) + d` dying, add.normalize flattened s (a + b private, its
+cost freed) and add.extract rebuilt `a + b` from the flattened sum at no
+cost (the definition still held the node), until the fire limit; on
+queries with thousands of definitions the run did not end. A first charge
+covered only nodes that dying nodes use directly: the arguments of a
+freed sum that only the sum used kept a counted use from it once dying
+nodes held the sum. And `add.extract` proposed pairs of dying sums: their
+trial dereference took uses that were never counted from live arguments,
+a gain without a change, and a random input with a few nested shared
+sums cycled until the fire limit (test/Expr/arena-drop-cycle.test).
 
 Counters (`rewrite.solve-eqs`): `drop-pending=` the definitions the phase
 took as gone, `drop-size-fired=` its steps.
@@ -5432,10 +5453,11 @@ Open:
 - The rewrite time of the extra phase: within 1.15x of the run before it
   on ten queries of 28k nodes with about 9k definitions (fast effort);
   not measured on a full corpus.
-- A dying node that hash-consing returns again (an index hit in mkShared, or
-  a hashcons() survivor such as the one lin-eqs' start runs) stays dying: its
-  argument edges stay discounted and no rule runs at it (the gain charges
-  the step that reuses it, above). Search only; the certificate does not
+- A node that stops being dying is not queued: no rule runs at it until
+  something wakes it or a whole-cone phase visits it (a wake gap, as
+  below).
+- A pinned conjunct that a step uses again (an index hit) stays dying: its
+  argument edges stay discounted. Search only; the certificate does not
   depend on it.
 - bv.eq.bool is not retried in an incremental size phase when a user is
   patched to (= p true); the whole-cone phase catches it (a wake gap).

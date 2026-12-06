@@ -498,6 +498,8 @@ NodeId Arena::mkRaw(Op op, Sort s, uint64_t param, uint8_t keyFlags,
   // the speculation drops it)
   if (LLVM_UNLIKELY(m_log != nullptr) && !m_spec)
     m_log->define(*this, NodeId(n));
+  if (!m_spec)
+    settleDying();
   return NodeId(n);
 }
 
@@ -787,6 +789,7 @@ unsigned Arena::addRoot(NodeId n) {
   m_flags[n.v] |= kRoot;
   ++m_fanout[n.v];
   noteFanout(n.v);
+  settleDying();
   return unsigned(m_roots.size() - 1);
 }
 
@@ -799,6 +802,7 @@ void Arena::killRaw(uint32_t n, uint32_t into) {
       dyingUse(m_edgeTarget[e].v, -1);
     m_flags[n] &= uint8_t(~kDying);
     --m_numDying;
+    m_dyingPinned.erase(n);
   }
   for (uint32_t e = b; e < b + k; ++e) {
     unlinkEdge(e);
@@ -860,6 +864,17 @@ void Arena::setDying(llvm::ArrayRef<NodeId> ns, std::vector<NodeId> *touched) {
     for (NodeId a : args(n))
       dyingUse(a.v, +1);
   }
+  // pinned: in use by a node that is not dying (a conjunct of the root);
+  // then the closure from ns and their arguments
+  for (NodeId n : ns)
+    if (fanout(n) != 0)
+      m_dyingPinned.insert(n.v);
+  for (NodeId n : ns) {
+    m_dyingWork.push_back(n.v);
+    for (NodeId a : args(n))
+      m_dyingWork.push_back(a.v);
+  }
+  settleDying();
   if (touched) {
     const size_t from = touched->size();
     for (auto [t, c] : m_dyingUses)
@@ -870,7 +885,44 @@ void Arena::setDying(llvm::ArrayRef<NodeId> ns, std::vector<NodeId> *touched) {
   }
 }
 
+void Arena::settleDyingSlow() {
+  // (a node's state follows from its users': the fixpoint is one, whatever
+  // the order of the work)
+  while (!m_dyingWork.empty()) {
+    const uint32_t t = m_dyingWork.back();
+    m_dyingWork.pop_back();
+    if (m_numDying == 0) {
+      m_dyingWork.clear();
+      break;
+    }
+    if (!alive(NodeId(t)) || (m_flags[t] & kTentative))
+      continue;
+    const bool isDying = m_flags[t] & kDying;
+    const uint32_t f = fanout(NodeId(t));
+    int d;
+    if (!isDying && f == 0 && m_fanout[t] != 0) {
+      m_flags[t] |= kDying;
+      ++m_numDying;
+      d = +1;
+    } else if (isDying && f != 0 && !m_dyingPinned.count(t)) {
+      m_flags[t] &= uint8_t(~kDying);
+      --m_numDying;
+      d = -1;
+    } else {
+      continue;
+    }
+    for (NodeId a : args(NodeId(t))) {
+      dyingUse(a.v, d);
+      if (d > 0 && fanout(a) == m_watchAt && m_watch)
+        m_watch->push_back(a);
+      noteFanout(a.v);
+    }
+  }
+}
+
 void Arena::clearDying() {
+  m_dyingPinned.clear();
+  m_dyingWork.clear();
   for (auto [t, c] : m_dyingUses)
     m_flags[t] &= uint8_t(~kDyingUse);
   m_dyingUses.clear();
@@ -892,6 +944,8 @@ void Arena::kill(NodeId n) {
                    std::to_string(m_fanout[n.v]) + ")",
                n.v);
   killRaw(n.v);
+  if (!m_spec)
+    settleDying();
 }
 
 void Arena::collect(NodeId n) {
@@ -919,6 +973,8 @@ void Arena::collect(NodeId n) {
         work.push_back(t);
     }
   }
+  if (!inSpec)
+    settleDying();
 }
 
 bool Arena::reaches(uint32_t from, uint32_t target) const {
@@ -1177,6 +1233,7 @@ FactId Arena::replace(NodeId a, NodeId b, const Reason &why) {
   redirect(a.v, b.v, raise);
   raiseRanks(raise);
   forward(a.v, b.v);
+  settleDying();
   return f;
 }
 
@@ -1211,6 +1268,7 @@ void Arena::weaken(NodeId a, NodeId b,
   noteFanout(a.v);
   noteFanout(b.v);
   m_stats.patches += n;
+  settleDying();
 }
 
 //===----------------------------------------------------------------------===//
@@ -1354,6 +1412,7 @@ uint32_t Arena::hashcons(std::vector<NodeId> *survivors) {
   }
   raiseRanks(raise); // after the kills: users that are gone need no rank
   m_stats.merges += absorbed;
+  settleDying();
   return absorbed;
 }
 
@@ -1799,6 +1858,7 @@ void Arena::Speculation::commit(llvm::ArrayRef<NodeId> roots) {
     if (A.alive(NodeId(n)))
       for (NodeId a : A.args(NodeId(n)))
         A.noteFanout(a.v);
+  A.settleDying();
   m_open = false;
 }
 

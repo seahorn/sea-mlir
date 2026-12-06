@@ -2313,6 +2313,47 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
       it = eff.insert({x.v, fanBefore(x) + lookup(keptIn, x)}).first;
     return it->second;
   };
+  // the dying view (Arena::setDying): an arena node of fanout 0 is gone for
+  // the search (not in the roots' cone through nodes that are not dying;
+  // the trial dereference below frees a node when its last counted use
+  // goes, and a commit makes a freed node that dying nodes still hold
+  // dying). A step that uses it again, a hit of hash-consing, makes it
+  // anew: its cost counts as new; if it is dying (not pinned), the commit
+  // ends that, its argument edges count again (uses the trial dereference
+  // sees), and the arguments that were gone come back too, to any depth.
+  // So freeing a set and building it again cost the same. Free reuse let
+  // add.extract rebuild a sum that add.normalize had freed, without end
+  // (docs/design/Arena.md, "The size phase before drop-def")
+  llvm::SmallVector<NodeId, 8> revivedList;
+  if (LLVM_UNLIKELY(m_A.numDying() != 0)) {
+    llvm::SmallDenseSet<uint32_t, 16> revived;
+    auto gone = [&](NodeId x) {
+      return !nn.isNew(x) && !revived.count(x.v) && fanBefore(x) == 0;
+    };
+    for (NodeId x : keptList)
+      for (NodeId a : nn.args(x))
+        if (gone(a))
+          stack.push_back(a);
+    for (NodeId o : outs)
+      if (gone(o))
+        stack.push_back(o);
+    while (!stack.empty()) {
+      const NodeId x = stack.pop_back_val();
+      if (!revived.insert(x.v).second)
+        continue;
+      revivedList.push_back(x);
+      v.newCost += cost(m_A, x);
+      scalarsOf(m_A, x, +1, d);
+      d.ranks += m_A.rank(x);
+      if (!m_A.dying(x) || m_A.dyingPinned(x))
+        continue;
+      for (NodeId a : m_A.args(x)) {
+        ++effOf(a);
+        if (gone(a))
+          stack.push_back(a);
+      }
+    }
+  }
   // trial dereference from the replaced nodes: the MFFC less what the new
   // cone (or a replacement itself) still uses
   llvm::SmallDenseSet<uint32_t, 16> freed, keep;
@@ -2326,6 +2367,9 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
     v.freedCost += cost(m_A, x);
     scalarsOf(m_A, x, -1, d);
     d.ranks -= m_A.rank(x);
+    // a dying node's argument edges are not in fanout() (Arena::setDying)
+    if (LLVM_UNLIKELY(m_A.dying(x)))
+      continue;
     for (NodeId a : m_A.args(x)) {
       if (nn.isNew(a)) // (an arena node has no new argument)
         continue;
@@ -2339,7 +2383,8 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
   // drops to the uses the step removes (a gain only a later drop shows)
   if (m_fanRange)
     for (uint32_t x : freed)
-      for (NodeId a : m_A.args(NodeId(x))) {
+      for (NodeId a : m_A.dying(NodeId(x)) ? llvm::ArrayRef<NodeId>()
+                                           : m_A.args(NodeId(x))) {
         if (nn.isNew(a) || freed.count(a.v) || keep.count(a.v))
           continue;
         const int64_t fb = int64_t(m_A.fanout(a)) - nn.newUses(a);
@@ -2347,38 +2392,6 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
         if (at >= 0)
           m_fanRange->push_back({a.v, uint32_t(at + 1), ~0u});
       }
-  // the dying view (Arena::setDying): an arena node that only dying nodes
-  // use is gone for the search (fanout 0; the trial dereference above frees
-  // a node when its last such use goes). A step that uses it again, a hit
-  // of hash-consing, makes it anew: its cost counts as new, with the
-  // arguments that are gone too (those of a dying node). Free reuse let
-  // add.extract rebuild a sum that add.normalize had freed, without end
-  // (docs/design/Arena.md, "The size phase before drop-def")
-  if (LLVM_UNLIKELY(m_A.numDying() != 0)) {
-    auto gone = [&](NodeId x) {
-      return !nn.isNew(x) && fanBefore(x) == 0 &&
-             int64_t(m_A.fanoutAll(x)) > nn.newUses(x);
-    };
-    llvm::SmallDenseSet<uint32_t, 16> revived;
-    for (NodeId x : keptList)
-      for (NodeId a : nn.args(x))
-        if (gone(a))
-          stack.push_back(a);
-    for (NodeId o : outs)
-      if (gone(o))
-        stack.push_back(o);
-    while (!stack.empty()) {
-      const NodeId x = stack.pop_back_val();
-      if (!revived.insert(x.v).second)
-        continue;
-      v.newCost += cost(m_A, x);
-      scalarsOf(m_A, x, +1, d);
-      d.ranks += m_A.rank(x);
-      for (NodeId a : m_A.args(x))
-        if (gone(a))
-          stack.push_back(a);
-    }
-  }
   v.gain = int64_t(v.freedCost) - int64_t(v.newCost);
   d.cost = -v.gain;
   v.rank = m_A.rank(as.front());
@@ -2408,6 +2421,12 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
     }
     for (NodeId o : outs)
       touched.insert(o.v);
+    // the nodes a step brings back and their arguments (dying view)
+    for (NodeId x : revivedList) {
+      touched.insert(x.v);
+      for (NodeId a : m_A.args(x))
+        touched.insert(a.v);
+    }
     for (uint32_t id : touched) {
       const NodeId x(id);
       const bool isNew = nn.isNew(x);
@@ -3714,8 +3733,16 @@ unsigned Rewriter::groupPhase() {
     else
       r.group->propose(m_M, m_budgets, gs, over);
     m_stats.overBudget += over;
-    for (size_t i = first; i < gs.size(); ++i)
+    for (size_t i = first; i < gs.size(); ++i) {
       gs[i].rule = ri;
+      // a dying node is gone for the search (Arena::setDying): no group
+      // rewrites it (its shadow gain would count a node the potential
+      // does not)
+      for (NodeId x : gs[i].roots)
+        if (m_A.dying(x))
+          fatalArena("group", r.name + ": proposed the dying node " +
+                                  std::to_string(x.v) + " as a root");
+    }
   }
   m_stats.groupsProposed += gs.size();
   if (gs.empty())
@@ -4286,6 +4313,11 @@ Potential potentialOf(const Arena &A, NodeCost cost) {
     if (p.order.size() <= r)
       p.order.resize(r + 1, 0);
     p.order[r] += orderOf(A, n);
+    // the dying view (Arena::setDying): the cone through nodes that are not
+    // dying, as the shadow build counts it (a node only dying nodes hold
+    // is gone)
+    if (LLVM_UNLIKELY(A.dying(n)))
+      continue;
     for (NodeId a : A.args(n))
       stack.push_back(a);
   }

@@ -28,6 +28,7 @@
 // (AC operators are n-ary but not sorted here; ordering is a rule).
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Compiler.h"
 
@@ -284,6 +285,10 @@ public:
   uint32_t fanoutAll(NodeId n) const { return m_fanout[n.v]; }
   /// True: \p n is dying (setDying).
   bool dying(NodeId n) const { return m_flags[n.v] & kDying; }
+  /// True: \p n is dying and stays so while it lives (setDying: pinned).
+  bool dyingPinned(NodeId n) const {
+    return (m_flags[n.v] & kDying) && m_dyingPinned.count(n.v);
+  }
   /// The term key of \p n: a 64-bit hash of n's term, computed bottom-up
   /// from the operator, the sort (not of Atom / Opaque), the parameter (a
   /// numeral's value as written), the identity of a leaf or foreign operator
@@ -501,14 +506,19 @@ public:
   /// \p ns (live, not tentative) are marked dying, and fanout() leaves out
   /// their argument edges from then on, as if they were gone; the edges
   /// follow patches (a dying node's argument replaced: its replacement
-  /// loses the use) and kills (a killed node is no longer dying). Nodes
-  /// made later are never dying. Nothing else changes: the structure, the
-  /// log, kill and collect read every use. \p touched, if given, receives
-  /// the nodes that are not dying and lose a use (once each). One set at a
-  /// time; clearDying() ends it.
+  /// loses the use) and kills (a killed node is no longer dying). The set
+  /// is closed outside a speculation: a node that is still held but only by
+  /// dying nodes is dying (its edges leave fanout() too, to any depth), and
+  /// a dying node that a node not dying uses again is not, unless it is
+  /// pinned (one of \p ns that a node not dying used when the set was made:
+  /// the definitions' conjuncts). So fanout() > 0 says the node is in the
+  /// roots' cone through nodes that are not dying. Nothing else changes:
+  /// the structure, the log, kill and collect read every use. \p touched,
+  /// if given, receives the nodes that are not dying and lose a use (once
+  /// each). One set at a time; clearDying() ends it.
   void setDying(llvm::ArrayRef<NodeId> ns, std::vector<NodeId> *touched);
   void clearDying();
-  /// Dying nodes now (setDying, less those killed since).
+  /// Dying nodes now (setDying and its closure, less those killed since).
   size_t numDying() const { return m_numDying; }
 
   /// Merges the live nodes of one structure (operator, sort, parameter,
@@ -696,7 +706,17 @@ private:
   void noteFanout(uint32_t t) {
     if (LLVM_UNLIKELY(m_flags[t] & kFanWatch) && m_fanChange && !m_spec)
       m_fanChange->push_back(NodeId(t));
+    if (LLVM_UNLIKELY(m_numDying != 0) && !m_spec)
+      m_dyingWork.push_back(t);
   }
+  /// the dying view's closure (setDying): a node that only dying nodes use
+  /// becomes dying, a dying node that is not pinned and has a use again
+  /// stops being dying, from the nodes whose fanout changed
+  void settleDying() {
+    if (LLVM_UNLIKELY(!m_dyingWork.empty()))
+      settleDyingSlow();
+  }
+  void settleDyingSlow();
   /// the flags that are part of the structure (hash, equality)
   static constexpr uint8_t kKeyFlags = kWideNum;
 
@@ -795,6 +815,11 @@ private:
   /// node -> its edges from dying nodes (setDying)
   llvm::DenseMap<uint32_t, uint32_t> m_dyingUses;
   size_t m_numDying = 0;
+  /// the dying nodes setDying found in use by a node that is not dying (the
+  /// definitions' conjuncts): they stay dying while they live
+  llvm::DenseSet<uint32_t> m_dyingPinned;
+  /// nodes whose fanout changed since the last settleDying
+  std::vector<uint32_t> m_dyingWork;
 
   bool sameKey(uint32_t n, Op op, uint32_t sort, uint64_t param,
                uint8_t keyFlags, llvm::ArrayRef<NodeId> args) const;

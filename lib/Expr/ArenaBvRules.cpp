@@ -1462,6 +1462,10 @@ void extractPropose(Machine &M, const Budgets &bud,
     if (seen[n.v])
       continue;
     seen[n.v] = 1;
+    // a dying node is gone for the search (Arena::setDying): not a sum of
+    // a group, and its arguments only through other users
+    if (A.dying(n))
+      continue;
     if (A.op(n) == Op::BAdd)
       sums.push_back(n);
     for (NodeId a : A.args(n))

@@ -1125,7 +1125,8 @@ struct ConeCounters {
 ConeCounters coneCounters(const Arena &A);
 /// The sum of \p cost over the live cones of the roots.
 uint64_t coneCost(const Arena &A, NodeCost cost);
-/// The potential of the live cones of the roots (a whole recount).
+/// The potential of the live cones of the roots (a whole recount; while a
+/// set is dying, Arena::setDying, the cones do not enter dying nodes).
 Potential potentialOf(const Arena &A, NodeCost cost);
 
 /// Which operators' rules wake on a changed argument: per root operator, the

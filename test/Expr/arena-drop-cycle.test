@@ -15,6 +15,22 @@ RUN: %arena_certify %t/cy.log --input %t/cy.in.terms --output %t/cy.out.terms --
 CHK: claim: output <=> exists hidden . input
 CHK: verdict: ok
 
+// --arena-check-gain recounts the potential after every costed step over
+// the roots' cones without entering dying nodes, and stops unless the
+// shadow build's gain and change of the potential are the recount's: the
+// termination argument holds step by step in this phase too
+RUN: %timeout 30 sea-terms %t/in/cycle.smt2 --rewrite=dag --solve-eqs-drop-defs=on --arena-check-gain --out-terms=%t/cyg.terms | FileCheck %s
+RUN: cmp %t/cy.terms %t/cyg.terms
+
+// Gone to any depth (reduced from a random input): a node that a freed
+// sum still uses is gone once only dying nodes hold that sum, and a step
+// that builds the sum again pays for both. add.extract proposed pairs of
+// dying sums here; their trial dereference took uses that were never
+// counted from live terms, and the phase cycled until the fire limit
+RUN: %timeout 30 sea-terms %t/in/deep.smt2 --rewrite=dag --solve-eqs-drop-defs=on --arena-check-gain --arena-log=%t/de --out-terms=%t/de.terms | FileCheck %s --check-prefix=DEEP
+DEEP: rewrite.solve-eqs: {{.*}} dropped=2 {{.*}}drop-pending=2 drop-size-fired={{[0-9]$}}
+RUN: %arena_certify %t/de.log --input %t/de.in.terms --output %t/de.out.terms --rules %t/de.rules.json | FileCheck %s --check-prefix=CHK
+
 //--- cycle.smt2
 (declare-const a (_ BitVec 8))
 (declare-const b (_ BitVec 8))
@@ -24,6 +40,16 @@ CHK: verdict: ok
 (declare-const x (_ BitVec 8))
 (assert (= x (bvadd (bvadd a b) d)))
 (assert (bvult (bvadd (bvadd a b) c) e))
+//--- deep.smt2
+(declare-const a (_ BitVec 8))
+(declare-const d (_ BitVec 8))
+(declare-const e (_ BitVec 8))
+(declare-const h (_ BitVec 8))
+(declare-const y0 (_ BitVec 8))
+(declare-const y1 (_ BitVec 8))
+(assert (= y0 (bvadd (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h)) (bvadd d h))))
+(assert (= y1 (bvadd (bvmul (bvadd (bvmul (bvadd (bvadd d h) (bvadd d h)) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h))) (bvadd (bvadd d h) (bvadd (bvadd d h) (bvadd d h)))) (bvadd (bvadd (bvadd d h) e) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h))))) (bvadd d h))))
+(assert (bvult (bvadd (bvadd (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h)) (bvadd d h)) (bvmul (bvadd (bvmul (bvadd (bvadd d h) (bvadd d h)) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h))) (bvadd (bvadd d h) (bvadd (bvadd d h) (bvadd d h)))) (bvadd (bvadd (bvadd d h) e) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h)))))) a))
 //--- license
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
