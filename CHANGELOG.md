@@ -72,7 +72,8 @@
 - `utils/sea-qfbv`: a driver for QF_BV queries
   (docs/design/QfbvDriver.md). `--mode=cert`: the arena rewrite, its log
   checked by `sea-arena-vcheck`, the output decided by `sea-arena-solve`;
-  sat / unsat only when every verified step accepts. `--mode=z3`: the
+  sat / unsat only when every verified step accepts. `--drop-defs` passes
+  `--solve-eqs-drop-defs=on` (default off). `--mode=z3`: the
   rewrite, then z3 with a bit-blasting tactic. One answer line and one
   `stats:` line; per-stage and overall wall limits.
 - The SMT-LIB reader writes `distinct` of n arguments, `bvcomp`, the

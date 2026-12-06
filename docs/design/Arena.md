@@ -1,7 +1,8 @@
 # Arena rewriter
 
 Status: experiment. `sea-terms --rewrite=dag` runs it on a term file or
-an SMT-LIB query; sea-vc runs it only in its hidden comparison modes.
+an SMT-LIB query; sea-vc runs it only in its hidden comparison modes,
+and `sea-vc --terms` imports through the arena core (`ExprBridge`).
 
 The arena is a mutable, transient term DAG for bit-vector rewriting with
 a certificate. A client imports a query from Expr, rewrites it in place
@@ -31,6 +32,29 @@ Code map:
 Code comments name parts of the design by the stage that built them: P3
 is the BV slice, P3b the matching machine (lemmas, facts, obligations),
 P4a the DAG-aware scheduler.
+
+## Phases of a rewrite
+
+`runArena` (`lib/Expr/ArenaCompare.cpp`) runs, on one arena, one log
+and one rule file:
+
+1. the size phase: the policy's rules to their fixpoint;
+2. root elimination (`--rewrite-root-elim`, off): rounds, each followed
+   by a size phase ("Root elimination");
+3. solve-eqs (on with `--rewrite=dag`): phases, each followed by a size
+   phase (SolveEqs.md);
+4. with drop-def on: the definitions drop-def will remove are marked
+   dying ("The size phase before drop-def");
+5. lin-eqs (on with `--rewrite=dag`), followed by a size phase when it
+   fires ("Linear equations");
+6. with drop-def on: a last size phase unless lin-eqs fired, then
+   drop-def's `w` steps.
+
+The size phases after a round or phase are incremental and end with a
+whole-cone check of the fixpoint ("Rounds and the other phases").
+`--rewrite-effort=fast` bounds the rounds and phases. Counters per phase:
+`rewrite.root-elim`, `rewrite.solve-eqs`, `rewrite.solve-eqs2`,
+`rewrite.lin-eqs` (`sea-terms --agent`).
 
 ## Arena core
 
@@ -2158,28 +2182,6 @@ joint result, not a cost) would express a split of `concat(a, b) = c`
 into slice equations only when every slice simplifies, as Bitwuzla's
 variable substitution does; not implemented.
 
-## Phases of a rewrite
-
-`runArena` (`lib/Expr/ArenaCompare.cpp`) runs, on one arena, one log
-and one rule file:
-
-1. the size phase: the policy's rules to their fixpoint;
-2. root elimination (`--rewrite-root-elim`, off): rounds, each followed
-   by a size phase ("Root elimination");
-3. solve-eqs (on with `--rewrite=dag`): phases, each followed by a size
-   phase (SolveEqs.md);
-4. with drop-def on: the definitions drop-def will remove are marked
-   dying ("The size phase before drop-def");
-5. lin-eqs (on with `--rewrite=dag`), followed by a size phase when it
-   fires ("Linear equations");
-6. with drop-def on: a last size phase, then drop-def's `w` steps.
-
-The size phases after a round or phase are incremental and end with a
-whole-cone check of the fixpoint ("Rounds and the other phases").
-`--rewrite-effort=fast` bounds the rounds and phases. Counters per phase:
-`rewrite.root-elim`, `rewrite.solve-eqs`, `rewrite.solve-eqs2`,
-`rewrite.lin-eqs` (`sea-terms --agent`).
-
 ## Root elimination
 
 Code: `include/sea/Expr/Arena/RootElim.hh`, `lib/Expr/ArenaRootElim.cpp`,
@@ -2922,8 +2924,8 @@ Choices that measurements decided:
   as the port (a rejected candidate is woken by every change below):
   idle tries are made cheap, not skipped ("Idle tries at equations").
 - Quadratic paths removed on wide roots: `bool.and` / `bool.or` find x
-  and not x with one hash set; waits filter wide nodes by a key ("Wide
-  nodes"); solve-eqs keeps its congruence signatures in a hash map and
+  and not x with one hash set; waits filter wide nodes by a key
+  ("Revisiting rejected candidates"); solve-eqs keeps its congruence signatures in a hash map and
   its admissibility test sorts nothing.
 - Incremental size phases with carried waits and probes, plus one
   whole-cone check, replace whole-cone phases after every round.
