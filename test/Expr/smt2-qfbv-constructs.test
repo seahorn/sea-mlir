@@ -9,8 +9,8 @@ RUN: rm -rf %t && mkdir -p %t
 RUN: split-file %s %t/in
 
 // every conversion equals the input (unsat of their distinct)
-RUN: %python %S/Inputs/smt2-convert-equiv.py %sea_bin/sea-terms %z3 %t/in/distinct3.smt2 %t/in/distinct-bool.smt2 %t/in/bvcomp.smt2 %t/in/rotl.smt2 %t/in/rotr.smt2 %t/in/rot-wide.smt2 %t/in/ext-rotl.smt2 %t/in/ext-rotr.smt2 %t/in/repeat.smt2 %t/in/nand.smt2 %t/in/nor.smt2 %t/in/xnor.smt2 %t/in/redor.smt2 %t/in/redand.smt2 | FileCheck %s --check-prefix=EQ
-EQ-COUNT-14: equiv: {{.*}}.smt2 unsat
+RUN: %python %S/Inputs/smt2-convert-equiv.py %sea_bin/sea-terms %z3 %t/in/distinct3.smt2 %t/in/distinct-bool.smt2 %t/in/bvcomp.smt2 %t/in/rotl.smt2 %t/in/rotr.smt2 %t/in/rot-wide.smt2 %t/in/ext-rotl.smt2 %t/in/ext-rotr.smt2 %t/in/repeat.smt2 %t/in/nand.smt2 %t/in/nor.smt2 %t/in/xnor.smt2 %t/in/xnor3.smt2 %t/in/redor.smt2 %t/in/redand.smt2 | FileCheck %s --check-prefix=EQ
+EQ-COUNT-15: equiv: {{.*}}.smt2 unsat
 EQ-NOT: equiv:
 
 // a query with all of them: the rewrite's certificate is accepted (both
@@ -38,6 +38,13 @@ TDIV: solve.z3-tactic: (then simplify bit-blast aig sat)
 TDIV: result: sat
 RUN: sea-terms %t/in/div.smt2 --solve=z3 --z3-tactic=default | FileCheck %s --check-prefix=TDEF
 TDEF: solve.z3-tactic: default
+// the default tactic is for a bit-vector input only: an Int query gets z3's
+// own, and says so; an explicit tactic is as given
+RUN: sea-terms %t/in/int2.smt2 --solve=z3 | FileCheck %s --check-prefix=TINT
+TINT: solve.z3-tactic: default (non-bv input)
+TINT: result: unsat
+RUN: sea-terms %t/in/int2.smt2 --solve=z3 --z3-tactic=bitblast | FileCheck %s --check-prefix=TINTX
+TINTX: solve.z3-tactic: (then bit-blast sat)
 RUN: not sea-terms %t/in/div.smt2 --z3-tactic=aig 2>&1 | FileCheck %s --check-prefix=TUSE
 TUSE: --z3-tactic needs --solve=z3 [terms.usage]
 
@@ -97,6 +104,12 @@ TUSE: --z3-tactic needs --solve=z3 [terms.usage]
 (declare-fun y () (_ BitVec 4))
 (declare-fun r () (_ BitVec 4))
 (assert (= r (bvxnor x y)))
+//--- xnor3.smt2
+(declare-fun x () (_ BitVec 4))
+(declare-fun y () (_ BitVec 4))
+(declare-fun z () (_ BitVec 4))
+(declare-fun r () (_ BitVec 4))
+(assert (= r (bvxnor x y z)))
 //--- redor.smt2
 (declare-fun x () (_ BitVec 4))
 (declare-fun r () (_ BitVec 1))
@@ -126,6 +139,10 @@ TUSE: --z3-tactic needs --solve=z3 [terms.usage]
 //--- int.smt2
 (declare-fun x () Int)
 (assert (> x 0))
+//--- int2.smt2
+(declare-fun x () Int)
+(assert (> x 0))
+(assert (< x 0))
 //--- license.txt
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

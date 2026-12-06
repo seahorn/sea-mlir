@@ -27,14 +27,18 @@
   that, `aig` is `(then bit-blast aig sat)`, and any other value is a
   tactic expression. New keys `solve.z3-tactic` and `rewrite-time` (from
   the start to the end of the rewrite); the key lines are flushed before
-  the check. Verdicts are the same;
+  the check. The default applies to an input of the Boolean /
+  bit-vector layer only; any other (an Int or Real term, an
+  uninterpreted function or sort) gets z3's own tactic, reported as
+  `solve.z3-tactic: default (non-bv input)`. Verdicts are the same;
   times and `solve.rlimit-count` change.
 - The SMT-LIB reader (z3's parser and the converter of its terms to
   Expr) writes `distinct` of n arguments as pairwise disequalities,
   `bvcomp` as an `ite`, `rotate_left` / `rotate_right` as `concat` of
   extracts, `ext_rotate_left` / `ext_rotate_right` with shifts, `repeat`
-  as a `concat`, `bvnand` / `bvnor` / `bvxnor` as the complement of
-  `bvand` / `bvor` / `bvxor`, and `bvredor` / `bvredand` as an `ite`;
+  as a `concat`, `bvnand` / `bvnor` as the complement of
+  `bvand` / `bvor`, `bvxnor` (n arguments, left-associative as in z3)
+  as the chain of `bvnot` of `bvxor`, and `bvredor` / `bvredand` as an `ite`;
   these crashed before (the first five) or became foreign `app` nodes in
   the arena. Another operator the converter has no form for is the error
   `smt.unsupported` naming it, never a crash (the same for z3 terms read

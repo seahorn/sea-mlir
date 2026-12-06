@@ -636,17 +636,22 @@ private:
         res = mknary<BXOR>(kids_it, kids_it_end);
         break;
       // bvnand / bvnor / bvxnor: the complement of bvand / bvor / bvxor
-      // (binary in SMT-LIB; Expr's BNAND / BNOR / BXNOR are not operators
-      // of the arena)
+      // (Expr's BNAND / BNOR / BXNOR are not operators of the arena).
+      // bvnand and bvnor are binary (z3 rejects 3 arguments); bvxnor is
+      // left-associative n-ary in z3: xnor(xnor(x, y), z).
       case Z3_OP_BNAND:
         res = mk<BNOT>(mknary<BAND>(kids_it, kids_it_end));
         break;
       case Z3_OP_BNOR:
         res = mk<BNOT>(mknary<BOR>(kids_it, kids_it_end));
         break;
-      case Z3_OP_BXNOR:
-        res = mk<BNOT>(mknary<BXOR>(kids_it, kids_it_end));
+      case Z3_OP_BXNOR: {
+        Expr acc = *(kids_it++);
+        for (; kids_it != kids_it_end; ++kids_it)
+          acc = mk<BNOT>(mk<BXOR>(acc, *kids_it));
+        res = acc;
         break;
+      }
       case Z3_OP_BSHL:
         res = mknary<BSHL>(kids_it, kids_it_end);
         break;

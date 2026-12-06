@@ -33,6 +33,12 @@ CHK: {{^unsat$}}
 CHK-NEXT: stats: {{.*}}claim={{equivalence|exists}} reason=ok
 RUN: %if arena-lean %{ %{qfbv} %t/in/uaddo.smt2 --mode=cert | FileCheck %s --check-prefix=UNSUP %}
 
+// bvxnor of three arguments is the left-associative chain, not the
+// complement of the n-ary xor
+RUN: %{qfbv} %t/in/xnor3.smt2 --mode=z3 | FileCheck %s --check-prefix=XNOR
+RUN: %if arena-lean %{ %{qfbv} %t/in/xnor3.smt2 --mode=cert | FileCheck %s --check-prefix=XNOR %}
+XNOR: {{^unsat$}}
+
 RUN: not %{qfbv} %t/in/sat.smt2 --mode=cert --rlimit=5 2>&1 | FileCheck %s --check-prefix=USAGE
 USAGE: --rlimit needs --mode=z3
 
@@ -54,6 +60,13 @@ USAGE: --rlimit needs --mode=z3
 //--- uaddo.smt2
 (declare-fun x () (_ BitVec 4))
 (assert (bvuaddo x x))
+//--- xnor3.smt2
+(set-logic QF_BV)
+(declare-fun x () (_ BitVec 4))
+(declare-fun y () (_ BitVec 4))
+(declare-fun z () (_ BitVec 4))
+(assert (distinct (bvxnor x y z) (bvxor x y z)))
+(check-sat)
 //--- bad.smt2
 (declare-fun x () (_ BitVec 4))
 (assert (= (bvadd x

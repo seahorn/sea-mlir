@@ -431,11 +431,15 @@ static cl::opt<uint64_t>
 
 static cl::opt<std::string> z3Tactic(
     "z3-tactic",
-    cl::desc("With --solve=z3: bitblast (default: (then bit-blast sat), "
-             "with simplify first when the query has a division or "
-             "remainder), aig ((then bit-blast aig sat), likewise), default "
-             "(z3's own: the qfbv tactic for a QF_BV query) or a z3 tactic "
-             "expression"),
+    cl::desc(
+        "With --solve=z3: bitblast (default when every root is in the "
+        "Boolean / bit-vector layer: (then bit-blast sat), with "
+        "simplify first when the query has a division or remainder; "
+        "any other input, with an Int / Real term or an uninterpreted "
+        "function or sort, gets z3's own default tactic, as stated in "
+        "solve.z3-tactic), aig ((then bit-blast aig sat), likewise), default "
+        "(z3's own: the qfbv tactic for a QF_BV query) or a z3 tactic "
+        "expression"),
     cl::init("bitblast"));
 
 static cl::opt<unsigned>
@@ -611,7 +615,9 @@ SOLVE: --solve=z3|yices|bitwuzla on the (rewritten) roots. z3:
   first when the query has a bvudiv / bvsdiv / bvurem / bvsrem / bvsmod
   (z3's bit-blaster takes them only as its rewriter expands them); no
   word-level preprocessing, the arena did it; default: z3's own (qfbv
-  for a QF_BV query). Yices and Bitwuzla: the default configuration. Limits: --rlimit=N (z3 only; deterministic: use
+  for a QF_BV query). The default bitblast is for an input of the Boolean /
+  bit-vector layer; any other gets z3's own tactic (solve.z3-tactic:
+  default (non-bv input)); an explicit value is used as given. Yices and Bitwuzla: the default configuration. Limits: --rlimit=N (z3 only; deterministic: use
   it), --timeout=S (any backend), --yices-logic, --yices-param=k=v.
   --model=<f>: on sat, every atom's value:
     sea-terms-model 1
@@ -686,7 +692,7 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   out-smt2: <path>
   result: sat|unsat|unknown
   solve.reason-unknown: <text>      (unknown, if the backend says)
-  solve.z3-tactic: <tactic>|default (z3)
+  solve.z3-tactic: <tactic>|default|default (non-bv input) (z3)
   solve.rlimit-count: <n>           (z3)
   solve-time: <seconds>
   model: <path> atoms=<n>
@@ -1384,9 +1390,21 @@ int main(int argc, char **argv) {
     cfg.yicesLogic = yicesLogic;
     cfg.yicesParams = yicesParams;
     if (*backend == Backend::Z3) {
-      cfg.z3Tactic = z3TacticFor(z3Tactic, roots);
+      // the default bit-blasting tactic is for a pure bit-vector input; any
+      // other gets z3's own tactic. An explicit --z3-tactic is as given.
+      bool fallback = false;
+      if (!z3Tactic.getNumOccurrences() && z3Tactic == "bitblast") {
+        arena::TermsError err;
+        raw_null_ostream null;
+        fallback =
+            !arena::writeExprTerms(null, efac, roots, /*pureBv=*/true, err);
+      }
+      cfg.z3Tactic = fallback ? "" : z3TacticFor(z3Tactic, roots);
       lines << "solve.z3-tactic: "
-            << (cfg.z3Tactic.empty() ? "default" : cfg.z3Tactic) << "\n";
+            << (fallback               ? "default (non-bv input)"
+                : cfg.z3Tactic.empty() ? "default"
+                                       : cfg.z3Tactic)
+            << "\n";
     }
     auto solver = sea::solver::makeSolver(efac, *backend, lim, cfg);
     if (!solver)

@@ -32,7 +32,8 @@ MODES:
   --mode=z3    sea-terms --rewrite=dag --solve=z3 with the minimal tactic
                (--z3-tactic=bitblast: (then bit-blast sat), simplify first
                when the query has a division or remainder; aig: (then
-               bit-blast aig sat); default: z3's own). --check: also the
+               bit-blast aig sat); default: z3's own). The sea-terms default
+               applies to a pure bit-vector input; any other gets z3's own. --check: also the
                log through sea-arena-vcheck; the answer only if it passes.
 OPTIONS: --rewrite-effort=full|fast (fast), --timeout S (overall wall, 300),
   --rewrite-timeout / --check-timeout / --solve-timeout S (per stage; default
@@ -167,7 +168,16 @@ class Driver:
             lim = self.left(a.solve_timeout)
             if lim > 1:
                 argv.append("--timeout=%d" % int(lim))
-        return Stage("rewrite", argv, self.left(a.rewrite_timeout)).run()
+        limit = a.rewrite_timeout
+        if solve:
+            # one process does both: its bound is the rewrite and the
+            # solve budget together, so --rewrite-timeout alone does not
+            # cut a solve (no bound when either budget has none)
+            if limit is not None and a.solve_timeout is not None:
+                limit += a.solve_timeout
+            else:
+                limit = None
+        return Stage("rewrite", argv, self.left(limit)).run()
 
     def check(self, prefix):
         """sea-arena-vcheck on the log; exit 5: the elaborated path. None
@@ -212,9 +222,9 @@ class Driver:
             return "rejected:check:%s:%s" % (st.rc, verdict)
         # equivalence, or out <=> exists hidden . in (drop-def): either
         # keeps satisfiability both ways
-        if "exists" in claim:
+        if " is equivalent to exists hidden . " in claim:
             self.extra["claim"] = "exists"
-        elif "equivalent" in claim:
+        elif " is equivalent to " in claim:
             self.extra["claim"] = "equivalence"
         else:
             return "rejected:check:claim"

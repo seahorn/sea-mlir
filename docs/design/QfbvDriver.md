@@ -73,10 +73,16 @@ no tactic, which picks `qfbv` at the first check). It now takes
 
 | value | tactic |
 |---|---|
-| `bitblast` (default) | `(then bit-blast sat)` |
+| `bitblast` (default, for a pure bit-vector input) | `(then bit-blast sat)` |
 | `aig` | `(then bit-blast aig sat)` |
 | `default` | z3's own (`qfbv` for a QF_BV query) |
 | any other | that tactic expression |
+
+The default `bitblast` applies only when every root is in the Boolean /
+bit-vector layer. An input with an Int or Real term, an uninterpreted
+function or sort gets z3's own default tactic instead (the bit-blaster
+cannot take it), and `solve.z3-tactic` says `default (non-bv input)`. An
+explicit `--z3-tactic` value is used as given, also on such an input.
 
 One step is required besides those: z3's bit-blaster refuses `bvudiv`,
 `bvsdiv`, `bvurem`, `bvsrem` and `bvsmod` ("you must simplify the goal
@@ -89,6 +95,11 @@ bit-vectors and every other operator of the term format, and the `sat`
 tactic takes the Boolean structure, `distinct` included. Arrays and
 uninterpreted functions would need Ackermann's reduction; sea-qfbv
 refuses them (`not-bv`).
+
+`sea-terms` does not set z3's `sat.euf` for a tactic ending in `sat)`,
+as `sea-vc --z3-tactic` does: a deliberate difference. The tactics here
+get a bit-vector query already rewritten by the arena, and the choice of
+the SAT solver's mode is left to z3's default.
 
 ## SMT-LIB coverage
 
@@ -103,7 +114,8 @@ checkers need nothing new:
 | `((_ rotate_left k) x)`, `rotate_right` | `concat` of two `extract`s (k mod w; `rotate_right k` = `rotate_left (w - k)`) |
 | `(ext_rotate_left x n)`, `ext_rotate_right` | `(bvor (bvshl x s) (bvlshr x (bvsub w s)))` with `s = (bvurem n w)` (mirrored) |
 | `((_ repeat n) x)` | `concat` of n copies |
-| `bvnand`, `bvnor`, `bvxnor` | `bvnot` of `bvand`, `bvor`, `bvxor` |
+| `bvnand`, `bvnor` (binary in z3) | `bvnot` of `bvand`, `bvor` |
+| `bvxnor` of n arguments | left fold: `bvnot` of `bvxor` of the result so far and the next argument |
 | `bvredor`, `bvredand` | `(ite (= x 0) #b0 #b1)`, `(ite (= x ones) #b1 #b0)` |
 
 `test/Expr/smt2-qfbv-constructs.test` checks each against z3's meaning
@@ -121,15 +133,15 @@ needed for coverage.
 
 ## A sample
 
-Ten files per family of the SMT-LIB QF_BV benchmarks (`non-
-incremental/QF_BV`, 56 directories, 435 files): per family the files of
-at most 5 MB, sorted by size, picked at evenly spaced ranks over the
-smallest 70% (all files of a family with ten or fewer; `stp` has one file
-of 58 MB, taken anyway). 30 s per file, `--rewrite-effort=fast`, 20 runs
-in parallel on a 48-core machine shared by the runs: wall times are of
-that load. Every answer agreed with the file's `:status` and with the
-other modes. No run crashed, and no file of the sample needed an
-operator outside the converter's.
+The sample is ten files per family of the non-incremental SMT-LIB QF_BV
+benchmarks (435 files in all): per family the files of at most 5 MB,
+sorted by size, picked at evenly spaced ranks over the smallest 70% (all
+files of a family with ten or fewer). 30 s per file,
+`--rewrite-effort=fast`, several runs in parallel on a shared machine, so
+the wall times are of that load. Every answer agreed with the file's
+`:status` and with the other modes (0 wrong answers); every unknown is a
+timeout; no run crashed, and no file needed an operator outside the
+converter's. Answered out of 435:
 
 | mode | answered | unknown |
 |---|---|---|
@@ -146,17 +158,12 @@ stage starts after the rewrite: it includes giving the query to z3.
 What the sample shows:
 
 - `aig` is faster than `bitblast` on the common files and answers as
-  many; neither dominates per family (`bmc-bv-svcomp14` 10 vs 8,
-  `20210312-Bouvier` 0 vs 3).
-- z3's preamble still pays on some families after the arena's rewrite:
-  `brummayerbiere4` 10 answered with `default`, 0 with `bitblast`;
-  `wienand-cav2008` 10 vs 2; `20230321-UltimateAutomizerSvcomp2023` 5 vs
-  2. Which of its steps does it is open.
+  many; neither dominates per family.
+- z3's preamble still pays on some families after the arena's rewrite
+  (`default` answers 38 more than `bitblast`). Which of its steps does it
+  is open.
 - cert mode answers more than z3 with the same rewrite (CaDiCaL against
-  z3's SAT solver; `2019-Wolf-fmbench` 5 vs 0, `brummayerbiere2` 6 vs 2),
-  but its check stage is the bottleneck on `uclid/catchconv` (9 of 10
-  check timeouts: 20 s of checking for 24k nodes under load, 10 s
-  alone).
+  z3's SAT solver), but its check stage is the bottleneck on a family of
+  large queries (9 of the 10 check timeouts).
 - The rewrite with `--solve` (z3 mode) drops definitions, so its output
-  is smaller than cert mode's (11482 against 20484 nodes on a
-  `2019-Wolf-fmbench` file).
+  is smaller than cert mode's.
