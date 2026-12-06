@@ -1761,6 +1761,30 @@ void testRules() {
           "or a + b + c is not shared: "
               << str(out[1]) << " / " << str(out[2]));
   }
+  // a wide and / or with x and not x: the zero, wherever the pair sits; a
+  // not of a term outside the list leaves it an and / or
+  for (const Op op : {Op::And, Op::Or})
+    for (const unsigned at : {0u, 150u, 299u})
+      for (const bool member : {true, false}) {
+        Arena A;
+        A.setParanoid(true);
+        llvm::SmallVector<NodeId, 304> args;
+        for (unsigned i = 0; i < 300; ++i)
+          args.push_back(A.mk(Op::Atom, Sort::boolean(), i, {}));
+        const NodeId other = A.mk(Op::Atom, Sort::boolean(), 1000, {});
+        args.push_back(A.mkApp(Op::Not, {member ? args[at] : other}));
+        A.addRoot(A.mkApp(op, args));
+        rw::PortScheduler sched;
+        rw::Rewriter R(A, rules, sched);
+        R.run();
+        VERIFY(A);
+        const NodeId r = A.root(0);
+        const Op zero = op == Op::And ? Op::False : Op::True;
+        CHECK(member ? A.op(r) == zero : A.op(r) == op && A.arity(r) == 301,
+              "complement in a wide " << (op == Op::And ? "and" : "or")
+                                      << " at " << at << " member " << member
+                                      << ": op " << int(A.op(r)));
+      }
   // fanout events: x used by two sums; collecting one drops x to fanout 1
   {
     Arena A;

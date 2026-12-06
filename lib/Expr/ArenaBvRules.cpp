@@ -240,6 +240,21 @@ bool addPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   return addImpl(M, n, out, f, true);
 }
 
+/// whether \p terms hold some x and not x: one pass over a hash set of the
+/// terms (linear: a root `and` can have 10^5 conjuncts, and its dry builds
+/// run this per candidate)
+bool hasComplementPair(const Arena &A, llvm::ArrayRef<Term> terms) {
+  if (llvm::none_of(terms, [&](const Term &t) { return A.op(t.n) == Op::Not; }))
+    return false;
+  llvm::DenseSet<uint32_t> present;
+  present.reserve(terms.size());
+  for (const Term &t : terms)
+    present.insert(t.n.v);
+  return llvm::any_of(terms, [&](const Term &t) {
+    return A.op(t.n) == Op::Not && present.contains(A.arg(t.n, 0).v);
+  });
+}
+
 /// and / or (BvRules.hh, andOr): units dropped, a zero is the result, one
 /// level flattened, sorted by the term order, duplicates dropped, x with !x
 /// gives the zero. Class ac(and) / ac(or).
@@ -267,14 +282,10 @@ bool andOrImpl(Machine &M, NodeId n, NodeId &out, Firing &f, bool privateOnly) {
       std::unique(terms.begin(), terms.end(),
                   [](const Term &a, const Term &b) { return a.n == b.n; }),
       terms.end());
-  if (terms.size() > 1)
-    for (const Term &t : terms)
-      if (A.op(t.n) == Op::Not)
-        for (const Term &u : terms)
-          if (u.n == A.arg(t.n, 0)) {
-            out = M.mkBool(!isAnd);
-            return true;
-          }
+  if (terms.size() > 1 && hasComplementPair(A, terms)) {
+    out = M.mkBool(!isAnd);
+    return true;
+  }
   if (terms.empty()) {
     out = M.mkBool(isAnd);
     return true;
