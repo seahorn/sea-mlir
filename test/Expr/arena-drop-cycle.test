@@ -31,6 +31,13 @@ RUN: %timeout 30 sea-terms %t/in/deep.smt2 --rewrite=dag --solve-eqs-drop-defs=o
 DEEP: rewrite.solve-eqs: {{.*}} dropped=2 {{.*}}drop-pending=2 drop-size-fired={{[0-9]$}}
 RUN: %arena_certify %t/de.log --input %t/de.in.terms --output %t/de.out.terms --rules %t/de.rules.json | FileCheck %s --check-prefix=CHK
 
+// The probe cache (docs/design/Arena.md, "Probe cache"): the probe of a
+// user cleans the cone marks below it, so a user below whose mark it
+// cleared lost the record of a patch after its own probe, and the check
+// mode found the reused probe stale (arena.probe-cache)
+RUN: %timeout 30 sea-terms %t/in/probe.smt2 --rewrite=dag --solve-eqs-drop-defs=on --arena-check-gain --out-terms=%t/pr.terms | FileCheck %s --check-prefix=PROBE
+PROBE: rewrite.solve-eqs: {{.*}} dropped=1 {{.*}}drop-pending=1 drop-size-fired={{[0-9]$}}
+
 //--- cycle.smt2
 (declare-const a (_ BitVec 8))
 (declare-const b (_ BitVec 8))
@@ -50,6 +57,14 @@ RUN: %arena_certify %t/de.log --input %t/de.in.terms --output %t/de.out.terms --
 (assert (= y0 (bvadd (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h)) (bvadd d h))))
 (assert (= y1 (bvadd (bvmul (bvadd (bvmul (bvadd (bvadd d h) (bvadd d h)) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h))) (bvadd (bvadd d h) (bvadd (bvadd d h) (bvadd d h)))) (bvadd (bvadd (bvadd d h) e) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h))))) (bvadd d h))))
 (assert (bvult (bvadd (bvadd (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h)) (bvadd d h)) (bvmul (bvadd (bvmul (bvadd (bvadd d h) (bvadd d h)) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h))) (bvadd (bvadd d h) (bvadd (bvadd d h) (bvadd d h)))) (bvadd (bvadd (bvadd d h) e) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd (bvadd (bvadd d h) (bvadd d h)) (bvadd d h)))))) a))
+//--- probe.smt2
+(declare-const a (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const d (_ BitVec 8))
+(declare-const e (_ BitVec 8))
+(declare-const y1 (_ BitVec 8))
+(assert (= y1 (bvadd (bvadd c e) (bvadd d (bvadd c c)))))
+(assert (bvult (bvadd (bvmul (bvadd c c) (bvadd c (bvmul (bvadd c (bvadd a e)) a))) (bvadd (bvadd c c) d)) e))
 //--- license
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -3459,8 +3459,17 @@ void Rewriter::computeProbes(NodeId u, ProbeEntry &e) {
       p.after.push_back({sargs[k].v, after[k]});
     e.ps.push_back(std::move(p));
   }
-  // nothing in u's cone changes until the next patch, which marks it
-  m_A.cleanCone(u);
+  // nothing in u's cone changes until the next patch, which marks it. A
+  // node below u that this cleans was patched since its own probe, if it
+  // has one: that probe is stale, and the clean flag no longer shows it
+  llvm::SmallVector<NodeId, 16> cleaned;
+  m_A.cleanCone(u, &cleaned);
+  for (NodeId c : cleaned)
+    if (c != u) {
+      auto it = m_probes.find(c.v);
+      if (it != m_probes.end())
+        it->second.cacheable = false;
+    }
 }
 
 void Rewriter::WaitCarry::triggered(const Arena &A, uint32_t mark,

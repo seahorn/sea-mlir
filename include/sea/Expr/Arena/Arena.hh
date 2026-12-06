@@ -363,8 +363,11 @@ public:
   /// cleans a node only after its arguments). Fanouts, other nodes' users
   /// and the existence of nodes outside the cone are not tracked.
   bool coneClean(NodeId n) const { return !m_coneDirty[n.v]; }
-  /// cleans \p n and the part of its cone that is not clean
-  void cleanCone(NodeId n);
+  /// cleans \p n and the part of its cone that is not clean; \p cleaned, if
+  /// given, receives the nodes it cleans. Cleaning a node below \p n also
+  /// makes it clean for a cache entry of its own made before the patch
+  /// that marked it: such an entry is stale (the caller drops it)
+  void cleanCone(NodeId n, llvm::SmallVectorImpl<NodeId> *cleaned = nullptr);
 
   unsigned extractHi(NodeId n) const { return unsigned(m_param[n.v] >> 32); }
   unsigned extractLo(NodeId n) const { return unsigned(m_param[n.v]); }

@@ -1566,7 +1566,7 @@ void Arena::markConeDirty(uint32_t u) {
   }
 }
 
-void Arena::cleanCone(NodeId n) {
+void Arena::cleanCone(NodeId n, llvm::SmallVectorImpl<NodeId> *cleaned) {
   if (!m_coneDirty[n.v])
     return;
   // post-order over the part that is not clean: a node is cleaned after its
@@ -1581,6 +1581,8 @@ void Arena::cleanCone(NodeId n) {
       continue;
     }
     m_coneDirty[m] = 0;
+    if (cleaned)
+      cleaned->push_back(NodeId(m));
     stack.pop_back();
   }
 }

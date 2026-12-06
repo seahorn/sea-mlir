@@ -2929,7 +2929,11 @@ and reused while valid:
 - the user is cone-clean (`Arena::coneClean`): no argument edge in its cone
   was patched since the probe. A patch marks the patched user and every
   user above it, stopping at a marked node; `cleanCone` clears a node only
-  after its arguments, which keeps "a clean node's arguments are clean";
+  after its arguments, which keeps "a clean node's arguments are clean".
+  The probe of a user above clears the marks of its whole cone, so a user
+  below whose mark it clears loses its probe then (the mark said a patch
+  came after that probe; reusing it stopped the check mode on random
+  inputs of the size phase before drop-def);
 - what the probe read beyond its cone's structure is the same
   (`DryReads::valid`): every fanout read, every lookup (run again: a
   fanout does not tell, since a re-sort replaces a user of the arguments
