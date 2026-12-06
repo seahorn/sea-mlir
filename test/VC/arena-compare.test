@@ -1,4 +1,4 @@
-// sea-vc --x-arena-compare (docs/design/Arena.md, "P3: BV slice"): the
+// sea-vc --x-arena-compare (docs/design/Arena.md, "The BV slice"): the
 // arena BV slice and the current rewriter on the query at the place of
 // --x-rewrite-bench, outputs compared modulo term order; the query is not
 // changed (the SMT-LIB is the same with it), and the certificate log of the

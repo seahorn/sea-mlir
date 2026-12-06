@@ -3,7 +3,7 @@
 
 #pragma once
 // Rules as programs of a small instruction set, one interpreter for search
-// and build, and the rewriting driver (docs/design/Arena.md, "P3: BV slice").
+// and build, and the rewriting driver (docs/design/Arena.md, "The BV slice").
 //
 // A rule is data: a root operator, a checker class and either
 //  - a program: structural instructions that read the matched node and its
@@ -84,7 +84,7 @@ enum class Code : uint8_t {
   MkNum,  ///< n := numeral of value i mod 2^w, width w
   MkBool, ///< n := true / false (imm)
   Result, ///< the replacement is n
-  // P3b (docs/design/Arena.md, "P3b: the matching machine"); appended
+  // P3b (docs/design/Arena.md, "The matching machine"); appended
   // builtin judgment (checked): the linear difference
   LinDiff, ///< t, c := lin(a) - lin(b) = sum c_k x_k + c (mod 2^w), t =
            ///< min(w, tz(c_k)): a - b = c (mod 2^t); fails unless a, b are
@@ -190,7 +190,7 @@ struct Budgets {
   unsigned lookaheadWalk = 4096;
 };
 
-/// A multi-root rule (docs/design/Arena.md, "P4a: DAG-aware scheduler"):
+/// A multi-root rule (docs/design/Arena.md, "DAG-aware scheduler"):
 /// it proposes groups of nodes rewritten together (one speculation, a
 /// commit with several roots, one replace per root). \p propose reads the
 /// live cone of the arena's roots and appends groups within the Budgets
@@ -204,7 +204,7 @@ struct GroupFns {
                 llvm::SmallVectorImpl<NodeId> &outs);
 };
 
-/// Schedule facts a rule declares (docs/design/Arena.md, "P3: BV slice",
+/// Schedule facts a rule declares (docs/design/Arena.md, "The BV slice",
 /// "Rules and schedules"). The rule table says what a rule does; these say
 /// what a scheduler may assume about it. Declared, not checked yet.
 enum class Gate : uint8_t {
@@ -370,7 +370,7 @@ public:
 /// rules that run before it on plain bit-vectors).
 const RuleSet &bvSlice();
 /// bvSlice and, after its rules (their ids unchanged), the rules a DAG-aware
-/// policy chooses among (docs/design/Arena.md, "P4a: DAG-aware
+/// policy chooses among (docs/design/Arena.md, "DAG-aware
 /// scheduler"): AC normalization that splices only private arguments
 /// (never raises cost), the linear equality read through nested sums
 /// (virtual flattening), and common-pair extraction from sums (a group).
@@ -912,8 +912,8 @@ struct PotentialDelta {
   }
 };
 
-/// The potential of the DAG-aware engine (docs/design/Arena.md, "P4a:
-/// DAG-aware scheduler", "Termination"): over the live nodes of the roots'
+/// The potential of the DAG-aware engine (docs/design/Arena.md,
+/// "DAG-aware scheduler", "Termination"): over the live nodes of the roots'
 /// cones, lexicographic, every component a natural number:
 ///  1. elim: nodes of distinct, bvsub and => (no rule makes one);
 ///  2. cost: the cost (Rewriter::setCost) summed;

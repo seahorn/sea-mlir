@@ -8,7 +8,7 @@
 // SeaMRules.hh that SeaMRewriteConfig::doRewrite runs before them: ite,
 // neg, neq, sub, the flatten / fold / sort of add), in the order doRewrite
 // tries them, as programs of the arena machine (Machine.hh) or builtins.
-// docs/design/Arena.md, "P3: BV slice", lists each rule, its class, and
+// docs/design/Arena.md, "The BV slice", lists each rule, its class, and
 // where it differs from the current rewriter.
 //
 // Term order: the current rewriter sorts AC arguments by Expr creation id
@@ -811,7 +811,7 @@ bool eqLinearDeepOpen(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
                       mpz_class &cb, NodeId &out, const char *&label);
 
 /// bv.eq.linear read through nested sums ("virtual flattening",
-/// docs/design/Arena.md, "P4a: DAG-aware scheduler"): after the one-level
+/// docs/design/Arena.md, "DAG-aware scheduler"): after the one-level
 /// cancellation, a sum term of either side is opened (recursively) only if
 /// its leaves meet the other side's; the equation is then built directly,
 /// one lin step, without materializing a flattened sum. Nothing to do when
@@ -1251,7 +1251,7 @@ bool cmpSliceBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
 /// bound narrowed as cmp.slice narrows it. Class cmp, cost-gated. A shared
 /// x + k is not rewritten: its other users keep it, and the bound must stay
 /// on the term they share (docs/design/Arena.md, "Comparisons with
-/// numerals", Sage2).
+/// numerals", "Sharing").
 bool cmpRangeBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
                      const char *&label) {
   (void)f;
@@ -1456,7 +1456,7 @@ bool linSumBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
 // a group rule: common pairs of sums
 //===--------------------------------------------------------------------===//
 
-/// add.extract (docs/design/Arena.md, "P4a: DAG-aware scheduler"): a pair
+/// add.extract (docs/design/Arena.md, "DAG-aware scheduler"): a pair
 /// of terms (x, y) that occurs in two or more sums of arity >= 3, or in one
 /// such sum and as a live sum x + y of its own, becomes one sum t = x + y,
 /// and each of those sums is rebuilt over t. Gain (k - 1) * w for k sums
@@ -1998,7 +1998,7 @@ RuleSet makeBvSlice() {
 
   // ---- lemmas (P3b): the side conditions of cmp.ite-push's leaf decisions,
   // SeaM's decidePair (SeaMRules.hh) as programs over the linear difference
-  // (docs/design/Arena.md, "P3b: the matching machine"). Appended: the rule
+  // (docs/design/Arena.md, "The matching machine"). Appended: the rule
   // ids above stay.
   // cmp.cancel: a - b is a numeral c (no variable part). SeaM's cancelDiff
   // asks for a sum on one side (search-only: soundness rests on lindiff)

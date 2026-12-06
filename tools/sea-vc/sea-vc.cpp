@@ -1253,7 +1253,7 @@ static cl::opt<bool> arenaCompare(
              "arena BV slice (include/sea/Expr/Arena/Machine.hh) and the "
              "current rewriter of the --simplify rules once each on the "
              "query and compare the outputs modulo term order (arena.* "
-             "lines; docs/design/Arena.md, \"P3: BV slice\"). The query is "
+             "lines; docs/design/Arena.md, \"The BV slice\"). The query is "
              "not changed"),
     cl::init(false));
 
@@ -1261,8 +1261,8 @@ static cl::opt<std::string> arenaPolicy(
     "x-arena-policy", cl::Hidden,
     cl::desc("With --x-arena-compare (an error without it): the arena's "
              "policy, port (default), dag (DAG-aware: arena.vs-port and "
-             "arena.cone-port lines added; docs/design/Arena.md, \"P4a: "
-             "DAG-aware scheduler\") or reject"),
+             "arena.cone-port lines added; docs/design/Arena.md, "
+             "\"DAG-aware scheduler\") or reject"),
     cl::init("port"));
 
 static cl::opt<bool> arenaNoRevisit(
@@ -9551,7 +9551,7 @@ int main(int argc, char **argv) {
       lap("vc-defs");
     }
     // --x-rewrite-bench: the baseline of a rewriter at this point
-    // (docs/design/Arena.md, "P0: baseline"); the query is not changed
+    // (docs/design/Arena.md, "Measurement drivers"); the query is not changed
     if (rewriteBench) {
       raw_ostream &os = statOut();
       const expr::BaseRegistry &bases = vcgen.baseRegistry();
@@ -9576,7 +9576,7 @@ int main(int argc, char **argv) {
                                  expr::plainSimplifyOptions(seamOpts)));
     }
     // --x-arena-compare: the arena BV slice against the current rewriter at
-    // the same point (docs/design/Arena.md, "P3: BV slice"); the query is
+    // the same point (docs/design/Arena.md, "The BV slice"); the query is
     // not changed
     expr::arena::rw::Policy policy;
     if (!expr::arena::rw::parsePolicy(arenaPolicy, policy))

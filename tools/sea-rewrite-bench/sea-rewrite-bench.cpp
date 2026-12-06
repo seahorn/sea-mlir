@@ -72,8 +72,8 @@ static cl::opt<bool> arenaCompare(
 static cl::opt<std::string> arenaPolicy(
     "arena-policy",
     cl::desc("With --arena: the arena's policy: port (default), dag "
-             "(DAG-aware, docs/design/Arena.md \"P4a\"), reject (every "
-             "candidate rejected)"),
+             "(DAG-aware, docs/design/Arena.md \"DAG-aware scheduler\"), "
+             "reject (every candidate rejected)"),
     cl::init("port"));
 
 static cl::opt<bool> arenaCheckGain(
@@ -155,7 +155,7 @@ WHAT: times the --simplify rules (BvRules.hh: extract / concat / ext, AC
   order, linear equalities, bvadd flatten / fold / sort, Boolean ite / and /
   or / impl) with a fresh SeaMRewriter without memory rules, as
   `sea-vc --x-rewrite-bench=N` does on the solver's query. A test utility,
-  not installed. docs/design/Arena.md, "P0: baseline".
+  not installed. docs/design/Arena.md, "Measurement drivers".
 TYPICAL:
   sea-rewrite-bench --family=sum-chain --scale=1000 --reps=5
   sea-rewrite-bench query.smt2          # z3-parsed: ids differ from the VC
@@ -169,7 +169,8 @@ FAMILIES (N = --scale):
   ac         bvand / bvor / bvxor / bvmul of operand lists in reverse id
              order, nested
   mixed      a seeded random DAG of N nodes over all of the above
-  DAG-aware families (docs/design/Arena.md, "P4a"; sums under opaque users):
+  DAG-aware families (docs/design/Arena.md, "DAG-aware scheduler"; sums
+  under opaque users):
   fan        s = x1 + .. + xN shared by p_i = s + y_i (i < N)
   fan-use    fan, and s also used directly
   prefix     s_(i+1) = s_i + x_(i+1), every s_i used

@@ -1392,7 +1392,7 @@ def check_eval(chk, s, param):
 
 
 # --------------------------------------------------------------------------
-# Rule programs in check mode (docs/design/Arena.md, "P3: BV slice"): the
+# Rule programs in check mode (docs/design/Arena.md, "The BV slice"): the
 # instruction set of include/sea/Expr/Arena/Machine.hh. The program runs on
 # a's current structure; pick reads the advice tape; search-only
 # instructions are skipped (soundness never rests on a failed match); mk

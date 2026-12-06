@@ -1,5 +1,5 @@
 // The DAG-aware policy (include/sea/Expr/Arena/DagScheduler.hh,
-// docs/design/Arena.md, "P4a: DAG-aware scheduler"): the shadow build's
+// docs/design/Arena.md, "DAG-aware scheduler"): the shadow build's
 // gain agrees with a whole recount on every family (sea-arena-dag-test);
 // one checker, unchanged, accepts the logs of the port, DAG-aware and
 // all-reject policies; all-reject leaves no e step and the exported query

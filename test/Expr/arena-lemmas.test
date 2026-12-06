@@ -1,4 +1,4 @@
-// Side conditions as lemma programs (docs/design/Arena.md, "P3b: the
+// Side conditions as lemma programs (docs/design/Arena.md, "The
 // matching machine"): cmp.ite-push decides a leaf pair by a fact that a
 // lemma program proves (cmp.cancel: the difference is a numeral; ne.diff;
 // cmp.congruence under --congruence), the log states each fact (f) before

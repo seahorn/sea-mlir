@@ -3,7 +3,7 @@
 
 //===- DagFamilies.hh - the sum families of the DAG-aware experiment ------===//
 //
-// The families of docs/design/Arena.md, "P4a: DAG-aware scheduler", scaled
+// The families of docs/design/Arena.md, "DAG-aware scheduler", scaled
 // by N: sums whose sharing a rewriter can keep or break. Users of the sums
 // are opaque to the rules (bvult against a leaf z), so only the sum rules
 // decide. Built like RewriteFamilies.hh (leaves first, in the caller's

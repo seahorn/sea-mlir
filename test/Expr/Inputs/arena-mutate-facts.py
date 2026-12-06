@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 """Mutations of the fact steps of arena logs (test/Expr/arena-lemmas.test;
-docs/design/Arena.md, "P3b: the matching machine").
+docs/design/Arena.md, "The matching machine").
 
 Usage: arena-mutate-facts.py <log> <mutation> [args]  (the log on stdout)
 

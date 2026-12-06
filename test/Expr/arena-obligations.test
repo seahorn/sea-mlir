@@ -1,5 +1,5 @@
 // The proof obligations of the arena's rule programs
-// (utils/arena-obligations.py; docs/design/Arena.md, "P3b: the matching
+// (utils/arena-obligations.py; docs/design/Arena.md, "The matching
 // machine"): the rule file records a status per program, keyed by the
 // program's hash; the recorded table is current (no program is unproved);
 // a sample discharges with z3 at small widths; a program with a guard

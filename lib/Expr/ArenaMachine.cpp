@@ -3,7 +3,7 @@
 
 //===- ArenaMachine.cpp - rule programs: interpreter, rule file, driver ---===//
 //
-// docs/design/Arena.md, "P3: BV slice". include/sea/Expr/Arena/Machine.hh
+// docs/design/Arena.md, "The BV slice". include/sea/Expr/Arena/Machine.hh
 // has the instruction set; utils/arena-check.py runs the same programs in
 // check mode.
 //

@@ -10,7 +10,7 @@
 // rewriter and cache, and the counters of the first run are reported with
 // the times of all runs. Used by `sea-vc --x-rewrite-bench=N` (the solver's
 // query at the boundary) and by `sea-rewrite-bench` (synthetic families and
-// SMT-LIB files). docs/design/Arena.md, "P0: baseline".
+// SMT-LIB files). docs/design/Arena.md, "Measurement drivers".
 //
 // Measurement only: the term is not changed and the caller's rewriter is
 // not touched. The node ids of the term are those of the caller's factory

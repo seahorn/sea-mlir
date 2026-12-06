@@ -48,8 +48,8 @@ symbol, two atoms by uses), one checked `subst` step per definition, the
 definition kept so that the output is equivalent to the input. On the
 corpus of 311 pure bit-vector queries, the root equations after the size
 rules are `x = c`, `x = y` and `T = c` only, and no `x = t` with t not a
-constant fires (Arena.md, "Results: the trial estimate and T = t";
-"Linear sums", "With the trial estimate"). The non-trivial part of this
+constant fires, also under the trial estimate (Arena.md, "The trial
+estimate"). The non-trivial part of this
 design therefore needs workloads of its own ("Workloads").
 
 ## Two greedy instances in z3

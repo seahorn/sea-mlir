@@ -3,7 +3,7 @@
 
 //===- ArenaDag.cpp - the DAG-aware policy over the arena rule engine -----===//
 //
-// docs/design/Arena.md, "P4a: DAG-aware scheduler". include/sea/Expr/Arena/
+// docs/design/Arena.md, "DAG-aware scheduler". include/sea/Expr/Arena/
 // DagScheduler.hh has the contract.
 //
 //===----------------------------------------------------------------------===//
@@ -27,9 +27,10 @@ void DagScheduler::fanoutDropped(const Arena &A, NodeId n) {
 bool DagScheduler::admit(const Arena &A, const RuleSet &rules,
                          const CandidateView &c) {
   (void)A;
-  // termination: the step lowers the potential (docs/design/Arena.md, "P4a",
-  // "Termination"); a cost-gated rule must not raise the cost either. A
-  // bound view (rejectsByGain) has no potential: not admitted.
+  // termination: the step lowers the potential (docs/design/Arena.md,
+  // "DAG-aware scheduler", "Termination"); a cost-gated rule must not raise
+  // the cost either. A bound view (rejectsByGain) has no potential: not
+  // admitted.
   if (c.bound || !c.drops())
     return false;
   return rules.rules[c.rule].gate != Gate::CostGated || c.gain >= 0;

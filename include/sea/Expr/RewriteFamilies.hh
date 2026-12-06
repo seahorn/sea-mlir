@@ -4,7 +4,7 @@
 //===- RewriteFamilies.hh - scaled synthetic inputs of the BV slice -------===//
 //
 // The synthetic families of `sea-rewrite-bench --family` (docs/design/
-// Arena.md, "P0: baseline"): terms of the pure bit-vector slice of
+// Arena.md, "Measurement drivers"): terms of the pure bit-vector slice of
 // `--simplify`, built in the caller's factory with the operand order of AC
 // operators against creation order, so the ordering rules fire as they do
 // on a VC. Shared by sea-rewrite-bench and sea-arena-test.

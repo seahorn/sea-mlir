@@ -4,7 +4,7 @@
 #pragma once
 // The arena BV slice (Machine.hh, bvSlice) against the current rewriter
 // (RewriteBench.hh: a fresh SeaMRewriter with the `--simplify` options) on
-// one Expr term, in the caller's process (docs/design/Arena.md, "P3: BV
+// one Expr term, in the caller's process (docs/design/Arena.md, "The BV
 // slice"). Used by `sea-rewrite-bench --arena` and `sea-vc
 // --x-arena-compare`.
 //

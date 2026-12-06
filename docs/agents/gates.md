@@ -607,7 +607,7 @@ for pull requests that have no second reviewer. Agents never merge.
 - An arena rule program, lemma or instruction (`include/sea/Expr/Arena/`,
   `lib/Expr/ArenaBvRules.cpp`): lit and the arena obligations, with the
   status table regenerated (`--emit-table lib/Expr/ArenaObligations.def`);
-  docs/design/Arena.md, "P3b: the matching machine". Every program must
+  docs/design/Arena.md, "The matching machine". Every program must
   be `smt-bounded`.
 - Every pull request: lint, and `just attest` on its last commit.
 - A release: all of them.

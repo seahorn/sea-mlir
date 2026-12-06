@@ -1,5 +1,5 @@
 // The BV slice as arena rules (include/sea/Expr/Arena/Machine.hh,
-// docs/design/Arena.md, "P3: BV slice"): on each synthetic family the
+// docs/design/Arena.md, "The BV slice"): on each synthetic family the
 // arena's output equals the current rewriter's modulo term order (mixed
 // may differ where a rule is not ported), its log checks with every
 // rule program replayed and every step's rule class, and the checker

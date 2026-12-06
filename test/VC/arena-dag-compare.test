@@ -1,5 +1,5 @@
 // sea-vc --x-arena-compare --x-arena-policy=dag (docs/design/Arena.md,
-// "P4a: DAG-aware scheduler"): the DAG-aware policy at the place of
+// "DAG-aware scheduler"): the DAG-aware policy at the place of
 // --x-rewrite-bench; the query is not changed, the output is compared with
 // the port policy's, and the certificate log checks with the unchanged
 // checker.

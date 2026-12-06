@@ -74,8 +74,8 @@ public:
   constexpr const char *name() const { return m_name; }
 };
 
-/// The kinds of fact atoms a lemma concludes (docs/design/Arena.md, "P3b:
-/// the matching machine"). Over bit-vector nodes a, b of one width w:
+/// The kinds of fact atoms a lemma concludes (docs/design/Arena.md, "The
+/// matching machine"). Over bit-vector nodes a, b of one width w:
 ///   ne(a, b)          a != b
 ///   diff(a, b, c)     a - b = c (mod 2^w)
 ///   range(a, lo, hi)  lo <= a <= hi (unsigned)
@@ -100,7 +100,7 @@ struct PremiseUse {
 
 struct Lemma;
 
-/// What a rule program recorded for one firing (docs/design/Arena.md, "P3:
+/// What a rule program recorded for one firing (docs/design/Arena.md, "The
 /// BV slice"): the rule's id in the rule file, the checker class that
 /// cross-checks the step, the node registers at the end of the program
 /// (bind) and the advice tape (adv: pick indices, witnesses). Untrusted
@@ -605,7 +605,7 @@ public:
   /// \p threshold through a kill (kill, collect, hashcons merges; not the
   /// kills that end a speculation) is appended to \p sink (null: off). A
   /// scheduler re-queues their users: a guard such as "fanout(s) = 1" may
-  /// hold now (docs/design/Arena.md, "P3: BV slice").
+  /// hold now (docs/design/Arena.md, "The BV slice").
   void setFanoutWatch(uint32_t threshold, std::vector<NodeId> *sink) {
     m_watchAt = threshold;
     m_watch = sink;

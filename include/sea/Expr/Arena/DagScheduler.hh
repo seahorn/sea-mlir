@@ -3,7 +3,7 @@
 
 #pragma once
 // Policies over the rule engine (Machine.hh) beside PortScheduler
-// (docs/design/Arena.md, "P4a: DAG-aware scheduler"):
+// (docs/design/Arena.md, "DAG-aware scheduler"):
 //  - DagScheduler: the port's node order and rule priorities; an admissible
 //    candidate of a never-raises or enabler-only rule that comes first
 //    fires as in the port; otherwise every candidate at the node is costed

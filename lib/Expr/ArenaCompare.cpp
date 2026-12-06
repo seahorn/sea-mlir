@@ -3,7 +3,7 @@
 
 //===- ArenaCompare.cpp - the arena BV slice against the current rewriter -===//
 //
-// docs/design/Arena.md, "P3: BV slice". include/sea/Expr/Arena/
+// docs/design/Arena.md, "The BV slice". include/sea/Expr/Arena/
 // ArenaCompare.hh has the contract.
 //
 //===----------------------------------------------------------------------===//

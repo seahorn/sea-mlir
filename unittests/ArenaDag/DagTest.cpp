@@ -4,7 +4,7 @@
 //===- DagTest.cpp - the DAG-aware policy over the arena rule engine ------===//
 //
 // Plain-main driver (no gtest), run by test/Expr/arena-dag.test
-// (docs/design/Arena.md, "P4a: DAG-aware scheduler"):
+// (docs/design/Arena.md, "DAG-aware scheduler"):
 //  - families: on every synthetic family the DAG-aware policy's firings
 //    have gains that a whole recount of the query's cost confirms
 //    (Rewriter::setCheckGain), the gains add up to the cost change, the
