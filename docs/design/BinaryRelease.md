@@ -29,9 +29,9 @@ sea-mlir links LLVM/MLIR statically, and SeaHorn links LLVM 18 statically
 
 | component | pin | where the pin is defined | license |
 |---|---|---|---|
-| LLVM + MLIR (sea-mlir) | `302c842d6601` (LLVM 24 `main`) | `LLVM_REVISION` | Apache-2.0 WITH LLVM-exception |
-| z3 (sea-mlir) | master `bbd46c9` (reports 5.4.2) | `Z3_REVISION`, `docker/Dockerfile` | MIT |
-| Bitwuzla | 0.9.1 (with CaDiCaL, SymFPU from its wraps) | `BITWUZLA_TAG` | MIT; SymFPU GPL-3.0 or BSD-3-Clause, used under BSD-3-Clause |
+| LLVM + MLIR (sea-mlir) | `3ef8b8cd3ba3` (LLVM 24 `main`) | `LLVM_REVISION` | Apache-2.0 WITH LLVM-exception |
+| z3 (sea-mlir) | 5.5.0 (tag `z3-5.5.0`, commit `a73b5d7`) | `Z3_REVISION`, `docker/Dockerfile` | MIT |
+| Bitwuzla | 0.11.1 (with CaDiCaL 3.0.1, SymFPU from its wraps) | `BITWUZLA_TAG` | MIT; SymFPU GPL-3.0 or BSD-3-Clause, used under BSD-3-Clause |
 | Yices | 2.8.0, without MCSAT; linked by sea-vc and SeaHorn | `YICES_TAG` | BSD-3-Clause |
 | SeaHorn | dev18 `1f57510` | `SEAHORN_REVISION`, `docker/SeaHorn.Dockerfile` | Apache-2.0 WITH LLVM-exception |
 | sea-dsa | dev18 `1e33f16` | `SEADSA_REVISION` | Apache-2.0 WITH LLVM-exception |
@@ -197,9 +197,9 @@ the allowed alternative is the one the release uses.
 |---|---|---|---|
 | sea-mlir | `bin/sea-reduce-test`, `share/sea-mlir/`, `share/doc/sea-mlir/`, `RELEASE-MANIFEST.json`, `LLVM_REVISION` | S, B | Apache-2.0 WITH LLVM-exception, MIT (REUSE) |
 | sea-mlir tools | `bin/sea-vc`, `sea-opt`, `sea-run`, `sea-reduce`, `sea-seam-export` | S, B | sea-mlir, LLVM + MLIR (Apache-2.0 WITH LLVM-exception) and Boost headers (BSL-1.0), linked statically |
-| z3 5.4.2 (`bbd46c9`) | `lib/libz3.so.5.4` | S, B | MIT |
+| z3 5.5.0 (`a73b5d7`) | `lib/libz3.so.5.5` | S, B | MIT |
 | z3 4.12.0 | `lib/libz3.so.4.12` | B | MIT |
-| Bitwuzla 0.9.1 | `lib/libbitwuzla{,bb,bv,ls}.so*` | S, B | MIT; CaDiCaL MIT; SymFPU GPL-3.0 OR BSD-3-Clause, used under BSD-3-Clause. No Kissat or CryptoMiniSat linked |
+| Bitwuzla 0.11.1 | `lib/libbitwuzla.so*` | S, B | MIT; CaDiCaL MIT; SymFPU GPL-3.0 OR BSD-3-Clause, used under BSD-3-Clause. No Kissat or CryptoMiniSat linked |
 | Yices 2.8.0 | `lib/libyices.so.2.8` | S, B | BSD-3-Clause; MiniSat-derived code MIT, lookup3 public domain, timsort PSF-2.0 (Yices' `etc/NOTICES` section 1). Without MCSAT: no LibPoly (LGPL), no CUDD; no third-party SAT backend linked |
 | zlib (`zlib1g`) | `lib/libz.so.1` | S, B | Zlib |
 | Zstandard (`libzstd1`) | `lib/libzstd.so.1` | S, B | BSD-3-Clause OR GPL-2.0-only, used under BSD-3-Clause |
@@ -267,7 +267,7 @@ A tap is a GitHub repository named `homebrew-<name>`. The tap is
 
 | formula | contents | dependencies |
 |---|---|---|
-| `sea-mlir-llvm` | LLVM + MLIR at the pin, keg-only, versioned by the pin (`24.0.0-git.302c842d6601`); Release with assertions, `FileCheck` and lit, no optional system libraries | build-only for `sea-mlir`; build: `cmake`, `ninja`, `python@3.15`, Linux: `llvm@18` |
+| `sea-mlir-llvm` | LLVM + MLIR at the pin, keg-only, versioned by the pin (`24.0.0-git.3ef8b8cd3ba3`); Release with assertions, `FileCheck` and lit, no optional system libraries | build-only for `sea-mlir`; build: `cmake`, `ninja`, `python@3.15`, Linux: `llvm@18` |
 | `sea-mlir` | sea-vc, sea-run, sea-opt, sea-reduce, sea-seam-export, sea-reduce-test, profiles, docs; the pinned z3, Bitwuzla (CaDiCaL, SymFPU) and Yices as resources built into `libexec`; `check-sea` runs in the build | `gmp`, `mpfr`; build: `cmake`, `ninja`, `meson`, `pkgconf`, `gperf`, `boost`, `python@3.15`, `sea-mlir-llvm`, Linux: `autoconf`, `llvm@18` |
 | `seahorn` | `sea`, seahorn, seapp, seaopt, seainspect, seadsa (without clam), SeaHorn's own layout in `libexec`; z3 4.12.0 as a resource in `libexec/z3`; Yices from `sea-mlir`'s `libexec`; PyYAML (pure Python) | `llvm@18`, `gmp`, `zstd`, `python@3.15`, `sea-mlir` (Yices and the export flow), Linux: `ncurses`; build: `cmake`, `ninja`, `boost` |
 
@@ -280,8 +280,8 @@ Formula, not cask: these are command-line tools built from source, with
 dependencies; casks are for prebuilt GUI apps and installers. Bottles are
 the binary releases.
 
-- **Solvers are bundled resources, not Homebrew's.** Homebrew's `z3` is a
-  release, not the master commit pinned; verdict reproducibility rests on
+- **Solvers are bundled resources, not Homebrew's.** Homebrew's `z3` is its
+  own release, not necessarily the one pinned; verdict reproducibility rests on
   the pins; Yices is not in homebrew-core; two z3 versions cannot both be
   Homebrew's `z3`. Each formula builds its solvers from `resource` blocks
   (URL of the pinned commit's tarball + sha256) into its `libexec`, and
@@ -598,8 +598,8 @@ Homebrew bottles only.
       `release-run.json` status `complete`, `source_dirty: false` and
       `source_describe: v<version>`.
 - [ ] Both smoke stages pass (fresh `ubuntu:24.04`).
-- [ ] `sea-vc --version` in the tarball names z3 5.4.2 (`bbd46c9`), Yices
-      2.8.0, Bitwuzla 0.9.1.
+- [ ] `sea-vc --version` in the tarball names z3 5.5.0, Yices
+      2.8.0, Bitwuzla 0.11.1.
 - [ ] Manifest: every ELF dependency inside the prefix or a system library;
       no absolute RUNPATH.
 - [ ] License gate passed in both packaging stages; `license_audit` in

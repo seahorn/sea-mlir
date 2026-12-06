@@ -70,7 +70,7 @@ brew install seahorn/seahorn/seahorn
 
 ```bash
 brew test seahorn/seahorn/sea-mlir seahorn/seahorn/seahorn
-sea-vc --version                  # z3 5.4.2.0, yices 2.8.0, bitwuzla 0.9.1
+sea-vc --version                  # z3 5.5.0.0, yices 2.8.0, bitwuzla 0.11.1
 sea-vc --agent | head -3          # DOCS: <brew prefix>/Cellar/sea-mlir/<version>/share/doc/sea-mlir
 cat > sat.c <<'EOF'
 extern unsigned nd(void);

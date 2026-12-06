@@ -174,13 +174,14 @@ macOS before 14 were not considered.
 
 | Dependency | Version | Notes |
 |---|---|---|
-| LLVM + MLIR | the commit in `LLVM_REVISION` (`302c842d6601`, LLVM 24 `main`) | built with `-DLLVM_ENABLE_PROJECTS=mlir -DLLVM_ENABLE_ASSERTIONS=ON -DLLVM_INSTALL_UTILS=ON`, then installed. Other revisions are not supported. |
-| z3 | the pin: master commit `bbd46c9` (it reports 5.4.2), not a release. Up to v0.4.0 the pin was 5.3.3, and 4.12.0 was also tested. | `-DZ3_ROOT=<install>`, and `-DSEA_Z3=<z3 binary>` for the tests |
+| LLVM + MLIR | the commit in `LLVM_REVISION` (`3ef8b8cd3ba3`, LLVM 24 `main`) | built with `-DLLVM_ENABLE_PROJECTS=mlir -DLLVM_ENABLE_ASSERTIONS=ON -DLLVM_INSTALL_UTILS=ON`, then installed. Other revisions are not supported. |
+| z3 | the pin: release 5.5.0 (tag `z3-5.5.0`, commit `a73b5d7`). v0.5.0 to v0.8.0 pinned master commits (5.4.2: `2c835ec`, then `bbd46c9`); up to v0.4.0 the pin was 5.3.3, and 4.12.0 was also tested. | `-DZ3_ROOT=<install>`, and `-DSEA_Z3=<z3 binary>` for the tests |
 | Yices 2 | the pin: 2.8.0. Up to v0.4.0 the pin was 2.7.0, and 2.6.4 (Ubuntu `libyices2-dev`) was also tested. | optional: `-DSEA_ENABLE_YICES=AUTO` (default: used when found), `ON` (required) or `OFF`; `-DYICES2_ROOT=<install>` if it is not installed system-wide |
-| Bitwuzla | 0.9 (>= 0.5, the C++ `TermManager` API) | optional: `-DBITWUZLA_ROOT=<install>` enables `--solver=bitwuzla` |
+| Bitwuzla | the pin: 0.11.1 (>= 0.5, the C++ `TermManager` API). Up to v0.8.0 the pin was 0.9.1. | optional: `-DBITWUZLA_ROOT=<install>` enables `--solver=bitwuzla` |
 | Boost | >= 1.71 (headers only; tested with 1.83) | |
 | GMP | with `gmpxx` (tested with 6.3) | |
-| CMake, Ninja, a C++17 compiler | tested with clang 18 and lld | |
+| CMake | 3.31 or later (LLVM's minimum; sea-mlir alone needs 3.20) | |
+| Ninja, a C++17 compiler | tested with clang 18 and lld | |
 | lit, FileCheck | from the LLVM install (`LLVM_INSTALL_UTILS`) or `pip install lit` | tests only |
 | Python 3 (+ PyYAML for `utils/bench.py`) | | tests, `sea-reduce-test`, benchmarks |
 

@@ -12,21 +12,36 @@
 # The pins: keep docker/README.md ("Pins") in sync.
 ARG UBUNTU=ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
 ARG LLVM_BASE=base
-# z3: a commit of master (it reports 5.4.2), not a release
-ARG Z3_REVISION=bbd46c9ebdd5955333682fe9f3cefc2b7c883e9c
-ARG BITWUZLA_TAG=0.9.1
+# z3: release z3-5.5.0, pinned by its commit (the tag names it)
+ARG Z3_REVISION=a73b5d76aeb833b3e5a7cc4be0d5d4a300994b6c
+ARG BITWUZLA_TAG=0.11.1
 ARG YICES_TAG=yices-2.8.0
+# CMake: LLVM needs 3.31 or later, Ubuntu 24.04 has 3.28; Kitware's binary
+ARG CMAKE_VERSION=3.31.10
+ARG CMAKE_SHA256=3cb3dd247b6a1de2d0f4b20c6fd4326c9024e894cebc9dc8699758887e566ca7
 
 # ---------------------------------------------------------------- base
 # the toolchain of every build stage (clang 18 and lld, as the tested
-# builds use)
+# builds use), CMake from Kitware's release tarball (CMAKE_VERSION)
 FROM ${UBUNTU} AS base
 ARG DEBIAN_FRONTEND=noninteractive
+ARG CMAKE_VERSION
+ARG CMAKE_SHA256
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates git curl clang-18 lld-18 cmake ninja-build make \
+      ca-certificates git curl clang-18 lld-18 ninja-build make \
       python3 python3-yaml meson pkg-config autoconf gperf \
       libgmp-dev libmpfr-dev libboost-dev zlib1g-dev libzstd-dev \
   && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    name="cmake-${CMAKE_VERSION}-linux-x86_64"; \
+    curl -fsSL -o /opt/cmake.tar.gz \
+      "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/${name}.tar.gz"; \
+    echo "${CMAKE_SHA256}  /opt/cmake.tar.gz" | sha256sum -c -; \
+    mkdir /opt/cmake; \
+    tar xzf /opt/cmake.tar.gz -C /opt/cmake --strip-components=1; \
+    rm /opt/cmake.tar.gz; \
+    ln -s /opt/cmake/bin/cmake /opt/cmake/bin/ctest /opt/cmake/bin/cpack /usr/local/bin/; \
+    cmake --version
 ENV CC=clang-18 CXX=clang++-18
 
 # ---------------------------------------------------------------- llvm
@@ -91,7 +106,7 @@ RUN set -eux; \
     cd /src/bitwuzla; \
     meson setup build --buildtype=release --prefix=/opt/solvers \
       --libdir=lib -Ddefault_library=shared \
-      -Dtesting=disabled -Dunit_testing=disabled; \
+      -Dtesting=disabled -Dunit_testing=disabled -Dmimalloc=disabled; \
     ninja -C build -j"$JOBS" install; \
     mkdir -p /opt/solvers/share/pins; \
     cp subprojects/cadical.wrap subprojects/symfpu.wrap /opt/solvers/share/pins/; \

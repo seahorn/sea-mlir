@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Other
+- LLVM/MLIR pin moved to `3ef8b8cd3ba3` (the upstream base of an IREE LLVM
+  integrate), from `302c842d6601`. LLVM now needs CMake 3.31 or later: the
+  Docker image installs Kitware's CMake 3.31.10 (Ubuntu 24.04 has 3.28).
+- z3 pin moved to the release 5.5.0 (tag `z3-5.5.0`, commit `a73b5d7`),
+  from the master commit `bbd46c9` (5.4.2), 41 commits later. Two z3
+  defaults change: the QF_BV preamble runs `bv-canonical-sums` (off:
+  `--z3-param=tactic.qfbv.preamble.canonical_sums.enabled=false`), and the
+  SAT solver branches with `sat.branching.stale_lowest` (off:
+  `--z3-param=sat.branching.stale_lowest=false`); sea-vc sets neither. The
+  other commits fix z3 crashes and wrong answers (arrays over domains of
+  unknown size, arithmetic, datatypes, quantifier elimination) and restrict
+  BV sharing rewrites to bit-vector applications.
+  `sea-vc --version` shows z3 5.5.0.0; the shared library is
+  `libz3.so.5.5`. Models and timings can differ. On the benchmark gate
+  total CPU time drops 11%, but some proofs get slower: two unsat jobs
+  over keyed and shadow memories take 3.4 times as long, and turning off
+  `sat.branching.stale_lowest` alone restores their old time. Other jobs
+  move both ways with each of the two switches.
+- Bitwuzla pin moved to 0.11.1, from 0.9.1, with the CaDiCaL (3.0.1, was
+  2.1.2) and SymFPU (unchanged revision) of its wraps, each with the two
+  patches the wraps name. The bit-vector, bit-blasting and local-search
+  libraries are now part of `libbitwuzla.so`. The Bitwuzla binary is built
+  without mimalloc (`-Dmimalloc=disabled`; only the library is shipped).
+  sea-vc uses the C++ API, which needed no change. `sea-vc --version` shows
+  bitwuzla 0.11.1.
+
 ## 0.8.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview"):

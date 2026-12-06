@@ -39,8 +39,8 @@ RUN set -eux; \
 ENV CC=clang-18 CXX=clang++-18
 
 # z3 4.12.0 (feda706), the version SeaHorn dev18 is built and tested with;
-# independent of the sea-mlir solver. The sea-mlir pin (z3 master bbd46c9)
-# does not serve SeaHorn: Spacer did not finish test/tutorial/add_by_one.c
+# independent of the sea-mlir solver. The sea-mlir z3 pin (measured with
+# master bbd46c9, before 5.5.0) does not serve SeaHorn: Spacer did not finish test/tutorial/add_by_one.c
 # -O0 in 120 s (0.5 s with 4.12.0), and units_z3 expr.neg expects 4.12's
 # simplifier output (docs/design/BinaryRelease.md).
 # Keep its SONAME distinct so both libraries can coexist in the bundle.

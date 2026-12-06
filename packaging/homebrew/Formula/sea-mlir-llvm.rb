@@ -7,9 +7,9 @@ class SeaMlirLlvm < Formula
   desc "LLVM and MLIR at the commit sea-mlir builds against"
   homepage "https://github.com/seahorn/sea-mlir"
   # LLVM_REVISION of sea-mlir; the version carries the pin
-  url "https://github.com/llvm/llvm-project/archive/302c842d6601232c0fa75362404c82fb5ed1b433.tar.gz"
-  version "24.0.0-git.302c842d6601"
-  sha256 "7368cb6b6ee155a63bb967da2a1fce8c0868ae710358550ac3ae9b76def04fa3"
+  url "https://github.com/llvm/llvm-project/archive/3ef8b8cd3ba3ccb7c1bf051f2a241bef3910d3e2.tar.gz"
+  version "24.0.0-git.3ef8b8cd3ba3"
+  sha256 "c40abfe4cf7f6b45c17c0188ca63478c4e69de01b269c7ce9c930947732c24bb"
   license "Apache-2.0" => { with: "LLVM-exception" }
 
   keg_only "it is only used to build sea-mlir"

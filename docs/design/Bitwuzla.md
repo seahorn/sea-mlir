@@ -1,6 +1,6 @@
 # Bitwuzla backend
 
-`--solver=bitwuzla` in `sea-vc` and `sea-expr-eval`; Bitwuzla 0.9.1, C++ API
+`--solver=bitwuzla` in `sea-vc` and `sea-expr-eval`; Bitwuzla 0.11.1 (0.9.1 up to v0.8.0), C++ API
 (`TermManager` + `Bitwuzla`). Optional: configure with
 `-DBITWUZLA_ROOT=<install prefix>` (defines `WITH_BITWUZLA`; the library
 directory goes into the RPATH of the tools). Only that prefix is searched (no
@@ -67,6 +67,8 @@ under stores. So the backend does inline those definitions
 (`ConstArrayDefs`, in `ConstArrayDefs.{hh,cpp}`, shared with Yices; Yices'
 select rewriting is not needed). The model evaluates an inlined constant as
 its definition; push / pop restore the definitions (as for Yices).
+Bitwuzla 0.10 added equalities over constant arrays; the backend still
+inlines, until a measurement on the pin shows the native form is as good.
 
 Dropping an equation is only sound in some shapes, so the helper is careful:
 - A constant is defined only if its equation is the first thing asserted
