@@ -347,7 +347,7 @@ kind.
 | `summarize.shadow-state` | sea-summarize-loops on a loop whose state (or a post exit's values) holds a shadow memory: the loop is not summarized | its fresh value would be a `sea.mem.nondet`, a data memory | 1 |
 | `shadow.tracked` | a `tracked` update of a shadow memory, `is_modified` / `reset_modified` of one | tracking of metadata is not defined; harmless today (the interpreter and sea-lower-tracking treat it as data tracking), refused when a use is not seen | 2 |
 | `shadow.key-from-int` | a key of a pointer-indexed shadow memory that may come from `sea.ptr.from_int` of a non-zero value | a diagnostic, not a soundness guard: the abstract interpreter already stops on such a pointer. The message points to address-indexed shadow memories for integer keys | 2 |
-| `shadow.layout` | a shadow memory of `aligned` or `unaligned` layout | not needed yet; the VC refuses word layouts anyway | 2 |
+| `shadow.layout` | a shadow memory of `aligned` or `unaligned` layout | not needed yet | 2 |
 
 Passes that change for the contract (stage 1, done): `sea-check-inb` puts
 no check before a shadow access (a memmove per side);
@@ -372,8 +372,8 @@ premise, its counts and its checks are removed (the `check-inb` manifest
 keeps `shadow_room`, always 0, since fields are only added).
 
 Stage 2 refusals, in sea-lower-shadow: `shadow.key-from-int`,
-`shadow.tracked`. Not implemented: `shadow.layout` (the VC refuses word
-layouts anyway, `vc.mem-layout`). sea-place-static refuses a
+`shadow.tracked`. Not implemented: `shadow.layout` (no use needs it
+yet). sea-place-static refuses a
 pointer-indexed shadow memory that sea-lower-shadow (or
 sea-lower-tracking) did not mark of the per-object form
 (`place.shadow-unlowered`): a hand pipeline that skips the pass cannot

@@ -328,8 +328,11 @@ rules in docs/agents/rules.md, "IR handles").
   the bytes: metadata memories, the fat-pointer companions). Offsets and
   lengths are in index units (bytes); memset's value is one unit (i8),
   repeated per word. The interpreter runs all three and checks alignment /
-  matching accesses; the VC and sea-expand-memset refuse word layouts for
-  now (`vc.mem-layout`). `align` on load / store / memset / memmove
+  matching accesses; the VC keys a word cell by its first byte and expands
+  a constant-length range op in whole cells (`vc.mem-op-partial-word`
+  otherwise); sea-expand-memset refuses a symbolic-length memset /
+  memmove on a word layout (`memset.word-layout`). `align` on load /
+  store / memset / memmove
   (`src_align`) is LLVM's promise in bytes: no value depends on it, the
   interpreter warns `interp.align-promise` when it is broken (also when the
   object is less aligned), passes may drop it.
