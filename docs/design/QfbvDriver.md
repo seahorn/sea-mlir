@@ -73,12 +73,12 @@ no tactic, which picks `qfbv` at the first check). It now takes
 
 | value | tactic |
 |---|---|
-| `bitblast` (default, for a pure bit-vector input) | `(then bit-blast sat)` |
-| `aig` | `(then bit-blast aig sat)` |
+| `aig` (default, for a pure bit-vector input) | `(then bit-blast aig sat)` |
+| `bitblast` | `(then bit-blast sat)` |
 | `default` | z3's own (`qfbv` for a QF_BV query) |
 | any other | that tactic expression |
 
-The default `bitblast` applies only when every root is in the Boolean /
+The default `aig` applies only when every root is in the Boolean /
 bit-vector layer. An input with an Int or Real term, an uninterpreted
 function or sort gets z3's own default tactic instead (the bit-blaster
 cannot take it), and `solve.z3-tactic` says `default (non-bv input)`. An
@@ -95,6 +95,10 @@ bit-vectors and every other operator of the term format, and the `sat`
 tactic takes the Boolean structure, `distinct` included. Arrays and
 uninterpreted functions would need Ackermann's reduction; sea-qfbv
 refuses them (`not-bv`).
+
+`aig` is the default because, on the 435-file sample below, it answers as
+many files as `bitblast` (243) and its solve time summed over the files
+both answered is about 20% less (215 s against 266 s).
 
 `sea-terms` does not set z3's `sat.euf` for a tactic ending in `sat)`,
 as `sea-vc --z3-tactic` does: a deliberate difference. The tactics here

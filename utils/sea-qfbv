@@ -30,9 +30,9 @@ MODES:
                step succeeded. The SMT-LIB -> term file converter is not
                verified.
   --mode=z3    sea-terms --rewrite=dag --solve=z3 with the minimal tactic
-               (--z3-tactic=bitblast: (then bit-blast sat), simplify first
-               when the query has a division or remainder; aig: (then
-               bit-blast aig sat); default: z3's own). The sea-terms default
+               (--z3-tactic=aig, the default: (then bit-blast aig sat),
+               simplify first when the query has a division or remainder;
+               bitblast: (then bit-blast sat); default: z3's own). The sea-terms default
                applies to a pure bit-vector input; any other gets z3's own. --check: also the
                log through sea-arena-vcheck; the answer only if it passes.
 OPTIONS: --rewrite-effort=full|fast (fast), --timeout S (overall wall, 300),
@@ -309,7 +309,7 @@ def main():
     ap.add_argument("file", nargs="?")
     ap.add_argument("--mode", choices=["cert", "z3"], default="cert")
     ap.add_argument("--rewrite-effort", choices=["full", "fast"], default="fast")
-    ap.add_argument("--z3-tactic", default="bitblast")
+    ap.add_argument("--z3-tactic", default="aig")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--timeout", type=float, default=300.0)
     ap.add_argument("--rewrite-timeout", type=float)
@@ -330,7 +330,7 @@ def main():
         ap.error("--check needs --mode=z3 (cert mode always checks)")
     if a.rlimit and a.mode != "z3":
         ap.error("--rlimit needs --mode=z3")
-    if a.z3_tactic != "bitblast" and a.mode != "z3":
+    if a.z3_tactic != "aig" and a.mode != "z3":
         ap.error("--z3-tactic needs --mode=z3")
     if not a.bin:
         a.bin = os.path.join(SRC, "build", "bin")

@@ -11,6 +11,11 @@
 - Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
 
 ### Changes
+- `sea-terms --solve=z3` uses `--z3-tactic=aig` by default,
+  `(then bit-blast aig sat)` (`simplify` first with a division or
+  remainder; non-BV input still gets z3's own tactic). On the 435-file
+  sample it answers as many as `bitblast` and its solve time summed is
+  about 20% less. `--z3-tactic=bitblast` stays; `utils/sea-qfbv` follows.
 - `utils/sea-qfbv`: a study driver for QF_BV queries
   (docs/design/QfbvDriver.md). `--mode=cert`: sea-terms' arena rewrite,
   its log checked by `sea-arena-vcheck` (the elaborated path when the

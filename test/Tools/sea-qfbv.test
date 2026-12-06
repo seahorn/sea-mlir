@@ -10,10 +10,10 @@ DEFINE: %{qfbv} = %python %sea_src_root/utils/sea-qfbv --bin %sea_bin --timeout 
 
 RUN: %{qfbv} %t/in/sat.smt2 --mode=z3 | FileCheck %s --check-prefix=Z3SAT
 Z3SAT: {{^sat$}}
-Z3SAT-NEXT: stats: mode=z3 rewrite={{[0-9.]+}} {{.*}}z3-tactic=(then_bit-blast_sat) {{.*}}reason=ok
-RUN: %{qfbv} %t/in/unsat.smt2 --mode=z3 --z3-tactic=aig --rlimit=100000000 | FileCheck %s --check-prefix=Z3UNSAT
+Z3SAT-NEXT: stats: mode=z3 rewrite={{[0-9.]+}} {{.*}}z3-tactic=(then_bit-blast_aig_sat) {{.*}}reason=ok
+RUN: %{qfbv} %t/in/unsat.smt2 --mode=z3 --z3-tactic=bitblast --rlimit=100000000 | FileCheck %s --check-prefix=Z3UNSAT
 Z3UNSAT: {{^unsat$}}
-Z3UNSAT-NEXT: stats: {{.*}}z3-tactic=(then_simplify_bit-blast_aig_sat) {{.*}}reason=ok
+Z3UNSAT-NEXT: stats: {{.*}}z3-tactic=(then_simplify_bit-blast_sat) {{.*}}reason=ok
 
 RUN: %{qfbv} %t/in/uaddo.smt2 --mode=z3 | FileCheck %s --check-prefix=UNSUP
 UNSUP: {{^unknown$}}

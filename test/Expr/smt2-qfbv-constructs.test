@@ -31,11 +31,14 @@ INT: out-terms:
 
 // the z3 tactic: bit-blasting only; simplify first for a division
 RUN: sea-terms %t/in/all.smt2 --solve=z3 | FileCheck %s --check-prefix=TBB
-TBB: solve.z3-tactic: (then bit-blast sat)
+TBB: solve.z3-tactic: (then bit-blast aig sat)
 TBB: result: unsat
-RUN: sea-terms %t/in/div.smt2 --solve=z3 --z3-tactic=aig | FileCheck %s --check-prefix=TDIV
+RUN: sea-terms %t/in/div.smt2 --solve=z3 | FileCheck %s --check-prefix=TDIV
 TDIV: solve.z3-tactic: (then simplify bit-blast aig sat)
 TDIV: result: sat
+RUN: sea-terms %t/in/div.smt2 --solve=z3 --z3-tactic=bitblast | FileCheck %s --check-prefix=TDIVB
+TDIVB: solve.z3-tactic: (then simplify bit-blast sat)
+TDIVB: result: sat
 RUN: sea-terms %t/in/div.smt2 --solve=z3 --z3-tactic=default | FileCheck %s --check-prefix=TDEF
 TDEF: solve.z3-tactic: default
 // the default tactic is for a bit-vector input only: an Int query gets z3's
