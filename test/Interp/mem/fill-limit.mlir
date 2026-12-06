@@ -1,6 +1,7 @@
 // RUN: sea-run %s --program=at_limit --missing=zero | FileCheck %s --check-prefix=OK
 // RUN: not sea-run %s --program=over_limit --missing=zero 2>&1 | FileCheck %s --check-prefix=OVER
 // RUN: not sea-run %s --program=huge --missing=zero 2>&1 | FileCheck %s --check-prefix=HUGE
+// RUN: not sea-run %s --program=over_limit --missing=zero --defer-memory-errors 2>&1 | FileCheck %s --check-prefix=DEFER
 
 // sea.mem.fill is bounded like memset and memhavoc: more than the
 // interpreter's 2^20 cells is refused (kind limit), not run.
@@ -8,6 +9,9 @@
 // OK: status: halted
 // OVER: status: error
 // OVER: message: fill of 1048577 cells exceeds the interpreter limit
+// A limit is never deferred.
+// DEFER: status: error
+// DEFER-NOT: deferred:
 // HUGE: status: error
 // HUGE: message: fill of 1099511627776 cells exceeds the interpreter limit
 

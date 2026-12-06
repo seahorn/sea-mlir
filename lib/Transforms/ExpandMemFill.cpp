@@ -111,8 +111,10 @@ void ExpandMemFillPass::runOnOperation() {
                   "sea.mem.fill of " + std::to_string(cells) +
                       " cells: above the expansion limit of " +
                       std::to_string(kVCMaxExpandedCells) +
-                      " (--seam keeps the fills of byte memories as one "
-                      "term)",
+                      (keepBytes ? " (a fill of a word-layout or keyed "
+                                   "memory is expanded even with --seam)"
+                                 : " (--seam keeps the fills of byte "
+                                   "memories as one term)"),
                   op.getLoc());
       refused = true;
       continue;

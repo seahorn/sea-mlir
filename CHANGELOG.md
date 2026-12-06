@@ -152,12 +152,11 @@
   now says what to do. The `check-inb` manifest's `discharge` object has
   `shadow_room` (always 0).
 
-### Fixes (VC)
 - `sea-expand-mem-fill` is bounded as memset and box.set: a fill of more
   than 2^16 cells is error `vc.mem-fill-large` (`--seam` keeps the fills
   of byte memories as one term), above 1024 cells a warning
-  `vc.mem-fill-expanded-large`. Before, a fill expanded to any number of
-  stores.
+  `vc.mem-fill-expanded-large`. Programs with a fill above 2^16 expanded
+  cells used to verify without `--seam` and are now refused.
 
 ### Interpreter (`sea-run`)
 - `sea.mem.fill` stops at the interpreter's cell limit (2^20, as memset):
