@@ -1825,6 +1825,22 @@ void testRules() {
                 got.count(w.v),
             "sum leaves of a tentative sum");
     }
+    // a tentative sum is never memoized: its id is given back at reject and
+    // the next sum reuses it
+    {
+      uint32_t first = 0;
+      {
+        Arena::Speculation spec(A);
+        const NodeId t1 = A.mkApp(Op::BAdd, {x, y});
+        first = t1.v;
+        CHECK(leaves(t1, 64, got) && got == std::set<uint32_t>({x.v, y.v}),
+              "leaves of a tentative sum before reject");
+      }
+      const NodeId t2 = A.mkApp(Op::BAdd, {z, w});
+      CHECK(t2.v == first, "the id of a rejected tentative sum is reused");
+      CHECK(leaves(t2, 64, got) && got == std::set<uint32_t>({z.v, w.v}),
+            "a tentative sum is not memoized across reject");
+    }
   }
   // fanout events: x used by two sums; collecting one drops x to fanout 1
   {

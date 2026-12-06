@@ -309,7 +309,7 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
       seed.clear();
       for (uint32_t id = mark; id < A.size(); ++id)
         seed.push_back(NodeId(id));
-      waits.triggered(A, mark, seed);
+      waits.triggered(A, mark, seed, checkGain);
       for (NodeId n : privat) {
         if (!A.alive(n))
           continue;

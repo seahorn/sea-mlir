@@ -1240,9 +1240,11 @@ public:
     std::unordered_set<uint64_t> wideKeys;
     /// appends the waiters whose trigger fired since the run: a watched
     /// fanout out of its range (or the node dead), or a live node made at
-    /// or after \p mark with a waited-for structure
-    void triggered(const Arena &A, uint32_t mark,
-                   std::vector<NodeId> &out) const;
+    /// or after \p mark with a waited-for structure. \p check: the wide
+    /// nodes the filter skips are hashed too, and one waited for stops the
+    /// run with arena.wide-key (as Rewriter::exists in check mode)
+    void triggered(const Arena &A, uint32_t mark, std::vector<NodeId> &out,
+                   bool check = false) const;
   };
   const WaitCarry &leftWaits() const { return m_leftWaits; }
   /// The waits of the previous run on this arena, open again in the next

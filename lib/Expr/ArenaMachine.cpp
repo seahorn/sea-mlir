@@ -3620,7 +3620,8 @@ void Rewriter::computeProbes(NodeId u, ProbeEntry &e) {
 }
 
 void Rewriter::WaitCarry::triggered(const Arena &A, uint32_t mark,
-                                    std::vector<NodeId> &out) const {
+                                    std::vector<NodeId> &out,
+                                    bool check) const {
   for (const Fan &f : fans) {
     const NodeId x(f.x);
     if (!A.alive(NodeId(f.node)))
@@ -3634,8 +3635,10 @@ void Rewriter::WaitCarry::triggered(const Arena &A, uint32_t mark,
     const NodeId x(id);
     if (!A.alive(x) || A.tentative(x))
       continue;
-    if (isWide(A.args(x)) &&
-        !wideKeys.count(wideKey(A.op(x), A.sort(x).raw, A.param(x), A.args(x))))
+    const bool filtered =
+        isWide(A.args(x)) &&
+        !wideKeys.count(wideKey(A.op(x), A.sort(x).raw, A.param(x), A.args(x)));
+    if (filtered && !check)
       continue;
     const mpz_class v = A.op(x) == Op::Num ? A.numValue(x) : mpz_class();
     auto it =
@@ -3643,6 +3646,11 @@ void Rewriter::WaitCarry::triggered(const Arena &A, uint32_t mark,
                                 A.op(x) == Op::Num ? &v : nullptr));
     if (it == structs.end())
       continue;
+    // check mode: the filter skipped no waited-for structure
+    if (filtered)
+      fatalArena("wide-key",
+                 "a wide node is waited for but its key is not in the filter",
+                 x.v);
     for (uint32_t w : it->second)
       if (w != id && A.alive(NodeId(w)))
         out.push_back(NodeId(w));

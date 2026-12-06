@@ -696,6 +696,72 @@ void testRevisit() {
           "wide revisit case: not a fixpoint under re-import ("
               << won.reimportFired << " firings)");
   }
+  // the wait of a wide node carries over a phase: a case whose rejected step
+  // stays open at the end of run() (no later step makes the sum it waits
+  // for); a wide sum then made outside the engine fires WaitCarry::triggered
+  // through the carried wideKeys
+  {
+    Arena A;
+    A.setParanoid(true);
+    ExprBridge B(A, f);
+    rwbench::families::Builder b(f);
+    constexpr unsigned wide = 70;
+    ExprVector as, bs;
+    for (unsigned j = 0; j <= wide; ++j)
+      as.push_back(b.bv(("wa_" + std::to_string(j)).c_str(), 32));
+    for (unsigned j = 0; j < wide; ++j)
+      bs.push_back(b.bv(("wb_" + std::to_string(j)).c_str(), 32));
+    auto plus = [&](ExprVector ts, unsigned k) {
+      ts.push_back(b.num(k, 32));
+      return mknary<BADD>(ts.begin(), ts.end());
+    };
+    Expr q = b.bv("wq", 32);
+    Expr a1 = plus(as, 1), b3 = plus(bs, 3);
+    ExprVector wf{mk<EQ>(a1, b3), mk<BULT>(a1, q), mk<BULT>(b3, q),
+                  mk<BULT>(mk<BADD>(a1, q), q), mk<BULT>(mk<BADD>(b3, q), q)};
+    B.importRoot(b.conj(wf));
+    rw::DagScheduler sched;
+    rw::Rewriter R(A, rw::bvSliceDag(), sched);
+    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+    R.setRevisit(true);
+    R.setLookahead(true);
+    R.setFireLimit(fireLimit(A));
+    R.run();
+    const rw::Rewriter::WaitCarry &w = R.leftWaits();
+    CHECK(!w.structs.empty() && !w.wideKeys.empty(),
+          "wide carry case: no wait on a wide node is left open");
+    // a sum the step planned: the flat (a_0 + ... + 1) + q, new in the arena
+    // (the facts hold it nested)
+    NodeId a1n, qn;
+    for (uint32_t id = 0; id < A.size() && a1n.v == NodeId().v; ++id) {
+      const NodeId n(id);
+      if (!A.alive(n) || A.op(n) != Op::BAdd || A.arity(n) != 2)
+        continue;
+      for (unsigned k = 0; k < 2; ++k) {
+        const NodeId c = A.args(n)[k];
+        if (A.op(c) == Op::BAdd && A.arity(c) == wide + 2) {
+          a1n = c;
+          qn = A.args(n)[1 - k];
+        }
+      }
+    }
+    CHECK(a1n.v != NodeId().v, "wide carry case: no a-side sum");
+    if (a1n.v != NodeId().v) {
+      llvm::SmallVector<NodeId, 80> args(A.args(a1n).begin(),
+                                         A.args(a1n).end());
+      args.insert(args.end() - 1, qn); // the numeral stays last
+      const uint32_t mark = A.size();
+      const NodeId made = A.mkApp(Op::BAdd, args);
+      CHECK(made.v >= mark, "wide carry case: the sum was not made new");
+      for (const bool check : {false, true}) {
+        std::vector<NodeId> out;
+        w.triggered(A, mark, out, check);
+        CHECK(!out.empty(),
+              "wide carry case: the wide sum fired no waiter (check " << check
+                                                                      << ")");
+      }
+    }
+  }
   llvm::outs() << "test: revisit ok\n";
 }
 

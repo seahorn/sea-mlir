@@ -3060,8 +3060,8 @@ hashcons merges; new nodes do not change an existing node's leaves). A
 tentative sum is walked each time (a rejected speculation gives its id
 back, and a committed node never has a tentative argument). Before, each
 try walked each side's sums again, and the test of which sums to open
-walked each sum without a cap (18.6% of a full txn-pf-v1-reach-acct
-rewrite). Every sum opened lies in a side within the budget, so its entry
+walked each sum without a cap (18.6% of a full rewrite of a large
+sea-vc query). Every sum opened lies in a side within the budget, so its entry
 holds its leaves (`arena.eq-deep` otherwise). Check mode compares each
 memo answer with the walk (`arena.sum-leaves`).
 `sea-arena-test` compares the word arithmetic of `linearSwap` and
@@ -3138,10 +3138,14 @@ every wide frontier node it collected (and those carried in by
 wide node whose key is not among them matches no wait, and its full hash
 is skipped. A root `and` of 10^5 conjuncts, made at every commit, then
 costs a few argument reads instead of a hash over all conjuncts (29% of
-the rewrite of stp testcase15 before). The wakes are the same, except that
+the rewrite of a 58 MB SMT-LIB file before). The wakes are the same, except that
 a hash collision between such a node and a wait no longer wakes anything.
-Check mode (`setCheckGain`) hashes every node and stops with
-`arena.wide-key` if the filter skipped a waited-for structure.
+Check mode (`setCheckGain`) hashes every node `exists()` sees and stops with
+`arena.wide-key` if the filter skipped a waited-for structure. The same
+check runs in `WaitCarry::triggered`, which an incremental phase calls on
+the carried waits: in check mode it hashes the wide nodes the carried keys
+filter out too, and stops with `arena.wide-key` if one matches a wait. A
+normal run is unchanged.
 
 Soundness and termination: a wake only queues a node for another try,
 which decides as any other (the policy, the potential). A commit or a
@@ -5540,54 +5544,52 @@ symbolic amount without such a guard as unsupported
 
 ## Profile of the arena pipeline
 
-A perf profile (2026-12, `--call-graph fp`, Release with `-g
--fno-omit-frame-pointer`) of `sea-terms --rewrite=dag` over txn-pf-v1,
-vcc, nki, stellar, h2fc, uclid catchconv, stp testcase15, Wolf and Sage2
-queries found four algorithmic costs, fixed without changing any output
-(the out terms, the log and the stat lines are byte-identical on every
-query below):
+A perf profile (`--call-graph fp`, Release with `-g -fno-omit-frame-pointer`) of
+`sea-terms --rewrite=dag` over typical sea-vc queries, SMT-LIB queries and a 58
+MB SMT-LIB file found four algorithmic costs, fixed without changing any output
+(the out terms, the log and the stat lines are byte-identical on every query
+below):
 
-- `bool.and` / `bool.or` looked for x and not x by a scan of the terms per
-  not term, quadratic in the arity, and every dry build of a root `and`
-  ran it (stp testcase15: 297k conjuncts, 41% of the time). Now one hash
-  set of the terms.
-- `Rewriter::exists` hashed every node a commit made over all its
-  arguments, the rebuilt root included (stp: 29%). Wide nodes now pass a
-  cheap key filter first ("Revisiting rejected candidates", "Wide
-  nodes").
+- `bool.and` / `bool.or` looked for x and not x by a scan of the terms per not
+  term, quadratic in the arity, and every dry build of a root `and` ran it (the
+  58 MB file: 297k conjuncts, 41% of the time). Now one hash set of the terms.
+- `Rewriter::exists` hashed every node a commit made over all its arguments, the
+  rebuilt root included (29% on the 58 MB file). Wide nodes now pass a cheap key
+  filter first ("Revisiting rejected candidates", "Wide nodes").
 - solve-eqs: the congruence closure's signature table was a
-  `std::map<std::vector<uint64_t>, uint32_t>` per pass (15% of a fast
-  txn rewrite), now a hash map over a bump-allocated pool; `admissible`
-  sorted the reaching root slots with `llvm::sort`, which hands unsigned
-  to qsort (19% of uclid 1152), and needs only whether one exists.
-- `bv.eq.linear-deep` walked the nested sums of each side per try (18.6%
-  of a full txn-pf-v1-reach-acct rewrite); sum leaf sets are memoized
-  per epoch ("Dry-run estimators" above, `Machine::sumLeaves`).
+  `std::map<std::vector<uint64_t>, uint32_t>` per pass (15% of a fast rewrite of
+  a sea-vc query), now a hash map over a bump-allocated pool; `admissible`
+  sorted the reaching root slots with `llvm::sort`, which hands unsigned to
+  qsort (19% of a query with a long guard chain), and needs only whether one
+  exists.
+- `bv.eq.linear-deep` walked the nested sums of each side per try (18.6% of a
+  full rewrite of a large sea-vc query); sum leaf sets are memoized per epoch
+  ("Dry-run estimators" above, `Machine::sumLeaves`).
 
-CPU seconds (user, Release `-O2 -g`, the best of three runs, one run for
-the full reach and stp, on a loaded machine: differences under 10% on
-the small queries are noise):
+CPU seconds (user, Release `-O2 -g`, the best of three runs, one run for the
+full pipeline of the large sea-vc query and the 58 MB file, on a loaded machine:
+differences under 10% on the small queries are noise):
 
 | query | before | + and / or | + wide filter | + solve-eqs | + sum leaves |
 |---|---|---|---|---|---|
-| txn-pf-v1-reach-acct, full | 118.8 | 113.0 | 117.7 | 116.1 | 94.4 |
-| txn-pf-v1-reach-acct, fast | 15.3 | 15.0 | 15.5 | 12.8 | 11.9 |
-| txn-pf-v1-reads, fast | 8.7 | 9.0 | 8.6 | 7.4 | 7.6 |
-| txn-pf-v1-mut-read, fast | 7.2 | 7.2 | 7.9 | 6.5 | 6.6 |
-| uclid catchconv 1152, fast | 5.6 | 4.9 | 5.3 | 3.5 | 3.1 |
-| Wolf VexRiscv regch0-15, fast | 1.5 | 1.6 | 1.5 | 1.0 | 1.0 |
-| Wolf picorv32 mutAY, fast | 2.8 | 2.8 | 2.4 | 2.5 | 2.5 |
-| stp testcase15, fast | 1298 | 472 | 390 | 332 | 348 |
+| large sea-vc query A, full | 118.8 | 113.0 | 117.7 | 116.1 | 94.4 |
+| large sea-vc query A, fast | 15.3 | 15.0 | 15.5 | 12.8 | 11.9 |
+| sea-vc query B, fast | 8.7 | 9.0 | 8.6 | 7.4 | 7.6 |
+| sea-vc query C, fast | 7.2 | 7.2 | 7.9 | 6.5 | 6.6 |
+| SMT-LIB query with a long guard chain, fast | 5.6 | 4.9 | 5.3 | 3.5 | 3.1 |
+| SMT-LIB query D, fast | 1.5 | 1.6 | 1.5 | 1.0 | 1.0 |
+| SMT-LIB query E, fast | 2.8 | 2.8 | 2.4 | 2.5 | 2.5 |
+| 58 MB SMT-LIB file, fast | 1298 | 472 | 390 | 332 | 348 |
 
-vcc, nki, stellar, h2fc and two Sage2 queries (0.1-1.9 s) do not change
-beyond noise. The stp runs of the last three columns ran side by side
-(the last under perf); the sum leaves are 0.1% of its profile, and a run
-of the last build alone took 391 s. solve-eqs now takes most of stp
-(65% of the profile, `planDelta` 54%; 212-263 s against 478 s before).
+Other sea-vc and SMT-LIB queries (0.1-1.9 s) do not change beyond noise. The
+runs on the 58 MB file of the last three columns ran side by side (the last
+under perf); the sum leaves are 0.1% of its profile, and a run of the last build
+alone took 391 s. solve-eqs now takes most of the 58 MB file's run (65% of the
+profile, `planDelta` 54%; 212-263 s against 478 s before).
 
-Open, from the same profile: the root is redefined in the log at every
-change of a conjunct (57% of a full txn log); the group phase walks the
-whole cone in incremental phases (`proposeUsers`, 30-41% of a full txn
-rewrite); `Arena::hashcons` of the whole arena per round (4-6%). The
-congruence closure is rebuilt per solve-eqs phase, as "Classes" in
-SolveEqs.md decides, and only its census (`cc-*`) reads it.
+Open, from the same profile: the root is redefined in the log at every change of
+a conjunct (57% of a full log of the large sea-vc query); the group phase walks
+the whole cone in incremental phases (`proposeUsers`, 30-41% of a full rewrite
+of it); `Arena::hashcons` of the whole arena per round (4-6%). The congruence
+closure is rebuilt per solve-eqs phase, as "Classes" in SolveEqs.md decides, and
+only its census (`cc-*`) reads it.

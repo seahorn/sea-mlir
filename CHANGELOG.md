@@ -31,9 +31,11 @@
   numeral's value up to its guard's bound.
 - The arena rewrite (`sea-terms --rewrite=dag`) is faster on large
   queries, with the same output (terms, log and stat lines byte-identical
-  on the profiled queries): stp testcase15 1298 s to about 350 s, uclid
-  catchconv 1152 5.6 s to 3.1 s, txn-pf-v1-reach-acct full 119 s to
-  94 s and fast 15 s to 12 s (CPU, a loaded machine). The `and` / `or`
+  on the profiled queries): a 58 MB SMT-LIB file with a 300k-conjunct root
+  from 1298 s to 350-390 s, an SMT-LIB query with a long guard chain from
+  5.6 s to 3.1 s, a large sea-vc query from 119 s to 94 s in the full
+  pipeline and from 15 s to 12 s in the fast one (CPU, a loaded machine).
+  The `and` / `or`
   complement test is linear, the waits of rejected candidates filter wide
   nodes before hashing them, solve-eqs' congruence table is a hash map
   and its admissibility test sorts nothing, and the leaves of nested sums
