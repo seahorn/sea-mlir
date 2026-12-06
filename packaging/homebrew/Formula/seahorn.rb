@@ -79,6 +79,13 @@ class Seahorn < Formula
 
   def install
     use_clang18
+    if OS.mac?
+      # libSystem re-exports libunwind, and ld looks it up in the -L
+      # directories first: SeaHorn's -L of llvm@18's lib (which holds a
+      # libunwind.dylib) would link llvm@18's unwinder, the system's
+      # libc++abi raising through the other one. The SDK's comes first
+      ENV.prepend "LDFLAGS", "-L#{MacOS.sdk_path}/usr/lib/system"
+    end
     # SeaHorn's CMake looks for `python3`
     ENV.prepend_path "PATH", formula_opt_libexec("python@3.15")/"bin"
     notices = share/"doc/seahorn/third-party"
@@ -97,6 +104,18 @@ class Seahorn < Formula
 
     z3 = libexec/"z3"
     resource("z3").stage do
+      # clang 19 and newer (Apple clang 21 on macOS 26) reject, already in
+      # a template's definition, accesses to members its class does not
+      # have; later z3 releases fixed them. None of the four is ever
+      # instantiated: the existing members are named, z3's code is unchanged
+      inreplace "src/math/lp/column_info.h", "c.m_low_bound)", "c.m_lower_bound)"
+      inreplace "src/math/lp/static_matrix.h", "v.m_matrix.get(", "v.m_matrix.get_elem("
+      inreplace "src/math/lp/static_matrix_def.h", "A.get_value_of_column_cell(col)", "A.get_val(col)"
+      # tail_matrix has get_elem only as a matrix, in debug builds
+      inreplace "src/math/lp/tail_matrix.h" do |s|
+        s.sub! "    struct ref_row {", "#ifdef Z3DEBUG\n    struct ref_row {"
+        s.sub! "return ref_row(*this, i);}\n", "return ref_row(*this, i);}\n#endif\n"
+      end
       system "cmake", "-S", ".", "-B", "build", "-G", "Ninja",
              "-DZ3_BUILD_LIBZ3_SHARED=ON", "-DZ3_BUILD_TEST_EXECUTABLES=OFF",
              "-DZ3_BUILD_PYTHON_BINDINGS=OFF",
@@ -156,6 +175,14 @@ class Seahorn < Formula
       "llvm"         => llvm.version.to_s,
     }
     (libexec/"share/seahorn/build-pins.txt").write pins.map { |key, value| "#{key}: #{value}\n" }.join
+
+    if OS.mac?
+      unwind = Dir[libexec/"bin/*", libexec/"**/*.dylib"].select do |f|
+        File.file?(f) && !File.symlink?(f) &&
+          Utils.safe_popen_read("otool", "-L", f).lines.drop(1).any? { |lib| lib.include?("libunwind") }
+      end
+      odie "linked to a libunwind other than the system's: #{unwind.join(" ")}" unless unwind.empty?
+    end
 
     rewrite_shebang detected_python_shebang, libexec/"bin/sea", libexec/"bin/stats.py"
     # `sea` compiles with clang-18 from PATH: llvm@18's first
