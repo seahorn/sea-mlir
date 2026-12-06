@@ -731,8 +731,8 @@ static cl::opt<std::string> z3Tactic(
              "sat.euf=true, as SeaHorn). Applies to the solver of the verdict "
              "only, not to the auxiliary checks. default: z3's own. With "
              "--solver=arena: the tactic of the solve after the rewrite "
-             "(aig, the default; bitblast; default: z3's own; or a tactic "
-             "expression)"),
+             "(postblast, the default: z3's qfbv stage after the bit-blast; "
+             "aig; bitblast; default: z3's own; or a tactic expression)"),
     cl::init("default"));
 
 static cl::opt<std::string> z3Logic(
@@ -3045,10 +3045,11 @@ TYPICAL:
   sea-vc p.mlir --lower --solver=arena  # experiment backend: each check's
                                  #   assertions rewritten by the arena (the
                                  #   pipeline of sea-terms --rewrite=dag),
-                                 #   then z3 with (then bit-blast aig sat)
-                                 #   (simplify first with a division or
-                                 #   remainder); --z3-tactic=bitblast|
-                                 #   default|<tactic> replaces it. A query
+                                 #   then z3 with the tactic postblast (z3's
+                                 #   qfbv stage after the bit-blast; simplify
+                                 #   first with a division or remainder);
+                                 #   --z3-tactic=aig|bitblast|default|
+                                 #   <tactic> replaces it. A query
                                  #   outside the Boolean / bit-vector layer
                                  #   (an array left: --ackermannize=off, a
                                  #   store the eager lowering keeps) is error
@@ -4670,7 +4671,7 @@ OUTPUT (stdout, `key: value` lines):
   solver-answer: sat|unsat|unknown  (the solver's answer, after its check;
                                   not the verdict)
   arena.config: effort=full|fast drop-defs=0|1
-                tactic=aig|bitblast|default|<expr>|none
+                tactic=postblast|aig|bitblast|default|<expr>|none
   arena.checks: <n>               (--solver=arena, after the solve or the
   arena.rewrite-time: <s>          reach targets: sums over the run's arena
   arena.solve-time: <s>            checks; rewrite-time: import, rewrite,
@@ -9843,12 +9844,12 @@ int main(int argc, char **argv) {
         // --smt2 prints the query and never checks it (the z3 dialect
         // declares ALL, LogicGuard.h's wrong sat is a check's): no guard
         config.z3LogicGuard = !smt2;
-        // --solver=arena: the tactic of the solve after the rewrite (aig:
-        // sea-qfbv's; --z3-tactic replaces it, aig / bitblast / default
-        // or an expression)
+        // --solver=arena: the tactic of the solve after the rewrite (postblast:
+        // z3's qfbv stage after the bit-blast; --z3-tactic replaces it,
+        // aig / bitblast / default or an expression)
         if (backend == Backend::Arena)
           config.arenaTactic =
-              z3Tactic.getNumOccurrences() ? z3Tactic.getValue() : "aig";
+              z3Tactic.getNumOccurrences() ? z3Tactic.getValue() : "postblast";
         else if (z3Tactic != "default") {
           config.z3Tactic = z3Tactic;
           config.z3SatEuf =

@@ -14,7 +14,9 @@
 - `sea-vc --solver=arena` (also `sea-expr-eval --solver=arena`): an
   experiment backend that rewrites each check's assertions with the arena
   (the pipeline of `sea-terms --rewrite=dag`) and solves the output with
-  z3 under `(then bit-blast aig sat)` (`--z3-tactic` replaces it). Models
+  z3 under the tactic `postblast`, z3's qfbv stage after the bit-blast
+  without its preamble (`--z3-tactic` replaces it; `sea-terms --z3-tactic`
+  takes the name too). Models
   are of the asserted query and replay as usual, also with
   `--arena-drop-defs` (dropped definitions evaluated in reverse order).
   Push / pop and repeated checks (`--reach`, `--ack-relax-mode=incremental`)

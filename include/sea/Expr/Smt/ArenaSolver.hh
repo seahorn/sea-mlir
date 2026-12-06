@@ -47,8 +47,9 @@
 namespace sea::solver {
 
 /// The z3 tactic of \p name for \p roots (empty: z3's own): aig is
-/// (then bit-blast aig sat), bitblast (then bit-blast sat), each with
-/// simplify first when the roots have a bit-vector division or remainder
+/// (then bit-blast aig sat), bitblast (then bit-blast sat), postblast z3's
+/// qfbv stage after the bit-blast (solve-eqs, aig, sat; no preamble), each
+/// with simplify first when the roots have a bit-vector division or remainder
 /// (z3's bit-blaster refuses them; simplify makes their _i forms); default
 /// is z3's own; any other name is a tactic expression, as given
 std::string qfbvTactic(llvm::StringRef name, llvm::ArrayRef<expr::Expr> roots);

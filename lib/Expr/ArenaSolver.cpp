@@ -45,10 +45,20 @@ bool hasBvDivRem(llvm::ArrayRef<Expr> roots) {
 std::string qfbvTactic(llvm::StringRef name, llvm::ArrayRef<Expr> roots) {
   if (name == "default")
     return "";
-  if (name != "bitblast" && name != "aig")
+  if (name != "bitblast" && name != "aig" && name != "postblast")
     return name.str();
+  const bool div = hasBvDivRem(roots);
+  if (name == "postblast") {
+    // z3's qfbv stage after the bit-blast (smtlogics/qfbv_tactic.cpp), with
+    // sat for psat
+    std::string t = "(using-params (then bit-blast (using-params (then "
+                    "simplify solve-eqs) :local_ctx true :flat false "
+                    ":flat_and_or false) aig sat) :elim_and true "
+                    ":push_ite_bv true :blast_distinct true)";
+    return div ? "(then simplify " + t + ")" : t;
+  }
   std::string t = "(then ";
-  if (hasBvDivRem(roots))
+  if (div)
     t += "simplify ";
   t += name == "aig" ? "bit-blast aig sat)" : "bit-blast sat)";
   return t;

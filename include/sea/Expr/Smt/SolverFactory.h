@@ -141,11 +141,12 @@ struct SolverConfig {
   /// drop-def as the rewrite's final phase (definitions x = t whose atom
   /// has no other use removed; a model gets their atoms by evaluating them)
   bool arenaDropDefs = false;
-  /// the solve's tactic: aig, bitblast, default or a z3 tactic expression
+  /// the solve's tactic: postblast, aig, bitblast, default or a z3 tactic
+  /// expression
   /// (qfbvTactic). A query outside the Boolean / bit-vector layer is an
   /// error (<prefix>arena-unsupported; the check answers ERROR), never
   /// solved another way
-  std::string arenaTactic = "aig";
+  std::string arenaTactic = "postblast";
   /// the certificate log of each rewrite: <prefix>.log, .rules.json,
   /// .in.terms, .out.terms (check k > 1 of the run: <prefix>.<k>.*);
   /// empty: none

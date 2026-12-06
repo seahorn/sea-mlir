@@ -33,7 +33,8 @@ MODES:
   --mode=z3    sea-terms --rewrite=dag --solve=z3 with the minimal tactic
                (--z3-tactic=aig, the default: (then bit-blast aig sat),
                simplify first when the query has a division or remainder;
-               bitblast: (then bit-blast sat); default: z3's own). The sea-terms default
+               bitblast: (then bit-blast sat); postblast: z3's qfbv stage after the
+               bit-blast; default: z3's own). The sea-terms default
                applies to a pure bit-vector input; any other gets z3's own. --check: also the
                log through sea-arena-vcheck; the answer only if it passes.
 OPTIONS: --drop-defs (cert mode: drop-def, default off),

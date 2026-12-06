@@ -5,10 +5,10 @@
 // query sea-vc asserted, replays.
 RUN: rm -rf %t && split-file %s %t
 
-// sat and unsat (abs expanded by --lower), the tactic of sea-qfbv
+// sat and unsat (abs expanded by --lower), the default tactic, postblast
 RUN: sea-vc %t/abs.mlir --lower --solver=arena 2>&1 | FileCheck %s --check-prefix=SAT
 SAT: solver-answer: sat
-SAT: arena.config: effort=full drop-defs=0 tactic=aig
+SAT: arena.config: effort=full drop-defs=0 tactic=postblast
 SAT: arena.checks: 1
 SAT: mismatches=0
 SAT: result: sat
@@ -117,6 +117,13 @@ RUN: not sea-vc %t/abs.mlir --arena-drop-defs 2>&1 | FileCheck %s --check-prefix
 NEED: --arena-effort, --arena-drop-defs and --arena-log need --solver=arena
 RUN: not sea-vc %t/abs.mlir --solver=arena --arena-effort=slow 2>&1 | FileCheck %s --check-prefix=EFFORT
 EFFORT: --arena-effort: full or fast, not 'slow'
+
+// a division: the default tactic (postblast) puts simplify first, so z3's
+// bit-blaster is given no bvsdiv and the check is answered, not unknown
+RUN: sea-vc %t/div.mlir --lower --solver=arena 2>&1 | FileCheck %s --check-prefix=DIV
+DIV: arena.config: {{.*}}tactic=postblast
+DIV-NOT: unknown
+DIV: result: sat
 
 // --check-inb: a part whose query keeps a memory array (a pointer loaded
 // from memory) is refused as above, exit 1
@@ -264,6 +271,19 @@ sea.program @relaxunsat {
   %e2 = sea.icmp eq, %s3, %c9 : i8
   sea.assume %e2
   sea.assert %e1
+  sea.halt
+}
+
+//--- div.mlir
+sea.program @main {
+  %x = sea.nondet "nondet_i8" [0] : i8
+  %y = sea.nondet "nondet_i8" [1] : i8
+  %z = sea.const 0 : i8
+  %ne = sea.icmp ne, %y, %z : i8
+  sea.assume %ne
+  %d = sea.sdiv %x, %y : i8
+  %c = sea.icmp eq, %d, %x : i8
+  sea.assert %c
   sea.halt
 }
 

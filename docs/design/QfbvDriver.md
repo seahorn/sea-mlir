@@ -177,8 +177,8 @@ What the sample shows:
 ## The arena backend
 
 `sea-vc --solver=arena` (also `sea-expr-eval --solver=arena`) puts the
-same rewrite and the same z3 tactic in front of sea-vc's queries, as a
-fourth backend of the solver factory (`Backend::Arena`,
+same rewrite (and, by default, z3's post-blast qfbv stage) in front of
+sea-vc's queries, as a fourth backend of the solver factory (`Backend::Arena`,
 `include/sea/Expr/Smt/ArenaSolver.hh`). It is an experiment backend:
 every choice below is a switch, so the rewrite can be measured against
 plain z3 on the same query.
@@ -187,8 +187,20 @@ A check takes the assertions of the solver (all frames, plus the
 assumptions of a `check-sat-assuming`), rewrites their conjunction with
 the pipeline of `sea-terms --rewrite=dag` (its defaults: solve-eqs and
 the linear-equations phase, the dag rules), and gives the output to a
-fresh z3 solver under the tactic of the table above: `aig` by default,
-`--z3-tactic=bitblast|default|<tactic>` replaces it. `--arena-effort=fast`
+fresh z3 solver under the tactic `postblast` by default: z3's qfbv
+tactic without its preamble (the word-level steps before the bit-blast,
+which the arena replaces), that is, its stage from the bit-blast on,
+`(using-params (then bit-blast (using-params (then simplify solve-eqs)
+:local_ctx true :flat false :flat_and_or false) aig sat) :elim_and true
+:push_ite_bv true :blast_distinct true)`, with `sat` for z3's parallel
+`psat` (the same unless `parallel.enable`); it omits qfbv's equality-only
+branch (bv1-blast, smt) and its `aig.max_memory` guard, so
+`--z3-aig-max-memory` does not gate these steps. With a division or remainder in the query, `simplify` goes first
+(z3's bit-blaster refuses `bvsdiv` and the like otherwise).
+`--z3-tactic=aig|bitblast|default|<tactic>` replaces it (`aig` and
+`bitblast` as in the table above; `default` is z3's own, preamble
+included). The name `postblast` is also taken by `sea-terms --z3-tactic`;
+`sea-qfbv`'s default stays `aig`. `--arena-effort=fast`
 is `--rewrite-effort=fast`.
 
 | case | what the backend does |

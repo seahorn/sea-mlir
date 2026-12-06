@@ -196,10 +196,10 @@ std::unique_ptr<Solver> makeSolver(expr::ExprFactory &efac, Backend backend,
     return z;
   }
   case Backend::Arena: {
-    // the solve's z3 tactic, checked here as for z3 (aig / bitblast are
-    // made per query: qfbvTactic)
+    // the solve's z3 tactic, checked here as for z3 (postblast / aig /
+    // bitblast are made per query: qfbvTactic)
     const std::string &t = config.arenaTactic;
-    if (t != "aig" && t != "bitblast" && t != "default") {
+    if (t != "postblast" && t != "aig" && t != "bitblast" && t != "default") {
       std::string terr;
       if (!z3CheckTactic(t, terr)) {
         sea::diag::error(config.kindPrefix + "z3-tactic",

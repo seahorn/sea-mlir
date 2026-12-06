@@ -439,7 +439,9 @@ static cl::opt<std::string> z3Tactic(
              "any other input, with an Int / Real term or an uninterpreted "
              "function or sort, gets z3's own default tactic, as stated in "
              "solve.z3-tactic), bitblast ((then bit-blast sat), likewise), "
-             "default (z3's own: the qfbv tactic for a QF_BV query) or a z3 "
+             "postblast (z3's qfbv stage after the bit-blast: solve-eqs, aig, "
+             "sat; simplify first likewise), default (z3's own: the qfbv "
+             "tactic for a QF_BV query) or a z3 "
              "tactic expression"),
     cl::init("aig"));
 
@@ -611,8 +613,9 @@ OUTPUT FILES: --out-terms=<f> (a fresh import: ids 0.. in post order, so a
   the key: value lines below go to stderr, so stdout is the file alone
   (sea-terms q.terms --out-smt2=- | z3 -in); one file at most on -.
 SOLVE: --solve=z3|yices|bitwuzla on the (rewritten) roots. z3:
-  --z3-tactic=aig|bitblast|default|<tactic> (aig): aig is
-  (then bit-blast aig sat), bitblast (then bit-blast sat), each with simplify
+  --z3-tactic=aig|bitblast|postblast|default|<tactic> (aig): aig is
+  (then bit-blast aig sat), bitblast (then bit-blast sat), postblast z3's
+  qfbv stage after the bit-blast (solve-eqs, aig, sat), each with simplify
   first when the query has a bvudiv / bvsdiv / bvurem / bvsrem / bvsmod
   (z3's bit-blaster takes them only as its rewriter expands them); no
   word-level preprocessing, the arena did it; default: z3's own (qfbv
