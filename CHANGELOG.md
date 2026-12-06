@@ -11,6 +11,9 @@
 - Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
 
 ### Changes
+- sea-vc stops with exit status 1 when the solver answers ERROR (verdict,
+  `--ack-relax` rounds, `--reach`), for every backend; it was `unknown`
+  before.
 - `sea-terms --rewrite=dag` runs solve-eqs by default
   (docs/design/SolveEqs.md): root equations are oriented and eliminated
   with certified batch `subst` steps, so the rewritten query changes;

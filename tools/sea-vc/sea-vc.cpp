@@ -11177,6 +11177,12 @@ int main(int argc, char **argv) {
             sea::Stopwatch w;
             rd.result = last->check();
             rd.seconds = w.seconds();
+            // an error the backend reported (diag::error): the run stops
+            if (rd.result == sea::solver::SolverResult::ERROR) {
+              addFailed = true;
+              rd.result = sea::solver::SolverResult::UNKNOWN;
+              return rd;
+            }
             if (solveTimeout &&
                 rd.result == sea::solver::SolverResult::UNKNOWN &&
                 solveClock.seconds() >= roundEnd - 0.05)
@@ -11307,6 +11313,10 @@ int main(int argc, char **argv) {
     } else {
       res = solver->check();
     }
+    // an error the backend reported (diag::error): no verdict, the run
+    // stops
+    if (res == sea::solver::SolverResult::ERROR)
+      return 1;
     // read once: the log, solve-time and the split line show one value
     const double solveSec = solveClock.seconds();
     SEA_LOG(logSolve, sea::log::Flow)
