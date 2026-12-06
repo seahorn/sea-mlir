@@ -1785,10 +1785,10 @@ elaborated log):
   classes. The witness, when present, must name b's terms at those
   positions of a.
 - `lin`: linear forms mod 2^w through bvadd, bvsub, bvneg, bvnot (read as
-  -x - 1, two's complement) and bvmul by a numeral. For an equation, b true, false (a nonzero constant, or refuted
-  by low zero bits: every term of l - r has z low zero bits by a structural
-  lower bound, and its constant does not), or an equation with the form of
-  l - r up to sign.
+  -x - 1, two's complement) and bvmul by a numeral. For an equation, b
+  true, false (a nonzero constant, or refuted by low zero bits: every term
+  of l - r has z low zero bits by a structural lower bound, and its
+  constant does not), or an equation with the form of l - r up to sign.
 - `slice`: segment lists (constant bits and slices of terms by class)
   through concat, extract and the extensions. Boolean sides are
   equations against a constant, read as sets of bit literals ("Equations
@@ -3649,8 +3649,11 @@ The instructions added to the P3 set (appended to it; machine version 2):
 non-numeral argument; any other node is a variable x_k (by node identity in
 the arena, by class in the checker). It is a fixed unfolding; the checker
 replays it as the arena computes it (`lin_diff(..., nots=False)`). The `lin`
-class reads `bvnot` too (as -x - 1), so it decides every difference the
-builtin computes, and more. The only property the rules rely on is its contract,
+class reads more operators than the builtin (`bvnot`, as -x - 1). A
+difference that cancels two different nodes of one congruence class only
+as leaves (such as `bvnot x` and a node proved equal to it) may not be
+decided by the class once it opens the `bvnot`; such a step falls to the
+SAT fallback in Lean and is rejected by the Python class. The only property the rules rely on is its contract,
 a - b = c (mod 2^t); the obligations take that contract as the hypothesis.
 
 A `fact` instruction is advice of another kind. In search it asks
