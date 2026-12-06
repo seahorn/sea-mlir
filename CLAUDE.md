@@ -100,7 +100,9 @@ rules in docs/agents/rules.md, "IR handles").
   memory's cell type; in the lowering right after sea-widen-memory, which
   packs a widened memory's fill bytes into words; `keep-bytes` (sea-vc
   --seam) keeps the fills of byte memories, SeaM's `mfill` term; otherwise
-  the VC refuses a fill: `vc.mem-fill`; docs/design/MemFill.md),
+  the VC refuses a fill: `vc.mem-fill`; an expansion of more than 2^16
+  cells is error `vc.mem-fill-large`, above 1024 a warning
+  `vc.mem-fill-expanded-large`, as box.set; docs/design/MemFill.md),
   `sea-expand-box-set` (`sea.box.set`, cell p + stride*t := f(t) for
   t < min(n, 2^(w-a)), a pure integer body -> one store per cell, the
   body cloned at each t, for a constant count of at most 2^16 cells
@@ -322,12 +324,17 @@ rules in docs/agents/rules.md, "IR handles").
   (`!sea.mem<I, iC[, aligned|unaligned]>`): exact (default) = one cell per
   index unit (pointer-indexed: i8; address-indexed: the unit); aligned =
   k-byte words at offsets 0 mod k; unaligned = k-byte words anywhere, sound
-  only if accesses match; keyed = a cell of any width at every byte
-  address, independent cells (more storage than the bytes: metadata
-  memories, the fat-pointer companions). Offsets and lengths are in index units (bytes);
-  memset's value is one unit (i8), repeated per word. The interpreter
-  runs all three and checks alignment / matching accesses; the VC and
-  sea-expand-memset refuse word layouts for now (`vc.mem-layout`). `align` on load / store / memset / memmove
+  only if accesses match (sea-run: an overlapping access is an error in any
+  order; sea-vc: independent cells, `vc.unaligned-layout`); keyed = a cell
+  of any width at every byte address, independent cells (more storage than
+  the bytes: metadata memories, the fat-pointer companions). Offsets and
+  lengths are in index units (bytes); memset's value is one unit (i8),
+  repeated per word. The interpreter runs all three and checks alignment /
+  matching accesses; the VC keys a word cell by its first byte and expands
+  a constant-length range op in whole cells (`vc.mem-op-partial-word`
+  otherwise); sea-expand-memset refuses a symbolic-length memset /
+  memmove on a word layout (`memset.word-layout`). `align` on load /
+  store / memset / memmove
   (`src_align`) is LLVM's promise in bytes: no value depends on it, the
   interpreter warns `interp.align-promise` when it is broken (also when the
   object is less aligned), passes may drop it.

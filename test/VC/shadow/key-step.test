@@ -7,6 +7,8 @@
 // RUN: split-file %s %t
 // sea-split-wide-access: a two-cell store at an unbounded offset.
 // RUN: not sea-vc %t/hand.mlir --lower 2>&1 | FileCheck %s
+// the same under width terms: a key-indexed memory is not in their domain.
+// RUN: not sea-vc %t/hand.mlir --lower --seam --seam-wide 2>&1 | FileCheck %s
 // sea-expand-memset: a symbolic length from an unbounded offset.
 // RUN: not sea-vc %t/handset.mlir --lower 2>&1 | FileCheck %s
 // sea-split-wide-access: cells of 64 units on a 3-bit key, a step of 64

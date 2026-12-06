@@ -269,6 +269,14 @@ most wide accesses first.
   (cache reuse, adjacent-object writer-width mutant, full circle, two-piece
   overlap).
 
+- Restriction pending a use: wide terms are not used for key-indexed
+  (pair-keyed shadow) memories. `inWideByteDomain` is false for an index of
+  type `!sea.key<w>` (its 2w + 1 key bits made a 2^w + 2 byte access look
+  in the domain, which skipped the `shadow.key-step` refusal of
+  sea-split-wide-access: a false unsat). Such an access splits into bytes,
+  and at the VC entry an unsplit one is refused (`vc.wide-access`). Test:
+  test/VC/seam/wide-key-domain.test.
+
 ## Proposal: aligned word-level read-over-write and A-ALIGN
 
 Measured (vcc 228, --widen-memory=8 --seam --seam-wide): width

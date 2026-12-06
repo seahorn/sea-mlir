@@ -188,10 +188,11 @@ std::unique_ptr<mlir::Pass> createExpandMemSetPass();
 std::unique_ptr<mlir::Pass> createExpandMemFillPass();
 std::unique_ptr<mlir::Pass> createExpandMemFillPass(bool keepBytes);
 /// The VC's expansion of a memory operation into stores: refused above
-/// kVCMaxExpandedCells cells (vc.mem-op-too-long, vc.box-set-large), a
-/// warning above kVCWarnExpandedCells (vc.mem-op-expanded-large,
-/// vc.box-set-expanded-large). Shared by memset/memhavoc (OpSem) and
-/// sea-expand-box-set.
+/// kVCMaxExpandedCells cells (vc.mem-op-too-long, vc.box-set-large,
+/// vc.mem-fill-large), a warning above kVCWarnExpandedCells
+/// (vc.mem-op-expanded-large, vc.box-set-expanded-large,
+/// vc.mem-fill-expanded-large). Shared by memset/memhavoc (OpSem),
+/// sea-expand-box-set and sea-expand-mem-fill.
 inline constexpr uint64_t kVCMaxExpandedCells = uint64_t(1) << 16;
 inline constexpr uint64_t kVCWarnExpandedCells = 1024;
 /// sea-expand-box-set: each sea.box.set of a constant count -> one store

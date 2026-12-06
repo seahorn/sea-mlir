@@ -1302,6 +1302,16 @@ def Sea_ShadowKeyOp : Sea_Op<"shadow.key", [Pure]> {
     address: it is never dereferenced or turned into a pointer, so it is no
     provenance escape in opaque pointer mode.
 
+    Preconditions, which sea-lower-shadow's keys meet: `base` is the start
+    of its object, and a step through the cells of a key (a multi-cell
+    access or a range from it) stays in the w + 1 offset bits. `sea-run`
+    refuses a program that breaks one (an error, not a run): an abstract
+    (`!sea.ptr`) base with a nonzero offset (an `!sea.addr` base is not
+    checked), and a step that carries out of the offset bits. The VC checks
+    neither: it computes concat(address of `base`, `offset`) for any base
+    and steps the key in 2w + 1 bits, so a carry lands in the base bits
+    (docs/design/ShadowMemories.md, 3.1).
+
     ```mlir
     %k = sea.shadow.key %b, %o : !sea.ptr<64>, i65 -> !sea.key<64>
     ```

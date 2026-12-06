@@ -139,7 +139,7 @@ need no key add op). That step equals the key's own meaning (the whole
 2w + 1 bits plus the step) only while offset + step stays below
 2^(w+1), so `offsetIndex` proves it from the offset's bound (zero
 extensions, constants, sums, selects) and refuses otherwise
-(`shadow.key-step`, the pass fails): every sea-lower-shadow key passes; a
+(`shadow.key-step`, the pass fails): every sea-lower-shadow key passes, for accesses of at most 2^w + 1 cells; a
 hand-written key with an unbounded offset does not (test/VC/shadow/
 key-step.mlir). A shadow memory of the pair form is
 `!sea.mem<!sea.key<w>, iC, layout>`. Why not `sea.addr.from_int` of a
@@ -151,6 +151,36 @@ converted back, so it is no provenance escape in opaque mode (the VC
 reads the base through ADDR, an observation; test: pair-keys.mlir,
 `vc.ptr-mode: opaque`). No folder: a key is no integer constant.
 check-semantics.py checks the placed form at widths 1..64.
+
+Preconditions of a key. sea-lower-shadow's keys meet both; a hand-written
+program may break them.
+
+- The base is the start of its object (`sea.ptr.base`). The abstract key
+  (object, offset) has no room for the base's own offset, and the placed
+  key concat(address of base, offset) differs from it: with base p + 4,
+  the abstract key would equal the key of (p, offset), the placed one
+  would not. `sea-run` refuses an abstract (`!sea.ptr`) base with a
+  nonzero offset (status error); an `!sea.addr` base (a placed program)
+  is not checked: an address carries no object start. There is no static
+  check: after sea-lower-fat-pointers and canonicalize a valid base can
+  be `sea.ptr.add` of a nonzero constant (p + 4 - 4). The VC checks
+  nothing: it computes concat(address of base, offset) for any
+  base, and SeaM reads that term like any other key (a program with
+  `assume n = 4` and keys at p + n and p: unsat, where the abstract
+  interpreter without the refusal failed the assert).
+- A step through the cells of a key, key + j for a multi-cell access or
+  a range (memset, memmove, memhavoc, mem.fill, box ops), stays below
+  2^(w+1) in the offset. `offsetIndex` refuses a step it cannot bound
+  (`shadow.key-step`, above). `sea-run` refuses one that carries at run
+  time, on abstract and placed keys and on pointer indexes alike (status
+  error, `shadow key step: ... carries out of the key's w + 1 offset
+  bits`, or `... of the pointer's w + 1 offset bits`). The VC steps
+  keys in 2w + 1 bits and does not check: a carry gives
+  concat(base + 1, ...), which is in no object under the default
+  placement and is the key of an object of base + 1 under a compact one
+  (`--place-slots=none` after a size-0 object). That is a precondition
+  of the program, not a VC check: a sat that rests on it does not replay
+  (`vc.replay-impossible`), an unsat may rest on it.
 
 ### 3.2 `sea-lower-shadow` (new pass)
 
@@ -317,7 +347,7 @@ kind.
 | `summarize.shadow-state` | sea-summarize-loops on a loop whose state (or a post exit's values) holds a shadow memory: the loop is not summarized | its fresh value would be a `sea.mem.nondet`, a data memory | 1 |
 | `shadow.tracked` | a `tracked` update of a shadow memory, `is_modified` / `reset_modified` of one | tracking of metadata is not defined; harmless today (the interpreter and sea-lower-tracking treat it as data tracking), refused when a use is not seen | 2 |
 | `shadow.key-from-int` | a key of a pointer-indexed shadow memory that may come from `sea.ptr.from_int` of a non-zero value | a diagnostic, not a soundness guard: the abstract interpreter already stops on such a pointer. The message points to address-indexed shadow memories for integer keys | 2 |
-| `shadow.layout` | a shadow memory of `aligned` or `unaligned` layout | not needed yet; the VC refuses word layouts anyway | 2 |
+| `shadow.layout` | a shadow memory of `aligned` or `unaligned` layout | not needed yet | 2 |
 
 Passes that change for the contract (stage 1, done): `sea-check-inb` puts
 no check before a shadow access (a memmove per side);
@@ -342,8 +372,8 @@ premise, its counts and its checks are removed (the `check-inb` manifest
 keeps `shadow_room`, always 0, since fields are only added).
 
 Stage 2 refusals, in sea-lower-shadow: `shadow.key-from-int`,
-`shadow.tracked`. Not implemented: `shadow.layout` (the VC refuses word
-layouts anyway, `vc.mem-layout`). sea-place-static refuses a
+`shadow.tracked`. Not implemented: `shadow.layout` (no use needs it
+yet). sea-place-static refuses a
 pointer-indexed shadow memory that sea-lower-shadow (or
 sea-lower-tracking) did not mark of the per-object form
 (`place.shadow-unlowered`): a hand pipeline that skips the pass cannot

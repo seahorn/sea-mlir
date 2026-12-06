@@ -3047,7 +3047,10 @@ TYPICAL:
                                  #   fills into cell stores (with --seam:
                                  #   only those of word / keyed memories;
                                  #   without --lower and --seam a fill is
-                                 #   refused: vc.mem-fill; prints
+                                 #   refused: vc.mem-fill; an expansion
+                                 #   of more than 2^16 cells is error
+                                 #   vc.mem-fill-large, above 1024 a
+                                 #   warning; prints
                                  #   vc.expand-mem-fill: expanded= cells=
                                  #   kept= expanded-word-layout=
                                  #   expanded-keyed= expanded-other=); expand

@@ -2759,6 +2759,16 @@ the passes that step through cells (offset + k). The key is not an
 address: it is never dereferenced or turned into a pointer, so it is no
 provenance escape in opaque pointer mode.
 
+Preconditions, which sea-lower-shadow's keys meet: `base` is the start
+of its object, and a step through the cells of a key (a multi-cell
+access or a range from it) stays in the w + 1 offset bits. `sea-run`
+refuses a program that breaks one (an error, not a run): an abstract
+(`!sea.ptr`) base with a nonzero offset (an `!sea.addr` base is not
+checked), and a step that carries out of the offset bits. The VC checks
+neither: it computes concat(address of `base`, `offset`) for any base
+and steps the key in 2w + 1 bits, so a carry lands in the base bits
+(docs/design/ShadowMemories.md, 3.1).
+
 ```mlir
 %k = sea.shadow.key %b, %o : !sea.ptr<64>, i65 -> !sea.key<64>
 ```
@@ -3707,7 +3717,15 @@ always in index units (bytes, for byte-addressed indices).
 - aligned: k-byte cells (k > 1, `cell` = 8k bits) at byte offsets that
   are multiples of k; accesses and range-op lengths are whole cells.
 - unaligned: k-byte cells at any byte offset (ignore-alignment); sound
-  only if every access to a cell matches the one that stored it.
+  only if every access to a cell matches the one that stored it. An
+  access whose cell overlaps a cell that starts elsewhere is an error
+  in `sea-run`, in any order: every cell an access touched counts (a
+  read of an input, a store, a read of the `sea.mem.const` fill, each
+  cell of a memhavoc, whose edge cells must not run past its range).
+  `sea-vc` encodes the cells as independent array cells keyed by their
+  start (warning `vc.unaligned-layout`): it does not see an overlap,
+  and a counterexample through one does not replay in `sea-run`
+  (`vc.replay-impossible`, result unknown).
 - keyed: a cell of any width at every index unit, keyed by its address.
   Cells are independent: a cell does not cover the bytes after its
   address, so a store at a + 1 leaves the cell at a as it was. An

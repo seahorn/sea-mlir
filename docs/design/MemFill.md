@@ -41,14 +41,17 @@ memset, which repeats one value.
   next version, with `inplace` and `tracked`. A tracked fill marks the
   object of `%p` as modified (it always writes at least one cell).
 
-The interpreter writes the cells in place, after the range check of the
-whole fill (an out-of-bounds fill is a memory-safety error); the A-INB
-job (`sea-check-inb`) checks its range once, and `sea-check-ptr-index`
-treats it as an access of its address.
-Under deferred memory errors an out-of-object fill writes nothing, while
-its store expansion writes the in-object cells. Memset and its expansion
-differ the same way; this only matters for runs that are already
-inconclusive.
+The interpreter writes the cells in place, one at a time, in order. Each
+cell is checked as it is written (null, freed, bounds), and the first
+failing cell stops the run with a memory-safety error; the cells before
+it are already written, which no one sees after the stop. A fill of more
+than 2^20 cells (the interpreter's limit for range ops) is refused
+first. The A-INB job (`sea-check-inb`) checks its range once, and
+`sea-check-ptr-index` treats it as an access of its address.
+Under deferred memory errors the whole range is checked first, and an
+out-of-object fill writes nothing, while its store expansion writes the
+in-object cells. Memset and its expansion differ the same way; this only
+matters for runs that are already inconclusive.
 
 ## The VC: stores of the memory's cells
 
@@ -69,6 +72,14 @@ with a fill: `vc.expand-mem-fill: expanded=<fills> cells=<stores>
 kept=<fills> expanded-word-layout= expanded-keyed= expanded-other=` (the
 last three: fills expanded under `keep-bytes`, by why they are not
 terms).
+
+The expansion is bounded as memset's and box.set's: a fill of more than
+2^16 cells (`kVCMaxExpandedCells`, after sea-widen-memory, so counted in
+the memory's cells) is error `vc.mem-fill-large`, which names `--seam`;
+above 1024 cells (`kVCWarnExpandedCells`) the expansion warns
+`vc.mem-fill-expanded-large`. A byte-memory fill kept under `--seam` is
+one term, has no bound and no warning; the fills the pass expands under
+`--seam` (word, keyed) are bounded as above.
 
 The expansion is exact: the stores write the cells the fill writes, with
 its values, and nothing else. It does not rest on any assumption.

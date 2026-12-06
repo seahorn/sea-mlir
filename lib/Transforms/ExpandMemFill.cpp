@@ -48,6 +48,7 @@
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Builders.h"
@@ -92,6 +93,7 @@ void ExpandMemFillPass::runOnOperation() {
   struct Counts {
     uint64_t expanded = 0, cells = 0, kept = 0, words = 0, keyed = 0, other = 0;
   } n;
+  bool refused = false;
   for (MemFillOp op : fills) {
     MemType ty = op.getMem().getType();
     if (keepBytes) {
@@ -101,6 +103,28 @@ void ExpandMemFillPass::runOnOperation() {
       }
       ++(ty.isWordLayout() ? n.words : ty.isKeyed() ? n.keyed : n.other);
     }
+    // the expansion is one store per cell: bounded as memset's and
+    // box.set's (kVCMaxExpandedCells); a fill kept as a term has no bound
+    const uint64_t cells = op.getData().getNumElements();
+    if (cells > kVCMaxExpandedCells) {
+      diag::error("vc.mem-fill-large",
+                  "sea.mem.fill of " + std::to_string(cells) +
+                      " cells: above the expansion limit of " +
+                      std::to_string(kVCMaxExpandedCells) +
+                      (keepBytes ? " (a fill of a word-layout or keyed "
+                                   "memory is expanded even with --seam)"
+                                 : " (--seam keeps the fills of byte "
+                                   "memories as one term)"),
+                  op.getLoc());
+      refused = true;
+      continue;
+    }
+    if (cells > kVCWarnExpandedCells)
+      diag::warn("vc.mem-fill-expanded-large",
+                 "sea.mem.fill of " + std::to_string(cells) +
+                     " cells expanded into " + std::to_string(cells) +
+                     " stores",
+                 op.getLoc());
     ++n.expanded;
     n.cells += uint64_t(op.getData().getNumElements());
     OpBuilder b(op);
@@ -139,6 +163,8 @@ void ExpandMemFillPass::runOnOperation() {
                                     stat("expanded-keyed", n.keyed),
                                     stat("expanded-other", n.other)};
   program->setAttr(kExpandMemFillStatsAttr, DictionaryAttr::get(ctx, stats));
+  if (refused)
+    return signalPassFailure(); // vc.mem-fill-large; the fill stays
   bool keep = keepBytes;
   WalkResult left = program.walk([&](MemFillOp op) {
     if (keep && op.getMem().getType().isByteCells())

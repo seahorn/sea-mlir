@@ -152,7 +152,56 @@
   now says what to do. The `check-inb` manifest's `discharge` object has
   `shadow_room` (always 0).
 
+- `sea-expand-mem-fill` is bounded as memset and box.set: a fill of more
+  than 2^16 cells is error `vc.mem-fill-large` (`--seam` keeps the fills
+  of byte memories as one term), above 1024 cells a warning
+  `vc.mem-fill-expanded-large`. Programs with a fill above 2^16 expanded
+  cells used to verify without `--seam` and are now refused.
+
 ### Interpreter (`sea-run`)
+- The interpreter's limit errors (cell limits of memset / memmove /
+  memhavoc, `sea.mem.fill` and `sea.box.set`, box.set's offsets beyond
+  2^63, `--max-poison-sets`) and the `sea.shadow.key` refusals of an
+  abstract base set the error kind `limit` themselves instead
+  of through the default of an error without a kind. No output changes.
+- Print ops (`sea.print`, `sea.print.mem`, scopes) no longer count as
+  steps: a program with prints reaches `--max-steps` where its print-free
+  twin does, with or without `--print=off`, and `steps:` counts the
+  other ops only.
+- A `sea.shadow.key` of an abstract base in a `sea.box.all` body is the
+  key outside a body, (object << (w + 1)) | offset, with the same
+  refusals (a base off its object's start, an object id that does not fit
+  the base bits). Before, the body dropped the base's object: the keys
+  were plain offsets, cells no access outside the box writes (a
+  `box.all` over shadow cells that fails halted), and neither refusal
+  applied. The other pointer ops of a body
+  (`sea.ptr.*`, pointer selects, structs, loads) already ran as outside;
+  a `sea.box.set` body admits integer ops only.
+- `sea.mem.fill` stops at the interpreter's cell limit (2^20, as memset):
+  a larger fill is refused with the limit error instead of running for
+  hours.
+- The overlap check of the `unaligned` word layout no longer depends on
+  the order of accesses: every cell an access touched counts, also a read
+  of the `sea.mem.const` fill and each cell of a memhavoc (before, only
+  stored and input cells: a fill read then an overlapping store ran, the
+  reverse order stopped; two overlapping fill reads gave one byte two
+  values). A memhavoc cell that runs past the range's edge (a havoc of
+  [0, 8) and a cell at 6) is the same overlap error (before, the cell at 6
+  was havocked whole, bytes 8..9 included). sea-vc keys unaligned cells by
+  their start, independent (warning `vc.unaligned-layout`, now also for a
+  `sea.mem.const` root: before it was given for a `sea.mem.nondet` root
+  only), so a counterexample through an overlap ends
+  `vc.replay-impossible`, result unknown.
+- `sea-run` refuses the two preconditions of `sea.shadow.key`
+  (docs/design/ShadowMemories.md, 3.1) instead of running past them: a
+  base that is not the start of its object (before, the abstract key
+  ignored the base's offset, so key(p + 4, o) was key(p, o), unlike the
+  placed key), and a step through a key's cells that carries out of its
+  w + 1 offset bits (before, the carry reached the next object's keys; a
+  pointer-indexed shadow memory wrapped to offset 0 of the same object).
+  The base check applies to abstract (`!sea.ptr`) bases; an `!sea.addr`
+  base is not checked. sea-lower-shadow's keys meet both; the VC checks
+  neither.
 - Shadow-memory accesses are no longer bounds-, null- or
   liveness-checked: a key outside its object is a key (counted:
   `interp.shadow-outside: <n>` after `steps:` when n > 0), offsets of a
@@ -190,6 +239,11 @@
   67.2 % after (`ult k 16`: 67.0 %).
 
 ### Fixes
+- `sea-vc --seam --seam-wide`: every wide access to a key-indexed
+  (pair-keyed shadow) memory now splits into bytes, so the `shadow.key-step`
+  refusal applies; before, all stayed whole as width terms. An access of at
+  least 2^w + 2 bytes (w <= 20) gave a false unsat. Wide terms are not used
+  for key-indexed memories (docs/design/SeaM-mixed-width.md).
 - `sea-vc --seam --ptr-companion`: the pointer companion steps through a
   `sea.mem.fill` kept as mfill as through a memset (it restarted fresh, so a
   pointer stored before the fill was not discharged).

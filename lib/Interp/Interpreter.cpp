@@ -560,6 +560,11 @@ struct Buffer {
   uint64_t seq = 0;
   llvm::DenseMap<APInt, Cell> cells;
   SmallVector<Layer> layers;
+  /// unaligned layout: the start of every cell an access touched (a read,
+  /// a write, a cell of a memhavoc), whatever gave its value (a written or
+  /// cached cell, the fill of sea.mem.const, a havoc layer): the overlap
+  /// check sees them all, so it does not depend on the order of accesses
+  llvm::DenseSet<APInt> starts;
   /// Objects written by `tracked` updates (modification tracking).
   llvm::DenseSet<unsigned> modified;
 };
@@ -899,8 +904,9 @@ private:
   /// The key of cell `k` from `idx` in a shadow memory: an abstract
   /// pointer's (object, offset) as key() makes it, without its checks (null,
   /// freed and out-of-object keys are keys; counted once per access in
-  /// RunResult::shadowOutside); offsets do not wrap (off + k in w + 1
-  /// bits), as the VC's pair keys (docs/design/ShadowMemories.md).
+  /// RunResult::shadowOutside); off + k is computed in w + 1 bits, as
+  /// the VC's pair keys (docs/design/ShadowMemories.md), and a carry out
+  /// of them is refused (a Limit error).
   FailureOr<APInt> shadowKey(Value idx, uint64_t k, std::string &error);
   /// The op whose shadow access was counted outside its object in this
   /// execution of it (reset per executed memory op).
@@ -990,6 +996,12 @@ private:
   LogicalResult execMem(Operation &op, std::string &error);
   /// Executes an op of the abstract level (allocation, pointers).
   LogicalResult execPtr(Operation &op, std::string &error);
+  /// Executes a sea.shadow.key of an abstract (`!sea.ptr`) base: the key
+  /// (object, offset), as the abstract shadow cells are keyed (shadowKey).
+  /// Refuses a base that is not the start of its object and an object id
+  /// that does not fit the key's base bits. The program's ops and box
+  /// bodies alike (a placed base is evalPureOp's).
+  LogicalResult execShadowKey(ShadowKeyOp sk, std::string &error);
 
   /// Binds `dest`'s arguments to `operands` (a parallel copy).
   LogicalResult jump(Block *dest, ValueRange operands, std::string &error) {
@@ -1181,12 +1193,42 @@ private:
 
 FailureOr<APInt> Interpreter::shadowKey(Value idx, uint64_t k,
                                         std::string &error) {
+  if (auto kt = dyn_cast<KeyType>(idx.getType())) {
+    // a pair key (sea.shadow.key): the step stays in the w + 1 offset bits.
+    // A carry into the base bits is refused, not run: it would be (object +
+    // 1, ...) here and concat(base + 1, ...) after placement, cells of no
+    // object or of another one (docs/design/ShadowMemories.md, 3.1)
+    const APInt &key = env.lookup(idx);
+    unsigned w = kt.getWidth();
+    unsigned m = std::max(w + 2, 66u);
+    APInt end = key.trunc(w + 1).zext(m) + APInt(m, k);
+    if (end.getActiveBits() > w + 1) {
+      errKind = RunErrorKind::Limit;
+      error = "shadow key step: offset " +
+              llvm::toString(key.trunc(w + 1), 10, false) + " + " +
+              std::to_string(k) + " carries out of the key's " +
+              std::to_string(w + 1) + " offset bits into its base";
+      return failure();
+    }
+    return key + APInt(key.getBitWidth(), k);
+  }
   if (!isa<PtrType>(idx.getType()))
     return env.lookup(idx) + k;
   Ptr p = ptrs.lookup(idx);
   unsigned w = p.off.getBitWidth();
-  // offsets do not wrap: off + k in w + 1 bits (k < 2^w: a range or the
-  // cells of one access), as the VC's pair key's spare bit holds it
+  // A carry out of the w + 1 bits is refused, as for a key's step above: it
+  // would wrap to (object, 0 ...) and alias the object's first cells.
+  unsigned wide = std::max(w + 2, 66u);
+  APInt end = p.off.zext(wide) + APInt(wide, k);
+  if (end.getActiveBits() > w + 1) {
+    errKind = RunErrorKind::Limit;
+    error = "shadow key step: offset " + llvm::toString(p.off, 10, false) +
+            " + " + std::to_string(k) + " carries out of the pointer's " +
+            std::to_string(w + 1) + " offset bits";
+    return failure();
+  }
+  // off + k in w + 1 bits, as the VC's pair key's spare bit holds it (a
+  // carry out of them was refused above)
   APInt off = p.off.zext(w + 1) + APInt(w + 1, k);
   const Object &o = objects[p.obj];
   unsigned m = std::max(w, o.size.getBitWidth());
@@ -1201,6 +1243,8 @@ FailureOr<APInt> Interpreter::shadowKey(Value idx, uint64_t k,
 
 FailureOr<APInt> Interpreter::key(Value idx, uint64_t k, std::string &error,
                                   uint64_t span) {
+  if (isa<KeyType>(idx.getType()))
+    return shadowKey(idx, k, error); // a pair key of a data memory alike
   if (!isa<PtrType>(idx.getType()))
     return env.lookup(idx) + k;
   Ptr p = ptrs.lookup(idx);
@@ -1466,10 +1510,11 @@ FailureOr<APInt> Interpreter::cellKey(Buffer &b, Value idx, uint64_t k,
     return at;
   }
   // unaligned: a cell overlapping this one, starting elsewhere, means two
-  // accesses to these bytes do not match
+  // accesses to these bytes do not match; every cell touched so far counts
+  // (Buffer::starts), so the error does not depend on the order
   for (uint64_t d = 1; d < b.units; ++d)
     for (APInt other : {*at - d, *at + d})
-      if (b.cells.count(other)) {
+      if (b.starts.count(other)) {
         auto [o2, off2] = splitKey(b, other);
         errKind = RunErrorKind::Layout;
         error = "unaligned word layout: the access at " +
@@ -1479,6 +1524,7 @@ FailureOr<APInt> Interpreter::cellKey(Buffer &b, Value idx, uint64_t k,
                 llvm::toString(off2, 10, false) + " (accesses do not match)";
         return failure();
       }
+  b.starts.insert(*at);
   return at;
 }
 
@@ -1494,6 +1540,7 @@ FailureOr<uint64_t> Interpreter::rangeCells(Buffer &b, const APInt &len,
   }
   APInt n = len.udiv(b.units);
   if (n.ugt(options.maxMemOpCells)) {
+    errKind = RunErrorKind::Limit;
     error = (what + " of " + llvm::toString(n, 10, false) +
              " cells exceeds the interpreter limit")
                 .str();
@@ -1856,6 +1903,12 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
   if (auto mf = dyn_cast<MemFillOp>(op)) {
     // cell k at addr + k cells (the verifier: the data's cells are the
     // memory's, and they fit the index space)
+    if (mf.getNumCells() > options.maxMemOpCells) {
+      errKind = RunErrorKind::Limit;
+      error = "fill of " + std::to_string(mf.getNumCells()) +
+              " cells exceeds the interpreter limit";
+      return failure();
+    }
     for (auto [k, cell] : llvm::enumerate(mf.getData().getValues<APInt>())) {
       FailureOr<APInt> at = cellKey(buf, mf.getAddr(), k * buf.units, error);
       if (failed(at))
@@ -1897,15 +1950,20 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
     // An empty range touches no cell (its start may be one past the end).
     if (len.isZero())
       return success();
-    if (failed(rangeCells(buf, len, "memhavoc", error)))
+    FailureOr<uint64_t> n = rangeCells(buf, len, "memhavoc", error);
+    if (failed(n))
       return failure();
-    if (failed(cellKey(buf, mh.getAddr(), 0, error)))
-      return failure();
+    // every cell of the range: an unaligned cell that overlaps the range's
+    // edge is an overlap, not a cell havocked past the range
+    for (uint64_t c = 0, e = buf.layout == MemLayout::unaligned ? *n : 1; c < e;
+         ++c)
+      if (failed(cellKey(buf, mh.getAddr(), c * buf.units, error)))
+        return failure();
     FailureOr<APInt> start = buf.shadow ? shadowKey(mh.getAddr(), 0, error)
                                         : key(mh.getAddr(), 0, error);
     if (failed(start))
       return failure();
-    if (buf.abstract &&
+    if ((buf.abstract || isa<KeyType>(mh.getAddr().getType())) &&
         failed(buf.shadow
                    ? shadowKey(mh.getAddr(), len.getZExtValue() - 1, error)
                    : key(mh.getAddr(), len.getZExtValue() - 1, error)))
@@ -2287,9 +2345,44 @@ Block *Interpreter::exitLoop(LoopExitOp exit, std::string &error) {
   return dest;
 }
 
+LogicalResult Interpreter::execShadowKey(ShadowKeyOp sk, std::string &error) {
+  unsigned w = sk.getResult().getType().getWidth();
+  const Ptr &bp = ptrs.lookup(sk.getBase());
+  unsigned obj = bp.obj;
+  // the base must point to the start of its object (the op's contract;
+  // sea-lower-shadow's base is sea.ptr.base): the abstract key has no room
+  // for the base's offset, and the placed key concat(addr(base), offset)
+  // would differ from it
+  if (!bp.off.isZero()) {
+    errKind = RunErrorKind::Limit;
+    error = "sea.shadow.key: the base is not the start of an object "
+            "(offset " +
+            llvm::toString(bp.off, 10, false) + " in " + objects[obj].name +
+            ")";
+    return failure();
+  }
+  // the object id fills the key's w base bits: more objects than 2^w have
+  // no key (an abstract run of a w-bit program)
+  if (w < 32 && obj >> w) {
+    errKind = RunErrorKind::Limit;
+    error = "sea.shadow.key: object " + std::to_string(obj) +
+            " has no key in " + std::to_string(w) + " base bits";
+    return failure();
+  }
+  APInt k(2 * w + 1, obj);
+  define(sk.getResult(),
+         (k << (w + 1)) | env.lookup(sk.getOffset()).zext(2 * w + 1));
+  return success();
+}
+
 LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
   if (isa<LoadOp, IsModifiedOp>(op))
     return execMem(op, error);
+  // the key of an abstract base names its object, as outside a body (only
+  // a sea.box.all body: a sea.box.set body has integer ops only)
+  if (auto sk = dyn_cast<ShadowKeyOp>(op);
+      sk && isa<PtrType>(sk.getBase().getType()))
+    return execShadowKey(sk, error);
   if (isa<PtrAddOp, PtrIndexOp, PtrDiffOp, PtrCmpOp, PtrNullOp, PtrToIntOp,
           PtrFromIntOp, PtrBaseOp, PtrDereferenceableOp>(op)) {
     if (failed(execPtr(op, error)))
@@ -2428,11 +2521,13 @@ LogicalResult Interpreter::execBoxSet(BoxSetOp op, std::string &error,
     }
   }
   if (!skip && cells > options.maxMemOpCells) {
+    errKind = RunErrorKind::Limit;
     error = "box.set of " + std::to_string(cells) +
             " cells exceeds the interpreter limit";
     return failure();
   }
   if (!skip && cells > 1 && a + llvm::Log2_64_Ceil(cells) > 63) {
+    errKind = RunErrorKind::Limit;
     error = "box.set: offsets beyond 2^63 are not supported by the "
             "interpreter";
     return failure();
@@ -2524,19 +2619,23 @@ RunResult Interpreter::run() {
     Block *next = nullptr;
     bool loopEdge = false;
     for (Operation &op : *block) {
-      if (++result.steps > options.maxSteps)
+      // print ops change nothing: no step (a program with prints reaches
+      // the step limit where its print-free twin does, prints on or off)
+      if (!isPrintOp(&op) && ++result.steps > options.maxSteps)
         return finish(RunStatus::StepLimit, &op);
       if (prevOp) {
         noteOp(*prevOp);
         for (Value r : prevOp->getResults())
           afterValue(r);
-        if (LLVM_UNLIKELY(poisonOverflow))
+        if (LLVM_UNLIKELY(poisonOverflow)) {
+          errKind = RunErrorKind::Limit;
           return finish(RunStatus::Error, prevOp,
                         "more than " +
                             std::to_string(std::min<uint64_t>(
                                 options.maxPoisonSets, UINT16_MAX)) +
                             " distinct sets of broken ptr.index promises "
                             "(--max-poison-sets, RunOptions::maxPoisonSets)");
+        }
       }
       prevOp = &op;
       if (options.onOp)
@@ -2626,22 +2725,11 @@ RunResult Interpreter::run() {
         continue;
       }
 
-      // a shadow key of an abstract base: (object, offset), as the abstract
-      // shadow cells are keyed (shadowKey); a placed base is evalPureOp's
+      // a shadow key of an abstract base; a placed base is evalPureOp's
       if (auto sk = dyn_cast<ShadowKeyOp>(op);
           sk && isa<PtrType>(sk.getBase().getType())) {
-        unsigned w = sk.getResult().getType().getWidth();
-        unsigned obj = ptrs.lookup(sk.getBase()).obj;
-        // the object id fills the key's w base bits: more objects than
-        // 2^w have no key (an abstract run of a w-bit program)
-        if (w < 32 && obj >> w)
-          return finish(RunStatus::Error, &op,
-                        "sea.shadow.key: object " + std::to_string(obj) +
-                            " has no key in " + std::to_string(w) +
-                            " base bits");
-        APInt k(2 * w + 1, obj);
-        define(sk.getResult(),
-               (k << (w + 1)) | env.lookup(sk.getOffset()).zext(2 * w + 1));
+        if (failed(execShadowKey(sk, error)))
+          return finish(RunStatus::Error, &op, error);
         continue;
       }
       if (isa<AllocaOp, MallocOp, GlobalOp, FuncAddrOp, FreeOp, PtrAddOp,

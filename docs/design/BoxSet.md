@@ -79,6 +79,16 @@ the op does not. At w = 64 the clamp is reached only by a huge n; it
 matters at small widths and for a symbolic n in the VC. Idx is compared
 with n in max(w, 64) bits and is the body's i64 index (zero-extended).
 
+At w = 64 sea-run never runs a clamped set. A clamped count writes
+2^(64-a) cells, at least 2 (a stride is at most 2^63), whose last offset
+is 2^64 - 2^a, so the interpreter's limit "offsets beyond 2^63" applies
+whenever the clamp would. Earlier checks may stop the run first: the
+range check of a data memory (its object must hold an extent of nearly
+2^64 bytes) and the 2^20-cell limit (2^(64-a) > 2^20 for a < 44). The
+limit stays. The clamp shows in sea-run at index widths below 64
+(test/Interp/mem/box-set.mlir, program `clamp`: stride 4 at a 4-bit
+index).
+
 `utils/derive-box-set.py` derives with z3, over symbolic p, j, n, the
 memory and an uninterpreted body, for every width w and every a <= w:
 
