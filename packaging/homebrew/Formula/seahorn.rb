@@ -10,9 +10,9 @@ class Seahorn < Formula
   desc "Verification framework for LLVM 18 programs, without Clam"
   homepage "https://github.com/seahorn/seahorn"
   # SEAHORN_REVISION; version 18.0.0-dev.<commit date> until SeaHorn releases
-  url "https://github.com/seahorn/seahorn/archive/1f575106dc2dae7c71bdaff7348926efaf5dac76.tar.gz"
-  version "18.0.0-dev.20261125"
-  sha256 "40fb207e0716248dc38b22985a34fb9c4d4e334ef4ae9d258cfcde36ca48b3f5"
+  url "https://github.com/seahorn/seahorn/archive/84714fbbce942d8e9b8aa68599cd2f46996174a6.tar.gz"
+  version "18.0.0-dev.20261130"
+  sha256 "718a60e857fcc283fc75772fa242d09cda1080efd89f41caf6fcb9d507ef579b"
   license all_of: [
     { "Apache-2.0" => { with: "LLVM-exception" } },
     "BSD-2-Clause",
@@ -37,8 +37,8 @@ class Seahorn < Formula
 
   # SEADSA_REVISION
   resource "sea-dsa" do
-    url "https://github.com/seahorn/sea-dsa/archive/1e33f160e8c0b3f395176af019efd7f67f82a79b.tar.gz"
-    sha256 "11b69fed7a46f7aa4fa19754ae7adeb29c25d2cbfb067227a9191f14170e89a4"
+    url "https://github.com/seahorn/sea-dsa/archive/7ac3bc81dc6db961f57b79fb21645877e366c696.tar.gz"
+    sha256 "2d73c8d6fa8c7a1038540bfac38f87592f684a7c8eb521d8d7704797bcd1f7ba"
   end
 
   # LLVM_SEAHORN_REVISION

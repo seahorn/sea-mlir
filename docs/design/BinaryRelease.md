@@ -33,8 +33,8 @@ sea-mlir links LLVM/MLIR statically, and SeaHorn links LLVM 18 statically
 | z3 (sea-mlir) | 5.5.0 (tag `z3-5.5.0`, commit `a73b5d7`) | `Z3_REVISION`, `docker/Dockerfile` | MIT |
 | Bitwuzla | 0.11.1 (with CaDiCaL 3.0.1, SymFPU from its wraps) | `BITWUZLA_TAG` | MIT; SymFPU GPL-3.0 or BSD-3-Clause, used under BSD-3-Clause |
 | Yices | 2.8.0, without MCSAT; linked by sea-vc and SeaHorn | `YICES_TAG` | BSD-3-Clause |
-| SeaHorn | dev18 `1f57510` | `SEAHORN_REVISION`, `docker/SeaHorn.Dockerfile` | Apache-2.0 WITH LLVM-exception |
-| sea-dsa | dev18 `1e33f16` | `SEADSA_REVISION` | Apache-2.0 WITH LLVM-exception |
+| SeaHorn | dev18 `84714fb` | `SEAHORN_REVISION`, `docker/SeaHorn.Dockerfile` | Apache-2.0 WITH LLVM-exception |
+| sea-dsa | dev18 `7ac3bc8` | `SEADSA_REVISION` | Apache-2.0 WITH LLVM-exception |
 | llvm-seahorn | dev18 `9225814` | `LLVM_SEAHORN_REVISION` | Apache-2.0 WITH LLVM-exception |
 | clam, crab | not built (`WITH_CLAM=OFF`) | | |
 | LLVM 18 (SeaHorn) | 18.1.8, apt.llvm.org `llvm-toolchain-noble-18` | `LLVM18_VERSION` | Apache-2.0 WITH LLVM-exception |
