@@ -1,0 +1,81 @@
+// drop-def is the final phase (no e step may follow a w step), so the
+// phases before it see the definitions it will drop as gone
+// (Arena::setDying; docs/design/Arena.md, "The size phase before
+// drop-def"): their uses no longer make a term shared for the fanout
+// guards and the gain. Each certificate is checked by %arena_certify (both
+// checkers with the feature arena-lean; no Lean fallback).
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// a commute miter (wienand-cav2008 commute08, reduced): the kept
+// definitions x and y used the inner products, so bv.ac.private did not
+// open them and the miter stayed; seen as gone, the products flatten and
+// the miter folds to false before drop-def
+RUN: sea-terms %t/in/miter.smt2 --rewrite=dag --solve-eqs-drop-defs=on --solve=z3 --z3-tactic=bitblast --timeout=10 --arena-log=%t/mi --out-terms=%t/mi.terms | FileCheck %s --check-prefix=MITER
+MITER: result: unsat
+RUN: %arena_certify %t/mi.log --input %t/mi.in.terms --output %t/mi.out.terms --rules %t/mi.rules.json | FileCheck %s --check-prefixes=CHK,EQV
+RUN: %if arena-lean %{ %arena_certify %t/mi.log --input %t/mi.in.terms --output %t/mi.out.terms --rules %t/mi.rules.json | FileCheck %s --check-prefix=NOFB %}
+RUN: FileCheck %s --check-prefix=FALSE --input-file=%t/mi.terms
+FALSE: {{^}}0 false bool
+FALSE-NEXT: {{^}}assert 0
+
+// a definition whose term a step of that phase rewrites follows it (the
+// e step moves its use) and is dropped: x = (v3 * v2) * v4 becomes x =
+// v2 * v3 * v4 (y = v3 * v2 no longer shares the product), then both go
+RUN: sea-terms %t/in/follow.smt2 --rewrite=dag --solve-eqs-drop-defs=on --arena-log=%t/fo --out-terms=%t/fo.terms | FileCheck %s --check-prefix=FOLLOW
+FOLLOW: rewrite.solve-eqs: {{.*}} dropped=2 {{.*}}drop-pending=2 drop-size-fired=1
+RUN: %arena_certify %t/fo.log --input %t/fo.in.terms --output %t/fo.out.terms --rules %t/fo.rules.json | FileCheck %s --check-prefixes=CHK,EXI
+RUN: %if arena-lean %{ %arena_certify %t/fo.log --input %t/fo.in.terms --output %t/fo.out.terms --rules %t/fo.rules.json | FileCheck %s --check-prefix=NOFB %}
+RUN: FileCheck %s --check-prefix=FOUT --input-file=%t/fo.terms
+FOUT-NOT: "x"
+FOUT-NOT: "y"
+FOUT: bvmul bv8 {{[0-9]+}} {{[0-9]+}} {{[0-9]+}}
+RUN: grep '"t":"[ew]"' %t/fo.log | FileCheck %s --check-prefix=FLOG
+FLOG: "rule":"bv.ac.private"
+FLOG: "t":"w"
+
+// lin-eqs runs before drop-def: its steps once followed the w step, and
+// the certificate was rejected (w.phase); the definition of x it does not
+// touch is still dropped
+RUN: sea-terms %t/in/lineq.smt2 --rewrite=dag --solve-eqs-drop-defs=on --arena-log=%t/le | FileCheck %s --check-prefix=LINEQ
+LINEQ: rewrite.solve-eqs: {{.*}} dropped=1
+LINEQ: rewrite.lin-eqs: {{.*}} fired=2
+RUN: %arena_certify %t/le.log --input %t/le.in.terms --output %t/le.out.terms --rules %t/le.rules.json | FileCheck %s --check-prefixes=CHK,EXI
+RUN: %if arena-lean %{ %arena_certify %t/le.log --input %t/le.in.terms --output %t/le.out.terms --rules %t/le.rules.json | FileCheck %s --check-prefix=NOFB %}
+EQV: claim: input <=> output
+EXI: claim: output <=> exists hidden . input
+CHK: verdict: ok
+NOFB: lean.fallback: sat-calls=0
+
+//--- miter.smt2
+(declare-const v2 (_ BitVec 8))
+(declare-const v3 (_ BitVec 8))
+(declare-const v4 (_ BitVec 8))
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(assert (= x (bvmul v3 v2)))
+(assert (= y (bvmul v3 v4)))
+(assert (not (= (bvmul (bvmul v3 v2) v4) (bvmul (bvmul v3 v4) v2))))
+//--- follow.smt2
+(declare-const v2 (_ BitVec 8))
+(declare-const v3 (_ BitVec 8))
+(declare-const v4 (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(assert (= y (bvmul v3 v2)))
+(assert (= x (bvmul (bvmul v3 v2) v4)))
+(assert (bvult (bvmul (bvmul v3 v2) v4) z))
+//--- lineq.smt2
+(declare-const x (_ BitVec 8))
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const d (_ BitVec 8))
+(assert (= x (bvmul a b)))
+(assert (= (bvsub (bvmul #x02 a) (bvmul #x02 c)) (bvsub #x04 (bvmul #x02 b))))
+(assert (= (bvsub (bvmul #x02 a) (bvmul #x04 d)) (bvsub #x08 (bvmul #x02 b))))
+(assert (bvult (bvmul a c) (bvmul d b)))
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

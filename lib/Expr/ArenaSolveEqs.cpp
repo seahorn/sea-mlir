@@ -1746,22 +1746,17 @@ uint64_t dropDefs(Arena &A, Stats &s, llvm::function_ref<bool(NodeId)> keep) {
   return dropped;
 }
 
-Residual residualCost(const Arena &A) {
-  Residual r;
-  if (A.numRoots() != 1)
-    return r;
-  const NodeId R = A.root(0);
-  std::vector<NodeId> conj;
-  if (A.op(R) == Op::And)
-    conj.assign(A.args(R).begin(), A.args(R).end());
-  else
-    conj.push_back(R);
-  // uses lost by the dropped conjuncts (a trial dereference), to a
-  // fixpoint: dropping x = t can leave a definition of an atom of t alone
+namespace {
+/// The conjuncts of \p conj that drop-def removes, to its fixpoint (a trial
+/// dereference: uses lost by the dropped conjuncts), and the nodes freed
+/// (the dropped conjuncts and the nodes only they use).
+void dropClosure(const Arena &A, const std::vector<NodeId> &conj,
+                 llvm::function_ref<bool(NodeId)> keep,
+                 std::vector<uint8_t> &dropped, llvm::DenseSet<uint32_t> &freed,
+                 uint64_t &count) {
   llvm::DenseMap<uint32_t, int64_t> lost;
   auto uses = [&](NodeId n) { return int64_t(A.fanout(n)) - lost.lookup(n.v); };
-  std::vector<uint8_t> dropped(conj.size(), 0);
-  llvm::DenseSet<uint32_t> freed;
+  dropped.assign(conj.size(), 0);
   auto deref = [&](NodeId c) {
     llvm::SmallVector<NodeId, 32> work{c};
     lost[c.v] += 1;
@@ -1787,16 +1782,59 @@ Residual residualCost(const Arena &A) {
       bool ok = false;
       for (unsigned side = 0; side < 2 && !ok; ++side) {
         const NodeId x = A.arg(c, side), t = A.arg(c, 1 - side);
-        ok = A.op(x) == Op::Atom && x != t && uses(x) == 1;
+        ok =
+            A.op(x) == Op::Atom && x != t && uses(x) == 1 && !(keep && keep(x));
       }
       if (!ok)
         continue;
       dropped[k] = 1;
-      ++r.droppable;
+      ++count;
       deref(c);
       changed = true;
     }
   }
+}
+} // namespace
+
+std::vector<NodeId> pendingDrops(const Arena &A,
+                                 llvm::function_ref<bool(NodeId)> keep,
+                                 uint64_t *defs) {
+  std::vector<NodeId> out;
+  if (defs)
+    *defs = 0;
+  if (A.numRoots() != 1)
+    return out;
+  const NodeId R = A.root(0);
+  if (A.op(R) != Op::And || A.fanout(R) != 1)
+    return out;
+  const std::vector<NodeId> conj(A.args(R).begin(), A.args(R).end());
+  std::vector<uint8_t> dropped;
+  llvm::DenseSet<uint32_t> freed;
+  uint64_t count = 0;
+  dropClosure(A, conj, keep, dropped, freed, count);
+  if (defs)
+    *defs = count;
+  out.reserve(freed.size());
+  for (uint32_t n : freed)
+    out.push_back(NodeId(n));
+  std::sort(out.begin(), out.end(),
+            [](NodeId a, NodeId b) { return a.v < b.v; });
+  return out;
+}
+
+Residual residualCost(const Arena &A) {
+  Residual r;
+  if (A.numRoots() != 1)
+    return r;
+  const NodeId R = A.root(0);
+  std::vector<NodeId> conj;
+  if (A.op(R) == Op::And)
+    conj.assign(A.args(R).begin(), A.args(R).end());
+  else
+    conj.push_back(R);
+  std::vector<uint8_t> dropped;
+  llvm::DenseSet<uint32_t> freed;
+  dropClosure(A, conj, nullptr, dropped, freed, r.droppable);
   // the cone of the kept conjuncts
   llvm::DenseSet<uint32_t> seen;
   llvm::SmallVector<NodeId, 64> stack;

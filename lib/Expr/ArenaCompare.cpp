@@ -375,6 +375,11 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
       }
       r.after = rw::coneCounters(A);
     }
+    // drop-def after linEq (SolveEqsRun::dropDefsOutput)
+    bool dropLast = false, dropIncremental = true, dropSweep = true;
+    std::function<bool(NodeId)> keepTag;
+    std::vector<NodeId> dyingTouched;
+    solve::AdderClient client; // (outlives the phase: keepTag)
     if (solveEqs) {
       r.solveEqs = true;
       if (!r.rootElim)
@@ -390,7 +395,6 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
           atoms.try_emplace(os.str(), id);
         }
       }
-      solve::AdderClient client;
       client.drop = solveEqs->dropDefs;
       client.nonlinearPenalty = solveEqs->nonlinearPenalty;
       auto tagAll = [&](const std::vector<std::string> &names,
@@ -444,20 +448,50 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
             r.solveEqsCapped = true;
         }
         engine.checkMust();
-        if (solveEqs->dropDefsOutput)
-          solve::dropDefs(A, r.solveEqsStats, [&](NodeId x) {
+        if (solveEqs->dropDefsOutput) {
+          // drop-def is the final phase (no e step after a w step), so
+          // the phases before it see the definitions it will drop as gone
+          // (Arena::setDying; docs/design/Arena.md, "The size phase before
+          // drop-def"): linEq and a last size phase
+          keepTag = [&](NodeId x) {
             return client.tag(A, x) == solve::Tag::Keep;
-          });
+          };
+          dropLast = true;
+          const std::vector<NodeId> pending =
+              solve::pendingDrops(A, keepTag, &r.solveEqsStats.dropPending);
+          A.setDying(pending, &dyingTouched);
+          dropIncremental = solveEqs->incremental;
+          dropSweep = solveEqs->sweep;
+        }
       }
       r.after = rw::coneCounters(A);
     }
+    bool wholeConeSince = false; // a whole-cone size phase since setDying
     if (linEq) {
       r.linEq = true;
       sea::Stopwatch le;
       const uint64_t fired = linEqPhase(A, *linEq, r.linEqStats);
       r.linEqSeconds += le.seconds();
-      if (fired)
+      if (fired) {
         r.linEqSizeFired += sizePhase().fired;
+        wholeConeSince = true;
+      }
+      r.after = rw::coneCounters(A);
+    }
+    if (dropLast) {
+      if (A.numDying() && !wholeConeSince) {
+        // incremental: from the nodes that lost a use and their users;
+        // with the sweep, a whole-cone phase after one that fired (the
+        // wakes miss some retries, as after solve-eqs' phases)
+        std::vector<NodeId> seed;
+        seedOf(A.size(), dyingTouched, seed);
+        const uint64_t f = sizePhase(dropIncremental ? &seed : nullptr).fired;
+        r.solveEqsStats.dropSizeFired += f;
+        if (f && dropIncremental && dropSweep)
+          r.solveEqsStats.dropSizeFired += sizePhase().fired;
+      }
+      A.clearDying();
+      solve::dropDefs(A, r.solveEqsStats, keepTag);
       r.after = rw::coneCounters(A);
     }
     if (reportCost) {

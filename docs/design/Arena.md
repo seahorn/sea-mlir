@@ -5335,8 +5335,88 @@ corpus sweep is the gate of the default.
 Open:
 - The estimate's misses (step-vs-cancel; bal on nki N2-D2-K4).
 - Order comparisons with linear sides (not done).
-- The phase runs after solve-eqs' drop-def when the output goes to a
-  solver; equations of dropped definitions are not seen.
+- With drop-def on, the phase runs before it and does not see the
+  definitions drop-def will remove ("The size phase before drop-def").
+  It ran after drop-def before, and its steps then followed the `w`
+  step: the checkers rejected such a certificate (`w.phase`).
+
+## The size phase before drop-def
+
+Code: `runArena` (`lib/Expr/ArenaCompare.cpp`), `Arena::setDying`,
+`solve::pendingDrops` (`lib/Expr/ArenaSolveEqs.cpp`). Test:
+`test/Expr/arena-drop-last.test`.
+
+drop-def is the final phase: after a `w` step the log admits only `d`,
+`w`, `x` and `q` steps (SolveEqs.md, "drop-def"), so no size rule can run
+on what a drop exposes. A definition that drop-def removes still counts
+as a use for every phase before it. In wienand-cav2008 commute08 the kept
+definitions `var14 = v3 * v2` and `var20 = v3 * v4` gave the inner
+products of the miter `(v3 * v2) * v4 = (v3 * v4) * v2` a fanout of 2;
+`bv.ac.private` opens only arguments of fanout 1, and the full
+`bv.ac.mul` flatten did not pass the cost gate. The output kept the
+miter; running the rewriter again on its output folded it to `false` in
+5 steps.
+
+The phase order with drop-def on (`--solve-eqs-drop-defs`, SolveEqsRun::
+dropDefsOutput):
+
+1. the size phase, root elimination's rounds (if on), solve-eqs' phases,
+   each followed by a size phase, as before;
+2. `pendingDrops`: the root conjuncts drop-def will remove, to its
+   fixpoint, and the nodes only they use (their MFFC, as `residualCost`
+   computes it); `Arena::setDying` marks these nodes dying;
+3. lin-eqs ("Linear equations"), which skips dying nodes (no site, no
+   cost) and is followed by a whole-cone size phase when it fires;
+4. otherwise a last size phase: incremental from the nodes that lost a
+   use to a dying node and their users; with the sweep (full effort) a
+   whole-cone phase follows when the incremental one fired;
+5. `clearDying`, then drop-def's `w` steps as before.
+
+Dying nodes are a search-only view; the structure, the log and the
+certificate do not change. `Arena::fanout` leaves out the argument edges
+from dying nodes, so every reader of a fanout sees the definitions as
+gone: the `*.private` builtins' fanout guards, the shadow build's MFFC
+gain, the group phase, the lookahead and the probe cache (whose recorded
+fanouts then differ and are recomputed). The edges follow the table: a
+patch of a dying node's argument moves the discount from the old target to
+the new one (redirect), a kill ends it. The engine tries no rule at a
+dying node, the group phase does not walk into one, and neither the group
+phase nor the lookahead counts one as a user, so no step changes a
+definition into a form drop-def cannot remove. Kill and collect read every
+use (`fanoutAll` is that count), so no node a dying definition still
+uses is removed.
+
+A definition `x = t` whose term a step of the phase rewrites follows it:
+the step's `e` replaces t, the patch moves the definition's edge to the
+replacement, and the definition stays droppable (x still occurs only in
+it). In commute08, `var16 = (v3 * v2) * v4` became `var16 = v2 * v3 * v4`
+before the miter folded. drop-def checks every definition again on the
+structure at its time (`dropDefs`: atom of one use, conjunct of one use);
+a definition the phase made not droppable stays (the counters show it as
+`drop-pending` larger than `dropped`).
+
+Counters (`rewrite.solve-eqs`): `drop-pending=` the definitions the phase
+took as gone, `drop-size-fired=` its steps.
+
+Results: commute08, 16, 32, 48 and 64 rewrite to `false` (with the
+numeral folds below; without them the residue was `var29 = 1` and
+`bvor(var29, bvnot #b1) = 0`); the certificates pass both checkers
+with no Lean fallback.
+
+Open:
+- The `true` conjuncts drop-def leaves in the root `and` stay (2019-Wolf
+  zipcpu: 4,884). Removing them is an `ac(and)` step, which the format
+  does not admit after a `w` step, and the `w` step's b must be a with
+  each definition replaced by `true` exactly; a node replaced by `true`
+  elsewhere does not help. Options: a `w` form whose b also drops the
+  `true` arguments of the `and`s on the paths to the definitions (both
+  checkers and docs/Format.md change), or leave them (a solver drops them
+  at once).
+- The incremental phase plus a whole-cone phase after a firing is an
+  untuned choice; ancestors of a node that lost a use above its users are
+  reached only by the whole-cone phase.
+- The rewrite time of the extra phase on the 311 queries is not measured
+  yet (gate pending).
 
 ## Numeral folds and double negation
 

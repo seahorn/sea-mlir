@@ -272,8 +272,18 @@ public:
   llvm::ArrayRef<NodeId> args(NodeId n) const {
     return {m_edgeTarget.data() + m_argBegin[n.v], m_arity[n.v]};
   }
-  /// Uses of \p n: argument edges of live nodes plus root slots.
-  uint32_t fanout(NodeId n) const { return m_fanout[n.v]; }
+  /// Uses of \p n: argument edges of live nodes plus root slots, less the
+  /// edges from dying nodes (setDying; none outside that phase).
+  uint32_t fanout(NodeId n) const {
+    uint32_t f = m_fanout[n.v];
+    if (LLVM_UNLIKELY(m_flags[n.v] & kDyingUse))
+      f -= m_dyingUses.lookup(n.v);
+    return f;
+  }
+  /// Uses of \p n, those of dying nodes included.
+  uint32_t fanoutAll(NodeId n) const { return m_fanout[n.v]; }
+  /// True: \p n is dying (setDying).
+  bool dying(NodeId n) const { return m_flags[n.v] & kDying; }
   /// The term key of \p n: a 64-bit hash of n's term, computed bottom-up
   /// from the operator, the sort (not of Atom / Opaque), the parameter (a
   /// numeral's value as written), the identity of a leaf or foreign operator
@@ -486,6 +496,21 @@ public:
   /// The premises the steps used so far (q lists them), in first-use order.
   llvm::ArrayRef<PremiseUse> premisesUsed() const { return m_premises; }
 
+  /// Dying nodes, a search-only view for the size phase before drop-def
+  /// (docs/design/Arena.md, "The size phase before drop-def"): the nodes
+  /// \p ns (live, not tentative) are marked dying, and fanout() leaves out
+  /// their argument edges from then on, as if they were gone; the edges
+  /// follow patches (a dying node's argument replaced: its replacement
+  /// loses the use) and kills (a killed node is no longer dying). Nodes
+  /// made later are never dying. Nothing else changes: the structure, the
+  /// log, kill and collect read every use. \p touched, if given, receives
+  /// the nodes that are not dying and lose a use (once each). One set at a
+  /// time; clearDying() ends it.
+  void setDying(llvm::ArrayRef<NodeId> ns, std::vector<NodeId> *touched);
+  void clearDying();
+  /// Dying nodes now (setDying, less those killed since).
+  size_t numDying() const { return m_numDying; }
+
   /// Merges the live nodes of one structure (operator, sort, parameter,
   /// argument ids), to a fixpoint: the classes of congruence of the live
   /// graph. Per class the survivor is a member that no replace forwarded,
@@ -658,11 +683,15 @@ private:
   enum Flag : uint8_t {
     kKilled = 1,
     kTentative = 2,
-    kWideNum = 4,  ///< Num: param indexes m_wide
-    kFanWatch = 8, ///< fanout changes are reported (setFanoutChangeWatch)
-    kRoot = 16,    ///< a root slot holds it
-    kReindex = 32, ///< redirect: out of the structural index while patched
+    kWideNum = 4,    ///< Num: param indexes m_wide
+    kFanWatch = 8,   ///< fanout changes are reported (setFanoutChangeWatch)
+    kRoot = 16,      ///< a root slot holds it
+    kReindex = 32,   ///< redirect: out of the structural index while patched
+    kDying = 64,     ///< setDying: its argument edges leave fanout()
+    kDyingUse = 128, ///< m_dyingUses has an entry (a dying node uses it)
   };
+  /// a dying node's argument edge to \p t comes (+1) or goes (-1)
+  void dyingUse(uint32_t t, int d);
   /// a fanout change of node \p t (outside a speculation)
   void noteFanout(uint32_t t) {
     if (LLVM_UNLIKELY(m_flags[t] & kFanWatch) && m_fanChange && !m_spec)
@@ -763,6 +792,9 @@ private:
   std::vector<NodeId> *m_staleWatch = nullptr; ///< term-key events
   std::vector<NodeId> *m_fanChange = nullptr;  ///< setFanoutChangeWatch
   uint32_t m_watchAt = 1;
+  /// node -> its edges from dying nodes (setDying)
+  llvm::DenseMap<uint32_t, uint32_t> m_dyingUses;
+  size_t m_numDying = 0;
 
   bool sameKey(uint32_t n, Op op, uint32_t sort, uint64_t param,
                uint8_t keyFlags, llvm::ArrayRef<NodeId> args) const;

@@ -867,7 +867,9 @@ wants in between (runArena runs the size rules after each phase).
    step per orientation (chains), the v1 commit.
 7. drop-def (`--solve-eqs-drop-defs=auto|on|off`; auto: on with `--solve`
    and neither an output file, `--model` nor a certificate checked by
-   Lean; `on` overrides the last): after the last size phase, each root definition x = t whose
+   Lean; `on` overrides the last): after lin-eqs and a last size phase
+   that see the definitions it will remove as gone (Arena.md, "The size
+   phase before drop-def"; lin-eqs ran after drop-def before), each root definition x = t whose
    atom x has no other use (kept atoms excepted: `--solve-eqs-keep`, and
    every atom not must under `--solve-eqs-project`) becomes `true`, one
    `w` step per round for all of them (`dropDefs`, one root rebuilt per

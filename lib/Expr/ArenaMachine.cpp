@@ -2776,7 +2776,8 @@ bool Rewriter::lookahead(unsigned ri, const Candidate &c0, NodeId n,
     llvm::SmallVector<NodeId, 8> us;
     for (auto [u, slot] : m_A.users(n)) {
       (void)slot;
-      if (!m_A.tentative(u) && std::find(us.begin(), us.end(), u) == us.end())
+      if (!m_A.tentative(u) && !m_A.dying(u) &&
+          std::find(us.begin(), us.end(), u) == us.end())
         us.push_back(u);
     }
     if (us.size() > m_budgets.lookaheadUsers) {
@@ -3462,7 +3463,7 @@ void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
   while (!stack.empty()) {
     NodeId n = stack.back();
     stack.pop_back();
-    if (seen[n.v])
+    if (seen[n.v] || m_A.dying(n))
       continue;
     seen[n.v] = 1;
     if (shared(n))
@@ -3512,7 +3513,8 @@ void Rewriter::proposeUsers(std::vector<GroupCandidate> &out) {
   auto usersOf = [&](NodeId s, llvm::SmallVectorImpl<NodeId> &us) {
     for (auto [u, slot] : m_A.users(s)) {
       (void)slot;
-      if (std::find(us.begin(), us.end(), u) == us.end())
+      // a dying user is gone for the search (Arena::setDying)
+      if (!m_A.dying(u) && std::find(us.begin(), us.end(), u) == us.end())
         us.push_back(u);
     }
   };
@@ -3853,6 +3855,10 @@ void Rewriter::run() {
       if (!m_A.alive(n))
         fatalArena("scheduler",
                    "next() returned dead node " + std::to_string(n.v));
+      // a dying node is gone for the search (Arena::setDying): no rule
+      // rewrites it
+      if (m_A.dying(n))
+        continue;
       tryRules(n);
     }
     if (m_sched.wantsGroups() && groupPhase() > 0)

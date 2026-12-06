@@ -794,6 +794,12 @@ void Arena::killRaw(uint32_t n, uint32_t into) {
   const uint32_t b = m_argBegin[n], k = m_arity[n];
   if (m_indexBuilt && k != 0 && !(m_indexDrop & kIndexSiteKill))
     indexErase(n); // under its current structure
+  if (LLVM_UNLIKELY(m_flags[n] & kDying)) {
+    for (uint32_t e = b; e < b + k; ++e)
+      dyingUse(m_edgeTarget[e].v, -1);
+    m_flags[n] &= uint8_t(~kDying);
+    --m_numDying;
+  }
   for (uint32_t e = b; e < b + k; ++e) {
     unlinkEdge(e);
     const uint32_t t = m_edgeTarget[e].v;
@@ -820,6 +826,55 @@ void Arena::killRaw(uint32_t n, uint32_t into) {
   // a tentative node was never logged (see mkRaw)
   if (LLVM_UNLIKELY(m_log != nullptr) && !(m_flags[n] & kTentative))
     m_log->kill(NodeId(n), into == kNil ? NodeId() : NodeId(into));
+}
+
+void Arena::dyingUse(uint32_t t, int d) {
+  uint32_t &c = m_dyingUses[t];
+  c += d; // (wraps for -1)
+  if (c == 0) {
+    m_dyingUses.erase(t);
+    m_flags[t] &= uint8_t(~kDyingUse);
+  } else {
+    m_flags[t] |= kDyingUse;
+  }
+}
+
+void Arena::setDying(llvm::ArrayRef<NodeId> ns, std::vector<NodeId> *touched) {
+  if (m_spec)
+    fatalArena("dying-in-speculation", "setDying while a speculation is open",
+               ns.empty() ? 0 : ns.front().v);
+  if (m_numDying)
+    fatalArena("dying", "setDying while another set is dying",
+               ns.empty() ? 0 : ns.front().v);
+  for (NodeId n : ns) {
+    if (n.v >= size() || !alive(n) || tentative(n))
+      fatalArena("dead-arg", "setDying of a killed, unknown or tentative node",
+                 n.v);
+    if (m_flags[n.v] & kDying)
+      continue;
+    m_flags[n.v] |= kDying;
+    ++m_numDying;
+    for (NodeId a : args(n))
+      dyingUse(a.v, +1);
+  }
+  if (touched) {
+    const size_t from = touched->size();
+    for (auto [t, c] : m_dyingUses)
+      if (!(m_flags[t] & kDying))
+        touched->push_back(NodeId(t));
+    std::sort(touched->begin() + from, touched->end(),
+              [](NodeId a, NodeId b) { return a.v < b.v; });
+  }
+}
+
+void Arena::clearDying() {
+  for (auto [t, c] : m_dyingUses)
+    m_flags[t] &= uint8_t(~kDyingUse);
+  m_dyingUses.clear();
+  if (m_numDying)
+    for (uint32_t n = 0; n < size(); ++n)
+      m_flags[n] &= uint8_t(~kDying);
+  m_numDying = 0;
 }
 
 void Arena::kill(NodeId n) {
@@ -963,6 +1018,10 @@ void Arena::redirect(uint32_t from, uint32_t to,
       // the user's structure hash follows the patch of slot i
       const uint32_t u = m_edgeUser[e].v, i = e - m_argBegin[u];
       m_structHash[u] += argHash(i, to) - argHash(i, from);
+    }
+    if (LLVM_UNLIKELY(m_flags[m_edgeUser[e].v] & kDying)) {
+      dyingUse(from, -1);
+      dyingUse(to, +1);
     }
     m_edgeTarget[e] = NodeId(to);
     linkEdge(e, to);

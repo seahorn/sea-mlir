@@ -248,6 +248,9 @@ struct Stats {
   uint64_t fired = 0;   ///< eliminations committed
   uint64_t steps = 0;   ///< subst steps (one per batch, one per chain link)
   uint64_t dropped = 0; ///< definitions dropped (w steps, dropDefs)
+  /// the size phase before drop-def: the definitions it took as gone
+  /// (pendingDrops), and the steps it fired
+  uint64_t dropPending = 0, dropSizeFired = 0;
   uint64_t byTier[5] = {};
   uint64_t oriented = 0;       ///< lin orientation steps (T3)
   uint64_t candidates[5] = {}; ///< candidates offered (T4: the census)
@@ -350,6 +353,18 @@ struct Residual {
   uint64_t cost = 0, droppable = 0;
 };
 Residual residualCost(const Arena &A);
+
+/// The nodes drop-def would free, for the size phase before it
+/// (Arena::setDying; docs/design/Arena.md, "The size phase before
+/// drop-def"): the root conjuncts dropDefs would drop, to its fixpoint
+/// (dropping x = t can leave a definition of an atom of t alone), and the
+/// nodes only they use (their MFFC: the definitions' atoms, the terms
+/// private to them). Empty unless the one root is an `and` of one use, as
+/// dropDefs needs. \p defs, if given, receives the number of definitions.
+/// \p keep: as for dropDefs.
+std::vector<NodeId> pendingDrops(const Arena &A,
+                                 llvm::function_ref<bool(NodeId)> keep,
+                                 uint64_t *defs = nullptr);
 
 } // namespace solve
 } // namespace arena

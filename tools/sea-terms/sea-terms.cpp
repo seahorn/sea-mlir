@@ -663,13 +663,18 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
     oriented=<n> t4-odd=<n> t4-even=<n> cycle-dropped=<n> skip-keep=<n>
     skip-eliminated=<n> skip-occurs=<n> skip-quiet=<n> skip-reserved=<n>
     unowned=<n> stale=<n> vanished=<n> must-left=<n> size-phases=<n>
-    size-fired=<n> capped=0|1 sweep-fired=<n>
+    size-fired=<n> capped=0|1 sweep-fired=<n> drop-pending=<n>
+    drop-size-fired=<n>
                                     (--solve-eqs; capped: stopped at
                                     --solve-eqs-rounds before the
                                     fixpoint; sweep-fired: as for
                                     root-elim; fired: eliminations,
                                     by tier t0..t3; steps: subst steps;
-                                    dropped: w steps; oriented: lin steps; t4: reserved
+                                    dropped: definitions removed by w
+                                    steps; drop-pending: the definitions
+                                    the last size phase took as gone
+                                    (with drop-def), drop-size-fired: its
+                                    steps; oriented: lin steps; t4: reserved
                                     units counted; skip-*: candidates not
                                     used, per phase)
   rewrite.solve-eqs2: candidates=<t0>,<t1>,<t2>,<t3>,<t4> trials=<n>
@@ -1282,7 +1287,9 @@ int main(int argc, char **argv) {
             << " size-phases=" << r.solveEqsPhases
             << " size-fired=" << r.solveEqsSizeFired
             << " capped=" << r.solveEqsCapped
-            << " sweep-fired=" << r.solveEqsSweepFired << "\n";
+            << " sweep-fired=" << r.solveEqsSweepFired
+            << " drop-pending=" << e.dropPending
+            << " drop-size-fired=" << e.dropSizeFired << "\n";
       if (r.solveEqsCapped && (!fast || solveEqsRounds.getNumOccurrences()))
         sea::diag::warn("solve-eqs.round-cap",
                         "solve-eqs stopped at --solve-eqs-rounds=" +

@@ -358,7 +358,8 @@ uint64_t LinEq::run() {
         live.push_back(n);
         continue;
       }
-      if (seen[n.v])
+      // a dying node (Arena::setDying, before drop-def) is gone here
+      if (seen[n.v] || A.dying(n))
         continue;
       seen[n.v] = 1;
       st.push_back({n, true});
@@ -517,7 +518,8 @@ uint64_t LinEq::run() {
       return;
     }
     for (NodeId a : A.args(NodeId(v)))
-      f(slotOf(a));
+      if (!A.dying(a))
+        f(slotOf(a));
   };
   auto inc = [&](uint32_t v0) {
     work.assign(1, v0);
