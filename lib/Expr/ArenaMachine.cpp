@@ -1030,6 +1030,9 @@ bool DryReads::valid(Arena &A) const {
   for (auto [n, f] : fanouts)
     if (!A.alive(NodeId(n)) || A.fanout(NodeId(n)) != f)
       return false;
+  for (auto [n, fa] : zeroAll)
+    if (A.fanoutAll(NodeId(n)) != fa)
+      return false;
   for (const App &a : apps) {
     for (NodeId x : a.args)
       if (!A.alive(x)) // (lookupShared needs live arguments)
@@ -2268,8 +2271,11 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
   // nodes' uses), recorded for the probe cache
   auto fanBefore = [&](NodeId x) -> int64_t {
     const uint32_t f = m_A.fanout(x);
-    if (reads)
+    if (reads) {
       reads->fanouts.push_back({x.v, f});
+      if (f == 0)
+        reads->zeroAll.push_back({x.v, m_A.fanoutAll(x)});
+    }
     return int64_t(f) - nn.newUses(x);
   };
   // the new cone: the new nodes reachable from the replacements (the ones a

@@ -2033,6 +2033,20 @@ std::string Arena::verify() const {
       stack.pop_back();
     }
   }
+  // the dying set is closed (outside a speculation, between the passes of
+  // setDying): a dying node that is not pinned has no use from a node not
+  // dying, and a node not dying with uses has one
+  if (!m_spec && m_numDying != 0 && m_dyingWork.empty())
+    for (uint32_t n = 0; n < N; ++n) {
+      if (!alive(NodeId(n)) || tentative(NodeId(n)))
+        continue;
+      if (m_flags[n] & kDying) {
+        if (!m_dyingPinned.count(n) && fanout(NodeId(n)) != 0)
+          return fail("the dying set is not closed", n);
+      } else if (fanout(NodeId(n)) == 0 && m_fanout[n] != 0) {
+        return fail("the dying set is not closed", n);
+      }
+    }
   return verifyIndex();
 }
 

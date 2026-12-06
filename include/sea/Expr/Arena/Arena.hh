@@ -515,7 +515,8 @@ public:
   /// a dying node that a node not dying uses again is not, unless it is
   /// pinned (one of \p ns that a node not dying used when the set was made:
   /// the definitions' conjuncts). So fanout() > 0 says the node is in the
-  /// roots' cone through nodes that are not dying. Nothing else changes:
+  /// roots' cone through nodes that are not dying (less the cone of a
+  /// pinned conjunct that a node not dying uses again). Nothing else changes:
   /// the structure, the log, kill and collect read every use. \p touched,
   /// if given, receives the nodes that are not dying and lose a use (once
   /// each). One set at a time; clearDying() ends it.

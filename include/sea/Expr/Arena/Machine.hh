@@ -525,6 +525,10 @@ struct PlanNode {
 /// valid(): all the same now (the lookups run again).
 struct DryReads {
   llvm::SmallVector<std::pair<uint32_t, uint32_t>, 16> fanouts;
+  /// nodes read at fanout 0 with their fanoutAll then: a live node that
+  /// nothing uses can become dying (fanout() stays 0), and the dying view
+  /// reads it as gone, so the probe is stale if that changes
+  llvm::SmallVector<std::pair<uint32_t, uint32_t>, 4> zeroAll;
   struct App {
     Op op;
     Sort sort;

@@ -304,6 +304,44 @@ void testUses() {
     CHECK(before - D.numAlive() == 2, "collect of x & x kills it and x once");
     VERIFY(D);
   }
+  {
+    // the dying closure: and(c, k), c = (x = (a + b) + d), k uses a + b.
+    // a + b is held by k, which is not dying, so it is not dying; once k
+    // is gone only the dying t holds it, and it dies with its arguments;
+    // a new user outside a speculation makes it live again
+    Arena D;
+    auto atom = [&](uint64_t i) { return D.mk(Op::Atom, Sort::bv(8), i, {}); };
+    NodeId x = atom(0), a = atom(1), b = atom(2), d = atom(3), z = atom(4),
+           y = atom(5);
+    NodeId ab = D.mkApp(Op::BAdd, {a, b});
+    NodeId t = D.mkApp(Op::BAdd, {ab, d});
+    NodeId c = D.mkApp(Op::Eq, {x, t});
+    NodeId k = D.mkApp(Op::Eq, {ab, y});
+    NodeId root = D.mkApp(Op::And, {c, k});
+    D.addRoot(root);
+    VERIFY(D);
+    std::vector<NodeId> mffc = {c, t, x, d};
+    D.setDying(mffc, nullptr);
+    CHECK(D.dying(x) && D.dying(t) && D.dying(c), "the definition is dying");
+    CHECK(!D.dying(ab) && D.fanout(ab) == 1, "a + b is held by k");
+    VERIFY(D);
+    NodeId k2 = D.mkApp(Op::Eq, {z, y});
+    D.replace(k, k2, Reason(kTest));
+    D.collect(k);
+    CHECK(D.dying(ab) && D.dying(a) && D.dying(b),
+          "a + b and its arguments die with k");
+    CHECK(D.fanout(ab) == 0 && D.fanout(a) == 0, "dying: no counted use");
+    VERIFY(D);
+    NodeId ab2 = D.mkAppShared(Op::BAdd, {a, b});
+    CHECK(ab2 == ab, "the hit is a + b");
+    NodeId u = D.mkApp(Op::BNot, {ab});
+    CHECK(!D.dying(ab) && !D.dying(a) && !D.dying(b),
+          "a user not dying revives a + b and its arguments");
+    CHECK(D.alive(u) && D.fanout(ab) == 1, "a + b is used by u");
+    VERIFY(D);
+    D.clearDying();
+    VERIFY(D);
+  }
   llvm::outs() << "test: uses ok\n";
 }
 

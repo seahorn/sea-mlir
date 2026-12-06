@@ -5387,9 +5387,9 @@ the new one (redirect), a kill ends it. The engine tries no rule at a
 dying node, the group phase (`mffc.users`, `add.extract`) does not walk
 into one or take one as a root (`arena.group` if a proposal does), and
 neither the group phase nor the lookahead counts one as a user, so no
-step changes a definition into a form drop-def cannot remove. Kill and collect read every
-use (`fanoutAll` is that count), so no node a dying definition still
-uses is removed.
+step changes a definition into a form drop-def cannot remove. Kill and
+collect read every use (`fanoutAll` is that count), so no node a dying
+definition still uses is removed.
 
 A definition `x = t` whose term a step of the phase rewrites follows it:
 the step's `e` replaces t, the patch moves the definition's edge to the
@@ -5409,13 +5409,14 @@ a node not dying uses again (a step's hash-consing hit) stops being dying,
 and its arguments count its edges again. The dropped conjuncts are pinned:
 the root `and`, which is not dying, uses them, and they stay dying while
 they live. So the search sees the cone of the roots through nodes that
-are not dying, and fanout 0 says a node is gone.
+are not dying (less the cone of a pinned conjunct that a node not
+dying uses again), and fanout 0 says a node is gone.
 
 The gain is that view's: the trial dereference frees a node once its last
 counted use goes (a freed dying node, a pinned conjunct, takes no use from
-its arguments), and a step that uses a gone node again (Rewriter::
-shadowOver) pays its cost; if the node is dying and not pinned, its
-argument edges count again before the trial dereference, and the
+its arguments), and a step that uses a gone node again
+(`Rewriter::shadowOver`) pays its cost; if the node is dying and not
+pinned, its argument edges count again before the trial dereference, and the
 arguments that were gone are paid too, to any depth. Freeing a set and
 building it again cost the same. The check mode (`--arena-check-gain`)
 recounts the potential over the cones of the roots without entering
