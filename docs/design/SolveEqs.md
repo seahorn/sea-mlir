@@ -5,9 +5,9 @@ with the BV and Bool instances (units +-1), on by default in `sea-terms
 --rewrite=dag`; it commits a phase as batch `subst` steps, and with
 drop-def on (the solver path) ends with `w` steps. The W1 / W3 workload
 generator exists (`sea-terms --workload`). The checker extensions (batch
-`subst`, the positive drop-def) are approved and implemented in the
-Python checker; the Lean checker follows (until then it proves a batch
-`subst` step by its SAT fallback and refuses a `w` step).
+`subst`, the positive drop-def) are implemented in the Python checker
+and in the Lean checker (sea-arena-lean main ba6c51c: batch `subst` and
+the `w` step, on the elaborated and the direct path).
 "Implementation (v1)" says what the code does and which questions it
 settled. Statements marked [HYP] are hypotheses that the experiments under
 "Milestones" test. Everything else describes code that exists (sea-mlir,
