@@ -1,14 +1,14 @@
-# sea-mlir 0.7.1
+# sea-mlir 0.8.0
 
 This release freezes the functionality of sea-mlir so that applications can
 build on a fixed version instead of the development branch. It is a
 research prototype. Expect bugs. There is no promise that the text format of
-the dialect or the options stay compatible across releases. 0.7.1 is a
-patch release of 0.7.0: the empty context of a `sea-run` input, and two
-tests that failed on macOS. 0.7.0 was a minor release: bounded loop
-unrolling (`--unroll`), two changed defaults that verdicts rest on
-(`--ptr-meta-root=zero`, `--place-redzone=1`), soundness fixes of `--seam`
-and `--check-inb`, and new exit statuses and output lines
+the dialect or the options stay compatible across releases. 0.8.0 is a
+minor release: shadow memories become a supported memory for application
+metadata (pair keys, `sea.shadow.key`), `sea.box.set` and its SeaM term,
+the first slice of `sea.loop` summaries, `sea-opt --sea-lift-loops`,
+soundness fixes of `--seam --seam-wide` and `--seam --ptr-companion`, and
+incompatible changes of the command line (`sea-print-wto` is removed)
 ([CHANGELOG.md](../CHANGELOG.md)). Linux (x86-64) is the platform the
 release gates run on. On macOS (arm64), sea-mlir builds from source
 ([BuildMacOS.md](BuildMacOS.md)) and as a Homebrew bottle, whose build runs
@@ -65,9 +65,9 @@ is part of SeaHorn, not of this release.
 
 ## Getting the binaries
 
-0.7.1 publishes the two Linux x86-64 tarballs below (the standalone
+0.8.0 publishes the two Linux x86-64 tarballs below (the standalone
 `sea-mlir` tarball and the bundle with SeaHorn), each with its `.sha256`
-and `.json` manifest, as assets of the GitHub release `v0.7.1`
+and `.json` manifest, as assets of the GitHub release `v0.8.0`
 ([github.com/seahorn/sea-mlir/releases](https://github.com/seahorn/sea-mlir/releases)).
 The Homebrew tap `seahorn/homebrew-seahorn` carries the formulae with
 Linux x86-64 bottles. There is no macOS tarball; macOS (arm64) bottles of
@@ -192,7 +192,7 @@ LLVM 24 on, the major version of sea-mlir is the LLVM major it builds on:
 `v24.0.0` is pinned to `llvmorg-24.1.0`, minor versions add features
 within one LLVM major, and patch versions fix bugs or move to a later
 24.1.x. The text format of the dialect can change with each major. Until
-then, the 0.x releases (this one is 0.7.1) are previews pinned to a commit
+then, the 0.x releases (this one is 0.8.0) are previews pinned to a commit
 of LLVM `main`. Between releases the pin moves to a newer LLVM commit about
 once a month.
 `just llvm-drift` prints the pin's age (with an llvm-project checkout,
@@ -635,15 +635,16 @@ proved rules. Format and lanes: [SeamExport.md](SeamExport.md).
 The SeaM expression layer of `sea-vc` has a Lean model: terms, rewriting
 rules, the Ackermann lowering and the solver boundary. MLIR passes are
 classified, not proved. The last parity check against that model was at
-`7d234d2`, with the rules of 0.7.0 (`row.const-array`,
-`wide.const-array`, the provenance guards and the nested check of
-`ite.same`). It classified each of the 210 rule labels of the expression
-layer: 136 correspond to a proved theorem, 47 have a theorem but no
-conformance replay yet, and 27 are gaps (the theorem differs from the
-C++, or rests on a reading that is not proved). Between `7d234d2` and
-0.7.1 the expression layer did not change; the reachability test of the
-load folds and the unrolling are outside the model. A rule with a gap can
-still be checked per run with `--seam-check`.
+`067e18ac`, the commit of 0.8.0 before the version change. It classified
+each of the 288 rule labels: 57 are excluded from the mapping (mostly
+counters and refusals); of the 216 mapped, 137 correspond to a proved
+theorem, 51 have a theorem but no conformance replay yet, and 28 are gaps (the theorem differs from the
+C++, or rests on a reading that is not proved). 15 rules are not yet in
+the model: the 7 `shadow.key-*` rules of pair-keyed shadow memories and
+the 8 rules of the `mgen` term of `sea.box.set`. The reachability test of
+the load folds, the unrolling and the loop summaries are outside the
+model. A rule with a gap, or not in the model, can still be checked per
+run with `--seam-check`.
 
 For 0.6.0, only the fold of top-level equalities was checked,
 because it was new and on by default:
