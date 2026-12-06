@@ -3052,6 +3052,18 @@ by construction:
 Check mode (`Rewriter::setCheckGain`, which sets `Machine::setCheck`):
 the deep rule's short cut runs the general path anyway and stops with
 `arena.eq-deep` unless it is idle without a budget note.
+
+The leaves of a sum are memoized (`Machine::sumLeaves`): per sum node,
+its leaves or "over the budget", computed once from its arguments' entries
+and kept until the arena's next edge patch (`Arena::epoch`: replace and
+hashcons merges; new nodes do not change an existing node's leaves). A
+tentative sum is walked each time (a rejected speculation gives its id
+back, and a committed node never has a tentative argument). Before, each
+try walked each side's sums again, and the test of which sums to open
+walked each sum without a cap (18.6% of a full txn-pf-v1-reach-acct
+rewrite). Every sum opened lies in a side within the budget, so its entry
+holds its leaves (`arena.eq-deep` otherwise). Check mode compares each
+memo answer with the walk (`arena.sum-leaves`).
 `sea-arena-test` compares the word arithmetic of `linearSwap` and
 `numVal64` with GMP over widths 1 to 128.
 

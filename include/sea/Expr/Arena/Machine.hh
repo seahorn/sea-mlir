@@ -690,8 +690,30 @@ public:
   /// other node a leaf x_k by identity); t = min(w, tz(c_k)). False unless
   /// a and b are bit-vectors of one known width.
   bool linDiff(NodeId a, NodeId b, mpz_class &t, mpz_class &c);
+  /// The leaves of the bvadd \p s read through nested bvadds (every
+  /// argument that is neither a bvadd nor a numeral, once) if there are at
+  /// most \p cap: true, \p out holds them in no fixed order (valid until
+  /// the next call); false when there are more. Memoized per node until the
+  /// arena's next edge patch (Arena::epoch) or a call with another cap; a
+  /// tentative sum (and its cone) is walked each time, since a rejected
+  /// speculation gives its id back. Check mode compares the memo with the
+  /// walk (arena.sum-leaves).
+  bool sumLeaves(NodeId s, size_t cap, llvm::ArrayRef<uint32_t> &out);
 
 private:
+  /// sumLeaves: per sum, its leaves in pool (or over the cap), valid for
+  /// one epoch and cap
+  struct SumLeafMemo {
+    struct Entry {
+      uint32_t begin = 0, size = 0;
+      bool over = false;
+    };
+    uint64_t epoch = ~uint64_t(0);
+    size_t cap = 0;
+    llvm::DenseMap<uint32_t, Entry> entries;
+    std::vector<uint32_t> pool;
+    std::vector<uint32_t> walked; ///< the answer of a walk (tentative sum)
+  } m_sumLeaves;
   Arena &m_A;
   std::function<Sort(NodeId)> m_resolve;
   Budgets m_budgets;

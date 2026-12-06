@@ -782,24 +782,26 @@ bool itePushBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   return true;
 }
 
-/// The leaves (no sum, no numeral) of \p e read through nested sums; false
-/// when there are more than \p cap (a budget: the rule then does nothing).
+/// Adds the leaves (no sum, no numeral) of \p e read through nested sums
+/// to \p out; false when out then holds more than \p cap (a budget: the
+/// rule then does nothing). A sum's leaves come from Machine::sumLeaves
+/// (memoized; over the cap alone, they are over it in out too).
 using LeafSet = llvm::SmallDenseSet<uint32_t, 32>;
-bool sumLeaves(const Arena &A, NodeId e, LeafSet &out, size_t cap) {
-  llvm::SmallVector<NodeId, 16> stack{e};
-  llvm::SmallDenseSet<uint32_t, 16> seen;
-  while (!stack.empty()) {
-    NodeId x = stack.pop_back_val();
-    if (!seen.insert(x.v).second)
-      continue;
-    if (A.op(x) == Op::BAdd) {
-      for (NodeId y : A.args(x))
-        stack.push_back(y);
-    } else if (A.op(x) != Op::Num) {
-      out.insert(x.v);
-      if (out.size() > cap)
-        return false;
-    }
+bool sumLeaves(Machine &M, NodeId e, LeafSet &out, size_t cap) {
+  const Arena &A = M.arena();
+  if (A.op(e) == Op::Num)
+    return true;
+  if (A.op(e) != Op::BAdd) {
+    out.insert(e.v);
+    return out.size() <= cap;
+  }
+  llvm::ArrayRef<uint32_t> leaves;
+  if (!M.sumLeaves(e, cap, leaves))
+    return false;
+  for (uint32_t l : leaves) {
+    out.insert(l);
+    if (out.size() > cap)
+      return false;
   }
   return true;
 }
@@ -895,12 +897,12 @@ bool eqLinearDeepOpen(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
   }
   LeafSet la, lb;
   for (NodeId x : A1)
-    if (!sumLeaves(A, x, la, leafBudget)) {
+    if (!sumLeaves(M, x, la, leafBudget)) {
       M.noteOverBudget();
       return false;
     }
   for (NodeId x : B1)
-    if (!sumLeaves(A, x, lb, leafBudget)) {
+    if (!sumLeaves(M, x, lb, leafBudget)) {
       M.noteOverBudget();
       return false;
     }
@@ -912,13 +914,14 @@ bool eqLinearDeepOpen(Machine &M, NodeId n, llvm::SmallVectorImpl<NodeId> &As,
     return false;
   bool opened = false;
   // a term: kept, or (a sum whose leaves meet the common ones) opened
+  // (x is a sum in a term of A1 or B1: its leaves are within the budget)
   auto meets = [&](NodeId x) {
-    LeafSet l;
-    sumLeaves(A, x, l, ~size_t(0));
-    for (uint32_t y : l)
-      if (common.count(y))
-        return true;
-    return false;
+    llvm::ArrayRef<uint32_t> l;
+    if (!M.sumLeaves(x, leafBudget, l))
+      fatalArena("eq-deep",
+                 "bv.eq.linear-deep: a sum of a side is over the leaf budget",
+                 x.v);
+    return llvm::any_of(l, [&](uint32_t y) { return common.count(y) != 0; });
   };
   auto open = [&](llvm::ArrayRef<NodeId> in, llvm::SmallVectorImpl<NodeId> &t,
                   mpz_class &c) {

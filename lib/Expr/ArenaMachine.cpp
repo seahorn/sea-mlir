@@ -1388,6 +1388,110 @@ bool Machine::option(const std::string &name) const {
          std::find(m_options.begin(), m_options.end(), name) != m_options.end();
 }
 
+namespace {
+/// the leaves of the nested sum \p s by a walk (Machine::sumLeaves without
+/// the memo): false when there are more than \p cap
+bool walkSumLeaves(const Arena &A, NodeId s, size_t cap,
+                   llvm::SmallDenseSet<uint32_t, 32> &out) {
+  llvm::SmallVector<NodeId, 16> stack{s};
+  llvm::SmallDenseSet<uint32_t, 16> seen;
+  while (!stack.empty()) {
+    const NodeId x = stack.pop_back_val();
+    if (!seen.insert(x.v).second)
+      continue;
+    if (A.op(x) == Op::BAdd) {
+      for (NodeId y : A.args(x))
+        stack.push_back(y);
+    } else if (A.op(x) != Op::Num) {
+      out.insert(x.v);
+      if (out.size() > cap)
+        return false;
+    }
+  }
+  return true;
+}
+} // namespace
+
+bool Machine::sumLeaves(NodeId s, size_t cap, llvm::ArrayRef<uint32_t> &out) {
+  assert(m_A.op(s) == Op::BAdd && "sumLeaves of a node that is not a sum");
+  SumLeafMemo &m = m_sumLeaves;
+  if (m_A.tentative(s)) {
+    llvm::SmallDenseSet<uint32_t, 32> leaves;
+    if (!walkSumLeaves(m_A, s, cap, leaves))
+      return false;
+    m.walked.assign(leaves.begin(), leaves.end());
+    out = m.walked;
+    return true;
+  }
+  if (m.epoch != m_A.epoch() || m.cap != cap) {
+    m.entries.clear();
+    m.pool.clear();
+    m.epoch = m_A.epoch();
+    m.cap = cap;
+  }
+  // the sums below s first (an explicit stack: nested sums can be deep); a
+  // frame unions its arguments' leaves in order and stops over the cap
+  struct Frame {
+    explicit Frame(NodeId n) : x(n) {}
+    NodeId x;
+    uint32_t next = 0;
+    bool over = false;
+    llvm::SmallDenseSet<uint32_t, 32> leaves;
+  };
+  llvm::SmallVector<Frame, 8> frames;
+  if (!m.entries.count(s.v))
+    frames.emplace_back(s);
+  while (!frames.empty()) {
+    Frame &f = frames.back();
+    const auto xs = m_A.args(f.x);
+    if (!f.over && f.next < xs.size()) {
+      const NodeId y = xs[f.next];
+      if (m_A.op(y) == Op::BAdd) {
+        auto it = m.entries.find(y.v);
+        if (it == m.entries.end()) {
+          frames.emplace_back(y); // f is not used again before y is done
+          continue;
+        }
+        const SumLeafMemo::Entry e = it->second;
+        f.over = e.over;
+        for (uint32_t i = 0; i < e.size && !f.over; ++i) {
+          f.leaves.insert(m.pool[e.begin + i]);
+          f.over = f.leaves.size() > cap;
+        }
+      } else if (m_A.op(y) != Op::Num) {
+        f.leaves.insert(y.v);
+        f.over = f.leaves.size() > cap;
+      }
+      ++f.next;
+      continue;
+    }
+    SumLeafMemo::Entry e;
+    e.over = f.over;
+    if (!f.over) {
+      e.begin = uint32_t(m.pool.size());
+      e.size = uint32_t(f.leaves.size());
+      m.pool.insert(m.pool.end(), f.leaves.begin(), f.leaves.end());
+    }
+    m.entries[f.x.v] = e;
+    frames.pop_back();
+  }
+  const SumLeafMemo::Entry e = m.entries.lookup(s.v);
+  if (m_check) {
+    llvm::SmallDenseSet<uint32_t, 32> leaves;
+    const bool within = walkSumLeaves(m_A, s, cap, leaves);
+    bool same = within == !e.over && (e.over || leaves.size() == e.size);
+    for (uint32_t i = 0; same && i < e.size; ++i)
+      same = leaves.count(m.pool[e.begin + i]);
+    if (!same)
+      fatalArena("sum-leaves", "the memo of a sum's leaves is not its walk",
+                 s.v);
+  }
+  if (e.over)
+    return false;
+  out = llvm::ArrayRef<uint32_t>(m.pool).slice(e.begin, e.size);
+  return true;
+}
+
 bool Machine::linDiff(NodeId a, NodeId b, mpz_class &t, mpz_class &c) {
   const unsigned w = widthOf(a);
   if (!w || widthOf(b) != w)

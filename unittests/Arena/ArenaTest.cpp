@@ -1785,6 +1785,47 @@ void testRules() {
                                       << " at " << at << " member " << member
                                       << ": op " << int(A.op(r)));
       }
+  // Machine::sumLeaves: through nested sums, numerals dropped, capped; the
+  // memo follows an edge patch below a nested sum (Arena::epoch)
+  for (const bool check : {false, true}) {
+    Arena A;
+    A.setParanoid(true);
+    auto atom = [&](uint32_t i) { return A.mk(Op::Atom, Sort::bv(8), i, {}); };
+    const NodeId x = atom(0), y = atom(1), z = atom(2), w = atom(3);
+    const NodeId k = A.mk(Op::Num, Sort::bv(8), 5, {});
+    const NodeId s1 = A.mkApp(Op::BAdd, {x, y});
+    const NodeId s2 = A.mkApp(Op::BAdd, {s1, z, k, s1});
+    A.addRoot(s2);
+    A.addRoot(w);
+    rw::Machine M(A);
+    M.setCheck(check);
+    auto leaves = [&](NodeId s, size_t cap, std::set<uint32_t> &out) {
+      llvm::ArrayRef<uint32_t> l;
+      out.clear();
+      if (!M.sumLeaves(s, cap, l))
+        return false;
+      out.insert(l.begin(), l.end());
+      return out.size() == l.size(); // each leaf once
+    };
+    auto set3 = [](NodeId a, NodeId b, NodeId c) {
+      return std::set<uint32_t>({a.v, b.v, c.v});
+    };
+    std::set<uint32_t> got;
+    CHECK(leaves(s2, 64, got) && got == set3(x, y, z),
+          "sum leaves of (x + y) + z + 5 + (x + y)");
+    CHECK(!leaves(s2, 2, got), "three leaves are over a cap of 2");
+    CHECK(leaves(s2, 3, got) && got.size() == 3, "three leaves, cap 3");
+    A.replace(y, w, Reason(kTest)); // patches s1: x + w
+    CHECK(leaves(s2, 3, got) && got == set3(x, w, z),
+          "sum leaves after a patch below the nested sum");
+    {
+      Arena::Speculation spec(A);
+      const NodeId t = A.mkApp(Op::BAdd, {s2, y});
+      CHECK(leaves(t, 64, got) && got.size() == 4 && got.count(y.v) &&
+                got.count(w.v),
+            "sum leaves of a tentative sum");
+    }
+  }
   // fanout events: x used by two sums; collecting one drops x to fanout 1
   {
     Arena A;
