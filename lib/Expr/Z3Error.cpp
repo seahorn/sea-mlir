@@ -82,6 +82,17 @@ void z3ReportError(Z3_context ctx, Z3_error_code code) {
   fatalInternal(ctx, code);
 }
 
+void z3ReportUnsupported(const std::string &construct) {
+  sea::diag::error("smt.unsupported",
+                   "unsupported z3 term: " + llvm::Twine(construct));
+  sea::diag::printSummary();
+  if (flushOutputHook)
+    flushOutputHook();
+  llvm::outs().flush();
+  llvm::errs().flush();
+  _exit(1);
+}
+
 void setZ3ErrorHooks(void (*flushOutput)(), void (*memout)()) {
   flushOutputHook = flushOutput;
   memoutHook = memout;

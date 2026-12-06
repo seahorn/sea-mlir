@@ -437,6 +437,12 @@ rewrite of the files it reads.
 - SMT-LIB to the format: `sea-rewrite-bench <file.smt2> --to-terms=<out>`:
   z3 parses the file, Expr imports it, the arena imports Expr, the writer
   writes it. No rewrite.
+  `sea-terms <file.smt2> --out-terms=<out>` is the same converter. The
+  SMT-LIB operators Expr has no operator for (distinct of more than two
+  arguments, bvcomp, the rotations, repeat, bvnand / bvnor / bvxnor,
+  bvredor / bvredand) are written with the format's operators, and any
+  other is the error `smt.unsupported` (QfbvDriver.md, "SMT-LIB
+  coverage").
 - The VC to the format: `sea-vc --terms`, the query `--smt2` prints
   ("Tools").
 - The format to Expr: `readTerms` (TermsIO.hh), the Boolean / bit-vector

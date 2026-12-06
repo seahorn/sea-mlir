@@ -1,0 +1,131 @@
+// The SMT-LIB operators of QF_BV that Expr has no operator for are written
+// with the term format's (docs/design/ArenaFormat.md): each conversion is
+// equal to z3's meaning of the input (z3 proves it), and the rewrite of a
+// query with all of them certifies. An operator the converter has no form
+// for is the error smt.unsupported naming it; --bv-only refuses a term
+// outside the bit-vector layer; --z3-tactic picks the bit-blasting tactic.
+REQUIRES: z3
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// every conversion equals the input (unsat of their distinct)
+RUN: %python %S/Inputs/smt2-convert-equiv.py %sea_bin/sea-terms %z3 %t/in/distinct3.smt2 %t/in/distinct-bool.smt2 %t/in/bvcomp.smt2 %t/in/rotl.smt2 %t/in/rotr.smt2 %t/in/rot-wide.smt2 %t/in/ext-rotl.smt2 %t/in/ext-rotr.smt2 %t/in/repeat.smt2 %t/in/nand.smt2 %t/in/nor.smt2 %t/in/xnor.smt2 %t/in/redor.smt2 %t/in/redand.smt2 | FileCheck %s --check-prefix=EQ
+EQ-COUNT-14: equiv: {{.*}}.smt2 unsat
+EQ-NOT: equiv:
+
+// a query with all of them: the rewrite's certificate is accepted (both
+// checkers with the Lean one); z3 on the input says unsat too
+RUN: sea-terms %t/in/all.smt2 --bv-only --rewrite=dag --arena-log=%t/all --certify | FileCheck %s --check-prefix=CERT
+CERT: certify: ok
+RUN: %if arena-lean %{ sea-terms %t/in/all.smt2 --rewrite=dag --arena-log=%t/allb --certify=both | FileCheck %s --check-prefix=CERTB %}
+CERTB: certify: ok checker=both
+
+// unsupported: a clean error naming the operator, no crash
+RUN: not sea-terms %t/in/uaddo.smt2 2>&1 | FileCheck %s --check-prefix=UNSUP
+UNSUP: unsupported z3 term: bvuaddo [smt.unsupported]
+// outside the bit-vector layer
+RUN: not sea-terms %t/in/int.smt2 --bv-only 2>&1 | FileCheck %s --check-prefix=NOTBV
+NOTBV: [terms.not-bv]
+RUN: sea-terms %t/in/int.smt2 --out-terms=%t/int.terms | FileCheck %s --check-prefix=INT
+INT: out-terms:
+
+// the z3 tactic: bit-blasting only; simplify first for a division
+RUN: sea-terms %t/in/all.smt2 --solve=z3 | FileCheck %s --check-prefix=TBB
+TBB: solve.z3-tactic: (then bit-blast sat)
+TBB: result: unsat
+RUN: sea-terms %t/in/div.smt2 --solve=z3 --z3-tactic=aig | FileCheck %s --check-prefix=TDIV
+TDIV: solve.z3-tactic: (then simplify bit-blast aig sat)
+TDIV: result: sat
+RUN: sea-terms %t/in/div.smt2 --solve=z3 --z3-tactic=default | FileCheck %s --check-prefix=TDEF
+TDEF: solve.z3-tactic: default
+RUN: not sea-terms %t/in/div.smt2 --z3-tactic=aig 2>&1 | FileCheck %s --check-prefix=TUSE
+TUSE: --z3-tactic needs --solve=z3 [terms.usage]
+
+//--- distinct3.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun y () (_ BitVec 8))
+(declare-fun z () (_ BitVec 8))
+(assert (distinct x y z))
+//--- distinct-bool.smt2
+(declare-fun a () Bool)
+(declare-fun b () Bool)
+(assert (distinct a b))
+//--- bvcomp.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun y () (_ BitVec 8))
+(declare-fun r () (_ BitVec 1))
+(assert (= r (bvcomp x y)))
+//--- rotl.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun r () (_ BitVec 8))
+(assert (= r ((_ rotate_left 3) x)))
+//--- rotr.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun r () (_ BitVec 8))
+(assert (= r ((_ rotate_right 3) x)))
+//--- rot-wide.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun r () (_ BitVec 8))
+(declare-fun s () (_ BitVec 8))
+(assert (and (= r ((_ rotate_left 11) x)) (= s ((_ rotate_right 8) x))))
+//--- ext-rotl.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun n () (_ BitVec 8))
+(declare-fun r () (_ BitVec 8))
+(assert (= r (ext_rotate_left x n)))
+//--- ext-rotr.smt2
+(declare-fun x () (_ BitVec 6))
+(declare-fun n () (_ BitVec 6))
+(declare-fun r () (_ BitVec 6))
+(assert (= r (ext_rotate_right x n)))
+//--- repeat.smt2
+(declare-fun x () (_ BitVec 3))
+(declare-fun r () (_ BitVec 9))
+(assert (= r ((_ repeat 3) x)))
+//--- nand.smt2
+(declare-fun x () (_ BitVec 4))
+(declare-fun y () (_ BitVec 4))
+(declare-fun r () (_ BitVec 4))
+(assert (= r (bvnand x y)))
+//--- nor.smt2
+(declare-fun x () (_ BitVec 4))
+(declare-fun y () (_ BitVec 4))
+(declare-fun r () (_ BitVec 4))
+(assert (= r (bvnor x y)))
+//--- xnor.smt2
+(declare-fun x () (_ BitVec 4))
+(declare-fun y () (_ BitVec 4))
+(declare-fun r () (_ BitVec 4))
+(assert (= r (bvxnor x y)))
+//--- redor.smt2
+(declare-fun x () (_ BitVec 4))
+(declare-fun r () (_ BitVec 1))
+(assert (= r (bvredor x)))
+//--- redand.smt2
+(declare-fun x () (_ BitVec 4))
+(declare-fun r () (_ BitVec 1))
+(assert (= r (bvredand x)))
+//--- all.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun y () (_ BitVec 8))
+(declare-fun z () (_ BitVec 8))
+(declare-fun n () (_ BitVec 8))
+(assert (distinct x y z))
+(assert (= (bvcomp x y) #b0))
+(assert (= ((_ rotate_left 3) x) ((_ rotate_right 5) z)))
+(assert (= ((_ repeat 2) ((_ extract 3 0) z)) (bvnand x (bvnor y n))))
+(assert (= (bvredor (bvxnor x y)) (bvredand z)))
+//--- div.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun y () (_ BitVec 8))
+(assert (= (bvudiv x y) #x03))
+(assert (= (bvsmod x y) #x01))
+//--- uaddo.smt2
+(declare-fun x () (_ BitVec 4))
+(assert (bvuaddo x x))
+//--- int.smt2
+(declare-fun x () Int)
+(assert (> x 0))
+//--- license.txt
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

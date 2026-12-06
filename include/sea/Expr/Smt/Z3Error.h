@@ -41,6 +41,12 @@ void setZ3ErrorHooks(void (*flushOutput)(), void (*memout)());
 /// the memory-limit outcome then.
 void z3EnsureContext(Z3_config cfg);
 
+/// A z3 term that the conversion to Expr has no form for (an operator of
+/// an SMT-LIB input, or of a z3 answer, outside Expr's): reports diag kind
+/// smt.unsupported naming \p construct and ends the process with status 1.
+/// Does not return.
+[[noreturn]] void z3ReportUnsupported(const std::string &construct);
+
 /// Makes z3 report an error of \p ctx as smt.z3-internal and exit(1)
 void installZ3ErrorHandler(Z3_context ctx);
 

@@ -69,6 +69,13 @@ static cl::opt<From>
                     clEnumValN(From::Terms, "terms", "the arena term format"),
                     clEnumValN(From::Smt2, "smt2", "SMT-LIB (z3's parser)")));
 
+static cl::opt<bool> bvOnly(
+    "bv-only",
+    cl::desc("Refuse an input with a term outside the Boolean / bit-vector "
+             "layer (an app, a sort other than Bool and bit-vectors): "
+             "terms.not-bv, before any work"),
+    cl::init(false));
+
 static cl::opt<std::string> rewritePolicy(
     "rewrite",
     cl::desc("Rewrite in the arena (the BV slice) with this policy: port or "
@@ -422,6 +429,15 @@ static cl::opt<uint64_t>
                     "0: none)"),
            cl::init(0));
 
+static cl::opt<std::string> z3Tactic(
+    "z3-tactic",
+    cl::desc("With --solve=z3: bitblast (default: (then bit-blast sat), "
+             "with simplify first when the query has a division or "
+             "remainder), aig ((then bit-blast aig sat), likewise), default "
+             "(z3's own: the qfbv tactic for a QF_BV query) or a z3 tactic "
+             "expression"),
+    cl::init("bitblast"));
+
 static cl::opt<unsigned>
     timeout("timeout",
             cl::desc("With --solve: a time limit in seconds (0: none; not "
@@ -472,7 +488,14 @@ INPUT: positional file or - (stdin); --from=auto|terms|smt2 (auto: a term
   file iff its first non-comment line starts with `sea-terms`). The term
   reader takes `sea-terms 1` files of the Boolean / bit-vector layer: an
   atom is the constant of its name and sort; app and the sort other are
-  refused (terms.not-bv). SMT-LIB: z3 parses it, the asserts conjoined.
+  refused (terms.not-bv). SMT-LIB: z3 parses it, the asserts conjoined;
+  distinct (pairwise disequalities), bvcomp, rotate_left / right,
+  ext_rotate_left / right and repeat are written with the operators of
+  the term format; another operator z3 has and Expr has not is an error
+  smt.unsupported naming it (z3's parse errors: smt.z3-internal).
+  --bv-only: refuse an input with a term outside the Boolean /
+  bit-vector layer (terms.not-bv; SMT-LIB input otherwise converts it to
+  app / other).
 REWRITE: --rewrite=port|dag: the arena BV slice on the conjunction of the
   roots (one root); --arena-log=<p> (with --arena-dumps, --arena-log-input-
   ref as in sea-rewrite-bench): <p>.log, .rules.json, .in.terms, .out.terms.
@@ -582,8 +605,13 @@ OUTPUT FILES: --out-terms=<f> (a fresh import: ids 0.. in post order, so a
   (--smt2-dialect=z3|portable); --model=<f> (below). - is stdout; then
   the key: value lines below go to stderr, so stdout is the file alone
   (sea-terms q.terms --out-smt2=- | z3 -in); one file at most on -.
-SOLVE: --solve=z3|yices|bitwuzla on the (rewritten) roots, the backend's
-  default configuration. Limits: --rlimit=N (z3 only; deterministic: use
+SOLVE: --solve=z3|yices|bitwuzla on the (rewritten) roots. z3:
+  --z3-tactic=bitblast|aig|default|<tactic> (bitblast): bitblast is
+  (then bit-blast sat), aig (then bit-blast aig sat), each with simplify
+  first when the query has a bvudiv / bvsdiv / bvurem / bvsrem / bvsmod
+  (z3's bit-blaster takes them only as its rewriter expands them); no
+  word-level preprocessing, the arena did it; default: z3's own (qfbv
+  for a QF_BV query). Yices and Bitwuzla: the default configuration. Limits: --rlimit=N (z3 only; deterministic: use
   it), --timeout=S (any backend), --yices-logic, --yices-param=k=v.
   --model=<f>: on sat, every atom's value:
     sea-terms-model 1
@@ -656,12 +684,14 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   out-smt2: <path>
   result: sat|unsat|unknown
   solve.reason-unknown: <text>      (unknown, if the backend says)
+  solve.z3-tactic: <tactic>|default (z3)
   solve.rlimit-count: <n>           (z3)
   solve-time: <seconds>
   model: <path> atoms=<n>
 DIAG KINDS: terms.format (malformed term file: <src>:<line>: <what>),
   terms.not-bv (a term outside the Boolean / bit-vector layer), terms.sort,
-  terms.input, terms.usage, terms.write, terms.solve, terms.certify
+  terms.input, terms.usage, smt.unsupported (an SMT-LIB operator the
+  converter has no form for), smt.z3-internal (z3's parse error), terms.write, terms.solve, terms.certify
   (rejected, or the checker did not run), terms.certify-partial (warning:
   the verdict is partial), solve-eqs.must-left (warning: a must symbol
   was not eliminated); solver factory kinds
@@ -772,6 +802,41 @@ std::vector<Expr> constantsOf(ArrayRef<Expr> roots) {
       stack.push_back(Expr(*it));
   }
   return out;
+}
+
+/// Whether \p roots' cones have a bit-vector division or remainder
+bool hasDivRem(ArrayRef<Expr> roots) {
+  std::set<const ENode *> seen;
+  std::vector<Expr> stack(roots.begin(), roots.end());
+  while (!stack.empty()) {
+    Expr e = stack.back();
+    stack.pop_back();
+    if (!seen.insert(e.get()).second)
+      continue;
+    if (isOpX<BUDIV>(e) || isOpX<BSDIV>(e) || isOpX<BUREM>(e) ||
+        isOpX<BSREM>(e) || isOpX<BSMOD>(e))
+      return true;
+    for (auto it = e->args_begin(); it != e->args_end(); ++it)
+      stack.push_back(Expr(*it));
+  }
+  return false;
+}
+
+/// The z3 tactic of --z3-tactic \p name for \p roots (empty: z3's own).
+/// bitblast / aig: no word-level work, the arena did it. z3's bit-blaster
+/// refuses bvudiv, bvsdiv, bvurem, bvsrem and bvsmod (it takes their
+/// _i forms, without the division by zero, which z3's rewriter makes):
+/// a query with one runs simplify first.
+std::string z3TacticFor(StringRef name, ArrayRef<Expr> roots) {
+  if (name == "default")
+    return "";
+  if (name != "bitblast" && name != "aig")
+    return name.str();
+  std::string t = "(then ";
+  if (hasDivRem(roots))
+    t += "simplify ";
+  t += name == "aig" ? "bit-blast aig sat)" : "bit-blast sat)";
+  return t;
 }
 
 std::string printed(const Expr &e) {
@@ -957,6 +1022,8 @@ int main(int argc, char **argv) {
   if (rlimit && backend != Backend::Z3)
     return fail("terms.usage", "--rlimit needs --solve=z3 (z3's resource "
                                "limit; the others have none: --timeout)");
+  if (z3Tactic.getNumOccurrences() && backend != Backend::Z3)
+    return fail("terms.usage", "--z3-tactic needs --solve=z3");
   if ((timeout || !modelOut.empty()) && !backend)
     return fail("terms.usage", "--timeout and --model need --solve");
   if ((!yicesLogic.empty() || !yicesParams.empty()) &&
@@ -1001,6 +1068,12 @@ int main(int argc, char **argv) {
       return fail("terms.input",
                   "cannot convert " + inputFilename + " to Expr");
     roots.push_back(e);
+  }
+  if (bvOnly) {
+    arena::TermsError err;
+    raw_null_ostream null;
+    if (!arena::writeExprTerms(null, efac, roots, /*pureBv=*/true, err))
+      return fail(err.kind, err.msg);
   }
   lines << "input: " << inputFilename
         << " format=" << (isTerms ? "terms" : "smt2")
@@ -1306,12 +1379,20 @@ int main(int argc, char **argv) {
     cfg.kindPrefix = "terms.";
     cfg.yicesLogic = yicesLogic;
     cfg.yicesParams = yicesParams;
+    if (*backend == Backend::Z3) {
+      cfg.z3Tactic = z3TacticFor(z3Tactic, roots);
+      lines << "solve.z3-tactic: "
+            << (cfg.z3Tactic.empty() ? "default" : cfg.z3Tactic) << "\n";
+    }
     auto solver = sea::solver::makeSolver(efac, *backend, lim, cfg);
     if (!solver)
       return 1;
     for (const Expr &r : roots)
       if (!solver->add(r))
         return fail("terms.solve", "the solver refused the query");
+    // the lines so far reach a reader that stops the process during the
+    // check (a wall limit tells the rewrite from the solve by them)
+    lines.flush();
     sea::Stopwatch watch;
     sea::solver::SolverResult res = solver->check();
     const double secs = watch.seconds();
