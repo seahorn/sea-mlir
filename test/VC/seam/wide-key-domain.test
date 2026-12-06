@@ -9,6 +9,9 @@ RUN: not sea-vc %S/Inputs/wide-key-huge.mlir --lower --seam --seam-wide 2>&1 | F
 RUN: not sea-vc %S/Inputs/wide-key-huge.mlir --lower 2>&1 | FileCheck %s
 CHECK: [shadow.key-step]
 CHECK-NOT: result: unsat
+The VC entry (no --lower) refuses an unsplit wide access to a key memory.
+RUN: not sea-vc %S/Inputs/wide-key-entry.mlir --seam --seam-wide 2>&1 | FileCheck %s --check-prefix=REFUSED
+REFUSED: [vc.wide-access]
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

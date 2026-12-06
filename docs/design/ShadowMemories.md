@@ -139,7 +139,7 @@ need no key add op). That step equals the key's own meaning (the whole
 2w + 1 bits plus the step) only while offset + step stays below
 2^(w+1), so `offsetIndex` proves it from the offset's bound (zero
 extensions, constants, sums, selects) and refuses otherwise
-(`shadow.key-step`, the pass fails): every sea-lower-shadow key passes; a
+(`shadow.key-step`, the pass fails): every sea-lower-shadow key passes, for accesses of at most 2^w + 1 cells; a
 hand-written key with an unbounded offset does not (test/VC/shadow/
 key-step.mlir). A shadow memory of the pair form is
 `!sea.mem<!sea.key<w>, iC, layout>`. Why not `sea.addr.from_int` of a

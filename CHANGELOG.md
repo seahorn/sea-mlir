@@ -239,11 +239,11 @@
   67.2 % after (`ult k 16`: 67.0 %).
 
 ### Fixes
-- `sea-vc --seam --seam-wide`: a wide access to a key-indexed (pair-keyed
-  shadow) memory is split into bytes again, so the `shadow.key-step`
-  refusal applies; it stayed whole as a width term when the access had
-  at least 2^w + 2 bytes (w <= 21) and gave a false unsat. Wide terms are
-  not used for key-indexed memories (docs/design/SeaM-mixed-width.md).
+- `sea-vc --seam --seam-wide`: every wide access to a key-indexed
+  (pair-keyed shadow) memory now splits into bytes, so the `shadow.key-step`
+  refusal applies; before, all stayed whole as width terms. An access of at
+  least 2^w + 2 bytes (w <= 20) gave a false unsat. Wide terms are not used
+  for key-indexed memories (docs/design/SeaM-mixed-width.md).
 - `sea-vc --seam --ptr-companion`: the pointer companion steps through a
   `sea.mem.fill` kept as mfill as through a memset (it restarted fresh, so a
   pointer stored before the fill was not discharged).
