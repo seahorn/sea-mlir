@@ -6,12 +6,12 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/Allocator.h"
 
 #include <algorithm>
 #include <cassert>
 #include <functional>
 #include <limits>
-#include <map>
 #include <set>
 
 namespace expr {
@@ -565,21 +565,31 @@ void EqClasses::build(const Arena &A, NodeId root, unsigned maxIters) {
     }
   // congruence: passes over the cone (arguments first) until no class
   // merges; the signature is (op, sort, param, argument classes)
+  llvm::DenseMap<llvm::ArrayRef<uint64_t>, uint32_t> sigs;
+  llvm::BumpPtrAllocator pool;
+  llvm::SmallVector<uint64_t, 16> sig;
   for (unsigned it = 0;; ++it) {
     if (it == maxIters) {
       m_capped = true;
       break;
     }
-    std::map<std::vector<uint64_t>, uint32_t> sigs;
+    // the signature table of the pass: a signature as it was when its first
+    // node was seen -> that node (a hash table over copies in one pool)
+    sigs.clear();
+    pool.Reset();
     bool changed = false;
     for (NodeId n : cone) {
       if (!A.arity(n))
         continue;
-      std::vector<uint64_t> sig{uint64_t(A.op(n)), A.sort(n).raw, A.param(n)};
+      sig.assign({uint64_t(A.op(n)), A.sort(n).raw, A.param(n)});
       for (NodeId a : A.args(n))
         sig.push_back(find(a));
-      auto [pos, fresh] = sigs.try_emplace(std::move(sig), n.v);
-      if (!fresh && unite(pos->second, n.v)) {
+      auto pos = sigs.find(sig);
+      if (pos == sigs.end()) {
+        uint64_t *copy = pool.Allocate<uint64_t>(sig.size());
+        std::copy(sig.begin(), sig.end(), copy);
+        sigs.try_emplace(llvm::ArrayRef<uint64_t>(copy, sig.size()), n.v);
+      } else if (unite(pos->second, n.v)) {
         ++m_merges;
         changed = true;
       }
@@ -692,25 +702,33 @@ public:
       stamp = 1;
     }
   }
-  /// marks the users of \p x, transitively; collects the slots of root
-  /// \p R other than \p k that reach x
-  void markAncestors(NodeId x, NodeId R, unsigned k) {
+  /// marks the users of \p x, transitively; returns whether a slot of root
+  /// \p R other than \p k reaches x. With \p collect, slots holds those
+  /// slots, sorted (otherwise it is left empty: a wide root makes the sort
+  /// the cost of a caller that needs only the answer)
+  bool markAncestors(NodeId x, NodeId R, unsigned k, bool collect = true) {
     newStamp();
     slots.clear();
+    bool reached = false;
     llvm::SmallVector<NodeId, 32> stack{x};
     while (!stack.empty()) {
       NodeId m = stack.pop_back_val();
       for (auto [u, slot] : A.users(m)) {
-        if (u == R && slot != k)
-          slots.push_back(slot);
+        if (u == R && slot != k) {
+          reached = true;
+          if (collect)
+            slots.push_back(slot);
+        }
         if (u.v < mark.size() && mark[u.v] != stamp) {
           mark[u.v] = stamp;
           stack.push_back(u);
         }
       }
     }
-    llvm::sort(slots);
+    // std::sort: llvm::sort of unsigned is qsort with a callback
+    std::sort(slots.begin(), slots.end());
     slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+    return reached;
   }
 
   Theory &theoryOf(const Candidate &c) { return *theories[c.theory]; }
@@ -807,8 +825,7 @@ public:
     // conjunct's)
     if (A.fanout(c.var) < 2 && A.fanout(c.eq) < 2)
       return Why::Quiet;
-    markAncestors(c.var, R, c.slot);
-    if (slots.empty())
+    if (!markAncestors(c.var, R, c.slot, /*collect=*/false))
       return Why::Quiet;
     llvm::SmallVector<NodeId, 8> leaves;
     leavesOf(c, leaves);
