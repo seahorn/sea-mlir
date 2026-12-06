@@ -1,8 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
-### Other
+A minor release (docs/Release.md, "Version numbers of the 0.x preview")
+that moves the pins: LLVM/MLIR, z3 5.5.0 and Bitwuzla 0.11.1; Yices stays
+2.8.0. The bundle's SeaHorn and sea-dsa move too. The sea-mlir code is that
+of 0.8.0; triage verdict differences against v0.8.0. The benchmark gate
+passes on each pin change with the expected verdicts of 0.8.0: no
+failure and no replay mismatch.
+
+### Pins
 - LLVM/MLIR pin moved to `3ef8b8cd3ba3` (the upstream base of an IREE LLVM
   integrate), from `302c842d6601`. LLVM now needs CMake 3.31 or later: the
   Docker image installs Kitware's CMake 3.31.10 (Ubuntu 24.04 has 3.28).
@@ -27,7 +34,17 @@
   libraries are now part of `libbitwuzla.so`. The Bitwuzla binary is built
   without mimalloc (`-Dmimalloc=disabled`; only the library is shipped).
   sea-vc uses the C++ API, which needed no change. `sea-vc --version` shows
-  bitwuzla 0.11.1.
+  bitwuzla 0.11.1. With `--solver=bitwuzla`, three sat jobs of the
+  benchmark gate take 7 to 32 times as long as with 0.9.1.
+- The bundle's SeaHorn moves to dev18 `84714fb` (folds n-ary `bvmul` and
+  `bvxor` in its z3 and Yices marshallers) and sea-dsa to dev18 `7ac3bc8`
+  (no `std::unary_function`, which libc++ no longer has in C++17).
+
+### Packaging
+- Homebrew, macOS: the SeaHorn formula builds on macOS 26. It links the
+  SDK's libunwind, not llvm@18's, and fails the install if anything links
+  another; SeaHorn's z3 4.12 gets four template members that clang 19 and
+  newer reject renamed to the existing members, as later z3 releases did.
 
 ## 0.8.0
 
