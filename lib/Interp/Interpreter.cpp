@@ -996,6 +996,12 @@ private:
   LogicalResult execMem(Operation &op, std::string &error);
   /// Executes an op of the abstract level (allocation, pointers).
   LogicalResult execPtr(Operation &op, std::string &error);
+  /// Executes a sea.shadow.key of an abstract (`!sea.ptr`) base: the key
+  /// (object, offset), as the abstract shadow cells are keyed (shadowKey).
+  /// Refuses a base that is not the start of its object and an object id
+  /// that does not fit the key's base bits. The program's ops and box
+  /// bodies alike (a placed base is evalPureOp's).
+  LogicalResult execShadowKey(ShadowKeyOp sk, std::string &error);
 
   /// Binds `dest`'s arguments to `operands` (a parallel copy).
   LogicalResult jump(Block *dest, ValueRange operands, std::string &error) {
@@ -2337,9 +2343,42 @@ Block *Interpreter::exitLoop(LoopExitOp exit, std::string &error) {
   return dest;
 }
 
+LogicalResult Interpreter::execShadowKey(ShadowKeyOp sk, std::string &error) {
+  unsigned w = sk.getResult().getType().getWidth();
+  const Ptr &bp = ptrs.lookup(sk.getBase());
+  unsigned obj = bp.obj;
+  // the base must point to the start of its object (the op's contract;
+  // sea-lower-shadow's base is sea.ptr.base): the abstract key has no room
+  // for the base's offset, and the placed key concat(addr(base), offset)
+  // would differ from it
+  if (!bp.off.isZero()) {
+    error = "sea.shadow.key: the base is not the start of an object "
+            "(offset " +
+            llvm::toString(bp.off, 10, false) + " in " + objects[obj].name +
+            ")";
+    return failure();
+  }
+  // the object id fills the key's w base bits: more objects than 2^w have
+  // no key (an abstract run of a w-bit program)
+  if (w < 32 && obj >> w) {
+    error = "sea.shadow.key: object " + std::to_string(obj) +
+            " has no key in " + std::to_string(w) + " base bits";
+    return failure();
+  }
+  APInt k(2 * w + 1, obj);
+  define(sk.getResult(),
+         (k << (w + 1)) | env.lookup(sk.getOffset()).zext(2 * w + 1));
+  return success();
+}
+
 LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
   if (isa<LoadOp, IsModifiedOp>(op))
     return execMem(op, error);
+  // the key of an abstract base names its object, as outside a body (only
+  // a sea.box.all body: a sea.box.set body has integer ops only)
+  if (auto sk = dyn_cast<ShadowKeyOp>(op);
+      sk && isa<PtrType>(sk.getBase().getType()))
+    return execShadowKey(sk, error);
   if (isa<PtrAddOp, PtrIndexOp, PtrDiffOp, PtrCmpOp, PtrNullOp, PtrToIntOp,
           PtrFromIntOp, PtrBaseOp, PtrDereferenceableOp>(op)) {
     if (failed(execPtr(op, error)))
@@ -2676,33 +2715,11 @@ RunResult Interpreter::run() {
         continue;
       }
 
-      // a shadow key of an abstract base: (object, offset), as the abstract
-      // shadow cells are keyed (shadowKey); a placed base is evalPureOp's
+      // a shadow key of an abstract base; a placed base is evalPureOp's
       if (auto sk = dyn_cast<ShadowKeyOp>(op);
           sk && isa<PtrType>(sk.getBase().getType())) {
-        unsigned w = sk.getResult().getType().getWidth();
-        const Ptr &bp = ptrs.lookup(sk.getBase());
-        unsigned obj = bp.obj;
-        // the base must point to the start of its object (the op's
-        // contract; sea-lower-shadow's base is sea.ptr.base): the abstract
-        // key has no room for the base's offset, and the placed key
-        // concat(addr(base), offset) would differ from it
-        if (!bp.off.isZero())
-          return finish(RunStatus::Error, &op,
-                        "sea.shadow.key: the base is not the start of an "
-                        "object (offset " +
-                            llvm::toString(bp.off, 10, false) + " in " +
-                            objects[obj].name + ")");
-        // the object id fills the key's w base bits: more objects than
-        // 2^w have no key (an abstract run of a w-bit program)
-        if (w < 32 && obj >> w)
-          return finish(RunStatus::Error, &op,
-                        "sea.shadow.key: object " + std::to_string(obj) +
-                            " has no key in " + std::to_string(w) +
-                            " base bits");
-        APInt k(2 * w + 1, obj);
-        define(sk.getResult(),
-               (k << (w + 1)) | env.lookup(sk.getOffset()).zext(2 * w + 1));
+        if (failed(execShadowKey(sk, error)))
+          return finish(RunStatus::Error, &op, error);
         continue;
       }
       if (isa<AllocaOp, MallocOp, GlobalOp, FuncAddrOp, FreeOp, PtrAddOp,

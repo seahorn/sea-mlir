@@ -159,6 +159,15 @@
   cells used to verify without `--seam` and are now refused.
 
 ### Interpreter (`sea-run`)
+- A `sea.shadow.key` of an abstract base in a `sea.box.all` body is the
+  key outside a body, (object << (w + 1)) | offset, with the same
+  refusals (a base off its object's start, an object id that does not fit
+  the base bits). Before, the body dropped the base's object: the keys
+  were plain offsets, cells no access outside the box writes (a
+  `box.all` over shadow cells that fails halted), and neither refusal
+  applied. The other pointer ops of a body
+  (`sea.ptr.*`, pointer selects, structs, loads) already ran as outside;
+  a `sea.box.set` body admits integer ops only.
 - `sea.mem.fill` stops at the interpreter's cell limit (2^20, as memset):
   a larger fill is refused with the limit error instead of running for
   hours.
