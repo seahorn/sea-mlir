@@ -2,6 +2,7 @@
 // RUN: sea-run %s --program=key_other --missing=zero | FileCheck %s --check-prefix=OTHER
 // RUN: not sea-run %s --program=base_offset 2>&1 | FileCheck %s --check-prefix=BASE
 // RUN: not sea-run %s --program=step 2>&1 | FileCheck %s --check-prefix=STEP
+// RUN: not sea-run %s --program=many 2>&1 | FileCheck %s --check-prefix=MANY
 // A sea.shadow.key in a sea.box.all body is the key outside the box,
 // (object << (w + 1)) | offset, with the same refusals
 // (docs/design/ShadowMemories.md, 3.1). Before, the body dropped the
@@ -95,6 +96,30 @@ sea.program @step {
     %k = sea.shadow.key %p, %o : !sea.ptr<8>, i9 -> !k8
     %x = sea.load %S0[%k] : !m8 -> i16
     %e = sea.icmp eq, %x, %z : i16
+    sea.yield %e
+  }
+  sea.assert %all
+  sea.halt
+}
+
+// Four objects at a 2-bit base: the fourth has no key, in the body as
+// outside.
+// MANY: message: sea.shadow.key: object 4 has no key in 2 base bits
+!m2 = !sea.mem<!sea.key<2>, i8>
+sea.program @many {
+  %c1 = sea.const 1 : i2
+  %one = sea.const 1 : i64
+  %z = sea.const 0 : i8
+  %a1 = sea.alloca %c1 align 1 [1] : i2 -> !sea.ptr<2>
+  %a2 = sea.alloca %c1 align 1 [2] : i2 -> !sea.ptr<2>
+  %a3 = sea.alloca %c1 align 1 [3] : i2 -> !sea.ptr<2>
+  %a4 = sea.alloca %c1 align 1 [4] : i2 -> !sea.ptr<2>
+  %S0 = sea.mem.const %z shadow : !m2
+  %all = sea.box.all (%i) = (0) to (%one) {
+    %o = sea.trunc %i : i64 to i3
+    %k = sea.shadow.key %a4, %o : !sea.ptr<2>, i3 -> !sea.key<2>
+    %x = sea.load %S0[%k] : !m2 -> i8
+    %e = sea.icmp eq, %x, %z : i8
     sea.yield %e
   }
   sea.assert %all

@@ -161,7 +161,8 @@
 ### Interpreter (`sea-run`)
 - The interpreter's limit errors (cell limits of memset / memmove /
   memhavoc, `sea.mem.fill` and `sea.box.set`, box.set's offsets beyond
-  2^63, `--max-poison-sets`) set the error kind `limit` themselves instead
+  2^63, `--max-poison-sets`) and the `sea.shadow.key` refusals of an
+  abstract base set the error kind `limit` themselves instead
   of through the default of an error without a kind. No output changes.
 - Print ops (`sea.print`, `sea.print.mem`, scopes) no longer count as
   steps: a program with prints reaches `--max-steps` where its print-free

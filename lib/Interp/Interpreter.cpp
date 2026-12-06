@@ -2354,6 +2354,7 @@ LogicalResult Interpreter::execShadowKey(ShadowKeyOp sk, std::string &error) {
   // for the base's offset, and the placed key concat(addr(base), offset)
   // would differ from it
   if (!bp.off.isZero()) {
+    errKind = RunErrorKind::Limit;
     error = "sea.shadow.key: the base is not the start of an object "
             "(offset " +
             llvm::toString(bp.off, 10, false) + " in " + objects[obj].name +
@@ -2363,6 +2364,7 @@ LogicalResult Interpreter::execShadowKey(ShadowKeyOp sk, std::string &error) {
   // the object id fills the key's w base bits: more objects than 2^w have
   // no key (an abstract run of a w-bit program)
   if (w < 32 && obj >> w) {
+    errKind = RunErrorKind::Limit;
     error = "sea.shadow.key: object " + std::to_string(obj) +
             " has no key in " + std::to_string(w) + " base bits";
     return failure();
