@@ -437,7 +437,7 @@ public:
   NodeId mk(Op op, Sort s, uint64_t param, llvm::ArrayRef<NodeId> args);
   /// Find-or-make: a live node of that structure if there is one (the one
   /// with the smallest id), else mk. A node with arguments is searched in
-  /// the structural index (setStructIndex; built on the first such search,
+  /// the structural index (built on the first such search,
   /// kept up to date by mk, kill and patches after that), which answers as
   /// the walk of the users of the argument of least fanout does
   /// (lookupByWalk); a leaf in an index of leaves, built on the first
@@ -568,7 +568,7 @@ public:
   /// rows back); reject() (also the destructor without commit) removes every
   /// tentative node and gives its rows back: the table, the edge pool, the
   /// use lists, the indexes, the cached columns and the wide numerals are as
-  /// they were when the scope opened (setTruncate), and the next nodes reuse
+  /// they were when the scope opened, and the next nodes reuse
   /// the ids. Nodes that existed before the scope are not touched either
   /// way, so a rejected speculation leaves no trace: the log defines (d) a
   /// tentative node only when a commit keeps it, at the commit, and logs no
@@ -630,10 +630,6 @@ public:
   /// Expensive checks in the primitives (mk: argument sorts; replace: b does
   /// not depend on a).
   void setParanoid(bool b) { m_paranoid = b; }
-  /// Off: a speculation's dropped nodes stay as tombstones and ids are never
-  /// reused (as before; tests compare). On (the default): they give their
-  /// rows back (Speculation).
-  void setTruncate(bool on) { m_truncateOn = on; }
   /// Tests only: the restores of a truncation skipped (mutants of the
   /// truncation test, which must find each).
   enum TruncSite : uint16_t {
@@ -649,12 +645,6 @@ public:
     kTruncFanouts = 512, ///< the fanouts of the nodes that stay
   };
   void dropTruncSites(uint16_t sites) { m_truncDrop = sites; }
-  /// The structural index of the lookups of nodes with arguments (mkShared,
-  /// lookupShared; docs/design/Arena.md, "Structural index"). On (the
-  /// default): built on the first such lookup, then kept by mk, kill and
-  /// the patches of replace and hashcons. Off: every lookup walks the users
-  /// of an argument (as before the index; the answers are the same).
-  void setStructIndex(bool on);
   /// Check mode of the index: every lookup of a node with arguments also
   /// walks (lookupByWalk), and a different answer stops the process with
   /// arena.index.
@@ -777,7 +767,6 @@ private:
   std::vector<uint32_t> m_structHash;
   uint32_t m_indexCount = 0;
   bool m_indexBuilt = false;
-  bool m_indexOn = true;
   bool m_checkIndex = false;
   uint8_t m_indexDrop = 0; ///< tests: IndexSite mutants
 
@@ -903,7 +892,6 @@ private:
   /// gives the rows from \p rows (edges from \p edges, wide numerals from
   /// \p wide) back: every node there is a dropped tentative one, killed
   void truncate(uint32_t rows, uint32_t edges, uint32_t wide);
-  bool m_truncateOn = true;
   uint16_t m_truncDrop = 0; ///< tests: TruncSite mutants
 
   friend class ArenaLog;

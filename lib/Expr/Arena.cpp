@@ -544,8 +544,6 @@ NodeId Arena::findShared(Op op, Sort s, uint64_t param, uint8_t keyFlags,
                  std::string("mk: ") + opInfo(op).name +
                      " of a killed or unknown node",
                  a.v);
-  if (!m_indexOn)
-    return lookupByWalk(op, s, param, as);
   if (LLVM_UNLIKELY(!m_indexBuilt))
     buildStructIndex();
   const NodeId hit = indexFind(op, ks, param, keyFlags, as);
@@ -609,16 +607,6 @@ uint32_t Arena::structHash(Op op, uint32_t ks, uint64_t param, uint8_t keyFlags,
 uint32_t Arena::structHashOf(uint32_t n) const {
   return structHash(m_op[n], keySort(m_op[n], m_sort[n]), m_param[n],
                     m_flags[n] & kKeyFlags, args(NodeId(n)));
-}
-
-void Arena::setStructIndex(bool on) {
-  m_indexOn = on;
-  if (!on) {
-    std::vector<IndexSlot>().swap(m_index);
-    std::vector<uint32_t>().swap(m_structHash);
-    m_indexCount = 0;
-    m_indexBuilt = false;
-  }
 }
 
 void Arena::indexGrow(size_t slots) {
@@ -1840,18 +1828,16 @@ void Arena::Speculation::commit(llvm::ArrayRef<NodeId> roots) {
   // the dropped nodes after the last kept one give their rows back (the
   // others stay tombstones; the wide numerals stay: a kept node may have
   // one of them)
-  if (A.m_truncateOn) {
-    uint32_t cut = A.size();
-    while (cut > m_rows && A.tentative(NodeId(cut - 1)))
-      --cut;
-    if (cut < A.size()) {
-      std::vector<uint32_t> keep;
-      for (uint32_t n : m_nodes)
-        if (n < cut)
-          keep.push_back(n);
-      A.truncate(cut, A.m_argBegin[cut], kNil);
-      m_nodes.swap(keep);
-    }
+  uint32_t cut = A.size();
+  while (cut > m_rows && A.tentative(NodeId(cut - 1)))
+    --cut;
+  if (cut < A.size()) {
+    std::vector<uint32_t> keep;
+    for (uint32_t n : m_nodes)
+      if (n < cut)
+        keep.push_back(n);
+    A.truncate(cut, A.m_argBegin[cut], kNil);
+    m_nodes.swap(keep);
   }
   A.endSpeculation(m_nodes);
   // the kept nodes' uses count from now on (made inside the speculation:
@@ -1867,10 +1853,8 @@ void Arena::Speculation::commit(llvm::ArrayRef<NodeId> roots) {
 void Arena::Speculation::reject() {
   if (!m_open)
     fatalArena("speculation", "reject of a closed speculation");
-  if (A.m_truncateOn) {
-    A.truncate(m_rows, m_edges, m_wide);
-    m_nodes.clear();
-  }
+  A.truncate(m_rows, m_edges, m_wide);
+  m_nodes.clear();
   A.endSpeculation(m_nodes);
   m_open = false;
 }
