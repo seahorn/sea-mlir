@@ -1,0 +1,14 @@
+// A key-indexed (pair-keyed shadow) memory is not in the width domain of
+// width terms (docs/design/SeaM-mixed-width.md): its index is a key of
+// 2w + 1 bits, not a byte address, so a 2^w + 2 byte access is not one wide
+// access. It splits into bytes and the shadow.key-step refusal applies,
+// as without --seam-wide. The 258-byte store at (a, 255) of the 8-bit
+// pointer memory reaches past the offset range of a key; sea-run wraps its
+// last cell to (a, 0), and the wide term gave unsat.
+RUN: not sea-vc %S/Inputs/wide-key-huge.mlir --lower --seam --seam-wide 2>&1 | FileCheck %s
+RUN: not sea-vc %S/Inputs/wide-key-huge.mlir --lower 2>&1 | FileCheck %s
+CHECK: [shadow.key-step]
+CHECK-NOT: result: unsat
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
