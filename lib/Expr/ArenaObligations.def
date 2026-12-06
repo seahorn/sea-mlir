@@ -66,6 +66,7 @@
 {"bv.ite-merge", "fnv1a64:913811a690334afa", "smt-bounded"},
 {"bv.neg.neg", "fnv1a64:8af352406be310b1", "smt-bounded"},
 {"bv.neg.num", "fnv1a64:02a16aafa49fed52", "smt-bounded"},
+{"bv.not.not", "fnv1a64:951cd5f1826bb80e", "smt-bounded"},
 {"bv.not.num", "fnv1a64:4d060f568bc7ef6f", "smt-bounded"},
 {"bv.sext.num", "fnv1a64:1ea6482c990ca658", "smt-bounded"},
 {"bv.shift.num", "fnv1a64:01c88b1a6264ccd7", "smt-bounded"},

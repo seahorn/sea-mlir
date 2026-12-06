@@ -68,7 +68,8 @@ label is otherwise untrusted; every class is a sound check on its own):
          (and or bvand bvor), pair cancellation (xor bvxor), x with not x
          (and or) and the fold of numerals; a witness (adv: positions of b's
          terms in a's one-level flattened arguments) must match
-  lin    one linear form mod 2^w (bvadd bvsub bvneg, bvmul by a numeral);
+  lin    one linear form mod 2^w (bvadd bvsub bvneg, bvnot as -x - 1, bvmul
+         by a numeral);
          for an equation l = r: b true / false / an equation with the form
          of l - r up to sign; false also by low zero bits
   slice  one segment list (concat, extract, zero_ / sign_extend); for
@@ -1666,7 +1667,7 @@ def check_program(chk, s, rdef):
                 if chk.find(result) != chk.find(s.b):
                     return bad(pc, ins, "the result %d is not b = %d" % (result, s.b))
             elif op == "lindiff":
-                r = lin_diff(chk, N[x[0]], N[x[1]])
+                r = lin_diff(chk, N[x[0]], N[x[1]], nots=False)
                 if r is None:
                     return bad(pc, ins, "not bit-vectors of one known width")
                 I[x[2]], I[x[3]] = r
@@ -1933,10 +1934,12 @@ def check_ac(chk, s, op):
     return None
 
 
-def lin_form(chk, n, w, memo):
+def lin_form(chk, n, w, memo, nots=True):
     """n as a linear form mod 2^w: ({class: (coef, node)}, constant), read
-    through bvadd, bvsub, bvneg and bvmul by a numeral; any other term is a
-    leaf of coefficient 1."""
+    through bvadd, bvsub, bvneg, bvnot (two's complement: ~x = -x - 1) and
+    bvmul by a numeral; any other term is a leaf of coefficient 1. nots=False:
+    bvnot is a leaf (the lindiff builtin, as Machine::linDiff). A memo holds
+    the forms of one reading."""
     m = (1 << w) - 1
     stack = [(n, False)]
     opened = set()
@@ -1954,8 +1957,12 @@ def lin_form(chk, n, w, memo):
             memo[x] = ({}, c & m)
             continue
         op, args = chk.op[x], chk.cur[x]
-        lin = op in ("bvadd", "bvsub", "bvneg") or (
-            op == "bvmul" and sum(1 for y in args if class_num(chk, y) is None) <= 1
+        lin = (
+            op in ("bvadd", "bvsub", "bvneg")
+            or (nots and op == "bvnot")
+            or (
+                op == "bvmul" and sum(1 for y in args if class_num(chk, y) is None) <= 1
+            )
         )
         if not lin or node_width(chk, x) != w:
             memo[x] = ({chk.find(x): (1, x)}, 0)
@@ -1981,9 +1988,9 @@ def lin_form(chk, n, w, memo):
         signs = [1] * len(args)
         if op == "bvsub":
             signs = [1, -1]
-        elif op == "bvneg":
+        elif op in ("bvneg", "bvnot"):
             signs = [-1]
-        terms, const = {}, 0
+        terms, const = {}, (-1 if op == "bvnot" else 0) & m
         for y, sg in zip(args, signs):
             t, c = memo[y]
             const = (const + sg * c) & m
@@ -2012,16 +2019,19 @@ def tz(v, w):
     return w if v == 0 else min((v & -v).bit_length() - 1, w)
 
 
-def lin_diff(chk, a, b):
+def lin_diff(chk, a, b, nots=True):
     """The lindiff builtin: (t, c) with lin(a) - lin(b) = sum c_k x_k + c
     (mod 2^w) and t = min(w, tz(c_k)), so a - b = c (mod 2^t); None unless a
-    and b are bit-vectors of one known width. As the arena's (Machine::
-    linDiff), with leaves by class and class constants as numerals."""
+    and b are bit-vectors of one known width. The lin fact class reads bvnot
+    (nots); the builtin does not, as the arena's (Machine::linDiff), with
+    leaves by class and class constants as numerals."""
     w = node_width(chk, a)
     if w is None or node_width(chk, b) != w:
         return None
     memo = {}
-    terms, c, _ = lin_sub(lin_form(chk, a, w, memo), lin_form(chk, b, w, memo), w)
+    terms, c, _ = lin_sub(
+        lin_form(chk, a, w, memo, nots), lin_form(chk, b, w, memo, nots), w
+    )
     return min([w] + [tz(co, w) for co in terms.values()]), c
 
 

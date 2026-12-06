@@ -11,6 +11,12 @@
 - Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
 
 ### Changes
+- Arena rewriter, DAG-aware set: `bv.not.not`, `bvnot(bvnot x) = x`
+  (class lin). The lin class of `utils/arena-check.py` reads `bvnot x` as
+  `-x - 1` (two's complement), as sea-arena-lean's lin class does from
+  its release with `LForm.not`; an older Lean checker needs its SAT
+  fallback for the step. The `lindiff` builtin is unchanged (it does not
+  read `bvnot`).
 - Arena rewriter, drop-def on (`--solve-eqs-drop-defs`): lin-eqs and a
   last size phase run before drop-def and see the definitions it will
   remove as gone (their uses no longer make a term shared for the fanout
@@ -21,9 +27,8 @@
   rejected (`w.phase`: lin-eqs' steps followed the `w` step).
 - Arena rewriter, DAG-aware set: numeral folds of `bvnot`, `bvneg`,
   `bvshl`, `bvlshr` and `bvashr` (class eval) and `bvneg(bvneg x) = x`
-  (class lin). `bvnot(bvnot x)` has no rule: no checker class proves it
-  without the Lean fallback. `utils/arena-obligations.py` enumerates a
-  shift by a numeral's value up to its guard's bound.
+  (class lin). `utils/arena-obligations.py` enumerates a shift by a
+  numeral's value up to its guard's bound.
 - `sea-terms --solve=z3` uses `--z3-tactic=aig` by default,
   `(then bit-blast aig sat)` (`simplify` first with a division or
   remainder; non-BV input still gets z3's own tactic). On the 435-file

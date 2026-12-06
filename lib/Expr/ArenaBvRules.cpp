@@ -2351,11 +2351,13 @@ RuleSet makeBvSliceDag() {
       T.prog("bv.shift.num", o, "eval", a.mknum(3, 6, 2).result(3));
       facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
     }
-  // double negation: bvneg(bvneg x) = x (class lin). bvnot(bvnot x) has no
-  // rule: no class of the checkers reads bvnot below a non-numeral (lin
-  // reads bvadd, bvsub, bvneg and bvmul by a numeral)
+  // double negation: bvneg(bvneg x) = x and bvnot(bvnot x) = x (class lin:
+  // lin reads bvnot x as -x - 1, two's complement)
   T.prog("bv.neg.neg", Op::BNeg, "lin",
          with(Op::BNeg, 1).op(1, Op::BNeg).arg(1, 0, 2).result(2));
+  facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
+  T.prog("bv.not.not", Op::BNot, "lin",
+         with(Op::BNot, 1).op(1, Op::BNot).arg(1, 0, 2).result(2));
   facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
   // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,
   // where the port takes the follow-ups that pay for a step rejected alone.
