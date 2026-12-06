@@ -341,8 +341,13 @@ private:
 /// dropped atoms (exists-claim). Returns the conjuncts dropped (added to
 /// s.dropped).
 /// \p keep: atoms whose definitions stay (the client's keep tags).
-uint64_t dropDefs(Arena &A, Stats &s,
-                  llvm::function_ref<bool(NodeId)> keep = nullptr);
+/// \p onDrop (if given): called once per round, before its w step, with
+/// the round's (conjunct, atom) pairs (a model of the output extends to the
+/// input by the dropped definitions, evaluated in reverse drop order).
+uint64_t dropDefs(
+    Arena &A, Stats &s, llvm::function_ref<bool(NodeId)> keep = nullptr,
+    llvm::function_ref<void(llvm::ArrayRef<std::pair<NodeId, NodeId>>)> onDrop =
+        nullptr);
 
 /// The root conjuncts that drop-def would remove (x = t or t = x, x an
 /// atom, x not in t, x in no other conjunct: x has one use, the

@@ -1,0 +1,312 @@
+// sea-vc --solver=arena (sea/Expr/Smt/ArenaSolver.hh, docs/design/QfbvDriver.md,
+// "The arena backend"): each check's assertions rewritten by the arena (the
+// pipeline of sea-terms --rewrite=dag), then solved by z3 under the
+// bit-blasting tactic. A sat counts only when its model, a model of the
+// query sea-vc asserted, replays.
+RUN: rm -rf %t && split-file %s %t
+
+// sat and unsat (abs expanded by --lower), the tactic of sea-qfbv
+RUN: sea-vc %t/abs.mlir --lower --solver=arena 2>&1 | FileCheck %s --check-prefix=SAT
+SAT: solver-answer: sat
+SAT: arena.config: effort=full drop-defs=0 tactic=aig
+SAT: arena.checks: 1
+SAT: mismatches=0
+SAT: result: sat
+RUN: sea-vc %t/abs-unsat.mlir --lower --solver=arena 2>&1 | FileCheck %s --check-prefix=UNSAT
+UNSAT: arena.checks: 1
+UNSAT: result: unsat
+
+// y ^ y: the rewrite removes y, so z3's model has no value of it; any value
+// is one of the asserted query (the rewrite is an equivalence: drop-def is
+// off). The certificate log checks.
+RUN: sea-vc %t/removed.mlir --solver=arena --arena-log=%t/q 2>&1 | FileCheck %s --check-prefix=REMOVED
+REMOVED: mismatches=0
+REMOVED: result: sat
+RUN: grep -c nd.1 %t/q.in.terms
+RUN: not grep nd.1 %t/q.out.terms
+RUN: %arena_certify %t/q.log --input %t/q.in.terms --output %t/q.out.terms --rules %t/q.rules.json | FileCheck %s --check-prefix=CERT
+CERT: claim: input <=> output
+CERT: verdict: ok
+
+// drop-def: the definitions def.<k> = ... leave the query; their atoms get
+// the values of their terms (reverse drop order), and the model replays
+RUN: sea-vc %S/vc-defs/cursor-sat.mlir --lower --seam --ack-decider=false --vc-fold-top-eqs=false --vc-defs=eq --solver=arena --arena-drop-defs 2>&1 | FileCheck %s --check-prefix=DROP
+DROP: arena.config: effort=full drop-defs=1
+DROP: arena.rewrite: rewrites=1 {{.*}}dropped={{[1-9]}}
+DROP: validate: checked={{[0-9]+}} mismatches=0
+DROP: result: sat
+RUN: sea-vc %S/vc-defs/cursor-unsat.mlir --lower --seam --ack-decider=false --vc-fold-top-eqs=false --vc-defs=eq --solver=arena --arena-drop-defs --arena-effort=fast 2>&1 | FileCheck %s --check-prefix=DROPU
+DROPU: arena.config: effort=fast drop-defs=1
+DROPU: result: unsat
+
+// the same rewrite as sea-terms --rewrite=dag --solve=z3 (drop-def on there)
+RUN: sea-vc %S/vc-defs/cursor-sat.mlir --lower --seam --ack-decider=false --vc-fold-top-eqs=false --vc-defs=eq --terms > %t/c.terms 2>/dev/null
+RUN: sea-terms %t/c.terms --rewrite=dag --solve=z3 | sed -n 's/.*nodes-after=\([0-9]*\).*/\1/p' > %t/terms-nodes
+RUN: sea-vc %S/vc-defs/cursor-sat.mlir --lower --seam --ack-decider=false --vc-fold-top-eqs=false --vc-defs=eq --solver=arena --arena-drop-defs 2>&1 | sed -n 's/^arena.nodes-after: //p' > %t/vc-nodes
+RUN: diff %t/terms-nodes %t/vc-nodes
+
+// a query outside the bit-vector layer (memory kept as an array): an
+// error naming what the arena does not take, never solved another way
+RUN: not sea-vc %S/ackermann/replay-store.mlir --lower --ackermannize=off --solver=arena 2>&1 | FileCheck %s --check-prefix=NOTBV
+NOTBV: Error: the arena backend takes the Boolean / bit-vector layer only {{.*}}select{{.*}}[vc.arena-unsupported]
+NOTBV-NOT: result: sat
+NOTBV-NOT: result: unsat
+// exit 1 (an error), not the unknown exit 3
+RUN: bash -c 'sea-vc %S/ackermann/replay-store.mlir --lower --ackermannize=off --solver=arena > /dev/null 2>&1; test $? -eq 1'
+
+// several checks on one solver: --reach (incremental by default: one
+// solver, check-sat-assuming per target, each check solved anew) and with a
+// solver per target
+RUN: sea-vc %t/chain.mlir --solver=arena --reach --reach-model-runs=false 2>&1 | FileCheck %s --check-prefix=REACH
+RUN: sea-vc %t/chain.mlir --solver=arena --reach --reach-model-runs=false --reach-incremental=false 2>&1 | FileCheck %s --check-prefix=REACH
+REACH: reach: {{.*}}chain.mlir:5:3 reachable op=sea.assume replay=reached
+REACH: reach: {{.*}}chain.mlir:7:3 reachable op=sea.assume replay=reached
+REACH: reach: {{.*}}chain.mlir:9:3 unreachable op=sea.assert
+REACH: reach.summary: targets=3 reachable=2 unreachable=1 unknown=0
+REACH: arena.checks: 3
+// --arena-log numbers the files by the run's check count: one solver per
+// target, so checks 2 and 3 are in <prefix>.2.* and <prefix>.3.*
+RUN: sea-vc %t/chain.mlir --solver=arena --reach --reach-model-runs=false --reach-incremental=false --arena-log=%t/r 2>&1 | FileCheck %s --check-prefix=RLOG
+RLOG: arena.checks: 3
+RUN: test -f %t/r.log && test -f %t/r.2.log && test -f %t/r.3.log && not test -f %t/r.4.log
+// --reach-rlimit is z3's, for the solve after the rewrite
+RUN: sea-vc %t/chain.mlir --solver=arena --reach --reach-model-runs=false --reach-rlimit=100000000 2>&1 | FileCheck %s --check-prefix=REACH
+
+// --ack-relax=all --ack-relax-mode=incremental: assertions added after a
+// check on the same solver; the broken constraints are read off the model
+RUN: sea-vc %t/relax-sat.mlir --lower --seam --ack-relax=all --ack-relax-mode=incremental --solver=arena 2>&1 | FileCheck %s --check-prefix=RELAXS
+RELAXS: vc.ack-relax-mode: incremental
+RELAXS: vc.ack-relax-round: 1 kept=0 result=sat broken={{[1-9]}}
+RELAXS: arena.checks: {{[2-9]}}
+RELAXS: mismatches=0
+RELAXS: result: sat
+RUN: sea-vc %t/relax-unsat.mlir --lower --seam --ack-relax=all --ack-relax-mode=incremental --solver=arena 2>&1 | FileCheck %s --check-prefix=RELAXU
+RELAXU: vc.ack-relax-round: {{[0-9]+}} kept={{[0-9]+}} result=unsat
+RELAXU: result: unsat
+
+// --split: a solver per part
+RUN: sea-vc %S/split/guards.mlir --program=bug --split=^bb1,^bb2 --solver=arena | FileCheck %s --check-prefix=SPLIT
+SPLIT: result: sat
+
+// --unroll-check-cuts: the cut query is a job of its own with the solver
+RUN: sea-vc %S/unroll-check-cuts.mlir --program=covered --lower --unroll=4 --unroll-check-cuts --solver=arena 2>&1 | FileCheck %s --check-prefix=CUTS
+CUTS: unroll-cuts: unreachable cuts=1 reached=0
+CUTS: result: unsat
+
+// --timeout bounds rewrite and solve together
+RUN: sea-vc %t/abs.mlir --lower --solver=arena --timeout=600 2>&1 | FileCheck %s --check-prefix=TIMEOUT
+TIMEOUT: arena.rewrite: {{.*}}rewrite-timeouts=0
+TIMEOUT: result: sat
+
+// --z3-tactic replaces the tactic of the solve
+RUN: sea-vc %t/abs.mlir --lower --solver=arena --z3-tactic=aig 2>&1 | FileCheck %s --check-prefix=AIG
+AIG: arena.config: {{.*}}tactic=aig
+AIG: result: sat
+RUN: sea-vc %t/abs.mlir --lower --solver=arena --z3-tactic=bitblast 2>&1 | FileCheck %s --check-prefix=BITBLAST
+BITBLAST: arena.config: {{.*}}tactic=bitblast
+BITBLAST: result: sat
+RUN: sea-vc %t/abs.mlir --lower --solver=arena --z3-tactic=default 2>&1 | FileCheck %s --check-prefix=DEFAULT
+DEFAULT: arena.config: {{.*}}tactic=default
+DEFAULT: result: sat
+RUN: not sea-vc %t/abs.mlir --lower --solver=arena --z3-tactic=nosuchtactic 2>&1 | FileCheck %s --check-prefix=BADTACTIC
+BADTACTIC: [vc.z3-tactic]
+
+// usage
+RUN: not sea-vc %t/abs.mlir --arena-effort=fast 2>&1 | FileCheck %s --check-prefix=NEED
+RUN: not sea-vc %t/abs.mlir --arena-drop-defs 2>&1 | FileCheck %s --check-prefix=NEED
+NEED: --arena-effort, --arena-drop-defs and --arena-log need --solver=arena
+RUN: not sea-vc %t/abs.mlir --solver=arena --arena-effort=slow 2>&1 | FileCheck %s --check-prefix=EFFORT
+EFFORT: --arena-effort: full or fast, not 'slow'
+
+// --check-inb: a part whose query keeps a memory array (a pointer loaded
+// from memory) is refused as above, exit 1
+RUN: not sea-vc %t/loadptr.mlir --check-inb --lower --seam --ackermannize=off --solver=arena 2>&1 | FileCheck %s --check-prefix=INB
+INB: check-inb.part-error: {{.*}}[vc.arena-unsupported]
+INB: result: unknown
+
+// four definitions dropped in one drop-def step (solve-eqs leaves each term
+// over free atoms): the model evaluates them in reverse drop order and the
+// replay passes. This input does not tell the reverse order from the forward
+// one
+RUN: sea-vc %t/defs.mlir --solver=arena --arena-drop-defs 2>&1 | FileCheck %s --check-prefix=DEFS
+DEFS: arena.rewrite: {{.*}}dropped=4
+DEFS: mismatches=0
+DEFS: result: sat
+
+//--- abs.mlir
+sea.program @main {
+  %x = sea.nondet "nondet_i8" [0] : i8
+  %z = sea.const 0 : i8
+  %a = sea.abs %x : i8
+  %c = sea.icmp sge, %a, %z : i8
+  sea.assert %c
+  sea.halt
+}
+
+//--- abs-unsat.mlir
+sea.program @main {
+  %x = sea.nondet "nondet_i8" [0] : i8
+  %z = sea.const 0 : i8
+  %m = sea.const -128 : i8
+  %ne = sea.icmp ne, %x, %m : i8
+  sea.assume %ne
+  %a = sea.abs %x : i8
+  %c = sea.icmp sge, %a, %z : i8
+  sea.assert %c
+  sea.halt
+}
+
+//--- removed.mlir
+sea.program @main {
+  %x = sea.nondet "nondet_i8" [0] : i8
+  %y = sea.nondet "nondet_i8" [1] : i8
+  %t = sea.xor %y, %y : i8
+  %s = sea.add %x, %t : i8
+  %k = sea.const 5 : i8
+  %c = sea.icmp ne, %s, %k : i8
+  sea.assert %c
+  sea.halt
+}
+
+//--- chain.mlir
+sea.program @main {
+  %x = sea.nondet "x" [0] : i8
+  %c42 = sea.const 42 : i8
+  %a = sea.icmp eq, %x, %c42 : i8
+  sea.assume %a
+  %b = sea.icmp ne, %x, %c42 : i8
+  sea.assume %b
+  %f = sea.const 0 : i1
+  sea.assert %f
+  sea.halt
+}
+
+//--- relax-sat.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @relaxsat {
+  %m0 = sea.mem.nondet "m" [0] : !m
+  %c64 = sea.const 64 : i64
+  %a = sea.malloc %c64 align 8 [1] : i64 -> !sea.ptr<64>
+  %c16 = sea.const 16 : i64
+  %k = sea.nondet "k" [2] : i64
+  %kle = sea.icmp ult, %k, %c16 : i64
+  sea.assume %kle
+  %j = sea.nondet "j" [3] : i64
+  %jle = sea.icmp ult, %j, %c16 : i64
+  sea.assume %jle
+  %j2 = sea.nondet "j2" [4] : i64
+  %jj = sea.icmp ult, %j2, %c16 : i64
+  sea.assume %jj
+  %i = sea.nondet "i" [5] : i64
+  %ile = sea.icmp ult, %i, %c16 : i64
+  sea.assume %ile
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %pkj = sea.ptr.add %pk, %j : !sea.ptr<64>, i64
+  %pkj2 = sea.ptr.add %pk, %j2 : !sea.ptr<64>, i64
+  %pki = sea.ptr.add %pk, %i : !sea.ptr<64>, i64
+  %pi = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %x1 = sea.load %m0[%pkj] : !m -> i8
+  %x2 = sea.load %m0[%pkj2] : !m -> i8
+  %x3 = sea.load %m0[%pki] : !m -> i8
+  %x4 = sea.load %m0[%pi] : !m -> i8
+  %x5 = sea.load %m0[%pj] : !m -> i8
+  %x6 = sea.load %m0[%pk] : !m -> i8
+  %e1 = sea.icmp eq, %x1, %x2 : i8
+  %s1 = sea.add %x3, %x4 : i8
+  %s2 = sea.add %s1, %x5 : i8
+  %s3 = sea.add %s2, %x6 : i8
+  %c0 = sea.const 0 : i8
+  %c9 = sea.const 9 : i8
+  %e2 = sea.icmp eq, %s3, %c9 : i8
+  sea.assume %e2
+  sea.assert %e1
+  sea.halt
+}
+
+//--- relax-unsat.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @relaxunsat {
+  %m0 = sea.mem.nondet "m" [0] : !m
+  %c64 = sea.const 64 : i64
+  %a = sea.malloc %c64 align 8 [1] : i64 -> !sea.ptr<64>
+  %c16 = sea.const 16 : i64
+  %k = sea.nondet "k" [2] : i64
+  %kle = sea.icmp ult, %k, %c16 : i64
+  sea.assume %kle
+  %j = sea.nondet "j" [3] : i64
+  %jle = sea.icmp ult, %j, %c16 : i64
+  sea.assume %jle
+  %j2 = sea.nondet "j2" [4] : i64
+  %jj = sea.icmp eq, %j2, %j : i64
+  sea.assume %jj
+  %i = sea.nondet "i" [5] : i64
+  %ile = sea.icmp ult, %i, %c16 : i64
+  sea.assume %ile
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %pkj = sea.ptr.add %pk, %j : !sea.ptr<64>, i64
+  %pkj2 = sea.ptr.add %pk, %j2 : !sea.ptr<64>, i64
+  %pki = sea.ptr.add %pk, %i : !sea.ptr<64>, i64
+  %pi = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %x1 = sea.load %m0[%pkj] : !m -> i8
+  %x2 = sea.load %m0[%pkj2] : !m -> i8
+  %x3 = sea.load %m0[%pki] : !m -> i8
+  %x4 = sea.load %m0[%pi] : !m -> i8
+  %x5 = sea.load %m0[%pj] : !m -> i8
+  %x6 = sea.load %m0[%pk] : !m -> i8
+  %e1 = sea.icmp eq, %x1, %x2 : i8
+  %s1 = sea.add %x3, %x4 : i8
+  %s2 = sea.add %s1, %x5 : i8
+  %s3 = sea.add %s2, %x6 : i8
+  %c0 = sea.const 0 : i8
+  %c9 = sea.const 9 : i8
+  %e2 = sea.icmp eq, %s3, %c9 : i8
+  sea.assume %e2
+  sea.assert %e1
+  sea.halt
+}
+
+//--- loadptr.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @loadptr {
+  %m0 = sea.mem.nondet "m" [0] : !m
+  %c8 = sea.const 8 : i64
+  %slot = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  %p = sea.load %m0[%slot] align 8 : !m -> !sea.ptr<64>
+  %v = sea.load %m0[%p] : !m -> i8
+  %z = sea.const 0 : i8
+  %c = sea.icmp eq, %v, %z : i8
+  sea.assert %c
+  sea.halt
+}
+
+//--- defs.mlir
+sea.program @main {
+  %a = sea.nondet "a" [0] : i8
+  %b = sea.nondet "b" [1] : i8
+  %c = sea.nondet "c" [2] : i8
+  %d = sea.nondet "d" [3] : i8
+  %e = sea.nondet "e" [4] : i8
+  %c1 = sea.const 1 : i8
+  %c2 = sea.const 2 : i8
+  %c3 = sea.const 3 : i8
+  %b1 = sea.add %b, %c1 : i8
+  %ea = sea.icmp eq, %a, %b1 : i8
+  sea.assume %ea
+  %c2s = sea.xor %c, %c2 : i8
+  %eb = sea.icmp eq, %b, %c2s : i8
+  sea.assume %eb
+  %d3 = sea.add %d, %c3 : i8
+  %ec = sea.icmp eq, %c, %d3 : i8
+  sea.assume %ec
+  %e5 = sea.mul %e, %e : i8
+  %ed = sea.icmp eq, %d, %e5 : i8
+  sea.assume %ed
+  %ne = sea.icmp ne, %a, %e : i8
+  sea.assert %ne
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

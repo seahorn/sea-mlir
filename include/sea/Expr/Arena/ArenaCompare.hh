@@ -46,6 +46,10 @@ struct SolveEqsRun {
   /// goes to a solver, off when the rewritten file is the output (the
   /// claim stays equivalence)
   bool dropDefsOutput = false;
+  /// with dropDefsOutput: export each dropped definition into
+  /// ArenaRun::droppedDefs (the model extension of a solver's model of the
+  /// output to the input)
+  bool recordDropped = false;
   /// the size phase after a phase starts from what the phase made or left
   /// private and the nodes the last size phase left waiting (as root
   /// elimination's, RootElimOptions::incremental); false: every node
@@ -95,6 +99,10 @@ struct ArenaRun {
   LinEqStats linEqStats;
   uint64_t linEqSizeFired = 0;
   double linEqSeconds = 0;
+  /// SolveEqsRun::recordDropped: the dropped definitions (atom, term) in
+  /// drop order; a later one's atom may occur in an earlier one's term, so
+  /// a model extends by evaluating them in reverse order
+  std::vector<std::pair<Expr, Expr>> droppedDefs;
   /// reportCost: adderCost of the output's cone and of its projection
   /// without the definitions drop-def would remove (solve::residualCost)
   bool costReported = false;

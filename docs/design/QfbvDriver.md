@@ -173,3 +173,48 @@ What the sample shows:
   large queries (9 of the 10 check timeouts).
 - The rewrite with `--solve` (z3 mode) drops definitions, so its output
   is smaller than cert mode's.
+
+## The arena backend
+
+`sea-vc --solver=arena` (also `sea-expr-eval --solver=arena`) puts the
+same rewrite and the same z3 tactic in front of sea-vc's queries, as a
+fourth backend of the solver factory (`Backend::Arena`,
+`include/sea/Expr/Smt/ArenaSolver.hh`). It is an experiment backend:
+every choice below is a switch, so the rewrite can be measured against
+plain z3 on the same query.
+
+A check takes the assertions of the solver (all frames, plus the
+assumptions of a `check-sat-assuming`), rewrites their conjunction with
+the pipeline of `sea-terms --rewrite=dag` (its defaults: solve-eqs and
+the linear-equations phase, the dag rules), and gives the output to a
+fresh z3 solver under the tactic of the table above: `aig` by default,
+`--z3-tactic=bitblast|default|<tactic>` replaces it. `--arena-effort=fast`
+is `--rewrite-effort=fast`.
+
+| case | what the backend does |
+|---|---|
+| a query outside the Boolean / bit-vector layer (an array, an uninterpreted function, an Int) | error `vc.arena-unsupported` naming the operators and sorts, exit 1; never solved another way. sea-vc reduces a query to bit-vectors with the Ackermann lowering; a query it leaves with arrays (`--ackermannize=off`, a store the eager lowering keeps, the `--check-inb` parts) is refused |
+| push / pop, several checks, assumptions | each check rewrites and solves its whole assertion set anew: no state is kept between checks. `--reach` (incremental or not), `--ack-relax-mode=incremental`, `--split` and `--unroll-check-cuts` run this way |
+| unsat cores | not given (error `vc.arena-unsat-core`); sea-vc asks for none |
+| models | a model of the asserted query, which sea-vc replays as for any backend. With drop-def off (default) the rewrite is an equivalence over all atoms, so an atom the output lost takes any value (z3's model completion). With `--arena-drop-defs`, the dropped definitions `x = t` are recorded at the `w` step and evaluated in reverse drop order under z3's model (a later round's atom can occur in an earlier round's term, never the reverse), and each `x` takes the value of its `t` |
+| `--timeout` | covers the bit-vector check, rewrite and solve: z3 gets what the rewrite left. The rewrite is not interrupted; one that takes the whole timeout answers unknown (reason `timeout`, `rewrite-timeouts=` counts it) |
+| warning `vc.arena-round-cap` | at full effort, solve-eqs stopped at its round bound before its fixpoint; the rewrite is still an equivalence, and the output may keep definitions a longer run would have removed |
+| `--reach-rlimit` | z3's, for the solve after the rewrite |
+| `--smt2` | the query as given to the backend, before the rewrite (`--arena-log` with `sea-terms` gives the rewritten one) |
+| `--arena-log=<prefix>` | the certificate log of each check's rewrite (`<prefix>.log`, `.rules.json`, `.in.terms`, `.out.terms`; check $k > 1$ of the run: `<prefix>.<k>.*`), checked by `utils/arena-certify.py`. The certificate is not checked by sea-vc itself |
+| auxiliary checks (`--seam-check`, `--narrow-check`, ...) | z3 |
+| mul overflow | expanded (as for Yices): the term layer has no overflow predicate |
+
+sea-vc prints `arena.config` (effort, drop-def, the last solve's tactic as
+given, `none` when no solve ran),
+`arena.checks`, `arena.rewrite-time`, `arena.solve-time`,
+`arena.nodes-before`, `arena.nodes-after` (sums over the run's checks;
+BRUNCH_STAT lines with `--brunch-stats`) and `arena.rewrite`
+(`rewrites=`, `solve-eqs-fired=`, `dropped=`, `rewrite-timeouts=`,
+`bv-check-time=`: the walk that checks the bit-vector layer before the
+import),
+after the solve or the reach targets.
+
+`test/Interp/semantics-arena.test` checks the backend's answers on every
+op of the dialect against z3 (`check-semantics.py --arena`), and
+`test/VC/arena-solver.test` its models, frames and errors in sea-vc.

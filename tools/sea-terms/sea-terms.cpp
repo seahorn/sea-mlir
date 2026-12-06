@@ -21,6 +21,7 @@
 #include "sea/Expr/Arena/TermFormat.hh"
 #include "sea/Expr/Arena/TermsIO.hh"
 #include "sea/Expr/Expr.hh"
+#include "sea/Expr/Smt/ArenaSolver.hh"
 #include "sea/Expr/Smt/EZ3.hh"
 #include "sea/Expr/Smt/Smt2Dialect.hh"
 #include "sea/Expr/Smt/Solver.hh"
@@ -817,41 +818,6 @@ std::vector<Expr> constantsOf(ArrayRef<Expr> roots) {
   return out;
 }
 
-/// Whether \p roots' cones have a bit-vector division or remainder
-bool hasDivRem(ArrayRef<Expr> roots) {
-  std::set<const ENode *> seen;
-  std::vector<Expr> stack(roots.begin(), roots.end());
-  while (!stack.empty()) {
-    Expr e = stack.back();
-    stack.pop_back();
-    if (!seen.insert(e.get()).second)
-      continue;
-    if (isOpX<BUDIV>(e) || isOpX<BSDIV>(e) || isOpX<BUREM>(e) ||
-        isOpX<BSREM>(e) || isOpX<BSMOD>(e))
-      return true;
-    for (auto it = e->args_begin(); it != e->args_end(); ++it)
-      stack.push_back(Expr(*it));
-  }
-  return false;
-}
-
-/// The z3 tactic of --z3-tactic \p name for \p roots (empty: z3's own).
-/// bitblast / aig: no word-level work, the arena did it. z3's bit-blaster
-/// refuses bvudiv, bvsdiv, bvurem, bvsrem and bvsmod (it takes their
-/// _i forms, without the division by zero, which z3's rewriter makes):
-/// a query with one runs simplify first.
-std::string z3TacticFor(StringRef name, ArrayRef<Expr> roots) {
-  if (name == "default")
-    return "";
-  if (name != "bitblast" && name != "aig")
-    return name.str();
-  std::string t = "(then ";
-  if (hasDivRem(roots))
-    t += "simplify ";
-  t += name == "aig" ? "bit-blast aig sat)" : "bit-blast sat)";
-  return t;
-}
-
 std::string printed(const Expr &e) {
   std::ostringstream s;
   s << *e;
@@ -1401,7 +1367,7 @@ int main(int argc, char **argv) {
         fallback =
             !arena::writeExprTerms(null, efac, roots, /*pureBv=*/true, err);
       }
-      cfg.z3Tactic = fallback ? "" : z3TacticFor(z3Tactic, roots);
+      cfg.z3Tactic = fallback ? "" : sea::solver::qfbvTactic(z3Tactic, roots);
       lines << "solve.z3-tactic: "
             << (fallback               ? "default (non-bv input)"
                 : cfg.z3Tactic.empty() ? "default"

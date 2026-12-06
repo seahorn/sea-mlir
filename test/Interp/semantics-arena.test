@@ -1,0 +1,8 @@
+ORACLE: op semantics vs z3, for the arena backend (the arena rewrite of the
+term, then z3; see test/README.md).
+REQUIRES: z3
+RUN: %python %sea_src_root/utils/check-semantics.py --sea-run sea-run --sea-expr-eval sea-expr-eval --sea-opt sea-opt --z3 %z3 --no-yices --arena --seed 2 --random 3 | FileCheck %s
+CHECK: checked {{[0-9]+}} cases, {{[0-9]+}} results from 4 implementations (sea-run, expanded, expr-z3, expr-arena), 0 mismatches
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

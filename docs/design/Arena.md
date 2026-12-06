@@ -848,6 +848,9 @@ Front ends:
   them), or on an SMT-LIB file; `--to-terms` converts an SMT-LIB file to
   the term format.
 - `sea-terms` is the arena's own driver (ArenaFormat.md, "Tools").
+- `sea-vc --solver=arena` solves sea-vc's queries with the rewrite in
+  front of z3 (QfbvDriver.md, "The arena backend"): the query it
+  rewrites is the one the solver gets, after the last encoding step.
 
 The slice the comparison runs is more than BvRules: SeaM's `eq`, `ite`,
 `neg`, `add` and `sub` rules run first for their operators also without

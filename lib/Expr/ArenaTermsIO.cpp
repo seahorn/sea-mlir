@@ -12,6 +12,9 @@
 #include "sea/Expr/Arena/TermFormat.hh"
 #include "sea/Expr/Arena/TermsIO.hh"
 #include "sea/Expr/TypeChecker.hh"
+// boost hash templates are only forward-declared by Expr.hh: defined here,
+// so a tool that links the term writer (the arena solver) needs no include
+#include <boost/functional/hash.hpp>
 
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"

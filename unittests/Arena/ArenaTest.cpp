@@ -30,6 +30,9 @@
 //    id); a patch makes the keys above it stale, reported once, and the new
 //    key is that of the new term; operators and leaf names decide first (a
 //    rewrite deep below does not change such an order);
+//  - dropdefs: solve::dropDefs reports the definitions it drops pass by
+//    pass, in drop order (a later pass's atom may occur in an earlier
+//    pass's term);
 //  - log: every line is JSON, d / e / x / q as documented;
 //  - static: a replace without a Reason does not compile (detection idiom,
 //    static_assert: this file would not build otherwise).
@@ -55,6 +58,7 @@
 #include "sea/Expr/Arena/ArenaLog.hh"
 #include "sea/Expr/Arena/ExprBridge.hh"
 #include "sea/Expr/Arena/Machine.hh"
+#include "sea/Expr/Arena/SolveEqs.hh"
 #include "sea/Expr/Arena/TermFormat.hh"
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/RewriteFamilies.hh"
@@ -2363,6 +2367,46 @@ void testFactsDry() {
   llvm::outs() << "test: facts in dry runs ok\n";
 }
 
+//===----------------------------------------------------------------------===//
+// dropdefs: the order of the dropped definitions
+//===----------------------------------------------------------------------===//
+
+// y = x + 1 and x = z + 5 and z != 0: x occurs in y's definition, so only y
+// is droppable in the first pass; with that conjunct gone x has one use and
+// drops in the second. onDrop is called once per pass, in drop order, and a
+// later pass's atom may occur in an earlier pass's term (x in y = x + 1):
+// the order a model extends by (the reverse of this one).
+void testDropDefs() {
+  ExprFactory f;
+  Expr x = bv(f, "x", 8), y = bv(f, "y", 8), z = bv(f, "z", 8);
+  Arena A;
+  ExprBridge B(A, f);
+  B.importRoot(mk<AND>(mk<EQ>(y, mk<BADD>(x, num(f, 1, 8))),
+                       mk<EQ>(x, mk<BADD>(z, num(f, 5, 8))),
+                       mk<NEQ>(z, num(f, 0, 8))));
+  const NodeId xa = B.import(x), ya = B.import(y), za = B.import(z);
+  solve::Stats st;
+  std::vector<std::vector<NodeId>> rounds;
+  const uint64_t n = solve::dropDefs(
+      A, st, nullptr, [&](llvm::ArrayRef<std::pair<NodeId, NodeId>> defs) {
+        std::vector<NodeId> atoms;
+        for (const auto &d : defs)
+          atoms.push_back(d.second);
+        rounds.push_back(std::move(atoms));
+      });
+  CHECK(n == 2 && st.dropped == 2, "drop-def drops two definitions");
+  CHECK(rounds.size() == 2, "drop-def took two rounds");
+  if (rounds.size() == 2) {
+    CHECK(rounds[0].size() == 1 && rounds[0][0] == ya,
+          "the first pass drops y's definition");
+    CHECK(rounds[1].size() == 1 && rounds[1][0] == xa,
+          "the second pass drops x's definition");
+  }
+  (void)za;
+  VERIFY(A);
+  llvm::outs() << "test: drop-def order ok\n";
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -2448,6 +2492,7 @@ int main(int argc, char **argv) {
   testWordArith();
   testFacts();
   testFactsDry();
+  testDropDefs();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }

@@ -33,6 +33,7 @@
 #ifdef WITH_BITWUZLA
 #include "sea/Expr/Smt/BitwuzlaSolverImpl.hh"
 #endif
+#include "sea/Expr/Smt/ArenaSolver.hh"
 #include "sea/Expr/Smt/EZ3.hh"
 #include "sea/Expr/Smt/LogicGuard.h"
 #include "sea/Expr/Smt/SolverFactory.h"
@@ -118,7 +119,49 @@ static cl::opt<Backend>
             cl::values(clEnumValN(Backend::Z3, "z3", "z3 (default)"),
                        clEnumValN(Backend::Yices, "yices", "Yices 2"),
                        clEnumValN(Backend::Bitwuzla, "bitwuzla",
-                                  "Bitwuzla (if built with BITWUZLA_ROOT)")));
+                                  "Bitwuzla (if built with BITWUZLA_ROOT)"),
+                       clEnumValN(Backend::Arena, "arena",
+                                  "the arena rewriter in front of z3, an "
+                                  "experiment backend (each check rewritten "
+                                  "as sea-terms --rewrite=dag, then z3; "
+                                  "docs/design/QfbvDriver.md)")));
+
+/// --solver=arena: the solver of the verdict and of the reach, --ack-relax
+/// and --split part checks; z3 for the auxiliary checks
+static cl::opt<std::string> arenaEffort(
+    "arena-effort",
+    cl::desc("With --solver=arena: the rewrite's effort, full (solve-eqs to "
+             "its fixpoint, checked by a whole-cone size phase; default) or "
+             "fast (at most 32 phases, no whole-cone check), as sea-terms "
+             "--rewrite-effort"),
+    cl::init("full"));
+
+static cl::opt<bool> arenaDropDefs(
+    "arena-drop-defs",
+    cl::desc("With --solver=arena: drop-def as the rewrite's final phase "
+             "(definitions x = t whose atom has no other use removed; a "
+             "model gives x the value of t); default off"),
+    cl::init(false));
+
+static cl::opt<std::string> arenaSolverLog(
+    "arena-log",
+    cl::desc("With --solver=arena: write the certificate log of each "
+             "rewrite, <prefix>.log, .rules.json, .in.terms, .out.terms "
+             "(check k > 1 of the run: <prefix>.<k>.*), for "
+             "utils/arena-certify.py"),
+    cl::value_desc("prefix"), cl::init(""));
+
+/// z3 or the arena backend (z3 behind the rewrite): the z3 limits and
+/// settings apply
+static bool z3Family() {
+  return backend == Backend::Z3 || backend == Backend::Arena;
+}
+
+/// The backend of the auxiliary checks (--seam-check, --narrow-check, ...):
+/// the verdict's, but z3 for --solver=arena
+static Backend auxBackend() {
+  return backend == Backend::Arena ? Backend::Z3 : backend;
+}
 
 static cl::opt<bool> smt2("smt2",
                           cl::desc("Print the query as SMT-LIB and exit"),
@@ -686,7 +729,10 @@ static cl::opt<std::string> z3Tactic(
              "tactic.default_tactic, as SeaHorn's --horn-bmc-tactic; e.g. "
              "smtfd, sat; a tactic ending in `sat)` or `sat` also sets "
              "sat.euf=true, as SeaHorn). Applies to the solver of the verdict "
-             "only, not to the auxiliary checks. default: z3's own"),
+             "only, not to the auxiliary checks. default: z3's own. With "
+             "--solver=arena: the tactic of the solve after the rewrite "
+             "(aig, the default; bitblast; default: z3's own; or a tactic "
+             "expression)"),
     cl::init("default"));
 
 static cl::opt<std::string> z3Logic(
@@ -2996,6 +3042,33 @@ TYPICAL:
   sea-vc p.mlir --solver=bitwuzla  # same with Bitwuzla (only if sea-mlir was
                                  #   built with -DBITWUZLA_ROOT=<install>;
                                  #   else an error)
+  sea-vc p.mlir --lower --solver=arena  # experiment backend: each check's
+                                 #   assertions rewritten by the arena (the
+                                 #   pipeline of sea-terms --rewrite=dag),
+                                 #   then z3 with (then bit-blast aig sat)
+                                 #   (simplify first with a division or
+                                 #   remainder); --z3-tactic=bitblast|
+                                 #   default|<tactic> replaces it. A query
+                                 #   outside the Boolean / bit-vector layer
+                                 #   (an array left: --ackermannize=off, a
+                                 #   store the eager lowering keeps) is error
+                                 #   vc.arena-unsupported, exit 1, never
+                                 #   solved another way. Push / pop and
+                                 #   repeated checks (--reach, --ack-relax-
+                                 #   mode=incremental) solve each check's
+                                 #   whole assertion set anew. Models are of
+                                 #   the asserted query (atoms the rewrite
+                                 #   removed: any value; dropped definitions:
+                                 #   their terms' values) and replay as
+                                 #   usual. --arena-effort=full|fast (full),
+                                 #   --arena-drop-defs (off), --arena-log=
+                                 #   <prefix> (certificate log per check, for
+                                 #   utils/arena-certify.py). --timeout
+                                 #   covers the bit-vector check, rewrite and
+                                 #   solve (the rewrite is not interrupted);
+                                 #   --reach-rlimit is z3's after the
+                                 #   rewrite. The auxiliary checks
+                                 #   use z3. docs/design/QfbvDriver.md
   sea-vc p.mlir --smt2           # print the query (SMT-LIB) only: a
                                  #   header (; sea.smt2-dialect, one
                                  #   ; sea.smt2-nonportable <name> line per
@@ -4596,6 +4669,17 @@ OUTPUT (stdout, `key: value` lines):
                                   result rests on; docs/design/CheckInb.md)
   solver-answer: sat|unsat|unknown  (the solver's answer, after its check;
                                   not the verdict)
+  arena.config: effort=full|fast drop-defs=0|1
+                tactic=aig|bitblast|default|<expr>|none
+  arena.checks: <n>               (--solver=arena, after the solve or the
+  arena.rewrite-time: <s>          reach targets: sums over the run's arena
+  arena.solve-time: <s>            checks; rewrite-time: import, rewrite,
+  arena.nodes-before: <n>          export; solve-time: z3; nodes: the cones
+  arena.nodes-after: <n>           at import and after the rewrite;
+  arena.rewrite: rewrites= solve-eqs-fired= dropped= rewrite-timeouts=
+                bv-check-time= (the check of the bit-vector layer, s)
+                                  BRUNCH_STAT for checks, the times and
+                                  the nodes)
   result: sat|unsat|unknown|none  (the verdict, one line per run that
                                   reached a solver: sat / unsat only with
                                   exit status 0 and a confirmed answer (a
@@ -6297,9 +6381,9 @@ int main(int argc, char **argv) {
                 "--yices-* are unavailable (configure with "
                 "-DSEA_ENABLE_YICES=ON -DYICES2_ROOT=<install>)");
 #endif
-  if (smt2Dialect.getNumOccurrences() && backend != Backend::Z3)
-    return fail("--smt2-dialect needs --solver=z3 (z3's printer; Bitwuzla "
-                "prints its own query)");
+  if (smt2Dialect.getNumOccurrences() && !z3Family())
+    return fail("--smt2-dialect needs --solver=z3 or arena (z3's printer; "
+                "Bitwuzla prints its own query)");
   if (vcgenOnly && queryOut())
     return fail("--vcgen-only runs no solver; --smt2 / --terms print the "
                 "solver's query: use one");
@@ -6430,8 +6514,15 @@ int main(int argc, char **argv) {
                 ptrCompanion == CompanionMode::Check))
     return fail("--reach: --ptr-companion=assume|check is not supported "
                 "(use exact or off)");
-  if (reach && reachRlimit && backend != Backend::Z3)
-    return fail("--reach-rlimit is a z3 limit (--solver=z3)");
+  if (reach && reachRlimit && !z3Family())
+    return fail("--reach-rlimit is a z3 limit (--solver=z3 or arena)");
+  if (backend != Backend::Arena &&
+      (arenaEffort.getNumOccurrences() || arenaDropDefs.getNumOccurrences() ||
+       !arenaSolverLog.empty()))
+    return fail("--arena-effort, --arena-drop-defs and --arena-log need "
+                "--solver=arena");
+  if (arenaEffort != "full" && arenaEffort != "fast")
+    return fail("--arena-effort: full or fast, not '" + arenaEffort + "'");
   if (memLimitPlant && !memLimit)
     return fail("--mem-limit-plant needs --mem-limit");
   // --mem-trace / --max-nodes / --max-rss: the watch of every VC run's
@@ -6981,7 +7072,8 @@ int main(int argc, char **argv) {
                 "equality of memories is not specified for lambdas)");
   if (lambdaMem && backend != Backend::Z3)
     return fail("vc.lambda-unsupported: --mem=lambda needs --solver=z3 "
-                "(the Yices and Bitwuzla marshalers refuse lambdas)");
+                "(the Yices and Bitwuzla marshalers refuse lambdas; the "
+                "arena takes bit-vectors only)");
   // case splitting (sea/VC/Split.h)
   const bool splitOn = !splitBool.empty() || !splitLeaves.empty() || splitAuto;
   gSplitRun = splitOn;
@@ -7179,7 +7271,10 @@ int main(int argc, char **argv) {
   // bvsmulo, checked against z3's by check-semantics.py --bitwuzla); Yices
   // gets the expansion (as do add / sub overflow for every solver: solvers
   // expand those eagerly anyway).
-  bool nativeMulOverflow = backend != Backend::Yices;
+  // The arena backend gets the expansion too: its term layer has no
+  // overflow predicate (a query with one would be arena-unsupported).
+  bool nativeMulOverflow =
+      backend != Backend::Yices && backend != Backend::Arena;
   // --check-inb: instrument, split, and run each part as a job of its own
   if (checkInb) {
     if (!program)
@@ -9696,6 +9791,43 @@ int main(int argc, char **argv) {
     solverConfig.yicesParams = yicesParams;
     solverConfig.z3PlantError = z3PlantError;
     solverConfig.naryBv = solverNarySums;
+    // --solver=arena: the rewrite's switches, and its counts over every
+    // check of the run (printed after the solve or the reach targets)
+    solverConfig.arenaFast = arenaEffort == "fast";
+    solverConfig.arenaDropDefs = arenaDropDefs;
+    solverConfig.arenaLog = arenaSolverLog;
+    if (backend == Backend::Arena)
+      solverConfig.arenaStats = std::make_shared<sea::solver::ArenaStats>();
+    auto printArenaStats = [&]() {
+      if (!solverConfig.arenaStats)
+        return;
+      const sea::solver::ArenaStats &a = *solverConfig.arenaStats;
+      sea::stats::Report r;
+      r.line("arena.config")
+          .kv("effort", arenaEffort.getValue())
+          .kv("drop-defs", arenaDropDefs ? 1 : 0)
+          .kv("tactic", a.tactic.empty() ? "none" : a.tactic);
+      r.line("arena.checks").value(a.checks).brunch(sea::stats::Brunch::Value);
+      r.line("arena.rewrite-time")
+          .seconds(a.rewriteSeconds)
+          .brunch(sea::stats::Brunch::Value);
+      r.line("arena.solve-time")
+          .seconds(a.solveSeconds)
+          .brunch(sea::stats::Brunch::Value);
+      r.line("arena.nodes-before")
+          .value(a.nodesBefore)
+          .brunch(sea::stats::Brunch::Value);
+      r.line("arena.nodes-after")
+          .value(a.nodesAfter)
+          .brunch(sea::stats::Brunch::Value);
+      r.line("arena.rewrite")
+          .kv("rewrites", a.rewrites)
+          .kv("solve-eqs-fired", a.solveEqsFired)
+          .kv("dropped", a.dropped)
+          .kv("rewrite-timeouts", a.rewriteTimeouts)
+          .kv("bv-check-time", llvm::formatv("{0:f3}", a.bvCheckSeconds).str());
+      r.print(vout(), brunchStats);
+    };
     // Backend::Bitwuzla without the library is an error (null solver)
     // \p limits: --timeout / --mem-limit (the solver of the verdict only)
     // \p timeoutMs: instead of --timeout (--ack-relax: what is left of it)
@@ -9711,7 +9843,13 @@ int main(int argc, char **argv) {
         // --smt2 prints the query and never checks it (the z3 dialect
         // declares ALL, LogicGuard.h's wrong sat is a check's): no guard
         config.z3LogicGuard = !smt2;
-        if (z3Tactic != "default") {
+        // --solver=arena: the tactic of the solve after the rewrite (aig:
+        // sea-qfbv's; --z3-tactic replaces it, aig / bitblast / default
+        // or an expression)
+        if (backend == Backend::Arena)
+          config.arenaTactic =
+              z3Tactic.getNumOccurrences() ? z3Tactic.getValue() : "aig";
+        else if (z3Tactic != "default") {
           config.z3Tactic = z3Tactic;
           config.z3SatEuf =
               z3Tactic == "sat" || StringRef(z3Tactic).ends_with("sat)");
@@ -10353,9 +10491,9 @@ int main(int argc, char **argv) {
         cl.rlimit = seamCheckRlimit;
         sea::solver::SolverConfig cc = solverConfig;
         cc.z3Relevancy0Push = true;
-        return sea::solver::makeSolver(efac, backend, cl, cc);
+        return sea::solver::makeSolver(efac, auxBackend(), cl, cc);
       };
-      if (backend != Backend::Z3 && backend != Backend::Bitwuzla && ms)
+      if (backend == Backend::Yices && ms)
         sea::diag::warn("seam.check-no-timeout",
                         "--seam-check-timeout is not supported for Yices: "
                         "its checks run without a time limit");
@@ -10419,7 +10557,7 @@ int main(int argc, char **argv) {
             // vacuous if the premise were unsat, so it is not run, and the
             // firing is never valid
             const bool viaRlimit =
-                backend == Backend::Z3 &&
+                auxBackend() == Backend::Z3 &&
                 hitRlimit(*cs, seamCheckRlimit, seamCheckTimeout,
                           pwatch.seconds());
             if (fillBytes) {
@@ -10504,7 +10642,7 @@ int main(int argc, char **argv) {
         }
         if (res != sea::solver::SolverResult::SAT) {
           ++unknown;
-          const bool viaRlimit = backend == Backend::Z3 &&
+          const bool viaRlimit = auxBackend() == Backend::Z3 &&
                                  hitRlimit(*cs, seamCheckRlimit,
                                            seamCheckTimeout, qwatch.seconds());
           if (viaRlimit)
@@ -10576,7 +10714,7 @@ int main(int argc, char **argv) {
         sea::solver::SolverConfig cc = solverConfig;
         // the solver's default configuration (no push): the obligations are
         // bit-vector arithmetic that its preprocessing settles
-        return sea::solver::makeSolver(efac, backend, cl, cc);
+        return sea::solver::makeSolver(efac, auxBackend(), cl, cc);
       };
       uint64_t nValid = 0, nInvalid = 0, nUnknown = 0, nUnexpr = 0;
       uint64_t nSyntactic = 0; // of nValid: the bound is a premise conjunct
@@ -11020,7 +11158,7 @@ int main(int argc, char **argv) {
       };
       // z3 says `canceled` for both limits: the rlimit unless the check took
       // the time of --timeout
-      if (backend == Backend::Z3)
+      if (z3Family())
         hooks.reasonUnknown = [](sea::solver::Solver &s,
                                  double sec) -> std::string {
           if (hitRlimit(s, reachRlimit, solveTimeout, sec))
@@ -11071,6 +11209,7 @@ int main(int argc, char **argv) {
       if (gMemWatch)
         gMemWatch->disarm();
       SEA_PHASE_END(reachPhase).kv("targets", reachTargets.size());
+      printArenaStats();
       // --unroll-check-cuts: the cuts are targets of this run (Unroll.md,
       // "Composition with a job")
       if (unrollCheckCuts)
@@ -11320,9 +11459,7 @@ int main(int argc, char **argv) {
     // read once: the log, solve-time and the split line show one value
     const double solveSec = solveClock.seconds();
     SEA_LOG(logSolve, sea::log::Flow)
-        .kv("backend", backend == Backend::Z3         ? "z3"
-                       : backend == Backend::Bitwuzla ? "bitwuzla"
-                                                      : "yices")
+        .kv("backend", sea::solver::backendName(backend))
         .kv("result", res == sea::solver::SolverResult::SAT     ? "sat"
                       : res == sea::solver::SolverResult::UNSAT ? "unsat"
                                                                 : "unknown")
@@ -11347,7 +11484,7 @@ int main(int argc, char **argv) {
       // QF_BV tactic's steps after bit-blasting (warning
       // smt.aig-limit-exceeded, sea::z3NoteTacticSatCheck); not after a
       // memory-out (z3 is at its limit, and the outcome says so)
-      if (backend == Backend::Z3 && solver->reason_unknown() != "memout")
+      if (z3Family() && solver->reason_unknown() != "memout")
         if (std::optional<uint64_t> mb = solver->statistic("max memory")) {
           auto &l = r.line("smt.z3-max-memory-mb").value(*mb);
           if (std::optional<uint64_t> lim = sea::z3AigMaxMemory())
@@ -11370,6 +11507,7 @@ int main(int argc, char **argv) {
       gSolverReached = true;
       r.print(vout(), brunchStats);
     }
+    printArenaStats();
     if (res == sea::solver::SolverResult::UNSAT) {
       emitResult("unsat");
       sea::stats::Report r;

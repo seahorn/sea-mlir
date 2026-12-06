@@ -11,7 +11,8 @@ An oracle checks meaning against an independent reference. Today:
 
 - `Interp/semantics-z3.test` + `utils/check-semantics.py`: op semantics vs
   z3, for the interpreter (sea-run), for Expr solved with z3 and with
-  Yices (sea-expr-eval; also Bitwuzla in `semantics-bitwuzla.test`), for sea-run after sea-expand-intrinsics
+  Yices (sea-expr-eval; also Bitwuzla in `semantics-bitwuzla.test`, and
+  the arena backend, `--solver=arena`, in `semantics-arena.test`), for sea-run after sea-expand-intrinsics
   (intrinsics are checked against their LangRef definitions in SMT-LIB),
   and for the op folders (`--fold`: sea-opt --sccp must fold every case
   to a sea.const of the reference value; also, under sea-opt

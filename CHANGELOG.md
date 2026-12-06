@@ -10,6 +10,22 @@
 ### Packaging
 - Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
 
+### New
+- `sea-vc --solver=arena` (also `sea-expr-eval --solver=arena`): an
+  experiment backend that rewrites each check's assertions with the arena
+  (the pipeline of `sea-terms --rewrite=dag`) and solves the output with
+  z3 under `(then bit-blast aig sat)` (`--z3-tactic` replaces it). Models
+  are of the asserted query and replay as usual, also with
+  `--arena-drop-defs` (dropped definitions evaluated in reverse order).
+  Push / pop and repeated checks (`--reach`, `--ack-relax-mode=incremental`)
+  solve each check anew. A query outside the Boolean / bit-vector layer is
+  error `vc.arena-unsupported`. Options `--arena-effort`,
+  `--arena-drop-defs`, `--arena-log`; lines `arena.config`,
+  `arena.checks`, `arena.rewrite-time`, `arena.solve-time`,
+  `arena.nodes-before`, `arena.nodes-after`, `arena.rewrite`
+  (docs/design/QfbvDriver.md, "The arena backend").
+  `check-semantics.py --arena` checks it against z3.
+
 ### Changes
 - sea-vc stops with exit status 1 when the solver answers ERROR (verdict,
   `--ack-relax` rounds, `--reach`), for every backend; it was `unknown`

@@ -1715,7 +1715,10 @@ uint64_t Engine::checkMust() { return m->checkMust(); }
 // Residual
 //===----------------------------------------------------------------------===//
 
-uint64_t dropDefs(Arena &A, Stats &s, llvm::function_ref<bool(NodeId)> keep) {
+uint64_t
+dropDefs(Arena &A, Stats &s, llvm::function_ref<bool(NodeId)> keep,
+         llvm::function_ref<void(llvm::ArrayRef<std::pair<NodeId, NodeId>>)>
+             onDrop) {
   uint64_t dropped = 0;
   auto droppable = [&](NodeId c, NodeId &x) {
     const Op op = A.op(c);
@@ -1754,6 +1757,8 @@ uint64_t dropDefs(Arena &A, Stats &s, llvm::function_ref<bool(NodeId)> keep) {
     const NodeId b = A.mkShared(Op::And, A.sort(R), A.param(R), args);
     if (b == R || A.fanout(b) != 0)
       break; // b is in use elsewhere: not a fresh root (rare)
+    if (onDrop)
+      onDrop(defs);
     A.weaken(R, b, defs, "drop-def");
     A.collect(R);
     dropped += defs.size();

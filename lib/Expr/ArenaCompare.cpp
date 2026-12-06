@@ -491,7 +491,24 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
           r.solveEqsStats.dropSizeFired += sizePhase().fired;
       }
       A.clearDying();
-      solve::dropDefs(A, r.solveEqsStats, keepTag);
+      std::function<void(llvm::ArrayRef<std::pair<NodeId, NodeId>>)> onDrop;
+      if (solveEqs->recordDropped)
+        onDrop = [&](llvm::ArrayRef<std::pair<NodeId, NodeId>> defs) {
+          // before the w step collects the old root's cone
+          std::vector<NodeId> ns;
+          for (auto [c, x] : defs) {
+            ns.push_back(x);
+            ns.push_back(A.arg(c, A.arg(c, 0) == x ? 1 : 0));
+          }
+          std::vector<Expr> es = B.exportNodes(ns);
+          for (size_t i = 0; i + 1 < es.size(); i += 2)
+            r.droppedDefs.push_back({es[i], es[i + 1]});
+        };
+      // (an empty std::function is no null function_ref: pass none)
+      if (onDrop)
+        solve::dropDefs(A, r.solveEqsStats, keepTag, onDrop);
+      else
+        solve::dropDefs(A, r.solveEqsStats, keepTag);
       r.after = rw::coneCounters(A);
     }
     if (reportCost) {
