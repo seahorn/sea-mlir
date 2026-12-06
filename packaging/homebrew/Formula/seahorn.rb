@@ -10,9 +10,9 @@ class Seahorn < Formula
   desc "Verification framework for LLVM 18 programs, without Clam"
   homepage "https://github.com/seahorn/seahorn"
   # SEAHORN_REVISION; version 18.0.0-dev.<commit date> until SeaHorn releases
-  url "https://github.com/seahorn/seahorn/archive/1f575106dc2dae7c71bdaff7348926efaf5dac76.tar.gz"
-  version "18.0.0-dev.20261125"
-  sha256 "40fb207e0716248dc38b22985a34fb9c4d4e334ef4ae9d258cfcde36ca48b3f5"
+  url "https://github.com/seahorn/seahorn/archive/84714fbbce942d8e9b8aa68599cd2f46996174a6.tar.gz"
+  version "18.0.0-dev.20261130"
+  sha256 "718a60e857fcc283fc75772fa242d09cda1080efd89f41caf6fcb9d507ef579b"
   license all_of: [
     { "Apache-2.0" => { with: "LLVM-exception" } },
     "BSD-2-Clause",
@@ -37,8 +37,8 @@ class Seahorn < Formula
 
   # SEADSA_REVISION
   resource "sea-dsa" do
-    url "https://github.com/seahorn/sea-dsa/archive/1e33f160e8c0b3f395176af019efd7f67f82a79b.tar.gz"
-    sha256 "11b69fed7a46f7aa4fa19754ae7adeb29c25d2cbfb067227a9191f14170e89a4"
+    url "https://github.com/seahorn/sea-dsa/archive/7ac3bc81dc6db961f57b79fb21645877e366c696.tar.gz"
+    sha256 "2d73c8d6fa8c7a1038540bfac38f87592f684a7c8eb521d8d7704797bcd1f7ba"
   end
 
   # LLVM_SEAHORN_REVISION
@@ -79,6 +79,13 @@ class Seahorn < Formula
 
   def install
     use_clang18
+    if OS.mac?
+      # libSystem re-exports libunwind, and ld looks it up in the -L
+      # directories first: SeaHorn's -L of llvm@18's lib (which holds a
+      # libunwind.dylib) would link llvm@18's unwinder, the system's
+      # libc++abi raising through the other one. The SDK's comes first
+      ENV.prepend "LDFLAGS", "-L#{MacOS.sdk_path}/usr/lib/system"
+    end
     # SeaHorn's CMake looks for `python3`
     ENV.prepend_path "PATH", formula_opt_libexec("python@3.15")/"bin"
     notices = share/"doc/seahorn/third-party"
@@ -97,6 +104,18 @@ class Seahorn < Formula
 
     z3 = libexec/"z3"
     resource("z3").stage do
+      # clang 19 and newer (Apple clang 21 on macOS 26) reject, already in
+      # a template's definition, accesses to members its class does not
+      # have; later z3 releases fixed them. None of the four is ever
+      # instantiated: the existing members are named, z3's code is unchanged
+      inreplace "src/math/lp/column_info.h", "c.m_low_bound)", "c.m_lower_bound)"
+      inreplace "src/math/lp/static_matrix.h", "v.m_matrix.get(", "v.m_matrix.get_elem("
+      inreplace "src/math/lp/static_matrix_def.h", "A.get_value_of_column_cell(col)", "A.get_val(col)"
+      # tail_matrix has get_elem only as a matrix, in debug builds
+      inreplace "src/math/lp/tail_matrix.h" do |s|
+        s.sub! "    struct ref_row {", "#ifdef Z3DEBUG\n    struct ref_row {"
+        s.sub! "return ref_row(*this, i);}\n", "return ref_row(*this, i);}\n#endif\n"
+      end
       system "cmake", "-S", ".", "-B", "build", "-G", "Ninja",
              "-DZ3_BUILD_LIBZ3_SHARED=ON", "-DZ3_BUILD_TEST_EXECUTABLES=OFF",
              "-DZ3_BUILD_PYTHON_BINDINGS=OFF",
@@ -156,6 +175,14 @@ class Seahorn < Formula
       "llvm"         => llvm.version.to_s,
     }
     (libexec/"share/seahorn/build-pins.txt").write pins.map { |key, value| "#{key}: #{value}\n" }.join
+
+    if OS.mac?
+      unwind = Dir[libexec/"bin/*", libexec/"**/*.dylib"].select do |f|
+        File.file?(f) && !File.symlink?(f) &&
+          Utils.safe_popen_read("otool", "-L", f).lines.drop(1).any? { |lib| lib.include?("libunwind") }
+      end
+      odie "linked to a libunwind other than the system's: #{unwind.join(" ")}" unless unwind.empty?
+    end
 
     rewrite_shebang detected_python_shebang, libexec/"bin/sea", libexec/"bin/stats.py"
     # `sea` compiles with clang-18 from PATH: llvm@18's first
