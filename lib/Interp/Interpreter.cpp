@@ -1540,6 +1540,7 @@ FailureOr<uint64_t> Interpreter::rangeCells(Buffer &b, const APInt &len,
   }
   APInt n = len.udiv(b.units);
   if (n.ugt(options.maxMemOpCells)) {
+    errKind = RunErrorKind::Limit;
     error = (what + " of " + llvm::toString(n, 10, false) +
              " cells exceeds the interpreter limit")
                 .str();
@@ -1903,6 +1904,7 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
     // cell k at addr + k cells (the verifier: the data's cells are the
     // memory's, and they fit the index space)
     if (mf.getNumCells() > options.maxMemOpCells) {
+      errKind = RunErrorKind::Limit;
       error = "fill of " + std::to_string(mf.getNumCells()) +
               " cells exceeds the interpreter limit";
       return failure();
@@ -2517,11 +2519,13 @@ LogicalResult Interpreter::execBoxSet(BoxSetOp op, std::string &error,
     }
   }
   if (!skip && cells > options.maxMemOpCells) {
+    errKind = RunErrorKind::Limit;
     error = "box.set of " + std::to_string(cells) +
             " cells exceeds the interpreter limit";
     return failure();
   }
   if (!skip && cells > 1 && a + llvm::Log2_64_Ceil(cells) > 63) {
+    errKind = RunErrorKind::Limit;
     error = "box.set: offsets beyond 2^63 are not supported by the "
             "interpreter";
     return failure();
@@ -2621,13 +2625,15 @@ RunResult Interpreter::run() {
         noteOp(*prevOp);
         for (Value r : prevOp->getResults())
           afterValue(r);
-        if (LLVM_UNLIKELY(poisonOverflow))
+        if (LLVM_UNLIKELY(poisonOverflow)) {
+          errKind = RunErrorKind::Limit;
           return finish(RunStatus::Error, prevOp,
                         "more than " +
                             std::to_string(std::min<uint64_t>(
                                 options.maxPoisonSets, UINT16_MAX)) +
                             " distinct sets of broken ptr.index promises "
                             "(--max-poison-sets, RunOptions::maxPoisonSets)");
+        }
       }
       prevOp = &op;
       if (options.onOp)

@@ -159,6 +159,10 @@
   cells used to verify without `--seam` and are now refused.
 
 ### Interpreter (`sea-run`)
+- The interpreter's limit errors (cell limits of memset / memmove /
+  memhavoc, `sea.mem.fill` and `sea.box.set`, box.set's offsets beyond
+  2^63, `--max-poison-sets`) set the error kind `limit` themselves instead
+  of through the default of an error without a kind. No output changes.
 - Print ops (`sea.print`, `sea.print.mem`, scopes) no longer count as
   steps: a program with prints reaches `--max-steps` where its print-free
   twin does, with or without `--print=off`, and `steps:` counts the
