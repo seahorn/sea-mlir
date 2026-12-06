@@ -15,7 +15,7 @@
   last size phase run before drop-def and see the definitions it will
   remove as gone (their uses no longer make a term shared for the fanout
   guards and the gain; docs/design/Arena.md, "The size phase before
-  drop-def"). wienand-cav2008 commute08..64 now rewrite to `false`. New
+  drop-def"). A family of commutativity miters now rewrites to `false`. New
   counters `drop-pending=` and `drop-size-fired=` on `rewrite.solve-eqs`.
   Fixed: with drop-def on and lin-eqs firing, the certificate was
   rejected (`w.phase`: lin-eqs' steps followed the `w` step).

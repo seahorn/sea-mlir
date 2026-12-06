@@ -7,7 +7,7 @@
 RUN: rm -rf %t && mkdir -p %t
 RUN: split-file %s %t/in
 
-// a commute miter (wienand-cav2008 commute08, reduced): the kept
+// a commute miter (reduced from a benchmark): the kept
 // definitions x and y used the inner products, so bv.ac.private did not
 // open them and the miter stayed; seen as gone, the products flatten and
 // the miter folds to false before drop-def

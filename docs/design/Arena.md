@@ -5349,7 +5349,7 @@ Code: `runArena` (`lib/Expr/ArenaCompare.cpp`), `Arena::setDying`,
 drop-def is the final phase: after a `w` step the log admits only `d`,
 `w`, `x` and `q` steps (SolveEqs.md, "drop-def"), so no size rule can run
 on what a drop exposes. A definition that drop-def removes still counts
-as a use for every phase before it. In wienand-cav2008 commute08 the kept
+as a use for every phase before it. In a commute miter the kept
 definitions `var14 = v3 * v2` and `var20 = v3 * v4` gave the inner
 products of the miter `(v3 * v2) * v4 = (v3 * v4) * v2` a fanout of 2;
 `bv.ac.private` opens only arguments of fanout 1, and the full
@@ -5389,7 +5389,7 @@ uses is removed.
 A definition `x = t` whose term a step of the phase rewrites follows it:
 the step's `e` replaces t, the patch moves the definition's edge to the
 replacement, and the definition stays droppable (x still occurs only in
-it). In commute08, `var16 = (v3 * v2) * v4` became `var16 = v2 * v3 * v4`
+it). In that miter, `var16 = (v3 * v2) * v4` became `var16 = v2 * v3 * v4`
 before the miter folded. drop-def checks every definition again on the
 structure at its time (`dropDefs`: atom of one use, conjunct of one use);
 a definition the phase made not droppable stays (the counters show it as
@@ -5398,14 +5398,14 @@ a definition the phase made not droppable stays (the counters show it as
 Counters (`rewrite.solve-eqs`): `drop-pending=` the definitions the phase
 took as gone, `drop-size-fired=` its steps.
 
-Results: commute08, 16, 32, 48 and 64 rewrite to `false` (with the
+Results: the commute miters rewrite to `false` (with the
 numeral folds below; without them the residue was `var29 = 1` and
 `bvor(var29, bvnot #b1) = 0`); the certificates pass both checkers
 with no Lean fallback.
 
 Open:
-- The `true` conjuncts drop-def leaves in the root `and` stay (2019-Wolf
-  zipcpu: 4,884). Removing them is an `ac(and)` step, which the format
+- The `true` conjuncts drop-def leaves in the root `and` stay (one
+  query: 4,884). Removing them is an `ac(and)` step, which the format
   does not admit after a `w` step, and the `w` step's b must be a with
   each definition replaced by `true` exactly; a node replaced by `true`
   elsewhere does not help. Options: a `w` form whose b also drops the
@@ -5416,7 +5416,13 @@ Open:
   untuned choice; ancestors of a node that lost a use above its users are
   reached only by the whole-cone phase.
 - The rewrite time of the extra phase on the 311 queries is not measured
-  yet (gate pending).
+  yet.
+- A dying node that hash-consing returns again (an index hit in mkShared, or
+  a hashcons() survivor such as the one lin-eqs' start runs) stays dying: its
+  argument edges stay discounted and no rule runs at it. Search only; the
+  certificate does not depend on it.
+- bv.eq.bool is not retried in an incremental size phase when a user is
+  patched to (= p true); the whole-cone phase catches it (a wake gap).
 
 ## Numeral folds and double negation
 
@@ -5425,7 +5431,7 @@ Code: `makeBvSliceDag` (`lib/Expr/ArenaBvRules.cpp`). Test:
 
 No rule was rooted at `bvnot`, `bvneg` or the shifts, so a substitution
 that made their argument a numeral left `bvnot #b1` and `bvshl #x01
-#x09` in the output (commute08's residue). The DAG-aware set has these
+#x09` in the output (the miter's residue). The DAG-aware set has these
 programs (the port set is unchanged, as with `bv.cmp.num`):
 
 | label | root | programs | class | gate | measure |

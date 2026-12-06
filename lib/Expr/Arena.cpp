@@ -803,7 +803,10 @@ void Arena::killRaw(uint32_t n, uint32_t into) {
   for (uint32_t e = b; e < b + k; ++e) {
     unlinkEdge(e);
     const uint32_t t = m_edgeTarget[e].v;
-    if (--m_fanout[t] == m_watchAt && m_watch && !m_spec)
+    --m_fanout[t];
+    // The became-private event uses the search count (fanout) while a set is
+    // dying; it equals m_fanout outside setDying.
+    if (fanout(NodeId(t)) == m_watchAt && m_watch && !m_spec)
       m_watch->push_back(NodeId(t));
     noteFanout(t);
   }
