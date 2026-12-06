@@ -635,20 +635,39 @@ RevRun runRevisit(ExprFactory &f, const Expr &root, bool revisit,
 /// E = eq(a + 1, b + 3) over shared sums: bv.eq.linear makes a new sum
 /// (gain -w) and is rejected; a later step at s = (b + 1) + 1 (private
 /// inner sum, the same rank, later in the queue) makes b + 2, after which the
-/// step at E pays (the sum exists)
-Expr revisitCase(ExprFactory &f, unsigned n) {
+/// step at E pays (the sum exists). With \p wide > 0, b is that many leaves
+/// and a one more, in flat sums (b_0 + ... + 3, the inner b_0 + ... + 1): the
+/// new sum b_0 + ... + 2 is a wide node, which exists() filters by its
+/// wideKey before the full hash.
+Expr revisitCase(ExprFactory &f, unsigned n, unsigned wide = 0) {
   rwbench::families::Builder b(f);
   ExprVector facts;
   Expr q = b.bv("q", 32);
   for (unsigned i = 0; i < n; ++i) {
     Expr a = b.bv(rwbench::dag::ix("a", i), 32),
          bb = b.bv(rwbench::dag::ix("b", i), 32);
-    Expr a1 = mk<BADD>(a, b.num(1, 32)), b3 = mk<BADD>(bb, b.num(3, 32));
+    ExprVector as{a}, bs{bb};
+    if (wide) {
+      // a has more terms: b's side takes the difference (linearSwap)
+      as.clear();
+      bs.clear();
+      for (unsigned j = 0; j <= wide; ++j)
+        as.push_back(b.bv(
+            (rwbench::dag::ix("a", i) + "_" + std::to_string(j)).c_str(), 32));
+      for (unsigned j = 0; j < wide; ++j)
+        bs.push_back(b.bv(
+            (rwbench::dag::ix("b", i) + "_" + std::to_string(j)).c_str(), 32));
+    }
+    auto plus = [&](const ExprVector &ts, unsigned k) {
+      ExprVector xs = ts;
+      xs.push_back(b.num(k, 32));
+      return mknary<BADD>(xs.begin(), xs.end());
+    };
+    Expr a1 = plus(as, 1), b3 = plus(bs, 3);
     facts.push_back(mk<EQ>(a1, b3));
     facts.push_back(mk<BULT>(a1, q));
     facts.push_back(mk<BULT>(b3, q));
-    Expr inner = mk<BADD>(bb, b.num(1, 32));
-    facts.push_back(mk<BULT>(mk<BADD>(inner, b.num(1, 32)), q));
+    facts.push_back(mk<BULT>(mk<BADD>(plus(bs, 1), b.num(1, 32)), q));
   }
   return b.conj(facts);
 }
@@ -667,6 +686,16 @@ void testRevisit() {
                                    << on.reimportFired << " firings)");
   CHECK(on.cost <= off.cost, "revisit case: revisits raised the cost "
                                  << off.cost << " -> " << on.cost);
+  // the same with a wide new sum (more than 64 arguments): check mode
+  // stops with arena.wide-key if exists() filters out a waited-for node
+  {
+    Expr wroot = revisitCase(f, 3, 70);
+    RevRun won = runRevisit(f, wroot, true, /*check=*/true);
+    CHECK(won.stats.revisits > 0, "wide revisit case: no node was revisited");
+    CHECK(won.reimportFired == 0,
+          "wide revisit case: not a fixpoint under re-import ("
+              << won.reimportFired << " firings)");
+  }
   llvm::outs() << "test: revisit ok\n";
 }
 

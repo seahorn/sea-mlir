@@ -17,6 +17,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cstring>
 #include <set>
 #include <unordered_map>
@@ -1759,6 +1760,27 @@ uint64_t structHash(Op op, uint32_t sort, uint64_t param,
     mix(a.v);
   return h;
 }
+
+/// Nodes of more arguments are wide (untuned). A wide node is hashed in full
+/// (structHash, every argument) only if its wideKey is among those of the
+/// wide nodes waited for: a root `and` of 10^5 conjuncts, made at every
+/// commit, is then looked up at the cost of a few arguments.
+constexpr size_t kWideArity = 64;
+/// arguments read by wideKey at each end of the list
+constexpr size_t kWideEnds = 8;
+bool isWide(llvm::ArrayRef<NodeId> args) { return args.size() > kWideArity; }
+/// a cheap key of a wide node's structure: operator, sort, parameter, arity
+/// and the first and last kWideEnds argument ids. A function of the
+/// structure structHash reads, so a node waited for has its key in the
+/// filter (Rewriter::m_wideKeys): a key not there means no wait matches.
+uint64_t wideKey(Op op, uint32_t sort, uint64_t param,
+                 llvm::ArrayRef<NodeId> args) {
+  assert(isWide(args) && "wideKey of a node that is not wide");
+  llvm::SmallVector<NodeId, 2 * kWideEnds> ends(args.begin(),
+                                                args.begin() + kWideEnds);
+  ends.append(args.end() - kWideEnds, args.end());
+  return structHash(op, sort, param ^ args.size(), ends, nullptr);
+}
 } // namespace
 
 void Rewriter::collectFrontier(NodeId out) {
@@ -1788,11 +1810,16 @@ void Rewriter::collectFrontier(NodeId out) {
       const PlanNode &p = m_M.planNode(x);
       m_frontier->push_back(structHash(p.op, p.sort.raw, p.param, p.args,
                                        p.op == Op::Num ? &p.num : nullptr));
+      if (isWide(p.args))
+        m_wideKeys.insert(wideKey(p.op, p.sort.raw, p.param, p.args));
     } else {
       const mpz_class v = m_A.op(x) == Op::Num ? m_A.numValue(x) : mpz_class();
       m_frontier->push_back(structHash(m_A.op(x), m_A.sort(x).raw, m_A.param(x),
                                        m_A.args(x),
                                        m_A.op(x) == Op::Num ? &v : nullptr));
+      if (isWide(m_A.args(x)))
+        m_wideKeys.insert(
+            wideKey(m_A.op(x), m_A.sort(x).raw, m_A.param(x), m_A.args(x)));
     }
   }
 }
@@ -1800,12 +1827,22 @@ void Rewriter::collectFrontier(NodeId out) {
 void Rewriter::exists(NodeId x) {
   if (m_waits.empty() || !m_A.alive(x))
     return;
+  const bool filtered = isWide(m_A.args(x)) &&
+                        !m_wideKeys.count(wideKey(m_A.op(x), m_A.sort(x).raw,
+                                                  m_A.param(x), m_A.args(x)));
+  if (filtered && !m_M.check())
+    return;
   const mpz_class v = m_A.op(x) == Op::Num ? m_A.numValue(x) : mpz_class();
   auto it = m_waits.find(structHash(m_A.op(x), m_A.sort(x).raw, m_A.param(x),
                                     m_A.args(x),
                                     m_A.op(x) == Op::Num ? &v : nullptr));
   if (it == m_waits.end())
     return;
+  // check mode: the filter skipped no waited-for structure
+  if (filtered)
+    fatalArena("wide-key",
+               "a wide node is waited for but its key is not in the filter",
+               x.v);
   // a waiter whose node was tried again since registered other waits then
   for (auto [w, no] : it->second)
     if (w != x.v && m_A.alive(NodeId(w)) && m_tryNo[w] == no) {
@@ -3493,6 +3530,9 @@ void Rewriter::WaitCarry::triggered(const Arena &A, uint32_t mark,
     const NodeId x(id);
     if (!A.alive(x) || A.tentative(x))
       continue;
+    if (isWide(A.args(x)) &&
+        !wideKeys.count(wideKey(A.op(x), A.sort(x).raw, A.param(x), A.args(x))))
+      continue;
     const mpz_class v = A.op(x) == Op::Num ? A.numValue(x) : mpz_class();
     auto it =
         structs.find(structHash(A.op(x), A.sort(x).raw, A.param(x), A.args(x),
@@ -3918,6 +3958,7 @@ void Rewriter::run() {
       for (uint32_t w : ws)
         if (m_A.alive(NodeId(w)))
           m_waits[h].push_back({w, m_tryNo[w]});
+    m_wideKeys.insert(m_carry.wideKeys.begin(), m_carry.wideKeys.end());
     m_carry = WaitCarry();
     m_hasCarry = false;
   }
@@ -3986,6 +4027,8 @@ void Rewriter::run() {
     for (auto [w, no] : ws)
       if (m_A.alive(NodeId(w)) && m_tryNo[w] == no)
         m_leftWaits.structs[h].push_back(w);
+  if (!m_leftWaits.structs.empty())
+    m_leftWaits.wideKeys = m_wideKeys;
   m_fanWaits.clear();
   m_stats.overBudget += m_M.takeOverBudget();
 }

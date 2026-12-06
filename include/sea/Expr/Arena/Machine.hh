@@ -34,6 +34,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1213,6 +1214,8 @@ public:
     std::vector<Fan> fans;
     /// structure hash -> waiting nodes
     std::unordered_map<uint64_t, llvm::SmallVector<uint32_t, 1>> structs;
+    /// the wide-node filter of structs (Rewriter::m_wideKeys)
+    std::unordered_set<uint64_t> wideKeys;
     /// appends the waiters whose trigger fired since the run: a watched
     /// fanout out of its range (or the node dead), or a live node made at
     /// or after \p mark with a waited-for structure
@@ -1341,6 +1344,11 @@ private:
                      llvm::SmallVector<std::pair<uint32_t, uint32_t>, 1>>
       m_waits;
   std::vector<uint32_t> m_tryNo; ///< per node: tries made at it
+  /// the keys (wideKey) of the wide frontier nodes collected so far and
+  /// carried in (giveWaits): a superset of those of the wide nodes waited
+  /// for, so exists() skips the full hash of a wide node whose key is not
+  /// here
+  std::unordered_set<uint64_t> m_wideKeys;
   /// the new nodes of the candidate being costed whose arguments exist (set
   /// by tryRulesCosted around its costing; null: not collected)
   std::vector<uint64_t> *m_frontier = nullptr;

@@ -3118,6 +3118,19 @@ node is tried again (that try registers its own); waits that no longer
 count, and waits of dead nodes, are dropped when their hash next appears or
 at the end of a round that merged nodes.
 
+Wide nodes. A node of more than 64 arguments (`kWideArity`, untuned) is
+looked up by a cheap key first: operator, sort, parameter, arity and the
+first and last 8 argument ids (`wideKey`). The engine keeps the keys of
+every wide frontier node it collected (and those carried in by
+`giveWaits`), a superset of the keys of the wide nodes waited for; a new
+wide node whose key is not among them matches no wait, and its full hash
+is skipped. A root `and` of 10^5 conjuncts, made at every commit, then
+costs a few argument reads instead of a hash over all conjuncts (29% of
+the rewrite of stp testcase15 before). The wakes are the same, except that
+a hash collision between such a node and a wait no longer wakes anything.
+Check mode (`setCheckGain`) hashes every node and stops with
+`arena.wide-key` if the filter skipped a waited-for structure.
+
 Soundness and termination: a wake only queues a node for another try,
 which decides as any other (the policy, the potential). A commit or a
 hashcons round wakes finitely many nodes, so the termination argument
