@@ -73,6 +73,7 @@ RULES = [
     ("**.toml", "#", "top"),
     ("justfile", "#", "top"),
     ("utils/hooks/*", "#", "top"),
+    ("utils/sea-qfbv", "#", "top"),
     ("**Dockerfile", "#", "top"),
     ("**.dockerignore", "#", "top"),
     ("**.gitignore", "#", "top"),

@@ -1,0 +1,62 @@
+// utils/sea-qfbv, the QF_BV study driver (docs/design/QfbvDriver.md): one
+// answer line and one stats line; z3 mode with the
+// bit-blasting tactic, cert mode (the Lean checker and back end) only with
+// arena-lean; an unsupported operator and a parse error are unknown with
+// their reason, never a crash.
+REQUIRES: z3
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+DEFINE: %{qfbv} = %python %sea_src_root/utils/sea-qfbv --bin %sea_bin --timeout 60
+
+RUN: %{qfbv} %t/in/sat.smt2 --mode=z3 | FileCheck %s --check-prefix=Z3SAT
+Z3SAT: {{^sat$}}
+Z3SAT-NEXT: stats: mode=z3 rewrite={{[0-9.]+}} {{.*}}z3-tactic=(then_bit-blast_sat) {{.*}}reason=ok
+RUN: %{qfbv} %t/in/unsat.smt2 --mode=z3 --z3-tactic=aig --rlimit=100000000 | FileCheck %s --check-prefix=Z3UNSAT
+Z3UNSAT: {{^unsat$}}
+Z3UNSAT-NEXT: stats: {{.*}}z3-tactic=(then_simplify_bit-blast_aig_sat) {{.*}}reason=ok
+
+RUN: %{qfbv} %t/in/uaddo.smt2 --mode=z3 | FileCheck %s --check-prefix=UNSUP
+UNSUP: {{^unknown$}}
+UNSUP-NEXT: stats: {{.*}}reason=unsupported:bvuaddo
+RUN: %{qfbv} %t/in/bad.smt2 --mode=z3 | FileCheck %s --check-prefix=PARSE
+PARSE: {{^unknown$}}
+PARSE-NEXT: stats: {{.*}}reason=parse-error
+
+// the verified path, and z3 with the certificate checked
+RUN: %if arena-lean %{ %{qfbv} %t/in/sat.smt2 --mode=cert --keep %t/k | FileCheck %s --check-prefix=CSAT %}
+CSAT: {{^sat$}}
+CSAT-NEXT: stats: mode=cert {{.*}}check-path={{direct|elab}} claim=equivalence cnf-vars={{[0-9]+}} {{.*}}reason=ok
+RUN: %if arena-lean %{ %{qfbv} %t/in/unsat.smt2 --mode=cert --rewrite-effort=full | FileCheck %s --check-prefix=CUNSAT %}
+CUNSAT: {{^unsat$}}
+RUN: %if arena-lean %{ %{qfbv} %t/in/unsat.smt2 --mode=z3 --check | FileCheck %s --check-prefix=CHK %}
+CHK: {{^unsat$}}
+CHK-NEXT: stats: {{.*}}claim={{equivalence|exists}} reason=ok
+RUN: %if arena-lean %{ %{qfbv} %t/in/uaddo.smt2 --mode=cert | FileCheck %s --check-prefix=UNSUP %}
+
+RUN: not %{qfbv} %t/in/sat.smt2 --mode=cert --rlimit=5 2>&1 | FileCheck %s --check-prefix=USAGE
+USAGE: --rlimit needs --mode=z3
+
+//--- sat.smt2
+(set-logic QF_BV)
+(declare-fun x () (_ BitVec 8))
+(declare-fun y () (_ BitVec 8))
+(assert (distinct x y))
+(assert (= (bvadd x y) #x10))
+(assert (= ((_ rotate_left 1) x) #x02))
+(check-sat)
+//--- unsat.smt2
+(set-logic QF_BV)
+(declare-fun x () (_ BitVec 8))
+(declare-fun y () (_ BitVec 8))
+(assert (= (bvudiv x #x02) y))
+(assert (bvugt y #x7f))
+(check-sat)
+//--- uaddo.smt2
+(declare-fun x () (_ BitVec 4))
+(assert (bvuaddo x x))
+//--- bad.smt2
+(declare-fun x () (_ BitVec 4))
+(assert (= (bvadd x
+//--- license.txt
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

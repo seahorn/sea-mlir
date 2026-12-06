@@ -11,6 +11,36 @@
 - Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
 
 ### Changes
+- `utils/sea-qfbv`: a study driver for QF_BV queries
+  (docs/design/QfbvDriver.md). `--mode=cert`: sea-terms' arena rewrite,
+  its log checked by `sea-arena-vcheck` (the elaborated path when the
+  direct one exits 5), the output decided by `sea-arena-solve`; sat /
+  unsat only when every verified step accepts. `--mode=z3`: the rewrite,
+  then z3 with a bit-blasting tactic (`--check`: the log checked too).
+  One answer line and one `stats:` line with stage times, sizes and the
+  reason of an unknown; per-stage and overall wall limits.
+- `sea-terms --solve=z3` uses `--z3-tactic=bitblast` by default:
+  `(then bit-blast sat)`, with `simplify` first when the query has a
+  division or remainder (z3's bit-blaster takes them only as its
+  rewriter expands them). It used z3's default solver, which runs the
+  `qfbv` tactic with its word-level preamble; `--z3-tactic=default` keeps
+  that, `aig` is `(then bit-blast aig sat)`, and any other value is a
+  tactic expression. New keys `solve.z3-tactic` and `rewrite-time` (from
+  the start to the end of the rewrite); the key lines are flushed before
+  the check. Verdicts are the same;
+  times and `solve.rlimit-count` change.
+- The SMT-LIB reader (z3's parser and the converter of its terms to
+  Expr) writes `distinct` of n arguments as pairwise disequalities,
+  `bvcomp` as an `ite`, `rotate_left` / `rotate_right` as `concat` of
+  extracts, `ext_rotate_left` / `ext_rotate_right` with shifts, `repeat`
+  as a `concat`, `bvnand` / `bvnor` / `bvxnor` as the complement of
+  `bvand` / `bvor` / `bvxor`, and `bvredor` / `bvredand` as an `ite`;
+  these crashed before (the first five) or became foreign `app` nodes in
+  the arena. Another operator the converter has no form for is the error
+  `smt.unsupported` naming it, never a crash (the same for z3 terms read
+  back from a model or a simplification). New `sea-terms --bv-only`:
+  refuse a term outside the Boolean / bit-vector layer
+  (`terms.not-bv`).
 - `sea-terms --rewrite=dag` runs solve-eqs by default
   (docs/design/SolveEqs.md): root equations are oriented and eliminated
   with certified batch `subst` steps, so the rewritten query changes (its

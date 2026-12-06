@@ -680,6 +680,8 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   arena-log: <prefix> steps=<n>
   certify: ok|partial checker=lean|python|both claim=equivalence|exists|none
                                     (--certify; the checker's claim line)
+  rewrite-time: <seconds>           (--rewrite: from the start, reading,
+                                    rewrite, log and --certify included)
   out-terms: <path> nodes=<n> roots=<n>
   out-smt2: <path>
   result: sat|unsat|unknown
@@ -853,6 +855,7 @@ int main(int argc, char **argv) {
   struct Summary {
     ~Summary() { sea::diag::printSummary(); }
   } summary;
+  sea::Stopwatch runWatch; // rewrite-time: from the start
   sea::setVersionPrinter("sea-terms");
   cl::ParseCommandLineOptions(argc, argv,
                               "Read, rewrite, write and solve a term file\n");
@@ -1339,6 +1342,7 @@ int main(int argc, char **argv) {
       }
     }
     roots = {r.out};
+    lines << "rewrite-time: " << format("%.3f", runWatch.seconds()) << "\n";
   }
 
   if (!outTerms.empty()) {
