@@ -2300,6 +2300,59 @@ RuleSet makeBvSliceDag() {
       facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
     }
   }
+  // numeral folds of bvnot, bvneg and the shifts (class eval; Arena.md,
+  // "Numeral folds and double negation"): these operators had no rule, so
+  // `bvnot #b1` stayed when a substitution made its argument a numeral
+  T.prog("bv.not.num", Op::BNot, "eval",
+         with(Op::BNot, 1)
+             .num(1, 0)
+             .width(0, 1)
+             .ineg(2, 0)
+             .iconst(3, 1)
+             .isub(4, 2, 3)
+             .mknum(2, 4, 1)
+             .result(2));
+  facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
+  T.prog("bv.neg.num", Op::BNeg, "eval",
+         with(Op::BNeg, 1)
+             .num(1, 0)
+             .width(0, 1)
+             .ineg(2, 0)
+             .mknum(2, 2, 1)
+             .result(2));
+  facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
+  // a shift by k < w; by w or more: 0 (bvshl, bvlshr) or the sign (bvashr:
+  // a shift by w - 1). One program per case: a program does not branch
+  for (Op o : {Op::BShl, Op::BLshr, Op::BAshr})
+    for (bool wide : {false, true}) {
+      // i0 the value, i1 the amount, i2 the width
+      Asm a = with(o, 2).num(1, 0).num(2, 1).width(0, 2);
+      if (wide)
+        a.ile(2, 1);
+      else
+        a.ilt(1, 2);
+      if (o == Op::BAshr) {
+        a.isext(3, 0, 2);
+        if (wide)
+          a.iconst(4, 1).isub(5, 2, 4).ishr(6, 3, 5);
+        else
+          a.ishr(6, 3, 1);
+      } else if (wide) {
+        a.iconst(6, 0);
+      } else if (o == Op::BShl) {
+        a.ishl(6, 0, 1);
+      } else {
+        a.ishr(6, 0, 1);
+      }
+      T.prog("bv.shift.num", o, "eval", a.mknum(3, 6, 2).result(3));
+      facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
+    }
+  // double negation: bvneg(bvneg x) = x (class lin). bvnot(bvnot x) has no
+  // rule: no class of the checkers reads bvnot below a non-numeral (lin
+  // reads bvadd, bvsub, bvneg and bvmul by a numeral)
+  T.prog("bv.neg.neg", Op::BNeg, "lin",
+         with(Op::BNeg, 1).op(1, Op::BNeg).arg(1, 0, 2).result(2));
+  facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
   // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,
   // where the port takes the follow-ups that pay for a step rejected alone.
   // A first choice from the runs where the DAG-aware cost is above the

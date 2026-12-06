@@ -46,7 +46,9 @@ list goes back into its own associative operator (docs/design/Arena.md,
 W <= 8; above, a sample (widths 1, 2, W/2, W-1, W; bounds 0, 1, middle,
 last; three concat partitions per arity). At most --max-instances per rule
 and width (the rest dropped: smt-sampled). Numerals
-are symbolic (any value). Int registers are two's complement bit-vectors
+are symbolic (any value); a shift by a numeral's value forks over every
+amount up to the bound an earlier guard states (amount < c or <= c, c
+concrete), and is unsupported without one. Int registers are two's complement bit-vectors
 of a width interval bounds show is never exceeded (SMT integers only when a
 bound is unknown: a range fact's bounds).
 
@@ -462,6 +464,25 @@ class Gen:
             raise Unsupported("a symbolic %s" % what)
         return v
 
+    def shift_bound(self, st, kv):
+        """The largest shift amount the hypotheses allow for the symbolic
+        value kv, a numeral's value (so never below 0): a guard kv < c or
+        kv <= c with c a concrete Int (at most 4096); any other symbolic
+        amount is unsupported."""
+        if not (isinstance(kv, tuple) and kv[0] == "bv2nat"):
+            raise Unsupported("a symbolic shift")
+        best = None
+        for h in st.hyps:
+            if h[0] != "cmp" or h[1] not in ("ilt", "ile") or h[2] != kv:
+                continue
+            if not isinstance(h[3], int):
+                continue
+            k = h[3] - 1 if h[1] == "ilt" else h[3]
+            best = k if best is None else min(best, k)
+        if best is None or best > 4096:
+            raise Unsupported("a symbolic shift")
+        return best
+
     def step(self, st, pc):
         code = self.code
         while pc < len(code):
@@ -567,13 +588,29 @@ class Gen:
                 continue
             if op in ("ishl", "ishr"):
                 a = self.ival(st, x[1])
-                k = self.conc(st, x[2], "shift")
+
+                def shifted(a, k, op=op):
+                    if isinstance(a, int):
+                        return a << k if op == "ishl" else a >> k
+                    return ("*" if op == "ishl" else "div", a, 1 << k)
+
+                kv = self.ival(st, x[2])
+                if not isinstance(kv, int):
+                    # a symbolic amount below a concrete bound that a guard
+                    # (an earlier hypothesis) states: every amount 0..K
+                    K = self.shift_bound(st, kv)
+                    d = x[0]
+
+                    def ap(s, k, kv=kv, a=a, d=d):
+                        tr = s.memo_tr
+                        s.hyps.append(("cmp", "ieq", tr(kv), k))
+                        s.I[d] = shifted(tr(a), k)
+
+                    return self.fork(st, pc, range(0, K + 1), ap)
+                k = kv
                 if k < 0 or k > 4096:
                     return
-                if isinstance(a, int):
-                    I[x[0]] = a << k if op == "ishl" else a >> k
-                else:
-                    I[x[0]] = ("*" if op == "ishl" else "div", a, 1 << k)
+                I[x[0]] = shifted(a, k)
                 continue
             if op == "ineg":
                 a = self.ival(st, x[1])

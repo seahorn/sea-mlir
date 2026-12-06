@@ -11,6 +11,11 @@
 - Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
 
 ### Changes
+- Arena rewriter, DAG-aware set: numeral folds of `bvnot`, `bvneg`,
+  `bvshl`, `bvlshr` and `bvashr` (class eval) and `bvneg(bvneg x) = x`
+  (class lin). `bvnot(bvnot x)` has no rule: no checker class proves it
+  without the Lean fallback. `utils/arena-obligations.py` enumerates a
+  shift by a numeral's value up to its guard's bound.
 - `sea-terms --solve=z3` uses `--z3-tactic=aig` by default,
   `(then bit-blast aig sat)` (`simplify` first with a division or
   remainder; non-BV input still gets z3's own tactic). On the 435-file

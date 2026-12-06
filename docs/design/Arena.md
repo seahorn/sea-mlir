@@ -5337,3 +5337,38 @@ Open:
 - Order comparisons with linear sides (not done).
 - The phase runs after solve-eqs' drop-def when the output goes to a
   solver; equations of dropped definitions are not seen.
+
+## Numeral folds and double negation
+
+Code: `makeBvSliceDag` (`lib/Expr/ArenaBvRules.cpp`). Test:
+`test/Expr/arena-num-folds.test`.
+
+No rule was rooted at `bvnot`, `bvneg` or the shifts, so a substitution
+that made their argument a numeral left `bvnot #b1` and `bvshl #x01
+#x09` in the output (commute08's residue). The DAG-aware set has these
+programs (the port set is unchanged, as with `bv.cmp.num`):
+
+| label | root | programs | class | gate | measure |
+|---|---|---|---|---|---|
+| `bv.not.num` | bvnot | 1: `-k - 1` mod 2^w | eval | never-raises | size |
+| `bv.neg.num` | bvneg | 1: `-k` mod 2^w | eval | never-raises | size |
+| `bv.shift.num` | bvshl, bvlshr, bvashr | 6: per operator an amount below w and one at least w (0, or the sign: a shift by w - 1) | eval | never-raises | size |
+| `bv.neg.neg` | bvneg | 1: `bvneg(bvneg x) = x` | lin | never-raises | size |
+
+The eval class of both checkers evaluates every bit-vector operator
+(`eval_op` in `utils/arena-check.py`; `Sem.bvOp` through `evalU` in the
+Lean checker). lin reads `bvneg` in both, so `bvneg(bvneg x)` has one
+linear form with x.
+
+`bvnot(bvnot x) = x` has no rule: no class reads `bvnot` above a term
+that is not a numeral. lin reads `bvadd`, `bvsub`, `bvneg` and `bvmul` by
+a numeral; ac, slice, bool and cmp do not open `bvnot` of a bit-vector;
+the step would go to the Lean SAT fallback. Adding `bvnot x = -x - 1` to
+lin in both checkers would admit it.
+
+Obligations: all 86 programs of the DAG-aware set (83 rewrite programs,
+3 lemmas) are `smt-bounded`. The shift programs read the amount from a
+numeral; `arena-obligations.py` enumerates every amount up to the bound
+that the guard before the shift states (`amount < w`), and reports a
+symbolic amount without such a guard as unsupported
+(`arena-obligations.test`).

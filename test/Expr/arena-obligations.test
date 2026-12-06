@@ -39,6 +39,15 @@ SOME: ne.diff smt-bounded
 SOME: cmp.congruence smt-bounded
 SOME: discharge: 6/6 (100%)
 
+// a shift by a numeral: the amount's bound comes from the guard before
+// the shift (every amount below it is an instance); without the guard the
+// amount is unbounded and the program unsupported, never partly checked
+RUN: %{ob} %t/rules.json --z3 %z3 --widths 1-3 --only bv.shift.num | FileCheck %s --check-prefix=SHIFT
+SHIFT: discharge: 6/6 (100%)
+RUN: %{drop} %t/rules.json bv.shift.num ilt > %t/ms.json
+RUN: not %{ob} %t/ms.json --ignore-hash --z3 %z3 --widths 1-3 --only bv.shift.num | FileCheck %s --check-prefix=SHIFTU
+SHIFTU: bv.shift.num unsupported instances=0 why=a symbolic shift
+
 // a guard dropped: the obligation fails (a counterexample)
 RUN: %{drop} %t/rules.json ne.diff ine > %t/m1.json
 RUN: not %{ob} %t/m1.json --ignore-hash --z3 %z3 --widths 1-3 --only ne.diff | FileCheck %s --check-prefix=FAIL1
