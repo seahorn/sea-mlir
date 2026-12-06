@@ -1206,6 +1206,17 @@ FailureOr<APInt> Interpreter::shadowKey(Value idx, uint64_t k,
   unsigned w = p.off.getBitWidth();
   // offsets do not wrap: off + k in w + 1 bits (k < 2^w: a range or the
   // cells of one access), as the VC's pair key's spare bit holds it
+  // A carry out of the w + 1 bits is refused, as for a key's step above: it
+  // would wrap to (object, 0 ...) and alias the object's first cells.
+  unsigned wide = std::max(w + 2, 66u);
+  APInt end = p.off.zext(wide) + APInt(wide, k);
+  if (end.getActiveBits() > w + 1) {
+    errKind = RunErrorKind::Limit;
+    error = "shadow key step: offset " + llvm::toString(p.off, 10, false) +
+            " + " + std::to_string(k) + " carries out of the pointer's " +
+            std::to_string(w + 1) + " offset bits";
+    return failure();
+  }
   APInt off = p.off.zext(w + 1) + APInt(w + 1, k);
   const Object &o = objects[p.obj];
   unsigned m = std::max(w, o.size.getBitWidth());

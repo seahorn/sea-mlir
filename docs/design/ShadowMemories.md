@@ -172,8 +172,9 @@ program may break them.
   a range (memset, memmove, memhavoc, mem.fill, box ops), stays below
   2^(w+1) in the offset. `offsetIndex` refuses a step it cannot bound
   (`shadow.key-step`, above). `sea-run` refuses one that carries at run
-  time, on abstract and placed keys alike (status error, `shadow key
-  step: ... carries out of the key's w + 1 offset bits`). The VC steps
+  time, on abstract and placed keys and on pointer indexes alike (status
+  error, `shadow key step: ... carries out of the key's w + 1 offset
+  bits`, or `... of the pointer's w + 1 offset bits`). The VC steps
   keys in 2w + 1 bits and does not check: a carry gives
   concat(base + 1, ...), which is in no object under the default
   placement and is the key of an object of base + 1 under a compact one

@@ -7,7 +7,9 @@
 // docs/design/ShadowMemories.md, 3.1).
 !m = !sea.mem<!sea.ptr<8>, i8>
 
-// IR: sea.shadow.key
+// IR: %[[M4:.*]] = sea.const -4 : i8
+// IR: %[[B:.*]] = sea.ptr.add %{{.*}}, %[[M4]]
+// IR: sea.shadow.key %[[B]],
 // CHECK: status: halted
 sea.program @main {
   %c8 = sea.const 8 : i8

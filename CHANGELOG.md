@@ -158,7 +158,8 @@
   base that is not the start of its object (before, the abstract key
   ignored the base's offset, so key(p + 4, o) was key(p, o), unlike the
   placed key), and a step through a key's cells that carries out of its
-  w + 1 offset bits (before, the carry reached the next object's keys).
+  w + 1 offset bits (before, the carry reached the next object's keys; a
+  pointer-indexed shadow memory wrapped to offset 0 of the same object).
   The base check applies to abstract (`!sea.ptr`) bases; an `!sea.addr`
   base is not checked. sea-lower-shadow's keys meet both; the VC checks
   neither.
