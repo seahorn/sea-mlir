@@ -5395,6 +5395,20 @@ structure at its time (`dropDefs`: atom of one use, conjunct of one use);
 a definition the phase made not droppable stays (the counters show it as
 `drop-pending` larger than `dropped`).
 
+A node that only dying nodes use (fanout 0 in this view: an atom of a
+definition, a term private to the dropped conjuncts, or a term whose last
+other use a step of the phase removed) is gone for the search, and the
+gain charges a step that uses it again. The trial dereference of the gain
+frees a node once its last counted use goes; a step whose replacement
+hash-consing finds among such nodes (Rewriter::shadowOver) counts their
+cost as new, with their arguments that are gone too. Without that charge
+the view was inconsistent and the phase cycled: with `s = (a + b) + c`
+kept and `x = (a + b) + d` dying, add.normalize flattened s (a + b
+private, its cost freed) and add.extract rebuilt `a + b` from the
+flattened sum at no cost (the definition still held the node), until the
+fire limit; on queries with thousands of definitions the run did not end
+(test/Expr/arena-drop-cycle.test).
+
 Counters (`rewrite.solve-eqs`): `drop-pending=` the definitions the phase
 took as gone, `drop-size-fired=` its steps.
 
@@ -5415,12 +5429,14 @@ Open:
 - The incremental phase plus a whole-cone phase after a firing is an
   untuned choice; ancestors of a node that lost a use above its users are
   reached only by the whole-cone phase.
-- The rewrite time of the extra phase on the 311 queries is not measured
-  yet.
+- The rewrite time of the extra phase: within 1.15x of the run before it
+  on ten queries of 28k nodes with about 9k definitions (fast effort);
+  not measured on a full corpus.
 - A dying node that hash-consing returns again (an index hit in mkShared, or
   a hashcons() survivor such as the one lin-eqs' start runs) stays dying: its
-  argument edges stay discounted and no rule runs at it. Search only; the
-  certificate does not depend on it.
+  argument edges stay discounted and no rule runs at it (the gain charges
+  the step that reuses it, above). Search only; the certificate does not
+  depend on it.
 - bv.eq.bool is not retried in an incremental size phase when a user is
   patched to (= p true); the whole-cone phase catches it (a wake gap).
 

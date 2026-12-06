@@ -2347,6 +2347,38 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
         if (at >= 0)
           m_fanRange->push_back({a.v, uint32_t(at + 1), ~0u});
       }
+  // the dying view (Arena::setDying): an arena node that only dying nodes
+  // use is gone for the search (fanout 0; the trial dereference above frees
+  // a node when its last such use goes). A step that uses it again, a hit
+  // of hash-consing, makes it anew: its cost counts as new, with the
+  // arguments that are gone too (those of a dying node). Free reuse let
+  // add.extract rebuild a sum that add.normalize had freed, without end
+  // (docs/design/Arena.md, "The size phase before drop-def")
+  if (LLVM_UNLIKELY(m_A.numDying() != 0)) {
+    auto gone = [&](NodeId x) {
+      return !nn.isNew(x) && fanBefore(x) == 0 &&
+             int64_t(m_A.fanoutAll(x)) > nn.newUses(x);
+    };
+    llvm::SmallDenseSet<uint32_t, 16> revived;
+    for (NodeId x : keptList)
+      for (NodeId a : nn.args(x))
+        if (gone(a))
+          stack.push_back(a);
+    for (NodeId o : outs)
+      if (gone(o))
+        stack.push_back(o);
+    while (!stack.empty()) {
+      const NodeId x = stack.pop_back_val();
+      if (!revived.insert(x.v).second)
+        continue;
+      v.newCost += cost(m_A, x);
+      scalarsOf(m_A, x, +1, d);
+      d.ranks += m_A.rank(x);
+      for (NodeId a : m_A.args(x))
+        if (gone(a))
+          stack.push_back(a);
+    }
+  }
   v.gain = int64_t(v.freedCost) - int64_t(v.newCost);
   d.cost = -v.gain;
   v.rank = m_A.rank(as.front());

@@ -1,0 +1,29 @@
+// The size phase before drop-def (docs/design/Arena.md, "The size phase
+// before drop-def") terminates: a node that only dying nodes use is gone
+// for the search, and a step that builds it again pays for it. Here
+// a + b is shared by the kept bvult and by the definition of x, which
+// drop-def removes. Seen as gone, the sum is private to the bvult's sum,
+// which add.normalize flattens; add.extract rebuilt a + b from the
+// flattened sum at no cost (hash-consing found the node the definition
+// still holds), and the two alternated until the fire limit.
+REQUIRES: timeout
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+RUN: %timeout 30 sea-terms %t/in/cycle.smt2 --rewrite=dag --solve-eqs-drop-defs=on --arena-log=%t/cy --out-terms=%t/cy.terms | FileCheck %s
+CHECK: rewrite.solve-eqs: {{.*}} dropped=1 {{.*}}drop-pending=1 drop-size-fired={{[0-9]$}}
+RUN: %arena_certify %t/cy.log --input %t/cy.in.terms --output %t/cy.out.terms --rules %t/cy.rules.json | FileCheck %s --check-prefix=CHK
+CHK: claim: output <=> exists hidden . input
+CHK: verdict: ok
+
+//--- cycle.smt2
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const d (_ BitVec 8))
+(declare-const e (_ BitVec 8))
+(declare-const x (_ BitVec 8))
+(assert (= x (bvadd (bvadd a b) d)))
+(assert (bvult (bvadd (bvadd a b) c) e))
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
