@@ -224,58 +224,27 @@ The position comes first: a source location if the op has one, else its position
 
 ## jsonl records
 
-Kind, then fields (`--format=jsonl`).
-
-```text
-  nondet        site, [ctx] (a string, `[3,0]`), callee, width, value
-  memread       site, [ctx], addr, width, value, [obj + off] (the object id and
-                the cell's offset in it; text obj=&<obj>[<off>])
-  replay        status, [at] [at_inlined] [at_name] (assert-at), [loc]
-                (at:), [op] [op_inlined] [op_name] (assert-op), [path]
-                (array, most recent first) [path_inlined], [message];
-                one record
-                for the `replay:` / `at:` / `message:` lines (text has
-                several lines)
-  validate      checked, mismatches, dontcare
-  mismatch      def (`<op> <loc>`), type, interp, model (null: none),
-                [obj + off] (an address: the object it points into)
-  no-clobber-violated  loc (the load's or memmove's file:line:col)
-  replay-original  (--replay-original) status, at, match, nondets, cells,
-                defaulted, unmapped, [box_all_false],
-                [earlier_version_loads], [earlier_version_memmoves],
-                [earlier_version_is_modified], [assert_ctx], [expected,
-                got, message] (not a match); skipped: status `skipped`,
-                reason; one record for the `replay.original:` lines
-  print         path (scope.tag[.leaf|[i]]), [scope], [at], [at_inlined],
-                [at_name], [depth] (tree),
-                and the value: type (iN|ptr|addr), integers fmt + value
-                (signed for fmt s), pointers obj + off [+ state
-                end|oob|freed], addresses addr [+ obj/off with provenance,
-                else near/near_off for a `~obj[off]` hint], repr (the
-                value's text: `100 : si64`, `&heap.3[0]`); error
-                (dangling|stale|pointer-bytes|not-a-pointer) + ref,
-                unknown (`?`), default (model default) when they apply
-  print.mem     (hexdump header) path, obj + lo + hi (or addr_lo/addr_hi
-                without provenance), bytes (hex, 00 where unknown),
-                unknown / default: [[lo,hi),...] byte ranges, repr
-  print.mem.row path, row (one hexdump row as text)
-  print.scope   (--print=tree) path, tag, depth
-  print.object  id, objkind, size, [label], [at], [at_inlined],
-                [at_name], [base], [freed]
-  print.note    message
-  print.truncated count
-```
+The records of this area (`--format=jsonl`): `nondet`, `memread`, `replay`, `validate`, `mismatch`, `no-clobber-violated`, `replay-original`, `print`, `print.mem`, `print.mem.row`, `print.scope`, `print.object`, `print.note`, `print.truncated`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
 
 ## Options
 
 The full descriptions; `sea-vc --help` shows one line each.
 
 - `--replay-original`: With --lower (or --sink-assumes), on sat: also run the input program as it was before any pass on the model's inputs (with --ptr-int-idiom: the program after sea-ptr-int-idiom, the input before it cannot run abstractly) (nondet sites; cells \<object\>+\<offset\> at the placed bases) and check that it fails the same assertion (replay.original:; exit 6 if not: a lowering bug)
+
+    Details: with `--lower` or `--sink-assumes`, on `sat`: also run the input program before any pass on the model's inputs (with `--ptr-int-idiom`: the program after `sea-ptr-int-idiom`, since the input before it cannot run abstractly); exit 6 if it does not fail the same assertion ([Replay on the original program](../../reference/output-formats.md#replay-on-the-original-program))
+
 - `--print=<value>`: Output of the program's print ops (sea.print\*) in a sat replay
     - `=lines`: one `print:` line each, scopes as dotted paths (default)
     - `=tree`: indented by scope
     - `=off`: none
+
+    Details: how the program's prints are shown in a replay
+
 - `--print-limit=<ulong>`: At most this many print lines (0: no limit)
+
+    Details (`--print-limit=<n>`, `--print-locs`): limit the print lines; add the location of each print
+
 - `--print-locs`: Append at=\<file:line:col\> \[at\_name=\<name\>\] to print lines
 - `--print-refs=<value>`: Convert the program's prints before the lowering (docs/design/Print.md)
     - `=asis`: as written (default)

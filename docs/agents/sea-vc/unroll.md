@@ -16,22 +16,7 @@ A sea.loop summary (inv, post j regions; docs/design/PureLoops.md) is ignored un
 
 ## jsonl records
 
-Kind, then fields (`--format=jsonl`).
-
-```text
-  unroll-cuts   (--unroll-check-cuts) status (unreachable, reached,
-                unknown, error), cuts, reached, [folded] (--reach: cuts
-                erased with their dead blocks, no target; unreachable),
-                [incomplete] (unknown, error: a later round stopped the
-                check); after the
-                unroll-bound-reached records; the jobs' ledger lines
-                before them (the last round's; none under --reach):
-                stat records, key unroll-cuts.<key> (text
-                unroll-cuts.<line>)
-  unroll-bound-reached  head, ctx (a reachable cut; one per cut)
-  summary-cex   value (unconfirmed), loops (--summarize-loops: a confirmed
-                sat of a summarized program; then result: unknown, status 10)
-```
+The records of this area (`--format=jsonl`): `unroll-cuts`, `unroll-bound-reached`, `summary-cex`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
 
 ## Options
 

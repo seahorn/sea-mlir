@@ -147,16 +147,7 @@ R\_T (--reach-programs=\<dir\>; then exit, no query): per target T, the program 
 
 ## jsonl records
 
-Kind, then fields (`--format=jsonl`).
-
-```text
-  reach         id, status, op, [via, by], [reason], [replay], [inb],
-                [mismatches], [witness], time, [at] [at_inlined] [at_name],
-                [site] (--reach; reach.config, reach.summary and reach.runs are
-                stat records)
-  reach.program id, op, file, [at] [at_inlined] [at_name], [site]
-                (--reach-programs; reach.programs is a stat record)
-```
+The records of this area (`--format=jsonl`): `reach`, `reach.program`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
 
 ## Options
 
@@ -166,16 +157,40 @@ The full descriptions; `sea-vc --help` shows one line each.
     - `=off`: the safety query (default)
     - `=checks`: every sea.assume, sea.assert and sea.unreachable after the lowering (--reach alone)
     - `=blocks`: every block after the lowering
+
+    Details: instead of the safety query: for each check site (`sea.assume`, `sea.assert`, `sea.unreachable`) or each block of the lowered program, whether an execution reaches it with every earlier assume holding; one `reach:` line per target ([Output formats](../../reference/output-formats.md#reach))
+
 - `--reach-rlimit=<n>`: z3's resource limit per reach query (0: none; deterministic, unlike --timeout); a query over it is `unknown reason=rlimit`
+
+    Details: with `--reach`: z3's resource limit per query (deterministic); a query over it is `unknown reason=rlimit`; 64-bit, z3 enforces at most 4294967295 per query (a larger value is clamped, `vc.limit-clamped`)
+
 - `--reach-witness=<dir>`: Write the inputs of each reachable target's replayed run to \<dir\>/reach-\<k\>.txt (sea-run --input-file syntax)
 - `--reach-corpus=<dir|file>`: Before any reach query, run these corpus files (or every file of these directories; sea-run --input-file syntax, e.g. an earlier --reach-witness directory) on the program the targets are on; a target a run reaches is reachable via=run, not queried
+
+    Details: with `--reach`: before any query, run these corpus files (an earlier `--reach-witness` directory, `sea-run --fuzz-out` files) on the program the targets are on; a target a run reaches is `reachable via=run`, not queried ([Concrete runs first](../../reference/output-formats.md#concrete-runs-first))
+
 - `--reach-fuzz=<N>`: After the --reach-corpus runs, N fuzz trials (sea-run --fuzz mutations) before any reach query; targets they reach are not queried
 - `--reach-seed=<n>`: The seed of --reach-fuzz (default 0)
 - `--reach-programs=<dir>`: Write R\_T, the program with every assert dropped and an assert(false) at T (sea-opt --sea-reach-target), for each reach target T to \<dir\>/reach-\<k\>.mlir and exit: no query
+
+    Details: with `--reach`: write R_T, the program with every assert dropped and an `assert(false)` at T, for each target T to `<dir>/reach-<k>.mlir`, and exit; `sea-vc` on R_T answers `sat` iff T is reachable ([R_T programs](../../reference/output-formats.md#r_t-programs))
+
 - `--reach-incremental`: One solver for every reach query, check-sat-assuming the target's guard (default without --reach-corpus / --reach-fuzz); =false: a new solver per target, the guard asserted (default with them: the queries left are mostly unreachable targets)
+
+    Details: with `--reach`: `false`, a new solver per target, with the target's guard asserted; `true`, one solver that checks each guard as an assumption. z3 answers an assumption with its incremental core, which finds a reachable target faster and can prove an unreachable one much more slowly. Default `true`, and `false` with `--reach-corpus` or `--reach-fuzz` (the queries left are mostly unreachable targets)
+
 - `--reach-model-runs`: The replay of a reachable target's model decides every target it reaches whose query is still to come (via=model-run; default on)
+
+    Details: with `--reach`: query every target. By default the replay of a reachable target's model decides every target it reaches whose query is still to come (`via=model-run`)
+
 - `--reach-keep-sites`: With --reach: the lowering's canonicalize replaces a tagged assume / assert of the constant true by a reach-site marker (sea.print with its sea.reach\_site; inert in the VC) instead of erasing it, so the site stays a target (utils/cover-diff.py)
+
+    Details: with `--reach`: the lowering's canonicalize replaces a tagged assume or assert of the constant true by a reach-site marker (`sea.print "<op>"` with the `sea.reach_site`; prints are inert in the VC) instead of erasing it; the marker is a target (`op=sea.print of=<op>`)
+
 - `--reach-fold-facts`: With --reach and --lower: run sea-assume-fold and sea-prune-edges (off under --reach by default: everything stays visible). Exact for the safety query only: they can make checks constant (canonicalize erases them with their reach sites) and blocks dead (erased with their checks), and remove prefixes of executions that block later, so targets disappear and reach sites change; an opt-in for performance (docs/design/AssumeFold.md, docs/design/PruneEdges.md)
+
+    Details: with `--reach` and `--lower`: run the fact folds `sea-assume-fold` and `sea-prune-edges`, which `--reach` leaves out by default (every target stays visible). They are exact for the safety query only: checks they make constant are erased with their sites, blocks they make dead with their checks, an assert made true loses its failure target, prefixes of executions that block later are removed so the reach sites change; an opt-in for performance ([Assume folding](../../design/AssumeFold.md#under---reach), [Edge pruning](../../design/PruneEdges.md))
+
 - `--reach-failures`: With --reach: the failure of every tagged assert is a target too (op=sea.print of=sea.assert.fail, id \<assert id\>.fail): reached iff an execution reaches the assert with its condition false (utils/cover-diff.py)
 - `--reach-query`: =false: no reach query; the --reach-corpus / --reach-fuzz runs decide what they reach, every other target is `unknown reason=no-query` (a witness of one lowering replayed on another, utils/cover-diff.py)
 - `--reach-order=<value>`: The order of the reach queries

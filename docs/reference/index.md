@@ -8,7 +8,7 @@
   dialect in Lean, and where its manual explains each operation.
 - [The seaimp dialect](seaimp.md): variables and memory regions written
   over sea and lowered to it ([design](../design/SeaImp.md)).
-- [Command line](cli.md): each installed tool and its main options.
+- [Command line](cli.md): each installed tool and its main options (sea-vc: an overview of the [sea-vc reference](../agents/sea-vc/index.md)).
 - [Output formats and exit codes](output-formats.md): the text lines, the
   JSONL records, and the exit status of each tool.
 - [Logging](logging.md): log tags and levels, `--log`, `SEA_LOG`, and the

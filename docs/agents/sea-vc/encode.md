@@ -189,8 +189,17 @@ The full descriptions; `sea-vc --help` shows one line each.
     - `=ite`: ite over the incoming edges (default)
     - `=eq`: fresh constant, guarded equality per edge
 - `--vc-join-cases`: Experimental, default off: build each ite join (block arguments, pointer companions) as a cases term, expanded at once to the same ite chain (the query does not change), and print its `cases.<name>: <n>` counters
+
+    Details: experimental prototype, off by default: build each ite join (block arguments, values and memories, and the pointer companions of `--ptr-companion`) as a `cases` term, expanded at once to the same ite chain: the query does not change. Prints `cases.<counter>: <total> scalar=<n> memory=<n> companion=<n>` lines (stderr with `--smt2`): the joins, their arity, the repeated values among the joined values, the ones adjacent (a sequential merge folds them; `ite-folded-pairs` are those the ite chain already folds) and the ones only a reordering could fold (`nonadjacent-redundant`). Needs `--vc-join=ite`. The join order is the predecessor use-list order, so the default (last) value is the edge from the branch created first
+
 - `--vc-cases-reorder`: Experimental, default off, needs --vc-join-cases: merge a pair of a cases join whose value is an earlier pair's value into that pair, conjoining the negations of the conditions it skips (first-match semantics; changes the query)
+
+    Details: experimental, off by default, needs `--vc-join-cases`; changes the query: a pair of a join whose value is an earlier pair's value merges into that pair, with the condition `c_i | (c_j & !c_(i+1) & ... & !c_(j-1))` (moving a pair ahead conjoins the negations of the conditions it skips; first-match semantics, no exclusivity of the edges used). Adds the `cases.reorder-*` counters: `reorder-joins` (joins changed), `reorder-merged-pairs` (of which `reorder-merged-adjacent` skip no pair), `reorder-merge-negations`, `reorder-pairs` (pairs left)
+
 - `--vc-cases-drop-default`: Experimental, default off, needs --vc-join-cases: drop a pair of a cases join whose value is the default, conjoining the negation of its condition into the later pairs (changes the query)
+
+    Details: experimental, off by default, needs `--vc-join-cases`; changes the query: a pair of a join whose value is the default is dropped, and the negation of its condition is conjoined into the later pairs (`cases.reorder-dropped-default`, `cases.reorder-drop-negations`). Combines with `--vc-cases-reorder`
+
 - `--vc-typecheck`: Type-check the whole query before the solver (Expr's TypeChecker): an ill-typed term is the error vc.ill-typed, a bug in the VC (PtrSort rev 5, S0: the check the pointer sort relies on). Default on: 2.3 s over vcc-pi2's 228 queries, against ~19 s of VC time; --vc-typecheck=false off
 - `--vc-typecheck-plant`: Test hook: conjoin an ill-typed term to the query (an 8-bit and a 16-bit numeral compared), so a test shows --vc-typecheck catches it
 - `--simplify`: Normalize every term of the VC (side conditions and query) with the bit-vector and Boolean rules of include/sea/Expr/BvRules.hh (extract / concat, linear equalities, argument order of bvadd / bvmul / bvand / bvor / bvxor / and / or, Boolean ite), each valid over plain bit-vectors. Not with --seam (it has this on by default; --seam-simplify=0 turns it off)
@@ -207,16 +216,30 @@ The full descriptions; `sea-vc --help` shows one line each.
     - `=nest`: no names: each shared sum is one node, its parent's sum plus the rest (z3's simplifier flattens it again)
     - `=eq`: names defined by top-level equations (a solver's variable elimination may substitute them back)
     - `=hidden`: names defined by two bvule atoms each, no top-level equation
+
+    Details: name or share the address sums of the query (default `inline`, not tuned; [SumNames](../../design/SumNames.md))
+
 - `--vc-canonical-sums`: Canonical linear forms of the query, the last encoding step before the solver (docs/design/CanonicalSums.md): every maximal bit-vector sum as P + ~N + c over one leaf order, equalities with a sum side balanced; exact, no assumption. Off by default (not tuned); not with --vc-defs
+
+    Details: the last encoding step of the query: every maximal bit-vector sum in one canonical linear form, equalities with a sum side balanced; exact; off by default (not tuned); not with `--vc-defs` ([CanonicalSums](../../design/CanonicalSums.md))
+
 - `--solver-nary-sums`: Give the solvers an n-ary bit-vector add, mul, and, or and xor of the query as one n-ary term (z3: one app, what z3's SMT-LIB parser builds from --smt2; Yices: one yices\_bvsum, the same term) instead of a right-nested chain of binary ones; Bitwuzla always gets the left-associated chain. Every solver of the run's configuration (verdict, --smt2, --split-smt2, --seam-check, --narrow-check, --reach; not the words, split or eq-audit checks). Off by default (not tuned)
 - `--vc-canonical-sums-neg=<value>`: With --vc-canonical-sums: how a sum's negative leaves N are written (docs/design/CanonicalSums.md, "The negation")
     - `=bvnot`: (P + ~N) + (c+1): one adder chain (default; not tuned)
     - `=sub`: (P + c) - N: the subtraction kept, for a solver's polynomial view of sums
     - `=auto`: by the solver the query goes to (--solver; also for --smt2): sub for Yices, bvnot for z3 and Bitwuzla
+
+    Details: with `--vc-canonical-sums`: the negative leaves of a sum as `(P + ~N) + c+1` (`bvnot`, default, not tuned), `(P + c) - N` (`sub`), or by the solver (`auto`: `sub` for Yices, `bvnot` for z3 and Bitwuzla) ([CanonicalSums](../../design/CanonicalSums.md#the-negation---vc-canonical-sums-neg))
+
 - `--vc-canonical-sums-eq=<value>`: With --vc-canonical-sums: which equalities with a sum side are balanced (docs/design/CanonicalSums.md, "Balancing equalities")
     - `=balance`: every one (default; not tuned)
     - `=unshared`: only one with a side that is a sum used once in the query (no other use): an equality of shared sums keeps its canonical sides
     - `=keep`: none: each side's sum canonical on its own
+
+    Details: with `--vc-canonical-sums`: which equalities with a sum side are balanced: all (`balance`, default, not tuned), only those with a side that is a sum used once (`unshared`), or none (`keep`) ([CanonicalSums](../../design/CanonicalSums.md#balancing-equalities---vc-canonical-sums-eq))
+
 - `--vc-canonical-sums-inner=<value>`: With --vc-canonical-sums: what a sum inside a sum is (docs/design/CanonicalSums.md, "Shared inner sums")
     - `=flatten`: merged into its parent's form: one flat form per maximal sum (default; not tuned)
     - `=shared-leaf`: a sum used more than once in the query is canonical on its own, one node, and a leaf of its parents
+
+    Details: with `--vc-canonical-sums`: a sum inside a sum is merged into it (`flatten`, default, not tuned), or, when used more than once, kept as one canonical node, a leaf of its parents (`shared-leaf`) ([CanonicalSums](../../design/CanonicalSums.md#shared-inner-sums---vc-canonical-sums-inner))

@@ -255,55 +255,29 @@ The details behind the `sea-vc --help` category `checks` and the workflow topics
 
 ## jsonl records
 
-Kind, then fields (`--format=jsonl`).
-
-```text
-  check-inb     (--check-inb) checks, static, left, zero_length
-  check-inb.solver solver, reason (default | --solver | --z3-<option> | no
-                yices in this build), ro_arrays (uf | array),
-                ro_arrays_reason (default | --ro-arrays | --z3-logic)
-  check-inb.split folded (checks the optimize stages removed before the
-                split), parts, trivial (folded to true in their own
-                optimize: not run), to_solve
-  check-inb.ptr-meta addr (off | check), checked, unchecked,
-                aligned_ptr_writes, [root, int_writes, partial_ptr_writes,
-                intact, unwritten_loads] (--ptr-meta-addr=check, or
-                unchecked queries with --ptr-meta-root=zero)
-  check-inb-dir path (a kept job directory: --check-inb-dir,
-                --check-inb-keep, --vcgen-only)
-  check-inb.manifest path, parts (--check-inb --vcgen-only: the parts and
-                manifest.json written, none run; result: none)
-  check-inb.part part, id, at, result, status, time, [solve_time],
-                [fail_at], [error] (a failed part: its error kind, `-`
-                without one); one per part, as it ends
-  check-inb.part-error part, message (a failed part's first error line)
-  check-inb.parts total, unsat, sat, unknown, other, skipped, premise,
-                median_time, max_time, solve_time (summed over the parts),
-                time
-  check-inb.part-diags one field per diagnostic kind of the parts' stderr:
-                the number of parts that reported it
-  check-inb.discharges premises (`a-inb a-sep a-null[ a-nowrap]` or `none`;
-                a-nowrap only when every object is below 2^(w-1) units),
-                under (the assumptions the result rests on: the parts'
-                assume.* names in effect but the discharged premises,
-                addr0-is-null (the job's placement), the job's *-assume
-                warning kinds, memhavoc-null-noop when a check passed for
-                null or a memhavoc was guarded for it, ptr-meta-intact /
-                ptr-int-copy-inb when a check rests on the loaded
-                pointer metadata; comma-separated, or `none`)
-  premise       status (failed), name, [size, room] (null: not found), at
-                [at_inlined] [at_name] (premise.failed), [part] (--check-inb)
-```
+The records of this area (`--format=jsonl`): `check-inb`, `check-inb.solver`, `check-inb.split`, `check-inb.ptr-meta`, `check-inb-dir`, `check-inb.manifest`, `check-inb.part`, `check-inb.part-error`, `check-inb.parts`, `check-inb.part-diags`, `check-inb.discharges`, `premise`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
 
 ## Options
 
 The full descriptions; `sea-vc --help` shows one line each.
 
 - `--check-inb`: With --lower, --seam and --ackermannize=off, on an abstract program: the A-INB discharge job: a bounds check before every access (sea-check-inb), the program's asserts dropped, one part per check left (sea-split-asserts, the earlier checks assumed), each part an ordinary safety query in a process of its own; unsat = every access stays in its object (within the bound). docs/design/CheckInb.md
+
+    Details: with `--lower --seam --ackermannize=off`, on an abstract program: the A-INB discharge job; a bounds check before every access instead of the program's assertions, one part per check (the earlier checks assumed), each an ordinary safety query; `result: unsat` iff every part is unsat; the parts run with `--solver=yices` when the binary has Yices (else z3, said in `check-inb.solver:`), an explicit `--solver=` wins, and with z3 `--ro-arrays=uf` unless `--ro-arrays=` is given (`--ro-arrays=array` under a `--z3-logic` with arrays but no `UF`; a logic with neither is refused) ([The A-INB discharge job](../../design/CheckInb.md))
+
 - `--check-inb-dir=<dir>`: With --check-inb: keep each part (part-\<i\>.mlir) and its output (part-\<i\>.jsonl, part-\<i\>.err) in this directory (default: a temporary one, removed)
+
+    Details (`--check-inb-dir=<dir>`, `--check-inb-keep`, `--check-inb-static=false`, `--check-inb-max-time=<s>`): with `--check-inb`: keep the parts, `parts.cfg`, `manifest.json` and the outputs in `<dir>` (self-contained: paths relative to it); keep the temporary directory (its path printed); no static discharge; start no part after `<s>` seconds. With `--vcgen-only`: write the parts and the manifest, run none, `result: none` ([manifest](../../design/CheckInb.md#the-manifest))
+
 - `--check-inb-static`: With --check-inb: the static discharge of checks proved with constants (tier (a); default on; off: every check is a part)
 - `--check-inb-keep`: With --check-inb: keep the temporary job directory (parts, manifest.json, outputs) and print its path (check-inb-dir: \<path\>); for debugging
 - `--check-inb-max-time=<s>`: With --check-inb: start no part after this many seconds (0: no limit); the parts not run are skipped, the verdict unknown
 - `--check-align`: With --lower: the A-ALIGN discharge job: assert every `align` promise of a load / store / memset / memmove (after placement, before widening), drop the program's own asserts; unsat = every promise holds (within the bound)
+
+    Details: with `--lower`: assert every `align` promise instead of the program's assertion
+
 - `--check-ptr-index`: With --lower: the paranoid job of the trusted GEP flags: assert the no-wrap promise (P1-P3) of every inbounds / nusw / nuw sea.ptr.index at the accesses that use it, drop the program's own asserts; unsat = every used promise holds (within the bound). Not with --check-align (docs/design/PtrIndex.md section 6)
+
+    Details: with `--lower`: assert every no-wrap promise of pointer arithmetic that is used
+
 - `--check-ptr-index-assume-asserts`: Diagnostic for --check-ptr-index, never a discharge: the program's asserts become assumes (circular with the main job)

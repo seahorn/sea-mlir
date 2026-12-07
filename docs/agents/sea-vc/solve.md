@@ -193,16 +193,40 @@ The full descriptions; `sea-vc --help` shows one line each.
     - `=yices`: Yices 2
     - `=bitwuzla`: Bitwuzla (if built with BITWUZLA\_ROOT)
     - `=arena`: the arena rewriter in front of z3, an experiment backend (each check rewritten as sea-terms --rewrite=dag, then z3; docs/design/QfbvDriver.md)
+
+    Details: the solver; z3 is the default and the supported one. `arena` is an experiment backend: the arena rewriter in front of z3 ([The arena backend](../../design/QfbvDriver.md#the-arena-backend))
+
 - `--arena-effort=<string>`: With --solver=arena: the rewrite's effort, full (solve-eqs to its fixpoint, checked by a whole-cone size phase; default) or fast (at most 32 phases, no whole-cone check), as sea-terms --rewrite-effort
 - `--arena-drop-defs`: With --solver=arena: drop-def as the rewrite's final phase (definitions x = t whose atom has no other use removed; a model gives x the value of t); default off
+
+    Details: with `--solver=arena`: drop-def as the rewrite's final phase; a model gives each dropped atom the value of its definition (default off)
+
 - `--arena-log=<prefix>`: With --solver=arena: write the certificate log of each rewrite, \<prefix\>.log, .rules.json, .in.terms, .out.terms (check k \> 1 of the run: \<prefix\>.\<k\>.\*), for utils/arena-certify.py
 - `--timeout=<seconds>`: Wall-clock limit of the solver's check in seconds (0: none; with --ack-relax, of the whole loop of rounds); VC generation (lowering, encoding, the SeaM rewrite) is not covered; on expiry `result: unknown` and `solve-timeout: true`
 - `--mem-limit=<GB>`: Memory limit in GB (0: none): RLIMIT\_AS of the process, z3's memory\_max\_size, Bitwuzla's memory-limit; when hit, `result: unknown` and `mem-limit: hit`. macOS refuses RLIMIT\_AS: the solvers' limits only (warning vc.mem-limit-unenforced)
+
+    Details: address-space limit of the process (`RLIMIT_AS`); a hit prints where it was (`mem-limit-phase:`, in encode also `mem-limit-progress:`, `mem-limit-op:`; [Output formats](../../reference/output-formats.md))
+
 - `--z3-param=<key=value>`: A global z3 parameter, key=value (repeatable, or comma separated), set before any z3 solver is made
+
+    Details: a global z3 parameter (repeatable); a name or value z3 rejects is an error, kind `smt.z3-param`
+
 - `--z3-logic=<logic>`: z3's solver for this logic (SMT-LIB: ALL, or \[QF\_\]\[A\|AX\]\[UF\]\[BV\]\[LIA\|LRA\|LIRA\|NIA\|NRA\|NIRA\]; e.g. QF\_BV, QF\_ABV, QF\_UFBV, QF\_AUFBV) for the solver of the verdict, the reach, --ack-relax and --split part solvers, and the --check-inb parts (each gets the option; not the auxiliary checks). z3 solves the first check with the logic's tactic and a check after more assertions (--ack-relax-mode=incremental) with its incremental solver: QF\_BV its incremental SAT solver, the others and the default its SMT core. A query outside the logic is an error (vc.z3-logic-mismatch: z3 would drop what it does not understand). default: z3's default solver (the logic probed at the first check)
+
+    Details: z3's solver for an SMT-LIB logic, for the solver of the verdict and the reach, `--ack-relax` and `--split` part solvers, and for the `--check-inb` parts (each gets the option; the auxiliary checks keep z3's default): `ALL`, or `[QF_][A|AX][UF][BV][LIA|LRA|LIRA|NIA|NRA|NIRA]` (e.g. `QF_BV`, `QF_ABV`, `QF_UFBV`, `QF_AUFBV`); other names, difference logic included, are refused. z3 drops a term outside the logic and goes on, which can give a wrong `sat`, so every term given to the solver is checked first: an array term without `A`, a function symbol without `UF`, a quantifier under `QF_`, an Int / Real or nonlinear term outside the arithmetic part is an error, kind `vc.z3-logic-mismatch` (not with `--smt2`, which prints the query without checking it)
+
 - `--z3-tactic=<string>`: z3's default tactic for the solver (global parameter tactic.default\_tactic, as SeaHorn's --horn-bmc-tactic; e.g. smtfd, sat; a tactic ending in `sat)` or `sat` also sets sat.euf=true, as SeaHorn). Applies to the solver of the verdict only, not to the auxiliary checks. default: z3's own. With --solver=arena: the tactic of the solve after the rewrite (postblast, the default: z3's qfbv stage after the bit-blast; aig; bitblast; default: z3's own; or a tactic expression)
+
+    Details: z3's default tactic for the solver of the verdict (the auxiliary checks keep z3's own); `sls-smt` is z3's stochastic local search (see [Local search in the solver](../../reference/fuzzing.md#local-search-in-the-solver)); with `--solver=arena`, the tactic of the solve after the rewrite (`postblast`, the default: z3's qfbv stage from the bit-blast on; `aig`; `bitblast`; `default`: z3's own; or an expression); a tactic z3 cannot parse or does not know is an error, kind `vc.z3-tactic`. Any other error z3 reports ends the run with kind `smt.z3-internal` and a non-zero exit; a z3 memory-out is `unknown` (exit 3)
+
 - `--z3-aig-max-memory=<MB>`: z3's global parameter tactic.qfbv.aig.max\_memory: its QF\_BV tactic runs the steps after bit-blasting (simplify, solve-eqs, aig) only while the process has allocated fewer than this many MB (the whole process: earlier queries count). The low default is deliberate: crossing it (warning smt.aig-limit-exceeded) points at a query that grew; raise it per job. Not with --z3-param=tactic.qfbv.aig.max\_memory=. default: z3's (300)
+
+    Details: z3's `tactic.qfbv.aig.max_memory`: its QF_BV tactic runs `simplify; solve-eqs; aig` after bit-blasting only while the process has allocated less than this (z3's default 300 MB; the whole process, so earlier queries count). The low default is deliberate: crossing it is a sign that the query grew, so look at the encoding first; raise the limit per job. Crossing it is warning `smt.aig-limit-exceeded` ([Slow VCs](../slow-vc.md)). Giving it with `--z3-param=tactic.qfbv.aig.max_memory=` is an error, kind `smt.z3-param`
+
 - `--yices-param=<key=value>`: With --solver=yices: a search parameter of every Yices check, key=value (repeatable, or comma separated; yices\_set\_param, e.g. random-seed=7 for seed variance). Printed as solver.yices-param lines. default: Yices' own
+
+    Details: a Yices search parameter (repeatable), e.g. `random-seed=N`; Yices times vary widely with the seed, so compare medians over several seeds
+
 - `--yices-config=<key=value>`: With --solver=yices: a context configuration key of every Yices context, key=value (repeatable, or comma separated; yices\_set\_config, e.g. solver-type, mode, array-solver). default: Yices' general context (all theories, push-pop)
 - `--yices-logic=<string>`: With --solver=yices: configure every Yices context for this SMT-LIB logic first (yices\_default\_config\_for\_logic, e.g. QF\_BV: the bit-vector solver without the egraph; a query outside the logic is an error). default: none (Yices' general context)
 - `--z3-plant-error`: Testing only: make an invalid z3 API call when every z3 solver is made (the first exits), as a z3 error of sea-vc's own would

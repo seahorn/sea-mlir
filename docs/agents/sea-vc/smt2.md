@@ -49,23 +49,23 @@ Names in the query are the names `sea-opt --mlir-use-nameloc-as-prefix` prints (
 
 ## jsonl records
 
-Kind, then fields (`--format=jsonl`).
-
-```text
-  smt2          (--smt2) the query in text (its header, the query, its
-                `; sea.block-ids` lines); the statistics follow as records on stdout (text
-                mode: stderr)
-  terms         (--terms) the query as a term file in text; the statistics
-                follow as records on stdout (text mode: stderr)
-```
+The records of this area (`--format=jsonl`): `smt2`, `terms`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
 
 ## Options
 
 The full descriptions; `sea-vc --help` shows one line each.
 
 - `--smt2`: Print the query as SMT-LIB and exit
+
+    Details: print the query as SMT-LIB and exit. With z3 (the default solver), z3's printer starts with a header: `; sea.smt2-dialect <dialect>`, one `; sea.smt2-nonportable <name>: read by <solvers>; <fix>` line per construct that Yices 2.8 or Bitwuzla 0.9 does not read (also the warning `smt2.nonportable.<name>`), `; sea.z3-logic <L>` when `--z3-logic` set the in-process logic, and `(set-logic ALL)` (z3 sets up for ALL as for no logic; Yices reads no query without a logic). Other solvers print their own query: `--solver=bitwuzla` gives Bitwuzla's `(set-logic QF_BV)` (or its logic) and no header; `--solver=yices` prints nothing (warning `yices.smt2-unimplemented`)
+
 - `--terms`: Print the query in the arena term format (docs/design/ArenaFormat.md) and exit: the query --smt2 prints, pure bit-vector / Boolean or an error (vc.terms-not-bv); read it with sea-terms
 - `--smt2-dialect=<value>`: The SMT-LIB of --smt2, --split-smt2 and --ack-relax-smt2 (z3's printer; include/sea/Expr/Smt/Smt2Dialect.hh)
     - `=z3`: the query z3 solves, under z3's names (default); a construct Yices or Bitwuzla does not read is named in the header and warned (smt2.nonportable.\<name\>)
     - `=portable`: for z3, Yices and Bitwuzla: z3-only predicates (mul overflow, bvredor / bvredand) expanded exactly; what has no portable form is warned
+
+    Details: the SMT-LIB of `--smt2`, `--split-smt2` and `--ack-relax-smt2` (z3's printer: needs `--solver=z3`). `z3` (default): the query z3 solves, under z3's names; the mul-overflow predicates `bvumul_noovfl`, `bvsmul_noovfl`, `bvsmul_noudfl` are z3's only. `portable`: those predicates become the product at twice the width and a range test, `bvredor` / `bvredand` a comparison, all exact; z3, Yices and Bitwuzla read the query, and z3 solves a different but equivalent query. Its logic is `--z3-logic`'s (else ALL); a query outside it (arrays without `A`, quantifiers under `QF_`) is warned, `smt2.logic-mismatch`. No portable form, warned in both dialects: `const-array` (Yices), `lambda` (z3's, `--mem=lambda` without its simplifier), `quantifier` (Yices), `array-map`, `array-default`, `as-array`
+
 - `--vcgen-only`: Stop once the VC is generated (after the solver boundary and the checks of the query): print the statistics and `result: none`, run no solver
+
+    Details: build and check the query, print its statistics and `result: none`; no solver of the query (`--eq-audit` still runs its own checks; `--vcgen-only` skips `--seam-check`: warning `vc.vcgen-only-check-skipped`)

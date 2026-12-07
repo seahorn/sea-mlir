@@ -46,6 +46,17 @@ jq one-liners:
 
 BRUNCH STATS (--brunch-stats): also prints `BRUNCH_STAT <key> <value>` lines (one token values; brunch collects them into a CSV, utils/bench.py too): result, vc-time, solve-time, status (the exit status; not for status 1 before the verdict), seam.premises (assumed\|off) with seam.premises-accesses / seam.premises-conditions, the assume.\* lines split the same way (assume.a-sep-seam, assume.a-sep-drop-fresh-memhavoc, assume.memset-bound-count / -bound, assume.symbolic-size-bound-allocs / -room, assume.unroll-bound-cuts / -bound, assume.addr0-is-null vc with assume.addr0-is-null-null-uses), vc.goal-constant true with vc.goal-constant-cause folded\|no-assert (decided before the solver), with --ack-relax vc.ack-relax-stop / -rounds / -kept / -conflicts, and with --seam-stats every seam.\* counter and time (also vc.\*-time). With --smt2 they go to stderr with the other statistics. Existing output unchanged.
 
+### Output files
+
+Output files (`--print-lowered`, `--place-out`, `--reach-programs`,
+`--ack-dump-pairs`, `--reach-witness`, `--split-smt2`) are written whole:
+to a temporary in the file's directory, then renamed. The path `-` is
+stdout, and an existing target that is not a regular file (`/dev/stdout`,
+a FIFO) is written directly. A write that fails (no such directory, a full
+disk) is an error of the flag's kind, and the run stops: `vc.print-lowered`,
+`place.out-file`, `vc.reach-programs`, `vc.ack-dump-pairs`,
+`vc.reach-witness`, `vc.split-smt2`.
+
 ## Commands
 
 ```text
@@ -84,24 +95,7 @@ BRUNCH STATS (--brunch-stats): also prints `BRUNCH_STAT <key> <value>` lines (on
 
 ## jsonl records
 
-Kind, then fields (`--format=jsonl`).
-
-```text
-  stat          key, value (a number when the text is one), plus one field
-                per k=v of the line: every `key: value [k=v ...]` line
-                that is not below (vc-time, seam.*, vc.ackermann-*,
-                seam.premises: value=assumed accesses= conditions=,
-                seam.out-of-object: accesses= object= ..., seam-check:
-                firings= ..., vc.ptr-companion: loads= ...); a field named
-                kind/text/value twice gets a `_` suffix. BRUNCH_STAT lines
-                are stat records with "brunch":true
-  line          text only: a line not of the form `key: ...`
-  program       name
-  object        id (<seg>), symbol (the VC constant obj.<seg> of the text's
-                name=), order, objkind, base, size, align
-  result        value: sat|unsat|unknown|none, [reason] (unknown only:
-                replay-impossible, a sat the interpreter cannot replay)
-```
+The records of this area (`--format=jsonl`): `stat`, `line`, `program`, `object`, `result`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
 
 ## Options
 
@@ -113,4 +107,7 @@ The full descriptions; `sea-vc --help` shows one line each.
 - `--brunch-stats`: Also print BRUNCH\_STAT \<key\> \<value\> lines (brunch's format)
 - `--agent`: Print a terse guide for agents and exit
 - `--log=<pattern[:level],...>`: Select logs: comma-separated \<pattern\>\[:\<level\>\], pattern = a tag, \<prefix\>.\* or \*; level 1-3 (default 1), 0 = off; after SEA\_LOG, later entries win. --log=help lists the tags. warn.\<kind\>:2 prints every occurrence of a warning
+
+    Details: select logs; `--log=help` lists the tags; `--log=warn.<kind>:2` prints every occurrence of a warning kind ([Logging](../../reference/logging.md))
+
 - `--log-file=<path>`: Append log events to this file instead of stderr (also SEA\_LOG\_FILE)

@@ -624,34 +624,34 @@ The record kinds of `sea-vc`:
 
 | kind | fields |
 |---|---|
-| `stat` | `key`, `value`, and one field per `k=v` of the line; `BRUNCH_STAT` lines have `"brunch": true` |
+| `stat` | `key`, `value` (a number when the text is one), and one field per `k=v` of the line: every `key: value [k=v ...]` line that has no kind of its own (`vc-time`, `seam.*`, `vc.ackermann-*`, `seam.premises: value=assumed accesses= conditions=`, `seam.out-of-object: accesses= object= ...`, `seam-check: firings= ...`, `vc.ptr-companion: loads= ...`); a field named `kind`, `text` or `value` twice gets a `_` suffix; `BRUNCH_STAT` lines have `"brunch": true` |
 | `line` | `text` only: a line not of the form `key: ...` |
 | `program` | `name` |
-| `object` | `id`, `symbol` (the query constant, `obj.<id>`), `order`, `objkind`, `base`, `size`, `align` |
-| `result` | `value`, [`reason`] (`unknown` only: `replay-impossible`, a `sat` whose model the interpreter cannot run; the text line stays `result: unknown`) |
-| `nondet` | `site`, `callee`, `width`, `value` |
-| `memread` | `site`, `addr`, `width`, `value`, [`obj`, `off`] |
-| `replay` | `status`, [`at`, `at_inlined`, `at_name`] (assert-at), [`loc`] (`at:`), [`op`, `op_inlined`, `op_name`] (assert-op), [`path`] (most recent first), [`path_inlined`], [`message`] |
+| `object` | `id` (the segment name, `<seg>`), `symbol` (the query constant, `obj.<id>`: the text's `name=`), `order`, `objkind`, `base`, `size`, `align` |
+| `result` | `value` (`sat`\|`unsat`\|`unknown`\|`none`), [`reason`] (`unknown` only: `replay-impossible`, a `sat` whose model the interpreter cannot run; the text line stays `result: unknown`) |
+| `nondet` | `site`, [`ctx`] (a string, `[3,0]`), `callee`, `width`, `value` |
+| `memread` | `site`, [`ctx`], `addr`, `width`, `value`, [`obj`, `off`] (the object id and the cell's offset in it; text `obj=&<obj>[<off>]`) |
+| `replay` | `status`, [`at`, `at_inlined`, `at_name`] (assert-at), [`loc`] (`at:`), [`op`, `op_inlined`, `op_name`] (assert-op), [`path`] (an array, most recent first), [`path_inlined`], [`message`]; one record for the `replay:` / `at:` / `message:` lines (its `text` has several lines) |
 | `validate` | `checked`, `mismatches`, `dontcare` |
-| `premise` | `status` (`failed`), `name`, [`size`, `room`] (`null`: not found), `at`, [`at_inlined`, `at_name`] |
-| `reach` | `id`, `status`, `op`, [`via`, `by`] (decided by a run), [`reason`], [`replay`], [`inb`], [`mismatches`], [`witness`], `time`, [`at`, `at_inlined`, `at_name`], [`site`, [`of`], [`cond`, `next`]] |
-| `reach.program` | `id`, `op`, `file`, [`at`, `at_inlined`, `at_name`], [`site`], [`of`] (`--reach-programs`) |
-| `mismatch` | `def`, `type`, `interp`, `model`, [`obj`, `off`] |
-| `no-clobber-violated` | `loc` (a load or a memmove) |
+| `premise` | `status` (`failed`), `name`, [`size`, `room`] (`null`: not found), `at`, [`at_inlined`, `at_name`] (`premise.failed`), [`part`] (`--check-inb`) |
+| `reach` | `id`, `status`, `op`, [`via`, `by`] (decided by a run), [`reason`], [`replay`], [`inb`], [`mismatches`], [`witness`], `time`, [`at`, `at_inlined`, `at_name`], [`site`, [`of`], [`cond`, `next`]] (`--reach`; `reach.config`, `reach.summary` and `reach.runs` are `stat` records) |
+| `reach.program` | `id`, `op`, `file`, [`at`, `at_inlined`, `at_name`], [`site`], [`of`] (`--reach-programs`; `reach.programs` is a `stat` record) |
+| `mismatch` | `def` (`<op> <loc>`), `type`, `interp`, `model` (`null`: none), [`obj`, `off`] (an address: the object it points into) |
+| `no-clobber-violated` | `loc` (the `file:line:col` of a load or a memmove) |
 | `ptrint` | `status` (`violated` or `unstored`), `at`, `addr`, [`obj`, `off`], `bits`, [`stored`] |
 | `ptrint-replay` | `loads`, `holds`, `violated`, `unstored` |
-| `replay-original` | `status`, `at`, `match`, `nondets`, `cells`, `defaulted`, `unmapped`, [`earlier_version_loads`], [`earlier_version_memmoves`], [`earlier_version_is_modified`], [`assert_ctx`], [`expected`, `got`, `message`] (not a match); skipped: `status` `skipped`, `reason` |
-| `smt2` | the query (with `--smt2`) |
+| `replay-original` | `status`, `at`, `match`, `nondets`, `cells`, `defaulted`, `unmapped`, [`box_all_false`], [`earlier_version_loads`], [`earlier_version_memmoves`], [`earlier_version_is_modified`], [`assert_ctx`], [`expected`, `got`, `message`] (not a match); skipped: `status` `skipped`, `reason`; one record for the `replay.original:` lines (`--replay-original`) |
+| `smt2` | the query in `text` (`--smt2`: its header, the query, its `; sea.block-ids` lines); the statistics follow as records on stdout (text mode: stderr) |
 | `split-part-start` | `part` (`--split*`: the part's own records follow) |
 | `split-part` | `part`, `choice`, `result`, `vc_time`, `solve_time`, `dag`, `alias_open`, `alias_open_pairs`, `alias_open_memop`, `rows`, `ack_reads`, `ack_pairs`, `ack_constraints`, `check` |
 | `split-verdict` | `result`, `parts`, `unsat`, `sat`, `unknown`, `none`, `hardest_part`, `hardest_solve_time`, `check_unknown`, `check` (`on`\|`off`), `leaf_structural`, [`stopped`] |
 | `split-candidate` | `name`, `loc`, `leaves`, `open_aliases` (`--split-auto`) |
 | `arith-total` | `ops`, `attributed`, `unattributed`, `locations`, `shared` (`--arith-stats`) |
 | `arith-op` | `op`, `width`, `operands`, `count`, `unattributed`, [`conds`, `conds_max`] |
-| `arith-loc` | `op`, `width`, `operands`, `count`, [`conds_max`], `loc`, [`loc_inlined`], [`loc_name`] |
+| `arith-loc` | `op`, `width`, `operands`, `count`, [`conds_max`], `loc`, [`loc_inlined`], [`loc_name`] (`--arith-stats`) |
 | `split-candidates` | `open_aliases`, `leaves_candidates`, `bool_candidates`, `bool_listed`, `bool_dropped`, `bool_values`, `reads`, `same_object_open`, `memop_open`, `vc_time` (`--split-candidates`) |
 | `split-leaves-candidate` | `name`, `loc`, `leaves`, `unknown_leaves`, `open_aliases`, `direct`, `own`, `reads` |
-| `split-bool-candidate` | `name`, `loc`, `target` (`value`\|`guard`), `open_aliases`, `addrs`, `reads`, `cond_reads`, `covers`, `same` |
+| `split-bool-candidate` | `name`, `loc`, `target` (`value`\|`guard`), `open_aliases`, `addrs`, `reads`, `cond_reads`, `covers`, `same` (names, comma-separated; `-` for none) |
 | `split-assumed-candidate` | `name`, `loc`, `assumed`, `branches`, `selects` |
 | `split-arith-candidates` | `arith_nodes`, `int_values`, `candidates`, `listed`, `dropped` |
 | `split-arith-candidate` | `name`, `loc`, `target` (`int`\|`value`\|`guard`), `arith`, `mul`, `div`, `direct`, `feeds`, `cases`, `same` |
@@ -659,8 +659,29 @@ The record kinds of `sea-vc`:
 | `ite-site` | `value_kind`, `values`, `leaves`, `conds`, `guard_atoms`, `capped`, `name`, `loc` |
 | `ite-loads` | `loads`, `dynamic`, `ite`, `ite_index`, `from_bits`, `symbolic`, `sites`, `listed`, `dropped` |
 | `ite-load-site` | `addr_kind` (the text's `kind=`), `loads`, `loc` |
-| `hint` | `topic` (`split`), `open_aliases`, [`ackermann_constraints`] (with `open_aliases` 0), `option` (`--split-candidates`) |
-| `print`, `print.mem`, `print.mem.row`, `print.scope`, `print.object`, `print.note`, `print.truncated` | see [Counterexample notation](print.md) and [Counterexamples](../agents/sea-vc/replay.md) |
+| `hint` | `topic` (`split`), `open_aliases`, [`ackermann_constraints`] (only with `open_aliases` 0), `option` (`--split-candidates`) |
+| `check-inb` | (--check-inb) checks, static, left, zero\_length |
+| `check-inb.solver` | solver, reason (default \| --solver \| --z3-\<option\> \| no yices in this build), ro\_arrays (uf \| array), ro\_arrays\_reason (default \| --ro-arrays \| --z3-logic) |
+| `check-inb.split` | folded (checks the optimize stages removed before the split), parts, trivial (folded to true in their own optimize: not run), to\_solve |
+| `check-inb.ptr-meta` | addr (off \| check), checked, unchecked, aligned\_ptr\_writes, \[root, int\_writes, partial\_ptr\_writes, intact, unwritten\_loads\] (--ptr-meta-addr=check, or unchecked queries with --ptr-meta-root=zero) |
+| `check-inb-dir` | path (a kept job directory: --check-inb-dir, --check-inb-keep, --vcgen-only) |
+| `check-inb.manifest` | path, parts (--check-inb --vcgen-only: the parts and manifest.json written, none run; result: none) |
+| `check-inb.part` | part, id, at, result, status, time, \[solve\_time\], \[fail\_at\], \[error\] (a failed part: its error kind, `-` without one); one per part, as it ends |
+| `check-inb.part-error` | part, message (a failed part's first error line) |
+| `check-inb.parts` | total, unsat, sat, unknown, other, skipped, premise, median\_time, max\_time, solve\_time (summed over the parts), time |
+| `check-inb.part-diags` | one field per diagnostic kind of the parts' stderr: the number of parts that reported it |
+| `check-inb.discharges` | premises (`a-inb a-sep a-null[ a-nowrap]` or `none`; a-nowrap only when every object is below 2^(w-1) units), under (the assumptions the result rests on: the parts' assume.\* names in effect but the discharged premises, addr0-is-null (the job's placement), the job's \*-assume warning kinds, memhavoc-null-noop when a check passed for null or a memhavoc was guarded for it, ptr-meta-intact / ptr-int-copy-inb when a check rests on the loaded pointer metadata; comma-separated, or `none`) |
+| `terms` | (--terms) the query as a term file in text; the statistics follow as records on stdout (text mode: stderr) |
+| `unroll-cuts` | (--unroll-check-cuts) status (unreachable, reached, unknown, error), cuts, reached, \[folded\] (--reach: cuts erased with their dead blocks, no target; unreachable), \[incomplete\] (unknown, error: a later round stopped the check); after the unroll-bound-reached records; the jobs' ledger lines before them (the last round's; none under --reach): stat records, key unroll-cuts.\<key\> (text unroll-cuts.\<line\>) |
+| `unroll-bound-reached` | head, ctx (a reachable cut; one per cut) |
+| `summary-cex` | value (unconfirmed), loops (--summarize-loops: a confirmed sat of a summarized program; then result: unknown, status 10) |
+| `print` | path (scope.tag\[.leaf\|\[i\]\]), \[scope\], \[at\], \[at\_inlined\], \[at\_name\], \[depth\] (tree), and the value: type (iN\|ptr\|addr), integers fmt + value (signed for fmt s), pointers obj + off \[+ state end\|oob\|freed\], addresses addr \[+ obj/off with provenance, else near/near\_off for a `~obj[off]` hint\], repr (the value's text: `100 : si64`, `&heap.3[0]`); error (dangling\|stale\|pointer-bytes\|not-a-pointer) + ref, unknown (`?`), default (model default) when they apply ([Counterexample notation](print.md), [Counterexamples](../agents/sea-vc/replay.md)) |
+| `print.mem` | (hexdump header) path, obj + lo + hi (or addr\_lo/addr\_hi without provenance), bytes (hex, 00 where unknown), unknown / default: \[\[lo,hi),...\] byte ranges, repr |
+| `print.mem.row` | path, row (one hexdump row as text) |
+| `print.scope` | (--print=tree) path, tag, depth |
+| `print.object` | id, objkind, size, \[label\], \[at\], \[at\_inlined\], \[at\_name\], \[base\], \[freed\] |
+| `print.note` | message |
+| `print.truncated` | count |
 
 An object has the same id in every record: its print name (`stack.1`,
 `heap.3`, `global.g`) in `object.id`, `print.object.id`, and `obj` of
