@@ -2,7 +2,7 @@
 
 ## Scope
 
-- sea-mlir 0.9.0 is a research prototype. The text format of the dialect
+- sea-mlir 0.9.1 is a research prototype. The text format of the dialect
   and the command-line options can change between releases.
 - Linux on x86-64 is the platform the release gates run on. From 0.6.1
   on, sea-mlir also builds on macOS (arm64) and passes `check-sea` there.

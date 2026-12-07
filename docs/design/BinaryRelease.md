@@ -63,9 +63,9 @@ lit: 406 passed, 11 expected failures, 1 unsupported, 1 failure
   term.
 
 The release ships two z3 libraries side by side. Their sonames differ
-(`libz3.so.4.12`, `libz3.so.5.4`), each tool has its own RUNPATH to `lib/`,
+(`libz3.so.4.12`, `libz3.so.5.5`), each tool has its own RUNPATH to `lib/`,
 and no process loads both: `seahorn` / `seapp` load 4.12 (seaopt links no z3), `sea-vc`
-loads 5.4. No `z3` executable is installed in the bundle
+loads 5.5. No `z3` executable is installed in the bundle
 (`build-seahorn-release.sh` removes SeaHorn's); SeaHorn's driver does not
 run one. One z3 for both is
 possible when SeaHorn's Spacer works with the sea-mlir pin; the test above

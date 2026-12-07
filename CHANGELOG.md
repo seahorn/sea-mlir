@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
+
+A patch release (docs/Release.md, "Version numbers of the 0.x preview")
+with the pins of 0.9.0: LLVM/MLIR, z3 5.5.0, Bitwuzla 0.11.1 and Yices
+2.8.0. Only the bundle's SeaHorn moves. Verdicts rest on the semantics of
+0.9.0; triage verdict differences against v0.9.0.
 
 ### Pins
 - The bundle's SeaHorn moves to dev18 `4c54ad2`, from `84714fb`: it no
@@ -32,8 +37,28 @@
   `arena.nodes-before`, `arena.nodes-after`, `arena.rewrite`
   (docs/design/QfbvDriver.md, "The arena backend").
   `check-semantics.py --arena` checks it against z3.
+- `sea-vc --recover-asserts`: runs `sea-recover-asserts` (also a
+  `sea-opt` pass) first. In a SeaHorn export every failure branches to one
+  error block (`assert 0; halt`); each edge into it becomes a `sea.assert`
+  of the edge's condition, with the conjunctions -O3 merged split into one
+  assert each. Exact per execution; counters `vc.recover-asserts`.
+  `sea-vc --split-asserts` checks each assert as a query of its own, the
+  asserts before it on a path assumed (lemma chains), with the command
+  line's solver: lines `split-asserts.*`, the result and status combined
+  as for `--check-inb`, combinations the parts do not compose refused
+  (`vc.split-asserts-job`) (docs/design/RecoverAsserts.md).
 
 ### Changes
+- `--lower` runs `sea-normalize-bool` right after its first sccp, and so
+  does the `--check-inb` job: exact normal forms of `i1` values
+  (`select x, true, false` -> x; a comparison of an `i1`, or of its zext /
+  sext, with a constant -> 0, 1, x or `icmp ne x, true`; `xor c, true` of
+  a comparison with no other use -> the inverse comparison), so that the
+  fact folds see one value where SeaHorn's exports had two
+  (docs/design/FactFolds.md, K8). `--lower-disable=normalize-bool` leaves
+  it out. Queries of exported programs get smaller; on the public benchmark
+  gate verdicts are unchanged, and z3 is up to 3 times slower on three
+  firedancer jobs (an order effect).
 - `sea-vc --agent` is a short map (under 3 KB): what the tool is for, a
   table of goals to workflows, the exit codes and the topic list.
   `sea-vc --agent=<topic>` prints one workflow (verify, replay, slow,
