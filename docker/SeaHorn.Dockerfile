@@ -69,7 +69,7 @@ FROM seahorn-z3 AS seahorn
 ARG JOBS=8
 # dev18 of seahorn, sea-dsa and llvm-seahorn. Clam and crab are not built
 # (WITH_CLAM=OFF), so they have no pins (docs/design/BinaryRelease.md).
-ARG SEAHORN_REVISION=84714fbbce942d8e9b8aa68599cd2f46996174a6
+ARG SEAHORN_REVISION=4c54ad286e5f4fe919362c4864e5dcb61e867272
 ARG SEADSA_REVISION=7ac3bc81dc6db961f57b79fb21645877e366c696
 ARG LLVM_SEAHORN_REVISION=92258148416984b19111a44b9a2f660f7c4132a6
 # the version of YICES_TAG in docker/Dockerfile; the build refuses another
