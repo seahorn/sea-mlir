@@ -10,9 +10,9 @@ class Seahorn < Formula
   desc "Verification framework for LLVM 18 programs, without Clam"
   homepage "https://github.com/seahorn/seahorn"
   # SEAHORN_REVISION; version 18.0.0-dev.<commit date> until SeaHorn releases
-  url "https://github.com/seahorn/seahorn/archive/84714fbbce942d8e9b8aa68599cd2f46996174a6.tar.gz"
-  version "18.0.0-dev.20261130"
-  sha256 "718a60e857fcc283fc75772fa242d09cda1080efd89f41caf6fcb9d507ef579b"
+  url "https://github.com/seahorn/seahorn/archive/4c54ad286e5f4fe919362c4864e5dcb61e867272.tar.gz"
+  version "18.0.0-dev.20261207"
+  sha256 "fa4f6ba7015c2f5dad5f8fa108e1551a6fcd2b3b4ecaf7aa7c57139c2d08f12d"
   license all_of: [
     { "Apache-2.0" => { with: "LLVM-exception" } },
     "BSD-2-Clause",

@@ -75,9 +75,13 @@ release's `url` and `sha256`); from sea-mlir 0.6.1 on (0.6.0 does not
 build on macOS). A bottle installs on the macOS release it
 was built on and on newer ones (its tag: `arm64_tahoe` = macOS 26,
 `arm64_golden_gate` = macOS 27): build on the oldest macOS to support.
-Only `sea-mlir` (and later `seahorn`) is bottled: `sea-mlir-llvm` is
-built from source on the Mac as a build dependency and is never needed to
-install a bottle.
+`sea-mlir` and `seahorn` (from SeaHorn dev18 `4c54ad2`) are bottled:
+`sea-mlir-llvm` is built from source on the Mac as a build dependency and
+is never needed to install a bottle. `seahorn` is bottled the same way,
+after `sea-mlir` (`brew install --build-bottle seahorn/seahorn/seahorn`,
+then `brew linkage`, `brew test` and `brew bottle` with the root URL of
+the release `seahorn-<version>`); its install fails if anything links a
+libunwind other than the system's.
 
 Needs: the Xcode command-line tools (`xcode-select --install`), Homebrew
 7.0 or newer at its default prefix (`/opt/homebrew`), and about 20 GB of
