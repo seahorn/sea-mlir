@@ -1,14 +1,17 @@
-# sea-mlir 0.9.0
+# sea-mlir 0.9.1
 
 This release freezes the functionality of sea-mlir so that applications can
 build on a fixed version instead of the development branch. It is a
 research prototype. Expect bugs. There is no promise that the text format of
-the dialect or the options stay compatible across releases. 0.9.0 is a
-minor release that moves the pins: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0
-(with its two new defaults), Bitwuzla 0.11.1, and in the bundle SeaHorn
-`84714fb` and sea-dsa `7ac3bc8`. The code of sea-mlir is that of 0.8.0;
-verdicts rest on the same semantics, and timings and models change with
-the solvers
+the dialect or the options stay compatible across releases. 0.9.1 is a
+patch release with the pins of 0.9.0: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0,
+Bitwuzla 0.11.1 and Yices 2.8.0; in the bundle, SeaHorn moves to dev18
+`4c54ad2` (sea-dsa stays `7ac3bc8`). It adds `sea-vc --recover-asserts`
+and `--split-asserts` for SeaHorn exports, normal forms of `i1` values in
+`--lower`, and the experiment backend `--solver=arena`; `--agent` and
+`--help` of `sea-vc` and `sea-run` are reorganized by workflow, and a
+solver error stops `sea-vc` with exit status 1. Verdicts rest on the
+semantics of 0.9.0
 ([CHANGELOG.md](../CHANGELOG.md)). Linux (x86-64) is the platform the
 release gates run on. On macOS (arm64), sea-mlir builds from source
 ([BuildMacOS.md](BuildMacOS.md)) and as a Homebrew bottle, whose build runs
@@ -68,9 +71,9 @@ is part of SeaHorn, not of this release.
 
 ## Getting the binaries
 
-0.9.0 publishes the two Linux x86-64 tarballs below (the standalone
+0.9.1 publishes the two Linux x86-64 tarballs below (the standalone
 `sea-mlir` tarball and the bundle with SeaHorn), each with its `.sha256`
-and `.json` manifest, as assets of the GitHub release `v0.9.0`
+and `.json` manifest, as assets of the GitHub release `v0.9.1`
 ([github.com/seahorn/sea-mlir/releases](https://github.com/seahorn/sea-mlir/releases)).
 The Homebrew tap `seahorn/homebrew-seahorn` carries the formulae with
 Linux x86-64 bottles. There is no macOS tarball; macOS (arm64) bottles of
@@ -109,7 +112,7 @@ Requirements on a clean Ubuntu 24.04:
   `clang-18`. Its default is `-m32`, which needs `libc6-dev-i386`; `-m64`
   needs nothing more. Linking several input files uses `llvm-18`.
 
-The bundle ships two z3 libraries side by side: z3 5.4 for `sea-vc` and
+The bundle ships two z3 libraries side by side: z3 5.5 for `sea-vc` and
 z3 4.12 for SeaHorn. No process loads both.
 
 ### Homebrew
@@ -197,7 +200,7 @@ LLVM 24 on, the major version of sea-mlir is the LLVM major it builds on:
 `v24.0.0` is pinned to `llvmorg-24.1.0`, minor versions add features
 within one LLVM major, and patch versions fix bugs or move to a later
 24.1.x. The text format of the dialect can change with each major. Until
-then, the 0.x releases (this one is 0.9.0) are previews pinned to a commit
+then, the 0.x releases (this one is 0.9.1) are previews pinned to a commit
 of LLVM `main`. Between releases the pin moves to a newer LLVM commit about
 once a month.
 `just llvm-drift` prints the pin's age (with an llvm-project checkout,
