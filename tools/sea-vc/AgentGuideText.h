@@ -42,7 +42,7 @@ DECIDE (goal -> start with):
   nonlinear mul / div / rem   sea-vc p.mlir --config=seam-wide --config=nla
                               (an example profile)
   hard query, try cases       --agent=split
-  lemma chain from sasserts   --lower --recover-asserts --split-asserts
+  lemma chain from sasserts   --recover-asserts --split-asserts (--agent=checks)
   pointers, objects (SeaM)    sea-vc p.mlir --lower --seam     (--agent=seam)
   is the assertion reachable  sea-vc p.mlir --lower --reach    (--agent=reach)
   script the output           --format=jsonl                   (--agent=output)
@@ -429,6 +429,15 @@ SESSION (A-INB):
   4. keep or inspect parts: --check-inb-dir=d (with --vcgen-only: write the
      parts and d/manifest.json, run none)
 
+LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
+  1. sea-vc p.mlir --lower --recover-asserts --split-asserts --split-asserts-log
+       one part per sassert, the asserts before it on its path assumed
+  2. read split-asserts.part: <i> at=<loc> assumed=<n> result= time=
+     (split-asserts.assumed: <i> <loc> ...: the lemmas it rests on)
+  3. result: a part's error status wins; else sat if a part is sat (its
+     at= is the failing lemma); unsat iff every part is; else unknown (a
+     part that timed out: strengthen or split the lemma at its at=)
+
 READ (jsonl kind: fields):
   check-inb.part: part, id, at, result, status, time
   check-inb.parts: total, unsat, sat, unknown, other, skipped, premise
@@ -664,7 +673,8 @@ docs/reference/output-formats.md, "JSONL"):
   object   id, symbol, order, objkind, base, size, align
   replay   status, [at], [loc], [op]; nondet, memread, validate, mismatch,
            print*: --agent=replay
-  reach, split-*, check-inb.*, unroll-cuts, smt2: in their topics
+  reach, split-*, unroll-cuts, smt2: in their topics; check-inb.*,
+  split-asserts.* (docs/agents/sea-vc/checks.md): --agent=checks
   Integers are JSON numbers below 2^53, else decimal strings. `jq -r .text`
   gives the text output back (timings aside). Objects have one id
   everywhere (stack.1, heap.3, global.g): join on it.

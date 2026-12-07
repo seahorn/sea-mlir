@@ -7,6 +7,9 @@
 // RUN: %python -c "import json,sys; m=json.load(open(sys.argv[1])); p=m['parts'][2]; print(m['format'], sorted(m['counters'].items()), 'discharge' in m, 'check_id' in p, p['at'], p['assumed'], p['assumed_at'])" %t.dir/manifest.json | FileCheck %s --check-prefix=MAN
 // RUN: sea-vc %s --program=bad --lower | FileCheck %s --check-prefix=BADONE
 // RUN: sea-vc %s --program=bad --lower --recover-asserts --split-asserts | FileCheck %s --check-prefix=BAD
+// RUN: not sea-vc %s --lower --recover-asserts --vcgen-only 2>/dev/null | FileCheck %s --check-prefix=NAMES
+// RUN: sea-vc %s --program=trivial --lower --split-asserts | FileCheck %s --check-prefix=TRIV
+// RUN: sea-vc %s --program=lemma --lower --recover-asserts --split-asserts | FileCheck %s --check-prefix=LEMMA
 // RUN: sea-vc %s --program=chain --lower --recover-asserts --recover-asserts-markers | FileCheck %s --check-prefix=MARK
 
 // A lemma chain as SeaHorn exports it (one error block): under x < 10,
@@ -97,6 +100,52 @@ sea.program @bad {
 ^err:
   %f = sea.const 0 : i1
   sea.assert %f
+  sea.halt
+}
+
+// The chain is what decides: lemma 1 (y = x*x < 100) holds only under
+// lemma 0 (x < 10); alone it fails (x = 11). Part 0 is sat (lemma 0 has no
+// precondition), part 1 assumes it and is unsat; the program is sat.
+// LEMMA: split-asserts.part: 0 at=e.c:1:3 assumed=0 result=sat status=0
+// LEMMA: split-asserts.part: 1 at=e.c:2:3 assumed=1 result=unsat status=0
+// LEMMA: result: sat
+sea.program @lemma {
+  %x = sea.nondet "x" [0] : i8
+  %c10 = sea.const 10 : i8
+  %l0 = sea.icmp ult, %x, %c10 : i8
+  sea.cond_br %l0, ^b1, ^err loc("e.c":1:3)
+^b1:
+  %y = sea.mul %x, %x : i8
+  %c100 = sea.const 100 : i8
+  %l1 = sea.icmp ult, %y, %c100 : i8
+  sea.cond_br %l1, ^ok, ^err loc("e.c":2:3)
+^ok:
+  %w = sea.nondet "w" [3] : i1
+  sea.assume %w
+  sea.unreachable
+^err:
+  %f = sea.const 0 : i1
+  sea.assert %f
+  sea.halt
+}
+
+// Several programs recovered (each line names its program), then the run
+// stops: several programs need --program.
+// NAMES: vc.recover-asserts: edge=2 {{.*}} program=chain
+// NAMES: vc.recover-asserts: edge=2 {{.*}} program=bad
+
+// Every assert folds before the split: no part, and the lines the one query
+// prints for a goal decided before the solver.
+// TRIV: split-asserts.split: folded=1 parts=0
+// TRIV-NEXT: vc.goal-constant: true cause=folded
+// TRIV: result: unsat
+sea.program @trivial {
+  %x = sea.nondet "x" [0] : i8
+  %c = sea.const 10 : i8
+  %a = sea.icmp ult, %x, %c : i8
+  sea.assume %a
+  %b = sea.icmp ult, %x, %c : i8
+  sea.assert %b
   sea.halt
 }
 

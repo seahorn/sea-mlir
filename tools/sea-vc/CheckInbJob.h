@@ -33,6 +33,7 @@
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/Unroll.h"
+#include "sea/VC/VCGen.h"
 
 #include "CutCheck.h"
 #include "OptionTokens.h"
@@ -92,6 +93,11 @@ struct JobOptions {
   /// --split-asserts-log: per part, the locations of the asserts it
   /// assumes (a `split-asserts.assumed:` line)
   bool logAssumed = false;
+  /// --split-asserts under --seam with premises, on an abstract program:
+  /// write the program before the lowering (abstract.mlir) and give each
+  /// part --abstract-in, which classifies a SeaM replay failure as the one
+  /// query does (vc.seam-inb-spurious)
+  bool writeAbstract = false;
   /// --check-inb-keep: a temporary directory stays (and is printed)
   bool keep = false;
   /// --vcgen-only: write the parts and the manifest, run no part
@@ -313,11 +319,11 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
       "check-inb", "check-inb-dir", "check-inb-keep", "check-inb-static",
       "check-inb-max-time", "split-asserts", "split-asserts-dir",
       "split-asserts-max-time", "split-asserts-log", "recover-asserts",
-      "recover-asserts-markers", "program", "format", "vcgen-only", "config",
-      "lower", "lower-opt", "lower-disable", "range-fold", "expand-memmove",
-      "box-all-expand", "place-in", "place-out", "symbolic-size",
-      "max-symbolic-size", "place-slots", "place-redzone", "ptr-meta-addr",
-      "ptr-meta-root", "widen-memory", "widen-memory-report",
+      "abstract-in", "recover-asserts-markers", "program", "format",
+      "vcgen-only", "config", "lower", "lower-opt", "lower-disable",
+      "range-fold", "expand-memmove", "box-all-expand", "place-in", "place-out",
+      "symbolic-size", "max-symbolic-size", "place-slots", "place-redzone",
+      "ptr-meta-addr", "ptr-meta-root", "widen-memory", "widen-memory-report",
       "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
       // the unrolling (a part is unrolled already; the loops file is the
       // run's) and the cut check (the job's, after the parts)
@@ -351,7 +357,8 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
         if (shared.contains(name)) {
           bad = "--" + name.str() +
                 " writes one output that every part would share; run it on a "
-                "part (--check-inb-dir, the manifest's argv) instead";
+                "part instead (the job directory: --check-inb-dir / "
+                "--split-asserts-dir, the manifest's argv)";
           return false;
         }
         out.push_back(optionToken(name, hasValue, v));
@@ -616,9 +623,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     return pm.run(module);
   };
   const std::string pfx = o.prefix().str();
-  // --split-asserts: the program's own asserts, counted before the
-  // lowering (folded= says how many it settled)
-  const uint64_t assertsAtStart = countOpenAsserts(program);
+  // the program before the lowering, for the parts' replay (writeAbstract)
+  mlir::OwningOpRef<mlir::ModuleOp> abstractCopy;
+  if (o.writeAbstract)
+    abstractCopy = module.clone();
   // instrument: tracking markers and boxes first, as the lowering does (the
   // loads of a box's body become ordinary loads at the box's place), then
   // the checks (static discharge included). --split-asserts: no checks,
@@ -672,12 +680,18 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // after placement (the folds after it erase unused ones), every part's
   // objects among them (null aside: size 0)
   facts.largestObject = largestPlacedObject(program);
+  // --split-asserts: the asserts after the memory lowering, the program's
+  // and the premise asserts it made (--symbolic-size=assert); folded= says
+  // how many of them the optimize stage settled
+  const uint64_t assertsAtStart = countOpenAsserts(program);
   readLoweringFacts(program, facts);
   if (mlir::failed(run([&](mlir::OpPassManager &prog) {
         addVCOptimizeChecks(prog, o.lower);
       })))
     return 1;
   const uint64_t beforeSplit = countOpenAsserts(program);
+  // (read before the split consumes the program)
+  const bool staticallySafe = isStaticallySafe(program);
   const uint64_t atStart = o.splitAsserts() ? assertsAtStart : facts.left;
   const uint64_t folded = atStart > beforeSplit ? atStart - beforeSplit : 0;
   // the split consumes the program (Passes.h, "IR handles across passes"):
@@ -760,6 +774,14 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                              parts.size() - trivialN, pfx)
                    .str();
     out.emit(rec);
+  }
+  // --split-asserts with no part: the lines the one query prints for a
+  // goal decided before the solver
+  if (o.splitAsserts() && parts.empty()) {
+    if (staticallySafe)
+      out.lines() << "vc.statically-safe: no reachable sea.halt\n";
+    out.lines() << "vc.goal-constant: true cause="
+                << (assertsAtStart ? "folded" : "no-assert") << "\n";
   }
   // --ptr-meta-addr=check: the checks that also check the address of a
   // loaded pointer's metadata, and the program's own queries that do not
@@ -922,6 +944,16 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
           },
           "vc." + pfx + "-dir", "--" + pfx + " parts.cfg")))
     return 1;
+  const std::string abstractFile = "abstract.mlir";
+  if (abstractCopy &&
+      mlir::failed(writeFileAtomic(
+          dir + "/" + abstractFile,
+          [&](llvm::raw_ostream &os) {
+            abstractCopy->print(os, mlir::OpPrintingFlags().enableDebugInfo());
+            return mlir::success();
+          },
+          "vc." + pfx + "-dir", "--" + pfx + " abstract program")))
+    return 1;
   std::vector<PartSpec> specs;
   for (auto [i, part] : llvm::enumerate(parts)) {
     if (trivial[i])
@@ -960,6 +992,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (o.splitAsserts()) {
       sp.argv.push_back("--split-asserts=false");
       sp.argv.push_back("--recover-asserts=false");
+      if (abstractCopy)
+        sp.argv.push_back("--abstract-in=" + abstractFile);
     } else
       sp.argv.push_back("--check-inb=false");
     specs.push_back(std::move(sp));
@@ -1026,6 +1060,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                                   {"parts", int64_t(parts.size())},
                                   {"trivial", int64_t(trivialN)}}},
         {"parts", std::move(partsJ)}};
+    if (abstractCopy)
+      manifest["abstract"] = abstractFile;
     // the job-level inputs of check-inb.discharges (docs/design/
     // CheckInb.md, "Rebuilding the discharges line"); --split-asserts
     // discharges nothing

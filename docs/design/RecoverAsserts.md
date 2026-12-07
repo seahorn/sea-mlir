@@ -17,7 +17,7 @@ Status: prototype. `sea-vc --recover-asserts` runs the pass and
 pipeline turns every error call into a branch to one error block, slices
 the program to the paths that reach it, and the exporter writes the error
 block as `sea.assert 0; sea.halt`. The exporter does not export the
-per-assertion calls (`verifier.assert`, `sea.assert.if`) today. Every
+per-assertion calls (`verifier.assert`, `sea.assert.if`). Every
 exported vcc job (the `vcc` benchmark family, 234 programs) has exactly
 one `sea.assert`: the constant 0 before the only `sea.halt`.
 
@@ -260,7 +260,7 @@ the condition's defining op as `assert-at` (`sea-vc --agent`, LOCATIONS).
 In SeaHorn's vacuity configuration (`-DVACCHECK`), `sassert(X)` is
 `verifier.assert(X)` plus the branch to the error. `verifier.assert` marks
 the exact assertion site. SeaHorn's exporter drops it, by design, and no
-producer emits markers today. Mode B is an option, off by default
+producer emits markers. Mode B is an option, off by default
 (`sea-recover-asserts{markers=true}`, `sea-vc --recover-asserts-markers`),
 kept to be judged by use. Without it, the other asserts of the input are
 left alone and nothing is reported about them. With it, the pass treats
@@ -329,7 +329,10 @@ sea-vc job.mlir --lower --recover-asserts --split-asserts ...  # one per assert
 `--recover-asserts` runs the pass on the selected program first, before
 `--summarize-loops`, `--unroll` and `--lower`, and prints
 `vc.recover-asserts: edge= assume= residual= conjuncts= trivial= markers=
-matched=`. `--recover-asserts-markers` turns on mode B. It needs `--lower`
+matched=` (with `program=` when it recovers several programs). The pass
+refuses a `sea.loop` (`recover-asserts.loop-op`), so the flag does not
+combine with `--summarize-loops`, nor with `--unroll` on a program with
+`sea.loop`; CFG loops are fine. `--recover-asserts-markers` turns on mode B. It needs `--lower`
 (the recovered program is not in BMC form) and is refused with the jobs
 that drop the program's asserts (`--check-inb`, `--check-align`,
 `--check-ptr-index`; error `vc.recover-asserts-job`).
@@ -358,6 +361,15 @@ The answer combines the parts as `--check-inb` does. A part's error status
 was skipped (`--split-asserts-max-time`), and unknown with status 3
 otherwise. A part's sat is a counterexample of the program: it fails
 assert i after passing every assert before it.
+
+Under `--seam` (premises on, an abstract program), a sat whose replay
+fails is classified on the abstract program, as in the one query: the job
+writes the program before the lowering into its directory
+(`abstract.mlir`) and each part runs with `--abstract-in`, so a part whose
+run leaves an object reports `vc.seam-inb-spurious` with status 4, not a
+replay mismatch (status 2). The other uses of the input program in the
+one query (`--replay-original`, `--reach`) are refused with
+`--split-asserts`.
 
 `--split-asserts` needs `--lower` (`vc.split-asserts-config`) and is
 refused with `--check-inb`, `--check-align`, `--check-ptr-index`,

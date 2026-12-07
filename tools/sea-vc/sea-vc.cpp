@@ -569,6 +569,11 @@ static cl::opt<unsigned> splitAssertsMaxTime(
     cl::desc("With --split-asserts: start no part after this many s; 0 "
              "(default): none"),
     cl::value_desc("s"), cl::init(0), cl::cat(catChecks), cl::Hidden);
+static cl::opt<std::string> abstractIn(
+    "abstract-in",
+    cl::desc("A --split-asserts part: the abstract program its SeaM replay "
+             "failure is classified on; set by the job"),
+    cl::value_desc("file"), cl::init(""), cl::cat(catChecks), cl::Hidden);
 static cl::opt<bool> splitAssertsLog(
     "split-asserts-log",
     cl::desc("With --split-asserts: print the assumed asserts per part; "
@@ -3131,6 +3136,10 @@ int main(int argc, char **argv) {
                        "the program's asserts");
       return 1;
     }
+    // several programs recovered: each line names its program
+    unsigned recovered = 0;
+    for (auto p : module->getOps<sea::ProgramOp>())
+      recovered += programName.empty() || p.getSymName() == programName;
     for (auto p : module->getOps<sea::ProgramOp>()) {
       if (!programName.empty() && p.getSymName() != programName)
         continue;
@@ -3153,7 +3162,10 @@ int main(int argc, char **argv) {
                     << " conjuncts=" << get("conjuncts")
                     << " trivial=" << get("trivial")
                     << " markers=" << get("markers")
-                    << " matched=" << get("matched") << "\n";
+                    << " matched=" << get("matched");
+      if (recovered > 1)
+        gOut->lines() << " program=" << p.getSymName();
+      gOut->lines() << "\n";
     }
   }
   // --summarize-loops: summarized loops first, before the loops file and
@@ -3832,6 +3844,11 @@ int main(int argc, char **argv) {
     jo.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
     jo.maxSeconds = splitAssertsOpt ? splitAssertsMaxTime : checkInbMaxTime;
     jo.logAssumed = splitAssertsLog;
+    // --seam: a part's sat whose replay fails is classified on the abstract
+    // program, as the one query's (vc.seam-inb-spurious): the job writes it
+    // into its directory
+    jo.writeAbstract =
+        splitAssertsOpt && seam && seamPremises && sea::isAbstract(program);
     jo.boxAllExpand = boxAllExpandOpt;
     // the part's options and solver, before the lowering below: the
     // lowering follows the parts' solver (mul overflow). The EXPANDED command
@@ -3986,8 +4003,36 @@ int main(int argc, char **argv) {
       p->setAttr(sea::kReachFailuresAttr, UnitAttr::get(&context));
   }
   OwningOpRef<ModuleOp> abstractModule;
+  // the program a SeaM replay failure is classified on: here the input's,
+  // in a --split-asserts part the job's (--abstract-in; one program)
+  sea::ProgramOp abstractProgram;
   if (seam && seamPremises && abstract && lower)
     abstractModule = module->clone();
+  if (!abstractIn.empty()) {
+    if (lower) {
+      sea::diag::error("vc.abstract-in",
+                       "--abstract-in is for a --split-asserts part, a "
+                       "lowered program (not with --lower)");
+      return 1;
+    }
+    if (seam && seamPremises) {
+      abstractModule = sea::parseInputFile(abstractIn, &context);
+      if (!abstractModule)
+        return 1;
+      auto ps = abstractModule->getOps<sea::ProgramOp>();
+      if (std::distance(ps.begin(), ps.end()) != 1) {
+        sea::diag::error("vc.abstract-in",
+                         "--abstract-in: " + abstractIn +
+                             " must hold exactly one sea.program");
+        return 1;
+      }
+      abstractProgram = *ps.begin();
+    }
+  } else if (abstractModule) {
+    for (auto p : abstractModule->getOps<sea::ProgramOp>())
+      if (p.getSymName() == program.getSymName())
+        abstractProgram = p;
+  }
   // The pointer mode (PtrSort S0), classified on
   // the input program, before the lowering: sea-split-wide-access makes
   // addr.from_int of its own for reassembled pointer loads (to become
@@ -8589,11 +8634,8 @@ int main(int argc, char **argv) {
         return settleSat(4);
       }
     }
-    if (replayFailed && inb && abstractModule) {
-      sea::ProgramOp absProg;
-      for (auto p : abstractModule->getOps<sea::ProgramOp>())
-        if (p.getSymName() == program.getSymName())
-          absProg = p;
+    if (replayFailed && inb && abstractProgram) {
+      sea::ProgramOp absProg = abstractProgram;
       // nondet sites are stable across the lowering. Cells of nondet
       // memories are addresses in the model, not object offsets, so they are
       // not given: a run that reads one stops (Missing::Error) and decides

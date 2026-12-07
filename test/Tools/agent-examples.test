@@ -1,7 +1,8 @@
 # The commands the sea-vc --agent router and topics show run as documented,
 # on small inputs (Inputs/agent-examples: sat.mlir sat, mem.mlir an
 # abstract program, unsat, split.mlir an ite address, unsat, loop.mlir a
-# loop that fails at its fourth head execution). Each RUN is a command of
+# loop that fails at its fourth head execution, lemma.mlir SeaHorn's export
+# of two sasserts, the second true only under the first). Each RUN is a command of
 # the guide with p.mlir replaced; the checks pin the exit status (0 unless
 # `not`) and the line the topic says to read.
 REQUIRES: z3
@@ -72,6 +73,13 @@ PREMISES: {{^}}seam.premises: assumed accesses=
 RUN: sea-vc mem.mlir --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=INB
 INB: {{^}}check-inb.parts: total={{[0-9]+}}
 INB: {{^}}check-inb.discharges: a-inb a-sep a-null
+# checks: lemma chains (router row and LEMMA CHAINS)
+RUN: sea-vc lemma.mlir --lower --recover-asserts --split-asserts | FileCheck %s --check-prefix=SAT
+RUN: sea-vc lemma.mlir --lower --recover-asserts --split-asserts --split-asserts-log | FileCheck %s --check-prefix=LEMMA
+LEMMA: {{^}}split-asserts.part: 0 at=e.c:1:3 assumed=0 result=sat
+LEMMA: {{^}}split-asserts.part: 1 at=e.c:2:3 assumed=1 result=unsat
+LEMMA: {{^}}split-asserts.assumed: 1 e.c:1:3
+LEMMA: {{^}}result: sat
 INB: {{^}}result: unsat
 RUN: sea-vc mem.mlir --lower --check-align | FileCheck %s --check-prefix=UNSAT
 RUN: sea-vc mem.mlir --lower --check-ptr-index | FileCheck %s --check-prefix=UNSAT
