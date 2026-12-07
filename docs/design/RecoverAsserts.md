@@ -77,20 +77,34 @@ A sassert that the optimizer proved is an assume of a constant 0
 
 ## The transformation
 
-Let E be the error block. The failing region F is the least set of blocks
-that contains E and every block with no check (`sea.assume`,
-`sea.assert`, `sea.unreachable`, `sea.halt`) whose successors are all in
-F. Every path from a block of F reaches E's `assert 0` with no check on
-the way, so an execution that enters F fails. F is a least fixpoint, so
-a cycle of empty blocks that never reaches E is not in it.
+Let E be the error block. F is decided on the ops, never assumed for E.
+A blocking check can end an execution without a failure: `sea.assume`
+(of 0), `sea.unreachable`, `sea.halt`. An assert is not blocking: it
+fails, or the execution goes on.
 
-A site is an edge from a block B outside F into F:
+If E holds an assume before its `assert 0`, entering E fails only if the
+assume holds. `sea-sink-assumes` produces this shape, and SeaHorn's
+unified assumes give the same one. In that case E is split right after its
+last blocking check: the head becomes an ordinary block (an assume site
+under the rule below) and only the tail is E.
+
+The failing region F is the least set of blocks that contains E and every
+block with no blocking check whose successors are all in F. On every path
+from a block of F to E's `assert 0`, an execution can only fail an assert
+or go on, so an execution that enters F fails. F is a least fixpoint, so a
+cycle of empty blocks that never reaches E is not in it. An assert inside
+F (a marker in E, say) is erased with F: it fails only executions that
+fail anyway.
+
+A site is an edge into F from a block B outside F that the entry reaches.
+Blocks that the entry does not reach give no site, no residual edge and
+no marker; they are erased.
 
 | shape | input | output |
 |---|---|---|
 | edge | `cond_br c, ^t, ^f`, exactly one target in F | `assert c'; br <other target>`, where c' = c if ^f is in F and `not c` if ^t is |
-| assume | B ends in a branch into F (a `br`, or a `cond_br` with both targets in F), and B's last check is `assume a` | `assert (not a)` in place of the assume; B ends in `sea.unreachable` |
-| residual | any other edge into F (B's last check is an assert, or B has no check) | unchanged; E stays (warning `recover-asserts.residual`) |
+| assume | B ends in a branch into F (a `br`, or a `cond_br` with both targets in F), and B's last check is `assume a`, with no check (not even an assert) after it | `assert (not a)` in place of the assume; B ends in `sea.unreachable` |
+| residual | any other edge into F (B's last check is an assert) | unchanged; E stays (warning `recover-asserts.residual`) |
 
 `not a` removes an existing `xor 1` (`assume (X xor 1)` becomes
 `assert X`) instead of adding another one. Blocks that the entry no longer
@@ -103,14 +117,16 @@ block is in F, every execution fails: the pass warns
 Each rewrite has the same set of failing executions as the input:
 
 - edge: an execution takes the edge into F iff c' is 0 at the branch, and
-  it fails at E iff it takes that edge. The recovered assert fails at the
+  it fails (at an assert in F or at E) iff it takes that edge. The recovered assert fails at the
   same point under the same condition. Otherwise both versions continue to
   the same target with the same block arguments.
 - assume: an execution that reaches `assume a` with a = 1 continues into
   F and fails; with a = 0 it is blocked. After the rewrite, `assert (not
   a)` fails iff a = 1, and with a = 0 it reaches `sea.unreachable`, which
   is also blocked. The ops between the assume and the branch contain no
-  check, so they neither block nor fail an execution.
+  check, so they neither block nor fail an execution. An assert after the
+  assume would: with a = 0 the input blocks first, while the rewrite
+  would run it. Such a block is residual.
 
 So the recovered program fails iff the input fails, execution by
 execution. The pass does not rely on a premise, so it adds no `assume.*`
@@ -213,8 +229,8 @@ In SeaHorn's vacuity configuration (`-DVACCHECK`), `sassert(X)` is
 `verifier.assert(X)` plus the branch to the error. `verifier.assert` marks
 the exact assertion site. The exporter drops it today. If an exporter
 option writes it as `sea.assert X` and keeps the error block, the pass
-treats every assert other than E's as a marker. It runs the structural
-recovery and then cross-checks:
+treats every assert in a reachable block outside F as a marker. Mode B is
+always on. The pass runs the structural recovery and then cross-checks:
 
 - A recovered assert whose condition equals a marker's condition (up to
   `xor 1` negations), with the marker dominating it, is matched. It
@@ -253,9 +269,12 @@ On the exported program, before everything else:
 - **--lower.** `sea-merge-asserts` in the lowering merges the recovered
   asserts again. `sea-assume-fold`, which runs before the merge, uses the
   recovered asserts as facts. An edge site gives the same fact that the
-  edge gave before (`by-edge` becomes `by-assert`). Hypothesis, not
-  measured: the lowered query of recover(P) equals P's up to block names
-  (`utils/query-diff.py --project-blocks`, gate-plan).
+  edge gave before (`by-edge` becomes `by-assert`). With
+  `split-conjuncts=false`, the lowered query of recover(P) equals P's up
+  to block names (hypothesis, `utils/query-diff.py --project-blocks`).
+  With the default, the conjunct asserts add blocks after the merge, so
+  the query differs (add_size_checked does), while failing on the same
+  inputs (checked in both directions on three vcc jobs).
 - **--reach.** Reach targets are check sites. Recovery turns `assume !X`
   targets into assert targets, and with `--reach-failures` each recovered
   assert gets a failure target. The question "can sassert i fail" becomes
@@ -309,6 +328,10 @@ Proposed, not built:
 5. Locations without a source position (470 in vcc): the nearest located
    op before the site is a candidate, and a heuristic.
 6. The mode B marker form is an assumption (above).
+7. Mode B is always on. Every assert in the input other than E's (outside
+   F) counts as a marker, so a program with ordinary extra asserts gets
+   `unmatched-marker` / `unmatched-site` warnings. These warnings are
+   noise; the result stays exact.
 
 ## Measured on vcc
 

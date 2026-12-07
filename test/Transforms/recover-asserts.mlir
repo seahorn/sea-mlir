@@ -188,8 +188,161 @@ sea.program @proved {
 
 // -----
 
-// No assume or branch to recover from: the edge stays, so does the error
-// block (reaching it fails).
+// An assume in the error block (sea-sink-assumes' output): entering E fails
+// only if it holds. E is split after the assume, whose block is an assume
+// site; the edge into it is no site. (Inexact before: the edge into E was
+// recovered as an assert, and the program failed where it did not.)
+// CHECK-LABEL: sea.program @error_assume
+// CHECK-SAME: assume = 1 : i64
+// CHECK-SAME: edge = 0 : i64
+// CHECK: sea.cond_br %{{.*}}, ^[[HEAD:bb[0-9]+]], ^{{bb[0-9]+}}
+// CHECK: ^[[HEAD]]:
+// CHECK: sea.assert %{{.*}} {sea.recovered = "assume"} loc("e.c":4:1)
+// CHECK-NEXT: sea.unreachable
+// CHECK-NOT: sea.halt
+// CHECK: }
+sea.program @error_assume {
+  %x = sea.nondet "x" [0] : i1
+  %y = sea.nondet "y" [1] : i1
+  %w = sea.nondet "w" [2] : i1
+  sea.cond_br %x, ^err, ^ok
+^ok:
+  sea.assume %w
+  sea.br ^err
+^err:
+  sea.assume %y loc("e.c":4:1)
+  %f = sea.const 0 : i1
+  sea.assert %f
+  sea.halt
+}
+
+// -----
+
+// An assert in E (or anywhere in F) cannot keep an execution from failing:
+// E stays whole, the edges into it are sites, and the assert goes with F
+// (no marker).
+// CHECK-LABEL: sea.program @error_assert
+// CHECK-SAME: edge = 1 : i64, markers = 0 : i64
+// CHECK: sea.assert %{{.*}} {sea.recovered = "edge"}
+// CHECK-NOT: sea.assert
+// CHECK: }
+sea.program @error_assert {
+  %x = sea.nondet "x" [0] : i1
+  %y = sea.nondet "y" [1] : i1
+  %w = sea.nondet "w" [2] : i1
+  sea.cond_br %x, ^err, ^ok
+^ok:
+  sea.assume %w
+  sea.unreachable
+^err:
+  sea.assert %y
+  %f = sea.const 0 : i1
+  sea.assert %f
+  sea.halt
+}
+
+// -----
+
+// The only residual edge comes from a block the entry does not reach: not
+// a site, not counted, erased with its assert (no marker either).
+// CHECK-LABEL: sea.program @dead_residual
+// CHECK-SAME: edge = 1 : i64, markers = 0 : i64
+// CHECK-SAME: residual = 0 : i64
+// CHECK-NOT: sea.halt
+// CHECK: }
+sea.program @dead_residual {
+  %x = sea.nondet "x" [0] : i1
+  sea.cond_br %x, ^err, ^ok
+^ok:
+  sea.unreachable
+^dead:
+  %y = sea.nondet "y" [1] : i1
+  sea.assert %y
+  sea.br ^err
+^err:
+  %f = sea.const 0 : i1
+  sea.assert %f
+  sea.halt
+}
+
+// -----
+
+// A marker on one branch only does not dominate the site after the join:
+// the site stays an assert (dominance, not the condition alone, decides).
+// CHECK-LABEL: sea.program @marker_one_branch
+// CHECK-SAME: matched = 0 : i64
+// CHECK: sea.assert %[[A:[0-9]+]] loc("b.c":1:1)
+// CHECK: sea.assert %[[A]] {sea.recovered = "edge"}
+// WARN-DAG: recover-asserts.unmatched-site
+sea.program @marker_one_branch {
+  %x = sea.nondet "x" [0] : i8
+  %k = sea.const 50 : i8
+  %a = sea.icmp ult, %x, %k : i8
+  %c = sea.nondet "c" [1] : i1
+  %w = sea.nondet "w" [2] : i1
+  sea.cond_br %c, ^l, ^r
+^l:
+  sea.assert %a loc("b.c":1:1)
+  sea.br ^j
+^r:
+  sea.br ^j
+^j:
+  sea.cond_br %a, ^m, ^err loc("b.c":2:1)
+^m:
+  sea.assume %w
+  sea.unreachable
+^err:
+  %f = sea.const 0 : i1
+  sea.assert %f
+  sea.halt
+}
+
+// -----
+
+// Block arguments on the edges into F: dropped with the edge; the other
+// target keeps its operands.
+// CHECK-LABEL: sea.program @block_args
+// CHECK: sea.assert %{{.*}} {sea.recovered = "edge"}
+// CHECK-NEXT: sea.br ^[[OK:bb[0-9]+]](%{{.*}} : i8)
+// CHECK: ^[[OK]](%{{.*}}: i8
+sea.program @block_args {
+  %x = sea.nondet "x" [0] : i8
+  %c = sea.nondet "c" [1] : i1
+  sea.cond_br %c, ^ok(%x : i8), ^fwd(%x : i8)
+^ok(%v : i8):
+  %z = sea.const 0 : i8
+  %p = sea.icmp eq, %v, %z : i8
+  sea.assume %p
+  sea.unreachable
+^fwd(%u : i8):
+  sea.print "u" %u : i8
+  sea.br ^err
+^err:
+  %f = sea.const 0 : i1
+  sea.assert %f
+  sea.halt
+}
+
+// -----
+
+// The entry is in F: every execution fails, nothing to recover.
+// CHECK-LABEL: sea.program @entry_fails
+// CHECK-NOT: sea.recover_asserts
+// WARN-DAG: recover-asserts.entry-fails
+sea.program @entry_fails {
+  sea.br ^err
+^err:
+  %f = sea.const 0 : i1
+  sea.assert %f
+  sea.halt
+}
+
+// -----
+
+// No assume or branch to recover from: the block's last check is an
+// assert after its assume (asserting `not a` there would fail executions
+// the assume blocks). The edge stays, so does the error block (reaching
+// it fails).
 // CHECK-LABEL: sea.program @residual
 // CHECK-SAME: residual = 1 : i64
 // CHECK: sea.assert %{{.*}} {sea.recovered = "edge"}
@@ -200,8 +353,10 @@ sea.program @proved {
 sea.program @residual {
   %x = sea.nondet "x" [0] : i1
   %y = sea.nondet "y" [1] : i1
+  %a = sea.nondet "a" [2] : i1
   sea.cond_br %x, ^l, ^err
 ^l:
+  sea.assume %a
   sea.assert %y
   sea.br ^err
 ^err:

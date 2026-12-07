@@ -12,27 +12,36 @@
 // sea-split-asserts can make one query per site and sea-merge-asserts
 // gives back a one-assert program.
 //
-// The failing region F: the least set with the error block E in it and
-// every block that holds no check (sea.assume, sea.assert, sea.unreachable,
-// sea.halt) and whose successors are all in F. Reaching a block of F means
-// failing: every path from it reaches E's `assert 0`, with no check between.
-// A site is an edge from a block B outside F into F:
+// The failing region F is decided on ops. A blocking check (sea.assume,
+// sea.unreachable, sea.halt) can end an execution without a failure; an
+// assert cannot (it fails, or the execution goes on). If the error block
+// E holds a blocking check before its `assert 0` (an assume: the output of
+// sea-sink-assumes), E is split right after the last one and only the
+// tail is E. F is the least set with E in it and every block that holds
+// no blocking check and whose successors are all in F. Every execution
+// that enters a block of F fails: on every path from it to E's `assert 0`
+// it can only fail an assert or go on. A site is an edge from a block B
+// reachable from the entry, outside F, into F:
 //   edge    B ends in `cond_br c, ^t, ^f`, one target in F
 //             -> `assert c'; br <the other target>` (c' = c if ^f is in F,
 //                else not c): an execution fails here iff it took the edge.
 //   assume  B ends in `br` (or a cond_br with both targets) into F and its
-//           last check is `assume a`, no check after it
+//           last check is `assume a`, no check (not even an assert) after
+//           it
 //             -> `assert not a` in its place, the block ends in
 //                sea.unreachable: the execution failed iff it went on.
-//   residual  any other edge into F (B's last check is an assert, or B has
-//           none): stays an edge into F; E stays, reported.
+//   residual  any other edge into F (B's last check is an assert): stays
+//           an edge into F; E stays, reported.
 // Each rewrite is exact per execution: an execution fails a recovered
-// assert iff it reaches E in the input; so the result fails iff the input
-// does. Blocks no path from the entry reaches any more (F, unless a
-// residual edge keeps it) are erased.
+// assert iff it enters F in the input, and fails there; so the result
+// fails iff the input does. Blocks no path from the entry reaches any more
+// (F, unless a residual edge keeps it, and blocks dead in the input) are
+// erased, with the asserts in them (an assert in F only fails executions
+// that fail anyway).
 //
-// Markers (mode B): every assert of the input but E's is a marker (the
-// sassert sites of a vacuity-mode export; today's export has none). Each
+// Markers (mode B, always on): every assert of a reachable block outside F
+// is a marker (the sassert sites of a vacuity-mode export; today's export
+// has none; any other assert is one too). Each
 // site whose condition (up to `xor 1` negations) is the condition of a
 // marker that dominates it is matched: its assert becomes an assume (the
 // marker already checked the condition on every path to it: exact).
@@ -86,6 +95,13 @@ namespace {
 
 bool isCheck(Operation *op) {
   return isa<AssumeOp, AssertOp, UnreachableOp, HaltOp, LoopOp>(op);
+}
+
+/// A check that can end an execution without a failure: an assume, an
+/// unreachable, a halt. An assert cannot: it fails, or the execution goes
+/// on.
+bool isBlocking(Operation *op) {
+  return isa<AssumeOp, UnreachableOp, HaltOp, LoopOp>(op);
 }
 
 bool hasSourcePosition(Location loc) {
@@ -216,8 +232,41 @@ void RecoverAssertsPass::runOnOperation() {
 
   Region &body = program.getBody();
   Block *entry = &body.front();
+  // the blocks a path from the entry reaches: sites, residual edges and
+  // markers are taken from these only (a dead block is erased at the end)
+  auto reachable = [&]() {
+    llvm::SmallPtrSet<Block *, 16> seen;
+    SmallVector<Block *> todo{entry};
+    while (!todo.empty()) {
+      Block *blk = todo.pop_back_val();
+      if (seen.insert(blk).second)
+        llvm::append_range(todo, blk->getSuccessors());
+    }
+    return seen;
+  };
+  llvm::SmallPtrSet<Block *, 16> reach = reachable();
+  // E itself is in F only from its last blocking check on: an assume
+  // before the error assert (e.g. sea-sink-assumes' output) decides whether
+  // an execution that enters E fails. E is split right after it; the head
+  // is an ordinary block, the tail is E.
   Block *errBlock = error->getBlock();
-  // F: least fixpoint from E backwards
+  OpBuilder b(&getContext());
+  Operation *lastBlocking = nullptr;
+  for (Operation *op = &errBlock->front(); op != error.getOperation();
+       op = op->getNextNode())
+    if (isBlocking(op))
+      lastBlocking = op;
+  if (lastBlocking) {
+    Block *tail = errBlock->splitBlock(lastBlocking->getNextNode());
+    b.setInsertionPointToEnd(errBlock);
+    BrOp::create(b, error.getLoc(), ValueRange{}, tail);
+    if (reach.contains(errBlock))
+      reach.insert(tail);
+    errBlock = tail;
+  }
+  Location errLoc = errBlock->getTerminator()->getLoc();
+  // F: least fixpoint from E backwards; a block of F holds no blocking
+  // check (E's halt comes after its assert 0, which fails first)
   llvm::SmallPtrSet<Block *, 16> fail{errBlock};
   SmallVector<Block *> work{errBlock};
   while (!work.empty()) {
@@ -225,7 +274,7 @@ void RecoverAssertsPass::runOnOperation() {
     for (Block *pred : blk->getPredecessors()) {
       if (fail.contains(pred))
         continue;
-      if (llvm::any_of(*pred, [](Operation &op) { return isCheck(&op); }))
+      if (llvm::any_of(*pred, [](Operation &op) { return isBlocking(&op); }))
         continue;
       if (!llvm::all_of(pred->getSuccessors(),
                         [&](Block *s) { return fail.contains(s); }))
@@ -234,6 +283,11 @@ void RecoverAssertsPass::runOnOperation() {
       work.push_back(pred);
     }
   }
+  // markers: the other asserts of reachable blocks outside F (an assert in
+  // F is erased with it: every execution that reaches it fails anyway)
+  llvm::erase_if(markers, [&](AssertOp m) {
+    return !reach.contains(m->getBlock()) || fail.contains(m->getBlock());
+  });
   if (fail.contains(entry)) {
     // every execution fails at once: nothing to recover
     diag::warn("recover-asserts.entry-fails",
@@ -255,7 +309,7 @@ void RecoverAssertsPass::runOnOperation() {
   unsigned residual = 0;
   llvm::SetVector<Block *> preds;
   for (Block &blk : body)
-    if (!fail.contains(&blk) &&
+    if (reach.contains(&blk) && !fail.contains(&blk) &&
         llvm::any_of(blk.getSuccessors(),
                      [&](Block *s) { return fail.contains(s); }))
       preds.insert(&blk);
@@ -282,7 +336,6 @@ void RecoverAssertsPass::runOnOperation() {
   }
 
   MLIRContext *ctx = &getContext();
-  OpBuilder b(ctx);
   auto i1 = IntegerType::get(ctx, 1);
   auto notOf = [&](Location loc, Value v) -> Value {
     auto [base, neg] = stripNot(v);
@@ -403,6 +456,7 @@ void RecoverAssertsPass::runOnOperation() {
     if (live.insert(blk).second)
       llvm::append_range(work, blk->getSuccessors());
   }
+  const bool errLive = live.contains(errBlock);
   SmallVector<Block *> dead;
   for (Block &blk : body)
     if (!live.contains(&blk))
@@ -418,7 +472,7 @@ void RecoverAssertsPass::runOnOperation() {
     diag::warn("recover-asserts.residual",
                "an edge into the error block with no assume or branch to "
                "recover a condition from: kept (reaching it fails)",
-               errBlock->getTerminator()->getLoc());
+               errLoc);
   program->setAttr(
       "sea.recover_asserts",
       b.getDictionaryAttr(
@@ -431,7 +485,6 @@ void RecoverAssertsPass::runOnOperation() {
            b.getNamedAttr("matched", b.getI64IntegerAttr(nMatched))}));
   // postcondition: an edge into F only if residual; E only then
   unsigned intoF = 0;
-  bool errLive = live.contains(errBlock);
   for (Block &blk : body)
     if (!fail.contains(&blk))
       for (Block *s : blk.getSuccessors())
