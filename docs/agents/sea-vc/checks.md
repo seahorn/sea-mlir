@@ -261,23 +261,11 @@ The records of this area (`--format=jsonl`): `check-inb`, `check-inb.solver`, `c
 
 The full descriptions; `sea-vc --help` shows one line each.
 
-- `--check-inb`: With --lower, --seam and --ackermannize=off, on an abstract program: the A-INB discharge job: a bounds check before every access (sea-check-inb), the program's asserts dropped, one part per check left (sea-split-asserts, the earlier checks assumed), each part an ordinary safety query in a process of its own; unsat = every access stays in its object (within the bound). docs/design/CheckInb.md
-
-    Details: with `--lower --seam --ackermannize=off`, on an abstract program: the A-INB discharge job; a bounds check before every access instead of the program's assertions, one part per check (the earlier checks assumed), each an ordinary safety query; `result: unsat` iff every part is unsat; the parts run with `--solver=yices` when the binary has Yices (else z3, said in `check-inb.solver:`), an explicit `--solver=` wins, and with z3 `--ro-arrays=uf` unless `--ro-arrays=` is given (`--ro-arrays=array` under a `--z3-logic` with arrays but no `UF`; a logic with neither is refused) ([The A-INB discharge job](../../design/CheckInb.md))
-
-- `--check-inb-dir=<dir>`: With --check-inb: keep each part (part-\<i\>.mlir) and its output (part-\<i\>.jsonl, part-\<i\>.err) in this directory (default: a temporary one, removed)
-
-    Details (`--check-inb-dir=<dir>`, `--check-inb-keep`, `--check-inb-static=false`, `--check-inb-max-time=<s>`): with `--check-inb`: keep the parts, `parts.cfg`, `manifest.json` and the outputs in `<dir>` (self-contained: paths relative to it); keep the temporary directory (its path printed); no static discharge; start no part after `<s>` seconds. With `--vcgen-only`: write the parts and the manifest, run none, `result: none` ([manifest](../../design/CheckInb.md#the-manifest))
-
+- `--check-inb`: With `--lower --seam --ackermannize=off`, on an abstract program: the A-INB discharge job: a bounds check before every access (`sea-check-inb`) instead of the program's assertions, which are dropped; one part per check left (`sea-split-asserts`, the earlier checks assumed), each part an ordinary safety query in a process of its own; `result: unsat` iff every part is unsat: every access stays in its object (within the bound). The parts run with `--solver=yices` when the binary has Yices (else z3, said in `check-inb.solver:`), an explicit `--solver=` wins, and with z3 `--ro-arrays=uf` unless `--ro-arrays=` is given (`--ro-arrays=array` under a `--z3-logic` with arrays but no `UF`; a logic with neither is refused) ([The A-INB discharge job](../../design/CheckInb.md))
+- `--check-inb-dir=<dir>`: With `--check-inb`: keep the parts (`part-<i>.mlir`), `parts.cfg`, `manifest.json` and the outputs (`part-<i>.jsonl`, `part-<i>.err`) in this directory, self-contained (paths relative to it); default: a temporary one, removed. With `--vcgen-only`: write the parts and the manifest, run none, `result: none` ([manifest](../../design/CheckInb.md#the-manifest))
 - `--check-inb-static`: With --check-inb: the static discharge of checks proved with constants (tier (a); default on; off: every check is a part)
 - `--check-inb-keep`: With --check-inb: keep the temporary job directory (parts, manifest.json, outputs) and print its path (check-inb-dir: \<path\>); for debugging
 - `--check-inb-max-time=<s>`: With --check-inb: start no part after this many seconds (0: no limit); the parts not run are skipped, the verdict unknown
-- `--check-align`: With --lower: the A-ALIGN discharge job: assert every `align` promise of a load / store / memset / memmove (after placement, before widening), drop the program's own asserts; unsat = every promise holds (within the bound)
-
-    Details: with `--lower`: assert every `align` promise instead of the program's assertion
-
-- `--check-ptr-index`: With --lower: the paranoid job of the trusted GEP flags: assert the no-wrap promise (P1-P3) of every inbounds / nusw / nuw sea.ptr.index at the accesses that use it, drop the program's own asserts; unsat = every used promise holds (within the bound). Not with --check-align (docs/design/PtrIndex.md section 6)
-
-    Details: with `--lower`: assert every no-wrap promise of pointer arithmetic that is used
-
+- `--check-align`: With `--lower`: the A-ALIGN discharge job: assert every `align` promise of a load / store / memset / memmove (after placement, before widening) instead of the program's own asserts, which are dropped; unsat = every promise holds (within the bound)
+- `--check-ptr-index`: With `--lower`: the paranoid job of the trusted GEP flags: assert the no-wrap promise (P1-P3) of every inbounds / nusw / nuw `sea.ptr.index` at the accesses that use it, drop the program's own asserts; unsat = every used promise holds (within the bound). Not with `--check-align` (docs/design/PtrIndex.md section 6)
 - `--check-ptr-index-assume-asserts`: Diagnostic for --check-ptr-index, never a discharge: the program's asserts become assumes (circular with the main job)

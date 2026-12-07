@@ -149,29 +149,14 @@ The records of this area (`--format=jsonl`): `split-part-start`, `split-part`, `
 The full descriptions; `sea-vc --help` shows one line each.
 
 - `--split=<selector>`: Split the VC on a Boolean: an i1 value or a block guard of the encoded program, by VC name (%x, nd.\<site\>, ^bb3) or @\<file\>:\<line\> (the one i1 op result there). Two parts: the value fixed to 1 / 0 (the guard to true / false) before SeaM rewrites its uses, each with its condition. Repeatable (nested splits)
-- `--split-leaves=<selector>`: Split the VC on an address or integer (iN, N \> 1) value whose term is an ite tree (an address: or ptr-from-bits of one): one part per distinct leaf, the value fixed to the leaf, with the disjunction of the leaf's path conditions. Selector as for --split (an address or integer op result or block argument)
-
-    Details: split on an address or integer (iN, N > 1) value whose term is an ite tree: one part per distinct leaf. `@<file>:<line>[:<col>]` prefers address op results, then address block arguments, then integer op results, then integer block arguments (`--split`: i1 op results, then block arguments); only the first non-empty class may be ambiguous, `:<col>` picks within it
-
+- `--split-leaves=<selector>`: Split the VC on an address or integer (iN, N \> 1) value whose term is an ite tree (an address: or ptr-from-bits of one): one part per distinct leaf, the value fixed to the leaf, with the disjunction of the leaf's path conditions. Selector as for `--split`; `@<file>:<line>[:<col>]` prefers address op results, then address block arguments, then integer op results, then integer block arguments (`--split`: i1 op results, then block arguments); only the first non-empty class may be ambiguous, `:<col>` picks within it
 - `--split-auto`: Heuristic (needs --seam): one VC generation without a solver picks the ite-valued address whose term the most open alias questions (IS\_OVERLAP) contain, then splits on its leaves (--split-leaves); ranks the candidates as split.candidate lines
-- `--split-candidates`: List split targets and exit (needs --seam; no solver, `result: none`): the pick run of --split-auto, then every ite-valued address (split.leaves-candidate, for --split-leaves) and the i1 values and block guards in the ite conditions behind open alias questions or in the indices of array reads (split.bool-candidate, for --split), ranked by those questions, then those reads; and the integer and i1 values and guards by the mul/div/rem nodes they control (split.arith-candidate) (heuristics)
-
-    Details: with `--seam`: list the targets of `--split-leaves` (every ite-valued address) and of `--split` (i1 values and block guards in the ite conditions behind open alias questions or in the indices of array reads, the reads the Ackermann lowering pairs), ranked by the open questions, and when there are none by those reads; also the integer and i1 values and guards by the multiplications and divisions they control (`split.arith-candidate`, a heuristic); no split, no solver (`result: none`)
-
-- `--split-candidates-max=<uint>`: --split-candidates: the most split.bool-candidate and split.arith-candidate lines (default 20; 0: all); the split.candidates and split.arith-candidates lines count the dropped ones
-
-    Details: the most `split.bool-candidate` and `split.arith-candidate` lines (default 20; 0: all); the dropped ones are counted
-
+- `--split-candidates`: With `--seam`: list split targets and exit (no split, no solver, `result: none`): the pick run of `--split-auto`, then every ite-valued address (`split.leaves-candidate`, for `--split-leaves`) and the i1 values and block guards in the ite conditions behind open alias questions or in the indices of array reads, the reads the Ackermann lowering pairs (`split.bool-candidate`, for `--split`), ranked by the open questions, and when there are none by those reads; and the integer and i1 values and guards by the mul / div / rem nodes they control (`split.arith-candidate`) (heuristics)
+- `--split-candidates-max=<uint>`: With `--split-candidates`: the most `split.bool-candidate` and `split.arith-candidate` lines (default 20; 0: all); the `split.candidates` and `split.arith-candidates` lines count the dropped ones
 - `--split-max-parts=<uint>`: Hard cap on the number of parts of a split (default 64, untuned): more is an error (vc.split-max-parts); raise it for nested splits or wide leaf sets
 - `--split-max-paths=<uint>`: --split-leaves: the most root-to-leaf paths of an ite tree (default 1024)
-- `--split-check`: Check the construction of every split level with z3 (default on): its case conditions are exhaustive (valid disjunction) and the chosen case's condition implies term = value; split.check lines; a failed check is exit 5
-
-    Details: prove each split level exhaustive and exact with z3 (default on; `--split-check-rlimit=<n>`)
-
-- `--split-check-rlimit=<ulong>`: z3 rlimit of each --split-check query (default 10000000; 0: none); an exhausted one is unknown, reported
+- `--split-check`: Check the construction of every split level with z3 (default on; per query `--split-check-rlimit`): its case conditions are exhaustive (valid disjunction) and the chosen case's condition implies term = value; `split.check` lines; a failed check is exit 5
+- `--split-check-rlimit=<ulong>`: z3 rlimit of each --split-check query (default 10000000; 0: none); an exhausted one is unknown, reported. 64-bit; z3 enforces at most 4294967295 (a larger value is clamped, `vc.limit-clamped`)
 - `--split-stop-on-sat`: Stop at the first part whose answer is sat (the verdict is sat then; the parts not run are not reported)
-- `--split-smt2=<prefix>`: Write the query of part N to \<prefix\>.part\<N\>.smt2 (the solver's SMT-LIB, as --smt2 prints it); with --vcgen-only, nothing is solved
-
-    Details: write each part's query to `<prefix>.part<N>.smt2` (with `--vcgen-only`: no solving)
-
+- `--split-smt2=<prefix>`: Write the query of each part N to `<prefix>.part<N>.smt2` (the solver's SMT-LIB, as `--smt2` prints it); with `--vcgen-only`, nothing is solved
 - `--x-split-plant=<string>`: Test only: plant a split construction bug (drop-case, wrong-value) for --split-check

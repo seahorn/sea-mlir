@@ -352,9 +352,6 @@ The full descriptions; `sea-vc --help` shows one line each.
     - `=auto`: on when the query has no store, except with --solver=bitwuzla (default)
     - `=on`: always (arrays used other than by select are kept)
     - `=off`: never
-
-    Details: replace reads of read-only arrays by fresh constants with consistency constraints
-
 - `--ro-arrays=<value>`: How the query states the read-only array constants the Ackermann lowering would lower (used only under select) when it does not lower them (--ackermannize=off, or auto that does not lower): as arrays, or as uninterpreted functions of their own index and cell sorts, uf.\<A\>(i) for select(A, i), consistency left to the solver (docs/design/Ackermann.md, "Read-only arrays as functions")
     - `=array`: arrays (default)
     - `=uf`: uninterpreted functions

@@ -230,21 +230,12 @@ The records of this area (`--format=jsonl`): `nondet`, `memread`, `replay`, `val
 
 The full descriptions; `sea-vc --help` shows one line each.
 
-- `--replay-original`: With --lower (or --sink-assumes), on sat: also run the input program as it was before any pass on the model's inputs (with --ptr-int-idiom: the program after sea-ptr-int-idiom, the input before it cannot run abstractly) (nondet sites; cells \<object\>+\<offset\> at the placed bases) and check that it fails the same assertion (replay.original:; exit 6 if not: a lowering bug)
-
-    Details: with `--lower` or `--sink-assumes`, on `sat`: also run the input program before any pass on the model's inputs (with `--ptr-int-idiom`: the program after `sea-ptr-int-idiom`, since the input before it cannot run abstractly); exit 6 if it does not fail the same assertion ([Replay on the original program](../../reference/output-formats.md#replay-on-the-original-program))
-
-- `--print=<value>`: Output of the program's print ops (sea.print\*) in a sat replay
+- `--replay-original`: With `--lower` (or `--sink-assumes`), on `sat`: also run the input program as it was before any pass on the model's inputs (with `--ptr-int-idiom`: the program after `sea-ptr-int-idiom`, since the input before it cannot run abstractly) (nondet sites; cells \<object\>+\<offset\> at the placed bases) and check that it fails the same assertion (`replay.original:`; exit 6 if not: a lowering bug) ([Replay on the original program](../../reference/output-formats.md#replay-on-the-original-program))
+- `--print=<value>`: How the program's print ops (`sea.print*`) are shown in a sat replay
     - `=lines`: one `print:` line each, scopes as dotted paths (default)
     - `=tree`: indented by scope
     - `=off`: none
-
-    Details: how the program's prints are shown in a replay
-
 - `--print-limit=<ulong>`: At most this many print lines (0: no limit)
-
-    Details (`--print-limit=<n>`, `--print-locs`): limit the print lines; add the location of each print
-
 - `--print-locs`: Append at=\<file:line:col\> \[at\_name=\<name\>\] to print lines
 - `--print-refs=<value>`: Convert the program's prints before the lowering (docs/design/Print.md)
     - `=asis`: as written (default)
