@@ -185,7 +185,9 @@ The rows of K8, each an identity of total bit-vector semantics:
   when that has a source position (the exporter gives the negation the
   position of the check it guards), else the comparison's source position
   without its name: the name is the comparison's, and a weak print or a
-  replay line naming it must not show the negated value. Not when any use
+  replay line naming it must not show the negated value. A weak print
+  of the erased comparison then shows `<dangling: name>` (Print.md), where
+  before it showed the value. Not when any use
   of the xor is the negation sea-prune-edges makes of a pruned merged
   assert (J1: `assume (xor P, true)` before the marked br), which the
   replay reads P from (also after cse merged that xor with an identical

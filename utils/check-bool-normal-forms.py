@@ -138,7 +138,9 @@ def main():
                             for k in want.keys() | got.keys()
                             if want.get(k) != got.get(k)
                         }
-                        print(f"{name} {passes[0]} input {inp}: {sorted(diff.items())[:5]}")
+                        print(
+                            f"{name} {passes[0]} input {inp}: {sorted(diff.items())[:5]}"
+                        )
                         bad += 1
     ncases = 2 * nbool + 3 * len(PREDS)
     print(f"checked {ncases} cases, {runs} runs, {bad} differences")
