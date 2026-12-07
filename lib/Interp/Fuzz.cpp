@@ -299,7 +299,7 @@ LogicalResult parseCorpusText(StringRef text, CorpusEntryText &out,
       if (llvm::Expected<llvm::json::Value> j = llvm::json::parse(line);
           j && j->getAsObject()) {
         error = "bad corpus line " + where() +
-                ": a JSON line (a --format=jsonl run?); --input-file reads "
+                ", a JSON line (a --format=jsonl run?); --input-file reads "
                 "the text output: convert with jq -r .text <file>";
         return failure();
       } else if (!j) {

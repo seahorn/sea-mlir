@@ -1024,7 +1024,7 @@ of such an output are skipped, so a saved run is a seed. A `memread:` line
 of a placed run (`sea-vc --lower`) for a memory the program keeps abstract
 is keyed by its `obj=&<object>[<offset>]` as the cell `<object>+<offset>`;
 one without `obj=`, or whose `width=` is not the memory's cell width, is an
-error. A JSON line (a `--format=jsonl` output) is an error: the files are
+error (in `--input-file` and in the files of `--corpus`). A JSON line (a `--format=jsonl` output) is an error: the files are
 text (`jq -r .text` converts). A key repeated
 among these lines is not an error (the last value wins), unless one of its
 lines is hand-written or it is also given in `--input`. A `nondet:` line

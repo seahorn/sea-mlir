@@ -165,7 +165,7 @@
   match's block and the ops that use it (`in=^bb2 users=sea.assert`), and
   says so when matches share a column. Accepted selectors and the exit
   status are unchanged.
-- `sea-run --input-file` with a `sea-vc --lower` counterexample on the
+- `sea-run --input-file` and `--corpus` with a `sea-vc --lower` counterexample on the
   abstract input program: a `memread:` line is keyed by its
   `obj=&<object>[<offset>]` as the cell `<object>+<offset>` of an
   abstract memory; before, its address matched no cell and the run

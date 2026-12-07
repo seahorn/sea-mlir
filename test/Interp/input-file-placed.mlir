@@ -29,6 +29,11 @@
 // RUN: not sea-run %s --program=main --input-file=%t/badobj.txt 2>&1 | FileCheck %s --check-prefix=BADOBJ
 // BADOBJ: badobj.txt:1: {{.*}}, obj=heap.1+0 is not &<object>[<i>]; memory site 0
 
+// The same refusal for a --corpus seed file (a directory of seeds).
+// RUN: mkdir %t/seeds && cp %t/noobj.txt %t/seeds/s.txt
+// RUN: not sea-run %s --program=main --fuzz=5 --corpus=%t/seeds 2>&1 | FileCheck %s --check-prefix=CORPUS
+// CORPUS: bad corpus line {{.*}}s.txt:1: {{.*}}, a read at a placed address (addr=) in no object (no obj=)
+
 // A cell the lowering reads at another site (a memhavoc of a fresh object
 // is dropped: the read is of site 0, the abstract program's of site 2):
 // the run stops, and the error names the placed records.

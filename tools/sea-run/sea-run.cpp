@@ -1730,8 +1730,9 @@ int main(int argc, char **argv) {
       why = "; --input-file keyed " + std::to_string(placedReads) +
             " memread records of a placed run (sea-vc --lower) by their "
             "obj= as cells of this program's abstract memory; the program "
-            "sea-vc encoded may read a cell at another memory site, and "
-            "gives a pointer in memory as address bytes: run that program "
+            "sea-vc encoded may not read this cell (a read the lowering "
+            "removed, or one at another memory site), and gives a pointer "
+            "in memory as address bytes: run that program "
             "(sea-vc --lower --print-lowered=<file>) or sea-vc "
             "--replay-original";
     sea::diag::error(
