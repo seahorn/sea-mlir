@@ -114,7 +114,7 @@ RUN: %{bad} %t/in/atomarg.terms 2>&1 | FileCheck %s --check-prefix=ATOMARG
 ATOMARG: atomarg.terms:3: atom needs a quoted name and no argument [terms.format]
 RUN: %{bad} %t/in/comment.terms 2>&1 | FileCheck %s --check-prefix=EMPTY
 EMPTY: comment.terms: empty file [terms.format]
-RUN: printf 'sea-terms 1\n0 atom bv8 "\xc3\xa9"\n' > %t/ascii.terms
+RUN: printf 'sea-terms 1\n0 atom bv8 "\303\251"\n' > %t/ascii.terms
 RUN: %{bad} %t/ascii.terms 2>&1 | FileCheck %s --check-prefix=ASCII
 ASCII: ascii.terms: not ASCII [terms.format]
 // outside the bit-vector layer
