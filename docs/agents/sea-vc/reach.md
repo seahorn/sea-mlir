@@ -63,10 +63,7 @@ R\_T (--reach-programs=\<dir\>; then exit, no query): per target T, the program 
   vc.reach-inconsistent (a replay that reached its own target, agrees
   with the model and stays in its objects reaches a target the VC answers
   unreachable): bugs, status 2; warning vc.reach-replay-memory-error.
-  Status: 0 every target decided and every reachable one replayed to it;
-  3 some unknown; 4 a replay stops at a memory-safety error before its
-  target (the answer rests on the premises); 2 a bug as above; 1 error. Not a
-  safety verdict.
+  Status: not a safety verdict; status.md, "With --reach".
 ```
 
 ## Commands

@@ -53,6 +53,14 @@ TOPIC: {{^}}sea-vc --agent=slow: {{.+}}
 TOPIC-NEXT: {{^}}DOCS: {{.+}}
 TOPIC: docs/agents/slow-vc.md
 
+# The status topic's table and docs/agents/sea-vc/status.md list the same
+# codes.
+RUN: grep -oE '^  [0-9]+ ' %t/topic-status.txt | tr -d ' ' > %t/codes-topic.txt
+RUN: grep -oE '^\| [0-9]+ \|' %sea_src_root/docs/agents/sea-vc/status.md | tr -d '| ' > %t/codes-doc.txt
+RUN: diff %t/codes-topic.txt %t/codes-doc.txt
+RUN: FileCheck %s --check-prefix=CODES < %t/codes-doc.txt
+CODES-COUNT-11: {{^[0-9]+$}}
+
 # --agent=all: the router, then every topic.
 RUN: sea-vc --agent=all | FileCheck %s --check-prefix=ALL
 ALL: {{^}}sea-vc agent guide

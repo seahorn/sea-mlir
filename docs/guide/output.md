@@ -37,7 +37,7 @@ claim your harness is intended to establish.
    the solver finds one, `unknown` when it cannot decide, or `none` (with
    `--vcgen-only`, which builds the query without solving it). Read it
    together with the exit status
-   ([exit codes](../reference/output-formats.md#exit-codes)). For `sat`,
+   ([exit codes](../agents/sea-vc/status.md)). For `sat`,
    require a failing replay with no validation mismatches before treating
    it as a counterexample ([Counterexamples](counterexamples.md)).
 2. **The assumptions.** `assume.a-sep`, `assume.a-null` and

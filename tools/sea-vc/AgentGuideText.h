@@ -747,8 +747,8 @@ STATUS (code: condition -> meaning -> next step):
      original confirms it (summary-cex: unconfirmed, result: unknown)
      -> inconclusive
      -> unroll those loops instead (--unroll) for a concrete run
-  Split (--split*): the verdict's status (0, 3); a part's 1, 2, 4, 5 or
-  6 stops the split with it.
+  Split (--split*): the verdict's status (0, 3); a part's status 1, 2,
+  4, 5 or 6 stops the split with it.
 
 FOOT-GUNS:
   - 0 is both unsat and a confirmed sat: read result:, not the code.
@@ -756,9 +756,8 @@ FOOT-GUNS:
     not change it.
   - 3, 8, 9 and 10 print result: unknown: no verdict either way.
 
-MORE: docs/agents/sea-vc/status.md (every condition),
-docs/reference/output-formats.md ("Exit codes"), docs/agents/running.md
-("Exit status").
+MORE: docs/agents/sea-vc/status.md (every condition, --reach, split,
+which codes are bugs).
 )"},
 };
 

@@ -119,21 +119,7 @@ unsupported is skipped silently: an operation, layout or form that
 
 ## Exit status
 
-| status | `sea-vc` |
-|---|---|
-| 0 | `unsat`, or `sat` confirmed by replay: the run fails an assertion, or with `--ptr-companion=check` a split pointer load fails its A-PTRINT guard |
-| 1 | error: bad input, not in BMC form, unsupported operation, replay impossible |
-| 2 | `sat`, but the replay disagrees with the model (a value differs, or the run shows no failure: `vc.replay-no-failure`): a bug |
-| 3 | `unknown`, including a timeout or a memory limit |
-| 4 | `--seam`: a `sat` whose replay leaves an object; the answer is inconclusive and the program has a memory-safety error |
-| 5 | `--seam-check`: do not trust the verdict; an invalid rewrite, or a premise-false firing (its premise is false on every execution) |
-| 8 | `--max-nodes` / `--max-rss` exceeded: `result: unknown` and `budget: hit` ([Diagnosing a VC blowup](blowups.md)) |
-
-Exit status 2 is a bug in sea-mlir, and so is a crash or a
-`<pass>.postcondition` error. Exit status 5 means: do not trust the
-verdict. With a `seam-check-invalid` (or `-failed`, `narrow-check-invalid`)
-line it is a bug; with only `seam-check-premise-false` lines it may also be
-an access that leaves its object (the A-INB discharge job, `--check-inb`,
-finds it) or a firing on a dead path. Reduce and report them; do not interpret the
-verdict. The other tools' codes are in
+Every exit status of sea-vc, which ones are bugs and what to do with
+each: [Exit status codes](sea-vc/status.md) (`sea-vc --agent=status`
+prints the table); the other tools' codes are in
 [Output formats](../reference/output-formats.md#exit-codes).
