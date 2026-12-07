@@ -452,6 +452,7 @@ void registerPasses() {
   registerPass([] { return createSinkAssumesPass(); });
   registerPass([] { return createRangeFoldPass(); });
   registerPass([] { return createAssumeFoldPass(); });
+  registerPass([] { return createNormalizeBoolPass(); });
   registerPass([] { return createPruneEdgesPass(); });
   registerPass([] { return createLowerBoxAllPass(); });
   registerPass([] { return createLowerSeaImpPass(); });
@@ -515,6 +516,11 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
   prog.addPass(createLowerBoxAllPass(c.boxAllExpand));
   if (c.fold && !(c.disable & LowerDisableSccp))
     prog.addPass(createSCCPPass());
+  // the i1 normal forms (docs/design/FactFolds.md, K8), before the cse
+  // that merges a negated comparison with an inverse one already there and
+  // before every fact fold, which reads facts by SSA value
+  if (c.fold && !(c.disable & LowerDisableNormalizeBool))
+    prog.addPass(createNormalizeBoolPass());
   if (cse)
     prog.addPass(createCSEPass());
   // sea.box.set of a constant count -> stores, after sccp (counts computed

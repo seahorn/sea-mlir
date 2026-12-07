@@ -569,6 +569,21 @@ MORE_IDENTITIES = [
     ("xor (k^x) k", "sea.xor {kx}, {ck} : i{w}", "(bvxor (bvxor K x) K)", "x"),
     ("mul 0 x", "sea.mul {c0}, {x} : i{w}", "(bvmul Z x)", None),
     ("mul x 1", "sea.mul {x}, {c1} : i{w}", "(bvmul x O)", "x"),
+    # i1 only (the "i1 " names): the i1 normal forms (FactFolds.md K8)
+    ("i1 select x 1 0", "sea.select {x}, {c1}, {c0} : i{w}", "(ite (= x O) O Z)", "x"),
+    ("i1 icmp eq x 1", "sea.icmp eq, {x}, {c1} : i{w}", "(ite (= x O) #b1 #b0)", "x"),
+    (
+        "i1 icmp ne x 0",
+        "sea.icmp ne, {x}, {c0} : i{w}",
+        "(ite (distinct x Z) #b1 #b0)",
+        "x",
+    ),
+    (
+        "i1 icmp ule x 1",
+        "sea.icmp ule, {x}, {c1} : i{w}",
+        "(ite (bvule x O) #b1 #b0)",
+        None,
+    ),
     (
         "add x 0 nsw",
         "sea.add {x}, {c0} nsw : i{w}",
@@ -833,6 +848,8 @@ def check_more_folds(args, tmp, rng, nrandom):
         for name, line, term, res, *promise in IDENTITIES:
             if "addr" in name and w > 64:
                 continue  # addresses are at most 64 bits
+            if name.startswith("i1 ") and w != 1:
+                continue  # identities of i1 values only
             if ("seg" in name or "index" in name) and w < 4:
                 continue  # the segment and the wrapping index need 4 bits
             t = sub(term)

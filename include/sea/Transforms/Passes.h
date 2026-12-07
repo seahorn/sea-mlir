@@ -424,6 +424,13 @@ PtrMetaCounts readPtrMetaCounts(mlir::Operation *program);
 /// reachability by a cached topological order (sea/Dialect/Sea/
 /// BlockOrder.h); the same rewrites. The VC lowering's canonicalize.
 std::unique_ptr<mlir::Pass> createCanonicalizePass();
+/// sea-normalize-bool: the i1 normal forms of the sea folders and
+/// canonicalization patterns (select x, true, false -> x; icmp of an i1 or
+/// its extension with a constant -> 0, 1, x or `icmp ne x, true`; the
+/// negation of a comparison with no other use -> the inverse comparison),
+/// on the i1 ops only; in the VC lowering after sccp, before its cse
+/// (docs/design/FactFolds.md, K8).
+std::unique_ptr<mlir::Pass> createNormalizeBoolPass();
 /// sea-drop-fresh-memhavoc: memhavoc of an object nothing wrote or read
 /// since its allocation is a no-op: removed. A pointer that may be null
 /// follows `memhavocNullNoop` (--memhavoc-null): noop drops it and counts
@@ -493,6 +500,7 @@ enum LowerDisable : unsigned {
   LowerDisableCanonicalize = 1u << 2,
   LowerDisableAssumeFold = 1u << 3,
   LowerDisablePruneEdges = 1u << 4,
+  LowerDisableNormalizeBool = 1u << 5,
 };
 
 /// What sea-range-fold does with a value the integer ranges settle

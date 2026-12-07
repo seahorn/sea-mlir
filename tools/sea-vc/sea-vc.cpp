@@ -304,8 +304,9 @@ static cl::opt<unsigned>
 
 static cl::list<std::string>
     lowerDisable("lower-disable",
-                 cl::desc("With --lower: leave out passes "
-                          "(sccp,cse,canonicalize,assume-fold,prune-edges)"),
+                 cl::desc("With --lower: leave out passes (sccp,cse,"
+                          "canonicalize,assume-fold,prune-edges,"
+                          "normalize-bool)"),
                  cl::value_desc("pass,..."), cl::CommaSeparated,
                  cl::cat(catLower), cl::Hidden);
 
@@ -2837,6 +2838,7 @@ int main(int argc, char **argv) {
                        .Case("canonicalize", sea::LowerDisableCanonicalize)
                        .Case("assume-fold", sea::LowerDisableAssumeFold)
                        .Case("prune-edges", sea::LowerDisablePruneEdges)
+                       .Case("normalize-bool", sea::LowerDisableNormalizeBool)
                        .Default(0);
     if (p == "sea-drop-fresh-memhavoc")
       return fail("--lower-disable: sea-drop-fresh-memhavoc is a semantics "
@@ -2846,7 +2848,7 @@ int main(int argc, char **argv) {
     if (!bit)
       return fail("--lower-disable: '" + p +
                   "' is not one of sccp, cse, canonicalize, assume-fold, "
-                  "prune-edges");
+                  "prune-edges, normalize-bool");
     lowerDisableMask |= bit;
   }
   if (!lowerDisable.empty() && !lower)

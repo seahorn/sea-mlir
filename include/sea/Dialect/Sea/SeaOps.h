@@ -224,6 +224,14 @@ private:
   mlir::MLIRContext *ctx;
   llvm::StringSet<> used;
 };
+
+/// The comparison (icmp / addr.cmp) that `xor c, true` negates, if c has
+/// no other use (prints aside) and the xor is not the negation sea-prune-edges
+/// makes of a pruned merged assert (read back by prunedAssertCond): the
+/// canonicalize pattern of xor replaces it by the inverse comparison
+/// (docs/design/FactFolds.md, K8). Null otherwise.
+mlir::Operation *negatedSingleUseCompare(XorOp op);
+
 } // namespace sea
 
 #endif // SEA_DIALECT_SEA_SEAOPS_H
