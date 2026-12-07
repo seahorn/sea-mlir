@@ -7,6 +7,7 @@
 
 #include "sea/Expr/SeaMRules.hh"
 #include "sea/Interp/Interpreter.h"
+#include "sea/Interp/ParseInput.h"
 #include "sea/Support/Diag.h"
 #include "sea/VC/Names.h"
 #include "sea/VC/OpSem.h"
@@ -42,11 +43,13 @@ static bool fileMatches(StringRef path, StringRef file) {
          path[path.size() - file.size() - 1] == '/' || file.starts_with("/");
 }
 
-/// `<name> <op> <type>[ col=<c>][ <file:line:col>]` of a value, for the
-/// selector errors: enough to tell the matches of one line apart.
+/// `<name> <op> <type>[ col=<c>| at=<file:line:col>]`, then with `names`
+/// ` in=<block> users=<op>[,...]` (the ops using it, each op name once, at
+/// most 4): the selector errors' description of a value, enough to tell the
+/// matches of one line apart and to see which one an assert or branch uses.
 static std::string describeMatch(Value v, StringRef name,
-                                 std::optional<FileLineColLoc> at,
-                                 bool withPos) {
+                                 std::optional<FileLineColLoc> at, bool withPos,
+                                 ValueNames *names = nullptr) {
   std::string text;
   llvm::raw_string_ostream os(text);
   os << name << " ";
@@ -61,6 +64,22 @@ static std::string describeMatch(Value v, StringRef name,
     else
       os << " col=" << at->getColumn();
   }
+  if (names) {
+    os << " in=" << names->name(v.getParentBlock()).getValue();
+    std::vector<StringRef> users;
+    for (Operation *u : v.getUsers()) {
+      StringRef n = u->getName().getStringRef();
+      if (!llvm::is_contained(users, n))
+        users.push_back(n);
+    }
+    os << " users=";
+    if (users.empty())
+      os << "-";
+    for (size_t i = 0; i < users.size() && i < 4; ++i)
+      os << (i ? "," : "") << users[i];
+    if (users.size() > 4)
+      os << ",...";
+  }
   return text;
 }
 
@@ -71,11 +90,80 @@ static const char *kNamesHint =
     " (names are those of the lowered program: sea-vc --print-lowered=<file> "
     "writes it)";
 
-LogicalResult resolveSplitTargets(ProgramOp program,
-                                  ArrayRef<std::string> selectors,
-                                  SplitTarget::Kind kind,
-                                  std::vector<SplitTarget> &out,
-                                  std::string &error) {
+/// The lines a name selector that finds nothing adds when `input` knows the
+/// name from the input text (InputNameQuery): per definition of the name in
+/// `program`, what it named before any pass and where, then the lowered
+/// program's blocks (a `^` selector) or values of the kind (`kindOk`) with
+/// exactly that position (and call sites), or that none has it.
+static std::string inputNameHint(ProgramOp program, StringRef sel,
+                                 const InputNameQuery &input, ValueNames &names,
+                                 llvm::function_ref<bool(Value)> kindOk,
+                                 StringRef kindText) {
+  std::string text;
+  unsigned defs = 0;
+  auto [begin, end] = input.found.equal_range(sel.str());
+  for (auto it = begin; it != end; ++it) {
+    const InputName &in = it->second;
+    if (in.program != program.getSymName())
+      continue;
+    ++defs;
+    SourcePositions pos = positionsOf(in.loc);
+    std::string where = formatLoc(in.loc);
+    text += "\n  in the input (before lowering), " + sel.str() + " is " +
+            in.what + (where.empty() ? "" : " at " + where);
+    if (pos.empty()) {
+      text += "; it has no file position to find it by";
+      continue;
+    }
+    const bool block = sel.starts_with("^");
+    std::vector<std::string> matches;
+    if (block) {
+      for (Block &b : program.getBody())
+        for (Operation &op : b)
+          if (positionsOf(op.getLoc()) == pos) {
+            matches.push_back(names.name(&b).getValue().str());
+            break;
+          }
+    } else {
+      auto visit = [&](Value v, Location loc) {
+        if (kindOk(v) && positionsOf(loc) == pos)
+          matches.push_back(
+              describeMatch(v, names.name(v), std::nullopt, false, &names));
+      };
+      program.walk([&](Block *b) {
+        for (BlockArgument a : b->getArguments())
+          visit(a, a.getLoc());
+      });
+      program.walk([&](Operation *op) {
+        for (Value r : op->getResults())
+          visit(r, op->getLoc());
+      });
+    }
+    if (matches.empty()) {
+      text += "\n  no " +
+              (block ? std::string("block with an op") : kindText.str()) +
+              " of the lowered program has that position (the lowering "
+              "folded it away or replaced it)";
+      continue;
+    }
+    text += "\n  the lowered program's " +
+            (block ? std::string("blocks with an op") : kindText.str() + "s") +
+            " at that position:";
+    for (size_t i = 0; i < matches.size() && i < kMaxListed; ++i)
+      text += "\n    " + matches[i];
+    if (matches.size() > kMaxListed)
+      text += "\n    ... and " + std::to_string(matches.size() - kMaxListed) +
+              " more";
+  }
+  if (!defs && input.parsed)
+    text += "\n  " + sel.str() + " is not a name of the input either";
+  return text;
+}
+
+LogicalResult
+resolveSplitTargets(ProgramOp program, ArrayRef<std::string> selectors,
+                    SplitTarget::Kind kind, std::vector<SplitTarget> &out,
+                    std::string &error, const InputNameQuery *input) {
   ValueNames names(program);
   const bool isBool = kind == SplitTarget::Kind::Bool;
   auto kindOk = [&](Value v) {
@@ -224,6 +312,8 @@ LogicalResult resolveSplitTargets(ProgramOp program,
               (isBool ? "i1 value or block"
                       : "address or integer (iN, N > 1) value") +
               " in the encoded program" + kNamesHint;
+      if (!s.starts_with("@") && input)
+        error += inputNameHint(program, s, *input, names, kindOk, kindText);
       if (s.starts_with("@")) {
         if (!fileSeen) {
           error += "\n  no op has a position in a file ending with '" +
@@ -265,16 +355,28 @@ LogicalResult resolveSplitTargets(ProgramOp program,
       return failure();
     }
     if (found.size() > 1) {
+      // @file:line: :<col> tells the matches apart only if their columns
+      // differ
+      bool colsDiffer = s.starts_with("@");
+      for (size_t i = 0; colsDiffer && i < foundAt.size(); ++i)
+        for (size_t j = 0; j < i; ++j)
+          if (!foundAt[i] || !foundAt[j] ||
+              foundAt[i]->getColumn() == foundAt[j]->getColumn()) {
+            colsDiffer = false;
+            break;
+          }
       error = "split selector '" + sel + "' is ambiguous (" +
-              std::to_string(found.size()) +
-              " matches; pick one by name, or by @<file>:<line>:<col>)" +
-              kNamesHint + ":";
+              std::to_string(found.size()) + " matches; pick one by name" +
+              (colsDiffer           ? ", or by @<file>:<line>:<col>"
+               : s.starts_with("@") ? "; some share a column"
+                                    : "") +
+              ")" + kNamesHint + ":";
       for (size_t i = 0; i < found.size() && i < kMaxListed; ++i)
-        error +=
-            "\n  " + (found[i].block
-                          ? found[i].name + " block"
-                          : describeMatch(found[i].value, found[i].name,
-                                          foundAt[i], !s.starts_with("@")));
+        error += "\n  " +
+                 (found[i].block
+                      ? found[i].name + " block"
+                      : describeMatch(found[i].value, found[i].name, foundAt[i],
+                                      !s.starts_with("@"), &names));
       if (found.size() > kMaxListed)
         error += "\n  ... and " + std::to_string(found.size() - kMaxListed) +
                  " more";

@@ -19,6 +19,9 @@
 #include "mlir/Support/FileUtilities.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <set>
 
 using namespace mlir;
 
@@ -66,7 +69,71 @@ static Location withPosition(Location loc, const llvm::SourceMgr &sm,
   return child == n.getChildLoc() ? loc : NameLoc::get(n.getName(), child);
 }
 
-OwningOpRef<ModuleOp> parseInputFile(StringRef filename, MLIRContext *context) {
+/// The program `op` is or is in, by symbol name ("" outside one).
+static std::string programOf(Operation *op) {
+  auto p = !op                  ? ProgramOp()
+           : isa<ProgramOp>(op) ? cast<ProgramOp>(op)
+                                : op->getParentOfType<ProgramOp>();
+  return p ? p.getSymName().str() : std::string();
+}
+
+/// `<op> <type>`.
+static std::string describeValue(Value v) {
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  if (Operation *def = v.getDefiningOp())
+    os << def->getName().getStringRef();
+  else
+    os << "block-arg";
+  os << " " << v.getType();
+  return text;
+}
+
+/// Fills `query` from the parser's state: each definition of a name the
+/// query asks for. Run after the positions are set (the locations are the
+/// ones the lowered program's ops start from).
+static void lookUpNames(const AsmParserState &state, InputNameQuery &query) {
+  query.parsed = true;
+  if (query.names.empty())
+    return;
+  std::set<std::string> wanted(query.names.begin(), query.names.end());
+  auto text = [](llvm::SMRange r) {
+    return std::string(r.Start.getPointer(),
+                       r.End.getPointer() - r.Start.getPointer());
+  };
+  auto add = [&](const std::string &name, Operation *in, std::string what,
+                 Location loc) {
+    if (wanted.count(name))
+      query.found.insert({name, {programOf(in), std::move(what), loc}});
+  };
+  for (const AsmParserState::OperationDefinition &def : state.getOpDefs()) {
+    Operation *op = def.op;
+    const auto &groups = def.resultGroups;
+    for (size_t g = 0; g < groups.size(); ++g) {
+      std::string base = text(groups[g].definition.loc);
+      unsigned begin = groups[g].startIndex;
+      unsigned end = g + 1 < groups.size() ? groups[g + 1].startIndex
+                                           : op->getNumResults();
+      for (unsigned i = begin; i < end; ++i) {
+        std::string name =
+            end - begin == 1 ? base : base + "#" + std::to_string(i - begin);
+        Value r = op->getResult(i);
+        add(name, op, describeValue(r), op->getLoc());
+      }
+    }
+  }
+  for (const AsmParserState::BlockDefinition &def : state.getBlockDefs()) {
+    Block *b = def.block;
+    Operation *parent = b->getParentOp();
+    if (def.definition.loc.isValid() && !b->empty())
+      add(text(def.definition.loc), parent, "block", b->front().getLoc());
+    for (auto [arg, adef] : llvm::zip(b->getArguments(), def.arguments))
+      add(text(adef.loc), parent, describeValue(arg), arg.getLoc());
+  }
+}
+
+OwningOpRef<ModuleOp> parseInputFile(StringRef filename, MLIRContext *context,
+                                     InputNameQuery *query) {
   std::string error;
   std::unique_ptr<llvm::MemoryBuffer> buf = openInputFile(filename, &error);
   if (!buf) {
@@ -91,6 +158,8 @@ OwningOpRef<ModuleOp> parseInputFile(StringRef filename, MLIRContext *context) {
   for (const AsmParserState::BlockDefinition &def : state.getBlockDefs())
     for (auto [arg, adef] : llvm::zip(def.block->getArguments(), def.arguments))
       arg.setLoc(withPosition(arg.getLoc(), sm, adef.loc.Start));
+  if (query)
+    lookUpNames(state, *query);
   return mlir::detail::constructContainerOpForParserIfNecessary<ModuleOp>(
       &block, context, fileLoc);
 }

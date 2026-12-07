@@ -135,10 +135,26 @@ fat-pointer, struct and tracking lowerings copy block-argument locations to
 their companions). Only the first non-empty class counts; `:<col>` keeps the
 matches at that column.
 Within it, a selector that matches several values is an error that
-lists every match (up to 32, then a count) with its op, type and column;
-one that matches nothing lists the results of other types on that line
-and the nearest lines with results of the kind (three on each side), or,
-when no op has a position in such a file, the files that occur.
+lists every match (up to 32, then a count) with its op, type, column,
+block and the ops that use it (`in=^bb2 users=sea.and,sea.assert`: of the
+several i1 ops LLVM emits for one C assertion, the one an assert or branch
+uses is the condition); when two matches share a column, `:<col>` cannot
+tell them apart and the error says so. One that matches nothing lists the
+results of other types on that line and the nearest lines with results of
+the kind (three on each side), or, when no op has a position in such a
+file, the files that occur.
+
+A name selector the lowered program does not have is an error that says
+names are those of the lowered program. The parser drops the text names
+of the input (`%v25` of an exported program; the VC's names come from
+NameLocs and MLIR's numbering, `sea/VC/Names.h`), so sea-vc asks the parser
+for the selectors' names while it reads the input (`InputNameQuery`,
+`sea/Interp/ParseInput.h`) and adds what the name named there (op, type,
+location; a block: its first op's location) and the lowered program's
+values of the kind (blocks) with exactly that position and call sites, or
+that none has it (the lowering folded it away or replaced it), or that the
+input has no such name either. Positions are not identities: values at
+one position are candidates, and the selector stays the lowered name.
 
 `--split-candidates` runs the
 pick run of `--split-auto` (the same census, `SplitCensus`), lists, and

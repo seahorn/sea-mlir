@@ -3027,7 +3027,16 @@ int main(int argc, char **argv) {
     });
   context.getOrLoadDialect<sea::SeaDialect>();
   context.getOrLoadDialect<sea::imp::SeaImpDialect>();
-  OwningOpRef<ModuleOp> module = sea::parseInputFile(inputFilename, &context);
+  // the input's text names of the split selectors that name a value or a
+  // block: an error for one the lowered program does not have says what it
+  // named in the input (resolveSplitTargets)
+  sea::InputNameQuery splitInputNames;
+  for (const auto *sels : {&splitBool, &splitLeaves})
+    for (const std::string &sel : *sels)
+      if (!StringRef(sel).starts_with("@"))
+        splitInputNames.names.push_back(sel);
+  OwningOpRef<ModuleOp> module =
+      sea::parseInputFile(inputFilename, &context, &splitInputNames);
   if (!module)
     return 1;
   // --unroll: loop-closed form, then the unrolling, on each program in
@@ -4510,12 +4519,12 @@ int main(int argc, char **argv) {
   std::vector<sea::SplitTarget> splitTargets;
   if (splitOn) {
     std::string error;
-    if (failed(sea::resolveSplitTargets(program, splitBool,
-                                        sea::SplitTarget::Kind::Bool,
-                                        splitTargets, error)) ||
-        failed(sea::resolveSplitTargets(program, splitLeaves,
-                                        sea::SplitTarget::Kind::Leaves,
-                                        splitTargets, error))) {
+    if (failed(sea::resolveSplitTargets(
+            program, splitBool, sea::SplitTarget::Kind::Bool, splitTargets,
+            error, &splitInputNames)) ||
+        failed(sea::resolveSplitTargets(
+            program, splitLeaves, sea::SplitTarget::Kind::Leaves, splitTargets,
+            error, &splitInputNames))) {
       sea::diag::error("vc.split-target", error);
       return 1;
     }

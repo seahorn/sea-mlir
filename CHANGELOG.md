@@ -34,6 +34,14 @@
   `check-semantics.py --arena` checks it against z3.
 
 ### Changes
+- `sea-vc --split` / `--split-leaves`: selector errors list what to retry
+  with. A name the lowered program does not have but the input file does
+  (`%v25` of an exported program; the parser drops text names) shows
+  what it named there and the lowered values or blocks at its source
+  position, or that none has it. An ambiguous `@<file>:<line>` lists each
+  match's block and the ops that use it (`in=^bb2 users=sea.assert`), and
+  says so when matches share a column. Accepted selectors and the exit
+  status are unchanged.
 - `sea-vc --agent` is a short map (under 3 KB): what the tool is for, a
   table of goals to workflows, the exit codes and the topic list.
   `sea-vc --agent=<topic>` prints one workflow (verify, replay, slow,
