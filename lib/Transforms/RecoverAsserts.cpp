@@ -12,26 +12,29 @@
 // sea-split-asserts can make one query per site and sea-merge-asserts
 // gives back a one-assert program.
 //
-// The failing region F is decided on ops. A blocking check (sea.assume,
-// sea.unreachable, sea.halt) can end an execution without a failure; an
-// assert cannot (it fails, or the execution goes on). If the error block
-// E holds a blocking check before its `assert 0` (an assume: the output of
-// sea-sink-assumes), E is split right after the last one and only the
-// tail is E. F is the least set with E in it and every block that holds
-// no blocking check and whose successors are all in F. Every execution
-// that enters a block of F fails: on every path from it to E's `assert 0`
-// it can only fail an assert or go on. A site is an edge from a block B
-// reachable from the entry, outside F, into F:
+// The failing region F is decided on ops. A blocking op can end an
+// execution without a failure: sea.assume, sea.unreachable, sea.halt, a
+// premise assert, and the ops sea-vc's lowering turns into an assume
+// (isBlocking); an assert cannot (it fails, or the execution goes on). If
+// the error block E holds a blocking op before its `assert 0` (an assume:
+// the output of sea-sink-assumes), E is split right after the last one and
+// only the tail is E. F is the least set with E in it and every block that
+// holds no blocking op and whose successors are all in F. Every execution
+// that enters a block of F fails, in the IR and in the lowered program: on
+// every path from it to E's `assert 0` it can only fail an assert or go
+// on. A site is an edge from a block B reachable from the entry, outside
+// F, into F:
 //   edge    B ends in `cond_br c, ^t, ^f`, one target in F
 //             -> `assert c'; br <the other target>` (c' = c if ^f is in F,
 //                else not c): an execution fails here iff it took the edge.
 //   assume  B ends in `br` (or a cond_br with both targets) into F and its
-//           last check is `assume a`, no check (not even an assert) after
-//           it
+//           last check or blocking op is `assume a` (no assert, no
+//           blocking op after it)
 //             -> `assert not a` in its place, the block ends in
 //                sea.unreachable: the execution failed iff it went on.
-//   residual  any other edge into F (B's last check is an assert): stays
-//           an edge into F; E stays, reported.
+//   residual  any other edge into F (B's last check or blocking op is an
+//           assert or a lowered assume): stays an edge into F; E stays,
+//           reported.
 // Each rewrite is exact per execution: an execution fails a recovered
 // assert iff it enters F in the input, and fails there; so the result
 // fails iff the input does. Blocks no path from the entry reaches any more
@@ -97,11 +100,44 @@ bool isCheck(Operation *op) {
   return isa<AssumeOp, AssertOp, UnreachableOp, HaltOp, LoopOp>(op);
 }
 
-/// A check that can end an execution without a failure: an assume, an
-/// unreachable, a halt. An assert cannot: it fails, or the execution goes
-/// on.
+/// Is `v` a constant (folded from constants by pure ops)?
+bool isConstantValue(Value v) { return foldConstant(v).has_value(); }
+
+/// Can `op` end an execution without a failure, in the IR or in sea-vc's
+/// lowering? In the IR: an assume, an unreachable, a halt (an assert
+/// cannot: it fails, or the execution goes on), and a premise assert
+/// (kPremiseAttr: its failure is not the property's). In the lowering,
+/// the ops a pass turns into a sea.assume (docs/design/RecoverAsserts.md,
+/// "Exactness"): an allocation of non-constant size (sea-place-static,
+/// symbolic-size=assume, the default), a memset / memmove of non-constant
+/// length (sea-expand-memset, mode=assume, without --seam), a sea.box.all
+/// (sea-lower-box-all: an assume over its fresh index), and an op with a
+/// no-wrap flag (sea-wrap-flags, mode=assume; not in sea-vc's lowering,
+/// counted so a later run of it keeps the recovery exact). The seaimp
+/// forms of the allocations and memory operations count when any
+/// integer operand is not a constant. Over-approximating is exact: a block
+/// with a blocking op is only kept out of F.
 bool isBlocking(Operation *op) {
-  return isa<AssumeOp, UnreachableOp, HaltOp, LoopOp>(op);
+  if (isa<AssumeOp, UnreachableOp, HaltOp, LoopOp, BoxAllOp>(op))
+    return true;
+  if (isa<AssertOp>(op) && op->hasAttr(kPremiseAttr))
+    return true;
+  if (isa<AllocaOp, MallocOp>(op))
+    return !isConstantValue(op->getOperand(0));
+  if (auto ms = dyn_cast<MemSetOp>(op))
+    return !isConstantValue(ms.getLen());
+  if (auto mv = dyn_cast<MemMoveOp>(op))
+    return !isConstantValue(mv.getLen());
+  if (isa<AddOp, SubOp, MulOp, ShlOp, AbsOp>(op) &&
+      (op->hasAttr("nsw") || op->hasAttr("nuw")))
+    return true;
+  StringRef name = op->getName().getStringRef();
+  if (name == "seaimp.alloca" || name == "seaimp.malloc" ||
+      name == "seaimp.memset" || name == "seaimp.memmove")
+    return llvm::any_of(op->getOperands(), [](Value v) {
+      return isa<IntegerType>(v.getType()) && !isConstantValue(v);
+    });
+  return false;
 }
 
 bool hasSourcePosition(Location loc) {
@@ -323,10 +359,12 @@ void RecoverAssertsPass::runOnOperation() {
         continue;
       }
     }
-    // the block's end fails: its last check, if an assume
+    // the block's end fails: its last check or blocking op, if an assume
+    // (an op after it the lowering turns into an assume would block an
+    // execution the recovered assert fails)
     Operation *last = nullptr;
     for (Operation &op : *blk)
-      if (isCheck(&op))
+      if (isCheck(&op) || isBlocking(&op))
         last = &op;
     if (auto a = dyn_cast_or_null<AssumeOp>(last)) {
       sites.push_back({Kind::Assume, blk, a, false});
@@ -470,8 +508,10 @@ void RecoverAssertsPass::runOnOperation() {
     blk->erase();
   if (residual)
     diag::warn("recover-asserts.residual",
-               "an edge into the error block with no assume or branch to "
-               "recover a condition from: kept (reaching it fails)",
+               "an edge into the failing region from a block whose last "
+               "check or blocking op is not an assume (an assert, or an op "
+               "the lowering turns into an assume): kept (reaching it "
+               "fails)",
                errLoc);
   program->setAttr(
       "sea.recover_asserts",

@@ -339,6 +339,70 @@ sea.program @entry_fails {
 
 // -----
 
+// An assert in F does not block: the execution fails there or goes on to
+// E. So ^l is in F, the entry's branch is one edge site, no marker.
+// CHECK-LABEL: sea.program @assert_in_f
+// CHECK-SAME: edge = 1 : i64, markers = 0 : i64
+// CHECK-SAME: residual = 0 : i64
+// CHECK-NOT: sea.halt
+// CHECK: }
+sea.program @assert_in_f {
+  %x = sea.nondet "x" [0] : i1
+  %y = sea.nondet "y" [1] : i1
+  %w = sea.nondet "w" [2] : i1
+  sea.cond_br %x, ^l, ^ok
+^ok:
+  sea.assume %w
+  sea.unreachable
+^l:
+  sea.assert %y
+  sea.br ^err
+^err:
+  %f = sea.const 0 : i1
+  sea.assert %f
+  sea.halt
+}
+
+// -----
+
+// Ops sea-vc's lowering turns into assumes block: an allocation of
+// symbolic size (sea-place-static assumes it fits its room) and an op
+// with a no-wrap flag (sea-wrap-flags, mode=assume). A block holding one
+// is not in F; an assume before one is no site (residual).
+// CHECK-LABEL: sea.program @lowered_assumes
+// CHECK-SAME: assume = 0 : i64
+// CHECK-SAME: edge = 0 : i64
+// CHECK-SAME: residual = 2 : i64
+// CHECK: sea.malloc
+// CHECK: sea.add {{.*}} nsw
+// CHECK: sea.halt
+sea.program @lowered_assumes {
+  %n = sea.nondet "n" [0] : i64
+  %x = sea.nondet "x" [1] : i32
+  %c1 = sea.nondet "c1" [2] : i1
+  %c2 = sea.nondet "c2" [3] : i1
+  %w = sea.nondet "w" [4] : i1
+  sea.cond_br %c1, ^m, ^r
+^m:
+  sea.assume %w
+  %A = sea.malloc %n align 8 [5] : i64 -> !sea.ptr<64>
+  sea.br ^err
+^r:
+  sea.cond_br %c2, ^a, ^ok
+^a:
+  %s = sea.add %x, %x nsw : i32
+  sea.br ^err
+^ok:
+  sea.assume %w
+  sea.unreachable
+^err:
+  %f = sea.const 0 : i1
+  sea.assert %f
+  sea.halt
+}
+
+// -----
+
 // No assume or branch to recover from: the block's last check is an
 // assert after its assume (asserting `not a` there would fail executions
 // the assume blocks). The edge stays, so does the error block (reaching

@@ -78,18 +78,22 @@ A sassert that the optimizer proved is an assume of a constant 0
 ## The transformation
 
 Let E be the error block. F is decided on the ops, never assumed for E.
-A blocking check can end an execution without a failure: `sea.assume`
-(of 0), `sea.unreachable`, `sea.halt`. An assert is not blocking: it
-fails, or the execution goes on.
+A blocking op can end an execution without a failure: `sea.assume` (of
+0), `sea.unreachable`, `sea.halt`, a premise assert (`sea.premise`: its
+failure is not the property's), and every op that sea-vc's lowering turns
+into an assume (listed under "Exactness"). An ordinary assert is not
+blocking: it fails, or the execution goes on.
 
 If E holds an assume before its `assert 0`, entering E fails only if the
 assume holds. `sea-sink-assumes` produces this shape, and SeaHorn's
 unified assumes give the same one. In that case E is split right after its
-last blocking check: the head becomes an ordinary block (an assume site
-under the rule below) and only the tail is E.
+last blocking op: the head becomes an ordinary block (an assume site
+under the rule below) and only the tail is E. On that shape every path
+goes through E's head, so the result is one assume site and nothing more
+is recovered.
 
 The failing region F is the least set of blocks that contains E and every
-block with no blocking check whose successors are all in F. On every path
+block with no blocking op whose successors are all in F. On every path
 from a block of F to E's `assert 0`, an execution can only fail an assert
 or go on, so an execution that enters F fails. F is a least fixpoint, so a
 cycle of empty blocks that never reaches E is not in it. An assert inside
@@ -103,8 +107,8 @@ no marker; they are erased.
 | shape | input | output |
 |---|---|---|
 | edge | `cond_br c, ^t, ^f`, exactly one target in F | `assert c'; br <other target>`, where c' = c if ^f is in F and `not c` if ^t is |
-| assume | B ends in a branch into F (a `br`, or a `cond_br` with both targets in F), and B's last check is `assume a`, with no check (not even an assert) after it | `assert (not a)` in place of the assume; B ends in `sea.unreachable` |
-| residual | any other edge into F (B's last check is an assert) | unchanged; E stays (warning `recover-asserts.residual`) |
+| assume | B ends in a branch into F (a `br`, or a `cond_br` with both targets in F), and B's last check or blocking op is `assume a` (no assert and no blocking op after it) | `assert (not a)` in place of the assume; B ends in `sea.unreachable` |
+| residual | any other edge into F (B's last check or blocking op is an assert or an op the lowering turns into an assume) | unchanged; E stays (warning `recover-asserts.residual`) |
 
 `not a` removes an existing `xor 1` (`assume (X xor 1)` becomes
 `assert X`) instead of adding another one. Blocks that the entry no longer
@@ -116,21 +120,48 @@ block is in F, every execution fails: the pass warns
 
 Each rewrite has the same set of failing executions as the input:
 
-- edge: an execution takes the edge into F iff c' is 0 at the branch, and
-  it fails (at an assert in F or at E) iff it takes that edge. The recovered assert fails at the
-  same point under the same condition. Otherwise both versions continue to
+- edge: an execution takes the edge into F iff c' is 0 at the branch,
+  and it fails (at an assert in F or at E) iff it takes that edge. The
+  recovered assert fails at the same point under the same condition. Otherwise both versions continue to
   the same target with the same block arguments.
 - assume: an execution that reaches `assume a` with a = 1 continues into
   F and fails; with a = 0 it is blocked. After the rewrite, `assert (not
   a)` fails iff a = 1, and with a = 0 it reaches `sea.unreachable`, which
   is also blocked. The ops between the assume and the branch contain no
-  check, so they neither block nor fail an execution. An assert after the
-  assume would: with a = 0 the input blocks first, while the rewrite
-  would run it. Such a block is residual.
+  check and no blocking op, so they neither block nor fail an execution.
+  An assert or a blocking op after the assume would: with a = 0 the input
+  blocks first, while the rewrite would run the assert, and with a = 1 the
+  input can block at the op, while the rewrite fails. Such a block is
+  residual.
 
 So the recovered program fails iff the input fails, execution by
-execution. The pass does not rely on a premise, so it adds no `assume.*`
-line.
+execution. This holds for the IR and for sea-vc's lowering of it, because
+the ops that a lowering pass turns into a `sea.assume` count as blocking:
+
+- an allocation (`sea.alloca`, `sea.malloc`) of non-constant size:
+  sea-place-static assumes that it fits its room (`symbolic-size=assume`,
+  the default; `=assert` makes a premise assert, which blocks too);
+- a `sea.memset` or `sea.memmove` of non-constant length:
+  sea-expand-memset assumes a bound (mode `assume`; it runs without
+  `--seam`);
+- a `sea.box.all`: sea-lower-box-all assumes its fresh index is in the
+  box;
+- an op with a no-wrap flag (`nsw`, `nuw`): sea-wrap-flags with
+  `mode=assume`. It is not part of sea-vc's lowering; the op counts so
+  that a later run of the pass keeps the recovery exact;
+- the seaimp forms of the allocations and memory operations, when any
+  integer operand is not a constant.
+
+The other passes of the lowering that create assumes (sea-prune-edges,
+sea-merge-asserts, sea-split-asserts, sea-sink-assumes, the unroll cut
+query) turn existing branches and checks into assumes. They do not turn
+an op of F into one. `sea-check-ptr-index` with `assume-asserts` turns
+asserts into assumes; it is a job of its own, which drops the program's
+asserts. Counting more ops as blocking than necessary is still exact: a
+block that holds one only stays out of F. On vcc the counts do not change
+(F there holds only empty forwarding blocks and E).
+
+The pass does not rely on a premise, so it adds no `assume.*` line.
 
 ### What split-asserts adds
 
@@ -276,7 +307,9 @@ On the exported program, before everything else:
   the query differs (add_size_checked does), while failing on the same
   inputs (checked in both directions on three vcc jobs).
 - **--reach.** Reach targets are check sites. Recovery turns `assume !X`
-  targets into assert targets, and with `--reach-failures` each recovered
+  targets into assert targets. An assert inside F has no reach target
+  after recovery, and no failure target with `--reach-failures`: every run
+  that reaches it fails anyway. With `--reach-failures` each recovered
   assert gets a failure target. The question "can sassert i fail" becomes
   a reach query. The reach-site lists of P and recover(P) differ.
 - **seaimp exports** (`--horn-sea-mlir-mem-ssa=erase`): seaimp ops are not
