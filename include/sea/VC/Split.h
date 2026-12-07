@@ -47,6 +47,7 @@
 
 namespace sea {
 
+struct InputNameQuery;
 class SeaOpSem;
 class OpSemContext;
 
@@ -72,12 +73,14 @@ struct SplitTarget {
 /// of an address type or an integer type wider than i1) with a file
 /// position (the op's own or an inlined call site) in a file whose path
 /// ends with <file>, on <line>. A selector must find exactly one target.
-/// Fails with `error` set.
-mlir::LogicalResult resolveSplitTargets(ProgramOp program,
-                                        llvm::ArrayRef<std::string> selectors,
-                                        SplitTarget::Kind kind,
-                                        std::vector<SplitTarget> &out,
-                                        std::string &error);
+/// Fails with `error` set: an ambiguous selector lists its matches (name,
+/// op, type, position, block, users); a name that finds nothing and that
+/// `input` knows from the input text adds what it named there and the
+/// lowered values (blocks) at its position.
+mlir::LogicalResult
+resolveSplitTargets(ProgramOp program, llvm::ArrayRef<std::string> selectors,
+                    SplitTarget::Kind kind, std::vector<SplitTarget> &out,
+                    std::string &error, const InputNameQuery *input = nullptr);
 
 /// One case of a level: the value the target takes, and the condition
 /// under which the target's term equals it.

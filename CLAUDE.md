@@ -140,6 +140,13 @@ rules in docs/agents/rules.md, "IR handles").
   false` / `select c, true, x` count as and / or here and in sea-range-fold; a fact `x == K` on an integer x
   replaces x's uses by K, never on addresses / pointers;
   docs/design/AssumeFold.md),
+  `sea-normalize-bool` (the i1 normal forms of the sea folders and
+  canonicalization patterns, on the i1-result ops only: `select x, true, false`
+  -> x; icmp of an i1 or its zext / sext with a constant -> 0, 1, x or
+  `icmp ne x, true`; `xor c, true` of a comparison with no other use ->
+  the inverse comparison; in the lowering after the first sccp, before its
+  cse and every fact fold, `sea-vc --lower-disable=normalize-bool`;
+  docs/design/FactFolds.md, K8),
   `sea-prune-edges` (edges on which no execution reaches an assert or a
   halt: constant block arguments that make the target's leading assume 0,
   targets whose paths all block; a cond_br with one -> assume + br, rounds
@@ -189,7 +196,14 @@ rules in docs/agents/rules.md, "IR handles").
   check, `sea.ptr.dereferenceable`, before every access of an abstract
   program, the program's asserts dropped, tier (a) static discharge) and
   `sea-split-asserts` (the counterpart of sea-merge-asserts: one program
-  per assert, the other asserts assumed, pruned to its cone); `sea-vc
+  per assert, the other asserts assumed, pruned to its cone),
+  `sea-recover-asserts` (the inverse of sea-merge-asserts on SeaHorn's
+  export: each edge into the one error block `assert 0; halt` -> an assert
+  of the edge's condition, `assume !X; br` -> `assert X`, conjunctions of
+  -O3 `or.cond` split, `split-conjuncts=false` off; marker asserts
+  cross-checked with `markers=true`, off by default; exact; `sea-vc
+  --recover-asserts`, and `--split-asserts` for one part per assert;
+  docs/design/RecoverAsserts.md); `sea-vc
   --check-inb` runs each part as a sea-vc process of its own
   (`tools/sea-vc/CheckInbJob.h`, docs/design/CheckInb.md),
   `sea-lower-box-all` (`sea.box.all`, a conjunction over a box of 1-2

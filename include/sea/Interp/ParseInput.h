@@ -25,14 +25,43 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "llvm/ADT/StringRef.h"
 
+#include <map>
+#include <string>
+#include <vector>
+
 namespace sea {
+
+/// What a textual name of the input (`%v25`, `%x#1`, `^bb3`) named when it
+/// was parsed. The parser drops these names (the VC's names come from
+/// NameLocs and MLIR's numbering, sea/VC/Names.h), so an error about a
+/// name the lowered program does not have looks them up here.
+struct InputName {
+  /// The sea.program it is in (its symbol name).
+  std::string program;
+  /// `<op> <type>` of a value, `block` of a block.
+  std::string what;
+  /// The value's location; a block's: its first op's.
+  mlir::Location loc;
+};
+
+/// The names to look up while parsing (`names`) and what each named
+/// (`found`, one entry per definition: a name can be defined in several
+/// programs). `parsed` is false when the input had no text names to look
+/// up (bytecode).
+struct InputNameQuery {
+  std::vector<std::string> names;
+  std::multimap<std::string, InputName> found;
+  bool parsed = false;
+};
 
 /// Parses `filename` ("-": stdin) as parseSourceFile<ModuleOp> does, then
 /// gives each name-only or position-less fused location its .mlir
 /// position (see above). Null on
-/// error (reported through the context's diagnostics).
-mlir::OwningOpRef<mlir::ModuleOp> parseInputFile(llvm::StringRef filename,
-                                                 mlir::MLIRContext *context);
+/// error (reported through the context's diagnostics). With `query`, also
+/// records what each of its names named (before any pass).
+mlir::OwningOpRef<mlir::ModuleOp>
+parseInputFile(llvm::StringRef filename, mlir::MLIRContext *context,
+               InputNameQuery *query = nullptr);
 
 } // namespace sea
 

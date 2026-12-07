@@ -33,6 +33,7 @@
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/Unroll.h"
+#include "sea/VC/VCGen.h"
 
 #include "CutCheck.h"
 #include "OptionTokens.h"
@@ -66,6 +67,16 @@
 namespace sea::checkinb {
 
 struct JobOptions {
+  /// the job: the A-INB discharge (--check-inb: bounds checks instead of
+  /// the program's asserts) or the per-assert split of the program's own
+  /// asserts (--split-asserts, docs/design/RecoverAsserts.md: no
+  /// instrumentation, the full lowering, the command line's solver)
+  enum class Kind { CheckInb, SplitAsserts } kind = Kind::CheckInb;
+  bool splitAsserts() const { return kind == Kind::SplitAsserts; }
+  /// the prefix of the job's output lines and error kinds
+  llvm::StringRef prefix() const {
+    return splitAsserts() ? "split-asserts" : "check-inb";
+  }
   /// this sea-vc
   std::string self;
   /// the options every part runs with (the command line's, without the
@@ -79,6 +90,14 @@ struct JobOptions {
   /// stop starting parts after this many seconds (0: no limit); the parts
   /// not run are `skipped` and the verdict is unknown
   unsigned maxSeconds = 0;
+  /// --split-asserts-log: per part, the locations of the asserts it
+  /// assumes (a `split-asserts.assumed:` line)
+  bool logAssumed = false;
+  /// --split-asserts under --seam with premises, on an abstract program:
+  /// write the program before the lowering (abstract.mlir) and give each
+  /// part --abstract-in, which classifies a SeaM replay failure as the one
+  /// query does (vc.seam-inb-spurious)
+  bool writeAbstract = false;
   /// --check-inb-keep: a temporary directory stays (and is printed)
   bool keep = false;
   /// --vcgen-only: write the parts and the manifest, run no part
@@ -298,11 +317,13 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
   // the job's own options, and the lowering's: a part is lowered already
   static const llvm::StringSet<> dropped = {
       "check-inb", "check-inb-dir", "check-inb-keep", "check-inb-static",
-      "check-inb-max-time", "program", "format", "vcgen-only", "config",
-      "lower", "lower-opt", "lower-disable", "range-fold", "expand-memmove",
-      "box-all-expand", "place-in", "place-out", "symbolic-size",
-      "max-symbolic-size", "place-slots", "place-redzone", "ptr-meta-addr",
-      "ptr-meta-root", "widen-memory", "widen-memory-report",
+      "check-inb-max-time", "split-asserts", "split-asserts-dir",
+      "split-asserts-max-time", "split-asserts-log", "recover-asserts",
+      "abstract-in", "recover-asserts-markers", "program", "format",
+      "vcgen-only", "config", "lower", "lower-opt", "lower-disable",
+      "range-fold", "expand-memmove", "box-all-expand", "place-in", "place-out",
+      "symbolic-size", "max-symbolic-size", "place-slots", "place-redzone",
+      "ptr-meta-addr", "ptr-meta-root", "widen-memory", "widen-memory-report",
       "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
       // the unrolling (a part is unrolled already; the loops file is the
       // run's) and the cut check (the job's, after the parts)
@@ -336,7 +357,8 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
         if (shared.contains(name)) {
           bad = "--" + name.str() +
                 " writes one output that every part would share; run it on a "
-                "part (--check-inb-dir, the manifest's argv) instead";
+                "part instead (the job directory: --check-inb-dir / "
+                "--split-asserts-dir, the manifest's argv)";
           return false;
         }
         out.push_back(optionToken(name, hasValue, v));
@@ -600,14 +622,26 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     add(pm.nest<ProgramOp>());
     return pm.run(module);
   };
+  const std::string pfx = o.prefix().str();
+  // the program before the lowering, for the parts' replay (writeAbstract)
+  mlir::OwningOpRef<mlir::ModuleOp> abstractCopy;
+  if (o.writeAbstract)
+    abstractCopy = module.clone();
   // instrument: tracking markers and boxes first, as the lowering does (the
   // loads of a box's body become ordinary loads at the box's place), then
-  // the checks (static discharge included)
-  if (mlir::failed(run([&](mlir::OpPassManager &prog) {
-        prog.addPass(createApplyTrackingPass());
-        prog.addPass(createLowerBoxAllPass(o.boxAllExpand));
-        prog.addPass(createCheckInbPass(o.staticDischarge, o.memhavocNullNoop));
-      })))
+  // the checks (static discharge included). --split-asserts: no checks,
+  // the lowering's prefix
+  if (o.splitAsserts()) {
+    if (mlir::failed(run([&](mlir::OpPassManager &prog) {
+          addVCLowerPrefix(prog, o.lower);
+        })))
+      return 1;
+  } else if (mlir::failed(run([&](mlir::OpPassManager &prog) {
+               prog.addPass(createApplyTrackingPass());
+               prog.addPass(createLowerBoxAllPass(o.boxAllExpand));
+               prog.addPass(
+                   createCheckInbPass(o.staticDischarge, o.memhavocNullNoop));
+             })))
     return 1;
   // --unroll-check-cuts: the cut query of the instrumented program
   if (o.cutQuery && mlir::failed(o.cutQuery(program)))
@@ -616,7 +650,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // consumes it (the pass counters travel on the program as attributes,
   // into the parts too; here they are copied once)
   ProgramFacts facts = readCheckInbFacts(program);
-  {
+  if (!o.splitAsserts()) {
     out::Record rec("check-inb");
     rec.num("checks", facts.checks)
         .num("static", facts.staticN)
@@ -631,12 +665,14 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   }
   // optimize, lower once (placement, fat pointers), optimize again
   if (mlir::failed(run([&](mlir::OpPassManager &prog) {
-        addVCOptimizeChecks(prog, o.lower);
-        // a sea.box.set was checked as one range (sea-check-inb), now
-        // expanded as in the lowering, after sccp folded its count
-        // (docs/design/BoxSet.md)
-        prog.addPass(createExpandBoxSetPass(o.lower.keepBoxSet));
-        prog.addPass(createScalarizeStructsPass());
+        if (!o.splitAsserts()) {
+          addVCOptimizeChecks(prog, o.lower);
+          // a sea.box.set was checked as one range (sea-check-inb), now
+          // expanded as in the lowering, after sccp folded its count
+          // (docs/design/BoxSet.md)
+          prog.addPass(createExpandBoxSetPass(o.lower.keepBoxSet));
+          prog.addPass(createScalarizeStructsPass());
+        }
         addVCLowerMemory(prog, o.lower);
       })))
     return 1;
@@ -644,14 +680,20 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // after placement (the folds after it erase unused ones), every part's
   // objects among them (null aside: size 0)
   facts.largestObject = largestPlacedObject(program);
+  // --split-asserts: the asserts after the memory lowering, the program's
+  // and the premise asserts it made (--symbolic-size=assert); folded= says
+  // how many of them the optimize stage settled
+  const uint64_t assertsAtStart = countOpenAsserts(program);
   readLoweringFacts(program, facts);
   if (mlir::failed(run([&](mlir::OpPassManager &prog) {
         addVCOptimizeChecks(prog, o.lower);
       })))
     return 1;
   const uint64_t beforeSplit = countOpenAsserts(program);
-  const uint64_t folded =
-      facts.left > beforeSplit ? facts.left - beforeSplit : 0;
+  // (read before the split consumes the program)
+  const bool staticallySafe = isStaticallySafe(program);
+  const uint64_t atStart = o.splitAsserts() ? assertsAtStart : facts.left;
+  const uint64_t folded = atStart > beforeSplit ? atStart - beforeSplit : 0;
   // the split consumes the program (Passes.h, "IR handles across passes"):
   // from here on only the parts and the facts above
   llvm::SmallVector<ProgramOp> parts;
@@ -662,6 +704,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   struct PartCheck {
     int64_t id = -1;
     std::string at;
+    /// the asserts the part assumes (sea-split-asserts), with locations
+    int64_t assumed = -1;
+    std::vector<std::string> assumedAt;
   };
   std::vector<PartCheck> partChecks;
   for (ProgramOp part : parts) {
@@ -673,6 +718,14 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     }
     PartCheck pc;
     pc.at = locText(a.getLoc());
+    if (auto d = part->getAttrOfType<mlir::DictionaryAttr>(kSplitAssertAttr)) {
+      if (auto n = d.getAs<mlir::IntegerAttr>("assumed"))
+        pc.assumed = n.getInt();
+      if (auto locs = d.getAs<mlir::ArrayAttr>("assumed_at"))
+        for (mlir::Attribute l : locs)
+          if (auto la = llvm::dyn_cast<mlir::LocationAttr>(l))
+            pc.assumedAt.push_back(locText(mlir::Location(la)));
+    }
     if (auto id = a->getAttrOfType<mlir::IntegerAttr>(kInbCheckAttr))
       pc.id = id.getInt();
     partChecks.push_back(pc);
@@ -696,7 +749,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     trivial.push_back(t);
     trivialN += t;
   }
-  {
+  if (!o.splitAsserts()) {
     out::Record rec("check-inb.solver");
     rec.str("solver", o.solverName)
         .str("reason", o.solverReason)
@@ -710,17 +763,29 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     out.emit(rec);
   }
   {
-    out::Record rec("check-inb.split");
+    out::Record rec(pfx + ".split");
     rec.num("folded", folded)
         .num("parts", parts.size())
         .num("trivial", trivialN)
         .num("to_solve", parts.size() - trivialN);
-    rec.text =
-        llvm::formatv("check-inb.split: folded={0} parts={1} "
-                      "trivial={2} to-solve={3}",
-                      folded, parts.size(), trivialN, parts.size() - trivialN)
-            .str();
+    rec.text = llvm::formatv("{4}.split: folded={0} parts={1} "
+                             "trivial={2} to-solve={3}",
+                             folded, parts.size(), trivialN,
+                             parts.size() - trivialN, pfx)
+                   .str();
     out.emit(rec);
+  }
+  // --split-asserts with no part: the lines the one query prints for a
+  // goal decided before the solver. There, sea-merge-asserts adds `assert
+  // true` while a halt is reachable (cause folded: the folds settled every
+  // assert, or there was none); with no reachable halt no guarantee is left
+  // (cause no-assert, VCGen's goalConstantCause)
+  if (o.splitAsserts() && parts.empty()) {
+    if (staticallySafe)
+      out.lines() << "vc.statically-safe: no reachable sea.halt (every path "
+                     "is blocked; the assertion cannot fail)\n";
+    out.lines() << "vc.goal-constant: true cause="
+                << (staticallySafe ? "no-assert" : "folded") << "\n";
   }
   // --ptr-meta-addr=check: the checks that also check the address of a
   // loaded pointer's metadata, and the program's own queries that do not
@@ -728,8 +793,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // the queries of loaded pointers need ptr-meta-intact (PtrMetaCounts::
   // metaIntactBySyntax); with addr=off only when there are such queries
   const bool rootZero = o.lower.ptrMetaRoot == PtrMetaRoot::Zero;
-  if (o.lower.ptrMetaAddr == PtrMetaAddr::Check ||
-      (rootZero && facts.ptrMeta.unchecked)) {
+  if (!o.splitAsserts() && (o.lower.ptrMetaAddr == PtrMetaAddr::Check ||
+                            (rootZero && facts.ptrMeta.unchecked))) {
     const bool check = o.lower.ptrMetaAddr == PtrMetaAddr::Check;
     out::Record rec("check-inb.ptr-meta");
     rec.str("addr", check ? "check" : "off")
@@ -767,14 +832,15 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   if (tempDir) {
     llvm::SmallString<128> d;
     if (std::error_code ec =
-            llvm::sys::fs::createUniqueDirectory("sea-vc-check-inb", d)) {
-      diag::error("vc.check-inb-dir",
+            llvm::sys::fs::createUniqueDirectory("sea-vc-" + pfx, d)) {
+      diag::error("vc." + pfx + "-dir",
                   "cannot make a temporary directory: " + ec.message());
       return 1;
     }
     dir = d.str().str();
   } else if (std::error_code ec = llvm::sys::fs::create_directories(dir)) {
-    diag::error("vc.check-inb-dir", "cannot make " + dir + ": " + ec.message());
+    diag::error("vc." + pfx + "-dir",
+                "cannot make " + dir + ": " + ec.message());
     return 1;
   }
   {
@@ -791,9 +857,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       (void)llvm::sys::fs::remove_directories(dir);
   });
   if (keepDir) {
-    out::Record rec("check-inb-dir");
+    out::Record rec(pfx + "-dir");
     rec.str("path", dir);
-    rec.text = "check-inb-dir: " + dir;
+    rec.text = pfx + "-dir: " + dir;
     out.emit(rec);
   }
 
@@ -853,7 +919,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   if (mlir::failed(writeFileAtomic(
           dir + "/" + partsCfg,
           [&](llvm::raw_ostream &os) {
-            os << "# sea-vc --check-inb: the options of every part (the "
+            os << "# sea-vc --" << pfx
+               << ": the options of every part (the "
                   "job's command line,\n# expanded and filtered; the "
                   "parts are lowered already)\n";
             auto line = [&](llvm::StringRef a) {
@@ -879,7 +946,17 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
             line("--ptr-mode=" + o.ptrMode);
             return mlir::success();
           },
-          "vc.check-inb-dir", "--check-inb parts.cfg")))
+          "vc." + pfx + "-dir", "--" + pfx + " parts.cfg")))
+    return 1;
+  const std::string abstractFile = "abstract.mlir";
+  if (abstractCopy &&
+      mlir::failed(writeFileAtomic(
+          dir + "/" + abstractFile,
+          [&](llvm::raw_ostream &os) {
+            abstractCopy->print(os, mlir::OpPrintingFlags().enableDebugInfo());
+            return mlir::success();
+          },
+          "vc." + pfx + "-dir", "--" + pfx + " abstract program")))
     return 1;
   std::vector<PartSpec> specs;
   for (auto [i, part] : llvm::enumerate(parts)) {
@@ -906,7 +983,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                 m->print(os, mlir::OpPrintingFlags().enableDebugInfo());
                 return mlir::success();
               },
-              "vc.check-inb-dir", "--check-inb part")))
+              "vc." + pfx + "-dir", "--" + pfx + " part")))
         return 1;
     }
     // argv[0] names the tool, a runner substitutes its binary; paths are
@@ -914,8 +991,15 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     sp.argv = {"sea-vc", sp.mlir, "--config=" + partsCfg};
     sp.argv.push_back("--format=jsonl");
     // the last occurrence wins: a --config file or response file that
-    // names --check-inb does not run the job again inside the part
-    sp.argv.push_back("--check-inb=false");
+    // names the job does not run it again inside the part (nor the
+    // recovery, which the part's program has had)
+    if (o.splitAsserts()) {
+      sp.argv.push_back("--split-asserts=false");
+      sp.argv.push_back("--recover-asserts=false");
+      if (abstractCopy)
+        sp.argv.push_back("--abstract-in=" + abstractFile);
+    } else
+      sp.argv.push_back("--check-inb=false");
     specs.push_back(std::move(sp));
   }
   {
@@ -924,13 +1008,24 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       llvm::json::Array argv;
       for (const std::string &s : sp.argv)
         argv.push_back(s);
-      partsJ.push_back(llvm::json::Object{{"index", int64_t(sp.index)},
-                                          {"check_id", sp.checkId},
-                                          {"at", sp.at},
-                                          {"mlir", sp.mlir},
-                                          {"argv", std::move(argv)},
-                                          {"stdout", sp.stdoutFile},
-                                          {"stderr", sp.stderrFile}});
+      llvm::json::Object pj{{"index", int64_t(sp.index)},
+                            {"at", sp.at},
+                            {"mlir", sp.mlir},
+                            {"argv", std::move(argv)},
+                            {"stdout", sp.stdoutFile},
+                            {"stderr", sp.stderrFile}};
+      // --split-asserts: the asserts the part assumes, no check id
+      if (o.splitAsserts()) {
+        const PartCheck &pc = partChecks[sp.index];
+        llvm::json::Array locs;
+        for (const std::string &l : pc.assumedAt)
+          locs.push_back(l);
+        pj["assumed"] = pc.assumed;
+        pj["assumed_at"] = std::move(locs);
+      } else {
+        pj["check_id"] = sp.checkId;
+      }
+      partsJ.push_back(std::move(pj));
     }
     llvm::json::Array jobArgs;
     for (const std::string &s : o.jobArgs)
@@ -940,7 +1035,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (o.source != "-")
       (void)llvm::sys::fs::make_absolute(sourcePath);
     llvm::json::Object manifest{
-        {"format", "sea-vc-check-inb"},
+        {"format", "sea-vc-" + pfx},
         {"version", int64_t(kManifestVersion)},
         {"sea_vc_version", versionString()},
         // a hint: the binary that wrote the job (argv[0] is `sea-vc`)
@@ -955,32 +1050,41 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                                            : llvm::json::Value(hash)}}},
         {"program", name},
         {"args", std::move(jobArgs)},
-        {"counters", llvm::json::Object{{"checks", int64_t(facts.checks)},
-                                        {"static", int64_t(facts.staticN)},
-                                        {"left", int64_t(facts.left)},
-                                        {"zero_length", int64_t(facts.zero)},
-                                        {"folded", int64_t(folded)},
-                                        {"parts", int64_t(parts.size())},
-                                        {"trivial", int64_t(trivialN)}}},
-        {"parts", std::move(partsJ)},
-        // the job-level inputs of check-inb.discharges (docs/design/
-        // CheckInb.md, "Rebuilding the discharges line")
-        {"discharge",
-         llvm::json::Object{
-             {"pointer_width", int64_t(facts.ptrWidth)},
-             {"largest_object",
-              llvm::toString(facts.largestObject, 10, /*Signed=*/false)},
-             {"nowrap_implied", nowrapImplied},
-             {"null_noop", int64_t(facts.nullNoop)},
-             // 0 since pair keys removed A-SHADOW-ROOM (fields are only
-             // ever added; docs/design/CheckInb.md)
-             {"shadow_room", int64_t(0)},
-             {"under", [&] {
-                llvm::json::Array a;
-                for (const std::string &u : jobUnder)
-                  a.push_back(u);
-                return a;
-              }()}}}};
+        {"counters",
+         o.splitAsserts()
+             ? llvm::json::Object{{"asserts", int64_t(assertsAtStart)},
+                                  {"folded", int64_t(folded)},
+                                  {"parts", int64_t(parts.size())},
+                                  {"trivial", int64_t(trivialN)}}
+             : llvm::json::Object{{"checks", int64_t(facts.checks)},
+                                  {"static", int64_t(facts.staticN)},
+                                  {"left", int64_t(facts.left)},
+                                  {"zero_length", int64_t(facts.zero)},
+                                  {"folded", int64_t(folded)},
+                                  {"parts", int64_t(parts.size())},
+                                  {"trivial", int64_t(trivialN)}}},
+        {"parts", std::move(partsJ)}};
+    if (abstractCopy)
+      manifest["abstract"] = abstractFile;
+    // the job-level inputs of check-inb.discharges (docs/design/
+    // CheckInb.md, "Rebuilding the discharges line"); --split-asserts
+    // discharges nothing
+    if (!o.splitAsserts())
+      manifest["discharge"] = llvm::json::Object{
+          {"pointer_width", int64_t(facts.ptrWidth)},
+          {"largest_object",
+           llvm::toString(facts.largestObject, 10, /*Signed=*/false)},
+          {"nowrap_implied", nowrapImplied},
+          {"null_noop", int64_t(facts.nullNoop)},
+          // 0 since pair keys removed A-SHADOW-ROOM (fields are only
+          // ever added; docs/design/CheckInb.md)
+          {"shadow_room", int64_t(0)},
+          {"under", [&] {
+             llvm::json::Array a;
+             for (const std::string &u : jobUnder)
+               a.push_back(u);
+             return a;
+           }()}};
     if (mlir::failed(writeFileAtomic(
             dir + "/manifest.json",
             [&](llvm::raw_ostream &os) {
@@ -989,14 +1093,14 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                  << "\n";
               return mlir::success();
             },
-            "vc.check-inb-dir", "--check-inb manifest")))
+            "vc." + pfx + "-dir", "--" + pfx + " manifest")))
       return 1;
   }
   if (o.prepareOnly) {
-    out::Record pr("check-inb.manifest");
+    out::Record pr(pfx + ".manifest");
     pr.str("path", dir + "/manifest.json").num("parts", specs.size());
-    pr.text = llvm::formatv("check-inb.manifest: {0}/manifest.json parts={1}",
-                            dir, specs.size())
+    pr.text = llvm::formatv("{2}.manifest: {0}/manifest.json parts={1}", dir,
+                            specs.size(), pfx)
                   .str();
     out.emit(pr);
     emitJobResult(o, out, "none", 0);
@@ -1031,7 +1135,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     llvm::SmallString<256> cwd;
     (void)llvm::sys::fs::current_path(cwd);
     if (std::error_code ec = llvm::sys::fs::set_current_path(dir)) {
-      diag::error("vc.check-inb-dir",
+      diag::error("vc." + pfx + "-dir",
                   "cannot enter " + dir + ": " + ec.message());
       return 1;
     }
@@ -1040,7 +1144,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     (void)llvm::sys::fs::set_current_path(cwd);
     r.seconds = secondsSince(tp);
     if (r.status < 0) {
-      diag::error("vc.check-inb-part",
+      diag::error("vc." + pfx + "-part",
                   "part " + llvm::Twine(i) + " did not run: " + err);
       r.status = 1;
     }
@@ -1058,18 +1162,31 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       // settles the answer); its status says why
       r.result = r.status == 4 ? "inconclusive" : "error";
     worst = worseStatus(worst, r.status);
-    out::Record rec("check-inb.part");
-    rec.num("part", i)
-        .snum("id", r.checkId)
-        .str("at", r.at)
-        .str("result", r.result)
+    out::Record rec(pfx + ".part");
+    rec.num("part", i);
+    // --split-asserts: a part is named by its assert's location (there is
+    // no check id)
+    if (!o.splitAsserts())
+      rec.snum("id", r.checkId);
+    rec.str("at", r.at);
+    // --split-asserts: how many asserts the part assumes (a lemma chain:
+    // the part checks its assert under these)
+    if (o.splitAsserts())
+      rec.snum("assumed", partChecks[i].assumed);
+    rec.str("result", r.result)
         .snum("status", r.status)
         .str("time", llvm::formatv("{0:f3}", r.seconds).str());
     std::string text =
-        llvm::formatv("check-inb.part: {0} id={1} at={2} "
-                      "result={3} status={4} time={5:f3}",
-                      i, r.checkId, r.at, r.result, r.status, r.seconds)
-            .str();
+        o.splitAsserts()
+            ? llvm::formatv("split-asserts.part: {0} at={1} assumed={2} "
+                            "result={3} status={4} time={5:f3}",
+                            i, r.at, partChecks[i].assumed, r.result, r.status,
+                            r.seconds)
+                  .str()
+            : llvm::formatv("check-inb.part: {0} id={1} at={2} "
+                            "result={3} status={4} time={5:f3}",
+                            i, r.checkId, r.at, r.result, r.status, r.seconds)
+                  .str();
     if (r.solveSeconds >= 0) {
       rec.str("solve_time", llvm::formatv("{0:f3}", r.solveSeconds).str());
       text += llvm::formatv(" solve-time={0:f3}", r.solveSeconds).str();
@@ -1088,6 +1205,15 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     }
     rec.text = text;
     out.emit(rec);
+    // --split-asserts-log: the asserts the part assumed, by location
+    if (o.splitAsserts() && o.logAssumed) {
+      const std::vector<std::string> &locs = partChecks[i].assumedAt;
+      out::Record ar("split-asserts.assumed");
+      ar.num("part", i).set("at", out::jstrs(locs));
+      ar.text = "split-asserts.assumed: " + std::to_string(i) +
+                (locs.empty() ? " none" : " " + llvm::join(locs, " "));
+      out.emit(ar);
+    }
     // the part's premise.failed line, as the job's own (with its part)
     if (premiseFailed) {
       out::Record pr("premise");
@@ -1098,11 +1224,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       out.emit(pr);
     }
     if (failed) {
-      out::Record er("check-inb.part-error");
+      out::Record er(pfx + ".part-error");
       er.num("part", i).str("message", r.firstError);
       er.text =
-          llvm::formatv("check-inb.part-error: {0} {1}", i,
-                        r.firstError.empty() ? "(no error line)" : r.firstError)
+          llvm::formatv("{2}.part-error: {0} {1}", i,
+                        r.firstError.empty() ? "(no error line)" : r.firstError,
+                        pfx)
               .str();
       out.emit(er);
     }
@@ -1139,7 +1266,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
           ? times[times.size() / 2]
           : (times[times.size() / 2 - 1] + times[times.size() / 2]) / 2;
   {
-    out::Record rec("check-inb.parts");
+    out::Record rec(pfx + ".parts");
     rec.num("total", specs.size())
         .num("unsat", unsat)
         .num("sat", sat)
@@ -1152,12 +1279,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         .str("solve_time", llvm::formatv("{0:f3}", solveSum).str())
         .str("time", llvm::formatv("{0:f3}", secondsSince(t0)).str());
     rec.text =
-        llvm::formatv("check-inb.parts: total={0} unsat={1} sat={2} "
+        llvm::formatv("{11}.parts: total={0} unsat={1} sat={2} "
                       "unknown={3} other={4} skipped={5} premise={6} "
                       "median-time={7:f3} max-time={8:f3} solve-time={9:f3} "
                       "time={10:f3}",
                       specs.size(), unsat, sat, unknown, other, skipped,
-                      premise, median, maxT, solveSum, secondsSince(t0))
+                      premise, median, maxT, solveSum, secondsSince(t0), pfx)
             .str();
     out.emit(rec);
   }
@@ -1177,8 +1304,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     for (const PartRun &r : runs)
       for (const std::string &k : r.diagKinds)
         ++kinds[k];
-    out::Record rec("check-inb.part-diags");
-    std::string text = "check-inb.part-diags:";
+    out::Record rec(pfx + ".part-diags");
+    std::string text = pfx + ".part-diags:";
     if (kinds.empty())
       text += " none";
     for (const auto &[k, n] : kinds) {
@@ -1204,7 +1331,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // so A-INB implies it only for objects of fewer than 2^(w-1) units:
     // the largest placed object decides.
     std::string what = "none";
-    if (verdict == "unsat") {
+    if (verdict == "unsat" && !o.splitAsserts()) {
       what = "a-inb a-sep a-null";
       std::string whyNot;
       if (!nowrapImplied)
@@ -1230,7 +1357,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // listed. Not in under= for a part, nor for the cut query, whose
     // accesses up to the cut are all checks it assumes (Unroll.md,
     // "Composition with a job")
+    // --split-asserts discharges nothing
     auto discharged = [&](const std::string &a) {
+      if (o.splitAsserts())
+        return false;
       return a == "a-sep" || a == "a-null" ||
              (a == "a-nowrap" &&
               llvm::StringRef(what).find("a-nowrap") != llvm::StringRef::npos);
@@ -1263,10 +1393,18 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                           ? std::string()
                           : " at=" + unrollAtText(unrollBound->at))
                   << "\n";
-    out::Record rec("check-inb.discharges");
-    rec.str("premises", what).str("under", underText);
-    rec.text = "check-inb.discharges: " + what + " under=" + underText;
-    out.emit(rec);
+    if (o.splitAsserts()) {
+      // what the parts' answers rest on, as one list
+      out::Record rec("split-asserts.under");
+      rec.str("under", underText);
+      rec.text = "split-asserts.under: " + underText;
+      out.emit(rec);
+    } else {
+      out::Record rec("check-inb.discharges");
+      rec.str("premises", what).str("under", underText);
+      rec.text = "check-inb.discharges: " + what + " under=" + underText;
+      out.emit(rec);
+    }
   }
   // the status, then the run's one `result:`: a verdict only with status 0
   const int status = cutRc >= 0 ? cutRc : partsStatus;

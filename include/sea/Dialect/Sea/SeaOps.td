@@ -390,7 +390,11 @@ def Sea_URemOp : Sea_BinOp<"urem", "bvurem">;
 def Sea_SRemOp : Sea_BinOp<"srem", "bvsrem">;
 def Sea_AndOp  : Sea_BinOp<"and",  "bvand">;
 def Sea_OrOp   : Sea_BinOp<"or",   "bvor">;
-def Sea_XorOp  : Sea_BinOp<"xor",  "bvxor">;
+def Sea_XorOp  : Sea_BinOp<"xor",  "bvxor"> {
+  // the negation of a comparison with one use is the inverse comparison
+  // (SeaOps.cpp, docs/design/FactFolds.md K8)
+  let hasCanonicalizer = 1;
+}
 def Sea_ShlOp  : Sea_WrapBinOp<"shl",  "bvshl">;
 def Sea_LShrOp : Sea_BinOp<"lshr", "bvlshr">;
 def Sea_AShrOp : Sea_BinOp<"ashr", "bvashr">;
@@ -418,7 +422,11 @@ def Sea_ICmpOp : Sea_Op<"icmp", [Pure, SameTypeOperands,
   let results = (outs I1:$result);
   let assemblyFormat =
       "$predicate `,` $lhs `,` $rhs attr-dict `:` type($lhs)";
+  // constants, identities, and a comparison of an i1 (or its zext / sext)
+  // with a constant: 0, 1, the i1, or its negation `icmp ne x, true`
+  // (SeaOps.cpp, docs/design/FactFolds.md K8)
   let hasFolder = 1;
+  let hasCanonicalizer = 1;
 }
 
 def Sea_SelectOp : Sea_Op<"select", [Pure,
@@ -431,7 +439,8 @@ def Sea_SelectOp : Sea_Op<"select", [Pure,
   let assemblyFormat = [{
     $condition `,` $trueValue `,` $falseValue attr-dict `:` type($result)
   }];
-  // Folds a constant condition (any type) or equal arms.
+  // Folds a constant condition (any type), equal arms, and an i1 select
+  // of two constant arms that is its condition (`select c, true, false`).
   let hasFolder = 1;
 }
 

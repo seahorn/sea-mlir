@@ -304,8 +304,9 @@ static cl::opt<unsigned>
 
 static cl::list<std::string>
     lowerDisable("lower-disable",
-                 cl::desc("With --lower: leave out passes "
-                          "(sccp,cse,canonicalize,assume-fold,prune-edges)"),
+                 cl::desc("With --lower: leave out passes (sccp,cse,"
+                          "canonicalize,assume-fold,prune-edges,"
+                          "normalize-bool)"),
                  cl::value_desc("pass,..."), cl::CommaSeparated,
                  cl::cat(catLower), cl::Hidden);
 
@@ -543,6 +544,42 @@ static cl::opt<unsigned> checkInbMaxTime(
     cl::desc(
         "With --check-inb: start no part after this many s; 0 (default): none"),
     cl::value_desc("s"), cl::init(0), cl::cat(catChecks), cl::Hidden);
+
+static cl::opt<bool> recoverAsserts(
+    "recover-asserts",
+    cl::desc("With --lower: one assert per sassert site of SeaHorn's error "
+             "block; default off"),
+    cl::init(false), cl::cat(catChecks));
+static cl::opt<bool> recoverAssertsMarkers(
+    "recover-asserts-markers",
+    cl::desc("With --recover-asserts: other asserts are markers (mode B); "
+             "default off"),
+    cl::init(false), cl::cat(catChecks), cl::Hidden);
+static cl::opt<bool> splitAssertsOpt(
+    "split-asserts",
+    cl::desc("With --lower: one part per assert, earlier asserts assumed; "
+             "default off"),
+    cl::init(false), cl::cat(catChecks));
+static cl::opt<std::string> splitAssertsDir(
+    "split-asserts-dir",
+    cl::desc("With --split-asserts: keep parts and outputs in this "
+             "directory; default none"),
+    cl::value_desc("dir"), cl::init(""), cl::cat(catChecks), cl::Hidden);
+static cl::opt<unsigned> splitAssertsMaxTime(
+    "split-asserts-max-time",
+    cl::desc("With --split-asserts: start no part after this many s; 0 "
+             "(default): none"),
+    cl::value_desc("s"), cl::init(0), cl::cat(catChecks), cl::Hidden);
+static cl::opt<std::string> abstractIn(
+    "abstract-in",
+    cl::desc("A --split-asserts part: the abstract program its SeaM replay "
+             "failure is classified on; set by the job"),
+    cl::value_desc("file"), cl::init(""), cl::cat(catChecks), cl::Hidden);
+static cl::opt<bool> splitAssertsLog(
+    "split-asserts-log",
+    cl::desc("With --split-asserts: print the assumed asserts per part; "
+             "default off"),
+    cl::init(false), cl::cat(catChecks));
 
 static cl::opt<bool> checkPtrIndex(
     "check-ptr-index",
@@ -2801,6 +2838,7 @@ int main(int argc, char **argv) {
                        .Case("canonicalize", sea::LowerDisableCanonicalize)
                        .Case("assume-fold", sea::LowerDisableAssumeFold)
                        .Case("prune-edges", sea::LowerDisablePruneEdges)
+                       .Case("normalize-bool", sea::LowerDisableNormalizeBool)
                        .Default(0);
     if (p == "sea-drop-fresh-memhavoc")
       return fail("--lower-disable: sea-drop-fresh-memhavoc is a semantics "
@@ -2810,7 +2848,7 @@ int main(int argc, char **argv) {
     if (!bit)
       return fail("--lower-disable: '" + p +
                   "' is not one of sccp, cse, canonicalize, assume-fold, "
-                  "prune-edges");
+                  "prune-edges, normalize-bool");
     lowerDisableMask |= bit;
   }
   if (!lowerDisable.empty() && !lower)
@@ -2989,7 +3027,16 @@ int main(int argc, char **argv) {
     });
   context.getOrLoadDialect<sea::SeaDialect>();
   context.getOrLoadDialect<sea::imp::SeaImpDialect>();
-  OwningOpRef<ModuleOp> module = sea::parseInputFile(inputFilename, &context);
+  // the input's text names of the split selectors that name a value or a
+  // block: an error for one the lowered program does not have says what it
+  // named in the input (resolveSplitTargets)
+  sea::InputNameQuery splitInputNames;
+  for (const auto *sels : {&splitBool, &splitLeaves})
+    for (const std::string &sel : *sels)
+      if (!StringRef(sel).starts_with("@"))
+        splitInputNames.names.push_back(sel);
+  OwningOpRef<ModuleOp> module =
+      sea::parseInputFile(inputFilename, &context, &splitInputNames);
   if (!module)
     return 1;
   // --unroll: loop-closed form, then the unrolling, on each program in
@@ -3081,6 +3128,57 @@ int main(int argc, char **argv) {
       if (failed(sea::parseUnrollAt(t, "--unroll-at", cliBounds)))
         return 1;
   }
+  // --recover-asserts: SeaHorn's error block -> one assert per edge into
+  // it, on the program as exported, before every other pass
+  // (docs/design/RecoverAsserts.md, "Where it runs")
+  if (recoverAssertsMarkers && !recoverAsserts) {
+    sea::diag::error("vc.recover-asserts-config",
+                     "--recover-asserts-markers needs --recover-asserts");
+    return 1;
+  }
+  if (recoverAsserts) {
+    if (!lower)
+      return fail("--recover-asserts needs --lower (the recovered program "
+                  "has one assert per site, not the BMC form)");
+    if (checkInb || checkAlign || checkPtrIndex) {
+      sea::diag::error("vc.recover-asserts-job",
+                       "--recover-asserts is not with --check-inb, "
+                       "--check-align or --check-ptr-index: the job drops "
+                       "the program's asserts");
+      return 1;
+    }
+    // several programs recovered: each line names its program
+    unsigned recovered = 0;
+    for (auto p : module->getOps<sea::ProgramOp>())
+      recovered += programName.empty() || p.getSymName() == programName;
+    for (auto p : module->getOps<sea::ProgramOp>()) {
+      if (!programName.empty() && p.getSymName() != programName)
+        continue;
+      PassManager pm(&context, sea::ProgramOp::getOperationName());
+      pm.addPass(sea::createRecoverAssertsPass(recoverAssertsMarkers));
+      if (failed(configurePM(pm)))
+        return 1;
+      if (failed(pm.run(p)))
+        return 1;
+      auto d = p->getAttrOfType<DictionaryAttr>("sea.recover_asserts");
+      if (!d)
+        continue;
+      auto get = [&](StringRef k) -> int64_t {
+        auto a = d.getAs<IntegerAttr>(k);
+        return a ? a.getInt() : 0;
+      };
+      gOut->lines() << "vc.recover-asserts: edge=" << get("edge")
+                    << " assume=" << get("assume")
+                    << " residual=" << get("residual")
+                    << " conjuncts=" << get("conjuncts")
+                    << " trivial=" << get("trivial")
+                    << " markers=" << get("markers")
+                    << " matched=" << get("matched");
+      if (recovered > 1)
+        gOut->lines() << " program=" << p.getSymName();
+      gOut->lines() << "\n";
+    }
+  }
   // --summarize-loops: summarized loops first, before the loops file and
   // the unrolling see them (docs/design/PureLoops.md); refused ones stay
   if (summarizeLoopsOpt) {
@@ -3089,9 +3187,11 @@ int main(int argc, char **argv) {
                   "is lowered like any other)");
     // jobs whose sat or part answers mean something else, or that rerun
     // the original: not yet with summaries
-    if (replayOriginalOpt || checkInb || reachKind != sea::ReachKind::Off)
+    if (replayOriginalOpt || checkInb || splitAssertsOpt ||
+        reachKind != sea::ReachKind::Off)
       return fail("--summarize-loops is not supported with "
-                  "--replay-original, --check-inb or --reach (a "
+                  "--replay-original, --check-inb, --split-asserts or "
+                  "--reach (a "
                   "counterexample of the summarized program reads fresh "
                   "values the original does not have)");
     // an unsat under --seam rests on A-INB, discharged by --check-inb,
@@ -3661,13 +3761,61 @@ int main(int argc, char **argv) {
   // overflow predicate (a query with one would be arena-unsupported).
   bool nativeMulOverflow =
       backend != Backend::Yices && backend != Backend::Arena;
-  // --check-inb: instrument, split, and run each part as a job of its own
-  if (checkInb) {
+  // --check-inb: instrument, split, and run each part as a job of its own;
+  // --split-asserts: split the program's own asserts, the same way
+  if (splitAssertsOpt) {
     if (!program)
       return fail(programName.empty()
                       ? "no sea.program in input"
                       : "no program named '" + programName + "'");
-    if (!lower || !seam || ackermannize != AckMode::Off) {
+    if (!lower) {
+      sea::diag::error("vc.split-asserts-config",
+                       "--split-asserts needs --lower (each part is "
+                       "lowered, then checked as its own query)");
+      return 1;
+    }
+    std::string with;
+    if (checkInb)
+      with = "--check-inb";
+    else if (checkAlign)
+      with = "--check-align";
+    else if (checkPtrIndex)
+      with = "--check-ptr-index";
+    else if (reachKind != sea::ReachKind::Off)
+      with = "--reach";
+    else if (rangeFoldOpt == sea::RangeFoldMode::Check)
+      with = "--range-fold=check";
+    else if (ptrCompanion == CompanionMode::Check)
+      with = "--ptr-companion=check";
+    else if (unrollCheckCuts)
+      with = "--unroll-check-cuts";
+    else if (replayOriginalOpt)
+      with = "--replay-original";
+    // the check-inb job's own options, which the split does not read
+    else if (checkInbDir.getNumOccurrences())
+      with = "--check-inb-dir";
+    else if (checkInbKeep.getNumOccurrences())
+      with = "--check-inb-keep";
+    else if (checkInbStatic.getNumOccurrences())
+      with = "--check-inb-static";
+    else if (checkInbMaxTime.getNumOccurrences())
+      with = "--check-inb-max-time";
+    if (!with.empty()) {
+      sea::diag::error("vc.split-asserts-job",
+                       "--split-asserts is not with " + with +
+                           ": a job of its own, whose property is not the "
+                           "program's asserts, a check the parts do not "
+                           "compose, or an option of the --check-inb job "
+                           "(docs/design/RecoverAsserts.md)");
+      return 1;
+    }
+  }
+  if (checkInb || splitAssertsOpt) {
+    if (!program)
+      return fail(programName.empty()
+                      ? "no sea.program in input"
+                      : "no program named '" + programName + "'");
+    if (checkInb && (!lower || !seam || ackermannize != AckMode::Off)) {
       sea::diag::error("vc.check-inb-config",
                        "--check-inb runs with --lower --seam "
                        "--ackermannize=off (the premises of each check's "
@@ -3678,16 +3826,17 @@ int main(int argc, char **argv) {
     // --ptr-companion=check replaces the property of the query (every
     // split pointer load's guard, not the program's assertions): in a
     // part it would drop the part's bounds check
-    if (checkAlign || checkPtrIndex || reachKind != sea::ReachKind::Off ||
-        rangeFoldOpt == sea::RangeFoldMode::Check ||
-        ptrCompanion == CompanionMode::Check) {
+    if (checkInb &&
+        (checkAlign || checkPtrIndex || reachKind != sea::ReachKind::Off ||
+         rangeFoldOpt == sea::RangeFoldMode::Check ||
+         ptrCompanion == CompanionMode::Check)) {
       sea::diag::error("vc.check-jobs",
                        "--check-inb is a job of its own: not with "
                        "--check-align, --check-ptr-index, --reach, "
                        "--range-fold=check or --ptr-companion=check");
       return 1;
     }
-    if (!sea::isAbstract(program)) {
+    if (checkInb && !sea::isAbstract(program)) {
       sea::diag::error("vc.check-inb-config",
                        "--check-inb needs an abstract program (pointers "
                        "with their objects)",
@@ -3695,12 +3844,22 @@ int main(int argc, char **argv) {
       return 1;
     }
     sea::checkinb::JobOptions jo;
+    if (splitAssertsOpt)
+      jo.kind = sea::checkinb::JobOptions::Kind::SplitAsserts;
+    const std::string jobName = jo.prefix().str();
     jo.self = llvm::sys::fs::getMainExecutable(
         argv[0], reinterpret_cast<void *>(&printSolverVersions));
-    jo.dir = checkInbDir;
+    jo.dir = splitAssertsOpt ? std::string(splitAssertsDir)
+                             : std::string(checkInbDir);
     jo.staticDischarge = checkInbStatic;
     jo.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
-    jo.maxSeconds = checkInbMaxTime;
+    jo.maxSeconds = splitAssertsOpt ? splitAssertsMaxTime : checkInbMaxTime;
+    jo.logAssumed = splitAssertsLog;
+    // --seam: a part's sat whose replay fails is classified on the abstract
+    // program, as the one query's (vc.seam-inb-spurious): the job writes it
+    // into its directory
+    jo.writeAbstract =
+        splitAssertsOpt && seam && seamPremises && sea::isAbstract(program);
     jo.boxAllExpand = boxAllExpandOpt;
     // the part's options and solver, before the lowering below: the
     // lowering follows the parts' solver (mul overflow). The EXPANDED command
@@ -3719,7 +3878,7 @@ int main(int argc, char **argv) {
       if (!sea::checkinb::partArguments(
               ArrayRef<const char *>(expanded).drop_front(), jo.partArgs,
               bad)) {
-        sea::diag::error("check-inb.unsupported", "--check-inb: " + bad);
+        sea::diag::error(jobName + ".unsupported", "--" + jobName + ": " + bad);
         return 1;
       }
 #ifdef WITH_YICES2
@@ -3729,7 +3888,10 @@ int main(int argc, char **argv) {
 #endif
       std::vector<std::string> ignored;
       std::string defaultsError;
-      if (!sea::checkinb::partDefaults(jo.partArgs, haveYices, jo.solverName,
+      // --split-asserts: the parts run with the command line's solver and
+      // options, as the one query would
+      if (checkInb &&
+          !sea::checkinb::partDefaults(jo.partArgs, haveYices, jo.solverName,
                                        jo.solverReason, jo.roArraysNote,
                                        ignored, defaultsError)) {
         sea::diag::error("check-inb.z3-logic", "--check-inb: " + defaultsError);
@@ -3743,10 +3905,11 @@ int main(int argc, char **argv) {
     }
     // the lowering's options, as the --lower below would take them; the
     // job runs its stages (docs/design/CheckInb.md)
-    jo.lower.abstract = true;
+    jo.lower.abstract = checkInb || sea::isAbstract(program);
     // the parts' solver, not the job's: Yices gets the mul overflow
-    // expansion
-    jo.lower.nativeMulOverflow = jo.solverName != "yices";
+    // expansion (--split-asserts: the command line's)
+    jo.lower.nativeMulOverflow =
+        checkInb ? jo.solverName != "yices" : nativeMulOverflow;
     jo.lower.fold = true;
     jo.lower.widenMemory = widenMemory;
     jo.lower.expandMemSet = !seam && !lambdaMem;
@@ -3784,7 +3947,7 @@ int main(int argc, char **argv) {
               ? "address"
               : "opaque";
     }
-    jo.keep = checkInbKeep;
+    jo.keep = checkInb && checkInbKeep;
     // --vcgen-only: the parts and the manifest, no part run
     jo.prepareOnly = vcgenOnly;
     jo.source = inputFilename;
@@ -3797,7 +3960,7 @@ int main(int argc, char **argv) {
     // query of the instrumented program replaces the one made after
     // sea-unroll; the instrumentation keeps the cuts, so the list is the
     // same (checked)
-    if (unrollCheckCuts) {
+    if (unrollCheckCuts && checkInb) {
       jo.cutQuery = [&](sea::ProgramOp p) -> LogicalResult {
         OwningOpRef<ModuleOp> q = ModuleOp::create(p.getLoc());
         q->push_back(p->clone());
@@ -3851,8 +4014,49 @@ int main(int argc, char **argv) {
       p->setAttr(sea::kReachFailuresAttr, UnitAttr::get(&context));
   }
   OwningOpRef<ModuleOp> abstractModule;
+  // the program a SeaM replay failure is classified on: here the input's,
+  // in a --split-asserts part the job's (--abstract-in; one program)
+  sea::ProgramOp abstractProgram;
   if (seam && seamPremises && abstract && lower)
     abstractModule = module->clone();
+  if (!abstractIn.empty()) {
+    auto refuseAbstractIn = [&](const Twine &why) {
+      sea::diag::error("vc.abstract-in", "--abstract-in: " + why);
+      return 1;
+    };
+    if (lower)
+      return refuseAbstractIn("for a --split-asserts part, a lowered "
+                              "program (not with --lower)");
+    // the classification it serves is --seam's with its premises
+    if (!seam || !seamPremises)
+      return refuseAbstractIn("only with --seam and its premises on (the "
+                              "replay failure it classifies is theirs)");
+    if (!llvm::sys::fs::exists(abstractIn))
+      return refuseAbstractIn("no such file: " + abstractIn);
+    abstractModule = sea::parseInputFile(abstractIn, &context);
+    if (!abstractModule)
+      return refuseAbstractIn("cannot parse " + abstractIn);
+    auto ps = abstractModule->getOps<sea::ProgramOp>();
+    if (std::distance(ps.begin(), ps.end()) != 1)
+      return refuseAbstractIn(abstractIn +
+                              " must hold exactly one sea.program");
+    abstractProgram = *ps.begin();
+    // the part of program @p is @p.assert<i> (sea-split-asserts)
+    StringRef partName = program.getSymName();
+    StringRef base = partName.rsplit(".assert").first;
+    StringRef index = partName.rsplit(".assert").second;
+    if (base == partName || index.empty() ||
+        !llvm::all_of(index, llvm::isDigit) ||
+        base != abstractProgram.getSymName())
+      return refuseAbstractIn("the program of " + abstractIn + ", @" +
+                              abstractProgram.getSymName() +
+                              ", is not the one part @" + partName +
+                              " was split from (@<name>.assert<i>)");
+  } else if (abstractModule) {
+    for (auto p : abstractModule->getOps<sea::ProgramOp>())
+      if (p.getSymName() == program.getSymName())
+        abstractProgram = p;
+  }
   // The pointer mode (PtrSort S0), classified on
   // the input program, before the lowering: sea-split-wide-access makes
   // addr.from_int of its own for reassembled pointer loads (to become
@@ -4315,12 +4519,12 @@ int main(int argc, char **argv) {
   std::vector<sea::SplitTarget> splitTargets;
   if (splitOn) {
     std::string error;
-    if (failed(sea::resolveSplitTargets(program, splitBool,
-                                        sea::SplitTarget::Kind::Bool,
-                                        splitTargets, error)) ||
-        failed(sea::resolveSplitTargets(program, splitLeaves,
-                                        sea::SplitTarget::Kind::Leaves,
-                                        splitTargets, error))) {
+    if (failed(sea::resolveSplitTargets(
+            program, splitBool, sea::SplitTarget::Kind::Bool, splitTargets,
+            error, &splitInputNames)) ||
+        failed(sea::resolveSplitTargets(
+            program, splitLeaves, sea::SplitTarget::Kind::Leaves, splitTargets,
+            error, &splitInputNames))) {
       sea::diag::error("vc.split-target", error);
       return 1;
     }
@@ -8454,11 +8658,8 @@ int main(int argc, char **argv) {
         return settleSat(4);
       }
     }
-    if (replayFailed && inb && abstractModule) {
-      sea::ProgramOp absProg;
-      for (auto p : abstractModule->getOps<sea::ProgramOp>())
-        if (p.getSymName() == program.getSymName())
-          absProg = p;
+    if (replayFailed && inb && abstractProgram) {
+      sea::ProgramOp absProg = abstractProgram;
       // nondet sites are stable across the lowering. Cells of nondet
       // memories are addresses in the model, not object offsets, so they are
       // not given: a run that reads one stops (Missing::Error) and decides

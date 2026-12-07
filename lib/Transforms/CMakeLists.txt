@@ -17,6 +17,7 @@ add_mlir_library(SeaTransforms
   SplitAtChecks.cpp
   ReachTarget.cpp
   MergeAsserts.cpp
+  RecoverAsserts.cpp
   SinkAssumes.cpp
   LowerPtrIndex.cpp
   CheckAlign.cpp
@@ -35,6 +36,7 @@ add_mlir_library(SeaTransforms
   PrintRefs.cpp
   RangeFold.cpp
   AssumeFold.cpp
+  NormalizeBool.cpp
   PruneEdges.cpp
   PtrIntIdiom.cpp
   LowerBoxAll.cpp

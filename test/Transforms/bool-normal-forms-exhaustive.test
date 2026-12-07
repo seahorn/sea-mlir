@@ -1,0 +1,6 @@
+ORACLE: the i1 normal forms vs the interpreter, every case (see test/README.md).
+RUN: %python %sea_src_root/utils/check-bool-normal-forms.py --sea-bin %sea_bin | FileCheck %s
+CHECK: checked {{[0-9]+}} cases, {{[1-9][0-9]*}} runs, 0 differences
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

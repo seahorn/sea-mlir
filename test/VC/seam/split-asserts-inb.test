@@ -1,0 +1,19 @@
+# A --split-asserts part whose sat does not replay under --seam is
+# classified on the abstract program as the one query is: an access
+# leaves its object (vc.seam-inb-spurious, status 4), not a VC bug
+# (status 2). The job writes the abstract program for the parts
+# (abstract.mlir, --abstract-in).
+RUN: rm -rf %t.dir
+RUN: bash -c 'sea-vc %S/inb-assume-after.mlir --lower --place-slots=none --solver=z3 --seam > /dev/null 2>&1; test $? -eq 4'
+RUN: bash -c 'sea-vc %S/inb-assume-after.mlir --lower --place-slots=none --solver=z3 --seam --split-asserts --split-asserts-dir=%t.dir > %t.out 2>&1; test $? -eq 4'
+RUN: FileCheck %s < %t.out
+RUN: FileCheck %s --check-prefix=PART < %t.dir/part-0.jsonl
+RUN: FileCheck %s --check-prefix=MAN < %t.dir/manifest.json
+CHECK: split-asserts.part: 0 {{.*}}result=inconclusive status=4 {{.*}}error=vc.seam-inb-spurious
+CHECK: result: unknown
+PART: seam.inb-violation: memory access out of bounds
+MAN: "abstract": "abstract.mlir"
+MAN: "--abstract-in=abstract.mlir"
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

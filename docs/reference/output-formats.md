@@ -460,6 +460,39 @@ its `check-inb.part` line (the `[kind]` of its first error line, `-`
 without one) and a line `check-inb.part-error: <i> <first error line>`
 (jsonl `check-inb.part-error`: part, message).
 
+### Recovered assertions and the per-assert job
+
+`sea-vc --recover-asserts` and `sea-vc --split-asserts`
+([design](../design/RecoverAsserts.md#command-line)). The `split-asserts.*`
+lines come before the `result:` line, in this order; they mean what the
+`check-inb` lines of the same name mean, with the differences below. The
+result and the exit status combine the parts as for `--check-inb`.
+
+| line | meaning |
+|---|---|
+| `vc.recover-asserts: edge=<n> assume=<n> residual=<n> conjuncts=<n> trivial=<n> markers=<n> matched=<n>` | `--recover-asserts`, per recovered program, before the lowering (with ` program=<name>` at the end when it recovers several): the sites of each shape, the edges kept into the error block, the asserts made by splitting conjunctions, the sites that cannot fail, and (`--recover-asserts-markers`, mode B) the marker asserts and the sites they match; a `stat` record |
+| `split-asserts.split: folded=<n> parts=<n> trivial=<n> to-solve=<n>` | `folded`: the asserts after the memory lowering (the program's and the premise asserts it made, `--symbolic-size=assert`) that the optimize stage removed before the split. With no part, `vc.goal-constant: true cause=folded\|no-assert` follows (and `vc.statically-safe:` when no path reaches the halt), as in the one query |
+| `split-asserts-dir: <path>` | a kept job directory (`--split-asserts-dir`, `--vcgen-only`) |
+| `split-asserts.manifest: <path> parts=<k>` | `--vcgen-only`: parts and manifest written, none run |
+| `split-asserts.part: <i> at=<loc> assumed=<n> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc>] [error=<kind>]` | one per part, as it ends: `at` is the part's assert (no check id), `assumed` the number of asserts on a path to it that the part assumes (premise asserts the lowering made, `--symbolic-size=assert`, count too); a `sat` part's `at` is the assert that fails |
+| `split-asserts.assumed: <i> <loc> ... \| none` | `--split-asserts-log`, after each part line: the locations of the asserts the part assumes |
+| `split-asserts.part-error: <i> <first error line>` | a failed part |
+| `split-asserts.parts: total= unsat= sat= unknown= other= skipped= premise= median-time= max-time= solve-time= time=` | the summary |
+| `split-asserts.part-diags: none \| <kind>=<parts> ...` | the diagnostic kinds of the parts' stderr |
+| `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds; the job discharges nothing |
+
+The job directory's `manifest.json` (`--split-asserts-dir`, `--vcgen-only`)
+has the fields of the `--check-inb` manifest
+([the design note](../design/CheckInb.md#the-manifest)) but `discharge`:
+`format` `sea-vc-split-asserts`, `version`, `sea_vc_version`, `sea_vc`,
+`cwd`, `config`, `source` (`path`, `sha256`), `program`, `args`,
+`counters` (`asserts`: the asserts after the memory lowering, `folded`,
+`parts`, `trivial`), `abstract` (`abstract.mlir`, the program before the
+lowering, which each part gets as `--abstract-in`; under `--seam` with
+premises on an abstract program only) and `parts`, each with `index`, `at`,
+`assumed`, `assumed_at` (an array of locations), `mlir`, `argv`, `stdout`
+and `stderr` (no `check_id`).
+
 ### Where a counterexample fails
 
 After `replay: assert-failed` (`sea-vc`) or `status: assert-failed`
@@ -772,6 +805,10 @@ The record kinds of `sea-vc`:
 | `check-inb.parts` | `total`, `unsat`, `sat`, `unknown`, `other`, `skipped`, `premise`, `median_time`, `max_time`, `solve_time` (summed over the parts), `time` |
 | `check-inb.part-diags` | one field per diagnostic kind of the parts' stderr: the number of parts that reported it |
 | `check-inb.discharges` | `premises` (`a-inb a-sep a-null[ a-nowrap]` or `none`; `a-nowrap` only when every object is below 2^(w-1) units), `under` (the assumptions the result rests on: the parts' `assume.*` names in effect but the discharged premises, `addr0-is-null` (the job's placement), the job's `*-assume` warning kinds, `memhavoc-null-noop` when a check passed for null or a memhavoc was guarded for it, `ptr-meta-intact` / `ptr-int-copy-inb` when a check rests on the loaded pointer metadata; comma-separated, or `none`) |
+| `split-asserts.split`, `split-asserts-dir`, `split-asserts.manifest`, `split-asserts.part-error`, `split-asserts.parts`, `split-asserts.part-diags` | as the `check-inb` records of the same name (`--split-asserts`) |
+| `split-asserts.part` | `part`, `at`, `assumed`, `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`error`] (`--split-asserts`) |
+| `split-asserts.assumed` | `part`, `at` (an array of locations; `--split-asserts-log`) |
+| `split-asserts.under` | `under` (comma-separated, or `none`) |
 | `terms` | `text`: the query as a term file (`--terms`); the statistics follow as records on stdout (text mode: stderr) |
 | `unroll-cuts` | `status` (`unreachable`\|`reached`\|`unknown`\|`error`), `cuts`, `reached`, [`folded`] (`--reach`: cuts erased with their dead blocks, no target; unreachable), [`incomplete`] (`unknown`\|`error`: a later round stopped the check) (`--unroll-check-cuts`); after the `unroll-bound-reached` records; the jobs' ledger lines before them (the last round's; none under `--reach`): `stat` records, key `unroll-cuts.<key>` (text `unroll-cuts.<line>`) |
 | `unroll-bound-reached` | `head`, `ctx` (a reachable cut; one per cut) |

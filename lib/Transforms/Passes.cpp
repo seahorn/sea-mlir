@@ -29,6 +29,11 @@
 //                                stay; the CFG is kept (dead blocks too).
 //                                Not canonicalize here: only constants are
 //                                wanted before the lowerings
+//   0a. sea-normalize-bool       (with sccp's switch, fold; sea-vc
+//                                --lower-disable=normalize-bool) the i1
+//                                normal forms (FactFolds.md, K8), before
+//                                the cse that merges a negated comparison
+//                                with an inverse one and every fact fold
 //   0'. cse                      (upstream; opt, sea-vc --lower-opt) merges
 //                                equal pure values (A-INB accesses: one
 //                                per distinct load / store left). Ops with
@@ -403,6 +408,11 @@ struct VCLowerOptions : public PassPipelineOptions<VCLowerOptions> {
       llvm::cl::desc("sea-prune-edges (sea-vc --lower-disable=prune-edges: "
                      "false)"),
       llvm::cl::init(true)};
+  Option<bool> normalizeBool{
+      *this, "normalize-bool",
+      llvm::cl::desc("sea-normalize-bool (sea-vc "
+                     "--lower-disable=normalize-bool: false)"),
+      llvm::cl::init(true)};
   Option<bool> reach{*this, "reach",
                      llvm::cl::desc("The lowering of sea-vc --reach: no "
                                     "sea-assume-fold and sea-prune-edges "
@@ -448,9 +458,11 @@ void registerPasses() {
   registerPass([] { return createSplitWideAccessPass(); });
   registerPass([] { return createMergeAssertsPass(); });
   registerPass([] { return createSplitAssertsPass(); });
+  registerPass([] { return createRecoverAssertsPass(); });
   registerPass([] { return createSinkAssumesPass(); });
   registerPass([] { return createRangeFoldPass(); });
   registerPass([] { return createAssumeFoldPass(); });
+  registerPass([] { return createNormalizeBoolPass(); });
   registerPass([] { return createPruneEdgesPass(); });
   registerPass([] { return createLowerBoxAllPass(); });
   registerPass([] { return createLowerSeaImpPass(); });
@@ -483,6 +495,8 @@ void registerPasses() {
         unsigned disable = facts ? 0u : unsigned(LowerDisableAssumeFold);
         if (!(o.pruneEdges && facts))
           disable |= LowerDisablePruneEdges;
+        if (!o.normalizeBool)
+          disable |= LowerDisableNormalizeBool;
         // first: before every pass that reads pointers' objects (sea-vc
         // --ptr-int-idiom runs it before its lowering, as here)
         if (o.ptrIntIdiom)
@@ -514,6 +528,11 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
   prog.addPass(createLowerBoxAllPass(c.boxAllExpand));
   if (c.fold && !(c.disable & LowerDisableSccp))
     prog.addPass(createSCCPPass());
+  // the i1 normal forms (docs/design/FactFolds.md, K8), before the cse
+  // that merges a negated comparison with an inverse one already there and
+  // before every fact fold, which reads facts by SSA value
+  if (c.fold && !(c.disable & LowerDisableNormalizeBool))
+    prog.addPass(createNormalizeBoolPass());
   if (cse)
     prog.addPass(createCSEPass());
   // sea.box.set of a constant count -> stores, after sccp (counts computed
@@ -595,6 +614,9 @@ void addVCOptimizeChecks(OpPassManager &prog, const VCLowerConfig &c) {
   const bool canonicalize = c.opt && !(c.disable & LowerDisableCanonicalize);
   if (c.fold && !(c.disable & LowerDisableSccp))
     prog.addPass(createSCCPPass());
+  // the i1 normal forms, at the point of the lowering (addVCLowerPrefix)
+  if (c.fold && !(c.disable & LowerDisableNormalizeBool))
+    prog.addPass(createNormalizeBoolPass());
   if (cse)
     prog.addPass(createCSEPass());
   addVCAssumeFold(prog, c);

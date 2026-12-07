@@ -74,6 +74,10 @@ createSplitWideAccessPass(bool keepByteWide = false);
 /// reportConstFalse: warn fold.assert-false for each assert of constant 0.
 std::unique_ptr<mlir::Pass>
 createMergeAssertsPass(bool reportConstFalse = true);
+/// sea-recover-asserts: SeaHorn's one error block -> one sea.assert per
+/// edge into it (the inverse of sea-merge-asserts on SeaHorn's export;
+/// docs/design/RecoverAsserts.md). `markers`: mode B (option markers).
+std::unique_ptr<mlir::Pass> createRecoverAssertsPass(bool markers = false);
 /// sea-split-asserts (a module pass): each program with k > 0 asserts ->
 /// k programs `<name>.assert<i>`, part i keeping assert i, the other
 /// asserts assumed, pruned to assert i's block and its CFG ancestors (the
@@ -420,6 +424,13 @@ PtrMetaCounts readPtrMetaCounts(mlir::Operation *program);
 /// reachability by a cached topological order (sea/Dialect/Sea/
 /// BlockOrder.h); the same rewrites. The VC lowering's canonicalize.
 std::unique_ptr<mlir::Pass> createCanonicalizePass();
+/// sea-normalize-bool: the i1 normal forms of the sea folders and
+/// canonicalization patterns (select x, true, false -> x; icmp of an i1 or
+/// its extension with a constant -> 0, 1, x or `icmp ne x, true`; the
+/// negation of a comparison with no other use -> the inverse comparison),
+/// on the i1 ops only; in the VC lowering after sccp, before its cse
+/// (docs/design/FactFolds.md, K8).
+std::unique_ptr<mlir::Pass> createNormalizeBoolPass();
 /// sea-drop-fresh-memhavoc: memhavoc of an object nothing wrote or read
 /// since its allocation is a no-op: removed. A pointer that may be null
 /// follows `memhavocNullNoop` (--memhavoc-null): noop drops it and counts
@@ -489,6 +500,7 @@ enum LowerDisable : unsigned {
   LowerDisableCanonicalize = 1u << 2,
   LowerDisableAssumeFold = 1u << 3,
   LowerDisablePruneEdges = 1u << 4,
+  LowerDisableNormalizeBool = 1u << 5,
 };
 
 /// What sea-range-fold does with a value the integer ranges settle
@@ -594,8 +606,9 @@ void addVCLowerPrefix(mlir::OpPassManager &prog, const VCLowerConfig &c);
 void addVCLowerMemory(mlir::OpPassManager &prog, const VCLowerConfig &c);
 void addVCAssumeFold(mlir::OpPassManager &prog, const VCLowerConfig &c);
 void addVCLowerTail(mlir::OpPassManager &prog, const VCLowerConfig &c);
-/// The optimize stage of a program with many asserts: sccp, cse,
-/// sea-assume-fold, canonicalize, cse (as the options enable them). Exact:
+/// The optimize stage of a program with many asserts: sccp,
+/// sea-normalize-bool, cse, sea-assume-fold, canonicalize, cse (as the
+/// options enable them). Exact:
 /// a check that dominating checks or assumes imply folds to true (the
 /// first failing assert of a path is the one that counts).
 void addVCOptimizeChecks(mlir::OpPassManager &prog, const VCLowerConfig &c);

@@ -27,10 +27,10 @@ inline constexpr llvm::StringLiteral kAgentRouter =
     R"(sea-vc agent guide (a map: workflows here, details in DOCS)
 
 WHAT: proves or refutes the one assertion of a sea.program (BMC form: loop-free,
-one sea.assert before one sea.halt; --lower and --unroll make it so). sat = the assertion
+one assert before one halt; --lower and --unroll make it so). sat = the assertion
 can fail; the model is replayed in the interpreter (sea-run's semantics) and
-every value checked, so a counterexample is a concrete run, not a solver claim.
-unsat holds for every nondet value, under the assume.* lines it prints.
+every value checked: a counterexample is a concrete run, not a solver claim.
+unsat holds for all nondet values, under the assume.* lines it prints.
 
 DECIDE (goal -> start with):
   program in C                SeaHorn: sea yama -y sea-mlir-export
@@ -40,23 +40,25 @@ DECIDE (goal -> start with):
   program has loops           sea-vc p.mlir --lower --unroll=4 (--agent=unroll)
   slow, timeout, memory blowup  --agent=slow
   nonlinear mul / div / rem   sea-vc p.mlir --config=seam-wide --config=nla
-                              (an example profile)
+                              (example profile)
   hard query, try cases       --agent=split
+  lemma chain from sasserts   sea-vc p.mlir --lower --recover-asserts
+                              --split-asserts                  (--agent=checks)
   pointers, objects (SeaM)    sea-vc p.mlir --lower --seam     (--agent=seam)
   is the assertion reachable  sea-vc p.mlir --lower --reach    (--agent=reach)
   script the output           --format=jsonl                   (--agent=output)
 
 STATUS (exit code; full list: --agent=status):
   0 unsat, or sat confirmed by replay: read `result:`, not only the code
-  1 error (bad input or flags, unsupported op): stderr names the kind
+  1 error (bad input, flags, unsupported op): stderr names the kind
   3 unknown (--timeout, --mem-limit): not a tool failure, raise or tune
   2 replay disagrees with the model: a bug in the VC or the interpreter
   4 sat leaves an object (A-INB fails): a memory-safety error in the program
   5 a SeaM rewrite invalid or premise-false: do not trust the verdict
   6-10 job-specific (replay-original, narrow, budget, unroll cut, summary)
 
-OPTIONS: sea-vc --help (one line each, grouped; --help-hidden: all).
-DOCS PAGES: docs/agents/sea-vc/index.md (a page per --help category),
+OPTIONS: sea-vc --help (one line each; --help-hidden: all).
+DOCS PAGES: docs/agents/sea-vc/index.md (one per --help category),
 docs/agents/index.md (every agent page).
 SISTER TOOLS: sea-run --agent (interpreter, fuzzing), sea-opt --agent (passes),
 sea-seam-export --agent, utils/reduce-test.py --agent (minimize a job).
@@ -290,6 +292,8 @@ COMBINATIONS:
   names as the VC sees them     --print-lowered=low.mlir (sea-opt numbers
                                 values differently)
   more parts                    --split-max-parts=<n> (default 64, untuned)
+  one query per assert, the     --recover-asserts --split-asserts (not a case
+  earlier ones assumed          split: lemma chains; docs/agents/sea-vc/checks.md)
 
 READ (text -> jsonl kind: fields):
   split.part: <N> choice=... result=...    split-part: part, choice, result,
@@ -425,6 +429,15 @@ SESSION (A-INB):
   3. a sat part: the run leaves its object there: a memory-safety error
   4. keep or inspect parts: --check-inb-dir=d (with --vcgen-only: write the
      parts and d/manifest.json, run none)
+
+LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
+  1. sea-vc p.mlir --lower --recover-asserts --split-asserts --split-asserts-log
+       one part per sassert, the asserts before it on its path assumed
+  2. read split-asserts.part: <i> at=<loc> assumed=<n> result= time=
+     (split-asserts.assumed: <i> <loc> ...: the lemmas it rests on)
+  3. result: a part's error status wins; else sat if a part is sat (its
+     at= is the failing lemma); unsat iff every part is; else unknown (a
+     part that timed out: strengthen or split the lemma at its at=)
 
 READ (jsonl kind: fields):
   check-inb.part: part, id, at, result, status, time
@@ -661,7 +674,8 @@ docs/reference/output-formats.md, "JSONL"):
   object   id, symbol, order, objkind, base, size, align
   replay   status, [at], [loc], [op]; nondet, memread, validate, mismatch,
            print*: --agent=replay
-  reach, split-*, check-inb.*, unroll-cuts, smt2: in their topics
+  reach, split-*, unroll-cuts, smt2: in their topics; check-inb.*,
+  split-asserts.* (docs/agents/sea-vc/checks.md): --agent=checks
   Integers are JSON numbers below 2^53, else decimal strings. `jq -r .text`
   gives the text output back (timings aside). Objects have one id
   everywhere (stack.1, heap.3, global.g): join on it.

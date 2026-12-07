@@ -27,6 +27,14 @@ An oracle checks meaning against an independent reference. Today:
   results at index widths 1..8, every stride, counts around the clamp,
   against z3's value of its definition, for sea-run, for sea-run after
   sea-expand-box-set and for sea-vc --mem=lambda (docs/design/BoxSet.md).
+- `Transforms/bool-normal-forms-exhaustive.test` +
+  `utils/check-bool-normal-forms.py`: the i1 normal forms
+  (docs/design/FactFolds.md, K8) that are not folds to a constant or the
+  operand, every case: icmp of an i1, its zext or its sext with the edge
+  constants of widths 1, 2, 3, 8 on either side and its negation, and
+  `xor (icmp P a, b), true` for every predicate at widths 1-3; sea-run on
+  the program and on its sea-normalize-bool and canonicalize results
+  agree on every print for every input, and the rewrites happened.
 - `VC/fuzz.test` + `utils/fuzz-vc.py`: VC vs interpreter on random programs
   in BMC form (scalars, and memory: in-place stores and loads with aliasing
   3-bit addresses, address ops, versions merged at joins): z3 and Yices

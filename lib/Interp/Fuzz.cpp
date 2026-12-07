@@ -20,6 +20,7 @@
 #include "llvm/ADT/bit.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Format.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
@@ -60,13 +61,20 @@ static bool cellKey(StringRef addrText, std::string &key) {
 
 SiteNames SiteNames::of(ProgramOp program) {
   SiteNames n;
+  using Memory = SiteNames::Memory;
   for (const InputSite &s : inputSitesOf(program)) {
     if (!s.memory) {
       n.values[s.callee].insert(s.site);
       n.valueCallees[s.site].insert(s.callee);
-    } else if (isa<MemNondetOp>(s.op)) {
-      n.memories[s.callee].insert(s.site);
+      continue;
     }
+    if (isa<MemNondetOp>(s.op))
+      n.memories[s.callee].insert(s.site);
+    Value mem = isa<MemNondetOp>(s.op) ? Value(s.op->getResult(0))
+                                       : cast<MemHavocOp>(s.op).getMem();
+    n.memorySites.try_emplace(
+        s.site,
+        Memory{isa<PtrType>(cast<MemType>(mem.getType()).getIndex()), s.width});
   }
   return n;
 }
@@ -286,6 +294,18 @@ LogicalResult parseCorpusText(StringRef text, CorpusEntryText &out,
     auto where = [&] {
       return out.name + ":" + std::to_string(lineNo) + ": '" + line.str() + "'";
     };
+    // a line of a --format=jsonl run: its text field is the text line
+    if (line.starts_with("{")) {
+      if (llvm::Expected<llvm::json::Value> j = llvm::json::parse(line);
+          j && j->getAsObject()) {
+        error = "bad corpus line " + where() +
+                ", a JSON line (a --format=jsonl run?); --input-file reads "
+                "the text output: convert with jq -r .text <file>";
+        return failure();
+      } else if (!j) {
+        llvm::consumeError(j.takeError());
+      }
+    }
     auto [head, rest] = line.split(": ");
     bool isRecord = head != line && !head.contains('=') && !head.contains(' ');
     if (!isRecord) {
@@ -320,6 +340,42 @@ LogicalResult parseCorpusText(StringRef text, CorpusEntryText &out,
               (head == "memread" ? "addr=<a> " : "") + "value=<v>";
       return failure();
     }
+    // a placed run's read (sea-vc --lower: addr=<n> obj=&<o>[<i>]) of a
+    // memory this program keeps abstract: the cell <o>+<i>, when the cells
+    // are the same (an abstract cell is keyed by object and offset, never
+    // by an address)
+    if (head == "memread" && names.names && !StringRef(a.cell).contains('+'))
+      if (auto it = names.names->memorySites.find(a.site);
+          it != names.names->memorySites.end() && it->second.abstract) {
+        auto refuse = [&](const std::string &why) {
+          error = "bad corpus line " + where() + ", " + why + "; memory site " +
+                  std::to_string(a.site) +
+                  " of this program is abstract (cells <object>+<offset>): "
+                  "run the program sea-vc encoded (sea-vc --lower "
+                  "--print-lowered=<file>) or sea-vc --replay-original";
+          return failure();
+        };
+        StringRef obj = f.count("obj") ? StringRef(f["obj"]) : StringRef();
+        StringRef name, off;
+        if (obj.consume_front("&") && obj.consume_back("]"))
+          std::tie(name, off) = obj.split('[');
+        APInt offset;
+        if (name.empty() || off.getAsInteger(10, offset))
+          return refuse(!f.count("obj")
+                            ? "a read at a placed address (addr=) in no "
+                              "object (no obj=)"
+                            : "obj=" + f["obj"] + " is not &<object>[<i>]");
+        unsigned width = 0;
+        if (!f.count("width") ||
+            StringRef(f["width"]).getAsInteger(10, width) ||
+            width != it->second.cellWidth)
+          return refuse("width=" + (f.count("width") ? f["width"] : "") +
+                        " is not the memory's cell width " +
+                        std::to_string(it->second.cellWidth) +
+                        " (sea-vc --widen-memory?)");
+        a.cell = (name + "+" + llvm::toString(offset, 10, false)).str();
+        ++out.placedReads;
+      }
     a.value = f["value"];
     a.record = true;
     a.line = lineNo;

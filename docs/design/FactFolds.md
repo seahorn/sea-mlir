@@ -142,12 +142,183 @@ Each row: what must hold, what is rewritten, the result, why exact.
 | K5 | `cond_br k, ^t, ^f`, `k` constant | `sea.br` to the target it takes | the other edge is never taken |
 | K6 | `select k, x, y`, `k` constant | the arm | the op's definition |
 | K7 | identities: `x&0`, `x&-1`, `x&x`, `x\|0`, `x\|-1`, `x\|x`, `x^x`, `x^0`, `(x^k)^k`, `x+0`, `x-0`, `x-x`, `x*0`, `x*1`, `x<<0`; `icmp` of a value with itself (every predicate), `icmp ult x, 0` / `uge x, 0` (and with 0 on the left); `addr.cmp p, p`; `addr.cmp` of two constant addresses; an all-constant op with nsw / nuw whose evaluation keeps the promise | the operand, or the value evalPureOp gives | an identity for every `x` (z3, every width); a flagged identity folds only where it can never wrap (`x*1 nsw` at i1 does not); constant addresses compare as the VC does (`ADDR(obj) = base`, pointer equality is address equality) |
+| K8 | i1 normal forms: `select x, true, false` (i1); `icmp P v, K` with v an i1 or its zext / sext and K a constant; `xor c, true` with c an `icmp` / `addr.cmp` of no other use | `x`; 0, 1, `x`, or `icmp ne x, true`; the inverse comparison | section "i1 normal forms" below |
 
 K5 on a branch `sea-merge-asserts` made of an assert (location
 `loc("sea.assert"(...))`): if the constant is 1 the assert held, and the
 new br has no marker and no assert id; if 0 it failed, and the br keeps
 both. A marked branch on a path that an execution takes after the assert
 held makes a replay name that assert for a later failure.
+
+### i1 normal forms (K8)
+
+Programs exported from C by SeaHorn (LLVM -O3) carry i1 values in forms
+that the fact folds read as different values and that the VC encodes as
+bit-vector terms:
+
+- `xor c, true` with c an `icmp` or `addr.cmp`: the exporter's form of an
+  assume of a negated condition (`assume(!c)` on the path to a check; the
+  op has the check's source location and no LLVM name). In the VC an
+  assume of it is `(= (bvxor (ite c' #b1 #b0) #b1) #b1)`. When the program
+  also computes the inverse comparison (`icmp ne a, b` next to `xor (icmp
+  eq a, b), true`), the two are different SSA values: a fact on one does
+  not reach the uses of the other, and a branch on the second stays below
+  an edge that decides it.
+- `icmp eq|ne (zext c), 0` with c an i1: a C `bool` stored as a byte and
+  read back; the canonicalize fold of the load leaves the compare of the
+  zext.
+- `select c, true, false`: an i1 select whose arm a fold made constant
+  (`select c, x, false` after x became true).
+
+The rows of K8, each an identity of total bit-vector semantics:
+
+- `select x, true, false` = x (a fold).
+- `icmp P v, K` with v = x, `zext x` or `sext x` (x : i1) and K a constant:
+  x has two values, so the compare is one of 0, 1, x, !x. Which one is
+  evalPureOp's value at x = 0 and x = 1. 0, 1 and x are folds; !x is a
+  pattern that makes it `icmp ne x, true` (unless the op is that
+  already).
+- `xor c, true` with c an `icmp` / `addr.cmp` that has no other use: the
+  comparison with the inverse predicate (`!(a P b) = a P' b` for every
+  predicate and width, z3; `addr.cmp ne` is the negation of `addr.cmp eq`
+  in the VC too, `NEG(PTR_EQ)`), at the xor. Its location is the xor's
+  when that has a source position (the exporter gives the negation the
+  position of the check it guards), else the comparison's source position
+  without its name: the name is the comparison's, and a weak print or a
+  replay line naming it must not show the negated value. A weak print
+  of the erased comparison then shows `<dangling: name>` (Print.md), where
+  before it showed the value. Not when any use
+  of the xor is the negation sea-prune-edges makes of a pruned merged
+  assert (J1: `assume (xor P, true)` before the marked br), which the
+  replay reads P from (also after cse merged that xor with an identical
+  one); strong prints of the comparison are no use here (they keep it,
+  the query does not change).
+
+Why each never hurts, whatever the engine: each removes ops and adds none
+but its replacement (and a `true` constant for the negation form); no case
+split, no new block, no new atom (a comparison with another use is not
+inverted, so the program never holds `a P b` and `a P' b` where it held
+one). In the VC each is the same term or a smaller one: `x` for `(ite (=
+x #b1) #b1 #b0)`, a compare of x for a compare of `zext x`, `(bvuge a b)`
+for `(bvxor (ite (bvult a b) #b1 #b0) #b1)`; the negation form reuses the
+atom of x (below). One exception in node count, not in atoms: the
+negation of an x that is never a condition itself (a C bool only stored)
+is `(not (= x #b1))` where it was `(= (zext x) #x00)` over a zext the
+store keeps, one `not` node more. The fact folds read the results as
+before: `icmp eq|ne x, k` of an i1 is D3 / D6, and an inverse comparison
+is a plain i1.
+
+Measured on the public suites' smoke and quick jobs (`--vcgen-only
+--dag-stats`, the suites' arguments): `vc.dag-size` -0.17% on vcc (186 of
+234 jobs smaller, none larger), -0.45% on firedancer (54 of 72 smaller),
+-0.08% on stellar (70 of 114 smaller, 4 larger by 1-2 nodes: the `not`
+above), nki and crafted unchanged (no such forms). Verdicts of 68 changed
+jobs: no conflicting verdict; one quick job, txn-pf-legacy-mut-read, went
+from unknown (z3 timeout at 150 s) to sat in 2 s.
+
+z3 (the pinned master) is slower on three firedancer jobs
+(txn-pf-v1-writes, hpack-huff-fill-reach,
+hpack-huff-fill-erase-proof-noaxiom), up to 3x in sea-vc
+(hpack-huff-fill-reach 5 s -> 16 s). This is an
+order effect in z3's bit-vector search, not a harder VC:
+
+- The rewrite responsible is the xor of a comparison -> the inverse
+  comparison, applied to the negated assumes J1 makes (`assume (xor c,
+  1)`) by the canonicalize inside the prune-edges rounds. With it off
+  the query is the base query byte for byte; the other K8 rows and the
+  early `sea-normalize-bool` run change nothing on these jobs.
+- The base and new queries are the same formula after z3's word-level
+  preprocessing (simplify, propagate-values, solve-eqs, elim-uncnstr):
+  the same expression count after every step, the same eliminations;
+  the goals differ only in the argument order of commutative nodes
+  (`or`, sums). z3 orders those arguments by term creation order, and
+  `bvuge a b` creates its terms in a different order than `(not (bvult a
+  b))`. The bit-blasted and SAT problems then differ in variable order
+  only.
+- txn-pf-v1-writes, z3 on the `--smt2` query, medians over 6-7 seeds:
+  base 29 s; the base query with the J1 negations written `(not C)`
+  27 s; the same with the inverse comparison 41 s; the new query 42 s.
+  The two hand-written forms are identical after preprocessing, so the
+  gap comes from the order alone. With a fixed SAT phase the ranking
+  flips (`always_false`: the new query needs fewer conflicts).
+- hpack-huff-fill-reach and hpack-huff-fill-erase-proof-noaxiom differ
+  from base in two atoms. z3 on the `--smt2` query shows no gap (10-13 s
+  for base and new). In sea-vc, which builds the terms in another order,
+  base solves in 5 s on hpack-huff-fill-reach and new in 16 s; the
+  unchanged base query itself takes 5 s in sea-vc and 10 s on the
+  command line.
+- Yices and Bitwuzla are faster on the new txn-pf-v1-writes query (14.7
+  -> 9.7 s, 9.3 -> 7.5 s).
+
+No negation form is preferred: either one is fast or slow depending on
+the order z3 sees. Timings on these jobs should be compared across term
+orders (sea-vc and the command line, or reordered queries), not from
+one order per build. Several jobs also cross z3's 300 MB aig guard
+(`smt.aig-limit-exceeded`) in sea-vc, so the in-process solve skips the
+steps after bit-blasting that the command line runs: txn-pf-v1-writes,
+txn-pf-v1-reads, txn-pf-v1-mut-idx, txn-pf-v1-mut-read,
+txn-pf-v1-reach-acct, txn-pf-legacy-mut-read (base only) and vcc
+hash_table_eq, with and without K8.
+
+Where they run: the folders and patterns are the ops' own (canonicalize,
+sea-canonicalize, and the folders in sccp). `sea-normalize-bool` applies
+the same rewrites to the i1-result ops only, in the VC lowering after the first
+sccp and before its cse: cse then merges a new inverse comparison with
+the one the program had, and the first `sea-assume-fold` sees one value.
+The `--check-inb` job runs it at the same point of its own pipeline
+(after sccp in each optimize stage, before cse and sea-assume-fold); its
+parts after sea-split-asserts get canonicalize only, on a program
+already normalized. `sea-vc --lower-disable=normalize-bool` leaves the
+early run out in both (canonicalize still applies the rewrites later,
+after the fact fold); `sea-vc-lower{normalize-bool=false}` likewise.
+
+Checked: the i1 identities by `check-semantics.py --fold`; every case
+of the icmp row (an i1, its zext or sext, the edge constants of widths 1,
+2, 3 and 8, either side) and of the inverse comparison (every predicate,
+widths 1-3) against the interpreter by `utils/check-bool-normal-forms.py`
+(`test/Transforms/bool-normal-forms-exhaustive.test`).
+
+Not in K8, and why:
+
+- `select c, x, false` / `select c, true, x` -> `and` / `or`: measured
+  and rejected before ("Select form" in AssumeFold.md); unchanged.
+- `select c, false, true` -> a negation form: no occurrence in the public
+  suites; left out until one shows up.
+- the negation of a comparison with other uses: inverting it would add a
+  second comparison of the same operands. The program keeps `xor c,
+  true`. A variant that replaces the xor by an inverse comparison that
+  already dominates it needs dominance in the rewrite; open.
+- `xor c, true` of a non-comparison (a select, an and / or, a block
+  argument, a nondet): there is no smaller MLIR form. Its VC term stays
+  `(= (bvxor X #b1) #b1)`; the term rewriter could make it `(= X #b0)`
+  (and, for `X = (ite p #b1 #b0)`, `(not p)`). That is a rule of the VC
+  rewriter (BvRules.hh), not of this table: open.
+- arms swapped under a negated condition (`select (xor c, true), a, b` ->
+  `select c, b, a`, and the same for cond_br): every such select in the
+  public suites is an and / or form, which the swap would turn into a
+  form matchConnective does not read, and a marked cond_br of a merged
+  assert has a fixed edge order; left out.
+- `icmp ult a, b` vs `icmp ugt b, a` (one comparison written two ways):
+  a canonical operand order needs an order of SSA values; few
+  occurrences; left out.
+- arithmetic shapes (shl vs mul, forms for bit-blasting vs int-blasting):
+  they depend on the solver; they belong to the VC / arena rewriter.
+
+Open choice: three negation forms remain. `xor x, true` (LLVM's, the
+exporter's, J1's) stays where x is no single-use comparison; `icmp ne x,
+true` is K8's for the compares of x it rewrites; the inverse comparison
+is K8's for `xor c, true` of a single-use comparison c. Which one a
+negation of c ends in depends on the form it was written in: `icmp eq
+(zext c), 0` becomes `icmp ne c, true`, which no row inverts, while `xor
+c, true` becomes the inverse comparison. cse merges negations within one
+form only. K8 picks `ne x, true` because its VC term is `(not (= x #b1))`,
+over the atom `(= x #b1)` that every use of x as a condition already has
+(`SeaOpSem::toBool`); `icmp eq x, false` would give `(= x #b0)`, a second
+atom of x, and a first version with it made 7 stellar queries 1-2 nodes
+larger. Rewriting every `xor x, true` to `icmp ne x, true` is not in K8:
+without `--simplify` the xor form is one node smaller, with it the icmp
+form is a Boolean `not`. A VC rule that gives both the same term would
+let one of them be the only form.
 
 ### L1: i1 facts of checks
 

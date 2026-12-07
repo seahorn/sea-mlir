@@ -45,7 +45,7 @@
 // AMBIG: split selector '@t.c:20' is ambiguous (3 matches
 // AMBIG-NEXT: {{%[0-9]+}} sea.icmp i1 col=7
 // AMBIG-NEXT: {{%[0-9]+}} sea.icmp i1 col=20
-// AMBIG-NEXT: {{%[0-9]+}} sea.and i1 col=3 [vc.split-target]
+// AMBIG-NEXT: {{%[0-9]+}} sea.and i1 col=3 in={{.*}} [vc.split-target]
 // RUN: not sea-vc %s --lower --program=ack --seam --split=@t.c:21 2>&1 | FileCheck %s --check-prefix=NONE
 // NONE: split selector '@t.c:21' finds no i1 value
 // NONE-NEXT: on line 21, not of the kind: {{%[0-9]+}} sea.select i64 col=3

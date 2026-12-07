@@ -288,13 +288,14 @@ with; the fuzzer checks this before printing (fuzz.replay-mismatch, exit 1:
 a sea-mlir bug).
 
 FOOT-GUNS:
-  - A sea-vc counterexample of an abstract program names its cells by the
-    address placement gave (memread: addr=<a> obj=&heap.1[0]); sea-run on
-    the abstract input program does not map them, so the run stops: no
-    input for cell heap.1+0. Run the lowered program (above), or use
+  - A sea-vc --lower counterexample comes from the placed program; on an
+    abstract memory its memread: lines are keyed by obj=&<o>[<i>] as
+    <o>+<i>. No obj=, another cell width (--widen-memory), a cell the
+    lowering reads at another site, or a pointer stored in memory: an
+    error that says so. Then run the lowered program (above), or use
     sea-vc --replay-original.
-  - --input-file reads text: a jsonl run's lines give no inputs (skipped,
-    or a misleading 'bad corpus line' error); convert with jq -r .text.
+  - --input-file reads text: a jsonl line is an error; convert with
+    jq -r .text.
   - A nondet: line whose callee= is not its site's is warned
     (interp.input-callee-mismatch) and used: a run of another program?
   - A site given twice (in the file, or there and in --input) is an error;

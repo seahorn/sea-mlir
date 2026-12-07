@@ -1,0 +1,20 @@
+# --abstract-in (set by --split-asserts on each part) is refused unless it
+# serves the classification it is for: the part's own abstract program,
+# under --seam with its premises, on a part (not with --lower).
+RUN: rm -rf %t.dir
+RUN: sea-vc %S/inb-assume-after.mlir --lower --place-slots=none --solver=z3 --seam --split-asserts --vcgen-only --split-asserts-dir=%t.dir > /dev/null
+RUN: cd %t.dir
+RUN: bash -c 'sea-vc part-0.mlir --config=parts.cfg --abstract-in=abstract.mlir > /dev/null 2>&1; test $? -eq 4'
+RUN: not sea-vc part-0.mlir --config=parts.cfg --abstract-in=nope.mlir 2>&1 | FileCheck %s --check-prefix=MISSING
+RUN: not sea-vc part-0.mlir --config=parts.cfg --seam=false --abstract-in=abstract.mlir 2>&1 | FileCheck %s --check-prefix=SEAM
+RUN: not sea-vc part-0.mlir --config=parts.cfg --seam-premises=0 --abstract-in=abstract.mlir 2>&1 | FileCheck %s --check-prefix=SEAM
+RUN: sed 's/sea.program @after/sea.program @other/' abstract.mlir > other.mlir
+RUN: not sea-vc part-0.mlir --config=parts.cfg --abstract-in=other.mlir 2>&1 | FileCheck %s --check-prefix=NAME
+RUN: not sea-vc part-0.mlir --config=parts.cfg --lower --abstract-in=abstract.mlir 2>&1 | FileCheck %s --check-prefix=LOWER
+MISSING: --abstract-in: no such file: nope.mlir [vc.abstract-in]
+SEAM: --abstract-in: only with --seam and its premises on {{.*}}[vc.abstract-in]
+NAME: --abstract-in: the program of other.mlir, @other, is not the one part @after.assert0 was split from {{.*}}[vc.abstract-in]
+LOWER: --abstract-in: for a --split-asserts part, a lowered program (not with --lower) [vc.abstract-in]
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

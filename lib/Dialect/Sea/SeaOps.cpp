@@ -1370,6 +1370,65 @@ static bool isUnsignedBound(ICmpPredicate p, bool zeroOnRight) {
                      : (p == ICmpPredicate::ugt || p == ICmpPredicate::ule);
 }
 
+//===----------------------------------------------------------------------===//
+// i1 normal forms (docs/design/FactFolds.md, K8). An i1 op whose value is a
+// function of one i1 value x is one of 0, 1, x, !x; which one is read off
+// evalPureOp at x = 0 and x = 1 (exact: x has no other value). 0, 1 and x
+// are folds; !x is a pattern, to `icmp ne x, true`. `xor c, true` of a
+// comparison c that has no other use is the inverse comparison. Two
+// negation forms of one comparison can remain, by the form it was written
+// in (`icmp ne c, true` from a compare of c, the inverse from the xor);
+// `xor x, true` of any other x stays (FactFolds.md, "Open choice").
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// An i1 op as a function of the i1 value `x`: its values at x = 0, 1.
+struct BoolFunction {
+  Value x;
+  bool at0, at1;
+};
+} // namespace
+
+static bool isI1(Value v) { return v.getType().isInteger(1); }
+
+/// `icmp P v, K` or `icmp P K, v` with `K` a constant (\p kl / \p kr, the
+/// constant operands) and `v` an i1 or the zext / sext of one: the
+/// comparison as a function of that i1. Both values by evalPureOp (of the
+/// extension, then of the icmp).
+static std::optional<BoolFunction>
+icmpOfBool(ICmpOp op, std::optional<APInt> kl, std::optional<APInt> kr) {
+  if (kl.has_value() == kr.has_value())
+    return std::nullopt;
+  const bool constRight = kr.has_value();
+  Value v = constRight ? op.getLhs() : op.getRhs();
+  const APInt &k = constRight ? *kr : *kl;
+  Value x = v;
+  Operation *ext = nullptr;
+  if (!isI1(v)) {
+    ext = v.getDefiningOp();
+    if (!isa_and_present<ZExtOp, SExtOp>(ext) || !isI1(ext->getOperand(0)))
+      return std::nullopt;
+    x = ext->getOperand(0);
+  }
+  bool at[2];
+  for (unsigned bit : {0u, 1u}) {
+    APInt xv(1, bit), vv = xv;
+    if (ext) {
+      std::optional<APInt> e = evalPureOp(ext, {xv});
+      if (!e)
+        return std::nullopt;
+      vv = *e;
+    }
+    SmallVector<APInt, 2> ops = constRight ? SmallVector<APInt, 2>{vv, k}
+                                           : SmallVector<APInt, 2>{k, vv};
+    std::optional<APInt> r = evalPureOp(op, ops);
+    if (!r)
+      return std::nullopt;
+    at[bit] = r->isOne();
+  }
+  return BoolFunction{x, at[0], at[1]};
+}
+
 OpFoldResult ICmpOp::fold(FoldAdaptor a) {
   if (OpFoldResult r = foldByEval(*this, a.getOperands()))
     return r;
@@ -1379,7 +1438,148 @@ OpFoldResult ICmpOp::fold(FoldAdaptor a) {
   if ((kr && kr->isZero() && isUnsignedBound(getPredicate(), true)) ||
       (kl && kl->isZero() && isUnsignedBound(getPredicate(), false)))
     return evalFree(*this);
+  // a comparison of an i1 (or its extension) with a constant: a constant,
+  // or the i1 itself
+  if (std::optional<BoolFunction> f = icmpOfBool(*this, kl, kr)) {
+    if (f->at0 == f->at1)
+      return IntegerAttr::get(getType(), APInt(1, f->at0));
+    if (f->at1)
+      return f->x;
+  }
   return {};
+}
+
+namespace {
+/// `icmp P v, K` that is the negation of an i1 x (icmpOfBool: 1 at x = 0,
+/// 0 at x = 1) -> `icmp ne x, true`, unless it is that already: one form
+/// for every compare of x that negates it, so cse merges them. Not every
+/// negation of x: `xor x, true` stays, or becomes the inverse comparison
+/// when x is a single-use comparison (NegateCompare). `ne x, true` and not
+/// `eq x, false`: the VC's term of it is `(not (= x #b1))`, over the atom
+/// `(= x #b1)` that every use of x as a condition already has
+/// (SeaOpSem::toBool); `(= x #b0)` would be a second atom of x.
+struct BoolNegationForm : OpRewritePattern<ICmpOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(ICmpOp op,
+                                PatternRewriter &rewriter) const override {
+    APInt k;
+    std::optional<APInt> kl, kr;
+    if (matchPattern(op.getLhs(), m_ConstantInt(&k)))
+      kl = k;
+    if (matchPattern(op.getRhs(), m_ConstantInt(&k)))
+      kr = k;
+    std::optional<BoolFunction> f = icmpOfBool(op, kl, kr);
+    if (!f || !f->at0 || f->at1)
+      return failure();
+    if (op.getPredicate() == ICmpPredicate::ne && op.getLhs() == f->x && kr &&
+        kr->isOne())
+      return failure();
+    Type i1 = op.getType();
+    Value one = ConstOp::create(rewriter, op.getLoc(), i1,
+                                IntegerAttr::get(i1, APInt(1, 1)));
+    rewriter.replaceOpWithNewOp<ICmpOp>(op, ICmpPredicate::ne, f->x, one);
+    return success();
+  }
+};
+
+/// The predicate with the opposite truth value: !(a P b) = a P' b, for
+/// every pair of bit-vectors (and of addresses, which compare as their
+/// bits; addr.cmp ne is the negation of addr.cmp eq in the VC too).
+ICmpPredicate inversePredicate(ICmpPredicate p) {
+  switch (p) {
+  case ICmpPredicate::eq:
+    return ICmpPredicate::ne;
+  case ICmpPredicate::ne:
+    return ICmpPredicate::eq;
+  case ICmpPredicate::slt:
+    return ICmpPredicate::sge;
+  case ICmpPredicate::sge:
+    return ICmpPredicate::slt;
+  case ICmpPredicate::sle:
+    return ICmpPredicate::sgt;
+  case ICmpPredicate::sgt:
+    return ICmpPredicate::sle;
+  case ICmpPredicate::ult:
+    return ICmpPredicate::uge;
+  case ICmpPredicate::uge:
+    return ICmpPredicate::ult;
+  case ICmpPredicate::ule:
+    return ICmpPredicate::ugt;
+  case ICmpPredicate::ugt:
+    return ICmpPredicate::ule;
+  }
+  llvm_unreachable("unknown icmp predicate");
+}
+
+/// A location without its NameLoc names (the source positions stay): a
+/// name is the name of one value, and the op that gets the location
+/// computes another.
+Location withoutNames(Location loc) {
+  if (auto n = dyn_cast<NameLoc>(loc))
+    return withoutNames(n.getChildLoc());
+  if (auto c = dyn_cast<CallSiteLoc>(loc))
+    return CallSiteLoc::get(withoutNames(c.getCallee()),
+                            withoutNames(c.getCaller()));
+  if (auto f = dyn_cast<FusedLoc>(loc)) {
+    SmallVector<Location> parts;
+    for (Location l : f.getLocations())
+      parts.push_back(withoutNames(l));
+    return FusedLoc::get(loc.getContext(), parts, f.getMetadata());
+  }
+  return loc;
+}
+
+/// The location of the inverse comparison that replaces `xor c, true`:
+/// the xor's when it has a source position (the exporter gives the negation
+/// the position of the check it guards), else the comparison's source
+/// position without its name. Never the comparison's name: that names c,
+/// and a weak print or replay line naming c must not show the negation.
+Location inverseCompareLoc(XorOp op, Operation *cmp) {
+  if (op.getLoc()->findInstanceOf<FileLineColLoc>())
+    return op.getLoc();
+  return withoutNames(cmp->getLoc());
+}
+
+/// `xor c, true` with c an icmp / addr.cmp that has no other use -> the
+/// inverse comparison, at the xor (location: inverseCompareLoc). One op
+/// instead of two; a comparison with other uses stays (the inverse would
+/// be a second comparison of the same operands).
+struct NegateCompare : OpRewritePattern<XorOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(XorOp op,
+                                PatternRewriter &rewriter) const override {
+    Operation *c = negatedSingleUseCompare(op);
+    if (!c)
+      return failure();
+    if (auto cmp = dyn_cast<ICmpOp>(c)) {
+      Value inv = ICmpOp::create(rewriter, inverseCompareLoc(op, cmp),
+                                 inversePredicate(cmp.getPredicate()),
+                                 cmp.getLhs(), cmp.getRhs());
+      rewriter.replaceOp(op, inv);
+      return success();
+    }
+    if (auto cmp = dyn_cast<AddrCmpOp>(c)) {
+      Value inv = AddrCmpOp::create(rewriter, inverseCompareLoc(op, cmp),
+                                    inversePredicate(cmp.getPredicate()),
+                                    cmp.getLhs(), cmp.getRhs());
+      rewriter.replaceOp(op, inv);
+      return success();
+    }
+    return failure();
+  }
+};
+} // namespace
+
+void ICmpOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
+                                         MLIRContext *context) {
+  patterns.add<BoolNegationForm>(context);
+}
+
+void XorOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
+                                        MLIRContext *context) {
+  patterns.add<NegateCompare>(context);
 }
 
 /// The address `v` has in every execution: sea.segment (its base),
@@ -1462,8 +1662,21 @@ OpFoldResult SelectOp::fold(FoldAdaptor a) {
   // A constant condition selects an arm of any type (pointers, structs):
   // which one is evalPureOp's choice between the markers 1 and 0.
   auto c = dyn_cast_if_present<IntegerAttr>(a.getCondition());
-  if (!c)
+  if (!c) {
+    // `select x, t, f` of an i1 with constant arms is a function of x
+    // (K8): its condition when it is 0 at x = 0 and 1 at x = 1
+    auto t = dyn_cast_if_present<IntegerAttr>(a.getTrueValue());
+    auto f = dyn_cast_if_present<IntegerAttr>(a.getFalseValue());
+    if (!t || !f || !isI1(getResult()))
+      return {};
+    std::optional<APInt> at0 =
+        evalPureOp(*this, {APInt(1, 0), t.getValue(), f.getValue()});
+    std::optional<APInt> at1 =
+        evalPureOp(*this, {APInt(1, 1), t.getValue(), f.getValue()});
+    if (at0 && at1 && at0->isZero() && at1->isOne())
+      return getCondition();
     return {};
+  }
   std::optional<APInt> pick =
       evalPureOp(*this, {c.getValue(), APInt(1, 1), APInt(1, 0)});
   if (!pick)
@@ -2188,6 +2401,47 @@ ArrayAttr BlockIdNamer::splitTail(Block *tail) {
 void BlockIdNamer::set(Operation *term, StringAttr id) {
   if (id)
     term->setAttr(kBlockIdsAttr, ArrayAttr::get(term->getContext(), {id}));
+}
+
+/// The negation sea-prune-edges makes of a merged assert whose continuation
+/// is dead (J1): `sea.assume (xor P, true)` right before the marked
+/// `sea.br` into the landing block (prints aside). Any use of that shape
+/// counts: cse may merge J1's xor with an identical one before it, and
+/// prunedAssertCond (Interpreter.cpp) still reads P through it.
+static bool isPrunedAssertNegation(XorOp op) {
+  for (Operation *u : op->getUsers()) {
+    if (!isa<AssumeOp>(u))
+      continue;
+    Operation *next = nextNonPrintOp(u);
+    auto n = next ? dyn_cast<NameLoc>(next->getLoc()) : NameLoc();
+    // kMergedAssertLocName (Passes.h; the dialect does not depend on it)
+    if (isa_and_present<BrOp>(next) && n &&
+        n.getName().getValue() == "sea.assert")
+      return true;
+  }
+  return false;
+}
+
+Operation *negatedSingleUseCompare(XorOp op) {
+  if (!op.getResult().getType().isInteger(1))
+    return nullptr;
+  Value c;
+  if (matchPattern(op.getRhs(), m_One()))
+    c = op.getLhs();
+  else if (matchPattern(op.getLhs(), m_One()))
+    c = op.getRhs();
+  else
+    return nullptr;
+  Operation *cmp = c.getDefiningOp();
+  if (!isa_and_present<ICmpOp, AddrCmpOp>(cmp) || isPrunedAssertNegation(op))
+    return nullptr;
+  // the xor is its one use; strong prints aside (they show values and
+  // change nothing, docs/design/Print.md: the query stays the same with
+  // them, and the comparison stays for them)
+  for (Operation *u : c.getUsers())
+    if (u != op.getOperation() && !isPrintOp(u))
+      return nullptr;
+  return cmp;
 }
 
 bool isPrintOp(Operation *op) {

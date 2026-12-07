@@ -43,6 +43,18 @@ The details behind the `sea-vc --help` category `checks` and the workflow topics
                                  #   (the expanded part options) and
                                  #   d/manifest.json (each part's argv,
                                  #   run in d), run none: result: none
+  sea-vc p.mlir --lower --recover-asserts  # SeaHorn's one error block
+                                 #   -> one assert per sassert site, at
+                                 #   its location, before every other
+                                 #   pass (vc.recover-asserts:)
+  sea-vc p.mlir --lower --recover-asserts --split-asserts --split-asserts-log
+                                 # lemma chains: one part per assert,
+                                 #   the asserts before it on a path
+                                 #   assumed, each a sea-vc run of its
+                                 #   own; split-asserts.part: at=<loc>
+                                 #   assumed=<n> result= time=; unsat
+                                 #   iff every part is, sat if one is
+                                 #   (its at= is the failing assert)
   sea-vc p.mlir --lower --range-fold=check  # its paranoid job: assert
                                  #   every fold instead, drop the
                                  #   program's asserts; unsat = every
@@ -65,6 +77,8 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 - [`check-inb.parts`](../../reference/output-formats.md#the-a-inb-discharge-job)
 - [`check-inb.part-diags`](../../reference/output-formats.md#the-a-inb-discharge-job)
 - [`check-inb.discharges`](../../reference/output-formats.md#the-a-inb-discharge-job)
+- [`vc.recover-asserts`](../../reference/output-formats.md#recovered-assertions-and-the-per-assert-job)
+- [`split-asserts.split`, `split-asserts.part`, `split-asserts.assumed`, `split-asserts.parts`, `split-asserts.under`, ...](../../reference/output-formats.md#recovered-assertions-and-the-per-assert-job)
 - [`assume.ptrint-provenance`](../../reference/output-formats.md#text)
 - [`assume.ptr-meta-intact`](../../reference/output-formats.md#text)
 - [`vc.ptr-meta-root`](../../reference/output-formats.md#text)
@@ -81,7 +95,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 
 ## jsonl records
 
-The records of this area (`--format=jsonl`): `check-inb`, `check-inb.solver`, `check-inb.split`, `check-inb.ptr-meta`, `check-inb-dir`, `check-inb.manifest`, `check-inb.part`, `check-inb.part-error`, `check-inb.parts`, `check-inb.part-diags`, `check-inb.discharges`, `premise`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
+The records of this area (`--format=jsonl`): `check-inb`, `check-inb.solver`, `check-inb.split`, `check-inb.ptr-meta`, `check-inb-dir`, `check-inb.manifest`, `check-inb.part`, `check-inb.part-error`, `check-inb.parts`, `check-inb.part-diags`, `check-inb.discharges`, `premise`, `split-asserts.split`, `split-asserts-dir`, `split-asserts.manifest`, `split-asserts.part`, `split-asserts.part-error`, `split-asserts.assumed`, `split-asserts.parts`, `split-asserts.part-diags`, `split-asserts.under`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
 
 ## Options
 
@@ -95,3 +109,10 @@ The full descriptions; `sea-vc --help` shows one line each.
 - `--check-align`: With `--lower`: the A-ALIGN discharge job: assert every `align` promise of a load / store / memset / memmove (after placement, before widening) instead of the program's own asserts, which are dropped; unsat = every promise holds (within the bound)
 - `--check-ptr-index`: With `--lower`: the paranoid job of the trusted GEP flags: assert the no-wrap promise (P1-P3) of every inbounds / nusw / nuw `sea.ptr.index` at the accesses that use it, drop the program's own asserts; unsat = every used promise holds (within the bound). Not with `--check-align` (docs/design/PtrIndex.md section 6)
 - `--check-ptr-index-assume-asserts`: Diagnostic for --check-ptr-index, never a discharge: the program's asserts become assumes (circular with the main job)
+- `--recover-asserts`: With `--lower`: run `sea-recover-asserts` on the selected program first, before `--summarize-loops`, `--unroll` and every lowering pass: SeaHorn's one error block becomes one `sea.assert` per sassert site, at the sassert's location, conjunctions of -O3 `or.cond` split (`vc.recover-asserts: edge= assume= residual= conjuncts= trivial= markers= matched= [program=]`). The pass refuses a `sea.loop` (`recover-asserts.loop-op`), so it does not combine with `--summarize-loops`, nor with `--unroll` on a program with `sea.loop`; CFG loops are fine. Default off. Not with `--check-inb`, `--check-align`, `--check-ptr-index` (`vc.recover-asserts-job`) ([Recovering assertions](../../design/RecoverAsserts.md))
+- `--split-asserts`: With `--lower`: one part per assert of the program, the asserts before it on a path assumed (a lemma chain), each part lowered and run as a sea-vc process of its own with the command line's solver and options (the `--check-inb` driver without its instrumentation). `split-asserts.part:` per part, with its assert's location and the number of asserts it assumes; `result: unsat` iff every part is unsat and none skipped, `sat` if a part is sat; a part's error status is the run's. After `--recover-asserts` on a SeaHorn export (without it: one assert, one part); the export must keep assumes separate (the `sea yama -y sea-mlir-export` profile sets `horn-unify-assumes: false`; a hand-made yama config or `--horn-unify-assumes=true`, as in SeaHorn's own vacuity configs, merges every assume into the error block, and recovery then finds one assume site and nothing per sassert; [Unified assumptions](../../reference/limitations.md#programs-exported-by-seahorn)). Default off. Not with `--check-inb`, `--check-align`, `--check-ptr-index`, `--reach`, `--range-fold=check`, `--ptr-companion=check`, `--unroll-check-cuts`, `--replay-original`, the `--check-inb-*` options (`vc.split-asserts-job`) or `--summarize-loops` ([Command line](../../design/RecoverAsserts.md#command-line))
+- `--split-asserts-log`: With `--split-asserts`: after each part line, `split-asserts.assumed: <i> <loc> ...`, the locations of the asserts the part assumes; default off
+- `--split-asserts-dir=<dir>`: With `--split-asserts`: keep the parts, `parts.cfg`, `manifest.json` and the outputs in this directory, as `--check-inb-dir`; default: a temporary one, removed. A part's full output (its own lines, e.g. `seam.inb-violation:` of a `vc.seam-inb-spurious` part) is in `part-<i>.jsonl` and `part-<i>.err` there; the job's output shows each failed part's error kind (`error=` on `split-asserts.part:`) and first error line (`split-asserts.part-error:`)
+- `--split-asserts-max-time=<s>`: With `--split-asserts`: start no part after this many seconds (0, the default: no limit); a skipped part makes the result unknown
+- `--recover-asserts-markers`: With `--recover-asserts`: mode B, the input's other asserts are markers, and a site whose condition a dominating marker checks becomes an assume, with warnings for the unmatched; no producer emits markers; default off
+- `--abstract-in=<file>`: Set by `--split-asserts` on each part (not for direct use): the abstract program, before the lowering, that a part's `--seam` replay failure is classified on, as the one query classifies its own (`vc.seam-inb-spurious`, status 4); the job writes it as `abstract.mlir` in its directory when it runs under `--seam` with premises on an abstract program. The file must hold one program, the one the part was split from (the part `@p.assert<i>`, the program `@p`); it is refused (`vc.abstract-in`) with `--lower`, without `--seam` or with its premises off, for a missing file and for another program
