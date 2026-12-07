@@ -213,9 +213,9 @@ class SeaMlir < Formula
   test do
     version_text = shell_output("#{bin}/sea-vc --version")
     assert_match "sea-mlir", version_text
-    assert_match(/^ *z3 5\.4\.2/, version_text)
+    assert_match(/^ *z3 5\.5\.0/, version_text)
     assert_match(/^ *yices 2\.8\.0$/, version_text)
-    assert_match(/^ *bitwuzla 0\.9\.1$/, version_text)
+    assert_match(/^ *bitwuzla 0\.11\.1$/, version_text)
     # docker/smoke/sat.mlir and unsat.mlir
     (testpath/"sat.mlir").write <<~MLIR
       sea.program @sat {
