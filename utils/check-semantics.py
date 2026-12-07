@@ -10,7 +10,8 @@ z3 computes the expected result with `(simplify ...)` on the SMT-LIB term
 - sea-run, interpreting a generated program with --trace (the interpreter's
   op semantics);
 - with --sea-expr-eval, the same term built as an Expr and solved with z3
-  and with Yices (and with Bitwuzla under --bitwuzla) through sea's
+  and with Yices (and with Bitwuzla under --bitwuzla, and with the arena
+  backend, the arena rewrite then z3, under --arena) through sea's
   marshalling (what the VC generator relies on);
 - with --sea-opt, sea-run on the program after sea-expand-intrinsics (the
   expansion of intrinsic ops into core ops);
@@ -1363,6 +1364,11 @@ def main():
         action="store_true",
         help="also check Expr -> Bitwuzla (needs --sea-expr-eval built with Bitwuzla)",
     )
+    ap.add_argument(
+        "--arena",
+        action="store_true",
+        help="also check Expr -> the arena backend (the arena rewrite, then z3)",
+    )
     ap.add_argument("--sea-opt", help="also check sea-run after sea-expand-intrinsics")
     ap.add_argument("--sea-vc", help="also check sea.box.set under sea-vc --mem=lambda")
     ap.add_argument(
@@ -1463,6 +1469,7 @@ def main():
                 ["z3"]
                 + ([] if args.no_yices else ["yices"])
                 + (["bitwuzla"] if args.bitwuzla else [])
+                + (["arena"] if args.arena else [])
             )
             for solver in solvers:
                 # an Expr line is a term for every solver, or (solvers, term)

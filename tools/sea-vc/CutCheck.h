@@ -75,6 +75,8 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
       "unroll-check-cuts", "x-cut-query-arg", "x-cut-query-from-round",
       "x-diag-kind-prefix",
+      // --solver=arena: the cut query would write the same log files
+      "arena-log",
       // --check-inb: the cut query is made of its instrumented program
       // and runs as a safety job (Unroll.md, "Composition with a job")
       "check-inb", "check-inb-dir", "check-inb-static", "check-inb-keep",

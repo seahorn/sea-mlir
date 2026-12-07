@@ -49,6 +49,7 @@
 #include "sea/Expr/Smt/SolverFactory.h"
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/ExprOpBinder.hh"
+#include "sea/Expr/Smt/ArenaSolver.hh"
 #include "sea/Expr/Smt/LogicGuard.h"
 #include "sea/Expr/Smt/Z3SolverImpl.hh"
 #include "sea/Support/Diag.h"
@@ -549,6 +550,97 @@ void testDeep(Terms &T) {
   llvm::outs() << "deep: ok\n";
 }
 
+/// Backend::Arena (ArenaSolver.hh): the arena rewrite in front of z3. Each
+/// check solves its whole assertion set anew (push / pop, several checks,
+/// assumptions); a model is of the asserted query, also for an atom the
+/// rewrite removed or drop-def dropped; a query outside the bit-vector
+/// layer is an error, never solved another way.
+void testArena(Terms &T) {
+  SolverConfig cfg;
+  cfg.kindPrefix = "t.";
+  auto stats = std::make_shared<sea::solver::ArenaStats>();
+  cfg.arenaStats = stats;
+  auto num = [](const Expr &v) { return bv::toMpz(v); };
+  CHECK(sea::solver::available(Backend::Arena), "arena available");
+  {
+    // y ^ y = 0: y leaves the query; any value of it is a model
+    auto s = sea::solver::makeSolver(T.efac, Backend::Arena, Limits(), cfg);
+    Expr x = T.var("ax", 8), y = T.var("ay", 8);
+    CHECK(s && s->add(mk<EQ>(mk<BADD>(x, mk<BXOR>(y, y)), T.num(5, 8))),
+          "arena add");
+    CHECK(s->check() == SolverResult::SAT, "arena sat");
+    auto m = s->get_model();
+    CHECK(m && num(m->eval(x, true)).get_ui() == 5, "arena model of x");
+    CHECK(m && bv::is_bvnum(m->eval(y, true)), "arena model completes y");
+    // push / pop: each check solves the assertions of its frame
+    s->push();
+    CHECK(s->add(mk<EQ>(x, T.num(6, 8))), "arena add in frame");
+    CHECK(s->check() == SolverResult::UNSAT, "arena unsat in frame");
+    s->pop();
+    CHECK(s->check() == SolverResult::SAT, "arena sat after pop");
+    Expr lit = mk<EQ>(x, T.num(7, 8));
+    ExprVector lits{lit};
+    CHECK(s->check_with_assumptions(llvm::make_range(
+              lits.cbegin(), lits.cend())) == SolverResult::UNSAT,
+          "arena unsat under an assumption");
+    unsigned before = sea::diag::count("t.arena-unsat-core");
+    ExprVector core;
+    s->unsat_core(core);
+    CHECK(core.empty() && sea::diag::count("t.arena-unsat-core") == before + 1,
+          "arena: no unsat core, an error");
+    CHECK(s->check() == SolverResult::SAT, "arena sat again");
+    unsigned p0 = sea::diag::count("t.arena-pop");
+    s->pop();
+    CHECK(sea::diag::count("t.arena-pop") == p0 + 1,
+          "arena pop without push: error");
+  }
+  {
+    // drop-def: d = x + 1 is dropped (d has no other use); its value comes
+    // from the definition
+    SolverConfig dc = cfg;
+    dc.arenaDropDefs = true;
+    auto s = sea::solver::makeSolver(T.efac, Backend::Arena, Limits(), dc);
+    Expr x = T.var("dx", 8), d = T.var("dd", 8);
+    const uint64_t dropped = stats->dropped;
+    CHECK(s->add(mk<EQ>(d, mk<BADD>(x, T.num(1, 8)))) &&
+              s->add(mk<BUGT>(x, T.num(200, 8))),
+          "drop-def add");
+    CHECK(s->check() == SolverResult::SAT, "drop-def sat");
+    CHECK(stats->dropped > dropped, "drop-def dropped the definition");
+    auto m = s->get_model();
+    const unsigned long xv = num(m->eval(x, true)).get_ui(),
+                        dv = num(m->eval(d, true)).get_ui();
+    CHECK(xv > 200 && dv == (xv + 1) % 256, "drop-def model of d");
+  }
+  {
+    // an array: outside the layer the arena takes
+    auto s = sea::solver::makeSolver(T.efac, Backend::Arena, Limits(), cfg);
+    Expr a = bind::mkConst(
+        mkTerm<std::string>("arr", T.efac),
+        sort::arrayTy(bv::bvsort(8, T.efac), bv::bvsort(8, T.efac)));
+    unsigned before = sea::diag::count("t.arena-unsupported");
+    CHECK(s->add(mk<EQ>(op::array::select(a, T.num(0, 8)), T.num(1, 8))),
+          "array add");
+    CHECK(s->check() == SolverResult::ERROR, "array: error");
+    CHECK(sea::diag::count("t.arena-unsupported") == before + 1,
+          "array: arena-unsupported");
+  }
+  {
+    // a tactic z3 rejects: null solver
+    SolverConfig bad = cfg;
+    bad.arenaTactic = "(then";
+    unsigned before = sea::diag::count("t.z3-tactic");
+    CHECK(!sea::solver::makeSolver(T.efac, Backend::Arena, Limits(), bad),
+          "arena bad tactic: null");
+    CHECK(sea::diag::count("t.z3-tactic") == before + 1,
+          "arena bad tactic: error");
+  }
+  CHECK(stats->checks == 7 && stats->rewrites == 6,
+        "arena counts: checks=" << stats->checks
+                                << " rewrites=" << stats->rewrites);
+  llvm::outs() << "arena: ok\n";
+}
+
 int main(int argc, char **argv) {
   Terms T;
   if (argc > 1 && std::string(argv[1]) == "bitwuzla-core-without-option")
@@ -558,6 +650,7 @@ int main(int argc, char **argv) {
   testOptional(T, Backend::Yices);
   testOptional(T, Backend::Bitwuzla);
   testBitwuzlaCores(T);
+  testArena(T);
   testNaryBv(T);
   testDeep(T);
   llvm::outs() << "failures: " << failures << "\n";

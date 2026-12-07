@@ -1,0 +1,32 @@
+// Usage errors of the lin-eqs phase and of --root-elim-incremental
+// (sea-terms; docs/design/Arena.md, "Linear equations"). The phase is on
+// by default with --rewrite=dag, so --lin-eqs-* is accepted there without
+// --rewrite-lin-eqs; it is an error where the phase is off.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+RUN: sea-terms %t/in/q.smt2 --rewrite=dag --lin-eqs-form=diff | FileCheck %s --check-prefix=DAG
+DAG: rewrite.lin-eqs: {{.*}} form=diff
+
+RUN: not sea-terms %t/in/q.smt2 --rewrite=port --lin-eqs-form=diff 2>&1 | FileCheck %s --check-prefix=OFF
+RUN: not sea-terms %t/in/q.smt2 --rewrite=dag --rewrite-lin-eqs=false --lin-eqs-gate=site 2>&1 | FileCheck %s --check-prefix=OFF
+RUN: not sea-terms %t/in/q.smt2 --lin-eqs-order=key 2>&1 | FileCheck %s --check-prefix=OFF
+OFF: --lin-eqs-* need the lin-eqs phase{{.*}}[terms.usage]
+
+RUN: not sea-terms %t/in/q.smt2 --rewrite-lin-eqs 2>&1 | FileCheck %s --check-prefix=NOREW
+NOREW: --rewrite-lin-eqs needs --rewrite [terms.usage]
+RUN: not sea-terms %t/in/q.smt2 --rewrite=dag --lin-eqs-form=foo 2>&1 | FileCheck %s --check-prefix=FORM
+FORM: [terms.usage]
+RUN: not sea-terms %t/in/q.smt2 --rewrite=dag --lin-eqs-cost=1,2 2>&1 | FileCheck %s --check-prefix=COST
+COST: [terms.usage]
+RUN: not sea-terms %t/in/q.smt2 --rewrite=dag --root-elim-incremental=false 2>&1 | FileCheck %s --check-prefix=INC
+INC: --root-elim-* need --rewrite-root-elim [terms.usage]
+
+//--- q.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun y () (_ BitVec 8))
+(declare-fun p () Bool)
+(assert (= p (= (bvadd (bvmul x #x03) y) x)))
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

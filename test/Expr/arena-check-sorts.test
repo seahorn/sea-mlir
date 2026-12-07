@@ -1,0 +1,33 @@
+// utils/arena-check.py's rule classes compare constants with their sorts
+// (3 of bv8 is not 3 of bv16, true is not 1 of bv1): every class rejects
+// an ill-sorted step it is run on directly (the d sort checks are off), and
+// none loops. A log reaches the classes with ill-sorted compares only
+// through atoms of the unknown sort ? (--unbound; bound runs fix every sort
+// from the term files first).
+RUN: rm -rf %t && mkdir -p %t
+RUN: %python %S/Inputs/arena-check-sorts.py %sea_src_root/utils/arena-check.py | FileCheck %s
+CHECK-NOT: ACCEPTED
+CHECK-NOT: TIMEOUT
+CHECK: eq_bv8_bv16: rejected
+CHECK: eq_bool_bv: rejected
+CHECK: eq_bool_bv1: rejected
+CHECK: xor_eq_widths: rejected
+CHECK: push_bv_bool: rejected
+CHECK: eval_eq_widths: rejected
+CHECK: eval_sides: rejected
+CHECK: ac_sides: rejected
+CHECK: ac_term: rejected
+CHECK: lin_sides: rejected
+CHECK: lin_term: rejected
+CHECK: lin_eq: rejected
+CHECK: slice_sides: rejected
+CHECK-NOT: ACCEPTED
+CHECK-NOT: TIMEOUT
+
+RUN: %python %S/Inputs/arena-check-sorts.py --log %t/x.log
+RUN: not %python %sea_src_root/utils/arena-check.py %t/x.log --unbound | FileCheck %s --check-prefix=UNBOUND
+UNBOUND: error: [e.bool]
+UNBOUND: verdict: rejected
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

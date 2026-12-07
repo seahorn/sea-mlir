@@ -18,11 +18,14 @@
 #include "sea/Expr/AckCellsPlan.hh"
 #include "sea/Expr/AckRelax.hh"
 #include "sea/Expr/Ackermann.hh"
+#include "sea/Expr/Arena/ArenaCompare.hh"
+#include "sea/Expr/Arena/TermsIO.hh"
 #include "sea/Expr/CanonicalSums.hh"
 #include "sea/Expr/ExprAPInt.hh"
 #include "sea/Expr/ExprMlir.hh"
 #include "sea/Expr/InitialWords.hh"
 #include "sea/Expr/ReadCells.hh"
+#include "sea/Expr/RewriteBench.hh"
 #include "sea/Expr/ScopedMarks.hh"
 #include "sea/Expr/SeaMRules.hh"
 #include "sea/Expr/Smt/Yices2SolverImpl.hh"
@@ -30,6 +33,7 @@
 #ifdef WITH_BITWUZLA
 #include "sea/Expr/Smt/BitwuzlaSolverImpl.hh"
 #endif
+#include "sea/Expr/Smt/ArenaSolver.hh"
 #include "sea/Expr/Smt/EZ3.hh"
 #include "sea/Expr/Smt/LogicGuard.h"
 #include "sea/Expr/Smt/SolverFactory.h"
@@ -115,11 +119,64 @@ static cl::opt<Backend>
             cl::values(clEnumValN(Backend::Z3, "z3", "z3 (default)"),
                        clEnumValN(Backend::Yices, "yices", "Yices 2"),
                        clEnumValN(Backend::Bitwuzla, "bitwuzla",
-                                  "Bitwuzla (if built with BITWUZLA_ROOT)")));
+                                  "Bitwuzla (if built with BITWUZLA_ROOT)"),
+                       clEnumValN(Backend::Arena, "arena",
+                                  "the arena rewriter in front of z3, an "
+                                  "experiment backend (each check rewritten "
+                                  "as sea-terms --rewrite=dag, then z3; "
+                                  "docs/design/QfbvDriver.md)")));
+
+/// --solver=arena: the solver of the verdict and of the reach, --ack-relax
+/// and --split part checks; z3 for the auxiliary checks
+static cl::opt<std::string> arenaEffort(
+    "arena-effort",
+    cl::desc("With --solver=arena: the rewrite's effort, full (solve-eqs to "
+             "its fixpoint, checked by a whole-cone size phase; default) or "
+             "fast (at most 32 phases, no whole-cone check), as sea-terms "
+             "--rewrite-effort"),
+    cl::init("full"));
+
+static cl::opt<bool> arenaDropDefs(
+    "arena-drop-defs",
+    cl::desc("With --solver=arena: drop-def as the rewrite's final phase "
+             "(definitions x = t whose atom has no other use removed; a "
+             "model gives x the value of t); default off"),
+    cl::init(false));
+
+static cl::opt<std::string> arenaSolverLog(
+    "arena-log",
+    cl::desc("With --solver=arena: write the certificate log of each "
+             "rewrite, <prefix>.log, .rules.json, .in.terms, .out.terms "
+             "(check k > 1 of the run: <prefix>.<k>.*), for "
+             "utils/arena-certify.py"),
+    cl::value_desc("prefix"), cl::init(""));
+
+/// z3 or the arena backend (z3 behind the rewrite): the z3 limits and
+/// settings apply
+static bool z3Family() {
+  return backend == Backend::Z3 || backend == Backend::Arena;
+}
+
+/// The backend of the auxiliary checks (--seam-check, --narrow-check, ...):
+/// the verdict's, but z3 for --solver=arena
+static Backend auxBackend() {
+  return backend == Backend::Arena ? Backend::Z3 : backend;
+}
 
 static cl::opt<bool> smt2("smt2",
                           cl::desc("Print the query as SMT-LIB and exit"),
                           cl::init(false));
+
+static cl::opt<bool>
+    terms("terms",
+          cl::desc("Print the query in the arena term format "
+                   "(docs/design/ArenaFormat.md) and exit: the query --smt2 "
+                   "prints, pure bit-vector / Boolean or an error "
+                   "(vc.terms-not-bv); read it with sea-terms"),
+          cl::init(false));
+
+/// --smt2 or --terms: stdout is the query, the statistics go to stderr
+static bool queryOut() { return smt2 || terms; }
 
 static cl::opt<sea::solver::Smt2Dialect> smt2Dialect(
     "smt2-dialect",
@@ -672,7 +729,10 @@ static cl::opt<std::string> z3Tactic(
              "tactic.default_tactic, as SeaHorn's --horn-bmc-tactic; e.g. "
              "smtfd, sat; a tactic ending in `sat)` or `sat` also sets "
              "sat.euf=true, as SeaHorn). Applies to the solver of the verdict "
-             "only, not to the auxiliary checks. default: z3's own"),
+             "only, not to the auxiliary checks. default: z3's own. With "
+             "--solver=arena: the tactic of the solve after the rewrite "
+             "(postblast, the default: z3's qfbv stage after the bit-blast; "
+             "aig; bitblast; default: z3's own; or a tactic expression)"),
     cl::init("default"));
 
 static cl::opt<std::string> z3Logic(
@@ -1220,6 +1280,83 @@ static cl::opt<bool> dagStats(
     "dag-stats",
     cl::desc("Print the size of the query as a DAG (vc.dag-size) and the "
              "distinct DAG nodes per operator (vc.dag-op: <op> <n>)"),
+    cl::init(false));
+
+static cl::opt<unsigned> rewriteBench(
+    "x-rewrite-bench", cl::Hidden,
+    cl::desc("Measurement only: at the last encoding step (before "
+             "--vc-canonical-sums), rewrite the query N times with a fresh "
+             "rewriter of the --simplify rules (BvRules.hh, no memory rule, "
+             "no premise) and print the times and counters (rwbench.* "
+             "lines; include/sea/Expr/RewriteBench.hh, docs/design/Arena.md). "
+             "The query is not changed. Its time and nodes count in "
+             "vc-time and the --max-nodes budget. 0: off"),
+    cl::init(0));
+
+static cl::opt<bool> arenaCompare(
+    "x-arena-compare", cl::Hidden,
+    cl::desc("Measurement only: at the place of --x-rewrite-bench, run the "
+             "arena BV slice (include/sea/Expr/Arena/Machine.hh) and the "
+             "current rewriter of the --simplify rules once each on the "
+             "query and compare the outputs modulo term order (arena.* "
+             "lines; docs/design/Arena.md, \"The BV slice\"). The query is "
+             "not changed"),
+    cl::init(false));
+
+static cl::opt<std::string> arenaPolicy(
+    "x-arena-policy", cl::Hidden,
+    cl::desc("With --x-arena-compare (an error without it): the arena's "
+             "policy, port (default), dag (DAG-aware: arena.vs-port and "
+             "arena.cone-port lines added; docs/design/Arena.md, "
+             "\"DAG-aware scheduler\") or reject"),
+    cl::init("port"));
+
+static cl::opt<bool> arenaNoRevisit(
+    "x-arena-no-revisit", cl::Hidden,
+    cl::desc("With --x-arena-compare: do not wake the nodes of rejected "
+             "candidates when a node they would make appears "
+             "(docs/design/Arena.md, \"Revisiting rejected candidates\")"),
+    cl::init(false));
+
+static cl::opt<bool> arenaNoFanoutRevisit(
+    "x-arena-no-fanout-revisit", cl::Hidden,
+    cl::desc("With --x-arena-compare: do not wake the nodes of rejected "
+             "candidates when a fanout their costing read changes "
+             "(docs/design/Arena.md, \"Revisiting rejected candidates\")"),
+    cl::init(false));
+
+static cl::opt<bool> arenaNoLookahead(
+    "x-arena-no-lookahead", cl::Hidden,
+    cl::desc("With --x-arena-compare: cost every step alone, without the "
+             "follow-ups its rule enables (docs/design/Arena.md, "
+             "\"Lookahead\")"),
+    cl::init(false));
+
+static cl::opt<std::string> arenaTies(
+    "x-arena-ties", cl::Hidden,
+    cl::desc("With --x-arena-compare --x-arena-policy=dag: the queue's order "
+             "among nodes of one rank, id, term or walk (docs/design/Arena.md, "
+             "\"Term-order ties in the queue\")"),
+    cl::init(expr::arena::rw::tiesName(expr::arena::rw::kDefaultTies)));
+
+static cl::opt<std::string>
+    arenaLog("x-arena-log", cl::Hidden,
+             cl::desc("With --x-arena-compare: write <prefix>.log, .in.terms, "
+                      ".out.terms and .rules.json for utils/arena-certify.py"),
+             cl::init(""));
+
+static cl::opt<std::string> arenaDumps(
+    "x-arena-dumps", cl::Hidden,
+    cl::desc("With --x-arena-log: the query files, a comma-separated list of "
+             "terms (docs/design/ArenaFormat.md; what utils/arena-check.py "
+             "reads) and smt2 (for solvers; not read by the checker); "
+             "default terms"),
+    cl::init("terms"));
+
+static cl::opt<bool> arenaLogInputRef(
+    "x-arena-log-input-ref", cl::Hidden,
+    cl::desc("With --x-arena-log and terms dumps: the log names "
+             "<prefix>.in.terms and its hash instead of defining the input"),
     cl::init(false));
 
 static cl::opt<bool> arithStats(
@@ -2434,7 +2571,7 @@ static uint64_t countOps(Operation *op) {
     gOut->emit(res);
     gResultPrinted = true;
   }
-  raw_ostream &os = smt2 && !gOut->jsonl() ? errs() : vout();
+  raw_ostream &os = queryOut() && !gOut->jsonl() ? errs() : vout();
   printStats(os, [&](sea::stats::Report &r) {
     sea::stats::Line &l = r.line("budget")
                               .value("hit")
@@ -2905,6 +3042,34 @@ TYPICAL:
   sea-vc p.mlir --solver=bitwuzla  # same with Bitwuzla (only if sea-mlir was
                                  #   built with -DBITWUZLA_ROOT=<install>;
                                  #   else an error)
+  sea-vc p.mlir --lower --solver=arena  # experiment backend: each check's
+                                 #   assertions rewritten by the arena (the
+                                 #   pipeline of sea-terms --rewrite=dag),
+                                 #   then z3 with the tactic postblast (z3's
+                                 #   qfbv stage after the bit-blast; simplify
+                                 #   first with a division or remainder);
+                                 #   --z3-tactic=aig|bitblast|default|
+                                 #   <tactic> replaces it. A query
+                                 #   outside the Boolean / bit-vector layer
+                                 #   (an array left: --ackermannize=off, a
+                                 #   store the eager lowering keeps) is error
+                                 #   vc.arena-unsupported, exit 1, never
+                                 #   solved another way. Push / pop and
+                                 #   repeated checks (--reach, --ack-relax-
+                                 #   mode=incremental) solve each check's
+                                 #   whole assertion set anew. Models are of
+                                 #   the asserted query (atoms the rewrite
+                                 #   removed: any value; dropped definitions:
+                                 #   their terms' values) and replay as
+                                 #   usual. --arena-effort=full|fast (full),
+                                 #   --arena-drop-defs (off), --arena-log=
+                                 #   <prefix> (certificate log per check, for
+                                 #   utils/arena-certify.py). --timeout
+                                 #   covers the bit-vector check, rewrite and
+                                 #   solve (the rewrite is not interrupted);
+                                 #   --reach-rlimit is z3's after the
+                                 #   rewrite. The auxiliary checks
+                                 #   use z3. docs/design/QfbvDriver.md
   sea-vc p.mlir --smt2           # print the query (SMT-LIB) only: a
                                  #   header (; sea.smt2-dialect, one
                                  #   ; sea.smt2-nonportable <name> line per
@@ -2919,6 +3084,20 @@ TYPICAL:
                                  #   another (equivalent) query. No portable
                                  #   form: const-array (not Yices), lambda,
                                  #   quantifiers, array-map/-default, as-array
+  sea-vc p.mlir --lower --seam --terms > q.terms  # the query --smt2
+                                 #   prints, in the arena term format
+                                 #   (docs/design/ArenaFormat.md; atoms =
+                                 #   the VC's symbol names; mul overflow /
+                                 #   bvredor / bvredand in the portable
+                                 #   form, terms.expanded: <name> on
+                                 #   stderr; terms.nodes: <n>). Pure bit-
+                                 #   vector / Boolean only: arrays (memory
+                                 #   without --seam, a read --seam leaves
+                                 #   to an array, --mem=lambda), lambdas,
+                                 #   uninterpreted functions stop with
+                                 #   vc.terms-not-bv naming them. Solve,
+                                 #   rewrite or convert it with sea-terms
+                                 #   (sea-terms --agent)
   sea-vc p.mlir --lower --seam --split-leaves=@f.cc:768  # one part per leaf
                                  #   of the address loaded there, each with
                                  #   its counters, answer and time (SPLIT;
@@ -4346,6 +4525,21 @@ OUTPUT (stdout, `key: value` lines):
   vc.dag-size: <n>                (--dag-stats: distinct nodes of the query
                                   the solver gets; with --smt2 on stderr)
   vc.dag-op: <op> <n>             (--dag-stats: distinct nodes per operator)
+  rwbench.<key>: ...              (--x-rewrite-bench=N, hidden: the
+                                  --simplify rules timed on the query before
+                                  --vc-canonical-sums; docs/design/Arena.md)
+  arena.<key>: ...                (--x-arena-compare, hidden: the arena BV
+                                  slice against the current rewriter at the
+                                  same point; verdict identical|ac-order|
+                                  order-cascade|differ; --x-arena-policy=
+                                  port|dag|reject; --x-arena-no-revisit,
+                                  --x-arena-no-fanout-revisit,
+                                  --x-arena-no-lookahead,
+                                  --x-arena-ties=id|term|walk: the dag
+                                  scheduler switches; arena.rows: total=
+                                  live= killed= edges=, the arena's table
+                                  at the end; sea-rewrite-bench --agent
+                                  lists the keys)
   arith.total: ops=<n> attributed=<n> unattributed=<n> locations=<n>
                shared=<n>          (--arith-stats; with --smt2 on stderr:
                                   the distinct bvmul / bvudiv / bvsdiv /
@@ -4476,6 +4670,17 @@ OUTPUT (stdout, `key: value` lines):
                                   result rests on; docs/design/CheckInb.md)
   solver-answer: sat|unsat|unknown  (the solver's answer, after its check;
                                   not the verdict)
+  arena.config: effort=full|fast drop-defs=0|1
+                tactic=postblast|aig|bitblast|default|<expr>|none
+  arena.checks: <n>               (--solver=arena, after the solve or the
+  arena.rewrite-time: <s>          reach targets: sums over the run's arena
+  arena.solve-time: <s>            checks; rewrite-time: import, rewrite,
+  arena.nodes-before: <n>          export; solve-time: z3; nodes: the cones
+  arena.nodes-after: <n>           at import and after the rewrite;
+  arena.rewrite: rewrites= solve-eqs-fired= dropped= rewrite-timeouts=
+                bv-check-time= (the check of the bit-vector layer, s)
+                                  BRUNCH_STAT for checks, the times and
+                                  the nodes)
   result: sat|unsat|unknown|none  (the verdict, one line per run that
                                   reached a solver: sat / unsat only with
                                   exit status 0 and a confirmed answer (a
@@ -5621,6 +5826,8 @@ Kinds and fields:
   smt2          (--smt2) the query in text (its header, the query, its
                 `; sea.block-ids` lines); the statistics follow as records on stdout (text
                 mode: stderr)
+  terms         (--terms) the query as a term file in text; the statistics
+                follow as records on stdout (text mode: stderr)
   print         path (scope.tag[.leaf|[i]]), [scope], [at], [at_inlined],
                 [at_name], [depth] (tree),
                 and the value: type (iN|ptr|addr), integers fmt + value
@@ -6160,7 +6367,7 @@ int main(int argc, char **argv) {
   // statistics: stderr under --smt2 (stdout is the query), unless jsonl
   // (the query is a record then)
   auto statOut = [&]() -> raw_ostream & {
-    return smt2 && !emitter.jsonl() ? errs() : vout();
+    return queryOut() && !emitter.jsonl() ? errs() : vout();
   };
   // the version first, so that every output (and bug report) carries it
   statOut() << "tool.version: " << sea::versionString() << "\n";
@@ -6175,12 +6382,14 @@ int main(int argc, char **argv) {
                 "--yices-* are unavailable (configure with "
                 "-DSEA_ENABLE_YICES=ON -DYICES2_ROOT=<install>)");
 #endif
-  if (smt2Dialect.getNumOccurrences() && backend != Backend::Z3)
-    return fail("--smt2-dialect needs --solver=z3 (z3's printer; Bitwuzla "
-                "prints its own query)");
-  if (vcgenOnly && smt2)
-    return fail("--vcgen-only runs no solver; --smt2 prints the solver's "
-                "query: use one");
+  if (smt2Dialect.getNumOccurrences() && !z3Family())
+    return fail("--smt2-dialect needs --solver=z3 or arena (z3's printer; "
+                "Bitwuzla prints its own query)");
+  if (vcgenOnly && queryOut())
+    return fail("--vcgen-only runs no solver; --smt2 / --terms print the "
+                "solver's query: use one");
+  if (smt2 && terms)
+    return fail("--smt2 and --terms both print the query: use one");
   const bool reach = reachKind != sea::ReachKind::Off;
   if (!reach &&
       (reachRlimit || !reachWitness.empty() ||
@@ -6287,8 +6496,8 @@ int main(int argc, char **argv) {
     if (failed(sea::readCorpus(c, reachCorpusEntries, error)))
       return fail("--reach-corpus: " + error);
   }
-  if (reach && (smt2 || vcgenOnly))
-    return fail("--reach runs its own queries: not with --smt2 or "
+  if (reach && (queryOut() || vcgenOnly))
+    return fail("--reach runs its own queries: not with --smt2, --terms or "
                 "--vcgen-only");
   if (vcFoldTopEqs && reach)
     return fail("--vc-fold-top-eqs: not with --reach (its targets are "
@@ -6306,8 +6515,15 @@ int main(int argc, char **argv) {
                 ptrCompanion == CompanionMode::Check))
     return fail("--reach: --ptr-companion=assume|check is not supported "
                 "(use exact or off)");
-  if (reach && reachRlimit && backend != Backend::Z3)
-    return fail("--reach-rlimit is a z3 limit (--solver=z3)");
+  if (reach && reachRlimit && !z3Family())
+    return fail("--reach-rlimit is a z3 limit (--solver=z3 or arena)");
+  if (backend != Backend::Arena &&
+      (arenaEffort.getNumOccurrences() || arenaDropDefs.getNumOccurrences() ||
+       !arenaSolverLog.empty()))
+    return fail("--arena-effort, --arena-drop-defs and --arena-log need "
+                "--solver=arena");
+  if (arenaEffort != "full" && arenaEffort != "fast")
+    return fail("--arena-effort: full or fast, not '" + arenaEffort + "'");
   if (memLimitPlant && !memLimit)
     return fail("--mem-limit-plant needs --mem-limit");
   // --mem-trace / --max-nodes / --max-rss: the watch of every VC run's
@@ -6795,10 +7011,11 @@ int main(int argc, char **argv) {
     relaxSel = expr::AckRelaxSelector::parse(ackRelax, err);
     if (!relaxSel)
       return fail(err);
-    if (smt2 || vcgenOnly || reach)
-      return fail("--ack-relax solves the query in rounds: not with --smt2, "
-                  "--vcgen-only or --reach (--ack-relax-smt2 writes the last "
-                  "round's query)");
+    if (queryOut() || vcgenOnly || reach)
+      return fail(
+          "--ack-relax solves the query in rounds: not with --smt2, "
+          "--terms, --vcgen-only or --reach (--ack-relax-smt2 writes the last "
+          "round's query)");
     // a context in one-shot mode takes no assertion after a check
     if (ackRelaxMode == AckRelaxMode::Incremental &&
         backend == Backend::Yices &&
@@ -6856,7 +7073,8 @@ int main(int argc, char **argv) {
                 "equality of memories is not specified for lambdas)");
   if (lambdaMem && backend != Backend::Z3)
     return fail("vc.lambda-unsupported: --mem=lambda needs --solver=z3 "
-                "(the Yices and Bitwuzla marshalers refuse lambdas)");
+                "(the Yices and Bitwuzla marshalers refuse lambdas; the "
+                "arena takes bit-vectors only)");
   // case splitting (sea/VC/Split.h)
   const bool splitOn = !splitBool.empty() || !splitLeaves.empty() || splitAuto;
   gSplitRun = splitOn;
@@ -6864,8 +7082,8 @@ int main(int argc, char **argv) {
     if (splitOn)
       return fail("--split-candidates lists split targets without solving: "
                   "not with --split, --split-leaves or --split-auto");
-    if (smt2 || reach || lambdaMem)
-      return fail("--split-candidates: not with --smt2, --reach or "
+    if (queryOut() || reach || lambdaMem)
+      return fail("--split-candidates: not with --smt2, --terms, --reach or "
                   "--mem=lambda");
     if (!seam)
       return fail("--split-candidates ranks SeaM's open alias questions: "
@@ -6930,9 +7148,9 @@ int main(int argc, char **argv) {
   if ((splitOn || splitCandidatesOpt) && relaxSel)
     return fail("--ack-relax: not with --split, --split-leaves, --split-auto "
                 "or --split-candidates");
-  if (splitOn && (smt2 || reach || lambdaMem))
+  if (splitOn && (queryOut() || reach || lambdaMem))
     return fail("--split, --split-leaves and --split-auto: not with --smt2 "
-                "(use --split-smt2), --reach or --mem=lambda");
+                "(use --split-smt2), --reach or --mem=lambda (nor --terms)");
   if (!splitPlant.empty() && splitPlant != "drop-case" &&
       splitPlant != "wrong-value")
     return fail("--x-split-plant: drop-case or wrong-value");
@@ -7054,7 +7272,10 @@ int main(int argc, char **argv) {
   // bvsmulo, checked against z3's by check-semantics.py --bitwuzla); Yices
   // gets the expansion (as do add / sub overflow for every solver: solvers
   // expand those eagerly anyway).
-  bool nativeMulOverflow = backend != Backend::Yices;
+  // The arena backend gets the expansion too: its term layer has no
+  // overflow predicate (a query with one would be arena-unsupported).
+  bool nativeMulOverflow =
+      backend != Backend::Yices && backend != Backend::Arena;
   // --check-inb: instrument, split, and run each part as a job of its own
   if (checkInb) {
     if (!program)
@@ -8242,7 +8463,7 @@ int main(int argc, char **argv) {
                         "whole VC");
     }
     if (iteCensus) {
-      printIteStats(*iteCensus, program, smt2 && !gOut->jsonl());
+      printIteStats(*iteCensus, program, queryOut() && !gOut->jsonl());
       iteStatsDone = true;
     }
     SEA_PHASE_END(encodePhase)
@@ -9425,6 +9646,74 @@ int main(int argc, char **argv) {
                     clash + "'");
       lap("vc-defs");
     }
+    // --x-rewrite-bench: the baseline of a rewriter at this point
+    // (docs/design/Arena.md, "Measurement drivers"); the query is not changed
+    if (rewriteBench) {
+      raw_ostream &os = statOut();
+      const expr::BaseRegistry &bases = vcgen.baseRegistry();
+      size_t basesIn = 0;
+      {
+        expr::ScopedExprSet seen(query->efac(), "rwbench-bases");
+        llvm::SmallVector<expr::ENode *> stack{query.get()};
+        while (!stack.empty()) {
+          expr::ENode *n = stack.pop_back_val();
+          if (!seen.insert(n))
+            continue;
+          if (bases.isBase(expr::Expr(n)))
+            ++basesIn;
+          for (auto it = n->args_begin(), end = n->args_end(); it != end; ++it)
+            stack.push_back(*it);
+        }
+      }
+      os << "rwbench.bases: registered=" << bases.size()
+         << " in-query=" << basesIn << "\n";
+      expr::rwbench::print(
+          os, expr::rwbench::run(efac, bases, query, rewriteBench, nullptr,
+                                 expr::plainSimplifyOptions(seamOpts)));
+    }
+    // --x-arena-compare: the arena BV slice against the current rewriter at
+    // the same point (docs/design/Arena.md, "The BV slice"); the query is
+    // not changed
+    expr::arena::rw::Policy policy;
+    if (!expr::arena::rw::parsePolicy(arenaPolicy, policy))
+      return fail("--x-arena-policy: unknown policy '" + arenaPolicy + "'");
+    expr::arena::rw::SchedTuning arenaTune;
+    arenaTune.revisit = !arenaNoRevisit;
+    arenaTune.fanoutRevisit = !arenaNoFanoutRevisit;
+    arenaTune.lookahead = !arenaNoLookahead;
+    if (!expr::arena::rw::parseTies(arenaTies, arenaTune.ties))
+      return fail("--x-arena-ties: unknown order '" + arenaTies + "'");
+    expr::arena::LogFiles arenaFiles(arenaLog);
+    if (!expr::arena::parseLogDumps(arenaDumps, arenaFiles))
+      return fail("--x-arena-dumps: a list of terms and smt2, not '" +
+                  arenaDumps + "'");
+    arenaFiles.inputByRef = arenaLogInputRef;
+    if (arenaLogInputRef && !arenaFiles.terms)
+      return fail("--x-arena-log-input-ref needs --x-arena-dumps with terms");
+    if ((arenaDumps.getNumOccurrences() || arenaLogInputRef) &&
+        arenaLog.empty())
+      return fail("--x-arena-dumps and --x-arena-log-input-ref need "
+                  "--x-arena-log");
+    if (arenaCompare) {
+      expr::arena::Comparison cmp =
+          expr::arena::compare(efac, vcgen.baseRegistry(), query,
+                               expr::plainSimplifyOptions(seamOpts), arenaFiles,
+                               policy, false, arenaTune);
+      expr::arena::print(statOut(), cmp);
+      if (cmp.verdict == "log-error")
+        return fail("--x-arena-log: cannot write the files of " + arenaLog);
+    } else if (!arenaLog.empty()) {
+      return fail("--x-arena-log needs --x-arena-compare");
+    } else if (arenaPolicy.getNumOccurrences()) {
+      return fail("--x-arena-policy needs --x-arena-compare");
+    } else if (arenaNoRevisit.getNumOccurrences() ||
+               arenaNoFanoutRevisit.getNumOccurrences() ||
+               arenaNoLookahead.getNumOccurrences() ||
+               arenaTies.getNumOccurrences()) {
+      return fail("--x-arena-no-revisit, --x-arena-no-fanout-revisit, "
+                  "--x-arena-no-lookahead and --x-arena-ties need "
+                  "--x-arena-compare");
+    }
     // canonical linear forms (the last encoding step of the query; exact,
     // docs/design/CanonicalSums.md)
     std::optional<expr::CanonicalSums::Stats> canonStats;
@@ -9484,7 +9773,7 @@ int main(int argc, char **argv) {
       sea::ArithStats census(query, origins);
       census.emit([&](const sea::out::Record &rec) {
         // with --smt2 (text) the statistics go to stderr
-        if (smt2 && !gOut->jsonl())
+        if (queryOut() && !gOut->jsonl())
           errs() << rec.text << "\n";
         else
           gOut->emit(rec);
@@ -9503,6 +9792,43 @@ int main(int argc, char **argv) {
     solverConfig.yicesParams = yicesParams;
     solverConfig.z3PlantError = z3PlantError;
     solverConfig.naryBv = solverNarySums;
+    // --solver=arena: the rewrite's switches, and its counts over every
+    // check of the run (printed after the solve or the reach targets)
+    solverConfig.arenaFast = arenaEffort == "fast";
+    solverConfig.arenaDropDefs = arenaDropDefs;
+    solverConfig.arenaLog = arenaSolverLog;
+    if (backend == Backend::Arena)
+      solverConfig.arenaStats = std::make_shared<sea::solver::ArenaStats>();
+    auto printArenaStats = [&]() {
+      if (!solverConfig.arenaStats)
+        return;
+      const sea::solver::ArenaStats &a = *solverConfig.arenaStats;
+      sea::stats::Report r;
+      r.line("arena.config")
+          .kv("effort", arenaEffort.getValue())
+          .kv("drop-defs", arenaDropDefs ? 1 : 0)
+          .kv("tactic", a.tactic.empty() ? "none" : a.tactic);
+      r.line("arena.checks").value(a.checks).brunch(sea::stats::Brunch::Value);
+      r.line("arena.rewrite-time")
+          .seconds(a.rewriteSeconds)
+          .brunch(sea::stats::Brunch::Value);
+      r.line("arena.solve-time")
+          .seconds(a.solveSeconds)
+          .brunch(sea::stats::Brunch::Value);
+      r.line("arena.nodes-before")
+          .value(a.nodesBefore)
+          .brunch(sea::stats::Brunch::Value);
+      r.line("arena.nodes-after")
+          .value(a.nodesAfter)
+          .brunch(sea::stats::Brunch::Value);
+      r.line("arena.rewrite")
+          .kv("rewrites", a.rewrites)
+          .kv("solve-eqs-fired", a.solveEqsFired)
+          .kv("dropped", a.dropped)
+          .kv("rewrite-timeouts", a.rewriteTimeouts)
+          .kv("bv-check-time", llvm::formatv("{0:f3}", a.bvCheckSeconds).str());
+      r.print(vout(), brunchStats);
+    };
     // Backend::Bitwuzla without the library is an error (null solver)
     // \p limits: --timeout / --mem-limit (the solver of the verdict only)
     // \p timeoutMs: instead of --timeout (--ack-relax: what is left of it)
@@ -9518,7 +9844,13 @@ int main(int argc, char **argv) {
         // --smt2 prints the query and never checks it (the z3 dialect
         // declares ALL, LogicGuard.h's wrong sat is a check's): no guard
         config.z3LogicGuard = !smt2;
-        if (z3Tactic != "default") {
+        // --solver=arena: the tactic of the solve after the rewrite (postblast:
+        // z3's qfbv stage after the bit-blast; --z3-tactic replaces it,
+        // aig / bitblast / default or an expression)
+        if (backend == Backend::Arena)
+          config.arenaTactic =
+              z3Tactic.getNumOccurrences() ? z3Tactic.getValue() : "postblast";
+        else if (z3Tactic != "default") {
           config.z3Tactic = z3Tactic;
           config.z3SatEuf =
               z3Tactic == "sat" || StringRef(z3Tactic).ends_with("sat)");
@@ -9661,7 +9993,8 @@ int main(int argc, char **argv) {
     }
     // --vcgen-only: no solver at all
     std::unique_ptr<sea::solver::Solver> solver;
-    if (!vcgenOnly) {
+    // --terms: the query is written by the term writer, no solver
+    if (!vcgenOnly && !terms) {
       solver = makeSolver(/*limits=*/true);
       if (!solver)
         return 1;
@@ -10159,9 +10492,9 @@ int main(int argc, char **argv) {
         cl.rlimit = seamCheckRlimit;
         sea::solver::SolverConfig cc = solverConfig;
         cc.z3Relevancy0Push = true;
-        return sea::solver::makeSolver(efac, backend, cl, cc);
+        return sea::solver::makeSolver(efac, auxBackend(), cl, cc);
       };
-      if (backend != Backend::Z3 && backend != Backend::Bitwuzla && ms)
+      if (backend == Backend::Yices && ms)
         sea::diag::warn("seam.check-no-timeout",
                         "--seam-check-timeout is not supported for Yices: "
                         "its checks run without a time limit");
@@ -10225,7 +10558,7 @@ int main(int argc, char **argv) {
             // vacuous if the premise were unsat, so it is not run, and the
             // firing is never valid
             const bool viaRlimit =
-                backend == Backend::Z3 &&
+                auxBackend() == Backend::Z3 &&
                 hitRlimit(*cs, seamCheckRlimit, seamCheckTimeout,
                           pwatch.seconds());
             if (fillBytes) {
@@ -10310,7 +10643,7 @@ int main(int argc, char **argv) {
         }
         if (res != sea::solver::SolverResult::SAT) {
           ++unknown;
-          const bool viaRlimit = backend == Backend::Z3 &&
+          const bool viaRlimit = auxBackend() == Backend::Z3 &&
                                  hitRlimit(*cs, seamCheckRlimit,
                                            seamCheckTimeout, qwatch.seconds());
           if (viaRlimit)
@@ -10382,7 +10715,7 @@ int main(int argc, char **argv) {
         sea::solver::SolverConfig cc = solverConfig;
         // the solver's default configuration (no push): the obligations are
         // bit-vector arithmetic that its preprocessing settles
-        return sea::solver::makeSolver(efac, backend, cl, cc);
+        return sea::solver::makeSolver(efac, auxBackend(), cl, cc);
       };
       uint64_t nValid = 0, nInvalid = 0, nUnknown = 0, nUnexpr = 0;
       uint64_t nSyntactic = 0; // of nValid: the bound is a premise conjunct
@@ -10555,6 +10888,68 @@ int main(int argc, char **argv) {
       if (narrowCheck)
         narrowUnproven += nUnknown + nUnexpr;
     };
+    if (terms) {
+      // the query of the solver, in the arena term format
+      // (docs/design/ArenaFormat.md): z3's predicates outside the format
+      // (mul overflow, bvredor / bvredand) in their exact portable form
+      // (Smt2Dialect.hh, as --smt2-dialect=portable); then the Boolean /
+      // bit-vector layer only: an array, a lambda, an uninterpreted
+      // function or another operator the format has no row for stops
+      // with vc.terms-not-bv
+      expr::ExprVector qs{query};
+      sea::solver::Smt2Scan native =
+          sea::solver::smt2Scan(qs, sea::solver::Smt2Dialect::Native);
+      expr::ExprVector ps{query};
+      sea::solver::smt2Scan(ps, sea::solver::Smt2Dialect::Portable);
+      std::string text;
+      raw_string_ostream ts(text);
+      expr::arena::TermsError terr;
+      expr::arena::TermsWritten tw;
+      if (!expr::arena::writeExprTerms(ts, efac, {ps.front()}, true, terr,
+                                       &tw)) {
+        if (terr.kind == "terms.not-bv")
+          sea::diag::error(
+              "vc.terms-not-bv",
+              terr.msg +
+                  " (--terms needs a pure bit-vector query: memory as "
+                  "arrays without --seam, --mem=lambda, a read SeaM leaves "
+                  "to an array, uninterpreted functions are not; "
+                  "--smt2 prints such a query)");
+        else
+          sea::diag::error("vc." + terr.kind, terr.msg);
+        return 1;
+      }
+      ts.flush();
+      if (gOut->jsonl()) {
+        sea::out::Record rec("terms");
+        rec.text = text;
+        if (StringRef(rec.text).ends_with("\n"))
+          rec.text.pop_back();
+        gOut->emit(rec);
+      } else {
+        outs() << text;
+      }
+      gOut->flush();
+      {
+        sea::stats::Report r;
+        vcLines(r);
+        r.line("terms.nodes").value(tw.nodes);
+        // the constructs written in their portable form
+        llvm::SmallVector<std::string, 4> expanded;
+        sea::solver::Smt2Scan after =
+            sea::solver::smt2Scan(ps, sea::solver::Smt2Dialect::Native);
+        for (const sea::solver::Smt2Construct &c : native.left)
+          if (llvm::none_of(after.left,
+                            [&](const auto &a) { return a.name == c.name; }))
+            r.line("terms.expanded").value(c.name);
+        r.print(statOut(), false);
+      }
+      printSeamStats(statOut());
+      runSeamCheck();
+      runNarrowCheck();
+      runEqAudit();
+      return 0;
+    }
     if (smt2) {
       // the block ids of each guard (kBlockIdsAttr), as SMT-LIB comments:
       // `; sea.block-ids <guard> <id>,<id>...` (utils/query-diff.py's
@@ -10764,7 +11159,7 @@ int main(int argc, char **argv) {
       };
       // z3 says `canceled` for both limits: the rlimit unless the check took
       // the time of --timeout
-      if (backend == Backend::Z3)
+      if (z3Family())
         hooks.reasonUnknown = [](sea::solver::Solver &s,
                                  double sec) -> std::string {
           if (hitRlimit(s, reachRlimit, solveTimeout, sec))
@@ -10815,6 +11210,7 @@ int main(int argc, char **argv) {
       if (gMemWatch)
         gMemWatch->disarm();
       SEA_PHASE_END(reachPhase).kv("targets", reachTargets.size());
+      printArenaStats();
       // --unroll-check-cuts: the cuts are targets of this run (Unroll.md,
       // "Composition with a job")
       if (unrollCheckCuts)
@@ -10921,6 +11317,12 @@ int main(int argc, char **argv) {
             sea::Stopwatch w;
             rd.result = last->check();
             rd.seconds = w.seconds();
+            // an error the backend reported (diag::error): the run stops
+            if (rd.result == sea::solver::SolverResult::ERROR) {
+              addFailed = true;
+              rd.result = sea::solver::SolverResult::UNKNOWN;
+              return rd;
+            }
             if (solveTimeout &&
                 rd.result == sea::solver::SolverResult::UNKNOWN &&
                 solveClock.seconds() >= roundEnd - 0.05)
@@ -11051,12 +11453,14 @@ int main(int argc, char **argv) {
     } else {
       res = solver->check();
     }
+    // an error the backend reported (diag::error): no verdict, the run
+    // stops
+    if (res == sea::solver::SolverResult::ERROR)
+      return 1;
     // read once: the log, solve-time and the split line show one value
     const double solveSec = solveClock.seconds();
     SEA_LOG(logSolve, sea::log::Flow)
-        .kv("backend", backend == Backend::Z3         ? "z3"
-                       : backend == Backend::Bitwuzla ? "bitwuzla"
-                                                      : "yices")
+        .kv("backend", sea::solver::backendName(backend))
         .kv("result", res == sea::solver::SolverResult::SAT     ? "sat"
                       : res == sea::solver::SolverResult::UNSAT ? "unsat"
                                                                 : "unknown")
@@ -11081,7 +11485,7 @@ int main(int argc, char **argv) {
       // QF_BV tactic's steps after bit-blasting (warning
       // smt.aig-limit-exceeded, sea::z3NoteTacticSatCheck); not after a
       // memory-out (z3 is at its limit, and the outcome says so)
-      if (backend == Backend::Z3 && solver->reason_unknown() != "memout")
+      if (z3Family() && solver->reason_unknown() != "memout")
         if (std::optional<uint64_t> mb = solver->statistic("max memory")) {
           auto &l = r.line("smt.z3-max-memory-mb").value(*mb);
           if (std::optional<uint64_t> lim = sea::z3AigMaxMemory())
@@ -11104,6 +11508,7 @@ int main(int argc, char **argv) {
       gSolverReached = true;
       r.print(vout(), brunchStats);
     }
+    printArenaStats();
     if (res == sea::solver::SolverResult::UNSAT) {
       emitResult("unsat");
       sea::stats::Report r;

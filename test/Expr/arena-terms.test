@@ -1,0 +1,304 @@
+// The binding by the arena term format (docs/design/ArenaFormat.md,
+// "The certificate"): the checker reads the input and output term files and
+// compares the log's roots with theirs as trees. The running example of
+// P3b (Arena.md, cmp.ite-push with lemma facts) and a query with arrays,
+// extract and extensions bind; planted mismatches of the output file
+// (another root, operator or width, a root more or less) and of the input
+// file are rejected; the log that refers to the input by hash binds, and a
+// changed input file is rejected by its hash.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/split
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+DEFINE: %{mut} = %python %S/Inputs/arena-mutate-terms.py
+DEFINE: %{bench} = sea-rewrite-bench --arena
+
+RUN: echo '(declare-const c Bool)' > %t/lin.smt2
+RUN: echo '(declare-const d Bool)' >> %t/lin.smt2
+RUN: echo '(declare-const x (_ BitVec 8))' >> %t/lin.smt2
+RUN: echo '(declare-const y (_ BitVec 8))' >> %t/lin.smt2
+RUN: echo '(declare-const z (_ BitVec 8))' >> %t/lin.smt2
+RUN: echo '(assert (= (ite c (bvadd x #x04) y) (bvadd x #x08)))' >> %t/lin.smt2
+RUN: echo '(assert (= (ite d (bvadd z #x01) (bvadd x #x02)) (bvadd x #x09)))' >> %t/lin.smt2
+RUN: echo '(assert (= (ite c (bvmul #x08 x) z) (bvadd (bvmul #x08 y) #x01)))' >> %t/lin.smt2
+
+RUN: echo '(declare-const c Bool)' > %t/arr.smt2
+RUN: echo '(declare-const x (_ BitVec 8))' >> %t/arr.smt2
+RUN: echo '(declare-const y (_ BitVec 8))' >> %t/arr.smt2
+RUN: echo '(declare-const m (Array (_ BitVec 8) (_ BitVec 8)))' >> %t/arr.smt2
+RUN: echo '(assert (= (ite c (bvadd x #x04) y) (bvadd x #x08)))' >> %t/arr.smt2
+RUN: echo '(assert (bvult (select m (bvadd x #xff #x01)) ((_ extract 7 0) ((_ zero_extend 8) y))))' >> %t/arr.smt2
+
+// the running example binds; the checker does not read the SMT-LIB dumps
+// (opt-in, for solvers): giving one is a usage error
+RUN: %{bench} %t/lin.smt2 --arena-log=%t/lin --arena-dumps=smt2,terms > /dev/null
+RUN: %{chk} %t/lin.log --input %t/lin.in.terms --output %t/lin.out.terms --rules %t/lin.rules.json | FileCheck %s --check-prefix=OK
+OK: binding: terms
+OK: claim: input <=> output
+OK: verdict: ok
+DEFINE: %{status} = %python -c "import subprocess, sys; c = subprocess.call(sys.argv[2:], stdout=subprocess.DEVNULL); print('status: %%d' %% c); sys.exit(c != int(sys.argv[1]))"
+RUN: %{status} 2 %{chk} %t/lin.log --input %t/lin.in.smt2 --output %t/lin.out.smt2 --rules %t/lin.rules.json 2>&1 | FileCheck %s --check-prefix=SMT2
+RUN: %{status} 2 %{chk} %t/lin.log --input %t/lin.in.terms --output %t/lin.out.smt2 2>&1 | FileCheck %s --check-prefix=SMT2
+SMT2: arena-check: --{{input|output}} {{.*}}lin.{{in|out}}.smt2 is not a term file (no 'sea-terms 1' header): the checker reads only the arena term format
+RUN: %{bench} %t/arr.smt2 --arena-log=%t/arr --arena-dumps=terms --arena-policy=dag > /dev/null
+RUN: %{chk} %t/arr.log --input %t/arr.in.terms --output %t/arr.out.terms --rules %t/arr.rules.json | FileCheck %s --check-prefix=OK
+
+// round trip: the checker's reader reads back what the arena wrote
+RUN: %python %S/Inputs/arena-terms-roundtrip.py %sea_src_root/utils/arena-check.py %t/lin.out.terms > %t/rt.terms
+RUN: diff %t/lin.out.terms %t/rt.terms
+RUN: %python %S/Inputs/arena-terms-roundtrip.py %sea_src_root/utils/arena-check.py %t/arr.in.terms > %t/rt2.terms
+RUN: diff %t/arr.in.terms %t/rt2.terms
+
+// planted mismatches of the output file
+DEFINE: %{lin} = %{chk} %t/lin.log --input %t/lin.in.terms --rules %t/lin.rules.json
+RUN: %{mut} %t/lin.out.terms root > %t/root.terms
+RUN: not %{lin} --output %t/root.terms | FileCheck %s --check-prefix=ROOT
+ROOT: error: [q.bind-out] line {{[0-9]+}} q: output root 0: log node {{[0-9]+}} (and bool, {{[0-9]+}} arguments) is not file node {{[0-9]+}} ({{not|=|ite}} bool, {{[0-9]+}} arguments)
+ROOT: verdict: rejected
+RUN: %{mut} %t/lin.out.terms op > %t/op.terms
+RUN: not %{lin} --output %t/op.terms | FileCheck %s --check-prefix=OP
+OP: error: [q.bind-out] {{.*}} log node {{[0-9]+}} (bvadd bv8, 2 arguments) is not file node {{[0-9]+}} (bvmul bv8, 2 arguments)
+RUN: %{mut} %t/lin.out.terms width > %t/width.terms
+RUN: not %{lin} --output %t/width.terms | FileCheck %s --check-prefix=WIDTH
+WIDTH: error: [q.bind-out] {{.*}} log node {{[0-9]+}} ({{[a-z]+}} bv8{{.*}}) is not file node {{[0-9]+}} ({{[a-z]+}} bv16{{.*}})
+RUN: %{mut} %t/lin.out.terms extra > %t/extra.terms
+RUN: not %{lin} --output %t/extra.terms | FileCheck %s --check-prefix=EXTRA
+EXTRA: error: [q.bind-out] {{.*}} the log has 1 output roots, the file 2
+RUN: %{mut} %t/lin.out.terms missing > %t/missing.terms
+RUN: not %{lin} --output %t/missing.terms | FileCheck %s --check-prefix=MISSING
+MISSING: error: [q.bind-out] {{.*}} the log has 1 output roots, the file 0
+
+// a planted mismatch of the input file
+RUN: %{mut} %t/lin.in.terms op > %t/in-op.terms
+RUN: not %{chk} %t/lin.log --input %t/in-op.terms --output %t/lin.out.terms | FileCheck %s --check-prefix=INOP
+INOP: error: [q.bind-in] {{.*}} (bvadd bv8, 2 arguments) is not file node {{[0-9]+}} (bvmul bv8, 2 arguments)
+
+// files that break the format
+RUN: %{mut} %t/lin.out.terms range > %t/range.terms
+RUN: not %{lin} --output %t/range.terms | FileCheck %s --check-prefix=RANGE
+RANGE: error: [terms.format] {{.*}}range.terms:{{[0-9]+}}: 256 does not fit bv8
+// a second select with another result sort is another function symbol
+// (name, argument sorts, result sort): the file is of the format
+RUN: %{mut} %t/arr.out.terms sig > %t/sig.terms
+RUN: %{chk} %t/arr.log --input %t/arr.in.terms --output %t/sig.terms --rules %t/arr.rules.json | FileCheck %s --check-prefix=OK
+
+// the input by reference: accepted with the file, rejected with a changed
+// file (its hash) or without one
+RUN: %{bench} %t/arr.smt2 --arena-log=%t/ref --arena-dumps=terms --arena-log-input-ref --arena-policy=dag > /dev/null
+RUN: %{chk} %t/ref.log --input %t/ref.in.terms --output %t/ref.out.terms --rules %t/ref.rules.json | FileCheck %s --check-prefix=OK
+RUN: %{mut} %t/ref.in.terms op > %t/tampered.terms
+RUN: not %{chk} %t/ref.log --input %t/tampered.terms --output %t/ref.out.terms | FileCheck %s --check-prefix=HASH
+HASH: error: [log.input-hash] --input {{.*}}tampered.terms has sha256:{{[0-9a-f]+}}, the log names sha256:{{[0-9a-f]+}} (ref.in.terms)
+HASH: verdict: rejected
+RUN: not %{chk} %t/ref.log --unbound | FileCheck %s --check-prefix=NOFILE
+NOFILE: error: [log.input-hash] the log refers to the input term file ref.in.terms: give it as --input
+
+RUN: sed 's/"input-hash":"[^"]*"/"input-hash":5/' %t/ref.log > %t/hash5.log
+RUN: not %{chk} %t/hash5.log --input %t/ref.in.terms --output %t/ref.out.terms | FileCheck %s --check-prefix=HASH5
+HASH5: error: [log.format] line 1: input and input-hash are a pair of strings
+
+// the header is the first line that is not empty or a comment
+RUN: printf '; a comment\n\n' > %t/lc.terms
+RUN: cat %t/lc.terms %t/lin.in.terms > %t/lc.in.terms
+RUN: cat %t/lc.terms %t/lin.out.terms > %t/lc.out.terms
+RUN: %{chk} %t/lin.log --input %t/lc.in.terms --output %t/lc.out.terms --rules %t/lin.rules.json | FileCheck %s --check-prefix=OK
+// a quoted name and a word are separate tokens only with a blank between
+RUN: sed 's/ bool "c"$/ bool"c"/' %t/lin.in.terms > %t/touch.terms
+RUN: not %{chk} %t/lin.log --input %t/touch.terms --output %t/lin.out.terms | FileCheck %s --check-prefix=TOUCH
+TOUCH: error: [terms.format] {{.*}}touch.terms:{{[0-9]+}}: no blank after the token at column {{[0-9]+}}
+
+// The result sort is part of a function symbol. Two arrays of one index
+// width and two element widths, and two functions of one argument sort and
+// two result sorts (each an fapp of a declaration atom of sort other), are
+// four function symbols: accepted in both modes.
+RUN: %{bench} %t/split/two.smt2 --arena-log=%t/two --arena-dumps=terms > /dev/null
+RUN: %{chk} %t/two.log --input %t/two.in.terms --output %t/two.out.terms --rules %t/two.rules.json | FileCheck %s --check-prefix=OK
+RUN: %{bench} %t/split/two.smt2 --arena-log=%t/tworef --arena-dumps=terms --arena-log-input-ref > /dev/null
+RUN: %{chk} %t/tworef.log --input %t/tworef.in.terms --output %t/tworef.out.terms --rules %t/tworef.rules.json | FileCheck %s --check-prefix=OK
+
+// The log's sort of a foreign node is the files' sort of its tree. Here
+// fapp(F, x) and fapp(G, x) are bv16 in the files; extracting their low
+// bytes is not the identity, and the input is not the output.
+// A log that calls them bv8 is rejected at the d step:
+DEFINE: %{ex} = %{chk} --input %t/split/ex.in.terms --output %t/split/ex.out.terms
+RUN: not %{ex} %t/split/known.log | FileCheck %s --check-prefix=KNOWN
+KNOWN: error: [d.sort] line 4 d 2: opaque:fapp of sort bv8: the term files' tree has the sorts bv16
+// a log that leaves them ? gets bv16, so its ite of sort bv8 with such a
+// branch is ill-sorted:
+RUN: not %{ex} %t/split/ite.log | FileCheck %s --check-prefix=ITE
+ITE: error: [d.sort] line 11 d 21: ite of sort bv8: a branch differs from the sort (arguments: bool bv16 bv8)
+// a foreign node whose sort the files do not fix is rejected
+RUN: not %{chk} %t/split/unfixed.log --input %t/split/ex.in.terms --output %t/split/ex.in.terms | FileCheck %s --check-prefix=UNFIXED
+UNFIXED: error: [d.sort] line 10 d 30: opaque:h of sort ?: not in the term files, its sort is not fixed (arguments: bv8)
+// a term file whose argument of sort other is used as bool / bv8 is not of
+// the format
+RUN: not %{chk} %t/split/ill.log --input %t/split/ill.terms --output %t/split/ill.terms | FileCheck %s --check-prefix=ILL
+ILL: error: [d.sort] {{.*}}ill.terms:line 4 d 2: bvadd of sort bv8: arguments and result must be bit-vectors of one width (arguments: other bv8)
+RUN: not %{chk} %t/split/empty.log --input %t/split/ill_eq.terms --output %t/split/ill_eq.terms | FileCheck %s --check-prefix=ILLEQ
+ILLEQ: error: [d.sort] {{.*}}ill_eq.terms:line 5 d 9: = of sort bool: arguments of different sorts (arguments: other bv8)
+RUN: not %{chk} %t/split/empty.log --input %t/split/ill_and.terms --output %t/split/ill_and.terms | FileCheck %s --check-prefix=ILLAND
+ILLAND: error: [d.sort] {{.*}}ill_and.terms:line 5 d 9: and of sort bool: arguments must be bool (arguments: other bool)
+RUN: not %{chk} %t/split/empty.log --input %t/split/ill_itecond.terms --output %t/split/ill_itecond.terms | FileCheck %s --check-prefix=ILLITE
+ILLITE: error: [d.sort] {{.*}}ill_itecond.terms:line 5 d 5: ite of sort bool: the condition must be bool (arguments: other bool bool)
+// a sort string that is not canonical (bv08 for bv8) is a format error
+RUN: not %{chk} %t/split/bv08.log --input %t/split/ill_eq.terms --output %t/split/ill_eq.terms | FileCheck %s --check-prefix=BV08
+BV08: error: [log.format] line 2: d sort 'bv08' is not canonical
+
+// a constant is an atom: an app with no argument is a format error
+RUN: not %{chk} %t/split/empty.log --input %t/split/nullary.terms --output %t/split/nullary.terms | FileCheck %s --check-prefix=NULLARY
+NULLARY: error: [terms.format] {{.*}}nullary.terms:3: app needs an argument: a constant is an atom
+
+// the input by reference binds by ids: q.in names node 3, which has the
+// tree of the file's root 2, and is rejected; q.in = [2] binds
+RUN: %python -c "import hashlib,sys; print('{\"t\":\"arena\",\"version\":1,\"input\":\"dup.in.terms\",\"input-hash\":\"sha256:' + hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest() + '\"}')" %t/split/dup.in.terms > %t/dup.hdr
+RUN: cat %t/dup.hdr %t/split/dup-ok.body > %t/dup-ok.log
+RUN: cat %t/dup.hdr %t/split/dup-bad.body > %t/dup-bad.log
+RUN: %{chk} %t/dup-ok.log --input %t/split/dup.in.terms --output %t/split/dup.in.terms | FileCheck %s --check-prefix=OK
+RUN: not %{chk} %t/dup-bad.log --input %t/split/dup.in.terms --output %t/split/dup.in.terms | FileCheck %s --check-prefix=BYID
+BYID: error: [q.bind-in] {{.*}}q.in [3] is not the file's root ids [2]
+BYID: verdict: rejected
+
+//--- two.smt2
+(declare-const x (_ BitVec 8))
+(declare-fun f ((_ BitVec 8)) (_ BitVec 8))
+(declare-fun g ((_ BitVec 8)) (_ BitVec 16))
+(declare-const m (Array (_ BitVec 8) (_ BitVec 8)))
+(declare-const n (Array (_ BitVec 8) (_ BitVec 32)))
+(assert (= ((_ zero_extend 8) (f x)) (g x)))
+(assert (= ((_ zero_extend 24) (select m x)) (select n x)))
+//--- ex.in.terms
+sea-terms 1
+0 atom other "F"
+1 atom bv8 "x"
+2 app bv16 "fapp" 0 1
+3 extract bv8 7 0 2
+10 atom other "G"
+11 app bv16 "fapp" 10 1
+12 extract bv8 7 0 11
+13 = bool 3 12
+assert 13
+//--- ex.out.terms
+sea-terms 1
+0 atom other "F"
+1 atom bv8 "x"
+2 app bv16 "fapp" 0 1
+10 atom other "G"
+11 app bv16 "fapp" 10 1
+13 = bool 2 11
+assert 13
+//--- known.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"other","text":"F","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":2,"op":"fapp","opaque":true,"sort":"bv8","args":[0,1]}
+{"t":"d","id":3,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[2]}
+{"t":"d","id":10,"op":"atom","sort":"other","text":"G","args":[]}
+{"t":"d","id":11,"op":"fapp","opaque":true,"sort":"bv8","args":[10,1]}
+{"t":"d","id":12,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[11]}
+{"t":"d","id":13,"op":"=","sort":"bool","args":[3,12]}
+{"t":"e","id":0,"a":3,"b":2,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":3}
+{"t":"e","id":1,"a":12,"b":11,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":12}
+{"t":"q","in":[13],"out":[13]}
+//--- ite.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"other","text":"F","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":2,"op":"fapp","opaque":true,"sort":"?","args":[0,1]}
+{"t":"d","id":3,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[2]}
+{"t":"d","id":10,"op":"atom","sort":"other","text":"G","args":[]}
+{"t":"d","id":11,"op":"fapp","opaque":true,"sort":"?","args":[10,1]}
+{"t":"d","id":12,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[11]}
+{"t":"d","id":13,"op":"=","sort":"bool","args":[3,12]}
+{"t":"d","id":20,"op":"true","sort":"bool","args":[]}
+{"t":"d","id":21,"op":"ite","sort":"bv8","args":[20,2,1]}
+{"t":"d","id":22,"op":"ite","sort":"bv8","args":[20,11,1]}
+{"t":"e","id":0,"a":21,"b":2,"rule":"bool.ite","class":"bool","hints":[]}
+{"t":"e","id":1,"a":22,"b":11,"rule":"bool.ite","class":"bool","hints":[]}
+{"t":"e","id":2,"a":3,"b":2,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":3}
+{"t":"e","id":3,"a":12,"b":11,"rule":"bv.extract.full","class":"slice","hints":[]}
+{"t":"x","id":12}
+{"t":"x","id":21}
+{"t":"x","id":22}
+{"t":"q","in":[13],"out":[13]}
+//--- unfixed.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"other","text":"F","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":2,"op":"fapp","opaque":true,"sort":"?","args":[0,1]}
+{"t":"d","id":3,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[2]}
+{"t":"d","id":10,"op":"atom","sort":"other","text":"G","args":[]}
+{"t":"d","id":11,"op":"fapp","opaque":true,"sort":"?","args":[10,1]}
+{"t":"d","id":12,"op":"extract","sort":"bv8","hi":7,"lo":0,"args":[11]}
+{"t":"d","id":13,"op":"=","sort":"bool","args":[3,12]}
+{"t":"d","id":30,"op":"h","opaque":true,"sort":"?","args":[1]}
+{"t":"q","in":[13],"out":[13]}
+//--- ill.terms
+sea-terms 1
+0 atom other "m"
+1 atom bv8 "x"
+2 bvadd bv8 0 1
+3 = bool 0 1
+4 and bool 0 3
+5 ite bv8 4 0 2
+6 = bool 5 1
+assert 6
+//--- ill.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"other","text":"m","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":2,"op":"bvadd","sort":"bv8","args":[0,1]}
+{"t":"d","id":3,"op":"=","sort":"bool","args":[0,1]}
+{"t":"d","id":4,"op":"and","sort":"bool","args":[0,3]}
+{"t":"d","id":5,"op":"ite","sort":"bv8","args":[4,0,2]}
+{"t":"d","id":6,"op":"=","sort":"bool","args":[5,1]}
+{"t":"q","in":[6],"out":[6]}
+//--- empty.log
+{"t":"arena","version":1}
+{"t":"q","in":[],"out":[]}
+//--- ill_eq.terms
+sea-terms 1
+0 atom other "m"
+1 atom bv8 "x"
+2 atom bool "b"
+9 = bool 0 1
+assert 9
+//--- ill_and.terms
+sea-terms 1
+0 atom other "m"
+1 atom bv8 "x"
+2 atom bool "b"
+9 and bool 0 2
+assert 9
+//--- ill_itecond.terms
+sea-terms 1
+0 atom other "m"
+1 atom bv8 "x"
+2 atom bool "b"
+5 ite bool 0 2 2
+9 = bool 5 2
+assert 9
+//--- bv08.log
+{"t":"arena","version":1}
+{"t":"d","id":1,"op":"atom","sort":"bv08","text":"x","args":[]}
+{"t":"q","in":[],"out":[]}
+//--- nullary.terms
+sea-terms 1
+0 atom bv8 "x"
+1 app bv8 "k"
+2 = bool 0 1
+//--- dup.in.terms
+sea-terms 1
+0 atom bv8 "x"
+1 atom bv8 "y"
+2 = bool 0 1
+3 = bool 0 1
+assert 2
+//--- dup-ok.body
+{"t":"q","in":[2],"out":[2]}
+//--- dup-bad.body
+{"t":"q","in":[3],"out":[2]}
+//--- unused (the license header of this file)
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

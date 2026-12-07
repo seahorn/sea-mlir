@@ -1,0 +1,105 @@
+// The DAG-aware policy (include/sea/Expr/Arena/DagScheduler.hh,
+// docs/design/Arena.md, "DAG-aware scheduler"): the shadow build's
+// gain agrees with a whole recount on every family (sea-arena-dag-test);
+// one checker, unchanged, accepts the logs of the port, DAG-aware and
+// all-reject policies; all-reject leaves no e step and the exported query
+// equals the input; on the neutral family the DAG-aware policy's output is
+// the port's. The dry-run estimators (docs/design/Arena.md, "Dry-run
+// estimators") take the same steps as building every candidate.
+RUN: sea-arena-dag-test | FileCheck %s --check-prefix=UNIT
+UNIT: test: families ok
+UNIT: test: fanout ok
+UNIT: test: groups ok
+UNIT: test: determinism ok
+UNIT: test: estimates ok
+UNIT: test: lookahead ok
+UNIT: test: lookahead replay ok
+UNIT: test: rule cost ok
+UNIT: test: planted ok
+UNIT: failures: 0
+
+RUN: rm -rf %t && mkdir -p %t
+// F1 fan, F2 prefix chain, F3 overlap, F4 enabler (both kinds), F5 neutral,
+// F6 users, F7 chain
+RUN: %python %S/Inputs/arena-dag-policies.py sea-rewrite-bench "%arena_certify" %t 6 fan prefix overlap enabler enabler-partial neutral users chain | FileCheck %s --check-prefix=RUNS
+// every log checks; all-reject: no e step, the output query is the input
+RUNS: fan port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: fan dag verdict=ok
+RUNS: fan reject verdict=ok e=0 same=1
+RUNS: prefix port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: prefix dag verdict=ok
+RUNS: prefix reject verdict=ok e=0 same=1
+RUNS: overlap port verdict=ok
+RUNS: overlap dag verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: overlap reject verdict=ok e=0 same=1
+RUNS: enabler port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: enabler dag verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: enabler reject verdict=ok e=0 same=1
+RUNS: enabler-partial port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: enabler-partial dag verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: enabler-partial reject verdict=ok e=0 same=1
+RUNS: neutral port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: neutral dag verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: neutral reject verdict=ok e=0 same=1
+RUNS: users port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: users dag verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: users reject verdict=ok e=0 same=1
+RUNS: chain port verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: chain dag verdict=ok e={{[1-9][0-9]*}} same=0
+RUNS: chain reject verdict=ok e=0 same=1
+
+// the DAG-aware policy fired steps the checker accepted: groups, a linear
+// equality read through a shared sum
+RUN: FileCheck %s --check-prefix=OVER < %t/overlap-dag.out
+OVER: arena.vs-port: differ
+OVER: arena.rule: add.extract
+OVER: groups-fired={{[1-9]}}
+// (with lookahead the flatten of the 2-leaf sum and the linear equality at
+// its user are taken together first, at the same cost)
+RUN: sea-rewrite-bench --arena --scale=6 --family=enabler-partial --arena-policy=dag --arena-no-lookahead | FileCheck %s --check-prefix=DEEP
+DEEP: arena.rule: bv.eq.linear-deep
+// mffc.users groups whose steps (bv.eq.linear, add.normalize) the
+// checker accepts as those rules' steps
+RUN: FileCheck %s --check-prefix=USERS < %t/users-dag.out
+USERS: arena.rule: add.normalize
+USERS: arena.rule: bv.eq.linear
+USERS: arena.group-fired: mffc.users {{[1-9]}}
+// joint steps (lookahead): add.normalize and the bv.eq.linear steps it
+// enables, each logged as its rule's step and accepted by the checker; the
+// DAG-aware cost is the port's
+RUN: FileCheck %s --check-prefix=CHAIN < %t/chain-dag.out
+CHAIN: arena.cone-arena: {{.*}} cost=[[COST:[0-9]+]]
+CHAIN: arena.cone-port: {{.*}} cost=[[COST]]
+CHAIN: arena.rule: add.normalize
+CHAIN: arena.rule: bv.eq.linear
+CHAIN: arena.lookahead: ran={{[1-9][0-9]*}} admitted={{[1-9][0-9]*}} chosen=6 follow-ups=12
+CHAIN: arena.lookahead-rule: add.normalize 6
+RUN: FileCheck %s --check-prefix=NEUTRAL < %t/neutral-dag.out
+NEUTRAL: arena.vs-port: identical
+
+// the scheduler switches (docs/design/Arena.md, "Revisiting rejected
+// candidates", "Term-order ties in the queue") run and keep the output shape
+RUN: sea-rewrite-bench --arena --scale=6 --family=overlap --arena-policy=dag --arena-no-revisit | FileCheck %s --check-prefix=NOREV
+NOREV: arena.policy: dag
+NOREV: arena.revisits: 0
+RUN: sea-rewrite-bench --arena --scale=6 --family=overlap --arena-policy=dag --arena-no-fanout-revisit | FileCheck %s --check-prefix=NOFAN
+NOFAN: arena.policy: dag
+NOFAN: arena.revisits: {{[0-9]+}} fanout=0
+RUN: sea-rewrite-bench --arena --scale=6 --family=overlap --arena-policy=dag --arena-ties=term | FileCheck %s --check-prefix=TIES
+TIES: arena.policy: dag
+TIES: arena.revisits:
+RUN: sea-rewrite-bench --arena --scale=6 --family=overlap --arena-policy=dag --arena-ties=walk | FileCheck %s --check-prefix=WALK
+WALK: arena.policy: dag
+WALK: arena.revisits:
+// without lookahead no joint step is costed, and the chain family stays
+// above the port's cost
+RUN: sea-rewrite-bench --arena --scale=6 --family=chain --arena-policy=dag --arena-no-lookahead | FileCheck %s --check-prefix=NOLA
+NOLA: arena.policy: dag
+NOLA: arena.cone-arena: {{.*}} cost=1415
+NOLA: arena.cone-port: {{.*}} cost=839
+NOLA: arena.lookahead: ran=0 admitted=0 chosen=0 follow-ups=0
+RUN: not sea-rewrite-bench --arena --family=overlap --arena-policy=dag --arena-ties=bogus 2>&1 | FileCheck %s --check-prefix=BADTIES
+BADTIES: unknown --arena-ties 'bogus'
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

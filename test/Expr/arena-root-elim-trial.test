@@ -1,0 +1,159 @@
+// Root elimination: the trial estimate and T = t definitions
+// (docs/design/Arena.md, "Root elimination"; sea-terms
+// --root-elim-estimate=trial, --root-elim-term-terms). The trial applies the
+// size rules to the rebuilt nodes inside the speculation, so a fold that
+// happens after the substitution (x - y -> 0 once x := y, a linear equation
+// once x := a * b) counts as gain. Each step is one subst step, checked by
+// %arena_certify (both checkers with the feature arena-lean).
+// Does not fire: a gain the size rules do not make (bvsub of a sum is not
+// cancelled; nothing merges), T in t, the trial without rule firings, and
+// T = t without --root-elim-term-terms.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// x = y: folds sees nothing; the trial sees (bvsub y y) -> 0
+RUN: sea-terms %t/in/atomeq.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false | FileCheck %s --check-prefix=AF
+AF: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-gain=1
+AF-NOT: rewrite.root-elim2
+RUN: sea-terms %t/in/atomeq.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-estimate=trial --arena-log=%t/a --out-smt2=%t/a.smt2 | FileCheck %s --check-prefix=AT
+AT: rewrite.root-elim: rounds=1 fired=1 {{.*}} atom=1
+AT: rewrite.root-elim2: term-term=0 reversed=0 trials=1
+RUN: tr -s ' \n' ' ' < %t/a.smt2 | FileCheck %s --check-prefix=AEQ
+AEQ-DAG: (= x y)
+// (0 <u z, by cmp.slice)
+AEQ-DAG: (not (= z #x00))
+AEQ-NOT: bvsub
+RUN: %arena_certify %t/a.log --input %t/a.in.terms --output %t/a.out.terms --rules %t/a.rules.json | FileCheck %s --check-prefix=CHK
+CHK: verdict: ok
+RUN: sea-terms %t/in/atomeq.smt2 --solve=z3 | grep '^result:' > %t/v0
+RUN: sea-terms %t/a.smt2 --solve=z3 | grep '^result:' > %t/v1
+RUN: diff %t/v0 %t/v1
+
+// without rule firings the trial is the substitution alone: gain 0
+RUN: sea-terms %t/in/atomeq.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-estimate=trial --root-elim-trial-steps=0 --arena-log=%t/a0 | FileCheck %s --check-prefix=A0
+A0: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-gain=1
+RUN: not grep -q '"class":"subst"' %t/a0.log
+
+// x = t: after x := a * b the equation is linear in c, e (bv.eq.linear)
+RUN: sea-terms %t/in/lin.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false | FileCheck %s --check-prefix=LF
+LF: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-gain=1
+RUN: sea-terms %t/in/lin.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-estimate=trial --arena-log=%t/l --out-smt2=%t/l.smt2 | FileCheck %s --check-prefix=LT
+LT: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
+RUN: tr -s ' \n' ' ' < %t/l.smt2 | FileCheck %s --check-prefix=LOUT
+LOUT: (assert (and (= x (bvmul a b)) (= c e)))
+RUN: %arena_certify %t/l.log --input %t/l.in.terms --output %t/l.out.terms --rules %t/l.rules.json | FileCheck %s --check-prefix=CHK
+// with --root-elim-term-terms both orientations are costed; a tie keeps x := t
+RUN: sea-terms %t/in/lin.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-estimate=trial --root-elim-term-terms | FileCheck %s --check-prefix=LTT
+LTT: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
+LTT: rewrite.root-elim2: term-term=0 reversed=0 trials=2
+
+// not fired under the trial either: without lin.sum bvsub of a sum is not
+// cancelled by the size rules, and nothing merges
+RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-estimate=trial --arena-log=%t/c | FileCheck %s --check-prefix=CT
+CT: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-gain=1
+RUN: not grep -q '"class":"subst"' %t/c.log
+RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --arena-log=%t/cf
+RUN: cmp %t/c.log %t/cf.log
+// ... with lin.sum the trial sees (y + 1) - y -> 1: its fanout read of the
+// sum answers "shared", and the sum is opened because its bases meet y's
+// (the trial takes no cmp step: cmp.slice and cmp.range carry their own
+// cost, and the trial counts adderCost)
+RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-lin-sums --rewrite-root-elim --solve-eqs=false --root-elim-estimate=trial --arena-log=%t/cl --out-smt2=%t/cl.smt2 | FileCheck %s --check-prefix=CL
+CL: rewrite.root-elim: rounds=1 fired=1 {{.*}} term=1
+CL: rewrite.root-elim2: {{.*}} trial-fanout=1
+RUN: tr -s ' \n' ' ' < %t/cl.smt2 | FileCheck %s --check-prefix=CLOUT
+// (1 <u z, by cmp.slice in the size rules after the substitution)
+CLOUT: (not (= ((_ extract 7 1) z) #b0000000))
+CLOUT-NOT: bvsub
+RUN: %arena_certify %t/cl.log --input %t/cl.in.terms --output %t/cl.out.terms --rules %t/cl.rules.json | FileCheck %s --check-prefix=CHK
+// ... and the folds estimate does not
+RUN: sea-terms %t/in/cancel.smt2 --rewrite=dag --rewrite-lin-sums --rewrite-root-elim --solve-eqs=false | FileCheck %s --check-prefix=CT
+
+// T = t (neither side an atom or a constant): only with --root-elim-term-terms
+RUN: sea-terms %t/in/tt.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-estimate=trial | FileCheck %s --check-prefix=TT0
+TT0: rewrite.root-elim: rounds=0 fired=0
+RUN: sea-terms %t/in/tt.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-estimate=trial --root-elim-term-terms --arena-log=%t/tt --out-smt2=%t/tt.smt2 | FileCheck %s --check-prefix=TT
+TT: rewrite.root-elim: rounds=1 fired=1
+TT: rewrite.root-elim2: term-term=1
+RUN: tr -s ' \n' ' ' < %t/tt.smt2 | FileCheck %s --check-prefix=TTOUT
+TTOUT-DAG: (= e f)
+TTOUT-DAG: (= (bvadd c d) (bvmul a b))
+TTOUT-DAG: (bvult (bvadd c d) e)
+RUN: %arena_certify %t/tt.log --input %t/tt.in.terms --output %t/tt.out.terms --rules %t/tt.rules.json | FileCheck %s --check-prefix=CHK
+// the folds estimate sees no gain in it
+RUN: sea-terms %t/in/tt.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-term-terms | FileCheck %s --check-prefix=TTF
+TTF: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-gain=1
+
+// T = t with T in t (a * b := (a * b) / c; the other side occurs nowhere
+// else): no step
+RUN: sea-terms %t/in/ttocc.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-estimate=trial --root-elim-term-terms --arena-log=%t/to | FileCheck %s --check-prefix=TO
+TO: rewrite.root-elim: rounds=0 fired=0 {{.*}} skip-occurs=1
+RUN: not grep -q '"class":"subst"' %t/to.log
+
+// the trial costs x = y only in a round without a constant step: w := 4
+// first, x := y in the next round
+RUN: sea-terms %t/in/order.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-estimate=trial --root-elim-rounds=1 | FileCheck %s --check-prefix=O1
+O1: rewrite.root-elim: rounds=1 fired=1 const=1 {{.*}} atom=0
+RUN: sea-terms %t/in/order.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-estimate=trial --arena-log=%t/o | FileCheck %s --check-prefix=O2
+O2: rewrite.root-elim: rounds=2 fired=2 const=1 {{.*}} atom=1
+RUN: %arena_certify %t/o.log --input %t/o.in.terms --output %t/o.out.terms --rules %t/o.rules.json | FileCheck %s --check-prefix=CHK
+
+// usage
+RUN: not sea-terms %t/in/atomeq.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-estimate=exact 2>&1 | FileCheck %s --check-prefix=U1
+U1: --root-elim-estimate: folds or trial, not 'exact' [terms.usage]
+RUN: not sea-terms %t/in/atomeq.smt2 --rewrite=dag --rewrite-root-elim --solve-eqs=false --root-elim-trial-steps=4 2>&1 | FileCheck %s --check-prefix=U2
+U2: --root-elim-trial-steps needs --root-elim-estimate=trial [terms.usage]
+RUN: not sea-terms %t/in/atomeq.smt2 --rewrite=dag --root-elim-term-terms 2>&1 | FileCheck %s --check-prefix=U3
+U3: --root-elim-* need --rewrite-root-elim [terms.usage]
+
+//--- atomeq.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= x y))
+(assert (bvult (bvsub x y) z))
+(assert (bvult (bvmul x z) (bvadd y z)))
+//--- lin.smt2
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const x (_ BitVec 8))
+(declare-const e (_ BitVec 8))
+(assert (= x (bvmul a b)))
+(assert (= (bvadd x c) (bvadd (bvmul a b) e)))
+//--- cancel.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= x (bvadd y #x01)))
+(assert (bvult (bvsub x y) z))
+(assert (bvult (bvmul x z) y))
+//--- tt.smt2
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const d (_ BitVec 8))
+(declare-const e (_ BitVec 8))
+(declare-const f (_ BitVec 8))
+(assert (= (bvmul a b) (bvadd c d)))
+(assert (= (bvadd (bvmul a b) e) (bvadd c d f)))
+(assert (bvult (bvmul a b) e))
+//--- ttocc.smt2
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const e (_ BitVec 8))
+(assert (= (bvmul a b) (bvudiv (bvmul a b) c)))
+(assert (bvult (bvmul a b) e))
+//--- order.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(declare-const w (_ BitVec 8))
+(assert (= w #x04))
+(assert (= x y))
+(assert (bvult (bvsub x y) z))
+(assert (bvult (bvmul x z) (bvadd y w)))
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

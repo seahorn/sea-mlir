@@ -1,0 +1,41 @@
+// The class slice of utils/arena-check.py on Boolean sides
+// (docs/design/Arena.md, "Equations of extensions"): each side true, false
+// or an equation of a bit-vector with an all-constant segment list, read as
+// bit literals; a = b iff both are false or both have one literal set.
+// Accepted: the narrowings bv.eq.ext makes (zero_extend straddling, zero
+// bits only against 0 and against 1, plain, the numeral on the left;
+// sign_extend straddling, copies only, the sign bit required 0 and 1, all
+// ones). Rejected: a wrong constant, true for a false equation, the sign bit
+// dropped, another term, two non-constant sides. fuzz: random steps over
+// views of two atoms (extensions, extracts, concats with numerals) against
+// their truth tables; the class never accepts a false step.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{gen} = %python %S/Inputs/arena-check-slice-eq.py
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+
+RUN: %{gen} zext-straddle %t/a1 && %{chk} %t/a1.log --input %t/a1.in.terms --output %t/a1.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} zext-zero %t/a2 && %{chk} %t/a2.log --input %t/a2.in.terms --output %t/a2.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} zext-one %t/a3 && %{chk} %t/a3.log --input %t/a3.in.terms --output %t/a3.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} zext-plain %t/a4 && %{chk} %t/a4.log --input %t/a4.in.terms --output %t/a4.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} numeral-left %t/a5 && %{chk} %t/a5.log --input %t/a5.in.terms --output %t/a5.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} sext-straddle %t/a6 && %{chk} %t/a6.log --input %t/a6.in.terms --output %t/a6.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} sext-copies %t/a7 && %{chk} %t/a7.log --input %t/a7.in.terms --output %t/a7.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} sext-mixed %t/a8 && %{chk} %t/a8.log --input %t/a8.in.terms --output %t/a8.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{gen} sext-ones %t/a9 && %{chk} %t/a9.log --input %t/a9.in.terms --output %t/a9.out.terms | FileCheck %s --check-prefix=OK
+OK: verdict: ok
+
+RUN: %{gen} zext-wrong-k %t/r1 && not %{chk} %t/r1.log --unbound | FileCheck %s --check-prefix=LITS
+RUN: %{gen} sext-dropped %t/r2 && not %{chk} %t/r2.log --unbound | FileCheck %s --check-prefix=LITS
+RUN: %{gen} two-terms %t/r3 && not %{chk} %t/r3.log --unbound | FileCheck %s --check-prefix=LITS
+LITS: error: [e.slice] {{.*}}: the bit literals differ
+RUN: %{gen} zext-not-false %t/r4 && not %{chk} %t/r4.log --unbound | FileCheck %s --check-prefix=FALSE
+FALSE: error: [e.slice] {{.*}}: one side is false, the other is not
+RUN: %{gen} not-const %t/r5 && not %{chk} %t/r5.log --unbound | FileCheck %s --check-prefix=NOTK
+NOTK: error: [e.slice] {{.*}}: a or b is not an equation against a constant
+
+RUN: %{gen} fuzz %sea_src_root/utils/arena-check.py %t/fz 600 7 | FileCheck %s --check-prefix=FUZZ
+FUZZ: rejected-true: 0
+FUZZ: unsound: 0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

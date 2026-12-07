@@ -321,6 +321,20 @@ struct SeaMOptions {
   uint64_t maxRuleCalls = 0;
 };
 
+/// The options of the plain `--simplify` rewriter (no `--seam`): \p base
+/// with the memory rules, the assumption premises, the ARM, the store map
+/// and the compare congruence (a SeaM rule) off and `simplify` on. SeaOpSem
+/// and `sea-vc --x-rewrite-bench` both build their options through this.
+inline SeaMOptions plainSimplifyOptions(SeaMOptions base) {
+  base.simplify = true;
+  base.memoryRules = false;
+  base.assumePremises = false;
+  base.arm = false;
+  base.storeMap = false;
+  base.congruence = false;
+  return base;
+}
+
 namespace seam {
 
 /// The cell value of a read (select / wselect) of a constant array

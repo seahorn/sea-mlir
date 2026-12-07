@@ -1,0 +1,72 @@
+// bv.not.not, bvnot(bvnot x) = x (class lin), in the DAG-aware set
+// (docs/design/Arena.md, "Numeral folds and double negation"). The lin
+// class reads bvnot x as -x - 1 (two's complement). The rule fires, also on
+// a shared bvnot, and the certificate checks with the Python checker, and
+// with the feature arena-lean also with the Lean checker without its SAT
+// fallback (a Lean checker whose lin class does not read bvnot needs the
+// fallback here: sea-arena-lean's CHANGELOG, "Class `lin` reads `bvnot`").
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+RUN: sea-terms %t/in/f.smt2 --rewrite=dag --solve-eqs=false --rewrite-lin-eqs=false --arena-log=%t/f --out-smt2=%t/f.out.smt2 > /dev/null
+RUN: grep -o '"rule":"bv\.not\.not"' %t/f.log | sort | uniq -c | FileCheck %s --check-prefix=RULES
+RULES: 2 "rule":"bv.not.not"
+RUN: %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=CHK
+CHK: rule.lin:
+CHK: programs: replayed={{[1-9][0-9]*}} builtin={{[0-9]+}} unchecked=0
+CHK: verdict: ok
+RUN: %if arena-lean %{ %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=NOFB %}
+NOFB: lean.fallback: sat-calls=0
+NOFB: lean.verdict: checked
+RUN: FileCheck %s --check-prefix=OUT --input-file=%t/f.out.smt2
+OUT-NOT: (bvnot (bvnot
+// the rewrite keeps the verdict
+RUN: sea-terms %t/in/f.smt2 --solve=z3 | grep '^result:' > %t/v0
+RUN: sea-terms %t/f.out.smt2 --solve=z3 | grep '^result:' > %t/v1
+RUN: diff %t/v0 %t/v1
+
+// the Python lin class on bvnot: bvnot(bvnot x) = x, bvnot x = -x - 1,
+// bvnot x + x = -1, and bvnot x = x is false (l - r = -2x - 1: odd constant,
+// even coefficient) are accepted (partial: no term files); bvnot x = -x
+// (off by one) is rejected
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+RUN: %{chk} %t/in/ok.log --unbound | FileCheck %s --check-prefix=PYOK
+PYOK: rule.lin: 4
+PYOK: unchecked: 0
+PYOK: verdict: partial
+RUN: not %{chk} %t/in/bad.log --unbound | FileCheck %s --check-prefix=PYBAD
+PYBAD: error: [e.lin] line 5 e 0: rule lin.not-neg [lin]: a - b is not 0 as a linear form: 0 terms, constant 255
+
+//--- f.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(declare-fun f ((_ BitVec 8)) (_ BitVec 8))
+(assert (= (bvnot (bvnot x)) (bvmul y y)))
+(assert (= (f (bvnot (bvnot z))) (bvadd (bvnot z) y)))
+//--- ok.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"bvnot","sort":"bv8","args":[0]}
+{"t":"d","id":2,"op":"bvnot","sort":"bv8","args":[1]}
+{"t":"e","id":0,"a":2,"b":0,"rule":"bv.not.not","class":"lin","hints":[]}
+{"t":"d","id":3,"op":"bvneg","sort":"bv8","args":[0]}
+{"t":"d","id":4,"op":"num","sort":"bv8","val":"1","args":[]}
+{"t":"d","id":5,"op":"bvsub","sort":"bv8","args":[3,4]}
+{"t":"e","id":1,"a":1,"b":5,"rule":"lin.not-neg","class":"lin","hints":[]}
+{"t":"d","id":6,"op":"bvadd","sort":"bv8","args":[1,0]}
+{"t":"d","id":7,"op":"num","sort":"bv8","val":"255","args":[]}
+{"t":"e","id":2,"a":6,"b":7,"rule":"lin.not-add","class":"lin","hints":[]}
+{"t":"d","id":8,"op":"=","sort":"bool","args":[1,0]}
+{"t":"d","id":9,"op":"false","sort":"bool","args":[]}
+{"t":"e","id":3,"a":8,"b":9,"rule":"lin.not-self","class":"lin","hints":[]}
+{"t":"q","in":[2],"out":[0]}
+//--- bad.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"bvnot","sort":"bv8","args":[0]}
+{"t":"d","id":2,"op":"bvneg","sort":"bv8","args":[0]}
+{"t":"e","id":0,"a":1,"b":2,"rule":"lin.not-neg","class":"lin","hints":[]}
+{"t":"q","in":[1],"out":[2]}
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

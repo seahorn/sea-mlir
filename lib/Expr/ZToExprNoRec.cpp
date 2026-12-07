@@ -77,7 +77,7 @@ private:
         // needs caching, handled below
         break;
       default:
-        assert(0 && "Unsupported sort");
+        z3ReportUnsupported("sort " + z.to_string());
       }
       break;
     }
@@ -132,7 +132,7 @@ private:
                         m_efac);
         break;
       default:
-        assert(0 && "Unsupported numeric constant");
+        z3ReportUnsupported("numeral " + z.to_string());
       }
 
       assert(res);
@@ -151,8 +151,7 @@ private:
       case Z3_ARRAY_SORT:
         break;
       default:
-        assert(0 && "Unsupported sort");
-        RETURN(Expr());
+        z3ReportUnsupported("sort " + z.to_string());
       }
       break;
     }
@@ -442,12 +441,26 @@ private:
       case Z3_OP_BNEG:
         res = mk<BNEG>(*(kids_it++));
         break;
+      // bvredand / bvredor: (ite (= x ones) #b1 #b0) / (ite (= x 0) #b0 #b1)
+      // (Expr's BREDAND / BREDOR are not operators of the arena)
       case Z3_OP_BREDAND:
-        res = mk<BREDAND>(*(kids_it++));
+      case Z3_OP_BREDOR: {
+        auto &x = *(kids_it++);
+        unsigned w = Z3_get_bv_sort_size(
+            ctx, Z3_get_sort(ctx, Z3_get_app_arg(ctx, app, 0)));
+        Expr one = bv::bvnum(expr::mpz_class(1UL), 1, m_efac);
+        Expr zero = bv::bvnum(expr::mpz_class(0UL), 1, m_efac);
+        if (dkind == Z3_OP_BREDAND) {
+          expr::mpz_class ones;
+          mpz_ui_pow_ui(ones.get_mpz_t(), 2, w);
+          mpz_sub_ui(ones.get_mpz_t(), ones.get_mpz_t(), 1);
+          res = mk<ITE>(mk<EQ>(x, bv::bvnum(ones, w, m_efac)), one, zero);
+        } else {
+          res = mk<ITE>(mk<EQ>(x, bv::bvnum(expr::mpz_class(0UL), w, m_efac)),
+                        zero, one);
+        }
         break;
-      case Z3_OP_BREDOR:
-        res = mk<BREDOR>(*(kids_it++));
-        break;
+      }
       case Z3_OP_SIGN_EXT: {
         Expr sort =
             bv::bvsort(Z3_get_bv_sort_size(ctx, Z3_get_sort(ctx, z)), m_efac);
@@ -622,15 +635,23 @@ private:
       case Z3_OP_BXOR:
         res = mknary<BXOR>(kids_it, kids_it_end);
         break;
+      // bvnand / bvnor / bvxnor: the complement of bvand / bvor / bvxor
+      // (Expr's BNAND / BNOR / BXNOR are not operators of the arena).
+      // bvnand and bvnor are binary (z3 rejects 3 arguments); bvxnor is
+      // left-associative n-ary in z3: xnor(xnor(x, y), z).
       case Z3_OP_BNAND:
-        res = mknary<BNAND>(kids_it, kids_it_end);
+        res = mk<BNOT>(mknary<BAND>(kids_it, kids_it_end));
         break;
       case Z3_OP_BNOR:
-        res = mknary<BNOR>(kids_it, kids_it_end);
+        res = mk<BNOT>(mknary<BOR>(kids_it, kids_it_end));
         break;
-      case Z3_OP_BXNOR:
-        res = mknary<BXNOR>(kids_it, kids_it_end);
+      case Z3_OP_BXNOR: {
+        Expr acc = *(kids_it++);
+        for (; kids_it != kids_it_end; ++kids_it)
+          acc = mk<BNOT>(mk<BXOR>(acc, *kids_it));
+        res = acc;
         break;
+      }
       case Z3_OP_BSHL:
         res = mknary<BSHL>(kids_it, kids_it_end);
         break;
@@ -643,18 +664,74 @@ private:
       case Z3_OP_CONCAT:
         res = mknary<BCONCAT>(kids_it, kids_it_end);
         break;
-      default:
-        res = Expr();
-        ERR << "unknown expression: " << z.to_string() << "\n";
-        llvm_unreachable("unknown z3 expression");
+      // SMT-LIB operators without an Expr operator of their own: written
+      // with the ones Expr has (and the arena reads)
+      case Z3_OP_DISTINCT: {
+        // pairwise disequalities
+        SmallVector<Expr, 8> args(kids_it, kids_it_end);
+        SmallVector<Expr, 8> neqs;
+        for (size_t i = 0; i < args.size(); ++i)
+          for (size_t j = i + 1; j < args.size(); ++j)
+            neqs.push_back(mk<NEQ>(args[i], args[j]));
+        res = neqs.empty()       ? mk<TRUE>(m_efac)
+              : neqs.size() == 1 ? neqs.front()
+                                 : mknary<AND>(neqs.begin(), neqs.end());
+        break;
+      }
+      case Z3_OP_BCOMP: {
+        // (bvcomp a b) = (ite (= a b) #b1 #b0)
+        auto &a = *(kids_it++);
+        auto &b = *(kids_it++);
+        res = mk<ITE>(mk<EQ>(a, b), bv::bvnum(expr::mpz_class(1UL), 1, m_efac),
+                      bv::bvnum(expr::mpz_class(0UL), 1, m_efac));
+        break;
+      }
+      case Z3_OP_ROTATE_LEFT:
+      case Z3_OP_ROTATE_RIGHT: {
+        auto &arg = *(kids_it++);
+        unsigned w = Z3_get_bv_sort_size(ctx, Z3_get_sort(ctx, z));
+        unsigned k = Z3_get_decl_int_parameter(ctx, fdecl, 0) % w;
+        // a right rotation by k is a left rotation by w - k
+        if (dkind == Z3_OP_ROTATE_RIGHT)
+          k = (w - k) % w;
+        res = k == 0 ? arg
+                     : bv::concat(bv::extract(w - 1 - k, 0, arg),
+                                  bv::extract(w - 1, w - k, arg));
+        break;
+      }
+      case Z3_OP_EXT_ROTATE_LEFT:
+      case Z3_OP_EXT_ROTATE_RIGHT: {
+        // by s = n urem w: (x << s) | (x >> (w - s)) for a left rotation;
+        // s = 0 shifts by w, which gives 0
+        auto &x = *(kids_it++);
+        auto &n = *(kids_it++);
+        unsigned w = Z3_get_bv_sort_size(ctx, Z3_get_sort(ctx, z));
+        Expr width = bv::bvnum(expr::mpz_class((unsigned long)w), w, m_efac);
+        Expr s = mk<BUREM>(n, width);
+        Expr back = mk<BSUB>(width, s);
+        res = dkind == Z3_OP_EXT_ROTATE_LEFT
+                  ? mk<BOR>(mk<BSHL>(x, s), mk<BLSHR>(x, back))
+                  : mk<BOR>(mk<BLSHR>(x, s), mk<BSHL>(x, back));
+        break;
+      }
+      case Z3_OP_REPEAT: {
+        auto &arg = *(kids_it++);
+        unsigned n = Z3_get_decl_int_parameter(ctx, fdecl, 0);
+        SmallVector<Expr, 8> copies(n, arg);
+        res = n == 1 ? arg : mknary<BCONCAT>(copies.begin(), copies.end());
+        break;
+      }
+      default: {
+        Z3_symbol sym = Z3_get_decl_name(ctx, fdecl);
+        z3ReportUnsupported(Z3_get_symbol_kind(ctx, sym) == Z3_STRING_SYMBOL
+                                ? Z3_get_symbol_string(ctx, sym)
+                                : "operator kind " + std::to_string(dkind));
+      }
       }
       break;
     }
     default:
-      res = Expr();
-      ERR << "unknown expression: " << z.to_string() << "\n";
-      llvm_unreachable("unknown z3 expression");
-      assert(0);
+      z3ReportUnsupported("z3 ast kind " + std::to_string(kind));
     }
 
     m_visited.insert({z, res});

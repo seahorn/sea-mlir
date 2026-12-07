@@ -1,0 +1,81 @@
+// Equations of extensions (docs/design/Arena.md, "Equations of
+// extensions"; sea-terms --rewrite=dag, on by default; --rewrite-eq-ext=false
+// turns it off): bv.eq.ext rewrites X = K, X a zero_extend / sign_extend of
+// v or a slice of one and K a numeral, to false when K disagrees with the
+// zero bits or the sign copies, else to a slice of v = K's bits over it.
+// Each step is one e step of class slice (an equation against a constant),
+// checked by %arena_certify. Cost-gated under the adder cost.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// every shape fires: a plain zero_extend, a one bit of K over zero bits
+// (false: the or keeps p), a straddling zero_extend slice, a straddling
+// sign_extend slice, all ones (under not), copies and the sign bit required
+// 0 and 1 (false: the or keeps q), the slice cmp.slice makes of a signed
+// bound on a sign_extend, the numeral on the left of a shared extension
+// (solve-eqs off here: its h := 5 would fold the comparison over h)
+RUN: sea-terms %t/in/fire.smt2 --rewrite=dag --solve-eqs=false --arena-log=%t/f --out-smt2=%t/f.smt2
+RUN: tr -s ' \n' ' ' < %t/f.smt2 | FileCheck %s --check-prefix=FIRE
+FIRE-DAG: (= a #x61)
+FIRE-DAG: (= ((_ extract 7 4) c) #xf)
+FIRE-DAG: (= ((_ extract 7 4) d) #x8)
+FIRE-DAG: (not (= e #xff))
+FIRE-DAG: (or (= ((_ extract 31 31) v) #b1) (= ((_ extract 31 1) v) #b0000000000000000000000000000000))
+FIRE-DAG: (= h #x05)
+FIRE-DAG: (bvult ((_ zero_extend 8) h) y)
+RUN: tr -s ' \n' ' ' < %t/f.smt2 | FileCheck %s --check-prefix=GONE
+GONE-NOT: (declare-fun b
+GONE-NOT: (declare-fun g
+GONE-NOT: _extend {{[0-9]+}}) {{[a-g]}})
+RUN: grep -c '"rule":"bv.eq.ext","rid":[0-9]*,"class":"slice"' %t/f.log | FileCheck %s --check-prefix=EIGHT
+EIGHT: 8
+RUN: %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=CHK
+CHK: verdict: ok
+RUN: sea-terms %t/in/fire.smt2 --solve=z3 | grep '^result:' > %t/v0
+RUN: sea-terms %t/f.smt2 --solve=z3 | grep '^result:' > %t/v1
+RUN: diff %t/v0 %t/v1
+
+// must not fire: an equation of two extensions (no numeral side)
+RUN: sea-terms %t/in/nofire.smt2 --rewrite=dag --solve-eqs=false --arena-log=%t/n --out-smt2=%t/n.smt2
+RUN: not grep -q '"rule":"bv.eq.ext"' %t/n.log
+RUN: tr -s ' \n' ' ' < %t/n.smt2 | FileCheck %s --check-prefix=NOFIRE
+NOFIRE: (= ((_ zero_extend 8) i) ((_ zero_extend 8) j))
+
+// explicitly off: the rule does not fire
+RUN: sea-terms %t/in/fire.smt2 --rewrite=dag --rewrite-eq-ext=false --arena-log=%t/off --out-smt2=%t/off.smt2
+RUN: not grep -q '"rule":"bv.eq.ext"' %t/off.log
+RUN: tr -s ' \n' ' ' < %t/off.smt2 | FileCheck %s --check-prefix=OFF
+OFF: (= ((_ zero_extend 8) a) #x0061)
+RUN: not sea-terms %t/in/fire.smt2 --rewrite-eq-ext 2>&1 | FileCheck %s --check-prefix=USAGE
+USAGE: --rewrite-eq-ext needs --rewrite=dag
+
+//--- fire.smt2
+(declare-fun a () (_ BitVec 8))
+(declare-fun b () (_ BitVec 8))
+(declare-fun c () (_ BitVec 8))
+(declare-fun d () (_ BitVec 8))
+(declare-fun e () (_ BitVec 8))
+(declare-fun g () (_ BitVec 8))
+(declare-fun h () (_ BitVec 8))
+(declare-fun p () Bool)
+(declare-fun q () Bool)
+(declare-fun v () (_ BitVec 32))
+(declare-fun y () (_ BitVec 16))
+(assert (= ((_ zero_extend 8) a) #x0061))
+(assert (or (= ((_ zero_extend 8) b) #x0161) p))
+(assert (= ((_ extract 11 4) ((_ zero_extend 8) c)) #x0f))
+(assert (= ((_ extract 11 4) ((_ sign_extend 8) d)) #xf8))
+(assert (not (= ((_ sign_extend 8) e) #xffff)))
+(assert (or (= ((_ extract 11 4) ((_ sign_extend 8) g)) #xf1) q))
+(assert (bvslt ((_ sign_extend 32) v) #x0000000000000002))
+(assert (= #x0005 ((_ zero_extend 8) h)))
+(assert (bvult ((_ zero_extend 8) h) y))
+(check-sat)
+//--- nofire.smt2
+(declare-fun i () (_ BitVec 8))
+(declare-fun j () (_ BitVec 8))
+(assert (= ((_ zero_extend 8) i) ((_ zero_extend 8) j)))
+(check-sat)
+//--- unused (the license header of this file)
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

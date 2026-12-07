@@ -1,0 +1,146 @@
+// utils/arena-check.py on the solve-eqs extensions (docs/design/SolveEqs.md,
+// "Checker extensions"): batch subst (adv [k_1..k_m] in witness order, the
+// hypotheses read from b) and drop-def (w steps in the final phase: a
+// definition replaced by true at positive positions, the hidden atoms
+// checked at q). One rejection per check; the fixtures are
+// hand-written logs of Inputs/arena-check-solveeqs.py.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+DEFINE: %{gen} = %python %S/Inputs/arena-check-solveeqs.py
+
+RUN: %{gen} batch-ok %t/batch-ok
+RUN: %{chk} %t/batch-ok.log --input %t/batch-ok.in.terms --output %t/batch-ok.out.terms | FileCheck %s --check-prefix=BOK
+BOK: rule.subst: 1
+BOK: claim: input <=> output
+BOK: verdict: ok
+
+// the definition of x2 needs H_1 (x1 = 5), which the witness puts after it
+RUN: %{gen} batch-order %t/bo
+RUN: not %{chk} %t/bo.log --input %t/bo.in.terms --output %t/bo.out.terms | FileCheck %s --check-prefix=BORDER
+BORDER: error: [e.subst] {{.*}} definition 1 (witness 0) under H_<0
+
+// a definition compared under its own hypothesis is unsound: rejected
+RUN: %{gen} batch-own %t/bw
+RUN: not %{chk} %t/bw.log --input %t/bw.in.terms --output %t/bw.out.terms | FileCheck %s --check-prefix=BOWN
+BOWN: error: [e.subst] {{.*}} definition 0 (witness 1) under H_<1
+
+RUN: %{gen} batch-dup %t/bd
+RUN: not %{chk} %t/bd.log --input %t/bd.in.terms --output %t/bd.out.terms | FileCheck %s --check-prefix=BDUP
+BDUP: error: [e.subst] {{.*}} not distinct conjunct indices
+
+RUN: %{gen} drop-ok %t/dk
+RUN: %{chk} %t/dk.log --input %t/dk.in.terms --output %t/dk.out.terms | FileCheck %s --check-prefix=DOK
+DOK: hidden: x:bv8
+DOK: claim: output <=> exists hidden . input
+DOK: verdict: ok
+
+RUN: %{gen} drop-chain %t/dc
+RUN: %{chk} %t/dc.log --input %t/dc.in.terms --output %t/dc.out.terms | FileCheck %s --check-prefix=DCH
+DCH: hidden: x1:bv8 x2:bv8
+DCH: verdict: ok
+
+// positive positions: in an or, the consequent of =>, an ite branch
+RUN: %{gen} drop-nested %t/dn
+RUN: %{chk} %t/dn.log --input %t/dn.in.terms --output %t/dn.out.terms | FileCheck %s --check-prefix=DOK
+RUN: %{gen} drop-implies %t/di
+RUN: %{chk} %t/di.log --input %t/di.in.terms --output %t/di.out.terms | FileCheck %s --check-prefix=DOK
+RUN: %{gen} drop-branch %t/db
+RUN: %{chk} %t/db.log --input %t/db.in.terms --output %t/db.out.terms | FileCheck %s --check-prefix=DOK
+// not positive: under not, an ite condition, iff, xor, an antecedent
+RUN: %{gen} drop-not %t/pn
+RUN: not %{chk} %t/pn.log --input %t/pn.in.terms --output %t/pn.out.terms | FileCheck %s --check-prefix=POL
+POL: error: [w.polarity]
+RUN: %{gen} drop-ite-cond %t/pc
+RUN: not %{chk} %t/pc.log --input %t/pc.in.terms --output %t/pc.out.terms | FileCheck %s --check-prefix=POL
+RUN: %{gen} drop-iff %t/pi
+RUN: not %{chk} %t/pi.log --input %t/pi.in.terms --output %t/pi.out.terms | FileCheck %s --check-prefix=POL
+RUN: %{gen} drop-xor %t/px
+RUN: not %{chk} %t/px.log --input %t/px.in.terms --output %t/px.out.terms | FileCheck %s --check-prefix=POL
+RUN: %{gen} drop-antecedent %t/pa
+RUN: not %{chk} %t/pa.log --input %t/pa.in.terms --output %t/pa.out.terms | FileCheck %s --check-prefix=POL
+
+RUN: %{gen} drop-shape %t/ds
+RUN: not %{chk} %t/ds.log --input %t/ds.in.terms --output %t/ds.out.terms | FileCheck %s --check-prefix=DSH
+DSH: error: [w.shape]
+RUN: %{gen} drop-def %t/dd
+RUN: not %{chk} %t/dd.log --input %t/dd.in.terms --output %t/dd.out.terms | FileCheck %s --check-prefix=DDEF
+DDEF: error: [w.def]
+RUN: %{gen} drop-occurs %t/do
+RUN: not %{chk} %t/do.log --input %t/do.in.terms --output %t/do.out.terms | FileCheck %s --check-prefix=DOCC
+DOCC: error: [w.occurs]
+RUN: %{gen} drop-in-t %t/dt
+RUN: not %{chk} %t/dt.log --input %t/dt.in.terms --output %t/dt.out.terms | FileCheck %s --check-prefix=DOCC
+// another atom node of the same symbol is an occurrence
+RUN: %{gen} drop-symbol %t/dy
+RUN: not %{chk} %t/dy.log --input %t/dy.in.terms --output %t/dy.out.terms | FileCheck %s --check-prefix=DOCC
+RUN: %{gen} drop-used %t/du
+RUN: not %{chk} %t/du.log --input %t/du.in.terms --output %t/du.out.terms | FileCheck %s --check-prefix=DUSED
+DUSED: error: [w.used]
+RUN: %{gen} drop-fork %t/df
+RUN: not %{chk} %t/df.log --input %t/df.in.terms --output %t/df.out.terms | FileCheck %s --check-prefix=DFORK
+DFORK: error: [w.shape] {{.*}} a second w step
+RUN: %{gen} drop-phase %t/dp
+RUN: not %{chk} %t/dp.log --input %t/dp.in.terms --output %t/dp.out.terms | FileCheck %s --check-prefix=DPH
+DPH: error: [w.phase]
+
+// in_1 = and(x = 0, p), in_2 = and(x = 1, p): the outputs p, p are sat,
+// the input is not; x is hidden in both roots
+RUN: %{gen} drop-roots %t/dr
+RUN: not %{chk} %t/dr.log --input %t/dr.in.terms --output %t/dr.out.terms | FileCheck %s --check-prefix=HID
+HID: error: [q.hidden]
+RUN: %{gen} drop-other %t/dto
+RUN: not %{chk} %t/dto.log --input %t/dto.in.terms --output %t/dto.out.terms | FileCheck %s --check-prefix=HID
+RUN: %{gen} drop-output %t/dou
+RUN: not %{chk} %t/dou.log --input %t/dou.in.terms --output %t/dou.out.terms | FileCheck %s --check-prefix=HID
+RUN: %{gen} drop-premise %t/dpr
+RUN: not %{chk} %t/dpr.log --input %t/dpr.in.terms --output %t/dpr.out.terms | FileCheck %s --check-prefix=HID
+
+// reached both ways, as an ite condition and branch: rejected; under two
+// nots: accepted
+RUN: %{gen} drop-shared-neg %t/sn
+RUN: not %{chk} %t/sn.log --input %t/sn.in.terms --output %t/sn.out.terms | FileCheck %s --check-prefix=POL
+RUN: %{gen} drop-ite-both %t/ib
+RUN: not %{chk} %t/ib.log --input %t/ib.in.terms --output %t/ib.out.terms | FileCheck %s --check-prefix=POL
+RUN: %{gen} drop-double-not %t/dn2
+RUN: %{chk} %t/dn2.log --input %t/dn2.in.terms --output %t/dn2.out.terms | FileCheck %s --check-prefix=DOK
+// two roots hide x, which neither input holds (bool steps brought it in):
+// only the disjointness of the hidden sets rejects it
+RUN: %{gen} drop-overlap %t/ov
+RUN: not %{chk} %t/ov.log --input %t/ov.in.terms --output %t/ov.out.terms | FileCheck %s --check-prefix=HID
+
+// several definitions in one w step ("defs"): accepted; a var twice, x_i
+// in E_j, an E inside another E, one E not positive: rejected
+RUN: %{gen} mdrop-ok %t/mk
+RUN: %{chk} %t/mk.log --input %t/mk.in.terms --output %t/mk.out.terms | FileCheck %s --check-prefix=MOK
+MOK: hidden: u:bv8 x:bv8
+MOK: verdict: ok
+RUN: %{gen} mdrop-dupvar %t/md
+RUN: not %{chk} %t/md.log --input %t/md.in.terms --output %t/md.out.terms | FileCheck %s --check-prefix=DDEF
+RUN: %{gen} mdrop-cross %t/mc
+RUN: not %{chk} %t/mc.log --input %t/mc.in.terms --output %t/mc.out.terms | FileCheck %s --check-prefix=DOCC
+RUN: %{gen} mdrop-nested %t/mn
+RUN: not %{chk} %t/mn.log --input %t/mn.in.terms --output %t/mn.out.terms | FileCheck %s --check-prefix=DOCC
+RUN: %{gen} mdrop-polarity %t/mp
+RUN: not %{chk} %t/mp.log --input %t/mp.in.terms --output %t/mp.out.terms | FileCheck %s --check-prefix=POL
+// overlapping hidden sets of a multi-definition step; a listed
+// definition a does not hold, whose atom is in another root's input
+RUN: %{gen} mdrop-overlap %t/mo
+RUN: not %{chk} %t/mo.log --input %t/mo.in.terms --output %t/mo.out.terms | FileCheck %s --check-prefix=HID
+RUN: %{gen} mdrop-absent %t/ma
+RUN: not %{chk} %t/ma.log --input %t/ma.in.terms --output %t/ma.out.terms | FileCheck %s --check-prefix=HID
+// a w step no root crosses: no hidden atom, the plain claim
+RUN: %{gen} drop-nohidden %t/nh
+RUN: %{chk} %t/nh.log --input %t/nh.in.terms --output %t/nh.out.terms | FileCheck %s --check-prefix=NOHID
+NOHID-NOT: hidden:
+NOHID: claim: input <=> output
+NOHID-NOT: hidden:
+NOHID: verdict: ok
+
+// a w step with e but no var: a format error
+RUN: %{gen} drop-ok %t/fmt
+RUN: sed -i 's/,"var":[0-9]*//' %t/fmt.log
+RUN: not %{chk} %t/fmt.log --input %t/fmt.in.terms --output %t/fmt.out.terms | FileCheck %s --check-prefix=FMT
+FMT: error: [log.format] {{.*}}w needs e and var, or defs
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

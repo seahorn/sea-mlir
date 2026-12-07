@@ -1,0 +1,38 @@
+// sea-vc --x-arena-compare --x-arena-policy=dag (docs/design/Arena.md,
+// "DAG-aware scheduler"): the DAG-aware policy at the place of
+// --x-rewrite-bench; the query is not changed, the output is compared with
+// the port policy's, and the certificate log checks with the unchanged
+// checker.
+RUN: rm -rf %t && mkdir -p %t
+RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 > %t/plain 2>/dev/null
+RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-log=%t/q > %t/cmp 2>%t/err
+RUN: diff %t/plain %t/cmp
+RUN: FileCheck %s < %t/err
+CHECK: arena.policy: dag
+CHECK: arena.vs-port: {{identical|ac-order|differ}}
+CHECK: arena.cone-port: nodes=
+RUN: %arena_certify %t/q.log --input %t/q.in.terms --output %t/q.out.terms --rules %t/q.rules.json | FileCheck %s --check-prefix=LOG
+LOG: verdict: ok
+RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-compare --x-arena-policy=bogus 2>&1 | FileCheck %s --check-prefix=BAD
+BAD: --x-arena-policy: unknown policy 'bogus'
+RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-policy=dag 2>&1 | FileCheck %s --check-prefix=ALONE
+ALONE: --x-arena-policy needs --x-arena-compare
+
+// the scheduler switches: no revisits, ties by the term order
+RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-no-revisit --x-arena-ties=term 2>&1 >/dev/null | FileCheck %s --check-prefix=TUNE
+TUNE: arena.policy: dag
+TUNE: arena.revisits: 0
+RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-no-fanout-revisit 2>&1 >/dev/null | FileCheck %s --check-prefix=NOFAN
+NOFAN: arena.policy: dag
+NOFAN: arena.revisits: {{[0-9]+}} fanout=0
+// lookahead off (docs/design/Arena.md, "Lookahead"): no joint step costed
+RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-no-lookahead 2>&1 >/dev/null | FileCheck %s --check-prefix=NOLA
+NOLA: arena.policy: dag
+NOLA: arena.lookahead: ran=0 admitted=0 chosen=0
+RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-ties=bogus --x-arena-compare 2>&1 | FileCheck %s --check-prefix=BADTIES
+BADTIES: --x-arena-ties: unknown order 'bogus'
+RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-no-revisit 2>&1 | FileCheck %s --check-prefix=TUNEALONE
+TUNEALONE: --x-arena-no-revisit, --x-arena-no-fanout-revisit, --x-arena-no-lookahead and --x-arena-ties need --x-arena-compare
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

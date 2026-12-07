@@ -1,0 +1,391 @@
+// sea-terms (docs/design/ArenaFormat.md, "Tools"): the C++ reader of the
+// term format and the driver around it. A file the writer made from a
+// fresh import reads back and writes byte-identically (one root or
+// several); SMT-LIB input converts as sea-rewrite-bench --to-terms does;
+// a rewrite through the driver writes a log the checker accepts; malformed
+// files are rejected with terms.format naming the line, and terms outside
+// the bit-vector layer with terms.not-bv. The reader's terms reach every
+// solver backend with the same verdict.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// round trip: SMT-LIB -> terms (sea-rewrite-bench) -> read -> write
+RUN: sea-rewrite-bench %t/in/lin.smt2 --to-terms=%t/lin.terms > /dev/null
+RUN: sea-terms %t/lin.terms --out-terms=%t/lin.rt.terms | FileCheck %s --check-prefix=RT
+RT: input: {{.*}}lin.terms format=terms roots=1
+RT: out-terms: {{.*}}lin.rt.terms nodes={{[1-9][0-9]*}} roots=1
+RUN: diff %t/lin.terms %t/lin.rt.terms
+// several roots, in order
+RUN: sea-terms %t/in/multi.terms --out-terms=%t/multi.rt.terms | FileCheck %s --check-prefix=MULTI
+MULTI: roots=3
+RUN: diff %t/in/multi.terms %t/multi.rt.terms
+// the SMT-LIB input is the converter's
+RUN: sea-terms %t/in/lin.smt2 --out-terms=%t/lin.direct.terms | FileCheck %s --check-prefix=SMT
+SMT: format=smt2 roots=1
+RUN: diff %t/lin.terms %t/lin.direct.terms
+// an SMT-LIB query with arrays converts (app, other), but the reader does
+// not read it back
+RUN: sea-terms %t/in/arr.smt2 --out-terms=%t/arr.terms > /dev/null
+RUN: not sea-terms %t/arr.terms 2>&1 | FileCheck %s --check-prefix=ARR
+ARR: {{.*}}arr.terms:{{[0-9]+}}: {{app|the sort other}} is outside the bit-vector layer {{.*}}[terms.not-bv]
+
+// solving; the model names the atoms (quoted as in the format)
+RUN: sea-terms %t/in/multi.terms --solve=z3 --model=%t/multi.model | FileCheck %s --check-prefix=SOLVE
+SOLVE: result: sat
+SOLVE: solve.rlimit-count: {{[0-9]+}}
+SOLVE: model: {{.*}}multi.model atoms=3
+RUN: FileCheck %s --check-prefix=MODEL < %t/multi.model
+MODEL: sea-terms-model 1
+MODEL-NEXT: "a \"b\"" bv8 {{[0-9]+}}
+MODEL-NEXT: "c" bool true
+MODEL-NEXT: "x" bv8 251
+RUN: %if yices %{ sea-terms %t/in/multi.terms --solve=yices | FileCheck %s --check-prefix=SOLVE1 %}
+RUN: %if bitwuzla %{ sea-terms %t/in/multi.terms --solve=bitwuzla | FileCheck %s --check-prefix=SOLVE1 %}
+SOLVE1: result: sat
+RUN: sea-terms %t/lin.terms --out-smt2=%t/lin.out.smt2 --solve=z3 | FileCheck %s --check-prefix=LIN
+LIN: out-smt2: {{.*}}lin.out.smt2
+LIN: result: {{sat|unsat}}
+
+// an arena rewrite through the driver: the checker accepts its log; the
+// log's input file is the input (a fresh import of one root)
+RUN: sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/r --out-terms=%t/r.terms | FileCheck %s --check-prefix=RW
+RW: rewrite: policy=dag fired={{[1-9][0-9]*}}
+RW: arena-log: {{.*}} steps={{[1-9][0-9]*}}
+RUN: diff %t/lin.terms %t/r.in.terms
+RUN: %arena_certify %t/r.log --input %t/r.in.terms --output %t/r.out.terms --rules %t/r.rules.json | FileCheck %s --check-prefix=CHK
+CHK: verdict: ok
+RUN: sea-terms %t/lin.terms --rewrite=port --arena-log=%t/p --arena-log-input-ref > /dev/null
+RUN: %arena_certify %t/p.log --input %t/p.in.terms --output %t/p.out.terms --rules %t/p.rules.json | FileCheck %s --check-prefix=CHK
+// --certify: the wrapper on the log just written (auto: lean with
+// SEA_ARENA_LEAN, else python)
+RUN: sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c --certify=python | FileCheck %s --check-prefix=CERT
+CERT: arena-log: {{.*}} steps={{[1-9][0-9]*}}
+CERT: certify: ok checker=python
+RUN: sea-terms %t/lin.terms --rewrite=port --arena-log=%t/c2 --arena-log-input-ref --certify | FileCheck %s --check-prefix=CERTA
+CERTA: certify: ok checker={{lean|python}}
+RUN: %if arena-lean %{ sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c3 --certify=both | FileCheck %s --check-prefix=CERTB %}
+CERTB: certify: ok checker=both
+RUN: not sea-terms %t/lin.terms --rewrite=dag --certify 2>&1 | FileCheck %s --check-prefix=CERTU
+CERTU: --certify needs --arena-log with the terms dumps [terms.usage]
+RUN: not sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c4 --certify=coq 2>&1 | FileCheck %s --check-prefix=CERTV
+CERTV: --certify: auto, lean, python or both, not 'coq' [terms.usage]
+// the rewritten query keeps the verdict
+RUN: sea-terms %t/lin.terms --solve=z3 | grep '^result:' > %t/v0
+RUN: sea-terms %t/r.terms --solve=z3 | grep '^result:' > %t/v1
+RUN: diff %t/v0 %t/v1
+
+// malformed files: terms.format, the file and the line
+DEFINE: %{bad} = not sea-terms --from=terms
+RUN: %{bad} %t/in/noheader.terms 2>&1 | FileCheck %s --check-prefix=NOHEADER
+NOHEADER: noheader.terms:1: no header 'sea-terms 1' [terms.format]
+RUN: %{bad} %t/in/version.terms 2>&1 | FileCheck %s --check-prefix=VERSION
+VERSION: version.terms:1: no header 'sea-terms 1' [terms.format]
+RUN: %{bad} %t/in/touch.terms 2>&1 | FileCheck %s --check-prefix=TOUCH
+TOUCH: touch.terms:2: no blank after the token at column 8 [terms.format]
+RUN: %{bad} %t/in/escape.terms 2>&1 | FileCheck %s --check-prefix=ESCAPE
+ESCAPE: escape.terms:2: bad escape at column 14 [terms.format]
+RUN: %{bad} %t/in/unterminated.terms 2>&1 | FileCheck %s --check-prefix=UNTERM
+UNTERM: unterminated.terms:2: unterminated name at column 12 [terms.format]
+RUN: %{bad} %t/in/twice.terms 2>&1 | FileCheck %s --check-prefix=TWICE
+TWICE: twice.terms:3: id 0 is defined twice [terms.format]
+RUN: %{bad} %t/in/forward.terms 2>&1 | FileCheck %s --check-prefix=FORWARD
+FORWARD: forward.terms:3: argument 2 is not defined by an earlier line [terms.format]
+RUN: %{bad} %t/in/unknown.terms 2>&1 | FileCheck %s --check-prefix=UNKNOWN
+UNKNOWN: unknown.terms:3: unknown operator 'bvnand' [terms.format]
+RUN: %{bad} %t/in/arity.terms 2>&1 | FileCheck %s --check-prefix=ARITY
+ARITY: arity.terms:3: bvsub with 1 arguments [terms.format]
+RUN: %{bad} %t/in/width.terms 2>&1 | FileCheck %s --check-prefix=WIDTH
+WIDTH: width.terms:4: bvadd of sort bv8: arguments and result must be bit-vectors of one width [terms.format]
+RUN: %{bad} %t/in/range.terms 2>&1 | FileCheck %s --check-prefix=RANGE
+RANGE: range.terms:2: 256 does not fit bv8 [terms.format]
+RUN: %{bad} %t/in/zero.terms 2>&1 | FileCheck %s --check-prefix=ZERO
+ZERO: zero.terms:2: '07' is not a natural number [terms.format]
+RUN: %{bad} %t/in/extract.terms 2>&1 | FileCheck %s --check-prefix=EXTRACT
+EXTRACT: extract.terms:3: extract of sort bv2: needs lo <= hi < the argument's width [terms.format]
+RUN: %{bad} %t/in/ext.terms 2>&1 | FileCheck %s --check-prefix=EXT
+EXT: ext.terms:3: zero_extend of sort bv4: needs bit-vectors, the sort at least the argument's width [terms.format]
+RUN: %{bad} %t/in/ite.terms 2>&1 | FileCheck %s --check-prefix=ITE
+ITE: ite.terms:5: ite of sort bv8: the condition must be bool [terms.format]
+RUN: %{bad} %t/in/assert.terms 2>&1 | FileCheck %s --check-prefix=ASSERT
+ASSERT: assert.terms:3: assert 0: not a defined node of sort bool [terms.format]
+RUN: %{bad} %t/in/sort.terms 2>&1 | FileCheck %s --check-prefix=SORT
+SORT: sort.terms:2: 'bv08' is not a sort [terms.format]
+RUN: %{bad} %t/in/atomarg.terms 2>&1 | FileCheck %s --check-prefix=ATOMARG
+ATOMARG: atomarg.terms:3: atom needs a quoted name and no argument [terms.format]
+RUN: %{bad} %t/in/comment.terms 2>&1 | FileCheck %s --check-prefix=EMPTY
+EMPTY: comment.terms: empty file [terms.format]
+RUN: printf 'sea-terms 1\n0 atom bv8 "\xc3\xa9"\n' > %t/ascii.terms
+RUN: %{bad} %t/ascii.terms 2>&1 | FileCheck %s --check-prefix=ASCII
+ASCII: ascii.terms: not ASCII [terms.format]
+// outside the bit-vector layer
+RUN: %{bad} %t/in/app.terms 2>&1 | FileCheck %s --check-prefix=APP
+APP: app.terms:4: app is outside the bit-vector layer {{.*}}[terms.not-bv]
+RUN: %{bad} %t/in/other.terms 2>&1 | FileCheck %s --check-prefix=OTHER
+OTHER: other.terms:2: the sort other is outside the bit-vector layer {{.*}}[terms.not-bv]
+// comments and blank lines are allowed anywhere
+RUN: sea-terms %t/in/comments.terms --solve=z3 | FileCheck %s --check-prefix=UNSAT
+UNSAT: result: unsat
+
+// shapes the format admits and the solvers do not: an xor of more than two
+// arguments is its parity (= the nested binary xor), an n-ary operator of
+// one argument is that argument; every backend agrees (unsat)
+DEFINE: %{unsat} = FileCheck %s --check-prefix=UNSAT
+RUN: sea-terms %t/in/xor3.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/xor3.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/xor3.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/xor4.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/xor4.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/xor4.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-xor.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-xor.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-xor.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-and.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-and.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-and.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-or.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-or.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-or.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-bvadd.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-bvadd.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-bvadd.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-bvmul.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-bvmul.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-bvmul.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-bvand.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-bvand.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-bvand.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-bvor.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-bvor.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-bvor.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-bvxor.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-bvxor.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-bvxor.terms --solve=bitwuzla | %{unsat} %}
+RUN: sea-terms %t/in/u-concat.terms --solve=z3 | %{unsat}
+RUN: %if yices %{ sea-terms %t/in/u-concat.terms --solve=yices | %{unsat} %}
+RUN: %if bitwuzla %{ sea-terms %t/in/u-concat.terms --solve=bitwuzla | %{unsat} %}
+// one name, two sorts: refused
+RUN: %{bad} %t/in/twosorts.terms 2>&1 | FileCheck %s --check-prefix=TWOSORTS
+TWOSORTS: twosorts.terms:3: atom 'x' with two sorts {{.*}}[terms.format]
+
+// an output file on stdout: the key: value lines go to stderr
+RUN: sea-terms %t/in/xor3.terms --out-smt2=- 2>%t/stdout-err | %z3 -in | FileCheck %s --check-prefix=PIPE
+PIPE: {{^}}unsat
+RUN: FileCheck %s --check-prefix=PIPE-ERR < %t/stdout-err
+PIPE-ERR: input: {{.*}}xor3.terms format=terms roots=1
+PIPE-ERR: out-smt2: -
+RUN: sea-terms %t/in/multi.terms --out-terms=- 2>/dev/null | diff %t/in/multi.terms -
+RUN: not sea-terms %t/lin.terms --out-terms=- --out-smt2=- 2>&1 | FileCheck %s --check-prefix=U6
+U6: at most one output file on stdout (-) [terms.usage]
+
+// usage
+RUN: not sea-terms %t/lin.terms --arena-log=%t/x 2>&1 | FileCheck %s --check-prefix=U1
+U1: --arena-log needs --rewrite [terms.usage]
+RUN: not sea-terms %t/lin.terms --rewrite=reject 2>&1 | FileCheck %s --check-prefix=U2
+U2: --rewrite: port or dag, not 'reject' [terms.usage]
+RUN: not sea-terms %t/lin.terms --solve=yices --rlimit=5 2>&1 | FileCheck %s --check-prefix=U3
+U3: --rlimit needs --solve=z3
+RUN: not sea-terms %t/lin.terms --model=%t/m 2>&1 | FileCheck %s --check-prefix=U4
+U4: --timeout and --model need --solve [terms.usage]
+RUN: not sea-terms %t/in/empty.smt2 2>&1 | FileCheck %s --check-prefix=U5
+U5: is empty [terms.input]
+RUN: sea-terms --agent | FileCheck %s --check-prefix=AGENT
+AGENT: sea-terms agent guide
+AGENT: DIAG KINDS:
+AGENT: EXIT:
+
+//--- lin.smt2
+(declare-const c Bool)
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= (ite c (bvadd x #x04) y) (bvadd x #x08)))
+(assert (= (ite c (bvmul #x08 x) z) (bvadd (bvmul #x08 y) #x01)))
+(assert (bvult ((_ extract 7 0) ((_ sign_extend 8) (bvsub y z))) (concat #x0 ((_ extract 3 0) x))))
+//--- arr.smt2
+(declare-const x (_ BitVec 8))
+(declare-const m (Array (_ BitVec 8) (_ BitVec 8)))
+(assert (bvult (select m x) x))
+//--- empty.smt2
+//--- multi.terms
+sea-terms 1
+0 atom bool "c"
+1 atom bv8 "x"
+2 num bv8 5
+3 bvadd bv8 1 2
+4 num bv8 0
+5 = bool 3 4
+6 atom bv8 "a \"b\""
+7 bvult bool 6 1
+8 ite bool 0 5 7
+assert 0
+assert 8
+assert 5
+//--- comments.terms
+; a comment before the header
+
+sea-terms 1 ; the version
+0 atom bv8 "x" ; a variable
+	1 bvnot bv8 0
+2 = bool 0 1
+assert 2
+//--- noheader.terms
+0 atom bv8 "x"
+//--- version.terms
+sea-terms 2
+//--- touch.terms
+sea-terms 1
+0 atom bv8"x"
+//--- escape.terms
+sea-terms 1
+0 atom bv8 "a\xAB"
+//--- unterminated.terms
+sea-terms 1
+0 atom bv8 "x
+//--- twice.terms
+sea-terms 1
+0 atom bv8 "x"
+0 atom bv8 "y"
+//--- forward.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvadd bv8 0 2
+//--- unknown.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvnand bv8 0 0
+//--- arity.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvsub bv8 0
+//--- width.terms
+sea-terms 1
+0 atom bv8 "x"
+1 atom bv16 "y"
+2 bvadd bv8 0 1
+//--- range.terms
+sea-terms 1
+0 num bv8 256
+//--- zero.terms
+sea-terms 1
+0 num bv8 07
+//--- extract.terms
+sea-terms 1
+0 atom bv8 "x"
+1 extract bv2 8 7 0
+//--- ext.terms
+sea-terms 1
+0 atom bv8 "x"
+1 zero_extend bv4 0
+//--- ite.terms
+sea-terms 1
+0 atom bv8 "x"
+1 atom bv8 "y"
+2 atom bv1 "c"
+3 ite bv8 2 0 1
+//--- assert.terms
+sea-terms 1
+0 atom bv8 "x"
+assert 0
+//--- sort.terms
+sea-terms 1
+0 atom bv08 "x"
+//--- atomarg.terms
+sea-terms 1
+0 atom bv8 "x"
+1 atom bv8 "y" 0
+//--- comment.terms
+; nothing but a comment
+//--- app.terms
+sea-terms 1
+0 atom bv8 "x"
+1 atom bv8 "y"
+2 app bv8 "f" 0 1
+//--- other.terms
+sea-terms 1
+0 atom other "m"
+//--- xor3.terms
+sea-terms 1
+0 atom bool "a"
+1 atom bool "b"
+2 atom bool "c"
+3 xor bool 0 1 2
+4 xor bool 0 1
+5 xor bool 4 2
+6 distinct bool 3 5
+assert 6
+//--- xor4.terms
+sea-terms 1
+0 atom bool "a"
+1 atom bool "b"
+2 atom bool "c"
+3 atom bool "d"
+4 xor bool 0 1 2 3
+5 xor bool 0 1
+6 xor bool 2 3
+7 xor bool 5 6
+8 distinct bool 4 7
+assert 8
+//--- u-xor.terms
+sea-terms 1
+0 atom bool "x"
+1 xor bool 0
+2 distinct bool 1 0
+assert 2
+//--- u-and.terms
+sea-terms 1
+0 atom bool "x"
+1 and bool 0
+2 distinct bool 1 0
+assert 2
+//--- u-or.terms
+sea-terms 1
+0 atom bool "x"
+1 or bool 0
+2 distinct bool 1 0
+assert 2
+//--- u-bvadd.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvadd bv8 0
+2 distinct bool 1 0
+assert 2
+//--- u-bvmul.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvmul bv8 0
+2 distinct bool 1 0
+assert 2
+//--- u-bvand.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvand bv8 0
+2 distinct bool 1 0
+assert 2
+//--- u-bvor.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvor bv8 0
+2 distinct bool 1 0
+assert 2
+//--- u-bvxor.terms
+sea-terms 1
+0 atom bv8 "x"
+1 bvxor bv8 0
+2 distinct bool 1 0
+assert 2
+//--- u-concat.terms
+sea-terms 1
+0 atom bv8 "x"
+1 concat bv8 0
+2 distinct bool 1 0
+assert 2
+//--- twosorts.terms
+sea-terms 1
+0 atom bool "x"
+1 atom bv8 "x"
+2 = bool 1 1
+3 and bool 0 2
+assert 3
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

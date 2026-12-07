@@ -43,13 +43,15 @@ class ExprFactory;
 
 namespace sea::solver {
 
-/// The backends a tool may select (whether this build has them: available)
-enum class Backend { Z3, Yices, Bitwuzla };
+/// The backends a tool may select (whether this build has them: available).
+/// Arena: the arena rewriter in front of z3 (sea/Expr/Smt/ArenaSolver.hh;
+/// its limits and z3 settings are z3's, for the solve after the rewrite)
+enum class Backend { Z3, Yices, Bitwuzla, Arena };
 
-/// "z3", "yices", "bitwuzla"
+/// "z3", "yices", "bitwuzla", "arena"
 const char *backendName(Backend b);
 
-/// Whether this build links the backend (z3 always; Yices with
+/// Whether this build links the backend (z3 and arena always; Yices with
 /// SEA_ENABLE_YICES, Bitwuzla with BITWUZLA_ROOT)
 bool available(Backend b);
 
@@ -59,6 +61,24 @@ struct Limits {
   unsigned timeoutMs = 0;
   uint64_t rlimit = 0;
   uint64_t memMB = 0;
+};
+
+/// The counts of the arena backend's checks (SolverConfig::arenaStats),
+/// summed over its checks
+struct ArenaStats {
+  uint64_t checks = 0;          ///< checks (each rewrites and solves anew)
+  uint64_t rewrites = 0;        ///< checks whose query the arena rewrote
+  uint64_t rewriteTimeouts = 0; ///< rewrites that took the whole timeout
+  double rewriteSeconds = 0;    ///< import, rewrite and export
+  double bvCheckSeconds = 0;    ///< the check of the bit-vector layer
+  double solveSeconds = 0;      ///< z3: the query given and checked
+  /// the rewritten queries' cone nodes at import and at the end
+  uint64_t nodesBefore = 0, nodesAfter = 0;
+  uint64_t solveEqsFired = 0; ///< solve-eqs eliminations
+  uint64_t dropped = 0;       ///< definitions drop-def removed
+  std::string tactic;         ///< the last solve's tactic (empty: z3's)
+  /// the foreign operators of the last refused check
+  std::string nonBvWhy;
 };
 
 /// The configuration of one solver beyond its limits. Fields name their
@@ -112,6 +132,28 @@ struct SolverConfig {
   /// operators only and always builds the left-associated chain in argument
   /// order (SMT-LIB's meaning of the n-ary form): not read
   bool naryBv = false;
+  /// Arena (Backend::Arena; ArenaSolver.hh). The z3 fields above apply to
+  /// its z3 solver, but z3Tactic: the solve's tactic is arenaTactic.
+  /// The rewrite's effort: full (solve-eqs to its fixpoint, checked by a
+  /// whole-cone size phase) or fast (at most 32 phases, no whole-cone
+  /// check), as `sea-terms --rewrite-effort`
+  bool arenaFast = false;
+  /// drop-def as the rewrite's final phase (definitions x = t whose atom
+  /// has no other use removed; a model gets their atoms by evaluating them)
+  bool arenaDropDefs = false;
+  /// the solve's tactic: postblast, aig, bitblast, default or a z3 tactic
+  /// expression
+  /// (qfbvTactic). A query outside the Boolean / bit-vector layer is an
+  /// error (<prefix>arena-unsupported; the check answers ERROR), never
+  /// solved another way
+  std::string arenaTactic = "postblast";
+  /// the certificate log of each rewrite: <prefix>.log, .rules.json,
+  /// .in.terms, .out.terms (check k > 1 of the run: <prefix>.<k>.*);
+  /// empty: none
+  std::string arenaLog;
+  /// where every arena solver made with this configuration adds its counts
+  /// (null: none kept outside the solver)
+  std::shared_ptr<ArenaStats> arenaStats;
   /// Yices: the logic of the context (empty: Yices' default)
   std::string yicesLogic;
   /// Yices: context configuration, `key=value` each

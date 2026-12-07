@@ -10,6 +10,104 @@
 ### Packaging
 - Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
 
+### New
+- `sea-vc --solver=arena` (also `sea-expr-eval --solver=arena`): an
+  experiment backend that rewrites each check's assertions with the arena
+  (the pipeline of `sea-terms --rewrite=dag`) and solves the output with
+  z3 under the tactic `postblast`, z3's qfbv stage after the bit-blast
+  without its preamble (`--z3-tactic` replaces it; `sea-terms --z3-tactic`
+  takes the name too). Models
+  are of the asserted query and replay as usual, also with
+  `--arena-drop-defs` (dropped definitions evaluated in reverse order).
+  Push / pop and repeated checks (`--reach`, `--ack-relax-mode=incremental`)
+  solve each check anew. A query outside the Boolean / bit-vector layer is
+  error `vc.arena-unsupported`. Options `--arena-effort`,
+  `--arena-drop-defs`, `--arena-log`; lines `arena.config`,
+  `arena.checks`, `arena.rewrite-time`, `arena.solve-time`,
+  `arena.nodes-before`, `arena.nodes-after`, `arena.rewrite`
+  (docs/design/QfbvDriver.md, "The arena backend").
+  `check-semantics.py --arena` checks it against z3.
+
+### Changes
+- sea-vc stops with exit status 1 when the solver answers ERROR (verdict,
+  `--ack-relax` rounds, `--reach`), for every backend; it was `unknown`
+  before.
+- `sea-terms --rewrite=dag` runs solve-eqs by default
+  (docs/design/SolveEqs.md): root equations are oriented and eliminated
+  with certified batch `subst` steps, so the rewritten query changes;
+  `--solve-eqs=false` turns it off, and `--rewrite-root-elim` keeps root
+  elimination as an option. New flags `--solve-eqs-*` (tier, rounds,
+  trials, min-gain, cost, nonlinear-penalty, keep, must, project, batch,
+  drop-defs, incremental), `--report-cost`, `--workload`. New keys
+  `rewrite.solve-eqs` (`fired=`, `steps=`, `dropped=`, `capped=`,
+  `sweep-fired=`, `drop-pending=`, `drop-size-fired=`),
+  `rewrite.solve-eqs2`, `rewrite.cost`, and `claim=` on `certify:`
+  (`equivalence`, `exists` after drop-def, or `none`).
+- `sea-terms --rewrite=dag`: a last phase writes linear equations as
+  canonical differences (`--rewrite-lin-eqs`, on with `--rewrite=dag`,
+  off with `--rewrite=port`). Options `--lin-eqs-form`, `--lin-eqs-gate`,
+  `--lin-eqs-order`, `--lin-eqs-cost`, `--lin-eqs-max-bases`, all
+  untuned. New line `rewrite.lin-eqs`; new step labels `lin.eq-diff`,
+  `lin.eq-num`, `lin.eq-const` (class lin; docs/design/Arena.md,
+  "Linear equations").
+- Root elimination and solve-eqs run to their fixpoint: `--root-elim-rounds`
+  and `--solve-eqs-rounds` default to 10000, a safeguard (was 32); a run
+  that reaches it prints `capped=1` and warns `root-elim.round-cap` /
+  `solve-eqs.round-cap`. The size phase after a round starts from the
+  nodes the round changed (`--root-elim-incremental`,
+  `--solve-eqs-incremental`, on), and a whole-cone size phase checks the
+  fixpoint (`sweep-fired=`). Outputs change where more than 32 rounds were
+  needed.
+- `sea-terms --rewrite-effort=full|fast` (full): fast bounds root
+  elimination and solve-eqs to 32 rounds each, without the whole-cone
+  check, for a faster and less reduced rewrite, certified as with full.
+  New key `effort=` on `rewrite:`.
+- Drop-def (`--solve-eqs-drop-defs`): lin-eqs and a last size phase run
+  before it and treat the definitions it removes as gone
+  (docs/design/Arena.md, "The size phase before drop-def"). Allowed with
+  `--certify=lean` or `both` when set to `on` (the Lean checker has the
+  `w` step); `auto` stays off under a Lean certificate. Fixed: with
+  drop-def on and lin-eqs firing, the certificate was rejected
+  (`w.phase`).
+- New rules of the DAG-aware set: numeral folds of `bvnot`, `bvneg`,
+  `bvshl`, `bvlshr`, `bvashr` and of order comparisons (`bv.cmp.num`)
+  (class eval); `bvneg(bvneg x) = x` and `bvnot(bvnot x) = x` (class
+  lin). The lin class of `utils/arena-check.py` reads `bvnot x` as
+  `-x - 1`, as the Lean checker does from its release with `LForm.not`;
+  an older Lean checker needs its SAT fallback for that step.
+  `utils/arena-obligations.py` enumerates a shift by a numeral up to its
+  guard's bound.
+- `utils/arena-check.py`: batch `subst` (several definitions in one step)
+  and drop-def (`w` steps, the claim `output <=> exists hidden . input`).
+- The arena rewrite is faster on large queries, with the same output
+  (docs/design/Arena.md, "Performance notes"). Check mode has two new
+  stops, `arena.wide-key` and `arena.sum-leaves`.
+- `sea-terms --solve=z3` uses `--z3-tactic=aig` by default,
+  `(then bit-blast aig sat)`, with `simplify` first when the query has a
+  division or remainder. It used z3's default solver; `--z3-tactic=default`
+  keeps that, `bitblast` is `(then bit-blast sat)`, and any other value
+  is a tactic expression. An input outside the Boolean / bit-vector layer
+  gets z3's own tactic (`solve.z3-tactic: default (non-bv input)`). New
+  keys `solve.z3-tactic` and `rewrite-time`. Verdicts are the same; times
+  and `solve.rlimit-count` change.
+- `utils/sea-qfbv`: a driver for QF_BV queries
+  (docs/design/QfbvDriver.md). `--mode=cert`: the arena rewrite, its log
+  checked by `sea-arena-vcheck`, the output decided by `sea-arena-solve`;
+  sat / unsat only when every verified step accepts. `--drop-defs` passes
+  `--solve-eqs-drop-defs=on` (default off). `--mode=z3`: the
+  rewrite, then z3 with a bit-blasting tactic. One answer line and one
+  `stats:` line; per-stage and overall wall limits.
+- The SMT-LIB reader writes `distinct` of n arguments, `bvcomp`, the
+  rotations, `repeat`, `bvnand`, `bvnor`, `bvxnor`, `bvredor` and
+  `bvredand` in terms of core operators; these crashed before or became
+  foreign `app` nodes in the arena. Any other operator without a form is
+  the error `smt.unsupported`, never a crash. New `sea-terms --bv-only`:
+  refuse a term outside the Boolean / bit-vector layer (`terms.not-bv`).
+- Usage errors (`terms.usage`): `--solve-eqs` and `--report-cost` without
+  `--rewrite`, `--lin-eqs-*` where the phase is off, `--rewrite-lin-eqs`
+  without `--rewrite`, `--root-elim-incremental` without
+  `--rewrite-root-elim`.
+
 ## 0.9.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")

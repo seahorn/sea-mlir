@@ -55,7 +55,10 @@ static cl::opt<Backend>
             cl::values(clEnumValN(Backend::Z3, "z3", "z3"),
                        clEnumValN(Backend::Yices, "yices", "Yices 2"),
                        clEnumValN(Backend::Bitwuzla, "bitwuzla",
-                                  "Bitwuzla (if built with BITWUZLA_ROOT)")));
+                                  "Bitwuzla (if built with BITWUZLA_ROOT)"),
+                       clEnumValN(Backend::Arena, "arena",
+                                  "the arena rewriter in front of z3 "
+                                  "(docs/design/QfbvDriver.md)")));
 
 static cl::opt<bool> agent("agent",
                            cl::desc("Print a terse guide for agents and exit"),
@@ -71,7 +74,8 @@ own SMT-LIB evaluation and with sea-run.
 
 TYPICAL:
   printf 'bin bvadd 8 200 100\n' | sea-expr-eval --solver=yices   # 44
-  (--solver=bitwuzla works only if built with -DBITWUZLA_ROOT=<install>)
+  (--solver=bitwuzla works only if built with -DBITWUZLA_ROOT=<install>;
+  --solver=arena rewrites the equations with the arena first, then z3)
 
 INPUT (one term per line, unsigned decimal values):
   bin <bvadd|bvsub|...|bvashr> <w> <a> <b>

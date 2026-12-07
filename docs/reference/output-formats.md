@@ -33,7 +33,10 @@ The main lines of `sea-vc`:
 | `place.objects: <n>`, `place.slot-bits-max: <s>`, `place.span-up: <bytes>`, `place.span-stack: <bytes>`, `place.over-aligned: <n>` | the placed objects except null; the largest slot exponent, s = bitwidth(max(room, 1)); the bytes from the lowest base to the highest end (base + max(room, 1)) of the objects other than stack ones (the upward window) and of the stack objects (the stack window; 0: none); the objects whose base is a multiple of a power of two larger than their align, read from the bases. `place.over-aligned` is not 0 under `--place-slots=none` either (0x08048000 is a multiple of 2^15): compare two runs, not the number alone (where to look when a verdict differs between placements, [Placement files](#placement-files)). These numeric lines are BRUNCH_STAT `place.<key>`; `place.slots` is not |
 | `solve-time: <s>` | the solver's check |
 | `solver.z3-tactic: <t>`, `solver.z3-logic: <logic>` | z3 only: `--z3-tactic` when not the default, `--z3-logic` when given |
-| `smt.z3-max-memory-mb: <n> aig-max-memory=<m>` | z3 only: z3's peak allocation in this process in MB (its statistic `max memory`, read after the check of the verdict), and the limit of the steps after bit-blasting in z3's QF_BV tactic (`tactic.qfbv.aig.max_memory`, `--z3-aig-max-memory`). The peak counts every earlier query of the process. A check whose z3 tactic ran its SAT engine, with the peak at or above the limit, is warning `smt.aig-limit-exceeded` |
+| `smt.z3-max-memory-mb: <n> aig-max-memory=<m>` | z3 and `--solver=arena` (its z3 solve): z3's peak allocation in this process in MB (its statistic `max memory`, read after the check of the verdict), and the limit of the steps after bit-blasting in z3's QF_BV tactic (`tactic.qfbv.aig.max_memory`, `--z3-aig-max-memory`). The peak counts every earlier query of the process. A check whose z3 tactic ran its SAT engine, with the peak at or above the limit, is warning `smt.aig-limit-exceeded` |
+| `arena.config: effort=<e> drop-defs=0\|1 tactic=<t>` | `--solver=arena`, after the solve or the reach targets: the rewrite's effort, drop-def, and the tactic of the last solve as given (`postblast`, `aig`, `bitblast`, `default`, an expression; `none` when no solve ran) |
+| `arena.checks: <n>`, `arena.rewrite-time: <s>`, `arena.solve-time: <s>`, `arena.nodes-before: <n>`, `arena.nodes-after: <n>` | `--solver=arena`: sums over the run's arena checks. rewrite-time: import, rewrite and export; solve-time: z3's check; nodes: the cones at import and after the rewrite. BRUNCH_STAT `arena.<key>` of each |
+| `arena.rewrite: rewrites=<n> solve-eqs-fired=<n> dropped=<n> rewrite-timeouts=<n> bv-check-time=<s>` | `--solver=arena`: the rewrites done, solve-eqs firings, definitions dropped (`--arena-drop-defs`), rewrites that took the whole `--timeout`, and the time of the check of the bit-vector layer before the import |
 | `solver-answer: sat\|unsat\|unknown` | the solver's answer, right after its check; not the verdict (a `sat` is settled by the replay) |
 | `result: sat|unsat|unknown|none` | the verdict, one line per run that reached a solver: `sat` or `unsat` only with exit status 0 and a confirmed answer (a `sat` after its replay confirms it); every other ending prints `unknown`, and the error lines and the status say why. `none`: no verdict (`--vcgen-only`, `--split-candidates`, `--check-inb --vcgen-only`); `--reach` prints none |
 | `solve-timeout: true`, `mem-limit: hit` | why the result is `unknown` |
@@ -683,8 +686,9 @@ an abstract memory has `obj` and `off` instead of `addr`), `value` (with
 `--brunch-stats` adds `BRUNCH_STAT <key> <value>` lines for tools that
 collect results into tables: the result, the times, the exit status, the
 in-bounds assumption, the `--ack-relax` outcome (`vc.ack-relax-stop`,
-`-rounds`, `-kept`, `-conflicts`), and with `--seam-stats` every SeaM
-counter. The
+`-rounds`, `-kept`, `-conflicts`), with `--solver=arena` `arena.checks`,
+`arena.rewrite-time`, `arena.solve-time`, `arena.nodes-before` and
+`arena.nodes-after`, and with `--seam-stats` every SeaM counter. The
 other output is unchanged. The benchmark harness runs with it.
 
 ## Exit codes

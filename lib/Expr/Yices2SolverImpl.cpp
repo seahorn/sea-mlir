@@ -347,6 +347,7 @@ SolverResult yices_solver_impl::check() {
   case SEA_YICES_STATUS(INTERRUPTED):
     return SolverResult::UNKNOWN;
   case SEA_YICES_STATUS(ERROR):
+    sea::diag::error("yices.check", "Yices answered STATUS_ERROR");
     return SolverResult::ERROR;
   default:
     return SolverResult::UNKNOWN;
@@ -383,6 +384,7 @@ yices_solver_impl::check_with_assumptions(const expr_const_it_range &lits) {
   case SEA_YICES_STATUS(INTERRUPTED):
     return SolverResult::UNKNOWN;
   case SEA_YICES_STATUS(ERROR):
+    sea::diag::error("yices.check", "Yices answered STATUS_ERROR");
     return SolverResult::ERROR;
   default:
     return SolverResult::UNKNOWN;

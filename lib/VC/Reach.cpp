@@ -625,6 +625,9 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
           own ? own->check()
               : s.check_with_assumptions(
                     llvm::make_range(lits.cbegin(), lits.cend()));
+      // an error the backend reported (diag::error): the run stops
+      if (res == solver::SolverResult::ERROR)
+        return 1;
       SEA_LOG(logReach, log::Object)
           .kv("target", t.id)
           .kv("result", res == solver::SolverResult::SAT     ? "sat"

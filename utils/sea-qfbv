@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+"""sea-qfbv: a thin solver driver for QF_BV queries (SMT-LIB or term files)
+around the arena rewriter. docs/design/QfbvDriver.md. Run
+with --agent for the guide."""
+
+import argparse
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+AGENT = """sea-qfbv agent guide (plain, terse)
+
+WHAT: a study driver: decides one QF_BV query (SMT-LIB, z3's parser, or a
+sea-terms term file) with the arena rewriter in front. Not an SMT-LIB
+solver: no incremental commands, no models, no options; the asserts only.
+MODES:
+  --mode=cert  sea-terms --rewrite=dag --arena-log (no drop-def unless
+               --drop-defs: the claim is an equivalence, with it
+               out <=> exists hidden . in, claim=exists), sea-arena-vcheck --arena on the log
+               (exit 5: sea-arena-elab, then sea-arena-vcheck on the
+               elaborated log), sea-arena-solve on the output (CaDiCaL,
+               LRAT or model check). sat / unsat only when every verified
+               step succeeded. The SMT-LIB -> term file converter is not
+               verified.
+  --mode=z3    sea-terms --rewrite=dag --solve=z3 with the minimal tactic
+               (--z3-tactic=aig, the default: (then bit-blast aig sat),
+               simplify first when the query has a division or remainder;
+               bitblast: (then bit-blast sat); postblast: z3's qfbv stage after the
+               bit-blast; default: z3's own). The sea-terms default
+               applies to a pure bit-vector input; any other gets z3's own. --check: also the
+               log through sea-arena-vcheck; the answer only if it passes.
+OPTIONS: --drop-defs (cert mode: drop-def, default off),
+  --rewrite-effort=full|fast (fast), --timeout S (overall wall, 300),
+  --rewrite-timeout / --check-timeout / --solve-timeout S (per stage; default
+  what is left), --rlimit N (z3 mode: z3's deterministic budget),
+  --keep DIR (the intermediate files), --bin DIR (sea-terms; default
+  <source>/build/bin or $SEA_BIN), --lean-bin DIR (default $SEA_ARENA_LEAN
+  or ../sea-arena-lean/.lake/build/bin).
+OUTPUT: two lines on stdout:
+  sat|unsat|unknown
+  stats: mode=<m> rewrite=<s> check=<s> solve=<s> total=<s> [nodes-before=
+    nodes-after= check-path=direct|elab claim=equivalence|exists cnf-vars=
+    cnf-clauses= z3-tactic= rlimit-count=] reason=<r>
+  reason (unknown): unsupported:<construct>, parse-error, not-bv,
+  timeout:<stage>, rejected:<stage>, solver-unknown:<why>, error:<stage>:
+  <what>; ok otherwise. Times are wall seconds of each stage (rewrite
+  includes parsing and conversion). Exit 0 for any answer, 2 for usage.
+"""
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SRC = os.path.dirname(HERE)
+
+
+class Stage:
+    """One child process with a wall limit (its process group is killed)."""
+
+    def __init__(self, name, argv, limit):
+        self.name = name
+        self.argv = argv
+        self.limit = limit
+        self.rc = None
+        self.out = ""
+        self.err = ""
+        self.timed_out = False
+        self.secs = 0.0
+
+    def run(self):
+        t0 = time.monotonic()
+        if self.limit is not None and self.limit <= 0:
+            self.timed_out = True
+            return self
+        p = subprocess.Popen(
+            self.argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            self.out, self.err = p.communicate(timeout=self.limit)
+            self.rc = p.returncode
+        except subprocess.TimeoutExpired:
+            self.timed_out = True
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.out, self.err = p.communicate()
+        self.secs = time.monotonic() - t0
+        return self
+
+
+def key_values(text, key):
+    """The key=value pairs of the first line starting with `key: `."""
+    for line in text.splitlines():
+        if line.startswith(key + ": "):
+            return dict(re.findall(r"([\w.-]+)=(\S+)", line))
+    return {}
+
+
+def line_value(text, key):
+    for line in text.splitlines():
+        if line.startswith(key + ": "):
+            return line[len(key) + 2 :].strip()
+    return None
+
+
+def sea_terms_failure(st):
+    """The reason of a failed sea-terms run."""
+    if st.timed_out:
+        return "timeout:rewrite"
+    m = re.search(r"unsupported z3 term: (.*?) \[smt\.unsupported\]", st.err)
+    if m:
+        return "unsupported:" + m.group(1).strip().replace(" ", "_")
+    if "[smt.z3-internal]" in st.err:
+        return "parse-error"
+    if "[terms.not-bv]" in st.err:
+        return "not-bv"
+    m = re.search(r"\[([\w.-]+)\]", st.err)
+    kind = m.group(1) if m else ("signal%d" % -st.rc if st.rc < 0 else str(st.rc))
+    return "error:rewrite:" + kind
+
+
+class Driver:
+    def __init__(self, a):
+        self.a = a
+        self.t0 = time.monotonic()
+        self.stats = {"mode": a.mode, "rewrite": 0.0, "check": 0.0, "solve": 0.0}
+        self.extra = {}
+
+    def left(self, stage_limit):
+        rest = self.a.timeout - (time.monotonic() - self.t0)
+        return rest if stage_limit is None else min(rest, stage_limit)
+
+    def finish(self, answer, reason):
+        self.stats["total"] = time.monotonic() - self.t0
+        parts = ["mode=" + self.a.mode]
+        for k in ("rewrite", "check", "solve", "total"):
+            parts.append("%s=%.3f" % (k, self.stats[k]))
+        parts += ["%s=%s" % kv for kv in self.extra.items()]
+        parts.append("reason=" + reason)
+        print(answer)
+        print("stats: " + " ".join(parts))
+        sys.stdout.flush()
+        return 0
+
+    def sea_terms(self, prefix, solve):
+        a = self.a
+        argv = [
+            os.path.join(a.bin, "sea-terms"),
+            a.file,
+            "--bv-only",
+            "--rewrite=dag",
+            "--rewrite-effort=" + a.rewrite_effort,
+        ]
+        if prefix:
+            argv.append("--arena-log=" + prefix)
+        if a.drop_defs and not solve:
+            argv.append("--solve-eqs-drop-defs=on")
+        if solve:
+            argv += ["--solve=z3", "--z3-tactic=" + a.z3_tactic]
+            if a.rlimit:
+                argv.append("--rlimit=%d" % a.rlimit)
+            # z3's own time limit inside the stage's wall limit
+            lim = self.left(a.solve_timeout)
+            if lim > 1:
+                argv.append("--timeout=%d" % int(lim))
+        limit = a.rewrite_timeout
+        if solve:
+            # one process does both: its bound is the rewrite and the
+            # solve budget together, so --rewrite-timeout alone does not
+            # cut a solve (no bound when either budget has none)
+            if limit is not None and a.solve_timeout is not None:
+                limit += a.solve_timeout
+            else:
+                limit = None
+        return Stage("rewrite", argv, self.left(limit)).run()
+
+    def check(self, prefix):
+        """sea-arena-vcheck on the log; exit 5: the elaborated path. None
+        when checked, else the reason."""
+        a = self.a
+        lean = a.lean_bin
+        files = ["--input", prefix + ".in.terms", "--output", prefix + ".out.terms"]
+        st = Stage(
+            "check",
+            [os.path.join(lean, "sea-arena-vcheck"), "--arena", prefix + ".log"]
+            + files,
+            self.left(a.check_timeout),
+        ).run()
+        self.stats["check"] += st.secs
+        path = "direct"
+        if not st.timed_out and st.rc == 5:
+            path = "elab"
+            el = Stage(
+                "check",
+                [os.path.join(lean, "sea-arena-elab")]
+                + files
+                + [prefix + ".log", "-o", prefix + ".elab"],
+                self.left(a.check_timeout),
+            ).run()
+            self.stats["check"] += el.secs
+            if el.timed_out:
+                return "timeout:elab"
+            if el.rc != 0:
+                return "error:elab:%d" % el.rc
+            st = Stage(
+                "check",
+                [os.path.join(lean, "sea-arena-vcheck")] + files + [prefix + ".elab"],
+                self.left(a.check_timeout),
+            ).run()
+            self.stats["check"] += st.secs
+        self.extra["check-path"] = path
+        if st.timed_out:
+            return "timeout:check"
+        verdict = line_value(st.out, "verdict")
+        claim = line_value(st.out, "claim") or ""
+        if st.rc != 0 or verdict != "checked":
+            return "rejected:check:%s:%s" % (st.rc, verdict)
+        # equivalence, or out <=> exists hidden . in (drop-def): either
+        # keeps satisfiability both ways
+        if " is equivalent to exists hidden . " in claim:
+            self.extra["claim"] = "exists"
+        elif " is equivalent to " in claim:
+            self.extra["claim"] = "equivalence"
+        else:
+            return "rejected:check:claim"
+        return None
+
+    def run(self, work):
+        a = self.a
+        prefix = os.path.join(work, "q")
+        if a.mode == "cert":
+            st = self.sea_terms(prefix, solve=False)
+        else:
+            st = self.sea_terms(prefix if a.check else None, solve=True)
+        if a.mode == "z3":
+            # sea-terms' rewrite-time runs from its start (reading included);
+            # the rest of the process is the solve, also when it was stopped
+            rw_t = line_value(st.out, "rewrite-time")
+            if rw_t is not None:
+                self.stats["rewrite"] = float(rw_t)
+                self.stats["solve"] = max(0.0, st.secs - float(rw_t))
+            else:
+                self.stats["rewrite"] = st.secs
+        else:
+            self.stats["rewrite"] = st.secs
+        rw = key_values(st.out, "rewrite")
+        for k in ("nodes-before", "nodes-after"):
+            if k in rw:
+                self.extra[k] = rw[k]
+        if st.timed_out or st.rc != 0:
+            # a z3 stage that ran past the wall limit: the solver's timeout
+            if st.timed_out and a.mode == "z3" and line_value(st.out, "rewrite-time"):
+                return self.finish("unknown", "timeout:solve")
+            return self.finish("unknown", sea_terms_failure(st))
+
+        if a.mode == "z3":
+            tac = line_value(st.out, "solve.z3-tactic")
+            if tac:
+                self.extra["z3-tactic"] = tac.replace(" ", "_")
+            rc = line_value(st.out, "solve.rlimit-count")
+            if rc:
+                self.extra["rlimit-count"] = rc
+            res = line_value(st.out, "result")
+            if a.check:
+                why = self.check(prefix)
+                if why:
+                    return self.finish("unknown", why)
+            if res in ("sat", "unsat"):
+                return self.finish(res, "ok")
+            why = (line_value(st.out, "solve.reason-unknown") or "none").replace(
+                " ", "_"
+            )
+            if "timeout" in why or "canceled" in why:
+                return self.finish("unknown", "timeout:solve")
+            return self.finish("unknown", "solver-unknown:" + why)
+
+        why = self.check(prefix)
+        if why:
+            return self.finish("unknown", why)
+        sv = Stage(
+            "solve",
+            [os.path.join(a.lean_bin, "sea-arena-solve"), prefix + ".out.terms"],
+            self.left(a.solve_timeout),
+        ).run()
+        self.stats["solve"] = sv.secs
+        size = key_values(sv.out, "solve.size")
+        if "cnf-vars" in size:
+            self.extra["cnf-vars"] = size["cnf-vars"]
+            self.extra["cnf-clauses"] = size["cnf-clauses"]
+        if sv.timed_out:
+            return self.finish("unknown", "timeout:solve")
+        verdict = line_value(sv.out, "verdict")
+        if sv.rc == 10 and verdict == "sat":
+            return self.finish("sat", "ok")
+        if sv.rc == 20 and verdict == "unsat":
+            return self.finish("unsat", "ok")
+        if sv.rc == 0:
+            return self.finish("unknown", "solver-unknown:sat-limit")
+        return self.finish("unknown", "rejected:solve:%s:%s" % (sv.rc, verdict))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("file", nargs="?")
+    ap.add_argument("--mode", choices=["cert", "z3"], default="cert")
+    ap.add_argument("--rewrite-effort", choices=["full", "fast"], default="fast")
+    ap.add_argument("--z3-tactic", default="aig")
+    ap.add_argument("--drop-defs", action="store_true")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--timeout", type=float, default=300.0)
+    ap.add_argument("--rewrite-timeout", type=float)
+    ap.add_argument("--check-timeout", type=float)
+    ap.add_argument("--solve-timeout", type=float)
+    ap.add_argument("--rlimit", type=int, default=0)
+    ap.add_argument("--keep")
+    ap.add_argument("--bin", default=os.environ.get("SEA_BIN"))
+    ap.add_argument("--lean-bin", default=os.environ.get("SEA_ARENA_LEAN"))
+    ap.add_argument("--agent", action="store_true")
+    a = ap.parse_args()
+    if a.agent:
+        print(AGENT, end="")
+        return 0
+    if not a.file:
+        ap.error("give an input file")
+    if a.check and a.mode != "z3":
+        ap.error("--check needs --mode=z3 (cert mode always checks)")
+    if a.drop_defs and a.mode != "cert":
+        ap.error("--drop-defs needs --mode=cert (z3 mode drops by itself)")
+    if a.rlimit and a.mode != "z3":
+        ap.error("--rlimit needs --mode=z3")
+    if a.z3_tactic != "aig" and a.mode != "z3":
+        ap.error("--z3-tactic needs --mode=z3")
+    if not a.bin:
+        a.bin = os.path.join(SRC, "build", "bin")
+    if not a.lean_bin:
+        a.lean_bin = os.path.join(
+            os.path.dirname(SRC), "sea-arena-lean", ".lake", "build", "bin"
+        )
+    need = [os.path.join(a.bin, "sea-terms")]
+    if a.mode == "cert" or a.check:
+        need += [
+            os.path.join(a.lean_bin, t)
+            for t in ("sea-arena-vcheck", "sea-arena-elab", "sea-arena-solve")
+        ]
+    for exe in need:
+        if not os.access(exe, os.X_OK):
+            ap.error("no executable %s (--bin / --lean-bin)" % exe)
+    if not os.path.isfile(a.file):
+        ap.error("no file %s" % a.file)
+    d = Driver(a)
+    if a.keep:
+        os.makedirs(a.keep, exist_ok=True)
+        return d.run(a.keep)
+    work = tempfile.mkdtemp(prefix="sea-qfbv-")
+    try:
+        return d.run(work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

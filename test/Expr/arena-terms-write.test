@@ -1,0 +1,63 @@
+// The writer of the arena term format (docs/design/ArenaFormat.md): the
+// untrusted SMT-LIB -> format converter (sea-rewrite-bench --to-terms), the
+// term files next to an arena log (--arena-dumps), and the log that refers
+// to the input file by hash (--arena-log-input-ref).
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{bench} = sea-rewrite-bench --arena
+
+RUN: echo '(declare-const c Bool)' > %t/q.smt2
+RUN: echo '(declare-const x (_ BitVec 8))' >> %t/q.smt2
+RUN: echo '(declare-const |a "b"| (_ BitVec 8))' >> %t/q.smt2
+RUN: echo '(declare-const w (_ BitVec 128))' >> %t/q.smt2
+RUN: echo '(declare-const m (Array (_ BitVec 8) (_ BitVec 8)))' >> %t/q.smt2
+RUN: echo '(assert (= (ite c (bvadd x #x04) |a "b"|) (bvadd x #x08)))' >> %t/q.smt2
+RUN: echo '(assert (bvult (select m (bvadd x #xff #x01)) ((_ extract 7 0) ((_ zero_extend 8) x))))' >> %t/q.smt2
+RUN: echo '(assert (= w (_ bv1267650600228229401496703205376 128)))' >> %t/q.smt2
+
+// the converter: every sort written, numerals by value, names quoted,
+// foreign operators as app, the extension's width in its sort
+RUN: sea-rewrite-bench %t/q.smt2 --to-terms=%t/q.terms | FileCheck %s --check-prefix=CONV
+CONV: terms.nodes: {{[0-9]+}}
+RUN: FileCheck %s --check-prefix=FILE < %t/q.terms
+FILE: sea-terms 1
+FILE-DAG: [[C:[0-9]+]] atom bool "c"
+FILE-DAG: [[X:[0-9]+]] atom bv8 "x"
+FILE-DAG: [[AB:[0-9]+]] atom bv8 "a \"b\""
+FILE-DAG: [[M:[0-9]+]] atom other "m"
+FILE-DAG: {{[0-9]+}} num bv8 255
+FILE-DAG: {{[0-9]+}} app bv8 "select" [[M]] {{[0-9]+}}
+FILE-DAG: [[Z:[0-9]+]] zero_extend bv16 [[X]]
+FILE-DAG: {{[0-9]+}} extract bv8 7 0 [[Z]]
+FILE-DAG: {{[0-9]+}} num bv128 1267650600228229401496703205376
+FILE: assert {{[0-9]+}}
+
+// the files of a log: the input file is the converter's, ids included;
+// terms by default, no SMT-LIB dumps; smt2 is opt-in (for solvers, not
+// read by the checker)
+RUN: %{bench} %t/q.smt2 --arena-log=%t/r > /dev/null
+RUN: diff %t/q.terms %t/r.in.terms
+RUN: not ls %t/r.in.smt2
+RUN: FileCheck %s --check-prefix=OUT < %t/r.out.terms
+OUT: sea-terms 1
+OUT: assert
+RUN: %{bench} %t/q.smt2 --arena-log=%t/b --arena-dumps=smt2,terms > /dev/null
+RUN: ls %t/b.in.smt2 %t/b.out.smt2 %t/b.in.terms %t/b.out.terms
+RUN: diff %t/r.out.terms %t/b.out.terms
+
+// the input by reference: the header names the file and its sha256, and
+// the log defines none of the input's nodes
+RUN: %{bench} %t/q.smt2 --arena-log=%t/f --arena-dumps=terms --arena-log-input-ref > /dev/null
+RUN: head -1 %t/f.log | FileCheck %s --check-prefix=REF
+REF: "input":"f.in.terms","input-hash":"sha256:{{[0-9a-f]+}}"
+RUN: grep -c '"t":"d","id":0,' %t/b.log
+RUN: not grep '"t":"d","id":0,' %t/f.log
+RUN: diff %t/q.terms %t/f.in.terms
+
+// usage errors
+RUN: not %{bench} %t/q.smt2 --arena-log=%t/e --arena-dumps=smt2 --arena-log-input-ref 2>&1 | FileCheck %s --check-prefix=NOREF
+NOREF: --arena-log-input-ref needs --arena-dumps with terms
+RUN: not %{bench} %t/q.smt2 --arena-log=%t/e --arena-dumps=btor2 2>&1 | FileCheck %s --check-prefix=BAD
+BAD: --arena-dumps: a list of terms and smt2, not 'btor2'
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

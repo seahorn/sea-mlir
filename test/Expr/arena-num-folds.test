@@ -1,0 +1,47 @@
+// Numeral folds of bvnot, bvneg, bvshl, bvlshr and bvashr (class eval) and
+// bvneg(bvneg x) = x (class lin) in the DAG-aware set (docs/design/Arena.md,
+// "Numeral folds and double negation"). The shift folds fire, and the
+// certificate replays every program with both checkers with the feature
+// arena-lean (no Lean fallback), else with the Python checker.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+RUN: sea-terms %t/in/f.smt2 --rewrite=dag --solve-eqs=false --rewrite-lin-eqs=false --arena-log=%t/f --out-smt2=%t/f.out.smt2 > /dev/null
+RUN: grep -o '"rule":"bv\.[a-z.]*"' %t/f.log | sort | uniq -c | FileCheck %s --check-prefix=RULES
+RULES-DAG: 1 "rule":"bv.neg.neg"
+RULES-DAG: 1 "rule":"bv.neg.num"
+RULES-DAG: 2 "rule":"bv.not.num"
+// both cases (amount below the width, at least the width) of each shift
+RULES-DAG: 7 "rule":"bv.shift.num"
+RUN: %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=CHK
+CHK: rule.eval:
+CHK: programs: replayed={{[1-9][0-9]*}} builtin={{[0-9]+}} unchecked=0
+CHK: verdict: ok
+RUN: %if arena-lean %{ %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=NOFB %}
+NOFB: lean.fallback: sat-calls=0
+NOFB: lean.verdict: checked
+// no shift, bvnot or bvneg of numerals is left
+RUN: FileCheck %s --check-prefix=OUT --input-file=%t/f.out.smt2
+OUT-NOT: (bvnot #
+OUT-NOT: (bvneg #
+OUT-NOT: (bvneg (bvneg
+OUT-NOT: (bvshl #
+OUT-NOT: (bvlshr #
+OUT-NOT: (bvashr #
+// the folds keep the verdict
+RUN: sea-terms %t/in/f.smt2 --solve=z3 | grep '^result:' > %t/v0
+RUN: sea-terms %t/f.out.smt2 --solve=z3 | grep '^result:' > %t/v1
+RUN: diff %t/v0 %t/v1
+
+//--- f.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const p (_ BitVec 1))
+(assert (= (bvadd x (bvnot #x0f)) y))
+(assert (bvult (bvneg #x03) (bvadd x (bvshl #x03 #x02))))
+(assert (bvult (bvlshr #x80 #x03) (bvadd y (bvashr #x80 #x03))))
+(assert (bvult (bvshl #x01 #x09) (bvadd y (bvlshr #xff #x08) (bvashr #x80 #x0a) (bvashr #x40 #xff))))
+(assert (= (bvneg (bvneg x)) (bvmul y y)))
+(assert (= (bvor p (bvnot #b1)) #b1))
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

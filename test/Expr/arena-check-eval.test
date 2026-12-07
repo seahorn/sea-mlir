@@ -1,0 +1,9 @@
+// The eval rule class of utils/arena-check.py (the checker's own
+// bit-vector and Boolean arithmetic, trusted) agrees with z3 on random and
+// edge arguments at widths 1-9.
+REQUIRES: z3
+RUN: %python %S/Inputs/arena-check-eval.py %sea_src_root/utils/arena-check.py %z3 | FileCheck %s
+CHECK: eval-z3: ok cases=
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -5,6 +5,7 @@
 
 #include "sea/Expr/Smt/SolverFactory.h"
 
+#include "sea/Expr/Smt/ArenaSolver.hh"
 #include "sea/Expr/Smt/EZ3.hh"
 #include "sea/Expr/Smt/Z3Error.h"
 #include "sea/Expr/Smt/Z3SolverImpl.hh"
@@ -33,6 +34,8 @@ const char *backendName(Backend b) {
     return "yices";
   case Backend::Bitwuzla:
     return "bitwuzla";
+  case Backend::Arena:
+    return "arena";
   }
   return "?";
 }
@@ -40,6 +43,7 @@ const char *backendName(Backend b) {
 bool available(Backend b) {
   switch (b) {
   case Backend::Z3:
+  case Backend::Arena:
     return true;
   case Backend::Yices:
 #ifdef WITH_YICES2
@@ -191,6 +195,25 @@ std::unique_ptr<Solver> makeSolver(expr::ExprFactory &efac, Backend backend,
       z->push();
     return z;
   }
+  case Backend::Arena: {
+    // the solve's z3 tactic, checked here as for z3 (postblast / aig /
+    // bitblast are made per query: qfbvTactic)
+    const std::string &t = config.arenaTactic;
+    if (t != "postblast" && t != "aig" && t != "bitblast" && t != "default") {
+      std::string terr;
+      if (!z3CheckTactic(t, terr)) {
+        sea::diag::error(config.kindPrefix + "z3-tactic",
+                         "z3 rejects the arena backend's tactic '" + t +
+                             "': " + terr);
+        return nullptr;
+      }
+    }
+    if (limits.memMB)
+      unsupported(config, "the arena backend", "per-solver memory");
+    Limits l = limits;
+    l.memMB = 0;
+    return std::make_unique<arena_solver_impl>(efac, l, config);
+  }
   case Backend::Bitwuzla: {
 #ifdef WITH_BITWUZLA
     if (limits.rlimit)
@@ -255,6 +278,12 @@ void setLimits(Solver &s, const Limits &limits, const SolverConfig &config) {
 #ifdef WITH_YICES2
     yicesLimits(static_cast<yices_solver_impl &>(s), limits, config);
 #endif
+    return;
+  case SolverKind::ARENA:
+    if (limits.memMB)
+      unsupported(config, "the arena backend", "per-solver memory");
+    static_cast<arena_solver_impl &>(s).setLimits(
+        Limits{limits.timeoutMs, limits.rlimit, 0});
     return;
   case SolverKind::BITWUZLA:
     if (limits.timeoutMs || limits.rlimit || limits.memMB)

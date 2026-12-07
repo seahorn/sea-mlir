@@ -20,6 +20,7 @@ checks below test the verifier and its distribution.
 | query diff | does a change that must not change queries keep them? | `utils/query-diff.py` |
 | pass validation | does a lowering change keep which check sites can be reached? | `utils/cover-diff.py` |
 | output diff | does a refactoring keep what the tools print, stat keys included? | `utils/output-diff.py` |
+| arena obligations | does every arena rule program discharge its obligation (z3, fixed widths), and is the status table current? | `sea-arena-test rules-json R dag && utils/arena-obligations.py R --z3 <z3>` |
 
 ## Lint
 
@@ -603,6 +604,11 @@ for pull requests that have no second reviewer. Agents never merge.
   against the base build, and `utils/query-diff.py` for the queries.
 - Performance: the benchmark gate at the tier where the effect shows, with
   counters, and an explanation for any slowdown.
+- An arena rule program, lemma or instruction (`include/sea/Expr/Arena/`,
+  `lib/Expr/ArenaBvRules.cpp`): lit and the arena obligations, with the
+  status table regenerated (`--emit-table lib/Expr/ArenaObligations.def`);
+  docs/design/Arena.md, "The matching machine". Every program must
+  be `smt-bounded`.
 - Every pull request: lint, and `just attest` on its last commit.
 - A release: all of them.
 

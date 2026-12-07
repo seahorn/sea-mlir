@@ -17,6 +17,18 @@ if(SEA_WITH_BITWUZLA)
 endif()
 
 add_mlir_library(SeaExpr
+  Arena.cpp
+  ArenaBridge.cpp
+  ArenaBvRules.cpp
+  ArenaCompare.cpp
+  ArenaDag.cpp
+  ArenaLinEq.cpp
+  ArenaMachine.cpp
+  ArenaRootElim.cpp
+  ArenaSolveEqs.cpp
+  ArenaSolver.cpp
+  ArenaTerms.cpp
+  ArenaTermsIO.cpp
   ExprCore.cpp
   ExprToZ.cpp
   Smt2Dialect.cpp

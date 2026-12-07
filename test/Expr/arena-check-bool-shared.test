@@ -1,0 +1,46 @@
+// utils/arena-check.py, class bool, decision tree (docs/design/Arena.md,
+// "Rule classes", bool): a node met from both sides of a step is first an
+// atom, so the 22-way `or` P that both sides share is not opened (its
+// truth table has 2^22 rows, beyond 4096). A step true only by P's
+// structure is accepted when P is opened within the bound (N = 3) and
+// rejected otherwise (N = 22); a false step is rejected either way.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+DEFINE: %{gen} = %python %S/Inputs/arena-check-gaps.py
+
+RUN: %{gen} shared %t/ok 22
+RUN: %{chk} %t/ok.log --input %t/ok.in.terms --output %t/ok.out.terms | FileCheck %s --check-prefix=OK
+OK: rule.bool: 1
+OK: claim: input <=> output
+OK: verdict: ok
+
+RUN: %{gen} shared-absorb %t/abs 22
+RUN: %{chk} %t/abs.log --input %t/abs.in.terms --output %t/abs.out.terms | FileCheck %s --check-prefix=OK
+
+RUN: %{gen} shared-open %t/open 3
+RUN: %{chk} %t/open.log --input %t/open.in.terms --output %t/open.out.terms | FileCheck %s --check-prefix=OK
+
+RUN: %{gen} shared-wrong %t/bad 22
+RUN: not %{chk} %t/bad.log --input %t/bad.in.terms --output %t/bad.out.terms | FileCheck %s --check-prefix=BAD
+BAD: error: [e.bool] line {{[0-9]+}} e 0: rule bool.shared [bool]:
+BAD: verdict: rejected
+
+RUN: %{gen} shared-open-wrong %t/obad 3
+RUN: not %{chk} %t/obad.log --input %t/obad.in.terms --output %t/obad.out.terms | FileCheck %s --check-prefix=BAD
+
+RUN: %{gen} ite-false %t/ite-false
+RUN: not %{chk} %t/ite-false.log --input %t/ite-false.in.terms --output %t/ite-false.out.terms | FileCheck %s --check-prefix=BAD
+
+RUN: %{gen} polar-false %t/polar-false
+RUN: not %{chk} %t/polar-false.log --input %t/polar-false.in.terms --output %t/polar-false.out.terms | FileCheck %s --check-prefix=BAD
+
+RUN: %{gen} sub-false %t/sub-false
+RUN: not %{chk} %t/sub-false.log --input %t/sub-false.in.terms --output %t/sub-false.out.terms | FileCheck %s --check-prefix=BAD
+
+RUN: %{gen} shared-open %t/wide 22
+RUN: not %{chk} %t/wide.log --input %t/wide.in.terms --output %t/wide.out.terms | FileCheck %s --check-prefix=WIDE
+WIDE: error: [e.bool] {{.*}}: more than 4096 assignments of atoms at depth 6
+WIDE: verdict: rejected
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

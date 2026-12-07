@@ -1,0 +1,79 @@
+// utils/arena-certify.py (docs/design/Arena.md, "Checkers"): the
+// certificate of an arena rewrite through the Python checker, and with the
+// feature arena-lean through the Lean checker (SEA_ARENA_LEAN) and both
+// (differential). Certificates of sea-arena-test scenarios and of a
+// sea-terms rewrite check; a wrong e step is rejected by every checker;
+// the Lean checker is never a silent fall-back.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{cert} = %python %sea_src_root/utils/arena-certify.py
+
+RUN: sea-arena-test emit roundtrip %t/rt
+RUN: sea-arena-test emit merge %t/m
+RUN: sea-arena-test emit speculation %t/s
+RUN: %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python | FileCheck %s --check-prefix=PY
+PY: checker: python
+PY: rule.eval: 1
+PY: python.verdict: ok
+PY: verdict: ok
+// %arena_certify: python, or both with arena-lean
+RUN: %arena_certify %t/rt.log --input %t/rt.in.terms --output %t/rt.out.terms | FileCheck %s --check-prefix=OK
+RUN: %arena_certify %t/m.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=OK
+RUN: %arena_certify %t/s.log --input %t/s.in.terms --output %t/s.out.terms | FileCheck %s --check-prefix=OK
+OK: python.verdict: ok
+OK: verdict: ok
+// the log alone: partial
+RUN: %arena_certify %t/m.log --unbound | FileCheck %s --check-prefix=UNBOUND
+UNBOUND: python.verdict: partial
+UNBOUND: verdict: partial
+
+// a wrong e step (the fold's result 7): rejected, exit 1
+RUN: %python %S/../Expr/Inputs/arena-mutate.py %t/m.log wrong-e > %t/bad.log
+RUN: not %arena_certify %t/bad.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=BAD
+BAD: error: [e.eval]
+BAD: python.verdict: rejected
+BAD: verdict: rejected
+
+// the Lean checker needs SEA_ARENA_LEAN: a usage error, never python
+RUN: not env -u SEA_ARENA_LEAN %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=lean 2>&1 | FileCheck %s --check-prefix=NOLEAN
+NOLEAN: arena-certify: --checker=lean needs SEA_ARENA_LEAN
+RUN: not env SEA_ARENA_LEAN=%t/none %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms 2>&1 | FileCheck %s --check-prefix=NOEXE
+NOEXE: has no executable sea-arena-elab
+// --checker=python does not look at the variable
+RUN: env SEA_ARENA_LEAN=%t/none %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python | FileCheck %s --check-prefix=OK
+// auto without the variable: python
+RUN: env -u SEA_ARENA_LEAN %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=AUTO
+AUTO: checker: python
+RUN: not %{cert} %t/m.log 2>&1 | FileCheck %s --check-prefix=USAGE
+USAGE: a log and --input / --output (or --unbound)
+RUN: %{cert} --agent | FileCheck %s --check-prefix=AGENT
+AGENT: arena-certify.py agent guide
+AGENT: EXIT:
+
+// the Lean checker (feature arena-lean): checked, unbound, rejected
+RUN: %if arena-lean %{ %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=lean | FileCheck %s --check-prefix=LEAN %}
+LEAN: checker: lean
+LEAN: lean.verdict: checked
+LEAN: verdict: ok
+RUN: %if arena-lean %{ %{cert} %t/m.log --unbound --checker=lean | FileCheck %s --check-prefix=LEANU %}
+LEANU: lean.verdict: unbound
+LEANU: verdict: partial
+RUN: %if arena-lean %{ not %{cert} %t/bad.log --input %t/m.in.terms --output %t/m.out.terms --checker=both | FileCheck %s --check-prefix=BOTHBAD %}
+BOTHBAD: python.verdict: rejected
+BOTHBAD: lean.verdict: rejected
+BOTHBAD: verdict: rejected
+RUN: %if arena-lean %{ not %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=lean --require-proved 2>&1 | FileCheck %s --check-prefix=REQ %}
+REQ: --require-proved is a python option
+
+// differ: the Lean side accepts (fake binaries), Python rejects
+RUN: mkdir -p %t/fakelean
+RUN: echo '#!/bin/sh' > %t/fakelean/sea-arena-elab
+RUN: echo 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then : > "$2"; fi; shift; done' >> %t/fakelean/sea-arena-elab
+RUN: printf '#!/bin/sh\necho "verdict: checked"\n' > %t/fakelean/sea-arena-vcheck
+RUN: chmod +x %t/fakelean/sea-arena-elab %t/fakelean/sea-arena-vcheck
+RUN: not env SEA_ARENA_LEAN=%t/fakelean %{cert} %t/bad.log --input %t/m.in.terms --output %t/m.out.terms --checker=both | FileCheck %s --check-prefix=DIFFER
+DIFFER: python.verdict: rejected
+DIFFER: lean.verdict: checked
+DIFFER: verdict: differ
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

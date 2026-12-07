@@ -37,6 +37,8 @@ llvm_config.add_tool_substitutions(
         "sea-vc",
         "sea-seam-export",
         "sea-expr-eval",
+        "sea-rewrite-bench",
+        "sea-terms",
     ],
     [sea_tools_dir],
 )
@@ -61,6 +63,9 @@ llvm_config.add_tool_substitutions(
         "sea-diff-decider-test",
         "sea-fold-top-eqs-test",
         "sea-canonical-sums-test",
+        "sea-arena-test",
+        "sea-arena-dag-test",
+        "sea-arena-solveeqs-test",
         "sea-expensive-checks-test",
         "sea-wto-test",
         "sea-lcssa-test",
@@ -153,6 +158,30 @@ for feature, subst, path in (
     build_feature(feature, found)
     if found:
         config.substitutions.append((subst, path))
+
+# The Lean checker of arena certificates: SEA_ARENA_LEAN (test time, else
+# configure time) names its bin directory. utils/arena-certify.py checks
+# a certificate: %arena_certify runs the Python checker, or both checkers
+# (differential: their verdicts must agree) when the feature arena-lean is
+# present. The variable reaches the tests only then.
+_lean = os.environ.get("SEA_ARENA_LEAN") or getattr(config, "arena_lean", "")
+_lean_ok = bool(_lean) and all(
+    os.access(os.path.join(_lean, exe), os.X_OK)
+    for exe in ("sea-arena-elab", "sea-arena-vcheck")
+)
+build_feature("arena-lean", _lean_ok)
+if _lean_ok:
+    config.environment["SEA_ARENA_LEAN"] = _lean
+config.substitutions.append(
+    (
+        "%arena_certify",
+        "python3 %s --checker=%s"
+        % (
+            os.path.join(config.sea_src_root, "utils", "arena-certify.py"),
+            "both" if _lean_ok else "python",
+        ),
+    )
+)
 
 # Disabled tests carry `REQUIRES: disabled-test` and show up as UNSUPPORTED.
 # `lit --param run_disabled=1` runs them anyway (to see if they pass again).

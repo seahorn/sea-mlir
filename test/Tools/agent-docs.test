@@ -10,6 +10,8 @@ RUN: sea-opt --agent > %t/guides/sea-opt.txt
 RUN: sea-reduce --agent > %t/guides/sea-reduce.txt
 RUN: sea-seam-export --agent > %t/guides/sea-seam-export.txt
 RUN: sea-expr-eval --agent > %t/guides/sea-expr-eval.txt
+RUN: sea-rewrite-bench --agent > %t/guides/sea-rewrite-bench.txt
+RUN: sea-terms --agent > %t/guides/sea-terms.txt
 RUN: %python %sea_src_root/utils/reduce-test.py --agent > %t/guides/sea-reduce-test.txt
 RUN: FileCheck %s -DSRC=%sea_src_root --check-prefix=BUILD < %t/guides/sea-vc.txt
 RUN: FileCheck %s -DSRC=%sea_src_root --check-prefix=BUILD < %t/guides/sea-run.txt
@@ -17,6 +19,8 @@ RUN: FileCheck %s -DSRC=%sea_src_root --check-prefix=BUILD < %t/guides/sea-opt.t
 RUN: FileCheck %s -DSRC=%sea_src_root --check-prefix=BUILD < %t/guides/sea-reduce.txt
 RUN: FileCheck %s -DSRC=%sea_src_root --check-prefix=BUILD < %t/guides/sea-seam-export.txt
 RUN: FileCheck %s -DSRC=%sea_src_root --check-prefix=BUILD < %t/guides/sea-expr-eval.txt
+RUN: FileCheck %s -DSRC=%sea_src_root --check-prefix=BUILD < %t/guides/sea-rewrite-bench.txt
+RUN: FileCheck %s -DSRC=%sea_src_root --check-prefix=BUILD < %t/guides/sea-terms.txt
 BUILD: {{^}}{{[a-z-]+}} agent guide
 BUILD-NEXT: {{^}}DOCS: [[SRC]] (the source tree of this build directory: may be newer than this binary; the docs/... paths in this guide are relative to it)
 BUILD-NEXT: {{^}}DOCS-WEB: https://seahorn.github.io/sea-mlir/ (follows main, not this release; docs/<page>.md is at https://seahorn.github.io/sea-mlir/<page>/ except docs/design/ and docs/<Capitalized>.md, which are only in the repository: https://github.com/seahorn/sea-mlir/tree/{{main|v[0-9]+\.[0-9]+\.[0-9]+}}/docs){{$}}

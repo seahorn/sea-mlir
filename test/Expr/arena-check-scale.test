@@ -1,0 +1,15 @@
+// The terms binding of utils/arena-check.py is linear in the root cones
+// (docs/design/ArenaFormat.md, "The certificate"): sea-arena-test emit share
+// writes a doubling sum of 40 levels (2^40 leaves if expanded), an unshared
+// chain of 20000 sums and a 3-ary sum whose suffix is also a root's term.
+// Under 1 GiB of address space and 60 s of CPU time (an expanding or
+// quadratic tree comparison fails here).
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %S/Inputs/limit.py 1024 60 %python %sea_src_root/utils/arena-check.py
+RUN: sea-arena-test emit share %t/s
+RUN: %{chk} %t/s.log --input %t/s.in.terms --output %t/s.out.terms | FileCheck %s --check-prefix=OK
+OK: claim: input <=> output
+OK: verdict: ok
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

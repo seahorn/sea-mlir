@@ -219,14 +219,18 @@ inline Z3_ast mk_bvop_core(z3::context &ctx, const expr::Operator &op,
     auto in_width = Z3_get_bv_sort_size(ctx, Z3_get_sort(ctx, zargs[0]));
     auto out_width =
         Z3_get_bv_sort_size(ctx, reinterpret_cast<Z3_sort>(zargs[1]));
-    assert(in_width < out_width);
+    assert(in_width <= out_width);
+    if (in_width == out_width) // extension by 0
+      return zargs[0];
     return Z3_mk_sign_ext(ctx, out_width - in_width, zargs[0]);
   }
   case BvOpKind::BZEXT: {
     auto in_width = Z3_get_bv_sort_size(ctx, Z3_get_sort(ctx, zargs[0]));
     auto out_width =
         Z3_get_bv_sort_size(ctx, reinterpret_cast<Z3_sort>(zargs[1]));
-    assert(in_width < out_width);
+    assert(in_width <= out_width);
+    if (in_width == out_width) // extension by 0
+      return zargs[0];
     return Z3_mk_zero_ext(ctx, out_width - in_width, zargs[0]);
   }
   case BvOpKind::BAND:

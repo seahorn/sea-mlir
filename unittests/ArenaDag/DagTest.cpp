@@ -1,0 +1,1327 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- DagTest.cpp - the DAG-aware policy over the arena rule engine ------===//
+//
+// Plain-main driver (no gtest), run by test/Expr/arena-dag.test
+// (docs/design/Arena.md, "DAG-aware scheduler"):
+//  - families: on every synthetic family the DAG-aware policy's firings
+//    have gains that a whole recount of the query's cost confirms
+//    (Rewriter::setCheckGain), the gains add up to the cost change, the
+//    cost never rises, no never-raises rule has a negative gain, and the
+//    result is a fixpoint of the policy;
+//  - fanout: a sum that becomes private (its other user dies) is opened by
+//    its remaining user (the fanout event wakes it);
+//  - groups: common-pair extraction lowers the cost below input and port;
+//  - determinism: two runs give the same Expr, also when the candidates of
+//    a node are costed in reverse order (exploration leaves no trace in the
+//    result);
+//  - estimates (docs/design/Arena.md, "Dry-run estimators"): with the
+//    estimators the policy takes the same steps (the same log and Expr) as
+//    with every candidate built, builds fewer nodes, and the check mode,
+//    which builds every estimated candidate, finds every estimate equal to
+//    its shadow build; mffc.users probes are reused across group phases
+//    and the check mode's recomputation agrees; a planted shape cost that
+//    differs from the node cost is caught (arena.estimate);
+//  - revisit: a node whose candidates were rejected is tried again when a
+//    later step makes a node its candidate would make; on a case built for
+//    it the output is then a fixpoint under re-import (it is not without);
+//  - fanout revisit: ... and when the fanout of a node its candidate's
+//    costing read changes so that the costing may differ (a sum the step
+//    would reuse becomes shared); on a case built for it the output is then
+//    a fixpoint under re-import (it is not without);
+//  - lookahead (docs/design/Arena.md, "Lookahead"): a step rejected alone
+//    is taken with the follow-ups its rule enables at the users of its
+//    root, when they pay together; on the chain family the DAG-aware cost
+//    is then the port's (above it without lookahead);
+//  - lookahead replay: a chosen joint step whose commit would not add up
+//    to its view (its replay in the commit's order disagrees) is not
+//    committed: the candidate's own view takes its place;
+//  - term ties: with rank ties broken by the term order the DAG-aware
+//    output does not depend on the order of a family's conjuncts (with ties
+//    by id it does, on one family at least);
+//  - planted errors: a cost that is not additive (it reads fanout) makes
+//    the shadow build's gain wrong, and the whole recount stops the run
+//    with arena.gain; a policy that chooses a step that does not lower the
+//    potential (the termination argument) is stopped with arena.scheduler.
+// Every run has a fire limit (arena.rw-limit): a policy that does not
+// terminate fails instead of hanging.
+//
+//===----------------------------------------------------------------------===//
+
+#include "sea/Expr/Arena/Arena.hh"
+#include "sea/Expr/Arena/ArenaLog.hh"
+#include "sea/Expr/Arena/DagScheduler.hh"
+#include "sea/Expr/Arena/ExprBridge.hh"
+#include "sea/Expr/Arena/Machine.hh"
+#include "sea/Expr/DagFamilies.hh"
+#include "sea/Expr/Expr.hh"
+#include "sea/Expr/RewriteFamilies.hh"
+#include <boost/functional/hash.hpp>
+
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <algorithm>
+#include <csignal>
+#include <fcntl.h>
+#include <map>
+#include <memory>
+#include <string>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+using namespace expr;
+using namespace expr::arena;
+
+namespace {
+
+unsigned failures = 0;
+
+#define CHECK(cond, msg)                                                       \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      ++failures;                                                              \
+      llvm::errs() << "FAIL: " << msg << " [" #cond "] (line " << __LINE__     \
+                   << ")\n";                                                   \
+    }                                                                          \
+  } while (0)
+
+#define VERIFY(A)                                                              \
+  do {                                                                         \
+    std::string v_ = (A).verify();                                             \
+    CHECK(v_.empty(), "verify: " << v_);                                       \
+  } while (0)
+
+bool abortsWith(void (*fn)(), const char *kind);
+
+Expr family(ExprFactory &f, const std::string &name, unsigned n) {
+  Expr e = rwbench::families::make(f, name, n);
+  return e ? e : rwbench::dag::make(f, name, n);
+}
+
+struct Run {
+  uint64_t costBefore = 0, costAfter = 0;
+  rw::RewriteStats stats;
+  uint64_t againFired = 0;
+  uint64_t reimportFired = 0; ///< a run on the output in a fresh arena
+  Expr out;
+};
+
+/// a fire limit far above any terminating run (arena.rw-limit)
+uint64_t fireLimit(const Arena &A) {
+  return 100 * uint64_t(A.size()) + 1000000;
+}
+
+/// DagScheduler with the candidates of a node costed in reverse order: it
+/// costs all of them and then decides as DagScheduler would have on the
+/// forward order (the prefix its enough() stops at)
+class ReversedDag final : public rw::Scheduler {
+  rw::DagScheduler m_d;
+
+public:
+  void start(const Arena &A) override { m_d.start(A); }
+  NodeId next(const Arena &A) override { return m_d.next(A); }
+  void candidates(const Arena &A, const rw::RuleSet &rules, NodeId n,
+                  llvm::SmallVectorImpl<unsigned> &out) override {
+    m_d.candidates(A, rules, n, out);
+    std::reverse(out.begin(), out.end());
+  }
+  bool accept(const Arena &, const rw::RuleDef &, const rw::Candidate &,
+              NodeId) override {
+    return false;
+  }
+  void normal(const Arena &A, NodeId n) override { m_d.normal(A, n); }
+  void added(const Arena &A, NodeId n) override { m_d.added(A, n); }
+  void woken(const Arena &A, NodeId n) override { m_d.woken(A, n); }
+  void fanoutDropped(const Arena &A, NodeId n) override {
+    m_d.fanoutDropped(A, n);
+  }
+  bool costs() const override { return true; }
+  int choose(const Arena &A, const rw::RuleSet &rules,
+             llvm::ArrayRef<rw::CandidateView> cands) override {
+    std::vector<rw::CandidateView> fwd(cands.rbegin(), cands.rend());
+    size_t k = fwd.size();
+    for (size_t i = 1; i <= fwd.size(); ++i)
+      if (m_d.enough(A, rules, llvm::ArrayRef(fwd).take_front(i))) {
+        k = i;
+        break;
+      }
+    const int i = m_d.choose(A, rules, llvm::ArrayRef(fwd).take_front(k));
+    return i < 0 ? -1 : int(cands.size()) - 1 - i;
+  }
+  bool wantsGroups() const override { return true; }
+  void chooseGroups(const Arena &A, const rw::RuleSet &rules,
+                    llvm::ArrayRef<rw::CandidateView> groups,
+                    llvm::SmallVectorImpl<unsigned> &out) override {
+    m_d.chooseGroups(A, rules, groups, out);
+  }
+  bool admit(const Arena &A, const rw::RuleSet &rules,
+             const rw::CandidateView &c) override {
+    return m_d.admit(A, rules, c);
+  }
+};
+
+/// adderCost plus the node's fanout: not additive over a DAG (a step
+/// changes the cost of nodes it does not touch)
+uint64_t fanoutCost(const Arena &A, NodeId n) {
+  return rw::adderCost(A, n) + A.fanout(n);
+}
+
+Run runPolicy(ExprFactory &f, const Expr &root, rw::Policy p, bool again,
+              bool reversed = false, rw::NodeCost cost = rw::adderCost,
+              const rw::Budgets &budgets = rw::Budgets()) {
+  Run r;
+  Arena A;
+  A.setParanoid(true);
+  ExprBridge B(A, f);
+  B.importRoot(root);
+  r.costBefore = rw::coneCost(A, rw::adderCost);
+  {
+    std::unique_ptr<rw::Scheduler> sched;
+    if (reversed)
+      sched = std::make_unique<ReversedDag>();
+    else
+      sched = rw::makeScheduler(p);
+    rw::Rewriter R(A, rw::rulesFor(p), *sched);
+    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+    R.setCost(cost);
+    R.setBudgets(budgets);
+    R.setFireLimit(fireLimit(A));
+    R.setCheckGain(true); // stops with arena.gain / arena.potential
+    R.run();
+    r.stats = R.stats();
+  }
+  VERIFY(A);
+  r.costAfter = rw::coneCost(A, rw::adderCost);
+  if (again) {
+    auto sched = rw::makeScheduler(p);
+    rw::Rewriter R(A, rw::rulesFor(p), *sched);
+    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+    R.setFireLimit(fireLimit(A));
+    R.run();
+    r.againFired = R.stats().fired;
+  }
+  r.out = B.exportRoots().front();
+  if (again) {
+    Arena C;
+    ExprBridge D(C, f);
+    D.importRoot(r.out);
+    auto sched = rw::makeScheduler(p);
+    rw::Rewriter R(C, rw::rulesFor(p), *sched);
+    R.machine().setSortResolver([&](NodeId n) { return D.resolveSort(n); });
+    R.setCost(cost);
+    R.setBudgets(budgets);
+    R.setFireLimit(fireLimit(C));
+    R.run();
+    r.reimportFired = R.stats().fired;
+  }
+  return r;
+}
+
+void testFamilies() {
+  for (const char *fam :
+       {"fan", "fan-use", "prefix", "overlap", "enabler", "enabler-partial",
+        "neutral", "users", "chain", "sum-chain", "sum-dag", "mixed", "bool",
+        "bytes", "ac"}) {
+    ExprFactory f;
+    Expr root = family(f, fam, 30);
+    Run d = runPolicy(f, root, rw::Policy::Dag, true);
+    CHECK(d.stats.gainChecks == d.stats.fired,
+          fam << ": every firing's gain recounted");
+    CHECK(int64_t(d.costBefore) - int64_t(d.costAfter) == d.stats.gainTotal,
+          fam << ": the gains add up to the cost change (" << d.stats.gainTotal
+              << " vs " << d.costBefore << " -> " << d.costAfter << ")");
+    CHECK(d.costAfter <= d.costBefore,
+          fam << ": the DAG-aware policy raised the cost " << d.costBefore
+              << " -> " << d.costAfter);
+    for (const auto &[rule, n] : d.stats.perRuleNegative)
+      CHECK(false, fam << ": never-raises rule " << rule << " had a negative "
+                       << "gain " << n << " times");
+    CHECK(d.againFired == 0, fam << ": not a fixpoint of the policy ("
+                                 << d.againFired << " firings)");
+    CHECK(d.reimportFired == 0, fam << ": not a fixpoint under re-import ("
+                                    << d.reimportFired << " firings)");
+    // the port policy's gains are recounted as well
+    Run p = runPolicy(f, root, rw::Policy::Port, false);
+    CHECK(int64_t(p.costBefore) - int64_t(p.costAfter) == p.stats.gainTotal,
+          fam << ": port gains add up");
+    CHECK(d.costAfter <= p.costAfter, fam << ": DAG-aware cost " << d.costAfter
+                                          << " above port's " << p.costAfter);
+  }
+  llvm::outs() << "test: families ok\n";
+}
+
+// s = x1 + x2 is used by p = s + y and by q = s - s; q folds to 0 and dies,
+// s is private to p now, and the fanout event wakes p, which opens s.
+void testFanout() {
+  Arena A;
+  A.setParanoid(true);
+  NodeId x1 = A.mk(Op::Atom, Sort::bv(8), 0, {});
+  NodeId x2 = A.mk(Op::Atom, Sort::bv(8), 1, {});
+  NodeId y = A.mk(Op::Atom, Sort::bv(8), 2, {});
+  NodeId z = A.mk(Op::Atom, Sort::bv(8), 3, {});
+  NodeId s = A.mkApp(Op::BAdd, {x1, x2});
+  NodeId p = A.mkApp(Op::BAdd, {s, y});
+  NodeId q = A.mkApp(Op::BSub, {s, s});
+  A.addRoot(A.mkApp(Op::BUlt, {p, z}));
+  A.addRoot(A.mkApp(Op::BUlt, {q, z}));
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  NodeId p2 = A.find(p);
+  CHECK(p2.valid() && A.op(p2) == Op::BAdd && A.arity(p2) == 3,
+        "p opens the sum that became private");
+  CHECK(R.stats().fanoutEvents > 0, "a fanout event was reported");
+  CHECK(R.stats().perRule.count("add.private") ||
+            R.stats().perRule.count("add.normalize"),
+        "an add rule opened s");
+  llvm::outs() << "test: fanout ok\n";
+}
+
+// bv.eq.linear-deep, flat equation over the leaf budget: the short cut must
+// not take it (the general path counts the budget); in check mode a wrong
+// short cut stops with arena.eq-deep.
+void testEqLeafBudget() {
+  Arena A;
+  A.setParanoid(true);
+  rw::Budgets bud;
+  std::vector<NodeId> xs;
+  for (size_t i = 0; i < bud.eqLeaves + 6; ++i)
+    xs.push_back(A.mk(Op::Atom, Sort::bv(8), i, {}));
+  NodeId z = A.mk(Op::Atom, Sort::bv(8), xs.size(), {});
+  NodeId s = A.mkApp(Op::BAdd, xs);
+  A.addRoot(A.mkApp(Op::Eq, {s, z}));
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setBudgets(bud);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  llvm::outs() << "test: eq-leaf-budget ok\n";
+}
+
+void testGroups() {
+  ExprFactory f;
+  Expr root = family(f, "overlap", 3);
+  Run d = runPolicy(f, root, rw::Policy::Dag, true);
+  Run p = runPolicy(f, root, rw::Policy::Port, false);
+  CHECK(d.stats.groupsFired > 0, "a group fired");
+  CHECK(d.costAfter < d.costBefore && d.costAfter < p.costAfter,
+        "overlap: below input and port (" << d.costAfter << ", " << d.costBefore
+                                          << ", " << p.costAfter << ")");
+  llvm::outs() << "test: groups ok\n";
+}
+
+/// the equation shape of the users family, alone: s = m + n + 6 used by
+/// eq(s, n + a + 5) and eq(s, n + b + 5), the right-hand sums also under
+/// opaque roots. No step but the mffc.users group lowers the cost; the run
+/// uses \p cost.
+rw::RewriteStats runEqUsers(rw::NodeCost cost) {
+  Arena A;
+  A.setParanoid(true);
+  auto atom = [&](uint64_t i) { return A.mk(Op::Atom, Sort::bv(8), i, {}); };
+  auto num = [&](long v) { return A.mkNum(mpz_class(v), 8); };
+  NodeId m = atom(0), n = atom(1), a = atom(2), b = atom(3), z = atom(4);
+  // the sums' arguments in the term order, the numeral last: no re-sort
+  auto sum = [&](NodeId x, NodeId y, long k) {
+    if (A.termLess(y, x))
+      std::swap(x, y);
+    return A.mkApp(Op::BAdd, {x, y, num(k)});
+  };
+  NodeId s = sum(m, n, 6);
+  NodeId ra = sum(n, a, 5);
+  NodeId rb = sum(n, b, 5);
+  A.addRoot(A.mkApp(Op::Eq, {s, ra}));
+  A.addRoot(A.mkApp(Op::Eq, {s, rb}));
+  A.addRoot(A.mkApp(Op::BUlt, {ra, z}));
+  A.addRoot(A.mkApp(Op::BUlt, {rb, z}));
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setCost(cost);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  return R.stats();
+}
+
+// mffc.users: on the users family every rewrite of a user of a shared sum
+// raises the cost alone; only all users together free the sum. Without the
+// group (budget groupUsers = 0: no shared sum proposes one) the DAG-aware
+// result stays above the port's; with it, it is at or below.
+void testUsersGroups() {
+  ExprFactory f;
+  Expr root = family(f, "users", 4);
+  Run d = runPolicy(f, root, rw::Policy::Dag, true);
+  rw::Budgets off;
+  off.groupUsers = 0;
+  Run o = runPolicy(f, root, rw::Policy::Dag, false, false, rw::adderCost, off);
+  Run p = runPolicy(f, root, rw::Policy::Port, false);
+  CHECK(d.stats.perGroup.count("mffc.users") &&
+            d.stats.perGroup.at("mffc.users") > 0,
+        "users: an mffc.users group fired");
+  CHECK(!o.stats.perGroup.count("mffc.users"), "users: groupUsers = 0 is off");
+  CHECK(o.costAfter > p.costAfter, "users: without the group, above port ("
+                                       << o.costAfter << " vs " << p.costAfter
+                                       << ")");
+  CHECK(d.costAfter <= p.costAfter && d.costAfter < o.costAfter,
+        "users: with the group, at or below port and below no group ("
+            << d.costAfter << ", " << p.costAfter << ", " << o.costAfter
+            << ")");
+  CHECK(d.stats.perRule.count("bv.eq.linear") &&
+            d.stats.perRule.count("add.normalize"),
+        "users: the group's steps are logged as the members' rules");
+  // alone, the equations change only through the group, and the first
+  // firing is the group's (so the planted cost below is caught there)
+  rw::RewriteStats e = runEqUsers(rw::adderCost);
+  CHECK(e.groupsFired == 1 && e.perGroup.count("mffc.users") &&
+            e.gainTotal > 0 && e.gainChecks == e.fired,
+        "eq users: one mffc.users group of positive gain, recounted ("
+            << e.groupsFired << " groups, gain " << e.gainTotal << ")");
+  CHECK(e.perRule.count("bv.eq.linear") && e.perRule.at("bv.eq.linear") == 2,
+        "eq users: both equations rewritten by bv.eq.linear");
+  llvm::outs() << "test: users groups ok\n";
+}
+
+// mffc.users: a user of the shared sum that lies in the cone of another
+// user stays out of the proposal (the other's replacement is built over it).
+// s = m + n + 6 has three equation users; u1 = (s = n + a + 5) is also in
+// the cone of u2 = (s = n + ite(u1, x, y) + 5), through the ite.
+void testUsersNested() {
+  Arena A;
+  A.setParanoid(true);
+  auto atom = [&](uint64_t i) { return A.mk(Op::Atom, Sort::bv(8), i, {}); };
+  auto num = [&](long v) { return A.mkNum(mpz_class(v), 8); };
+  NodeId m = atom(0), n = atom(1), a = atom(2), b = atom(3), x = atom(4),
+         y = atom(5);
+  NodeId s = A.mkApp(Op::BAdd, {m, n, num(6)});
+  NodeId ra = A.mkApp(Op::BAdd, {n, a, num(5)});
+  NodeId u1 = A.mkApp(Op::Eq, {s, ra});
+  NodeId rc = A.mkApp(Op::BAdd, {n, A.mkApp(Op::Ite, {u1, x, y}), num(5)});
+  NodeId u2 = A.mkApp(Op::Eq, {s, rc});
+  NodeId rb = A.mkApp(Op::BAdd, {n, b, num(5)});
+  NodeId u3 = A.mkApp(Op::Eq, {s, rb});
+  A.addRoot(u2);
+  A.addRoot(u3);
+  CHECK(A.fanout(s) == 3, "nested users: s has three users");
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  std::vector<rw::GroupCandidate> gs;
+  R.proposeUsers(gs);
+  CHECK(gs.size() == 1,
+        "nested users: one group proposed (" << gs.size() << ")");
+  if (gs.size() == 1) {
+    auto has = [&](NodeId r) {
+      return std::find(gs[0].roots.begin(), gs[0].roots.end(), r) !=
+             gs[0].roots.end();
+    };
+    CHECK(gs[0].roots.size() == 2 && has(u2) && has(u3) && !has(u1),
+          "nested users: the root in the cone of another is excluded");
+  }
+  llvm::outs() << "test: users nested ok\n";
+}
+
+/// one DAG-aware run, check mode off: its stats, the nodes it made, the
+/// log text and the exported roots
+struct EstRun {
+  rw::RewriteStats stats;
+  uint64_t made = 0;
+  std::string log;
+  Expr out;
+};
+EstRun runEstimates(ExprFactory &f, const Expr &root, bool estimates,
+                    bool check = false, rw::ShapeCost shape = nullptr) {
+  EstRun r;
+  Arena A;
+  ExprBridge B(A, f);
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  ArenaLog log(os);
+  log.setNames(&B);
+  A.setLog(&log);
+  B.importRoot(root);
+  const uint64_t made0 = A.stats().made;
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+  if (shape)
+    R.setCost(rw::adderCost, shape);
+  R.setEstimates(estimates);
+  R.setCheckGain(check);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  A.setLog(nullptr);
+  r.stats = R.stats();
+  r.made = A.stats().made - made0;
+  r.log = os.str();
+  r.out = B.exportRoots().front();
+  return r;
+}
+
+/// node ids of a log renumbered densely in definition order: a rejected
+/// speculation's ids leave gaps, and an estimate makes none
+std::string denseIds(const std::string &log) {
+  std::map<int64_t, int64_t> m;
+  auto ren = [&](llvm::json::Value &v) {
+    auto it = m.find(*v.getAsInteger());
+    v = it == m.end() ? int64_t(-1) : it->second;
+  };
+  auto renList = [&](llvm::json::Object &o, const char *k) {
+    if (llvm::json::Array *a = o.getArray(k))
+      for (llvm::json::Value &v : *a)
+        ren(v);
+  };
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  llvm::StringRef rest(log);
+  while (!rest.empty()) {
+    auto [line, tail] = rest.split('\n');
+    rest = tail;
+    if (line.empty())
+      continue;
+    llvm::Expected<llvm::json::Value> v = llvm::json::parse(line);
+    if (!v) {
+      llvm::consumeError(v.takeError());
+      return "unparsable log line: " + line.str();
+    }
+    llvm::json::Object &o = *v->getAsObject();
+    const llvm::StringRef t = *o.getString("t");
+    if (t == "d") {
+      const int64_t id = *o.getInteger("id");
+      m.emplace(id, int64_t(m.size()));
+      ren(*o.get("id"));
+      renList(o, "args");
+    } else if (t == "e") {
+      ren(*o.get("a"));
+      ren(*o.get("b"));
+      renList(o, "bind");
+    } else if (t == "x") {
+      ren(*o.get("id"));
+      if (o.get("into"))
+        ren(*o.get("into"));
+    } else if (t == "q") {
+      renList(o, "in");
+      renList(o, "out");
+    }
+    os << llvm::json::Value(std::move(o)) << "\n";
+  }
+  return os.str();
+}
+
+/// adderCost's shape plus one per node with arguments: not the node cost
+uint64_t offByOneShape(Op op, Sort s, unsigned arity, Sort) {
+  return rw::adderShapeCost(op, s, arity) + (arity ? 1 : 0);
+}
+
+void plantedShapeCost() {
+  ExprFactory f;
+  Expr root = family(f, "enabler", 4);
+  runEstimates(f, root, true, /*check=*/true, offByOneShape);
+}
+
+void testEstimates() {
+  uint64_t estimated = 0, fallback = 0, reused = 0, chkReused = 0;
+  for (const char *fam : {"fan", "fan-use", "prefix", "overlap", "enabler",
+                          "enabler-partial", "neutral", "users", "sum-chain",
+                          "sum-dag", "mixed", "bool", "bytes", "ac"}) {
+    ExprFactory f;
+    Expr root = family(f, fam, 30);
+    EstRun on = runEstimates(f, root, true);
+    EstRun off = runEstimates(f, root, false);
+    CHECK(on.out == off.out, fam << ": the estimates changed the result");
+    CHECK(denseIds(on.log) == denseIds(off.log),
+          fam << ": the estimates changed the steps (log)");
+    CHECK(on.stats.fired == off.stats.fired,
+          fam << ": the estimates changed the firings");
+    CHECK(off.stats.perRuleEstimated.empty() && !off.stats.probesReused,
+          fam << ": estimates off still estimated");
+    uint64_t est = 0, fb = 0;
+    for (auto *m : {&on.stats.perRuleEstimated, &on.stats.perRuleBound})
+      for (const auto &kv : *m)
+        est += kv.second;
+    for (const auto &kv : on.stats.perRuleFallback)
+      fb += kv.second;
+    estimated += est;
+    fallback += fb;
+    reused += on.stats.probesReused;
+    if (est)
+      CHECK(on.made < off.made, fam << ": estimating built as many nodes ("
+                                    << on.made << " vs " << off.made << ")");
+    // the check mode builds every estimated candidate and compares
+    EstRun chk = runEstimates(f, root, true, /*check=*/true);
+    CHECK(chk.out == on.out, fam << ": the check mode changed the result");
+    uint64_t chkEst = 0;
+    for (auto *m : {&chk.stats.perRuleEstimated, &chk.stats.perRuleBound})
+      for (const auto &kv : *m)
+        chkEst += kv.second;
+    chkReused += chk.stats.probesReused;
+    CHECK(chk.stats.estimateChecks >= chkEst,
+          fam << ": an estimate was not compared (" << chk.stats.estimateChecks
+              << " checks, " << chkEst << " estimates)");
+  }
+  CHECK(estimated > 0, "no candidate was estimated");
+  CHECK(estimated > 10 * fallback, "estimates: coverage "
+                                       << estimated << " estimated, "
+                                       << fallback << " built");
+  CHECK(reused > 0, "no mffc.users probe was reused");
+  CHECK(chkReused > 0,
+        "the check mode recomputed no reused probe (it compares them)");
+  {
+    // the reads of a probe over a node that died since: invalid, and the
+    // lookups are not run over the dead argument (no arena.dead-arg)
+    Arena A;
+    NodeId x = A.mk(Op::Atom, Sort::bv(8), 0, {});
+    NodeId y = A.mk(Op::Atom, Sort::bv(8), 1, {});
+    NodeId t = A.mkApp(Op::BNot, {x});
+    rw::DryReads r;
+    r.apps.push_back({Op::BAdd, Sort::bv(8), 0, {t, y}, NodeId()});
+    CHECK(r.valid(A), "dry reads: valid while nothing changed");
+    A.collect(t);
+    CHECK(!A.alive(t) && !r.valid(A),
+          "dry reads: a lookup over a killed argument is invalid");
+  }
+  CHECK(abortsWith(plantedShapeCost, "[arena.estimate]"),
+        "a shape cost that is not the node cost is not caught");
+  llvm::outs() << "test: estimates ok\n";
+}
+
+struct RevRun {
+  rw::RewriteStats stats;
+  uint64_t cost = 0, reimportFired = 0;
+  Expr out;
+};
+/// the DAG-aware policy with revisits on or off, then a run on the output
+/// in a fresh arena (the re-import residue)
+RevRun runRevisit(ExprFactory &f, const Expr &root, bool revisit,
+                  bool check = false, bool fanout = true,
+                  bool lookahead = true) {
+  RevRun r;
+  {
+    Arena A;
+    A.setParanoid(true);
+    ExprBridge B(A, f);
+    B.importRoot(root);
+    rw::DagScheduler sched;
+    rw::Rewriter R(A, rw::bvSliceDag(), sched);
+    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+    R.setRevisit(revisit);
+    R.setFanoutRevisit(fanout);
+    R.setLookahead(lookahead);
+    R.setCheckGain(check);
+    R.setFireLimit(fireLimit(A));
+    R.run();
+    r.stats = R.stats();
+    r.cost = rw::coneCost(A, rw::adderCost);
+    r.out = B.exportRoots().front();
+  }
+  Arena C;
+  ExprBridge D(C, f);
+  D.importRoot(r.out);
+  rw::DagScheduler sched;
+  rw::Rewriter R(C, rw::bvSliceDag(), sched);
+  R.machine().setSortResolver([&](NodeId n) { return D.resolveSort(n); });
+  R.setFireLimit(fireLimit(C));
+  R.run();
+  r.reimportFired = R.stats().fired;
+  return r;
+}
+
+/// E = eq(a + 1, b + 3) over shared sums: bv.eq.linear makes a new sum
+/// (gain -w) and is rejected; a later step at s = (b + 1) + 1 (private
+/// inner sum, the same rank, later in the queue) makes b + 2, after which the
+/// step at E pays (the sum exists). With \p wide > 0, b is that many leaves
+/// and a one more, in flat sums (b_0 + ... + 3, the inner b_0 + ... + 1): the
+/// new sum b_0 + ... + 2 is a wide node, which exists() filters by its
+/// wideKey before the full hash.
+Expr revisitCase(ExprFactory &f, unsigned n, unsigned wide = 0) {
+  rwbench::families::Builder b(f);
+  ExprVector facts;
+  Expr q = b.bv("q", 32);
+  for (unsigned i = 0; i < n; ++i) {
+    Expr a = b.bv(rwbench::dag::ix("a", i), 32),
+         bb = b.bv(rwbench::dag::ix("b", i), 32);
+    ExprVector as{a}, bs{bb};
+    if (wide) {
+      // a has more terms: b's side takes the difference (linearSwap)
+      as.clear();
+      bs.clear();
+      for (unsigned j = 0; j <= wide; ++j)
+        as.push_back(b.bv(
+            (rwbench::dag::ix("a", i) + "_" + std::to_string(j)).c_str(), 32));
+      for (unsigned j = 0; j < wide; ++j)
+        bs.push_back(b.bv(
+            (rwbench::dag::ix("b", i) + "_" + std::to_string(j)).c_str(), 32));
+    }
+    auto plus = [&](const ExprVector &ts, unsigned k) {
+      ExprVector xs = ts;
+      xs.push_back(b.num(k, 32));
+      return mknary<BADD>(xs.begin(), xs.end());
+    };
+    Expr a1 = plus(as, 1), b3 = plus(bs, 3);
+    facts.push_back(mk<EQ>(a1, b3));
+    facts.push_back(mk<BULT>(a1, q));
+    facts.push_back(mk<BULT>(b3, q));
+    facts.push_back(mk<BULT>(mk<BADD>(plus(bs, 1), b.num(1, 32)), q));
+  }
+  return b.conj(facts);
+}
+
+void testRevisit() {
+  ExprFactory f;
+  Expr root = revisitCase(f, 3);
+  RevRun off = runRevisit(f, root, false);
+  // check mode: every revisited step's gain and potential recounted
+  RevRun on = runRevisit(f, root, true, /*check=*/true);
+  CHECK(off.reimportFired > 0,
+        "revisit case: without revisits the output is a fixpoint under "
+        "re-import (the case no longer exercises the gap)");
+  CHECK(on.stats.revisits > 0, "revisit case: no node was revisited");
+  CHECK(on.reimportFired == 0, "revisit case: not a fixpoint under re-import ("
+                                   << on.reimportFired << " firings)");
+  CHECK(on.cost <= off.cost, "revisit case: revisits raised the cost "
+                                 << off.cost << " -> " << on.cost);
+  // the same with a wide new sum (more than 64 arguments): check mode
+  // stops with arena.wide-key if exists() filters out a waited-for node
+  {
+    Expr wroot = revisitCase(f, 3, 70);
+    RevRun won = runRevisit(f, wroot, true, /*check=*/true);
+    CHECK(won.stats.revisits > 0, "wide revisit case: no node was revisited");
+    CHECK(won.reimportFired == 0,
+          "wide revisit case: not a fixpoint under re-import ("
+              << won.reimportFired << " firings)");
+  }
+  // the wait of a wide node carries over a phase: a case whose rejected step
+  // stays open at the end of run() (no later step makes the sum it waits
+  // for); a wide sum then made outside the engine fires WaitCarry::triggered
+  // through the carried wideKeys
+  {
+    Arena A;
+    A.setParanoid(true);
+    ExprBridge B(A, f);
+    rwbench::families::Builder b(f);
+    constexpr unsigned wide = 70;
+    ExprVector as, bs;
+    for (unsigned j = 0; j <= wide; ++j)
+      as.push_back(b.bv(("wa_" + std::to_string(j)).c_str(), 32));
+    for (unsigned j = 0; j < wide; ++j)
+      bs.push_back(b.bv(("wb_" + std::to_string(j)).c_str(), 32));
+    auto plus = [&](ExprVector ts, unsigned k) {
+      ts.push_back(b.num(k, 32));
+      return mknary<BADD>(ts.begin(), ts.end());
+    };
+    Expr q = b.bv("wq", 32);
+    Expr a1 = plus(as, 1), b3 = plus(bs, 3);
+    ExprVector wf{mk<EQ>(a1, b3), mk<BULT>(a1, q), mk<BULT>(b3, q),
+                  mk<BULT>(mk<BADD>(a1, q), q), mk<BULT>(mk<BADD>(b3, q), q)};
+    B.importRoot(b.conj(wf));
+    rw::DagScheduler sched;
+    rw::Rewriter R(A, rw::bvSliceDag(), sched);
+    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+    R.setRevisit(true);
+    R.setLookahead(true);
+    R.setFireLimit(fireLimit(A));
+    R.run();
+    const rw::Rewriter::WaitCarry &w = R.leftWaits();
+    CHECK(!w.structs.empty() && !w.wideKeys.empty(),
+          "wide carry case: no wait on a wide node is left open");
+    // a sum the step planned: the flat (a_0 + ... + 1) + q, new in the arena
+    // (the facts hold it nested)
+    NodeId a1n, qn;
+    for (uint32_t id = 0; id < A.size() && a1n.v == NodeId().v; ++id) {
+      const NodeId n(id);
+      if (!A.alive(n) || A.op(n) != Op::BAdd || A.arity(n) != 2)
+        continue;
+      for (unsigned k = 0; k < 2; ++k) {
+        const NodeId c = A.args(n)[k];
+        if (A.op(c) == Op::BAdd && A.arity(c) == wide + 2) {
+          a1n = c;
+          qn = A.args(n)[1 - k];
+        }
+      }
+    }
+    CHECK(a1n.v != NodeId().v, "wide carry case: no a-side sum");
+    if (a1n.v != NodeId().v) {
+      llvm::SmallVector<NodeId, 80> args(A.args(a1n).begin(),
+                                         A.args(a1n).end());
+      args.insert(args.end() - 1, qn); // the numeral stays last
+      const uint32_t mark = A.size();
+      const NodeId made = A.mkApp(Op::BAdd, args);
+      CHECK(made.v >= mark, "wide carry case: the sum was not made new");
+      for (const bool check : {false, true}) {
+        std::vector<NodeId> out;
+        w.triggered(A, mark, out, check);
+        CHECK(!out.empty(),
+              "wide carry case: the wide sum fired no waiter (check " << check
+                                                                      << ")");
+      }
+    }
+  }
+  llvm::outs() << "test: revisit ok\n";
+}
+
+/// E = eq(p + t, y + p + 2) over shared sums (t = x + 32): bv.eq.linear
+/// cancels p and makes eq(y + 2, t), reusing m = y + 2. While m has one use
+/// the step makes m shared (sharedRefs +2 against the -1 of each side and
+/// the +1 of t): the potential rises and the step (gain 0) is rejected. A
+/// later step at E2 = eq((c + d) + y + 2, (c + d) + w) (the same rank,
+/// later in the queue) gives m its second use; then E's step lowers the
+/// potential (fewer ranks), and a fresh arena takes it.
+Expr fanoutRevisitCase(ExprFactory &f) {
+  rwbench::families::Builder b(f);
+  const unsigned w = 32;
+  Expr p = b.bv("p", w), x = b.bv("x", w), y = b.bv("y", w), q = b.bv("q", w),
+       c = b.bv("c", w), d = b.bv("d", w), v = b.bv("w", w);
+  Expr t = mk<BADD>(x, b.num(32, w));
+  Expr l = mk<BADD>(p, t);
+  ExprVector rs{y, p, b.num(2, w)};
+  Expr r = rwbench::dag::sumOf(rs);
+  Expr m = mk<BADD>(y, b.num(2, w));
+  Expr cd = mk<BADD>(c, d);
+  ExprVector e2l{cd, y, b.num(2, w)};
+  ExprVector facts{
+      mk<EQ>(l, r),   mk<BULT>(t, q),
+      mk<BULT>(l, q), mk<BULT>(mk<BADD>(l, q), q),
+      mk<BULT>(r, q), mk<BULT>(mk<BADD>(r, q), q),
+      mk<BULT>(m, q), mk<EQ>(rwbench::dag::sumOf(e2l), mk<BADD>(cd, v)),
+      mk<BULT>(cd, q)};
+  return b.conj(facts);
+}
+
+void testFanoutRevisit() {
+  ExprFactory f;
+  Expr root = fanoutRevisitCase(f);
+  RevRun off = runRevisit(f, root, true, false, /*fanout=*/false);
+  // check mode: every revisited step's gain and potential recounted
+  RevRun on = runRevisit(f, root, true, /*check=*/true);
+  RevRun fast = runRevisit(f, root, true);
+  CHECK(off.reimportFired > 0,
+        "fanout revisit case: without fanout waits the output is a fixpoint "
+        "under re-import (the case no longer exercises the gap)");
+  CHECK(on.stats.fanoutRevisits > 0,
+        "fanout revisit case: no node was woken by a fanout change");
+  CHECK(on.reimportFired == 0,
+        "fanout revisit case: not a fixpoint under re-import ("
+            << on.reimportFired << " firings)");
+  CHECK(on.cost <= off.cost, "fanout revisit case: the waits raised the cost "
+                                 << off.cost << " -> " << on.cost);
+  CHECK(fast.out == on.out,
+        "fanout revisit case: the check mode changed the output");
+  llvm::outs() << "test: fanout revisit ok\n";
+}
+
+/// F7 chain (docs/design/Arena.md, "Lookahead"): add.normalize at a shared
+/// nested sum is rejected alone (gain -w); costed with the bv.eq.linear
+/// steps it enables at the sum's users, the joint step frees the sum and
+/// the users' sums. Each step is committed and logged as its own rule's.
+void testLookahead() {
+  ExprFactory f;
+  Expr root = family(f, "chain", 4);
+  // check mode: every step's gain and the joint step's potential recounted
+  RevRun off = runRevisit(f, root, true, /*check=*/true, true,
+                          /*lookahead=*/false);
+  RevRun on = runRevisit(f, root, true, /*check=*/true, true,
+                         /*lookahead=*/true);
+  Run port = runPolicy(f, root, rw::Policy::Port, false);
+  CHECK(off.stats.lookaheadRan == 0, "lookahead off: a joint step was costed");
+  CHECK(off.cost > port.costAfter, "lookahead off: the DAG-aware cost "
+                                       << off.cost << " is not above "
+                                       << "the port's " << port.costAfter
+                                       << " (the case no longer "
+                                          "exercises lookahead)");
+  CHECK(on.stats.lookaheadChosen == 4,
+        "lookahead: " << on.stats.lookaheadChosen << " joint steps, not 4");
+  CHECK(on.stats.lookaheadFallback == 0,
+        "lookahead: " << on.stats.lookaheadFallback
+                      << " joint steps whose replay disagreed");
+  CHECK(on.stats.lookaheadFollowUps == 8,
+        "lookahead: " << on.stats.lookaheadFollowUps
+                      << " follow-ups, not 8 (two users each)");
+  CHECK(on.cost < off.cost && on.cost <= port.costAfter,
+        "lookahead: cost " << on.cost << " (off " << off.cost << ", port "
+                           << port.costAfter << ")");
+  // one logged firing per step: the step's rule and its follow-ups' rule
+  auto at = [](const std::map<std::string, uint64_t> &m, const char *k) {
+    auto it = m.find(k);
+    return it == m.end() ? uint64_t(0) : it->second;
+  };
+  CHECK(at(on.stats.perRule, "bv.eq.linear") >= 8,
+        "lookahead: the follow-ups are not logged as bv.eq.linear steps");
+  CHECK(on.reimportFired == 0, "lookahead: not a fixpoint under re-import ("
+                                   << on.reimportFired << " firings)");
+  RevRun fast = runRevisit(f, root, true, false, true, true);
+  CHECK(fast.out == on.out, "lookahead: the check mode changed the output");
+  // a follow-up that reads a fanout (add.private at the next prefix sum,
+  // rebuilt over the flattened one: that sum's fanout is not the one the
+  // commit sees) is not costed
+  {
+    rw::RuleSet rs = rw::bvSliceDag();
+    for (rw::RuleDef &r : rs.rules)
+      if (r.name == "add.normalize") {
+        rw::Enable e;
+        e.at = rw::EnableAt::Users;
+        e.rules = {"add.private"};
+        r.enables.push_back(e);
+      }
+    rs.finish();
+    ExprFactory g;
+    Expr prefixRoot = family(g, "prefix", 6);
+    Arena A;
+    A.setParanoid(true);
+    ExprBridge B(A, g);
+    B.importRoot(prefixRoot);
+    rw::DagScheduler sched;
+    rw::Rewriter R(A, rs, sched);
+    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+    R.setCheckGain(true);
+    R.setFireLimit(fireLimit(A));
+    R.run();
+    CHECK(R.stats().lookaheadFanout > 0,
+          "lookahead: a follow-up that reads a fanout was not left out");
+  }
+  llvm::outs() << "test: lookahead ok\n";
+}
+
+// ---- the replay of a joint step (docs/design/Arena.md, "Commit, log and
+// termination") ----------------------------------------------------------
+
+/// t.sub: x - y -> x + -y (removes a bvsub: the potential drops)
+bool tSub(rw::Machine &M, NodeId n, NodeId &out, Firing &, const char *&) {
+  Arena &A = M.arena();
+  out = M.mk(Op::BAdd, {A.arg(n, 0), M.mk(Op::BNeg, {A.arg(n, 1)})});
+  return true;
+}
+/// t.and-true: e -> e and true, at an equation: its result holds its target
+bool tAndTrue(rw::Machine &M, NodeId n, NodeId &out, Firing &, const char *&) {
+  Arena &A = M.arena();
+  out =
+      M.mk(Op::And, {M.mk(Op::Eq, {A.arg(n, 0), A.arg(n, 1)}), M.mkBool(true)});
+  return true;
+}
+/// t.eq-not: a = b -> ~a = ~b
+bool tEqNot(rw::Machine &M, NodeId n, NodeId &out, Firing &, const char *&) {
+  Arena &A = M.arena();
+  out = M.mk(Op::Eq,
+             {M.mk(Op::BNot, {A.arg(n, 0)}), M.mk(Op::BNot, {A.arg(n, 1)})});
+  return true;
+}
+
+/// t.sub, enabling \p follow at the users of its root
+rw::RuleSet replayRules(const char *follow, rw::BuiltinFn fn) {
+  rw::RuleSet rs;
+  auto add = [&](const char *name, Op root, rw::BuiltinFn b) {
+    rw::RuleDef r;
+    r.name = name;
+    r.root = root;
+    r.cls = "test";
+    r.builtin = b;
+    r.builtinName = name;
+    r.wakeAny = true;
+    rs.rules.push_back(std::move(r));
+  };
+  add("t.sub", Op::BSub, tSub);
+  add(follow, Op::Eq, fn);
+  rw::Enable e;
+  e.at = rw::EnableAt::Users;
+  e.rules = {follow};
+  rs.rules.front().enables.push_back(e);
+  rs.finish();
+  return rs;
+}
+
+/// A policy for the replay cases: t.sub only with its follow-ups (the
+/// follow-up rule never alone), any step that lowers the potential
+class JointOnly final : public rw::Scheduler {
+  rw::PortScheduler m_port;
+
+public:
+  void start(const Arena &A) override { m_port.start(A); }
+  NodeId next(const Arena &A) override { return m_port.next(A); }
+  void candidates(const Arena &A, const rw::RuleSet &rules, NodeId n,
+                  llvm::SmallVectorImpl<unsigned> &out) override {
+    if (A.op(n) == Op::BSub)
+      m_port.candidates(A, rules, n, out);
+  }
+  bool accept(const Arena &, const rw::RuleDef &, const rw::Candidate &,
+              NodeId) override {
+    return false;
+  }
+  void normal(const Arena &A, NodeId n) override { m_port.normal(A, n); }
+  void added(const Arena &A, NodeId n) override { m_port.added(A, n); }
+  void woken(const Arena &A, NodeId n) override { m_port.woken(A, n); }
+  bool costs() const override { return true; }
+  bool admit(const Arena &, const rw::RuleSet &,
+             const rw::CandidateView &c) override {
+    return !c.bound && c.drops() && c.followUps > 0;
+  }
+  int choose(const Arena &A, const rw::RuleSet &rules,
+             llvm::ArrayRef<rw::CandidateView> cands) override {
+    for (size_t i = 0; i < cands.size(); ++i)
+      if (admit(A, rules, cands[i]))
+        return int(i);
+    return -1;
+  }
+};
+
+/// s = x - y under u = (s = a) and, if \p other, w = ~s under (w = c);
+/// t.sub at s with \p follow at u; returns the run's counters
+rw::RewriteStats runReplayCase(const char *follow, rw::BuiltinFn fn, bool other,
+                               std::string &verify) {
+  rw::RuleSet rs = replayRules(follow, fn);
+  Arena A;
+  A.setParanoid(true);
+  const Sort b8 = Sort::bv(8);
+  NodeId x = A.mk(Op::Atom, b8, 0, {}), y = A.mk(Op::Atom, b8, 1, {}),
+         a = A.mk(Op::Atom, b8, 2, {}), c = A.mk(Op::Atom, b8, 3, {});
+  NodeId s = A.mkApp(Op::BSub, {x, y});
+  NodeId u = A.mkApp(Op::Eq, {s, a});
+  NodeId root = u;
+  if (other)
+    root = A.mkApp(Op::And, {u, A.mkApp(Op::Eq, {A.mkApp(Op::BNot, {s}), c})});
+  A.addRoot(root);
+  JointOnly sched;
+  rw::Rewriter R(A, rs, sched);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  verify = A.verify();
+  return R.stats();
+}
+
+/// A joint step whose commit would not add up to its view is not committed
+/// (the replay disagrees; before the replay these stopped the run):
+///  - the user's follow-up result holds the rebuilt user, which is the user
+///    itself at the commit (u = u and true: a cycle);
+///  - the user's follow-up makes ~(x + -y), and the commit finds the other
+///    user ~s, patched to it, instead of making it (the gain differs).
+void testLookaheadReplay() {
+  std::string v;
+  rw::RewriteStats a = runReplayCase("t.and-true", tAndTrue, false, v);
+  CHECK(v.empty(), "replay (user reused): verify: " << v);
+  CHECK(a.lookaheadAdmitted > 0,
+        "replay (user reused): no joint step was admitted (the case no "
+        "longer exercises the replay)");
+  CHECK(a.lookaheadChosen == 0 && a.lookaheadFallback > 0 &&
+            a.perReasonLookaheadFallback["user-reused"] == a.lookaheadFallback,
+        "replay (user reused): chosen=" << a.lookaheadChosen
+                                        << " fallback=" << a.lookaheadFallback);
+  CHECK(a.fired == 0, "replay (user reused): " << a.fired << " firings");
+  rw::RewriteStats b = runReplayCase("t.eq-not", tEqNot, true, v);
+  CHECK(v.empty(), "replay (patched user): verify: " << v);
+  CHECK(b.lookaheadAdmitted > 0,
+        "replay (patched user): no joint step was admitted (the case no "
+        "longer exercises the replay)");
+  CHECK(b.lookaheadChosen == 0 && b.lookaheadFallback > 0 &&
+            b.perReasonLookaheadFallback["patched-user"] == b.lookaheadFallback,
+        "replay (patched user): chosen=" << b.lookaheadChosen << " fallback="
+                                         << b.lookaheadFallback);
+  // without the other user the same joint step agrees and is committed
+  rw::RewriteStats c = runReplayCase("t.eq-not", tEqNot, false, v);
+  CHECK(v.empty(), "replay (agrees): verify: " << v);
+  CHECK(c.lookaheadChosen == 1 && c.lookaheadFallback == 0,
+        "replay (agrees): chosen=" << c.lookaheadChosen
+                                   << " fallback=" << c.lookaheadFallback);
+  llvm::outs() << "test: lookahead replay ok\n";
+}
+
+/// the DAG-aware output of \p root with rank ties by \p t
+Expr runTies(ExprFactory &f, const Expr &root, rw::PortScheduler::Ties t) {
+  Arena A;
+  ExprBridge B(A, f);
+  B.importRoot(root);
+  rw::DagScheduler sched(t);
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  return B.exportRoots().front();
+}
+
+/// the conjuncts of a family's root in another order (a rotation): the
+/// import's post-order, so the node ids, change
+Expr rotated(const Expr &root, unsigned k) {
+  ExprVector args(root->args_begin(), root->args_end());
+  std::rotate(args.begin(), args.begin() + (k % args.size()), args.end());
+  return mknary<AND>(args.begin(), args.end());
+}
+
+void testTermTies() {
+  // the families' conjuncts in other orders: with rank ties by the term
+  // order or by the term-ordered walk the output is the same Expr; by id it
+  // is not on every family (the case shows the test can tell)
+  using Ties = rw::PortScheduler::Ties;
+  unsigned idDiffers = 0;
+  for (const char *fam : {"fan", "fan-use", "prefix", "overlap", "enabler",
+                          "enabler-partial", "neutral", "users", "sum-chain",
+                          "sum-dag", "mixed", "bool", "bytes", "ac"}) {
+    ExprFactory f;
+    Expr root = family(f, fam, 12);
+    if (!isOpX<AND>(root) || root->arity() < 2)
+      continue;
+    for (Ties t : {Ties::Term, Ties::Walk}) {
+      const Expr base = runTies(f, root, t);
+      for (unsigned k : {1u, 2u, 5u})
+        CHECK(runTies(f, rotated(root, k), t) == base,
+              fam << ": with " << rw::tiesName(t)
+                  << " ties the DAG-aware output depends on the order of "
+                     "the conjuncts (rotation "
+                  << k << ")");
+    }
+    for (unsigned k : {1u, 2u, 5u})
+      idDiffers +=
+          runTies(f, root, Ties::Id) != runTies(f, rotated(root, k), Ties::Id);
+  }
+  CHECK(idDiffers > 0, "term ties: no family's output depends on the input "
+                       "order with id ties (the test no longer tells)");
+  llvm::outs() << "test: term ties ok\n";
+}
+
+void testDeterminism() {
+  for (const char *fam : {"overlap", "enabler", "sum-dag", "mixed", "users"}) {
+    ExprFactory f;
+    Expr root = family(f, fam, 25);
+    Run a = runPolicy(f, root, rw::Policy::Dag, false);
+    Run b = runPolicy(f, root, rw::Policy::Dag, false);
+    CHECK(a.out == b.out, fam << ": two DAG-aware runs differ");
+    Run c = runPolicy(f, root, rw::Policy::Dag, false, /*reversed=*/true);
+    CHECK(a.out == c.out,
+          fam << ": costing the candidates in reverse order changed the "
+                 "result");
+  }
+  llvm::outs() << "test: determinism ok\n";
+}
+
+/// runs \p fn in a child process; true if it aborted with \p kind on its
+/// stderr
+bool abortsWith(void (*fn)(), const char *kind) {
+  llvm::outs().flush();
+  llvm::errs().flush();
+  int fds[2];
+  if (pipe(fds) != 0)
+    return false;
+  pid_t pid = fork();
+  if (pid == 0) {
+    close(fds[0]);
+    dup2(fds[1], 2);
+    fn();
+    _exit(0);
+  }
+  close(fds[1]);
+  std::string err;
+  char buf[512];
+  for (ssize_t k; (k = read(fds[0], buf, sizeof buf)) > 0;)
+    err.append(buf, size_t(k));
+  close(fds[0]);
+  int st = 0;
+  if (pid < 0 || waitpid(pid, &st, 0) != pid)
+    return false;
+  return WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT &&
+         err.find(kind) != std::string::npos;
+}
+
+/// a cost that is not additive: the mffc.users group's (multi-root) shadow
+/// gain disagrees with the whole recount
+void plantedGroupNonAdditiveCost() { runEqUsers(fanoutCost); }
+
+/// DagScheduler that commits every mffc.users group, admissible or not
+class GreedyGroups final : public rw::Scheduler {
+  rw::DagScheduler m_d;
+
+public:
+  void start(const Arena &A) override { m_d.start(A); }
+  NodeId next(const Arena &A) override { return m_d.next(A); }
+  void candidates(const Arena &A, const rw::RuleSet &rules, NodeId n,
+                  llvm::SmallVectorImpl<unsigned> &out) override {
+    m_d.candidates(A, rules, n, out);
+  }
+  bool accept(const Arena &, const rw::RuleDef &, const rw::Candidate &,
+              NodeId) override {
+    return false;
+  }
+  void normal(const Arena &A, NodeId n) override { m_d.normal(A, n); }
+  void added(const Arena &A, NodeId n) override { m_d.added(A, n); }
+  void woken(const Arena &A, NodeId n) override { m_d.woken(A, n); }
+  bool costs() const override { return true; }
+  int choose(const Arena &A, const rw::RuleSet &rules,
+             llvm::ArrayRef<rw::CandidateView> cands) override {
+    return m_d.choose(A, rules, cands);
+  }
+  bool wantsGroups() const override { return true; }
+  void chooseGroups(const Arena &, const rw::RuleSet &rules,
+                    llvm::ArrayRef<rw::CandidateView> groups,
+                    llvm::SmallVectorImpl<unsigned> &out) override {
+    for (unsigned i = 0; i < groups.size(); ++i)
+      if (rules.rules[groups[i].rule].usersGroup)
+        out.push_back(i);
+  }
+  bool admit(const Arena &, const rw::RuleSet &,
+             const rw::CandidateView &) override {
+    return true;
+  }
+};
+
+void plantedGreedyGroups() {
+  // fan: flattening the shared sum into all its users raises the cost and
+  // does not lower the potential; the engine stops the group
+  ExprFactory f;
+  Expr root = family(f, "fan", 4);
+  Arena A;
+  ExprBridge B(A, f);
+  B.importRoot(root);
+  GreedyGroups sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+  R.setFireLimit(fireLimit(A));
+  R.run();
+}
+
+void plantedNonAdditiveCost() {
+  ExprFactory f;
+  Expr root = family(f, "enabler", 4);
+  runPolicy(f, root, rw::Policy::Dag, false, false, fanoutCost);
+}
+
+/// DagScheduler that takes the first costed candidate, admissible or not
+class Greedy final : public rw::Scheduler {
+  rw::DagScheduler m_d;
+
+public:
+  void start(const Arena &A) override { m_d.start(A); }
+  NodeId next(const Arena &A) override { return m_d.next(A); }
+  void candidates(const Arena &A, const rw::RuleSet &rules, NodeId n,
+                  llvm::SmallVectorImpl<unsigned> &out) override {
+    m_d.candidates(A, rules, n, out);
+  }
+  bool accept(const Arena &, const rw::RuleDef &, const rw::Candidate &,
+              NodeId) override {
+    return false;
+  }
+  void normal(const Arena &A, NodeId n) override { m_d.normal(A, n); }
+  void added(const Arena &A, NodeId n) override { m_d.added(A, n); }
+  void woken(const Arena &A, NodeId n) override { m_d.woken(A, n); }
+  bool costs() const override { return true; }
+  int choose(const Arena &, const rw::RuleSet &,
+             llvm::ArrayRef<rw::CandidateView>) override {
+    return 0;
+  }
+};
+
+void plantedGreedyPolicy() {
+  // fan: flattening the shared sum into a user raises the cost
+  ExprFactory f;
+  Expr root = family(f, "fan", 4);
+  Arena A;
+  ExprBridge B(A, f);
+  B.importRoot(root);
+  Greedy sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+  R.setFireLimit(fireLimit(A));
+  R.run();
+}
+
+/// per-rule costs (docs/design/Arena.md, "Per-rule costs"): x <u 16 and
+/// x <u 19 (cmp.slice; the second makes a narrow compare), (y + 4) <u 28 on a
+/// private sum (a cmp.range), and the low half of a shared concat of eight
+/// bytes (bv.extract.concat: gain 0 under adderCost, -32 under cmpCost, where
+/// an extract is free). Option cmp on or off, the run's cost \p cost; check
+/// mode (each step recounted under its rule's cost, the termination premise
+/// checked).
+rw::RewriteStats runRuleCost(bool cmp, rw::NodeCost cost) {
+  Arena A;
+  A.setParanoid(true);
+  auto atom = [&](uint64_t i, unsigned w) {
+    return A.mk(Op::Atom, Sort::bv(w), i, {});
+  };
+  auto num = [&](long v) { return A.mkNum(mpz_class(v), 8); };
+  const NodeId x = atom(0, 8), y = atom(1, 8);
+  A.addRoot(A.mkApp(Op::BUlt, {x, num(16)}));
+  // a narrow compare: x <u 19 is x[7:5] = 0 and x[4:0] <u 19
+  A.addRoot(A.mkApp(Op::BUlt, {x, num(19)}));
+  A.addRoot(A.mkApp(Op::BUlt, {A.mkApp(Op::BAdd, {y, num(4)}), num(28)}));
+  llvm::SmallVector<NodeId, 8> bytes;
+  for (uint64_t i = 0; i < 8; ++i)
+    bytes.push_back(atom(2 + i, 8));
+  const NodeId c = A.mkApp(Op::Concat, bytes);
+  A.addRoot(A.mkApp(Op::Eq, {c, atom(10, 64)}));
+  A.addRoot(A.mkApp(Op::Eq, {A.mkExtract(31, 0, c), atom(11, 32)}));
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setCost(cost);
+  R.machine().setOption("cmp", cmp);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  return R.stats();
+}
+
+// cmp.slice and cmp.range are judged by their own cost, cmpCost; every
+// other rule keeps the run's (adderCost), whether cmp is on or not. A run
+// whose cost is cmpCost (sea-terms --rewrite-cmp before the rules carried
+// their cost) leaves the extract: an extract is free under it.
+void testRuleCost() {
+  auto fired = [](const rw::RewriteStats &s, const char *r) {
+    auto it = s.perRule.find(r);
+    return it == s.perRule.end() ? uint64_t(0) : it->second;
+  };
+  const rw::RewriteStats on = runRuleCost(true, rw::adderCost);
+  CHECK(fired(on, "cmp.slice") >= 1, "cmp.slice fires under cmpCost");
+  CHECK(fired(on, "cmp.range") == 1, "cmp.range fires under cmpCost");
+  CHECK(fired(on, "bv.extract.concat") == 1,
+        "bv.extract.concat is judged by adderCost with cmp on");
+  CHECK(on.gainChecks == on.fired, "every firing's gain recounted");
+  const rw::RewriteStats off = runRuleCost(false, rw::adderCost);
+  CHECK(fired(off, "cmp.slice") + fired(off, "cmp.range") == 0,
+        "no comparison rule without the option");
+  CHECK(fired(off, "bv.extract.concat") == 1,
+        "bv.extract.concat fires with cmp off");
+  const rw::RewriteStats global = runRuleCost(true, rw::cmpCost);
+  CHECK(fired(global, "bv.extract.concat") == 0,
+        "a run cost of cmpCost judges bv.extract.concat by it");
+  llvm::outs() << "test: rule cost ok\n";
+}
+
+void testPlanted() {
+  CHECK(abortsWith(plantedNonAdditiveCost, "[arena.gain]"),
+        "a non-additive cost is not caught by the gain check");
+  CHECK(abortsWith(plantedGreedyPolicy, "[arena.scheduler]"),
+        "a step that does not lower the potential is committed");
+  CHECK(abortsWith(plantedGroupNonAdditiveCost, "mffc.users"),
+        "a non-additive cost is not caught at an mffc.users group");
+  CHECK(abortsWith(plantedGroupNonAdditiveCost, "[arena.gain]"),
+        "the planted group cost is not caught by the gain check");
+  CHECK(abortsWith(plantedGreedyGroups, "mffc.users"),
+        "the planted greedy policy is not stopped at an mffc.users group");
+  CHECK(abortsWith(plantedGreedyGroups, "[arena.scheduler]"),
+        "an mffc.users group that does not lower the potential is "
+        "committed");
+  llvm::outs() << "test: planted ok\n";
+}
+
+} // namespace
+
+int main() {
+  testFamilies();
+  testFanout();
+  testEqLeafBudget();
+  testGroups();
+  testUsersGroups();
+  testUsersNested();
+  testDeterminism();
+  testEstimates();
+  testRevisit();
+  testFanoutRevisit();
+  testLookahead();
+  testLookaheadReplay();
+  testTermTies();
+  testRuleCost();
+  testPlanted();
+  llvm::outs() << "failures: " << failures << "\n";
+  return failures ? 1 : 0;
+}

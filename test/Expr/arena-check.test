@@ -1,0 +1,204 @@
+// utils/arena-check.py, the forward checker of arena logs
+// (docs/design/Arena.md, "Forward checker"). Logs of sea-arena-test
+// scenarios check against their input and output term files
+// (docs/design/ArenaFormat.md); hand mutations of a log or a term file
+// (Inputs/arena-mutate.py) are rejected, each for its own reason.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+DEFINE: %{mut} = %python %S/Inputs/arena-mutate.py
+
+// round trip: no rewrite, the output query is the input query; also with
+// foreign operators (bound by name and sorts)
+RUN: sea-arena-test emit roundtrip %t/rt
+RUN: %{chk} %t/rt.log --input %t/rt.in.terms --output %t/rt.out.terms | FileCheck %s --check-prefix=OK
+RUN: sea-arena-test emit foreign %t/fo
+RUN: %{chk} %t/fo.log --input %t/fo.in.terms --output %t/fo.out.terms | FileCheck %s --check-prefix=OK
+OK: steps: d={{[0-9]+}} e=0 x=0
+OK: bound: input=
+OK: claim: input <=> output
+OK: verdict: ok
+
+// merges after an eval fold (-1 + 2 = 1, numerals as written): a hashcons
+// pass merges the new numeral 1 into the old one, ~1 into ~(-1 + 2), their
+// users, and two equal roots: four x steps that name their survivor; the
+// output roots bind through the derived patches
+RUN: sea-arena-test emit merge %t/m
+RUN: %{chk} %t/m.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=MERGE
+MERGE: steps: d={{[0-9]+}} e=1 x={{[0-9]+}} merges=4
+MERGE: rule.eval: 1
+MERGE: unchecked: 0
+MERGE: verdict: ok
+
+// rejected speculations show as d steps then x steps; the committed
+// candidate's fold checks
+RUN: sea-arena-test emit speculation %t/s
+RUN: %{chk} %t/s.log --input %t/s.in.terms --output %t/s.out.terms | FileCheck %s --check-prefix=MERGE
+
+// a rule label without a rule class: rejected, unless trusted by name
+// (then partial, counted)
+RUN: sea-arena-test emit rule %t/r
+RUN: not %{chk} %t/r.log --input %t/r.in.terms --output %t/r.out.terms | FileCheck %s --check-prefix=RULE
+RULE: error: [e.rule-unknown] line {{[0-9]+}} e 0: rule bv.comm has no rule class
+RULE: verdict: rejected
+RUN: %{chk} %t/r.log --input %t/r.in.terms --output %t/r.out.terms --allow-unchecked bv.comm | FileCheck %s --check-prefix=TRUST
+TRUST: unchecked: 1 bv.comm=1
+TRUST: claim: input <=> output
+TRUST: verdict: partial
+
+// the log alone: partial
+RUN: %{chk} %t/m.log --unbound | FileCheck %s --check-prefix=UNB
+UNB: bound: no
+UNB: verdict: partial
+
+// an explicit cong step that follows by congruence checks; one that does
+// not is rejected
+RUN: %{mut} %t/m.log cong-ok > %t/cong-ok.log
+RUN: %{chk} %t/cong-ok.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=CONG
+CONG: rule.cong: 1
+CONG: verdict: ok
+RUN: %{mut} %t/m.log cong-bad > %t/cong-bad.log
+RUN: not %{chk} %t/cong-bad.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=CONGBAD
+CONGBAD: error: [e.cong] line {{[0-9]+}} e 100: rule cong [cong]: argument 0 differs
+
+// a wrong e: the fold's right side is 7
+RUN: %{mut} %t/m.log wrong-e > %t/wrong-e.log
+RUN: not %{chk} %t/wrong-e.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=WRONGE
+WRONGE: error: [e.eval] line {{[0-9]+}} e 0: rule eval.fold [eval]: a = node {{[0-9]+}} (bvadd bv8) evaluates to 1, b = node {{[0-9]+}} (num bv8) to 7
+
+// a reference to a killed node
+RUN: %{mut} %t/m.log ref-after-x > %t/ref.log
+RUN: not %{chk} %t/ref.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=REF
+REF: error: [d.dead-arg] line {{[0-9]+}} d {{[0-9]+}}: argument 0 was killed at line
+
+// q with an output root (Boolean, live) not equal to its input root
+RUN: %{mut} %t/m.log q-mismatch > %t/qm.log
+RUN: not %{chk} %t/qm.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=QM
+QM: error: [q.class] line {{[0-9]+}} q: root 0: input {{[0-9]+}} and output {{[0-9]+}} are not equal by the log
+
+// a forged d that redefines an id
+RUN: %{mut} %t/m.log redefine > %t/redef.log
+RUN: not %{chk} %t/redef.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=REDEF
+REDEF: error: [d.redefined] line {{[0-9]+}} d {{[0-9]+}}: node {{[0-9]+}} is already defined at line
+
+// merges without the e that justified them: not congruence consequences
+RUN: %{mut} %t/m.log merge-not-cong > %t/nocong.log
+RUN: not %{chk} %t/nocong.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=NOCONG
+NOCONG: error: [x.merge] line {{[0-9]+}} x {{[0-9]+}}: node {{[0-9]+}} and its survivor {{[0-9]+}} are not equal by the log
+
+// the merges in another order (users first): acceptance does not depend on
+// the order of x steps
+RUN: %{mut} %t/m.log merge-top-down > %t/td.log
+RUN: %{chk} %t/td.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=MERGE
+
+// a kill of a used node (an x without a survivor)
+RUN: %{mut} %t/m.log x-used > %t/xused.log
+RUN: not %{chk} %t/xused.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=XUSED
+XUSED: error: [x.used] line {{[0-9]+}} x {{[0-9]+}}: node {{[0-9]+}} is used (by {{.*}}) and the x names no survivor
+
+// a second x of a node, an x of an output root, a step after q
+RUN: %{mut} %t/m.log x-twice > %t/x2.log
+RUN: not %{chk} %t/x2.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=X2
+X2: error: [x.dead] line {{[0-9]+}} x {{[0-9]+}}: node {{[0-9]+}} was killed at line
+RUN: %{mut} %t/m.log q-dead > %t/qdead.log
+RUN: not %{chk} %t/qdead.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=QDEAD
+QDEAD: error: [q.dead] line {{[0-9]+}} q: output root {{[0-9]+}} was killed at line
+RUN: %{mut} %t/m.log after-q > %t/afterq.log
+RUN: not %{chk} %t/afterq.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=AFTERQ
+AFTERQ: error: [log.order] line {{[0-9]+}} d {{[0-9]+}}: a step after q (line
+
+// a hint that is not an earlier fact; a rule of class ac without its operator
+RUN: %{mut} %t/m.log fact-future > %t/fact.log
+RUN: not %{chk} %t/fact.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=FACT
+FACT: error: [e.fact] line {{[0-9]+}} e 0: hint 1 is not an earlier fact
+RUN: %{mut} %t/m.log rule-noparam > %t/noparam.log
+RUN: not %{chk} %t/noparam.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=NOPARAM
+NOPARAM: error: [e.ac] line {{[0-9]+}} e 0: rule ac.x [ac]: class ac needs its operator: ac(<op>)
+
+// a bit-vector operator whose result width is not its arguments' (a forged
+// log mixing widths could make an unsat input true)
+RUN: %{mut} %t/m.log bad-width > %t/width.log
+RUN: not %{chk} %t/width.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=WIDTH
+WIDTH: error: [d.sort] line {{[0-9]+}} d {{[0-9]+}}: bvadd of sort bv4: arguments and result must be bit-vectors of one width
+
+// a foreign operator that d steps give two sorts is two function symbols
+// (the result sort is part of the symbol): no congruence, and an e step
+// that equates them is rejected
+RUN: %{mut} %t/m.log opaque-sort > %t/osort.log
+RUN: not %{chk} %t/osort.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=OSORT
+OSORT: error: [e.sort] line {{[0-9]+}} e {{[0-9]+}}: a {{[0-9]+}} is bv8, b {{[0-9]+}} is bv16
+
+// the reader: a header version that is not the integer 1, a numeral val
+// that is neither a string nor an integer, the unknown sort on a node that
+// is not an atom or a foreign operator, a term file numeral that is not a
+// natural number
+RUN: %{mut} %t/m.log version-bool > %t/vbool.log
+RUN: not %{chk} %t/vbool.log --unbound | FileCheck %s --check-prefix=VBOOL
+VBOOL: error: [log.format] line 1: no header
+RUN: %{mut} %t/m.log val-bool > %t/valbool.log
+RUN: not %{chk} %t/valbool.log --unbound | FileCheck %s --check-prefix=VALBOOL
+VALBOOL: error: [log.format] line 2: num without a decimal val
+RUN: %{mut} %t/m.log unknown-sort > %t/usort.log
+RUN: not %{chk} %t/usort.log --unbound | FileCheck %s --check-prefix=USORT
+USORT: error: [d.sort] line {{[0-9]+}} d {{[0-9]+}}: bvnot of sort ?: only atoms and foreign operators may have the unknown sort ?
+RUN: %{mut} %t/m.in.terms terms-neg > %t/neg.in.terms
+RUN: not %{chk} %t/m.log --input %t/neg.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=NEG
+NEG: error: [terms.format] {{.*}}neg.in.terms:{{[0-9]+}}: '-1' is not a natural number
+
+// input roots not bound to the input query: a changed input file, and q
+// roots that no longer name the input (its pairs still check)
+RUN: %{mut} %t/m.in.terms terms-in > %t/bad.in.terms
+RUN: not %{chk} %t/m.log --input %t/bad.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=BINDIN
+RUN: %{mut} %t/m.log q-in-root > %t/qin.log
+RUN: not %{chk} %t/qin.log --input %t/m.in.terms --output %t/m.out.terms | FileCheck %s --check-prefix=BINDIN
+BINDIN: error: [q.bind-in] line {{[0-9]+}} q: input root 0: log node {{[0-9]+}} {{.*}} is not file node
+BINDIN: verdict: rejected
+
+// the output query is not the log's output (the input file given)
+RUN: not %{chk} %t/m.log --input %t/m.in.terms --output %t/m.in.terms | FileCheck %s --check-prefix=BINDOUT
+BINDOUT: error: [q.bind-out] line {{[0-9]+}} q: output root {{[0-9]+}}: log node {{[0-9]+}} {{.*}} is not file node
+
+// exit status: -h 0, usage errors 2 (an unknown flag, no log, a missing
+// file)
+DEFINE: %{status} = %python -c "import subprocess, sys; c = subprocess.call(sys.argv[2:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print('status: %%d' %% c); sys.exit(c != int(sys.argv[1]))"
+RUN: %{status} 0 %python %sea_src_root/utils/arena-check.py -h
+RUN: %{status} 2 %python %sea_src_root/utils/arena-check.py --bogus
+RUN: %{status} 2 %python %sea_src_root/utils/arena-check.py
+RUN: %{status} 2 %python %sea_src_root/utils/arena-check.py %t/no-such.log --unbound
+
+// a sound step that makes a cycle in the current structure (x = x + 0:
+// patching x to x + 0 points the sum at itself) is rejected, not looped on
+RUN: echo '{"t":"arena","version":1}' > %t/cyc.log
+RUN: echo '{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}' >> %t/cyc.log
+RUN: echo '{"t":"d","id":1,"op":"num","sort":"bv8","val":"0","args":[]}' >> %t/cyc.log
+RUN: echo '{"t":"d","id":2,"op":"bvadd","sort":"bv8","args":[0,1]}' >> %t/cyc.log
+RUN: echo '{"t":"d","id":3,"op":"bvadd","sort":"bv8","args":[2,1]}' >> %t/cyc.log
+RUN: echo '{"t":"e","id":0,"a":0,"b":2,"rule":"lin.add0","class":"lin","hints":[]}' >> %t/cyc.log
+RUN: echo '{"t":"e","id":1,"a":3,"b":0,"rule":"ac.x","class":"ac(bvadd)","hints":[]}' >> %t/cyc.log
+RUN: echo '{"t":"q","in":[3],"out":[0]}' >> %t/cyc.log
+RUN: not %{chk} %t/cyc.log --unbound | FileCheck %s --check-prefix=CYC
+CYC: error: [e.cycle] line 6 e 0: b 2 reaches a 0
+CYC: verdict: rejected
+
+// zero_extend of an argument of unknown width: e.slice, not a crash
+RUN: echo '{"t":"arena","version":1}' > %t/zx.log
+RUN: echo '{"t":"d","id":0,"op":"foo","opaque":true,"sort":"?","args":[]}' >> %t/zx.log
+RUN: echo '{"t":"d","id":1,"op":"zero_extend","sort":"bv16","args":[0]}' >> %t/zx.log
+RUN: echo '{"t":"d","id":2,"op":"atom","sort":"bv16","text":"y","args":[]}' >> %t/zx.log
+RUN: echo '{"t":"e","id":0,"a":1,"b":2,"rule":"slice.x","class":"slice","hints":[]}' >> %t/zx.log
+RUN: echo '{"t":"q","in":[1],"out":[2]}' >> %t/zx.log
+RUN: not %{chk} %t/zx.log --unbound | FileCheck %s --check-prefix=ZX
+ZX: error: [e.slice] {{.*}} zero_extend of an argument of unknown width
+
+// a program's binary mk matches the defined node in either argument order
+// for an associative-commutative operator only: with bvand the program
+// replays (mk finds bvand(y, x)) and the class rejects the step; with
+// bvsub, mk(bvsub, x, y) finds no node although bvsub(y, x) is defined
+RUN: %python %S/Inputs/arena-mk-order.py bvand %t/mkac
+RUN: not %{chk} %t/mkac.log --unbound --rules %t/mkac.rules.json | FileCheck %s --check-prefix=MKAC
+MKAC: error: [e.lin] {{.*}} rule t.mk-order [lin]
+RUN: %python %S/Inputs/arena-mk-order.py bvsub %t/mksub
+RUN: not %{chk} %t/mksub.log --unbound --rules %t/mksub.rules.json | FileCheck %s --check-prefix=MKSUB
+MKSUB: error: [e.program] {{.*}} mk [3]: no defined node bvsub(0 1)
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -15,6 +15,13 @@ if(BITWUZLA_ROOT)
   find_program(SEA_BITWUZLA_BIN bitwuzla HINTS ${BITWUZLA_ROOT}/bin NO_DEFAULT_PATH)
 endif()
 
+# The Lean checker of arena certificates (sea-arena-elab, sea-arena-vcheck,
+# utils/arena-certify.py): its bin directory, from the environment at the
+# first configure; lit also reads SEA_ARENA_LEAN at test time (feature
+# arena-lean)
+set(SEA_ARENA_LEAN "$ENV{SEA_ARENA_LEAN}" CACHE PATH
+  "bin directory of the Lean arena checker (lit feature arena-lean)")
+
 configure_lit_site_cfg(
   ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
   ${CMAKE_CURRENT_BINARY_DIR}/lit.site.cfg.py
@@ -22,7 +29,7 @@ configure_lit_site_cfg(
   ${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py
   )
 
-set(SEA_TEST_DEPENDS sea-opt sea-reduce sea-run sea-expr-eval sea-vc sea-seam-export sea-expr-rewriter-test sea-addr-range-test sea-log-test sea-timer-test sea-stats-test sea-solver-factory-test sea-expr-core-test sea-expr-api-test sea-small-arith-test sea-join-cases-test sea-int-ranges-test sea-diff-decider-test sea-fold-top-eqs-test sea-canonical-sums-test sea-expensive-checks-test sea-wto-test sea-lcssa-test sea-unroll-ctx-test sea-inline-loops-test sea-lift-loops-test sea-summarize-loops-test sea-block-order-test)
+set(SEA_TEST_DEPENDS sea-opt sea-reduce sea-run sea-expr-eval sea-rewrite-bench sea-terms sea-vc sea-seam-export sea-expr-rewriter-test sea-addr-range-test sea-log-test sea-timer-test sea-stats-test sea-solver-factory-test sea-expr-core-test sea-expr-api-test sea-small-arith-test sea-join-cases-test sea-int-ranges-test sea-diff-decider-test sea-fold-top-eqs-test sea-canonical-sums-test sea-arena-test sea-arena-dag-test sea-arena-solveeqs-test sea-expensive-checks-test sea-wto-test sea-lcssa-test sea-unroll-ctx-test sea-inline-loops-test sea-lift-loops-test sea-summarize-loops-test sea-block-order-test)
 if(SEA_WITH_YICES)
   list(APPEND SEA_TEST_DEPENDS sea-seam-rules-test sea-bv-rules-test sea-store-map-test sea-memops-test sea-ackermann-test)
 endif()

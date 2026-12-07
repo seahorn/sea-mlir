@@ -48,16 +48,9 @@ SeaOpSem::SeaOpSem(ExprFactory &efac, ValueNames &names, bool nativeMulOverflow,
   // normalization of every VC term (simplify), or both
   if (seam || (seamOpts && seamOpts->simplify)) {
     SeaMOptions o = seamOpts ? *seamOpts : SeaMOptions();
-    if (!seam) {
-      // plain bit-vector rules only: no memory rewriting, no assumption
-      o.memoryRules = false;
-      o.assumePremises = false;
-      o.arm = false;
-      o.storeMap = false;
-      // a SeaM rule (--seam-congruence needs --seam); --simplify alone
-      // keeps the plain bit-vector rules
-      o.congruence = false;
-    }
+    // --simplify alone: the plain bit-vector rules, no SeaM rule
+    if (!seam)
+      o = plainSimplifyOptions(o);
     RewriteOptions ro;
     ro.maxRuleCalls = o.maxRuleCalls;
     seamRw = std::make_unique<SeaMRewriter>(efac, bases, o, ro);

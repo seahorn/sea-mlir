@@ -21,8 +21,9 @@ class raw_ostream;
 namespace sea {
 namespace solver {
 
-/** Kind of solver **/
-enum class SolverKind { Z3, YICES2, BITWUZLA };
+/** Kind of solver (ARENA: the arena rewriter in front of z3,
+ * ArenaSolver.hh) **/
+enum class SolverKind { Z3, YICES2, BITWUZLA, ARENA };
 
 /** Result of the check */
 enum class SolverResult {
