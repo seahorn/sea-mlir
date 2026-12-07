@@ -156,7 +156,8 @@ static std::string inputNameHint(ProgramOp program, StringRef sel,
               " more";
   }
   if (!defs && input.parsed)
-    text += "\n  " + sel.str() + " is not a name of the input either";
+    text += "\n  " + sel.str() + " is not a name of program @" +
+            program.getSymName().str() + " in the input either";
   return text;
 }
 
@@ -368,7 +369,8 @@ resolveSplitTargets(ProgramOp program, ArrayRef<std::string> selectors,
       error = "split selector '" + sel + "' is ambiguous (" +
               std::to_string(found.size()) + " matches; pick one by name" +
               (colsDiffer           ? ", or by @<file>:<line>:<col>"
-               : s.starts_with("@") ? "; some share a column"
+               : s.starts_with("@") ? (col ? "; they share the column"
+                                           : "; some share a column")
                                     : "") +
               ")" + kNamesHint + ":";
       for (size_t i = 0; i < found.size() && i < kMaxListed; ++i)

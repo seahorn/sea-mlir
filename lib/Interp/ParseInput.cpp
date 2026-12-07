@@ -101,10 +101,11 @@ static void lookUpNames(const AsmParserState &state, InputNameQuery &query) {
     return std::string(r.Start.getPointer(),
                        r.End.getPointer() - r.Start.getPointer());
   };
-  auto add = [&](const std::string &name, Operation *in, std::string what,
+  // `what` is called only for a wanted name (type printing is not free)
+  auto add = [&](const std::string &name, Operation *in, auto what,
                  Location loc) {
     if (wanted.count(name))
-      query.found.insert({name, {programOf(in), std::move(what), loc}});
+      query.found.insert({name, {programOf(in), what(), loc}});
   };
   for (const AsmParserState::OperationDefinition &def : state.getOpDefs()) {
     Operation *op = def.op;
@@ -118,7 +119,7 @@ static void lookUpNames(const AsmParserState &state, InputNameQuery &query) {
         std::string name =
             end - begin == 1 ? base : base + "#" + std::to_string(i - begin);
         Value r = op->getResult(i);
-        add(name, op, describeValue(r), op->getLoc());
+        add(name, op, [&] { return describeValue(r); }, op->getLoc());
       }
     }
   }
@@ -126,9 +127,13 @@ static void lookUpNames(const AsmParserState &state, InputNameQuery &query) {
     Block *b = def.block;
     Operation *parent = b->getParentOp();
     if (def.definition.loc.isValid() && !b->empty())
-      add(text(def.definition.loc), parent, "block", b->front().getLoc());
+      add(
+          text(def.definition.loc), parent, [] { return std::string("block"); },
+          b->front().getLoc());
     for (auto [arg, adef] : llvm::zip(b->getArguments(), def.arguments))
-      add(text(adef.loc), parent, describeValue(arg), arg.getLoc());
+      add(
+          text(adef.loc), parent, [&] { return describeValue(arg); },
+          arg.getLoc());
   }
 }
 
