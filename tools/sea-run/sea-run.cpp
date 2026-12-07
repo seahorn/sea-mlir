@@ -17,6 +17,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "AgentGuideText.h"
+
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
@@ -54,1065 +56,332 @@
 using namespace mlir;
 using namespace llvm;
 
+// The --help categories: one per docs page docs/agents/sea-run/<name>.md
+// (the option details); --agent gives the workflows
+// (tools/sea-run/AgentGuideText.h).
+static cl::OptionCategory
+    catRun("run: inputs and the run (docs/agents/sea-run/run.md)");
+static cl::OptionCategory catMemory(
+    "memory: abstract programs, memory safety (docs/agents/sea-run/memory.md)");
+static cl::OptionCategory
+    catOutput("output: output, prints, logs (docs/agents/sea-run/output.md)");
+static cl::OptionCategory
+    catFuzz("fuzz: fuzzing campaigns (docs/agents/sea-run/fuzz.md)");
+static cl::OptionCategory catSteer(
+    "steer: corpus, strategy, model coverage (docs/agents/sea-run/steer.md)");
+static cl::OptionCategory
+    catReach("reach: reach targets (docs/agents/sea-run/reach.md)");
+static cl::OptionCategory
+    catServe("serve: runs driven over stdin (docs/agents/sea-run/serve.md)");
+
 static cl::opt<std::string>
     inputFilename(cl::Positional, cl::desc("<input .mlir>"), cl::init("-"));
 
 static cl::opt<std::string>
-    programName("program", cl::desc("Program to run (default: the only one)"),
-                cl::value_desc("name"));
+    programName("program", cl::desc("Program to run; default: the only one"),
+                cl::value_desc("name"), cl::cat(catRun));
 
 static cl::list<std::string>
     inputs("input",
-           cl::desc("Value of a nondet site (<site>=<value>) or of a memory "
-                    "cell (<site>@<addr>=<value>); the site may be a "
-                    "callee (memory: a sea.mem.nondet name) that names "
-                    "one site"),
-           cl::value_desc("site[@addr]=value"));
+           cl::desc("Value of a nondet site or memory cell, "
+                    "<site>[@<cell>]=<v>,...; default none"),
+           cl::value_desc("site[@addr]=value"), cl::cat(catRun));
 
 static cl::opt<sea::InputSource::Missing> missing(
-    "missing", cl::desc("What a nondet site without --input gets"),
+    "missing",
+    cl::desc("What a site or cell without an input gets; "
+             "default error"),
     cl::init(sea::InputSource::Missing::Error),
     cl::values(clEnumValN(sea::InputSource::Missing::Error, "error",
                           "stop with an error (default)"),
                clEnumValN(sea::InputSource::Missing::Zero, "zero", "zero"),
                clEnumValN(sea::InputSource::Missing::Random, "random",
-                          "a random value (see --seed)")));
+                          "a random value (see --seed)")),
+    cl::cat(catRun));
 
 static cl::opt<uint64_t>
-    seed("seed", cl::desc("Seed for --missing=random and --fuzz"), cl::init(0));
+    seed("seed", cl::desc("Seed of --missing=random and --fuzz; default 0"),
+         cl::init(0), cl::cat(catRun));
 
-static cl::opt<uint64_t> maxSteps("max-steps", cl::desc("Step limit"),
-                                  cl::init(1'000'000));
+static cl::opt<uint64_t>
+    maxSteps("max-steps",
+             cl::desc("Step limit of a run (of each --fuzz trial); "
+                      "default 1000000"),
+             cl::init(1'000'000), cl::cat(catRun));
 
 // a test knob: the cap on distinct sets of broken ptr.index promises
 // (RunOptions::maxPoisonSets), lowered to reach its Limit error cheaply
 static cl::opt<uint64_t> maxPoisonSets(
     "max-poison-sets",
     cl::desc("Most distinct sets of broken ptr.index promises a run "
-             "tracks (at most 65535; past it: a limit error)"),
-    cl::init(65535), cl::Hidden);
+             "tracks (past it: a limit error); default 65535, the most"),
+    cl::init(65535), cl::Hidden, cl::cat(catRun));
 
-static cl::opt<bool> trace("trace", cl::desc("Print every computed value"),
-                           cl::init(false));
+static cl::opt<bool> trace("trace",
+                           cl::desc("Print every computed value; default off"),
+                           cl::init(false), cl::cat(catRun));
 
 static cl::opt<sea::PrintMode> printMode(
-    "print", cl::desc("Output of the program's print ops (sea.print*)"),
+    "print",
+    cl::desc("Output of the program's print ops (sea.print*); default lines"),
     cl::init(sea::PrintMode::Lines),
     cl::values(clEnumValN(sea::PrintMode::Lines, "lines",
-                          "one `print:` line each, scopes as dotted paths "
-                          "(default)"),
+                          "one `print:` line each (default)"),
                clEnumValN(sea::PrintMode::Tree, "tree", "indented by scope"),
-               clEnumValN(sea::PrintMode::Off, "off", "none")));
+               clEnumValN(sea::PrintMode::Off, "off", "none")),
+    cl::cat(catOutput));
 
 static cl::opt<uint64_t>
     printLimit("print-limit",
-               cl::desc("At most this many print lines (0: no limit)"),
-               cl::init(1000));
+               cl::desc("At most this many print lines (0: no limit); "
+                        "default 1000"),
+               cl::init(1000), cl::cat(catOutput));
 
 static cl::opt<bool>
     printLocs("print-locs",
               cl::desc("Append at=<file:line:col> [at_name=<name>] "
-                       "to print lines"),
-              cl::init(false));
+                       "to print lines; default off"),
+              cl::init(false), cl::cat(catOutput));
 
 static cl::opt<sea::PrintRefs> printRefs(
-    "print-refs",
-    cl::desc("Convert the program's prints first (docs/design/Print.md)"),
+    "print-refs", cl::desc("Convert the program's prints first; default asis"),
     cl::init(sea::PrintRefs::AsIs),
     cl::values(clEnumValN(sea::PrintRefs::AsIs, "asis", "as written (default)"),
                clEnumValN(sea::PrintRefs::Weak, "weak",
                           "by name (sea-print-weaken)"),
                clEnumValN(sea::PrintRefs::Strong, "strong",
-                          "SSA operands (sea-print-strengthen)")));
+                          "SSA operands (sea-print-strengthen)")),
+    cl::cat(catOutput));
 
 static cl::opt<sea::out::Format>
-    outFormat("format", cl::desc("Output format of stdout"),
+    outFormat("format", cl::desc("Output format of stdout; default text"),
               cl::init(sea::out::Format::Text),
               cl::values(clEnumValN(sea::out::Format::Text, "text",
                                     "`key: value` lines (default)"),
                          clEnumValN(sea::out::Format::Jsonl, "jsonl",
-                                    "one JSON object per line (see --agent)")));
+                                    "one JSON object per line")),
+              cl::cat(catOutput));
 
 static cl::opt<std::string>
     inputFile("input-file",
-              cl::desc("Read inputs from a corpus file (one --input "
-                       "assignment, or nondet: / memread: line, per line)"),
-              cl::value_desc("file"));
+              cl::desc("Inputs from a corpus file or a saved text run "
+                       "(nondet: / memread: lines); default none"),
+              cl::value_desc("file"), cl::cat(catRun));
 
 enum class InputMatch { Site, Callee };
 static cl::opt<InputMatch> inputMatch(
-    "input-match", cl::desc("How --input-file's nondet: lines name their site"),
+    "input-match",
+    cl::desc("How --input-file's nondet: lines name their site; default site"),
     cl::init(InputMatch::Site),
-    cl::values(clEnumValN(InputMatch::Site, "site",
-                          "by site= (default; a callee= that differs from "
-                          "the site's is warned)"),
+    cl::values(clEnumValN(InputMatch::Site, "site", "by site= (default)"),
                clEnumValN(InputMatch::Callee, "callee",
-                          "by callee=, which must name one value site (a "
-                          "saved run of another program; memread: lines "
-                          "are an error)")));
+                          "by callee= (a saved run of another program)")),
+    cl::cat(catRun));
 
 static cl::opt<uint64_t>
     fuzzTrials("fuzz",
-               cl::desc("Fuzz: run this many trials on generated inputs "
-                        "(docs/reference/fuzzing.md)"),
-               cl::value_desc("N"), cl::init(0));
+               cl::desc("Fuzz: run this many trials on generated inputs; "
+                        "default 0 (no fuzzing)"),
+               cl::value_desc("N"), cl::init(0), cl::cat(catFuzz));
 
-static cl::opt<double> fuzzTime("fuzz-time",
-                                cl::desc("Fuzz for at most this many seconds"),
-                                cl::value_desc("S"), cl::init(0));
+static cl::opt<double>
+    fuzzTime("fuzz-time",
+             cl::desc("Fuzz for at most this many seconds; default 0 (no "
+                      "bound)"),
+             cl::value_desc("S"), cl::init(0), cl::cat(catFuzz));
 
 static cl::list<std::string>
     corpus("corpus",
-           cl::desc("Seed entries for --fuzz: corpus files or "
-                    "directories of them"),
-           cl::value_desc("dir|file"), cl::CommaSeparated);
+           cl::desc("Fuzz: seed inputs, corpus files or directories of "
+                    "them, run first; default none"),
+           cl::value_desc("dir|file"), cl::CommaSeparated, cl::cat(catFuzz));
 
 static cl::opt<std::string>
     fuzzOut("fuzz-out",
-            cl::desc("Write failing and new-coverage inputs of --fuzz here"),
-            cl::value_desc("dir"));
+            cl::desc("Fuzz: write failing and new-coverage inputs to this "
+                     "new or empty directory; default none"),
+            cl::value_desc("dir"), cl::cat(catFuzz));
 
 static cl::opt<double> fuzzProgress(
     "fuzz-progress",
-    cl::desc("Fuzz: print a fuzz.progress line (cost and coverage so far) "
-             "every S seconds (default 0: none)"),
-    cl::value_desc("S"), cl::init(0));
+    cl::desc("Fuzz: a fuzz.progress line every S seconds; default 0 (none)"),
+    cl::value_desc("S"), cl::init(0), cl::cat(catFuzz));
 
 static cl::opt<std::string> fuzzCoverageOut(
     "fuzz-coverage-out",
-    cl::desc("Fuzz: write the covered block, edge, assume ids and path "
-             "hashes to this file at the end"),
-    cl::value_desc("file"));
+    cl::desc("Fuzz: write the covered ids to this file at the end; default "
+             "none"),
+    cl::value_desc("file"), cl::cat(catFuzz));
 
-static cl::opt<bool> fuzzCmp(
-    "fuzz-cmp",
-    cl::desc("Fuzz: comparison coverage: the operand distance buckets of "
-             "each sea.icmp / sea.addr.cmp the trials evaluate, and the "
-             "branch distance of the assumes that block trials (a measure; "
-             "default on, --fuzz-cmp=false turns it off)"),
-    cl::init(true));
+static cl::opt<bool>
+    fuzzCmp("fuzz-cmp",
+            cl::desc("Fuzz: comparison coverage and branch distances (a "
+                     "measure); default on"),
+            cl::init(true), cl::cat(catSteer));
 
-static cl::opt<std::string> fuzzKeep(
-    "fuzz-keep",
-    cl::desc("Fuzz: why a trial joins the corpus, a list of blocks (a new "
-             "block, edge or passed assume), cmp (a new comparison bucket; "
-             "needs --fuzz-cmp), frontier (more assumes passed than any "
-             "kept trial), all (default blocks)"),
-    cl::value_desc("reason,..."), cl::init("blocks"));
+static cl::opt<std::string>
+    fuzzKeep("fuzz-keep",
+             cl::desc("Fuzz: why a trial joins the corpus: blocks, cmp, "
+                      "frontier, all; default blocks"),
+             cl::value_desc("reason,..."), cl::init("blocks"),
+             cl::cat(catSteer));
 
-static cl::opt<uint64_t> fuzzCorpusMax(
-    "fuzz-corpus-max",
-    cl::desc("Fuzz: at most this many corpus entries; a trial kept when the "
-             "corpus is full is not added, and counted (default 0: no "
-             "bound)"),
-    cl::value_desc("N"), cl::init(0));
+static cl::opt<uint64_t>
+    fuzzCorpusMax("fuzz-corpus-max",
+                  cl::desc("Fuzz: at most this many corpus entries; default "
+                           "0 (no bound)"),
+                  cl::value_desc("N"), cl::init(0), cl::cat(catSteer));
 
 static cl::list<std::string> fuzzSync(
     "fuzz-sync",
-    cl::desc("Fuzz: run the new-coverage files (cov-*.txt) of these "
-             "directories (other processes' --fuzz-out) as trials, every "
-             "--fuzz-sync-period seconds; not reproducible"),
-    cl::value_desc("dir,..."), cl::CommaSeparated);
+    cl::desc("Fuzz: run the new-coverage files of these peers' --fuzz-out "
+             "dirs as trials; default none"),
+    cl::value_desc("dir,..."), cl::CommaSeparated, cl::cat(catSteer));
 
 static cl::opt<double> fuzzSyncPeriod(
     "fuzz-sync-period",
     cl::desc("Fuzz: seconds between two reads of the --fuzz-sync "
-             "directories (default 5, not tuned)"),
-    cl::value_desc("S"), cl::init(5));
+             "directories; default 5 (not tuned)"),
+    cl::value_desc("S"), cl::init(5), cl::Hidden, cl::cat(catSteer));
 
-static cl::opt<bool> fuzzGates(
-    "fuzz-gates",
-    cl::desc("Fuzz: one fuzz.gate line per sea.assume / sea.unreachable: "
-             "trials that passed it, that it blocked, the best branch "
-             "distance (with --fuzz-cmp)"),
-    cl::init(false));
+static cl::opt<bool>
+    fuzzGates("fuzz-gates",
+              cl::desc("Fuzz: one fuzz.gate line per sea.assume / "
+                       "sea.unreachable; default off"),
+              cl::init(false), cl::cat(catSteer));
 
 static cl::opt<std::string> fuzzReachable(
     "fuzz-reachable",
-    cl::desc("Fuzz: the output of `sea-vc --reach=blocks` on this program; "
-             "report block coverage of the reachable blocks and name the "
-             "uncovered ones"),
-    cl::value_desc("file"));
+    cl::desc("Fuzz: coverage of the blocks a `sea-vc --reach=blocks` output "
+             "calls reachable; default none"),
+    cl::value_desc("file"), cl::cat(catSteer));
 
 static cl::opt<bool>
     fuzzDict("fuzz-dict",
-             cl::desc("Fuzz with the dictionary of the program's constants "
-                      "(default on)"),
-             cl::init(true));
+             cl::desc("Fuzz with the dictionary of the program's constants; "
+                      "default on"),
+             cl::init(true), cl::cat(catFuzz));
 
 static cl::opt<double> fuzzDictShare(
     "fuzz-dict-share",
-    cl::desc("Fuzz: the probability that a fresh value and that a mutation "
-             "is a dictionary value (default: unset, the original mix: 1/2 "
+    cl::desc("Fuzz: probability of a dictionary value; default unset (1/2 "
              "of fresh values, 1/5 of mutations)"),
-    cl::value_desc("P"));
+    cl::value_desc("P"), cl::cat(catFuzz));
 
-static cl::opt<bool> fuzzRanges(
-    "fuzz-ranges",
-    cl::desc("Fuzz: draw the values of a site that an assume bounds from its "
-             "range, biased to the ends (default on; false: the generator "
-             "without ranges)"),
-    cl::init(true));
+static cl::opt<bool>
+    fuzzRanges("fuzz-ranges",
+               cl::desc("Fuzz: draw an assume-bounded site's values from its "
+                        "range; default on"),
+               cl::init(true), cl::cat(catFuzz));
 
 static cl::opt<double> fuzzRangeShare(
     "fuzz-range-share",
-    cl::desc("Fuzz: the probability that a trial uses range draws; the "
-             "others use the generator without ranges (default 0.5; 1: "
-             "every trial)"),
-    cl::value_desc("P"), cl::init(0.5));
+    cl::desc("Fuzz: probability that a trial uses range draws; default 0.5"),
+    cl::value_desc("P"), cl::init(0.5), cl::cat(catFuzz));
 
 static cl::opt<sea::FuzzStrategy> fuzzStrategy(
     "fuzz-strategy",
-    cl::desc("Fuzz: how a trial after the seeds gets its input"),
+    cl::desc("Fuzz: how a trial after the seeds gets its input; default "
+             "corpus"),
     cl::values(clEnumValN(sea::FuzzStrategy::Corpus, "corpus",
-                          "a corpus entry with 1, 2, 4 or 8 values mutated "
-                          "(default)"),
+                          "a mutated corpus entry (default)"),
                clEnumValN(sea::FuzzStrategy::Mcmc, "mcmc",
-                          "a Metropolis-style chain: one value of the current "
-                          "input mutated, accepted by the cost (approach "
-                          "level and branch distance)")),
-    cl::init(sea::FuzzStrategy::Corpus));
+                          "a chain led by a cost (branch distance)")),
+    cl::init(sea::FuzzStrategy::Corpus), cl::cat(catSteer));
 
-static cl::opt<double> fuzzMcmcBeta(
-    "fuzz-mcmc-beta",
-    cl::desc("Fuzz, mcmc: a move that raises the cost by d is accepted with "
-             "probability exp(-B * d) (default 1, not tuned)"),
-    cl::value_desc("B"), cl::init(1));
+static cl::opt<double>
+    fuzzMcmcBeta("fuzz-mcmc-beta",
+                 cl::desc("Fuzz, mcmc: accept a cost rise d with probability "
+                          "exp(-B * d); default 1 (not tuned)"),
+                 cl::value_desc("B"), cl::init(1), cl::cat(catSteer));
 
 static cl::opt<uint64_t> fuzzMcmcRestart(
     "fuzz-mcmc-restart",
-    cl::desc("Fuzz, mcmc: restart the chain from a corpus entry after N "
-             "moves without a new best cost (default 1000, not tuned; 0: "
-             "never)"),
-    cl::value_desc("N"), cl::init(1000));
+    cl::desc("Fuzz, mcmc: restart after N moves without a new best (0: "
+             "never); default 1000"),
+    cl::value_desc("N"), cl::init(1000), cl::cat(catSteer));
 
-static cl::opt<double> fuzzMcmcShare(
-    "fuzz-mcmc-share",
-    cl::desc("Fuzz, mcmc: the probability that a trial is a chain move; the "
-             "others are corpus-strategy trials (default 1)"),
-    cl::value_desc("P"), cl::init(1));
+static cl::opt<double>
+    fuzzMcmcShare("fuzz-mcmc-share",
+                  cl::desc("Fuzz, mcmc: probability that a trial is a chain "
+                           "move; default 1"),
+                  cl::value_desc("P"), cl::init(1), cl::cat(catSteer));
 
-static cl::opt<bool> keepGoing("keep-going",
-                               cl::desc("Fuzz past the first failure, "
-                                        "counting failures"),
-                               cl::init(false));
+static cl::opt<bool>
+    keepGoing("keep-going",
+              cl::desc("Fuzz past the first failure, counting failures; "
+                       "default off"),
+              cl::init(false), cl::cat(catFuzz));
 
 static cl::opt<bool> deferMemoryErrors(
     "defer-memory-errors",
-    cl::desc("Go on past a memory-safety violation (null, out of bounds, "
-             "freed, bad free); it is a finding (status memory-error, exit 4) "
-             "only if the run then reaches the end or a failing assert, not "
-             "if an assume blocks it"),
-    cl::init(false));
+    cl::desc("Go on past a memory-safety violation; a finding (exit 4) only "
+             "if the run then ends or fails; default off"),
+    cl::init(false), cl::cat(catMemory));
 
-static cl::opt<bool> addr0IsNull(
-    "addr0-is-null",
-    cl::desc("The named assumption addr0-is-null (default on): address 0 "
-             "is the null pointer, so all-zero bytes loaded as a pointer are "
-             "null, null's bytes loaded as an integer are 0, ptr.to_int of "
-             "null is 0 (`assume.addr0-is-null: uses=<n>` when relied on); "
-             "=false: those stop the run (false in some embedded and kernel "
-             "environments)"),
-    cl::init(true));
+static cl::opt<bool>
+    addr0IsNull("addr0-is-null",
+                cl::desc("The named assumption: address 0 is null (=false: "
+                         "such steps stop the run); default on"),
+                cl::init(true), cl::cat(catMemory));
 
 enum class MemhavocNull { Noop, Error };
 static cl::opt<MemhavocNull> memhavocNull(
     "memhavoc-null",
-    cl::desc("sea.memhavoc of the null pointer in an abstract program: "
-             "noop (default; an open semantics decision, counted as "
-             "`assume.memhavoc-null-noop: uses=<n>`, warning "
-             "interp.memhavoc-null-noop) or error (a memory-safety error, "
-             "as any access through null)"),
+    cl::desc("sea.memhavoc of null in an abstract program; default noop (an "
+             "open decision, counted)"),
     cl::values(clEnumValN(MemhavocNull::Noop, "noop", "a no-op"),
                clEnumValN(MemhavocNull::Error, "error",
                           "a memory-safety error")),
-    cl::init(MemhavocNull::Noop));
+    cl::init(MemhavocNull::Noop), cl::cat(catMemory));
 
-static cl::opt<bool> fuzzSites(
-    "fuzz-sites",
-    cl::desc("List the input sites (nondet values, memory sources) and exit"),
-    cl::init(false));
+static cl::opt<bool>
+    fuzzSites("fuzz-sites",
+              cl::desc("List the input sites, assumes and ranges, and exit; "
+                       "default off"),
+              cl::init(false), cl::cat(catFuzz));
 
-static cl::opt<bool> fuzzServe(
-    "fuzz-serve",
-    cl::desc("Serve runs: read one JSON request per line on stdin, write one "
-             "JSON response per line (docs/reference/fuzzing.md)"),
-    cl::init(false));
+static cl::opt<bool>
+    fuzzServe("fuzz-serve",
+              cl::desc("Serve runs: one JSON request per stdin line, one "
+                       "response per line; default off"),
+              cl::init(false), cl::cat(catServe));
 
 static cl::opt<sea::ReachKind> reachTargets(
     "reach-targets",
-    cl::desc("Report which reach targets (sea-vc --reach's targets and ids) "
-             "the run, or the --fuzz trials, reached: the top of the op, every "
-             "earlier assume holding"),
+    cl::desc("Report the sea-vc --reach targets the run or the trials "
+             "reached; default off"),
     cl::init(sea::ReachKind::Off), cl::ValueOptional,
     cl::values(clEnumValN(sea::ReachKind::Off, "off", "none (default)"),
                clEnumValN(sea::ReachKind::Checks, "checks",
-                          "every sea.assume, sea.assert and sea.unreachable "
-                          "(--reach-targets alone)"),
+                          "assumes, asserts, unreachables (alone: this)"),
                clEnumValN(sea::ReachKind::Checks, "", ""),
-               clEnumValN(sea::ReachKind::Blocks, "blocks", "every block")));
+               clEnumValN(sea::ReachKind::Blocks, "blocks", "every block")),
+    cl::cat(catReach));
 
 static cl::opt<std::string> reachWitness(
     "reach-witness",
-    cl::desc("With --fuzz --reach-targets: write the inputs of the trial that "
-             "first reached each target to <dir>/reach-<k>.txt (not for a "
-             "target a --corpus file reached: that file is its witness)"),
-    cl::value_desc("dir"));
+    cl::desc("With --fuzz --reach-targets: each target's first inputs to "
+             "<dir>/reach-<k>.txt; default none"),
+    cl::value_desc("dir"), cl::cat(catReach));
 
-static cl::opt<bool> agent("agent",
-                           cl::desc("Print a terse guide for agents and exit"),
-                           cl::init(false));
+// --agent: the router; --agent=<topic>: one workflow topic; --agent=all:
+// everything (tools/sea-run/AgentGuideText.h)
+static cl::opt<std::string> agent(
+    "agent",
+    cl::desc(
+        "Print the agent guide (=<topic>: one topic) and exit; default none"),
+    cl::ValueOptional, cl::value_desc("topic"), cl::cat(catOutput));
 
-static const char *const agentGuide = R"(sea-run agent guide (plain, terse)
-
-WHAT: concrete interpreter for one sea.program. It is the golden semantics
-of the sea dialect: values are computed by sea's op table (SMT-LIB
-bit-vector semantics), so its answer is the reference for what a program
-does on given nondet values.
-
-WHY BEAT MANUAL: evaluating bit-vector ops by hand gets the edge cases
-wrong (division by zero, srem sign, shifts >= width, wrap-around at the
-width). Tracing block arguments through a CFG by hand is slow. Run it.
-
-TYPICAL:
-  sea-run p.mlir --input=0=5,1=-1           # nondet site 0 := 5, site 1 := -1
-  sea-run p.mlir --input=2@16=7             # cell 16 of the memory at site 2 := 7
-  sea-run p.mlir --missing=zero             # unlisted sites read 0
-  sea-run p.mlir --format=jsonl             # one JSON object per line (jq)
-  sea-run p.mlir --missing=random --seed=7  # unlisted sites random, reproducible
-  sea-run p.mlir --trace                    # also print every computed value
-  sea-run p.mlir --print=tree --print-locs  # the program's prints, indented
-  sea-run p.mlir --print-refs=strong        # resolve weak prints to operands
-  sea-run m.mlir --program=main             # pick one of several programs
-  sea-run p.mlir --input-file=f.txt         # inputs from a corpus file
-  sea-run p.mlir --input=pick=1             # by callee (one site of that name)
-  sea-run p.mlir --input-file=run.txt --input-match=callee  # another program's run
-  sea-run p.mlir --fuzz=10000 --seed=1 --fuzz-out=out   # fuzz (see FUZZING)
-  sea-run p.mlir --defer-memory-errors      # classify memory errors (DEFERRED)
-  sea-run p.mlir --fuzz-sites               # list the input sites and exit
-  sea-run p.mlir --fuzz-serve < reqs.jsonl  # runs on given inputs (see SERVE)
-  sea-run p.mlir --fuzz=10000 --keep-going --corpus=w --reach-targets \
-      --reach-witness=w2                    # reach coverage (see REACH)
-
-INPUTS: a module with sea.program ops (seaimp ops: error run.seaimp; run
-sea-opt --sea-lower-seaimp first). Loops run with the context of each
-site: the iteration indices of its enclosing loops (WTO components),
-outermost first, as sea-unroll names its copies (`[7] ctx [3, 0]`); a
-site has one value per (site, context). An irreducible CFG (which
-sea-unroll refuses) runs without contexts: one value per site, no ctx=.
-docs/design/Unroll.md. A sea.loop (docs/design/PureLoops.md) runs its
-body per iteration: a site in iteration n of a loop in context c reads
-(site, c+[n]); a memory input must be the current version of its chain
-(else error interp.loop-input-version); a loop that never exits stops at
---max-steps (step-limit, a cut-off, not a verdict).
---input values are decimal, negative decimal, or 0x-hex, and must fit
-the nondet's width (a negative v means
-2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`,
-or a callee that names exactly one value site (a cell key: a
-sea.mem.nondet name of one memory site), in --input and in --input-file
-lines (`pick=3`, `m@5=1`); a key of decimal digits is always a site
-number; an unknown or ambiguous name is an error listing the sites or
-names. --input-file's `nondet:` lines (a saved run) match by site=; one
-whose callee= is not that site's callee is warned
-interp.input-callee-mismatch (a run of another program; the value is still
-used). --input-match=callee matches them by callee= instead (one value
-site per callee; memread: lines are an error then; two sites of the run
-onto one site here are an error);
-<site>@[<i>,<j>,...] gives a site in one context only (wins over
-<site>, which holds in every context; `[]` is the empty context, and
-`<site>@[]` holds there only; an entry `*` is the summary context of a
-summarized sea.loop, `<site>@[*]`, docs/design/PureLoops.md D6); a site
-given twice in --input, in
---input-file or between them is an error;
-for a memory cell, <site>@<addr> with the site of `sea.mem.nondet` or
-`sea.memhavoc` (the cell's initial or havocked value), or
-<site>@<object>+<offset> for abstract memories (objects are named as in the
-segment map: stack.<site>, heap.<site>, global.<name>; in a context
-stack.<site>.<i>.<j>), and <site>@[<ctx>]@<addr> for a cell of a memory
-made in one context. Cells are asked
-lazily, only when read; --missing applies to them too.
-
-ABSTRACT PROGRAMS (!sea.ptr) run directly: pointers are (object, offset);
-null, freed and out-of-bounds accesses, double free and a free of a
-pointer that is not a heap object's start (memory safety) stop the run with
-an error (--defer-memory-errors: see DEFERRED); ptr.to_int, ptr.from_int of
-non-zero, and reading a pointer cell as an integer stop it too (no
-addresses before placement: limits, never deferred), except for null under
-addr0-is-null (default on: address 0 is null; zero bytes read as a pointer
-are null, null's bytes read as an integer are 0, ptr.to_int of null is 0).
-A sea.memhavoc of the null pointer (offset 0) is a no-op by default (an open
-semantics decision: counted, warned interp.memhavoc-null-noop;
---memhavoc-null=error makes it a memory-safety error).
-
-DEFERRED (--defer-memory-errors; docs/reference/fuzzing.md): a run may
-reach a memory-safety violation and later an assume that blocks it
-(late assumptions: unified assumes, prophecy variables): infeasible, not a
-bug. With the flag the run records the first violation, counts them, and
-goes on: a load reads 0 (a pointer load: null), a store / memset / memmove
-/ memhavoc with a violation does nothing, a bad free does nothing. These
-substitutes pick one continuation and only decide whether a later assume
-holds. Assumed: past the first violation any behaviour is allowed; a
-finding = the violation is reached on an exact prefix and some continuation
-reaches the end (blocked may hide a finding; none is made up). Not a VC
-counterexample with array semantics past it: an out-of-bounds store is
-dropped here, sea-vc's arrays read it back. At the end: assume-blocked (infeasible),
-with `deferred:`; reaching sea.halt or a failing sea.assert: status
-memory-error at the first violation (a failing assert after it is not
-reported separately: its condition may depend on the substitutes), exit 4;
-step-limit / error: not classified, with `deferred:`. Layout errors and
-limits are never deferred.
-
-MEMORY: executed in place. Every memory update must be marked `inplace`
-and consume the current version of its chain, else status: error.
-Loads, memmove sources and is_modified may read earlier versions: they
-see the current contents (a Mem-SSA no-clobber claim, Memory.md), with the
-warnings interp.load-earlier-version, interp.memmove-earlier-version,
-interp.is-modified-earlier-version.
-Word layouts (`!sea.mem<..., iC, aligned|unaligned>`): a cell is k bytes;
-an input cell is keyed by its start byte. aligned: an access off a word
-boundary, or to an object aligned below k, is an error; unaligned: an
-access overlapping a cell that starts elsewhere is an error (accesses must
-match), in any order: every cell touched counts (inputs, stores, the
-mem.const fill, each cell of a memhavoc). Range-op lengths must be whole
-cells.
-
-CLAIMS OVER AN INDEX BOX: `sea.box.all` (docs/design/BoxAll.md) is
-evaluated at every index of its box (unsigned, upper bound exclusive; an
-empty box is 1), each body op one step: a box too large to run ends at the
-step limit. The lowered program (sea-vc) checks one arbitrary index
-instead (nondet `box.all.<tag>.<d>`); both are runnable.
-`sea.box.set` (docs/design/BoxSet.md) runs its body once per written cell,
-t = 0 .. min(n, 2^(w-a)) - 1 (the clamp), each body op one step; a data
-memory's run is checked whole first, as memset (nothing when n = 0), at
-most 2^20 cells; a shadow memory's is not checked.
-
-OUTPUT (stdout, one `key: value` per line, stable order):
-  program: @<name>
-  nondet: site=<n> [ctx=[i,j]] callee=<f> width=<w> value=<unsigned> origin=input|zero|random
-  memread: site=<n> [ctx=[i,j]] addr=<a> width=<w> value=<unsigned> origin=...
-    (ctx: the context of a site in a loop, or of an unrolled copy)
-          [obj=&<o>[<off>]]                (each cell read from a source;
-                                           obj: the placed object holding a
-                                           concrete address)
-  value: <op> <loc> : <type> = <unsigned>  (only with --trace; block
-                                           arguments print as block-arg;
-                                           an abstract pointer prints its
-                                           token, &heap.3[8]; an address
-                                           its number and ptr=<token>)
-  print: <scope>.<tag> = <value>          (the program's print ops, in
-                                           execution order; see PRINTS)
-  print.object: <obj> kind=<k> size=<n> [label=..] [at=..]
-                [inlined-at=..] [at_name=..] [base=..]
-  print.note: <unmatched sea.print.end>
-  print.truncated: <records dropped by --print-limit>
-  status: halted|assert-failed|assume-blocked|step-limit|memory-error|error
-  at: <loc of the op that ended the run>   (a failing assert: the
-                                    original assert of a sea-merge-asserts
-                                    program, its whole MLIR location)
-  assert-at: <where>                (assert-failed; see LOCATIONS: where
-                                    the failing condition is computed. A
-                                    computed condition: its defining op,
-                                    or through a chain of sea.and the first
-                                    false conjunct's. A constant or
-                                    block-argument condition (SeaHorn's one
-                                    `assert false`): the last executed op
-                                    before the assert with a file location
-                                    (a branch, or the condition; source
-                                    locations over named ones over .mlir
-                                    positions; print ops never), which
-                                    names the C check that failed. Only
-                                    the program can name the reach site
-                                    of an `assert false`: an exporter
-                                    that leaves the error branch and the
-                                    assert unlocated leaves the last op
-                                    before them, maybe inside an inlined
-                                    callee)
-  assert-op: <where>                (assert-failed; see LOCATIONS: the
-                                    sea.assert's own; the original one
-                                    under sea-merge-asserts)
-  assert-ctx: [i,j]                 (assert-failed in a loop: the iteration
-                                    context of the failing assert, outermost
-                                    loop first, like ctx= of a site read;
-                                    no line outside loops)
-  assert-path: <loc> <- <loc> ...   (assert-failed: up to 5 distinct
-                                    locations of executed branches, most
-                                    recent first; each <loc> is
-                                    <file:line:col>[ inlined-at=..], see
-                                    LOCATIONS. In a program with source
-                                    locations only those: a sea.cond_br
-                                    without one shows its condition's,
-                                    else that of the last op before it
-                                    in its block; else, like an
-                                    unlocated sea.br, it is left out)
-  box-all-false: index=(<k>[, <k>]) [op=<where>]   (assert-failed, a
-                                    sea.box.all of the run was 0: the first
-                                    such op and its first false index, row
-                                    major; docs/design/BoxAll.md)
-  reached: halted|assert-failed at=<where>
-                                    (memory-error: the op that made the
-                                    violation reachable; at: is the
-                                    violation)
-  message: <why, for error and memory-error>
-  deferred: <n> kind=null|out-of-bounds|use-after-free|double-free|bad-free
-            at=<where>              (--defer-memory-errors, a run that went
-                                    past n violations: the first one)
-  steps: <ops executed>             (print ops are not counted)
-  interp.shadow-outside: <n>        (n > 0: accesses of pointer-indexed
-                                    shadow memories with a cell outside its
-                                    object; no error: a shadow access is no
-                                    program access)
-  assume.addr0-is-null: uses=<n>    (n > 0: steps that rested on the
-                                    assumption that address 0 is null: zero
-                                    bytes loaded as a pointer, null's bytes
-                                    loaded as an integer, ptr.to_int of null;
-                                    --addr0-is-null=false: they stop the run)
-  assume.memhavoc-null-noop: uses=<n>   (n > 0: memhavocs of the null
-                                    pointer the run executed as no-ops, an
-                                    open semantics decision;
-                                    --memhavoc-null=error: a memory-safety
-                                    error)
-Values print as unsigned decimal. assume-blocked means the run is
-infeasible (not a bug); assert-failed means the run reached a failing
-sea.assert (a bug if the inputs are feasible).
-
-PRINTS (docs/design/Print.md): sea.print "t" = "x" : i64 shows the value
-named x (loc("x"), or nd.<site>) most recently defined on the run; none
-prints `<dangling: x>`. sea.print "t" %x : i64 (strong) reads its operand.
-sea.print.mem reads memory without affecting the run (an unread cell is
-peeked: `??` when no --input gives it).
-Op syntax (weak: names in strings; strong: SSA operands):
-  sea.print "t"                             a tag line
-  sea.print "t" = "x" : i64 {fmt = "s"}     the value named x (loc("x"),
-                                            or nd.<site>: a nondet's result)
-  sea.print "t" %x : i64                    strong
-  sea.print "t" %s : !sea.struct<i32, i64> {names = ["a", "b"]}
-  sea.print.mem "t" = "nd.<site>"["<ptr>"] : i32 {count = 4, offset = 8}
-                                            memory: nd.<site> of a
-                                            sea.mem.nondet / sea.memhavoc
-                                            (the region) or a named memory
-                                            value; <ptr>: a named pointer or
-                                            address
-  sea.print.mem "t" %m[%p], %n : !sea.mem<!sea.ptr<64>, i8>, i64 -> i8
-                                            strong (%n: the count)
-  sea.print.scope "t" ... sea.print.end "t" nests tags as t.<tag>
-print.mem attributes: count (elements, default 1; count_ref = "<name>":
-the value of a named integer, capped at 65536), offset (bytes past the
-address, signed), fmt. Element types: whole-byte integers
-(little-endian), pointers, addresses. Formats (fmt): auto (default:
-unsigned decimal below 2^32, else hex; an i1 as a bool), u, s, x, b
-(bool), c (char), bits; hexdump (print.mem of i8 only).
-Pointers print as object + offset (&heap.3[8], `end`, `oob`, `freed`,
-null), also after placement (provenance through address ops and memory);
-an address without provenance is a number with a `~obj[off]` hint.
---print=lines|tree|off, --print-limit=N (default 1000), --print-locs
-(at=<file:line:col> [inlined-at=..] [at_name=<name>] of each print op).
-
-LOCATIONS (assert-at, assert-op, assert-path entries; print at=): <where> is
-  <file>:<line>:<col> [inlined-at=<file:line:col>[,<file:line:col>...]]
-  [name=<name>]
-The position comes first: a source location if the op has one, else its
-position in the input .mlir file; `-` if it has none. An op inlined from
-a callee (loc(callsite(<callee> at <caller>)), nested for deeper chains)
-shows its innermost position (in the callee), then ` inlined-at=` the
-call sites, innermost first, outermost (the entry function's) last:
-callsite("f.c":3:5 at callsite("g.c":9:2 at "main.c":20:7)) gives
-`f.c:3:5 inlined-at=g.c:9:2,main.c:20:7`. ` name=<name>` follows when
-the location has a name: loc("claim.x") gives `p.mlir:154:3
-name=claim.x` (the op's line in the input), and
-loc("claim.x"("a.py":61:4)) gives `a.py:61:4 name=claim.x`. The name is
-the last field and runs to the end of the line. In print and print.object
-lines the same is at=<pos> [inlined-at=..] [at_name=<name>]. A fused
-location's metadata (the SeaHorn exporter's link
-fused<"llvm @f %bb #i">[...]) is neither a position nor a name: only
-`at:` (the whole MLIR location) shows it; a fused location without a
-file position gets its .mlir position. jsonl: the position in the field
-(at, op), the call sites in <field>_inlined (at_inlined, op_inlined: an
-array of file:line:col strings, outermost last), the name in
-<field>_name (at_name, op_name), each only when present; assert-path:
-path (positions) and, when an entry was inlined, path_inlined (an array
-parallel to path of call-site arrays, [] for an entry not inlined).
-
-OUTPUT FORMATS (--format=text|jsonl; default text, the lines above):
-jsonl: every stdout line is one JSON object
-  {"kind":"<kind>", <fields>..., "text":"<the text line(s)>"}
-`text` is the text format's rendering, so `jq -r .text` gives the text
-output (timings aside). Integers are JSON numbers when below 2^53, else
-decimal strings; field order is stable. Diagnostics stay on stderr as text
-(no diag records). --agent prints this guide as text whatever --format.
-Objects: one id in every record (stack.1, heap.3, global.g):
-print.object.id, and obj in print / print.mem / memread; join on it.
-Addresses (base, addr) are numbers.
-Kinds and fields:
-  program       name
-  nondet        site, [ctx] (a string, `[3,0]`), callee, width, value, origin
-  memread       site, [ctx], addr | obj + off (abstract memory: no address),
-                width, value, origin, [obj + off] (a placed cell in an
-                object; text obj=&<obj>[<off>])
-  value         (--trace) def (op name | block-arg), loc, type, [value],
-                [ptr] (the pointer token)
-  status        status, [loc] (at:), [at] [at_inlined] [at_name]
-                (assert-at), [op] [op_inlined] [op_name] (assert-op),
-                [assert_ctx] (a string, `[3,0]`: assert-ctx),
-                [path] (array) [path_inlined], [box_all_false]
-                [box_all_op] [box_all_op_inlined] [box_all_op_name],
-                [reached] [reached_at]
-                [reached_at_inlined] [reached_at_name], [message],
-                [deferred] [deferred_kind] [deferred_at]
-                [deferred_at_inlined] [deferred_at_name]; one
-                record for the status / at / assert-* / reached /
-                message / deferred lines (text has several lines)
-  reach         id, status (reached|not-reached), op, [by], [witness],
-                [at] [at_inlined] [at_name] (--reach-targets;
-                reach.summary is a stat record)
-  stat          key, value: `steps`; the fuzz.* lines (key, value and
-                their k=v fields; fuzz.blocked: sites and cond as
-                strings)
-  print         path (scope.tag[.leaf|[i]]), [scope], [at], [at_inlined],
-                [at_name], [depth] (tree),
-                and the value: type (iN|ptr|addr), integers fmt + value
-                (signed for fmt s), pointers obj + off [+ state
-                end|oob|freed], addresses addr [+ obj/off with provenance,
-                else near/near_off for a `~obj[off]` hint], repr (the
-                value's text: `100 : si64`, `&heap.3[0]`); error
-                (dangling|stale|pointer-bytes|not-a-pointer) + ref,
-                unknown (`?`), default (model default) when they apply
-  print.mem     (hexdump header) path, obj + lo + hi (or addr_lo/addr_hi
-                without provenance), bytes (hex, 00 where unknown),
-                unknown / default: [[lo,hi),...] byte ranges, repr
-  print.mem.row path, row (one hexdump row as text)
-  print.scope   (--print=tree) path, tag, depth
-  print.object  id, objkind, size, [label], [at], [at_inlined],
-                [at_name], [base], [freed]
-  print.note    message
-  print.truncated count
-jq one-liners:
-  sea-run p.mlir --format=jsonl | jq -r 'select(.kind=="status").status'
-  ... | jq -c 'select(.kind=="print") | {path, obj, off, value}'
-
-FUZZING (docs/reference/fuzzing.md): --fuzz=N runs N trials in-process,
---fuzz-time=S at most S seconds (both: whichever ends first). A trial runs
-the program on generated nondet values: a corpus entry (or none) mutated
-per site and cell (fresh random, bit flip, +-1, 0/1/-1/min/max of the
-width, dictionary); sites the entry does not set get random or dictionary
-values. The dictionary is the program's integer constants used by
-comparisons and arithmetic, +-1, sized to the site's width
-(--fuzz-dict=false: none). Dictionary share: 1/2 of fresh values, 1/5 of
-mutations; --fuzz-dict-share=P: P of both (the other mutations equally
-likely). Ranges (--fuzz-ranges, default on; =false: the generator without
-them, same trials as before for a seed): each trial picks, from the seeded
-random stream, range draws with probability --fuzz-range-share=P (default
-0.5; 1: every trial, 0: none, no draw for the pick at 0 or 1 or without a
-range) or the generator without ranges. In a range trial, a sea.nondet site of <= 64 bits
-bounded by an assume (ult sN K) -> [0,K-1], (ult (add sN M) K) ->
-[-M, -M+K-1], (ule sN E), E a sum of sites and constants -> [0,E] per
-trial, gets its fresh values and its fresh-random mutation from the range:
-lo, hi, lo+r, hi-r (r < 64) with 1/6 each, uniform 2/6. The other
-mutations may leave the range (the assume then blocks the run). A site has
-one value per (site, context) and trial, as with --input (ranges are per
-site, for every context). An input that reaches a new block, edge or passed sea.assume
-joins the corpus (default --fuzz-keep=blocks; CORPUS). The fuzzer stops at the first failure: an assert
-failure, or with --defer-memory-errors a memory-safety finding (status
-memory-error) (--keep-going: counts them instead). A run that stops with
-status: error is recorded per op and never stops it: a memory-safety
-check (fuzz.memory-check; without --defer-memory-errors, so feasibility is
-unknown) or a limit (fuzz.limit: an interpreter limit, unsupported op, an
-access off a word of a word-layout memory; never a finding; warning
-fuzz.limit once). A broken `align` promise is a warning,
-interp.align-promise, not an error.
-Same --seed and corpus = same run (--fuzz-time: best effort, the trial
-count depends on speed; --fuzz-sync: not reproducible).
-  --corpus=DIR|FILE,...  seed entries, run first, in order (directory:
-                         its files by name)
-  --fuzz-out=DIR         (new or empty) writes failure-<trial>.txt /
-                         memory-check-<trial>.txt / limit-<trial>.txt
-                         (the first trial of each failing / erring op)
-                         and cov-<trial>.txt (new coverage; other keep
-                         reasons: cov-cmp-, cov-frontier-<trial>.txt), as
-                         corpus files, each written whole (temp + rename)
-  --fuzz-progress=S      a fuzz.progress line every S seconds (default 0:
-                         none), flushed: cost and coverage so far; if
-                         blocks/edges/paths/assumes still grow, the run
-                         is making progress
-  --fuzz-coverage-out=F  writes the covered ids at the end: `block: <id>`,
-                         `edge: <from> <to>` (from -1: the entry),
-                         `assume: <id>`, `path: <hash>`, after a `totals:`
-                         line (blocks-total, assumes-total, paths-capped);
-                         ids as in SERVE (block: position in the program
-                         body; assume: the fuzz.assume id), the same in
-                         every process on the same program, so the files
-                         of several runs join (utils/fuzz-par.py); then
-                         `frontier: deepest=<n> sum=<n>`, one
-                         `gate: <id> op=<op> passed=<n> blocked=<n>
-                         [distance=<d>|-] [mcmc-moves=<n>
-                         mcmc-improved=<n>]` per fuzz.assume id, and, unless
-                         --fuzz-cmp=false, one `cmp: <id> pred=<p>
-                         role=assume|branch|value counts=<7 counts>
-                         at=<where>` per comparison (MODEL COVERAGE)
-  --fuzz-cmp             comparison coverage and branch distances (MODEL
-                         COVERAGE; default on: a measure; =false turns it off)
-  --fuzz-keep=R,...      corpus feedback: blocks (default), cmp, frontier,
-                         all (CORPUS)
-  --fuzz-corpus-max=N    at most N corpus entries (default 0: no bound)
-  --fuzz-sync=DIR,...    corpus sync with peers' --fuzz-out dirs (CORPUS)
-  --fuzz-sync-period=S   seconds between two sync reads (default 5, not
-                         tuned)
-  --fuzz-gates           one fuzz.gate line per blocking op
-  --fuzz-strategy=corpus|mcmc  how a trial after the seeds gets its input:
-                         a mutated corpus entry (default) or a chain led
-                         by a cost (MCMC)
-  --fuzz-mcmc-beta=B, --fuzz-mcmc-restart=N, --fuzz-mcmc-share=P  (MCMC)
-  --fuzz-reachable=F     F: `sea-vc --reach=blocks` output on the same
-                         file; block coverage of the reachable blocks
-  --input-file=F         replays one corpus file (also without --fuzz)
-Cost and paths: trials are a poor cost unit (a trial an early assume
-blocks is cheap); steps (ops executed, over all trials) are the cost.
-A path is the sequence of blocks a trial entered, whatever ended it, kept
-as a 64-bit hash (collisions possible: a lower bound); counted, not corpus
-feedback. A program with loops has unboundedly many: at most 2^20 are
-counted (paths-capped).
-Corpus file: one assignment per line, `<site>=<v>`, `<site>@<addr>=<v>`,
-`<site>@<object>+<offset>=<v>` (the --input syntax), or a `nondet:` /
-`memread:` line of a sea-run or sea-vc output (site, addr, value fields);
-`#` comments and blank lines are skipped, other `key: ...` lines (the rest
-of a saved run) are skipped and counted. A saved run is a seed.
-Output of --fuzz: the first failure as a plain run on its input
-(the lines of OUTPUT; what --input-file=<its file> [--defer-memory-errors]
-prints; the fuzzer checks the replay ends the same way), then stat lines:
-  fuzz.progress: <elapsed s> trials=<n> steps=<n> blocks=<n> edges=<n>
-                 paths=<n> assumes=<n> failures=<n> frontier=<n>
-                 [cmp-buckets=<n>] corpus=<n> [cost=<c>|-]
-                                 (--fuzz-progress, during the run, before
-                                 the lines below; failures: failing trials
-                                 so far; frontier, cmp-buckets: MODEL
-                                 COVERAGE, cmp-buckets unless --fuzz-cmp=false;
-                                 cost: the chain's, MCMC)
-  fuzz.failure: <runs> trial=<first> [file=<path>] at=<where> time=<s>
-                                 (per failing sea.assert; time: of the
-                                 first, since the trials started)
-  fuzz.memory-safety: <runs> trial=<first> [file=<path>] op=<op>
-                      [site=<n>] at=<where> time=<s>
-  fuzz.memory-safety-message: <message of the first>
-                                 (--defer-memory-errors: per op with a
-                                 memory-safety finding)
-  fuzz.memory-check: <runs> trial=<first> [file=<path>] op=<op> [site=<n>]
-                     at=<where> time=<s>
-  fuzz.memory-check-message: <message of the first>
-                                 (per op that stopped a run at a
-                                 memory-safety check; site: the op's site,
-                                 if it has one)
-  fuzz.limit: <runs> trial=<first> [file=<path>] op=<op> [site=<n>]
-              at=<where> time=<s>
-  fuzz.limit-message: <message of the first>
-                                 (per op that stopped a run at a limit or
-                                 a layout error)
-  fuzz.trials: <n> seeds=<n> time=<s> execs/s=<n> steps=<n> steps/s=<n>
-                               (steps: ops executed over all trials)
-  fuzz.ranges: <sites> value-sites=<n> assumes=<n> skipped=<n> draws=<n>
-               mode=mix|edge|off share=<p> range-trials=<n> unread=<n>
-                               (value sites with a range; the assumes used;
-                                recognized but unused; values drawn; mode:
-                                both generators, range draws only, none;
-                                the share asked for; the trials that used
-                                range draws; the comparisons of sites that
-                                gave no range, listed by --fuzz-sites as
-                                fuzz.range-unread)
-  fuzz.status: halted=<n> assert-failed=<n> assume-blocked=<n>
-               step-limit=<n> error=<n> [memory-error=<n>]
-  fuzz.deferred: <runs> memory-error=<n> assume-blocked=<n> step-limit=<n>
-                 error=<n>       (--defer-memory-errors: runs that went
-                                 past a violation, by final status)
-  fuzz.blocked-before-assert-false: <runs> assumes=<n> deferred=<n>
-                                 (only if the program has an assume
-                                 directly followed by `assert false`, pure
-                                 ops and sea.br between: runs blocked at
-                                 one; in SeaHorn's export form these
-                                 passed the check; still in assume-blocked;
-                                 deferred: of them, runs past a deferred
-                                 memory-safety violation, not passed checks)
-  fuzz.assumptions: addr0-is-null=<uses> addr0-is-null-runs=<n>
-                    memhavoc-null-noop=<uses> memhavoc-null-noop-runs=<n>
-                                 (any > 0: what the trials rested on, the
-                                 assumption addr0-is-null and the open
-                                 decision memhavoc(null) = no-op; also in
-                                 a failure file's `# assume:` header)
-  fuzz.coverage: blocks=<n> blocks-total=<n> edges=<n> assumes=<n>
-                 assumes-total=<n> paths=<n> [paths-capped=<cap>]
-                                    (edges include the entry; assumes:
-                                     sea.assume ops that held at least once;
-                                     paths: distinct block sequences, see
-                                     Cost and paths)
-  fuzz.corpus: <entries> seeds=<files> skipped-lines=<n> files=<written>
-               dictionary=<n> keep=<reasons> kept-blocks=<n> kept-cmp=<n>
-               kept-frontier=<n> [max=<n>] dropped=<n>   (CORPUS)
-  fuzz.sync: imported=<n> kept=<n> skipped=<n> polls=<n> dirs=<n>
-             missing=<n> period=<s>          (--fuzz-sync; CORPUS)
-  fuzz.mcmc: moves=<n> accepted=<n> uphill=<n> restarts=<n>
-             restarts-rejected=<n> failure-restarts=<n>
-             best-cost=<c> best-trial=<n>|best-cost=-
-             stall=<gate id>:<n>|- beta=<b> restart=<n> share=<p>  (MCMC)
-  fuzz.blocked: <runs> op=sea.assume|sea.unreachable at=<where>
-                [sites=<n,...>|- cond=<expr>]
-                                 (each blocking site, most runs first;
-                                 sea.assume: its condition, see COND)
-  fuzz.frontier: deepest=<n> trial=<n> end=<status> [gate=<id>]
-                 mean=<x> assumes=<n> passed=<n> closed=<n> unreached=<n>
-  fuzz.gate-closed: <id> blocked=<n> [distance=<d>|-] [check=1]
-                    at=<where> [sites=<n,...>|- cond=<expr>]
-  fuzz.gate: <id> op=<op> passed=<n> blocked=<n> [distance=<d>|-
-             measured=<n>] [mcmc-moves=<n> mcmc-improved=<n>] [check=1]
-             at=<where>  (--fuzz-gates; mcmc-*: MCMC)
-  fuzz.cmp: <n> reached=<n> buckets=<hit>/<n*7> outcomes=<hit>/<n*2>
-            assume=<hit>/<total> branch=<hit>/<total> value=<hit>/<total>
-                                                (--fuzz-cmp)
-  fuzz.reachable: covered=<n> reachable=<n> unreachable=<n> unknown=<n>
-                  unknown-covered=<n> unlisted=<n>  (--fuzz-reachable)
-  fuzz.uncovered: <block id> at=<where>         (--fuzz-reachable)
-                                 (see MODEL COVERAGE)
-<where> is a location as in LOCATIONS. Logs: --log=fuzz.run (start, end),
---log=fuzz.run:2 (each trial that reached new coverage).
-
-CORPUS (docs/reference/fuzzing.md, "Corpus feedback", "Corpus sync"):
-  --fuzz-keep: why a trial joins the corpus. blocks: a new block, edge or
-    passed assume (default; the corpus and random stream of earlier
-    versions); cmp: a new comparison bucket (needs --fuzz-cmp, default
-    on); frontier: more distinct assumes passed than any kept
-    trial (one dropped by --fuzz-corpus-max included); all. Untuned options. fuzz.corpus kept-<reason>: the kept
-    trials by their first reason (blocks, cmp, frontier order), so
-    kept-cmp is what cmp added beyond blocks. Without a bound the corpus
-    is at most blocks + edges + assumes + buckets + assumes entries;
-    --fuzz-corpus-max=N: a kept trial is not added to a full corpus
-    (dropped=; its file is still written).
-  --fuzz-sync=DIR,...: every --fuzz-sync-period seconds, the cov-*.txt
-    files of DIRs (peers' --fuzz-out; the run's own is skipped) not read
-    yet run as trials (counted in fuzz.trials) and join the corpus by the
-    keep rule; not written to this run's --fuzz-out (no echo). Failure
-    files are not imported. skipped: unreadable, not a corpus file, or a
-    value that does not fit (another program); missing: dirs absent at the
-    last poll. Not reproducible. utils/fuzz-par.py --sync wires N
-    processes.
-
-MCMC (--fuzz-strategy=mcmc; docs/reference/fuzzing.md, "MCMC strategy"):
-  a Metropolis-style chain over inputs. One current input; a move mutates
-  one of its values (a mutation of TRIALS) and runs it as a trial (coverage,
-  corpus, failures as any trial). cost = 65 * (deepest - frontier) +
-  bitlen(distance): frontier = distinct assumes the trial passed, deepest
-  = the most of any trial so far, distance = the branch distance of the
-  blocking assume (0: not blocked; 64 for the term: no distance). One
-  more assume passed always lowers the cost. A move that raises it by d
-  is accepted with probability exp(-B * d), B = --fuzz-mcmc-beta (default
-  1); not raising: accepted. --fuzz-mcmc-restart=N (default 1000, 0:
-  never): after N moves without a new best of the chain, restart from a
-  corpus entry or the empty one (unmutated). A failing trial ends the
-  chain (--keep-going: restart). A trial with an error or at the step
-  limit: rejected. --fuzz-mcmc-share=P: each trial a chain move with
-  probability P, else a corpus-strategy trial (default 1; 0: the corpus
-  strategy's trials). B, 65 and N are not tuned. Needs --fuzz-cmp (default
-  on). Read fuzz.mcmc: accepted/moves = acceptance; uphill = accepted
-  moves that raised the cost (high: B too small, a random walk; ~0 with
-  few accepted: stuck, only restarts move it); best-cost against the
-  deepest frontier at the end (0: a chain state at the deepest frontier
-  with nothing left to cross; a failure at a shallower frontier is not the
-  best state); restarts-rejected: restarts whose trial erred or hit the
-  step limit; stall=<gate>:<n>: the gate with most moves that did not lower
-  the cost (per gate: mcmc-moves, mcmc-improved on fuzz.gate and the
-  coverage file's gate: lines). A stall at an assume of x != y (distance
-  1 on every blocked trial) or of a non-comparison: the cost is flat
-  there; use a corpus entry, the dictionary or the corpus strategy.
-
-MODEL COVERAGE (--fuzz; docs/reference/fuzzing.md, "Model coverage"):
-measures of the program as a model, not corpus feedback unless
---fuzz-keep asks (the inputs, the corpus and the random stream are the
-same with or without them). Gate ids
-are the fuzz.assume ids of --fuzz-sites.
-  frontier: the distinct sea.assume ops one trial passed (the approach
-    level); deepest: the most of any trial, the first such trial, how it
-    ended and where it was blocked; mean over the trials; of the assumes:
-    passed by some trial, closed (blocked trials, never passed: the first
-    lead), unreached (no trial got to it).
-  fuzz.gate-closed: one per closed assume, with its condition. check=1:
-    the assume is directly followed by `assert false` (SeaHorn's export
-    form: the assume of a check's failure; closed = no trial failed the
-    check, the expected state of a proof, not a lead).
-  --fuzz-cmp (default on; =false turns it off): per sea.icmp / sea.addr.cmp evaluated, buckets of d = lhs -
-    rhs, exact, signed for a signed predicate (eq, ne and the unsigned ones:
-    unsigned): -L (< -16), -S (-16..-2), -1, 0, +1, +S, +L. role: the
-    condition of an assume (directly or through xor with true), of a
-    cond_br, or neither. outcomes: true / false seen. sea.ptr.cmp is not
-    counted. distance: the least branch distance of a trial a closed or
-    blocking assume of a comparison blocked: how far one operand had to
-    move (eq: |lhs - rhs| the short way mod 2^w; ne: 1; ult: lhs - rhs +
-    1; ule: lhs - rhs; ugt: rhs - lhs + 1; uge: rhs - lhs; signed alike;
-    clamped at 2^64 - 1); `-`: none measured (not a comparison; and/or of
-    comparisons included). ne has no gradient: a trial an assume of
-    x != y blocks has x = y, so |x - y| = 0 on every one.
-  --fuzz-reachable=F: F is `sea-vc --reach=blocks` text output on the same
-    file (ids of --reach-targets=blocks); every id must be a block of the
-    program (another program or lowering: error). covered of reachable;
-    unknown-covered: covered blocks sea-vc did not decide; unlisted:
-    blocks F does not list; a covered block F calls unreachable is the
-    error fuzz.reach-inconsistent (exit 1). Not with
-    --defer-memory-errors.
-
-FUZZ SITES (--fuzz-sites: list and exit, no run; not with --fuzz, --input,
---input-file, --trace, --seed, --max-steps, --defer-memory-errors):
-  fuzz.site: <site> callee=<f>|<memory name>|- width=<w>
-             input=value|memory op=<op> at=<where>
-  fuzz.assume: <id> op=sea.assume|sea.unreachable at=<where>
-               [sites=<n,...>|- cond=<expr>]
-                                          (each op that can block a run;
-                                          sea.assume: its condition, see
-                                          COND)
-  fuzz.range: <site> width=<w> lo=<n> span=<n>|- bounds=<sum,...>|-
-              assumes=<id,...>   (each value site with a range: lo + [0,
-                                 span] mod 2^w, span also <= each bound
-                                 sum `s<N>+...+<const>` per trial)
-  fuzz.range-unread: <assume id> site=<n> reason=<why>
-                                 (a conjunct of an assume that compares a
-                                 site, or a cast of one, by <, <=, >, >=
-                                 and gives no range; why:
-                                 signed-without-lower, lower-bound,
-                                 bound-form, cast, empty, offset-conflict,
-                                 cycle; docs/reference/fuzzing.md Ranges)
-  fuzz.sites: <n> value=<n> memory=<n> assumes=<n> unreachables=<n>
-                                          (last; 0: no input sites;
-                                          assumes: sea.assume ops, as
-                                          assumes-total of fuzz.coverage)
-value: sea.nondet, sea.struct.nondet (one value per run, <site>=<v>);
-memory: sea.mem.nondet, sea.memhavoc (callee -), width = the cell width,
-one value per cell read (<site>@<addr>=<v>). Program order.
-sea.ptr.nondet takes no input: not listed. fuzz.assume: every sea.assume
-and sea.unreachable, program order; <id> is the position in that order
-(the id of --fuzz-serve's blocked and new assumes).
-
-COND (fuzz.blocked and fuzz.assume of a sea.assume): the assume's
-condition written over the input sites, computed from the program text
-when the report prints (no cost per trial). A backward walk, not
-symbolic execution.
-  s<N>                 the value of input site N
-  <number>             a constant, unsigned decimal (a placed object's
-                       base address too)
-  (<pred> a b)         sea.icmp / addr.cmp / ptr.cmp: eq ne ult ule ugt
-                       uge slt sle sgt sge, at the operands' width
-  (<op> a ...)         an op whose value the rendering fully shows, IR
-                       name without `sea.`: arithmetic, bitwise, min/max, abs,
-                       overflow tests, concat, select, struct.create,
-                       addr.* and ptr.add / ptr.diff / ptr.null; nsw/nuw
-                       as .nsw/.nuw (add.nsw); width changes carry the
-                       result width: (zext:64 a), (trunc:8 a),
-                       (extract:8 a <low>); (struct.extract s <index>),
-                       (struct.insert s v <index>), (global @<name>),
-                       (func_addr @<name>), (ptr.index <base> <indices>
-                       strides=<s,...> offset=<n> [inbounds nusw nuw])
-  (load:<w> s<N>@<a>)  a w-bit load from sea.mem.nondet site N whose
-                       only users are loads (the initial cells a.., low
-                       byte first)
-  ?                    the walk stopped: any other op (memory reads,
-                       ops with effects, ptr.base, ptr.to_int, ...), a
-                       block argument with several incoming values (one
-                       incoming value is followed), an op more than 6
-                       levels down, a node past 40
-sites: the sites cond names, ascending (- for none). cond is the last
-field and runs to the end of the line (it holds spaces); jsonl: string
-fields sites and cond. cond=0: an assume of false, nothing passes it. The
-path to the assume is not part of cond.
-
-REACH (--reach-targets[=checks|blocks]; docs/reference/fuzzing.md, "Reach
-coverage"): which reach targets the run, or the --fuzz trials (corpus files
-first), reached. Targets and ids are sea-vc --reach's (a program's
-sea.assume / sea.assert / sea.unreachable and reach-site markers, the
-sea.print of a check of true kept by sea-vc --reach-keep-sites or an
-assert's failure, or blocks); run on the lowered
-program to get sea-vc --lower --reach's. A target is reached when a run is
-about to execute its op (a block: its first op), every earlier assume
-having held; the rest of the run does not matter. Not with --fuzz-serve,
---fuzz-sites, --defer-memory-errors. Use --keep-going with --fuzz (the
-fuzzer stops at the first failure otherwise). After the other lines:
-  reach: <id> reached|not-reached op=<op> [by=seed:<file>|trial:<n>|run]
-         [witness=<file>] at=<where>     (one per target, program order;
-                                         by: the first run that reached it;
-                                         trial: 1-based, seed runs counted;
-                                         run: a plain run)
-  reach.summary: targets=<n> reached=<n> not-reached=<n>
-                 [by-seed=<n> by-trial=<n> witnesses=<n>]   (--fuzz)
-  assume.addr0-is-null: uses=<n>, assume.memhavoc-null-noop: uses=<n>
-                                         (n > 0: the deciding runs', each
-                                         run once)
---reach-witness=<dir> (with --fuzz): the first trial's inputs per target,
-<dir>/reach-<k>.txt (k: the target's position; a corpus file that reached a
-target is its witness, none written). not-reached is no claim: sea-vc
---reach decides it.
-
-SERVE (--fuzz-serve; docs/reference/fuzzing.md; utils/fuzz-driver.py is a
-Python driver): parses once, then reads one JSON request per stdin line
-and writes one JSON response per stdout line, flushed; EOF ends it, with a
-summary line. The run is a trial of --fuzz on the given values (one value
-per site or cell per run); coverage is kept across requests. Takes
---program, --missing (the requests' default), --seed (the stream of random
-values of requests without a seed), --max-steps, --defer-memory-errors;
-not --fuzz, --fuzz-time, --fuzz-out, --fuzz-dict, --fuzz-sites,
---keep-going, --input, --input-file, --corpus, --trace, --format; the
-program is a file (stdin holds the requests).
-Request: {"inputs": {"<site>": <v>, "<site>@<addr>": <v>, ...},
-          "missing": "zero"|"random"|"error", "seed": <n>,
-          "trace_sites": true, "id": <any>}   (all optional)
-  <v>: an integer, or a string (decimal, negative, 0x-hex); it must fit
-  the site's width. A key may name its site by callee as in --input
-  (`"pick"`, `"m@16"`); one site given twice (by name and number) is an
-  error. A cell the run never reads is ignored (as --input);
-  object names (stack.1) come from earlier responses' input / reads.
-  missing: what sites the request does not set get
-  (error: the run stops, status error, as plain sea-run).
-Response (kind "response"): request (1-based line count), [id], then the
-fields of a jsonl status record (status, loc = the at: line, at / op /
-assert_ctx / path = assert-at / assert-op / assert-ctx / assert-path,
-reached*, message, deferred*;
-text = the status lines of a plain run), and:
-  addr0_is_null, memhavoc_null_noop   the run's uses of the assumption
-                        addr0-is-null and of the open decision
-                        memhavoc(null) = no-op (0: none)
-  blocked, blocked_at   assume-blocked: the id and <where> of the
-                        blocking op; join on the id (the number of
-                        --fuzz-sites' fuzz.assume line), not on the
-                        location (inlined code repeats one)
-  new                   {"blocks": [id], "edges": [[from, to]],
-                        "assumes": [id]}: what no earlier request reached;
-                        assumes: sea.assume ids (as assumes_total);
-                        block id = position in the program body (entry 0),
-                        from -1 = the entry of the run
-  coverage              {"blocks", "blocks_total", "edges", "assumes",
-                        "assumes_total"}: all requests so far
-  input                 ["<site>=<v>", "<site>@<addr>=<v>", ...]: every
-                        value the run read; these lines as a file replay
-                        with --input-file
-  reads                 (trace_sites) [{"site", ["addr",] "width", "value",
-                        "origin": input|zero|random}] in read order
-  steps
-A bad request (not JSON, unknown field, a site the program does not have,
-a value that does not fit, <site>@<addr> for a value site or the reverse)
-gets {"kind":"error","request":n,["id",]"error":"<why>"} and runs nothing;
-the server goes on. At EOF: {"kind":"summary","requests","errors",
-"coverage"}. Exit 0.
-
-DIAGNOSTICS (stderr): "Warning: ... [kind]" (yellow), once per kind, with a
-summary of repeats at exit (--log=warn.<kind>:2 prints each); "Error: ...
-[kind]" (red) when the run stops with status: error. Logs: --log, SEA_LOG
-(docs/reference/logging.md). interp.ptr-index-promise: a warning at an
-executed access whose address carries the poison of a sea.ptr.index whose
-no-wrap promise broke (LLVM poison: through every value op and through
-memory; other uses are silent); more than 65535 distinct sets of such
-promises in one run is status: error (a limit).
-
-STATUS CODES: 0 the run ended (any status but error or memory-error); 4
-memory-error (--defer-memory-errors: a memory-safety violation on a run
-that reached the end or a failing assert; like sea-vc's 4 (A-INB), plus
-double free and bad free); 1 error (bad
-input, missing nondet value, unsupported op). --fuzz: 0 when the trials ran
-(assert failures are in the output), 4 when there is a memory-safety
-finding (fuzz.memory-safety), 1 on a bad option or corpus, an unwritable
---fuzz-out or --fuzz-coverage-out, a bad --fuzz-reachable file, a failure
-that does not replay (fuzz.replay-mismatch), or a covered block that
---fuzz-reachable calls unreachable (fuzz.reach-inconsistent).
-)";
+// --help: the pointer to --agent first (the overview) and last
+static const std::string helpOverview =
+    "Run a sea program on concrete inputs, or fuzz it\n\n" +
+    sea::agentPointer("sea-run") +
+    "\nOption details: docs/agents/sea-run/<category>.md (the category "
+    "headings below; --help-hidden: every option).\n";
+static const std::string helpEpilogue =
+    "\n" + sea::agentPointer("sea-run") + "\n";
+static cl::extrahelp helpMore(helpEpilogue.c_str());
 
 static int fail(const Twine &msg) {
   errs() << "sea-run: " << msg << "\n";
@@ -2137,10 +1406,31 @@ int main(int argc, char **argv) {
     ~Summary() { sea::diag::printSummary(); }
   } summary;
   sea::setVersionPrinter("sea-run");
-  cl::ParseCommandLineOptions(argc, argv, "Run a sea program\n");
-  if (agent) {
-    sea::printAgentGuide(outs(), agentGuide, argv[0]);
-    return 0;
+  // the library's options: --log / --log-file under output, one line
+  // each (the full text: docs/agents/sea-run/output.md); LLVM's --color
+  // hidden (no behaviour changes)
+  for (auto &[name, opt] : cl::getRegisteredOptions()) {
+    if (name == "log" || name == "log-file")
+      opt->addCategory(catOutput);
+    if (name == "log")
+      opt->setDescription("Select logs: <tag|prefix.*|*>[:level],... "
+                          "(--log=help lists the tags); default none");
+    else if (name == "log-file")
+      opt->setDescription("Append log events to this file instead of "
+                          "stderr (also SEA_LOG_FILE); default stderr");
+    else if (name == "color")
+      opt->setHiddenFlag(cl::Hidden);
+  }
+  // a usage error points to the guide as well
+  if (!cl::ParseCommandLineOptions(argc, argv, helpOverview, &errs())) {
+    errs() << "sea-run: " << sea::agentPointer("sea-run")
+           << " Options: sea-run --help.\n";
+    return 1;
+  }
+  if (agent.getNumOccurrences()) {
+    sea::AgentGuide guide{"sea-run", searun::kAgentRouter,
+                          searun::kAgentTopics};
+    return sea::runAgentGuide(outs(), errs(), guide, agent, argv[0]);
   }
   if (fuzzTime < 0)
     return fail("--fuzz-time must not be negative");

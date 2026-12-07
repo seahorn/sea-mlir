@@ -61,6 +61,12 @@ are still open):
 - `seam-wide.cfg`: `@seam.cfg` plus `--seam-wide`;
 - `canonical.cfg`: the canonical linear forms of the query and a z3 tactic
   (below). It does not lower: `--config=seam --config=canonical`.
+- `nla.cfg`: for nonlinear bit-vector arithmetic (mul / div / rem of two
+  non-constant terms), z3's int-blasting bit-vector solver under the SAT
+  core's SMT mode: `--z3-param=sat.smt=true`, `--z3-param=smt.bv.solver=2`,
+  `--z3-tactic=sat`. It does not lower: `--config=seam-wide --config=nla`.
+  After `canonical` its tactic replaces canonical's (the later
+  `--z3-tactic` counts).
 
 ### Measured configuration: `canonical`
 

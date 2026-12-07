@@ -468,7 +468,8 @@ fee charging, eviction callbacks, limiter addition, hash insertion and
 fee release.
 
 The C++ library also emits pointer/integer casts. Concrete execution
-therefore uses the placement pipeline documented in `sea-run --agent`.
+therefore uses the placement pipeline of
+[Programs that do not run](../reference/fuzzing.md#programs-that-do-not-run).
 An unsupported cast on an unplaced program is an interpreter limit, not
 a successful witness. The useful change in this study was a narrower
 iterator contract that preserved the traversal the accounting checks needed.

@@ -3,7 +3,7 @@
 `sea-vc` prints one `key: value` line per fact on stdout. Most lines are
 statistics. A few carry the verdict and the conditions it holds under.
 This page goes through a real run and names the lines to read first. The
-complete list is in `sea-vc --agent` and in
+complete list is in the [sea-vc reference](../agents/sea-vc/index.md) and in
 [Output formats](../reference/output-formats.md).
 
 ## A proof
@@ -37,7 +37,7 @@ claim your harness is intended to establish.
    the solver finds one, `unknown` when it cannot decide, or `none` (with
    `--vcgen-only`, which builds the query without solving it). Read it
    together with the exit status
-   ([exit codes](../reference/output-formats.md#exit-codes)). For `sat`,
+   ([exit codes](../agents/sea-vc/status.md)). For `sat`,
    require a failing replay with no validation mismatches before treating
    it as a counterexample ([Counterexamples](counterexamples.md)).
 2. **The assumptions.** `assume.a-sep`, `assume.a-null` and

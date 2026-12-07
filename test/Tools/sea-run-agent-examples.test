@@ -1,0 +1,84 @@
+# The commands the sea-run --agent router and topics show run as documented,
+# on small inputs (Inputs/agent-examples: run.mlir fails for x + y = 4,
+# sat.mlir for x = 3, oob.mlir stores out of an object for i >= 4). Each
+# RUN is a command of the guide with p.mlir replaced (and, for --fuzz with
+# --keep-going, fewer trials); the checks pin the exit status (0 unless
+# `not`) and the line the topic says to read.
+REQUIRES: z3
+
+RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/agent-examples/*.mlir %t/
+RUN: cd %t
+
+# router (DECIDE) and run
+RUN: sea-run run.mlir --input=0=5,1=-1 | FileCheck %s --check-prefix=FAILED
+FAILED: {{^}}status: assert-failed
+RUN: sea-run run.mlir --fuzz-sites | FileCheck %s --check-prefix=SITES
+SITES: {{^}}fuzz.site: 0 callee=nondet_i32 width=32 input=value
+SITES: {{^}}fuzz.sites: 2
+RUN: sea-run run.mlir --input=0=5 --missing=zero --trace | FileCheck %s --check-prefix=TRACE
+TRACE-DAG: {{^}}value:
+TRACE-DAG: {{^}}nondet: site=1 {{.*}} origin=zero
+TRACE: {{^}}status: halted
+RUN: not sea-run run.mlir --input=0=5 2>&1 | FileCheck %s --check-prefix=MISSING
+MISSING: {{^}}status: error
+
+# fuzz
+RUN: sea-run sat.mlir --fuzz=100000 --seed=1 --fuzz-out=o0 | FileCheck %s --check-prefix=FUZZ
+RUN: sea-run sat.mlir --fuzz=100000 --fuzz-time=60 --seed=1 --fuzz-out=o1 --fuzz-progress=5 | FileCheck %s --check-prefix=FUZZ
+FUZZ: {{^}}status: assert-failed
+FUZZ: {{^}}fuzz.failure: 1 trial={{[0-9]+}} file=o{{[01]}}/failure-{{[0-9]+}}.txt at=sat.mlir:6:3
+RUN: cp o1/failure-*.txt fail.txt
+RUN: sea-run sat.mlir --input-file=fail.txt | FileCheck %s --check-prefix=FAILED
+RUN: sea-run sat.mlir --fuzz=1000 --keep-going --seed=1 | FileCheck %s --check-prefix=KEEP
+KEEP: {{^}}fuzz.failure: {{[0-9]+}} trial=
+KEEP: {{^}}fuzz.trials: 1000
+RUN: %python %sea_src_root/utils/fuzz-par.py -n 4 --out d --sea-run %sea_bin/sea-run -- sat.mlir --fuzz-time=600 | FileCheck %s --check-prefix=PAR
+PAR: {{^}}fuzz-par.first-failure:
+
+# steer
+RUN: sea-run sat.mlir --fuzz=200000 --fuzz-time=60 --seed=1 --fuzz-progress=5 --fuzz-out=s1 --fuzz-gates | FileCheck %s --check-prefix=STEER
+STEER: {{^}}fuzz.frontier:
+RUN: sea-vc sat.mlir --reach=blocks > r.txt
+RUN: sea-run sat.mlir --fuzz=1000 --keep-going --fuzz-reachable=r.txt | FileCheck %s --check-prefix=REACHABLE
+REACHABLE: {{^}}fuzz.reachable: covered=1 reachable=1
+
+# replay: a sea-vc counterexample, run again
+RUN: sea-vc sat.mlir --lower > out.txt
+RUN: sea-run sat.mlir --input-file=out.txt | FileCheck %s --check-prefix=FAILED
+RUN: sea-vc sat.mlir --lower --print-lowered=low.mlir > /dev/null
+RUN: sea-run low.mlir --input-file=out.txt | FileCheck %s --check-prefix=FAILED
+
+# memory
+RUN: not sea-run oob.mlir --input=0=9 | FileCheck %s --check-prefix=OOB
+OOB: {{^}}status: error
+OOB: {{^}}message: memory access out of bounds
+RUN: not sea-run oob.mlir --input=0=9 --defer-memory-errors | FileCheck %s --check-prefix=DEFER
+DEFER: {{^}}status: memory-error
+DEFER: {{^}}reached: halted
+DEFER: {{^}}deferred: 1 kind=out-of-bounds
+RUN: not sea-run oob.mlir --fuzz=100000 --defer-memory-errors --fuzz-out=m1 | FileCheck %s --check-prefix=MSAFE
+MSAFE: {{^}}fuzz.memory-safety: 1 trial=
+
+# reach
+RUN: sea-run sat.mlir --fuzz=1000 --keep-going --reach-targets --reach-witness=w | FileCheck %s --check-prefix=REACH
+REACH: {{^}}reach: sat.mlir:6:3 reached op=sea.assert by=trial:{{[0-9]+}} witness=w/reach-0.txt
+REACH: {{^}}reach.summary: targets=1 reached=1
+RUN: sea-vc sat.mlir --reach --reach-corpus=w | FileCheck %s --check-prefix=VREACH
+VREACH: {{^}}reach: sat.mlir:6:3 reachable {{.*}}by=seed:w/reach-0.txt
+RUN: sea-run sat.mlir --input-file=w/reach-0.txt | FileCheck %s --check-prefix=FAILED
+RUN: sea-run sat.mlir --input=0=5 --reach-targets | FileCheck %s --check-prefix=ONE
+ONE: {{^}}reach: sat.mlir:6:3 reached op=sea.assert by=run
+
+# output
+RUN: sea-run sat.mlir --input=0=5 --print=tree --print-locs | FileCheck %s --check-prefix=HALTED
+HALTED: {{^}}status: halted
+
+# serve
+RUN: echo '{"inputs": {"0": 5}, "missing": "zero"}' | sea-run sat.mlir --fuzz-serve | FileCheck %s --check-prefix=SERVE
+SERVE: {"kind":"response","request":1,"status":"halted"
+SERVE: {"kind":"summary"
+RUN: %python %sea_src_root/utils/fuzz-driver.py sat.mlir --strategy='{"sites": {"0": {"range": [0, 9]}}}' --sea-run %sea_bin/sea-run | FileCheck %s --check-prefix=DRIVER
+DRIVER: assert-failed
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

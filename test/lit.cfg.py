@@ -195,6 +195,9 @@ build_feature(
     and bool(shutil.which("git")),
 )
 
+# jq is on PATH (tests of the jq one-liners the --agent guides show).
+build_feature("jq", bool(shutil.which("jq")))
+
 # A test that this build cannot run (a solver it was built without, or the
 # build without one: `UNSUPPORTED: yices`) is not collected at all, so a good
 # run reports passes only. Only the features of build_feature() count here;

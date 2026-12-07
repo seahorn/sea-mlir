@@ -4,8 +4,8 @@
 
 # In a build directory: the source tree named by CMakeCache.txt.
 RUN: rm -rf %t && mkdir -p %t/guides
-RUN: sea-vc --agent > %t/guides/sea-vc.txt
-RUN: sea-run --agent > %t/guides/sea-run.txt
+RUN: sea-vc --agent=all > %t/guides/sea-vc.txt
+RUN: sea-run --agent=all > %t/guides/sea-run.txt
 RUN: sea-opt --agent > %t/guides/sea-opt.txt
 RUN: sea-reduce --agent > %t/guides/sea-reduce.txt
 RUN: sea-seam-export --agent > %t/guides/sea-seam-export.txt
@@ -45,8 +45,11 @@ RUN: env SEA_OPT=%t/fake/dev %python %sea_src_root/utils/reduce-test.py --agent 
 PYREL: {{^}}DOCS-WEB: {{.*}} https://github.com/seahorn/sea-mlir/tree/v0.5.0/docs){{$}}
 PYDEV: {{^}}DOCS-WEB: {{.*}} https://github.com/seahorn/sea-mlir/tree/main/docs){{$}}
 
-# The cited paths exist.
-RUN: %python %S/Inputs/agent-docs-check.py %sea_src_root %t/guides/*.txt | FileCheck %s --check-prefix=CITED
+# The cited paths exist (sea-vc, sea-run: every topic, and the docs pages
+# their --help categories name).
+RUN: sea-vc --help-hidden > %t/sea-vc-help.txt
+RUN: sea-run --help-hidden > %t/sea-run-help.txt
+RUN: %python %S/Inputs/agent-docs-check.py %sea_src_root %t/guides/*.txt %t/sea-vc-help.txt %t/sea-run-help.txt | FileCheck %s --check-prefix=CITED
 CITED-NOT: agent-docs.missing
 CITED: agent-docs.checked: {{[1-9][0-9]*}} paths
 

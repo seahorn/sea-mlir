@@ -1,0 +1,103 @@
+# sea-run: Inputs and the run
+
+The details behind the `sea-run --help` category `run` and the workflow topics of `sea-run --agent` that point here (`run`, `replay`). Sections: the reference text of the area, its commands, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-run reference](index.md) lists the pages.
+
+## Reference
+
+<a id="inputs"></a>INPUTS:
+
+```text
+INPUTS: a module with sea.program ops (seaimp ops: error run.seaimp; run
+sea-opt --sea-lower-seaimp first). Loops run with the context of each
+site: the iteration indices of its enclosing loops (WTO components),
+outermost first, as sea-unroll names its copies (`[7] ctx [3, 0]`); a
+site has one value per (site, context). An irreducible CFG (which
+sea-unroll refuses) runs without contexts: one value per site, no ctx=.
+docs/design/Unroll.md. A sea.loop (docs/design/PureLoops.md) runs its
+body per iteration: a site in iteration n of a loop in context c reads
+(site, c+[n]); a memory input must be the current version of its chain
+(else error interp.loop-input-version); a loop that never exits stops at
+--max-steps (step-limit, a cut-off, not a verdict).
+--input values are decimal, negative decimal, or 0x-hex, and must fit
+the nondet's width (a negative v means
+2^w + v). The key is the site number in `sea.nondet "<callee>" [<site>]`,
+or a callee that names exactly one value site (a cell key: a
+sea.mem.nondet name of one memory site), in --input and in --input-file
+lines (`pick=3`, `m@5=1`); a key of decimal digits is always a site
+number; an unknown or ambiguous name is an error listing the sites or
+names. --input-file's `nondet:` lines (a saved run) match by site=; one
+whose callee= is not that site's callee is warned
+interp.input-callee-mismatch (a run of another program; the value is still
+used). --input-match=callee matches them by callee= instead (one value
+site per callee; memread: lines are an error then; two sites of the run
+onto one site here are an error);
+<site>@[<i>,<j>,...] gives a site in one context only (wins over
+<site>, which holds in every context; `[]` is the empty context, and
+`<site>@[]` holds there only; an entry `*` is the summary context of a
+summarized sea.loop, `<site>@[*]`, docs/design/PureLoops.md D6); a site
+given twice in --input, in
+--input-file or between them is an error;
+for a memory cell, <site>@<addr> with the site of `sea.mem.nondet` or
+`sea.memhavoc` (the cell's initial or havocked value), or
+<site>@<object>+<offset> for abstract memories (objects are named as in the
+segment map: stack.<site>, heap.<site>, global.<name>; in a context
+stack.<site>.<i>.<j>), and <site>@[<ctx>]@<addr> for a cell of a memory
+made in one context. Cells are asked
+lazily, only when read; --missing applies to them too.
+
+```
+
+A corpus file (`--input-file`, `--corpus`, the files `--fuzz-out` and `--reach-witness` write) holds one input, one assignment per line in the `--input` syntax, or the `nondet:` / `memread:` lines of a saved `sea-run` or `sea-vc` text output: [Corpus files](../../reference/fuzzing.md#corpus-files).
+
+<a id="replay-sources"></a>Replaying the inputs of another tool's run. `sea-run p.mlir --input-file=<file>` reads:
+
+- the text output of `sea-vc` on `sat` (its `nondet:` and `memread:` lines; `ctx=` kept);
+- the `failure-<trial>.txt` and `cov-<trial>.txt` files of `--fuzz-out`;
+- the `reach-<k>.txt` witnesses of `sea-run --reach-witness` and `sea-vc --reach-witness` (their header says on which program, the input or the lowered one);
+- a saved `sea-run` text run.
+
+Two limits of this reading, as of this version:
+
+- A `sea-vc` counterexample of an abstract program (one that `--lower` placed) names each memory cell by the address placement gave it (`memread: site=0 addr=134512640 ... obj=&heap.1[0]`). `sea-run` on the abstract input program keys cells by object and offset (`0@heap.1+0`) and does not map the address: the run stops with `no input for cell heap.1+0 of memory site 0` (status `error`). Run the program sea-vc encoded instead (`sea-vc p.mlir --lower --print-lowered=low.mlir`, then `sea-run low.mlir --input-file=out.txt`), or let `sea-vc --replay-original` run the input program on the model.
+- `--input-file` reads text: a `--format=jsonl` run's lines give no inputs (they are skipped like the other lines of a saved run, or stop the read with a misleading `bad corpus line` error); with `--missing=zero|random` such a run goes on without its inputs. Convert with `jq -r .text run.jsonl > run.txt`.
+
+## Commands
+
+```text
+  sea-run p.mlir --input=0=5,1=-1           # nondet site 0 := 5, site 1 := -1
+  sea-run p.mlir --input=2@16=7             # cell 16 of the memory at site 2 := 7
+  sea-run p.mlir --missing=zero             # unlisted sites read 0
+  sea-run p.mlir --missing=random --seed=7  # unlisted sites random, reproducible
+  sea-run p.mlir --trace                    # also print every computed value
+  sea-run m.mlir --program=main             # pick one of several programs
+  sea-run p.mlir --input-file=f.txt         # inputs from a corpus file
+  sea-run p.mlir --input=pick=1             # by callee (one site of that name)
+  sea-run p.mlir --input-file=run.txt --input-match=callee  # another program's run
+```
+
+## Output lines
+
+`program:`, `nondet:`, `memread:`, `value:` (with `--trace`), `status:` and the lines after it, `steps:`: [Output and prints](output.md#output) lists them; the status values are `halted`, `assert-failed`, `assume-blocked`, `step-limit`, `memory-error` and `error`.
+
+## jsonl records
+
+`program`, `nondet`, `memread`, `value`, `status`, `stat`: [Output formats](../../reference/output-formats.md#jsonl).
+
+## Options
+
+The full descriptions; `sea-run --help` shows one line each.
+
+- `--program=<name>`: Program to run (default: the only one); several programs and no `--program` is an error.
+- `--input=<site[@addr]=value>`: Value of a nondet site (\<site\>=\<value\>) or of a memory cell (\<site\>@\<addr\>=\<value\>); the site may be a callee (memory: a sea.mem.nondet name) that names one site. A comma-separated list; a comma inside a context (`7@[3,0]=v`) is not a separator. Keys and values: [Reference](#inputs).
+- `--input-file=<file>`: Read inputs from a corpus file (one --input assignment, or nondet: / memread: line, per line); a directory is an error (give one corpus file).
+- `--input-match=<value>`: How --input-file's nondet: lines name their site; only with `--input-file`
+    - `=site`: by site= (default; a callee= that differs from the site's is warned)
+    - `=callee`: by callee=, which must name one value site (a saved run of another program; memread: lines are an error)
+- `--missing=<value>`: What a nondet site without --input gets (cells too)
+    - `=error`: stop with an error (default)
+    - `=zero`: zero
+    - `=random`: a random value (see --seed)
+- `--seed=<ulong>`: Seed for --missing=random and --fuzz (default 0)
+- `--max-steps=<ulong>`: Step limit (default 1000000); a run past it ends with status `step-limit`; under `--fuzz`, the limit of each trial.
+- `--trace`: Print every computed value (`value:` lines)
+- `--max-poison-sets=<ulong>` (hidden): Most distinct sets of broken ptr.index promises a run tracks (at most 65535; past it: a limit error); default 65535. A test knob, lowered to reach the limit error cheaply.

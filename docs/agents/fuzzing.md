@@ -318,7 +318,7 @@ blocks are reachable (one query per block; `--reach-rlimit` bounds each);
 pass its output to `--fuzz-reachable` to know the ceiling of block
 coverage. The fuzz corpus helps the solver: `sea-vc --reach
 --reach-corpus=out1` runs the corpus files first and queries only the
-targets they did not reach ([Command line](../reference/cli.md)).
+targets they did not reach ([sea-vc: reachability](sea-vc/reach.md)).
 
 `sea-vc p.mlir <the flags of the normal solve> --z3-tactic=sls-smt
 --timeout=<s>` runs z3's local search on the

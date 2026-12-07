@@ -1,0 +1,21 @@
+# The jq one-liners of sea-run --agent (topics output and replay) run as
+# documented on small inputs (Inputs/agent-examples).
+REQUIRES: jq
+
+RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/agent-examples/*.mlir %t/
+RUN: cd %t
+
+# output
+RUN: sea-run sat.mlir --input=0=5 --format=jsonl | jq -r 'select(.kind=="status").status' | FileCheck %s --check-prefix=JQ
+JQ: {{^}}halted{{$}}
+RUN: sea-run run.mlir --input=0=5,1=-1 --format=jsonl | jq -c 'select(.kind=="print") | {path, obj, off, value}' | FileCheck %s --check-prefix=JQPRINT
+JQPRINT: {"path":"x","obj":null,"off":null,"value":5}
+
+# replay: a jsonl run is read as text after `jq -r .text`
+RUN: sea-run run.mlir --input=0=5,1=-1 --format=jsonl > run.jsonl
+RUN: jq -r .text run.jsonl > run.txt
+RUN: sea-run run.mlir --input-file=run.txt | FileCheck %s --check-prefix=FAILED
+FAILED: {{^}}status: assert-failed
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

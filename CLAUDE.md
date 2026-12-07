@@ -396,11 +396,15 @@ rules in docs/agents/rules.md, "IR handles").
   `sea::out::Emitter` (`include/sea/Support/Output.h`): build a `Record`
   for structured output, or write `key: value [k=v ...]` text to
   `lines()` (a `stat` record in jsonl); never `llvm::outs()` directly.
-  Keep the `OUTPUT FORMATS` section of `--agent` in sync;
-  `utils/jsonl-check.py` checks text vs jsonl.
+  Keep `docs/agents/<tool>/output.md` and `<tool> --agent=output` in
+  sync (sea-vc, sea-run); `utils/jsonl-check.py` checks text vs jsonl.
 - Every tool has `--agent` (as in ctac): a terse plain-text guide (what,
   why use it, typical commands, output format, status codes); keep it in
   sync when flags or output change. Run `<tool> --agent` before using one.
+  sea-vc's and sea-run's are routers with workflow topics
+  (`tools/<tool>/AgentGuideText.h`, budgets in `test/Tools/agent-guide.test`
+  and `test/Tools/sea-run-agent-guide.test`); their details live in
+  `docs/agents/<tool>/<category>.md`.
 - Every new code or test file gets the two-line SPDX header (copyright `2026 The sea-mlir Authors`, license
   `Apache-2.0 WITH LLVM-exception`; code: top, tests: end); `just spdx-fix` adds it, `just spdx` checks it
   (lit runs the check). Files that cannot carry a comment are listed in `REUSE.toml`.

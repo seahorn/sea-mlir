@@ -58,7 +58,10 @@ examples of the format, not recommended defaults:
 - `seam.cfg`: `--lower --seam`;
 - `seam-wide.cfg`: `@seam.cfg` and `--seam-wide`;
 - `canonical.cfg`: the canonical linear forms and a z3 tactic, opt-in
-  (`--config=seam --config=canonical`; docs/Profiles.md).
+  (`--config=seam --config=canonical`; docs/Profiles.md);
+- `nla.cfg`: z3's int-blasting bit-vector solver under the SAT core's SMT
+  mode, for nonlinear mul / div / rem (`--config=seam-wide --config=nla`;
+  a later `--z3-tactic`, as this one after `canonical`, wins).
 
 ```text
 # seam-wide.cfg - an EXAMPLE sea-vc profile (sea-vc --config=seam-wide), not

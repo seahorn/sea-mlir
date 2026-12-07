@@ -1,0 +1,109 @@
+# sea-run --agent: a router and workflow topics (tools/sea-run/AgentGuideText.h,
+# include/sea/Support/AgentGuide.h); --help: one line per option, grouped
+# by category, the pointer to --agent first and last. Each printed piece
+# stays within its budget (agent harnesses keep about 7 KB of a tool's
+# output, cutting from the middle; agent-guide.test has the same for sea-vc).
+
+RUN: rm -rf %t && mkdir -p %t
+RUN: sea-run --agent > %t/router.txt
+RUN: sea-run --agent=run > %t/topic-run.txt
+RUN: sea-run --agent=fuzz > %t/topic-fuzz.txt
+RUN: sea-run --agent=steer > %t/topic-steer.txt
+RUN: sea-run --agent=replay > %t/topic-replay.txt
+RUN: sea-run --agent=memory > %t/topic-memory.txt
+RUN: sea-run --agent=reach > %t/topic-reach.txt
+RUN: sea-run --agent=output > %t/topic-output.txt
+RUN: sea-run --agent=serve > %t/topic-serve.txt
+RUN: sea-run --agent=status > %t/topic-status.txt
+RUN: sea-run --help > %t/help.txt
+
+# Budgets: the router 3 KB without its DOCS and DOCS-WEB lines, a topic
+# 6 KB, --help 12 KB.
+RUN: grep -v -e '^DOCS: ' -e '^DOCS-WEB: ' %t/router.txt > %t/router-body.txt
+RUN: %python %S/Inputs/agent-budget.py 3072 %t/router-body.txt
+RUN: %python %S/Inputs/agent-budget.py 6144 %t/topic-*.txt | FileCheck %s --check-prefix=TOPICS
+TOPICS-COUNT-9: agent-budget: topic-
+RUN: %python %S/Inputs/agent-budget.py 12288 %t/help.txt
+
+# The router lists every topic; fuzzing has a goal row and a topic; each
+# topic ends with the way back.
+RUN: FileCheck %s --check-prefix=ROUTER < %t/router.txt
+ROUTER: {{^}}DECIDE
+ROUTER: hunt bugs, no solver {{.*}}--fuzz=
+ROUTER: before or beside a sea-vc proof; cross-check its verdict  --agent=fuzz
+ROUTER: {{^}}TOPICS (sea-run --agent=<topic>; sea-run --agent=all prints every topic):
+ROUTER-NEXT: {{^}}  run
+ROUTER-NEXT: {{^}}  fuzz
+ROUTER-NEXT: {{^}}  steer
+ROUTER-NEXT: {{^}}  replay
+ROUTER-NEXT: {{^}}  memory
+ROUTER-NEXT: {{^}}  reach
+ROUTER-NEXT: {{^}}  output
+ROUTER-NEXT: {{^}}  serve
+ROUTER-NEXT: {{^}}  status
+RUN: tail -n 1 -q %t/topic-*.txt | FileCheck %s --check-prefix=BACK
+BACK-COUNT-9: {{^}}BACK: sea-run --agent (the router: goals, status codes, topics){{$}}
+RUN: FileCheck %s --check-prefix=FUZZ < %t/topic-fuzz.txt
+FUZZ: {{^}}sea-run --agent=fuzz: {{.+}}
+FUZZ-NEXT: {{^}}DOCS: {{.+}}
+FUZZ: {{^}}WITH SEA-VC
+FUZZ: docs/agents/fuzzing.md
+
+# The status topic and docs/agents/sea-run/status.md list the same codes,
+# in the same order.
+RUN: grep -oE '^  [0-9]+ ' %t/topic-status.txt | tr -d ' ' > %t/codes-topic.txt
+RUN: grep -oE '^\| [0-9]+ \|' %sea_src_root/docs/agents/sea-run/status.md | tr -d '| ' > %t/codes-doc.txt
+RUN: diff %t/codes-topic.txt %t/codes-doc.txt
+RUN: FileCheck %s --check-prefix=CODES < %t/codes-doc.txt
+CODES-COUNT-8: {{^[0-9]+$}}
+
+# --agent=all: the router, then every topic; an unknown topic: an error
+# that lists the topics, status 1.
+RUN: sea-run --agent=all > %t/all.txt
+RUN: FileCheck %s --check-prefix=ALL < %t/all.txt
+ALL: {{^}}sea-run agent guide
+ALL: {{^}}sea-run --agent=run:
+ALL: {{^}}sea-run --agent=status:
+RUN: not sea-run --agent=nope > %t/out.txt 2> %t/err.txt
+RUN: FileCheck %s --check-prefix=UNKNOWN < %t/err.txt
+RUN: not grep . %t/out.txt
+UNKNOWN: sea-run: unknown --agent topic 'nope'; the topics
+UNKNOWN: {{^}}  fuzz
+
+# The pointer to --agent: in the first lines and in the last line of
+# --help, and after a usage error.
+RUN: head -n 4 %t/help.txt | FileCheck %s --check-prefix=POINTER
+RUN: tail -n 1 %t/help.txt | FileCheck %s --check-prefix=POINTER
+POINTER: Agents: start with `sea-run --agent`
+RUN: not sea-run --no-such-option 2>&1 | FileCheck %s --check-prefix=USAGE
+USAGE: Unknown command line argument '--no-such-option'
+USAGE: sea-run: Agents: start with `sea-run --agent`
+
+# --help groups the options by category, each naming its docs page; no
+# option is left under General options.
+RUN: FileCheck %s --check-prefix=HELP < %t/help.txt
+HELP: {{^}}fuzz: fuzzing campaigns (docs/agents/sea-run/fuzz.md):
+HELP-NOT: General options:
+
+# Every option a DECIDE, SESSION or COMBINATIONS section recommends is in
+# the visible --help (flags after another tool's name, sea-vc's, are not
+# sea-run's).
+RUN: %python %S/Inputs/agent-recommended.py %t/all.txt %t/help.txt | FileCheck %s --check-prefix=REC
+REC-NOT: agent-recommended.missing
+REC: agent-recommended.checked: {{[1-9][0-9]+}} flags
+RUN: printf 'sea\055run --agent=x: X\nSESSION:\n  sea\055run p --shown; sea\055vc p --vc-only\n  --gone\n' > %t/rec-guide.txt
+RUN: printf '  --shown - x\n' > %t/rec-help.txt
+RUN: not %python %S/Inputs/agent-recommended.py %t/rec-guide.txt %t/rec-help.txt | FileCheck %s --check-prefix=REC-MISS
+REC-MISS-NOT: --vc-only
+REC-MISS: agent-recommended.missing: --gone (x SESSION)
+REC-MISS: agent-recommended.checked: 2 flags
+
+# Every option of sea-run is in --help-hidden, under the category of a
+# docs page that describes it.
+RUN: sea-run --help-hidden > %t/help-hidden.txt
+RUN: %python %S/Inputs/agent-options-check.py %sea_src_root %t/help-hidden.txt sea-run | FileCheck %s --check-prefix=OPTS
+OPTS-NOT: options.missing
+OPTS: options.checked: {{[1-9][0-9]+}} options
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
