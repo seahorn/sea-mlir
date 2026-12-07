@@ -56,10 +56,10 @@ A corpus file (`--input-file`, `--corpus`, the files `--fuzz-out` and `--reach-w
 - the `reach-<k>.txt` witnesses of `sea-run --reach-witness` and `sea-vc --reach-witness` (their header says on which program, the input or the lowered one);
 - a saved `sea-run` text run.
 
-Two limits of this reading, as of this version:
+How two of these are read:
 
-- A `sea-vc` counterexample of an abstract program (one that `--lower` placed) names each memory cell by the address placement gave it (`memread: site=0 addr=134512640 ... obj=&heap.1[0]`). `sea-run` on the abstract input program keys cells by object and offset (`0@heap.1+0`) and does not map the address: the run stops with `no input for cell heap.1+0 of memory site 0` (status `error`). Run the program sea-vc encoded instead (`sea-vc p.mlir --lower --print-lowered=low.mlir`, then `sea-run low.mlir --input-file=out.txt`), or let `sea-vc --replay-original` run the input program on the model.
-- `--input-file` reads text: a `--format=jsonl` run's lines give no inputs (they are skipped like the other lines of a saved run, or stop the read with a misleading `bad corpus line` error); with `--missing=zero|random` such a run goes on without its inputs. Convert with `jq -r .text run.jsonl > run.txt`.
+- A `sea-vc --lower` counterexample of an abstract program comes from the placed program: each `memread:` line names its cell by the address placement gave it and by its object (`memread: site=0 addr=134512640 width=8 value=7 obj=&heap.1[0]`). On a program whose memory at that site is abstract (indexed by `!sea.ptr`, cells keyed `<object>+<offset>`), `sea-run` keys the line by its `obj=` (`0@heap.1+0`); on a placed program, by its address. A line it cannot key so is an error naming the cause: no `obj=` (an address in no object), or a `width=` that is not the memory's cell width (`sea-vc --widen-memory`). The lowering may also read a cell at another site than the input program (a `sea.memhavoc` of a fresh object is dropped, its cells read from the memory's root) and gives a pointer stored in memory as address bytes: the run then stops (`no input for cell ...`, `load of a pointer from cells that do not hold one whole pointer`), and the error says that the inputs came from a placed run. In both cases run the program sea-vc encoded instead (`sea-vc p.mlir --lower --print-lowered=low.mlir`, then `sea-run low.mlir --input-file=out.txt`), or let `sea-vc --replay-original` run the input program on the model.
+- `--input-file` reads text: a JSON object line (a `--format=jsonl` run) is an error (`bad corpus line ...: a JSON line`). Convert with `jq -r .text run.jsonl > run.txt`.
 
 ## Commands
 

@@ -69,6 +69,13 @@ struct SiteNames {
   std::map<std::string, std::set<uint64_t>> values, memories;
   /// value site -> its callees (one, unless the program is malformed)
   std::map<uint64_t, std::set<std::string>> valueCallees;
+  /// A memory site (sea.mem.nondet, sea.memhavoc): abstract (indexed by
+  /// !sea.ptr: its cells are keyed <object>+<offset>) and its cell width.
+  struct Memory {
+    bool abstract = false;
+    unsigned cellWidth = 0;
+  };
+  std::map<uint64_t, Memory> memorySites;
 
   static SiteNames of(ProgramOp program);
   /// The one value (memory: memory) site named `name`; an unknown name or
@@ -98,6 +105,9 @@ struct CorpusEntryText {
   std::string name; // the file
   std::vector<Assignment> assignments;
   unsigned skippedLines = 0;
+  /// memread records of a placed run keyed by their obj= as the cell
+  /// <object>+<offset> of an abstract memory (parseCorpusText)
+  unsigned placedReads = 0;
 };
 
 /// How corpus lines name sites. `names`: hand-written lines may name a
@@ -113,7 +123,12 @@ struct CorpusNames {
 /// Parses a corpus file's text: one assignment per line in --input syntax,
 /// or a `nondet: site=.. value=..` / `memread: site=.. addr=.. value=..`
 /// record line; blank lines and `#` comments are skipped, as are other
-/// `key: ...` lines (counted). Anything else is an error (with its line).
+/// `key: ...` lines (counted). Anything else is an error (with its line);
+/// so is a JSON object line (a --format=jsonl run: convert with jq -r
+/// .text). With `names`, a memread record of a placed run (sea-vc --lower)
+/// for an abstract memory site of this program is keyed by its
+/// obj=&<o>[<i>] as the cell <o>+<i>; one without obj=, or whose width= is
+/// not the memory's cell width, is an error naming the cause.
 mlir::LogicalResult parseCorpusText(llvm::StringRef text, CorpusEntryText &out,
                                     std::string &error, CorpusNames names = {});
 

@@ -1558,6 +1558,8 @@ int main(int argc, char **argv) {
       k += "@" + a.cell;
     return k;
   };
+  // memread records of a placed run keyed by obj= (parseCorpusText)
+  unsigned placedReads = 0;
   if (!inputFile.empty()) {
     if (sys::fs::is_directory(inputFile))
       return fail("--input-file '" + inputFile +
@@ -1585,6 +1587,7 @@ int main(int argc, char **argv) {
       given[key] = {!a.record, true};
     }
     sea::addAssignments(source, entries.front().assignments);
+    placedReads = entries.front().placedReads;
   }
   // --input takes a comma-separated list; a comma inside a context
   // (`7@[3,0]=v`) is not a separator. An unclosed `[` takes the rest of
@@ -1717,9 +1720,23 @@ int main(int argc, char **argv) {
   }
   out.flush();
   if (r.status == sea::RunStatus::Error) {
-    sea::diag::error("interp.stopped", "the interpreter stopped: " + r.message,
-                     r.at ? std::optional<Location>(r.at->getLoc())
-                          : std::nullopt);
+    // a cell the placed run read at another site (the lowering moved it,
+    // e.g. dropped the memhavoc of a fresh object), or pointer bytes it
+    // gave as an integer (an address): its inputs do not carry over
+    StringRef msg = r.message;
+    std::string why;
+    if (placedReads && (msg.starts_with("no input for cell ") ||
+                        msg.contains("do not hold one whole pointer")))
+      why = "; --input-file keyed " + std::to_string(placedReads) +
+            " memread records of a placed run (sea-vc --lower) by their "
+            "obj= as cells of this program's abstract memory; the program "
+            "sea-vc encoded may read a cell at another memory site, and "
+            "gives a pointer in memory as address bytes: run that program "
+            "(sea-vc --lower --print-lowered=<file>) or sea-vc "
+            "--replay-original";
+    sea::diag::error(
+        "interp.stopped", "the interpreter stopped: " + r.message + why,
+        r.at ? std::optional<Location>(r.at->getLoc()) : std::nullopt);
     return 1;
   }
   return r.status == sea::RunStatus::MemoryError ? 4 : 0;

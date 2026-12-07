@@ -1,0 +1,18 @@
+// --input-file reads the text output of a run; a --format=jsonl run's lines
+// are refused (they used to be skipped as other lines of a saved run, so the
+// run went on without its inputs), with the conversion named.
+
+// RUN: rm -rf %t && mkdir %t
+// RUN: sea-run %S/../input-file-duplicate.mlir --program=plain --input=7=5 --format=jsonl > %t/run.jsonl
+// RUN: not sea-run %S/../input-file-duplicate.mlir --program=plain --input-file=%t/run.jsonl 2>&1 | FileCheck %s --check-prefix=JSONL
+// RUN: not sea-run %S/../input-file-duplicate.mlir --program=plain --input-file=%t/run.jsonl --missing=zero 2>&1 | FileCheck %s --check-prefix=JSONL
+// JSONL: bad corpus line {{.*}}run.jsonl:1: '{"kind":{{.*}}': a JSON line (a --format=jsonl run?); --input-file reads the text output: convert with jq -r .text <file>
+
+// The nondet record alone (no stat line with a '=' before it) is refused
+// too, not skipped.
+// RUN: grep '"kind":"nondet"' %t/run.jsonl > %t/nondet.jsonl
+// RUN: not sea-run %S/../input-file-duplicate.mlir --program=plain --input-file=%t/nondet.jsonl --missing=zero 2>&1 | FileCheck %s --check-prefix=NONDET
+// NONDET: nondet.jsonl:1: '{"kind":"nondet",{{.*}}': a JSON line
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

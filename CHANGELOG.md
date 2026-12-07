@@ -165,6 +165,20 @@
   match's block and the ops that use it (`in=^bb2 users=sea.assert`), and
   says so when matches share a column. Accepted selectors and the exit
   status are unchanged.
+- `sea-run --input-file` with a `sea-vc --lower` counterexample on the
+  abstract input program: a `memread:` line is keyed by its
+  `obj=&<object>[<offset>]` as the cell `<object>+<offset>` of an
+  abstract memory; before, its address matched no cell and the run
+  stopped with `no input for cell` without the cause. A line without
+  `obj=`, or whose `width=` is not the memory's cell width
+  (`--widen-memory`), is an error naming the cause; a run that then
+  misses a cell, or loads a pointer from the bytes, says that its inputs
+  came from a placed run. The ways out stay the lowered program and
+  `sea-vc --replay-original`.
+- `sea-run --input-file` refuses a JSON line (a `--format=jsonl` run),
+  naming `jq -r .text`; before, such lines were skipped and the run went
+  on without its inputs (`--missing=zero|random`: a wrong run without a
+  diagnostic), or a misleading `bad corpus line` error stopped it.
 
 ## 0.9.0
 
