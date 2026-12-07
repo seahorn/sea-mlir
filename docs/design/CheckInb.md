@@ -251,7 +251,7 @@ Each part:
 | `stdout`, `stderr` | the file names (in the job directory) the job's own runner writes the part's output to; the job reads `result`, `solve-time` and the replay's `op` (else `at`) from the jsonl |
 
 A part's verdict is the `result` record of its jsonl and its exit status
-(the statuses of `sea-vc --agent`). The job's verdict is unsat iff every
+(the statuses of `sea-vc --agent=status`). The job's verdict is unsat iff every
 part is unsat.
 
 ### Rebuilding the discharges line

@@ -5,13 +5,16 @@ RGUIDE: sea-run agent guide
 RGUIDE: STATUS CODES:
 OGUIDE: sea-opt agent guide
 OGUIDE: STATUS CODES:
-RUN: sea-vc --agent | FileCheck %s --check-prefix=VPRINT
+RUN: sea-vc --agent=replay | FileCheck %s --check-prefix=VPRINT
 RUN: sea-run --agent | FileCheck %s --check-prefix=RPRINT
 RUN: sea-opt --agent | FileCheck %s --check-prefix=OPRINT
 
-VPRINT: PRINTS (docs/design/Print.md)
-RUN: sea-vc --agent | FileCheck %s --check-prefix=VSLOW
-VSLOW: SLOW OR TIMEOUT: read docs/agents/slow-vc.md
+VPRINT: PRINTS
+VPRINT: docs/design/Print.md
+RUN: sea-vc --agent | FileCheck %s --check-prefix=VROUTER
+VROUTER: slow, timeout, memory blowup  --agent=slow
+RUN: sea-vc --agent=slow | FileCheck %s --check-prefix=VSLOW
+VSLOW: docs/agents/slow-vc.md
 VSLOW: z3 -v:10 -st
 VSLOW: --dag-stats
 RPRINT: PRINTS (docs/design/Print.md)

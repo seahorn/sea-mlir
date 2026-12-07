@@ -3,7 +3,7 @@
 `sea-vc` prints one `key: value` line per fact on stdout. Most lines are
 statistics. A few carry the verdict and the conditions it holds under.
 This page goes through a real run and names the lines to read first. The
-complete list is in `sea-vc --agent` and in
+complete list is in the [sea-vc reference](../agents/sea-vc/index.md) and in
 [Output formats](../reference/output-formats.md).
 
 ## A proof

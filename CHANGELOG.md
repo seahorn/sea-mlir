@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Changes
+- `sea-vc --agent` is a short map (under 3 KB): what the tool is for, a
+  table of goals to workflows, the exit codes and the topic list.
+  `sea-vc --agent=<topic>` prints one workflow (verify, replay, slow,
+  split, seam, checks, unroll, reach, smt2, output, status; each under
+  6 KB), `--agent=all` everything, an unknown topic is an error that
+  lists them (status 1). The former guide (208 KB, cut in the middle by
+  agent harnesses) is in the new pages docs/agents/sea-vc/, one per
+  `--help` category, with every option's full description; its jq
+  one-liner that summed stats now parenthesizes `(.brunch|not)`.
+- `sea-vc --help` groups the options in categories named after those
+  pages, one line each with its default; rarely used options moved to
+  `--help-hidden`, as did MLIR's options. The first and last lines of
+  `--help`, and a usage error, point to `sea-vc --agent`. No option
+  changed its name, value or default.
+- `include/sea/Support/AgentGuide.h`: `runAgentGuide` prints a guide of a
+  router and topics, for other tools to adopt.
+
 ### Pins
 - The bundle's SeaHorn moves to dev18 `4c54ad2`, from `84714fb`: it no
   longer derives from `std::unary_function` and `std::binary_function`,

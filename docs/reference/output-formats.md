@@ -115,7 +115,7 @@ The main lines of `sea-vc`:
 | `assume.addr0-is-null: uses=<n>` | after `replay.original:` (and in `sea-run`): steps of the run that rested on the assumption that address 0 is null; only when there are any |
 | `replay.original: status= at= match= nondets= cells= defaulted= unmapped= [box-all-false=(<k>..)]` | `--replay-original`, `sat`: the input program before any pass, run on the model's inputs (with `--ptr-int-idiom`: the program after `sea-ptr-int-idiom`, since the input before it cannot run abstractly); `match=yes` if it fails the same assertion ([below](#replay-on-the-original-program)); `box-all-false`: the first false index of the first false `sea.box.all` of that run |
 
-`sea-vc --agent` lists every line, including all counters.
+The [sea-vc reference](../agents/sea-vc/index.md) lists every line, including all counters.
 
 ### Reach
 
@@ -660,7 +660,7 @@ The record kinds of `sea-vc`:
 | `ite-loads` | `loads`, `dynamic`, `ite`, `ite_index`, `from_bits`, `symbolic`, `sites`, `listed`, `dropped` |
 | `ite-load-site` | `addr_kind` (the text's `kind=`), `loads`, `loc` |
 | `hint` | `topic` (`split`), `open_aliases`, [`ackermann_constraints`] (with `open_aliases` 0), `option` (`--split-candidates`) |
-| `print`, `print.mem`, `print.mem.row`, `print.scope`, `print.object`, `print.note`, `print.truncated` | see [Counterexample notation](print.md) and `sea-vc --agent` |
+| `print`, `print.mem`, `print.mem.row`, `print.scope`, `print.object`, `print.note`, `print.truncated` | see [Counterexample notation](print.md) and [Counterexamples](../agents/sea-vc/replay.md) |
 
 An object has the same id in every record: its print name (`stack.1`,
 `heap.3`, `global.g`) in `object.id`, `print.object.id`, and `obj` of

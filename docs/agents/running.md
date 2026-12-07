@@ -4,7 +4,12 @@
 
 Every tool has `--agent`: a plain-text guide to what the tool does, why to
 use it instead of reasoning by hand, typical commands, output lines and
-exit codes.
+exit codes. `sea-vc --agent` is a short map: what the tool is for, which
+workflow answers which goal, the exit codes and a list of workflow topics,
+each printed by `sea-vc --agent=<topic>` (`--agent=all`: all of them). Its
+options are in `sea-vc --help`, one line each, grouped by category; each
+category names its page under [sea-vc reference](sea-vc/index.md), which
+holds the details.
 
 ```bash
 sea-vc --agent

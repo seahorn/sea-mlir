@@ -108,6 +108,24 @@ nav:
       - Diagnosing a slow VC: agents/slow-vc.md
       - Diagnosing a VC blowup: agents/blowups.md
       - Steering the fuzzer: agents/fuzzing.md
+      - sea-vc reference:
+          - agents/sea-vc/index.md
+          - "Solvers and limits": agents/sea-vc/solve.md
+          - "The query as SMT-LIB": agents/sea-vc/smt2.md
+          - "Shape of the VC": agents/sea-vc/encode.md
+          - "The lowering and the input form": agents/sea-vc/lower.md
+          - "Loops": agents/sea-vc/unroll.md
+          - "Memory and pointer encodings": agents/sea-vc/memory.md
+          - "SeaM": agents/sea-vc/seam.md
+          - "The Ackermann lowering": agents/sea-vc/ackermann.md
+          - "Discharge jobs and named assumptions": agents/sea-vc/checks.md
+          - "Case splitting": agents/sea-vc/split.md
+          - "Reachability of check sites": agents/sea-vc/reach.md
+          - "Counterexamples: replay, prints, locations": agents/sea-vc/replay.md
+          - "Output formats": agents/sea-vc/output.md
+          - "Slow runs and blowups": agents/sea-vc/slow.md
+          - "Config files": agents/sea-vc/config.md
+          - "Exit status codes": agents/sea-vc/status.md
   - Contributing to Sea-MLIR:
       - Contributor gates: agents/gates.md
       - Contributor rules: agents/rules.md

@@ -4,7 +4,7 @@
 //===- Passes.cpp - pass registration and the VC lowering pipeline -*- C++ -*-//
 //
 // The VC lowering brings a program into the form sea-vc encodes (see
-// sea-vc --agent, INPUT FORM). Order and why:
+// sea-vc --agent=verify, INPUT FORM). Order and why:
 //  -2. sea-verify-shadow         the shadow-memory refusals (a verifier;
 //                                docs/design/ShadowMemories.md), on the
 //                                program as written

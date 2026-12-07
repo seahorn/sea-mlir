@@ -23,7 +23,7 @@
 // (j - d) <u n, decided in or out). A sample of N items per source, evenly
 // spaced (deterministic). Each check has a timeout; a timeout is `unknown`.
 // The report is line-oriented (`eq-audit:` and `eq-audit-shape:` lines,
-// docs in sea-vc --agent); shapes abstract objects (O; N for a size-0
+// docs/agents/sea-vc/seam.md); shapes abstract objects (O; N for a size-0
 // object), numerals (K), fresh read constants (R) and other constants (X),
 // depth-limited, so that one missing rule shows as one frequent shape.
 //

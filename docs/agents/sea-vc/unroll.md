@@ -1,0 +1,48 @@
+# sea-vc: Loops
+
+The details behind the `sea-vc --help` category `unroll` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+
+## Reference
+
+Loops (back edges in the CFG) need --lower --unroll=k: sea-lcssa, then sea-unroll{bound=k}, first (before sea-lower-seaimp, which then builds the joins of seaimp variables on the loop-free result): k executions of each loop head per context (a loop whose body runs n times needs k = n + 1); copied sites get a context (`[7] ctx [3, 0]`, VC name nd.7.3.0); a feedback edge past k goes to a cut (sea.unreachable): the answer holds for executions within the bound only (assume.unroll-bound), unless --unroll-check-cuts checks the cuts after an unsat: a separate sea-vc run (its warnings relayed) on the cut query (sea-unroll-cut-query: asserts assumed, each cut an assert of false), run in rounds: after a sat that reaches a cut, that cut is assumed unreachable and the query runs again (one sea-vc run per round, at most one per cut), so every reachable cut is reported: one unroll-bound-reached: head=\<id\> ctx=\[i,j\] per reached cut (read before the lowering; status 9), then unroll-cuts: unreachable\|reached\|unknown\|error cuts=\<m\> reached=\<r\> \[incomplete=unknown\|error\] (a later round unknown: still 9, the list may miss cuts; a later round's error: the run's status, the cuts so far listed; the reached cuts ordered by head id, then context); before them the last round's ledger lines (when every cut is reached, the last sat round's) (assume.\*, seam.premises, seam.out-of-object\*, seam.ptrint\*, seam.inb-violation\*, premise.failed, vc.goal-constant) and the lines that explain a failure status of the job (seam-check\*, narrow-check\*, budget\*), with the prefix unroll-cuts. (the answer rests on them); the job's diagnostics (stderr) are relayed with kinds \[unroll-cuts.\<kind\>\]. With a job, the cut check asks whether an execution the job considers reaches a cut: --check-inb: the cut query is made of the instrumented program (bounds checks assumed, the program's asserts dropped as the job drops them) and runs after an unsat of every part, before check-inb.discharges (under= keeps unroll-bound unless no cut is reachable, then adds the cut query's assume.\* in effect); --reach (=checks): the cuts are targets of the run, read after reach.summary: (a reachable cut: status 9 over 0 and 3). A finding (sat) wins: no cut check. Other jobs are error unroll.cut-check-job with the reason (--check-align, --check-ptr-index\[-assume-asserts\], --range-fold=check, --ptr-companion=check, --reach=blocks, --reach-fold-facts, --reach-programs, --vcgen-only, --smt2, --split\*). An asserted sea.box.all is dropped from the cut query (it has no assume form; assuming less is sound). An irreducible CFG is error unroll.irreducible.
+
+Per-loop bounds: --unroll-at=\<head id\>=\<k\> (repeatable; the id of unroll-bound-reached: head=) and --unroll-bounds=\<file\> (the loops file, docs/reference/loops-file.md: {"programs": {\<name\>: {"loops": \[{"head", "bound"}\]}}}, children nested); the command line wins over the file, --unroll is the bound of the loops neither names (required). Inside an outer loop a bound is per outer iteration. An unknown head is error unroll.unknown-head (naming the heads; without --program a head must head a loop in every selected program), an unknown program or a bad file unroll.bounds-file. --unroll-loops-out=\<file\> writes the loops file: each loop's head id, location, depth, exits, children and bound; after --unroll-check-cuts again, with the reached cuts per loop: raise the bounds of the loops with reached cuts and pass it back with --unroll-bounds.
+
+Line: unroll: bound=\<k\> copies=\<n\> cuts=\<m\> loops=\<l\> \[at=\<head\>:\<k\>,...\] (at=: the per-loop bounds, only when given). A sat replays with one value per (site, context); --replay-original runs the program with its loops, the interpreter giving each site the context sea-unroll gives its copy. docs/design/Unroll.md.
+
+sea.loop (a structured loop, docs/design/PureLoops.md) needs --lower --unroll=k too: sea-inline-loops makes each a CFG loop (the head keeps its block id, sites get the contexts the interpreter gives the iterations) before sea-lcssa and sea-unroll, so it unrolls, cuts and writes the loops file as that CFG loop; --replay-original replays on the sea.loop itself. Without --unroll: error vc.loop-unlowered.
+
+A sea.loop summary (inv, post j regions; docs/design/PureLoops.md) is ignored unless --summarize-loops (needs --lower): sea-summarize-loops runs first and replaces each summarized loop by assert Inv(s0) (sea.summary.init), a fresh state at context \[\*\] (nd.\<site\>.s) with Inv assumed, one copy of the body (its sites at \[\*\], its asserts kept), assert Inv(s') on loop.next (sea.summary.step, then blocked), and on an exit with post j: assert Post\_j (sea.summary.exit), fresh exit values with Post\_j assumed. unsat proves the original (the obligations are in the query). A confirmed sat is no run of the original (fresh values, or a wrong summary; the failing assert's name= says which obligation): summary-cex: unconfirmed loops=\<n\>, result: unknown, status 10; confirm by unrolling. First slice, refused per loop with a warning (the loop stays, so --unroll unrolls it): summarize.nested (in a sea.loop body or a CFG loop), summarize.inner-loop, summarize.state-type (a fresh value that is not an integer or a memory), summarize.mem-pointer-pieces / summarize.mem-tracked (a memory is havocked and the program stores a pointer / tracks modifications). Not with --replay-original, --check-inb or --reach; --seam is error summarize.seam (an unsat would rest on A-INB, whose --check-inb job does not run on a summarized program yet). Line: summarize: loops=\<n\> refused=\<m\>.
+
+## jsonl records
+
+Kind, then fields (`--format=jsonl`).
+
+```text
+  unroll-cuts   (--unroll-check-cuts) status (unreachable, reached,
+                unknown, error), cuts, reached, [folded] (--reach: cuts
+                erased with their dead blocks, no target; unreachable),
+                [incomplete] (unknown, error: a later round stopped the
+                check); after the
+                unroll-bound-reached records; the jobs' ledger lines
+                before them (the last round's; none under --reach):
+                stat records, key unroll-cuts.<key> (text
+                unroll-cuts.<line>)
+  unroll-bound-reached  head, ctx (a reachable cut; one per cut)
+  summary-cex   value (unconfirmed), loops (--summarize-loops: a confirmed
+                sat of a summarized program; then result: unknown, status 10)
+```
+
+## Options
+
+The full descriptions; `sea-vc --help` shows one line each.
+
+- `--unroll=<k>`: With --lower: unroll the loops of the program to k head executions per loop and context (sea-lcssa, then sea-unroll{bound=k}, first, before sea-lower-seaimp and before anything reads the program; docs/design/Unroll.md). A loop cut at k is assumed not reached (assume.unroll-bound), unless --unroll-check-cuts checks it. No default: a program with a loop needs it
+- `--unroll-at=<head=k>`: With --unroll: the bound of one loop, \<head id\>=\<k\> (repeatable; the head id the cuts report, unroll-bound-reached: head=\<id\>): k head executions per context of that loop, inside an outer loop per outer iteration; other loops use --unroll. An id that heads no loop is error unroll.unknown-head, naming the heads
+- `--unroll-bounds=<file>`: With --unroll: per-loop bounds from a loops file (docs/reference/loops-file.md; what --unroll-loops-out writes, or a subset: {"programs": {\<name\>: {"loops": \[{"head", "bound"}\]}}}); --unroll-at overrides it, --unroll is the bound of the loops neither names. An unknown program or head is an error
+- `--unroll-loops-out=<file>`: Write the loops file (docs/reference/loops-file.md): each selected program's loops as a tree (head id, location, depth, exits, children) with the bound each gets (null without --unroll); after --unroll-check-cuts, rewritten with the reached cuts per loop
+- `--unroll-check-cuts`: With --unroll: when the query is unsat, check that no cut is reachable (a separate query, the program's assertion assumed; docs/design/Unroll.md, "The cut"): unsat drops assume.unroll-bound (unroll-cuts: unreachable); a reachable cut is unroll-bound-reached with its head and context, exit status 9. With --check-inb the query is made of the job's instrumented program; with --reach the cuts are its targets ("Composition with a job"); other jobs are refused
+- `--summarize-loops`: With --lower: replace each sea.loop that carries a summary (inv, post) by the summary and its obligations (sea-summarize-loops, first, before --unroll; docs/design/PureLoops.md); unsat proves the original, a confirmed sat is not a run of the original (summary-cex: unconfirmed, result: unknown, exit status 10); a loop the first slice refuses keeps unrolling (warning summarize.\<why\>). Without it summaries are ignored
+- `--x-cut-query-arg=<string>`: Test only: an option passed to the cut query's job of --unroll-check-cuts only (repeatable), e.g. a planted failure there
+- `--x-cut-query-from-round=<uint>`: Test only: --x-cut-query-arg applies from this round of the cut check on (0: every round), e.g. a later round unknown
+- `--x-diag-kind-prefix=<string>`: Internal: print every diagnostic kind with this prefix (`[<prefix><kind>]`); --unroll-check-cuts gives its cut query's job `unroll-cuts.`, whose diagnostics it relays

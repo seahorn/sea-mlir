@@ -36,10 +36,12 @@ export as a failed job; do not continue with an old `.mlir` file left by
 a previous run.
 
 Each Sea-MLIR tool prints a terse guide to its options, output lines and
-exit codes:
+exit codes. For `sea-vc` it is a map of workflows; each workflow is a
+topic of its own:
 
 ```bash
 sea-vc --agent
+sea-vc --agent=slow
 ```
 
 Read it once per session before running the tools

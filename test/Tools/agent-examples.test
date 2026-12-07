@@ -1,0 +1,114 @@
+# The commands the sea-vc --agent router and topics show run as documented,
+# on small inputs (Inputs/agent-examples: sat.mlir sat, mem.mlir an
+# abstract program, unsat, split.mlir an ite address, unsat, loop.mlir a
+# loop that fails at its fourth head execution). Each RUN is a command of
+# the guide with p.mlir replaced; the checks pin the exit status (0 unless
+# `not`) and the line the topic says to read.
+REQUIRES: z3
+
+RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/agent-examples/*.mlir %t/
+RUN: cd %t
+
+# router (DECIDE)
+RUN: sea-vc sat.mlir --lower | FileCheck %s --check-prefix=SAT
+RUN: sea-vc loop.mlir --lower --unroll=4 | FileCheck %s --check-prefix=SAT
+RUN: sea-vc mem.mlir --lower --seam | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc sat.mlir --lower --reach | FileCheck %s --check-prefix=REACH
+SAT: {{^}}result: sat
+UNSAT: {{^}}result: unsat
+REACH: {{^}}reach: {{.*}} reachable op=sea.assert
+REACH: {{^}}reach.summary: targets=1 reachable=1
+
+# verify
+RUN: sea-vc sat.mlir --lower --timeout=600 --mem-limit=16 | FileCheck %s --check-prefix=SAT
+
+# replay: the model's inputs run again in sea-run
+RUN: sea-vc sat.mlir --lower > out.txt
+RUN: FileCheck %s --check-prefix=REPLAY < out.txt
+REPLAY: {{^}}nondet: site=0 callee=nondet_u8 width=8 value=3
+REPLAY: {{^}}replay: assert-failed
+REPLAY: {{^}}replay: assert-at: sat.mlir:5:9
+REPLAY: {{^}}validate: checked={{[0-9]+}} mismatches=0
+RUN: sea-run sat.mlir --input-file=out.txt | FileCheck %s --check-prefix=INTERP
+INTERP: status: assert-failed
+RUN: sea-vc sat.mlir --lower --replay-original | FileCheck %s --check-prefix=ORIG
+ORIG: replay.original: status=assert-failed {{.*}}match=yes
+
+# slow
+RUN: sea-vc mem.mlir --lower --smt2 > q.smt2
+RUN: %z3 -st q.smt2 | FileCheck %s --check-prefix=Z3
+Z3: {{^}}unsat
+RUN: sea-vc mem.mlir --lower --z3-param=verbose=10 2>/dev/null | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc mem.mlir --lower --dag-stats --vcgen-only | FileCheck %s --check-prefix=DAG
+DAG: {{^}}vc.dag-size: {{[0-9]+}}
+DAG: {{^}}result: none
+RUN: sea-vc mem.mlir --lower --arith-stats --vcgen-only | FileCheck %s --check-prefix=ARITH
+ARITH: {{^}}arith.total: ops=
+RUN: sea-vc mem.mlir --lower --ite-stats --vcgen-only | FileCheck %s --check-prefix=NONE
+NONE: {{^}}result: none
+RUN: sea-vc mem.mlir --lower --mem-trace --max-nodes=50000000 2> trace.txt | FileCheck %s --check-prefix=UNSAT
+RUN: FileCheck %s --check-prefix=TRACE < trace.txt
+TRACE: log: vc.mem phase-end
+RUN: sea-vc mem.mlir --lower --progress 2> progress.txt | FileCheck %s --check-prefix=UNSAT
+RUN: FileCheck %s --check-prefix=PROGRESS < progress.txt
+PROGRESS: log: vc.phase start phase=lower
+
+# split
+RUN: sea-vc split.mlir --lower --seam --split-candidates | FileCheck %s --check-prefix=CANDS
+CANDS: {{^}}split.leaves-candidate: name=%{{[0-9]+}} leaves=2 {{.*}}loc=split.mlir:16:4
+CANDS: {{^}}result: none
+RUN: sea-vc split.mlir --lower --seam --split-leaves=@split.mlir:16 | FileCheck %s --check-prefix=SPLIT
+RUN: sea-vc split.mlir --lower --split=nd.3 | FileCheck %s --check-prefix=SPLIT
+SPLIT: {{^}}split.verdict: unsat parts=2
+SPLIT: {{^}}result: unsat
+RUN: sea-vc split.mlir --lower --seam --split-auto 2>/dev/null | FileCheck %s --check-prefix=UNSAT
+
+# seam and checks
+RUN: sea-vc mem.mlir --lower --seam | FileCheck %s --check-prefix=PREMISES
+PREMISES: {{^}}assume.a-sep: seam=
+PREMISES: {{^}}seam.premises: assumed accesses=
+RUN: sea-vc mem.mlir --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=INB
+INB: {{^}}check-inb.parts: total={{[0-9]+}}
+INB: {{^}}check-inb.discharges: a-inb a-sep a-null
+INB: {{^}}result: unsat
+RUN: sea-vc mem.mlir --lower --check-align | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc mem.mlir --lower --check-ptr-index | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc mem.mlir --lower --range-fold=check | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc mem.mlir --lower --seam --ptr-companion=check | FileCheck %s --check-prefix=UNSAT
+
+# unroll: a bound too small leaves a reachable cut (status 9)
+RUN: sea-vc loop.mlir --lower --unroll=4 --unroll-check-cuts | FileCheck %s --check-prefix=SAT
+RUN: not sea-vc loop.mlir --lower --unroll=2 --unroll-check-cuts --unroll-loops-out=l.json | FileCheck %s --check-prefix=CUT
+CUT: {{^}}unroll-bound-reached: head=1 ctx=[2]
+CUT: {{^}}unroll-cuts: reached cuts=1 reached=1
+CUT: {{^}}result: unknown
+RUN: sea-vc loop.mlir --lower --unroll=4 --unroll-check-cuts --unroll-loops-out=l4.json | FileCheck %s --check-prefix=SAT
+# the file's bound (2) wins over --unroll for the loop it names
+RUN: sea-vc loop.mlir --lower --unroll=4 --unroll-bounds=l.json | FileCheck %s --check-prefix=BOUNDS
+BOUNDS: {{^}}assume.unroll-bound: cuts=1 bound=4 at=1:2
+BOUNDS: {{^}}result: unsat
+
+# reach
+RUN: sea-vc sat.mlir --lower --reach --reach-witness=w | FileCheck %s --check-prefix=REACH
+RUN: ls w | FileCheck %s --check-prefix=WITNESS
+WITNESS: reach-0.txt
+
+# smt2
+RUN: sea-vc sat.mlir --lower --smt2 > q2.smt2
+RUN: FileCheck %s --check-prefix=SMT2 < q2.smt2
+SMT2: {{^}}; sea.smt2-dialect z3
+SMT2: {{^}}(check-sat)
+RUN: sea-vc sat.mlir --lower --vcgen-only | FileCheck %s --check-prefix=NONE
+RUN: sea-vc sat.mlir --lower --print-lowered=low.mlir --vcgen-only | FileCheck %s --check-prefix=NONE
+RUN: FileCheck %s --check-prefix=LOWERED < low.mlir
+LOWERED: sea.program @main
+
+# output
+RUN: sea-vc sat.mlir --lower --format=jsonl > run.jsonl
+RUN: FileCheck %s --check-prefix=JSONL < run.jsonl
+JSONL: {"kind":"result","value":"sat","text":"result: sat"}
+RUN: sea-vc sat.mlir --lower --brunch-stats | FileCheck %s --check-prefix=BRUNCH
+BRUNCH: {{^}}BRUNCH_STAT result sat
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

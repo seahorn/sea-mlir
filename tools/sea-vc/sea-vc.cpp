@@ -8,6 +8,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "AgentGuideText.h"
 #include "ArithStats.h"
 #include "CheckInbJob.h"
 #include "EqAudit.h"
@@ -106,50 +107,76 @@
 using namespace mlir;
 using namespace llvm;
 
+// The --help categories: one per docs page docs/agents/sea-vc/<name>.md
+// (the option details); --agent gives the workflows.
+static cl::OptionCategory
+    catSolve("solve: solvers and limits (docs/agents/sea-vc/solve.md)");
+static cl::OptionCategory
+    catSmt2("smt2: the query as SMT-LIB (docs/agents/sea-vc/smt2.md)");
+static cl::OptionCategory
+    catEncode("encode: shape of the VC (docs/agents/sea-vc/encode.md)");
+static cl::OptionCategory
+    catLower("lower: the lowering (docs/agents/sea-vc/lower.md)");
+static cl::OptionCategory
+    catUnroll("unroll: loops (docs/agents/sea-vc/unroll.md)");
+static cl::OptionCategory catMemory(
+    "memory: memory and pointer encodings (docs/agents/sea-vc/memory.md)");
+static cl::OptionCategory catSeam("seam: SeaM (docs/agents/sea-vc/seam.md)");
+static cl::OptionCategory catAckermann(
+    "ackermann: the Ackermann lowering (docs/agents/sea-vc/ackermann.md)");
+static cl::OptionCategory
+    catChecks("checks: discharge jobs (docs/agents/sea-vc/checks.md)");
+static cl::OptionCategory
+    catSplit("split: case splitting (docs/agents/sea-vc/split.md)");
+static cl::OptionCategory
+    catReach("reach: reachability (docs/agents/sea-vc/reach.md)");
+static cl::OptionCategory
+    catReplay("replay: replay and prints (docs/agents/sea-vc/replay.md)");
+static cl::OptionCategory
+    catOutput("output: output and logs (docs/agents/sea-vc/output.md)");
+static cl::OptionCategory
+    catSlow("slow: slow runs and blowups (docs/agents/sea-vc/slow.md)");
+static cl::OptionCategory
+    catConfig("config: config files (docs/agents/sea-vc/config.md)");
 static cl::opt<std::string>
     inputFilename(cl::Positional, cl::desc("<input .mlir>"), cl::init("-"));
 
-static cl::opt<std::string>
-    programName("program", cl::desc("Program to check (default: the only one)"),
-                cl::value_desc("name"));
+static cl::opt<std::string> programName(
+    "program",
+    cl::desc("Program to check; default: the only one (several: an error)"),
+    cl::value_desc("name"), cl::cat(catSolve));
 
 using sea::solver::Backend;
 static cl::opt<Backend>
-    backend("solver", cl::desc("Solver"), cl::init(Backend::Z3),
+    backend("solver", cl::desc("Backend of the verdict; default z3"),
+            cl::init(Backend::Z3),
             cl::values(clEnumValN(Backend::Z3, "z3", "z3 (default)"),
                        clEnumValN(Backend::Yices, "yices", "Yices 2"),
                        clEnumValN(Backend::Bitwuzla, "bitwuzla",
                                   "Bitwuzla (if built with BITWUZLA_ROOT)"),
                        clEnumValN(Backend::Arena, "arena",
-                                  "the arena rewriter in front of z3, an "
-                                  "experiment backend (each check rewritten "
-                                  "as sea-terms --rewrite=dag, then z3; "
-                                  "docs/design/QfbvDriver.md)")));
+                                  "arena rewrite, then z3 (experiment; "
+                                  "docs/design/QfbvDriver.md)")),
+            cl::cat(catSolve));
 
 /// --solver=arena: the solver of the verdict and of the reach, --ack-relax
 /// and --split part checks; z3 for the auxiliary checks
 static cl::opt<std::string> arenaEffort(
     "arena-effort",
-    cl::desc("With --solver=arena: the rewrite's effort, full (solve-eqs to "
-             "its fixpoint, checked by a whole-cone size phase; default) or "
-             "fast (at most 32 phases, no whole-cone check), as sea-terms "
-             "--rewrite-effort"),
-    cl::init("full"));
+    cl::desc("With --solver=arena: rewrite effort, full (default) or fast"),
+    cl::init("full"), cl::cat(catSolve));
 
 static cl::opt<bool> arenaDropDefs(
     "arena-drop-defs",
-    cl::desc("With --solver=arena: drop-def as the rewrite's final phase "
-             "(definitions x = t whose atom has no other use removed; a "
-             "model gives x the value of t); default off"),
-    cl::init(false));
+    cl::desc("With --solver=arena: drop unused definitions last; default off"),
+    cl::init(false), cl::cat(catSolve), cl::Hidden);
 
-static cl::opt<std::string> arenaSolverLog(
-    "arena-log",
-    cl::desc("With --solver=arena: write the certificate log of each "
-             "rewrite, <prefix>.log, .rules.json, .in.terms, .out.terms "
-             "(check k > 1 of the run: <prefix>.<k>.*), for "
-             "utils/arena-certify.py"),
-    cl::value_desc("prefix"), cl::init(""));
+static cl::opt<std::string>
+    arenaSolverLog("arena-log",
+                   cl::desc("With --solver=arena: write each rewrite's "
+                            "certificate log (<prefix>.*)"),
+                   cl::value_desc("prefix"), cl::init(""), cl::cat(catSolve),
+                   cl::Hidden);
 
 /// z3 or the arena backend (z3 behind the rewrite): the z3 limits and
 /// settings apply
@@ -163,266 +190,170 @@ static Backend auxBackend() {
   return backend == Backend::Arena ? Backend::Z3 : backend;
 }
 
-static cl::opt<bool> smt2("smt2",
-                          cl::desc("Print the query as SMT-LIB and exit"),
-                          cl::init(false));
-
 static cl::opt<bool>
-    terms("terms",
-          cl::desc("Print the query in the arena term format "
-                   "(docs/design/ArenaFormat.md) and exit: the query --smt2 "
-                   "prints, pure bit-vector / Boolean or an error "
-                   "(vc.terms-not-bv); read it with sea-terms"),
-          cl::init(false));
+    smt2("smt2", cl::desc("Print the query as SMT-LIB and exit (no solver)"),
+         cl::init(false), cl::cat(catSmt2));
+
+static cl::opt<bool> terms("terms",
+                           cl::desc("Print the query in the arena term format "
+                                    "and exit (bit-vector / Boolean only)"),
+                           cl::cat(catSmt2), cl::init(false));
 
 /// --smt2 or --terms: stdout is the query, the statistics go to stderr
 static bool queryOut() { return smt2 || terms; }
 
 static cl::opt<sea::solver::Smt2Dialect> smt2Dialect(
     "smt2-dialect",
-    cl::desc("The SMT-LIB of --smt2, --split-smt2 and --ack-relax-smt2 "
-             "(z3's printer; include/sea/Expr/Smt/Smt2Dialect.hh)"),
+    cl::desc("SMT-LIB of --smt2 / --split-smt2 / --ack-relax-smt2; default z3"),
     cl::init(sea::solver::Smt2Dialect::Native),
     cl::values(
-        clEnumValN(sea::solver::Smt2Dialect::Native, "z3",
-                   "the query z3 solves, under z3's names (default); a "
-                   "construct Yices or Bitwuzla does not read is named in "
-                   "the header and warned (smt2.nonportable.<name>)"),
-        clEnumValN(sea::solver::Smt2Dialect::Portable, "portable",
-                   "for z3, Yices and Bitwuzla: z3-only predicates (mul "
-                   "overflow, bvredor / bvredand) expanded exactly; what "
-                   "has no portable form is warned")));
+        clEnumValN(
+            sea::solver::Smt2Dialect::Native, "z3",
+            "z3's query and names (default); non-portable constructs warned"),
+        clEnumValN(
+            sea::solver::Smt2Dialect::Portable, "portable",
+            "z3-only predicates expanded exactly (z3, Yices, Bitwuzla)")),
+    cl::cat(catSmt2));
 
-static cl::opt<unsigned> unrollBound(
-    "unroll",
-    cl::desc(
-        "With --lower: unroll the loops of the program to k head "
-        "executions per loop and context (sea-lcssa, then "
-        "sea-unroll{bound=k}, first, before sea-lower-seaimp and "
-        "before anything reads the program; docs/design/Unroll.md). A loop "
-        "cut at k is assumed not reached (assume.unroll-bound), unless "
-        "--unroll-check-cuts checks it. No default: a program with a loop "
-        "needs it"),
-    cl::value_desc("k"), cl::init(0));
+static cl::opt<unsigned>
+    unrollBound("unroll",
+                cl::desc("With --lower: unroll loops to k head executions; no "
+                         "default (loops need it)"),
+                cl::value_desc("k"), cl::init(0), cl::cat(catUnroll));
 
 static cl::list<std::string> unrollAt(
     "unroll-at",
-    cl::desc("With --unroll: the bound of one loop, <head id>=<k> "
-             "(repeatable; the head id the cuts report, unroll-bound-reached: "
-             "head=<id>): k head executions per context of that loop, "
-             "inside an outer loop per outer iteration; other loops use "
-             "--unroll. An id that heads no loop is error "
-             "unroll.unknown-head, naming the heads"),
-    cl::value_desc("head=k"));
+    cl::desc("With --unroll: bound of one loop, <head id>=<k> (repeatable)"),
+    cl::value_desc("head=k"), cl::cat(catUnroll));
 
 static cl::opt<std::string> unrollBoundsFile(
     "unroll-bounds",
-    cl::desc("With --unroll: per-loop bounds from a loops file "
-             "(docs/reference/loops-file.md; what --unroll-loops-out "
-             "writes, or a subset: {\"programs\": {<name>: {\"loops\": "
-             "[{\"head\", \"bound\"}]}}}); --unroll-at overrides it, "
-             "--unroll is the bound of the loops neither names. An unknown "
-             "program or head is an error"),
-    cl::value_desc("file"));
+    cl::desc("With --unroll: per-loop bounds from a loops file"),
+    cl::value_desc("file"), cl::cat(catUnroll));
 
 static cl::opt<std::string> unrollLoopsOut(
     "unroll-loops-out",
-    cl::desc("Write the loops file (docs/reference/loops-file.md): each "
-             "selected program's loops as a tree (head id, location, depth, "
-             "exits, children) with the bound each gets (null without "
-             "--unroll); after --unroll-check-cuts, rewritten with the "
-             "reached cuts per loop"),
-    cl::value_desc("file"));
+    cl::desc(
+        "Write the loops file (heads, bounds; reached cuts after a cut check)"),
+    cl::value_desc("file"), cl::cat(catUnroll));
 
-static cl::list<std::string> cutQueryArgs(
-    "x-cut-query-arg", cl::Hidden,
-    cl::desc("Test only: an option passed to the cut query's job of "
-             "--unroll-check-cuts only (repeatable), e.g. a planted failure "
-             "there"));
+static cl::list<std::string>
+    cutQueryArgs("x-cut-query-arg", cl::Hidden,
+                 cl::desc("Test only: an option for the cut query's job only"),
+                 cl::cat(catUnroll));
 
 static cl::opt<std::string> diagKindPrefix(
     "x-diag-kind-prefix", cl::Hidden,
-    cl::desc("Internal: print every diagnostic kind with this prefix "
-             "(`[<prefix><kind>]`); --unroll-check-cuts gives its cut "
-             "query's job `unroll-cuts.`, whose diagnostics it relays"));
+    cl::desc("Internal: prefix every diagnostic kind (the cut query's job)"),
+    cl::cat(catUnroll));
 
-static cl::opt<unsigned> cutQueryFromRound(
-    "x-cut-query-from-round", cl::Hidden,
-    cl::desc("Test only: --x-cut-query-arg applies from this round of the "
-             "cut check on (0: every round), e.g. a later round unknown"),
-    cl::init(0));
-
-static cl::opt<bool> unrollCheckCuts(
-    "unroll-check-cuts",
-    cl::desc("With --unroll: when the query is unsat, check that no cut is "
-             "reachable (a separate query, the program's assertion assumed; "
-             "docs/design/Unroll.md, \"The cut\"): unsat drops "
-             "assume.unroll-bound (unroll-cuts: unreachable); a reachable "
-             "cut is unroll-bound-reached with its head and context, exit "
-             "status 9. With --check-inb the query is made of the job's "
-             "instrumented program; with --reach the cuts are its targets "
-             "(\"Composition with a job\"); other jobs are refused"),
-    cl::init(false));
-
-static cl::opt<bool> summarizeLoopsOpt(
-    "summarize-loops",
-    cl::desc("With --lower: replace each sea.loop that carries a summary "
-             "(inv, post) by the summary and its obligations "
-             "(sea-summarize-loops, first, before --unroll; "
-             "docs/design/PureLoops.md); unsat proves the original, a "
-             "confirmed sat is not a run of the original "
-             "(summary-cex: unconfirmed, result: unknown, exit status 10); "
-             "a loop the first slice refuses keeps unrolling (warning "
-             "summarize.<why>). Without it summaries are ignored"),
-    cl::init(false));
+static cl::opt<unsigned>
+    cutQueryFromRound("x-cut-query-from-round", cl::Hidden,
+                      cl::desc("Test only: --x-cut-query-arg from this round; "
+                               "default 0 (every round)"),
+                      cl::init(0), cl::cat(catUnroll));
 
 static cl::opt<bool>
-    lower("lower",
-          cl::desc("Run the VC lowering pipeline first (sea-opt "
-                   "--sea-vc-lower; lib/Transforms/Passes.cpp): "
-                   "sea-lower-seaimp (seaimp variables; run right after "
-                   "parsing), sea-verify-shadow (the shadow-memory "
-                   "refusals), sea-apply-tracking, sccp, "
-                   "sea-scalarize-structs; for "
-                   "abstract pointers sea-lower-shadow (pair keys of "
-                   "shadow memories), sea-drop-fresh-memhavoc, "
-                   "sea-lower-tracking, sea-lower-fat-pointers, "
-                   "sea-place-static; sea-widen-memory (--widen-memory=k); "
-                   "sea-expand-memset (not with --seam); sea-merge-asserts, "
-                   "sea-split-wide-access (wide accesses kept whole with "
-                   "--seam --seam-wide), sea-expand-intrinsics, "
-                   "sea-split-critical-edges; cse after sccp and "
-                   "canonicalize + cse before splitting edges "
-                   "(--lower-opt)"),
-          cl::init(false));
+    unrollCheckCuts("unroll-check-cuts",
+                    cl::desc("With --unroll: after unsat, check that no cut is "
+                             "reachable (exit 9 if one is)"),
+                    cl::init(false), cl::cat(catUnroll));
 
-static cl::opt<bool> lowerOpt(
-    "lower-opt",
-    cl::desc("With --lower: upstream cse after sccp, canonicalize + cse "
-             "after the lowerings (merge equal values, fold (constant "
-             "assumes / asserts, straight blocks, a load of a just-stored "
-             "value), erase dead ops and unreachable blocks; default on; "
-             "=false keeps every op)"),
-    cl::init(true));
+static cl::opt<bool>
+    summarizeLoopsOpt("summarize-loops",
+                      cl::desc("With --lower: replace summarized sea.loop ops "
+                               "by their obligations; default off"),
+                      cl::init(false), cl::cat(catUnroll));
+
+static cl::opt<bool> lower(
+    "lower",
+    cl::desc("Run the VC lowering first (sea-opt --sea-vc-lower); default off"),
+    cl::init(false), cl::cat(catLower));
+
+static cl::opt<bool>
+    lowerOpt("lower-opt",
+             cl::desc("With --lower: cse / canonicalize; default on"),
+             cl::init(true), cl::cat(catLower), cl::Hidden);
 
 static cl::opt<sea::RangeFoldMode> rangeFoldOpt(
     "range-fold",
-    cl::desc("With --lower: sea-range-fold before the final canonicalize: a "
-             "sea.icmp, i1 and / or / xor or select condition that the "
-             "integer ranges settle, with the simple bounds of dominating "
-             "sea.assume ops, is folded (docs/design/RangeFold.md); prints "
-             "vc.range-fold. Untuned default: off"),
-    cl::values(clEnumValN(sea::RangeFoldMode::Off, "off", "not run (default)"),
-               clEnumValN(sea::RangeFoldMode::Fold, "on", "fold"),
-               clEnumValN(sea::RangeFoldMode::Check, "check",
-                          "the paranoid job: assert every fold instead, "
-                          "drop the program's asserts; unsat = every fold "
-                          "valid")),
-    cl::init(sea::RangeFoldMode::Off));
+    cl::desc(
+        "With --lower: fold conditions settled by integer ranges; default off"),
+    cl::values(
+        clEnumValN(sea::RangeFoldMode::Off, "off", "not run (default)"),
+        clEnumValN(sea::RangeFoldMode::Fold, "on", "fold"),
+        clEnumValN(sea::RangeFoldMode::Check, "check",
+                   "the paranoid job: assert every fold, drop the asserts")),
+    cl::init(sea::RangeFoldMode::Off), cl::cat(catLower));
 
-static cl::opt<unsigned> expandMemMoveOpt(
-    "expand-memmove",
-    cl::desc("With --lower: a sea.memmove of a constant length <= K index "
-             "units (bytes for byte-addressed memories) becomes loads of "
-             "every source cell, then stores in address order "
-             "(sea-expand-small-memmove; exact, overlap included; K <= "
-             "1024). Every memmove is kept with --ptr-companion; a "
-             "fat-pointer companion memmove is expanded only with its data "
-             "memmove. "
-             "For --seam, whose memmove term (mcopy) leaves Ackermann "
-             "residue when the range test is undecided; prints "
-             "vc.expand-memmove. Untuned default: 0 (off)"),
-    cl::value_desc("K"), cl::init(0));
+static cl::opt<unsigned>
+    expandMemMoveOpt("expand-memmove",
+                     cl::desc("With --lower: memmove of constant length <= K "
+                              "as loads + stores; default 0"),
+                     cl::value_desc("K"), cl::init(0), cl::cat(catLower),
+                     cl::Hidden);
 
-static cl::opt<unsigned> boxAllExpandOpt(
-    "box-all-expand",
-    cl::desc("With --lower: a sea.box.all whose upper bounds are constants "
-             "and whose trip count (the product over its dimensions) is at "
-             "most K is expanded: the body at every index, and-reduced "
-             "(exact); larger or symbolic boxes get one nondet index. The "
-             "polarity rule is the same for both. 0: never. Prints "
-             "vc.box-all expanded= (docs/design/BoxAll.md). Untuned default"),
-    cl::value_desc("K"), cl::init(sea::kBoxAllExpandDefault));
+static cl::opt<unsigned>
+    boxAllExpandOpt("box-all-expand",
+                    cl::desc("With --lower: expand a constant sea.box.all of "
+                             "<= K indices; default 16"),
+                    cl::value_desc("K"), cl::init(sea::kBoxAllExpandDefault),
+                    cl::cat(catLower), cl::Hidden);
 
-static cl::list<std::string> lowerDisable(
-    "lower-disable",
-    cl::desc("With --lower: leave these optimization passes out of the "
-             "lowering (sccp, cse, canonicalize, assume-fold, prune-edges; "
-             "comma-separated): a lowering with and without one, compared "
-             "by utils/cover-diff.py, validates it"),
-    cl::value_desc("pass,..."), cl::CommaSeparated);
+static cl::list<std::string>
+    lowerDisable("lower-disable",
+                 cl::desc("With --lower: leave out passes "
+                          "(sccp,cse,canonicalize,assume-fold,prune-edges)"),
+                 cl::value_desc("pass,..."), cl::CommaSeparated,
+                 cl::cat(catLower));
 
 static cl::opt<std::string> placeOut(
     "place-out",
-    cl::desc("With --lower: write the placement of the program's objects "
-             "(sea-place-static place-out) to this file, one object per "
-             "line, for another lowering's --place-in"),
-    cl::value_desc("file"));
+    cl::desc("With --lower: write the placement of the objects to this file"),
+    cl::value_desc("file"), cl::cat(catLower), cl::Hidden);
 
 static cl::opt<std::string> printLowered(
     "print-lowered",
-    cl::desc("Write the program the VC encodes (after the lowering and "
-             "every other pass of sea-vc) to this file, with its locations, "
-             "named as the VC names it: the names of --split / "
-             "--split-leaves selectors and of the split.* and other report "
-             "lines (a nondet result is nd.<site> in the VC). The run goes "
-             "on (--vcgen-only: no solver)"),
-    cl::value_desc("file"));
+    cl::desc("Write the program the VC encodes (VC names) to this file"),
+    cl::value_desc("file"), cl::cat(catLower));
 
-static cl::opt<std::string> placeIn(
-    "place-in",
-    cl::desc("With --lower: place the objects at the bases of this file "
-             "(written by --place-out; sea-place-static place-in), checked "
-             "as placement does; an object the file does not name is an "
-             "error (place.in-unplaced)"),
-    cl::value_desc("file"));
+static cl::opt<std::string>
+    placeIn("place-in",
+            cl::desc("With --lower: place the objects at this file's bases"),
+            cl::value_desc("file"), cl::cat(catLower), cl::Hidden);
 
-static cl::opt<std::string> symbolicSizeOpt(
-    "symbolic-size",
-    cl::desc("With --lower, an abstract program: how placement bounds an "
-             "allocation of non-constant size, which gets "
-             "--max-symbolic-size units of room: assume (default; "
-             "`assume.symbolic-size-bound: allocs=<n> room=<r>`, warning "
-             "place.symbolic-size-assume), assert (a premise assert: a run "
-             "whose size exceeds the room fails it, `premise.failed:`, "
-             "exit 4; nothing assumed) or refuse (an error, "
-             "place.symbolic-size-refused)"),
-    cl::value_desc("assume|assert|refuse"), cl::init("assume"));
+static cl::opt<std::string>
+    symbolicSizeOpt("symbolic-size",
+                    cl::desc("With --lower: allocation of symbolic size; "
+                             "default assume (or assert, refuse)"),
+                    cl::value_desc("assume|assert|refuse"), cl::init("assume"),
+                    cl::cat(catLower), cl::Hidden);
 
-static cl::opt<uint64_t> maxSymbolicSizeOpt(
-    "max-symbolic-size",
-    cl::desc("With --lower, an abstract program: the units of room placement "
-             "reserves for an allocation of non-constant size (default "
-             "4096, SeaHorn's; not tuned)"),
-    cl::value_desc("N"), cl::init(sea::kPlaceMaxSymbolicSize));
+static cl::opt<uint64_t>
+    maxSymbolicSizeOpt("max-symbolic-size",
+                       cl::desc("With --lower: room of a symbolic-size "
+                                "allocation, units; default 4096"),
+                       cl::value_desc("N"),
+                       cl::init(sea::kPlaceMaxSymbolicSize), cl::cat(catLower),
+                       cl::Hidden);
 
 static cl::opt<std::string> placeSlotsOpt(
     "place-slots",
-    cl::desc("With --lower, an abstract program: aligned (default; each "
-             "object owns a power-of-two slot 2^s > its room, its base a "
-             "multiple of max(2^s, align); same order and windows; if the "
-             "slots do not fit, the plain placement with the warning "
-             "place.slots-fallback) or none (each object at its own align, "
-             "packed). Given explicitly, not with --place-in. The "
-             "placement is reported as place.* lines"),
-    cl::value_desc("aligned|none"), cl::init("aligned"));
+    cl::desc(
+        "With --lower: object placement aligned (default) or none (packed)"),
+    cl::value_desc("aligned|none"), cl::init("aligned"), cl::cat(catLower));
 
 static cl::opt<uint64_t> placeRedzoneOpt(
     "place-redzone",
-    cl::desc("With --lower, an abstract program: the units of free address "
-             "space placement leaves after every object (default 1, at "
-             "least 1): the one-past-the-end address of an object is never "
-             "in another object (sea-place-static's postcondition; a "
-             "--place-in file without it is an error, place.in-redzone). "
-             "The aligned slots always had 1 unit; larger values move "
-             "objects apart and shrink the largest object that fits"),
-    cl::value_desc("units"), cl::init(sea::kPlaceRedzoneDefault));
+    cl::desc(
+        "With --lower: free units after every object; default 1 (at least 1)"),
+    cl::value_desc("units"), cl::init(sea::kPlaceRedzoneDefault),
+    cl::cat(catLower), cl::Hidden);
 
 static cl::opt<sea::PtrMetaAddr> ptrMetaAddrOpt(
     "ptr-meta-addr",
-    cl::desc("With --lower, the fat-pointer lowering (the metadata of "
-             "sea.ptr.base / dereferenceable, and --check-inb): whether a "
-             "pointer's metadata records the address it belongs to"),
+    cl::desc(
+        "With --lower: address companion of pointer metadata; default off"),
     cl::values(
         clEnumValN(sea::PtrMetaAddr::Off, "off",
                    "no address companion (default): the queries of a pointer "
@@ -449,13 +380,12 @@ static cl::opt<sea::PtrMetaAddr> ptrMetaAddrOpt(
                    "length that is not a constant multiple of it), "
                    "`assume.ptr-int-copy-inb: checked=<n> int-loads=<n> "
                    "partial-ptr-writes=<n>`")),
-    cl::init(sea::PtrMetaAddr::Off));
+    cl::init(sea::PtrMetaAddr::Off), cl::cat(catMemory), cl::Hidden);
 
 static cl::opt<sea::PtrMetaRoot> ptrMetaRootOpt(
     "ptr-meta-root",
-    cl::desc("With --lower, the fat-pointer lowering: the offset / size "
-             "companions of a root memory (sea.mem.nondet, sea.mem.const), "
-             "read by a pointer load from a cell no pointer was stored to"),
+    cl::desc(
+        "With --lower: metadata of never-written pointer cells; default zero"),
     cl::values(
         clEnumValN(sea::PtrMetaRoot::Zero, "zero",
                    "constant 0 (default), the metadata of a pointer made "
@@ -469,499 +399,331 @@ static cl::opt<sea::PtrMetaRoot> ptrMetaRootOpt(
                    "unconstrained: the program's own assumes about such a "
                    "pointer constrain them, and the queries of loaded "
                    "pointers rest on ptr-meta-intact")),
-    cl::init(sea::PtrMetaRoot::Zero));
+    cl::init(sea::PtrMetaRoot::Zero), cl::cat(catMemory), cl::Hidden);
 
 static cl::opt<bool> addr0IsNull(
     "addr0-is-null",
-    cl::desc("The named assumption addr0-is-null (default on) in the "
-             "replays only: address 0 is the null pointer (zero bytes loaded "
-             "as a pointer are null, null's bytes as an integer 0, ptr.to_int "
-             "of null 0; `assume.addr0-is-null: uses=<n>` when relied on); "
-             "=false: such a replay stops. The VC identifies null with "
-             "address 0 either way (placement; `assume.addr0-is-null: vc`, "
-             "warning vc.addr0-is-null-off)"),
-    cl::init(true));
+    cl::desc("In replays: address 0 is null (named assumption); default on"),
+    cl::init(true), cl::cat(catLower), cl::Hidden);
 
 enum class MemhavocNull { Noop, Error };
-static cl::opt<MemhavocNull> memhavocNull(
-    "memhavoc-null",
-    cl::desc("sea.memhavoc of the null pointer in an abstract program, in "
-             "the lowering (sea-drop-fresh-memhavoc, "
-             "sea-guard-null-memhavoc) and the replays: "
-             "noop (default; an open semantics decision, counted as "
-             "`assume.memhavoc-null-noop: uses=<n>`, warning "
-             "interp.memhavoc-null-noop) or error (a memory-safety error, "
-             "as any access through null)"),
-    cl::values(clEnumValN(MemhavocNull::Noop, "noop", "a no-op"),
-               clEnumValN(MemhavocNull::Error, "error",
-                          "a memory-safety error")),
-    cl::init(MemhavocNull::Noop));
+static cl::opt<MemhavocNull>
+    memhavocNull("memhavoc-null",
+                 cl::desc("sea.memhavoc of null: noop (default) or error"),
+                 cl::values(clEnumValN(MemhavocNull::Noop, "noop", "a no-op"),
+                            clEnumValN(MemhavocNull::Error, "error",
+                                       "a memory-safety error")),
+                 cl::init(MemhavocNull::Noop), cl::cat(catLower), cl::Hidden);
 
-static cl::opt<bool> replayOriginalOpt(
-    "replay-original",
-    cl::desc("With --lower (or --sink-assumes), on sat: also run the input "
-             "program as it was before any pass on the model's inputs "
-             "(with --ptr-int-idiom: the program after sea-ptr-int-idiom, "
-             "the input before it cannot run abstractly) "
-             "(nondet sites; cells <object>+<offset> at the placed bases) "
-             "and check that it fails the same assertion "
-             "(replay.original:; exit 6 if not: a lowering bug)"),
-    cl::init(false));
+static cl::opt<bool>
+    replayOriginalOpt("replay-original",
+                      cl::desc("On sat: also replay the input program before "
+                               "any pass (exit 6 if it differs)"),
+                      cl::init(false), cl::cat(catReplay));
 
-static cl::opt<unsigned> widenMemory(
-    "widen-memory",
-    cl::desc("With --lower: give each byte memory whose accesses are all "
-             "aligned whole words the largest word size <= k (k, k/2, ..., "
-             "2) it qualifies for (sea-widen-memory; k a power of two)"),
-    cl::init(0));
+static cl::opt<unsigned>
+    widenMemory("widen-memory",
+                cl::desc("With --lower: byte memories -> aligned words of <= k "
+                         "bytes; 0 (default): off"),
+                cl::init(0), cl::cat(catLower));
 
-static cl::opt<bool> widenMemoryPerClass(
-    "widen-memory-per-class",
-    cl::desc("With --widen-memory=k: choose the word size per memory among "
-             "k, k/2, ..., 2 (default); false: k only, one word size for the "
-             "program"),
-    cl::init(true));
+static cl::opt<bool>
+    widenMemoryPerClass("widen-memory-per-class",
+                        cl::desc("With --widen-memory: word size per memory; "
+                                 "default true (false: k only)"),
+                        cl::init(true), cl::cat(catLower), cl::Hidden);
 
 static cl::opt<sea::JoinEncoding> joinEncoding(
-    "vc-join", cl::desc("How joins define block arguments"),
+    "vc-join", cl::desc("How joins define block arguments; default ite"),
     cl::values(clEnumValN(sea::JoinEncoding::Ite, "ite",
                           "ite over the incoming edges (default)"),
                clEnumValN(sea::JoinEncoding::Eq, "eq",
                           "fresh constant, guarded equality per edge")),
-    cl::init(sea::JoinEncoding::Ite));
+    cl::init(sea::JoinEncoding::Ite), cl::cat(catEncode), cl::Hidden);
 
-static cl::opt<bool> vcJoinCases(
-    "vc-join-cases",
-    cl::desc("Experimental, default off: build each ite join (block "
-             "arguments, pointer companions) as a cases term, expanded at "
-             "once to the same ite chain (the query does not change), and "
-             "print its `cases.<name>: <n>` counters"),
-    cl::init(false));
+static cl::opt<bool>
+    vcJoinCases("vc-join-cases",
+                cl::desc("Experimental: build ite joins as cases terms (same "
+                         "query); default off"),
+                cl::init(false), cl::cat(catEncode), cl::Hidden);
 
-static cl::opt<bool> vcCasesReorder(
-    "vc-cases-reorder",
-    cl::desc("Experimental, default off, needs --vc-join-cases: merge a pair "
-             "of a cases join whose value is an earlier pair's value into "
-             "that pair, conjoining the negations of the conditions it skips "
-             "(first-match semantics; changes the query)"),
-    cl::init(false));
+static cl::opt<bool>
+    vcCasesReorder("vc-cases-reorder",
+                   cl::desc("Experimental, needs --vc-join-cases: merge "
+                            "equal-value pairs; default off"),
+                   cl::init(false), cl::cat(catEncode), cl::Hidden);
 
-static cl::opt<bool> vcCasesDropDefault(
-    "vc-cases-drop-default",
-    cl::desc("Experimental, default off, needs --vc-join-cases: drop a pair "
-             "of a cases join whose value is the default, conjoining the "
-             "negation of its condition into the later pairs (changes the "
-             "query)"),
-    cl::init(false));
+static cl::opt<bool>
+    vcCasesDropDefault("vc-cases-drop-default",
+                       cl::desc("Experimental, needs --vc-join-cases: drop "
+                                "default-value pairs; default off"),
+                       cl::init(false), cl::cat(catEncode), cl::Hidden);
 
-static cl::opt<bool> seamWide(
-    "seam-wide",
-    cl::desc("With --seam: a load / store of a byte memory wider than a byte "
-             "is one width term (wselect / wstore), not split into bytes "
-             "(docs/design/SeaM-mixed-width.md); the boundary expands what "
-             "is left. Experimental, default off"),
-    cl::init(false));
+static cl::opt<bool>
+    seamWide("seam-wide",
+             cl::desc("With --seam: one width term per wide byte-memory "
+                      "access; experimental, default off"),
+             cl::init(false), cl::cat(catSeam));
 
 enum class SeamBoxSet { Symbolic, All };
 static cl::opt<SeamBoxSet> seamBoxSet(
     "seam-box-set",
-    cl::desc("With --seam: which sea.box.set ops of a shadow memory with an "
-             "address index, or of an exact data memory with an index of at "
-             "least 64 bits, are one mgen term (docs/design/BoxSet.md, "
-             "\"SeaM\"); the others are expanded into stores"),
+    cl::desc("With --seam: sea.box.set ops kept as mgen terms; default all"),
     cl::values(clEnumValN(SeamBoxSet::Symbolic, "symbolic",
                           "those of a count that is not a constant (a "
                           "constant count is expanded)"),
                clEnumValN(SeamBoxSet::All, "all",
                           "every one, constant counts too (default)")),
-    cl::init(SeamBoxSet::All));
+    cl::init(SeamBoxSet::All), cl::cat(catSeam), cl::Hidden);
 
 enum class WordsMode { Off, Auto, All };
 static cl::opt<WordsMode> seamWords(
     "seam-words",
-    cl::desc("With --seam: initial byte memories (nd.<site>, memhavoc "
-             "arrays) only read in the query are re-encoded as 8-byte word "
-             "arrays at the solver boundary, exactly "
-             "(docs/design/SeaM-initial-words.md). Experimental"),
-    cl::values(clEnumValN(WordsMode::Off, "off", "never (default)"),
-               clEnumValN(WordsMode::Auto, "auto",
-                          "arrays whose aligned 8-byte reads cover the bytes "
-                          "read otherwise"),
-               clEnumValN(WordsMode::All, "all", "every eligible array")),
-    cl::init(WordsMode::Off));
+    cl::desc("With --seam: initial byte memories as 8-byte word arrays; "
+             "default off"),
+    cl::values(
+        clEnumValN(WordsMode::Off, "off", "never (default)"),
+        clEnumValN(WordsMode::Auto, "auto",
+                   "arrays whose aligned 8-byte reads cover the other reads"),
+        clEnumValN(WordsMode::All, "all", "every eligible array")),
+    cl::init(WordsMode::Off), cl::cat(catSeam));
 
-static cl::opt<std::string> ackDumpPairs(
-    "ack-dump-pairs",
-    cl::desc("With the Ackermann lowering on: write every lowered read "
-             "(`read <array> <k> <index>`) and every constrained pair "
-             "(`pair <array> <k> <l>`) to <file> (pair-class census)"),
-    cl::value_desc("file"));
+static cl::opt<std::string>
+    ackDumpPairs("ack-dump-pairs",
+                 cl::desc("With Ackermann on: write lowered reads and "
+                          "constrained pairs to a file"),
+                 cl::value_desc("file"), cl::cat(catAckermann));
 
 static cl::opt<bool> wordsCheck(
     "words-check",
-    cl::desc("With --seam-words: check the word query against the byte query "
-             "(z3: the defining equations A_w[j] = concat(A[j+7..j]) of every "
-             "word index read, and the two queries differ: expected unsat). "
-             "Exit 2 if not"),
-    cl::init(false));
-static cl::opt<unsigned> wordsCheckTimeout(
-    "words-check-timeout",
-    cl::desc("Seconds for --words-check (0: none; default 60)"), cl::init(60));
-static cl::opt<uint64_t> wordsCheckRlimit(
-    "words-check-rlimit",
-    cl::desc("z3's resource limit for --words-check (0: none; deterministic, "
-             "unlike --words-check-timeout). Untuned: unset until a corpus "
-             "sweep sets a default. An exhausted check is `unknown "
-             "reason=rlimit`"),
-    cl::init(0), cl::value_desc("n"));
+    cl::desc(
+        "With --seam-words: check word vs byte query (exit 2 if they differ)"),
+    cl::init(false), cl::cat(catSeam), cl::Hidden);
+static cl::opt<unsigned>
+    wordsCheckTimeout("words-check-timeout",
+                      cl::desc("Seconds for --words-check; default 60"),
+                      cl::init(60), cl::cat(catSeam), cl::Hidden);
+static cl::opt<uint64_t>
+    wordsCheckRlimit("words-check-rlimit",
+                     cl::desc("z3 rlimit for --words-check; 0 (default): none"),
+                     cl::init(0), cl::value_desc("n"), cl::cat(catSeam),
+                     cl::Hidden);
 
 static cl::opt<bool> checkAlign(
     "check-align",
-    cl::desc("With --lower: the A-ALIGN discharge job: assert every `align` "
-             "promise of a load / store / memset / memmove (after placement, "
-             "before widening), drop the program's own asserts; unsat = "
-             "every promise holds (within the bound)"),
-    cl::init(false));
+    cl::desc("With --lower: A-ALIGN job, assert every align promise"),
+    cl::init(false), cl::cat(catChecks));
 
-static cl::opt<bool> checkInb(
-    "check-inb",
-    cl::desc("With --lower, --seam and --ackermannize=off, on an abstract "
-             "program: the A-INB discharge job: a bounds check before every "
-             "access (sea-check-inb), the program's asserts dropped, one "
-             "part per check left (sea-split-asserts, the earlier checks "
-             "assumed), each part an ordinary safety query in a process of "
-             "its own; unsat = every access stays in its object (within the "
-             "bound). docs/design/CheckInb.md"),
-    cl::init(false));
+static cl::opt<bool>
+    checkInb("check-inb",
+             cl::desc("A-INB job: bounds-check every access (needs --lower "
+                      "--seam --ackermannize=off)"),
+             cl::init(false), cl::cat(catChecks));
 static cl::opt<std::string> checkInbDir(
     "check-inb-dir",
-    cl::desc("With --check-inb: keep each part (part-<i>.mlir) and its "
-             "output (part-<i>.jsonl, part-<i>.err) in this directory "
-             "(default: a temporary one, removed)"),
-    cl::value_desc("dir"), cl::init(""));
+    cl::desc("With --check-inb: keep parts and outputs in this directory"),
+    cl::value_desc("dir"), cl::init(""), cl::cat(catChecks));
 static cl::opt<bool> checkInbStatic(
     "check-inb-static",
-    cl::desc("With --check-inb: the static discharge of checks proved with "
-             "constants (tier (a); default on; off: every check is a part)"),
-    cl::init(true));
+    cl::desc(
+        "With --check-inb: discharge constant checks statically; default on"),
+    cl::init(true), cl::cat(catChecks), cl::Hidden);
 static cl::opt<bool> checkInbKeep(
     "check-inb-keep",
-    cl::desc("With --check-inb: keep the temporary job directory (parts, "
-             "manifest.json, outputs) and print its path "
-             "(check-inb-dir: <path>); for debugging"),
-    cl::init(false));
+    cl::desc("With --check-inb: keep the temporary job directory and print it"),
+    cl::init(false), cl::cat(catChecks), cl::Hidden);
 static cl::opt<unsigned> checkInbMaxTime(
     "check-inb-max-time",
-    cl::desc("With --check-inb: start no part after this many seconds (0: "
-             "no limit); the parts not run are skipped, the verdict unknown"),
-    cl::value_desc("s"), cl::init(0));
+    cl::desc(
+        "With --check-inb: start no part after this many s; 0 (default): none"),
+    cl::value_desc("s"), cl::init(0), cl::cat(catChecks), cl::Hidden);
 
 static cl::opt<bool> checkPtrIndex(
     "check-ptr-index",
-    cl::desc("With --lower: the paranoid job of the trusted GEP flags: assert "
-             "the no-wrap promise (P1-P3) of every inbounds / nusw / nuw "
-             "sea.ptr.index at the accesses that use it, drop the program's "
-             "own asserts; unsat = every used promise holds (within the "
-             "bound). Not with --check-align (docs/design/PtrIndex.md "
-             "section 6)"),
-    cl::init(false));
+    cl::desc("With --lower: assert every used GEP no-wrap promise"),
+    cl::init(false), cl::cat(catChecks));
 
-static cl::opt<bool> vcTypecheck(
-    "vc-typecheck",
-    cl::desc("Type-check the whole query before the solver (Expr's "
-             "TypeChecker): an ill-typed term is the error vc.ill-typed, a "
-             "bug in the VC (PtrSort rev 5, S0: the check the pointer sort "
-             "relies on). Default on: 2.3 s over vcc-pi2's 228 queries, "
-             "against ~19 s of VC time; --vc-typecheck=false off"),
-    cl::init(true));
+static cl::opt<bool>
+    vcTypecheck("vc-typecheck",
+                cl::desc("Type-check the query before the solver (error "
+                         "vc.ill-typed); default on"),
+                cl::init(true), cl::cat(catEncode), cl::Hidden);
 
 enum class PtrMode { Auto, Opaque, Address };
 static cl::opt<PtrMode> ptrMode(
     "ptr-mode",
-    cl::desc("The pointer model (docs/design/PtrSort.md rev 5): opaque "
-             "pointers (provenance + offset + meta; no int-to-ptr) or "
-             "addresses (pointers may be packed into integers). Classified "
-             "on the input program and reported (vc.ptr-mode); the encoding "
-             "of addr.from_int reads it (PTR_FROM_INT in address mode)"),
-    cl::values(clEnumValN(PtrMode::Auto, "auto",
-                          "address mode iff the program has an int-to-ptr "
-                          "(sea.ptr.from_int / sea.addr.from_int) (default)"),
-               clEnumValN(PtrMode::Opaque, "opaque",
-                          "opaque pointers; an int-to-ptr is the error "
-                          "vc.int-to-ptr"),
-               clEnumValN(PtrMode::Address, "address", "address mode")),
-    cl::init(PtrMode::Auto));
+    cl::desc(
+        "Pointer model; default auto (address iff the program has int-to-ptr)"),
+    cl::values(
+        clEnumValN(PtrMode::Auto, "auto",
+                   "address mode iff the program has an int-to-ptr (default)"),
+        clEnumValN(PtrMode::Opaque, "opaque",
+                   "opaque pointers; an int-to-ptr is the error "
+                   "vc.int-to-ptr"),
+        clEnumValN(PtrMode::Address, "address", "address mode")),
+    cl::init(PtrMode::Auto), cl::cat(catMemory));
 
-static cl::opt<bool> ptrIntIdiom(
-    "ptr-int-idiom",
-    cl::desc("Run sea-ptr-int-idiom on the input first: a choice between a "
-             "pointer and null written through integers "
-             "(from_int(select(c, 0, to_int(p))), from_int(sext(b) & "
-             "to_int(p))) becomes a pointer select, with p's object. Rests "
-             "on the named assumption ptrint-provenance (reported: "
-             "assume.ptrint-provenance: select=<n> mask=<n>); the pointer "
-             "mode is classified after it. Off by default"),
-    cl::init(false));
+static cl::opt<bool>
+    ptrIntIdiom("ptr-int-idiom",
+                cl::desc("Rewrite pointer-or-null integer idioms (assume "
+                         "ptrint-provenance); default off"),
+                cl::init(false), cl::cat(catLower), cl::Hidden);
 
 static cl::opt<bool> vcTypecheckPlant(
     "vc-typecheck-plant", cl::Hidden,
-    cl::desc("Test hook: conjoin an ill-typed term to the query (an 8-bit "
-             "and a 16-bit numeral compared), so a test shows --vc-typecheck "
-             "catches it"),
-    cl::init(false));
+    cl::desc("Test only: conjoin an ill-typed term to the query"),
+    cl::init(false), cl::cat(catEncode));
 
 static cl::opt<bool> checkPtrIndexAssumeAsserts(
     "check-ptr-index-assume-asserts", cl::Hidden,
-    cl::desc("Diagnostic for --check-ptr-index, never a discharge: the "
-             "program's asserts become assumes (circular with the main "
-             "job)"),
-    cl::init(false));
+    cl::desc("Diagnostic for --check-ptr-index: asserts become assumes"),
+    cl::init(false), cl::cat(catChecks));
 
 static cl::opt<bool> widenMemoryReport(
     "widen-memory-report",
-    cl::desc("With --widen-memory: a remark per memory, widened or kept as "
-             "bytes and why (the first reason found)"),
-    cl::init(false));
+    cl::desc(
+        "With --widen-memory: a remark per memory, widened or not and why"),
+    cl::init(false), cl::cat(catLower), cl::Hidden);
 
 static cl::opt<std::string> z3Tactic(
     "z3-tactic",
-    cl::desc("z3's default tactic for the solver (global parameter "
-             "tactic.default_tactic, as SeaHorn's --horn-bmc-tactic; e.g. "
-             "smtfd, sat; a tactic ending in `sat)` or `sat` also sets "
-             "sat.euf=true, as SeaHorn). Applies to the solver of the verdict "
-             "only, not to the auxiliary checks. default: z3's own. With "
-             "--solver=arena: the tactic of the solve after the rewrite "
-             "(postblast, the default: z3's qfbv stage after the bit-blast; "
-             "aig; bitblast; default: z3's own; or a tactic expression)"),
-    cl::init("default"));
+    cl::desc("z3 default tactic (verdict solver only); default: z3's own; "
+             "with --solver=arena: after the rewrite, default postblast"),
+    cl::init("default"), cl::cat(catSolve));
 
 static cl::opt<std::string> z3Logic(
     "z3-logic",
-    cl::desc("z3's solver for this logic (SMT-LIB: ALL, or "
-             "[QF_][A|AX][UF][BV][LIA|LRA|LIRA|NIA|NRA|NIRA]; e.g. QF_BV, "
-             "QF_ABV, QF_UFBV, QF_AUFBV) for the solver of the verdict, the "
-             "reach, --ack-relax and --split part solvers, and the "
-             "--check-inb parts (each gets the option; not the auxiliary "
-             "checks). z3 solves the "
-             "first check with the logic's tactic and a check after more "
-             "assertions (--ack-relax-mode=incremental) with its incremental "
-             "solver: QF_BV its incremental SAT solver, the others and the "
-             "default its SMT core. A query outside the logic is an error "
-             "(vc.z3-logic-mismatch: z3 would drop what it does not "
-             "understand). default: z3's default solver (the logic probed at "
-             "the first check)"),
-    cl::value_desc("logic"), cl::init(""));
+    cl::desc(
+        "z3 solver for this SMT-LIB logic (e.g. QF_BV); default: z3's probe"),
+    cl::value_desc("logic"), cl::init(""), cl::cat(catSolve));
 
 static cl::opt<bool> z3PlantError(
     "z3-plant-error",
-    cl::desc("Testing only: make an invalid z3 API call when every z3 "
-             "solver is made (the first exits), as a z3 error of sea-vc's "
-             "own would"),
-    cl::init(false), cl::Hidden);
+    cl::desc("Test only: an invalid z3 API call when a z3 solver is made"),
+    cl::init(false), cl::Hidden, cl::cat(catSolve));
 
-static cl::list<std::string>
-    z3Params("z3-param",
-             cl::desc("A global z3 parameter, key=value (repeatable, or comma "
-                      "separated), set before any z3 solver is made"),
-             cl::CommaSeparated, cl::value_desc("key=value"));
+static cl::list<std::string> z3Params(
+    "z3-param",
+    cl::desc("Global z3 parameter key=value (repeatable or comma-separated)"),
+    cl::CommaSeparated, cl::value_desc("key=value"), cl::cat(catSolve));
 
 static cl::opt<unsigned> z3AigMaxMemory(
     "z3-aig-max-memory",
-    cl::desc("z3's global parameter tactic.qfbv.aig.max_memory: its QF_BV "
-             "tactic runs the steps after bit-blasting (simplify, solve-eqs, "
-             "aig) only while the process has allocated fewer than this many "
-             "MB (the whole process: earlier queries count). The low default "
-             "is deliberate: crossing it (warning smt.aig-limit-exceeded) "
-             "points at a query that grew; raise it per job. Not with "
-             "--z3-param=tactic.qfbv.aig.max_memory=. default: z3's (300)"),
-    cl::value_desc("MB"));
+    cl::desc("z3 tactic.qfbv.aig.max_memory, MB; default z3's 300"),
+    cl::value_desc("MB"), cl::cat(catSolve), cl::Hidden);
 
-static cl::opt<bool> sinkAssumes(
-    "sink-assumes",
-    cl::desc("Before the VC: replace every sea.assume by one assume of the "
-             "conjunction of the assumes on the path, right before the final "
-             "assert (sea-sink-assumes, SeaHorn's UnifyAssumes; exact). A "
-             "solver heuristic tradeoff, not tuned (on TX-PARSE: Yices' median "
-             "over seeds 2-3x faster, z3 mixed); prints vc.sink-assumes: <n "
-             "moved>. default: off"),
-    cl::init(false));
+static cl::opt<bool>
+    sinkAssumes("sink-assumes",
+                cl::desc("One assume of the path's assumes before the assert "
+                         "(exact); default off"),
+                cl::init(false), cl::cat(catLower));
 
 static cl::list<std::string> yicesParams(
     "yices-param",
-    cl::desc("With --solver=yices: a search parameter of every Yices check, "
-             "key=value (repeatable, or comma separated; yices_set_param, "
-             "e.g. random-seed=7 for seed variance). Printed as "
-             "solver.yices-param lines. default: Yices' own"),
-    cl::CommaSeparated, cl::value_desc("key=value"));
+    cl::desc("With --solver=yices: search parameter key=value; default Yices'"),
+    cl::CommaSeparated, cl::value_desc("key=value"), cl::cat(catSolve));
 
-static cl::list<std::string> yicesConfig(
-    "yices-config",
-    cl::desc("With --solver=yices: a context configuration key of every "
-             "Yices context, key=value (repeatable, or comma separated; "
-             "yices_set_config, e.g. solver-type, mode, array-solver). "
-             "default: Yices' general context (all theories, push-pop)"),
-    cl::CommaSeparated, cl::value_desc("key=value"));
+static cl::list<std::string>
+    yicesConfig("yices-config",
+                cl::desc("With --solver=yices: context config key=value; "
+                         "default general context"),
+                cl::CommaSeparated, cl::value_desc("key=value"),
+                cl::cat(catSolve), cl::Hidden);
 
 static cl::opt<std::string> yicesLogic(
     "yices-logic",
-    cl::desc("With --solver=yices: configure every Yices context for this "
-             "SMT-LIB logic first (yices_default_config_for_logic, e.g. "
-             "QF_BV: the bit-vector solver without the egraph; a query "
-             "outside the logic is an error). default: none (Yices' general "
-             "context)"),
-    cl::init(""));
+    cl::desc("With --solver=yices: context for this logic; default none"),
+    cl::init(""), cl::cat(catSolve), cl::Hidden);
 
 enum class MemEncoding { Array, Lambda };
 static cl::opt<MemEncoding> memEncoding(
-    "mem", cl::desc("Memory encoding of the VC"),
-    cl::values(clEnumValN(MemEncoding::Array, "array",
-                          "SMT arrays (default; --seam rewrites them)"),
-               clEnumValN(MemEncoding::Lambda, "lambda",
-                          "unary functions, SeaHorn's lambda encoding "
-                          "(docs/design/Lambda.md): z3 only, "
-                          "no assumption")),
-    cl::init(MemEncoding::Array));
+    "mem", cl::desc("Memory encoding: array (default) or lambda"),
+    cl::values(
+        clEnumValN(MemEncoding::Array, "array",
+                   "SMT arrays (default; --seam rewrites them)"),
+        clEnumValN(
+            MemEncoding::Lambda, "lambda",
+            "SeaHorn's lambda encoding (z3 only; docs/design/Lambda.md)")),
+    cl::init(MemEncoding::Array), cl::cat(catMemory));
 
 enum class LambdaSimplify { Z3, None };
 static cl::opt<LambdaSimplify> lambdaSimplify(
     "lambda-simplify",
-    cl::desc("--mem=lambda: the simplifier applied to every value written to "
-             "a register"),
+    cl::desc("--mem=lambda: simplifier of written values; default z3"),
     cl::values(clEnumValN(LambdaSimplify::Z3, "z3",
                           "z3's simplifier, one cache per VC (SeaHorn's "
                           "--horn-bv2-simplify; default)"),
                clEnumValN(LambdaSimplify::None, "none", "none")),
-    cl::init(LambdaSimplify::Z3));
+    cl::init(LambdaSimplify::Z3), cl::cat(catMemory), cl::Hidden);
 
 static cl::opt<unsigned> lambdaSimplifyEvery(
     "lambda-simplify-every",
-    cl::desc("--mem=lambda: simplify every k-th write only (default 1: "
-             "every write)"),
-    cl::init(1));
+    cl::desc("--mem=lambda: simplify every k-th write; default 1"), cl::init(1),
+    cl::cat(catMemory), cl::Hidden);
 
-static cl::opt<bool> lambdaCheckScopes(
-    "lambda-check-scopes",
-    cl::desc("--mem=lambda: check that no value written to a register has a "
-             "free bound variable (error vc.lambda-free-bvar; a debug "
-             "check, a walk per write)"),
-    cl::init(false));
+static cl::opt<bool>
+    lambdaCheckScopes("lambda-check-scopes",
+                      cl::desc("--mem=lambda: check written values for free "
+                               "bound variables; default off"),
+                      cl::init(false), cl::cat(catMemory), cl::Hidden);
 
 static cl::opt<bool> lambdaFinalSimplify(
     "lambda-final-simplify",
-    cl::desc("--mem=lambda: also simplify the whole query with z3 before "
-             "solving (a separate step from z3's own preprocessing)"),
-    cl::init(false));
+    cl::desc(
+        "--mem=lambda: also simplify the whole query with z3; default off"),
+    cl::init(false), cl::cat(catMemory), cl::Hidden);
 
-static cl::opt<bool> seam(
-    "seam",
-    cl::desc("SeaM (docs/design/SeaM.md): encode each object base "
-             "(sea.segment) as the object term segment(obj.<name>, "
-             "<address>), erased at the solver boundary to the constant "
-             "obj.<name> with obj.<name> = <address> "
-             "(docs/design/PtrSegment.md), and rewrite every load and store as "
-             "it is encoded (object-aware read-over-write, pointer "
-             "normalization, ite and Boolean simplification). Requires "
-             "--vc-join=ite"),
-    cl::init(false));
+static cl::opt<bool> seam("seam",
+                          cl::desc("SeaM: object-aware rewriting of loads and "
+                                   "stores (needs placed objects)"),
+                          cl::init(false), cl::cat(catSeam));
 
 static cl::opt<bool> simplifyOpt(
     "simplify",
-    cl::desc("Normalize every term of the VC (side conditions and query) with "
-             "the bit-vector and Boolean rules of include/sea/Expr/BvRules.hh "
-             "(extract / concat, linear equalities, argument order of bvadd / "
-             "bvmul / bvand / bvor / bvxor / and / or, Boolean ite), each "
-             "valid over plain bit-vectors. Not with --seam (it has this on by "
-             "default; "
-             "--seam-simplify=0 turns it off)"),
-    cl::init(false));
+    cl::desc("Normalize every VC term (BvRules); default off, on under --seam"),
+    cl::init(false), cl::cat(catEncode));
 
-static cl::opt<bool> seamSimplify(
-    "seam-simplify",
-    cl::desc("With --seam: the --simplify rules (default on). "
-             "--seam-simplify=0 keeps the rules of the memory terms only"),
-    cl::init(true));
+static cl::opt<bool>
+    seamSimplify("seam-simplify",
+                 cl::desc("With --seam: the --simplify rules; default on"),
+                 cl::init(true), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<bool> ackStride(
-    "ack-stride",
-    cl::desc("The stride rule in the Ackermann lowering (with --seam): two "
-             "reads whose addresses are sea.ptr.index nodes with a promise "
-             "(inbounds / nusw / nuw, trusted), over one base, whose offsets "
-             "can never be equal as integers (the gcd of the strides does not "
-             "divide the constant difference) get no constraint "
-             "(docs/design/PtrIndex.md section 5); counted "
-             "vc.ackermann-stride-pairs; default on, --ack-stride=false off"),
-    cl::init(true));
+static cl::opt<bool> ackStride("ack-stride",
+                               cl::desc("With --seam: Ackermann stride rule "
+                                        "(trusted GEP promises); default on"),
+                               cl::init(true), cl::cat(catAckermann),
+                               cl::Hidden);
 
-static cl::opt<bool> ackDecider(
-    "ack-decider",
-    cl::desc("The difference decider in the Ackermann lowering: a pair of "
-             "reads whose indices are never equal by ranges of their "
-             "cancelled difference (intervals, congruences, signed "
-             "representatives of sext, the layout values; through ite / "
-             "bvadd / bvsub leaves) gets no constraint. Exact (premise "
-             "LAYOUT, a conjunct of the query); on the index the lowering "
-             "compares, at its width (k bits under --narrow-offsets). "
-             "Counted vc.ackermann-decider-*; default on, "
-             "--ack-decider=false off (docs/design/Ackermann.md)"),
-    cl::init(true));
+static cl::opt<bool>
+    ackDecider("ack-decider",
+               cl::desc("Ackermann difference decider (exact); default on"),
+               cl::init(true), cl::cat(catAckermann), cl::Hidden);
 
 static cl::opt<unsigned> ackDeciderLeaves(
     "ack-decider-leaves",
-    cl::desc("--ack-decider: at most this many leaves per index node (else "
-             "the node is one leaf); default 256 (untuned)"),
-    cl::init(256));
+    cl::desc("--ack-decider: leaves per index node; default 256"),
+    cl::init(256), cl::cat(catAckermann), cl::Hidden);
 
 static cl::opt<unsigned> ackDeciderLeafPairs(
     "ack-decider-leaf-pairs",
-    cl::desc("--ack-decider: at most this many leaf pairs per read pair "
-             "(else no leaf split, counted vc.ackermann-decider-budget); "
-             "default 16384 (untuned)"),
-    cl::init(16384));
+    cl::desc("--ack-decider: leaf pairs per read pair; default 16384"),
+    cl::init(16384), cl::cat(catAckermann), cl::Hidden);
 
-static cl::opt<bool> ackOwn(
-    "ack-own",
-    cl::desc("The ownership drop in the Ackermann lowering (with --seam): a "
-             "pair of reads of two different objects (every address of each "
-             "index a pointer into its object; a load's reads and the selects "
-             "the boundary made for memory operations, not shadow reads) gets "
-             "no constraint. An unsat answer needs no premise (dropping "
-             "constraints only adds models); the sat answers rest on "
-             "A-INB/A-OWN, shown by the vc.ackermann-own-* counters. A "
-             "sat model that puts two such reads at one index is "
-             "vc.ackermann-inconsistent (status 2), unless the replayed run "
-             "fails the assertion and validates (vc.ack-own-collision-"
-             "excused). Off by default "
-             "(docs/design/Ackermann.md, \"The ownership drop\")"),
-    cl::init(false));
+static cl::opt<bool> ackOwn("ack-own",
+                            cl::desc("With --seam: Ackermann ownership drop "
+                                     "(sat rests on A-INB); default off"),
+                            cl::init(false), cl::cat(catAckermann), cl::Hidden);
 
-static cl::opt<bool> ackArm(
-    "ack-arm",
-    cl::desc("ARM separation in the Ackermann lowering (with --seam): a pair "
-             "of reads whose ARM maps (of the addresses the reads' selects "
-             "had before the boundary) share no value gets no constraint. One "
-             "base with disjoint offset intervals: exact, right after the "
-             "difference decider (vc.ackermann-arm-interval-pairs). With "
-             "SeaM's premises on, after the ownership drop: different bases "
-             "or a size-0 provenance, resting on A-INB/A-OWN as --ack-own "
-             "and handled as its pairs in the model check (own-broken, "
-             "vc.ack-own-collision-excused); vc.ackermann-arm-cross-base-"
-             "pairs / -arm-size0-pairs. Off by default "
-             "(docs/design/Ackermann.md, \"ARM separation\")"),
-    cl::init(false));
+static cl::opt<bool>
+    ackArm("ack-arm",
+           cl::desc("With --seam: Ackermann ARM separation; default off"),
+           cl::init(false), cl::cat(catAckermann), cl::Hidden);
 
-static cl::opt<bool> ackCellsPlan(
-    "ack-cells-plan",
-    cl::desc("Cell representatives, the plan only (with --seam and the "
-             "Ackermann lowering): a second lowering made for the plan, "
-             "discarded, counts per group of objects (ARM over the reads' "
-             "access addresses) the constraints a cell mode would remove "
-             "(keep) against what it would add (the arms of the reads' case "
-             "splits, the cells, a constraint per cell and read in no known "
-             "object), by count and by bits; vc.cells-plan-*, one line per "
-             "group with --log=vc.cells-plan:2. The query is unchanged. "
-             "Off by default (docs/design/Ackermann.md, \"Cell "
-             "representatives: the plan\")"),
-    cl::init(false));
+static cl::opt<bool>
+    ackCellsPlan("ack-cells-plan",
+                 cl::desc("With --seam: count what cell representatives would "
+                          "change; default off"),
+                 cl::init(false), cl::cat(catAckermann), cl::Hidden);
 
 // --ack-cells-plan: one event per (array, object) of the plan
 static sea::log::Tag logCellsPlan(
@@ -969,56 +731,37 @@ static sea::log::Tag logCellsPlan(
     "--ack-cells-plan: per group of objects: reads by source, unknown "
     "reads, cells, arms, keep, both costs and both modes");
 
-static cl::opt<std::string> ackRelax(
-    "ack-relax",
-    cl::desc("Lazy Ackermann constraints, a diagnosis mode (off by default; "
-             "the eager lowering stays the default): the constraints the "
-             "lowering keeps after its drops are candidates; the selector "
-             "picks those of the first solve (all: none of them). Each round "
-             "solves on a fresh solver; a sat model that breaks omitted "
-             "constraints adds them and solves again; unsat, unknown or a "
-             "model that breaks none is the answer. After "
-             "--ack-relax-rounds the whole query is solved (vc.ack-relax-"
-             "stop: rounds). Needs the lowering; not with --smt2, "
-             "--vcgen-only, --reach or a split (docs/design/Ackermann.md, "
-             "\"Lazy constraints\")"),
-    cl::value_desc("selector"), cl::init(""));
+static cl::opt<std::string>
+    ackRelax("ack-relax",
+             cl::desc("Lazy Ackermann constraints (diagnosis), selector (e.g. "
+                      "all); default off"),
+             cl::value_desc("selector"), cl::init(""), cl::cat(catAckermann));
 
 static cl::opt<unsigned> ackRelaxRounds(
     "ack-relax-rounds",
-    cl::desc("--ack-relax: at most this many relaxed solves, then the whole "
-             "query; default 50 (untuned)"),
-    cl::init(50));
+    cl::desc("--ack-relax: relaxed solves before the whole query; default 50"),
+    cl::init(50), cl::cat(catAckermann), cl::Hidden);
 
 static cl::opt<unsigned> ackRelaxTestExpire(
     "ack-relax-test-expire",
-    cl::desc("Testing only: --ack-relax: the time budget of the loop counts "
-             "as gone after this many solves (a deterministic --timeout)"),
-    cl::init(0), cl::Hidden);
+    cl::desc("Test only: --ack-relax budget gone after this many solves"),
+    cl::init(0), cl::Hidden, cl::cat(catAckermann));
 
 enum class AckRelaxMode { Fresh, Incremental };
 static cl::opt<AckRelaxMode> ackRelaxMode(
     "ack-relax-mode",
-    cl::desc("--ack-relax: how the rounds solve. fresh (default): a new "
-             "solver per round, with the round's whole query. incremental: "
-             "one solver for every round; the first round asserts the query "
-             "without the omitted candidates, each later round asserts the "
-             "candidates the last model broke and checks again (z3: the "
-             "second check on runs on z3's incremental solver, which "
-             "--z3-logic picks; vc.ack-relax-round engine=)"),
+    cl::desc("--ack-relax: fresh (default) or incremental solver"),
     cl::values(clEnumValN(AckRelaxMode::Fresh, "fresh",
                           "a new solver per round"),
                clEnumValN(AckRelaxMode::Incremental, "incremental",
                           "one solver; broken candidates are asserted into "
                           "it")),
-    cl::init(AckRelaxMode::Fresh));
+    cl::init(AckRelaxMode::Fresh), cl::cat(catAckermann), cl::Hidden);
 
 static cl::opt<std::string> ackRelaxSmt2(
     "ack-relax-smt2",
-    cl::desc("--ack-relax: write the query of the last solve (the round that "
-             "answered, or the whole query after a fallback) as SMT-LIB to "
-             "this file"),
-    cl::value_desc("file"), cl::init(""));
+    cl::desc("--ack-relax: write the last solve's query to this file"),
+    cl::value_desc("file"), cl::init(""), cl::cat(catAckermann), cl::Hidden);
 
 /// vc.ackermann-inconsistent when the pairs at fault are --ack-own drops
 /// (or --ack-arm's premise classes)
@@ -1030,111 +773,60 @@ static constexpr const char *ownBrokenMessage =
     "object; the answer is not built on it (run without --ack-own / "
     "--ack-arm)";
 
-static cl::opt<bool> narrowOffsets(
-    "narrow-offsets",
-    cl::desc("With --seam and the Ackermann lowering: a read whose address "
-             "lies in a recorded access of an object of size N reads at "
-             "base + zext(low k bits of its offset), 2^k >= N; two such "
-             "reads of one object are compared at k bits. Rests on A-INB "
-             "for each such access (assume.a-inb, --seam-check states it; "
-             "docs/design/Ackermann.md, \"Narrowed offsets\"). Off by "
-             "default"),
-    cl::init(false));
+static cl::opt<bool>
+    narrowOffsets("narrow-offsets",
+                  cl::desc("With --seam + Ackermann: compare in-object reads "
+                           "at k bits (rests on A-INB)"),
+                  cl::init(false), cl::cat(catSeam));
 
 static cl::opt<uint64_t> narrowCheckRlimit(
     "narrow-check-rlimit",
-    cl::desc("z3's resource limit per --narrow-check obligation (0: none). "
-             "Default 50000000: untuned, a bound against runaway queries, "
-             "not measured on a corpus; an exhausted one is "
-             "narrow-check-unknown reason=rlimit. 64-bit; z3 enforces at "
-             "most 4294967295 (a larger value is clamped, "
-             "vc.limit-clamped)"),
-    cl::init(50000000));
+    cl::desc("z3 rlimit per --narrow-check obligation; default 50000000"),
+    cl::init(50000000), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<bool> narrowCheck(
-    "narrow-check",
-    cl::desc("With --narrow-offsets: for each narrowed read index base + S, "
-             "check that the A-INB of its read addresses gives S < 2^k (the "
-             "narrow-check: lines of --seam-check, without the rule trail; "
-             "also with --vcgen-only). That the narrowed index then equals "
-             "the index is the LowBits lemma, not checked per run. Exit 5 "
-             "if one is invalid, 7 if one is not proven"),
-    cl::init(false));
+static cl::opt<bool>
+    narrowCheck("narrow-check",
+                cl::desc("With --narrow-offsets: prove each narrowed index "
+                         "(exit 7 if unproven)"),
+                cl::init(false), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<bool> seamStride(
-    "seam-stride",
-    cl::desc("R-STRIDE in SeaM (with --seam): a store-map entry b + o is "
-             "skipped for a read at sea.ptr.index nodes with a promise over b "
-             "whose offsets never reach o (docs/design/PtrIndex.md section "
-             "0c). Uses the promises (premise.ptr-index) and, for a node "
-             "with a byte offset K != 0, A-NOWRAP (only for b + size - 2^n <= "
-             "K <= b, the window where in-bounds would give the same); "
-             "--seam-check checks the "
-             "firings under them. Opt-in, with known wrong answers (an "
-             "unsat that should be sat): an entry outside its object "
-             "justified by the signed no-wrap reading; after "
-             "constant offsets are folded mod 2^n into a GEP's byte offset; a "
-             "promise used where --check-ptr-index does "
-             "not reach it (through memory, a block argument or an integer "
-             "round trip)"),
-    cl::init(false));
+static cl::opt<bool>
+    seamStride("seam-stride",
+               cl::desc("With --seam: R-STRIDE, skip store-map entries by GEP "
+                        "promises; default off"),
+               cl::init(false), cl::cat(catSeam), cl::Hidden);
 
 enum class AckMode { Auto, On, Off };
 static cl::opt<AckMode> ackermannize(
     "ackermannize",
-    cl::desc("Lower reads of read-only array constants (initial memories, "
-             "memhavoc arrays) to fresh constants with functional-consistency "
-             "constraints, after the solver boundary "
-             "(docs/design/Ackermann.md)"),
-    cl::values(clEnumValN(AckMode::Auto, "auto",
-                          "on when the query has no store, except with "
-                          "--solver=bitwuzla (default)"),
-               clEnumValN(AckMode::On, "on",
-                          "always (arrays used other than by select are kept)"),
-               clEnumValN(AckMode::Off, "off", "never")),
-    cl::init(AckMode::Auto));
+    cl::desc("Lower read-only array reads to constants; default auto (no "
+             "store, not bitwuzla)"),
+    cl::values(
+        clEnumValN(
+            AckMode::Auto, "auto",
+            "on when the query has no store, not with bitwuzla (default)"),
+        clEnumValN(AckMode::On, "on",
+                   "always (arrays used other than by select are kept)"),
+        clEnumValN(AckMode::Off, "off", "never")),
+    cl::init(AckMode::Auto), cl::cat(catAckermann));
 
 enum class RoArrays { Array, Uf };
 static cl::opt<RoArrays> roArrays(
     "ro-arrays",
-    cl::desc("How the query states the read-only array constants the "
-             "Ackermann lowering would lower (used only under select) when "
-             "it does not lower them (--ackermannize=off, or auto that does "
-             "not lower): as arrays, or as uninterpreted functions of their "
-             "own index and cell sorts, uf.<A>(i) for select(A, i), "
-             "consistency left to the solver (docs/design/Ackermann.md, "
-             "\"Read-only arrays as functions\")"),
+    cl::desc("Read-only arrays not lowered: array (default) or uf"),
     cl::values(clEnumValN(RoArrays::Array, "array", "arrays (default)"),
                clEnumValN(RoArrays::Uf, "uf", "uninterpreted functions")),
-    cl::init(RoArrays::Array));
+    cl::init(RoArrays::Array), cl::cat(catAckermann), cl::Hidden);
 
-static cl::opt<bool> vcFoldTopEqs(
-    "vc-fold-top-eqs",
-    cl::desc("Substitute the top-level facts of the query after the "
-             "rewriting (T = c, the parts of concat(a, b) = c, Boolean "
-             "constants; the defining conjunct stays), then simplify again, "
-             "to a fixpoint, before the solver boundary and the Ackermann "
-             "lowering; after the lowering, eliminate the top-level "
-             "definitions x = c of constants (the Ackermann reads among "
-             "them) into a model trail that extends the solver's model. "
-             "Exact; needs --simplify (on under --seam); not with --reach "
-             "or --ack-relax; counted vc.fold-top-eqs, vc.model-trail. "
-             "Default: on where it applies (simplify on, no --reach, no "
-             "--ack-relax; also under --smt2 / --split-smt2: the written "
-             "query is equisatisfiable with the VC, not equivalent), else "
-             "off, the reason in vc.fold-top-eqs-status; "
-             "=true where it does not apply is an error, =false turns it "
-             "off (docs/design/FoldTopEqs.md)"),
-    cl::init(false));
+static cl::opt<bool>
+    vcFoldTopEqs("vc-fold-top-eqs",
+                 cl::desc("Fold top-level facts; default on where it applies "
+                          "(see vc.fold-top-eqs-status)"),
+                 cl::init(false), cl::cat(catEncode));
 
 static cl::opt<sea::ConcatIte> vcFoldConcatIte(
     "vc-fold-concat-ite",
-    cl::desc("With the fold of --vc-fold-top-eqs on: the concat-ite hoist "
-             "of each round, "
-             "concat of numerals and ites on one condition -> ite of concats "
-             "(counted vc.fold-top-eqs concat-ite=, refused "
-             "concat-ite-refused=; docs/design/FoldTopEqs.md, \"The "
-             "concat-ite hoist\")"),
+    cl::desc("With the fold: concat-ite hoist; default numeral"),
     cl::values(clEnumValN(sea::ConcatIte::Off, "off", "no hoist"),
                clEnumValN(sea::ConcatIte::Numeral, "numeral",
                           "only when every leaf is a concat of numerals and "
@@ -1142,44 +834,33 @@ static cl::opt<sea::ConcatIte> vcFoldConcatIte(
                           "(default)"),
                clEnumValN(sea::ConcatIte::All, "all",
                           "wherever it applies (leaves of any kind)")),
-    cl::init(sea::ConcatIte::Numeral));
+    cl::init(sea::ConcatIte::Numeral), cl::cat(catEncode), cl::Hidden);
 
 static cl::opt<bool> foldNoBaseSkip(
     "x-fold-top-eqs-no-base-skip", cl::Hidden,
-    cl::desc("Test only: the fold of --vc-fold-top-eqs also substitutes a "
-             "fact whose term mentions an object (skipped-base= counts 0; "
-             "docs/design/PtrSegment.md, \"What F2 does then\")"),
-    cl::init(false));
+    cl::desc(
+        "Test only: the fold also substitutes facts that mention an object"),
+    cl::init(false), cl::cat(catEncode));
 
 static cl::opt<bool> memLimitPlantReplay(
     "x-mem-limit-plant-replay", cl::Hidden,
-    cl::desc("Test only: under --mem-limit, the replay of a sat hits the "
-             "memory limit as it starts (as an allocation that fails there)"),
-    cl::init(false));
+    cl::desc("Test only: the replay hits the memory limit as it starts"),
+    cl::init(false), cl::cat(catSlow));
 
 static cl::opt<bool> modelTrailPlantSkip(
     "x-model-trail-plant-skip", cl::Hidden,
-    cl::desc("Test only: with --vc-fold-top-eqs, the model is not extended "
-             "by the trail (a replay that needs it diverges)"),
-    cl::init(false));
+    cl::desc("Test only: the model is not extended by the fold's trail"),
+    cl::init(false), cl::cat(catEncode));
 
 static cl::opt<std::string> modelTrailOut(
     "model-trail-out",
-    cl::desc("With the fold of --vc-fold-top-eqs on: write the model "
-             "trail to this file "
-             "(not stdout; with --split, <file>.part<N> per part), "
-             "JSON lines, one elimination per line in order, terms in "
-             "SMT-LIB over the symbols of the query (--smt2) "
-             "(docs/design/FoldTopEqs.md, \"Model trail\")"),
-    cl::value_desc("file"));
+    cl::desc("With the fold: write the model trail (JSON lines) to this file"),
+    cl::value_desc("file"), cl::cat(catEncode), cl::Hidden);
 
 enum class VcDefs { Inline, Nest, Eq, Hidden };
 static cl::opt<VcDefs> vcDefs(
     "vc-defs",
-    cl::desc("Named address sums, after the Ackermann lowering "
-             "(docs/design/SumNames.md): the index sums of the query that "
-             "share a prefix get fresh constants def.<k>, each address is "
-             "def.<k> + c or a parent's name plus the rest"),
+    cl::desc("Named address sums after Ackermann; default inline (no names)"),
     cl::values(clEnumValN(VcDefs::Inline, "inline",
                           "no names: the flat sums (default; not tuned)"),
                clEnumValN(VcDefs::Nest, "nest",
@@ -1192,35 +873,23 @@ static cl::opt<VcDefs> vcDefs(
                clEnumValN(VcDefs::Hidden, "hidden",
                           "names defined by two bvule atoms each, no "
                           "top-level equation")),
-    cl::init(VcDefs::Inline));
+    cl::init(VcDefs::Inline), cl::cat(catEncode), cl::Hidden);
 
-static cl::opt<bool> vcCanonicalSums(
-    "vc-canonical-sums",
-    cl::desc("Canonical linear forms of the query, the last encoding step "
-             "before the solver (docs/design/CanonicalSums.md): every "
-             "maximal bit-vector sum as P + ~N + c over one leaf order, "
-             "equalities with a sum side balanced; exact, no assumption. "
-             "Off by default (not tuned); not with --vc-defs"),
-    cl::init(false));
+static cl::opt<bool>
+    vcCanonicalSums("vc-canonical-sums",
+                    cl::desc("Canonical linear forms of the query sums; "
+                             "default off; not with --vc-defs"),
+                    cl::init(false), cl::cat(catEncode), cl::Hidden);
 
 static cl::opt<bool> solverNarySums(
     "solver-nary-sums",
-    cl::desc("Give the solvers an n-ary bit-vector add, mul, and, or and xor "
-             "of the query as one n-ary term (z3: one app, what z3's SMT-LIB "
-             "parser builds from --smt2; Yices: one yices_bvsum, the same "
-             "term) instead of a right-nested chain of binary ones; Bitwuzla "
-             "always gets the left-associated chain. Every solver of the "
-             "run's configuration (verdict, --smt2, --split-smt2, "
-             "--seam-check, --narrow-check, --reach; not the words, split or "
-             "eq-audit checks). "
-             "Off by default (not tuned)"),
-    cl::init(false));
+    cl::desc("Give the solvers n-ary add/mul/and/or/xor terms; default off"),
+    cl::init(false), cl::cat(catEncode), cl::Hidden);
 
 enum class CanonNeg { Bvnot, Sub, Auto };
 static cl::opt<CanonNeg> vcCanonicalSumsNeg(
     "vc-canonical-sums-neg",
-    cl::desc("With --vc-canonical-sums: how a sum's negative leaves N are "
-             "written (docs/design/CanonicalSums.md, \"The negation\")"),
+    cl::desc("With --vc-canonical-sums: negative leaves; default bvnot"),
     cl::values(clEnumValN(CanonNeg::Bvnot, "bvnot",
                           "(P + ~N) + (c+1): one adder chain (default; not "
                           "tuned)"),
@@ -1231,7 +900,7 @@ static cl::opt<CanonNeg> vcCanonicalSumsNeg(
                           "by the solver the query goes to (--solver; also "
                           "for --smt2): sub for Yices, bvnot for z3 and "
                           "Bitwuzla")),
-    cl::init(CanonNeg::Bvnot));
+    cl::init(CanonNeg::Bvnot), cl::cat(catEncode), cl::Hidden);
 
 /// --vc-canonical-sums-neg, auto resolved by the solver of the query
 static expr::CanonicalSums::NegForm canonNegForm() {
@@ -1249,9 +918,7 @@ static expr::CanonicalSums::NegForm canonNegForm() {
 
 static cl::opt<expr::CanonicalSums::EqForm> vcCanonicalSumsEq(
     "vc-canonical-sums-eq",
-    cl::desc("With --vc-canonical-sums: which equalities with a sum side "
-             "are balanced (docs/design/CanonicalSums.md, \"Balancing "
-             "equalities\")"),
+    cl::desc("With --vc-canonical-sums: balanced equalities; default balance"),
     cl::values(clEnumValN(expr::CanonicalSums::EqForm::Balance, "balance",
                           "every one (default; not tuned)"),
                clEnumValN(expr::CanonicalSums::EqForm::Unshared, "unshared",
@@ -1260,12 +927,12 @@ static cl::opt<expr::CanonicalSums::EqForm> vcCanonicalSumsEq(
                           "sums keeps its canonical sides"),
                clEnumValN(expr::CanonicalSums::EqForm::Keep, "keep",
                           "none: each side's sum canonical on its own")),
-    cl::init(expr::CanonicalSums::EqForm::Balance));
+    cl::init(expr::CanonicalSums::EqForm::Balance), cl::cat(catEncode),
+    cl::Hidden);
 
 static cl::opt<expr::CanonicalSums::InnerForm> vcCanonicalSumsInner(
     "vc-canonical-sums-inner",
-    cl::desc("With --vc-canonical-sums: what a sum inside a sum is "
-             "(docs/design/CanonicalSums.md, \"Shared inner sums\")"),
+    cl::desc("With --vc-canonical-sums: inner sums; default flatten"),
     cl::values(clEnumValN(expr::CanonicalSums::InnerForm::Flatten, "flatten",
                           "merged into its parent's form: one flat form per "
                           "maximal sum (default; not tuned)"),
@@ -1274,465 +941,294 @@ static cl::opt<expr::CanonicalSums::InnerForm> vcCanonicalSumsInner(
                           "a sum used more than once in the query is "
                           "canonical on its own, one node, and a leaf of "
                           "its parents")),
-    cl::init(expr::CanonicalSums::InnerForm::Flatten));
+    cl::init(expr::CanonicalSums::InnerForm::Flatten), cl::cat(catEncode),
+    cl::Hidden);
 
-static cl::opt<bool> dagStats(
-    "dag-stats",
-    cl::desc("Print the size of the query as a DAG (vc.dag-size) and the "
-             "distinct DAG nodes per operator (vc.dag-op: <op> <n>)"),
-    cl::init(false));
+static cl::opt<bool>
+    dagStats("dag-stats",
+             cl::desc("Print the query's DAG size and nodes per operator"),
+             cl::init(false), cl::cat(catSlow));
 
-static cl::opt<unsigned> rewriteBench(
-    "x-rewrite-bench", cl::Hidden,
-    cl::desc("Measurement only: at the last encoding step (before "
-             "--vc-canonical-sums), rewrite the query N times with a fresh "
-             "rewriter of the --simplify rules (BvRules.hh, no memory rule, "
-             "no premise) and print the times and counters (rwbench.* "
-             "lines; include/sea/Expr/RewriteBench.hh, docs/design/Arena.md). "
-             "The query is not changed. Its time and nodes count in "
-             "vc-time and the --max-nodes budget. 0: off"),
-    cl::init(0));
+static cl::opt<unsigned>
+    rewriteBench("x-rewrite-bench", cl::Hidden,
+                 cl::desc("Measurement only: rewrite the query N times with "
+                          "the --simplify rules (rwbench.*)"),
+                 cl::cat(catSlow), cl::init(0));
 
-static cl::opt<bool> arenaCompare(
-    "x-arena-compare", cl::Hidden,
-    cl::desc("Measurement only: at the place of --x-rewrite-bench, run the "
-             "arena BV slice (include/sea/Expr/Arena/Machine.hh) and the "
-             "current rewriter of the --simplify rules once each on the "
-             "query and compare the outputs modulo term order (arena.* "
-             "lines; docs/design/Arena.md, \"The BV slice\"). The query is "
-             "not changed"),
-    cl::init(false));
+static cl::opt<bool>
+    arenaCompare("x-arena-compare", cl::Hidden,
+                 cl::desc("Measurement only: the arena BV slice against the "
+                          "--simplify rewriter (arena.*)"),
+                 cl::cat(catSlow), cl::init(false));
 
 static cl::opt<std::string> arenaPolicy(
     "x-arena-policy", cl::Hidden,
-    cl::desc("With --x-arena-compare (an error without it): the arena's "
-             "policy, port (default), dag (DAG-aware: arena.vs-port and "
-             "arena.cone-port lines added; docs/design/Arena.md, "
-             "\"DAG-aware scheduler\") or reject"),
-    cl::init("port"));
+    cl::desc("With --x-arena-compare: policy port (default), dag or reject"),
+    cl::cat(catSlow), cl::init("port"));
 
 static cl::opt<bool> arenaNoRevisit(
     "x-arena-no-revisit", cl::Hidden,
-    cl::desc("With --x-arena-compare: do not wake the nodes of rejected "
-             "candidates when a node they would make appears "
-             "(docs/design/Arena.md, \"Revisiting rejected candidates\")"),
-    cl::init(false));
+    cl::desc(
+        "With --x-arena-compare: no wake of rejected candidates on new nodes"),
+    cl::cat(catSlow), cl::init(false));
 
-static cl::opt<bool> arenaNoFanoutRevisit(
-    "x-arena-no-fanout-revisit", cl::Hidden,
-    cl::desc("With --x-arena-compare: do not wake the nodes of rejected "
-             "candidates when a fanout their costing read changes "
-             "(docs/design/Arena.md, \"Revisiting rejected candidates\")"),
-    cl::init(false));
+static cl::opt<bool>
+    arenaNoFanoutRevisit("x-arena-no-fanout-revisit", cl::Hidden,
+                         cl::desc("With --x-arena-compare: no wake of rejected "
+                                  "candidates on fanout changes"),
+                         cl::cat(catSlow), cl::init(false));
 
-static cl::opt<bool> arenaNoLookahead(
-    "x-arena-no-lookahead", cl::Hidden,
-    cl::desc("With --x-arena-compare: cost every step alone, without the "
-             "follow-ups its rule enables (docs/design/Arena.md, "
-             "\"Lookahead\")"),
-    cl::init(false));
+static cl::opt<bool>
+    arenaNoLookahead("x-arena-no-lookahead", cl::Hidden,
+                     cl::desc("With --x-arena-compare: cost every step alone"),
+                     cl::cat(catSlow), cl::init(false));
 
 static cl::opt<std::string> arenaTies(
     "x-arena-ties", cl::Hidden,
-    cl::desc("With --x-arena-compare --x-arena-policy=dag: the queue's order "
-             "among nodes of one rank, id, term or walk (docs/design/Arena.md, "
-             "\"Term-order ties in the queue\")"),
+    cl::desc("With --x-arena-policy=dag: tie order id, term or walk"),
+    cl::cat(catSlow),
     cl::init(expr::arena::rw::tiesName(expr::arena::rw::kDefaultTies)));
 
-static cl::opt<std::string>
-    arenaLog("x-arena-log", cl::Hidden,
-             cl::desc("With --x-arena-compare: write <prefix>.log, .in.terms, "
-                      ".out.terms and .rules.json for utils/arena-certify.py"),
-             cl::init(""));
+static cl::opt<std::string> arenaLog(
+    "x-arena-log", cl::Hidden,
+    cl::desc("With --x-arena-compare: write the certificate log (<prefix>.*)"),
+    cl::cat(catSlow), cl::init(""));
 
 static cl::opt<std::string> arenaDumps(
     "x-arena-dumps", cl::Hidden,
-    cl::desc("With --x-arena-log: the query files, a comma-separated list of "
-             "terms (docs/design/ArenaFormat.md; what utils/arena-check.py "
-             "reads) and smt2 (for solvers; not read by the checker); "
-             "default terms"),
-    cl::init("terms"));
+    cl::desc("With --x-arena-log: query files, terms (default) and / or smt2"),
+    cl::cat(catSlow), cl::init("terms"));
 
 static cl::opt<bool> arenaLogInputRef(
     "x-arena-log-input-ref", cl::Hidden,
-    cl::desc("With --x-arena-log and terms dumps: the log names "
-             "<prefix>.in.terms and its hash instead of defining the input"),
-    cl::init(false));
+    cl::desc(
+        "With --x-arena-log: name the input terms file instead of defining it"),
+    cl::cat(catSlow), cl::init(false));
 
 static cl::opt<bool> arithStats(
     "arith-stats",
-    cl::desc("Print the multiplications, divisions and remainders of the "
-             "query the solver gets, by operator, width and operand kind "
-             "(numeral, ite of numerals, ite with symbolic leaves, two "
-             "non-constant terms), with the distinct ite conditions, in "
-             "total (arith.total, arith.op) and per source location of the "
-             "sea op that made them (arith.loc; nodes made or rewritten by a "
-             "later stage: unattributed). Works with --vcgen-only"),
-    cl::init(false));
+    cl::desc("Print mul / div / rem of the query by operator, width, location"),
+    cl::init(false), cl::cat(catSlow));
 static cl::opt<bool> iteStats(
     "ite-stats",
-    cl::desc("Report the values whose VC terms are ite trees (memories, "
-             "addresses, integers feeding mul/div/rem) per source location, "
-             "with leaves and conditions, and the loads at non-ground "
-             "addresses by kind and location (ite.* lines; also with "
-             "--vcgen-only; not with a split)"),
-    cl::init(false));
-static cl::opt<unsigned> iteStatsMax(
-    "ite-stats-max",
-    cl::desc("--ite-stats: the most ite.site lines per kind and ite.load-site "
-             "lines (default 40; 0: all); the summary lines count the rest"),
-    cl::init(40));
+    cl::desc("Report ite-tree values and non-ground loads per location"),
+    cl::init(false), cl::cat(catSlow));
+static cl::opt<unsigned>
+    iteStatsMax("ite-stats-max",
+                cl::desc("--ite-stats: lines per kind; default 40 (0: all)"),
+                cl::init(40), cl::cat(catSlow), cl::Hidden);
 
 static cl::opt<bool> seamStats(
     "seam-stats",
-    cl::desc("With --seam or --simplify: print the rewriter's counters as "
-             "`seam.<name>: <n>` lines (stderr with --smt2, else stdout)"),
-    cl::init(false));
+    cl::desc("With --seam or --simplify: print the rewriter's counters"),
+    cl::init(false), cl::cat(catSeam));
 
 static cl::opt<bool> seamPremises(
     "seam-premises",
-    cl::desc("With --seam: use the named premises A-SEP (no cell is accessed "
-             "through two different objects in one execution), A-NULL (no "
-             "access of positive width through an object of size 0, such as "
-             "null) and A-NOWRAP (an access address base + offset does not "
-             "wrap); reported as assume.a-sep / a-null / a-nowrap. "
-             "--seam-premises=0 uses no assumption: the rewriting is valid "
-             "over plain bit-vectors and arrays"),
-    cl::init(true));
+    cl::desc("With --seam: assume A-SEP, A-NULL, A-NOWRAP; default on"),
+    cl::init(true), cl::cat(catSeam));
 
 /// What a static out-of-object access (an access with no alternative inside
 /// its object) does to a run with the premises.
 enum class OutOfObject { Report, Fallback };
 static cl::opt<OutOfObject> seamOutOfObject(
     "seam-out-of-object",
-    cl::desc("With --seam: what a static out-of-object access does (an "
-             "access whose every address alternative is outside its "
-             "object). report (default): warning vc.seam-out-of-object and "
-             "the seam.out-of-object lines (where each lands: another "
-             "object, a gap cell another provenance also reaches (shared), "
-             "unknown, null, a gap); the premises stay, so an unsat holds "
-             "for the executions that do not reach such an access (an object "
-             "one may break A-SEP if it executes through that alternative "
-             "and the cell is also accessed through the other object, a "
-             "shared pair if both execute through the alternatives that "
-             "meet, an unknown one may; whatever its class, one through "
-             "null breaks A-NULL and one whose address wraps A-NOWRAP if "
-             "it executes through that alternative). "
-             "fallback: run again without the premises (as --seam-premises=0)"),
+    cl::desc("With --seam: static out-of-object access: report (default) or "
+             "fallback"),
     cl::values(clEnumValN(OutOfObject::Report, "report",
                           "report and keep the premises (default)"),
                clEnumValN(OutOfObject::Fallback, "fallback",
                           "report, then run without the premises")),
-    cl::init(OutOfObject::Report));
+    cl::init(OutOfObject::Report), cl::cat(catSeam));
 
-static cl::opt<bool> seamPruneSize0(
-    "seam-prune-size0",
-    cl::desc(
-        "With --seam: rule addr.prune-size0 (docs/design/SeaM-provenance.md, "
-        "step 0; uses A-NULL): drop the ite leaves of an access address "
-        "(load, store, memory-operation range) that point into an object of "
-        "size 0, such as null (default on; --seam-prune-size0=0 off)"),
-    cl::init(true));
+static cl::opt<bool>
+    seamPruneSize0("seam-prune-size0",
+                   cl::desc("With --seam: drop address leaves into size-0 "
+                            "objects (A-NULL); default on"),
+                   cl::init(true), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<bool> seamLayout(
-    "seam-layout",
-    cl::desc("With --seam and without the premises (--seam-premises=0, or "
-             "--seam-out-of-object=fallback): decide the address compares of "
-             "accesses and memop range tests between two placed objects at "
-             "numeral offsets by their placed numerals (cmp.layout, "
-             "mem.in-layout; uses: LAYOUT, a fact of the VC). Default on; "
-             "never for program compares"),
-    cl::init(true));
+static cl::opt<bool>
+    seamLayout("seam-layout",
+               cl::desc("With --seam, no premises: decide compares by placed "
+                        "numerals; default on"),
+               cl::init(true), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<bool> seamRowExpand(
-    "seam-row-expand",
-    cl::desc("With --seam: expand a read over a store whose address compare is "
-             "unknown into ite(i = j, v, select(a, j)) (default). "
-             "--seam-row-expand=0 keeps such a select for the solver (smaller "
-             "queries when most compares stay unknown; ARM, --seam-arm, "
-             "decides some)"),
-    cl::init(true));
+static cl::opt<bool>
+    seamRowExpand("seam-row-expand",
+                  cl::desc("With --seam: expand undecided read-over-write into "
+                           "an ite; default on"),
+                  cl::init(true), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<bool> seamCancelNeg(
-    "seam-cancel-neg",
-    cl::desc("With --seam: x + (0 - x) cancels in a sum and in a pointer "
-             "node's index pairs (add.cancel-neg, ptrindex.cancel-neg; "
-             "exact). Default on; =0 for comparison"),
-    cl::init(true));
+static cl::opt<bool>
+    seamCancelNeg("seam-cancel-neg",
+                  cl::desc("With --seam: cancel x + (0 - x); default on"),
+                  cl::init(true), cl::cat(catSeam), cl::Hidden);
 
 static cl::opt<bool> seamShadowKeyIn(
     "seam-shadow-key-in",
-    cl::desc("With --seam: a read of a shadow memory with pair keys at its "
-             "own object's key compares offsets, not whole keys "
-             "(shadow.key-in for a range, shadow.key-eq for a store; "
-             "exact; docs/design/ShadowMemories.md). Default on; =0 for "
-             "comparison"),
-    cl::init(true));
+    cl::desc("With --seam: shadow pair-key reads compare offsets; default on"),
+    cl::init(true), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<bool> seamShadowKeyCopy(
-    "seam-shadow-key-copy",
-    cl::desc("With --seam: a read through a memmove between shadow "
-             "memories with pair keys reads the source at a pair key of "
-             "the source object (shadow.key-copy; exact; "
-             "docs/design/ShadowMemories.md). Default on; =0 for "
-             "comparison"),
-    cl::init(true));
+static cl::opt<bool>
+    seamShadowKeyCopy("seam-shadow-key-copy",
+                      cl::desc("With --seam: shadow reads through memmove use "
+                               "source keys; default on"),
+                      cl::init(true), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<bool> seamShadowIndex(
-    "seam-shadow-index",
-    cl::desc("With --seam: a read of a shadow memory with pair keys "
-             "continues past the writes of other objects at once, by a "
-             "per-base index of the write chain (shadow.key-index; uses "
-             "LAYOUT; docs/design/ShadowMemories.md). Default on; =0 for "
-             "comparison"),
-    cl::init(true));
+static cl::opt<bool>
+    seamShadowIndex("seam-shadow-index",
+                    cl::desc("With --seam: shadow reads skip other objects' "
+                             "writes at once; default on"),
+                    cl::init(true), cl::cat(catSeam), cl::Hidden);
 
 static cl::opt<bool> seamRowGroup(
     "seam-row-group",
-    cl::desc("With --seam: an expanded read over consecutive undecided "
-             "writes of one value is one ite over the disjunction of their "
-             "compares, built at once (row.store-group / row.smap-group; "
-             "exact; linear in the chain, where merging one ite per write "
-             "was quadratic). Default on; =0 for comparison"),
-    cl::init(true));
+    cl::desc("With --seam: one ite over grouped undecided writes; default on"),
+    cl::init(true), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<bool> seamCheckInbPremise(
-    "seam-check-inb-premise",
-    cl::desc("With --seam: check that the addresses of every cross-object "
-             "decision (cmp.diff-base, cmp.size0-vacuous, arm.skip across "
-             "objects, a read decided apart from a memset / memmove / "
-             "memhavoc range, wow.commute, smap.commute and row.smap-skip "
-             "against each entry) lie in accesses whose in-bounds "
-             "condition the run "
-             "recorded (counters premise.inb-checked / "
-             "premise.inb-unrecorded; warning vc.inb-premise-unrecorded). "
-             "Default off: the matcher is still too narrow (keyed companions, "
-             "other normal forms of one address)"),
-    cl::init(false));
+static cl::opt<bool>
+    seamCheckInbPremise("seam-check-inb-premise",
+                        cl::desc("With --seam: check cross-object decisions' "
+                                 "addresses in their objects; default off"),
+                        cl::init(false), cl::cat(catSeam), cl::Hidden);
 
 static cl::opt<bool> seamPullIndex(
     "seam-pull-index",
-    cl::desc("With --seam: pull a PTR_INDEX node through its first ite, the "
-             "base or an index of any stride, within the leaf bound "
-             "(PtrSort S4; counter ptrindex.pull-ite-index). "
-             "Off: the parity rule only (the base ite, a stride-1 index "
-             "ite)"),
-    cl::init(false));
+    cl::desc("With --seam: pull pointer nodes through any ite; default off"),
+    cl::init(false), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<unsigned> seamResolveIteNodes(
-    "seam-resolve-ite-nodes",
-    cl::desc("With --seam: resolve a loaded pointer through an ite of "
-             "loaded values with at most N distinct ite nodes (a memoized "
-             "map over the DAG; PtrSort S4, counter "
-             "ptr.load-resolve-ite-dag). 0 (default): the leaf bound "
-             "(at most 4 tree leaves) only"),
-    cl::init(0));
+static cl::opt<unsigned>
+    seamResolveIteNodes("seam-resolve-ite-nodes",
+                        cl::desc("With --seam: resolve loaded pointers through "
+                                 "<= N ite nodes; default 0"),
+                        cl::init(0), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<unsigned> seamPullConcat(
-    "seam-pull-concat",
-    cl::desc("With --seam: resolve a split pointer load (a concat of bytes) "
-             "by pulling an ite condition out of the concat: one its ite "
-             "bytes share, else the first of its first ite byte (counter "
-             "ptr.load-resolve-concat.unshared); at most N pulls per load, "
-             "kept only when a side reassembles a stored pointer (PtrSort "
-             "S6 probe, counter ptr.load-resolve-concat). 0 (default): off"),
-    cl::init(0));
+static cl::opt<unsigned>
+    seamPullConcat("seam-pull-concat",
+                   cl::desc("With --seam: pull ite conditions out of split "
+                            "pointer loads, <= N; default 0"),
+                   cl::init(0), cl::cat(catSeam), cl::Hidden);
 
 static cl::opt<bool> seamCongruence(
     "seam-congruence",
-    cl::desc("With --seam: decide two addresses apart when their "
-             "difference is sum c_k x_k + d with 2^t dividing every c_k "
-             "and not d (exact, no premise; rule cmp.congruence; e.g. "
-             "T + 8i + 1 vs T + 8j). Default on; "
-             "--seam-congruence=false off"),
-    cl::init(true));
+    cl::desc("With --seam: decide addresses apart by divisibility; default on"),
+    cl::init(true), cl::cat(catSeam), cl::Hidden);
 
 static cl::opt<bool> seamWideIteOpen(
     "seam-wide-ite-open",
-    cl::desc("With --seam --seam-wide: W-ITE (a wide read over a write, an "
-             "ite address split into leaf pairs) also when a pair is "
-             "undecided: that leaf becomes the read at its own address "
-             "(counter wide.ite-leaf-open). Default off: W-ITE only when "
-             "every pair is decided (an open question, untuned)"),
-    cl::init(false));
+    cl::desc(
+        "With --seam-wide: W-ITE with undecided leaf pairs too; default off"),
+    cl::init(false), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<unsigned> seamOffsetLeaves(
-    "seam-offset-leaves",
-    cl::desc("With --seam: the boundary's byte expansion of a width term "
-             "at an ite address pushes the byte offset into the ite leaves, "
-             "ite(c, x, y) + k -> ite(c, x + k, y + k), when the ite has at "
-             "most this many distinct leaves (counters "
-             "wide.expanded-ite-offset, wide.expanded-ite-offset-refused over "
-             "the cap). 0: off. Default 8 (untuned: the cap of the access "
-             "decisions). Only with --seam-wide (without it no width term "
-             "reaches the boundary)."),
-    cl::init(8));
+static cl::opt<unsigned>
+    seamOffsetLeaves("seam-offset-leaves",
+                     cl::desc("With --seam: push byte offsets into ite leaves "
+                              "of <= N leaves; default 8"),
+                     cl::init(8), cl::cat(catSeam), cl::Hidden);
 
 static cl::opt<bool> seamLeafSplit(
     "seam-leaf-split",
-    cl::desc("With --seam: R-LEAVES, a read at an ite address is the ite "
-             "of the reads at its leaves when every leaf read is decided "
-             "down the whole memory and a write gives every leaf (exact; "
-             "counters row.leaf-split, ptr.load-resolve-leaves for a split "
-             "pointer load whose bytes then share one ite spine; "
-             "row.leaf-split-refused: a leaf reads the memory without "
-             "writes). The address may be a node over an ite base; at most "
-             "maxDecideLeaves (8) distinct leaves (counter "
-             "row.leaf-split-node). Default on"),
-    cl::init(true));
+    cl::desc("With --seam: R-LEAVES on ite addresses; default on"),
+    cl::init(true), cl::cat(catSeam), cl::Hidden);
 
 static cl::opt<bool> seamLeafSplitPartial(
     "seam-leaf-split-partial",
-    cl::desc("With --seam: R-LEAVES also when some leaf reads are "
-             "undecided: the decided leaves split, the undecided ones stay "
-             "one read at the ite of them (exact; counters "
-             "row.leaf-split-partial, row.leaf-split-residual-leaves). "
-             "Default off (a tradeoff, untuned)"),
-    cl::init(false));
+    cl::desc("With --seam: R-LEAVES with undecided leaves too; default off"),
+    cl::init(false), cl::cat(catSeam), cl::Hidden);
 
 enum class CompanionMode { Off, Exact, Check, Assume };
 static cl::opt<CompanionMode> ptrCompanion(
     "ptr-companion",
-    cl::desc("With --seam, opaque pointer mode: the pointer companion "
-             "(PtrSort S6): an Expr-only memory of the stored pointers "
-             "beside each pointer-indexed memory, read at split pointer "
-             "loads (counters vc.ptr-companion, vc.ptr-companion-arrays)"),
-    cl::values(clEnumValN(CompanionMode::Off, "off", "no companion (default)"),
-               clEnumValN(CompanionMode::Exact, "exact",
-                          "from_bits(bits) at q is ite(to_bits(c) = bits, c, "
-                          "from_bits(bits)), c the companion's cell at q "
-                          "(value-exact)"),
-               clEnumValN(CompanionMode::Check, "check",
-                          "the discharge of A-PTRINT: exact, and the "
-                          "property is that every split pointer load reads "
-                          "the companion's pointer (the program's "
-                          "assertions are not checked): unsat = A-PTRINT "
-                          "holds (seam.ptrint: holds / not discharged); "
-                          "a sat replay names the failing loads "
-                          "(seam.ptrint-violated / -unstored)"),
-               clEnumValN(CompanionMode::Assume, "assume",
-                          "A-PTRINT: the load is c (a pointer loaded from "
-                          "memory is the one last stored there; assumed, "
-                          "reported as seam.ptrint; a sat answer is "
-                          "rerun with exact)")),
-    cl::init(CompanionMode::Off));
-
-static cl::opt<bool> seamArm(
-    "seam-arm",
     cl::desc(
-        "With --seam: ARM (thesis Ch. 5, include/sea/Expr/AddrRangeMap.hh): "
-        "when the syntactic checks of a read-over-write compare leave it "
-        "unknown, decide it false if the address range maps of the two "
-        "addresses are disjoint (counter arm.skip). Same-base intervals "
-        "need no assumption; different bases use A-SEP, which is "
-        "assumed and reported (assume.a-sep: seam=<n>): an unsat holds "
-        "if no cell is accessed through two objects. Never used for a "
-        "compare of the "
-        "program. "
-        "--seam-arm=0 turns it off"),
-    cl::init(true));
+        "With --seam, opaque pointers: pointer companion memory; default off"),
+    cl::values(
+        clEnumValN(CompanionMode::Off, "off", "no companion (default)"),
+        clEnumValN(CompanionMode::Exact, "exact",
+                   "split pointer loads read the companion (value-exact)"),
+        clEnumValN(CompanionMode::Check, "check",
+                   "the discharge job of A-PTRINT"),
+        clEnumValN(CompanionMode::Assume, "assume",
+                   "assume A-PTRINT (reported as seam.ptrint)")),
+    cl::init(CompanionMode::Off), cl::cat(catMemory));
+
+static cl::opt<bool>
+    seamArm("seam-arm",
+            cl::desc("With --seam: ARM address range maps; default on"),
+            cl::init(true), cl::cat(catSeam), cl::Hidden);
 
 static cl::opt<bool> seamStoreMap(
     "seam-store-map",
-    cl::desc("With --seam: Store-Map (thesis Ch. 6): compress writes to one "
-             "object at numeral offsets into store-map terms (SMAP-NEW, "
-             "SMAP-HIT), commute writes to different objects into allocation "
-             "order (uses A-SEP), and read store-maps by R-HIT / R-MISS / "
-             "R-SKIP / R-ABORT. Faster rewriting of long write sequences; the "
-             "query is the same. Store-maps are expanded into stores before "
-             "the solver sees the query. --seam-store-map=0 keeps linear "
-             "chains of stores"),
-    cl::init(true));
+    cl::desc("With --seam: Store-Map compression of writes; default on"),
+    cl::init(true), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<std::string> seamTrail(
-    "seam-trail",
-    cl::desc("With --seam or --simplify: write the rule trail to "
-             "<file>, one JSON record per rule firing, and the terms (one "
-             "JSON record per node) to <file>.terms"),
-    cl::value_desc("file"));
+static cl::opt<std::string>
+    seamTrail("seam-trail",
+              cl::desc("With --seam or --simplify: write the rule trail (JSON "
+                       "lines) to this file"),
+              cl::value_desc("file"), cl::cat(catSeam));
 
 static cl::opt<bool> seamTrailText(
     "seam-trail-text",
-    cl::desc("With --seam-trail: also print each firing's lhs and rhs terms "
-             "(lhs_text / rhs_text, cut at 2000 characters)"),
-    cl::init(false));
+    cl::desc("With --seam-trail: also the lhs / rhs terms of each firing"),
+    cl::init(false), cl::cat(catSeam), cl::Hidden);
 
 static cl::list<std::string> seamTrace(
     "seam-trace",
-    cl::desc("With --seam or --simplify: print the firings of these rules to "
-             "stderr as they happen (`seam-trace:` lines; `prefix*` matches a "
-             "prefix, `all` every firing)"),
-    cl::CommaSeparated, cl::value_desc("rule,..."));
+    cl::desc("With --seam or --simplify: print these rules' firings to stderr"),
+    cl::CommaSeparated, cl::value_desc("rule,..."), cl::cat(catSeam),
+    cl::Hidden);
 
-static cl::opt<std::string> seamCheck(
-    "seam-check",
-    cl::desc("With --seam or --simplify: check every rule firing (or N of "
-             "them, evenly spaced: --seam-check=N) with the solver: "
-             "`premises => lhs = rhs` on its terms. Exit 5 if one "
-             "is invalid or premise-false (its premise is false on every "
-             "execution)"),
-    cl::ValueOptional, cl::value_desc("N"));
+static cl::opt<std::string>
+    seamCheck("seam-check",
+              cl::desc("With --seam or --simplify: check every (or N) rule "
+                       "firing; exit 5 if invalid"),
+              cl::ValueOptional, cl::value_desc("N"), cl::cat(catSeam));
 
-static cl::opt<std::string> eqAudit(
-    "eq-audit",
-    cl::desc("With --seam: audit the equalities left undecided (Ackermann "
-             "pairs, reads over a store or a memory-operation term the rules "
-             "left undecided): N of each source (--eq-audit=N, default 200), "
-             "each classified by the lowest level of facts that decides it "
-             "(L0 none, L1 layout, L2 A-INB; `eq-audit:` lines)"),
-    cl::ValueOptional, cl::value_desc("N"));
+static cl::opt<std::string>
+    eqAudit("eq-audit",
+            cl::desc("With --seam: classify undecided equalities (N per "
+                     "source; default 200)"),
+            cl::ValueOptional, cl::value_desc("N"), cl::cat(catSeam));
 
 static cl::opt<unsigned>
     eqAuditTimeout("eq-audit-timeout",
-                   cl::desc("Seconds per --eq-audit check (z3; default 5)"),
-                   cl::init(5));
-static cl::opt<uint64_t> eqAuditRlimit(
-    "eq-audit-rlimit",
-    cl::desc("z3's resource limit per --eq-audit check (0: none; "
-             "deterministic, unlike --eq-audit-timeout). Untuned: unset "
-             "until a corpus sweep sets a default. Checks that exhaust it "
-             "are `unknown`, counted as unknown-rlimit"),
-    cl::init(0), cl::value_desc("n"));
+                   cl::desc("Seconds per --eq-audit check; default 5"),
+                   cl::init(5), cl::cat(catSeam), cl::Hidden);
+static cl::opt<uint64_t>
+    eqAuditRlimit("eq-audit-rlimit",
+                  cl::desc("z3 rlimit per --eq-audit check; 0 (default): none"),
+                  cl::init(0), cl::value_desc("n"), cl::cat(catSeam),
+                  cl::Hidden);
 
-static cl::opt<unsigned> eqAuditShapes(
-    "eq-audit-shapes",
-    cl::desc("--eq-audit: the most frequent shapes printed per level "
-             "(default 8)"),
-    cl::init(8));
+static cl::opt<unsigned>
+    eqAuditShapes("eq-audit-shapes",
+                  cl::desc("--eq-audit: shapes printed per level; default 8"),
+                  cl::init(8), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<unsigned> seamCheckTimeout(
-    "seam-check-timeout",
-    cl::desc("Seconds per --seam-check query (default 10; z3 and Bitwuzla)"),
-    cl::init(10));
+static cl::opt<unsigned>
+    seamCheckTimeout("seam-check-timeout",
+                     cl::desc("Seconds per --seam-check query; default 10"),
+                     cl::init(10), cl::cat(catSeam), cl::Hidden);
 static cl::opt<uint64_t> seamCheckRlimit(
     "seam-check-rlimit",
-    cl::desc("z3's resource limit per --seam-check query (0: none; "
-             "deterministic, unlike --seam-check-timeout; z3 only, other "
-             "backends warn). Untuned: unset until a corpus sweep sets a "
-             "default. An exhausted query is `seam-check-unknown ... "
-             "reason=rlimit`"),
-    cl::init(0), cl::value_desc("n"));
+    cl::desc("z3 rlimit per --seam-check query; 0 (default): none"),
+    cl::init(0), cl::value_desc("n"), cl::cat(catSeam), cl::Hidden);
 
-static cl::opt<bool> seamCheckCost(
-    "seam-check-cost",
-    cl::desc("--seam-check: one `seam-check-cost: id=<n> rlimit=<n> "
-             "time=<s>` line per checked firing, the resources of its "
-             "query (rlimit: z3's count, the unit of --seam-check-rlimit; "
-             "`-` for another backend)"),
-    cl::init(false));
+static cl::opt<bool>
+    seamCheckCost("seam-check-cost",
+                  cl::desc("--seam-check: a cost line per checked firing"),
+                  cl::init(false), cl::cat(catSeam), cl::Hidden);
 
 static cl::opt<std::string> seamPlantBug(
     "seam-plant-bug",
-    cl::desc("Test only: make one rule wrong (sub.const, row.store-hit), to "
-             "show that --seam-check catches it"),
-    cl::Hidden);
+    cl::desc("Test only: make one rule wrong (sub.const, row.store-hit)"),
+    cl::Hidden, cl::cat(catSeam));
 
 static cl::opt<unsigned> seamRuleLimit(
     "seam-rule-limit",
-    cl::desc("Test only: stop each rewrite after this many rule calls (the "
-             "rewriter's maxRuleCalls; 0 = no limit), to show that the "
-             "solver boundary does not depend on the rewriting finishing"),
-    cl::init(0), cl::Hidden);
+    cl::desc(
+        "Test only: stop each rewrite after this many rule calls; 0: none"),
+    cl::init(0), cl::Hidden, cl::cat(catSeam));
 
 /// Whether the last unknown of \p s, after a check of \p sec seconds, is z3's
 /// resource limit: z3 says `max. resource limit exceeded`, but in an
@@ -1748,13 +1244,18 @@ static bool hitRlimit(sea::solver::Solver &s, uint64_t rlimit,
          (r == "timeout" && !(timeoutSec && sec >= timeoutSec));
 }
 
-static cl::opt<sea::out::Format>
-    outFormat("format", cl::desc("Output format of stdout"),
-              cl::init(sea::out::Format::Text),
-              cl::values(clEnumValN(sea::out::Format::Text, "text",
-                                    "`key: value` lines (default)"),
-                         clEnumValN(sea::out::Format::Jsonl, "jsonl",
-                                    "one JSON object per line (see --agent)")));
+static cl::opt<sea::out::Format> outFormat(
+    "format",
+    cl::desc("stdout format: text (default) or jsonl "
+             "(docs/reference/output-formats.md)"),
+    cl::init(sea::out::Format::Text),
+    cl::values(
+        clEnumValN(sea::out::Format::Text, "text",
+                   "`key: value` lines (default)"),
+        clEnumValN(
+            sea::out::Format::Jsonl, "jsonl",
+            "one JSON object per line (docs/reference/output-formats.md)")),
+    cl::cat(catOutput));
 
 /// stdout: every line goes through it (sea/Support/Output.h); set in main
 static sea::out::Emitter *gOut = nullptr;
@@ -1781,10 +1282,10 @@ static bool gSplitRun = false;
 /// text lines of stdout (stat records under --format=jsonl)
 static raw_ostream &vout() { return gOut->lines(); }
 
-static cl::opt<bool> brunchStats(
-    "brunch-stats",
-    cl::desc("Also print BRUNCH_STAT <key> <value> lines (brunch's format)"),
-    cl::init(false));
+static cl::opt<bool>
+    brunchStats("brunch-stats",
+                cl::desc("Also print BRUNCH_STAT <key> <value> lines"),
+                cl::init(false), cl::cat(catOutput));
 
 /// The lines \p add adds to a report, on \p os (BRUNCH_STAT lines with
 /// --brunch-stats)
@@ -1861,139 +1362,108 @@ static void settleResult(int rc) {
     printResultNow("unknown", rc);
 }
 
-static cl::opt<unsigned> solveTimeout(
-    "timeout",
-    cl::desc("Wall-clock limit of the solver's check in seconds (0: none; "
-             "with --ack-relax, of the whole loop of rounds); "
-             "VC generation (lowering, encoding, the SeaM rewrite) is not "
-             "covered; on expiry `result: unknown` and `solve-timeout: true`"),
-    cl::init(0), cl::value_desc("seconds"));
+static cl::opt<unsigned>
+    solveTimeout("timeout",
+                 cl::desc("Solver check wall-clock limit, s; 0 (default): "
+                          "none; not VC generation"),
+                 cl::init(0), cl::value_desc("seconds"), cl::cat(catSolve));
 
 static cl::opt<unsigned> memLimit(
     "mem-limit",
-    cl::desc("Memory limit in GB (0: none): RLIMIT_AS of the process, z3's "
-             "memory_max_size, Bitwuzla's memory-limit; when hit, "
-             "`result: unknown` and `mem-limit: hit`. macOS refuses "
-             "RLIMIT_AS: the solvers' limits only (warning "
-             "vc.mem-limit-unenforced)"),
-    cl::init(0), cl::value_desc("GB"));
+    cl::desc("Memory limit, GB (RLIMIT_AS + solver limits); 0 (default): none"),
+    cl::init(0), cl::value_desc("GB"), cl::cat(catSolve));
 
-static cl::opt<bool> vcgenOnly(
-    "vcgen-only",
-    cl::desc("Stop once the VC is generated (after the solver boundary and "
-             "the checks of the query): print the statistics and "
-             "`result: none`, run no solver"),
-    cl::init(false));
+static cl::opt<bool>
+    vcgenOnly("vcgen-only",
+              cl::desc("Generate and check the VC, print statistics, `result: "
+                       "none`; no solver"),
+              cl::init(false), cl::cat(catSmt2));
 
 // --reach (lib/VC/Reach.cpp): reachability of check sites or blocks, not
 // the safety query
 static cl::opt<sea::ReachKind> reachKind(
     "reach",
-    cl::desc("Decide, per target, whether an execution reaches it with every "
-             "earlier assume holding (one query per target; not the safety "
-             "query, no `result:` line)"),
+    cl::desc("Per target, is it reached with every earlier assume holding? "
+             "Default off"),
     cl::init(sea::ReachKind::Off), cl::ValueOptional,
-    cl::values(clEnumValN(sea::ReachKind::Off, "off",
-                          "the safety query (default)"),
-               clEnumValN(sea::ReachKind::Checks, "checks",
-                          "every sea.assume, sea.assert and sea.unreachable "
-                          "after the lowering (--reach alone)"),
-               clEnumValN(sea::ReachKind::Checks, "", ""),
-               clEnumValN(sea::ReachKind::Blocks, "blocks",
-                          "every block after the lowering")));
-static cl::opt<uint64_t> reachRlimit(
-    "reach-rlimit",
-    cl::desc("z3's resource limit per reach query (0: none; deterministic, "
-             "unlike --timeout); a query over it is `unknown reason=rlimit`"),
-    cl::init(0), cl::value_desc("n"));
+    cl::values(
+        clEnumValN(sea::ReachKind::Off, "off", "the safety query (default)"),
+        clEnumValN(
+            sea::ReachKind::Checks, "checks",
+            "every assume, assert, unreachable after the lowering (--reach)"),
+        clEnumValN(sea::ReachKind::Checks, "", ""),
+        clEnumValN(sea::ReachKind::Blocks, "blocks",
+                   "every block after the lowering")),
+    cl::cat(catReach));
+static cl::opt<uint64_t>
+    reachRlimit("reach-rlimit",
+                cl::desc("z3 rlimit per reach query; 0 (default): none"),
+                cl::init(0), cl::value_desc("n"), cl::cat(catReach));
 static cl::opt<std::string> reachWitness(
     "reach-witness",
-    cl::desc("Write the inputs of each reachable target's replayed run to "
-             "<dir>/reach-<k>.txt (sea-run --input-file syntax)"),
-    cl::value_desc("dir"));
+    cl::desc("Write each reachable target's inputs to <dir>/reach-<k>.txt"),
+    cl::value_desc("dir"), cl::cat(catReach));
 // TEST ONLY: plant a fault to exercise --reach's checks of its answers
 // (skip-assumes: the reach query without the assume facts; block-last: the
 // last target's guard forced false; mismatch: one mismatch per replay)
-static cl::opt<std::string> reachPlant("x-reach-plant", cl::Hidden,
-                                       cl::init(""));
+static cl::opt<std::string>
+    reachPlant("x-reach-plant", cl::Hidden, cl::init(""),
+               cl::desc("Test only: plant a fault in --reach (skip-assumes, "
+                        "block-last, mismatch)"),
+               cl::cat(catReach));
 // concrete runs first (lib/VC/Reach.cpp, runReachRuns): the targets runs
 // reach are not queried
 static cl::list<std::string> reachCorpus(
-    "reach-corpus",
-    cl::desc("Before any reach query, run these corpus files (or every file "
-             "of these directories; sea-run --input-file syntax, e.g. an "
-             "earlier --reach-witness directory) on the program the targets "
-             "are on; a target a run reaches is reachable via=run, not "
-             "queried"),
-    cl::value_desc("dir|file"), cl::CommaSeparated);
-static cl::opt<uint64_t> reachFuzz(
-    "reach-fuzz",
-    cl::desc("After the --reach-corpus runs, N fuzz trials (sea-run --fuzz "
-             "mutations) before any reach query; targets they reach are not "
-             "queried"),
-    cl::init(0), cl::value_desc("N"));
+    "reach-corpus", cl::desc("Run these input files before the reach queries"),
+    cl::value_desc("dir|file"), cl::CommaSeparated, cl::cat(catReach));
 static cl::opt<uint64_t>
-    reachSeed("reach-seed", cl::desc("The seed of --reach-fuzz (default 0)"),
-              cl::init(0), cl::value_desc("n"));
+    reachFuzz("reach-fuzz",
+              cl::desc("N fuzz trials before the reach queries; default 0"),
+              cl::init(0), cl::value_desc("N"), cl::cat(catReach));
+static cl::opt<uint64_t> reachSeed("reach-seed",
+                                   cl::desc("Seed of --reach-fuzz; default 0"),
+                                   cl::init(0), cl::value_desc("n"),
+                                   cl::cat(catReach), cl::Hidden);
 static cl::opt<std::string> reachPrograms(
     "reach-programs",
-    cl::desc("Write R_T, the program with every assert dropped and an "
-             "assert(false) at T (sea-opt --sea-reach-target), for each "
-             "reach target T to <dir>/reach-<k>.mlir and exit: no query"),
-    cl::value_desc("dir"));
+    cl::desc("Write R_T per target to <dir>/reach-<k>.mlir and exit"),
+    cl::value_desc("dir"), cl::cat(catReach));
 static cl::opt<bool> reachIncremental(
     "reach-incremental",
-    cl::desc("One solver for every reach query, check-sat-assuming the "
-             "target's guard (default without --reach-corpus / "
-             "--reach-fuzz); =false: a new solver per target, the guard "
-             "asserted (default with them: the queries left are mostly "
-             "unreachable targets)"),
-    cl::init(true));
-static cl::opt<bool> reachModelRuns(
-    "reach-model-runs",
-    cl::desc("The replay of a reachable target's model decides every target "
-             "it reaches whose query is still to come (via=model-run; "
-             "default on)"),
-    cl::init(true));
+    cl::desc(
+        "One solver for all reach queries; default on unless corpus / fuzz"),
+    cl::init(true), cl::cat(catReach), cl::Hidden);
+static cl::opt<bool>
+    reachModelRuns("reach-model-runs",
+                   cl::desc("A reachable target's replay decides the targets "
+                            "it reaches; default on"),
+                   cl::init(true), cl::cat(catReach), cl::Hidden);
 static cl::opt<bool> reachKeepSites(
     "reach-keep-sites",
-    cl::desc("With --reach: the lowering's canonicalize replaces a tagged "
-             "assume / assert of the constant true by a reach-site marker "
-             "(sea.print with its sea.reach_site; inert in the VC) instead "
-             "of erasing it, so the site stays a target (utils/cover-diff.py)"),
-    cl::init(false));
+    cl::desc("With --reach: keep checks of constant true as targets"),
+    cl::init(false), cl::cat(catReach), cl::Hidden);
 static cl::opt<bool> reachFoldFacts(
     "reach-fold-facts",
-    cl::desc("With --reach and --lower: run sea-assume-fold and "
-             "sea-prune-edges (off under --reach by default: everything stays "
-             "visible). Exact for the safety query only: they can make "
-             "checks constant (canonicalize erases them with their reach "
-             "sites) and blocks dead (erased with their checks), and remove "
-             "prefixes of executions that block later, so targets disappear "
-             "and reach sites change; an opt-in for performance "
-             "(docs/design/AssumeFold.md, docs/design/PruneEdges.md)"),
-    cl::init(false));
+    cl::desc(
+        "With --reach --lower: run assume-fold and prune-edges; default off"),
+    cl::init(false), cl::cat(catReach), cl::Hidden);
 static cl::opt<bool> reachFailures(
     "reach-failures",
-    cl::desc("With --reach: the failure of every tagged assert is a target "
-             "too (op=sea.print of=sea.assert.fail, id <assert id>.fail): "
-             "reached iff an execution reaches the assert with its "
-             "condition false (utils/cover-diff.py)"),
-    cl::init(false));
-static cl::opt<bool> reachQuery(
-    "reach-query",
-    cl::desc("=false: no reach query; the --reach-corpus / --reach-fuzz runs "
-             "decide what they reach, every other target is `unknown "
-             "reason=no-query` (a witness of one lowering replayed on "
-             "another, utils/cover-diff.py)"),
-    cl::init(true));
+    cl::desc("With --reach: each tagged assert's failure is a target too"),
+    cl::init(false), cl::cat(catReach), cl::Hidden);
+static cl::opt<bool>
+    reachQuery("reach-query",
+               cl::desc("=false: no reach query (runs only); default true"),
+               cl::init(true), cl::cat(catReach), cl::Hidden);
 static cl::opt<sea::ReachOrder> reachOrder(
-    "reach-order", cl::desc("The order of the reach queries"),
+    "reach-order",
+    cl::desc("Order of reach queries: deepest (default) or program"),
     cl::init(sea::ReachOrder::Deepest),
     cl::values(clEnumValN(sea::ReachOrder::Program, "program", "program order"),
                clEnumValN(sea::ReachOrder::Deepest, "deepest",
                           "reverse program order (default): a model's run "
-                          "passes through the targets before its own")));
+                          "passes through the targets before its own")),
+    cl::cat(catReach), cl::Hidden);
 
 // Flow logs (docs/reference/logging.md). Every event is written whole and
 // flushed, so the phase in progress is visible when a run is killed.
@@ -2012,101 +1482,67 @@ static sea::log::Tag logMem(
     "while Expr nodes are made, and at the end of each phase: memory, live "
     "nodes, the top operators, rules and sea ops (docs/agents/blowups.md)");
 
-static cl::opt<bool> memTrace(
-    "mem-trace",
-    cl::desc("A memory heartbeat on stderr, or the log file: an alias of "
-             "--log=vc.mem (=false: vc.mem:0); `log: vc.mem beat` lines "
-             "every --mem-trace-interval seconds while Expr nodes are made "
-             "and `log: vc.mem phase-end` lines: rss, live nodes, the "
-             "operators with the most live nodes, the rules fired since the "
-             "last beat, the sea ops that made the most nodes "
-             "(docs/agents/blowups.md)"),
-    cl::init(false), cl::cb<void, bool>([](bool on) {
-      sea::log::select(on ? "vc.mem" : "vc.mem:0", "--mem-trace");
-    }));
+static cl::opt<bool>
+    memTrace("mem-trace",
+             cl::desc("Memory heartbeat on stderr (alias of --log=vc.mem)"),
+             cl::init(false), cl::cb<void, bool>([](bool on) {
+               sea::log::select(on ? "vc.mem" : "vc.mem:0", "--mem-trace");
+             }),
+             cl::cat(catSlow));
 
 static cl::opt<double> memTraceInterval(
-    "mem-trace-interval",
-    cl::desc("Seconds between vc.mem beats (default 10, untuned; a beat "
-             "also waits 20 times its own census's time; 0: at every check, "
-             "every 4096 nodes made, however slow)"),
-    cl::init(10.0), cl::value_desc("seconds"));
+    "mem-trace-interval", cl::desc("Seconds between vc.mem beats; default 10"),
+    cl::init(10.0), cl::value_desc("seconds"), cl::cat(catSlow), cl::Hidden);
 
 static cl::opt<unsigned> memTop(
     "mem-top",
-    cl::desc("The length of each top list of vc.mem beats and of a budget "
-             "stop's census (default 8)"),
-    cl::init(8), cl::value_desc("n"));
+    cl::desc(
+        "Length of the top lists of vc.mem and a budget census; default 8"),
+    cl::init(8), cl::value_desc("n"), cl::cat(catSlow), cl::Hidden);
 
 static cl::opt<unsigned> memWatchStep(
     "mem-watch-step",
-    cl::desc("Testing only: the --mem-trace / budget checks run every <n> "
-             "Expr nodes made (default 4096; --max-nodes=<m> lowers it to "
-             "m/8)"),
-    cl::init(4096), cl::value_desc("n"), cl::Hidden);
+    cl::desc("Test only: memory checks every <n> nodes; default 4096"),
+    cl::init(4096), cl::value_desc("n"), cl::Hidden, cl::cat(catSlow));
 
 static cl::opt<std::string> budgetTestHit(
     "budget-test-hit",
-    cl::desc("Testing only: the budgets report a hit (resource=test, error "
-             "vc.test-budget, status 8) at the end of the named phase, if "
-             "they are still armed (not after the solver answered or reach "
-             "decided)"),
-    cl::init(""), cl::value_desc("phase"), cl::Hidden);
+    cl::desc("Test only: report a budget hit at the end of this phase"),
+    cl::init(""), cl::value_desc("phase"), cl::Hidden, cl::cat(catSlow));
 
 static cl::opt<uint64_t> maxNodes(
     "max-nodes",
-    cl::desc("Budget of live Expr nodes (hash-consed, 0: none), for "
-             "encoding and solving (not after the solver answered): when "
-             "exceeded, stop with `result: unknown`, `budget: hit "
-             "resource=nodes` and the census (budget.* lines), error "
-             "vc.node-budget, status 8; checked every n/8 (at most 4096) "
-             "nodes made and at phase boundaries (deterministic)"),
-    cl::init(0), cl::value_desc("n"));
+    cl::desc("Budget of live Expr nodes; 0 (default): none; hit: exit 8"),
+    cl::init(0), cl::value_desc("n"), cl::cat(catSlow));
 
 static cl::opt<uint64_t> maxRss(
     "max-rss",
-    cl::desc("Budget of resident memory in MiB (0: none): as --max-nodes, "
-             "`budget: hit resource=rss`, error vc.rss-budget (an error "
-             "vc.rss-budget-unsupported at startup where the process's "
-             "memory cannot be read); checked every "
-             "4096 Expr nodes made and at phase boundaries (not inside the "
-             "solver's check: --mem-limit bounds that)"),
-    cl::init(0), cl::value_desc("MiB"));
+    cl::desc("Budget of resident memory, MiB; 0 (default): none; hit: exit 8"),
+    cl::init(0), cl::value_desc("MiB"), cl::cat(catSlow));
 
 static cl::opt<bool> progress(
     "progress",
-    cl::desc("Log the start and end of each phase on stderr, or the log "
-             "file: an alias of --log=vc.phase (=false: vc.phase:0) (lower, "
-             "encode, simplify, solver-term, "
-             "ackermann, solve, replay, replay-original); the end with time, "
-             "memory and sizes; progress lines inside encode "
-             "(--progress-interval)"),
+    cl::desc("Log each phase's start and end (alias of --log=vc.phase)"),
     cl::init(false), cl::cb<void, bool>([](bool on) {
       sea::log::select(on ? "vc.phase" : "vc.phase:0", "--progress");
-    }));
+    }),
+    cl::cat(catSlow));
 
 static cl::opt<double> progressInterval(
     "progress-interval",
-    cl::desc("vc.phase progress lines inside encode: one when this many "
-             "seconds passed since the last (checked before each op and "
-             "after each block); 0: one after every block (default 10, "
-             "untuned); under --mem-limit also how often the "
-             "mem-limit-progress note is refreshed"),
-    cl::init(10.0), cl::value_desc("seconds"));
+    cl::desc("vc.phase progress lines inside encode, s; default 10"),
+    cl::init(10.0), cl::value_desc("seconds"), cl::cat(catSlow), cl::Hidden);
 
 static cl::opt<uint64_t> memLimitPlant(
     "mem-limit-plant",
-    cl::desc("Testing only: before encode op <n> (1, 2, ... in encoding "
-             "order; 0: off), end the run as an allocation failing under "
-             "--mem-limit would"),
-    cl::init(0), cl::value_desc("n"), cl::Hidden);
+    cl::desc(
+        "Test only: fail allocation before encode op <n>; 0 (default): off"),
+    cl::init(0), cl::value_desc("n"), cl::Hidden, cl::cat(catSolve));
 
 static cl::opt<bool> memLimitPlantLlvm(
     "mem-limit-plant-llvm",
-    cl::desc("Testing only: with --mem-limit-plant, fail through LLVM's "
-             "out-of-memory path (llvm::report_bad_alloc_error, as an LLVM "
-             "container's failed allocation does) instead of operator new's"),
-    cl::init(false), cl::Hidden);
+    cl::desc("Test only: --mem-limit-plant through LLVM's bad-alloc path"),
+    cl::init(false), cl::Hidden, cl::cat(catSolve));
 
 namespace {
 /// A line the --mem-limit handler writes as is (no allocation there):
@@ -2642,14 +2078,8 @@ static uint64_t countOps(Operation *op) {
 
 static cl::list<std::string> configFiles(
     "config",
-    cl::desc("Read options from a config file (LLVM config-file syntax: # "
-             "comments, @file includes relative to the file); repeatable, "
-             "the configs' options come before the command line's, so later "
-             "ones win. A bare name (no '/', no extension) is <name>.cfg in "
-             "$SEA_MLIR_PROFILE_PATH, then <prefix>/share/sea-mlir/profiles, "
-             "then, for a build directory, the source tree's profiles/ "
-             "(docs/Profiles.md)"),
-    cl::value_desc("file|name"));
+    cl::desc("Read options from a config file or profile name (repeatable)"),
+    cl::value_desc("file|name"), cl::cat(catConfig));
 
 /// The directories a bare --config name is looked up in, in order.
 static std::vector<std::string> profileDirs(const char *argv0) {
@@ -2754,31 +2184,29 @@ static bool expandConfigs(int argc, char **argv, StringSaver &saver,
 }
 
 static cl::opt<sea::PrintMode> printMode(
-    "print",
-    cl::desc("Output of the program's print ops (sea.print*) in a sat "
-             "replay"),
+    "print", cl::desc("Print ops in a sat replay: lines (default), tree, off"),
     cl::init(sea::PrintMode::Lines),
     cl::values(clEnumValN(sea::PrintMode::Lines, "lines",
                           "one `print:` line each, scopes as dotted paths "
                           "(default)"),
                clEnumValN(sea::PrintMode::Tree, "tree", "indented by scope"),
-               clEnumValN(sea::PrintMode::Off, "off", "none")));
+               clEnumValN(sea::PrintMode::Off, "off", "none")),
+    cl::cat(catReplay));
 
-static cl::opt<uint64_t>
-    printLimit("print-limit",
-               cl::desc("At most this many print lines (0: no limit)"),
-               cl::init(1000));
+static cl::opt<uint64_t> printLimit(
+    "print-limit",
+    cl::desc("At most this many print lines; default 1000 (0: none)"),
+    cl::init(1000), cl::cat(catReplay), cl::Hidden);
 
 static cl::opt<bool>
     printLocs("print-locs",
-              cl::desc("Append at=<file:line:col> [at_name=<name>] "
-                       "to print lines"),
-              cl::init(false));
+              cl::desc("Append at=<file:line:col> to print lines"),
+              cl::init(false), cl::cat(catReplay));
 
 static cl::opt<sea::PrintRefs> printRefs(
     "print-refs",
-    cl::desc("Convert the program's prints before the lowering "
-             "(docs/design/Print.md)"),
+    cl::desc(
+        "Convert prints before the lowering: asis (default), weak, strong"),
     cl::init(sea::PrintRefs::AsIs),
     cl::values(
         clEnumValN(sea::PrintRefs::AsIs, "asis", "as written (default)"),
@@ -2787,3165 +2215,76 @@ static cl::opt<sea::PrintRefs> printRefs(
                    "optimized away prints <dangling: name>"),
         clEnumValN(sea::PrintRefs::Strong, "strong",
                    "SSA operands (sea-print-strengthen): the values are kept "
-                   "through the lowering")));
+                   "through the lowering")),
+    cl::cat(catReplay), cl::Hidden);
 
 // Case splitting of the VC (sea/VC/Split.h, docs/design/Split.md)
 static cl::list<std::string> splitBool(
     "split", cl::CommaSeparated,
-    cl::desc("Split the VC on a Boolean: an i1 value or a block guard of the "
-             "encoded program, by VC name (%x, nd.<site>, ^bb3) or "
-             "@<file>:<line> (the one i1 op result there). Two parts: the "
-             "value fixed to 1 / 0 (the guard to true / false) before SeaM "
-             "rewrites its uses, each with its condition. Repeatable "
-             "(nested splits)"),
-    cl::value_desc("selector"));
+    cl::desc(
+        "Split the VC on an i1 value or block guard (VC name or @file:line)"),
+    cl::value_desc("selector"), cl::cat(catSplit));
 static cl::list<std::string> splitLeaves(
     "split-leaves", cl::CommaSeparated,
-    cl::desc("Split the VC on an address or integer (iN, N > 1) value whose "
-             "term is an ite tree (an address: or ptr-from-bits of one): one "
-             "part per distinct leaf, the value fixed to the leaf, with the "
-             "disjunction of the leaf's path conditions. Selector as for "
-             "--split (an address or integer op result or block argument)"),
-    cl::value_desc("selector"));
+    cl::desc("Split the VC on the leaves of an ite-valued address or integer"),
+    cl::value_desc("selector"), cl::cat(catSplit));
 static cl::opt<bool> splitAuto(
     "split-auto",
-    cl::desc("Heuristic (needs --seam): one VC generation without a solver "
-             "picks the ite-valued address whose term the most open alias "
-             "questions (IS_OVERLAP) contain, then splits on its leaves "
-             "(--split-leaves); ranks the candidates as split.candidate "
-             "lines"),
-    cl::init(false));
+    cl::desc(
+        "With --seam: pick the address to split on, then split on its leaves"),
+    cl::init(false), cl::cat(catSplit));
 static cl::opt<bool> splitCandidatesOpt(
     "split-candidates",
-    cl::desc("List split targets and exit (needs --seam; no solver, "
-             "`result: none`): the pick run of --split-auto, then every "
-             "ite-valued address (split.leaves-candidate, for "
-             "--split-leaves) and the i1 values and block guards in the ite "
-             "conditions behind open alias questions or in the indices of "
-             "array reads (split.bool-candidate, for --split), ranked by "
-             "those questions, then those reads; and the integer and i1 "
-             "values and guards by the mul/div/rem nodes they control "
-             "(split.arith-candidate) (heuristics)"),
-    cl::init(false));
+    cl::desc("With --seam: list split targets and exit (no solver)"),
+    cl::init(false), cl::cat(catSplit));
 static cl::opt<unsigned> splitCandidatesMax(
     "split-candidates-max",
-    cl::desc("--split-candidates: the most split.bool-candidate and "
-             "split.arith-candidate lines (default 20; 0: all); the "
-             "split.candidates and split.arith-candidates lines count the "
-             "dropped ones"),
-    cl::init(20));
+    cl::desc("--split-candidates: lines per list; default 20 (0: all)"),
+    cl::init(20), cl::cat(catSplit), cl::Hidden);
 static cl::opt<unsigned> splitMaxParts(
     "split-max-parts",
-    cl::desc("Hard cap on the number of parts of a split (default 64, "
-             "untuned): more is an error (vc.split-max-parts); raise it for "
-             "nested splits or wide leaf sets"),
-    cl::init(64));
+    cl::desc("Most parts of a split; default 64; more is an error"),
+    cl::init(64), cl::cat(catSplit));
 static cl::opt<unsigned> splitMaxPaths(
     "split-max-paths",
-    cl::desc("--split-leaves: the most root-to-leaf paths of an ite tree "
-             "(default 1024)"),
-    cl::init(1024));
+    cl::desc("--split-leaves: most paths of an ite tree; default 1024"),
+    cl::init(1024), cl::cat(catSplit), cl::Hidden);
 static cl::opt<bool> splitCheck(
     "split-check",
-    cl::desc("Check the construction of every split level with z3 (default "
-             "on): its case conditions are exhaustive (valid disjunction) "
-             "and the chosen case's condition implies term = value; "
-             "split.check lines; a failed check is exit 5"),
-    cl::init(true));
+    cl::desc("z3 check of each split level; default on (failed: exit 5)"),
+    cl::init(true), cl::cat(catSplit), cl::Hidden);
 static cl::opt<uint64_t> splitCheckRlimit(
     "split-check-rlimit",
-    cl::desc("z3 rlimit of each --split-check query (default 10000000; 0: "
-             "none); an exhausted one is unknown, reported"),
-    cl::init(10000000));
-static cl::opt<bool> splitStopOnSat(
-    "split-stop-on-sat",
-    cl::desc("Stop at the first part whose answer is sat (the verdict is sat "
-             "then; the parts not run are not reported)"),
-    cl::init(false));
+    cl::desc("z3 rlimit per --split-check query; default 10000000"),
+    cl::init(10000000), cl::cat(catSplit), cl::Hidden);
+static cl::opt<bool> splitStopOnSat("split-stop-on-sat",
+                                    cl::desc("Stop at the first sat part"),
+                                    cl::init(false), cl::cat(catSplit),
+                                    cl::Hidden);
 static cl::opt<std::string>
     splitPlant("x-split-plant", cl::Hidden,
-               cl::desc("Test only: plant a split construction bug "
-                        "(drop-case, wrong-value) for --split-check"));
-static cl::opt<std::string> splitSmt2(
-    "split-smt2",
-    cl::desc("Write the query of part N to <prefix>.part<N>.smt2 (the "
-             "solver's SMT-LIB, as --smt2 prints it); with --vcgen-only, "
-             "nothing is solved"),
-    cl::value_desc("prefix"));
+               cl::desc("Test only: plant a split construction bug"),
+               cl::cat(catSplit));
+static cl::opt<std::string>
+    splitSmt2("split-smt2",
+              cl::desc("Write part N's query to <prefix>.part<N>.smt2"),
+              cl::value_desc("prefix"), cl::cat(catSplit));
 
-static cl::opt<bool> agent("agent",
-                           cl::desc("Print a terse guide for agents and exit"),
-                           cl::init(false));
+// --agent: the router; --agent=<topic>: one workflow topic; --agent=all:
+// everything (tools/sea-vc/AgentGuideText.h)
+static cl::opt<std::string>
+    agent("agent",
+          cl::desc("Print the agent guide (=<topic>: one topic) and exit"),
+          cl::ValueOptional, cl::value_desc("topic"), cl::cat(catOutput));
 
-static const char *const agentGuide = R"(sea-vc agent guide (plain, terse)
-
-WHAT: verifies a sea.program with a SeaHorn-style verification condition:
-symbolic execution of each block (OpSem) plus a VC that connects blocks
-(block Booleans, edge conditions, block arguments). sat means the assertion
-can fail; the counterexample is then replayed in the interpreter (sea-run's
-semantics) and every computed value is checked against the model.
-
-SLOW OR TIMEOUT: read docs/agents/slow-vc.md. First commands:
-  sea-vc p.mlir <flags> --smt2 > q.smt2; z3 -v:10 -st q.smt2   # size or
-                                 #   search: num-exprs per step, conflicts
-                                 #   (the query is the solving run's,
-                                 #   folded by --vc-fold-top-eqs unless
-                                 #   =false: equisatisfiable with the VC;
-                                 #   the query-diff tools turn it off)
-  sea-vc p.mlir <flags> --z3-param=verbose=10   # the same inside a run
-  sea-vc p.mlir <flags> --dag-stats --vcgen-only  # size with sharing
-  sea-vc p.mlir <flags> --ack-dump-pairs=f --eq-audit   # big terms by value
-  utils/reduce-test.py (--agent): reduce on a counter, not on time
-
-WHY BEAT MANUAL: the VC is exhaustive over all nondet values; the replay
-turns a solver model into a concrete run you can trust (or exposes a VC bug).
-
-INPUT FORM (checked; anything else is an error, never approximated):
-  loop-free; one sea.halt; exactly one sea.assert immediately before it;
-  no critical edges; sea.cond_br targets distinct. Also: no sea.halt and
-  no sea.assert (every path ends in sea.unreachable): statically safe.
-  nsw / nuw flags are binding semantics (a front end that does not trust
-  them strips them: sea-wrap-flags mode=drop). The VC encoding ignores them
-  (the value wraps, as in SeaHorn: an over-approximation); --range-fold=on
-  uses them (counted: vc.range-fold wrap-flags=). sea-wrap-flags turns
-  them into assumes or asserts.
-  seaimp variables (seaimp.var / get / set, region ops on memory
-  variables, docs/design/SeaImp.md) need --lower: sea-lower-seaimp makes
-  them SSA values right after parsing, one program after the other (a
-  read before any set is the nondet of the var's site; pointers start
-  null); without --lower they are error vc.seaimp.
-  Loops (back edges in the CFG) need --lower --unroll=k: sea-lcssa, then
-  sea-unroll{bound=k}, first (before sea-lower-seaimp, which then builds
-  the joins of seaimp variables on the loop-free result): k executions of each
-  loop head per context (a loop whose body runs n times needs k = n + 1);
-  copied sites get a context (`[7] ctx [3, 0]`, VC name nd.7.3.0); a
-  feedback edge past k goes to a cut (sea.unreachable): the answer holds
-  for executions within the bound only (assume.unroll-bound), unless
-  --unroll-check-cuts checks the cuts after an unsat: a separate sea-vc
-  run (its warnings relayed) on the cut query (sea-unroll-cut-query:
-  asserts assumed, each cut an assert of false), run in rounds: after a
-  sat that reaches a cut, that cut is assumed unreachable and the query
-  runs again (one sea-vc run per round, at most one per cut), so every
-  reachable cut is reported: one unroll-bound-reached: head=<id>
-  ctx=[i,j] per reached cut (read before the lowering; status 9), then
-  unroll-cuts: unreachable|reached|unknown|error cuts=<m> reached=<r>
-  [incomplete=unknown|error] (a later round unknown: still 9, the list
-  may miss cuts; a later round's error: the run's status, the cuts so far
-  listed; the reached cuts ordered by head id, then context); before them
-  the last round's ledger lines (when every cut is reached, the last sat
-  round's) (assume.*,
-  seam.premises, seam.out-of-object*, seam.ptrint*, seam.inb-violation*,
-  premise.failed, vc.goal-constant) and the lines that explain a failure
-  status of the job (seam-check*, narrow-check*, budget*), with the prefix
-  unroll-cuts. (the answer rests on them); the job's diagnostics (stderr)
-  are relayed with kinds [unroll-cuts.<kind>]. With a job, the cut check asks whether an
-  execution the job considers reaches a cut: --check-inb: the cut query
-  is made of the instrumented program (bounds checks assumed, the
-  program's asserts dropped as the job drops them) and runs after an
-  unsat of every part, before check-inb.discharges (under= keeps
-  unroll-bound unless no cut is reachable, then adds the cut query's
-  assume.* in effect); --reach (=checks): the cuts
-  are targets of the run, read after reach.summary: (a reachable cut:
-  status 9 over 0 and 3). A finding (sat) wins: no cut check. Other jobs
-  are error unroll.cut-check-job with the reason (--check-align,
-  --check-ptr-index[-assume-asserts], --range-fold=check,
-  --ptr-companion=check, --reach=blocks, --reach-fold-facts,
-  --reach-programs, --vcgen-only, --smt2, --split*). An asserted
-  sea.box.all is dropped from the cut query (it has no assume form;
-  assuming less is sound). An irreducible CFG is
-  error unroll.irreducible.
-  Per-loop bounds: --unroll-at=<head id>=<k> (repeatable; the id of
-  unroll-bound-reached: head=) and --unroll-bounds=<file> (the loops file,
-  docs/reference/loops-file.md: {"programs": {<name>: {"loops": [{"head",
-  "bound"}]}}}, children nested); the command line wins over the file,
-  --unroll is the bound of the loops neither names (required). Inside an
-  outer loop a bound is per outer iteration. An unknown head is error
-  unroll.unknown-head (naming the heads; without --program a head must head
-  a loop in every selected program), an unknown program or a bad file
-  unroll.bounds-file. --unroll-loops-out=<file> writes the loops file: each
-  loop's head id, location, depth, exits, children and bound; after
-  --unroll-check-cuts again, with the reached cuts per loop: raise the
-  bounds of the loops with reached cuts and pass it back with
-  --unroll-bounds.
-  Line: unroll: bound=<k> copies=<n> cuts=<m> loops=<l> [at=<head>:<k>,...]
-  (at=: the per-loop bounds, only when given). A sat replays
-  with one value per (site, context); --replay-original runs the program
-  with its loops, the interpreter giving each site the context sea-unroll
-  gives its copy. docs/design/Unroll.md.
-  sea.loop (a structured loop, docs/design/PureLoops.md) needs --lower
-  --unroll=k too: sea-inline-loops makes each a CFG loop (the head keeps
-  its block id, sites get the contexts the interpreter gives the
-  iterations) before sea-lcssa and sea-unroll, so it unrolls, cuts and
-  writes the loops file as that CFG loop; --replay-original replays on the
-  sea.loop itself. Without --unroll: error vc.loop-unlowered.
-  A sea.loop summary (inv, post j regions; docs/design/PureLoops.md) is
-  ignored unless --summarize-loops (needs --lower): sea-summarize-loops
-  runs first and replaces each summarized loop by assert Inv(s0)
-  (sea.summary.init), a fresh state at context [*] (nd.<site>.s) with Inv
-  assumed, one copy of the body (its sites at [*], its asserts kept),
-  assert Inv(s') on loop.next (sea.summary.step, then blocked), and on an
-  exit with post j: assert Post_j (sea.summary.exit), fresh exit values
-  with Post_j assumed. unsat proves the original (the obligations are in
-  the query). A confirmed sat is no run of the original (fresh values, or
-  a wrong summary; the failing assert's name= says which obligation):
-  summary-cex: unconfirmed loops=<n>, result: unknown, status 10; confirm
-  by unrolling. First slice, refused per loop with a warning (the loop
-  stays, so --unroll unrolls it): summarize.nested (in a sea.loop body or
-  a CFG loop), summarize.inner-loop, summarize.state-type (a fresh value
-  that is not an integer or a memory), summarize.mem-pointer-pieces /
-  summarize.mem-tracked (a memory is havocked and the program stores a
-  pointer / tracks modifications). Not with --replay-original, --check-inb
-  or --reach; --seam is error summarize.seam (an unsat would rest on
-  A-INB, whose --check-inb job does not run on a summarized program yet).
-  Line: summarize: loops=<n> refused=<m>.
-  sea.box.all (a claim over a box of 1-2 i64 indices, docs/design/BoxAll.md)
-  needs --lower: sea-lower-box-all replaces it by its body at one
-  arbitrary index (nondet box.all.<tag>.<d>, assume t <u trip count; a box
-  that may be empty is entered only when it is not) where its result
-  reaches sea.assert through i1 sea.and / sea.or only; any other use is an
-  error box-all.use-<assume|branch|negation|select|print|value> (no
-  unrolling fallback). A box of constant upper bounds (the op folders
-  reduce them to one before sccp: sea.const, arithmetic on constants;
-  nsw / nuw only when they keep the promise) with at most K indices
-  (--box-all-expand=K <= 1024, untuned default 16) is expanded instead:
-  the body at every index, and-reduced (same polarity rule). Prints
-  vc.box-all: dead= empty= expand-max= expanded= guarded= lowered=
-  nondets=. Use it for claims whose instances
-  are each expensive (a read of a memory through many writes: one index
-  replaces them all); keep a
-  claim whose instances are each matched by an assumption instance (e.g.
-  pairwise distinctness assumed and asserted) as explicit conjunctions:
-  one arbitrary instance hides the match and was measured slower.
-  sea.box.set (cell p + stride*t := f(t) for t < n, a pure integer body;
-  docs/design/BoxSet.md) needs --lower: sea-expand-box-set turns a
-  constant count into one store per cell (arrays and --seam); a symbolic
-  count is error vc.box-set-symbolic, more than 2^16 cells
-  vc.box-set-large (memset's bound; above 1024 a warning). --mem=lambda keeps every set and encodes its
-  definition (any count); a set of a pair-key shadow memory is then error
-  shadow.box-set-pair. --check-inb checks a data memory's set as one
-  range (n == 0 or deref(p, n)); a symbolic count is then error
-  vc.box-set-symbolic (the job runs --seam) until the SeaM term.
-
-TYPICAL:
-  sea-vc p.mlir                  # solve with z3, replay if sat
-  sea-vc p.mlir --solver=yices   # same with Yices 2
-  sea-vc p.mlir --sink-assumes   # one assume (the conjunction of the
-                                 #   assumes on the path) before the assert,
-                                 #   instead of one per site (exact; a solver
-                                 #   tradeoff: vc.sink-assumes: <n moved>)
-  sea-vc p.mlir --solver=yices --yices-param=random-seed=7  # a Yices search
-                                 #   parameter (seed variance of a timing);
-                                 #   --yices-logic=QF_BV / --yices-config=
-                                 #   key=value choose the context (default:
-                                 #   Yices' general one). Printed as
-                                 #   solver.yices-{param,logic,config} lines
-  sea-vc p.mlir --solver=bitwuzla  # same with Bitwuzla (only if sea-mlir was
-                                 #   built with -DBITWUZLA_ROOT=<install>;
-                                 #   else an error)
-  sea-vc p.mlir --lower --solver=arena  # experiment backend: each check's
-                                 #   assertions rewritten by the arena (the
-                                 #   pipeline of sea-terms --rewrite=dag),
-                                 #   then z3 with the tactic postblast (z3's
-                                 #   qfbv stage after the bit-blast; simplify
-                                 #   first with a division or remainder);
-                                 #   --z3-tactic=aig|bitblast|default|
-                                 #   <tactic> replaces it. A query
-                                 #   outside the Boolean / bit-vector layer
-                                 #   (an array left: --ackermannize=off, a
-                                 #   store the eager lowering keeps) is error
-                                 #   vc.arena-unsupported, exit 1, never
-                                 #   solved another way. Push / pop and
-                                 #   repeated checks (--reach, --ack-relax-
-                                 #   mode=incremental) solve each check's
-                                 #   whole assertion set anew. Models are of
-                                 #   the asserted query (atoms the rewrite
-                                 #   removed: any value; dropped definitions:
-                                 #   their terms' values) and replay as
-                                 #   usual. --arena-effort=full|fast (full),
-                                 #   --arena-drop-defs (off), --arena-log=
-                                 #   <prefix> (certificate log per check, for
-                                 #   utils/arena-certify.py). --timeout
-                                 #   covers the bit-vector check, rewrite and
-                                 #   solve (the rewrite is not interrupted);
-                                 #   --reach-rlimit is z3's after the
-                                 #   rewrite. The auxiliary checks
-                                 #   use z3. docs/design/QfbvDriver.md
-  sea-vc p.mlir --smt2           # print the query (SMT-LIB) only: a
-                                 #   header (; sea.smt2-dialect, one
-                                 #   ; sea.smt2-nonportable <name> line per
-                                 #   construct Yices or Bitwuzla does not
-                                 #   read, warned smt2.nonportable.<name>),
-                                 #   (set-logic ALL | --z3-logic), the query
-                                 #   z3 solves, under z3's names
-  sea-vc p.mlir --smt2 --smt2-dialect=portable  # for z3, Yices 2.8 and
-                                 #   Bitwuzla 0.9: mul overflow (z3's
-                                 #   bvumul_noovfl, ...) and bvredor /
-                                 #   bvredand expanded exactly; z3 then solves
-                                 #   another (equivalent) query. No portable
-                                 #   form: const-array (not Yices), lambda,
-                                 #   quantifiers, array-map/-default, as-array
-  sea-vc p.mlir --lower --seam --terms > q.terms  # the query --smt2
-                                 #   prints, in the arena term format
-                                 #   (docs/design/ArenaFormat.md; atoms =
-                                 #   the VC's symbol names; mul overflow /
-                                 #   bvredor / bvredand in the portable
-                                 #   form, terms.expanded: <name> on
-                                 #   stderr; terms.nodes: <n>). Pure bit-
-                                 #   vector / Boolean only: arrays (memory
-                                 #   without --seam, a read --seam leaves
-                                 #   to an array, --mem=lambda), lambdas,
-                                 #   uninterpreted functions stop with
-                                 #   vc.terms-not-bv naming them. Solve,
-                                 #   rewrite or convert it with sea-terms
-                                 #   (sea-terms --agent)
-  sea-vc p.mlir --lower --seam --split-leaves=@f.cc:768  # one part per leaf
-                                 #   of the address loaded there, each with
-                                 #   its counters, answer and time (SPLIT;
-                                 #   --split-auto picks one)
-  sea-vc p.mlir --lower --seam --split-candidates  # list what --split and
-                                 #   --split-leaves can split on, ranked by
-                                 #   the open alias questions (none open:
-                                 #   by the array reads whose index they
-                                 #   are in), and by the mul/div/rem they
-                                 #   control; no solver
-  sea-vc p.mlir --lower --split-leaves=@f.cc:286  # one part per value of a
-                                 #   path-merged integer (a column index):
-                                 #   each part multiplies by a constant
-  sea-vc p.mlir --lower --ite-stats --vcgen-only  # which memories,
-                                 #   addresses and integers feeding
-                                 #   arithmetic are ite trees over block
-                                 #   guards, and the loads at non-ground
-                                 #   addresses, per source line; no solver
-  sea-vc p.mlir --format=jsonl   # every stdout line one JSON object (jq;
-                                 #   OUTPUT FORMATS)
-  sea-vc p.mlir --timeout=600 --mem-limit=16  # limits: the solver's check
-                                 #   (wall clock, s; z3 timeout, Bitwuzla
-                                 #   time-limit-per, Yices a watchdog that
-                                 #   stops the search) and the process's
-                                 #   memory (GB: RLIMIT_AS, z3
-                                 #   memory_max_size, Bitwuzla memory-limit);
-                                 #   either one gives result: unknown,
-                                 #   status 3
-                                 #   --timeout does not bound VC generation
-                                 #   (lowering, encoding, the SeaM rewrite);
-                                 #   a run whose VC generation may not
-                                 #   terminate (e.g. a SeaM rewrite blowup)
-                                 #   is bounded by --mem-limit (an
-                                 #   allocation failure gives result:
-                                 #   unknown, mem-limit: hit) or an external
-                                 #   `timeout`; --progress shows the phase
-                                 #   it is stuck in
-                                 #   --mem-limit is RLIMIT_AS (address
-                                 #   space, not resident memory): set it
-                                 #   above the expected resident size, with
-                                 #   headroom; macOS refuses RLIMIT_AS:
-                                 #   only the solvers' limits apply there
-                                 #   (--mem-limit warns
-                                 #   vc.mem-limit-unenforced)
-  sea-vc p.mlir --mem-trace --max-nodes=50000000  # a VC blowup: a
-                                 #   heartbeat of what grows (vc.mem beats on
-                                 #   stderr) and a diagnosed stop (budget:
-                                 #   hit, the census, status 8) instead of
-                                 #   an out-of-memory kill;
-                                 #   docs/agents/blowups.md
-  sea-vc p.mlir --lower --reach  # REACH: per check site (sea.assume,
-                                 #   sea.assert, sea.unreachable = a folded
-                                 #   assume of false) after the lowering, is
-                                 #   its top reached by an execution on which
-                                 #   every earlier assume holds? One query
-                                 #   per target, each reachable one replayed
-                                 #   (vacuity evidence; not the safety
-                                 #   query: no result: line)
-  sea-vc p.mlir --lower --reach=blocks  # the same per block
-  sea-vc p.mlir --reach --reach-rlimit=300000000  # z3 resource limit per
-                                 #   query (deterministic; over it: unknown
-                                 #   reason=rlimit); --timeout bounds each
-                                 #   query too
-  sea-vc p.mlir --reach --reach-witness=<dir>  # each reachable target's
-                                 #   inputs to <dir>/reach-<k>.txt (k = the
-                                 #   target's position): sea-run <lowered
-                                 #   program> --input-file=<file> reaches it
-  sea-vc p.mlir --lower --reach --reach-corpus=<dir> --reach-fuzz=1000
-                                 # CONCRETE FIRST: run the corpus files (e.g.
-                                 #   an earlier --reach-witness dir) and 1000
-                                 #   fuzz trials on the program the targets
-                                 #   are on; targets a run reaches are
-                                 #   reachable via=run, not queried; the
-                                 #   solver answers the rest (--reach-seed:
-                                 #   the trials' seed)
-  sea-vc p.mlir --lower --reach --reach-programs=<dir>  # R_T per target T
-                                 #   (every assert dropped, assert(false) at
-                                 #   T) to <dir>/reach-<k>.mlir, then exit:
-                                 #   sea-vc <dir>/reach-<k>.mlir is sat iff T
-                                 #   is reachable (sea-opt
-                                 #   --sea-reach-target="id=<id>": one R_T)
-  sea-vc p.mlir --reach --reach-incremental=false  # a new solver per target
-                                 #   with the guard asserted, a plain check
-                                 #   (default: one solver, check-sat-assuming
-                                 #   the guard; z3 answers that with its
-                                 #   incremental core: cheaper sat answers,
-                                 #   an unsat one can be much slower; with
-                                 #   --reach-corpus / --reach-fuzz the
-                                 #   default is =false, =true still applies)
-  sea-vc p.mlir --reach --reach-model-runs=false  # every target queried
-                                 #   (default: a model's replay decides the
-                                 #   targets it reaches whose query is still
-                                 #   to come, via=model-run)
-  sea-vc p.mlir --lower --reach --reach-query=false --reach-corpus=<f>
-                                 #   runs only: what the corpus reaches,
-                                 #   every other target unknown
-                                 #   reason=no-query (a witness of another
-                                 #   lowering, utils/cover-diff.py)
-  sea-vc p.mlir --reach --reach-order=program  # query in program order
-                                 #   (default deepest: reverse program order,
-                                 #   a deep target's model run passes the
-                                 #   targets before it)
-  sea-vc p.mlir --vcgen-only     # generate and check the VC, print its
-                                 #   statistics and result: none; no solver
-                                 #   of the query; --eq-audit runs (its own
-                                 #   z3 checks); --vcgen-only skips
-                                 #   --seam-check
-                                 #   (warning vc.vcgen-only-check-skipped);
-                                 #   not with
-                                 #   --smt2
-  sea-vc p.mlir --print-refs=strong  # keep every printed value alive
-                                 #   through the lowering (PRINTS)
-  sea-vc p.mlir --progress       # = --log=vc.phase: the start and end
-                                 #   (time, memory, sizes) of each phase on
-                                 #   stderr; progress inside encode
-  sea-vc p.mlir '--log=*:1'      # the whole flow: phases, passes, solver
-                                 #   calls (LOGS)
-  sea-vc p.mlir --config=seam    # options from a profile (CONFIG below);
-                                 #   the command line still overrides them
-  sea-vc p.mlir --lower          # lower first (= sea-opt
-                                 #   --sea-vc-lower): tracking markers,
-                                 #   fold constants (sccp), scalarize
-                                 #   structs; if abstract: tracking and
-                                 #   fat-pointer metadata to memories, then
-                                 #   place; widen (--widen-memory=k); expand
-                                 #   fills into cell stores (with --seam:
-                                 #   only those of word / keyed memories;
-                                 #   without --lower and --seam a fill is
-                                 #   refused: vc.mem-fill; an expansion
-                                 #   of more than 2^16 cells is error
-                                 #   vc.mem-fill-large, above 1024 a
-                                 #   warning; prints
-                                 #   vc.expand-mem-fill: expanded= cells=
-                                 #   kept= expanded-word-layout=
-                                 #   expanded-keyed= expanded-other=); expand
-                                 #   symbolic memsets (not with --seam);
-                                 #   merge asserts, split wide accesses
-                                 #   (kept whole with --seam --seam-wide),
-                                 #   expand intrinsics (z3 and bitwuzla
-                                 #   keep umulo/smulo: native overflow
-                                 #   predicates), split critical edges;
-                                 #   cse after sccp, canonicalize + cse
-                                 #   before splitting edges (--lower-opt;
-                                 #   canonicalize also folds constant
-                                 #   assumes / asserts, merges straight
-                                 #   blocks, forwards a stored value to a
-                                 #   load at the same address)
-  sea-vc p.mlir --lower --lower-opt=false  # the lowering without cse /
-                                 #   canonicalize: every op stays (A/B of
-                                 #   the clean-up)
-  sea-vc p.mlir --lower --lower-disable=canonicalize  # leave
-                                 #   optimization passes out (sccp, cse,
-                                 #   canonicalize, assume-fold,
-                                 #   prune-edges;
-                                 #   comma-separated): the A
-                                 #   side of a pass validation
-                                 #   (utils/cover-diff.py). Not
-                                 #   sea-drop-fresh-memhavoc: it decides
-                                 #   that a fresh memhavoc is no tracked
-                                 #   write (a semantics decision)
-  sea-vc p.mlir --lower --print-lowered=low.mlir --vcgen-only  # the program
-                                 #   the VC encodes, with locations, named
-                                 #   as the VC (split selectors, split.*
-                                 #   lines) names it; input to sea-vc
-                                 #   without --lower (same names)
-  sea-vc p.mlir --lower --place-out=p.place  # write the placement (one
-                                 #   object per line: name= kind= base=
-                                 #   size= align=)
-  sea-vc p.mlir --lower --place-in=p.place  # place the objects at the
-                                 #   file's bases (another lowering's
-                                 #   --place-out), checked as placement
-                                 #   does (place.in-*); an object the
-                                 #   file does not name is an error
-                                 #   (place.in-unplaced), file objects
-                                 #   the program lacks are holes. Two
-                                 #   lowerings on one file: common objects
-                                 #   at the same addresses (cover-diff)
-  sea-vc p.mlir --lower --symbolic-size=assert  # assert, not assume,
-                                 #   that each allocation of non-constant
-                                 #   size fits its room: no
-                                 #   assume.symbolic-size-bound; a run that
-                                 #   exceeds it is premise.failed (exit 4):
-                                 #   bound the size in the harness, or
-                                 #   rerun with --max-symbolic-size=<n>
-  sea-vc p.mlir --lower --place-slots=none  # the packed placement (each
-                                 #   object at its own align, SeaHorn's);
-                                 #   the default, aligned, gives each
-                                 #   object a power-of-two slot (2^s >
-                                 #   room, base a multiple of max(2^s,
-                                 #   align)): the bits above s name the
-                                 #   object. A verdict differs only if
-                                 #   the result depends on address bits
-                                 #   above the objects' alignment (one
-                                 #   particular layout; so under either
-                                 #   placement) or on an out-of-bounds
-                                 #   access (packed: the next object;
-                                 #   slots: padding; under --seam A-INB
-                                 #   excludes it). Not with --place-in or
-                                 #   a placed program
-  sea-vc p.mlir --lower --place-redzone=<u>  # the free units after
-                                 #   every object (default 1, at least 1):
-                                 #   one past the end of an object is
-                                 #   never in another (placement's
-                                 #   postcondition; the slots always had
-                                 #   it); more moves objects apart
-  sea-vc p.mlir --lower --reach --reach-failures  # also each tagged
-                                 #   assert's failure (reached with its
-                                 #   condition false): op=sea.print
-                                 #   of=sea.assert.fail id=<id>.fail
-  sea-vc p.mlir --lower --reach --reach-keep-sites  # canonicalize keeps a
-                                 #   tagged check of true as a reach-site
-                                 #   marker (sea.print, op=sea.print
-                                 #   of=<op>), a target, instead of
-                                 #   erasing it
-  sea-vc p.mlir --lower --reach --reach-fold-facts  # also run
-                                 #   sea-assume-fold and sea-prune-edges
-                                 #   (off under --reach: they erase the
-                                 #   checks they make constant and the
-                                 #   blocks they make dead, and remove
-                                 #   prefixes that block later, so targets
-                                 #   disappear and reach sites change;
-                                 #   exact for the safety query only);
-                                 #   sea-opt --sea-vc-lower='reach=true
-                                 #   reach-fold-facts=true' is its lowering
-  sea-vc p.mlir --lower --widen-memory=8 --widen-memory-report  # a remark
-                                 #   per memory: widened (and, below k, why
-                                 #   not k), or kept as bytes and the first
-                                 #   reason (remark: <loc>:
-                                 #   sea-widen-memory: ...)
-  sea-vc p.mlir --lower --widen-memory=8  # each byte memory whose accesses
-                                 #   are all aligned whole words gets the
-                                 #   largest word size of 8, 4, 2 it
-                                 #   qualifies for (fewer, wider array
-                                 #   cells; exact). Prints vc.widen-memory:
-                                 #   k= classes= widened-8= widened-4=
-                                 #   widened-2= bytes= other=
-  sea-vc p.mlir --lower --widen-memory=8 --widen-memory-per-class=false
-                                 #   8-byte words only, one word size for
-                                 #   the program (the rule before per-class
-                                 #   sizes)
-  sea-vc p.mlir --lower --seam   # SeaM: a placed object's base is the
-                                 #   object segment(obj.<name>, <address>)
-                                 #   (the query: the constant obj.<name> with
-                                 #   obj.<name> = <address>), not the numeral,
-                                 #   and every load / store is rewritten as it
-                                 #   is encoded: select over store / ite
-                                 #   (hit and skip decided by an object-aware
-                                 #   compare), pointer normalization, ite and
-                                 #   Boolean rules. Conditionally sound: it
-                                 #   assumes three named premises about the
-                                 #   program: A-SEP (no cell is accessed
-                                 #   through two different objects in one
-                                 #   execution: the store and read address
-                                 #   of a ROW step in different objects
-                                 #   differ; never a compare of the
-                                 #   program), A-NULL (no access of positive
-                                 #   width through an object of size 0:
-                                 #   sea.ptr.null is the null object,
-                                 #   obj.null, size 0; a ROW pair or an
-                                 #   address alternative there is vacuous)
-                                 #   and A-NOWRAP (an access address base +
-                                 #   offset does not wrap: the stride
-                                 #   rules). A-INB (every access stays in
-                                 #   its object) implies all three;
-                                 #   --seam-premises=0 uses none. An access
-                                 #   none of whose alternatives can be in
-                                 #   its object (a numeral offset outside
-                                 #   it, an object of size 0) is reported,
-                                 #   classified by where it lands (warning
-                                 #   vc.seam-out-of-object,
-                                 #   seam.out-of-object lines); the
-                                 #   premises stay (they fail only if the
-                                 #   access executes; the check is
-                                 #   path-insensitive);
-                                 #   --seam-out-of-object=fallback runs
-                                 #   again without them. An impossible
-                                 #   alternative of a mixed pointer is only
-                                 #   false in its condition.
-                                 #   Shadow memories (sea.mem.const ...
-                                 #   shadow) are read by object identity,
-                                 #   never by a premise: their accesses are
-                                 #   not counted in seam.premises
-                                 #   (seam.rule.shadow.access). Two
-                                 #   different bases at offset 0 are
-                                 #   different cells (shadow.distinct-base);
-                                 #   a pointer-indexed one not of the
-                                 #   per-object form has pair keys
-                                 #   (sea-lower-shadow), two objects' keys
-                                 #   never meet (shadow.key-apart), and a
-                                 #   read skips the other objects' writes
-                                 #   at once (shadow.key-index;
-                                 #   --seam-shadow-index=0 off); a read at
-                                 #   its own object's key compares
-                                 #   offsets (shadow.key-in / key-eq;
-                                 #   --seam-shadow-key-in=0 off), a read
-                                 #   through a memmove its source object's
-                                 #   key (shadow.key-copy;
-                                 #   --seam-shadow-key-copy=0 off). All use
-                                 #   LAYOUT (the obj.k = <address>
-                                 #   equations; not an assumption)
-                                 #   The premises are assumed and reported
-                                 #   (`assume.a-sep: seam=<n>` ...: the
-                                 #   rewrites that rest on each), never
-                                 #   discharged by sea-vc: an unsat holds
-                                 #   for programs whose accesses satisfy
-                                 #   them. Discharging them is a separate
-                                 #   memory-safety job (bounds checks before
-                                 #   every access discharge A-INB)
-                                 #   Needs --vc-join=ite. Segments must have
-                                 #   distinct names and disjoint ranges
-                                 #   (errors vc.seam-segment-duplicate /
-                                 #   -overlap)
-                                 #   memset / memmove / memhavoc of a byte
-                                 #   memory are one term each (mset / mcopy /
-                                 #   mhavoc, any length, symbolic too: no
-                                 #   sea-expand-memset, no n <= K bound, so
-                                 #   executions with a long n count: an old
-                                 #   unsat may become sat). A read over a
-                                 #   term is decided once (counters
-                                 #   seam.rule.row.<op>-hit / -skip, or
-                                 #   row.<op>: one ite with (j - d) <u n).
-                                 #   No term reaches the solver: the boundary
-                                 #   translates what is left by the read
-                                 #   equations, no assumption
-                                 #   (seam.rule.memop.translated)
-                                 #   sea.mem.fill of a byte memory (a global
-                                 #   initializer) is one term, mfill: a read
-                                 #   at a numeral offset from its start is
-                                 #   the data byte (row.mfill-hit) or below
-                                 #   it (row.mfill-skip), a read decided
-                                 #   outside it is below it (row.mfill-skip-
-                                 #   disjoint), an ite address per leaf
-                                 #   (row.mfill-split); any other read
-                                 #   reads its store expansion
-                                 #   (row.mfill-expand, one
-                                 #   store per byte, as without --seam); a
-                                 #   fill of one repeated byte is an mset
-                                 #   (mem.fill-replicate)
-                                 #   sea.box.set of a symbolic count (a
-                                 #   data memory, exact, 64-bit index, or a
-                                 #   shadow memory with an address index) is
-                                 #   one term, mgen: a read in the run is
-                                 #   the body at its cell number
-                                 #   (row.mgen-hit), outside it, unaligned
-                                 #   or in another object below it
-                                 #   (row.mgen-skip / -skip-unaligned), an
-                                 #   ite address per leaf (row.mgen-split),
-                                 #   else one ite (row.mgen); a body without
-                                 #   the index on byte cells is an mset
-                                 #   (mem.gen-const). Constant counts too;
-                                 #   --seam-box-set=symbolic expands
-                                 #   those into stores
-  sea-vc p.mlir --lower --seam --seam-prune-size0=0   # no addr.prune-size0
-                                 #   (default on, uses A-NULL): an access
-                                 #   address ite(c, null + o, B + x) is
-                                 #   kept; with the rule a load / store uses
-                                 #   B + x (seam.rule.addr.prune-size0), a
-                                 #   range drops the null leaf
-                                 #   (addr.prune-size0-range) or, all leaves
-                                 #   size 0, is a no-op (A-NULL: n = 0;
-                                 #   addr.prune-size0-noop). Only the access
-                                 #   argument changes, never a compare or a
-                                 #   stored pointer; shadow memories exempt
-  sea-vc p.mlir --lower --seam --seam-premises=0 --seam-layout=0
-                                 # without the premises, do not decide access
-                                 #   compares / memop ranges of two placed
-                                 #   objects by their placed numerals
-                                 #   (cmp.layout, mem.in-layout; default on)
-  sea-vc p.mlir --lower --seam --seam-row-expand=0   # keep a read over a
-                                 #   store whose address compare is unknown
-                                 #   for the solver, instead of expanding it
-                                 #   into ite(i = j, v, select(a, j)): much
-                                 #   smaller queries when most compares stay
-                                 #   unknown (ARM decides some of them)
-  sea-vc p.mlir --lower --seam --seam-resolve-ite-nodes=N  # resolve
-                                 #   a loaded pointer through an ite of
-                                 #   loaded values with <= N distinct ite
-                                 #   nodes (default 0: <= 4 tree leaves;
-                                 #   counter ptr.load-resolve-ite-dag)
-  sea-vc p.mlir --lower --seam --seam-pull-concat=N  # resolve a split
-                                 #   pointer load by pulling ite conditions
-                                 #   out of the concat, shared by its bytes
-                                 #   first (<= N pulls; counters
-                                 #   ptr.load-resolve-concat[.unshared])
-  sea-vc p.mlir --lower --seam --ptr-companion=exact  # split pointer
-                                 #   loads read a companion memory of the
-                                 #   stored pointers, guarded (opaque mode;
-                                 #   counters vc.ptr-companion*); =assume:
-                                 #   unguarded under A-PTRINT
-                                 #   (seam.ptrint), a sat answer rerun exact
-  sea-vc p.mlir --lower --seam --seam-wide --seam-wide-ite-open  # W-ITE
-                                 #   with undecided leaf pairs too (each a
-                                 #   read at its leaf address; default:
-                                 #   only when every pair is decided)
-  sea-vc p.mlir --lower --seam --seam-wide --seam-offset-leaves=0  # the boundary's
-                                 #   byte k of a width term at an ite
-                                 #   address as ite + k (default: k in the
-                                 #   ite leaves, <= 8 leaves; counter
-                                 #   wide.expanded-ite-offset; only with
-                                 #   --seam-wide)
-  sea-vc p.mlir --lower --seam --seam-leaf-split=0  # keep reads at ite
-                                 #   addresses whole (default: split when
-                                 #   a write gives every leaf read)
-  sea-vc p.mlir --lower --seam --seam-leaf-split-partial  # R-LEAVES with
-                                 #   undecided leaves too: they stay one
-                                 #   read at the ite of them (untuned)
-  sea-vc p.mlir --lower --seam --seam-congruence=false  # do not decide
-                                 #   addresses apart by divisibility
-                                 #   (8i+1 vs 8j; rule cmp.congruence,
-                                 #   exact, default on)
-  sea-vc p.mlir --lower --seam --seam-pull-index  # pull a pointer
-                                 #   node through any ite in its base or
-                                 #   indices (default off: the base ite and
-                                 #   stride-1 index ites only; counter
-                                 #   seam.rule.ptrindex.pull-ite-index)
-  sea-vc p.mlir --lower --seam --seam-arm=0   # no ARM: only the syntactic
-                                 #   compares (default: on; the compare of
-                                 #   a read-over-write step falls back to
-                                 #   disjoint address range maps, counter
-                                 #   seam.rule.arm.skip; same-base intervals
-                                 #   use no assumption, different bases use
-                                 #   A-SEP; never a program compare)
-  sea-vc p.mlir --lower --seam --seam-store-map=0   # no Store-Map (default
-                                 #   on): writes stay a linear chain of
-                                 #   stores. With it, writes to one object at
-                                 #   numeral offsets are grouped into a
-                                 #   store-map (an ordered map per object),
-                                 #   writes to objects allocated earlier move
-                                 #   below it (A-SEP), and a read is a map
-                                 #   lookup: same query, much less rewriting
-                                 #   time on long write sequences (thesis
-                                 #   Table 8.4). Counters seam.rule.smap.* and
-                                 #   seam.rule.row.smap-*
-  sea-vc p.mlir --lower --seam --seam-simplify=0   # only the rules of the
-                                 #   memory terms; default (--seam-simplify=1)
-                                 #   also normalizes every term of the VC, the
-                                 #   side conditions and the query: byte
-                                 #   reassembly (concat / extract), linear
-                                 #   equalities, the order of the arguments of
-                                 #   bvadd / bvmul / bvand / bvor / bvxor / and /
-                                 #   or, Boolean ite. Valid over plain
-                                 #   bit-vectors (no assumption); counters
-                                 #   seam.rule.bv.*, seam.rule.bool.*
-  sea-vc p.mlir --lower --simplify   # the same normalization without SeaM
-                                 #   (an error together with --seam, which has it on)
-                                 #   (the plain VC); with --seam-stats too
-  sea-vc p.mlir --lower --seam --seam-stats   # also print what fired
-  sea-vc p.mlir --lower --seam --seam-trail=t.jsonl   # the rule trail:
-                                 #   one JSON line per rule firing (rules,
-                                 #   premises, op / loc, lhs / rhs node ids)
-                                 #   in t.jsonl, the term DAG in
-                                 #   t.jsonl.terms; --seam-trail-text adds
-                                 #   the printed terms. Query it with
-                                 #   utils/seam-trail.py (--agent)
-  sea-vc p.mlir --lower --seam --seam-trace=row.store-skip,cmp.*   # print
-                                 #   the firings of those rules to stderr
-                                 #   (`seam-trace:` lines; `all` = every one)
-  sea-vc p.mlir --z3-tactic=smtfd     # z3's default tactic for the solver
-                                 #   of the verdict (not for the auxiliary
-                                 #   checks; tactic.default_tactic, as
-                                 #   SeaHorn's --horn-bmc-tactic; `sat` /
-                                 #   `...sat)` also set sat.euf);
-                                 #   --z3-param=key=value sets any global
-                                 #   z3 parameter, for every solver. Prints
-                                 #   solver.z3-tactic: <t>. A sat is still
-                                 #   replayed through the interpreter
-  sea-vc p.mlir --lower --widen-memory=8 --seam --z3-tactic=sls-smt --timeout=60
-                                 #   z3's stochastic local search (sat or
-                                 #   unknown, never unsat: an unknown ends at
-                                 #   the timeout, exit 3; always give
-                                 #   --timeout). Try it when the default
-                                 #   solve times out on a query that looks
-                                 #   sat, or as a cross-check; on small bugs
-                                 #   that CDCL finds in seconds it found
-                                 #   none. A seed:
-                                 #   --z3-tactic='(using-params sls-smt
-                                 #   :random_seed 3)'
-  sea-vc p.mlir --lower --mem=lambda   # SeaHorn's lambda memory encoding
-                                 #   (docs/design/Lambda.md): memories are
-                                 #   unary functions, loads fapp, stores /
-                                 #   memset / memmove / memhavoc lambdas
-                                 #   with (i - d) <u n (exact symbolic
-                                 #   lengths, no sea-expand-memset); z3's
-                                 #   simplifier on every value written to a
-                                 #   register (--lambda-simplify=z3|none,
-                                 #   --lambda-simplify-every=k,
-                                 #   --lambda-final-simplify: also the whole
-                                 #   query). z3 only (byte and widened memories), ite
-                                 #   joins; no assumption. Lines:
-                                 #   lambda.writes / lambda.simplify.memory /
-                                 #   .scalar / .skipped: <n>,
-                                 #   lambda.simplify-time,
-                                 #   lambda.final-simplify-time: <s>
-  sea-vc p.mlir --lower --seam --eq-audit[=N]   # which undecided
-                                 #   equalities were decidable: N (200) of
-                                 #   each source (ack: Ackermann constraint
-                                 #   pairs; row-store: reads over a store
-                                 #   whose compare stayed unknown; row-memop:
-                                 #   reads over mset / mcopy / mhavoc left
-                                 #   as one ite, the membership (j-d) <u n),
-                                 #   each by the lowest level that decides
-                                 #   it with z3: L0 nothing (a missing exact
-                                 #   rewrite), L1 + layout, L2 + A-INB of the
-                                 #   accesses (a missing premise rule), else
-                                 #   undecided (the solver's search, or a
-                                 #   path fact); unknown = timeout
-                                 #   (--eq-audit-timeout=<s>, 5) or rlimit
-                                 #   (--eq-audit-rlimit=<n>: z3 resource
-                                 #   limit, deterministic; unset by
-                                 #   default, untuned until a corpus sweep
-                                 #   sets one; the line then has
-                                 #   unknown-rlimit=<items>), vacuous =
-                                 #   the L2 premise is unsat, unstated = no
-                                 #   A-INB premise. Lines (after the run):
-                                 #   eq-audit: source=<s> items=<n>
-                                 #     sampled=<n> L0=.. L1=.. L2=..
-                                 #     undecided=.. unknown=.. vacuous=..
-                                 #     unstated=..
-                                 #   eq-audit-shape: source= level= count=
-                                 #     example=<firing id | pair number>
-                                 #     shape=<a | b>  (O object, N size-0
-                                 #     object, K numeral, R Ackermann read,
-                                 #     X other constant, _ cut at depth 3;
-                                 #     top --eq-audit-shapes=<k> (8) per
-                                 #     level), then eq-audit-example: <the
-                                 #     first example's terms>
-                                 #   eq-audit-time: <s>; with --brunch-stats
-                                 #     BRUNCH_STAT eq-audit.<source>.<level>
-  sea-vc p.mlir --lower --seam --seam-check   # check every firing with the
-                                 #   solver (--solver): premises => lhs = rhs
-                                 #   on its actual terms (store-maps
-                                 #   expanded); a firing that uses A-SEP,
-                                 #   A-NULL or A-NOWRAP gets the layout and
-                                 #   the in-bounds conditions (A-INB, which
-                                 #   implies the three) of the accesses the
-                                 #   rule compares (this checks the rule
-                                 #   against a sufficient premise; it does
-                                 #   not discharge one). A premise no
-                                 #   assignment satisfies: premise-false
-                                 #   (exit 5), also for a firing on a dead
-                                 #   path (not told apart).
-                                 #   --seam-check=N: N firings, evenly
-                                 #   spaced; --seam-check-timeout=<s> (10);
-                                 #   --seam-check-rlimit=<n>: z3 resource
-                                 #   limit per query, deterministic (unset
-                                 #   by default: untuned until a corpus
-                                 #   sweep sets one; a non-z3 backend warns);
-                                 #   --seam-check-cost: each query's rlimit
-                                 #   count and seconds (to choose one)
-  sea-vc p.mlir --ackermannize=on  # reads of read-only array constants
-                                 #   (nd.<site> memories, memhavoc arrays:
-                                 #   used only under select) become fresh
-                                 #   constants ack.<array>.<k> with
-                                 #   constraints i_k = i_l -> r_k = r_l
-                                 #   (index = S + c, S the non-numeral
-                                 #   summands: same S and c: one constant;
-                                 #   same S, different c: no constraint).
-                                 #   auto (default): on when the query (after
-                                 #   the boundary) has no store, not with
-                                 #   --solver=bitwuzla (slower measured);
-                                 #   off: never.
-                                 #   The model's arrays are rebuilt from the
-                                 #   reads (0 at unread cells) for replay.
-                                 #   docs/design/Ackermann.md
-  sea-vc p.mlir --ackermannize=off --ro-arrays=uf  # the same arrays as
-                                 #   uninterpreted functions uf.<array> of
-                                 #   the array's own index and cell sorts,
-                                 #   select(A, i) -> uf.<A>(i), no
-                                 #   constraint (the solver's own handling
-                                 #   of UF); arrays used otherwise stay
-                                 #   arrays. Every backend, --smt2, --vc-defs;
-                                 #   the model's arrays are rebuilt as for
-                                 #   the lowering. A no-op when the lowering
-                                 #   runs. Default array.
-  sea-vc p.mlir --seam --vc-fold-top-eqs=false  # the A/B baseline: by
-                                 #   default (on where it applies: simplify
-                                 #   on, no --reach, no --ack-relax; also
-                                 #   under --smt2 / --split-smt2, where the
-                                 #   query is equisatisfiable with the VC;
-                                 #   vc.fold-top-eqs-status) the query's
-                                 #   top-level facts T = c are substituted
-                                 #   (concat facts by part, Boolean
-                                 #   constants), simplified again to a
-                                 #   fixpoint; after Ackermann the
-                                 #   definitions x = c of constants leave
-                                 #   the query for a model trail that
-                                 #   extends the model (exact; an explicit
-                                 #   --vc-fold-top-eqs with --reach,
-                                 #   --ack-relax or no simplify is an error;
-                                 #   --model-trail-out=<file>: the trail as
-                                 #   JSON lines; --vc-fold-concat-ite=
-                                 #   numeral|all|off: where the concat-ite
-                                 #   hoist fires, default numeral,
-                                 #   docs/design/FoldTopEqs.md)
-  sea-vc p.mlir --seam --vc-defs=hidden  # named address sums, after
-                                 #   Ackermann: index sums that share a
-                                 #   prefix (a parser cursor) become fresh
-                                 #   constants def.<k>, each defined from its
-                                 #   parent's name (exact, no assumption).
-                                 #   hidden: two bvule atoms per name (no
-                                 #   equation: survives z3's solve-eqs);
-                                 #   eq: an equation (solvers substitute it
-                                 #   back); nest: no names, each shared sum
-                                 #   one node (solver-neutral; z3 flattens
-                                 #   it again); inline (default, not tuned):
-                                 #   flat sums. docs/design/SumNames.md
-  sea-vc p.mlir --vc-canonical-sums  # (off by default, not tuned) the
-                                 #   last encoding step: every maximal
-                                 #   bit-vector sum as P, P + c or
-                                 #   (P + ~N) + c+1 over one leaf order (by
-                                 #   base: x, zext x, low extract x),
-                                 #   equalities with a sum side balanced
-                                 #   (P + c = N), extracts kept on top of
-                                 #   full-width sums, bitwise terms left
-                                 #   alone. Exact; the in-process query and
-                                 #   --smt2 alike. Not with --vc-defs.
-                                 #   docs/design/CanonicalSums.md
-  sea-vc p.mlir --solver-nary-sums  # (off by default, not tuned) an
-                                 #   n-ary bvadd / bvmul / bvand / bvor /
-                                 #   bvxor of the query reaches z3 as one
-                                 #   n-ary app (the term z3 parses from the
-                                 #   flat (bvadd a b c) of --smt2), not a
-                                 #   right-nested chain of binary apps;
-                                 #   Yices: one yices_bvsum (the same term);
-                                 #   Bitwuzla: the left-associated chain
-                                 #   either way. Every solver made with the
-                                 #   run's configuration (verdict, --smt2,
-                                 #   --split-smt2, --seam-check,
-                                 #   --narrow-check, --reach)
-  sea-vc p.mlir --vc-canonical-sums --vc-canonical-sums-neg=sub
-                                 #   the negative leaves as (P + c) - N
-                                 #   instead of (P + ~N) + c+1 (bvnot, the
-                                 #   default, not tuned); auto: sub for
-                                 #   --solver=yices, bvnot for z3 and
-                                 #   Bitwuzla (also for --smt2)
-  sea-vc p.mlir --vc-canonical-sums --vc-canonical-sums-inner=shared-leaf
-                                 #   a sum used more than once stays one
-                                 #   canonical node, a leaf of its parents
-                                 #   (flatten: merged, the default, not
-                                 #   tuned)
-  sea-vc p.mlir --vc-canonical-sums --vc-canonical-sums-eq=unshared
-                                 #   balance an equality only when a side
-                                 #   is a sum with no other use (keep: none;
-                                 #   balance: all, the default, not tuned)
-  sea-vc p.mlir --seam --narrow-offsets  # (off by default; rests on
-                                 #   A-INB) a program load's read at its own
-                                 #   address in an object of size N (also an
-                                 #   ite of such addresses) reads at
-                                 #   base + zext(low k bits of its offset),
-                                 #   2^k >= N: two reads of one object are
-                                 #   compared at k bits, the offset sums
-                                 #   computed at k bits (with --vc-defs: k-bit
-                                 #   names). Exact for an access that stays
-                                 #   in its object: assume.a-inb counts the
-                                 #   reads. --narrow-check (alone, also with
-                                 #   --vcgen-only; also under --seam-check)
-                                 #   checks per run, for each narrowed index
-                                 #   base + S, that the A-INB of its read
-                                 #   addresses gives S < 2^k (z3, rlimit
-                                 #   --narrow-check-rlimit); that i' = i then
-                                 #   rests on the LowBits lemma (unit test,
-                                 #   not per run). Exit 7 if one is not
-                                 #   proven. A pointer compare of the
-                                 #   program is not narrowed.
-                                 #   Needs the premises and the Ackermann
-                                 #   lowering (else vc.narrow: off-...).
-                                 #   docs/design/Ackermann.md
-  sea-vc p.mlir --seam --seam-wide --seam-words=all|auto [--words-check]
-                                 # initial byte memories (nd.<site>,
-                                 #   memhavoc arrays) only read in the query
-                                 #   become 8-byte word arrays <A>.w8 at the
-                                 #   boundary, exactly (aligned word reads:
-                                 #   one read; others: pieces of the words
-                                 #   touched, a canonical masked base per
-                                 #   symbolic part). A load's `align` >= 8 is
-                                 #   trusted for the one-read form (counted;
-                                 #   wrong annotations give a sat that replay
-                                 #   rejects: warning vc.words-align-trusted).
-                                 #   auto: arrays whose aligned word reads
-                                 #   cover the other bytes read. --words-check:
-                                 #   z3 check of the word query against the
-                                 #   byte query (exit 2 if they differ);
-                                 #   --words-check-timeout=<s> (60),
-                                 #   --words-check-rlimit=<n> (z3 resource
-                                 #   limit, deterministic; unset by default:
-                                 #   untuned until a corpus sweep sets one;
-                                 #   `words.check: unknown ... reason=rlimit`).
-                                 #   docs/design/SeaM-initial-words.md
-  sea-vc p.mlir --seam --ack-relax=all [--ack-relax-rounds=<n>]
-      [--ack-relax-smt2=<f>]     # (off; a diagnosis mode, the eager
-                                 #   lowering stays the default) lazy
-                                 #   Ackermann constraints: the constraints
-                                 #   left after every drop are candidates;
-                                 #   the first round omits them; a sat
-                                 #   model that breaks some adds them all
-                                 #   and solves again on a fresh solver.
-                                 #   Unsat, unknown, or a model that breaks
-                                 #   none (a model of the whole query: the
-                                 #   usual replay) is the answer; after
-                                 #   <n> rounds (50, untuned) the whole
-                                 #   query (warning vc.ack-relax-fallback).
-                                 #   --timeout bounds the whole loop (each
-                                 #   solve gets what is left; stop: timeout,
-                                 #   result unknown, the stats still print).
-                                 #   vc.ack-relax-stop / -rounds / -kept /
-                                 #   -round; <f>: the last solve's query.
-                                 #   Not with --smt2, --vcgen-only, --reach,
-                                 #   splits. docs/design/Ackermann.md
-      [--ack-relax-mode=incremental]  # one solver for every round: the
-                                 #   broken candidates are asserted into
-                                 #   it (default fresh: a new solver per
-                                 #   round). z3: rounds 2+ run on z3's
-                                 #   incremental solver, the SMT core, or
-                                 #   with --z3-logic=QF_BV its incremental
-                                 #   SAT solver (engine= per round)
-                                 #   --timeout: checked between rounds;
-                                 #   the solver's per-check limit is set
-                                 #   when it is made (first round), so one
-                                 #   check may run the whole timeout
-  sea-vc p.mlir --z3-logic=QF_BV  # z3's solver for that logic (ALL, or
-                                 #   [QF_][A|AX][UF][BV][LIA|..|NIRA]: QF_BV,
-                                 #   QF_ABV, QF_UFBV, QF_AUFBV, ...), the
-                                 #   solver of the verdict, the reach,
-                                 #   --ack-relax and --split part solvers
-                                 #   and the --check-inb parts (not the
-                                 #   auxiliary checks); default: z3's
-                                 #   default solver (logic probed). Prints
-                                 #   solver.z3-logic: <logic>. A term of the
-                                 #   query outside the logic (an array
-                                 #   under QF_BV, a function symbol without
-                                 #   UF, ...) is an error
-                                 #   vc.z3-logic-mismatch (z3 would drop it:
-                                 #   a wrong sat)
-  sea-vc p.mlir --z3-aig-max-memory=16000   # z3's QF_BV tactic runs
-                                 #   simplify, solve-eqs and aig after
-                                 #   bit-blasting only while the process
-                                 #   has allocated less than this many MB
-                                 #   (tactic.qfbv.aig.max_memory; z3's
-                                 #   default 300; earlier queries of the
-                                 #   process count). The low default is
-                                 #   deliberate: crossing it (warning
-                                 #   smt.aig-limit-exceeded) is a signal
-                                 #   to look at the encoding; raise it per
-                                 #   job. Not with --z3-param=
-                                 #   tactic.qfbv.aig.max_memory=
-  sea-vc p.mlir --seam --ack-decider=false  # (default on) the difference decider in
-                                 #   the Ackermann lowering: a pair whose
-                                 #   indices are never equal by ranges of
-                                 #   their cancelled difference (intervals,
-                                 #   congruences, signed sext readings, the
-                                 #   layout values; ite / bvadd / bvsub
-                                 #   leaves) gets no constraint. Exact; on the
-                                 #   index compared, at its width (k bits
-                                 #   under --narrow-offsets). Budgets:
-                                 #   --ack-decider-leaves=<n> (256),
-                                 #   --ack-decider-leaf-pairs=<n> (16384),
-                                 #   untuned. vc.ackermann-decider-*;
-                                 #   docs/design/Ackermann.md
-  sea-vc p.mlir --seam --ack-own  # (off by default; rests on A-INB and
-                                 #   A-OWN) the ownership drop in the
-                                 #   Ackermann lowering: two reads of
-                                 #   different objects (every address of the
-                                 #   index in its object: loads' reads and
-                                 #   the selects the boundary made for
-                                 #   memmoves, store maps, wide loads; not
-                                 #   shadow reads or loaded pointers) get no
-                                 #   constraint. vc.ack-own-indices / -boundary-
-                                 #   indices: the read indices in one object,
-                                 #   of them those of boundary selects. Unsat needs no premise (a
-                                 #   drop weakens the query); a sat model
-                                 #   that puts two such reads at one index
-                                 #   is vc.ackermann-inconsistent (status
-                                 #   2), unless the replayed run fails the
-                                 #   assertion and validates (sat on that
-                                 #   run, warning vc.ack-own-collision-
-                                 #   excused). No premise line: an
-                                 #   unsat needs none; vc.ackermann-own-*;
-                                 #   needs the premises
-                                 #   (else vc.ack-own: off-...).
-                                 #   docs/design/Ackermann.md
-  sea-vc p.mlir --seam --ack-arm  # (off by default) ARM separation in
-                                 #   the Ackermann lowering: two reads whose
-                                 #   ARM maps (over the addresses of their
-                                 #   selects) share no value get no
-                                 #   constraint. One base, disjoint
-                                 #   intervals: exact, after the decider.
-                                 #   Different bases or a size-0 provenance
-                                 #   (with the premises; else vc.ack-arm:
-                                 #   exact-only): A-INB / A-OWN, handled as
-                                 #   --ack-own's pairs (own-broken, the
-                                 #   excused run); after --ack-own when both
-                                 #   are on. vc.ackermann-arm-*;
-                                 #   docs/design/Ackermann.md
-  sea-vc p.mlir --seam --ack-cells-plan  # (off by default) the cells
-                                 #   plan, counts only: per group of objects
-                                 #   (ARM over the reads' access addresses),
-                                 #   the constraints a cell mode would remove
-                                 #   against what it would add, by count and
-                                 #   by bits, from a second lowering,
-                                 #   discarded; the query is unchanged.
-                                 #   vc.cells-plan-*; per group
-                                 #   --log=vc.cells-plan:2.
-                                 #   docs/design/Ackermann.md
-  sea-vc p.mlir --seam --ack-stride=false   # (default on) the stride rule in the Ackermann
-                                 #   lowering: reads at sea.ptr.index nodes
-                                 #   with a promise (inbounds / nusw / nuw:
-                                 #   trusted front-end facts) over one base
-                                 #   whose offsets never meet (gcd of the
-                                 #   strides does not divide the constant
-                                 #   difference) get no constraint; a read
-                                 #   also reached through a plain address is
-                                 #   not eligible. A dropped constraint only
-                                 #   weakens the query: unsat is sound with
-                                 #   no premise; a sat model that breaks a
-                                 #   promise is an answer: its run breaks
-                                 #   the promise instead of failing an
-                                 #   assertion (status 4,
-                                 #   vc.ack-stride-promise-broken). Also
-                                 #   turns on the K writers in SeaM: a byte
-                                 #   of a wide access at a promised node is
-                                 #   that node with K = k (needs A-NOWRAP).
-                                 #   docs/design/PtrIndex.md sections 0b, 5
-  sea-vc p.mlir --ptr-mode=opaque     # the pointer model (default auto:
-                                 #   address mode iff the program has an
-                                 #   int-to-ptr; opaque refuses one,
-                                 #   vc.int-to-ptr). Reported as
-                                 #   vc.ptr-mode / vc.int-to-ptr (program
-                                 #   ops) / vc.ptr-from-int-opaque (with
-                                 #   --seam: addr.from_int encoded as a
-                                 #   pointer with no provenance, address
-                                 #   mode only) (docs/design/PtrSort.md)
-  sea-vc p.mlir --lower --ptr-int-idiom  # (off by default) first, a
-                                 #   pointer-or-null select written through
-                                 #   integers, from_int(select(c, 0,
-                                 #   to_int(p))) or from_int(sext(b:i1) &
-                                 #   to_int(p)), becomes a pointer select
-                                 #   with p's object (sea-ptr-int-idiom);
-                                 #   other from_int ops stay. Rests on
-                                 #   ptrint-provenance, reported as
-                                 #   assume.ptrint-provenance; the pointer
-                                 #   mode is classified after it
-  sea-vc p.mlir --vc-typecheck=false  # (default on) type-check the whole
-                                 #   query before the solver: an
-                                 #   ill-typed term is vc.ill-typed (a VC
-                                 #   bug); prints vc.typecheck-time
-  sea-vc p.mlir --lower --check-align      # discharge jobs of trusted
-  sea-vc p.mlir --lower --check-ptr-index  #   front-end facts: assert every
-                                 #   `align` / every used GEP no-wrap
-                                 #   promise, drop the program's asserts;
-                                 #   unsat = they hold (one job at a time)
-  sea-vc p.mlir --check-inb --lower --seam --ackermannize=off
-                                 # the A-INB discharge job (abstract
-                                 #   program): a bounds check before
-                                 #   every access, the program's asserts
-                                 #   dropped, checks proved with
-                                 #   constants removed, one part per
-                                 #   check left (earlier checks assumed),
-                                 #   each part a sea-vc run of its own;
-                                 #   check-inb.part: per part,
-                                 #   check-inb.parts: summary,
-                                 #   check-inb.discharges: the premises
-                                 #   an unsat discharges; unsat iff every
-                                 #   part is unsat (docs/design/CheckInb.md)
-                                 #   the parts' solver: Yices if built in
-                                 #   (else z3), --solver= wins; z3 gets
-                                 #   --ro-arrays=uf (check-inb.solver:)
-  sea-vc p.mlir --check-inb ... --ptr-meta-addr=check
-                                 # the fat-pointer metadata also records
-                                 #   its address; a bounds check through a
-                                 #   pointer loaded from memory requires
-                                 #   it (an integer store over a pointer
-                                 #   leaves stale metadata: the check
-                                 #   fails; it rests on ptr-int-copy-inb
-                                 #   when integer loads copy pointer
-                                 #   memory or a pointer write may cover
-                                 #   part of another). Default off: the
-                                 #   discharge rests on ptr-meta-intact
-                                 #   (under=)
-  sea-vc p.mlir --check-inb ... --vcgen-only --check-inb-dir=d
-                                 # write d/part-<i>.mlir, d/parts.cfg
-                                 #   (the expanded part options) and
-                                 #   d/manifest.json (each part's argv,
-                                 #   run in d), run none: result: none
-  sea-vc p.mlir --lower --range-fold=on  # fold a sea.icmp / i1 op /
-                                 #   select condition the integer ranges
-                                 #   settle (InferIntRangeInterface walk,
-                                 #   intersected with the simple bounds
-                                 #   `icmp x, C` of dominating assumes;
-                                 #   no memory reasoning: a load is a
-                                 #   leaf). Off by default (untuned).
-                                 #   Prints vc.range-fold: mode= bool=
-                                 #   checks= depth-cap= empty= facts=
-                                 #   facts-skipped= facts-used= icmp=
-                                 #   no-facts= queries= select=
-                                 #   wrap-flags= (folds whose walk met an
-                                 #   op with nsw / nuw: they use the flag
-                                 #   semantics, which the VC encoding
-                                 #   over-approximates)
-  sea-vc p.mlir --lower --range-fold=check  # its paranoid job: assert
-                                 #   every fold instead, drop the
-                                 #   program's asserts; unsat = every
-                                 #   fold valid (docs/design/RangeFold.md)
-  sea-vc p.mlir --lower --seam --expand-memmove=K  # a memmove of a
-                                 #   constant length <= K bytes as copies:
-                                 #   loads of every source byte, then
-                                 #   stores in address order (exact). For
-                                 #   mcopy reads SeaM cannot decide (symbolic
-                                 #   destination): Ackermann residue.
-                                 #   Pays for short copies (up to ~16
-                                 #   bytes measured), loses for long ones
-                                 #   (one load + store per byte).
-                                 #   Untuned default: 0 (off). Prints
-                                 #   vc.expand-memmove: k= expanded= bytes=
-                                 #   kept-symbolic= kept-over-k=
-                                 #   kept-word-layout= kept-abstract=
-                                 #   kept-tracked= kept-companion-mirror=
-                                 #   kept-ptr-companion= (K in index
-                                 #   units: bytes in byte memories; every
-                                 #   memmove kept with --ptr-companion)
-  sea-vc p.mlir --seam --seam-stride  # R-STRIDE: store-map entries
-                                 #   skipped for reads at promised GEP
-                                 #   nodes whose offsets never reach them
-                                 #   (premise.ptr-index; --seam-check proves
-                                 #   each firing under P1-P3). Off: known
-                                 #   wrong unsat answers (see --help and
-                                 #   docs/reference/limitations.md), and on
-                                 #   vcc it slows the solver
-  sea-vc p.mlir --ack-dump-pairs=<f>  # with the lowering on: every lowered
-                                 #   read (`read <a> <k> <index> loc=<l>`)
-                                 #   and every constrained pair (`pair <a>
-                                 #   <k> <l>`) to <f>, for a census of
-                                 #   undecided pairs; loc= (last field) the
-                                 #   loads the read came from, `;`-separated
-                                 #   (- for none: a select a later stage
-                                 #   made); split the line at its last
-                                 #   ` loc=`
-  sea-vc p.mlir --lower --seam --vcgen-only --arith-stats  # the products,
-                                 #   divisions and remainders of the query
-                                 #   the solver gets, by operand kind
-                                 #   (numeral: linear; ite-num / ite-sym: an
-                                 #   operand is path-merged, ite / concat of
-                                 #   ites, leaves numerals or not; nonconst:
-                                 #   two non-constant terms) and per source
-                                 #   location: a
-                                 #   product by a path-merged value (ite-*)
-                                 #   is cheap per path and can be a solver
-                                 #   cliff as one term (try --split on its
-                                 #   condition); see OUTPUT
-  sea-vc p.mlir --vc-join=eq     # joins as fresh constants with guarded
-                                 #   equalities (default ite: a block
-                                 #   argument is ite over the incoming edges,
-                                 #   as SeaHorn's --horn-vcgen-use-ite)
-  sea-vc p.mlir --vc-join-cases  # experimental: each ite join built as a
-                                 #   cases term and expanded at once (same
-                                 #   query); prints the cases.* counters
-  sea-vc p.mlir --vc-join-cases --vc-cases-reorder [--vc-cases-drop-default]
-                                 # experimental, changes the query: merge
-                                 #   pairs of a join with equal values (the
-                                 #   moved pair's condition conjoins the
-                                 #   negations of the conditions it skips);
-                                 #   drop pairs equal to the default (their
-                                 #   negation conjoined into later pairs)
-
-OUTPUT (stdout, `key: value` lines):
-  tool.version: sea-mlir <x.y.z> (<git describe>)
-                                  (first line, always; with --smt2 on
-                                  stderr; --version: also LLVM and solvers)
-  vc.config: <path>               (--config: each config loaded, in order,
-                                  first; with --smt2 on stderr)
-  program: @<name>
-  vc.assume-fold: uses=<n> by-assume=<n> by-assert=<n> by-edge=<n>
-      values=<n> branches=<n> selects=<n> asserts-held=<n>
-      asserts-failed=<n> blocks=<n> int-uses=<n> int-values=<n>
-      rounds=<n>
-                                  (--lower, when it folded a use:
-                                  sea-assume-fold, on by default, exact;
-                                  uses of an i1 a dominating assume or
-                                  assert fixes (its condition, conjuncts,
-                                  negations), or every edge into a
-                                  dominating block fixes (cond_br %c: 1 on
-                                  the true edge, 0 on the false one),
-                                  became constants, by-*: by which kind of
-                                  fact; branches / selects:
-                                  ops whose condition did; asserts-held /
-                                  -failed: asserts made 1 (dropped) / 0
-                                  (a direct failure); blocks: no
-                                  longer reachable, erased by canonicalize;
-                                  int-uses / int-values: uses of an
-                                  integer x replaced by K under a fact
-                                  x == K (icmp eq x, K true or icmp ne
-                                  false, same sources and regions; not
-                                  pointers or addresses), and distinct x;
-                                  rounds: rounds that replaced a use (a
-                                  substitution can make a new fact);
-                                  off: --lower-disable=assume-fold;
-                                  docs/design/AssumeFold.md)
-  vc.prune-edges: edges=<n> by-args=<n> dead-target=<n> falsified=<n>
-      cond-br=<n> unreachable=<n> blocks=<n> rounds=<n> fold-uses=<n>
-                                  (--lower, when it pruned an edge:
-                                  sea-prune-edges, on by default, exact for
-                                  the safety query, not under --reach
-                                  unless --reach-fold-facts;
-                                  edges on which no run reaches an assert
-                                  or a halt removed: by-args: constant
-                                  block arguments make the target's leading
-                                  assume 0; dead-target: every path from
-                                  the target blocks; falsified: such
-                                  argument edges where they are; cond-br:
-                                  branches made assume + br; unreachable:
-                                  branches made sea.unreachable; blocks: cut
-                                  off; rounds: with assume-fold /
-                                  canonicalize / cse between them;
-                                  fold-uses: folded in those rounds; off:
-                                  --lower-disable=prune-edges;
-                                  docs/design/PruneEdges.md)
-  vc.assumed-branches: branches=<n> selects=<n> values=<n>
-                                  (cond_br / select ops left whose condition
-                                  an assume fixes: not under the assume, or
-                                  the fold is off; only when there is one;
-                                  each value is a split.assumed-candidate
-                                  of --split-candidates)
-  vc.expand-mem-fill: expanded=<n> cells=<n> kept=<n>
-      expanded-word-layout=<n> expanded-keyed=<n> expanded-other=<n>
-                                  (--lower of a program with sea.mem.fill:
-                                  fills expanded into cell stores, the
-                                  stores, fills kept as SeaM mfill terms
-                                  (--seam: byte memories), and under --seam
-                                  the fills expanded by kind of memory)
-  vc.widen-memory: bytes=<n> classes=<n> k=<K> other=<n> widened-2=<n>
-      widened-4=<n> widened-8=<n>  (--widen-memory=K: memory classes,
-                                  widened to each word size, byte memories
-                                  kept as bytes, classes that are not byte
-                                  memories; widened-<k> per size from max(K, 8) down to 2)
-  place.slots: none|aligned|fallback|file   (--lower of an abstract
-                                  program: the placement's rule; fallback:
-                                  --place-slots=aligned did not fit,
-                                  warning place.slots-fallback; file:
-                                  --place-in)
-  place.objects: <n>  place.slot-bits-max: <s>  place.span-up: <bytes>
-  place.span-stack: <bytes>  place.over-aligned: <n>   (the objects placed
-                                  but null; the largest slot exponent s =
-                                  bitwidth(max(room, 1)); lowest base to
-                                  highest end of the non-stack objects and
-                                  of the stack objects; objects whose base
-                                  is a multiple of a power of two above
-                                  their align, from the numerals, not 0
-                                  under none either: compare two runs, when
-                                  a verdict differs between placements;
-                                  these numeric lines are BRUNCH_STAT
-                                  place.<key>, place.slots is not)
-  vc.box-all: dead=<n> empty=<n> expand-max=<K> expanded=<n> guarded=<n>
-      lowered=<n> nondets=<n>     (--lower, a program with sea.box.all:
-                                  ops erased unused, constant empty boxes
-                                  (true), --box-all-expand, boxes expanded
-                                  at every index, boxes entered behind a
-                                  non-empty test, ops lowered to one index,
-                                  index nondets made;
-                                  docs/design/BoxAll.md)
-  vc.ptr-load-unwritten: <n>      (--lower, --ptr-meta-root=zero, the
-                                  default: n pointer loads from a memory
-                                  no pointer store, memset or fill
-                                  reaches (roots and memhavoc do not
-                                  count); each such
-                                  pointer has no object (size 0), so an
-                                  assume that it is dereferenceable is
-                                  false: warning fat.ptr-load-unwritten,
-                                  likely a vacuous harness)
-  vc.fold: assume-false=<n> assert-false=<n>   (the lowering folded an
-                                  assume / assert of constant false:
-                                  warnings fold.assume-false (a proved
-                                  check or vacuity, not told apart) and
-                                  fold.assert-false, also from
-                                  sea-merge-asserts for an assert of
-                                  constant 0 that is not the only assert
-                                  right before the halt, or has a source
-                                  location (SeaHorn's unlocated error
-                                  marker `assert false; halt` is not
-                                  reported), and from canonicalize for a
-                                  merged assert's branch that a later
-                                  lowering made constant 0; only if one
-                                  fired. Not reported: an assert that
-                                  becomes constant only in canonicalize's
-                                  own folders (icmp ne x, x); the
-                                  verdict still shows it. Counts
-                                  of the whole file: every program the
-                                  lowering ran on, not only --program's
-  vc.statically-safe: no reachable sea.halt ...   (no path reaches the
-                                  assertion: it cannot fail; the solver
-                                  still answers, unsat)
-  vc.goal-constant: true cause=folded|no-assert
-                                  (the safety goal was decided before the
-                                  solver (folds or no reachable assertion),
-                                  not by it: folded = every assertion true
-                                  as encoded (the lowering's folds, which
-                                  may use the program's facts, or x = x);
-                                  no-assert = none in a block a path
-                                  reaches (vacuity, vc.statically-safe);
-                                  no claim either way that the
-                                  answer is the intended one; status
-                                  unchanged; not under --reach; match the
-                                  key at line start (the cut query's is
-                                  unroll-cuts.vc.goal-constant);
-                                  BRUNCH_STAT vc.goal-constant true,
-                                  vc.goal-constant-cause <c>)
-  vc.ptr-companion: loads=<n> stores=<n> copies=<n> fresh=<n>
-                                  (--ptr-companion: split pointer loads read
-                                  through the companion, pointer stores /
-                                  memmoves it records, fresh companion
-                                  arrays)
-  vc.ptr-companion-arrays: <n>    (companion arrays the query still reads)
-  cases.<counter>: <total> scalar=<n> memory=<n> companion=<n>
-                                  (--vc-join-cases, experimental; stderr
-                                  with --smt2: joins, arity.<n>, values,
-                                  distinct-values, with-dup,
-                                  redundant-values, all-equal,
-                                  adjacent-equal-pairs, ite-folded-pairs,
-                                  last-equal-default, nonadjacent-redundant,
-                                  with-nonadjacent, default-not-most-frequent;
-                                  with --vc-cases-reorder or
-                                  --vc-cases-drop-default also reorder-joins
-                                  (joins changed), reorder-merged-pairs,
-                                  reorder-merged-adjacent,
-                                  reorder-merge-negations,
-                                  reorder-dropped-default,
-                                  reorder-drop-negations, reorder-pairs
-                                  (pairs left); include/sea/VC/JoinCases.h)
-  seam.ptrint: assumed loads=<n>  (--ptr-companion=assume: loads resting on
-                                  A-PTRINT; checked loads=<n> with =check,
-                                  then `seam.ptrint: holds` (unsat) or
-                                  `not discharged` (sat: some split load may
-                                  read bytes that are not the companion's
-                                  pointer, e.g. a cell no pointer was stored
-                                  to) after the result)
-  object: name=obj.<seg> order=<n> kind=<k> base=<a> size=<s> align=<a>
-                                  (--seam: the base registry, allocation order)
-  vc-time: <seconds>              (generating the VC: encoding, with --seam
-                                  rewriting every load and store, and
-                                  building the query; with --smt2 on stderr)
-  solve-time: <seconds>           (the solver's check, not with --smt2)
-  smt.z3-max-memory-mb: <n> aig-max-memory=<m>
-                                  (z3: after the check of the verdict, z3's
-                                  peak allocation in this process (MB,
-                                  statistic `max memory`) and the limit of
-                                  its QF_BV tactic's steps after
-                                  bit-blasting (--z3-aig-max-memory). When
-                                  a check whose z3 tactic ran its SAT
-                                  engine (as the QF_BV tactic does) sees
-                                  the peak at or above the limit: warning
-                                  smt.aig-limit-exceeded, the steps may
-                                  have been skipped. A skip on a
-                                  non-incremental check always warns (not
-                                  noted: an incremental check that z3
-                                  hands back to its tactic when the
-                                  incremental solver gives up); a warning
-                                  can be a false alarm (the peak came
-                                  after the steps, or from an earlier
-                                  query: the guard reads the allocation
-                                  after bit-blasting, the peak bounds it).
-                                  Check: --z3-param=verbose=10 prints no
-                                  `(aig` line after `(bit-blast` when
-                                  skipped)
-  vc.ro-arrays: uf=<n> kept-array=<n> reads=<n> | off-ackermann
-                                  (--ro-arrays=uf only: arrays stated as
-                                  functions, arrays kept (used other than
-                                  by select), distinct reads; off-ackermann:
-                                  the eager lowering ran)
-  vc.ackermann: on|off            (with on: vc.ackermann-arrays / -kept /
-                                  -reads / -pairs / -numeral-pairs /
-                                  -offset-pairs / -residue-pairs /
-                                  -leaf-pairs (ites leaf by leaf, layout
-                                  values of the objects) / -decider-pairs
-                                  (--ack-decider: ranges of the cancelled
-                                  difference; of them -decider-residue /
-                                  -interval / -congruence / -signed by
-                                  class, -decider-layout (premise LAYOUT),
-                                  -decider-split (leaf by leaf);
-                                  -decider-always (kept), -decider-budget
-                                  (undecided, a leaf budget hit)) /
-                                  -stride-pairs
-                                  (--ack-stride: trusted GEP promises) /
-                                  -own-reads / -own-pairs /
-                                  -own-same-object / -own-not-eligible
-                                  (--ack-own: reads in one known object,
-                                  pairs of two objects dropped, pairs of
-                                  one object and pairs with a read in no
-                                  known object kept) /
-                                  -arm-reads / -arm-interval-pairs /
-                                  -arm-size0-pairs / -arm-cross-base-pairs
-                                  (--ack-arm: reads with an ARM map; pairs
-                                  dropped: one base, disjoint intervals
-                                  (exact); disjoint once size-0
-                                  provenances are dropped (A-INB);
-                                  different bases (A-INB + A-OWN)) /
-                                  -constraints: arrays lowered and kept,
-                                  distinct reads, read pairs, pairs of two
-                                  different numerals, pairs S + c1, S + c2
-                                  with c1 != c2, and pairs whose symbolic
-                                  difference is a multiple of 2^t while
-                                  c2 - c1 is not (no constraint: never
-                                  equal), constraints added; with vc-time,
-                                  stderr with --smt2)
-  vc.ack-own: on|off-no-premises|off-no-ackermann   (--ack-own: whether
-                                  the ownership drop ran; on:
-                                  vc.ack-own-indices / -boundary-indices:
-                                  read indices in one known object, of them
-                                  those with a select the boundary made
-                                  (resting on a memory operation's or an
-                                  expansion's A-INB); the pair counters are
-                                  vc.ackermann-own-*)
-  vc.ack-arm: on|exact-only|off-no-seam|off-no-ackermann|off-seam-words
-                                  (--ack-arm: whether ARM separation ran;
-                                  exact-only: SeaM's premises off, only
-                                  the exact class; the pair counters are
-                                  vc.ackermann-arm-*)
-  vc.cells-plan: on|off-no-premises|off-no-ackermann|off-seam-words
-                                  (--ack-cells-plan; on: vc.cells-plan-
-                                  reads / -reads-arm-interval / -reads-full-
-                                  object / -reads-unknown / -reads-multi-
-                                  base / -reads-a-inb / -reads-inb-gap /
-                                  -reads-unusable (reads by ARM source; of
-                                  the unknown ones, an address whose ARM
-                                  provenance no A-INB condition names, an
-                                  object of size >= 2^63),
-                                  -groups / -cells / -cells-marked /
-                                  -groups-cells-bound / -arms / -decider-
-                                  dropped / -unknown-constraints / -keep,
-                                  -pairs / -arm-pairs-cross-base / -arm-
-                                  pairs-size0 / -arm-pairs-interval (the
-                                  constrained pairs, those ARM separates,
-                                  by --ack-arm's classes),
-                                  by count: -converted / -reads-converted /
-                                  -removed / -added / -other-object-pairs,
-                                  by bits: -bits-converted / -bits-reads-
-                                  converted / -bits-removed / -bits-keep /
-                                  -bits-cost / -bits-other-object-pairs)
-  vc.narrow: on|off-no-premises|off-no-ackermann   (--narrow-offsets; on:
-                                  vc.narrow-indices / -eligible / -skip-not-
-                                  own / -skip-shared-boundary / -skip-no-
-                                  object / -skip-shadow /
-                                  -skip-size / -skip-many / -skip-shape /
-                                  -reads / -objects / -k-max / -pairs /
-                                  -pair-bits / -mixed: read indices seen,
-                                  those whose every select is a program
-                                  load's read at its own address into one
-                                  object of known size, the others by reason
-                                  (a select the boundary made, such as a
-                                  memmove's read; an own read that is also
-                                  such a select, one node; not one object,
-                                  a shadow
-                                  memory, size 0 or too large, more than 8
-                                  addresses, not base + offset after the
-                                  boundary), reads narrowed, their objects,
-                                  the largest k, constraints compared at k
-                                  bits and the sum of their k, constraints
-                                  with one narrowed read and another (64
-                                  bits); with vc-time, stderr with --smt2;
-                                  vc.narrow-base-aligned / -unaligned: the
-                                  narrowed indices whose object's base is /
-                                  is not a multiple of 2^k, read from the
-                                  placement, see --place-slots)
-  vc.ack-relax: all|off-no-ackermann   (--ack-relax: the selector, or
-                                  not run (no lowering); with a selector:
-                                  vc.ack-relax-candidates: the constraints
-                                  the lowering keeps; with vc-time)
-  vc.ack-relax-stop: unsat|consistent|unknown|rounds|timeout   (--ack-relax,
-                                  after the rounds: the last round's answer
-                                  (consistent: sat, its model breaks no
-                                  candidate), or rounds: the bound was hit
-                                  and the whole query was solved, or
-                                  timeout: --timeout, which bounds the whole
-                                  loop, is gone; result unknown)
-  vc.ack-relax-rounds: <n>        (relaxed solves)
-  vc.ack-relax-kept: <n>          (candidates given to the last relaxed
-                                  solve)
-  vc.ack-relax-round: <i>|fallback kept=<n> result=sat|unsat|unknown
-      broken=<n> [unevaluated=<n>] [conflicts=<n> rlimit=<n>]
-      [engine=tactic|smt|sat|incremental] time=<s>
-                                  (one per solve: candidates given, answer,
-                                  omitted candidates the model breaks (all
-                                  added to the next round; unevaluated: a
-                                  term without a value, counted broken),
-                                  z3's search conflicts and resource count
-                                  (incremental: this check's share); engine:
-                                  z3, incremental mode only, the z3 solver
-                                  of the check, inferred from z3's
-                                  statistics keys (incremental: no
-                                  conflicts yet))
-  vc.ack-relax-conflicts: <n>     (z3: conflicts of every solve, summed)
-  vc.ack-relax-mode: incremental  (--ack-relax-mode=incremental only)
-  vc.ack-relax-time: <s>          (--ack-relax-mode=incremental only: the
-                                  rounds, the fallback and the assertions)
-  vc.fold-top-eqs-status: on|off-flag|off-reach|off-ack-relax|
-      off-no-simplify             (--vc-fold-top-eqs: whether the fold ran:
-                                  on by default where it applies, also
-                                  under --smt2 / --split-smt2 (the written
-                                  query is equisatisfiable with the VC);
-                                  off by =false, under --reach, under
-                                  --ack-relax, without the simplifier)
-  vc.fold-top-eqs: facts=<n> term=<n> split=<n> bool=<n> uses=<n>
-      rounds=<n> concat-ite=<n> concat-ite-refused=<n> skipped-masked=<n>
-      skipped-untyped=<n> skipped-base=<n> re-added=<n>
-      re-added-const=<n>
-                                  (fold on: keys substituted, by
-                                  kind (T = c, concat parts, Boolean
-                                  constants); operand uses replaced; rounds
-                                  that changed the query; concats of ites
-                                  on one condition made ites (distinct
-                                  nodes), top concats the
-                                  --vc-fold-concat-ite mode refused (both
-                                  summed over the rounds: a concat refused
-                                  in one round and still in the query is
-                                  counted again); facts not
-                                  used: bvand(x, m) = c, a concat part of
-                                  unknown width, a term or concat part
-                                  that mentions an object outside a memory
-                                  read (the objects' addresses are stated
-                                  at the boundary; step 2 eliminates them
-                                  after it); facts re-added
-                                  after the last round (a fact replaced in
-                                  a round in which no conjunct stated it,
-                                  and stated by none at the end: kept so
-                                  the query stays equivalent; normally 0),
-                                  of them over a constant (step 2 moves
-                                  those to the model trail);
-                                  warning
-                                  vc.fold-top-eqs-rounds: the round bound
-                                  stopped it)
-  vc.model-trail: cells=<n> defs=<n> rounds=<n>  (fold on:
-                                  constants eliminated after Ackermann into
-                                  the model trail: Ackermann reads (cells)
-                                  and other constants (defs))
-  vc.defs: inline|nest|eq|hidden  (--vc-defs; not inline: vc.defs-sums /
-                                  -index-sums / -names / -atoms / -rewritten:
-                                  distinct sums of the query, those at an
-                                  index, names made (nest: shared sums),
-                                  definition atoms
-                                  asserted, bvadd nodes replaced; with
-                                  vc-time, stderr with --smt2)
-  vc.solver-nary-sums: on         (--solver-nary-sums; with vc-time,
-                                  stderr with --smt2)
-  vc.canonical-sums: on neg=bvnot|sub neg-choice=flag|auto
-                     eq=balance|unshared|keep inner=flatten|shared-leaf
-                                  (--vc-canonical-sums; then
-                                  vc.canonical-sums-sums / -changed /
-                                  -leaves / -eqs-balanced / -eqs-changed /
-                                  -eqs-kept-shared / -eqs-kept /
-                                  -inner-shared: maximal
-                                  sums emitted, of them changed, their
-                                  leaves, balanced equalities, of them
-                                  changed, equalities with a sum side not
-                                  balanced (unshared: both sides shared;
-                                  keep), shared inner sums kept as leaves;
-                                  with vc-time, stderr with --smt2)
-  vc.ackermann-stride-broken: <n>  (sat, --ack-stride with stride pairs:
-  vc.ackermann-stride-idle: <n>    pairs the rule dropped that the model
-                                  puts at one index with different cells;
-                                  broken: both reads execute (a GEP promise
-                                  broken at an access the run performs;
-                                  printed before the result, the answer is
-                                  sat and the replay judges it: status 4
-                                  with vc.ack-stride-promise-broken if it
-                                  fails; --reach: warning
-                                  vc.ack-stride-reach-retry, run again
-                                  without the rule); idle: a read of the
-                                  pair does not execute (its block's guard
-                                  is false; no promise there))
-  vc.ackermann-stride-exec-unknown: 0|1  (with stride-idle: 1 if a load's
-  vc.ackermann-stride-exec-overflow: <n>  walk of its reads stopped at its
-                                  node bound, so every read counts as
-                                  executed; overflow: read indices with
-                                  more than 16 execution conditions,
-                                  counted as executed)
-  vc.ackermann-model: defaulted=<n> inconsistent=<n> [stride-broken=<n>]
-      [own-broken=<n> own-excused=<n>]   (sat, lowering on: reads at indices the
-                                  query does not read (cell 0; any value
-                                  satisfies the query), and read pairs the
-                                  model gives equal indices but different
-                                  cells: a lowering bug, error
-                                  vc.ackermann-inconsistent, status 2;
-                                  own-broken, of them: pairs --ack-own
-                                  (or --ack-arm across bases / size 0)
-                                  dropped, the model breaks A-INB / A-OWN
-                                  or a read that does not execute lands on
-                                  another object, same error; own-excused:
-                                  all of them, when inconsistent =
-                                  own-broken and the replay fails the
-                                  assertion with mismatches=0: sat, status
-                                  0, warning vc.ack-own-collision-excused;
-                                  stride-broken: pairs --ack-stride
-                                  dropped at one index with different
-                                  cells, also the line
-                                  vc.ackermann-stride-broken: <n> before
-                                  the result: the model breaks a GEP
-                                  promise; if its replay fails, status 4)
-  vc.ack-stride-promise-broken: <gep file:line:col> promise=P1|P2|P3
-      what=nusw|nuw|inbounds breaks=<n> via-memory=0|1
-  vc.ack-stride-promise-broken-access: <op> <file:line:col>
-                                  (sat, stride-broken > 0, the replay
-                                  fails: the first access of the run whose
-                                  address carries a broken GEP promise
-                                  (interp.ptr-index-promise) and that GEP:
-                                  the part of the promise broken, the
-                                  flag, how many (access, broken promise)
-                                  pairs the run has, whether the pointer
-                                  went through memory; error
-                                  vc.ack-stride-promise-broken, status 4,
-                                  also with replay: no-clobber-violated.
-                                  Any such access counts, not only the
-                                  colliding reads'. No such access in the
-                                  run: the other replay errors
-                                  (vc.replay-mismatch /
-                                  vc.replay-no-failure name the colliding
-                                  pairs))
-  words.<counter>: <n>            (--seam-words: candidates, eligible,
-                                  chosen, translated, word-reads,
-                                  aligned-proved, aligned-by-annotation,
-                                  aligned-partial, masked-reads,
-                                  masked-parts; with the SeaM counters)
-  words.array: name=<A> chosen=0|1 selects=<n> wselects=<n>
-               aligned-words=<n> other-bytes=<n> [reason=<why not>]
-  words.check: ok|failed|unknown defs=<n> [reason=rlimit]   (--words-check)
-  words.model: decoded=<n> defaulted=<n>    (sat with words: bytes read
-                                  back from words; defaulted: a word with
-                                  no value, byte 0)
-  vc.dag-size: <n>                (--dag-stats: distinct nodes of the query
-                                  the solver gets; with --smt2 on stderr)
-  vc.dag-op: <op> <n>             (--dag-stats: distinct nodes per operator)
-  rwbench.<key>: ...              (--x-rewrite-bench=N, hidden: the
-                                  --simplify rules timed on the query before
-                                  --vc-canonical-sums; docs/design/Arena.md)
-  arena.<key>: ...                (--x-arena-compare, hidden: the arena BV
-                                  slice against the current rewriter at the
-                                  same point; verdict identical|ac-order|
-                                  order-cascade|differ; --x-arena-policy=
-                                  port|dag|reject; --x-arena-no-revisit,
-                                  --x-arena-no-fanout-revisit,
-                                  --x-arena-no-lookahead,
-                                  --x-arena-ties=id|term|walk: the dag
-                                  scheduler switches; arena.rows: total=
-                                  live= killed= edges=, the arena's table
-                                  at the end; sea-rewrite-bench --agent
-                                  lists the keys)
-  arith.total: ops=<n> attributed=<n> unattributed=<n> locations=<n>
-               shared=<n>          (--arith-stats; with --smt2 on stderr:
-                                  the distinct bvmul / bvudiv / bvsdiv /
-                                  bvurem / bvsrem / bvsmod / mul-overflow
-                                  predicate nodes of the query the solver
-                                  gets; unattributed: made or rewritten by a
-                                  stage after the encoding (SeaM rules,
-                                  the boundary's expansions, e.g. address
-                                  arithmetic of ptr.index); shared: nodes
-                                  of several locations, counted at each)
-  arith.op: op=<op> width=<w> operands=numeral|ite-num|ite-sym|nonconst
-            count=<n> unattributed=<n>[ conds=<n> conds-max=<n>]
-                                  (per operator, operand width and kind,
-                                  numeral operands dropped first (n-ary
-                                  products): numeral = at most one operand
-                                  left; else ite-num = an operand is
-                                  path-merged (its value tree, through ite
-                                  branches, concat, extract, extensions,
-                                  bvneg, bvnot, holds an ite) with numeral
-                                  leaves only; else ite-sym = one is
-                                  path-merged; else nonconst. ite kinds:
-                                  conds = the distinct ite conditions of the
-                                  group, conds-max = the most of one node)
-  arith.loc: op=<op> width=<w> operands=<kind> count=<n>[ conds-max=<n>]
-             loc=<file:line:col>[ inlined-at=..][ name=..]
-                                  (per source location of the sea op that
-                                  made the node: mul / div / rem / umulo /
-                                  smulo / ptr.index; loc is the last field)
-  ite.values: kind=mem|addr|int values= over-guards= sites= listed= dropped=
-    leaves-max= capped=           (--ite-stats, after the run's first
-                                  encoding, before any solver; on stderr
-                                  under --smt2 in text; with or without --vcgen-only
-                                  and --seam; not with a split: values of
-                                  the kind whose term (as encoded) is an ite
-                                  tree (addr: or ptr-from-bits of one).
-                                  mem: memory values; addr: addresses; int:
-                                  integers in the backward slice of an
-                                  operand of mul / udiv / sdiv / urem / srem
-                                  / umulo / smulo / sdivo, through integer
-                                  and i1 ops and block arguments, not
-                                  through memory. over-guards: values with
-                                  a block guard among the atoms of their
-                                  conditions; sites: distinct locations;
-                                  capped: values whose leaf, condition or
-                                  guard set reached the cap, 256)
-  ite.site: kind= values= leaves= conds= guard-atoms= capped= name= loc=
-                                  (per location of a kind, most leaves
-                                  first, at most --ite-stats-max (40; 0:
-                                  all); leaves / conds / guard-atoms: the
-                                  most over its values of distinct leaves,
-                                  distinct ite conditions, block guards
-                                  among the conditions' atoms; name: its
-                                  first value, a --split-leaves selector;
-                                  a block argument without a position has
-                                  its block's first op's)
-  ite.loads: loads= dynamic= ite= ite-index= from-bits= symbolic= sites=
-    listed= dropped=              (--ite-stats: loads the encoding met;
-                                  dynamic: address term with a free
-                                  constant (numerals and object bases are
-                                  ground), by kind: ite (an ite tree, or
-                                  ptr-from-bits of one), from-bits (a
-                                  pointer read back from memory), ite-index
-                                  (an ite below the top: an index chosen by
-                                  a path or a select), symbolic (other))
-  ite.load-site: kind= loads= loc=  (per kind and location, most first, at
-                                  most --ite-stats-max)
-  check-inb: checks= static= left= zero-length=
-                                  (--check-inb: the bounds checks, those
-                                  proved statically, those left, ranges of
-                                  constant length 0)
-  check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>)
-                                  (--check-inb: the parts' solver: --solver=
-                                  wins; else z3 if a z3-only option is
-                                  given (--z3-tactic ...: reason is the
-                                  option); else yices if the binary has it
-                                  (default), else z3 (no yices in this
-                                  build). z3 gets --ro-arrays=uf unless
-                                  given; with --z3-logic without UF,
-                                  --ro-arrays=array (reason --z3-logic),
-                                  or the job is refused when the logic has
-                                  no arrays either (check-inb.z3-logic).
-                                  The lowering follows it.)
-  check-inb.split: folded= parts= trivial= to-solve=
-                                  (checks the optimize stages removed
-                                  before the split; parts; parts folded to
-                                  true in their own optimize; parts run)
-  check-inb.ptr-meta: addr=check checked= unchecked= aligned-ptr-writes=
-                                  (--ptr-meta-addr=check: the bounds checks
-                                  of loaded pointers that check the
-                                  metadata's address; the program's own
-                                  sea.ptr.base / dereferenceable of loaded
-                                  pointers, which do not: under= then names
-                                  ptr-meta-intact; the pointer stores and
-                                  memmoves of pointer memory whose align
-                                  (trusted) says they cover whole pointer
-                                  cells; under= names ptr-int-copy-inb as
-                                  in assume.ptr-int-copy-inb.
-                                  --ptr-meta-root=zero (default): followed
-                                  by root=zero int-writes=
-                                  partial-ptr-writes= intact=syntax|assumed
-                                  (syntax when both are 0: the unchecked
-                                  queries need no ptr-meta-intact)
-                                  unwritten-loads= (the pointer loads
-                                  warned fat.ptr-load-unwritten: a
-                                  discharge that needs an assume about
-                                  such a pointer is vacuous there); also
-                                  with addr=off when there are unchecked
-                                  queries)
-  check-inb-dir: <path>           (a kept job directory: --check-inb-dir,
-                                  --check-inb-keep, --vcgen-only)
-  check-inb.manifest: <path> parts=<k>
-                                  (--check-inb --vcgen-only: parts and
-                                  manifest written, none run)
-  check-inb.part: <i> id= at= result= status= time= [solve-time=]
-                  [fail-at=] [error=<kind>]   (one per part, as it ends)
-  check-inb.part-error: <i> <first error line>  (a part that failed)
-  premise.failed: <name> size= room= at= part=<i>   (after a part with
-                                  result=premise-failed: its run failed a
-                                  premise assert, --symbolic-size=assert;
-                                  the job then exits 4, also with a sat
-                                  part, and says result: unknown)
-  check-inb.parts: total= unsat= sat= unknown= other= skipped= premise=
-                  median-time= max-time= solve-time= time=
-  check-inb.part-diags: none | <kind>=<parts> ...
-  check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none
-                  under=<name>,... | none   (the premises an unsat
-                                  discharges; under= the assumptions the
-                                  result rests on; docs/design/CheckInb.md)
-  solver-answer: sat|unsat|unknown  (the solver's answer, after its check;
-                                  not the verdict)
-  arena.config: effort=full|fast drop-defs=0|1
-                tactic=postblast|aig|bitblast|default|<expr>|none
-  arena.checks: <n>               (--solver=arena, after the solve or the
-  arena.rewrite-time: <s>          reach targets: sums over the run's arena
-  arena.solve-time: <s>            checks; rewrite-time: import, rewrite,
-  arena.nodes-before: <n>          export; solve-time: z3; nodes: the cones
-  arena.nodes-after: <n>           at import and after the rewrite;
-  arena.rewrite: rewrites= solve-eqs-fired= dropped= rewrite-timeouts=
-                bv-check-time= (the check of the bit-vector layer, s)
-                                  BRUNCH_STAT for checks, the times and
-                                  the nodes)
-  result: sat|unsat|unknown|none  (the verdict, one line per run that
-                                  reached a solver: sat / unsat only with
-                                  exit status 0 and a confirmed answer (a
-                                  sat after its replay confirms it); every
-                                  other ending prints unknown, and the
-                                  error lines and the status say why;
-                                  none: no verdict (--vcgen-only,
-                                  --split-candidates))
-  hint: split: open-aliases=<n>[ ackermann-constraints=<m>]; rerun with
-                                  --split-candidates ...
-                                  (unknown, --seam, not a split, n > 0 open
-                                  alias questions in the normalized query,
-                                  or n = 0 and m > 0 constraints of the
-                                  Ackermann lowering (then shown): where to
-                                  look next; jsonl kind hint)
-  solve-timeout: true             (unknown because --timeout expired)
-  mem-limit: hit                  (unknown because --mem-limit was hit
-                                  (RLIMIT_AS: address space, not resident
-                                  memory, so it can hit before the resident
-                                  size reaches the limit):
-                                  z3's memory-out; an allocation that
-                                  fails (operator new: the VC, Bitwuzla's
-                                  C++; LLVM containers: llvm bad-alloc
-                                  handler) prints result: unknown and this line
-                                  and exits 3; Bitwuzla: an unknown within
-                                  the time under --mem-limit. Not detected:
-                                  Yices exits on its own out-of-memory
-                                  (status 16, "Out of memory"), and GMP
-                                  aborts)
-  mem-limit-phase: <phase> [run=<n>]   (after mem-limit: hit: the phase
-                                  running, the last vc.phase start; none:
-                                  before the first phase; solve: the
-                                  solver's own limit)
-  mem-limit-progress: time= blocks= blocks-total= ops= ops-total=
-      nodes-made= [rss-mb= vm-mb=] peak-rss-mb= [slowest-op=
-      slowest-op-time= slowest-op-at=] [biggest-op= biggest-op-nodes=
-      biggest-op-at=]             (a hit in encode, after a progress tick:
-                                  the counters of the last tick, see
-                                  PROGRESS; up to --progress-interval old)
-  budget: hit resource=nodes|rss limit=<n> nodes-live=<n> nodes-made=<n>
-      [rss-mb= vm-mb=] peak-rss-mb= phase=<p> [run=<n>] time=<s>
-      [rw-cache=<n> rule-calls=<n>]   (after result: unknown: --max-nodes
-                                  (live hash-consed Expr nodes) or
-                                  --max-rss (MiB) exceeded; the census of
-                                  that moment follows; rw-cache: entries of
-                                  the rewriter's cache)
-  budget.op-in-progress: <op> nodes=<n> at=<where>   (a hit in encode: the
-                                  op being encoded, the nodes it made so far)
-  budget.op: <operator> live=<n>  (the operators with the most live nodes,
-                                  --mem-top of them, largest first)
-  budget.rule: <rule> fired=<n> recent=<n>   (the rewrite rules by firings,
-                                  recent: since the last vc.mem beat)
-  budget.site: <op> nodes=<n> at=<where>   (the sea ops whose encoding,
-                                  SeaM rewriting included, made the most
-                                  nodes; the op in progress counted so far)
-                                  Then, with --seam-stats, the seam.*
-                                  counters; with --brunch-stats
-                                  BRUNCH_STAT result unknown, budget
-                                  nodes|rss, status 8. Error
-                                  vc.node-budget / vc.rss-budget
-  mem-limit-op: <op> ops=<n> at=<where>   (a hit in encode: the op being
-                                  encoded, n-th in encoding order; where:
-                                  file:line:col, else the location name,
-                                  else -; bytes other than printable
-                                  ASCII, " \ and space shown as ?)
-  nondet: site=<n> [ctx=[i,j]] callee=<f> width=<w> value=<unsigned>
-                                  (sat: from the model; ctx: the copy's
-                                  context, a site of an unrolled loop)
-  memread: site=<n> [ctx=[i,j]] addr=<a> width=<w> value=<v> [obj=&<o>[<off>]]
-                                  (sat: cells from the model; obj: the
-                                  placed object the cell lies in)
-  replay: <interpreter status, expected assert-failed>   (with
-                                  --ptr-companion=check any status: the
-                                  property is A-PTRINT, below)
-  replay: assert-at: <where>   (after `replay: assert-failed`; see
-                                  LOCATIONS: where the failing condition
-                                  is computed. A computed condition: its
-                                  defining op, or through a chain of
-                                  sea.and the first false conjunct's (the
-                                  original assert's condition under
-                                  sea-merge-asserts). A constant or
-                                  block-argument condition (SeaHorn's one
-                                  `assert false`): the last executed op
-                                  before the assert with a file location
-                                  (a branch, or the condition; source
-                                  locations over named ones over .mlir
-                                  positions; print ops never), which
-                                  names the C check that failed. Only the
-                                  program can name the reach site of an
-                                  `assert false`: an exporter that leaves
-                                  the error branch and the assert
-                                  unlocated leaves the last op before
-                                  them, maybe inside an inlined callee)
-  at: <loc of the op that ended the replay>   (a failing assert: the
-                                  original assert under sea-merge-asserts,
-                                  its whole MLIR location)
-  replay: assert-op: <where>   (see LOCATIONS; the failing sea.assert's
-                                  own; the original one under
-                                  sea-merge-asserts)
-  replay: assert-path: <loc> <- <loc> ...    (up to 5 distinct locations of
-                                  executed branches, most recent first;
-                                  each <file:line:col>[ inlined-at=..],
-                                  see LOCATIONS. In a program with source
-                                  locations only those: a sea.cond_br
-                                  without one shows its condition's, else
-                                  that of the last op before it in its
-                                  block; else, like an unlocated sea.br,
-                                  it is left out)
-  print: ... / print.object: ... / print.note: ... / print.truncated: <n>
-                                  (sat: the program's print ops, run on the
-                                  model's inputs after the replay status;
-                                  see PRINTS)
-  validate: checked=<values> mismatches=<n> dontcare=<n>   (dontcare: values
-                                  the model leaves unconstrained, its
-                                  evaluation a term: not compared; a nondet
-                                  or memory cell so left replays as 0,
-                                  origin default)
-  interp.earlier-version-loads: <n>   (loads of an earlier memory version,
-                                  Mem-SSA no-clobber claims: checked by
-                                  validate, so counted here instead of
-                                  the interp.load-earlier-version warning)
-  interp.earlier-version-memmoves: <n>   (memmoves whose source is an
-                                  earlier version; instead of the
-                                  interp.memmove-earlier-version warning)
-  mismatch: <value> <loc> interp=<v> model=<v|none> [obj=&<o>[<off>]]
-                                  (one per mismatch; obj: the placed object
-                                  an address value lies in)
-  replay: no-clobber-violated: <file:line:col> (...)   (after the
-                                  mismatches: a load of an earlier memory
-                                  version whose value mismatches, or that
-                                  a mismatch depends on (an is_modified
-                                  appears as a load of its shadow memory,
-                                  at the is_modified's location): the in-place
-                                  interpreter read a cell overwritten since
-                                  the version; the program's Mem-SSA
-                                  no-clobber claim (Memory.md) fails there,
-                                  not the VC; exit 2, vc.replay-mismatch
-                                  names the claim. Also a memmove from an
-                                  earlier version that a mismatch depends
-                                  on: it may have copied such cells (not
-                                  checked per cell); with only memmoves
-                                  named, vc.replay-mismatch leaves a VC
-                                  bug open)
-  premise.failed: <name> [size=<n> room=<r>] at=<where>   (sat, after
-                                  validate: the replayed run fails a
-                                  premise assert, not a property assert:
-                                  --symbolic-size=assert, name
-                                  symbolic-size-bound, at the allocation
-                                  whose size n (the counterexample's;
-                                  `?`: not found) exceeds its room r; a
-                                  bound in the harness passes it, and so
-                                  may a rerun with --max-symbolic-size >= n
-                                  if placement can give that room (else
-                                  place.out-of-space: an unbounded nondet
-                                  size can be huge). Error
-                                  vc.premise-failed, exit 4;
-                                  replay: assert-op names the allocation)
-  seam.ptrint-violated: <loc> addr=<q> [obj=&<o>[<off>]] bits=<b> stored=<p>
-  seam.ptrint-unstored: <loc> addr=<q> [obj=&<o>[<off>]] bits=<b>
-                                  (--ptr-companion=check, sat: a split
-                                  pointer load of the replayed run whose
-                                  A-PTRINT guard fails: the pointer last
-                                  stored at q (its bits p) is not the
-                                  loaded bits b (violated), or no pointer
-                                  was stored at q (unstored: A-PTRINT names
-                                  none); loc the sea.addr.from_bits.
-                                  The replay keeps the stored pointers as
-                                  the VC's companion does)
-  seam.ptrint-replay: loads=<n> holds=<n> violated=<n> unstored=<n>
-                                  (--ptr-companion=check, sat: the split
-                                  pointer loads the run executed; the sat
-                                  is confirmed (exit 0) iff one fails, else
-                                  vc.replay-no-failure, exit 2)
-  replay.original: status=<s> at=<file:line:col|-> match=yes|no|undetermined
-      nondets=<n> cells=<n> defaulted=<n> unmapped=<n> [box-all-false=(<k>..)]
-      [earlier-version-loads=<n>] [earlier-version-memmoves=<n>]
-      [earlier-version-is-modified=<n>]   (box-all-false: the first false index
-                                  of the input's first false sea.box.all;
-                                  the lowered program's nondet
-                                  box.all.<tag>.<d> is the trip number t
-                                  of dimension d, index = lo + step*t)
-                                  (--replay-original, sat confirmed by the
-                                  replay above: the input program as it
-                                  was before any pass (with
-                                  --ptr-int-idiom: after sea-ptr-int-idiom,
-                                  the input before it cannot run
-                                  abstractly), run on the model's
-                                  inputs (nondets by site; a cell
-                                  <object>+<offset> at the object's placed
-                                  base; widened words split little-endian),
-                                  deferring memory-safety violations.
-                                  match=yes: it fails the same assertion
-                                  (status assert-failed, or memory-error
-                                  that reached it): the same id, which
-                                  each sea.assert gets before the clone
-                                  (attribute sea.assert_id, kept by
-                                  sea-merge-asserts on its branches); an
-                                  assert without one by its location, if
-                                  no other
-                                  assert has it. defaulted: inputs the
-                                  model leaves unconstrained, unmapped:
-                                  sites (kind, number, callee / name) or
-                                  objects the lowered program has not;
-                                  both read as 0. undetermined: the
-                                  interpreter cannot run it (ptr.to_int
-                                  before placement, ...) or hits the step
-                                  limit (a large sea.box.all), it loads an
-                                  earlier memory version or a memmove or
-                                  is_modified reads one, it read an
-                                  unmapped input, or the assert cannot be
-                                  told apart: warning
-                                  vc.replay-original-undetermined, exit
-                                  unchanged. no: exit 6, or 4 after a
-                                  memory-safety violation. Not a match:
-                                  `replay.original: expected: <loc>
-                                  [assert=<id>]`, `got:`, `message:` lines
-                                  follow)
-  replay.original: assert-ctx: [i,j]   (the original's failing assert ran in
-                                  a loop: its iteration context, outermost
-                                  loop first; no line outside loops)
-  replay.original: skipped (<reason>)   (no lowering ran, a check job, or
-                                  --ptr-companion=check)
-  assume.ptrint-provenance: select=<n> mask=<n>   (--ptr-int-idiom: the
-                                  pointer selects written through integers
-                                  rewritten, by form; each result has the
-                                  object of the pointer behind the integer,
-                                  an assumption no check discharges)
-  assume.ptr-meta-intact: unchecked=<n> loads=<n>   (the fat-pointer
-                                  lowering: n sea.ptr.base / dereferenceable
-                                  of pointers loaded from memory read the
-                                  cell's metadata without checking that it
-                                  belongs to the loaded address; an integer
-                                  store or a partial pointer store over a
-                                  pointer leaves the old one; with
-                                  --ptr-meta-root=free a cell no pointer
-                                  was stored to has a free one.
-                                  --ptr-meta-addr=check checks it for the
-                                  --check-inb bounds checks)
-  vc.ptr-meta-root: zero intact=syntax unchecked=<n> aligned-ptr-writes=<n>
-                                  (--ptr-meta-root=zero, the default: a
-                                  cell no pointer was stored to has
-                                  metadata 0, and the program has no
-                                  integer write and no partial pointer
-                                  write into a pointer-holding memory: the
-                                  n queries need no ptr-meta-intact. The
-                                  rule relies on the trusted align of the
-                                  aligned-ptr-writes pointer stores and
-                                  memmoves that cover whole pointer cells)
-  assume.ptr-int-copy-inb: checked=<n> int-loads=<n> partial-ptr-writes=<n>
-                                  (--ptr-meta-addr=check: n bounds checks
-                                  compared a loaded pointer's address with
-                                  its metadata's; they rest on pointer
-                                  bytes that reach another pointer's cell
-                                  other than whole coming from pointers in
-                                  their object or one past their end. Made
-                                  with int-loads integer loads from a
-                                  pointer-holding memory and an integer
-                                  write into one, or partial-ptr-writes
-                                  pointer stores / memmoves into one that
-                                  may cover part of a stored pointer (no
-                                  align or align below the pointer's size,
-                                  or a memmove length that is not a
-                                  constant multiple of it); not
-                                  discharged)
-  assume.unroll-bound: cuts=<m> bound=<k> [at=<head>:<k>,...]
-                                  (m > 0: --unroll=k left m cut
-                                  blocks, counted as sea-unroll made them,
-                                  before the lowering's folds: an unsat
-                                  holds only for executions in which every
-                                  loop head runs at most k times per
-                                  context (at=: the loops with a bound of
-                                  their own, --unroll-at /
-                                  --unroll-bounds); it may be vacuous when every
-                                  execution reaches a cut. Read from the
-                                  program's sea.unroll attribute, so a
-                                  dumped unrolled program reports it too;
-                                  every job prints it (--check-inb also in
-                                  under=; --smt2 / --split-smt2 queries
-                                  start with `; sea.assume unroll-bound
-                                  cuts=<m> bound=<k>`). Discharged by
-                                  --unroll-check-cuts, which drops it)
-  assume.memhavoc-null-noop: vc sites=<n>   (n > 0: --lower of an abstract
-                                  program guarded or dropped n memhavocs
-                                  whose pointer may be null: guarded
-                                  (sea-guard-null-memhavoc), the VC runs
-                                  them only when it is not null, as the
-                                  interpreter; dropped
-                                  (sea-drop-fresh-memhavoc), the object is
-                                  fresh; --memhavoc-null=error: neither,
-                                  the VC havocs from address 0)
-  assume.memhavoc-null-noop: uses=<n>   (after replay.original or
-                                  seam.inb-violation, n > 0: memhavocs of
-                                  null its run executed as no-ops, an open
-                                  semantics decision; BRUNCH_STAT
-                                  assume.memhavoc-null-noop-uses;
-                                  --memhavoc-null=error: a memory-safety
-                                  error)
-  assume.addr0-is-null: uses=<n>   (after replay.original, n > 0: steps
-                                  of its run that rested on the named
-                                  assumption addr0-is-null, address 0 is
-                                  null: zero bytes loaded as a pointer,
-                                  null's bytes as an integer, ptr.to_int
-                                  of null; --addr0-is-null=false: they
-                                  stop the run, undetermined)
-  assume.addr0-is-null: vc null-uses=<n>   (--lower: placement puts the null
-                                  object at address 0, so the VC
-                                  identifies null with address 0; n: the
-                                  uses of its segment. A fact about the
-                                  target, discharged by no check; the
-                                  replays' own uses: `uses=<n>` lines)
-  assume.a-sep: seam=<n> [drop-fresh-memhavoc=<m>]
-  assume.a-null: seam=<n>
-  assume.a-nowrap: seam=<n>       (--seam with the premises: the SeaM
-                                  rewrites that rest on each named premise,
-                                  0: the answer does not; A-SEP: no cell is
-                                  accessed through two different objects in
-                                  one execution; A-NULL: no access of
-                                  positive width through an object of size
-                                  0, such as null; A-NOWRAP: an access
-                                  address base + offset does not wrap. A
-                                  bounds check of the program (A-INB)
-                                  discharges all three.
-                                  drop-fresh-memhavoc=<m>, m > 0: --lower of
-                                  an abstract program dropped m memhavocs of
-                                  fresh objects whose no-op rests on A-SEP:
-                                  a run through the memhavoc may access the
-                                  memory as it was before it (any pointer,
-                                  any order), or its range is not provably
-                                  in its object; also without --seam and
-                                  with --seam-premises=0, then the only
-                                  field)
-  assume.a-inb: narrow-reads=<n> narrow-pairs=<m>   (--narrow-offsets, on:
-                                  n reads whose index was narrowed rest on
-                                  the A-INB of their access (each stays in
-                                  its object), m pairs of them compared at
-                                  k bits; a bounds check of the program
-                                  discharges it)
-  assume.memset-bound: count=<n> bound=<K>   (n > 0: --lower without --seam
-                                  expanded n symbolic-length memsets /
-                                  memmoves with assume(len <= K), counted
-                                  where sea-expand-memset made them (the
-                                  program attribute sea.memset_bound: it
-                                  may include bounds a later fold proved
-                                  redundant or whose memset the lowering
-                                  erased); an unsat holds only for lengths
-                                  <= K; K the largest bound; with --smt2 on
-                                  stderr)
-  assume.symbolic-size-bound: allocs=<n> room=<r>   (n > 0: --lower of an
-                                  abstract program placed n allocations of
-                                  non-constant size in r units of room each
-                                  (--max-symbolic-size) with assume(size
-                                  <= r), counted at placement (the program
-                                  attribute sea.symbolic_size_bound): it
-                                  may include bounds a later fold proved
-                                  redundant or whose allocation the
-                                  lowering erased; an unsat holds only
-                                  for sizes <= r (--symbolic-size=assume,
-                                  the default; =assert asserts it instead
-                                  and records nothing)
-  seam.premises: assumed accesses=<n> conditions=<m>
-  seam.premises: off [(fallback: an access leaves its object)]
-      [(lowering: drop-fresh-memhavoc=<n> rests on A-SEP)]   (--seam:
-                                  whether the premises are on; n program
-                                  accesses, m of them with an in-bounds
-                                  condition that is not constant (what a
-                                  bounds check would check). off: the VC
-                                  runs without them, the lowering's dropped
-                                  memhavocs still rest on A-SEP; after the
-                                  opt-in fallback, warning
-                                  vc.seam-fallback-conditional)
-  seam.out-of-object: accesses=<n> object=<a> shared=<s> unknown=<u> null=<z> gap=<g>
-                                  (--seam, n > 0: n accesses leave their
-                                  object on every address alternative
-                                  (warning vc.seam-out-of-object), by where
-                                  they land in the placement, classified
-                                  pairwise: another object (A-SEP may break
-                                  if one executes through that alternative
-                                  and the cell is also accessed through
-                                  the other object), shared (a gap cell an
-                                  out-of-object access, or an address
-                                  alternative of another access that is
-                                  outside its object, also reaches through
-                                  another provenance, one of the two a
-                                  write: A-SEP may break if both execute
-                                  through the alternatives that meet),
-                                  unknown (a symbolic offset or length, or
-                                  a gap cell such an access may reach),
-                                  null (an object of size 0: A-NULL breaks
-                                  if one executes through that
-                                  alternative), gap (no other out-of-object
-                                  access or address alternative the check
-                                  sees reaches the cell through another
-                                  provenance; best effort, not a proof
-                                  that A-SEP holds). The premises
-                                  stay. Whatever its class, an access with
-                                  an address alternative in an object of
-                                  size 0 also breaks A-NULL, and one whose
-                                  address wraps (base plus signed offset
-                                  outside the address space) A-NOWRAP, if
-                                  it executes through that alternative;
-                                  the warning names both. An unsat holds
-                                  for the executions that reach none of
-                                  the object / shared / unknown / null
-                                  ones and none the warning names for
-                                  A-NULL or A-NOWRAP;
-                                  --seam-out-of-object=fallback runs again
-                                  without the premises)
-  seam.out-of-object-at: <file:line:col> <op>: <reason> lands=<class> [with=<file:line:col>]
-                                  (the first 8 of them: op load / store /
-                                  memset / memmove / companion, reason the
-                                  check that failed: numeral offset
-                                  outside, range outside, object of size 0
-                                  or smaller than the access, ARM range
-                                  outside; class object / shared / unknown /
-                                  null / gap; with: for shared, the access
-                                  of another provenance in the same cell,
-                                  possibly one not listed here (an access
-                                  with one address alternative outside its
-                                  object);
-                                  with --smt2 on stderr)
-  seam.alias.open.<kind>: <n>     (--seam-stats: the alias questions the
-                                  rewriter left to the solver, IS_OVERLAP
-                                  terms of the query; kind all,
-                                  same-object, diff-object, one-unknown,
-                                  both-unknown: what the views of the two
-                                  pointers say, per leaf pair of an ite
-                                  pointer, the least decided pair (in that
-                                  order, diff-object first); many-leaves:
-                                  more pairs than the decisions look at;
-                                  same-object: also the offset compares
-                                  one-object questions reduce to)
-  seam.alias.open-pairs.<kind>: <n>  (--seam-stats: the leaf pairs of the
-                                  IS_OVERLAP questions, by kind)
-  seam.alias.open-memop.<kind>: <n>  (--seam-stats: the open in-tests
-                                  (idx - d) <u n of reads over memset /
-                                  memmove / memhavoc terms, one per leaf
-                                  pair left open; kinds as above, of the
-                                  read and destination pointers)
-  seam.alias.same-object-reduced: <n>  (--seam-stats: one-object alias
-                                  questions asked, decided or not)
-  seam.ptr.from-bits-left.<kind>: <n>  (--seam-stats: loaded pointers no
-                                  rule resolved, by what they hold)
-                                  (--seam: the assumption the answer rests
-                                  on; conditions = accesses whose in-bounds
-                                  condition is not constant. Assumed, not checked: an
-                                  unsat holds if every access stays in its
-                                  object)
-  seam.rewrite-time: <seconds>     (--seam-stats: the part of vc-time spent in
-                                  the rewriter: the thesis' pre-processing)
-  seam.simplify-time: <seconds>    (--seam-stats: the final pass of the
-                                  normalization over the side conditions and
-                                  the query, also part of vc-time)
-  vc.<phase>-time: <seconds>       (--seam-stats: the parts of vc-time, in
-                                  order: setup (factory, names, SeaOpSem),
-                                  encode (genVc; of it vc.exec-time the ops
-                                  and vc.join-time the block guards, edges
-                                  and block arguments), simplify-sides,
-                                  mkquery, simplify-query, solver-term (the
-                                  boundary: store-maps expanded, memory-
-                                  operation terms translated), unique-names,
-                                  ackermannize)
-  seam-trace: id=<n> rules=<r,...> premises=<A-SEP,A-NULL,A-NOWRAP,LAYOUT,ALIGN,PTR-INDEX|none> op=<kind>
-      [loc=<file:line:col>] lhs=<node id> rhs=<node id>   (--seam-trace,
-                                  stderr; then seam-trace-lhs: / -rhs: with
-                                  the printed terms, cut at 400 characters)
-  seam-check: firings=<n> checked=<n> valid=<n> invalid=<n> unknown=<n>
-      unexpressible=<n> covered=<n> failed=<n> [unknown-rlimit=<n>]
-      premise-false=<n>
-                                  (--seam-check, after the verdict; checked =
-                                  valid + invalid + unknown + failed;
-                                  covered: row.mfill-expand firings of a
-                                  fill over 64 bytes, covered by the theorem
-                                  RangeExpr.eval_mfill_eq_fillStores, not
-                                  checked (never valid or unknown); failed:
-                                  such a firing of at most 64 bytes the
-                                  solver did not prove (unknown), exit 5 as
-                                  invalid; unexpressible: a
-                                  firing whose premise cannot be stated, e.g.
-                                  a premise firing while an address is
-                                  normalized, or one the boundary cannot
-                                  translate: warning
-                                  seam.check-unexpressible, never counted
-                                  valid; premise-false: a firing whose
-                                  premise no assignment satisfies (fail
-                                  closed: a firing on a dead path too):
-                                  exit 5, warning seam.check-premise-false,
-                                  never counted valid. A memory-valued firing
-                                  over a memory-operation term is compared
-                                  at a fresh index seam-check.cell)
-  seam-check-invalid: id=<n> rules=<r,...> premises=<p> op=<kind> loc=<loc>
-  seam-check-premise-false: id=<n> rules=<r,...> premises=<p> op=<kind>
-      loc=<loc>                   (then the lhs / rhs lines)
-  seam-check-lhs: <term> / seam-check-rhs: <term>
-  seam-check-smt: <line>          (the SMT-LIB of the failed check: sat means
-                                  the rule's result differs from its input)
-  seam-check-unknown: id=<n> rules=<r,...> [reason=rlimit]   (timeout, rlimit or solver unknown)
-  seam-check-unknown: id=<n> rules=<r,...> reason=premise-unknown
-      [premise-reason=rlimit]     (the premise's satisfiability is undecided:
-                                  the validity query is not run; counted
-                                  unknown (failed for a fill expansion
-                                  within the cap), never valid)
-  seam-check-covered: id=<n> rules=<r,...> bytes=<n> theorem=<name>
-  seam-check-failed: id=<n> rules=<r,...> bytes=<n> reason=unknown|premise-unknown
-  seam-check-cost: id=<n> rlimit=<n>|- time=<s>   (--seam-check-cost: per
-                                  checked firing, valid or not, before its
-                                  other lines; the query's z3 rlimit count, the unit of
-                                  --seam-check-rlimit, `-` for another
-                                  backend; the premise's satisfiability
-                                  check is not counted; none for a
-                                  reason=premise-unknown firing)
-  narrow-check: indices=<n> checked=<n> valid=<n> invalid=<n> unknown=<n>
-      unexpressible=<n> not-narrowed=<n> syntactic=<n>   (--seam-check or
-                                  --narrow-check with --narrow-offsets: per
-                                  narrowed index i = base + S, the premise
-                                  bound S <u 2^k under the layout and
-                                  inBounds(a, 1) of each read address a:
-                                  syntactic when a premise conjunct is the
-                                  bound (counted), else z3, rlimit
-                                  --narrow-check-rlimit; proves A-INB =>
-                                  S < 2^k, never A-INB. That i' = i then is
-                                  the LowBits lemma (unit test, proved in
-                                  seam-lean; not checked per run). invalid: exit 5,
-                                  narrow-check-invalid: index=<term> k=<k>;
-                                  narrow-check-unknown: index=<term>
-                                  [reason=rlimit],
-                                  narrow-check-unexpressible: index=<term>
-                                  why=shape|premise (--narrow-check: exit 7);
-                                  narrow-check-not-narrowed: index=<term>,
-                                  eligible but not narrowed by the lowering)
-  seam.<counter>: <n>              (--seam-stats, before `result:`; with
-                                  --smt2 on stderr): rule-calls, rules-fired,
-                                  cache-hits, ..., and seam.rule.<rule>: the
-                                  times each rule fired (row.store-hit,
-                                  row.store-skip, cmp.diff-base [A-SEP],
-                                  cmp.same-base, add.normalize, ...); every
-                                  rule behind a decision is counted, not only
-                                  the first; seam.rule.premise.a-sep / a-null
-                                  / a-nowrap: the rewrites that depend on
-                                  each (as assume.a-*: seam=),
-                                  seam.rule.arm.skip-diff-base:
-                                  the ARM skips across two bases)
-Names in the query are the names `sea-opt --mlir-use-nameloc-as-prefix`
-prints (%x, ^bb1); nondet constants are nd.<site>; with --seam an
-object base is obj.<segment name>: obj.<kind>.<site or name>,
-obj.nondet.<site> for a ptr.nondet, and obj.null (size 0, address 0) for
-sea.ptr.null (docs/design/SeaM-null.md). A site with a context (an
-unrolled copy, `[7] ctx [3, 0]`) appends the entries: nd.7.3.0,
-obj.stack.7.3.0; the replay's nondet: / memread: lines add ctx=[3,0].
-
-MEMORY: array encoding (single-cell load and store, address ops; memset,
-memmove and memhavoc with a constant length become store chains; a
-symbolic length is an error: --lower bounds memset / memmove lengths by
-sea-expand-memset, assume(n <= 16), warning memset.symbolic-bound, line
-assume.memset-bound). With
---seam, byte memories get memory-operation terms instead (exact, any
-length; docs/design/SeaM-memops.md); word memories (--widen-memory) keep
-the constant-length store chains. Error vc.memop-term-at-boundary: a term
-in a position that is not read (by design; not produced by sea-vc's VCs).
-Addresses are pointers, ptr(w), in every VC but --mem=lambda
-(docs/design/PtrSort.md): sea.ptr.index and addr.add are PTR_INDEX nodes,
-casts, loads and stores of addresses are explicit markers, eq / ne is
-PTR_EQ; all of it is erased to bit-vectors at the solver boundary (error
-vc.ptr-sort-at-boundary: a pointer-sorted term reached the solver, a
-bug). Accesses spanning several cells and
-abstract pointers need lowering first (--lower). Replay runs memory in place, so updates must be `inplace` (else
-status 1 after `solver-answer: sat`, `result: unknown`).
-
-CONFIG (--config=<file|name>, repeatable; docs/Profiles.md): LLVM config
-files (as clang --config): options separated by whitespace / newlines, `#`
-comments, `@file` includes (nested; relative paths against the including
-file's directory; <CFGDIR> is that directory). The options of the configs
-are inserted, in order, before the command line's: later configs, then the
-command line, win (the last value of an option counts; lists accumulate).
-A bare name (no '/', no extension) is <name>.cfg, looked up in order in:
-the directories of $SEA_MLIR_PROFILE_PATH (colon-separated), then
-<prefix>/share/sea-mlir/profiles (../share/sea-mlir/profiles from the
-binary's real path), then, for a build directory, the source tree's
-profiles/ (the tree <build>/CMakeCache.txt names). Anything else is a path. Not found: error vc.config-not-found (the searched directories);
-unreadable / a bad include: error vc.config-read; status 1. Inside a config,
-include another with @file (a --config there is LLVM's own: a path or a
-file name in the same directories, not printed). Shipped examples (not
-recommended defaults): seam (--lower --seam), seam-wide (@seam.cfg
---seam-wide), canonical (canonical sums + a z3 tactic for pure bit-vector
-queries; no --lower: --config=seam --config=canonical).
-
-PRINTS (docs/design/Print.md): sea.print / sea.print.mem /
-sea.print.scope / sea.print.end show values in the counterexample; the VC
-ignores them (the query is byte-identical without them). Weak prints name
-what they show (`"x"`: the value with loc("x"), or `nd.<site>`): they
-keep nothing alive, and a value the lowering removed prints
-`<dangling: x>` (never a guess). Strong prints have SSA operands: kept
-alive through the lowering. --print-refs=weak|strong converts the
-program's prints first (sea-print-weaken / sea-print-strengthen; default
-asis).
-Op syntax (weak: names in strings; strong: SSA operands):
-  sea.print "t"                             a tag line
-  sea.print "t" = "x" : i64 {fmt = "s"}     the value named x (loc("x"),
-                                            or nd.<site>: a nondet's result)
-  sea.print "t" %x : i64                    strong
-  sea.print "t" %s : !sea.struct<i32, i64> {names = ["a", "b"]}
-  sea.print.mem "t" = "nd.<site>"["<ptr>"] : i32 {count = 4, offset = 8}
-                                            memory: nd.<site> of a
-                                            sea.mem.nondet / sea.memhavoc
-                                            (the region) or a named memory
-                                            value; <ptr>: a named pointer or
-                                            address
-  sea.print.mem "t" %m[%p], %n : !sea.mem<!sea.ptr<64>, i8>, i64 -> i8
-                                            strong (%n: the count)
-  sea.print.scope "t" ... sea.print.end "t" nests tags as t.<tag>
-print.mem attributes: count (elements, default 1; count_ref = "<name>":
-the value of a named integer, capped at 65536), offset (bytes past the
-address, signed), fmt. Element types: whole-byte integers
-(little-endian), pointers, addresses. Formats (fmt): auto (default:
-unsigned decimal below 2^32, else hex; an i1 as a bool), u, s, x, b
-(bool), c (char), bits; hexdump (print.mem of i8 only).
-Lines (--print=lines, default; tree: indented by scope; off):
-  print: <scope>.<tag> = 5 : ui32 | -1 : si32 | 0xff : i8 | true
-  print: <tag> = &heap.3[8]       (object + byte offset; `end` one past,
-                                  `oob` outside, `freed`; null, &null[8],
-                                  &func.f; an address without provenance:
-                                  0x1000 or 0x1000 ~heap.3[8], a hint)
-  print: <tag> = heap.3[0..20]    (a hex dump: then `<tag> +00: xx .. |ascii|`
-                                  rows, `*` for repeated rows; `..` a byte
-                                  the model leaves unconstrained, `??` one
-                                  no source gives)
-  print: <tag>[i] = ...           (print.mem count > 1); `(default)` after
-                                  a value read from unconstrained bytes
-  print.object: heap.3 kind=heap size=24 [label=<l>] [at=<file:line:col>]
-                [inlined-at=..] [at_name=<name>] [base=0x..]   (once, before the first
-                                  line using it; at: the allocation)
---print-limit=N (default 1000, 0 none) then print.truncated: <dropped>;
---print-locs appends at=<file:line:col> [inlined-at=..] [at_name=<name>]
-of each print op.
-Names live in locations: keep them (sea-opt --mlir-print-debuginfo)
-between tools.
-
-LOCATIONS (assert-at, assert-op, assert-path entries; print at=): <where> is
-  <file>:<line>:<col> [inlined-at=<file:line:col>[,<file:line:col>...]]
-  [name=<name>]
-The position comes first: a source location if the op has one, else its
-position in the input .mlir file; `-` if it has none. An op inlined from
-a callee (loc(callsite(<callee> at <caller>)), nested for deeper chains)
-shows its innermost position (in the callee), then ` inlined-at=` the
-call sites, innermost first, outermost (the entry function's) last:
-callsite("f.c":3:5 at callsite("g.c":9:2 at "main.c":20:7)) gives
-`f.c:3:5 inlined-at=g.c:9:2,main.c:20:7`. ` name=<name>` follows when
-the location has a name: loc("claim.x") gives `p.mlir:154:3
-name=claim.x` (the op's line in the input), and
-loc("claim.x"("a.py":61:4)) gives `a.py:61:4 name=claim.x`. The name is
-the last field and runs to the end of the line. In print and print.object
-lines the same is at=<pos> [inlined-at=..] [at_name=<name>]. A fused
-location's metadata (the SeaHorn exporter's link
-fused<"llvm @f %bb #i">[...]) is neither a position nor a name: only
-`at:` (the whole MLIR location) shows it; a fused location without a
-file position gets its .mlir position. jsonl: the position in the field
-(at, op), the call sites in <field>_inlined (at_inlined, op_inlined: an
-array of file:line:col strings, outermost last), the name in
-<field>_name (at_name, op_name), each only when present; assert-path:
-path (positions) and, when an entry was inlined, path_inlined (an array
-parallel to path of call-site arrays, [] for an entry not inlined).
-
-MEMORY TRACE (--mem-trace = --log=vc.mem; docs/agents/blowups.md; on
-stderr, or the log file, each line flushed): while Expr nodes are made,
-every --mem-trace-interval=<s> seconds (default 10, untuned; a beat also
-waits 20 times its census's time; 0: every check), and at the end of each
-phase:
-`log: vc.mem beat|phase-end phase=<p> [run=<n>] time=<s> <memory>
-nodes-live=<n> nodes-made=<n> [rw-cache=<n> rule-calls=<n>] [op=<op>
-op-at=<where> op-nodes=<n>] top-ops=<n>:<operator>,...
-[top-rules=<n>:<rule>,...] [top-sites=<n>:<op>@<where>,...]`: live
-hash-consed nodes, nodes made so far, the rewriter's cache entries and rule
-calls; in encode the op in progress and the nodes it made so far; the
-operators with the most live nodes; the rules fired since the last beat;
-the sea ops (encode) that made the most nodes. Lists: --mem-top=<n> items
-(default 8), count first, `-` when empty. The checks run every 4096 nodes
-made, so a phase that makes none (solve) has its phase-end line only.
-Budgets: --max-nodes=<n> (live nodes), --max-rss=<MiB>, checked at the
-same points and at phase boundaries: exceeded, the run stops with
-result: unknown, budget: hit and the census (OUTPUT FORMATS), status 8.
-The budgets bound encoding and solving: once the solver has answered
-(sat, unsat) they are off, so a verdict is never replaced (the replay is
-bounded by --mem-limit only).
-Off (no flag): one compare per node made.
-
-PROGRESS (--progress = --log=vc.phase, --progress=false = vc.phase:0; on
-stderr, or the log file; each line flushed as it is written):
-`log: vc.phase start phase=<name>` at the start of each phase and
-`log: vc.phase end phase=<name> time=<s> <memory> <sizes>` at its end;
-phases: lower, encode, simplify (with the rewriter's normalization),
-solver-term, ackermann, solve, replay (sat only). A killed run's last
-start line names the phase it was in. A run that restarts (the
---seam-out-of-object=fallback, the --ack-stride retry of --reach) repeats them from
-encode. <memory>: rss-mb vm-mb (now; Linux only, else omitted)
-peak-rss-mb (so far), in MB; vm-mb is what --mem-limit bounds.
-Inside encode, every --progress-interval=<s> seconds (default 10,
-untuned; 0: after every block; checked before each op and after each
-block, so never inside one op):
-`log: vc.phase progress phase=encode run=<n> time=<s> blocks=<d>
-blocks-total=<n> ops=<d> ops-total=<n> nodes-made=<n> <memory>
-[slowest-op=<op> slowest-op-time=<s> slowest-op-at=<where>]
-[biggest-op=<op> biggest-op-nodes=<n> biggest-op-at=<where>]`: blocks
-encoded of those reachable; ops whose encoding started (no terminators);
-the op that took longest and the one that made the most Expr nodes so far
-(SeaM's load / store rewriting is part of its op; block joins are in no
-op). One op can dominate the phase: these fields name it once it ends.
-Under --mem-limit the counters are kept without the log, for the
-mem-limit-* lines of a hit (OUTPUT FORMATS).
-
-DIAGNOSTICS (stderr): "Warning: ... [kind]" (yellow) for incomplete or
-approximate handling, once per kind; repeats are counted and summarized at
-exit (--log=warn.<kind>:2 prints each). "Error: ... [kind]" (red) when
-the tool cannot continue.
-
-LOGS (stderr, or --log-file / SEA_LOG_FILE; off by default): SEA_LOG, then
---log=<pattern>[:<level>],... (pattern: a tag, <prefix>.* or *; level 1
-flow, 2 object, 3 detail; 0 off); --log=help lists the tags. One line per
-event: `log: <tag> [<msg>] k=v ... [at <loc>]`; under --format=jsonl
-{"log":"<tag>","level":L,...,"text":"<the text line>"}.
-Level-1 (flow) tags, `--log=*:1` for all:
-  vc.phase    start phase=<p> / end phase=<p> time=<s> rss-mb vm-mb
-              peak-rss-mb + sizes (progress: PROGRESS): lower
-              ops-before ops-after; encode nodes-made sides guarantees
-              (its start: run=<n>, 2+ after a fallback or retry);
-              simplify, solver-term nodes-made; ackermann on arrays pairs
-              nodes-made; solve (time only); replay status checked
-              mismatches validated. nodes-made = Expr nodes made so far in
-              this run (freed ones included; not the DAG size).
-  lower.pass  pass=<arg> on=<op> program=@<name> ops-before ops-after
-              time, per pass run
-              (failed: msg `failed`)
-  vc.solve    backend result time nodes-made, per solver call of the
-              verdict
-MLIR's pass-manager options apply to the lowering: --mlir-print-ir-after-all,
---mlir-print-ir-after-change, --mlir-timing, --mlir-pass-statistics;
---mlir-print-ir-module-scope needs --mlir-disable-threading. --mlir-timing
-(stderr, at exit) also times sea-vc's phases (those of vc.phase), the
-lowering's passes nested under `lower`.
-
-REACH (--reach[=checks|blocks]): the VC without the exit requirement and
-without the ban on sea.unreachable blocks; sea-split-at-checks gives each
-target a block right before it (no check site in it but its first op), and
-the query of a target is check-sat-assuming that block's guard (an assume
-before the target holds, one after it does not count). Not with --smt2,
---vcgen-only, --sink-assumes, --ptr-companion=assume|check. A model that
-breaks a promise of the stride rule (--ack-stride) reruns every query
-without it (warning vc.ack-stride-reach-retry; a counterexample does
-not rerun). The records are printed after the
-last query (--log=vc.reach:2 shows each as it is answered). Ids: file:line:col of the op (a block: of its first
-located op), call sites appended with @ (inlined-at), a position in the
-.mlir file by its basename, `unlocated#<k>` without a position, `#<n>` on a
-repeat; stable for one input and options. With --check-align /
---check-ptr-index the merged assert of the promises is a target too.
-Under --seam each model also runs on the input program with its accesses
-checked (as for a counterexample): a run that leaves an object before the
-target is replay=memory-error (status 4); inb=undetermined: that run read
-a nondet memory cell and decided nothing. Witness headers say which
-program they replay on (lowered or input).
-Block ids: --reach also tags every block of the input (sea.block_ids =
-["<n>"] on its terminator; the passes keep them: merged blocks hold both
-lists, a split tail is <last>.s<k>, a new block <last>.<role><k>, an edge
-block <a>><b>); R_T keeps them, and --smt2 on a program with them ends the
-query with `; sea.block-ids <guard> <id>,...` lines (query-diff's Skolem
-hints). A reachable block without ids: warning vc.block-ids-missing.
-Targets are those of the lowered program: a site the lowering removed (an
-assume of true, the code after an assume of false) is not listed; the
-folded assume of false is the sea.unreachable at its location.
-Reach sites: --reach tags every sea.assume / sea.assert of the input
-before any pass (sea.reach_site = its position in program order; an input
-that has the attribute keeps its tags; a tag two checks share is error
-vc.reach-site). A target whose op carries one reports site=<k>: the
-input check it is (kept), or was (the sea.unreachable of a folded assume;
-the sea.assume sea-merge-asserts makes of an assert, reached once the
-assert holds). Checks the lowering made have none. Two lowerings of one
-input match targets by site (utils/cover-diff.py). With --reach-failures
-the failure of a tagged assert is a target too: a reach-site marker (op=sea.print
-of=sea.assert.fail site=<k>) in a block of its own, reached iff an
-execution reaches the assert with its condition false
-(sea-split-assert-failures; for a merged assert, sea-merge-asserts'
-landing block). A check of the
-constant true also has cond=true [next=<k>]: k is the site of the next
-target in its block, reached iff it is. Canonicalize (--lower) erases
-such a check; with --reach-keep-sites its marker (op=sea.print
-of=<op>) has cond=true (an input assert that folded to true); markers of
-jobs that drop the asserts (--check-inb, ...) have none.
-  reach.config: kind=checks|blocks solver=incremental|separate rlimit=<n>
-                splits=<n> model-runs=0|1 order=program|deepest
-                [query=0] [corpus=<n> fuzz=<n>]
-  reach: <id> reachable|unreachable|unknown op=<sea.assume|sea.assert|
-         sea.unreachable|block> [reason=cfg|rlimit|timeout|guard-free|
-         no-query|...]
-         [replay=reached|mismatch|memory-error|not-reached|error]
-         [inb=undetermined]
-         [mismatches=<n>] [witness=<file>] time=<s> at=<loc>
-         [site=<k> [cond=true [next=<k>]]]
-                                  (one per target, in program order;
-                                  reason=cfg: no path from the entry;
-                                  replay=reached: the model's run reaches
-                                  the target, its values agree up to it)
-  reach: <id> reachable op=<op> via=model-run by=<id> [inb=undetermined]
-         [witness=<file>] time=0.000 at=<loc> [site=<k>]
-                                  (no query: the replay of the model of
-                                  target by= reached it; witness: that
-                                  model's run)
-  reach.summary: targets=<n> reachable=<n> unreachable=<n> unknown=<n>
-                 queries=<n> time=<s> [model-runs=<n>]
-MODEL RUNS (--reach-model-runs, default on): a sat model's replay is an
-execution; every target it reaches (about to execute the op) whose query
-is still to come is reachable via=model-run, under --seam only if the
-input program's run on the model reaches it inside every object (as for
-the model's own target). The cross-check stays: a clean run that reaches
-a target the solver answers unreachable is vc.reach-inconsistent.
---reach-order=deepest (default) queries in reverse program order, so a
-deep target's model passes the targets before it; =program: in order.
-CONCRETE FIRST (--reach-corpus=<dir|file,...>, --reach-fuzz=<N>): before any
-query the corpus files run, in order, then N fuzz trials (sea-run --fuzz
-mutations), on the program the targets are on (after the lowering and the
-splits), with the reach replays' interpreter options (sites by number:
-a nondet: line whose callee= is not the site's callee is warned
-interp.input-callee-mismatch, its value still used); the queries of the
-rest use a fresh solver each (--reach-incremental=false) unless
---reach-incremental is given. A run that is about
-to execute a target's op reached it (its prefix is an execution with every
-earlier assume holding; what it does later does not matter):
-  reach: <id> reachable op=<op> via=run by=seed:<file>|trial:<n>
-         [inb=undetermined] [witness=<file>] time=0.000 at=<loc> [site=<k>]
-                                  (no query; by: the first run that reached
-                                  it; witness: that corpus file, or with
-                                  --reach-witness the trial's inputs)
-  reach.runs: decided=<n> model-run=<n> solver=<n> cfg=<n> unknown=<n>
-              trials=<n> seeds=<n> inb-violated=<n> time=<s>
-                                  (after reach.summary; inb-violated: under
-                                  --seam, reached only by runs that leave an
-                                  object first, or leave one and reach the
-                                  target by a location other ops share:
-                                  left to the solver)
-  The deciding runs' assumption uses are in the assume.* uses= lines.
-R_T (--reach-programs=<dir>; then exit, no query): per target T, the program
-the targets are on with every sea.assert dropped, T's block split before T
-and branching to `sea.assert false {sea.reach_target = "<id>"}; sea.halt`,
-every other sea.halt a sea.unreachable, unreachable blocks erased: BMC
-form when the input is (a target no path reaches: no assert, no halt left,
-statically safe). sea-vc on R_T: sat iff T reachable; T's witness fails
-R_T's assert in sea-run. Ids on R_T: its assert has T's id (the
-sea.reach_target attribute); R_T's other targets are numbered on R_T (#n,
-unlocated#k, and the sea.unreachable of each replaced halt is a target).
-R_T of a --lower --seam run keeps symbolic-length
-memset / memmove: run sea-vc --seam on it.
-  reach.program: <id> op=<op> file=<dir>/reach-<k>.mlir at=<loc> [site=<k>]
-  reach.programs: <n> dir=<dir>
-  The seam.premises / assume.* lines are the assumptions the answers rest on, as
-  for a verdict; the reach runs use the safety replays' interpreter options
-  (--addr0-is-null, --memhavoc-null), and after reach.summary
-  assume.addr0-is-null: uses=<n> / assume.memhavoc-null-noop: uses=<n>
-  count their steps that rested on them. An unreachable check site is vacuity or dead
-  code; a reachable one has satisfiable preconditions (on the premises
-  under --seam). Errors: vc.reach-replay-mismatch, vc.reach-replay-not-reached,
-  vc.reach-inconsistent (a replay that reached its own target, agrees
-  with the model and stays in its objects reaches a target the VC answers
-  unreachable): bugs, status 2; warning vc.reach-replay-memory-error.
-  Status: 0 every target decided and every reachable one replayed to it;
-  3 some unknown; 4 a replay stops at a memory-safety error before its
-  target (the answer rests on the premises); 2 a bug as above; 1 error. Not a
-  safety verdict.
-
-SPLIT (--split=<sel,...>, --split-leaves=<sel,...>, --split-auto,
---split-candidates; docs/design/Split.md): Shannon cofactoring of the VC,
-as experiment and debugging infrastructure (which case of a timeout is
-hard). A target is
-fixed when the encoding defines it, before SeaM rewrites its uses; each part
-is VC[t := value] /\ condition, answered by the usual run (lowering once;
-encoding, SeaM, Ackermann, solver, replay per part). --split: an i1 value
-(2 parts: 1, 0) or a block guard (true, false). --split-leaves: an address
-or an integer (iN, N > 1) whose term is an ite tree (an address: or
-ptr-from-bits of one): one part per distinct leaf, condition = the
-disjunction of its path conditions (a path-merged column index: one part
-per column). Selectors: the VC
-name (%x, nd.<site>, ^bb3; names of the lowered program as
---print-lowered=<file> writes it; sea-opt numbers values differently) or
-@<file>:<line>[:<col>] (the one op result or block argument of the kind with
-a file position, its own or an inlined call site, on that line (and column),
-by kind preference: --split-leaves takes address op results, else address
-block arguments, else integer op results, else integer block arguments;
---split takes i1 op results, else i1 block arguments; only the first
-non-empty class may be ambiguous; an ambiguous one lists every match:
-name, op, type, col=; one that finds nothing lists the results of other
-types on the line and the nearest lines with results of the kind). Several targets nest (one level per target, in
-encoding order, under the cases before it; enumerated depth-first, one run
-per part; a part whose levels differ from its plan is vc.split-unstable).
---split-auto (--seam): a solverless pick run ranks the ite-valued addresses
-by the open alias questions (IS_OVERLAP of the normalized query) whose
-pointers contain the address's term or one of its leaves without an object
-(ties: more leaves first; a heuristic: one unknown leaf behind several ites
-counts for each), prints the top 5 as split.candidate lines, splits on the
-leaves of the first with >= 2 leaves (none: warning vc.split-auto-none,
-one unsplit part). --split-check (default on): per level, z3 (rlimit
---split-check-rlimit) proves the case conditions exhaustive and the chosen
-case exact (condition => term = value, on the solver's terms: pointers by
-address (pointer identity holds by construction and is checked
-structurally)); failed: exit 5, vc.split-check-failed; unknown: warning
-vc.split-check-unknown. --split-max-parts (64, untuned): more parts is an
-error (vc.split-max-parts), no verdict; raise it for nested levels or wide
-leaf sets (each part is one encoding and one solver run). --split-max-paths (1024): paths of an ite
-tree. --split-stop-on-sat. --split-smt2=<prefix>: <prefix>.part<N>.smt2
-per part (with --vcgen-only: nothing solved). Not with --smt2, --reach,
---mem=lambda. Under --seam a split turns on --seam-stats (the per-part
-counters). A level with one case (warning vc.split-trivial), a target the
-encoding never meets (vc.split-unmet).
-Lines: every part prints its usual output between
-  split.part-start: <N>
-  split.check: level=<i> target=<name> cases=<n> exhaustive=ok|failed|unknown exact=...
-  split.smt2: <path>
-  split.part-result: sat|unsat|unknown|none   (a part's answer; no result: line)
-  split.part: <N> choice=<name>=<case>#<k>/<n>[,...] result=... vc-time=
-    solve-time= dag= alias-open= alias-open-pairs= alias-open-memop= rows=
-    ack-reads= ack-pairs= ack-constraints= check=ok|unknown|off
-  (<case>: 1|0, true|false, leaf:<obj> or leaf:unknown(<op>) (address),
-  leaf:<numeral, unsigned> or leaf:term(<op>) (integer), with /paths=<n>; dag: nodes of the solver's query; rows: the row.* counters'
-  sum)
-then
-  split.verdict: <v> parts= unsat= sat= unknown= none= hardest-part=
-    hardest-solve-time= check-unknown= check=on|off leaf-structural=
-    [stopped=first-sat]
-    (check-unknown: levels whose exhaustive or exact check was unknown or
-    unexpressible, summed over the parts: > 0 means the construction is not
-    fully checked; check=off: --split-check=false; leaf-structural: --split-leaves
-    levels whose chosen value was checked structurally)
-  split.unknown-part: <N>:<choice>   (each unknown part)
-  result: <v>     sat if a part is sat (replayed), unsat if every part is,
-                  none under --vcgen-only, else unknown
---split-auto adds split.auto: open-aliases= candidates= vc-time=,
-split.candidate: name= leaves= open-aliases= loc=, split.auto-pick: <name>.
---split-candidates (--seam; not with a split, --smt2, --reach, --mem=lambda;
---split-max-paths applies): the pick run of --split-auto, listed; no split,
-no solver; then result: none. Start here when the names are unknown (a
---seam run that ends unknown with open alias questions prints
-`hint: split: open-aliases=<n>; ...` pointing here, also with
-open-aliases=0 ackermann-constraints=<m> when Ackermann constraints are
-left). An ite tree with more
-paths than --split-max-paths is listed with leaves=0 (warning
-vc.split-max-paths).
-  split.candidates: open-aliases= leaves-candidates= bool-candidates=
-    bool-listed= bool-dropped= bool-values= reads= same-object-open=
-    memop-open= vc-time=
-    (bool-values: i1 values and guards recorded; bool-candidates: those
-    behind an open question or in a read index, one per term;
-    bool-dropped: cut by --split-candidates-max; reads: array reads (select,
-    index not a numeral) of the query at the solver boundary, the reads the
-    Ackermann lowering pairs; open-aliases: IS_OVERLAP questions only;
-    same-object-open: one-object questions reduced to an offset compare and
-    left open, memop-open: open in-tests of memset / memmove / memhavoc
-    reads; neither is attributed. --seam-stats' seam.alias.open.all =
-    open-aliases + same-object-open; seam.alias.open-memop.all = memop-open)
-  split.leaves-candidate: name= leaves= unknown-leaves= open-aliases=
-    direct= own= reads= loc=     every ite-valued address, in
-    --split-auto's order (with no open question at all: by reads, then
-    leaves); name is a --split-leaves selector. reads: array reads whose
-    index holds its term. unknown-leaves: leaves
-    without an object; open-aliases as split.candidate; direct: questions
-    holding the term itself, not only an unknown leaf of it; own: questions
-    no other candidate is behind (own < open-aliases: the count is shared,
-    e.g. one unknown leaf behind several ites)
-  split.bool-candidate: name= target=value|guard open-aliases= addrs=
-    reads= cond-reads= covers= same= loc=
-    an i1 value or block guard (name: a --split selector) in an ite
-    condition of a question's pointers, of the term of an address candidate
-    behind it, or of the index of an array read; open-aliases: those
-    questions; addrs: address candidates with it in an ite condition;
-    reads: array reads with it in an ite condition of the index (anywhere
-    in the condition); cond-reads: of those, reads with an ite whose
-    condition is it; covers: other candidates in its Boolean structure (an
-    and covers its compares); same: other values with the same term, listed
-    with the one with the most uses that reach a select or branch
-    condition or an address, through and / or / xor / i1 selects / i1
-    block arguments (a split replaces that op's value only: uses of a
-    same= value keep the term).
-    Ranked by open-aliases; ties: addrs, then encoding order; among
-    open-aliases=0: reads, cond-reads, covers, addrs, encoding order. Only
-    those behind a question or in a read index; at most
-    --split-candidates-max (20; 0: all). A guard's loc is its first op's.
-  split.assumed-candidate: name= assumed=1|0 branches= selects= loc=
-    an i1 value an assume fixes (to assumed) that still guards branches /
-    selects (vc.assumed-branches; name: a --split selector); a split on it
-    keeps the assumed case in one part. Program order, not ranked.
-  split.arith-candidates: arith-nodes= int-values= candidates= listed=
-    dropped=
-    (arith-nodes: bvmul / bvudiv / bvsdiv / bvurem / bvsrem / bvsmod and
-    the multiplication overflow predicates of the query at the solver
-    boundary; int-values: integer values (iN, N > 1) whose term is an ite
-    tree; candidates: those and the i1 values / guards controlling at least
-    one node; dropped: cut by --split-candidates-max)
-  split.arith-candidate: name= target=int|value|guard arith= mul= div=
-    direct= feeds= cases= same= loc=
-    a value controlling arithmetic: an int (a --split-leaves selector)
-    counts a node with, in an operand, its term or an ite whose condition's
-    atoms are all atoms of its tree's conditions (the normalization folds
-    a compare of the term into its conditions); an i1 value or guard (a
-    --split selector) counts a node with it in an ite condition of an
-    operand. mul / div: of arith, products (and overflow predicates) /
-    quotients and remainders; direct: (int) nodes with the term itself in
-    an operand; feeds: (int) other int values whose term holds this one's;
-    cases: leaves (int; 0 with warning vc.split-max-paths: more than
-    --split-max-paths) or 2; same: other values with the same term (ints
-    too), as split.bool-candidate. Ranked by
-    arith, then ints first, then feeds, then direct, then cases, then
-    encoding order (untuned); at most --split-candidates-max. Values that
-    share the paths of a merge share the count (over-attribution).
-  All rankings are heuristics (cheap counts, not a measure of hardness);
-  reads is for queries whose residue is Ackermann pairs, not open alias
-  questions; arith for queries whose cost is products or quotients by
-  path-merged values.
-
-OUTPUT FORMATS (--format=text|jsonl; default text, the lines above):
-jsonl: every stdout line is one JSON object
-  {"kind":"<kind>", <fields>..., "text":"<the text line(s)>"}
-`text` is the text format's rendering, so `jq -r .text` gives the text
-output (timings aside). Integers are JSON numbers when below 2^53, else
-decimal strings; field order is stable. Diagnostics stay on stderr as text
-(no diag records). --agent prints this guide as text whatever --format.
-Objects: one id in every record, the print notation (stack.1, heap.3,
-global.g): object.id, print.object.id, and obj in print / print.mem /
-memread / mismatch; join on it. Addresses (base, addr) are numbers.
-Kinds and fields:
-  stat          key, value (a number when the text is one), plus one field
-                per k=v of the line: every `key: value [k=v ...]` line
-                that is not below (vc-time, seam.*, vc.ackermann-*,
-                seam.premises: value=assumed accesses= conditions=,
-                seam.out-of-object: accesses= object= ..., seam-check:
-                firings= ..., vc.ptr-companion: loads= ...); a field named
-                kind/text/value twice gets a `_` suffix. BRUNCH_STAT lines
-                are stat records with "brunch":true
-  line          text only: a line not of the form `key: ...`
-  program       name
-  object        id (<seg>), symbol (the VC constant obj.<seg> of the text's
-                name=), order, objkind, base, size, align
-  result        value: sat|unsat|unknown|none, [reason] (unknown only:
-                replay-impossible, a sat the interpreter cannot replay)
-  check-inb     (--check-inb) checks, static, left, zero_length
-  check-inb.solver solver, reason (default | --solver | --z3-<option> | no
-                yices in this build), ro_arrays (uf | array),
-                ro_arrays_reason (default | --ro-arrays | --z3-logic)
-  check-inb.split folded (checks the optimize stages removed before the
-                split), parts, trivial (folded to true in their own
-                optimize: not run), to_solve
-  check-inb.ptr-meta addr (off | check), checked, unchecked,
-                aligned_ptr_writes, [root, int_writes, partial_ptr_writes,
-                intact, unwritten_loads] (--ptr-meta-addr=check, or
-                unchecked queries with --ptr-meta-root=zero)
-  check-inb-dir path (a kept job directory: --check-inb-dir,
-                --check-inb-keep, --vcgen-only)
-  check-inb.manifest path, parts (--check-inb --vcgen-only: the parts and
-                manifest.json written, none run; result: none)
-  check-inb.part part, id, at, result, status, time, [solve_time],
-                [fail_at], [error] (a failed part: its error kind, `-`
-                without one); one per part, as it ends
-  check-inb.part-error part, message (a failed part's first error line)
-  check-inb.parts total, unsat, sat, unknown, other, skipped, premise,
-                median_time, max_time, solve_time (summed over the parts),
-                time
-  check-inb.part-diags one field per diagnostic kind of the parts' stderr:
-                the number of parts that reported it
-  check-inb.discharges premises (`a-inb a-sep a-null[ a-nowrap]` or `none`;
-                a-nowrap only when every object is below 2^(w-1) units),
-                under (the assumptions the result rests on: the parts'
-                assume.* names in effect but the discharged premises,
-                addr0-is-null (the job's placement), the job's *-assume
-                warning kinds, memhavoc-null-noop when a check passed for
-                null or a memhavoc was guarded for it, ptr-meta-intact /
-                ptr-int-copy-inb when a check rests on the loaded
-                pointer metadata; comma-separated, or `none`)
-  split-part-start part
-  split-part    part, choice, result, vc_time, solve_time, dag, alias_open,
-                alias_open_pairs, alias_open_memop, rows, ack_reads,
-                ack_pairs, ack_constraints, check
-  split-verdict result, parts, unsat, sat, unknown, none, hardest_part,
-                hardest_solve_time, check_unknown, check (on|off),
-                leaf_structural, [stopped]
-  split-candidate name, loc, leaves, open_aliases
-  arith-total   ops, attributed, unattributed, locations, shared
-  arith-op      op, width, operands, count, unattributed, [conds, conds_max]
-  arith-loc     op, width, operands, count, [conds_max], loc [loc_inlined]
-                [loc_name] (--arith-stats)
-  split-candidates open_aliases, leaves_candidates, bool_candidates,
-                bool_listed, bool_dropped, bool_values, reads,
-                same_object_open, memop_open, vc_time
-  split-leaves-candidate name, loc, leaves, unknown_leaves, open_aliases,
-                direct, own, reads
-  split-bool-candidate name, loc, target (value|guard), open_aliases, addrs,
-                reads, cond_reads, covers, same (names, comma-separated;
-                - for none)
-  split-assumed-candidate name, loc, assumed, branches, selects
-  split-arith-candidates arith_nodes, int_values, candidates, listed,
-                dropped
-  split-arith-candidate name, loc, target (int|value|guard), arith, mul,
-                div, direct, feeds, cases, same
-  ite-values    value_kind (the text's kind=), values, over_guards, sites,
-                listed, dropped, leaves_max, capped
-  ite-site      value_kind, values, leaves, conds, guard_atoms, capped, name,
-                loc
-  ite-loads     loads, dynamic, ite, ite_index, from_bits, symbolic, sites,
-                listed, dropped
-  ite-load-site addr_kind (the text's kind=), loads, loc
-  hint          topic (split), open_aliases, ackermann_constraints (only
-                with open_aliases 0), option (--split-candidates)
-  nondet        site, [ctx] (a string, `[3,0]`), callee, width, value
-  memread       site, [ctx], addr, width, value, [obj + off] (the object id and
-                the cell's offset in it; text obj=&<obj>[<off>])
-  replay        status, [at] [at_inlined] [at_name] (assert-at), [loc]
-                (at:), [op] [op_inlined] [op_name] (assert-op), [path]
-                (array, most recent first) [path_inlined], [message];
-                one record
-                for the `replay:` / `at:` / `message:` lines (text has
-                several lines)
-  validate      checked, mismatches, dontcare
-  premise       status (failed), name, [size, room] (null: not found), at
-                [at_inlined] [at_name] (premise.failed), [part] (--check-inb)
-  reach         id, status, op, [via, by], [reason], [replay], [inb],
-                [mismatches], [witness], time, [at] [at_inlined] [at_name],
-                [site] (--reach; reach.config, reach.summary and reach.runs are
-                stat records)
-  reach.program id, op, file, [at] [at_inlined] [at_name], [site]
-                (--reach-programs; reach.programs is a stat record)
-  mismatch      def (`<op> <loc>`), type, interp, model (null: none),
-                [obj + off] (an address: the object it points into)
-  no-clobber-violated  loc (the load's or memmove's file:line:col)
-  unroll-cuts   (--unroll-check-cuts) status (unreachable, reached,
-                unknown, error), cuts, reached, [folded] (--reach: cuts
-                erased with their dead blocks, no target; unreachable),
-                [incomplete] (unknown, error: a later round stopped the
-                check); after the
-                unroll-bound-reached records; the jobs' ledger lines
-                before them (the last round's; none under --reach):
-                stat records, key unroll-cuts.<key> (text
-                unroll-cuts.<line>)
-  unroll-bound-reached  head, ctx (a reachable cut; one per cut)
-  summary-cex   value (unconfirmed), loops (--summarize-loops: a confirmed
-                sat of a summarized program; then result: unknown, status 10)
-  replay-original  (--replay-original) status, at, match, nondets, cells,
-                defaulted, unmapped, [box_all_false],
-                [earlier_version_loads], [earlier_version_memmoves],
-                [earlier_version_is_modified], [assert_ctx], [expected,
-                got, message] (not a match); skipped: status `skipped`,
-                reason; one record for the `replay.original:` lines
-  smt2          (--smt2) the query in text (its header, the query, its
-                `; sea.block-ids` lines); the statistics follow as records on stdout (text
-                mode: stderr)
-  terms         (--terms) the query as a term file in text; the statistics
-                follow as records on stdout (text mode: stderr)
-  print         path (scope.tag[.leaf|[i]]), [scope], [at], [at_inlined],
-                [at_name], [depth] (tree),
-                and the value: type (iN|ptr|addr), integers fmt + value
-                (signed for fmt s), pointers obj + off [+ state
-                end|oob|freed], addresses addr [+ obj/off with provenance,
-                else near/near_off for a `~obj[off]` hint], repr (the
-                value's text: `100 : si64`, `&heap.3[0]`); error
-                (dangling|stale|pointer-bytes|not-a-pointer) + ref,
-                unknown (`?`), default (model default) when they apply
-  print.mem     (hexdump header) path, obj + lo + hi (or addr_lo/addr_hi
-                without provenance), bytes (hex, 00 where unknown),
-                unknown / default: [[lo,hi),...] byte ranges, repr
-  print.mem.row path, row (one hexdump row as text)
-  print.scope   (--print=tree) path, tag, depth
-  print.object  id, objkind, size, [label], [at], [at_inlined],
-                [at_name], [base], [freed]
-  print.note    message
-  print.truncated count
-jq one-liners:
-  sea-vc p.mlir --format=jsonl | jq -r 'select(.kind=="result").value'
-  ... | jq -c 'select(.kind=="replay") | {status, at, path}'
-  ... | jq -r 'select(.kind=="print") | [.path, .repr] | @tsv'
-  ... | jq 'select(.kind=="stat" and (.key|startswith("seam.rule."))) | {(.key): .value}'
-  ... | jq -s 'map(select(.kind=="stat" and .brunch|not)) | map({(.key): .value}) | add'
-
-BRUNCH STATS (--brunch-stats): also prints `BRUNCH_STAT <key> <value>` lines
-(one token values; brunch collects them into a CSV, utils/bench.py too): result,
-vc-time, solve-time, status (the exit status; not for status 1 before the
-verdict), seam.premises (assumed|off) with seam.premises-accesses /
-seam.premises-conditions, the assume.* lines split the same way
-(assume.a-sep-seam, assume.a-sep-drop-fresh-memhavoc,
-assume.memset-bound-count / -bound, assume.symbolic-size-bound-allocs /
--room, assume.unroll-bound-cuts / -bound, assume.addr0-is-null vc with
-assume.addr0-is-null-null-uses), vc.goal-constant true with
-vc.goal-constant-cause folded|no-assert (decided before the solver),
-with --ack-relax vc.ack-relax-stop /
--rounds / -kept / -conflicts,
-and with --seam-stats every seam.* counter and time (also vc.*-time). With
---smt2 they go to stderr with the other statistics. Existing output unchanged.
-
-STATUS CODES: 5 (--seam-check) a rule firing is invalid: a rewriting bug,
-or premise-false: a firing whose SeaM premise is false on every execution
-(a provenance the rules got wrong, an access out of its object, which the
-A-INB job --check-inb finds, or a firing on a dead path); the verdict is
-not to be trusted (takes precedence over 0, 2, 3, 4; not
-over 1). 0 unsat (with vc.goal-constant: true, decided before the
-solver (folds or no reachable assertion), not by it), or
-sat confirmed by replay (the replayed run fails an
-assertion; with --ptr-companion=check, whose property is A-PTRINT and not
-the assertions, a split pointer load fails its guard: seam.ptrint-violated
-or seam.ptrint-unstored, whatever the run's status); 1 error (bad input, form,
-unsupported op, replay impossible: a memory update without inplace, which
-the warning vc.update-not-inplace names on every run, result: unknown with
-jsonl reason replay-impossible); 2 sat but replay disagrees with the
-model (a value differs, or the run shows no failure of the property:
-vc.replay-no-failure): a bug in the VC or the interpreter, or a load of an earlier memory
-version whose cell was clobbered (the in-place interpreter sees the new
-value, the VC the old one); also 2 when the model of the Ackermann lowering
-is not a function on an array (vc.ackermann-inconsistent), except (--ack-own,
---ack-arm) when every such pair is one the ownership drop (or ARM's premise
-classes: across bases, size 0) dropped and the replay fails
-the assertion with mismatches=0: then 0, warning
-vc.ack-own-collision-excused; 3 unknown (also --timeout, --mem-limit);
-4 (--seam) sat that does not replay
-because the program leaves an object with the model's inputs: A-INB does not
-hold (A-SEP or A-NULL may: the check is of bounds, not of separation, so a
-run that only leaves into a gap is reported here as well, though it keeps
-A-NULL, and A-SEP unless another provenance reaches the same cell), the
-answer is
-inconclusive, the program has a memory-safety error
-(`seam.inb-violation: <message>`, `seam.inb-violation-at: <loc>`; the
-abstract program is run with the model's nondet values, and only a run that
-reads no nondet memory cell is the model's execution: otherwise
-`seam.inb-violation: undetermined (...)` and the replay's own status);
-with --replay-original also: the original program's run went past a
-memory-safety violation and did not fail the same assertion
-(vc.replay-original-memory-error); with --ack-stride also: the model
-puts reads whose constraint the stride rule dropped at one index, and
-the replayed run does not confirm the answer and breaks a GEP promise at
-an access, any access of the run (vc.ack-stride-promise-broken: the
-answer is that run; remove the promise and check again for a
-counterexample that keeps it; also when replay: no-clobber-violated is
-printed; as for A-INB, such a run can hide a VC bug). 6 (--replay-original) sat confirmed on
-the lowered program, but the original program on the same inputs does not
-fail the same assertion (vc.replay-original-mismatch): the lowering changed
-what the program does, a bug in a pass, or a program whose behavior depends
-on placement (a pointer compare across objects). 4 also (--narrow-offsets)
-when the replay fails and a narrowed read's index differs from its narrowed
-index in the model (seam.narrow-inb-violation, vc.narrow-inb-spurious): a
-run that executes that load leaves its object. 7 (--narrow-check) a
-narrowed read index whose obligation is not proven (narrow-check-unknown /
--unexpressible lines, vc.narrow-check-unproven): the narrowing is not
-discharged (takes precedence over 0 and 3). 4 also
-(--symbolic-size=assert) when the replayed run fails a premise assert, not
-the property (premise.failed, vc.premise-failed): an allocation's size
-exceeds its room; inconclusive, before --replay-original (the input
-program has no premise assert). Under --check-inb a part that fails one
-makes the job's status 4, its premise.failed line on the job's output.
-9 (--unroll-check-cuts) the query (--check-inb: every part) is unsat
-within the bound, or (--reach) a cut target is reachable, and some cut
-is reachable: one unroll-bound-reached: head=<id> ctx=[...] per cut
-(result: unknown; the bound was reached, not a bug; a path to the cut may
-still be blocked by an assume after it). The cut query's status 3 is 3
-when no cut was reached before it, else 9 with incomplete=unknown; its
-other failures (1, 2, 4, ...) are the run's, in any round (error
-unroll.cut-check).
-8 --max-nodes / --max-rss exceeded (budget: hit, after result: unknown;
-the run stops there, also in a split or --reach; never after the solver's
-answer).
-10 (--summarize-loops, or a program sea-summarize-loops made, or one with
-a site at a context with *) sat of the summarized program, confirmed on
-it, but no run of the original: it reads the fresh values at [*], fails
-a summary obligation, or fails elsewhere (not classified yet)
-(summary-cex: unconfirmed; result: unknown).
-Split (--split*): the status of the verdict (0 sat or unsat, 3
-unknown); a part's status 1, 2, 4, 5 or 6 stops the split with that status; 5 also for
-a failed --split-check.
-)";
+// --help: the pointer to --agent first (the overview) and last
+static const std::string helpOverview =
+    "Verify a sea program with a VC\n\n" + sea::agentPointer("sea-vc") +
+    "\nOption details: docs/agents/sea-vc/<category>.md (the category "
+    "headings below; --help-hidden: every option).\n";
+static const std::string helpEpilogue =
+    "\n" + sea::agentPointer("sea-vc") + "\n";
+static cl::extrahelp helpMore(helpEpilogue.c_str());
 
 /// --version: the solvers linked in (their library versions at run time)
 static void printSolverVersions(raw_ostream &os) {
@@ -6295,8 +2634,26 @@ int main(int argc, char **argv) {
   if (!expandConfigs(argc, argv, configSaver, configAlloc, args, configsLoaded))
     return 1;
   sea::setVersionPrinter("sea-vc", printSolverVersions);
-  cl::ParseCommandLineOptions(args.size(), args.data(),
-                              "Verify a sea program with a VC\n");
+  // the library's options: --log / --log-file under output; MLIR's under
+  // a category of their own, in --help-hidden only (no behaviour changes)
+  static cl::OptionCategory catMlir(
+      "mlir: MLIR's pass-manager, printing and timing options "
+      "(docs/agents/sea-vc/output.md)");
+  for (auto &[name, opt] : cl::getRegisteredOptions()) {
+    if (name == "log" || name == "log-file")
+      opt->addCategory(catOutput);
+    else if (name.starts_with("mlir-")) {
+      opt->addCategory(catMlir);
+      opt->setHiddenFlag(cl::Hidden);
+    }
+  }
+  // a usage error points to the guide as well
+  if (!cl::ParseCommandLineOptions(args.size(), args.data(), helpOverview,
+                                   &errs())) {
+    errs() << "sea-vc: " << sea::agentPointer("sea-vc")
+           << " Options: sea-vc --help.\n";
+    return 1;
+  }
   if (!diagKindPrefix.empty())
     sea::diag::setKindPrefix(diagKindPrefix);
   for (const std::string &kv :
@@ -6351,9 +2708,9 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
-  if (agent) {
-    sea::printAgentGuide(outs(), agentGuide, argv[0]);
-    return 0;
+  if (agent.getNumOccurrences()) {
+    sea::AgentGuide guide{"sea-vc", seavc::kAgentRouter, seavc::kAgentTopics};
+    return sea::runAgentGuide(outs(), errs(), guide, agent, argv[0]);
   }
   sea::out::Emitter emitter(outs(), outFormat);
   gOut = &emitter;

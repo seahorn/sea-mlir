@@ -56,8 +56,9 @@ include it (see [Reporting a bug](#reporting-a-bug)).
 - **The reducer** (`sea-reduce`, `sea-reduce-test`): test-case reduction
   for sea programs ([Reducer.md](Reducer.md)).
 - **Machine-readable output**: `--format=jsonl` (`sea-vc`, `sea-run`) and
-  `--agent` (a terse guide to the options, output lines and exit codes of
-  each tool).
+  `--agent` (a terse guide to each tool; `sea-vc --agent` is a map of
+  workflows and exit codes, `sea-vc --agent=<topic>` one workflow, and the
+  option details are in `--help` and [docs/agents/sea-vc/](agents/sea-vc/index.md)).
 - `sea-opt`: an `mlir-opt` driver with the sea dialect and its passes.
 
 The exporter from LLVM bitcode to the sea dialect (`--horn-sea-mlir-export`)
@@ -352,7 +353,8 @@ Release builds against an LLVM built with assertions have assertions on.
 sea-vc p.mlir --lower
 sea-vc p.mlir --config=seam                 # = --lower --seam (profiles/seam.cfg)
 sea-vc p.mlir --lower --format=jsonl | jq -c 'select(.kind=="result")'
-sea-vc --agent                              # options, output lines, exit codes
+sea-vc --agent                              # workflows, exit codes, topics
+sea-vc --help                               # every option, one line each
 
 # run the interpreter on given nondet values (site=value)
 sea-run p.mlir --input=0=5,1=-1
@@ -375,8 +377,9 @@ form that the VC needs.
 `sea-vc` prints `key: value` lines on stdout. The first line is
 `tool.version: sea-mlir <x.y.z> (<git describe>)`. It goes to stderr with
 `--smt2`, and under `--format=jsonl` it is a `stat` record with key
-`tool.version`. Diagnostics go to stderr. `sea-vc --agent` describes every
-output line, the jsonl records and the exit codes. In jsonl an object has
+`tool.version`. Diagnostics go to stderr. `sea-vc --agent=status` gives the exit codes;
+[docs/agents/sea-vc/](agents/sea-vc/index.md) describes every output line and
+[Output formats and exit codes](reference/output-formats.md) the jsonl records. In jsonl an object has
 one id in every record (`stack.1`, as printed; the VC constant is the
 `object` record's `symbol`, `obj.stack.1`), and addresses are numbers. In
 short:

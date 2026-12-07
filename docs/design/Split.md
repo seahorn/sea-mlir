@@ -2,7 +2,7 @@
 
 `include/sea/VC/Split.h`, `lib/VC/Split.cpp`; `sea-vc --split`,
 `--split-leaves`, `--split-auto`, `--split-candidates`, and the report
-`--ite-stats` (`sea-vc --agent`, section SPLIT and the `ite.*` lines); tests
+`--ite-stats` (`sea-vc --agent=split`; every line in docs/agents/sea-vc/split.md, the `ite.*` lines in docs/agents/sea-vc/slow.md); tests
 `test/VC/split/`, `test/VC/ite-stats.mlir`.
 
 ## Why
