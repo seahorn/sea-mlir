@@ -396,8 +396,8 @@ rules in docs/agents/rules.md, "IR handles").
   `sea::out::Emitter` (`include/sea/Support/Output.h`): build a `Record`
   for structured output, or write `key: value [k=v ...]` text to
   `lines()` (a `stat` record in jsonl); never `llvm::outs()` directly.
-  Keep the `OUTPUT FORMATS` section of `--agent` in sync;
-  `utils/jsonl-check.py` checks text vs jsonl.
+  Keep `docs/agents/sea-vc/output.md` and `sea-vc --agent=output` in
+  sync; `utils/jsonl-check.py` checks text vs jsonl.
 - Every tool has `--agent` (as in ctac): a terse plain-text guide (what,
   why use it, typical commands, output format, status codes); keep it in
   sync when flags or output change. Run `<tool> --agent` before using one.

@@ -9,9 +9,11 @@
 // short session, the flags that combine for a goal, how to read the
 // result, foot-guns, and the docs page to read next. Option mechanics are
 // in --help (one line each) and docs/agents/sea-vc/<category>.md.
-// Budgets (test/Tools/agent-budget.test): the router <= 3 KB, a topic
-// <= 6 KB, as printed. Every command a topic shows runs on a small input in
-// test/Tools/agent-examples.test.
+// Budgets (test/Tools/agent-guide.test, Inputs/agent-budget.py): the
+// router <= 3 KB without its DOCS lines, a topic <= 6 KB, as printed. Every
+// option a DECIDE, SESSION or COMBINATIONS section names is in the visible
+// --help (Inputs/agent-recommended.py). Every command a topic shows runs on
+// a small input in test/Tools/agent-examples.test.
 //
 //===----------------------------------------------------------------------===//
 #ifndef SEA_TOOLS_SEA_VC_AGENTGUIDETEXT_H
@@ -43,11 +45,14 @@ STATUS (exit code; full list: --agent=status):
   0 unsat, or sat confirmed by replay: read `result:`, not only the code
   1 error (bad input or flags, unsupported op): stderr names the kind
   3 unknown (--timeout, --mem-limit): not a tool failure, raise or tune
-  2 replay disagrees with the model; 5 a SeaM rewrite is invalid: tool bugs
+  2 replay disagrees with the model: a bug in the VC or the interpreter
   4 sat leaves an object (A-INB fails): a memory-safety error in the program
+  5 a SeaM rewrite invalid or premise-false: do not trust the verdict
   6-10 job-specific (replay-original, narrow, budget, unroll cut, summary)
 
 OPTIONS: sea-vc --help (one line each, grouped; --help-hidden: all).
+DOCS PAGES: docs/agents/sea-vc/index.md (a page per --help category),
+docs/agents/index.md (every agent page).
 SISTER TOOLS: sea-run --agent (interpreter), sea-opt --agent (passes),
 sea-seam-export --agent, utils/reduce-test.py --agent (minimize a job).
 )";
@@ -88,12 +93,12 @@ COMBINATIONS (goal -> flags):
   byte memories as words         --widen-memory=8 (with --lower)
 
 READ (text line -> jsonl record kind, fields):
-  tool.version: sea-mlir <x.y.z> (<describe>)  first line, always   stat
-  program: @<name>                                               program: name
-  vc-time: <s>, solve-time: <s>                                  stat
-  solver-answer: sat|unsat|unknown                               stat
-  result: sat|unsat|unknown|none           result: value, [reason]
-  assume.<name>: ...  a named assumption the answer rests on     stat
+  tool.version: sea-mlir <version> (first line)    stat
+  program: @<name>                                 program: name
+  vc-time: <s>, solve-time: <s>                    stat
+  solver-answer: sat|unsat|unknown                 stat
+  result: sat|unsat|unknown|none                   result: value, [reason]
+  assume.<name>: ... (an assumption it rests on)   stat
   Warnings and errors go to stderr as `Warning: ... [kind]`; read them.
 
 FOOT-GUNS:
@@ -160,7 +165,7 @@ LOCATIONS (<where> in assert-at, assert-op, assert-path, print at=):
 
 READ (jsonl kind: fields used here):
   nondet: site, [ctx], callee, width, value
-  replay: status, [at], [loc], [op]
+  replay: status, [at], [loc], [op], [path]
   validate: checked, mismatches, dontcare
   mismatch: def, type, interp, model
   replay-original: status, at, match
@@ -192,7 +197,8 @@ WHICH KIND (symptom -> first step):
 SESSION:
   1. sea-vc p.mlir <flags> --smt2 > q.smt2; z3 -v:10 -st q.smt2
        size or search: num-exprs per step, conflicts (the query is the
-       solving run's, folded by --vc-fold-top-eqs: equisatisfiable)
+       solving run's; under --seam or --simplify folded by
+       --vc-fold-top-eqs: equisatisfiable)
      sea-vc p.mlir <flags> --z3-param=verbose=10    the same inside a run
   2. sea-vc p.mlir <flags> --dag-stats --vcgen-only
        size with sharing (vc.dag-size, vc.dag-op: <op> <n>); no solver
@@ -294,8 +300,8 @@ chosen value exact; rlimit 10000000); --split-max-paths 1024 (ite tree
 paths); --split-candidates-max 20 lines per list.
 
 FOOT-GUNS:
-  - Not with --smt2, --reach or --mem=lambda; --split-auto and
-    --split-candidates need --seam.
+  - Not with --smt2, --reach, --ack-relax or --mem=lambda; --split-auto
+    and --split-candidates need --seam.
   - Each part is a full encoding and solver run: 64 parts cost 64 runs.
   - A part's status 1, 2, 4, 5 or 6 stops the split with that status.
   - A target the encoding never meets is vc.split-unmet; one case only is
@@ -348,8 +354,9 @@ READ (text -> jsonl kind):
   assume.a-sep: seam=<n> ...               stat
   seam.out-of-object: accesses= object= shared= unknown= null= gap=   stat
   seam-check: firings= checked= valid= invalid= unknown=              stat
-  object: name=obj.<seg> ... base= size= align=    object: id, symbol,
-                                           objkind, base, size, align
+  object: name=obj.<seg> order= kind= base= size= align=
+                                  object: id, symbol, order, objkind, base,
+                                  size, align
   exit 4: a sat that leaves an object (A-INB fails): memory-safety error
   exit 5: a rewrite invalid or premise-false (`seam-check-invalid:`): a bug,
           the verdict is not to be trusted
@@ -422,7 +429,9 @@ FOOT-GUNS:
   - A job's unsat says nothing about the program's own assertion: run the
     main job too; report both.
   - --check-inb needs an abstract program, --lower, --seam and
-    --ackermannize=off; --check-ptr-index is not with --check-align.
+    --ackermannize=off; it is a job of its own: not with --check-align,
+    --check-ptr-index, --reach, --range-fold=check or
+    --ptr-companion=check. --check-ptr-index is not with --check-align.
   - --check-ptr-index-assume-asserts is a diagnostic, never a discharge
     (circular with the main job).
   - A sat of the main --seam job that leaves an object is exit 4, not a
@@ -575,9 +584,11 @@ COMBINATIONS:
                                    query); const-array, lambda, quantifiers
                                    have no portable form (warned
                                    smt2.nonportable.<name>)
-  the unfolded VC                  --vc-fold-top-eqs=false (the default
-                                   query is folded: equisatisfiable with
-                                   the VC, not equivalent)
+  the unfolded VC                  --vc-fold-top-eqs=false (folded by
+                                   default only under --seam or
+                                   --simplify: equisatisfiable with the
+                                   VC, not equivalent; otherwise
+                                   vc.fold-top-eqs-status: off-no-simplify)
   one file per split part          --split-smt2=<prefix> (--agent=split)
   the last --ack-relax round       --ack-relax-smt2=<file>
 
@@ -601,7 +612,8 @@ READ:
   jsonl: smt2: text (the whole query)
 
 FOOT-GUNS:
-  - Not with --reach or a split (use --split-smt2).
+  - Not with --reach, --ack-relax (use --ack-relax-smt2) or a split
+    (use --split-smt2).
   - both-unsat from query-diff is equisatisfiability only: any two unsat
     queries are both-unsat.
   - The printed query is the one the solving run uses, after every
@@ -672,88 +684,70 @@ docs/agents/running.md ("Machine-readable output"); sea-vc --help
 (category output).
 )"},
     {"status", "every exit status and what to do with it",
-     R"(Exit status of sea-vc and what the caller should do with it (the router has
-the summary).
+     R"(INTENT: act on the exit status of a run. The code says what kind of
+answer it is; `result:` and the named lines say which. Precedence: 5
+over 0, 2, 3, 4 (not over 1); 7 over 0 and 3.
 
-STATUS CODES: 5 (--seam-check) a rule firing is invalid: a rewriting bug,
-or premise-false: a firing whose SeaM premise is false on every execution
-(a provenance the rules got wrong, an access out of its object, which the
-A-INB job --check-inb finds, or a firing on a dead path); the verdict is
-not to be trusted (takes precedence over 0, 2, 3, 4; not
-over 1). 0 unsat (with vc.goal-constant: true, decided before the
-solver (folds or no reachable assertion), not by it), or
-sat confirmed by replay (the replayed run fails an
-assertion; with --ptr-companion=check, whose property is A-PTRINT and not
-the assertions, a split pointer load fails its guard: seam.ptrint-violated
-or seam.ptrint-unstored, whatever the run's status); 1 error (bad input, form,
-unsupported op, replay impossible: a memory update without inplace, which
-the warning vc.update-not-inplace names on every run, result: unknown with
-jsonl reason replay-impossible); 2 sat but replay disagrees with the
-model (a value differs, or the run shows no failure of the property:
-vc.replay-no-failure): a bug in the VC or the interpreter, or a load of an earlier memory
-version whose cell was clobbered (the in-place interpreter sees the new
-value, the VC the old one); also 2 when the model of the Ackermann lowering
-is not a function on an array (vc.ackermann-inconsistent), except (--ack-own,
---ack-arm) when every such pair is one the ownership drop (or ARM's premise
-classes: across bases, size 0) dropped and the replay fails
-the assertion with mismatches=0: then 0, warning
-vc.ack-own-collision-excused; 3 unknown (also --timeout, --mem-limit);
-4 (--seam) sat that does not replay
-because the program leaves an object with the model's inputs: A-INB does not
-hold (A-SEP or A-NULL may: the check is of bounds, not of separation, so a
-run that only leaves into a gap is reported here as well, though it keeps
-A-NULL, and A-SEP unless another provenance reaches the same cell), the
-answer is
-inconclusive, the program has a memory-safety error
-(`seam.inb-violation: <message>`, `seam.inb-violation-at: <loc>`; the
-abstract program is run with the model's nondet values, and only a run that
-reads no nondet memory cell is the model's execution: otherwise
-`seam.inb-violation: undetermined (...)` and the replay's own status);
-with --replay-original also: the original program's run went past a
-memory-safety violation and did not fail the same assertion
-(vc.replay-original-memory-error); with --ack-stride also: the model
-puts reads whose constraint the stride rule dropped at one index, and
-the replayed run does not confirm the answer and breaks a GEP promise at
-an access, any access of the run (vc.ack-stride-promise-broken: the
-answer is that run; remove the promise and check again for a
-counterexample that keeps it; also when replay: no-clobber-violated is
-printed; as for A-INB, such a run can hide a VC bug). 6 (--replay-original) sat confirmed on
-the lowered program, but the original program on the same inputs does not
-fail the same assertion (vc.replay-original-mismatch): the lowering changed
-what the program does, a bug in a pass, or a program whose behavior depends
-on placement (a pointer compare across objects). 4 also (--narrow-offsets)
-when the replay fails and a narrowed read's index differs from its narrowed
-index in the model (seam.narrow-inb-violation, vc.narrow-inb-spurious): a
-run that executes that load leaves its object. 7 (--narrow-check) a
-narrowed read index whose obligation is not proven (narrow-check-unknown /
--unexpressible lines, vc.narrow-check-unproven): the narrowing is not
-discharged (takes precedence over 0 and 3). 4 also
-(--symbolic-size=assert) when the replayed run fails a premise assert, not
-the property (premise.failed, vc.premise-failed): an allocation's size
-exceeds its room; inconclusive, before --replay-original (the input
-program has no premise assert). Under --check-inb a part that fails one
-makes the job's status 4, its premise.failed line on the job's output.
-9 (--unroll-check-cuts) the query (--check-inb: every part) is unsat
-within the bound, or (--reach) a cut target is reachable, and some cut
-is reachable: one unroll-bound-reached: head=<id> ctx=[...] per cut
-(result: unknown; the bound was reached, not a bug; a path to the cut may
-still be blocked by an assume after it). The cut query's status 3 is 3
-when no cut was reached before it, else 9 with incomplete=unknown; its
-other failures (1, 2, 4, ...) are the run's, in any round (error
-unroll.cut-check).
-8 --max-nodes / --max-rss exceeded (budget: hit, after result: unknown;
-the run stops there, also in a split or --reach; never after the solver's
-answer).
-10 (--summarize-loops, or a program sea-summarize-loops made, or one with
-a site at a context with *) sat of the summarized program, confirmed on
-it, but no run of the original: it reads the fresh values at [*], fails
-a summary obligation, or fails elsewhere (not classified yet)
-(summary-cex: unconfirmed; result: unknown).
-Split (--split*): the status of the verdict (0 sat or unsat, 3
-unknown); a part's status 1, 2, 4, 5 or 6 stops the split with that status; 5 also for
-a failed --split-check.
+STATUS (code: condition -> meaning -> next step):
+  0  unsat, or sat confirmed by replay
+     -> a verdict: unsat holds under the printed assume.* lines
+        (vc.goal-constant: true: decided before the solver); sat is a
+        concrete failing run
+     -> read result:; sat: --agent=replay; unsat: --agent=reach (vacuity)
+  1  error: bad input or flags, unsupported op, replay impossible
+     -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...)
+     -> fix the input or flags; replay-impossible: a memory update
+        without inplace (warning vc.update-not-inplace)
+  2  sat, but the replay disagrees with the model (a value differs, no
+     failure: vc.replay-no-failure; vc.ackermann-inconsistent)
+     -> a bug in the VC or the interpreter, or a load of a clobbered
+        earlier memory version
+     -> reduce on the status (utils/reduce-test.py --agent) and report
+  3  unknown: the solver gave up, --timeout, --mem-limit
+     -> no verdict; not a tool failure
+     -> raise the limit or find the cost: --agent=slow
+  4  sat whose replay breaks a premise: leaves an object (A-INB, --seam:
+     seam.inb-violation), a narrowed read leaves it (--narrow-offsets),
+     a premise assert fails (--symbolic-size=assert: premise.failed), a
+     GEP promise breaks (--ack-stride), the original run hits a memory
+     error (--replay-original)
+     -> inconclusive for the property; the run is a memory-safety error
+        of the program (or a premise the job assumed)
+     -> the answer is that run: report it; do not rerun past it
+  5  (--seam-check, --split-check) a rewrite firing is invalid or
+     premise-false
+     -> do not trust the verdict
+     -> report the firing; an access out of its object: --check-inb
+  6  (--replay-original) sat confirmed on the lowered program, not on
+     the input program (vc.replay-original-mismatch)
+     -> a pass changed the program, or the program depends on placement
+     -> find the pass (--lower-disable=<pass>) and report
+  7  (--narrow-check) a narrowed read index not proven
+     (vc.narrow-check-unproven)
+     -> the narrowing is not discharged
+     -> run without --narrow-offsets, or read narrow-check-* lines
+  8  --max-nodes / --max-rss exceeded (budget: hit, result: unknown)
+     -> the VC grew past the budget; never after the solver answered
+     -> read the census (budget.op / .rule / .site): --agent=slow step 3
+  9  (--unroll-check-cuts) unsat within the bound, but a cut is reachable
+     (unroll-bound-reached: head=<id> ctx=[...], result: unknown)
+     -> the bound was reached; not a bug
+     -> raise those loops' bounds: --agent=unroll step 4
+  10 (--summarize-loops) sat of the summarized program, no run of the
+     original confirms it (summary-cex: unconfirmed, result: unknown)
+     -> inconclusive
+     -> unroll those loops instead (--unroll) for a concrete run
+  Split (--split*): the verdict's status (0, 3); a part's 1, 2, 4, 5 or
+  6 stops the split with it.
 
-MORE: docs/reference/output-formats.md ("Exit codes"), docs/agents/running.md
+FOOT-GUNS:
+  - 0 is both unsat and a confirmed sat: read result:, not the code.
+  - 4 is an answer about the program, not a flaky run: do not retry
+    past it.
+  - 3, 8, 9 and 10 print result: unknown: no verdict either way.
+
+MORE: docs/agents/sea-vc/status.md (every condition),
+docs/reference/output-formats.md ("Exit codes"), docs/agents/running.md
 ("Exit status").
 )"},
 };

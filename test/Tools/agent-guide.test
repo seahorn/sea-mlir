@@ -1,8 +1,9 @@
 # sea-vc --agent: a router and workflow topics (tools/sea-vc/AgentGuideText.h,
 # include/sea/Support/AgentGuide.h); --help: one line per option, grouped
 # by category, the pointer to --agent first and last. Agent harnesses keep
-# about 6 KB of a tool's output, cutting from the middle: each printed
-# piece stays within its budget, and the pointer survives a cut.
+# about 7 KB of a tool's output (6.8 KB observed), cutting from the
+# middle: each printed piece stays within its budget, and the pointer
+# survives a cut.
 
 RUN: rm -rf %t && mkdir -p %t
 RUN: sea-vc --agent > %t/router.txt
@@ -19,8 +20,11 @@ RUN: sea-vc --agent=output > %t/topic-output.txt
 RUN: sea-vc --agent=status > %t/topic-status.txt
 RUN: sea-vc --help > %t/help.txt
 
-# Budgets: the router 3 KB, a topic 6 KB, --help 12 KB.
-RUN: %python %S/Inputs/agent-budget.py 3072 %t/router.txt
+# Budgets: the router 3 KB without its DOCS and DOCS-WEB lines (paths of
+# the build's source tree and the web site: their length is not the
+# guide's), a topic 6 KB, --help 12 KB.
+RUN: grep -v -e '^DOCS: ' -e '^DOCS-WEB: ' %t/router.txt > %t/router-body.txt
+RUN: %python %S/Inputs/agent-budget.py 3072 %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 6144 %t/topic-*.txt | FileCheck %s --check-prefix=TOPICS
 TOPICS-COUNT-11: agent-budget: topic-
 RUN: %python %S/Inputs/agent-budget.py 12288 %t/help.txt
@@ -76,6 +80,21 @@ USAGE: sea-vc: Agents: start with `sea-vc --agent`
 RUN: FileCheck %s --check-prefix=HELP < %t/help.txt
 HELP: {{^}}seam: SeaM (docs/agents/sea-vc/seam.md):
 HELP-NOT: General options:
+
+# Every option a DECIDE, SESSION or COMBINATIONS section recommends is in
+# the visible --help, not only in --help-hidden.
+RUN: sea-vc --agent=all > %t/all.txt
+RUN: %python %S/Inputs/agent-recommended.py %t/all.txt %t/help.txt | FileCheck %s --check-prefix=REC
+REC-NOT: agent-recommended.missing
+REC: agent-recommended.checked: {{[1-9][0-9]+}} flags
+RUN: printf 'sea-vc --agent=x: X\nCOMBINATIONS:\n  a  --shown --gone; utils/reduce-test.py --input-file=f\nFOOT-GUNS:\n  --other\n' > %t/rec-guide.txt
+RUN: printf '  --shown - x\n' > %t/rec-help.txt
+RUN: not %python %S/Inputs/agent-recommended.py %t/rec-guide.txt %t/rec-help.txt | FileCheck %s --check-prefix=REC-MISS
+REC-MISS-NOT: --input-file
+REC-MISS-NOT: --other
+REC-MISS: agent-recommended.missing: --gone (x COMBINATIONS)
+REC-MISS-NOT: --input-file
+REC-MISS: agent-recommended.checked: 2 flags
 
 # Every option of sea-vc is in --help-hidden, under the category of a docs
 # page that describes it.

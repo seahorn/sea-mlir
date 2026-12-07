@@ -1,6 +1,6 @@
 # sea-vc: Exit status codes
 
-The details behind the `sea-vc --help` category `status` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+Every exit status of sea-vc, with every condition that gives it. `sea-vc --agent=status` prints the table of codes, meanings and next steps; this page is its long form. No option belongs here: the options that make a code possible are on the pages of their categories. [sea-vc reference](index.md) lists the pages.
 
 ## Reference
 

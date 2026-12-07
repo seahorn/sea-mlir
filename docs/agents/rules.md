@@ -128,7 +128,10 @@ Analysis, Conditional Soundness, and Proving the Absence of Errors*, SAS
 - Tool output is line-oriented `key: value` text, and `--format=jsonl`
   gives the same as JSON. Parse those, not prose.
 - A change to a tool's options or output updates its `--agent` guide in
-  the same change.
+  the same change. For sea-vc that is the workflow topic that names the
+  option or line (`tools/sea-vc/AgentGuideText.h`, only when a workflow
+  needs it) and the page of its `--help` category,
+  `docs/agents/sea-vc/<category>.md` (the full description).
 - A guide cites pages as `docs/...` paths, relative to its `DOCS:` line
   (`include/sea/Support/AgentGuide.h`); `test/Tools/agent-docs.test`
   checks that each cited path exists.
