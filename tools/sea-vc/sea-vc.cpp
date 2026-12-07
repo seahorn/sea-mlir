@@ -7839,6 +7839,9 @@ int main(int argc, char **argv) {
         r.line("solver.z3-tactic").value(z3Tactic);
       if (backend == Backend::Z3 && !z3Logic.empty())
         r.line("solver.z3-logic").value(z3Logic);
+      if (backend == Backend::Z3)
+        for (const std::string &kv : z3Params)
+          r.line("solver.z3-param").value(kv);
       // z3's peak allocation in this process (MB), and the limit of the
       // QF_BV tactic's steps after bit-blasting (warning
       // smt.aig-limit-exceeded, sea::z3NoteTacticSatCheck); not after a

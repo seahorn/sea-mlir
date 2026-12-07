@@ -14,6 +14,7 @@ RUN: sea-vc sat.mlir --lower | FileCheck %s --check-prefix=SAT
 RUN: sea-vc loop.mlir --lower --unroll=4 | FileCheck %s --check-prefix=SAT
 RUN: sea-vc mem.mlir --lower --seam | FileCheck %s --check-prefix=UNSAT
 RUN: sea-vc sat.mlir --lower --reach | FileCheck %s --check-prefix=REACH
+RUN: env -u SEA_MLIR_PROFILE_PATH sea-vc sat.mlir --config=seam-wide --config=nla | FileCheck %s --check-prefix=SAT
 SAT: {{^}}result: sat
 UNSAT: {{^}}result: unsat
 REACH: {{^}}reach: {{.*}} reachable op=sea.assert

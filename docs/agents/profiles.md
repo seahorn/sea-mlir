@@ -53,8 +53,11 @@ result: sat
 - Each run prints `vc.config: <path>` for every profile it loaded, in
   order.
 
-sea-mlir ships two example profiles, `seam` (`--lower --seam`) and
-`seam-wide` (`seam` plus `--seam-wide`). They show the format; they are
+sea-mlir ships four example profiles: `seam` (`--lower --seam`),
+`seam-wide` (`seam` plus `--seam-wide`), `canonical` (canonical linear
+forms and a z3 tactic; with `--config=seam`) and `nla` (z3's
+int-blasting bit-vector solver for nonlinear mul / div / rem; with
+`--config=seam` or `--config=seam-wide`). They show the format; they are
 not recommended defaults. Syntax, lookup and errors are on the
 [Profiles reference](../reference/profiles.md).
 

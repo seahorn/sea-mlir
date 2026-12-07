@@ -36,6 +36,7 @@ DECIDE (goal -> start with):
   check a program             sea-vc p.mlir --lower            (--agent=verify)
   program has loops           sea-vc p.mlir --lower --unroll=4 (--agent=unroll)
   slow, timeout, memory blowup  --agent=slow
+  nonlinear mul / div / rem   sea-vc p.mlir --config=seam-wide --config=nla
   hard query, try cases       --agent=split
   pointers, objects (SeaM)    sea-vc p.mlir --lower --seam     (--agent=seam)
   is the assertion reachable  sea-vc p.mlir --lower --reach    (--agent=reach)
@@ -223,6 +224,8 @@ COMBINATIONS (goal -> flags; each one changes the query):
   another solver on the same query --solver=yices | --solver=bitwuzla
   rewrite the BV query, then z3    --solver=arena (an experiment)
   z3's QF_BV path                  --z3-logic=QF_BV
+  nonlinear mul / div / rem        --config=nla (an example profile; read
+                                   arith.total of --arith-stats first)
   a hard case split                --agent=split
   big terms by value               --ack-dump-pairs=f --eq-audit (with --seam)
   every phase's time               --mlir-timing (stderr, at exit)

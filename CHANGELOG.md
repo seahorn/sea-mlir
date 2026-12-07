@@ -2,24 +2,6 @@
 
 ## Unreleased
 
-### Changes
-- `sea-vc --agent` is a short map (under 3 KB): what the tool is for, a
-  table of goals to workflows, the exit codes and the topic list.
-  `sea-vc --agent=<topic>` prints one workflow (verify, replay, slow,
-  split, seam, checks, unroll, reach, smt2, output, status; each under
-  6 KB), `--agent=all` everything, an unknown topic is an error that
-  lists them (status 1). The former guide (208 KB, cut in the middle by
-  agent harnesses) is in the new pages docs/agents/sea-vc/, one per
-  `--help` category, with every option's full description; its jq
-  one-liner that summed stats now parenthesizes `(.brunch|not)`.
-- `sea-vc --help` groups the options in categories named after those
-  pages, one line each with its default; rarely used options moved to
-  `--help-hidden`, as did MLIR's options. The first and last lines of
-  `--help`, and a usage error, point to `sea-vc --agent`. No option
-  changed its name, value or default.
-- `include/sea/Support/AgentGuide.h`: `runAgentGuide` prints a guide of a
-  router and topics, for other tools to adopt.
-
 ### Pins
 - The bundle's SeaHorn moves to dev18 `4c54ad2`, from `84714fb`: it no
   longer derives from `std::unary_function` and `std::binary_function`,
@@ -29,6 +11,11 @@
 - Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
 
 ### New
+- `profiles/nla.cfg`, an example profile (`sea-vc --config=nla`) for
+  nonlinear bit-vector mul / div / rem: z3's int-blasting bit-vector
+  solver under the SAT core's SMT mode (`--z3-param=sat.smt=true`,
+  `--z3-param=smt.bv.solver=2`, `--z3-tactic=sat`). It does not lower:
+  `--config=seam-wide --config=nla`. Not a recommended default.
 - `sea-vc --solver=arena` (also `sea-expr-eval --solver=arena`): an
   experiment backend that rewrites each check's assertions with the arena
   (the pipeline of `sea-terms --rewrite=dag`) and solves the output with
@@ -47,6 +34,30 @@
   `check-semantics.py --arena` checks it against z3.
 
 ### Changes
+- `sea-vc --agent` is a short map (under 3 KB): what the tool is for, a
+  table of goals to workflows, the exit codes and the topic list.
+  `sea-vc --agent=<topic>` prints one workflow (verify, replay, slow,
+  split, seam, checks, unroll, reach, smt2, output, status; each under
+  6 KB), `--agent=all` everything, an unknown topic is an error that
+  lists them (status 1). The former guide (208 KB, cut in the middle by
+  agent harnesses) is in the new pages docs/agents/sea-vc/, one per
+  `--help` category, with every option's full description; its jq
+  one-liner that summed stats now parenthesizes `(.brunch|not)`.
+- `sea-vc --help` groups the options in categories named after those
+  pages, one line each with its default; rarely used options moved to
+  `--help-hidden`, as did MLIR's options (`--mlir-timing` stays, under
+  `slow`). Every option a workflow topic recommends is in `--help`. The
+  first and last lines of `--help`, and a usage error, point to
+  `sea-vc --agent`. No option changed its name, value or default.
+- `sea-vc --agent=status` is a table: code, condition, meaning, next step.
+- The option reference of sea-vc is docs/agents/sea-vc/; the sea-vc
+  section of docs/reference/cli.md is an overview that links it. The
+  jsonl record kinds and fields are in one table,
+  docs/reference/output-formats.md ("JSONL").
+- sea-vc prints `solver.z3-param: <key=value>` for each `--z3-param`
+  (with `--solver=z3`), as it does `solver.yices-param`.
+- `include/sea/Support/AgentGuide.h`: `runAgentGuide` prints a guide of a
+  router and topics, for other tools to adopt.
 - sea-vc stops with exit status 1 when the solver answers ERROR (verdict,
   `--ack-relax` rounds, `--reach`), for every backend; it was `unknown`
   before.
