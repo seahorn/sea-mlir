@@ -189,7 +189,13 @@ rules in docs/agents/rules.md, "IR handles").
   check, `sea.ptr.dereferenceable`, before every access of an abstract
   program, the program's asserts dropped, tier (a) static discharge) and
   `sea-split-asserts` (the counterpart of sea-merge-asserts: one program
-  per assert, the other asserts assumed, pruned to its cone); `sea-vc
+  per assert, the other asserts assumed, pruned to its cone),
+  `sea-recover-asserts` (the inverse of sea-merge-asserts on SeaHorn's
+  export: each edge into the one error block `assert 0; halt` -> an assert
+  of the edge's condition, `assume !X; br` -> `assert X`, conjunctions of
+  -O3 `or.cond` split, `split-conjuncts=false` off; vacuity-mode marker
+  asserts cross-checked; exact; sea-opt only, no sea-vc flag yet;
+  docs/design/RecoverAsserts.md); `sea-vc
   --check-inb` runs each part as a sea-vc process of its own
   (`tools/sea-vc/CheckInbJob.h`, docs/design/CheckInb.md),
   `sea-lower-box-all` (`sea.box.all`, a conjunction over a box of 1-2

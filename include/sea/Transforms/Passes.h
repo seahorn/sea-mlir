@@ -74,6 +74,10 @@ createSplitWideAccessPass(bool keepByteWide = false);
 /// reportConstFalse: warn fold.assert-false for each assert of constant 0.
 std::unique_ptr<mlir::Pass>
 createMergeAssertsPass(bool reportConstFalse = true);
+/// sea-recover-asserts: SeaHorn's one error block -> one sea.assert per
+/// edge into it (the inverse of sea-merge-asserts on SeaHorn's export;
+/// docs/design/RecoverAsserts.md).
+std::unique_ptr<mlir::Pass> createRecoverAssertsPass();
 /// sea-split-asserts (a module pass): each program with k > 0 asserts ->
 /// k programs `<name>.assert<i>`, part i keeping assert i, the other
 /// asserts assumed, pruned to assert i's block and its CFG ancestors (the

@@ -448,6 +448,7 @@ void registerPasses() {
   registerPass([] { return createSplitWideAccessPass(); });
   registerPass([] { return createMergeAssertsPass(); });
   registerPass([] { return createSplitAssertsPass(); });
+  registerPass([] { return createRecoverAssertsPass(); });
   registerPass([] { return createSinkAssumesPass(); });
   registerPass([] { return createRangeFoldPass(); });
   registerPass([] { return createAssumeFoldPass(); });

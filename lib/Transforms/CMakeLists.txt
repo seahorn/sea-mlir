@@ -17,6 +17,7 @@ add_mlir_library(SeaTransforms
   SplitAtChecks.cpp
   ReachTarget.cpp
   MergeAsserts.cpp
+  RecoverAsserts.cpp
   SinkAssumes.cpp
   LowerPtrIndex.cpp
   CheckAlign.cpp
