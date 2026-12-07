@@ -9,7 +9,8 @@ REQUIRES: z3
 RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/agent-examples/*.mlir %t/
 RUN: cd %t
 
-# router (DECIDE)
+# router (DECIDE); its "program in C" row is SeaHorn's command, not run
+# here (SeaHorn is not a dependency of sea-mlir)
 RUN: sea-vc sat.mlir --lower | FileCheck %s --check-prefix=SAT
 RUN: sea-vc loop.mlir --lower --unroll=4 | FileCheck %s --check-prefix=SAT
 RUN: sea-vc mem.mlir --lower --seam | FileCheck %s --check-prefix=UNSAT

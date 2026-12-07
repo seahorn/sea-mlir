@@ -33,6 +33,8 @@ every value checked, so a counterexample is a concrete run, not a solver claim.
 unsat holds for every nondet value, under the assume.* lines it prints.
 
 DECIDE (goal -> start with):
+  program in C                SeaHorn: sea yama -y sea-mlir-export
+                              (docs/tutorials/index.md, "How a job is made")
   check a program             sea-vc p.mlir --lower            (--agent=verify)
   program has loops           sea-vc p.mlir --lower --unroll=4 (--agent=unroll)
   slow, timeout, memory blowup  --agent=slow
