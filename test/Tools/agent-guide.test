@@ -96,7 +96,7 @@ RUN: sea-vc --agent=all > %t/all.txt
 RUN: %python %S/Inputs/agent-recommended.py %t/all.txt %t/help.txt | FileCheck %s --check-prefix=REC
 REC-NOT: agent-recommended.missing
 REC: agent-recommended.checked: {{[1-9][0-9]+}} flags
-RUN: printf 'sea-vc --agent=x: X\nCOMBINATIONS:\n  a  --shown --gone; utils/reduce-test.py --input-file=f\nFOOT-GUNS:\n  --other\n' > %t/rec-guide.txt
+RUN: printf 'sea\055vc --agent=x: X\nCOMBINATIONS:\n  a  --shown --gone; utils/reduce-test.py --input-file=f\nFOOT-GUNS:\n  --other\n' > %t/rec-guide.txt
 RUN: printf '  --shown - x\n' > %t/rec-help.txt
 RUN: not %python %S/Inputs/agent-recommended.py %t/rec-guide.txt %t/rec-help.txt | FileCheck %s --check-prefix=REC-MISS
 REC-MISS-NOT: --input-file
@@ -106,7 +106,7 @@ REC-MISS-NOT: --input-file
 REC-MISS: agent-recommended.checked: 2 flags
 # In the status topic the advice (`->` lines and their continuations) is
 # checked, the condition is not.
-RUN: printf 'sea-vc --agent=status: X\nSTATUS (code):\n  6  (--cond-only) a condition\n     -> a meaning\n     -> a step (--adv)\n        more (--cont)\n  7  (--cond-two) next\nFOOT-GUNS:\n  --foot\n' > %t/rec-status.txt
+RUN: printf 'sea\055vc --agent=status: X\nSTATUS (code):\n  6  (--cond-only) a condition\n     -> a meaning\n     -> a step (--adv)\n        more (--cont)\n  7  (--cond-two) next\nFOOT-GUNS:\n  --foot\n' > %t/rec-status.txt
 RUN: not %python %S/Inputs/agent-recommended.py %t/rec-status.txt %t/rec-help.txt | FileCheck %s --check-prefix=REC-STATUS
 REC-STATUS-NOT: --cond-
 REC-STATUS: agent-recommended.missing: --adv (status STATUS)
