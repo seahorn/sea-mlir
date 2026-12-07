@@ -141,7 +141,7 @@ rules in docs/agents/rules.md, "IR handles").
   replaces x's uses by K, never on addresses / pointers;
   docs/design/AssumeFold.md),
   `sea-normalize-bool` (the i1 normal forms of the sea folders and
-  canonicalization patterns, on the i1 ops only: `select x, true, false`
+  canonicalization patterns, on the i1-result ops only: `select x, true, false`
   -> x; icmp of an i1 or its zext / sext with a constant -> 0, 1, x or
   `icmp ne x, true`; `xor c, true` of a comparison with no other use ->
   the inverse comparison; in the lowering after the first sccp, before its

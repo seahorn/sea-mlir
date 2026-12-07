@@ -606,8 +606,9 @@ void addVCLowerPrefix(mlir::OpPassManager &prog, const VCLowerConfig &c);
 void addVCLowerMemory(mlir::OpPassManager &prog, const VCLowerConfig &c);
 void addVCAssumeFold(mlir::OpPassManager &prog, const VCLowerConfig &c);
 void addVCLowerTail(mlir::OpPassManager &prog, const VCLowerConfig &c);
-/// The optimize stage of a program with many asserts: sccp, cse,
-/// sea-assume-fold, canonicalize, cse (as the options enable them). Exact:
+/// The optimize stage of a program with many asserts: sccp,
+/// sea-normalize-bool, cse, sea-assume-fold, canonicalize, cse (as the
+/// options enable them). Exact:
 /// a check that dominating checks or assumes imply folds to true (the
 /// first failing assert of a path is the one that counts).
 void addVCOptimizeChecks(mlir::OpPassManager &prog, const VCLowerConfig &c);

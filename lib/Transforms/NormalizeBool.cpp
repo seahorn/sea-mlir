@@ -5,11 +5,10 @@
 //
 // sea-normalize-bool: the i1 normal forms of the sea ops' folders and
 // canonicalization patterns (row K8 of docs/design/FactFolds.md, SeaOps.cpp),
-// applied to the i1 ops of a program only:
+// applied to the i1-result ops of a program only:
 //   - `select x, true, false` (i1) -> x;
 //   - `icmp P v, K`, v an i1 or its zext / sext, K a constant -> 0, 1, x,
-//     or the one negation form `icmp ne x, true` (by evalPureOp at x = 0
-//     and x = 1);
+//     or `icmp ne x, true` (by evalPureOp at x = 0 and x = 1);
 //   - `xor c, true` with c an icmp / addr.cmp of no other use -> the
 //     inverse comparison.
 // Canonicalize applies the same rewrites; this pass runs them early in the
@@ -25,7 +24,7 @@
 //     single-use comparison (checked: sea-normalize-bool.postcondition;
 //     the negation form of an icmp is not rechecked).
 //   Never adds an op but the replacement of the one it rewrites, and the
-//     `false` constant of a negation form; never changes a block or a
+//     `true` constant of a negation form; never changes a block or a
 //     check.
 //
 //===----------------------------------------------------------------------===//
@@ -59,7 +58,8 @@ public:
   StringRef getDescription() const final {
     return "The i1 normal forms (select x, true, false; icmp of an i1 or its "
            "extension with a constant; the negation of a single-use "
-           "comparison), on the i1 ops only (docs/design/FactFolds.md K8)";
+           "comparison), on the i1-result ops only (docs/design/FactFolds.md "
+           "K8)";
   }
 
   LogicalResult initialize(MLIRContext *context) override {

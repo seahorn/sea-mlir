@@ -186,5 +186,45 @@ sea.program @pruned_assert {
   sea.halt
 }
 
+// -----
+
+// The same with a second use of the xor (cse merged J1's xor with an
+// identical one before it): any J1 use keeps the xor.
+// CHECK-LABEL: sea.program @pruned_assert_shared
+// CHECK: %[[P:.*]] = sea.icmp ult
+// CHECK-NEXT: %[[N:.*]] = sea.xor %[[P]], %{{.*}} : i1
+// CHECK-NEXT: sea.assume %[[N]]
+// CHECK-NEXT: sea.assume %[[N]]
+// CHECK-NEXT: sea.br ^bb1
+sea.program @pruned_assert_shared {
+  %t = sea.const true
+  %f = sea.const false
+  %c10 = sea.const 10 : i8
+  %x = sea.nondet "x" [0] : i8
+  %p = sea.icmp ult, %x, %c10 : i8
+  %n = sea.xor %p, %t : i1
+  sea.assume %n
+  sea.assume %n
+  sea.br ^land loc("sea.assert"("x.c":3:3))
+^land:
+  sea.assert %f
+  sea.halt
+}
+
+// -----
+
+// Not an i1 result: a select of i8 constants 1 / 0 stays a select.
+// CHECK-LABEL: sea.program @select_i8
+// CHECK: %[[S:.*]] = sea.select %{{.*}}, %{{.*}}, %{{.*}} : i8
+// CHECK-NEXT: sea.print "s" %[[S]] : i8
+sea.program @select_i8 {
+  %c1_i8 = sea.const 1 : i8
+  %c0_i8 = sea.const 0 : i8
+  %x = sea.nondet "x" [0] : i1
+  %s = sea.select %x, %c1_i8, %c0_i8 : i8
+  sea.print "s" %s : i8
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

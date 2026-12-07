@@ -1374,9 +1374,11 @@ static bool isUnsignedBound(ICmpPredicate p, bool zeroOnRight) {
 // i1 normal forms (docs/design/FactFolds.md, K8). An i1 op whose value is a
 // function of one i1 value x is one of 0, 1, x, !x; which one is read off
 // evalPureOp at x = 0 and x = 1 (exact: x has no other value). 0, 1 and x
-// are folds; !x is a pattern, to the one negation form `icmp ne x, true`.
-// The negation of a comparison that has no other use is the inverse
-// comparison.
+// are folds; !x is a pattern, to `icmp ne x, true`. `xor c, true` of a
+// comparison c that has no other use is the inverse comparison. Two
+// negation forms of one comparison can remain, by the form it was written
+// in (`icmp ne c, true` from a compare of c, the inverse from the xor);
+// `xor x, true` of any other x stays (FactFolds.md, "Open choice").
 //===----------------------------------------------------------------------===//
 
 namespace {
@@ -1450,11 +1452,12 @@ OpFoldResult ICmpOp::fold(FoldAdaptor a) {
 namespace {
 /// `icmp P v, K` that is the negation of an i1 x (icmpOfBool: 1 at x = 0,
 /// 0 at x = 1) -> `icmp ne x, true`, unless it is that already: one form
-/// for every negation of x, so cse merges them and a fact on one is a fact
-/// on all. `ne x, true` and not `eq x, false`: the VC's term of it is
-/// `(not (= x #b1))`, over the atom `(= x #b1)` that every use of x as a
-/// condition already has (SeaOpSem::toBool); `(= x #b0)` would be a second
-/// atom of x.
+/// for every compare of x that negates it, so cse merges them. Not every
+/// negation of x: `xor x, true` stays, or becomes the inverse comparison
+/// when x is a single-use comparison (NegateCompare). `ne x, true` and not
+/// `eq x, false`: the VC's term of it is `(not (= x #b1))`, over the atom
+/// `(= x #b1)` that every use of x as a condition already has
+/// (SeaOpSem::toBool); `(= x #b0)` would be a second atom of x.
 struct BoolNegationForm : OpRewritePattern<ICmpOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -1509,12 +1512,39 @@ ICmpPredicate inversePredicate(ICmpPredicate p) {
   llvm_unreachable("unknown icmp predicate");
 }
 
+/// A location without its NameLoc names (the source positions stay): a
+/// name is the name of one value, and the op that gets the location
+/// computes another.
+Location withoutNames(Location loc) {
+  if (auto n = dyn_cast<NameLoc>(loc))
+    return withoutNames(n.getChildLoc());
+  if (auto c = dyn_cast<CallSiteLoc>(loc))
+    return CallSiteLoc::get(withoutNames(c.getCallee()),
+                            withoutNames(c.getCaller()));
+  if (auto f = dyn_cast<FusedLoc>(loc)) {
+    SmallVector<Location> parts;
+    for (Location l : f.getLocations())
+      parts.push_back(withoutNames(l));
+    return FusedLoc::get(loc.getContext(), parts, f.getMetadata());
+  }
+  return loc;
+}
+
+/// The location of the inverse comparison that replaces `xor c, true`:
+/// the xor's when it has a source position (the exporter gives the negation
+/// the position of the check it guards), else the comparison's source
+/// position without its name. Never the comparison's name: that names c,
+/// and a weak print or replay line naming c must not show the negation.
+Location inverseCompareLoc(XorOp op, Operation *cmp) {
+  if (op.getLoc()->findInstanceOf<FileLineColLoc>())
+    return op.getLoc();
+  return withoutNames(cmp->getLoc());
+}
+
 /// `xor c, true` with c an icmp / addr.cmp that has no other use -> the
-/// inverse comparison, at the xor, with the comparison's location (its
-/// source position and name: a replay names the compare that decides a
-/// failing check, test/VC/prune-edges.mlir @cont_dead). One op instead of
-/// two; a comparison with other uses stays (the inverse would be a second
-/// comparison of the same operands).
+/// inverse comparison, at the xor (location: inverseCompareLoc). One op
+/// instead of two; a comparison with other uses stays (the inverse would
+/// be a second comparison of the same operands).
 struct NegateCompare : OpRewritePattern<XorOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -1524,14 +1554,14 @@ struct NegateCompare : OpRewritePattern<XorOp> {
     if (!c)
       return failure();
     if (auto cmp = dyn_cast<ICmpOp>(c)) {
-      Value inv = ICmpOp::create(rewriter, cmp.getLoc(),
+      Value inv = ICmpOp::create(rewriter, inverseCompareLoc(op, cmp),
                                  inversePredicate(cmp.getPredicate()),
                                  cmp.getLhs(), cmp.getRhs());
       rewriter.replaceOp(op, inv);
       return success();
     }
     if (auto cmp = dyn_cast<AddrCmpOp>(c)) {
-      Value inv = AddrCmpOp::create(rewriter, cmp.getLoc(),
+      Value inv = AddrCmpOp::create(rewriter, inverseCompareLoc(op, cmp),
                                     inversePredicate(cmp.getPredicate()),
                                     cmp.getLhs(), cmp.getRhs());
       rewriter.replaceOp(op, inv);
@@ -2375,18 +2405,21 @@ void BlockIdNamer::set(Operation *term, StringAttr id) {
 
 /// The negation sea-prune-edges makes of a merged assert whose continuation
 /// is dead (J1): `sea.assume (xor P, true)` right before the marked
-/// `sea.br` into the landing block (prints aside).
+/// `sea.br` into the landing block (prints aside). Any use of that shape
+/// counts: cse may merge J1's xor with an identical one before it, and
+/// prunedAssertCond (Interpreter.cpp) still reads P through it.
 static bool isPrunedAssertNegation(XorOp op) {
-  if (!op->hasOneUse())
-    return false;
-  auto assume = dyn_cast<AssumeOp>(*op->getUsers().begin());
-  if (!assume)
-    return false;
-  Operation *next = nextNonPrintOp(assume);
-  auto n = next ? dyn_cast<NameLoc>(next->getLoc()) : NameLoc();
-  // kMergedAssertLocName (Passes.h; the dialect does not depend on it)
-  return isa_and_present<BrOp>(next) && n &&
-         n.getName().getValue() == "sea.assert";
+  for (Operation *u : op->getUsers()) {
+    if (!isa<AssumeOp>(u))
+      continue;
+    Operation *next = nextNonPrintOp(u);
+    auto n = next ? dyn_cast<NameLoc>(next->getLoc()) : NameLoc();
+    // kMergedAssertLocName (Passes.h; the dialect does not depend on it)
+    if (isa_and_present<BrOp>(next) && n &&
+        n.getName().getValue() == "sea.assert")
+      return true;
+  }
+  return false;
 }
 
 Operation *negatedSingleUseCompare(XorOp op) {
