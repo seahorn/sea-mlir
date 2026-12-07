@@ -7,6 +7,9 @@
   longer derives from `std::unary_function` and `std::binary_function`,
   which libc++ no longer has in C++17.
 
+### Packaging
+- Homebrew, macOS: the `seahorn` formula has an `arm64_tahoe` bottle.
+
 ## 0.9.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")
