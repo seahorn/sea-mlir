@@ -4,13 +4,13 @@ The details behind the `sea-vc --help` category `output` and the workflow topics
 
 ## Reference
 
-DIAGNOSTICS (stderr): "Warning: ... \[kind\]" (yellow) for incomplete or approximate handling, once per kind; repeats are counted and summarized at exit (--log=warn.\<kind\>:2 prints each). "Error: ... \[kind\]" (red) when the tool cannot continue.
+<a id="diagnostics"></a>DIAGNOSTICS (stderr): "Warning: ... \[kind\]" (yellow) for incomplete or approximate handling, once per kind; repeats are counted and summarized at exit (--log=warn.\<kind\>:2 prints each). "Error: ... \[kind\]" (red) when the tool cannot continue.
 
-LOGS (stderr, or --log-file / SEA\_LOG\_FILE; off by default): SEA\_LOG, then --log=\<pattern\>\[:\<level\>\],... (pattern: a tag, \<prefix\>.\* or \*; level 1 flow, 2 object, 3 detail; 0 off); --log=help lists the tags. One line per event: `log: <tag> [<msg>] k=v ... [at <loc>]`; under --format=jsonl {"log":"\<tag\>","level":L,...,"text":"\<the text line\>"}. Level-1 (flow) tags, `--log=*:1` for all:
+<a id="logs"></a>LOGS (stderr, or --log-file / SEA\_LOG\_FILE; off by default): SEA\_LOG, then --log=\<pattern\>\[:\<level\>\],... (pattern: a tag, \<prefix\>.\* or \*; level 1 flow, 2 object, 3 detail; 0 off); --log=help lists the tags. One line per event: `log: <tag> [<msg>] k=v ... [at <loc>]`; under --format=jsonl {"log":"\<tag\>","level":L,...,"text":"\<the text line\>"}. Level-1 (flow) tags, `--log=*:1` for all:
 
 ```text
   vc.phase    start phase=<p> / end phase=<p> time=<s> rss-mb vm-mb
-              peak-rss-mb + sizes (progress: PROGRESS): lower
+              peak-rss-mb + sizes (progress: slow.md, PROGRESS): lower
               ops-before ops-after; encode nodes-made sides guarantees
               (its start: run=<n>, 2+ after a fallback or retry);
               simplify, solver-term nodes-made; ackermann on arrays pairs
@@ -26,7 +26,7 @@ LOGS (stderr, or --log-file / SEA\_LOG\_FILE; off by default): SEA\_LOG, then --
 
 MLIR's pass-manager options apply to the lowering: --mlir-print-ir-after-all, --mlir-print-ir-after-change, --mlir-timing, --mlir-pass-statistics; --mlir-print-ir-module-scope needs --mlir-disable-threading. --mlir-timing (stderr, at exit) also times sea-vc's phases (those of vc.phase), the lowering's passes nested under `lower`.
 
-OUTPUT FORMATS (--format=text\|jsonl; default text, the lines above): jsonl: every stdout line is one JSON object
+<a id="output-formats"></a>OUTPUT FORMATS (--format=text\|jsonl; default text, the `key: value` lines of the pages' Output lines sections): jsonl: every stdout line is one JSON object
 
 ```text
   {"kind":"<kind>", <fields>..., "text":"<the text line(s)>"}
@@ -44,7 +44,7 @@ jq one-liners:
   ... | jq -s 'map(select(.kind=="stat" and (.brunch|not))) | map({(.key): .value}) | add'
 ```
 
-BRUNCH STATS (--brunch-stats): also prints `BRUNCH_STAT <key> <value>` lines (one token values; brunch collects them into a CSV, utils/bench.py too): result, vc-time, solve-time, status (the exit status; not for status 1 before the verdict), seam.premises (assumed\|off) with seam.premises-accesses / seam.premises-conditions, the assume.\* lines split the same way (assume.a-sep-seam, assume.a-sep-drop-fresh-memhavoc, assume.memset-bound-count / -bound, assume.symbolic-size-bound-allocs / -room, assume.unroll-bound-cuts / -bound, assume.addr0-is-null vc with assume.addr0-is-null-null-uses), vc.goal-constant true with vc.goal-constant-cause folded\|no-assert (decided before the solver), with --ack-relax vc.ack-relax-stop / -rounds / -kept / -conflicts, and with --seam-stats every seam.\* counter and time (also vc.\*-time). With --smt2 they go to stderr with the other statistics. Existing output unchanged.
+<a id="brunch-stats"></a>BRUNCH STATS (--brunch-stats): also prints `BRUNCH_STAT <key> <value>` lines (one token values; brunch collects them into a CSV, utils/bench.py too): result, vc-time, solve-time, status (the exit status; not for status 1 before the verdict), seam.premises (assumed\|off) with seam.premises-accesses / seam.premises-conditions, the assume.\* lines split the same way (assume.a-sep-seam, assume.a-sep-drop-fresh-memhavoc, assume.memset-bound-count / -bound, assume.symbolic-size-bound-allocs / -room, assume.unroll-bound-cuts / -bound, assume.addr0-is-null vc with assume.addr0-is-null-null-uses), vc.goal-constant true with vc.goal-constant-cause folded\|no-assert (decided before the solver), with --ack-relax vc.ack-relax-stop / -rounds / -kept / -conflicts, and with --seam-stats every seam.\* counter and time (also vc.\*-time). With --smt2 they go to stderr with the other statistics. Existing output unchanged.
 
 ### Output files
 
@@ -61,9 +61,9 @@ disk) is an error of the flag's kind, and the run stops: `vc.print-lowered`,
 
 ```text
   sea-vc p.mlir --format=jsonl   # every stdout line one JSON object (jq;
-                                 #   OUTPUT FORMATS)
+                                 #   OUTPUT FORMATS, this page)
   sea-vc p.mlir '--log=*:1'      # the whole flow: phases, passes, solver
-                                 #   calls (LOGS)
+                                 #   calls (LOGS, this page)
 ```
 
 ## Output lines

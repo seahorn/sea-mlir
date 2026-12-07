@@ -4,7 +4,7 @@ The details behind the `sea-vc --help` category `replay` and the workflow topics
 
 ## Reference
 
-PRINTS (docs/design/Print.md): sea.print / sea.print.mem / sea.print.scope / sea.print.end show values in the counterexample; the VC ignores them (the query is byte-identical without them). Weak prints name what they show (`"x"`: the value with loc("x"), or `nd.<site>`): they keep nothing alive, and a value the lowering removed prints `<dangling: x>` (never a guess). Strong prints have SSA operands: kept alive through the lowering. --print-refs=weak\|strong converts the program's prints first (sea-print-weaken / sea-print-strengthen; default asis). Op syntax (weak: names in strings; strong: SSA operands):
+<a id="prints"></a>PRINTS (docs/design/Print.md): sea.print / sea.print.mem / sea.print.scope / sea.print.end show values in the counterexample; the VC ignores them (the query is byte-identical without them). Weak prints name what they show (`"x"`: the value with loc("x"), or `nd.<site>`): they keep nothing alive, and a value the lowering removed prints `<dangling: x>` (never a guess). Strong prints have SSA operands: kept alive through the lowering. --print-refs=weak\|strong converts the program's prints first (sea-print-weaken / sea-print-strengthen; default asis). Op syntax (weak: names in strings; strong: SSA operands):
 
 ```text
   sea.print "t"                             a tag line
@@ -44,7 +44,7 @@ print.mem attributes: count (elements, default 1; count\_ref = "\<name\>": the v
 
 --print-limit=N (default 1000, 0 none) then print.truncated: \<dropped\>; --print-locs appends at=\<file:line:col\> \[inlined-at=..\] \[at\_name=\<name\>\] of each print op. Names live in locations: keep them (sea-opt --mlir-print-debuginfo) between tools.
 
-LOCATIONS (assert-at, assert-op, assert-path entries; print at=): \<where\> is
+<a id="locations"></a>LOCATIONS (assert-at, assert-op, assert-path entries; print at=): \<where\> is
 
 ```text
   <file>:<line>:<col> [inlined-at=<file:line:col>[,<file:line:col>...]]
@@ -57,7 +57,7 @@ The position comes first: a source location if the op has one, else its position
 
 ```text
   sea-vc p.mlir --print-refs=strong  # keep every printed value alive
-                                 #   through the lowering (PRINTS)
+                                 #   through the lowering (PRINTS, this page)
 ```
 
 ## Output lines
@@ -71,7 +71,7 @@ The position comes first: a source location if the op has one, else its position
                                   placed object the cell lies in)
   replay: <interpreter status, expected assert-failed>   (with
                                   --ptr-companion=check any status: the
-                                  property is A-PTRINT, below)
+                                  property is A-PTRINT: memory.md)
   replay: assert-at: <where>   (after `replay: assert-failed`; see
                                   LOCATIONS: where the failing condition
                                   is computed. A computed condition: its

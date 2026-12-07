@@ -4,12 +4,12 @@ The details behind the `sea-vc --help` category `config` and the workflow topics
 
 ## Reference
 
-CONFIG (--config=\<file\|name\>, repeatable; docs/Profiles.md): LLVM config files (as clang --config): options separated by whitespace / newlines, `#` comments, `@file` includes (nested; relative paths against the including file's directory; \<CFGDIR\> is that directory). The options of the configs are inserted, in order, before the command line's: later configs, then the command line, win (the last value of an option counts; lists accumulate). A bare name (no '/', no extension) is \<name\>.cfg, looked up in order in: the directories of $SEA\_MLIR\_PROFILE\_PATH (colon-separated), then \<prefix\>/share/sea-mlir/profiles (../share/sea-mlir/profiles from the binary's real path), then, for a build directory, the source tree's profiles/ (the tree \<build\>/CMakeCache.txt names). Anything else is a path. Not found: error vc.config-not-found (the searched directories); unreadable / a bad include: error vc.config-read; status 1. Inside a config, include another with @file (a --config there is LLVM's own: a path or a file name in the same directories, not printed). Shipped examples (not recommended defaults): seam (--lower --seam), seam-wide (@seam.cfg --seam-wide), canonical (canonical sums + a z3 tactic for pure bit-vector queries; no --lower: --config=seam --config=canonical).
+<a id="config"></a>CONFIG (--config=\<file\|name\>, repeatable; docs/Profiles.md): LLVM config files (as clang --config): options separated by whitespace / newlines, `#` comments, `@file` includes (nested; relative paths against the including file's directory; \<CFGDIR\> is that directory). The options of the configs are inserted, in order, before the command line's: later configs, then the command line, win (the last value of an option counts; lists accumulate). A bare name (no '/', no extension) is \<name\>.cfg, looked up in order in: the directories of $SEA\_MLIR\_PROFILE\_PATH (colon-separated), then \<prefix\>/share/sea-mlir/profiles (../share/sea-mlir/profiles from the binary's real path), then, for a build directory, the source tree's profiles/ (the tree \<build\>/CMakeCache.txt names). Anything else is a path. Not found: error vc.config-not-found (the searched directories); unreadable / a bad include: error vc.config-read; status 1. Inside a config, include another with @file (a --config there is LLVM's own: a path or a file name in the same directories, not printed). Shipped examples (not recommended defaults): seam (--lower --seam), seam-wide (@seam.cfg --seam-wide), canonical (canonical sums + a z3 tactic for pure bit-vector queries; no --lower: --config=seam --config=canonical).
 
 ## Commands
 
 ```text
-  sea-vc p.mlir --config=seam    # options from a profile (CONFIG below);
+  sea-vc p.mlir --config=seam    # options from a profile (CONFIG, this page);
                                  #   the command line still overrides them
 ```
 

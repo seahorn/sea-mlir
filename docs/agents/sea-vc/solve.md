@@ -164,7 +164,7 @@ The details behind the `sea-vc --help` category `solve` and the workflow topics 
       slowest-op-time= slowest-op-at=] [biggest-op= biggest-op-nodes=
       biggest-op-at=]             (a hit in encode, after a progress tick:
                                   the counters of the last tick, see
-                                  PROGRESS; up to --progress-interval old)
+                                  slow.md, PROGRESS; up to --progress-interval old)
   mem-limit-op: <op> ops=<n> at=<where>   (a hit in encode: the op being
                                   encoded, n-th in encoding order; where:
                                   file:line:col, else the location name,

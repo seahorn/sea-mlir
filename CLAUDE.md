@@ -401,6 +401,9 @@ rules in docs/agents/rules.md, "IR handles").
 - Every tool has `--agent` (as in ctac): a terse plain-text guide (what,
   why use it, typical commands, output format, status codes); keep it in
   sync when flags or output change. Run `<tool> --agent` before using one.
+  sea-vc's is a router with workflow topics (`tools/sea-vc/AgentGuideText.h`,
+  budgets in `test/Tools/agent-guide.test`); its details live in
+  `docs/agents/sea-vc/<category>.md`.
 - Every new code or test file gets the two-line SPDX header (copyright `2026 The sea-mlir Authors`, license
   `Apache-2.0 WITH LLVM-exception`; code: top, tests: end); `just spdx-fix` adds it, `just spdx` checks it
   (lit runs the check). Files that cannot carry a comment are listed in `REUSE.toml`.

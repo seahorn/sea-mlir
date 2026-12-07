@@ -4,7 +4,7 @@ The details behind the `sea-vc --help` category `lower` and the workflow topics 
 
 ## Reference
 
-INPUT FORM (checked; anything else is an error, never approximated):
+<a id="input-form"></a>INPUT FORM (checked; anything else is an error, never approximated):
 
 ```text
   loop-free; one sea.halt; exactly one sea.assert immediately before it;
