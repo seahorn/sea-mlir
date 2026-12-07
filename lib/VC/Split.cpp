@@ -368,10 +368,10 @@ resolveSplitTargets(ProgramOp program, ArrayRef<std::string> selectors,
           }
       error = "split selector '" + sel + "' is ambiguous (" +
               std::to_string(found.size()) + " matches; pick one by name" +
-              (colsDiffer           ? ", or by @<file>:<line>:<col>"
-               : s.starts_with("@") ? (col ? "; they share the column"
-                                           : "; some share a column")
-                                    : "") +
+              (colsDiffer ? ", or by @<file>:<line>:<col>"
+               : s.starts_with("@")
+                   ? (col ? "; they share the column" : "; some share a column")
+                   : "") +
               ")" + kNamesHint + ":";
       for (size_t i = 0; i < found.size() && i < kMaxListed; ++i)
         error += "\n  " +
