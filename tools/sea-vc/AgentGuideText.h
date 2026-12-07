@@ -39,6 +39,7 @@ DECIDE (goal -> start with):
   program has loops           sea-vc p.mlir --lower --unroll=4 (--agent=unroll)
   slow, timeout, memory blowup  --agent=slow
   nonlinear mul / div / rem   sea-vc p.mlir --config=seam-wide --config=nla
+                              (an example profile)
   hard query, try cases       --agent=split
   pointers, objects (SeaM)    sea-vc p.mlir --lower --seam     (--agent=seam)
   is the assertion reachable  sea-vc p.mlir --lower --reach    (--agent=reach)
@@ -718,15 +719,19 @@ STATUS (code: condition -> meaning -> next step):
      error (--replay-original)
      -> inconclusive for the property; the run is a memory-safety error
         of the program (or a premise the job assumed)
-     -> the answer is that run: report it; do not rerun past it
-  5  (--seam-check, --split-check) a rewrite firing is invalid or
-     premise-false
+     -> the answer is that run: report it; rerun only after fixing the
+        program or dropping the premise
+  5  (--seam-check) a rewrite firing is invalid or premise-false;
+     (--split-check) a split's cases are not exhaustive or a value not
+     exact
      -> do not trust the verdict
-     -> report the firing; an access out of its object: --check-inb
+     -> report the firing or the split level; an access out of its
+        object: --check-inb
   6  (--replay-original) sat confirmed on the lowered program, not on
      the input program (vc.replay-original-mismatch)
      -> a pass changed the program, or the program depends on placement
-     -> find the pass (--lower-disable=<pass>) and report
+     -> find the pass (docs/agents/sea-vc/lower.md) or reduce the case
+        (utils/reduce-test.py --agent); report
   7  (--narrow-check) a narrowed read index not proven
      (vc.narrow-check-unproven)
      -> the narrowing is not discharged
@@ -747,8 +752,8 @@ STATUS (code: condition -> meaning -> next step):
 
 FOOT-GUNS:
   - 0 is both unsat and a confirmed sat: read result:, not the code.
-  - 4 is an answer about the program, not a flaky run: do not retry
-    past it.
+  - 4 is an answer about the program, not a flaky run: a retry does
+    not change it.
   - 3, 8, 9 and 10 print result: unknown: no verdict either way.
 
 MORE: docs/agents/sea-vc/status.md (every condition),

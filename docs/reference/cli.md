@@ -1,12 +1,12 @@
 # Command line
 
 All tools take `--help`, `--version` and `--agent`. `--agent` prints a
-plain-text guide to the tool's options, output lines and exit codes, and
-is the most current reference. Its `DOCS:` line names the directory that
+plain-text guide to the tool's options, output lines and exit codes; for
+sea-vc it is a map of the workflows, whose details are in the
+[sea-vc reference](../agents/sea-vc/index.md) pages. Its `DOCS:` line names the directory that
 the `docs/...` paths it cites are relative to (an install's
 `share/doc/sea-mlir`; [Running the tools](../agents/running.md)). This page
-lists the main options; sea-vc's are on the
-[sea-vc reference](../agents/sea-vc/index.md) pages.
+lists the main options; sea-vc's are on the sea-vc reference pages.
 
 | tool | what it does |
 |---|---|

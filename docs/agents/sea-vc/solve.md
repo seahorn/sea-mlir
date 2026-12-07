@@ -75,7 +75,9 @@ The details behind the `sea-vc --help` category `solve` and the workflow topics 
                                  #   `...sat)` also set sat.euf);
                                  #   --z3-param=key=value sets any global
                                  #   z3 parameter, for every solver. Prints
-                                 #   solver.z3-tactic: <t>. A sat is still
+                                 #   solver.z3-tactic: <t> and one
+                                 #   solver.z3-param: <key=value> per
+                                 #   --z3-param. A sat is still
                                  #   replayed through the interpreter
   sea-vc p.mlir --lower --widen-memory=8 --seam --z3-tactic=sls-smt --timeout=60
                                  #   z3's stochastic local search (sat or

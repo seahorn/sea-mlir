@@ -51,7 +51,7 @@ The details behind the `sea-vc --help` category `slow` and the workflow topics o
                                  #   product by a path-merged value (ite-*)
                                  #   is cheap per path and can be a solver
                                  #   cliff as one term (try --split on its
-                                 #   condition); see output.md, OUTPUT
+                                 #   condition); see Output lines below
 ```
 
 ## Output lines

@@ -22,12 +22,13 @@ RUN: sea-vc --help > %t/help.txt
 
 # Budgets: the router 3 KB without its DOCS and DOCS-WEB lines (paths of
 # the build's source tree and the web site: their length is not the
-# guide's), a topic 6 KB, --help 12 KB.
+# guide's), a topic 6 KB, --help 13 KB (every visible
+# option states its default).
 RUN: grep -v -e '^DOCS: ' -e '^DOCS-WEB: ' %t/router.txt > %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 3072 %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 6144 %t/topic-*.txt | FileCheck %s --check-prefix=TOPICS
 TOPICS-COUNT-11: agent-budget: topic-
-RUN: %python %S/Inputs/agent-budget.py 12288 %t/help.txt
+RUN: %python %S/Inputs/agent-budget.py 13312 %t/help.txt
 RUN: not %python %S/Inputs/agent-budget.py 100 %t/router.txt | FileCheck %s --check-prefix=OVER
 OVER: agent-budget.over: router.txt
 
@@ -95,6 +96,15 @@ REC-MISS-NOT: --other
 REC-MISS: agent-recommended.missing: --gone (x COMBINATIONS)
 REC-MISS-NOT: --input-file
 REC-MISS: agent-recommended.checked: 2 flags
+# In the status topic the advice (`->` lines and their continuations) is
+# checked, the condition is not.
+RUN: printf 'sea-vc --agent=status: X\nSTATUS (code):\n  6  (--cond-only) a condition\n     -> a meaning\n     -> a step (--adv)\n        more (--cont)\n  7  (--cond-two) next\nFOOT-GUNS:\n  --foot\n' > %t/rec-status.txt
+RUN: not %python %S/Inputs/agent-recommended.py %t/rec-status.txt %t/rec-help.txt | FileCheck %s --check-prefix=REC-STATUS
+REC-STATUS-NOT: --cond-
+REC-STATUS: agent-recommended.missing: --adv (status STATUS)
+REC-STATUS-NEXT: agent-recommended.missing: --cont (status STATUS)
+REC-STATUS-NOT: --cond-
+REC-STATUS: agent-recommended.checked: 2 flags
 
 # Every option of sea-vc is in --help-hidden, under the category of a docs
 # page that describes it.

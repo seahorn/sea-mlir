@@ -12,6 +12,10 @@ runs to the next heading). Each `--flag` there must be an option of HELP
 (a line `  --flag ...`, `  --flag=...` or `  --flag[=...`), not only of
 --help-hidden. Flags after another tool's name on the line (sea-run,
 sea-opt, utils/reduce-test.py, ...) are that tool's and not checked.
+In the STATUS section of the status topic, the advice is checked: each
+`-> ...` line (meaning, next step) with its deeper-indented continuation
+lines; the condition lines (the code and what made it) are not, so a code
+may name the hidden option that produces it.
 Prints `agent-recommended.missing: --flag (<topic> <section>)` per miss and
 `agent-recommended.checked: <n> flags`; exit 1 on a miss.
 """
@@ -46,6 +50,7 @@ def main():
         if m:
             visible.add(m.group(1))
     topic, section, seen, missing = "router", None, {}, 0
+    advice = None
     for line in open(guide):
         m = TOPIC.match(line)
         if m:
@@ -54,8 +59,19 @@ def main():
         m = HEADING.match(line)
         if m:
             section = m.group(1) if m.group(1) in SECTIONS else None
+            advice = None
+            if topic == "status" and m.group(1) == "STATUS":
+                section = "STATUS"
         if section is None:
             continue
+        if section == "STATUS":
+            m = re.match(r"^(\s*)-> ", line)
+            indent = len(line) - len(line.lstrip())
+            if m:
+                advice = len(m.group(1))
+            elif advice is None or indent <= advice:
+                advice = None
+                continue
         for flag in FLAG.findall(own(line)):
             seen.setdefault(flag, f"{topic} {section}")
     for flag, where in sorted(seen.items()):

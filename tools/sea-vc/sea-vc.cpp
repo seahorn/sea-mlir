@@ -190,14 +190,16 @@ static Backend auxBackend() {
   return backend == Backend::Arena ? Backend::Z3 : backend;
 }
 
-static cl::opt<bool>
-    smt2("smt2", cl::desc("Print the query as SMT-LIB and exit (no solver)"),
-         cl::init(false), cl::cat(catSmt2));
+static cl::opt<bool> smt2(
+    "smt2",
+    cl::desc("Print the query as SMT-LIB and exit (no solver); default off"),
+    cl::init(false), cl::cat(catSmt2));
 
-static cl::opt<bool> terms("terms",
-                           cl::desc("Print the query in the arena term format "
-                                    "and exit (bit-vector / Boolean only)"),
-                           cl::cat(catSmt2), cl::init(false));
+static cl::opt<bool>
+    terms("terms",
+          cl::desc("Print the query in the arena term format "
+                   "and exit (bit-vector / Boolean only); default off"),
+          cl::cat(catSmt2), cl::init(false));
 
 /// --smt2 or --terms: stdout is the query, the statistics go to stderr
 static bool queryOut() { return smt2 || terms; }
@@ -218,24 +220,25 @@ static cl::opt<sea::solver::Smt2Dialect> smt2Dialect(
 static cl::opt<unsigned>
     unrollBound("unroll",
                 cl::desc("With --lower: unroll loops to k head executions "
-                         "(loops need it)"),
+                         "(loops need it); default none"),
                 cl::value_desc("k"), cl::init(0), cl::cat(catUnroll));
 
-static cl::list<std::string> unrollAt(
-    "unroll-at",
-    cl::desc("With --unroll: bound of one loop, <head id>=<k> (repeatable)"),
-    cl::value_desc("head=k"), cl::cat(catUnroll));
+static cl::list<std::string>
+    unrollAt("unroll-at",
+             cl::desc("With --unroll: bound of one loop, <head id>=<k> "
+                      "(repeatable); default none"),
+             cl::value_desc("head=k"), cl::cat(catUnroll));
 
 static cl::opt<std::string> unrollBoundsFile(
     "unroll-bounds",
-    cl::desc("With --unroll: per-loop bounds from a loops file"),
+    cl::desc("With --unroll: per-loop bounds from a loops file; default none"),
     cl::value_desc("file"), cl::cat(catUnroll));
 
-static cl::opt<std::string> unrollLoopsOut(
-    "unroll-loops-out",
-    cl::desc(
-        "Write the loops file (heads, bounds; reached cuts after a cut check)"),
-    cl::value_desc("file"), cl::cat(catUnroll));
+static cl::opt<std::string>
+    unrollLoopsOut("unroll-loops-out",
+                   cl::desc("Write the loops file (heads, bounds; reached cuts "
+                            "after a cut check); default none"),
+                   cl::value_desc("file"), cl::cat(catUnroll));
 
 static cl::list<std::string>
     cutQueryArgs("x-cut-query-arg", cl::Hidden,
@@ -256,7 +259,7 @@ static cl::opt<unsigned>
 static cl::opt<bool>
     unrollCheckCuts("unroll-check-cuts",
                     cl::desc("With --unroll: after unsat, is a cut reachable? "
-                             "(exit 9 if so)"),
+                             "(exit 9 if so); default off"),
                     cl::init(false), cl::cat(catUnroll));
 
 static cl::opt<bool>
@@ -311,10 +314,11 @@ static cl::opt<std::string> placeOut(
     cl::desc("With --lower: write the placement of the objects to this file"),
     cl::value_desc("file"), cl::cat(catLower), cl::Hidden);
 
-static cl::opt<std::string> printLowered(
-    "print-lowered",
-    cl::desc("Write the program the VC encodes (VC names) to this file"),
-    cl::value_desc("file"), cl::cat(catLower));
+static cl::opt<std::string>
+    printLowered("print-lowered",
+                 cl::desc("Write the program the VC encodes (VC names) to this "
+                          "file; default none"),
+                 cl::value_desc("file"), cl::cat(catLower));
 
 static cl::opt<std::string>
     placeIn("place-in",
@@ -418,7 +422,7 @@ static cl::opt<MemhavocNull>
 static cl::opt<bool>
     replayOriginalOpt("replay-original",
                       cl::desc("On sat: also replay the input program "
-                               "(exit 6 if it differs)"),
+                               "(exit 6 if it differs); default off"),
                       cl::init(false), cl::cat(catReplay));
 
 static cl::opt<unsigned>
@@ -462,7 +466,7 @@ static cl::opt<bool>
 static cl::opt<bool>
     seamWide("seam-wide",
              cl::desc("With --seam: one width term per wide access; "
-                      "experimental, off"),
+                      "experimental; default off"),
              cl::init(false), cl::cat(catSeam));
 
 enum class SeamBoxSet { Symbolic, All };
@@ -491,14 +495,14 @@ static cl::opt<WordsMode> seamWords(
 static cl::opt<std::string>
     ackDumpPairs("ack-dump-pairs",
                  cl::desc("With Ackermann on: write lowered reads and "
-                          "constrained pairs to a file"),
+                          "constrained pairs to a file; default none"),
                  cl::value_desc("file"), cl::cat(catAckermann));
 
-static cl::opt<bool> wordsCheck(
-    "words-check",
-    cl::desc(
-        "With --seam-words: check word vs byte query (exit 2 if they differ)"),
-    cl::init(false), cl::cat(catSeam));
+static cl::opt<bool>
+    wordsCheck("words-check",
+               cl::desc("With --seam-words: check word vs byte query (exit 2 "
+                        "if they differ); default off"),
+               cl::init(false), cl::cat(catSeam));
 static cl::opt<unsigned>
     wordsCheckTimeout("words-check-timeout",
                       cl::desc("Seconds for --words-check; default 60"),
@@ -511,18 +515,20 @@ static cl::opt<uint64_t>
 
 static cl::opt<bool> checkAlign(
     "check-align",
-    cl::desc("With --lower: A-ALIGN job, assert every align promise"),
+    cl::desc(
+        "With --lower: A-ALIGN job, assert every align promise; default off"),
     cl::init(false), cl::cat(catChecks));
 
 static cl::opt<bool>
     checkInb("check-inb",
              cl::desc("A-INB job: bounds-check every access (needs --lower "
-                      "--seam --ackermannize=off)"),
+                      "--seam --ackermannize=off); default off"),
              cl::init(false), cl::cat(catChecks));
-static cl::opt<std::string> checkInbDir(
-    "check-inb-dir",
-    cl::desc("With --check-inb: keep parts and outputs in this directory"),
-    cl::value_desc("dir"), cl::init(""), cl::cat(catChecks));
+static cl::opt<std::string>
+    checkInbDir("check-inb-dir",
+                cl::desc("With --check-inb: keep parts and outputs in this "
+                         "directory; default none"),
+                cl::value_desc("dir"), cl::init(""), cl::cat(catChecks));
 static cl::opt<bool> checkInbStatic(
     "check-inb-static",
     cl::desc(
@@ -540,7 +546,8 @@ static cl::opt<unsigned> checkInbMaxTime(
 
 static cl::opt<bool> checkPtrIndex(
     "check-ptr-index",
-    cl::desc("With --lower: assert every used GEP no-wrap promise"),
+    cl::desc(
+        "With --lower: assert every used GEP no-wrap promise; default off"),
     cl::init(false), cl::cat(catChecks));
 
 static cl::opt<bool>
@@ -600,10 +607,12 @@ static cl::opt<bool> z3PlantError(
     cl::desc("Test only: an invalid z3 API call when a z3 solver is made"),
     cl::init(false), cl::Hidden, cl::cat(catSolve));
 
-static cl::list<std::string> z3Params(
-    "z3-param",
-    cl::desc("Global z3 parameter key=value (repeatable or comma-separated)"),
-    cl::CommaSeparated, cl::value_desc("key=value"), cl::cat(catSolve));
+static cl::list<std::string>
+    z3Params("z3-param",
+             cl::desc("Global z3 parameter key=value (repeatable or "
+                      "comma-separated); default none"),
+             cl::CommaSeparated, cl::value_desc("key=value"),
+             cl::cat(catSolve));
 
 static cl::opt<unsigned> z3AigMaxMemory(
     "z3-aig-max-memory",
@@ -672,10 +681,11 @@ static cl::opt<bool> lambdaFinalSimplify(
         "--mem=lambda: also simplify the whole query with z3; default off"),
     cl::init(false), cl::cat(catMemory), cl::Hidden);
 
-static cl::opt<bool> seam("seam",
-                          cl::desc("SeaM: object-aware rewriting of loads and "
-                                   "stores (needs placed objects)"),
-                          cl::init(false), cl::cat(catSeam));
+static cl::opt<bool>
+    seam("seam",
+         cl::desc("SeaM: object-aware rewriting of loads and "
+                  "stores (needs placed objects); default off"),
+         cl::init(false), cl::cat(catSeam));
 
 static cl::opt<bool> simplifyOpt(
     "simplify",
@@ -759,7 +769,8 @@ static cl::opt<AckRelaxMode> ackRelaxMode(
 
 static cl::opt<std::string> ackRelaxSmt2(
     "ack-relax-smt2",
-    cl::desc("--ack-relax: write the last solve's query to this file"),
+    cl::desc(
+        "--ack-relax: write the last solve's query to this file; default none"),
     cl::value_desc("file"), cl::init(""), cl::cat(catAckermann));
 
 /// vc.ackermann-inconsistent when the pairs at fault are --ack-own drops
@@ -775,7 +786,7 @@ static constexpr const char *ownBrokenMessage =
 static cl::opt<bool>
     narrowOffsets("narrow-offsets",
                   cl::desc("With --seam + Ackermann: compare in-object reads "
-                           "at k bits (rests on A-INB)"),
+                           "at k bits (rests on A-INB); default off"),
                   cl::init(false), cl::cat(catSeam));
 
 static cl::opt<uint64_t> narrowCheckRlimit(
@@ -786,7 +797,7 @@ static cl::opt<uint64_t> narrowCheckRlimit(
 static cl::opt<bool>
     narrowCheck("narrow-check",
                 cl::desc("With --narrow-offsets: prove each narrowed index "
-                         "(exit 7 if unproven)"),
+                         "(exit 7 if unproven); default off"),
                 cl::init(false), cl::cat(catSeam));
 
 static cl::opt<bool>
@@ -942,10 +953,10 @@ static cl::opt<expr::CanonicalSums::InnerForm> vcCanonicalSumsInner(
     cl::init(expr::CanonicalSums::InnerForm::Flatten), cl::cat(catEncode),
     cl::Hidden);
 
-static cl::opt<bool>
-    dagStats("dag-stats",
-             cl::desc("Print the query's DAG size and nodes per operator"),
-             cl::init(false), cl::cat(catSlow));
+static cl::opt<bool> dagStats(
+    "dag-stats",
+    cl::desc("Print the query's DAG size and nodes per operator; default off"),
+    cl::init(false), cl::cat(catSlow));
 
 static cl::opt<unsigned>
     rewriteBench("x-rewrite-bench", cl::Hidden,
@@ -1003,23 +1014,24 @@ static cl::opt<bool> arenaLogInputRef(
         "With --x-arena-log: name the input terms file instead of defining it"),
     cl::cat(catSlow), cl::init(false));
 
-static cl::opt<bool> arithStats(
-    "arith-stats",
-    cl::desc("Print mul / div / rem of the query by operator, width, location"),
-    cl::init(false), cl::cat(catSlow));
-static cl::opt<bool> iteStats(
-    "ite-stats",
-    cl::desc("Report ite-tree values and non-ground loads per location"),
-    cl::init(false), cl::cat(catSlow));
+static cl::opt<bool>
+    arithStats("arith-stats",
+               cl::desc("Print mul / div / rem of the query by operator, "
+                        "width, location; default off"),
+               cl::init(false), cl::cat(catSlow));
+static cl::opt<bool> iteStats("ite-stats",
+                              cl::desc("Report ite-tree values and non-ground "
+                                       "loads per location; default off"),
+                              cl::init(false), cl::cat(catSlow));
 static cl::opt<unsigned>
     iteStatsMax("ite-stats-max",
                 cl::desc("--ite-stats: lines per kind; default 40 (0: all)"),
                 cl::init(40), cl::cat(catSlow), cl::Hidden);
 
-static cl::opt<bool> seamStats(
-    "seam-stats",
-    cl::desc("With --seam or --simplify: print the rewriter's counters"),
-    cl::init(false), cl::cat(catSeam));
+static cl::opt<bool> seamStats("seam-stats",
+                               cl::desc("With --seam or --simplify: print the "
+                                        "rewriter's counters; default off"),
+                               cl::init(false), cl::cat(catSeam));
 
 static cl::opt<bool> seamPremises(
     "seam-premises",
@@ -1162,7 +1174,7 @@ static cl::opt<bool> seamStoreMap(
 static cl::opt<std::string>
     seamTrail("seam-trail",
               cl::desc("With --seam or --simplify: write the rule trail (JSON "
-                       "lines) to this file"),
+                       "lines) to this file; default none"),
               cl::value_desc("file"), cl::cat(catSeam));
 
 static cl::opt<bool> seamTrailText(
@@ -1179,7 +1191,7 @@ static cl::list<std::string> seamTrace(
 static cl::opt<std::string>
     seamCheck("seam-check",
               cl::desc("Check every (or N) rewrite firing; exit 5 if one is "
-                       "invalid"),
+                       "invalid; default off"),
               cl::ValueOptional, cl::value_desc("N"), cl::cat(catSeam));
 
 static cl::opt<std::string>
@@ -1278,10 +1290,10 @@ static bool gSplitRun = false;
 /// text lines of stdout (stat records under --format=jsonl)
 static raw_ostream &vout() { return gOut->lines(); }
 
-static cl::opt<bool>
-    brunchStats("brunch-stats",
-                cl::desc("Also print BRUNCH_STAT <key> <value> lines"),
-                cl::init(false), cl::cat(catOutput));
+static cl::opt<bool> brunchStats(
+    "brunch-stats",
+    cl::desc("Also print BRUNCH_STAT <key> <value> lines; default off"),
+    cl::init(false), cl::cat(catOutput));
 
 /// The lines \p add adds to a report, on \p os (BRUNCH_STAT lines with
 /// --brunch-stats)
@@ -1372,7 +1384,7 @@ static cl::opt<unsigned> memLimit(
 static cl::opt<bool>
     vcgenOnly("vcgen-only",
               cl::desc("Generate and check the VC, print statistics, `result: "
-                       "none`; no solver"),
+                       "none`; no solver; default off"),
               cl::init(false), cl::cat(catSmt2));
 
 // --reach (lib/VC/Reach.cpp): reachability of check sites or blocks, not
@@ -1395,10 +1407,11 @@ static cl::opt<uint64_t>
     reachRlimit("reach-rlimit",
                 cl::desc("z3 rlimit per reach query; 0 (default): none"),
                 cl::init(0), cl::value_desc("n"), cl::cat(catReach));
-static cl::opt<std::string> reachWitness(
-    "reach-witness",
-    cl::desc("Write each reachable target's inputs to <dir>/reach-<k>.txt"),
-    cl::value_desc("dir"), cl::cat(catReach));
+static cl::opt<std::string>
+    reachWitness("reach-witness",
+                 cl::desc("Write each reachable target's inputs to "
+                          "<dir>/reach-<k>.txt; default none"),
+                 cl::value_desc("dir"), cl::cat(catReach));
 // TEST ONLY: plant a fault to exercise --reach's checks of its answers
 // (skip-assumes: the reach query without the assume facts; block-last: the
 // last target's guard forced false; mismatch: one mismatch per replay)
@@ -1410,7 +1423,8 @@ static cl::opt<std::string>
 // concrete runs first (lib/VC/Reach.cpp, runReachRuns): the targets runs
 // reach are not queried
 static cl::list<std::string> reachCorpus(
-    "reach-corpus", cl::desc("Run these input files before the reach queries"),
+    "reach-corpus",
+    cl::desc("Run these input files before the reach queries; default none"),
     cl::value_desc("dir|file"), cl::CommaSeparated, cl::cat(catReach));
 static cl::opt<uint64_t>
     reachFuzz("reach-fuzz",
@@ -1422,7 +1436,8 @@ static cl::opt<uint64_t> reachSeed("reach-seed",
                                    cl::cat(catReach), cl::Hidden);
 static cl::opt<std::string> reachPrograms(
     "reach-programs",
-    cl::desc("Write R_T per target to <dir>/reach-<k>.mlir and exit"),
+    cl::desc(
+        "Write R_T per target to <dir>/reach-<k>.mlir and exit; default none"),
     cl::value_desc("dir"), cl::cat(catReach));
 static cl::opt<bool> reachIncremental(
     "reach-incremental",
@@ -1443,10 +1458,11 @@ static cl::opt<bool> reachFoldFacts(
     cl::desc(
         "With --reach --lower: run assume-fold and prune-edges; default off"),
     cl::init(false), cl::cat(catReach));
-static cl::opt<bool> reachFailures(
-    "reach-failures",
-    cl::desc("With --reach: each tagged assert's failure is a target too"),
-    cl::init(false), cl::cat(catReach));
+static cl::opt<bool>
+    reachFailures("reach-failures",
+                  cl::desc("With --reach: each tagged assert's failure is a "
+                           "target too; default off"),
+                  cl::init(false), cl::cat(catReach));
 static cl::opt<bool>
     reachQuery("reach-query",
                cl::desc("=false: no reach query (runs only); default true"),
@@ -1478,13 +1494,13 @@ static sea::log::Tag logMem(
     "while Expr nodes are made, and at the end of each phase: memory, live "
     "nodes, the top operators, rules and sea ops (docs/agents/blowups.md)");
 
-static cl::opt<bool>
-    memTrace("mem-trace",
-             cl::desc("Memory heartbeat on stderr (alias of --log=vc.mem)"),
-             cl::init(false), cl::cb<void, bool>([](bool on) {
-               sea::log::select(on ? "vc.mem" : "vc.mem:0", "--mem-trace");
-             }),
-             cl::cat(catSlow));
+static cl::opt<bool> memTrace(
+    "mem-trace",
+    cl::desc("Memory heartbeat on stderr (alias of --log=vc.mem); default off"),
+    cl::init(false), cl::cb<void, bool>([](bool on) {
+      sea::log::select(on ? "vc.mem" : "vc.mem:0", "--mem-trace");
+    }),
+    cl::cat(catSlow));
 
 static cl::opt<double> memTraceInterval(
     "mem-trace-interval", cl::desc("Seconds between vc.mem beats; default 10"),
@@ -1516,13 +1532,14 @@ static cl::opt<uint64_t> maxRss(
     cl::desc("Budget of resident memory, MiB; 0 (default): none; hit: exit 8"),
     cl::init(0), cl::value_desc("MiB"), cl::cat(catSlow));
 
-static cl::opt<bool> progress(
-    "progress",
-    cl::desc("Log each phase's start and end (alias of --log=vc.phase)"),
-    cl::init(false), cl::cb<void, bool>([](bool on) {
-      sea::log::select(on ? "vc.phase" : "vc.phase:0", "--progress");
-    }),
-    cl::cat(catSlow));
+static cl::opt<bool> progress("progress",
+                              cl::desc("Log each phase's start and end (alias "
+                                       "of --log=vc.phase); default off"),
+                              cl::init(false), cl::cb<void, bool>([](bool on) {
+                                sea::log::select(on ? "vc.phase" : "vc.phase:0",
+                                                 "--progress");
+                              }),
+                              cl::cat(catSlow));
 
 static cl::opt<double> progressInterval(
     "progress-interval",
@@ -2072,10 +2089,11 @@ static uint64_t countOps(Operation *op) {
   ::_exit(8);
 }
 
-static cl::list<std::string> configFiles(
-    "config",
-    cl::desc("Read options from a config file or profile name (repeatable)"),
-    cl::value_desc("file|name"), cl::cat(catConfig));
+static cl::list<std::string>
+    configFiles("config",
+                cl::desc("Read options from a config file or profile name "
+                         "(repeatable); default none"),
+                cl::value_desc("file|name"), cl::cat(catConfig));
 
 /// The directories a bare --config name is looked up in, in order.
 static std::vector<std::string> profileDirs(const char *argv0) {
@@ -2196,7 +2214,7 @@ static cl::opt<uint64_t> printLimit(
 
 static cl::opt<bool>
     printLocs("print-locs",
-              cl::desc("Append at=<file:line:col> to print lines"),
+              cl::desc("Append at=<file:line:col> to print lines; default off"),
               cl::init(false), cl::cat(catReplay));
 
 static cl::opt<sea::PrintRefs> printRefs(
@@ -2212,23 +2230,25 @@ static cl::opt<sea::PrintRefs> printRefs(
     cl::cat(catReplay));
 
 // Case splitting of the VC (sea/VC/Split.h, docs/design/Split.md)
-static cl::list<std::string> splitBool(
-    "split", cl::CommaSeparated,
-    cl::desc(
-        "Split the VC on an i1 value or block guard (VC name or @file:line)"),
-    cl::value_desc("selector"), cl::cat(catSplit));
-static cl::list<std::string> splitLeaves(
-    "split-leaves", cl::CommaSeparated,
-    cl::desc("Split the VC on the leaves of an ite-valued address or integer"),
-    cl::value_desc("selector"), cl::cat(catSplit));
-static cl::opt<bool> splitAuto(
-    "split-auto",
-    cl::desc(
-        "With --seam: pick the address to split on, then split on its leaves"),
-    cl::init(false), cl::cat(catSplit));
+static cl::list<std::string>
+    splitBool("split", cl::CommaSeparated,
+              cl::desc("Split the VC on an i1 value or block guard (VC name or "
+                       "@file:line); default none"),
+              cl::value_desc("selector"), cl::cat(catSplit));
+static cl::list<std::string>
+    splitLeaves("split-leaves", cl::CommaSeparated,
+                cl::desc("Split the VC on the leaves of an ite-valued address "
+                         "or integer; default none"),
+                cl::value_desc("selector"), cl::cat(catSplit));
+static cl::opt<bool>
+    splitAuto("split-auto",
+              cl::desc("With --seam: pick the address to split on, then split "
+                       "on its leaves; default off"),
+              cl::init(false), cl::cat(catSplit));
 static cl::opt<bool> splitCandidatesOpt(
     "split-candidates",
-    cl::desc("With --seam: list split targets and exit (no solver)"),
+    cl::desc(
+        "With --seam: list split targets and exit (no solver); default off"),
     cl::init(false), cl::cat(catSplit));
 static cl::opt<unsigned> splitCandidatesMax(
     "split-candidates-max",
@@ -2250,24 +2270,26 @@ static cl::opt<uint64_t> splitCheckRlimit(
     "split-check-rlimit",
     cl::desc("z3 rlimit per --split-check query; default 10000000"),
     cl::init(10000000), cl::cat(catSplit), cl::Hidden);
-static cl::opt<bool> splitStopOnSat("split-stop-on-sat",
-                                    cl::desc("Stop at the first sat part"),
-                                    cl::init(false), cl::cat(catSplit));
+static cl::opt<bool>
+    splitStopOnSat("split-stop-on-sat",
+                   cl::desc("Stop at the first sat part; default off"),
+                   cl::init(false), cl::cat(catSplit));
 static cl::opt<std::string>
     splitPlant("x-split-plant", cl::Hidden,
                cl::desc("Test only: plant a split construction bug"),
                cl::cat(catSplit));
-static cl::opt<std::string>
-    splitSmt2("split-smt2",
-              cl::desc("Write part N's query to <prefix>.part<N>.smt2"),
-              cl::value_desc("prefix"), cl::cat(catSplit));
+static cl::opt<std::string> splitSmt2(
+    "split-smt2",
+    cl::desc("Write part N's query to <prefix>.part<N>.smt2; default none"),
+    cl::value_desc("prefix"), cl::cat(catSplit));
 
 // --agent: the router; --agent=<topic>: one workflow topic; --agent=all:
 // everything (tools/sea-vc/AgentGuideText.h)
-static cl::opt<std::string>
-    agent("agent",
-          cl::desc("Print the agent guide (=<topic>: one topic) and exit"),
-          cl::ValueOptional, cl::value_desc("topic"), cl::cat(catOutput));
+static cl::opt<std::string> agent(
+    "agent",
+    cl::desc(
+        "Print the agent guide (=<topic>: one topic) and exit; default none"),
+    cl::ValueOptional, cl::value_desc("topic"), cl::cat(catOutput));
 
 // --help: the pointer to --agent first (the overview) and last
 static const std::string helpOverview =
@@ -2629,7 +2651,7 @@ int main(int argc, char **argv) {
   // the library's options: --log / --log-file under output (--log with a
   // one-line description); MLIR's under a category of their own, in
   // --help-hidden only, except --mlir-timing (the slow topic recommends it);
-  // LLVM's --color and --help-list hidden (no behaviour changes)
+  // LLVM's --color hidden (no behaviour changes)
   static cl::OptionCategory catMlir(
       "mlir: MLIR's pass-manager, printing and timing options "
       "(docs/agents/sea-vc/output.md)");
@@ -2638,12 +2660,17 @@ int main(int argc, char **argv) {
       opt->addCategory(catOutput);
     if (name == "log") // one line; the full text: docs/agents/sea-vc/output.md
       opt->setDescription("Select logs: <tag|prefix.*|*>[:level],... "
-                          "(--log=help lists the tags)");
-    else if (name == "color" || name == "help-list")
+                          "(--log=help lists the tags); default none");
+    else if (name == "log-file")
+      opt->setDescription("Append log events to this file instead of "
+                          "stderr (also SEA_LOG_FILE); default stderr");
+    else if (name == "color")
       opt->setHiddenFlag(cl::Hidden);
-    else if (name == "mlir-timing") // the slow topic recommends it
+    else if (name == "mlir-timing") { // the slow topic recommends it
       opt->addCategory(catSlow);
-    else if (name.starts_with("mlir-")) {
+      opt->setDescription("Time each phase and pass (stderr, at exit); "
+                          "default off");
+    } else if (name.starts_with("mlir-")) {
       opt->addCategory(catMlir);
       opt->setHiddenFlag(cl::Hidden);
     }
