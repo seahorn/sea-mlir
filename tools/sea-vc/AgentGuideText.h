@@ -42,6 +42,7 @@ DECIDE (goal -> start with):
   nonlinear mul / div / rem   sea-vc p.mlir --config=seam-wide --config=nla
                               (an example profile)
   hard query, try cases       --agent=split
+  lemma chain from sasserts   --lower --recover-asserts --split-asserts
   pointers, objects (SeaM)    sea-vc p.mlir --lower --seam     (--agent=seam)
   is the assertion reachable  sea-vc p.mlir --lower --reach    (--agent=reach)
   script the output           --format=jsonl                   (--agent=output)
@@ -290,6 +291,8 @@ COMBINATIONS:
   names as the VC sees them     --print-lowered=low.mlir (sea-opt numbers
                                 values differently)
   more parts                    --split-max-parts=<n> (default 64, untuned)
+  one query per assert, the     --recover-asserts --split-asserts (not a case
+  earlier ones assumed          split: lemma chains; docs/agents/sea-vc/checks.md)
 
 READ (text -> jsonl kind: fields):
   split.part: <N> choice=... result=...    split-part: part, choice, result,

@@ -6,7 +6,7 @@
 // Part i keeps a_i; every other assert in its cone is an assume; the cone
 // is a_i's block and its ancestors, the block ends at a_i with a halt.
 // CHECK-LABEL: sea.program @p.assert0
-// CHECK-SAME: sea.split_assert = {count = 3 : i64, index = 0 : i64}
+// CHECK-SAME: sea.split_assert = {assumed = 0 : i64, assumed_at = [], count = 3 : i64, index = 0 : i64}
 // CHECK-NEXT: sea.nondet
 // CHECK-NEXT: sea.nondet
 // CHECK-NEXT: sea.assert %{{.*}} {tag = 0 : i64}
@@ -14,6 +14,7 @@
 // CHECK-NEXT: }
 // The left branch only: the cond_br becomes an assume of its condition.
 // CHECK-LABEL: sea.program @p.assert1
+// CHECK-SAME: assumed = 1 : i64
 // CHECK: sea.assume %[[A:.*]] {tag = 0 : i64}
 // CHECK-NEXT: sea.assume %[[C:.*]]
 // CHECK-NEXT: sea.br ^[[L:.*]]
@@ -25,6 +26,7 @@
 // CHECK: }
 // The join: both branches, both earlier asserts assumed.
 // CHECK-LABEL: sea.program @p.assert2
+// CHECK-SAME: assumed = 2 : i64
 // CHECK: sea.assume %{{.*}} {tag = 0 : i64}
 // CHECK: sea.cond_br
 // CHECK: sea.assume %{{.*}} {tag = 1 : i64}

@@ -7,8 +7,9 @@ place where a path enters that location. `sea-split-asserts` can then make
 one query per assertion (with the earlier assertions assumed), and
 `sea-merge-asserts` (part of `--lower`) gives back a one-assert program.
 
-Status: prototype. The pass and its tests exist; no `sea-vc` flag drives
-it yet (see "Command line").
+Status: prototype. `sea-vc --recover-asserts` runs the pass and
+`sea-vc --split-asserts` checks the recovered asserts one part at a time
+(see "Command line").
 
 ## What SeaHorn exports
 
@@ -258,10 +259,13 @@ the condition's defining op as `assert-at` (`sea-vc --agent`, LOCATIONS).
 
 In SeaHorn's vacuity configuration (`-DVACCHECK`), `sassert(X)` is
 `verifier.assert(X)` plus the branch to the error. `verifier.assert` marks
-the exact assertion site. The exporter drops it today. If an exporter
-option writes it as `sea.assert X` and keeps the error block, the pass
-treats every assert in a reachable block outside F as a marker. Mode B is
-always on. The pass runs the structural recovery and then cross-checks:
+the exact assertion site. SeaHorn's exporter drops it, by design, and no
+producer emits markers today. Mode B is an option, off by default
+(`sea-recover-asserts{markers=true}`, `sea-vc --recover-asserts-markers`),
+kept to be judged by use. Without it, the other asserts of the input are
+left alone and nothing is reported about them. With it, the pass treats
+every assert in a reachable block outside F as a marker, runs the
+structural recovery and then cross-checks:
 
 - A recovered assert whose condition equals a marker's condition (up to
   `xor 1` negations), with the marker dominating it, is matched. It
@@ -280,9 +284,9 @@ markers and cuts the error paths (no error block), the program already
 has one assert per site. The pass leaves it as it is, with warning
 `recover-asserts.no-error-block`.
 
-Open: no vacuity-mode export exists yet, so the marker form above is an
-assumption about a future exporter option, tested only on hand-written
-input (`test/Transforms/recover-asserts.mlir` @markers). The match uses
+Open: the marker form above is an assumption about an export that keeps
+`verifier.assert`, tested only on hand-written input
+(`test/Transforms/recover-asserts-markers.mlir`). The match uses
 SSA identity of the conditions. A marker whose condition the optimizer
 computed separately from the branch condition (two `icmp` ops) does not
 match, and the result is a duplicate check, not an error.
@@ -317,29 +321,66 @@ On the exported program, before everything else:
 
 ## Command line
 
-Today:
-
 ```bash
-sea-opt job.mlir --sea-recover-asserts -o rec.mlir           # k asserts
-sea-vc rec.mlir --lower ...                                  # merged again: one query
-sea-opt job.mlir --sea-recover-asserts --sea-split-asserts -o parts.mlir
-sea-vc parts.mlir --program=main.assert<i> --lower ...       # one query per part
+sea-vc job.mlir --lower --recover-asserts ...                  # one query
+sea-vc job.mlir --lower --recover-asserts --split-asserts ...  # one per assert
 ```
 
-`sea-vc` reads a module of several programs and checks the one that
-`--program` names. Merge is part of `--lower`. Split is user-facing only
-through `sea-opt`; inside `sea-vc` it drives the `--check-inb` job
-(`tools/sea-vc/CheckInbJob.h`), which runs each part as its own process.
+`--recover-asserts` runs the pass on the selected program first, before
+`--summarize-loops`, `--unroll` and `--lower`, and prints
+`vc.recover-asserts: edge= assume= residual= conjuncts= trivial= markers=
+matched=`. `--recover-asserts-markers` turns on mode B. It needs `--lower`
+(the recovered program is not in BMC form) and is refused with the jobs
+that drop the program's asserts (`--check-inb`, `--check-align`,
+`--check-ptr-index`; error `vc.recover-asserts-job`).
 
-Proposed, not built:
+`--split-asserts` is the `--check-inb` driver
+(`tools/sea-vc/CheckInbJob.h`) without the bounds instrumentation: the
+lowering up to the fold of facts, `sea-split-asserts`, then each part
+lowered to the end and run as a sea-vc process of its own, with the
+command line's solver and options. It prints, per part as it ends,
 
-- `sea-vc --recover-asserts`: run the pass first, before `--unroll` and
-  `--lower`, and print `vc.recover-asserts: edge= assume= residual=
-  conjuncts= trivial= markers= matched=`.
-- `sea-vc --split-asserts`: one query per part, the `--check-inb` driver
-  without the bounds instrumentation. It prints a result line per part
-  with the part's assert location, and the program's answer (sat if a part
-  is sat, unsat if every part is).
+```text
+split-asserts.part: <i> at=<loc> assumed=<n> result=<r> status=<s> time=<s> [solve-time=<s>] [fail-at=<loc>] [error=<kind>]
+```
+
+`at=` is the part's assert location (the recovered sassert's), and
+`assumed=` the number of asserts on a path to it that the part assumes.
+`--split-asserts-log` adds `split-asserts.assumed: <i> <loc> ...` with
+their locations. The full set of lines is in
+[the output formats](../reference/output-formats.md). Without
+`--recover-asserts` a SeaHorn export has one assert, so one part.
+
+The answer combines the parts as `--check-inb` does. A part's error status
+(5, 2, 6, 4, 1, in that order, over a budget stop, 8) is the run's, with
+`result: unknown`. Otherwise the result is sat if some part is sat (its
+`at=` names the failing assert), unsat if every part is unsat and none
+was skipped (`--split-asserts-max-time`), and unknown with status 3
+otherwise. A part's sat is a counterexample of the program: it fails
+assert i after passing every assert before it.
+
+`--split-asserts` needs `--lower` (`vc.split-asserts-config`) and is
+refused with `--check-inb`, `--check-align`, `--check-ptr-index`,
+`--reach`, `--range-fold=check`, `--ptr-companion=check`,
+`--unroll-check-cuts` and `--replay-original` (`vc.split-asserts-job`),
+and by `--summarize-loops`: jobs whose property is not the program's
+asserts, or checks the parts do not compose yet. `--split-asserts-dir`
+keeps the parts and the manifest, as `--check-inb-dir` does.
+
+### Workflow: lemma chains
+
+1. Write the lemmas as `sassert`s in the C harness, in the order they
+   build on each other, then the property.
+2. Export with SeaHorn as usual (one error block).
+3. Run `sea-vc job.mlir --lower --recover-asserts --split-asserts
+   --split-asserts-log <options>`.
+4. Read the part lines: part k checks lemma k with the lemmas before it
+   assumed. A sat part names the lemma that fails (`at=`, `fail-at=`); a
+   part that times out (`result=unknown`) names the lemma to strengthen
+   or split.
+
+What else lemma chains need (grouping, reuse of answers across runs) is
+left until there is use to learn from.
 
 ## Open choices
 
@@ -360,11 +401,8 @@ Proposed, not built:
    possible.
 5. Locations without a source position (470 in vcc): the nearest located
    op before the site is a candidate, and a heuristic.
-6. The mode B marker form is an assumption (above).
-7. Mode B is always on. Every assert in the input other than E's (outside
-   F) counts as a marker, so a program with ordinary extra asserts gets
-   `unmatched-marker` / `unmatched-site` warnings. These warnings are
-   noise; the result stays exact.
+6. The mode B marker form is an assumption (above); the option is off
+   by default and stays to be judged by use.
 
 ## Measured on vcc
 
@@ -378,3 +416,11 @@ On 12 jobs (11 safe smoke jobs and `mem_realloc_unsafe`), with
 `--lower --seam --widen-memory=8`, P and recover(P) gave the same verdict
 (11 unsat, 1 sat). The split gave 91 parts: in the 11 unsat jobs every
 part was unsat, and in `mem_realloc_unsafe` 1 of 2 parts was sat.
+
+Through the command line (`sea-vc --lower --seam --widen-memory=8`, then
+with `--recover-asserts`, then with `--recover-asserts --split-asserts`)
+the three runs agree on all 12 jobs. The split lowers before it splits:
+10 of the 91 recovered asserts fold to true there (`folded=10`), which
+leaves 81 parts, all unsat but part 1 of `mem_realloc_unsafe` (sat, at
+its second recovered assert, with the first assumed). The split runs
+took 0.1 to 6.1 seconds each, against 0.1 to 1.9 for the one query.

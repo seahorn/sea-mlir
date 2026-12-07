@@ -42,14 +42,16 @@
 // erased, with the asserts in them (an assert in F only fails executions
 // that fail anyway).
 //
-// Markers (mode B, always on): every assert of a reachable block outside F
-// is a marker (the sassert sites of a vacuity-mode export; today's export
-// has none; any other assert is one too). Each
+// Markers (mode B, option markers, default false): every assert of a
+// reachable block outside F is a marker (the sassert sites of an export
+// that keeps them; no producer emits these today, SeaHorn's exporter drops
+// them; the option stays to be judged by use). Each
 // site whose condition (up to `xor 1` negations) is the condition of a
 // marker that dominates it is matched: its assert becomes an assume (the
 // marker already checked the condition on every path to it: exact).
 // Unmatched sites stay asserts (warning recover-asserts.unmatched-site),
 // markers no site matched stay (warning recover-asserts.unmatched-marker).
+// Without the option the other asserts are left alone, with no warning.
 //
 // Conjuncts (option split-conjuncts, default true; =false keeps one assert
 // per site): a recovered condition that is a conjunction (`and`, `select
@@ -63,9 +65,9 @@
 // Contract.
 //   Accepts: a program whose asserts are (1) one `sea.assert` of constant 0
 //     right before the only sea.halt (print ops aside), the error block E,
-//     and (2) any number of other asserts (markers). A program with no
-//     assert is left alone; so is one with asserts but no constant-0 assert
-//     (warning recover-asserts.no-error-block: nothing to recover). A
+//     and (2) any number of other asserts (markers with the option). A program
+//     with no assert is left alone; so is one with asserts but no constant-0
+//     assert (warning recover-asserts.no-error-block: nothing to recover). A
 //     constant-0 assert not right before the halt, a second one, or several
 //     halts next to the error block is error recover-asserts.form; a sea.loop
 //     is error recover-asserts.loop-op (sea-inline-loops first).
@@ -217,6 +219,13 @@ public:
                      "(sasserts -O3 merged into one branch into the "
                      "error); =false: one assert per site"),
       llvm::cl::init(true)};
+  Option<bool> useMarkers{
+      *this, "markers",
+      llvm::cl::desc("Mode B: a recovered site whose condition a dominating "
+                     "assert of the input checks becomes an assume, with "
+                     "warnings for the unmatched (default false: other "
+                     "asserts are left alone)"),
+      llvm::cl::init(false)};
 };
 
 void RecoverAssertsPass::runOnOperation() {
@@ -322,7 +331,8 @@ void RecoverAssertsPass::runOnOperation() {
   // markers: the other asserts of reachable blocks outside F (an assert in
   // F is erased with it: every execution that reaches it fails anyway)
   llvm::erase_if(markers, [&](AssertOp m) {
-    return !reach.contains(m->getBlock()) || fail.contains(m->getBlock());
+    return !useMarkers || !reach.contains(m->getBlock()) ||
+           fail.contains(m->getBlock());
   });
   if (fail.contains(entry)) {
     // every execution fails at once: nothing to recover
@@ -539,8 +549,10 @@ void RecoverAssertsPass::runOnOperation() {
 
 } // namespace
 
-std::unique_ptr<Pass> createRecoverAssertsPass() {
-  return std::make_unique<RecoverAssertsPass>();
+std::unique_ptr<Pass> createRecoverAssertsPass(bool markers) {
+  auto p = std::make_unique<RecoverAssertsPass>();
+  p->useMarkers = markers;
+  return p;
 }
 
 } // namespace sea

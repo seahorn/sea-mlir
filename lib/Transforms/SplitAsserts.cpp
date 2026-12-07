@@ -23,7 +23,10 @@
 // iff some part fails (the first assert an execution fails is a_i of a
 // part that fails), and @p is safe iff every part is.
 //
-// Each part carries kSplitAssertAttr = {index = i, count = k}. An assert
+// Each part carries kSplitAssertAttr = {index = i, count = k, assumed = n,
+// assumed_at = [locations]}: n is the number of other asserts the part
+// keeps as assumes (those on a path to a_i, in program order), with their
+// locations (lemma chains read which lemmas a part rests on). An assert
 // that is unreachable in the CFG (no path from the entry) gives a part that
 // is `assert true` (the assert's location and attributes): it cannot fail
 // (warning split-asserts.unreachable). A program with no assert is left
@@ -97,7 +100,9 @@ public:
 };
 
 /// Part `index` of `p` (a fresh copy, in place); failure after an error.
-LogicalResult makePart(ProgramOp part, unsigned index) {
+/// \p assumedAt: the locations of the asserts the part keeps as assumes.
+LogicalResult makePart(ProgramOp part, unsigned index,
+                       SmallVectorImpl<Location> &assumedAt) {
   MLIRContext *ctx = part.getContext();
   OpBuilder b(ctx);
   auto i1 = IntegerType::get(ctx, 1);
@@ -106,6 +111,7 @@ LogicalResult makePart(ProgramOp part, unsigned index) {
   // stays to the end: it is in its own block (home), which is in the cone
   AssertOp live = asserts[index];
   // every other assert: an assume of its condition
+  SmallVector<AssumeOp> fromAsserts;
   for (AssertOp a : asserts) {
     if (a == live)
       continue;
@@ -113,6 +119,7 @@ LogicalResult makePart(ProgramOp part, unsigned index) {
     auto as = AssumeOp::create(b, a.getLoc(), a.getCond());
     as->setDiscardableAttrs(a->getDiscardableAttrDictionary());
     a.erase();
+    fromAsserts.push_back(as);
   }
   Region &body = part.getBody();
   Block *home = live->getBlock();
@@ -159,6 +166,13 @@ LogicalResult makePart(ProgramOp part, unsigned index) {
     a->setDiscardableAttrs(attrs);
     HaltOp::create(b, loc);
     return success();
+  }
+  // the asserts the part keeps as assumes: in the cone, before a_i in home
+  for (AssumeOp as : fromAsserts) {
+    Block *blk = as->getBlock();
+    if (cone.contains(blk) &&
+        (blk != home || as->isBeforeInBlock(live.getOperation())))
+      assumedAt.push_back(as.getLoc());
   }
   // the tail of home after the assert, then sea.halt
   SmallVector<Operation *> tail;
@@ -234,12 +248,17 @@ void SplitAssertsPass::runOnOperation() {
     for (unsigned i = 0; i < k; ++i) {
       auto part = cast<ProgramOp>(b.clone(*p.getOperation()));
       part.setSymName((p.getSymName() + ".assert" + Twine(i)).str());
-      part->setAttr(kSplitAssertAttr,
-                    b.getDictionaryAttr(
-                        {b.getNamedAttr("index", b.getI64IntegerAttr(i)),
-                         b.getNamedAttr("count", b.getI64IntegerAttr(k))}));
-      if (failed(makePart(part, i)))
+      SmallVector<Location> assumedAt;
+      if (failed(makePart(part, i, assumedAt)))
         return signalPassFailure();
+      SmallVector<Attribute> locs(assumedAt.begin(), assumedAt.end());
+      part->setAttr(
+          kSplitAssertAttr,
+          b.getDictionaryAttr(
+              {b.getNamedAttr("index", b.getI64IntegerAttr(i)),
+               b.getNamedAttr("count", b.getI64IntegerAttr(k)),
+               b.getNamedAttr("assumed", b.getI64IntegerAttr(assumedAt.size())),
+               b.getNamedAttr("assumed_at", b.getArrayAttr(locs))}));
       // postcondition: one assert, right before the only halt
       unsigned na = 0, nh = 0;
       part.walk([&](AssertOp) { ++na; });

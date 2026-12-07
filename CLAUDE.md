@@ -193,8 +193,9 @@ rules in docs/agents/rules.md, "IR handles").
   `sea-recover-asserts` (the inverse of sea-merge-asserts on SeaHorn's
   export: each edge into the one error block `assert 0; halt` -> an assert
   of the edge's condition, `assume !X; br` -> `assert X`, conjunctions of
-  -O3 `or.cond` split, `split-conjuncts=false` off; vacuity-mode marker
-  asserts cross-checked; exact; sea-opt only, no sea-vc flag yet;
+  -O3 `or.cond` split, `split-conjuncts=false` off; marker asserts
+  cross-checked with `markers=true`, off by default; exact; `sea-vc
+  --recover-asserts`, and `--split-asserts` for one part per assert;
   docs/design/RecoverAsserts.md); `sea-vc
   --check-inb` runs each part as a sea-vc process of its own
   (`tools/sea-vc/CheckInbJob.h`, docs/design/CheckInb.md),

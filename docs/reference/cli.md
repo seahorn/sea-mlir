@@ -42,7 +42,7 @@ they print and the commands that use them:
 | `memory` | [Memory and pointer encodings](../agents/sea-vc/memory.md) | `--mem`, `--ptr-mode`, `--ptr-companion`, `--ptr-meta-*` |
 | `seam` | [SeaM](../agents/sea-vc/seam.md) | `--seam`, `--seam-*`, `--narrow-offsets`, `--eq-audit`, `--words-check` |
 | `ackermann` | [The Ackermann lowering](../agents/sea-vc/ackermann.md) | `--ackermannize`, `--ack-*` |
-| `checks` | [Discharge jobs and named assumptions](../agents/sea-vc/checks.md) | `--check-inb`, `--check-align`, `--check-ptr-index`, ... |
+| `checks` | [Discharge jobs and named assumptions](../agents/sea-vc/checks.md) | `--check-inb`, `--check-align`, `--check-ptr-index`, `--recover-asserts`, `--split-asserts`, ... |
 | `split` | [Case splitting](../agents/sea-vc/split.md) | `--split`, `--split-leaves`, `--split-auto`, `--split-candidates`, ... |
 | `reach` | [Reachability of check sites](../agents/sea-vc/reach.md) | `--reach`, `--reach-*` |
 | `replay` | [Counterexamples: replay, prints, locations](../agents/sea-vc/replay.md) | `--print*`, `--replay-original`, ... |
