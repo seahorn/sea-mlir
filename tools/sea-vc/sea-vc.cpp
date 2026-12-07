@@ -3768,12 +3768,22 @@ int main(int argc, char **argv) {
       with = "--unroll-check-cuts";
     else if (replayOriginalOpt)
       with = "--replay-original";
+    // the check-inb job's own options, which the split does not read
+    else if (checkInbDir.getNumOccurrences())
+      with = "--check-inb-dir";
+    else if (checkInbKeep.getNumOccurrences())
+      with = "--check-inb-keep";
+    else if (checkInbStatic.getNumOccurrences())
+      with = "--check-inb-static";
+    else if (checkInbMaxTime.getNumOccurrences())
+      with = "--check-inb-max-time";
     if (!with.empty()) {
       sea::diag::error("vc.split-asserts-job",
                        "--split-asserts is not with " + with +
                            ": a job of its own, whose property is not the "
-                           "program's asserts, or a check the parts do "
-                           "not compose (docs/design/RecoverAsserts.md)");
+                           "program's asserts, a check the parts do not "
+                           "compose, or an option of the --check-inb job "
+                           "(docs/design/RecoverAsserts.md)");
       return 1;
     }
   }

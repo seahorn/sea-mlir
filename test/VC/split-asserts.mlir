@@ -2,6 +2,9 @@
 // RUN: sea-vc %s --program=chain --lower --recover-asserts | FileCheck %s --check-prefix=REC
 // RUN: sea-vc %s --program=chain --lower --recover-asserts --split-asserts --split-asserts-log | FileCheck %s --check-prefix=CHAIN
 // RUN: sea-vc %s --program=chain --lower --recover-asserts --split-asserts --format=jsonl | FileCheck %s --check-prefix=JSON
+// RUN: rm -rf %t.dir
+// RUN: sea-vc %s --program=chain --lower --recover-asserts --split-asserts --vcgen-only --split-asserts-dir=%t.dir | FileCheck %s --check-prefix=PREP
+// RUN: %python -c "import json,sys; m=json.load(open(sys.argv[1])); p=m['parts'][2]; print(m['format'], sorted(m['counters'].items()), 'discharge' in m, 'check_id' in p, p['at'], p['assumed'], p['assumed_at'])" %t.dir/manifest.json | FileCheck %s --check-prefix=MAN
 // RUN: sea-vc %s --program=bad --lower | FileCheck %s --check-prefix=BADONE
 // RUN: sea-vc %s --program=bad --lower --recover-asserts --split-asserts | FileCheck %s --check-prefix=BAD
 // RUN: sea-vc %s --program=chain --lower --recover-asserts --recover-asserts-markers | FileCheck %s --check-prefix=MARK
@@ -26,6 +29,11 @@
 // CHAIN: result: unsat
 // JSON: {"kind":"split-asserts.part","part":2,"at":"c.c:3:3","assumed":2,"result":"unsat","status":0,
 // JSON: {"kind":"result","value":"unsat"
+// The manifest states what the split did: no discharge, no check ids, the
+// asserts each part assumes.
+// PREP: split-asserts.manifest: {{.*}}manifest.json parts=3
+// PREP: result: none
+// MAN: sea-vc-split-asserts [('asserts', 3), ('folded', 0), ('parts', 3), ('trivial', 0)] False False c.c:3:3 2 ['c.c:1:3', 'c.c:2:3']
 // MARK: vc.recover-asserts: edge=2 assume=1 residual=0 conjuncts=0 trivial=0 markers=0 matched=0
 // MARK: result: unsat
 sea.program @chain {

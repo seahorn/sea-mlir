@@ -970,13 +970,24 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       llvm::json::Array argv;
       for (const std::string &s : sp.argv)
         argv.push_back(s);
-      partsJ.push_back(llvm::json::Object{{"index", int64_t(sp.index)},
-                                          {"check_id", sp.checkId},
-                                          {"at", sp.at},
-                                          {"mlir", sp.mlir},
-                                          {"argv", std::move(argv)},
-                                          {"stdout", sp.stdoutFile},
-                                          {"stderr", sp.stderrFile}});
+      llvm::json::Object pj{{"index", int64_t(sp.index)},
+                            {"at", sp.at},
+                            {"mlir", sp.mlir},
+                            {"argv", std::move(argv)},
+                            {"stdout", sp.stdoutFile},
+                            {"stderr", sp.stderrFile}};
+      // --split-asserts: the asserts the part assumes, no check id
+      if (o.splitAsserts()) {
+        const PartCheck &pc = partChecks[sp.index];
+        llvm::json::Array locs;
+        for (const std::string &l : pc.assumedAt)
+          locs.push_back(l);
+        pj["assumed"] = pc.assumed;
+        pj["assumed_at"] = std::move(locs);
+      } else {
+        pj["check_id"] = sp.checkId;
+      }
+      partsJ.push_back(std::move(pj));
     }
     llvm::json::Array jobArgs;
     for (const std::string &s : o.jobArgs)
@@ -1014,25 +1025,26 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                                   {"folded", int64_t(folded)},
                                   {"parts", int64_t(parts.size())},
                                   {"trivial", int64_t(trivialN)}}},
-        {"parts", std::move(partsJ)},
-        // the job-level inputs of check-inb.discharges (docs/design/
-        // CheckInb.md, "Rebuilding the discharges line")
-        {"discharge",
-         llvm::json::Object{
-             {"pointer_width", int64_t(facts.ptrWidth)},
-             {"largest_object",
-              llvm::toString(facts.largestObject, 10, /*Signed=*/false)},
-             {"nowrap_implied", nowrapImplied},
-             {"null_noop", int64_t(facts.nullNoop)},
-             // 0 since pair keys removed A-SHADOW-ROOM (fields are only
-             // ever added; docs/design/CheckInb.md)
-             {"shadow_room", int64_t(0)},
-             {"under", [&] {
-                llvm::json::Array a;
-                for (const std::string &u : jobUnder)
-                  a.push_back(u);
-                return a;
-              }()}}}};
+        {"parts", std::move(partsJ)}};
+    // the job-level inputs of check-inb.discharges (docs/design/
+    // CheckInb.md, "Rebuilding the discharges line"); --split-asserts
+    // discharges nothing
+    if (!o.splitAsserts())
+      manifest["discharge"] = llvm::json::Object{
+          {"pointer_width", int64_t(facts.ptrWidth)},
+          {"largest_object",
+           llvm::toString(facts.largestObject, 10, /*Signed=*/false)},
+          {"nowrap_implied", nowrapImplied},
+          {"null_noop", int64_t(facts.nullNoop)},
+          // 0 since pair keys removed A-SHADOW-ROOM (fields are only
+          // ever added; docs/design/CheckInb.md)
+          {"shadow_room", int64_t(0)},
+          {"under", [&] {
+             llvm::json::Array a;
+             for (const std::string &u : jobUnder)
+               a.push_back(u);
+             return a;
+           }()}};
     if (mlir::failed(writeFileAtomic(
             dir + "/manifest.json",
             [&](llvm::raw_ostream &os) {

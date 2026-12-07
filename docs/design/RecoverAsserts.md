@@ -362,9 +362,12 @@ assert i after passing every assert before it.
 `--split-asserts` needs `--lower` (`vc.split-asserts-config`) and is
 refused with `--check-inb`, `--check-align`, `--check-ptr-index`,
 `--reach`, `--range-fold=check`, `--ptr-companion=check`,
-`--unroll-check-cuts` and `--replay-original` (`vc.split-asserts-job`),
+`--unroll-check-cuts`, `--replay-original` and the options only the
+`--check-inb` job reads (`--check-inb-dir`, `--check-inb-keep`,
+`--check-inb-static`, `--check-inb-max-time`) (`vc.split-asserts-job`),
 and by `--summarize-loops`: jobs whose property is not the program's
-asserts, or checks the parts do not compose yet. `--split-asserts-dir`
+asserts, checks the parts do not compose yet, or options the split would
+ignore. `--split-asserts-dir`
 keeps the parts and the manifest, as `--check-inb-dir` does.
 
 ### Workflow: lemma chains

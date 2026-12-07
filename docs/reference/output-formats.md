@@ -481,6 +481,16 @@ result and the exit status combine the parts as for `--check-inb`.
 | `split-asserts.part-diags: none \| <kind>=<parts> ...` | the diagnostic kinds of the parts' stderr |
 | `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds; the job discharges nothing |
 
+The job directory's `manifest.json` (`--split-asserts-dir`, `--vcgen-only`)
+has the fields of the `--check-inb` manifest
+([the design note](../design/CheckInb.md#the-manifest)) but `discharge`:
+`format` `sea-vc-split-asserts`, `version`, `sea_vc_version`, `sea_vc`,
+`cwd`, `config`, `source` (`path`, `sha256`), `program`, `args`,
+`counters` (`asserts`: the program's asserts before the lowering,
+`folded`, `parts`, `trivial`) and `parts`, each with `index`, `at`,
+`assumed`, `assumed_at` (an array of locations), `mlir`, `argv`, `stdout`
+and `stderr` (no `check_id`).
+
 ### Where a counterexample fails
 
 After `replay: assert-failed` (`sea-vc`) or `status: assert-failed`
