@@ -19,34 +19,18 @@ output and choosing the next run.
 $ sea-run p.mlir --fuzz=10000 --seed=1 --fuzz-out=out
 ```
 
-| option | effect |
-|---|---|
-| `--fuzz=<n>` | run `n` trials |
-| `--fuzz-time=<s>` | run for at most `s` seconds (with `--fuzz`: whichever ends first) |
-| `--seed=<n>` | the seed of every random choice |
-| `--corpus=<dir or file>,...` | seed entries: corpus files, or directories of them (their files in name order) |
-| `--fuzz-out=<dir>` | write failing inputs and inputs that reached new coverage as corpus files; the directory must be new or empty |
-| `--fuzz-dict=false` | no dictionary values (see below) |
-| `--fuzz-dict-share=<p>` | the probability that a fresh value and that a mutation is a dictionary value; unset: 1/2 of fresh values and 1/5 of mutations (see below) |
-| `--fuzz-ranges=false` | no range draws: the generator without them (see [Ranges](#ranges)); default on |
-| `--fuzz-range-share=<p>` | the probability that a trial uses range draws; the other trials use the generator without them (default 0.5; see [Ranges](#ranges)) |
-| `--fuzz-progress=<s>` | print a `fuzz.progress` line every `s` seconds (see [Progress](#progress)); default 0: none |
-| `--fuzz-coverage-out=<file>` | write the covered blocks, edges, assumes and paths by id at the end (see [Progress](#progress)) |
-| `--fuzz-cmp` | comparison coverage: operand distance buckets of every comparison, branch distances of the blocking assumes (see [Model coverage](#model-coverage)); default on, `--fuzz-cmp=false` turns it off |
-| `--fuzz-gates` | one `fuzz.gate` line per `sea.assume` and `sea.unreachable`: trials that passed it and that it blocked (see [Model coverage](#model-coverage)) |
-| `--fuzz-reachable=<file>` | the output of `sea-vc --reach=blocks` on the same file: block coverage of the reachable blocks, the uncovered ones named (see [Model coverage](#model-coverage)) |
-| `--fuzz-keep=<reason>,...` | why a trial joins the corpus: `blocks` (default), `cmp`, `frontier`, `all` (see [Corpus feedback](#corpus-feedback)) |
-| `--fuzz-corpus-max=<n>` | at most `n` corpus entries; kept trials past it are dropped and counted (default 0: no bound) |
-| `--fuzz-sync=<dir>,...` | every `--fuzz-sync-period` seconds, run the new-coverage files of other processes' `--fuzz-out` directories as trials (see [Corpus sync](#corpus-sync)) |
-| `--fuzz-sync-period=<s>` | the seconds between two reads of the `--fuzz-sync` directories (default 5, not tuned) |
-| `--fuzz-strategy=corpus\|mcmc` | how a trial after the seeds gets its input: a mutated corpus entry (`corpus`, the default) or a chain led by a cost (`mcmc`; see [MCMC strategy](#mcmc-strategy)) |
-| `--fuzz-mcmc-beta=<b>`, `--fuzz-mcmc-restart=<n>`, `--fuzz-mcmc-share=<p>` | with `--fuzz-strategy=mcmc`: the acceptance of a move that raises the cost (default 1), a restart after `n` moves without a new best (default 1000; 0: never), the probability that a trial is a chain move (default 1); not tuned |
-| `--keep-going` | count failures instead of stopping at the first |
-| `--defer-memory-errors` | go on past memory-safety violations; one is a failure only if the run reaches the end (see below) |
-| `--input-file=<file>` | run once on a corpus file (without `--fuzz`) |
-| `--max-steps=<n>` | the step limit of each trial |
-| `--fuzz-sites` | list the input sites and exit, without running (see [For agents](#for-agents)) |
-| `--fuzz-serve` | run on inputs sent as JSON lines on stdin (see [Driving the fuzzer from Python](#driving-the-fuzzer-from-python)) |
+`--fuzz=<n>` runs `n` trials, `--fuzz-time=<s>` at most `s` seconds
+(both: whichever ends first), `--seed=<n>` seeds every random choice,
+`--corpus` gives seed inputs and `--fuzz-out` a new or empty directory for
+the failing and new-coverage inputs. Every option, with its full
+description, is on the pages of the `sea-run --help` categories:
+[Fuzzing campaigns](../agents/sea-run/fuzz.md) (`fuzz`),
+[Corpus, strategy, model coverage](../agents/sea-run/steer.md) (`steer`),
+[Reach targets](../agents/sea-run/reach.md) (`reach`),
+[Runs driven over stdin](../agents/sea-run/serve.md) (`serve`), and
+`--max-steps`, `--input-file` on [Inputs and the run](../agents/sea-run/run.md),
+`--defer-memory-errors` on
+[Abstract programs and memory safety](../agents/sea-run/memory.md).
 
 All trials run in one process: the program is parsed once.
 

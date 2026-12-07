@@ -11,7 +11,9 @@ COMBINATIONS (a heading line starts in column 0 with capitals; the section
 runs to the next heading). Each `--flag` there must be an option of HELP
 (a line `  --flag ...`, `  --flag=...` or `  --flag[=...`), not only of
 --help-hidden. Flags after another tool's name on the line (sea-run,
-sea-opt, utils/reduce-test.py, ...) are that tool's and not checked.
+sea-opt, utils/reduce-test.py, ...) are that tool's and not checked; the
+guide's own tool is the first word of its first line (`sea-vc agent
+guide`, `sea-vc --agent=x: ...`).
 In the STATUS section of the status topic, the advice is checked: each
 `-> ...` line (meaning, next step) with its deeper-indented continuation
 lines; the condition lines (the code and what made it) are not, so a code
@@ -30,14 +32,14 @@ OTHER = re.compile(r"(?<![\w/-])(?:utils/)?(sea-[a-z-]+|[a-z-]+\.py|z3)(?![\w-])
 FLAG = re.compile(r"(?<![\w-])--([a-z][a-z0-9-]*)")
 
 
-def own(line):
+def own(line, self_):
     """The parts of LINE that are not another tool's command."""
-    out, tool, pos = [], "sea-vc", 0
+    out, tool, pos = [], self_, 0
     for m in OTHER.finditer(line):
-        if tool == "sea-vc":
+        if tool == self_:
             out.append(line[pos : m.start()])
         tool, pos = m.group(1), m.end()
-    if tool == "sea-vc":
+    if tool == self_:
         out.append(line[pos:])
     return " ".join(out)
 
@@ -51,7 +53,10 @@ def main():
             visible.add(m.group(1))
     topic, section, seen, missing = "router", None, {}, 0
     advice = None
-    for line in open(guide):
+    with open(guide) as f:
+        lines = f.readlines()
+    self_ = lines[0].split()[0] if lines and lines[0].split() else "sea-vc"
+    for line in lines:
         m = TOPIC.match(line)
         if m:
             topic, section = m.group(1), None
@@ -72,7 +77,7 @@ def main():
             elif advice is None or indent <= advice:
                 advice = None
                 continue
-        for flag in FLAG.findall(own(line)):
+        for flag in FLAG.findall(own(line, self_)):
             seen.setdefault(flag, f"{topic} {section}")
     for flag, where in sorted(seen.items()):
         if flag not in visible:

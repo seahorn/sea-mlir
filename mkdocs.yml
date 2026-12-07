@@ -126,6 +126,16 @@ nav:
           - "Slow runs and blowups": agents/sea-vc/slow.md
           - "Config files": agents/sea-vc/config.md
           - "Exit status codes": agents/sea-vc/status.md
+      - sea-run reference:
+          - agents/sea-run/index.md
+          - "Inputs and the run": agents/sea-run/run.md
+          - "Abstract programs and memory safety": agents/sea-run/memory.md
+          - "Output, prints, logs": agents/sea-run/output.md
+          - "Fuzzing campaigns": agents/sea-run/fuzz.md
+          - "Corpus, strategy, model coverage": agents/sea-run/steer.md
+          - "Reach targets": agents/sea-run/reach.md
+          - "Runs driven over stdin": agents/sea-run/serve.md
+          - "Exit status codes": agents/sea-run/status.md
   - Contributing to Sea-MLIR:
       - Contributor gates: agents/gates.md
       - Contributor rules: agents/rules.md

@@ -9,7 +9,9 @@ workflow answers which goal, the exit codes and a list of workflow topics,
 each printed by `sea-vc --agent=<topic>` (`--agent=all`: all of them). Its
 options are in `sea-vc --help`, one line each, grouped by category; each
 category names its page under [sea-vc reference](sea-vc/index.md), which
-holds the details.
+holds the details. `sea-run --agent` is a map of the same kind (running a
+program, fuzzing it, replaying inputs), with its pages under
+[sea-run reference](sea-run/index.md).
 
 ```bash
 sea-vc --agent
@@ -48,6 +50,7 @@ benchmark harness.
 |---|---|
 | Does the assertion hold for all inputs? | `sea-vc` |
 | What does the program do on these inputs? | `sea-run --input=<site>=<value>,...` |
+| Is there a failing input, found cheaply, before or beside a proof? | `sea-run --fuzz` (`sea-run --agent=fuzz`) |
 | Which inputs get past an assume, and how far do random runs get? | `sea-run --fuzz` ([Steering the fuzzer](fuzzing.md)) |
 | Is the program well formed? What does a pass do to it? | `sea-opt` (`--sea-vc-lower` is what `sea-vc --lower` runs) |
 | What does the solver see? | `sea-vc --smt2` |
@@ -121,5 +124,6 @@ unsupported is skipped silently: an operation, layout or form that
 
 Every exit status of sea-vc, which ones are bugs and what to do with
 each: [Exit status codes](sea-vc/status.md) (`sea-vc --agent=status`
-prints the table); the other tools' codes are in
+prints the table); sea-run's: [Exit status codes](sea-run/status.md)
+(`sea-run --agent=status`); the other tools' codes are in
 [Output formats](../reference/output-formats.md#exit-codes).

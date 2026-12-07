@@ -793,15 +793,20 @@ entry function's call last; `path_inlined` is parallel to `path`, with
 only when it applies. An `i1` printed with `fmt` `auto` has a JSON
 boolean as its `value`.
 
-`sea-run` has `program`, `nondet` and `memread` (with `origin`; a cell of
-an abstract memory has `obj` and `off` instead of `addr`), `value` (with
-`--trace`), `status` (one record for the `status:`, `at:`, `assert-*`,
-`reached:`, `message:` and `deferred:` lines, with the location fields of
-`replay`; `reached` and `reached_at` for a `memory-error`, `deferred`,
-`deferred_kind` and `deferred_at` for a run that went past a violation),
-`stat` (for `steps`), `reach` (with `--reach-targets`: `id`, `status`
-`reached` or `not-reached`, `op`, [`by`], [`witness`], [`at`,
-`at_inlined`, `at_name`]), and the print kinds.
+The record kinds of `sea-run` (the print kinds are those above):
+
+| kind | fields |
+|---|---|
+| `program` | `name` |
+| `nondet` | `site`, [`ctx`] (a string, `[3,0]`), `callee`, `width`, `value`, `origin` (`input`\|`zero`\|`random`) |
+| `memread` | `site`, [`ctx`], `addr`, or `obj` + `off` for a cell of an abstract memory (no address), `width`, `value`, `origin`, [`obj` + `off`] (a placed cell in an object; text `obj=&<obj>[<off>]`) |
+| `value` | (`--trace`) `def` (the op name, or `block-arg`), `loc`, `type`, [`value`], [`ptr`] (the pointer token) |
+| `status` | `status`, [`loc`] (`at:`), [`at`, `at_inlined`, `at_name`] (assert-at), [`op`, `op_inlined`, `op_name`] (assert-op), [`assert_ctx`] (a string, `[3,0]`), [`path`] (an array) [`path_inlined`], [`box_all_false`, `box_all_op`, `box_all_op_inlined`, `box_all_op_name`], [`reached`, `reached_at`, `reached_at_inlined`, `reached_at_name`] (a `memory-error`), [`message`], [`deferred`, `deferred_kind`, `deferred_at`, `deferred_at_inlined`, `deferred_at_name`] (a run that went past a violation); one record for the `status:`, `at:`, `assert-*`, `reached:`, `message:` and `deferred:` lines (its `text` has several lines) |
+| `reach` | (`--reach-targets`) `id`, `status` (`reached`\|`not-reached`), `op`, [`by`], [`witness`], [`at`, `at_inlined`, `at_name`]; `reach.summary` is a `stat` record |
+| `stat` | `key`, `value`: `steps`, and the `fuzz.*` lines (their `k=v` fields too; `fuzz.blocked`: `sites` and `cond` as strings) |
+| `response`, `error`, `summary` | `--fuzz-serve` ([Driving the fuzzer from Python](fuzzing.md#driving-the-fuzzer-from-python)) |
+
+The `--agent` guide of `sea-run` is text whatever `--format` says.
 
 ## BRUNCH statistics
 

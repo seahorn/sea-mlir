@@ -117,7 +117,7 @@ REC-STATUS: agent-recommended.checked: 2 flags
 # Every option of sea-vc is in --help-hidden, under the category of a docs
 # page that describes it.
 RUN: sea-vc --help-hidden > %t/help-hidden.txt
-RUN: %python %S/Inputs/seavc-options-check.py %sea_src_root %t/help-hidden.txt | FileCheck %s --check-prefix=OPTS
+RUN: %python %S/Inputs/agent-options-check.py %sea_src_root %t/help-hidden.txt | FileCheck %s --check-prefix=OPTS
 OPTS-NOT: options.missing
 OPTS: options.checked: {{[1-9][0-9]+}} options
 
@@ -126,10 +126,10 @@ RUN: mkdir -p %t/root/tools/sea-vc %t/root/docs/agents/sea-vc
 RUN: printf 'static cl::opt<bool> a("only-here", cl::desc("x"));\n' > %t/root/tools/sea-vc/sea-vc.cpp
 RUN: printf -- '--log --log-file\n' > %t/root/docs/agents/sea-vc/x.md
 RUN: printf 'x: X (docs/agents/sea-vc/x.md):\n  --only-here - x\n  --log - x\n  --log-file - x\n' > %t/hh.txt
-RUN: not %python %S/Inputs/seavc-options-check.py %t/root %t/hh.txt | FileCheck %s --check-prefix=NODOC
+RUN: not %python %S/Inputs/agent-options-check.py %t/root %t/hh.txt | FileCheck %s --check-prefix=NODOC
 NODOC: options.missing-docs: only-here docs/agents/sea-vc/x.md
 RUN: printf 'General options:\n  --only-here - x\n' > %t/hh2.txt
-RUN: not %python %S/Inputs/seavc-options-check.py %t/root %t/hh2.txt | FileCheck %s --check-prefix=NOHELP
+RUN: not %python %S/Inputs/agent-options-check.py %t/root %t/hh2.txt | FileCheck %s --check-prefix=NOHELP
 NOHELP: options.missing-help: only-here
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors

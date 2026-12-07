@@ -2,11 +2,11 @@ RUN: sea-run --agent | FileCheck %s --check-prefix=RGUIDE
 RUN: sea-opt --agent | FileCheck %s --check-prefix=OGUIDE
 
 RGUIDE: sea-run agent guide
-RGUIDE: STATUS CODES:
+RGUIDE: STATUS (exit code
 OGUIDE: sea-opt agent guide
 OGUIDE: STATUS CODES:
 RUN: sea-vc --agent=replay | FileCheck %s --check-prefix=VPRINT
-RUN: sea-run --agent | FileCheck %s --check-prefix=RPRINT
+RUN: sea-run --agent=output | FileCheck %s --check-prefix=RPRINT
 RUN: sea-opt --agent | FileCheck %s --check-prefix=OPRINT
 
 VPRINT: PRINTS
@@ -17,7 +17,7 @@ RUN: sea-vc --agent=slow | FileCheck %s --check-prefix=VSLOW
 VSLOW: docs/agents/slow-vc.md
 VSLOW: z3 -v:10 -st
 VSLOW: --dag-stats
-RPRINT: PRINTS (docs/design/Print.md)
+RPRINT: docs/design/Print.md
 OPRINT: sea-print-strengthen
 RUN: sea-reduce --agent | FileCheck %s --check-prefix=DGUIDE
 DGUIDE: sea-reduce agent guide

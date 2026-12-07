@@ -58,6 +58,23 @@
   (with `--solver=z3`), as it does `solver.yices-param`.
 - `include/sea/Support/AgentGuide.h`: `runAgentGuide` prints a guide of a
   router and topics, for other tools to adopt.
+- `sea-run --agent` is a router of the same kind (under 3 KB): what the
+  interpreter is for, a goal -> workflow table with fuzzing as its own
+  goal, the exit codes and the topics run, fuzz, steer, replay, memory,
+  reach, output, serve, status (`--agent=<topic>`, each under 6 KB;
+  `--agent=all`; an unknown topic is status 1). The fuzz topic says how
+  fuzzing finds bugs before a proof and cross-checks a sea-vc verdict.
+  The former guide (49 KB) moved to docs/agents/sea-run/, one page per
+  `--help` category, which link the fuzzing reference for what it
+  already describes; the sea-run section of docs/reference/cli.md and
+  the option table of docs/reference/fuzzing.md point to those pages,
+  and the sea-run jsonl kinds are a table in
+  docs/reference/output-formats.md.
+- `sea-run --help` groups the options in those categories (run, memory,
+  output, fuzz, steer, reach, serve), one line each with its default;
+  `--fuzz-sync-period` moved to `--help-hidden`. The first and last lines
+  of `--help`, and a usage error, point to `sea-run --agent`. No option
+  changed its name, value or default.
 - sea-vc stops with exit status 1 when the solver answers ERROR (verdict,
   `--ack-relax` rounds, `--reach`), for every backend; it was `unknown`
   before.

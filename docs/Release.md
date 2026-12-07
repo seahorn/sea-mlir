@@ -56,9 +56,11 @@ include it (see [Reporting a bug](#reporting-a-bug)).
 - **The reducer** (`sea-reduce`, `sea-reduce-test`): test-case reduction
   for sea programs ([Reducer.md](Reducer.md)).
 - **Machine-readable output**: `--format=jsonl` (`sea-vc`, `sea-run`) and
-  `--agent` (a terse guide to each tool; `sea-vc --agent` is a map of
-  workflows and exit codes, `sea-vc --agent=<topic>` one workflow, and the
-  option details are in `--help` and [docs/agents/sea-vc/](agents/sea-vc/index.md)).
+  `--agent` (a terse guide to each tool; `sea-vc --agent` and
+  `sea-run --agent` are maps of workflows and exit codes,
+  `--agent=<topic>` one workflow, and the option details are in `--help`,
+  [docs/agents/sea-vc/](agents/sea-vc/index.md) and
+  [docs/agents/sea-run/](agents/sea-run/index.md)).
 - `sea-opt`: an `mlir-opt` driver with the sea dialect and its passes.
 
 The exporter from LLVM bitcode to the sea dialect (`--horn-sea-mlir-export`)
@@ -359,6 +361,8 @@ sea-vc --help                               # every option, one line each
 # run the interpreter on given nondet values (site=value)
 sea-run p.mlir --input=0=5,1=-1
 sea-run p.mlir --missing=zero --print=tree
+sea-run p.mlir --fuzz=100000 --seed=1 --fuzz-out=o1   # fuzz: random runs
+sea-run --agent                             # workflows, exit codes, topics
 
 # run passes (what sea-vc --lower runs; the module on stdout)
 sea-opt p.mlir --sea-vc-lower
@@ -455,8 +459,9 @@ exporter can add to every location (`fused<"llvm @f %bb #i">[...]`, its
 debugging mode) is never shown as a position or a name; `at:` shows it,
 as part of the whole MLIR location.
 
-`sea-run`: 0 when the run ends (with any status but error), and 1 on an
-error. `sea-opt`: 0 ok, 1 on a parse, verify or pass failure.
+`sea-run`: 0 when the run ends (with any status but error or
+memory-error), 4 on a memory-safety finding (`--defer-memory-errors`), and
+1 on an error ([Exit status codes](agents/sea-run/status.md)). `sea-opt`: 0 ok, 1 on a parse, verify or pass failure.
 `sea-seam-export`: 0 exported, 1 error (including a construct the format
 cannot express), 3 exported with unexpressible rule firings.
 
