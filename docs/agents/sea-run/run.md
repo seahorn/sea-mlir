@@ -59,7 +59,7 @@ A corpus file (`--input-file`, `--corpus`, the files `--fuzz-out` and `--reach-w
 Two limits of this reading, as of this version:
 
 - A `sea-vc` counterexample of an abstract program (one that `--lower` placed) names each memory cell by the address placement gave it (`memread: site=0 addr=134512640 ... obj=&heap.1[0]`). `sea-run` on the abstract input program keys cells by object and offset (`0@heap.1+0`) and does not map the address: the run stops with `no input for cell heap.1+0 of memory site 0` (status `error`). Run the program sea-vc encoded instead (`sea-vc p.mlir --lower --print-lowered=low.mlir`, then `sea-run low.mlir --input-file=out.txt`), or let `sea-vc --replay-original` run the input program on the model.
-- `--input-file` reads text. A `--format=jsonl` run's lines are not `nondet:` / `memread:` lines; they are skipped like the other lines of a saved run, without an error, so the run gets no inputs from them. Convert first: `jq -r .text run.jsonl > run.txt`.
+- `--input-file` reads text: a `--format=jsonl` run's lines give no inputs (they are skipped like the other lines of a saved run, or stop the read with a misleading `bad corpus line` error); with `--missing=zero|random` such a run goes on without its inputs. Convert with `jq -r .text run.jsonl > run.txt`.
 
 ## Commands
 

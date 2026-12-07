@@ -47,7 +47,6 @@ RUN: sea-vc sat.mlir --lower > out.txt
 RUN: sea-run sat.mlir --input-file=out.txt | FileCheck %s --check-prefix=FAILED
 RUN: sea-vc sat.mlir --lower --print-lowered=low.mlir > /dev/null
 RUN: sea-run low.mlir --input-file=out.txt | FileCheck %s --check-prefix=FAILED
-RUN: sea-run run.mlir --input=0=5,1=-1 --format=jsonl > run.jsonl
 
 # memory
 RUN: not sea-run oob.mlir --input=0=9 | FileCheck %s --check-prefix=OOB

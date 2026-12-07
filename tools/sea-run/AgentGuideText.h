@@ -142,11 +142,14 @@ WITH SEA-VC (sea-vc --agent):
   before a proof   fuzz first: a failure is the answer, no VC needed
   sat              already a concrete run: replay it here (--agent=replay)
   unsat            fuzz the same program: a fuzz.failure contradicts it
-                   unless the unsat rests on what the run goes past: the
-                   --unroll bound (runs here have none), an assume.* line
-                   (memset or symbolic-size bounds), the --seam premises;
+                   unless the unsat rests on what the run goes past: any
+                   assume.* or seam.* premise line it printed (--unroll:
+                   assume.unroll-bound; the list: docs/agents/rules.md),
+                   and the trusted front-end promises (this run warns
+                   interp.ptr-index-promise / interp.align-promise);
                    else a sea-mlir bug: reduce (utils/reduce-test.py)
   unknown, slow    fuzz meanwhile; sea-vc p.mlir --reach=blocks > r.txt
+                   (BMC form; a program with loops: --agent=steer)
                    then --fuzz-reachable=r.txt: block coverage of the
                    reachable blocks; sea-vc --reach --reach-corpus=o1
                    queries only what the corpus did not reach
@@ -290,8 +293,8 @@ FOOT-GUNS:
     the abstract input program does not map them, so the run stops: no
     input for cell heap.1+0. Run the lowered program (above), or use
     sea-vc --replay-original.
-  - --input-file reads text: the lines of a jsonl run are skipped, without
-    an error.
+  - --input-file reads text: a jsonl run's lines give no inputs (skipped,
+    or a misleading 'bad corpus line' error); convert with jq -r .text.
   - A nondet: line whose callee= is not its site's is warned
     (interp.input-callee-mismatch) and used: a run of another program?
   - A site given twice (in the file, or there and in --input) is an error;
@@ -456,7 +459,7 @@ requests), --seed, --max-steps, --defer-memory-errors.
 FOOT-GUNS:
   - The program must be a file: stdin holds the requests.
   - Not with --fuzz, --fuzz-time, --input, --input-file, --corpus, --trace,
-    --format, --fuzz-sites, --keep-going or --fuzz-out.
+    --format, --fuzz-sites, --fuzz-dict, --keep-going or --fuzz-out.
   - A bad request gets {"kind":"error", ...} and runs nothing; the server
     goes on. EOF ends it with a {"kind":"summary"} line, exit 0.
   - Join blocked assumes on the id, not the location (inlined code repeats
