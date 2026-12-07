@@ -1197,7 +1197,7 @@ static cl::opt<std::string>
 static cl::opt<std::string>
     eqAudit("eq-audit",
             cl::desc("With --seam: classify undecided equalities (N per "
-                     "source; default 200)"),
+                     "source, 200 without N); default off"),
             cl::ValueOptional, cl::value_desc("N"), cl::cat(catSeam));
 
 static cl::opt<unsigned>

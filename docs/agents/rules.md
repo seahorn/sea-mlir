@@ -72,24 +72,13 @@ Analysis, Conditional Soundness, and Proving the Absence of Errors*, SAS
 - A `sat` counts only when it replays: `replay: assert-failed` and
   `validate: ... mismatches=0`. sea-vc prints `result: sat` only then;
   `solver-answer: sat` is the solver's answer before the replay.
-- Exit status 2 (the replay disagrees with the model) and 5 (an invalid
-  rewrite) are bugs in sea-mlir. So is a crash, or a
-  `<pass>.postcondition` error. Reduce and report them; do not interpret
-  the verdict.
-- Exit status 6 (`--replay-original`): the program before the lowering
-  does not fail the assertion of the lowered program's confirmed `sat`. A
-  pass of the lowering changed the program, unless the program depends on
-  where placement puts its objects. Reduce and report it.
-- Exit status 4 under `--seam` means that the program leaves an object on
-  the model's inputs: a memory-safety error, and an inconclusive answer.
-  Exit status 4 with a `premise.failed:` line means that the replay failed
-  a premise assert, not the property (`--symbolic-size=assert`: an
-  allocation exceeded its room): also an inconclusive answer. Exit
-  status 4 with `vc.ack-stride-promise-broken` means that the replay on
-  the model's inputs breaks a front-end GEP promise (nusw / nuw /
-  inbounds) at an access, which the stride rule trusts: the answer is that
-  run. Remove that promise, or all of them, for a counterexample that
-  keeps the promises.
+- An exit status other than 0 after a `sat` is not a
+  counterexample. Some are bugs in sea-mlir (a disagreeing replay, an
+  invalid rewrite, a lowering that changed the program), some an
+  inconclusive answer (a replay that breaks a premise), and status 5
+  can be either: [Exit status codes](sea-vc/status.md) gives every
+  condition, and its "Which are bugs" section says which to reduce and
+  report. Do not interpret the verdict of a bug.
 
 ## Proofs need controls
 

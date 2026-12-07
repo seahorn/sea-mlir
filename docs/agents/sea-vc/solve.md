@@ -20,7 +20,7 @@ The details behind the `sea-vc --help` category `solve` and the workflow topics 
                                  #   assertions rewritten by the arena (the
                                  #   pipeline of sea-terms --rewrite=dag),
                                  #   then z3 with the tactic postblast (z3's
-                                 #   qfbv stage after the bit-blast; simplify
+                                 #   qfbv stage from the bit-blast on; simplify
                                  #   first with a division or remainder);
                                  #   --z3-tactic=aig|bitblast|default|
                                  #   <tactic> replaces it. A query
@@ -145,7 +145,7 @@ The full descriptions; `sea-vc --help` shows one line each.
     - `=z3`: z3 (default)
     - `=yices`: Yices 2
     - `=bitwuzla`: Bitwuzla (if built with BITWUZLA\_ROOT)
-    - `=arena`: the arena rewriter in front of z3, an experiment backend (each check rewritten as sea-terms --rewrite=dag, then z3; docs/design/QfbvDriver.md)
+    - `=arena`: the arena rewriter in front of z3, an experiment backend (each check rewritten as sea-terms --rewrite=dag, then z3; [The arena backend](../../design/QfbvDriver.md#the-arena-backend))
 - `--arena-effort=<string>`: With --solver=arena: the rewrite's effort, full (solve-eqs to its fixpoint, checked by a whole-cone size phase; default) or fast (at most 32 phases, no whole-cone check), as sea-terms --rewrite-effort
 - `--arena-drop-defs`: With `--solver=arena`: drop-def as the rewrite's final phase (definitions x = t whose atom has no other use are removed; a model gives each dropped atom the value of its definition); default off
 - `--arena-log=<prefix>`: With --solver=arena: write the certificate log of each rewrite, \<prefix\>.log, .rules.json, .in.terms, .out.terms (check k \> 1 of the run: \<prefix\>.\<k\>.\*), for utils/arena-certify.py

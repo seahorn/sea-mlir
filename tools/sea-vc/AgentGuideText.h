@@ -723,10 +723,10 @@ STATUS (code: condition -> meaning -> next step):
         program or dropping the premise
   5  (--seam-check) a rewrite firing is invalid or premise-false;
      (--split-check) a split's cases are not exhaustive or a value not
-     exact
+     exact; (--narrow-check) a narrowed index is invalid
      -> do not trust the verdict
-     -> report the firing or the split level; an access out of its
-        object: --check-inb
+     -> report the firing, the split level or the index; an access
+        out of its object: --check-inb
   6  (--replay-original) sat confirmed on the lowered program, not on
      the input program (vc.replay-original-mismatch)
      -> a pass changed the program, or the program depends on placement
