@@ -75,6 +75,8 @@
   `--fuzz-sync-period` moved to `--help-hidden`. The first and last lines
   of `--help`, and a usage error, point to `sea-run --agent`. No option
   changed its name, value or default.
+- `sea-vc --agent` has a goal row for a cheap bug hunt with
+  `sea-run --fuzz`.
 - sea-vc stops with exit status 1 when the solver answers ERROR (verdict,
   `--ack-relax` rounds, `--reach`), for every backend; it was `unknown`
   before.

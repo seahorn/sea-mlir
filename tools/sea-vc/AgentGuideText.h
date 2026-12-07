@@ -35,6 +35,7 @@ unsat holds for every nondet value, under the assume.* lines it prints.
 DECIDE (goal -> start with):
   program in C                SeaHorn: sea yama -y sea-mlir-export
                               (docs/tutorials/index.md, "How a job is made")
+  cheap bug hunt, no solver   sea-run p.mlir --fuzz=100000 (sea-run --agent=fuzz)
   check a program             sea-vc p.mlir --lower            (--agent=verify)
   program has loops           sea-vc p.mlir --lower --unroll=4 (--agent=unroll)
   slow, timeout, memory blowup  --agent=slow
@@ -57,7 +58,7 @@ STATUS (exit code; full list: --agent=status):
 OPTIONS: sea-vc --help (one line each, grouped; --help-hidden: all).
 DOCS PAGES: docs/agents/sea-vc/index.md (a page per --help category),
 docs/agents/index.md (every agent page).
-SISTER TOOLS: sea-run --agent (interpreter), sea-opt --agent (passes),
+SISTER TOOLS: sea-run --agent (interpreter, fuzzing), sea-opt --agent (passes),
 sea-seam-export --agent, utils/reduce-test.py --agent (minimize a job).
 )";
 
