@@ -151,198 +151,29 @@ The details behind the `sea-vc --help` category `ackermann` and the workflow top
 
 ## Output lines
 
-```text
-  vc.ro-arrays: uf=<n> kept-array=<n> reads=<n> | off-ackermann
-                                  (--ro-arrays=uf only: arrays stated as
-                                  functions, arrays kept (used other than
-                                  by select), distinct reads; off-ackermann:
-                                  the eager lowering ran)
-  vc.ackermann: on|off            (with on: vc.ackermann-arrays / -kept /
-                                  -reads / -pairs / -numeral-pairs /
-                                  -offset-pairs / -residue-pairs /
-                                  -leaf-pairs (ites leaf by leaf, layout
-                                  values of the objects) / -decider-pairs
-                                  (--ack-decider: ranges of the cancelled
-                                  difference; of them -decider-residue /
-                                  -interval / -congruence / -signed by
-                                  class, -decider-layout (premise LAYOUT),
-                                  -decider-split (leaf by leaf);
-                                  -decider-always (kept), -decider-budget
-                                  (undecided, a leaf budget hit)) /
-                                  -stride-pairs
-                                  (--ack-stride: trusted GEP promises) /
-                                  -own-reads / -own-pairs /
-                                  -own-same-object / -own-not-eligible
-                                  (--ack-own: reads in one known object,
-                                  pairs of two objects dropped, pairs of
-                                  one object and pairs with a read in no
-                                  known object kept) /
-                                  -arm-reads / -arm-interval-pairs /
-                                  -arm-size0-pairs / -arm-cross-base-pairs
-                                  (--ack-arm: reads with an ARM map; pairs
-                                  dropped: one base, disjoint intervals
-                                  (exact); disjoint once size-0
-                                  provenances are dropped (A-INB);
-                                  different bases (A-INB + A-OWN)) /
-                                  -constraints: arrays lowered and kept,
-                                  distinct reads, read pairs, pairs of two
-                                  different numerals, pairs S + c1, S + c2
-                                  with c1 != c2, and pairs whose symbolic
-                                  difference is a multiple of 2^t while
-                                  c2 - c1 is not (no constraint: never
-                                  equal), constraints added; with vc-time,
-                                  stderr with --smt2)
-  vc.ack-own: on|off-no-premises|off-no-ackermann   (--ack-own: whether
-                                  the ownership drop ran; on:
-                                  vc.ack-own-indices / -boundary-indices:
-                                  read indices in one known object, of them
-                                  those with a select the boundary made
-                                  (resting on a memory operation's or an
-                                  expansion's A-INB); the pair counters are
-                                  vc.ackermann-own-*)
-  vc.ack-arm: on|exact-only|off-no-seam|off-no-ackermann|off-seam-words
-                                  (--ack-arm: whether ARM separation ran;
-                                  exact-only: SeaM's premises off, only
-                                  the exact class; the pair counters are
-                                  vc.ackermann-arm-*)
-  vc.cells-plan: on|off-no-premises|off-no-ackermann|off-seam-words
-                                  (--ack-cells-plan; on: vc.cells-plan-
-                                  reads / -reads-arm-interval / -reads-full-
-                                  object / -reads-unknown / -reads-multi-
-                                  base / -reads-a-inb / -reads-inb-gap /
-                                  -reads-unusable (reads by ARM source; of
-                                  the unknown ones, an address whose ARM
-                                  provenance no A-INB condition names, an
-                                  object of size >= 2^63),
-                                  -groups / -cells / -cells-marked /
-                                  -groups-cells-bound / -arms / -decider-
-                                  dropped / -unknown-constraints / -keep,
-                                  -pairs / -arm-pairs-cross-base / -arm-
-                                  pairs-size0 / -arm-pairs-interval (the
-                                  constrained pairs, those ARM separates,
-                                  by --ack-arm's classes),
-                                  by count: -converted / -reads-converted /
-                                  -removed / -added / -other-object-pairs,
-                                  by bits: -bits-converted / -bits-reads-
-                                  converted / -bits-removed / -bits-keep /
-                                  -bits-cost / -bits-other-object-pairs)
-  vc.narrow: on|off-no-premises|off-no-ackermann   (--narrow-offsets; on:
-                                  vc.narrow-indices / -eligible / -skip-not-
-                                  own / -skip-shared-boundary / -skip-no-
-                                  object / -skip-shadow /
-                                  -skip-size / -skip-many / -skip-shape /
-                                  -reads / -objects / -k-max / -pairs /
-                                  -pair-bits / -mixed: read indices seen,
-                                  those whose every select is a program
-                                  load's read at its own address into one
-                                  object of known size, the others by reason
-                                  (a select the boundary made, such as a
-                                  memmove's read; an own read that is also
-                                  such a select, one node; not one object,
-                                  a shadow
-                                  memory, size 0 or too large, more than 8
-                                  addresses, not base + offset after the
-                                  boundary), reads narrowed, their objects,
-                                  the largest k, constraints compared at k
-                                  bits and the sum of their k, constraints
-                                  with one narrowed read and another (64
-                                  bits); with vc-time, stderr with --smt2;
-                                  vc.narrow-base-aligned / -unaligned: the
-                                  narrowed indices whose object's base is /
-                                  is not a multiple of 2^k, read from the
-                                  placement, see --place-slots)
-  vc.ack-relax: all|off-no-ackermann   (--ack-relax: the selector, or
-                                  not run (no lowering); with a selector:
-                                  vc.ack-relax-candidates: the constraints
-                                  the lowering keeps; with vc-time)
-  vc.ack-relax-stop: unsat|consistent|unknown|rounds|timeout   (--ack-relax,
-                                  after the rounds: the last round's answer
-                                  (consistent: sat, its model breaks no
-                                  candidate), or rounds: the bound was hit
-                                  and the whole query was solved, or
-                                  timeout: --timeout, which bounds the whole
-                                  loop, is gone; result unknown)
-  vc.ack-relax-rounds: <n>        (relaxed solves)
-  vc.ack-relax-kept: <n>          (candidates given to the last relaxed
-                                  solve)
-  vc.ack-relax-round: <i>|fallback kept=<n> result=sat|unsat|unknown
-      broken=<n> [unevaluated=<n>] [conflicts=<n> rlimit=<n>]
-      [engine=tactic|smt|sat|incremental] time=<s>
-                                  (one per solve: candidates given, answer,
-                                  omitted candidates the model breaks (all
-                                  added to the next round; unevaluated: a
-                                  term without a value, counted broken),
-                                  z3's search conflicts and resource count
-                                  (incremental: this check's share); engine:
-                                  z3, incremental mode only, the z3 solver
-                                  of the check, inferred from z3's
-                                  statistics keys (incremental: no
-                                  conflicts yet))
-  vc.ack-relax-conflicts: <n>     (z3: conflicts of every solve, summed)
-  vc.ack-relax-mode: incremental  (--ack-relax-mode=incremental only)
-  vc.ack-relax-time: <s>          (--ack-relax-mode=incremental only: the
-                                  rounds, the fallback and the assertions)
-  vc.ackermann-stride-broken: <n>  (sat, --ack-stride with stride pairs:
-  vc.ackermann-stride-idle: <n>    pairs the rule dropped that the model
-                                  puts at one index with different cells;
-                                  broken: both reads execute (a GEP promise
-                                  broken at an access the run performs;
-                                  printed before the result, the answer is
-                                  sat and the replay judges it: status 4
-                                  with vc.ack-stride-promise-broken if it
-                                  fails; --reach: warning
-                                  vc.ack-stride-reach-retry, run again
-                                  without the rule); idle: a read of the
-                                  pair does not execute (its block's guard
-                                  is false; no promise there))
-  vc.ackermann-stride-exec-unknown: 0|1  (with stride-idle: 1 if a load's
-  vc.ackermann-stride-exec-overflow: <n>  walk of its reads stopped at its
-                                  node bound, so every read counts as
-                                  executed; overflow: read indices with
-                                  more than 16 execution conditions,
-                                  counted as executed)
-  vc.ackermann-model: defaulted=<n> inconsistent=<n> [stride-broken=<n>]
-      [own-broken=<n> own-excused=<n>]   (sat, lowering on: reads at indices the
-                                  query does not read (cell 0; any value
-                                  satisfies the query), and read pairs the
-                                  model gives equal indices but different
-                                  cells: a lowering bug, error
-                                  vc.ackermann-inconsistent, status 2;
-                                  own-broken, of them: pairs --ack-own
-                                  (or --ack-arm across bases / size 0)
-                                  dropped, the model breaks A-INB / A-OWN
-                                  or a read that does not execute lands on
-                                  another object, same error; own-excused:
-                                  all of them, when inconsistent =
-                                  own-broken and the replay fails the
-                                  assertion with mismatches=0: sat, status
-                                  0, warning vc.ack-own-collision-excused;
-                                  stride-broken: pairs --ack-stride
-                                  dropped at one index with different
-                                  cells, also the line
-                                  vc.ackermann-stride-broken: <n> before
-                                  the result: the model breaks a GEP
-                                  promise; if its replay fails, status 4)
-  vc.ack-stride-promise-broken: <gep file:line:col> promise=P1|P2|P3
-      what=nusw|nuw|inbounds breaks=<n> via-memory=0|1
-  vc.ack-stride-promise-broken-access: <op> <file:line:col>
-                                  (sat, stride-broken > 0, the replay
-                                  fails: the first access of the run whose
-                                  address carries a broken GEP promise
-                                  (interp.ptr-index-promise) and that GEP:
-                                  the part of the promise broken, the
-                                  flag, how many (access, broken promise)
-                                  pairs the run has, whether the pointer
-                                  went through memory; error
-                                  vc.ack-stride-promise-broken, status 4,
-                                  also with replay: no-clobber-violated.
-                                  Any such access counts, not only the
-                                  colliding reads'. No such access in the
-                                  run: the other replay errors
-                                  (vc.replay-mismatch /
-                                  vc.replay-no-failure name the colliding
-                                  pairs))
-```
+The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
+
+- [`vc.ro-arrays`](../../reference/output-formats.md#text)
+- [`vc.ackermann`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.ack-own`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.ack-arm`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.cells-plan`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.narrow`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.ack-relax`](../../reference/output-formats.md#text)
+- [`vc.ack-relax-stop`](../../reference/output-formats.md#text)
+- [`vc.ack-relax-rounds`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.ack-relax-kept`](../../reference/output-formats.md#text)
+- [`vc.ack-relax-round`](../../reference/output-formats.md#text)
+- [`vc.ack-relax-conflicts`](../../reference/output-formats.md#text)
+- [`vc.ack-relax-mode`](../../reference/output-formats.md#text)
+- [`vc.ack-relax-time`](../../reference/output-formats.md#text)
+- [`vc.ackermann-stride-broken`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.ackermann-stride-idle`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.ackermann-stride-exec-unknown`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.ackermann-stride-exec-overflow`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.ackermann-model`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.ack-stride-promise-broken`](../../reference/output-formats.md#text)
+- [`vc.ack-stride-promise-broken-access`](../../reference/output-formats.md#text)
 
 ## Options
 

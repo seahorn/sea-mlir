@@ -120,70 +120,21 @@ The details behind the `sea-vc --help` category `solve` and the workflow topics 
 
 ## Output lines
 
-```text
-  smt.z3-max-memory-mb: <n> aig-max-memory=<m>
-                                  (z3: after the check of the verdict, z3's
-                                  peak allocation in this process (MB,
-                                  statistic `max memory`) and the limit of
-                                  its QF_BV tactic's steps after
-                                  bit-blasting (--z3-aig-max-memory). When
-                                  a check whose z3 tactic ran its SAT
-                                  engine (as the QF_BV tactic does) sees
-                                  the peak at or above the limit: warning
-                                  smt.aig-limit-exceeded, the steps may
-                                  have been skipped. A skip on a
-                                  non-incremental check always warns (not
-                                  noted: an incremental check that z3
-                                  hands back to its tactic when the
-                                  incremental solver gives up); a warning
-                                  can be a false alarm (the peak came
-                                  after the steps, or from an earlier
-                                  query: the guard reads the allocation
-                                  after bit-blasting, the peak bounds it).
-                                  Check: --z3-param=verbose=10 prints no
-                                  `(aig` line after `(bit-blast` when
-                                  skipped)
-  solve-timeout: true             (unknown because --timeout expired)
-  mem-limit: hit                  (unknown because --mem-limit was hit
-                                  (RLIMIT_AS: address space, not resident
-                                  memory, so it can hit before the resident
-                                  size reaches the limit):
-                                  z3's memory-out; an allocation that
-                                  fails (operator new: the VC, Bitwuzla's
-                                  C++; LLVM containers: llvm bad-alloc
-                                  handler) prints result: unknown and this line
-                                  and exits 3; Bitwuzla: an unknown within
-                                  the time under --mem-limit. Not detected:
-                                  Yices exits on its own out-of-memory
-                                  (status 16, "Out of memory"), and GMP
-                                  aborts)
-  mem-limit-phase: <phase> [run=<n>]   (after mem-limit: hit: the phase
-                                  running, the last vc.phase start; none:
-                                  before the first phase; solve: the
-                                  solver's own limit)
-  mem-limit-progress: time= blocks= blocks-total= ops= ops-total=
-      nodes-made= [rss-mb= vm-mb=] peak-rss-mb= [slowest-op=
-      slowest-op-time= slowest-op-at=] [biggest-op= biggest-op-nodes=
-      biggest-op-at=]             (a hit in encode, after a progress tick:
-                                  the counters of the last tick, see
-                                  slow.md, PROGRESS; up to --progress-interval old)
-  mem-limit-op: <op> ops=<n> at=<where>   (a hit in encode: the op being
-                                  encoded, n-th in encoding order; where:
-                                  file:line:col, else the location name,
-                                  else -; bytes other than printable
-                                  ASCII, " \ and space shown as ?)
-  arena.config: effort=full|fast drop-defs=0|1
-                tactic=postblast|aig|bitblast|default|<expr>|none
-  arena.checks: <n>               (--solver=arena, after the solve or the
-  arena.rewrite-time: <s>          reach targets: sums over the run's arena
-  arena.solve-time: <s>            checks; rewrite-time: import, rewrite,
-  arena.nodes-before: <n>          export; solve-time: z3; nodes: the cones
-  arena.nodes-after: <n>           at import and after the rewrite;
-  arena.rewrite: rewrites= solve-eqs-fired= dropped= rewrite-timeouts=
-                bv-check-time= (the check of the bit-vector layer, s)
-                                  BRUNCH_STAT for checks, the times and
-                                  the nodes)
-```
+The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
+
+- [`smt.z3-max-memory-mb`](../../reference/output-formats.md#text)
+- [`solve-timeout`](../../reference/output-formats.md#text)
+- [`mem-limit`](../../reference/output-formats.md#text)
+- [`mem-limit-phase`](../../reference/output-formats.md#text)
+- [`mem-limit-progress`](../../reference/output-formats.md#text)
+- [`mem-limit-op`](../../reference/output-formats.md#text)
+- [`arena.config`](../../reference/output-formats.md#text)
+- [`arena.checks`](../../reference/output-formats.md#text)
+- [`arena.rewrite-time`](../../reference/output-formats.md#text)
+- [`arena.solve-time`](../../reference/output-formats.md#text)
+- [`arena.nodes-before`](../../reference/output-formats.md#text)
+- [`arena.nodes-after`](../../reference/output-formats.md#text)
+- [`arena.rewrite`](../../reference/output-formats.md#text)
 
 ## Options
 

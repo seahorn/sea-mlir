@@ -68,30 +68,16 @@ disk) is an error of the flag's kind, and the run stops: `vc.print-lowered`,
 
 ## Output lines
 
-```text
-  tool.version: sea-mlir <x.y.z> (<git describe>)
-                                  (first line, always; with --smt2 on
-                                  stderr; --version: also LLVM and solvers)
-  vc.config: <path>               (--config: each config loaded, in order,
-                                  first; with --smt2 on stderr)
-  program: @<name>
-  object: name=obj.<seg> order=<n> kind=<k> base=<a> size=<s> align=<a>
-                                  (--seam: the base registry, allocation order)
-  vc-time: <seconds>              (generating the VC: encoding, with --seam
-                                  rewriting every load and store, and
-                                  building the query; with --smt2 on stderr)
-  solve-time: <seconds>           (the solver's check, not with --smt2)
-  solver-answer: sat|unsat|unknown  (the solver's answer, after its check;
-                                  not the verdict)
-  result: sat|unsat|unknown|none  (the verdict, one line per run that
-                                  reached a solver: sat / unsat only with
-                                  exit status 0 and a confirmed answer (a
-                                  sat after its replay confirms it); every
-                                  other ending prints unknown, and the
-                                  error lines and the status say why;
-                                  none: no verdict (--vcgen-only,
-                                  --split-candidates))
-```
+The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
+
+- [`tool.version`](../../reference/output-formats.md#text)
+- [`vc.config`](../../reference/output-formats.md#text)
+- [`program`](../../reference/output-formats.md#text)
+- [`object`](../../reference/output-formats.md#text)
+- [`vc-time`](../../reference/output-formats.md#text)
+- [`solve-time`](../../reference/output-formats.md#text)
+- [`solver-answer`](../../reference/output-formats.md#text)
+- [`result`](../../reference/output-formats.md#text)
 
 ## jsonl records
 

@@ -175,142 +175,21 @@ sea.box.set (cell p + stride\*t := f(t) for t \< n, a pure integer body; docs/de
 
 ## Output lines
 
-```text
-  vc.assume-fold: uses=<n> by-assume=<n> by-assert=<n> by-edge=<n>
-      values=<n> branches=<n> selects=<n> asserts-held=<n>
-      asserts-failed=<n> blocks=<n> int-uses=<n> int-values=<n>
-      rounds=<n>
-                                  (--lower, when it folded a use:
-                                  sea-assume-fold, on by default, exact;
-                                  uses of an i1 a dominating assume or
-                                  assert fixes (its condition, conjuncts,
-                                  negations), or every edge into a
-                                  dominating block fixes (cond_br %c: 1 on
-                                  the true edge, 0 on the false one),
-                                  became constants, by-*: by which kind of
-                                  fact; branches / selects:
-                                  ops whose condition did; asserts-held /
-                                  -failed: asserts made 1 (dropped) / 0
-                                  (a direct failure); blocks: no
-                                  longer reachable, erased by canonicalize;
-                                  int-uses / int-values: uses of an
-                                  integer x replaced by K under a fact
-                                  x == K (icmp eq x, K true or icmp ne
-                                  false, same sources and regions; not
-                                  pointers or addresses), and distinct x;
-                                  rounds: rounds that replaced a use (a
-                                  substitution can make a new fact);
-                                  off: --lower-disable=assume-fold;
-                                  docs/design/AssumeFold.md)
-  vc.prune-edges: edges=<n> by-args=<n> dead-target=<n> falsified=<n>
-      cond-br=<n> unreachable=<n> blocks=<n> rounds=<n> fold-uses=<n>
-                                  (--lower, when it pruned an edge:
-                                  sea-prune-edges, on by default, exact for
-                                  the safety query, not under --reach
-                                  unless --reach-fold-facts;
-                                  edges on which no run reaches an assert
-                                  or a halt removed: by-args: constant
-                                  block arguments make the target's leading
-                                  assume 0; dead-target: every path from
-                                  the target blocks; falsified: such
-                                  argument edges where they are; cond-br:
-                                  branches made assume + br; unreachable:
-                                  branches made sea.unreachable; blocks: cut
-                                  off; rounds: with assume-fold /
-                                  canonicalize / cse between them;
-                                  fold-uses: folded in those rounds; off:
-                                  --lower-disable=prune-edges;
-                                  docs/design/PruneEdges.md)
-  vc.assumed-branches: branches=<n> selects=<n> values=<n>
-                                  (cond_br / select ops left whose condition
-                                  an assume fixes: not under the assume, or
-                                  the fold is off; only when there is one;
-                                  each value is a split.assumed-candidate
-                                  of --split-candidates)
-  vc.expand-mem-fill: expanded=<n> cells=<n> kept=<n>
-      expanded-word-layout=<n> expanded-keyed=<n> expanded-other=<n>
-                                  (--lower of a program with sea.mem.fill:
-                                  fills expanded into cell stores, the
-                                  stores, fills kept as SeaM mfill terms
-                                  (--seam: byte memories), and under --seam
-                                  the fills expanded by kind of memory)
-  vc.widen-memory: bytes=<n> classes=<n> k=<K> other=<n> widened-2=<n>
-      widened-4=<n> widened-8=<n>  (--widen-memory=K: memory classes,
-                                  widened to each word size, byte memories
-                                  kept as bytes, classes that are not byte
-                                  memories; widened-<k> per size from max(K, 8) down to 2)
-  place.slots: none|aligned|fallback|file   (--lower of an abstract
-                                  program: the placement's rule; fallback:
-                                  --place-slots=aligned did not fit,
-                                  warning place.slots-fallback; file:
-                                  --place-in)
-  place.objects: <n>  place.slot-bits-max: <s>  place.span-up: <bytes>
-  place.span-stack: <bytes>  place.over-aligned: <n>   (the objects placed
-                                  but null; the largest slot exponent s =
-                                  bitwidth(max(room, 1)); lowest base to
-                                  highest end of the non-stack objects and
-                                  of the stack objects; objects whose base
-                                  is a multiple of a power of two above
-                                  their align, from the numerals, not 0
-                                  under none either: compare two runs, when
-                                  a verdict differs between placements;
-                                  these numeric lines are BRUNCH_STAT
-                                  place.<key>, place.slots is not)
-  vc.box-all: dead=<n> empty=<n> expand-max=<K> expanded=<n> guarded=<n>
-      lowered=<n> nondets=<n>     (--lower, a program with sea.box.all:
-                                  ops erased unused, constant empty boxes
-                                  (true), --box-all-expand, boxes expanded
-                                  at every index, boxes entered behind a
-                                  non-empty test, ops lowered to one index,
-                                  index nondets made;
-                                  docs/design/BoxAll.md)
-  vc.ptr-load-unwritten: <n>      (--lower, --ptr-meta-root=zero, the
-                                  default: n pointer loads from a memory
-                                  no pointer store, memset or fill
-                                  reaches (roots and memhavoc do not
-                                  count); each such
-                                  pointer has no object (size 0), so an
-                                  assume that it is dereferenceable is
-                                  false: warning fat.ptr-load-unwritten,
-                                  likely a vacuous harness)
-  vc.fold: assume-false=<n> assert-false=<n>   (the lowering folded an
-                                  assume / assert of constant false:
-                                  warnings fold.assume-false (a proved
-                                  check or vacuity, not told apart) and
-                                  fold.assert-false, also from
-                                  sea-merge-asserts for an assert of
-                                  constant 0 that is not the only assert
-                                  right before the halt, or has a source
-                                  location (SeaHorn's unlocated error
-                                  marker `assert false; halt` is not
-                                  reported), and from canonicalize for a
-                                  merged assert's branch that a later
-                                  lowering made constant 0; only if one
-                                  fired. Not reported: an assert that
-                                  becomes constant only in canonicalize's
-                                  own folders (icmp ne x, x); the
-                                  verdict still shows it. Counts
-                                  of the whole file: every program the
-                                  lowering ran on, not only --program's
-  vc.statically-safe: no reachable sea.halt ...   (no path reaches the
-                                  assertion: it cannot fail; the solver
-                                  still answers, unsat)
-  vc.goal-constant: true cause=folded|no-assert
-                                  (the safety goal was decided before the
-                                  solver (folds or no reachable assertion),
-                                  not by it: folded = every assertion true
-                                  as encoded (the lowering's folds, which
-                                  may use the program's facts, or x = x);
-                                  no-assert = none in a block a path
-                                  reaches (vacuity, vc.statically-safe);
-                                  no claim either way that the
-                                  answer is the intended one; status
-                                  unchanged; not under --reach; match the
-                                  key at line start (the cut query's is
-                                  unroll-cuts.vc.goal-constant);
-                                  BRUNCH_STAT vc.goal-constant true,
-                                  vc.goal-constant-cause <c>)
-```
+The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
+
+- [`vc.assume-fold`](../../reference/output-formats.md#text)
+- [`vc.prune-edges`](../../reference/output-formats.md#text)
+- [`vc.assumed-branches`](../../reference/output-formats.md#text)
+- [`vc.expand-mem-fill`](../../reference/output-formats.md#text)
+- [`vc.widen-memory`](../../reference/output-formats.md#text)
+- [`place.slots`](../../reference/output-formats.md#text)
+- [`place.objects`](../../reference/output-formats.md#text)
+- [`place.span-stack`](../../reference/output-formats.md#text)
+- [`vc.box-all`](../../reference/output-formats.md#text)
+- [`vc.ptr-load-unwritten`](../../reference/output-formats.md#text)
+- [`vc.fold`](../../reference/output-formats.md#text)
+- [`vc.statically-safe`](../../reference/output-formats.md#text)
+- [`vc.goal-constant`](../../reference/output-formats.md#text)
 
 ## Options
 

@@ -325,201 +325,35 @@ The details behind the `sea-vc --help` category `seam` and the workflow topics o
 
 ## Output lines
 
-```text
-  words.<counter>: <n>            (--seam-words: candidates, eligible,
-                                  chosen, translated, word-reads,
-                                  aligned-proved, aligned-by-annotation,
-                                  aligned-partial, masked-reads,
-                                  masked-parts; with the SeaM counters)
-  words.array: name=<A> chosen=0|1 selects=<n> wselects=<n>
-               aligned-words=<n> other-bytes=<n> [reason=<why not>]
-  words.check: ok|failed|unknown defs=<n> [reason=rlimit]   (--words-check)
-  words.model: decoded=<n> defaulted=<n>    (sat with words: bytes read
-                                  back from words; defaulted: a word with
-                                  no value, byte 0)
-  seam.premises: assumed accesses=<n> conditions=<m>
-  seam.premises: off [(fallback: an access leaves its object)]
-      [(lowering: drop-fresh-memhavoc=<n> rests on A-SEP)]   (--seam:
-                                  whether the premises are on; n program
-                                  accesses, m of them with an in-bounds
-                                  condition that is not constant (what a
-                                  bounds check would check). off: the VC
-                                  runs without them, the lowering's dropped
-                                  memhavocs still rest on A-SEP; after the
-                                  opt-in fallback, warning
-                                  vc.seam-fallback-conditional)
-  seam.out-of-object: accesses=<n> object=<a> shared=<s> unknown=<u> null=<z> gap=<g>
-                                  (--seam, n > 0: n accesses leave their
-                                  object on every address alternative
-                                  (warning vc.seam-out-of-object), by where
-                                  they land in the placement, classified
-                                  pairwise: another object (A-SEP may break
-                                  if one executes through that alternative
-                                  and the cell is also accessed through
-                                  the other object), shared (a gap cell an
-                                  out-of-object access, or an address
-                                  alternative of another access that is
-                                  outside its object, also reaches through
-                                  another provenance, one of the two a
-                                  write: A-SEP may break if both execute
-                                  through the alternatives that meet),
-                                  unknown (a symbolic offset or length, or
-                                  a gap cell such an access may reach),
-                                  null (an object of size 0: A-NULL breaks
-                                  if one executes through that
-                                  alternative), gap (no other out-of-object
-                                  access or address alternative the check
-                                  sees reaches the cell through another
-                                  provenance; best effort, not a proof
-                                  that A-SEP holds). The premises
-                                  stay. Whatever its class, an access with
-                                  an address alternative in an object of
-                                  size 0 also breaks A-NULL, and one whose
-                                  address wraps (base plus signed offset
-                                  outside the address space) A-NOWRAP, if
-                                  it executes through that alternative;
-                                  the warning names both. An unsat holds
-                                  for the executions that reach none of
-                                  the object / shared / unknown / null
-                                  ones and none the warning names for
-                                  A-NULL or A-NOWRAP;
-                                  --seam-out-of-object=fallback runs again
-                                  without the premises)
-  seam.out-of-object-at: <file:line:col> <op>: <reason> lands=<class> [with=<file:line:col>]
-                                  (the first 8 of them: op load / store /
-                                  memset / memmove / companion, reason the
-                                  check that failed: numeral offset
-                                  outside, range outside, object of size 0
-                                  or smaller than the access, ARM range
-                                  outside; class object / shared / unknown /
-                                  null / gap; with: for shared, the access
-                                  of another provenance in the same cell,
-                                  possibly one not listed here (an access
-                                  with one address alternative outside its
-                                  object);
-                                  with --smt2 on stderr)
-  seam.alias.open.<kind>: <n>     (--seam-stats: the alias questions the
-                                  rewriter left to the solver, IS_OVERLAP
-                                  terms of the query; kind all,
-                                  same-object, diff-object, one-unknown,
-                                  both-unknown: what the views of the two
-                                  pointers say, per leaf pair of an ite
-                                  pointer, the least decided pair (in that
-                                  order, diff-object first); many-leaves:
-                                  more pairs than the decisions look at;
-                                  same-object: also the offset compares
-                                  one-object questions reduce to)
-  seam.alias.open-pairs.<kind>: <n>  (--seam-stats: the leaf pairs of the
-                                  IS_OVERLAP questions, by kind)
-  seam.alias.open-memop.<kind>: <n>  (--seam-stats: the open in-tests
-                                  (idx - d) <u n of reads over memset /
-                                  memmove / memhavoc terms, one per leaf
-                                  pair left open; kinds as above, of the
-                                  read and destination pointers)
-  seam.alias.same-object-reduced: <n>  (--seam-stats: one-object alias
-                                  questions asked, decided or not)
-  seam.ptr.from-bits-left.<kind>: <n>  (--seam-stats: loaded pointers no
-                                  rule resolved, by what they hold)
-                                  (--seam: the assumption the answer rests
-                                  on; conditions = accesses whose in-bounds
-                                  condition is not constant. Assumed, not checked: an
-                                  unsat holds if every access stays in its
-                                  object)
-  seam.rewrite-time: <seconds>     (--seam-stats: the part of vc-time spent in
-                                  the rewriter: the thesis' pre-processing)
-  seam.simplify-time: <seconds>    (--seam-stats: the final pass of the
-                                  normalization over the side conditions and
-                                  the query, also part of vc-time)
-  vc.<phase>-time: <seconds>       (--seam-stats: the parts of vc-time, in
-                                  order: setup (factory, names, SeaOpSem),
-                                  encode (genVc; of it vc.exec-time the ops
-                                  and vc.join-time the block guards, edges
-                                  and block arguments), simplify-sides,
-                                  mkquery, simplify-query, solver-term (the
-                                  boundary: store-maps expanded, memory-
-                                  operation terms translated), unique-names,
-                                  ackermannize)
-  seam-trace: id=<n> rules=<r,...> premises=<A-SEP,A-NULL,A-NOWRAP,LAYOUT,ALIGN,PTR-INDEX|none> op=<kind>
-      [loc=<file:line:col>] lhs=<node id> rhs=<node id>   (--seam-trace,
-                                  stderr; then seam-trace-lhs: / -rhs: with
-                                  the printed terms, cut at 400 characters)
-  seam-check: firings=<n> checked=<n> valid=<n> invalid=<n> unknown=<n>
-      unexpressible=<n> covered=<n> failed=<n> [unknown-rlimit=<n>]
-      premise-false=<n>
-                                  (--seam-check, after the verdict; checked =
-                                  valid + invalid + unknown + failed;
-                                  covered: row.mfill-expand firings of a
-                                  fill over 64 bytes, covered by the theorem
-                                  RangeExpr.eval_mfill_eq_fillStores, not
-                                  checked (never valid or unknown); failed:
-                                  such a firing of at most 64 bytes the
-                                  solver did not prove (unknown), exit 5 as
-                                  invalid; unexpressible: a
-                                  firing whose premise cannot be stated, e.g.
-                                  a premise firing while an address is
-                                  normalized, or one the boundary cannot
-                                  translate: warning
-                                  seam.check-unexpressible, never counted
-                                  valid; premise-false: a firing whose
-                                  premise no assignment satisfies (fail
-                                  closed: a firing on a dead path too):
-                                  exit 5, warning seam.check-premise-false,
-                                  never counted valid. A memory-valued firing
-                                  over a memory-operation term is compared
-                                  at a fresh index seam-check.cell)
-  seam-check-invalid: id=<n> rules=<r,...> premises=<p> op=<kind> loc=<loc>
-  seam-check-premise-false: id=<n> rules=<r,...> premises=<p> op=<kind>
-      loc=<loc>                   (then the lhs / rhs lines)
-  seam-check-lhs: <term> / seam-check-rhs: <term>
-  seam-check-smt: <line>          (the SMT-LIB of the failed check: sat means
-                                  the rule's result differs from its input)
-  seam-check-unknown: id=<n> rules=<r,...> [reason=rlimit]   (timeout, rlimit or solver unknown)
-  seam-check-unknown: id=<n> rules=<r,...> reason=premise-unknown
-      [premise-reason=rlimit]     (the premise's satisfiability is undecided:
-                                  the validity query is not run; counted
-                                  unknown (failed for a fill expansion
-                                  within the cap), never valid)
-  seam-check-covered: id=<n> rules=<r,...> bytes=<n> theorem=<name>
-  seam-check-failed: id=<n> rules=<r,...> bytes=<n> reason=unknown|premise-unknown
-  seam-check-cost: id=<n> rlimit=<n>|- time=<s>   (--seam-check-cost: per
-                                  checked firing, valid or not, before its
-                                  other lines; the query's z3 rlimit count, the unit of
-                                  --seam-check-rlimit, `-` for another
-                                  backend; the premise's satisfiability
-                                  check is not counted; none for a
-                                  reason=premise-unknown firing)
-  narrow-check: indices=<n> checked=<n> valid=<n> invalid=<n> unknown=<n>
-      unexpressible=<n> not-narrowed=<n> syntactic=<n>   (--seam-check or
-                                  --narrow-check with --narrow-offsets: per
-                                  narrowed index i = base + S, the premise
-                                  bound S <u 2^k under the layout and
-                                  inBounds(a, 1) of each read address a:
-                                  syntactic when a premise conjunct is the
-                                  bound (counted), else z3, rlimit
-                                  --narrow-check-rlimit; proves A-INB =>
-                                  S < 2^k, never A-INB. That i' = i then is
-                                  the LowBits lemma (unit test, proved in
-                                  seam-lean; not checked per run). invalid: exit 5,
-                                  narrow-check-invalid: index=<term> k=<k>;
-                                  narrow-check-unknown: index=<term>
-                                  [reason=rlimit],
-                                  narrow-check-unexpressible: index=<term>
-                                  why=shape|premise (--narrow-check: exit 7);
-                                  narrow-check-not-narrowed: index=<term>,
-                                  eligible but not narrowed by the lowering)
-  seam.<counter>: <n>              (--seam-stats, before `result:`; with
-                                  --smt2 on stderr): rule-calls, rules-fired,
-                                  cache-hits, ..., and seam.rule.<rule>: the
-                                  times each rule fired (row.store-hit,
-                                  row.store-skip, cmp.diff-base [A-SEP],
-                                  cmp.same-base, add.normalize, ...); every
-                                  rule behind a decision is counted, not only
-                                  the first; seam.rule.premise.a-sep / a-null
-                                  / a-nowrap: the rewrites that depend on
-                                  each (as assume.a-*: seam=),
-                                  seam.rule.arm.skip-diff-base:
-                                  the ARM skips across two bases)
-```
+The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
+
+- [`words.<counter>`](../../reference/output-formats.md#lines-of-seam)
+- [`words.array`](../../reference/output-formats.md#lines-of-seam)
+- [`words.check`](../../reference/output-formats.md#lines-of-seam)
+- [`words.model`](../../reference/output-formats.md#lines-of-seam)
+- [`seam.premises`](../../reference/output-formats.md#text)
+- [`seam.out-of-object`](../../reference/output-formats.md#text)
+- [`seam.out-of-object-at`](../../reference/output-formats.md#lines-of-seam)
+- [`seam.alias.open.<kind>`](../../reference/output-formats.md#lines-of-seam)
+- [`seam.alias.open-pairs.<kind>`](../../reference/output-formats.md#lines-of-seam)
+- [`seam.alias.open-memop.<kind>`](../../reference/output-formats.md#lines-of-seam)
+- [`seam.alias.same-object-reduced`](../../reference/output-formats.md#lines-of-seam)
+- [`seam.ptr.from-bits-left.<kind>`](../../reference/output-formats.md#lines-of-seam)
+- [`seam.rewrite-time`](../../reference/output-formats.md#lines-of-seam)
+- [`seam.simplify-time`](../../reference/output-formats.md#lines-of-seam)
+- [`vc.<phase>-time`](../../reference/output-formats.md#lines-of-seam)
+- [`seam-trace`](../../reference/output-formats.md#lines-of-seam)
+- [`seam-check`](../../reference/output-formats.md#text)
+- [`seam-check-invalid`](../../reference/output-formats.md#lines-of-seam)
+- [`seam-check-premise-false`](../../reference/output-formats.md#text)
+- [`seam-check-lhs`](../../reference/output-formats.md#lines-of-seam)
+- [`seam-check-smt`](../../reference/output-formats.md#lines-of-seam)
+- [`seam-check-unknown`](../../reference/output-formats.md#lines-of-seam)
+- [`seam-check-covered`](../../reference/output-formats.md#lines-of-seam)
+- [`seam-check-failed`](../../reference/output-formats.md#lines-of-seam)
+- [`seam-check-cost`](../../reference/output-formats.md#lines-of-seam)
+- [`narrow-check`](../../reference/output-formats.md#lines-of-seam)
+- [`seam.<counter>`](../../reference/output-formats.md#lines-of-seam)
 
 ## Options
 

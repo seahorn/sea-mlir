@@ -56,113 +56,24 @@ The details behind the `sea-vc --help` category `slow` and the workflow topics o
 
 ## Output lines
 
-```text
-  vc.dag-size: <n>                (--dag-stats: distinct nodes of the query
-                                  the solver gets; with --smt2 on stderr)
-  vc.dag-op: <op> <n>             (--dag-stats: distinct nodes per operator)
-  rwbench.<key>: ...              (--x-rewrite-bench=N, hidden: the
-                                  --simplify rules timed on the query before
-                                  --vc-canonical-sums; docs/design/Arena.md)
-  arena.<key>: ...                (--x-arena-compare, hidden: the arena BV
-                                  slice against the current rewriter at the
-                                  same point; verdict identical|ac-order|
-                                  order-cascade|differ; --x-arena-policy=
-                                  port|dag|reject; --x-arena-no-revisit,
-                                  --x-arena-no-fanout-revisit,
-                                  --x-arena-no-lookahead,
-                                  --x-arena-ties=id|term|walk: the dag
-                                  scheduler switches; arena.rows: total=
-                                  live= killed= edges=, the arena's table
-                                  at the end; sea-rewrite-bench --agent
-                                  lists the keys)
-  arith.total: ops=<n> attributed=<n> unattributed=<n> locations=<n>
-               shared=<n>          (--arith-stats; with --smt2 on stderr:
-                                  the distinct bvmul / bvudiv / bvsdiv /
-                                  bvurem / bvsrem / bvsmod / mul-overflow
-                                  predicate nodes of the query the solver
-                                  gets; unattributed: made or rewritten by a
-                                  stage after the encoding (SeaM rules,
-                                  the boundary's expansions, e.g. address
-                                  arithmetic of ptr.index); shared: nodes
-                                  of several locations, counted at each)
-  arith.op: op=<op> width=<w> operands=numeral|ite-num|ite-sym|nonconst
-            count=<n> unattributed=<n>[ conds=<n> conds-max=<n>]
-                                  (per operator, operand width and kind,
-                                  numeral operands dropped first (n-ary
-                                  products): numeral = at most one operand
-                                  left; else ite-num = an operand is
-                                  path-merged (its value tree, through ite
-                                  branches, concat, extract, extensions,
-                                  bvneg, bvnot, holds an ite) with numeral
-                                  leaves only; else ite-sym = one is
-                                  path-merged; else nonconst. ite kinds:
-                                  conds = the distinct ite conditions of the
-                                  group, conds-max = the most of one node)
-  arith.loc: op=<op> width=<w> operands=<kind> count=<n>[ conds-max=<n>]
-             loc=<file:line:col>[ inlined-at=..][ name=..]
-                                  (per source location of the sea op that
-                                  made the node: mul / div / rem / umulo /
-                                  smulo / ptr.index; loc is the last field)
-  ite.values: kind=mem|addr|int values= over-guards= sites= listed= dropped=
-    leaves-max= capped=           (--ite-stats, after the run's first
-                                  encoding, before any solver; on stderr
-                                  under --smt2 in text; with or without --vcgen-only
-                                  and --seam; not with a split: values of
-                                  the kind whose term (as encoded) is an ite
-                                  tree (addr: or ptr-from-bits of one).
-                                  mem: memory values; addr: addresses; int:
-                                  integers in the backward slice of an
-                                  operand of mul / udiv / sdiv / urem / srem
-                                  / umulo / smulo / sdivo, through integer
-                                  and i1 ops and block arguments, not
-                                  through memory. over-guards: values with
-                                  a block guard among the atoms of their
-                                  conditions; sites: distinct locations;
-                                  capped: values whose leaf, condition or
-                                  guard set reached the cap, 256)
-  ite.site: kind= values= leaves= conds= guard-atoms= capped= name= loc=
-                                  (per location of a kind, most leaves
-                                  first, at most --ite-stats-max (40; 0:
-                                  all); leaves / conds / guard-atoms: the
-                                  most over its values of distinct leaves,
-                                  distinct ite conditions, block guards
-                                  among the conditions' atoms; name: its
-                                  first value, a --split-leaves selector;
-                                  a block argument without a position has
-                                  its block's first op's)
-  ite.loads: loads= dynamic= ite= ite-index= from-bits= symbolic= sites=
-    listed= dropped=              (--ite-stats: loads the encoding met;
-                                  dynamic: address term with a free
-                                  constant (numerals and object bases are
-                                  ground), by kind: ite (an ite tree, or
-                                  ptr-from-bits of one), from-bits (a
-                                  pointer read back from memory), ite-index
-                                  (an ite below the top: an index chosen by
-                                  a path or a select), symbolic (other))
-  ite.load-site: kind= loads= loc=  (per kind and location, most first, at
-                                  most --ite-stats-max)
-  budget: hit resource=nodes|rss limit=<n> nodes-live=<n> nodes-made=<n>
-      [rss-mb= vm-mb=] peak-rss-mb= phase=<p> [run=<n>] time=<s>
-      [rw-cache=<n> rule-calls=<n>]   (after result: unknown: --max-nodes
-                                  (live hash-consed Expr nodes) or
-                                  --max-rss (MiB) exceeded; the census of
-                                  that moment follows; rw-cache: entries of
-                                  the rewriter's cache)
-  budget.op-in-progress: <op> nodes=<n> at=<where>   (a hit in encode: the
-                                  op being encoded, the nodes it made so far)
-  budget.op: <operator> live=<n>  (the operators with the most live nodes,
-                                  --mem-top of them, largest first)
-  budget.rule: <rule> fired=<n> recent=<n>   (the rewrite rules by firings,
-                                  recent: since the last vc.mem beat)
-  budget.site: <op> nodes=<n> at=<where>   (the sea ops whose encoding,
-                                  SeaM rewriting included, made the most
-                                  nodes; the op in progress counted so far)
-                                  Then, with --seam-stats, the seam.*
-                                  counters; with --brunch-stats
-                                  BRUNCH_STAT result unknown, budget
-                                  nodes|rss, status 8. Error
-                                  vc.node-budget / vc.rss-budget
-```
+The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
+
+- [`vc.dag-size`](../../reference/output-formats.md#lines-of-slow)
+- [`vc.dag-op`](../../reference/output-formats.md#lines-of-slow)
+- [`rwbench.<key>`](../../reference/output-formats.md#lines-of-slow)
+- [`arena.<key>`](../../reference/output-formats.md#lines-of-slow)
+- [`arith.total`](../../reference/output-formats.md#text)
+- [`arith.op`](../../reference/output-formats.md#text)
+- [`arith.loc`](../../reference/output-formats.md#text)
+- [`ite.values`](../../reference/output-formats.md#text)
+- [`ite.site`](../../reference/output-formats.md#text)
+- [`ite.loads`](../../reference/output-formats.md#text)
+- [`ite.load-site`](../../reference/output-formats.md#text)
+- [`budget`](../../reference/output-formats.md#text)
+- [`budget.op-in-progress`](../../reference/output-formats.md#text)
+- [`budget.op`](../../reference/output-formats.md#text)
+- [`budget.rule`](../../reference/output-formats.md#text)
+- [`budget.site`](../../reference/output-formats.md#text)
 
 ## jsonl records
 

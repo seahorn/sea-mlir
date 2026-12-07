@@ -44,21 +44,11 @@ The details behind the `sea-vc --help` category `memory` and the workflow topics
 
 ## Output lines
 
-```text
-  vc.ptr-companion: loads=<n> stores=<n> copies=<n> fresh=<n>
-                                  (--ptr-companion: split pointer loads read
-                                  through the companion, pointer stores /
-                                  memmoves it records, fresh companion
-                                  arrays)
-  vc.ptr-companion-arrays: <n>    (companion arrays the query still reads)
-  seam.ptrint: assumed loads=<n>  (--ptr-companion=assume: loads resting on
-                                  A-PTRINT; checked loads=<n> with =check,
-                                  then `seam.ptrint: holds` (unsat) or
-                                  `not discharged` (sat: some split load may
-                                  read bytes that are not the companion's
-                                  pointer, e.g. a cell no pointer was stored
-                                  to) after the result)
-```
+The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
+
+- [`vc.ptr-companion`](../../reference/output-formats.md#lines-of-memory)
+- [`vc.ptr-companion-arrays`](../../reference/output-formats.md#lines-of-memory)
+- [`seam.ptrint`](../../reference/output-formats.md#text)
 
 ## Options
 

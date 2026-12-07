@@ -100,86 +100,15 @@ The details behind the `sea-vc --help` category `encode` and the workflow topics
 
 ## Output lines
 
-```text
-  cases.<counter>: <total> scalar=<n> memory=<n> companion=<n>
-                                  (--vc-join-cases, experimental; stderr
-                                  with --smt2: joins, arity.<n>, values,
-                                  distinct-values, with-dup,
-                                  redundant-values, all-equal,
-                                  adjacent-equal-pairs, ite-folded-pairs,
-                                  last-equal-default, nonadjacent-redundant,
-                                  with-nonadjacent, default-not-most-frequent;
-                                  with --vc-cases-reorder or
-                                  --vc-cases-drop-default also reorder-joins
-                                  (joins changed), reorder-merged-pairs,
-                                  reorder-merged-adjacent,
-                                  reorder-merge-negations,
-                                  reorder-dropped-default,
-                                  reorder-drop-negations, reorder-pairs
-                                  (pairs left); include/sea/VC/JoinCases.h)
-  vc.fold-top-eqs-status: on|off-flag|off-reach|off-ack-relax|
-      off-no-simplify             (--vc-fold-top-eqs: whether the fold ran:
-                                  on by default where it applies, also
-                                  under --smt2 / --split-smt2 (the written
-                                  query is equisatisfiable with the VC);
-                                  off by =false, under --reach, under
-                                  --ack-relax, without the simplifier)
-  vc.fold-top-eqs: facts=<n> term=<n> split=<n> bool=<n> uses=<n>
-      rounds=<n> concat-ite=<n> concat-ite-refused=<n> skipped-masked=<n>
-      skipped-untyped=<n> skipped-base=<n> re-added=<n>
-      re-added-const=<n>
-                                  (fold on: keys substituted, by
-                                  kind (T = c, concat parts, Boolean
-                                  constants); operand uses replaced; rounds
-                                  that changed the query; concats of ites
-                                  on one condition made ites (distinct
-                                  nodes), top concats the
-                                  --vc-fold-concat-ite mode refused (both
-                                  summed over the rounds: a concat refused
-                                  in one round and still in the query is
-                                  counted again); facts not
-                                  used: bvand(x, m) = c, a concat part of
-                                  unknown width, a term or concat part
-                                  that mentions an object outside a memory
-                                  read (the objects' addresses are stated
-                                  at the boundary; step 2 eliminates them
-                                  after it); facts re-added
-                                  after the last round (a fact replaced in
-                                  a round in which no conjunct stated it,
-                                  and stated by none at the end: kept so
-                                  the query stays equivalent; normally 0),
-                                  of them over a constant (step 2 moves
-                                  those to the model trail);
-                                  warning
-                                  vc.fold-top-eqs-rounds: the round bound
-                                  stopped it)
-  vc.model-trail: cells=<n> defs=<n> rounds=<n>  (fold on:
-                                  constants eliminated after Ackermann into
-                                  the model trail: Ackermann reads (cells)
-                                  and other constants (defs))
-  vc.defs: inline|nest|eq|hidden  (--vc-defs; not inline: vc.defs-sums /
-                                  -index-sums / -names / -atoms / -rewritten:
-                                  distinct sums of the query, those at an
-                                  index, names made (nest: shared sums),
-                                  definition atoms
-                                  asserted, bvadd nodes replaced; with
-                                  vc-time, stderr with --smt2)
-  vc.solver-nary-sums: on         (--solver-nary-sums; with vc-time,
-                                  stderr with --smt2)
-  vc.canonical-sums: on neg=bvnot|sub neg-choice=flag|auto
-                     eq=balance|unshared|keep inner=flatten|shared-leaf
-                                  (--vc-canonical-sums; then
-                                  vc.canonical-sums-sums / -changed /
-                                  -leaves / -eqs-balanced / -eqs-changed /
-                                  -eqs-kept-shared / -eqs-kept /
-                                  -inner-shared: maximal
-                                  sums emitted, of them changed, their
-                                  leaves, balanced equalities, of them
-                                  changed, equalities with a sum side not
-                                  balanced (unshared: both sides shared;
-                                  keep), shared inner sums kept as leaves;
-                                  with vc-time, stderr with --smt2)
-```
+The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
+
+- [`cases.<counter>`](../../reference/output-formats.md#lines-of-encode)
+- [`vc.fold-top-eqs-status`](../../reference/output-formats.md#lines-of-encode)
+- [`vc.fold-top-eqs`](../../reference/output-formats.md#lines-of-encode)
+- [`vc.model-trail`](../../reference/output-formats.md#lines-of-encode)
+- [`vc.defs`](../../reference/output-formats.md#lines-of-encode)
+- [`vc.solver-nary-sums`](../../reference/output-formats.md#lines-of-encode)
+- [`vc.canonical-sums`](../../reference/output-formats.md#lines-of-encode)
 
 ## Options
 

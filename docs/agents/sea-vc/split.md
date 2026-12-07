@@ -130,15 +130,9 @@ then
 
 ## Output lines
 
-```text
-  hint: split: open-aliases=<n>[ ackermann-constraints=<m>]; rerun with
-                                  --split-candidates ...
-                                  (unknown, --seam, not a split, n > 0 open
-                                  alias questions in the normalized query,
-                                  or n = 0 and m > 0 constraints of the
-                                  Ackermann lowering (then shown): where to
-                                  look next; jsonl kind hint)
-```
+The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
+
+- [`hint`](../../reference/output-formats.md#text)
 
 ## jsonl records
 

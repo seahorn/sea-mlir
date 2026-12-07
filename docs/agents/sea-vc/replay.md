@@ -62,165 +62,22 @@ The position comes first: a source location if the op has one, else its position
 
 ## Output lines
 
-```text
-  nondet: site=<n> [ctx=[i,j]] callee=<f> width=<w> value=<unsigned>
-                                  (sat: from the model; ctx: the copy's
-                                  context, a site of an unrolled loop)
-  memread: site=<n> [ctx=[i,j]] addr=<a> width=<w> value=<v> [obj=&<o>[<off>]]
-                                  (sat: cells from the model; obj: the
-                                  placed object the cell lies in)
-  replay: <interpreter status, expected assert-failed>   (with
-                                  --ptr-companion=check any status: the
-                                  property is A-PTRINT: memory.md)
-  replay: assert-at: <where>   (after `replay: assert-failed`; see
-                                  LOCATIONS: where the failing condition
-                                  is computed. A computed condition: its
-                                  defining op, or through a chain of
-                                  sea.and the first false conjunct's (the
-                                  original assert's condition under
-                                  sea-merge-asserts). A constant or
-                                  block-argument condition (SeaHorn's one
-                                  `assert false`): the last executed op
-                                  before the assert with a file location
-                                  (a branch, or the condition; source
-                                  locations over named ones over .mlir
-                                  positions; print ops never), which
-                                  names the C check that failed. Only the
-                                  program can name the reach site of an
-                                  `assert false`: an exporter that leaves
-                                  the error branch and the assert
-                                  unlocated leaves the last op before
-                                  them, maybe inside an inlined callee)
-  at: <loc of the op that ended the replay>   (a failing assert: the
-                                  original assert under sea-merge-asserts,
-                                  its whole MLIR location)
-  replay: assert-op: <where>   (see LOCATIONS; the failing sea.assert's
-                                  own; the original one under
-                                  sea-merge-asserts)
-  replay: assert-path: <loc> <- <loc> ...    (up to 5 distinct locations of
-                                  executed branches, most recent first;
-                                  each <file:line:col>[ inlined-at=..],
-                                  see LOCATIONS. In a program with source
-                                  locations only those: a sea.cond_br
-                                  without one shows its condition's, else
-                                  that of the last op before it in its
-                                  block; else, like an unlocated sea.br,
-                                  it is left out)
-  print: ... / print.object: ... / print.note: ... / print.truncated: <n>
-                                  (sat: the program's print ops, run on the
-                                  model's inputs after the replay status;
-                                  see PRINTS)
-  validate: checked=<values> mismatches=<n> dontcare=<n>   (dontcare: values
-                                  the model leaves unconstrained, its
-                                  evaluation a term: not compared; a nondet
-                                  or memory cell so left replays as 0,
-                                  origin default)
-  interp.earlier-version-loads: <n>   (loads of an earlier memory version,
-                                  Mem-SSA no-clobber claims: checked by
-                                  validate, so counted here instead of
-                                  the interp.load-earlier-version warning)
-  interp.earlier-version-memmoves: <n>   (memmoves whose source is an
-                                  earlier version; instead of the
-                                  interp.memmove-earlier-version warning)
-  mismatch: <value> <loc> interp=<v> model=<v|none> [obj=&<o>[<off>]]
-                                  (one per mismatch; obj: the placed object
-                                  an address value lies in)
-  replay: no-clobber-violated: <file:line:col> (...)   (after the
-                                  mismatches: a load of an earlier memory
-                                  version whose value mismatches, or that
-                                  a mismatch depends on (an is_modified
-                                  appears as a load of its shadow memory,
-                                  at the is_modified's location): the in-place
-                                  interpreter read a cell overwritten since
-                                  the version; the program's Mem-SSA
-                                  no-clobber claim (Memory.md) fails there,
-                                  not the VC; exit 2, vc.replay-mismatch
-                                  names the claim. Also a memmove from an
-                                  earlier version that a mismatch depends
-                                  on: it may have copied such cells (not
-                                  checked per cell); with only memmoves
-                                  named, vc.replay-mismatch leaves a VC
-                                  bug open)
-  premise.failed: <name> [size=<n> room=<r>] at=<where>   (sat, after
-                                  validate: the replayed run fails a
-                                  premise assert, not a property assert:
-                                  --symbolic-size=assert, name
-                                  symbolic-size-bound, at the allocation
-                                  whose size n (the counterexample's;
-                                  `?`: not found) exceeds its room r; a
-                                  bound in the harness passes it, and so
-                                  may a rerun with --max-symbolic-size >= n
-                                  if placement can give that room (else
-                                  place.out-of-space: an unbounded nondet
-                                  size can be huge). Error
-                                  vc.premise-failed, exit 4;
-                                  replay: assert-op names the allocation)
-  seam.ptrint-violated: <loc> addr=<q> [obj=&<o>[<off>]] bits=<b> stored=<p>
-  seam.ptrint-unstored: <loc> addr=<q> [obj=&<o>[<off>]] bits=<b>
-                                  (--ptr-companion=check, sat: a split
-                                  pointer load of the replayed run whose
-                                  A-PTRINT guard fails: the pointer last
-                                  stored at q (its bits p) is not the
-                                  loaded bits b (violated), or no pointer
-                                  was stored at q (unstored: A-PTRINT names
-                                  none); loc the sea.addr.from_bits.
-                                  The replay keeps the stored pointers as
-                                  the VC's companion does)
-  seam.ptrint-replay: loads=<n> holds=<n> violated=<n> unstored=<n>
-                                  (--ptr-companion=check, sat: the split
-                                  pointer loads the run executed; the sat
-                                  is confirmed (exit 0) iff one fails, else
-                                  vc.replay-no-failure, exit 2)
-  replay.original: status=<s> at=<file:line:col|-> match=yes|no|undetermined
-      nondets=<n> cells=<n> defaulted=<n> unmapped=<n> [box-all-false=(<k>..)]
-      [earlier-version-loads=<n>] [earlier-version-memmoves=<n>]
-      [earlier-version-is-modified=<n>]   (box-all-false: the first false index
-                                  of the input's first false sea.box.all;
-                                  the lowered program's nondet
-                                  box.all.<tag>.<d> is the trip number t
-                                  of dimension d, index = lo + step*t)
-                                  (--replay-original, sat confirmed by the
-                                  replay above: the input program as it
-                                  was before any pass (with
-                                  --ptr-int-idiom: after sea-ptr-int-idiom,
-                                  the input before it cannot run
-                                  abstractly), run on the model's
-                                  inputs (nondets by site; a cell
-                                  <object>+<offset> at the object's placed
-                                  base; widened words split little-endian),
-                                  deferring memory-safety violations.
-                                  match=yes: it fails the same assertion
-                                  (status assert-failed, or memory-error
-                                  that reached it): the same id, which
-                                  each sea.assert gets before the clone
-                                  (attribute sea.assert_id, kept by
-                                  sea-merge-asserts on its branches); an
-                                  assert without one by its location, if
-                                  no other
-                                  assert has it. defaulted: inputs the
-                                  model leaves unconstrained, unmapped:
-                                  sites (kind, number, callee / name) or
-                                  objects the lowered program has not;
-                                  both read as 0. undetermined: the
-                                  interpreter cannot run it (ptr.to_int
-                                  before placement, ...) or hits the step
-                                  limit (a large sea.box.all), it loads an
-                                  earlier memory version or a memmove or
-                                  is_modified reads one, it read an
-                                  unmapped input, or the assert cannot be
-                                  told apart: warning
-                                  vc.replay-original-undetermined, exit
-                                  unchanged. no: exit 6, or 4 after a
-                                  memory-safety violation. Not a match:
-                                  `replay.original: expected: <loc>
-                                  [assert=<id>]`, `got:`, `message:` lines
-                                  follow)
-  replay.original: assert-ctx: [i,j]   (the original's failing assert ran in
-                                  a loop: its iteration context, outermost
-                                  loop first; no line outside loops)
-  replay.original: skipped (<reason>)   (no lowering ran, a check job, or
-                                  --ptr-companion=check)
-```
+The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
+
+- [`nondet`](../../reference/output-formats.md#text)
+- [`memread`](../../reference/output-formats.md#text)
+- [`replay`](../../reference/output-formats.md#text)
+- [`at`](../../reference/output-formats.md#text)
+- [`print`](../../reference/output-formats.md#text)
+- [`validate`](../../reference/output-formats.md#text)
+- [`interp.earlier-version-loads`](../../reference/output-formats.md#text)
+- [`interp.earlier-version-memmoves`](../../reference/output-formats.md#text)
+- [`mismatch`](../../reference/output-formats.md#text)
+- [`premise.failed`](../../reference/output-formats.md#text)
+- [`seam.ptrint-violated`](../../reference/output-formats.md#text)
+- [`seam.ptrint-unstored`](../../reference/output-formats.md#text)
+- [`seam.ptrint-replay`](../../reference/output-formats.md#text)
+- [`replay.original`](../../reference/output-formats.md#text)
 
 ## jsonl records
 
