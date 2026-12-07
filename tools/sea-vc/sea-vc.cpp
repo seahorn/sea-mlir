@@ -4009,25 +4009,38 @@ int main(int argc, char **argv) {
   if (seam && seamPremises && abstract && lower)
     abstractModule = module->clone();
   if (!abstractIn.empty()) {
-    if (lower) {
-      sea::diag::error("vc.abstract-in",
-                       "--abstract-in is for a --split-asserts part, a "
-                       "lowered program (not with --lower)");
+    auto refuseAbstractIn = [&](const Twine &why) {
+      sea::diag::error("vc.abstract-in", "--abstract-in: " + why);
       return 1;
-    }
-    if (seam && seamPremises) {
-      abstractModule = sea::parseInputFile(abstractIn, &context);
-      if (!abstractModule)
-        return 1;
-      auto ps = abstractModule->getOps<sea::ProgramOp>();
-      if (std::distance(ps.begin(), ps.end()) != 1) {
-        sea::diag::error("vc.abstract-in",
-                         "--abstract-in: " + abstractIn +
-                             " must hold exactly one sea.program");
-        return 1;
-      }
-      abstractProgram = *ps.begin();
-    }
+    };
+    if (lower)
+      return refuseAbstractIn("for a --split-asserts part, a lowered "
+                              "program (not with --lower)");
+    // the classification it serves is --seam's with its premises
+    if (!seam || !seamPremises)
+      return refuseAbstractIn("only with --seam and its premises on (the "
+                              "replay failure it classifies is theirs)");
+    if (!llvm::sys::fs::exists(abstractIn))
+      return refuseAbstractIn("no such file: " + abstractIn);
+    abstractModule = sea::parseInputFile(abstractIn, &context);
+    if (!abstractModule)
+      return refuseAbstractIn("cannot parse " + abstractIn);
+    auto ps = abstractModule->getOps<sea::ProgramOp>();
+    if (std::distance(ps.begin(), ps.end()) != 1)
+      return refuseAbstractIn(abstractIn +
+                              " must hold exactly one sea.program");
+    abstractProgram = *ps.begin();
+    // the part of program @p is @p.assert<i> (sea-split-asserts)
+    StringRef partName = program.getSymName();
+    StringRef base = partName.rsplit(".assert").first;
+    StringRef index = partName.rsplit(".assert").second;
+    if (base == partName || index.empty() ||
+        !llvm::all_of(index, llvm::isDigit) ||
+        base != abstractProgram.getSymName())
+      return refuseAbstractIn("the program of " + abstractIn + ", @" +
+                              abstractProgram.getSymName() +
+                              ", is not the one part @" + partName +
+                              " was split from (@<name>.assert<i>)");
   } else if (abstractModule) {
     for (auto p : abstractModule->getOps<sea::ProgramOp>())
       if (p.getSymName() == program.getSymName())

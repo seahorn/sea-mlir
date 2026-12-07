@@ -9,6 +9,11 @@
 // RUN: sea-vc %s --program=bad --lower --recover-asserts --split-asserts | FileCheck %s --check-prefix=BAD
 // RUN: not sea-vc %s --lower --recover-asserts --vcgen-only 2>/dev/null | FileCheck %s --check-prefix=NAMES
 // RUN: sea-vc %s --program=trivial --lower --split-asserts | FileCheck %s --check-prefix=TRIV
+// RUN: sea-vc %s --program=blocked --lower | FileCheck %s --check-prefix=BLOCKED
+// RUN: sea-vc %s --program=blocked --lower --split-asserts | FileCheck %s --check-prefixes=BLOCKED,BLOCKEDSPLIT
+// RUN: sea-vc %s --program=blocked --lower --split-asserts --format=jsonl | FileCheck %s --check-prefix=BLOCKEDJ
+// RUN: sea-vc %s --program=noassert --lower | FileCheck %s --check-prefix=NOASSERT
+// RUN: sea-vc %s --program=noassert --lower --split-asserts | FileCheck %s --check-prefix=NOASSERT
 // RUN: sea-vc %s --program=lemma --lower --recover-asserts --split-asserts | FileCheck %s --check-prefix=LEMMA
 // RUN: sea-vc %s --program=chain --lower --recover-asserts --recover-asserts-markers | FileCheck %s --check-prefix=MARK
 
@@ -146,6 +151,33 @@ sea.program @trivial {
   sea.assume %a
   %b = sea.icmp ult, %x, %c : i8
   sea.assert %b
+  sea.halt
+}
+
+// No path reaches the halt: the one query and the split print the same
+// lines (no guarantee is left: cause no-assert).
+// BLOCKEDSPLIT: split-asserts.split: folded=1 parts=0
+// BLOCKED: vc.statically-safe: no reachable sea.halt (every path is blocked; the assertion cannot fail)
+// BLOCKED: vc.goal-constant: true cause=no-assert
+// BLOCKED: result: unsat
+// BLOCKEDJ: {"kind":"stat","key":"vc.statically-safe","value":"no reachable sea.halt (every path is blocked; the assertion cannot fail)",
+sea.program @blocked {
+  %x = sea.nondet "x" [0] : i8
+  %f = sea.const 0 : i1
+  sea.assume %f
+  %c = sea.const 10 : i8
+  %a = sea.icmp ult, %x, %c : i8
+  sea.assert %a
+  sea.halt
+}
+
+// No assert, the halt reachable: the one query merges `assert true`
+// (cause folded), and so does the split's line.
+// NOASSERT-NOT: vc.statically-safe
+// NOASSERT: vc.goal-constant: true cause=folded
+// NOASSERT: result: unsat
+sea.program @noassert {
+  %x = sea.nondet "x" [0] : i8
   sea.halt
 }
 

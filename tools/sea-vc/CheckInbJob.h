@@ -776,12 +776,16 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     out.emit(rec);
   }
   // --split-asserts with no part: the lines the one query prints for a
-  // goal decided before the solver
+  // goal decided before the solver. There, sea-merge-asserts adds `assert
+  // true` while a halt is reachable (cause folded: the folds settled every
+  // assert, or there was none); with no reachable halt no guarantee is left
+  // (cause no-assert, VCGen's goalConstantCause)
   if (o.splitAsserts() && parts.empty()) {
     if (staticallySafe)
-      out.lines() << "vc.statically-safe: no reachable sea.halt\n";
+      out.lines() << "vc.statically-safe: no reachable sea.halt (every path "
+                     "is blocked; the assertion cannot fail)\n";
     out.lines() << "vc.goal-constant: true cause="
-                << (assertsAtStart ? "folded" : "no-assert") << "\n";
+                << (staticallySafe ? "no-assert" : "folded") << "\n";
   }
   // --ptr-meta-addr=check: the checks that also check the address of a
   // loaded pointer's metadata, and the program's own queries that do not

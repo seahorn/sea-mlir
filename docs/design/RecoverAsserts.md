@@ -386,7 +386,13 @@ keeps the parts and the manifest, as `--check-inb-dir` does.
 
 1. Write the lemmas as `sassert`s in the C harness, in the order they
    build on each other, then the property.
-2. Export with SeaHorn as usual (one error block).
+2. Export with SeaHorn as usual (one error block), with assumes kept
+   separate: the `sea yama -y sea-mlir-export` profile sets
+   `horn-unify-assumes: false`, while a hand-made yama config or
+   `--horn-unify-assumes=true` (SeaHorn's own vacuity configs, for one)
+   merges every assume into the error block, and recovery then finds one
+   assume site and nothing per sassert (see
+   [Unified assumptions](../reference/limitations.md#programs-exported-by-seahorn)).
 3. Run `sea-vc job.mlir --lower --recover-asserts --split-asserts
    --split-asserts-log <options>`.
 4. Read the part lines: part k checks lemma k with the lemmas before it
