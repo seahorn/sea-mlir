@@ -746,8 +746,8 @@ The lines of `sea-vc` not in the tables above, by the area of the [sea-vc refere
 `text` is the text rendering, so `jq -r .text` gives back the text output.
 Integers are JSON numbers below $2^{53}$ and decimal strings above;
 addresses (`base`, `addr`) are numbers too. Field order is stable.
-Diagnostics stay on stderr as text. `--agent` prints its guide as text
-whatever the format.
+Diagnostics are records on stdout too (below). `--agent` prints its guide
+as text whatever the format.
 
 ```console
 $ sea-vc double-bad.mlir --format=jsonl | jq -c 'select(.kind=="nondet" or .kind=="replay")'
@@ -845,6 +845,60 @@ The record kinds of `sea-run` (the print kinds are those above):
 | `response`, `error`, `summary` | `--fuzz-serve` ([Driving the fuzzer from Python](fuzzing.md#driving-the-fuzzer-from-python)) |
 
 The `--agent` guide of `sea-run` is text whatever `--format` says.
+
+### Diagnostics
+
+Under `--format=jsonl` every diagnostic of `sea-vc` and `sea-run` is a
+`diag` record on stdout: the warnings and errors (`Warning: ... [kind]`,
+`Error: ... [kind]`), the summary of repeated warnings at exit, the
+tool's own errors (`sea-vc: <message>`), the MLIR errors the default
+handler prints (`<loc>: error: <message>`, parse and verifier errors),
+the `--widen-memory-report` remarks, and the diagnostics of a job that
+sea-vc runs and relays (`[unroll-cuts.<kind>]`). An agent finds the
+errors of a run with
+`jq -c 'select(.kind=="diag" and .level=="error")'`.
+
+```json
+{"kind":"diag","level":"error","tag":"vc.split-target","message":"<first line>","notes":["<line 2>","<line 3>"],"text":"Error: <first line>\n<line 2>\n<line 3> [vc.split-target]"}
+```
+
+| field | meaning |
+|---|---|
+| `level` | `error`, `warning` or `remark` |
+| `tag` | the diagnostic's kind, as printed between `[` `]` (with a relayed job's prefix: `unroll-cuts.<kind>`); absent for a diagnostic without one (a tool error, an MLIR error). Not `kind`: that names the record |
+| `message` | the first line of the message, without the `Warning: ` / `Error: ` / `<tool>: ` / `<loc>: error: ` prefix and without the ` at <loc>` and ` [<tag>]` suffixes |
+| `loc` | the location printed after ` at ` (a `loc(...)` string), or the location of an MLIR error; absent without one |
+| `notes` | the following lines of a multi-line message, as printed (indentation kept); absent for a one-line message |
+| `count`, `first` | the summary of a warning that occurred more than once (`count`: how often; `first`: the location of the first, absent without one); its `message` is the summary text after `Warning: ` |
+| `text` | the text format's rendering: the exact lines the text format prints on stderr, without the final newline |
+
+Ordering: a diagnostic is written when it is reported, between the
+records before and after it, so a record of stdout and the diagnostic it
+caused stay in the order the run produced them (the text format flushes
+stdout before each diagnostic for the same reason). The summary of
+repeats comes last, at exit. A relayed job's diagnostics come where the
+job's run ends, before the records built from its output.
+
+`jq -r .text` of the records that are not `diag` gives the text format's
+stdout; of the `diag` records, its diagnostics on stderr. The text
+format is unchanged: diagnostics stay on stderr there.
+
+What stays on stderr as text under jsonl: errors before the output
+format is known (the command line and `--config` files), `--help`,
+`--version` and `--agent` guide errors; log events (`--log`, `SEA_LOG`;
+they have a jsonl form of their own, on stderr or `--log-file`,
+[Logging](logging.md)); the `--mlir-timing` report; the debug lines of a
+pass (`sea-dump-loops{format=wto}`); messages a solver library prints
+itself; and a crash: an assertion failure, an LLVM fatal error, the
+internal errors printed right before an abort, and a signal's stack dump.
+A job's stderr is relayed to the run's stderr as it is.
+
+The parts of `--check-inb` and `--split-asserts` run with
+`--format=jsonl`; the job reads their diagnostics from those records
+(`*.part-diags`: the tags of the parts' `diag` records; `*.part-error`:
+a failed part's first `diag` record of level `error`, whole). A part
+without such a record (a crash) gets its first stderr line that names an
+error instead.
 
 ## BRUNCH statistics
 
