@@ -232,6 +232,11 @@ private:
 /// (docs/design/FactFolds.md, K8). Null otherwise.
 mlir::Operation *negatedSingleUseCompare(XorOp op);
 
+/// `loc` without its NameLoc names (source positions and call sites stay):
+/// for an op that computes another value than the one the name names (the
+/// negation of a named comparison).
+mlir::Location withoutNames(mlir::Location loc);
+
 } // namespace sea
 
 #endif // SEA_DIALECT_SEA_SEAOPS_H

@@ -265,9 +265,13 @@ The location is kept whole, with `callsite(... at ...)` when the exporter
 wrote one (newer exports do, e.g. the `-fill` jobs). Older exports give a
 sassert inside an inlined helper the helper's line only (`seahorn/lib/
 utils.c:40:5` in `byte_cursor_advance`), so the sites of different calls
-share one location. Each recovered assert carries `sea.recovered = "edge"`
-or `"assume"`. A replay reports the assert's location as `assert-op` and
-the condition's defining op as `assert-at` (`sea-vc --agent`, LOCATIONS).
+share one location. The negation the pass builds (`not c`, its `true`
+constant) takes the location without its NameLoc names: the location may
+be c's own, and c's name must not name `not c` (a weak print of it would
+show the negated value; FactFolds.md K8). Each recovered assert carries
+`sea.recovered = "edge"` or `"assume"`. A replay reports the assert's
+location as `assert-op` and the condition's defining op as `assert-at`
+(`sea-vc --agent`, LOCATIONS).
 
 ## Markers (mode B)
 

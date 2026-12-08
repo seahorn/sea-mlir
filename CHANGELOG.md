@@ -17,6 +17,11 @@
   negation of a split condition, the `xor 1` of a recovered assume); it
   now erases them, never an op with a side effect or one that was dead
   in the input (docs/design/RecoverAsserts.md).
+- `sea-recover-asserts` gave the negation it builds of a condition (`not
+  c`) the location of c with c's name, so a weak print of that name
+  showed the negated value (also after K8 turned the negation into the
+  inverse comparison, which kept the name). The negation's location no
+  longer carries names.
 
 ## 0.9.1
 

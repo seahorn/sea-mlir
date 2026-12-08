@@ -411,8 +411,12 @@ void RecoverAssertsPass::runOnOperation() {
     auto [base, neg] = stripNot(v);
     if (neg)
       return base;
-    Value one = ConstOp::create(b, loc, i1, IntegerAttr::get(i1, 1));
-    return XorOp::create(b, loc, i1, v, one);
+    // without names: `loc` may be v's own (a conjunct's, or the condition's
+    // when the site has no position), and the name names v, not its
+    // negation (a weak print of the name must not show !v; FactFolds.md K8)
+    Location at = withoutNames(loc);
+    Value one = ConstOp::create(b, at, i1, IntegerAttr::get(i1, 1));
+    return XorOp::create(b, at, i1, v, one);
   };
   auto siteLoc = [&](Location primary, Value cond) -> Location {
     if (hasSourcePosition(primary))
