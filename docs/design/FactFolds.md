@@ -280,9 +280,13 @@ on the xor, so a rewrite that drops such a use (the driver erasing a
 dead select of the comparison, an `icmp ule c, true` of it folding to 1)
 enables the xor, and MLIR's greedy driver then revisits the comparison
 only, whose patterns are not the xor's. The other rows depend on their
-operands only, and the driver revisits the users of a replaced value. Canonicalize iterates to a
-fixpoint and was not affected; the postcondition caught the gap on the
-output of sea-recover-asserts, which left a dead or.cond select.
+operands only: those folds read operand values, not defining ops (except
+an i1's zext / sext), so a negation rewritten in a later round enables
+only another negation, which the next round's walk finds. A later round
+lists the negated comparison with its xor, so that the driver erases it
+once it is dead. Canonicalize iterates to a fixpoint and was not
+affected; the postcondition caught the gap on the output of
+sea-recover-asserts, which left a dead or.cond select.
 
 Checked: the i1 identities by `check-semantics.py --fold`; every case
 of the icmp row (an i1, its zext or sext, the edge constants of widths 1,
