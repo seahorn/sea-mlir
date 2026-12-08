@@ -57,7 +57,7 @@ claim your harness is intended to establish.
    alternative: the `unsat` holds only if they do not execute) and
    `seam.ptrint` (`--ptr-companion=assume`). An `unsat` reported without
    its assumption lines is incomplete.
-3. **Warnings on stderr.** `Warning: ... [kind]` names handling that is
+3. **Warnings on stderr** (jsonl: diag records on stdout). `Warning: ... [kind]` names handling that is
    incomplete or approximate. The verdict is then about the program as the
    tool understood it. One is about the answer itself:
    `vc.ack-own-collision-excused` (`--ack-own`, `--ack-arm`) says the

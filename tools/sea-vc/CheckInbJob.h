@@ -267,7 +267,9 @@ inline void readPartOutput(llvm::StringRef path, PartRun &r) {
 /// What a part's stderr adds to its diag records (readPartOutput first):
 /// the first error line when it has no error record (a crash), and the
 /// `[kind]` of a `Warning:` / `Error:` line printed before the part read
-/// --format.
+/// --format (sea-vc loads --config files, the part's parts.cfg, before it
+/// parses the command line: vc.config-not-found / vc.config-read are
+/// text there).
 inline void readPartDiags(llvm::StringRef path, PartRun &r) {
   auto buf = llvm::MemoryBuffer::getFile(path);
   if (!buf)
@@ -1286,7 +1288,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       text += " fail-at=" + r.failAt;
     }
     // why a part failed, without --check-inb-dir: its error's kind here,
-    // its first error line on check-inb.part-error
+    // its first error, whole, on check-inb.part-error
     const bool failed = r.status != 0 && r.status != 3 && !premiseFailed;
     if (failed) {
       std::string kind = r.errorKind.empty() ? "-" : r.errorKind;

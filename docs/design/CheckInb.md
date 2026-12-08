@@ -273,7 +273,10 @@ the parts' outputs:
   than `kind`, `key`, `text` is a nonzero number or a nonempty string
   other than `0`), except `a-sep` and `a-null`, and except `a-nowrap`
   when the premises list it; and the tags ending in `-assume` of their
-  `diag` records (their warnings and errors). Sorted,
+  `diag` records (their warnings and errors) and the kinds `[<kind>]`
+  ending in `-assume` of their stderr `Warning:` and `Error:` lines (a
+  diagnostic printed before the part read `--format`: its `--config`
+  files). Sorted,
   comma-separated; `none` if empty;
 - the line: `check-inb.discharges: <premises> under=<under>`.
 

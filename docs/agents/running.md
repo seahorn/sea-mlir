@@ -113,7 +113,8 @@ The record kinds are listed in
 
 ## Diagnostics
 
-Diagnostics go to stderr. `Warning: <message> [kind]` names incomplete or
+Diagnostics go to stderr (jsonl: diag records on stdout).
+`Warning: <message> [kind]` names incomplete or
 approximate handling; each kind is printed once and repeats are summarized
 at exit (`--log=warn.<kind>:2` prints each; see
 [Logging](../reference/logging.md)). `Error: <message> [kind]` stops the

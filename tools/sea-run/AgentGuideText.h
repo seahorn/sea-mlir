@@ -485,7 +485,8 @@ the fuzzer from Python); sea-run --help (category serve).
         free and bad free); replay its file with --defer-memory-errors
   1  error: bad input or flags, a missing input value, an unsupported op,
      a memory violation without --defer-memory-errors, a limit
-     -> stderr names the kind (`Error: ... [kind]`); fix the input or flags
+     -> stderr names the kind (`Error: ... [kind]`; jsonl: diag records on
+        stdout); fix the input or flags
   1  --fuzz: a bad corpus, an unwritable --fuzz-out or --fuzz-coverage-out,
      a bad --fuzz-reachable file
      -> fix the file or directory

@@ -16,8 +16,8 @@
   error and relayed job diagnostic is a `diag` record on stdout, in
   order with the other records (`level`, `tag`, `message`, `notes`,
   `loc`, `text`), so `jq 'select(.kind=="diag" and .level=="error")'`
-  finds a run's errors. Before, they stayed text on stderr. This changes
-  jsonl output only: the text format is unchanged, diagnostics on stderr
+  finds a run's errors. Before, they stayed text on stderr. Diagnostics
+  in the text format are unchanged, on stderr
   ([Output formats](docs/reference/output-formats.md#diagnostics)).
 - `--check-inb` and `--split-asserts` read their parts' diagnostics from
   those records: `*.part-error` carries a failed part's whole first

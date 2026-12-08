@@ -458,8 +458,8 @@ the rule that rebuilds the line from it and the parts' outputs are in
 [the design note](../design/CheckInb.md#the-manifest).
 
 A part that ends with status 1, 2, 4, 5 or 6 also gets `error=<kind>` on
-its `check-inb.part` line (the `[kind]` of its first error line, `-`
-without one) and a line `check-inb.part-error: <i> <first error>`, with all
+its `check-inb.part` line (the tag of its first error, its first `diag`
+record of level error; `-` without one) and a line `check-inb.part-error: <i> <first error>`, with all
 the lines of the part's first error (jsonl `check-inb.part-error`: part and
 the fields of the part's `diag` record: level, [tag], message, [loc],
 [notes]; [Diagnostics](#diagnostics)). A part without an error record (a
@@ -898,7 +898,10 @@ they have a jsonl form of their own, on stderr or `--log-file`,
 pass (`sea-dump-loops{format=wto}`); messages a solver library prints
 itself; and a crash: an assertion failure, an LLVM fatal error, the
 internal errors printed right before an abort, and a signal's stack dump.
-A job's stderr is relayed to the run's stderr as it is.
+A job's diagnostics are relayed first (records, or their text on stderr
+in the text format), then the rest of its stderr (logs, a crash) as it
+is: with logs on, a text run's stderr shows the job's diagnostics before
+its log lines.
 
 The parts of `--check-inb` and `--split-asserts` run with
 `--format=jsonl`; the job reads their diagnostics from those records
