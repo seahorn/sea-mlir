@@ -14,8 +14,9 @@
 // CHECK: sea.assert %[[A:.*]] {sea.recovered = "edge"} loc("h.c":10:5)
 // CHECK-NEXT: sea.br ^[[NEXT:bb[0-9]+]]
 // CHECK: ^[[NEXT]]:
-// CHECK: %[[NB:.*]] = sea.xor %[[B:.*]], %{{.*}} : i1
-// The assume of !B: the assert of B (its negation's operand), in its place.
+// CHECK: %[[B:.*]] = sea.icmp sgt
+// The assume of !B: the assert of B (its negation's operand), in its place;
+// the negation is dead and erased.
 // CHECK-NEXT: sea.assert %[[B]] {sea.recovered = "assume"} loc("h.c":11:5)
 // CHECK-NEXT: sea.unreachable
 // The error block and the forwarding block are gone.

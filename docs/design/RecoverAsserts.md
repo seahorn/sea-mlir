@@ -117,6 +117,15 @@ reaches (F, unless a residual edge keeps it) are erased. If the entry
 block is in F, every execution fails: the pass warns
 (`recover-asserts.entry-fails`) and changes nothing.
 
+Ops the rewrite leaves dead are erased too: the condition of a replaced
+branch or assume when nothing else uses it, and then its operands' ops
+that this leaves dead (the select and constant arm of a split `or.cond`,
+the `xor 1` of an `assume (X xor 1)`), the negation the pass built for a
+whole condition that its conjuncts' asserts replace, and the ops of
+reachable blocks that only an erased block used (a print in E). Only
+ops without side effects go (a `sea.nondet` stays), and never an op
+that was dead in the input.
+
 ### Exactness
 
 Each rewrite has the same set of failing executions as the input:

@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- `sea-vc --lower --recover-asserts --split-asserts` failed with
+  `internal error: sea-normalize-bool left a foldable i1 op` when -O3 had
+  merged sasserts into one branch (`select c1, true, c2`, `or.cond`) and
+  the recovery split it into one assert per conjunct. Two causes, both
+  fixed. `sea-normalize-bool` ran its rewrites once: the negation of a
+  comparison (`xor c, true` -> the inverse comparison) applies only when
+  the xor is the comparison's one use, and a rewrite in the same run that
+  removed the other use (here the driver erasing the dead select) did not
+  bring the xor back. It now runs rounds until nothing changes
+  (docs/design/FactFolds.md, K8). `sea-recover-asserts` left the ops it
+  made dead in the program (the or.cond select and its constant arm, the
+  negation of a split condition, the `xor 1` of a recovered assume); it
+  now erases them, never an op with a side effect or one that was dead
+  in the input (docs/design/RecoverAsserts.md).
+
 ## 0.9.1
 
 A patch release (docs/Release.md, "Version numbers of the 0.x preview")
