@@ -4,7 +4,7 @@ The details behind the `sea-vc --help` category `output` and the workflow topics
 
 ## Reference
 
-<a id="diagnostics"></a>DIAGNOSTICS (stderr): "Warning: ... \[kind\]" (yellow) for incomplete or approximate handling, once per kind; repeats are counted and summarized at exit (--log=warn.\<kind\>:2 prints each). "Error: ... \[kind\]" (red) when the tool cannot continue.
+<a id="diagnostics"></a>DIAGNOSTICS (stderr): "Warning: ... \[kind\]" (yellow) for incomplete or approximate handling, once per kind; repeats are counted and summarized at exit (--log=warn.\<kind\>:2 prints each). "Error: ... \[kind\]" (red) when the tool cannot continue. Under --format=jsonl: diag records on stdout instead (OUTPUT FORMATS).
 
 <a id="logs"></a>LOGS (stderr, or --log-file / SEA\_LOG\_FILE; off by default): SEA\_LOG, then --log=\<pattern\>\[:\<level\>\],... (pattern: a tag, \<prefix\>.\* or \*; level 1 flow, 2 object, 3 detail; 0 off); --log=help lists the tags. One line per event: `log: <tag> [<msg>] k=v ... [at <loc>]`; under --format=jsonl {"log":"\<tag\>","level":L,...,"text":"\<the text line\>"}. Level-1 (flow) tags, `--log=*:1` for all:
 
@@ -32,7 +32,7 @@ MLIR's pass-manager options apply to the lowering: --mlir-print-ir-after-all, --
   {"kind":"<kind>", <fields>..., "text":"<the text line(s)>"}
 ```
 
-`text` is the text format's rendering, so `jq -r .text` gives the text output (timings aside). Integers are JSON numbers when below 2^53, else decimal strings; field order is stable. Diagnostics stay on stderr as text (no diag records). --agent prints this guide as text whatever --format. Objects: one id in every record, the print notation (stack.1, heap.3, global.g): object.id, print.object.id, and obj in print / print.mem / memread / mismatch; join on it. Addresses (base, addr) are numbers.
+`text` is the text format's rendering, so `jq -r .text` gives the text output (timings aside). Integers are JSON numbers when below 2^53, else decimal strings; field order is stable. Diagnostics are records too: kind diag, level (error, warning, remark), tag (the \[kind\]), message (the first line), notes (the other lines), loc, text (the stderr rendering), on stdout in order with the others; `jq -c 'select(.kind=="diag" and .level=="error")'` finds the errors ([Diagnostics](../../reference/output-formats.md#diagnostics)). --agent prints this guide as text whatever --format. Objects: one id in every record, the print notation (stack.1, heap.3, global.g): object.id, print.object.id, and obj in print / print.mem / memread / mismatch; join on it. Addresses (base, addr) are numbers.
 
 jq one-liners:
 

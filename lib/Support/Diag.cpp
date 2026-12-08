@@ -6,9 +6,12 @@
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 
+#include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/MLIRContext.h"
 #include "llvm/ADT/StringMap.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -57,8 +60,50 @@ std::string &kindPrefix() {
 
 bool logEnabled(StringRef kind) { return log::warningSelected(kind); }
 
+std::atomic<bool> jsonlOut{false};
+
+/// A `diag` record: \p msg split into message (its first line) and notes
+/// (the others); \p text is the text format's rendering.
+out::Record record(StringRef level, StringRef tag, StringRef msg,
+                   StringRef where, std::string text) {
+  out::Record r("diag");
+  r.str("level", level);
+  if (!tag.empty())
+    r.str("tag", tag);
+  auto [first, rest] = msg.split('\n');
+  r.str("message", first);
+  if (!where.empty())
+    r.str("loc", where);
+  if (msg.contains('\n')) {
+    SmallVector<StringRef> lines;
+    rest.split(lines, '\n');
+    std::vector<std::string> notes(lines.begin(), lines.end());
+    r.set("notes", out::jstrs(notes));
+  }
+  r.text = std::move(text);
+  return r;
+}
+
+/// A record on stdout, flushed (a fatal path may _exit next).
+void emit(const out::Record &r) {
+  raw_ostream &os = outs();
+  os << r.json() << "\n";
+  os.flush();
+}
+
 void print(raw_ostream::Colors color, StringRef prefix, StringRef kind,
            const Twine &msg, const std::string &where) {
+  if (jsonlOut) {
+    std::string m = msg.str();
+    std::string tag = kindPrefix() + kind.str();
+    std::string text = prefix.str() + m;
+    if (!where.empty())
+      text += " at " + where;
+    text += " [" + tag + "]";
+    emit(record(color == raw_ostream::RED ? "error" : "warning", tag, m, where,
+                std::move(text)));
+    return;
+  }
   // what the tool printed before the message comes first: stdout is
   // buffered, so without the flush a message lands inside a buffered line
   // at a position that depends on the buffer (2>&1 readers see it there)
@@ -99,6 +144,78 @@ void error(StringRef kind, const Twine &msg,
   print(raw_ostream::RED, "Error: ", kind, msg, locString(loc));
 }
 
+void setFormat(out::Format f) { jsonlOut = f == out::Format::Jsonl; }
+
+bool jsonl() { return jsonlOut; }
+
+void toolError(StringRef tool, const Twine &msg) {
+  std::lock_guard<std::mutex> guard(lock());
+  std::string m = msg.str();
+  if (!jsonlOut) {
+    errs() << tool << ": " << m << "\n";
+    return;
+  }
+  emit(record("error", "", m, "", (tool + ": " + m).str()));
+}
+
+void remark(StringRef loc, const Twine &msg) {
+  std::lock_guard<std::mutex> guard(lock());
+  std::string m = msg.str();
+  if (!jsonlOut) {
+    errs() << "remark: " << loc << ": " << m << "\n";
+    return;
+  }
+  emit(record("remark", "", m, loc, ("remark: " + loc + ": " + m).str()));
+}
+
+void relay(StringRef jsonLine, StringRef text) {
+  std::lock_guard<std::mutex> guard(lock());
+  if (!jsonlOut) {
+    errs() << text << "\n";
+    return;
+  }
+  raw_ostream &os = outs();
+  os << jsonLine << "\n";
+  os.flush();
+}
+
+void handleMlirDiagnostics(mlir::MLIRContext &ctx) {
+  ctx.getDiagEngine().registerHandler([](mlir::Diagnostic &d) {
+    // MLIR's default prints errors only, `<loc>: error: <msg>`
+    if (!jsonlOut || d.getSeverity() != mlir::DiagnosticSeverity::Error)
+      return mlir::failure();
+    std::string where;
+    if (!llvm::isa<mlir::UnknownLoc>(d.getLocation()))
+      where = locString(d.getLocation());
+    std::string m = d.str();
+    std::string text = (where.empty() ? "" : where + ": ") + "error: " + m;
+    std::lock_guard<std::mutex> guard(lock());
+    emit(record("error", "", m, where, std::move(text)));
+    return mlir::success();
+  });
+}
+
+std::optional<ReadRecord> readRecord(const json::Object &o) {
+  std::optional<StringRef> kind = o.getString("kind");
+  if (!kind || *kind != "diag")
+    return std::nullopt;
+  ReadRecord r;
+  if (auto s = o.getString("level"))
+    r.level = s->str();
+  if (auto s = o.getString("tag"))
+    r.tag = s->str();
+  if (auto s = o.getString("text"))
+    r.text = s->str();
+  for (StringRef k : {"level", "tag", "message", "loc", "notes"})
+    if (const json::Value *v = o.get(k)) {
+      std::string j;
+      raw_string_ostream js(j);
+      js << *v;
+      r.fields.emplace_back(k.str(), j);
+    }
+  return r;
+}
+
 void setKindPrefix(StringRef prefix) {
   std::lock_guard<std::mutex> guard(lock());
   kindPrefix() = prefix.str();
@@ -130,6 +247,21 @@ void printSummary(raw_ostream &os) {
   llvm::sort(kinds);
   for (StringRef k : kinds) {
     const Entry &e = registry()[k];
+    if (jsonlOut) {
+      std::string tag = kindPrefix() + k.str();
+      std::string m =
+          "[" + tag + "] occurred " + std::to_string(e.count) + " times";
+      if (!e.first.empty())
+        m += " (first at " + e.first + ")";
+      m += "; --log=warn." + k.str() + ":2 shows each";
+      out::Record r = record("warning", tag, m, "", "Warning: " + m);
+      r.num("count", e.count);
+      if (!e.first.empty())
+        r.str("first", e.first);
+      // text last, as in every record: rebuilt by json()
+      emit(r);
+      continue;
+    }
     bool c = useColor(os);
     if (c)
       os.changeColor(raw_ostream::YELLOW, /*bold=*/true);

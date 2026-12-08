@@ -49,6 +49,7 @@ llvm_config.add_tool_substitutions(
         "sea-bv-rules-test",
         "sea-addr-range-test",
         "sea-log-test",
+        "sea-diag-test",
         "sea-timer-test",
         "sea-stats-test",
         "sea-solver-factory-test",

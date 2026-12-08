@@ -384,7 +384,7 @@ static const std::string helpEpilogue =
 static cl::extrahelp helpMore(helpEpilogue.c_str());
 
 static int fail(const Twine &msg) {
-  errs() << "sea-run: " << msg << "\n";
+  sea::diag::toolError("sea-run", msg);
   return 1;
 }
 
@@ -1427,6 +1427,8 @@ int main(int argc, char **argv) {
            << " Options: sea-run --help.\n";
     return 1;
   }
+  // from here on, diagnostics follow --format (jsonl: diag records)
+  sea::diag::setFormat(outFormat);
   if (agent.getNumOccurrences()) {
     sea::AgentGuide guide{"sea-run", searun::kAgentRouter,
                           searun::kAgentTopics};
@@ -1509,6 +1511,8 @@ int main(int argc, char **argv) {
 
   sea::log::setFormat(outFormat);
   MLIRContext context;
+  // under --format=jsonl, the errors it prints are diag records
+  sea::diag::handleMlirDiagnostics(context);
   context.getOrLoadDialect<sea::SeaDialect>();
   context.getOrLoadDialect<sea::imp::SeaImpDialect>();
   OwningOpRef<ModuleOp> module = sea::parseInputFile(inputFilename, &context);

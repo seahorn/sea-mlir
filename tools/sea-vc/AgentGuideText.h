@@ -106,7 +106,8 @@ READ (text line -> jsonl record kind, fields):
   solver-answer: sat|unsat|unknown                 stat
   result: sat|unsat|unknown|none                   result: value, [reason]
   assume.<name>: ... (an assumption it rests on)   stat
-  Warnings and errors go to stderr as `Warning: ... [kind]`; read them.
+  Warnings and errors go to stderr as `Warning: ... [kind]`; read them
+  (jsonl: diag records on stdout, level, tag, message, notes).
 
 FOOT-GUNS:
   - --timeout bounds the solver's check only, not lowering, encoding or the
@@ -652,7 +653,9 @@ SESSION:
        every stdout line {"kind":"<kind>", <fields>..., "text":"<text line>"}
   2. jq -r 'select(.kind=="result").value' run.jsonl          the verdict
   3. check the exit status against the verdict (--agent=status), and read
-     stderr: diagnostics stay text there ("Warning: ... [kind]")
+     the diagnostics: diag records, level error|warning|remark, tag (the
+     kind), message, notes (more lines):
+       jq -c 'select(.kind=="diag")' run.jsonl
   4. sea-vc p.mlir --lower --brunch-stats
        also `BRUNCH_STAT <key> <value>` lines (one-token values; brunch and
        utils/bench.py collect them into a CSV)

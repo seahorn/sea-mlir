@@ -171,5 +171,7 @@ $ sea-vc double-bad.mlir --format=jsonl | jq -c 'select(.kind=="result" or .kind
 {"kind":"validate","checked":6,"mismatches":0,"dontcare":0,"text":"validate: checked=6 mismatches=0 dontcare=0"}
 ```
 
-Diagnostics stay on stderr as text. The record kinds are listed in
+Diagnostics are records too (`kind` `diag`, with `level`, `tag` and
+`message`), in order with the others; the text format prints them on
+stderr. The record kinds are listed in
 [Output formats](../reference/output-formats.md#jsonl).

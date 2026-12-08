@@ -67,5 +67,16 @@
 // RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.box.txt --jsonl %t.box.jsonl \
 // RUN:   --require status:box_all_false,box_all_op
 
+// Diagnostics are diag records on stdout: a repeated warning and its
+// summary at exit; an error (a tool error: a bad option value).
+// RUN: sea-run %S/../../Tools/diag.mlir --missing=zero > %t.diag.txt 2> %t.diag.err
+// RUN: sea-run %S/../../Tools/diag.mlir --missing=zero --format=jsonl > %t.diag.jsonl 2> %t.diag.jerr
+// RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.diag.txt --jsonl %t.diag.jsonl --stderr %t.diag.err \
+// RUN:   --require diag:level=warning,tag=interp.load-earlier-version,message,loc \
+// RUN:   --require diag:level=warning,tag=interp.load-earlier-version,count=3
+// RUN: not grep -q Warning %t.diag.jerr
+// RUN: not sea-run %S/../../Tools/diag.mlir --fuzz-time=-1 --format=jsonl | FileCheck %s --check-prefix=ERR
+// ERR: {"kind":"diag","level":"error","message":"--fuzz-time must not be negative","text":"sea-run: --fuzz-time must not be negative"}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -4,19 +4,25 @@
 
 """Checks a tool's --format=jsonl output against its --format=text output.
 
-  jsonl-check.py --text T --jsonl J [--require KIND[:FIELD,...]]...
+  jsonl-check.py --text T --jsonl J [--stderr E] [--require KIND[:FIELD[=V],...]]...
 
 1. Every line of J is one JSON object with a string "kind" and "text".
-2. The "text" fields, one per line, are T (timings masked: two runs;
+2. The "text" fields of the records but diag, one per line, are T (timings masked: two runs;
    also time=<s>, execs/s=<n> and steps/s=<n> fields, and the memory
    sizes rss-mb=, vm-mb=, peak-rss-mb= of the --mem-limit notes and the
    value of a `<key>-mb: <n>` line (z3's peak allocation), and the
    slowest-op=, slowest-op-at= fields: the slowest op depends on timing).
+   With --stderr E (the text run's stderr), the "text" fields of the diag
+   records, one per line, are E (masked alike): diagnostics are records
+   on stdout under jsonl, text on stderr in the text format.
 3. Records with a fixed rendering are rendered from their fields and must
    equal their "text": stat (key: value k=v ...; BRUNCH_STAT), program,
    result, nondet, memread, validate, object, print.object, print
-   (lines mode), print.mem, print.mem.row, replay, status.
-4. Each --require KIND[:F1,F2] has a record of that kind with those fields.
+   (lines mode), print.mem, print.mem.row, replay, status, diag (with a
+   tag: `Warning: ` / `Error: `, message, notes, ` at <loc>`, ` [tag]`;
+   a summary, with count: `Warning: ` and its message).
+4. Each --require KIND[:F1,F2] has a record of that kind with those fields;
+   F=V: a field with that value (as text prints it).
 
 Exit 0 when all hold; else the first failures on stderr and exit 1.
 """
@@ -80,6 +86,22 @@ def render(r):
         for name, v in f.items():
             parts.append("%s=%s" % (name.rstrip("_"), raw(v)))
         return key + ":" + ("" if not parts else " " + " ".join(parts))
+    if k == "diag":
+        if "count" in f:
+            return "Warning: " + f["message"]
+        if "tag" not in f:
+            return None  # a tool's or MLIR's error: free text
+        prefix = {"error": "Error: ", "warning": "Warning: "}.get(f["level"])
+        if prefix is None:
+            return "<diag level %r with a tag>" % f["level"]
+        s = prefix + f["message"]
+        notes = f.get("notes", [])
+        if not isinstance(notes, list) or not notes and "notes" in f:
+            return "<diag notes not a non-empty array>"
+        s += "".join("\n" + n for n in notes)
+        if "loc" in f:
+            s += " at " + f["loc"]
+        return s + " [" + f["tag"] + "]"
     if k == "program":
         return "program: @" + f["name"]
     if k == "result":
@@ -210,6 +232,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--text", required=True)
     ap.add_argument("--jsonl", required=True)
+    ap.add_argument("--stderr")
     ap.add_argument("--require", action="append", default=[])
     a = ap.parse_args()
     errors = []
@@ -244,23 +267,36 @@ def main():
                     "line %d: fields render as\n  %r\nbut text is\n"
                     "  %r" % (n, want, r["text"])
                 )
-    with open(a.text) as fh:
-        text = fh.read()
-    joined = "".join(r["text"] + "\n" for r in recs)
-    if mask(joined) != mask(text):
+
+    def compare(what, text, rs):
+        joined = "".join(r["text"] + "\n" for r in rs)
+        if mask(joined) == mask(text):
+            return
         tl, jl = mask(text).splitlines(), mask(joined).splitlines()
         for i in range(max(len(tl), len(jl))):
             x = tl[i] if i < len(tl) else "<eof>"
             y = jl[i] if i < len(jl) else "<eof>"
             if x != y:
                 errors.append(
-                    "text line %d differs:\n  text:  %r\n  jsonl: %r" % (i + 1, x, y)
+                    "%s line %d differs:\n  text:  %r\n  jsonl: %r"
+                    % (what, i + 1, x, y)
                 )
                 break
+
+    with open(a.text) as fh:
+        compare("text", fh.read(), [r for r in recs if r["kind"] != "diag"])
+    if a.stderr:
+        with open(a.stderr) as fh:
+            compare("stderr", fh.read(), [r for r in recs if r["kind"] == "diag"])
+
+    def has(r, field):
+        name, eq, value = field.partition("=")
+        return name in r and (not eq or raw(r[name]) == value)
+
     for req in a.require:
         kind, _, fields = req.partition(":")
         need = [x for x in fields.split(",") if x]
-        if not any(r["kind"] == kind and all(x in r for x in need) for r in recs):
+        if not any(r["kind"] == kind and all(has(r, x) for x in need) for r in recs):
             errors.append("no %s record with fields %s" % (kind, need))
     for e in errors[:10]:
         print("jsonl-check: " + e, file=sys.stderr)

@@ -162,11 +162,14 @@ struct PartRun {
   /// the named assumptions its answer rests on: the `assume.<name>` lines
   /// that are in effect (a field not 0, or the state word `vc`)
   std::vector<std::string> assumes;
-  /// the kinds of the warnings and errors on its stderr (`... [kind]`)
+  /// the kinds (tags) of its warnings and errors: its diag records
   std::vector<std::string> diagKinds;
-  /// the first error line of its stderr (`Error: ...` or an MLIR
-  /// `error:`), and its kind (`[kind]`, else empty)
+  /// its first error: the text of its first diag record of level error
+  /// (all its lines), its tag (else empty) and its fields (level, tag,
+  /// message, loc, notes); without one, the first error line of its stderr
+  /// (a crash), no fields
   std::string firstError, errorKind;
+  std::vector<std::pair<std::string, std::string>> errorFields;
   /// its run failed a premise assert (sea.premise; --symbolic-size=assert):
   /// the `premise.failed:` line and its jsonl fields (in record order)
   std::string premiseText;
@@ -185,7 +188,7 @@ inline std::string locText(mlir::Location loc) {
 }
 
 /// Reads a part's jsonl output: the result, the solver time, the failing
-/// assert's location.
+/// assert's location, its diagnostics (diag records).
 inline void readPartOutput(llvm::StringRef path, PartRun &r) {
   auto buf = llvm::MemoryBuffer::getFile(path);
   if (!buf)
@@ -239,6 +242,16 @@ inline void readPartOutput(llvm::StringRef path, PartRun &r) {
           js << *val;
           r.premiseFields.emplace_back(k.str(), j);
         }
+    } else if (std::optional<diag::ReadRecord> d = diag::readRecord(*o)) {
+      // the kind is the record's tag, also for a multi-line error (whose
+      // text has the `[kind]` on its last line)
+      if (!d->tag.empty() && !llvm::is_contained(r.diagKinds, d->tag))
+        r.diagKinds.push_back(d->tag);
+      if (r.firstError.empty() && d->level == "error" && !d->text.empty()) {
+        r.firstError = d->text;
+        r.errorKind = d->tag;
+        r.errorFields = d->fields;
+      }
     } else if (*kind == "replay") {
       // the failing assert itself (assert-op): the check's access. Not
       // `at` (assert-at, where the condition is computed), which for a
@@ -251,8 +264,10 @@ inline void readPartOutput(llvm::StringRef path, PartRun &r) {
   }
 }
 
-/// The diagnostic kinds of a part's stderr: the `[kind]` at the end of
-/// each `Warning:` / `Error:` line, once each.
+/// What a part's stderr adds to its diag records (readPartOutput first):
+/// the first error line when it has no error record (a crash), and the
+/// `[kind]` of a `Warning:` / `Error:` line printed before the part read
+/// --format.
 inline void readPartDiags(llvm::StringRef path, PartRun &r) {
   auto buf = llvm::MemoryBuffer::getFile(path);
   if (!buf)
@@ -1299,8 +1314,13 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       out.emit(pr);
     }
     if (failed) {
+      // the whole first diagnostic: its fields, and all its lines
       out::Record er(pfx + ".part-error");
-      er.num("part", i).str("message", r.firstError);
+      er.num("part", i);
+      if (r.errorFields.empty())
+        er.str("message", r.firstError);
+      for (const auto &[k, v] : r.errorFields)
+        er.set(k, v);
       er.text =
           llvm::formatv("{2}.part-error: {0} {1}", i,
                         r.firstError.empty() ? "(no error line)" : r.firstError,
@@ -1372,7 +1392,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                         : unsat == specs.size() && !skipped ? "unsat"
                                                             : "unknown";
   {
-    // the parts' diagnostics, which their own output (stderr) holds: the
+    // the parts' diagnostics, their diag records (readPartOutput): the
     // number of parts that reported each kind. A warning names an
     // approximation or an assumption the part's answer rests on.
     std::map<std::string, unsigned> kinds;

@@ -8,7 +8,9 @@ fact per line, in a stable order. Diagnostics go to stderr as
 a short stable tag. The diagnostics of a job that sea-vc runs and relays
 (the cut query of `--unroll-check-cuts`) carry the job's prefix,
 `[unroll-cuts.<kind>]`, so that they are not taken for the run's own. With
-`--smt2`, the query goes to stdout and the statistics to stderr.
+`--smt2`, the query goes to stdout and the statistics to stderr. Under
+`--format=jsonl` the diagnostics are records on stdout
+([Diagnostics](#diagnostics)).
 
 The main lines of `sea-vc`:
 
@@ -457,8 +459,11 @@ the rule that rebuilds the line from it and the parts' outputs are in
 
 A part that ends with status 1, 2, 4, 5 or 6 also gets `error=<kind>` on
 its `check-inb.part` line (the `[kind]` of its first error line, `-`
-without one) and a line `check-inb.part-error: <i> <first error line>`
-(jsonl `check-inb.part-error`: part, message).
+without one) and a line `check-inb.part-error: <i> <first error>`, with all
+the lines of the part's first error (jsonl `check-inb.part-error`: part and
+the fields of the part's `diag` record: level, [tag], message, [loc],
+[notes]; [Diagnostics](#diagnostics)). A part without an error record (a
+crash) gets its first stderr line that names an error, as `message`.
 
 ### Recovered assertions and the per-assert job
 
@@ -476,9 +481,9 @@ result and the exit status combine the parts as for `--check-inb`.
 | `split-asserts.manifest: <path> parts=<k>` | `--vcgen-only`: parts and manifest written, none run |
 | `split-asserts.part: <i> at=<loc> [conjunct=<i>/<n>] assumed=<n> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc>] [error=<kind>]` | one per part, as it ends: `at` is the part's assert (no check id), `conjunct` (only on a part whose assert sea-recover-asserts made of a split condition, an -O3 `or.cond`) is conjunct i of the site's n, from 1: the parts of one site can share `at` when a conjunct has no source position of its own, `assumed` the number of asserts on a path to it that the part assumes (premise asserts the lowering made, `--symbolic-size=assert`, count too); a `sat` part's `at` is the assert that fails |
 | `split-asserts.assumed: <i> <loc> ... \| none` | `--split-asserts-log`, after each part line: the locations of the asserts the part assumes |
-| `split-asserts.part-error: <i> <first error line>` | a failed part |
+| `split-asserts.part-error: <i> <first error>` | a failed part: its first error, all its lines |
 | `split-asserts.parts: total= unsat= sat= unknown= other= skipped= premise= median-time= max-time= solve-time= time=` | the summary |
-| `split-asserts.part-diags: none \| <kind>=<parts> ...` | the diagnostic kinds of the parts' stderr |
+| `split-asserts.part-diags: none \| <kind>=<parts> ...` | the diagnostic kinds of the parts (the tags of their `diag` records) |
 | `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds; the job discharges nothing |
 
 The job directory's `manifest.json` (`--split-asserts-dir`, `--vcgen-only`)
@@ -759,6 +764,7 @@ The record kinds of `sea-vc`:
 
 | kind | fields |
 |---|---|
+| `diag` | `level`, [`tag`], `message`, [`loc`], [`notes`], [`count`, `first`]: a diagnostic ([Diagnostics](#diagnostics)) |
 | `stat` | `key`, `value` (a number when the text is one), and one field per `k=v` of the line: every `key: value [k=v ...]` line that has no kind of its own (`vc-time`, `seam.*`, `vc.ackermann-*`, `seam.premises: value=assumed accesses= conditions=`, `seam.out-of-object: accesses= object= ...`, `seam-check: firings= ...`, `vc.ptr-companion: loads= ...`); a field named `kind`, `text` or `value` twice gets a `_` suffix; `BRUNCH_STAT` lines have `"brunch": true` |
 | `line` | `text` only: a line not of the form `key: ...` |
 | `program` | `name` |
@@ -802,9 +808,9 @@ The record kinds of `sea-vc`:
 | `check-inb-dir` | `path` (a kept job directory: `--check-inb-dir`, `--check-inb-keep`, `--vcgen-only`) |
 | `check-inb.manifest` | `path`, `parts` (`--check-inb --vcgen-only`: the parts and `manifest.json` written, none run; `result: none`) |
 | `check-inb.part` | `part`, `id`, `at`, `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`error`] (a failed part: its error kind, `-` without one); one per part, as it ends |
-| `check-inb.part-error` | `part`, `message` (a failed part's first error line) |
+| `check-inb.part-error` | `part`, and the fields of the failed part's first `diag` record of level error: `level`, [`tag`], `message`, [`loc`], [`notes`]; `message` only (its first stderr line naming an error) for a part without one |
 | `check-inb.parts` | `total`, `unsat`, `sat`, `unknown`, `other`, `skipped`, `premise`, `median_time`, `max_time`, `solve_time` (summed over the parts), `time` |
-| `check-inb.part-diags` | one field per diagnostic kind of the parts' stderr: the number of parts that reported it |
+| `check-inb.part-diags` | one field per diagnostic kind (tag) of the parts' `diag` records: the number of parts that reported it |
 | `check-inb.discharges` | `premises` (`a-inb a-sep a-null[ a-nowrap]` or `none`; `a-nowrap` only when every object is below 2^(w-1) units), `under` (the assumptions the result rests on: the parts' `assume.*` names in effect but the discharged premises, `addr0-is-null` (the job's placement), the job's `*-assume` warning kinds, `memhavoc-null-noop` when a check passed for null or a memhavoc was guarded for it, `ptr-meta-intact` / `ptr-int-copy-inb` when a check rests on the loaded pointer metadata; comma-separated, or `none`) |
 | `split-asserts.split`, `split-asserts-dir`, `split-asserts.manifest`, `split-asserts.part-error`, `split-asserts.parts`, `split-asserts.part-diags` | as the `check-inb` records of the same name (`--split-asserts`) |
 | `split-asserts.part` | `part`, `at`, [`conjunct`] (a string `i/n`), `assumed`, `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`error`] (`--split-asserts`) |
@@ -842,6 +848,7 @@ The record kinds of `sea-run` (the print kinds are those above):
 | `status` | `status`, [`loc`] (`at:`), [`at`, `at_inlined`, `at_name`] (assert-at), [`op`, `op_inlined`, `op_name`] (assert-op), [`assert_ctx`] (a string, `[3,0]`), [`path`] (an array) [`path_inlined`], [`box_all_false`, `box_all_op`, `box_all_op_inlined`, `box_all_op_name`], [`reached`, `reached_at`, `reached_at_inlined`, `reached_at_name`] (a `memory-error`), [`message`], [`deferred`, `deferred_kind`, `deferred_at`, `deferred_at_inlined`, `deferred_at_name`] (a run that went past a violation); one record for the `status:`, `at:`, `assert-*`, `reached:`, `message:` and `deferred:` lines (its `text` has several lines) |
 | `reach` | (`--reach-targets`) `id`, `status` (`reached`\|`not-reached`), `op`, [`by`], [`witness`], [`at`, `at_inlined`, `at_name`]; `reach.summary` is a `stat` record |
 | `stat` | `key`, `value`: `steps`, and the `fuzz.*` lines (their `k=v` fields too; `fuzz.blocked`: `sites` and `cond` as strings) |
+| `diag` | as for `sea-vc` ([Diagnostics](#diagnostics)) |
 | `response`, `error`, `summary` | `--fuzz-serve` ([Driving the fuzzer from Python](fuzzing.md#driving-the-fuzzer-from-python)) |
 
 The `--agent` guide of `sea-run` is text whatever `--format` says.

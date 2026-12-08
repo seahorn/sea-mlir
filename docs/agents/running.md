@@ -96,10 +96,12 @@ On a shared machine, run a few jobs in parallel at most.
 
 `--format=jsonl` (`sea-vc`, `sea-run`) prints every stdout line as one JSON
 object with a `kind`, typed fields, and `text`, the text line it replaces.
-Diagnostics stay on stderr as text.
+Diagnostics are `diag` records on stdout too (`level`, `tag`, `message`,
+`notes`); the text format prints them on stderr.
 
 ```bash
 sea-vc p.mlir --format=jsonl | jq -r 'select(.kind=="result").value'
+sea-vc p.mlir --format=jsonl | jq -c 'select(.kind=="diag" and .level=="error")'
 sea-vc p.mlir --format=jsonl | jq -c 'select(.kind=="replay") | {status, at, path}'
 sea-vc p.mlir --format=jsonl | jq -r 'select(.kind=="print") | [.path, .repr] | @tsv'
 sea-vc p.mlir --seam-stats --format=jsonl \

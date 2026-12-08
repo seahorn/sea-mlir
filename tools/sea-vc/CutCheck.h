@@ -205,9 +205,9 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
   out.flush();
   int rc = llvm::sys::ExecuteAndWait(job.self, refs, std::nullopt, redirects, 0,
                                      0, &error);
-  // the job's diagnostics (its warnings belong to the answer)
-  if (auto buf = llvm::MemoryBuffer::getFile(err))
-    llvm::errs() << (*buf)->getBuffer();
+  // the job's diagnostics (its warnings belong to the answer): its diag
+  // records, relayed as they are (text: their text on stderr), then the
+  // rest of its stderr (logs, a crash)
   if (auto buf = llvm::MemoryBuffer::getFile(jsonl)) {
     llvm::SmallVector<llvm::StringRef> lines;
     (*buf)->getBuffer().split(lines, '\n', -1, false);
@@ -223,6 +223,11 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
       if (!kind)
         continue;
       std::optional<llvm::StringRef> text = o->getString("text");
+      if (*kind == "diag") {
+        if (text)
+          diag::relay(line, *text);
+        continue;
+      }
       std::optional<llvm::StringRef> key = o->getString("key");
       llvm::StringRef k =
           key ? *key : (text ? text->split(": ").first : llvm::StringRef());
@@ -263,6 +268,8 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
       }
     }
   }
+  if (auto buf = llvm::MemoryBuffer::getFile(err))
+    llvm::errs() << (*buf)->getBuffer();
   if (rc < 0)
     round.error = "the cut query's run failed: " + error;
   round.rc = rc;

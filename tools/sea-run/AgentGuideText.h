@@ -427,8 +427,9 @@ LOCATIONS (<where>): <file>:<line>:<col> [inlined-at=<f:l:c>,...] [name=<n>]
   path_inlined alike).
 
 FOOT-GUNS:
-  - Diagnostics stay on stderr as text, `Warning: ... [kind]` once per kind
-    (summarized at exit): match the kind, not the message.
+  - Diagnostics, `Warning: ... [kind]` once per kind (summarized at exit),
+    go to stderr; under jsonl they are diag records on stdout (level, tag,
+    message, notes): match the kind (tag), not the message.
   - Values print as unsigned decimal; in jsonl, integers of 2^53 or more
     are decimal strings.
   - --agent prints text whatever --format.

@@ -2001,7 +2001,15 @@ static uint64_t countOps(Operation *op) {
   writeMemCurOp(1);
   static const char err[] =
       "Error: memory limit (--mem-limit) hit [vc.mem-limit]\n";
-  (void)!::write(2, err, sizeof(err) - 1);
+  // jsonl: the diag record sea::diag::error would print
+  static const char jerr[] =
+      "{\"kind\":\"diag\",\"level\":\"error\",\"tag\":\"vc.mem-limit\","
+      "\"message\":\"memory limit (--mem-limit) hit\",\"text\":\"Error: "
+      "memory limit (--mem-limit) hit [vc.mem-limit]\"}\n";
+  if (jsonl)
+    (void)!::write(1, jerr, sizeof(jerr) - 1);
+  else
+    (void)!::write(2, err, sizeof(err) - 1);
   ::_exit(settled ? gSettledStatus : 3);
 }
 
@@ -2026,7 +2034,14 @@ static uint64_t countOps(Operation *op) {
   }
   static const char err[] =
       "Warning: the solver returned unknown (memout) [vc.unknown]\n";
-  (void)!::write(2, err, sizeof(err) - 1);
+  static const char jerr[] =
+      "{\"kind\":\"diag\",\"level\":\"warning\",\"tag\":\"vc.unknown\","
+      "\"message\":\"the solver returned unknown (memout)\",\"text\":"
+      "\"Warning: the solver returned unknown (memout) [vc.unknown]\"}\n";
+  if (outFormat == sea::out::Format::Jsonl)
+    (void)!::write(1, jerr, sizeof(jerr) - 1);
+  else
+    (void)!::write(2, err, sizeof(err) - 1);
   ::_exit(settled ? gSettledStatus : 3);
 }
 
@@ -2355,7 +2370,7 @@ static void printSolverVersions(raw_ostream &os) {
 }
 
 static int fail(const Twine &msg) {
-  errs() << "sea-vc: " << msg << "\n";
+  sea::diag::toolError("sea-vc", msg);
   return 1;
 }
 
@@ -2719,16 +2734,16 @@ int main(int argc, char **argv) {
            << " Options: sea-vc --help.\n";
     return 1;
   }
+  // from here on, diagnostics follow --format (jsonl: diag records)
+  sea::diag::setFormat(outFormat);
   if (!diagKindPrefix.empty())
     sea::diag::setKindPrefix(diagKindPrefix);
   for (const std::string &kv :
        llvm::concat<std::string>(yicesParams, yicesConfig)) {
     auto [k, v] = StringRef(kv).split('=');
     if (k.empty() || v.empty()) {
-      errs() << "sea-vc: --yices-param / --yices-config wants key=value, "
-                "got '"
-             << kv << "'\n";
-      return 1;
+      return fail("--yices-param / --yices-config wants key=value, got '" + kv +
+                  "'");
     }
   }
   sea::setZ3ErrorHooks(
@@ -2740,8 +2755,7 @@ int main(int argc, char **argv) {
   for (const std::string &kv : z3Params) {
     auto [k, v] = StringRef(kv).split('=');
     if (k.empty() || v.empty()) {
-      errs() << "sea-vc: --z3-param wants key=value, got '" << kv << "'\n";
-      return 1;
+      return fail("--z3-param wants key=value, got '" + kv + "'");
     }
     // z3 only warns about an unknown name or a bad value: report it
     std::string perr;
@@ -3018,11 +3032,15 @@ int main(int argc, char **argv) {
   MLIRContext context;
   // remarks (sea-widen-memory's report) are printed only when asked for; the
   // other diagnostics go to the default handler
+  // under --format=jsonl, the errors it prints are diag records
+  sea::diag::handleMlirDiagnostics(context);
   if (widenMemoryReport)
     context.getDiagEngine().registerHandler([](Diagnostic &d) {
       if (d.getSeverity() != DiagnosticSeverity::Remark)
         return failure();
-      errs() << "remark: " << d.getLocation() << ": " << d.str() << "\n";
+      std::string loc;
+      raw_string_ostream(loc) << d.getLocation();
+      sea::diag::remark(loc, d.str());
       return success();
     });
   context.getOrLoadDialect<sea::SeaDialect>();
