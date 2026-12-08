@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.9.2
+
+A patch release (docs/Release.md, "Version numbers of the 0.x preview")
+with the pins of 0.9.0 and 0.9.1: LLVM/MLIR, z3 5.5.0, Bitwuzla 0.11.1,
+Yices 2.8.0 and the bundle's SeaHorn. Fixes and additive output from user
+reports: diagnostics as `diag` records under `--format=jsonl`, the
+`vc.solve-timeout` warning, call sites and conjuncts on the parts of
+`--split-asserts`, and fixes in `sea-normalize-bool` and
+`sea-recover-asserts`. Verdicts rest on the semantics of 0.9.0.
 
 ### Changes
 - `sea-vc --split-asserts` and `--check-inb`: the parts now carry the
@@ -89,6 +97,11 @@
   named, and the whole message of a plain `--split` run. Before, each
   part failed on its own and the job showed only the first line of each
   part's error.
+- Tests: three `check-sea` tests (`Expr/arena-check-scale.test`,
+  `Expr/arena-check-solveeqs.test`, `Expr/Inputs/limit.py`) are portable
+  to macOS, and lit no longer substitutes tool names inside the printf
+  data of `Tools/agent-docs.test`, `Tools/agent-guide.test` and
+  `Tools/sea-terms.test`. No change to the tools.
 
 ## 0.9.1
 
