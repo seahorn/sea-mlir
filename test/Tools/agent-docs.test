@@ -37,8 +37,8 @@ RUN: sed -n 3p %t/guides/sea-opt.txt > %t/web-opt.txt
 RUN: diff %t/web-opt.txt %t/web-py.txt
 # ... a release build of the tag: the tag; anything else: main.
 RUN: mkdir -p %t/fake
-RUN: printf '#!/bin/sh\necho "sea-opt (sea-mlir 0.5.0 (v0.5.0))"\n' > %t/fake/rel
-RUN: printf '#!/bin/sh\necho "sea-opt (sea-mlir 0.5.0 (v0.5.0-3-gabc-dirty))"\n' > %t/fake/dev
+RUN: printf '#!/bin/sh\necho "sea\055opt (sea-mlir 0.5.0 (v0.5.0))"\n' > %t/fake/rel
+RUN: printf '#!/bin/sh\necho "sea\055opt (sea-mlir 0.5.0 (v0.5.0-3-gabc-dirty))"\n' > %t/fake/dev
 RUN: chmod +x %t/fake/rel %t/fake/dev
 RUN: env SEA_OPT=%t/fake/rel %python %sea_src_root/utils/reduce-test.py --agent | FileCheck %s --check-prefix=PYREL
 RUN: env SEA_OPT=%t/fake/dev %python %sea_src_root/utils/reduce-test.py --agent | FileCheck %s --check-prefix=PYDEV

@@ -138,7 +138,7 @@ NOHID: verdict: ok
 
 // a w step with e but no var: a format error
 RUN: %{gen} drop-ok %t/fmt
-RUN: sed -i 's/,"var":[0-9]*//' %t/fmt.log
+RUN: sed -i.orig 's/,"var":[0-9]*//' %t/fmt.log
 RUN: not %{chk} %t/fmt.log --input %t/fmt.in.terms --output %t/fmt.out.terms | FileCheck %s --check-prefix=FMT
 FMT: error: [log.format] {{.*}}w needs e and var, or defs
 
