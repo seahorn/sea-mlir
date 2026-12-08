@@ -1449,6 +1449,24 @@ OpFoldResult ICmpOp::fold(FoldAdaptor a) {
   return {};
 }
 
+/// A location without its NameLoc names (the source positions stay): a
+/// name is the name of one value, and the op that gets the location
+/// computes another.
+Location sea::withoutNames(Location loc) {
+  if (auto n = dyn_cast<NameLoc>(loc))
+    return withoutNames(n.getChildLoc());
+  if (auto c = dyn_cast<CallSiteLoc>(loc))
+    return CallSiteLoc::get(withoutNames(c.getCallee()),
+                            withoutNames(c.getCaller()));
+  if (auto f = dyn_cast<FusedLoc>(loc)) {
+    SmallVector<Location> parts;
+    for (Location l : f.getLocations())
+      parts.push_back(withoutNames(l));
+    return FusedLoc::get(loc.getContext(), parts, f.getMetadata());
+  }
+  return loc;
+}
+
 namespace {
 /// `icmp P v, K` that is the negation of an i1 x (icmpOfBool: 1 at x = 0,
 /// 0 at x = 1) -> `icmp ne x, true`, unless it is that already: one form
@@ -1510,24 +1528,6 @@ ICmpPredicate inversePredicate(ICmpPredicate p) {
     return ICmpPredicate::ule;
   }
   llvm_unreachable("unknown icmp predicate");
-}
-
-/// A location without its NameLoc names (the source positions stay): a
-/// name is the name of one value, and the op that gets the location
-/// computes another.
-Location withoutNames(Location loc) {
-  if (auto n = dyn_cast<NameLoc>(loc))
-    return withoutNames(n.getChildLoc());
-  if (auto c = dyn_cast<CallSiteLoc>(loc))
-    return CallSiteLoc::get(withoutNames(c.getCallee()),
-                            withoutNames(c.getCaller()));
-  if (auto f = dyn_cast<FusedLoc>(loc)) {
-    SmallVector<Location> parts;
-    for (Location l : f.getLocations())
-      parts.push_back(withoutNames(l));
-    return FusedLoc::get(loc.getContext(), parts, f.getMetadata());
-  }
-  return loc;
 }
 
 /// The location of the inverse comparison that replaces `xor c, true`:

@@ -96,10 +96,12 @@ On a shared machine, run a few jobs in parallel at most.
 
 `--format=jsonl` (`sea-vc`, `sea-run`) prints every stdout line as one JSON
 object with a `kind`, typed fields, and `text`, the text line it replaces.
-Diagnostics stay on stderr as text.
+Diagnostics are `diag` records on stdout too (`level`, `tag`, `message`,
+`notes`); the text format prints them on stderr.
 
 ```bash
 sea-vc p.mlir --format=jsonl | jq -r 'select(.kind=="result").value'
+sea-vc p.mlir --format=jsonl | jq -c 'select(.kind=="diag" and .level=="error")'
 sea-vc p.mlir --format=jsonl | jq -c 'select(.kind=="replay") | {status, at, path}'
 sea-vc p.mlir --format=jsonl | jq -r 'select(.kind=="print") | [.path, .repr] | @tsv'
 sea-vc p.mlir --seam-stats --format=jsonl \
@@ -111,14 +113,15 @@ The record kinds are listed in
 
 ## Diagnostics
 
-Diagnostics go to stderr. `Warning: <message> [kind]` names incomplete or
-approximate handling; each kind is printed once and repeats are summarized
-at exit (`--log=warn.<kind>:2` prints each; see
+Diagnostics go to stderr (jsonl: diag records on stdout).
+`Warning: <message> [kind]` names incomplete or approximate handling;
+each kind is printed once and repeats are summarized at exit
+(`--log=warn.<kind>:2` prints each; see
 [Logging](../reference/logging.md)). `Error: <message> [kind]` stops the
-tool. The kind is a short stable tag, such as
-`vc.seam-out-of-object`; match on it, not on the message. Nothing
-unsupported is skipped silently: an operation, layout or form that
-`sea-vc` cannot encode exactly is an error with exit status 1.
+tool. The kind is a short stable tag, such as `vc.seam-out-of-object`;
+match on it, not on the message. Nothing unsupported is skipped
+silently: an operation, layout or form that `sea-vc` cannot encode
+exactly is an error with exit status 1.
 
 ## Exit status
 

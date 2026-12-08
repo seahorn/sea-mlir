@@ -1,14 +1,17 @@
 // RUN: sea-vc --lower --unroll=3 --unroll-check-cuts %s 2>&1 | FileCheck %s
-// RUN: sea-vc --lower --unroll=3 --unroll-check-cuts %s > %t.txt 2>/dev/null
-// RUN: sea-vc --lower --unroll=3 --unroll-check-cuts --format=jsonl %s > %t.jsonl 2>/dev/null
-// RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.txt --jsonl %t.jsonl
+// RUN: sea-vc --lower --unroll=3 --unroll-check-cuts %s > %t.txt 2> %t.err
+// RUN: sea-vc --lower --unroll=3 --unroll-check-cuts --format=jsonl %s > %t.jsonl 2> %t.jerr
+// RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.txt --jsonl %t.jsonl --stderr %t.err \
+// RUN:   --require diag:level=warning,tag=unroll-cuts.merge-asserts.no-assertions
+// RUN: not grep -q "unroll-cuts\." %t.jerr
 
 // --unroll-check-cuts runs the cut query as a sea-vc job of its own and
 // relays its diagnostics. Here the constants decide the cut: the cut query
 // has no assertion left (merge-asserts.no-assertions, a constant goal),
 // while the main query is a real one. The job's diagnostics and its
 // vc.goal-constant line carry the prefix `unroll-cuts.`, so they cannot be
-// taken for the main query's.
+// taken for the main query's. Under --format=jsonl the job's diagnostics
+// are diag records of the run's stdout, the prefix in their tag.
 
 // CHECK-NOT: [merge-asserts.no-assertions]
 // CHECK-NOT: {{^}}vc.goal-constant

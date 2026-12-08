@@ -2001,7 +2001,15 @@ static uint64_t countOps(Operation *op) {
   writeMemCurOp(1);
   static const char err[] =
       "Error: memory limit (--mem-limit) hit [vc.mem-limit]\n";
-  (void)!::write(2, err, sizeof(err) - 1);
+  // jsonl: the diag record sea::diag::error would print
+  static const char jerr[] =
+      "{\"kind\":\"diag\",\"level\":\"error\",\"tag\":\"vc.mem-limit\","
+      "\"message\":\"memory limit (--mem-limit) hit\",\"text\":\"Error: "
+      "memory limit (--mem-limit) hit [vc.mem-limit]\"}\n";
+  if (jsonl)
+    (void)!::write(1, jerr, sizeof(jerr) - 1);
+  else
+    (void)!::write(2, err, sizeof(err) - 1);
   ::_exit(settled ? gSettledStatus : 3);
 }
 
@@ -2026,7 +2034,14 @@ static uint64_t countOps(Operation *op) {
   }
   static const char err[] =
       "Warning: the solver returned unknown (memout) [vc.unknown]\n";
-  (void)!::write(2, err, sizeof(err) - 1);
+  static const char jerr[] =
+      "{\"kind\":\"diag\",\"level\":\"warning\",\"tag\":\"vc.unknown\","
+      "\"message\":\"the solver returned unknown (memout)\",\"text\":"
+      "\"Warning: the solver returned unknown (memout) [vc.unknown]\"}\n";
+  if (outFormat == sea::out::Format::Jsonl)
+    (void)!::write(1, jerr, sizeof(jerr) - 1);
+  else
+    (void)!::write(2, err, sizeof(err) - 1);
   ::_exit(settled ? gSettledStatus : 3);
 }
 
@@ -2229,6 +2244,12 @@ static bool expandConfigs(int argc, char **argv, StringSaver &saver,
       return false;
     }
     loaded.push_back(std::string(path));
+    // a later error follows the last --format read so far: this config's
+    // (and the earlier ones'), unless the command line has one
+    SmallVector<const char *> known(std::next(out.begin()), out.end());
+    known.append(rest.begin(), rest.end());
+    if (std::optional<sea::out::Format> f = sea::diag::formatOption(known))
+      sea::diag::setFormat(*f);
   }
   out.append(rest.begin(), rest.end());
   return true;
@@ -2355,7 +2376,7 @@ static void printSolverVersions(raw_ostream &os) {
 }
 
 static int fail(const Twine &msg) {
-  errs() << "sea-vc: " << msg << "\n";
+  sea::diag::toolError("sea-vc", msg);
   return 1;
 }
 
@@ -2677,6 +2698,12 @@ int main(int argc, char **argv) {
   struct Summary {
     ~Summary() { sea::diag::printSummary(); }
   } summary;
+  // diagnostics follow --format from the start (jsonl: diag records): the
+  // command line's, before the --config files are read, then the last one
+  // of the options read so far (docs/reference/output-formats.md)
+  sea::diag::setFormat(
+      sea::diag::formatOption(ArrayRef<const char *>(argv + 1, argv + argc))
+          .value_or(sea::out::Format::Text));
   // --config files: their options first, then the command line's
   BumpPtrAllocator configAlloc;
   StringSaver configSaver(configAlloc);
@@ -2713,22 +2740,21 @@ int main(int argc, char **argv) {
     }
   }
   // a usage error points to the guide as well
-  if (!cl::ParseCommandLineOptions(args.size(), args.data(), helpOverview,
-                                   &errs())) {
-    errs() << "sea-vc: " << sea::agentPointer("sea-vc")
-           << " Options: sea-vc --help.\n";
+  if (!sea::diag::parseCommandLine(args.size(), args.data(), helpOverview,
+                                   "sea-vc",
+                                   "sea-vc: " + sea::agentPointer("sea-vc") +
+                                       " Options: sea-vc --help."))
     return 1;
-  }
+  // the parsed --format (the pre-scan's choice, unless it misread one)
+  sea::diag::setFormat(outFormat);
   if (!diagKindPrefix.empty())
     sea::diag::setKindPrefix(diagKindPrefix);
   for (const std::string &kv :
        llvm::concat<std::string>(yicesParams, yicesConfig)) {
     auto [k, v] = StringRef(kv).split('=');
     if (k.empty() || v.empty()) {
-      errs() << "sea-vc: --yices-param / --yices-config wants key=value, "
-                "got '"
-             << kv << "'\n";
-      return 1;
+      return fail("--yices-param / --yices-config wants key=value, got '" + kv +
+                  "'");
     }
   }
   sea::setZ3ErrorHooks(
@@ -2740,8 +2766,7 @@ int main(int argc, char **argv) {
   for (const std::string &kv : z3Params) {
     auto [k, v] = StringRef(kv).split('=');
     if (k.empty() || v.empty()) {
-      errs() << "sea-vc: --z3-param wants key=value, got '" << kv << "'\n";
-      return 1;
+      return fail("--z3-param wants key=value, got '" + kv + "'");
     }
     // z3 only warns about an unknown name or a bad value: report it
     std::string perr;
@@ -3018,11 +3043,15 @@ int main(int argc, char **argv) {
   MLIRContext context;
   // remarks (sea-widen-memory's report) are printed only when asked for; the
   // other diagnostics go to the default handler
+  // under --format=jsonl, the errors it prints are diag records
+  sea::diag::handleMlirDiagnostics(context);
   if (widenMemoryReport)
     context.getDiagEngine().registerHandler([](Diagnostic &d) {
       if (d.getSeverity() != DiagnosticSeverity::Remark)
         return failure();
-      errs() << "remark: " << d.getLocation() << ": " << d.str() << "\n";
+      std::string loc;
+      raw_string_ostream(loc) << d.getLocation();
+      sea::diag::remark(loc, d.str());
       return success();
     });
   context.getOrLoadDialect<sea::SeaDialect>();
@@ -3847,6 +3876,24 @@ int main(int argc, char **argv) {
     if (splitAssertsOpt)
       jo.kind = sea::checkinb::JobOptions::Kind::SplitAsserts;
     const std::string jobName = jo.prefix().str();
+    // --split / --split-leaves in the parts: each part numbers its values
+    // and blocks itself (and uniques NameLoc names among its own values),
+    // so a value or block name may select different values in two parts.
+    // Refused; a position or a site means the same in every part
+    for (const auto *sels : {&splitBool, &splitLeaves})
+      for (const std::string &sel : *sels)
+        if (StringRef(sel).starts_with("%") ||
+            StringRef(sel).starts_with("^")) {
+          sea::diag::error(
+              "vc.split-job-name",
+              "split selector '" + sel + "': under --" + jobName +
+                  " each part numbers its values and blocks itself, so a "
+                  "name may select different values in two parts; select "
+                  "by @<file>:<line>[:<col>] or nd.<site>, which mean the "
+                  "same in every part (docs/design/Split.md, \"Finding "
+                  "targets\")");
+          return 1;
+        }
     jo.self = llvm::sys::fs::getMainExecutable(
         argv[0], reinterpret_cast<void *>(&printSolverVersions));
     jo.dir = splitAssertsOpt ? std::string(splitAssertsDir)
@@ -3947,6 +3994,10 @@ int main(int argc, char **argv) {
               ? "address"
               : "opaque";
     }
+    jo.splitBool = splitBool;
+    jo.splitLeaves = splitLeaves;
+    jo.sinkAssumes = sinkAssumes;
+    jo.printRefs = printRefs;
     jo.keep = checkInb && checkInbKeep;
     // --vcgen-only: the parts and the manifest, no part run
     jo.prepareOnly = vcgenOnly;
@@ -4521,10 +4572,10 @@ int main(int argc, char **argv) {
     std::string error;
     if (failed(sea::resolveSplitTargets(
             program, splitBool, sea::SplitTarget::Kind::Bool, splitTargets,
-            error, &splitInputNames)) ||
+            error, /*namesSelectable=*/true, &splitInputNames)) ||
         failed(sea::resolveSplitTargets(
             program, splitLeaves, sea::SplitTarget::Kind::Leaves, splitTargets,
-            error, &splitInputNames))) {
+            error, /*namesSelectable=*/true, &splitInputNames))) {
       sea::diag::error("vc.split-target", error);
       return 1;
     }

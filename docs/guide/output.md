@@ -57,9 +57,10 @@ claim your harness is intended to establish.
    alternative: the `unsat` holds only if they do not execute) and
    `seam.ptrint` (`--ptr-companion=assume`). An `unsat` reported without
    its assumption lines is incomplete.
-3. **Warnings on stderr.** `Warning: ... [kind]` names handling that is
-   incomplete or approximate. The verdict is then about the program as the
-   tool understood it. One is about the answer itself:
+3. **Warnings on stderr** (jsonl: diag records on stdout).
+   `Warning: ... [kind]` names handling that is incomplete or
+   approximate. The verdict is then about the program as the tool
+   understood it. One is about the answer itself:
    `vc.ack-own-collision-excused` (`--ack-own`, `--ack-arm`) says the
    solver's model was not a consistent memory (`vc.ackermann-model: ...
    own-broken=<n> own-excused=<n>`), and the `sat` rests on the replayed
@@ -171,5 +172,7 @@ $ sea-vc double-bad.mlir --format=jsonl | jq -c 'select(.kind=="result" or .kind
 {"kind":"validate","checked":6,"mismatches":0,"dontcare":0,"text":"validate: checked=6 mismatches=0 dontcare=0"}
 ```
 
-Diagnostics stay on stderr as text. The record kinds are listed in
+Diagnostics are records too (`kind` `diag`, with `level`, `tag` and
+`message`), in order with the others; the text format prints them on
+stderr. The record kinds are listed in
 [Output formats](../reference/output-formats.md#jsonl).

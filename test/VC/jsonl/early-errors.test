@@ -1,0 +1,62 @@
+// --format=jsonl: the errors before the command line is parsed (a --config
+// file that cannot be read) and cl's usage errors are diag records on
+// stdout as well: the --format of the options read so far applies, the
+// command line's first (docs/reference/output-formats.md, "Diagnostics").
+
+// An unknown option: one error record without a tag, the guide pointer a
+// note; nothing on stderr. Two dashes or one, `=` or a separate value.
+// RUN: not sea-vc --format=jsonl --no-such-option > %t.u.jsonl 2> %t.u.err
+// RUN: FileCheck %s --check-prefix=UNKNOWN < %t.u.jsonl
+// RUN: not grep -q . %t.u.err
+// RUN: not sea-vc --no-such-option > %t.u.txt 2> %t.u.txterr
+// RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.u.txt --jsonl %t.u.jsonl --stderr %t.u.txterr \
+// RUN:   --require diag:level=error,message,notes
+// UNKNOWN: {"kind":"diag","level":"error","message":"Unknown command line argument '--no-such-option'.{{[^"]*}}","notes":[{{.*}}"{{[^"]*}}Options: sea-vc --help."],"text":"sea-vc: Unknown command line argument '--no-such-option'.
+// UNKNOWN-NOT: {
+// RUN: not sea-vc -format jsonl --no-such-option 2> %t.u2.err | FileCheck %s --check-prefix=UNKNOWN
+// RUN: not grep -q . %t.u2.err
+
+// The last --format wins; text: the usage error on stderr as before.
+// RUN: not sea-vc --format=jsonl --format text --no-such-option > %t.t.out 2> %t.t.err
+// RUN: not grep -q . %t.t.out
+// RUN: FileCheck %s --check-prefix=TEXT < %t.t.err
+// TEXT: sea-vc: Unknown command line argument '--no-such-option'.
+// TEXT: Options: sea-vc --help.
+
+// A missing --config file: its error record, nothing on stderr.
+// RUN: not sea-vc %S/Inputs/parse-error.mlir --config=%t.none.cfg --format jsonl > %t.c.jsonl 2> %t.c.err
+// RUN: FileCheck %s --check-prefix=CONFIG < %t.c.jsonl
+// RUN: not grep -q . %t.c.err
+// CONFIG: {"kind":"diag","level":"error","tag":"vc.config-not-found","message":"--config={{[^"]*}}none.cfg: no such file","text":"Error: --config={{[^"]*}}none.cfg: no such file [vc.config-not-found]"}
+// CONFIG-NOT: {
+
+// --format in a --config file applies once the file is read: to a later
+// config's error and to the usage errors (the command line's --format
+// wins over it).
+// RUN: not sea-vc %S/Inputs/parse-error.mlir --config=%S/Inputs/format-jsonl.cfg --config=%t.none.cfg 2> %t.cc.err | FileCheck %s --check-prefix=CONFIG
+// RUN: not grep -q . %t.cc.err
+// RUN: not sea-vc %S/Inputs/parse-error.mlir --config=%S/Inputs/format-jsonl.cfg --config=%S/Inputs/bad-option.cfg 2> %t.cb.err | FileCheck %s --check-prefix=CFGOPT
+// RUN: not grep -q . %t.cb.err
+// CFGOPT: {"kind":"diag","level":"error","message":"Unknown command line argument '--no-such-option'.
+// RUN: not sea-vc %S/Inputs/parse-error.mlir --config=%S/Inputs/format-jsonl.cfg --format=text --config=%t.none.cfg > %t.ct.out 2> %t.ct.err
+// RUN: not grep -q . %t.ct.out
+// RUN: FileCheck %s --check-prefix=CTEXT < %t.ct.err
+// CTEXT: Error: --config={{.*}}none.cfg: no such file [vc.config-not-found]
+
+// An option's value error: cl prints it on stderr itself; the record says
+// so.
+// RUN: not sea-vc --format=jsonl --print=bogus > %t.v.jsonl 2> %t.v.err
+// RUN: FileCheck %s --check-prefix=VALUE < %t.v.jsonl
+// RUN: FileCheck %s --check-prefix=VALERR < %t.v.err
+// VALUE: {"kind":"diag","level":"error","message":"invalid command line: the option's error is on stderr","notes":[
+// VALERR: sea-vc: for the --print option: Cannot find option named 'bogus'!
+
+// Text mode: cl's lines keep their order with an option's value error
+// (both on stderr): the unknown option comes before the value error.
+// RUN: not sea-vc --no-such-option --print=bogus 2> %t.o.err
+// RUN: FileCheck %s --check-prefix=ORDER < %t.o.err
+// ORDER: Unknown command line argument '--no-such-option'.
+// ORDER: for the --print option
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

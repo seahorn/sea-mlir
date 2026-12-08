@@ -14,8 +14,9 @@
 // CHECK: sea.assert %[[A:.*]] {sea.recovered = "edge"} loc("h.c":10:5)
 // CHECK-NEXT: sea.br ^[[NEXT:bb[0-9]+]]
 // CHECK: ^[[NEXT]]:
-// CHECK: %[[NB:.*]] = sea.xor %[[B:.*]], %{{.*}} : i1
-// The assume of !B: the assert of B (its negation's operand), in its place.
+// CHECK: %[[B:.*]] = sea.icmp sgt
+// The assume of !B: the assert of B (its negation's operand), in its place;
+// the negation is dead and erased.
 // CHECK-NEXT: sea.assert %[[B]] {sea.recovered = "assume"} loc("h.c":11:5)
 // CHECK-NEXT: sea.unreachable
 // The error block and the forwarding block are gone.
@@ -80,9 +81,9 @@ sea.program @true_side {
 // CHECK: %[[P:.*]] = sea.icmp eq, {{.*}} loc("m.c":20:3)
 // CHECK: %[[Q:.*]] = sea.icmp eq, {{.*}} loc("m.c":21:3)
 // CHECK: %[[NP:.*]] = sea.xor %[[P]], %{{.*}} : i1 loc("m.c":20:3)
-// CHECK-NEXT: sea.assert %[[NP]] {sea.recovered = "edge"} loc("m.c":20:3)
+// CHECK-NEXT: sea.assert %[[NP]] {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 1, 2>} loc("m.c":20:3)
 // CHECK: %[[NQ:.*]] = sea.xor %[[Q]], %{{.*}} : i1 loc("m.c":21:3)
-// CHECK-NEXT: sea.assert %[[NQ]] {sea.recovered = "edge"} loc("m.c":21:3)
+// CHECK-NEXT: sea.assert %[[NQ]] {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 2, 2>} loc("m.c":21:3)
 // WHOLE-LABEL: sea.program @or_cond
 // WHOLE-SAME: conjuncts = 0
 // WHOLE: sea.program @select_and
@@ -109,8 +110,8 @@ sea.program @or_cond {
 
 // CHECK-LABEL: sea.program @select_and
 // CHECK-SAME: conjuncts = 2 : i64
-// CHECK: sea.assert %{{.*}} {sea.recovered = "edge"} loc("s.c":5:3)
-// CHECK-NEXT: sea.assert %{{.*}} {sea.recovered = "edge"} loc("s.c":6:3)
+// CHECK: sea.assert %{{.*}} {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 1, 2>} loc("s.c":5:3)
+// CHECK-NEXT: sea.assert %{{.*}} {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 2, 2>} loc("s.c":6:3)
 sea.program @select_and {
   %x = sea.nondet "x" [0] : i32
   %z = sea.const 0 : i32

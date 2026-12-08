@@ -264,9 +264,23 @@ class NoLayout(Exception):
 PLACE_IN_ERROR = re.compile(r"\[(place\.in-(?:unplaced|mismatch))\]")
 
 
+def diagnostics(p):
+    """A run's diagnostics as text: its stderr, then the text of the diag
+    records of its stdout (--format=jsonl prints them there)."""
+    texts = []
+    for line in p.stdout.splitlines():
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(r, dict) and r.get("kind") == "diag":
+            texts.append(r.get("text", ""))
+    return p.stderr + "".join(t + "\n" for t in texts)
+
+
 def check_layout(p):
     """Raises LayoutError if the run failed on --place-in."""
-    m = PLACE_IN_ERROR.search(p.stderr)
+    m = PLACE_IN_ERROR.search(diagnostics(p))
     if p.returncode == 1 and m:
         raise LayoutError(m.group(1))
 
@@ -288,8 +302,8 @@ def role(rec):
 
 
 def first_error(stderr):
-    """The first error line of a run's stderr, else its last line (a
-    warning summary follows the error), as one token."""
+    """The first error line of a run's diagnostics (diagnostics(p)), else
+    its last line (a warning summary follows the error), as one token."""
     err = stderr.strip().splitlines()
     line = next((x for x in err if "error" in x.lower()), err[-1] if err else "")
     return line[:80].replace(" ", "_")
@@ -305,7 +319,7 @@ def run_sea_vc(a, argv, timeout, ok=(0, 3, 4)):
     # --reach: 0 decided; 3 some target unknown; 4 a replay at a memory error
     if p.returncode not in ok:
         check_layout(p)
-        last = first_error(p.stderr)
+        last = first_error(diagnostics(p))
         raise SeaVcError(f"sea-vc-exit-{p.returncode}" + (":" + last if last else ""))
     recs = []
     for line in p.stdout.splitlines():
@@ -500,7 +514,9 @@ def safety_verdict(a, f, side_args, place=()):
         raise SeaVcError("verdict-timeout") from None
     if p.returncode not in (0, 3, 4):
         check_layout(p)
-        raise SeaVcError(f"verdict-sea-vc-exit-{p.returncode}:" + first_error(p.stderr))
+        raise SeaVcError(
+            f"verdict-sea-vc-exit-{p.returncode}:" + first_error(diagnostics(p))
+        )
     for line in p.stdout.splitlines():
         try:
             r = json.loads(line)

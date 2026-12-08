@@ -117,6 +117,15 @@ reaches (F, unless a residual edge keeps it) are erased. If the entry
 block is in F, every execution fails: the pass warns
 (`recover-asserts.entry-fails`) and changes nothing.
 
+Ops the rewrite leaves dead are erased too: the condition of a replaced
+branch or assume when nothing else uses it, and then its operands' ops
+that this leaves dead (the select and constant arm of a split `or.cond`,
+the `xor 1` of an `assume (X xor 1)`), the negation the pass built for a
+whole condition that its conjuncts' asserts replace, and the ops of
+reachable blocks that only an erased block used (a print in E). Only
+ops without side effects go (a `sea.nondet` stays), and never an op
+that was dead in the input.
+
 ### Exactness
 
 Each rewrite has the same set of failing executions as the input:
@@ -211,9 +220,19 @@ q)`. This is exact: `assert a; assert b` fails on the same executions as
 `assert (a and b)`. Only the condition of a recovered site is split, never
 another branch of the program. Each conjunct takes the location of its
 defining op when that location has a source position, and the site's
-location otherwise. A conjunct that is the constant 1 (an arm that sccp
-has not folded, as in the excerpt above) gets no assert. A site whose
-conjuncts are all 1 gets no assert at all and is counted as `trivial`.
+location otherwise. The second and later compares of merged sasserts
+often have none: when SimplifyCFG folds a sassert's branch into the one
+before it, it hoists the compare and drops its debug location, and the
+selects and the branch carry the first sassert's position (clang 23
+`-O3 -g` on three adjacent sasserts). Those conjuncts then show the first
+sassert's position; the program holds no other position for them. Each
+assert made of a split condition carries `sea.recovered_conjunct =
+array<i64: i, n>` (conjunct i of the site's n, from 1), and
+`--split-asserts` shows it on the part's line as `conjunct=i/n`, so
+parts at one position stay apart. A conjunct that is the constant 1 (an
+arm that sccp has not folded, as in the excerpt above) gets no assert. A
+site whose conjuncts are all 1 gets no assert at all and is counted as
+`trivial`.
 
 What stays one assert:
 
@@ -251,9 +270,13 @@ The location is kept whole, with `callsite(... at ...)` when the exporter
 wrote one (newer exports do, e.g. the `-fill` jobs). Older exports give a
 sassert inside an inlined helper the helper's line only (`seahorn/lib/
 utils.c:40:5` in `byte_cursor_advance`), so the sites of different calls
-share one location. Each recovered assert carries `sea.recovered = "edge"`
-or `"assume"`. A replay reports the assert's location as `assert-op` and
-the condition's defining op as `assert-at` (`sea-vc --agent`, LOCATIONS).
+share one location. The negation the pass builds (`not c`, its `true`
+constant) takes the location without its NameLoc names: the location may
+be c's own, and c's name must not name `not c` (a weak print of it would
+show the negated value; FactFolds.md K8). Each recovered assert carries
+`sea.recovered = "edge"` or `"assume"`. A replay reports the assert's
+location as `assert-op` and the condition's defining op as `assert-at`
+(`sea-vc --agent`, LOCATIONS).
 
 ## Markers (mode B)
 
@@ -344,11 +367,13 @@ lowered to the end and run as a sea-vc process of its own, with the
 command line's solver and options. It prints, per part as it ends,
 
 ```text
-split-asserts.part: <i> at=<loc> assumed=<n> result=<r> status=<s> time=<s> [solve-time=<s>] [fail-at=<loc>] [error=<kind>]
+split-asserts.part: <i> at=<loc> [conjunct=<i>/<n>] assumed=<n> result=<r> status=<s> time=<s> [solve-time=<s>] [fail-at=<loc>] [error=<kind>]
 ```
 
-`at=` is the part's assert location (the recovered sassert's), and
-`assumed=` the number of asserts on a path to it that the part assumes.
+`at=` is the part's assert location (the recovered sassert's),
+`conjunct=` (only on a part made of a split condition) which conjunct of
+how many it is, and `assumed=` the number of asserts on a path to it
+that the part assumes.
 `--split-asserts-log` adds `split-asserts.assumed: <i> <loc> ...` with
 their locations. The full set of lines is in
 [the output formats](../reference/output-formats.md). Without

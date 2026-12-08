@@ -67,13 +67,14 @@ result: sat
   check of a replayed counterexample (the replay's `op`, its
   `assert-op`; its `at` when there is none); `status`: the part's exit
   status.
-- `check-inb.part-diags`: the warning and error kinds on the parts'
-  stderr, each with the number of parts that reported it. A part's
+- `check-inb.part-diags`: the warning and error kinds of the parts
+  (the tags of their `diag` records), each with the number of parts
+  that reported it. A part's
   warnings name approximations and assumptions its answer rests on; its
   `assume.*` lines are in its output (`--check-inb-dir`). The lowering
   runs in the job itself, so its warnings (such as
   `place.symbolic-size-assume`: an allocation of symbolic size gets a
-  fixed room) are the job's own, on its stderr.
+  fixed room) are the job's own diagnostics.
 - `result: unsat` iff every part is unsat. `sat` if some part's
   counterexample replays: an execution reaches that access out of its
   object, every earlier check holding. Otherwise `unknown` (exit 3), or
@@ -82,7 +83,8 @@ result: sat
   failed, the job exits with the failed part's status and prints
   `result: unknown`. A failed part's
   line ends with `error=<kind>`, and `check-inb.part-error` gives its
-  first error line.
+  first error, all its lines (its first error line of stderr when it
+  has no error record: a crash).
 - A failed premise is the answer (`--symbolic-size=assert`): a part whose
   run ends with `premise.failed` (status 4) is `result=premise-failed`,
   counted as `premise=` (not `other`), and its `premise.failed:` line
@@ -248,7 +250,7 @@ Each part:
 | `at` | the check's source location (the access) |
 | `mlir` | the part's file, relative to the job directory |
 | `argv` | the command line that runs it in the job directory: `sea-vc`, the part's file, `--config=parts.cfg`, `--format=jsonl`, `--check-inb=false` (never `--vcgen-only`, which the job does not pass on) |
-| `stdout`, `stderr` | the file names (in the job directory) the job's own runner writes the part's output to; the job reads `result`, `solve-time` and the replay's `op` (else `at`) from the jsonl |
+| `stdout`, `stderr` | the file names (in the job directory) the job's own runner writes the part's output to; the job reads `result`, `solve-time`, the replay's `op` (else `at`) and the `diag` records from the jsonl; stderr holds what stays text (logs, a crash) |
 
 A part's verdict is the `result` record of its jsonl and its exit status
 (the statuses of `sea-vc --agent=status`). The job's verdict is unsat iff every
@@ -270,9 +272,10 @@ the parts' outputs:
   `<n>` of their `assume.<n>` stat records in effect (some field other
   than `kind`, `key`, `text` is a nonzero number or a nonempty string
   other than `0`), except `a-sep` and `a-null`, and except `a-nowrap`
-  when the premises list it; and the kinds `[<kind>]` ending in
-  `-assume` of their stderr `Warning:` and `Error:` lines. Sorted,
-  comma-separated; `none` if empty;
+  when the premises list it; and the tags ending in `-assume` of their
+  `diag` records (their warnings and errors; a part's stderr holds no
+  diagnostics with a kind: its `--format=jsonl`, on its command line,
+  holds from the start). Sorted, comma-separated; `none` if empty;
 - the line: `check-inb.discharges: <premises> under=<under>`.
 
 `test/VC/Inputs/rebuild-discharges.py` does this, and

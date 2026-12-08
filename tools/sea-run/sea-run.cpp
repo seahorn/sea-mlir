@@ -384,7 +384,7 @@ static const std::string helpEpilogue =
 static cl::extrahelp helpMore(helpEpilogue.c_str());
 
 static int fail(const Twine &msg) {
-  errs() << "sea-run: " << msg << "\n";
+  sea::diag::toolError("sea-run", msg);
   return 1;
 }
 
@@ -1421,12 +1421,18 @@ int main(int argc, char **argv) {
     else if (name == "color")
       opt->setHiddenFlag(cl::Hidden);
   }
+  // diagnostics follow --format from the start (jsonl: diag records),
+  // usage errors included: the command line's, read before it is parsed
+  sea::diag::setFormat(
+      sea::diag::formatOption(ArrayRef<const char *>(argv + 1, argv + argc))
+          .value_or(sea::out::Format::Text));
   // a usage error points to the guide as well
-  if (!cl::ParseCommandLineOptions(argc, argv, helpOverview, &errs())) {
-    errs() << "sea-run: " << sea::agentPointer("sea-run")
-           << " Options: sea-run --help.\n";
+  if (!sea::diag::parseCommandLine(argc, argv, helpOverview, "sea-run",
+                                   "sea-run: " + sea::agentPointer("sea-run") +
+                                       " Options: sea-run --help."))
     return 1;
-  }
+  // the parsed --format (the pre-scan's choice, unless it misread one)
+  sea::diag::setFormat(outFormat);
   if (agent.getNumOccurrences()) {
     sea::AgentGuide guide{"sea-run", searun::kAgentRouter,
                           searun::kAgentTopics};
@@ -1509,6 +1515,8 @@ int main(int argc, char **argv) {
 
   sea::log::setFormat(outFormat);
   MLIRContext context;
+  // under --format=jsonl, the errors it prints are diag records
+  sea::diag::handleMlirDiagnostics(context);
   context.getOrLoadDialect<sea::SeaDialect>();
   context.getOrLoadDialect<sea::imp::SeaImpDialect>();
   OwningOpRef<ModuleOp> module = sea::parseInputFile(inputFilename, &context);

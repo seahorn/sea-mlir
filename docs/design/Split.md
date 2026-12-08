@@ -156,6 +156,21 @@ that none has it (the lowering folded it away or replaced it), or that the
 input has no such name either. Positions are not identities: values at
 one position are candidates, and the selector stays the lowered name.
 
+With `--split-asserts` or `--check-inb`, each part is a sea-vc process
+that resolves the selectors on its own program, the part. A part numbers
+its values and blocks itself and makes NameLoc names unique among its own
+values, so one value or block name can select different values in two
+parts (`%x` is one assert's compare in one part and another's in the
+next). Under these jobs a `%` or `^` selector is refused
+(`vc.split-job-name`); `@<file>:<line>[:<col>]` and `nd.<site>` mean the
+same in every part. The job resolves these on a copy of every part that
+runs (after `--print-refs` and `--sink-assumes`, as the part does) before
+it writes or runs one: a selector that finds nothing or is ambiguous in
+some part stops the job with `vc.split-target` (status 1) and the one
+query's message, the part named. Two matches that share a column cannot
+be told apart there; the user can run that part from the job directory
+(the manifest's argv) with a name selector instead.
+
 `--split-candidates` runs the
 pick run of `--split-auto` (the same census, `SplitCensus`), lists, and
 stops: no split, no solver, `result: none`. It is refused with a split

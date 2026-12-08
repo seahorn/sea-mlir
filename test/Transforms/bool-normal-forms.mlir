@@ -226,5 +226,45 @@ sea.program @select_i8 {
   sea.halt
 }
 
+// -----
+
+// The negation of a comparison whose other use goes away during the pass:
+// a dead select the driver erases, or an icmp of it that folds to a
+// constant. The xor is rewritten all the same (the pass runs rounds until
+// nothing changes).
+// CHECK-LABEL: sea.program @negation_after_dead_use
+// CHECK-NOT: sea.select
+// CHECK: %[[N:.*]] = sea.icmp ne, %{{.*}}, %{{.*}} : i32
+// CHECK-NEXT: sea.print "n" %[[N]] : i1
+sea.program @negation_after_dead_use {
+  %t = sea.const true
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i1
+  %z = sea.const 0 : i32
+  %p = sea.icmp eq, %x, %z : i32
+  %s = sea.select %p, %t, %y : i1
+  %n = sea.xor %p, %t : i1
+  sea.print "n" %n : i1
+  sea.halt
+}
+
+// -----
+
+// CHECK-LABEL: sea.program @negation_after_fold
+// CHECK: sea.print "u" %{{.*}} : i1
+// CHECK-NEXT: %[[N:.*]] = sea.icmp ne, %{{.*}}, %{{.*}} : i32
+// CHECK-NEXT: sea.print "n" %[[N]] : i1
+sea.program @negation_after_fold {
+  %t = sea.const true
+  %x = sea.nondet "x" [0] : i32
+  %z = sea.const 0 : i32
+  %p = sea.icmp eq, %x, %z : i32
+  %u = sea.icmp ule, %p, %t : i1
+  sea.print "u" %u : i1
+  %n = sea.xor %p, %t : i1
+  sea.print "n" %n : i1
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -1,0 +1,31 @@
+// --format=jsonl: every diagnostic is a diag record on stdout, in order
+// with the other records; the texts of the diag records, in order, are the
+// text format's stderr (docs/reference/output-formats.md, "Diagnostics").
+
+// Warnings, with a location (one thread: the passes of several programs
+// report in parallel otherwise, in either order).
+// RUN: sea-vc %S/../symbolic-size.mlir --program=free --lower --mlir-disable-threading > %t.w.txt 2> %t.w.err
+// RUN: sea-vc %S/../symbolic-size.mlir --program=free --lower --mlir-disable-threading --format=jsonl > %t.w.jsonl 2> %t.w.jerr
+// RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.w.txt --jsonl %t.w.jsonl --stderr %t.w.err \
+// RUN:   --require diag:level=warning,tag=place.symbolic-size-assume,message,loc
+// RUN: not grep -q Warning %t.w.jerr
+
+// A multi-line error: message is its first line, notes the others; a run
+// with an error has a diag record of level error, and nothing on stderr.
+// RUN: not sea-vc %S/../split/input-names.mlir --lower --program=p --split=%%v4 > %t.e.txt 2> %t.e.err
+// RUN: not sea-vc %S/../split/input-names.mlir --lower --program=p --split=%%v4 --format=jsonl > %t.e.jsonl 2> %t.e.jerr
+// RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.e.txt --jsonl %t.e.jsonl --stderr %t.e.err \
+// RUN:   --require diag:level=error,tag=vc.split-target,message,notes
+// RUN: FileCheck %s --check-prefix=ERR < %t.e.jsonl
+// RUN: not grep -q . %t.e.jerr
+// ERR: {"kind":"diag","level":"error","tag":"vc.split-target","message":"split selector '%v4' finds no i1 value or block in the encoded program {{[^"]*}}","notes":["  in the input (before lowering), %v4 is sea.and i1 at t.c:5:3","  the lowered program's i1 values at that position:","    %5 sea.and i1 {{[^"]*}}"],"text":"Error: split selector '%v4'
+
+// An MLIR error (the parser's) and a tool error: no tag.
+// RUN: not sea-vc %S/Inputs/parse-error.mlir --format=jsonl 2> %t.p.jerr | FileCheck %s --check-prefix=PARSE
+// RUN: not grep -q . %t.p.jerr
+// PARSE: {"kind":"diag","level":"error","message":"{{[^"]+}}","loc":"loc(\"{{[^"]*}}parse-error.mlir\":3:{{[0-9]+}})","text":"loc(\"{{[^"]*}}parse-error.mlir\":3:{{[0-9]+}}): error: {{[^"]+}}"}
+// RUN: not sea-vc %S/Inputs/parse-error.mlir --z3-param=x --format=jsonl | FileCheck %s --check-prefix=TOOL
+// TOOL: {"kind":"diag","level":"error","message":"--z3-param wants key=value, got 'x'","text":"sea-vc: --z3-param wants key=value, got 'x'"}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

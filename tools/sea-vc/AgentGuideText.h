@@ -106,7 +106,8 @@ READ (text line -> jsonl record kind, fields):
   solver-answer: sat|unsat|unknown                 stat
   result: sat|unsat|unknown|none                   result: value, [reason]
   assume.<name>: ... (an assumption it rests on)   stat
-  Warnings and errors go to stderr as `Warning: ... [kind]`; read them.
+  Warnings and errors go to stderr as `Warning: ... [kind]`; read them
+  (jsonl: diag records on stdout, level, tag, message, notes).
 
 FOOT-GUNS:
   - --timeout bounds the solver's check only, not lowering, encoding or the
@@ -433,7 +434,8 @@ SESSION (A-INB):
 LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
   1. sea-vc p.mlir --lower --recover-asserts --split-asserts --split-asserts-log
        one part per sassert, the asserts before it on its path assumed
-  2. read split-asserts.part: <i> at=<loc> assumed=<n> result= time=
+  2. read split-asserts.part: <i> at=<loc> [conjunct=<i>/<n>] assumed=<n>
+     result= time= (conjunct: which part of a split or.cond)
      (split-asserts.assumed: <i> <loc> ...: the lemmas it rests on)
   3. result: a part's error status wins; else sat if a part is sat (its
      at= is the failing lemma); unsat iff every part is; else unknown (a
@@ -651,7 +653,9 @@ SESSION:
        every stdout line {"kind":"<kind>", <fields>..., "text":"<text line>"}
   2. jq -r 'select(.kind=="result").value' run.jsonl          the verdict
   3. check the exit status against the verdict (--agent=status), and read
-     stderr: diagnostics stay text there ("Warning: ... [kind]")
+     the diagnostics: diag records, level error|warning|remark, tag (the
+     kind), message, notes (more lines):
+       jq -c 'select(.kind=="diag")' run.jsonl
   4. sea-vc p.mlir --lower --brunch-stats
        also `BRUNCH_STAT <key> <value>` lines (one-token values; brunch and
        utils/bench.py collect them into a CSV)

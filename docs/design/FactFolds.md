@@ -272,6 +272,22 @@ already normalized. `sea-vc --lower-disable=normalize-bool` leaves the
 early run out in both (canonicalize still applies the rewrites later,
 after the fact fold); `sea-vc-lower{normalize-bool=false}` likewise.
 
+The pass runs the rewrites on every candidate, then in rounds on the
+negations still left that the row applies to, until there is none (at
+most 8; a rewrite left after that fails the postcondition). One round is
+not enough: the negation row depends on the comparison's other uses, not
+on the xor, so a rewrite that drops such a use (the driver erasing a
+dead select of the comparison, an `icmp ule c, true` of it folding to 1)
+enables the xor, and MLIR's greedy driver then revisits the comparison
+only, whose patterns are not the xor's. The other rows depend on their
+operands only: those folds read operand values, not defining ops (except
+an i1's zext / sext), so a negation rewritten in a later round enables
+only another negation, which the next round's walk finds. A later round
+lists the negated comparison with its xor, so that the driver erases it
+once it is dead. Canonicalize iterates to a fixpoint and was not
+affected; the postcondition caught the gap on the output of
+sea-recover-asserts, which left a dead or.cond select.
+
 Checked: the i1 identities by `check-semantics.py --fold`; every case
 of the icmp row (an i1, its zext or sext, the edge constants of widths 1,
 2, 3 and 8, either side) and of the inverse comparison (every predicate,

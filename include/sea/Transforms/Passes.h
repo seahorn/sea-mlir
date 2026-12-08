@@ -94,6 +94,10 @@ std::unique_ptr<mlir::Pass> createSplitAssertsPass(std::string program = "");
 mlir::LogicalResult
 splitProgramAsserts(mlir::ModuleOp module, ProgramOp program,
                     llvm::SmallVectorImpl<ProgramOp> &parts);
+/// On an assert sea-recover-asserts made of a split condition: conjunct i
+/// of n (array<i64: i, n>, i from 1); sea-vc's split-asserts.part shows it.
+inline constexpr llvm::StringLiteral kRecoveredConjunctAttr =
+    "sea.recovered_conjunct";
 /// On each part of sea-split-asserts: {index = i, count = k} (i64s).
 inline constexpr llvm::StringLiteral kSplitAssertAttr = "sea.split_assert";
 /// sea-sink-assumes: every sea.assume of a BMC-form program -> one assume

@@ -427,8 +427,9 @@ LOCATIONS (<where>): <file>:<line>:<col> [inlined-at=<f:l:c>,...] [name=<n>]
   path_inlined alike).
 
 FOOT-GUNS:
-  - Diagnostics stay on stderr as text, `Warning: ... [kind]` once per kind
-    (summarized at exit): match the kind, not the message.
+  - Diagnostics, `Warning: ... [kind]` once per kind (summarized at exit),
+    go to stderr; under jsonl they are diag records on stdout (level, tag,
+    message, notes): match the kind (tag), not the message.
   - Values print as unsigned decimal; in jsonl, integers of 2^53 or more
     are decimal strings.
   - --agent prints text whatever --format.
@@ -484,7 +485,8 @@ the fuzzer from Python); sea-run --help (category serve).
         free and bad free); replay its file with --defer-memory-errors
   1  error: bad input or flags, a missing input value, an unsupported op,
      a memory violation without --defer-memory-errors, a limit
-     -> stderr names the kind (`Error: ... [kind]`); fix the input or flags
+     -> stderr names the kind (`Error: ... [kind]`; jsonl: diag records on
+        stdout); fix the input or flags
   1  --fuzz: a bad corpus, an unwritable --fuzz-out or --fuzz-coverage-out,
      a bad --fuzz-reachable file
      -> fix the file or directory

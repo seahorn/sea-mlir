@@ -33,6 +33,7 @@
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/Unroll.h"
+#include "sea/VC/Split.h"
 #include "sea/VC/VCGen.h"
 
 #include "CutCheck.h"
@@ -115,6 +116,18 @@ struct JobOptions {
   /// the pointer mode resolved on the input (--ptr-mode for each part,
   /// which sees a lowered program)
   std::string ptrMode;
+  /// the command line's --split / --split-leaves selectors, which every
+  /// part gets (`@<file>:<line>[:<col>]` and `nd.<site>` only: value and
+  /// block names are numbered per part, refused by sea-vc): the job
+  /// resolves them on each part that runs before it writes any (a part
+  /// that cannot is the run's vc.split-target error); empty: none
+  std::vector<std::string> splitBool, splitLeaves;
+  /// the steps a part runs on its program before it resolves the
+  /// selectors, in that order, and which change its names: --print-refs
+  /// (sea-print-weaken names print operands `print.<n>`) and
+  /// --sink-assumes (new values)
+  PrintRefs printRefs = PrintRefs::AsIs;
+  bool sinkAssumes = false;
   /// the parts' solver and why (`check-inb.solver:`), and the read-only
   /// array mode when the job chose it (partDefaults)
   std::string solverName, solverReason, roArraysNote;
@@ -149,11 +162,14 @@ struct PartRun {
   /// the named assumptions its answer rests on: the `assume.<name>` lines
   /// that are in effect (a field not 0, or the state word `vc`)
   std::vector<std::string> assumes;
-  /// the kinds of the warnings and errors on its stderr (`... [kind]`)
+  /// the kinds (tags) of its warnings and errors: its diag records
   std::vector<std::string> diagKinds;
-  /// the first error line of its stderr (`Error: ...` or an MLIR
-  /// `error:`), and its kind (`[kind]`, else empty)
+  /// its first error: the text of its first diag record of level error
+  /// (all its lines), its tag (else empty) and its fields (level, tag,
+  /// message, loc, notes); without one, the first error line of its stderr
+  /// (a crash), no fields
   std::string firstError, errorKind;
+  std::vector<std::pair<std::string, std::string>> errorFields;
   /// its run failed a premise assert (sea.premise; --symbolic-size=assert):
   /// the `premise.failed:` line and its jsonl fields (in record order)
   std::string premiseText;
@@ -172,7 +188,7 @@ inline std::string locText(mlir::Location loc) {
 }
 
 /// Reads a part's jsonl output: the result, the solver time, the failing
-/// assert's location.
+/// assert's location, its diagnostics (diag records).
 inline void readPartOutput(llvm::StringRef path, PartRun &r) {
   auto buf = llvm::MemoryBuffer::getFile(path);
   if (!buf)
@@ -226,6 +242,16 @@ inline void readPartOutput(llvm::StringRef path, PartRun &r) {
           js << *val;
           r.premiseFields.emplace_back(k.str(), j);
         }
+    } else if (std::optional<diag::ReadRecord> d = diag::readRecord(*o)) {
+      // the kind is the record's tag, also for a multi-line error (whose
+      // text has the `[kind]` on its last line)
+      if (!d->tag.empty() && !llvm::is_contained(r.diagKinds, d->tag))
+        r.diagKinds.push_back(d->tag);
+      if (r.firstError.empty() && d->level == "error" && !d->text.empty()) {
+        r.firstError = d->text;
+        r.errorKind = d->tag;
+        r.errorFields = d->fields;
+      }
     } else if (*kind == "replay") {
       // the failing assert itself (assert-op): the check's access. Not
       // `at` (assert-at, where the condition is computed), which for a
@@ -238,9 +264,15 @@ inline void readPartOutput(llvm::StringRef path, PartRun &r) {
   }
 }
 
-/// The diagnostic kinds of a part's stderr: the `[kind]` at the end of
-/// each `Warning:` / `Error:` line, once each.
+/// What a part's stderr adds to its diag records (readPartOutput first):
+/// its first error line when it has no error record (a crash). Every
+/// diagnostic of a part is a record, those of its --config file and
+/// command line included: its argv has --format=jsonl, which sea-vc reads
+/// before both (sea::diag::formatOption). Its stderr has no kinds: logs,
+/// a crash, an option value error of cl (with an error record).
 inline void readPartDiags(llvm::StringRef path, PartRun &r) {
+  if (!r.firstError.empty())
+    return;
   auto buf = llvm::MemoryBuffer::getFile(path);
   if (!buf)
     return;
@@ -248,21 +280,10 @@ inline void readPartDiags(llvm::StringRef path, PartRun &r) {
   (*buf)->getBuffer().split(lines, '\n', -1, false);
   for (llvm::StringRef line : lines) {
     line = line.rtrim();
-    if (r.firstError.empty() &&
-        (line.starts_with("Error:") || line.contains("error:"))) {
+    if (line.starts_with("Error:") || line.contains("error:")) {
       r.firstError = line.str();
-      if (line.ends_with("]") && line.rfind('[') != llvm::StringRef::npos)
-        r.errorKind = line.substr(line.rfind('[') + 1).drop_back().str();
+      return;
     }
-    if (!(line.starts_with("Warning:") || line.starts_with("Error:")) ||
-        !line.ends_with("]"))
-      continue;
-    size_t open = line.rfind('[');
-    if (open == llvm::StringRef::npos)
-      continue;
-    std::string kind = line.substr(open + 1, line.size() - open - 2).str();
-    if (!llvm::is_contained(r.diagKinds, kind))
-      r.diagKinds.push_back(kind);
   }
 }
 
@@ -707,6 +728,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     /// the asserts the part assumes (sea-split-asserts), with locations
     int64_t assumed = -1;
     std::vector<std::string> assumedAt;
+    /// `i/n`: the assert is conjunct i of n of a split recovered condition
+    /// (kRecoveredConjunctAttr), else empty
+    std::string conjunct;
   };
   std::vector<PartCheck> partChecks;
   for (ProgramOp part : parts) {
@@ -728,6 +752,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     }
     if (auto id = a->getAttrOfType<mlir::IntegerAttr>(kInbCheckAttr))
       pc.id = id.getInt();
+    if (auto c =
+            a->getAttrOfType<mlir::DenseI64ArrayAttr>(kRecoveredConjunctAttr);
+        c && c.size() == 2)
+      pc.conjunct = (llvm::Twine(c[0]) + "/" + llvm::Twine(c[1])).str();
     partChecks.push_back(pc);
   }
   // optimize each part with the rest of --lower: the fold of facts (the
@@ -748,6 +776,52 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     });
     trivial.push_back(t);
     trivialN += t;
+  }
+  // --split / --split-leaves: each part resolves the selectors on its own
+  // program, which is this one printed and read back, after --print-refs
+  // and --sink-assumes if given. Resolved here first, on a copy of every
+  // part that runs, before any is written: a selector that finds nothing
+  // or is ambiguous in a part stops the job with the one query's error,
+  // instead of one error line per part
+  if (!o.splitBool.empty() || !o.splitLeaves.empty()) {
+    for (auto [i, part] : llvm::enumerate(parts)) {
+      if (trivial[i])
+        continue;
+      // the part alone in a module of its own, as the part process reads
+      // it (ValueNames numbers the parent op: not every part's module), and
+      // the passes below leave parts[i] as it is
+      mlir::OwningOpRef<mlir::ModuleOp> copy =
+          mlir::ModuleOp::create(part.getLoc());
+      copy->push_back(part->clone());
+      if (o.printRefs != PrintRefs::AsIs || o.sinkAssumes) {
+        mlir::PassManager pm(ctx);
+        if (o.printRefs != PrintRefs::AsIs)
+          addPrintRefsPass(pm, o.printRefs);
+        if (o.sinkAssumes)
+          pm.nest<ProgramOp>().addPass(createSinkAssumesPass());
+        if (mlir::failed(pm.run(*copy)))
+          return 1;
+      }
+      ProgramOp target = *copy->getOps<ProgramOp>().begin();
+      std::vector<SplitTarget> targets;
+      std::string error;
+      if ((!o.splitBool.empty() &&
+           mlir::failed(resolveSplitTargets(
+               target, o.splitBool, SplitTarget::Kind::Bool, targets, error,
+               /*namesSelectable=*/false))) ||
+          (!o.splitLeaves.empty() &&
+           mlir::failed(resolveSplitTargets(
+               target, o.splitLeaves, SplitTarget::Kind::Leaves, targets, error,
+               /*namesSelectable=*/false)))) {
+        diag::error("vc.split-target",
+                    "--" + pfx + " part " + std::to_string(i) +
+                        " (at=" + partChecks[i].at +
+                        ", no part run): " + error + "\n  under --" + pfx +
+                        ", select by @<file>:<line>[:<col>] or nd.<site>: "
+                        "value and block names are numbered per part");
+        return 1;
+      }
+    }
   }
   if (!o.splitAsserts()) {
     out::Record rec("check-inb.solver");
@@ -1022,6 +1096,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
           locs.push_back(l);
         pj["assumed"] = pc.assumed;
         pj["assumed_at"] = std::move(locs);
+        if (!pc.conjunct.empty())
+          pj["conjunct"] = pc.conjunct;
       } else {
         pj["check_id"] = sp.checkId;
       }
@@ -1169,6 +1245,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (!o.splitAsserts())
       rec.snum("id", r.checkId);
     rec.str("at", r.at);
+    // --split-asserts: conjunct i of n of a split or.cond (only then): the
+    // parts of one site can share `at` (RecoverAsserts.md, "Merged
+    // conditions")
+    const std::string &conj = partChecks[i].conjunct;
+    if (o.splitAsserts() && !conj.empty())
+      rec.str("conjunct", conj);
     // --split-asserts: how many asserts the part assumes (a lemma chain:
     // the part checks its assert under these)
     if (o.splitAsserts())
@@ -1178,10 +1260,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         .str("time", llvm::formatv("{0:f3}", r.seconds).str());
     std::string text =
         o.splitAsserts()
-            ? llvm::formatv("split-asserts.part: {0} at={1} assumed={2} "
+            ? llvm::formatv("split-asserts.part: {0} at={1}{6} assumed={2} "
                             "result={3} status={4} time={5:f3}",
                             i, r.at, partChecks[i].assumed, r.result, r.status,
-                            r.seconds)
+                            r.seconds,
+                            conj.empty() ? std::string() : " conjunct=" + conj)
                   .str()
             : llvm::formatv("check-inb.part: {0} id={1} at={2} "
                             "result={3} status={4} time={5:f3}",
@@ -1196,7 +1279,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       text += " fail-at=" + r.failAt;
     }
     // why a part failed, without --check-inb-dir: its error's kind here,
-    // its first error line on check-inb.part-error
+    // its first error, whole, on check-inb.part-error
     const bool failed = r.status != 0 && r.status != 3 && !premiseFailed;
     if (failed) {
       std::string kind = r.errorKind.empty() ? "-" : r.errorKind;
@@ -1224,8 +1307,13 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       out.emit(pr);
     }
     if (failed) {
+      // the whole first diagnostic: its fields, and all its lines
       out::Record er(pfx + ".part-error");
-      er.num("part", i).str("message", r.firstError);
+      er.num("part", i);
+      if (r.errorFields.empty())
+        er.str("message", r.firstError);
+      for (const auto &[k, v] : r.errorFields)
+        er.set(k, v);
       er.text =
           llvm::formatv("{2}.part-error: {0} {1}", i,
                         r.firstError.empty() ? "(no error line)" : r.firstError,
@@ -1297,7 +1385,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                         : unsat == specs.size() && !skipped ? "unsat"
                                                             : "unknown";
   {
-    // the parts' diagnostics, which their own output (stderr) holds: the
+    // the parts' diagnostics, their diag records (readPartOutput): the
     // number of parts that reported each kind. A warning names an
     // approximation or an assumption the part's answer rests on.
     std::map<std::string, unsigned> kinds;

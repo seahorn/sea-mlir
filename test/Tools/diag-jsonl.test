@@ -1,0 +1,46 @@
+The diagnostics' two forms (sea/Support/Diag.h): text on stderr, and under
+jsonl `diag` records on stdout in order with the other records, whose texts
+are the text form; and a record read back as a job reads its parts' output
+(sea::diag::readRecord): the tag of a multi-line error comes from the
+record, not from its first line (whose text has no `[kind]`).
+
+RUN: sea-diag-test emit text > %t.out 2> %t.err
+RUN: sea-diag-test emit jsonl > %t.jsonl 2> %t.jerr
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.out --jsonl %t.jsonl --stderr %t.err \
+RUN:   --require diag:level=error,tag=test.multi,message,loc,notes \
+RUN:   --require diag:level=warning,tag=test.warn,count=2,first
+RUN: not grep -q . %t.jerr
+RUN: FileCheck %s --check-prefix=ORDER < %t.jsonl
+RUN: sea-diag-test read %t.jsonl | FileCheck %s --check-prefix=READ
+
+ORDER: {"kind":"stat","key":"mark","value":1,
+ORDER-NEXT: {"kind":"diag","level":"warning","tag":"test.warn","message":"a warning","loc":"loc(\"t.c\":3:7)","text":"Warning: a warning at loc(\"t.c\":3:7) [test.warn]"}
+ORDER-NEXT: {"kind":"diag","level":"error","tag":"test.multi","message":"first line","loc":"loc(\"t.c\":3:7)","notes":["  second line","    third line"],"text":"Error: first line\n  second line\n    third line at loc(\"t.c\":3:7) [test.multi]"}
+ORDER-NEXT: {"kind":"diag","level":"error","message":"a tool error","text":"sea-diag-test: a tool error"}
+ORDER-NEXT: {"kind":"diag","level":"error","message":"an mlir error","loc":"loc(\"t.c\":3:7)","text":"loc(\"t.c\":3:7): error: an mlir error"}
+ORDER-NEXT: {"kind":"stat","key":"mark","value":2,
+ORDER-NEXT: {"kind":"diag","level":"warning","tag":"test.warn","message":"[test.warn] occurred 2 times (first at loc(\"t.c\":3:7)); --log=warn.test.warn:2 shows each","count":2,"first":"loc(\"t.c\":3:7)","text":"Warning: [test.warn] occurred 2 times
+
+READ: other: stat
+READ-NEXT: diag: level=warning tag=test.warn lines=1 level="warning" tag="test.warn" message="a warning" loc="loc(\"t.c\":3:7)"
+READ-NEXT: diag: level=error tag=test.multi lines=3 level="error" tag="test.multi" message="first line" loc="loc(\"t.c\":3:7)" notes=["  second line","    third line"]
+READ-NEXT: diag: level=error tag=- lines=1 level="error" message="a tool error"
+READ-NEXT: diag: level=error tag=- lines=1 level="error" message="an mlir error" loc="loc(\"t.c\":3:7)"
+
+The pre-scan of a command line for --format (sea::diag::formatOption): the
+last one wins, `=` or a separate value, one dash or two; another value is
+text; nothing after `--`; a trailing --format without a value is none.
+RUN: sea-diag-test format a.mlir --log=x | FileCheck %s --check-prefix=NONE
+RUN: sea-diag-test format --format=jsonl | FileCheck %s --check-prefix=JSONL
+RUN: sea-diag-test format -format jsonl | FileCheck %s --check-prefix=JSONL
+RUN: sea-diag-test format --format=jsonl --format text | FileCheck %s --check-prefix=TEXT
+RUN: sea-diag-test format --format text -format=jsonl | FileCheck %s --check-prefix=JSONL
+RUN: sea-diag-test format --format=json | FileCheck %s --check-prefix=TEXT
+RUN: sea-diag-test format --format=text -- --format=jsonl | FileCheck %s --check-prefix=TEXT
+RUN: sea-diag-test format --format | FileCheck %s --check-prefix=NONE
+NONE: {{^none$}}
+JSONL: {{^jsonl$}}
+TEXT: {{^text$}}
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -23,6 +23,10 @@
 // Field values are JSON text: numbers stay numbers when exact (|n| < 2^53),
 // larger integers are decimal strings.
 //
+// Diagnostics do not go through an Emitter: sea::diag (Diag.h) writes them,
+// from any thread, under its own lock; under jsonl (diag::setFormat) as
+// `diag` records on stdout, between the Emitter's lines.
+//
 //===----------------------------------------------------------------------===//
 
 #ifndef SEA_SUPPORT_OUTPUT_H

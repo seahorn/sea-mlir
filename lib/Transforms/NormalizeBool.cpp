@@ -49,6 +49,13 @@ bool isCandidate(Operation *op) {
   return op->getResult(0).getType().isInteger(1);
 }
 
+/// An i1 `xor c, true` the negation row applies to (c a comparison with
+/// no other use).
+bool isPendingNegation(Operation *op) {
+  auto x = dyn_cast<XorOp>(op);
+  return x && negatedSingleUseCompare(x);
+}
+
 class NormalizeBoolPass
     : public PassWrapper<NormalizeBoolPass, OperationPass<ProgramOp>> {
 public:
@@ -71,19 +78,47 @@ public:
   }
 
   void runOnOperation() override {
-    SmallVector<Operation *> ops;
-    getOperation().walk([&](Operation *op) {
-      if (isCandidate(op))
-        ops.push_back(op);
-    });
-    if (ops.empty())
-      return markAllAnalysesPreserved();
     GreedyRewriteConfig config;
     // the candidates and what the rewrites make of them; folding on (the
     // folds are the rows 0, 1 and x)
     config.setStrictness(GreedyRewriteStrictness::ExistingAndNewOps);
     bool changed = false;
-    (void)applyOpPatternsGreedily(ops, *patterns, config, &changed);
+    // The first round on every candidate; then rounds on the negations it
+    // left.
+    // The negation row depends on the use count of the comparison, not on
+    // the xor: a rewrite that drops another use of it (the driver erasing
+    // a dead user, a fold of an icmp of it to a constant) enables the xor,
+    // but the driver revisits only the comparison, whose patterns are not
+    // the xor's. The other rows depend on their operands only: those folds
+    // read operand values, not defining ops (except an i1's zext / sext),
+    // so a negation rewritten in a later round enables only another
+    // negation, which the next round's walk finds. Later rounds therefore
+    // take the xors that negate a single-use comparison and nothing else
+    // (a walk, no driver run when there is none). The negated comparison
+    // is listed too: it is not in the driver's strict op set, and the
+    // driver erases it only when it is listed and dead. The bound only
+    // turns a bug into the postcondition.
+    for (unsigned round = 0; round < kMaxRounds; ++round) {
+      SmallVector<Operation *> ops;
+      getOperation().walk([&](Operation *op) {
+        if (round == 0) {
+          if (isCandidate(op))
+            ops.push_back(op);
+        } else if (isPendingNegation(op)) {
+          ops.push_back(op);
+          Operation *c = negatedSingleUseCompare(cast<XorOp>(op));
+          if (c && !llvm::is_contained(ops, c))
+            ops.push_back(c);
+        }
+      });
+      if (ops.empty())
+        break;
+      bool roundChanged = false;
+      (void)applyOpPatternsGreedily(ops, *patterns, config, &roundChanged);
+      if (!roundChanged)
+        break;
+      changed = true;
+    }
     // postcondition: no candidate left that a rewrite applies to
     WalkResult r = getOperation().walk([&](Operation *op) {
       if (!isCandidate(op))
@@ -106,6 +141,7 @@ public:
   }
 
 private:
+  static constexpr unsigned kMaxRounds = 8;
   std::shared_ptr<const FrozenRewritePatternSet> patterns;
 };
 

@@ -50,6 +50,10 @@
 // UNREC: seam.rule.premise.inb-unrecorded: 2{{$}}
 // UNREC: seam.rule.row.smap-skip: 2{{$}}
 // UNREC: result: unsat
+// A part's multi-line warning: its kind comes from the part's diag record
+// (the text has the [kind] on its last line), so it counts in part-diags.
+// RUN: sea-vc %t/unrec.mlir --lower --seam --seam-check-inb-premise --split-asserts | FileCheck %s --check-prefix=PARTS
+// PARTS: split-asserts.part-diags: vc.inb-premise-unrecorded=1{{$}}
 
 //--- wow.mlir
 !m = !sea.mem<!sea.ptr<64>, i8>

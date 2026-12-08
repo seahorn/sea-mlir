@@ -1,5 +1,68 @@
 # Changelog
 
+## Unreleased
+
+### Changes
+- `sea-vc --split-asserts`: a part whose assert `sea-recover-asserts`
+  made of a split -O3 `or.cond` names its conjunct, `conjunct=<i>/<n>` on
+  `split-asserts.part` (jsonl field `conjunct`, the string `i/n`; the
+  field `conjunct` of the part in `manifest.json` too). With
+  clang -O3 the second and later merged compares have no source
+  position, so their parts share the first sassert's `at=`; the field
+  tells them apart (docs/design/RecoverAsserts.md, "Merged conditions").
+  The recovered asserts carry it as `sea.recovered_conjunct`.
+- `--format=jsonl` (`sea-vc`, `sea-run`) now includes the diagnostics:
+  every warning, error, summary of repeated warnings, tool error, usage
+  error, MLIR error and relayed job diagnostic is a `diag` record on
+  stdout, in order with the other records (`level`, `tag`, `message`,
+  `notes`, `loc`, `text`), so `jq 'select(.kind=="diag" and
+  .level=="error")'` finds a run's errors. Before, they stayed text on
+  stderr. The tools read `--format` before anything else, so the errors
+  of a `--config` file and an unknown option are records too. Text on
+  stderr under jsonl: an option's value error, which LLVM's parser
+  prints itself (a record says so), logs, `--mlir-timing`, and a crash.
+  Diagnostics in the text format are unchanged, on stderr
+  ([Output formats](docs/reference/output-formats.md#diagnostics)).
+- `--check-inb` and `--split-asserts` read their parts' diagnostics from
+  those records only: `*.part-error` carries a failed part's whole first
+  error, all its lines (jsonl: the diag fields `level`, `tag`,
+  `message`, `notes`, `loc`; before, `message` was its first stderr
+  line); `error=` on `*.part` names a multi-line error's kind (it was
+  `-`), and `*.part-diags` counts the kinds of multi-line warnings and
+  errors too. A part's `stderr` file in the job directory keeps only
+  what stays text (logs, a crash).
+
+### Fixes
+- `sea-vc --lower --recover-asserts --split-asserts` failed with
+  `internal error: sea-normalize-bool left a foldable i1 op` when -O3 had
+  merged sasserts into one branch (`select c1, true, c2`, `or.cond`) and
+  the recovery split it into one assert per conjunct. Two causes, both
+  fixed. `sea-normalize-bool` ran its rewrites once: the negation of a
+  comparison (`xor c, true` -> the inverse comparison) applies only when
+  the xor is the comparison's one use, and a rewrite in the same run that
+  removed the other use (here the driver erasing the dead select) did not
+  bring the xor back. It now runs rounds until nothing changes
+  (docs/design/FactFolds.md, K8). `sea-recover-asserts` left the ops it
+  made dead in the program (the or.cond select and its constant arm, the
+  negation of a split condition, the `xor 1` of a recovered assume); it
+  now erases them, never an op with a side effect or one that was dead
+  in the input (docs/design/RecoverAsserts.md).
+- `sea-recover-asserts` gave the negation it builds of a condition (`not
+  c`) the location of c with c's name, so a weak print of that name
+  showed the negated value (also after K8 turned the negation into the
+  inverse comparison, which kept the name). The negation's location no
+  longer carries names.
+- `sea-vc --split-asserts` and `--check-inb` with `--split` /
+  `--split-leaves`: a value or block name (`%x`, `%5`, `^bb1`) is refused
+  (`vc.split-job-name`): each part numbers its values and blocks itself,
+  so a name could select different values in two parts. Select by
+  `@<file>:<line>[:<col>]` or `nd.<site>`. The job resolves the selectors
+  on every part before it runs one; a selector that finds nothing or is
+  ambiguous stops the run with `vc.split-target` (status 1), the part
+  named, and the whole message of a plain `--split` run. Before, each
+  part failed on its own and the job showed only the first line of each
+  part's error.
+
 ## 0.9.1
 
 A patch release (docs/Release.md, "Version numbers of the 0.x preview")

@@ -72,8 +72,11 @@
 //     halts next to the error block is error recover-asserts.form; a sea.loop
 //     is error recover-asserts.loop-op (sea-inline-loops first).
 //   Produces: no edge into F but the residual ones; E (and its halt) only
-//     if one is left; every recovered assert carries `sea.recovered =
-//     "edge" | "assume"` and a location with a source position when the
+//     if one is left; no op without side effects that the rewrite left
+//     dead (eraseOrphans); every recovered assert carries `sea.recovered =
+//     "edge" | "assume"` (and, when made of a split condition,
+//     `sea.recovered_conjunct = array<i64: i, n>`, conjunct i of n) and a
+//     location with a source position when the
 //     input had one. Counts on the program: `sea.recover_asserts = {edge,
 //     assume, residual, conjuncts (asserts made of split conditions),
 //     trivial (sites whose every conjunct is constant 1: no assert, the
@@ -194,6 +197,27 @@ void conjuncts(Value v, bool neg,
   }
   conjuncts(a, neg, out);
   conjuncts(b, neg, out);
+}
+
+/// Erases the ops of `work` that are dead, and then the operands' defining
+/// ops this leaves dead, transitively: the ops whose last use the rewrite
+/// removed (the condition of a branch it replaced, the select and
+/// constants of a split or.cond, a negation it built and did not use).
+/// Only ops without side effects (isOpTriviallyDead: a sea.nondet stays).
+/// Never an op that was dead in the input: each op it erases had a use
+/// the rewrite removed, or was an operand of an op it erases.
+void eraseOrphans(SmallVector<Operation *> work) {
+  llvm::SmallPtrSet<Operation *, 16> erased;
+  while (!work.empty()) {
+    Operation *op = work.pop_back_val();
+    if (erased.contains(op) || !isOpTriviallyDead(op))
+      continue;
+    for (Value v : op->getOperands())
+      if (Operation *d = v.getDefiningOp())
+        work.push_back(d);
+    erased.insert(op);
+    op->erase();
+  }
 }
 
 class RecoverAssertsPass
@@ -389,8 +413,12 @@ void RecoverAssertsPass::runOnOperation() {
     auto [base, neg] = stripNot(v);
     if (neg)
       return base;
-    Value one = ConstOp::create(b, loc, i1, IntegerAttr::get(i1, 1));
-    return XorOp::create(b, loc, i1, v, one);
+    // without names: `loc` may be v's own (a conjunct's, or the condition's
+    // when the site has no position), and the name names v, not its
+    // negation (a weak print of the name must not show !v; FactFolds.md K8)
+    Location at = withoutNames(loc);
+    Value one = ConstOp::create(b, at, i1, IntegerAttr::get(i1, 1));
+    return XorOp::create(b, at, i1, v, one);
   };
   auto siteLoc = [&](Location primary, Value cond) -> Location {
     if (hasSourcePosition(primary))
@@ -411,6 +439,15 @@ void RecoverAssertsPass::runOnOperation() {
           dom.properlyDominates(m.getOperation(), site.getOperation()))
         return m;
     return AssertOp();
+  };
+  // the ops whose last use the rewrite may remove: the defining ops of the
+  // conditions of the erased branches and assumes, and of the negations
+  // built for a whole condition that its conjuncts' asserts replace (or
+  // that a trivial site drops); erased at the end if dead then
+  llvm::SetVector<Operation *> orphanRoots;
+  auto mayOrphan = [&](Value v) {
+    if (Operation *d = v.getDefiningOp())
+      orphanRoots.insert(d);
   };
   unsigned nEdge = 0, nAssume = 0, nConj = 0, nMatched = 0, nTrivial = 0;
   llvm::SmallPtrSet<Operation *, 8> usedMarkers;
@@ -435,7 +472,8 @@ void RecoverAssertsPass::runOnOperation() {
     } else {
       nConj += leaves.size();
     }
-    for (auto [v, neg] : leaves) {
+    for (auto [idx, leaf] : llvm::enumerate(leaves)) {
+      auto [v, neg] = leaf;
       Location l = loc;
       if (leaves.size() > 1)
         l = siteLoc(v.getDefiningOp() ? v.getDefiningOp()->getLoc() : loc, v);
@@ -444,6 +482,12 @@ void RecoverAssertsPass::runOnOperation() {
       Value c = neg ? notOf(l, v) : v;
       auto a = AssertOp::create(b, l, c);
       a->setAttr("sea.recovered", StringAttr::get(ctx, kind));
+      // which conjunct of how many (1-based): the part's name when several
+      // conjuncts share the site's location
+      if (leaves.size() > 1)
+        a->setAttr(
+            kRecoveredConjunctAttr,
+            b.getDenseI64ArrayAttr({int64_t(idx) + 1, int64_t(leaves.size())}));
       recovered.push_back(a);
     }
   };
@@ -455,6 +499,8 @@ void RecoverAssertsPass::runOnOperation() {
       Location loc = siteLoc(cbr.getLoc(), c);
       Value ok = s.failOnTrue ? notOf(loc, c) : c;
       emitAsserts(loc, ok, "edge");
+      mayOrphan(c);
+      mayOrphan(ok);
       auto br = s.failOnTrue
                     ? BrOp::create(b, cbr.getLoc(), cbr.getFalseDestOperands(),
                                    cbr.getFalseDest())
@@ -467,7 +513,10 @@ void RecoverAssertsPass::runOnOperation() {
       AssumeOp a = s.assume;
       b.setInsertionPoint(a);
       Location loc = siteLoc(a.getLoc(), a.getCond());
-      emitAsserts(loc, notOf(loc, a.getCond()), "assume");
+      Value ok = notOf(loc, a.getCond());
+      emitAsserts(loc, ok, "assume");
+      mayOrphan(a.getCond());
+      mayOrphan(ok);
       a.erase();
       Operation *term = s.blk->getTerminator();
       b.setInsertionPoint(term);
@@ -509,6 +558,13 @@ void RecoverAssertsPass::runOnOperation() {
   for (Block &blk : body)
     if (!live.contains(&blk))
       dead.push_back(&blk);
+  // the values of live blocks that ops of dead ones use (a print of the
+  // condition in the error block)
+  for (Block *blk : dead)
+    for (Operation &op : *blk)
+      for (Value v : op.getOperands())
+        if (Operation *d = v.getDefiningOp(); d && live.contains(d->getBlock()))
+          orphanRoots.insert(d);
   for (Block *blk : dead)
     blk->dropAllDefinedValueUses();
   for (Block *blk : dead)
@@ -516,6 +572,7 @@ void RecoverAssertsPass::runOnOperation() {
       op.dropAllReferences();
   for (Block *blk : dead)
     blk->erase();
+  eraseOrphans(orphanRoots.takeVector());
   if (residual)
     diag::warn("recover-asserts.residual",
                "an edge into the failing region from a block whose last "

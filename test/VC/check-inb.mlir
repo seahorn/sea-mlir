@@ -21,6 +21,7 @@
 // RUN: printf -- '--check-inb\n--lower\n--seam\n--ackermannize=off\n' > %t.cfg
 // RUN: sea-vc %s --program=oob --config=%t.cfg | FileCheck %s --check-prefix=CFG
 // RUN: not sea-vc %s --program=oob --check-inb --lower --seam --ackermannize=off --z3-tactic=no-such-tactic | FileCheck %s --check-prefix=PERR
+// RUN: not sea-vc %s --program=oob --check-inb --lower --seam --ackermannize=off --z3-tactic=no-such-tactic --format=jsonl | FileCheck %s --check-prefix=PERRJ
 // RUN: not sea-vc %s --program=inb --check-inb --seam --ackermannize=off 2>&1 | FileCheck %s --check-prefix=CONFIG
 // RUN: not sea-vc %s --program=inb --check-inb --lower --seam --ackermannize=off --ptr-companion=check 2>&1 | FileCheck %s --check-prefix=JOBS
 // RUN: not sea-vc %s --program=inb --check-inb --lower --seam 2>&1 | FileCheck %s --check-prefix=CONFIG
@@ -158,6 +159,10 @@ sea.program @prior attributes {sea.split_assert = {count = 2 : i64, index = 1 : 
 // PERR: check-inb.part-error: 0 Error: {{.*}}[vc.z3-tactic]
 // PERR: check-inb.part-diags: vc.z3-tactic=1
 // PERR: result: unknown
+// jsonl: the part's error record, its fields (diag records of the part's
+// output, docs/reference/output-formats.md "Diagnostics").
+// PERRJ: {"kind":"check-inb.part-error","part":0,"level":"error","tag":"vc.z3-tactic","message":"{{[^"]+}}","text":"check-inb.part-error: 0 Error: {{[^"]+}} [vc.z3-tactic]"}
+// PERRJ: {"kind":"check-inb.part-diags","vc.z3-tactic":1,
 
 // A check implied by an earlier one (the same span of the same pointer)
 // folds before the split: one part, not two.
