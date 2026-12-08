@@ -220,7 +220,12 @@ q)`. This is exact: `assert a; assert b` fails on the same executions as
 `assert (a and b)`. Only the condition of a recovered site is split, never
 another branch of the program. Each conjunct takes the location of its
 defining op when that location has a source position, and the site's
-location otherwise. A conjunct that is the constant 1 (an arm that sccp
+location otherwise. The second and later compares of merged sasserts
+often have none: when SimplifyCFG folds a sassert's branch into the one
+before it, it hoists the compare and drops its debug location, and the
+selects and the branch carry the first sassert's position (clang 23
+`-O3 -g` on three adjacent sasserts). Those conjuncts then show the first
+sassert's position; the program holds no other position for them. A conjunct that is the constant 1 (an arm that sccp
 has not folded, as in the excerpt above) gets no assert. A site whose
 conjuncts are all 1 gets no assert at all and is counted as `trivial`.
 
