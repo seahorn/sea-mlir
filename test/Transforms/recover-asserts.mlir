@@ -81,9 +81,9 @@ sea.program @true_side {
 // CHECK: %[[P:.*]] = sea.icmp eq, {{.*}} loc("m.c":20:3)
 // CHECK: %[[Q:.*]] = sea.icmp eq, {{.*}} loc("m.c":21:3)
 // CHECK: %[[NP:.*]] = sea.xor %[[P]], %{{.*}} : i1 loc("m.c":20:3)
-// CHECK-NEXT: sea.assert %[[NP]] {sea.recovered = "edge"} loc("m.c":20:3)
+// CHECK-NEXT: sea.assert %[[NP]] {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 1, 2>} loc("m.c":20:3)
 // CHECK: %[[NQ:.*]] = sea.xor %[[Q]], %{{.*}} : i1 loc("m.c":21:3)
-// CHECK-NEXT: sea.assert %[[NQ]] {sea.recovered = "edge"} loc("m.c":21:3)
+// CHECK-NEXT: sea.assert %[[NQ]] {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 2, 2>} loc("m.c":21:3)
 // WHOLE-LABEL: sea.program @or_cond
 // WHOLE-SAME: conjuncts = 0
 // WHOLE: sea.program @select_and
@@ -110,8 +110,8 @@ sea.program @or_cond {
 
 // CHECK-LABEL: sea.program @select_and
 // CHECK-SAME: conjuncts = 2 : i64
-// CHECK: sea.assert %{{.*}} {sea.recovered = "edge"} loc("s.c":5:3)
-// CHECK-NEXT: sea.assert %{{.*}} {sea.recovered = "edge"} loc("s.c":6:3)
+// CHECK: sea.assert %{{.*}} {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 1, 2>} loc("s.c":5:3)
+// CHECK-NEXT: sea.assert %{{.*}} {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 2, 2>} loc("s.c":6:3)
 sea.program @select_and {
   %x = sea.nondet "x" [0] : i32
   %z = sea.const 0 : i32

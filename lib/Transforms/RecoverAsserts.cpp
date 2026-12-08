@@ -74,7 +74,9 @@
 //   Produces: no edge into F but the residual ones; E (and its halt) only
 //     if one is left; no op without side effects that the rewrite left
 //     dead (eraseOrphans); every recovered assert carries `sea.recovered =
-//     "edge" | "assume"` and a location with a source position when the
+//     "edge" | "assume"` (and, when made of a split condition,
+//     `sea.recovered_conjunct = array<i64: i, n>`, conjunct i of n) and a
+//     location with a source position when the
 //     input had one. Counts on the program: `sea.recover_asserts = {edge,
 //     assume, residual, conjuncts (asserts made of split conditions),
 //     trivial (sites whose every conjunct is constant 1: no assert, the
@@ -470,7 +472,8 @@ void RecoverAssertsPass::runOnOperation() {
     } else {
       nConj += leaves.size();
     }
-    for (auto [v, neg] : leaves) {
+    for (auto [idx, leaf] : llvm::enumerate(leaves)) {
+      auto [v, neg] = leaf;
       Location l = loc;
       if (leaves.size() > 1)
         l = siteLoc(v.getDefiningOp() ? v.getDefiningOp()->getLoc() : loc, v);
@@ -479,6 +482,12 @@ void RecoverAssertsPass::runOnOperation() {
       Value c = neg ? notOf(l, v) : v;
       auto a = AssertOp::create(b, l, c);
       a->setAttr("sea.recovered", StringAttr::get(ctx, kind));
+      // which conjunct of how many (1-based): the part's name when several
+      // conjuncts share the site's location
+      if (leaves.size() > 1)
+        a->setAttr(
+            kRecoveredConjunctAttr,
+            b.getDenseI64ArrayAttr({int64_t(idx) + 1, int64_t(leaves.size())}));
       recovered.push_back(a);
     }
   };

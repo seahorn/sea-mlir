@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changes
+- `sea-vc --split-asserts`: a part whose assert `sea-recover-asserts`
+  made of a split -O3 `or.cond` names its conjunct, `conjunct=<i>/<n>` on
+  `split-asserts.part` (jsonl field `conjunct`, the string `i/n`). With
+  clang -O3 the second and later merged compares have no source
+  position, so their parts share the first sassert's `at=`; the field
+  tells them apart (docs/design/RecoverAsserts.md, "Merged conditions").
+  The recovered asserts carry it as `sea.recovered_conjunct`.
+
 ### Fixes
 - `sea-vc --lower --recover-asserts --split-asserts` failed with
   `internal error: sea-normalize-bool left a foldable i1 op` when -O3 had

@@ -433,7 +433,8 @@ SESSION (A-INB):
 LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
   1. sea-vc p.mlir --lower --recover-asserts --split-asserts --split-asserts-log
        one part per sassert, the asserts before it on its path assumed
-  2. read split-asserts.part: <i> at=<loc> assumed=<n> result= time=
+  2. read split-asserts.part: <i> at=<loc> [conjunct=<i>/<n>] assumed=<n>
+     result= time= (conjunct: which part of a split or.cond)
      (split-asserts.assumed: <i> <loc> ...: the lemmas it rests on)
   3. result: a part's error status wins; else sat if a part is sat (its
      at= is the failing lemma); unsat iff every part is; else unknown (a

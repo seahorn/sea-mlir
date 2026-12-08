@@ -19,10 +19,10 @@
 // CHECK: %[[Q:.*]] = sea.icmp eq
 // CHECK-NEXT: %[[T1:.*]] = sea.const true
 // CHECK-NEXT: %[[NP:.*]] = sea.xor %[[P]], %[[T1]] : i1
-// CHECK-NEXT: sea.assert %[[NP]] {sea.recovered = "edge"}
+// CHECK-NEXT: sea.assert %[[NP]] {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 1, 2>}
 // CHECK-NEXT: %[[T2:.*]] = sea.const true
 // CHECK-NEXT: %[[NQ:.*]] = sea.xor %[[Q]], %[[T2]] : i1
-// CHECK-NEXT: sea.assert %[[NQ]] {sea.recovered = "edge"}
+// CHECK-NEXT: sea.assert %[[NQ]] {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 2, 2>}
 // CHECK-NEXT: sea.br
 // NB-LABEL: sea.program @or_cond_select
 // NB: sea.icmp ne
@@ -102,8 +102,8 @@ sea.program @trivial {
 // CHECK: sea.nondet "w"
 // CHECK: %[[S:.*]] = sea.select
 // CHECK: sea.print "s" %[[S]]
-// CHECK: sea.assert %{{.*}} {sea.recovered = "edge"}
-// CHECK: sea.assert %{{.*}} {sea.recovered = "edge"}
+// CHECK: sea.assert %{{.*}} {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 1, 2>}
+// CHECK: sea.assert %{{.*}} {sea.recovered = "edge", sea.recovered_conjunct = array<i64: 2, 2>}
 // CHECK: sea.br
 // NB-LABEL: sea.program @kept
 sea.program @kept {

@@ -707,6 +707,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     /// the asserts the part assumes (sea-split-asserts), with locations
     int64_t assumed = -1;
     std::vector<std::string> assumedAt;
+    /// `i/n`: the assert is conjunct i of n of a split recovered condition
+    /// (kRecoveredConjunctAttr), else empty
+    std::string conjunct;
   };
   std::vector<PartCheck> partChecks;
   for (ProgramOp part : parts) {
@@ -728,6 +731,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     }
     if (auto id = a->getAttrOfType<mlir::IntegerAttr>(kInbCheckAttr))
       pc.id = id.getInt();
+    if (auto c =
+            a->getAttrOfType<mlir::DenseI64ArrayAttr>(kRecoveredConjunctAttr);
+        c && c.size() == 2)
+      pc.conjunct = (llvm::Twine(c[0]) + "/" + llvm::Twine(c[1])).str();
     partChecks.push_back(pc);
   }
   // optimize each part with the rest of --lower: the fold of facts (the
@@ -1169,6 +1176,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (!o.splitAsserts())
       rec.snum("id", r.checkId);
     rec.str("at", r.at);
+    // --split-asserts: conjunct i of n of a split or.cond (only then): the
+    // parts of one site can share `at` (RecoverAsserts.md, "Merged
+    // conditions")
+    const std::string &conj = partChecks[i].conjunct;
+    if (o.splitAsserts() && !conj.empty())
+      rec.str("conjunct", conj);
     // --split-asserts: how many asserts the part assumes (a lemma chain:
     // the part checks its assert under these)
     if (o.splitAsserts())
@@ -1178,10 +1191,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         .str("time", llvm::formatv("{0:f3}", r.seconds).str());
     std::string text =
         o.splitAsserts()
-            ? llvm::formatv("split-asserts.part: {0} at={1} assumed={2} "
+            ? llvm::formatv("split-asserts.part: {0} at={1}{6} assumed={2} "
                             "result={3} status={4} time={5:f3}",
                             i, r.at, partChecks[i].assumed, r.result, r.status,
-                            r.seconds)
+                            r.seconds,
+                            conj.empty() ? std::string() : " conjunct=" + conj)
                   .str()
             : llvm::formatv("check-inb.part: {0} id={1} at={2} "
                             "result={3} status={4} time={5:f3}",

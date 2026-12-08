@@ -225,9 +225,14 @@ often have none: when SimplifyCFG folds a sassert's branch into the one
 before it, it hoists the compare and drops its debug location, and the
 selects and the branch carry the first sassert's position (clang 23
 `-O3 -g` on three adjacent sasserts). Those conjuncts then show the first
-sassert's position; the program holds no other position for them. A conjunct that is the constant 1 (an arm that sccp
-has not folded, as in the excerpt above) gets no assert. A site whose
-conjuncts are all 1 gets no assert at all and is counted as `trivial`.
+sassert's position; the program holds no other position for them. Each
+assert made of a split condition carries `sea.recovered_conjunct =
+array<i64: i, n>` (conjunct i of the site's n, from 1), and
+`--split-asserts` shows it on the part's line as `conjunct=i/n`, so
+parts at one position stay apart. A conjunct that is the constant 1 (an
+arm that sccp has not folded, as in the excerpt above) gets no assert. A
+site whose conjuncts are all 1 gets no assert at all and is counted as
+`trivial`.
 
 What stays one assert:
 
@@ -362,11 +367,13 @@ lowered to the end and run as a sea-vc process of its own, with the
 command line's solver and options. It prints, per part as it ends,
 
 ```text
-split-asserts.part: <i> at=<loc> assumed=<n> result=<r> status=<s> time=<s> [solve-time=<s>] [fail-at=<loc>] [error=<kind>]
+split-asserts.part: <i> at=<loc> [conjunct=<i>/<n>] assumed=<n> result=<r> status=<s> time=<s> [solve-time=<s>] [fail-at=<loc>] [error=<kind>]
 ```
 
-`at=` is the part's assert location (the recovered sassert's), and
-`assumed=` the number of asserts on a path to it that the part assumes.
+`at=` is the part's assert location (the recovered sassert's),
+`conjunct=` (only on a part made of a split condition) which conjunct of
+how many it is, and `assumed=` the number of asserts on a path to it
+that the part assumes.
 `--split-asserts-log` adds `split-asserts.assumed: <i> <loc> ...` with
 their locations. The full set of lines is in
 [the output formats](../reference/output-formats.md). Without

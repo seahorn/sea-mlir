@@ -474,7 +474,7 @@ result and the exit status combine the parts as for `--check-inb`.
 | `split-asserts.split: folded=<n> parts=<n> trivial=<n> to-solve=<n>` | `folded`: the asserts after the memory lowering (the program's and the premise asserts it made, `--symbolic-size=assert`) that the optimize stage removed before the split. With no part, `vc.goal-constant: true cause=folded\|no-assert` follows (and `vc.statically-safe:` when no path reaches the halt), as in the one query |
 | `split-asserts-dir: <path>` | a kept job directory (`--split-asserts-dir`, `--vcgen-only`) |
 | `split-asserts.manifest: <path> parts=<k>` | `--vcgen-only`: parts and manifest written, none run |
-| `split-asserts.part: <i> at=<loc> assumed=<n> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc>] [error=<kind>]` | one per part, as it ends: `at` is the part's assert (no check id), `assumed` the number of asserts on a path to it that the part assumes (premise asserts the lowering made, `--symbolic-size=assert`, count too); a `sat` part's `at` is the assert that fails |
+| `split-asserts.part: <i> at=<loc> [conjunct=<i>/<n>] assumed=<n> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc>] [error=<kind>]` | one per part, as it ends: `at` is the part's assert (no check id), `conjunct` (only on a part whose assert sea-recover-asserts made of a split condition, an -O3 `or.cond`) is conjunct i of the site's n, from 1: the parts of one site can share `at` when a conjunct has no source position of its own, `assumed` the number of asserts on a path to it that the part assumes (premise asserts the lowering made, `--symbolic-size=assert`, count too); a `sat` part's `at` is the assert that fails |
 | `split-asserts.assumed: <i> <loc> ... \| none` | `--split-asserts-log`, after each part line: the locations of the asserts the part assumes |
 | `split-asserts.part-error: <i> <first error line>` | a failed part |
 | `split-asserts.parts: total= unsat= sat= unknown= other= skipped= premise= median-time= max-time= solve-time= time=` | the summary |
@@ -806,7 +806,7 @@ The record kinds of `sea-vc`:
 | `check-inb.part-diags` | one field per diagnostic kind of the parts' stderr: the number of parts that reported it |
 | `check-inb.discharges` | `premises` (`a-inb a-sep a-null[ a-nowrap]` or `none`; `a-nowrap` only when every object is below 2^(w-1) units), `under` (the assumptions the result rests on: the parts' `assume.*` names in effect but the discharged premises, `addr0-is-null` (the job's placement), the job's `*-assume` warning kinds, `memhavoc-null-noop` when a check passed for null or a memhavoc was guarded for it, `ptr-meta-intact` / `ptr-int-copy-inb` when a check rests on the loaded pointer metadata; comma-separated, or `none`) |
 | `split-asserts.split`, `split-asserts-dir`, `split-asserts.manifest`, `split-asserts.part-error`, `split-asserts.parts`, `split-asserts.part-diags` | as the `check-inb` records of the same name (`--split-asserts`) |
-| `split-asserts.part` | `part`, `at`, `assumed`, `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`error`] (`--split-asserts`) |
+| `split-asserts.part` | `part`, `at`, [`conjunct`] (a string `i/n`), `assumed`, `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`error`] (`--split-asserts`) |
 | `split-asserts.assumed` | `part`, `at` (an array of locations; `--split-asserts-log`) |
 | `split-asserts.under` | `under` (comma-separated, or `none`) |
 | `terms` | `text`: the query as a term file (`--terms`); the statistics follow as records on stdout (text mode: stderr) |
