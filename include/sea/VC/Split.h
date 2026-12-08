@@ -76,11 +76,14 @@ struct SplitTarget {
 /// Fails with `error` set: an ambiguous selector lists its matches (name,
 /// op, type, position, block, users); a name that finds nothing and that
 /// `input` knows from the input text adds what it named there and the
-/// lowered values (blocks) at its position.
+/// lowered values (blocks) at its position. `namesSelectable`: whether the
+/// caller accepts `%` and `^` selectors (false in a split job's parent,
+/// which refuses them): when false, the errors do not suggest a name.
 mlir::LogicalResult
 resolveSplitTargets(ProgramOp program, llvm::ArrayRef<std::string> selectors,
                     SplitTarget::Kind kind, std::vector<SplitTarget> &out,
-                    std::string &error, const InputNameQuery *input = nullptr);
+                    std::string &error, bool namesSelectable,
+                    const InputNameQuery *input = nullptr);
 
 /// One case of a level: the value the target takes, and the condition
 /// under which the target's term equals it.

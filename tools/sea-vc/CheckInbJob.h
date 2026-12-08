@@ -798,18 +798,18 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       std::vector<SplitTarget> targets;
       std::string error;
       if ((!o.splitBool.empty() &&
-           mlir::failed(resolveSplitTargets(target, o.splitBool,
-                                            SplitTarget::Kind::Bool, targets,
-                                            error))) ||
+           mlir::failed(resolveSplitTargets(
+               target, o.splitBool, SplitTarget::Kind::Bool, targets, error,
+               /*namesSelectable=*/false))) ||
           (!o.splitLeaves.empty() &&
-           mlir::failed(resolveSplitTargets(target, o.splitLeaves,
-                                            SplitTarget::Kind::Leaves, targets,
-                                            error)))) {
+           mlir::failed(resolveSplitTargets(
+               target, o.splitLeaves, SplitTarget::Kind::Leaves, targets, error,
+               /*namesSelectable=*/false)))) {
         diag::error("vc.split-target",
                     "--" + pfx + " part " + std::to_string(i) +
                         " (at=" + partChecks[i].at +
                         ", no part run): " + error + "\n  under --" + pfx +
-                        ", select by @<file>:<line>:<col> or nd.<site>: "
+                        ", select by @<file>:<line>[:<col>] or nd.<site>: "
                         "value and block names are numbered per part");
         return 1;
       }

@@ -161,11 +161,34 @@ static std::string inputNameHint(ProgramOp program, StringRef sel,
   return text;
 }
 
-LogicalResult
-resolveSplitTargets(ProgramOp program, ArrayRef<std::string> selectors,
-                    SplitTarget::Kind kind, std::vector<SplitTarget> &out,
-                    std::string &error, const InputNameQuery *input) {
-  ValueNames names(program);
+LogicalResult resolveSplitTargets(ProgramOp program,
+                                  ArrayRef<std::string> selectors,
+                                  SplitTarget::Kind kind,
+                                  std::vector<SplitTarget> &out,
+                                  std::string &error, bool namesSelectable,
+                                  const InputNameQuery *input) {
+  // the names, built on first use: an AsmState numbers the whole program,
+  // which a nd.<site> or an @file:line that finds one value never needs
+  std::optional<ValueNames> namesStore;
+  auto names = [&]() -> ValueNames & {
+    if (!namesStore)
+      namesStore.emplace(program);
+    return *namesStore;
+  };
+  // a site's input is named nd.<site> (ValueNames::name) without numbering
+  auto siteName = [](Operation *op) -> std::optional<std::string> {
+    if (auto nd = dyn_cast<NondetOp>(op))
+      return nondetName(nd);
+    if (auto mn = dyn_cast<MemNondetOp>(op))
+      return nondetName(mn);
+    return std::nullopt;
+  };
+  auto nameOf = [&](Value v) -> std::string {
+    if (Operation *def = v.getDefiningOp())
+      if (std::optional<std::string> n = siteName(def))
+        return *n;
+    return names().name(v).str();
+  };
   const bool isBool = kind == SplitTarget::Kind::Bool;
   auto kindOk = [&](Value v) {
     if (isBool)
@@ -178,7 +201,7 @@ resolveSplitTargets(ProgramOp program, ArrayRef<std::string> selectors,
     // per match: the position the selector matched (@file:line)
     std::vector<std::optional<FileLineColLoc>> foundAt;
     auto addValue = [&](Value v, std::optional<FileLineColLoc> at) {
-      found.push_back({kind, v, nullptr, names.name(v).str(), sel});
+      found.push_back({kind, v, nullptr, nameOf(v), sel});
       foundAt.push_back(at);
     };
     // @file:line that finds nothing: the results of other types on the
@@ -277,7 +300,7 @@ resolveSplitTargets(ProgramOp program, ArrayRef<std::string> selectors,
         return failure();
       }
       for (Block &b : program.getBody())
-        if (names.name(&b).getValue() == s) {
+        if (names().name(&b).getValue() == s) {
           if (&b == &program.getBody().front()) {
             error = "split selector '" + sel +
                     "': the entry block always executes (no guard to split)";
@@ -286,16 +309,27 @@ resolveSplitTargets(ProgramOp program, ArrayRef<std::string> selectors,
           found.push_back({kind, Value(), &b, s.str(), sel});
           foundAt.push_back(std::nullopt);
         }
-    } else {
+    } else if (s.starts_with("%")) {
       program.walk([&](Operation *op) {
         for (Value r : op->getResults())
-          if (names.name(r).getValue() == s)
+          if (names().name(r).getValue() == s)
             addValue(r, fileLocOf(op->getLoc()));
       });
       for (Block &b : program.getBody())
         for (BlockArgument a : b.getArguments())
-          if (names.name(a).getValue() == s)
+          if (names().name(a).getValue() == s)
             addValue(a, fileLocOf(a.getLoc()));
+    } else {
+      // nd.<site> (any other text finds nothing): only a site's results
+      // have a name without '%'
+      program.walk([&](Operation *op) {
+        std::optional<std::string> n = siteName(op);
+        if (n && *n == s)
+          for (Value r : op->getResults())
+            addValue(r, fileLocOf(op->getLoc()));
+      });
+    }
+    if (!s.starts_with("@") && !s.starts_with("^")) {
       for (SplitTarget &t : found)
         if (!kindOk(t.value)) {
           std::string ty;
@@ -312,9 +346,9 @@ resolveSplitTargets(ProgramOp program, ArrayRef<std::string> selectors,
       error = "split selector '" + sel + "' finds no " +
               (isBool ? "i1 value or block"
                       : "address or integer (iN, N > 1) value") +
-              " in the encoded program" + kNamesHint;
+              " in the encoded program" + (namesSelectable ? kNamesHint : "");
       if (!s.starts_with("@") && input)
-        error += inputNameHint(program, s, *input, names, kindOk, kindText);
+        error += inputNameHint(program, s, *input, names(), kindOk, kindText);
       if (s.starts_with("@")) {
         if (!fileSeen) {
           error += "\n  no op has a position in a file ending with '" +
@@ -331,7 +365,7 @@ resolveSplitTargets(ProgramOp program, ArrayRef<std::string> selectors,
           for (size_t i = 0; i < otherOnLine.size() && i < kMaxListed; ++i)
             error += std::string(i ? ";" : "") + " " +
                      describeMatch(otherOnLine[i].first,
-                                   names.name(otherOnLine[i].first),
+                                   names().name(otherOnLine[i].first),
                                    otherOnLine[i].second, false);
           if (otherOnLine.size() > kMaxListed)
             error += "; ... and " +
@@ -366,19 +400,39 @@ resolveSplitTargets(ProgramOp program, ArrayRef<std::string> selectors,
             colsDiffer = false;
             break;
           }
+      std::string how;
+      if (namesSelectable)
+        how =
+            "; pick one by name" +
+            std::string(colsDiffer           ? ", or by @<file>:<line>:<col>"
+                        : s.starts_with("@") ? (col ? "; they share the column"
+                                                    : "; some share a column")
+                                             : "") +
+            ")" + kNamesHint;
+      else if (colsDiffer)
+        how = "; pick one by @<file>:<line>:<col>)";
+      else if (s.starts_with("@"))
+        how = col || llvm::all_of(foundAt,
+                                  [&](const std::optional<FileLineColLoc> &a) {
+                                    return a && foundAt[0] &&
+                                           a->getColumn() ==
+                                               foundAt[0]->getColumn();
+                                  })
+                  ? "; they share the column: not selectable under a split "
+                    "job; run the part with a name)"
+                  : "; pick one by @<file>:<line>:<col>; matches that share "
+                    "a column are not selectable under a split job: run the "
+                    "part with a name)";
+      else
+        how = ")";
       error = "split selector '" + sel + "' is ambiguous (" +
-              std::to_string(found.size()) + " matches; pick one by name" +
-              (colsDiffer ? ", or by @<file>:<line>:<col>"
-               : s.starts_with("@")
-                   ? (col ? "; they share the column" : "; some share a column")
-                   : "") +
-              ")" + kNamesHint + ":";
+              std::to_string(found.size()) + " matches" + how + ":";
       for (size_t i = 0; i < found.size() && i < kMaxListed; ++i)
         error += "\n  " +
                  (found[i].block
                       ? found[i].name + " block"
                       : describeMatch(found[i].value, found[i].name, foundAt[i],
-                                      !s.starts_with("@"), &names));
+                                      !s.starts_with("@"), &names()));
       if (found.size() > kMaxListed)
         error += "\n  ... and " + std::to_string(found.size() - kMaxListed) +
                  " more";

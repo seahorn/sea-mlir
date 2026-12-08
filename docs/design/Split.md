@@ -168,7 +168,8 @@ runs (after `--print-refs` and `--sink-assumes`, as the part does) before
 it writes or runs one: a selector that finds nothing or is ambiguous in
 some part stops the job with `vc.split-target` (status 1) and the one
 query's message, the part named. Two matches that share a column cannot
-be told apart there.
+be told apart there; the user can run that part from the job directory
+(the manifest's argv) with a name selector instead.
 
 `--split-candidates` runs the
 pick run of `--split-auto` (the same census, `SplitCensus`), lists, and

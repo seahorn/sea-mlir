@@ -4543,10 +4543,10 @@ int main(int argc, char **argv) {
     std::string error;
     if (failed(sea::resolveSplitTargets(
             program, splitBool, sea::SplitTarget::Kind::Bool, splitTargets,
-            error, &splitInputNames)) ||
+            error, /*namesSelectable=*/true, &splitInputNames)) ||
         failed(sea::resolveSplitTargets(
             program, splitLeaves, sea::SplitTarget::Kind::Leaves, splitTargets,
-            error, &splitInputNames))) {
+            error, /*namesSelectable=*/true, &splitInputNames))) {
       sea::diag::error("vc.split-target", error);
       return 1;
     }
