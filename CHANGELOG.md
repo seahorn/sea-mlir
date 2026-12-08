@@ -19,6 +19,17 @@
   as `path_inlined`); the vc.split-target error's `(at=...)` names the
   call sites the same way. The fields are omitted when there is no call
   site.
+- `sea-vc`: a solve that stops at its limit (`--timeout`, or the
+  solver's own time or resource limit such as `--z3-param=rlimit=<n>`)
+  is warning `vc.solve-timeout`, instead of a bare `result: unknown` /
+  `solve-timeout: true` (and instead of `vc.unknown` for the solver's own
+  limit). It names the backend and the limit, the query's `dag-size` and
+  its mul / div / rem by operand kind and width (as `--arith-stats`:
+  `nonconst` for nonlinear, `ite-sym` / `ite-num` for a path-merged
+  operand), and what to try: `--agent=slow`, `--config=nla`,
+  `--agent=split`. Under `--format=jsonl` it is a `diag` record; the
+  parts of `--check-inb` / `--split-asserts` count it in `*.part-diags`
+  ([Output formats](docs/reference/output-formats.md#text)).
 - `sea-vc --split-asserts`: a part whose assert `sea-recover-asserts`
   made of a split -O3 `or.cond` names its conjunct, `conjunct=<i>/<n>` on
   `split-asserts.part` (jsonl field `conjunct`, the string `i/n`; the

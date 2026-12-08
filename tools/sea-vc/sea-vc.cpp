@@ -1410,8 +1410,50 @@ static void settleResult(int rc) {
 static cl::opt<unsigned>
     solveTimeout("timeout",
                  cl::desc("Solver check wall-clock limit, s; 0 (default): "
-                          "none; not VC generation"),
+                          "none; not VC generation; expiry: unknown and "
+                          "warning vc.solve-timeout"),
                  cl::init(0), cl::value_desc("seconds"), cl::cat(catSolve));
+
+/// Warning vc.solve-timeout: the solve of the query ended at a limit
+/// (\p limit, as text). Says the backend and the limit, the query's size and
+/// arithmetic shape (\p shape: the census of --arith-stats, one walk of the
+/// query after the solve) and where to look next: the --agent topics, and the
+/// nla profile for nonlinear operations under z3 without int-blasting.
+static void warnSolveLimit(const sea::ArithStats::Brief &shape,
+                           const std::string &limit) {
+  using K = sea::ArithStats;
+  const uint64_t nonconst = shape.byKind[K::NonConst];
+  const uint64_t ite = shape.byKind[K::IteNum] + shape.byKind[K::IteSym];
+  std::string msg = "the solve stopped at its limit: " +
+                    std::string(sea::solver::backendName(backend)) + ", " +
+                    limit + "; result unknown";
+  msg += "\n  query: dag-size=" + std::to_string(shape.nodes) +
+         "; mul/div/rem: ops=" + std::to_string(shape.ops);
+  for (K::Kind k : {K::NonConst, K::IteSym, K::IteNum, K::Numeral})
+    msg += std::string(" ") + K::kindName(k) + "=" +
+           std::to_string(shape.byKind[k]);
+  if (!shape.widths.empty()) {
+    msg += " widths=";
+    bool first = true;
+    for (unsigned w : shape.widths) {
+      msg += (first ? "" : ",") + std::to_string(w);
+      first = false;
+    }
+  }
+  msg += "\n  try: sea-vc --agent=slow (size or search; --arith-stats by "
+         "source line)";
+  const bool intBlast = llvm::any_of(z3Params, [](const std::string &kv) {
+    auto [key, val] = StringRef(kv).split('=');
+    // z3 reads the name case-insensitively
+    return key.equals_insensitive("smt.bv.solver") && val == "2";
+  });
+  if (nonconst && backend == Backend::Z3 && !intBlast)
+    msg += "\n  try: --config=nla (nonconst mul/div/rem: z3 int-blasting; "
+           "docs/agents/profiles.md)";
+  if (ite)
+    msg += "\n  try: --agent=split (mul/div/rem of a path-merged value)";
+  sea::diag::warn("vc.solve-timeout", msg);
+}
 
 static cl::opt<unsigned> memLimit(
     "mem-limit",
@@ -8222,10 +8264,29 @@ int main(int argc, char **argv) {
         }
       }
       gOut->flush();
-      if (!timedOut && !memHit)
+      // a limit of the solve: --timeout, or the solver's own time or
+      // resource limit (z3's rlimit, --z3-param=rlimit=<n>; an incremental
+      // z3 solver says canceled, normalized to timeout, for both)
+      const bool limitHit =
+          !memHit && (timedOut || why == "timeout" ||
+                      why.find("resource limit") != std::string::npos);
+      if (limitHit) {
+        std::string limit;
+        if (timedOut)
+          limit = "--timeout=" + std::to_string(solveTimeout) + " s" +
+                  (relaxTimedOut ? " (the --ack-relax rounds)" : "");
+        else if (why == "timeout")
+          limit = "the solver's own time or resource limit (reason: timeout)";
+        else
+          limit = "the solver's resource limit (reason: " + why + ")";
+        warnSolveLimit(
+            sea::ArithStats(query, origins, /*withConds=*/false).brief(),
+            limit);
+      } else if (!memHit) {
         sea::diag::warn("vc.unknown",
                         "the solver returned unknown" +
                             (why.empty() ? std::string() : " (" + why + ")"));
+      }
       return 3;
     }
     // the stride rule: a model that puts two reads whose constraint it

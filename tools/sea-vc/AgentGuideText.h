@@ -199,6 +199,8 @@ times are not: compare counters first.
 
 WHICH KIND (symptom -> first step):
   result: unknown, solve-time: near --timeout     search or size: step 1
+    (warning vc.solve-timeout: the backend, the limit, the query's
+    dag-size and mul/div/rem shape as in --arith-stats, what to try)
   no result line, killed, or vc-time: large       VC blowup: step 3
   a change made it slower                          docs/agents/slow-vc.md section 2
 
@@ -734,7 +736,8 @@ STATUS (code: condition -> meaning -> next step):
      -> reduce on the status (utils/reduce-test.py --agent) and report
   3  unknown: the solver gave up, --timeout, --mem-limit
      -> no verdict; not a tool failure
-     -> raise the limit or find the cost: --agent=slow
+     -> raise the limit or find the cost: --agent=slow (a solve at its
+        time or resource limit: warning vc.solve-timeout says what to try)
   4  sat whose replay breaks a premise: leaves an object (A-INB, --seam:
      seam.inb-violation), a narrowed read leaves it (--narrow-offsets),
      a premise assert fails (--symbolic-size=assert: premise.failed), a
