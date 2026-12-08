@@ -1029,6 +1029,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
           locs.push_back(l);
         pj["assumed"] = pc.assumed;
         pj["assumed_at"] = std::move(locs);
+        if (!pc.conjunct.empty())
+          pj["conjunct"] = pc.conjunct;
       } else {
         pj["check_id"] = sp.checkId;
       }

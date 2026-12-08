@@ -5,7 +5,8 @@
 ### Changes
 - `sea-vc --split-asserts`: a part whose assert `sea-recover-asserts`
   made of a split -O3 `or.cond` names its conjunct, `conjunct=<i>/<n>` on
-  `split-asserts.part` (jsonl field `conjunct`, the string `i/n`). With
+  `split-asserts.part` (jsonl field `conjunct`, the string `i/n`; the
+  field `conjunct` of the part in `manifest.json` too). With
   clang -O3 the second and later merged compares have no source
   position, so their parts share the first sassert's `at=`; the field
   tells them apart (docs/design/RecoverAsserts.md, "Merged conditions").

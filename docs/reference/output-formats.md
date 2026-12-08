@@ -490,7 +490,8 @@ has the fields of the `--check-inb` manifest
 `parts`, `trivial`), `abstract` (`abstract.mlir`, the program before the
 lowering, which each part gets as `--abstract-in`; under `--seam` with
 premises on an abstract program only) and `parts`, each with `index`, `at`,
-`assumed`, `assumed_at` (an array of locations), `mlir`, `argv`, `stdout`
+`assumed`, `assumed_at` (an array of locations), `conjunct` (as on
+split-asserts.part, when set), `mlir`, `argv`, `stdout`
 and `stderr` (no `check_id`).
 
 ### Where a counterexample fails

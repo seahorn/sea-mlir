@@ -1,6 +1,9 @@
 // RUN: sea-vc %s --program=main --lower --recover-asserts --split-asserts | FileCheck %s
 // RUN: sea-vc %s --program=nopos --lower --recover-asserts --split-asserts | FileCheck %s --check-prefix=NOPOS
 // RUN: sea-vc %s --program=nopos --lower --recover-asserts --split-asserts --format=jsonl | FileCheck %s --check-prefix=JSON
+// RUN: rm -rf %t.dir
+// RUN: sea-vc %s --program=main --lower --recover-asserts --split-asserts --vcgen-only --split-asserts-dir=%t.dir | FileCheck %s --check-prefix=PREP
+// RUN: %python -c "import json,sys; m=json.load(open(sys.argv[1])); print([p.get('conjunct') for p in m['parts']])" %t.dir/manifest.json | FileCheck %s --check-prefix=MAN
 
 // -O3 merged three sasserts into one branch into the error block,
 // `select (select p, true, q), true, r` (the or.cond of the failing
@@ -15,6 +18,8 @@
 // CHECK: split-asserts.part: 1 at=r.c:34:5 conjunct=2/3 assumed=1 result=sat
 // CHECK: split-asserts.part: 2 at=r.c:35:5 conjunct=3/3 assumed=2 result=sat
 // CHECK: result: sat
+// PREP: split-asserts.manifest: {{.*}}manifest.json parts=3
+// MAN: ['1/3', '2/3', '3/3']
 sea.program @main {
   %x = sea.nondet "x" [0] : i32 loc("_1"("r.c":30:3))
   %y = sea.nondet "y" [1] : i32 loc("_2"("r.c":31:3))
