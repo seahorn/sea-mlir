@@ -3847,6 +3847,24 @@ int main(int argc, char **argv) {
     if (splitAssertsOpt)
       jo.kind = sea::checkinb::JobOptions::Kind::SplitAsserts;
     const std::string jobName = jo.prefix().str();
+    // --split / --split-leaves in the parts: each part numbers its values
+    // and blocks itself (and uniques NameLoc names among its own values),
+    // so a value or block name may select different values in two parts.
+    // Refused; a position or a site means the same in every part
+    for (const auto *sels : {&splitBool, &splitLeaves})
+      for (const std::string &sel : *sels)
+        if (StringRef(sel).starts_with("%") ||
+            StringRef(sel).starts_with("^")) {
+          sea::diag::error(
+              "vc.split-job-name",
+              "split selector '" + sel + "': under --" + jobName +
+                  " each part numbers its values and blocks itself, so a "
+                  "name may select different values in two parts; select "
+                  "by @<file>:<line>[:<col>] or nd.<site>, which mean the "
+                  "same in every part (docs/design/Split.md, \"Finding "
+                  "targets\")");
+          return 1;
+        }
     jo.self = llvm::sys::fs::getMainExecutable(
         argv[0], reinterpret_cast<void *>(&printSolverVersions));
     jo.dir = splitAssertsOpt ? std::string(splitAssertsDir)
@@ -3947,6 +3965,10 @@ int main(int argc, char **argv) {
               ? "address"
               : "opaque";
     }
+    jo.splitBool = splitBool;
+    jo.splitLeaves = splitLeaves;
+    jo.sinkAssumes = sinkAssumes;
+    jo.printRefs = printRefs;
     jo.keep = checkInb && checkInbKeep;
     // --vcgen-only: the parts and the manifest, no part run
     jo.prepareOnly = vcgenOnly;

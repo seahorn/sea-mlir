@@ -33,6 +33,7 @@
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/Unroll.h"
+#include "sea/VC/Split.h"
 #include "sea/VC/VCGen.h"
 
 #include "CutCheck.h"
@@ -115,6 +116,18 @@ struct JobOptions {
   /// the pointer mode resolved on the input (--ptr-mode for each part,
   /// which sees a lowered program)
   std::string ptrMode;
+  /// the command line's --split / --split-leaves selectors, which every
+  /// part gets (`@<file>:<line>[:<col>]` and `nd.<site>` only: value and
+  /// block names are numbered per part, refused by sea-vc): the job
+  /// resolves them on each part that runs before it writes any (a part
+  /// that cannot is the run's vc.split-target error); empty: none
+  std::vector<std::string> splitBool, splitLeaves;
+  /// the steps a part runs on its program before it resolves the
+  /// selectors, in that order, and which change its names: --print-refs
+  /// (sea-print-weaken names print operands `print.<n>`) and
+  /// --sink-assumes (new values)
+  PrintRefs printRefs = PrintRefs::AsIs;
+  bool sinkAssumes = false;
   /// the parts' solver and why (`check-inb.solver:`), and the read-only
   /// array mode when the job chose it (partDefaults)
   std::string solverName, solverReason, roArraysNote;
@@ -755,6 +768,52 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     });
     trivial.push_back(t);
     trivialN += t;
+  }
+  // --split / --split-leaves: each part resolves the selectors on its own
+  // program, which is this one printed and read back, after --print-refs
+  // and --sink-assumes if given. Resolved here first, on a copy of every
+  // part that runs, before any is written: a selector that finds nothing
+  // or is ambiguous in a part stops the job with the one query's error,
+  // instead of one error line per part
+  if (!o.splitBool.empty() || !o.splitLeaves.empty()) {
+    for (auto [i, part] : llvm::enumerate(parts)) {
+      if (trivial[i])
+        continue;
+      // the part alone in a module of its own, as the part process reads
+      // it (ValueNames numbers the parent op: not every part's module), and
+      // the passes below leave parts[i] as it is
+      mlir::OwningOpRef<mlir::ModuleOp> copy =
+          mlir::ModuleOp::create(part.getLoc());
+      copy->push_back(part->clone());
+      if (o.printRefs != PrintRefs::AsIs || o.sinkAssumes) {
+        mlir::PassManager pm(ctx);
+        if (o.printRefs != PrintRefs::AsIs)
+          addPrintRefsPass(pm, o.printRefs);
+        if (o.sinkAssumes)
+          pm.nest<ProgramOp>().addPass(createSinkAssumesPass());
+        if (mlir::failed(pm.run(*copy)))
+          return 1;
+      }
+      ProgramOp target = *copy->getOps<ProgramOp>().begin();
+      std::vector<SplitTarget> targets;
+      std::string error;
+      if ((!o.splitBool.empty() &&
+           mlir::failed(resolveSplitTargets(target, o.splitBool,
+                                            SplitTarget::Kind::Bool, targets,
+                                            error))) ||
+          (!o.splitLeaves.empty() &&
+           mlir::failed(resolveSplitTargets(target, o.splitLeaves,
+                                            SplitTarget::Kind::Leaves, targets,
+                                            error)))) {
+        diag::error("vc.split-target",
+                    "--" + pfx + " part " + std::to_string(i) +
+                        " (at=" + partChecks[i].at +
+                        ", no part run): " + error + "\n  under --" + pfx +
+                        ", select by @<file>:<line>:<col> or nd.<site>: "
+                        "value and block names are numbered per part");
+        return 1;
+      }
+    }
   }
   if (!o.splitAsserts()) {
     out::Record rec("check-inb.solver");

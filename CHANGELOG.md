@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+
 ### Changes
 - `sea-vc --split-asserts`: a part whose assert `sea-recover-asserts`
   made of a split -O3 `or.cond` names its conjunct, `conjunct=<i>/<n>` on
@@ -32,6 +33,16 @@
   showed the negated value (also after K8 turned the negation into the
   inverse comparison, which kept the name). The negation's location no
   longer carries names.
+- `sea-vc --split-asserts` and `--check-inb` with `--split` /
+  `--split-leaves`: a value or block name (`%x`, `%5`, `^bb1`) is refused
+  (`vc.split-job-name`): each part numbers its values and blocks itself,
+  so a name could select different values in two parts. Select by
+  `@<file>:<line>[:<col>]` or `nd.<site>`. The job resolves the selectors
+  on every part before it runs one; a selector that finds nothing or is
+  ambiguous stops the run with `vc.split-target` (status 1), the part
+  named, and the whole message of a plain `--split` run. Before, each
+  part failed on its own and the job showed only the first line of each
+  part's error.
 
 ## 0.9.1
 
