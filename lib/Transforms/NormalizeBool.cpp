@@ -49,6 +49,13 @@ bool isCandidate(Operation *op) {
   return op->getResult(0).getType().isInteger(1);
 }
 
+/// An i1 `xor c, true` the negation row applies to (c a comparison with
+/// no other use).
+bool isPendingNegation(Operation *op) {
+  auto x = dyn_cast<XorOp>(op);
+  return x && negatedSingleUseCompare(x);
+}
+
 class NormalizeBoolPass
     : public PassWrapper<NormalizeBoolPass, OperationPass<ProgramOp>> {
 public:
@@ -76,17 +83,21 @@ public:
     // folds are the rows 0, 1 and x)
     config.setStrictness(GreedyRewriteStrictness::ExistingAndNewOps);
     bool changed = false;
-    // Rounds until nothing changes. The negation row depends on the use
-    // count of the comparison, not on the xor: a rewrite that drops another
-    // use of it (the driver erasing a dead user, a fold of an icmp of it to
-    // a constant) enables the xor, but the driver revisits only the
-    // comparison, whose patterns are not the xor's. A new round collects
-    // the xor again. The rewrites reach a fixpoint (canonicalize applies
-    // them to one); the bound only turns a bug into the postcondition.
+    // The first round on every candidate; then rounds on the negations it
+    // left.
+    // The negation row depends on the use count of the comparison, not on
+    // the xor: a rewrite that drops another use of it (the driver erasing
+    // a dead user, a fold of an icmp of it to a constant) enables the xor,
+    // but the driver revisits only the comparison, whose patterns are not
+    // the xor's. The other rows depend on their operands only, and the
+    // driver revisits the users of a replaced value, so later rounds take
+    // the xors that negate a single-use comparison and nothing else (a
+    // walk, no driver run when there is none). The bound only turns a bug
+    // into the postcondition.
     for (unsigned round = 0; round < kMaxRounds; ++round) {
       SmallVector<Operation *> ops;
       getOperation().walk([&](Operation *op) {
-        if (isCandidate(op))
+        if (round == 0 ? isCandidate(op) : isPendingNegation(op))
           ops.push_back(op);
       });
       if (ops.empty())

@@ -272,13 +272,15 @@ already normalized. `sea-vc --lower-disable=normalize-bool` leaves the
 early run out in both (canonicalize still applies the rewrites later,
 after the fact fold); `sea-vc-lower{normalize-bool=false}` likewise.
 
-The pass runs the rewrites in rounds until a round changes nothing (at
+The pass runs the rewrites on every candidate, then in rounds on the
+negations still left that the row applies to, until there is none (at
 most 8; a rewrite left after that fails the postcondition). One round is
 not enough: the negation row depends on the comparison's other uses, not
 on the xor, so a rewrite that drops such a use (the driver erasing a
 dead select of the comparison, an `icmp ule c, true` of it folding to 1)
 enables the xor, and MLIR's greedy driver then revisits the comparison
-only, whose patterns are not the xor's. Canonicalize iterates to a
+only, whose patterns are not the xor's. The other rows depend on their
+operands only, and the driver revisits the users of a replaced value. Canonicalize iterates to a
 fixpoint and was not affected; the postcondition caught the gap on the
 output of sea-recover-asserts, which left a dead or.cond select.
 
