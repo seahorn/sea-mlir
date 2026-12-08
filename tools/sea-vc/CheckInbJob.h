@@ -265,12 +265,14 @@ inline void readPartOutput(llvm::StringRef path, PartRun &r) {
 }
 
 /// What a part's stderr adds to its diag records (readPartOutput first):
-/// the first error line when it has no error record (a crash), and the
-/// `[kind]` of a `Warning:` / `Error:` line printed before the part read
-/// --format (sea-vc loads --config files, the part's parts.cfg, before it
-/// parses the command line: vc.config-not-found / vc.config-read are
-/// text there).
+/// its first error line when it has no error record (a crash). Every
+/// diagnostic of a part is a record, those of its --config file and
+/// command line included: its argv has --format=jsonl, which sea-vc reads
+/// before both (sea::diag::formatOption). Its stderr has no kinds: logs,
+/// a crash, an option value error of cl (with an error record).
 inline void readPartDiags(llvm::StringRef path, PartRun &r) {
+  if (!r.firstError.empty())
+    return;
   auto buf = llvm::MemoryBuffer::getFile(path);
   if (!buf)
     return;
@@ -278,21 +280,10 @@ inline void readPartDiags(llvm::StringRef path, PartRun &r) {
   (*buf)->getBuffer().split(lines, '\n', -1, false);
   for (llvm::StringRef line : lines) {
     line = line.rtrim();
-    if (r.firstError.empty() &&
-        (line.starts_with("Error:") || line.contains("error:"))) {
+    if (line.starts_with("Error:") || line.contains("error:")) {
       r.firstError = line.str();
-      if (line.ends_with("]") && line.rfind('[') != llvm::StringRef::npos)
-        r.errorKind = line.substr(line.rfind('[') + 1).drop_back().str();
+      return;
     }
-    if (!(line.starts_with("Warning:") || line.starts_with("Error:")) ||
-        !line.ends_with("]"))
-      continue;
-    size_t open = line.rfind('[');
-    if (open == llvm::StringRef::npos)
-      continue;
-    std::string kind = line.substr(open + 1, line.size() - open - 2).str();
-    if (!llvm::is_contained(r.diagKinds, kind))
-      r.diagKinds.push_back(kind);
   }
 }
 

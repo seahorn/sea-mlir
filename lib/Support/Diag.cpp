@@ -9,6 +9,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Support/CommandLine.h"
 
 #include <algorithm>
 #include <atomic>
@@ -147,6 +148,59 @@ void error(StringRef kind, const Twine &msg,
 void setFormat(out::Format f) { jsonlOut = f == out::Format::Jsonl; }
 
 bool jsonl() { return jsonlOut; }
+
+std::optional<out::Format> formatOption(ArrayRef<const char *> args) {
+  std::optional<out::Format> f;
+  for (size_t i = 0; i < args.size(); ++i) {
+    StringRef a = args[i];
+    if (a == "--")
+      break;
+    if (!a.consume_front("--") && !a.consume_front("-"))
+      continue;
+    StringRef v;
+    if (a.consume_front("format="))
+      v = a;
+    else if (a == "format" && i + 1 < args.size())
+      v = args[++i];
+    else
+      continue;
+    f = v == "jsonl" ? out::Format::Jsonl : out::Format::Text;
+  }
+  return f;
+}
+
+bool parseCommandLine(int argc, const char *const *argv, StringRef overview,
+                      StringRef tool, StringRef hint) {
+  std::string clErrs;
+  raw_string_ostream es(clErrs);
+  if (cl::ParseCommandLineOptions(argc, argv, overview, &es))
+    return true;
+  std::lock_guard<std::mutex> guard(lock());
+  if (!jsonlOut) {
+    errs() << clErrs << hint << "\n";
+    return false;
+  }
+  SmallVector<StringRef> lines;
+  StringRef(clErrs).split(lines, '\n', -1, /*KeepEmpty=*/false);
+  // nothing on cl's stream: it printed an option's value error on stderr
+  std::string msg =
+      lines.empty() ? "invalid command line: the option's error is on stderr"
+                    : "";
+  std::string text = lines.empty() ? (tool + ": " + msg).str() : "";
+  lines.push_back(hint);
+  for (StringRef l : lines) {
+    StringRef m = l.rtrim();
+    if (!text.empty())
+      text += "\n";
+    text += m;
+    m.consume_front((tool + ": ").str());
+    if (!msg.empty())
+      msg += "\n";
+    msg += m.trim();
+  }
+  emit(record("error", "", msg, "", std::move(text)));
+  return false;
+}
 
 void toolError(StringRef tool, const Twine &msg) {
   std::lock_guard<std::mutex> guard(lock());

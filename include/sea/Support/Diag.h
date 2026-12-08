@@ -29,6 +29,7 @@
 #include "sea/Support/Output.h"
 
 #include "mlir/IR/Location.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/JSON.h"
@@ -45,10 +46,30 @@ class MLIRContext;
 namespace sea::diag {
 
 /// Where diagnostics go: text (stderr, the default) or jsonl (`diag`
-/// records on stdout). Tools set it from --format once the command line is
-/// read; before, diagnostics are text.
+/// records on stdout). Tools set it before they read the command line,
+/// from formatOption of the options known so far, and again from --format
+/// once it is parsed.
 void setFormat(out::Format f);
 bool jsonl();
+
+/// The format a --format option among \p args selects, before the command
+/// line is parsed: the last `--format=<v>` / `--format <v>` (one or two
+/// dashes) before a `--`; text if its value is not `jsonl` (`text`, or a
+/// value cl rejects). None: no --format among them. Response files
+/// (`@file`) are not read.
+std::optional<out::Format> formatOption(llvm::ArrayRef<const char *> args);
+
+/// cl::ParseCommandLineOptions with its usage errors as diagnostics: false
+/// after one. The errors cl writes to its error stream (an unknown option,
+/// too many positional arguments, a response file it cannot read) and then
+/// \p hint (a line, `<tool>: ...`) are one error: in text, printed as cl
+/// prints them; under jsonl, one `diag` record of level error without a
+/// tag (message: the first line without `<tool>: `, notes: the others).
+/// cl prints an option's value errors (a bad value, a missing value) on
+/// stderr itself: text, also under jsonl, where the record says so.
+bool parseCommandLine(int argc, const char *const *argv,
+                      llvm::StringRef overview, llvm::StringRef tool,
+                      llvm::StringRef hint);
 
 /// Reports a warning of `kind`. First occurrence: printed (yellow). Later:
 /// counted; printed only if `kind` is selected with --log=warn.<kind>:2.

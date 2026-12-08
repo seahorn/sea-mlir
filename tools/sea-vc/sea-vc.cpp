@@ -2244,6 +2244,12 @@ static bool expandConfigs(int argc, char **argv, StringSaver &saver,
       return false;
     }
     loaded.push_back(std::string(path));
+    // a later error follows the last --format read so far: this config's
+    // (and the earlier ones'), unless the command line has one
+    SmallVector<const char *> known(std::next(out.begin()), out.end());
+    known.append(rest.begin(), rest.end());
+    if (std::optional<sea::out::Format> f = sea::diag::formatOption(known))
+      sea::diag::setFormat(*f);
   }
   out.append(rest.begin(), rest.end());
   return true;
@@ -2692,6 +2698,12 @@ int main(int argc, char **argv) {
   struct Summary {
     ~Summary() { sea::diag::printSummary(); }
   } summary;
+  // diagnostics follow --format from the start (jsonl: diag records): the
+  // command line's, before the --config files are read, then the last one
+  // of the options read so far (docs/reference/output-formats.md)
+  sea::diag::setFormat(
+      sea::diag::formatOption(ArrayRef<const char *>(argv + 1, argv + argc))
+          .value_or(sea::out::Format::Text));
   // --config files: their options first, then the command line's
   BumpPtrAllocator configAlloc;
   StringSaver configSaver(configAlloc);
@@ -2728,13 +2740,12 @@ int main(int argc, char **argv) {
     }
   }
   // a usage error points to the guide as well
-  if (!cl::ParseCommandLineOptions(args.size(), args.data(), helpOverview,
-                                   &errs())) {
-    errs() << "sea-vc: " << sea::agentPointer("sea-vc")
-           << " Options: sea-vc --help.\n";
+  if (!sea::diag::parseCommandLine(args.size(), args.data(), helpOverview,
+                                   "sea-vc",
+                                   "sea-vc: " + sea::agentPointer("sea-vc") +
+                                       " Options: sea-vc --help."))
     return 1;
-  }
-  // from here on, diagnostics follow --format (jsonl: diag records)
+  // the parsed --format (the pre-scan's choice, unless it misread one)
   sea::diag::setFormat(outFormat);
   if (!diagKindPrefix.empty())
     sea::diag::setKindPrefix(diagKindPrefix);

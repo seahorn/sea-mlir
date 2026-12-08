@@ -12,20 +12,25 @@
   tells them apart (docs/design/RecoverAsserts.md, "Merged conditions").
   The recovered asserts carry it as `sea.recovered_conjunct`.
 - `--format=jsonl` (`sea-vc`, `sea-run`) now includes the diagnostics:
-  every warning, error, summary of repeated warnings, tool error, MLIR
-  error and relayed job diagnostic is a `diag` record on stdout, in
-  order with the other records (`level`, `tag`, `message`, `notes`,
-  `loc`, `text`), so `jq 'select(.kind=="diag" and .level=="error")'`
-  finds a run's errors. Before, they stayed text on stderr. Diagnostics
-  in the text format are unchanged, on stderr
+  every warning, error, summary of repeated warnings, tool error, usage
+  error, MLIR error and relayed job diagnostic is a `diag` record on
+  stdout, in order with the other records (`level`, `tag`, `message`,
+  `notes`, `loc`, `text`), so `jq 'select(.kind=="diag" and
+  .level=="error")'` finds a run's errors. Before, they stayed text on
+  stderr. The tools read `--format` before anything else, so the errors
+  of a `--config` file and an unknown option are records too. Text on
+  stderr under jsonl: an option's value error, which LLVM's parser
+  prints itself (a record says so), logs, `--mlir-timing`, and a crash.
+  Diagnostics in the text format are unchanged, on stderr
   ([Output formats](docs/reference/output-formats.md#diagnostics)).
 - `--check-inb` and `--split-asserts` read their parts' diagnostics from
-  those records: `*.part-error` carries a failed part's whole first
+  those records only: `*.part-error` carries a failed part's whole first
   error, all its lines (jsonl: the diag fields `level`, `tag`,
   `message`, `notes`, `loc`; before, `message` was its first stderr
-  line), and `*.part-diags` counts the kinds of multi-line errors too.
-  A job directory's part `stderr` file keeps only what stays text (logs,
-  a crash).
+  line); `error=` on `*.part` names a multi-line error's kind (it was
+  `-`), and `*.part-diags` counts the kinds of multi-line warnings and
+  errors too. A part's `stderr` file in the job directory keeps only
+  what stays text (logs, a crash).
 
 ### Fixes
 - `sea-vc --lower --recover-asserts --split-asserts` failed with

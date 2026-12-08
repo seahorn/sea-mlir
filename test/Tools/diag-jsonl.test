@@ -27,5 +27,20 @@ READ-NEXT: diag: level=error tag=test.multi lines=3 level="error" tag="test.mult
 READ-NEXT: diag: level=error tag=- lines=1 level="error" message="a tool error"
 READ-NEXT: diag: level=error tag=- lines=1 level="error" message="an mlir error" loc="loc(\"t.c\":3:7)"
 
+The pre-scan of a command line for --format (sea::diag::formatOption): the
+last one wins, `=` or a separate value, one dash or two; another value is
+text; nothing after `--`; a trailing --format without a value is none.
+RUN: sea-diag-test format a.mlir --log=x | FileCheck %s --check-prefix=NONE
+RUN: sea-diag-test format --format=jsonl | FileCheck %s --check-prefix=JSONL
+RUN: sea-diag-test format -format jsonl | FileCheck %s --check-prefix=JSONL
+RUN: sea-diag-test format --format=jsonl --format text | FileCheck %s --check-prefix=TEXT
+RUN: sea-diag-test format --format text -format=jsonl | FileCheck %s --check-prefix=JSONL
+RUN: sea-diag-test format --format=json | FileCheck %s --check-prefix=TEXT
+RUN: sea-diag-test format --format=text -- --format=jsonl | FileCheck %s --check-prefix=TEXT
+RUN: sea-diag-test format --format | FileCheck %s --check-prefix=NONE
+NONE: {{^none$}}
+JSONL: {{^jsonl$}}
+TEXT: {{^text$}}
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

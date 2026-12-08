@@ -78,5 +78,11 @@
 // RUN: not sea-run %S/../../Tools/diag.mlir --fuzz-time=-1 --format=jsonl | FileCheck %s --check-prefix=ERR
 // ERR: {"kind":"diag","level":"error","message":"--fuzz-time must not be negative","text":"sea-run: --fuzz-time must not be negative"}
 
+// A usage error is a diag record too (--format is read before the command
+// line is parsed); nothing on stderr.
+// RUN: not sea-run --format=jsonl --no-such-option 2> %t.use.err | FileCheck %s --check-prefix=USAGE
+// RUN: not grep -q . %t.use.err
+// USAGE: {"kind":"diag","level":"error","message":"Unknown command line argument '--no-such-option'.{{[^"]*}}","notes":[{{.*}}"{{[^"]*}}Options: sea-run --help."],"text":"sea-run: Unknown command line argument '--no-such-option'.
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

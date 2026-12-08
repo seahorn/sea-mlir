@@ -458,12 +458,14 @@ the rule that rebuilds the line from it and the parts' outputs are in
 [the design note](../design/CheckInb.md#the-manifest).
 
 A part that ends with status 1, 2, 4, 5 or 6 also gets `error=<kind>` on
-its `check-inb.part` line (the tag of its first error, its first `diag`
-record of level error; `-` without one) and a line `check-inb.part-error: <i> <first error>`, with all
-the lines of the part's first error (jsonl `check-inb.part-error`: part and
-the fields of the part's `diag` record: level, [tag], message, [loc],
-[notes]; [Diagnostics](#diagnostics)). A part without an error record (a
-crash) gets its first stderr line that names an error, as `message`.
+its `check-inb.part` line: the tag of its first `diag` record of level
+error, a multi-line error's too; `-` when that record has no tag (a tool,
+usage or MLIR error) or the part has no error record (a crash). It also
+gets a line `check-inb.part-error: <i> <first error>`, with all the lines
+of the part's first error (jsonl `check-inb.part-error`: part and the
+fields of the part's `diag` record: level, [tag], message, [loc], [notes];
+[Diagnostics](#diagnostics)). A part without an error record (a crash)
+gets its first stderr line that names an error, as `message`.
 
 ### Recovered assertions and the per-assert job
 
@@ -890,9 +892,26 @@ job's run ends, before the records built from its output.
 stdout; of the `diag` records, its diagnostics on stderr. The text
 format is unchanged: diagnostics stay on stderr there.
 
-What stays on stderr as text under jsonl: errors before the output
-format is known (the command line and `--config` files), `--help`,
-`--version` and `--agent` guide errors; log events (`--log`, `SEA_LOG`;
+The format holds from the start of a run. A tool reads `--format` from
+its command line before it reads its `--config` files and parses the
+options, so the error of a `--config` file (`vc.config-not-found`,
+`vc.config-read`) and a usage error are records too. A `--format` in a
+`--config` file applies once that file is read (to a later file's error
+and to the usage errors); one on the command line wins over it. Of
+several, the last wins: `--format=jsonl` and `--format jsonl` (one dash
+or two) count alike; options after `--` and in a response file (`@file`)
+are not read for it. A usage error (an unknown option, too many
+positional arguments, a response file cl cannot read) is one record of
+level `error` without a tag: `message` is cl's first line without
+`<tool>: `, `notes` its other lines and the pointer to `--help` and
+`--agent`.
+
+What stays on stderr as text under jsonl: an option's value error, which
+LLVM's command-line parser prints itself (`sea-vc: for the --print
+option: Cannot find option named 'x'!`, `requires a value!`; a record
+of level `error` follows, `message` `invalid command line: the option's
+error is on stderr`); `--help`, `--version` and `--agent` guide errors;
+log events (`--log`, `SEA_LOG`;
 they have a jsonl form of their own, on stderr or `--log-file`,
 [Logging](logging.md)); the `--mlir-timing` report; the debug lines of a
 pass (`sea-dump-loops{format=wto}`); messages a solver library prints
@@ -904,11 +923,14 @@ is: with logs on, a text run's stderr shows the job's diagnostics before
 its log lines.
 
 The parts of `--check-inb` and `--split-asserts` run with
-`--format=jsonl`; the job reads their diagnostics from those records
-(`*.part-diags`: the tags of the parts' `diag` records; `*.part-error`:
-a failed part's first `diag` record of level `error`, whole). A part
-without such a record (a crash) gets its first stderr line that names an
-error instead.
+`--format=jsonl` on their command line, so every diagnostic of a part is
+a `diag` record, those of its `parts.cfg` included. The job reads them
+from the records alone (`*.part-diags`: the tags of the parts' `diag`
+records; `*.part-error`: a failed part's first `diag` record of level
+`error`, whole); it does not scan a part's stderr for kinds. A part's
+stderr keeps what stays text (above: logs, a crash). A part without an
+error record (a crash) gets its first stderr line that names an error as
+its first error.
 
 ## BRUNCH statistics
 

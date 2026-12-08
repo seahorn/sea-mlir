@@ -411,7 +411,9 @@ rules in docs/agents/rules.md, "IR handles").
   for structured output, or write `key: value [k=v ...]` text to
   `lines()` (a `stat` record in jsonl); never `llvm::outs()` directly.
   Diagnostics (`sea::diag`) become `diag` records on stdout under jsonl
-  (`diag::setFormat`); a tool's own error goes through `diag::toolError`.
+  (`diag::setFormat`, from `diag::formatOption` before the command line
+  is parsed); a tool's own error goes through `diag::toolError`, the
+  command line through `diag::parseCommandLine`.
   Keep `docs/agents/<tool>/output.md` and `<tool> --agent=output` in
   sync (sea-vc, sea-run); `utils/jsonl-check.py` checks text vs jsonl.
 - Every tool has `--agent` (as in ctac): a terse plain-text guide (what,

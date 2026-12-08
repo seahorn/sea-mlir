@@ -12,7 +12,6 @@
 # parts that exit 0 or fail without an unsat result).
 import json
 import os
-import re
 import sys
 
 d, job_out = sys.argv[1], sys.argv[2]
@@ -47,17 +46,6 @@ for p in m["parts"]:
         pass
     if result != "unsat":
         all_unsat = False
-    # diagnostics printed before the part read --format (its --config
-    # files): text on its stderr
-    try:
-        with open(os.path.join(cwd, p["stderr"])) as f:
-            for line in f:
-                line = line.rstrip()
-                mk = re.search(r"\[([^\]]+)\]$", line)
-                if (line.startswith("Warning:") or line.startswith("Error:")) and mk:
-                    part_kinds.add(mk.group(1))
-    except FileNotFoundError:
-        pass
 
 if all_unsat:
     premises = "a-inb a-sep a-null" + (" a-nowrap" if dis["nowrap_implied"] else "")

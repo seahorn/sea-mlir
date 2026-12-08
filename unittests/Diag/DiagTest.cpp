@@ -13,6 +13,8 @@
 //  read <file>      reads a jsonl file back as a job reads a part's output
 //                   (sea::diag::readRecord): per diag record `level= tag=
 //                   lines=` and its fields.
+//  format <args>... the format the pre-scan of a command line finds
+//                   (sea::diag::formatOption): none, text or jsonl.
 //
 //===----------------------------------------------------------------------===//
 
@@ -83,6 +85,16 @@ int main(int argc, char **argv) {
     return emit(StringRef(argv[2]) == "jsonl");
   if (mode == "read" && argc == 3)
     return read(argv[2]);
-  errs() << "usage: sea-diag-test emit text|jsonl | read <file>\n";
+  if (mode == "format") {
+    std::optional<sea::out::Format> f =
+        sea::diag::formatOption(ArrayRef<const char *>(argv + 2, argv + argc));
+    outs() << (!f                              ? "none"
+               : *f == sea::out::Format::Jsonl ? "jsonl"
+                                               : "text")
+           << "\n";
+    return 0;
+  }
+  errs() << "usage: sea-diag-test emit text|jsonl | read <file> | format "
+            "<args>...\n";
   return 2;
 }
