@@ -61,12 +61,12 @@ std::optional<out::Format> formatOption(llvm::ArrayRef<const char *> args);
 
 /// cl::ParseCommandLineOptions with its usage errors as diagnostics: false
 /// after one. The errors cl writes to its error stream (an unknown option,
-/// too many positional arguments, a response file it cannot read) and then
-/// \p hint (a line, `<tool>: ...`) are one error: in text, printed as cl
-/// prints them; under jsonl, one `diag` record of level error without a
-/// tag (message: the first line without `<tool>: `, notes: the others).
-/// cl prints an option's value errors (a bad value, a missing value) on
-/// stderr itself: text, also under jsonl, where the record says so.
+/// too many positional arguments, a response file cl cannot expand
+/// (recursive)) and then \p hint (a line, `<tool>: ...`) are one error: in
+/// text, printed as cl prints them; under jsonl, one `diag` record of level
+/// error without a tag (message: the first line without `<tool>: `, notes: the
+/// others). cl prints an option's value errors (a bad value, a missing value)
+/// on stderr itself: text, also under jsonl, where the record says so.
 bool parseCommandLine(int argc, const char *const *argv,
                       llvm::StringRef overview, llvm::StringRef tool,
                       llvm::StringRef hint);

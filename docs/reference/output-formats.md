@@ -900,11 +900,14 @@ options, so the error of a `--config` file (`vc.config-not-found`,
 and to the usage errors); one on the command line wins over it. Of
 several, the last wins: `--format=jsonl` and `--format jsonl` (one dash
 or two) count alike; options after `--` and in a response file (`@file`)
-are not read for it. A usage error (an unknown option, too many
-positional arguments, a response file cl cannot read) is one record of
-level `error` without a tag: `message` is cl's first line without
-`<tool>: `, `notes` its other lines and the pointer to `--help` and
-`--agent`.
+are not read for it. A `--format` taken as the space-separated value of
+another option (`--log-file --format jsonl`) is still read as `--format`.
+A usage error (an unknown option, too many positional arguments, a
+response file cl cannot expand (recursive)) is one record of level
+`error` without a tag: `message` is cl's first line without `<tool>: `,
+`notes` its other lines and the pointer to `--help` and `--agent`. When
+one command line has both a usage error and an option value error, the
+record names the first, and the value error stays on stderr.
 
 What stays on stderr as text under jsonl: an option's value error, which
 LLVM's command-line parser prints itself (`sea-vc: for the --print

@@ -51,5 +51,12 @@
 // VALUE: {"kind":"diag","level":"error","message":"invalid command line: the option's error is on stderr","notes":[
 // VALERR: sea-vc: for the --print option: Cannot find option named 'bogus'!
 
+// Text mode: cl's lines keep their order with an option's value error
+// (both on stderr): the unknown option comes before the value error.
+// RUN: not sea-vc --no-such-option --print=bogus 2> %t.o.err
+// RUN: FileCheck %s --check-prefix=ORDER < %t.o.err
+// ORDER: Unknown command line argument '--no-such-option'.
+// ORDER: for the --print option
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

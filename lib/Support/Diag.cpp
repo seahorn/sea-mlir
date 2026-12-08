@@ -171,15 +171,20 @@ std::optional<out::Format> formatOption(ArrayRef<const char *> args) {
 
 bool parseCommandLine(int argc, const char *const *argv, StringRef overview,
                       StringRef tool, StringRef hint) {
+  if (!jsonlOut) {
+    // straight to stderr, as cl does: keeps its lines in order with an
+    // option's value errors
+    if (cl::ParseCommandLineOptions(argc, argv, overview, &errs()))
+      return true;
+    std::lock_guard<std::mutex> guard(lock());
+    errs() << hint << "\n";
+    return false;
+  }
   std::string clErrs;
   raw_string_ostream es(clErrs);
   if (cl::ParseCommandLineOptions(argc, argv, overview, &es))
     return true;
   std::lock_guard<std::mutex> guard(lock());
-  if (!jsonlOut) {
-    errs() << clErrs << hint << "\n";
-    return false;
-  }
   SmallVector<StringRef> lines;
   StringRef(clErrs).split(lines, '\n', -1, /*KeepEmpty=*/false);
   // nothing on cl's stream: it printed an option's value error on stderr
