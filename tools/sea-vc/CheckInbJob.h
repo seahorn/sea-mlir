@@ -159,6 +159,9 @@ struct PartRun {
   int status = 1;
   double seconds = 0, solveSeconds = -1;
   std::string failAt;
+  /// the call sites of the failing assert's inlined position (innermost
+  /// caller first); empty when it was not inlined
+  std::vector<std::string> failAtInlined;
   /// the named assumptions its answer rests on: the `assume.<name>` lines
   /// that are in effect (a field not 0, or the state word `vc`)
   std::vector<std::string> assumes;
@@ -185,6 +188,39 @@ inline std::string locText(mlir::Location loc) {
   llvm::raw_string_ostream os(s);
   loc.print(os);
   return s;
+}
+
+/// The call sites `loc` was inlined at (sea::inlinedAtOf: a CallSiteLoc's
+/// callers), innermost caller first, as `<file>:<line>:<col>`; empty when
+/// it was not inlined. locText keeps the innermost position (the callee's):
+/// the parts of an assert in a helper inlined at two lines share `at`, and
+/// the call sites tell them apart (`inlined-at=`, jsonl `<key>_inlined`, as
+/// formatLoc / addLocFields show them).
+inline std::vector<std::string> inlinedAtTexts(mlir::Location loc) {
+  std::vector<std::string> sites;
+  for (mlir::FileLineColLoc c : inlinedAtOf(loc))
+    sites.push_back(fileLocText(c));
+  return sites;
+}
+
+/// ` inlined-at=<file:line:col>[,...]` (sea::printInlinedAt's text) of
+/// inlinedAtTexts, after the position it belongs to; empty for none.
+inline std::string inlinedAtText(llvm::ArrayRef<std::string> sites) {
+  return sites.empty() ? std::string()
+                       : " inlined-at=" + llvm::join(sites, ",");
+}
+
+/// The jsonl form of a list of positions' inlinedAtTexts, as `path_inlined`
+/// (sea::addPathFields): an array of arrays, one per position (an empty
+/// array: not inlined); empty (the field is omitted) when none was inlined.
+inline std::string
+inlinedListJson(llvm::ArrayRef<std::vector<std::string>> sites) {
+  if (llvm::all_of(sites, [](const auto &v) { return v.empty(); }))
+    return "";
+  std::string j = "[";
+  for (auto [i, v] : llvm::enumerate(sites))
+    j += (i ? "," : "") + out::jstrs(v);
+  return j + "]";
 }
 
 /// Reads a part's jsonl output: the result, the solver time, the failing
@@ -255,11 +291,16 @@ inline void readPartOutput(llvm::StringRef path, PartRun &r) {
     } else if (*kind == "replay") {
       // the failing assert itself (assert-op): the check's access. Not
       // `at` (assert-at, where the condition is computed), which for a
-      // condition folded to a constant names an unrelated op
-      if (auto s = o->getString("op"))
+      // condition folded to a constant names an unrelated op. With it its
+      // call sites (`op_inlined`, else `at_inlined`), when it was inlined
+      llvm::StringRef field = o->getString("op") ? "op" : "at";
+      if (auto s = o->getString(field))
         r.failAt = s->str();
-      else if (auto s = o->getString("at"))
-        r.failAt = s->str();
+      r.failAtInlined.clear();
+      if (const llvm::json::Array *a = o->getArray((field + "_inlined").str()))
+        for (const llvm::json::Value &c : *a)
+          if (auto s = c.getAsString())
+            r.failAtInlined.push_back(s->str());
     }
   }
 }
@@ -501,6 +542,8 @@ struct PartSpec {
   unsigned index = 0;
   int64_t checkId = -1;
   std::string at;
+  /// the call sites of `at` when its assert was inlined (inlinedAtTexts)
+  std::vector<std::string> atInlined;
   /// file names in the job directory
   std::string mlir, stdoutFile, stderrFile;
   /// the exact command line (argv[0] the sea-vc binary; absolute paths)
@@ -725,9 +768,13 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   struct PartCheck {
     int64_t id = -1;
     std::string at;
+    /// the call sites of `at` (inlinedAtTexts)
+    std::vector<std::string> atInlined;
     /// the asserts the part assumes (sea-split-asserts), with locations
+    /// and their call sites (inlinedAtTexts, one per location)
     int64_t assumed = -1;
     std::vector<std::string> assumedAt;
+    std::vector<std::vector<std::string>> assumedAtInlined;
     /// `i/n`: the assert is conjunct i of n of a split recovered condition
     /// (kRecoveredConjunctAttr), else empty
     std::string conjunct;
@@ -742,13 +789,16 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     }
     PartCheck pc;
     pc.at = locText(a.getLoc());
+    pc.atInlined = inlinedAtTexts(a.getLoc());
     if (auto d = part->getAttrOfType<mlir::DictionaryAttr>(kSplitAssertAttr)) {
       if (auto n = d.getAs<mlir::IntegerAttr>("assumed"))
         pc.assumed = n.getInt();
       if (auto locs = d.getAs<mlir::ArrayAttr>("assumed_at"))
         for (mlir::Attribute l : locs)
-          if (auto la = llvm::dyn_cast<mlir::LocationAttr>(l))
+          if (auto la = llvm::dyn_cast<mlir::LocationAttr>(l)) {
             pc.assumedAt.push_back(locText(mlir::Location(la)));
+            pc.assumedAtInlined.push_back(inlinedAtTexts(mlir::Location(la)));
+          }
     }
     if (auto id = a->getAttrOfType<mlir::IntegerAttr>(kInbCheckAttr))
       pc.id = id.getInt();
@@ -816,6 +866,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         diag::error("vc.split-target",
                     "--" + pfx + " part " + std::to_string(i) +
                         " (at=" + partChecks[i].at +
+                        inlinedAtText(partChecks[i].atInlined) +
                         ", no part run): " + error + "\n  under --" + pfx +
                         ", select by @<file>:<line>[:<col>] or nd.<site>: "
                         "value and block names are numbered per part");
@@ -1039,6 +1090,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     PartSpec sp;
     sp.index = i;
     sp.at = partChecks[i].at;
+    sp.atInlined = partChecks[i].atInlined;
     sp.checkId = partChecks[i].id;
     std::string base = ("part-" + llvm::Twine(i)).str();
     sp.mlir = base + ".mlir";
@@ -1088,6 +1140,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                             {"argv", std::move(argv)},
                             {"stdout", sp.stdoutFile},
                             {"stderr", sp.stderrFile}};
+      // the call sites of `at`, only for an inlined assert
+      if (!sp.atInlined.empty())
+        pj["at_inlined"] = llvm::json::Array(sp.atInlined);
       // --split-asserts: the asserts the part assumes, no check id
       if (o.splitAsserts()) {
         const PartCheck &pc = partChecks[sp.index];
@@ -1096,6 +1151,14 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
           locs.push_back(l);
         pj["assumed"] = pc.assumed;
         pj["assumed_at"] = std::move(locs);
+        // parallel to assumed_at, only when one of them was inlined
+        if (llvm::any_of(pc.assumedAtInlined,
+                         [](const auto &v) { return !v.empty(); })) {
+          llvm::json::Array lists;
+          for (const std::vector<std::string> &v : pc.assumedAtInlined)
+            lists.push_back(llvm::json::Array(v));
+          pj["assumed_at_inlined"] = std::move(lists);
+        }
         if (!pc.conjunct.empty())
           pj["conjunct"] = pc.conjunct;
       } else {
@@ -1245,6 +1308,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (!o.splitAsserts())
       rec.snum("id", r.checkId);
     rec.str("at", r.at);
+    // the call sites of `at`, innermost caller first (an inlined assert)
+    const std::vector<std::string> &atInlined = partChecks[i].atInlined;
+    if (!atInlined.empty())
+      rec.set("at_inlined", out::jstrs(atInlined));
     // --split-asserts: conjunct i of n of a split or.cond (only then): the
     // parts of one site can share `at` (RecoverAsserts.md, "Merged
     // conditions")
@@ -1260,15 +1327,17 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         .str("time", llvm::formatv("{0:f3}", r.seconds).str());
     std::string text =
         o.splitAsserts()
-            ? llvm::formatv("split-asserts.part: {0} at={1}{6} assumed={2} "
+            ? llvm::formatv("split-asserts.part: {0} at={1}{7}{6} assumed={2} "
                             "result={3} status={4} time={5:f3}",
                             i, r.at, partChecks[i].assumed, r.result, r.status,
                             r.seconds,
-                            conj.empty() ? std::string() : " conjunct=" + conj)
+                            conj.empty() ? std::string() : " conjunct=" + conj,
+                            inlinedAtText(atInlined))
                   .str()
-            : llvm::formatv("check-inb.part: {0} id={1} at={2} "
+            : llvm::formatv("check-inb.part: {0} id={1} at={2}{6} "
                             "result={3} status={4} time={5:f3}",
-                            i, r.checkId, r.at, r.result, r.status, r.seconds)
+                            i, r.checkId, r.at, r.result, r.status, r.seconds,
+                            inlinedAtText(atInlined))
                   .str();
     if (r.solveSeconds >= 0) {
       rec.str("solve_time", llvm::formatv("{0:f3}", r.solveSeconds).str());
@@ -1277,6 +1346,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (!r.failAt.empty()) {
       rec.str("fail_at", r.failAt);
       text += " fail-at=" + r.failAt;
+      // its call sites: fail-at-inlined=, not a second inlined-at= (the
+      // key of at='s) on this key=value line
+      if (!r.failAtInlined.empty()) {
+        rec.set("fail_at_inlined", out::jstrs(r.failAtInlined));
+        text += " fail-at-inlined=" + llvm::join(r.failAtInlined, ",");
+      }
     }
     // why a part failed, without --check-inb-dir: its error's kind here,
     // its first error, whole, on check-inb.part-error
@@ -1292,9 +1367,18 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (o.splitAsserts() && o.logAssumed) {
       const std::vector<std::string> &locs = partChecks[i].assumedAt;
       out::Record ar("split-asserts.assumed");
+      const std::vector<std::vector<std::string>> &sitesOf =
+          partChecks[i].assumedAtInlined;
       ar.num("part", i).set("at", out::jstrs(locs));
-      ar.text = "split-asserts.assumed: " + std::to_string(i) +
-                (locs.empty() ? " none" : " " + llvm::join(locs, " "));
+      // parallel to `at`, only when one of them was inlined
+      if (std::string v = inlinedListJson(sitesOf); !v.empty())
+        ar.set("at_inlined", v);
+      // each location, then ` inlined-at=` its call sites when it was inlined
+      ar.text = "split-asserts.assumed: " + std::to_string(i);
+      if (locs.empty())
+        ar.text += " none";
+      for (auto [l, v] : llvm::zip_equal(locs, sitesOf))
+        ar.text += " " + l + inlinedAtText(v);
       out.emit(ar);
     }
     // the part's premise.failed line, as the job's own (with its part)

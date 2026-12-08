@@ -3,6 +3,22 @@
 ## Unreleased
 
 ### Changes
+- `sea-vc --split-asserts` and `--check-inb`: the parts now carry the
+  call chain of an inlined assert (or access), a `callsite(<callee> at
+  <caller>)` location, under the name the replay lines use:
+  ` inlined-at=<file>:<line>:<col>[,...]` after `at=` on
+  `split-asserts.part` / `check-inb.part`, innermost caller first (jsonl
+  `at_inlined`, an array of strings; `at_inlined` of the part in
+  `manifest.json` too). `at=` stays the assert's own innermost position,
+  the callee's, so the parts of an sassert in a helper called from two
+  lines showed the same `at=`; `inlined-at=` tells them apart.
+  `fail-at=` gets `fail-at-inlined=` (jsonl `fail_at_inlined`), and
+  the assumed asserts' locations on `split-asserts.assumed` get one
+  ` inlined-at=` after each inlined one, as `assert-path` (jsonl
+  `at_inlined` and manifest `assumed_at_inlined`: an array per location,
+  as `path_inlined`); the vc.split-target error's `(at=...)` names the
+  call sites the same way. The fields are omitted when there is no call
+  site.
 - `sea-vc --split-asserts`: a part whose assert `sea-recover-asserts`
   made of a split -O3 `or.cond` names its conjunct, `conjunct=<i>/<n>` on
   `split-asserts.part` (jsonl field `conjunct`, the string `i/n`; the

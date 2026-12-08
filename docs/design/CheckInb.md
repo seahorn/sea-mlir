@@ -66,7 +66,12 @@ result: sat
   discharged checks included); `at`: the access; `fail-at`: the failing
   check of a replayed counterexample (the replay's `op`, its
   `assert-op`; its `at` when there is none); `status`: the part's exit
-  status.
+  status. For an inlined access, `at` and `fail-at` are its innermost
+  position (the callee's); `inlined-at=` after `at=` and
+  `fail-at-inlined=` after `fail-at=` name its call sites, innermost
+  caller first, as on the replay lines (jsonl `at_inlined`,
+  `fail_at_inlined`: arrays): the checks of a helper inlined at two
+  lines share `at`, not `inlined-at`.
 - `check-inb.part-diags`: the warning and error kinds of the parts
   (the tags of their `diag` records), each with the number of parts
   that reported it. A part's
@@ -248,9 +253,10 @@ Each part:
 | `index` | the part's number, as on `check-inb.part:` |
 | `check_id` | the check's id (`sea.inb_check`) |
 | `at` | the check's source location (the access) |
+| `at_inlined` | the call sites of `at`, innermost caller first (an array of `<file>:<line>:<col>`), only when the access was inlined |
 | `mlir` | the part's file, relative to the job directory |
 | `argv` | the command line that runs it in the job directory: `sea-vc`, the part's file, `--config=parts.cfg`, `--format=jsonl`, `--check-inb=false` (never `--vcgen-only`, which the job does not pass on) |
-| `stdout`, `stderr` | the file names (in the job directory) the job's own runner writes the part's output to; the job reads `result`, `solve-time`, the replay's `op` (else `at`) and the `diag` records from the jsonl; stderr holds what stays text (logs, a crash) |
+| `stdout`, `stderr` | the file names (in the job directory) the job's own runner writes the part's output to; the job reads `result`, `solve-time`, the replay's `op` (else `at`) with its call sites (`op_inlined`, `at_inlined`) and the `diag` records from the jsonl; stderr holds what stays text (logs, a crash) |
 
 A part's verdict is the `result` record of its jsonl and its exit status
 (the statuses of `sea-vc --agent=status`). The job's verdict is unsat iff every
