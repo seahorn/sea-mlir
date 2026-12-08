@@ -71,19 +71,32 @@ public:
   }
 
   void runOnOperation() override {
-    SmallVector<Operation *> ops;
-    getOperation().walk([&](Operation *op) {
-      if (isCandidate(op))
-        ops.push_back(op);
-    });
-    if (ops.empty())
-      return markAllAnalysesPreserved();
     GreedyRewriteConfig config;
     // the candidates and what the rewrites make of them; folding on (the
     // folds are the rows 0, 1 and x)
     config.setStrictness(GreedyRewriteStrictness::ExistingAndNewOps);
     bool changed = false;
-    (void)applyOpPatternsGreedily(ops, *patterns, config, &changed);
+    // Rounds until nothing changes. The negation row depends on the use
+    // count of the comparison, not on the xor: a rewrite that drops another
+    // use of it (the driver erasing a dead user, a fold of an icmp of it to
+    // a constant) enables the xor, but the driver revisits only the
+    // comparison, whose patterns are not the xor's. A new round collects
+    // the xor again. The rewrites reach a fixpoint (canonicalize applies
+    // them to one); the bound only turns a bug into the postcondition.
+    for (unsigned round = 0; round < kMaxRounds; ++round) {
+      SmallVector<Operation *> ops;
+      getOperation().walk([&](Operation *op) {
+        if (isCandidate(op))
+          ops.push_back(op);
+      });
+      if (ops.empty())
+        break;
+      bool roundChanged = false;
+      (void)applyOpPatternsGreedily(ops, *patterns, config, &roundChanged);
+      if (!roundChanged)
+        break;
+      changed = true;
+    }
     // postcondition: no candidate left that a rewrite applies to
     WalkResult r = getOperation().walk([&](Operation *op) {
       if (!isCandidate(op))
@@ -106,6 +119,7 @@ public:
   }
 
 private:
+  static constexpr unsigned kMaxRounds = 8;
   std::shared_ptr<const FrozenRewritePatternSet> patterns;
 };
 
