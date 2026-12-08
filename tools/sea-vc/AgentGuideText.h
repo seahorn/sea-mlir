@@ -199,6 +199,8 @@ times are not: compare counters first.
 
 WHICH KIND (symptom -> first step):
   result: unknown, solve-time: near --timeout     search or size: step 1
+    (warning vc.solve-timeout: the backend, the limit, the query's
+    dag-size and mul/div/rem shape as in --arith-stats, what to try)
   no result line, killed, or vc-time: large       VC blowup: step 3
   a change made it slower                          docs/agents/slow-vc.md section 2
 
@@ -424,7 +426,9 @@ SESSION (A-INB):
   1. sea-vc p.mlir --check-inb --lower --seam --ackermannize=off
        one part per bounds check left after static discharge, each a
        sea-vc process (earlier checks assumed)
-  2. read check-inb.part: <i> ... result= status=, check-inb.parts: total=
+  2. read check-inb.part: <i> ... at=<loc> [inlined-at=<loc>,...]
+     result= status= (inlined-at: an inlined access's call sites),
+     check-inb.parts: total=
      unsat= sat= unknown=, check-inb.discharges: <premises> under=<names>
      (under=: what the discharge itself rests on)
   3. a sat part: the run leaves its object there: a memory-safety error
@@ -434,15 +438,17 @@ SESSION (A-INB):
 LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
   1. sea-vc p.mlir --lower --recover-asserts --split-asserts --split-asserts-log
        one part per sassert, the asserts before it on its path assumed
-  2. read split-asserts.part: <i> at=<loc> [conjunct=<i>/<n>] assumed=<n>
-     result= time= (conjunct: which part of a split or.cond)
+  2. read split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...]
+     [conjunct=<i>/<n>] assumed=<n> result= time= (conjunct: which part
+     of a split or.cond; inlined-at: an inlined assert's call sites,
+     innermost caller first; at= is its own position)
      (split-asserts.assumed: <i> <loc> ...: the lemmas it rests on)
   3. result: a part's error status wins; else sat if a part is sat (its
      at= is the failing lemma); unsat iff every part is; else unknown (a
      part that timed out: strengthen or split the lemma at its at=)
 
 READ (jsonl kind: fields):
-  check-inb.part: part, id, at, result, status, time
+  check-inb.part: part, id, at, [at_inlined], result, status, time
   check-inb.parts: total, unsat, sat, unknown, other, skipped, premise
   check-inb.discharges: premises, under
   premise: status, name, [size, room], at
@@ -730,7 +736,8 @@ STATUS (code: condition -> meaning -> next step):
      -> reduce on the status (utils/reduce-test.py --agent) and report
   3  unknown: the solver gave up, --timeout, --mem-limit
      -> no verdict; not a tool failure
-     -> raise the limit or find the cost: --agent=slow
+     -> raise the limit or find the cost: --agent=slow (a solve at its
+        time or resource limit: warning vc.solve-timeout says what to try)
   4  sat whose replay breaks a premise: leaves an object (A-INB, --seam:
      seam.inb-violation), a narrowed read leaves it (--narrow-offsets),
      a premise assert fails (--symbolic-size=assert: premise.failed), a

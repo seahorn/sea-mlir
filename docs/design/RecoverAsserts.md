@@ -367,10 +367,12 @@ lowered to the end and run as a sea-vc process of its own, with the
 command line's solver and options. It prints, per part as it ends,
 
 ```text
-split-asserts.part: <i> at=<loc> [conjunct=<i>/<n>] assumed=<n> result=<r> status=<s> time=<s> [solve-time=<s>] [fail-at=<loc>] [error=<kind>]
+split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [conjunct=<i>/<n>] assumed=<n> result=<r> status=<s> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]] [error=<kind>]
 ```
 
-`at=` is the part's assert location (the recovered sassert's),
+`at=` is the part's assert location (the recovered sassert's; of an
+inlined one, its innermost position, and ` inlined-at=` its call sites,
+innermost caller first),
 `conjunct=` (only on a part made of a split condition) which conjunct of
 how many it is, and `assumed=` the number of asserts on a path to it
 that the part assumes.

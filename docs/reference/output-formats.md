@@ -3,7 +3,11 @@
 ## Text
 
 `sea-vc` and `sea-run` print `key: value [k=v ...]` lines on stdout, one
-fact per line, in a stable order. Diagnostics go to stderr as
+fact per line, in a stable order. The position of an inlined op is
+followed by ` inlined-at=` and its call sites
+([below](#where-a-counterexample-fails)); on a list of positions
+(`assert-path`, `split-asserts.assumed`) each `inlined-at=` belongs to the
+position before it. Diagnostics go to stderr as
 `Warning: <message> [kind]` and `Error: <message> [kind]`, where `kind` is
 a short stable tag. The diagnostics of a job that sea-vc runs and relays
 (the cut query of `--unroll-check-cuts`) carry the job's prefix,
@@ -41,7 +45,7 @@ The main lines of `sea-vc`:
 | `arena.rewrite: rewrites=<n> solve-eqs-fired=<n> dropped=<n> rewrite-timeouts=<n> bv-check-time=<s>` | `--solver=arena`: the rewrites done, solve-eqs firings, definitions dropped (`--arena-drop-defs`), rewrites that took the whole `--timeout`, and the time of the check of the bit-vector layer before the import |
 | `solver-answer: sat\|unsat\|unknown` | the solver's answer, right after its check; not the verdict (a `sat` is settled by the replay) |
 | `result: sat|unsat|unknown|none` | the verdict, one line per run that reached a solver: `sat` or `unsat` only with exit status 0 and a confirmed answer (a `sat` after its replay confirms it); every other ending prints `unknown`, and the error lines and the status say why. `none`: no verdict (`--vcgen-only`, `--split-candidates`, `--check-inb --vcgen-only`); `--reach` prints none |
-| `solve-timeout: true`, `mem-limit: hit` | why the result is `unknown`: `--timeout` expired, or `--mem-limit` was hit. The limit is RLIMIT_AS (address space, not resident memory), so it can hit before the resident size reaches it: z3's memory-out; an allocation that fails (operator new: the VC, Bitwuzla's C++; LLVM containers: LLVM's bad-alloc handler) prints `result: unknown` and `mem-limit: hit` and exits 3; Bitwuzla: an unknown within the time under `--mem-limit`. Not detected: Yices exits on its own out-of-memory (status 16, "Out of memory"), and GMP aborts |
+| `solve-timeout: true`, `mem-limit: hit` | why the result is `unknown`: `--timeout` expired, or `--mem-limit` was hit. A solve stopped at a limit, `--timeout` or the solver's own (z3's resource limit, `--z3-param=rlimit=<n>`), is also warning `vc.solve-timeout` (instead of `vc.unknown`), once per solve: the backend and the limit, then the query's `dag-size` (as `--dag-stats`) and its mul / div / rem by operand kind with their widths (`nonconst` / `ite-sym` / `ite-num` / `numeral`, the census of `--arith-stats`, taken after the solve), then `try:` lines: `--agent=slow`; `--config=nla` with a `nonconst` operation under z3 without int-blasting; `--agent=split` with an `ite-*` one. A part of `--check-inb` / `--split-asserts` counts it in `*.part-diags`. The limit is RLIMIT_AS (address space, not resident memory), so it can hit before the resident size reaches it: z3's memory-out; an allocation that fails (operator new: the VC, Bitwuzla's C++; LLVM containers: LLVM's bad-alloc handler) prints `result: unknown` and `mem-limit: hit` and exits 3; Bitwuzla: an unknown within the time under `--mem-limit`. Not detected: Yices exits on its own out-of-memory (status 16, "Out of memory"), and GMP aborts |
 | `mem-limit-phase: <phase> [run=<n>]` | after `mem-limit: hit`: the phase that was running (the last `vc.phase` start; `none`: before the first phase, while reading the input; `solve` for the solver's own limit) |
 | `mem-limit-progress: time= blocks= blocks-total= ops= ops-total= nodes-made= [rss-mb= vm-mb=] peak-rss-mb= [slowest-op= slowest-op-time= slowest-op-at=] [biggest-op= biggest-op-nodes= biggest-op-at=]` | after a hit in `encode`: the counters of its last progress tick (the fields of the `vc.phase progress` event, [Logging](logging.md); every `--progress-interval` seconds, so up to that old); absent before the first tick |
 | `mem-limit-op: <op> ops=<n> at=<where>` | after a hit in `encode`: the operation being encoded (the `n`-th in encoding order) and its first source position (`file:line:col`), else location name, else `-` (bytes other than printable ASCII, `"`, `\` and space shown as `?`) |
@@ -395,7 +399,7 @@ check-inb.split: folded=<n> parts=<n> trivial=<n> to-solve=<n>
 check-inb.ptr-meta: addr=<off|check> checked=<n> unchecked=<n> aligned-ptr-writes=<n> [root=zero int-writes=<n> partial-ptr-writes=<n> intact=<syntax|assumed> unwritten-loads=<n>]   (--ptr-meta-addr=check, or unchecked queries with --ptr-meta-root=zero)
 check-inb-dir: <path>                       (a kept directory only)
 check-inb.manifest: <path> parts=<k>        (--vcgen-only only)
-check-inb.part: <i> id=<check id> at=<loc> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc>]
+check-inb.part: <i> id=<check id> at=<loc> [inlined-at=<loc>,...] result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]]
 premise.failed: <name> size=<n> room=<r> at=<loc> part=<i>   (a part that failed a premise assert)
 check-inb.parts: total=<n> unsat=<n> sat=<n> unknown=<n> other=<n> skipped=<n> premise=<n> median-time=<s> max-time=<s> solve-time=<s> time=<s>
 check-inb.part-diags: none | <kind>=<parts> ...
@@ -403,8 +407,13 @@ check-inb.part-diags: none | <kind>=<parts> ...
 check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none under=<name>,... | none
 ```
 
-One `check-inb.part` line per part, as it ends. `a-nowrap` is listed only
-when every placed object is smaller than 2^(w-1) units (warning
+One `check-inb.part` line per part, as it ends. `at` and `fail-at` are
+the innermost position of an inlined op (the callee's, as `assert-at`).
+Only when the op was inlined, `inlined-at=` follows `at=` and
+`fail-at-inlined=` follows `fail-at=`: its call sites, innermost caller
+first, as on the replay lines, so the parts of one access in a helper
+inlined at two lines tell apart. `a-nowrap` is listed only when every
+placed object is smaller than 2^(w-1) units (warning
 `check-inb.nowrap-not-implied` otherwise). `under=` lists the
 assumptions the result rests on, sorted, or `none`: the parts'
 `assume.*` names in effect but the discharged premises, `addr0-is-null`
@@ -481,8 +490,8 @@ result and the exit status combine the parts as for `--check-inb`.
 | `split-asserts.split: folded=<n> parts=<n> trivial=<n> to-solve=<n>` | `folded`: the asserts after the memory lowering (the program's and the premise asserts it made, `--symbolic-size=assert`) that the optimize stage removed before the split. With no part, `vc.goal-constant: true cause=folded\|no-assert` follows (and `vc.statically-safe:` when no path reaches the halt), as in the one query |
 | `split-asserts-dir: <path>` | a kept job directory (`--split-asserts-dir`, `--vcgen-only`) |
 | `split-asserts.manifest: <path> parts=<k>` | `--vcgen-only`: parts and manifest written, none run |
-| `split-asserts.part: <i> at=<loc> [conjunct=<i>/<n>] assumed=<n> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc>] [error=<kind>]` | one per part, as it ends: `at` is the part's assert (no check id), `conjunct` (only on a part whose assert sea-recover-asserts made of a split condition, an -O3 `or.cond`) is conjunct i of the site's n, from 1: the parts of one site can share `at` when a conjunct has no source position of its own, `assumed` the number of asserts on a path to it that the part assumes (premise asserts the lowering made, `--symbolic-size=assert`, count too); a `sat` part's `at` is the assert that fails |
-| `split-asserts.assumed: <i> <loc> ... \| none` | `--split-asserts-log`, after each part line: the locations of the asserts the part assumes |
+| `split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [conjunct=<i>/<n>] assumed=<n> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]] [error=<kind>]` | one per part, as it ends: `at` is the part's assert (no check id), its innermost position when it was inlined, then ` inlined-at=` (only then) its call sites, innermost caller first: the parts of an assert in a helper inlined at two lines share `at`, not `inlined-at` (`fail-at-inlined=` alike for `fail-at`); `conjunct` (only on a part whose assert sea-recover-asserts made of a split condition, an -O3 `or.cond`) is conjunct i of the site's n, from 1: the parts of one site can share `at` when a conjunct has no source position of its own, `assumed` the number of asserts on a path to it that the part assumes (premise asserts the lowering made, `--symbolic-size=assert`, count too); a `sat` part's `at` is the assert that fails |
+| `split-asserts.assumed: <i> <loc> [inlined-at=<loc>,...] ... \| none` | `--split-asserts-log`, after each part line: the locations of the asserts the part assumes, each followed by ` inlined-at=` its call sites when it was inlined |
 | `split-asserts.part-error: <i> <first error>` | a failed part: its first error, all its lines |
 | `split-asserts.parts: total= unsat= sat= unknown= other= skipped= premise= median-time= max-time= solve-time= time=` | the summary |
 | `split-asserts.part-diags: none \| <kind>=<parts> ...` | the diagnostic kinds of the parts (the tags of their `diag` records) |
@@ -497,7 +506,11 @@ has the fields of the `--check-inb` manifest
 `parts`, `trivial`), `abstract` (`abstract.mlir`, the program before the
 lowering, which each part gets as `--abstract-in`; under `--seam` with
 premises on an abstract program only) and `parts`, each with `index`, `at`,
-`assumed`, `assumed_at` (an array of locations), `conjunct` (as on
+`at_inlined` (an array of call sites, innermost caller first; only for an
+inlined assert), `assumed`, `assumed_at` (an array of locations),
+`assumed_at_inlined` (an array per location, empty for one not inlined;
+only when one was),
+`conjunct` (as on
 split-asserts.part, when set), `mlir`, `argv`, `stdout`
 and `stderr` (no `check_id`).
 
@@ -809,14 +822,14 @@ The record kinds of `sea-vc`:
 | `check-inb.ptr-meta` | `addr` (`off`\|`check`), `checked`, `unchecked`, `aligned_ptr_writes`, [`root`, `int_writes`, `partial_ptr_writes`, `intact`, `unwritten_loads`] (`--ptr-meta-addr=check`, or unchecked queries with `--ptr-meta-root=zero`) |
 | `check-inb-dir` | `path` (a kept job directory: `--check-inb-dir`, `--check-inb-keep`, `--vcgen-only`) |
 | `check-inb.manifest` | `path`, `parts` (`--check-inb --vcgen-only`: the parts and `manifest.json` written, none run; `result: none`) |
-| `check-inb.part` | `part`, `id`, `at`, `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`error`] (a failed part: its error kind, `-` without one); one per part, as it ends |
+| `check-inb.part` | `part`, `id`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined access only), `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`] (a failed part: its error kind, `-` without one); one per part, as it ends |
 | `check-inb.part-error` | `part`, and the fields of the failed part's first `diag` record of level error: `level`, [`tag`], `message`, [`loc`], [`notes`]; `message` only (its first stderr line naming an error) for a part without one |
 | `check-inb.parts` | `total`, `unsat`, `sat`, `unknown`, `other`, `skipped`, `premise`, `median_time`, `max_time`, `solve_time` (summed over the parts), `time` |
 | `check-inb.part-diags` | one field per diagnostic kind (tag) of the parts' `diag` records: the number of parts that reported it |
 | `check-inb.discharges` | `premises` (`a-inb a-sep a-null[ a-nowrap]` or `none`; `a-nowrap` only when every object is below 2^(w-1) units), `under` (the assumptions the result rests on: the parts' `assume.*` names in effect but the discharged premises, `addr0-is-null` (the job's placement), the job's `*-assume` warning kinds, `memhavoc-null-noop` when a check passed for null or a memhavoc was guarded for it, `ptr-meta-intact` / `ptr-int-copy-inb` when a check rests on the loaded pointer metadata; comma-separated, or `none`) |
 | `split-asserts.split`, `split-asserts-dir`, `split-asserts.manifest`, `split-asserts.part-error`, `split-asserts.parts`, `split-asserts.part-diags` | as the `check-inb` records of the same name (`--split-asserts`) |
-| `split-asserts.part` | `part`, `at`, [`conjunct`] (a string `i/n`), `assumed`, `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`error`] (`--split-asserts`) |
-| `split-asserts.assumed` | `part`, `at` (an array of locations; `--split-asserts-log`) |
+| `split-asserts.part` | `part`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined assert only), [`conjunct`] (a string `i/n`), `assumed`, `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`] (`--split-asserts`) |
+| `split-asserts.assumed` | `part`, `at` (an array of locations; `--split-asserts-log`), [`at_inlined`] (an array per location of its call sites, empty for one not inlined; only when one was, as `path_inlined`) |
 | `split-asserts.under` | `under` (comma-separated, or `none`) |
 | `terms` | `text`: the query as a term file (`--terms`); the statistics follow as records on stdout (text mode: stderr) |
 | `unroll-cuts` | `status` (`unreachable`\|`reached`\|`unknown`\|`error`), `cuts`, `reached`, [`folded`] (`--reach`: cuts erased with their dead blocks, no target; unreachable), [`incomplete`] (`unknown`\|`error`: a later round stopped the check) (`--unroll-check-cuts`); after the `unroll-bound-reached` records; the jobs' ledger lines before them (the last round's; none under `--reach`): `stat` records, key `unroll-cuts.<key>` (text `unroll-cuts.<line>`) |

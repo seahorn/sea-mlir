@@ -3,6 +3,33 @@
 ## Unreleased
 
 ### Changes
+- `sea-vc --split-asserts` and `--check-inb`: the parts now carry the
+  call chain of an inlined assert (or access), a `callsite(<callee> at
+  <caller>)` location, under the name the replay lines use:
+  ` inlined-at=<file>:<line>:<col>[,...]` after `at=` on
+  `split-asserts.part` / `check-inb.part`, innermost caller first (jsonl
+  `at_inlined`, an array of strings; `at_inlined` of the part in
+  `manifest.json` too). `at=` stays the assert's own innermost position,
+  the callee's, so the parts of an sassert in a helper called from two
+  lines showed the same `at=`; `inlined-at=` tells them apart.
+  `fail-at=` gets `fail-at-inlined=` (jsonl `fail_at_inlined`), and
+  the assumed asserts' locations on `split-asserts.assumed` get one
+  ` inlined-at=` after each inlined one, as `assert-path` (jsonl
+  `at_inlined` and manifest `assumed_at_inlined`: an array per location,
+  as `path_inlined`); the vc.split-target error's `(at=...)` names the
+  call sites the same way. The fields are omitted when there is no call
+  site.
+- `sea-vc`: a solve that stops at its limit (`--timeout`, or the
+  solver's own time or resource limit such as `--z3-param=rlimit=<n>`)
+  is warning `vc.solve-timeout`, instead of a bare `result: unknown` /
+  `solve-timeout: true` (and instead of `vc.unknown` for the solver's own
+  limit). It names the backend and the limit, the query's `dag-size` and
+  its mul / div / rem by operand kind and width (as `--arith-stats`:
+  `nonconst` for nonlinear, `ite-sym` / `ite-num` for a path-merged
+  operand), and what to try: `--agent=slow`, `--config=nla`,
+  `--agent=split`. Under `--format=jsonl` it is a `diag` record; the
+  parts of `--check-inb` / `--split-asserts` count it in `*.part-diags`
+  ([Output formats](docs/reference/output-formats.md#text)).
 - `sea-vc --split-asserts`: a part whose assert `sea-recover-asserts`
   made of a split -O3 `or.cond` names its conjunct, `conjunct=<i>/<n>` on
   `split-asserts.part` (jsonl field `conjunct`, the string `i/n`; the

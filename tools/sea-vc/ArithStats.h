@@ -64,8 +64,11 @@ public:
     return "?";
   }
 
-  /// the census of \p query, attributed by \p origins
-  ArithStats(const expr::Expr &query, const ExprOrigins &origins) {
+  /// the census of \p query, attributed by \p origins; \p withConds false
+  /// skips the conditions of the path-merged operands (the brief() form
+  /// does not report them)
+  ArithStats(const expr::Expr &query, const ExprOrigins &origins,
+             bool withConds = true) {
     using namespace expr;
     llvm::DenseSet<const ENode *> seen;
     std::vector<ENode *> stack{query.get()};
@@ -74,12 +77,34 @@ public:
       stack.pop_back();
       if (!seen.insert(n).second)
         continue;
+      ++nodes;
       for (size_t i = 0; i < n->arity(); ++i)
         stack.push_back(n->arg(i));
       if (!expr::isArith(n) || n->arity() < 2)
         continue;
-      count(n, origins);
+      count(n, origins, withConds);
     }
+  }
+
+  /// The census in brief (the diagnostic of a solve that hit its limit,
+  /// vc.solve-timeout): distinct nodes of the query, operations per
+  /// operand kind, and the operand widths of the non-numeral kinds
+  struct Brief {
+    uint64_t nodes = 0, ops = 0;
+    uint64_t byKind[4] = {0, 0, 0, 0};
+    std::set<unsigned> widths;
+  };
+  Brief brief() const {
+    Brief b;
+    b.nodes = nodes;
+    b.ops = ops;
+    for (const auto &[key, g] : groups) {
+      const auto &[op, w, k] = key;
+      b.byKind[k] += g.count;
+      if (k != Numeral)
+        b.widths.insert(w);
+    }
+    return b;
   }
 
   /// the report: arith.total, arith.op per (op, width, kind), arith.loc
@@ -144,6 +169,8 @@ private:
   /// location text -> a location with it (the jsonl fields)
   std::map<std::string, mlir::Location> locs;
   uint64_t ops = 0, unattributed = 0, shared = 0;
+  /// distinct nodes of the query
+  uint64_t nodes = 0;
   /// the width of an operand (a bit-vector term); one checker, its cache
   /// shared by the census
   expr::TypeChecker tc;
@@ -153,7 +180,8 @@ private:
   /// the operands' value trees (sea/Expr/ArithShape.hh), memoized
   expr::ValueTrees trees;
 
-  void count(expr::ENode *n, const ExprOrigins &origins) {
+  void count(expr::ENode *n, const ExprOrigins &origins,
+             bool withConds = true) {
     using namespace expr;
     // numeral operands dropped (an n-ary product of the rewriter keeps its
     // numeral as one operand); one operand left: linear in it
@@ -173,7 +201,8 @@ private:
           continue;
         anyIte = true;
         anyIteNum |= t.allNum;
-        expr::ValueTrees::conds(a, conds);
+        if (withConds)
+          expr::ValueTrees::conds(a, conds);
       }
       k = anyIteNum ? IteNum : anyIte ? IteSym : NonConst;
     }

@@ -52,6 +52,9 @@ The details behind the `sea-vc --help` category `checks` and the workflow topics
                                  #   the asserts before it on a path
                                  #   assumed, each a sea-vc run of its
                                  #   own; split-asserts.part: at=<loc>
+                                 #   [inlined-at=<loc>,...] (an
+                                 #   inlined assert's call sites,
+                                 #   innermost caller first)
                                  #   [conjunct=<i>/<n>] assumed=<n>
                                  #   result= time=; unsat
                                  #   iff every part is, sat if one is
