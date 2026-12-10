@@ -25,6 +25,7 @@
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 #include "sea/Support/Version.h"
+#include "sea/Transforms/InlineCalls.h"
 #include "sea/VC/OpSem.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/CommandLine.h"
@@ -610,6 +611,10 @@ int main(int argc, char **argv) {
   c.getOrLoadDialect<sea::SeaDialect>();
   auto m = parseSourceFile<ModuleOp>(input, ParserConfig(&c));
   if (!m || failed(verify(*m)) || failed(sea::checkTopLevelOps(*m)))
+    return 1;
+  // macro calls: inlined first, as in sea-vc (docs/design/PureFunctions.md,
+  // section 3)
+  if (failed(sea::inlineCalls(*m)))
     return 1;
   auto programs = m->getOps<sea::ProgramOp>();
   if (std::distance(programs.begin(), programs.end()) != 1)

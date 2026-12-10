@@ -1568,7 +1568,7 @@ def Sea_FuncOp : Sea_Op<"func", [IsolatedFromAbove, SymbolName, FunctionOpInterf
     }
     ```
 
-    Verifier: arguments and results are integers, at least one result;
+    Verifier: arguments and results are signless integers, at least one result;
     the body is one block ending in `sea.return`; every other op is a sea
     op without regions, successors or memory effects, with integer
     operands and results only and no `nsw` / `nuw` promise (so a call

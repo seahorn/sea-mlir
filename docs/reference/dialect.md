@@ -1013,7 +1013,7 @@ sea.func @in_range(%i: i32, %lo: i32, %hi: i32) -> i1 {
 }
 ```
 
-Verifier: arguments and results are integers, at least one result;
+Verifier: arguments and results are signless integers, at least one result;
 the body is one block ending in `sea.return`; every other op is a sea
 op without regions, successors or memory effects, with integer
 operands and results only and no `nsw` / `nuw` promise (so a call

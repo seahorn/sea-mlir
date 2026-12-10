@@ -253,6 +253,11 @@ Where the pass runs.
   inlined before `sea-summarize-loops` clones the regions; a call in a
   `sea.loop` body before `sea-inline-loops`; a call in a box body before
   `sea-lower-box-all` / `sea-expand-box-set` clone it.
+- A `sea.box.set` body admits only ops with one result (`boxSetBodyRefusal`,
+  "an op without one result"), and the inlined copy of a call is a set of
+  ops of the macro's body. A call of a multi-result macro in a box.set body
+  is therefore refused; the body calls a one-result macro wrapper that
+  returns the needed result of the multi-result one.
 - The first pass of the lowering also refuses a call (`lower.call-op`, as
   `lower.loop-op`, `lib/Transforms/Passes.cpp:519`), and VCGen refuses one
   (`vc.call-uninlined`), so no other pass and no encoding meets one.

@@ -2780,8 +2780,7 @@ LogicalResult FuncOp::verify() {
   if (!llvm::all_of(getArgumentTypes(), isInt) ||
       !llvm::all_of(getResultTypes(), isInt))
     return emitOpError("arguments and results must be signless integers (a "
-                       "macro "
-                       "is a function of integers; memory, pointers and "
+                       "macro is a function of integers; memory, pointers and "
                        "structs are later work)");
   if (getResultTypes().empty())
     return emitOpError("needs at least one result (a macro is a value)");

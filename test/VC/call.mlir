@@ -18,9 +18,9 @@
 // SAT: replay: assert-failed
 // SAT: result: sat
 // BAD: replay: assert-failed
-// BAD: replay: assert-at: {{.*}}call.mlir:{{[0-9]+:[0-9]+}} inlined-at={{.*}}call.mlir:[[@LINE+33]]:9{{$}}
+// BAD: replay: assert-at: {{.*}}call.mlir:[[@LINE+11]]:8 inlined-at={{.*}}call.mlir:[[@LINE+33]]:9{{$}}
 // BAD: result: sat
-// ORIG: replay.original:{{.*}}match
+// ORIG: replay.original:{{.*}} match=yes
 // STEP: replay: assert-at: {{.*}}call.mlir:{{[0-9]+:[0-9]+}} inlined-at={{.*}}call.mlir:[[@LINE+135]]:11{{$}}
 // STEP: name=sea.summary.step
 // STEP: summary-cex: unconfirmed loops=1

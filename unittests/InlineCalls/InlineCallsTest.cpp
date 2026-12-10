@@ -14,7 +14,9 @@
 // result, sometimes an i1 too. A program reads three i8 nondets, calls
 // macros on them and on earlier results in its entry block, in a CFG loop
 // of 1..3 iterations (the same call executed again with new operands) and
-// in a sea.box.all body over 1..4 indices; it prints every i8 result,
+// in a sea.box.all body over 1..4 indices and (when a macro has one result)
+// in a sea.box.set body over 1..4 cells of an i8 memory, then loads a cell;
+// it prints every i8 result,
 // sometimes assumes a macro's i1, and asserts a result against a constant.
 //
 // For each program P:
@@ -23,11 +25,11 @@
 //   - on the same inputs (a value per site and context from a hash), the
 //     interpreter on P and on the inlined module gives the same status,
 //     the same print lines and the same reads.
-// Every program has the calls in a block, a loop and a box body. Coverage
+// Every program has the calls in a block, a loop and a box.all body, and
+// most a box.set body. Coverage
 // that must occur: assert failures, assume blocks, halts, a macro that
 // calls another. --programs=N, --seeds=a,b,c (no coverage checks). Prints
-// `failures: N`. A mutant that swaps the first two arguments of every
-// inlined call fails 1168 of the 3200 runs.
+// `failures: N`.
 //
 //===----------------------------------------------------------------------===//
 
@@ -82,6 +84,7 @@ public:
     return s;
   }
   bool nestedCall = false; ///< some macro calls another
+  bool boxSet = false;     ///< the program has a sea.box.set with a call
 
 private:
   std::mt19937 rng;
@@ -220,6 +223,42 @@ private:
       s += "    sea.yield " + c + "\n  }\n";
     }
     s += "  sea.print \"all\" " + all + " : i1\n";
+    // a sea.box.set over 1..4 cells of an i8 memory: a one-result macro on
+    // the index (a box.set body takes ops with one result), then a load
+    std::vector<unsigned> single;
+    for (unsigned k = 0; k < m; ++k)
+      if (!macros[k].flag)
+        single.push_back(k);
+    if (!single.empty()) {
+      boxSet = true;
+      const std::string mty = "!sea.mem<!sea.addr<8>, i8>";
+      std::string z = fresh(), m0 = fresh(), seg = fresh(), cnt = fresh(),
+                  m1 = fresh(), ld = fresh();
+      s += "  " + z + " = sea.const 0 : i8\n";
+      s += "  " + m0 + " = sea.mem.const " + z + " : " + mty + "\n";
+      s += "  " + seg +
+           " = sea.segment \"s\" base 8 : i8 size 8 : i8 align 1 "
+           "kind \"stack\" : !sea.addr<8>\n";
+      s += "  " + cnt + " = sea.const " + std::to_string(1 + rng() % 4) +
+           " : i64\n";
+      s += "  " + m1 + " = sea.box.set " + m0 + "[" + seg + "] (%t) = 0 to " +
+           cnt + " {\n";
+      std::string t8 = fresh();
+      s += "    " + t8 + " = sea.trunc %t : i64 to i8\n";
+      unsigned k = single[rng() % single.size()];
+      std::string r = fresh();
+      s += "    " + r + " = sea.call @f" + std::to_string(k) + "(";
+      std::string types;
+      for (unsigned a = 0; a < macros[k].args; ++a) {
+        s += (a ? ", " : "") + (a == 0 ? t8 : pick(pool));
+        types += a ? ", i8" : "i8";
+      }
+      s += ") : (" + types + ") -> i8\n";
+      s += "    sea.yield " + r + " : i8\n  } inplace : " + mty + "\n";
+      s += "  " + ld + " = sea.load " + m1 + "[" + seg + "] : " + mty +
+           " -> i8\n";
+      print("  ", ld);
+    }
     // a CFG loop: the same call, once per iteration
     std::string trips = fresh(), zero = fresh();
     s += "  " + trips + " = sea.const " + std::to_string(1 + rng() % 3) +
@@ -331,7 +370,7 @@ int main(int argc, char **argv) {
   ctx.printOpOnDiagnostic(true);
   const unsigned kInputs = 8;
   unsigned ran = 0, runs = 0, assertFailed = 0, blocked = 0, halted = 0,
-           nested = 0, inlined = 0;
+           nested = 0, inlined = 0, boxSets = 0;
   for (unsigned seed = 0; seed < programs; ++seed) {
     if (!only.empty() && !llvm::is_contained(only, seed))
       continue;
@@ -339,6 +378,7 @@ int main(int argc, char **argv) {
     Gen gen(seed);
     std::string text = gen.module();
     nested += gen.nestedCall;
+    boxSets += gen.boxSet;
     OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
     CHECK(orig && succeeded(verify(*orig)),
           "seed " << seed << ": the generated module does not verify\n"
@@ -370,12 +410,14 @@ int main(int argc, char **argv) {
     }
   }
   llvm::outs() << "programs: " << ran << " (a macro calling another " << nested
-               << ")\ncalls-inlined: " << inlined << "\nruns: " << runs
-               << "\nhalted: " << halted << "\nassert-failed: " << assertFailed
+               << ")\nbox-sets: " << boxSets << "\ncalls-inlined: " << inlined
+               << "\nruns: " << runs << "\nhalted: " << halted
+               << "\nassert-failed: " << assertFailed
                << "\nassume-blocked: " << blocked << "\n";
   if (only.empty())
-    CHECK(assertFailed > 0 && blocked > 0 && halted > 0 && nested > 0,
-          "coverage of the outcomes and of nested calls");
+    CHECK(assertFailed > 0 && blocked > 0 && halted > 0 && nested > 0 &&
+              boxSets > 0,
+          "coverage of the outcomes, of nested calls and of box.set calls");
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }

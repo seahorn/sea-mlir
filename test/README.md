@@ -98,7 +98,7 @@ An oracle checks meaning against an independent reference. Today:
   `sea.call` in the interpreter (the macro's body on the operand values)
   vs sea-inline-calls (copies of the bodies), on random modules (macros
   over i8 with every binary op, icmp + select and calls of earlier macros;
-  calls in a program block, in a CFG loop and in a `sea.box.all` body;
+  calls in a program block, in a CFG loop, in a `sea.box.all` body and in a `sea.box.set` body (a one-result macro; a load after it);
   assumes on a macro's i1, an assert on a result): on the same inputs the
   same status, prints and reads (docs/design/PureFunctions.md).
 
