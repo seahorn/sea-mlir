@@ -1,6 +1,7 @@
 # Pure functions in sea (proposal)
 
-Status: design only, nothing implemented. This note proposes pure
+Status: approach accepted with the recommendations of section 8 (D1-D10);
+stage 1 in progress. This note proposes pure
 functions in the sea dialect: definitions of values from values, written
 as ordinary functions in a module, called from a program, from a
 `sea.box.all` / `sea.box.set` body, from another function, and from the
@@ -10,6 +11,16 @@ linked into the module before the pipeline, with one definition shared by
 many loops. How a side file names the loop an invariant belongs to, and
 how `sea-summarize-loops` would take an invariant from it, is later work;
 section 7 shows one sketch of the use.
+
+The first version is a macro facility: a `sea.func` is a named
+expression over integer arguments. Its body is one block of total integer
+ops; `sea.select` is the only conditional; there is no control flow, no
+loop and no recursion; every call is inlined before anything else sees it.
+That covers the use at hand (shared invariants over integer state).
+Iteration (sums, facts over a range) needs recursion and a different
+treatment; section 9 says what it would take and why nothing here blocks
+it. Macros may also stay a concept of their own next to later recursive
+functions (section 9).
 
 These are specification functions, not the program's C functions. The
 SeaHorn exporter inlines C functions before export, and their boundary is
@@ -490,3 +501,56 @@ D10. Report of a failing obligation whose Inv is a call: today
 `assert-at` names the side file and `assert-op` the loop (checked). An
 extra field naming the function (`summary-inv=@in_range`) is possible;
 recommendation: none until the side-file attachment exists.
+
+## 9. Later: recursion
+
+Iteration inside a specification (a sum over a range, a fact about every
+cell of a table, a count) needs recursion, or a loop, in the function.
+What changes then:
+
+- Inlining no longer terminates. Calls stay function symbols with
+  definitions: an uninterpreted symbol `f` and its definition, in SMT-LIB
+  `define-fun-rec` (z3 has it; Yices and Bitwuzla do not), or an unfolding
+  to a bound with the rest cut, as `sea-unroll` cuts loops, with the cut
+  as a named premise (`assume.*` line) discharged by a separate query.
+- Totality is no longer by construction. Termination needs a decreasing
+  measure per recursive call (for example an unsigned argument that drops
+  by at least one), discharged as a separate obligation, not assumed in
+  the query that uses the function (conditional soundness).
+- Branching must be lazy. `sea.select` evaluates both arms; a recursive
+  call under the base case would recurse without end in the interpreter
+  and in an eager unfolding. Needs a lazy select or a real if-then-else
+  (control flow in the body, or a region op), in the interpreter, replay
+  and the encoding.
+- The useful cases read memory (the sum of a table, every cell of a
+  range), so this depends on the deferred read-only memory arguments
+  (section 5), including the well-definedness of loads.
+- The interpreter needs call frames: the stage 2 shortcut (one binding of
+  a callee's arguments at a time) holds only without recursion.
+
+Nothing in stages 1-4 blocks this path:
+
+- Op names. `sea.func` / `sea.call` / `sea.return` can carry a later
+  kind: a recursive function is a `sea.func` with an attribute (or a
+  separate op, `sea.func.rec`), with its own verifier rule; macros keep
+  theirs. The macro rule is one predicate on the body
+  (`sea::macroBodyRefusal`) and the recursion check one walk in
+  `sea.call`'s `verifySymbolUses`; a recursive kind relaxes them per kind
+  instead of changing the macro contract.
+- The inline pass inlines calls of macros. With recursive functions it
+  inlines macros only and leaves calls of the others; the refusals
+  `lower.call-op` / `vc.call-uninlined` then mark exactly where an
+  encoding of calls (OpSem: a function application term) has to come in.
+- `sea.call` being `Pure` stays true for any pure function, recursive or
+  not; a non-terminating callee is the termination obligation's concern,
+  not an effect.
+- Linking moves top-level `sea.func` ops; a recursive kind links the same
+  way.
+
+Option: macros stay a distinct, differently supported concept. Macros
+are always inlined, always total, and cost nothing in the solver
+interface; recursive functions bring obligations, solver restrictions
+(`define-fun-rec`) and a different interpreter mode. Keeping the two
+apart (macros = `sea.func`, recursive functions a new op) makes the
+difference visible in the IR, at the cost of two ops for related things.
+The choice is open until a recursive use exists; stage 1 does not fix it.
