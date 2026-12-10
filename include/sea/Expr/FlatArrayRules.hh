@@ -119,10 +119,11 @@ public:
       m_stats.count("wow.const-same");
       return {n, RWStatus::RW_DONE};
     }
-    // the stores below, down to one at j
+    // the stores below, down to one at j: at most kSquashDepth stores
+    // looked at, the one at j included
     std::vector<Expr> mids; // top down
     Expr m = n;
-    for (unsigned k = 0; k <= kSquashDepth && isOpX<STORE>(m); ++k) {
+    for (unsigned k = 0; k < kSquashDepth && isOpX<STORE>(m); ++k) {
       std::optional<bool> d = decide(m->arg(1), j);
       if (!d)
         break;

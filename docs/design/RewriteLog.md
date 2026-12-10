@@ -282,7 +282,10 @@ nonzero constant mod 2^t, t the least trailing-zero count of its
 coefficients: different) and otherwise keeps one atom per difference, up
 to sign, reading linear arithmetic over ites arm by arm; a `ptr(lin)`
 step the `lin` class rejects (a cancellation below an ite: `lin` keeps
-the ite as a leaf) is retried with `bool`. On sides that are not erased
+the ite as a leaf) is retried with `bool`. The erasure is of the whole
+sides: on a step with any pointer node these decisions apply to every
+compare on its erased sides, pointer or not (each is exact for all
+values of the leaves). On sides that are not erased
 the `bool` class does none of this: there a leaf is decided by a fact the
 step cites (test/Expr/arena-lemmas.test).
 A log without the layer checks as before; a `ptr(...)` step in such a
@@ -377,23 +380,30 @@ With `sea-vc --simplify --simplify-arrays` the flat array rules
 `row.store-hit` (a hit after the skips), `row.store-skip` (the skips to
 the first undecided store, ite or base), `row.store` (an undecided write:
 ite(i = j, v, select(a, j)), no size guard), `row.ite`, `wow.collapse`,
-`wow.squash` (at most 10 stores deep, as z3), `wow.const-same`,
-`wow.self`, `arr.const-eq` (at an equation; the class `array` too). The
+`wow.squash` (at most 10 stores looked at below the write, the one
+at the same index included, as z3), `wow.const-same`, `wow.self`, `arr.const-eq` (at an equation; the class `array` too). The
 rules decide an index pair by the checker's own test: the linear
 difference of the erased indices; a pointer object (`ptr-segment`) below
 an index leaves the pair undecided. test/VC/simplify-arrays.test pins
 `rule.array:`.
+
+No size guard on `row.store`: after the rules only reads of base arrays
+remain, the input of the Ackermann reduction. The expansion can grow a
+query (one test input, Inputs/array_list_swap, 25 times in nodes). A
+guard would be a later selectable mode with a counter, if corpus data
+calls for it; first measure whether the growth is of the tree or of the
+DAG, and whether it changes solve time.
 
 | shape | a | b |
 |---|---|---|
 | read of a const-array | `select(const-array(v), j)` | `v` |
 | read over write, hit | `select(store(M, i, v), j)`, i = j | `v` |
 | read over write, skip (a chain) | `select(store(...store(M, i1, v1)..., ik, vk), j)`, each i != j | `select(M, j)`, or a hit / const below |
-| read over write, undecided | `select(store(M, i, v), j)` | `ite(i = j, v, select(M, j))` |
+| read over write, expanded | `select(store(M, i, v), j)`, any store of the walk (after decided skips, also at a hit; the writer expands when i = j is undecided) | `ite(i = j, v, select(M, j))`, i = j as `=` or, under ptr-erasure, `ptr-eq` |
 | read over ite | `select(ite(c, M, N), j)` | `ite(c, select(M, j), select(N, j))` |
 | overwrite / squash | `store(store(...store(M, j, u)..., ik, vk), j, w)`, each ik != j | `store(store(...M..., ik, vk), j, w)` |
 | store over a const-array | `store(const-array(v), j, v)` | `const-array(v)` |
-| store of the own read | `store(M, j, select(M, j))` | `M` |
+| store of the own read | `store(M, j, select(M, i))`, i = j decided | `M` |
 | ite of arrays | `ite(c, M, M)`, `ite(true, M, N)` | `M` |
 | const = const | `const-array(v) = const-array(w)`, one sort | `v = w` |
 

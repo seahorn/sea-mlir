@@ -799,7 +799,9 @@ static cl::opt<bool> simplifyFixpointCheck(
     "simplify-fixpoint-check",
     cl::desc("With --simplify: rewrite the simplified query again with a "
              "fresh rewriter and report whether it is a fixpoint "
-             "(simplify.fixpoint, simplify.fixpoint-firings); default off"),
+             "(simplify.fixpoint, simplify.fixpoint-firings: the rule calls "
+             "that changed a term; simplify.fixpoint-counters: the second "
+             "pass's nonzero counters); needs --simplify; default off"),
     cl::init(false), cl::cat(catEncode), cl::Hidden);
 
 static cl::opt<bool>
@@ -4296,6 +4298,9 @@ int main(int argc, char **argv) {
   const bool simplify = seam ? seamSimplify : simplifyOpt;
   if (simplifyArrays && (seam || !simplifyOpt))
     return fail("--simplify-arrays needs --simplify without --seam");
+  if (simplifyFixpointCheck && !simplify)
+    return fail("--simplify-fixpoint-check needs --simplify (or --seam with "
+                "its simplification)");
   const bool lambdaMem = memEncoding == MemEncoding::Lambda;
   // the sea.box.set ops the lowering keeps (docs/design/BoxSet.md)
   const sea::BoxSetKeep boxSetKeep =
@@ -6305,14 +6310,18 @@ int main(int argc, char **argv) {
       const bool same = again.simplify(query) == query;
       const expr::RewriteStats &as = again.stats();
       std::string fired;
-      for (const auto &[name, k] : as.rules)
+      // the second pass's counters: a counter can count a test that
+      // changed nothing (bv.ac.mul), so these are not firings
+      for (const auto &[name, k] : as.rules) {
+        if (k == 0)
+          continue;
         fired += (fired.empty() ? "" : " ") + std::string(name) + "=" +
                  std::to_string(k);
+      }
       fixpointLines = [same, n = as.rulesFired, fired](sea::stats::Report &r) {
         r.line("simplify.fixpoint").value(same ? "yes" : "no");
-        r.line("simplify.fixpoint-firings")
-            .value(n)
-            .text(fired.empty() ? fired : " " + fired);
+        r.line("simplify.fixpoint-firings").value(n);
+        r.line("simplify.fixpoint-counters").value(fired);
       };
     }
     // the origins of the simplified terms: the rewriter caches every term

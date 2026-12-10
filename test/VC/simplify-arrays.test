@@ -12,6 +12,8 @@ DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
 RUN: sea-vc %t/rules.mlir --simplify --simplify-arrays --ackermannize=off --rewrite-log=%t/r --rewrite-log-arrays --simplify-fixpoint-check --smt2 2>&1 >%t/r.smt2 | FileCheck %s --check-prefix=FIX
 FIX: rwlog.unclassed: 0
 FIX: simplify.fixpoint: yes
+FIX-NEXT: simplify.fixpoint-firings: 0{{$}}
+FIX-NEXT: simplify.fixpoint-counters:
 RUN: %{chk} %t/r.log --input %t/r.in.terms --output %t/r.out.terms | FileCheck %s --check-prefix=OK
 OK: rule.array: 7
 OK: layers: bv arrays ptr-erasure
@@ -65,15 +67,16 @@ RUN: sea-vc %t/sat.mlir --simplify --simplify-arrays --ackermannize=off | FileCh
 SAT: replay: assert-failed
 SAT: result: sat
 
-// off: the query of --simplify
+// off (the default): --simplify keeps the stores (that the flag off
+// changes no query against the previous build is output-diff's gate)
 RUN: sea-vc %t/rules.mlir --simplify --ackermannize=off --smt2 > %t/plain.smt2
-RUN: sea-vc %t/rules.mlir --simplify --simplify-arrays=false --ackermannize=off --smt2 > %t/off.smt2
-RUN: diff %t/plain.smt2 %t/off.smt2
 RUN: FileCheck %s --check-prefix=PLAIN < %t/plain.smt2
 PLAIN: store
-// the flag needs --simplify without --seam
+// the flag needs --simplify without --seam; the fixpoint check --simplify
 RUN: not sea-vc %t/sat.mlir --simplify-arrays 2>&1 | FileCheck %s --check-prefix=NEEDS
 NEEDS: --simplify-arrays needs --simplify without --seam
+RUN: not sea-vc %t/sat.mlir --simplify-fixpoint-check 2>&1 | FileCheck %s --check-prefix=NEEDSFIX
+NEEDSFIX: --simplify-fixpoint-check needs --simplify
 
 //--- rules.mlir
 !am = !sea.mem<!sea.addr<8>, i8>
