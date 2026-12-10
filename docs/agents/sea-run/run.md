@@ -43,7 +43,10 @@ onto one site here are an error);
 `<site>@[]` holds there only; an entry `*` is the summary context of a
 summarized sea.loop, `<site>@[*]`, docs/design/PureLoops.md D6); a site
 given twice in --input, in
---input-file or between them is an error;
+--input-file or between them is an error (`interp.input-duplicate`),
+except that the `nondet:` / `memread:` records of a saved run may repeat a
+key in --input-file: the last one wins (for the output of `sea-vc --split-asserts`, one model per
+part, lines tagged `part=<i>`, keep one part's lines);
 for a memory cell, <site>@<addr> with the site of `sea.mem.nondet` or
 `sea.memhavoc` (the cell's initial or havocked value), or
 <site>@<object>+<offset> for abstract memories (objects are named as in the
