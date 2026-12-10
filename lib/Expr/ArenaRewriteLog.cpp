@@ -270,10 +270,9 @@ void RewriteLog::end(const Expr &lhs, const Expr &rhs) {
   if (!foreign) {
     if (const char *c = rewriteRuleClass(label))
       cls = c;
-    // a BV step over pointer terms: its class decides it, else its erased
-    // sides (an observation of a pointer node is opaque to the class)
-    if (!cls.empty() && I.ptr && (I.scan.has(lhs) || I.scan.has(rhs)))
-      cls = "ptr(" + cls + ")";
+    // a BV step over pointer terms keeps its class: in a ptr-erasure log
+    // the checker tries the class on the erased sides when it fails on the
+    // sides as they are (docs/design/RewriteLog.md, "Pointers")
   } else if (ptrOp && I.ptr) {
     // a pointer operator: its erased sides (ptr-erasure)
     cls = rewritePtrRuleClass(label);

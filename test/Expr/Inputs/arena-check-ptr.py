@@ -145,13 +145,20 @@ CASES = {
         ["ptr-erasure"],
     ),
 }
-# the class without the definitions: pointer operators opaque
-CASES["order-bool"] = (
-    CASES["order"][:2] + ([(2, 3, "ptr.eq.order", "bool")],) + CASES["order"][3:]
-)
+# a plain class over pointer terms: in a ptr-erasure log, the class on
+# the erased sides when it fails on the sides as they are (to-int-lin);
+# without the extension the pointer operators are opaque (-noext)
 CASES["to-int-lin"] = (
     CASES["to-int"][:2] + ([(16, 17, "cmp.cancel", "lin")],) + CASES["to-int"][3:]
 )
+CASES["to-int-lin-noext"] = CASES["to-int-lin"][:5] + ([],)
+CASES["order-bool-noext"] = (
+    CASES["order"][:2] + ([(2, 3, "ptr.eq.order", "bool")],) + CASES["order"][3:5]
+) + ([],)
+# kills after an erasure: the checker's own nodes over a killed node are
+# not users in the log
+CASES["diff-self-x"] = CASES["diff-self"]
+KILLS = {"diff-self-x": [2, 0]}
 # order without the extension, and with one this checker does not know
 CASES["order-noext"] = CASES["order"][:5] + ([],)
 CASES["order-unknown"] = CASES["order"][:5] + (["ptr-erasure", "ptr-theory"],)
@@ -168,6 +175,7 @@ def main(out):
         for k, (a, b, rule, cls) in enumerate(steps):
             e = {"t": "e", "id": k, "a": a, "b": b, "rule": rule, "class": cls}
             log.append(js(dict(e, hints=[])))
+        log += [js({"t": "x", "id": n}) for n in KILLS.get(name, [])]
         inroot = int(lines[-1].split()[0])
         log.append(js({"t": "q", "in": [inroot], "out": [root]}))
         outl = [line for line in outp.splitlines() if line]

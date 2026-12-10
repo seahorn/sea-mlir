@@ -168,6 +168,8 @@ OUTPUT (stdout, `key: value` lines):
   ptr.defs: <n>                     (ptr-erasure) pointer nodes unfolded
   ptr.erased: <n>                   (ptr-erasure) ptr(c) steps decided only
                                     on the erased sides
+  ptr.retried: <n>                  (ptr-erasure) steps of another class
+                                    decided only on the erased sides
   programs: replayed=<n> builtin=<n> unchecked=<n>   (--rules, or rule ids)
   obligations: <status>=<n> ...     (--rules) e / f steps by their rule's
                                     obligation status (builtin: none)
@@ -211,10 +213,13 @@ integer arguments are atoms of sort other named by the integer:
   overlap (p, n, q, m)        p = q (n = m = 1), true (n or m >= 2^w),
                               else (q - p) <u n or (p - q) <u m
   ptr-segment                 not defined (a step that needs it fails)
-ptr(c) erases each side over the current structure (each pointer node
+ptr(c), the class of a step at a pointer operator, runs c on the sides,
+else erases each side over the current structure (each pointer node
 replaced by its definition, stated as the fact n = def(n); the nodes
 above rebuilt as nodes of the checker's own) and runs c on the erased
-sides. Provenance and the -nusw / -nuw promises are not part of the
+sides. In such a log a step of another class c that c rejects is checked
+again by c on its erased sides (a plain class means: c, else c modulo
+the erasure). Provenance and the -nusw / -nuw promises are not part of the
 meaning: a step that needs them is rejected. Without the extension the
 operators are uninterpreted and ptr(c) fails; a log with an extension the
 checker does not know is refused (log.ext).
@@ -749,6 +754,7 @@ class Checker:
         self.next_internal = -1
         self.ptr_defs = 0  # pointer nodes unfolded (definitional facts)
         self.ptr_erased = 0  # ptr(c) steps decided on the erased sides
+        self.ptr_retried = 0  # other steps decided on the erased sides
 
     # ---- union-find and congruence -------------------------------------
     def find(self, a):
@@ -1093,7 +1099,8 @@ class Checker:
             )
         if not self.positive(a, es):
             self.fail("w.polarity", "a definition is not positive in node %d" % a)
-        if self.users[a]:
+        # the checker's own nodes (negative ids) are not users in the log
+        if any(u >= 0 for u in self.users[a]):
             self.fail("w.used", "node %d has users" % a)
         self.weak.append((a, b, [x for _, x in s.var]))
 
@@ -1152,6 +1159,15 @@ class Checker:
                 self.unchecked[s.rule] = self.unchecked.get(s.rule, 0) + 1
         else:
             why = check(self, s, param)
+            if why and cls != "ptr" and "ptr-erasure" in self.ext:
+                # in a ptr-erasure log a class means: c, else c on the
+                # erased sides (RewriteLog.md, "Pointers")
+                again = check_erased(self, s, cls, param)
+                if again is None:
+                    self.ptr_retried += 1
+                    why = None
+                else:
+                    why = why + ["retry on the erased sides: %s" % again[0]]
             if why and self.oracle is not None and self.oracle.on_fail:
                 self.ask_oracle(s, self.by_fallback, (cls, why))
             elif why:
@@ -1186,6 +1202,11 @@ class Checker:
         if rejected:
             what += " [%s: %s]" % (rejected[0], rejected[1][0])
         if res == "refuted":
+            if "ptr-erasure" in self.ext:
+                what += (
+                    " (pointer operators uninterpreted; not a refutation of "
+                    "the erasure)"
+                )
             self.fail("e.oracle-refuted", "%s: the oracle finds a = b false" % what)
         if rejected is None and s.rule in self.allow:
             self.unchecked[s.rule] = self.unchecked.get(s.rule, 0) + 1
@@ -1318,8 +1339,9 @@ class Checker:
                 )
             self.patch(n, v)
             self.n["merges"] += 1
-        elif self.users[n]:
-            users = sorted(self.users[n])
+        elif any(u >= 0 for u in self.users[n]):
+            # the checker's own nodes (negative ids, ptr erasure) do not count
+            users = sorted(u for u in self.users[n] if u >= 0)
             self.fail(
                 "x.used",
                 "node %d is used (by %s) and the x names no survivor"
@@ -3207,10 +3229,35 @@ def ptr_int_slot(chk, n, a):
     )
 
 
+def check_erased(chk, s, cls, inner):
+    """Class cls on the erased sides of step s (the pointer operators
+    unfolded by their definitions): None if it decides them, else why;
+    also why when neither side has a pointer node."""
+    memo = {}
+    try:
+        ea, eb = erase(chk, s.a, memo), erase(chk, s.b, memo)
+    except PtrUndefined as e:
+        return ["erasure: %s" % e]
+    if (ea, eb) == (s.a, s.b):
+        return ["no pointer node to erase"]
+    t = Step("e", s.line)
+    for k in Step.__slots__:
+        setattr(t, k, getattr(s, k))
+    t.a, t.b = ea, eb
+    why = RULE_CLASSES[cls](chk, t, inner)
+    if why:
+        return (
+            ["erased %s" % why[0]]
+            + why[1:]
+            + ["erased sides: %s, %s" % (chk.describe(ea), chk.describe(eb))]
+        )
+    return None
+
+
 def check_ptr(chk, s, param):
-    """ptr(<class>): <class> decides the sides, or else both sides erased
-    (the pointer operators unfolded by their definitions). Needs the log's
-    ptr-erasure extension."""
+    """ptr(<class>), a step at a pointer operator: <class> decides the
+    sides, or else both sides erased. Needs the log's ptr-erasure
+    extension."""
     if "ptr-erasure" not in chk.ext:
         return ["the log does not declare the ptr-erasure extension"]
     m = re.fullmatch(r"([a-z]+)(?:\(([^()]*)\))?", param or "")
@@ -3222,25 +3269,10 @@ def check_ptr(chk, s, param):
     # erased sides
     if RULE_CLASSES[cls](chk, s, inner) is None:
         return None
-    memo = {}
-    try:
-        ea, eb = erase(chk, s.a, memo), erase(chk, s.b, memo)
-    except PtrUndefined as e:
-        return ["erasure: %s" % e]
-    t = Step("e", s.line)
-    for k in Step.__slots__:
-        setattr(t, k, getattr(s, k))
-    t.a, t.b = ea, eb
-    why = RULE_CLASSES[cls](chk, t, inner)
-    if not why:
+    why = check_erased(chk, s, cls, inner)
+    if why is None:
         chk.ptr_erased += 1
-    if why:
-        return (
-            ["erased %s" % why[0]]
-            + why[1:]
-            + ["erased sides: %s, %s" % (chk.describe(ea), chk.describe(eb))]
-        )
-    return None
+    return why
 
 
 # The rule classes (docs/design/Arena.md, "Rule classes"): name -> check, or
@@ -3928,6 +3960,7 @@ def main(argv=None):
     if "ptr-erasure" in chk.ext:
         print("ptr.defs: %d" % chk.ptr_defs)
         print("ptr.erased: %d" % chk.ptr_erased)
+        print("ptr.retried: %d" % chk.ptr_retried)
     if chk.rules is not None or chk.n_prog["unchecked"]:
         print(
             "programs: replayed=%d builtin=%d unchecked=%d"

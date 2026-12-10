@@ -169,11 +169,14 @@ operator (`select`, `store`, `const-array`) has the class `none` whatever
 its label: the classes do not interpret its root. Its label is `foreign.`
 followed by the first `row.*` name the call counted, else by the rule as
 above: `foreign.row.const-array`. So `--allow-unchecked
-foreign.cmp.bvnum` trusts only steps at foreign operators, not the
-`cmp.bvnum` steps the `eval` class checks. A firing at a pointer operator
-has the class `ptr(<class>)` of the table in "Pointers" (its label the
-first `ptr.*` name the call counted, else `cmp.ite-push`, else the rule);
-one that the table does not list is `foreign.<label>` with class `none`.
+foreign.row.const-array` trusts only that rule's steps at array
+operators. A firing at a pointer operator keeps its plain rule label (the
+first `ptr.*` name the call counted, else `cmp.ite-push`, else the rule)
+and has the class `ptr(<class>)` of the table in "Pointers"; one that the
+table does not list is `foreign.<label>` with class `none`. A checker
+without the `ptr` class (Lean) rejects those steps; trusting a plain label
+there (`--allow-unchecked cmp.ite-push`) also trusts that label's steps at
+pointer operators.
 
 | label | rewrite | class |
 |---|---|---|
@@ -203,9 +206,12 @@ one that the table does not list is `foreign.<label>` with class `none`.
 | `add.pull-ite`, `sub.same-base`, `offset.flat` | ite lifting through a foreign operator, offsets | none |
 | `vc.query-fold` | the query assembly (above) | `bool` |
 
-A step whose class is in the table and whose sides hold a pointer
-operator or sort is `ptr(<class>)` under `ptr-erasure`: the class decides
-it on the sides as they are, else on their erasures.
+A step whose root is not a pointer operator keeps its class even when
+its sides hold pointer terms. In a log with `ptr-erasure` a plain class c
+means "c, else c modulo the erasure": when c rejects the sides as they
+are, the Python checker runs c again on their erasures (section
+"Pointers"). The Lean checkers, which have no erasure, reject the few
+such steps that need it (`e.<class>`).
 
 ## Pointers (extension ptr-erasure)
 
@@ -216,12 +222,12 @@ erasure is what each pointer operator means to it. (A pointer theory with
 provenance, PtrSort.md, would replace these definitions; the log format
 and the writer would stay.)
 
-The boundary is `SeaOpSem::solverTerm` (lib/VC/OpSem.cpp:91): with
+The boundary is `SeaOpSem::solverTerm` (lib/VC/OpSem.cpp): with
 `--simplify` it is `SeaMRewriter::solverTerm` (include/sea/Expr/
-SeaMRules.hh:8217), whose last step is `expandPtrIndex`, the
-`PtrIndexExpander` of include/sea/Expr/ExprOpPtr.hh (`expand`, line 585)
-with SeaM's flat sum as the arithmetic of a node (SeaMRules.hh:438): the
-same value as the default arithmetic, so the checker uses the value.
+SeaMRules.hh), whose last step is `expandPtrIndex`, the
+`PtrIndexExpander::expand` of include/sea/Expr/ExprOpPtr.hh with SeaM's
+flat sum (`Rules::flat`) as the arithmetic of a node: the same value as
+the default arithmetic, so the checker uses the value.
 `ptr(w)` is `bv(w)`; the writer gives pointer atoms and nodes the sort
 `bv<w>` in the term files and the `d` steps (`ExprBridge::
 setPtrSortAsBv`). Integer arguments (strides, constants, the offset `K`,
@@ -247,6 +253,9 @@ the erasure); if it fails, the checker erases both sides over the current
 structure (each pointer node replaced by its definition, every node above
 one rebuilt; nodes of the checker's own, outside the binding), states each
 definition `n = def(n)` as a fact, and runs `<class>` on the erased sides.
+A step of another class gets the same retry in a log with the extension
+(`ptr.retried:` counts them, `ptr.erased:` the `ptr(...)` steps that
+needed the erasure).
 A log without the extension checks as before; a `ptr(...)` step in such a
 log is rejected. A checker refuses a log with an extension it does not
 know (`log.ext`). The Lean readers ignore header fields they do not read,
@@ -263,16 +272,16 @@ The writer's classes at a pointer operator:
 | `ptrindex.pull-ite`, `ptrindex.pull-ite-index`, `diff.ite-same-base` | ite lifting | `ptr(bool)` |
 | `ptrindex.trivial`, `ptrindex.fold`, `ptrindex.fold-dropped-flags`, `ptrindex.merge`, `ptrindex.absorb-k`, `ptrindex.cancel-neg`, `ptrindex.base-num` | node arithmetic | `ptr(lin)` |
 | `ptr.eq.cancel-num`, `ptr.overlap.cancel-num`, `diff.self`, `diff.same-base`, `diff.erase`, `cmp.same-base` | linear | `ptr(lin)` |
-| another label with a class in the table above | | `ptr(<that class>)` |
+| another label with a class in the table of "Rule labels and classes" | | `ptr(<that class>)` |
 
 A rule that holds only under provenance or a promise is rejected: a
 decision that two objects' addresses differ (`cmp.diff-base`, premise
 A-SEP), that an access of size 0 is vacuous (A-NULL), or that a `-nusw`
 node does not wrap. Such a decision counts a `premise.*` name; the
 writer logs the step like any other (the log has no premises), and the
-checker rejects it. None fired in the logs of 66 bench queries and 186
-test/VC queries with `--lower --simplify`; test/Expr/arena-check-ptr.test
-has hand-written ones.
+checker rejects it. None fired (as of v0.9.2) in the logs of 66 bench
+queries and 186 test/VC queries with `--lower --simplify`;
+test/Expr/arena-check-ptr.test has hand-written ones.
 
 ### What the Lean checkers would need
 

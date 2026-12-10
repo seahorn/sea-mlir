@@ -19,7 +19,6 @@ OK: verdict: ok
 // the input by reference: the header names the input file and its hash
 RUN: head -n 1 %t/bug.log | FileCheck %s --check-prefix=HEAD
 HEAD: {"t":"arena","version":1,"input":"bug.in.terms","input-hash":"sha256:{{[0-9a-f]+}}"}
-HEAD-NOT: ext
 RUN: sea-vc %S/intrinsics.mlir --lower --simplify --rewrite-log=%t/intr > /dev/null
 RUN: %{chk} %t/intr.log --input %t/intr.in.terms --output %t/intr.out.terms | FileCheck %s --check-prefix=OK
 RUN: sea-vc %S/solver-nary-sums.mlir --simplify --rewrite-log=%t/sums > /dev/null
@@ -32,8 +31,8 @@ ARR: app bv8 "select"
 RUN: %{chk} %t/mem.log --input %t/mem.in.terms --output %t/mem.out.terms | FileCheck %s --check-prefix=OK
 
 // pointers (RewriteLog.md, "Pointers"): the header declares ptr-erasure,
-// pointer nodes have the sort bv<w>, and a rule at a pointer operator, or
-// a BV rule over pointer terms, has the class ptr(<class>)
+// pointer nodes have the sort bv<w>, and a rule at a pointer operator has
+// the class ptr(<class>)
 RUN: sea-vc %S/ptr-sort-join.mlir --simplify --rewrite-log=%t/ptr > /dev/null
 RUN: FileCheck %s --check-prefix=PTRHEAD < %t/ptr.log
 PTRHEAD: "ext":["ptr-erasure"]
@@ -60,10 +59,11 @@ RUN: FileCheck %s --check-prefix=DIFF < %t/diff.log
 DIFF-DAG: "rule":"diff.self","class":"ptr(lin)"
 DIFF-DAG: "rule":"diff.erase","class":"ptr(lin)"
 RUN: %{chk} %t/diff.log --input %t/diff.in.terms --output %t/diff.out.terms | FileCheck %s --check-prefix=OK
-// a BV step over pointer observations needs the definitions
+// a BV step over pointer observations keeps its class; the checker
+// decides it on the erased sides
 RUN: sea-vc %S/seam/to-int-atom.mlir --lower --simplify --rewrite-log=%t/toint > /dev/null
 RUN: FileCheck %s --check-prefix=TOINT < %t/toint.log
-TOINT: "rule":"cmp.cancel","class":"ptr(lin)"
+TOINT: "rule":"cmp.cancel","class":"lin"
 RUN: %{chk} %t/toint.log --input %t/toint.in.terms --output %t/toint.out.terms | FileCheck %s --check-prefix=OK
 
 // the query is the same with and without the log

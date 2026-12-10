@@ -16,16 +16,28 @@ RUN: %{chk} %t/ite-push.log --input %t/ite-push.in.terms --output %t/ite-push.ou
 RUN: %{chk} %t/to-int.log --input %t/to-int.in.terms --output %t/to-int.out.terms | FileCheck %s --check-prefix=OK
 RUN: %{chk} %t/diff-self.log --input %t/diff-self.in.terms --output %t/diff-self.out.terms | FileCheck %s --check-prefix=OK
 RUN: %{chk} %t/overlap.log --input %t/overlap.in.terms --output %t/overlap.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/diff-self-x.log --input %t/diff-self-x.in.terms --output %t/diff-self-x.out.terms | FileCheck %s --check-prefix=OK
 OK: rule.ptr: 1
 OK: ext: ptr-erasure
 OK: ptr.defs: {{[1-9]}}
 OK: ptr.erased: 1
 OK: verdict: ok
 
-// the same classes without the definitions: rejected
-RUN: not %{chk} %t/order-bool.log --input %t/order-bool.in.terms --output %t/order-bool.out.terms | FileCheck %s --check-prefix=OPAQUE
-RUN: not %{chk} %t/to-int-lin.log --input %t/to-int-lin.in.terms --output %t/to-int-lin.out.terms | FileCheck %s --check-prefix=OPAQUE
-OPAQUE: verdict: rejected
+// a plain class over pointer terms in a ptr-erasure log: the class on the
+// erased sides when it fails on the sides as they are
+RUN: %{chk} %t/to-int-lin.log --input %t/to-int-lin.in.terms --output %t/to-int-lin.out.terms | FileCheck %s --check-prefix=RETRY
+RETRY: rule.lin: 1
+RETRY: ptr.erased: 0
+RETRY: ptr.retried: 1
+RETRY: verdict: ok
+
+// without the extension the pointer operators are uninterpreted: rejected
+RUN: not %{chk} %t/order-bool-noext.log --input %t/order-bool-noext.in.terms --output %t/order-bool-noext.out.terms | FileCheck %s --check-prefix=OPB
+OPB: error: [e.bool]
+OPB: verdict: rejected
+RUN: not %{chk} %t/to-int-lin-noext.log --input %t/to-int-lin-noext.in.terms --output %t/to-int-lin-noext.out.terms | FileCheck %s --check-prefix=OPL
+OPL: error: [e.lin]
+OPL: verdict: rejected
 
 // provenance (two objects differ) and the -nusw promise (no wrap) are not
 // part of the erasure: rejected
