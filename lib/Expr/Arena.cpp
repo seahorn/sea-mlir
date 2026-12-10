@@ -2117,7 +2117,8 @@ std::string Arena::state() const {
 //===----------------------------------------------------------------------===//
 
 ArenaLog::ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash,
-                   llvm::StringRef inputFile, llvm::StringRef inputHash)
+                   llvm::StringRef inputFile, llvm::StringRef inputHash,
+                   llvm::ArrayRef<llvm::StringRef> ext)
     : m_os(os) {
   llvm::json::OStream j(m_os);
   j.object([&] {
@@ -2129,6 +2130,11 @@ ArenaLog::ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash,
       j.attribute("input", inputFile);
       j.attribute("input-hash", inputHash);
     }
+    if (!ext.empty())
+      j.attributeArray("ext", [&] {
+        for (llvm::StringRef x : ext)
+          j.value(x);
+      });
   });
   m_os << "\n";
 }

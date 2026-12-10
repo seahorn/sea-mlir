@@ -249,12 +249,18 @@ uint32_t ExprBridge::opKey(const Expr &e) {
   return k;
 }
 
+Sort ExprBridge::exprSort(const Expr &s) const {
+  if (m_ptrAsBv && s && isOpX<op::PTRSORT>(s))
+    return Sort::bv(op::ptr::width(s));
+  return sortOfExprSort(s);
+}
+
 NodeId ExprBridge::importLeafAtom(const Expr &e) {
   Sort s = Sort::other();
   if (e->op().isMutable())
     s = Sort::unknown();
   else if (isConstant(e))
-    s = sortOfExprSort(op::bind::rangeTy(e->first()));
+    s = exprSort(op::bind::rangeTy(e->first()));
   ++m_stats.atoms;
   return m_arena.mk(Op::Atom, s, atomKey(e), {});
 }
@@ -405,7 +411,7 @@ Sort ExprBridge::peekSort(NodeId n) {
   if (!m_tc)
     m_tc = std::make_unique<TypeChecker>();
   ++m_stats.sortQueries;
-  return sortOfExprSort(m_tc->typeOf(o));
+  return exprSort(m_tc->typeOf(o));
 }
 
 Sort ExprBridge::resolveSort(NodeId n) {

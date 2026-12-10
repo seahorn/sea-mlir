@@ -9,7 +9,8 @@
 //        + "rules":"<hash>" (below); "input":"<file>","input-hash":
 //          "sha256:<hex>" (the input by reference: the log has no d step
 //          of the input, whose nodes are the lines of that term file,
-//          docs/design/ArenaFormat.md)
+//          docs/design/ArenaFormat.md); "ext":["ptr-erasure"] (the
+//          meaning of pointer operators, docs/design/RewriteLog.md)
 //   {"t":"d","id":N,"op":"bvadd","sort":"bv8","args":[..]}
 //        + "hi","lo" (extract), "val":"<decimal>" (num, as written),
 //          "text":"..." (atom: the printed leaf), "opaque":true (Opaque:
@@ -67,9 +68,13 @@ public:
   /// inputFile, if not empty, names the term file of the input and \p
   /// inputHash its hash (TermFormat.hh, termsHash): the log refers to its
   /// nodes, the caller attaches the log after the import.
+  /// \p ext, if not empty, lists the extensions of the meaning of the
+  /// term files and steps ("ext", docs/design/RewriteLog.md "Pointers"): a
+  /// checker refuses a log with an extension it does not know.
   explicit ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash = {},
                     llvm::StringRef inputFile = {},
-                    llvm::StringRef inputHash = {});
+                    llvm::StringRef inputHash = {},
+                    llvm::ArrayRef<llvm::StringRef> ext = {});
   void setNames(const LogNames *n) { m_names = n; }
   /// Records written (the header excluded).
   uint64_t steps() const { return m_steps; }

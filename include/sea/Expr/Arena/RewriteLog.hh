@@ -39,6 +39,10 @@ namespace arena {
 /// docs/design/RewriteLog.md), e.g. "bool", "ac(and)"; null when no class
 /// decides it (the step then has no class field).
 const char *rewriteRuleClass(llvm::StringRef label);
+/// The class of a rule label at a pointer operator under the ptr-erasure
+/// extension ("ptr(<class>)", docs/design/RewriteLog.md "Pointers"); empty
+/// when no class decides it.
+std::string rewritePtrRuleClass(llvm::StringRef label);
 
 /// What a log holds.
 struct RewriteLogStats {
@@ -47,8 +51,9 @@ struct RewriteLogStats {
   uint64_t copies = 0;  ///< left sides defined again (they had users)
   uint64_t defined = 0; ///< d steps (the input's file lines excluded)
   uint64_t inputNodes = 0;
-  uint64_t unclassed = 0; ///< e steps with no class
-  uint64_t nested = 0;    ///< rule calls inside a rule call (not logged)
+  uint64_t unclassed = 0;     ///< e steps with no class
+  uint64_t nested = 0;        ///< rule calls inside a rule call (not logged)
+  uint64_t ptrWithoutExt = 0; ///< pointer firings in a log without ptr-erasure
   llvm::StringMap<uint64_t> byLabel;
 };
 

@@ -9,6 +9,7 @@
 #include "sea/Expr/Arena/ArenaLog.hh"
 #include "sea/Expr/Arena/ExprBridge.hh"
 #include "sea/Expr/Arena/TermFormat.hh"
+#include "sea/Expr/ExprOpPtr.hh"
 #include "sea/Support/WriteFile.h"
 
 #include "llvm/ADT/StringSwitch.h"
@@ -50,6 +51,36 @@ const char *rewriteRuleClass(llvm::StringRef l) {
       .Default(nullptr);
 }
 
+std::string rewritePtrRuleClass(llvm::StringRef l) {
+  // a rule at a pointer operator: the class that decides its erased sides
+  // (docs/design/RewriteLog.md, "Pointers")
+  const char *inner =
+      llvm::StringSwitch<const char *>(l)
+          .Cases({"ptr.eq.order", "ptr.overlap.order", "ptr.overlap.decided",
+                  "ptr.overlap.ite-push"},
+                 "bool")
+          // a decision at a pointer compare: an ite push over the
+          // addresses (its leaves decided by numerals)
+          .Cases({"cmp.ite-push", "cmp.bvnum"}, "bool")
+          .Cases({"ptrindex.pull-ite", "ptrindex.pull-ite-index",
+                  "diff.ite-same-base"},
+                 "bool")
+          .Cases({"ptrindex.trivial", "ptrindex.fold",
+                  "ptrindex.fold-dropped-flags", "ptrindex.merge",
+                  "ptrindex.absorb-k", "ptrindex.cancel-neg",
+                  "ptrindex.base-num", "ptr.eq.cancel-num",
+                  "ptr.overlap.cancel-num"},
+                 "lin")
+          .Cases({"diff.self", "diff.same-base", "diff.erase", "cmp.same-base"},
+                 "lin")
+          .Default(nullptr);
+  if (!inner)
+    inner = rewriteRuleClass(l);
+  if (!inner)
+    return std::string();
+  return (llvm::Twine("ptr(") + inner + ")").str();
+}
+
 struct RewriteLog::Impl {
   Arena A;
   ExprBridge B;
@@ -64,6 +95,11 @@ struct RewriteLog::Impl {
   /// the names counted by the open rule calls (one list per nesting level)
   std::vector<std::vector<std::string>> pending;
   bool started = false;
+  /// the input has pointer operators or sorts: the log has the ptr-erasure
+  /// extension, pointer sorts are bv(w)
+  bool ptr = false;
+  /// which terms hold a pointer operator or sort (memoized)
+  PtrIndexExpander scan;
 
   explicit Impl(ExprFactory &efac) : B(A, efac) {}
 
@@ -84,7 +120,7 @@ struct RewriteLog::Impl {
     return n;
   }
 
-  void equal(NodeId a, NodeId b, llvm::StringRef label, const char *cls) {
+  void equal(NodeId a, NodeId b, llvm::StringRef label, llvm::StringRef cls) {
     llvm::json::OStream j(os);
     j.object([&] {
       j.attribute("t", "e");
@@ -94,7 +130,7 @@ struct RewriteLog::Impl {
       j.attribute("rule", label);
       // no class: "none", so that the checker does not read a class from
       // the label's first component (cmp.bvnum is not a `cmp` step)
-      j.attribute("class", cls ? cls : "none");
+      j.attribute("class", cls.empty() ? llvm::StringRef("none") : cls);
       j.attributeArray("hints", [] {});
     });
     os << "\n";
@@ -113,7 +149,7 @@ struct RewriteLog::Impl {
 
   /// e lhs rhs; lhs a fresh copy when it has users (no patch)
   void step(const Expr &lhs, const Expr &rhs, llvm::StringRef label,
-            const char *cls, RewriteLogStats &st) {
+            llvm::StringRef cls, RewriteLogStats &st) {
     NodeId a = node(lhs, st), b = node(rhs, st);
     if (a == b)
       return;
@@ -125,7 +161,7 @@ struct RewriteLog::Impl {
     }
     equal(a, b, label, cls);
     ++st.byLabel[label];
-    if (!cls)
+    if (cls.empty())
       ++st.unclassed;
   }
 };
@@ -140,6 +176,9 @@ bool RewriteLog::start(llvm::ArrayRef<Expr> in, const std::string &prefix,
   Impl &I = *m_impl;
   I.prefix = prefix;
   for (const Expr &e : in)
+    I.ptr |= I.scan.has(e);
+  I.B.setPtrSortAsBv(I.ptr);
+  for (const Expr &e : in)
     I.in.push_back(I.B.import(e));
   for (uint32_t n = 0; n < I.A.size(); ++n)
     if (!I.A.sort(NodeId(n)).known())
@@ -152,8 +191,12 @@ bool RewriteLog::start(llvm::ArrayRef<Expr> in, const std::string &prefix,
   m_stats.inputNodes = I.next;
   llvm::StringRef base = prefix;
   base = base.substr(base.find_last_of('/') + 1);
-  I.log = std::make_unique<ArenaLog>(
-      I.os, llvm::StringRef(), (base + ".in.terms").str(), termsHash(I.inText));
+  llvm::SmallVector<llvm::StringRef, 1> ext;
+  if (I.ptr)
+    ext.push_back("ptr-erasure");
+  I.log = std::make_unique<ArenaLog>(I.os, llvm::StringRef(),
+                                     (base + ".in.terms").str(),
+                                     termsHash(I.inText), ext);
   I.log->setNames(&I.B);
   I.started = true;
   return true;
@@ -190,21 +233,30 @@ void RewriteLog::end(const Expr &lhs, const Expr &rhs) {
   if (!I.started || lhs == rhs || !I.pending.empty())
     return;
   // a rule at a foreign operator (ptr-eq, select, ...): the BV classes do
-  // not interpret its root, so the step has no class, and its label is
-  // the first pointer or array rule the call counted, if any (a call at
-  // ptr-eq may count a sub-normalization of its operands first)
+  // not interpret its root; its label is the first pointer or array rule
+  // the call counted, if any (a call at ptr-eq may count a
+  // sub-normalization of its operands first)
   const bool foreign = I.A.op(I.node(lhs, m_stats)) == Op::Opaque;
+  const bool ptrOp = lhs->op().getFamilyId() == OpFamilyId::PtrOp;
+  if (ptrOp && !I.ptr)
+    ++m_stats.ptrWithoutExt;
   // the label: the ite push when the call made it (its decisions are
   // counted first), else the first name that is not bookkeeping
   std::string label;
   for (const std::string &n : names) {
     llvm::StringRef r(n);
-    if (foreign ? (r.starts_with("ptr.") || r.starts_with("row."))
-                : r == "cmp.ite-push") {
+    if (foreign && (r.starts_with("ptr.") || r.starts_with("row."))) {
       label = n;
       break;
     }
   }
+  // the ite push (not at an array operator: its rules come first there)
+  if (label.empty() && (!foreign || ptrOp))
+    for (const std::string &n : names)
+      if (n == "cmp.ite-push") {
+        label = n;
+        break;
+      }
   if (label.empty())
     for (const std::string &n : names)
       if (!llvm::StringRef(n).starts_with("decide.") &&
@@ -214,11 +266,24 @@ void RewriteLog::end(const Expr &lhs, const Expr &rhs) {
       }
   if (label.empty())
     label = "rw.unlabeled";
-  // a step at a foreign operator is labeled apart: trusting it
+  std::string cls;
+  if (!foreign) {
+    if (const char *c = rewriteRuleClass(label))
+      cls = c;
+    // a BV step over pointer terms: its class decides it, else its erased
+    // sides (an observation of a pointer node is opaque to the class)
+    if (!cls.empty() && I.ptr && (I.scan.has(lhs) || I.scan.has(rhs)))
+      cls = "ptr(" + cls + ")";
+  } else if (ptrOp && I.ptr) {
+    // a pointer operator: its erased sides (ptr-erasure)
+    cls = rewritePtrRuleClass(label);
+  }
+  // another foreign step (an array operator, or a pointer rule no class
+  // decides) has no class and a label apart: trusting it
   // (--allow-unchecked) must not trust the BV steps of the same rule
-  if (foreign)
+  if (foreign && cls.empty())
     label = "foreign." + label;
-  I.step(lhs, rhs, label, foreign ? nullptr : rewriteRuleClass(label), m_stats);
+  I.step(lhs, rhs, label, cls, m_stats);
   ++m_stats.firings;
 }
 
@@ -227,7 +292,7 @@ void RewriteLog::relate(const Expr &a, const Expr &b, llvm::StringRef label,
   Impl &I = *m_impl;
   if (!I.started || a == b)
     return;
-  I.step(a, b, label, cls, m_stats);
+  I.step(a, b, label, cls ? llvm::StringRef(cls) : llvm::StringRef(), m_stats);
   ++m_stats.steps;
 }
 
@@ -246,6 +311,11 @@ bool RewriteLog::finish(llvm::ArrayRef<Expr> out, std::string &err) {
   Impl &I = *m_impl;
   if (!I.started) {
     err = "the log was not started";
+    return false;
+  }
+  if (m_stats.ptrWithoutExt) {
+    err = "a rule fired at a pointer operator in a query whose input has "
+          "none (the log has no ptr-erasure extension)";
     return false;
   }
   if (out.size() != I.in.size()) {

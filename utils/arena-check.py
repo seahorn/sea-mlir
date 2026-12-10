@@ -97,6 +97,8 @@ label is otherwise untrusted; every class is a sound check on its own):
          either; decided over every value of t by a bit-serial automaton
          per comparison (ripple carry, compare from bit 0), all explored
          together (at most 4096 states per bit)
+  ptr(c) the log's extension ptr-erasure: class c decides the sides as
+         they are, else the sides erased (POINTERS)
 An e step of an unknown class fails unless its label is given to
 --allow-unchecked (then counted and reported).
 
@@ -162,6 +164,10 @@ OUTPUT (stdout, `key: value` lines):
   steps: d=<n> e=<n> x=<n> merges=<n> patches=<n> f=<n>
   rule.<class>: <n>                 e steps checked per class
   rule.fact.<class>: <n>            f steps checked per class
+  ext: <name> ...                   the log's extensions (if any)
+  ptr.defs: <n>                     (ptr-erasure) pointer nodes unfolded
+  ptr.erased: <n>                   (ptr-erasure) ptr(c) steps decided only
+                                    on the erased sides
   programs: replayed=<n> builtin=<n> unchecked=<n>   (--rules, or rule ids)
   obligations: <status>=<n> ...     (--rules) e / f steps by their rule's
                                     obligation status (builtin: none)
@@ -183,15 +189,35 @@ OUTPUT (stdout, `key: value` lines):
   detail: <text>                    (rejected; optional lines)
 Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   e.dead e.fact e.sort e.rule-unknown e.cong e.eval
-  e.ac e.lin e.slice e.bool e.subst e.cmp e.program e.rule-id e.cycle rules.hash rules.format
+  e.ac e.lin e.slice e.bool e.subst e.cmp e.ptr e.program e.rule-id e.cycle rules.hash rules.format
   e.oracle-refuted e.oracle-undecided
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out
   q.cycle w.shape w.def w.occurs w.polarity w.used w.phase q.hidden
-  terms.format log.input-hash internal.
+  terms.format log.input-hash log.ext internal.
 
 ARRAYS: select, store, const-array and every other foreign operator are
 uninterpreted (congruence only): app nodes of the term format.
+
+POINTERS (header "ext":["ptr-erasure"], docs/design/RewriteLog.md,
+"Pointers"): a pointer operator means the bit-vector term the solver
+boundary erases it to; pointer atoms and nodes have the sort bv<w>, the
+integer arguments are atoms of sort other named by the integer:
+  ptr-index, -nusw, -nuw (b, x1, s1, .., c, K)   b + sum xi*si + c + K
+  offset (x1, s1, .., c, K)                       sum xi*si + c + K
+  ptr-diff (p, q)                                 p - q
+  addr ptr-to-int ptr-to-bits ptr-from-int ptr-from-bits (p)   p
+  ptr-eq (p, q)                                   p = q
+  overlap (p, n, q, m)        p = q (n = m = 1), true (n or m >= 2^w),
+                              else (q - p) <u n or (p - q) <u m
+  ptr-segment                 not defined (a step that needs it fails)
+ptr(c) erases each side over the current structure (each pointer node
+replaced by its definition, stated as the fact n = def(n); the nodes
+above rebuilt as nodes of the checker's own) and runs c on the erased
+sides. Provenance and the -nusw / -nuw promises are not part of the
+meaning: a step that needs them is rejected. Without the extension the
+operators are uninterpreted and ptr(c) fails; a log with an extension the
+checker does not know is refused (log.ext).
 
 STEPS: x with "into" is a merge: the node and its survivor must be live
 and equal by the log (x.merge otherwise); the node's uses move to the
@@ -366,10 +392,22 @@ def read_json_log(f, meta=None):
                     "log.format",
                     "line %d: input and input-hash are a pair of strings" % lineno,
                 )
+            ext = o.get("ext", [])
+            if not isinstance(ext, list) or not all(isinstance(x, str) for x in ext):
+                raise Reject("log.format", "line %d: ext is a list of strings" % lineno)
+            unknown = [x for x in ext if x not in EXTENSIONS]
+            if unknown:
+                raise Reject(
+                    "log.ext",
+                    "line %d: the log needs the extension%s %s, which this "
+                    "checker does not know"
+                    % (lineno, "s" if len(unknown) > 1 else "", ", ".join(unknown)),
+                )
             if meta is not None:
                 for k in ("rules", "input", "input-hash"):
                     if isinstance(o.get(k), str):
                         meta[k] = o[k]
+                meta["ext"] = set(ext)
             continue
         if t == "f":
             s = Step(t, lineno)
@@ -703,6 +741,14 @@ class Checker:
         self.oracle = None
         self.by_oracle = {}
         self.by_fallback = {}
+        # the log's extensions (header "ext"); ptr-erasure: the definitions
+        # of the pointer operators (PTR_DEFS), unfolded by the ptr class into
+        # nodes of the checker's own (negative ids, never a log id)
+        self.ext = set()
+        self.internal = {}  # (op, sort, param, args) -> internal node
+        self.next_internal = -1
+        self.ptr_defs = 0  # pointer nodes unfolded (definitional facts)
+        self.ptr_erased = 0  # ptr(c) steps decided on the erased sides
 
     # ---- union-find and congruence -------------------------------------
     def find(self, a):
@@ -1409,6 +1455,30 @@ class Checker:
     def describe(self, n):
         return "node %d (%s %s)" % (n, self.op[n], self.sort[n])
 
+    def mk_internal(self, op, sort, param, args):
+        """A node of the checker's own (a negative id; the ptr class's
+        erasure): defined over live nodes, with congruence, never in a
+        binding. One node per (op, sort, param, arguments)."""
+        key = (op, sort, param, tuple(args))
+        n = self.internal.get(key)
+        if n is not None:
+            return n
+        n = self.next_internal
+        self.next_internal -= 1
+        self.internal[key] = n
+        self.op[n], self.sort[n], self.param[n] = op, sort, param
+        self.dargs[n] = list(args)
+        self.dline[n] = self.step.line if self.step else 0
+        self.cur[n] = list(args)
+        self.users[n] = {}
+        for i, a in enumerate(args):
+            self.users[a].setdefault(n, []).append(i)
+        if op not in ("true", "false", "num") and not op.startswith("opaque:"):
+            self.sorted_node(n)
+        if self.closure:
+            self.congruence_add(n)
+        return n
+
 
 def rule_class(s, rdef=None):
     """The rule class of an e step and its parameter: the rule file's class
@@ -1420,6 +1490,10 @@ def rule_class(s, rdef=None):
     m = re.fullmatch(r"([a-z]+)(?:\(([^()]*)\))?", label)
     if m and m.group(1) in RULE_CLASSES:
         return m.group(1), m.group(2)
+    # ptr(<class>): the parameter is a class, which may have its own
+    m = re.fullmatch(r"ptr\(([a-z]+(?:\([^()]*\))?)\)", label)
+    if m:
+        return "ptr", m.group(1)
     return RULE_TABLE.get(s.rule, (None, None))
 
 
@@ -2927,6 +3001,248 @@ def check_cmp(chk, s, param):
     return None
 
 
+# --------------------------------------------------------------------------
+# Pointer erasure (header "ext":["ptr-erasure"], docs/design/RewriteLog.md,
+# "Pointers"): the meaning of the pointer operators is the bit-vector term
+# the solver boundary erases each to (sea-vc: SeaOpSem::solverTerm,
+# lib/VC/OpSem.cpp; the erasure is PtrIndexExpander::expand,
+# include/sea/Expr/ExprOpPtr.hh). ptr(w) is bv(w): the writer gives pointer
+# nodes and atoms the sort bv(w). The integer arguments (strides, constants,
+# K, overlap widths) are atoms of sort other named by the integer (ptr_int). This
+# section is the only code that knows what a pointer operator means: a
+# pointer theory replaces PTR_DEFS, not the log format or the writer.
+# --------------------------------------------------------------------------
+
+EXTENSIONS = {"ptr-erasure"}
+
+
+class PtrUndefined(Exception):
+    """A pointer node the definitions cannot unfold (an operator they do
+    not define, or a malformed node)."""
+
+
+def ptr_int(chk, n, what):
+    """An integer argument of a pointer operator: an atom of sort other
+    whose name is the integer as the Expr library prints it (TerminalTrait
+    <mpz_class>::print, include/sea/Expr/ExprOpCore.hh): a decimal, or for
+    a magnitude of 65535 or more `0x` and the hexadecimal digits of the
+    value, with its sign after the `0x`."""
+    t = chk.param[n] if chk.op[n] == "atom" and chk.sort[n] == "other" else None
+    m = re.fullmatch(r"(-?[0-9]+)|0x(-?)([0-9a-f]+)", t or "")
+    if m and m.group(1) is not None:
+        return int(m.group(1), 10)
+    if m:
+        v = int(m.group(3), 16)
+        return -v if m.group(2) else v
+    raise PtrUndefined("%s is not an integer literal: %s" % (what, chk.describe(n)))
+
+
+def ptr_width(chk, n, ws, args):
+    """The width of pointer node n (bv(w)); args (erased) must have the
+    widths ws (None: any sort)."""
+    for i, (a, w) in enumerate(zip(args, ws)):
+        if w is not None and chk.sort[a] != w:
+            raise PtrUndefined(
+                "%s: argument %d is %s, not %s" % (chk.describe(n), i, chk.sort[a], w)
+            )
+
+
+def ptr_index_def(chk, n, args, scaled_one):
+    """b + sum x_k * s_k + c + K (mod 2^w): PTR_INDEX* (the promise of
+    -nusw / -nuw is not part of the value) and OFFSET (no base).
+    ExprOpPtr.hh PtrIndexExpander::arith and ::offsetArith."""
+    w = width(chk.sort[n])
+    if w is None:
+        raise PtrUndefined("%s is not of a bit-vector sort" % chk.describe(n))
+    bv = "bv%d" % w
+    base = None
+    if scaled_one is None:  # offset: no base
+        rest = args
+    else:
+        base, rest = args[0], args[1:]
+    if len(rest) < 2 or len(rest) % 2:
+        raise PtrUndefined("%s has %d arguments" % (chk.describe(n), len(args)))
+    mod = 1 << w
+    num = lambda v: chk.mk_internal("num", bv, v % mod, [])  # noqa: E731
+    pairs = [(rest[i], rest[i + 1]) for i in range(0, len(rest) - 2, 2)]
+    off = None
+    for x, sn in pairs:
+        k = ptr_int(chk, sn, "a stride of %s" % chk.describe(n)) % mod
+        ptr_width(chk, n, [bv], [x])
+        t = (
+            x
+            if (k == 1 and scaled_one)
+            else chk.mk_internal("bvmul", bv, None, [x, num(k)])
+        )
+        off = t if off is None else chk.mk_internal("bvadd", bv, None, [off, t])
+    ck = ptr_int(chk, rest[-2], "the constant of %s" % chk.describe(n)) + ptr_int(
+        chk, rest[-1], "the K of %s" % chk.describe(n)
+    )
+    if off is None:
+        if base is None:
+            raise PtrUndefined("%s has no index" % chk.describe(n))
+        off = num(ck)
+    elif ck != 0:
+        off = chk.mk_internal("bvadd", bv, None, [off, num(ck)])
+    if base is None:
+        return off
+    ptr_width(chk, n, [bv], [base])
+    return chk.mk_internal("bvadd", bv, None, [base, off])
+
+
+def ptr_overlap_def(chk, n, args):
+    """IS_OVERLAP(p, n, q, m): p = q for unit widths, true for a width of
+    2^w or more, else (q - p) <u n or (p - q) <u m (PtrIndexExpander::
+    overlapArith)."""
+    if len(args) != 4:
+        raise PtrUndefined("%s has %d arguments" % (chk.describe(n), len(args)))
+    p, q = args[0], args[2]
+    k = ptr_int(chk, args[1], "the width n of %s" % chk.describe(n))
+    m = ptr_int(chk, args[3], "the width m of %s" % chk.describe(n))
+    w = width(chk.sort[p])
+    if w is None or k < 1 or m < 1:
+        raise PtrUndefined("%s: not an overlap of widths >= 1" % chk.describe(n))
+    bv = "bv%d" % w
+    ptr_width(chk, n, [bv], [q])
+    if k == 1 and m == 1:
+        return chk.mk_internal("=", "bool", None, [p, q])
+    if k >= 1 << w or m >= 1 << w:
+        return chk.mk_internal("true", "bool", None, [])
+
+    def lt(x, y, v):
+        d = chk.mk_internal("bvsub", bv, None, [x, y])
+        return chk.mk_internal(
+            "bvult", "bool", None, [d, chk.mk_internal("num", bv, v, [])]
+        )
+
+    return chk.mk_internal("or", "bool", None, [lt(q, p, k), lt(p, q, m)])
+
+
+def ptr_same(chk, n, args):
+    """A marker (addr, ptr-to-int, ptr-from-int, ptr-to-bits,
+    ptr-from-bits): its argument (PtrIndexExpander::expand, isMarker)."""
+    if len(args) != 1:
+        raise PtrUndefined("%s has %d arguments" % (chk.describe(n), len(args)))
+    ptr_width(chk, n, [chk.sort[n]], args)
+    return args[0]
+
+
+def ptr_binary(op, rsort):
+    def define(chk, n, args):
+        if len(args) != 2 or chk.sort[args[0]] != chk.sort[args[1]]:
+            raise PtrUndefined("%s: not two pointers of one width" % chk.describe(n))
+        if width(chk.sort[args[0]]) is None:
+            raise PtrUndefined(
+                "%s: a pointer is not of a bit-vector sort" % chk.describe(n)
+            )
+        return chk.mk_internal(op, rsort(chk, n, args), None, list(args))
+
+    return define
+
+
+# operator name -> (definition, integer argument positions (None: all after
+# the first, the ptr-index layout)); ptr-segment (an object, whose twin
+# obj.<k> the boundary relates to its numeral by a layout fact) is not
+# defined: a step that needs it is rejected
+PTR_DEFS = {
+    "ptr-index": lambda c, n, a: ptr_index_def(c, n, a, True),
+    "ptr-index-nusw": lambda c, n, a: ptr_index_def(c, n, a, True),
+    "ptr-index-nuw": lambda c, n, a: ptr_index_def(c, n, a, True),
+    "offset": lambda c, n, a: ptr_index_def(c, n, a, None),
+    "ptr-diff": ptr_binary("bvsub", lambda c, n, a: c.sort[a[0]]),
+    "ptr-eq": ptr_binary("=", lambda c, n, a: "bool"),
+    "overlap": ptr_overlap_def,
+    "addr": ptr_same,
+    "ptr-to-int": ptr_same,
+    "ptr-from-int": ptr_same,
+    "ptr-to-bits": ptr_same,
+    "ptr-from-bits": ptr_same,
+}
+PTR_UNDEFINED = {"ptr-segment"}
+
+
+def erase(chk, root, memo):
+    """The erasure of node root over the current structure: pointer nodes
+    unfolded by PTR_DEFS (each a definitional fact n = def, stated by a
+    union), every node above one rebuilt over the erased arguments (an
+    internal node); a node without pointer nodes below is itself."""
+    stack = [root]
+    while stack:
+        n = stack[-1]
+        if n in memo:
+            stack.pop()
+            continue
+        op, args = chk.op[n], chk.cur[n]
+        todo = [a for a in args if a not in memo and not ptr_int_slot(chk, n, a)]
+        if todo:
+            stack.extend(todo)
+            continue
+        stack.pop()
+        name = op[len("opaque:") :] if op.startswith("opaque:") else None
+        if name in PTR_UNDEFINED:
+            raise PtrUndefined("%s has no definition here" % chk.describe(n))
+        ea = [memo.get(a, a) for a in args]
+        if name in PTR_DEFS:
+            e = PTR_DEFS[name](chk, n, ea)
+            if chk.sort[e] != chk.sort[n]:
+                raise PtrUndefined(
+                    "%s: its definition is of sort %s" % (chk.describe(n), chk.sort[e])
+                )
+            chk.union(n, e)
+            chk.ptr_defs += 1
+        elif ea == list(args):
+            e = n
+        else:
+            e = chk.mk_internal(op, chk.sort[n], chk.param[n], ea)
+        memo[n] = e
+    return memo[root]
+
+
+def ptr_int_slot(chk, n, a):
+    """a is an integer argument of a pointer node n (not erased)."""
+    return (
+        chk.op[a] == "atom"
+        and chk.sort[a] == "other"
+        and chk.op[n].startswith("opaque:")
+    )
+
+
+def check_ptr(chk, s, param):
+    """ptr(<class>): <class> decides the sides, or else both sides erased
+    (the pointer operators unfolded by their definitions). Needs the log's
+    ptr-erasure extension."""
+    if "ptr-erasure" not in chk.ext:
+        return ["the log does not declare the ptr-erasure extension"]
+    m = re.fullmatch(r"([a-z]+)(?:\(([^()]*)\))?", param or "")
+    if not m or m.group(1) not in RULE_CLASSES or m.group(1) == "ptr":
+        return ["ptr(%s): not a rule class to decide the erased sides" % param]
+    cls, inner = m.group(1), m.group(2)
+    # the class on the sides as they are (pointer nodes opaque: what holds
+    # for every reading of them holds for their definitions); else on the
+    # erased sides
+    if RULE_CLASSES[cls](chk, s, inner) is None:
+        return None
+    memo = {}
+    try:
+        ea, eb = erase(chk, s.a, memo), erase(chk, s.b, memo)
+    except PtrUndefined as e:
+        return ["erasure: %s" % e]
+    t = Step("e", s.line)
+    for k in Step.__slots__:
+        setattr(t, k, getattr(s, k))
+    t.a, t.b = ea, eb
+    why = RULE_CLASSES[cls](chk, t, inner)
+    if not why:
+        chk.ptr_erased += 1
+    if why:
+        return (
+            ["erased %s" % why[0]]
+            + why[1:]
+            + ["erased sides: %s, %s" % (chk.describe(ea), chk.describe(eb))]
+        )
+    return None
+
+
 # The rule classes (docs/design/Arena.md, "Rule classes"): name -> check, or
 # None for a class not implemented yet. A check takes (checker, step,
 # parameter) and returns None (the fact holds) or a list of strings (what
@@ -2941,6 +3257,7 @@ RULE_CLASSES = {
     "bool": check_bool,
     "subst": check_subst,
     "cmp": check_cmp,
+    "ptr": check_ptr,
 }
 # Labels that do not start with a class name -> (class, parameter); P3
 # fills it for the rewriter's rule names.
@@ -3435,6 +3752,7 @@ def check(args):
     if args.rules:
         rules, premise_defs, machine = load_rules(args.rules, meta.get("rules"))
     chk = Checker(args.allow_unchecked, rules, programs=not args.no_programs)
+    chk.ext = meta.get("ext", set())
     if getattr(args, "oracle", None):
         chk.oracle = Oracle(
             args.z3, args.oracle_rlimit, args.oracle_depth, args.oracle_on_fail
@@ -3605,6 +3923,11 @@ def main(argv=None):
     )
     for c in sorted(chk.by_class):
         print("rule.%s: %d" % (c, chk.by_class[c]))
+    if chk.ext:
+        print("ext: %s" % " ".join(sorted(chk.ext)))
+    if "ptr-erasure" in chk.ext:
+        print("ptr.defs: %d" % chk.ptr_defs)
+        print("ptr.erased: %d" % chk.ptr_erased)
     if chk.rules is not None or chk.n_prog["unchecked"]:
         print(
             "programs: replayed=%d builtin=%d unchecked=%d"

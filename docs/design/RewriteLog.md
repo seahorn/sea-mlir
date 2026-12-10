@@ -113,6 +113,9 @@ sides are one node is not written.
 {"t":"arena","version":1,"input":"<p>.in.terms","input-hash":"sha256:..."}
 ```
 
+A query with pointer operators or sorts adds `"ext":["ptr-erasure"]`
+(section "Pointers").
+
 The input by reference, as `sea-rewrite-bench --arena-log-input-ref`
 writes it. No `rules` field: the e steps are not rule programs (no `rid`,
 no `bind`); the class field is the claim the checker checks.
@@ -121,7 +124,8 @@ no `bind`); the class field is the claim the checker checks.
 
 `sea-vc --simplify --rewrite-log=<p>` writes `<p>.in.terms`,
 `<p>.out.terms` (the term format; foreign operators as `app`, arrays and
-other non-BV sorts as `other`) and `<p>.log`. Check:
+other non-BV sorts as `other`, pointers as `bv<w>` under `ptr-erasure`)
+and `<p>.log`. Check:
 
 ```
 utils/arena-check.py <p>.log --input <p>.in.terms --output <p>.out.terms
@@ -129,7 +133,9 @@ utils/arena-check.py <p>.log --input <p>.in.terms --output <p>.out.terms
 
 Errors (sea-vc stops, exit 1):
 
-- `vc.rewrite-log`: a file cannot be written, or a node has no sort;
+- `vc.rewrite-log`: a file cannot be written, a node has no sort, or a
+  rule fired at a pointer operator in a log without `ptr-erasure` (its
+  input has no pointer);
 - `vc.rewrite-log-runs`: a second VC run in the process (one log per
   process), or no `--simplify` rewriter;
 - `vc.rewrite-log-cache`: the rewriter's cache is not empty when the log
@@ -158,15 +164,16 @@ pointer compare is not a `cmp` step), and the checker rejects it
 (`e.rule-unknown`) unless the label is trusted (`--allow-unchecked`) or
 the untrusted oracle accepts it (`--oracle=z3`, verdict `partial`).
 
-A firing whose left side is a foreign operator (`ptr-eq`,
-`ptr-index-nusw`, `select`, ...) has the class `none` whatever its label:
-the classes do not interpret its root. Its label is `foreign.` followed
-by the first `ptr.*` or `row.*` name the call counted, else by the rule
-as above (a call at `ptr-eq` may count a normalization of its operands
-first, such as `bv.ac.mul`, or only the decision of an ite push,
-`cmp.bvnum`): `foreign.ptr.eq.order`, `foreign.cmp.bvnum`. So
-`--allow-unchecked foreign.cmp.bvnum` trusts only the steps at foreign
-operators, not the `cmp.bvnum` steps the `eval` class checks.
+A firing whose left side is a foreign operator that is not a pointer
+operator (`select`, `store`, `const-array`) has the class `none` whatever
+its label: the classes do not interpret its root. Its label is `foreign.`
+followed by the first `row.*` name the call counted, else by the rule as
+above: `foreign.row.const-array`. So `--allow-unchecked
+foreign.cmp.bvnum` trusts only steps at foreign operators, not the
+`cmp.bvnum` steps the `eval` class checks. A firing at a pointer operator
+has the class `ptr(<class>)` of the table in "Pointers" (its label the
+first `ptr.*` name the call counted, else `cmp.ite-push`, else the rule);
+one that the table does not list is `foreign.<label>` with class `none`.
 
 | label | rewrite | class |
 |---|---|---|
@@ -192,16 +199,101 @@ operators, not the `cmp.bvnum` steps the `eval` class checks.
 | `bv.extract.concat`, `bv.extract.extract`, `bv.extract.full`, `bv.extract.num` | extract | `slice` |
 | `bv.zext.num`, `bv.sext.num` | extension of a numeral | `eval` |
 | `row.const-array` | `select(const-array(I,v), j) ~> v` | none (array axiom: the array class, A3) |
-| `add.pull-ite`, `ptrindex.*`, `ptr.*`, `cmp.same-base`, `sub.same-base`, `diff.*`, `offset.flat` | pointer rules and ite lifting through a foreign operator | none |
+| `ptrindex.*`, `ptr.*`, `diff.*`, `cmp.same-base` at a pointer operator | pointer rules | `ptr(<class>)` ("Pointers") |
+| `add.pull-ite`, `sub.same-base`, `offset.flat` | ite lifting through a foreign operator, offsets | none |
 | `vc.query-fold` | the query assembly (above) | `bool` |
 
-The pointer rules fire only on queries with pointers (programs with
-memory). The BV programs the first version targets have none. Under the
-format's uninterpreted reading some pointer steps are not even valid
-(`ptr.eq.order`, `ptr-eq(p, q) ~> ptr-eq(q, p)`, holds for pointer
-equality, not for every function), so neither a class nor the oracle can
-accept them: certifying them needs a pointer layer in the format, or a
-log of the erased query.
+A step whose class is in the table and whose sides hold a pointer
+operator or sort is `ptr(<class>)` under `ptr-erasure`: the class decides
+it on the sides as they are, else on their erasures.
+
+## Pointers (extension ptr-erasure)
+
+The checker reads a pointer operator as the bit-vector term the solver
+boundary erases it to: the solver never sees a pointer, so the claim
+"input and output are equivalent" is about the erased queries, and the
+erasure is what each pointer operator means to it. (A pointer theory with
+provenance, PtrSort.md, would replace these definitions; the log format
+and the writer would stay.)
+
+The boundary is `SeaOpSem::solverTerm` (lib/VC/OpSem.cpp:91): with
+`--simplify` it is `SeaMRewriter::solverTerm` (include/sea/Expr/
+SeaMRules.hh:8217), whose last step is `expandPtrIndex`, the
+`PtrIndexExpander` of include/sea/Expr/ExprOpPtr.hh (`expand`, line 585)
+with SeaM's flat sum as the arithmetic of a node (SeaMRules.hh:438): the
+same value as the default arithmetic, so the checker uses the value.
+`ptr(w)` is `bv(w)`; the writer gives pointer atoms and nodes the sort
+`bv<w>` in the term files and the `d` steps (`ExprBridge::
+setPtrSortAsBv`). Integer arguments (strides, constants, the offset `K`,
+overlap widths) are atoms of sort `other` named by the integer as the
+Expr library prints it: a decimal, or for a magnitude of 65535 or more
+`0x` and the hexadecimal digits, the sign after the `0x`
+(`TerminalTrait<mpz_class>::print`, include/sea/Expr/ExprOpCore.hh).
+
+| operator (term file name) | definition (w the address width) |
+|---|---|
+| `ptr-index`, `ptr-index-nusw`, `ptr-index-nuw` `(b, x1, s1, ..., xm, sm, c, K)` | `b + x1*s1 + ... + xm*sm + c + K` mod 2^w (the promise of `-nusw` / `-nuw` is not part of the value) |
+| `offset (x1, s1, ..., c, K)` | `x1*s1 + ... + c + K` |
+| `ptr-diff (p, q)` | `bvsub(p, q)` |
+| `addr`, `ptr-to-int`, `ptr-to-bits`, `ptr-from-int`, `ptr-from-bits` `(p)` | `p` |
+| `ptr-eq (p, q)` | `p = q` |
+| `overlap (p, n, q, m)` | `p = q` if n = m = 1; true if n or m >= 2^w; else `(q - p) <u n or (p - q) <u m` |
+| `ptr-segment (k, a)` | not defined: the boundary erases it to the constant `obj.<k>` and states `obj.<k> = a` as a layout fact outside the query; a step that needs it is rejected |
+
+The definitions are in one place, `PTR_DEFS` in utils/arena-check.py.
+The class `ptr(<class>)` first runs `<class>` on the two sides as they
+are (pointer nodes opaque: what holds for every reading of them holds for
+the erasure); if it fails, the checker erases both sides over the current
+structure (each pointer node replaced by its definition, every node above
+one rebuilt; nodes of the checker's own, outside the binding), states each
+definition `n = def(n)` as a fact, and runs `<class>` on the erased sides.
+A log without the extension checks as before; a `ptr(...)` step in such a
+log is rejected. A checker refuses a log with an extension it does not
+know (`log.ext`). The Lean readers ignore header fields they do not read,
+so they take pointer operators as uninterpreted (sound: a step valid
+for every reading is valid for the erasure) and reject the `ptr(...)`
+classes as unknown.
+
+The writer's classes at a pointer operator:
+
+| label | rewrite | class |
+|---|---|---|
+| `ptr.eq.order`, `ptr.overlap.order` | `ptr-eq(p, q) ~> ptr-eq(q, p)` | `ptr(bool)` |
+| `cmp.ite-push`, `cmp.bvnum`, `ptr.overlap.decided`, `ptr.overlap.ite-push` | an ite push over addresses, leaves decided by numerals | `ptr(bool)` |
+| `ptrindex.pull-ite`, `ptrindex.pull-ite-index`, `diff.ite-same-base` | ite lifting | `ptr(bool)` |
+| `ptrindex.trivial`, `ptrindex.fold`, `ptrindex.fold-dropped-flags`, `ptrindex.merge`, `ptrindex.absorb-k`, `ptrindex.cancel-neg`, `ptrindex.base-num` | node arithmetic | `ptr(lin)` |
+| `ptr.eq.cancel-num`, `ptr.overlap.cancel-num`, `diff.self`, `diff.same-base`, `diff.erase`, `cmp.same-base` | linear | `ptr(lin)` |
+| another label with a class in the table above | | `ptr(<that class>)` |
+
+A rule that holds only under provenance or a promise is rejected: a
+decision that two objects' addresses differ (`cmp.diff-base`, premise
+A-SEP), that an access of size 0 is vacuous (A-NULL), or that a `-nusw`
+node does not wrap. Such a decision counts a `premise.*` name; the
+writer logs the step like any other (the log has no premises), and the
+checker rejects it. None fired in the logs of 66 bench queries and 186
+test/VC queries with `--lower --simplify`; test/Expr/arena-check-ptr.test
+has hand-written ones.
+
+### What the Lean checkers would need
+
+- The header: refuse an unknown `ext`; with `ptr-erasure`, read the term
+  files' pointer atoms and nodes as `bv<w>` (they already are) and the
+  integer arguments as literals.
+- The definitions: one `def` per operator of the table, over the
+  bit-vector model of the BV slice (`BitVec w`): `ptr-index*` and
+  `offset` a sum of products with numerals, `ptr-diff` `bvsub`, the
+  markers the identity, `ptr-eq` equality, `overlap` the disjunction of
+  two `bvult`. Their soundness is definitional: the claim is stated over
+  the erased query, so no lemma relates them to a pointer model.
+- The class `ptr(<class>)`: an elaboration step that unfolds the
+  definitions in the two sides (new nodes, each with its definitional
+  fact), then the existing class proof on the unfolded sides. The `lin`
+  steps unfold to sums and products by numerals (`lin`'s linear forms);
+  `ptr.eq.order` and the ite pushes unfold to `=` and `ite` (the `bool`
+  class's propositional abstraction with equality atoms). No new class
+  proof is needed; the new proof obligation is that the unfolding of a
+  node is equal to it, which holds by the definitions (`rfl` per
+  operator).
 
 ## Arrays
 

@@ -1,0 +1,50 @@
+// The ptr-erasure extension of utils/arena-check.py (docs/design/
+// RewriteLog.md, "Pointers"): a pointer operator means the bit-vector term
+// the solver boundary erases it to; the class ptr(<class>) decides a step
+// on the erased sides. A step that holds only with provenance or a promise
+// is rejected; a log without the extension cannot use the class; an
+// unknown extension is refused.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+RUN: %python %S/Inputs/arena-check-ptr.py %t
+
+// each pointer rule the writer classes: ok
+RUN: %{chk} %t/order.log --input %t/order.in.terms --output %t/order.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/fold.log --input %t/fold.in.terms --output %t/fold.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/trivial.log --input %t/trivial.in.terms --output %t/trivial.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/ite-push.log --input %t/ite-push.in.terms --output %t/ite-push.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/to-int.log --input %t/to-int.in.terms --output %t/to-int.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/diff-self.log --input %t/diff-self.in.terms --output %t/diff-self.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/overlap.log --input %t/overlap.in.terms --output %t/overlap.out.terms | FileCheck %s --check-prefix=OK
+OK: rule.ptr: 1
+OK: ext: ptr-erasure
+OK: ptr.defs: {{[1-9]}}
+OK: ptr.erased: 1
+OK: verdict: ok
+
+// the same classes without the definitions: rejected
+RUN: not %{chk} %t/order-bool.log --input %t/order-bool.in.terms --output %t/order-bool.out.terms | FileCheck %s --check-prefix=OPAQUE
+RUN: not %{chk} %t/to-int-lin.log --input %t/to-int-lin.in.terms --output %t/to-int-lin.out.terms | FileCheck %s --check-prefix=OPAQUE
+OPAQUE: verdict: rejected
+
+// provenance (two objects differ) and the -nusw promise (no wrap) are not
+// part of the erasure: rejected
+RUN: not %{chk} %t/sep.log --input %t/sep.in.terms --output %t/sep.out.terms | FileCheck %s --check-prefix=SEP
+SEP: error: [e.ptr] {{.*}} rule cmp.ite-push [ptr]: erased a is True and b is False
+SEP: verdict: rejected
+RUN: not %{chk} %t/nowrap.log --input %t/nowrap.in.terms --output %t/nowrap.out.terms | FileCheck %s --check-prefix=NOWRAP
+NOWRAP: error: [e.ptr] {{.*}} rule ptr.nowrap [ptr]: erased a is False and b is True
+NOWRAP: verdict: rejected
+
+// an object has no definition here
+RUN: not %{chk} %t/segment.log --input %t/segment.in.terms --output %t/segment.out.terms | FileCheck %s --check-prefix=SEG
+SEG: error: [e.ptr] {{.*}} erasure: node 2 (opaque:ptr-segment bv64) has no definition here
+
+// the class needs the extension; an unknown extension is refused
+RUN: not %{chk} %t/order-noext.log --input %t/order-noext.in.terms --output %t/order-noext.out.terms | FileCheck %s --check-prefix=NOEXT
+NOEXT: error: [e.ptr] {{.*}} the log does not declare the ptr-erasure extension
+RUN: not %{chk} %t/order-unknown.log --input %t/order-unknown.in.terms --output %t/order-unknown.out.terms | FileCheck %s --check-prefix=UNKNOWN
+UNKNOWN: error: [log.ext] line 1: the log needs the extension ptr-theory, which this checker does not know
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
