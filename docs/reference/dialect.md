@@ -679,6 +679,56 @@ Effects: `MemoryEffects::Effect{}`
 
 
 
+### `sea.call` (::sea::CallOp)
+
+_The value of a sea.func on the operands_
+
+Syntax:
+
+```
+operation ::= `sea.call` $callee `(` $operands `)` prop-dict attr-dict `:`
+              functional-type($operands, results)
+```
+
+The callee's body with its arguments replaced by the operands
+(docs/design/PureFunctions.md). The callee is a `sea.func` of the
+module; operand and result types are its signature. A call is pure
+and cannot fail. A call in a `sea.func` that reaches that function
+again (recursion) is an error.
+
+```mlir
+%ok = sea.call @in_range(%i, %z, %n) : (i32, i32, i32) -> i1
+```
+
+Traits: `AlwaysSpeculatableImplTrait`
+
+Interfaces: `ArgAndResultAttrsOpInterface`, `CallOpInterface`, `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`, `SymbolUserOpInterface`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>callee</code></td><td>::mlir::FlatSymbolRefAttr</td><td>flat symbol reference attribute</td></tr>
+<tr><td><code>arg_attrs</code></td><td>::mlir::ArrayAttr</td><td>Array of dictionary attributes</td></tr>
+<tr><td><code>res_attrs</code></td><td>::mlir::ArrayAttr</td><td>Array of dictionary attributes</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `operands` | variadic of signless integer |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| &laquo;unnamed&raquo; | variadic of signless integer |
+
+
+
 ### `sea.concat` (::sea::ConcatOp)
 
 _SMT concat: `hi` above `lo`_
@@ -946,6 +996,49 @@ Effects: `MemoryEffects::Effect{}`
 
 
 
+### `sea.func` (::sea::FuncOp)
+
+_A macro: a named expression over integer arguments_
+
+A pure function of integers, called with `sea.call`. The first version
+is a macro facility (docs/design/PureFunctions.md): every call means
+the body with the arguments substituted.
+
+```mlir
+sea.func @in_range(%i: i32, %lo: i32, %hi: i32) -> i1 {
+  %a = sea.icmp ule, %lo, %i : i32
+  %b = sea.icmp ule, %i, %hi : i32
+  %ok = sea.and %a, %b : i1
+  sea.return %ok : i1
+}
+```
+
+Verifier: arguments and results are integers, at least one result;
+the body is one block ending in `sea.return`; every other op is a sea
+op without regions, successors or memory effects, with integer
+operands and results only and no `nsw` / `nuw` promise (so a call
+cannot fail): no nondet, assume, assert, memory, pointer or print op,
+no control flow (`sea.select` is the only conditional). A body may
+call other macros (`sea.call`); a recursive call, direct or through
+other macros, is an error (`sea.call`'s verifier).
+
+Traits: `IsolatedFromAbove`, `SymbolName`, `SymbolVisibility`
+
+Interfaces: `ArgAndResultAttrsOpInterface`, `CallableOpInterface`, `FunctionOpInterface`, `Symbol`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>sym_name</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>function_type</code></td><td>::mlir::TypeAttr</td><td>type attribute of function type</td></tr>
+<tr><td><code>sym_visibility</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>arg_attrs</code></td><td>::mlir::ArrayAttr</td><td>Array of dictionary attributes</td></tr>
+<tr><td><code>res_attrs</code></td><td>::mlir::ArrayAttr</td><td>Array of dictionary attributes</td></tr>
+</table>
+
+
+
 ### `sea.func_addr` (::sea::FuncAddrOp)
 
 _The address of a function (a size-0 object)_
@@ -956,11 +1049,13 @@ Syntax:
 operation ::= `sea.func_addr` $name attr-dict `:` qualified(type($result))
 ```
 
-Unique per function, comparable and storable.
+Unique per function, comparable and storable. The name is a program
+function's (a C function's) and need not resolve; naming a `sea.func`
+(a macro, which is no object) is an error.
 
 Traits: `AlwaysSpeculatableImplTrait`
 
-Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`
+Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`, `SymbolUserOpInterface`
 
 Effects: `MemoryEffects::Effect{}`
 
@@ -2509,6 +2604,30 @@ Effects: `MemoryEffects::Effect{}`
 | Result | Description |
 | :----: | ----------- |
 | `result` | signless integer |
+
+
+
+### `sea.return` (::sea::ReturnOp)
+
+_The values of a sea.func_
+
+Syntax:
+
+```
+operation ::= `sea.return` ($values^ `:` type($values))? attr-dict
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `HasParent<FuncOp>`, `ReturnLike`, `Terminator`
+
+Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`, `RegionBranchTerminatorOpInterface`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `values` | variadic of signless integer |
 
 
 

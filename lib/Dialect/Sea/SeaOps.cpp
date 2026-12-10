@@ -13,7 +13,9 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/FunctionImplementation.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 using namespace mlir;
 using namespace sea;
@@ -2025,21 +2027,7 @@ static void reachableFrom(Block *from, llvm::SmallPtrSetImpl<Block *> &seen) {
 static std::string summaryOpRefusal(Operation *op) {
   if (isa<YieldOp>(op))
     return op == &op->getBlock()->back() ? "" : "a sea.yield before the end";
-  if (!isa<SeaDialect>(op->getDialect()))
-    return "an op of another dialect";
-  if (op->getNumRegions() || op->getNumSuccessors() ||
-      op->hasTrait<OpTrait::IsTerminator>())
-    return "control flow or a nested region";
-  if (!isMemoryEffectFree(op))
-    return "an op with effects (nondet, assume, assert, store, print)";
-  auto isInt = llvm::IsaPred<IntegerType>;
-  if (!llvm::all_of(op->getOperandTypes(), isInt) ||
-      !llvm::all_of(op->getResultTypes(), isInt))
-    return "a non-integer operand or result (memory, pointer, address or "
-           "struct: a load or pointer op could fail)";
-  if (op->hasAttr("nsw") || op->hasAttr("nuw"))
-    return "a no-wrap promise (nsw / nuw)";
-  return "";
+  return macroBodyRefusal(op);
 }
 
 static LogicalResult verifySummaryRegion(LoopOp loop, Region &r,
@@ -2747,3 +2735,125 @@ LogicalResult PrintEndOp::verify() {
 }
 
 } // namespace sea
+
+//===----------------------------------------------------------------------===//
+// Macros: sea.func, sea.call, sea.return (docs/design/PureFunctions.md)
+//===----------------------------------------------------------------------===//
+
+std::string sea::macroBodyRefusal(Operation *op) {
+  if (!isa<SeaDialect>(op->getDialect()))
+    return "an op of another dialect";
+  if (op->getNumRegions() || op->getNumSuccessors() ||
+      op->hasTrait<OpTrait::IsTerminator>())
+    return "control flow or a nested region";
+  if (!isMemoryEffectFree(op))
+    return "an op with effects (nondet, assume, assert, store, print)";
+  auto isInt = llvm::IsaPred<IntegerType>;
+  if (!llvm::all_of(op->getOperandTypes(), isInt) ||
+      !llvm::all_of(op->getResultTypes(), isInt))
+    return "a non-integer operand or result (memory, pointer, address or "
+           "struct: a load or pointer op could fail)";
+  if (op->hasAttr("nsw") || op->hasAttr("nuw"))
+    return "a no-wrap promise (nsw / nuw)";
+  return "";
+}
+
+ParseResult FuncOp::parse(OpAsmParser &parser, OperationState &result) {
+  auto buildFuncType =
+      [](Builder &b, ArrayRef<Type> args, ArrayRef<Type> results,
+         function_interface_impl::VariadicFlag,
+         std::string &) { return b.getFunctionType(args, results); };
+  return function_interface_impl::parseFunctionOp(
+      parser, result, /*allowVariadic=*/false,
+      getFunctionTypeAttrName(result.name), buildFuncType,
+      getArgAttrsAttrName(result.name), getResAttrsAttrName(result.name));
+}
+
+void FuncOp::print(OpAsmPrinter &p) {
+  function_interface_impl::printFunctionOp(
+      p, *this, /*isVariadic=*/false, getFunctionTypeAttrName(),
+      getArgAttrsAttrName(), getResAttrsAttrName());
+}
+
+LogicalResult FuncOp::verify() {
+  auto isInt = llvm::IsaPred<IntegerType>;
+  if (!llvm::all_of(getArgumentTypes(), isInt) ||
+      !llvm::all_of(getResultTypes(), isInt))
+    return emitOpError("arguments and results must be integers (a macro "
+                       "is a function of integers; memory, pointers and "
+                       "structs are later work)");
+  if (getResultTypes().empty())
+    return emitOpError("needs at least one result (a macro is a value)");
+  return success();
+}
+
+LogicalResult FuncOp::verifyRegions() {
+  Block &b = getBody().front();
+  if (b.empty() || !isa<ReturnOp>(b.back()))
+    return emitOpError("body must end with sea.return (one block, no "
+                       "control flow)");
+  for (Operation &op : b.without_terminator())
+    if (std::string why = macroBodyRefusal(&op); !why.empty())
+      return op.emitOpError("not allowed in a sea.func body: ") << why;
+  return success();
+}
+
+LogicalResult ReturnOp::verify() {
+  auto fn = cast<FuncOp>((*this)->getParentOp());
+  if (getValues().getTypes() != fn.getResultTypes())
+    return emitOpError("operand types must be the result types of the "
+                       "enclosing sea.func");
+  return success();
+}
+
+/// True if a call in \p from's body reaches \p target (\p from included),
+/// through the macros of the nearest symbol table.
+static bool callsReach(FuncOp from, FuncOp target,
+                       SymbolTableCollection &symbolTable,
+                       llvm::SmallPtrSetImpl<Operation *> &seen) {
+  if (from == target)
+    return true;
+  if (!seen.insert(from).second)
+    return false;
+  WalkResult r = from.walk([&](CallOp call) {
+    auto callee =
+        symbolTable.lookupNearestSymbolFrom<FuncOp>(call, call.getCalleeAttr());
+    if (callee && callsReach(callee, target, symbolTable, seen))
+      return WalkResult::interrupt();
+    return WalkResult::advance();
+  });
+  return r.wasInterrupted();
+}
+
+LogicalResult CallOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  Operation *sym = symbolTable.lookupNearestSymbolFrom(*this, getCalleeAttr());
+  if (!sym)
+    return emitOpError("no sea.func named ") << getCalleeAttr();
+  auto fn = dyn_cast<FuncOp>(sym);
+  if (!fn)
+    return emitOpError() << getCalleeAttr() << " is no sea.func";
+  if (getOperandTypes() != fn.getArgumentTypes() ||
+      getResultTypes() != fn.getResultTypes())
+    return emitOpError("operand and result types must be the signature of ")
+           << getCalleeAttr();
+  // no recursion (docs/design/PureFunctions.md, D5): a call in a macro
+  // whose callee reaches that macro again
+  if (auto self = (*this)->getParentOfType<FuncOp>()) {
+    llvm::SmallPtrSet<Operation *, 8> seen;
+    if (callsReach(fn, self, symbolTable, seen))
+      return emitOpError("recursive call of ")
+             << self.getSymNameAttr()
+             << " (call.recursive: a macro has no recursion)";
+  }
+  return success();
+}
+
+LogicalResult FuncAddrOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  // a program function's name need not resolve; a macro is no object
+  if (isa_and_nonnull<FuncOp>(
+          symbolTable.lookupNearestSymbolFrom(*this, getNameAttr())))
+    return emitOpError() << getNameAttr()
+                         << " is a sea.func (a macro), not a function "
+                            "with an address";
+  return success();
+}

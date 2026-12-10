@@ -59,9 +59,15 @@ struct InputNameQuery {
 /// position (see above). Null on
 /// error (reported through the context's diagnostics). With `query`, also
 /// records what each of its names named (before any pass).
+/// Also null when checkTopLevelOps fails.
 mlir::OwningOpRef<mlir::ModuleOp>
 parseInputFile(llvm::StringRef filename, mlir::MLIRContext *context,
                InputNameQuery *query = nullptr);
+
+/// The ops of \p module's body are `sea.program` and `sea.func` only (the
+/// tools select programs and skip macros; anything else would be skipped
+/// in silence): error `input.top-level-op` otherwise.
+mlir::LogicalResult checkTopLevelOps(mlir::ModuleOp module);
 
 } // namespace sea
 

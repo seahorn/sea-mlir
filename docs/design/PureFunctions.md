@@ -1,7 +1,13 @@
 # Pure functions in sea (proposal)
 
-Status: approach accepted with the recommendations of section 8 (D1-D10);
-stage 1 in progress. This note proposes pure
+Status: approach accepted with the recommendations of section 8 (D1-D10).
+Stage 1 implemented: `sea.func`, `sea.call`, `sea.return` and their
+verifier (`sea::macroBodyRefusal`, shared with the summary regions), the
+refusal of `sea.func_addr` of a macro, and the top-level check of sea-run /
+sea-vc inputs (`sea::checkTopLevelOps`: `sea.program` and `sea.func` only,
+error `input.top-level-op` otherwise). Until stages 2 and 3, a program
+with a call stops visibly: sea-run with `unsupported op 'sea.call'`, sea-vc
+with `vc.unsupported-op`. This note proposes pure
 functions in the sea dialect: definitions of values from values, written
 as ordinary functions in a module, called from a program, from a
 `sea.box.all` / `sea.box.set` body, from another function, and from the

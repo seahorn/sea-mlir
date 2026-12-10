@@ -9,7 +9,9 @@
 
 #include "sea/Interp/ParseInput.h"
 
+#include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Interp/Interpreter.h"
+#include "sea/Support/Diag.h"
 
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/AsmParser/AsmParserState.h"
@@ -149,8 +151,12 @@ OwningOpRef<ModuleOp> parseInputFile(StringRef filename, MLIRContext *context,
   llvm::SourceMgr sm;
   sm.AddNewSourceBuffer(std::move(buf), llvm::SMLoc());
   // bytecode carries no source positions: the plain parser
-  if (isBytecode(*sm.getMemoryBuffer(sm.getMainFileID())))
-    return parseSourceFile<ModuleOp>(sm, config);
+  if (isBytecode(*sm.getMemoryBuffer(sm.getMainFileID()))) {
+    OwningOpRef<ModuleOp> m = parseSourceFile<ModuleOp>(sm, config);
+    if (m && failed(checkTopLevelOps(*m)))
+      return nullptr;
+    return m;
+  }
   Location fileLoc = FileLineColLoc::get(
       context, sm.getMemoryBuffer(sm.getMainFileID())->getBufferIdentifier(), 0,
       0);
@@ -165,8 +171,25 @@ OwningOpRef<ModuleOp> parseInputFile(StringRef filename, MLIRContext *context,
       arg.setLoc(withPosition(arg.getLoc(), sm, adef.loc.Start));
   if (query)
     lookUpNames(state, *query);
-  return mlir::detail::constructContainerOpForParserIfNecessary<ModuleOp>(
-      &block, context, fileLoc);
+  OwningOpRef<ModuleOp> module =
+      mlir::detail::constructContainerOpForParserIfNecessary<ModuleOp>(
+          &block, context, fileLoc);
+  if (module && failed(checkTopLevelOps(*module)))
+    return nullptr;
+  return module;
+}
+
+LogicalResult checkTopLevelOps(ModuleOp module) {
+  for (Operation &op : *module.getBody())
+    if (!isa<ProgramOp, FuncOp>(op)) {
+      diag::error("input.top-level-op",
+                  "'" + op.getName().getStringRef() +
+                      "' at the top level: an input holds sea.program and "
+                      "sea.func ops only",
+                  op.getLoc());
+      return failure();
+    }
+  return success();
 }
 
 } // namespace sea

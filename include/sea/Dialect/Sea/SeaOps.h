@@ -10,7 +10,9 @@
 #include "mlir/IR/Dialect.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Interfaces/InferIntRangeInterface.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -34,6 +36,13 @@ namespace sea {
 /// The verifier of NondetSiteOpInterface: a present context is not empty
 /// and its entries are non-negative i64 integers.
 mlir::LogicalResult verifySiteContext(mlir::Operation *op, mlir::ArrayAttr ctx);
+/// Why \p op may not be in the body of a macro (`sea.func`) or of a
+/// `sea.loop` summary region, other than as its terminator; empty: it may
+/// (docs/design/PureFunctions.md, section 2). A sea op without regions,
+/// successors, terminator role or memory effects, with integer operands and
+/// results only and no `nsw` / `nuw`: such an op is total, so the body
+/// cannot fail. `sea.call` passes.
+std::string macroBodyRefusal(mlir::Operation *op);
 /// The summary entry `*` of a context (docs/design/PureLoops.md, D6): the
 /// context c·[*] of a summarized loop's one iteration, which no execution
 /// produces (iteration indices are non-negative), so its keys are disjoint
