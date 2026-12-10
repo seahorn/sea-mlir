@@ -30,12 +30,13 @@ RUN: FileCheck %s --check-prefix=ARR < %t/mem.out.terms
 ARR: app bv8 "select"
 RUN: %{chk} %t/mem.log --input %t/mem.in.terms --output %t/mem.out.terms | FileCheck %s --check-prefix=OK
 
-// a pointer rule has no class: rejected, or partial with its label trusted
+// a rule at a pointer operator has no class and a label of its own
+// (foreign.<rule>): rejected, or partial with the labels trusted
 RUN: sea-vc %S/ptr-sort-join.mlir --simplify --rewrite-log=%t/ptr > /dev/null
 RUN: not %{chk} %t/ptr.log --input %t/ptr.in.terms --output %t/ptr.out.terms | FileCheck %s --check-prefix=PTR
-PTR: error: [e.rule-unknown] {{.*}} rule cmp.bvnum has no rule class
-RUN: %{chk} %t/ptr.log --input %t/ptr.in.terms --output %t/ptr.out.terms --allow-unchecked cmp.bvnum | FileCheck %s --check-prefix=PARTIAL
-PARTIAL: unchecked: 1 cmp.bvnum=1
+PTR: error: [e.rule-unknown] {{.*}} rule foreign.{{[^ ]+}} has no rule class
+RUN: %python %S/Inputs/rewrite-log-trust.py %sea_src_root/utils/arena-check.py %t/ptr | FileCheck %s --check-prefix=PARTIAL
+PARTIAL: unchecked: {{[1-9][0-9]*}} foreign.
 PARTIAL: verdict: partial
 
 // the query is the same with and without the log

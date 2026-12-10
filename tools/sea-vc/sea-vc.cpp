@@ -102,6 +102,7 @@
 #include "mlir/Support/Timing.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
@@ -6121,6 +6122,12 @@ int main(int argc, char **argv) {
     std::function<void(sea::stats::Report &)> rwLogLines;
     expr::Expr rwRawQuery;
     expr::ExprVector rwRawSides, rwRawProps;
+    // the rewriter's listener never outlives the log (an early return
+    // destroys the guard before rwLog)
+    llvm::scope_exit rwLogDetach([&] {
+      if (rwLog && sem.seamRewriter())
+        sem.seamRewriter()->stats().listener = nullptr;
+    });
     if (!rewriteLog.empty()) {
       if (vcRuns > 1 || !sem.simplifies() || !sem.seamRewriter()) {
         sea::diag::error("vc.rewrite-log-runs",
@@ -6232,17 +6239,18 @@ int main(int argc, char **argv) {
     lap("simplify-query");
     if (rwLog) {
       sem.seamRewriter()->stats().listener = nullptr;
-      std::string err;
-      if (!rwLog->finish({query}, err)) {
-        sea::diag::error("vc.rewrite-log", "--rewrite-log: " + err);
-        return 1;
-      }
       const expr::arena::RewriteLogStats &st = rwLog->stats();
+      // refused before finish(): no file is written
       if (st.nested) {
         sea::diag::error("vc.rewrite-log-nested",
                          "--rewrite-log: rule calls inside a rule call (" +
                              std::to_string(st.nested) +
                              "): their cached results are not in the log");
+        return 1;
+      }
+      std::string err;
+      if (!rwLog->finish({query}, err)) {
+        sea::diag::error("vc.rewrite-log", "--rewrite-log: " + err);
         return 1;
       }
       rwLogLines = [st](sea::stats::Report &r) {

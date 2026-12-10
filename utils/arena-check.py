@@ -110,7 +110,9 @@ ORACLE (untrusted, QA; docs/design/RewriteLog.md, "The oracle"):
   sat without a foreign symbol: e.oracle-refuted; unknown, the limit or
   sat with foreign symbols: e.oracle-undecided, unless the label is in
   --allow-unchecked (then unchecked). --oracle-on-fail also sends a step
-  its class rejects (counted in `oracle-fallback:`).
+  its class rejects (counted in `oracle-fallback:`); if the oracle does
+  not accept it, it is rejected: --allow-unchecked never overrides a
+  class rejection.
 
 FACTS (f steps, P3b): a lemma states an atom over bit-vector nodes of one
 width: ne(a, b) a != b; diff(a, b, c) a - b = c mod 2^w; range(a, lo, hi).
@@ -1127,7 +1129,9 @@ class Checker:
         """An e step no class decides (or one a class rejected: rejected is
         (class, why)) goes to the untrusted oracle: valid counts it per
         label (the verdict is then at best partial); refuted rejects;
-        undecided rejects unless the label is in --allow-unchecked."""
+        undecided rejects unless the label is in --allow-unchecked and no
+        class rejected the step (a trusted label never overrides a class's
+        rejection)."""
         res, why = self.oracle.check(self, s.a, s.b)
         if res == "valid":
             counts[s.rule] = counts.get(s.rule, 0) + 1
@@ -1137,9 +1141,15 @@ class Checker:
             what += " [%s: %s]" % (rejected[0], rejected[1][0])
         if res == "refuted":
             self.fail("e.oracle-refuted", "%s: the oracle finds a = b false" % what)
-        if s.rule in self.allow:
+        if rejected is None and s.rule in self.allow:
             self.unchecked[s.rule] = self.unchecked.get(s.rule, 0) + 1
             return
+        if rejected is not None:
+            self.fail(
+                "e.oracle-undecided",
+                "%s: its class rejects it and the oracle does not decide it: "
+                "%s" % (what, why),
+            )
         self.fail(
             "e.oracle-undecided",
             "%s: no class decides it and the oracle does not: %s "

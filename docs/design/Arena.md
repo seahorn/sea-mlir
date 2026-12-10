@@ -567,6 +567,11 @@ root lists of `q` (checked against the term files), and every converter
 between SMT-LIB and the term format. The term files are the queries the
 claim is about.
 
+Not in the trust base either: the opt-in oracle of `arena-check.py`
+(`--oracle=z3`, docs/design/RewriteLog.md), a solver run on steps no
+class decides; a step it accepts makes the verdict `partial`, never
+`ok`.
+
 ### Checkers
 
 Two checkers read the same log and term files:

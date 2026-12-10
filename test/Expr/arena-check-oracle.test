@@ -34,6 +34,11 @@ RUN: %{chk} %{in}/mul2-eval.log --input %{in}/mul2-eval.in.terms --output %{in}/
 FALLBACK: oracle: 0
 FALLBACK: oracle-fallback: 1 t.mul=1
 FALLBACK: verdict: partial
+// a trusted label does not override the class's rejection when the
+// oracle cannot decide the step
+RUN: not %{chk} %{in}/mul2-eval.log --input %{in}/mul2-eval.in.terms --output %{in}/mul2-eval.out.terms --oracle=z3 --oracle-on-fail --oracle-rlimit=1 --allow-unchecked t.mul | FileCheck %s --check-prefix=NOTRUST
+NOTRUST: error: [e.oracle-undecided] {{.*}} its class rejects it
+NOTRUST: verdict: rejected
 
 // read over write with select / store uninterpreted: undecided; trusted
 // by label, the step is unchecked

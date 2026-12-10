@@ -93,11 +93,19 @@ users is used directly. The cost is one `d` step per such firing.
 
 After the side conditions and guarantees are rewritten, sea-vc builds the
 query from the results with the folds of `land` / `lneg` (a part that
-became true is dropped, false absorbs, `!!x` is x). The writer rebuilds
-the input query's own Boolean skeleton (the `and` / `not` nodes above the
-parts) over the rewritten parts; that node is congruent to the input
-root. If it differs from the query sea-vc built, one step `e skeleton
-query` with the label `vc.query-fold` and class `bool` relates them.
+became true is dropped, false absorbs, `!!x` is x). The writer relates
+the two through the plain conjunction, `plain(S, G) = and(S, not(and(G)))`
+(an empty `and` is `true`), built without folds:
+
+- `e raw-query plain(raw parts)`: the input root, `mkQuery` over the raw
+  side conditions and guarantees, against the plain conjunction of them;
+- `plain(raw parts)` and `plain(rewritten parts)` are congruent (each part
+  is in the class of its rewrite): no step;
+- `e plain(rewritten parts) query`: the plain conjunction of the
+  rewritten parts against the query sea-vc built from them.
+
+Both have the label `vc.query-fold` and class `bool`; a step whose two
+sides are one node is not written.
 
 ### Header
 
@@ -119,6 +127,20 @@ other non-BV sorts as `other`) and `<p>.log`. Check:
 utils/arena-check.py <p>.log --input <p>.in.terms --output <p>.out.terms
 ```
 
+Errors (sea-vc stops, exit 1):
+
+- `vc.rewrite-log`: a file cannot be written, or a node has no sort;
+- `vc.rewrite-log-runs`: a second VC run in the process (one log per
+  process), or no `--simplify` rewriter;
+- `vc.rewrite-log-cache`: the rewriter's cache is not empty when the log
+  starts (a cached result would not be in the log);
+- `vc.rewrite-log-nested`: a rule call inside a rule call (its cached
+  results would not be in the log); no file is written.
+
+Option combinations that make several checks (`--reach`, `--split*`,
+`--check-inb`, `--unroll-check-cuts`, `--mem=lambda`) and `--seam` are
+refused when the command line is read.
+
 ## Rule labels and classes
 
 A rule call may count several names (RewriteStats::count): the rule and
@@ -138,10 +160,13 @@ the untrusted oracle accepts it (`--oracle=z3`, verdict `partial`).
 
 A firing whose left side is a foreign operator (`ptr-eq`,
 `ptr-index-nusw`, `select`, ...) has the class `none` whatever its label:
-the classes do not interpret its root. Its label is the first `ptr.*` or
-`row.*` name the call counted, else the rule as above (a call at
-`ptr-eq` may count a normalization of its operands first, such as
-`bv.ac.mul`, or only the decision of an ite push, `cmp.bvnum`).
+the classes do not interpret its root. Its label is `foreign.` followed
+by the first `ptr.*` or `row.*` name the call counted, else by the rule
+as above (a call at `ptr-eq` may count a normalization of its operands
+first, such as `bv.ac.mul`, or only the decision of an ite push,
+`cmp.bvnum`): `foreign.ptr.eq.order`, `foreign.cmp.bvnum`. So
+`--allow-unchecked foreign.cmp.bvnum` trusts only the steps at foreign
+operators, not the `cmp.bvnum` steps the `eval` class checks.
 
 | label | rewrite | class |
 |---|---|---|
@@ -219,8 +244,10 @@ not a timeout). Before the full trees it tries the sides cut at depth
   (`e.oracle-refuted`).
 - unknown, rlimit, or sat with foreign symbols (an uninterpreted reading
   is not the array theory): `e.oracle-undecided`, rejected unless the
-  label is in `--allow-unchecked`.
+  step has no class and its label is in `--allow-unchecked`.
 
 `--oracle-on-fail` also sends a step whose class rejects it to the
 oracle (a class is complete only up to its caps: `bool` has depth and
 assignment bounds); such steps are counted apart, in `oracle-fallback:`.
+If the oracle does not accept such a step, it is rejected:
+`--allow-unchecked` never overrides a class rejection.

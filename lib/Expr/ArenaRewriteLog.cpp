@@ -214,6 +214,10 @@ void RewriteLog::end(const Expr &lhs, const Expr &rhs) {
       }
   if (label.empty())
     label = "rw.unlabeled";
+  // a step at a foreign operator is labeled apart: trusting it
+  // (--allow-unchecked) must not trust the BV steps of the same rule
+  if (foreign)
+    label = "foreign." + label;
   I.step(lhs, rhs, label, foreign ? nullptr : rewriteRuleClass(label), m_stats);
   ++m_stats.firings;
 }
