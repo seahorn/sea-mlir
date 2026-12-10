@@ -59,7 +59,9 @@ const char *rewriteArrayRuleClass(llvm::StringRef l) {
       .Cases({"row.const-array", "row.store", "row.store-hit", "row.store-skip",
               "row.ite"},
              "array")
-      .Case("wow.collapse", "array")
+      .Cases({"wow.collapse", "wow.squash", "wow.const-same", "wow.self"},
+             "array")
+      .Case("arr.const-eq", "array")
       .Default(nullptr);
 }
 
@@ -83,6 +85,7 @@ std::string rewritePtrRuleClass(llvm::StringRef l) {
                   "ptrindex.base-num", "ptr.eq.cancel-num",
                   "ptr.overlap.cancel-num"},
                  "lin")
+          .Case("ptr.load-resolve", "slice")
           .Cases({"diff.self", "diff.same-base", "diff.erase", "cmp.same-base"},
                  "lin")
           .Default(nullptr);
@@ -311,6 +314,12 @@ void RewriteLog::end(const Expr &lhs, const Expr &rhs) {
   const bool foreign = I.A.op(lhsNode) == Op::Opaque;
   // the arrays layer: a select, store or const-array it writes
   const bool arrayOp = I.arr && I.arr->isLayerOp(lhsNode);
+  // an equation of two const-arrays (arr.const-eq) is decided by the class
+  // array too; its lhs is an EQ, not an operator of the layer
+  const bool arrayEq = I.arr && I.A.op(lhsNode) == Op::Eq &&
+                       llvm::any_of(names, [](const std::string &n) {
+                         return n == "arr.const-eq";
+                       });
   const bool ptrOp = lhs->op().getFamilyId() == OpFamilyId::PtrOp;
   if (ptrOp && !I.ptr)
     ++m_stats.ptrWithoutExt;
@@ -341,7 +350,9 @@ void RewriteLog::end(const Expr &lhs, const Expr &rhs) {
   if (label.empty())
     label = "rw.unlabeled";
   std::string cls;
-  if (arrayOp) {
+  if (arrayEq) {
+    cls = "array";
+  } else if (arrayOp) {
     // an array rule the class decides; another (wow.commute) has no class
     if (const char *c = rewriteArrayRuleClass(label))
       cls = c;

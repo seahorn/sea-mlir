@@ -201,14 +201,16 @@ def check_array(chk, s, param):
         walk, j = _read(chk, s, memo)
         # the read after k skips: select(M_k, j) (skip, a chain of skips)
         for m, kind, v in walk:
+            # select-store -> ite at any store of the walk (a's read is the
+            # read of each of them): valid whether or not i = j is decided
+            if kind in ("skip", "hit", "open") and _store_ite(chk, b, m, j):
+                return None
             if kind == "skip":
                 continue
             if _is(chk, b, "select", m, j):
                 return None
             if kind in ("hit", "const") and chk.find(v) == fb:
                 return None  # select-hit / select-const
-            if kind == "open" and _store_ite(chk, b, m, j):
-                return None  # select-store -> ite
             if kind == "ite" and _select_ite(chk, b, m, j):
                 return None  # select over ite
         return [
@@ -237,9 +239,12 @@ def check_array(chk, s, param):
 
 
 def _is_eq(chk, n, x, y):
+    """n is x = y: the equation, true when x and y are one class, or with
+    ptr-erasure the pointer compare ptr-eq (its erasure is the equation)."""
     if chk.find(x) == chk.find(y) and chk.op[n] == "true":
         return True
-    return _is(chk, n, "=", x, y) or _is(chk, n, "=", y, x)
+    ops = ["="] + (["opaque:ptr-eq"] if "ptr-erasure" in chk.ext else [])
+    return any(_is(chk, n, op, x, y) or _is(chk, n, op, y, x) for op in ops)
 
 
 def _store_ite(chk, b, m, j):
@@ -276,8 +281,12 @@ def _check_store(chk, s, memo):
     a, b = s.a, s.b
     n, j, w = chk.cur[a]
     fb = chk.find(b)
-    # store-self: store(M, j, select(M, j)) = M
-    if _is(chk, w, "select", n, j) and fb == chk.find(n):
+    # store-self: store(M, j, select(M, i)) = M, i = j
+    if (
+        _is(chk, w, "select", n, None)
+        and fb == chk.find(n)
+        and decide(chk, s, chk.cur[w][1], j, memo) is True
+    ):
         return None
     # store over a const-array of the same value
     if chk.op[n] == "const-array" and chk.find(chk.cur[n][0]) == chk.find(w):

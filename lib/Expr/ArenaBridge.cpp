@@ -15,6 +15,7 @@
 
 #include "llvm/ADT/SmallVector.h"
 
+#include <functional>
 #include <sstream>
 
 namespace expr {
@@ -411,7 +412,33 @@ Sort ExprBridge::peekSort(NodeId n) {
   if (!m_tc)
     m_tc = std::make_unique<TypeChecker>();
   ++m_stats.sortQueries;
-  return exprSort(m_tc->typeOf(o));
+  Sort r = exprSort(m_tc->typeOf(o));
+  if (r.known() || !m_ptrAsBv)
+    return r;
+  // under pointer erasure, terms over a shadow key (a PTR_INDEX over a
+  // bit-vector base, sea-lower-shadow) have no type for the type checker:
+  // their sort by structure (the erasure of such an index is the
+  // bit-vector of the base's width)
+  std::function<Expr(const Expr &)> ty = [&](const Expr &e) -> Expr {
+    Expr t = m_tc->typeOf(e);
+    if (t && !isOpX<op::ERROR_TY>(t))
+      return t;
+    if (op::ptr::isPtrIndex(e))
+      return ty(e->arg(0));
+    if (isOpX<op::ITE>(e) && e->arity() == 3)
+      return ty(e->arg(1));
+    if (isOpX<op::STORE>(e) && e->arity() == 3)
+      return ty(e->arg(0));
+    if (isOpX<op::SELECT>(e) && e->arity() == 2) {
+      Expr a = ty(e->arg(0));
+      return a && isOpX<op::ARRAY_TY>(a) ? sort::arrayValTy(a) : Expr();
+    }
+    return Expr();
+  };
+  Expr t = ty(o);
+  if (t && isOpX<op::BVSORT>(t))
+    r = Sort::bv(op::bv::width(t));
+  return r;
 }
 
 Sort ExprBridge::resolveSort(NodeId n) {

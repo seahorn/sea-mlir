@@ -55,8 +55,11 @@ std::string ArrayTermLayer::arraySort(NodeId n) {
     // a node imported from Expr: its type (a const-array's domain operand
     // is a sort, of type TYPE_TY: not an array)
     w = sortWordOfType(m_tc->typeOf(o));
-  } else if (op == Op::Opaque || op == Op::Ite) {
-    // a node made in the arena (a step's fresh copy): by its structure
+  }
+  if (w.empty() && (op == Op::Opaque || op == Op::Ite)) {
+    // a node made in the arena (a step's fresh copy), or one the type
+    // checker has no type for (a store at a shadow key, a PTR_INDEX over a
+    // bit-vector base, under pointer erasure): by its structure
     llvm::ArrayRef<NodeId> as = m_A.args(n);
     const std::string name =
         op == Op::Opaque ? m_B.opaqueName(m_A.param(n)) : std::string();
@@ -109,6 +112,14 @@ bool ArrayTermLayer::line(NodeId n, std::string &sort, std::string &op,
     if (!s.known())
       s = m_B.peekSort(n);
     sort = s.str();
+    if (!s.known()) {
+      // the array's cell sort (a read at an index the type checker has no
+      // type for): array<bvI,bvE> gives bvE
+      const std::string a = arraySort(as[0]);
+      const size_t comma = a.rfind(',');
+      if (comma != std::string::npos && a.back() == '>')
+        sort = a.substr(comma + 1, a.size() - comma - 2);
+    }
   }
   return true;
 }

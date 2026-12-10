@@ -787,6 +787,21 @@ static cl::opt<bool> simplifyOpt(
     cl::desc("Normalize every VC term (BvRules); default off, on under --seam"),
     cl::init(false), cl::cat(catEncode));
 
+static cl::opt<bool> simplifyArrays(
+    "simplify-arrays",
+    cl::desc("With --simplify (no --seam): the flat array rules, select / "
+             "store / const-array as the SMT-LIB array theory, premise-free: "
+             "every read walked down to a read of a base array "
+             "(docs/design/RewriteLog.md \"Arrays\"); default off"),
+    cl::init(false), cl::cat(catEncode), cl::Hidden);
+
+static cl::opt<bool> simplifyFixpointCheck(
+    "simplify-fixpoint-check",
+    cl::desc("With --simplify: rewrite the simplified query again with a "
+             "fresh rewriter and report whether it is a fixpoint "
+             "(simplify.fixpoint, simplify.fixpoint-firings); default off"),
+    cl::init(false), cl::cat(catEncode), cl::Hidden);
+
 static cl::opt<bool>
     seamSimplify("seam-simplify",
                  cl::desc("With --seam: the --simplify rules; default on"),
@@ -4279,6 +4294,8 @@ int main(int argc, char **argv) {
     return fail("--simplify is the normalization without SeaM; --seam has it "
                 "on by default (--seam-simplify=0 turns it off)");
   const bool simplify = seam ? seamSimplify : simplifyOpt;
+  if (simplifyArrays && (seam || !simplifyOpt))
+    return fail("--simplify-arrays needs --simplify without --seam");
   const bool lambdaMem = memEncoding == MemEncoding::Lambda;
   // the sea.box.set ops the lowering keeps (docs/design/BoxSet.md)
   const sea::BoxSetKeep boxSetKeep =
@@ -5929,6 +5946,7 @@ int main(int argc, char **argv) {
     seamOpts.maxOffsetLeaves = seamOffsetLeaves;
     seamOpts.storeMap = seamStoreMap;
     seamOpts.simplify = simplify;
+    seamOpts.flatArrays = simplifyArrays;
     seamOpts.plantBug = plantBug;
     seamOpts.maxRuleCalls = seamRuleLimit;
     // the sea op of each arithmetic node and select (--arith-stats,
@@ -6134,7 +6152,7 @@ int main(int argc, char **argv) {
     // --rewrite-log: the input is the query as built without the pass
     // (docs/design/RewriteLog.md, "The log unit")
     std::unique_ptr<expr::arena::RewriteLog> rwLog;
-    std::function<void(sea::stats::Report &)> rwLogLines;
+    std::function<void(sea::stats::Report &)> rwLogLines, fixpointLines;
     expr::Expr rwRawQuery;
     expr::ExprVector rwRawSides, rwRawProps;
     // the rewriter's listener never outlives the log (an early return
@@ -6278,6 +6296,24 @@ int main(int argc, char **argv) {
         r.line("rwlog.defined").value(st.defined);
       };
       rwLog.reset();
+    }
+    // a second pass over the simplified query with a fresh rewriter: a
+    // fixpoint fires no rule and changes nothing
+    if (simplifyFixpointCheck && sem.simplifies() && sem.seamRewriter()) {
+      expr::SeaMRewriter again(efac, sem.baseRegistry(),
+                               sem.seamRewriter()->rules().options());
+      const bool same = again.simplify(query) == query;
+      const expr::RewriteStats &as = again.stats();
+      std::string fired;
+      for (const auto &[name, k] : as.rules)
+        fired += (fired.empty() ? "" : " ") + std::string(name) + "=" +
+                 std::to_string(k);
+      fixpointLines = [same, n = as.rulesFired, fired](sea::stats::Report &r) {
+        r.line("simplify.fixpoint").value(same ? "yes" : "no");
+        r.line("simplify.fixpoint-firings")
+            .value(n)
+            .text(fired.empty() ? fired : " " + fired);
+      };
     }
     // the origins of the simplified terms: the rewriter caches every term
     // with its normal form (simplify is on)
@@ -6461,6 +6497,8 @@ int main(int argc, char **argv) {
       r.append(lowerStats);
       if (rwLogLines)
         rwLogLines(r);
+      if (fixpointLines)
+        fixpointLines(r);
       foldLines(r);
       if (goalConstant)
         r.line("vc.goal-constant")

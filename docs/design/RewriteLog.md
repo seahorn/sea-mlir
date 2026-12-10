@@ -168,7 +168,8 @@ refused when the command line is read.
 A rule call may count several names (RewriteStats::count): the rule and
 the reasons of its decisions (`cmp.bvnum` in an equation that the ite
 push resolved). The label of a step is `cmp.ite-push` when the call
-counted it, else the first name counted that is not bookkeeping
+counted it (an equation decided through ites counts it, besides the
+reasons of its leaves), else the first name counted that is not bookkeeping
 (`decide.*`, `premise.*`). A call that changed its term and counted no
 name is `rw.unlabeled`.
 
@@ -272,6 +273,18 @@ definition `n = def(n)` as a fact, and runs `<class>` on the erased sides.
 A step of another class gets the same retry in a log with the layer
 (`ptr.retried:` counts them, `ptr.erased:` the `ptr(...)` steps that
 needed the erasure).
+On the erased sides an address is a sum of numerals and indices, and
+three readings decide what a class alone would leave open (no fact is
+cited for them; each is exact): an erased node over constants is its
+value (`ptr-from-int 16` indexed by 1 is 17); the `bool` class decides a
+compare of two bit-vector values by their linear difference (0: equal; a
+nonzero constant mod 2^t, t the least trailing-zero count of its
+coefficients: different) and otherwise keeps one atom per difference, up
+to sign, reading linear arithmetic over ites arm by arm; a `ptr(lin)`
+step the `lin` class rejects (a cancellation below an ite: `lin` keeps
+the ite as a leaf) is retried with `bool`. On sides that are not erased
+the `bool` class does none of this: there a leaf is decided by a fact the
+step cites (test/Expr/arena-lemmas.test).
 A log without the layer checks as before; a `ptr(...)` step in such a
 log is rejected. A log with the layer is version 2 (section "Header"):
 a checker that does not support the layer refuses it (`log.layer`), and
@@ -335,7 +348,10 @@ arrays`
 (ArenaFormat.md, "The arrays layer"): arrays of bit-vectors indexed by
 bit-vectors have the sort `array<bvI,bvE>` (a pointer index or element is
 `bv<w>` under ptr-erasure), and `select`, `store` and `const-array` have
-the SMT-LIB meaning. Other arrays stay foreign. A log or term file with
+the SMT-LIB meaning. A term the type checker has no type for (a shadow
+memory keyed by a `ptr-index` over a bit-vector base) gets its sort by
+structure: the base's width for such an index, the array's for a store
+or an ite, the cells' for a read. Other arrays stay foreign. A log or term file with
 array sorts or operators and without the layer is refused (`d.sort`,
 `d.arity`, `terms.format`), as is a term file naming a layer its log does
 not list (`terms.layer`); a checker without the layer refuses the log
@@ -344,21 +360,29 @@ only for such logs.
 
 The writer gives the class `array` to the rules at an array operator that
 the class decides: `row.const-array`, `row.store`, `row.store-hit`,
-`row.store-skip`, `row.ite`, `wow.collapse`. Every other rule there
+`row.store-skip`, `row.ite`, `wow.collapse`, `wow.squash`,
+`wow.const-same`, `wow.self`, and `arr.const-eq` at an equation of two
+const-arrays. A `ptr.load-resolve` step (a pointer loaded back from the
+bytes a store wrote, exposed by the reads the array rules resolve) has the
+class `ptr(slice)`. Every other rule there
 (`wow.commute`, `row.smap-*`, `row.mfill-*`, `row.mgen-*`) has no class
 and keeps the label prefix `foreign.`. A rule at an `ite` of arrays keeps
 its own class (`ite.same`, `bv.ite-merge`: `bool`, arrays as atoms).
 
-Reachable today: from `--simplify` (no `--seam`) only `row.const-array`
-fires at an array operator, and in practice it does not: OpSem already
-reads a load of a `sea.mem.const` memory as its value, so the census
-(the benchmark inputs and test/VC, `--ackermannize=off`) has no `array`
-step. The other labels are mapped for the rules of milestone A4, which
-will make them fire and pin `rule.array:` in a test. Until then the
-class is exercised by the hand-written logs of
-test/Expr/arena-check-arrays.test. The class
-decides, premise-free, each first-slice shape (a = b; `M` a memory, `i`,
-`j` indices):
+Which labels fire: without `--simplify-arrays` only `row.const-array`
+is reachable from `--simplify` (no `--seam`), and in practice it does not
+fire: OpSem already reads a load of a `sea.mem.const` memory as its value.
+With `sea-vc --simplify --simplify-arrays` the flat array rules
+(include/sea/Expr/FlatArrayRules.hh, each rule with its source) fire:
+`row.store-hit` (a hit after the skips), `row.store-skip` (the skips to
+the first undecided store, ite or base), `row.store` (an undecided write:
+ite(i = j, v, select(a, j)), no size guard), `row.ite`, `wow.collapse`,
+`wow.squash` (at most 10 stores deep, as z3), `wow.const-same`,
+`wow.self`, `arr.const-eq` (at an equation; the class `array` too). The
+rules decide an index pair by the checker's own test: the linear
+difference of the erased indices; a pointer object (`ptr-segment`) below
+an index leaves the pair undecided. test/VC/simplify-arrays.test pins
+`rule.array:`.
 
 | shape | a | b |
 |---|---|---|

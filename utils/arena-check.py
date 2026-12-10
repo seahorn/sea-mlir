@@ -836,6 +836,7 @@ class Checker:
         self.next_internal = -1
         self.ptr_defs = 0  # pointer nodes unfolded (definitional facts)
         self.ptr_erased = 0  # ptr(c) steps decided on the erased sides
+        self.erased_lin = False  # check_erased: decide compares by lin_decide
         self.ptr_retried = 0  # other steps decided on the erased sides
 
     # ---- union-find and congruence -------------------------------------
@@ -2567,6 +2568,25 @@ def check_slice(chk, s, param):
     return None
 
 
+def lin_decide(chk, l, r):
+    """l = r decided by the linear difference (lin_diff): True if l - r is
+    0, False if it is not 0 mod 2^t (t the least trailing-zero count of its
+    coefficients), else None; None also for nodes that are not bit-vectors
+    of one width. Exact: the compare's value in every interpretation."""
+    w = node_width(chk, l)
+    if w is None or node_width(chk, r) != w:
+        return None
+    d = lin_diff(chk, l, r)
+    if d is None:
+        return None
+    t, c = d
+    if t == w:
+        return c % (1 << w) == 0
+    if c % (1 << t):
+        return False
+    return None
+
+
 BOOL_LEAVES = 4096
 BOOL_DEPTH = 6
 PUSH_CALLS = 100000
@@ -2612,7 +2632,10 @@ def ite_push(chk, a, b, decided, val):
         cl, cr = class_const(chk, l), class_const(chk, r)
         if cl is not None and cr is not None and cl != cr:
             return False
-        return decided.get(frozenset((val(l), val(r))))
+        d = decided.get(frozenset((val(l), val(r))))
+        if d is None and chk.erased_lin:
+            d = lin_decide(chk, l, r)
+        return d
 
     def is_eq(l, r, n):
         if op[n] in ("=", "iff") and len(cur[n]) == 2:
@@ -2671,6 +2694,52 @@ def ite_push(chk, a, b, decided, val):
     )
 
 
+LIN_OPS = ("bvadd", "bvsub", "bvneg", "bvnot", "bvmul")
+
+
+def value_node(chk, v, lnode):
+    """A node of check_bool's value v (('c', class): the node it was read
+    from, lnode; ('k', sort, value): a numeral of a bit-vector sort), or
+    None."""
+    if v[0] == "c":
+        return lnode.get(v[1], v[1])
+    if v[0] == "k" and width(v[1]):
+        return chk.mk_internal("num", v[1], v[2], [])
+    return None
+
+
+def lin_vals(chk, x, y, decided, lnode):
+    """The compare of two values of check_bool (('c', class) or ('k', sort,
+    value)) decided by lin_decide, recorded in decided; None if undecided."""
+    nx, ny = value_node(chk, x, lnode), value_node(chk, y, lnode)
+    if nx is None or ny is None:
+        return None
+    d = lin_decide(chk, nx, ny)
+    if d is not None:
+        decided[frozenset((x, y))] = d
+    return d
+
+
+def lin_key(chk, x, y, lnode):
+    """The atom of x = y by its linear difference: ("lin", w, terms, c) for
+    x - y = sum terms + c (mod 2^w), the sign chosen canonically (x - y = 0
+    iff y - x = 0); None unless both are bit-vector values of one width.
+    Sound as an atom: two compares of one key are one truth value in every
+    interpretation."""
+    nx, ny = value_node(chk, x, lnode), value_node(chk, y, lnode)
+    if nx is None or ny is None:
+        return None
+    w = node_width(chk, nx)
+    if w is None or node_width(chk, ny) != w:
+        return None
+    memo = {}
+    terms, c, _ = lin_sub(lin_form(chk, nx, w, memo), lin_form(chk, ny, w, memo), w)
+    m = (1 << w) - 1
+    pos = (tuple(sorted(terms.items())), c)
+    neg = (tuple(sorted((k, -v & m) for k, v in terms.items())), -c & m)
+    return ("lin", w) + min(pos, neg)
+
+
 class NeedAtom(Exception):
     def __init__(self, key):
         super().__init__(key)
@@ -2713,6 +2782,7 @@ def check_bool(chk, s, param):
     if why:
         return why
     decided = {}  # frozenset of two values -> truth of their compare
+    lnode = {}  # class -> a node of it check_bool read (value_node)
     for h in s.hints or ():
         at = chk.atoms.get(h)
         if at is None or at[0] == "range":
@@ -2763,6 +2833,10 @@ def check_bool(chk, s, param):
                 v = asg[key]
             else:
                 v = ("c", r)
+                # the node the value is read from (a linear one preferred:
+                # lin_key reads the class through it)
+                if r not in lnode or chk.op[n] in LIN_OPS:
+                    lnode[r] = n
         elif op == "not":
             v = not evb(args[0], asg, memo)
         elif op == "and":
@@ -2791,8 +2865,14 @@ def check_bool(chk, s, param):
                 v = False
             elif frozenset((x, y)) in decided:
                 v = decided[frozenset((x, y))]
+            elif chk.erased_lin and lin_vals(chk, x, y, decided, lnode) is not None:
+                v = decided[frozenset((x, y))]
             else:
-                key = ("eq",) + tuple(sorted([x, y]))
+                # one atom per linear difference x - y (up to sign): x + k =
+                # y + k is x = y
+                key = (chk.erased_lin and lin_key(chk, x, y, lnode)) or ("eq",) + tuple(
+                    sorted([x, y])
+                )
                 if key not in asg:
                     raise NeedAtom(key)
                 v = asg[key]
@@ -2804,7 +2884,18 @@ def check_bool(chk, s, param):
                 raise NeedAtom(key)
             v = asg[key]
         else:
-            v = ("c", r)
+            v, rn = ("c", r), n
+            if op in LIN_OPS and chk.erased_lin:
+                # linear arithmetic over ites: the node over its arguments'
+                # values (the arms the assignment selects), read by lin_key
+                vs = [value_node(chk, ev(y, asg, memo), lnode) for y in args]
+                if None not in vs and vs != list(args):
+                    e = chk.mk_internal(op, chk.sort[n], chk.param[n], vs)
+                    k = class_const(chk, e)
+                    v = ("k",) + k if k is not None else ("c", chk.find(e))
+                    rn = e
+            if v[0] == "c" and (v[1] not in lnode or chk.op[rn] in LIN_OPS):
+                lnode[v[1]] = rn
         memo[n] = v
         return v
 
@@ -3307,8 +3398,26 @@ def erase(chk, root, memo):
             e = n
         else:
             e = chk.mk_internal(op, chk.sort[n], chk.param[n], ea)
+        fold_constant(chk, e)
         memo[n] = e
     return memo[root]
+
+
+def fold_constant(chk, e):
+    """An erased node over constants (a pointer's address from numerals) is
+    its value: the fact e = value(e), by evaluation, so that the classes
+    of the erased sides see the constant (ptr-from-int 16 + 1 is 17)."""
+    if e >= 0 or chk.const[chk.find(e)] is not None:
+        return
+    v = chk.value(e)
+    if v is None:
+        return
+    srt = chk.sort[e]
+    if srt == "bool":
+        k = chk.mk_internal("true" if v else "false", "bool", None, [])
+    else:
+        k = chk.mk_internal("num", srt, v, [])
+    chk.union(e, k)
 
 
 def ptr_int_slot(chk, n, a):
@@ -3335,7 +3444,14 @@ def check_erased(chk, s, cls, inner):
     for k in Step.__slots__:
         setattr(t, k, getattr(s, k))
     t.a, t.b = ea, eb
-    why = RULE_CLASSES[cls](chk, t, inner)
+    # on erased sides, the compares of addresses are decided by their
+    # linear differences (an erased pointer is a sum of numerals and
+    # indices; no fact is cited for it)
+    chk.erased_lin = True
+    try:
+        why = RULE_CLASSES[cls](chk, t, inner)
+    finally:
+        chk.erased_lin = False
     if why:
         return (
             ["erased %s" % why[0]]
@@ -3361,6 +3477,12 @@ def check_ptr(chk, s, param):
     if RULE_CLASSES[cls](chk, s, inner) is None:
         return None
     why = check_erased(chk, s, cls, inner)
+    if why is not None and cls == "lin" and chk.sort[s.a] == "bool":
+        # a cancellation below an ite (numeralPart reads the same numeral
+        # in every arm): the lin class keeps an ite as one leaf; the bool
+        # class opens it, comparing the arms by their linear differences
+        if check_erased(chk, s, "bool", None) is None:
+            why = None
     if why is None:
         chk.ptr_erased += 1
     return why
