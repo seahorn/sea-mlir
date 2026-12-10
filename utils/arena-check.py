@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 
 AGENT = """arena-check.py agent guide (plain, terse)
 
@@ -565,8 +566,44 @@ def width(sort):
 
 def known(sort):
     """A sort, not the log's unknown ?: bool, bv<w> or other (the one sort of
-    every foreign value, ArenaFormat.md "Sorts")."""
-    return sort in ("bool", "other") or width(sort) is not None
+    every foreign value, ArenaFormat.md "Sorts"), or with the arrays
+    extension array<bvI,bvE>."""
+    return (
+        sort in ("bool", "other")
+        or width(sort) is not None
+        or (ARRAYS is not None and ARRAYS.array_sort(sort) is not None)
+    )
+
+
+# The arrays extension (utils/arena_arrays.py), loaded by load_arrays for a
+# log or term file that declares it; None otherwise.
+ARRAYS = None
+ARRAY_OPS = ("select", "store", "const-array")
+
+
+def load_arrays():
+    """Loads the arrays extension: its operators and its class `array`."""
+    global ARRAYS
+    if ARRAYS is None:
+        # next to this file (also when it is loaded as a module)
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import arena_arrays
+
+        arena_arrays.install(
+            SimpleNamespace(
+                node_width=node_width,
+                lin_diff=lin_diff,
+                erase=erase,
+                PtrUndefined=PtrUndefined,
+                array_sort=arena_arrays.array_sort,
+            )
+        )
+        OPS.update(arena_arrays.OPS)
+        RULE_CLASSES.update(arena_arrays.CLASSES)
+        ARRAYS = arena_arrays
+    return ARRAYS
 
 
 # --------------------------------------------------------------------------
@@ -782,6 +819,8 @@ class Checker:
             # the function symbol: name and result sort; the argument sorts
             # are those of the argument classes
             return (op, s)
+        if op in ARRAY_OPS:
+            return ARRAYS.head(op, s)
         return (op,)
 
     def sig(self, n):
@@ -915,6 +954,8 @@ class Checker:
         op = s.op
         if s.opaque:
             op = "opaque:" + op
+        elif op in ARRAY_OPS and "arrays" not in self.ext:
+            self.fail("d.arity", "operator %r needs the arrays extension" % op)
         elif op not in OPS:
             self.fail("d.arity", "unknown operator %r" % op)
         else:
@@ -954,8 +995,12 @@ class Checker:
             )
 
         if not (srt in ("bool", "other", "?") or width(srt)):
-            bad("not a sort")
+            if not ("arrays" in self.ext and ARRAYS.array_sort(srt)):
+                bad("not a sort")
         if op.startswith("opaque:"):
+            return
+        if op in ARRAY_OPS:
+            ARRAYS.check_sort(srt, op, args, bad)
             return
         if srt == "?" and op != "atom":
             bad("only atoms and foreign operators may have the unknown sort ?")
@@ -3035,7 +3080,7 @@ def check_cmp(chk, s, param):
 # pointer theory replaces PTR_DEFS, not the log format or the writer.
 # --------------------------------------------------------------------------
 
-EXTENSIONS = {"ptr-erasure"}
+EXTENSIONS = {"ptr-erasure", "arrays"}
 
 
 class PtrUndefined(Exception):
@@ -3360,6 +3405,8 @@ class Oracle:
             return "Bool"
         if srt == "other":
             return "U"
+        if ARRAYS is not None and ARRAYS.array_sort(srt):
+            return ARRAYS.smt_sort(srt)
         w = width(srt)
         return None if w is None else "(_ BitVec %d)" % w
 
@@ -3417,6 +3464,8 @@ class Oracle:
                     t = "((_ %s %d) %s)" % (op, k, xs[0])
                 elif op in SMT_SAME:
                     t = "(%s %s)" % (op, " ".join(xs))
+                elif op in ARRAY_OPS:
+                    t = ARRAYS.smt_term(op, chk.sort[n], xs)
                 elif op.startswith("opaque:"):
                     foreign[0] = True
                     asorts = [self.sort(chk.sort[x]) for x in args]
@@ -3475,6 +3524,8 @@ class Oracle:
 # --------------------------------------------------------------------------
 
 TERMS_HEADER = ["sea-terms", "1"]
+# the layers a term file's header may name after the version
+TERMS_LAYERS = ("arrays",)
 _TTOK = re.compile(r'[ \t]+|"((?:[ !#-\[\]-~]|\\["\\]|\\x[0-9a-f]{2})*)"|([!#-~]+)')
 _NAT = re.compile(r"0|[1-9][0-9]*")
 
@@ -3505,8 +3556,9 @@ def _tokens(line, fail):
     return out
 
 
-def read_terms(data, src):
-    """(d steps, root ids) of a term file (bytes)."""
+def read_terms(data, src, ext=None):
+    """(d steps, root ids) of a term file (bytes); its layers (the header's
+    words after the version: arrays) go to the set ext."""
 
     def fail(msg):
         raise Reject("terms.format", "%s:%d: %s" % (src, lineno, msg))
@@ -3516,7 +3568,7 @@ def read_terms(data, src):
             fail("%r is not a natural number" % (tok[1],))
         return int(tok[1])
 
-    steps, roots, sorts, header = [], [], {}, False
+    steps, roots, sorts, header, layers = [], [], {}, False, set()
     lineno = 0
     try:
         text = data.decode("ascii")
@@ -3527,8 +3579,17 @@ def read_terms(data, src):
         if not t:
             continue
         if not header:
-            if t != [(False, w) for w in TERMS_HEADER]:
+            if t[:2] != [(False, w) for w in TERMS_HEADER]:
                 fail("no header %r" % " ".join(TERMS_HEADER))
+            layers = set()
+            for q, w in t[2:]:
+                if q or w not in TERMS_LAYERS or w in layers:
+                    fail("%r is not a layer of the format" % w)
+                layers.add(w)
+            if "arrays" in layers:
+                load_arrays()
+            if ext is not None:
+                ext |= layers
             header = True
             continue
         if t[0] == (False, "assert"):
@@ -3547,6 +3608,7 @@ def read_terms(data, src):
         if not (
             s.sort in ("bool", "other")
             or (width(s.sort) and _NAT.fullmatch(s.sort[2:]))
+            or ("arrays" in layers and ARRAYS.array_sort(s.sort))
         ):
             fail("%r is not a sort" % s.sort)
         rest = t[3:]
@@ -3734,7 +3796,7 @@ def is_terms(data):
     for line in data.split(b"\n"):
         w = line.split()
         if w and not w[0].startswith(b";"):
-            return w == [b"sea-terms", b"1"]
+            return w[:2] == [b"sea-terms", b"1"]
     return False
 
 
@@ -3785,6 +3847,8 @@ def check(args):
         rules, premise_defs, machine = load_rules(args.rules, meta.get("rules"))
     chk = Checker(args.allow_unchecked, rules, programs=not args.no_programs)
     chk.ext = meta.get("ext", set())
+    if "arrays" in chk.ext:
+        load_arrays()
     if getattr(args, "oracle", None):
         chk.oracle = Oracle(
             args.z3, args.oracle_rlimit, args.oracle_depth, args.oracle_on_fail
@@ -3800,10 +3864,22 @@ def check(args):
             check_input_hash(args, meta, terms[0])
             # the input by reference: its nodes are the term file's lines
             ichk = chk
-        isteps, iroots = read_terms(terms[0], args.input)
-        osteps, oroots = read_terms(terms[1], args.output)
+        iext, oext = set(), set()
+        isteps, iroots = read_terms(terms[0], args.input, iext)
+        osteps, oroots = read_terms(terms[1], args.output, oext)
+        # a file's layers are the log's: its claim is read with them
+        for path, fext in ((args.input, iext), (args.output, oext)):
+            if not fext <= chk.ext:
+                raise Reject(
+                    "terms.ext",
+                    "%s has the layer %s, which the log does not declare"
+                    % (path, ", ".join(sorted(fext - chk.ext))),
+                )
+        if ichk is not chk:
+            ichk.ext = iext
         load_terms(ichk, isteps)
         ochk = Checker(closure=False)
+        ochk.ext = oext
         load_terms(ochk, osteps)
         trees = Trees()
         imemo = trees.add(ichk, [s.id for s in isteps])

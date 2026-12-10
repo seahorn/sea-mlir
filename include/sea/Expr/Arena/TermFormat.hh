@@ -24,7 +24,9 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace expr {
 namespace arena {
@@ -36,14 +38,32 @@ constexpr unsigned kTermFormatVersion = 1;
 /// as is, `\"`, `\\`, every other byte `\xHH`.
 void writeTermName(llvm::raw_ostream &os, llvm::StringRef name);
 
+/// A layer of the format above the core (ArenaFormat.md, "Versions and
+/// layers"), as the writer applies it: the words the header names after
+/// the version, and per node the line's overrides. The arena keeps the
+/// layer's nodes as foreign (`app`, sort `other`); the layer writes them
+/// with its own operator and sort words.
+struct TermLayer {
+  std::vector<std::string> words;
+  /// Node \p n's overrides: \p sort (empty: the core's), \p op (empty:
+  /// the core's operator, parameters and arguments) and then \p args, the
+  /// arguments written. False with \p err: the node cannot be written.
+  std::function<bool(NodeId n, std::string &sort, std::string &op,
+                     std::vector<NodeId> &args, std::string &err)>
+      line;
+};
+
 /// Writes the cone of \p roots through the current arguments: the header,
 /// one line per node in post order (arguments first), one `assert` line per
 /// root, in order. \p sortOf answers for a node whose arena sort is unknown
 /// (ExprBridge::peekSort; it must not change the arena). False, with \p err,
-/// if a node still has no sort; nothing useful is written then.
+/// if a node still has no sort; nothing useful is written then. With \p
+/// layer, the header names its words and its nodes are written as it says
+/// (the cone is then the cone of the arguments it writes).
 bool writeTerms(llvm::raw_ostream &os, const Arena &A,
                 llvm::ArrayRef<NodeId> roots, const LogNames &names,
-                llvm::function_ref<Sort(NodeId)> sortOf, std::string &err);
+                llvm::function_ref<Sort(NodeId)> sortOf, std::string &err,
+                const TermLayer *layer = nullptr);
 
 /// The SHA-256 of \p text as the log header names it: `sha256:<hex>`.
 std::string termsHash(llvm::StringRef text);

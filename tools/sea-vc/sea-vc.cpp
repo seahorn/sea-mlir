@@ -222,6 +222,13 @@ static cl::opt<bool>
                    "default off"),
           cl::cat(catSmt2), cl::init(false));
 
+static cl::opt<bool> termsArrays(
+    "terms-arrays",
+    cl::desc("With --terms: select, store and const-array of bit-vector "
+             "arrays in the arrays layer (`sea-terms 1 arrays`, "
+             "docs/design/ArenaFormat.md); default off"),
+    cl::cat(catSmt2), cl::init(false), cl::Hidden);
+
 /// --smt2 or --terms: stdout is the query, the statistics go to stderr
 static bool queryOut() { return smt2 || terms; }
 
@@ -1277,6 +1284,14 @@ static cl::opt<std::string> rewriteLog(
              "pass as an arena certificate log, <p>.in.terms, <p>.out.terms "
              "and <p>.log (docs/design/RewriteLog.md); default none"),
     cl::value_desc("prefix"), cl::cat(catSeam), cl::Hidden);
+
+static cl::opt<bool> rewriteLogArrays(
+    "rewrite-log-arrays",
+    cl::desc("With --rewrite-log: select, store and const-array of "
+             "bit-vector arrays in the arrays layer (log extension "
+             "\"arrays\", docs/design/RewriteLog.md \"Arrays\"), not as "
+             "foreign apps; default off"),
+    cl::init(false), cl::cat(catSeam), cl::Hidden);
 
 static cl::opt<bool> seamTrailText(
     "seam-trail-text",
@@ -6144,6 +6159,7 @@ int main(int argc, char **argv) {
       }
       rwRawQuery = sea::mkQuery(ctx);
       rwLog = std::make_unique<expr::arena::RewriteLog>(efac);
+      rwLog->setArrays(rewriteLogArrays);
       std::string err;
       if (!rwLog->start({rwRawQuery}, rewriteLog, err)) {
         sea::diag::error("vc.rewrite-log", "--rewrite-log: " + err);
@@ -8662,8 +8678,8 @@ int main(int argc, char **argv) {
       raw_string_ostream ts(text);
       expr::arena::TermsError terr;
       expr::arena::TermsWritten tw;
-      if (!expr::arena::writeExprTerms(ts, efac, {ps.front()}, true, terr,
-                                       &tw)) {
+      if (!expr::arena::writeExprTerms(ts, efac, {ps.front()}, true, terr, &tw,
+                                       termsArrays)) {
         if (terr.kind == "terms.not-bv")
           sea::diag::error(
               "vc.terms-not-bv",

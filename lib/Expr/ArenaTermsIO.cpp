@@ -8,9 +8,11 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "sea/Expr/Arena/ArrayTerms.hh"
 #include "sea/Expr/Arena/ExprBridge.hh"
 #include "sea/Expr/Arena/TermFormat.hh"
 #include "sea/Expr/Arena/TermsIO.hh"
+#include "sea/Expr/ExprOpArray.hh"
 #include "sea/Expr/TypeChecker.hh"
 // boost hash templates are only forward-declared by Expr.hh: defined here,
 // so a tool that links the term writer (the arena solver) needs no include
@@ -33,7 +35,7 @@ namespace arena {
 
 bool writeExprTerms(llvm::raw_ostream &os, ExprFactory &efac,
                     llvm::ArrayRef<Expr> roots, bool pureBv, TermsError &err,
-                    TermsWritten *written) {
+                    TermsWritten *written, bool arrays) {
   Arena A;
   ExprBridge B(A, efac);
   std::vector<NodeId> rs;
@@ -54,12 +56,22 @@ bool writeExprTerms(llvm::raw_ostream &os, ExprFactory &efac,
       if (!seen[a.v])
         stack.push_back(a);
   }
+  // the arrays layer, used when the cone has a node of it
+  std::unique_ptr<ArrayTermLayer> arr;
+  bool layered = false;
+  if (arrays) {
+    arr = std::make_unique<ArrayTermLayer>(A, B, /*ptrAsBv=*/false);
+    for (NodeId n : cone)
+      layered |= arr->isLayerOp(n) || !arr->arraySort(n).empty();
+  }
   if (pureBv) {
     // what is outside the Boolean / bit-vector layer, by kind, counted
     std::map<std::string, uint64_t> foreign;
     TypeChecker tc;
     for (NodeId n : cone) {
       const Op op = A.op(n);
+      if (layered && (arr->isLayerOp(n) || !arr->arraySort(n).empty()))
+        continue;
       const Sort s = sortOf(n);
       std::string what;
       if (op == Op::Opaque) {
@@ -106,7 +118,8 @@ bool writeExprTerms(llvm::raw_ostream &os, ExprFactory &efac,
   }
   std::string text, why;
   llvm::raw_string_ostream ts(text);
-  if (!writeTerms(ts, A, rs, B, sortOf, why)) {
+  if (!writeTerms(ts, A, rs, B, sortOf, why,
+                  layered ? &arr->layer() : nullptr)) {
     err = {"terms.sort", why};
     return false;
   }
@@ -124,6 +137,27 @@ bool writeExprTerms(llvm::raw_ostream &os, ExprFactory &efac,
 //===----------------------------------------------------------------------===//
 
 namespace {
+
+bool isNatWord(llvm::StringRef s) {
+  if (s.empty() || (s.size() > 1 && s[0] == '0'))
+    return false;
+  return llvm::all_of(s, [](char c) { return c >= '0' && c <= '9'; });
+}
+
+/// array<bvI,bvE>: I and E; false if \p w is not an array sort word.
+bool parseArraySort(llvm::StringRef w, unsigned &iw, unsigned &ew) {
+  if (!w.consume_front("array<bv") || !w.consume_back(">"))
+    return false;
+  auto [i, e] = w.split(",bv");
+  uint64_t a, b;
+  if (!isNatWord(i) || !isNatWord(e) || i.getAsInteger(10, a) ||
+      e.getAsInteger(10, b) || !a || !b || a >= Sort::kOther ||
+      b >= Sort::kOther)
+    return false;
+  iw = unsigned(a);
+  ew = unsigned(b);
+  return true;
+}
 
 struct Token {
   bool quoted = false;
@@ -467,12 +501,14 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
   struct Node {
     Expr e;
     Sort s;
+    std::string arr; ///< the sort word of an array (s is then other)
   };
   std::unordered_map<uint64_t, Node> nodes;
   // the sort of each atom name: Expr names a constant by its name, so one
   // name of two sorts would be two constants that print alike (refused)
   std::unordered_map<std::string, Sort> atomSorts;
-  bool header = false;
+  std::unordered_map<std::string, std::string> arrayAtoms; // name -> sort
+  bool header = false, arrays = false;
   std::vector<Token> t;
   std::string why;
   auto nat = [&](const Token &tok, uint64_t &v) {
@@ -489,12 +525,19 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
     if (t.empty())
       continue;
     if (!header) {
-      if (t.size() != 2 || t[0].quoted || t[1].quoted ||
+      if (t.size() < 2 || t[0].quoted || t[1].quoted ||
           t[0].text != "sea-terms" ||
           t[1].text != std::to_string(kTermFormatVersion))
         return fail("terms.format", "no header 'sea-terms " +
                                         std::to_string(kTermFormatVersion) +
                                         "'");
+      // the layers after the version: arrays
+      for (size_t i = 2; i < t.size(); ++i) {
+        if (t[i].quoted || t[i].text != "arrays" || arrays)
+          return fail("terms.format",
+                      "'" + t[i].text + "' is not a layer of the format");
+        arrays = true;
+      }
       header = true;
       continue;
     }
@@ -524,9 +567,94 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
                   "id " + std::to_string(id) + " is defined twice");
     const std::string &opw = t[1].text;
     Sort s;
-    if (!parseSort(t[2].text, s))
+    unsigned aiw = 0, aew = 0;
+    const bool arrSort = arrays && parseArraySort(t[2].text, aiw, aew);
+    if (arrSort)
+      s = Sort::other();
+    else if (!parseSort(t[2].text, s))
       return fail("terms.format", "'" + t[2].text + "' is not a sort");
     size_t pos = 3;
+    if (arrays && (arrSort || opw == "select" || opw == "store" ||
+                   opw == "const-array" || opw == "ite" || opw == "=")) {
+      // the arrays layer, and ite / = whose arguments may be arrays
+      llvm::SmallVector<const Node *, 3> as;
+      for (size_t i = pos; i < t.size() && opw != "atom"; ++i) {
+        uint64_t a;
+        if (!nat(t[i], a))
+          return fail("terms.format",
+                      "'" + t[i].text + "' is not a natural number");
+        auto ai = nodes.find(a);
+        if (ai == nodes.end())
+          return fail("terms.format", "argument " + std::to_string(a) +
+                                          " is not defined by an earlier line");
+        as.push_back(&ai->second);
+      }
+      auto bvw = [](const Node *n, unsigned w) {
+        return n->arr.empty() && n->s.isBv() && n->s.width() == w;
+      };
+      auto arrOf = [&](const Node *n, unsigned &i, unsigned &e) {
+        return parseArraySort(n->arr, i, e);
+      };
+      Expr e;
+      unsigned i0 = 0, e0 = 0;
+      if (opw == "atom" && arrSort) {
+        if (t.size() != 4 || !t[3].quoted)
+          return fail("terms.format",
+                      "atom needs a quoted name and no argument");
+        auto [it, fresh] = arrayAtoms.emplace(t[3].text, t[2].text);
+        if ((!fresh && it->second != t[2].text) || atomSorts.count(t[3].text))
+          return fail("terms.format", "atom '" + t[3].text +
+                                          "' with two sorts (this reader "
+                                          "needs one sort per name)");
+        e = bind::mkConst(mkTerm<std::string>(t[3].text, efac),
+                          sort::arrayTy(op::bv::bvsort(aiw, efac),
+                                        op::bv::bvsort(aew, efac)));
+      } else if (opw == "select") {
+        if (as.size() != 2 || !arrOf(as[0], i0, e0) || !bvw(as[1], i0) ||
+            arrSort || !s.isBv() || s.width() != e0)
+          return fail("terms.format",
+                      "select of sort " + t[2].text +
+                          ": needs an array, an index of its index sort, "
+                          "and its element sort");
+        e = op::array::select(as[0]->e, as[1]->e);
+      } else if (opw == "store") {
+        if (as.size() != 3 || !arrSort || as[0]->arr != t[2].text ||
+            !bvw(as[1], aiw) || !bvw(as[2], aew))
+          return fail("terms.format",
+                      "store of sort " + t[2].text +
+                          ": needs an array of the sort, an index and a "
+                          "value of its index and element sorts");
+        e = op::array::store(as[0]->e, as[1]->e, as[2]->e);
+      } else if (opw == "const-array") {
+        if (as.size() != 1 || !arrSort || !bvw(as[0], aew))
+          return fail("terms.format",
+                      "const-array of sort " + t[2].text +
+                          ": needs an array sort and a value of its "
+                          "element sort");
+        e = op::array::constArray(op::bv::bvsort(aiw, efac), as[0]->e);
+      } else if (opw == "ite" &&
+                 (arrSort || (as.size() == 3 && !as[1]->arr.empty()))) {
+        if (as.size() != 3 || !as[0]->arr.empty() || !as[0]->s.isBool() ||
+            as[1]->arr != t[2].text || as[2]->arr != t[2].text)
+          return fail("terms.format", "ite of sort " + t[2].text +
+                                          ": needs a bool and two arms of "
+                                          "the sort");
+        e = mk<ITE>(as[0]->e, as[1]->e, as[2]->e);
+      } else if (opw == "=" && as.size() == 2 && !as[0]->arr.empty()) {
+        if (!s.isBool() || as[1]->arr != as[0]->arr)
+          return fail("terms.format",
+                      "= of arrays: needs two arrays of one sort, sort bool");
+        e = mk<EQ>(as[0]->e, as[1]->e);
+      } else if (arrSort) {
+        return fail("terms.format", opw + " of sort " + t[2].text +
+                                        ": not an operator of the arrays "
+                                        "layer");
+      }
+      if (e) {
+        nodes.emplace(id, Node{e, s, arrSort ? t[2].text : std::string()});
+        continue;
+      }
+    }
     if (opw == "app")
       return fail("terms.not-bv",
                   "app is outside the bit-vector layer (this reader converts "
@@ -539,14 +667,14 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
       if (t.size() != 4 || !t[3].quoted)
         return fail("terms.format", "atom needs a quoted name and no argument");
       auto [as, fresh] = atomSorts.emplace(t[3].text, s);
-      if (!fresh && as->second != s)
+      if ((!fresh && as->second != s) || arrayAtoms.count(t[3].text))
         return fail("terms.format", "atom '" + t[3].text +
                                         "' with two sorts (this reader "
                                         "needs one sort per name)");
       Expr name = mkTerm<std::string>(t[3].text, efac);
       Expr e =
           s.isBool() ? bind::boolConst(name) : op::bv::bvConst(name, s.width());
-      nodes.emplace(id, Node{e, s});
+      nodes.emplace(id, Node{e, s, {}});
       continue;
     }
     auto it = opsByName().find(opw);
@@ -566,7 +694,7 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
       mpz_ui_pow_ui(m.get_mpz_t(), 2, s.width());
       if (v >= m)
         return fail("terms.format", t[3].text + " does not fit " + t[2].text);
-      nodes.emplace(id, Node{op::bv::bvnum(v, s.width(), efac), s});
+      nodes.emplace(id, Node{op::bv::bvnum(v, s.width(), efac), s, {}});
       continue;
     }
     if (op == Op::Extract) {
@@ -587,6 +715,9 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
       if (ai == nodes.end())
         return fail("terms.format", "argument " + std::to_string(a) +
                                         " is not defined by an earlier line");
+      if (!ai->second.arr.empty())
+        return fail("terms.format",
+                    opw + ": argument " + std::to_string(a) + " is an array");
       kids.push_back(ai->second.e);
       sorts.push_back(ai->second.s);
     }
@@ -598,7 +729,7 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
     std::string bad = checkSorts(op, s, sorts, hi, lo);
     if (!bad.empty())
       return fail("terms.format", opw + " of sort " + t[2].text + ": " + bad);
-    nodes.emplace(id, Node{build(efac, op, s, hi, lo, kids), s});
+    nodes.emplace(id, Node{build(efac, op, s, hi, lo, kids), s, {}});
   }
   if (!header)
     return err = {"terms.format", (src + ": empty file").str()}, false;

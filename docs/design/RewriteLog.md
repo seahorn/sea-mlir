@@ -114,7 +114,8 @@ sides are one node is not written.
 ```
 
 A query with pointer operators or sorts adds `"ext":["ptr-erasure"]`
-(section "Pointers").
+(section "Pointers"); with `--rewrite-log-arrays`, a query with array
+operators adds `"arrays"` (section "Arrays").
 
 The input by reference, as `sea-rewrite-bench --arena-log-input-ref`
 writes it. No `rules` field: the e steps are not rule programs (no `rid`,
@@ -306,17 +307,73 @@ test/Expr/arena-check-ptr.test has hand-written ones.
 
 ## Arrays
 
-The term format has a foreign layer: `select`, `store` and `const-array`
-are uninterpreted `app`s, and arrays have the sort `other`
-(ArenaFormat.md, "The foreign layer"). The writer uses it, so queries
-with arrays are logged; only steps that need the array axioms
-(`row.const-array`) have no class. An array class is milestone A3 of the
-array plan; until then such steps are `partial` under the oracle, which
-reads `select`, `store` and `const-array` as uninterpreted too and so
-cannot decide them either: they are `undecided`.
+Without `--rewrite-log-arrays` (the default), the writer uses the term
+format's foreign layer: `select`, `store` and `const-array` are
+uninterpreted `app`s, and arrays have the sort `other` (ArenaFormat.md,
+"The foreign layer"). Steps that need the array axioms (`row.const-array`)
+then have no class.
+
+### The extension arrays
+
+With `sea-vc --rewrite-log-arrays`, a query with array operators gets
+`"ext":["arrays"]` in the header and term files `sea-terms 1 arrays`
+(ArenaFormat.md, "The arrays layer"): arrays of bit-vectors indexed by
+bit-vectors have the sort `array<bvI,bvE>` (a pointer index or element is
+`bv<w>` under ptr-erasure), and `select`, `store` and `const-array` have
+the SMT-LIB meaning. Other arrays stay foreign. A log or term file with
+array sorts or operators and without the extension is refused (`d.sort`,
+`d.arity`, `terms.format`), as is a term file naming a layer its log does
+not declare (`terms.ext`); a checker without the extension refuses the
+log (`log.ext`). The checker's part is `utils/arena_arrays.py`, loaded
+only for such logs.
+
+The writer gives the class `array` to the rules at an array operator that
+it decides: `row.const-array`, `row.store`, `row.store-hit`,
+`row.store-skip`, `row.ite`, `wow.collapse`. Another rule there
+(`wow.commute`) has no class. A rule at an `ite` of arrays keeps its
+class (`ite.same`, `bv.ite-merge`: `bool`, arrays as atoms). The class
+decides, premise-free, each first-slice shape (a = b; `M` a memory, `i`,
+`j` indices):
+
+| shape | a | b |
+|---|---|---|
+| read of a const-array | `select(const-array(v), j)` | `v` |
+| read over write, hit | `select(store(M, i, v), j)`, i = j | `v` |
+| read over write, skip (a chain) | `select(store(...store(M, i1, v1)..., ik, vk), j)`, each i != j | `select(M, j)`, or a hit / const below |
+| read over write, undecided | `select(store(M, i, v), j)` | `ite(i = j, v, select(M, j))` |
+| read over ite | `select(ite(c, M, N), j)` | `ite(c, select(M, j), select(N, j))` |
+| overwrite / squash | `store(store(...store(M, j, u)..., ik, vk), j, w)`, each ik != j | `store(store(...M..., ik, vk), j, w)` |
+| store over a const-array | `store(const-array(v), j, v)` | `const-array(v)` |
+| store of the own read | `store(M, j, select(M, j))` | `M` |
+| ite of arrays | `ite(c, M, M)`, `ite(true, M, N)` | `M` |
+| const = const | `const-array(v) = const-array(w)`, one sort | `v = w` |
+
+An index fact i = j / i != j comes from, in order: one class; a cited
+fact (the step's hints name an f step `ne` or `diff` of the two
+indices); the linear difference (`lin`: i - j a numeral mod 2^t, zero at
+the full width or nonzero in the low t bits); with ptr-erasure, the same
+on the erased indices (a pointer index `ptr-index(p, k, s)` is
+`p + k*s`). An undecided fact fails the step. Extensionality (two
+arrays equal when every read is) is not in the class: no rule of the
+first slice needs it.
 
 `--ackermannize=auto` lowers read-only arrays after the pass, so it does
 not change the log.
+
+### What the Lean checkers would need (arrays)
+
+- The header and term files: the sort `array<bvI,bvE>` as
+  `BitVec I -> BitVec E` (functions: extensional by `funext`), `select`
+  as application, `store` as a function update, `const-array` as a
+  constant function. The core's definitions are untouched.
+- The class `array`: one lemma per row of the table, each a few lines
+  over function update (`Function.update_same`, `update_noteq`,
+  `update_idem`, `update_eq_self`, `update_comm` for the squash's moved
+  store). The read walk is the lemmas chained along the skips.
+- The index facts: the existing `lin` normal form (a difference that is
+  a numeral) and the f steps `ne` / `diff` as hypotheses; with
+  ptr-erasure, the unfolding of `ptr(<class>)` before the walk.
+- No solver call: every shape is premise-free given its index facts.
 
 ## The checkers' paths
 

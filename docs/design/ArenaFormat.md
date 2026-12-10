@@ -107,7 +107,9 @@ defining them again (below, "The certificate").
 ## Lines
 
 The first line that is not empty or a comment is the header: `sea-terms
-<version>`. This document defines version 1.
+<version>`, then the names of the layers the file uses beyond the core
+(section "Versions and layers"). This document defines version 1 and the
+layer `arrays`.
 
 Every other line is a node line or an assert line:
 
@@ -324,14 +326,32 @@ A new layer:
 - adds operator names and, if needed, sort words, each with its table row
   and its meaning in this document;
 - never changes the meaning of an existing operator or sort;
-- increments the version in the header. A reader rejects a version it does
-  not know, and an operator it does not know.
+- is named in the header after the version: `sea-terms 1 arrays`. A reader
+  rejects a layer it does not know, a sort or operator of a layer the
+  header does not name, and an operator it does not know.
 
-An array theory, for example, would add sorts `array<s,t>` and the
-operators `select`, `store` and `const-array` with the array axioms. Files
-of the new version would write arrays with them instead of `app`; files of
-version 1 keep their meaning, since `app "select"` stays an uninterpreted
-function.
+A layer is optional: files without it keep their meaning, and a reader may
+implement the core alone (it then rejects a file that names a layer). A
+change of the core increments the version.
+
+### The arrays layer
+
+Header word `arrays`. Sorts `array<bvI,bvE>` (I, E > 0: arrays of
+bit-vectors indexed by bit-vectors). Operators, with the SMT-LIB array
+theory's meaning:
+
+| line | sort | meaning |
+|---|---|---|
+| `id select bvE a i` | the element sort | `(select a i)`; `a` of sort `array<bvI,bvE>`, `i` of `bvI` |
+| `id store array<bvI,bvE> a i v` | `a`'s sort | `(store a i v)`; `v` of `bvE` |
+| `id const-array array<bvI,bvE> v` | | `((as const (Array (_ BitVec I) (_ BitVec E))) v)`; the sort carries the index |
+
+`atom`, `ite` and `=` take arrays as they take any sort. Other arrays
+(of pointers, of arrays, of `other`) stay in the foreign layer, as do
+every array operator in a file without the layer: `app "select"` there
+is an uninterpreted function. `sea-vc --terms --terms-arrays` writes the
+layer, `--rewrite-log-arrays` writes logs with it (RewriteLog.md,
+"Arrays"); arena-check.py and sea-terms read it.
 
 ## The certificate
 

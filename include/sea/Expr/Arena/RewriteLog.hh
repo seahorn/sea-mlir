@@ -43,6 +43,9 @@ const char *rewriteRuleClass(llvm::StringRef label);
 /// extension ("ptr(<class>)", docs/design/RewriteLog.md "Pointers"); empty
 /// when no class decides it.
 std::string rewritePtrRuleClass(llvm::StringRef label);
+/// The class of a rule label at an array operator under the arrays
+/// extension ("array"); null when no class decides it.
+const char *rewriteArrayRuleClass(llvm::StringRef label);
 
 /// What a log holds.
 struct RewriteLogStats {
@@ -62,6 +65,11 @@ public:
   explicit RewriteLog(ExprFactory &efac);
   ~RewriteLog() override;
   RewriteLog(const RewriteLog &) = delete;
+
+  /// Writes select, store and const-array with the arrays layer (the
+  /// extension "arrays", docs/design/RewriteLog.md "Arrays") when the input
+  /// has them; off: they stay foreign apps. Call before start().
+  void setArrays(bool on);
 
   /// Starts the log of the rewrite of \p in (Boolean roots) under the file
   /// prefix \p prefix: imports them and renders the input file, whose name

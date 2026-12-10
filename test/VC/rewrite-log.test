@@ -1,7 +1,8 @@
 // sea-vc --simplify --rewrite-log=<p> (docs/design/RewriteLog.md): the
 // rewrite of the final pass as an arena certificate log with its two term
 // files. The forward checker accepts the logs of plain bit-vector queries
-// (ok), of queries with arrays (select / store as uninterpreted apps) and
+// (ok), of queries with arrays (select / store as uninterpreted apps, or
+// in the arrays layer with --rewrite-log-arrays) and
 // of queries with pointers (the ptr-erasure extension: a pointer operator
 // means its erasure). The option does not change the query.
 RUN: rm -rf %t && mkdir -p %t
@@ -29,6 +30,31 @@ RUN: sea-vc %S/mem/merge.mlir --simplify --rewrite-log=%t/mem > /dev/null
 RUN: FileCheck %s --check-prefix=ARR < %t/mem.out.terms
 ARR: app bv8 "select"
 RUN: %{chk} %t/mem.log --input %t/mem.in.terms --output %t/mem.out.terms | FileCheck %s --check-prefix=OK
+
+// arrays in the arrays layer (--rewrite-log-arrays; RewriteLog.md,
+// "Arrays"): the header declares the extension, the term files name the
+// layer, select / store / const-array have array sorts, and the log checks
+RUN: sea-vc %S/ptr-index-replay-mem.mlir --lower --simplify --ackermannize=off --rewrite-log=%t/arr --rewrite-log-arrays > /dev/null
+RUN: head -n 1 %t/arr.log | FileCheck %s --check-prefix=ARRHEAD
+ARRHEAD: "ext":["ptr-erasure","arrays"]
+RUN: FileCheck %s --check-prefix=ARRTERMS < %t/arr.in.terms
+ARRTERMS: sea-terms 1 arrays
+ARRTERMS: const-array array<bv64,bv8>
+ARRTERMS: store array<bv64,bv8>
+ARRTERMS: select bv8
+RUN: %{chk} %t/arr.log --input %t/arr.in.terms --output %t/arr.out.terms | FileCheck %s --check-prefix=OK
+// --terms --terms-arrays: the query with arrays, read back by sea-terms
+RUN: sea-vc %S/ptr-index-replay-mem.mlir --lower --ackermannize=off --terms --terms-arrays > %t/arr.terms
+RUN: sea-terms %t/arr.terms --solve=z3 | FileCheck %s --check-prefix=ARRSAT
+ARRSAT: result: sat
+RUN: sed -e '1s/ arrays$/ tables/' %t/arr.terms > %t/badlayer.terms
+RUN: not sea-terms %t/badlayer.terms --solve=z3 2>&1 | FileCheck %s --check-prefix=BADLAYER
+BADLAYER: 'tables' is not a layer of the format
+RUN: sed -e '1s/ arrays$//' %t/arr.terms > %t/nolayer.terms
+RUN: not sea-terms %t/nolayer.terms --solve=z3 2>&1 | FileCheck %s --check-prefix=NOLAYER
+NOLAYER: 'array<bv64,bv8>' is not a sort
+RUN: not sea-vc %S/ptr-index-replay-mem.mlir --lower --ackermannize=off --terms 2>&1 | FileCheck %s --check-prefix=ARRNOT
+ARRNOT: [vc.terms-not-bv]
 
 // pointers (RewriteLog.md, "Pointers"): the header declares ptr-erasure,
 // pointer nodes have the sort bv<w>, and a rule at a pointer operator has

@@ -7,6 +7,7 @@
 
 #include "sea/Expr/Arena/Arena.hh"
 #include "sea/Expr/Arena/ArenaLog.hh"
+#include "sea/Expr/Arena/ArrayTerms.hh"
 #include "sea/Expr/Arena/ExprBridge.hh"
 #include "sea/Expr/Arena/TermFormat.hh"
 #include "sea/Expr/ExprOpPtr.hh"
@@ -48,6 +49,17 @@ const char *rewriteRuleClass(llvm::StringRef l) {
              "slice")
       .Cases({"bv.zext.num", "bv.sext.num"}, "eval")
       .Case("vc.query-fold", "bool")
+      .Default(nullptr);
+}
+
+const char *rewriteArrayRuleClass(llvm::StringRef l) {
+  // a rule at an array operator of the arrays layer (docs/design/
+  // RewriteLog.md, "Arrays"): the shapes the class `array` decides
+  return llvm::StringSwitch<const char *>(l)
+      .Cases({"row.const-array", "row.store", "row.store-hit", "row.store-skip",
+              "row.ite"},
+             "array")
+      .Case("wow.collapse", "array")
       .Default(nullptr);
 }
 
@@ -100,6 +112,10 @@ struct RewriteLog::Impl {
   bool ptr = false;
   /// which terms hold a pointer operator or sort (memoized)
   PtrIndexExpander scan;
+  /// the arrays layer (setArrays and an input with array operators): the
+  /// log has the arrays extension, the files `sea-terms 1 arrays`
+  bool wantArrays = false;
+  std::unique_ptr<ArrayTermLayer> arr;
 
   explicit Impl(ExprFactory &efac) : B(A, efac) {}
 
@@ -109,9 +125,52 @@ struct RewriteLog::Impl {
       NodeId n(next);
       if (!A.sort(n).known())
         B.resolveSort(n);
-      log->define(A, n);
+      if (!arr || !defineLayer(n))
+        log->define(A, n);
       ++st.defined;
     }
+  }
+
+  /// the d step of a node of the arrays layer (its sort or operator),
+  /// as ArenaLog::define writes the others; false: not one
+  bool defineLayer(NodeId n) {
+    std::string sort, op, err;
+    std::vector<NodeId> args;
+    arr->line(n, sort, op, args, err);
+    if (sort.empty() && op.empty())
+      return false;
+    const Op aop = A.op(n);
+    llvm::json::OStream j(os);
+    j.object([&] {
+      j.attribute("t", "d");
+      j.attribute("id", n.v);
+      if (!op.empty())
+        j.attribute("op", op);
+      else if (aop == Op::Opaque && A.args(n).empty())
+        j.attribute("op", "atom");
+      else if (aop == Op::Opaque) {
+        j.attribute("op", B.opaqueName(A.param(n)));
+        j.attribute("opaque", true);
+      } else
+        j.attribute("op", opInfo(aop).name);
+      j.attribute("sort", sort.empty() ? A.sort(n).str() : sort);
+      if (op.empty() && aop == Op::Atom) {
+        std::string text;
+        llvm::raw_string_ostream ts(text);
+        B.atomText(A.param(n), ts);
+        j.attribute("text", ts.str());
+      }
+      j.attributeArray("args", [&] {
+        if (!op.empty())
+          for (NodeId a : args)
+            j.value(a.v);
+        else
+          for (NodeId a : A.args(n))
+            j.value(a.v);
+      });
+    });
+    os << "\n";
+    return true;
   }
 
   NodeId node(const Expr &e, RewriteLogStats &st) {
@@ -141,7 +200,8 @@ struct RewriteLog::Impl {
                 std::string &err) {
     llvm::raw_string_ostream ts(text);
     if (!writeTerms(
-            ts, A, roots, B, [&](NodeId n) { return B.peekSort(n); }, err))
+            ts, A, roots, B, [&](NodeId n) { return B.peekSort(n); }, err,
+            arr ? &arr->layer() : nullptr))
       return false;
     ts.flush();
     return true;
@@ -171,6 +231,8 @@ RewriteLog::RewriteLog(ExprFactory &efac)
 
 RewriteLog::~RewriteLog() = default;
 
+void RewriteLog::setArrays(bool on) { m_impl->wantArrays = on; }
+
 bool RewriteLog::start(llvm::ArrayRef<Expr> in, const std::string &prefix,
                        std::string &err) {
   Impl &I = *m_impl;
@@ -178,6 +240,12 @@ bool RewriteLog::start(llvm::ArrayRef<Expr> in, const std::string &prefix,
   for (const Expr &e : in)
     I.ptr |= I.scan.has(e);
   I.B.setPtrSortAsBv(I.ptr);
+  if (I.wantArrays)
+    for (const Expr &e : in)
+      if (hasArrayOps(e)) {
+        I.arr = std::make_unique<ArrayTermLayer>(I.A, I.B, I.ptr);
+        break;
+      }
   for (const Expr &e : in)
     I.in.push_back(I.B.import(e));
   for (uint32_t n = 0; n < I.A.size(); ++n)
@@ -194,6 +262,8 @@ bool RewriteLog::start(llvm::ArrayRef<Expr> in, const std::string &prefix,
   llvm::SmallVector<llvm::StringRef, 1> ext;
   if (I.ptr)
     ext.push_back("ptr-erasure");
+  if (I.arr)
+    ext.push_back("arrays");
   I.log = std::make_unique<ArenaLog>(I.os, llvm::StringRef(),
                                      (base + ".in.terms").str(),
                                      termsHash(I.inText), ext);
@@ -236,7 +306,10 @@ void RewriteLog::end(const Expr &lhs, const Expr &rhs) {
   // not interpret its root; its label is the first pointer or array rule
   // the call counted, if any (a call at ptr-eq may count a
   // sub-normalization of its operands first)
-  const bool foreign = I.A.op(I.node(lhs, m_stats)) == Op::Opaque;
+  const NodeId lhsNode = I.node(lhs, m_stats);
+  const bool foreign = I.A.op(lhsNode) == Op::Opaque;
+  // the arrays layer: a select, store or const-array it writes
+  const bool arrayOp = I.arr && I.arr->isLayerOp(lhsNode);
   const bool ptrOp = lhs->op().getFamilyId() == OpFamilyId::PtrOp;
   if (ptrOp && !I.ptr)
     ++m_stats.ptrWithoutExt;
@@ -267,7 +340,13 @@ void RewriteLog::end(const Expr &lhs, const Expr &rhs) {
   if (label.empty())
     label = "rw.unlabeled";
   std::string cls;
-  if (!foreign) {
+  if (arrayOp) {
+    // an array rule the class decides; another (wow.commute) has no class
+    if (const char *c = rewriteArrayRuleClass(label))
+      cls = c;
+  } else if (!foreign) {
+    // an ite of arrays included: its rules (ite.same, bv.ite-merge) are
+    // propositional, the arrays atoms of the class bool
     if (const char *c = rewriteRuleClass(label))
       cls = c;
     // a BV step over pointer terms keeps its class: in a ptr-erasure log
@@ -280,7 +359,7 @@ void RewriteLog::end(const Expr &lhs, const Expr &rhs) {
   // another foreign step (an array operator, or a pointer rule no class
   // decides) has no class and a label apart: trusting it
   // (--allow-unchecked) must not trust the BV steps of the same rule
-  if (foreign && cls.empty())
+  if (foreign && !arrayOp && cls.empty())
     label = "foreign." + label;
   I.step(lhs, rhs, label, cls, m_stats);
   ++m_stats.firings;
