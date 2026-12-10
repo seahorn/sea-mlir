@@ -297,11 +297,24 @@ void addSite(out::Record &rec, raw_ostream &os, const ReachTarget &t) {
 std::string replaysOn(const ReachOptions &options) {
   std::string program =
       options.programPath.empty() ? "<program>" : options.programPath;
-  if (options.lowered)
+  std::string links;
+  for (const std::string &f : options.linkFiles)
+    links += " --link=" + f;
+  if (options.lowered) {
+    std::string of = program;
+    std::string first;
+    if (!options.linkFiles.empty()) {
+      of += " linked with" + links;
+      first = " (sea-opt: sea-link{files=";
+      for (size_t i = 0; i < options.linkFiles.size(); ++i)
+        first += (i ? "," : "") + options.linkFiles[i];
+      first += "} first)";
+    }
     return "replays on: the lowered program (sea-opt --sea-vc-lower with "
            "the run's lowering options, of " +
-           program + "), with sea-run --input-file=<this file>";
-  return "replays on: the input program, with sea-run " + program +
+           of + first + "), with sea-run --input-file=<this file>";
+  }
+  return "replays on: the input program, with sea-run " + program + links +
          " --input-file=<this file>";
 }
 

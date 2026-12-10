@@ -153,15 +153,6 @@ static cl::list<std::string> linkFiles(
     cl::desc("Side file of sea.func macros to link (repeatable); default none"),
     cl::value_desc("file"), cl::cat(catSolve));
 
-/// The input as a sea-run command names it: the file and its --link
-/// options (a witness's `replays on:` line).
-static std::string inputWithLinks() {
-  std::string s = inputFilename;
-  for (const std::string &f : linkFiles)
-    s += " --link=" + f;
-  return s;
-}
-
 using sea::solver::Backend;
 static cl::opt<Backend>
     backend("solver", cl::desc("Backend of the verdict; default z3"),
@@ -4597,7 +4588,8 @@ int main(int argc, char **argv) {
     rro.seed = reachSeed;
     sea::ReachOptions ropts;
     ropts.witnessDir = reachWitness;
-    ropts.programPath = inputWithLinks();
+    ropts.programPath = inputFilename;
+    ropts.linkFiles.assign(linkFiles.begin(), linkFiles.end());
     ropts.lowered = lower;
     ropts.addr0IsNull = addr0IsNull;
     ropts.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
@@ -7891,7 +7883,8 @@ int main(int argc, char **argv) {
       ropts.modelRuns = reachModelRuns;
       ropts.order = reachOrder;
       ropts.witnessDir = reachWitness;
-      ropts.programPath = inputWithLinks();
+      ropts.programPath = inputFilename;
+      ropts.linkFiles.assign(linkFiles.begin(), linkFiles.end());
       ropts.lowered = lower;
       ropts.plantMismatch = reachPlant == "mismatch";
       ropts.query = reachQuery;

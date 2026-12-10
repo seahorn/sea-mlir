@@ -367,7 +367,8 @@ As implemented (stage 4):
   sea-opt verifies its input when it parses it, so an input whose calls
   name side-file macros needs
   `--mlir-very-unsafe-disable-verifier-on-parsing`; the pass verifies the
-  merged module.
+  merged module. `sea-link` must be the first pass of the pipeline: with
+  the parse-time verifier off, any pass before it runs on unverified IR.
 
 Diagnostics: by section 1, a failing obligation whose condition comes from
 a side-file function already reports the side file's position, with the

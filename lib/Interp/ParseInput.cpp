@@ -76,7 +76,11 @@ static std::string programOf(Operation *op) {
   auto p = !op                  ? ProgramOp()
            : isa<ProgramOp>(op) ? cast<ProgramOp>(op)
                                 : op->getParentOfType<ProgramOp>();
-  return p ? p.getSymName().str() : std::string();
+  // null-safe: with --link the module is not verified yet (no sym_name)
+  if (!p)
+    return std::string();
+  auto name = p->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
+  return name ? name.getValue().str() : std::string();
 }
 
 /// `<op> <type>`.

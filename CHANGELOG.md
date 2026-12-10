@@ -40,7 +40,8 @@
 ### Changes
 - `sea-run` and `sea-vc` refuse a top-level op other than `sea.program` /
   `sea.func` (`input.top-level-op`); before, such ops were skipped in
-  silence.
+  silence. `sea-seam-export` refuses them too (`input.top-level-op`) and
+  inlines `sea.call` first, like `sea-vc`.
 
 ## 0.9.2
 

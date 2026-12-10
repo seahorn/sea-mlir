@@ -90,6 +90,8 @@ struct ReachOptions {
   std::string witnessDir;
   /// echoed in the replay hint of a witness file
   std::string programPath;
+  /// the --link side files of the run (the replay command names them)
+  std::vector<std::string> linkFiles;
   /// the witnesses replay on the lowered program (sea-vc --lower), else
   /// on the input program
   bool lowered = false;

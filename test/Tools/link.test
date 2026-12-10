@@ -234,5 +234,27 @@ sea.program @p {
   sea.halt
 }
 
+// A witness of --reach replays on the linked program.
+// RUN: sea-vc %t/main.mlir %{link} --program=direct --reach --reach-witness=%t/w | FileCheck %s --check-prefix=REACH
+// REACH: link: files=2
+// RUN: FileCheck %s --check-prefix=WIT < %t/w/reach-0.txt
+// WIT: replays on: the input program, with sea-run {{.*}}main.mlir --link={{.*}}specs.mlir --link={{.*}}le.mlir --input-file=
+// RUN: sea-run %t/main.mlir %{link} --program=direct --input-file=%t/w/reach-0.txt | FileCheck %s --check-prefix=RUN-OK
+// The lowered form names the linking accurately.
+// RUN: sea-vc %t/main.mlir %{link} --program=direct --lower --reach --reach-witness=%t/wl > /dev/null
+// RUN: FileCheck %s --check-prefix=WITL < %t/wl/reach-0.txt
+// WITL: replays on: the lowered program {{.*}}main.mlir linked with --link={{.*}}specs.mlir --link={{.*}}le.mlir (sea-opt: sea-link{files={{.*}}specs.mlir,{{.*}}le.mlir} first)
+
+// An unverified main file: a generic-form program without sym_name is
+// refused after the link, not crashed on by the --split name lookup.
+// RUN: not sea-vc %t/nosym.mlir --link=%t/le.mlir --split=%x 2>&1 | FileCheck %s --check-prefix=NOSYM
+// NOSYM: requires attribute 'sym_name'
+
+//--- nosym.mlir
+"sea.program"() ({
+  %x = sea.nondet "x" [0] : i32
+  sea.halt
+}) : () -> ()
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
