@@ -5,8 +5,8 @@
 "Arrays"): the sort array<bvI,bvE>, the operators select, store and
 const-array with their SMT-LIB meaning, and the rule class `array`.
 
-arena-check.py loads this module only for a log whose header declares
-"ext":["arrays"] (and term files whose header is `sea-terms 1 arrays`);
+arena-check.py loads this module only for a version 2 log whose header
+lists the layer arrays (and term files `sea-terms 2 bv arrays`);
 without it the three operators are uninterpreted `app`s and an `array`
 step has no class. install(api) receives the checker's functions it uses
 (the module imports nothing from the checker)."""
@@ -14,6 +14,7 @@ step has no class. install(api) receives the checker's functions it uses
 import re
 
 EXT = "arrays"
+_BV = re.compile(r"bv[1-9][0-9]*")
 _SORT = re.compile(r"array<bv([1-9][0-9]*),bv([1-9][0-9]*)>")
 
 # name -> (min arity, max arity, shape) for the checker's OPS
@@ -50,6 +51,11 @@ def check_sort(srt, op, args, bad):
         a = array_sort(args[0])
         if is_known(args[0]) and a is None:
             bad("the first argument must be an array")
+        # the result is a bit-vector also when the array's sort is ?
+        if not _BV.fullmatch(srt):
+            bad("the result must be a bit-vector")
+        if is_known(args[1]) and not _BV.fullmatch(args[1]):
+            bad("the index must be a bit-vector")
         if a and (
             (is_known(args[1]) and args[1] != "bv%d" % a[0]) or srt != "bv%d" % a[1]
         ):

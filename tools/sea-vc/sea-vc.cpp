@@ -225,7 +225,7 @@ static cl::opt<bool>
 static cl::opt<bool> termsArrays(
     "terms-arrays",
     cl::desc("With --terms: select, store and const-array of bit-vector "
-             "arrays in the arrays layer (`sea-terms 1 arrays`, "
+             "arrays in the arrays layer (`sea-terms 2 bv arrays`, "
              "docs/design/ArenaFormat.md); default off"),
     cl::cat(catSmt2), cl::init(false), cl::Hidden);
 
@@ -1288,7 +1288,7 @@ static cl::opt<std::string> rewriteLog(
 static cl::opt<bool> rewriteLogArrays(
     "rewrite-log-arrays",
     cl::desc("With --rewrite-log: select, store and const-array of "
-             "bit-vector arrays in the arrays layer (log extension "
+             "bit-vector arrays in the arrays layer (log layer "
              "\"arrays\", docs/design/RewriteLog.md \"Arrays\"), not as "
              "foreign apps; default off"),
     cl::init(false), cl::cat(catSeam), cl::Hidden);

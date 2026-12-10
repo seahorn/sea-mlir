@@ -113,9 +113,24 @@ sides are one node is not written.
 {"t":"arena","version":1,"input":"<p>.in.terms","input-hash":"sha256:..."}
 ```
 
-A query with pointer operators or sorts adds `"ext":["ptr-erasure"]`
-(section "Pointers"); with `--rewrite-log-arrays`, a query with array
-operators adds `"arrays"` (section "Arrays").
+That is version 1: the bit-vector core alone, as every log of a pure
+bit-vector query is written. A log that needs a layer beyond it is version
+2 and lists its layers, `bv` first:
+
+```
+{"t":"arena","version":2,"layers":["bv","ptr-erasure","arrays"],"input":...}
+```
+
+`ptr-erasure`: the query has pointer operators or sorts (section
+"Pointers"); `arrays`: with `--rewrite-log-arrays`, the query has array
+operators (section "Arrays"). The term files follow the same scheme
+(ArenaFormat.md, "Versions and layers"): `sea-terms 1` is the core,
+`sea-terms 2 bv arrays` a file with arrays; a term file's layers are among
+its log's (else `terms.layer`). A version 1 header with a layer list is
+refused (`log.format`), as is a version the checker does not read
+(`log.version`) and a layer it does not support (`log.layer`). Checkers
+that read only version 1 (the Lean readers) refuse version 2 logs and
+term files whole.
 
 The input by reference, as `sea-rewrite-bench --arena-log-input-ref`
 writes it. No `rules` field: the e steps are not rule programs (no `rid`,
@@ -214,7 +229,7 @@ are, the Python checker runs c again on their erasures (section
 "Pointers"). The Lean checkers, which have no erasure, reject the few
 such steps that need it (`e.<class>`).
 
-## Pointers (extension ptr-erasure)
+## Pointers (layer ptr-erasure)
 
 The checker reads a pointer operator as the bit-vector term the solver
 boundary erases it to: the solver never sees a pointer, so the claim
@@ -254,15 +269,13 @@ the erasure); if it fails, the checker erases both sides over the current
 structure (each pointer node replaced by its definition, every node above
 one rebuilt; nodes of the checker's own, outside the binding), states each
 definition `n = def(n)` as a fact, and runs `<class>` on the erased sides.
-A step of another class gets the same retry in a log with the extension
+A step of another class gets the same retry in a log with the layer
 (`ptr.retried:` counts them, `ptr.erased:` the `ptr(...)` steps that
 needed the erasure).
-A log without the extension checks as before; a `ptr(...)` step in such a
-log is rejected. A checker refuses a log with an extension it does not
-know (`log.ext`). The Lean readers ignore header fields they do not read,
-so they take pointer operators as uninterpreted (sound: a step valid
-for every reading is valid for the erasure) and reject the `ptr(...)`
-classes as unknown.
+A log without the layer checks as before; a `ptr(...)` step in such a
+log is rejected. A log with the layer is version 2 (section "Header"):
+a checker that does not support the layer refuses it (`log.layer`), and
+the Lean readers, which read version 1 only, refuse it whole.
 
 The writer's classes at a pointer operator:
 
@@ -286,7 +299,8 @@ test/Expr/arena-check-ptr.test has hand-written ones.
 
 ### What the Lean checkers would need
 
-- The header: refuse an unknown `ext`; with `ptr-erasure`, read the term
+- The header: read version 2 and its layer list, refuse an unknown layer;
+  with `ptr-erasure`, read the term
   files' pointer atoms and nodes as `bv<w>` (they already are) and the
   integer arguments as literals.
 - The definitions: one `def` per operator of the table, over the
@@ -313,25 +327,36 @@ uninterpreted `app`s, and arrays have the sort `other` (ArenaFormat.md,
 "The foreign layer"). Steps that need the array axioms (`row.const-array`)
 then have no class.
 
-### The extension arrays
+### The layer arrays
 
-With `sea-vc --rewrite-log-arrays`, a query with array operators gets
-`"ext":["arrays"]` in the header and term files `sea-terms 1 arrays`
+With `sea-vc --rewrite-log-arrays`, a query with array operators gets the
+layer `arrays` in the header (version 2) and term files `sea-terms 2 bv
+arrays`
 (ArenaFormat.md, "The arrays layer"): arrays of bit-vectors indexed by
 bit-vectors have the sort `array<bvI,bvE>` (a pointer index or element is
 `bv<w>` under ptr-erasure), and `select`, `store` and `const-array` have
 the SMT-LIB meaning. Other arrays stay foreign. A log or term file with
-array sorts or operators and without the extension is refused (`d.sort`,
+array sorts or operators and without the layer is refused (`d.sort`,
 `d.arity`, `terms.format`), as is a term file naming a layer its log does
-not declare (`terms.ext`); a checker without the extension refuses the
-log (`log.ext`). The checker's part is `utils/arena_arrays.py`, loaded
+not list (`terms.layer`); a checker without the layer refuses the log
+(`log.layer`). The checker's part is `utils/arena_arrays.py`, loaded
 only for such logs.
 
 The writer gives the class `array` to the rules at an array operator that
-it decides: `row.const-array`, `row.store`, `row.store-hit`,
-`row.store-skip`, `row.ite`, `wow.collapse`. Another rule there
-(`wow.commute`) has no class. A rule at an `ite` of arrays keeps its
-class (`ite.same`, `bv.ite-merge`: `bool`, arrays as atoms). The class
+the class decides: `row.const-array`, `row.store`, `row.store-hit`,
+`row.store-skip`, `row.ite`, `wow.collapse`. Every other rule there
+(`wow.commute`, `row.smap-*`, `row.mfill-*`, `row.mgen-*`) has no class
+and keeps the label prefix `foreign.`. A rule at an `ite` of arrays keeps
+its own class (`ite.same`, `bv.ite-merge`: `bool`, arrays as atoms).
+
+Reachable today: from `--simplify` (no `--seam`) only `row.const-array`
+fires at an array operator, and in practice it does not: OpSem already
+reads a load of a `sea.mem.const` memory as its value, so the census
+(the benchmark inputs and test/VC, `--ackermannize=off`) has no `array`
+step. The other labels are mapped for the rules of milestone A4, which
+will make them fire and pin `rule.array:` in a test. Until then the
+class is exercised by the hand-written logs of
+test/Expr/arena-check-arrays.test. The class
 decides, premise-free, each first-slice shape (a = b; `M` a memory, `i`,
 `j` indices):
 

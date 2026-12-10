@@ -98,8 +98,11 @@ label is otherwise untrusted; every class is a sound check on its own):
          either; decided over every value of t by a bit-serial automaton
          per comparison (ripple carry, compare from bit 0), all explored
          together (at most 4096 states per bit)
-  ptr(c) the log's extension ptr-erasure: class c decides the sides as
+  ptr(c) the log's layer ptr-erasure: class c decides the sides as
          they are, else the sides erased (POINTERS)
+  array  the log's layer arrays: one array rule of the first slice
+         (ARRAYS), its index facts from one class, a cited ne / diff
+         fact, the lin difference, or (ptr-erasure) the erased indices
 An e step of an unknown class fails unless its label is given to
 --allow-unchecked (then counted and reported).
 
@@ -165,7 +168,7 @@ OUTPUT (stdout, `key: value` lines):
   steps: d=<n> e=<n> x=<n> merges=<n> patches=<n> f=<n>
   rule.<class>: <n>                 e steps checked per class
   rule.fact.<class>: <n>            f steps checked per class
-  ext: <name> ...                   the log's extensions (if any)
+  layers: bv <name> ...             a version 2 log's layers
   ptr.defs: <n>                     (ptr-erasure) pointer nodes unfolded
   ptr.erased: <n>                   (ptr-erasure) ptr(c) steps decided only
                                     on the erased sides
@@ -197,12 +200,26 @@ Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out
   q.cycle w.shape w.def w.occurs w.polarity w.used w.phase q.hidden
-  terms.format log.input-hash log.ext internal.
+  e.array terms.format terms.layer log.input-hash log.version log.layer
+  internal.
 
-ARRAYS: select, store, const-array and every other foreign operator are
-uninterpreted (congruence only): app nodes of the term format.
+LAYERS (docs/design/RewriteLog.md, "Header"; ArenaFormat.md, "Versions and
+layers"): a version 1 log or term file (`sea-terms 1`) is the bit-vector
+core alone. Version 2 lists its layers: {"t":"arena","version":2,
+"layers":["bv","ptr-erasure","arrays"]}, `sea-terms 2 bv arrays`. A layer
+this checker does not support is refused (log.layer, terms.layer), as is
+a term file with a layer its log does not list (terms.layer).
 
-POINTERS (header "ext":["ptr-erasure"], docs/design/RewriteLog.md,
+ARRAYS: without the layer arrays, select, store, const-array and every
+other foreign operator are uninterpreted (congruence only): app nodes of
+the term format. With it (utils/arena_arrays.py), the sort
+array<bvI,bvE> and select, store, const-array have the SMT-LIB meaning,
+and the class array decides: read of a const-array, read over write (hit,
+skip chains, undecided -> ite(i = j, v, select(M, j))), read over ite,
+overwrite / squash, store over a const-array of its value, store of the
+own read, ite of arrays (equal arms, constant condition), const = const.
+
+POINTERS (layer ptr-erasure, docs/design/RewriteLog.md,
 "Pointers"): a pointer operator means the bit-vector term the solver
 boundary erases it to; pointer atoms and nodes have the sort bv<w>, the
 integer arguments are atoms of sort other named by the integer:
@@ -222,8 +239,7 @@ sides. In such a log a step of another class c that c rejects is checked
 again by c on its erased sides (a plain class means: c, else c modulo
 the erasure). Provenance and the -nusw / -nuw promises are not part of the
 meaning: a step that needs them is rejected. Without the extension the
-operators are uninterpreted and ptr(c) fails; a log with an extension the
-checker does not know is refused (log.ext).
+operators are uninterpreted and ptr(c) fails.
 
 STEPS: x with "into" is a merge: the node and its survivor must be live
 and equal by the log (x.merge otherwise); the node's uses move to the
@@ -386,10 +402,16 @@ def read_json_log(f, meta=None):
             raise Reject("log.format", "line %d: not a JSON object" % lineno)
         t = o.get("t")
         if not header:
-            if t != "arena" or type(o.get("version")) is not int or o["version"] != 1:
+            if t != "arena" or type(o.get("version")) is not int:
                 raise Reject(
                     "log.format",
-                    'line %d: no header {"t":"arena","version":1}' % lineno,
+                    'line %d: no header {"t":"arena","version":<n>}' % lineno,
+                )
+            if o["version"] not in (1, 2):
+                raise Reject(
+                    "log.version",
+                    "line %d: version %d: this checker reads 1 and 2"
+                    % (lineno, o["version"]),
                 )
             header = True
             ref = [o.get(k) for k in ("input", "input-hash")]
@@ -398,22 +420,44 @@ def read_json_log(f, meta=None):
                     "log.format",
                     "line %d: input and input-hash are a pair of strings" % lineno,
                 )
-            ext = o.get("ext", [])
-            if not isinstance(ext, list) or not all(isinstance(x, str) for x in ext):
-                raise Reject("log.format", "line %d: ext is a list of strings" % lineno)
-            unknown = [x for x in ext if x not in EXTENSIONS]
-            if unknown:
-                raise Reject(
-                    "log.ext",
-                    "line %d: the log needs the extension%s %s, which this "
-                    "checker does not know"
-                    % (lineno, "s" if len(unknown) > 1 else "", ", ".join(unknown)),
-                )
+            # the layers: version 1 is the bit-vector core alone; version 2
+            # lists its layers, bv among them
+            if o["version"] == 1:
+                if "layers" in o or "ext" in o:
+                    raise Reject(
+                        "log.format",
+                        "line %d: a version 1 header has no layers "
+                        "(they need version 2)" % lineno,
+                    )
+                ext = []
+            else:
+                layers = o.get("layers")
+                if (
+                    not isinstance(layers, list)
+                    or not all(isinstance(x, str) for x in layers)
+                    or len(set(layers)) != len(layers)
+                    or "bv" not in layers
+                ):
+                    raise Reject(
+                        "log.format",
+                        "line %d: version 2: layers is a list of distinct "
+                        "strings with bv" % lineno,
+                    )
+                unknown = [x for x in layers if x not in LAYERS]
+                if unknown:
+                    raise Reject(
+                        "log.layer",
+                        "line %d: the log needs the layer%s %s, which this "
+                        "checker does not support"
+                        % (lineno, "s" if len(unknown) > 1 else "", ", ".join(unknown)),
+                    )
+                ext = [x for x in layers if x != "bv"]
             if meta is not None:
                 for k in ("rules", "input", "input-hash"):
                     if isinstance(o.get(k), str):
                         meta[k] = o[k]
                 meta["ext"] = set(ext)
+                meta["version"] = o["version"]
             continue
         if t == "f":
             s = Step(t, lineno)
@@ -783,10 +827,11 @@ class Checker:
         self.oracle = None
         self.by_oracle = {}
         self.by_fallback = {}
-        # the log's extensions (header "ext"); ptr-erasure: the definitions
+        # the log's layers beyond bv (header "layers"); ptr-erasure: the definitions
         # of the pointer operators (PTR_DEFS), unfolded by the ptr class into
         # nodes of the checker's own (negative ids, never a log id)
         self.ext = set()
+        self.version = 1  # the log header's version
         self.internal = {}  # (op, sort, param, args) -> internal node
         self.next_internal = -1
         self.ptr_defs = 0  # pointer nodes unfolded (definitional facts)
@@ -3069,7 +3114,7 @@ def check_cmp(chk, s, param):
 
 
 # --------------------------------------------------------------------------
-# Pointer erasure (header "ext":["ptr-erasure"], docs/design/RewriteLog.md,
+# Pointer erasure (layer ptr-erasure, docs/design/RewriteLog.md,
 # "Pointers"): the meaning of the pointer operators is the bit-vector term
 # the solver boundary erases each to (sea-vc: SeaOpSem::solverTerm,
 # lib/VC/OpSem.cpp; the erasure is PtrIndexExpander::expand,
@@ -3080,7 +3125,8 @@ def check_cmp(chk, s, param):
 # pointer theory replaces PTR_DEFS, not the log format or the writer.
 # --------------------------------------------------------------------------
 
-EXTENSIONS = {"ptr-erasure", "arrays"}
+# the layers of a version 2 log (bv: the core)
+LAYERS = {"bv", "ptr-erasure", "arrays"}
 
 
 class PtrUndefined(Exception):
@@ -3524,8 +3570,9 @@ class Oracle:
 # --------------------------------------------------------------------------
 
 TERMS_HEADER = ["sea-terms", "1"]
-# the layers a term file's header may name after the version
-TERMS_LAYERS = ("arrays",)
+# version 2: the header lists the file's layers, bv (the core) among them
+TERMS_V2 = "2"
+TERMS_LAYERS = ("bv", "arrays")
 _TTOK = re.compile(r'[ \t]+|"((?:[ !#-\[\]-~]|\\["\\]|\\x[0-9a-f]{2})*)"|([!#-~]+)')
 _NAT = re.compile(r"0|[1-9][0-9]*")
 
@@ -3579,13 +3626,29 @@ def read_terms(data, src, ext=None):
         if not t:
             continue
         if not header:
-            if t[:2] != [(False, w) for w in TERMS_HEADER]:
-                fail("no header %r" % " ".join(TERMS_HEADER))
+            if len(t) < 2 or t[0] != (False, "sea-terms") or t[1][0]:
+                fail("no header 'sea-terms <version>'")
             layers = set()
-            for q, w in t[2:]:
-                if q or w not in TERMS_LAYERS or w in layers:
-                    fail("%r is not a layer of the format" % w)
-                layers.add(w)
+            if t[1][1] == TERMS_HEADER[1]:
+                # version 1: the bit-vector core alone
+                if len(t) != 2:
+                    fail("a version 1 header has no layers (they need version 2)")
+            elif t[1][1] == TERMS_V2:
+                for q, w in t[2:]:
+                    if q or w not in TERMS_LAYERS:
+                        raise Reject(
+                            "terms.layer",
+                            "%s:%d: %r is not a layer this checker supports (%s)"
+                            % (src, lineno, w, ", ".join(TERMS_LAYERS)),
+                        )
+                    if w in layers:
+                        fail("layer %r twice" % w)
+                    layers.add(w)
+                if "bv" not in layers:
+                    fail("a version 2 header lists the layer bv")
+                layers.discard("bv")
+            else:
+                fail("version %r: this checker reads 1 and 2" % t[1][1])
             if "arrays" in layers:
                 load_arrays()
             if ext is not None:
@@ -3796,7 +3859,8 @@ def is_terms(data):
     for line in data.split(b"\n"):
         w = line.split()
         if w and not w[0].startswith(b";"):
-            return w[:2] == [b"sea-terms", b"1"]
+            # any version: read_terms refuses one it does not read
+            return w[0] == b"sea-terms"
     return False
 
 
@@ -3823,7 +3887,7 @@ def read_term_file(path, flag):
         data = f.read()
     if not is_terms(data):
         raise Usage(
-            "%s %s is not a term file (no 'sea-terms 1' header): the checker "
+            "%s %s is not a term file (no 'sea-terms' header): the checker "
             "reads only the arena term format (docs/design/ArenaFormat.md), "
             "not SMT-LIB; write the files with sea-rewrite-bench "
             "--arena-dumps=terms or sea-vc --x-arena-dumps=terms" % (flag, path)
@@ -3847,6 +3911,7 @@ def check(args):
         rules, premise_defs, machine = load_rules(args.rules, meta.get("rules"))
     chk = Checker(args.allow_unchecked, rules, programs=not args.no_programs)
     chk.ext = meta.get("ext", set())
+    chk.version = meta.get("version", 1)
     if "arrays" in chk.ext:
         load_arrays()
     if getattr(args, "oracle", None):
@@ -3871,7 +3936,7 @@ def check(args):
         for path, fext in ((args.input, iext), (args.output, oext)):
             if not fext <= chk.ext:
                 raise Reject(
-                    "terms.ext",
+                    "terms.layer",
                     "%s has the layer %s, which the log does not declare"
                     % (path, ", ".join(sorted(fext - chk.ext))),
                 )
@@ -4031,8 +4096,8 @@ def main(argv=None):
     )
     for c in sorted(chk.by_class):
         print("rule.%s: %d" % (c, chk.by_class[c]))
-    if chk.ext:
-        print("ext: %s" % " ".join(sorted(chk.ext)))
+    if chk.version == 2:
+        print("layers: %s" % " ".join(["bv"] + sorted(chk.ext)))
     if "ptr-erasure" in chk.ext:
         print("ptr.defs: %d" % chk.ptr_defs)
         print("ptr.erased: %d" % chk.ptr_erased)

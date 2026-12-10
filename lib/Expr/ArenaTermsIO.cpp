@@ -526,17 +526,36 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
       continue;
     if (!header) {
       if (t.size() < 2 || t[0].quoted || t[1].quoted ||
-          t[0].text != "sea-terms" ||
-          t[1].text != std::to_string(kTermFormatVersion))
-        return fail("terms.format", "no header 'sea-terms " +
-                                        std::to_string(kTermFormatVersion) +
-                                        "'");
-      // the layers after the version: arrays
-      for (size_t i = 2; i < t.size(); ++i) {
-        if (t[i].quoted || t[i].text != "arrays" || arrays)
+          t[0].text != "sea-terms")
+        return fail("terms.format", "no header 'sea-terms <version>'");
+      const std::string v1 = std::to_string(kTermFormatVersion),
+                        v2 = std::to_string(kTermFormatVersionLayers);
+      if (t[1].text == v1) {
+        if (t.size() != 2)
           return fail("terms.format",
-                      "'" + t[i].text + "' is not a layer of the format");
-        arrays = true;
+                      "a version " + v1 +
+                          " header has no layers (they need version " + v2 +
+                          ")");
+      } else if (t[1].text == v2) {
+        // the layers: bv (required) and arrays
+        bool bv = false;
+        for (size_t i = 2; i < t.size(); ++i) {
+          bool &seen = t[i].text == "bv" ? bv : arrays;
+          if (t[i].quoted || (t[i].text != "bv" && t[i].text != "arrays"))
+            return fail("terms.layer", "'" + t[i].text +
+                                           "' is not a layer this reader "
+                                           "supports (bv, arrays)");
+          if (seen)
+            return fail("terms.layer", "layer '" + t[i].text + "' twice");
+          seen = true;
+        }
+        if (!bv)
+          return fail("terms.layer",
+                      "a version " + v2 + " header lists the layer bv");
+      } else {
+        return fail("terms.format", "version '" + t[1].text +
+                                        "': this reader reads " + v1 + " and " +
+                                        v2);
       }
       header = true;
       continue;
@@ -574,6 +593,12 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
     else if (!parseSort(t[2].text, s))
       return fail("terms.format", "'" + t[2].text + "' is not a sort");
     size_t pos = 3;
+    if (arrSort && opw == "app")
+      return fail("terms.not-bv",
+                  "app of sort " + t[2].text +
+                      ": a foreign operator on arrays (this reader converts "
+                      "the arrays layer's select, store and const-array "
+                      "only)");
     if (arrays && (arrSort || opw == "select" || opw == "store" ||
                    opw == "const-array" || opw == "ite" || opw == "=")) {
       // the arrays layer, and ite / = whose arguments may be arrays

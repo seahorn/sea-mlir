@@ -15,7 +15,8 @@ depend on either. A converter to BTOR2 can be written later. A Lean
 checker is planned with its own term language that mirrors this format
 operator by operator, so every operator has a fixed meaning stated here.
 
-Status: version 1. The writer is `include/sea/Expr/Arena/TermFormat.hh`
+Status: versions 1 and 2 (the arrays layer). The writer is
+`include/sea/Expr/Arena/TermFormat.hh`
 (`lib/Expr/ArenaTerms.cpp`); the checker's reader is `read_terms` in
 `utils/arena-check.py`. The C++ converters to and from Expr are
 `include/sea/Expr/Arena/TermsIO.hh` (`lib/Expr/ArenaTermsIO.cpp`; the
@@ -107,9 +108,9 @@ defining them again (below, "The certificate").
 ## Lines
 
 The first line that is not empty or a comment is the header: `sea-terms
-<version>`, then the names of the layers the file uses beyond the core
-(section "Versions and layers"). This document defines version 1 and the
-layer `arrays`.
+<version>`, in version 2 followed by the file's layers (section
+"Versions and layers"). This document defines versions 1 and 2 and the
+layers `bv` and `arrays`.
 
 Every other line is a node line or an assert line:
 
@@ -318,25 +319,36 @@ SMT-LIB binding (removed)").
 ## Versions and layers
 
 A layer is a set of operators, and possibly sorts, with their table rows and
-meanings. Version 1 is the core layer: Boolean and bit-vector operators, the
+meanings. The core layer `bv` is the Boolean and bit-vector operators, the
 sorts `bool`, `bv<w>` and `other`, and the foreign layer.
 
-A new layer:
+- Version 1 (`sea-terms 1`) is the core alone. Its header has no layer
+  list.
+- Version 2 lists the file's layers after the version, `bv` among them:
+  `sea-terms 2 bv arrays`. A writer uses version 2 only when the file has
+  a node of a layer beyond `bv`; a file of the core alone stays version 1,
+  byte for byte.
 
-- adds operator names and, if needed, sort words, each with its table row
-  and its meaning in this document;
-- never changes the meaning of an existing operator or sort;
-- is named in the header after the version: `sea-terms 1 arrays`. A reader
-  rejects a layer it does not know, a sort or operator of a layer the
-  header does not name, and an operator it does not know.
+A reader rejects a version it does not read, a layer it does not support
+(`terms.layer`), a layer named twice, a version 2 header without `bv`, a
+sort or operator of a layer the header does not name, and an operator it
+does not know. A reader of version 1 alone (the Lean readers) rejects every
+version 2 file.
 
-A layer is optional: files without it keep their meaning, and a reader may
-implement the core alone (it then rejects a file that names a layer). A
-change of the core increments the version.
+A new layer adds operator names and, if needed, sort words, each with its
+table row and its meaning in this document, and never changes the meaning
+of an existing operator or sort. A layer is optional: a reader may
+implement a subset and reject the rest. A change of the core increments
+the version.
+
+The arena log (Arena.md, "Log format"; RewriteLog.md, "Header") follows the
+same scheme: `{"t":"arena","version":1}` is the core, version 2 has
+`"layers":["bv",...]` (there also `ptr-erasure`, a meaning of foreign
+pointer operators that needs no term-file layer).
 
 ### The arrays layer
 
-Header word `arrays`. Sorts `array<bvI,bvE>` (I, E > 0: arrays of
+Layer name `arrays` (header `sea-terms 2 bv arrays`). Sorts `array<bvI,bvE>` (I, E > 0: arrays of
 bit-vectors indexed by bit-vectors). Operators, with the SMT-LIB array
 theory's meaning:
 

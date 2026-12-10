@@ -18,7 +18,7 @@ RUN: %{chk} %t/diff-self.log --input %t/diff-self.in.terms --output %t/diff-self
 RUN: %{chk} %t/overlap.log --input %t/overlap.in.terms --output %t/overlap.out.terms | FileCheck %s --check-prefix=OK
 RUN: %{chk} %t/diff-self-x.log --input %t/diff-self-x.in.terms --output %t/diff-self-x.out.terms | FileCheck %s --check-prefix=OK
 OK: rule.ptr: 1
-OK: ext: ptr-erasure
+OK: layers: bv ptr-erasure
 OK: ptr.defs: {{[1-9]}}
 OK: ptr.erased: 1
 OK: verdict: ok
@@ -56,7 +56,7 @@ SEG: error: [e.ptr] {{.*}} erasure: node 2 (opaque:ptr-segment bv64) has no defi
 RUN: not %{chk} %t/order-noext.log --input %t/order-noext.in.terms --output %t/order-noext.out.terms | FileCheck %s --check-prefix=NOEXT
 NOEXT: error: [e.ptr] {{.*}} the log does not declare the ptr-erasure extension
 RUN: not %{chk} %t/order-unknown.log --input %t/order-unknown.in.terms --output %t/order-unknown.out.terms | FileCheck %s --check-prefix=UNKNOWN
-UNKNOWN: error: [log.ext] line 1: the log needs the extension ptr-theory, which this checker does not know
+UNKNOWN: error: [log.layer] line 1: the log needs the layer ptr-theory, which this checker does not support
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

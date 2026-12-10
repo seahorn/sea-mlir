@@ -23,7 +23,7 @@ RUN: %{chk} %t/store-self.log --input %t/store-self.in.terms --output %t/store-s
 RUN: %{chk} %t/ite-same.log --input %t/ite-same.in.terms --output %t/ite-same.out.terms | FileCheck %s --check-prefix=OK
 RUN: %{chk} %t/const-eq.log --input %t/const-eq.in.terms --output %t/const-eq.out.terms | FileCheck %s --check-prefix=OK
 OK: rule.array: 1
-OK: ext: arrays
+OK: layers: bv arrays
 OK: verdict: ok
 
 // a pointer index: the skip needs the erased indices (p + 1 != p)
@@ -35,6 +35,9 @@ RUN: not %{chk} %t/ptr-skip-noptr.log --input %t/ptr-skip-noptr.in.terms --outpu
 RUN: %{chk} %t/cited-skip.log --input %t/cited-skip.in.terms --output %t/cited-skip.out.terms --allow-unchecked test.ne | FileCheck %s --check-prefix=CITED
 CITED: unchecked: 1 test.ne=1
 CITED: verdict: partial
+RUN: %{chk} %t/cited-diff.log --input %t/cited-diff.in.terms --output %t/cited-diff.out.terms --allow-unchecked test.diff | FileCheck %s --check-prefix=CDIFF
+CDIFF: unchecked: 1 test.diff=1
+CDIFF: verdict: partial
 RUN: not %{chk} %t/uncited-skip.log --input %t/uncited-skip.in.terms --output %t/uncited-skip.out.terms --allow-unchecked test.ne | FileCheck %s --check-prefix=WALK
 
 // attacks: a skip and a hit the indices do not allow, a squash over an
@@ -43,6 +46,12 @@ RUN: not %{chk} %t/bad-skip.log --input %t/bad-skip.in.terms --output %t/bad-ski
 RUN: not %{chk} %t/bad-hit.log --input %t/bad-hit.in.terms --output %t/bad-hit.out.terms | FileCheck %s --check-prefix=WALK
 WALK: error: [e.array] {{.*}} b is not a read of the walk of a's memory
 WALK: verdict: rejected
+RUN: not %{chk} %t/self-other.log --input %t/self-other.in.terms --output %t/self-other.out.terms | FileCheck %s --check-prefix=REJ
+RUN: not %{chk} %t/squash-reorder.log --input %t/squash-reorder.in.terms --output %t/squash-reorder.out.terms | FileCheck %s --check-prefix=REJ
+RUN: not %{chk} %t/ite-wrongarm.log --input %t/ite-wrongarm.in.terms --output %t/ite-wrongarm.out.terms | FileCheck %s --check-prefix=REJ
+RUN: not %{chk} %t/consteq-true.log --input %t/consteq-true.in.terms --output %t/consteq-true.out.terms | FileCheck %s --check-prefix=REJ
+REJ: error: [e.array]
+REJ: verdict: rejected
 RUN: not %{chk} %t/bad-squash.log --input %t/bad-squash.in.terms --output %t/bad-squash.out.terms | FileCheck %s --check-prefix=SQUASH
 SQUASH: error: [e.array] {{.*}} store: a store below a whose index is not decided against j
 
@@ -57,11 +66,27 @@ VSORT: error: [d.sort] {{.*}} store of sort array<bv8,bv8>: the value must have 
 RUN: not %{chk} %t/noext.log --input %t/noext.in.terms --output %t/noext.out.terms | FileCheck %s --check-prefix=NOLAYER
 NOLAYER: error: [terms.format] {{.*}} 'array<bv8,bv8>' is not a sort
 RUN: not %{chk} %t/file-layer.log --input %t/file-layer.in.terms --output %t/file-layer.out.terms | FileCheck %s --check-prefix=FLAYER
-FLAYER: error: [terms.ext] {{.*}} has the layer arrays, which the log does not declare
+FLAYER: error: [terms.layer] {{.*}} has the layer arrays, which the log does not declare
 RUN: not %{chk} %t/noext.log --unbound | FileCheck %s --check-prefix=NOOP
 NOOP: error: [d.sort] {{.*}} not a sort
 RUN: not %{chk} %t/class-noext.log --input %t/class-noext.in.terms --output %t/class-noext.out.terms | FileCheck %s --check-prefix=NOCLASS
 NOCLASS: error: [e.rule-unknown] {{.*}} rule arr.select-hit has no rule class
+
+// the format (ArenaFormat.md, "Versions and layers"): a version 1 header
+// with layers, an unknown version, an unsupported layer, version 2 without
+// bv; term files of an unknown version or layer
+RUN: not %{chk} %t/v1-ext.log --unbound | FileCheck %s --check-prefix=V1EXT
+V1EXT: error: [log.format] line 1: a version 1 header has no layers
+RUN: not %{chk} %t/v3.log --unbound | FileCheck %s --check-prefix=V3
+V3: error: [log.version] line 1: version 3: this checker reads 1 and 2
+RUN: not %{chk} %t/layer-unknown.log --unbound | FileCheck %s --check-prefix=LUNK
+LUNK: error: [log.layer] line 1: the log needs the layer lists, which this checker does not support
+RUN: not %{chk} %t/layer-nobv.log --unbound | FileCheck %s --check-prefix=LNOBV
+LNOBV: error: [log.format] line 1: version 2: layers is a list of distinct strings with bv
+RUN: not %{chk} %t/terms-v3.log --input %t/terms-v3.in.terms --output %t/terms-v3.out.terms | FileCheck %s --check-prefix=TV3
+TV3: error: [terms.format] {{.*}} version '3': this checker reads 1 and 2
+RUN: not %{chk} %t/terms-lists.log --input %t/terms-lists.in.terms --output %t/terms-lists.out.terms | FileCheck %s --check-prefix=TLISTS
+TLISTS: error: [terms.layer] {{.*}} 'lists' is not a layer this checker supports (bv, arrays)
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

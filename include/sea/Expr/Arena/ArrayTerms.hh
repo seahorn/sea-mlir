@@ -6,7 +6,7 @@
 // and layers"; docs/design/RewriteLog.md, "Arrays"): the sort
 // array<bvI,bvE> and the operators select, store and const-array with the
 // SMT-LIB array theory, written in place of the foreign `app`s the arena
-// keeps them as. The header names the layer: `sea-terms 1 arrays`.
+// keeps them as. The header names the layer: `sea-terms 2 bv arrays`.
 //
 // A node is in the layer when its Expr sort is an array of bit-vectors to
 // bit-vectors (ptr(w) as bv(w) when the bridge erases pointer sorts), or it

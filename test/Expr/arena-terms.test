@@ -38,7 +38,7 @@ OK: verdict: ok
 DEFINE: %{status} = %python -c "import subprocess, sys; c = subprocess.call(sys.argv[2:], stdout=subprocess.DEVNULL); print('status: %%d' %% c); sys.exit(c != int(sys.argv[1]))"
 RUN: %{status} 2 %{chk} %t/lin.log --input %t/lin.in.smt2 --output %t/lin.out.smt2 --rules %t/lin.rules.json 2>&1 | FileCheck %s --check-prefix=SMT2
 RUN: %{status} 2 %{chk} %t/lin.log --input %t/lin.in.terms --output %t/lin.out.smt2 2>&1 | FileCheck %s --check-prefix=SMT2
-SMT2: arena-check: --{{input|output}} {{.*}}lin.{{in|out}}.smt2 is not a term file (no 'sea-terms 1' header): the checker reads only the arena term format
+SMT2: arena-check: --{{input|output}} {{.*}}lin.{{in|out}}.smt2 is not a term file (no 'sea-terms' header): the checker reads only the arena term format
 RUN: %{bench} %t/arr.smt2 --arena-log=%t/arr --arena-dumps=terms --arena-policy=dag > /dev/null
 RUN: %{chk} %t/arr.log --input %t/arr.in.terms --output %t/arr.out.terms --rules %t/arr.rules.json | FileCheck %s --check-prefix=OK
 

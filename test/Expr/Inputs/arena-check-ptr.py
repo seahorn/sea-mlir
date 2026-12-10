@@ -5,7 +5,8 @@
 <name>.log, <name>.in.terms, <name>.out.terms. Each case is an input term
 file, the nodes its steps define, its e steps and the output term file;
 the log defines the input's nodes itself (no input by reference). The
-header has "ext":["ptr-erasure"] unless the case says otherwise."""
+header is version 2 with "layers":["bv","ptr-erasure"] unless the case
+says otherwise."""
 
 import json
 import os
@@ -169,7 +170,7 @@ def main(out):
         lines = [line for line in inp.splitlines() if line]
         hdr = {"t": "arena", "version": 1}
         if ext:
-            hdr["ext"] = ext
+            hdr = {"t": "arena", "version": 2, "layers": ["bv"] + ext}
         log = [js(hdr)] + [d_of(line) for line in lines]
         log += [d_of(line) for line in new.splitlines() if line]
         for k, (a, b, rule, cls) in enumerate(steps):

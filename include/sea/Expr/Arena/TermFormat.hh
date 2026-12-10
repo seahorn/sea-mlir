@@ -31,8 +31,12 @@
 namespace expr {
 namespace arena {
 
-/// The header line's version (ArenaFormat.md, "Versions and layers").
+/// The header line's version (ArenaFormat.md, "Versions and layers"):
+/// version 1 is the bit-vector core alone (`sea-terms 1`); a file with a
+/// layer beyond it is version 2 and lists its layers (`sea-terms 2 bv
+/// arrays`).
 constexpr unsigned kTermFormatVersion = 1;
+constexpr unsigned kTermFormatVersionLayers = 2;
 
 /// \p name as a quoted name of the format: printable ASCII but `"` and `\`
 /// as is, `\"`, `\\`, every other byte `\xHH`.
@@ -44,6 +48,7 @@ void writeTermName(llvm::raw_ostream &os, llvm::StringRef name);
 /// layer's nodes as foreign (`app`, sort `other`); the layer writes them
 /// with its own operator and sort words.
 struct TermLayer {
+  /// the layer names after `bv` in a version 2 header
   std::vector<std::string> words;
   /// Node \p n's overrides: \p sort (empty: the core's), \p op (empty:
   /// the core's operator, parameters and arguments) and then \p args, the

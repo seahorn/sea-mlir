@@ -108,12 +108,13 @@ struct RewriteLog::Impl {
   std::vector<std::vector<std::string>> pending;
   bool started = false;
   /// the input has pointer operators or sorts: the log has the ptr-erasure
-  /// extension, pointer sorts are bv(w)
+  /// layer, pointer sorts are bv(w)
   bool ptr = false;
   /// which terms hold a pointer operator or sort (memoized)
   PtrIndexExpander scan;
   /// the arrays layer (setArrays and an input with array operators): the
-  /// log has the arrays extension, the files `sea-terms 1 arrays`
+  /// log has the layer arrays (version 2), the files `sea-terms 2 bv
+  /// arrays`
   bool wantArrays = false;
   std::unique_ptr<ArrayTermLayer> arr;
 
@@ -359,7 +360,7 @@ void RewriteLog::end(const Expr &lhs, const Expr &rhs) {
   // another foreign step (an array operator, or a pointer rule no class
   // decides) has no class and a label apart: trusting it
   // (--allow-unchecked) must not trust the BV steps of the same rule
-  if (foreign && !arrayOp && cls.empty())
+  if (foreign && cls.empty())
     label = "foreign." + label;
   I.step(lhs, rhs, label, cls, m_stats);
   ++m_stats.firings;
@@ -393,7 +394,7 @@ bool RewriteLog::finish(llvm::ArrayRef<Expr> out, std::string &err) {
   }
   if (m_stats.ptrWithoutExt) {
     err = "a rule fired at a pointer operator in a query whose input has "
-          "none (the log has no ptr-erasure extension)";
+          "none (the log has no ptr-erasure layer)";
     return false;
   }
   if (out.size() != I.in.size()) {

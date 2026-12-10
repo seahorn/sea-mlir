@@ -36,9 +36,9 @@ RUN: %{chk} %t/mem.log --input %t/mem.in.terms --output %t/mem.out.terms | FileC
 // layer, select / store / const-array have array sorts, and the log checks
 RUN: sea-vc %S/ptr-index-replay-mem.mlir --lower --simplify --ackermannize=off --rewrite-log=%t/arr --rewrite-log-arrays > /dev/null
 RUN: head -n 1 %t/arr.log | FileCheck %s --check-prefix=ARRHEAD
-ARRHEAD: "ext":["ptr-erasure","arrays"]
+ARRHEAD: {"t":"arena","version":2,"layers":["bv","ptr-erasure","arrays"],
 RUN: FileCheck %s --check-prefix=ARRTERMS < %t/arr.in.terms
-ARRTERMS: sea-terms 1 arrays
+ARRTERMS: sea-terms 2 bv arrays
 ARRTERMS: const-array array<bv64,bv8>
 ARRTERMS: store array<bv64,bv8>
 ARRTERMS: select bv8
@@ -49,7 +49,7 @@ RUN: sea-terms %t/arr.terms --solve=z3 | FileCheck %s --check-prefix=ARRSAT
 ARRSAT: result: sat
 RUN: sed -e '1s/ arrays$/ tables/' %t/arr.terms > %t/badlayer.terms
 RUN: not sea-terms %t/badlayer.terms --solve=z3 2>&1 | FileCheck %s --check-prefix=BADLAYER
-BADLAYER: 'tables' is not a layer of the format
+BADLAYER: 'tables' is not a layer this reader supports (bv, arrays) [terms.layer]
 RUN: sed -e '1s/ arrays$//' %t/arr.terms > %t/nolayer.terms
 RUN: not sea-terms %t/nolayer.terms --solve=z3 2>&1 | FileCheck %s --check-prefix=NOLAYER
 NOLAYER: 'array<bv64,bv8>' is not a sort
@@ -61,7 +61,7 @@ ARRNOT: [vc.terms-not-bv]
 // the class ptr(<class>)
 RUN: sea-vc %S/ptr-sort-join.mlir --simplify --rewrite-log=%t/ptr > /dev/null
 RUN: FileCheck %s --check-prefix=PTRHEAD < %t/ptr.log
-PTRHEAD: "ext":["ptr-erasure"]
+PTRHEAD: "version":2,"layers":["bv","ptr-erasure"]
 PTRHEAD: "rule":"cmp.ite-push","class":"ptr(bool)"
 RUN: FileCheck %s --check-prefix=PTRSORT < %t/ptr.in.terms
 PTRSORT: app bv64 "ptr-from-int"

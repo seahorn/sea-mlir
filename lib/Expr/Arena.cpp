@@ -2123,18 +2123,19 @@ ArenaLog::ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash,
   llvm::json::OStream j(m_os);
   j.object([&] {
     j.attribute("t", "arena");
-    j.attribute("version", 1);
+    j.attribute("version", ext.empty() ? 1 : 2);
+    if (!ext.empty())
+      j.attributeArray("layers", [&] {
+        j.value("bv");
+        for (llvm::StringRef x : ext)
+          j.value(x);
+      });
     if (!rulesHash.empty())
       j.attribute("rules", rulesHash);
     if (!inputFile.empty()) {
       j.attribute("input", inputFile);
       j.attribute("input-hash", inputHash);
     }
-    if (!ext.empty())
-      j.attributeArray("ext", [&] {
-        for (llvm::StringRef x : ext)
-          j.value(x);
-      });
   });
   m_os << "\n";
 }

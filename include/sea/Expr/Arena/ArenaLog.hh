@@ -9,8 +9,10 @@
 //        + "rules":"<hash>" (below); "input":"<file>","input-hash":
 //          "sha256:<hex>" (the input by reference: the log has no d step
 //          of the input, whose nodes are the lines of that term file,
-//          docs/design/ArenaFormat.md); "ext":["ptr-erasure"] (the
-//          meaning of pointer operators, docs/design/RewriteLog.md)
+//          docs/design/ArenaFormat.md). A log with a layer beyond the
+//          bit-vector core is version 2 and lists its layers:
+//          {"t":"arena","version":2,"layers":["bv","ptr-erasure"]}
+//          (docs/design/RewriteLog.md, "Header")
 //   {"t":"d","id":N,"op":"bvadd","sort":"bv8","args":[..]}
 //        + "hi","lo" (extract), "val":"<decimal>" (num, as written),
 //          "text":"..." (atom: the printed leaf), "opaque":true (Opaque:
@@ -68,9 +70,11 @@ public:
   /// inputFile, if not empty, names the term file of the input and \p
   /// inputHash its hash (TermFormat.hh, termsHash): the log refers to its
   /// nodes, the caller attaches the log after the import.
-  /// \p ext, if not empty, lists the extensions of the meaning of the
-  /// term files and steps ("ext", docs/design/RewriteLog.md "Pointers"): a
-  /// checker refuses a log with an extension it does not know.
+  /// \p ext, if not empty, lists the layers beyond the bit-vector core the
+  /// term files and steps use (ptr-erasure, arrays): the header is then
+  /// version 2 with "layers":["bv", ext...] (docs/design/RewriteLog.md,
+  /// "Header"); a checker refuses a layer it does not know. Empty: version
+  /// 1, the core only.
   explicit ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash = {},
                     llvm::StringRef inputFile = {},
                     llvm::StringRef inputHash = {},

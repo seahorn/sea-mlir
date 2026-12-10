@@ -5,8 +5,8 @@
 directory: <name>.log, <name>.in.terms, <name>.out.terms. Each case is an
 input term file, the nodes its steps define, its e steps and the output
 term file; the log defines the input's nodes itself. The header has
-"ext":["arrays"] (and the term files `sea-terms 1 arrays`) unless the case
-says otherwise."""
+version 2 with "layers":["bv","arrays"] (and the term files `sea-terms 2
+bv arrays`) unless the case says otherwise."""
 
 import json
 import os
@@ -42,8 +42,8 @@ def case(inp, new, steps, root, out, ext=ARR, fext=ARR):
     return (inp, new, steps, root, out, ext, fext)
 
 
-# facts stated before the e steps: name -> [(fact id, atom, a, b)]; an e
-# step (a, b, rule, class, hints) cites them
+# facts stated before the e steps: name -> [(fact id, atom, a, b, ints)];
+# an e step (a, b, rule, class, hints) cites them
 FACTS = {}
 
 
@@ -227,6 +227,48 @@ CASES["bad-squash"] = case(
     '0 atom %s "m"\n1 atom bv8 "j"\n2 atom bv8 "v"\n3 store %s 0 1 2\n'
     '4 atom bv8 "i"\n5 store %s 3 4 1\n6 select bv8 5 1\n7 = bool 6 2\n' % (A, A, A),
 )
+# store of another array's read: store(m, i, select(n, i)) is not m
+CASES["self-other"] = case(
+    M
+    + '4 atom %s "n"\n5 select bv8 4 1\n6 store %s 0 1 5\n' % (A, A)
+    + "7 select bv8 6 3\n8 = bool 7 2\n",
+    "",
+    [(6, 0, "arr.store-self", "array")],
+    8,
+    '0 atom %s "m"\n1 atom bv8 "j"\n2 select bv8 0 1\n3 atom bv8 "v"\n'
+    "4 = bool 2 3\n" % A,
+)
+# a squash that reorders the stores in between
+CASES["squash-reorder"] = case(
+    M
+    + "4 num bv8 1\n5 bvadd bv8 1 4\n6 num bv8 2\n7 bvadd bv8 1 6\n"
+    + "8 store %s 0 1 2\n9 store %s 8 5 3\n10 store %s 9 7 2\n" % (A, A, A)
+    + "11 store %s 10 1 3\n12 select bv8 11 3\n13 = bool 12 2\n" % A,
+    "14 store %s 0 7 2\n15 store %s 14 5 3\n16 store %s 15 1 3\n" % (A, A, A),
+    [(11, 16, "arr.store-squash", "array")],
+    13,
+    "0 true bool\n",
+)
+# ite(false, m, n) = m
+CASES["ite-wrongarm"] = case(
+    M
+    + '4 false bool\n5 atom %s "n"\n6 ite %s 4 0 5\n' % (A, A)
+    + "7 select bv8 6 3\n8 = bool 7 2\n",
+    "",
+    [(6, 0, "ite.false", "array")],
+    8,
+    "0 true bool\n",
+)
+# const-array(v) = const-array(j) is not true
+CASES["consteq-true"] = case(
+    M
+    + "4 const-array %s 2\n5 const-array %s 3\n6 = bool 4 5\n" % (A, A)
+    + "7 true bool\n",
+    "",
+    [(6, 7, "arr.const-eq", "array")],
+    6,
+    "0 true bool\n",
+)
 CASES["bad-index-sort"] = case(
     M + '4 atom bv16 "k"\n5 select bv8 0 4\n6 = bool 5 2\n',
     "",
@@ -251,13 +293,33 @@ CASES["cited-skip"] = case(
     '0 atom %s "m"\n1 atom bv8 "j"\n2 select bv8 0 1\n3 atom bv8 "v"\n'
     "4 = bool 2 3\n" % A,
 )
-FACTS["cited-skip"] = [(100, "ne", 1, 3)]
+FACTS["cited-skip"] = [(100, "ne", 1, 3, [])]
+# a cited diff fact: i - j = 3, so i != j
+CASES["cited-diff"] = CASES["cited-skip"]
+FACTS["cited-diff"] = [(100, "diff", 1, 3, [3])]
 CASES["uncited-skip"] = (
     CASES["cited-skip"][:2]
     + ([(5, 7, "arr.select-skip", "array", [])],)
     + CASES["cited-skip"][3:]
 )
 FACTS["uncited-skip"] = FACTS["cited-skip"]
+# headers: the v1 `ext` key of the earlier draft, an unknown version, a
+# layer the checker does not support, a v2 header without bv
+HEADERS = {
+    "v1-ext": {"t": "arena", "version": 1, "ext": ["arrays"]},
+    "v3": {"t": "arena", "version": 3, "layers": ["bv", "arrays"]},
+    "layer-unknown": {"t": "arena", "version": 2, "layers": ["bv", "arrays", "lists"]},
+    "layer-nobv": {"t": "arena", "version": 2, "layers": ["arrays"]},
+}
+for _n in HEADERS:
+    CASES[_n] = CASES["hit"]
+# a term file of an unknown version, and one with an unsupported layer
+TERMS_HEAD = {
+    "terms-v3": "sea-terms 3 bv arrays",
+    "terms-lists": "sea-terms 2 bv arrays lists",
+}
+for _n in TERMS_HEAD:
+    CASES[_n] = CASES["hit"]
 # a pointer index without ptr-erasure: p + 1 is opaque, not decided
 CASES["ptr-skip-noptr"] = CASES["ptr-skip"][:5] + (ARR, ARR)
 # the extension: an array operator in a log without it, a file layer the
@@ -281,10 +343,11 @@ def main(out):
         lines = [line for line in inp.splitlines() if line]
         hdr = {"t": "arena", "version": 1}
         if ext:
-            hdr["ext"] = ext
+            hdr = {"t": "arena", "version": 2, "layers": ["bv"] + ext}
+        hdr = HEADERS.get(name, hdr)
         log = [js(hdr)] + [d_of(line) for line in lines]
         log += [d_of(line) for line in new.splitlines() if line]
-        for fid, atom, a, b in FACTS.get(name, []):
+        for fid, atom, a, b, ints in FACTS.get(name, []):
             log.append(
                 js(
                     {
@@ -292,7 +355,7 @@ def main(out):
                         "id": fid,
                         "atom": atom,
                         "args": [a, b],
-                        "ints": [],
+                        "ints": ints,
                         "rule": "test." + atom,
                         "hints": [],
                     }
@@ -304,7 +367,10 @@ def main(out):
         inroot = int(lines[-1].split()[0])
         log.append(js({"t": "q", "in": [inroot], "out": [root]}))
         outl = [line for line in outp.splitlines() if line]
-        head = "sea-terms 1" + "".join(" " + x for x in fext) + "\n"
+        head = (
+            "sea-terms 2 bv" + "".join(" " + x for x in fext) if fext else "sea-terms 1"
+        ) + "\n"
+        head = TERMS_HEAD.get(name, head.rstrip("\n")) + "\n"
         with open(os.path.join(out, name + ".in.terms"), "w") as f:
             f.write(head + "%s\nassert %d\n" % ("\n".join(lines), inroot))
         with open(os.path.join(out, name + ".out.terms"), "w") as f:

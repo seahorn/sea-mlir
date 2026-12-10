@@ -44,7 +44,7 @@ const char *rewriteRuleClass(llvm::StringRef label);
 /// when no class decides it.
 std::string rewritePtrRuleClass(llvm::StringRef label);
 /// The class of a rule label at an array operator under the arrays
-/// extension ("array"); null when no class decides it.
+/// layer ("array"); null when no class decides it.
 const char *rewriteArrayRuleClass(llvm::StringRef label);
 
 /// What a log holds.

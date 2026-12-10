@@ -502,8 +502,10 @@ INPUT: positional file or - (stdin); --from=auto|terms|smt2 (auto: a term
   file iff its first non-comment line starts with `sea-terms`). The term
   reader takes `sea-terms 1` files of the Boolean / bit-vector layer: an
   atom is the constant of its name and sort; app and the sort other are
-  refused (terms.not-bv). `sea-terms 1 arrays` (sea-vc --terms
-  --terms-arrays) adds bit-vector arrays: select, store, const-array. SMT-LIB: z3 parses it, the asserts conjoined;
+  refused (terms.not-bv). `sea-terms 2 bv arrays` (sea-vc --terms
+  --terms-arrays) adds bit-vector arrays: select, store, const-array;
+  another version or layer is refused (terms.format, terms.layer);
+  --out-terms keeps the layer. SMT-LIB: z3 parses it, the asserts conjoined;
   distinct (pairwise disequalities), bvcomp, rotate_left / right,
   ext_rotate_left / right and repeat are written with the operators of
   the term format; another operator z3 has and Expr has not is an error
@@ -1336,7 +1338,8 @@ int main(int argc, char **argv) {
     raw_string_ostream os(out);
     arena::TermsError err;
     arena::TermsWritten w;
-    if (!arena::writeExprTerms(os, efac, roots, /*pureBv=*/false, err, &w))
+    if (!arena::writeExprTerms(os, efac, roots, /*pureBv=*/false, err, &w,
+                               /*arrays=*/true))
       return fail(err.kind, err.msg);
     os.flush();
     if (!writeOut(outTerms, out, "--out-terms"))

@@ -37,10 +37,14 @@ bool writeTerms(llvm::raw_ostream &os, const Arena &A,
                 llvm::ArrayRef<NodeId> roots, const LogNames &names,
                 llvm::function_ref<Sort(NodeId)> sortOf, std::string &err,
                 const TermLayer *layer) {
-  os << "sea-terms " << kTermFormatVersion;
-  if (layer)
+  // the core alone: version 1; with a layer: version 2 and the layers
+  if (layer) {
+    os << "sea-terms " << kTermFormatVersionLayers << " bv";
     for (const std::string &w : layer->words)
       os << ' ' << w;
+  } else {
+    os << "sea-terms " << kTermFormatVersion;
+  }
   os << "\n";
   std::vector<uint8_t> state(A.size(), 0); // 1: open, 2: written
   // the layer's lines, by node: sort, operator and the arguments written
