@@ -103,8 +103,10 @@
     before the split removed it, `folded=`; numbered after the parts,
     without `assumed=`); jsonl field `folded`. `split-asserts.parts:`
     counts the parts run, as before;
-  - a sat part's model is in the job's output: the part's `nondet:`,
-    `memread:` and `print:` lines follow its part line, each with
+  - the model lines of a part that printed them (a sat answer; a part
+    whose replay is impossible may print them too) are in the job's
+    output: the part's `nondet:`, `memread:` and `print:` lines follow its
+    part line, each with
     ` part=<i>` at the end (jsonl: the same records with field `part`).
     Before, it was only in `part-<i>.jsonl` of `--split-asserts-dir`.
 - The `vc.solve-timeout` warning names `--ackermannize=off` when the

@@ -61,7 +61,7 @@ A corpus file (`--input-file`, `--corpus`, the files `--fuzz-out` and `--reach-w
 
 <a id="replay-sources"></a>Replaying the inputs of another tool's run. `sea-run p.mlir --input-file=<file>` reads:
 
-- the text output of `sea-vc` on `sat` (its `nondet:` and `memread:` lines; `ctx=` kept);
+- the text output of `sea-vc` on `sat` (its `nondet:` and `memread:` lines; `ctx=` kept). `sea-vc --split-asserts` prints one model per part that printed one, each line ending in ` part=<i>`: keep one part's lines (`grep 'part=<i>$'`), since the lines of several parts are merged silently, the later part's value winning;
 - the `failure-<trial>.txt` and `cov-<trial>.txt` files of `--fuzz-out`;
 - the `reach-<k>.txt` witnesses of `sea-run --reach-witness` and `sea-vc --reach-witness` (their header says on which program, the input or the lowered one);
 - a saved `sea-run` text run.

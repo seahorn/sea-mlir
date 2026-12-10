@@ -377,7 +377,9 @@ one (a `loc("<name>"(...))`; on a recovered assert, the exporter's name
 of the condition's value),
 `conjunct=` (only on a part made of a split condition) which conjunct of
 how many it is, and `assumed=` the number of asserts on a path to it
-that the part assumes. A sat part's model follows its line: the part's
+that the part assumes. The model lines of a part that printed them (a sat
+answer; a part whose replay is impossible may print them too) follow its
+line: the part's
 `nondet:`, `memread:` and `print:` lines, each with ` part=<i>` at the
 end (jsonl: the same records with field `part`).
 
