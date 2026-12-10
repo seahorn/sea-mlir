@@ -157,7 +157,8 @@ WHEN THE REPLAY DOES NOT CONFIRM (exit code -> meaning -> next):
   6  (--replay-original) the lowered program fails, the input does not:
      a lowering bug, or behaviour that depends on placement
   1 with `result: unknown` (jsonl reason replay-impossible): a memory update
-     without inplace cannot be replayed (warning vc.update-not-inplace)
+     without inplace cannot be replayed (warning vc.update-not-inplace),
+     or the replay reached the interpreter step limit
 
 PRINTS (show values in the counterexample; the VC ignores them):
   sea.print "t" = "x" : i64        weak: by name (loc("x") or nd.<site>);
@@ -735,7 +736,8 @@ STATUS (code: condition -> meaning -> next step):
   1  error: bad input or flags, unsupported op, replay impossible
      -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...)
      -> fix the input or flags; replay-impossible: a memory update
-        without inplace (warning vc.update-not-inplace)
+        without inplace (warning vc.update-not-inplace), or the
+        replay reached the interpreter step limit
   2  sat, but the replay disagrees with the model (a value differs, no
      failure: vc.replay-no-failure; vc.ackermann-inconsistent)
      -> a bug in the VC or the interpreter, or a load of a clobbered

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Verdict changes
+
+- A `sat` whose replay reaches the interpreter step limit (for example in a
+  `sea.box.set` of many cells, below the 2^20-cell limit) is error
+  `vc.replay-impossible`, `result: unknown`, exit 1; it was
+  `vc.replay-no-failure`, exit 2. A value mismatch in the run before the
+  cut-off is still `vc.replay-mismatch`.
+
 ### New
 - Pure macros (docs/design/PureFunctions.md): `sea.func`, a named
   expression over integer arguments (one block of total integer sea ops
@@ -81,6 +89,18 @@
   `sea.func` (`input.top-level-op`); before, such ops were skipped in
   silence. `sea-seam-export` refuses them too (`input.top-level-op`) and
   inlines `sea.call` first, like `sea-vc`.
+- The `vc.solve-timeout` warning names `--ackermannize=off` when the
+  Ackermann lowering lowered an array.
+- `vc.seam-companion-unmirrored` points to a constant shadow
+  (`sea.mem.const %c shadow`) and `sea.memhavoc` of the region; there is
+  no nondet shadow memory.
+
+### Docs
+
+- `sea.memset` writes i8 units; a keyed cell wider than i8 is written with
+  `sea.box.set` and a constant body (dialect reference, BoxSet.md).
+- `row.mgen-hit` needs a cell number the rules prove in the run, not an
+  index that only an assume bounds (the 0.8.0 entry said "in the run").
 
 ## 0.9.2
 
@@ -464,7 +484,10 @@ v0.7.1.
   exact layout with a 64-bit index and for a shadow memory with an
   address index; other sets are expanded (constant count) or refused
   (`vc.box-set-symbolic`, naming why). A read over it is decided once:
-  `row.mgen-hit` (in the run, aligned: the body at the cell number),
+  `row.mgen-hit` (the cell number is proved in the run and aligned, e.g. a
+  numeral offset from the run's start: the body at the cell number; an
+  index that only an assume bounds to the run is not decided, it is
+  `row.mgen`),
   `row.mgen-skip` (no cells, outside the run under a bound of the count,
   another object under A-SEP), `row.mgen-skip-unaligned` (no premise),
   `row.mgen-split` (an ite address, per leaf), else `row.mgen`, one ite;

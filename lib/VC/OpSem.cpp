@@ -1247,7 +1247,9 @@ void SeaOpSem::settleKeyed(OpSemContext &ctx) {
                "a keyed access that no data access of its kind mirrors at "
                "the same address in its block (a fat-pointer companion "
                "always has one): counted as a program access under A-INB; for "
-               "metadata, start the memory at `sea.mem.const ... shadow` "
+               "metadata, start the memory at `sea.mem.const %c shadow` "
+               "(a constant shadow; there is no nondet shadow memory) and "
+               "havoc a region with `sea.memhavoc` "
                "(reference/dialect.md, sea.mem.const)",
                loc);
     ++inbAccesses;
