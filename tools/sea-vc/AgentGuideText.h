@@ -80,6 +80,7 @@ SESSION:
   5. slow or no answer                                   -> --agent=slow
 
 INPUT FORM (checked; anything else is an error, never approximated):
+  top level: sea.program and sea.func ops only (input.top-level-op).
   loop-free; one sea.halt; exactly one sea.assert right before it; no
   critical edges; distinct cond_br targets. No sea.halt and no sea.assert
   (every path ends in sea.unreachable): statically safe.

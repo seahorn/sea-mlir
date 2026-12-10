@@ -1778,7 +1778,7 @@ static std::string boxBodyRefusal(Operation *op, BoxAllOp box) {
   // lowering reads the memory before the box
   if (isa<BoxBodyReadOpInterface>(op))
     return "";
-  if (!isa<SeaDialect>(op->getDialect()))
+  if (!isa_and_nonnull<SeaDialect>(op->getDialect()))
     return "an op of another dialect";
   if (isa<SegmentOp, GlobalOp, FuncAddrOp>(op))
     return "an op that names an object (define it outside the box)";
@@ -1924,7 +1924,7 @@ namespace sea {
 std::string boxSetBodyRefusal(Operation *op) {
   if (isa<YieldOp>(op))
     return op == &op->getBlock()->back() ? "" : "a sea.yield before the end";
-  if (!isa<SeaDialect>(op->getDialect()))
+  if (!isa_and_nonnull<SeaDialect>(op->getDialect()))
     return "an op of another dialect";
   if (op->getNumRegions() || op->getNumSuccessors() ||
       op->hasTrait<OpTrait::IsTerminator>())
@@ -2741,7 +2741,7 @@ LogicalResult PrintEndOp::verify() {
 //===----------------------------------------------------------------------===//
 
 std::string sea::macroBodyRefusal(Operation *op) {
-  if (!isa<SeaDialect>(op->getDialect()))
+  if (!isa_and_nonnull<SeaDialect>(op->getDialect()))
     return "an op of another dialect";
   if (op->getNumRegions() || op->getNumSuccessors() ||
       op->hasTrait<OpTrait::IsTerminator>())
@@ -2776,10 +2776,11 @@ void FuncOp::print(OpAsmPrinter &p) {
 }
 
 LogicalResult FuncOp::verify() {
-  auto isInt = llvm::IsaPred<IntegerType>;
+  auto isInt = [](Type t) { return t.isSignlessInteger(); };
   if (!llvm::all_of(getArgumentTypes(), isInt) ||
       !llvm::all_of(getResultTypes(), isInt))
-    return emitOpError("arguments and results must be integers (a macro "
+    return emitOpError("arguments and results must be signless integers (a "
+                       "macro "
                        "is a function of integers; memory, pointers and "
                        "structs are later work)");
   if (getResultTypes().empty())

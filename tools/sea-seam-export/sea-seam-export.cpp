@@ -20,6 +20,7 @@
 #include "sea/Expr/RewriteTrail.hh"
 #include "sea/Expr/SeaMRules.hh"
 #include "sea/Expr/TypeChecker.hh"
+#include "sea/Interp/ParseInput.h"
 #include "sea/Support/AgentGuide.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
@@ -608,7 +609,7 @@ int main(int argc, char **argv) {
   MLIRContext c;
   c.getOrLoadDialect<sea::SeaDialect>();
   auto m = parseSourceFile<ModuleOp>(input, ParserConfig(&c));
-  if (!m || failed(verify(*m)))
+  if (!m || failed(verify(*m)) || failed(sea::checkTopLevelOps(*m)))
     return 1;
   auto programs = m->getOps<sea::ProgramOp>();
   if (std::distance(programs.begin(), programs.end()) != 1)

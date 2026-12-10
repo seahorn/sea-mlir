@@ -35,6 +35,11 @@ Nothing here changes the exporter's output.
 
 ## 1. What exists
 
+The state before stage 1 (public/main at the start of this work); the
+file:line citations are of that tree. Stage 1 moved the body rule of the
+summary regions into `sea::macroBodyRefusal`, which `summaryOpRefusal`
+now calls after its yield check.
+
 Functions and calls.
 
 - There is no function op in sea or seaimp, and no call op. A module holds
@@ -75,7 +80,8 @@ Purity today.
     lowered (`vc.box-all-unlowered`, `lib/VC/VCGen.cpp:45-53`).
   - The `inv` / `post j` summary regions of `sea.loop`: one block ending in
     `sea.yield` of an i1, whose ops pass `summaryOpRefusal`
-    (`lib/Dialect/Sea/SeaOps.cpp:2025-2043`): a sea op, no region,
+    (`lib/Dialect/Sea/SeaOps.cpp:2025-2043` then; the rule is
+    `sea::macroBodyRefusal` since stage 1): a sea op, no region,
     successor or terminator, `isMemoryEffectFree`, every operand and result
     an integer, no `nsw` / `nuw`. So Inv and Post cannot fail. A load is
     refused by the integer-only rule (checked: a `sea.addr.from_int` in an
@@ -407,9 +413,15 @@ Each stage is a commit series with its tests; cheap gates per stage
    `SeaOps.td`; the body rule of section 2; `verifySymbolUses` (callee,
    types, `call.recursive`); `sea.func_addr` of a `sea.func` refused.
    Tests: `test/Dialect/Sea/func.mlir` (roundtrip, calls in a block, a box
-   body, an `inv`, a function), `func-invalid.mlir` (each refusal: nondet,
-   assert, store, load, nsw, two blocks, recursion direct and mutual,
-   unknown callee, type mismatch). No `Semantics.cpp` or
+   body, an `inv`, a macro; `sea.func_addr` of an unresolved name),
+   `func-invalid.mlir` (each refusal: nondet, assert, assume, an address
+   op, nsw, two blocks, a pointer and a signed argument, a nested box, a
+   print, an op of an unregistered dialect (also in an `inv` and a box
+   body), no result, a return type, recursion direct and mutual, unknown
+   callee, a callee that is no sea.func, wrong signature, `sea.func_addr`
+   of a macro, `sea.return` outside a sea.func),
+   `test/Tools/top-level-ops.mlir` and `test/SeamExport/fail-closed.mlir`
+   (`input.top-level-op`). No `Semantics.cpp` or
    `check-semantics.py` entry: like `sea.box.all`, these are not value
    ops; the ops inside are covered there already.
 2. Interpreter. `sea.call` run directly (section 3, (a)). Tests:
@@ -547,9 +559,14 @@ Nothing in stages 1-4 blocks this path:
   inlines macros only and leaves calls of the others; the refusals
   `lower.call-op` / `vc.call-uninlined` then mark exactly where an
   encoding of calls (OpSem: a function application term) has to come in.
-- `sea.call` being `Pure` stays true for any pure function, recursive or
-  not; a non-terminating callee is the termination obligation's concern,
-  not an effect.
+- `sea.call` is `Pure` today: no memory effect and always speculatable,
+  which holds because every callee is a total macro. A call of a recursive
+  function has no memory effect either, but it is not speculatable (a
+  hoisted call may not terminate): a recursive kind needs
+  `ConditionallySpeculatable` on `sea.call` (`NoMemoryEffect`, speculatable
+  only when the callee is a macro), not `Pure`. A local change to the op's
+  traits; no pass relies on the call being speculatable beyond what MLIR
+  derives from the trait.
 - Linking moves top-level `sea.func` ops; a recursive kind links the same
   way.
 

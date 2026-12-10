@@ -1,4 +1,4 @@
-// RUN: sea-opt %s -split-input-file -verify-diagnostics
+// RUN: sea-opt %s -split-input-file -verify-diagnostics --allow-unregistered-dialect
 
 // The macro verifier (docs/design/PureFunctions.md, section 2): integer
 // signature with a result, one block of pure integer sea ops ending in
@@ -29,8 +29,7 @@ sea.func @assume(%x: i1) -> i1 {
 
 // -----
 
-!m = !sea.mem<!sea.addr<64>, i8>
-sea.func @store(%x: i8) -> i8 {
+sea.func @addr_op(%x: i8) -> i8 {
   %z = sea.const 0 : i64
   // expected-error@+1 {{not allowed in a sea.func body: a non-integer operand or result}}
   %a = sea.addr.from_int %z : i64 to !sea.addr<64>
@@ -56,10 +55,75 @@ sea.func @two_blocks(%x: i1) -> i1 {
 
 // -----
 
-// expected-error@+1 {{arguments and results must be integers}}
+// expected-error@+1 {{arguments and results must be signless integers}}
 sea.func @ptr_arg(%p: !sea.ptr<64>) -> i1 {
   %t = sea.const 1 : i1
   sea.return %t : i1
+}
+
+// -----
+
+// expected-error@+1 {{arguments and results must be signless integers}}
+sea.func @signed_arg(%x: si32) -> i1 {
+  %t = sea.const 1 : i1
+  sea.return %t : i1
+}
+
+// -----
+
+sea.func @box(%n: i64) -> i1 {
+  // expected-error@+1 {{not allowed in a sea.func body: control flow or a nested region}}
+  %b = sea.box.all (%t) = (0) to (%n) {
+    %f = sea.const 1 : i1
+    sea.yield %f
+  }
+  sea.return %b : i1
+}
+
+// -----
+
+sea.func @print(%x: i32) -> i32 {
+  // expected-error@+1 {{not allowed in a sea.func body: an op with effects}}
+  sea.print "x" %x : i32
+  sea.return %x : i32
+}
+
+// -----
+
+sea.func @unregistered(%x: i32) -> i32 {
+  // expected-error@+1 {{not allowed in a sea.func body: an op of another dialect}}
+  %y = "foo.bar"(%x) : (i32) -> i32
+  sea.return %y : i32
+}
+
+// -----
+
+sea.program @inv_unregistered {
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) exits [^done] {
+  ^h(%i: i32):
+    sea.loop.exit 0
+  } inv {
+  ^bb0(%i: i32):
+    // expected-error@+1 {{not allowed in a sea.loop summary (inv): an op of another dialect}}
+    %t = "foo.bar"(%i) : (i32) -> i1
+    sea.yield %t
+  }
+^done:
+  sea.halt
+}
+
+// -----
+
+sea.program @box_unregistered {
+  %n = sea.const 4 : i64
+  %b = sea.box.all (%t) = (0) to (%n) {
+    // expected-error@+1 {{an op of another dialect}}
+    %f = "foo.bar"(%t) : (i64) -> i1
+    sea.yield %f
+  }
+  sea.assert %b
+  sea.halt
 }
 
 // -----

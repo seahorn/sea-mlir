@@ -140,7 +140,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 
 The full descriptions; `sea-vc --help` shows one line each.
 
-- `--program=<name>`: Program to check (default: the only one)
+- `--program=<name>`: Program to check (default: the only one). The input holds sea.program and sea.func ops only; any other top-level op is error `input.top-level-op`.
 - `--solver=<value>`: The solver of the verdict; z3 is the default and the supported one
     - `=z3`: z3 (default)
     - `=yices`: Yices 2
