@@ -367,15 +367,35 @@ lowered to the end and run as a sea-vc process of its own, with the
 command line's solver and options. It prints, per part as it ends,
 
 ```text
-split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [conjunct=<i>/<n>] assumed=<n> result=<r> status=<s> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]] [error=<kind>]
+split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] assumed=<n> result=<r> status=<s> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]] [error=<kind>]
 ```
 
 `at=` is the part's assert location (the recovered sassert's; of an
 inlined one, its innermost position, and ` inlined-at=` its call sites,
-innermost caller first),
+innermost caller first), `name=` the name of that location when it has
+one (a `loc("<name>"(...))`; on a recovered assert, the exporter's name
+of the condition's value),
 `conjunct=` (only on a part made of a split condition) which conjunct of
 how many it is, and `assumed=` the number of asserts on a path to it
-that the part assumes.
+that the part assumes. A sat part's model follows its line: the part's
+`nondet:`, `memread:` and `print:` lines, each with ` part=<i>` at the
+end (jsonl: the same records with field `part`).
+
+An assert settled before any solver has a line too, `result=unsat
+status=0` and no time:
+
+```text
+split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] [assumed=<n>] result=unsat status=0 folded=part|split
+```
+
+`folded=part`: the optimize of its own part folded its assert to true
+(counted by `trivial=` on `split-asserts.split:`), in its place among
+the parts; `folded=split`: the optimize stage before the split removed
+it (counted by `folded=`), numbered after the parts, without
+`assumed=` (the facts it was folded with are not tracked). Like a part,
+it holds under the asserts before it. With the lines of the parts, every
+assert after the memory lowering has a line (the manifest's `counters`
+count them, `asserts`); `split-asserts.parts:` counts the parts run only.
 `--split-asserts-log` adds `split-asserts.assumed: <i> <loc> ...` with
 their locations. The full set of lines is in
 [the output formats](../reference/output-formats.md). Without

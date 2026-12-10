@@ -20,7 +20,9 @@
    result, nondet, memread, validate, object, print.object, print
    (lines mode), print.mem, print.mem.row, replay, status, diag (with a
    tag: `Warning: ` / `Error: `, message, notes, ` at <loc>`, ` [tag]`;
-   a summary, with count: `Warning: ` and its message).
+   a summary, with count: `Warning: ` and its message). A model record
+   that sea-vc --split-asserts re-emits for a part (nondet, memread,
+   print*) has field `part` and ` part=<i>` at the end of its text.
 4. Each --require KIND[:F1,F2] has a record of that kind with those fields;
    F=V: a field with that value (as text prints it).
 
@@ -72,8 +74,29 @@ def print_locs(f):
     return s
 
 
+# the model records of a sea-vc --split-asserts part, re-emitted by the job
+# with its part: ` part=<i>` at the end of the text, field `part`
+MODEL_KINDS = (
+    "nondet",
+    "memread",
+    "print",
+    "print.mem",
+    "print.mem.row",
+    "print.object",
+)
+
+
 def render(r):
     """The text of record r from its fields, or None (no fixed rendering)."""
+    if r["kind"] in MODEL_KINDS and "part" in r:
+        rest = {k: v for k, v in r.items() if k != "part"}
+        s = render_fields(rest)
+        return None if s is None else s + " part=%s" % raw(r["part"])
+    return render_fields(r)
+
+
+def render_fields(r):
+    """render, without a re-emitted model record's part."""
     k = r["kind"]
     f = {key: v for key, v in r.items() if key not in ("kind", "text")}
     if k == "stat":

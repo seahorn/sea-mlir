@@ -14,9 +14,9 @@
 // (`conjunct=i/n`).
 // CHECK: vc.recover-asserts: edge=1 assume=0 residual=0 conjuncts=3
 // CHECK-NOT: internal error
-// CHECK: split-asserts.part: 0 at=r.c:33:5 conjunct=1/3 assumed=0 result=sat
-// CHECK: split-asserts.part: 1 at=r.c:34:5 conjunct=2/3 assumed=1 result=sat
-// CHECK: split-asserts.part: 2 at=r.c:35:5 conjunct=3/3 assumed=2 result=sat
+// CHECK: split-asserts.part: 0 at=r.c:33:5 name=_5 conjunct=1/3 assumed=0 result=sat
+// CHECK: split-asserts.part: 1 at=r.c:34:5 name=_6 conjunct=2/3 assumed=1 result=sat
+// CHECK: split-asserts.part: 2 at=r.c:35:5 name=_7 conjunct=3/3 assumed=2 result=sat
 // CHECK: result: sat
 // PREP: split-asserts.manifest: {{.*}}manifest.json parts=3
 // MAN: ['1/3', '2/3', '3/3']
@@ -45,7 +45,7 @@ sea.program @main {
 // the second and third compares and dropped their debug locations, and the
 // selects and the branch carry the first sassert's position. All three
 // parts are at it; `conjunct=` tells them apart.
-// NOPOS: split-asserts.part: 0 at=r.c:33:5 conjunct=1/3 assumed=0 result=sat
+// NOPOS: split-asserts.part: 0 at=r.c:33:5 name=_5 conjunct=1/3 assumed=0 result=sat
 // NOPOS: split-asserts.part: 1 at=r.c:33:5 conjunct=2/3 assumed=1 result=sat
 // NOPOS: split-asserts.part: 2 at=r.c:33:5 conjunct=3/3 assumed=2 result=sat
 // JSON: "kind":"split-asserts.part","part":1,"at":"r.c:33:5","conjunct":"2/3","assumed":1

@@ -89,6 +89,24 @@
   `sea.func` (`input.top-level-op`); before, such ops were skipped in
   silence. `sea-seam-export` refuses them too (`input.top-level-op`) and
   inlines `sea.call` first, like `sea-vc`.
+- `sea-vc --split-asserts`: every assert has a `split-asserts.part`
+  line, and a part line says more:
+  - the name of the assert's location (a `loc("<name>"(...))`), as
+    ` name=<name>` after `at=` and its ` inlined-at=` (jsonl `at_name`;
+    `at_name` of the part in `manifest.json` too), as on
+    `replay: assert-op:`. On an assert of `--recover-asserts` it is the
+    exporter's name of the condition's value;
+  - an assert settled before any solver, which had no line, now has one,
+    `result=unsat status=0` and no time, with ` folded=part` (its part's
+    own optimize folded it to true, `trivial=` of `split-asserts.split`;
+    in its place among the parts) or ` folded=split` (the optimize stage
+    before the split removed it, `folded=`; numbered after the parts,
+    without `assumed=`); jsonl field `folded`. `split-asserts.parts:`
+    counts the parts run, as before;
+  - a sat part's model is in the job's output: the part's `nondet:`,
+    `memread:` and `print:` lines follow its part line, each with
+    ` part=<i>` at the end (jsonl: the same records with field `part`).
+    Before, it was only in `part-<i>.jsonl` of `--split-asserts-dir`.
 - The `vc.solve-timeout` warning names `--ackermannize=off` when the
   Ackermann lowering lowered an array.
 - `vc.seam-companion-unmirrored` points to a constant shadow

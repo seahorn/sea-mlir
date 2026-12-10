@@ -442,10 +442,12 @@ LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
   1. sea-vc p.mlir --lower --recover-asserts --split-asserts --split-asserts-log
        one part per sassert, the asserts before it on its path assumed
   2. read split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...]
-     [conjunct=<i>/<n>] assumed=<n> result= time= (conjunct: which part
-     of a split or.cond; inlined-at: an inlined assert's call sites,
-     innermost caller first; at= is its own position)
-     (split-asserts.assumed: <i> <loc> ...: the lemmas it rests on)
+     [name=<n>] [conjunct=<i>/<n>] assumed=<n> result= time= (conjunct:
+     which part of a split or.cond; inlined-at: an inlined assert's call
+     sites, innermost caller first; at= is its own position; name: its
+     location's name) (split-asserts.assumed: <i> <loc> ...: the lemmas
+     it rests on); folded=part|split: settled before the solver (unsat,
+     no time); a sat part's model follows it: nondet: ... part=<i>
   3. result: a part's error status wins; else sat if a part is sat (its
      at= is the failing lemma); unsat iff every part is; else unknown (a
      part that timed out: strengthen or split the lemma at its at=)
