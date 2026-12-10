@@ -17,7 +17,9 @@ Algorithm and trust base: docs/design/Arena.md, "Forward checker". Run with --ag
 import argparse
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
 import threading
 
@@ -98,6 +100,18 @@ label is otherwise untrusted; every class is a sound check on its own):
 An e step of an unknown class fails unless its label is given to
 --allow-unchecked (then counted and reported).
 
+ORACLE (untrusted, QA; docs/design/RewriteLog.md, "The oracle"):
+  --oracle=z3 sends a step no class decides to z3 (--z3, default $SEA_Z3):
+  `a != b` over the two sides' d trees, first cut at --oracle-depth (4;
+  deeper nodes are constants of their class), then whole, each query
+  bounded by --oracle-rlimit (z3's resource limit, 2000000). Atoms are
+  constants, foreign operators uninterpreted functions over one sort U.
+  unsat: accepted, counted in `oracle:`, the verdict at best partial;
+  sat without a foreign symbol: e.oracle-refuted; unknown, the limit or
+  sat with foreign symbols: e.oracle-undecided, unless the label is in
+  --allow-unchecked (then unchecked). --oracle-on-fail also sends a step
+  its class rejects (counted in `oracle-fallback:`).
+
 FACTS (f steps, P3b): a lemma states an atom over bit-vector nodes of one
 width: ne(a, b) a != b; diff(a, b, c) a - b = c mod 2^w; range(a, lo, hi).
 Its class checks it (lin: the linear difference of a and b decides diff
@@ -152,18 +166,23 @@ OUTPUT (stdout, `key: value` lines):
   unproved: <n>                     (--require-proved)
   premises: none | assume:<name>[<nodes>] oblige:<name>[<nodes>] ...
   unchecked: <n> [<label>=<n> ...]  e steps trusted by --allow-unchecked
+  oracle: <n> [<label>=<n> ...]     (--oracle) steps the oracle accepted
+  oracle-fallback: <n> [...]        (--oracle-on-fail) of them, class-rejected
+  oracle.calls: <n>                 (--oracle) z3 runs
   binding: terms                    (bound runs)
   bound: input=<file> output=<file> | no
   hidden: <name>:<sort> ...         (w steps) the projected atoms
   claim: input <=> output [under the premises]   (bound runs)
   claim: output <=> exists hidden . input [under the premises]   (w steps)
-  verdict: ok | partial | rejected  partial: unbound, unchecked steps, or
-                                    unproved rules (--require-proved)
+  verdict: ok | partial | rejected  partial: unbound, unchecked steps,
+                                    oracle steps, or unproved rules
+                                    (--require-proved)
   error: [<kind>] line <n> <step>: <what differed>     (rejected)
   detail: <text>                    (rejected; optional lines)
 Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   e.dead e.fact e.sort e.rule-unknown e.cong e.eval
   e.ac e.lin e.slice e.bool e.subst e.cmp e.program e.rule-id e.cycle rules.hash rules.format
+  e.oracle-refuted e.oracle-undecided
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out
   q.cycle w.shape w.def w.occurs w.polarity w.used w.phase q.hidden
@@ -676,6 +695,12 @@ class Checker:
         # each log node in them (None: not a tree of the files)
         self.trees = None
         self.tid = {}
+        # the untrusted oracle (Oracle, --oracle): steps it accepted, per
+        # label, those no class decides (oracle) and those a class rejected
+        # (--oracle-on-fail: fallback)
+        self.oracle = None
+        self.by_oracle = {}
+        self.by_fallback = {}
 
     # ---- union-find and congruence -------------------------------------
     def find(self, a):
@@ -1067,20 +1092,26 @@ class Checker:
         cls, param = rule_class(s, rdef)
         check = RULE_CLASSES.get(cls)
         if check is None:
-            if s.rule not in self.allow:
+            if self.oracle is not None:
+                self.ask_oracle(s, self.by_oracle, None)
+            elif s.rule not in self.allow:
                 self.fail(
                     "e.rule-unknown",
                     "rule %s has no rule class "
                     "(--allow-unchecked %s trusts it)" % (s.rule, s.rule),
                 )
-            self.unchecked[s.rule] = self.unchecked.get(s.rule, 0) + 1
+            else:
+                self.unchecked[s.rule] = self.unchecked.get(s.rule, 0) + 1
         else:
             why = check(self, s, param)
-            if why:
+            if why and self.oracle is not None and self.oracle.on_fail:
+                self.ask_oracle(s, self.by_fallback, (cls, why))
+            elif why:
                 self.fail(
                     "e." + cls, "rule %s [%s]: %s" % (s.rule, cls, why[0]), why[1:]
                 )
-            self.by_class[cls] = self.by_class.get(cls, 0) + 1
+            else:
+                self.by_class[cls] = self.by_class.get(cls, 0) + 1
         self.facts[s.id] = s.line
         self.union(s.a, s.b)
         if self.reaches(s.b, s.a):
@@ -1091,6 +1122,29 @@ class Checker:
             )
         self.patch(s.a, s.b)
         self.n["e"] += 1
+
+    def ask_oracle(self, s, counts, rejected):
+        """An e step no class decides (or one a class rejected: rejected is
+        (class, why)) goes to the untrusted oracle: valid counts it per
+        label (the verdict is then at best partial); refuted rejects;
+        undecided rejects unless the label is in --allow-unchecked."""
+        res, why = self.oracle.check(self, s.a, s.b)
+        if res == "valid":
+            counts[s.rule] = counts.get(s.rule, 0) + 1
+            return
+        what = "rule %s" % s.rule
+        if rejected:
+            what += " [%s: %s]" % (rejected[0], rejected[1][0])
+        if res == "refuted":
+            self.fail("e.oracle-refuted", "%s: the oracle finds a = b false" % what)
+        if s.rule in self.allow:
+            self.unchecked[s.rule] = self.unchecked.get(s.rule, 0) + 1
+            return
+        self.fail(
+            "e.oracle-undecided",
+            "%s: no class decides it and the oracle does not: %s "
+            "(--allow-unchecked %s trusts it)" % (what, why, s.rule),
+        )
 
     def replay(self, s, rdef, kind):
         """Runs the step's rule program in check mode (--rules), counts it
@@ -2884,6 +2938,178 @@ RULE_TABLE = {}
 
 
 # --------------------------------------------------------------------------
+# The oracle (--oracle=z3): untrusted, outside the trust base. A step that
+# no class decides is sent to z3 as `a != b`; unsat accepts it as a step
+# the verdict counts (partial, never ok). docs/design/RewriteLog.md, "The
+# oracle".
+# --------------------------------------------------------------------------
+
+SMT_SAME = {
+    "not",
+    "and",
+    "or",
+    "xor",
+    "=>",
+    "ite",
+    "=",
+    "distinct",
+    "bvnot",
+    "bvneg",
+    "bvadd",
+    "bvmul",
+    "bvand",
+    "bvor",
+    "bvxor",
+    "bvsub",
+    "bvudiv",
+    "bvurem",
+    "bvsdiv",
+    "bvsrem",
+    "bvsmod",
+    "bvshl",
+    "bvlshr",
+    "bvashr",
+    "bvult",
+    "bvule",
+    "bvugt",
+    "bvuge",
+    "bvslt",
+    "bvsle",
+    "bvsgt",
+    "bvsge",
+}
+SMT_NARY1 = {"and", "or", "xor", "bvadd", "bvmul", "bvand", "bvor", "bvxor", "concat"}
+
+
+class Oracle:
+    """z3 on `a != b` over the d trees of the two sides, bounded by a
+    resource limit (deterministic, not a timeout). First the trees cut at
+    `depth`: a node below it is a constant of its class (sound: the classes
+    are the log's facts); if that is not unsat, the whole trees. Atoms are
+    constants, foreign operators uninterpreted functions over one sort U for
+    `other`. Results: valid (unsat), refuted (sat, no foreign symbol in the
+    query: the step is false), undecided (unknown, the limit, or sat with a
+    foreign symbol: an uninterpreted reading is not, say, the array
+    theory)."""
+
+    def __init__(self, z3, rlimit, depth, on_fail):
+        self.z3, self.rlimit, self.depth, self.on_fail = z3, rlimit, depth, on_fail
+        self.calls = 0
+
+    def sort(self, srt):
+        if srt == "bool":
+            return "Bool"
+        if srt == "other":
+            return "U"
+        w = width(srt)
+        return None if w is None else "(_ BitVec %d)" % w
+
+    def query(self, chk, a, b, depth):
+        decls, defs, names, foreign = [], [], {}, [False]
+        syms = {}
+
+        def sym(key, srt, args=()):
+            if key not in syms:
+                syms[key] = "s%d" % len(syms)
+                if args:
+                    decls.append(
+                        "(declare-fun %s (%s) %s)" % (syms[key], " ".join(args), srt)
+                    )
+                else:
+                    decls.append("(declare-const %s %s)" % (syms[key], srt))
+            return syms[key]
+
+        def name(n, d):
+            key = (n, d is not None and d <= 0)
+            if key in names:
+                return names[key]
+            op, srt = chk.op[n], self.sort(chk.sort[n])
+            if srt is None:
+                raise ValueError("node %d of sort %s" % (n, chk.sort[n]))
+            if srt == "U":
+                foreign[0] = True
+            args = chk.dargs[n]
+            if d is not None and d <= 0 and args:
+                t = sym(("class", chk.find(n)), srt)
+            elif op == "atom":
+                t = sym(("atom", chk.param[n], srt), srt)
+            elif op == "num":
+                t = "(_ bv%d %d)" % (
+                    chk.param[n] % (1 << width(chk.sort[n])),
+                    width(chk.sort[n]),
+                )
+            elif op in ("true", "false"):
+                t = op
+            else:
+                nd = None if d is None else d - 1
+                xs = [name(x, nd) for x in args]
+                if op in SMT_NARY1 and len(xs) == 1:
+                    t = xs[0]
+                elif op == "iff":
+                    t = "(= %s)" % " ".join(xs)
+                elif op == "concat":
+                    t = xs[0]
+                    for x in xs[1:]:
+                        t = "(concat %s %s)" % (t, x)
+                elif op == "extract":
+                    t = "((_ extract %d %d) %s)" % (chk.param[n] + (xs[0],))
+                elif op in ("zero_extend", "sign_extend"):
+                    k = chk.param[n] - width(chk.sort[args[0]])
+                    t = "((_ %s %d) %s)" % (op, k, xs[0])
+                elif op in SMT_SAME:
+                    t = "(%s %s)" % (op, " ".join(xs))
+                elif op.startswith("opaque:"):
+                    foreign[0] = True
+                    asorts = [self.sort(chk.sort[x]) for x in args]
+                    f = sym(("fun", op, tuple(asorts), srt), srt, asorts)
+                    t = "(%s %s)" % (f, " ".join(xs))
+                else:
+                    raise ValueError("operator %s" % op)
+            v = "n%d_%d" % (n, len(defs))
+            defs.append("(define-fun %s () %s %s)" % (v, srt, t))
+            names[key] = v
+            return v
+
+        ta, tb = name(a, depth), name(b, depth)
+        text = "(set-option :rlimit %d)\n(declare-sort U 0)\n" % self.rlimit
+        text += "\n".join(decls + defs)
+        text += "\n(assert (distinct %s %s))\n(check-sat)\n" % (ta, tb)
+        return text, foreign[0]
+
+    def run(self, text):
+        self.calls += 1
+        try:
+            r = subprocess.run(
+                [self.z3, "-in", "-smt2"],
+                input=text,
+                capture_output=True,
+                text=True,
+            )
+        except OSError as e:
+            raise Usage("--oracle: cannot run %s: %s" % (self.z3, e)) from None
+        out = r.stdout.split()
+        return out[0] if out and out[0] in ("sat", "unsat", "unknown") else "error"
+
+    def check(self, chk, a, b):
+        try:
+            tries = [self.depth, None] if self.depth else [None]
+            last = None
+            for d in tries:
+                text, foreign = self.query(chk, a, b, d)
+                r = self.run(text)
+                if r == "unsat":
+                    return "valid", None
+                last = (r, foreign, d)
+            r, foreign, _ = last
+            if r == "sat" and not foreign:
+                return "refuted", None
+            why = {"sat": "sat with foreign symbols", "unknown": "unknown or rlimit"}
+            return "undecided", why.get(r, "z3 " + r)
+        except ValueError as e:
+            return "undecided", str(e)
+
+
+# --------------------------------------------------------------------------
 # The term format (docs/design/ArenaFormat.md): its reader and the binding
 # of the log to two term files. With read_json_log's d steps and Checker.do_d
 # (ids, arity, sorts), this is the trust base of the terms binding.
@@ -3199,6 +3425,10 @@ def check(args):
     if args.rules:
         rules, premise_defs, machine = load_rules(args.rules, meta.get("rules"))
     chk = Checker(args.allow_unchecked, rules, programs=not args.no_programs)
+    if getattr(args, "oracle", None):
+        chk.oracle = Oracle(
+            args.z3, args.oracle_rlimit, args.oracle_depth, args.oracle_on_fail
+        )
     if args.rules:
         chk.premise_defs = premise_defs
         chk.machine = machine
@@ -3301,11 +3531,43 @@ def main(argv=None):
         "discharged (status other than %s) makes the verdict partial"
         % " / ".join(("builtin",) + PROVED_STATUSES),
     )
+    ap.add_argument(
+        "--oracle",
+        choices=["z3"],
+        help="untrusted QA mode: a step no class decides goes to z3 (a != b "
+        "unsat: accepted, verdict at best partial)",
+    )
+    ap.add_argument(
+        "--oracle-rlimit",
+        type=int,
+        default=2000000,
+        help="z3's resource limit per oracle query (default 2000000)",
+    )
+    ap.add_argument(
+        "--oracle-depth",
+        type=int,
+        default=4,
+        help="first try the sides cut at this depth, classes below (0: "
+        "whole trees only; default 4)",
+    )
+    ap.add_argument(
+        "--oracle-on-fail",
+        action="store_true",
+        help="with --oracle: also a step its class rejects",
+    )
+    ap.add_argument(
+        "--z3",
+        default=os.environ.get("SEA_Z3", "z3"),
+        help="the z3 binary of the oracle (default $SEA_Z3, else z3)",
+    )
     ap.add_argument("--agent", action="store_true")
     a = ap.parse_args(argv)
     if a.agent:
         print(AGENT, end="")
         return 0
+    if a.oracle_on_fail and not a.oracle:
+        print("arena-check: --oracle-on-fail needs --oracle", file=sys.stderr)
+        return 2
     if a.require_proved and not a.rules:
         print("arena-check: --require-proved needs --rules", file=sys.stderr)
         return 2
@@ -3348,6 +3610,18 @@ def main(argv=None):
         "unchecked: %d%s"
         % (nun, "".join(" %s=%d" % kv for kv in sorted(chk.unchecked.items())))
     )
+    noracle = sum(chk.by_oracle.values()) + sum(chk.by_fallback.values())
+    if chk.oracle is not None:
+        for key, d in (("oracle", chk.by_oracle), ("oracle-fallback", chk.by_fallback)):
+            print(
+                "%s: %d%s"
+                % (
+                    key,
+                    sum(d.values()),
+                    "".join(" %s=%d" % kv for kv in sorted(d.items())),
+                )
+            )
+        print("oracle.calls: %d" % chk.oracle.calls)
     unproved = 0
     if a.require_proved:
         # steps not replayed (no rule id, --no-programs) count as unproved
@@ -3371,7 +3645,8 @@ def main(argv=None):
             print("claim: output <=> exists hidden . input%s" % under)
     else:
         print("bound: no")
-    print("verdict: %s" % ("ok" if bound and not nun and not unproved else "partial"))
+    ok = bound and not nun and not unproved and not noracle
+    print("verdict: %s" % ("ok" if ok else "partial"))
     return 0
 
 

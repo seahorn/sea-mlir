@@ -130,9 +130,18 @@ name is `rw.unlabeled`.
 
 The class is chosen by the label; the checker re-checks it, so a wrong
 class is a rejection, never a wrong `ok`. `none`: no class decides the
-rule; the step has no class field, and the checker rejects it
+rule; the step's class field is `none` (not absent: the checker would
+read a class from the label's first component, and `cmp.bvnum` at a
+pointer compare is not a `cmp` step), and the checker rejects it
 (`e.rule-unknown`) unless the label is trusted (`--allow-unchecked`) or
 the untrusted oracle accepts it (`--oracle=z3`, verdict `partial`).
+
+A firing whose left side is a foreign operator (`ptr-eq`,
+`ptr-index-nusw`, `select`, ...) has the class `none` whatever its label:
+the classes do not interpret its root. Its label is the first `ptr.*` or
+`row.*` name the call counted, else the rule as above (a call at
+`ptr-eq` may count a normalization of its operands first, such as
+`bv.ac.mul`, or only the decision of an ite push, `cmp.bvnum`).
 
 | label | rewrite | class |
 |---|---|---|
@@ -162,7 +171,12 @@ the untrusted oracle accepts it (`--oracle=z3`, verdict `partial`).
 | `vc.query-fold` | the query assembly (above) | `bool` |
 
 The pointer rules fire only on queries with pointers (programs with
-memory). The BV programs the first version targets have none.
+memory). The BV programs the first version targets have none. Under the
+format's uninterpreted reading some pointer steps are not even valid
+(`ptr.eq.order`, `ptr-eq(p, q) ~> ptr-eq(q, p)`, holds for pointer
+equality, not for every function), so neither a class nor the oracle can
+accept them: certifying them needs a pointer layer in the format, or a
+log of the erased query.
 
 ## Arrays
 
@@ -177,6 +191,17 @@ cannot decide them either: they are `undecided`.
 
 `--ackermannize=auto` lowers read-only arrays after the pass, so it does
 not change the log.
+
+## The checkers' paths
+
+The log has no patches (the fresh copies) and no `x` steps; rebuilt
+parents are left to congruence. The Python checker and the Lean general
+path (`sea-arena-elab`, then `sea-arena-vcheck`) derive them. The Lean
+direct path (`sea-arena-vcheck --arena`) follows forward edges only (`e`
+steps and merges) from each input root to its output root, so a log
+whose root is reached through a rebuilt parent is outside it (`fast.q`).
+Logging an explicit `cong` step per rebuilt parent would put such logs on
+the direct path; not done (not a goal of this version).
 
 ## The oracle (untrusted, QA)
 

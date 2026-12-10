@@ -1,0 +1,47 @@
+// The untrusted oracle of utils/arena-check.py (--oracle=z3,
+// docs/design/RewriteLog.md, "The oracle"): a step no class decides is
+// accepted when z3 proves a = b, and then the verdict is partial, never
+// ok; a step z3 refutes is rejected; one it cannot decide (the rlimit, or
+// foreign symbols read as uninterpreted: no array axiom) is rejected
+// unless its label is trusted.
+REQUIRES: z3
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py --z3=%z3
+DEFINE: %{in} = %t
+RUN: %python %S/Inputs/arena-check-oracle.py %t
+
+// 2x = x + x, no class: without the oracle, unknown; with it, partial
+RUN: not %{chk} %{in}/mul2.log --input %{in}/mul2.in.terms --output %{in}/mul2.out.terms | FileCheck %s --check-prefix=NONE
+NONE: error: [e.rule-unknown] line 8 e 0: rule t.mul has no rule class
+RUN: %{chk} %{in}/mul2.log --input %{in}/mul2.in.terms --output %{in}/mul2.out.terms --oracle=z3 | FileCheck %s --check-prefix=VALID
+VALID: oracle: 1 t.mul=1
+VALID: oracle-fallback: 0
+VALID: verdict: partial
+
+// 3x = x + x is false: refuted
+RUN: not %{chk} %{in}/mul3.log --input %{in}/mul3.in.terms --output %{in}/mul3.out.terms --oracle=z3 | FileCheck %s --check-prefix=REFUTED
+REFUTED: error: [e.oracle-refuted] line 8 e 0: rule t.mul
+REFUTED: verdict: rejected
+
+// the resource limit: undecided
+RUN: not %{chk} %{in}/mul2.log --input %{in}/mul2.in.terms --output %{in}/mul2.out.terms --oracle=z3 --oracle-rlimit=1 | FileCheck %s --check-prefix=LIMIT
+LIMIT: error: [e.oracle-undecided] {{.*}} unknown or rlimit
+
+// a class that rejects the step: the oracle only with --oracle-on-fail
+RUN: not %{chk} %{in}/mul2-eval.log --input %{in}/mul2-eval.in.terms --output %{in}/mul2-eval.out.terms --oracle=z3 | FileCheck %s --check-prefix=EVAL
+EVAL: error: [e.eval]
+RUN: %{chk} %{in}/mul2-eval.log --input %{in}/mul2-eval.in.terms --output %{in}/mul2-eval.out.terms --oracle=z3 --oracle-on-fail | FileCheck %s --check-prefix=FALLBACK
+FALLBACK: oracle: 0
+FALLBACK: oracle-fallback: 1 t.mul=1
+FALLBACK: verdict: partial
+
+// read over write with select / store uninterpreted: undecided; trusted
+// by label, the step is unchecked
+RUN: not %{chk} %{in}/row.log --input %{in}/row.in.terms --output %{in}/row.out.terms --oracle=z3 | FileCheck %s --check-prefix=ROW
+ROW: error: [e.oracle-undecided] {{.*}} sat with foreign symbols
+RUN: %{chk} %{in}/row.log --input %{in}/row.in.terms --output %{in}/row.out.terms --oracle=z3 --allow-unchecked row.store-hit | FileCheck %s --check-prefix=TRUST
+TRUST: unchecked: 1 row.store-hit=1
+TRUST: verdict: partial
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -1,0 +1,53 @@
+// sea-vc --simplify --rewrite-log=<p> (docs/design/RewriteLog.md): the
+// rewrite of the final pass as an arena certificate log with its two term
+// files. The forward checker accepts the logs of plain bit-vector queries
+// (ok) and of queries with arrays (select / store as uninterpreted apps);
+// pointer rules have no class (partial when trusted). The option does not
+// change the query.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+
+// a bit-vector query: every step checked by its class
+RUN: sea-vc %S/diamond.mlir --program=bug --simplify --rewrite-log=%t/bug | FileCheck %s --check-prefix=STATS
+STATS: rwlog.firings: {{[1-9][0-9]*}}
+STATS: rwlog.unclassed: 0
+STATS: result: sat
+RUN: %{chk} %t/bug.log --input %t/bug.in.terms --output %t/bug.out.terms | FileCheck %s --check-prefix=OK
+OK: unchecked: 0
+OK: claim: input <=> output
+OK: verdict: ok
+// the input by reference: the header names the input file and its hash
+RUN: head -n 1 %t/bug.log | FileCheck %s --check-prefix=HEAD
+HEAD: {"t":"arena","version":1,"input":"bug.in.terms","input-hash":"sha256:{{[0-9a-f]+}}"}
+RUN: sea-vc %S/intrinsics.mlir --lower --simplify --rewrite-log=%t/intr > /dev/null
+RUN: %{chk} %t/intr.log --input %t/intr.in.terms --output %t/intr.out.terms | FileCheck %s --check-prefix=OK
+RUN: sea-vc %S/solver-nary-sums.mlir --simplify --rewrite-log=%t/sums > /dev/null
+RUN: %{chk} %t/sums.log --input %t/sums.in.terms --output %t/sums.out.terms | FileCheck %s --check-prefix=OK
+
+// arrays: memory as select / store, foreign apps of the term format
+RUN: sea-vc %S/mem/merge.mlir --simplify --rewrite-log=%t/mem > /dev/null
+RUN: FileCheck %s --check-prefix=ARR < %t/mem.out.terms
+ARR: app bv8 "select"
+RUN: %{chk} %t/mem.log --input %t/mem.in.terms --output %t/mem.out.terms | FileCheck %s --check-prefix=OK
+
+// a pointer rule has no class: rejected, or partial with its label trusted
+RUN: sea-vc %S/ptr-sort-join.mlir --simplify --rewrite-log=%t/ptr > /dev/null
+RUN: not %{chk} %t/ptr.log --input %t/ptr.in.terms --output %t/ptr.out.terms | FileCheck %s --check-prefix=PTR
+PTR: error: [e.rule-unknown] {{.*}} rule cmp.bvnum has no rule class
+RUN: %{chk} %t/ptr.log --input %t/ptr.in.terms --output %t/ptr.out.terms --allow-unchecked cmp.bvnum | FileCheck %s --check-prefix=PARTIAL
+PARTIAL: unchecked: 1 cmp.bvnum=1
+PARTIAL: verdict: partial
+
+// the query is the same with and without the log
+RUN: sea-vc %S/diamond.mlir --program=bug --simplify --smt2 > %t/plain.smt2 2>/dev/null
+RUN: sea-vc %S/diamond.mlir --program=bug --simplify --smt2 --rewrite-log=%t/q > %t/logged.smt2 2>/dev/null
+RUN: diff %t/plain.smt2 %t/logged.smt2
+
+// refusals
+RUN: not sea-vc %S/diamond.mlir --program=bug --rewrite-log=%t/x 2>&1 | FileCheck %s --check-prefix=NOSIMP
+NOSIMP: --rewrite-log needs --simplify without --seam
+RUN: not sea-vc %S/diamond.mlir --program=bug --simplify --reach --rewrite-log=%t/x 2>&1 | FileCheck %s --check-prefix=ONE
+ONE: --rewrite-log writes one log per process
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

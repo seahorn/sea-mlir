@@ -22,6 +22,7 @@
 #include "sea/Expr/AckRelax.hh"
 #include "sea/Expr/Ackermann.hh"
 #include "sea/Expr/Arena/ArenaCompare.hh"
+#include "sea/Expr/Arena/RewriteLog.hh"
 #include "sea/Expr/Arena/TermsIO.hh"
 #include "sea/Expr/CanonicalSums.hh"
 #include "sea/Expr/ExprAPInt.hh"
@@ -1268,6 +1269,13 @@ static cl::opt<std::string>
               cl::desc("With --seam or --simplify: write the rule trail to "
                        "this file; default none"),
               cl::value_desc("file"), cl::cat(catSeam));
+
+static cl::opt<std::string> rewriteLog(
+    "rewrite-log",
+    cl::desc("With --simplify (no --seam): write the rewrite of the final "
+             "pass as an arena certificate log, <p>.in.terms, <p>.out.terms "
+             "and <p>.log (docs/design/RewriteLog.md); default none"),
+    cl::value_desc("prefix"), cl::cat(catSeam), cl::Hidden);
 
 static cl::opt<bool> seamTrailText(
     "seam-trail-text",
@@ -4371,6 +4379,16 @@ int main(int argc, char **argv) {
   if (trailOn && !seam && !simplifyOpt)
     return fail("--seam-trail, --seam-trace and --seam-check need --seam or "
                 "--simplify");
+  if (!rewriteLog.empty()) {
+    if (seam || !simplifyOpt)
+      return fail("--rewrite-log needs --simplify without --seam (SeaM's "
+                  "rewriting keeps its own trail, --seam-trail)");
+    if (reach || splitOn || splitCandidatesOpt || checkInb || unrollCheckCuts ||
+        lambdaMem)
+      return fail("--rewrite-log writes one log per process: not with "
+                  "--reach, --split*, --check-inb, --unroll-check-cuts or "
+                  "--mem=lambda");
+  }
   if (seamTrailText && seamTrail.empty())
     return fail("--seam-trail-text needs --seam-trail");
   if (seamCheckCost && !checkOn)
@@ -6097,6 +6115,37 @@ int main(int argc, char **argv) {
     std::optional<Phase> simplifyPhase;
     if (sem.simplifies())
       simplifyPhase.emplace("simplify");
+    // --rewrite-log: the input is the query as built without the pass
+    // (docs/design/RewriteLog.md, "The log unit")
+    std::unique_ptr<expr::arena::RewriteLog> rwLog;
+    std::function<void(sea::stats::Report &)> rwLogLines;
+    expr::Expr rwRawQuery;
+    expr::ExprVector rwRawSides, rwRawProps;
+    if (!rewriteLog.empty()) {
+      if (vcRuns > 1 || !sem.simplifies() || !sem.seamRewriter()) {
+        sea::diag::error("vc.rewrite-log-runs",
+                         "--rewrite-log: one VC run with --simplify per "
+                         "process (this one makes another)");
+        return 1;
+      }
+      if (sem.seamRewriter()->cache().size()) {
+        sea::diag::error("vc.rewrite-log-cache",
+                         "--rewrite-log: the rewriter's cache is not empty "
+                         "before the final pass (a cached result would not "
+                         "be in the log)");
+        return 1;
+      }
+      rwRawQuery = sea::mkQuery(ctx);
+      rwLog = std::make_unique<expr::arena::RewriteLog>(efac);
+      std::string err;
+      if (!rwLog->start({rwRawQuery}, rewriteLog, err)) {
+        sea::diag::error("vc.rewrite-log", "--rewrite-log: " + err);
+        return 1;
+      }
+      rwRawSides.assign(side.begin(), side.end());
+      rwRawProps.assign(ctx.guarantees().begin(), ctx.guarantees().end());
+      sem.seamRewriter()->stats().listener = rwLog.get();
+    }
     if (sem.simplifies()) {
       sem.setTrailContext("side");
       for (expr::Expr &e : side)
@@ -6156,9 +6205,56 @@ int main(int argc, char **argv) {
       return 1;
     }
     lap("mkquery");
+    if (rwLog) {
+      // the assembly of the query (docs/design/RewriteLog.md, "The query
+      // assembly"): mkQuery's folds relate it to the plain conjunction
+      // and(sides, not(and(guarantees))), which is congruent over the raw
+      // and the rewritten parts
+      auto plain = [&](const expr::ExprVector &sides,
+                       const expr::ExprVector &props) {
+        auto conj = [&](const expr::ExprVector &v) {
+          return v.empty() ? expr::mk<expr::TRUE>(efac)
+                           : efac.mkNary(expr::op::AND(), v.begin(), v.end());
+        };
+        expr::ExprVector all(sides);
+        all.push_back(expr::mk<expr::NEG>(conj(props)));
+        return conj(all);
+      };
+      const char *cls = expr::arena::rewriteRuleClass("vc.query-fold");
+      rwLog->relate(rwRawQuery, plain(rwRawSides, rwRawProps), "vc.query-fold",
+                    cls);
+      rwLog->relate(plain(side, expr::ExprVector(ctx.guarantees().begin(),
+                                                 ctx.guarantees().end())),
+                    query, "vc.query-fold", cls);
+    }
     sem.setTrailContext("query");
     query = sem.simplify(query);
     lap("simplify-query");
+    if (rwLog) {
+      sem.seamRewriter()->stats().listener = nullptr;
+      std::string err;
+      if (!rwLog->finish({query}, err)) {
+        sea::diag::error("vc.rewrite-log", "--rewrite-log: " + err);
+        return 1;
+      }
+      const expr::arena::RewriteLogStats &st = rwLog->stats();
+      if (st.nested) {
+        sea::diag::error("vc.rewrite-log-nested",
+                         "--rewrite-log: rule calls inside a rule call (" +
+                             std::to_string(st.nested) +
+                             "): their cached results are not in the log");
+        return 1;
+      }
+      rwLogLines = [st](sea::stats::Report &r) {
+        r.line("rwlog.firings").value(st.firings);
+        r.line("rwlog.steps").value(st.steps);
+        r.line("rwlog.unclassed").value(st.unclassed);
+        r.line("rwlog.copies").value(st.copies);
+        r.line("rwlog.input-nodes").value(st.inputNodes);
+        r.line("rwlog.defined").value(st.defined);
+      };
+      rwLog.reset();
+    }
     // the origins of the simplified terms: the rewriter caches every term
     // with its normal form (simplify is on)
     if (originsOn && sem.simplifies() && sem.seamRewriter()) {
@@ -6339,6 +6435,8 @@ int main(int argc, char **argv) {
       if (sinkAssumes)
         r.line("vc.sink-assumes").value(sunkAssumes);
       r.append(lowerStats);
+      if (rwLogLines)
+        rwLogLines(r);
       foldLines(r);
       if (goalConstant)
         r.line("vc.goal-constant")
