@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased
+
+### New
+- Pure macros (docs/design/PureFunctions.md): `sea.func`, a named
+  expression over integer arguments (one block of total integer sea ops
+  ending in `sea.return`; `sea.select` is the only conditional; no
+  effects, no control flow, no `nsw` / `nuw`), `sea.call` (from a program
+  block, a `sea.box.all` / `sea.box.set` body, a `sea.loop` `inv` / `post`
+  region, or another macro) and `sea.return`. The verifier refuses
+  recursion, direct or mutual (`call.recursive`), an unknown callee or one
+  that is no `sea.func`, a signature mismatch, and `sea.func_addr` of a
+  macro.
+- `sea-run` runs `sea.call` directly: the macro's body on the operands,
+  one step per op (`--max-steps` counts them).
+- `sea-inline-calls` (sea-opt), run by `sea-vc` right after parsing, in
+  every program: each call becomes a copy of the macro's body located
+  `callsite(<macro op> at <call>)`, so `assert-at:` and prints name the
+  macro with `inlined-at=` the call; the lowering, the summaries
+  (`--summarize-loops`), the unrolling and `--replay-original` see the
+  inlined program. Differential oracle: the interpreter on a program vs on
+  its inlined form (`test/Transforms/inline-calls-random.test`).
+- Linking: `sea-vc` / `sea-run --link=<file>` (repeatable) add a side
+  file's `sea.func` macros to the input before anything else (`sea-vc`:
+  before the inlining); `sea-opt` has the pass `sea-link{files=...}`. A
+  side file holds `sea.func` ops only; text or bytecode; its macros keep
+  their positions, so a failing loop obligation whose `inv` calls a side
+  macro reports `assert-at:` in the side file with `inlined-at=` the
+  call. The merged module is verified once: calls across files in any
+  direction, recursion across files refused. `sea-vc` prints
+  `link: files=<n> funcs=<m>`.
+- New error kinds: `input.top-level-op` (a top-level op other than
+  `sea.program` / `sea.func` in a `sea-run`, `sea-vc` or `sea-seam-export`
+  input), `link.side-op` (a side file op other than `sea.func`),
+  `link.symbol-clash` (a symbol defined twice across the input and side
+  files), `lower.call-op` (a `sea.call` in the VC lowering: inline first),
+  `vc.call-uninlined` (a `sea.call` in VCGen).
+
+### Changes
+- `sea-run` and `sea-vc` refuse a top-level op other than `sea.program` /
+  `sea.func` (`input.top-level-op`); before, such ops were skipped in
+  silence.
+
 ## 0.9.2
 
 A patch release (docs/Release.md, "Version numbers of the 0.x preview")

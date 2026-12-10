@@ -122,6 +122,7 @@ The details behind the `sea-vc --help` category `solve` and the workflow topics 
 
 The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
 
+- [`link`](../../reference/output-formats.md#text)
 - [`smt.z3-max-memory-mb`](../../reference/output-formats.md#text)
 - [`solve-timeout`](../../reference/output-formats.md#text)
 - [`mem-limit`](../../reference/output-formats.md#text)
@@ -141,6 +142,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 The full descriptions; `sea-vc --help` shows one line each.
 
 - `--program=<name>`: Program to check (default: the only one). The input holds sea.program and sea.func ops only; any other top-level op is error `input.top-level-op`.
+- `--link=<file>`: A side file of sea.func macros (docs/design/PureFunctions.md, section 4), linked into the input right after parsing, before the inlining and anything else; repeatable, in order. A side file holds sea.func ops only (error `link.side-op`); a symbol defined twice, in the input and a side file, in two side files or by one file given twice, is error `link.symbol-clash`, naming both positions. The macros keep their side-file positions, so a report of an inlined macro (`assert-at:`) names the side file with `inlined-at=` the call. The merged module is verified once: a call may name a macro of any file, recursion across files is `call.recursive`, unused macros are verified too. Text or bytecode. Prints `link: files=<n> funcs=<m>`. The parts of `--check-inb` / `--split-asserts` and the cut query of `--unroll-check-cuts` run without it (their programs are inlined); a `--reach-witness` file's `replays on:` names the `--link` options.
 - `--solver=<value>`: The solver of the verdict; z3 is the default and the supported one
     - `=z3`: z3 (default)
     - `=yices`: Yices 2

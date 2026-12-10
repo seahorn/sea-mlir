@@ -12,6 +12,12 @@ box bodies and macros (`test/Interp/call.mlir`). Stage 3 implemented:
 run by sea-vc right after parsing on every program; `lower.call-op` in
 the VC lowering, `vc.call-uninlined` in VCGen; the differential oracle
 `test/Transforms/inline-calls-random.test` (`unittests/InlineCalls`).
+Stage 4 implemented: `sea::linkFile` / `linkFiles`
+(`include/sea/Transforms/Link.h`), `--link=<file>` (repeatable) on sea-vc
+and sea-run, applied right after parsing (sea-vc: before the inlining),
+the `sea-link{files=...}` pass of sea-opt, the `link: files= funcs=` line
+of sea-vc, errors `link.side-op` and `link.symbol-clash`
+(`test/Tools/link.test`).
 
 This note proposes pure
 functions in the sea dialect: definitions of values from values, written
@@ -336,7 +342,32 @@ Rules of the first version:
 - The merged module is verified once more (calls resolved, recursion
   refused across files).
 - sea-vc reports `link: files=<n> funcs=<m>` so a verdict names what it
-  rests on.
+  rests on. sea-run prints no line (its `--fuzz-serve` and other modes
+  have their own stdout protocols); its errors are the same.
+
+As implemented (stage 4):
+
+- With `--link`, the input is parsed without the verifier (its calls may
+  name a side file's macros), each side file is parsed the same way
+  (`parseInputFile`, text or bytecode, positions kept) and its macros
+  appended in order; then the merged module is verified once and passes
+  `checkTopLevelOps`. Without `--link` nothing changes. A clash names the
+  first definition's position in the message and the second's as the
+  error's location. A side file may call macros of the input and of other
+  side files, in any order of `--link`.
+- sea-vc runs `sea-inline-calls` after the linking, so `--program`,
+  `--replay-original`, the summaries and the unrolling see linked,
+  inlined programs. The sub-jobs (`--check-inb` / `--split-asserts`
+  parts, the `--unroll-check-cuts` query) run on programs written after
+  the inlining and do not get `--link`. A `--reach-witness` file's
+  `replays on:` line names the `--link` options. The `--check-inb` /
+  `--split-asserts` manifest's `source` names the input only, not the
+  side files.
+- sea-opt: `--pass-pipeline='builtin.module(sea-link{files=a.mlir})'`.
+  sea-opt verifies its input when it parses it, so an input whose calls
+  name side-file macros needs
+  `--mlir-very-unsafe-disable-verifier-on-parsing`; the pass verifies the
+  merged module.
 
 Diagnostics: by section 1, a failing obligation whose condition comes from
 a side-file function already reports the side file's position, with the
@@ -454,10 +485,14 @@ Each stage is a commit series with its tests; cheap gates per stage
    sea-vc inlines before VCGen runs. Oracle: the
    differential test interpreter(P) vs interpreter(inline(P))
    (`unittests/InlineCalls`, `ORACLE` in its lit test).
-4. Linking. `sea::linkFile`, `--link` on sea-vc and sea-run, `sea-link`
-   pass, `link:` line, `--agent` guides updated. Tests:
-   `test/Tools/link.mlir` (two side files, a shared definition used by two
-   loops, a clash, a program in a side file, positions in the report).
+4. Linking (implemented). `sea::linkFile`, `--link` on sea-vc and
+   sea-run, `sea-link` pass, `link:` line, `--agent` guides updated.
+   Tests: `test/Tools/link.test` (two side files, a shared definition
+   used by two loops, calls across the files in both directions, a
+   bytecode side file, a clash with the input and a file linked twice, a
+   program in a side file, recursion across files, an unused macro that
+   does not verify, positions in the report of a failing step
+   obligation).
 5. Later, with a use: memory arguments (section 5, outside summaries),
    then loads in Inv / Post (summaries), then the side-file attachment of
    invariants (section 7).
@@ -525,7 +560,7 @@ sea-run inlines first.
 
 D8. Linking: library + `--link` on sea-vc / sea-run + `sea-link` pass
 (L1, recommended) vs a standalone tool (L2). Side files hold `sea.func`
-only; every clash is an error.
+only; every clash is an error. Implemented as recommended (stage 4).
 
 D9. Read-only memory arguments: deferred (section 5). When they come: the
 box-body rule for the function, calls outside summaries first; loads in

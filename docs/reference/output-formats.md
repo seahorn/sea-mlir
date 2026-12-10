@@ -22,6 +22,7 @@ The main lines of `sea-vc`:
 |---|---|
 | `tool.version: sea-mlir <x.y.z> (<git describe>)` | the first line of every run (with `--smt2` on stderr); `--version` prints `sea-vc (sea-mlir <x.y.z> (<git describe>))` instead, then the LLVM/MLIR, build and solver versions |
 | `vc.config: <path>` | `--config`: each profile loaded, in order, right after `tool.version` (with `--smt2` on stderr) |
+| `link: files=<n> funcs=<m>` | `--link`: the side files linked into the input and the sea.func macros they added ([PureFunctions.md](../design/PureFunctions.md), section 4) |
 | `program: @<name>` | the program checked |
 | `vc.ptr-mode: opaque|address` | the pointer model |
 | `object: name=obj.<id> order= kind= base= size= align=` | `--seam`: a placed object of the base registry, in allocation order (`order`); `obj.<id>` is its constant in the query |

@@ -14,7 +14,7 @@ The details behind the `sea-vc --help` category `lower` and the workflow topics 
 
 nsw / nuw flags are binding semantics (a front end that does not trust them strips them: sea-wrap-flags mode=drop). The VC encoding ignores them (the value wraps, as in SeaHorn: an over-approximation); --range-fold=on uses them (counted: vc.range-fold wrap-flags=). sea-wrap-flags turns them into assumes or asserts.
 
-The module holds sea.program ops and sea.func macros (docs/design/PureFunctions.md); any other top-level op is error input.top-level-op. sea-vc inlines every sea.call (sea-inline-calls) right after parsing, in every program, before any other step: the lowering, the summaries, the unrolling and --replay-original see the macros' ops, located callsite(<macro op> at <call>), so assert-at and prints name the macro with inlined-at= the call.
+The module holds sea.program ops and sea.func macros (docs/design/PureFunctions.md); any other top-level op is error input.top-level-op. Macros may come from side files, --link=<file> (repeatable; --agent=solve, docs/agents/sea-vc/solve.md), linked right after parsing. sea-vc inlines every sea.call (sea-inline-calls) right after parsing and linking, in every program, before any other step: the lowering, the summaries, the unrolling and --replay-original see the macros' ops, located callsite(<macro op> at <call>), so assert-at and prints name the macro with inlined-at= the call.
 
 seaimp variables (seaimp.var / get / set, region ops on memory variables, docs/design/SeaImp.md) need --lower: sea-lower-seaimp makes them SSA values right after parsing, one program after the other (a read before any set is the nondet of the var's site; pointers start null); without --lower they are error vc.seaimp.
 

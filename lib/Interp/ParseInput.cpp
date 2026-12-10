@@ -140,14 +140,14 @@ static void lookUpNames(const AsmParserState &state, InputNameQuery &query) {
 }
 
 OwningOpRef<ModuleOp> parseInputFile(StringRef filename, MLIRContext *context,
-                                     InputNameQuery *query) {
+                                     InputNameQuery *query, bool verify) {
   std::string error;
   std::unique_ptr<llvm::MemoryBuffer> buf = openInputFile(filename, &error);
   if (!buf) {
     emitError(UnknownLoc::get(context)) << error;
     return nullptr;
   }
-  ParserConfig config(context);
+  ParserConfig config(context, verify);
   llvm::SourceMgr sm;
   sm.AddNewSourceBuffer(std::move(buf), llvm::SMLoc());
   // bytecode carries no source positions: the plain parser

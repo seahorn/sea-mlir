@@ -153,6 +153,7 @@
 #include "sea/Transforms/InlineLoops.h"
 #include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/LiftLoops.h"
+#include "sea/Transforms/Link.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
 #include "sea/Transforms/SummarizeLoops.h"
@@ -478,6 +479,7 @@ void registerPasses() {
   registerPass([] { return createPrintWeakenPass(); });
   registerPass([] { return createTestInsertPrintsPass(); });
   registerPass([] { return createInlineCallsPass(); });
+  registerPass([] { return createLinkPass(); });
   registerPass([] { return createInlineLoopsPass(); });
   registerPass([] { return createSummarizeLoopsPass(); });
   registerPass([] { return createLiftLoopsPass(); });

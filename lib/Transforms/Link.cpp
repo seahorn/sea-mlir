@@ -1,0 +1,127 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- Link.cpp - link side files of sea.func macros ----------------------===//
+//
+// sea::linkFile / linkFiles and the sea-link pass (include/sea/Transforms/
+// Link.h; docs/design/PureFunctions.md, section 4).
+//
+// Contract.
+//   Accepts: a module (verified or not) and side files of sea.func ops.
+//   Produces: the module with every side file's macros appended, in file
+//     order; nothing else changes. linkFiles verifies the result.
+//   Errors: link.side-op (a side file's top-level op other than sea.func),
+//     link.symbol-clash (a symbol defined twice); parse and verifier
+//     errors as MLIR reports them (call.recursive across files among
+//     them).
+//
+//===----------------------------------------------------------------------===//
+
+#include "sea/Transforms/Link.h"
+#include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Interp/Interpreter.h"
+#include "sea/Interp/ParseInput.h"
+#include "sea/Support/Diag.h"
+
+#include "mlir/IR/SymbolTable.h"
+#include "mlir/IR/Verifier.h"
+#include "llvm/ADT/StringMap.h"
+
+using namespace mlir;
+
+namespace sea {
+
+static StringAttr symbolNameOf(Operation &op) {
+  return op.getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
+}
+
+FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
+  OwningOpRef<ModuleOp> side =
+      parseInputFile(file, dst.getContext(), nullptr, /*verify=*/false);
+  if (!side)
+    return failure();
+  bool ok = true;
+  for (Operation &op : *side->getBody())
+    if (!isa<FuncOp>(op)) {
+      diag::error("link.side-op",
+                  "'" + op.getName().getStringRef() + "' in side file '" +
+                      file + "': a side file holds sea.func ops only",
+                  op.getLoc());
+      ok = false;
+    }
+  if (!ok)
+    return failure();
+  // the symbols defined so far: the module's (programs included), then
+  // the side file's own, in order
+  llvm::StringMap<Operation *> defined;
+  for (Operation &op : *dst.getBody())
+    if (StringAttr name = symbolNameOf(op))
+      defined.try_emplace(name.getValue(), &op);
+  for (Operation &op : *side->getBody()) {
+    StringAttr name = symbolNameOf(op);
+    if (!name) // the verifier's, after linking
+      continue;
+    auto [it, fresh] = defined.try_emplace(name.getValue(), &op);
+    if (fresh)
+      continue;
+    diag::error("link.symbol-clash",
+                "@" + name.getValue() + " of side file '" + file +
+                    "' is defined already, at " +
+                    formatLoc(it->second->getLoc()) +
+                    " (no override: rename one)",
+                op.getLoc());
+    ok = false;
+  }
+  if (!ok)
+    return failure();
+  unsigned n = 0;
+  Block *body = dst.getBody();
+  for (Operation &op : llvm::make_early_inc_range(*side->getBody())) {
+    op.remove();
+    body->push_back(&op);
+    ++n;
+  }
+  return n;
+}
+
+FailureOr<unsigned> linkFiles(ModuleOp dst, ArrayRef<std::string> files) {
+  unsigned n = 0;
+  for (const std::string &f : files) {
+    FailureOr<unsigned> k = linkFile(dst, f);
+    if (failed(k))
+      return failure();
+    n += *k;
+  }
+  // once, after every file: a call may name a macro of any file
+  if (failed(verify(dst)) || failed(checkTopLevelOps(dst)))
+    return failure();
+  return n;
+}
+
+namespace {
+class LinkPass : public PassWrapper<LinkPass, OperationPass<ModuleOp>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LinkPass)
+
+  LinkPass() = default;
+  LinkPass(const LinkPass &other) : PassWrapper(other) {}
+
+  StringRef getArgument() const final { return "sea-link"; }
+  StringRef getDescription() const final {
+    return "Link side files of sea.func macros into the module "
+           "(docs/design/PureFunctions.md, section 4)";
+  }
+  ListOption<std::string> files{
+      *this, "files",
+      llvm::cl::desc("the side files, linked in order (sea.func ops only)")};
+
+  void runOnOperation() override {
+    if (failed(linkFiles(getOperation(), files)))
+      signalPassFailure();
+  }
+};
+} // namespace
+
+std::unique_ptr<Pass> createLinkPass() { return std::make_unique<LinkPass>(); }
+
+} // namespace sea

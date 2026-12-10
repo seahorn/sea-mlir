@@ -111,7 +111,8 @@ FOOT-GUNS:
   - A site without an input stops the run (status: error, exit 1) unless
     --missing gives one; cells are asked lazily, only when read.
   - seaimp ops are refused (run.seaimp): sea-opt --sea-lower-seaimp first.
-  - Top-level ops: sea.program and sea.func only (input.top-level-op).
+  - Top-level ops: sea.program and sea.func only (input.top-level-op);
+    --link=<file> adds a side file's sea.func macros (link.*).
   - A site in a loop has one value per iteration context (ctx=[i,j],
     outermost loop first); a site given twice is an error.
   - Every memory update must be `inplace` and consume the current version.

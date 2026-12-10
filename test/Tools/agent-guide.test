@@ -22,13 +22,13 @@ RUN: sea-vc --help > %t/help.txt
 
 # Budgets: the router 3 KB without its DOCS and DOCS-WEB lines (paths of
 # the build's source tree and the web site: their length is not the
-# guide's), a topic 6 KB, --help 13 KB (every visible
+# guide's), a topic 6 KB, --help 13.125 KB (every visible
 # option states its default).
 RUN: grep -v -e '^DOCS: ' -e '^DOCS-WEB: ' %t/router.txt > %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 3072 %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 6144 %t/topic-*.txt | FileCheck %s --check-prefix=TOPICS
 TOPICS-COUNT-11: agent-budget: topic-
-RUN: %python %S/Inputs/agent-budget.py 13312 %t/help.txt
+RUN: %python %S/Inputs/agent-budget.py 13440 %t/help.txt
 RUN: not %python %S/Inputs/agent-budget.py 100 %t/router.txt | FileCheck %s --check-prefix=OVER
 OVER: agent-budget.over: router.txt
 
