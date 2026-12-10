@@ -10,7 +10,8 @@ The details behind the `sea-run --help` category `run` and the workflow topics o
 INPUTS: a module with sea.program ops (seaimp ops: error run.seaimp; run
 sea-opt --sea-lower-seaimp first) and sea.func macros
 (docs/design/PureFunctions.md); any other top-level op is error
-input.top-level-op. Loops run with the context of each
+input.top-level-op. A sea.call runs the macro's body on the operands,
+one step per op (a step limit inside it stops at the callee's op). Loops run with the context of each
 site: the iteration indices of its enclosing loops (WTO components),
 outermost first, as sea-unroll names its copies (`[7] ctx [3, 0]`); a
 site has one value per (site, context). An irreducible CFG (which
