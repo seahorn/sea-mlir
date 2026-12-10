@@ -6294,6 +6294,9 @@ int main(int argc, char **argv) {
     sem.setTrailContext("query");
     query = sem.simplify(query);
     lap("simplify-query");
+    // the simplifier's output: --simplify-fixpoint-check checks it, not the
+    // Ackermann reduction's (whose lemmas the rules would normalize)
+    const expr::Expr simplifiedQuery = query;
     // --simplify-ackermann: the base arrays replaced by their reads
     // (docs/design/ArrayAckermann.md), the last step of the log
     if (simplifyAckermann) {
@@ -6382,7 +6385,7 @@ int main(int argc, char **argv) {
     if (simplifyFixpointCheck && sem.simplifies() && sem.seamRewriter()) {
       expr::SeaMRewriter again(efac, sem.baseRegistry(),
                                sem.seamRewriter()->rules().options());
-      const bool same = again.simplify(query) == query;
+      const bool same = again.simplify(simplifiedQuery) == simplifiedQuery;
       const expr::RewriteStats &as = again.stats();
       std::string fired;
       // the second pass's counters: a counter can count a test that

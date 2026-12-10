@@ -237,5 +237,7 @@ inconsistent=0`).
   inputs the largest array has 100 cells. A cap would leave a query with
   arrays, which this step exists to avoid; if one is needed, it should be
   a selectable mode with a counter.
-- Yices and Bitwuzla models through the rebuilt arrays are not tested
-  (the store chain over a const-array is what the model evaluates).
+- Yices and Bitwuzla models through the rebuilt arrays (the store chain
+  over a const-array is what the model evaluates) were checked by hand on
+  test/VC/ackermann/sat.mlir (`ackred.model: inconsistent=0`, `result:
+  sat`); no lit test pins them.

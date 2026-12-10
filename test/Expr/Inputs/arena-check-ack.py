@@ -202,29 +202,88 @@ CASES["array-eq"] = (
 )
 
 
-def main(out):
+# more than one root: (input, new nodes, steps, input roots, output roots)
+TWO = '0 atom %s "m"\n1 atom bv8 "i"\n2 select bv8 0 1\n3 = bool 2 1\n' % A
+MULTI = {
+    # the second root is not reduced: accepted
+    "two-roots": (
+        TWO + "4 bvult bool 1 1\n",
+        '10 atom bv8 "v0"\n11 = bool 10 1\n',
+        [ack(3, 11, 11, [[2, 10, 1]], [])],
+        [3, 4],
+        [11, 4],
+    ),
+    # the cell v0 of root 0 occurs in the input of root 1
+    "cell-in-other-input": (
+        TWO + '4 atom bv8 "v0"\n5 = bool 4 1\n',
+        "",
+        [ack(3, 5, 5, [[2, 4, 1]], [])],
+        [3, 5],
+        [5, 5],
+    ),
+    # two roots reduce two arrays to one cell symbol
+    "cell-in-two-roots": (
+        TWO + '20 atom %s "n"\n21 select bv8 20 1\n22 bvult bool 21 1\n' % A,
+        '10 atom bv8 "v0"\n11 = bool 10 1\n13 bvult bool 10 1\n',
+        [
+            ack(3, 11, 11, [[2, 10, 1]], []),
+            ack(22, 13, 13, [[21, 10, 1]], [], arrays=(20,)),
+        ],
+        [3, 22],
+        [11, 13],
+    ),
+}
+# a has a user in the log: not a root alone
+CASES["used"] = (
+    BASE,
+    "30 not bool 9\n" + CELLS + LEMMAS + "29 and bool 16 20 24 28\n",
+    [ack(9, 29, 16, READS, [20, 24, 28])],
+    29,
+)
+# a cell value of another sort than the cells
+CASES["value-sort"] = (
+    BASE,
+    '10 atom bv16 "v0"\n11 atom bv8 "v1"\n12 atom bv8 "v2"\n'
+    "15 = bool 12 1\n16 and bool 15 15\n",
+    [ack(9, 16, 16, READS, [])],
+    16,
+)
+
+
+def write(out, name, inp, new, steps, ins, outs):
+    nin = parse(inp)
+    nodes = dict(nin)
+    nodes.update(parse(new))
     hdr = js({"t": "arena", "version": 2, "layers": ["bv", "arrays"]})
+    log = [hdr] + [d_of(i, *nodes[i]) for i in nodes]
+    log += [js(s) for s in steps]
+    log.append(js({"t": "q", "in": ins, "out": outs}))
+    head = "sea-terms 2 bv arrays\n"
+    with open(os.path.join(out, name + ".in.terms"), "w") as f:
+        f.write(head)
+        for i in nin:
+            f.write(line_of(i, *nin[i]) + "\n")
+        for r in ins:
+            f.write("assert %d\n" % r)
+    with open(os.path.join(out, name + ".out.terms"), "w") as f:
+        f.write(head)
+        seen = set()
+        for r in outs:
+            for i in cone(nodes, r):
+                if i not in seen:
+                    seen.add(i)
+                    f.write(line_of(i, *nodes[i]) + "\n")
+        for r in outs:
+            f.write("assert %d\n" % r)
+    with open(os.path.join(out, name + ".log"), "w") as f:
+        f.write("\n".join(log) + "\n")
+
+
+def main(out):
     for name, (inp, new, steps, root) in CASES.items():
-        nin = parse(inp)
-        nodes = dict(nin)
-        nodes.update(parse(new))
-        inroot = list(nin)[-1]
-        log = [hdr] + [d_of(i, *nodes[i]) for i in nodes]
-        log += [js(s) for s in steps]
-        log.append(js({"t": "q", "in": [inroot], "out": [root]}))
-        head = "sea-terms 2 bv arrays\n"
-        with open(os.path.join(out, name + ".in.terms"), "w") as f:
-            f.write(head)
-            for i in nin:
-                f.write(line_of(i, *nin[i]) + "\n")
-            f.write("assert %d\n" % inroot)
-        with open(os.path.join(out, name + ".out.terms"), "w") as f:
-            f.write(head)
-            for i in cone(nodes, root):
-                f.write(line_of(i, *nodes[i]) + "\n")
-            f.write("assert %d\n" % root)
-        with open(os.path.join(out, name + ".log"), "w") as f:
-            f.write("\n".join(log) + "\n")
+        write(out, name, inp, new, steps, [list(parse(inp))[-1]], [root])
+    for name, (inp, new, steps, ins, outs) in MULTI.items():
+        write(out, name, inp, new, steps, ins, outs)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,8 @@
 // (one nested) and with pairs decided by linear differences; rejected for a
 // missing lemma, a shared cell of undecided indices, a value that is not
 // fresh, an array left outside a read, a lemma over other indices, an e
-// step after the reduction.
+// step after the reduction, a root with users, a value of another sort;
+// and roots that share or reuse a cell.
 RUN: rm -rf %t && mkdir -p %t
 RUN: %python %S/Inputs/arena-check-ack.py %t
 DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
@@ -32,6 +33,19 @@ RUN: not %{chk} %t/bad-lemma.log --input %t/bad-lemma.in.terms --output %t/bad-l
 LEMMA: error: [ack.lemma] {{.*}} its equation is not of the cells' indices
 RUN: not %{chk} %t/e-after.log --input %t/e-after.in.terms --output %t/e-after.out.terms | FileCheck %s --check-prefix=PHASE
 PHASE: error: [w.phase] {{.*}} a step after a w or ack step
+RUN: not %{chk} %t/used.log --input %t/used.in.terms --output %t/used.out.terms | FileCheck %s --check-prefix=USED
+USED: error: [ack.used] {{.*}} node 9 has users
+RUN: not %{chk} %t/value-sort.log --input %t/value-sort.in.terms --output %t/value-sort.out.terms | FileCheck %s --check-prefix=VSORT
+VSORT: error: [ack.def] {{.*}} is not an atom of the cell sort
+
+// several roots: a root not reduced is accepted; a cell that occurs in
+// another root's input, or one cell symbol of two roots, is not
+RUN: %{chk} %t/two-roots.log --input %t/two-roots.in.terms --output %t/two-roots.out.terms | FileCheck %s --check-prefix=TWO
+TWO: verdict: ok
+RUN: not %{chk} %t/cell-in-other-input.log --input %t/cell-in-other-input.in.terms --output %t/cell-in-other-input.out.terms | FileCheck %s --check-prefix=HIDIN
+HIDIN: error: [q.hidden] {{.*}} an output-side hidden atom of root 0 in an input root
+RUN: not %{chk} %t/cell-in-two-roots.log --input %t/cell-in-two-roots.in.terms --output %t/cell-in-two-roots.out.terms | FileCheck %s --check-prefix=HIDTWO
+HIDTWO: error: [q.hidden] {{.*}} an output-side hidden atom of root 0 in root 1
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

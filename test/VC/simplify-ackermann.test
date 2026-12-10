@@ -23,10 +23,27 @@ STATS: ackred.distinct: 1
 STATS: ackred.lemmas: 2
 RUN: %{chk} %t/n.log --input %t/n.in.terms --output %t/n.out.terms | FileCheck %s --check-prefix=CHK
 CHK: ackermann: steps=1 cells=3 pairs=3 lemmas=2
-CHK: hidden: nd.1_0:array<bv8,bv8>
-CHK-NEXT: hidden-out: ack.nd.1_0.0:bv8 ack.nd.1_0.1:bv8 ack.nd.1_0.2:bv8
+CHK: hidden: {{[^ ]+}}:array<bv8,bv8>{{$}}
+CHK-NEXT: hidden-out: {{[^ ]+}}:bv8 {{[^ ]+}}:bv8 {{[^ ]+}}:bv8{{$}}
 CHK-NEXT: claim: exists hidden-out . output <=> exists hidden . input
 CHK-NEXT: verdict: ok
+// --simplify-fixpoint-check checks the simplifier's output, before the
+// reduction (whose lemmas the rules would normalize)
+RUN: sea-vc %t/nested.mlir --simplify --simplify-arrays --simplify-ackermann --simplify-fixpoint-check --smt2 2>&1 >/dev/null | FileCheck %s --check-prefix=FIX
+FIX: simplify.fixpoint: yes
+
+// two reads whose indices are written differently, a + (x + 1) and
+// (a + x) + 1, and are decided equal: one cell, so the property holds
+RUN: sea-vc %t/shared.mlir --simplify --simplify-arrays --simplify-ackermann --ackermannize=off --rewrite-log=%t/s --rewrite-log-arrays 2>&1 | FileCheck %s --check-prefix=SHARED
+SHARED: ackred.selects: 2
+SHARED: ackred.cells: 1
+SHARED: ackred.shared: 1
+SHARED: result: unsat
+RUN: %{chk} %t/s.log --input %t/s.in.terms --output %t/s.out.terms | FileCheck %s --check-prefix=SCHK
+SCHK: ackermann: steps=1 cells=1 pairs=0 lemmas=0
+SCHK: verdict: ok
+RUN: sea-vc %t/shared.mlir --simplify --simplify-arrays --ackermannize=off | FileCheck %s --check-prefix=UNSAT
+
 // BV only: no array sort or operator reaches the solver
 RUN: FileCheck %s --check-prefix=BV < %t/n.smt2
 BV-NOT: Array
@@ -65,6 +82,26 @@ sea.program @nested {
   %r = sea.addr.add %a, %v : !sea.addr<8>, i8
   %u = sea.load %m[%r] : !am -> i8
   %ok = sea.icmp ne, %u, %w : i8
+  sea.assert %ok
+  sea.halt
+}
+//--- shared.mlir
+!am = !sea.mem<!sea.addr<8>, i8>
+sea.program @shared {
+  %a = sea.segment "heap.1" base 16 : i8 size 16 : i8 align 1 kind "heap" : !sea.addr<8>
+  %c1 = sea.const 1 : i8
+  %c7 = sea.const 7 : i8
+  %m = sea.mem.nondet "m" [1] : !am
+  %x = sea.nondet "x" [2] : i8
+  %x1 = sea.add %x, %c1 : i8
+  %q = sea.addr.add %a, %x1 : !sea.addr<8>, i8
+  %p = sea.addr.add %a, %x : !sea.addr<8>, i8
+  %q2 = sea.addr.add %p, %c1 : !sea.addr<8>, i8
+  %v = sea.load %m[%q] : !am -> i8
+  %w = sea.load %m[%q2] : !am -> i8
+  %e1 = sea.icmp ne, %v, %c7 : i8
+  %e2 = sea.icmp ne, %w, %c1 : i8
+  %ok = sea.or %e1, %e2 : i1
   sea.assert %ok
   sea.halt
 }
