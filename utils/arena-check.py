@@ -147,6 +147,20 @@ the edges' X. They must be pairwise disjoint between roots and absent
 from the other roots' inputs, the output and q's premises (q.hidden).
 The claim is then output <=> exists hidden . input.
 
+ACKERMANN (ack steps, docs/design/ArrayAckermann.md; layer arrays; the
+final phase like w): {"t":"ack","a":A,"b":B,"body":Y,"arrays":[M..],
+"reads":[[S,V,J]..],"lemmas":[L..]}: the arrays M occur in a only as the
+array of the listed reads S; body is a with each S replaced by its cell
+value V (reads share a V only when their indices are decided equal), J
+is S's index with the reads below replaced; b is and(body, L..) (body
+without lemmas), each L not(J_c = J_d) or V_c = V_d for two cells of one
+array, every other pair of cells of one array decided distinct (the
+array class's index decision); the V fresh (not in a, nor in any input
+root or premise, nor in another root's output), the M not in b, a
+without users. A weak edge hiding the M on the input side and the V on
+the output side; the claim is then exists hidden-out . output <=> exists
+hidden . input.
+
 RULE PROGRAMS (--rules <file>: the rule file, its hash must be the log
 header's "rules"): an e step with a rule id ("rid") is replayed as an
 instance of its rule: the program runs in check mode on a's current
@@ -188,6 +202,9 @@ OUTPUT (stdout, `key: value` lines):
   hidden: <name>:<sort> ...         (w steps) the projected atoms
   claim: input <=> output [under the premises]   (bound runs)
   claim: output <=> exists hidden . input [under the premises]   (w steps)
+  ackermann: steps= cells= pairs= lemmas=   (ack steps)
+  hidden-out: <name>:<sort> ...     (ack steps) the cell values
+  claim: exists hidden-out . output <=> exists hidden . input   (ack steps)
   verdict: ok | partial | rejected  partial: unbound, unchecked steps,
                                     oracle steps, or unproved rules
                                     (--require-proved)
@@ -201,6 +218,7 @@ Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out
   q.cycle w.shape w.def w.occurs w.polarity w.used w.phase q.hidden
   e.array terms.format terms.layer log.input-hash log.version log.layer
+  ack.layer ack.def ack.shape ack.occurs ack.lemma ack.pair ack.used
   internal.
 
 LAYERS (docs/design/RewriteLog.md, "Header"; ArenaFormat.md, "Versions and
@@ -308,6 +326,10 @@ class Step:
         "premises",
         "src",
         "var",
+        "body",
+        "arrays",
+        "reads",
+        "lemmas",
     )
 
     def __init__(self, kind, line):
@@ -317,7 +339,10 @@ class Step:
             setattr(self, s, None)
 
     def name(self):
-        return "%s %s" % (self.kind, self.id if self.kind not in "qw" else "")
+        return "%s %s" % (
+            self.kind,
+            self.id if self.kind not in ("q", "w", "ack") else "",
+        )
 
 
 def _int(o, key, lineno):
@@ -542,6 +567,19 @@ def read_json_log(f, meta=None):
             s.var = [_ids({"p": p}, "p", lineno) for p in d]
             if not s.var or any(len(p) != 2 for p in s.var):
                 raise Reject("log.format", "line %d: w defs are [E, X] pairs" % lineno)
+        elif t == "ack":
+            s.a, s.b = _int(o, "a", lineno), _int(o, "b", lineno)
+            s.body = _int(o, "body", lineno)
+            s.arrays = _ids(o, "arrays", lineno)
+            s.lemmas = _ids(o, "lemmas", lineno)
+            r = o.get("reads")
+            if not isinstance(r, list):
+                raise Reject("log.format", "line %d: ack reads is a list" % lineno)
+            s.reads = [_ids({"p": p}, "p", lineno) for p in r]
+            if any(len(p) != 3 for p in s.reads):
+                raise Reject(
+                    "log.format", "line %d: ack reads are [S, V, J] triples" % lineno
+                )
         elif t == "q":
             s.ins, s.outs = _ids(o, "in", lineno), _ids(o, "out", lineno)
             s.premises = _premises(o, lineno)
@@ -641,6 +679,7 @@ def load_arrays():
                 lin_diff=lin_diff,
                 erase=erase,
                 PtrUndefined=PtrUndefined,
+                sorts_differ=sorts_differ,
                 array_sort=arena_arrays.array_sort,
             )
         )
@@ -805,8 +844,12 @@ class Checker:
         self.step = None
         # drop-def: the w steps' weak edges (a, b, var); after the first w
         # step only d, w and x steps may follow
+        # ack steps add weak edges too, with the cell values hidden on the
+        # output side: (a, b, input-side atoms, output-side atoms)
         self.weak = []
         self.hidden = None  # the union of the roots' hidden atoms, at q
+        self.hidden_out = None  # the union of the output-side ones (ack)
+        self.ack_stats = {"steps": 0, "cells": 0, "pairs": 0, "lemmas": 0}
         self.rules = rules  # the rule file's rules (by id), or None
         self.programs = programs  # run rule programs in check mode
         self.premise_defs = []  # the rule file's premises
@@ -1107,7 +1150,7 @@ class Checker:
 
     def phase(self):
         if self.weak:
-            self.fail("w.phase", "a step after a w step (drops are the final phase)")
+            self.fail("w.phase", "a step after a w or ack step (the final phase)")
 
     def symbols(self, roots, args_of, stop=()):
         """The atom symbols (head) in the cones of roots, not below stop."""
@@ -1193,7 +1236,21 @@ class Checker:
         # the checker's own nodes (negative ids) are not users in the log
         if any(u >= 0 for u in self.users[a]):
             self.fail("w.used", "node %d has users" % a)
-        self.weak.append((a, b, [x for _, x in s.var]))
+        self.weak.append((a, b, [x for _, x in s.var], []))
+
+    def do_ack(self, s):
+        """The Ackermann reduction of base arrays (arena_arrays.check_ack):
+        a weak edge class(a) -> class(b) hiding the arrays on the input
+        side and the cell values on the output side."""
+        if "arrays" not in self.ext:
+            self.fail("ack.layer", "an ack step in a log without the layer arrays")
+        if any(self.find(w[0]) == self.find(s.a) for w in self.weak):
+            self.fail(
+                "ack.shape", "a second weak step out of the class of node %d" % s.a
+            )
+        ins, outs = ARRAYS.check_ack(self, s)
+        self.ack_stats["steps"] += 1
+        self.weak.append((s.a, s.b, ins, outs))
 
     def do_e(self, s):
         self.phase()
@@ -1454,14 +1511,17 @@ class Checker:
         for n in s.outs:
             self.live(n, "q.dead", "output root")
         hid = []  # per root: its hidden atoms (heads), along the weak edges
-        weak = {self.find(a): (b, x) for a, b, x in self.weak}
+        hout = []  # per root: its output-side hidden atoms (ack steps)
+        weak = {self.find(a): (b, x, y) for a, b, x, y in self.weak}
         for i, (a, b) in enumerate(zip(s.ins, s.outs)):
-            c, xs, seen = self.find(a), set(), set()
+            c, xs, ys, seen = self.find(a), set(), set(), set()
             while c != self.find(b) and c in weak and c not in seen:
                 seen.add(c)
-                nb, vs = weak[c]
+                nb, vs, ws = weak[c]
                 xs.update(self.head(x) for x in vs)
+                ys.update(self.head(y) for y in ws)
                 c = self.find(nb)
+            hout.append(ys)
             if c != self.find(b):
                 self.fail(
                     "q.class",
@@ -1481,6 +1541,23 @@ class Checker:
             pnodes = [m for _, _, ns in s.premises for m in ns if m in self.op]
             if self.hidden & (self.symbols(s.outs, cur) | self.symbols(pnodes, darg)):
                 self.fail("q.hidden", "a hidden atom in the output or a premise")
+            # output-side atoms: fresh (in no input root), one root's own
+            # (pairwise disjoint, in no other output root), in no premise
+            insyms = self.symbols(s.ins, darg)
+            for i, ys in enumerate(hout):
+                if ys & (insyms | self.symbols(pnodes, darg)):
+                    self.fail(
+                        "q.hidden",
+                        "an output-side hidden atom of root %d "
+                        "in an input root or a premise" % i,
+                    )
+                for j, r in enumerate(s.outs):
+                    if j != i and ys & (hout[j] | self.symbols([r], cur)):
+                        self.fail(
+                            "q.hidden",
+                            "an output-side hidden atom of root %d in root %d" % (i, j),
+                        )
+            self.hidden_out = set().union(*hout)
         missing = self.premises - s.premises
         if missing:
             self.fail(
@@ -4267,11 +4344,25 @@ def main(argv=None):
         print("binding: terms")
         print("bound: input=%s output=%s" % bound)
         under = " under the premises" if prem else ""
-        if not chk.hidden:
+        if chk.ack_stats["steps"]:
+            print(
+                "ackermann: steps=%(steps)d cells=%(cells)d pairs=%(pairs)d "
+                "lemmas=%(lemmas)d" % chk.ack_stats
+            )
+        if not chk.hidden and not chk.hidden_out:
             print("claim: input <=> output%s" % under)
-        else:
+        elif not chk.hidden_out:
             print("hidden: %s" % " ".join(sorted("%s:%s" % h[1:] for h in chk.hidden)))
             print("claim: output <=> exists hidden . input%s" % under)
+        else:
+            print("hidden: %s" % " ".join(sorted("%s:%s" % h[1:] for h in chk.hidden)))
+            print(
+                "hidden-out: %s"
+                % " ".join(sorted("%s:%s" % h[1:] for h in chk.hidden_out))
+            )
+            print(
+                "claim: exists hidden-out . output <=> exists hidden . input%s" % under
+            )
     else:
         print("bound: no")
     ok = bound and not nun and not unproved and not noracle

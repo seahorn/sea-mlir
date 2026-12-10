@@ -1,0 +1,37 @@
+// The ack step of utils/arena-check.py (docs/design/ArrayAckermann.md):
+// base arrays replaced by their reads, cells with consistency lemmas.
+// Hand-written logs (Inputs/arena-check-ack.py): accepted with three reads
+// (one nested) and with pairs decided by linear differences; rejected for a
+// missing lemma, a shared cell of undecided indices, a value that is not
+// fresh, an array left outside a read, a lemma over other indices, an e
+// step after the reduction.
+RUN: rm -rf %t && mkdir -p %t
+RUN: %python %S/Inputs/arena-check-ack.py %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+
+RUN: %{chk} %t/ok.log --input %t/ok.in.terms --output %t/ok.out.terms | FileCheck %s --check-prefix=OK
+OK: ackermann: steps=1 cells=3 pairs=3 lemmas=3
+OK: hidden: m:array<bv8,bv8>
+OK-NEXT: hidden-out: v0:bv8 v1:bv8 v2:bv8
+OK-NEXT: claim: exists hidden-out . output <=> exists hidden . input
+OK-NEXT: verdict: ok
+RUN: %{chk} %t/lin.log --input %t/lin.in.terms --output %t/lin.out.terms | FileCheck %s --check-prefix=LIN
+LIN: ackermann: steps=1 cells=2 pairs=1 lemmas=0
+LIN: verdict: ok
+
+RUN: not %{chk} %t/missing-lemma.log --input %t/missing-lemma.in.terms --output %t/missing-lemma.out.terms | FileCheck %s --check-prefix=MISSING
+MISSING: error: [ack.pair] {{.*}} no lemma and the indices 1, 2 are not decided distinct
+RUN: not %{chk} %t/bad-share.log --input %t/bad-share.in.terms --output %t/bad-share.out.terms | FileCheck %s --check-prefix=SHARE
+SHARE: error: [ack.pair] {{.*}} are not decided equal
+RUN: not %{chk} %t/not-fresh.log --input %t/not-fresh.in.terms --output %t/not-fresh.out.terms | FileCheck %s --check-prefix=FRESH
+FRESH: error: [ack.occurs] {{.*}} a cell value occurs in a (not fresh)
+RUN: not %{chk} %t/unreplaced.log --input %t/unreplaced.in.terms --output %t/unreplaced.out.terms | FileCheck %s --check-prefix=OCCURS
+RUN: not %{chk} %t/array-eq.log --input %t/array-eq.in.terms --output %t/array-eq.out.terms | FileCheck %s --check-prefix=OCCURS
+OCCURS: error: [ack.occurs] {{.*}} array 0 occurs outside a listed read
+RUN: not %{chk} %t/bad-lemma.log --input %t/bad-lemma.in.terms --output %t/bad-lemma.out.terms | FileCheck %s --check-prefix=LEMMA
+LEMMA: error: [ack.lemma] {{.*}} its equation is not of the cells' indices
+RUN: not %{chk} %t/e-after.log --input %t/e-after.in.terms --output %t/e-after.out.terms | FileCheck %s --check-prefix=PHASE
+PHASE: error: [w.phase] {{.*}} a step after a w or ack step
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -341,3 +341,163 @@ def smt_term(op, sort, xs):
     if op == "const-array":
         return "((as const %s) %s)" % (smt_sort(sort), xs[0])
     return None
+
+
+# --------------------------------------------------------------------------
+# The Ackermann step (docs/design/ArrayAckermann.md): {"t":"ack","a":A,
+# "b":B,"body":Y,"arrays":[M..],"reads":[[S,V,J]..],"lemmas":[L..]}. The
+# arrays M occur in a only as the array of the listed reads S; body is a
+# with each S replaced by its cell constant V (several reads may share a
+# cell when their indices are decided equal); J is S's index with the reads
+# below it replaced; b is and(body, L..) (body without lemmas); each lemma
+# is not(J_c = J_d) or V_c = V_d for two cells of one array; every other
+# pair of cells of one array has indices decided distinct. The V are fresh
+# (not in a), the M gone (not in b). Claim: exists M . a <=> exists V . b.
+# --------------------------------------------------------------------------
+
+
+def _lemma(chk, n):
+    """(E, F) of a lemma not(E) or F / E => F, else None."""
+    op, args = chk.op[n], chk.cur[n]
+    if op == "or" and len(args) == 2 and chk.op[args[0]] == "not":
+        return chk.cur[args[0]][0], args[1]
+    if op == "=>" and len(args) == 2:
+        return args[0], args[1]
+    return None
+
+
+def _eq_args(chk, n):
+    """(x, y) of an equation x = y (ptr-eq under ptr-erasure), else None."""
+    ops = ("=",) + (("opaque:ptr-eq",) if "ptr-erasure" in chk.ext else ())
+    if chk.op[n] in ops and len(chk.cur[n]) == 2:
+        return tuple(chk.cur[n])
+    return None
+
+
+def check_ack(chk, s):
+    """Checks an ack step; returns (arrays, values): the atoms hidden on the
+    input side and on the output side. Fails through chk.fail."""
+    fail = chk.fail
+    nodes = [s.a, s.b, s.body] + list(s.arrays) + list(s.lemmas)
+    nodes += [m for r in s.reads for m in r]
+    for n in nodes:
+        chk.live(n, "ack.shape", "node")
+    arrays = {}  # head -> (I, E)
+    for m in s.arrays:
+        srt = array_sort(chk.sort[m])
+        if chk.op[m] != "atom" or srt is None:
+            fail("ack.def", "node %d is not an array atom" % m)
+        if chk.head(m) in arrays:
+            fail("ack.def", "array %d is listed twice" % m)
+        arrays[chk.head(m)] = srt
+    memo = {}
+    sel = {}  # read node -> the head of its cell's value
+    cells = {}  # value head -> (array head, index of its first read, value)
+    for S, V, J in s.reads:
+        args = chk.cur[S]
+        if (
+            chk.op[S] != "select"
+            or len(args) != 2
+            or chk.op[args[0]] != "atom"
+            or chk.head(args[0]) not in arrays
+        ):
+            fail("ack.def", "node %d is not a read of a listed array" % S)
+        if S in sel:
+            fail("ack.def", "read %d is listed twice" % S)
+        ah = chk.head(args[0])
+        iw, ew = arrays[ah]
+        if chk.op[V] != "atom" or chk.sort[V] != "bv%d" % ew:
+            fail("ack.def", "the value %d is not an atom of the cell sort" % V)
+        if chk.sort[J] != "bv%d" % iw:
+            fail("ack.def", "the index %d is not of the array's index sort" % J)
+        vh = chk.head(V)
+        if vh in cells:
+            ca, cj, _ = cells[vh]
+            if ca != ah:
+                fail("ack.def", "the value %d is a cell of two arrays" % V)
+            if decide(chk, s, cj, J, memo) is not True:
+                fail(
+                    "ack.pair",
+                    "reads %d share the cell %d but their indices %d, %d "
+                    "are not decided equal" % (S, V, cj, J),
+                )
+        else:
+            cells[vh] = (ah, J, V)
+        sel[S] = (vh, J)
+    # body = a with each read replaced by its value; each read's J = its
+    # index with the reads below replaced (one walk, pairs memoized)
+    seen = set()
+    stack = [(s.a, s.body)] + [(chk.cur[S][1], J) for S, (_, J) in sel.items()]
+    while stack:
+        u, v = stack.pop()
+        if (u, v) in seen:
+            continue
+        seen.add((u, v))
+        if u in sel:
+            if chk.op[v] != "atom" or chk.head(v) != sel[u][0]:
+                fail("ack.shape", "read %d is not replaced by its value" % u)
+            continue
+        if chk.op[u] == "atom" and chk.head(u) in arrays:
+            fail("ack.occurs", "array %d occurs outside a listed read" % u)
+        cu, cv = chk.cur[u], chk.cur[v]
+        if (
+            chk.head(u) != chk.head(v)
+            or api.sorts_differ(chk, u, v)
+            or len(cu) != len(cv)
+        ):
+            fail(
+                "ack.shape",
+                "node %d is not node %d with the reads replaced" % (v, u),
+            )
+        stack.extend(zip(cu, cv))
+    if not s.lemmas:
+        if s.b != s.body:
+            fail("ack.shape", "b is not the body (no lemmas)")
+    elif chk.op[s.b] != "and" or list(chk.cur[s.b]) != [s.body] + list(s.lemmas):
+        fail("ack.shape", "b is not and(body, lemmas)")
+    cur = lambda m: chk.cur[m]  # noqa: E731
+    if set(cells) & chk.symbols([s.a], cur):
+        fail("ack.occurs", "a cell value occurs in a (not fresh)")
+    if set(arrays) & chk.symbols([s.b], cur):
+        fail("ack.occurs", "a reduced array occurs in b")
+    # the lemmas: one per covered pair of cells
+    covered = set()
+    for n in s.lemmas:
+        ef = _lemma(chk, n)
+        e = ef and _eq_args(chk, ef[0])
+        f = ef and chk.op[ef[1]] == "=" and chk.cur[ef[1]]
+        if not e or not f or len(f) != 2:
+            fail("ack.lemma", "lemma %d is not not(i = j) or v = w" % n)
+        vc, vd = (chk.head(x) if chk.op[x] == "atom" else None for x in f)
+        if vc not in cells or vd not in cells or vc == vd:
+            fail("ack.lemma", "lemma %d does not equate two cells" % n)
+        (ac, jc, _), (ad, jd, _) = cells[vc], cells[vd]
+        if ac != ad:
+            fail("ack.lemma", "lemma %d relates cells of two arrays" % n)
+        fc, fd = chk.find(jc), chk.find(jd)
+        if (chk.find(e[0]), chk.find(e[1])) not in ((fc, fd), (fd, fc)):
+            fail("ack.lemma", "lemma %d: its equation is not of the cells' indices" % n)
+        covered.add(frozenset((vc, vd)))
+    by_array = {}
+    for vh, (ah, j, _) in cells.items():
+        by_array.setdefault(ah, []).append((vh, j))
+    pairs = 0
+    for cs in by_array.values():
+        for k in range(len(cs)):
+            for m in range(k + 1, len(cs)):
+                pairs += 1
+                if frozenset((cs[k][0], cs[m][0])) in covered:
+                    continue
+                if decide(chk, s, cs[k][1], cs[m][1], memo) is not False:
+                    fail(
+                        "ack.pair",
+                        "cells %s and %s: no lemma and the indices %d, %d "
+                        "are not decided distinct"
+                        % (cs[k][0][1], cs[m][0][1], cs[k][1], cs[m][1]),
+                    )
+    if any(u >= 0 for u in chk.users[s.a]):
+        fail("ack.used", "node %d has users" % s.a)
+    chk.ack_stats["pairs"] += pairs
+    chk.ack_stats["lemmas"] += len(s.lemmas)
+    chk.ack_stats["cells"] += len(cells)
+    return list(s.arrays), [c[2] for c in cells.values()]
