@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- InlineCalls.h - sea-inline-calls: sea.call -> its body ---*- C++ -*-===//
+//
+// The meaning of a macro call for the VC (docs/design/PureFunctions.md,
+// section 3; lib/Transforms/InlineCalls.cpp): every sea.call in a program
+// becomes a copy of the callee's body.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef SEA_TRANSFORMS_INLINECALLS_H
+#define SEA_TRANSFORMS_INLINECALLS_H
+
+#include "sea/Dialect/Sea/SeaOps.h"
+
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Pass/Pass.h"
+
+namespace sea {
+
+/// Inlines every sea.call of every sea.program of `module` (calls in the
+/// copies included). Returns the number of calls inlined, or failure (with
+/// an error) on a postcondition violation (sea-inline-calls.postcondition).
+mlir::FailureOr<uint64_t> inlineCalls(mlir::ModuleOp module);
+
+/// The pass (on a module: it reads the callees, siblings of the programs).
+std::unique_ptr<mlir::Pass> createInlineCallsPass();
+
+/// The first op of `program` that is a sea.call, or null.
+mlir::Operation *findCallOp(ProgramOp program);
+
+/// Refuses a program with a sea.call (error lower.call-op): a pass of the
+/// VC lowering, whose passes take programs without calls.
+std::unique_ptr<mlir::Pass> createRefuseCallsPass();
+
+} // namespace sea
+
+#endif // SEA_TRANSFORMS_INLINECALLS_H

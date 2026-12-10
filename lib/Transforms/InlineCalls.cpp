@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- InlineCalls.cpp - sea.call -> the callee's body --------------------===//
+//
+// sea-inline-calls (docs/design/PureFunctions.md, section 3, (I)): every
+// sea.call in a sea.program (in a block, a sea.loop body or summary, a
+// sea.box.all or sea.box.set body) is replaced by a copy of the callee's
+// body right before it, the callee's arguments mapped to the operands, and
+// its results by the copies of the returned values. A call in a copy (a
+// macro that calls another) is inlined in turn; it ends because the
+// sea.call verifier refuses recursion. Every copied op gets the location
+// callsite(<its location in the callee> at <the call's location>), so
+// reports name the macro's position with `inlined-at=` the call
+// (Interpreter.h, positionsOf). The sea.func ops stay in the module,
+// unused: tools select programs.
+//
+// Meaning. A macro body is one block of total integer sea ops without
+// effects (the sea.func verifier), and a call means that body on the
+// operands (the interpreter's execCall): the copy computes the same values
+// at the call's position. The copy has no sites, so names, contexts and
+// replay keys do not change.
+//
+// Contract.
+//   Accepts: any verified module.
+//   Produces: no sea.call in a sea.program. Checked
+//     (sea-inline-calls.postcondition). sea.func bodies keep their calls.
+//   Errors: none other.
+//   Reports: the log event lower.inline-calls (calls=<n>).
+//
+//===----------------------------------------------------------------------===//
+
+#include "sea/Transforms/InlineCalls.h"
+#include "PassUtils.h"
+#include "sea/Support/Diag.h"
+#include "sea/Support/Log.h"
+
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/IRMapping.h"
+#include "mlir/IR/SymbolTable.h"
+
+using namespace mlir;
+
+namespace sea {
+
+static log::Tag logInlineCalls("lower.inline-calls", 2,
+                               "sea-inline-calls: sea.call ops inlined");
+
+Operation *findCallOp(ProgramOp program) {
+  Operation *found = nullptr;
+  program.walk([&](CallOp c) {
+    found = c;
+    return WalkResult::interrupt();
+  });
+  return found;
+}
+
+FailureOr<uint64_t> inlineCalls(ModuleOp module) {
+  SymbolTable symbols(module);
+  SmallVector<CallOp> work;
+  for (ProgramOp p : module.getOps<ProgramOp>())
+    p.walk([&](CallOp c) { work.push_back(c); });
+  uint64_t n = 0;
+  while (!work.empty()) {
+    CallOp call = work.pop_back_val();
+    auto fn = symbols.lookup<FuncOp>(call.getCallee());
+    if (!fn) // the sea.call verifier's
+      return (void)postconditionFailed("sea-inline-calls",
+                                       "a call names no sea.func", call),
+             failure();
+    Block &body = fn.getBody().front();
+    IRMapping map;
+    map.map(body.getArguments(), call.getOperands());
+    OpBuilder b(call);
+    Location at = call.getLoc();
+    for (Operation &op : body.without_terminator()) {
+      Operation *copy = b.clone(op, map);
+      copy->setLoc(CallSiteLoc::get(op.getLoc(), at));
+      if (auto inner = dyn_cast<CallOp>(copy))
+        work.push_back(inner);
+    }
+    auto ret = cast<ReturnOp>(body.getTerminator());
+    for (auto [r, v] : llvm::zip_equal(call.getResults(), ret.getValues()))
+      r.replaceAllUsesWith(map.lookupOrDefault(v));
+    call.erase();
+    ++n;
+  }
+  for (ProgramOp p : module.getOps<ProgramOp>())
+    if (Operation *left = findCallOp(p))
+      return (void)postconditionFailed("sea-inline-calls", "a sea.call is left",
+                                       left),
+             failure();
+  return n;
+}
+
+namespace {
+class InlineCallsPass
+    : public PassWrapper<InlineCallsPass, OperationPass<ModuleOp>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(InlineCallsPass)
+
+  StringRef getArgument() const final { return "sea-inline-calls"; }
+  StringRef getDescription() const final {
+    return "sea.call -> a copy of the macro's body "
+           "(docs/design/PureFunctions.md)";
+  }
+  void runOnOperation() override {
+    FailureOr<uint64_t> n = inlineCalls(getOperation());
+    if (failed(n))
+      return signalPassFailure();
+    if (*n)
+      SEA_LOG(logInlineCalls, log::Flow).kv("calls", *n);
+  }
+};
+/// In the VC lowering: no pass of it takes a sea.call.
+class RefuseCallsPass
+    : public PassWrapper<RefuseCallsPass, OperationPass<ProgramOp>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(RefuseCallsPass)
+
+  StringRef getArgument() const final { return "sea-refuse-calls"; }
+  StringRef getDescription() const final {
+    return "Refuse a sea.call (lower.call-op): the VC lowering takes "
+           "programs with their calls inlined";
+  }
+  void runOnOperation() override {
+    if (Operation *call = findCallOp(getOperation())) {
+      diag::error("lower.call-op",
+                  "sea.call in the VC lowering: inline it first "
+                  "(sea-inline-calls; sea-vc does; "
+                  "docs/design/PureFunctions.md)",
+                  call->getLoc());
+      signalPassFailure();
+    }
+  }
+};
+} // namespace
+
+std::unique_ptr<Pass> createInlineCallsPass() {
+  return std::make_unique<InlineCallsPass>();
+}
+
+std::unique_ptr<Pass> createRefuseCallsPass() {
+  return std::make_unique<RefuseCallsPass>();
+}
+
+} // namespace sea

@@ -7,8 +7,13 @@ refusal of `sea.func_addr` of a macro, and the top-level check of sea-run /
 sea-vc inputs (`sea::checkTopLevelOps`: `sea.program` and `sea.func` only,
 error `input.top-level-op` otherwise). Stage 2 implemented: the
 interpreter runs `sea.call` directly (`execCall`), from program blocks,
-box bodies and macros (`test/Interp/call.mlir`). Until stage 3, sea-vc
-stops on a call with `vc.unsupported-op`. This note proposes pure
+box bodies and macros (`test/Interp/call.mlir`). Stage 3 implemented:
+`sea-inline-calls` (`lib/Transforms/InlineCalls.cpp`, a module pass),
+run by sea-vc right after parsing on every program; `lower.call-op` in
+the VC lowering, `vc.call-uninlined` in VCGen; the differential oracle
+`test/Transforms/inline-calls-random.test` (`unittests/InlineCalls`).
+
+This note proposes pure
 functions in the sea dialect: definitions of values from values, written
 as ordinary functions in a module, called from a program, from a
 `sea.box.all` / `sea.box.set` body, from another function, and from the
@@ -260,8 +265,8 @@ The interpreter.
   arguments to the operand values, evaluate the block with `execBodyOp`,
   define the results; one step per op, as in `execBoxAll`. (b) It refuses
   calls (as seaimp ops, `sea-run.cpp:1526`) and sea-run inlines first.
-- Recommendation: (a). The interpreter is the golden semantics, and
-  `sea-vc --replay-original` runs the program as written. With no
+- Recommendation: (a). The interpreter is the golden semantics: sea-run
+  runs the program as written. With no
   recursion, a callee's block arguments are bound by at most one active
   call at a time, so the value environment keyed by `mlir::Value` needs no
   frames. Reports keep the call's position (the failing op is the assert
@@ -270,7 +275,10 @@ The interpreter.
 
 Replay: sea-vc replays the lowered program, which has no calls; the
 inlined ops carry callsite locations, so `assert-at`, prints and path
-entries name the side file. `--replay-original` runs the calls by (a).
+entries name the side file. `--replay-original` replays the program
+before the lowering but after the inlining, which sea-vc runs right
+after parsing (stage 3): the original it keeps has no calls. The
+inlining is exact, and the oracle checks it against (a).
 
 Oracle: a differential test in the style of `sea-inline-loops-test`:
 random programs with calls (in blocks, in `sea.box.all` bodies, in calls),
@@ -432,10 +440,13 @@ Each stage is a commit series with its tests; cheap gates per stage
 3. Inlining and the VC. `sea-inline-calls` (module pass, callsite
    locations, postcondition), run first by sea-vc; `lower.call-op`,
    `vc.call-uninlined`. Tests: `test/Transforms/inline-calls.mlir` (the
-   rewrite, locations), `test/VC/call.mlir` (a proof and a sat whose
-   `assert-at` names the function with `inlined-at`),
-   `test/VC/loop-summary-call.mlir` (an `inv` and a `post` as calls:
-   proof; a wrong Inv reported at the side-file position). Oracle: the
+   rewrite in a block, a box body and an `inv`, nested callsite locations,
+   `lower.call-op`), `test/VC/call.mlir` (proofs and sats in a block, a
+   box body and a CFG loop, `--replay-original`, a sat whose `assert-at`
+   names the macro with `inlined-at` the call; an `inv` as a call: a
+   proof, and a wrong Inv whose step obligation's `assert-at` is in the
+   macro, inlined at the `inv`'s call). `vc.call-uninlined` has no test:
+   sea-vc inlines before VCGen runs. Oracle: the
    differential test interpreter(P) vs interpreter(inline(P))
    (`unittests/InlineCalls`, `ORACLE` in its lit test).
 4. Linking. `sea::linkFile`, `--link` on sea-vc and sea-run, `sea-link`

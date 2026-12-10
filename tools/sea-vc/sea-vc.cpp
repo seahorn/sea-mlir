@@ -54,6 +54,7 @@
 #include "sea/Support/Version.h"
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/AssumeFold.h"
+#include "sea/Transforms/InlineCalls.h"
 #include "sea/Transforms/InlineLoops.h"
 #include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/Passes.h"
@@ -3109,6 +3110,11 @@ int main(int argc, char **argv) {
   OwningOpRef<ModuleOp> module =
       sea::parseInputFile(inputFilename, &context, &splitInputNames);
   if (!module)
+    return 1;
+  // macro calls: inlined first, in every program, before any other pass
+  // or copy sees the program (docs/design/PureFunctions.md, section 3);
+  // exact, so the copies kept for --replay-original are inlined too
+  if (failed(sea::inlineCalls(*module)))
     return 1;
   // --unroll: loop-closed form, then the unrolling, on each program in
   // module order, first, at the seaimp level (Unroll.md, "Where it runs"):
