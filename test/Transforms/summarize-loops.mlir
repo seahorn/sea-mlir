@@ -1,4 +1,4 @@
-// RUN: sea-opt --pass-pipeline='builtin.module(sea.program(sea-summarize-loops))' %s 2>%t.err | FileCheck %s
+// RUN: sea-opt --pass-pipeline='builtin.module(sea-summarize-loops)' %s 2>%t.err | FileCheck %s
 // RUN: FileCheck %s --check-prefix=WARN < %t.err
 
 // sea-summarize-loops (docs/design/PureLoops.md, "Formal semantics and

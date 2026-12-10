@@ -6,6 +6,7 @@
 #include "sea/Interp/Interpreter.h"
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
+#include "sea/Interp/ParseInput.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
@@ -2457,6 +2458,13 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
       error = "sea.call: no sea.func named " + call.getCallee().str();
       return failure();
     }
+    if (fn.isExternal()) { // run() refuses it first
+      at = call;
+      status = RunStatus::Error;
+      error = "sea.call of @" + call.getCallee().str() +
+              ", a declaration without a definition (interp.call-undefined)";
+      return failure();
+    }
     body = &fn.getBody().front();
   }
   if (failed(bindArgs(body->getArguments(), call.getOperands(), error))) {
@@ -2670,6 +2678,15 @@ RunResult Interpreter::run() {
     return finish(RunStatus::Error, &block->front(),
                   "the program breaks the shadow-memory contract (the errors "
                   "above)");
+  // a call of an undefined declaration anywhere in the module, refused
+  // before the run as sea-inline-calls refuses it (call.undefined): one
+  // rule for both (sea-run checks once, before its runs)
+  Operation *top = program->getParentOfType<ModuleOp>();
+  if (failed(checkUndefinedCalls(top ? top : program.getOperation(),
+                                 "interp.call-undefined")))
+    return finish(RunStatus::Error, &block->front(),
+                  "a sea.call of an undefined declaration "
+                  "(interp.call-undefined)");
   runCtx.clear();
   if (wto)
     runCtx.assign(wto->depth(block), 0);

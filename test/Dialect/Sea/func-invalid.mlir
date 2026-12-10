@@ -46,7 +46,7 @@ sea.func @nsw(%x: i32) -> i32 {
 
 // -----
 
-// expected-error@+1 {{region with 1 blocks}}
+// expected-error@+1 {{region with at most 1 blocks}}
 sea.func @two_blocks(%x: i1) -> i1 {
   sea.br ^bb1
 ^bb1:
@@ -208,6 +208,22 @@ sea.program @ret_outside {
   %x = sea.const 1 : i32
   // expected-error@+1 {{expects parent op 'sea.func'}}
   sea.return %x : i32
+}
+
+// -----
+
+// A declaration must be private: its definition comes from a side file.
+// expected-error@+1 {{a declaration (no body) must be private}}
+sea.func @public_decl(i32) -> i1
+
+// -----
+
+sea.func private @decl(i32) -> i1
+sea.program @p {
+  %a = sea.const 1 : i32
+  // expected-error@+1 {{operand and result types must be the signature of @decl}}
+  %c = sea.call @decl(%a, %a) : (i32, i32) -> i1
+  sea.halt
 }
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors

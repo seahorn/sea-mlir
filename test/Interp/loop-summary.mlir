@@ -1,5 +1,5 @@
 // RUN: sea-run --input=1=2,2=1 %s | FileCheck %s --check-prefix=ORIG
-// RUN: sea-opt --pass-pipeline='builtin.module(sea.program(sea-summarize-loops))' %s | sea-run '--input=1=2,2@[*]=1,3@[*]=0' - | FileCheck %s --check-prefix=SUM
+// RUN: sea-opt --pass-pipeline='builtin.module(sea-summarize-loops)' %s | sea-run '--input=1=2,2@[*]=1,3@[*]=0' - | FileCheck %s --check-prefix=SUM
 
 // The interpreter runs a sea.loop as it is: the summary (here an invariant
 // that is false on every state) is ignored. The summarized program reads

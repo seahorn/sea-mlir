@@ -501,6 +501,11 @@ COMBINATIONS:
                              --replay-original)
   loop summaries (inv / post) --lower --summarize-loops: unsat proves the
                              original; a sat is unconfirmed (exit 10)
+  summaries in two stages    sea-opt --sea-summarize-loops='strip-markers=true
+                             manifest=<f>' -o obl.mlir, printed with
+                             sea-opt --mlir-print-debuginfo: a plain program
+                             for any job (a sat is status 0); <f> says which
+                             assert and site is the summary's
   cut check inside a job     --check-inb or --reach with --unroll-check-cuts
 
 READ (text -> jsonl kind: fields):

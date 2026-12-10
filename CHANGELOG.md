@@ -36,8 +36,47 @@
   `link.symbol-clash` (a symbol defined twice across the input and side
   files), `lower.call-op` (a `sea.call` in the VC lowering: inline first),
   `vc.call-uninlined` (a `sea.call` in VCGen).
+- Loop summaries in two stages (docs/design/PureLoops.md, "Summaries in
+  two stages"): `sea-summarize-loops{strip-markers=true manifest=<file>}`
+  writes the obligation program without the summary markers (no
+  `sea.summarized`, no site at a context with `*`), which `sea-vc` reads
+  as any program (a sat is `result: sat`, status 0, replayed exactly), and
+  a JSON manifest (`format` `sea-summary-manifest`, `version` 1): per
+  loop, the fresh site of each state component and exit value, the body's
+  sites, and the role (init / step / exit / body) of each assert, named
+  by its location. `manifest` works without `strip-markers` too. New
+  kinds: errors `summarize.strip-no-manifest`,
+  `summarize.strip-marked-input`, `summarize.manifest-out` (the file
+  cannot be written), `summarize.manifest-no-debuginfo` (a manifest with
+  the module printed as text without `--mlir-print-debuginfo`); warning
+  `summarize.manifest-ambiguous` (two asserts at one location).
+- Declarations: a `sea.func private @f(...) -> i1` without a body
+  (docs/design/PureFunctions.md, section 4, "Declarations"). `--link` /
+  `sea-link` replace a declaration by a definition of the same signature
+  (error `link.signature-mismatch` otherwise). A call of a declaration
+  left undefined, anywhere in the module, is error `call.undefined` in
+  `sea-inline-calls` (so in `sea-vc`, right after linking) and
+  `interp.call-undefined` in `sea-run` (once, before any run or fuzz
+  loop: exit 1).
+- Generated summary functions: `sea-summarize-loops{generate=inv|inv-post}`
+  (no default) gives each `sea.loop` without a summary an `inv` (and a
+  `post` per exit) that calls a new declaration
+  `@<program>.loop.<head>.inv` / `.post.<j>` over the integer components;
+  the manifest lists each function's arguments and the omitted
+  components. New kinds: warning `summarize.generate-no-head` (a loop
+  without `sea.block_ids`, which stays), errors
+  `summarize.generate-name-clash`, `summarize.generate-option`,
+  `summarize.generate-no-module`.
+- `sea-stamp-block-ids` (sea-opt): position ids on every block of a
+  program without any, `sea.loop` bodies included, in the block order
+  `sea-inline-loops` gives (the loops file's head names do not change);
+  warning `stamp.partial-ids` for a program with ids on some blocks only
+  (left as it is).
 
 ### Changes
+- `sea-summarize-loops` is a module pass (one manifest per module):
+  pipelines name it as `builtin.module(sea-summarize-loops)`;
+  `builtin.module(sea.program(sea-summarize-loops))` is now an error.
 - `sea-run` and `sea-vc` refuse a top-level op other than `sea.program` /
   `sea.func` (`input.top-level-op`); before, such ops were skipped in
   silence. `sea-seam-export` refuses them too (`input.top-level-op`) and

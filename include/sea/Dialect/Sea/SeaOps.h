@@ -246,6 +246,12 @@ mlir::Operation *negatedSingleUseCompare(XorOp op);
 /// negation of a named comparison).
 mlir::Location withoutNames(mlir::Location loc);
 
+/// The first sea.call in `root`, or in a macro it calls (transitively),
+/// whose callee is a declaration (a sea.func without a body; null if
+/// none): sea-inline-calls (call.undefined) and the interpreter
+/// (interp.call-undefined) refuse such a program.
+CallOp findUndefinedCall(mlir::Operation *root);
+
 } // namespace sea
 
 #endif // SEA_DIALECT_SEA_SEAOPS_H

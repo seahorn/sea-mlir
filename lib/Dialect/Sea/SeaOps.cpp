@@ -2784,10 +2784,15 @@ LogicalResult FuncOp::verify() {
                        "structs are later work)");
   if (getResultTypes().empty())
     return emitOpError("needs at least one result (a macro is a value)");
+  if (isExternal() && isPublic())
+    return emitOpError("a declaration (no body) must be private: its "
+                       "definition comes from a side file (--link)");
   return success();
 }
 
 LogicalResult FuncOp::verifyRegions() {
+  if (isExternal()) // a declaration (its visibility: SymbolOpInterface)
+    return success();
   Block &b = getBody().front();
   if (b.empty() || !isa<ReturnOp>(b.back()))
     return emitOpError("body must end with sea.return (one block, no "
@@ -2813,7 +2818,7 @@ static bool callsReach(FuncOp from, FuncOp target,
                        llvm::SmallPtrSetImpl<Operation *> &seen) {
   if (from == target)
     return true;
-  if (!seen.insert(from).second)
+  if (!seen.insert(from).second || from.isExternal())
     return false;
   WalkResult r = from.walk([&](CallOp call) {
     auto callee =
@@ -2846,6 +2851,29 @@ LogicalResult CallOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
              << " (call.recursive: a macro has no recursion)";
   }
   return success();
+}
+
+CallOp sea::findUndefinedCall(Operation *root) {
+  CallOp found;
+  llvm::SmallPtrSet<Operation *, 8> seen;
+  std::function<bool(Operation *)> visit = [&](Operation *r) {
+    WalkResult w = r->walk([&](CallOp c) {
+      auto fn =
+          SymbolTable::lookupNearestSymbolFrom<FuncOp>(c, c.getCalleeAttr());
+      if (!fn) // the verifier's
+        return WalkResult::advance();
+      if (fn.isExternal()) {
+        found = c;
+        return WalkResult::interrupt();
+      }
+      if (seen.insert(fn).second && visit(fn))
+        return WalkResult::interrupt();
+      return WalkResult::advance();
+    });
+    return w.wasInterrupted();
+  };
+  visit(root);
+  return found;
 }
 
 LogicalResult FuncAddrOp::verifySymbolUses(SymbolTableCollection &symbolTable) {

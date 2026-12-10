@@ -71,6 +71,14 @@ parseInputFile(llvm::StringRef filename, mlir::MLIRContext *context,
 /// in silence): error `input.top-level-op` otherwise.
 mlir::LogicalResult checkTopLevelOps(mlir::ModuleOp module);
 
+/// Refuses a module with a sea.call of a sea.func declaration left without
+/// a definition, anywhere in it (every program and macro; one rule for
+/// every tool, docs/design/PureFunctions.md, section 4, "Declarations"):
+/// error `kind` (call.undefined in sea-inline-calls,
+/// interp.call-undefined in sea-run and the interpreter) at the call.
+mlir::LogicalResult checkUndefinedCalls(mlir::Operation *module,
+                                        llvm::StringRef kind);
+
 } // namespace sea
 
 #endif // SEA_INTERP_PARSEINPUT_H

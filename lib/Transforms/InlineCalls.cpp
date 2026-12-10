@@ -25,13 +25,18 @@
 //   Accepts: any verified module.
 //   Produces: no sea.call in a sea.program. Checked
 //     (sea-inline-calls.postcondition). sea.func bodies keep their calls.
-//   Errors: none other.
+//   Errors: call.undefined, a call anywhere in the module (any program or
+//     macro) of a sea.func declaration that no side file defined
+//     (docs/design/PureFunctions.md, "Declarations"); checked once before
+//     anything is inlined, as sea-run and the interpreter check the
+//     module before a run (interp.call-undefined).
 //   Reports: the log event lower.inline-calls (calls=<n>).
 //
 //===----------------------------------------------------------------------===//
 
 #include "sea/Transforms/InlineCalls.h"
 #include "PassUtils.h"
+#include "sea/Interp/ParseInput.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 
@@ -56,6 +61,8 @@ Operation *findCallOp(ProgramOp program) {
 }
 
 FailureOr<uint64_t> inlineCalls(ModuleOp module) {
+  if (failed(checkUndefinedCalls(module, "call.undefined")))
+    return failure();
   SymbolTable symbols(module);
   SmallVector<CallOp> work;
   for (ProgramOp p : module.getOps<ProgramOp>())

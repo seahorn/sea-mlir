@@ -9,9 +9,14 @@
 // Contract.
 //   Accepts: a module (verified or not) and side files of sea.func ops.
 //   Produces: the module with every side file's macros appended, in file
-//     order; nothing else changes. linkFiles verifies the result.
+//     order; a declaration (a sea.func without a body) met by a definition
+//     of its name, in the module or a side file, is erased (the definition
+//     stays where it is); two declarations of one name become one (the
+//     first); nothing else changes. linkFiles verifies the result.
 //   Errors: link.side-op (a side file's top-level op other than sea.func),
-//     link.symbol-clash (a symbol defined twice); parse and verifier
+//     link.symbol-clash (a symbol defined twice), link.signature-mismatch
+//     (a declaration and a definition, or two declarations, of one name
+//     with different signatures); parse and verifier
 //     errors as MLIR reports them (call.recursive across files among
 //     them).
 //
@@ -57,6 +62,8 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
   for (Operation &op : *dst.getBody())
     if (StringAttr name = symbolNameOf(op))
       defined.try_emplace(name.getValue(), &op);
+  // declarations resolved by a definition (or a first declaration)
+  SmallVector<Operation *> resolved;
   for (Operation &op : *side->getBody()) {
     StringAttr name = symbolNameOf(op);
     if (!name) // the verifier's, after linking
@@ -64,6 +71,28 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
     auto [it, fresh] = defined.try_emplace(name.getValue(), &op);
     if (fresh)
       continue;
+    auto prev = dyn_cast<FuncOp>(it->second);
+    auto cur = cast<FuncOp>(op);
+    if (prev && (prev.isExternal() || cur.isExternal())) {
+      if (prev.getFunctionType() != cur.getFunctionType()) {
+        diag::error("link.signature-mismatch",
+                    "@" + name.getValue() + " of side file '" + file +
+                        "' has another signature than at " +
+                        formatLoc(prev.getLoc()) +
+                        " (a declaration and its definition must agree in "
+                        "arguments and results)",
+                    op.getLoc());
+        ok = false;
+        continue;
+      }
+      if (cur.isExternal()) {
+        resolved.push_back(cur);
+      } else {
+        resolved.push_back(prev);
+        it->second = cur;
+      }
+      continue;
+    }
     diag::error("link.symbol-clash",
                 "@" + name.getValue() + " of side file '" + file +
                     "' is defined already, at " +
@@ -74,6 +103,8 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
   }
   if (!ok)
     return failure();
+  for (Operation *op : resolved)
+    op->erase();
   unsigned n = 0;
   Block *body = dst.getBody();
   for (Operation &op : llvm::make_early_inc_range(*side->getBody())) {

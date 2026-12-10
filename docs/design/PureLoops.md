@@ -10,7 +10,10 @@ slice: the `inv` / `post j` regions, the context entry `*`,
 "Summaries: first slice". `sea-lift-loops` is implemented as a standalone
 pass (section 2, "Implemented"; oracle
 `test/Transforms/lift-loops-random.test`); sea-vc does not lift (D5). Not
-implemented: the footprint-restricted havoc (D8).
+implemented: the footprint-restricted havoc (D8). Two stages (an
+obligation program without the summary markers, and a manifest):
+"Summaries in two stages": the plain output, generated summary
+functions and `sea-stamp-block-ids` implemented.
 
 Today loops exist only as cycles in the CFG of a `sea.program`. `seaimp`
 has no functions, and neither dialect has a loop or function op. Loops are
@@ -856,3 +859,293 @@ has the same cuts and runs as sea-unroll(P). [HYP] Mem2Reg before
 unrolling instead of after gives the same program up to trivial block
 arguments; the lift oracle unrolls after Mem2Reg on both sides, so it
 does not test this.
+
+## Summaries in two stages
+
+Status: implemented: the plain output (`sea-summarize-loops{strip-markers
+manifest=}`), generated summary functions (`generate=`) and loop names
+(`sea-stamp-block-ids`).
+
+"Summaries: first slice" makes one tool answer for a summarized program:
+`sea-vc --summarize-loops` summarizes, solves, and reports a sat as
+`summary-cex: unconfirmed`, `result: unknown`, exit 10, and refuses the
+jobs whose answers would mean something else (`--replay-original`,
+`--check-inb`, `--split-asserts`, `--reach`, `--seam`). That stays as it
+is, for clients that do not read the obligations themselves.
+
+A client that owns the proof rule wants two stages instead:
+
+1. summarization: `sea-opt --sea-summarize-loops` turns the loops into
+   their obligations and writes a plain program, an *obligation
+   program*, and a manifest that says which assert is which obligation
+   and which inputs belong to the summarized iteration;
+2. verification: `sea-vc` on the obligation program, with any flags
+   (`--split-asserts`, `--reach`, `--check-inb`, `--seam`, ...), as on
+   any program. A sat is a run of the obligation program, replayed
+   exactly. What it means for the source is the client's reading, with
+   the manifest.
+
+### Plain output: an option that drops the markers
+
+Where it lives: options of the pass, not a separate pass and not a
+sea-vc flag.
+
+    sea-opt --mlir-print-debuginfo \
+      --sea-summarize-loops='strip-markers=true manifest=<file>' in.mlir -o obl.mlir
+
+- `manifest=<file>` writes the manifest (below), with or without
+  `strip-markers`; `-` is stdout, which the printed module shares, so
+  give sea-opt `-o`. A file that cannot be written is error
+  `summarize.manifest-out`.
+- `strip-markers=true` drops the markers (below). It needs `manifest`
+  (error `summarize.strip-no-manifest`): the markers are the only place
+  that says a sat is not a run of the source, and the manifest is where
+  that goes when they are dropped.
+- The pass is a module pass (one manifest for the module's programs, as
+  `sea-dump-loops` writes one loops file): pipelines name it at the
+  module level, `builtin.module(sea-summarize-loops{...})`.
+
+A separate `sea-strip-summary` pass was rejected: it would have to
+recover the roles of the asserts, the loop of each fresh site and the
+state component of each fresh value from the markers and names, the
+reconstruction the manifest exists to avoid. No sea-vc flag: a client
+that wants the plain program runs the two stages; a flag would make
+sea-vc report a summarized program's sat as `sat` in one run, the
+answer its checks exist to stop for other clients.
+
+What is dropped:
+
+- the program attribute `sea.summarized`;
+- the context entry `*` of every site op of the summarized iteration:
+  the fresh state (`sea.summary.state`), the fresh exit values
+  (`sea.summary.exit`) and the body's sites. The summarized loop is
+  top-level (`summarize.nested` refuses the others), so its context c
+  is empty and c·[*] becomes the empty context: the sites become
+  ordinary sites, VC names `nd.<site>`.
+
+Nothing else changes: the asserts, their names (the `sea.summary.init` /
+`.step` / `.exit` NameLocs), the nondet callee names, the program's own
+asserts, a refused loop with its summary. The output has no
+`sea.summarized` and no site at a context with `*`, so sea-vc treats it
+as any program: no `summary-cex`, no exit 10, no `--summarize-loops`
+refusals (the flag is not given).
+
+Site numbers stay unique: fresh sites are numbered after every site of
+the program, and the body's sites occur once (the loop is gone). The
+postcondition checks that (site, context) stays unique
+(`sea-summarize-loops.postcondition`). The input must carry no markers
+(error `summarize.strip-marked-input`): a program summarized earlier, or
+with a site at a `*` context, would lose its markers with no manifest
+entry for them.
+
+Replay is exact. A stripped site is an ordinary site of a block outside
+every loop (the body was moved into the program's region and `loop.next`
+became `sea.unreachable`, so no cycle is added): the interpreter reads
+it at the empty context, the key the VC names it by. A sat of the
+stripped program replays as any sat does, its values validated (exit 2
+on a disagreement). The replay is a run of the obligation program, not
+of the source; the manifest says which inputs are the arbitrary
+iteration's.
+
+Positions: the manifest names asserts by their locations, as sea-vc's
+`assert-op:` prints them. The obligation program must keep them: printed
+as text with `--mlir-print-debuginfo`, or as bytecode (`--emit-bytecode`).
+Text without debug info would give sea-vc positions in the printed file
+and no names (the rule for every name in a location,
+docs/agents/sea-vc/replay.md, "LOCATIONS"), so the manifest's roles
+would name the wrong asserts: with `manifest`, the pass refuses that case,
+error `summarize.manifest-no-debuginfo`. It reads the printing flags
+(`OpPrintingFlags`) and the value of sea-opt's `--emit-bytecode` (a query
+sea-opt sets, `sea::setBytecodeOutputQuery`; other drivers count as text).
+A pipeline that keeps the module in memory, or prints it some other way,
+is the caller's to keep the locations.
+
+### The manifest
+
+JSON, one object, keys in alphabetical order (readers must not depend on
+the order), versioned like the loops file (docs/reference/loops-file.md):
+
+```json
+{
+  "format": "sea-summary-manifest",
+  "programs": {
+    "count": {
+      "loops": [
+        {
+          "asserts": [
+            {"at": "in.mlir:4:3", "at_name": "sea.summary.init", "role": "init"},
+            {"at": "in.mlir:9:5", "role": "body"},
+            {"at": "in.mlir:12:5", "at_name": "sea.summary.step", "role": "step"},
+            {"at": "in.mlir:14:5", "at_name": "sea.summary.exit", "exit": 0, "role": "exit"}
+          ],
+          "at": "in.mlir:4:3",
+          "exits": [{"fresh_sites": [4], "index": 0, "post": true}],
+          "head": "1",
+          "index": 0,
+          "ins": [{"type": "i32"}],
+          "iteration_sites": [2],
+          "state": [{"fresh_site": 3, "name": "i", "type": "i32"}],
+          "status": "summarized"
+        }
+      ]
+    }
+  },
+  "stripped": true,
+  "version": 1
+}
+```
+
+- `programs.<name>.loops`: every sea.loop of the program that carries a
+  summary, in pre-order (`index`); loops without one are not listed, nor
+  are programs without such a loop.
+- `head`: the first `sea.block_ids` entry of the loop's entry block (the
+  id of the loops file and of sea-unroll's cuts); absent when it has
+  none (a hand-written loop).
+- `at`: the loop op's position (`at_inlined` when it came from a macro).
+- `status`: `summarized`, or `refused` with `refusal`, the warning kind
+  (`summarize.nested`, ...); a refused loop has only `index`, `head`,
+  `at`, `status` and `refusal`.
+- `state`: per state component, in order: `type` (the printed MLIR
+  type), `name` when the head block's argument has a NameLoc, and
+  `fresh_site`, the site of its fresh value.
+- `ins`: per input, `type` and `name` as for the state.
+- `exits`: per exit, `index`, `post` (Post_j given) and `fresh_sites`
+  (the sites of the fresh exit values, one per value; an exit left from
+  several blocks gets fresh values at each, listed in body order; empty
+  without Post_j).
+- `iteration_sites`: the sites of the body, which read the summarized
+  iteration's inputs (at `[*]` before stripping), sorted. With the fresh
+  sites, these are the inputs no run of the source has.
+- `asserts`: the obligations and the body's asserts: `role` `init` |
+  `step` | `exit` (with `exit`, the exit index) | `body` (an assert of the
+  body in the summarized iteration: Body safety). Every other assert of
+  the program is the program's own. Each is named by its location, in
+  the fields of sea-vc's jsonl `assert-op` record (`op`, `op_inlined`,
+  `op_name`), here `at`, `at_inlined`, `at_name`; the text report's
+  `assert-op: <at> [inlined-at=..] [name=<at_name>]` matches it. Two
+  asserts of a program at one location make the match ambiguous: warning
+  `summarize.manifest-ambiguous`, naming the location.
+- `stripped`: whether the markers were dropped.
+
+Sites are site numbers, stable within the obligation program (VC name
+`nd.<site>` when stripped, `nd.<site>.s` with the markers kept; the
+replay's `nondet:` lines name them so). No line
+numbers: they change with printing.
+
+The client keeps: the reading of a sat (rerun the source with
+`--unroll=k`, or other evidence), the bound, the prints it inserts, and
+vacuity (`--reach` on the obligation program, which is plain). The
+premises of a verdict on the obligation program are the client's too:
+A-INB of a `--seam` run is discharged by the client's `--check-inb` run
+on the obligation program, not by the pass.
+
+### Generated summary functions
+
+A client keeps invariants in a side file of `sea.func` macros
+([PureFunctions.md](PureFunctions.md), section 4). The pass writes the
+`inv` / `post j` regions, each one call of a per-loop function the
+client defines.
+
+    sea-opt --mlir-print-debuginfo --sea-stamp-block-ids \
+      --sea-summarize-loops='generate=inv strip-markers=true manifest=m.json' \
+      in.mlir -o obl.mlir
+    sea-vc --link=defs.mlir --lower obl.mlir
+
+- `generate=inv`: every sea.loop without a summary that the first slice
+  accepts (the refusal checks run first, unchanged; a refused loop gets
+  nothing, with its warning) gets `inv { ^bb0(state..., ins...): %ok =
+  sea.call @<f>(<args>); sea.yield %ok }`; `generate=inv-post` also a
+  `post j { ^bb0(ins..., s0..., v_j...): ... }` calling `@<g_j>` for every
+  exit. No default: without `generate` nothing is generated; another
+  value is error `summarize.generate-option`. A loop with a summary keeps
+  its own (manifest `summary: given` vs `generated`). The loops are then
+  summarized as any other.
+- Names: `@<program>.loop.<head>.inv` and `@<program>.loop.<head>.post.<j>`,
+  `<head>` the first `sea.block_ids` id of the loop's head (MLIR quotes a
+  name that is no bare identifier). A loop whose head has none is refused,
+  warning `summarize.generate-no-head` (run `sea-stamp-block-ids` first,
+  "Loop names" below); a name the module has already (two loops with one
+  head id, or a sea.func of that name) is error
+  `summarize.generate-name-clash`. The generated name is the only key.
+- Signatures: `sea.func` takes integers only (PureFunctions.md, D4), so
+  the arguments are the integer components, in order: inv (state...,
+  ins...) -> i1; post j (ins..., s0..., v_j...) -> i1. Memory and
+  pointer components are left out (a summary region cannot use them: no
+  loads); the manifest lists them per function (`omitted`), and the log
+  event `lower.summarize-loops` counts them (`omitted-args=`).
+- Declarations: the pass adds one `sea.func private @f(<types>) -> i1`
+  without a body per function, at the end of the module, tagged
+  `sea.summary.generated = {program, head, role, exit}`. A call always
+  names a declared or defined `sea.func`. `--link` replaces a declaration
+  by the side file's definition of the same signature
+  (`link.signature-mismatch` otherwise). A declaration left without a
+  definition is error `call.undefined` in `sea-inline-calls` (sea-vc: right
+  after linking and inlining, before anything else) and
+  `interp.call-undefined` in sea-run (once, before a run, a fuzz loop or
+  `--fuzz-serve`; exit 1, bad input) and the interpreter: one rule over
+  the whole module, every program (selected or not) and every macro.
+- Refusals come first: under `generate=inv-post` the checks treat every
+  exit as having a Post, so a loop that would be refused (a pointer exit
+  value: `summarize.state-type`) gets no declaration and no generated
+  summary.
+- The calls are cloned with the region, as for any summary: the obligation
+  program holds a `sea.call` at each use (Init, the assume, Step; Post
+  twice), located at the loop; a failing obligation's `assert-at` names
+  the side file's op with `inlined-at=` the loop.
+- Manifest, per loop with a generated summary: `summary: generated` and
+  `functions: [{name, role: inv | post, exit (post), args: [{from: state |
+  ins | s0 | exit, index, type}], omitted: [...]}]`, the definitions the
+  side file must provide, with their signatures. A loop that generation
+  refused is listed with `status: refused` and its kind.
+
+Rejected: unresolved names without declarations (the module would not
+verify, so sea-opt fails after the pass) and a default definition `true`
+(a missing definition would pass as the weakest invariant).
+
+### Loop names
+
+`sea-stamp-block-ids` stamps `["<n>"]` on the terminator of every CFG
+block of a program that has no `sea.block_ids` (the program's region and
+every sea.loop body, nested ones included; not summary regions or box
+bodies), n counting in pre-order: a block, then the body blocks of the
+sea.loop that ends it, then the next block. That is the block order after
+`sea-inline-loops`, which moves a body's blocks right after the loop's
+block, so the ids are the position ids sea-unroll and the loops file give
+the inlined program: stamping first changes no head id they report
+(`test/Transforms/stamp-block-ids.mlir`). A program without sea.loop gets
+the ids `tagBlockIds` (sea-vc --reach) gives. A program some block of
+which has ids is left as it is; when only some of its blocks have ids,
+warning `stamp.partial-ids` (its loops without ids stay unnamed).
+
+Stability: an id is a position. Edits inside blocks keep every id;
+adding, removing or moving a block renumbers the blocks after it in that
+order, so a side file keyed by those names follows such edits only if the
+producer gives stable ids (the exporter's, which the pass never changes).
+
+`sea-dump-loops` gives each loop's head, position, depth and exits (the
+loops file, a stable contract for bounds), not its signature; the
+signature of each function to define is in the summary manifest, which a
+client gets without keeping the output (`generate=... manifest=<f>`); the
+manifest still needs `--mlir-print-debuginfo` or `--emit-bytecode`, since
+the pass refuses a manifest with text output without debug info,
+`-o /dev/null` included (`summarize.manifest-no-debuginfo`).
+
+### Open decisions
+
+- O1. `strip-markers` without `manifest`: an error (implemented) or
+  allowed. Recommendation: error; the markers' information has to go
+  somewhere.
+- O2. Assert identity: locations plus the `summarize.manifest-ambiguous`
+  warning (implemented), or a unique name per obligation
+  (`sea.summary.step.<loop>.<k>`), which changes the names every
+  summarized program reports today. Recommendation: locations; names if
+  a client hits the ambiguity.
+- O3. A sea-vc flag that strips. Recommendation: none; the two stages
+  are the interface.
+- O4. Prints of the initial state, the ins, the successor state and the
+  exit values, emitted by the pass. Recommendation: a follow-up with a
+  use; the manifest's sites and types cover the fresh values.
+- Decided: declarations resolved by `--link`, names from `sea.block_ids`
+  with a refusal without them, integer-only signatures with the omitted
+  components in the manifest, `generate=inv|inv-post` without a default
+  ("Generated summary functions").

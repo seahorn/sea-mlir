@@ -1576,18 +1576,27 @@ def Sea_FuncOp : Sea_Op<"func", [IsolatedFromAbove, SymbolName, FunctionOpInterf
     no control flow (`sea.select` is the only conditional). A body may
     call other macros (`sea.call`); a recursive call, direct or through
     other macros, is an error (`sea.call`'s verifier).
+
+    A `sea.func` without a body is a declaration: a signature whose
+    definition comes from a side file (`--link`, which replaces the
+    declaration by a definition of the same signature). It must not be
+    public (`sea.func private @f(i32) -> i1`). A call of a declaration that
+    is still undefined when the program runs or is inlined is an error
+    (`interp.call-undefined`, `call.undefined`).
   }];
   let arguments = (ins SymbolNameAttr:$sym_name,
                    TypeAttrOf<FunctionType>:$function_type,
                    OptionalAttr<StrAttr>:$sym_visibility,
                    OptionalAttr<DictArrayAttr>:$arg_attrs,
                    OptionalAttr<DictArrayAttr>:$res_attrs);
-  let regions = (region SizedRegion<1>:$body);
+  let regions = (region MaxSizedRegion<1>:$body);
   let hasCustomAssemblyFormat = 1;
   let hasVerifier = 1;
   let hasRegionVerifier = 1;
   let extraClassDeclaration = [{
-    ::mlir::Region *getCallableRegion() { return &getBody(); }
+    ::mlir::Region *getCallableRegion() {
+      return isExternal() ? nullptr : &getBody();
+    }
     ::llvm::ArrayRef<::mlir::Type> getArgumentTypes() {
       return getFunctionType().getInputs();
     }

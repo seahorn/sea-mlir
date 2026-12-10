@@ -15,6 +15,9 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 
 #include "mlir/Pass/Pass.h"
+#include "llvm/Support/JSON.h"
+
+#include <functional>
 
 namespace sea {
 
@@ -31,6 +34,11 @@ inline constexpr llvm::StringLiteral kSummarizedAttr = "sea.summarized";
 inline constexpr llvm::StringLiteral kSummaryCutQueryAttr =
     "sea.summary_cut_query";
 
+/// On a sea.func declaration sea-summarize-loops{generate} made: a
+/// dictionary {program, head, role (inv | post), exit (post only)}.
+inline constexpr llvm::StringLiteral kSummaryGeneratedAttr =
+    "sea.summary.generated";
+
 /// What sea-summarize-loops did to a program.
 struct SummarizeCounts {
   /// loops replaced by their summary
@@ -38,16 +46,59 @@ struct SummarizeCounts {
   /// loops with a summary that stay (a named refusal, warning
   /// summarize.<why>)
   uint64_t refused = 0;
+  /// loops given generated summaries (SummarizeOptions::generate)
+  uint64_t generated = 0;
+  /// loops without a summary that generate refused (a warning each)
+  uint64_t generateRefused = 0;
+  /// state / input / exit components left out of the generated functions'
+  /// signatures (not integers), over all functions
+  uint64_t omittedArgs = 0;
+};
+
+/// Generated summaries (docs/design/PureLoops.md, "Generated summary
+/// functions"): a loop without a summary gets `inv` (and with InvPost a
+/// `post j` per exit), each one call of a per-loop sea.func declaration
+/// `@<program>.loop.<head>.inv` / `.post.<j>`, defined by a side file.
+enum class GenerateSummaries { None, Inv, InvPost };
+
+/// The version of the summary manifest this build writes
+/// (docs/design/PureLoops.md, "Summaries in two stages").
+inline constexpr int64_t kSummaryManifestVersion = 1;
+
+/// How sea-summarize-loops runs on one program.
+struct SummarizeOptions {
+  /// drop the markers of a summarized program (kSummarizedAttr, the
+  /// context entry `*` of every site): the output is a plain obligation
+  /// program. The input must carry none (error
+  /// summarize.strip-marked-input).
+  bool stripMarkers = false;
+  /// generate summaries for the loops without one (needs a module around
+  /// the program: the declarations go there)
+  GenerateSummaries generate = GenerateSummaries::None;
+  /// when set: the program's manifest entries, one per sea.loop with a
+  /// summary (summarized or refused), appended
+  llvm::json::Array *manifestLoops = nullptr;
 };
 
 /// Replaces every sea.loop of `program` that carries a summary by the
 /// summary and its obligations; refuses (a warning per loop, the loop
 /// kept with its summary) what the first slice does not handle. Failure
-/// only on a postcondition violation (sea-summarize-loops.postcondition).
-mlir::FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program);
+/// on a postcondition violation (sea-summarize-loops.postcondition) and
+/// on a marked input with stripMarkers.
+mlir::FailureOr<SummarizeCounts>
+summarizeLoops(ProgramOp program, const SummarizeOptions &opts = {});
+
+/// The manifest file: `{"format": "sea-summary-manifest", "version": 1,
+/// "stripped": <bool>, "programs": {<name>: {"loops": [...]}}}`.
+llvm::json::Value summaryManifest(llvm::json::Object programs, bool stripped);
 
 /// The pass.
 std::unique_ptr<mlir::Pass> createSummarizeLoopsPass();
+
+/// How sea-summarize-loops{manifest=} learns that the driver writes
+/// bytecode (which keeps locations): sea-opt sets a query of its parsed
+/// --emit-bytecode value. Unset (other drivers): text.
+void setBytecodeOutputQuery(std::function<bool()> query);
 
 } // namespace sea
 

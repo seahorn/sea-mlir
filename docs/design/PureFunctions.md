@@ -17,7 +17,9 @@ Stage 4 implemented: `sea::linkFile` / `linkFiles`
 and sea-run, applied right after parsing (sea-vc: before the inlining),
 the `sea-link{files=...}` pass of sea-opt, the `link: files= funcs=` line
 of sea-vc, errors `link.side-op` and `link.symbol-clash`
-(`test/Tools/link.test`).
+(`test/Tools/link.test`). Declarations (a body-less `sea.func`, resolved
+by `--link`, `call.undefined` / `interp.call-undefined` when left
+undefined): section 4, "Declarations".
 
 This note proposes pure
 functions in the sea dialect: definitions of values from values, written
@@ -369,6 +371,31 @@ As implemented (stage 4):
   `--mlir-very-unsafe-disable-verifier-on-parsing`; the pass verifies the
   merged module. `sea-link` must be the first pass of the pipeline: with
   the parse-time verifier off, any pass before it runs on unverified IR.
+
+Declarations (implemented with generated loop summaries,
+[PureLoops.md](PureLoops.md), "Generated summary functions"):
+
+- A `sea.func` without a body is a declaration, `sea.func private
+  @f(i32, i32) -> i1`: a signature whose definition comes from a side
+  file. It must be private (an error otherwise); its signature follows
+  the definition rules (integers, at least one result). A call of it
+  verifies as a call of a definition: a call always names a declared or
+  defined `sea.func`, never an unresolved symbol.
+- Linking: a definition and a declaration of one name (in either order,
+  the input or a side file) must have the same signature
+  (`link.signature-mismatch`); the declaration is erased and the
+  definition stays where it is. Two declarations of one name become one.
+  Two definitions stay `link.symbol-clash`.
+- A call of a declaration left undefined, anywhere in the module (every
+  program, selected or not, and every macro, called or not):
+  `sea-inline-calls` refuses it (`call.undefined`, before it inlines
+  anything; sea-vc runs it right after linking); sea-run refuses it once
+  before any run, fuzz loop or served request (`interp.call-undefined`,
+  exit 1, bad input), and the interpreter before a run. One check
+  (`sea::checkUndefinedCalls`) for all, so the tools and the inlining
+  oracle agree.
+- `sea-summarize-loops{generate=}` makes declarations, tagged
+  `sea.summary.generated`; nothing else does yet.
 
 Diagnostics: by section 1, a failing obligation whose condition comes from
 a side-file function already reports the side file's position, with the

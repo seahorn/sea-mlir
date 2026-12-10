@@ -1542,6 +1542,11 @@ int main(int argc, char **argv) {
     return 1;
   if (!linkFiles.empty() && failed(sea::linkFiles(*module, linkFiles)))
     return 1;
+  // a call of an undefined declaration, anywhere in the module: bad input,
+  // once, before any run, fuzz trial or served request (sea-vc refuses
+  // the same module, call.undefined)
+  if (failed(sea::checkUndefinedCalls(*module, "interp.call-undefined")))
+    return 1;
   // seaimp has no runtime semantics: only its lowering to sea runs
   if (Operation *imp = sea::imp::findSeaImpOp(*module)) {
     sea::diag::error("run.seaimp",

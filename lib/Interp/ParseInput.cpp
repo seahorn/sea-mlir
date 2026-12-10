@@ -183,6 +183,18 @@ OwningOpRef<ModuleOp> parseInputFile(StringRef filename, MLIRContext *context,
   return module;
 }
 
+LogicalResult checkUndefinedCalls(Operation *module, StringRef kind) {
+  CallOp c = findUndefinedCall(module);
+  if (!c)
+    return success();
+  diag::error(kind,
+              "sea.call of @" + c.getCallee().str() +
+                  ", a declaration without a definition (link one: "
+                  "--link=<side file>; docs/design/PureFunctions.md)",
+              c.getLoc());
+  return failure();
+}
+
 LogicalResult checkTopLevelOps(ModuleOp module) {
   for (Operation &op : *module.getBody())
     if (!isa<ProgramOp, FuncOp>(op)) {

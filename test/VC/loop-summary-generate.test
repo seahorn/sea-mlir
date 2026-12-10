@@ -1,0 +1,219 @@
+// Generated summary functions (docs/design/PureLoops.md, "Generated
+// summary functions"): sea-summarize-loops{generate=inv|inv-post} gives
+// each sea.loop without a summary an inv (and a post per exit) that calls
+// a declaration @<program>.loop.<head>.inv / .post.<j>, with the integer
+// components as arguments; a side file defines them (--link). The two
+// stages: sea-opt writes the obligation program and the manifest (which
+// lists the functions, their arguments and the omitted components);
+// sea-vc --link checks it. A declaration left undefined is call.undefined
+// (sea-vc, after link and inline) and interp.call-undefined (sea-run).
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{gen} = sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv-post strip-markers=true manifest=%t/m.json'
+
+// RUN: %{gen} %t/main.mlir -o %t/obl.mlir
+// RUN: FileCheck %s --check-prefix=OBL < %t/obl.mlir
+// OBL-DAG: sea.func private @count.loop.1.inv(i32, i32) -> i1 attributes {sea.summary.generated = {head = "1", program = "count", role = "inv"}}
+// OBL-DAG: sea.func private @count.loop.1.post.0(i32, i32, i32) -> i1 attributes {sea.summary.generated = {exit = 0 : i64, head = "1", program = "count", role = "post"}}
+// OBL-DAG: sea.call @count.loop.1.inv
+
+// RUN: FileCheck %s --check-prefix=MAN < %t/m.json
+// MAN: "count": {
+// MAN: "functions": [
+// MAN: "args": [
+// MAN-NEXT: {
+// MAN-NEXT: "from": "state",
+// MAN-NEXT: "index": 0,
+// MAN-NEXT: "type": "i32"
+// MAN: "from": "ins",
+// MAN: "name": "count.loop.1.inv",
+// MAN-NEXT: "omitted": [
+// MAN-NEXT: {
+// MAN-NEXT: "from": "state",
+// MAN-NEXT: "index": 1,
+// MAN-NEXT: "type": "!sea.mem<!sea.addr<64>, i8>"
+// MAN: "role": "inv"
+// MAN: "name": "count.loop.1.post.0",
+// MAN: "role": "post"
+// MAN: "summary": "generated"
+
+// The right definitions prove the assert after the loop.
+// RUN: sea-vc --link=%t/good.mlir --lower --program=count %t/obl.mlir | FileCheck %s --check-prefix=GOOD
+// GOOD: link: files=1 funcs=2
+// GOOD: result: unsat
+
+// A wrong inv: the failing obligation's assert-at is in the side file,
+// inlined at the generated call (the loop's position).
+// RUN: sea-vc --link=%t/wrong.mlir --lower --program=count %t/obl.mlir | FileCheck %s --check-prefix=WRONG
+// WRONG: replay: assert-at: {{.*}}wrong.mlir:{{[0-9]+}}:9 inlined-at={{.*}}main.mlir:{{[0-9]+}}:3
+// WRONG: result: sat
+
+// No definition: refused in both tools by one rule.
+// RUN: not sea-vc --lower --program=count %t/obl.mlir 2>&1 | FileCheck %s --check-prefix=UNDEF
+// UNDEF: sea.call of @count.loop.1.inv, a declaration without a definition{{.*}}[call.undefined]
+// RUN: not sea-run %t/obl.mlir --program=count 2>&1 | FileCheck %s --check-prefix=RUNUNDEF
+// RUNUNDEF: sea.call of @count.loop.1.inv, a declaration without a definition{{.*}}[interp.call-undefined]
+
+// A definition with another signature.
+// RUN: not sea-vc --link=%t/mismatch.mlir --lower --program=count %t/obl.mlir 2>&1 | FileCheck %s --check-prefix=MISMATCH
+// MISMATCH: @count.loop.1.inv of side file '{{.*}}mismatch.mlir' has another signature{{.*}}[link.signature-mismatch]
+
+// A loop without block ids gets no functions (warning, the loop stays);
+// two loops with one head id clash (error).
+// RUN: sea-opt --sea-summarize-loops='generate=inv' %t/nohead.mlir 2>&1 >/dev/null | FileCheck %s --check-prefix=NOHEAD
+// NOHEAD: [summarize.generate-no-head]
+// RUN: not sea-opt --sea-summarize-loops='generate=inv' %t/clash.mlir 2>&1 | FileCheck %s --check-prefix=CLASH
+// CLASH: the module has a symbol @clash.loop.1.inv already{{.*}}[summarize.generate-name-clash]
+// RUN: not sea-opt --sea-summarize-loops='generate=all' %t/clash.mlir 2>&1 | FileCheck %s --check-prefix=OPT
+// OPT: [summarize.generate-option]
+
+// Under inv-post, a loop whose exit value is a pointer is refused before
+// anything is generated: no declaration, no generated summary.
+// RUN: sea-opt --mlir-print-debuginfo --sea-summarize-loops='generate=inv-post manifest=%t/pe.json' %t/ptrexit.mlir -o %t/pe.out.mlir 2>%t/pe.err
+// RUN: FileCheck %s --check-prefix=PEWARN < %t/pe.err
+// RUN: FileCheck %s --check-prefix=PEOUT < %t/pe.out.mlir
+// RUN: FileCheck %s --check-prefix=PEMAN < %t/pe.json
+// PEWARN: sea.loop gets no generated summary{{.*}}[summarize.state-type]
+// PEOUT-NOT: sea.func
+// PEOUT-NOT: sea.call
+// PEMAN: "refusal": "summarize.state-type",
+// PEMAN-NOT: "summary"
+// PEMAN-NOT: "functions"
+
+// Undefined calls are refused for the whole module, by one rule in both
+// tools: a program that is not selected (@b), and a defined macro that
+// calls an undefined declaration (transitive), are bad input; sea-run
+// refuses them once, before a run or a fuzz loop.
+// RUN: not sea-vc --lower --program=a %t/undef.mlir 2>&1 | FileCheck %s --check-prefix=MODVC
+// RUN: not sea-run --program=a %t/undef.mlir 2>&1 | FileCheck %s --check-prefix=MODSR
+// RUN: not sea-run --program=a --fuzz=5 %t/undef.mlir 2>&1 | FileCheck %s --check-prefix=MODSR
+// MODVC: sea.call of @spec, a declaration without a definition{{.*}}[call.undefined]
+// MODSR: sea.call of @spec, a declaration without a definition{{.*}}[interp.call-undefined]
+// MODSR-NOT: fuzz
+// RUN: not sea-vc --lower %t/trans.mlir 2>&1 | FileCheck %s --check-prefix=TRANSVC
+// RUN: not sea-run %t/trans.mlir 2>&1 | FileCheck %s --check-prefix=TRANSSR
+// TRANSVC: sea.call of @spec{{.*}}[call.undefined]
+// TRANSSR: sea.call of @spec{{.*}}[interp.call-undefined]
+
+//--- main.mlir
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @count {
+  %n = sea.nondet "n" [1] : i32
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n : i32) exits [^done] {
+  ^head(%i: i32, %m: !m, %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m : i32, !m
+  ^out:
+    sea.loop.exit 0 (%i : i32)
+  }
+^done(%r: i32):
+  %e = sea.icmp eq, %r, %n : i32
+  sea.assert %e
+  sea.halt
+}
+
+//--- good.mlir
+sea.func @count.loop.1.inv(%i: i32, %n: i32) -> i1 {
+  %ok = sea.icmp ule, %i, %n : i32
+  sea.return %ok : i1
+}
+sea.func @count.loop.1.post.0(%n: i32, %i0: i32, %v: i32) -> i1 {
+  %ok = sea.icmp eq, %v, %n : i32
+  sea.return %ok : i1
+}
+
+//--- wrong.mlir
+sea.func @count.loop.1.inv(%i: i32, %n: i32) -> i1 {
+  %ok = sea.icmp ult, %i, %n : i32
+  sea.return %ok : i1
+}
+sea.func @count.loop.1.post.0(%n: i32, %i0: i32, %v: i32) -> i1 {
+  %ok = sea.icmp eq, %v, %n : i32
+  sea.return %ok : i1
+}
+
+//--- mismatch.mlir
+sea.func @count.loop.1.inv(%i: i32) -> i1 {
+  %ok = sea.const 1 : i1
+  sea.return %ok : i1
+}
+
+//--- nohead.mlir
+sea.program @nohead {
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) exits [^done] {
+  ^h(%i: i32):
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+
+//--- clash.mlir
+sea.program @clash {
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) exits [^next] {
+  ^h(%i: i32):
+    sea.loop.exit 0 {sea.block_ids = ["1"]}
+  }
+^next:
+  sea.loop iter(%c0 : i32) exits [^done] {
+  ^h(%i: i32):
+    sea.loop.exit 0 {sea.block_ids = ["1"]}
+  }
+^done:
+  sea.halt
+}
+
+//--- ptrexit.mlir
+sea.program @pe {
+  %n = sea.nondet "n" [1] : i32
+  %p = sea.ptr.null : !sea.ptr<64>
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) ins(%n, %p : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %n_: i32, %q: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out {sea.block_ids = ["1"]}
+  ^body:
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1 : i32
+  ^out:
+    sea.loop.exit 0 (%i, %q : i32, !sea.ptr<64>)
+  }
+^done(%r: i32, %rq: !sea.ptr<64>):
+  sea.halt
+}
+
+//--- undef.mlir
+sea.func private @spec(i32) -> i1
+sea.program @a {
+  sea.halt
+}
+sea.program @b {
+  %x = sea.const 1 : i32
+  %c = sea.call @spec(%x) : (i32) -> i1
+  sea.assert %c
+  sea.halt
+}
+
+//--- trans.mlir
+sea.func private @spec(i32) -> i1
+sea.func @wrap(%x: i32) -> i1 {
+  %c = sea.call @spec(%x) : (i32) -> i1
+  sea.return %c : i1
+}
+sea.program @p {
+  %x = sea.const 1 : i32
+  %c = sea.call @wrap(%x) : (i32) -> i1
+  sea.assert %c
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
