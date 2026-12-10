@@ -419,6 +419,11 @@ first slice needs it.
 `--ackermannize=auto` lowers read-only arrays after the pass, so it does
 not change the log.
 
+`--simplify-ackermann` adds one last step after the pass: the base
+arrays the rules leave are replaced by their reads and consistency lemmas,
+the step `ack`, a weak edge with hidden atoms on both sides
+(ArrayAckermann.md). The output file is then the reduced query.
+
 ### What the Lean checkers would need (arrays)
 
 - The header and term files: the sort `array<bvI,bvE>` as

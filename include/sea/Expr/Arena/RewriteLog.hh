@@ -88,6 +88,21 @@ public:
   void relate(const Expr &a, const Expr &b, llvm::StringRef label,
               const char *cls);
 
+  /// One read of an Ackermann step: the select of the input, the cell's
+  /// fresh constant and the select's index with the reads below replaced.
+  struct AckRead {
+    Expr select, value, index;
+  };
+  /// The Ackermann reduction of root \p a (docs/design/ArrayAckermann.md):
+  /// the step `ack` from a to \p b = and(\p body, \p lemmas...) (or body),
+  /// body a with each read replaced by its value, the arrays \p arrays
+  /// hidden on the input side and the values on the output side. The final
+  /// phase: no e step may follow. False with \p err without the arrays
+  /// layer.
+  bool ackermann(const Expr &a, const Expr &b, const Expr &body,
+                 llvm::ArrayRef<Expr> arrays, llvm::ArrayRef<AckRead> reads,
+                 llvm::ArrayRef<Expr> lemmas, std::string &err);
+
   /// Ends the log with the output roots \p out (as many as the input's) and
   /// writes <prefix>.in.terms, <prefix>.out.terms and <prefix>.log. False
   /// with \p err if a file cannot be written or a node has no sort.

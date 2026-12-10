@@ -17,6 +17,8 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <array>
+
 namespace expr {
 namespace arena {
 
@@ -384,6 +386,68 @@ void RewriteLog::relate(const Expr &a, const Expr &b, llvm::StringRef label,
     return;
   I.step(a, b, label, cls ? llvm::StringRef(cls) : llvm::StringRef(), m_stats);
   ++m_stats.steps;
+}
+
+bool RewriteLog::ackermann(const Expr &a, const Expr &b, const Expr &body,
+                           llvm::ArrayRef<Expr> arrays,
+                           llvm::ArrayRef<AckRead> reads,
+                           llvm::ArrayRef<Expr> lemmas, std::string &err) {
+  Impl &I = *m_impl;
+  if (!I.started) {
+    err = "the log was not started";
+    return false;
+  }
+  if (!I.arr) {
+    err = "the Ackermann step needs the arrays layer (--rewrite-log-arrays "
+          "and an input with arrays)";
+    return false;
+  }
+  NodeId an = I.node(a, m_stats);
+  // a root with users in the log: a fresh copy (congruent, no users), as a
+  // firing's left side
+  if (I.A.fanout(an) > 0) {
+    llvm::SmallVector<NodeId, 4> args(I.A.args(an).begin(), I.A.args(an).end());
+    an = I.A.mk(I.A.op(an), I.A.sort(an), I.A.param(an), args);
+    I.defineNew(m_stats);
+    ++m_stats.copies;
+  }
+  std::vector<NodeId> arrIds, lemIds;
+  std::vector<std::array<NodeId, 3>> readIds;
+  for (const Expr &m : arrays)
+    arrIds.push_back(I.node(m, m_stats));
+  for (const AckRead &r : reads)
+    readIds.push_back({I.node(r.select, m_stats), I.node(r.value, m_stats),
+                       I.node(r.index, m_stats)});
+  NodeId bodyId = I.node(body, m_stats);
+  for (const Expr &l : lemmas)
+    lemIds.push_back(I.node(l, m_stats));
+  NodeId bn = I.node(b, m_stats);
+  llvm::json::OStream j(I.os);
+  j.object([&] {
+    j.attribute("t", "ack");
+    j.attribute("a", an.v);
+    j.attribute("b", bn.v);
+    j.attribute("body", bodyId.v);
+    j.attributeArray("arrays", [&] {
+      for (NodeId n : arrIds)
+        j.value(n.v);
+    });
+    j.attributeArray("reads", [&] {
+      for (const auto &r : readIds)
+        j.array([&] {
+          for (NodeId n : r)
+            j.value(n.v);
+        });
+    });
+    j.attributeArray("lemmas", [&] {
+      for (NodeId n : lemIds)
+        j.value(n.v);
+    });
+    j.attribute("rule", "ackermann");
+  });
+  I.os << "\n";
+  ++m_stats.steps;
+  return true;
 }
 
 static bool writeText(const std::string &path, const std::string &text,

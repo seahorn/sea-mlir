@@ -27,6 +27,7 @@
 #include "sea/Expr/CanonicalSums.hh"
 #include "sea/Expr/ExprAPInt.hh"
 #include "sea/Expr/ExprMlir.hh"
+#include "sea/Expr/FlatArrayAckermann.hh"
 #include "sea/Expr/InitialWords.hh"
 #include "sea/Expr/ReadCells.hh"
 #include "sea/Expr/RewriteBench.hh"
@@ -793,6 +794,15 @@ static cl::opt<bool> simplifyArrays(
              "store / const-array as the SMT-LIB array theory, premise-free: "
              "every read walked down to a read of a base array "
              "(docs/design/RewriteLog.md \"Arrays\"); default off"),
+    cl::init(false), cl::cat(catEncode), cl::Hidden);
+
+static cl::opt<bool> simplifyAckermann(
+    "simplify-ackermann",
+    cl::desc("With --simplify-arrays: after the pass, replace every base "
+             "array that is only read by its reads, one fresh constant per "
+             "cell and a consistency lemma per pair of cells the index "
+             "decision leaves open (equisatisfiable; the step `ack` of "
+             "--rewrite-log, docs/design/ArrayAckermann.md); default off"),
     cl::init(false), cl::cat(catEncode), cl::Hidden);
 
 static cl::opt<bool> simplifyFixpointCheck(
@@ -4298,6 +4308,11 @@ int main(int argc, char **argv) {
   const bool simplify = seam ? seamSimplify : simplifyOpt;
   if (simplifyArrays && (seam || !simplifyOpt))
     return fail("--simplify-arrays needs --simplify without --seam");
+  if (simplifyAckermann && !simplifyArrays)
+    return fail("--simplify-ackermann needs --simplify-arrays");
+  if (simplifyAckermann && !rewriteLog.empty() && !rewriteLogArrays)
+    return fail("--simplify-ackermann with --rewrite-log needs "
+                "--rewrite-log-arrays (the step is of the arrays layer)");
   if (simplifyFixpointCheck && !simplify)
     return fail("--simplify-fixpoint-check needs --simplify (or --seam with "
                 "its simplification)");
@@ -6157,7 +6172,10 @@ int main(int argc, char **argv) {
     // --rewrite-log: the input is the query as built without the pass
     // (docs/design/RewriteLog.md, "The log unit")
     std::unique_ptr<expr::arena::RewriteLog> rwLog;
-    std::function<void(sea::stats::Report &)> rwLogLines, fixpointLines;
+    std::function<void(sea::stats::Report &)> rwLogLines, fixpointLines,
+        ackReductionLines;
+    // --simplify-ackermann: its table rebuilds the arrays on a model
+    std::unique_ptr<expr::flatarr::AckermannReduction> ackReduction;
     expr::Expr rwRawQuery;
     expr::ExprVector rwRawSides, rwRawProps;
     // the rewriter's listener never outlives the log (an early return
@@ -6276,6 +6294,63 @@ int main(int argc, char **argv) {
     sem.setTrailContext("query");
     query = sem.simplify(query);
     lap("simplify-query");
+    // --simplify-ackermann: the base arrays replaced by their reads
+    // (docs/design/ArrayAckermann.md), the last step of the log
+    if (simplifyAckermann) {
+      Phase ackRedPhase("ackermann-reduction");
+      ackReduction = std::make_unique<expr::flatarr::AckermannReduction>(efac);
+      expr::Expr reduced = ackReduction->reduce(query);
+      std::string clash;
+      if (failed(sea::verifyUniqueNames(reduced, clash))) {
+        sea::diag::error("vc.ack-reduction-name-clash",
+                         "--simplify-ackermann: a fresh constant's name '" +
+                             clash + "' is taken");
+        return 1;
+      }
+      const auto &st = ackReduction->stats();
+      if (st.arrays != st.reduced)
+        sea::diag::warn(
+            "vc.ack-reduction-kept",
+            "--simplify-ackermann: " + std::to_string(st.arrays - st.reduced) +
+                " array(s) kept (used other than by a read, a "
+                "sort not taken, or under a binder): the query "
+                "is not array-free");
+      if (rwLog && reduced != query) {
+        std::vector<expr::arena::RewriteLog::AckRead> reads;
+        expr::ExprVector arrays;
+        for (const auto &arr : ackReduction->arrays()) {
+          arrays.push_back(arr.array);
+          for (const auto &r : arr.reads)
+            reads.push_back({r.select, arr.cells[r.cell].value, r.index});
+        }
+        std::string err;
+        if (!rwLog->ackermann(query, reduced, ackReduction->body(), arrays,
+                              reads, ackReduction->lemmas(), err)) {
+          sea::diag::error("vc.rewrite-log", "--rewrite-log: " + err);
+          return 1;
+        }
+      }
+      query = reduced;
+      ackReductionLines = [st](sea::stats::Report &r) {
+        r.line("ackred.arrays").value(st.arrays);
+        r.line("ackred.reduced").value(st.reduced);
+        r.line("ackred.kept")
+            .value(st.keptUse + st.keptSort + st.keptBinder)
+            .kv("use", st.keptUse)
+            .kv("sort", st.keptSort)
+            .kv("binder", st.keptBinder);
+        r.line("ackred.selects").value(st.selects);
+        r.line("ackred.cells").value(st.cells);
+        r.line("ackred.shared").value(st.shared);
+        r.line("ackred.nested").value(st.nested);
+        r.line("ackred.pairs").value(st.pairs);
+        r.line("ackred.distinct").value(st.distinct);
+        r.line("ackred.lemmas").value(st.lemmas);
+        r.line("ackred.max-cells").value(st.maxCells);
+        r.line("ackred.max-lemmas").value(st.maxLemmas);
+      };
+      lap("ackermann-reduction");
+    }
     if (rwLog) {
       sem.seamRewriter()->stats().listener = nullptr;
       const expr::arena::RewriteLogStats &st = rwLog->stats();
@@ -6508,6 +6583,8 @@ int main(int argc, char **argv) {
         rwLogLines(r);
       if (fixpointLines)
         fixpointLines(r);
+      if (ackReductionLines)
+        ackReductionLines(r);
       foldLines(r);
       if (goalConstant)
         r.line("vc.goal-constant")
@@ -9504,8 +9581,17 @@ int main(int argc, char **argv) {
     std::unique_ptr<expr::AckermannModel> ackModel;
     if (lowered)
       ackModel = std::make_unique<expr::AckermannModel>(model, ack);
-    sea::solver::Model &solvedModel =
+    sea::solver::Model &loweredModel =
         ackModel ? static_cast<sea::solver::Model &>(*ackModel) : model;
+    // --simplify-ackermann: the reduced arrays from their cells
+    std::unique_ptr<expr::flatarr::AckermannReductionModel> ackRedModel;
+    if (ackReduction && !ackReduction->arrays().empty())
+      ackRedModel = std::make_unique<expr::flatarr::AckermannReductionModel>(
+          loweredModel, *ackReduction,
+          [&sem](const expr::Expr &e) { return sem.solverTerm(e); });
+    sea::solver::Model &solvedModel =
+        ackRedModel ? static_cast<sea::solver::Model &>(*ackRedModel)
+                    : loweredModel;
     // initial words: the byte arrays read back from the word arrays
     std::unique_ptr<expr::WordsModel> wordsModel;
     if (words && words->stats().chosen)
@@ -9538,6 +9624,15 @@ int main(int argc, char **argv) {
         replay.run.status == sea::RunStatus::AssertFailed &&
         replay.mismatches.empty())
       ownExcused = ackModel->ownBroken();
+    if (ackRedModel) {
+      vout() << "ackred.model: inconsistent=" << ackRedModel->inconsistent()
+             << "\n";
+      if (ackRedModel->inconsistent())
+        sea::diag::error("vc.ack-reduction-inconsistent",
+                         "the model of the reduced query puts two cells of "
+                         "one array at one index with different values: a "
+                         "bug in the Ackermann reduction");
+    }
     if (ackModel) {
       vout() << "vc.ackermann-model: defaulted=" << ackModel->defaulted()
              << " inconsistent=" << ackModel->inconsistent();
@@ -10059,6 +10154,8 @@ int main(int argc, char **argv) {
       return settleSat(2);
     }
     if (ackModel && ackModel->inconsistent() && !ownExcused)
+      return settleSat(2);
+    if (ackRedModel && ackRedModel->inconsistent())
       return settleSat(2);
     // a premise assert failed (kPremiseAttr; --symbolic-size=assert): the run
     // breaks a premise the answer would otherwise rest on, not the
