@@ -1019,6 +1019,7 @@ with `status: refused`.
 | `summarize.rules-two-stage` | all | a rule without `strip-markers=true manifest=` |
 | `summarize.rule-head` | all | a head id that names no loop, or a loop without a summary and without `generate=` |
 | `summarize.rule-name-clash` | all | a generated function or pair program name already in the module |
+| `summarize.rules-no-module` | footprint, distinct | the program is in no module, so the declarations have no place |
 | `summarize.write-memories` | all | more than one memory state component is written, or two memory chains meet at a block argument |
 | `summarize.write-op` | all | an update of the written chain that the rules do not handle (`tracked`, `reset_modified`, strided set, unknown op), or a `loop.next` / `loop.exit` / body block argument memory that is not a version of a state chain |
 | `summarize.write-base` | footprint, effect | an update pointer that is not a `ptr.add` / `ptr.index` chain from the one `ins` pointer `b` |
@@ -1296,13 +1297,14 @@ The manifest labels each obligation program `instances: complete` when (1),
 the same program; for several preconditions on one memory, one witness
 for all), and, for entries of a byte data memory, the domain assert of
 5.2 holds (the guard `hfree` needs); `instances: incomplete` with the
-reasons otherwise. Keyed cells, keyed entries and w-byte entries are
-labelled `complete` like one-byte cells: their free-memory premise is
-proved (5.3).
+reasons otherwise. One-byte and w-byte entries of a pointer-indexed byte
+memory have their free-memory premise proved (5.3). The keyed and exact
+memories the pass takes are address-indexed (`!sea.addr<64>`), which
+sea-bed does not model; they are labelled `complete` by analogy with keyed
+cells of pointer- and key-indexed memories (`kmem_cell_free`).
 The manifest records the basis of a complete label: `sea-bed` for the
-forms whose `hfree` sea-bed proves (byte entries of a pointer-indexed byte
-memory), `analogy` for the others (keyed cells and entries, address-indexed
-memories), which the pass does not tell apart yet.
+byte entries of a pointer-indexed byte memory, `analogy` for the
+address-indexed memories, keyed or exact.
 An unsat is a proof either way; a sat of an incomplete program is a run of
 the obligation program and possibly not one of the program with the
 universal. The pass does not refuse an incomplete program (open question
@@ -1430,6 +1432,15 @@ the program with a warning, and `sea-vc` refuses it as before
 | `instances.memory-form` | another layout or index (word layouts, pointer-indexed keyed and shadow memories, other widths) |
 | `instances.written-memory` | an update of the chain runs before the assumption, or the body reads an updated version (Q14) |
 | `instances.load-in-loop` | a load of the chain in a CFG cycle, or the memory passed to a `sea.loop` that is not summarized: one prophecy index pins one value |
+
+Errors, not refusals (the pass fails):
+
+| kind | why |
+|---|---|
+| `instances.witness-signature` | the witness function has another signature than the one above |
+| `instances.manifest-missing` | no `manifest=` |
+| `instances.manifest-no-debuginfo` | the program is printed without debug info, so the manifest cannot locate the boxes |
+| `instances.manifest-out` | the manifest file cannot be written |
 
 Terms. Every load of `T`'s chain (the versions that descend from `T` by
 updates and branches), in program order. A load the assumption
