@@ -51,6 +51,23 @@
   entries of pointer-indexed memories (manifest `basis: sea-bed`);
   address-indexed memories, keyed or exact, have no sea-bed model yet,
   and their label rests on analogy (`basis: analogy`).
+- `sea-summarize-loops` applies the loop write rules footprint and
+  distinct (docs/design/LoopWriteRules.md, sections 4.1 and 4.3) to the
+  loops a client names by head id: `footprint=<h>,...` declares
+  `@<program>.loop.<head>.fp.lo` / `.fp.len` for a `--link` side file and
+  asserts after each write of the loop's written memory that it lies in
+  the declared byte range (`sea.loop.within`); `distinct=<h>,...` asserts
+  before each write that no byte of it was written earlier in the same
+  iteration, with a ghost shadow memory local to the iteration
+  (`sea.loop.distinct`); `instrument-only=true` writes the instrumented
+  loop without summarizing it, for bounded runs. Two-stage only
+  (`strip-markers=true manifest=`). Refusals are errors
+  (`summarize.rules-two-stage`, `.rule-head`, `.rule-name-clash`,
+  `.pair-cfg`, the `summarize.write-*` kinds of `sea::loopWrites`, and
+  the summary refusals for a named loop).
+- The summary manifest is version 2: per ruled loop `rules`, `writes` and
+  the footprint functions, and the assert roles `within` and `distinct`.
+  Version 1 fields are unchanged.
 - Pure macros (docs/design/PureFunctions.md): `sea.func`, a named
   expression over integer arguments (one block of total integer sea ops
   ending in `sea.return`; `sea.select` is the only conditional; no

@@ -1,11 +1,11 @@
 # Loops that write memory: footprint, effect and pair (proposal)
 
 Status: proposal. Implemented: stage 2 of the plan (section 9), the
-analysis `sea::loopWrites` of section 3, which no rule uses yet; and
-stage 3, the instances of input-memory preconditions
-(`sea-instantiate-assumes`, section 5.6). The rest is not implemented.
-Section 1.2 lists the uses that set the scope and the order of the plan.
-Sections 2 to 4 state
+analysis `sea::loopWrites` of section 3; stage 3, the instances of
+input-memory preconditions (`sea-instantiate-assumes`, section 5.6); and
+stage 4, the rules footprint and distinct (sections 4.1 and 4.3). The
+rest is not implemented. Section 1.2 lists the uses that set the scope
+and the order of the plan. Sections 2 to 4 state
 the rules and their theorems; section 5 adds universal assumptions at
 representatives; section 7 relates the rules to the PCMC proof rule;
 section 9 is the staged plan and section 10 the open decisions.
@@ -519,6 +519,33 @@ that is not a pointer-indexed data memory of the exact byte layout
 (`summarize.write-memory-kind`; word layouts, keyed memories, shadow
 memories and address-indexed memories wait for a use).
 
+Implemented, with distinct: `include/sea/Transforms/LoopRules.h`,
+`lib/Transforms/LoopRules.cpp`, called by `sea-summarize-loops` before it
+summarizes. What the code fixes beyond the text above:
+
+- the calls of `fp.lo` and `fp.len` are made once, at the top of the head
+  block, over the head's integer arguments (state, then inputs); the
+  manifest lists the left-out components per function (`omitted`), as
+  for `generate=`;
+- the offset `o_k` is built from the analysis' terms (`sea.sext` to i64,
+  `sea.mul` by the stride, `sea.add`), the length `L_k` is the update's
+  length value or a constant; the asserts are named `sea.loop.within`
+  around the update's location;
+- a head id applies to the loop with that head in every program of the
+  module; a head id that names no loop of the module is
+  `summarize.rule-head`;
+- a loop that writes no memory gets the declarations and no assert;
+- the summary refusals, for a loop a rule names, are errors of their kind
+  (a loop refused by `generate=` keeps its warning too);
+- refusals are errors; the pass reports every refused loop and rule,
+  writes the manifest (the loop `status: refused` with the first kind, the
+  rule entries `refused` or, when another rule of the loop was refused,
+  `skipped`), then fails;
+- `instrument-only=true` writes `P'`: the rules' asserts and declarations,
+  no summarization; the loop must still have a summary (given or from
+  `generate=`), and the manifest lists the ruled loops as `instrumented`
+  with their rule asserts; it needs `manifest=`, not `strip-markers`.
+
 ### 4.2 effect
 
 Input: as for footprint, plus:
@@ -954,6 +981,21 @@ cell is written twice by a loop. Premises besides the unmarked start:
 
 Not covered: a write of one iteration against a read of another (needs a
 read set, collected from loads as writes are; section 10).
+
+Implemented (`lib/Transforms/LoopRules.cpp`): the ghost `D` has the
+written memory's type and starts at the top of the block that holds every
+update, with the constants 0 and 1 (i8); the box and the mark use the
+update's pointer and length, so a symbolic length is marked exactly.
+`summarize.pair-cfg` refuses the updates in more than one block, a block
+that does not dominate every `loop.next`, or one from which a
+`loop.exit` is reachable. The manifest's rule entry carries `rests_on:
+[{program, check: "check-inb"}]`: the no-wrap premise of Theorem D is
+discharged by `sea-vc --check-inb` on that program. Q16 is checked: under
+`--seam`, a memset of symbolic length on a pointer-indexed shadow memory
+(pair keys after `sea-lower-shadow`) is one `mset` term (the read rule
+`row.mset`), so no premise; without `--seam` such a length is expanded
+under `assume.memset-bound`, which `sea-vc` reports
+(`test/VC/loop-rules-footprint.test`).
 
 ### 4.4 Refusals
 
@@ -1845,7 +1887,11 @@ that the unrolled controls stay cheap).
 4. **footprint and distinct.** The options, the declarations, the
    `within` and `distinct` asserts with the straight-line ghost D,
    `instrument-only`, the manifest version 2 (roles, functions, writes).
-   Tests: `test/Transforms/loop-rules-footprint.mlir` (the rewrite; each
+   Done: the options `footprint=`, `distinct=`,
+   `instrument-only=`, the manifest version 2 (`rules`, `writes`,
+   `functions` with roles `fp.lo` / `fp.len`, assert roles `within` /
+   `distinct`), and the tests below (the VC test is
+   `test/VC/loop-rules-footprint.test`). Tests: `test/Transforms/loop-rules-footprint.mlir` (the rewrite; each
    refusal, `summarize.pair-cfg` for a write in one branch of a diamond),
    `test/VC/loop-rules-footprint.mlir` (the use-1 shape proved for the
    trip counts its contract allows; a memset one tile too far fails

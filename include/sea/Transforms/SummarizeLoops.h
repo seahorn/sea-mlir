@@ -13,8 +13,11 @@
 #define SEA_TRANSFORMS_SUMMARIZELOOPS_H
 
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Transforms/LoopRules.h"
 
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/JSON.h"
 
 #include <functional>
@@ -53,6 +56,11 @@ struct SummarizeCounts {
   /// state / input / exit components left out of the generated functions'
   /// signatures (not integers), over all functions
   uint64_t omittedArgs = 0;
+  /// loops the rules (footprint, distinct) were applied to
+  uint64_t ruled = 0;
+  /// rule refusals (errors): the program is left unsummarized and the
+  /// caller fails after writing the manifest
+  uint64_t ruleErrors = 0;
 };
 
 /// Generated summaries (docs/design/PureLoops.md, "Generated summary
@@ -63,7 +71,7 @@ enum class GenerateSummaries { None, Inv, InvPost };
 
 /// The version of the summary manifest this build writes
 /// (docs/design/PureLoops.md, "Summaries in two stages").
-inline constexpr int64_t kSummaryManifestVersion = 1;
+inline constexpr int64_t kSummaryManifestVersion = 2;
 
 /// How sea-summarize-loops runs on one program.
 struct SummarizeOptions {
@@ -78,6 +86,15 @@ struct SummarizeOptions {
   /// when set: the program's manifest entries, one per sea.loop with a
   /// summary (summarized or refused), appended
   llvm::json::Array *manifestLoops = nullptr;
+  /// the loop write rules by head id (docs/design/LoopWriteRules.md,
+  /// sections 4 and 6): footprint, distinct. Needs manifestLoops and
+  /// stripMarkers, or instrumentOnly (the pass checks it).
+  llvm::StringMap<LoopRuleRequest> rules;
+  /// apply the rules and summarize nothing: the instrumented program P'
+  /// for bounded runs
+  bool instrumentOnly = false;
+  /// when set: the head ids of `rules` that named a loop of the program
+  llvm::StringSet<> *rulesMatched = nullptr;
 };
 
 /// Replaces every sea.loop of `program` that carries a summary by the
@@ -88,7 +105,7 @@ struct SummarizeOptions {
 mlir::FailureOr<SummarizeCounts>
 summarizeLoops(ProgramOp program, const SummarizeOptions &opts = {});
 
-/// The manifest file: `{"format": "sea-summary-manifest", "version": 1,
+/// The manifest file: `{"format": "sea-summary-manifest", "version": 2,
 /// "stripped": <bool>, "programs": {<name>: {"loops": [...]}}}`.
 llvm::json::Value summaryManifest(llvm::json::Object programs, bool stripped);
 

@@ -264,8 +264,12 @@ public:
     star = b.getArrayAttr({b.getI64IntegerAttr(kSummaryCtxEntry)});
   }
 
-  /// `rec`, when set: the loop's manifest entry, completed
-  void summarize(LoopOp loop, json::Object *rec);
+  /// `rec`, when set: the loop's manifest entry, completed; `ruleRoles`:
+  /// the roles of the asserts the loop rules added to the body (`body`
+  /// for every other assert of the body)
+  void summarize(
+      LoopOp loop, json::Object *rec,
+      const llvm::DenseMap<Operation *, std::string> *ruleRoles = nullptr);
 
 private:
   /// The value the summary region `r` yields on `args` (its ops cloned at
@@ -299,7 +303,9 @@ private:
   ArrayAttr star;
 };
 
-void Summarizer::summarize(LoopOp loop, json::Object *rec) {
+void Summarizer::summarize(
+    LoopOp loop, json::Object *rec,
+    const llvm::DenseMap<Operation *, std::string> *ruleRoles) {
   Location loc = loop.getLoc();
   Block *pre = loop->getBlock();
   Block *head = &loop.getHead();
@@ -342,8 +348,13 @@ void Summarizer::summarize(LoopOp loop, json::Object *rec) {
       iterationSites.push_back(*n);
     }
   });
-  loop.getBody().walk(
-      [&](AssertOp a) { asserts.push_back(assertJson("body", a)); });
+  loop.getBody().walk([&](AssertOp a) {
+    StringRef role = "body";
+    if (ruleRoles)
+      if (auto it = ruleRoles->find(a); it != ruleRoles->end())
+        role = it->second;
+    asserts.push_back(assertJson(role, a));
+  });
   std::vector<std::vector<uint64_t>> exitSites(exits.size());
   SmallVector<Operation *> terms;
   for (Block &blk : loop.getBody())
@@ -672,6 +683,130 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
   if (opts.generate != GenerateSummaries::None &&
       failed(generateSummaries(program, opts.generate, gen, n)))
     return failure();
+  // the loop write rules (docs/design/LoopWriteRules.md, section 6):
+  // refusals (errors), then the instrumentation P', before summarization
+  llvm::DenseMap<Operation *, LoopRuleOutcome> ruled;
+  if (!opts.rules.empty()) {
+    SmallVector<std::pair<LoopOp, std::string>> named;
+    program.walk<WalkOrder::PreOrder>([&](LoopOp l) {
+      ArrayAttr ids = blockIdsOf(&l.getHead());
+      if (!ids || ids.empty() || !isa<StringAttr>(ids[0]))
+        return;
+      std::string head = cast<StringAttr>(ids[0]).str();
+      if (opts.rules.count(head))
+        named.push_back({l, head});
+    });
+    auto module = program->getParentOfType<ModuleOp>();
+    if (!named.empty() && !module) {
+      diag::error("summarize.generate-no-module",
+                  "sea-summarize-loops{footprint, distinct}: the program is "
+                  "in no module (the declarations go there)",
+                  program.getLoc());
+      return failure();
+    }
+    Wto wto(program.getBody());
+    LoopProgramFacts facts = programFacts(program);
+    for (auto &entry : named) {
+      LoopOp l = entry.first;
+      const std::string &head = entry.second;
+      if (opts.rulesMatched)
+        opts.rulesMatched->insert(head);
+      const LoopRuleRequest &req = opts.rules.find(head)->second;
+      LoopRuleOutcome &out = ruled[l];
+      // a loop the rules cannot be applied to: one error per rule
+      auto refuse = [&](StringRef kind, const Twine &msg) {
+        for (StringRef r : {"footprint", "distinct"}) {
+          if ((r == "footprint" && !req.footprint) ||
+              (r == "distinct" && !req.distinct))
+            continue;
+          diag::error(kind,
+                      "sea-summarize-loops{" + r + "}: loop " + head +
+                          " of program @" + program.getSymName() +
+                          " refused: " + msg,
+                      l.getLoc());
+          out.rules.push_back(json::Object{{"rule", r.str()},
+                                           {"status", "refused"},
+                                           {"refusal", kind.str()}});
+          ++n.ruleErrors;
+        }
+      };
+      if (auto it = gen.refused.find(l); it != gen.refused.end()) {
+        refuse(it->second, "generate= refused its summary");
+        continue;
+      }
+      if (!l.hasSummary()) {
+        refuse("summarize.rule-head",
+               "the loop has no summary and generate= is not given");
+        continue;
+      }
+      if (auto why = refusal(l, program, wto, facts)) {
+        refuse(why->first, why->second);
+        continue;
+      }
+      if (failed(applyLoopRules(module, program, l, head, req, *facts.roles,
+                                out))) {
+        // applyLoopRules reported each rule; a postcondition failure
+        // reports nothing in out.rules
+        if (out.rules.empty())
+          return failure();
+        for (const json::Value &r : out.rules)
+          n.ruleErrors += r.getAsObject()->getString("refusal").has_value();
+        continue;
+      }
+      ++n.ruled;
+    }
+  }
+  // the manifest entry of a ruled loop: rules, writes, functions
+  auto addRuleFields = [&](json::Object &o, Operation *l) {
+    auto it = ruled.find(l);
+    if (it == ruled.end())
+      return;
+    LoopRuleOutcome &out = it->second;
+    o["rules"] = std::move(out.rules);
+    if (out.hasWrites)
+      o["writes"] = std::move(out.writes);
+    if (!out.functions.empty()) {
+      json::Array fns;
+      if (json::Array *given = o.getArray("functions"))
+        fns = std::move(*given);
+      for (json::Value &f : out.functions)
+        fns.push_back(std::move(f));
+      o["functions"] = std::move(fns);
+    }
+  };
+  // a refusal or instrument-only: the manifest lists the ruled loops,
+  // nothing is summarized
+  if (n.ruleErrors || opts.instrumentOnly) {
+    if (opts.manifestLoops) {
+      unsigned i = 0;
+      program.walk<WalkOrder::PreOrder>([&](LoopOp l) {
+        auto it = ruled.find(l);
+        if (it == ruled.end())
+          return;
+        json::Object o = loopJson(l, i++);
+        bool refused = false;
+        for (const json::Value &r : it->second.rules)
+          if (auto k = r.getAsObject()->getString("refusal")) {
+            if (!refused)
+              o["refusal"] = k->str();
+            refused = true;
+          }
+        o["status"] = refused ? "refused" : "instrumented";
+        if (!refused) {
+          json::Array as;
+          l.getBody().walk([&](AssertOp a) {
+            if (auto r = it->second.assertRoles.find(a);
+                r != it->second.assertRoles.end())
+              as.push_back(assertJson(r->second, a));
+          });
+          o["asserts"] = std::move(as);
+        }
+        addRuleFields(o, l);
+        opts.manifestLoops->push_back(std::move(o));
+      });
+    }
+    return n;
+  }
   SmallVector<LoopOp> loops;
   program.walk<WalkOrder::PreOrder>([&](LoopOp l) {
     if (l.hasSummary() || gen.refused.count(l))
@@ -690,6 +825,7 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
       } else if (l.hasSummary()) {
         o["summary"] = "given";
       }
+      addRuleFields(o, l);
       recs.push_back(std::move(o));
     }
   // decide every loop first: summarizing one loop adds no cycle and moves
@@ -724,7 +860,9 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
   // erased by another's rewrite
   Summarizer s(program);
   for (auto [l, i] : todo) {
-    s.summarize(l, opts.manifestLoops ? &recs[i] : nullptr);
+    auto it = ruled.find(l);
+    s.summarize(l, opts.manifestLoops ? &recs[i] : nullptr,
+                it == ruled.end() ? nullptr : &it->second.assertRoles);
     ++n.summarized;
   }
   if (n.summarized && !opts.stripMarkers) {
@@ -829,6 +967,29 @@ public:
                      "bytecode"),
       llvm::cl::init("")};
 
+  ListOption<std::string> footprint{
+      *this, "footprint",
+      llvm::cl::desc("loop write rule footprint on the loops with these "
+                     "head ids: declarations @<program>.loop.<head>.fp.lo / "
+                     ".fp.len (defined by a side file, --link) and an "
+                     "assert sea.loop.within after each write; needs "
+                     "strip-markers=true manifest=, or instrument-only "
+                     "(docs/design/LoopWriteRules.md, section 4.1)")};
+  ListOption<std::string> distinct{
+      *this, "distinct",
+      llvm::cl::desc("loop write rule distinct on the loops with these head "
+                     "ids: a ghost shadow memory per iteration and an assert "
+                     "sea.loop.distinct before each write (no byte written "
+                     "twice in one iteration); needs strip-markers=true "
+                     "manifest=, or instrument-only "
+                     "(docs/design/LoopWriteRules.md, section 4.3)")};
+  Option<bool> instrumentOnly{
+      *this, "instrument-only",
+      llvm::cl::desc("apply footprint / distinct and summarize nothing: the "
+                     "instrumented program, for bounded runs (sea-vc "
+                     "--unroll); needs manifest="),
+      llvm::cl::init(false)};
+
   void runOnOperation() override {
     // the manifest names asserts by the locations the pass sees; a module
     // printed as text without them gets positions of the printed file
@@ -859,6 +1020,23 @@ public:
                       "' is not inv or inv-post");
       return signalPassFailure();
     }
+    llvm::StringMap<LoopRuleRequest> rules;
+    for (const std::string &h : footprint)
+      rules[h].footprint = true;
+    for (const std::string &h : distinct)
+      rules[h].distinct = true;
+    if ((!rules.empty() || instrumentOnly) &&
+        (manifest.empty() || !(strip || instrumentOnly))) {
+      diag::error("summarize.rules-two-stage",
+                  "sea-summarize-loops{footprint, distinct, instrument-only}: "
+                  "the loop write rules need the two-stage form, "
+                  "strip-markers=true manifest=<file> (instrument-only: "
+                  "manifest=<file>), so that the manifest names their "
+                  "asserts (docs/design/LoopWriteRules.md, section 4)");
+      return signalPassFailure();
+    }
+    llvm::StringSet<> matched;
+    uint64_t ruleErrors = 0;
     json::Object programs;
     // the programs first: generation adds declarations to the module
     SmallVector<ProgramOp> progs(getOperation().getOps<ProgramOp>());
@@ -867,24 +1045,40 @@ public:
       SummarizeOptions opts;
       opts.stripMarkers = strip;
       opts.generate = mode;
+      opts.rules = rules;
+      opts.instrumentOnly = instrumentOnly;
+      opts.rulesMatched = &matched;
       if (!manifest.empty())
         opts.manifestLoops = &loops;
       FailureOr<SummarizeCounts> n = summarizeLoops(p, opts);
       if (failed(n))
         return signalPassFailure();
-      if (n->summarized || n->refused || n->generated || n->generateRefused)
+      ruleErrors += n->ruleErrors;
+      if (n->summarized || n->refused || n->generated || n->generateRefused ||
+          n->ruled)
         SEA_LOG(logSummarize, log::Flow)
             .kv("summarized", n->summarized)
             .kv("refused", n->refused)
             .kv("generated", n->generated)
             .kv("generate-refused", n->generateRefused)
-            .kv("omitted-args", n->omittedArgs);
+            .kv("omitted-args", n->omittedArgs)
+            .kv("ruled", n->ruled);
       if (!loops.empty())
         programs[p.getSymName()] = json::Object{{"loops", std::move(loops)}};
     }
+    for (const auto &kv : rules)
+      if (!matched.contains(kv.getKey())) {
+        diag::error("summarize.rule-head",
+                    "sea-summarize-loops{footprint, distinct}: head id '" +
+                        kv.getKey() +
+                        "' names no sea.loop of the module (loop names: "
+                        "sea-stamp-block-ids)");
+        ++ruleErrors;
+      }
     if (manifest.empty())
       return;
-    json::Value file = summaryManifest(std::move(programs), strip);
+    json::Value file =
+        summaryManifest(std::move(programs), strip && !instrumentOnly);
     if (failed(writeFileAtomic(
             manifest,
             [&](raw_ostream &os) {
@@ -892,6 +1086,10 @@ public:
               return success();
             },
             "summarize.manifest-out", "sea-summarize-loops{manifest}")))
+      return signalPassFailure();
+    // the manifest lists the refused loops; the requested obligations
+    // were not made
+    if (ruleErrors)
       return signalPassFailure();
   }
 };

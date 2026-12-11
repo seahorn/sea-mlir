@@ -51,6 +51,7 @@ add_mlir_library(SeaTransforms
   InstantiateAssumes.cpp
   SummarizeLoops.cpp
   LoopWrites.cpp
+  LoopRules.cpp
   TestLoopWrites.cpp
   LiftLoops.cpp
   Lcssa.cpp

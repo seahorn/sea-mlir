@@ -863,8 +863,9 @@ does not test this.
 ## Summaries in two stages
 
 Status: implemented: the plain output (`sea-summarize-loops{strip-markers
-manifest=}`), generated summary functions (`generate=`) and loop names
-(`sea-stamp-block-ids`).
+manifest=}`), generated summary functions (`generate=`), loop names
+(`sea-stamp-block-ids`) and the loop write rules footprint and distinct
+("Loop write rules").
 
 "Summaries: first slice" makes one tool answer for a summarized program:
 `sea-vc --summarize-loops` summarizes, solves, and reports a sat as
@@ -991,7 +992,7 @@ the order), versioned like the loops file (docs/reference/loops-file.md):
     }
   },
   "stripped": true,
-  "version": 1
+  "version": 2
 }
 ```
 
@@ -1101,6 +1102,47 @@ client defines.
 Rejected: unresolved names without declarations (the module would not
 verify, so sea-opt fails after the pass) and a default definition `true`
 (a missing definition would pass as the weakest invariant).
+
+### Loop write rules
+
+`footprint=<h>,...`, `distinct=<h>,...` and `instrument-only=true` apply
+the loop write rules of [LoopWriteRules.md](LoopWriteRules.md) (sections
+4.1 and 4.3) to the loops with those head ids, before summarization:
+
+    sea-opt --mlir-print-debuginfo --sea-stamp-block-ids \
+      --sea-summarize-loops='generate=inv footprint=1 distinct=1 strip-markers=true manifest=m.json' \
+      in.mlir -o obl.mlir
+    sea-vc --link=defs.mlir --lower --seam obl.mlir                       # summary, within, distinct
+    sea-vc --link=defs.mlir --lower --seam --ackermannize=off --check-inb obl.mlir   # in bounds (rests_on)
+
+- They need the two-stage form, `strip-markers=true manifest=<file>`
+  (`instrument-only`: `manifest=<file>`); otherwise error
+  `summarize.rules-two-stage`. The named loop must have a summary, given
+  or from `generate=` (`summarize.rule-head`, also for a head id that
+  names no loop of the module).
+- footprint declares `@<program>.loop.<head>.fp.lo` / `.fp.len` (the
+  integer state components, then the integer inputs -> i64), defined by
+  the `--link` side file, and asserts after each write of the written
+  memory that it lies in the bytes `[lo, lo + len)` from the write's base
+  (`sea.loop.within`).
+- distinct asserts before each write that its bytes are unmarked in a
+  ghost shadow memory local to the iteration, then marks them
+  (`sea.loop.distinct`): no byte is written twice in one iteration.
+- `instrument-only=true` writes the instrumented loop and summarizes
+  nothing: the program for bounded runs (`sea-vc --unroll`), whose sat is
+  a run of the source.
+- Refusals are errors (LoopWriteRules.md, section 4.4): the summary
+  refusals, `summarize.write-memories` / `-memory-kind` / `-op` / `-base`,
+  `summarize.pair-cfg` (distinct), `summarize.rule-name-clash`. The pass
+  still writes the manifest, with the loop `status: refused`.
+- The manifest is version 2. Per ruled loop: `rules` (`{rule, status:
+  applied | refused | skipped, refusal, rests_on}`; distinct rests on
+  `--check-inb` of its program), `writes` (`memory`: the state index,
+  `base`: the `ins` index, `updates`: `{at, op}`), the declarations in
+  `functions` (roles `fp.lo`, `fp.len`), and the assert roles `within`
+  and `distinct`. Under `instrument-only` the loop's `status` is
+  `instrumented`, and `asserts` lists the rule asserts only. Version 1
+  fields are unchanged.
 
 ### Loop names
 

@@ -64,7 +64,7 @@
 // MAN: "refusal": "summarize.nested",
 // MAN-NEXT: "status": "refused"
 // MAN: "stripped": true,
-// MAN-NEXT: "version": 1
+// MAN-NEXT: "version": 2
 
 // A refused loop keeps its summary.
 // WARN-DAG: [summarize.nested]
