@@ -163,6 +163,10 @@ KILLS = {"diff-self-x": [2, 0]}
 # order without the extension, and with one this checker does not know
 CASES["order-noext"] = CASES["order"][:5] + ([],)
 CASES["order-unknown"] = CASES["order"][:5] + (["ptr-erasure", "ptr-theory"],)
+# ptr-erasure in the log, pointer operators in term files that do not list it
+CASES["order-nolayer"] = CASES["order"]
+# a log without ptr-erasure and term files that list it: the log lacks it
+CASES["order-filelayer"] = CASES["order"][:5] + ([],)
 
 
 def main(out):
@@ -180,11 +184,18 @@ def main(out):
         inroot = int(lines[-1].split()[0])
         log.append(js({"t": "q", "in": [inroot], "out": [root]}))
         outl = [line for line in outp.splitlines() if line]
+        # the term files list the layers the log declares; "nolayer": the
+        # pointer operators without ptr-erasure in the files (terms.layer)
+        head = "sea-terms 1"
+        if ("ptr-erasure" in ext and not name.endswith("-nolayer")) or name.endswith(
+            "-filelayer"
+        ):
+            head = "sea-terms 2 bv ptr-erasure"
         with open(os.path.join(out, name + ".in.terms"), "w") as f:
-            f.write("sea-terms 1\n%s\nassert %d\n" % ("\n".join(lines), inroot))
+            f.write("%s\n%s\nassert %d\n" % (head, "\n".join(lines), inroot))
         with open(os.path.join(out, name + ".out.terms"), "w") as f:
             f.write(
-                "sea-terms 1\n%s\nassert %s\n" % ("\n".join(outl), outl[-1].split()[0])
+                "%s\n%s\nassert %s\n" % (head, "\n".join(outl), outl[-1].split()[0])
             )
         with open(os.path.join(out, name + ".log"), "w") as f:
             f.write("\n".join(log) + "\n")

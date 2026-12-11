@@ -325,9 +325,18 @@ sorts `bool`, `bv<w>` and `other`, and the foreign layer.
 - Version 1 (`sea-terms 1`) is the core alone. Its header has no layer
   list.
 - Version 2 lists the file's layers after the version, `bv` among them:
-  `sea-terms 2 bv arrays`. A writer uses version 2 only when the file has
-  a node of a layer beyond `bv`; a file of the core alone stays version 1,
-  byte for byte.
+  `sea-terms 2 bv ptr-erasure arrays`. The layers are `bv`, `ptr-erasure`
+  and `arrays`, in this order. A writer uses version 2 only when its log
+  declares a layer beyond `bv` or the file has a node of one; a file of the
+  core alone stays version 1, byte for byte.
+
+The layer `ptr-erasure` has no sorts of its own: its operators (`ptr-index`,
+`ptr-index-nusw`, `ptr-index-nuw`, `offset`, `ptr-diff`, `ptr-eq`,
+`overlap`, `addr`, `ptr-to-int`, `ptr-from-int`, `ptr-to-bits`,
+`ptr-from-bits`, `ptr-segment`) are `app` nodes, and their meaning is given
+by the log (RewriteLog.md, "Pointers"). A term file with an `app` of one of
+these names lists the layer; the checker refuses one that does not
+(`terms.layer`).
 
 A reader rejects a version it does not read, a layer it does not support
 (`terms.layer`), a layer named twice, a version 2 header without `bv`, a
@@ -343,8 +352,8 @@ the version.
 
 The arena log (Arena.md, "Log format"; RewriteLog.md, "Header") follows the
 same scheme: `{"t":"arena","version":1}` is the core, version 2 has
-`"layers":["bv",...]` (there also `ptr-erasure`, a meaning of foreign
-pointer operators that needs no term-file layer).
+`"layers":["bv",...]`. A term file's layers are the layers of its log
+(RewriteLog.md, "Header").
 
 ### The arrays layer
 

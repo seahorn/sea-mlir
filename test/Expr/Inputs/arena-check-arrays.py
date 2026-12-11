@@ -195,7 +195,8 @@ CASES = {
         10,
         '0 atom %s "m"\n1 atom bv8 "p"\n2 select bv8 0 1\n3 atom bv8 "j"\n'
         "4 = bool 2 3\n" % A,
-        ext=["arrays", "ptr-erasure"],
+        ext=["ptr-erasure", "arrays"],
+        fext=["ptr-erasure", "arrays"],
     ),
 }
 # attacks: a skip whose indices are not decided apart, a hit at distinct

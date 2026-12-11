@@ -64,6 +64,13 @@ bool writeExprTerms(llvm::raw_ostream &os, ExprFactory &efac,
     for (NodeId n : cone)
       layered |= arr->isLayerOp(n) || !arr->arraySort(n).empty();
   }
+  // the layer ptr-erasure, listed when the cone has a pointer operator
+  bool ptrOps = false;
+  for (NodeId n : cone)
+    if (A.op(n) == Op::Opaque && isPtrOpName(B.opaqueName(A.param(n)))) {
+      ptrOps = true;
+      break;
+    }
   if (pureBv) {
     // what is outside the Boolean / bit-vector layer, by kind, counted
     std::map<std::string, uint64_t> foreign;
@@ -118,8 +125,19 @@ bool writeExprTerms(llvm::raw_ostream &os, ExprFactory &efac,
   }
   std::string text, why;
   llvm::raw_string_ostream ts(text);
+  TermLayer layer;
+  if (layered)
+    layer = arr->layer();
+  else
+    layer.line = [](NodeId, std::string &, std::string &, std::vector<NodeId> &,
+                    std::string &) { return true; };
+  layer.words.clear();
+  if (ptrOps)
+    layer.words.push_back("ptr-erasure");
+  if (layered)
+    layer.words.push_back("arrays");
   if (!writeTerms(ts, A, rs, B, sortOf, why,
-                  layered ? &arr->layer() : nullptr)) {
+                  layered || ptrOps ? &layer : nullptr)) {
     err = {"terms.sort", why};
     return false;
   }
@@ -537,14 +555,19 @@ bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
                           " header has no layers (they need version " + v2 +
                           ")");
       } else if (t[1].text == v2) {
-        // the layers: bv (required) and arrays
-        bool bv = false;
+        // the layers: bv (required), ptr-erasure (its operators are apps
+        // here) and arrays
+        bool bv = false, ptrEr = false;
         for (size_t i = 2; i < t.size(); ++i) {
-          bool &seen = t[i].text == "bv" ? bv : arrays;
-          if (t[i].quoted || (t[i].text != "bv" && t[i].text != "arrays"))
+          bool &seen = t[i].text == "bv"       ? bv
+                       : t[i].text == "arrays" ? arrays
+                                               : ptrEr;
+          if (t[i].quoted || (t[i].text != "bv" && t[i].text != "arrays" &&
+                              t[i].text != "ptr-erasure"))
             return fail("terms.layer", "'" + t[i].text +
                                            "' is not a layer this reader "
-                                           "supports (bv, arrays)");
+                                           "supports (bv, ptr-erasure, "
+                                           "arrays)");
           if (seen)
             return fail("terms.layer", "layer '" + t[i].text + "' twice");
           seen = true;

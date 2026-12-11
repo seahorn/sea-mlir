@@ -33,6 +33,18 @@ void writeTermName(llvm::raw_ostream &os, llvm::StringRef name) {
   os << '"';
 }
 
+bool isPtrOpName(llvm::StringRef name) {
+  static const char *const names[] = {
+      "ptr-index",  "ptr-index-nusw", "ptr-index-nuw", "offset",
+      "ptr-diff",   "ptr-eq",         "overlap",       "addr",
+      "ptr-to-int", "ptr-from-int",   "ptr-to-bits",   "ptr-from-bits",
+      "ptr-segment"};
+  for (const char *n : names)
+    if (name == n)
+      return true;
+  return false;
+}
+
 bool writeTerms(llvm::raw_ostream &os, const Arena &A,
                 llvm::ArrayRef<NodeId> roots, const LogNames &names,
                 llvm::function_ref<Sort(NodeId)> sortOf, std::string &err,

@@ -28,7 +28,10 @@ OK: verdict: ok
 
 // a pointer index: the skip needs the erased indices (p + 1 != p)
 RUN: %{chk} %t/ptr-skip.log --input %t/ptr-skip.in.terms --output %t/ptr-skip.out.terms | FileCheck %s --check-prefix=OK
-RUN: not %{chk} %t/ptr-skip-noptr.log --input %t/ptr-skip-noptr.in.terms --output %t/ptr-skip-noptr.out.terms | FileCheck %s --check-prefix=WALK
+RUN: not %{chk} %t/ptr-skip-noptr.log --unbound | FileCheck %s --check-prefix=WALK
+// the term files with the pointer operator and no ptr-erasure: terms.layer
+RUN: not %{chk} %t/ptr-skip-noptr.log --input %t/ptr-skip-noptr.in.terms --output %t/ptr-skip-noptr.out.terms | FileCheck %s --check-prefix=PTRLAYER
+PTRLAYER: error: [terms.layer] {{.*}}ptr-skip-noptr.in.terms:{{[0-9]+}}: the pointer operator 'ptr-index' needs the layer ptr-erasure in the header
 
 // a cited fact: the skip cites an f step i != j (trusted: partial); the
 // same skip without the citation is rejected
@@ -86,7 +89,7 @@ LNOBV: error: [log.format] line 1: version 2: layers is a list of distinct strin
 RUN: not %{chk} %t/terms-v3.log --input %t/terms-v3.in.terms --output %t/terms-v3.out.terms | FileCheck %s --check-prefix=TV3
 TV3: error: [terms.format] {{.*}} version '3': this checker reads 1 and 2
 RUN: not %{chk} %t/terms-lists.log --input %t/terms-lists.in.terms --output %t/terms-lists.out.terms | FileCheck %s --check-prefix=TLISTS
-TLISTS: error: [terms.layer] {{.*}} 'lists' is not a layer this checker supports (bv, arrays)
+TLISTS: error: [terms.layer] {{.*}} 'lists' is not a layer this checker supports (bv, ptr-erasure, arrays)
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

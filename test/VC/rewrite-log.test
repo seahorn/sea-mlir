@@ -38,7 +38,7 @@ RUN: sea-vc %S/ptr-index-replay-mem.mlir --lower --simplify --ackermannize=off -
 RUN: head -n 1 %t/arr.log | FileCheck %s --check-prefix=ARRHEAD
 ARRHEAD: {"t":"arena","version":2,"layers":["bv","ptr-erasure","arrays"],
 RUN: FileCheck %s --check-prefix=ARRTERMS < %t/arr.in.terms
-ARRTERMS: sea-terms 2 bv arrays
+ARRTERMS: sea-terms 2 bv ptr-erasure arrays
 ARRTERMS: const-array array<bv64,bv8>
 ARRTERMS: store array<bv64,bv8>
 ARRTERMS: select bv8
@@ -49,7 +49,7 @@ RUN: sea-terms %t/arr.terms --solve=z3 | FileCheck %s --check-prefix=ARRSAT
 ARRSAT: result: sat
 RUN: sed -e '1s/ arrays$/ tables/' %t/arr.terms > %t/badlayer.terms
 RUN: not sea-terms %t/badlayer.terms --solve=z3 2>&1 | FileCheck %s --check-prefix=BADLAYER
-BADLAYER: 'tables' is not a layer this reader supports (bv, arrays) [terms.layer]
+BADLAYER: 'tables' is not a layer this reader supports (bv, ptr-erasure, arrays) [terms.layer]
 RUN: sed -e '1s/ arrays$//' %t/arr.terms > %t/nolayer.terms
 RUN: not sea-terms %t/nolayer.terms --solve=z3 2>&1 | FileCheck %s --check-prefix=NOLAYER
 NOLAYER: 'array<bv64,bv8>' is not a sort
@@ -64,6 +64,11 @@ RUN: FileCheck %s --check-prefix=PTRHEAD < %t/ptr.log
 PTRHEAD: "version":2,"layers":["bv","ptr-erasure"]
 PTRHEAD: "rule":"cmp.ite-push","class":"ptr(bool)"
 RUN: FileCheck %s --check-prefix=PTRSORT < %t/ptr.in.terms
+PTRHDR: sea-terms 2 bv ptr-erasure
+RUN: FileCheck %s --check-prefix=PTRHDR --match-full-lines < %t/ptr.in.terms
+RUN: head -n 1 %t/ptr.out.terms | FileCheck %s --check-prefix=PTRHDR --match-full-lines
+RUN: head -n 1 %t/bug.in.terms | FileCheck %s --check-prefix=BVHDR --match-full-lines
+BVHDR: sea-terms 1
 PTRSORT: app bv64 "ptr-from-int"
 PTRSORT: app bool "ptr-eq"
 RUN: %{chk} %t/ptr.log --input %t/ptr.in.terms --output %t/ptr.out.terms | FileCheck %s --check-prefix=OK

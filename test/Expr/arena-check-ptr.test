@@ -31,11 +31,12 @@ RETRY: ptr.erased: 0
 RETRY: ptr.retried: 1
 RETRY: verdict: ok
 
-// without the extension the pointer operators are uninterpreted: rejected
-RUN: not %{chk} %t/order-bool-noext.log --input %t/order-bool-noext.in.terms --output %t/order-bool-noext.out.terms | FileCheck %s --check-prefix=OPB
+// without the extension the pointer operators (the log alone: with term
+// files they are refused first, terms.layer, below) are uninterpreted: rejected
+RUN: not %{chk} %t/order-bool-noext.log --unbound | FileCheck %s --check-prefix=OPB
 OPB: error: [e.bool]
 OPB: verdict: rejected
-RUN: not %{chk} %t/to-int-lin-noext.log --input %t/to-int-lin-noext.in.terms --output %t/to-int-lin-noext.out.terms | FileCheck %s --check-prefix=OPL
+RUN: not %{chk} %t/to-int-lin-noext.log --unbound | FileCheck %s --check-prefix=OPL
 OPL: error: [e.lin]
 OPL: verdict: rejected
 
@@ -52,8 +53,17 @@ NOWRAP: verdict: rejected
 RUN: not %{chk} %t/segment.log --input %t/segment.in.terms --output %t/segment.out.terms | FileCheck %s --check-prefix=SEG
 SEG: error: [e.ptr] {{.*}} erasure: node 2 (opaque:ptr-segment bv64) has no definition here
 
+// a term file with a pointer operator lists ptr-erasure, and only if its
+// log does
+RUN: not %{chk} %t/order-nolayer.log --input %t/order-nolayer.in.terms --output %t/order-nolayer.out.terms | FileCheck %s --check-prefix=NOLAYER
+NOLAYER: error: [terms.layer] {{.*}}order-nolayer.in.terms:{{[0-9]+}}: the pointer operator 'ptr-eq' needs the layer ptr-erasure in the header
+RUN: not %{chk} %t/order-noext.log --input %t/order-noext.in.terms --output %t/order-noext.out.terms | FileCheck %s --check-prefix=NOLAYER2
+NOLAYER2: error: [terms.layer] {{.*}}order-noext.in.terms:{{[0-9]+}}: the pointer operator 'ptr-eq' needs the layer ptr-erasure in the header
+RUN: not %{chk} %t/order-filelayer.log --input %t/order-filelayer.in.terms --output %t/order-filelayer.out.terms | FileCheck %s --check-prefix=FILELAYER
+FILELAYER: error: [terms.layer] {{.*}}order-filelayer.in.terms has the layer ptr-erasure, which the log does not declare
+
 // the class needs the extension; an unknown extension is refused
-RUN: not %{chk} %t/order-noext.log --input %t/order-noext.in.terms --output %t/order-noext.out.terms | FileCheck %s --check-prefix=NOEXT
+RUN: not %{chk} %t/order-noext.log --unbound | FileCheck %s --check-prefix=NOEXT
 NOEXT: error: [e.ptr] {{.*}} the log does not declare the ptr-erasure extension
 RUN: not %{chk} %t/order-unknown.log --input %t/order-unknown.in.terms --output %t/order-unknown.out.terms | FileCheck %s --check-prefix=UNKNOWN
 UNKNOWN: error: [log.layer] line 1: the log needs the layer ptr-theory, which this checker does not support

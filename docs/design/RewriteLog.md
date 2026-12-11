@@ -124,9 +124,12 @@ bit-vector query is written. A log that needs a layer beyond it is version
 `ptr-erasure`: the query has pointer operators or sorts (section
 "Pointers"); `arrays`: with `--rewrite-log-arrays`, the query has array
 operators (section "Arrays"). The term files follow the same scheme
-(ArenaFormat.md, "Versions and layers"): `sea-terms 1` is the core,
-`sea-terms 2 bv arrays` a file with arrays; a term file's layers are among
-its log's (else `terms.layer`). A version 1 header with a layer list is
+(ArenaFormat.md, "Versions and layers"): `sea-terms 1` is the core; a log
+with layers has term files with the same layers, `sea-terms 2 bv ptr-erasure`,
+`sea-terms 2 bv arrays` or `sea-terms 2 bv ptr-erasure arrays`. The
+checker refuses a term file that lists a layer its log lacks, and one with
+a pointer operator whose header lacks `ptr-erasure` (both `terms.layer`);
+a file that lists fewer layers than its log is read with those it lists. A version 1 header with a layer list is
 refused (`log.format`), as is a version the checker does not read
 (`log.version`) and a layer it does not support (`log.layer`). Checkers
 that read only version 1 (the Lean readers) refuse version 2 logs and
@@ -347,7 +350,7 @@ then have no class.
 
 With `sea-vc --rewrite-log-arrays`, a query with array operators gets the
 layer `arrays` in the header (version 2) and term files `sea-terms 2 bv
-arrays`
+[ptr-erasure] arrays`
 (ArenaFormat.md, "The arrays layer"): arrays of bit-vectors indexed by
 bit-vectors have the sort `array<bvI,bvE>` (a pointer index or element is
 `bv<w>` under ptr-erasure), and `select`, `store` and `const-array` have

@@ -505,7 +505,9 @@ INPUT: positional file or - (stdin); --from=auto|terms|smt2 (auto: a term
   refused (terms.not-bv). `sea-terms 2 bv arrays` (sea-vc --terms
   --terms-arrays) adds bit-vector arrays: select, store, const-array;
   another version or layer is refused (terms.format, terms.layer);
-  --out-terms keeps the layer. SMT-LIB: z3 parses it, the asserts conjoined;
+  --out-terms keeps the layer. The layer ptr-erasure (`sea-terms 2 bv
+  ptr-erasure`, written by sea-vc --rewrite-log) is read as a header; its
+  operators are apps, so such a file is refused as terms.not-bv. SMT-LIB: z3 parses it, the asserts conjoined;
   distinct (pairwise disequalities), bvcomp, rotate_left / right,
   ext_rotate_left / right and repeat are written with the operators of
   the term format; another operator z3 has and Expr has not is an error

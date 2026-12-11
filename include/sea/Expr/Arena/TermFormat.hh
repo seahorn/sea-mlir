@@ -33,14 +33,21 @@ namespace arena {
 
 /// The header line's version (ArenaFormat.md, "Versions and layers"):
 /// version 1 is the bit-vector core alone (`sea-terms 1`); a file with a
-/// layer beyond it is version 2 and lists its layers (`sea-terms 2 bv
-/// arrays`).
+/// layer beyond it is version 2 and lists its layers, the log's layers
+/// (`sea-terms 2 bv ptr-erasure arrays`).
 constexpr unsigned kTermFormatVersion = 1;
 constexpr unsigned kTermFormatVersionLayers = 2;
 
 /// \p name as a quoted name of the format: printable ASCII but `"` and `\`
 /// as is, `\"`, `\\`, every other byte `\xHH`.
 void writeTermName(llvm::raw_ostream &os, llvm::StringRef name);
+
+/// True if \p name is a pointer operator of the layer ptr-erasure
+/// (ArenaFormat.md, "Versions and layers"): ptr-index, ptr-index-nusw,
+/// ptr-index-nuw, offset, ptr-diff, ptr-eq, overlap, addr, ptr-to-int,
+/// ptr-from-int, ptr-to-bits, ptr-from-bits, ptr-segment. A term file with
+/// an `app` of one lists the layer in its header.
+bool isPtrOpName(llvm::StringRef name);
 
 /// A layer of the format above the core (ArenaFormat.md, "Versions and
 /// layers"), as the writer applies it: the words the header names after

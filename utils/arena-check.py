@@ -226,7 +226,12 @@ layers"): a version 1 log or term file (`sea-terms 1`) is the bit-vector
 core alone. Version 2 lists its layers: {"t":"arena","version":2,
 "layers":["bv","ptr-erasure","arrays"]}, `sea-terms 2 bv arrays`. A layer
 this checker does not support is refused (log.layer, terms.layer), as is
-a term file with a layer its log does not list (terms.layer).
+a term file with a layer its log does not list (terms.layer), or with a
+pointer operator (an app named as in POINTERS below) and no ptr-erasure in
+its header (terms.layer). The writers list the log's layers in the term
+files: bv, ptr-erasure, arrays as the log has them. A file may list fewer
+layers than its log (its claim is read with the layers it lists) but not
+more.
 
 ARRAYS: without the layer arrays, select, store, const-array and every
 other foreign operator are uninterpreted (congruence only): app nodes of
@@ -3771,7 +3776,7 @@ class Oracle:
 TERMS_HEADER = ["sea-terms", "1"]
 # version 2: the header lists the file's layers, bv (the core) among them
 TERMS_V2 = "2"
-TERMS_LAYERS = ("bv", "arrays")
+TERMS_LAYERS = ("bv", "ptr-erasure", "arrays")
 _TTOK = re.compile(r'[ \t]+|"((?:[ !#-\[\]-~]|\\["\\]|\\x[0-9a-f]{2})*)"|([!#-~]+)')
 _NAT = re.compile(r"0|[1-9][0-9]*")
 
@@ -3804,7 +3809,8 @@ def _tokens(line, fail):
 
 def read_terms(data, src, ext=None):
     """(d steps, root ids) of a term file (bytes); its layers (the header's
-    words after the version: arrays) go to the set ext."""
+    words after the version: ptr-erasure, arrays) go to the set ext. A
+    file with a pointer operator lists ptr-erasure (terms.layer)."""
 
     def fail(msg):
         raise Reject("terms.format", "%s:%d: %s" % (src, lineno, msg))
@@ -3893,6 +3899,16 @@ def read_terms(data, src, ext=None):
                 fail("extract needs hi and lo")
             s.hi, s.lo, rest = nat(rest[0]), nat(rest[1]), rest[2:]
         s.args = tuple(nat(a) for a in rest)
+        if (
+            s.opaque
+            and (s.op in PTR_DEFS or s.op in PTR_UNDEFINED)
+            and "ptr-erasure" not in layers
+        ):
+            raise Reject(
+                "terms.layer",
+                "%s:%d: the pointer operator %r needs the layer ptr-erasure "
+                "in the header" % (src, lineno, s.op),
+            )
         sorts.setdefault(s.id, s.sort)
         steps.append(s)
     if not header:

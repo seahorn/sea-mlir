@@ -58,8 +58,8 @@ struct TermsWritten {
 /// count). A node whose sort the type checker does not know is terms.sort.
 /// With \p arrays, select / store / const-array of bit-vector arrays, the
 /// atoms and ites of such arrays, are written in the arrays layer
-/// (ArenaFormat.md, "Versions and layers"; header `sea-terms 2 bv arrays` when
-/// the cone has one) and are not refused by \p pureBv.
+/// (ArenaFormat.md, "Versions and layers"; header `sea-terms 2 bv [ptr-erasure]
+/// arrays` when the cone has one) and are not refused by \p pureBv.
 bool writeExprTerms(llvm::raw_ostream &os, ExprFactory &efac,
                     llvm::ArrayRef<Expr> roots, bool pureBv, TermsError &err,
                     TermsWritten *written = nullptr, bool arrays = false);
