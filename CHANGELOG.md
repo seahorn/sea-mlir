@@ -17,6 +17,12 @@
   --sea-expand-box-set` alone refuses such a set,
   `box-set.shadow-pointer-expand`. The expansions of `sea.mem.fill`,
   memset, memmove and wide accesses already ran over the keys.
+- `--seam` (default `--seam-box-set=all`) no longer expands a
+  constant-count `sea.box.set` of a pointer-indexed shadow memory: it is
+  the mgen term over pair keys. Where a cell's offset off(p) + stride*t
+  reaches 2^w the verdict now follows the interpreter (the expansion of
+  the previous release wrapped the offset: an `unsat` there can now be
+  `sat`, and the reverse).
 - A `sat` whose replay reaches the interpreter step limit (for example in a
   `sea.box.set` of many cells, below the 2^20-cell limit) is error
   `vc.replay-impossible`, `result: unknown`, exit 1; it was
@@ -120,7 +126,10 @@
   count. The op verifier accepts a set on a key-indexed memory
   (`box-set.key-index` is gone); `sea-run` runs it and refuses a step
   that carries into the key's base; `sea-vc` refuses a kept one whose
-  run it cannot bound (`shadow.key-step`).
+  run it cannot bound (`shadow.key-step`). A set on a key-indexed data
+  memory (exact layout, not rooted at a shadow constant) is the mgen term
+  under `--seam` too, its run one A-INB range from the key, as for an
+  exact data memory with a 64-bit index (docs/design/BoxSet.md, "SeaM").
 
 ### Changes
 - `sea-summarize-loops` is a module pass (one manifest per module):

@@ -9,14 +9,16 @@
 //    129 bits, so sea-lower-shadow makes the count min(n, 2^62). Without
 //    it a run from the size-0 object a reaches a + 2^65, the key of b's
 //    first cell when b is placed right after a (--place-slots=none, b's
-//    base = a's + 1): the VC would answer sat, and the replay fails.
+//    base = a's + 1): the VC would answer sat, whose replay cannot run (a
+//    count above the interpreter's 2^20-cell limit: vc.replay-impossible,
+//    result unknown). Under the default placement b's base is not a's + 1,
+//    so only the compact placement pins the clamp.
 // RUN: sea-vc %s --lower --seam --seam-stats --seam-check --program=sym | FileCheck %s --check-prefixes=GEN,UNSAT,VALID
 // RUN: sea-vc %s --lower --mem=lambda --program=sym | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --lower --seam --seam-stats --program=sym_bad | FileCheck %s --check-prefixes=GEN,SAT
 // RUN: sea-vc %s --lower --mem=lambda --program=sym_bad | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --lower --seam --place-slots=none --program=clamp | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --lower --mem=lambda --place-slots=none --program=clamp | FileCheck %s --check-prefix=UNSAT
-// RUN: sea-vc %s --lower --seam --program=clamp | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-opt %s --sea-lower-shadow | FileCheck %s --check-prefix=LOWER
 // RUN: not sea-vc %s --lower --program=sym 2>&1 | FileCheck %s --check-prefix=EXPAND
 // REQUIRES: z3

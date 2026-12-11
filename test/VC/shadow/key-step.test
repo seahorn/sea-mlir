@@ -27,6 +27,7 @@
 // RUN: not sea-vc %t/bset_off.mlir --lower --mem=lambda 2>&1 | FileCheck %s
 // RUN: not sea-vc %t/bset_off.mlir --lower 2>&1 | FileCheck %s
 // RUN: not sea-vc %t/bset_count.mlir --lower --seam 2>&1 | FileCheck %s
+// RUN: not sea-vc %t/bset_count.mlir --lower --mem=lambda 2>&1 | FileCheck %s
 // RUN: sea-vc %t/bset_ok.mlir --lower --seam 2>&1 | FileCheck %s --check-prefix=BOX-OK
 // RUN: sea-vc %t/bset_ok.mlir --lower --mem=lambda 2>&1 | FileCheck %s --check-prefix=BOX-OK
 // CHECK: [shadow.key-step]

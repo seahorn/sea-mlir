@@ -240,6 +240,7 @@ sets mgen takes; the others are expanded (a constant count) or refused
 | shadow, address index (exact or keyed) | yes | no A-INB range |
 | shadow, pointer index | yes, over pair keys (section "Pair keys") | no A-INB range; sea-lower-shadow keys the set and clamps its count |
 | shadow, key index (`!sea.key<v>`) | yes, when its run provably stays in the key's block (else `shadow.key-step`) | as the pointer index |
+| data, key index (`!sea.key<v>`, exact layout, not rooted at a shadow constant) | yes | as an exact data memory: its run (stride 1; a stride above 1 is `box-set.stride-layout`) is one A-INB range of n units from the key, the premise `execGenTerm` states (`accessRange`, an assumed access in `seam.premises`); an index of 2v + 1 >= 64 bits (v >= 32; a narrower key gets the rule of an index below 64 bits), so the length zext(n) holds every count. Use: an input precondition T[k + t] == f(t) on a nondet root (test/VC/box-set/key-data.mlir); `shadow.key-step` applies to its key as to a shadow one |
 | data, exact layout, index of at least 64 bits | yes | its run (stride 1) is one A-INB range of n units, n itself at w >= 64 |
 | data, exact layout, index below 64 bits | no | a w-bit length cannot hold a count of 2^w or more cells; the range premise would have to say so |
 | keyed, not shadow (companion form) | no | its ranges need a mirror (memset's companion treatment) |
@@ -381,7 +382,9 @@ pointer set, unsat at w = 1..6; `noclamp`: the count n instead, sat). It needs n
 pair keys' own (LAYOUT: distinct bases). Without the clamp the key set of
 a large count would pass 2^(w+1) and carry into the next base, the block
 of an object placed right after (test/VC/box-set/pair-symbolic.mlir,
-`@clamp`: a size-0 object and `--place-slots=none`).
+`@clamp`: a size-0 object and `--place-slots=none`; without the clamp the
+VC answers sat there, and the replay cannot run the count: above the
+interpreter's 2^20-cell limit, `vc.replay-impossible`, result unknown).
 
 **Checks.** sea-lower-shadow's postcondition asks, for every set it keys,
 that the run provably stays in its key's block (`keyRunBounded`, the

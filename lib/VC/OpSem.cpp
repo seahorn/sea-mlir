@@ -1574,8 +1574,9 @@ LogicalResult SeaOpSem::execBoxSet(BoxSetOp op, OpSemContext &ctx) {
 /// (MemOps.hh; docs/design/BoxSet.md, "SeaM"): the body encoded once over
 /// tv, a 64-bit constant of the op's own (`mgen.t.<result>`), free in the
 /// body only. sea-expand-box-set (keep-seam) keeps the sets of a shadow
-/// memory with an address index and of an exact data memory with an index
-/// of at least 64 bits; a data memory's run is a range access of n units
+/// memory (address, key or pointer index; a pointer index over pair keys,
+/// sea-lower-shadow) and of an exact data memory with an index of at
+/// least 64 bits; a data memory's run is a range access of n units
 /// from d (A-INB, as a memset's; stride 1: the verifier). The rules decide
 /// a read over it (SeaMRules.hh rowGen); the boundary translates what is
 /// left by its read equation.
