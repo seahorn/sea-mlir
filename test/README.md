@@ -94,6 +94,14 @@ An oracle checks meaning against an independent reference. Today:
   and change no status), and the test replays it on the written inputs
   (`Transforms/inline-loops-dump.test`).
 
+- `Transforms/inline-calls-random.test` + `unittests/InlineCalls`:
+  `sea.call` in the interpreter (the macro's body on the operand values)
+  vs sea-inline-calls (copies of the bodies), on random modules (macros
+  over i8 with every binary op, icmp + select and calls of earlier macros;
+  calls in a program block, in a CFG loop, in a `sea.box.all` body and in a `sea.box.set` body (a one-result macro; a load after it);
+  assumes on a macro's i1, an assert on a result): on the same inputs the
+  same status, prints and reads (docs/design/PureFunctions.md).
+
 - `Transforms/summarize-loops-random.test` + `unittests/SummarizeLoops`:
   the simulation half of the loop summary theorem
   (docs/design/PureLoops.md, "Formal semantics and summaries") on sampled

@@ -72,6 +72,7 @@ llvm_config.add_tool_substitutions(
         "sea-lcssa-test",
         "sea-unroll-ctx-test",
         "sea-inline-loops-test",
+        "sea-inline-calls-test",
         "sea-summarize-loops-test",
         "sea-lift-loops-test",
         "sea-block-order-test",

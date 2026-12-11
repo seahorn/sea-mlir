@@ -1,0 +1,57 @@
+// Declarations and linking (docs/design/PureFunctions.md, section 4,
+// "Declarations"): a body-less private sea.func is resolved by a
+// definition of the same signature from either side (the input or a side
+// file); two declarations of one name merge; signatures must agree.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+
+// A declaration in a side file, the definition in the input.
+// RUN: sea-vc --link=%t/decl.mlir --lower %t/def-main.mlir | FileCheck %s --check-prefix=UNSAT
+// The declaration in the input and in a side file, the definition in a
+// second side file: the declarations merge, the definition resolves them.
+// RUN: sea-vc --link=%t/decl.mlir --link=%t/def.mlir --lower %t/decl-main.mlir | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-run --link=%t/decl.mlir --link=%t/def.mlir --input=1=3 %t/decl-main.mlir | FileCheck %s --check-prefix=HALT
+// UNSAT: result: unsat
+// HALT: status: halted
+// Two declarations with different signatures.
+// RUN: not sea-vc --link=%t/decl2.mlir --lower %t/decl-main.mlir 2>&1 | FileCheck %s --check-prefix=MISMATCH
+// MISMATCH: @le of side file '{{.*}}decl2.mlir' has another signature{{.*}}[link.signature-mismatch]
+
+//--- def-main.mlir
+sea.func @le(%x: i32, %y: i32) -> i1 {
+  %c = sea.icmp ule, %x, %y : i32
+  sea.return %c : i1
+}
+sea.program @p {
+  %a = sea.const 3 : i32
+  %b = sea.const 5 : i32
+  %c = sea.call @le(%a, %b) : (i32, i32) -> i1
+  sea.assert %c
+  sea.halt
+}
+
+//--- decl-main.mlir
+sea.func private @le(i32, i32) -> i1
+sea.program @p {
+  %a = sea.nondet "a" [1] : i32
+  %b = sea.const 5 : i32
+  %lt = sea.icmp ult, %a, %b : i32
+  sea.assume %lt
+  %c = sea.call @le(%a, %b) : (i32, i32) -> i1
+  sea.assert %c
+  sea.halt
+}
+
+//--- decl.mlir
+sea.func private @le(i32, i32) -> i1
+
+//--- decl2.mlir
+sea.func private @le(i32) -> i1
+
+//--- def.mlir
+sea.func @le(%x: i32, %y: i32) -> i1 {
+  %c = sea.icmp ule, %x, %y : i32
+  sea.return %c : i1
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

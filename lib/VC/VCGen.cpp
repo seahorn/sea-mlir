@@ -53,6 +53,17 @@ LogicalResult verifyBmcForm(ProgramOp program) {
   if (box.wasInterrupted())
     return failure();
 
+  // a macro call is encoded only through its inlined body
+  WalkResult call = program.walk([&](CallOp op) {
+    diag::error("vc.call-uninlined",
+                "sea.call needs inlining (sea-vc does it first; sea-opt "
+                "--sea-inline-calls; docs/design/PureFunctions.md)",
+                op.getLoc());
+    return WalkResult::interrupt();
+  });
+  if (call.wasInterrupted())
+    return failure();
+
   // a structured loop is encoded only through its CFG form, unrolled
   WalkResult loop = program.walk([&](LoopOp op) {
     diag::error("vc.loop-unlowered",

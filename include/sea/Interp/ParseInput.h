@@ -59,9 +59,25 @@ struct InputNameQuery {
 /// position (see above). Null on
 /// error (reported through the context's diagnostics). With `query`, also
 /// records what each of its names named (before any pass).
+/// Also null when checkTopLevelOps fails. `verify` = false skips the
+/// verifier (the caller verifies later: a module whose calls name macros
+/// of a side file linked after parsing, sea::linkFiles).
 mlir::OwningOpRef<mlir::ModuleOp>
 parseInputFile(llvm::StringRef filename, mlir::MLIRContext *context,
-               InputNameQuery *query = nullptr);
+               InputNameQuery *query = nullptr, bool verify = true);
+
+/// The ops of \p module's body are `sea.program` and `sea.func` only (the
+/// tools select programs and skip macros; anything else would be skipped
+/// in silence): error `input.top-level-op` otherwise.
+mlir::LogicalResult checkTopLevelOps(mlir::ModuleOp module);
+
+/// Refuses a module with a sea.call of a sea.func declaration left without
+/// a definition, anywhere in it (every program and macro; one rule for
+/// every tool, docs/design/PureFunctions.md, section 4, "Declarations"):
+/// error `kind` (call.undefined in sea-inline-calls,
+/// interp.call-undefined in sea-run and the interpreter) at the call.
+mlir::LogicalResult checkUndefinedCalls(mlir::Operation *module,
+                                        llvm::StringRef kind);
 
 } // namespace sea
 

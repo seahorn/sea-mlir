@@ -54,8 +54,10 @@
 #include "sea/Support/Version.h"
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/AssumeFold.h"
+#include "sea/Transforms/InlineCalls.h"
 #include "sea/Transforms/InlineLoops.h"
 #include "sea/Transforms/Lcssa.h"
+#include "sea/Transforms/Link.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
@@ -145,6 +147,11 @@ static cl::opt<std::string> programName(
     "program",
     cl::desc("Program to check; default: the only one (several: an error)"),
     cl::value_desc("name"), cl::cat(catSolve));
+
+static cl::list<std::string> linkFiles(
+    "link",
+    cl::desc("Side file of sea.func macros to link (repeatable); default none"),
+    cl::value_desc("file"), cl::cat(catSolve));
 
 using sea::solver::Backend;
 static cl::opt<Backend>
@@ -3106,9 +3113,25 @@ int main(int argc, char **argv) {
     for (const std::string &sel : *sels)
       if (!StringRef(sel).starts_with("@"))
         splitInputNames.names.push_back(sel);
-  OwningOpRef<ModuleOp> module =
-      sea::parseInputFile(inputFilename, &context, &splitInputNames);
+  // with --link the input may call macros of a side file: verified once
+  // linked (sea::linkFiles)
+  OwningOpRef<ModuleOp> module = sea::parseInputFile(
+      inputFilename, &context, &splitInputNames, linkFiles.empty());
   if (!module)
+    return 1;
+  // --link: the side files' macros, before the inlining (PureFunctions.md,
+  // section 4)
+  if (!linkFiles.empty()) {
+    FailureOr<unsigned> funcs = sea::linkFiles(*module, linkFiles);
+    if (failed(funcs))
+      return 1;
+    gOut->lines() << "link: files=" << linkFiles.size() << " funcs=" << *funcs
+                  << "\n";
+  }
+  // macro calls: inlined first, in every program, before any other pass
+  // or copy sees the program (docs/design/PureFunctions.md, section 3);
+  // exact, so the copies kept for --replay-original are inlined too
+  if (failed(sea::inlineCalls(*module)))
     return 1;
   // --unroll: loop-closed form, then the unrolling, on each program in
   // module order, first, at the seaimp level (Unroll.md, "Where it runs"):
@@ -4566,6 +4589,7 @@ int main(int argc, char **argv) {
     sea::ReachOptions ropts;
     ropts.witnessDir = reachWitness;
     ropts.programPath = inputFilename;
+    ropts.linkFiles.assign(linkFiles.begin(), linkFiles.end());
     ropts.lowered = lower;
     ropts.addr0IsNull = addr0IsNull;
     ropts.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
@@ -7860,6 +7884,7 @@ int main(int argc, char **argv) {
       ropts.order = reachOrder;
       ropts.witnessDir = reachWitness;
       ropts.programPath = inputFilename;
+      ropts.linkFiles.assign(linkFiles.begin(), linkFiles.end());
       ropts.lowered = lower;
       ropts.plantMismatch = reachPlant == "mismatch";
       ropts.query = reachQuery;

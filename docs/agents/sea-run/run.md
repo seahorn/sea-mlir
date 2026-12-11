@@ -8,7 +8,14 @@ The details behind the `sea-run --help` category `run` and the workflow topics o
 
 ```text
 INPUTS: a module with sea.program ops (seaimp ops: error run.seaimp; run
-sea-opt --sea-lower-seaimp first). Loops run with the context of each
+sea-opt --sea-lower-seaimp first) and sea.func macros
+(docs/design/PureFunctions.md); any other top-level op is error
+input.top-level-op. --link=<file> (repeatable) links a side file of
+sea.func macros before the run (link.side-op, link.symbol-clash; the
+merged module is verified once; a definition replaces a body-less
+declaration of its signature, link.signature-mismatch; a call of an
+undefined declaration is interp.call-undefined). A sea.call runs the macro's body on the operands,
+one step per op (a step limit inside it stops at the callee's op). Loops run with the context of each
 site: the iteration indices of its enclosing loops (WTO components),
 outermost first, as sea-unroll names its copies (`[7] ctx [3, 0]`); a
 site has one value per (site, context). An irreducible CFG (which
@@ -88,6 +95,7 @@ How two of these are read:
 The full descriptions; `sea-run --help` shows one line each.
 
 - `--program=<name>`: Program to run (default: the only one); several programs and no `--program` is an error.
+- `--link=<file>`: A side file of sea.func macros (docs/design/PureFunctions.md, section 4), linked into the input before the run; repeatable, in order, text or bytecode. A side file holds sea.func ops only (error `link.side-op`); a symbol defined twice (input and side file, two side files, one file twice) is error `link.symbol-clash`, naming both positions. The merged module is verified once: calls may name macros of any file, recursion across files is `call.recursive`. The macros keep their side-file positions. A body-less `sea.func private @f(...) -> i1` in the input is a declaration: a side file's definition of the same signature replaces it (`link.signature-mismatch` otherwise); a call of a declaration left undefined anywhere in the module (any program or macro, selected or not) is error `interp.call-undefined`, exit 1, checked once before any run, fuzz loop or served request (sea-vc: `call.undefined`, the same rule). A `--reach-witness` file's `replays on:` names the `--link` options.
 - `--input=<site[@addr]=value>`: Value of a nondet site (\<site\>=\<value\>) or of a memory cell (\<site\>@\<addr\>=\<value\>); the site may be a callee (memory: a sea.mem.nondet name) that names one site. A comma-separated list; a comma inside a context (`7@[3,0]=v`) is not a separator. Keys and values: [Reference](#inputs).
 - `--input-file=<file>`: Read inputs from a corpus file (one --input assignment, or nondet: / memread: line, per line); a directory is an error (give one corpus file).
 - `--input-match=<value>`: How --input-file's nondet: lines name their site; only with `--input-file`

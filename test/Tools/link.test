@@ -1,0 +1,260 @@
+// Linking side files of sea.func macros (docs/design/PureFunctions.md,
+// section 4): sea-vc / sea-run --link=<file> (repeatable) and the sea-link
+// pass of sea-opt. A side file holds sea.func ops only; a symbol defined
+// twice is an error; the merged module is verified once, so a call may
+// name a macro of any file (main or side) and recursion across files is
+// refused. The macros keep their positions in the side file.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{link} = --link=%t/specs.mlir --link=%t/le.mlir
+
+// Two loops share Inv = @in_range of specs.mlir.
+// RUN: sea-vc %t/main.mlir %{link} --program=ok --lower --summarize-loops | FileCheck %s --check-prefix=OK
+// OK: link: files=2 funcs=4
+// OK: result: unsat
+
+// The end-to-end report: a wrong Inv's step obligation fails in the side
+// file, inlined at the call in the main file's inv.
+// RUN: bash -c 'sea-vc %t/main.mlir %{link} --program=bad_step --lower --summarize-loops > %t/bad.out 2>&1; test $? -eq 10'
+// RUN: FileCheck %s --check-prefix=STEP < %t/bad.out
+// STEP: link: files=2 funcs=4
+// STEP: replay: assert-at: {{.*}}specs.mlir:[[@LINE+158]]:8 inlined-at={{.*}}main.mlir:[[@LINE+138]]:11{{$}}
+// STEP: name=sea.summary.step
+// STEP: summary-cex: unconfirmed loops=1
+
+// The order of the side files does not matter; the main file alone does
+// not verify (its calls name the side files' macros).
+// RUN: sea-vc %t/main.mlir --link=%t/le.mlir --link=%t/specs.mlir --program=ok --lower --summarize-loops | FileCheck %s --check-prefix=OK
+// RUN: not sea-vc %t/main.mlir --program=ok --lower 2>&1 | FileCheck %s --check-prefix=NOLINK
+// NOLINK: error: 'sea.call' op no sea.func named @
+
+// sea-run runs the linked program: the macros' asserts-at name the side
+// file.
+// RUN: sea-run %t/main.mlir %{link} --program=direct --input=0=5 | FileCheck %s --check-prefix=RUN-OK
+// RUN-OK: status: halted
+// RUN: sea-run %t/main.mlir %{link} --program=direct --input=0=50 | FileCheck %s --check-prefix=RUN-BAD
+// RUN-BAD: status: assert-failed
+// RUN-BAD: assert-at: {{.*}}main.mlir:[[@LINE+133]]:9{{$}}
+
+// The VC inlines the calls: the chain names the three files.
+// RUN: sea-vc %t/main.mlir %{link} --program=direct --lower | FileCheck %s --check-prefix=CHAIN
+// CHAIN: replay: assert-at: {{.*}}main.mlir:[[@LINE+43]]:9 inlined-at={{.*}}le.mlir:[[@LINE+152]]:9,{{.*}}specs.mlir:[[@LINE+145]]:9,{{.*}}main.mlir:[[@LINE+129]]:9{{$}}
+// CHAIN: result: sat
+
+// A bytecode side file links the same way (positions as the bytecode keeps
+// them).
+// RUN: sea-opt %t/le.mlir --mlir-very-unsafe-disable-verifier-on-parsing --emit-bytecode -o %t/le.mlirbc
+// RUN: sea-vc %t/main.mlir --link=%t/specs.mlir --link=%t/le.mlirbc --program=ok --lower --summarize-loops | FileCheck %s --check-prefix=OK
+
+// sea-opt: the sea-link pass; the main file's calls of side macros need
+// the parse-time verifier off (the pass verifies the merged module).
+// RUN: sea-opt %t/main.mlir --mlir-very-unsafe-disable-verifier-on-parsing --pass-pipeline='builtin.module(sea-link{files=%t/specs.mlir,%t/le.mlir},sea-inline-calls)' | FileCheck %s --check-prefix=OPT
+// OPT: sea.program @ok
+// OPT-NOT: sea.call
+// OPT: sea.func @in_range
+// OPT: sea.func @le
+
+// Errors. A symbol defined twice: in the main file and a side file, or
+// twice by linking one file twice, names both positions.
+// RUN: not sea-vc %t/main.mlir %{link} --link=%t/clash.mlir --program=ok --lower 2>&1 | FileCheck %s --check-prefix=CLASH
+// CLASH: Error: @ule of side file '{{.*}}clash.mlir' is defined already, at {{.*}}main.mlir:[[@LINE+23]]:1 (no override: rename one) at {{.*}}clash.mlir":{{.*}} [link.symbol-clash]
+// RUN: not sea-run %t/main.mlir %{link} --link=%t/le.mlir --program=direct 2>&1 | FileCheck %s --check-prefix=TWICE
+// TWICE: Error: @le of side file '{{.*}}le.mlir' is defined already, at {{.*}}le.mlir:{{.*}} [link.symbol-clash]
+
+// A side file with a program (or any op other than sea.func).
+// RUN: not sea-vc %t/main.mlir %{link} --link=%t/prog.mlir --program=ok --lower 2>&1 | FileCheck %s --check-prefix=SIDEOP
+// SIDEOP: 'sea.program' in side file '{{.*}}prog.mlir': a side file holds sea.func ops only at {{.*}}prog.mlir":{{.*}} [link.side-op]
+
+// Recursion across files: @f of rec.mlir calls @g of the main file, which
+// calls @f.
+// RUN: not sea-vc %t/rec-main.mlir --link=%t/rec.mlir --lower 2>&1 | FileCheck %s --check-prefix=REC
+// RUN: not sea-run %t/rec-main.mlir --link=%t/rec.mlir 2>&1 | FileCheck %s --check-prefix=REC
+// REC: rec.mlir{{.*}} recursive call of "f" (call.recursive
+
+// An unused macro is linked and verified like the rest.
+// RUN: not sea-vc %t/main.mlir %{link} --link=%t/unused-bad.mlir --program=ok --lower 2>&1 | FileCheck %s --check-prefix=UNUSED
+// UNUSED: unused-bad.mlir{{.*}} error: 'sea.call' op no sea.func named @nowhere
+
+// A missing side file.
+// RUN: not sea-vc %t/main.mlir --link=%t/none.mlir --program=ok --lower 2>&1 | FileCheck %s --check-prefix=MISSING
+// MISSING: error: cannot open input file '{{.*}}none.mlir'
+
+//--- main.mlir
+sea.func @ule(%a: i32, %b: i32) -> i1 {
+  %ok = sea.icmp ule, %a, %b : i32
+  sea.return %ok : i1
+}
+
+// two counter loops, each with Inv = in_range(i, 0, n), Post v == n
+sea.program @ok {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) ins(%n : i32) exits [^mid] {
+  ^head(%i: i32, %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1 : i32
+  ^out:
+    sea.loop.exit 0 (%i : i32)
+  } inv {
+  ^bb0(%i: i32, %n_: i32):
+    %z = sea.const 0 : i32
+    %ok = sea.call @in_range(%i, %z, %n_) : (i32, i32, i32) -> i1
+    sea.yield %ok
+  } post 0 {
+  ^bb0(%n_: i32, %i0: i32, %v: i32):
+    %ok = sea.icmp eq, %v, %n_ : i32
+    sea.yield %ok
+  }
+^mid(%r: i32):
+  %m = sea.nondet "m" [2] : i32
+  sea.loop iter(%c0 : i32) ins(%m : i32) exits [^done] {
+  ^head(%j: i32, %m_: i32):
+    %lt = sea.icmp ult, %j, %m_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1 : i32
+  ^out:
+    sea.loop.exit 0 (%j : i32)
+  } inv {
+  ^bb0(%j: i32, %m_: i32):
+    %z = sea.const 0 : i32
+    %ok = sea.call @in_range(%j, %z, %m_) : (i32, i32, i32) -> i1
+    sea.yield %ok
+  } post 0 {
+  ^bb0(%m_: i32, %j0: i32, %v: i32):
+    %ok = sea.icmp eq, %v, %m_ : i32
+    sea.yield %ok
+  }
+^done(%s: i32):
+  %eq1 = sea.icmp eq, %r, %n : i32
+  %eq2 = sea.icmp eq, %s, %m : i32
+  %eq = sea.and %eq1, %eq2 : i1
+  sea.assert %eq
+  sea.halt
+}
+
+// steps of 2 leave the range: the step obligation fails in the macro
+sea.program @bad_step {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) ins(%n : i32) exits [^done] {
+  ^head(%i: i32, %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %c2 = sea.const 2 : i32
+    %i1 = sea.add %i, %c2 : i32
+    sea.loop.next %i1 : i32
+  ^out:
+    sea.loop.exit 0 (%i : i32)
+  } inv {
+  ^bb0(%i: i32, %n_: i32):
+    %z = sea.const 0 : i32
+    %ok = sea.call @in_range(%i, %z, %n_) : (i32, i32, i32) -> i1
+    sea.yield %ok
+  }
+^done(%r: i32):
+  sea.halt
+}
+
+// a call in a program block: x <= 10, through three files
+sea.program @direct {
+  %x = sea.nondet "x" [0] : i32
+  %ten = sea.const 10 : i32
+  %ok = sea.call @below(%x, %ten) : (i32, i32) -> i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- specs.mlir
+// the shared invariant: lo <= i <= hi
+sea.func @in_range(%i: i32, %lo: i32, %hi: i32) -> i1 {
+  %a = sea.icmp ule, %lo, %i : i32
+  %b = sea.icmp ule, %i, %hi : i32
+  %ok = sea.and %a, %b : i1
+  sea.return %ok : i1
+}
+
+// i <= hi through @le of le.mlir, which calls @ule of the main file
+sea.func @below(%i: i32, %hi: i32) -> i1 {
+  %ok = sea.call @le(%i, %hi) : (i32, i32) -> i1
+  sea.return %ok : i1
+}
+
+//--- le.mlir
+// a macro of a second side file that calls one of the main file
+sea.func @le(%a: i32, %b: i32) -> i1 {
+  %ok = sea.call @ule(%a, %b) : (i32, i32) -> i1
+  sea.return %ok : i1
+}
+
+sea.func @unused(%x: i32) -> i32 {
+  sea.return %x : i32
+}
+
+//--- clash.mlir
+sea.func @ule(%a: i32, %b: i32) -> i1 {
+  %ok = sea.icmp ult, %a, %b : i32
+  sea.return %ok : i1
+}
+
+//--- prog.mlir
+sea.program @extra {
+  sea.halt
+}
+
+//--- unused-bad.mlir
+sea.func @dangling(%x: i32) -> i32 {
+  %y = sea.call @nowhere(%x) : (i32) -> i32
+  sea.return %y : i32
+}
+
+//--- rec.mlir
+sea.func @f(%x: i32) -> i32 {
+  %y = sea.call @g(%x) : (i32) -> i32
+  sea.return %y : i32
+}
+
+//--- rec-main.mlir
+sea.func @g(%x: i32) -> i32 {
+  %y = sea.call @f(%x) : (i32) -> i32
+  sea.return %y : i32
+}
+
+sea.program @p {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.call @g(%x) : (i32) -> i32
+  %c = sea.icmp eq, %x, %y : i32
+  sea.assert %c
+  sea.halt
+}
+
+// A witness of --reach replays on the linked program.
+// RUN: sea-vc %t/main.mlir %{link} --program=direct --reach --reach-witness=%t/w | FileCheck %s --check-prefix=REACH
+// REACH: link: files=2
+// RUN: FileCheck %s --check-prefix=WIT < %t/w/reach-0.txt
+// WIT: replays on: the input program, with sea-run {{.*}}main.mlir --link={{.*}}specs.mlir --link={{.*}}le.mlir --input-file=
+// RUN: sea-run %t/main.mlir %{link} --program=direct --input-file=%t/w/reach-0.txt | FileCheck %s --check-prefix=RUN-OK
+// The lowered form names the linking accurately.
+// RUN: sea-vc %t/main.mlir %{link} --program=direct --lower --reach --reach-witness=%t/wl > /dev/null
+// RUN: FileCheck %s --check-prefix=WITL < %t/wl/reach-0.txt
+// WITL: replays on: the lowered program {{.*}}main.mlir linked with --link={{.*}}specs.mlir --link={{.*}}le.mlir (sea-opt: sea-link{files={{.*}}specs.mlir,{{.*}}le.mlir} first)
+
+// An unverified main file: a generic-form program without sym_name is
+// refused after the link, not crashed on by the --split name lookup.
+// RUN: not sea-vc %t/nosym.mlir --link=%t/le.mlir --split=%x 2>&1 | FileCheck %s --check-prefix=NOSYM
+// NOSYM: requires attribute 'sym_name'
+
+//--- nosym.mlir
+"sea.program"() ({
+  %x = sea.nondet "x" [0] : i32
+  sea.halt
+}) : () -> ()
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

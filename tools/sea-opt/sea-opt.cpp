@@ -17,6 +17,7 @@
 #include "sea/Support/Log.h"
 #include "sea/Support/Version.h"
 #include "sea/Transforms/Passes.h"
+#include "sea/Transforms/SummarizeLoops.h"
 
 static const char *const agentGuide = R"(sea-opt agent guide (plain, terse)
 
@@ -165,6 +166,11 @@ int main(int argc, char **argv) {
 
   mlir::DialectRegistry registry;
   registry.insert<sea::SeaDialect, sea::imp::SeaImpDialect>();
+  // sea-summarize-loops{manifest=} needs locations in the output: bytecode
+  // keeps them (the driver's parsed --emit-bytecode value)
+  sea::setBytecodeOutputQuery([] {
+    return mlir::MlirOptMainConfig::createFromCLOptions().shouldEmitBytecode();
+  });
 
   return mlir::asMainReturnCode(
       mlir::MlirOptMain(argc, argv, "sea optimizer driver\n", registry));

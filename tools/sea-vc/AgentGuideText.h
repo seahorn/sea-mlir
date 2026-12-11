@@ -80,6 +80,8 @@ SESSION:
   5. slow or no answer                                   -> --agent=slow
 
 INPUT FORM (checked; anything else is an error, never approximated):
+  top level: sea.program and sea.func ops only (input.top-level-op);
+  --link=<file> adds a side file's sea.func macros (--agent=solve).
   loop-free; one sea.halt; exactly one sea.assert right before it; no
   critical edges; distinct cond_br targets. No sea.halt and no sea.assert
   (every path ends in sea.unreachable): statically safe.
@@ -499,6 +501,11 @@ COMBINATIONS:
                              --replay-original)
   loop summaries (inv / post) --lower --summarize-loops: unsat proves the
                              original; a sat is unconfirmed (exit 10)
+  summaries in two stages    sea-opt --sea-summarize-loops='strip-markers=true
+                             manifest=<f>' -o obl.mlir, printed with
+                             sea-opt --mlir-print-debuginfo: a plain program
+                             for any job (a sat is status 0); <f> says which
+                             assert and site is the summary's
   cut check inside a job     --check-inb or --reach with --unroll-check-cuts
 
 READ (text -> jsonl kind: fields):

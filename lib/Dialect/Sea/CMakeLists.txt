@@ -19,6 +19,8 @@ add_mlir_dialect_library(MLIRSea
 
   LINK_LIBS PUBLIC
   MLIRIR
+  MLIRCallInterfaces
+  MLIRFunctionInterfaces
   MLIRControlFlowInterfaces
   MLIRInferIntRangeCommon
   MLIRInferIntRangeInterface

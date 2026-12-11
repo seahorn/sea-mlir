@@ -61,14 +61,34 @@
 //                          conservative; a footprint-restricted havoc is
 //                          later work (D8).
 //
+// Two stages (docs/design/PureLoops.md, "Summaries in two stages"):
+// `manifest=<file>` writes, per program, each loop with a summary: its
+// head and position, the fresh site of each state component and exit
+// value, the body's sites, and the role of each obligation assert and
+// body assert (named by its location); `strip-markers=true` (needs a
+// manifest) then drops kSummarizedAttr and the context entry `*` of every
+// site, so the output is a plain obligation program: sea-vc reports its
+// sat as any sat, replayed exactly (the summarized loop is top-level, so
+// c·[*] becomes the empty context, the one its run reads at). The manifest
+// needs the output's locations: text printed without
+// --mlir-print-debuginfo (and not as bytecode: sea-opt's --emit-bytecode
+// value, setBytecodeOutputQuery) is error
+// summarize.manifest-no-debuginfo.
+//
 // Contract.
-//   Accepts: any verified sea.program.
+//   Accepts: any verified sea.program; with strip-markers, one without
+//     kSummarizedAttr and without a site at a context with `*` (error
+//     summarize.strip-marked-input).
 //   Produces: no sea.loop with a summary but the refused ones (checked:
 //     sea-summarize-loops.postcondition). Loops without a summary are
-//     left alone.
+//     left alone. With strip-markers: no kSummarizedAttr, no site at a
+//     context with `*`, (site, context) still unique (checked).
 //   Reports: the warnings above; the log event lower.summarize-loops
 //     (summarized=<n> refused=<m>); kSummarizedAttr on the program (the
-//     loops summarized, added up), read by sea-vc: a sat is unconfirmed.
+//     loops summarized, added up), read by sea-vc: a sat is unconfirmed
+//     (not with strip-markers); warning summarize.manifest-ambiguous when
+//     a manifest assert's location is not unique among the program's
+//     asserts.
 //
 //===----------------------------------------------------------------------===//
 
@@ -76,13 +96,18 @@
 #include "PassUtils.h"
 #include "sea/Analysis/Wto.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
+#include "sea/Interp/Interpreter.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
+#include "sea/Support/WriteFile.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/Support/FormatVariadic.h"
 
 using namespace mlir;
+namespace json = llvm::json;
 
 namespace sea {
 
@@ -93,7 +118,7 @@ static log::Tag logSummarize("lower.summarize-loops", 2,
 namespace {
 
 /// Facts of the whole program that decide D8.
-struct ProgramFacts {
+struct LoopProgramFacts {
   Operation *pointerStore = nullptr; // a store of a non-integer value
   Operation *tracking = nullptr;     // tracked update or tracking marker
   /// the memory classes: a shadow chain is never replaced by a fresh
@@ -101,8 +126,8 @@ struct ProgramFacts {
   std::shared_ptr<MemoryRoles> roles;
 };
 
-ProgramFacts programFacts(ProgramOp program) {
-  ProgramFacts f;
+LoopProgramFacts programFacts(ProgramOp program) {
+  LoopProgramFacts f;
   f.roles = std::make_shared<MemoryRoles>(program.getOperation());
   program.walk([&](Operation *op) {
     if (auto st = dyn_cast<StoreOp>(op);
@@ -117,10 +142,68 @@ ProgramFacts programFacts(ProgramOp program) {
 
 bool freshType(Type t) { return isa<IntegerType, MemType>(t); }
 
-/// The refusal kind and message for `loop`, or none.
+/// The manifest's location fields of `loc`, as sea-vc's jsonl names an
+/// assert-op (addLocFields): `at`, `at_inlined`, `at_name`, each only
+/// when present.
+void addLocJson(json::Object &o, Location loc) {
+  SourcePositions p = positionsOf(loc);
+  if (!p.empty())
+    o["at"] = fileLocText(p.front());
+  if (p.size() > 1) {
+    json::Array calls;
+    for (FileLineColLoc c : ArrayRef(p).drop_front())
+      calls.push_back(fileLocText(c));
+    o["at_inlined"] = std::move(calls);
+  }
+  if (std::optional<std::string> name = locNameOf(loc))
+    o["at_name"] = *name;
+}
+
+std::string typeText(Type t) {
+  std::string s;
+  llvm::raw_string_ostream os(s);
+  t.print(os);
+  return s;
+}
+
+/// A manifest value entry: `type`, and `name` when `v` is a block
+/// argument whose location has a name.
+json::Object valueJson(Value v) {
+  json::Object o;
+  o["type"] = typeText(v.getType());
+  if (auto n = dyn_cast<NameLoc>(v.getLoc()))
+    o["name"] = n.getName().str();
+  return o;
+}
+
+/// The manifest entry of a loop: index, head (when its entry block has
+/// sea.block_ids), position.
+json::Object loopJson(LoopOp loop, unsigned index) {
+  json::Object o;
+  o["index"] = index;
+  if (ArrayAttr ids = blockIdsOf(&loop.getHead()); ids && !ids.empty())
+    if (auto id = dyn_cast<StringAttr>(ids[0]))
+      o["head"] = id.str();
+  json::Object at;
+  addLocJson(at, loop.getLoc());
+  for (auto &kv : at)
+    o[kv.first] = std::move(kv.second);
+  return o;
+}
+
+json::Object assertJson(StringRef role, Operation *a) {
+  json::Object o;
+  o["role"] = role.str();
+  addLocJson(o, a->getLoc());
+  return o;
+}
+
+/// The refusal kind and message for `loop`, or none. `postEverywhere`:
+/// decide as if every exit had a Post (the loop generate=inv-post would
+/// make), so a loop is refused before anything is generated for it.
 std::optional<std::pair<std::string, std::string>>
 refusal(LoopOp loop, ProgramOp program, const Wto &wto,
-        const ProgramFacts &facts) {
+        const LoopProgramFacts &facts, bool postEverywhere = false) {
   Block *pre = loop->getBlock();
   if (loop->getParentOp() != program.getOperation() ||
       (wto.contains(pre) && wto.depth(pre) > 0))
@@ -146,7 +229,7 @@ refusal(LoopOp loop, ProgramOp program, const Wto &wto,
   };
   bool typesOk = check(loop.getIterInit().getTypes());
   for (unsigned j = 0, e = loop.getExits().size(); j < e && typesOk; ++j)
-    if (loop.getPost(j))
+    if (postEverywhere || loop.getPost(j))
       typesOk = check(loop.getExits()[j]->getArgumentTypes());
   if (!typesOk)
     return std::make_pair(
@@ -164,7 +247,7 @@ refusal(LoopOp loop, ProgramOp program, const Wto &wto,
   };
   bool shadowState = shadowIn(loop.getStateArgs());
   for (unsigned j = 0, e = loop.getExits().size(); j < e; ++j)
-    if (loop.getPost(j))
+    if (postEverywhere || loop.getPost(j))
       shadowState |= shadowIn(loop.getExits()[j]->getArguments());
   if (shadowState)
     return std::make_pair(
@@ -198,7 +281,8 @@ public:
     star = b.getArrayAttr({b.getI64IntegerAttr(kSummaryCtxEntry)});
   }
 
-  void summarize(LoopOp loop);
+  /// `rec`, when set: the loop's manifest entry, completed
+  void summarize(LoopOp loop, json::Object *rec);
 
 private:
   /// The value the summary region `r` yields on `args` (its ops cloned at
@@ -211,8 +295,12 @@ private:
       b.clone(op, map);
     return map.lookup(cast<YieldOp>(blk.getTerminator()).getValue());
   }
-  /// A fresh value of type `t` at a new site, context [*].
-  Value fresh(Location loc, Type t, StringRef name) {
+  /// A fresh value of type `t` at a new site, context [*]; `site`, when
+  /// set, gets its site number.
+  Value fresh(Location loc, Type t, StringRef name,
+              uint64_t *siteOut = nullptr) {
+    if (siteOut)
+      *siteOut = nextSite;
     IntegerAttr site = b.getI64IntegerAttr(nextSite++);
     if (isa<MemType>(t))
       return MemNondetOp::create(b, loc, t, b.getStringAttr(name), site, star);
@@ -228,7 +316,7 @@ private:
   ArrayAttr star;
 };
 
-void Summarizer::summarize(LoopOp loop) {
+void Summarizer::summarize(LoopOp loop, json::Object *rec) {
   Location loc = loop.getLoc();
   Block *pre = loop->getBlock();
   Block *head = &loop.getHead();
@@ -242,10 +330,20 @@ void Summarizer::summarize(LoopOp loop) {
   b.setInsertionPoint(loop);
   SmallVector<Value> args(s0);
   llvm::append_range(args, x);
-  AssertOp::create(b, named("sea.summary.init", loc), apply(inv, args));
+  auto init =
+      AssertOp::create(b, named("sea.summary.init", loc), apply(inv, args));
+  json::Array asserts, state, ins, exitsJson;
+  asserts.push_back(assertJson("init", init));
   SmallVector<Value> s;
-  for (Type t : loop.getIterInit().getTypes())
-    s.push_back(fresh(loc, t, "sea.summary.state"));
+  for (auto [k, t] : llvm::enumerate(loop.getIterInit().getTypes())) {
+    uint64_t site = 0;
+    s.push_back(fresh(loc, t, "sea.summary.state", &site));
+    json::Object o = valueJson(loop.getStateArgs()[k]);
+    o["fresh_site"] = site;
+    state.push_back(std::move(o));
+  }
+  for (Value in : loop.getInArgs())
+    ins.push_back(valueJson(in));
   args.assign(s.begin(), s.end());
   llvm::append_range(args, x);
   AssumeOp::create(b, loc, apply(inv, args));
@@ -254,10 +352,16 @@ void Summarizer::summarize(LoopOp loop) {
   for (auto [arg, v] : llvm::zip_equal(loop.getInArgs(), x))
     arg.replaceAllUsesWith(v);
   head->eraseArguments(nIter, head->getNumArguments() - nIter);
+  std::vector<uint64_t> iterationSites;
   loop.getBody().walk([&](NondetSiteOpInterface site) {
-    if (site.getSite())
+    if (std::optional<uint64_t> n = site.getSite()) {
       site->setAttr("ctx", star);
+      iterationSites.push_back(*n);
+    }
   });
+  loop.getBody().walk(
+      [&](AssertOp a) { asserts.push_back(assertJson("body", a)); });
+  std::vector<std::vector<uint64_t>> exitSites(exits.size());
   SmallVector<Operation *> terms;
   for (Block &blk : loop.getBody())
     if (isa<LoopNextOp, LoopExitOp>(blk.getTerminator()))
@@ -269,8 +373,9 @@ void Summarizer::summarize(LoopOp loop) {
     if (auto next = dyn_cast<LoopNextOp>(t)) {
       args.assign(next.getValues().begin(), next.getValues().end());
       llvm::append_range(args, x);
-      AssertOp::create(b, named("sea.summary.step", t->getLoc()),
-                       apply(inv, args));
+      auto step = AssertOp::create(b, named("sea.summary.step", t->getLoc()),
+                                   apply(inv, args));
+      asserts.push_back(assertJson("step", step));
       auto u = UnreachableOp::create(b, t->getLoc());
       u->setDiscardableAttrs(t->getDiscardableAttrDictionary());
       t->erase();
@@ -283,10 +388,18 @@ void Summarizer::summarize(LoopOp loop) {
       args.assign(x.begin(), x.end());
       llvm::append_range(args, s0);
       llvm::append_range(args, v);
-      AssertOp::create(b, named("sea.summary.exit", t->getLoc()),
-                       apply(*post, args));
-      for (Value &vi : v)
-        vi = fresh(t->getLoc(), vi.getType(), "sea.summary.exit");
+      auto ex = AssertOp::create(b, named("sea.summary.exit", t->getLoc()),
+                                 apply(*post, args));
+      json::Object o = assertJson("exit", ex);
+      o["exit"] = j;
+      asserts.push_back(std::move(o));
+      // one exit may be left from several blocks: each gets its own
+      // fresh values
+      for (Value &vi : v) {
+        uint64_t site = 0;
+        vi = fresh(t->getLoc(), vi.getType(), "sea.summary.exit", &site);
+        exitSites[j].push_back(site);
+      }
       args.assign(x.begin(), x.end());
       llvm::append_range(args, s0);
       llvm::append_range(args, v);
@@ -303,44 +416,335 @@ void Summarizer::summarize(LoopOp loop) {
   b.setInsertionPoint(loop);
   auto br = BrOp::create(b, loc, s, head);
   br->setDiscardableAttrs(loop->getDiscardableAttrDictionary());
+  if (rec) {
+    for (auto [j, sites] : llvm::enumerate(exitSites)) {
+      json::Object o;
+      o["index"] = j;
+      o["post"] = loop.getPost(j) != nullptr;
+      o["fresh_sites"] = json::Array(sites);
+      exitsJson.push_back(std::move(o));
+    }
+    llvm::sort(iterationSites);
+    (*rec)["status"] = "summarized";
+    (*rec)["state"] = std::move(state);
+    (*rec)["ins"] = std::move(ins);
+    (*rec)["exits"] = std::move(exitsJson);
+    (*rec)["iteration_sites"] = json::Array(iterationSites);
+    (*rec)["asserts"] = std::move(asserts);
+  }
   loop->erase();
+}
+
+/// The markers of a summarized program: kSummarizedAttr, or a site at a
+/// context with `*`; the first one found.
+std::optional<Location> markerOf(ProgramOp program) {
+  if (program->hasAttr(kSummarizedAttr))
+    return program.getLoc();
+  std::optional<Location> at;
+  program.walk([&](NondetSiteOpInterface s) {
+    if (!llvm::is_contained(ctxEntries(s.getCtxAttr()), kSummaryCtxEntry))
+      return WalkResult::advance();
+    at = s->getLoc();
+    return WalkResult::interrupt();
+  });
+  return at;
+}
+
+/// Drops the markers: kSummarizedAttr and the entry `*` of every site's
+/// context. Fails (postcondition) if (site, context) is no longer unique.
+LogicalResult stripMarkers(ProgramOp program) {
+  program->removeAttr(kSummarizedAttr);
+  Builder b(program.getContext());
+  llvm::StringMap<Operation *> seen;
+  bool clash = false;
+  program.walk([&](NondetSiteOpInterface s) {
+    std::optional<uint64_t> site = s.getSite();
+    if (!site)
+      return;
+    SmallVector<int64_t, 4> ctx = ctxEntries(s.getCtxAttr());
+    if (llvm::is_contained(ctx, kSummaryCtxEntry)) {
+      llvm::erase(ctx, kSummaryCtxEntry);
+      if (ctx.empty())
+        s->removeAttr("ctx");
+      else
+        s->setAttr("ctx", b.getI64ArrayAttr(ctx));
+    }
+    clash |= !seen.try_emplace(siteKey(*site, ctx), s).second;
+  });
+  if (clash)
+    return postconditionFailed("sea-summarize-loops",
+                               "two sites share a (site, context) after the "
+                               "markers were stripped",
+                               program.getOperation());
+  return success();
+}
+
+/// Warns (summarize.manifest-ambiguous) for each manifest assert whose
+/// location does not name one assert of the program.
+void checkAssertKeys(ProgramOp program, const json::Array &loops) {
+  llvm::StringMap<unsigned> count;
+  program.walk([&](AssertOp a) { ++count[formatLoc(a.getLoc())]; });
+  for (const json::Value &l : loops) {
+    const json::Array *as = l.getAsObject()->getArray("asserts");
+    if (!as)
+      continue;
+    for (const json::Value &a : *as) {
+      const json::Object *o = a.getAsObject();
+      // the key formatLoc gives: the manifest's fields in the text form
+      std::string key;
+      if (auto at = o->getString("at"))
+        key = at->str();
+      if (const json::Array *calls = o->getArray("at_inlined"))
+        for (auto [i, c] : llvm::enumerate(*calls))
+          key += (i ? "," : " inlined-at=") + c.getAsString()->str();
+      if (auto n = o->getString("at_name"))
+        key += (key.empty() ? "- name=" : " name=") + n->str();
+      if (key.empty() || count.lookup(key) > 1)
+        diag::warn("summarize.manifest-ambiguous",
+                   "the manifest names an assert by a location that is not "
+                   "unique in program @" +
+                       program.getSymName().str() + ": '" + key +
+                       "' (a client cannot tell the asserts apart)",
+                   program.getLoc());
+    }
+  }
 }
 
 } // namespace
 
-FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program) {
+namespace {
+
+/// What generation did, per loop op (after its rewrite).
+struct Generated {
+  /// loops without a summary that generation refused: their kind
+  llvm::DenseMap<Operation *, std::string> refused;
+  /// loops given a generated summary: the manifest's `functions`
+  llvm::DenseMap<Operation *, json::Array> functions;
+};
+
+json::Object argJson(StringRef from, unsigned index, Type t) {
+  return json::Object{
+      {"from", from.str()}, {"index", index}, {"type", typeText(t)}};
+}
+
+/// A region `^bb0(<types>): %ok = sea.call @<name>(<integer args>);
+/// sea.yield %ok` in `r`, and the declaration of @<name> at the end of
+/// `module`; `from` names each type's source for the manifest. Fails on a
+/// name that the module has already.
+FailureOr<json::Object>
+generateRegion(Region &r, ModuleOp module, Location loc, std::string name,
+               ArrayRef<std::pair<StringRef, TypeRange>> groups,
+               DictionaryAttr tag, uint64_t &omitted) {
+  if (SymbolTable::lookupSymbolIn(module, name)) {
+    diag::error("summarize.generate-name-clash",
+                "sea-summarize-loops{generate}: the module has a symbol @" +
+                    name +
+                    " already (two loops with one head id, or a sea.func of "
+                    "that name)",
+                loc);
+    return failure();
+  }
+  OpBuilder b(module.getContext());
+  Block *blk = new Block;
+  r.push_back(blk);
+  json::Array args, left;
+  SmallVector<Value> operands;
+  for (auto [from, types] : groups)
+    for (auto [i, t] : llvm::enumerate(types)) {
+      Value a = blk->addArgument(t, loc);
+      if (isa<IntegerType>(t)) {
+        operands.push_back(a);
+        args.push_back(argJson(from, i, t));
+      } else {
+        left.push_back(argJson(from, i, t));
+        ++omitted;
+      }
+    }
+  Type i1 = b.getI1Type();
+  b.setInsertionPointToEnd(blk);
+  auto call = CallOp::create(b, loc, TypeRange{i1}, name, operands, ArrayAttr(),
+                             ArrayAttr());
+  YieldOp::create(b, loc, call.getResult(0));
+  b.setInsertionPointToEnd(module.getBody());
+  auto fn = FuncOp::create(
+      b, loc, name, b.getFunctionType(ValueRange(operands).getTypes(), {i1}),
+      b.getStringAttr("private"), ArrayAttr(), ArrayAttr());
+  fn->setAttr(kSummaryGeneratedAttr, tag);
+  return json::Object{
+      {"name", name}, {"args", std::move(args)}, {"omitted", std::move(left)}};
+}
+
+/// Generation (SummarizeOptions::generate): every loop without a summary
+/// that the first slice accepts gets an `inv` (and posts), calls of new
+/// declarations; refused ones get nothing (a warning each).
+LogicalResult generateSummaries(ProgramOp program, GenerateSummaries mode,
+                                Generated &gen, SummarizeCounts &n) {
+  SmallVector<LoopOp> plain;
+  program.walk<WalkOrder::PreOrder>([&](LoopOp l) {
+    if (!l.hasSummary())
+      plain.push_back(l);
+  });
+  if (plain.empty())
+    return success();
+  auto module = program->getParentOfType<ModuleOp>();
+  if (!module) {
+    diag::error("summarize.generate-no-module",
+                "sea-summarize-loops{generate}: the program is in no module "
+                "(the generated declarations go there)",
+                program.getLoc());
+    return failure();
+  }
+  Wto wto(program.getBody());
+  LoopProgramFacts facts = programFacts(program);
+  Builder ab(program.getContext());
+  for (LoopOp l : plain) {
+    auto why =
+        refusal(l, program, wto, facts, mode == GenerateSummaries::InvPost);
+    std::string head;
+    if (!why) {
+      ArrayAttr ids = blockIdsOf(&l.getHead());
+      if (ids && !ids.empty() && isa<StringAttr>(ids[0]))
+        head = cast<StringAttr>(ids[0]).str();
+      else
+        why = std::make_pair(
+            std::string("summarize.generate-no-head"),
+            std::string("the loop's head has no sea.block_ids, so its "
+                        "functions have no name (sea-stamp-block-ids "
+                        "stamps position ids)"));
+    }
+    if (why) {
+      diag::warn(why->first,
+                 "sea.loop gets no generated summary, the loop stays: " +
+                     why->second,
+                 l.getLoc());
+      gen.refused[l] = why->first;
+      ++n.generateRefused;
+      continue;
+    }
+    Location loc = l.getLoc();
+    OpBuilder b(l);
+    unsigned nExits = l.getExits().size();
+    auto nl = LoopOp::create(b, loc, l.getIterInit(), l.getIns(), l.getExits(),
+                             nExits);
+    nl->setDiscardableAttrs(l->getDiscardableAttrDictionary());
+    nl.getBody().takeBody(l.getBody());
+    std::string base = program.getSymName().str() + ".loop." + head;
+    auto tag = [&](StringRef role, std::optional<unsigned> j) {
+      SmallVector<NamedAttribute> a{
+          ab.getNamedAttr("program", program.getSymNameAttr()),
+          ab.getNamedAttr("head", ab.getStringAttr(head)),
+          ab.getNamedAttr("role", ab.getStringAttr(role))};
+      if (j)
+        a.push_back(ab.getNamedAttr("exit", ab.getI64IntegerAttr(*j)));
+      return ab.getDictionaryAttr(a);
+    };
+    json::Array fns;
+    TypeRange state = l.getIterInit().getTypes(), ins = l.getIns().getTypes();
+    FailureOr<json::Object> inv =
+        generateRegion(nl.getInv(), module, loc, base + ".inv",
+                       {{"state", state}, {"ins", ins}},
+                       tag("inv", std::nullopt), n.omittedArgs);
+    if (failed(inv))
+      return failure();
+    (*inv)["role"] = "inv";
+    fns.push_back(std::move(*inv));
+    if (mode == GenerateSummaries::InvPost)
+      for (unsigned j = 0; j < nExits; ++j) {
+        FailureOr<json::Object> post = generateRegion(
+            nl.getPosts()[j], module, loc, base + ".post." + std::to_string(j),
+            {{"ins", ins},
+             {"s0", state},
+             {"exit", l.getExits()[j]->getArgumentTypes()}},
+            tag("post", j), n.omittedArgs);
+        if (failed(post))
+          return failure();
+        (*post)["role"] = "post";
+        (*post)["exit"] = j;
+        fns.push_back(std::move(*post));
+      }
+    l->erase();
+    gen.functions[nl] = std::move(fns);
+    ++n.generated;
+  }
+  return success();
+}
+
+} // namespace
+
+FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
+                                          const SummarizeOptions &opts) {
   SummarizeCounts n;
+  if (opts.stripMarkers)
+    if (std::optional<Location> at = markerOf(program)) {
+      diag::error("summarize.strip-marked-input",
+                  "sea-summarize-loops{strip-markers}: program @" +
+                      program.getSymName().str() +
+                      " is already summarized (sea.summarized, or a site "
+                      "at a context with `*`): its markers would go without "
+                      "a manifest entry",
+                  *at);
+      return failure();
+    }
+  Generated gen;
+  if (opts.generate != GenerateSummaries::None &&
+      failed(generateSummaries(program, opts.generate, gen, n)))
+    return failure();
   SmallVector<LoopOp> loops;
   program.walk<WalkOrder::PreOrder>([&](LoopOp l) {
-    if (l.hasSummary())
+    if (l.hasSummary() || gen.refused.count(l))
       loops.push_back(l);
   });
   if (loops.empty())
     return n;
+  // the manifest entries, by loop (pre-order index)
+  std::vector<json::Object> recs;
+  if (opts.manifestLoops)
+    for (auto [i, l] : llvm::enumerate(loops)) {
+      json::Object o = loopJson(l, i);
+      if (auto it = gen.functions.find(l); it != gen.functions.end()) {
+        o["summary"] = "generated";
+        o["functions"] = std::move(it->second);
+      } else if (l.hasSummary()) {
+        o["summary"] = "given";
+      }
+      recs.push_back(std::move(o));
+    }
   // decide every loop first: summarizing one loop adds no cycle and moves
   // no other loop, so the decisions stay right while the program changes
   Wto wto(program.getBody());
-  ProgramFacts facts = programFacts(program);
-  SmallVector<LoopOp> todo;
-  for (LoopOp l : loops) {
+  LoopProgramFacts facts = programFacts(program);
+  SmallVector<std::pair<LoopOp, unsigned>> todo;
+  for (auto [i, l] : llvm::enumerate(loops)) {
+    if (auto it = gen.refused.find(l); it != gen.refused.end()) {
+      // warned by generateSummaries; no summary, so not counted refused
+      if (opts.manifestLoops) {
+        recs[i]["status"] = "refused";
+        recs[i]["refusal"] = it->second;
+      }
+      continue;
+    }
     if (auto why = refusal(l, program, wto, facts)) {
       diag::warn(why->first,
                  "sea.loop summary not used, the loop stays: " + why->second,
                  l.getLoc());
       ++n.refused;
+      if (opts.manifestLoops) {
+        recs[i]["status"] = "refused";
+        recs[i]["refusal"] = why->first;
+      }
       continue;
     }
-    todo.push_back(l);
+    todo.push_back({l, i});
   }
   // a refused loop may hold a summarized one only if that one is nested,
   // which is refused too: every loop in todo is top-level, so none is
   // erased by another's rewrite
   Summarizer s(program);
-  for (LoopOp l : todo) {
-    s.summarize(l);
+  for (auto [l, i] : todo) {
+    s.summarize(l, opts.manifestLoops ? &recs[i] : nullptr);
     ++n.summarized;
   }
-  if (n.summarized) {
+  if (n.summarized && !opts.stripMarkers) {
     auto prev = program->getAttrOfType<IntegerAttr>(kSummarizedAttr);
     program->setAttr(
         kSummarizedAttr,
@@ -354,28 +758,140 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program) {
                                      "a summarized sea.loop is left",
                                      program.getOperation()),
            failure();
+  if (opts.stripMarkers && failed(stripMarkers(program)))
+    return failure();
+  if (opts.manifestLoops) {
+    json::Array arr;
+    for (json::Object &r : recs)
+      arr.push_back(std::move(r));
+    checkAssertKeys(program, arr);
+    for (json::Value &v : arr)
+      opts.manifestLoops->push_back(std::move(v));
+  }
   return n;
+}
+
+json::Value summaryManifest(json::Object programs, bool stripped) {
+  return json::Object{{"format", "sea-summary-manifest"},
+                      {"version", kSummaryManifestVersion},
+                      {"stripped", stripped},
+                      {"programs", std::move(programs)}};
+}
+
+/// setBytecodeOutputQuery's query
+static std::function<bool()> &bytecodeOutputQuery() {
+  static std::function<bool()> q;
+  return q;
+}
+
+void setBytecodeOutputQuery(std::function<bool()> query) {
+  bytecodeOutputQuery() = std::move(query);
 }
 
 namespace {
 class SummarizeLoopsPass
-    : public PassWrapper<SummarizeLoopsPass, OperationPass<ProgramOp>> {
+    : public PassWrapper<SummarizeLoopsPass, OperationPass<ModuleOp>> {
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SummarizeLoopsPass)
+
+  SummarizeLoopsPass() = default;
+  SummarizeLoopsPass(const SummarizeLoopsPass &other) : PassWrapper(other) {}
 
   StringRef getArgument() const final { return "sea-summarize-loops"; }
   StringRef getDescription() const final {
     return "sea.loop with a summary (inv, post) -> the summary and its "
            "obligations (docs/design/PureLoops.md)";
   }
+  Option<bool> strip{
+      *this, "strip-markers",
+      llvm::cl::desc("drop the markers of a summarized program (the "
+                     "attribute sea.summarized, the context entry `*` of "
+                     "every site): a plain obligation program; needs "
+                     "manifest (docs/design/PureLoops.md, \"Summaries in two "
+                     "stages\")"),
+      llvm::cl::init(false)};
+  Option<std::string> generate{
+      *this, "generate",
+      llvm::cl::desc("inv: give every sea.loop without a summary an inv "
+                     "that calls a new declaration @<program>.loop.<head>"
+                     ".inv; inv-post: also a post per exit, "
+                     "@<program>.loop.<head>.post.<j>; the definitions come "
+                     "from a side file (--link); no default (none)"),
+      llvm::cl::init("")};
+  Option<std::string> manifest{
+      *this, "manifest",
+      llvm::cl::desc("write the summary manifest to this file ('-': "
+                     "stdout, shared with the printed module: give sea-opt "
+                     "-o): per loop, the fresh and iteration sites and the "
+                     "role of each assert, named by location; needs the "
+                     "module printed with --mlir-print-debuginfo or as "
+                     "bytecode"),
+      llvm::cl::init("")};
+
   void runOnOperation() override {
-    FailureOr<SummarizeCounts> n = summarizeLoops(getOperation());
-    if (failed(n))
+    // the manifest names asserts by the locations the pass sees; a module
+    // printed as text without them gets positions of the printed file
+    if (!manifest.empty() && !OpPrintingFlags().shouldPrintDebugInfo() &&
+        !(bytecodeOutputQuery() && bytecodeOutputQuery()())) {
+      diag::error("summarize.manifest-no-debuginfo",
+                  "sea-summarize-loops{manifest}: the manifest names asserts "
+                  "by their locations, which the printed module keeps only "
+                  "with --mlir-print-debuginfo (or --emit-bytecode)");
       return signalPassFailure();
-    if (n->summarized || n->refused)
-      SEA_LOG(logSummarize, log::Flow)
-          .kv("summarized", n->summarized)
-          .kv("refused", n->refused);
+    }
+    if (strip && manifest.empty()) {
+      diag::error("summarize.strip-no-manifest",
+                  "sea-summarize-loops{strip-markers}: needs manifest=<file> "
+                  "(the manifest keeps what the markers said: which inputs "
+                  "are the summarized iteration's, which asserts are "
+                  "obligations)");
+      return signalPassFailure();
+    }
+    GenerateSummaries mode = GenerateSummaries::None;
+    if (generate == "inv")
+      mode = GenerateSummaries::Inv;
+    else if (generate == "inv-post")
+      mode = GenerateSummaries::InvPost;
+    else if (!generate.empty()) {
+      diag::error("summarize.generate-option",
+                  "sea-summarize-loops{generate}: '" + generate.getValue() +
+                      "' is not inv or inv-post");
+      return signalPassFailure();
+    }
+    json::Object programs;
+    // the programs first: generation adds declarations to the module
+    SmallVector<ProgramOp> progs(getOperation().getOps<ProgramOp>());
+    for (ProgramOp p : progs) {
+      json::Array loops;
+      SummarizeOptions opts;
+      opts.stripMarkers = strip;
+      opts.generate = mode;
+      if (!manifest.empty())
+        opts.manifestLoops = &loops;
+      FailureOr<SummarizeCounts> n = summarizeLoops(p, opts);
+      if (failed(n))
+        return signalPassFailure();
+      if (n->summarized || n->refused || n->generated || n->generateRefused)
+        SEA_LOG(logSummarize, log::Flow)
+            .kv("summarized", n->summarized)
+            .kv("refused", n->refused)
+            .kv("generated", n->generated)
+            .kv("generate-refused", n->generateRefused)
+            .kv("omitted-args", n->omittedArgs);
+      if (!loops.empty())
+        programs[p.getSymName()] = json::Object{{"loops", std::move(loops)}};
+    }
+    if (manifest.empty())
+      return;
+    json::Value file = summaryManifest(std::move(programs), strip);
+    if (failed(writeFileAtomic(
+            manifest,
+            [&](raw_ostream &os) {
+              os << llvm::formatv("{0:2}", file) << "\n";
+              return success();
+            },
+            "summarize.manifest-out", "sea-summarize-loops{manifest}")))
+      return signalPassFailure();
   }
 };
 } // namespace

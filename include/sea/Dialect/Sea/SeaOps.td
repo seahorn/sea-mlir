@@ -12,6 +12,8 @@ include "sea/Dialect/Sea/SeaInterfaces.td"
 include "mlir/IR/BuiltinAttributeInterfaces.td"
 include "mlir/IR/EnumAttr.td"
 include "mlir/IR/SymbolInterfaces.td"
+include "mlir/Interfaces/CallInterfaces.td"
+include "mlir/Interfaces/FunctionInterfaces.td"
 include "mlir/Interfaces/ControlFlowInterfaces.td"
 include "mlir/Interfaces/InferIntRangeInterface.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
@@ -1147,10 +1149,13 @@ def Sea_GlobalOp : Sea_Op<"global", [Pure, Sea_GlobalObjectOpInterface]> {
   }];
 }
 
-def Sea_FuncAddrOp : Sea_Op<"func_addr", [Pure]> {
+def Sea_FuncAddrOp : Sea_Op<"func_addr", [Pure,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "The address of a function (a size-0 object)";
   let description = [{
-    Unique per function, comparable and storable.
+    Unique per function, comparable and storable. The name is a program
+    function's (a C function's) and need not resolve; naming a `sea.func`
+    (a macro, which is no object) is an error.
   }];
   let arguments = (ins FlatSymbolRefAttr:$name);
   let results = (outs Sea_Ptr:$result);
@@ -1540,6 +1545,111 @@ def Sea_YieldOp : Sea_Op<"yield", [Pure, Terminator,
   let arguments = (ins Sea_BV:$value);
   // `: <type>` unless i1
   let hasCustomAssemblyFormat = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// Macros: pure functions of integers (docs/design/PureFunctions.md)
+//===----------------------------------------------------------------------===//
+
+def Sea_FuncOp : Sea_Op<"func", [IsolatedFromAbove, SymbolName, FunctionOpInterface,
+                                 SymbolVisibility]> {
+  let summary = "A macro: a named expression over integer arguments";
+  let description = [{
+    A pure function of integers, called with `sea.call`. The first version
+    is a macro facility (docs/design/PureFunctions.md): every call means
+    the body with the arguments substituted.
+
+    ```mlir
+    sea.func @in_range(%i: i32, %lo: i32, %hi: i32) -> i1 {
+      %a = sea.icmp ule, %lo, %i : i32
+      %b = sea.icmp ule, %i, %hi : i32
+      %ok = sea.and %a, %b : i1
+      sea.return %ok : i1
+    }
+    ```
+
+    Verifier: arguments and results are signless integers, at least one result;
+    the body is one block ending in `sea.return`; every other op is a sea
+    op without regions, successors or memory effects, with integer
+    operands and results only and no `nsw` / `nuw` promise (so a call
+    cannot fail): no nondet, assume, assert, memory, pointer or print op,
+    no control flow (`sea.select` is the only conditional). A body may
+    call other macros (`sea.call`); a recursive call, direct or through
+    other macros, is an error (`sea.call`'s verifier).
+
+    A `sea.func` without a body is a declaration: a signature whose
+    definition comes from a side file (`--link`, which replaces the
+    declaration by a definition of the same signature). It must not be
+    public (`sea.func private @f(i32) -> i1`). A call of a declaration that
+    is still undefined when the program runs or is inlined is an error
+    (`interp.call-undefined`, `call.undefined`).
+  }];
+  let arguments = (ins SymbolNameAttr:$sym_name,
+                   TypeAttrOf<FunctionType>:$function_type,
+                   OptionalAttr<StrAttr>:$sym_visibility,
+                   OptionalAttr<DictArrayAttr>:$arg_attrs,
+                   OptionalAttr<DictArrayAttr>:$res_attrs);
+  let regions = (region MaxSizedRegion<1>:$body);
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+  let hasRegionVerifier = 1;
+  let extraClassDeclaration = [{
+    ::mlir::Region *getCallableRegion() {
+      return isExternal() ? nullptr : &getBody();
+    }
+    ::llvm::ArrayRef<::mlir::Type> getArgumentTypes() {
+      return getFunctionType().getInputs();
+    }
+    ::llvm::ArrayRef<::mlir::Type> getResultTypes() {
+      return getFunctionType().getResults();
+    }
+  }];
+}
+
+def Sea_ReturnOp : Sea_Op<"return", [Pure, HasParent<"FuncOp">, ReturnLike,
+                                     Terminator]> {
+  let summary = "The values of a sea.func";
+  let arguments = (ins Variadic<Sea_BV>:$values);
+  let assemblyFormat = "($values^ `:` type($values))? attr-dict";
+  let hasVerifier = 1;
+}
+
+def Sea_CallOp : Sea_Op<"call", [Pure, CallOpInterface,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "The value of a sea.func on the operands";
+  let description = [{
+    The callee's body with its arguments replaced by the operands
+    (docs/design/PureFunctions.md). The callee is a `sea.func` of the
+    module; operand and result types are its signature. A call is pure
+    and cannot fail. A call in a `sea.func` that reaches that function
+    again (recursion) is an error.
+
+    ```mlir
+    %ok = sea.call @in_range(%i, %z, %n) : (i32, i32, i32) -> i1
+    ```
+  }];
+  let arguments = (ins FlatSymbolRefAttr:$callee,
+                   Variadic<Sea_BV>:$operands,
+                   OptionalAttr<DictArrayAttr>:$arg_attrs,
+                   OptionalAttr<DictArrayAttr>:$res_attrs);
+  let results = (outs Variadic<Sea_BV>);
+  let assemblyFormat = [{
+    $callee `(` $operands `)` prop-dict attr-dict `:`
+    functional-type($operands, results)
+  }];
+  let extraClassDeclaration = [{
+    ::mlir::Operation::operand_range getArgOperands() { return getOperands(); }
+    ::mlir::MutableOperandRange getArgOperandsMutable() {
+      return getOperandsMutable();
+    }
+    ::mlir::CallInterfaceCallable getCallableForCallee() {
+      return getCalleeAttr();
+    }
+    void setCalleeFromCallable(::mlir::CallInterfaceCallable callee) {
+      setCalleeAttr(::llvm::cast<::mlir::FlatSymbolRefAttr>(
+          ::llvm::cast<::mlir::SymbolRefAttr>(callee)));
+    }
+  }];
 }
 
 //===----------------------------------------------------------------------===//

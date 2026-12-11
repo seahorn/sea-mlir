@@ -33,6 +33,7 @@
 #include "sea/Support/Output.h"
 #include "sea/Support/Stats.h"
 #include "sea/Support/Version.h"
+#include "sea/Transforms/Link.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -80,6 +81,19 @@ static cl::opt<std::string>
 static cl::opt<std::string>
     programName("program", cl::desc("Program to run; default: the only one"),
                 cl::value_desc("name"), cl::cat(catRun));
+
+static cl::list<std::string> linkFiles(
+    "link",
+    cl::desc("Side file of sea.func macros to link (repeatable); default none"),
+    cl::value_desc("file"), cl::cat(catRun));
+
+/// ` --link=<file>` per side file: part of the input a replay names.
+static std::string linkOptions() {
+  std::string s;
+  for (const std::string &f : linkFiles)
+    s += " --link=" + f;
+  return s;
+}
 
 static cl::list<std::string>
     inputs("input",
@@ -670,6 +684,7 @@ static int emitReach(sea::out::Emitter &out, ArrayRef<sea::ReachTarget> targets,
             "replays on: " +
                 (inputFilename == "-" ? std::string("<program>")
                                       : inputFilename.getValue()) +
+                linkOptions() +
                 ", with sea-run <program> --input-file=<this file>"};
         if (sea::assume::Ledger hit; hit.useRun(h), hit.anyUse())
           header.push_back("assume: " + hit.runFields(/*withRuns=*/false));
@@ -1519,8 +1534,18 @@ int main(int argc, char **argv) {
   sea::diag::handleMlirDiagnostics(context);
   context.getOrLoadDialect<sea::SeaDialect>();
   context.getOrLoadDialect<sea::imp::SeaImpDialect>();
-  OwningOpRef<ModuleOp> module = sea::parseInputFile(inputFilename, &context);
+  // with --link the input may call macros of a side file: verified once
+  // linked (sea::linkFiles, PureFunctions.md, section 4)
+  OwningOpRef<ModuleOp> module =
+      sea::parseInputFile(inputFilename, &context, nullptr, linkFiles.empty());
   if (!module)
+    return 1;
+  if (!linkFiles.empty() && failed(sea::linkFiles(*module, linkFiles)))
+    return 1;
+  // a call of an undefined declaration, anywhere in the module: bad input,
+  // once, before any run, fuzz trial or served request (sea-vc refuses
+  // the same module, call.undefined)
+  if (failed(sea::checkUndefinedCalls(*module, "interp.call-undefined")))
     return 1;
   // seaimp has no runtime semantics: only its lowering to sea runs
   if (Operation *imp = sea::imp::findSeaImpOp(*module)) {

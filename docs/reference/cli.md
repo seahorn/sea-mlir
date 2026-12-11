@@ -34,7 +34,7 @@ they print and the commands that use them:
 
 | category | page | options |
 |---|---|---|
-| `solve` | [Solvers and limits](../agents/sea-vc/solve.md) | `--solver`, `--timeout`, `--mem-limit`, `--z3-*`, `--yices-*`, `--arena-*` |
+| `solve` | [Solvers and limits](../agents/sea-vc/solve.md) | `--program`, `--link`, `--solver`, `--timeout`, `--mem-limit`, `--z3-*`, `--yices-*`, `--arena-*` |
 | `smt2` | [The query as SMT-LIB](../agents/sea-vc/smt2.md) | `--smt2`, `--smt2-dialect`, `--terms`, `--vcgen-only` |
 | `encode` | [Shape of the VC](../agents/sea-vc/encode.md) | `--simplify`, `--vc-defs`, `--vc-canonical-sums*`, `--vc-fold-top-eqs`, `--vc-join-cases`, ... |
 | `lower` | [The lowering and the input form](../agents/sea-vc/lower.md) | `--lower`, `--lower-disable`, placement (`--place-*`, `--symbolic-size`), `--widen-memory`, `--range-fold`, `--expand-memmove`, ... |
@@ -69,7 +69,7 @@ them:
 
 | category | page | options |
 |---|---|---|
-| `run` | [Inputs and the run](../agents/sea-run/run.md) | `--input`, `--input-file`, `--input-match`, `--missing`, `--seed`, `--max-steps`, `--program`, `--trace` |
+| `run` | [Inputs and the run](../agents/sea-run/run.md) | `--input`, `--input-file`, `--input-match`, `--missing`, `--seed`, `--max-steps`, `--program`, `--link`, `--trace` |
 | `memory` | [Abstract programs and memory safety](../agents/sea-run/memory.md) | `--defer-memory-errors`, `--addr0-is-null`, `--memhavoc-null` |
 | `output` | [Output, prints, logs](../agents/sea-run/output.md) | `--format`, `--print*`, `--log`, `--log-file` |
 | `fuzz` | [Fuzzing campaigns](../agents/sea-run/fuzz.md) | `--fuzz`, `--fuzz-time`, `--corpus`, `--fuzz-out`, `--keep-going`, `--fuzz-sites`, `--fuzz-dict*`, `--fuzz-range*`, ... |

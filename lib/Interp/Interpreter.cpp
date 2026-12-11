@@ -6,6 +6,7 @@
 #include "sea/Interp/Interpreter.h"
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
+#include "sea/Interp/ParseInput.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
@@ -889,6 +890,18 @@ private:
   /// One op of a sea.box.all or sea.box.set body (the ops their verifiers
   /// admit).
   LogicalResult execBodyOp(Operation &op, std::string &error);
+  /// One op of a region body (sea.box.all, sea.box.set, sea.func): a
+  /// sea.call, or execBodyOp. On failure as execBoxAll.
+  LogicalResult execNestedOp(Operation &op, std::string &error, Operation *&at,
+                             RunStatus &status);
+  /// Evaluates a sea.call (docs/design/PureFunctions.md): the callee's body
+  /// on the operands, one step per op; defines the results. No recursion
+  /// (the verifier's), so a callee's arguments are bound by one active call
+  /// at a time. On failure as execBoxAll.
+  LogicalResult execCall(CallOp call, std::string &error, Operation *&at,
+                         RunStatus &status);
+  /// The body of each called sea.func, by call op (a symbol lookup once).
+  llvm::DenseMap<Operation *, Block *> calleeBodies;
   /// Executes a sea.box.set (docs/design/BoxSet.md): the body once per
   /// written cell, t = 0 .. min(n, 2^(w-a)) - 1, cell addr + stride * t.
   /// A data memory checks the whole extent first, as memset (null, bounds,
@@ -2422,6 +2435,67 @@ LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
   return success();
 }
 
+LogicalResult Interpreter::execNestedOp(Operation &op, std::string &error,
+                                        Operation *&at, RunStatus &status) {
+  if (auto call = dyn_cast<CallOp>(op))
+    return execCall(call, error, at, status);
+  if (succeeded(execBodyOp(op, error)))
+    return success();
+  at = &op;
+  status = RunStatus::Error;
+  return failure();
+}
+
+LogicalResult Interpreter::execCall(CallOp call, std::string &error,
+                                    Operation *&at, RunStatus &status) {
+  Block *&body = calleeBodies[call];
+  if (!body) {
+    auto fn = SymbolTable::lookupNearestSymbolFrom<FuncOp>(
+        call, call.getCalleeAttr());
+    if (!fn) { // the verifier's: a call names a sea.func
+      at = call;
+      status = RunStatus::Error;
+      error = "sea.call: no sea.func named " + call.getCallee().str();
+      return failure();
+    }
+    if (fn.isExternal()) { // run() refuses it first
+      at = call;
+      status = RunStatus::Error;
+      error = "sea.call of @" + call.getCallee().str() +
+              ", a declaration without a definition (interp.call-undefined)";
+      return failure();
+    }
+    body = &fn.getBody().front();
+  }
+  if (failed(bindArgs(body->getArguments(), call.getOperands(), error))) {
+    at = call;
+    status = RunStatus::Error;
+    return failure();
+  }
+  for (Operation &op : body->without_terminator()) {
+    if (++result.steps > options.maxSteps) {
+      at = &op;
+      status = RunStatus::StepLimit;
+      return failure();
+    }
+    if (failed(execNestedOp(op, error, at, status)))
+      return failure();
+  }
+  auto ret = cast<ReturnOp>(body->getTerminator());
+  for (auto [r, v] : llvm::zip_equal(call.getResults(), ret.getValues())) {
+    std::optional<Prov> pv;
+    if (trackProv)
+      if (auto it = prov.find(v); it != prov.end())
+        pv = it->second;
+    define(r, env.lookup(v)); // erases r's provenance
+    if (pv)
+      prov[r] = *pv;
+    setPoison(r, poisonOf(v));
+    afterValue(r);
+  }
+  return success();
+}
+
 LogicalResult Interpreter::execBoxAll(BoxAllOp box, std::string &error,
                                       Operation *&at, RunStatus &status) {
   const unsigned n = box.getNumDims();
@@ -2462,11 +2536,8 @@ LogicalResult Interpreter::execBoxAll(BoxAllOp box, std::string &error,
         status = RunStatus::StepLimit;
         return failure();
       }
-      if (failed(execBodyOp(op, error))) {
-        at = &op;
-        status = RunStatus::Error;
+      if (failed(execNestedOp(op, error, at, status)))
         return failure();
-      }
     }
     marks = unitePoison(marks, poisonOf(yielded));
     if (env.lookup(yielded).isZero() && all) {
@@ -2560,10 +2631,8 @@ LogicalResult Interpreter::execBoxSet(BoxSetOp op, std::string &error,
         status = RunStatus::StepLimit;
         return failure();
       }
-      if (failed(execBodyOp(bop, error))) {
-        at = &bop;
+      if (failed(execNestedOp(bop, error, at, status)))
         return failure();
-      }
     }
     FailureOr<APInt> k = cellKey(buf, op.getAddr(), t << a, error);
     if (failed(k))
@@ -2609,6 +2678,15 @@ RunResult Interpreter::run() {
     return finish(RunStatus::Error, &block->front(),
                   "the program breaks the shadow-memory contract (the errors "
                   "above)");
+  // a call of an undefined declaration anywhere in the module, refused
+  // before the run as sea-inline-calls refuses it (call.undefined): one
+  // rule for both (sea-run checks once, before its runs)
+  Operation *top = program->getParentOfType<ModuleOp>();
+  if (failed(checkUndefinedCalls(top ? top : program.getOperation(),
+                                 "interp.call-undefined")))
+    return finish(RunStatus::Error, &block->front(),
+                  "a sea.call of an undefined declaration "
+                  "(interp.call-undefined)");
   runCtx.clear();
   if (wto)
     runCtx.assign(wto->depth(block), 0);
@@ -2698,6 +2776,13 @@ RunResult Interpreter::run() {
       if (auto check = dyn_cast<AssertOp>(op)) {
         if (env.lookup(check.getCond()).isZero())
           return finish(RunStatus::AssertFailed, &op);
+        continue;
+      }
+      if (auto call = dyn_cast<CallOp>(op)) {
+        Operation *at = &op;
+        RunStatus status = RunStatus::Error;
+        if (failed(execCall(call, error, at, status)))
+          return finish(status, at, error);
         continue;
       }
       if (auto box = dyn_cast<BoxAllOp>(op)) {

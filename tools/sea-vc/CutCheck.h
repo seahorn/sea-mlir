@@ -66,15 +66,17 @@ namespace sea::cutcheck {
 /// The job's options from the command line's (expanded: one
 /// `--name[=value]` token each): without the input, the options of the
 /// unrolling and the cut check, --program (the job's file holds one
-/// program), --format, --replay-original (its original would be the cut
-/// query), and the options that write a file or print to stdout a second
-/// time (the job's query, logs, placement).
+/// program), --link (its calls are inlined), --format, --replay-original (its
+/// original would be the cut query), and the options that write a file or print
+/// to stdout a second time (the job's query, logs, placement).
 inline void jobArguments(llvm::ArrayRef<const char *> args,
                          std::vector<std::string> &out) {
   static const llvm::StringSet<> dropped = {
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
       "unroll-check-cuts", "x-cut-query-arg", "x-cut-query-from-round",
       "x-diag-kind-prefix",
+      // the query has its macros inlined already
+      "link",
       // --solver=arena: the cut query would write the same log files
       "arena-log",
       // --check-inb: the cut query is made of its instrumented program

@@ -149,11 +149,14 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/AssumeFold.h"
+#include "sea/Transforms/InlineCalls.h"
 #include "sea/Transforms/InlineLoops.h"
 #include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/LiftLoops.h"
+#include "sea/Transforms/Link.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
+#include "sea/Transforms/StampBlockIds.h"
 #include "sea/Transforms/SummarizeLoops.h"
 #include "sea/Transforms/Unroll.h"
 #include "sea/Transforms/UnrollLoops.h"
@@ -476,7 +479,10 @@ void registerPasses() {
   registerPass([] { return createPrintStrengthenPass(); });
   registerPass([] { return createPrintWeakenPass(); });
   registerPass([] { return createTestInsertPrintsPass(); });
+  registerPass([] { return createInlineCallsPass(); });
+  registerPass([] { return createLinkPass(); });
   registerPass([] { return createInlineLoopsPass(); });
+  registerPass([] { return createStampBlockIdsPass(); });
   registerPass([] { return createSummarizeLoopsPass(); });
   registerPass([] { return createLiftLoopsPass(); });
   registerPass([] { return createLcssaPass(); });
@@ -517,6 +523,8 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
   const bool cse = c.opt && !(c.disable & LowerDisableCse);
   // a sea.loop reaches the lowering only inlined (sea-inline-loops)
   prog.addPass(createRefuseLoopsPass());
+  // a sea.call reaches the lowering only inlined (sea-inline-calls)
+  prog.addPass(createRefuseCallsPass());
   // seaimp variables -> SSA values, before any pass reads the program
   // (a no-op without seaimp ops)
   prog.addPass(createLowerSeaImpPass());

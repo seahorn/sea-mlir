@@ -1,0 +1,12 @@
+ORACLE (test/README.md): sea.call in the interpreter vs sea-inline-calls
+(docs/design/PureFunctions.md, section 3; unittests/InlineCalls): on random
+modules of macros over i8 (every binary op, icmp + select, calls of earlier
+macros) called from a program block, a CFG loop, a sea.box.all body and a sea.box.set body,
+the interpreter on P and on inlineCalls(P), given the same inputs, reaches
+the same status with the same prints and reads.
+
+RUN: sea-inline-calls-test | FileCheck %s
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
