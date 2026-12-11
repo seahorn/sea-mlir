@@ -110,7 +110,14 @@ An oracle checks meaning against an independent reference. Today:
   D6 (body sites at `[*]` as at `[n]`, the fresh state, a memory
   included, as the state at iteration n, the fresh exit values as the
   run's, an unconstrained one changed and expected in the prints), ends
-  with the same status at the same op and the same prints after the loop
+  with the same status at the same op and the same prints after the loop;
+  and the loop write rules footprint and distinct (instrument-only,
+  docs/design/LoopWriteRules.md, sections 4.1 and 4.3): on random loops
+  whose straight-line body stores and memsets at `stride * i + c` and a
+  random declared footprint, the instrumented program runs as the
+  original unless an update breaks a rule, and then fails that rule's
+  assert at the first such update, computed from the updates' offsets
+  and lengths
 
 - `Transforms/lift-loops-random.test` + `unittests/LiftLoops`:
   sea-lift-loops on random seaimp programs over random CFGs (nested loops,

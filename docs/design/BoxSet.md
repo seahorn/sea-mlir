@@ -15,14 +15,16 @@ Tests: `test/Dialect/Sea/box-set.mlir`, `test/Dialect/Sea/box-set-invalid.mlir`,
 `test/Dialect/Sea/box-set-derive.test`, `test/Interp/mem/box-set.mlir`,
 `test/Transforms/box-set-passes.mlir`, `test/Transforms/box-set-loops.mlir`,
 `test/VC/box-set/*.mlir` (SeaM: `seam-rules.mlir`, `seam-agree.mlir`,
-`seam-agree-const.mlir`), `test/SeamExport/box-set.mlir`, and the
+`seam-agree-const.mlir`; pair keys: `pair-agree.mlir`,
+`pair-symbolic.mlir`, `pair-shadow.mlir`), `test/Interp/mem/box-set-key.mlir`,
+`test/VC/shadow/key-step.test`, `test/SeamExport/box-set.mlir`, and the
 box.set reads of the semantics oracle (`utils/check-semantics.py`,
 `test/Interp/semantics-z3.test`).
 
 Status: stages 1 (the op, the interpreter, the expansion, the lambda
-encoding, the A-INB check) and 2 (the SeaM term mgen, section "SeaM").
-Pair-key shadow memories and the exported term are stages 3 and 4
-(section "Stages").
+encoding, the A-INB check), 2 (the SeaM term mgen, section "SeaM") and 3
+(pair-key shadow memories, section "Pair keys"). The exported term is
+stage 4 (section "Stages").
 
 ## Why
 
@@ -100,6 +102,8 @@ memory and an uninterpreted body, for every width w and every a <= w:
 | index | k = stride*t, t < 2^(w-a) implies aligned(k) and idx(k) = t | unsat |
 | onto | aligned(k) implies k = stride*idx(k) | unsat |
 | expand | the expansion's min(n, 2^(w-a)) stores = the definition, every 64-bit n (2^(w-a) stores guarded by t < n), and each constant n <= 2^(w-a) + 2 when 2^(w-a) <= 16 | unsat |
+| pair | w the pointer width: the set over pair keys (2w + 1 bits) from concat(B, zext(o)) with the count min(n, 2^(w-a)) = the pointer set over (object, offset) cells, at every key (section "Pair keys") | unsat |
+| noclamp | the same with the count n | sat |
 
 Run at w = 1..7 (w = 7 takes about 70 s); w = 8 did not finish in 30
 minutes. The lit test runs w = 1..4.
@@ -136,15 +140,15 @@ The points below are decided here.
 | kind | where | what |
 |---|---|---|
 | `box-set.layout` | op verifier | a word layout (aligned / unaligned) |
-| `box-set.key-index` | op verifier | a key-indexed memory (pair keys) |
 | `box-set.stride` | op verifier | a stride that is not a power of two, or above 2^w |
 | `box-set.value-type` | op verifier | a yield of another type than the cell type |
 | `box-set.body` | op verifier | a body op that is not a pure integer op: loads, pointer / address / key / struct ops, nondets and other effects, nested regions, nsw / nuw |
 | `box-set.stride-layout` | sea-verify-shadow (and the interpreter) | a stride above 1 on a data memory of the exact layout |
-| `vc.box-set-symbolic` | sea-expand-box-set | a count that is not a constant, outside `--mem=lambda`; under `--seam` a set mgen does not take (the message names why: a pointer-indexed shadow memory, a keyed memory that is not a shadow memory, a data memory with an index of fewer than 64 bits) |
+| `vc.box-set-symbolic` | sea-expand-box-set | a count that is not a constant, outside `--mem=lambda`; under `--seam` a set mgen does not take (the message names why: a keyed memory that is not a shadow memory, a data memory with an index of fewer than 64 bits) |
 | `vc.box-set-large` | sea-expand-box-set | more than 2^16 cells to expand (memset's VC bound; above 1024 the warning `vc.box-set-expanded-large`) |
 | `vc.box-set` | VC | a set that reaches the array encoding (not lowered), or the SeaM encoding outside mgen's memories |
-| `shadow.box-set-pair` | sea-lower-shadow | a kept set of a pair-key shadow memory |
+| `box-set.shadow-pointer-expand` | sea-expand-box-set | a set of a pointer-indexed shadow memory to expand when the pass runs without `defer-pointer-shadow` (alone, not in the VC lowering): its offsets do not wrap, the stores would; expand after sea-lower-shadow |
+| `shadow.key-step` | sea-expand-box-set | a set on a pair key (`!sea.key<v>`, written by hand) whose cells may carry into the key's base: offset + stride * (count - 1) not provably below 2^(v+1); also any expansion step of such a key (offsetIndex) |
 | `check-inb.unsupported` | sea-check-inb | a strided set of a data memory, or pointers other than 64 bits |
 | `erase-mem-ssa.unsupported` | sea-erase-mem-ssa | the set has no seaimp form |
 
@@ -169,7 +173,15 @@ constants is a constant there), before every pass that walks memory
 updates. The body is cloned once per cell with `%t` a constant; the store
 goes to `offsetIndex(p, stride*t)`. With `keep` (`sea-vc --mem=lambda`)
 every set stays. No bounded expansion of a symbolic count with an assume
-(sea-expand-memset's form) is made.
+(sea-expand-memset's form) is made. A set of a pointer-indexed shadow
+memory is not expanded there: its cells (obj, off + stride*t) keep the
+offset in w + 1 bits, and a `ptr.add` step would wrap it mod 2^w (from
+off = 2^w - 4, cells of the object's start). The lowering leaves it
+(`defer-pointer-shadow`) and runs the pass again right after
+sea-lower-shadow, which expands it over its pair keys: `offsetIndex`
+steps the key's offset in w + 1 bits (section "Pair keys";
+test/VC/box-set/pair-wrap.mlir). Run alone, the pass refuses such a set
+(`box-set.shadow-pointer-expand`).
 
 **Lambda.** `SeaOpSem::execBoxSet` writes
 
@@ -226,6 +238,9 @@ sets mgen takes; the others are expanded (a constant count) or refused
 | memory | mgen | why |
 |---|---|---|
 | shadow, address index (exact or keyed) | yes | no A-INB range |
+| shadow, pointer index | yes, over pair keys (section "Pair keys") | no A-INB range; sea-lower-shadow keys the set and clamps its count |
+| shadow, key index (`!sea.key<v>`) | yes, when its run provably stays in the key's block (else `shadow.key-step`) | as the pointer index |
+| data, key index (`!sea.key<v>`, exact layout, not rooted at a shadow constant) | yes | no in-bounds condition, as a shadow run: the run stays in its key's block (other bases are apart by LAYOUT, `shadow.key-apart`; a run that may carry into the next base is refused, `shadow.key-step`), so `execGenTerm` states no A-INB range and the rules use no premise decision (`genExtentUnits` is null for an index above 64 bits); a read of the memory is still a data access. An index of 2v + 1 >= 64 bits (v >= 32; a narrower key gets the rule of an index below 64 bits); a stride above 1 is `box-set.stride-layout`. Use: an input precondition T[k + t] == f(t) on a nondet root (test/VC/box-set/key-data.mlir) |
 | data, exact layout, index of at least 64 bits | yes | its run (stride 1) is one A-INB range of n units, n itself at w >= 64 |
 | data, exact layout, index below 64 bits | no | a w-bit length cannot hold a count of 2^w or more cells; the range premise would have to say so |
 | keyed, not shadow (companion form) | no | its ranges need a mirror (memset's companion treatment) |
@@ -233,7 +248,6 @@ sets mgen takes; the others are expanded (a constant count) or refused
 Stage 2 narrows the "keyed address memories" of the plan to keyed shadow
 memories: a keyed data memory (the companion form) is expanded (a
 constant count) or refused (a symbolic count).
-| shadow, pointer index (pair keys) | no | stage 3 |
 
 `sea-vc --seam-box-set=all` (default) keeps constant counts too;
 `--seam-box-set=symbolic` keeps a set of a symbolic count only and
@@ -243,7 +257,9 @@ expands a constant count into stores, as without `--seam` (section
 **Encoding.** `SeaOpSem::execGenTerm`: on a data memory the run is a
 range access of n units from d, A-INB as a memset's (`accessRange`: the
 condition `n = 0 or deref(d, n)`, counted); a shadow memory's is no
-program access. Then the term's own rules (mem.gen-const).
+program access, and neither is the run of a key-indexed data memory (no
+in-bounds condition: it stays in its key's block). Then the term's own
+rules (mem.gen-const).
 
 **Rules** (`SeaMRules.hh`, `rowGen`, `genOp`). With E = 2^a * n the
 extent in units, used only when n's range [nlo, nhi] (a numeral, or an
@@ -266,8 +282,9 @@ difference), never from an interval, an `align` promise or A-INB.
 
 A wide read (`--seam-wide`) over an mgen is split into byte reads, each
 read by the rules (no wide rule). A store over an mgen starts a new
-store-map run (an mgen ends a run, as the other terms). A pair-key
-write index (`shadow.key-index`) treats an mgen as a barrier.
+store-map run (an mgen ends a run, as the other terms). The pair-key
+write index (`shadow.key-index`, ShadowMemories.md 3.4) treats an mgen as
+a barrier.
 `mem.gen-const` is for byte cells only: the mset's value is one cell, and
 seam-lean's model of mset is a byte memory's.
 
@@ -318,6 +335,84 @@ and timed out at 120 s on 8. The verdicts agree where both answer.
 Hence `all` is the default; `symbolic` stays selectable. A keyed memory
 that is not a shadow memory is expanded in both.
 
+## Pair keys
+
+A pointer-indexed shadow memory not of the per-object form gets pair keys
+(docs/design/ShadowMemories.md, section 3): sea-lower-shadow retypes it to
+`!sea.mem<!sea.key<w>, iC>` and keys every access. A set on it stays one
+term: under `--seam` mgen over the keys, under `--mem=lambda` the
+definition over the keys. sea-expand-box-set keeps it as it keeps an
+address-indexed shadow set; under arrays and `--seam-box-set=symbolic` it
+leaves a set it would expand for its second run, after sea-lower-shadow,
+which expands it into stores over the keys (section "Encodings").
+sea-lower-shadow rewrites it:
+
+    %b = sea.ptr.base %p
+    %d = sea.ptr.diff %p, %b
+    %o = sea.zext %d : iw to i(w+1)
+    %k = sea.shadow.key %b, %o                  (2w + 1 bits)
+    %m = sea.select (n <u 2^(w-a)), n, 2^(w-a)  (the count)
+    sea.box.set %S[%k] (%t) = 0 to %m stride 2^a { ... }
+
+The count is left as it is when w - a >= 64 (no i64 count reaches the
+clamp) or when it is a constant of at most 2^(w-a); a larger constant
+becomes 2^(w-a), a constant still.
+
+**Why it is the same set.** At the pointer level (the interpreter) the
+set writes the cells (obj(p), off(p) + 2^a t) for t < min(n, 2^(w-a)),
+the offset in w + 1 bits (no wrap). The key set follows the definition
+of section "Semantics" at the index width W = 2w + 1: with k = j - d mod
+2^W it writes the keys d + 2^a t for t < min(m, 2^(W-a)) = m, since m <=
+2^(w-a) < 2^(W-a). Then:
+
+1. Same count: m = min(n, 2^(w-a)), the pointer set's clamp.
+2. No carry: off(p) <= 2^w - 1 and 2^a t <= 2^w - 2^a, so off(p) + 2^a t
+   < 2^(w+1). The key d + 2^a t is concat(base, off(p) + 2^a t), the key
+   of the cell (obj(p), off(p) + 2^a t), as for every other access
+   (ShadowMemories.md 3.5: the key map is injective when bases differ).
+3. Nothing else: a key j = concat(B', o') of another base is no cell of
+   the run. k = (B' - B) 2^(w+1) + (o' - o) mod 2^W with o < 2^w and
+   o' < 2^(w+1). For B' > B the sum does not wrap and is at least
+   2^(w+1) - 2^w + 1; for B' < B it is negative and wraps to at least
+   2^W - (2^w - 1) 2^(w+1) - (2^w - 1) = 2^w + 1. Either way k > 2^w,
+   past the run's extent 2^a m <= 2^w.
+
+So the key set writes exactly the image of the pointer set's cells, with
+the same values (the body at the same t). `utils/derive-box-set.py`
+checks it with z3 (`pair`: the key set read at any key equals the
+pointer set, unsat at w = 1..6; `noclamp`: the count n instead, sat). It needs no premise beyond the
+pair keys' own (LAYOUT: distinct bases). Without the clamp the key set of
+a large count would pass 2^(w+1) and carry into the next base, the block
+of an object placed right after (test/VC/box-set/pair-symbolic.mlir,
+`@clamp`: a size-0 object and `--place-slots=none`; without the clamp the
+VC answers sat there, and the replay cannot run the count: above the
+interpreter's 2^20-cell limit, `vc.replay-impossible`, result unknown).
+
+**Checks.** sea-lower-shadow's postcondition asks, for every set it keys,
+that the run provably stays in its key's block (`keyRunBounded`, the
+bound of `offsetIndex`: the key's offset bound plus 2^a (ub(count) - 1)
+below 2^(w+1); a `select (x <u y), x, y` is bounded by both). A set on a
+key written by hand (`!sea.key<w>` in the input) is kept by
+sea-expand-box-set only when the same bound holds, else error
+`shadow.key-step`; its expansion steps through `offsetIndex`, which
+refuses the same way. `sea-run` refuses a step that carries when it runs
+(`test/Interp/mem/box-set-key.mlir`).
+
+**Rules.** The mgen rules read a set on pair keys like any other: a key
+of another object is skipped by `shadow.key-apart` with the extent as the
+range's length (uses: LAYOUT, as the other pair-key decisions); a set
+whose body has no `t` (stride 1, byte cells) becomes an mset over the
+keys (`mem.gen-const`), whose reads `shadow.key-in` decides. A read of the
+same object keeps the membership open (`row.mgen`) at 2w + 1 bits.
+Measured (Debug build, z3 pin): 16 reads at symbolic offsets of a
+4096-cell ramp of stride 2, with a second object's run: 330 nodes, solve
+0.035 s, against 313 nodes and 0.020 s for the same program on an
+address-indexed shadow memory, and 14,121 nodes for the stores of a
+1024-cell set before (one read). Not done: a w-bit membership test (as
+`shadow.key-in`), alignment by shape through the key's concat, and the
+per-base chain index jumping over an mgen of another base (it is a
+barrier).
+
 ## Pass audit
 
 sea.box.set is the first region op that survives the lowering (under
@@ -333,7 +428,8 @@ memory updates or walks ops. Status of each pass:
 | sea-lower-box-all | yes | a set in a box.all body is refused by box.all's verifier |
 | sccp, cse, canonicalize | first run yes | generic; the op has no folder and is not dead when unused (unknown effects, as a store); constants of the body may be hoisted |
 | sea-scalarize-structs | no | no structs in a body |
-| sea-lower-shadow | no | pair-key memory: refused (shadow.box-set-pair) |
+| sea-expand-box-set (second run) | after sea-lower-shadow | the sets of pointer-indexed shadow memories left by the first run, expanded over their keys |
+| sea-lower-shadow | no | pair-key memory: the key of its address, the count min(n, 2^(w-a)) (section "Pair keys"); postcondition: every set's run provably in its key's block |
 | sea-drop-fresh-memhavoc | no | a write of its address's object |
 | sea-guard-null-memhavoc | no | memhavoc only |
 | sea-lower-tracking | no | marks the object iff n != 0 |
@@ -364,19 +460,13 @@ memory updates or walks ops. Status of each pass:
 |---|---|
 | 1 (done) | op, verifier, interpreter, expansion, lambda encoding, A-INB check, pass audit |
 | 2 (done) | SeaM term `mgen(M, d, n, a, tv, body)` for data memories (exact, 64-bit index) and address-indexed shadow memories: read rules (hit, skip, unaligned skip, undecided ite, split over ites), the boundary read equation, `--seam-check`, `mem.gen-const` (a body without t, stride 1, byte cells -> mset); measured against fills and stores on ramp reads |
-| 3 | pair-key shadow memories: sea-lower-shadow keys (obj(p), off(p) + stride*t), the narrowed in-test, key-apart with the extent, the per-base chain index |
+| 3 (done) | pair-key shadow memories: sea-lower-shadow keys the set's start and clamps its count; mgen and the lambda encoding over the keys; key-apart with the extent (section "Pair keys"). Not done: a w-bit membership test (as shadow.key-in), alignment by shape through the key's concat, the per-base chain index over an mgen |
 | 4 | the exported term and its model |
 
-Until stage 3, a set of a pair-key shadow memory is expanded (constant
-count) or refused. Until stage 4, sea-seam-export refuses a set.
+Until stage 4, sea-seam-export refuses a set.
 
 ## Open
 
-- The clamp under pair keys: the interpreter keys a pointer-indexed shadow
-  cell (obj, off + stride*t) without wrap (in w + 1 bits), while the
-  expansion's `ptr.add` wraps the offset mod 2^w; they differ only when
-  off(p) + stride*t >= 2^w. The mem.fill expansion steps through
-  `offsetIndex` the same way.
 - Non-power-of-two strides, 2-D runs, loads in the body, multi-cell
   elements on byte memories: each waits for a use.
 - A data memory with an index below 64 bits under `--seam`: its run's

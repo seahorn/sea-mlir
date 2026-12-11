@@ -582,11 +582,15 @@ k = j - addr (index width w) and a = log2(stride), the result is
 
 with aligned(k) = (k[a-1:0] = 0), true for a = 0. This is the store
 loop when n <= 2^(w-a); a larger n writes the cells with
-stride * t < 2^w only (the clamp). Refused (op verifier): a word
-layout, a key index, a stride that is not a power of two or above
-2^w, a yield of another type than the cell type, and a body op that
-is not a pure integer op (loads, pointers, nondets, effects, nested
-regions, nsw / nuw). sea-verify-shadow refuses a stride above 1 on a
+stride * t < 2^w only (the clamp). On a pair-key shadow memory
+(`!sea.key<v>`, index width w = 2v + 1) a cell is the key with its
+offset stepped (v + 1 bits);
+a step that carries into the base is refused (sea-run when it runs,
+sea-vc when it cannot bound it: shadow.key-step). Refused (op
+verifier): a word layout, a stride that is not a power of two or
+above 2^w, a yield of another type than the cell type, and a body op
+that is not a pure integer op (loads, pointers, nondets, effects,
+nested regions, nsw / nuw). sea-verify-shadow refuses a stride above 1 on a
 data memory of the exact layout. `inplace` and `tracked` are those of
 the other updates.
 

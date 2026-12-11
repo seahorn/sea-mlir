@@ -213,7 +213,13 @@ std::unique_ptr<mlir::Pass> createExpandBoxSetPass(bool keep);
 /// refuse others), all (--mem=lambda), or the sets SeaM encodes as mgen
 /// terms (--seam): those of a symbolic count only, or every one.
 enum class BoxSetKeep { None, All, SeamSymbolic, SeamAll };
-std::unique_ptr<mlir::Pass> createExpandBoxSetPass(BoxSetKeep keep);
+/// \p deferPointerShadow (option defer-pointer-shadow): a set of a
+/// pointer-indexed shadow memory that is not kept stays, for a second run
+/// after sea-lower-shadow, which expands it over pair keys; without it
+/// such a set is an error (box-set.shadow-pointer-expand): its cells
+/// (obj, off + stride*t) do not wrap, a ptr.add would.
+std::unique_ptr<mlir::Pass>
+createExpandBoxSetPass(BoxSetKeep keep, bool deferPointerShadow = false);
 /// On the sea.program after sea-expand-mem-fill, when it has a fill: its
 /// counters (a dictionary of i64 attributes, the keys of
 /// `vc.expand-mem-fill`).

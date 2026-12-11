@@ -1,14 +1,18 @@
-// RUN: not sea-vc %s --lower --mem=lambda 2>&1 | FileCheck %s --check-prefix=PAIR
-// RUN: sea-vc %s --lower | FileCheck %s --check-prefix=UNSAT
-// RUN: sea-vc %s --lower --seam | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %s --lower --mem=lambda | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %s --lower | FileCheck %s --check-prefixes=EXPANDED,UNSAT
+// RUN: sea-vc %s --lower --seam --seam-stats | FileCheck %s --check-prefixes=GEN,UNSAT
+// RUN: sea-vc %s --lower --seam --seam-box-set=symbolic --seam-stats | FileCheck %s --check-prefixes=EXPANDED,UNSAT
 
 // sea.box.set of a pointer-indexed shadow memory read at other offsets
-// (pair keys, sea-lower-shadow): a constant count is expanded into stores
-// before the keys are made; a kept set (--mem=lambda) is refused until
-// pair keys of a run are built (docs/design/BoxSet.md, stage 3).
+// (pair keys, sea-lower-shadow): kept under --seam (one mgen term over the
+// keys) and --mem=lambda (the definition); a constant count is expanded
+// into stores before the keys are made otherwise (docs/design/BoxSet.md,
+// "Pair keys").
 
+// GEN-NOT: vc.box-set
+// GEN: seam.rule.row.mgen
+// EXPANDED-NOT: seam.rule.row.mgen
 // UNSAT: result: unsat
-// PAIR: [shadow.box-set-pair]
 
 !s = !sea.mem<!sea.ptr<64>, i8, keyed>
 

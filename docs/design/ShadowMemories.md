@@ -202,8 +202,10 @@ pointer-indexed shadow memory class (`MemoryRoles`):
   operations stay as they are: their cells are k + j in (2w + 1)-bit
   arithmetic, so offsets do not wrap (the spare bit holds the carry),
   which is open question 2's recommendation. A memmove between two pair
-  memories is kept. Strong `sea.print.mem` of the class gets the key like
-  a load.
+  memories is kept. A `sea.box.set` gets the key of its start and the
+  count min(n, 2^(w-a)), the pointer set's clamp, so its run stays in the
+  key's block (BoxSet.md, "Pair keys"). Strong `sea.print.mem` of the
+  class gets the key like a load.
 
 ### 3.3 SeaM rule `shadow.key-apart`
 

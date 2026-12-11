@@ -4,6 +4,25 @@
 
 ### Verdict changes
 
+- A `sea.box.set` of a pointer-indexed shadow memory expanded into stores
+  (`--lower`, and `--seam --seam-box-set=symbolic`) stepped its cells
+  through `ptr.add`, which wraps the offset mod 2^w, while the
+  interpreter's cells (obj, off + stride*t) do not wrap: a run from an
+  offset near 2^w wrote the object's first cells in the VC only. Such
+  programs could be `unsat` where `sea-run` fails the assert, or `sat`
+  where it does not (the replay of the lowered program confirmed the
+  wrong sat: it runs the same stores). The expansion now runs
+  after `sea-lower-shadow`, over the pair keys, and agrees with the
+  interpreter (test/VC/box-set/pair-wrap.mlir). `sea-opt
+  --sea-expand-box-set` alone refuses such a set,
+  `box-set.shadow-pointer-expand`. The expansions of `sea.mem.fill`,
+  memset, memmove and wide accesses already ran over the keys.
+- `--seam` (default `--seam-box-set=all`) no longer expands a
+  constant-count `sea.box.set` of a pointer-indexed shadow memory: it is
+  the mgen term over pair keys. Where a cell's offset off(p) + stride*t
+  reaches 2^w the verdict now follows the interpreter (the expansion of
+  the previous release wrapped the offset: an `unsat` there can now be
+  `sat`, and the reverse).
 - A `sat` whose replay reaches the interpreter step limit (for example in a
   `sea.box.set` of many cells, below the 2^20-cell limit) is error
   `vc.replay-impossible`, `result: unknown`, exit 1; it was
@@ -11,6 +30,45 @@
   cut-off is still `vc.replay-mismatch`.
 
 ### New
+- `sea-instantiate-assumes` (sea-opt, `manifest=<file>` required): a
+  `sea.box.all` assumption over a root input memory (a precondition, which
+  `sea-vc` refuses, `box-all.use-assume`) becomes its instances at the
+  cells the program reads: one fresh prophecy index per load, pinned to
+  the load's entry, and the body assumed at each index in the box. Memory
+  forms: entries of w bytes of a byte data memory, keyed cells and cells
+  of an address-indexed memory; a load that straddles entries reads each.
+  An unsat of the output proves the source; the JSON manifest labels each
+  assumption `complete` (a sat is a run of the source once the witness
+  assert (`@<p>.pre.<tag>.witness` at an arbitrary index) and the domain
+  assert are proved; manifest `rests_on`) or
+  `incomplete` with the reasons (a cross-cell box, a range read, an
+  unchained pointer, several preconditions on one memory, ...). Refused,
+  with a warning and the box left in place: a load that may run more than
+  once (`instances.load-in-loop`), a box not from 0 with step 1
+  (`instances.box-shape`), a written memory (`instances.written-memory`),
+  and other shapes (docs/design/LoopWriteRules.md, 5.6). The free-memory
+  premise of `complete` is proved in sea-bed (in progress) for byte
+  entries of pointer-indexed memories (manifest `basis: sea-bed`);
+  address-indexed memories, keyed or exact, have no sea-bed model yet,
+  and their label rests on analogy (`basis: analogy`).
+- `sea-summarize-loops` applies the loop write rules footprint and
+  distinct (docs/design/LoopWriteRules.md, sections 4.1 and 4.3) to the
+  loops a client names by head id: `footprint=<h>,...` declares
+  `@<program>.loop.<head>.fp.lo` / `.fp.len` for a `--link` side file and
+  asserts after each write of the loop's written memory that it lies in
+  the declared byte range (`sea.loop.within`); `distinct=<h>,...` asserts
+  before each write that no byte of it was written earlier in the same
+  iteration, with a ghost shadow memory local to the iteration
+  (`sea.loop.distinct`); `instrument-only=true` writes the instrumented
+  loop without summarizing it, for bounded runs. Two-stage only
+  (`strip-markers=true manifest=`). Refusals are errors
+  (`summarize.rules-two-stage`, `.rule-head`, `.rule-name-clash`,
+  `.pair-cfg` (distinct: writes in more than one block),
+  `.write-not-state`, `.rules-no-module`, the `summarize.write-*` kinds of `sea::loopWrites`, and
+  the summary refusals for a named loop).
+- The summary manifest is version 2: per ruled loop `rules`, `writes` and
+  the footprint functions, and the assert roles `within` and `distinct`.
+  Version 1 fields are unchanged.
 - Pure macros (docs/design/PureFunctions.md): `sea.func`, a named
   expression over integer arguments (one block of total integer sea ops
   ending in `sea.return`; `sea.select` is the only conditional; no
@@ -75,11 +133,56 @@
   without `sea.block_ids`, which stays), errors
   `summarize.generate-name-clash`, `summarize.generate-option`,
   `summarize.generate-no-module`.
+- `sea-vc --split-asserts --split-asserts-only=<selector>` checks one
+  assert of the split, the one whose `split-asserts.part` line has the
+  selector's fields (`name=`, `at=`, `inlined-at=`, `conjunct=`, `part=`,
+  separated by blanks; a word without `=` is a name), copied from a run
+  without the option. It runs only that assert's part, with the asserts
+  before it assumed and not checked: `split-asserts.under:` lists
+  `earlier-asserts` when it assumes any, and a line
+  `split-asserts.only: part=<i> asserts=<n> unchecked=<n>` follows the
+  split line. An assert settled before the solver (`folded=`) is selected
+  the same way. No match is error `vc.split-asserts-only-none`, several
+  `vc.split-asserts-only-ambiguous` (the candidates listed as selectors),
+  both before any part runs; a malformed selector is
+  `vc.split-asserts-only-syntax`. `--split-asserts-dir` keeps that part
+  only, and its manifest gets `only` (docs/design/RecoverAsserts.md,
+  "Checking one assert").
 - `sea-stamp-block-ids` (sea-opt): position ids on every block of a
   program without any, `sea.loop` bodies included, in the block order
   `sea-inline-loops` gives (the loops file's head names do not change);
   warning `stamp.partial-ids` for a program with ids on some blocks only
   (left as it is).
+- `sea.box.set` of a pointer-indexed shadow memory stays one term: under
+  `--seam` the mgen term over pair keys (a symbolic count too), under
+  `--mem=lambda` its definition over the keys. `sea-lower-shadow` keys
+  the set's start and makes its count min(n, 2^(w-a)), the pointer set's
+  clamp, so the run stays in its object's key block (exact, no new
+  premise; docs/design/BoxSet.md, "Pair keys"). Before, a constant count
+  was expanded into one store per cell and a symbolic count was refused
+  (`vc.box-set-symbolic` under `--seam`, `shadow.box-set-pair` under
+  `--mem=lambda`). `--seam-box-set=symbolic` still expands a constant
+  count. The op verifier accepts a set on a key-indexed memory
+  (`box-set.key-index` is gone); `sea-run` runs it and refuses a step
+  that carries into the key's base; `sea-vc` refuses a kept one whose
+  run it cannot bound (`shadow.key-step`). A set on a key-indexed data
+  memory (exact layout, not rooted at a shadow constant) is the mgen term
+  under `--seam` too; its run has no in-bounds condition, as a shadow
+  run's: it stays in its key's block (docs/design/BoxSet.md, "SeaM").
+- `sea::loopWrites` (`include/sea/Transforms/LoopWrites.h`), stage 2 of
+  the loop write rules (docs/design/LoopWriteRules.md): the memory a
+  `sea.loop` body writes, every update of its chain, and each update's
+  base `ins` pointer, offset and length as terms of the body, and
+  whether those are functions of the loop's state; per exit, the operand
+  that passes the written chain. Refusals `summarize.write-memories`,
+  `summarize.write-memory-kind`, `summarize.write-op` and
+  `summarize.write-base`; its postcondition (an independent walk: every
+  memory leaving the body or joining is a version of a state chain, and
+  every update of the written chain is listed) is
+  `loop-writes.postcondition`. No pass uses it yet; the test pass
+  `sea-test-loop-writes` (sea-opt) prints it as `loop-writes.*` lines.
+  The rules' within test is derived with z3 in
+  `utils/derive-loop-within.py`.
 
 ### Changes
 - `sea-summarize-loops` is a module pass (one manifest per module):
@@ -121,6 +224,14 @@
   `sea.box.set` and a constant body (dialect reference, BoxSet.md).
 - `row.mgen-hit` needs a cell number the rules prove in the run, not an
   index that only an assume bounds (the 0.8.0 entry said "in the run").
+
+### Fixes
+
+- The name of an assert whose location is `callsite("n"(...) at ...)`
+  (the name inside the callee location) was dropped: no `name=` on the
+  `split-asserts.part` line, `--split-asserts-only=n` found nothing, and
+  no name on `replay: assert-op:`. The name is now taken from the callee
+  location, as for a plain name location.
 
 ## 0.9.2
 

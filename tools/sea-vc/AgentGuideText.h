@@ -451,6 +451,10 @@ LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
   3. result: a part's error status wins; else sat if a part is sat (its
      at= is the failing lemma); unsat iff every part is; else unknown (a
      part that timed out: strengthen or split the lemma at its at=)
+  4. one assert only: --split-asserts-only=<name> (or fields copied from
+     its part line: "name=<n> inlined-at=<loc>", at=, conjunct=, part=);
+     the asserts it assumes are not checked: under= earlier-asserts; no
+     match or several: error (candidates listed), no part run
 
 READ (jsonl kind: fields):
   check-inb.part: part, id, at, [at_inlined], result, status, time

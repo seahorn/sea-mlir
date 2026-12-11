@@ -110,9 +110,12 @@ rules in docs/agents/rules.md, "IR handles").
   keep is an error, `vc.box-set-symbolic`; `keep` (sea-vc --mem=lambda) keeps every
   set, encoded as its definition; `keep-seam=symbolic|all` (sea-vc --seam,
   `--seam-box-set`) keeps the sets of SeaM's `mgen` term (a data memory of
-  the exact layout with a 64-bit index, a shadow memory with an address
-  index); right after sea-lower-box-all and sccp
-  in the lowering; derivations `utils/derive-box-set.py`;
+  the exact layout with a 64-bit index, a shadow memory: a pointer-indexed
+  one over pair keys, sea-lower-shadow keying the start and clamping the
+  count); right after sea-lower-box-all and sccp
+  in the lowering; the sets of pointer-indexed shadow memories
+  (defer-pointer-shadow) again right after sea-lower-shadow, over their
+  keys; derivations `utils/derive-box-set.py`;
   docs/design/BoxSet.md),
   `sea-expand-small-memmove` (constant length <= K -> all source loads,
   then the stores: exact; `sea-vc --expand-memmove=K`, off by default,
@@ -212,6 +215,20 @@ rules in docs/agents/rules.md, "IR handles").
   uses are errors; a constant box of at most K indices is expanded instead,
   `sea-vc --box-all-expand=K`; first after sea-apply-tracking in the lowering;
   docs/design/BoxAll.md),
+  `sea-instantiate-assumes{manifest=}` (module pass, standalone: a
+  `sea.box.all` assumption over a root `sea.mem.nondet` with no update
+  before it (byte entries ptr.add(c, w*t) of a byte data memory, keyed or
+  address cells addr.from_int(a + t); box from 0, step 1) -> prophecy
+  indices, one per load of the memory's chain (`assume e == tau` at the
+  load), and the body at each in a branch `e ult N`; byte entries get the
+  domain assert `sea.instances.domain`, a module witness
+  `@<p>.pre.<tag>.witness` the assert `sea.instances.witness`; the JSON
+  manifest labels each complete / incomplete (reasons) / refused
+  (`instances.<why>`, the box stays: sea-vc `box-all.use-assume`); a load
+  in a cycle or a sea.loop refuses (`instances.load-in-loop`); after
+  sea-summarize-loops{strip-markers} it covers a summarized loop's `ins`
+  memory; derivations `utils/derive-instances.py`;
+  docs/design/LoopWriteRules.md, 5.6),
   `sea-lower-seaimp` (seaimp variables -> SSA values by upstream
   Mem2Reg, the verifier admitting only promotable variables; region ops
   expanded first; first in the lowering; docs/design/SeaImp.md),
@@ -226,8 +243,9 @@ rules in docs/agents/rules.md, "IR handles").
   `sea-inline-loops` (`sea.loop`, the structured loop, -> a CFG loop of the enclosing region: the head keeps the state, `ins` -> the operands, loop.next -> the back edge, loop.exit j -> a branch to exit j; first in `sea-vc --lower --unroll`, which refuses a sea.loop without --unroll, `vc.loop-unlowered`; the lowering's first pass, sea-unroll, sea-split-critical-edges, sea-prune-edges and sea-merge-asserts refuse one (`*.loop-op`); the interpreter runs sea.loop directly; oracle `sea-inline-loops-test`; docs/design/PureLoops.md),
   `sea-inline-calls` (module pass: each `sea.call` in a program -> a copy of the macro's body, located `callsite(<macro op> at <call>)`; first in `sea-vc` right after parsing; the lowering refuses a leftover call, `lower.call-op` (sea-refuse-calls), VCGen `vc.call-uninlined`; the interpreter runs `sea.call` directly; oracle `sea-inline-calls-test`; docs/design/PureFunctions.md),
   `sea-link{files=a.mlir,b.mlir}` (module pass: the `sea.func` ops of side files into the module, `include/sea/Transforms/Link.h`, `linkFile` / `linkFiles`; a side file holds `sea.func` ops only, `link.side-op`; a symbol defined twice, `link.symbol-clash`; a definition replaces a body-less declaration of its signature, `link.signature-mismatch`; `sea-vc` / `sea-run --link=<file>`; the input is parsed unverified and the merged module is verified once by `linkFiles`; docs/design/PureFunctions.md),
-  `sea-summarize-loops` (a `sea.loop` with a summary, `inv` / `post j` regions, -> its obligations, asserts named `sea.summary.init` / `.step` / `.exit`, and one iteration from a fresh state at context `[*]` (`nd.<site>.s`); first in `sea-vc --lower --summarize-loops`, before the loops file and sea-inline-loops; a confirmed sat is unconfirmed for the original, `summary-cex:`, exit 10; refusals `summarize.<why>` keep the loop; without the flag summaries are ignored; `strip-markers=true manifest=<file>`: a plain obligation program (no `sea.summarized`, no `[*]`) and a JSON manifest of the roles of asserts and sites, for clients that run sea-vc themselves; `generate=inv|inv-post`: each loop without a summary gets an inv (posts) calling a private body-less sea.func declaration `@<program>.loop.<head>.inv` / `.post.<j>` over its integer components, defined by a `--link` side file (`call.undefined` / `interp.call-undefined` when left undefined; `summarize.generate-no-head` without block ids); oracle `sea-summarize-loops-test`; docs/design/PureLoops.md),
+  `sea-summarize-loops` (a `sea.loop` with a summary, `inv` / `post j` regions, -> its obligations, asserts named `sea.summary.init` / `.step` / `.exit`, and one iteration from a fresh state at context `[*]` (`nd.<site>.s`); first in `sea-vc --lower --summarize-loops`, before the loops file and sea-inline-loops; a confirmed sat is unconfirmed for the original, `summary-cex:`, exit 10; refusals `summarize.<why>` keep the loop; without the flag summaries are ignored; `strip-markers=true manifest=<file>`: a plain obligation program (no `sea.summarized`, no `[*]`) and a JSON manifest of the roles of asserts and sites, for clients that run sea-vc themselves; `generate=inv|inv-post`: each loop without a summary gets an inv (posts) calling a private body-less sea.func declaration `@<program>.loop.<head>.inv` / `.post.<j>` over its integer components, defined by a `--link` side file (`call.undefined` / `interp.call-undefined` when left undefined; `summarize.generate-no-head` without block ids); `footprint=<h>,...` / `distinct=<h>,...` / `instrument-only=true`: the loop write rules on named loops, `include/sea/Transforms/LoopRules.h`, asserts `sea.loop.within` / `sea.loop.distinct` in the body, declarations `@<program>.loop.<head>.fp.lo` / `.fp.len`, refusals are errors, manifest version 2, docs/design/LoopWriteRules.md; oracle `sea-summarize-loops-test`; docs/design/PureLoops.md),
   `sea-lift-loops` (the inverse: CFG loops, the WTO components of a program in sea form after sea-lower-seaimp + sea-lcssa, -> sea.loop, outermost first; state = the head's arguments, `ins` = the values used from outside, constants cloned in; a refused loop stays a CFG loop with its whole nest, warning `lift.<reason>` per loop; standalone, sea-vc does not lift; oracle `sea-lift-loops-test`; docs/design/PureLoops.md),
+  `sea::loopWrites` (`include/sea/Transforms/LoopWrites.h`: the memory a `sea.loop` body writes, the updates of its chain, each update's `ins` base, offset and length; refusals `summarize.write-memories` / `-memory-kind` / `-op` / `-base`, postcondition `loop-writes.postcondition`; reads only; test pass `sea-test-loop-writes`, `loop-writes.*` lines on stderr; docs/design/LoopWriteRules.md, section 3),
   `sea-stamp-block-ids` (position ids on every block of a program without any, sea.loop bodies included, in the block order sea-inline-loops gives: loop names for `generate=`, the same heads as the loops file; docs/design/PureLoops.md, "Loop names"),
   `sea-lcssa` (loop-closed SSA over the WTO: an SSA value used outside a component that defines it goes through block arguments of the exit blocks, joins by on-demand SSA reconstruction; Mem-SSA memory versions alike; seaimp ops are ordinary ops; unit test `sea-lcssa-test`; docs/design/Unroll.md),
   `sea-unroll{bound=k at=<head>=<k>,...}` (per-loop bounds by head id; reducible loops in LCSSA form, at the seaimp level, before sea-lower-seaimp, whose Mem2Reg builds the joins of variables on the loop-free result -> copies per (block, context), `Wto::edge` rule, a feedback edge at k -> a cut block `sea.unreachable {sea.unroll_cut}`; copied sites and blocks get the context; `sea-vc --lower --unroll=k` runs sea-lcssa and sea-unroll first; `sea-unroll-cut-query`: the cut query of an unrolled program, run as a sea-vc job of its own by `sea-vc --unroll-check-cuts` in rounds until every reachable cut is reported, `tools/sea-vc/CutCheck.h`; the loops file: `sea-dump-loops` above, also `sea-vc --unroll-loops-out`, read by `sea-vc --unroll-bounds`, `include/sea/Transforms/UnrollLoops.h`, docs/reference/loops-file.md; docs/design/Unroll.md),

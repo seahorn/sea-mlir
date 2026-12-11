@@ -46,6 +46,9 @@
 //   2. sea-lower-shadow,         abstract programs only: pair keys
 //                                (sea.shadow.key) of the shadow memories
 //                                not of the per-object form
+//      sea-expand-box-set        the sets of those memories left by the
+//                                first run (defer-pointer-shadow), expanded
+//                                over their keys: offsets do not wrap
 //      sea-lower-tracking,       abstract programs only: modification
 //      (sea-drop-fresh-memhavoc first: a no-op memhavoc is not a tracked
 //      modification either)
@@ -151,9 +154,11 @@
 #include "sea/Transforms/AssumeFold.h"
 #include "sea/Transforms/InlineCalls.h"
 #include "sea/Transforms/InlineLoops.h"
+#include "sea/Transforms/InstantiateAssumes.h"
 #include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/LiftLoops.h"
 #include "sea/Transforms/Link.h"
+#include "sea/Transforms/LoopWrites.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
 #include "sea/Transforms/StampBlockIds.h"
@@ -281,6 +286,13 @@ static APInt valueUpperBound(Value v, unsigned W) {
     APInt t = valueUpperBound(sel.getTrueValue(), W),
           f = valueUpperBound(sel.getFalseValue(), W);
     r = t.ugt(f) ? t : f;
+    // min(x, y) as select(x <u y, x, y) (or <=u): at most either
+    auto c = sel.getCondition().getDefiningOp<ICmpOp>();
+    if (c &&
+        (c.getPredicate() == ICmpPredicate::ult ||
+         c.getPredicate() == ICmpPredicate::ule) &&
+        c.getLhs() == sel.getTrueValue() && c.getRhs() == sel.getFalseValue())
+      r = t.ult(f) ? t : f;
   }
   return r.ugt(top) ? top : r;
 }
@@ -352,6 +364,25 @@ Value offsetIndex(OpBuilder &b, Location loc, Value base, uint64_t i) {
   return offsetIndex(
       b, loc, base,
       ConstOp::create(b, loc, iW, IntegerAttr::get(iW, APInt(w, m))));
+}
+
+bool keyRunBounded(Value key, Value count, unsigned a) {
+  auto kt = dyn_cast<KeyType>(key.getType());
+  auto k = key.getDefiningOp<ShadowKeyOp>();
+  if (!kt || !k)
+    return false;
+  // the last cell's offset, off + 2^a * (min(n, 2^(2w+1-a)) - 1), below
+  // 2^(w+1); W bits hold it (off < 2^(w+1), the step < 2^(2w+1), the
+  // count < 2^64)
+  unsigned w = kt.getWidth(), W = 2 * w + 68;
+  APInt n = valueUpperBound(count, W);
+  if (n.isZero())
+    return true;
+  APInt cap = APInt::getOneBitSet(W, 2 * w + 1 - a);
+  if (n.ugt(cap))
+    n = cap;
+  APInt end = valueUpperBound(k.getOffset(), W) + ((n - 1) << a);
+  return end.ult(APInt::getOneBitSet(W, w + 1));
 }
 
 bool keyStepRefused(Operation *program) {
@@ -484,6 +515,8 @@ void registerPasses() {
   registerPass([] { return createInlineLoopsPass(); });
   registerPass([] { return createStampBlockIdsPass(); });
   registerPass([] { return createSummarizeLoopsPass(); });
+  registerPass([] { return createTestLoopWritesPass(); });
+  registerPass([] { return createInstantiateAssumesPass(); });
   registerPass([] { return createLiftLoopsPass(); });
   registerPass([] { return createLcssaPass(); });
   registerPass([] { return createUnrollPass(); });
@@ -547,7 +580,9 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
   // from constants), before every pass that walks memory updates; with
   // --mem=lambda the others stay, encoded directly, with --seam those of
   // the mgen term (docs/design/BoxSet.md)
-  prog.addPass(createExpandBoxSetPass(c.keepBoxSet));
+  // the sets of pointer-indexed shadow memories wait for their pair keys
+  // (sea-lower-shadow, in addVCLowerMemory)
+  prog.addPass(createExpandBoxSetPass(c.keepBoxSet, c.abstract));
   prog.addPass(createScalarizeStructsPass());
 }
 
@@ -556,6 +591,10 @@ void addVCLowerMemory(OpPassManager &prog, const VCLowerConfig &c) {
     // the pair keys of shadow memories (docs/design/ShadowMemories.md),
     // first: their ptr.base / ptr.diff go through the fat-pointer lowering
     prog.addPass(createLowerShadowPass());
+    // the sets of pointer-indexed shadow memories left for their pair keys:
+    // expanded now, stepping the key's offset without wrap (BoxSet.md,
+    // "Pair keys")
+    prog.addPass(createExpandBoxSetPass(c.keepBoxSet));
     // object metadata, while pointers still know their objects
     prog.addPass(createDropFreshMemHavocPass(c.memhavocNullNoop));
     // memhavoc of null is a no-op (an open semantics decision, as in the

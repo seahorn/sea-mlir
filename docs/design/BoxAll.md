@@ -163,7 +163,7 @@ stops (no partial lowering, no unrolling fallback):
 
 | kind | the claim is used by |
 |---|---|
-| `box-all.use-assume` | `sea.assume` (one index would be a weaker assumption) |
+| `box-all.use-assume` | `sea.assume` (one index would be a weaker assumption; see below) |
 | `box-all.use-branch` | `sea.cond_br` / `sea.br` |
 | `box-all.use-negation` | `sea.xor`, `sea.icmp` (e.g. `icmp eq all, 0`) |
 | `box-all.use-select` | `sea.select` |
@@ -171,6 +171,16 @@ stops (no partial lowering, no unrolling fallback):
 | `box-all.use-value` | anything else (a cast, arithmetic, a store) |
 
 A box op without uses is erased (its body is pure).
+
+An assumption is not lowered here. A precondition on a root input memory
+(`assume box.all (t) = (0) to (n) { φ(t, load T[key(t)]) }`) is the job
+of the separate pass `sea-instantiate-assumes`, run before `sea-vc` with
+`sea-opt`: it replaces the assumption by its instances at the cells the
+program reads and writes a manifest that labels a counterexample of the
+instantiated program as one of the source (`complete`) or possibly not
+(`incomplete`) ([LoopWriteRules.md](LoopWriteRules.md), sections 5 and
+5.6). `sea-vc` alone keeps refusing every assumption, and those the pass
+does not take, `box-all.use-assume`.
 
 ### The replacement
 

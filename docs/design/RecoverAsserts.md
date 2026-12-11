@@ -431,6 +431,54 @@ asserts, checks the parts do not compose yet, or options the split would
 ignore. `--split-asserts-dir`
 keeps the parts and the manifest, as `--check-inb-dir` does.
 
+### Checking one assert
+
+`--split-asserts-only=<selector>` checks one assert of the split, for
+debugging and exploration. The selector is made of the fields of the
+assert's `split-asserts.part` line, separated by blanks, so a selector
+can be copied from the output of a run without the option:
+
+| field | matches |
+|---|---|
+| `name=<n>` | `name=` (the location's name); a word without `=` is a name |
+| `at=<loc>` | `at=`, as printed (`<file>:<line>:<col>`) |
+| `inlined-at=<loc>,...` | `inlined-at=`, the whole list as printed |
+| `conjunct=<i>/<n>` | `conjunct=` |
+| `part=<i>` | the number after `split-asserts.part:` |
+
+An assert matches when every given field equals its own; a field the
+assert's line does not have (`name=` of an unnamed assert) matches
+nothing. Exactly one assert must match. A name or location that contains a blank
+cannot be written as a field; select it by `part=`. Unrolled copies of
+one assert share `at=`, `name=` and `inlined-at=` and are told apart by
+`part=`. With none the run stops with
+error `vc.split-asserts-only-none`, with several with
+`vc.split-asserts-only-ambiguous`, status 1 and no part run; both list
+the candidates as selectors (the matches, or the first ten asserts). One
+name at several call sites (a helper inlined twice) or several
+conjuncts of one site are told apart by adding `inlined-at=` or
+`conjunct=`; `part=` tells apart any two, but its number holds only for
+the same input and options. A malformed selector (an unknown field, an
+empty value, a field twice) is `vc.split-asserts-only-syntax`; the
+option without `--split-asserts` is `vc.split-asserts-config`.
+
+The selected assert is checked in its part of the full split: the
+asserts before it on a path are assumed, as in every part, but here no
+other part checks them. Its answer is the run's `result:`. A sat is a
+counterexample of the program (it fails the assert after passing the
+asserts before it); an unsat holds only under the assumed asserts, so
+`split-asserts.under:` lists `earlier-asserts` when the part assumes any
+(`assumed=` above 0) and for an assert settled before the split
+(`folded=split`), whose folds may have used them. An assert settled
+before the solver is selected like any other and prints its `folded=`
+line; no part runs. The run prints `split-asserts.only: part=<i>
+asserts=<n> unchecked=<n>` after `split-asserts.split:` and only the
+selected assert's line; the split line keeps the counts of the whole
+split. Only the selected part is resolved for `--split` /
+`--split-leaves`, run, and written to `--split-asserts-dir` (the
+manifest names the selection in `only`). The options refused with
+`--split-asserts` (`--check-inb`, `--reach`, ...) stay refused.
+
 ### Workflow: lemma chains
 
 1. Write the lemmas as `sassert`s in the C harness, in the order they

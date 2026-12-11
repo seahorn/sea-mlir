@@ -39,6 +39,10 @@ mlir::Value offsetIndex(mlir::OpBuilder &b, mlir::Location loc,
 /// The index `base` plus the constant `i` units.
 mlir::Value offsetIndex(mlir::OpBuilder &b, mlir::Location loc,
                         mlir::Value base, uint64_t i);
+/// Do the cells of a sea.box.set on a shadow key (`key + 2^a * t`, t below
+/// the count `count` and the clamp) provably stay in the key's w + 1 offset
+/// bits? `key` must be a sea.shadow.key; bounds as offsetIndex's.
+bool keyRunBounded(mlir::Value key, mlir::Value count, unsigned a);
 /// Did offsetIndex refuse a key step in `program` since the last call
 /// (clears the mark)?
 bool keyStepRefused(mlir::Operation *program);
