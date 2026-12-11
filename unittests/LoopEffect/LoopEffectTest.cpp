@@ -1,0 +1,460 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- LoopEffectTest.cpp - the effect's box.set is the loop's memory -----===//
+//
+// Plain-main driver (no gtest). ORACLE (test/README.md): Lemma E of the
+// loop write rule effect (docs/design/LoopWriteRules.md, section 4.2), on
+// sampled runs. For a random loop P over a pointer-indexed byte memory
+// whose straight-line body writes one tile per iteration with memsets of
+// constant length, out of order, and random rule functions (lo, len,
+// value, count), and for a run R of P on inputs I:
+//
+//   if the instrumented loop P' (sea-summarize-loops{effect
+//   instrument-only}) halts on I, i.e. every obligation (within, value,
+//   tile, count) holds on R, then the summarized program S
+//   (sea-summarize-loops{effect}) halts on the inputs of D6 (I, the fresh
+//   state = the state R exits from) with the prints of R: every byte of
+//   the object after the loop. The memory after the loop in S is the
+//   effect's sea.box.set over the loop's initial memory, so this compares
+//   the box.set with the loop's exit memory, byte by byte, the bytes
+//   outside the tiles included.
+//
+// The rule functions are the ones a client would write for the loop (lo =
+// S * i + d, len = L, value a function of the offset, count = lo of the
+// exit state); on a loop without mutation every obligation must hold. A
+// part of the programs has a mutation that breaks an obligation on some
+// runs (a memset moved onto another's offset or one byte out of its tile,
+// a wrong value in iteration 1 only, so that a value assert that checks
+// the wrong tile lets it through, a tile stride one too long, a count off
+// by one). Coverage that must occur: runs whose obligations hold with
+// at least two iterations and with a value that depends on the offset, a
+// failure of each obligation, and runs where an obligation fails and the
+// box.set differs from the exit memory (the obligations are load-bearing).
+//
+// Prints `failures: N`.
+//
+//===----------------------------------------------------------------------===//
+
+#include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Interp/Interpreter.h"
+#include "sea/Transforms/SummarizeLoops.h"
+
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/SymbolTable.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Parser/Parser.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <algorithm>
+#include <map>
+#include <random>
+#include <string>
+#include <vector>
+
+using namespace mlir;
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(cond, msg)                                                       \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      ++failures;                                                              \
+      llvm::errs() << "FAIL: " << msg << " [" #cond "] (line " << __LINE__     \
+                   << ")\n";                                                   \
+    }                                                                          \
+  } while (0)
+
+enum Mutation { None, Dup, Far, WrongValue, Stride, Count };
+
+const char *mutationName(Mutation m) {
+  switch (m) {
+  case None:
+    return "none";
+  case Dup:
+    return "dup";
+  case Far:
+    return "far";
+  case WrongValue:
+    return "wrong-value";
+  case Stride:
+    return "stride";
+  case Count:
+    return "count";
+  }
+  return "?";
+}
+
+/// A random effect loop: tiles of K blocks of B bytes at lo(i) = S * i +
+/// d, d = B * dd, written by one memset per block in a random order; the
+/// value of byte e is V, or V + ((e udiv B) & 1) when `alt`.
+struct EffectGen {
+  std::mt19937_64 rng;
+  explicit EffectGen(uint64_t seed) : rng(seed * 6364136223846793005ull + 1) {}
+  int pick(int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); }
+
+  int B = 1, K = 1, L = 1, S = 1, dd = 0, d = 0, V = 1;
+  bool alt = false;
+  Mutation mut = None;
+
+  std::string program() {
+    B = pick(1, 4);
+    K = pick(1, 4);
+    L = B * K;
+    dd = pick(0, 2);
+    d = B * dd;
+    V = pick(1, 9);
+    alt = pick(0, 1);
+    int r = pick(0, 9);
+    mut = r < 5 ? None : Mutation(r - 4);
+    if (mut == Dup && K < 2)
+      mut = None;
+    S = mut == Stride ? L + 1 : L;
+    std::vector<int> order(K);
+    for (int j = 0; j < K; ++j)
+      order[j] = j;
+    std::shuffle(order.begin(), order.end(), rng);
+    int victim = pick(0, K - 1);
+    int other = (victim + 1) % K;
+
+    std::string s =
+        "!m = !sea.mem<!sea.ptr<64>, i8>\nsea.program @e {\n"
+        "  %nn = sea.nondet \"n\" [1] : i32\n"
+        "  %three = sea.const 3 : i32\n"
+        "  %n = sea.and %nn, %three : i32\n"
+        "  %sz = sea.const 64 : i64\n"
+        "  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>\n"
+        "  %m0 = sea.mem.nondet \"m\" [3] : !m\n"
+        "  %z = sea.const 0 : i32\n"
+        "  sea.loop iter(%z, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) "
+        "exits [^done] {\n"
+        "  ^h(%i: i32, %m: !m, %n_: i32, %b: !sea.ptr<64>):\n"
+        "    %lt = sea.icmp ult, %i, %n_ : i32\n"
+        "    sea.cond_br %lt, ^body, ^o\n"
+        "  ^body:\n"
+        "    %len = sea.const " +
+        std::to_string(B) +
+        " : i64\n"
+        "    %kc = sea.const " +
+        std::to_string(K) +
+        " : i32\n"
+        "    %ki = sea.mul %i, %kc : i32\n"
+        "    %c1 = sea.const 1 : i32\n"
+        "    %vv = sea.const " +
+        std::to_string(V) + " : i8\n    %z8 = sea.const 0 : i8\n";
+    std::string mem = "%m";
+    for (int q = 0; q < K; ++q) {
+      int j = order[q];
+      std::string id = std::to_string(q);
+      int blk = (mut == Dup && j == victim) ? other : j;
+      int off = d + blk * B + ((mut == Far && j == victim) ? 1 : 0);
+      s += "    %p" + id + " = sea.ptr.index %b [%i] strides [" +
+           std::to_string(S) + "] offset " + std::to_string(off) +
+           " : !sea.ptr<64>, i32\n";
+      // the value of block j of iteration i: V + ((K * i + dd + j) & 1)
+      // the right value in %r<q>
+      if (alt) {
+        s += "    %jc" + id + " = sea.const " + std::to_string(dd + j) +
+             " : i32\n    %js" + id + " = sea.add %ki, %jc" + id +
+             " : i32\n    %jb" + id + " = sea.and %js" + id +
+             ", %c1 : i32\n    %jt" + id + " = sea.trunc %jb" + id +
+             " : i32 to i8\n    %r" + id + " = sea.add %jt" + id +
+             ", %vv : i8\n";
+      } else {
+        // V + V: the value function says 2V (keeps a computed value)
+        s += "    %r" + id + " = sea.add %vv, %vv : i8\n";
+      }
+      // a wrong value in iteration 1 only: a value assert that checks
+      // the wrong tile (always the first) misses it
+      if (mut == WrongValue && j == victim)
+        s += "    %wq" + id + " = sea.icmp eq, %i, %c1 : i32\n    %wc" + id +
+             " = sea.const " + std::to_string(V + 5) + " : i8\n    %v" + id +
+             " = sea.select %wq" + id + ", %wc" + id + ", %r" + id + " : i8\n";
+      else
+        s += "    %v" + id + " = sea.add %r" + id + ", %z8 : i8\n";
+      s += "    %w" + id + " = sea.memset " + mem + "[%p" + id + "], %v" + id +
+           ", %len inplace : !m\n";
+      mem = "%w" + id;
+    }
+    s += "    %i1 = sea.add %i, %c1 : i32\n"
+         "    sea.loop.next %i1, " +
+         mem +
+         " : i32, !m\n"
+         "  ^o:\n"
+         "    sea.loop.exit 0 (%i, %m : i32, !m)\n"
+         "  } inv {\n"
+         "  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):\n"
+         "    %ok = sea.const 1 : i1\n"
+         "    sea.yield %ok\n"
+         "  }\n"
+         "^done(%ri: i32, %rm: !m):\n";
+    for (int c = 0; c < 64; ++c) {
+      std::string id = std::to_string(c);
+      s += "  %q" + id + " = sea.ptr.index %a [] strides [] offset " + id +
+           " : !sea.ptr<64>\n  %x" + id + " = sea.load %rm[%q" + id +
+           "] : !m -> i8\n  sea.print \"c" + id + "\" %x" + id + " : i8\n";
+    }
+    s += "  sea.halt\n}\n";
+    return s;
+  }
+
+  /// the definitions of the rule functions
+  std::string defs() const {
+    auto lo = [&](StringRef name, int extra) {
+      return "sea.func @" + name.str() +
+             "(%i: i32, %n: i32) -> i64 {\n"
+             "  %w = sea.sext %i : i32 to i64\n"
+             "  %s = sea.const " +
+             std::to_string(S) +
+             " : i64\n"
+             "  %d = sea.const " +
+             std::to_string(d + extra) +
+             " : i64\n"
+             "  %x = sea.mul %w, %s : i64\n"
+             "  %y = sea.add %x, %d : i64\n"
+             "  sea.return %y : i64\n}\n";
+    };
+    std::string s = lo("e.loop.1.fp.lo", 0);
+    s += "sea.func @e.loop.1.fp.len(%i: i32, %n: i32) -> i64 {\n"
+         "  %l = sea.const " +
+         std::to_string(L) + " : i64\n  sea.return %l : i64\n}\n";
+    s += "sea.func @e.loop.1.effect.value(%e: i64, %n: i32) -> i8 {\n"
+         "  %vv = sea.const " +
+         std::to_string(V) + " : i8\n";
+    if (alt)
+      s += "  %bb = sea.const " + std::to_string(B) +
+           " : i64\n"
+           "  %q = sea.udiv %e, %bb : i64\n"
+           "  %one = sea.const 1 : i64\n"
+           "  %p = sea.and %q, %one : i64\n"
+           "  %t = sea.trunc %p : i64 to i8\n"
+           "  %r = sea.add %t, %vv : i8\n";
+    else
+      s += "  %r = sea.add %vv, %vv : i8\n";
+    s += "  sea.return %r : i8\n}\n";
+    // count_0(n, i) = lo of the exit state (one more with the mutation)
+    s += lo("e.loop.1.effect.count.0", mut == Count ? 1 : 0);
+    return s;
+  }
+};
+
+uint64_t mix(uint64_t h) {
+  h ^= h >> 31;
+  h *= 0xD6E8FEB86659FD93ull;
+  return h ^ (h >> 32);
+}
+
+/// The inputs: n and the initial memory's cells from the seed; for S, the
+/// fresh state (i) of D6.
+class Source : public sea::NondetSource {
+public:
+  explicit Source(uint64_t seed) : seed(seed) {}
+  std::optional<llvm::APInt> freshI;
+
+  FailureOr<llvm::APInt> get(sea::NondetOp op, sea::SiteCtx,
+                             std::string &origin, std::string &err) override {
+    origin = "oracle";
+    unsigned w = op.getType().getIntOrFloatBitWidth();
+    if (op.getCallee() == "sea.summary.state") {
+      if (!freshI) {
+        err = "no value for the fresh state";
+        return failure();
+      }
+      return *freshI;
+    }
+    return llvm::APInt(64, mix(seed * 0x9E3779B97F4A7C15ull + op.getSite()))
+        .trunc(w);
+  }
+  FailureOr<llvm::APInt> getCell(Operation *siteOp, sea::SiteCtx,
+                                 const llvm::APInt &addr, StringRef,
+                                 unsigned cellWidth, std::string &origin,
+                                 std::string &) override {
+    origin = "oracle";
+    // the fresh state memory of S: any content (the exiting iteration
+    // neither reads nor writes it); the initial memory: hashed, 0..15
+    uint64_t tag =
+        isa<sea::MemNondetOp>(siteOp) &&
+                cast<sea::MemNondetOp>(siteOp).getName() == "sea.summary.state"
+            ? 77
+            : 0;
+    return llvm::APInt(cellWidth,
+                       mix(seed * 31 + tag + 1000 * addr.getZExtValue()) % 16);
+  }
+
+private:
+  uint64_t seed;
+};
+
+struct Run {
+  std::string status, assertName;
+  std::vector<std::string> prints;
+  /// the last value of the head's argument 0 (i): the state the run exits
+  /// from
+  std::optional<llvm::APInt> lastI;
+  std::string show() const {
+    std::string s = "status=" + status + " assert=" + assertName + "\n";
+    for (const std::string &p : prints)
+      s += "  " + p + "\n";
+    return s;
+  }
+};
+
+Run run(sea::ProgramOp p, Source &src, Block *head) {
+  sea::RunOptions o;
+  o.maxSteps = 200000;
+  Run out;
+  if (head)
+    o.onValue = [&](Value v, const llvm::APInt &val) {
+      if (auto arg = dyn_cast<BlockArgument>(v);
+          arg && arg.getOwner() == head && arg.getArgNumber() == 0)
+        out.lastI = val;
+    };
+  sea::RunResult r = sea::interpret(p, src, o);
+  out.status = sea::stringifyRunStatus(r.status).str();
+  if (r.assertLoc)
+    if (auto n = sea::locNameOf(*r.assertLoc))
+      out.assertName = *n;
+  for (const sea::PrintRecord &pr : r.prints)
+    out.prints.push_back(pr.text);
+  return out;
+}
+
+sea::ProgramOp programOf(ModuleOp m) {
+  return *m.getOps<sea::ProgramOp>().begin();
+}
+
+/// `text` with the rules applied (effect on head 1; instrument-only or
+/// summarized) and the declarations replaced by `defs`; null on failure.
+OwningOpRef<ModuleOp> withRules(MLIRContext &ctx, const std::string &text,
+                                const std::string &defs, bool instrumentOnly,
+                                unsigned seed) {
+  OwningOpRef<ModuleOp> m = parseSourceString<ModuleOp>(text, &ctx);
+  if (!m)
+    return nullptr;
+  sea::ProgramOp q = programOf(*m);
+  Builder b(&ctx);
+  q.walk([&](sea::LoopOp l) {
+    l.getHead().getTerminator()->setAttr("sea.block_ids",
+                                         b.getStrArrayAttr({"1"}));
+  });
+  sea::SummarizeOptions opts;
+  opts.instrumentOnly = instrumentOnly;
+  opts.rules["1"].effect = true;
+  FailureOr<sea::SummarizeCounts> n = sea::summarizeLoops(q, opts);
+  CHECK(succeeded(n) && n->ruled == 1 && n->ruleErrors == 0 &&
+            n->summarized == (instrumentOnly ? 0u : 1u),
+        "seed " << seed << ": summarizeLoops (instrument-only="
+                << instrumentOnly << ")\n"
+                << text);
+  if (failed(n))
+    return nullptr;
+  OwningOpRef<ModuleOp> d = parseSourceString<ModuleOp>(defs, &ctx);
+  for (sea::FuncOp f : llvm::make_early_inc_range(d->getOps<sea::FuncOp>())) {
+    if (Operation *decl = SymbolTable::lookupSymbolIn(*m, f.getSymName()))
+      decl->erase();
+    f->moveBefore(m->getBody(), m->getBody()->end());
+  }
+  CHECK(succeeded(verify(*m)), "seed " << seed << ": the rewritten program "
+                                       << "does not verify\n"
+                                       << text);
+  return m;
+}
+
+} // namespace
+
+int main() {
+  MLIRContext ctx;
+  ctx.loadDialect<sea::SeaDialect>();
+  ctx.printOpOnDiagnostic(true);
+
+  const unsigned kPrograms = 150, kInputs = 4;
+  unsigned runs = 0, held = 0, heldLong = 0, heldAlt = 0, differs = 0;
+  std::map<std::string, unsigned> broken;
+  std::map<std::string, unsigned> mutations;
+  for (unsigned seed = 0; seed < kPrograms; ++seed) {
+    EffectGen g(seed);
+    std::string text = g.program();
+    std::string defs = g.defs();
+    ++mutations[mutationName(g.mut)];
+    OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
+    CHECK(orig && succeeded(verify(*orig)),
+          "seed " << seed << ": the generated program does not verify\n"
+                  << text);
+    if (!orig)
+      continue;
+    OwningOpRef<ModuleOp> inst = withRules(ctx, text, defs, true, seed);
+    OwningOpRef<ModuleOp> sum = withRules(ctx, text, defs, false, seed);
+    if (!inst || !sum)
+      continue;
+    sea::ProgramOp p = programOf(*orig);
+    Block *head = nullptr;
+    p.walk([&](sea::LoopOp l) { head = &l.getHead(); });
+    CHECK(!sea::findLoopOp(programOf(*sum)),
+          "seed " << seed << ": a loop is left in S");
+
+    for (unsigned in = 0; in < kInputs; ++in) {
+      uint64_t s = seed * 100 + in;
+      Source src(s);
+      Run a = run(p, src, head);
+      ++runs;
+      CHECK(a.status == "halted" && a.lastI && a.prints.size() == 64,
+            "seed " << seed << " input " << in << ": P\n"
+                    << a.show() << text);
+      if (a.status != "halted" || !a.lastI)
+        continue;
+      Source src2(s);
+      Run b = run(programOf(*inst), src2, nullptr);
+      // the rule functions of an unmutated program are right: every
+      // obligation holds (completeness of the instrumentation on runs)
+      CHECK(g.mut != None || b.status == "halted",
+            "seed " << seed << " input " << in
+                    << ": an obligation fails on a loop without mutation\n"
+                    << b.show() << text << defs);
+      Source src3(s);
+      src3.freshI = *a.lastI;
+      Run c = run(programOf(*sum), src3, nullptr);
+      if (b.status == "halted") {
+        // every obligation held on the run: the box.set is the exit
+        // memory
+        ++held;
+        heldLong += a.lastI->getZExtValue() >= 2;
+        heldAlt += g.alt && a.lastI->getZExtValue() >= 1;
+        CHECK(b.prints == a.prints, "seed " << seed << " input " << in
+                                            << ": P' differs from P\n--- P\n"
+                                            << a.show() << "--- P'\n"
+                                            << b.show() << text);
+        CHECK(c.status == "halted" && c.prints == a.prints,
+              "seed " << seed << " input " << in
+                      << ": the effect differs from the loop (mutation "
+                      << mutationName(g.mut) << ")\n--- P\n"
+                      << a.show() << "--- S\n"
+                      << c.show() << text << defs);
+        continue;
+      }
+      CHECK(b.status == "assert-failed" &&
+                StringRef(b.assertName).starts_with("sea.loop."),
+            "seed " << seed << " input " << in
+                    << ": P' fails other than at a rule assert\n"
+                    << b.show() << text);
+      ++broken[b.assertName];
+      differs += c.status != "halted" || c.prints != a.prints;
+    }
+  }
+  llvm::outs() << "programs: " << kPrograms << "\nruns: " << runs
+               << "\nheld: " << held << " (two or more iterations: " << heldLong
+               << ", offset-dependent value: " << heldAlt
+               << ")\nbroken-and-differs: " << differs << "\n";
+  for (auto &[k, v] : mutations)
+    llvm::outs() << "mutation " << k << ": " << v << "\n";
+  for (auto &[k, v] : broken)
+    llvm::outs() << "broken " << k << ": " << v << "\n";
+  CHECK(heldLong > 0 && heldAlt > 0 && differs > 0 &&
+            broken["sea.loop.within"] > 0 && broken["sea.loop.value"] > 0 &&
+            broken["sea.loop.tile"] > 0 && broken["sea.loop.count"] > 0,
+        "coverage");
+  llvm::outs() << "failures: " << failures << "\n";
+  return failures ? 1 : 0;
+}

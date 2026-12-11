@@ -1,0 +1,760 @@
+// The loop write rule effect of one loop end to end
+// (docs/design/LoopWriteRules.md, section 4.2; section 1.2, use 1,
+// reduced): a flag memory cleared before the loop, i32 counters (i, and
+// the byte offset cell = 32 * i) widened by sext, and per iteration four
+// memsets of 8 bytes, value 1, written out of order (16, 0, 24, 8), whose
+// union is the tile [cell, cell + 32). The trip count n is at most 8 (the
+// contract), the object 256 bytes. The client's side file defines the
+// invariant (generate=inv), the footprint lo = sext(cell), len = 32, the
+// value 1 and the count sext(cell) of the exit's cell. After the loop, a
+// claim at an arbitrary byte j below 32 * n: it is nonzero. The effect
+// program proves it for every trip count the contract allows (a symbolic
+// box.set count, under --seam); each mutant fails its own obligation with
+// a replayed counterexample.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 strip-markers=true manifest=%t/m.json' %t/main.mlir -o %t/obl.mlir
+// DEFINE: %{vc} = sea-vc --link=%t/defs.mlir --lower
+
+// The correct loop: the summary and the effect's obligations hold, and
+// the claim after the loop holds on the box.set, for every n <= 8; every
+// access, the box.set's included, is in bounds (manifest: rests_on).
+// RUN: %{vc} --seam --program=fill %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --seam --ackermannize=off --check-inb --program=fill %t/obl.mlir | FileCheck %s --check-prefix=INB
+// PROVED-NOT: summary-cex
+// PROVED: result: unsat
+// INB: result: unsat
+// The symbolic count needs --seam (mgen) or --mem=lambda.
+// RUN: not %{vc} --program=fill %t/obl.mlir 2>&1 | FileCheck %s --check-prefix=SYM
+// SYM: [vc.box-set-symbolic]
+// RUN: FileCheck %s --check-prefix=MAN < %t/m.json
+// MAN: "fill": {
+// MAN: "role": "value"
+// MAN: "role": "tile"
+// MAN: "role": "count"
+// MAN: "effect_value": 1,
+// MAN: "rule": "effect",
+
+// The instrumented loop P' (instrument-only), unrolled past the
+// contract's bound with its cut checked: the claim holds on bounded runs
+// of the source too.
+// RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 instrument-only=true manifest=%t/p.json' %t/main.mlir -o %t/p.mlir
+// RUN: %{vc} --seam --unroll=9 --unroll-check-cuts --program=fill %t/p.mlir | FileCheck %s --check-prefix=BOUNDED
+// BOUNDED: unroll-cuts: unreachable
+// BOUNDED: result: unsat
+
+// The contract weakened: the claim is over the whole object (j < 256),
+// while n may be below 8. A replayed counterexample of the effect program
+// at the claim.
+// RUN: %{vc} --seam --program=weak %t/obl.mlir | FileCheck %s --check-prefix=WEAK
+// (the rest of the WEAK checks: at the claim in @weak)
+
+// One memset duplicated onto another's offset (16 twice, 24 never): the
+// tile keeps a 0, sea.loop.value fails; in P' unrolled too, a replayed
+// run of the source.
+// RUN: %{vc} --seam --program=dup %t/obl.mlir | FileCheck %s --check-prefix=DUP
+// RUN: %{vc} --seam --unroll=2 --program=dup %t/p.mlir | FileCheck %s --check-prefix=DUP
+
+// The offset counter steps by 31, the invariant says cell = 32 * i: the
+// summary's step fails (the footprint here is lo = 32 * sext(i), so the
+// tiles stay adjacent).
+// RUN: %{vc} --seam --program=step %t/obl.mlir | FileCheck %s --check-prefix=STEP
+
+// The same short step with an invariant that follows it (cell = 31 * i):
+// the summary holds, every write is in its tile [cell, cell + 32), and the
+// next tile starts one byte early: sea.loop.tile fails. (The claim is over
+// j < 31 * n here, which the loop does write: with j < 32 * n the claim
+// fails too, on the box.set as on the source.)
+// RUN: %{vc} --seam --program=stepinv %t/obl.mlir | FileCheck %s --check-prefix=STEPINV
+
+// The count off by one (sext(cell) + 1): sea.loop.count fails.
+// RUN: %{vc} --seam --program=count %t/obl.mlir | FileCheck %s --check-prefix=COUNT
+
+// A memset outside the tile (offset 56 instead of 24): sea.loop.within
+// fails.
+// RUN: %{vc} --seam --program=far %t/obl.mlir | FileCheck %s --check-prefix=FAR
+
+// The contract's bound one too large (n <= 9, the invariant with it): the
+// obligations and the claim hold, but the last tile, and the box.set, are
+// past the object, which the in-bounds check of the effect program finds:
+// a memset of the iteration, and the box.set at the exit itself (the
+// check the effect's rests_on names).
+// RUN: %{vc} --seam --program=kbound %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --seam --ackermannize=off --check-inb --check-inb-dir=%t/kb --program=kbound %t/obl.mlir | FileCheck %s --check-prefix=KBOUND
+// KBOUND: check-inb.part: {{.*}} result=sat
+// (the box.set's part and the rest of the KBOUND checks: at the exit in @kbound)
+
+//--- main.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+sea.program @fill {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  sea.loop iter(%c0, %c0, %m1 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 8 : i64
+    %w = sea.sext %cell : i32 to i64
+    %d0 = sea.const 16 : i64
+    %o0 = sea.add %w, %d0 : i64
+    %p0 = sea.ptr.add %a_, %o0 : !sea.ptr<64>, i64
+    %m0x = sea.memset %m[%p0], %one, %len inplace : !m
+    %p1 = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m1x = sea.memset %m0x[%p1], %one, %len inplace : !m
+    %d2 = sea.const 24 : i64
+    %o2 = sea.add %w, %d2 : i64
+    %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    %m2x = sea.memset %m1x[%p2], %one, %len inplace : !m
+    %d3 = sea.const 8 : i64
+    %o3 = sea.add %w, %d3 : i64
+    %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
+    %m3x = sea.memset %m2x[%p3], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %step = sea.const 32 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %cell1 = sea.add %cell, %step : i32
+    sea.loop.next %i1, %cell1, %m3x : i32, i32, !m
+  ^out:
+    sea.loop.exit 0 (%cell, %m : i32, !m)
+  }
+^done(%cf: i32, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %n64 = sea.sext %n : i32 to i64
+  %c32 = sea.const 32 : i64
+  %lim = sea.mul %n64, %c32 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %nz = sea.icmp ne, %vj, %z8 : i8
+  sea.assert %nz
+  sea.halt
+}
+
+sea.program @weak {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  sea.loop iter(%c0, %c0, %m1 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 8 : i64
+    %w = sea.sext %cell : i32 to i64
+    %d0 = sea.const 16 : i64
+    %o0 = sea.add %w, %d0 : i64
+    %p0 = sea.ptr.add %a_, %o0 : !sea.ptr<64>, i64
+    %m0x = sea.memset %m[%p0], %one, %len inplace : !m
+    %p1 = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m1x = sea.memset %m0x[%p1], %one, %len inplace : !m
+    %d2 = sea.const 24 : i64
+    %o2 = sea.add %w, %d2 : i64
+    %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    %m2x = sea.memset %m1x[%p2], %one, %len inplace : !m
+    %d3 = sea.const 8 : i64
+    %o3 = sea.add %w, %d3 : i64
+    %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
+    %m3x = sea.memset %m2x[%p3], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %step = sea.const 32 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %cell1 = sea.add %cell, %step : i32
+    sea.loop.next %i1, %cell1, %m3x : i32, i32, !m
+  ^out:
+    sea.loop.exit 0 (%cell, %m : i32, !m)
+  }
+^done(%cf: i32, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %lim = sea.const 256 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %nz = sea.icmp ne, %vj, %z8 : i8
+  // WEAK: replay: assert-op: {{.*}}main.mlir:[[#@LINE+4]]:3
+  // WEAK-NOT: name=
+  // WEAK: validate: checked={{[0-9]+}} mismatches=0
+  // WEAK: result: sat
+  sea.assert %nz
+  sea.halt
+}
+
+sea.program @dup {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  sea.loop iter(%c0, %c0, %m1 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 8 : i64
+    %w = sea.sext %cell : i32 to i64
+    %d0 = sea.const 16 : i64
+    %o0 = sea.add %w, %d0 : i64
+    %p0 = sea.ptr.add %a_, %o0 : !sea.ptr<64>, i64
+    %m0x = sea.memset %m[%p0], %one, %len inplace : !m
+    %p1 = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m1x = sea.memset %m0x[%p1], %one, %len inplace : !m
+    %d2 = sea.const 16 : i64
+    %o2 = sea.add %w, %d2 : i64
+    %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    %m2x = sea.memset %m1x[%p2], %one, %len inplace : !m
+    %d3 = sea.const 8 : i64
+    %o3 = sea.add %w, %d3 : i64
+    %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
+    %m3x = sea.memset %m2x[%p3], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %step = sea.const 32 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %cell1 = sea.add %cell, %step : i32
+    // DUP: replay: assert-op: {{.*}}main.mlir:[[#@LINE+3]]:5 name=sea.loop.value
+    // DUP: validate: checked={{[0-9]+}} mismatches=0
+    // DUP: result: sat
+    sea.loop.next %i1, %cell1, %m3x : i32, i32, !m
+  ^out:
+    sea.loop.exit 0 (%cell, %m : i32, !m)
+  }
+^done(%cf: i32, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %n64 = sea.sext %n : i32 to i64
+  %c32 = sea.const 32 : i64
+  %lim = sea.mul %n64, %c32 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %nz = sea.icmp ne, %vj, %z8 : i8
+  sea.assert %nz
+  sea.halt
+}
+
+sea.program @step {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  sea.loop iter(%c0, %c0, %m1 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 8 : i64
+    %w = sea.sext %cell : i32 to i64
+    %d0 = sea.const 16 : i64
+    %o0 = sea.add %w, %d0 : i64
+    %p0 = sea.ptr.add %a_, %o0 : !sea.ptr<64>, i64
+    %m0x = sea.memset %m[%p0], %one, %len inplace : !m
+    %p1 = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m1x = sea.memset %m0x[%p1], %one, %len inplace : !m
+    %d2 = sea.const 24 : i64
+    %o2 = sea.add %w, %d2 : i64
+    %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    %m2x = sea.memset %m1x[%p2], %one, %len inplace : !m
+    %d3 = sea.const 8 : i64
+    %o3 = sea.add %w, %d3 : i64
+    %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
+    %m3x = sea.memset %m2x[%p3], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %step = sea.const 31 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %cell1 = sea.add %cell, %step : i32
+    // STEP: replay: assert-op: {{.*}}main.mlir:[[#@LINE+3]]:5 name=sea.summary.step
+    // STEP: validate: checked={{[0-9]+}} mismatches=0
+    // STEP: result: sat
+    sea.loop.next %i1, %cell1, %m3x : i32, i32, !m
+  ^out:
+    sea.loop.exit 0 (%cell, %m : i32, !m)
+  }
+^done(%cf: i32, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %n64 = sea.sext %n : i32 to i64
+  %c32 = sea.const 32 : i64
+  %lim = sea.mul %n64, %c32 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %nz = sea.icmp ne, %vj, %z8 : i8
+  sea.assert %nz
+  sea.halt
+}
+
+sea.program @stepinv {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  sea.loop iter(%c0, %c0, %m1 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 8 : i64
+    %w = sea.sext %cell : i32 to i64
+    %d0 = sea.const 16 : i64
+    %o0 = sea.add %w, %d0 : i64
+    %p0 = sea.ptr.add %a_, %o0 : !sea.ptr<64>, i64
+    %m0x = sea.memset %m[%p0], %one, %len inplace : !m
+    %p1 = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m1x = sea.memset %m0x[%p1], %one, %len inplace : !m
+    %d2 = sea.const 24 : i64
+    %o2 = sea.add %w, %d2 : i64
+    %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    %m2x = sea.memset %m1x[%p2], %one, %len inplace : !m
+    %d3 = sea.const 8 : i64
+    %o3 = sea.add %w, %d3 : i64
+    %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
+    %m3x = sea.memset %m2x[%p3], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %step = sea.const 31 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %cell1 = sea.add %cell, %step : i32
+    // STEPINV: replay: assert-op: {{.*}}main.mlir:[[#@LINE+3]]:5 name=sea.loop.tile
+    // STEPINV: validate: checked={{[0-9]+}} mismatches=0
+    // STEPINV: result: sat
+    sea.loop.next %i1, %cell1, %m3x : i32, i32, !m
+  ^out:
+    sea.loop.exit 0 (%cell, %m : i32, !m)
+  }
+^done(%cf: i32, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %n64 = sea.sext %n : i32 to i64
+  %c32 = sea.const 31 : i64
+  %lim = sea.mul %n64, %c32 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %nz = sea.icmp ne, %vj, %z8 : i8
+  sea.assert %nz
+  sea.halt
+}
+
+sea.program @count {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  sea.loop iter(%c0, %c0, %m1 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 8 : i64
+    %w = sea.sext %cell : i32 to i64
+    %d0 = sea.const 16 : i64
+    %o0 = sea.add %w, %d0 : i64
+    %p0 = sea.ptr.add %a_, %o0 : !sea.ptr<64>, i64
+    %m0x = sea.memset %m[%p0], %one, %len inplace : !m
+    %p1 = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m1x = sea.memset %m0x[%p1], %one, %len inplace : !m
+    %d2 = sea.const 24 : i64
+    %o2 = sea.add %w, %d2 : i64
+    %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    %m2x = sea.memset %m1x[%p2], %one, %len inplace : !m
+    %d3 = sea.const 8 : i64
+    %o3 = sea.add %w, %d3 : i64
+    %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
+    %m3x = sea.memset %m2x[%p3], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %step = sea.const 32 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %cell1 = sea.add %cell, %step : i32
+    sea.loop.next %i1, %cell1, %m3x : i32, i32, !m
+  ^out:
+    // COUNT: replay: assert-op: {{.*}}main.mlir:[[#@LINE+3]]:5 name=sea.loop.count
+    // COUNT: validate: checked={{[0-9]+}} mismatches=0
+    // COUNT: result: sat
+    sea.loop.exit 0 (%cell, %m : i32, !m)
+  }
+^done(%cf: i32, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %n64 = sea.sext %n : i32 to i64
+  %c32 = sea.const 32 : i64
+  %lim = sea.mul %n64, %c32 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %nz = sea.icmp ne, %vj, %z8 : i8
+  sea.assert %nz
+  sea.halt
+}
+
+sea.program @far {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  sea.loop iter(%c0, %c0, %m1 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 8 : i64
+    %w = sea.sext %cell : i32 to i64
+    %d0 = sea.const 16 : i64
+    %o0 = sea.add %w, %d0 : i64
+    %p0 = sea.ptr.add %a_, %o0 : !sea.ptr<64>, i64
+    %m0x = sea.memset %m[%p0], %one, %len inplace : !m
+    %p1 = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m1x = sea.memset %m0x[%p1], %one, %len inplace : !m
+    %d2 = sea.const 56 : i64
+    %o2 = sea.add %w, %d2 : i64
+    %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    // FAR: replay: assert-op: {{.*}}main.mlir:[[#@LINE+3]]:12 name=sea.loop.within
+    // FAR: validate: checked={{[0-9]+}} mismatches=0
+    // FAR: result: sat
+    %m2x = sea.memset %m1x[%p2], %one, %len inplace : !m
+    %d3 = sea.const 8 : i64
+    %o3 = sea.add %w, %d3 : i64
+    %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
+    %m3x = sea.memset %m2x[%p3], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %step = sea.const 32 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %cell1 = sea.add %cell, %step : i32
+    sea.loop.next %i1, %cell1, %m3x : i32, i32, !m
+  ^out:
+    sea.loop.exit 0 (%cell, %m : i32, !m)
+  }
+^done(%cf: i32, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %n64 = sea.sext %n : i32 to i64
+  %c32 = sea.const 32 : i64
+  %lim = sea.mul %n64, %c32 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %nz = sea.icmp ne, %vj, %z8 : i8
+  sea.assert %nz
+  sea.halt
+}
+
+sea.program @kbound {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 9 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  sea.loop iter(%c0, %c0, %m1 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 8 : i64
+    %w = sea.sext %cell : i32 to i64
+    %d0 = sea.const 16 : i64
+    %o0 = sea.add %w, %d0 : i64
+    %p0 = sea.ptr.add %a_, %o0 : !sea.ptr<64>, i64
+    %m0x = sea.memset %m[%p0], %one, %len inplace : !m
+    %p1 = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m1x = sea.memset %m0x[%p1], %one, %len inplace : !m
+    %d2 = sea.const 24 : i64
+    %o2 = sea.add %w, %d2 : i64
+    %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    %m2x = sea.memset %m1x[%p2], %one, %len inplace : !m
+    %d3 = sea.const 8 : i64
+    %o3 = sea.add %w, %d3 : i64
+    %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
+    %m3x = sea.memset %m2x[%p3], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %step = sea.const 32 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %cell1 = sea.add %cell, %step : i32
+    sea.loop.next %i1, %cell1, %m3x : i32, i32, !m
+  ^out:
+    // KBOUND: check-inb.part: {{.*}} at={{.*}}main.mlir:[[#@LINE+2]]:5 result=sat
+    // KBOUND: result: sat
+    sea.loop.exit 0 (%cell, %m : i32, !m)
+  }
+^done(%cf: i32, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %n64 = sea.sext %n : i32 to i64
+  %c32 = sea.const 32 : i64
+  %lim = sea.mul %n64, %c32 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %nz = sea.icmp ne, %vj, %z8 : i8
+  sea.assert %nz
+  sea.halt
+}
+
+//--- defs.mlir
+// 0 <= i <= n <= k and cell = s * i
+sea.func @tiles.inv(%i: i32, %cell: i32, %n: i32, %k: i32, %step: i32) -> i1 {
+  %c0 = sea.const 0 : i32
+  %a = sea.icmp sle, %c0, %i : i32
+  %b = sea.icmp sle, %i, %n : i32
+  %c = sea.icmp sle, %n, %k : i32
+  %t = sea.mul %i, %step : i32
+  %d = sea.icmp eq, %cell, %t : i32
+  %ab = sea.and %a, %b : i1
+  %cd = sea.and %c, %d : i1
+  %r = sea.and %ab, %cd : i1
+  sea.return %r : i1
+}
+sea.func @fill.loop.1.inv(%i: i32, %cell: i32, %n: i32) -> i1 {
+  %k = sea.const 8 : i32
+  %s = sea.const 32 : i32
+  %r = sea.call @tiles.inv(%i, %cell, %n, %k, %s) : (i32, i32, i32, i32, i32) -> i1
+  sea.return %r : i1
+}
+sea.func @fill.loop.1.fp.lo(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @fill.loop.1.fp.len(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @fill.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @fill.loop.1.effect.count.0(%n: i32, %cell: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @weak.loop.1.inv(%i: i32, %cell: i32, %n: i32) -> i1 {
+  %k = sea.const 8 : i32
+  %s = sea.const 32 : i32
+  %r = sea.call @tiles.inv(%i, %cell, %n, %k, %s) : (i32, i32, i32, i32, i32) -> i1
+  sea.return %r : i1
+}
+sea.func @weak.loop.1.fp.lo(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @weak.loop.1.fp.len(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @weak.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @weak.loop.1.effect.count.0(%n: i32, %cell: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @dup.loop.1.inv(%i: i32, %cell: i32, %n: i32) -> i1 {
+  %k = sea.const 8 : i32
+  %s = sea.const 32 : i32
+  %r = sea.call @tiles.inv(%i, %cell, %n, %k, %s) : (i32, i32, i32, i32, i32) -> i1
+  sea.return %r : i1
+}
+sea.func @dup.loop.1.fp.lo(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @dup.loop.1.fp.len(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @dup.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @dup.loop.1.effect.count.0(%n: i32, %cell: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @far.loop.1.inv(%i: i32, %cell: i32, %n: i32) -> i1 {
+  %k = sea.const 8 : i32
+  %s = sea.const 32 : i32
+  %r = sea.call @tiles.inv(%i, %cell, %n, %k, %s) : (i32, i32, i32, i32, i32) -> i1
+  sea.return %r : i1
+}
+sea.func @far.loop.1.fp.lo(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @far.loop.1.fp.len(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @far.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @far.loop.1.effect.count.0(%n: i32, %cell: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @step.loop.1.inv(%i: i32, %cell: i32, %n: i32) -> i1 {
+  %k = sea.const 8 : i32
+  %s = sea.const 32 : i32
+  %r = sea.call @tiles.inv(%i, %cell, %n, %k, %s) : (i32, i32, i32, i32, i32) -> i1
+  sea.return %r : i1
+}
+sea.func @step.loop.1.fp.lo(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %w = sea.sext %i : i32 to i64
+  %c32 = sea.const 32 : i64
+  %r = sea.mul %w, %c32 : i64
+  sea.return %r : i64
+}
+sea.func @step.loop.1.fp.len(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @step.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @step.loop.1.effect.count.0(%n: i32, %cell: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @stepinv.loop.1.inv(%i: i32, %cell: i32, %n: i32) -> i1 {
+  %k = sea.const 8 : i32
+  %s = sea.const 31 : i32
+  %r = sea.call @tiles.inv(%i, %cell, %n, %k, %s) : (i32, i32, i32, i32, i32) -> i1
+  sea.return %r : i1
+}
+sea.func @stepinv.loop.1.fp.lo(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @stepinv.loop.1.fp.len(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @stepinv.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @stepinv.loop.1.effect.count.0(%n: i32, %cell: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @count.loop.1.inv(%i: i32, %cell: i32, %n: i32) -> i1 {
+  %k = sea.const 8 : i32
+  %s = sea.const 32 : i32
+  %r = sea.call @tiles.inv(%i, %cell, %n, %k, %s) : (i32, i32, i32, i32, i32) -> i1
+  sea.return %r : i1
+}
+sea.func @count.loop.1.fp.lo(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @count.loop.1.fp.len(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @count.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @count.loop.1.effect.count.0(%n: i32, %cell: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  %d = sea.const 1 : i64
+  %r = sea.add %w, %d : i64
+  sea.return %r : i64
+}
+sea.func @kbound.loop.1.inv(%i: i32, %cell: i32, %n: i32) -> i1 {
+  %k = sea.const 9 : i32
+  %s = sea.const 32 : i32
+  %r = sea.call @tiles.inv(%i, %cell, %n, %k, %s) : (i32, i32, i32, i32, i32) -> i1
+  sea.return %r : i1
+}
+sea.func @kbound.loop.1.fp.lo(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+sea.func @kbound.loop.1.fp.len(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @kbound.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @kbound.loop.1.effect.count.0(%n: i32, %cell: i32) -> i64 {
+  %w = sea.sext %cell : i32 to i64
+  sea.return %w : i64
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

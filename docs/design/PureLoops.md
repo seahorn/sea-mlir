@@ -1013,7 +1013,8 @@ the order), versioned like the loops file (docs/reference/loops-file.md):
 - `exits`: per exit, `index`, `post` (Post_j given) and `fresh_sites`
   (the sites of the fresh exit values, one per value; an exit left from
   several blocks gets fresh values at each, listed in body order; empty
-  without Post_j).
+  without Post_j; `null` at the memory an effect loop's `sea.box.set`
+  gives, which gets no fresh site, named by `effect_value`, LoopWriteRules.md).
 - `iteration_sites`: the sites of the body, which read the summarized
   iteration's inputs (at `[*]` before stripping), sorted. With the fresh
   sites, these are the inputs no run of the source has.
@@ -1105,9 +1106,10 @@ verify, so sea-opt fails after the pass) and a default definition `true`
 
 ### Loop write rules
 
-`footprint=<h>,...`, `distinct=<h>,...` and `instrument-only=true` apply
-the loop write rules of [LoopWriteRules.md](LoopWriteRules.md) (sections
-4.1 and 4.3) to the loops with those head ids, before summarization:
+`footprint=<h>,...`, `distinct=<h>,...`, `effect=<h>,...` and
+`instrument-only=true` apply the loop write rules of
+[LoopWriteRules.md](LoopWriteRules.md) (sections 4.1, 4.3 and 4.2) to the
+loops with those head ids, before summarization:
 
     sea-opt --mlir-print-debuginfo --sea-stamp-block-ids \
       --sea-summarize-loops='generate=inv footprint=1 distinct=1 strip-markers=true manifest=m.json' \
@@ -1128,24 +1130,43 @@ the loop write rules of [LoopWriteRules.md](LoopWriteRules.md) (sections
 - distinct asserts before each write that its bytes are unmarked in a
   ghost shadow memory local to the iteration, then marks them
   (`sea.loop.distinct`): no byte is written twice in one iteration.
+- effect (one loop) adds footprint, declares
+  `@<program>.loop.<head>.effect.value` ((offset, integer inputs) -> i8)
+  and `.effect.count.<j>` per exit ((integer inputs, integer exit values)
+  -> i64), and asserts at each `loop.next` that every byte of the tile
+  holds its value (`sea.loop.value`) and that the next tile starts where
+  this one ends without wrap (`sea.loop.tile`), and at each `loop.exit`
+  that the count is the tile start (`sea.loop.count`). In the summarized
+  program the written memory at each exit is a `sea.box.set` over the
+  loop's initial memory, `count - lo0` bytes from `b + lo0` (no fresh
+  memory: the manifest's exit entry names it, `effect_value`, and its
+  `fresh_sites` entry is `null`); the code after the loop runs on it. A
+  symbolic count needs `sea-vc --seam` or `--mem=lambda`. First
+  stage: the updates are memsets of constant length, and every exit
+  passes the head's memory unchanged.
 - `instrument-only=true` writes the instrumented loop and summarizes
   nothing: the program for bounded runs (`sea-vc --unroll`), whose sat is
   a run of the source.
 - Refusals are errors (LoopWriteRules.md, section 4.4): the summary
   refusals, `summarize.write-memories` / `-memory-kind` / `-op` / `-base`,
   `summarize.write-not-state` and `summarize.pair-cfg` (distinct: writes
-  in more than one block), `summarize.rule-name-clash`,
+  in more than one block), `summarize.effect-exit-writes`,
+  `-exit-memory`, `-other-memory`, `-write-op` (effect),
+  `summarize.rule-name-clash`,
   `summarize.rules-no-module` (a program outside a module: the
   declarations have nowhere to go). The pass
   still writes the manifest, with the loop `status: refused`.
 - The manifest is version 2. Per ruled loop: `rules` (`{rule, status:
-  applied | refused | skipped, refusal, rests_on}`; distinct rests on
-  `--check-inb` of its program), `writes` (`memory`: the state index,
-  `base`: the `ins` index, `updates`: `{at, op}`), the declarations in
-  `functions` (roles `fp.lo`, `fp.len`), and the assert roles `within`
-  and `distinct`. Under `instrument-only` the loop's `status` is
-  `instrumented`, and `asserts` lists the rule asserts only. Version 1
-  fields are unchanged.
+  applied | refused | skipped, refusal, rests_on}`; distinct and effect
+  rest on `--check-inb` of their program), `writes` (`memory`: the state
+  index, `base`: the `ins` index, `updates`: `{at, op}`), the
+  declarations in `functions` (roles `fp.lo`, `fp.len`, `effect.value`,
+  `effect.count`), the assert roles `within`, `distinct`, `value`, `tile`
+  and `count`, and per exit of an effect loop `effect_value` (its
+  `fresh_sites` entry is `null`). effect's `--check-inb` checks the
+  box.set's range at the exit. Under
+  `instrument-only` the loop's `status` is `instrumented`, and `asserts`
+  lists the rule asserts only. Version 1 fields are unchanged.
 
 ### Loop names
 

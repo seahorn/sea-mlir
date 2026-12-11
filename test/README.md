@@ -119,6 +119,19 @@ An oracle checks meaning against an independent reference. Today:
   assert at the first such update, computed from the updates' offsets
   and lengths
 
+- `Transforms/loop-effect-random.test` + `unittests/LoopEffect`: Lemma E
+  of the loop write rule effect (docs/design/LoopWriteRules.md, section
+  4.2) on sampled runs: on random loops whose straight-line body writes
+  one tile per iteration with constant-length memsets in a random order,
+  and rule functions (lo, len, value, count; some mutated), for each run
+  of the original on which the instrumented program (effect,
+  instrument-only) halts, the summarized program on the inputs of D6
+  halts with the original's prints of every byte of the object after the
+  loop: the effect's sea.box.set is the loop's exit memory. On loops
+  without mutation every obligation holds; each obligation (within,
+  value, tile, count) fails on some run (a wrong value in iteration 1
+  only, which a value assert of the wrong tile lets through).
+
 - `Transforms/lift-loops-random.test` + `unittests/LiftLoops`:
   sea-lift-loops on random seaimp programs over random CFGs (nested loops,
   exits across levels, irreducible CFGs, unreachable blocks, objects named

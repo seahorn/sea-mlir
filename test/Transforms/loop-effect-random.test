@@ -1,0 +1,19 @@
+ORACLE (test/README.md): Lemma E of the loop write rule effect
+(docs/design/LoopWriteRules.md, section 4.2; unittests/LoopEffect): on
+random loops over a byte memory whose straight-line body writes one tile
+per iteration with constant-length memsets in a random order, with the
+rule functions a client would declare (some mutated), for each sampled run
+of the original on which the instrumented program (effect, instrument-only)
+halts, i.e. every obligation holds, the summarized program on the inputs
+of D6 (the fresh state = the state the run exits from) halts with the
+original's prints: every byte of the object after the loop, so the
+effect's sea.box.set equals the loop's exit memory. On loops without
+mutation every obligation holds. Coverage: each
+obligation (within, value, tile, count) fails on some run, and on some of
+those the box.set differs from the exit memory.
+
+RUN: sea-loop-effect-test | FileCheck %s
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

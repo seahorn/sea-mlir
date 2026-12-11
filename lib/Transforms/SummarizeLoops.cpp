@@ -267,9 +267,13 @@ public:
   /// `rec`, when set: the loop's manifest entry, completed; `ruleRoles`:
   /// the roles of the asserts the loop rules added to the body (`body`
   /// for every other assert of the body)
-  void summarize(
-      LoopOp loop, json::Object *rec,
-      const llvm::DenseMap<Operation *, std::string> *ruleRoles = nullptr);
+  /// `effect`, when set: the written memory's value at each exit is the
+  /// effect's sea.box.set (docs/design/LoopWriteRules.md, section 4.2), never
+  /// a fresh memory
+  void
+  summarize(LoopOp loop, json::Object *rec,
+            const llvm::DenseMap<Operation *, std::string> *ruleRoles = nullptr,
+            const LoopEffectPlan *effect = nullptr);
 
 private:
   /// The value the summary region `r` yields on `args` (its ops cloned at
@@ -305,7 +309,8 @@ private:
 
 void Summarizer::summarize(
     LoopOp loop, json::Object *rec,
-    const llvm::DenseMap<Operation *, std::string> *ruleRoles) {
+    const llvm::DenseMap<Operation *, std::string> *ruleRoles,
+    const LoopEffectPlan *effect) {
   Location loc = loop.getLoc();
   Block *pre = loop->getBlock();
   Block *head = &loop.getHead();
@@ -317,6 +322,13 @@ void Summarizer::summarize(
 
   // P: Init, the fresh state, assume Inv
   b.setInsertionPoint(loop);
+  // effect: lo0 = lo(s0, x), and the box.set's operands
+  Value lo0, m0, base;
+  if (effect) {
+    lo0 = buildEffectLo0(b, *effect, loop);
+    m0 = s0[effect->memory];
+    base = x[effect->base];
+  }
   SmallVector<Value> args(s0);
   llvm::append_range(args, x);
   auto init =
@@ -355,7 +367,10 @@ void Summarizer::summarize(
         role = it->second;
     asserts.push_back(assertJson(role, a));
   });
-  std::vector<std::vector<uint64_t>> exitSites(exits.size());
+  // per exit, the fresh site of each value; null at the value an
+  // effect's box.set gives (no fresh site), so positions stay aligned
+  std::vector<json::Array> exitSites(exits.size());
+  std::vector<std::optional<unsigned>> effectValue(exits.size());
   SmallVector<Operation *> terms;
   for (Block &blk : loop.getBody())
     if (isa<LoopNextOp, LoopExitOp>(blk.getTerminator()))
@@ -378,6 +393,12 @@ void Summarizer::summarize(
     auto exit = cast<LoopExitOp>(t);
     unsigned j = exit.getExit();
     SmallVector<Value> v(exit.getValues());
+    // the exit value the effect's box.set replaces (not havocked)
+    std::optional<unsigned> eff;
+    if (effect)
+      if (auto it = effect->exitOperand.find(t);
+          it != effect->exitOperand.end())
+        eff = it->second;
     if (Region *post = loop.getPost(j)) {
       args.assign(x.begin(), x.end());
       llvm::append_range(args, s0);
@@ -389,7 +410,11 @@ void Summarizer::summarize(
       asserts.push_back(std::move(o));
       // one exit may be left from several blocks: each gets its own
       // fresh values
-      for (Value &vi : v) {
+      for (auto [k, vi] : llvm::enumerate(v)) {
+        if (eff && k == *eff) {
+          exitSites[j].push_back(nullptr);
+          continue;
+        }
         uint64_t site = 0;
         vi = fresh(t->getLoc(), vi.getType(), "sea.summary.exit", &site);
         exitSites[j].push_back(site);
@@ -398,6 +423,10 @@ void Summarizer::summarize(
       llvm::append_range(args, s0);
       llvm::append_range(args, v);
       AssumeOp::create(b, t->getLoc(), apply(*post, args));
+    }
+    if (eff) {
+      v[*eff] = buildEffectSet(b, t->getLoc(), *effect, j, m0, base, lo0, x, v);
+      effectValue[j] = *eff;
     }
     auto br = BrOp::create(b, t->getLoc(), v, exits[j]);
     br->setDiscardableAttrs(t->getDiscardableAttrDictionary());
@@ -415,7 +444,9 @@ void Summarizer::summarize(
       json::Object o;
       o["index"] = j;
       o["post"] = loop.getPost(j) != nullptr;
-      o["fresh_sites"] = json::Array(sites);
+      o["fresh_sites"] = std::move(sites);
+      if (effectValue[j])
+        o["effect_value"] = *effectValue[j];
       exitsJson.push_back(std::move(o));
     }
     llvm::sort(iterationSites);
@@ -699,8 +730,8 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
     auto module = program->getParentOfType<ModuleOp>();
     if (!named.empty() && !module) {
       diag::error("summarize.rules-no-module",
-                  "sea-summarize-loops{footprint, distinct}: the program is "
-                  "in no module (the declarations go there)",
+                  "sea-summarize-loops{footprint, distinct, effect}: the "
+                  "program is in no module (the declarations go there)",
                   program.getLoc());
       return failure();
     }
@@ -715,9 +746,10 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
       LoopRuleOutcome &out = ruled[l];
       // a loop the rules cannot be applied to: one error per rule
       auto refuse = [&](StringRef kind, const Twine &msg) {
-        for (StringRef r : {"footprint", "distinct"}) {
-          if ((r == "footprint" && !req.footprint) ||
-              (r == "distinct" && !req.distinct))
+        for (StringRef r : {"footprint", "distinct", "effect"}) {
+          if ((r == "footprint" && !req.footprint && !req.effect) ||
+              (r == "distinct" && !req.distinct) ||
+              (r == "effect" && !req.effect))
             continue;
           diag::error(kind,
                       "sea-summarize-loops{" + r + "}: loop " + head +
@@ -861,8 +893,10 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
   Summarizer s(program);
   for (auto [l, i] : todo) {
     auto it = ruled.find(l);
+    const LoopRuleOutcome *out = it == ruled.end() ? nullptr : &it->second;
     s.summarize(l, opts.manifestLoops ? &recs[i] : nullptr,
-                it == ruled.end() ? nullptr : &it->second.assertRoles);
+                out ? &out->assertRoles : nullptr,
+                out && out->effect ? &*out->effect : nullptr);
     ++n.summarized;
   }
   if (n.summarized && !opts.stripMarkers) {
@@ -983,11 +1017,22 @@ public:
                      "twice in one iteration); needs strip-markers=true "
                      "manifest=, or instrument-only "
                      "(docs/design/LoopWriteRules.md, section 4.3)")};
+  ListOption<std::string> effect{
+      *this, "effect",
+      llvm::cl::desc("loop write rule effect (one loop) on the loops with "
+                     "these head ids: footprint, declarations "
+                     "@<program>.loop.<head>.effect.value / .effect.count.<j>, "
+                     "asserts sea.loop.value / sea.loop.tile at each "
+                     "loop.next and sea.loop.count at each loop.exit, and the "
+                     "written memory after the loop a sea.box.set; needs "
+                     "strip-markers=true manifest=, or instrument-only "
+                     "(docs/design/LoopWriteRules.md, section 4.2)")};
   Option<bool> instrumentOnly{
       *this, "instrument-only",
-      llvm::cl::desc("apply footprint / distinct and summarize nothing: the "
-                     "instrumented program, for bounded runs (sea-vc "
-                     "--unroll); needs manifest="),
+      llvm::cl::desc(
+          "apply footprint / distinct / effect and summarize nothing: the "
+          "instrumented program, for bounded runs (sea-vc "
+          "--unroll); needs manifest="),
       llvm::cl::init(false)};
 
   void runOnOperation() override {
@@ -1025,14 +1070,17 @@ public:
       rules[h].footprint = true;
     for (const std::string &h : distinct)
       rules[h].distinct = true;
+    for (const std::string &h : effect)
+      rules[h].effect = true;
     if ((!rules.empty() || instrumentOnly) &&
         (manifest.empty() || !(strip || instrumentOnly))) {
-      diag::error("summarize.rules-two-stage",
-                  "sea-summarize-loops{footprint, distinct, instrument-only}: "
-                  "the loop write rules need the two-stage form, "
-                  "strip-markers=true manifest=<file> (instrument-only: "
-                  "manifest=<file>), so that the manifest names their "
-                  "asserts (docs/design/LoopWriteRules.md, section 4)");
+      diag::error(
+          "summarize.rules-two-stage",
+          "sea-summarize-loops{footprint, distinct, effect, instrument-only}: "
+          "the loop write rules need the two-stage form, "
+          "strip-markers=true manifest=<file> (instrument-only: "
+          "manifest=<file>), so that the manifest names their "
+          "asserts (docs/design/LoopWriteRules.md, section 4)");
       return signalPassFailure();
     }
     llvm::StringSet<> matched;
@@ -1068,11 +1116,12 @@ public:
     }
     for (const auto &kv : rules)
       if (!matched.contains(kv.getKey())) {
-        diag::error("summarize.rule-head",
-                    "sea-summarize-loops{footprint, distinct}: head id '" +
-                        kv.getKey() +
-                        "' names no sea.loop of the module (loop names: "
-                        "sea-stamp-block-ids)");
+        diag::error(
+            "summarize.rule-head",
+            "sea-summarize-loops{footprint, distinct, effect}: head id '" +
+                kv.getKey() +
+                "' names no sea.loop of the module (loop names: "
+                "sea-stamp-block-ids)");
         ++ruleErrors;
       }
     if (manifest.empty())
