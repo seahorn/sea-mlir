@@ -448,7 +448,10 @@ can be copied from the output of a run without the option:
 
 An assert matches when every given field equals its own; a field the
 assert's line does not have (`name=` of an unnamed assert) matches
-nothing. Exactly one assert must match. With none the run stops with
+nothing. Exactly one assert must match. A name or location that contains a blank
+cannot be written as a field; select it by `part=`. Unrolled copies of
+one assert share `at=`, `name=` and `inlined-at=` and are told apart by
+`part=`. With none the run stops with
 error `vc.split-asserts-only-none`, with several with
 `vc.split-asserts-only-ambiguous`, status 1 and no part run; both list
 the candidates as selectors (the matches, or the first ten asserts). One

@@ -3867,8 +3867,9 @@ int main(int argc, char **argv) {
       backend != Backend::Yices && backend != Backend::Arena;
   // --check-inb: instrument, split, and run each part as a job of its own;
   // --split-asserts: split the program's own asserts, the same way
-  // --split-asserts-only selects a part of --split-asserts (also when
-  // given empty: an empty selector selects nothing)
+  // --split-asserts-only selects a part of --split-asserts (this is the
+  // config check only: given empty, with --split-asserts, it is a syntax
+  // error)
   if (splitAssertsOnly.getNumOccurrences() && !splitAssertsOpt) {
     sea::diag::error("vc.split-asserts-config",
                      "--split-asserts-only needs --split-asserts (it selects "

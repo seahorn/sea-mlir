@@ -7,12 +7,14 @@
 // one assert must match: none or several is an error, no part run.
 // RUN: sea-vc %s --program=p --lower --range-fold=on --split-asserts --split-asserts-only=claim.ne | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --program=p --lower --range-fold=on --split-asserts --split-asserts-only=at=main.c:13:3 | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %s --program=p --lower --range-fold=on --split-asserts --split-asserts-only=part=2 | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --program=p --lower --range-fold=on --split-asserts --split-asserts-only=name=claim.range | FileCheck %s --check-prefix=FPART
 // RUN: sea-vc %s --program=p --lower --range-fold=on --split-asserts --split-asserts-only=claim.lt | FileCheck %s --check-prefix=FSPLIT
 // RUN: not sea-vc %s --program=p --lower --range-fold=on --split-asserts --split-asserts-only=nosuch > %t.none.out 2> %t.none.err
 // RUN: FileCheck %s --check-prefix=NONE --input-file=%t.none.err
 // RUN: FileCheck %s --check-prefix=NORUN --input-file=%t.none.out
 // RUN: not sea-vc %s --program=two --lower --split-asserts --split-asserts-only=chk 2>&1 | FileCheck %s --check-prefix=AMB
+// RUN: not sea-vc %s --program=two --lower --split-asserts --split-asserts-only=chk 2>/dev/null | FileCheck %s --check-prefix=NORUN --allow-empty
 // RUN: sea-vc %s --program=two --lower --split-asserts "--split-asserts-only=name=chk inlined-at=main.c:11:3" | FileCheck %s --check-prefix=PICK
 // RUN: sea-vc %s --program=p --lower --range-fold=on --split-asserts --split-asserts-only=claim.ne --format=jsonl | FileCheck %s --check-prefix=JSON
 // RUN: sea-vc %s --program=p --lower --range-fold=on --split-asserts --split-asserts-only=claim.ne > %t.txt
