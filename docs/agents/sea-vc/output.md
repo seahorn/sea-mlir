@@ -72,6 +72,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 
 - [`tool.version`](../../reference/output-formats.md#text)
 - [`vc.config`](../../reference/output-formats.md#text)
+- [`lemmas`](../../reference/output-formats.md#text)
 - [`program`](../../reference/output-formats.md#text)
 - [`object`](../../reference/output-formats.md#text)
 - [`vc-time`](../../reference/output-formats.md#text)
@@ -81,7 +82,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 
 ## jsonl records
 
-The records of this area (`--format=jsonl`): `stat`, `line`, `program`, `object`, `result`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
+The records of this area (`--format=jsonl`): `stat`, `line`, `lemmas`, `program`, `object`, `result`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
 
 ## Options
 
