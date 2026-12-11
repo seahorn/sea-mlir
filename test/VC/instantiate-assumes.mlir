@@ -12,6 +12,8 @@
 // RUN: sea-vc %t.mlir --program=dominating --lower | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %t.mlir --program=operand --lower | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %t.mlir --program=contradict --lower | FileCheck %s --check-prefix=SAT
+// RUN: sea-vc %t.mlir --program=bad_witness --lower | FileCheck %s --check-prefix=WITNESS
+// RUN: sea-vc %t.mlir --program=ptr_operand --lower | FileCheck %s --check-prefix=SAT
 
 // Instances of sea.box.all preconditions on root input memories
 // (docs/design/LoopWriteRules.md, section 5; uses 6 to 8 of section 1.2):
@@ -23,10 +25,18 @@
 // SAT: replay: assert-op: {{.*}}instantiate-assumes.mlir:{{[0-9]+}}:3{{$}}
 // SAT: validate: {{.*}} mismatches=0
 // SAT: result: sat
+// WITNESS: replay: assert-op: {{.*}} name=sea.instances.witness
+// WITNESS: validate: {{.*}} mismatches=0
+// WITNESS: result: sat
 // WRAP: replay: assert-op: {{.*}} name=sea.instances.domain
 // WRAP: result: sat
 
 // The manifest, per program (keys sorted).
+// MAN-LABEL: "bad_witness": {
+// MAN: "rests_on": [
+// MAN-NEXT: "witness"
+// MAN-NEXT: ],
+// MAN-NEXT: "status": "complete",
 // MAN-LABEL: "contradict": {
 // MAN: "several-preconditions"
 // MAN: "status": "incomplete",
@@ -39,12 +49,13 @@
 // MAN-NEXT: "status": "incomplete",
 // MAN-LABEL: "dominating": {
 // MAN: "reasons": [],
-// MAN-NEXT: "status": "complete",
+// MAN: "status": "complete",
 // MAN: "pinned": "assumption",
 // MAN-LABEL: "meta": {
+// MAN: "basis": "analogy",
 // MAN: "form": "keyed-cells",
 // MAN: "reasons": [],
-// MAN-NEXT: "status": "complete",
+// MAN: "status": "complete",
 // MAN-LABEL: "meta_copy": {
 // MAN: "reasons": [
 // MAN-NEXT: "range-read"
@@ -56,6 +67,10 @@
 // MAN: "reasons": [
 // MAN-NEXT: "cross-cell-operand"
 // MAN-NEXT: ],
+// MAN-LABEL: "ptr_operand": {
+// MAN: "reasons": [
+// MAN-NEXT: "witness-unsupported"
+// MAN-NEXT: ],
 // MAN-LABEL: "rows": {
 // MAN: "status": "complete",
 // MAN: "args": [
@@ -64,9 +79,14 @@
 // MAN-LABEL: "rows_claim": {
 // MAN: "status": "complete",
 // MAN-LABEL: "table": {
+// MAN: "basis": "sea-bed",
 // MAN: "entry_bytes": 4,
 // MAN: "form": "byte-entries",
-// MAN: "status": "complete",
+// MAN: "rests_on": [
+// MAN-NEXT: "domain",
+// MAN-NEXT: "witness"
+// MAN-NEXT: ],
+// MAN-NEXT: "status": "complete",
 // MAN-LABEL: "table_one": {
 // MAN: "status": "complete",
 // MAN-LABEL: "wrap": {
@@ -471,6 +491,53 @@ sea.func @contradict.pre.lo.witness(%t: i64) -> i64 {
 sea.func @contradict.pre.hi.witness(%t: i64) -> i64 {
   %z = sea.const 11 : i64
   sea.return %z : i64
+}
+
+// A wrong witness (rows is not below rows): the witness assert fails, a
+// replayed sat that says nothing about the source.
+sea.program @bad_witness {
+  %T = sea.mem.nondet "idx" [0] : !k32
+  %N = sea.nondet "N" [1] : i64
+  %rows = sea.nondet "rows" [2] : i32
+  %z = sea.const 0 : i32
+  %pos = sea.icmp sgt, %rows, %z : i32
+  sea.assume %pos
+  %all = sea.box.all (%t) = (0) to (%N) {
+    %a = sea.addr.from_int %t : i64 to !sea.addr<64>
+    %v = sea.load %T[%a] : !k32 -> i32
+    %ge = sea.icmp sle, %z, %v : i32
+    %lt = sea.icmp slt, %v, %rows : i32
+    %ok = sea.and %ge, %lt : i1
+    sea.yield %ok
+  } loc("range")
+  sea.assume %all
+  %t = sea.const true
+  sea.assert %t
+  sea.halt
+}
+sea.func @bad_witness.pre.range.witness(%rows: i32, %t: i64) -> i32 {
+  sea.return %rows : i32
+}
+
+// The body uses the address of a pointer defined outside (ptr.to_int):
+// no integer witness signature exists, witness-unsupported. The claim
+// reads no cell: sat.
+sea.program @ptr_operand {
+  %T = sea.mem.nondet "T" [0] : !k
+  %c16 = sea.const 16 : i64
+  %p = sea.alloca %c16 align 8 [1] : i64 -> !sea.ptr<64>
+  %N = sea.nondet "N" [2] : i64
+  %all = sea.box.all (%t) = (0) to (%N) {
+    %a = sea.addr.from_int %t : i64 to !sea.addr<64>
+    %v = sea.load %T[%a] : !k -> i64
+    %pi = sea.ptr.to_int %p : !sea.ptr<64> to i64
+    %ne = sea.icmp ne, %v, %pi : i64
+    sea.yield %ne
+  }
+  sea.assume %all
+  %f = sea.const false
+  sea.assert %f
+  sea.halt
 }
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors

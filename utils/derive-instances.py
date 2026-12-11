@@ -22,7 +22,14 @@ decides, over symbolic values:
   disjoint  entries k != k' in D share no cell                      (unsat)
   straddle  the entries a load of w' bytes at offset tau touches,
             {(tau + j) /u w : j < w'} (modular), are the entries at the
-            offsets J = {0, w, 2w, ... < w'} u {w' - 1}             (unsat)
+            offsets J = {0, w, 2w, ... < w'} u {w' - 1}; w and w' powers
+            of two only (for w = 3 the modular claim is false: a wrapped
+            cell offset restarts at entry 0)                       (unsat)
+  indomain  every entry of D the load touches is one of the J entries:
+            with the domain bound N <=u (2^n - 1) /u w, j < w' and
+            (tau + j) /u w <u N, (tau + j) /u w is (tau + j') /u w for
+            some j' in J; for every w in 1..8 and w' in 1..16 (the pass
+            takes any whole-byte width)                             (unsat)
   domain1   with lo = 0 and step = 1 the box's trip count (BoxAll.md:
             0 if ub <=u lo, else (ub - lo - 1) /u step + 1) is ub, and
             k = lo + step*t with t < trip  iff  k <u ub            (unsat)
@@ -119,6 +126,26 @@ def queries(n):
                 f"(assert (not (or {covered})))"
             )
             out.append((f"straddle w={w} load={wl}", "unsat", q))
+    for w in range(1, 9):
+        if w > (1 << (n - 1)):
+            continue
+        bound = f"(bvule N (bvudiv {bv((1 << n) - 1, n)} {bv(w, n)}))"
+        for wl in range(1, 17):
+            if wl > (1 << (n - 1)):
+                continue
+            e = f"(bvudiv (bvadd tau jj) {bv(w, n)})"
+            covered = " ".join(
+                f"(= {e} (bvudiv (bvadd tau {bv(j, n)}) {bv(w, n)}))"
+                for j in offsets(w, wl)
+            )
+            q = (
+                f"(declare-const N (_ BitVec {n}))"
+                f"(declare-const tau (_ BitVec {n}))(declare-const jj (_ BitVec {n}))"
+                f"(assert {bound})(assert (bvult jj {bv(wl, n)}))"
+                f"(assert (bvult {e} N))"
+                f"(assert (not (or {covered})))"
+            )
+            out.append((f"indomain w={w} load={wl}", "unsat", q))
     # domain1: lo = 0, step = 1
     trip = f"(ite (bvule ub {bv(0, n)}) {bv(0, n)} (bvadd (bvudiv (bvsub (bvsub ub {bv(0, n)}) {bv(1, n)}) {bv(1, n)}) {bv(1, n)}))"
     q = (

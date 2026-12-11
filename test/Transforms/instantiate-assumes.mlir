@@ -5,6 +5,7 @@
 // RUN: not sea-opt --sea-instantiate-assumes %s 2>&1 | FileCheck %s --check-prefix=NOMAN
 // RUN: not sea-opt --sea-instantiate-assumes='manifest=%t.2.json' %s 2>&1 | FileCheck %s --check-prefix=NODBG
 // RUN: not sea-vc %t.mlir --program=cfg_loop --lower 2>&1 | FileCheck %s --check-prefix=STAYS
+// RUN: not sea-opt --mlir-print-debuginfo --sea-instantiate-assumes='manifest=%t.nodir/m.json' %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=OUT
 
 // sea-instantiate-assumes (docs/design/LoopWriteRules.md, section 5): the
 // rewrite of a precondition on a root input memory into prophecy indices,
@@ -53,10 +54,15 @@
 // CHECK: sea.halt
 
 // MAN: "format": "sea-instances-manifest"
+// MAN: "aligned": {
+// MAN: "refusal": "instances.memory-form",
+// MAN: "assume_cycle": {
+// MAN: "refusal": "instances.assume-in-loop",
 // MAN: "bytes": {
 // MAN: "asserts": [
 // MAN: "at_name": "sea.instances.domain",
 // MAN-NEXT: "role": "domain"
+// MAN: "basis": "sea-bed",
 // MAN: "entry_bytes": 4,
 // MAN: "form": "byte-entries",
 // MAN: "instance_sites": [
@@ -81,6 +87,7 @@
 // MAN: "claim": {
 // MAN: "refusal": "instances.claim-uses",
 // MAN: "keyed": {
+// MAN: "basis": "analogy",
 // MAN: "form": "keyed-cells",
 // MAN: "not_root": {
 // MAN: "refusal": "instances.memory-root",
@@ -108,7 +115,11 @@
 // WARN-DAG: [instances.claim-uses]
 // WARN-DAG: [instances.memory-root]
 
+// WARN-DAG: [instances.assume-in-loop]
+// WARN-DAG: [instances.memory-form]
+
 // NOMAN: [instances.manifest-missing]
+// OUT: [instances.manifest-out]
 // NODBG: [instances.manifest-no-debuginfo]
 // The refused assumption stays, and sea-vc refuses it.
 // STAYS: [box-all.use-assume]
@@ -341,6 +352,44 @@ sea.program @undominated {
   %z = sea.const 0 : i64
   %a0 = sea.addr.from_int %z : i64 to !sea.addr<64>
   %x = sea.load %T[%a0] : !k -> i64
+  sea.halt
+}
+
+// The assumption in a cycle of the CFG: it may run more than once.
+sea.program @assume_cycle {
+  %T = sea.mem.nondet "T" [0] : !k
+  %N = sea.nondet "N" [1] : i64
+  sea.br ^h
+^h:
+  %all = sea.box.all (%t) = (0) to (%N) {
+    %a = sea.addr.from_int %t : i64 to !sea.addr<64>
+    %v = sea.load %T[%a] : !k -> i64
+    %b = sea.const 10 : i64
+    %lt = sea.icmp ult, %v, %b : i64
+    sea.yield %lt
+  }
+  sea.assume %all
+  %c = sea.nondet "c" [2] : i1
+  sea.cond_br %c, ^h, ^x
+^x:
+  sea.halt
+}
+
+// A memory of aligned 4-byte words: not a form the pass takes.
+sea.program @aligned {
+  %T = sea.mem.nondet "T" [0] : !sea.mem<!sea.ptr<64>, i32, aligned>
+  %c16 = sea.const 16 : i64
+  %c4 = sea.const 4 : i64
+  %c = sea.alloca %c16 align 4 [1] : i64 -> !sea.ptr<64>
+  %all = sea.box.all (%t) = (0) to (%c4) {
+    %o = sea.mul %t, %c4 : i64
+    %p = sea.ptr.add %c, %o : !sea.ptr<64>, i64
+    %v = sea.load %T[%p] : !sea.mem<!sea.ptr<64>, i32, aligned> -> i32
+    %b = sea.const 64 : i32
+    %lt = sea.icmp ult, %v, %b : i32
+    sea.yield %lt
+  }
+  sea.assume %all
   sea.halt
 }
 

@@ -69,10 +69,10 @@
 // disjoint).
 //
 // Witness (I-c condition 3). For a one-dimension precondition, a sea.func
-// @<program>.pre.<tag>.witness in the module, of the signature (the
-// integers the body uses besides the entry and constants, in order of
-// first use..., k:
-// i64) -> the entry's type: the pass asserts, at one arbitrary k (a fresh
+// @<program>.pre.<tag>.witness in the module, of the signature
+//   (x_1, ..., x_m, k: i64) -> <entry type>
+// with x_i the integers the body uses besides the entry and constants, in
+// order of first use. The pass asserts, at one arbitrary k (a fresh
 // site), (k ult N) implies phi(k, witness(.., k)), named
 // sea.instances.witness. <tag> is the box's NameLoc name, else b<n>, its
 // position among the program's box ops (as sea-lower-box-all).
@@ -82,7 +82,12 @@
 // from T), the precondition is the only one on T, and the witness is
 // present; else incomplete with the reasons: cross-cell, cross-cell-operand,
 // several-preconditions, range-read, pointer-not-chained,
-// read-not-dominated, other-read, no-witness, witness-unsupported.
+// read-not-dominated, other-read, no-witness, witness-unsupported. A
+// complete label rests on the witness and domain asserts being proved
+// (manifest `rests_on`); its basis is `sea-bed` for byte entries of a
+// pointer-indexed memory (mem_byte_free, mem_entry_free) and `analogy`
+// for address-indexed memories, keyed or exact, which sea-bed does not
+// model yet (manifest `basis`).
 //
 // Contract.
 //   Accepts: any verified sea.program.
@@ -924,6 +929,16 @@ json::Object entryJson(Pre &p, unsigned index) {
     return o;
   }
   o["status"] = p.reasons.empty() ? "complete" : "incomplete";
+  // the free-memory premise: proved in sea-bed for pointer-indexed byte
+  // memories; address-indexed memories have no sea-bed model yet
+  o["basis"] = p.form == Form::ByteEntries ? "sea-bed" : "analogy";
+  if (p.reasons.empty()) {
+    // a sat at another assert is a run of the source once these are proved
+    json::Array rests;
+    for (auto [role, op] : p.asserts)
+      rests.push_back(role.str());
+    o["rests_on"] = std::move(rests);
+  }
   json::Array reasons;
   for (const std::string &r : p.reasons)
     reasons.push_back(r);

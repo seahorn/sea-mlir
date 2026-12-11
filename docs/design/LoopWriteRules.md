@@ -1029,8 +1029,9 @@ form, deterministically from the syntax of the obligation program:
    `key(k)` of one memory version `M` (or, for `cells`, of the fresh
    memory of the summarized iteration). The first implementation, for uses
    6 to 8, supports one cell per entry on a keyed or address-indexed
-   memory (`key(k) = addr.from_int(a + k)`, cells of any integer width;
-   a load must read exactly one cell, else it counts as a range read) and
+   memory (`key(k) = addr.from_int(a + k)`; keyed cells of any integer
+   width, exact `!sea.addr<64>` memories have i8 cells only; a load must
+   read exactly one cell, else it counts as a range read) and
    w-byte entries with stride w on a byte data memory (`key(k) =
    ptr.add(c, w * k)`, the entry is the cells `key(k) + j`, `j < w`), so
    entries never overlap. The box must start at 0 with step 1 (`D = [0,
@@ -1049,9 +1050,12 @@ form, deterministically from the syntax of the obligation program:
    instances incomplete (5.3):
    - a load through a pointer that is not chained from `c` (it may alias
      a cell of D), and a range read;
+   - a load in a `sea.box.all` body (an assert's, or an assumption's the
+     pass does not take): it runs once per index, so it gets no term and
+     counts as a range read (incomplete, `range-read`);
    - a load that may execute more than once in a run: inside a
-     `sea.loop` that is not summarized, in a cycle of the CFG, or in a
-     `sea.box.all` body. One prophecy index pins one value; a load that
+     `sea.loop` that is not summarized, or in a cycle of the CFG. One
+     prophecy index pins one value; a load that
      runs twice with two indices would make the pin block every run (a
      loop `i = 0, 1` reading `T[i]`, unrolled, gives `assume e == 0` and
      `assume e == 1` on one path: a false unsat). The pass refuses such a
@@ -1145,6 +1149,8 @@ These proofs are in sea-bed's module in progress, not yet published.
 Still pending: that a `sea.box.all` whose body loads is `AllCells` over
 `loadView` (`boxAll1_pure` covers pure bodies only), and the
 program-level forms stated here (prophecy sites, oracles, `Refines`).
+Address-indexed memories (`!sea.addr` index), keyed or exact, have no
+sea-bed model: their completeness rests on the analogy with keyed cells.
 
 **Theorem I (soundness of instantiation).** Let `φ : BitVec 64 → Bool` be
 total (the instance body cannot fail: integer ops on loaded values whose
@@ -1188,8 +1194,9 @@ run of `pT` on oracle `o`. If
    and there is no range read (a `sea.memmove` source, a `sea.box.all`
    body indexed by its own index, a load through another pointer that may
    alias). A load that may execute more than once (in a loop that is not
-   summarized, a CFG cycle, a box body) is refused,
-   `instances.load-in-loop` (5.2). Anything else is labelled incomplete;
+   summarized, a CFG cycle) is refused, `instances.load-in-loop` (5.2); a
+   load in a box body is a range read. Anything else is labelled
+   incomplete;
 3. *entries satisfiable where not instantiated*: `∀ k ∈ D, k ∉ {es i} →
    ∃ v, θ k v`;
 4. *free memory*: `M` is chosen cell by cell by the oracle at keys no
@@ -1239,6 +1246,10 @@ for all), and, for entries of a byte data memory, the domain assert of
 reasons otherwise. Keyed cells, keyed entries and w-byte entries are
 labelled `complete` like one-byte cells: their free-memory premise is
 proved (5.3).
+The manifest records the basis of a complete label: `sea-bed` for the
+forms whose `hfree` sea-bed proves (byte entries of a pointer-indexed byte
+memory), `analogy` for the others (keyed cells and entries, address-indexed
+memories), which the pass does not tell apart yet.
 An unsat is a proof either way; a sat of an incomplete program is a run of
 the obligation program and possibly not one of the program with the
 universal. The pass does not refuse an incomplete program (open question
@@ -1382,7 +1393,9 @@ when x is `a + y`, `x` when the key is `from_int(t)`).
 Labels. `complete` when every load of the chain has a term, nothing else
 reads the chain's cells, the precondition has one dimension and no body
 operand or bound computed from `T`, it is the only precondition on `T`,
-and its witness is present; `incomplete` with the reasons otherwise:
+and its witness is present (a sat at another assert is then a run of the
+source once the `witness` and `domain` asserts are proved: manifest
+`rests_on`); `incomplete` with the reasons otherwise:
 
 | reason | |
 |---|---|
@@ -1396,13 +1409,18 @@ and its witness is present; `incomplete` with the reasons otherwise:
 | `no-witness` | no witness function in the module |
 | `witness-unsupported` | the body uses a value that is not an integer, so no witness signature exists |
 
-The free-memory premise of I-c (`hfree`) is proved in sea-bed for every
-form taken here: one-byte cells of `Mem` from a root with no pointer
-pieces (`mem_byte_free`), keyed cells (`kmem_cell_free`) and w-byte
-entries under `w * N <= 2^64` (`mem_entry_free`; the domain assert's
-bound implies it). Exact address-indexed cells are read as keyed cells
-(one cell per address, independent). A `sea.mem.nondet` root with no
-update before the assumption has no pointer pieces.
+The free-memory premise of I-c (`hfree`), in sea-bed (in progress, not
+merged): one-byte cells of `Mem` from a root with no pointer pieces
+(`mem_byte_free`) and w-byte entries under `w * N <= 2^64`
+(`mem_entry_free`; the domain assert's bound implies it) cover the byte
+entries of a pointer-indexed memory: manifest `basis: sea-bed`.
+`kmem_cell_free` and `kmem_entry_free` cover keyed cells of pointer- and
+key-indexed memories only; the address-indexed forms taken here (keyed
+`!sea.mem<!sea.addr<64>, iC, keyed>` and exact `!sea.addr<64>`
+memories, whose cells are i8) have no sea-bed model, and their complete
+label rests on the analogy with keyed cells: manifest `basis: analogy`.
+A `sea.mem.nondet` root with no update before the assumption has no
+pointer pieces.
 
 Witness. The pass looks for `@<program>.pre.<tag>.witness` in the module
 (`<tag>`: the box's `NameLoc` name, else `b<n>`, its position among the
@@ -1415,7 +1433,7 @@ entries, the cell type otherwise). Another signature is error
 `instances.<tag>.witness`): `(k ult N) implies φ(k, witness(..., k))`,
 named `sea.instances.witness`, so the witness obligation is an assert of
 the same program (role `witness`). A sat at that assert says the
-witness is wrong, nothing about the source.
+witness is wrong, nothing about the source. A sat at any other assert is a run of the source only once the `witness` and `domain` asserts are proved (e.g. their `--split-asserts` parts unsat); assumed in another part, the witness assert constrains nothing (k is fresh).
 
 The rewrite, at the assumption point: the domain asserts (byte entries,
 one per distinct upper bound N: `(N == 0) or (N ule (2^64 - 1) udiv w
@@ -1438,6 +1456,7 @@ The manifest (JSON, keys sorted, readers must not depend on the order):
         {
           "asserts": [{"at_name": "sea.instances.witness", "role": "witness"}],
           "at": "in.mlir:6:10",
+          "basis": "analogy",
           "dims": 1,
           "entry_type": "i64",
           "form": "keyed-cells",
@@ -1445,6 +1464,7 @@ The manifest (JSON, keys sorted, readers must not depend on the order):
           "instance_sites": [4],
           "memory": {"name": "T", "site": 0, "type": "!sea.mem<!sea.addr<64>, i64, keyed>"},
           "reasons": [],
+          "rests_on": ["witness"],
           "status": "complete",
           "tag": "b0",
           "terms": [{"at": "in.mlir:18:8", "part": 0, "pinned": "load", "site": 4}],
@@ -1462,6 +1482,10 @@ The manifest (JSON, keys sorted, readers must not depend on the order):
   program (a box whose claim reaches a `sea.assume`), in program order;
   `index` its position in that list, `tag` as above, `at` / `at_inlined`
   / `at_name` its location.
+- `basis` (taken entries): `sea-bed` or `analogy`, as above; `rests_on`
+  (complete entries): the roles of the asserts the label rests on
+  (`domain`, `witness`): a sat elsewhere is a run of the source only once
+  they are proved.
 - `status`: `complete`, `incomplete` (with `reasons`, sorted) or
   `refused` (with `refusal`, the warning kind; a refused entry has only
   `index`, `tag`, the location, `status` and `refusal`).
@@ -1792,12 +1816,12 @@ that the unrolled controls stay cheap).
    `test/VC/instantiate-assumes.mlir`, one public case per use shape:
    a keyed i64 metadata memory keyed by element index with `T[e] == e
    udiv 4` over a symbolic `N`, a read at an arbitrary element (proved,
-   labelled `complete`; with `f` off by one at the read, a
+   labelled `complete`, basis analogy; with `f` off by one at the read, a
    replayed sat with the same label), and the same with a `sea.memmove`
    out of the memory (labelled incomplete, reason named); a keyed i32
    index table with `0 <= idx[j] < rows` read at two arbitrary rows
-   (proved; a claim the contract does not give, a replayed sat, labelled
-   `complete`); two preconditions `T[e] < 5` and `T[e] > 10` on one
+   (proved; a claim the contract does not give, a replayed sat, `complete`,
+   basis analogy); two preconditions `T[e] < 5` and `T[e] > 10` on one
    memory and a claim that reads no cell of T (sat, but no run of the
    source exists: labelled incomplete, no common witness); `x := load T[0]` before `T[t] == x + 1` (labelled
    incomplete, cross-cell); a domain of i32 entries with `N = 2^62 + 1`
@@ -2037,6 +2061,8 @@ use. The free-memory premise of completeness is proved for all of these
 (keyed cells and entries without premises, w-byte entries of a byte
 memory over the load view under the domain guard; 5.3), so they are
 labelled `complete` when the other conditions hold.
+Address-indexed memories have no sea-bed model, and their complete label
+rests on analogy (5.3).
 
 Q18. Two-loop exit routing: A's exits branch to B (this note, needed for
 soundness of Theorem P2) or the cross-loop pair is limited to L1 whose

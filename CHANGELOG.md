@@ -38,14 +38,19 @@
   forms: entries of w bytes of a byte data memory, keyed cells and cells
   of an address-indexed memory; a load that straddles entries reads each.
   An unsat of the output proves the source; the JSON manifest labels each
-  assumption `complete` (a sat is a run of the source, given the witness
-  function `@<p>.pre.<tag>.witness`, asserted in the program) or
+  assumption `complete` (a sat is a run of the source once the witness
+  assert (`@<p>.pre.<tag>.witness` at an arbitrary index) and the domain
+  assert are proved; manifest `rests_on`) or
   `incomplete` with the reasons (a cross-cell box, a range read, an
   unchained pointer, several preconditions on one memory, ...). Refused,
   with a warning and the box left in place: a load that may run more than
   once (`instances.load-in-loop`), a box not from 0 with step 1
   (`instances.box-shape`), a written memory (`instances.written-memory`),
-  and other shapes (docs/design/LoopWriteRules.md, 5.6).
+  and other shapes (docs/design/LoopWriteRules.md, 5.6). The free-memory
+  premise of `complete` is proved in sea-bed (in progress) for byte
+  entries of pointer-indexed memories (manifest `basis: sea-bed`);
+  address-indexed memories, keyed or exact, have no sea-bed model yet,
+  and their label rests on analogy (`basis: analogy`).
 - Pure macros (docs/design/PureFunctions.md): `sea.func`, a named
   expression over integer arguments (one block of total integer sea ops
   ending in `sea.return`; `sea.select` is the only conditional; no
