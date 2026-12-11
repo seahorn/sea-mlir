@@ -294,6 +294,10 @@ std::optional<std::string> locNameOf(Location loc) {
         return n.getName().str();
       return locNameOf(n.getChildLoc());
     }
+    // an inlined body: the name is the callee's (the call site is where
+    // it was inlined, not the assert)
+    if (auto c = dyn_cast<CallSiteLoc>(l))
+      return locNameOf(c.getCallee());
     return std::nullopt;
   };
   if (auto r = of(loc))

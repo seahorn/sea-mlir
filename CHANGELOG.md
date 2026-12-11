@@ -137,6 +137,14 @@
 - `row.mgen-hit` needs a cell number the rules prove in the run, not an
   index that only an assume bounds (the 0.8.0 entry said "in the run").
 
+### Fixes
+
+- The name of an assert whose location is `callsite("n"(...) at ...)`
+  (the name inside the callee location) was dropped: no `name=` on the
+  `split-asserts.part` line, `--split-asserts-only=n` found nothing, and
+  no name on `replay: assert-op:`. The name is now taken from the callee
+  location, as for a plain name location.
+
 ## 0.9.2
 
 A patch release (docs/Release.md, "Version numbers of the 0.x preview")
