@@ -1,12 +1,15 @@
-// sea-vc and lemmas (docs/design/Lemmas.md, "sea-vc"): the jobs whose
-// property is not the program's asserts and --recover-asserts refuse a
-// module with lemmas (lemma.job, before the job's own preconditions: the
-// program here is not abstract, which --check-inb needs); without --lower
+// sea-vc and lemmas (docs/design/Lemmas.md, "sea-vc"): --check-inb,
+// --check-align, --check-ptr-index and --recover-asserts refuse a module
+// with lemmas (lemma.job, before the job's own preconditions: the program
+// here is not abstract, which --check-inb needs); --reach runs, its
+// unreachable answers resting on the obligations (assume.lemma-obligations;
+// the ensures here folds to true, a site listed with --reach-keep-sites,
+// test/VC/lemma-reach.mlir has the rest); without --lower
 // it is lemma.lower; a lemma's z3_params are reported unused in the one-query
 // mode and with another solver; a cyclic apply graph is refused by the
 // verifier (lemma.cycle).
 // RUN: not sea-vc %s --lower --check-align 2>&1 | FileCheck %s --check-prefix=JOB
-// RUN: not sea-vc %s --lower --reach 2>&1 | FileCheck %s --check-prefix=JOB
+// RUN: sea-vc %s --lower --reach --reach-keep-sites 2>&1 | FileCheck %s --check-prefix=REACH
 // RUN: not sea-vc %s --lower --check-ptr-index 2>&1 | FileCheck %s --check-prefix=JOB
 // RUN: not sea-vc %s --lower --check-inb --seam --ackermannize=off 2>&1 | FileCheck %s --check-prefix=JOB
 // RUN: not sea-vc %s --lower --recover-asserts 2>&1 | FileCheck %s --check-prefix=RECOVER
@@ -19,6 +22,10 @@
 
 // JOB: with lemmas: the job does not check the lemmas' obligations{{.*}}[lemma.job]
 // RECOVER: --recover-asserts with lemmas: {{.*}}[lemma.job]
+// REACH-NOT: lemma.job
+// REACH: assume.lemma-obligations: lemmas=1
+// REACH: reach: {{.*}} reachable {{.*}} name=lemma.l.ensures
+// REACH: reach.summary:
 // NOLOWER: the input has lemmas: they need --lower{{.*}}[lemma.lower]
 // UNUSED: [lemma.z3-params-unused]
 // UNUSED: result: unsat

@@ -180,6 +180,11 @@ struct JobOptions {
   bool keep = false;
   /// --vcgen-only: write the parts and the manifest, run no part
   bool prepareOnly = false;
+  /// the lemmas whose obligations the input program no longer has (sea-vc's
+  /// assume.lemma-obligations, read before any pass; 0: none): the job
+  /// prints the line and lists `lemma-obligations` in under=, since its
+  /// parts drop the program's sea.lemmas
+  uint64_t lemmaObligations = 0;
   /// the input file (for the manifest: its path and hash) and the job's
   /// own command line (argv[1..])
   std::string source;
@@ -1483,7 +1488,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       mlir::OpBuilder b(ctx);
       mlir::OwningOpRef<mlir::ModuleOp> m =
           mlir::ModuleOp::create(b.getUnknownLoc());
-      m->getBody()->push_back(part->clone());
+      mlir::Operation *c = part->clone();
+      // the job accounts for the obligations (every part run, else
+      // split-asserts.under): a part whose lemma asserts the split removed
+      // does not report assume.lemma-obligations of its own
+      c->removeAttr(kLemmasAttr);
+      m->getBody()->push_back(c);
       if (mlir::failed(writeFileAtomic(
               mlirPath,
               [&](llvm::raw_ostream &os) {
@@ -2035,6 +2045,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         if (!discharged(a))
           under.insert(a);
     }
+    // the obligations the input program lost (an R_T): no part checks them
+    if (o.lemmaObligations)
+      under.insert("lemma-obligations");
     std::string underText =
         under.empty() ? "none" : llvm::join(under.begin(), under.end(), ",");
     // with the cut check requested the line is never printed (as for the
@@ -2046,6 +2059,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                   << (unrollBound->at.empty()
                           ? std::string()
                           : " at=" + unrollAtText(unrollBound->at))
+                  << "\n";
+    if (o.lemmaObligations)
+      out.lines() << "assume.lemma-obligations: lemmas=" << o.lemmaObligations
                   << "\n";
     if (o.splitAsserts()) {
       // what the parts' answers rest on, as one list

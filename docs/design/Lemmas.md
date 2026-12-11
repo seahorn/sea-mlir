@@ -6,7 +6,8 @@ their interpreter semantics (`lib/Interp/Interpreter.cpp`, `execApply`) and
 their VC lowering `sea-lower-lemmas` (`lib/Transforms/LowerLemmas.cpp`, run
 by sea-vc right after parsing). Tests: `test/Dialect/Sea/lemma.mlir`,
 `test/Dialect/Sea/lemma-invalid.mlir`, `test/Interp/lemma.mlir`,
-`test/Transforms/lower-lemmas.mlir`, `test/VC/lemma-*.mlir`; the guided
+`test/Transforms/lower-lemmas.mlir`, `test/VC/lemma-*.mlir` (`--reach`:
+`test/VC/lemma-reach.mlir`); the guided
 proof at 64 bits, not run by the suite:
 `test/VC/Inputs/lemma-straddle-64.mlir`.
 
@@ -126,7 +127,8 @@ program's). When the module has lemmas, for each `sea.program` P:
 4. The lemmas are erased.
 
 Every assert of L's branch is named `lemma.L.<label>`: a guide keeps its own
-name as the label (`loc("rem")` becomes `lemma.L.rem`), an unnamed guide
+name as the label (the verifier reserves the lowering's labels,
+`lemma.label`) (`loc("rem")` becomes `lemma.L.rem`), an unnamed guide
 gets `assert<i>` (its index among L's guides), the requires of an
 application of K in the body is `apply.K.requires`, the ensures is
 `ensures`. It carries the discardable attributes `sea.lemma = "L"` and,
@@ -169,11 +171,53 @@ The pass prints nothing for a module without lemmas, and changes nothing.
   solver options; a lemma's `z3_params` are not used (warning
   `lemma.z3-params-unused`). With a solver other than z3 they are not
   used either (warning `lemma.z3-params-ignored`).
-- Four jobs whose property is not the program's asserts refuse a module
+- Three jobs whose property is not the program's asserts refuse a module
   with lemmas (error `lemma.job`, before their own preconditions):
-  `--check-inb`, `--check-align`, `--check-ptr-index` and `--reach`. Their
-  answers would rest on the lemmas' ensures without checking the
-  obligations. `--recover-asserts` refuses lemmas too (`lemma.job`): it
+  `--check-inb`, `--check-align` and `--check-ptr-index`. Their answers
+  would rest on the lemmas' ensures without checking the obligations.
+- `--reach` (the vacuity check) runs on the lowered program, so its
+  targets include every obligation branch. A target's name is its
+  location's (`at=... name=`, jsonl `at_name`): `lemma.L.<label>` in L's
+  branch (`lemma.L.requires` is the assume of requires at its top),
+  `apply.L.requires` / `apply.L.ensures` at an application. Every
+  `lemma.L.ensures` unreachable is a vacuous lemma: its requires is
+  unsatisfiable, or no path of its body is feasible under it (a guide
+  false under requires, which the program's own run reports). Targets
+  after an application unreachable while `apply.L.ensures` is reached:
+  the ensures contradicts the context there (for a valid lemma whose
+  requires holds, the program's own preconditions do). No line of its own
+  reports a vacuous lemma: these are reach's `unreachable` lines, as for
+  any other check. A check that folds to true, often a lemma's ensures,
+  is erased by the lowering and listed only with `--reach-keep-sites`, as
+  for the program's own checks.
+  An `unreachable` answer rests on the obligations: no reach query checks
+  an assert, and a target after an application is unreachable only given
+  the ensures assumed there. The run reports it as
+  `assume.lemma-obligations: lemmas=<n>` (the module's lemmas, a
+  conservative count, as `split-asserts.under`), discharged by the
+  program's own run (`sea-vc --lower`), which checks every obligation. A
+  `reachable` answer rests on nothing: its replay is an execution in
+  which every assumed ensures held, an execution of the program with its
+  applications. A witness replays on the program after
+  `sea-lower-lemmas` (its header says so).
+- A lowered program keeps the lemmas' names (the program attribute
+  `sea.lemmas`), also in a file: `sea-opt --sea-lower-lemmas`, the R_T
+  programs of `--reach-programs`. sea-vc on such a program prints
+  `assume.lemma-obligations: lemmas=<n>` when some lemma it names has no
+  assert of its obligation left (read before any pass, by the asserts'
+  `sea.lemma` attribute): an R_T keeps no assert, so its `unsat` rests on
+  the obligations. A program lowered by `sea-lower-lemmas` alone keeps
+  every obligation, and its own run checks them. The rule errs on the
+  side of printing the line: a pass that erased an obligation's only
+  assert (one true by its folds) prints it too. It misses an obligation
+  that lost some of its asserts while another assert tagged with its
+  lemma stays; no tool removes part of an obligation, a hand edit can.
+  `--split-asserts` on such a program prints the line and lists
+  `lemma-obligations` in `split-asserts.under`. The four jobs that
+  refuse lemmas refuse such a program too (`lemma.job`). The parts of
+  `--split-asserts` drop the attribute: the job accounts for the
+  obligations itself (every part run, or `split-asserts.under`).
+- `--recover-asserts` refuses lemmas too (`lemma.job`): it
   reads SeaHorn's one error block, and the obligations are asserts of
   branches of their own. `--range-fold=check` and `--ptr-companion=check`
   run: their checks are separate jobs too, but the program's own sea-vc
@@ -214,8 +258,14 @@ Verifier errors name their kind:
   body (in requires / ensures, a `sea.loop`, a box body, a macro).
 - `lemma.cycle`: an application that closes a cycle of the apply graph,
   self-application included.
+- `lemma.label`: a guide labelled as the lowering labels its own checks:
+  `ensures`, `requires`, `apply.<anything>`, or `assert<digits>` (an
+  unnamed guide's label). A name says which check it is. Reported on the
+  lemma (a guide's location is often its name alone).
 - `lemma.job`, `lemma.lower`: sea-vc options that do not take lemmas
-  (above).
+  (above): `--check-inb`, `--check-align`, `--check-ptr-index`,
+  `--recover-asserts`, also on a program lowered before (`sea.lemmas`);
+  lemmas without `--lower`.
 - sea-seam-export refuses a module with lemmas: it exports one
   straight-line program.
 - `lemma.z3-params`: an entry of `z3_params` that is not one `key=value`

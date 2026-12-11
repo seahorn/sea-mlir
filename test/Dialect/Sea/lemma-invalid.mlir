@@ -3,7 +3,9 @@
 // The lemma verifier (docs/design/Lemmas.md, "Refusals"): integer
 // signature, region shapes, the ops each region admits, a loop-free body,
 // applications of existing lemmas with their types, in a program or a
-// lemma body, and an acyclic apply graph.
+// lemma body, an acyclic apply graph, and guide labels other than those
+// the lowering gives its own checks (a guide named assert0 would clash
+// with an unnamed guide's label).
 
 // signature: a non-integer argument
 // expected-error@+1 {{arguments must be signless integers}}
@@ -356,6 +358,82 @@ sea.lemma @b requires {
   sea.lemma.end
 } ensures {
 ^bb0(%x: i16):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+
+// -----
+
+// label: a guide named ensures, reserved for the lowering's own checks
+// expected-error@+1 {{guide label 'ensures' is reserved: the lowering names its own checks ensures, requires, apply.<K>.* and assert<i> (lemma.label)}}
+sea.lemma @lbl_ensures requires {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} body {
+^bb0(%x: i8):
+  %g = sea.const 1 : i1
+  sea.assert %g loc("ensures")
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+
+// -----
+
+// label: a guide named requires, reserved for the lowering's own checks
+// expected-error@+1 {{guide label 'requires' is reserved}}
+sea.lemma @lbl_requires requires {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} body {
+^bb0(%x: i8):
+  %g = sea.const 1 : i1
+  sea.assert %g loc("requires")
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+
+// -----
+
+// label: a guide named apply.k.requires, reserved for the lowering's own checks
+// expected-error@+1 {{guide label 'apply.k.requires' is reserved}}
+sea.lemma @lbl_apply requires {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} body {
+^bb0(%x: i8):
+  %g = sea.const 1 : i1
+  sea.assert %g loc("apply.k.requires")
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+
+// -----
+
+// label: a guide named assert0, reserved for the lowering's own checks
+// expected-error@+1 {{guide label 'assert0' is reserved}}
+sea.lemma @lbl_numbered requires {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} body {
+^bb0(%x: i8):
+  %g = sea.const 1 : i1
+  sea.assert %g loc("assert0")
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
   %ok = sea.const 1 : i1
   sea.yield %ok
 }

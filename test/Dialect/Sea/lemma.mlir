@@ -50,6 +50,29 @@ sea.lemma @split requires {
   sea.yield %ok
 }
 
+// Guide labels the lowering does not use are accepted (lemma.label
+// reserves ensures, requires, apply.* and assert<digits> only).
+// CHECK-LABEL: sea.lemma @labels
+// CHECK-COUNT-5: sea.assert
+sea.lemma @labels requires {
+^bb0(%t: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} body {
+^bb0(%t: i8):
+  %g = sea.const 1 : i1
+  sea.assert %g loc("assert")
+  sea.assert %g loc("assertx")
+  sea.assert %g loc("assert-7")
+  sea.assert %g loc("my.ensures")
+  sea.assert %g loc("applyx")
+  sea.lemma.end
+} ensures {
+^bb0(%t: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+
 // CHECK-LABEL: sea.lemma @nullary
 sea.lemma @nullary requires {
   %ok = sea.const 1 : i1

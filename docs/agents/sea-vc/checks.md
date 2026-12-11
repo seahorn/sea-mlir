@@ -98,6 +98,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 - [`vc.ptr-meta-root`](../../reference/output-formats.md#text)
 - [`assume.ptr-int-copy-inb`](../../reference/output-formats.md#text)
 - [`assume.unroll-bound`](../../reference/output-formats.md#text)
+- [`assume.lemma-obligations`](../../reference/output-formats.md#text)
 - [`assume.memhavoc-null-noop`](../../reference/output-formats.md#text)
 - [`assume.addr0-is-null`](../../reference/output-formats.md#text)
 - [`assume.a-sep`](../../reference/output-formats.md#text)

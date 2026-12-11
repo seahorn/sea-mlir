@@ -95,6 +95,9 @@ struct ReachOptions {
   /// the witnesses replay on the lowered program (sea-vc --lower), else
   /// on the input program
   bool lowered = false;
+  /// this run lowered the input's lemmas: the lowered program is the one
+  /// after sea-lower-lemmas (the replay command names the pass)
+  bool lemmas = false;
   /// Under --seam with A-INB: the program before the lowering (abstract,
   /// every access checked against its object), run on each model's nondet
   /// values (sea-vc's A-INB classification of a counterexample). A model

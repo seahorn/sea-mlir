@@ -2927,10 +2927,30 @@ LogicalResult LemmaOp::verifyRegions() {
       if (!t.isSignlessInteger())
         return emitOpError("body block arguments must be signless integers "
                            "(lemma.signature)");
-    for (Operation &op : b)
+    for (Operation &op : b) {
       if (std::string why = lemmaBodyRefusal(&op); !why.empty())
         return op.emitOpError("not allowed in a sea.lemma body: ")
                << why << " (lemma.op)";
+      // a guide's name is its label, lemma.<L>.<label> once lowered
+      // (sea-lower-lemmas): the labels the lowering gives its own checks
+      // are reserved, so that a name says which check it is
+      if (auto a = dyn_cast<AssertOp>(op))
+        if (auto n = dyn_cast<NameLoc>(a.getLoc())) {
+          StringRef l = n.getName().getValue();
+          StringRef digits = l;
+          const bool numbered =
+              digits.consume_front("assert") && !digits.empty() &&
+              llvm::all_of(digits, [](char c) { return c >= '0' && c <= '9'; });
+          if (l == "ensures" || l == "requires" || l.starts_with("apply.") ||
+              numbered)
+            // on the lemma: a guide's location is often its name alone
+            return emitOpError("guide label '")
+                   << l
+                   << "' is reserved: the lowering names its own checks "
+                      "ensures, requires, apply.<K>.* and assert<i> "
+                      "(lemma.label)";
+        }
+    }
   }
   // no CFG cycle: a proof path is finite (and the VC needs no unrolling)
   llvm::DenseMap<Block *, int> color; // 1: on the stack, 2: done

@@ -3144,21 +3144,33 @@ int main(int argc, char **argv) {
   // other pass or copy sees the program (docs/design/Lemmas.md): each
   // application -> assert requires / assume ensures, each lemma's
   // obligation a branch of the program, so the one verdict includes them
+  // whether this run lowered lemmas (a witness replays on the program
+  // after sea-lower-lemmas; a program lowered before needs no such step)
+  bool loweredLemmas = false;
   {
     FailureOr<sea::LemmaCounts> lc = sea::lowerLemmas(*module);
     if (failed(lc))
       return 1;
-    if (lc->lemmas) {
+    loweredLemmas = lc->lemmas > 0;
+    // a program lowered before (sea-opt --sea-lower-lemmas, an R_T of
+    // --reach-programs) carries the lemmas' names too (kLemmasAttr)
+    const bool lemmaPrograms =
+        llvm::any_of(module->getOps<sea::ProgramOp>(), [](sea::ProgramOp p) {
+          return bool(p->getAttr(sea::kLemmasAttr));
+        });
+    if (lemmaPrograms) {
       // the jobs whose property is not the program's asserts would drop
       // the obligations and keep the assumed ensures; --recover-asserts
       // reads SeaHorn's one error block, which a program with obligation
-      // branches does not have
-      std::string job = checkInb                           ? "--check-inb"
-                        : checkAlign                       ? "--check-align"
-                        : checkPtrIndex                    ? "--check-ptr-index"
-                        : reachKind != sea::ReachKind::Off ? "--reach"
-                        : recoverAsserts                   ? "--recover-asserts"
-                                                           : "";
+      // branches does not have. --reach runs: its targets include the
+      // obligation branches, and its unreachable answers rest on the
+      // obligations, reported as assume.lemma-obligations (the program's
+      // own run discharges it)
+      std::string job = checkInb         ? "--check-inb"
+                        : checkAlign     ? "--check-align"
+                        : checkPtrIndex  ? "--check-ptr-index"
+                        : recoverAsserts ? "--recover-asserts"
+                                         : "";
       if (!job.empty()) {
         sea::diag::error(
             "lemma.job",
@@ -3173,6 +3185,8 @@ int main(int argc, char **argv) {
                 " (docs/design/Lemmas.md)");
         return 1;
       }
+    }
+    if (lc->lemmas) {
       // each obligation is a branch ending in its own sea.halt: only the
       // lowering gives the BMC form
       if (!lower) {
@@ -3619,6 +3633,27 @@ int main(int argc, char **argv) {
       return fail("several programs; pick one with --program");
     program = p;
   }
+  // the lemmas whose obligations this run does not check
+  // (assume.lemma-obligations): every lemma the program names under
+  // --reach, whose queries check no assert; otherwise when an obligation's
+  // asserts are gone (an R_T of --reach-programs keeps no assert), read
+  // before any pass: one with no assert tagged with its name
+  uint64_t lemmaObligationsAssumed = 0;
+  if (program)
+    if (auto ls = program->getAttrOfType<ArrayAttr>(sea::kLemmasAttr);
+        ls && !ls.empty()) {
+      llvm::StringSet<> checked;
+      program.walk([&](sea::AssertOp a) {
+        if (auto l = a->getAttrOfType<StringAttr>(sea::kLemmaAttr))
+          checked.insert(l.getValue());
+      });
+      const bool missing = llvm::any_of(ls, [&](Attribute a) {
+        auto n = dyn_cast<StringAttr>(a);
+        return !n || !checked.contains(n.getValue());
+      });
+      if (reach || missing)
+        lemmaObligationsAssumed = ls.size();
+    }
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
        !seamRowGroup || !seamShadowIndex || !seamCancelNeg ||
        !seamShadowKeyIn || !seamShadowKeyCopy || seamCheckInbPremise ||
@@ -4157,6 +4192,7 @@ int main(int argc, char **argv) {
     jo.keep = checkInb && checkInbKeep;
     // --vcgen-only: the parts and the manifest, no part run
     jo.prepareOnly = vcgenOnly;
+    jo.lemmaObligations = lemmaObligationsAssumed;
     jo.source = inputFilename;
     for (int i = 1; i < argc; ++i)
       jo.jobArgs.push_back(argv[i]);
@@ -4682,6 +4718,7 @@ int main(int argc, char **argv) {
     ropts.programPath = inputFilename;
     ropts.linkFiles.assign(linkFiles.begin(), linkFiles.end());
     ropts.lowered = lower;
+    ropts.lemmas = loweredLemmas;
     ropts.addr0IsNull = addr0IsNull;
     ropts.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
     if (seam && seamPremises && abstractModule)
@@ -7094,6 +7131,12 @@ int main(int argc, char **argv) {
         vcAssumes.site(Name::PtrIntCopyInb, "partial-ptr-writes",
                        pm.partialPtrWrites);
       }
+      // lemmas whose obligations this run does not check (--reach, an
+      // R_T): an answer after an application holds only given its ensures
+      // (Lemmas.md, "sea-vc")
+      if (lemmaObligationsAssumed)
+        vcAssumes.site(Name::LemmaObligations, "lemmas",
+                       lemmaObligationsAssumed);
       vcAssumes.report(r);
       if (sem.seam()) {
         // whether the premises are on, always visible: the accesses they
@@ -7977,6 +8020,7 @@ int main(int argc, char **argv) {
       ropts.programPath = inputFilename;
       ropts.linkFiles.assign(linkFiles.begin(), linkFiles.end());
       ropts.lowered = lower;
+      ropts.lemmas = loweredLemmas;
       ropts.plantMismatch = reachPlant == "mismatch";
       ropts.query = reachQuery;
       ropts.addr0IsNull = addr0IsNull;

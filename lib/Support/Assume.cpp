@@ -29,6 +29,7 @@ constexpr Info kInfo[kNames] = {
     {"ptr-meta-intact", false},
     {"ptr-int-copy-inb", false},
     {"unroll-bound", false},
+    {"lemma-obligations", false},
 };
 } // namespace
 
