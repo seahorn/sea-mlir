@@ -128,7 +128,7 @@ sea.program @replaced {
 // CHECK-LABEL: loop-writes.program: joined
 // CHECK-NEXT: loop-writes.loop: #0
 // CHECK-NEXT: loop-writes.refused: summarize.write-op
-// CHECK: a block argument joins a version of the written memory's chain with a memory that is not one{{.*}}[summarize.write-op]
+// CHECK: a block argument of the body receives a memory that is not a version of a memory state component's chain{{.*}}[summarize.write-op]
 sea.program @joined {
   %m0 = sea.mem.nondet "m" [1] : !m
   %c = sea.nondet "c" [2] : i1
@@ -291,6 +291,94 @@ sea.program @words {
     %v = sea.const 1 : i32
     %m1 = sea.store %m[%a_], %v inplace : !sea.mem<!sea.ptr<64>, i32, aligned>, i32
     sea.loop.next %m1 : !sea.mem<!sea.ptr<64>, i32, aligned>
+  }
+^done:
+  sea.halt
+}
+
+// Two memory state components whose chains meet at a block argument.
+// CHECK-LABEL: loop-writes.program: chains_meet
+// CHECK-NEXT: loop-writes.loop: #0
+// CHECK-NEXT: loop-writes.refused: summarize.write-memories
+// CHECK: the chains of memory state components 0 and 1 meet at a block argument{{.*}}[summarize.write-memories]
+sea.program @chains_meet {
+  %c = sea.nondet "c" [1] : i1
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %g0 = sea.mem.nondet "g" [3] : !m
+  sea.loop iter(%m0, %g0 : !m, !m) ins(%c : i1) exits [^done] {
+  ^head(%m: !m, %g: !m, %c_: i1):
+    sea.cond_br %c_, ^l, ^r
+  ^l:
+    sea.br ^j(%m, %g : !m, !m)
+  ^r:
+    sea.br ^j(%g, %m : !m, !m)
+  ^j(%x: !m, %y: !m):
+    sea.loop.next %x, %y : !m, !m
+  }
+^done:
+  sea.halt
+}
+
+// A memory over 32-bit pointers.
+// CHECK-LABEL: loop-writes.program: ptr32
+// CHECK-NEXT: loop-writes.loop: #0
+// CHECK-NEXT: loop-writes.refused: summarize.write-memory-kind
+sea.program @ptr32 {
+  %a = sea.ptr.nondet "a" [1] : !sea.ptr<32>
+  %m0 = sea.mem.nondet "m" [2] : !sea.mem<!sea.ptr<32>, i8>
+  sea.loop iter(%m0 : !sea.mem<!sea.ptr<32>, i8>) ins(%a : !sea.ptr<32>)
+      exits [^done] {
+  ^head(%m: !sea.mem<!sea.ptr<32>, i8>, %a_: !sea.ptr<32>):
+    %v = sea.const 1 : i8
+    %m1 = sea.store %m[%a_], %v inplace : !sea.mem<!sea.ptr<32>, i8>, i8
+    sea.loop.next %m1 : !sea.mem<!sea.ptr<32>, i8>
+  }
+^done:
+  sea.halt
+}
+
+// The update pointer is a block argument of the body.
+// CHECK-LABEL: loop-writes.program: arg_ptr
+// CHECK-NEXT: loop-writes.loop: #0
+// CHECK-NEXT: loop-writes.refused: summarize.write-base
+// CHECK: it starts at a block argument of the body{{.*}}[summarize.write-base]
+sea.program @arg_ptr {
+  %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
+  %b = sea.ptr.nondet "b" [2] : !sea.ptr<64>
+  %c = sea.nondet "c" [3] : i1
+  %m0 = sea.mem.nondet "m" [4] : !m
+  sea.loop iter(%m0 : !m) ins(%a, %b, %c : !sea.ptr<64>, !sea.ptr<64>, i1)
+      exits [^done] {
+  ^head(%m: !m, %a_: !sea.ptr<64>, %b_: !sea.ptr<64>, %c_: i1):
+    sea.cond_br %c_, ^l, ^r
+  ^l:
+    sea.br ^j(%a_ : !sea.ptr<64>)
+  ^r:
+    sea.br ^j(%b_ : !sea.ptr<64>)
+  ^j(%p: !sea.ptr<64>):
+    %v = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %v inplace : !m, i8
+    sea.loop.next %m1 : !m
+  }
+^done:
+  sea.halt
+}
+
+// The update pointer is loaded from an input memory.
+// CHECK-LABEL: loop-writes.program: loaded_ptr
+// CHECK-NEXT: loop-writes.loop: #0
+// CHECK-NEXT: loop-writes.refused: summarize.write-base
+// CHECK: it starts at a sea.load{{.*}}[summarize.write-base]
+sea.program @loaded_ptr {
+  %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
+  %t = sea.mem.nondet "t" [2] : !m
+  %m0 = sea.mem.nondet "m" [3] : !m
+  sea.loop iter(%m0 : !m) ins(%a, %t : !sea.ptr<64>, !m) exits [^done] {
+  ^head(%m: !m, %a_: !sea.ptr<64>, %t_: !m):
+    %p = sea.load %t_[%a_] : !m -> !sea.ptr<64>
+    %v = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %v inplace : !m, i8
+    sea.loop.next %m1 : !m
   }
 ^done:
   sea.halt

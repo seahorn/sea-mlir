@@ -19,10 +19,10 @@
 // CHECK-NEXT: loop-writes.loop: 1
 // CHECK-NEXT: loop-writes.memory: s2
 // CHECK-NEXT: loop-writes.base: x1
-// CHECK-NEXT: loop-writes.update: memset offset=8+16*sext64(s1) length=4
-// CHECK-NEXT: loop-writes.update: memset offset=0+16*sext64(s1) length=4
-// CHECK-NEXT: loop-writes.update: memset offset=12+16*sext64(s1) length=4
-// CHECK-NEXT: loop-writes.update: memset offset=4+16*sext64(s1) length=4
+// CHECK-NEXT: loop-writes.update: memset offset=8+16*sext64(s1) length=4{{$}}
+// CHECK-NEXT: loop-writes.update: memset offset=0+16*sext64(s1) length=4{{$}}
+// CHECK-NEXT: loop-writes.update: memset offset=12+16*sext64(s1) length=4{{$}}
+// CHECK-NEXT: loop-writes.update: memset offset=4+16*sext64(s1) length=4{{$}}
 // CHECK-NEXT: loop-writes.updates: 4
 sea.program @tiles {
   %n = sea.nondet "n" [1] : i32
@@ -65,14 +65,14 @@ sea.program @tiles {
 // CHECK-NEXT: loop-writes.loop: 1
 // CHECK-NEXT: loop-writes.memory: s1
 // CHECK-NEXT: loop-writes.base: x1
-// CHECK-NEXT: loop-writes.update: memset offset=0+add(mul(sext64(s0), 8), 4) length=4
-// CHECK-NEXT: loop-writes.update: memset offset=0+mul(sext64(s0), 8) length=4
+// CHECK-NEXT: loop-writes.update: memset offset=0+add(mul(sext64(s0), 8), 4) length=4{{$}}
+// CHECK-NEXT: loop-writes.update: memset offset=0+mul(sext64(s0), 8) length=4{{$}}
 // CHECK-NEXT: loop-writes.updates: 2
 // CHECK-NEXT: loop-writes.loop: 5
 // CHECK-NEXT: loop-writes.memory: s1
 // CHECK-NEXT: loop-writes.base: x1
-// CHECK-NEXT: loop-writes.update: memset offset=0+add(mul(sext64(s0), 8), 4) length=4
-// CHECK-NEXT: loop-writes.update: memset offset=0+mul(sext64(s0), 8) length=4
+// CHECK-NEXT: loop-writes.update: memset offset=0+add(mul(sext64(s0), 8), 4) length=4{{$}}
+// CHECK-NEXT: loop-writes.update: memset offset=0+mul(sext64(s0), 8) length=4{{$}}
 // CHECK-NEXT: loop-writes.updates: 2
 sea.program @twice {
   %n = sea.nondet "n" [1] : i32
@@ -141,14 +141,14 @@ sea.program @twice {
 // CHECK-NEXT: loop-writes.loop: 1
 // CHECK-NEXT: loop-writes.memory: s2
 // CHECK-NEXT: loop-writes.base: x1
-// CHECK-NEXT: loop-writes.update: memset offset=0+4+sext64(s1) length=4
-// CHECK-NEXT: loop-writes.update: memset offset=0+sext64(s1) length=4
+// CHECK-NEXT: loop-writes.update: memset offset=0+4+sext64(s1) length=4{{$}}
+// CHECK-NEXT: loop-writes.update: memset offset=0+sext64(s1) length=4{{$}}
 // CHECK-NEXT: loop-writes.updates: 2
 // CHECK-NEXT: loop-writes.loop: 5
 // CHECK-NEXT: loop-writes.memory: s2
 // CHECK-NEXT: loop-writes.base: x1
-// CHECK-NEXT: loop-writes.update: memset offset=0+4+add(sext64(s1), 8) length=4
-// CHECK-NEXT: loop-writes.update: memset offset=0+add(sext64(s1), 8) length=4
+// CHECK-NEXT: loop-writes.update: memset offset=0+4+add(sext64(s1), 8) length=4{{$}}
+// CHECK-NEXT: loop-writes.update: memset offset=0+add(sext64(s1), 8) length=4{{$}}
 // CHECK-NEXT: loop-writes.updates: 2
 sea.program @halves {
   %n = sea.nondet "n" [1] : i32
@@ -216,12 +216,12 @@ sea.program @halves {
 // CHECK-NEXT: loop-writes.loop: 1
 // CHECK-NEXT: loop-writes.memory: s1
 // CHECK-NEXT: loop-writes.base: x0
-// CHECK-NEXT: loop-writes.update: store offset=0+s0 length=4
-// CHECK-NEXT: loop-writes.update: memset offset=0+add(s0, 4) length=x2
-// CHECK-NEXT: loop-writes.update: memmove offset=-8+2*s0 length=16
-// CHECK-NEXT: loop-writes.update: memhavoc offset=0 length=s0
-// CHECK-NEXT: loop-writes.update: mem.fill offset=32 length=3
-// CHECK-NEXT: loop-writes.update: box.set offset=0+^3.1 length=8
+// CHECK-NEXT: loop-writes.update: store offset=0+s0 length=4{{$}}
+// CHECK-NEXT: loop-writes.update: memset offset=0+add(s0, 4) length=x2{{$}}
+// CHECK-NEXT: loop-writes.update: memmove offset=-8+2*s0 length=16{{$}}
+// CHECK-NEXT: loop-writes.update: memhavoc offset=0 length=s0{{$}}
+// CHECK-NEXT: loop-writes.update: mem.fill offset=32 length=3{{$}}
+// CHECK-NEXT: loop-writes.update: box.set offset=0+^3.1 length=8 from-state=no
 // CHECK-NEXT: loop-writes.updates: 6
 sea.program @kinds {
   %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
@@ -308,6 +308,52 @@ sea.program @reads {
     sea.loop.exit 0
   }
 ^done:
+  sea.halt
+}
+
+// Offsets: a sea.ptr.index with a negative stride and an i32 index, a
+// sea.ptr.add of a zext'd i32, an offset loaded from an input memory (not
+// a function of the state); an update on a path that ends only in
+// sea.loop.exit; a memmove whose source is a version of the chain.
+// CHECK-LABEL: loop-writes.program: offsets
+// CHECK-NEXT: loop-writes.loop: 1
+// CHECK-NEXT: loop-writes.memory: s1
+// CHECK-NEXT: loop-writes.base: x0
+// CHECK-NEXT: loop-writes.update: store offset=100+-4*sext64(s0) length=1{{$}}
+// CHECK-NEXT: loop-writes.update: store offset=0+zext64(s0) length=1{{$}}
+// CHECK-NEXT: loop-writes.update: memmove offset=0+load(mem, x0) length=8 from-state=no
+// CHECK-NEXT: loop-writes.update: store offset=0 length=1{{$}}
+// CHECK-NEXT: loop-writes.updates: 4
+sea.program @offsets {
+  %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
+  %t = sea.mem.nondet "t" [2] : !m
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%a, %t : !sea.ptr<64>, !m)
+      exits [^done] {
+  ^head(%j: i32, %m: !m, %a_: !sea.ptr<64>, %t_: !m):
+    %v = sea.const 1 : i8
+    %p = sea.ptr.index %a_ [%j] strides [-4] offset 100 : !sea.ptr<64>, i32
+    %m1 = sea.store %m[%p], %v inplace : !m, i8
+    %z = sea.zext %j : i32 to i64
+    %q = sea.ptr.add %a_, %z : !sea.ptr<64>, i64
+    %m2 = sea.store %m1[%q], %v inplace : !m, i8
+    %o = sea.load %t_[%a_] : !m -> i64
+    %r = sea.ptr.add %a_, %o : !sea.ptr<64>, i64
+    %len = sea.const 8 : i64
+    %m3 = sea.memmove %m2[%r], %m2[%a_], %len inplace : !m
+    %c9 = sea.const 9 : i32
+    %e = sea.icmp eq, %j, %c9 : i32
+    sea.cond_br %e, ^ex, ^nx
+  ^ex:
+    %m4 = sea.store %m3[%a_], %v inplace : !m, i8
+    sea.loop.exit 0 (%m4 : !m)
+  ^nx:
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m3 : i32, !m
+  }
+^done(%mf: !m):
   sea.halt
 }
 

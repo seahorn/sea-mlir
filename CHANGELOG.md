@@ -133,7 +133,8 @@
 - `sea::loopWrites` (`include/sea/Transforms/LoopWrites.h`), stage 2 of
   the loop write rules (docs/design/LoopWriteRules.md): the memory a
   `sea.loop` body writes, every update of its chain, and each update's
-  base `ins` pointer, offset and length as terms of the body. Refusals
+  base `ins` pointer, offset and length as terms of the body, and
+  whether those are functions of the loop's state. Refusals
   `summarize.write-memories`, `summarize.write-memory-kind`,
   `summarize.write-op` and `summarize.write-base`; its postcondition
   (every consumer of the chain is a listed update) is

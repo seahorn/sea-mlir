@@ -13,7 +13,7 @@
 //                                       the program's loops
 //   loop-writes.memory: s<k> | none     the written memory state component
 //   loop-writes.base: x<k>              the `ins` pointer (with updates)
-//   loop-writes.update: <op> offset=<term> length=<term>
+//   loop-writes.update: <op> offset=<term> length=<term> [from-state=no]
 //   loop-writes.updates: <n>
 //   loop-writes.refused: <kind>         instead of memory / base / updates
 //
@@ -23,6 +23,8 @@
 // `sea.` prefix (icmp with its predicate), a memory operand `mem`. An
 // offset is `c + scale*value + ...`, its value sign-extended (`sext64`)
 // when narrower than 64 bits; terms deeper than 12 ops print as `...`.
+// `from-state=no`: an offset or length term is not a function of the
+// head's arguments (LoopWrite::fromState).
 //
 // A refusal is also an error of its kind (sea::diag::error), and the pass
 // fails after reporting every loop. The program is read, not changed.
@@ -164,7 +166,8 @@ public:
           StringRef name = w.op->getName().getStringRef();
           name.consume_front("sea.");
           os << "loop-writes.update: " << name << " offset=" << tp.offset(w)
-             << " length=" << tp.length(w) << "\n";
+             << " length=" << tp.length(w)
+             << (w.fromState ? "" : " from-state=no") << "\n";
         }
         os << "loop-writes.updates: " << lw->updates.size() << "\n";
       });

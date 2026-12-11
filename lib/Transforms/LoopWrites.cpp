@@ -11,14 +11,19 @@
 // every version that descends from it in the body, through the result of
 // an update (operand 0 of an op that returns the next version) or a branch
 // to a block argument (sea::isMemConsumer). Component k is written when its
-// chain holds an update, or some sea.loop.next passes at position k a value
-// that is not a version of the chain. At most one component may be written.
+// chain holds an update. At most one component may be written, and two
+// chains must not meet.
+//
+// Every memory that leaves the body or meets another path is a version of
+// a state chain: each memory operand of a sea.loop.next (at position k: a
+// version of k's chain), of a sea.loop.exit, and each edge into a memory
+// block argument of the body (a nested sea.loop's exit edge never is).
+// Else a memory not of the chain (a sea.mem.nondet of the body, an `ins`
+// memory, a memmove into a body-made memory) would replace a chain or
+// leave the loop unseen: summarize.write-op. This holds for a loop with no
+// memory state too.
 //
 // For the written chain:
-//   - every block argument of the chain gets a version of the chain on
-//     every edge, and every sea.loop.next passes a version of the chain at
-//     position k (else a memory not of the chain, such as a sea.mem.nondet
-//     of the body, would replace it unseen: summarize.write-op);
 //   - every consumer of a version is a branch, sea.loop.next / exit, or an
 //     update the rules handle: an untracked sea.store (length: the stored
 //     type's bytes), sea.memset, sea.memmove (its destination), sea.memhavoc
@@ -26,7 +31,9 @@
 //     (its count). Anything else is summarize.write-op;
 //   - each update's pointer is a chain of sea.ptr.add / sea.ptr.index from
 //     one `ins` pointer b, the same for every update (summarize.write-base);
-//     the offset is the chain's sum, a constant plus scaled terms.
+//     the offset is the chain's sum, a constant plus scaled terms;
+//     LoopWrite::fromState says whether the terms and the length are
+//     functions of the head's arguments.
 // The written memory must be a pointer-indexed data memory of the exact
 // byte layout over 64-bit pointers (summarize.write-memory-kind): the
 // note's memory model, and what the rules' declared functions (i64
@@ -36,12 +43,17 @@
 //   Accepts: a verified sea.loop (any nesting; the rules' callers apply
 //     the summary refusals first).
 //   Produces: nothing; the loop is read only.
-//   Checks (postcondition, loop-writes.postcondition = a bug here): an
-//     independent walk of every op of the body, nested regions included,
-//     finds no consumer of a version of the written chain that is not a
-//     listed update, a branch or a sea.loop.next / exit, and every listed
-//     update's result is a version of the chain. The footprint and pair
-//     theorems rest on this: no write of the chain is missed.
+//   Checks (postcondition, loop-writes.postcondition = a bug here), by a
+//     walk that does not use the chains: the origin of every memory value
+//     of the body (the state component it descends from through operand 0
+//     of ops that return one memory and through every edge into a block
+//     argument, nested loop exits included; none for any other memory),
+//     computed to a fixpoint. Every block argument, sea.loop.exit operand
+//     and sea.loop.next operand (at k: origin k) has an origin; every
+//     update of the written component is listed and none of another
+//     component exists; no nested sea.loop takes a version as state. The
+//     footprint and pair theorems rest on this: no write of the chain is
+//     missed and no memory replaces it unseen.
 //
 //===----------------------------------------------------------------------===//
 
@@ -94,24 +106,46 @@ Chain chainOf(Value root) {
   return c;
 }
 
-/// A branch of the body that passes a memory not of `c` to a block
-/// argument of `c` (a version of the chain replaced on that edge), or null.
-Operation *foreignJoin(const Chain &c, LoopOp loop) {
-  for (Block &b : loop.getBody()) {
-    auto br = dyn_cast<BranchOpInterface>(b.getTerminator());
-    if (!br)
+/// The value each incoming edge passes to `a`, a block argument of the
+/// body, one per predecessor edge; null for an edge whose value is not a
+/// forwarded operand of a branch (a nested sea.loop's exit, an operand the
+/// terminator produces).
+SmallVector<Value> incoming(BlockArgument a) {
+  SmallVector<Value> in;
+  Block *b = a.getOwner();
+  for (auto it = b->pred_begin(), e = b->pred_end(); it != e; ++it) {
+    auto br = dyn_cast<BranchOpInterface>((*it)->getTerminator());
+    if (!br) {
+      in.push_back(Value());
       continue;
-    for (unsigned s = 0, e = b.getNumSuccessors(); s < e; ++s) {
-      SuccessorOperands so = br.getSuccessorOperands(s);
-      for (auto [j, v] : llvm::enumerate(so.getForwardedOperands())) {
-        BlockArgument a =
-            b.getSuccessor(s)->getArgument(so.getProducedOperandCount() + j);
-        if (c.versions.contains(a) && !c.versions.contains(v))
-          return br;
-      }
     }
+    SuccessorOperands so = br.getSuccessorOperands(it.getSuccessorIndex());
+    unsigned n = a.getArgNumber(), produced = so.getProducedOperandCount();
+    in.push_back(n < produced ? Value()
+                              : so.getForwardedOperands()[n - produced]);
   }
-  return nullptr;
+  return in;
+}
+
+/// Whether `v` is computed from the head's arguments and constants only,
+/// by ops without memory operands, nondet sites or regions, and not
+/// through a block argument of the body.
+bool fromState(Value v, Block *head, llvm::DenseMap<Value, bool> &memo) {
+  if (auto it = memo.find(v); it != memo.end())
+    return it->second;
+  bool ok;
+  if (auto a = dyn_cast<BlockArgument>(v)) {
+    ok = a.getOwner() == head;
+  } else {
+    Operation *d = v.getDefiningOp();
+    ok = d->getNumRegions() == 0 && !isa<NondetSiteOpInterface>(d) &&
+         llvm::none_of(d->getOperandTypes(),
+                       [](Type t) { return isa<MemType>(t); });
+    for (Value o : d->getOperands())
+      ok = ok && fromState(o, head, memo);
+  }
+  memo[v] = ok;
+  return ok;
 }
 
 std::string opName(Operation *op) { return op->getName().getStringRef().str(); }
@@ -202,6 +236,101 @@ std::string notInsWhy(Value root, LoopOp loop) {
 
 } // namespace
 
+/// The postcondition, by a walk that does not use the chains: the origin of
+/// every memory value of the body (the state component it is a version
+/// of), propagated through operand 0 of every op that returns one memory
+/// and through every edge into a block argument; a memory made otherwise
+/// (a body-made memory, an `ins` memory, a nested loop's exit) has none.
+/// Then: every sea.loop.next passes at position k a version of k, every
+/// sea.loop.exit and every block argument a version of some component,
+/// every update of the written component is listed, no update of another
+/// component exists, and no nested sea.loop consumes a version. Returns
+/// the op that breaks it, or null.
+static Operation *postconditionBreak(LoopOp loop, const LoopWrites &out) {
+  enum : int { Unknown = -3, Foreign = -2, Conflict = -1 };
+  Block &head = loop.getHead();
+  const unsigned nIter = loop.getIterInit().size();
+  llvm::DenseMap<Value, int> origin;
+  auto get = [&](Value v) {
+    auto it = origin.find(v);
+    return it == origin.end() ? int(Unknown) : it->second;
+  };
+  auto meet = [](int a, int b) {
+    if (a == Unknown)
+      return b;
+    if (b == Unknown || a == b)
+      return a;
+    return int(Conflict);
+  };
+  for (BlockArgument a : head.getArguments())
+    if (isa<MemType>(a.getType()))
+      origin[a] = a.getArgNumber() < nIter ? int(a.getArgNumber()) : Foreign;
+  auto isUpdate = [](Operation &op) {
+    return op.getNumOperands() > 0 &&
+           isa<MemType>(op.getOperand(0).getType()) &&
+           op.getNumResults() == 1 && isa<MemType>(op.getResult(0).getType());
+  };
+  for (bool changed = true; changed;) {
+    changed = false;
+    auto set = [&](Value v, int o) {
+      if (get(v) != o) {
+        origin[v] = o;
+        changed = true;
+      }
+    };
+    for (Block &b : loop.getBody()) {
+      if (&b != &head)
+        for (BlockArgument a : b.getArguments()) {
+          if (!isa<MemType>(a.getType()))
+            continue;
+          int o = Unknown;
+          for (Value v : incoming(a))
+            o = meet(o, v ? get(v) : int(Foreign));
+          set(a, o);
+        }
+      for (Operation &op : b)
+        for (Value r : op.getResults())
+          if (isa<MemType>(r.getType()))
+            set(r, isUpdate(op) ? get(op.getOperand(0)) : int(Foreign));
+    }
+  }
+
+  llvm::DenseSet<Operation *> listed;
+  for (const LoopWrite &w : out.updates)
+    listed.insert(w.op);
+  unsigned updatesOfWritten = 0;
+  for (Block &b : loop.getBody()) {
+    if (&b != &head)
+      for (BlockArgument a : b.getArguments())
+        if (isa<MemType>(a.getType()) && get(a) < 0)
+          return b.getTerminator();
+    for (Operation &op : b) {
+      if (auto next = dyn_cast<LoopNextOp>(op)) {
+        for (unsigned k = 0; k < nIter; ++k)
+          if (isa<MemType>(next->getOperand(k).getType()) &&
+              get(next->getOperand(k)) != int(k))
+            return &op;
+      } else if (isa<LoopExitOp>(op)) {
+        for (Value v : op.getOperands())
+          if (isa<MemType>(v.getType()) && get(v) < 0)
+            return &op;
+      } else if (auto inner = dyn_cast<LoopOp>(op)) {
+        for (Value v : inner.getIterInit())
+          if (isa<MemType>(v.getType()) && get(v) >= 0)
+            return &op;
+      } else if (isUpdate(op) && get(op.getOperand(0)) >= 0) {
+        if (!out.memory || get(op.getOperand(0)) != int(*out.memory) ||
+            !listed.contains(&op))
+          return &op;
+        ++updatesOfWritten;
+      }
+    }
+  }
+  if (updatesOfWritten != out.updates.size())
+    return loop;
+  return nullptr;
+}
+
 std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
                                      LoopWritesRefusal &why) {
   auto refuse = [&](StringRef kind, const Twine &msg, Operation *at) {
@@ -212,12 +341,8 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
   };
   Block &head = loop.getHead();
   const unsigned nIter = loop.getIterInit().size();
-  SmallVector<Operation *> nexts;
-  for (Block &b : loop.getBody())
-    if (auto n = dyn_cast<LoopNextOp>(b.getTerminator()))
-      nexts.push_back(n);
 
-  // the chains of the memory state components; the written ones
+  // the chains of the memory state components; the written one
   LoopWrites out;
   Chain written;
   llvm::DenseMap<Value, unsigned> owner; // version -> component
@@ -230,17 +355,10 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
       if (auto [it, fresh] = owner.try_emplace(v, k); !fresh)
         return refuse("summarize.write-memories",
                       llvm::formatv("the chains of memory state components "
-                                    "{0} and {1} meet",
+                                    "{0} and {1} meet at a block argument",
                                     it->second, k),
                       loop);
-    bool isWritten =
-        !c.consumers.empty() ||
-        llvm::any_of(nexts,
-                     [&](Operation *n) {
-                       return !c.versions.contains(n->getOperand(k));
-                     }) ||
-        foreignJoin(c, loop);
-    if (!isWritten)
+    if (c.consumers.empty())
       continue;
     if (out.memory)
       return refuse("summarize.write-memories",
@@ -251,106 +369,112 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
     out.memory = k;
     written = std::move(c);
   }
-  if (!out.memory)
-    return out;
-  const unsigned k = *out.memory;
-  BlockArgument mem = head.getArgument(k);
 
   // the kind of the written memory
-  auto mt = cast<MemType>(mem.getType());
-  auto pt = dyn_cast<PtrType>(mt.getIndex());
-  if (!pt || pt.getWidth() != 64 || mt.getLayout() != MemLayout::exact ||
-      !mt.isByteCells() || roles.roleOf(mem) != MemoryRoles::Role::Data)
-    return refuse("summarize.write-memory-kind",
-                  llvm::formatv("the written memory (state component {0}) "
-                                "is not a data memory of the exact byte "
-                                "layout indexed by !sea.ptr<64>",
-                                k),
-                  loop);
-
-  // the updates, in body order
-  for (Block &b : loop.getBody())
-    for (Operation &op : b) {
-      if (!written.consumers.contains(&op))
-        continue;
-      LoopWrite w;
-      if (std::string bad = classify(&op, w); !bad.empty())
-        return refuse("summarize.write-op", bad, &op);
-      out.updates.push_back(std::move(w));
-    }
-  if (out.updates.size() != written.consumers.size())
-    return refuse("loop-writes.postcondition",
-                  "a consumer of the written chain is not in the body's "
-                  "top-level blocks",
-                  written.consumers[0]);
-
-  // every version passed at next, and every block argument of the chain,
-  // comes from the chain
-  for (Operation *n : nexts)
-    if (!written.versions.contains(n->getOperand(k)))
-      return refuse("summarize.write-op",
-                    llvm::formatv("sea.loop.next passes, as memory state "
-                                  "component {0}, a memory that is not a "
-                                  "version of its chain",
+  if (out.memory) {
+    const unsigned k = *out.memory;
+    BlockArgument mem = head.getArgument(k);
+    auto mt = cast<MemType>(mem.getType());
+    auto pt = dyn_cast<PtrType>(mt.getIndex());
+    if (!pt || pt.getWidth() != 64 || mt.getLayout() != MemLayout::exact ||
+        !mt.isByteCells() || roles.roleOf(mem) != MemoryRoles::Role::Data)
+      return refuse("summarize.write-memory-kind",
+                    llvm::formatv("the written memory (state component {0}) "
+                                  "is not a data memory of the exact byte "
+                                  "layout indexed by !sea.ptr<64>",
                                   k),
-                    n);
-  if (Operation *br = foreignJoin(written, loop))
-    return refuse("summarize.write-op",
-                  "a block argument joins a version of the written "
-                  "memory's chain with a memory that is not one",
-                  br);
-
-  // the base pointer
-  std::optional<unsigned> base;
-  for (LoopWrite &w : out.updates) {
-    Value root = pointerChain(w);
-    auto a = dyn_cast<BlockArgument>(root);
-    if (!a || a.getOwner() != &head || a.getArgNumber() < nIter)
-      return refuse("summarize.write-base",
-                    "the update's pointer is not a sea.ptr.add / "
-                    "sea.ptr.index chain from an `ins` pointer: it starts "
-                    "at " +
-                        notInsWhy(root, loop),
-                    w.op);
-    unsigned in = a.getArgNumber() - nIter;
-    if (base && *base != in)
-      return refuse("summarize.write-base",
-                    llvm::formatv("two updates have different `ins` "
-                                  "pointers as base ({0} and {1})",
-                                  *base, in),
-                    w.op);
-    base = in;
+                    loop);
   }
-  out.base = base.value_or(0);
 
-  // postcondition: an independent walk of every op of the body
-  llvm::DenseSet<Operation *> listed;
-  for (LoopWrite &w : out.updates) {
-    listed.insert(w.op);
-    if (!written.versions.contains(w.op->getResult(0)))
-      return refuse("loop-writes.postcondition",
-                    "a listed update's result is not a version of the "
-                    "written chain",
-                    w.op);
-  }
-  Operation *missed = nullptr;
-  loop.getBody().walk([&](Operation *op) {
-    for (OpOperand &use : op->getOpOperands()) {
-      if (!written.versions.contains(use.get()) || !isMemConsumer(use))
-        continue;
-      bool cfg = !isa<LoopOp>(op) &&
-                 isa<LoopNextOp, LoopExitOp, BranchOpInterface>(op);
-      if (!cfg && !listed.contains(op)) {
-        missed = op;
-        return WalkResult::interrupt();
+  // the updates of the written chain, in body order
+  if (out.memory)
+    for (Block &b : loop.getBody())
+      for (Operation &op : b) {
+        if (!written.consumers.contains(&op))
+          continue;
+        LoopWrite w;
+        if (std::string bad = classify(&op, w); !bad.empty())
+          return refuse("summarize.write-op", bad, &op);
+        out.updates.push_back(std::move(w));
       }
+
+  // every memory that leaves the body or reaches a block argument is a
+  // version of a state component's chain (next: of its own position's);
+  // anything else replaces a chain, or hands out a memory, unseen
+  for (Block &b : loop.getBody()) {
+    Operation *t = b.getTerminator();
+    if (auto next = dyn_cast<LoopNextOp>(t)) {
+      for (unsigned k = 0; k < nIter; ++k) {
+        Value v = next->getOperand(k);
+        auto it = owner.find(v);
+        if (isa<MemType>(v.getType()) && (it == owner.end() || it->second != k))
+          return refuse("summarize.write-op",
+                        llvm::formatv("sea.loop.next passes, as memory state "
+                                      "component {0}, a memory that is not a "
+                                      "version of its chain",
+                                      k),
+                        t);
+      }
+    } else if (isa<LoopExitOp>(t)) {
+      for (Value v : t->getOperands())
+        if (isa<MemType>(v.getType()) && !owner.count(v))
+          return refuse("summarize.write-op",
+                        "sea.loop.exit passes a memory that is not a version "
+                        "of a memory state component's chain",
+                        t);
     }
-    return WalkResult::advance();
-  });
-  if (missed)
+    if (&b == &head)
+      continue;
+    for (BlockArgument a : b.getArguments()) {
+      if (!isa<MemType>(a.getType()))
+        continue;
+      for (Value v : incoming(a))
+        if (!v || !owner.count(v))
+          return refuse("summarize.write-op",
+                        "a block argument of the body receives a memory that "
+                        "is not a version of a memory state component's "
+                        "chain",
+                        b.getTerminator());
+    }
+  }
+
+  if (out.memory) {
+    // the base pointer, and whether offset and length are state functions
+    std::optional<unsigned> base;
+    llvm::DenseMap<Value, bool> memo;
+    for (LoopWrite &w : out.updates) {
+      Value root = pointerChain(w);
+      auto a = dyn_cast<BlockArgument>(root);
+      if (!a || a.getOwner() != &head || a.getArgNumber() < nIter)
+        return refuse("summarize.write-base",
+                      "the update's pointer is not a sea.ptr.add / "
+                      "sea.ptr.index chain from an `ins` pointer: it starts "
+                      "at " +
+                          notInsWhy(root, loop),
+                      w.op);
+      unsigned in = a.getArgNumber() - nIter;
+      if (base && *base != in)
+        return refuse("summarize.write-base",
+                      llvm::formatv("two updates have different `ins` "
+                                    "pointers as base ({0} and {1})",
+                                    *base, in),
+                      w.op);
+      base = in;
+      w.fromState = llvm::all_of(w.terms,
+                                 [&](const LoopWriteTerm &t) {
+                                   return fromState(t.value, &head, memo);
+                                 }) &&
+                    (!w.length || fromState(w.length, &head, memo));
+    }
+    out.base = base.value_or(0);
+  }
+
+  if (Operation *bad = postconditionBreak(loop, out))
     return refuse("loop-writes.postcondition",
-                  "a consumer of the written chain is not a listed update",
-                  missed);
+                  "a memory of the body is not accounted for: a version of "
+                  "no state chain reaches a block argument, sea.loop.next or "
+                  "sea.loop.exit, or an update of a state chain is not listed",
+                  bad);
   return out;
 }
 

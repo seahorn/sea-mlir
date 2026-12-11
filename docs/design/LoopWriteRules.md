@@ -1,8 +1,9 @@
 # Loops that write memory: footprint, effect and pair (proposal)
 
 Status: proposal. Implemented: stage 2 of the plan (section 9), the
-analysis `sea::loopWrites` of section 3; no rule uses it yet. Section 1.2 lists the
-uses that set the scope and the order of the plan. Sections 2 to 4 state
+analysis `sea::loopWrites` of section 3; no rule uses it yet. Section
+1.2 lists the uses that set the scope and the order of the plan.
+Sections 2 to 4 state
 the rules and their theorems; section 5 adds universal assumptions at
 representatives; section 7 relates the rules to the PCMC proof rule;
 section 9 is the staged plan and section 10 the open decisions.
@@ -399,13 +400,24 @@ Implemented (stage 2): `include/sea/Transforms/LoopWrites.h`,
 `lib/Transforms/LoopWrites.cpp`. What the code fixes beyond the list
 above:
 
-- a component is written when its chain holds an update, when some
-  `loop.next` passes at its position a memory that is not a version of
-  its chain (a `sea.mem.nondet` of the body), or when a branch passes such
-  a memory to a block argument of the chain. The last two are refused,
-  `summarize.write-op`: the chain is replaced on that path, which no
-  update accounts for. Two chains that meet at a block argument are
-  refused, `summarize.write-memories`;
+- a component is written when its chain holds an update. Every memory
+  that leaves the body or meets another path must be a version of a
+  state component's chain: each memory operand of a `loop.next` (at
+  position k, of k's chain), of a `loop.exit`, and each edge into a
+  memory block argument of the body (a nested loop's exit edge never
+  is). Otherwise a memory not of the chain (a `sea.mem.nondet` of the
+  body, an `ins` memory, a memmove into a body-made memory) replaces a
+  chain or leaves the loop with no update accounting for it: refused,
+  `summarize.write-op`, also for a loop with no memory state. Two chains
+  that meet at a block argument are refused, `summarize.write-memories`;
+- the postcondition is checked by a walk that does not use the chains:
+  the origin of every memory value of the body (the state component it
+  descends from through operand 0 of ops that return one memory and
+  through every edge into a block argument), to a fixpoint; every
+  `loop.next`, `loop.exit` and block argument gets a value with an
+  origin (`loop.next` at k: origin k), every update of the written
+  component is listed, none of another component exists, and no nested
+  loop takes a version as state (`loop-writes.postcondition`);
 - the analysis checks the memory kind itself
   (`summarize.write-memory-kind`, section 4.1): every rule needs it, and
   the offsets are i64 terms only over `!sea.ptr<64>`, so a narrower
@@ -416,15 +428,20 @@ above:
 - an offset is `c + Σ s_k · v_k`: `c` and the strides from the chain's
   `sea.ptr.index` ops (`s_k = 1` for a `sea.ptr.add`), `v_k` integer
   values of the body, sign-extended to 64 bits when narrower. Nothing
-  restricts what `v_k` is computed from (a load included): the rules'
-  asserts are in the body, where any term is usable;
+  restricts what `v_k` is computed from (a load included): footprint's
+  asserts are in the body, where any term is usable. Each write says
+  whether its offset terms and length are functions of the head's
+  arguments (`fromState`: ops without memory operands, nondet sites or
+  regions, not through a block argument of the body); effect, distinct
+  and pair need that and refuse the others;
 - a length is a value of the body (`len`, a box.set's count) or a
   constant (a store's byte size, a fill's cell count);
 - `write-base` applies to every caller for now; pair, which takes any
   pointer (section 4.3), will need it relaxed (stage 5).
 
 The test pass `sea-test-loop-writes` prints the result as `loop-writes.*`
-lines (`test/Transforms/loop-writes.mlir`, `loop-writes-refuse.mlir`).
+lines (`test/Transforms/loop-writes.mlir`, `loop-writes-refuse.mlir`,
+`loop-writes-escape.mlir`).
 
 ## 4. The rules
 
@@ -941,10 +958,10 @@ with `status: refused`.
 | `summarize.rules-two-stage` | all | a rule without `strip-markers=true manifest=` |
 | `summarize.rule-head` | all | a head id that names no loop, or a loop without a summary and without `generate=` |
 | `summarize.rule-name-clash` | all | a generated function or pair program name already in the module |
-| `summarize.write-memories` | all | more than one memory state component is written |
+| `summarize.write-memories` | all | more than one memory state component is written, or two memory chains meet at a block argument |
 | `summarize.write-op` | all | an update of the written chain that the rules do not handle (`tracked`, `reset_modified`, strided set, unknown op) |
 | `summarize.write-base` | footprint, effect | an update pointer that is not a `ptr.add` / `ptr.index` chain from the one `ins` pointer `b` |
-| `summarize.write-memory-kind` | all | a written memory other than a pointer-indexed exact byte data memory |
+| `summarize.write-memory-kind` | all | a written memory other than a pointer-indexed exact byte data memory over `!sea.ptr<64>` |
 | `summarize.effect-exit-writes` | effect | an exit passes a written version |
 | `summarize.effect-other-memory` | effect | another memory state component |
 | `summarize.pair-operands` | pair (two loops), effect (several loops) | an operand of a later loop defined after L1 |

@@ -54,14 +54,20 @@ struct LoopWrite {
   mlir::Value length;
   /// the length when it is a constant: a store's byte size, a fill's
   /// cell count, or a `length` defined by sea.const
-  std::optional<uint64_t> constantLength;
+  std::optional<uint64_t> constantLength; /// true when every offset term and
+                                          /// the length are computed from the
+  /// head's arguments (state and inputs) and constants only: by ops without
+  /// memory operands (no load), nondet sites or regions, and not through a
+  /// block argument of the body. Footprint takes any term; effect,
+  /// distinct and pair need functions of the state and refuse the others.
+  bool fromState = false;
 };
 
 /// What a sea.loop body writes.
 struct LoopWrites {
   /// the state index of the written memory; none: the body writes no
-  /// memory (no update, every sea.loop.next passes each memory state
-  /// argument unchanged)
+  /// memory (no update; every sea.loop.next and sea.loop.exit passes each
+  /// memory unchanged or as a version of its state chain)
   std::optional<unsigned> memory;
   /// the `ins` index of the base pointer b, shared by every update (only
   /// meaningful when `updates` is not empty)
@@ -84,18 +90,19 @@ struct LoopWritesRefusal {
 /// The writes of `loop`'s body, or none with `why` set. `roles`: the
 /// memory roles of the loop's program (a shadow written memory is
 /// refused). The written memory must be a pointer-indexed data memory of
-/// the exact byte layout with 64-bit pointers. Refusals, in the order
+/// the exact byte layout over !sea.ptr<64>. Refusals, in the order
 /// checked: summarize.write-memories (two memory state components are
-/// written, or their chains meet), summarize.write-memory-kind,
-/// summarize.write-op (an update the rules do not handle: tracked,
+/// written, or their chains meet at a block argument),
+/// summarize.write-memory-kind, summarize.write-op (a sea.loop.next,
+/// sea.loop.exit or block argument of the body gets a memory that is not
+/// a version of a state component's chain, for sea.loop.next of its own
+/// position's; or an update the rules do not handle: tracked,
 /// sea.mem.reset_modified, a strided sea.box.set, a nested sea.loop, any
-/// other consumer; or a chain version replaced by a memory that is not of
-/// the chain), summarize.write-base (an update pointer that is not a
+/// other consumer), summarize.write-base (an update pointer that is not a
 /// sea.ptr.add / sea.ptr.index chain from an `ins` pointer, or two
-/// different `ins` pointers). The postcondition (every consumer of a
-/// version of the chain in the body is a listed update, a branch, or
-/// sea.loop.next / sea.loop.exit) is checked; a violation is
-/// loop-writes.postcondition.
+/// different `ins` pointers). The postcondition is checked by a walk of
+/// the body that does not use the chains (lib/Transforms/LoopWrites.cpp);
+/// a violation is loop-writes.postcondition.
 std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
                                      LoopWritesRefusal &why);
 
