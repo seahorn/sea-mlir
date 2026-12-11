@@ -489,6 +489,7 @@ result and the exit status combine the parts as for `--check-inb`.
 |---|---|
 | `vc.recover-asserts: edge=<n> assume=<n> residual=<n> conjuncts=<n> trivial=<n> markers=<n> matched=<n>` | `--recover-asserts`, per recovered program, before the lowering (with ` program=<name>` at the end when it recovers several): the sites of each shape, the edges kept into the error block, the asserts made by splitting conjunctions, the sites that cannot fail, and (`--recover-asserts-markers`, mode B) the marker asserts and the sites they match; a `stat` record |
 | `split-asserts.split: folded=<n> parts=<n> trivial=<n> to-solve=<n>` | `folded`: the asserts after the memory lowering (the program's and the premise asserts it made, `--symbolic-size=assert`) that the optimize stage removed before the split. With no part, `vc.goal-constant: true cause=folded\|no-assert` follows (and `vc.statically-safe:` when no path reaches the halt), as in the one query |
+| `split-asserts.only: part=<i> asserts=<n> unchecked=<n>` | `--split-asserts-only`: the one assert checked (`part`, its line's number), of `asserts` with a line; the `unchecked` others have no line and are not checked, and `split-asserts.under:` lists `assumed-asserts` when the checked one assumes some |
 | `split-asserts-dir: <path>` | a kept job directory (`--split-asserts-dir`, `--vcgen-only`) |
 | `split-asserts.manifest: <path> parts=<k>` | `--vcgen-only`: parts and manifest written, none run |
 | `split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] assumed=<n> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]] [error=<kind>]` | one per part, as it ends: `at` is the part's assert (no check id), its innermost position when it was inlined, then ` inlined-at=` (only then) its call sites, innermost caller first: the parts of an assert in a helper inlined at two lines share `at`, not `inlined-at` (`fail-at-inlined=` alike for `fail-at`); `name` (only when the assert's location has one, `loc("<name>"(...))`; on an assert sea-recover-asserts made, the exporter's name of the condition's value) its name, as `name=` on `replay: assert-op:`; `conjunct` (only on a part whose assert sea-recover-asserts made of a split condition, an -O3 `or.cond`) is conjunct i of the site's n, from 1: the parts of one site can share `at` when a conjunct has no source position of its own, `assumed` the number of asserts on a path to it that the part assumes (premise asserts the lowering made, `--symbolic-size=assert`, count too); a `sat` part's `at` is the assert that fails |
@@ -498,7 +499,7 @@ result and the exit status combine the parts as for `--check-inb`.
 | `split-asserts.part-error: <i> <first error>` | a failed part: its first error, all its lines |
 | `split-asserts.parts: total= unsat= sat= unknown= other= skipped= premise= median-time= max-time= solve-time= time=` | the summary |
 | `split-asserts.part-diags: none \| <kind>=<parts> ...` | the diagnostic kinds of the parts (the tags of their `diag` records) |
-| `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds; the job discharges nothing |
+| `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds; the job discharges nothing. With `--split-asserts-only`, `assumed-asserts` when the checked assert rests on asserts this run does not check (`assumed=` above 0, or `folded=split`) |
 
 The job directory's `manifest.json` (`--split-asserts-dir`, `--vcgen-only`)
 has the fields of the `--check-inb` manifest
@@ -516,7 +517,9 @@ inlined assert), `at_name` (its location's name; only for a named one),
 only when one was),
 `conjunct` (as on
 split-asserts.part, when set), `mlir`, `argv`, `stdout`
-and `stderr` (no `check_id`).
+and `stderr` (no `check_id`). With `--split-asserts-only`, `only`
+(`selector`, the option's value; `part`, the selected line's number) and
+`parts` holds that part alone (empty when its assert needs no solver).
 
 ### Where a counterexample fails
 
@@ -835,6 +838,7 @@ The record kinds of `sea-vc`:
 | `split-asserts.part` | `part`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined assert only), [`at_name`] (the location's name), [`conjunct`] (a string `i/n`), `assumed` (not with `folded` `split`), `result`, `status`, `time` (not with `folded`), [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`], [`folded`] (`part`\|`split`: settled before any solver) (`--split-asserts`) |
 | `split-asserts.assumed` | `part`, `at` (an array of locations; `--split-asserts-log`), [`at_inlined`] (an array per location of its call sites, empty for one not inlined; only when one was, as `path_inlined`) |
 | `split-asserts.under` | `under` (comma-separated, or `none`) |
+| `split-asserts.only` | `part`, `asserts`, `unchecked` (`--split-asserts-only`) |
 | `terms` | `text`: the query as a term file (`--terms`); the statistics follow as records on stdout (text mode: stderr) |
 | `unroll-cuts` | `status` (`unreachable`\|`reached`\|`unknown`\|`error`), `cuts`, `reached`, [`folded`] (`--reach`: cuts erased with their dead blocks, no target; unreachable), [`incomplete`] (`unknown`\|`error`: a later round stopped the check) (`--unroll-check-cuts`); after the `unroll-bound-reached` records; the jobs' ledger lines before them (the last round's; none under `--reach`): `stat` records, key `unroll-cuts.<key>` (text `unroll-cuts.<line>`) |
 | `unroll-bound-reached` | `head`, `ctx` (a reachable cut; one per cut) |

@@ -75,6 +75,21 @@
   without `sea.block_ids`, which stays), errors
   `summarize.generate-name-clash`, `summarize.generate-option`,
   `summarize.generate-no-module`.
+- `sea-vc --split-asserts --split-asserts-only=<selector>` checks one
+  assert of the split, the one whose `split-asserts.part` line has the
+  selector's fields (`name=`, `at=`, `inlined-at=`, `conjunct=`, `part=`,
+  separated by blanks; a word without `=` is a name), copied from a run
+  without the option. It runs only that assert's part, with the asserts
+  before it assumed and not checked: `split-asserts.under:` lists
+  `assumed-asserts` when it assumes any, and a line
+  `split-asserts.only: part=<i> asserts=<n> unchecked=<n>` follows the
+  split line. An assert settled before the solver (`folded=`) is selected
+  the same way. No match is error `vc.split-asserts-only-none`, several
+  `vc.split-asserts-only-ambiguous` (the candidates listed as selectors),
+  both before any part runs; a malformed selector is
+  `vc.split-asserts-only-syntax`. `--split-asserts-dir` keeps that part
+  only, and its manifest gets `only` (docs/design/RecoverAsserts.md,
+  "Checking one assert").
 - `sea-stamp-block-ids` (sea-opt): position ids on every block of a
   program without any, `sea.loop` bodies included, in the block order
   `sea-inline-loops` gives (the loops file's head names do not change);

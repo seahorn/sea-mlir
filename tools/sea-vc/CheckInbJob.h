@@ -67,6 +67,79 @@
 
 namespace sea::checkinb {
 
+/// --split-asserts-only: which one assert to check, in the words of its
+/// `split-asserts.part` line. Fields separated by blanks, each
+/// `<key>=<value>` with key `name`, `at`, `inlined-at`, `conjunct` (the
+/// line's fields, compared as text) or `part` (the number after
+/// `split-asserts.part:`); a lone word without `=` is a name. An assert
+/// matches when every given field equals its own (an absent field of the
+/// assert, as `name` of an unnamed one, matches nothing).
+struct AssertSelector {
+  /// the option's value, as given
+  std::string text;
+  std::optional<std::string> at, inlinedAt, name, conjunct;
+  std::optional<unsigned> part;
+};
+
+/// Parses \p s into \p sel; false with \p error on an empty selector, an
+/// unknown key, an empty value, a key given twice or a part that is no
+/// number.
+inline bool parseAssertSelector(llvm::StringRef s, AssertSelector &sel,
+                                std::string &error) {
+  sel = AssertSelector();
+  sel.text = s.str();
+  llvm::SmallVector<llvm::StringRef> words;
+  s.split(words, ' ', -1, /*KeepEmpty=*/false);
+  if (words.empty()) {
+    error = "an empty selector";
+    return false;
+  }
+  for (llvm::StringRef w : words) {
+    w = w.trim();
+    if (w.empty())
+      continue;
+    auto [key, value] = w.split('=');
+    if (!w.contains('=')) {
+      value = key;
+      key = "name";
+    }
+    if (value.empty()) {
+      error = "'" + w.str() + "' has no value";
+      return false;
+    }
+    std::optional<std::string> *field = key == "name"         ? &sel.name
+                                        : key == "at"         ? &sel.at
+                                        : key == "inlined-at" ? &sel.inlinedAt
+                                        : key == "conjunct"   ? &sel.conjunct
+                                                              : nullptr;
+    if (key == "part") {
+      unsigned n;
+      if (value.getAsInteger(10, n)) {
+        error = "part=" + value.str() + " is no part number";
+        return false;
+      }
+      if (sel.part) {
+        error = "part= given twice";
+        return false;
+      }
+      sel.part = n;
+      continue;
+    }
+    if (!field) {
+      error = "unknown field '" + key.str() +
+              "' (the fields are name=, at=, inlined-at=, conjunct=, part=; "
+              "a lone word is a name)";
+      return false;
+    }
+    if (*field) {
+      error = key.str() + "= given twice";
+      return false;
+    }
+    *field = value.str();
+  }
+  return true;
+}
+
 struct JobOptions {
   /// the job: the A-INB discharge (--check-inb: bounds checks instead of
   /// the program's asserts) or the per-assert split of the program's own
@@ -94,6 +167,9 @@ struct JobOptions {
   /// --split-asserts-log: per part, the locations of the asserts it
   /// assumes (a `split-asserts.assumed:` line)
   bool logAssumed = false;
+  /// --split-asserts-only: check only the assert it selects (the others
+  /// stay assumed as in its part, unchecked); unset: every assert
+  std::optional<AssertSelector> only;
   /// --split-asserts under --seam with premises, on an abstract program:
   /// write the program before the lowering (abstract.mlir) and give each
   /// part --abstract-in, which classifies a SeaM replay failure as the one
@@ -462,13 +538,14 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
   static const llvm::StringSet<> dropped = {
       "check-inb", "check-inb-dir", "check-inb-keep", "check-inb-static",
       "check-inb-max-time", "split-asserts", "split-asserts-dir",
-      "split-asserts-max-time", "split-asserts-log", "recover-asserts",
-      "abstract-in", "recover-asserts-markers", "program", "format",
-      "vcgen-only", "config", "link", "lower", "lower-opt", "lower-disable",
-      "range-fold", "expand-memmove", "box-all-expand", "place-in", "place-out",
-      "symbolic-size", "max-symbolic-size", "place-slots", "place-redzone",
-      "ptr-meta-addr", "ptr-meta-root", "widen-memory", "widen-memory-report",
-      "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
+      "split-asserts-max-time", "split-asserts-log", "split-asserts-only",
+      "recover-asserts", "abstract-in", "recover-asserts-markers", "program",
+      "format", "vcgen-only", "config", "link", "lower", "lower-opt",
+      "lower-disable", "range-fold", "expand-memmove", "box-all-expand",
+      "place-in", "place-out", "symbolic-size", "max-symbolic-size",
+      "place-slots", "place-redzone", "ptr-meta-addr", "ptr-meta-root",
+      "widen-memory", "widen-memory-report", "widen-memory-per-class",
+      "ptr-mode", "ptr-int-idiom",
       // the unrolling (a part is unrolled already; the loops file is the
       // run's) and the cut check (the job's, after the parts)
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
@@ -776,6 +853,25 @@ inline AssertWhere assertWhere(AssertOp a) {
   return w;
 }
 
+/// Does the assert \p w, the line numbered \p index, match \p sel?
+inline bool matchesSelector(const AssertSelector &sel, const AssertWhere &w,
+                            unsigned index) {
+  auto eq = [](const std::optional<std::string> &f, const std::string &v) {
+    return !f || (!v.empty() && *f == v);
+  };
+  return eq(sel.at, w.at) && eq(sel.inlinedAt, llvm::join(w.atInlined, ",")) &&
+         eq(sel.name, w.name) && eq(sel.conjunct, w.conjunct) &&
+         (!sel.part || *sel.part == index);
+}
+
+/// The fields of an assert's line that select it, as a selector
+/// (`part=<i> at=<loc> [inlined-at=..] [name=..] [conjunct=..]`).
+inline std::string selectorText(const AssertWhere &w, unsigned index) {
+  return "part=" + std::to_string(index) + " at=" + w.at +
+         inlinedAtText(w.atInlined) + nameText(w.name) +
+         (w.conjunct.empty() ? "" : " conjunct=" + w.conjunct);
+}
+
 /// --split-asserts: the job's mark of each open assert before the optimize
 /// stage (its index), removed right after it: the marked asserts the stage
 /// removed (or folded to true) are the ones `folded=` counts.
@@ -989,6 +1085,58 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     trivial.push_back(t);
     trivialN += t;
   }
+  // --split-asserts-only: the one assert to check, among every assert that
+  // has a `split-asserts.part` line (the parts, then the asserts settled
+  // before the split, numbered after them). Exactly one must match: none
+  // or several stop the job before any part is written
+  std::optional<unsigned> selected;
+  auto whereOf = [&](unsigned i) {
+    if (i < parts.size()) {
+      const PartCheck &pc = partChecks[i];
+      return AssertWhere{pc.at, pc.atInlined, pc.name, pc.conjunct};
+    }
+    return settled[i - parts.size()];
+  };
+  const unsigned assertLines = parts.size() + settled.size();
+  if (o.only) {
+    std::vector<unsigned> hits;
+    for (unsigned i = 0; i < assertLines; ++i)
+      if (matchesSelector(*o.only, whereOf(i), i))
+        hits.push_back(i);
+    if (hits.size() != 1) {
+      // the candidates, as selectors to copy: the matches, or (none) the
+      // asserts there are, the first 10
+      std::vector<unsigned> shown = hits;
+      if (hits.empty())
+        for (unsigned i = 0; i < assertLines && i < 10; ++i)
+          shown.push_back(i);
+      std::string msg = "--split-asserts-only='" + o.only->text + "': ";
+      if (hits.empty())
+        msg += "no assert matches (" + std::to_string(assertLines) +
+               " asserts; no part run)";
+      else
+        msg += std::to_string(hits.size()) +
+               " asserts match (no part run); add fields of the one meant "
+               "(inlined-at=, conjunct=, or part=, the number after "
+               "`split-asserts.part:`)";
+      for (unsigned i : shown)
+        msg += "\n  " + selectorText(whereOf(i), i);
+      if (hits.empty() && assertLines > shown.size())
+        msg += "\n  ... " + std::to_string(assertLines - shown.size()) +
+               " more: run without --split-asserts-only for every "
+               "`split-asserts.part` line";
+      if (hits.empty() && folded > 0 && settled.empty())
+        msg += "\n  the " + std::to_string(folded) +
+               " asserts settled before the split are not known by name "
+               "(vc.split-asserts-folded-unknown)";
+      diag::error(hits.empty() ? "vc.split-asserts-only-none"
+                               : "vc.split-asserts-only-ambiguous",
+                  msg);
+      return 1;
+    }
+    selected = hits.front();
+  }
+  auto skip = [&](unsigned i) { return selected && *selected != i; };
   // --split / --split-leaves: each part resolves the selectors on its own
   // program, which is this one printed and read back, after --print-refs
   // and --sink-assumes if given. Resolved here first, on a copy of every
@@ -997,7 +1145,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // instead of one error line per part
   if (!o.splitBool.empty() || !o.splitLeaves.empty()) {
     for (auto [i, part] : llvm::enumerate(parts)) {
-      if (trivial[i])
+      if (trivial[i] || skip(i))
         continue;
       // the part alone in a module of its own, as the part process reads
       // it (ValueNames numbers the parent op: not every part's module), and
@@ -1059,6 +1207,19 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                              "trivial={2} to-solve={3}",
                              folded, parts.size(), trivialN,
                              parts.size() - trivialN, pfx)
+                   .str();
+    out.emit(rec);
+  }
+  // --split-asserts-only: the assert checked, among how many; the others
+  // are not checked by this run (the ones its part assumes are in under=)
+  if (selected) {
+    out::Record rec("split-asserts.only");
+    rec.num("part", *selected)
+        .num("asserts", assertLines)
+        .num("unchecked", assertLines - 1);
+    rec.text = llvm::formatv("split-asserts.only: part={0} asserts={1} "
+                             "unchecked={2}",
+                             *selected, assertLines, assertLines - 1)
                    .str();
     out.emit(rec);
   }
@@ -1247,7 +1408,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     return 1;
   std::vector<PartSpec> specs;
   for (auto [i, part] : llvm::enumerate(parts)) {
-    if (trivial[i])
+    if (trivial[i] || skip(i))
       continue;
     PartSpec sp;
     sp.index = i;
@@ -1371,6 +1532,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         {"parts", std::move(partsJ)}};
     if (abstractCopy)
       manifest["abstract"] = abstractFile;
+    // --split-asserts-only: the selector and the assert it selected (the
+    // part's number; `parts` lists it alone, or nothing when it needs no
+    // solver)
+    if (selected)
+      manifest["only"] = llvm::json::Object{{"selector", o.only->text},
+                                            {"part", int64_t(*selected)}};
     // the job-level inputs of check-inb.discharges (docs/design/
     // CheckInb.md, "Rebuilding the discharges line"); --split-asserts
     // discharges nothing
@@ -1466,6 +1633,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // the order of the parts (a trivial part has its line in its place)
   size_t nextSpec = 0;
   for (unsigned i = 0; i < parts.size(); ++i) {
+    if (skip(i))
+      continue;
     if (trivial[i]) {
       if (o.splitAsserts()) {
         const PartCheck &pc = partChecks[i];
@@ -1633,7 +1802,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     runs.push_back(r);
   }
   for (auto [k, w] : llvm::enumerate(settled))
-    emitSettled(parts.size() + k, w, -1, "split");
+    if (!skip(parts.size() + k))
+      emitSettled(parts.size() + k, w, -1, "split");
 
   unsigned unsat = 0, sat = 0, unknown = 0, premise = 0, other = 0;
   std::vector<double> times;
@@ -1751,6 +1921,13 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // as place.symbolic-size-assume: an allocation of symbolic size is
     // assumed to fit its room); sorted, `none` without any
     std::set<std::string> under = jobUnder;
+    // --split-asserts-only: the checked assert holds under the asserts its
+    // part assumes, which no part of this run checks (in a run of every
+    // part, their own parts do). An assert settled before the split has
+    // no part, and what the folds used is not known: assumed too
+    if (selected &&
+        (*selected >= parts.size() || partChecks[*selected].assumed != 0))
+      under.insert("assumed-asserts");
     // a premise the job discharges: A-SEP, A-NULL, A-NOWRAP only when
     // listed. Not in under= for a part, nor for the cut query, whose
     // accesses up to the cut are all checks it assumes (Unroll.md,

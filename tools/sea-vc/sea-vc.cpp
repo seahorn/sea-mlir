@@ -572,6 +572,12 @@ static cl::opt<std::string> splitAssertsDir(
     cl::desc("With --split-asserts: keep parts and outputs in this "
              "directory; default none"),
     cl::value_desc("dir"), cl::init(""), cl::cat(catChecks), cl::Hidden);
+static cl::opt<std::string> splitAssertsOnly(
+    "split-asserts-only",
+    cl::desc("With --split-asserts: check only the assert selected by the "
+             "fields of its part line (name=, at=, inlined-at=, conjunct=, "
+             "part=; a lone word is a name); default all"),
+    cl::value_desc("selector"), cl::init(""), cl::cat(catChecks), cl::Hidden);
 static cl::opt<unsigned> splitAssertsMaxTime(
     "split-asserts-max-time",
     cl::desc("With --split-asserts: start no part after this many s; 0 "
@@ -3861,6 +3867,14 @@ int main(int argc, char **argv) {
       backend != Backend::Yices && backend != Backend::Arena;
   // --check-inb: instrument, split, and run each part as a job of its own;
   // --split-asserts: split the program's own asserts, the same way
+  // --split-asserts-only selects a part of --split-asserts (also when
+  // given empty: an empty selector selects nothing)
+  if (splitAssertsOnly.getNumOccurrences() && !splitAssertsOpt) {
+    sea::diag::error("vc.split-asserts-config",
+                     "--split-asserts-only needs --split-asserts (it selects "
+                     "one of its parts)");
+    return 1;
+  }
   if (splitAssertsOpt) {
     if (!program)
       return fail(programName.empty()
@@ -3971,6 +3985,17 @@ int main(int argc, char **argv) {
     jo.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
     jo.maxSeconds = splitAssertsOpt ? splitAssertsMaxTime : checkInbMaxTime;
     jo.logAssumed = splitAssertsLog;
+    if (splitAssertsOnly.getNumOccurrences()) {
+      sea::checkinb::AssertSelector sel;
+      std::string why;
+      if (!sea::checkinb::parseAssertSelector(splitAssertsOnly, sel, why)) {
+        sea::diag::error("vc.split-asserts-only-syntax",
+                         "--split-asserts-only='" + splitAssertsOnly +
+                             "': " + why);
+        return 1;
+      }
+      jo.only = std::move(sel);
+    }
     // --seam: a part's sat whose replay fails is classified on the abstract
     // program, as the one query's (vc.seam-inb-spurious): the job writes it
     // into its directory
