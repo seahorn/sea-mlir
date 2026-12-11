@@ -4,6 +4,19 @@
 
 ### Verdict changes
 
+- A `sea.box.set` of a pointer-indexed shadow memory expanded into stores
+  (`--lower`, and `--seam --seam-box-set=symbolic`) stepped its cells
+  through `ptr.add`, which wraps the offset mod 2^w, while the
+  interpreter's cells (obj, off + stride*t) do not wrap: a run from an
+  offset near 2^w wrote the object's first cells in the VC only. Such
+  programs could be `unsat` where `sea-run` fails the assert, or `sat`
+  where it does not (the replay of the lowered program confirmed the
+  wrong sat: it runs the same stores). The expansion now runs
+  after `sea-lower-shadow`, over the pair keys, and agrees with the
+  interpreter (test/VC/box-set/pair-wrap.mlir). `sea-opt
+  --sea-expand-box-set` alone refuses such a set,
+  `box-set.shadow-pointer-expand`. The expansions of `sea.mem.fill`,
+  memset, memmove and wide accesses already ran over the keys.
 - A `sat` whose replay reaches the interpreter step limit (for example in a
   `sea.box.set` of many cells, below the 2^20-cell limit) is error
   `vc.replay-impossible`, `result: unknown`, exit 1; it was

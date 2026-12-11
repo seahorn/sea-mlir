@@ -46,10 +46,19 @@
 // kVCWarnExpandedCells (1024) cells the expansion warns,
 // vc.box-set-expanded-large. The interpreter's limit (2^20) is separate.
 //
+// A set of a pointer-indexed shadow memory that is not kept is never
+// expanded here: its cells (obj, off + stride*t) keep the offset in w + 1
+// bits, while ptr.add steps wrap it mod 2^w (a run from off = 2^w - 4
+// would write the object's first cells). With defer-pointer-shadow (the VC
+// lowering) it stays, and the run after sea-lower-shadow expands it over
+// its pair keys (offsetIndex steps the key's offset); without it, error
+// box-set.shadow-pointer-expand.
+//
 // Contract.
 //   Accepts: any program.
 //   Produces: no sea.box.set, or with keep the input unchanged, or with
-//     keep-seam only sets mgen takes (checked:
+//     keep-seam only sets mgen takes, or with defer-pointer-shadow sets of
+//     pointer-indexed shadow memories (checked:
 //     sea-expand-box-set.postcondition).
 //
 //===----------------------------------------------------------------------===//
@@ -79,7 +88,8 @@ public:
   ExpandBoxSetPass() = default;
   ExpandBoxSetPass(const ExpandBoxSetPass &other) : PassWrapper(other) {}
   explicit ExpandBoxSetPass(bool k) { keep = k; }
-  explicit ExpandBoxSetPass(BoxSetKeep k) {
+  explicit ExpandBoxSetPass(BoxSetKeep k, bool defer) {
+    deferPointerShadow = defer;
     keep = k == BoxSetKeep::All;
     keepSeam = k == BoxSetKeep::SeamSymbolic ? "symbolic"
                : k == BoxSetKeep::SeamAll    ? "all"
@@ -105,6 +115,12 @@ public:
                      "mgen terms (sea-vc --seam): those of a non-constant "
                      "count, or every one"),
       llvm::cl::init("off")};
+  Option<bool> deferPointerShadow{
+      *this, "defer-pointer-shadow",
+      llvm::cl::desc("Leave the sets of pointer-indexed shadow memories that "
+                     "are not kept, for a run after sea-lower-shadow (else "
+                     "they are an error)"),
+      llvm::cl::init(false)};
   Option<uint64_t> maxCells{
       *this, "max-cells",
       llvm::cl::desc("The most cells a constant count may expand into "
@@ -149,8 +165,7 @@ void ExpandBoxSetPass::runOnOperation() {
   }
   const bool seam = keepSeam != "off";
   std::optional<MemoryRoles> roles;
-  if (seam)
-    roles.emplace(program);
+  roles.emplace(program);
   // why SeaM's mgen does not take a set (empty: it does)
   auto notGen = [&](BoxSetOp op) -> std::string {
     MemType mt = op.getMem().getType();
@@ -168,6 +183,15 @@ void ExpandBoxSetPass::runOnOperation() {
     return "";
   };
   bool ok = true;
+  // a set of a pointer-indexed shadow memory: its cells are (obj, off +
+  // stride*t) with the offset in w + 1 bits, no wrap (the interpreter, the
+  // pair keys); a store chain through ptr.add would wrap off + stride*t
+  // mod 2^w and write other cells. It is expanded over its pair keys
+  // after sea-lower-shadow (defer-pointer-shadow), never here
+  auto pointerShadow = [&](BoxSetOp op) {
+    return isa<PtrType>(op.getMem().getType().getIndex()) &&
+           roles->isShadow(op.getMem());
+  };
   SmallVector<BoxSetOp> expand;
   for (BoxSetOp op : sets) {
     const bool constant = matchPattern(op.getCount(), m_Constant());
@@ -175,6 +199,17 @@ void ExpandBoxSetPass::runOnOperation() {
       if (keyRunRefused(op))
         ok = false;
       continue; // an mgen term
+    }
+    if (pointerShadow(op)) {
+      if (deferPointerShadow)
+        continue; // expanded or refused after sea-lower-shadow
+      diag::error("box-set.shadow-pointer-expand",
+                  "sea.box.set of a pointer-indexed shadow memory cannot be "
+                  "expanded before its pair keys (its offsets do not wrap; "
+                  "sea-lower-shadow first, as sea-vc --lower does)",
+                  op.getLoc());
+      ok = false;
+      continue;
     }
     expand.push_back(op);
   }
@@ -238,6 +273,8 @@ void ExpandBoxSetPass::runOnOperation() {
   WalkResult left = program.walk([&](BoxSetOp op) {
     if (seam && notGen(op).empty())
       return WalkResult::advance(); // kept for mgen
+    if (deferPointerShadow && pointerShadow(op))
+      return WalkResult::advance(); // expanded after sea-lower-shadow
     (void)postconditionFailed("sea-expand-box-set", "a sea.box.set", op);
     return WalkResult::interrupt();
   });
@@ -257,8 +294,9 @@ std::unique_ptr<Pass> createExpandBoxSetPass(bool keep) {
   return std::make_unique<ExpandBoxSetPass>(keep);
 }
 
-std::unique_ptr<Pass> createExpandBoxSetPass(BoxSetKeep keep) {
-  return std::make_unique<ExpandBoxSetPass>(keep);
+std::unique_ptr<Pass> createExpandBoxSetPass(BoxSetKeep keep,
+                                             bool deferPointerShadow) {
+  return std::make_unique<ExpandBoxSetPass>(keep, deferPointerShadow);
 }
 
 } // namespace sea

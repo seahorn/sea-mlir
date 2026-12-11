@@ -947,7 +947,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
           // a sea.box.set was checked as one range (sea-check-inb), now
           // expanded as in the lowering, after sccp folded its count
           // (docs/design/BoxSet.md)
-          prog.addPass(createExpandBoxSetPass(o.lower.keepBoxSet));
+          prog.addPass(
+              createExpandBoxSetPass(o.lower.keepBoxSet, o.lower.abstract));
           prog.addPass(createScalarizeStructsPass());
         }
         addVCLowerMemory(prog, o.lower);

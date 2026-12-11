@@ -222,12 +222,17 @@ void LowerShadowPass::runOnOperation() {
     if (w - a >= 64)
       return;
     APInt n, cap = APInt::getOneBitSet(64, w - a);
-    if (matchPattern(op.getCount(), m_ConstantInt(&n)) && n.ule(cap))
+    const bool constant = matchPattern(op.getCount(), m_ConstantInt(&n));
+    if (constant && n.ule(cap))
       return;
     b.setInsertionPoint(op);
     Location loc = op.getLoc();
     auto i64 = b.getI64Type();
     Value c = ConstOp::create(b, loc, i64, IntegerAttr::get(i64, cap));
+    if (constant) { // the clamp itself, still a constant to expand
+      op.getCountMutable().set(c);
+      return;
+    }
     Value lt = ICmpOp::create(b, loc, ICmpPredicate::ult, op.getCount(), c);
     op.getCountMutable().set(
         SelectOp::create(b, loc, i64, lt, op.getCount(), c));

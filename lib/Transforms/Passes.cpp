@@ -46,6 +46,9 @@
 //   2. sea-lower-shadow,         abstract programs only: pair keys
 //                                (sea.shadow.key) of the shadow memories
 //                                not of the per-object form
+//      sea-expand-box-set        the sets of those memories left by the
+//                                first run (defer-pointer-shadow), expanded
+//                                over their keys: offsets do not wrap
 //      sea-lower-tracking,       abstract programs only: modification
 //      (sea-drop-fresh-memhavoc first: a no-op memhavoc is not a tracked
 //      modification either)
@@ -573,7 +576,9 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
   // from constants), before every pass that walks memory updates; with
   // --mem=lambda the others stay, encoded directly, with --seam those of
   // the mgen term (docs/design/BoxSet.md)
-  prog.addPass(createExpandBoxSetPass(c.keepBoxSet));
+  // the sets of pointer-indexed shadow memories wait for their pair keys
+  // (sea-lower-shadow, in addVCLowerMemory)
+  prog.addPass(createExpandBoxSetPass(c.keepBoxSet, c.abstract));
   prog.addPass(createScalarizeStructsPass());
 }
 
@@ -582,6 +587,10 @@ void addVCLowerMemory(OpPassManager &prog, const VCLowerConfig &c) {
     // the pair keys of shadow memories (docs/design/ShadowMemories.md),
     // first: their ptr.base / ptr.diff go through the fat-pointer lowering
     prog.addPass(createLowerShadowPass());
+    // the sets of pointer-indexed shadow memories left for their pair keys:
+    // expanded now, stepping the key's offset without wrap (BoxSet.md,
+    // "Pair keys")
+    prog.addPass(createExpandBoxSetPass(c.keepBoxSet));
     // object metadata, while pointers still know their objects
     prog.addPass(createDropFreshMemHavocPass(c.memhavocNullNoop));
     // memhavoc of null is a no-op (an open semantics decision, as in the

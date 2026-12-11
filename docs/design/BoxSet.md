@@ -147,6 +147,7 @@ The points below are decided here.
 | `vc.box-set-symbolic` | sea-expand-box-set | a count that is not a constant, outside `--mem=lambda`; under `--seam` a set mgen does not take (the message names why: a keyed memory that is not a shadow memory, a data memory with an index of fewer than 64 bits) |
 | `vc.box-set-large` | sea-expand-box-set | more than 2^16 cells to expand (memset's VC bound; above 1024 the warning `vc.box-set-expanded-large`) |
 | `vc.box-set` | VC | a set that reaches the array encoding (not lowered), or the SeaM encoding outside mgen's memories |
+| `box-set.shadow-pointer-expand` | sea-expand-box-set | a set of a pointer-indexed shadow memory to expand when the pass runs without `defer-pointer-shadow` (alone, not in the VC lowering): its offsets do not wrap, the stores would; expand after sea-lower-shadow |
 | `shadow.key-step` | sea-expand-box-set | a set on a pair key (`!sea.key<v>`, written by hand) whose cells may carry into the key's base: offset + stride * (count - 1) not provably below 2^(v+1); also any expansion step of such a key (offsetIndex) |
 | `check-inb.unsupported` | sea-check-inb | a strided set of a data memory, or pointers other than 64 bits |
 | `erase-mem-ssa.unsupported` | sea-erase-mem-ssa | the set has no seaimp form |
@@ -172,7 +173,15 @@ constants is a constant there), before every pass that walks memory
 updates. The body is cloned once per cell with `%t` a constant; the store
 goes to `offsetIndex(p, stride*t)`. With `keep` (`sea-vc --mem=lambda`)
 every set stays. No bounded expansion of a symbolic count with an assume
-(sea-expand-memset's form) is made.
+(sea-expand-memset's form) is made. A set of a pointer-indexed shadow
+memory is not expanded there: its cells (obj, off + stride*t) keep the
+offset in w + 1 bits, and a `ptr.add` step would wrap it mod 2^w (from
+off = 2^w - 4, cells of the object's start). The lowering leaves it
+(`defer-pointer-shadow`) and runs the pass again right after
+sea-lower-shadow, which expands it over its pair keys: `offsetIndex`
+steps the key's offset in w + 1 bits (section "Pair keys";
+test/VC/box-set/pair-wrap.mlir). Run alone, the pass refuses such a set
+(`box-set.shadow-pointer-expand`).
 
 **Lambda.** `SeaOpSem::execBoxSet` writes
 
@@ -330,8 +339,10 @@ A pointer-indexed shadow memory not of the per-object form gets pair keys
 `!sea.mem<!sea.key<w>, iC>` and keys every access. A set on it stays one
 term: under `--seam` mgen over the keys, under `--mem=lambda` the
 definition over the keys. sea-expand-box-set keeps it as it keeps an
-address-indexed shadow set (`--seam-box-set=symbolic`: a constant count
-is expanded into stores, as before); sea-lower-shadow then rewrites it:
+address-indexed shadow set; under arrays and `--seam-box-set=symbolic` it
+leaves a set it would expand for its second run, after sea-lower-shadow,
+which expands it into stores over the keys (section "Encodings").
+sea-lower-shadow rewrites it:
 
     %b = sea.ptr.base %p
     %d = sea.ptr.diff %p, %b
@@ -341,7 +352,8 @@ is expanded into stores, as before); sea-lower-shadow then rewrites it:
     sea.box.set %S[%k] (%t) = 0 to %m stride 2^a { ... }
 
 The count is left as it is when w - a >= 64 (no i64 count reaches the
-clamp) or when it is a constant of at most 2^(w-a).
+clamp) or when it is a constant of at most 2^(w-a); a larger constant
+becomes 2^(w-a), a constant still.
 
 **Why it is the same set.** At the pointer level (the interpreter) the
 set writes the cells (obj(p), off(p) + 2^a t) for t < min(n, 2^(w-a)),
@@ -411,6 +423,7 @@ memory updates or walks ops. Status of each pass:
 | sea-lower-box-all | yes | a set in a box.all body is refused by box.all's verifier |
 | sccp, cse, canonicalize | first run yes | generic; the op has no folder and is not dead when unused (unknown effects, as a store); constants of the body may be hoisted |
 | sea-scalarize-structs | no | no structs in a body |
+| sea-expand-box-set (second run) | after sea-lower-shadow | the sets of pointer-indexed shadow memories left by the first run, expanded over their keys |
 | sea-lower-shadow | no | pair-key memory: the key of its address, the count min(n, 2^(w-a)) (section "Pair keys"); postcondition: every set's run provably in its key's block |
 | sea-drop-fresh-memhavoc | no | a write of its address's object |
 | sea-guard-null-memhavoc | no | memhavoc only |
@@ -449,12 +462,6 @@ Until stage 4, sea-seam-export refuses a set.
 
 ## Open
 
-- The expansion of a pointer-indexed shadow set: the interpreter, mgen
-  and the lambda encoding key a cell (obj, off + stride*t) without wrap
-  (in w + 1 bits; section "Pair keys"), while the expansion's `ptr.add`
-  (before sea-lower-shadow) wraps the offset mod 2^w; they differ only
-  when off(p) + stride*t >= 2^w. The mem.fill expansion steps through
-  `offsetIndex` the same way.
 - Non-power-of-two strides, 2-D runs, loads in the body, multi-cell
   elements on byte memories: each waits for a use.
 - A data memory with an index below 64 bits under `--seam`: its run's
