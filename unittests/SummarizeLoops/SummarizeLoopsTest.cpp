@@ -40,6 +40,10 @@
 // summaries with a post on each exit, changed fresh exit values and
 // exit memory cells, cells printed after the loop that the loop changed
 // (so the memory state's path is observable).
+// Second property, the loop write rules (rulesOracle below): P' of
+// footprint and distinct (instrument-only) runs as P, or fails the first
+// broken rule's assert.
+//
 // Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
@@ -50,6 +54,7 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "llvm/ADT/StringExtras.h"
@@ -370,6 +375,221 @@ sea::ProgramOp programOf(ModuleOp m) {
   return *m.getOps<sea::ProgramOp>().begin();
 }
 
+/// The instrumented loop P' of the loop write rules
+/// (docs/design/LoopWriteRules.md, sections 4.1 and 4.3; instrument-only):
+/// a random loop over a pointer-indexed byte memory whose straight-line
+/// body writes with stores and memsets at `stride * i + c_k`, and a
+/// random footprint lo(i) = S * sext(i) + d, len = L. The run of P' on the
+/// inputs of a run of P is that run, unless an update of P breaks a rule:
+/// then P' fails, at the first such update in execution order, the
+/// assert of that rule (distinct before the update, within after it),
+/// which the oracle computes from the offsets and lengths of P's updates.
+struct RulesGen {
+  std::mt19937_64 rng;
+  explicit RulesGen(uint64_t seed) : rng(seed * 104729 + 7) {}
+  int pick(int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); }
+
+  struct Update {
+    bool store; // else memset
+    int64_t c;  // offset at i = 0
+    int64_t len;
+    unsigned line;
+  };
+  int trips = 1, stride = 4, fpS = 4, fpD = 0, fpLen = 8;
+  std::vector<Update> updates;
+
+  std::string program() {
+    trips = pick(1, 3);
+    stride = pick(2, 8);
+    fpS = pick(stride - 1, stride + 1);
+    fpD = pick(0, 2);
+    fpLen = pick(4, 12);
+    unsigned k = unsigned(pick(1, 4));
+    std::string s = "!m = !sea.mem<!sea.ptr<64>, i8>\nsea.program @r {\n"
+                    "  %sz = sea.const 64 : i64\n"
+                    "  %a = sea.alloca %sz align 1 [1] : i64 -> !sea.ptr<64>\n"
+                    "  %m0 = sea.mem.nondet \"m\" [2] : !m\n"
+                    "  %z = sea.const 0 : i32\n"
+                    "  sea.loop iter(%z, %m0 : i32, !m) ins(%a : !sea.ptr<64>) "
+                    "exits [^done] {\n"
+                    "  ^h(%i: i32, %m: !m, %b: !sea.ptr<64>):\n"
+                    "    %t = sea.const " +
+                    std::to_string(trips) +
+                    " : i32\n"
+                    "    %lt = sea.icmp ult, %i, %t : i32\n"
+                    "    sea.cond_br %lt, ^body, ^o\n"
+                    "  ^body:\n"
+                    "    %one = sea.const 1 : i8\n"
+                    "    %v16 = sea.const 257 : i16\n";
+    unsigned line = 14; // the line of the last op so far (1-based)
+    std::string mem = "%m";
+    updates.clear();
+    for (unsigned j = 0; j < k; ++j) {
+      Update u;
+      u.store = pick(0, 2) == 0;
+      u.c = pick(0, 9);
+      u.len = u.store ? 2 : pick(0, 4);
+      std::string id = std::to_string(j);
+      s += "    %p" + id + " = sea.ptr.index %b [%i] strides [" +
+           std::to_string(stride) + "] offset " + std::to_string(u.c) +
+           " : !sea.ptr<64>, i32\n";
+      ++line;
+      if (!u.store) {
+        s += "    %l" + id + " = sea.const " + std::to_string(u.len) +
+             " : i64\n";
+        ++line;
+      }
+      u.line = ++line;
+      if (u.store)
+        s += "    %m" + id + "x = sea.store " + mem + "[%p" + id +
+             "], %v16 inplace : !m, i16\n";
+      else
+        s += "    %m" + id + "x = sea.memset " + mem + "[%p" + id +
+             "], %one, %l" + id + " inplace : !m\n";
+      mem = "%m" + id + "x";
+      updates.push_back(u);
+    }
+    s += "    %c1 = sea.const 1 : i32\n"
+         "    %i1 = sea.add %i, %c1 : i32\n"
+         "    sea.loop.next %i1, " +
+         mem +
+         " : i32, !m\n"
+         "  ^o:\n"
+         "    sea.loop.exit 0 (%m : !m)\n"
+         "  } inv {\n"
+         "  ^bb0(%si: i32, %sm: !m, %sb: !sea.ptr<64>):\n"
+         "    %ok = sea.const 1 : i1\n"
+         "    sea.yield %ok\n"
+         "  }\n"
+         "^done(%rm: !m):\n";
+    for (int c = 0; c < 4; ++c) {
+      std::string id = std::to_string(c);
+      s += "  %q" + id + " = sea.ptr.index %a [] strides [] offset " +
+           std::to_string(pick(0, 30)) + " : !sea.ptr<64>\n  %v" + id +
+           " = sea.load %rm[%q" + id + "] : !m -> i8\n  sea.print \"c" + id +
+           "\" %v" + id + " : i8\n";
+    }
+    s += "  sea.halt\n}\n";
+    return s;
+  }
+
+  /// the definitions of the footprint functions
+  std::string defs() const {
+    return "sea.func @r.loop.1.fp.lo(%i: i32) -> i64 {\n"
+           "  %w = sea.sext %i : i32 to i64\n"
+           "  %s = sea.const " +
+           std::to_string(fpS) +
+           " : i64\n"
+           "  %d = sea.const " +
+           std::to_string(fpD) +
+           " : i64\n"
+           "  %x = sea.mul %w, %s : i64\n"
+           "  %y = sea.add %x, %d : i64\n"
+           "  sea.return %y : i64\n}\n"
+           "sea.func @r.loop.1.fp.len(%i: i32) -> i64 {\n"
+           "  %l = sea.const " +
+           std::to_string(fpLen) + " : i64\n  sea.return %l : i64\n}\n";
+  }
+
+  /// The first rule an update of P breaks: (assert name, update line), or
+  /// none. All updates run in every iteration (a straight-line body).
+  std::optional<std::pair<std::string, unsigned>> firstBreak() const {
+    for (int i = 0; i < trips; ++i) {
+      std::vector<std::pair<int64_t, int64_t>> marked;
+      int64_t lo = int64_t(fpS) * i + fpD;
+      for (const Update &u : updates) {
+        int64_t o = int64_t(stride) * i + u.c;
+        for (auto [mo, ml] : marked)
+          if (u.len > 0 && o < mo + ml && mo < o + u.len)
+            return std::make_pair(std::string("sea.loop.distinct"), u.line);
+        if (u.len > 0)
+          marked.push_back({o, u.len});
+        if (u.len > 0 && (o < lo || o + u.len > lo + fpLen))
+          return std::make_pair(std::string("sea.loop.within"), u.line);
+      }
+    }
+    return std::nullopt;
+  }
+};
+
+/// The rules oracle; returns the number of programs checked.
+unsigned rulesOracle(MLIRContext &ctx, unsigned &broken, unsigned &clean,
+                     unsigned &brokenDistinct) {
+  const unsigned kPrograms = 300;
+  for (unsigned seed = 0; seed < kPrograms; ++seed) {
+    RulesGen g(seed);
+    std::string text = g.program();
+    OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
+    CHECK(orig && succeeded(verify(*orig)),
+          "rules seed " << seed << ": the generated program does not verify\n"
+                        << text);
+    if (!orig)
+      continue;
+    OwningOpRef<ModuleOp> inst =
+        parseSourceString<ModuleOp>(llvm::StringRef(text), ParserConfig(&ctx));
+    sea::ProgramOp q = programOf(*inst);
+    // the head id the rules name the loop by
+    q.walk([&](sea::LoopOp l) {
+      Builder b(&ctx);
+      l.getHead().getTerminator()->setAttr("sea.block_ids",
+                                           b.getStrArrayAttr({"1"}));
+    });
+    sea::SummarizeOptions opts;
+    opts.instrumentOnly = true;
+    opts.rules["1"].footprint = true;
+    opts.rules["1"].distinct = true;
+    FailureOr<sea::SummarizeCounts> n = sea::summarizeLoops(q, opts);
+    CHECK(succeeded(n) && n->ruled == 1 && n->ruleErrors == 0 &&
+              n->summarized == 0,
+          "rules seed " << seed << ": summarizeLoops\n"
+                        << text);
+    // the declarations -> the definitions
+    OwningOpRef<ModuleOp> defs = parseSourceString<ModuleOp>(g.defs(), &ctx);
+    for (sea::FuncOp f :
+         llvm::make_early_inc_range(defs->getOps<sea::FuncOp>())) {
+      if (Operation *decl = SymbolTable::lookupSymbolIn(*inst, f.getSymName()))
+        decl->erase();
+      f->moveBefore(inst->getBody(), inst->getBody()->end());
+    }
+    CHECK(succeeded(verify(*inst)), "rules seed " << seed
+                                                  << ": P' does not verify\n"
+                                                  << text);
+
+    Source src(seed);
+    Run a = run(programOf(*orig), src, nullptr, nullptr, nullptr);
+    Source src2(seed);
+    sea::RunOptions o;
+    o.maxSteps = 100000;
+    sea::RunResult r = sea::interpret(q, src2, o);
+    Run b;
+    b.status = sea::stringifyRunStatus(r.status).str();
+    b.at = locText(r.at);
+    for (const sea::PrintRecord &pr : r.prints)
+      b.prints.push_back(pr.text);
+    CHECK(a.status == "halted", "rules seed " << seed << ": P does not halt\n"
+                                              << a.show() << text);
+    if (std::optional<std::pair<std::string, unsigned>> want = g.firstBreak()) {
+      ++broken;
+      brokenDistinct += want->first == "sea.loop.distinct";
+      std::string at = r.assertLoc ? sea::formatLoc(*r.assertLoc) : "";
+      std::string expect = ":" + std::to_string(want->second) + ":";
+      CHECK(b.status == "assert-failed" && StringRef(at).contains(expect) &&
+                StringRef(at).ends_with("name=" + want->first),
+            "rules seed " << seed << ": P' should fail " << want->first
+                          << " at line " << want->second << "\n--- P'\n"
+                          << b.show() << "assert: " << at << "\n"
+                          << text);
+    } else {
+      ++clean;
+      CHECK(a.status == b.status && a.prints == b.prints,
+            "rules seed " << seed << ": P' differs from P\n--- P\n"
+                          << a.show() << "--- P'\n"
+                          << b.show() << text);
+    }
+  }
+  return kPrograms;
+}
+
 } // namespace
 
 int main() {
@@ -478,6 +698,14 @@ int main() {
   CHECK(assertLater > 0 && blocked > 0 && haltDone > 0 && haltBrk > 0 &&
             viaPost > 0 && perturbed > 0 && cellReads > 0 && exitCells > 0,
         "coverage");
+  unsigned broken = 0, clean = 0, brokenDistinct = 0;
+  unsigned rulesPrograms = rulesOracle(ctx, broken, clean, brokenDistinct);
+  llvm::outs() << "rules-programs: " << rulesPrograms
+               << "\nrules-broken: " << broken
+               << " (distinct: " << brokenDistinct
+               << ")\nrules-clean: " << clean << "\n";
+  CHECK(brokenDistinct > 0 && broken > brokenDistinct && clean > 0,
+        "rules coverage");
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }
