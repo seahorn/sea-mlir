@@ -49,6 +49,8 @@ add_mlir_library(SeaTransforms
   InlineLoops.cpp
   StampBlockIds.cpp
   SummarizeLoops.cpp
+  LoopWrites.cpp
+  TestLoopWrites.cpp
   LiftLoops.cpp
   Lcssa.cpp
   Unroll.cpp

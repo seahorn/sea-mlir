@@ -1,6 +1,7 @@
 # Loops that write memory: footprint, effect and pair (proposal)
 
-Status: proposal. Nothing here is implemented. Section 1.2 lists the
+Status: proposal. Implemented: stage 2 of the plan (section 9), the
+analysis `sea::loopWrites` of section 3; no rule uses it yet. Section 1.2 lists the
 uses that set the scope and the order of the plan. Sections 2 to 4 state
 the rules and their theorems; section 5 adds universal assumptions at
 representatives; section 7 relates the rules to the PCMC proof rule;
@@ -393,6 +394,37 @@ pointer-indexed exact byte data memory, and `summarize.write-base` from
 
 Pointers into one object through two `ins` operands, or an address-indexed
 memory, are left for a use (section 10).
+
+Implemented (stage 2): `include/sea/Transforms/LoopWrites.h`,
+`lib/Transforms/LoopWrites.cpp`. What the code fixes beyond the list
+above:
+
+- a component is written when its chain holds an update, when some
+  `loop.next` passes at its position a memory that is not a version of
+  its chain (a `sea.mem.nondet` of the body), or when a branch passes such
+  a memory to a block argument of the chain. The last two are refused,
+  `summarize.write-op`: the chain is replaced on that path, which no
+  update accounts for. Two chains that meet at a block argument are
+  refused, `summarize.write-memories`;
+- the analysis checks the memory kind itself
+  (`summarize.write-memory-kind`, section 4.1): every rule needs it, and
+  the offsets are i64 terms only over `!sea.ptr<64>`, so a narrower
+  pointer width is refused too;
+- refusals in this order: `write-memories`, `write-memory-kind`,
+  `write-op`, `write-base`; the analysis returns the refusal (kind,
+  message, op) and its caller reports it;
+- an offset is `c + Σ s_k · v_k`: `c` and the strides from the chain's
+  `sea.ptr.index` ops (`s_k = 1` for a `sea.ptr.add`), `v_k` integer
+  values of the body, sign-extended to 64 bits when narrower. Nothing
+  restricts what `v_k` is computed from (a load included): the rules'
+  asserts are in the body, where any term is usable;
+- a length is a value of the body (`len`, a box.set's count) or a
+  constant (a store's byte size, a fill's cell count);
+- `write-base` applies to every caller for now; pair, which takes any
+  pointer (section 4.3), will need it relaxed (stage 5).
+
+The test pass `sea-test-loop-writes` prints the result as `loop-writes.*`
+lines (`test/Transforms/loop-writes.mlir`, `loop-writes-refuse.mlir`).
 
 ## 4. The rules
 
@@ -1540,7 +1572,10 @@ that the unrolled controls stay cheap).
    below links the sea-bed theorem it implements once it is published.
 2. **`loopWrites`.** The analysis of section 3 (written memory, updates,
    base and offset terms), with its refusals, in
-   `lib/Transforms/LoopWrites.cpp` and a header. Tests:
+   `lib/Transforms/LoopWrites.cpp` and a header. Done: the analysis, the
+   test pass `sea-test-loop-writes` (`loop-writes.*` lines on stderr in
+   place of a log event), the tests below, and the derivation at widths
+   1..8 (1..6 in lit; width 64 by the argument in the script). Tests:
    `test/Transforms/loop-writes.mlir` (a log event per loop: the written
    component, the updates and their offsets; a body of many memsets at
    offsets `step * sext(cell) + c_k`; one case per op kind; each refusal:
