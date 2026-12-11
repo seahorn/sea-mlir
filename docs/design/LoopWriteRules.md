@@ -591,8 +591,7 @@ exit has one, else the iteration's). A memory exit value is never havocked
 for an effect loop.
 
 **Lemma E (the memory at the exit).** Proved in sea-bed, `tile_effect`
-(module `SeaBed.Shallow.LoopWrite`, in progress), with exactly these
-premises. Premises (sea-bed form):
+(module `SeaBed.Shallow.LoopWrite`), with exactly these premises. Premises (sea-bed form):
 
     hinit   : inv x s0
     hind    : ∀ v t s s' t', inv x s → (body x s).run' v t = .ok (.next s', t') → inv x s'
@@ -742,7 +741,7 @@ obligation program (each is used only by the next loop, whose iteration
 program starts from a fresh memory anyway).
 
 **Theorem E-k (several loops).** Proved in sea-bed for two loops,
-`two_loop_effect` (module in progress, not yet published), through the
+`two_loop_effect` (module `SeaBed.Shallow.LoopWriteMulti`), through the
 invariant `Painted` (`painted_loop`: one loop keeps it) and the union
 lemma `tiles2_union`. All tiles are `Tile b (tile.lo_j r) (tile.len_j r)`
 over the one base pointer `b`, fixed before L1 and shared by both loops.
@@ -1195,11 +1194,18 @@ conditions 2 and 3 below cannot be dropped. The free-memory premise
   `run'_load`); it needs `w > 0` and `w * N ≤ 2^64`, which
   `entries_of_guard` derives from the domain assert of 5.2. It needs no
   premise about pointer pieces, because the load view includes them;
-- one-byte cells over the plain byte view, `mem_byte_free`, which needs no
-  pointer pieces in the region (`loadView_of_noPtr` relates the two
-  views); without that, the load view serves.
+- one-byte cells over the plain byte view, `mem_byte_free`, with no
+  premises: it keeps the pointer pieces and the marks. The plain byte
+  view equals what a load returns only where there are no pointer pieces
+  (`loadView_of_noPtr`); elsewhere the load view serves.
 
-These proofs are in sea-bed's module in progress, not yet published.
+These proofs are in sea-bed:
+[`SeaBed/Shallow/LoopWrite.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWrite.lean)
+and
+[`SeaBed/Shallow/LoopWriteMulti.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMulti.lean),
+described in the manual section
+["Loops that write memory"](https://seahorn.github.io/sea-bed/) of the
+Shallow chapter.
 Still pending: that a `sea.box.all` whose body loads is `AllCells` over
 `loadView` (`boxAll1_pure` covers pure bodies only), and the
 program-level forms stated here (prophecy sites, oracles, `Refines`).
@@ -1473,9 +1479,9 @@ source once the `witness` and `domain` asserts are proved: manifest
 | `no-witness` | no witness function in the module |
 | `witness-unsupported` | the body uses a value that is not an integer, so no witness signature exists |
 
-The free-memory premise of I-c (`hfree`), in sea-bed (in progress, not
-merged): one-byte cells of `Mem` from a root with no pointer pieces
-(`mem_byte_free`) and w-byte entries under `w * N <= 2^64`
+The free-memory premise of I-c (`hfree`), in sea-bed: one-byte cells of `Mem`
+(`mem_byte_free`; the byte view equals the load view where the root has no
+pointer pieces) and w-byte entries under `w * N <= 2^64`
 (`mem_entry_free`; the domain assert's bound implies it) cover the byte
 entries of a pointer-indexed memory: manifest `basis: sea-bed`.
 `kmem_cell_free` and `kmem_entry_free` cover keyed cells of pointer- and
@@ -1749,9 +1755,9 @@ alongside the sea-mlir implementation (section 9, stage 1). What exists:
   lemmas (`BoxSet`); `boxAll1`, `boxAll2`, `boxTrips` (`Box`); the
   memset loop with `Clean` (`SeaBed.Examples.MemsetLoop`).
 
-Proved so far, in sea-bed's module `SeaBed.Shallow.LoopWrite` (in
-progress, not yet published; standard axioms only, tests in
-`SeaBed.Tests.LoopWrite`):
+Proved, in sea-bed's modules `SeaBed.Shallow.LoopWrite` and
+`SeaBed.Shallow.LoopWriteMulti` (standard axioms only, tests in
+`SeaBed.Tests.LoopWrite` and `SeaBed.Tests.LoopWriteMulti`; links in 5.3):
 
 - `Tile`, `Frame`, `setRun_tile_step` (a tile adjacent to the written
   prefix extends it) and `tile_effect` (Lemma E, section 4.2), stated over
@@ -1842,8 +1848,8 @@ that the unrolled controls stay cheap).
 
 1. **sea-bed: state and prove the rules**, before or alongside stages 2-8
    (sea-bed is its own repository); stage 3 can start on what is done
-   (I and I-c at the level of memories). Done (in progress there, not yet
-   reviewed): `Tile`, `Frame`, Lemma E (`tile_effect`), the disjointness form
+   (I and I-c at the level of memories). Done, published in sea-bed (links
+   in 5.3): `Tile`, `Frame`, Lemma E (`tile_effect`), the disjointness form
    (`loop_effect`), `storeLoop_eq_boxSet`, Theorems I and I-c at the
    level of memories (`allCells_sound`, `allCells_complete`) with the free
    views of every first-stage cell form, Theorem E-k for two loops
@@ -1851,9 +1857,10 @@ that the unrolled controls stay cheap).
    order the uses need them: Theorems I and I-c in program form (prophecy
    sites, oracles) and a loading `sea.box.all` body as `AllCells` over
    `loadView`, for stage 3; `Head` and `WS`; Theorem E as a refinement
-   of `summaryPost`; Theorems P and P2; Theorem F. Later: Theorem C as an instance of `summaryPost_refines`;
-   `storeLoop_eq_boxSet` out of bounds; `KMem` strides. Each sea-mlir stage
-   below links the sea-bed theorem it implements once it is published.
+   of `summaryPost`; Theorems P and P2; Theorem F. Later: Theorem C as an
+   instance of `summaryPost_refines`; `storeLoop_eq_boxSet` out of bounds;
+   `KMem` strides. Each sea-mlir stage below links the sea-bed theorem it
+   implements.
 2. **`loopWrites`.** The analysis of section 3 (written memory, updates,
    base and offset terms), with its refusals, in
    `lib/Transforms/LoopWrites.cpp` and a header. Done: the analysis, the
