@@ -17,16 +17,17 @@
 //     objects' own bases, distinct after placement.
 //   pair form: every other pointer-indexed shadow class. Its memory type
 //     becomes !sea.mem<!sea.key<w>, C, L>, and each access's pointer p
-//     (load, store, memset, memmove both sides, memhavoc, fill, strong
-//     print.mem) becomes
+//     (load, store, memset, memmove both sides, memhavoc, fill, box.set,
+//     strong print.mem) becomes
 //       %b = sea.ptr.base %p
 //       %d = sea.ptr.diff %p, %b            (w bits: p's offset)
 //       %o = sea.zext %d : iw to i(w+1)
 //       %k = sea.shadow.key %b, %o          (2w + 1 bits)
-//     and each range length is zero-extended to 2w + 1 bits. The cells of
-//     an access of k units are k + j (offsetIndex steps the key's offset),
-//     so offsets do not wrap: the (w + 1)-th offset bit holds the carry,
-//     as the interpreter's (object, offset + j) keys.
+//     and each range length is zero-extended to 2w + 1 bits; a sea.box.set's
+//     count becomes min(n, 2^(w-a)) (the pointer set's clamp, below). The
+//     cells of an access of k units are k + j (offsetIndex steps the key's
+//     offset), so offsets do not wrap: the (w + 1)-th offset bit holds the
+//     carry, as the interpreter's (object, offset + j) keys.
 //
 // sea-lower-fat-pointers (after this pass) makes ptr.base / ptr.diff
 // arithmetic on the offset companion; placement makes the base an address.
@@ -158,18 +159,6 @@ void LowerShadowPass::runOnOperation() {
       ok = false;
     }
   });
-  // a sea.box.set of a pair-key memory: its keys (obj, off + s * t) are
-  // not lowered yet (docs/design/BoxSet.md, stage 3); a constant count is
-  // expanded into stores before this pass (sea-expand-box-set)
-  for (const PairFormAccess &a : accesses)
-    if (isa<BoxSetOp>(a.op)) {
-      diag::error("shadow.box-set-pair",
-                  "sea.box.set of a pointer-indexed shadow memory with pair "
-                  "keys is not supported yet (a constant count is expanded "
-                  "into stores; this one stays, e.g. under --mem=lambda)",
-                  a.op->getLoc());
-      ok = false;
-    }
   for (const PairFormAccess &a : accesses)
     if (mayComeFromInt(a.addr)) {
       diag::error("shadow.key-from-int",
@@ -220,6 +209,29 @@ void LowerShadowPass::runOnOperation() {
     b.setInsertionPoint(at);
     len.set(ZExtOp::create(b, at->getLoc(), b.getIntegerType(w), len.get()));
   };
+  // a sea.box.set: the pointer-indexed set writes (obj, off + s * t) for
+  // t < min(n, 2^(w-a)) (the clamp at the pointer's w bits); the key-indexed
+  // set clamps at the key's 2w + 1 bits, so the count becomes
+  // min(n, 2^(w-a)) unless it is a constant no larger, or w - a >= 64 (no
+  // i64 count reaches the clamp). Then off < 2^w and s * t < 2^w: every
+  // cell's offset stays below 2^(w+1), in the key's block, and the cells
+  // are the pointer set's (docs/design/BoxSet.md, "Pair keys").
+  auto clampCount = [&](BoxSetOp op) {
+    unsigned w = cast<KeyType>(op.getAddr().getType()).getWidth();
+    unsigned a = op.getStrideLog2();
+    if (w - a >= 64)
+      return;
+    APInt n, cap = APInt::getOneBitSet(64, w - a);
+    if (matchPattern(op.getCount(), m_ConstantInt(&n)) && n.ule(cap))
+      return;
+    b.setInsertionPoint(op);
+    Location loc = op.getLoc();
+    auto i64 = b.getI64Type();
+    Value c = ConstOp::create(b, loc, i64, IntegerAttr::get(i64, cap));
+    Value lt = ICmpOp::create(b, loc, ICmpPredicate::ult, op.getCount(), c);
+    op.getCountMutable().set(
+        SelectOp::create(b, loc, i64, lt, op.getCount(), c));
+  };
   llvm::DenseSet<Operation *> lengthsDone;
   for (const PairFormAccess &a : accesses) {
     Operation *op = a.op;
@@ -236,6 +248,8 @@ void LowerShadowPass::runOnOperation() {
       }
     if (!lengthsDone.insert(op).second)
       continue;
+    if (auto bs = dyn_cast<BoxSetOp>(op))
+      clampCount(bs);
     if (auto ms = dyn_cast<MemSetOp>(op))
       widenLen(op, ms.getLenMutable());
     else if (auto mv = dyn_cast<MemMoveOp>(op))
@@ -267,6 +281,14 @@ void LowerShadowPass::runOnOperation() {
                               program);
     return signalPassFailure();
   }
+  // every box.set's cells stay in its key's block (clampCount)
+  for (const PairFormAccess &a : accesses)
+    if (auto bs = dyn_cast<BoxSetOp>(a.op);
+        bs && !keyRunBounded(bs.getAddr(), bs.getCount(), bs.getStrideLog2())) {
+      (void)postconditionFailed("sea-lower-shadow",
+                                "a sea.box.set whose key may carry", bs);
+      return signalPassFailure();
+    }
 }
 
 } // namespace

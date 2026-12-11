@@ -18,7 +18,20 @@
 // RUN: not sea-vc %t/fill.mlir --lower 2>&1 | FileCheck %s
 // sea-expand-small-memmove: a memmove of 4 cells from an unbounded offset.
 // RUN: not sea-vc %t/mm.mlir --lower --seam --expand-memmove=8 2>&1 | FileCheck %s
+// sea-expand-box-set: a set kept on a key (--seam, --mem=lambda) whose run
+// may carry: an unbounded offset, or a bounded one with an unbounded count
+// (stride 2: 2 * (n - 1) reaches 2^9); the expansion of a constant count
+// steps through offsetIndex. A zero-extended offset with a count of at
+// most 2^(w-a) stays in the block: accepted (BOX-OK).
+// RUN: not sea-vc %t/bset_off.mlir --lower --seam 2>&1 | FileCheck %s
+// RUN: not sea-vc %t/bset_off.mlir --lower --mem=lambda 2>&1 | FileCheck %s
+// RUN: not sea-vc %t/bset_off.mlir --lower 2>&1 | FileCheck %s
+// RUN: not sea-vc %t/bset_count.mlir --lower --seam 2>&1 | FileCheck %s
+// RUN: sea-vc %t/bset_ok.mlir --lower --seam 2>&1 | FileCheck %s --check-prefix=BOX-OK
+// RUN: sea-vc %t/bset_ok.mlir --lower --mem=lambda 2>&1 | FileCheck %s --check-prefix=BOX-OK
 // CHECK: [shadow.key-step]
+// BOX-OK-NOT: shadow.key-step
+// BOX-OK: result: unsat
 
 //--- hand.mlir
 !k = !sea.mem<!sea.key<8>, i8>
@@ -92,6 +105,59 @@ sea.program @mm {
   %S0 = sea.mem.const %z shadow : !m
   %c4 = sea.const 4 : i17
   %S1 = sea.memmove %S0[%kb], %S0[%ka], %c4 inplace : !m
+  sea.halt
+}
+
+//--- bset_off.mlir
+!m = !sea.mem<!sea.key<8>, i8>
+sea.program @bset_off {
+  %a = sea.segment "stack.0" base 1 : i8 size 0 : i8 align 1 kind "stack" : !sea.addr<8>
+  %o = sea.nondet "o" [1] : i9
+  %ka = sea.shadow.key %a, %o : !sea.addr<8>, i9 -> !sea.key<8>
+  %z = sea.const 0 : i8
+  %S0 = sea.mem.const %z shadow : !m
+  %n = sea.const 2 : i64
+  %S1 = sea.box.set %S0[%ka] (%t) = 0 to %n {
+    sea.yield %z : i8
+  } inplace : !m
+  sea.halt
+}
+
+//--- bset_count.mlir
+!m = !sea.mem<!sea.key<8>, i8>
+sea.program @bset_count {
+  %a = sea.segment "stack.0" base 1 : i8 size 0 : i8 align 1 kind "stack" : !sea.addr<8>
+  %o8 = sea.nondet "o" [1] : i8
+  %o = sea.zext %o8 : i8 to i9
+  %ka = sea.shadow.key %a, %o : !sea.addr<8>, i9 -> !sea.key<8>
+  %z = sea.const 0 : i8
+  %S0 = sea.mem.const %z shadow : !m
+  %n = sea.nondet "n" [2] : i64
+  %S1 = sea.box.set %S0[%ka] (%t) = 0 to %n stride 2 {
+    sea.yield %z : i8
+  } inplace : !m
+  sea.halt
+}
+
+//--- bset_ok.mlir
+!m = !sea.mem<!sea.key<8>, i8>
+sea.program @bset_ok {
+  %a = sea.segment "stack.0" base 1 : i8 size 0 : i8 align 1 kind "stack" : !sea.addr<8>
+  %o8 = sea.nondet "o" [1] : i8
+  %o = sea.zext %o8 : i8 to i9
+  %ka = sea.shadow.key %a, %o : !sea.addr<8>, i9 -> !sea.key<8>
+  %z = sea.const 0 : i8
+  %S0 = sea.mem.const %z shadow : !m
+  %n0 = sea.nondet "n" [2] : i64
+  %c128 = sea.const 128 : i64
+  %lt = sea.icmp ult, %n0, %c128 : i64
+  %n = sea.select %lt, %n0, %c128 : i64
+  %S1 = sea.box.set %S0[%ka] (%t) = 0 to %n stride 2 {
+    sea.yield %z : i8
+  } inplace : !m
+  %x = sea.load %S1[%ka] : !m -> i8
+  %ok = sea.icmp eq, %x, %z : i8
+  sea.assert %ok
   sea.halt
 }
 

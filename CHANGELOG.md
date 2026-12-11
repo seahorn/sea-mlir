@@ -95,6 +95,19 @@
   `sea-inline-loops` gives (the loops file's head names do not change);
   warning `stamp.partial-ids` for a program with ids on some blocks only
   (left as it is).
+- `sea.box.set` of a pointer-indexed shadow memory stays one term: under
+  `--seam` the mgen term over pair keys (a symbolic count too), under
+  `--mem=lambda` its definition over the keys. `sea-lower-shadow` keys
+  the set's start and makes its count min(n, 2^(w-a)), the pointer set's
+  clamp, so the run stays in its object's key block (exact, no new
+  premise; docs/design/BoxSet.md, "Pair keys"). Before, a constant count
+  was expanded into one store per cell and a symbolic count was refused
+  (`vc.box-set-symbolic` under `--seam`, `shadow.box-set-pair` under
+  `--mem=lambda`). `--seam-box-set=symbolic` still expands a constant
+  count. The op verifier accepts a set on a key-indexed memory
+  (`box-set.key-index` is gone); `sea-run` runs it and refuses a step
+  that carries into the key's base; `sea-vc` refuses a kept one whose
+  run it cannot bound (`shadow.key-step`).
 
 ### Changes
 - `sea-summarize-loops` is a module pass (one manifest per module):

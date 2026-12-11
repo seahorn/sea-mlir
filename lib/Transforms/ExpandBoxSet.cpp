@@ -33,7 +33,8 @@
 // expansion with an assume).
 // Option keep-seam (sea-vc --seam; docs/design/BoxSet.md, "SeaM"): the sets
 // the SeaM term mgen encodes stay: those of a shadow memory with an
-// address index (a pointer-indexed one gets pair keys, stage 3), and of a
+// address index, a key index, or a pointer index (sea-lower-shadow gives it
+// pair keys and clamps its count; BoxSet.md, "Pair keys"), and of a
 // data memory of the exact layout with an index of at least 64 bits (its
 // run is one A-INB range of n units: a w-bit length holds every count only
 // at w >= 64). `symbolic` keeps them when the count is not a constant
@@ -115,6 +116,28 @@ void ExpandBoxSetPass::runOnOperation() {
   ProgramOp program = getOperation();
   SmallVector<BoxSetOp> sets;
   program.walk([&](BoxSetOp op) { sets.push_back(op); });
+  // a set kept on a shadow key (a key-indexed memory written by hand: those
+  // of sea-lower-shadow come after this pass) steps the key's offset by
+  // up to 2^a * (n - 1) without a check in the VC: refused unless no step
+  // can carry into the base, as offsetIndex's steps (shadow.key-step)
+  auto keyRunRefused = [&](BoxSetOp op) {
+    if (!isa<KeyType>(op.getAddr().getType()) ||
+        keyRunBounded(op.getAddr(), op.getCount(), op.getStrideLog2()))
+      return false;
+    diag::error("shadow.key-step",
+                "a sea.box.set on a shadow key whose cells may carry into "
+                "its base (offset + stride * (count - 1) not provably below "
+                "2^(w+1)); keys from sea-lower-shadow have bounded offsets",
+                op.getLoc());
+    return true;
+  };
+  if (keep) {
+    bool refused = false;
+    for (BoxSetOp op : sets)
+      refused |= keyRunRefused(op);
+    if (refused)
+      return signalPassFailure();
+  }
   if (sets.empty() || keep)
     return markAllAnalysesPreserved();
   if (keepSeam != "off" && keepSeam != "symbolic" && keepSeam != "all") {
@@ -131,10 +154,10 @@ void ExpandBoxSetPass::runOnOperation() {
   // why SeaM's mgen does not take a set (empty: it does)
   auto notGen = [&](BoxSetOp op) -> std::string {
     MemType mt = op.getMem().getType();
+    // a shadow memory: an address index, a key index, or a pointer index
+    // (sea-lower-shadow gives it pair keys and clamps the count)
     if (roles->isShadow(op.getMem()))
-      return isa<PtrType>(mt.getIndex())
-                 ? "a pointer-indexed shadow memory (pair keys: not yet)"
-                 : "";
+      return "";
     if (roles->roleOf(op.getMem()) != MemoryRoles::Role::Data)
       return "a memory of no single role";
     if (mt.isKeyed())
@@ -148,8 +171,11 @@ void ExpandBoxSetPass::runOnOperation() {
   SmallVector<BoxSetOp> expand;
   for (BoxSetOp op : sets) {
     const bool constant = matchPattern(op.getCount(), m_Constant());
-    if (seam && (keepSeam == "all" || !constant) && notGen(op).empty())
+    if (seam && (keepSeam == "all" || !constant) && notGen(op).empty()) {
+      if (keyRunRefused(op))
+        ok = false;
       continue; // an mgen term
+    }
     expand.push_back(op);
   }
   for (BoxSetOp op : expand) {

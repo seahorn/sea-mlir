@@ -110,8 +110,9 @@ rules in docs/agents/rules.md, "IR handles").
   keep is an error, `vc.box-set-symbolic`; `keep` (sea-vc --mem=lambda) keeps every
   set, encoded as its definition; `keep-seam=symbolic|all` (sea-vc --seam,
   `--seam-box-set`) keeps the sets of SeaM's `mgen` term (a data memory of
-  the exact layout with a 64-bit index, a shadow memory with an address
-  index); right after sea-lower-box-all and sccp
+  the exact layout with a 64-bit index, a shadow memory: a pointer-indexed
+  one over pair keys, sea-lower-shadow keying the start and clamping the
+  count); right after sea-lower-box-all and sccp
   in the lowering; derivations `utils/derive-box-set.py`;
   docs/design/BoxSet.md),
   `sea-expand-small-memmove` (constant length <= K -> all source loads,

@@ -23,6 +23,16 @@ uninterpreted body f (i64 -> i8):
           (min(n, 2^(w-a)) stores at p + (s*t mod 2^w)) = def(n), for
           every 64-bit n (symbolic: 2^(w-a) stores guarded by t < n),
           and for every concrete n <= 2^(w-a) + 2 when 2^(w-a) <= 16 (unsat)
+  pair    pair keys (BoxSet.md, "Pair keys"): w is the pointer width, a
+          key concat(B, o) has W = 2w + 1 bits (o: w + 1 bits). The set
+          sea-lower-shadow makes, def at width W from d = concat(B, zext(o))
+          (o: w bits) with the count min(n, 2^(w-a)), read at any key
+          j = concat(B', o'), equals the pointer set: (B', o') is written
+          iff B' = B, o' >= o, (o' - o)'s low a bits are 0 and
+          (o' - o) >>u a <u min(n, 2^(w-a)) (offsets in w + 1 bits, no
+          wrap), its value f((o' - o) >>u a)                       (unsat)
+  noclamp the same with the count n: differs (a run past 2^(w+1) carries
+          into the next base)                                       (sat)
 
 The expected answers are in parentheses; any other answer is printed as a
 FAIL and the exit status is 1. One z3 process per width, (reset) between
@@ -162,6 +172,47 @@ def queries(w):
                     f"{definition(w, a, bv(n0, 64))})))",
                 )
             )
+    out += pair_queries(w)
+    return out
+
+
+def pair_queries(w):
+    """The checks pair / noclamp at pointer width w (key width 2w + 1)."""
+    W = 2 * w + 1
+    decl = (
+        f"(declare-const B (_ BitVec {w}))(declare-const B2 (_ BitVec {w}))"
+        f"(declare-const o (_ BitVec {w}))(declare-const o2 (_ BitVec {w + 1}))"
+        f"(declare-const n (_ BitVec 64))"
+        f"(declare-const M (Array (_ BitVec {W}) (_ BitVec 8)))"
+        f"(declare-fun f ((_ BitVec 64)) (_ BitVec 8))"
+    )
+    out = []
+    for a in range(0, w + 1):
+        cap = bv(1 << (w - a), 64)
+        clamp = f"(ite (bvult n {cap}) n {cap})"
+        d = "(concat B (_ bv0 1) o)"
+        j = "(concat B2 o2)"
+        # the key set's definition at W bits, read at j
+        key = f"(let ((j {j}) (p {d})) {definition(W, a, clamp)})"
+        nokey = f"(let ((j {j}) (p {d})) {definition(W, a, 'n')})"
+        # the pointer set: offsets in w + 1 bits, no wrap
+        q = "(bvsub o2 ((_ zero_extend 1) o))"
+        qa = "true" if a == 0 else f"(= ((_ extract {a - 1} 0) {q}) {bv(0, a)})"
+        t = zext64(f"(bvlshr {q} {bv(a, w + 1)})", w + 1)
+        ptr = (
+            f"(ite (and (= B2 B) (bvuge o2 ((_ zero_extend 1) o)) {qa} "
+            f"(bvult {t} {clamp})) (f {t}) (select M {j}))"
+        )
+        out.append(
+            (f"pair w={w} a={a}", "unsat", decl + f"(assert (not (= {key} {ptr})))")
+        )
+        out.append(
+            (
+                f"noclamp w={w} a={a}",
+                "sat",
+                decl + f"(assert (not (= {nokey} {ptr})))",
+            )
+        )
     return out
 
 

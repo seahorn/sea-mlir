@@ -1949,9 +1949,6 @@ LogicalResult BoxSetOp::verifyRegions() {
   if (mt.isWordLayout())
     return emitOpError("needs a memory of the exact or keyed layout, not a "
                        "word layout (box-set.layout)");
-  if (isa<KeyType>(getAddr().getType()))
-    return emitOpError("on a pair-keyed shadow memory is not supported yet "
-                       "(box-set.key-index)");
   uint64_t s = getStride();
   if (!llvm::isPowerOf2_64(s))
     return emitOpError("stride must be a power of two, got ")
