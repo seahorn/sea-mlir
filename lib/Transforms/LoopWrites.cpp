@@ -51,7 +51,9 @@
 //     computed to a fixpoint. Every block argument, sea.loop.exit operand
 //     and sea.loop.next operand (at k: origin k) has an origin; every
 //     update of the written component is listed and none of another
-//     component exists; no nested sea.loop takes a version as state. The
+//     component exists; an exit passes at most one version of the written
+//     chain; no nested sea.loop takes a version as state. It shares only
+//     incoming() (the edges into a block argument) with the main check. The
 //     footprint and pair theorems rest on this: no write of the chain is
 //     missed and no memory replaces it unseen.
 //
@@ -106,23 +108,30 @@ Chain chainOf(Value root) {
   return c;
 }
 
-/// The value each incoming edge passes to `a`, a block argument of the
-/// body, one per predecessor edge; null for an edge whose value is not a
-/// forwarded operand of a branch (a nested sea.loop's exit, an operand the
-/// terminator produces).
-SmallVector<Value> incoming(BlockArgument a) {
-  SmallVector<Value> in;
+/// One incoming edge of a block argument: the value it passes (null when
+/// that is not a forwarded operand of a branch: a nested sea.loop's exit,
+/// an operand the terminator produces) and the terminator of the edge.
+struct Incoming {
+  Value value;
+  Operation *from;
+};
+
+/// The incoming edges of `a`, a block argument of the body, one per
+/// predecessor edge. Shared by the main check and the postcondition.
+SmallVector<Incoming> incoming(BlockArgument a) {
+  SmallVector<Incoming> in;
   Block *b = a.getOwner();
   for (auto it = b->pred_begin(), e = b->pred_end(); it != e; ++it) {
-    auto br = dyn_cast<BranchOpInterface>((*it)->getTerminator());
+    Operation *t = (*it)->getTerminator();
+    auto br = dyn_cast<BranchOpInterface>(t);
     if (!br) {
-      in.push_back(Value());
+      in.push_back({Value(), t});
       continue;
     }
     SuccessorOperands so = br.getSuccessorOperands(it.getSuccessorIndex());
     unsigned n = a.getArgNumber(), produced = so.getProducedOperandCount();
-    in.push_back(n < produced ? Value()
-                              : so.getForwardedOperands()[n - produced]);
+    in.push_back(
+        {n < produced ? Value() : so.getForwardedOperands()[n - produced], t});
   }
   return in;
 }
@@ -133,6 +142,9 @@ SmallVector<Value> incoming(BlockArgument a) {
 bool fromState(Value v, Block *head, llvm::DenseMap<Value, bool> &memo) {
   if (auto it = memo.find(v); it != memo.end())
     return it->second;
+  // a cycle (possible only in a block the head does not reach) is no
+  // function of the state
+  memo[v] = false;
   bool ok;
   if (auto a = dyn_cast<BlockArgument>(v)) {
     ok = a.getOwner() == head;
@@ -196,11 +208,13 @@ std::string classify(Operation *op, LoopWrite &w) {
 }
 
 /// Follows `w.ptr` back through sea.ptr.add / sea.ptr.index to its root;
-/// fills the offset. Returns the root.
+/// fills the offset. Returns the root; on a cycle (possible only in a
+/// block the head does not reach), the op where it repeats.
 Value pointerChain(LoopWrite &w) {
   Value p = w.ptr;
   uint64_t c = 0;
-  while (true) {
+  llvm::SmallPtrSet<Operation *, 8> seen;
+  while (!p.getDefiningOp() || seen.insert(p.getDefiningOp()).second) {
     if (auto a = p.getDefiningOp<PtrAddOp>()) {
       w.terms.push_back({a.getOffset(), 1});
       p = a.getPtr();
@@ -284,8 +298,8 @@ static Operation *postconditionBreak(LoopOp loop, const LoopWrites &out) {
           if (!isa<MemType>(a.getType()))
             continue;
           int o = Unknown;
-          for (Value v : incoming(a))
-            o = meet(o, v ? get(v) : int(Foreign));
+          for (Incoming in : incoming(a))
+            o = meet(o, in.value ? get(in.value) : int(Foreign));
           set(a, o);
         }
       for (Operation &op : b)
@@ -311,9 +325,15 @@ static Operation *postconditionBreak(LoopOp loop, const LoopWrites &out) {
               get(next->getOperand(k)) != int(k))
             return &op;
       } else if (isa<LoopExitOp>(op)) {
-        for (Value v : op.getOperands())
+        unsigned ofWritten = 0;
+        for (Value v : op.getOperands()) {
           if (isa<MemType>(v.getType()) && get(v) < 0)
             return &op;
+          ofWritten += out.memory && isa<MemType>(v.getType()) &&
+                       get(v) == int(*out.memory);
+        }
+        if (ofWritten > 1)
+          return &op;
       } else if (auto inner = dyn_cast<LoopOp>(op)) {
         for (Value v : inner.getIterInit())
           if (isa<MemType>(v.getType()) && get(v) >= 0)
@@ -416,25 +436,47 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
                         t);
       }
     } else if (isa<LoopExitOp>(t)) {
-      for (Value v : t->getOperands())
-        if (isa<MemType>(v.getType()) && !owner.count(v))
+      LoopWriteExit ex{t, std::nullopt};
+      for (auto [j, v] : llvm::enumerate(t->getOperands())) {
+        if (!isa<MemType>(v.getType()))
+          continue;
+        auto it = owner.find(v);
+        if (it == owner.end())
           return refuse("summarize.write-op",
                         "sea.loop.exit passes a memory that is not a version "
                         "of a memory state component's chain",
                         t);
+        if (!out.memory || it->second != *out.memory)
+          continue;
+        if (ex.operand)
+          return refuse("summarize.write-op",
+                        llvm::formatv("sea.loop.exit passes two versions of "
+                                      "the written memory's chain (operands "
+                                      "{0} and {1}; one per exit)",
+                                      *ex.operand, j),
+                        t);
+        ex.operand = j;
+      }
+      out.exits.push_back(ex);
     }
     if (&b == &head)
       continue;
     for (BlockArgument a : b.getArguments()) {
       if (!isa<MemType>(a.getType()))
         continue;
-      for (Value v : incoming(a))
-        if (!v || !owner.count(v))
+      SmallVector<Incoming> ins = incoming(a);
+      if (ins.empty())
+        return refuse("summarize.write-op",
+                      "a memory block argument of a body block without "
+                      "predecessors",
+                      b.getTerminator());
+      for (Incoming in : ins)
+        if (!in.value || !owner.count(in.value))
           return refuse("summarize.write-op",
                         "a block argument of the body receives a memory that "
                         "is not a version of a memory state component's "
                         "chain",
-                        b.getTerminator());
+                        in.from);
     }
   }
 

@@ -384,5 +384,80 @@ sea.program @loaded_ptr {
   sea.halt
 }
 
+// The next state swaps two memory components.
+// CHECK-LABEL: loop-writes.program: next_swapped
+// CHECK-NEXT: loop-writes.loop: #0
+// CHECK-NEXT: loop-writes.refused: summarize.write-op
+// CHECK: sea.loop.next passes, as memory state component 0, a memory that is not a version of its chain{{.*}}[summarize.write-op]
+sea.program @next_swapped {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %g0 = sea.mem.nondet "g" [2] : !m
+  sea.loop iter(%m0, %g0 : !m, !m) exits [^done] {
+  ^head(%m: !m, %g: !m):
+    sea.loop.next %g, %m : !m, !m
+  }
+^done:
+  sea.halt
+}
+
+// One exit passes two versions of the written chain (a fork): the rules
+// model an exit's memory as one value.
+// CHECK-LABEL: loop-writes.program: fork
+// CHECK-NEXT: loop-writes.loop: #0
+// CHECK-NEXT: loop-writes.refused: summarize.write-op
+// CHECK: sea.loop.exit passes two versions of the written memory's chain (operands 0 and 1; one per exit){{.*}}[summarize.write-op]
+sea.program @fork {
+  %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  sea.loop iter(%m0 : !m) ins(%a : !sea.ptr<64>) exits [^done] {
+  ^head(%m: !m, %a_: !sea.ptr<64>):
+    %v = sea.const 1 : i8
+    %m1 = sea.store %m[%a_], %v inplace : !m, i8
+    %m2 = sea.store %m[%a_], %v inplace : !m, i8
+    sea.loop.exit 0 (%m1, %m2 : !m, !m)
+  }
+^done(%x: !m, %y: !m):
+  sea.halt
+}
+
+// A pointer chain that is a cycle, in a block the head does not reach.
+// CHECK-LABEL: loop-writes.program: unreach_ptr
+// CHECK-NEXT: loop-writes.loop: #0
+// CHECK-NEXT: loop-writes.refused: summarize.write-base
+// CHECK: it starts at a sea.ptr.add{{.*}}[summarize.write-base]
+sea.program @unreach_ptr {
+  %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  sea.loop iter(%m0 : !m) ins(%a : !sea.ptr<64>) exits [^done] {
+  ^head(%m: !m, %a_: !sea.ptr<64>):
+    sea.loop.next %m : !m
+  ^dead:
+    %c1 = sea.const 1 : i64
+    %p = sea.ptr.add %p, %c1 : !sea.ptr<64>, i64
+    %v = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %v inplace : !m, i8
+    sea.loop.next %m1 : !m
+  }
+^done:
+  sea.halt
+}
+
+// A memory block argument of a block without predecessors.
+// CHECK-LABEL: loop-writes.program: predless
+// CHECK-NEXT: loop-writes.loop: #0
+// CHECK-NEXT: loop-writes.refused: summarize.write-op
+// CHECK: a memory block argument of a body block without predecessors{{.*}}[summarize.write-op]
+sea.program @predless {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^head(%m: !m):
+    sea.loop.next %m : !m
+  ^dead(%x: !m):
+    sea.loop.next %m : !m
+  }
+^done:
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

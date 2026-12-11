@@ -410,6 +410,13 @@ above:
   chain or leaves the loop with no update accounting for it: refused,
   `summarize.write-op`, also for a loop with no memory state. Two chains
   that meet at a block argument are refused, `summarize.write-memories`;
+- one written version per exit: a `loop.exit` that passes two versions
+  of the written chain (two updates of one version, both passed out) is
+  refused, `summarize.write-op`, since the rules model an exit's memory
+  as one value. The analysis records, for each `loop.exit`, the operand
+  that passes the written chain (`LoopWrites::exits`). A memory block
+  argument of a block without predecessors is refused too
+  (`summarize.write-op`);
 - the postcondition is checked by a walk that does not use the chains:
   the origin of every memory value of the body (the state component it
   descends from through operand 0 of ops that return one memory and
@@ -959,7 +966,7 @@ with `status: refused`.
 | `summarize.rule-head` | all | a head id that names no loop, or a loop without a summary and without `generate=` |
 | `summarize.rule-name-clash` | all | a generated function or pair program name already in the module |
 | `summarize.write-memories` | all | more than one memory state component is written, or two memory chains meet at a block argument |
-| `summarize.write-op` | all | an update of the written chain that the rules do not handle (`tracked`, `reset_modified`, strided set, unknown op) |
+| `summarize.write-op` | all | an update of the written chain that the rules do not handle (`tracked`, `reset_modified`, strided set, unknown op), or a `loop.next` / `loop.exit` / body block argument memory that is not a version of a state chain |
 | `summarize.write-base` | footprint, effect | an update pointer that is not a `ptr.add` / `ptr.index` chain from the one `ins` pointer `b` |
 | `summarize.write-memory-kind` | all | a written memory other than a pointer-indexed exact byte data memory over `!sea.ptr<64>` |
 | `summarize.effect-exit-writes` | effect | an exit passes a written version |

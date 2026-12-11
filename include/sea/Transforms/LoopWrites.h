@@ -54,13 +54,23 @@ struct LoopWrite {
   mlir::Value length;
   /// the length when it is a constant: a store's byte size, a fill's
   /// cell count, or a `length` defined by sea.const
-  std::optional<uint64_t> constantLength; /// true when every offset term and
-                                          /// the length are computed from the
+  std::optional<uint64_t> constantLength;
+  /// true when every offset term and the length are computed from the
   /// head's arguments (state and inputs) and constants only: by ops without
   /// memory operands (no load), nondet sites or regions, and not through a
   /// block argument of the body. Footprint takes any term; effect,
   /// distinct and pair need functions of the state and refuse the others.
   bool fromState = false;
+};
+
+/// A sea.loop.exit of the body and the operand that passes the written
+/// memory's chain.
+struct LoopWriteExit {
+  mlir::Operation *op = nullptr;
+  /// the index of the exit's operand that is a version of the written
+  /// chain (at most one: summarize.write-op otherwise); none: the exit
+  /// passes no version of it, or the body writes no memory
+  std::optional<unsigned> operand;
 };
 
 /// What a sea.loop body writes.
@@ -75,6 +85,8 @@ struct LoopWrites {
   /// every update of the written memory's chain, in body block order and
   /// op order within a block
   llvm::SmallVector<LoopWrite> updates;
+  /// every sea.loop.exit of the body, in body block order
+  llvm::SmallVector<LoopWriteExit> exits;
 };
 
 /// Why loopWrites refused a loop: `kind` (summarize.write-memories,
@@ -96,10 +108,11 @@ struct LoopWritesRefusal {
 /// summarize.write-memory-kind, summarize.write-op (a sea.loop.next,
 /// sea.loop.exit or block argument of the body gets a memory that is not
 /// a version of a state component's chain, for sea.loop.next of its own
-/// position's; or an update the rules do not handle: tracked,
-/// sea.mem.reset_modified, a strided sea.box.set, a nested sea.loop, any
-/// other consumer), summarize.write-base (an update pointer that is not a
-/// sea.ptr.add / sea.ptr.index chain from an `ins` pointer, or two
+/// position's; an exit passes two versions of the written chain; a memory
+/// block argument of a block without predecessors; or an update the rules do
+/// not handle: tracked, sea.mem.reset_modified, a strided sea.box.set, a nested
+/// sea.loop, any other consumer), summarize.write-base (an update pointer that
+/// is not a sea.ptr.add / sea.ptr.index chain from an `ins` pointer, or two
 /// different `ins` pointers). The postcondition is checked by a walk of
 /// the body that does not use the chains (lib/Transforms/LoopWrites.cpp);
 /// a violation is loop-writes.postcondition.

@@ -15,6 +15,9 @@
 //   loop-writes.base: x<k>              the `ins` pointer (with updates)
 //   loop-writes.update: <op> offset=<term> length=<term> [from-state=no]
 //   loop-writes.updates: <n>
+//   loop-writes.exits: <e>,...          per sea.loop.exit in body order, the
+//                                       operand that passes the written
+//                                       chain, or `-`; `none`: no exit
 //   loop-writes.refused: <kind>         instead of memory / base / updates
 //
 // Terms: s<k> / x<k> are the head's state / input arguments k, an integer
@@ -170,6 +173,13 @@ public:
              << (w.fromState ? "" : " from-state=no") << "\n";
         }
         os << "loop-writes.updates: " << lw->updates.size() << "\n";
+        os << "loop-writes.exits:";
+        if (lw->exits.empty())
+          os << " none";
+        for (auto [j, ex] : llvm::enumerate(lw->exits))
+          os << (j ? "," : " ")
+             << (ex.operand ? std::to_string(*ex.operand) : std::string("-"));
+        os << "\n";
       });
     }
     if (refused)

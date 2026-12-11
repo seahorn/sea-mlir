@@ -134,10 +134,12 @@
   the loop write rules (docs/design/LoopWriteRules.md): the memory a
   `sea.loop` body writes, every update of its chain, and each update's
   base `ins` pointer, offset and length as terms of the body, and
-  whether those are functions of the loop's state. Refusals
-  `summarize.write-memories`, `summarize.write-memory-kind`,
-  `summarize.write-op` and `summarize.write-base`; its postcondition
-  (every consumer of the chain is a listed update) is
+  whether those are functions of the loop's state; per exit, the operand
+  that passes the written chain. Refusals `summarize.write-memories`,
+  `summarize.write-memory-kind`, `summarize.write-op` and
+  `summarize.write-base`; its postcondition (an independent walk: every
+  memory leaving the body or joining is a version of a state chain, and
+  every update of the written chain is listed) is
   `loop-writes.postcondition`. No pass uses it yet; the test pass
   `sea-test-loop-writes` (sea-opt) prints it as `loop-writes.*` lines.
   The rules' within test is derived with z3 in

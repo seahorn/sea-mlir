@@ -24,6 +24,7 @@
 // CHECK-NEXT: loop-writes.update: memset offset=12+16*sext64(s1) length=4{{$}}
 // CHECK-NEXT: loop-writes.update: memset offset=4+16*sext64(s1) length=4{{$}}
 // CHECK-NEXT: loop-writes.updates: 4
+// CHECK-NEXT: loop-writes.exits: 0
 sea.program @tiles {
   %n = sea.nondet "n" [1] : i32
   %sz = sea.const 256 : i64
@@ -68,12 +69,14 @@ sea.program @tiles {
 // CHECK-NEXT: loop-writes.update: memset offset=0+add(mul(sext64(s0), 8), 4) length=4{{$}}
 // CHECK-NEXT: loop-writes.update: memset offset=0+mul(sext64(s0), 8) length=4{{$}}
 // CHECK-NEXT: loop-writes.updates: 2
+// CHECK-NEXT: loop-writes.exits: 0
 // CHECK-NEXT: loop-writes.loop: 5
 // CHECK-NEXT: loop-writes.memory: s1
 // CHECK-NEXT: loop-writes.base: x1
 // CHECK-NEXT: loop-writes.update: memset offset=0+add(mul(sext64(s0), 8), 4) length=4{{$}}
 // CHECK-NEXT: loop-writes.update: memset offset=0+mul(sext64(s0), 8) length=4{{$}}
 // CHECK-NEXT: loop-writes.updates: 2
+// CHECK-NEXT: loop-writes.exits: 0
 sea.program @twice {
   %n = sea.nondet "n" [1] : i32
   %sz = sea.const 128 : i64
@@ -144,12 +147,14 @@ sea.program @twice {
 // CHECK-NEXT: loop-writes.update: memset offset=0+4+sext64(s1) length=4{{$}}
 // CHECK-NEXT: loop-writes.update: memset offset=0+sext64(s1) length=4{{$}}
 // CHECK-NEXT: loop-writes.updates: 2
+// CHECK-NEXT: loop-writes.exits: 0
 // CHECK-NEXT: loop-writes.loop: 5
 // CHECK-NEXT: loop-writes.memory: s2
 // CHECK-NEXT: loop-writes.base: x1
 // CHECK-NEXT: loop-writes.update: memset offset=0+4+add(sext64(s1), 8) length=4{{$}}
 // CHECK-NEXT: loop-writes.update: memset offset=0+add(sext64(s1), 8) length=4{{$}}
 // CHECK-NEXT: loop-writes.updates: 2
+// CHECK-NEXT: loop-writes.exits: 0
 sea.program @halves {
   %n = sea.nondet "n" [1] : i32
   %sz = sea.const 128 : i64
@@ -223,6 +228,7 @@ sea.program @halves {
 // CHECK-NEXT: loop-writes.update: mem.fill offset=32 length=3{{$}}
 // CHECK-NEXT: loop-writes.update: box.set offset=0+^3.1 length=8 from-state=no
 // CHECK-NEXT: loop-writes.updates: 6
+// CHECK-NEXT: loop-writes.exits: 0
 sea.program @kinds {
   %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
   %b = sea.ptr.nondet "b" [2] : !sea.ptr<64>
@@ -279,9 +285,11 @@ sea.program @kinds {
 // CHECK-NEXT: loop-writes.loop: 1
 // CHECK-NEXT: loop-writes.memory: none
 // CHECK-NEXT: loop-writes.updates: 0
+// CHECK-NEXT: loop-writes.exits: -
 // CHECK-NEXT: loop-writes.loop: 5
 // CHECK-NEXT: loop-writes.memory: none
 // CHECK-NEXT: loop-writes.updates: 0
+// CHECK-NEXT: loop-writes.exits: -
 sea.program @reads {
   %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
   %m0 = sea.mem.nondet "m" [2] : !m
@@ -324,6 +332,7 @@ sea.program @reads {
 // CHECK-NEXT: loop-writes.update: memmove offset=0+load(mem, x0) length=8 from-state=no
 // CHECK-NEXT: loop-writes.update: store offset=0 length=1{{$}}
 // CHECK-NEXT: loop-writes.updates: 4
+// CHECK-NEXT: loop-writes.exits: 0
 sea.program @offsets {
   %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
   %t = sea.mem.nondet "t" [2] : !m
@@ -354,6 +363,40 @@ sea.program @offsets {
     sea.loop.next %j1, %m3 : i32, !m
   }
 ^done(%mf: !m):
+  sea.halt
+}
+
+// An offset from a nondet of the body, and an integer cycle in a block the
+// head does not reach: neither is a function of the state. The exit
+// passes the written chain as its operand 1.
+// CHECK-LABEL: loop-writes.program: not_state
+// CHECK-NEXT: loop-writes.loop: 1
+// CHECK-NEXT: loop-writes.memory: s1
+// CHECK-NEXT: loop-writes.base: x0
+// CHECK-NEXT: loop-writes.update: store offset=0+nondet() length=1 from-state=no
+// CHECK-NEXT: loop-writes.update: store offset=0+add({{.*}}, 1) length=1 from-state=no
+// CHECK-NEXT: loop-writes.updates: 2
+// CHECK-NEXT: loop-writes.exits: 1
+sea.program @not_state {
+  %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%a : !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %a_: !sea.ptr<64>):
+    %o = sea.nondet "o" [3] : i64
+    %p = sea.ptr.add %a_, %o : !sea.ptr<64>, i64
+    %v = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %v inplace : !m, i8
+    sea.loop.exit 0 (%i, %m1 : i64, !m)
+  ^dead:
+    %c1 = sea.const 1 : i64
+    %j = sea.add %j, %c1 : i64
+    %q = sea.ptr.add %a_, %j : !sea.ptr<64>, i64
+    %w = sea.const 2 : i8
+    %m2 = sea.store %m[%q], %w inplace : !m, i8
+    sea.loop.next %i, %m2 : i64, !m
+  }
+^done(%k: i64, %mf: !m):
   sea.halt
 }
 
