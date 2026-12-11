@@ -197,6 +197,17 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
   if (!writes)
     return refuseAll(why.kind, why.message, why.at, asked);
 
+  // distinct needs offsets and lengths that are functions of the head's
+  // arguments (LoopWrite::fromState)
+  if (req.distinct)
+    for (const LoopWrite &u : writes->updates)
+      if (!u.fromState)
+        return refuseAll("summarize.write-not-state",
+                         "a write's offset or length is not a function of "
+                         "the head's arguments (it reads memory, a nondet "
+                         "site, a region or a block argument of the body)",
+                         u.op, {"distinct"});
+
   Block *ghostBlock = nullptr;
   if (req.distinct && !writes->updates.empty())
     if (std::string bad = ghostCfgRefusal(loop, *writes, ghostBlock);

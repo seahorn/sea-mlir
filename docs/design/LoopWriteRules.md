@@ -986,6 +986,8 @@ Implemented (`lib/Transforms/LoopRules.cpp`): the ghost `D` has the
 written memory's type and starts at the top of the block that holds every
 update, with the constants 0 and 1 (i8); the box and the mark use the
 update's pointer and length, so a symbolic length is marked exactly.
+A write whose offset or length is not a function of the head's arguments
+is refused, `summarize.write-not-state`.
 `summarize.pair-cfg` refuses the updates in more than one block, a block
 that does not dominate every `loop.next`, or one from which a
 `loop.exit` is reachable. The manifest's rule entry carries `rests_on:
@@ -1018,6 +1020,7 @@ with `status: refused`.
 | `summarize.pair-operands` | pair (two loops), effect (several loops) | an operand of a later loop defined after L1 |
 | `summarize.pair-chain` | pair (two loops) | L1 and L2 write different chains |
 | `summarize.pair-prefix-loop` | pair | a loop without a summary before the pair's loop |
+| `summarize.write-not-state` | distinct (effect, pair: later stages) | a write whose offset or length is not a function of the head's arguments (`LoopWrite::fromState`: it reads memory, a nondet site, a region or a block argument of the body) |
 | `summarize.pair-cfg` | pair, distinct | an update outside the one block that dominates every `loop.next`, or an update on a path to `loop.exit` (until general threading, Q11) |
 | `summarize.effect-loops-chain` | effect (several loops) | Lj+1's initial memory is not Lj's exit memory, or that exit memory has another use |
 | `summarize.effect-loops-base` | effect (several loops) | the loops' bases (`writes.base`) are not one SSA value defined before L1 |

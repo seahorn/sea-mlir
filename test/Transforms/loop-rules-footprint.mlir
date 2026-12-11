@@ -152,6 +152,7 @@
 // REF-NEXT: [summarize.state-type]
 // REF-NEXT: {footprint}: loop 1 of program @ptr_state refused: generate= refused its summary{{.*}}[summarize.state-type]
 // REF-NEXT: {distinct}: loop 1 of program @ptr_state refused{{.*}}[summarize.state-type]
+// REF-NEXT: {distinct}: loop 1 of program @loaded refused: a write's offset or length is not a function of the head's arguments{{.*}}[summarize.write-not-state]
 // REFMAN: "diamond": {
 // REFMAN: "refusal": "summarize.pair-cfg",
 // REFMAN-NEXT: "rules": [
@@ -364,6 +365,22 @@ sea.program @ptr_state {
     %v = sea.const 1 : i8
     %m1 = sea.store %m[%p], %v inplace : !m, i8
     sea.loop.next %p, %m1 : !sea.ptr<64>, !m
+  }
+^done:
+  sea.halt
+}
+// The offset is loaded from memory: footprint takes it, distinct does
+// not.
+sea.program @loaded {
+  %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  sea.loop iter(%m0 : !m) ins(%a : !sea.ptr<64>) exits [^done] {
+  ^head(%m: !m, %a_: !sea.ptr<64>):
+    %c = sea.load %m[%a_] : !m -> i8
+    %p = sea.ptr.index %a_ [%c] strides [1] offset 0 : !sea.ptr<64>, i8
+    %v = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %v inplace : !m, i8
+    sea.loop.next %m1 : !m
   }
 ^done:
   sea.halt
