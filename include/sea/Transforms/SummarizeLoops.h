@@ -100,6 +100,17 @@ std::unique_ptr<mlir::Pass> createSummarizeLoopsPass();
 /// --emit-bytecode value. Unset (other drivers): text.
 void setBytecodeOutputQuery(std::function<bool()> query);
 
+/// Whether the driver writes bytecode (setBytecodeOutputQuery's query;
+/// false when unset). A pass that writes a manifest naming ops by their
+/// locations needs the printed module to keep them: bytecode, or text
+/// with --mlir-print-debuginfo.
+bool bytecodeOutputRequested();
+
+/// The location fields of a manifest entry for `loc`, as sea-vc's jsonl
+/// names an assert-op: `at`, `at_inlined`, `at_name`, each only when
+/// present (the summary and the instances manifests).
+void addManifestLocFields(llvm::json::Object &o, mlir::Location loc);
+
 } // namespace sea
 
 #endif // SEA_TRANSFORMS_SUMMARIZELOOPS_H

@@ -142,23 +142,6 @@ LoopProgramFacts programFacts(ProgramOp program) {
 
 bool freshType(Type t) { return isa<IntegerType, MemType>(t); }
 
-/// The manifest's location fields of `loc`, as sea-vc's jsonl names an
-/// assert-op (addLocFields): `at`, `at_inlined`, `at_name`, each only
-/// when present.
-void addLocJson(json::Object &o, Location loc) {
-  SourcePositions p = positionsOf(loc);
-  if (!p.empty())
-    o["at"] = fileLocText(p.front());
-  if (p.size() > 1) {
-    json::Array calls;
-    for (FileLineColLoc c : ArrayRef(p).drop_front())
-      calls.push_back(fileLocText(c));
-    o["at_inlined"] = std::move(calls);
-  }
-  if (std::optional<std::string> name = locNameOf(loc))
-    o["at_name"] = *name;
-}
-
 std::string typeText(Type t) {
   std::string s;
   llvm::raw_string_ostream os(s);
@@ -185,7 +168,7 @@ json::Object loopJson(LoopOp loop, unsigned index) {
     if (auto id = dyn_cast<StringAttr>(ids[0]))
       o["head"] = id.str();
   json::Object at;
-  addLocJson(at, loop.getLoc());
+  addManifestLocFields(at, loop.getLoc());
   for (auto &kv : at)
     o[kv.first] = std::move(kv.second);
   return o;
@@ -194,7 +177,7 @@ json::Object loopJson(LoopOp loop, unsigned index) {
 json::Object assertJson(StringRef role, Operation *a) {
   json::Object o;
   o["role"] = role.str();
-  addLocJson(o, a->getLoc());
+  addManifestLocFields(o, a->getLoc());
   return o;
 }
 
@@ -788,6 +771,24 @@ void setBytecodeOutputQuery(std::function<bool()> query) {
   bytecodeOutputQuery() = std::move(query);
 }
 
+bool bytecodeOutputRequested() {
+  return bytecodeOutputQuery() && bytecodeOutputQuery()();
+}
+
+void addManifestLocFields(json::Object &o, Location loc) {
+  SourcePositions p = positionsOf(loc);
+  if (!p.empty())
+    o["at"] = fileLocText(p.front());
+  if (p.size() > 1) {
+    json::Array calls;
+    for (FileLineColLoc c : ArrayRef(p).drop_front())
+      calls.push_back(fileLocText(c));
+    o["at_inlined"] = std::move(calls);
+  }
+  if (std::optional<std::string> name = locNameOf(loc))
+    o["at_name"] = *name;
+}
+
 namespace {
 class SummarizeLoopsPass
     : public PassWrapper<SummarizeLoopsPass, OperationPass<ModuleOp>> {
@@ -832,7 +833,7 @@ public:
     // the manifest names asserts by the locations the pass sees; a module
     // printed as text without them gets positions of the printed file
     if (!manifest.empty() && !OpPrintingFlags().shouldPrintDebugInfo() &&
-        !(bytecodeOutputQuery() && bytecodeOutputQuery()())) {
+        !bytecodeOutputRequested()) {
       diag::error("summarize.manifest-no-debuginfo",
                   "sea-summarize-loops{manifest}: the manifest names asserts "
                   "by their locations, which the printed module keeps only "
