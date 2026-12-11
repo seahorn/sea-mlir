@@ -154,6 +154,7 @@
 #include "sea/Transforms/AssumeFold.h"
 #include "sea/Transforms/InlineCalls.h"
 #include "sea/Transforms/InlineLoops.h"
+#include "sea/Transforms/InstantiateAssumes.h"
 #include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/LiftLoops.h"
 #include "sea/Transforms/Link.h"
@@ -515,6 +516,7 @@ void registerPasses() {
   registerPass([] { return createStampBlockIdsPass(); });
   registerPass([] { return createSummarizeLoopsPass(); });
   registerPass([] { return createTestLoopWritesPass(); });
+  registerPass([] { return createInstantiateAssumesPass(); });
   registerPass([] { return createLiftLoopsPass(); });
   registerPass([] { return createLcssaPass(); });
   registerPass([] { return createUnrollPass(); });

@@ -30,6 +30,22 @@
   cut-off is still `vc.replay-mismatch`.
 
 ### New
+- `sea-instantiate-assumes` (sea-opt, `manifest=<file>` required): a
+  `sea.box.all` assumption over a root input memory (a precondition, which
+  `sea-vc` refuses, `box-all.use-assume`) becomes its instances at the
+  cells the program reads: one fresh prophecy index per load, pinned to
+  the load's entry, and the body assumed at each index in the box. Memory
+  forms: entries of w bytes of a byte data memory, keyed cells and cells
+  of an address-indexed memory; a load that straddles entries reads each.
+  An unsat of the output proves the source; the JSON manifest labels each
+  assumption `complete` (a sat is a run of the source, given the witness
+  function `@<p>.pre.<tag>.witness`, asserted in the program) or
+  `incomplete` with the reasons (a cross-cell box, a range read, an
+  unchained pointer, several preconditions on one memory, ...). Refused,
+  with a warning and the box left in place: a load that may run more than
+  once (`instances.load-in-loop`), a box not from 0 with step 1
+  (`instances.box-shape`), a written memory (`instances.written-memory`),
+  and other shapes (docs/design/LoopWriteRules.md, 5.6).
 - Pure macros (docs/design/PureFunctions.md): `sea.func`, a named
   expression over integer arguments (one block of total integer sea ops
   ending in `sea.return`; `sea.select` is the only conditional; no

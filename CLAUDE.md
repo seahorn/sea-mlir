@@ -215,6 +215,20 @@ rules in docs/agents/rules.md, "IR handles").
   uses are errors; a constant box of at most K indices is expanded instead,
   `sea-vc --box-all-expand=K`; first after sea-apply-tracking in the lowering;
   docs/design/BoxAll.md),
+  `sea-instantiate-assumes{manifest=}` (module pass, standalone: a
+  `sea.box.all` assumption over a root `sea.mem.nondet` with no update
+  before it (byte entries ptr.add(c, w*t) of a byte data memory, keyed or
+  address cells addr.from_int(a + t); box from 0, step 1) -> prophecy
+  indices, one per load of the memory's chain (`assume e == tau` at the
+  load), and the body at each in a branch `e ult N`; byte entries get the
+  domain assert `sea.instances.domain`, a module witness
+  `@<p>.pre.<tag>.witness` the assert `sea.instances.witness`; the JSON
+  manifest labels each complete / incomplete (reasons) / refused
+  (`instances.<why>`, the box stays: sea-vc `box-all.use-assume`); a load
+  in a cycle or a sea.loop refuses (`instances.load-in-loop`); after
+  sea-summarize-loops{strip-markers} it covers a summarized loop's `ins`
+  memory; derivations `utils/derive-instances.py`;
+  docs/design/LoopWriteRules.md, 5.6),
   `sea-lower-seaimp` (seaimp variables -> SSA values by upstream
   Mem2Reg, the verifier admitting only promotable variables; region ops
   expanded first; first in the lowering; docs/design/SeaImp.md),

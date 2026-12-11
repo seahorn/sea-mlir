@@ -1,8 +1,10 @@
 # Loops that write memory: footprint, effect and pair (proposal)
 
 Status: proposal. Implemented: stage 2 of the plan (section 9), the
-analysis `sea::loopWrites` of section 3; no rule uses it yet. Section
-1.2 lists the uses that set the scope and the order of the plan.
+analysis `sea::loopWrites` of section 3, which no rule uses yet; and
+stage 3, the instances of input-memory preconditions
+(`sea-instantiate-assumes`, section 5.6). The rest is not implemented.
+Section 1.2 lists the uses that set the scope and the order of the plan.
 Sections 2 to 4 state
 the rules and their theorems; section 5 adds universal assumptions at
 representatives; section 7 relates the rules to the PCMC proof rule;
@@ -1322,6 +1324,176 @@ iterates the box), so the source program keeps its golden semantics; the
 replay of a sat of the instantiated program runs that program, whose
 instances are ordinary assumes.
 
+### 5.6 sea-instantiate-assumes
+
+Implemented: `lib/Transforms/InstantiateAssumes.cpp`,
+`include/sea/Transforms/InstantiateAssumes.h`. A module pass:
+
+    sea-opt --mlir-print-debuginfo \
+      --sea-instantiate-assumes='manifest=<file>' in.mlir -o inst.mlir
+
+- `manifest=<file>` is required (`instances.manifest-missing`); `-` is
+  stdout, shared with the printed module (give `-o`). The manifest names
+  asserts and loads by their locations, so the module must be printed
+  with `--mlir-print-debuginfo` or as bytecode
+  (`instances.manifest-no-debuginfo`), as for `sea-summarize-loops`. A
+  file that cannot be written is `instances.manifest-out`.
+- No other option. The output is a plain program: `sea-vc` treats it as
+  any program; its sat is a run of the instantiated program, replayed
+  exactly, and the manifest says whether it is a run of the source.
+
+What it takes: a `sea.box.all` whose claim has one use, a `sea.assume`;
+lower bounds 0 and steps 1; a body that reads one memory version `T`,
+only at the cells of its own index; `T` a root `sea.mem.nondet` whose
+chain has no update that runs before the assumption; the assumption in
+the program's region, in no CFG cycle. The memory forms of 5.2: byte
+entries of w bytes on `!sea.mem<!sea.ptr<64>, i8>` (the body loads an
+`i<8w>` at `ptr.add(c, w * t)`, written `t`, `mul t, w`, `shl t, log2 w`
+or `ptr.index c [t] strides [w] offset 0`), keyed cells on
+`!sea.mem<!sea.addr<64>, iC, keyed>` and one-cell entries of an exact
+address-indexed memory of 64-bit addresses (the body loads one cell at
+`addr.from_int(a + t)` or `addr.from_int(t)`). Anything else stays in
+the program with a warning, and `sea-vc` refuses it as before
+(`box-all.use-assume`):
+
+| kind | why |
+|---|---|
+| `instances.claim-uses` | the claim has other uses than one `sea.assume` |
+| `instances.box-shape` | a lower bound other than 0 or a step other than 1 |
+| `instances.assume-in-loop` | the assumption may run more than once (a CFG cycle) |
+| `instances.body-form` | the body reads no memory, two memories, another index than its own, entries of two widths, or the marks of a memory |
+| `instances.memory-root` | the memory is not a `sea.mem.nondet` (a constant memory, a block argument) |
+| `instances.memory-form` | another layout or index (word layouts, pointer-indexed keyed and shadow memories, other widths) |
+| `instances.written-memory` | an update of the chain runs before the assumption, or the body reads an updated version (Q14) |
+| `instances.load-in-loop` | a load of the chain in a CFG cycle, or the memory passed to a `sea.loop` that is not summarized: one prophecy index pins one value |
+
+Terms. Every load of `T`'s chain (the versions that descend from `T` by
+updates and branches), in program order. A load the assumption
+dominates is pinned right before itself; a load that dominates the
+assumption is pinned at the assumption point. Byte entries: the load's
+pointer is a `ptr.add` / `ptr.index` chain from `c` (or from `c`'s
+root, the offset of `c` subtracted), at offset τ; a load of w' bytes
+gets one term per offset j in `{0, w, 2w, ... < w'} ∪ {w' - 1}`, the
+entry `(τ + j) udiv w` (these are exactly the entries it touches,
+modulo 2^64: `utils/derive-instances.py`, straddle). Keyed and address
+cells: a one-cell load at `addr.from_int(x)` has the term `x - a` (`y`
+when x is `a + y`, `x` when the key is `from_int(t)`).
+
+Labels. `complete` when every load of the chain has a term, nothing else
+reads the chain's cells, the precondition has one dimension and no body
+operand or bound computed from `T`, it is the only precondition on `T`,
+and its witness is present; `incomplete` with the reasons otherwise:
+
+| reason | |
+|---|---|
+| `cross-cell` | two dimensions (use 8): sound, out of Theorem I-c |
+| `cross-cell-operand` | a body operand or bound computed from a load of `T`'s chain |
+| `several-preconditions` | another precondition on `T` (no common witness is checked) |
+| `range-read` | a `sea.memmove` source in the chain, a `sea.box.all` body that reads the chain (an assert's, or an assumption's that is not taken), a load of several cells of an address-indexed memory |
+| `pointer-not-chained` | a load whose pointer is not chained from `c`'s root (it may alias an entry), or whose address is not an `addr.from_int` |
+| `read-not-dominated` | a load that the assumption does not dominate and that does not dominate it |
+| `other-read` | another op uses a version of the chain |
+| `no-witness` | no witness function in the module |
+| `witness-unsupported` | the body uses a value that is not an integer, so no witness signature exists |
+
+The free-memory premise of I-c (`hfree`) is proved in sea-bed for every
+form taken here: one-byte cells of `Mem` from a root with no pointer
+pieces (`mem_byte_free`), keyed cells (`kmem_cell_free`) and w-byte
+entries under `w * N <= 2^64` (`mem_entry_free`; the domain assert's
+bound implies it). Exact address-indexed cells are read as keyed cells
+(one cell per address, independent). A `sea.mem.nondet` root with no
+update before the assumption has no pointer pieces.
+
+Witness. The pass looks for `@<program>.pre.<tag>.witness` in the module
+(`<tag>`: the box's `NameLoc` name, else `b<n>`, its position among the
+program's box ops), a `sea.func` defined there or declared and defined
+by a `--link` side file. Its signature: the values the body's claim uses
+besides the entry and constants, in order of first use (integers), then
+the index `k: i64`, returning the entry's type (`i<8w>` for byte
+entries, the cell type otherwise). Another signature is error
+`instances.witness-signature`. The pass asserts at a fresh index k (site
+`instances.<tag>.witness`): `(k ult N) implies φ(k, witness(..., k))`,
+named `sea.instances.witness`, so the witness obligation is an assert of
+the same program (role `witness`). A sat at that assert says the
+witness is wrong, nothing about the source.
+
+The rewrite, at the assumption point: the domain asserts (byte entries,
+one per distinct upper bound N: `(N == 0) or (N ule (2^64 - 1) udiv w
+and sea.ptr.dereferenceable(c, w * N))`, named `sea.instances.domain`),
+the witness assert, one `sea.nondet "instances.<tag>.<i>"` per term
+(fresh sites after every site of the program), the pins of the loads
+that dominate the assumption, then one branch per term (one per ordered
+pair of terms in two dimensions): `cond_br (e ult N), ^inst, ^join`,
+`^inst: <body at e>; assume; br ^join`. The `sea.box.all` and its
+assume are erased.
+
+The manifest (JSON, keys sorted, readers must not depend on the order):
+
+```json
+{
+  "format": "sea-instances-manifest",
+  "programs": {
+    "meta": {
+      "assumptions": [
+        {
+          "asserts": [{"at_name": "sea.instances.witness", "role": "witness"}],
+          "at": "in.mlir:6:10",
+          "dims": 1,
+          "entry_type": "i64",
+          "form": "keyed-cells",
+          "index": 0,
+          "instance_sites": [4],
+          "memory": {"name": "T", "site": 0, "type": "!sea.mem<!sea.addr<64>, i64, keyed>"},
+          "reasons": [],
+          "status": "complete",
+          "tag": "b0",
+          "terms": [{"at": "in.mlir:18:8", "part": 0, "pinned": "load", "site": 4}],
+          "witness": {"args": ["i64"], "name": "meta.pre.b0.witness", "present": true, "result": "i64"},
+          "witness_site": 3
+        }
+      ]
+    }
+  },
+  "version": 1
+}
+```
+
+- `programs.<name>.assumptions`: every `sea.box.all` assumption of the
+  program (a box whose claim reaches a `sea.assume`), in program order;
+  `index` its position in that list, `tag` as above, `at` / `at_inlined`
+  / `at_name` its location.
+- `status`: `complete`, `incomplete` (with `reasons`, sorted) or
+  `refused` (with `refusal`, the warning kind; a refused entry has only
+  `index`, `tag`, the location, `status` and `refusal`).
+- `memory`: the root's site, name and type; `form`: `byte-entries`,
+  `keyed-cells` or `address-cells`; `entry_type`; `entry_bytes` (byte
+  entries); `dims`.
+- `instance_sites`: the prophecy sites, one per term; `terms`: per term,
+  its `site`, the load's location, `part` (the byte offset j of a
+  straddling load) and `pinned` (`load` or `assumption`).
+- `asserts`: the asserts the pass adds, `role` `domain` or `witness`,
+  named by location as `assert-op` prints them.
+- `witness` (one dimension): the expected name and signature and whether
+  the module has it; `witness_site`, the index of its assert, when it
+  does.
+
+The summarized loop (use 7). The pass reads the program as it is: on
+the obligation program of `sea-summarize-loops{strip-markers}`, the
+summarized iteration's body is in the program's region and runs once, and
+its loads of an `ins` memory are loads of the root. So
+
+    sea-opt --mlir-print-debuginfo \
+      --sea-summarize-loops='strip-markers=true manifest=sum.json' in.mlir -o obl.mlir
+    sea-opt --mlir-print-debuginfo \
+      --sea-instantiate-assumes='manifest=inst.json' obl.mlir -o inst.mlir
+
+gives the precondition on the `ins` memory its instances in the
+iteration program (`test/VC/instantiate-assumes-loop.mlir`). Theorem I is
+a statement about any program, so the composition is sound; the two
+manifests are read together. `sea-summarize-loops` does not call the
+code itself; `instantiateAssumes(ProgramOp, InstantiateOptions)` is the
+entry point it would call.
+
 ## 6. Composition with the summaries stage
 
 Options of `sea-summarize-loops` (all need `strip-markers=true
@@ -1636,6 +1808,16 @@ that the unrolled controls stay cheap).
    `sea.box.all` assume that the pass does not take, still refused by
    `sea-vc`, `box-all.use-assume`. The equality form as `sea.box.set` on a
    byte data root, if Q22 is decided that way.
+
+   Status: implemented (section 5.6), with the tests above in
+   `test/Transforms/instantiate-assumes*.mlir` and
+   `test/VC/instantiate-assumes*.mlir`, a differential test against the
+   cell-by-cell expansion (`instantiate-assumes-expand.mlir`) and the z3
+   derivations (`utils/derive-instances.py`). Not done: the equality form
+   as `sea.box.set` (Q22 open), a common witness for several
+   preconditions on one memory (they are labelled incomplete), and
+   `sea-summarize-loops` calling the code itself: the summarized loop's
+   case is the composition of the two passes (5.6).
 4. **footprint and distinct.** The options, the declarations, the
    `within` and `distinct` asserts with the straight-line ghost D,
    `instrument-only`, the manifest version 2 (roles, functions, writes).
