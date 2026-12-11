@@ -64,13 +64,18 @@ bool writeExprTerms(llvm::raw_ostream &os, ExprFactory &efac,
     for (NodeId n : cone)
       layered |= arr->isLayerOp(n) || !arr->arraySort(n).empty();
   }
-  // the layer ptr-erasure, listed when the cone has a pointer operator
+  // the layer ptr-erasure, listed when the cone has a pointer operator, by
+  // the kind of the Expr node it was imported from. A guard: no caller of
+  // today reaches it (pureBv callers refuse such a cone, a term file read
+  // back has apps only, without an origin), so a pointer operator is never
+  // written without its layer.
   bool ptrOps = false;
   for (NodeId n : cone)
-    if (A.op(n) == Op::Opaque && isPtrOpName(B.opaqueName(A.param(n)))) {
-      ptrOps = true;
-      break;
-    }
+    if (Expr o = B.origin(n))
+      if (o->op().getFamilyId() == OpFamilyId::PtrOp) {
+        ptrOps = true;
+        break;
+      }
   if (pureBv) {
     // what is outside the Boolean / bit-vector layer, by kind, counted
     std::map<std::string, uint64_t> foreign;
@@ -125,17 +130,7 @@ bool writeExprTerms(llvm::raw_ostream &os, ExprFactory &efac,
   }
   std::string text, why;
   llvm::raw_string_ostream ts(text);
-  TermLayer layer;
-  if (layered)
-    layer = arr->layer();
-  else
-    layer.line = [](NodeId, std::string &, std::string &, std::vector<NodeId> &,
-                    std::string &) { return true; };
-  layer.words.clear();
-  if (ptrOps)
-    layer.words.push_back("ptr-erasure");
-  if (layered)
-    layer.words.push_back("arrays");
+  TermLayer layer = makeTermLayer(layered ? arr.get() : nullptr, ptrOps);
   if (!writeTerms(ts, A, rs, B, sortOf, why,
                   layered || ptrOps ? &layer : nullptr)) {
     err = {"terms.sort", why};

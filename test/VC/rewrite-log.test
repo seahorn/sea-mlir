@@ -65,7 +65,7 @@ PTRHEAD: "version":2,"layers":["bv","ptr-erasure"]
 PTRHEAD: "rule":"cmp.ite-push","class":"ptr(bool)"
 RUN: FileCheck %s --check-prefix=PTRSORT < %t/ptr.in.terms
 PTRHDR: sea-terms 2 bv ptr-erasure
-RUN: FileCheck %s --check-prefix=PTRHDR --match-full-lines < %t/ptr.in.terms
+RUN: head -n 1 %t/ptr.in.terms | FileCheck %s --check-prefix=PTRHDR --match-full-lines
 RUN: head -n 1 %t/ptr.out.terms | FileCheck %s --check-prefix=PTRHDR --match-full-lines
 RUN: head -n 1 %t/bug.in.terms | FileCheck %s --check-prefix=BVHDR --match-full-lines
 BVHDR: sea-terms 1

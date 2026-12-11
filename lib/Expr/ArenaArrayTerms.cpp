@@ -16,6 +16,21 @@
 namespace expr {
 namespace arena {
 
+TermLayer makeTermLayer(const ArrayTermLayer *arr, bool ptr) {
+  TermLayer layer;
+  if (arr)
+    layer = arr->layer();
+  else
+    layer.line = [](NodeId, std::string &, std::string &, std::vector<NodeId> &,
+                    std::string &) { return true; };
+  layer.words.clear();
+  if (ptr)
+    layer.words.push_back("ptr-erasure");
+  if (arr)
+    layer.words.push_back("arrays");
+  return layer;
+}
+
 ArrayTermLayer::ArrayTermLayer(const Arena &A, ExprBridge &B, bool ptrAsBv)
     : m_A(A), m_B(B), m_ptrAsBv(ptrAsBv),
       m_tc(std::make_unique<TypeChecker>()) {

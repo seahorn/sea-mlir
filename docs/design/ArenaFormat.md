@@ -333,8 +333,8 @@ sorts `bool`, `bv<w>` and `other`, and the foreign layer.
 The layer `ptr-erasure` has no sorts of its own: its operators (`ptr-index`,
 `ptr-index-nusw`, `ptr-index-nuw`, `offset`, `ptr-diff`, `ptr-eq`,
 `overlap`, `addr`, `ptr-to-int`, `ptr-from-int`, `ptr-to-bits`,
-`ptr-from-bits`, `ptr-segment`) are `app` nodes, and their meaning is given
-by the log (RewriteLog.md, "Pointers"). A term file with an `app` of one of
+`ptr-from-bits`, `ptr-segment`) are `app` nodes, and their meaning is their
+erasure, defined in RewriteLog.md, "Pointers". A term file with an `app` of one of
 these names lists the layer; the checker refuses one that does not
 (`terms.layer`).
 
@@ -352,8 +352,10 @@ the version.
 
 The arena log (Arena.md, "Log format"; RewriteLog.md, "Header") follows the
 same scheme: `{"t":"arena","version":1}` is the core, version 2 has
-`"layers":["bv",...]`. A term file's layers are the layers of its log
-(RewriteLog.md, "Header").
+`"layers":["bv",...]`. A term file's layers are among its log's layers; the writers list all of
+them (RewriteLog.md, "Header"). The writers of ArenaCompare.cpp and
+`sea-rewrite-bench --to-terms` see only lowered queries and write
+`sea-terms 1`.
 
 ### The arrays layer
 

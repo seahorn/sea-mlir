@@ -129,8 +129,8 @@ with layers has term files with the same layers, `sea-terms 2 bv ptr-erasure`,
 `sea-terms 2 bv arrays` or `sea-terms 2 bv ptr-erasure arrays`. The
 checker refuses a term file that lists a layer its log lacks, and one with
 a pointer operator whose header lacks `ptr-erasure` (both `terms.layer`);
-a file that lists fewer layers than its log is read with those it lists. A version 1 header with a layer list is
-refused (`log.format`), as is a version the checker does not read
+a file that lists fewer layers than its log is read with those it lists.
+A version 1 header with a layer list is refused (`log.format`), as is a version the checker does not read
 (`log.version`) and a layer it does not support (`log.layer`). Checkers
 that read only version 1 (the Lean readers) refuse version 2 logs and
 term files whole.

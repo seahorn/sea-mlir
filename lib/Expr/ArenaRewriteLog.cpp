@@ -207,17 +207,7 @@ struct RewriteLog::Impl {
     llvm::raw_string_ostream ts(text);
     // the term file lists the layers the log declares (bv, ptr-erasure,
     // arrays)
-    TermLayer layer;
-    if (arr)
-      layer = arr->layer();
-    else
-      layer.line = [](NodeId, std::string &, std::string &,
-                      std::vector<NodeId> &, std::string &) { return true; };
-    layer.words.clear();
-    if (ptr)
-      layer.words.push_back("ptr-erasure");
-    if (arr)
-      layer.words.push_back("arrays");
+    TermLayer layer = makeTermLayer(arr.get(), ptr);
     if (!writeTerms(
             ts, A, roots, B, [&](NodeId n) { return B.peekSort(n); }, err,
             ptr || arr ? &layer : nullptr))

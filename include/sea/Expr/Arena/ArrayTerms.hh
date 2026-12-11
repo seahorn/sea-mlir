@@ -29,6 +29,13 @@ namespace expr {
 class TypeChecker;
 namespace arena {
 
+class ArrayTermLayer;
+
+/// The layer of a term file for writeTerms: the words `ptr-erasure` (if
+/// \p ptr) and `arrays` (if \p arr), the arrays layer's lines (none
+/// without \p arr: every node is written as the core does).
+TermLayer makeTermLayer(const ArrayTermLayer *arr, bool ptr);
+
 class ArrayTermLayer {
 public:
   ArrayTermLayer(const Arena &A, ExprBridge &B, bool ptrAsBv);
