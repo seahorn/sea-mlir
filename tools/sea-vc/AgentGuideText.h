@@ -453,7 +453,7 @@ LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
      part that timed out: strengthen or split the lemma at its at=)
   4. one assert only: --split-asserts-only=<name> (or fields copied from
      its part line: "name=<n> inlined-at=<loc>", at=, conjunct=, part=);
-     the asserts it assumes are not checked: under= assumed-asserts; no
+     the asserts it assumes are not checked: under= earlier-asserts; no
      match or several: error (candidates listed), no part run
 
 READ (jsonl kind: fields):

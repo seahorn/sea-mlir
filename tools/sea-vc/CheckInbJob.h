@@ -1927,7 +1927,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // no part, and what the folds used is not known: assumed too
     if (selected &&
         (*selected >= parts.size() || partChecks[*selected].assumed != 0))
-      under.insert("assumed-asserts");
+      under.insert("earlier-asserts");
     // a premise the job discharges: A-SEP, A-NULL, A-NOWRAP only when
     // listed. Not in under= for a part, nor for the cut query, whose
     // accesses up to the cut are all checks it assumes (Unroll.md,

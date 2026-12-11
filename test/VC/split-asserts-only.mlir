@@ -3,7 +3,7 @@
 // (name=, at=, inlined-at=, conjunct=, part=; a lone word is a name). Its
 // part is the one of the full split, the other asserts assumed on the way
 // to it and not checked: `split-asserts.only:` says how many, and under=
-// names `assumed-asserts` when the checked assert rests on some. Exactly
+// names `earlier-asserts` when the checked assert rests on some. Exactly
 // one assert must match: none or several is an error, no part run.
 // RUN: sea-vc %s --program=p --lower --range-fold=on --split-asserts --split-asserts-only=claim.ne | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --program=p --lower --range-fold=on --split-asserts --split-asserts-only=at=main.c:13:3 | FileCheck %s --check-prefix=UNSAT
@@ -35,7 +35,7 @@
 // SAT-NEXT: nondet: site=0 callee=x width=8 value=5 part=1{{$}}
 // SAT-NOT: split-asserts.part:
 // SAT: split-asserts.parts: total=1 unsat=0 sat=1
-// SAT: split-asserts.under: assumed-asserts
+// SAT: split-asserts.under: earlier-asserts
 // SAT: result: sat
 
 // A holding assert: unsat under the two asserts before it.
@@ -44,7 +44,7 @@
 // UNSAT: split-asserts.part: 2 at=main.c:13:3 assumed=2 result=unsat status=0 time=
 // UNSAT-NOT: split-asserts.part:
 // UNSAT: split-asserts.parts: total=1 unsat=1 sat=0
-// UNSAT: split-asserts.under: assumed-asserts
+// UNSAT: split-asserts.under: earlier-asserts
 // UNSAT: result: unsat
 
 // Folded in its own part, assuming nothing: no solver, nothing assumed.
@@ -58,7 +58,7 @@
 // asserts are assumed.
 // FSPLIT: split-asserts.only: part=3 asserts=4 unchecked=3
 // FSPLIT-NEXT: split-asserts.part: 3 at=main.c:9:3 name=claim.lt result=unsat status=0 folded=split{{$}}
-// FSPLIT: split-asserts.under: assumed-asserts
+// FSPLIT: split-asserts.under: earlier-asserts
 // FSPLIT: result: unsat
 
 // NONE: --split-asserts-only='nosuch': no assert matches (4 asserts; no part run)
@@ -80,7 +80,7 @@
 
 // JSON: {"kind":"split-asserts.only","part":1,"asserts":4,"unchecked":3,"text"
 // JSON: {"kind":"split-asserts.part","part":1,"at":"main.c:12:3","at_name":"claim.ne","assumed":1,"result":"sat"
-// JSON: {"kind":"split-asserts.under","under":"assumed-asserts","text"
+// JSON: {"kind":"split-asserts.under","under":"earlier-asserts","text"
 // JSONAMB: {"kind":"diag","level":"error","tag":"vc.split-asserts-only-ambiguous",{{.*}}"notes":["  part=0 at=h.c:3:5 inlined-at=main.c:10:3 name=chk","  part=1 at=h.c:3:5 inlined-at=main.c:11:3 name=chk"]
 
 // The job directory holds the selected part only.

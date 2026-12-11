@@ -81,7 +81,7 @@
   separated by blanks; a word without `=` is a name), copied from a run
   without the option. It runs only that assert's part, with the asserts
   before it assumed and not checked: `split-asserts.under:` lists
-  `assumed-asserts` when it assumes any, and a line
+  `earlier-asserts` when it assumes any, and a line
   `split-asserts.only: part=<i> asserts=<n> unchecked=<n>` follows the
   split line. An assert settled before the solver (`folded=`) is selected
   the same way. No match is error `vc.split-asserts-only-none`, several

@@ -467,7 +467,7 @@ asserts before it on a path are assumed, as in every part, but here no
 other part checks them. Its answer is the run's `result:`. A sat is a
 counterexample of the program (it fails the assert after passing the
 asserts before it); an unsat holds only under the assumed asserts, so
-`split-asserts.under:` lists `assumed-asserts` when the part assumes any
+`split-asserts.under:` lists `earlier-asserts` when the part assumes any
 (`assumed=` above 0) and for an assert settled before the split
 (`folded=split`), whose folds may have used them. An assert settled
 before the solver is selected like any other and prints its `folded=`
