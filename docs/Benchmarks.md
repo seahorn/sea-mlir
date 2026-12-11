@@ -71,7 +71,9 @@ bench.py does not read the field; it is curation.
 
 `replay: impossible` is for a sat job whose model the interpreter cannot
 run: the program updates memory without `inplace`
-([In place](design/Memory.md#in-place-the-inplace-attribute)), so sea-vc
+([In place](design/Memory.md#in-place-the-inplace-attribute)), or the
+replay reached the interpreter step limit (a `sea.box.set` of many cells),
+so sea-vc
 prints `solver-answer: sat`, then error `vc.replay-impossible` and
 `result: unknown`, and exits 1. The VC
 is exact and the verdict is sat, but the counterexample is not confirmed.

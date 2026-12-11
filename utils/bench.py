@@ -77,7 +77,8 @@ OUTPUT of run: stats.csv (job config rep wall cpu status verdict + every BRUNCH_
   and BRUNCH_STAT result do not count; column `result`; the last such line if an older sea-vc printed two):
   rc 0/3 give it (rc 3: `result: unknown`, e.g. after a mem-limit hit in the replay; no `result:` line: error).
   rc 1 after `solver-answer: sat` with error vc.replay-impossible (the in-place
-  interpreter cannot run the model: a memory update without `inplace`) is verdict sat, column replay=impossible;
+  interpreter cannot run or finish the model: a memory update without `inplace`,
+  or the interpreter step limit) is verdict sat, column replay=impossible;
   any other rc 1 after a verdict is error; memout needs bad_alloc / out of memory, or rc 16 / abort / segv
   with no verdict printed. A timeout is a timeout even after a printed verdict (stats `result` keeps it).
 compare prints `key: value` lines; verdict disagreements first, `DISAGREE-SAT-UNSAT` is a soundness bug.
@@ -553,7 +554,8 @@ def run_one(vc, mlir, cfg, cfgname, job, rep, outdir, timeout, mem):
         and "vc.replay-impossible" in err + out
     ):
         # sat with an exact VC whose model the in-place interpreter cannot run
-        # (a memory update without `inplace`, docs/design/Memory.md): the
+        # (a memory update without `inplace`, docs/design/Memory.md, or the replay
+        # reached the interpreter step limit): the
         # verdict stands, the replay is impossible (manifest `replay: impossible`)
         verdict, replay = "sat", "impossible"
     elif oom or (

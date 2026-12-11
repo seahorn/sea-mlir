@@ -957,7 +957,10 @@ def Sea_MemSetOp : Sea_MemUpdateOp<"memset", [
   let description = [{
     `value` is one index unit (an i8 for byte-addressed memory), as LLVM's
     memset; in a word layout each k-byte cell becomes k copies of it, and
-    `len` (bytes) must cover whole cells.
+    `len` (bytes) must cover whole cells. A keyed cell wider than i8 (an
+    i16 shadow plane) gets the byte repeated across it, and a value of the
+    cell's width is a type error: write such a cell with `sea.box.set` and
+    a constant body.
   }];
   let arguments = (ins Sea_Mem:$mem, Sea_Index:$addr, Sea_BV:$value,
                    Sea_BV:$len, UnitAttr:$inplace, OptionalAttr<ConfinedAttr<I64Attr, [IntPositive]>>:$align,

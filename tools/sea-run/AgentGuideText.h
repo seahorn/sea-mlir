@@ -272,6 +272,9 @@ SESSION:
 
 SOURCES (each a corpus file that --input-file reads):
   sea-vc text output     nondet: / memread: lines, ctx= kept
+  sea-vc --split-asserts one model per part that printed one (part=<i>):
+                         keep one part's lines (grep 'part=<i>$'); mixed
+                         parts merge silently, the later part wins
   --fuzz-out files       failure-<t>.txt, cov-<t>.txt: <site>=<v> lines
   reach witnesses        <dir>/reach-<k>.txt of --reach-witness (sea-run,
                          sea-vc)

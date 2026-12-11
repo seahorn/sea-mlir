@@ -1425,9 +1425,10 @@ static cl::opt<unsigned>
 /// (\p limit, as text). Says the backend and the limit, the query's size and
 /// arithmetic shape (\p shape: the census of --arith-stats, one walk of the
 /// query after the solve) and where to look next: the --agent topics, and the
-/// nla profile for nonlinear operations under z3 without int-blasting.
+/// nla profile for nonlinear operations under z3 without int-blasting, and
+/// --ackermannize=off when the Ackermann lowering (\p ackOn) made the query.
 static void warnSolveLimit(const sea::ArithStats::Brief &shape,
-                           const std::string &limit) {
+                           const std::string &limit, bool ackOn) {
   using K = sea::ArithStats;
   const uint64_t nonconst = shape.byKind[K::NonConst];
   const uint64_t ite = shape.byKind[K::IteNum] + shape.byKind[K::IteSym];
@@ -1459,6 +1460,9 @@ static void warnSolveLimit(const sea::ArithStats::Brief &shape,
            "docs/agents/profiles.md)";
   if (ite)
     msg += "\n  try: --agent=split (mul/div/rem of a path-merged value)";
+  if (ackOn)
+    msg += "\n  try: --ackermannize=off (the Ackermann lowering is on; the "
+           "array form can solve faster or slower)";
   sea::diag::warn("vc.solve-timeout", msg);
 }
 
@@ -8305,8 +8309,8 @@ int main(int argc, char **argv) {
         else
           limit = "the solver's resource limit (reason: " + why + ")";
         warnSolveLimit(
-            sea::ArithStats(query, origins, /*withConds=*/false).brief(),
-            limit);
+            sea::ArithStats(query, origins, /*withConds=*/false).brief(), limit,
+            ackOn && ack.stats().lowered > 0);
       } else if (!memHit) {
         sea::diag::warn("vc.unknown",
                         "the solver returned unknown" +
@@ -8845,14 +8849,25 @@ int main(int argc, char **argv) {
     }
     // The interpreter could not run the program (e.g. memory updates that are
     // not in place): no counterexample, but no evidence of a VC bug either.
-    if (replay.run.status == sea::RunStatus::Error) {
+    // The step limit is the same: the run did not finish, which says
+    // nothing about the VC (a sea.box.set of many cells runs its body once
+    // per cell).
+    // A value mismatch or a claim seen before the cut-off still decides
+    // (below); only a run that shows neither is unconfirmed.
+    if (replay.run.status == sea::RunStatus::Error ||
+        (replay.run.status == sea::RunStatus::StepLimit &&
+         replay.mismatches.empty() && !claimSeen)) {
       gResultReason = "replay-impossible";
-      sea::diag::error("vc.replay-impossible",
-                       "sat, but the counterexample cannot be replayed: " +
-                           replay.run.message,
-                       replay.run.at
-                           ? std::optional<Location>(replay.run.at->getLoc())
-                           : std::nullopt);
+      sea::diag::error(
+          "vc.replay-impossible",
+          "sat, but the counterexample cannot be replayed: " +
+              (replay.run.status == sea::RunStatus::StepLimit
+                   ? std::string("the replayed run reached the interpreter "
+                                 "step limit (e.g. a sea.box.set of many "
+                                 "cells: the interpreter runs every cell)")
+                   : replay.run.message),
+          replay.run.at ? std::optional<Location>(replay.run.at->getLoc())
+                        : std::nullopt);
       return settleSat(1);
     }
     // with initial words, a trusted `align` that does not hold makes the

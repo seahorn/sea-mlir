@@ -187,10 +187,18 @@ the job sees one check per set. The job runs `--seam`: a set of a
 symbolic count is the mgen term there.
 Shadow sets get none.
 
+**Wide cells and memset.** `sea.memset` writes i8 units: on a keyed cell
+wider than i8 (an i16 shadow plane) the byte is repeated across the cell,
+and a value of the cell's width is a type error. A cell of that width is
+written by a `sea.box.set` with a constant body (a pointer-indexed memory
+has byte cells only).
+
 **Replay.** A sat model with a large n replays through the interpreter,
 which runs the body once per cell up to the step limit; a model with
 n above 2^20 cells cannot be replayed (unconfirmed, as `--replay-original`
-with box.all).
+with box.all). A run that reaches the step limit earlier (a few hundred
+thousand cells, by the body's size) is the same outcome: error
+`vc.replay-impossible`, `result: unknown`, exit 1, not a VC bug.
 
 ## SeaM: the mgen term
 

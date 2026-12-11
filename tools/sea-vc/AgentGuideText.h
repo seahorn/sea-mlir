@@ -157,7 +157,8 @@ WHEN THE REPLAY DOES NOT CONFIRM (exit code -> meaning -> next):
   6  (--replay-original) the lowered program fails, the input does not:
      a lowering bug, or behaviour that depends on placement
   1 with `result: unknown` (jsonl reason replay-impossible): a memory update
-     without inplace cannot be replayed (warning vc.update-not-inplace)
+     without inplace cannot be replayed (warning vc.update-not-inplace),
+     or the replay reached the interpreter step limit
 
 PRINTS (show values in the counterexample; the VC ignores them):
   sea.print "t" = "x" : i64        weak: by name (loc("x") or nd.<site>);
@@ -441,10 +442,12 @@ LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
   1. sea-vc p.mlir --lower --recover-asserts --split-asserts --split-asserts-log
        one part per sassert, the asserts before it on its path assumed
   2. read split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...]
-     [conjunct=<i>/<n>] assumed=<n> result= time= (conjunct: which part
-     of a split or.cond; inlined-at: an inlined assert's call sites,
-     innermost caller first; at= is its own position)
-     (split-asserts.assumed: <i> <loc> ...: the lemmas it rests on)
+     [name=<n>] [conjunct=<i>/<n>] assumed=<n> result= time= (conjunct:
+     which part of a split or.cond; inlined-at: an inlined assert's call
+     sites, innermost caller first; at= is its own position; name: its
+     location's name) (split-asserts.assumed: <i> <loc> ...: the lemmas
+     it rests on); folded=part|split: settled before the solver (unsat,
+     no time); a part's model lines follow it: nondet: ... part=<i>
   3. result: a part's error status wins; else sat if a part is sat (its
      at= is the failing lemma); unsat iff every part is; else unknown (a
      part that timed out: strengthen or split the lemma at its at=)
@@ -735,7 +738,8 @@ STATUS (code: condition -> meaning -> next step):
   1  error: bad input or flags, unsupported op, replay impossible
      -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...)
      -> fix the input or flags; replay-impossible: a memory update
-        without inplace (warning vc.update-not-inplace)
+        without inplace (warning vc.update-not-inplace), or the
+        replay reached the interpreter step limit
   2  sat, but the replay disagrees with the model (a value differs, no
      failure: vc.replay-no-failure; vc.ackermann-inconsistent)
      -> a bug in the VC or the interpreter, or a load of a clobbered
