@@ -336,7 +336,11 @@ The layer `ptr-erasure` has no sorts of its own: its operators (`ptr-index`,
 `ptr-from-bits`, `ptr-segment`) are `app` nodes, and their meaning is their
 erasure, defined in RewriteLog.md, "Pointers". A term file with an `app` of one of
 these names lists the layer; the checker refuses one that does not
-(`terms.layer`).
+(`terms.layer`). Under the layer these names are reserved: a node named as
+one of them (except `ptr-segment`) with the wrong number or sorts of
+arguments, an argument of sort `other` that is not an integer atom, or an
+overlap width below 1 is malformed and is `d.sort`, in a log's `d` step and
+in a term file.
 
 A reader rejects a version it does not read, a layer it does not support
 (`terms.layer`), a layer named twice, a version 2 header without `bv`, a

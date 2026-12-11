@@ -168,6 +168,44 @@ CASES["order-nolayer"] = CASES["order"]
 # a log without ptr-erasure and term files that list it: the log lacks it
 CASES["order-filelayer"] = CASES["order"][:5] + ([],)
 
+# malformed pointer nodes under ptr-erasure (d.sort): the node line over
+# the atoms of A (ids 3..7: other 1, other 0, other k, other 0x1A, bool z),
+# once in a log's d step (<kind>-log, among the new lines, not in the
+# files) and once in a term file (<kind>-terms)
+A = (
+    '3 atom other "1"\n4 atom other "0"\n5 atom other "k"\n'
+    '6 atom other "0x1A"\n7 atom bool "z"\n'
+)
+MALFORMED = {
+    "arity": '8 app bv64 "ptr-index" 0 3\n',
+    "sort": '8 app bv64 "ptr-index" 7 4 3 4\n',
+    "int": '8 app bv64 "ptr-index" 0 1 5 4 4\n',
+    "hex": '8 app bv64 "ptr-index" 0 1 6 4 4\n',
+    "overlap-n": '8 app bool "overlap" 0 4 1 3\n',
+    "overlap-m": '8 app bool "overlap" 0 3 1 4\n',
+}
+for kind, node in MALFORMED.items():
+    tail = "9 = bool 8 1\n" if node.split()[2] == "bv64" else ""
+    out = P + "2 = bool 0 1\n"
+    CASES["bad-%s-log" % kind] = (
+        P + "2 = bool 0 1\n",
+        A + node,
+        [],
+        2,
+        out,
+        ["ptr-erasure"],
+    )
+    CASES["bad-%s-terms" % kind] = (
+        P + "2 = bool 0 1\n" + A + node + tail,
+        "",
+        [],
+        2,
+        out,
+        ["ptr-erasure"],
+    )
+# without the layer the names are not reserved: the same node is foreign
+CASES["bad-int-noext"] = CASES["bad-int-log"][:5] + ([],)
+
 
 def main(out):
     for name, (inp, new, steps, root, outp, ext) in CASES.items():

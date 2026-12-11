@@ -256,6 +256,13 @@ Expr library prints it: a decimal, or for a magnitude of 65535 or more
 `0x` and the hexadecimal digits, the sign after the `0x`
 (`TerminalTrait<mpz_class>::print`, include/sea/Expr/ExprOpCore.hh).
 
+Under the layer the names of these operators are reserved, `ptr-segment`
+excepted (it stays foreign). A node with one of them that has the wrong
+number or sorts of arguments, an `other` argument that is not an integer
+atom, or an overlap width below 1 is malformed: `d.sort`, at the `d` step
+of a log and at the line of a term file (the arena-check.py `ptr_ok`, the
+Lean checker's `Sem.ptrOk`). Without the layer such a node is foreign.
+
 | operator (term file name) | definition (w the address width) |
 |---|---|
 | `ptr-index`, `ptr-index-nusw`, `ptr-index-nuw` `(b, x1, s1, ..., xm, sm, c, K)` | `b + x1*s1 + ... + xm*sm + c + K` mod 2^w (the promise of `-nusw` / `-nuw` is not part of the value) |

@@ -68,5 +68,38 @@ NOEXT: error: [e.ptr] {{.*}} the log does not declare the ptr-erasure extension
 RUN: not %{chk} %t/order-unknown.log --input %t/order-unknown.in.terms --output %t/order-unknown.out.terms | FileCheck %s --check-prefix=UNKNOWN
 UNKNOWN: error: [log.layer] line 1: the log needs the layer ptr-theory, which this checker does not support
 
+// a malformed pointer node under ptr-erasure (wrong arity, wrong sorts, an
+// integer slot that is not an integer atom, a width below 1) is d.sort, in
+// a log's d step and in a term file
+RUN: not %{chk} %t/bad-arity-log.log --unbound | FileCheck %s --check-prefix=LARITY
+LARITY: error: [d.sort] line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-arity-terms.log --input %t/bad-arity-terms.in.terms --output %t/bad-arity-terms.out.terms | FileCheck %s --check-prefix=TARITY
+TARITY: error: [d.sort] {{.*}}bad-arity-terms.in.terms:line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-sort-log.log --unbound | FileCheck %s --check-prefix=LSORT
+LSORT: error: [d.sort] line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-sort-terms.log --input %t/bad-sort-terms.in.terms --output %t/bad-sort-terms.out.terms | FileCheck %s --check-prefix=TSORT
+TSORT: error: [d.sort] {{.*}}bad-sort-terms.in.terms:line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-int-log.log --unbound | FileCheck %s --check-prefix=LINT
+LINT: error: [d.sort] line 10 d 8: {{.*}}is not an integer atom
+RUN: not %{chk} %t/bad-int-terms.log --input %t/bad-int-terms.in.terms --output %t/bad-int-terms.out.terms | FileCheck %s --check-prefix=TINT
+TINT: error: [d.sort] {{.*}}bad-int-terms.in.terms:line 10 d 8: {{.*}}is not an integer atom
+RUN: not %{chk} %t/bad-hex-log.log --unbound | FileCheck %s --check-prefix=LHEXA
+LHEXA: error: [d.sort] line 10 d 8: {{.*}}is not an integer atom
+RUN: not %{chk} %t/bad-hex-terms.log --input %t/bad-hex-terms.in.terms --output %t/bad-hex-terms.out.terms | FileCheck %s --check-prefix=THEXA
+THEXA: error: [d.sort] {{.*}}bad-hex-terms.in.terms:line 10 d 8: {{.*}}is not an integer atom
+RUN: not %{chk} %t/bad-overlap-n-log.log --unbound | FileCheck %s --check-prefix=LOVERLAPN
+LOVERLAPN: error: [d.sort] line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-overlap-n-terms.log --input %t/bad-overlap-n-terms.in.terms --output %t/bad-overlap-n-terms.out.terms | FileCheck %s --check-prefix=TOVERLAPN
+TOVERLAPN: error: [d.sort] {{.*}}bad-overlap-n-terms.in.terms:line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-overlap-m-log.log --unbound | FileCheck %s --check-prefix=LOVERLAPM
+LOVERLAPM: error: [d.sort] line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-overlap-m-terms.log --input %t/bad-overlap-m-terms.in.terms --output %t/bad-overlap-m-terms.out.terms | FileCheck %s --check-prefix=TOVERLAPM
+TOVERLAPM: error: [d.sort] {{.*}}bad-overlap-m-terms.in.terms:line 10 d 8: {{.*}}breaks the sort rules
+
+// without the layer the names are not reserved
+RUN: %{chk} %t/bad-int-noext.log --unbound | FileCheck %s --check-prefix=NOLAYERMAL
+NOLAYERMAL-NOT: d.sort
+NOLAYERMAL: verdict: partial
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

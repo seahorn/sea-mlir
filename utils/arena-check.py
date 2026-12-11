@@ -1077,6 +1077,27 @@ class Checker:
             self.congruence_add(n)
         self.n["d"] += 1
 
+    def check_ptr_node(self, s, name, args, bad):
+        """The layer ptr-erasure reserves the names of PTR_DEFS: a node
+        named so is malformed (d.sort) unless its arguments are of the
+        sorts of the operator and every argument of sort other is an
+        integer atom. Sorts not yet known are not judged."""
+        if not known(s.sort) or not all(known(a) for a in args):
+            return
+        ints = []
+        for a, srt in zip(s.args, args):
+            if srt == "other":
+                v = None
+                if self.op[a] == "atom":
+                    v = int_of_name(self.param[a])
+                if v is None:
+                    bad(
+                        "argument %d of the pointer operator is not an integer atom" % a
+                    )
+                ints.append(v)
+        if not ptr_ok(name, ints, s.sort, args):
+            bad("breaks the sort rules of the pointer operator")
+
     def check_sort(self, s, op):
         srt = s.sort
         args = [self.sort[a] for a in s.args]
@@ -1092,6 +1113,8 @@ class Checker:
             if not ("arrays" in self.ext and ARRAYS.array_sort(srt)):
                 bad("not a sort")
         if op.startswith("opaque:"):
+            if "ptr-erasure" in self.ext and op[len("opaque:") :] in PTR_DEFS:
+                self.check_ptr_node(s, op[len("opaque:") :], args, bad)
             return
         if op in ARRAY_OPS:
             ARRAYS.check_sort(srt, op, args, bad)
@@ -3314,13 +3337,65 @@ def ptr_int(chk, n, what):
     a magnitude of 65535 or more `0x` and the hexadecimal digits of the
     value, with its sign after the `0x`."""
     t = chk.param[n] if chk.op[n] == "atom" and chk.sort[n] == "other" else None
+    v = int_of_name(t)
+    if v is None:
+        raise PtrUndefined("%s is not an integer literal: %s" % (what, chk.describe(n)))
+    return v
+
+
+def int_of_name(t):
+    """The integer an atom name denotes (see ptr_int), or None."""
     m = re.fullmatch(r"(-?[0-9]+)|0x(-?)([0-9a-f]+)", t or "")
     if m and m.group(1) is not None:
         return int(m.group(1), 10)
     if m:
         v = int(m.group(3), 16)
         return -v if m.group(2) else v
-    raise PtrUndefined("%s is not an integer literal: %s" % (what, chk.describe(n)))
+    return None
+
+
+def ptr_idx_sorts(w, k):
+    """The sorts of the index part of a pointer index: k pairs (index bv w,
+    stride other), then the constant and K (other)."""
+    return ["bv%d" % w, "other"] * k + ["other", "other"]
+
+
+def ptr_ok(name, ints, srt, args):
+    """Whether a node named as a pointer operator has the sorts of
+    PTR_DEFS (the checker of the Lean replay: Sem.ptrOk): result sort srt,
+    argument sorts args, ints the integers of its other-sorted arguments."""
+    w = width(srt)
+    if name.startswith("ptr-index"):
+        return (
+            w is not None
+            and len(ints) >= 2
+            and args == ["bv%d" % w] + ptr_idx_sorts(w, len(ints) - 2)
+        )
+    if name == "offset":
+        return (
+            w is not None and len(ints) >= 3 and args == ptr_idx_sorts(w, len(ints) - 2)
+        )
+    if name == "ptr-diff":
+        return w is not None and not ints and args == [srt, srt]
+    if name == "ptr-eq":
+        return (
+            srt == "bool"
+            and not ints
+            and len(args) == 2
+            and args[0] == args[1]
+            and width(args[0]) is not None
+        )
+    if name == "overlap":
+        v = width(args[0]) if args else None
+        return (
+            srt == "bool"
+            and v is not None
+            and len(args) == 4
+            and args == ["bv%d" % v, "other", "bv%d" % v, "other"]
+            and ints[0] >= 1
+            and ints[1] >= 1
+        )
+    return w is not None and not ints and args == [srt]
 
 
 def ptr_width(chk, n, ws, args):
