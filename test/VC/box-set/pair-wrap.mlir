@@ -18,6 +18,24 @@
 // RUN: sea-vc %s --lower --seam --program=unwritten | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --lower --seam --seam-box-set=symbolic --program=unwritten | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --lower --mem=lambda --program=unwritten | FileCheck %s --check-prefix=UNSAT
+// --split-asserts runs the lowering per part, deferral included:
+// RUN: sea-vc %s --lower --seam --seam-box-set=symbolic --split-asserts --program=written | FileCheck %s --check-prefix=SPLIT
+// A constant count above the clamp (16-bit pointer, stride 4096: 2^(16-12)
+// = 16 cells; count 20) stays a constant after sea-lower-shadow (the
+// clamp, 16), so the expansion after it still runs. The run from a + 8
+// writes a + 8 + 4096t, t < 16: a + 8 holds 1 (@clamp_const, unsat); a
+// wrapped store chain of 20 cells would overwrite it with 17 at t = 16
+// (@clamp_const_bad claims 17: sat).
+// RUN: sea-run %s --program=clamp_const --missing=zero | FileCheck %s --check-prefix=RUN-OK
+// RUN: sea-run %s --program=clamp_const_bad --missing=zero | FileCheck %s --check-prefix=RUN-FAIL
+// RUN: sea-vc %s --lower --program=clamp_const | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %s --lower --seam --program=clamp_const | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %s --lower --seam --seam-box-set=symbolic --program=clamp_const | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %s --lower --mem=lambda --program=clamp_const | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %s --lower --program=clamp_const_bad --replay-original | FileCheck %s --check-prefix=SAT
+// RUN: sea-vc %s --lower --seam --program=clamp_const_bad --replay-original | FileCheck %s --check-prefix=SAT
+// RUN: sea-vc %s --lower --seam --seam-box-set=symbolic --program=clamp_const_bad --replay-original | FileCheck %s --check-prefix=SAT
+// RUN: sea-vc %s --lower --mem=lambda --program=clamp_const_bad --replay-original | FileCheck %s --check-prefix=SAT
 // The pass alone cannot expand such a set before its keys exist:
 // RUN: not sea-opt %s --sea-expand-box-set 2>&1 | FileCheck %s --check-prefix=REFUSE
 // REQUIRES: z3
@@ -28,6 +46,7 @@
 // SAT: result: sat
 // UNSAT: result: unsat
 // REFUSE: [box-set.shadow-pointer-expand]
+// SPLIT: result: sat
 
 !s = !sea.mem<!sea.ptr<64>, i8, keyed>
 
@@ -66,6 +85,54 @@ sea.program @unwritten {
   %q = sea.ptr.add %a, %c2 : !sea.ptr<64>, i64
   %x = sea.load %s1[%q] : !s -> i8
   %ok = sea.icmp eq, %x, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+!s16 = !sea.mem<!sea.ptr<16>, i8, keyed>
+
+sea.program @clamp_const {
+  %z = sea.const 0 : i8
+  %s0 = sea.mem.const %z shadow : !s16
+  %c8 = sea.const 8 : i16
+  %a = sea.alloca %c8 align 8 [1] : i16 -> !sea.ptr<16>
+  %o = sea.const 8 : i16
+  %p = sea.ptr.add %a, %o : !sea.ptr<16>, i16
+  %n = sea.const 20 : i64
+  %s1 = sea.box.set %s0[%p] (%t) = 0 to %n stride 4096 {
+    %c1 = sea.const 1 : i64
+    %u = sea.add %t, %c1 : i64
+    %v = sea.trunc %u : i64 to i8
+    sea.yield %v : i8
+  } inplace : !s16
+  %r = sea.const 8 : i16
+  %q = sea.ptr.add %a, %r : !sea.ptr<16>, i16
+  %x = sea.load %s1[%q] : !s16 -> i8
+  %e = sea.const 1 : i8
+  %ok = sea.icmp eq, %x, %e : i8
+  sea.assert %ok
+  sea.halt
+}
+
+sea.program @clamp_const_bad {
+  %z = sea.const 0 : i8
+  %s0 = sea.mem.const %z shadow : !s16
+  %c8 = sea.const 8 : i16
+  %a = sea.alloca %c8 align 8 [1] : i16 -> !sea.ptr<16>
+  %o = sea.const 8 : i16
+  %p = sea.ptr.add %a, %o : !sea.ptr<16>, i16
+  %n = sea.const 20 : i64
+  %s1 = sea.box.set %s0[%p] (%t) = 0 to %n stride 4096 {
+    %c1 = sea.const 1 : i64
+    %u = sea.add %t, %c1 : i64
+    %v = sea.trunc %u : i64 to i8
+    sea.yield %v : i8
+  } inplace : !s16
+  %r = sea.const 8 : i16
+  %q = sea.ptr.add %a, %r : !sea.ptr<16>, i16
+  %x = sea.load %s1[%q] : !s16 -> i8
+  %e = sea.const 17 : i8
+  %ok = sea.icmp eq, %x, %e : i8
   sea.assert %ok
   sea.halt
 }

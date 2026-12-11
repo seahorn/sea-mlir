@@ -240,7 +240,7 @@ sets mgen takes; the others are expanded (a constant count) or refused
 | shadow, address index (exact or keyed) | yes | no A-INB range |
 | shadow, pointer index | yes, over pair keys (section "Pair keys") | no A-INB range; sea-lower-shadow keys the set and clamps its count |
 | shadow, key index (`!sea.key<v>`) | yes, when its run provably stays in the key's block (else `shadow.key-step`) | as the pointer index |
-| data, key index (`!sea.key<v>`, exact layout, not rooted at a shadow constant) | yes | as an exact data memory: its run (stride 1; a stride above 1 is `box-set.stride-layout`) is one A-INB range of n units from the key, the premise `execGenTerm` states (`accessRange`, an assumed access in `seam.premises`); an index of 2v + 1 >= 64 bits (v >= 32; a narrower key gets the rule of an index below 64 bits), so the length zext(n) holds every count. Use: an input precondition T[k + t] == f(t) on a nondet root (test/VC/box-set/key-data.mlir); `shadow.key-step` applies to its key as to a shadow one |
+| data, key index (`!sea.key<v>`, exact layout, not rooted at a shadow constant) | yes | no in-bounds condition, as a shadow run: the run stays in its key's block (other bases are apart by LAYOUT, `shadow.key-apart`; a run that may carry into the next base is refused, `shadow.key-step`), so `execGenTerm` states no A-INB range and the rules use no premise decision (`genExtentUnits` is null for an index above 64 bits); a read of the memory is still a data access. An index of 2v + 1 >= 64 bits (v >= 32; a narrower key gets the rule of an index below 64 bits); a stride above 1 is `box-set.stride-layout`. Use: an input precondition T[k + t] == f(t) on a nondet root (test/VC/box-set/key-data.mlir) |
 | data, exact layout, index of at least 64 bits | yes | its run (stride 1) is one A-INB range of n units, n itself at w >= 64 |
 | data, exact layout, index below 64 bits | no | a w-bit length cannot hold a count of 2^w or more cells; the range premise would have to say so |
 | keyed, not shadow (companion form) | no | its ranges need a mirror (memset's companion treatment) |
@@ -257,7 +257,9 @@ expands a constant count into stores, as without `--seam` (section
 **Encoding.** `SeaOpSem::execGenTerm`: on a data memory the run is a
 range access of n units from d, A-INB as a memset's (`accessRange`: the
 condition `n = 0 or deref(d, n)`, counted); a shadow memory's is no
-program access. Then the term's own rules (mem.gen-const).
+program access, and neither is the run of a key-indexed data memory (no
+in-bounds condition: it stays in its key's block). Then the term's own
+rules (mem.gen-const).
 
 **Rules** (`SeaMRules.hh`, `rowGen`, `genOp`). With E = 2^a * n the
 extent in units, used only when n's range [nlo, nhi] (a numeral, or an

@@ -1,7 +1,8 @@
 // A sea.box.set on a key-indexed data memory (`!sea.mem<!sea.key<w>, iC>`
 // not rooted at a shadow constant): SeaM's mgen term under --seam, whose
-// run is an A-INB range of n units from the key (execGenTerm's
-// accessRange, counted in seam.premises), the definition under
+// run has no in-bounds condition (it stays in its key's block: cells of
+// other bases are apart, a carry is refused, shadow.key-step), the
+// definition under
 // --mem=lambda, stores under arrays; all agree with sea-run
 // (docs/design/BoxSet.md, "SeaM").
 // The root is nondet: outside the run the memory stays unconstrained, so
@@ -19,8 +20,8 @@
 // RUN: sea-run %s --program=pre_bad --missing=zero --input 1=16 | FileCheck %s --check-prefix=RUN-FAIL
 // REQUIRES: z3
 
-// the run's A-INB range, an assumed access
-// PREM: seam.premises: assumed accesses={{[1-9]}}
+// one assumed access, the read; the run is none
+// PREM: seam.premises: assumed accesses=1 conditions=0
 // GEN-NOT: vc.box-set
 // GEN: seam.rule.row.mgen
 // UNSAT: result: unsat

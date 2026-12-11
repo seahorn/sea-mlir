@@ -7156,11 +7156,13 @@ public:
   /// The range of index units an mgen of a data memory writes, as a w-bit
   /// length for rangeInBounds (the A-INB of the run): n itself for stride 1
   /// at w >= 64 (n < 2^64 <= 2^w: no clamp). Null otherwise (a shadow
-  /// memory has no A-INB range; sea-expand-box-set keeps no other data
-  /// set under --seam).
+  /// memory or a key index has no A-INB range; sea-expand-box-set keeps no
+  /// other data set under --seam).
   Expr genExtentUnits(const Expr &t) const {
     const unsigned w = widthOf(memOpDstGen(t));
-    if (op::array::genStrideLog2(t) != 0 || w < 64 || shadowMemory(t))
+    // an index above 64 bits is a pair key (addresses and pointers have
+    // at most 64): its run is no A-INB range (BoxSet.md, "SeaM")
+    if (op::array::genStrideLog2(t) != 0 || w < 64 || w > 64 || shadowMemory(t))
       return Expr();
     return w == 64 ? Expr(t->arg(2)) : op::bv::zext(t->arg(2), w);
   }

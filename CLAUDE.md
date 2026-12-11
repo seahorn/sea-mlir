@@ -113,7 +113,9 @@ rules in docs/agents/rules.md, "IR handles").
   the exact layout with a 64-bit index, a shadow memory: a pointer-indexed
   one over pair keys, sea-lower-shadow keying the start and clamping the
   count); right after sea-lower-box-all and sccp
-  in the lowering; derivations `utils/derive-box-set.py`;
+  in the lowering; the sets of pointer-indexed shadow memories
+  (defer-pointer-shadow) again right after sea-lower-shadow, over their
+  keys; derivations `utils/derive-box-set.py`;
   docs/design/BoxSet.md),
   `sea-expand-small-memmove` (constant length <= K -> all source loads,
   then the stores: exact; `sea-vc --expand-memmove=K`, off by default,

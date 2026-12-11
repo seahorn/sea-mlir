@@ -128,8 +128,8 @@
   that carries into the key's base; `sea-vc` refuses a kept one whose
   run it cannot bound (`shadow.key-step`). A set on a key-indexed data
   memory (exact layout, not rooted at a shadow constant) is the mgen term
-  under `--seam` too, its run one A-INB range from the key, as for an
-  exact data memory with a 64-bit index (docs/design/BoxSet.md, "SeaM").
+  under `--seam` too; its run has no in-bounds condition, as a shadow
+  run's: it stays in its key's block (docs/design/BoxSet.md, "SeaM").
 
 ### Changes
 - `sea-summarize-loops` is a module pass (one manifest per module):

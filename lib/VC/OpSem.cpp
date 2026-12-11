@@ -1595,7 +1595,12 @@ LogicalResult SeaOpSem::execGenTerm(BoxSetOp op, Expr mem, Expr d, Expr n,
   trailAccess("addr", 0);
   Expr dst = seamRw->rewrite(d);
   Expr cnt = seamRw->rewrite(n);
-  if (!shadowAccess(mem, op.getMem())) {
+  // a key-indexed data memory: no A-INB range either. Its cells are pair
+  // keys, apart by base (LAYOUT), and a run that may carry into the next
+  // base was refused (shadow.key-step), so the run stays in its key's
+  // block: nothing to assume (docs/design/BoxSet.md, "SeaM")
+  const bool keyIndex = isa<KeyType>(mt.getIndex());
+  if (!shadowAccess(mem, op.getMem()) && !keyIndex) {
     if (mt.isKeyed() || a != 0 || w < 64) {
       diag::error("vc.box-set",
                   "sea.box.set of a data memory reaches the SeaM encoding "
@@ -1607,7 +1612,7 @@ LogicalResult SeaOpSem::execGenTerm(BoxSetOp op, Expr mem, Expr d, Expr n,
     }
     accessRange(mem, dst, w == 64 ? cnt : bv::zext(cnt, w), /*write=*/true,
                 ctx);
-  } else {
+  } else if (!keyIndex) {
     ++seamRw->stats().rules["shadow.access"];
   }
   Expr res = op::array::memGen(mem, dst, cnt, a, tv, body);
