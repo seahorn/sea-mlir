@@ -63,7 +63,8 @@
   loop without summarizing it, for bounded runs. Two-stage only
   (`strip-markers=true manifest=`). Refusals are errors
   (`summarize.rules-two-stage`, `.rule-head`, `.rule-name-clash`,
-  `.pair-cfg`, `.write-not-state`, the `summarize.write-*` kinds of `sea::loopWrites`, and
+  `.pair-cfg` (distinct: writes in more than one block),
+  `.write-not-state`, `.rules-no-module`, the `summarize.write-*` kinds of `sea::loopWrites`, and
   the summary refusals for a named loop).
 - The summary manifest is version 2: per ruled loop `rules`, `writes` and
   the footprint functions, and the assert roles `within` and `distinct`.

@@ -955,7 +955,8 @@ the body, and before each update u_k, pointer p_k, length L_k,
     assert box.all (t) = (0) to (L_k) { load D[ptr.add(p_k, t)] == 0 }   // sea.loop.distinct
     D := sea.memset D[p_k], 1, L_k
 
-with the same threading as G (and the same `summarize.pair-cfg` refusal).
+threaded through the one block that holds the updates (`summarize.pair-cfg`
+otherwise; unlike G, D needs no condition on where that block is).
 D is not loop state: it starts unmarked in every iteration (a premise of
 the theorem), so the summary's `summarize.shadow-state` does not apply.
 
@@ -987,10 +988,17 @@ written memory's type and starts at the top of the block that holds every
 update, with the constants 0 and 1 (i8); the box and the mark use the
 update's pointer and length, so a symbolic length is marked exactly.
 A write whose offset or length is not a function of the head's arguments
-is refused, `summarize.write-not-state`.
-`summarize.pair-cfg` refuses the updates in more than one block, a block
-that does not dominate every `loop.next`, or one from which a
-`loop.exit` is reachable. The manifest's rule entry carries `rests_on:
+is refused, `summarize.write-not-state`. Distinct itself would accept such
+writes (D is local to the iteration, so the ghost reads whatever the
+write's pointer is); the refusal is kept for effect and pair, which need
+offsets as functions of the state. `summarize.pair-cfg` refuses, for
+distinct, only updates in more than one block: D is local to the block
+that holds them, so the updates are a straight-line list of one iteration
+(the setting of `distinct_of_ghost`) wherever the block sits in the
+body's CFG. A rotated loop (the writes, then `cond_br` to `loop.next` or
+`loop.exit`, the shape of -O1 and above) is accepted. Pair keeps the
+dominance and exit conditions (section 4.3), since G leaves the
+iteration. The manifest's rule entry carries `rests_on:
 [{program, check: "check-inb"}]`: the no-wrap premise of Theorem D is
 discharged by `sea-vc --check-inb` on that program. Q16 is checked: under
 `--seam`, a memset of symbolic length on a pointer-indexed shadow memory
@@ -1021,7 +1029,7 @@ with `status: refused`.
 | `summarize.pair-chain` | pair (two loops) | L1 and L2 write different chains |
 | `summarize.pair-prefix-loop` | pair | a loop without a summary before the pair's loop |
 | `summarize.write-not-state` | distinct (effect, pair: later stages) | a write whose offset or length is not a function of the head's arguments (`LoopWrite::fromState`: it reads memory, a nondet site, a region or a block argument of the body) |
-| `summarize.pair-cfg` | pair, distinct | an update outside the one block that dominates every `loop.next`, or an update on a path to `loop.exit` (until general threading, Q11) |
+| `summarize.pair-cfg` | pair, distinct | pair: an update outside the one block that dominates every `loop.next`, or an update on a path to `loop.exit`; distinct: updates in more than one block (until general threading, Q11) |
 | `summarize.effect-loops-chain` | effect (several loops) | Lj+1's initial memory is not Lj's exit memory, or that exit memory has another use |
 | `summarize.effect-loops-base` | effect (several loops) | the loops' bases (`writes.base`) are not one SSA value defined before L1 |
 | `summarize.effect-loops-count` | effect (several loops) | more than two loops (no k-loop theorem yet) |
@@ -1890,13 +1898,12 @@ that the unrolled controls stay cheap).
 4. **footprint and distinct.** The options, the declarations, the
    `within` and `distinct` asserts with the straight-line ghost D,
    `instrument-only`, the manifest version 2 (roles, functions, writes).
-   Done: the options `footprint=`, `distinct=`,
-   `instrument-only=`, the manifest version 2 (`rules`, `writes`,
-   `functions` with roles `fp.lo` / `fp.len`, assert roles `within` /
-   `distinct`), and the tests below (the VC test is
-   `test/VC/loop-rules-footprint.test`). Tests: `test/Transforms/loop-rules-footprint.mlir` (the rewrite; each
-   refusal, `summarize.pair-cfg` for a write in one branch of a diamond),
-   `test/VC/loop-rules-footprint.mlir` (the use-1 shape proved for the
+   Done: the options `footprint=`, `distinct=`, `instrument-only=`, the
+   manifest version 2 (`rules`, `writes`, `functions` with roles `fp.lo` /
+   `fp.len`, assert roles `within` / `distinct`), and the tests below.
+   Tests: `test/Transforms/loop-rules-footprint.mlir` (the rewrite; each
+   refusal, `summarize.pair-cfg` for writes in two blocks),
+   `test/VC/loop-rules-footprint.test` (the use-1 shape proved for the
    trip counts its contract allows; a memset one tile too far fails
    `sea.loop.within` in the summarized program and, unrolled, in `P'` with
    a replayed run; one memset duplicated onto another's offset fails

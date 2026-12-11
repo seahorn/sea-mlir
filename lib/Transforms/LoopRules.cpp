@@ -38,8 +38,8 @@
 // is exact; the memset on D is one term under --seam, and without it a
 // symbolic length is expanded under the assume.memset-bound premise that
 // sea-vc reports). Threading of D: only through one block that holds every
-// update, dominates every sea.loop.next and reaches no sea.loop.exit
-// (otherwise summarize.pair-cfg, until a use needs more, Q11).
+// update (otherwise summarize.pair-cfg, until a use needs more, Q11); D is
+// local to that block, so its place in the body's CFG does not matter.
 //
 // Contract.
 //   Accepts: a top-level sea.loop that the summary refusals accept, with a
@@ -59,9 +59,7 @@
 #include "sea/Transforms/SummarizeLoops.h"
 
 #include "mlir/IR/Builders.h"
-#include "mlir/IR/Dominance.h"
 #include "mlir/IR/SymbolTable.h"
-#include "llvm/ADT/SmallPtrSet.h"
 
 using namespace mlir;
 namespace json = llvm::json;
@@ -94,27 +92,16 @@ json::Object ruleJson(StringRef rule, StringRef status) {
 }
 
 /// Why the updates admit no straight-line ghost (summarize.pair-cfg), or
-/// empty: they are all in one block that dominates every sea.loop.next and
-/// from which no sea.loop.exit is reachable.
-std::string ghostCfgRefusal(LoopOp loop, const LoopWrites &w, Block *&blk) {
+/// empty: they are all in one block. D is local to that block, so the
+/// updates are a straight-line list of one iteration (distinct_of_ghost);
+/// where the block sits in the body's CFG does not matter (a rotated loop
+/// writes, then branches to sea.loop.next or sea.loop.exit). Pair's ghost,
+/// which leaves the iteration, needs more (section 4.3).
+std::string ghostCfgRefusal(const LoopWrites &w, Block *&blk) {
   blk = w.updates.front().op->getBlock();
   for (const LoopWrite &u : w.updates)
     if (u.op->getBlock() != blk)
       return "the updates are in more than one block";
-  DominanceInfo dom(loop);
-  for (Block &b : loop.getBody())
-    if (isa<LoopNextOp>(b.getTerminator()) && !dom.dominates(blk, &b))
-      return "the updates' block does not dominate every sea.loop.next";
-  SmallVector<Block *> work{blk};
-  llvm::SmallPtrSet<Block *, 8> seen{blk};
-  while (!work.empty()) {
-    Block *b = work.pop_back_val();
-    if (isa<LoopExitOp>(b->getTerminator()))
-      return "a sea.loop.exit is reachable from the updates' block";
-    for (Block *s : b->getSuccessors())
-      if (seen.insert(s).second)
-        work.push_back(s);
-  }
   return "";
 }
 
@@ -210,8 +197,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
 
   Block *ghostBlock = nullptr;
   if (req.distinct && !writes->updates.empty())
-    if (std::string bad = ghostCfgRefusal(loop, *writes, ghostBlock);
-        !bad.empty())
+    if (std::string bad = ghostCfgRefusal(*writes, ghostBlock); !bad.empty())
       return refuseAll("summarize.pair-cfg",
                        bad + " (the ghost of distinct is threaded through "
                              "one block only; docs/design/LoopWriteRules.md, "

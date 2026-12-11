@@ -147,13 +147,12 @@
 // REF-NEXT: {distinct}: loop 1 of program @reset refused{{.*}}[summarize.write-op]
 // REF-NEXT: {footprint}: loop 1 of program @select_ptr refused{{.*}}it starts at a sea.select{{.*}}[summarize.write-base]
 // REF-NEXT: {distinct}: loop 1 of program @select_ptr refused{{.*}}[summarize.write-base]
-// REF-NEXT: {distinct}: loop 1 of program @diamond refused: the updates' block does not dominate every sea.loop.next{{.*}}[summarize.pair-cfg]
-// REF-NEXT: {distinct}: loop 1 of program @exit_after refused: a sea.loop.exit is reachable from the updates' block{{.*}}[summarize.pair-cfg]
+// REF-NEXT: {distinct}: loop 1 of program @two_blocks refused: the updates are in more than one block{{.*}}[summarize.pair-cfg]
 // REF-NEXT: [summarize.state-type]
 // REF-NEXT: {footprint}: loop 1 of program @ptr_state refused: generate= refused its summary{{.*}}[summarize.state-type]
 // REF-NEXT: {distinct}: loop 1 of program @ptr_state refused{{.*}}[summarize.state-type]
 // REF-NEXT: {distinct}: loop 1 of program @loaded refused: a write's offset or length is not a function of the head's arguments{{.*}}[summarize.write-not-state]
-// REFMAN: "diamond": {
+// REFMAN: "two_blocks": {
 // REFMAN: "refusal": "summarize.pair-cfg",
 // REFMAN-NEXT: "rules": [
 // REFMAN-NEXT: {
@@ -323,36 +322,20 @@ sea.program @select_ptr {
 ^done:
   sea.halt
 }
-sea.program @diamond {
+sea.program @two_blocks {
   %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
   %c = sea.nondet "c" [2] : i1
   %m0 = sea.mem.nondet "m" [3] : !m
   sea.loop iter(%m0 : !m) ins(%a, %c : !sea.ptr<64>, i1) exits [^done] {
   ^head(%m: !m, %a_: !sea.ptr<64>, %c_: i1):
-    sea.cond_br %c_, ^write, ^skip(%m : !m)
-  ^write:
     %v = sea.const 1 : i8
     %m1 = sea.store %m[%a_], %v inplace : !m, i8
-    sea.br ^skip(%m1 : !m)
+    sea.cond_br %c_, ^write, ^skip(%m1 : !m)
+  ^write:
+    %m2 = sea.store %m1[%a_], %v inplace : !m, i8
+    sea.br ^skip(%m2 : !m)
   ^skip(%mj: !m):
     sea.loop.next %mj : !m
-  }
-^done:
-  sea.halt
-}
-sea.program @exit_after {
-  %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
-  %c = sea.nondet "c" [2] : i1
-  %m0 = sea.mem.nondet "m" [3] : !m
-  sea.loop iter(%m0 : !m) ins(%a, %c : !sea.ptr<64>, i1) exits [^done] {
-  ^head(%m: !m, %a_: !sea.ptr<64>, %c_: i1):
-    %v = sea.const 1 : i8
-    %m1 = sea.store %m[%a_], %v inplace : !m, i8
-    sea.cond_br %c_, ^next, ^out
-  ^next:
-    sea.loop.next %m1 : !m
-  ^out:
-    sea.loop.exit 0
   }
 ^done:
   sea.halt

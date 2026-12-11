@@ -44,32 +44,28 @@
 // RUN: %{vc} --program=far %t/obl.mlir | FileCheck %s --check-prefix=FAR
 // RUN: %{vc} --unroll=2 --program=far %t/p.mlir | FileCheck %s --check-prefix=FAR
 // FAR: replay: assert-failed
-// FAR: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:11 name=sea.loop.within
-// FAR: validate: checked={{[0-9]+}} mismatches=0
-// FAR: result: sat
+// (the failing update and the rest of the FAR checks: at the memset in @far)
 
 // One memset duplicated onto another's base (offset 16 twice): fails
 // sea.loop.distinct, also in P' unrolled.
 // RUN: %{vc} --program=dup %t/obl.mlir | FileCheck %s --check-prefix=DUP
 // RUN: %{vc} --unroll=2 --program=dup %t/p.mlir | FileCheck %s --check-prefix=DUP
 // DUP: replay: assert-failed
-// DUP: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:11 name=sea.loop.distinct
-// DUP: validate: checked={{[0-9]+}} mismatches=0
-// DUP: result: sat
+// (the failing update and the rest of the DUP checks: at the memset in @dup)
 
 // The offset counter steps by 31, not 32: the summary's step fails
 // (the invariant says cell = 32 * i).
 // RUN: %{vc} --program=step %t/obl.mlir | FileCheck %s --check-prefix=STEP
-// STEP: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:5 name=sea.summary.step
-// STEP: result: sat
+// STEP: replay: assert-failed
+// (the failing obligation and the rest of the STEP checks: at loop.next in @step)
 
 // The same short step with an invariant that follows it (cell = 31 * i):
 // the summary holds, and the tiles leave the declared footprint, which
 // fails sea.loop.within.
 // RUN: %{vc} --program=stepinv %t/obl.mlir | FileCheck %s --check-prefix=STEPINV
+// STEPINV: replay: assert-failed
 // STEPINV-NOT: name=sea.summary
-// STEPINV: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:11 name=sea.loop.within
-// STEPINV: result: sat
+// (the failing update and the rest of the STEPINV checks: at the memset in @stepinv)
 
 // The contract's bound one too large (n <= 9, the invariant with it): the
 // obligations hold, but the last tile is past the object, which the
@@ -97,6 +93,24 @@
 // SYMSEAM: result: unsat
 // RUN: %{vc} --seam --ackermannize=off --check-inb --program=symlen %t/obl.mlir | FileCheck %s --check-prefix=INB2
 // INB2: result: unsat
+
+// A rotated loop: distinct accepts it and the loop is proved, in bounds;
+// the mutant with a duplicated base fails sea.loop.distinct, also in P'
+// unrolled.
+// RUN: %{vc} --program=rotated %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --seam --ackermannize=off --check-inb --program=rotated %t/obl.mlir | FileCheck %s --check-prefix=INB
+// RUN: %{vc} --program=rotdup %t/obl.mlir | FileCheck %s --check-prefix=ROTDUP
+// RUN: %{vc} --unroll=2 --program=rotdup %t/p.mlir | FileCheck %s --check-prefix=ROTDUP
+// ROTDUP: replay: assert-failed
+// (the failing update and the rest of the ROTDUP checks: at the memset in @rotdup)
+
+// The in-bounds check distinct rests on is load-bearing: in @wrapinb the
+// distinct and within obligations hold (the ghost marks unwrapped
+// offsets), and --check-inb of the same program finds the write at a - 1.
+// RUN: %{vc} --program=wrapinb %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --seam --ackermannize=off --check-inb --program=wrapinb %t/obl.mlir | FileCheck %s --check-prefix=WRAPINB
+// WRAPINB: check-inb.part: {{.*}} result=sat
+// WRAPINB: result: sat
 
 //--- main.mlir
 !m = !sea.mem<!sea.ptr<64>, i8>
@@ -179,6 +193,9 @@ sea.program @far {
     %m3 = sea.memset %m2[%p1], %one, %len inplace : !m
     %o2 = sea.add %w, %c24 : i64
     %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    // FAR: replay: assert-op: {{.*}}main.mlir:[[#@LINE+3]]:11 name=sea.loop.within
+    // FAR: validate: checked={{[0-9]+}} mismatches=0
+    // FAR: result: sat
     %m4 = sea.memset %m3[%p2], %one, %len inplace : !m
     %o3 = sea.add %w, %c8 : i64
     %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
@@ -226,6 +243,9 @@ sea.program @dup {
     %m3 = sea.memset %m2[%p1], %one, %len inplace : !m
     %o2 = sea.add %w, %c16 : i64
     %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    // DUP: replay: assert-op: {{.*}}main.mlir:[[#@LINE+3]]:11 name=sea.loop.distinct
+    // DUP: validate: checked={{[0-9]+}} mismatches=0
+    // DUP: result: sat
     %m4 = sea.memset %m3[%p2], %one, %len inplace : !m
     %o3 = sea.add %w, %c8 : i64
     %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
@@ -281,6 +301,9 @@ sea.program @step {
     %step = sea.const 31 : i32
     %i1 = sea.add %i, %c1 : i32
     %cell1 = sea.add %cell, %step : i32
+    // STEP: replay: assert-op: {{.*}}main.mlir:[[#@LINE+3]]:5 name=sea.summary.step
+    // STEP: validate: checked={{[0-9]+}} mismatches=0
+    // STEP: result: sat
     sea.loop.next %i1, %cell1, %m5 : i32, i32, !m
   ^out:
     sea.loop.exit 0
@@ -317,6 +340,9 @@ sea.program @stepinv {
     %p0 = sea.ptr.add %a_, %o0 : !sea.ptr<64>, i64
     %m2 = sea.memset %m[%p0], %one, %len inplace : !m
     %p1 = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    // STEPINV: replay: assert-op: {{.*}}main.mlir:[[#@LINE+3]]:11 name=sea.loop.within
+    // STEPINV: validate: checked={{[0-9]+}} mismatches=0
+    // STEPINV: result: sat
     %m3 = sea.memset %m2[%p1], %one, %len inplace : !m
     %o2 = sea.add %w, %c24 : i64
     %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
@@ -478,6 +504,140 @@ sea.program @symlen {
   sea.halt
 }
 
+// A rotated loop (-O1 and above): the guard n >= 1 before it, the writes in
+// the head block, then the test that continues or exits. distinct
+// accepts it (the ghost is local to the block of the writes).
+sea.program @rotated {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %c1 = sea.const 1 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c1 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  sea.loop iter(%c0, %c0, %m1 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %one = sea.const 1 : i8
+    %len = sea.const 8 : i64
+    %w = sea.sext %cell : i32 to i64
+    %c8 = sea.const 8 : i64
+    %c16 = sea.const 16 : i64
+    %c24 = sea.const 24 : i64
+    %o0 = sea.add %w, %c16 : i64
+    %p0 = sea.ptr.add %a_, %o0 : !sea.ptr<64>, i64
+    %m2 = sea.memset %m[%p0], %one, %len inplace : !m
+    %p1 = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m3 = sea.memset %m2[%p1], %one, %len inplace : !m
+    %o2 = sea.add %w, %c24 : i64
+    %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    %m4 = sea.memset %m3[%p2], %one, %len inplace : !m
+    %o3 = sea.add %w, %c8 : i64
+    %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
+    %m5 = sea.memset %m4[%p3], %one, %len inplace : !m
+    %step = sea.const 32 : i32
+    %c1_ = sea.const 1 : i32
+    %i1 = sea.add %i, %c1_ : i32
+    %cell1 = sea.add %cell, %step : i32
+    %more = sea.icmp slt, %i1, %n_ : i32
+    sea.cond_br %more, ^next, ^out
+  ^next:
+    sea.loop.next %i1, %cell1, %m5 : i32, i32, !m
+  ^out:
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+
+// The rotated loop with one memset duplicated onto another's base.
+sea.program @rotdup {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %c1 = sea.const 1 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c1 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  sea.loop iter(%c0, %c0, %m1 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %one = sea.const 1 : i8
+    %len = sea.const 8 : i64
+    %w = sea.sext %cell : i32 to i64
+    %c8 = sea.const 8 : i64
+    %c16 = sea.const 16 : i64
+    %c24 = sea.const 24 : i64
+    %o0 = sea.add %w, %c16 : i64
+    %p0 = sea.ptr.add %a_, %o0 : !sea.ptr<64>, i64
+    %m2 = sea.memset %m[%p0], %one, %len inplace : !m
+    %p1 = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m3 = sea.memset %m2[%p1], %one, %len inplace : !m
+    %o2 = sea.add %w, %c16 : i64
+    %p2 = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    // ROTDUP: replay: assert-op: {{.*}}main.mlir:[[#@LINE+3]]:11 name=sea.loop.distinct
+    // ROTDUP: validate: checked={{[0-9]+}} mismatches=0
+    // ROTDUP: result: sat
+    %m4 = sea.memset %m3[%p2], %one, %len inplace : !m
+    %o3 = sea.add %w, %c8 : i64
+    %p3 = sea.ptr.add %a_, %o3 : !sea.ptr<64>, i64
+    %m5 = sea.memset %m4[%p3], %one, %len inplace : !m
+    %step = sea.const 32 : i32
+    %c1_ = sea.const 1 : i32
+    %i1 = sea.add %i, %c1_ : i32
+    %cell1 = sea.add %cell, %step : i32
+    %more = sea.icmp slt, %i1, %n_ : i32
+    sea.cond_br %more, ^next, ^out
+  ^next:
+    sea.loop.next %i1, %cell1, %m5 : i32, i32, !m
+  ^out:
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+
+// distinct rests on the in-bounds check (manifest rests_on): an i16 store
+// at a - 1, whose second byte wraps to offset 0, then an i8 store at a.
+// The ghost marks the unwrapped offsets 2^64 - 1 and 2^64, so the second
+// write's check passes; the in-bounds check finds the first write.
+sea.program @wrapinb {
+  %n = sea.nondet "n" [1] : i32
+  %sz = sea.const 16 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %neg = sea.const -1 : i64
+    %pm = sea.ptr.add %a_, %neg : !sea.ptr<64>, i64
+    %v16 = sea.const 257 : i16
+    %m1 = sea.store %m[%pm], %v16 inplace : !m, i16
+    %v8 = sea.const 1 : i8
+    %m2 = sea.store %m1[%a_], %v8 inplace : !m, i8
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m2 : i32, !m
+  ^out:
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+
 //--- defs.mlir
 sea.func @tiles.inv(%i: i32, %cell: i32, %n: i32, %k: i32, %step: i32) -> i1 {
   %c0 = sea.const 0 : i32
@@ -611,6 +771,51 @@ sea.func @symlen.loop.1.fp.lo(%i: i32, %cell: i32, %n: i32, %l: i64) -> i64 {
 sea.func @symlen.loop.1.fp.len(%i: i32, %cell: i32, %n: i32, %l: i64) -> i64 {
   %c32 = sea.const 32 : i64
   sea.return %c32 : i64
+}
+
+sea.func @rotated.loop.1.inv(%i: i32, %cell: i32, %n: i32) -> i1 {
+  %k = sea.const 8 : i32
+  %s = sea.const 32 : i32
+  %r = sea.call @tiles.inv(%i, %cell, %n, %k, %s) : (i32, i32, i32, i32, i32) -> i1
+  %lt = sea.icmp slt, %i, %n : i32
+  %rr = sea.and %r, %lt : i1
+  sea.return %rr : i1
+}
+sea.func @rotdup.loop.1.inv(%i: i32, %cell: i32, %n: i32) -> i1 {
+  %k = sea.const 8 : i32
+  %s = sea.const 32 : i32
+  %r = sea.call @tiles.inv(%i, %cell, %n, %k, %s) : (i32, i32, i32, i32, i32) -> i1
+  %lt = sea.icmp slt, %i, %n : i32
+  %rr = sea.and %r, %lt : i1
+  sea.return %rr : i1
+}
+sea.func @rotated.loop.1.fp.lo(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %r = sea.call @tiles.lo(%i) : (i32) -> i64
+  sea.return %r : i64
+}
+sea.func @rotated.loop.1.fp.len(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @rotdup.loop.1.fp.lo(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %r = sea.call @tiles.lo(%i) : (i32) -> i64
+  sea.return %r : i64
+}
+sea.func @rotdup.loop.1.fp.len(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @wrapinb.loop.1.inv(%i: i32, %n: i32) -> i1 {
+  %t = sea.const 1 : i1
+  sea.return %t : i1
+}
+sea.func @wrapinb.loop.1.fp.lo(%i: i32, %n: i32) -> i64 {
+  %r = sea.const -1 : i64
+  sea.return %r : i64
+}
+sea.func @wrapinb.loop.1.fp.len(%i: i32, %n: i32) -> i64 {
+  %r = sea.const 3 : i64
+  sea.return %r : i64
 }
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors

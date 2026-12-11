@@ -60,8 +60,7 @@ struct LoopRuleOutcome {
 /// Q7): summarize.write-memories / -memory-kind / -op / -base (loopWrites),
 /// summarize.write-not-state (distinct: a write whose offset or length is
 /// not a function of the head's arguments, LoopWrite::fromState),
-/// summarize.pair-cfg (distinct: the updates are not in one block that
-/// dominates every sea.loop.next, or a sea.loop.exit is reachable from it),
+/// summarize.pair-cfg (distinct: the updates are not all in one block),
 /// summarize.rule-name-clash (a footprint function's name is in the module
 /// already). On a refusal nothing is changed, `out.rules` records it and
 /// the result is failure. Otherwise:

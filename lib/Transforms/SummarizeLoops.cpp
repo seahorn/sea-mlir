@@ -698,7 +698,7 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
     });
     auto module = program->getParentOfType<ModuleOp>();
     if (!named.empty() && !module) {
-      diag::error("summarize.generate-no-module",
+      diag::error("summarize.rules-no-module",
                   "sea-summarize-loops{footprint, distinct}: the program is "
                   "in no module (the declarations go there)",
                   program.getLoc());

@@ -1133,8 +1133,10 @@ the loop write rules of [LoopWriteRules.md](LoopWriteRules.md) (sections
   a run of the source.
 - Refusals are errors (LoopWriteRules.md, section 4.4): the summary
   refusals, `summarize.write-memories` / `-memory-kind` / `-op` / `-base`,
-  `summarize.write-not-state` and `summarize.pair-cfg` (distinct),
-  `summarize.rule-name-clash`. The pass
+  `summarize.write-not-state` and `summarize.pair-cfg` (distinct: writes
+  in more than one block), `summarize.rule-name-clash`,
+  `summarize.rules-no-module` (a program outside a module: the
+  declarations have nowhere to go). The pass
   still writes the manifest, with the loop `status: refused`.
 - The manifest is version 2. Per ruled loop: `rules` (`{rule, status:
   applied | refused | skipped, refusal, rests_on}`; distinct rests on
