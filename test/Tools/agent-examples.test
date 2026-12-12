@@ -2,9 +2,10 @@
 # on small inputs (Inputs/agent-examples: sat.mlir sat, mem.mlir an
 # abstract program, unsat, split.mlir an ite address, unsat, loop.mlir a
 # loop that fails at its fourth head execution, lemma.mlir SeaHorn's export
-# of two sasserts, the second true only under the first). Each RUN is a command of
-# the guide with p.mlir replaced; the checks pin the exit status (0 unless
-# `not`) and the line the topic says to read.
+# of two sasserts, the second true only under the first; the lemma and
+# loop-rules topics use the examples of the guide pages, test/Docs/Inputs).
+# Each RUN is a command of the guide with p.mlir replaced; the checks pin
+# the exit status (0 unless `not`) and the line the topic says to read.
 REQUIRES: z3
 
 RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/agent-examples/*.mlir %t/
@@ -85,6 +86,31 @@ RUN: sea-vc mem.mlir --lower --check-align | FileCheck %s --check-prefix=UNSAT
 RUN: sea-vc mem.mlir --lower --check-ptr-index | FileCheck %s --check-prefix=UNSAT
 RUN: sea-vc mem.mlir --lower --range-fold=check | FileCheck %s --check-prefix=UNSAT
 RUN: sea-vc mem.mlir --lower --seam --ptr-companion=check | FileCheck %s --check-prefix=UNSAT
+
+# lemma (the example of docs/guide/lemmas.md; fuzzing runs on its false
+# variant, where the first failure ends it)
+RUN: cp %S/../Docs/Inputs/div-mono.mlir lemma-p.mlir
+RUN: sed 's/%%ok = sea.icmp ule, %%qx, %%qy : i16/%%ok = sea.icmp ult, %%qx, %%qy : i16/' lemma-p.mlir > lemma-bad.mlir
+RUN: sea-run lemma-bad.mlir --fuzz=100000 | FileCheck %s --check-prefix=LFUZZ
+LFUZZ: {{^}}fuzz.lemma-violated: 1
+RUN: sea-vc lemma-p.mlir --lower 2>/dev/null | FileCheck %s --check-prefix=LEMMAS
+RUN: sea-vc lemma-p.mlir --lower --split-asserts | FileCheck %s --check-prefix=LEMMAS
+LEMMAS: {{^}}lemmas: count=1 applies=2
+LEMMAS: {{^}}result: unsat
+
+# loop-rules (the example of docs/guide/loop-rules.md)
+RUN: cp %S/../Docs/Inputs/fill.mlir fill.mlir
+RUN: cp %S/../Docs/Inputs/fill-defs.mlir defs.mlir
+RUN: sea-opt --sea-stamp-block-ids --sea-dump-loops=format=wto fill.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=LWTO
+LWTO: {{^}}wto: 0 (1 2) 3 4
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 strip-markers=true manifest=m.json' fill.mlir -o obl.mlir
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam --ackermannize=off --check-inb | FileCheck %s --check-prefix=INB
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 pair=1 strip-markers=true manifest=mp.json' fill.mlir -o obl-pair.mlir
+RUN: sea-vc obl-pair.mlir --link=defs.mlir --lower --seam --program=fill.pair.1 | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc obl-pair.mlir --link=defs.mlir --lower --seam --ackermannize=off --check-inb --program=fill.pair.1 | FileCheck %s --check-prefix=INB
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 instrument-only=true manifest=p.json' fill.mlir -o pp.mlir
+RUN: sea-vc pp.mlir --link=defs.mlir --lower --unroll=4 | FileCheck %s --check-prefix=UNSAT
 
 # unroll: a bound too small leaves a reachable cut (status 9)
 RUN: sea-vc loop.mlir --lower --unroll=4 --unroll-check-cuts | FileCheck %s --check-prefix=SAT

@@ -27,38 +27,38 @@ inline constexpr llvm::StringLiteral kAgentRouter =
     R"(sea-vc agent guide (a map: workflows here, details in DOCS)
 
 WHAT: proves or refutes the one assertion of a sea.program (BMC form: loop-free,
-one assert before one halt; --lower and --unroll make it so). sat = the assertion
-can fail; the model is replayed in the interpreter (sea-run's semantics) and
-every value checked: a counterexample is a concrete run, not a solver claim.
+one assert before one halt; --lower and --unroll make it so). A sat is replayed
+in the interpreter, every value checked: a counterexample is a concrete run.
 unsat holds for all nondet values, under the assume.* lines it prints.
 
 DECIDE (goal -> start with):
   program in C                SeaHorn: sea yama -y sea-mlir-export
-                              (docs/tutorials/index.md, "How a job is made")
+                              (docs/tutorials/index.md)
   cheap bug hunt, no solver   sea-run p.mlir --fuzz=100000 (sea-run --agent=fuzz)
   check a program             sea-vc p.mlir --lower            (--agent=verify)
   program has loops           sea-vc p.mlir --lower --unroll=4 (--agent=unroll)
   slow, timeout, memory blowup  --agent=slow
   nonlinear mul / div / rem   sea-vc p.mlir --config=seam-wide --config=nla
-                              (example profile)
   hard query, try cases       --agent=split
+  hard fact, proved once      --agent=lemma
+  what a loop writes, any n   --agent=loop-rules
   lemma chain from sasserts   sea-vc p.mlir --lower --recover-asserts
-                              --split-asserts                  (--agent=checks)
+                              --split-asserts (--agent=checks)
   pointers, objects (SeaM)    sea-vc p.mlir --lower --seam     (--agent=seam)
   is the assertion reachable  sea-vc p.mlir --lower --reach    (--agent=reach)
   script the output           --format=jsonl                   (--agent=output)
 
 STATUS (exit code; full list: --agent=status):
   0 unsat, or sat confirmed by replay: read `result:`, not only the code
-  1 error (bad input, flags, unsupported op): stderr names the kind
+  1 error (input, flags, unsupported op): stderr names the kind
   3 unknown (--timeout, --mem-limit): not a tool failure, raise or tune
-  2 replay disagrees with the model: a bug in the VC or the interpreter
-  4 sat leaves an object (A-INB fails): a memory-safety error in the program
+  2 replay disagrees with the model: a bug in the VC or interpreter
+  4 sat leaves an object (A-INB fails): a memory-safety error
   5 a SeaM rewrite invalid or premise-false: do not trust the verdict
-  6-10 job-specific (replay-original, narrow, budget, unroll cut, summary)
+  6-10 job-specific (--agent=status)
 
-OPTIONS: sea-vc --help (one line each; --help-hidden: all).
-DOCS PAGES: docs/agents/sea-vc/index.md (one per --help category),
+OPTIONS: sea-vc --help (--help-hidden: all).
+DOCS PAGES: docs/agents/sea-vc/index.md (per --help category),
 docs/agents/index.md (every agent page).
 SISTER TOOLS: sea-run --agent (interpreter, fuzzing), sea-opt --agent (passes),
 sea-seam-export --agent, utils/reduce-test.py --agent (minimize a job).
@@ -482,7 +482,66 @@ MORE: docs/design/CheckInb.md, docs/agents/sea-vc/checks.md (every ledger
 and job line), docs/reference/output-formats.md ("The A-INB discharge
 job"), docs/design/PtrIndex.md; sea-vc --help (category checks).
 )"},
-    {"unroll", "loops: bounds, cut checks, per-loop bounds, summaries",
+    {"lemma", "a fact proved once, applied often: sea.lemma",
+     R"(INTENT: prove a hard arithmetic fact once, in small guided queries, and
+use it wherever the program needs it, by explicit instantiation.
+
+WHEN: a bit-vector fact the solver misses whole (64-bit udiv / urem / mul,
+a case split it does not find) but proves in steps; or one fact needed at
+many sites. Pure integer facts only: no memory, pointers or quantifiers.
+
+WRITE (module level; full example: docs/guide/lemmas.md):
+  sea.lemma @L [z3_params ["k=v", ...]] requires {...} body {...} ensures {...}
+  requires / ensures: one block of pure integer ops, sea.yield of an i1
+  body: loop-free; pure ops, sea.assert guides (loc("name")), sea.cond_br
+    case splits, sea.apply of other lemmas, sea.lemma.end on every path
+  sea.apply @L(%a, %b : i16, i16) in a program block (or another body):
+    assert requires(a, b); assume ensures(a, b)
+
+SESSION:
+  1. sea-run p.mlir --fuzz=100000
+       cheap first test of the lemmas on the values the program applies
+       them to: status lemma-violated (fuzz.lemma-violated) is a
+       counterexample to a lemma; read status:, the exit code is 0
+  2. sea-vc p.mlir --lower
+       one query: the program and every lemma's obligation (assume
+       requires; body; assert ensures), applied or not
+  3. sea-vc p.mlir --lower --split-asserts
+       one part per assert; a lemma's guides are assumed in its later
+       parts, and its z3_params apply to its parts only (e.g. int-blasting:
+       "smt.bv.solver=2"); unsat iff every part is
+
+READ:
+  lemmas: count=<n> applies=<k>           (jsonl kind lemmas)
+  split-asserts.part: <i> ... name=<n> assumed=<k> result=
+    name=lemma.<L>.<label>  a guide (or .ensures, .apply.<K>.requires)
+    name=apply.<L>.requires  an application whose arguments break the
+      lemma's requires
+    other names: the program's own asserts
+  sat: `nondet: ... callee=lemma.<L> value=1` took L's obligation;
+    `replay: assert-op: ... name=` names the failed assert
+  split-asserts.under: none | lemma.<L>,...  obligations this run did not
+    check: with --split-asserts-only=<name> (one part) the answer holds
+    only once each listed lemma is checked (a full --split-asserts run)
+
+FOOT-GUNS:
+  - In a split the program's part can be unsat while a lemma part is sat:
+    it rests on the false ensures; the verdict is sat.
+  - z3_params without --split-asserts: warning lemma.z3-params-unused
+    (one query, the command line's options); other solvers ignore them.
+  - Refused: lemmas without --lower (lemma.lower); --check-inb,
+    --check-align, --check-ptr-index, --recover-asserts (lemma.job: they
+    would rest on unchecked ensures); an apply in a sea.loop, requires or
+    a macro (lemma.apply-place); a cycle of applications (lemma.cycle).
+  - --reach: unreachable answers rest on the obligations
+    (assume.lemma-obligations); the program's own run discharges them.
+  - A fact that depends on constants (a divisor): one lemma per constant,
+    named for it; utils/gen-straddle-lemmas.py generates such modules.
+
+MORE: docs/guide/lemmas.md (worked example, refusals), docs/design/Lemmas.md
+(semantics, lowering, limits); sea-run --agent (lemma-violated).
+)"},
+    {"unroll", "loops: bounds, cut checks, summaries",
      R"(INTENT: verify a program with loops by bounded unrolling, and find out
 whether the bound was enough.
 
@@ -548,6 +607,72 @@ FOOT-GUNS:
 MORE: docs/design/Unroll.md, docs/design/PureLoops.md (sea.loop and
 summaries), docs/reference/loops-file.md, docs/agents/sea-vc/unroll.md
 (every rule and line); sea-vc --help (category unroll).
+)"},
+    {"loop-rules", "loop writes: footprint, effect, pair",
+     R"(INTENT: prove what a sea.loop writes for every trip count, without
+unrolling: sea-summarize-loops adds obligations about one arbitrary
+iteration's writes and, for effect, makes the memory after the loop one
+sea.box.set that the rest of the program is checked on.
+
+CHOOSE (rule=<head> -> claim -> you define @<prog>.loop.<head>.<fn>):
+  footprint  each write in [lo, lo + len) from the base       fp.lo fp.len
+  distinct   no byte written twice in one iteration            -
+  effect     memory after = box.set of value over [lo0, count)  fp.lo fp.len
+             (constant-length memsets; exits write nothing)    effect.value
+                                                               effect.count.<j>
+  pair       no byte written by two iterations (pair program)  rank
+  effect=<h1>+<h2>, pair=<h1>+<h2>: two loops in sequence, the second
+             starting from the first's memory (tile.lo / tile.len / rank /
+             trips.0 per loop for effect)
+  generate=inv adds .inv (the invariant); rules combine: effect=1 pair=1
+
+SESSION:
+  1. sea-opt --sea-stamp-block-ids --sea-dump-loops=format=wto p.mlir -o /dev/null
+       `wto: 0 (1 2) 3 4`: a loop in parentheses, its head first (1)
+  2. sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops=
+       'generate=inv effect=1 strip-markers=true manifest=m.json' p.mlir -o obl.mlir
+       obl.mlir declares the functions (sea.func private @<prog>.loop.1.*);
+       m.json: their arguments (from state / ins / offset / exit), roles
+  3. write defs.mlir: one sea.func per declaration, same signature
+  4. sea-vc obl.mlir --link=defs.mlir --lower --seam
+       the iteration program: invariant, rule asserts, the claim after
+       (with pair=<h> the module has two programs: add --program=<prog>
+       here and in 5, else error: several programs)
+  5. every rests_on job of m.json (rules[], and a pair program's entry):
+     sea-vc obl.mlir --link=defs.mlir --lower --seam --ackermannize=off --check-inb
+     pair: --program=<prog>.pair.<h>, with and without --check-inb
+     the loop is proved only when every listed job is unsat too
+
+READ (replay: assert-op: ... name=<n> of a sat):
+  sea.summary.init|step|exit   the invariant or post
+  sea.loop.within              a write outside [lo, lo + len)
+  sea.loop.distinct            a byte written twice in one iteration
+  sea.loop.value|tile|count    effect: tile values, adjacency, exit count
+  sea.loop.rank / sea.pair.disjoint   pair: rank growth, a common byte
+  sea.loop.rank.init|rank.step|adjacent|trips   effect of two loops
+  nondet: ... callee=sea.summary.state   the arbitrary iteration's state
+
+CONFIRM a sat on the source (instrument-only: the asserts, no summary):
+  sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops=
+    'generate=inv effect=1 instrument-only=true manifest=p.json' p.mlir -o pp.mlir
+  sea-vc pp.mlir --link=defs.mlir --lower --unroll=4
+  (a sat here is a run of the source; with --unroll-check-cuts an unsat
+  past the contract's bound agrees with the proof)
+
+FOOT-GUNS:
+  - A sat of the obligation program is a state the invariant allows: a
+    wrong invariant or function, or a real bug; confirm by unrolling.
+  - Refusals are sea-opt errors (the manifest marks the loop refused):
+    summarize.rules-two-stage (add strip-markers=true manifest=),
+    summarize.rule-head (stamp ids; read the head from wto),
+    summarize.manifest-no-debuginfo, summarize.effect-write-op,
+    summarize.write-not-state; full table: docs/guide/loop-rules.md.
+  - sea-vc: call.undefined (a declaration without --link definition),
+    vc.box-set-symbolic (effect's count is symbolic: add --seam).
+
+MORE: docs/guide/loop-rules.md (worked example), docs/design/LoopWriteRules.md
+(rules, theorems, section 4.4 refusals), docs/design/PureLoops.md,
+docs/agents/sea-vc/unroll.md; --agent=unroll, --agent=checks.
 )"},
     {"reach", "vacuity and coverage: is each check site reachable",
      R"(INTENT: an unsat is worthless if the assertion is never reached, or if the
