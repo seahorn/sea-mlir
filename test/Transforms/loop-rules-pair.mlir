@@ -71,22 +71,23 @@
 // S-NEXT: %[[INVA:[0-9]+]] = sea.icmp ule, %[[SA]], %[[N]] : i32
 // S-NEXT: sea.assume %[[INVA]]
 // S-NEXT: sea.br ^bb1(%[[SA]], %[[MA]], %[[N]], %[[A]] : {{.*}}) {sea.block_ids = ["0"]}
-// A's body: G at the top of the block of the writes, marked after each
-// write; the body's site renumbered (4 -> 7); its asserts assumed.
-// S: %[[GZ:[0-9]+]] = sea.const 0 : i8
-// S-NEXT: %[[GONE:[0-9]+]] = sea.const 1 : i8
+// A's body: G unmarked at the top of A, marked after each write; the
+// body's site renumbered (4 -> 7); its asserts assumed.
+// S: ^bb1(
+// S-NEXT: %[[GZ:[0-9]+]] = sea.const 0 : i8
 // S-NEXT: %[[G0:[0-9]+]] = sea.mem.const %[[GZ]] shadow
+// S: %[[GONE:[0-9]+]] = sea.const 1 : i8
 // S-NEXT: sea.nondet "v" [7] : i8
 // S-NEXT: %[[LA:[0-9]+]] = sea.const 4 : i64
 // S-NEXT: %[[PA:[0-9]+]] = sea.ptr.index
 // S-NEXT: sea.memset
 // S-NEXT: %[[G1:[0-9]+]] = sea.memset %[[G0]][%[[PA]]], %[[GONE]], %[[LA]] inplace
 // S: sea.assume
-// A's loop.next continues to B, its exit is unreachable.
-// S-NEXT: sea.br ^[[BENTRY:bb[0-9]+]] {sea.block_ids = ["2"]}
+// A's loop.next continues to B with G, its exit is unreachable.
+// S-NEXT: sea.br ^[[BENTRY:bb[0-9]+]](%[[G1]] : {{.*}}) {sea.block_ids = ["2"]}
 // S: sea.unreachable {sea.block_ids = ["3"]}
 // B: a fresh state with Inv and rank(s_a) <u rank(s_b).
-// S: ^[[BENTRY]]:
+// S: ^[[BENTRY]](%[[GB:[0-9]+]]: !sea.mem{{.*}}):
 // S-NEXT: %[[SB:[0-9]+]] = sea.nondet "sea.pair.b.state" [8] : i32
 // S-NEXT: sea.mem.nondet "sea.pair.b.state" [9]
 // S-NEXT: %[[INVB:[0-9]+]] = sea.icmp ule, %[[SB]], %[[N]] : i32
@@ -104,7 +105,7 @@
 // S-NEXT: %[[BOX:[0-9]+]] = sea.box.all (%[[T:[^)]+]]) = (0) to (%{{[0-9]+}}) {
 // S-NEXT: %[[Z:[0-9]+]] = sea.const 0 : i8
 // S-NEXT: %[[Q:[0-9]+]] = sea.ptr.add %[[PB]], %[[T]]
-// S-NEXT: %[[X:[0-9]+]] = sea.load %[[G1]][%[[Q]]]
+// S-NEXT: %[[X:[0-9]+]] = sea.load %[[GB]][%[[Q]]]
 // S-NEXT: sea.icmp eq, %[[X]], %[[Z]] : i8
 // S: sea.assert %[[BOX]]
 // S-NEXT: sea.memset
@@ -188,9 +189,10 @@
 // PRE-DAG: loop 5 of program @pre refused: a sea.loop before it has no summary, or one that sea-summarize-loops refuses{{.*}}[summarize.pair-prefix-loop]
 // PRE-DAG: loop 1 of program @px refused: the module has a symbol @px.pair.1 already {{.*}}[summarize.rule-name-clash]
 
-// Two loops joined by `+` (stage 7): not implemented, named.
-// RUN: not %{rules}='pair=1+5 strip-markers=true manifest=%t/r3.json' %t/prefix.mlir -o %t/r3.mlir 2>&1 | FileCheck %s --check-prefix=PLUS
-// PLUS: head id '1+5' names no sea.loop of the module {{.*}}rules over several loops, <h1>+<h2>, are not implemented) [summarize.rule-head]
+// Two loops joined by `+` for another rule (effect over several loops):
+// not implemented, named.
+// RUN: not %{rules}='effect=1+5 strip-markers=true manifest=%t/r3.json' %t/prefix.mlir -o %t/r3.mlir 2>&1 | FileCheck %s --check-prefix=PLUS
+// PLUS: head id '1+5' names no sea.loop of the module {{.*}}of the rules only pair takes several loops, <h1>+<h2>, so far) [summarize.rule-head]
 
 //--- px.mlir
 !m = !sea.mem<!sea.ptr<64>, i8>

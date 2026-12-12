@@ -1106,7 +1106,7 @@ verify, so sea-opt fails after the pass) and a default definition `true`
 
 ### Loop write rules
 
-`footprint=<h>,...`, `distinct=<h>,...`, `effect=<h>,...`, `pair=<h>,...`
+`footprint=<h>,...`, `distinct=<h>,...`, `effect=<h>,...`, `pair=<h>|<h1>+<h2>,...`
 and `instrument-only=true` apply the loop write rules of
 [LoopWriteRules.md](LoopWriteRules.md) (sections 4.1, 4.3 and 4.2) to the
 loops with those head ids, before summarization:
@@ -1160,6 +1160,13 @@ loops with those head ids, before summarization:
   `--check-inb` jobs of both programs (the manifest's `rests_on`). Under `instrument-only` pair adds the
   write-once claim instead: a shadow memory in the loop's state, checked
   and marked at each write (`sea.loop.once`), for bounded runs.
+- pair of two loops, `pair=<h1>+<h2>` (L1 before L2, L2's memory L1's
+  exit memory): the pair program `@<program>.pair.<h1>.<h2>`, copy A of
+  L1's body, whose `loop.next` and `loop.exit` both go to copy B of L2's
+  body (the exiting iteration of L1 may write), no rank. Under
+  `instrument-only` the write-once claim runs through both loops (L1's
+  exits pass it into L2's state). Refusals besides those of pair:
+  `summarize.pair-chain`, `summarize.pair-operands`.
 - `instrument-only=true` writes the instrumented loop and summarizes
   nothing: the program for bounded runs (`sea-vc --unroll`), whose sat is
   a run of the source.
@@ -1169,7 +1176,8 @@ loops with those head ids, before summarization:
   in more than one block; pair: writes not in one block that dominates
   every `loop.next` and reaches no `loop.exit`),
   `summarize.pair-prefix-loop` (pair: a loop before it that the prefix
-  cannot summarize), `summarize.effect-exit-writes`,
+  cannot summarize), `summarize.pair-chain` and `summarize.pair-operands`
+  (a pair of loops), `summarize.effect-exit-writes`,
   `-exit-memory`, `-other-memory`, `-write-op` (effect),
   `summarize.rule-name-clash`,
   `summarize.rules-no-module` (a program outside a module: the

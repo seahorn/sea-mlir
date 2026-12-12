@@ -4,8 +4,8 @@ Status: proposal. Implemented: stage 2 of the plan (section 9), the
 analysis `sea::loopWrites` of section 3; stage 3, the instances of
 input-memory preconditions (`sea-instantiate-assumes`, section 5.6);
 stage 4, the rules footprint and distinct (sections 4.1 and 4.3); stage
-5, the effect of one loop (section 4.2); and stage 6, the pair of one
-loop (section 4.3). The rest is not implemented. Section 1.2 lists the uses that set the scope
+5, the effect of one loop (section 4.2); stage 6, the pair of one
+loop, and stage 7, the pair of two loops (section 4.3). The rest is not implemented. Section 1.2 lists the uses that set the scope
 and the order of the plan. Sections 2 to 4 state
 the rules and their theorems; section 5 adds universal assumptions at
 representatives; section 7 relates the rules to the PCMC proof rule;
@@ -772,7 +772,8 @@ iteration r + 1 of L1, follow one another. No single loop is a
 Input: as for one loop, for each Lj, plus: every Lj writes the same chain
 and Lj+1's initial memory operand is Lj's exit memory, with no other use
 (`summarize.effect-loops-chain`); the operands of every Lj are defined
-before L1 (as for a two-loop pair, `summarize.pair-operands`); and the
+before L1 (`summarize.pair-operands`; unlike a two-loop pair, the integer
+initial state too); and the
 base of every Lj (its `writes.base`, an `ins` operand) is one and the same
 SSA value `b`, defined before L1 (`summarize.effect-loops-base`). The
 tiles of all loops are offsets from that one `b`; with L2's base at `a +
@@ -904,8 +905,9 @@ in the output module:
         loop.next, loop.exit -> sea.halt
 
 For a cross-loop pair, A is a copy of L1's body and B of L2's, with
-their own invariants, no rank condition, and every operand of L2 (state
-integers and inputs) defined before L1 (else `summarize.pair-operands`).
+their own invariants, no rank condition, and every input of L2 defined
+before L1 (else `summarize.pair-operands`; B's state is fresh, so L2's
+initial state may come from L1).
 Both loops must write one memory chain (L2's written memory descends from
 L1's exit memory, else `summarize.pair-chain`). A's exits branch to B as
 its `loop.next` does: the iteration of L1 that exits may write, and L2
@@ -984,9 +986,9 @@ every update) rests on `loopWrites`, as in footprint.
 **Theorem P2 (pair, two loops).** Pending in sea-bed, like Theorem P.
 As Theorem P with `body1, inv1, x1,
 s01` and `body2, inv2, x2, s02`, without `hrank`, and a conclusion over
-every iteration a of L1 and b of L2 of one run. `x2` and the integers of
-`s02` are values computed before L1, which the pair program's prefix
-computes. Its pair premise quantifies over every normal end of A, not only
+every iteration a of L1 and b of L2 of one run. `x2` is computed before
+L1, which the pair program's prefix computes; `s02` enters only through
+`inv2` (B starts from any state with `inv2`), so it may depend on L1. Its pair premise quantifies over every normal end of A, not only
 `next`:
 
     hpair2 : ∀ sa sb va vb t r ta, inv1 x1 sa → inv2 x2 sb →
@@ -1063,13 +1065,12 @@ fixes beyond the text above:
   the body's sites are renumbered in each copy, all numbered after the
   program's sites, without a context (the loop is top-level);
 - G is `sea.mem.const 0 shadow` of the written memory's type at the top
-  of A's block of the updates, marked by `sea.memset G[p], 1, L` after
-  each update with the update's pointer and length; B reads the last G
-  directly (A's block of the updates dominates each of A's `loop.next`,
-  the only predecessors of B's entry). A's `loop.next` branches to B's
-  entry block, which makes B's fresh state, assumes Inv and `rank(s_a, x)
-  ult rank(s_b, x)`; A's `loop.exit` is `sea.unreachable`; B's `loop.next`
-  and `loop.exit` are `sea.halt`;
+  of A, marked by `sea.memset G[p], 1, L` after each update with the
+  update's pointer and length. B's entry block takes G as its argument:
+  each of A's `loop.next` passes the last mark (A's block of the updates
+  dominates it). B's entry makes B's fresh state, assumes Inv and
+  `rank(s_a, x) ult rank(s_b, x)`; A's `loop.exit` is `sea.unreachable`;
+  B's `loop.next` and `loop.exit` are `sea.halt`;
 - block ids, when the program has them: A's blocks keep the body's (the
   loop's body is gone), B's get derived ids `<id>.b`, B's entry one
   derived from the loop's block;
@@ -1105,6 +1106,67 @@ fixes beyond the text above:
   counts a byte written twice by one iteration as well (distinct's part);
 - no derivation script: the rank test is one unsigned comparison, and the
   marks and checks are distinct's (Theorem D's no-wrap premise).
+
+Implemented, two loops (stage 7): `pair=<h1>+<h2>` in the same files
+(`checkLoopPair` and `addPairWriteOnce` in `LoopRules.cpp`;
+`buildPairProgram` takes both loops). Theorem P2 is not proved in sea-bed
+(as Theorem P). The oracle `test/Transforms/loop-pair2-random.test`
+(`unittests/LoopPair2`) checks its program side on sampled runs: the pair
+program, run with A at a head state of L1 (the exiting one included) and
+B at one of L2, fails `sea.pair.disjoint` exactly when the two write a
+common byte; the write-once claim over both loops fails exactly when the
+run writes a byte twice. What the code fixes beyond the text above:
+
+- `<h1>+<h2>` names exactly two different loops of one program, L1 first
+  (else `summarize.rule-head`; three heads or `h+h` are malformed). The
+  pass checks the pair before the per-loop rules change the loops; a
+  loop may also carry per-loop rules, same-loop pair included, and be in
+  several pairs;
+- `summarize.pair-chain`, precisely: both loops write a memory, of one
+  type, and L2's initial written memory is L1's exit memory through
+  updates between the loops: walking back from it through ops with one
+  memory operand and one result reaches a block argument of an exit block
+  of L1 that only L1 reaches, and every `loop.exit` of L1 to that block
+  passes its version of the written memory there. A loop in between that
+  carries the written memory (L1, L2, L3 and `pair=1+3`) is refused: L3's
+  memory comes from L2's exit; a loop in between that does not touch it
+  is erased from the pair program with the blocks only L1's exits reach
+  (sound: B starts from a fresh state);
+- `summarize.pair-operands`: L2's inputs properly dominate L1 (Theorem
+  P2's x2). L2's initial state is not checked: B's state is fresh, so
+  L2's counter may continue from L1's exit value;
+- `summarize.pair-cfg` for L1: its updates in one block U, and each
+  `loop.next` and `loop.exit` of L1 either dominated by U or not reached
+  from it (no join of marked and unmarked paths, Q11). A rotated L1 and
+  an L1 that writes in its head before the test (the exiting iteration
+  writes) are accepted. L2's body is only copied (B); any CFG;
+- the pair program `@<p>.pair.<h1>.<h2>`, inserted after `@<p>`: A is
+  L1's body, B's entry takes G as its argument, and every `loop.next`
+  and `loop.exit` of A branches to it with the last mark (U dominates
+  it) or the unmarked G (U does not reach it). B makes L2's fresh state,
+  assumes L2's Inv over L2's inputs, no rank, and copies L2's body; L2
+  goes with the blocks only L1's exits reach. B's block ids derive from
+  L2's (`<id>.b`);
+- the manifest's pair entry: `loops` lists both, `iteration_sites`:
+  `body` (L1's sites, aligned with `a`), `body_b` (L2's, aligned with
+  `b`); `rests_on` as for one loop (the iteration program holds both
+  loops' obligations). Both loops' entries get the rule entry `{rule:
+  pair, heads: [h1, h2], status, refusal | pair_program}`;
+- `instrument-only`: the write-once claim over both loops. W =
+  `sea.mem.const 0 shadow` before L1, in L1's state as for one loop;
+  each of L1's `loop.next` and `loop.exit` passes the last mark or the
+  head's W (as G above); each exit block of L1 and each post region gets
+  W as its last argument, and the argument of the block that holds L2
+  enters L2's state; in L2 as for one loop. The claim covers a byte
+  written twice by L1, by L2, or by both. It needs, besides L2's
+  `summarize.pair-cfg` of one loop (updates in one block dominating each
+  `loop.next` it reaches), L2 in the block L1 exits to, exit blocks of L1
+  that only L1 reaches, and no loop in two pairs of loops (each
+  `summarize.pair-cfg`). A loop in a pair of loops gets no same-loop
+  write-once claim of its own: the pair's covers it;
+- same-loop pair: one change of stage 6's form, G at the top of A and
+  B's entry taking it as an argument (above), so both forms share the
+  code.
 
 **distinct** (one iteration writes no cell twice; use 1 of section
 1.2). An obligation of the iteration program, requested with
@@ -1187,11 +1249,11 @@ with `status: refused`.
 | `summarize.effect-other-memory` | effect | another memory state component |
 | `summarize.effect-exit-memory` | effect | an exit passes no version of the written memory, or the loop writes none |
 | `summarize.effect-write-op` | effect (first stage) | an update other than a `sea.memset` of constant length |
-| `summarize.pair-operands` | pair (two loops), effect (several loops) | an operand of a later loop defined after L1 |
-| `summarize.pair-chain` | pair (two loops) | L1 and L2 write different chains |
+| `summarize.pair-operands` | pair (two loops), effect (several loops) | pair: an input of L2 defined after L1; effect: an input or integer initial state value of a later loop defined after L1 |
+| `summarize.pair-chain` | pair (two loops) | L1 and L2 write different chains: a loop writes no memory, the types differ, or L2's initial written memory is not L1's exit memory through updates between them (section 4.3) |
 | `summarize.pair-prefix-loop` | pair | a loop before the pair's loop (on a path from the entry that does not leave through its exits) without a summary, or with one the summary refusals refuse |
 | `summarize.write-not-state` | distinct, effect, pair | a write whose offset or length is not a function of the head's arguments (`LoopWrite::fromState`: it reads memory, a nondet site, a region or a block argument of the body) |
-| `summarize.pair-cfg` | pair, distinct | pair: an update outside the one block that dominates every `loop.next`, or an update on a path to `loop.exit`; distinct: updates in more than one block (until general threading, Q11) |
+| `summarize.pair-cfg` | pair, distinct | pair (one loop): an update outside the one block that dominates every `loop.next`, or an update on a path to `loop.exit`; pair (two loops): L1's updates in more than one block, or a `loop.next` / `loop.exit` of L1 reached from that block without it dominating; with `instrument-only` also L2's write-once threading (section 4.3) and a loop in two pairs; distinct: updates in more than one block (until general threading, Q11) |
 | `summarize.effect-loops-chain` | effect (several loops) | Lj+1's initial memory is not Lj's exit memory, or that exit memory has another use |
 | `summarize.effect-loops-base` | effect (several loops) | the loops' bases (`writes.base`) are not one SSA value defined before L1 |
 | `summarize.effect-loops-count` | effect (several loops) | more than two loops (no k-loop theorem yet) |
@@ -1844,7 +1906,10 @@ Manifest additions (version 2; readers of version 1 fields unchanged):
   (`{program: <p>.pair.<h>, check: check-inb}`: `sea-vc --seam
   --ackermannize=off --check-inb --program=<p>.pair.<h>`). A pair
   program's entry reuses the key `loops` with another shape (`{program,
-  head}`, not summary records): a reader checks `kind` first;
+  head}`, not summary records): a reader checks `kind` first. A pair of
+  loops lists both in `loops` and adds `iteration_sites.body_b` (L2's
+  sites, aligned with `b`; `body` are L1's); its loops' `rules` entries
+  carry `heads: [h1, h2]`;
 - per program with instances: `instances: {status: complete|incomplete,
   reasons: [...]}`, `instance_sites`.
 
@@ -2185,7 +2250,7 @@ that the unrolled controls stay cheap).
    refusals `summarize.pair-cfg` for writes in two blocks, a rotated loop
    and a write that does not dominate a `loop.next`,
    `summarize.write-not-state`, `summarize.pair-prefix-loop`,
-   `summarize.rule-name-clash`, and `pair=<h1>+<h2>`),
+   `summarize.rule-name-clash`, and a `+` list for another rule),
    `test/VC/loop-rules-pair.test` (use 1 with effect, distinct and pair:
    both programs proved, in bounds, the box.all asserts listed as
    dropped, P' unrolled with the write-once claim proved; use 3's second
@@ -2206,6 +2271,30 @@ that the unrolled controls stay cheap).
    exiting one included, and L2 writes `a[n - 1]`: sat in the pair program
    (A's exit reaches B); an earlier loop without a summary in the prefix,
    `summarize.pair-prefix-loop`.
+
+   Status: implemented (section 4.3, "Implemented, two loops"), with the
+   tests above: `test/VC/loop-rules-pair2.test` (halves: the iteration
+   program, the pair program and its `--check-inb` unsat, the write-once
+   claim unrolled unsat; the same loop twice: a replayed sat at
+   `sea.pair.disjoint` and, in P' unrolled, at `sea.loop.once`; L1 writing
+   in its head, so its exiting iteration writes byte `8 n`, and L2
+   writing it once: a replayed sat at each, which routing A's exit to
+   `sea.unreachable` turns unsat; L2's invariant `n <= j <= 4` against
+   L1's `i <= n`: sat at `sea.pair.disjoint`, which B assuming L1's
+   invariant turns unsat; L2's counter continuing from L1's exit value:
+   proved, and with L2 writing from index `n - 1`, a replayed sat in the
+   pair program and in P'), `test/Transforms/loop-rules-pair2.mlir`
+   (P' and the pair program's shapes, the manifest, three loops, and the
+   refusals `pair-chain` (another memory, the order L2 before L1, a loop
+   in between), `pair-operands`, `pair-cfg` (L1 writing in two blocks, or
+   on a branch that joins before its `loop.next`;
+   for the write-once claim: L2 not in L1's exit block, a loop in two
+   pairs), `pair-prefix-loop`, `rule-head` (no summary, malformed and
+   unmatched heads), `rule-name-clash`), and the oracle
+   `test/Transforms/loop-pair2-random.test` (`unittests/LoopPair2`). Not
+   proved in sea-bed: Theorem P2. Open: pair-chain refuses a pair across
+   a loop in between; the write-once claim over a pair whose L2 is
+   reached through a branch is refused.
 8. **effect, several loops.** `effect=<h1>+<h2>`, exact rank, tile
    functions of r, adjacency, trip counts, `effect-loops-chain`. Tests: the
    use-3 shape, coverage of an arbitrary byte below `2 * half * n` and the
@@ -2384,6 +2473,8 @@ caveats of 5.3.
 Q18. Two-loop exit routing: A's exits branch to B (this note, needed for
 soundness of Theorem P2) or the cross-loop pair is limited to L1 whose
 exits write nothing (simpler, narrower). Recommendation: route the exits.
+Resolved (stage 7): the exits are routed (section 4.3, "Implemented, two
+loops").
 
 Q19. Shadow written memories (use 5 of section 1.2): the first widening
 after the data-memory stages (recommended, stage 9), since the

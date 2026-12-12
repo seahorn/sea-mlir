@@ -73,19 +73,26 @@ struct LoopPairUpdate {
 };
 
 /// What the summarizer needs to build the pair program of a same-loop pair
-/// (docs/design/LoopWriteRules.md, section 4.3).
+/// or of a pair of loops (docs/design/LoopWriteRules.md, section 4.3).
 struct LoopPairPlan {
+  /// rankName: the same loop's rank function; empty for two loops
   std::string programName, rankName;
-  /// the updates of the written memory, in order, all in one block that
-  /// dominates every sea.loop.next and reaches no sea.loop.exit
+  /// the updates of the written memory of the loop (L1 for two loops), in
+  /// order, all in one block U; U dominates every sea.loop.next (and, for
+  /// two loops, every sea.loop.exit) it reaches; for the same loop U
+  /// reaches no sea.loop.exit
   llvm::SmallVector<LoopPairUpdate> updates;
+  /// two loops (Theorem P2): L2, whose body B copies, and its updates
+  LoopOp second;
+  llvm::SmallVector<LoopPairUpdate> secondUpdates;
 };
 
 /// What buildPairProgram made, for the manifest.
 struct PairProgramInfo {
   /// the original program's sites in the loop body, and their copies in A
-  /// and B (aligned)
-  std::vector<uint64_t> bodySites, aSites, bSites;
+  /// and B (aligned); for two loops `bodySites` are L1's (aligned with
+  /// `aSites`) and `secondBodySites` L2's (aligned with `bSites`)
+  std::vector<uint64_t> bodySites, aSites, bSites, secondBodySites;
   /// the fresh sites of the state of A and of B (one per state component)
   std::vector<uint64_t> aFresh, bFresh;
   /// the disjointness asserts (kept as asserts; every other assert of the
@@ -214,23 +221,79 @@ mlir::LogicalResult applyLoopRules(mlir::ModuleOp module, ProgramOp program,
                                    const MemoryRoles &roles,
                                    LoopRuleOutcome &out);
 
+/// What checkLoopPair found for a pair of loops `<h1>+<h2>`.
+struct LoopPairOutcome {
+  /// the rule entry for the `rules` of both loops' manifest entries:
+  /// {rule: pair, heads: [h1, h2], status, refusal? / pair_program?}
+  llvm::json::Object rule;
+  /// applied: what the summarizer needs for the pair program and the
+  /// write-once claim
+  std::optional<LoopPairPlan> plan;
+};
+
+/// The pair rule of two top-level loops `first` (L1, head `h1`) and
+/// `second` (L2, head `h2`) of `program`, both accepted by the summary
+/// refusals (docs/design/LoopWriteRules.md, section 4.3, Theorem P2).
+/// Changes nothing; the refusals are errors, recorded in `out.rule`:
+/// those of loopWrites on either loop; summarize.pair-prefix-loop
+/// (`prefixLoop`, a loop before L1 the prefix cannot summarize);
+/// summarize.write-not-state (as for one loop); summarize.pair-chain
+/// (a loop writes no memory, the two written memories differ in type, or
+/// L2's initial written memory is not L1's exit memory, through memory
+/// updates between the loops: a block argument of an exit block of L1
+/// that only L1 reaches, which every sea.loop.exit to that block passes
+/// as its version of the written memory); summarize.pair-operands (an
+/// input of L2 defined after L1; its initial state may come from L1);
+/// summarize.pair-cfg (L1's updates in more than one block U, or a
+/// sea.loop.next or sea.loop.exit of L1 that U reaches but does not
+/// dominate; with `writeOnce` also: L2's updates in more than one block,
+/// a sea.loop.next of L2 that its block reaches but does not dominate, L2
+/// not in the block L1's exits reach, or an exit block of L1 that another
+/// block reaches); summarize.rule-name-clash (@<program>.pair.<h1>.<h2>).
+mlir::LogicalResult checkLoopPair(mlir::ModuleOp module, ProgramOp program,
+                                  LoopOp first, llvm::StringRef h1,
+                                  LoopOp second, llvm::StringRef h2,
+                                  mlir::Operation *prefixLoop, bool writeOnce,
+                                  const MemoryRoles &roles,
+                                  LoopPairOutcome &out);
+
+/// The write-once claim over the loops of `plan` (checkLoopPair applied,
+/// with writeOnce; instrument-only), section 4.3: a shadow memory W
+/// (cells 0) before L1, carried in L1's state and passed by each of L1's
+/// sea.loop.exit (a new last argument of each exit block and of each post
+/// region), into L2's state; in each loop, before each update, pointer p,
+/// length L:
+///   assert box.all (t) = (0) to (L) { load W[ptr.add(p, t)] == 0 }
+///                                                   (sea.loop.once)
+///   W := sea.memset W[p], 1, L
+/// The asserts get role `once` in `out1` (L1's) and `out2` (L2's).
+mlir::LogicalResult addPairWriteOnce(LoopOp first, const LoopPairPlan &plan,
+                                     LoopRuleOutcome &out1,
+                                     LoopRuleOutcome &out2);
+
 /// The pair program of `loop` (a loop of `program` that applyLoopRules
-/// instrumented with pair, before it is summarized), inserted after
-/// `program` in `module` (docs/design/LoopWriteRules.md, section 4.3): a
-/// copy of `program` in which `loop` is replaced by
+/// instrumented with pair, before it is summarized), or of the pair of
+/// loops `loop`, `plan.second` (checkLoopPair), inserted after `program`
+/// in `module` (docs/design/LoopWriteRules.md, section 4.3): a copy of
+/// `program` in which `loop` is replaced by
 ///   A: fresh state (sites "sea.pair.a.state"), assume Inv(s_a, x); a
 ///      copy of the body (sites renumbered); G := sea.mem.const 0 shadow
-///      at the top of the updates' block, and after each update, pointer
-///      p, length L: G := sea.memset G[p], 1, L; sea.loop.next -> B,
-///      sea.loop.exit -> sea.unreachable;
-///   B: fresh state ("sea.pair.b.state"), assume Inv(s_b, x), assume
-///      rank(s_a, x) ult rank(s_b, x); a copy of the body (sites
-///      renumbered), before each update, pointer q, length L:
+///      at the top of A, and after each update, pointer p, length L: G :=
+///      sea.memset G[p], 1, L; sea.loop.next -> B with G (the last mark
+///      when the updates' block dominates it, the unmarked G otherwise);
+///      sea.loop.exit -> sea.unreachable for the same loop, -> B with G
+///      as sea.loop.next for two loops;
+///   B: fresh state ("sea.pair.b.state") of the loop (of L2 for two
+///      loops), assume Inv(s_b, x) (L2's Inv on L2's inputs), and for the
+///      same loop assume rank(s_a, x) ult rank(s_b, x); a copy of the body
+///      (of L2's body; sites renumbered), before each update, pointer q,
+///      length L:
 ///        assert box.all (t) = (0) to (L) { load G[ptr.add(q, t)] == 0 }
 ///                                                   (sea.pair.disjoint)
 ///      sea.loop.next and sea.loop.exit -> sea.halt;
-/// and the blocks only the loop's exits reach erased. The other loops and
-/// the asserts are left to the caller (summarized; turned into assumes).
+/// and the blocks only the loop's exits reach erased (L2 among them).
+/// The other loops and the asserts are left to the caller (summarized;
+/// turned into assumes).
 mlir::FailureOr<ProgramOp> buildPairProgram(mlir::ModuleOp module,
                                             ProgramOp program, LoopOp loop,
                                             const LoopPairPlan &plan,

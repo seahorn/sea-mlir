@@ -84,8 +84,9 @@
 //     left alone. With strip-markers: no kSummarizedAttr, no site at a
 //     context with `*`, (site, context) still unique (checked). Each
 //     loop with the rule pair adds a program @<p>.pair.<h> right after
-//     @<p> (docs/design/LoopWriteRules.md, section 4.3), with no sea.loop
-//     left in it (checked).
+//     @<p>, and each pair of loops `<h1>+<h2>` a program
+//     @<p>.pair.<h1>.<h2> (docs/design/LoopWriteRules.md, section 4.3),
+//     with no sea.loop left in it (checked).
 //   Reports: the warnings above; the log event lower.summarize-loops
 //     (summarized=<n> refused=<m> ... pair-programs=<k>); kSummarizedAttr on
 //     the program (the loops summarized, added up), read by sea-vc: a sat is
@@ -789,18 +790,36 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
   // the loop write rules (docs/design/LoopWriteRules.md, section 6):
   // refusals (errors), then the instrumentation P', before summarization
   llvm::DenseMap<Operation *, LoopRuleOutcome> ruled;
-  if (!opts.rules.empty()) {
+  // the pairs of loops (L1, L2, head ids) the rule pair applies to
+  struct AppliedPair {
+    LoopOp first, second;
+    std::string h1, h2;
+    LoopPairPlan plan;
+  };
+  SmallVector<AppliedPair> pairPlans;
+  if (!opts.rules.empty() || !opts.pairs.empty()) {
     SmallVector<std::pair<LoopOp, std::string>> named;
+    llvm::StringMap<LoopOp> byHead;
     program.walk<WalkOrder::PreOrder>([&](LoopOp l) {
       ArrayAttr ids = blockIdsOf(&l.getHead());
       if (!ids || ids.empty() || !isa<StringAttr>(ids[0]))
         return;
       std::string head = cast<StringAttr>(ids[0]).str();
+      byHead[head] = l;
       if (opts.rules.count(head))
         named.push_back({l, head});
     });
+    // the pairs of loops of this program: both heads name a loop of it
+    SmallVector<std::pair<std::string, std::string>> pairsHere;
+    llvm::StringMap<unsigned> inPairs;
+    for (const auto &hp : opts.pairs)
+      if (byHead.count(hp.first) && byHead.count(hp.second)) {
+        pairsHere.push_back(hp);
+        ++inPairs[hp.first];
+        ++inPairs[hp.second];
+      }
     auto module = program->getParentOfType<ModuleOp>();
-    if (!named.empty() && !module) {
+    if ((!named.empty() || !pairsHere.empty()) && !module) {
       diag::error("summarize.rules-no-module",
                   "sea-summarize-loops{footprint, distinct, effect, pair}: "
                   "the program is in no module (the declarations go there)",
@@ -809,13 +828,72 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
     }
     Wto wto(program.getBody());
     LoopProgramFacts facts = programFacts(program);
+    // the pairs of loops first: checkLoopPair reads the loops before the
+    // per-loop rules instrument them (their write-once claims would be a
+    // second written memory); the rule entries go to the loops after them
+    SmallVector<std::tuple<LoopOp, LoopOp, json::Object>> pairRules;
+    for (const auto &[h1, h2] : pairsHere) {
+      LoopOp l1 = byHead.lookup(h1), l2 = byHead.lookup(h2);
+      if (opts.rulesMatched)
+        opts.rulesMatched->insert(h1 + "+" + h2);
+      std::string heads = h1 + "+" + h2;
+      LoopPairOutcome po;
+      auto refusePair = [&](StringRef kind, const Twine &msg, LoopOp at) {
+        diag::error(kind,
+                    "sea-summarize-loops{pair}: loops " + heads +
+                        " of program @" + program.getSymName() +
+                        " refused: " + msg,
+                    at.getLoc());
+        po.rule = json::Object{{"rule", "pair"},
+                               {"heads", json::Array{h1, h2}},
+                               {"status", "refused"},
+                               {"refusal", kind.str()}};
+      };
+      bool refused = false;
+      for (auto [l, h] : {std::make_pair(l1, h1), std::make_pair(l2, h2)}) {
+        if (refused)
+          break;
+        refused = true;
+        if (auto it = gen.refused.find(l); it != gen.refused.end())
+          refusePair(it->second, "generate= refused the summary of " + h, l);
+        else if (!l.hasSummary())
+          refusePair("summarize.rule-head",
+                     "loop " + h + " has no summary and generate= is not given",
+                     l);
+        else if (auto why = refusal(l, program, wto, facts))
+          refusePair(why->first, "loop " + h + ": " + why->second, l);
+        else
+          refused = false;
+      }
+      if (!refused && opts.instrumentOnly &&
+          (inPairs[h1] > 1 || inPairs[h2] > 1)) {
+        refusePair("summarize.pair-cfg",
+                   "a loop of it is in another pair of loops (instrument-only "
+                   "threads one write-once claim from one loop to the "
+                   "other)",
+                   l1);
+        refused = true;
+      }
+      if (!refused &&
+          failed(checkLoopPair(module, program, l1, h1, l2, h2,
+                               pairPrefixLoop(l1, program, wto, facts, gen),
+                               opts.instrumentOnly, *facts.roles, po)))
+        refused = true;
+      if (refused)
+        ++n.ruleErrors;
+      else
+        pairPlans.push_back({l1, l2, h1, h2, std::move(*po.plan)});
+      pairRules.push_back({l1, l2, std::move(po.rule)});
+    }
     for (auto &entry : named) {
       LoopOp l = entry.first;
       const std::string &head = entry.second;
       if (opts.rulesMatched)
         opts.rulesMatched->insert(head);
       LoopRuleRequest req = opts.rules.find(head)->second;
-      req.writeOnce = req.pair && opts.instrumentOnly;
+      // a loop in a pair of loops gets that pair's write-once claim, which
+      // covers its own iterations too
+      req.writeOnce = req.pair && opts.instrumentOnly && !inPairs.count(head);
       LoopRuleOutcome &out = ruled[l];
       // a loop the rules cannot be applied to: one error per rule
       auto refuse = [&](StringRef kind, const Twine &msg) {
@@ -862,6 +940,19 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
       }
       ++n.ruled;
     }
+    for (auto &[l1, l2, rule] : pairRules) {
+      for (LoopOp l : {l1, l2}) {
+        if (!ruled.count(l) && !rule.getString("refusal"))
+          ++n.ruled;
+        ruled[l].rules.push_back(json::Object(rule));
+      }
+    }
+    // instrument-only: the write-once claim over each pair of loops
+    if (opts.instrumentOnly)
+      for (AppliedPair &ap : pairPlans)
+        if (failed(addPairWriteOnce(ap.first, ap.plan, ruled[ap.first],
+                                    ruled[ap.second])))
+          return failure();
   }
   // the manifest entry of a ruled loop: rules, writes, functions
   auto addRuleFields = [&](json::Object &o, Operation *l) {
@@ -916,7 +1007,74 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
   }
   // the pair programs, cloned from P' before it is summarized
   // (docs/design/LoopWriteRules.md, sections 4.3 and 6)
+  auto pairProgram = [&](LoopOp l, const LoopPairPlan &plan,
+                         json::Array loopsJson) -> LogicalResult {
+    auto module = program->getParentOfType<ModuleOp>();
+    PairProgramInfo info;
+    FailureOr<ProgramOp> q = buildPairProgram(module, program, l, plan, info);
+    if (failed(q))
+      return failure();
+    // the prefix: every other loop summarized as in the iteration
+    // program (Q15), then every assert but the disjointness asserts an
+    // assumption: they are the iteration program's (rests_on)
+    SummarizeOptions sub;
+    sub.stripMarkers = opts.stripMarkers;
+    json::Array prefix;
+    if (opts.manifestLoops)
+      sub.manifestLoops = &prefix;
+    FailureOr<SummarizeCounts> pn = summarizeLoops(*q, sub);
+    if (failed(pn))
+      return failure();
+    if (pn->refused || findLoopOp(*q))
+      return postconditionFailed("sea-summarize-loops",
+                                 "a loop is left in the pair program",
+                                 q->getOperation());
+    json::Array assumed, dropped;
+    assumeAsserts(*q, info.disjoint, assumed, dropped);
+    ++n.pairPrograms;
+    if (!opts.manifestPrograms)
+      return success();
+    json::Array as;
+    for (Operation *a : info.disjoint)
+      as.push_back(assertJson("pair", a));
+    // two loops: `body` are L1's sites (aligned with `a`), `body_b` L2's
+    // (aligned with `b`)
+    json::Object sites{{"body", json::Array(info.bodySites)},
+                       {"a", json::Array(info.aSites)},
+                       {"b", json::Array(info.bSites)}};
+    if (plan.second)
+      sites["body_b"] = json::Array(info.secondBodySites);
+    json::Object e{
+        {"kind", "pair"},
+        {"loops", std::move(loopsJson)},
+        {"iteration_sites", std::move(sites)},
+        {"fresh_sites", json::Object{{"a", json::Array(info.aFresh)},
+                                     {"b", json::Array(info.bFresh)}}},
+        {"asserts", std::move(as)},
+        {"prefix_loops", std::move(prefix)},
+        // the pair program assumes every assert of the iteration
+        // program it copies; the no-wrap premise of the marks is the
+        // updates' range check, A-INB of the iteration program; the
+        // pair program's own accesses rest on A-INB under --seam,
+        // discharged by its own --check-inb
+        {"rests_on",
+         json::Array{json::Object{{"program", program.getSymName().str()},
+                                  {"asserts", "all"},
+                                  {"assumed", std::move(assumed)},
+                                  {"dropped", std::move(dropped)}},
+                     json::Object{{"program", program.getSymName().str()},
+                                  {"check", "check-inb"}},
+                     json::Object{{"program", plan.programName},
+                                  {"check", "check-inb"}}}}};
+    checkAssertKeys(*q, json::Array{json::Object(e)});
+    opts.manifestPrograms->push_back({plan.programName, std::move(e)});
+    return success();
+  };
   {
+    auto loopRef = [&](StringRef head) {
+      return json::Object{{"program", program.getSymName().str()},
+                          {"head", head.str()}};
+    };
     SmallVector<std::pair<LoopOp, std::string>> pairs;
     program.walk<WalkOrder::PreOrder>([&](LoopOp l) {
       if (auto it = ruled.find(l); it != ruled.end() && it->second.pair) {
@@ -924,67 +1082,13 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
         pairs.push_back({l, cast<StringAttr>(ids[0]).str()});
       }
     });
-    for (auto &[l, head] : pairs) {
-      const LoopPairPlan &plan = *ruled[l].pair;
-      auto module = program->getParentOfType<ModuleOp>();
-      PairProgramInfo info;
-      FailureOr<ProgramOp> q = buildPairProgram(module, program, l, plan, info);
-      if (failed(q))
+    for (auto &[l, head] : pairs)
+      if (failed(pairProgram(l, *ruled[l].pair, json::Array{loopRef(head)})))
         return failure();
-      // the prefix: every other loop summarized as in the iteration
-      // program (Q15), then every assert but the disjointness asserts an
-      // assumption: they are the iteration program's (rests_on)
-      SummarizeOptions sub;
-      sub.stripMarkers = opts.stripMarkers;
-      json::Array prefix;
-      if (opts.manifestLoops)
-        sub.manifestLoops = &prefix;
-      FailureOr<SummarizeCounts> pn = summarizeLoops(*q, sub);
-      if (failed(pn))
+    for (AppliedPair &ap : pairPlans)
+      if (failed(pairProgram(ap.first, ap.plan,
+                             json::Array{loopRef(ap.h1), loopRef(ap.h2)})))
         return failure();
-      if (pn->refused || findLoopOp(*q))
-        return (void)postconditionFailed("sea-summarize-loops",
-                                         "a loop is left in the pair program",
-                                         q->getOperation()),
-               failure();
-      json::Array assumed, dropped;
-      assumeAsserts(*q, info.disjoint, assumed, dropped);
-      ++n.pairPrograms;
-      if (!opts.manifestPrograms)
-        continue;
-      json::Array as;
-      for (Operation *a : info.disjoint)
-        as.push_back(assertJson("pair", a));
-      json::Object e{
-          {"kind", "pair"},
-          {"loops",
-           json::Array{json::Object{{"program", program.getSymName().str()},
-                                    {"head", head}}}},
-          {"iteration_sites",
-           json::Object{{"body", json::Array(info.bodySites)},
-                        {"a", json::Array(info.aSites)},
-                        {"b", json::Array(info.bSites)}}},
-          {"fresh_sites", json::Object{{"a", json::Array(info.aFresh)},
-                                       {"b", json::Array(info.bFresh)}}},
-          {"asserts", std::move(as)},
-          {"prefix_loops", std::move(prefix)},
-          // the pair program assumes every assert of the iteration
-          // program it copies; the no-wrap premise of the marks is the
-          // updates' range check, A-INB of the iteration program; the
-          // pair program's own accesses rest on A-INB under --seam,
-          // discharged by its own --check-inb
-          {"rests_on",
-           json::Array{json::Object{{"program", program.getSymName().str()},
-                                    {"asserts", "all"},
-                                    {"assumed", std::move(assumed)},
-                                    {"dropped", std::move(dropped)}},
-                       json::Object{{"program", program.getSymName().str()},
-                                    {"check", "check-inb"}},
-                       json::Object{{"program", plan.programName},
-                                    {"check", "check-inb"}}}}};
-      checkAssertKeys(*q, json::Array{json::Object(e)});
-      opts.manifestPrograms->push_back({plan.programName, std::move(e)});
-    }
   }
   SmallVector<LoopOp> loops;
   program.walk<WalkOrder::PreOrder>([&](LoopOp l) {
@@ -1176,13 +1280,16 @@ public:
                      "(docs/design/LoopWriteRules.md, section 4.2)")};
   ListOption<std::string> pair{
       *this, "pair",
-      llvm::cl::desc("loop write rule pair (same loop) on the loops with "
-                     "these head ids: a declaration @<program>.loop.<head>"
-                     ".rank, an assert sea.loop.rank at each loop.next, and "
-                     "the pair program @<program>.pair.<head> (two "
-                     "iterations write disjoint bytes, asserts "
-                     "sea.pair.disjoint); with instrument-only the "
-                     "write-once claim sea.loop.once; needs "
+      llvm::cl::desc("loop write rule pair on the loops with these head "
+                     "ids: a declaration @<program>.loop.<head>.rank, an "
+                     "assert sea.loop.rank at each loop.next, and the pair "
+                     "program @<program>.pair.<head> (two iterations write "
+                     "disjoint bytes, asserts sea.pair.disjoint); <h1>+<h2> "
+                     "names two loops, L1 before L2: the pair program "
+                     "@<program>.pair.<h1>.<h2> (an iteration of L1 and one "
+                     "of L2 write disjoint bytes), no rank; with "
+                     "instrument-only the write-once claim sea.loop.once "
+                     "(over both loops for <h1>+<h2>); needs "
                      "strip-markers=true manifest=, or instrument-only "
                      "(docs/design/LoopWriteRules.md, section 4.3)")};
   Option<bool> instrumentOnly{
@@ -1230,9 +1337,27 @@ public:
       rules[h].distinct = true;
     for (const std::string &h : effect)
       rules[h].effect = true;
-    for (const std::string &h : pair)
-      rules[h].pair = true;
-    if ((!rules.empty() || instrumentOnly) &&
+    // pair=<h1>+<h2>: a pair of loops (Theorem P2)
+    std::vector<std::pair<std::string, std::string>> pairs;
+    for (const std::string &h : pair) {
+      StringRef hs(h);
+      if (!hs.contains('+')) {
+        rules[h].pair = true;
+        continue;
+      }
+      SmallVector<StringRef> parts;
+      hs.split(parts, '+');
+      if (parts.size() != 2 || parts[0].empty() || parts[1].empty() ||
+          parts[0] == parts[1]) {
+        diag::error("summarize.rule-head",
+                    "sea-summarize-loops{pair}: '" + h +
+                        "' is not <h1>+<h2> with two different head ids "
+                        "(the rule pair takes one loop or two)");
+        return signalPassFailure();
+      }
+      pairs.push_back({parts[0].str(), parts[1].str()});
+    }
+    if ((!rules.empty() || !pairs.empty() || instrumentOnly) &&
         (manifest.empty() || !(strip || instrumentOnly))) {
       diag::error("summarize.rules-two-stage",
                   "sea-summarize-loops{footprint, distinct, effect, pair, "
@@ -1255,6 +1380,7 @@ public:
       opts.stripMarkers = strip;
       opts.generate = mode;
       opts.rules = rules;
+      opts.pairs = pairs;
       opts.instrumentOnly = instrumentOnly;
       opts.rulesMatched = &matched;
       if (!manifest.empty()) {
@@ -1283,7 +1409,7 @@ public:
     for (const auto &kv : rules)
       if (!matched.contains(kv.getKey())) {
         // several loops joined by `+` (docs/design/LoopWriteRules.md,
-        // section 6) are not implemented yet
+        // section 6) are implemented for pair only
         diag::error(
             "summarize.rule-head",
             "sea-summarize-loops{footprint, distinct, effect, pair}: head "
@@ -1292,10 +1418,18 @@ public:
                 "' names no sea.loop of the module (loop names: "
                 "sea-stamp-block-ids" +
                 (kv.getKey().contains('+')
-                     ? "; rules over several loops, <h1>+<h2>, are not "
-                       "implemented"
+                     ? "; of the rules only pair takes several loops, "
+                       "<h1>+<h2>, so far"
                      : "") +
                 ")");
+        ++ruleErrors;
+      }
+    for (const auto &[h1, h2] : pairs)
+      if (!matched.contains(h1 + "+" + h2)) {
+        diag::error("summarize.rule-head",
+                    "sea-summarize-loops{pair}: head ids '" + h1 + "+" + h2 +
+                        "' name no two sea.loop of one program (loop names: "
+                        "sea-stamp-block-ids)");
         ++ruleErrors;
       }
     if (manifest.empty())
