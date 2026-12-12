@@ -132,6 +132,21 @@ An oracle checks meaning against an independent reference. Today:
   value, tile, count) fails on some run (a wrong value in iteration 1
   only, which a value assert of the wrong tile lets through).
 
+- `Transforms/loop-pair-random.test` + `unittests/LoopPair`: the loop
+  write rule pair of one loop (docs/design/LoopWriteRules.md, section 4.3)
+  on sampled runs: on random loops whose straight-line body writes
+  constant-length memsets per iteration in a random order (some mutated:
+  overlapping tiles, a write out of its tile, the same bytes in every
+  iteration, a rank that does not grow), the pair program, run with A and
+  B at the head states of two iterations of a run, fails
+  sea.pair.disjoint exactly when those iterations write a common byte
+  (rank of A below rank of B; otherwise it blocks, as it does for a B
+  state outside the invariant i <= n); the instrumented
+  program fails sea.loop.rank or the write-once claim sea.loop.once
+  exactly when the run breaks them; and, with a growing rank and no byte
+  written twice by one iteration, the write-once claim fails exactly when
+  the pair program fails for some pair of the run (Theorem P on the run).
+
 - `Transforms/lift-loops-random.test` + `unittests/LiftLoops`:
   sea-lift-loops on random seaimp programs over random CFGs (nested loops,
   exits across levels, irreducible CFGs, unreachable blocks, objects named

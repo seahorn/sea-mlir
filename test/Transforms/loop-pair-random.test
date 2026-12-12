@@ -1,0 +1,23 @@
+ORACLE (test/README.md): the loop write rule pair of one loop
+(docs/design/LoopWriteRules.md, section 4.3; unittests/LoopPair): on random
+loops over a byte memory whose straight-line body writes constant-length
+memsets per iteration in a random order, with a rank function (some
+programs mutated: tiles that overlap by a byte, a memset one byte out of
+its tile, the same bytes in every iteration, a rank that does not grow),
+for each sampled run of the original and each pair of its iterations
+(a, b), the pair program with A at a's head state and B at b's fails
+sea.pair.disjoint iff the two iterations write a common byte, when
+rank(a) <u rank(b), and blocks otherwise, and for b one past the last
+head state (outside the invariant i <= n); the instrumented program (pair,
+instrument-only) fails sea.loop.rank iff the rank does not grow on the
+run, else sea.loop.once iff the run writes a byte twice, else it runs as
+the original. Coverage: each mutation, failing and passing pairs, both
+instrumented failures, and a run with a double write that the pair
+program misses because the rank does not grow (the rank obligation is
+load-bearing).
+
+RUN: sea-loop-pair-test | FileCheck %s
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
