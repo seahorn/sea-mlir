@@ -189,10 +189,10 @@
 // PRE-DAG: loop 5 of program @pre refused: a sea.loop before it has no summary, or one that sea-summarize-loops refuses{{.*}}[summarize.pair-prefix-loop]
 // PRE-DAG: loop 1 of program @px refused: the module has a symbol @px.pair.1 already {{.*}}[summarize.rule-name-clash]
 
-// Two loops joined by `+` for another rule (effect over several loops):
-// not implemented, named.
-// RUN: not %{rules}='effect=1+5 strip-markers=true manifest=%t/r3.json' %t/prefix.mlir -o %t/r3.mlir 2>&1 | FileCheck %s --check-prefix=PLUS
-// PLUS: head id '1+5' names no sea.loop of the module {{.*}}of the rules only pair takes several loops, <h1>+<h2>, so far) [summarize.rule-head]
+// Two loops joined by `+` for a rule that takes one loop (footprint):
+// named.
+// RUN: not %{rules}='footprint=1+5 strip-markers=true manifest=%t/r3.json' %t/prefix.mlir -o %t/r3.mlir 2>&1 | FileCheck %s --check-prefix=PLUS
+// PLUS: head id '1+5' names no sea.loop of the module {{.*}}of the rules only pair and effect take several loops, <h1>+<h2>) [summarize.rule-head]
 
 //--- px.mlir
 !m = !sea.mem<!sea.ptr<64>, i8>

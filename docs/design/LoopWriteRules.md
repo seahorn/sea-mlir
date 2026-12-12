@@ -5,7 +5,8 @@ analysis `sea::loopWrites` of section 3; stage 3, the instances of
 input-memory preconditions (`sea-instantiate-assumes`, section 5.6);
 stage 4, the rules footprint and distinct (sections 4.1 and 4.3); stage
 5, the effect of one loop (section 4.2); stage 6, the pair of one
-loop, and stage 7, the pair of two loops (section 4.3). The rest is not implemented. Section 1.2 lists the uses that set the scope
+loop, and stage 7, the pair of two loops (section 4.3); stage 8, the
+effect over two loops (section 4.2). The rest is not implemented. Section 1.2 lists the uses that set the scope
 and the order of the plan. Sections 2 to 4 state
 the rules and their theorems; section 5 adds universal assumptions at
 representatives; section 7 relates the rules to the PCMC proof rule;
@@ -859,6 +860,90 @@ per loop, but no k-loop theorem is stated. `effect=` with more than two
 heads is refused (`summarize.effect-loops-count`) until a use needs it
 and sea-bed states the k-loop form.
 
+Implemented, two loops (stage 8): `effect=<h1>+<h2>` in the same files as
+one loop (`checkLoopEffects` and `applyLoopEffects` in
+`lib/Transforms/LoopRules.cpp`; the box.set, `buildEffectSet`, at L2's
+exit). Where the statement above and `two_loop_effect` differ, the code
+follows the Lean statement:
+
+- the rank step is `rank(s') == r + 1 and r + 1 >u r`. The Lean rank is
+  a `Nat` (`hrank : rank s' = rank s + 1`); over 64-bit values the step
+  alone admits `2^64 - 1` followed by 0. Obligation 1 above lacks the
+  no-wrap conjunct;
+- the trip counts: obligation 5 asks for `r == trips_1(x, v1)` at L2's
+  exit, but L1's exit values are not in L2's body (a body sees its state
+  and inputs only). Each loop declares its own `trips.0` (integer inputs,
+  its exit integers), asserted `r == trips_j(x, v)` at its `loop.exit`,
+  and the exit block of L2, which only L2 reaches, asserts `trips_2(x,
+  v2) == trips_1(x, v1)`. Each loop has one exit (`effect-loops-chain`).
+  `two_loop_effect`'s `hexit` asks for one fixed `T` at both exits; the
+  asserts give `rank s = trips_j(x, v)`, a function of the exit values.
+  The argument that this suffices (an argument, not a Lean theorem): the
+  assert after L2 ranges over every pair `(v1, v2)` of fresh exit values
+  that Post_1 and Post_2 allow, and `sea.summary.exit` asserts Post_j at
+  every exit from an Inv state, so an unsat makes `trips_1(x, .)` one
+  value `T(x)` at every exit L1 can take, and `trips_2(x, .)` the same
+  value at every exit of L2; besides, `painted_loop` uses `hexit` only at
+  the exit the run takes. sea-bed is stating the per-exit variant (not
+  published yet; to be cited by name when it is): `rank₁ s = count₁ e`
+  and `rank₂ s = count₂ e` at the exits, as `tile_effect` takes `count`
+  of the exit state, and the conclusion conditioned on `count₂ e₂ =
+  count₁ e₁` for the exits taken, which is the assert after L2;
+- one `value` and the tiles of both loops at the same arguments: L2's
+  integer inputs are L1's, the same SSA values in the same order
+  (`summarize.effect-loops-inputs`); the Lean statement has one value
+  function of the offset;
+- L2's inputs and integer initial state are computed before L1
+  (`summarize.pair-operands`): Lean's L2 starts from `init₂ m`, a
+  function of L1's exit memory only.
+
+What the code fixes beyond that:
+
+- both loops take the restrictions of one loop (`effect-write-op`,
+  `write-not-state`, `effect-other-memory`, `effect-exit-memory`,
+  `effect-exit-writes`), checked before the per-loop rules change the
+  loops; a loop in two effects, or also in `effect=<h>`, is
+  `summarize.rule-head`;
+- the chain, precisely: L2's initial written memory is the argument of
+  L1's exit block that L1's exit passes its memory in, used by L2 only,
+  and that block is reached by L1 only; L2's exit block is reached by L2
+  only (the trip counts are compared there);
+- where the asserts go: `rank.init` before each loop (in the manifest
+  entry of its loop, role `rank.init`), within after each update, value
+  and `rank.step` at each `loop.next`, `adjacent` at L1's `loop.next`
+  (L2's tile at `r` and L1's at `r + 1`, both called in L1's body), trips
+  at each `loop.exit` and after L2 (role `trips`). The summarized form
+  computes `lo0 = tile.lo_1(0)` before L1 and `tile.lo_1(T)`, `T =
+  trips_1(x, v1)`, before L2; at L2's exit the box.set over L1's initial
+  memory replaces the exit memory (`effect_value`, as for one loop); L1's
+  exit memory is the summary's, which only L2 uses;
+- `instrument-only` adds the same obligations; the loops stay and no
+  box.set is built;
+- a generated rank of the same loop (`pair=<h>` declares
+  `@<p>.loop.<h>.rank` too) is shared: both rules' obligations hold of
+  one function (pair's growth follows from the exact step);
+- the manifest: both loops' `rules` get `{rule: effect, heads: [h1, h2],
+  status, rests_on: [{program, check: check-inb}]}` (the box.set's range
+  check, as for one loop); `functions` list `tile.lo`, `tile.len`,
+  `rank`, `trips` (with `exit`) per loop and `effect.value` in L1's entry;
+- the premises of `two_loop_effect` and what discharges them: `hinit₁`
+  and the next half of `hind`, the summary's init and step asserts;
+  `hrank₁0` and the rank part of `hinit₂`, `rank.init`; the rest of
+  `hinit₂`, the chain and `pair-operands`; `hrank`, `rank.step`;
+  `hwithin`, `hvalue`, `hclean`, as for one loop; `hexit`,
+  `effect-exit-writes` and the trip asserts (through the argument on
+  the trip counts above, not yet a Lean statement); `hadj`,
+  `adjacent`; the one base `b`, `effect-loops-base`;
+- the formulas are derived with z3 in `utils/derive-loop-effect2.py`
+  (the rank step is the Nat step and its no-wrap conjunct cannot be
+  dropped; the adjacency is `hadj`'s; a round adds exactly its two tiles
+  to the prefix before `tile.lo_1(r)`; the box.set writes the prefix
+  before `tile.lo_1(T)`);
+- the oracle `test/Transforms/loop-effect2-random.test`
+  (`unittests/LoopEffect2`) checks Theorem E-k on sampled runs: for each
+  run on which every obligation holds, the box.set is the memory after
+  both loops, byte by byte.
+
 What the effect forms do not cover: a value that depends on more than the
 offset and the integer inputs (a copy from another memory: needs loads in
 a `sea.box.set` body, [BoxSet.md](BoxSet.md), "Open"); tiles whose union
@@ -1254,8 +1339,9 @@ with `status: refused`.
 | `summarize.pair-prefix-loop` | pair | a loop before the pair's loop (on a path from the entry that does not leave through its exits) without a summary, or with one the summary refusals refuse |
 | `summarize.write-not-state` | distinct, effect, pair | a write whose offset or length is not a function of the head's arguments (`LoopWrite::fromState`: it reads memory, a nondet site, a region or a block argument of the body) |
 | `summarize.pair-cfg` | pair, distinct | pair (one loop): an update outside the one block that dominates every `loop.next`, or an update on a path to `loop.exit`; pair (two loops): L1's updates in more than one block, or a `loop.next` / `loop.exit` of L1 reached from that block without it dominating; with `instrument-only` also L2's write-once threading (section 4.3) and a loop in two pairs; distinct: updates in more than one block (until general threading, Q11) |
-| `summarize.effect-loops-chain` | effect (several loops) | Lj+1's initial memory is not Lj's exit memory, or that exit memory has another use |
+| `summarize.effect-loops-chain` | effect (several loops) | Lj+1's initial memory is not Lj's exit memory (the argument of Lj's exit block, reached by Lj only), or that exit memory has another use; a loop with more than one exit; L2's exit block reached by another block |
 | `summarize.effect-loops-base` | effect (several loops) | the loops' bases (`writes.base`) are not one SSA value defined before L1 |
+| `summarize.effect-loops-inputs` | effect (several loops) | the loops' integer inputs are not the same SSA values in the same order |
 | `summarize.effect-loops-count` | effect (several loops) | more than two loops (no k-loop theorem yet) |
 
 Every summary refusal (`summarize.nested`, `.inner-loop`, `.state-type`,
@@ -2303,6 +2389,30 @@ that the unrolled controls stay cheap).
    `sea.loop.trips`; a memory read between the loops,
    `summarize.effect-loops-chain`; the second loop's base at `a + 65536`,
    `summarize.effect-loops-base`.
+
+   Status: implemented (section 4.2, "Implemented, two loops"), with
+   `test/VC/loop-rules-effect2.test` (halves of 8-byte cells, n <= 7: the
+   claim at an arbitrary byte, 1 below `8 n` and unchanged above, proved
+   for every n, its `--check-inb` unsat, and unrolled past the bound;
+   L2's halves one byte late, `sea.loop.adjacent`; a byte between L2's
+   half and L1's next one, the second conjunct of `sea.loop.adjacent`; L2
+   running one more iteration, `sea.loop.trips` after L2; L2 running one
+   fewer than its trip count, `sea.loop.trips` at its exit; a wrong value,
+   `sea.loop.value`; a memset past its tile, `sea.loop.within`; L2's rank
+   starting at 1 while it skips the first round, `sea.loop.rank.init`; L1's rank
+   stepping by 2, `sea.loop.rank.step`: each a
+   replayed sat in the summarized program and in P' unrolled),
+   `test/Transforms/loop-rules-effect2.mlir` (the shapes of both forms,
+   the manifest, a rank shared with pair, and the refusals
+   `effect-loops-chain` (a load between the loops), `effect-loops-base`
+   (`a + 65536`), `effect-loops-inputs`, `pair-operands` (L2's counter from
+   L1's exit), `effect-exit-writes`, `effect-loops-count`, `rule-head`
+   (two effects on a loop, malformed and unmatched heads, no summary),
+   `rule-name-clash`), `test/Transforms/loop-effect2-derive.test`, and the
+   oracle `test/Transforms/loop-effect2-random.test`
+   (`unittests/LoopEffect2`). Differences from the statement in 4.2,
+   taken from the Lean statement: the rank step's no-wrap conjunct, the
+   trip counts per loop with their equality after L2, the same inputs.
 9. **Shadow written memories** (use 5). Needs, outside this note, a fresh
    shadow memory for the summary's havoc (`summarize.shadow-state` lifted
    for written shadow memories) and a one-term `sea.box.set` with a

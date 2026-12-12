@@ -329,7 +329,7 @@ void Summarizer::summarize(
   b.setInsertionPoint(loop);
   // effect: lo0 = lo(s0, x), and the box.set's operands
   Value lo0, m0, base;
-  if (effect) {
+  if (effect && !effect->multiEnd) {
     lo0 = buildEffectLo0(b, *effect, loop);
     m0 = s0[effect->memory];
     base = x[effect->base];
@@ -797,7 +797,7 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
     LoopPairPlan plan;
   };
   SmallVector<AppliedPair> pairPlans;
-  if (!opts.rules.empty() || !opts.pairs.empty()) {
+  if (!opts.rules.empty() || !opts.pairs.empty() || !opts.effects.empty()) {
     SmallVector<std::pair<LoopOp, std::string>> named;
     llvm::StringMap<LoopOp> byHead;
     program.walk<WalkOrder::PreOrder>([&](LoopOp l) {
@@ -818,8 +818,18 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
         ++inPairs[hp.first];
         ++inPairs[hp.second];
       }
+    // the effects over two loops of this program
+    SmallVector<std::pair<std::string, std::string>> effectsHere;
+    llvm::StringMap<unsigned> inEffects;
+    for (const auto &hp : opts.effects)
+      if (byHead.count(hp.first) && byHead.count(hp.second)) {
+        effectsHere.push_back(hp);
+        ++inEffects[hp.first];
+        ++inEffects[hp.second];
+      }
     auto module = program->getParentOfType<ModuleOp>();
-    if ((!named.empty() || !pairsHere.empty()) && !module) {
+    if ((!named.empty() || !pairsHere.empty() || !effectsHere.empty()) &&
+        !module) {
       diag::error("summarize.rules-no-module",
                   "sea-summarize-loops{footprint, distinct, effect, pair}: "
                   "the program is in no module (the declarations go there)",
@@ -832,7 +842,8 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
     // per-loop rules instrument them (their write-once claims would be a
     // second written memory); the rule entries go to the loops after them
     SmallVector<std::tuple<LoopOp, LoopOp, json::Object>> pairRules;
-    for (const auto &[h1, h2] : pairsHere) {
+    for (const auto &hp : pairsHere) {
+      const std::string &h1 = hp.first, &h2 = hp.second;
       LoopOp l1 = byHead.lookup(h1), l2 = byHead.lookup(h2);
       if (opts.rulesMatched)
         opts.rulesMatched->insert(h1 + "+" + h2);
@@ -884,6 +895,61 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
       else
         pairPlans.push_back({l1, l2, h1, h2, std::move(*po.plan)});
       pairRules.push_back({l1, l2, std::move(po.rule)});
+    }
+    // the effects over two loops, checked before the per-loop rules change
+    // the loops, as the pairs
+    SmallVector<std::tuple<LoopOp, LoopOp, json::Object>> effectRules;
+    std::vector<LoopEffectsPlan> effectPlans;
+    for (const auto &hp : effectsHere) {
+      const std::string &h1 = hp.first, &h2 = hp.second;
+      LoopOp l1 = byHead.lookup(h1), l2 = byHead.lookup(h2);
+      if (opts.rulesMatched)
+        opts.rulesMatched->insert(h1 + "+" + h2);
+      std::string heads = h1 + "+" + h2;
+      LoopEffectsOutcome eo;
+      auto refuseEffect = [&](StringRef kind, const Twine &msg, LoopOp at) {
+        diag::error(kind,
+                    "sea-summarize-loops{effect}: loops " + heads +
+                        " of program @" + program.getSymName() +
+                        " refused: " + msg,
+                    at.getLoc());
+        eo.rule = json::Object{{"rule", "effect"},
+                               {"heads", json::Array{h1, h2}},
+                               {"status", "refused"},
+                               {"refusal", kind.str()}};
+      };
+      bool refused = false;
+      for (auto [l, h] : {std::make_pair(l1, h1), std::make_pair(l2, h2)}) {
+        if (refused)
+          break;
+        refused = true;
+        auto rq = opts.rules.find(h);
+        if (auto it = gen.refused.find(l); it != gen.refused.end())
+          refuseEffect(it->second, "generate= refused the summary of " + h, l);
+        else if (!l.hasSummary())
+          refuseEffect(
+              "summarize.rule-head",
+              "loop " + h + " has no summary and generate= is not given", l);
+        else if (auto why = refusal(l, program, wto, facts))
+          refuseEffect(why->first, "loop " + h + ": " + why->second, l);
+        else if (inEffects[h] > 1 ||
+                 (rq != opts.rules.end() && rq->second.effect))
+          refuseEffect("summarize.rule-head",
+                       "loop " + h +
+                           " is in another effect (each loop's exit memory "
+                           "is given by one effect)",
+                       l);
+        else
+          refused = false;
+      }
+      if (!refused && failed(checkLoopEffects(module, program, l1, h1, l2, h2,
+                                              *facts.roles, eo)))
+        refused = true;
+      if (refused)
+        ++n.ruleErrors;
+      else
+        effectPlans.push_back(std::move(*eo.plan));
+      effectRules.push_back({l1, l2, std::move(eo.rule)});
     }
     for (auto &entry : named) {
       LoopOp l = entry.first;
@@ -953,6 +1019,19 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
         if (failed(addPairWriteOnce(ap.first, ap.plan, ruled[ap.first],
                                     ruled[ap.second])))
           return failure();
+    // the effects over two loops: their obligations, and the box.set plan
+    // of the second loop
+    for (auto &[l1, l2, rule] : effectRules) {
+      for (LoopOp l : {l1, l2}) {
+        if (!ruled.count(l) && !rule.getString("refusal"))
+          ++n.ruled;
+        ruled[l].rules.push_back(json::Object(rule));
+      }
+    }
+    for (LoopEffectsPlan &ep : effectPlans)
+      if (failed(applyLoopEffects(module, program, ep, !opts.instrumentOnly,
+                                  ruled[ep.first], ruled[ep.second])))
+        return failure();
   }
   // the manifest entry of a ruled loop: rules, writes, functions
   auto addRuleFields = [&](json::Object &o, Operation *l) {
@@ -997,6 +1076,8 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
                 r != it->second.assertRoles.end())
               as.push_back(assertJson(r->second, a));
           });
+          for (auto &[a, role] : it->second.outerAsserts)
+            as.push_back(assertJson(role, a));
           o["asserts"] = std::move(as);
         }
         addRuleFields(o, l);
@@ -1148,6 +1229,12 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
     s.summarize(l, opts.manifestLoops ? &recs[i] : nullptr,
                 out ? &out->assertRoles : nullptr,
                 out && out->effect ? &*out->effect : nullptr);
+    // the rule asserts outside the body (effect over several loops)
+    if (out && opts.manifestLoops && !out->outerAsserts.empty()) {
+      json::Array *as = recs[i].getArray("asserts");
+      for (auto &[a, role] : out->outerAsserts)
+        as->push_back(assertJson(role, a));
+    }
     ++n.summarized;
   }
   if (n.summarized && !opts.stripMarkers) {
@@ -1270,12 +1357,17 @@ public:
                      "(docs/design/LoopWriteRules.md, section 4.3)")};
   ListOption<std::string> effect{
       *this, "effect",
-      llvm::cl::desc("loop write rule effect (one loop) on the loops with "
-                     "these head ids: footprint, declarations "
+      llvm::cl::desc("loop write rule effect on the loops with these head "
+                     "ids: footprint, declarations "
                      "@<program>.loop.<head>.effect.value / .effect.count.<j>, "
                      "asserts sea.loop.value / sea.loop.tile at each "
                      "loop.next and sea.loop.count at each loop.exit, and the "
-                     "written memory after the loop a sea.box.set; needs "
+                     "written memory after the loop a sea.box.set; <h1>+<h2> "
+                     "names two loops whose tiles interleave: declarations "
+                     ".tile.lo / .tile.len / .rank / .trips.0 per loop, "
+                     "asserts sea.loop.rank.init / .rank.step / .adjacent / "
+                     ".trips, and the memory after the second loop one "
+                     "sea.box.set; needs "
                      "strip-markers=true manifest=, or instrument-only "
                      "(docs/design/LoopWriteRules.md, section 4.2)")};
   ListOption<std::string> pair{
@@ -1335,8 +1427,34 @@ public:
       rules[h].footprint = true;
     for (const std::string &h : distinct)
       rules[h].distinct = true;
-    for (const std::string &h : effect)
-      rules[h].effect = true;
+    // effect=<h1>+<h2>: an effect over two loops (Theorem E-k)
+    std::vector<std::pair<std::string, std::string>> effects;
+    for (const std::string &h : effect) {
+      StringRef hs(h);
+      if (!hs.contains('+')) {
+        rules[h].effect = true;
+        continue;
+      }
+      SmallVector<StringRef> parts;
+      hs.split(parts, '+');
+      if (parts.size() > 2 &&
+          llvm::none_of(parts, [](StringRef x) { return x.empty(); })) {
+        diag::error("summarize.effect-loops-count",
+                    "sea-summarize-loops{effect}: '" + h +
+                        "' names more than two loops (Theorem E-k is proved "
+                        "for two loops; docs/design/LoopWriteRules.md, "
+                        "section 4.2)");
+        return signalPassFailure();
+      }
+      if (parts.size() != 2 || parts[0].empty() || parts[1].empty() ||
+          parts[0] == parts[1]) {
+        diag::error("summarize.rule-head",
+                    "sea-summarize-loops{effect}: '" + h +
+                        "' is not <h1>+<h2> with two different head ids");
+        return signalPassFailure();
+      }
+      effects.push_back({parts[0].str(), parts[1].str()});
+    }
     // pair=<h1>+<h2>: a pair of loops (Theorem P2)
     std::vector<std::pair<std::string, std::string>> pairs;
     for (const std::string &h : pair) {
@@ -1357,7 +1475,8 @@ public:
       }
       pairs.push_back({parts[0].str(), parts[1].str()});
     }
-    if ((!rules.empty() || !pairs.empty() || instrumentOnly) &&
+    if ((!rules.empty() || !pairs.empty() || !effects.empty() ||
+         instrumentOnly) &&
         (manifest.empty() || !(strip || instrumentOnly))) {
       diag::error("summarize.rules-two-stage",
                   "sea-summarize-loops{footprint, distinct, effect, pair, "
@@ -1381,6 +1500,7 @@ public:
       opts.generate = mode;
       opts.rules = rules;
       opts.pairs = pairs;
+      opts.effects = effects;
       opts.instrumentOnly = instrumentOnly;
       opts.rulesMatched = &matched;
       if (!manifest.empty()) {
@@ -1418,10 +1538,18 @@ public:
                 "' names no sea.loop of the module (loop names: "
                 "sea-stamp-block-ids" +
                 (kv.getKey().contains('+')
-                     ? "; of the rules only pair takes several loops, "
-                       "<h1>+<h2>, so far"
+                     ? "; of the rules only pair and effect take several "
+                       "loops, <h1>+<h2>"
                      : "") +
                 ")");
+        ++ruleErrors;
+      }
+    for (const auto &[h1, h2] : effects)
+      if (!matched.contains(h1 + "+" + h2)) {
+        diag::error("summarize.rule-head",
+                    "sea-summarize-loops{effect}: head ids '" + h1 + "+" + h2 +
+                        "' name no two sea.loop of one program (loop names: "
+                        "sea-stamp-block-ids)");
         ++ruleErrors;
       }
     for (const auto &[h1, h2] : pairs)

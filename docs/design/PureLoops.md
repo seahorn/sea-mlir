@@ -1106,7 +1106,7 @@ verify, so sea-opt fails after the pass) and a default definition `true`
 
 ### Loop write rules
 
-`footprint=<h>,...`, `distinct=<h>,...`, `effect=<h>,...`, `pair=<h>|<h1>+<h2>,...`
+`footprint=<h>,...`, `distinct=<h>,...`, `effect=<h>|<h1>+<h2>,...`, `pair=<h>|<h1>+<h2>,...`
 and `instrument-only=true` apply the loop write rules of
 [LoopWriteRules.md](LoopWriteRules.md) (sections 4.1, 4.3 and 4.2) to the
 loops with those head ids, before summarization:
@@ -1146,6 +1146,21 @@ loops with those head ids, before summarization:
   symbolic count needs `sea-vc --seam` or `--mem=lambda`. First
   stage: the updates are memsets of constant length, and every exit
   passes the head's memory unchanged.
+- effect over two loops, `effect=<h1>+<h2>` (L1 before L2, L2's memory
+  L1's exit memory, tiles interleaved: round r writes L1's tile, then
+  L2's right after it): per loop `.tile.lo` / `.tile.len` ((r: i64,
+  integer inputs) -> i64), `.rank` ((integer state, integer inputs) ->
+  i64), `.trips.0` ((integer inputs, integer exit values) -> i64), and
+  one `@<program>.loop.<h1>.effect.value`; asserts `rank(s0) == 0`
+  before each loop (`sea.loop.rank.init`), within and value as for one
+  loop, the exact rank step without wrap (`sea.loop.rank.step`), at L1's
+  `loop.next` the adjacency of L1's tile, L2's tile and L1's next tile
+  (`sea.loop.adjacent`), and the trip counts at each exit and their
+  equality after L2 (`sea.loop.trips`). In the summarized program L2's
+  exit memory is one `sea.box.set` over L1's initial memory, from
+  `tile.lo_1(0)` to `tile.lo_1(T)`. Refusals besides those of one loop:
+  `summarize.effect-loops-chain`, `-base`, `-inputs`, `-count`,
+  `summarize.pair-operands`.
 - pair (one loop) declares `@<program>.loop.<head>.rank` (the integer
   state components, then the integer inputs -> i64) and asserts at each
   `loop.next` that the rank grows, unsigned (`sea.loop.rank`). It adds
@@ -1179,6 +1194,8 @@ loops with those head ids, before summarization:
   cannot summarize), `summarize.pair-chain` and `summarize.pair-operands`
   (a pair of loops), `summarize.effect-exit-writes`,
   `-exit-memory`, `-other-memory`, `-write-op` (effect),
+  `summarize.effect-loops-chain`, `-base`, `-inputs`, `-count` (effect
+  over two loops),
   `summarize.rule-name-clash`,
   `summarize.rules-no-module` (a program outside a module: the
   declarations have nowhere to go). The pass
@@ -1188,8 +1205,10 @@ loops with those head ids, before summarization:
   rest on `--check-inb` of their program), `writes` (`memory`: the state
   index, `base`: the `ins` index, `updates`: `{at, op}`), the
   declarations in `functions` (roles `fp.lo`, `fp.len`, `effect.value`,
-  `effect.count`, `rank`), the assert roles `within`, `distinct`,
-  `value`, `tile`, `count`, `rank` and `once`, and per exit of an effect
+  `effect.count`, `rank`, `tile.lo`, `tile.len`, `trips`), the assert
+  roles `within`, `distinct`, `value`, `tile`, `count`, `rank`, `once`,
+  `rank.init`, `rank.step`, `adjacent` and `trips` (an effect over two
+  loops lists both heads in its rule, `heads`), and per exit of an effect
   loop `effect_value` (its `fresh_sites` entry is `null`). A pair
   program is an entry of its own under `programs`, `kind: pair`
   (LoopWriteRules.md, section 6). effect's `--check-inb` checks the

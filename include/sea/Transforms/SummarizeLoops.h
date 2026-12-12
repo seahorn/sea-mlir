@@ -99,11 +99,14 @@ struct SummarizeOptions {
   /// the pair rule over two loops, by head ids (L1, L2): `pair=<h1>+<h2>`
   /// (docs/design/LoopWriteRules.md, section 4.3, Theorem P2)
   std::vector<std::pair<std::string, std::string>> pairs;
+  /// the effect over two loops, by head ids (L1, L2): `effect=<h1>+<h2>`
+  /// (docs/design/LoopWriteRules.md, section 4.2, "Several loops")
+  std::vector<std::pair<std::string, std::string>> effects;
   /// apply the rules and summarize nothing: the instrumented program P'
   /// for bounded runs
   bool instrumentOnly = false;
   /// when set: the head ids of `rules` that named a loop of the program,
-  /// and the `<h1>+<h2>` of `pairs` that named two
+  /// and the `<h1>+<h2>` of `pairs` and `effects` that named two
   llvm::StringSet<> *rulesMatched = nullptr;
   /// when set: the manifest entries of the programs the rules added (the
   /// pair programs, `kind: pair`), by program name, appended

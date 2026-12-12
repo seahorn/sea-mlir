@@ -18,6 +18,7 @@
 
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
+#include "sea/Transforms/LoopWrites.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -40,6 +41,10 @@ inline constexpr llvm::StringLiteral kLoopCountName = "sea.loop.count";
 inline constexpr llvm::StringLiteral kLoopRankName = "sea.loop.rank";
 inline constexpr llvm::StringLiteral kLoopOnceName = "sea.loop.once";
 inline constexpr llvm::StringLiteral kPairDisjointName = "sea.pair.disjoint";
+inline constexpr llvm::StringLiteral kLoopRankInitName = "sea.loop.rank.init";
+inline constexpr llvm::StringLiteral kLoopRankStepName = "sea.loop.rank.step";
+inline constexpr llvm::StringLiteral kLoopAdjacentName = "sea.loop.adjacent";
+inline constexpr llvm::StringLiteral kLoopTripsName = "sea.loop.trips";
 
 /// The rules a client asked for on one loop.
 struct LoopRuleRequest {
@@ -108,6 +113,12 @@ struct PairProgramInfo {
 ///     sea.box.set m0[ptr.add(b, lo0)] (t) = 0 to (count_j(x, v) - lo0)
 ///       { value(lo0 + t, x) } inplace
 /// with m0 the loop's initial memory operand and b its base `ins` operand.
+/// For the last loop of an effect over several loops (`multiEnd` set) the
+/// box.set's operands are computed before the loops instead:
+///     sea.box.set m0[ptr.add(b, lo0)] (t) = 0 to (end - lo0)
+///       { value(lo0 + t, x) } inplace
+/// with m0 L1's initial memory, lo0 = tile.lo_1(0, x), end =
+/// tile.lo_1(T, x) (section 4.2, "Several loops").
 struct LoopEffectPlan {
   /// the state index of the written memory
   unsigned memory = 0;
@@ -119,6 +130,10 @@ struct LoopEffectPlan {
   /// each sea.loop.exit of the body -> the operand that passes the
   /// written memory (the head's block argument: checked)
   llvm::DenseMap<mlir::Operation *, unsigned> exitOperand;
+  /// several loops: the box.set's operands (see above) and value's
+  /// integer inputs
+  mlir::Value multiM0, multiBase, multiLo0, multiEnd;
+  llvm::SmallVector<mlir::Value> multiIns;
 };
 
 /// lo0 of `plan` before `loop` (at the builder's insertion point): the
@@ -156,6 +171,10 @@ struct LoopRuleOutcome {
   std::optional<LoopEffectPlan> effect;
   /// pair: what the summarizer needs for the pair program
   std::optional<LoopPairPlan> pair;
+  /// rule asserts outside the loop body (effect over several loops: the
+  /// rank's start before the loop, the common trip count after it), with
+  /// their manifest roles
+  llvm::SmallVector<std::pair<mlir::Operation *, std::string>> outerAsserts;
 };
 
 /// Applies the requested rules to `loop`, a top-level loop of `program`
@@ -269,6 +288,73 @@ mlir::LogicalResult checkLoopPair(mlir::ModuleOp module, ProgramOp program,
 /// The asserts get role `once` in `out1` (L1's) and `out2` (L2's).
 mlir::LogicalResult addPairWriteOnce(LoopOp first, const LoopPairPlan &plan,
                                      LoopRuleOutcome &out1,
+                                     LoopRuleOutcome &out2);
+
+/// An effect over two loops `<h1>+<h2>` (docs/design/LoopWriteRules.md,
+/// section 4.2, "Several loops", Theorem E-k), as checkLoopEffects found
+/// it.
+struct LoopEffectsPlan {
+  LoopOp first, second;
+  std::string h1, h2;
+  /// loopWrites of each loop, taken before any rule changed the loops
+  std::optional<LoopWrites> w1, w2;
+};
+
+/// What checkLoopEffects found for `<h1>+<h2>`.
+struct LoopEffectsOutcome {
+  /// the rule entry for the `rules` of both loops' manifest entries:
+  /// {rule: effect, heads: [h1, h2], status, refusal? / rests_on?}
+  llvm::json::Object rule;
+  std::optional<LoopEffectsPlan> plan;
+};
+
+/// The refusals of an effect over the two top-level loops `first` (L1)
+/// and `second` (L2) of `program`, both accepted by the summary refusals.
+/// Changes nothing; errors, recorded in `out.rule`: those of loopWrites;
+/// per loop, those of the effect of one loop (summarize.write-not-state,
+/// summarize.effect-write-op, summarize.effect-other-memory,
+/// summarize.effect-exit-memory, summarize.effect-exit-writes);
+/// summarize.effect-loops-chain (a loop with more than one exit; L2's
+/// initial written memory not the argument of L1's exit block that L1's
+/// exit passes its memory in, or that argument with another use, or that
+/// block reached by another block; L2's exit block reached by another
+/// block); summarize.pair-operands (an input or integer initial state
+/// value of L2 defined after L1); summarize.effect-loops-base (the bases
+/// are not one SSA value); summarize.effect-loops-inputs (the integer
+/// inputs of the loops differ); summarize.rule-name-clash.
+mlir::LogicalResult checkLoopEffects(mlir::ModuleOp module, ProgramOp program,
+                                     LoopOp first, llvm::StringRef h1,
+                                     LoopOp second, llvm::StringRef h2,
+                                     const MemoryRoles &roles,
+                                     LoopEffectsOutcome &out);
+
+/// The obligations of the effect over the loops of `plan`
+/// (checkLoopEffects applied), after the per-loop rules: per loop j,
+/// declarations `@<p>.loop.<hj>.tile.lo` / `.tile.len` ((r: i64, integer
+/// inputs) -> i64), `.rank` ((integer state, integer inputs) -> i64; an
+/// existing generated rank of that loop is shared), `.trips.0` ((integer
+/// inputs, integer exit values) -> i64), and `@<p>.loop.<h1>.effect.value`
+/// ((e: i64, integer inputs) -> i8), with r = rank(s), lo =
+/// tile.lo(r, x), len = tile.len(r, x):
+///   before Lj:          assert rank(s0, x) == 0         (sea.loop.rank.init)
+///   after each update:  within [lo, lo + len), as footprint
+///                                                       (sea.loop.within)
+///   at each loop.next:  value over the tile, as one loop (sea.loop.value)
+///                       assert rank(s', x) == r + 1 and r + 1 ugt r
+///                                                       (sea.loop.rank.step)
+///   at L1's loop.next:  assert tile.lo_2(r) == lo + len and lo + len uge lo
+///                       and tile.lo_1(r + 1) == tile.lo_2(r) + tile.len_2(r)
+///                       and that sum uge tile.lo_2(r)  (sea.loop.adjacent)
+///   at the loop.exit:   assert r == trips_j(x, v)       (sea.loop.trips)
+///   after L2:           assert trips_2(x, v2) == trips_1(x, v1)
+///                                                       (sea.loop.trips)
+/// and, when `summarize`, `out2.effect` (multi) for the summarizer: L2's
+/// exit memory becomes the box.set over [tile.lo_1(0), tile.lo_1(T)), T =
+/// trips_1(x, v1), with tile.lo_1(0) computed before L1 and tile.lo_1(T)
+/// before L2.
+mlir::LogicalResult applyLoopEffects(mlir::ModuleOp module, ProgramOp program,
+                                     const LoopEffectsPlan &plan,
+                                     bool summarize, LoopRuleOutcome &out1,
                                      LoopRuleOutcome &out2);
 
 /// The pair program of `loop` (a loop of `program` that applyLoopRules
