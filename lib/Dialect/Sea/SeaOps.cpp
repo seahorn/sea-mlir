@@ -2850,6 +2850,157 @@ LogicalResult CallOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   return success();
 }
 
+//===----------------------------------------------------------------------===//
+// Lemmas: sea.lemma, sea.lemma.end, sea.apply (docs/design/Lemmas.md)
+//===----------------------------------------------------------------------===//
+
+Value LemmaOp::getPreValue() {
+  return cast<YieldOp>(getPre().front().getTerminator()).getValue();
+}
+
+Value LemmaOp::getPostValue() {
+  return cast<YieldOp>(getPost().front().getTerminator()).getValue();
+}
+
+LogicalResult LemmaOp::verify() {
+  if (std::optional<ArrayAttr> ps = getZ3Params())
+    for (Attribute a : *ps) {
+      StringRef kv = cast<StringAttr>(a).getValue();
+      auto [k, v] = kv.split('=');
+      // one parameter per entry: sea-vc's --z3-param splits at commas
+      if (!kv.contains('=') || k.trim().empty() || v.trim().empty() ||
+          kv.contains(','))
+        return emitOpError("z3_params entry '")
+               << kv << "' is not one key=value (lemma.z3-params)";
+    }
+  return success();
+}
+
+/// requires / ensures: one block of pure integer ops ending in sea.yield
+/// of an i1 (the rule of a sea.func body).
+static LogicalResult verifyLemmaFormula(LemmaOp lemma, Region &r,
+                                        StringRef what) {
+  Block &b = r.front();
+  auto y = dyn_cast<YieldOp>(b.getTerminator());
+  if (!y || !y.getValue().getType().isInteger(1))
+    return lemma.emitOpError()
+           << what << " must end with sea.yield of an i1 (lemma.region)";
+  for (Operation &op : b.without_terminator())
+    if (std::string why = macroBodyRefusal(&op); !why.empty())
+      return op.emitOpError("not allowed in a sea.lemma ")
+             << what << ": " << why << " (lemma.op)";
+  return success();
+}
+
+/// Why \p op may not be in a lemma body (empty: it may).
+static std::string lemmaBodyRefusal(Operation *op) {
+  if (isa<AssertOp, ApplyOp, BrOp, CondBrOp, LemmaEndOp>(op))
+    return "";
+  if (isa<AssumeOp, UnreachableOp>(op))
+    return "an assume or unreachable would weaken the obligation (the "
+           "body must prove ensures for every argument that meets requires)";
+  if (isa<YieldOp>(op))
+    return "sea.yield ends requires / ensures; a proof path ends with "
+           "sea.lemma.end";
+  return macroBodyRefusal(op);
+}
+
+LogicalResult LemmaOp::verifyRegions() {
+  TypeRange args = getArgumentTypes();
+  if (!llvm::all_of(args, [](Type t) { return t.isSignlessInteger(); }))
+    return emitOpError("arguments must be signless integers (a lemma is a "
+                       "fact over integers; memory, pointers and structs "
+                       "are not supported) (lemma.signature)");
+  if (getBody().front().getArgumentTypes() != args ||
+      getPost().front().getArgumentTypes() != args)
+    return emitOpError("requires, body and ensures must have the same "
+                       "arguments (lemma.signature)");
+  if (failed(verifyLemmaFormula(*this, getPre(), "requires")) ||
+      failed(verifyLemmaFormula(*this, getPost(), "ensures")))
+    return failure();
+  for (Block &b : getBody()) {
+    if (!isa<BrOp, CondBrOp, LemmaEndOp>(b.getTerminator()))
+      return b.getTerminator()->emitOpError(
+          "a sea.lemma body block must end with sea.br, sea.cond_br or "
+          "sea.lemma.end (lemma.region)");
+    for (Type t : b.getArgumentTypes())
+      if (!t.isSignlessInteger())
+        return emitOpError("body block arguments must be signless integers "
+                           "(lemma.signature)");
+    for (Operation &op : b)
+      if (std::string why = lemmaBodyRefusal(&op); !why.empty())
+        return op.emitOpError("not allowed in a sea.lemma body: ")
+               << why << " (lemma.op)";
+  }
+  // no CFG cycle: a proof path is finite (and the VC needs no unrolling)
+  llvm::DenseMap<Block *, int> color; // 1: on the stack, 2: done
+  std::function<bool(Block *)> cyclic = [&](Block *b) {
+    color[b] = 1;
+    for (Block *s : b->getSuccessors()) {
+      int c = color.lookup(s);
+      if (c == 1 || (c == 0 && cyclic(s)))
+        return true;
+    }
+    color[b] = 2;
+    return false;
+  };
+  if (cyclic(&getBody().front()))
+    return emitOpError("the body has a CFG cycle; a proof is loop-free "
+                       "(lemma.body-cycle)");
+  return success();
+}
+
+LogicalResult ApplyOp::verify() {
+  Operation *parent = (*this)->getParentOp();
+  if (isa<ProgramOp>(parent))
+    return success();
+  if (auto l = dyn_cast<LemmaOp>(parent);
+      l && (*this)->getParentRegion() == &l.getBody())
+    return success();
+  return emitOpError("must be in a block of a sea.program or of a "
+                     "sea.lemma body (lemma.apply-place)");
+}
+
+/// True if an application in \p from's body reaches \p target (\p from
+/// included).
+static bool appliesReach(LemmaOp from, LemmaOp target,
+                         SymbolTableCollection &symbolTable,
+                         llvm::SmallPtrSetImpl<Operation *> &seen) {
+  if (from == target)
+    return true;
+  if (!seen.insert(from).second)
+    return false;
+  WalkResult r = from.getBody().walk([&](ApplyOp a) {
+    auto l = symbolTable.lookupNearestSymbolFrom<LemmaOp>(a, a.getLemmaAttr());
+    if (l && appliesReach(l, target, symbolTable, seen))
+      return WalkResult::interrupt();
+    return WalkResult::advance();
+  });
+  return r.wasInterrupted();
+}
+
+LogicalResult ApplyOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  auto l = dyn_cast_or_null<LemmaOp>(
+      symbolTable.lookupNearestSymbolFrom(*this, getLemmaAttr()));
+  if (!l)
+    return emitOpError("no sea.lemma named ")
+           << getLemmaAttr() << " (lemma.undefined)";
+  if (TypeRange(getArgs().getTypes()) != l.getArgumentTypes())
+    return emitOpError("operand types must be the argument types of ")
+           << getLemmaAttr() << " (lemma.apply-types)";
+  // the apply graph is acyclic (assume-guarantee needs it): an
+  // application in a lemma's body whose lemma reaches that lemma again
+  if (auto self = (*this)->getParentOfType<LemmaOp>()) {
+    llvm::SmallPtrSet<Operation *, 8> seen;
+    if (appliesReach(l, self, symbolTable, seen))
+      return emitOpError("application of ")
+             << getLemmaAttr() << " in @" << self.getSymName()
+             << " closes a cycle of lemma applications (lemma.cycle: a "
+                "lemma may not rest on itself)";
+  }
+  return success();
+}
+
 CallOp sea::findUndefinedCall(Operation *root) {
   CallOp found;
   llvm::SmallPtrSet<Operation *, 8> seen;

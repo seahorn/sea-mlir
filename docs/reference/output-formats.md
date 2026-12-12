@@ -23,6 +23,7 @@ The main lines of `sea-vc`:
 | `tool.version: sea-mlir <x.y.z> (<git describe>)` | the first line of every run (with `--smt2` on stderr); `--version` prints `sea-vc (sea-mlir <x.y.z> (<git describe>))` instead, then the LLVM/MLIR, build and solver versions |
 | `vc.config: <path>` | `--config`: each profile loaded, in order, right after `tool.version` (with `--smt2` on stderr) |
 | `link: files=<n> funcs=<m>` | `--link`: the side files linked into the input and the sea.func macros they added ([PureFunctions.md](../design/PureFunctions.md), section 4) |
+| `lemmas: count=<n> applies=<k>` | the input has lemmas: the lemmas whose obligations this run checks with the program, and the applications in the input's programs ([Lemmas.md](../design/Lemmas.md)) |
 | `program: @<name>` | the program checked |
 | `vc.ptr-mode: opaque|address` | the pointer model |
 | `object: name=obj.<id> order= kind= base= size= align=` | `--seam`: a placed object of the base registry, in allocation order (`order`); `obj.<id>` is its constant in the query |
@@ -499,7 +500,7 @@ result and the exit status combine the parts as for `--check-inb`.
 | `split-asserts.part-error: <i> <first error>` | a failed part: its first error, all its lines |
 | `split-asserts.parts: total= unsat= sat= unknown= other= skipped= premise= median-time= max-time= solve-time= time=` | the summary |
 | `split-asserts.part-diags: none \| <kind>=<parts> ...` | the diagnostic kinds of the parts (the tags of their `diag` records) |
-| `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds; the job discharges nothing. With `--split-asserts-only`, `earlier-asserts` when the checked assert rests on asserts this run does not check (`assumed=` above 0, or `folded=split`; on a sat too, which is a counterexample whatever the assumed asserts) |
+| `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds; the job discharges nothing. With `--split-asserts-only`, `earlier-asserts` when the checked assert rests on asserts this run does not check (`assumed=` above 0, or `folded=split`; on a sat too, which is a counterexample whatever the assumed asserts), and `lemma.<L>` for each lemma whose obligation this run does not check whole (conservative: every lemma with an assert other than the checked one; [Lemmas.md](../design/Lemmas.md)) |
 
 The job directory's `manifest.json` (`--split-asserts-dir`, `--vcgen-only`)
 has the fields of the `--check-inb` manifest
@@ -789,6 +790,7 @@ The record kinds of `sea-vc`:
 | `diag` | `level`, [`tag`], `message`, [`loc`], [`notes`], [`count`, `first`]: a diagnostic ([Diagnostics](#diagnostics)) |
 | `stat` | `key`, `value` (a number when the text is one), and one field per `k=v` of the line: every `key: value [k=v ...]` line that has no kind of its own (`vc-time`, `seam.*`, `vc.ackermann-*`, `seam.premises: value=assumed accesses= conditions=`, `seam.out-of-object: accesses= object= ...`, `seam-check: firings= ...`, `vc.ptr-companion: loads= ...`); a field named `kind`, `text` or `value` twice gets a `_` suffix; `BRUNCH_STAT` lines have `"brunch": true` |
 | `line` | `text` only: a line not of the form `key: ...` |
+| `lemmas` | `count`, `applies` ([Lemmas.md](../design/Lemmas.md)) |
 | `program` | `name` |
 | `object` | `id` (the segment name, `<seg>`), `symbol` (the query constant, `obj.<id>`: the text's `name=`), `order`, `objkind`, `base`, `size`, `align` |
 | `result` | `value` (`sat`\|`unsat`\|`unknown`\|`none`), [`reason`] (`unknown` only: `replay-impossible`, a `sat` whose model the interpreter cannot run or finish (step limit); the text line stays `result: unknown`) |

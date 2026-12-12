@@ -173,6 +173,9 @@ enum class RunStatus {
   /// and then reached sea.halt or a failing sea.assert (a finding: the
   /// violation is on a run no assume blocks; RunResult::reachedAt)
   MemoryError,
+  /// a sea.apply whose lemma's requires holds and ensures does not on the
+  /// run's values: a counterexample to the lemma (docs/design/Lemmas.md)
+  LemmaViolated,
   Error, ///< could not continue (missing input, unknown op)
   // the last value: sea::kRunStatusCount (Fuzz.h) counts them
 };

@@ -76,7 +76,8 @@ SESSION:
   2. sea-run p.mlir --input=0=5,1=-1
        site 0 := 5, site 1 := -1 (two's complement at the site's width)
   3. read `status:` (halted, assert-failed, assume-blocked, step-limit,
-     memory-error, error), then at:, assert-at:, assert-path:, steps:
+     lemma-violated, memory-error, error), then at:, assert-at:,
+     assert-path:, steps:
   4. sea-run p.mlir --input=0=5 --missing=zero --trace
        the other sites read 0; every computed value as a `value:` line
 
@@ -111,7 +112,7 @@ FOOT-GUNS:
   - A site without an input stops the run (status: error, exit 1) unless
     --missing gives one; cells are asked lazily, only when read.
   - seaimp ops are refused (run.seaimp): sea-opt --sea-lower-seaimp first.
-  - Top-level ops: sea.program and sea.func only (input.top-level-op);
+  - Top-level ops: sea.program, sea.func and sea.lemma (input.top-level-op);
     --link=<file> adds a side file's sea.func macros (link.*).
   - A site in a loop has one value per iteration context (ctx=[i,j],
     outermost loop first); a site given twice is an error.
@@ -477,9 +478,11 @@ the fuzzer from Python); sea-run --help (category serve).
 )"},
     {"status", "exit codes: condition, meaning, next step",
      R"(STATUS (code  condition -> meaning -> next step):
-  0  a run ended: status halted, assert-failed, assume-blocked, step-limit
+  0  a run ended: status halted, assert-failed, assume-blocked, step-limit,
+     lemma-violated
      -> read `status:`: assert-failed is a bug if the inputs are feasible,
-        assume-blocked an infeasible input, step-limit a cut-off
+        assume-blocked an infeasible input, step-limit a cut-off,
+        lemma-violated a counterexample to the lemma of the sea.apply
   0  --fuzz: the trials ran
      -> a failure is a fuzz.failure line; none proves nothing (sea-vc)
   0  --fuzz-serve: stdin ended

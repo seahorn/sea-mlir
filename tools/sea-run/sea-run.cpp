@@ -1044,6 +1044,12 @@ static int runFuzz(sea::ProgramOp program) {
   for (const sea::FuzzFailure &f : rep->failures)
     if (f.status == sea::RunStatus::AssertFailed)
       head("fuzz.failure", f, false);
+  // a counterexample to a lemma (docs/design/Lemmas.md, "sea-run")
+  for (const sea::FuzzFailure &f : rep->failures)
+    if (f.status == sea::RunStatus::LemmaViolated) {
+      head("fuzz.lemma-violated", f, false);
+      os << "fuzz.lemma-violated-message: " << f.message << "\n";
+    }
   for (const sea::FuzzFailure &f : rep->failures)
     if (f.status == sea::RunStatus::MemoryError) {
       memoryFinding = true;
@@ -1081,6 +1087,11 @@ static int runFuzz(sea::ProgramOp program) {
         sea::RunStatus::Error})
     os << " " << sea::stringifyRunStatus(st) << "="
        << rep->statusCount[static_cast<unsigned>(st)];
+  // only when there are any: the line is unchanged for programs without
+  // lemmas
+  if (uint64_t n = rep->statusCount[static_cast<unsigned>(
+          sea::RunStatus::LemmaViolated)])
+    os << " lemma-violated=" << n;
   if (deferMemoryErrors)
     os << " memory-error="
        << rep->statusCount[static_cast<unsigned>(sea::RunStatus::MemoryError)];

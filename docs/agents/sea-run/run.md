@@ -8,8 +8,10 @@ The details behind the `sea-run --help` category `run` and the workflow topics o
 
 ```text
 INPUTS: a module with sea.program ops (seaimp ops: error run.seaimp; run
-sea-opt --sea-lower-seaimp first) and sea.func macros
-(docs/design/PureFunctions.md); any other top-level op is error
+sea-opt --sea-lower-seaimp first), sea.func macros
+(docs/design/PureFunctions.md) and sea.lemma lemmas (docs/design/Lemmas.md:
+a sea.apply checks requires and ensures on the run's values, status
+lemma-violated); any other top-level op is error
 input.top-level-op. --link=<file> (repeatable) links a side file of
 sea.func macros before the run (link.side-op, link.symbol-clash; the
 merged module is verified once; a definition replaces a body-less
@@ -87,7 +89,7 @@ How two of these are read:
 
 ## Output lines
 
-`program:`, `nondet:`, `memread:`, `value:` (with `--trace`), `status:` and the lines after it, `steps:`: [Output and prints](output.md#output) lists them; the status values are `halted`, `assert-failed`, `assume-blocked`, `step-limit`, `memory-error` and `error`.
+`program:`, `nondet:`, `memread:`, `value:` (with `--trace`), `status:` and the lines after it, `steps:`: [Output and prints](output.md#output) lists them; the status values are `halted`, `assert-failed`, `assume-blocked`, `step-limit`, `lemma-violated` (a `sea.apply` whose lemma's requires holds and ensures does not: a counterexample to the lemma, [Lemmas.md](../../design/Lemmas.md)), `memory-error` and `error`.
 
 ## jsonl records
 

@@ -57,6 +57,7 @@
 #include "sea/Transforms/InlineCalls.h"
 #include "sea/Transforms/InlineLoops.h"
 #include "sea/Transforms/Lcssa.h"
+#include "sea/Transforms/Lemmas.h"
 #include "sea/Transforms/Link.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/PruneEdges.h"
@@ -3137,6 +3138,66 @@ int main(int argc, char **argv) {
       return 1;
     gOut->lines() << "link: files=" << linkFiles.size() << " funcs=" << *funcs
                   << "\n";
+  }
+  // lemmas: lowered first, in every program, before the macro inlining
+  // (calls in lemma regions are inlined with the program's) and before any
+  // other pass or copy sees the program (docs/design/Lemmas.md): each
+  // application -> assert requires / assume ensures, each lemma's
+  // obligation a branch of the program, so the one verdict includes them
+  {
+    FailureOr<sea::LemmaCounts> lc = sea::lowerLemmas(*module);
+    if (failed(lc))
+      return 1;
+    if (lc->lemmas) {
+      // the jobs whose property is not the program's asserts would drop
+      // the obligations and keep the assumed ensures; --recover-asserts
+      // reads SeaHorn's one error block, which a program with obligation
+      // branches does not have
+      std::string job = checkInb                           ? "--check-inb"
+                        : checkAlign                       ? "--check-align"
+                        : checkPtrIndex                    ? "--check-ptr-index"
+                        : reachKind != sea::ReachKind::Off ? "--reach"
+                        : recoverAsserts                   ? "--recover-asserts"
+                                                           : "";
+      if (!job.empty()) {
+        sea::diag::error(
+            "lemma.job",
+            job + " with lemmas: " +
+                (recoverAsserts && job == "--recover-asserts"
+                     ? std::string("the recovery takes a SeaHorn export with "
+                                   "one error block; the lemmas' obligations "
+                                   "are asserts of branches of their own")
+                     : std::string("the job does not check the lemmas' "
+                                   "obligations, and its answer would rest "
+                                   "on their ensures")) +
+                " (docs/design/Lemmas.md)");
+        return 1;
+      }
+      // each obligation is a branch ending in its own sea.halt: only the
+      // lowering gives the BMC form
+      if (!lower) {
+        sea::diag::error("lemma.lower",
+                         "the input has lemmas: they need --lower (each "
+                         "lemma's obligation is a branch of the program "
+                         "with its own asserts and sea.halt, merged by the "
+                         "lowering; docs/design/Lemmas.md)");
+        return 1;
+      }
+      sea::out::Record rec("lemmas");
+      rec.num("count", lc->lemmas).num("applies", lc->applies);
+      rec.text = "lemmas: count=" + std::to_string(lc->lemmas) +
+                 " applies=" + std::to_string(lc->applies);
+      gOut->emit(rec);
+      if (lc->z3Params && !splitAssertsOpt)
+        sea::diag::warn("lemma.z3-params-unused",
+                        "a lemma has z3_params: they apply to its parts "
+                        "under --split-asserts; this one query runs with "
+                        "the command line's solver options");
+      else if (lc->z3Params && !z3Family())
+        sea::diag::warn("lemma.z3-params-ignored",
+                        "a lemma has z3_params, but the solver is not z3: "
+                        "they have no effect on its parts");
+    }
   }
   // macro calls: inlined first, in every program, before any other pass
   // or copy sees the program (docs/design/PureFunctions.md, section 3);

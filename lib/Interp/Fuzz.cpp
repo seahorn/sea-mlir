@@ -1413,8 +1413,9 @@ LogicalResult Fuzzer::trial(Entry preset,
       report.blockedBeforeAssertFalseDeferred += r.deferredCount != 0;
     }
   }
-  bool failing =
-      r.status == RunStatus::AssertFailed || r.status == RunStatus::MemoryError;
+  bool failing = r.status == RunStatus::AssertFailed ||
+                 r.status == RunStatus::MemoryError ||
+                 r.status == RunStatus::LemmaViolated;
   bool erring = r.status == RunStatus::Error;
   lastFailing = failing;
   lastErring = erring || r.status == RunStatus::StepLimit;
@@ -1827,7 +1828,10 @@ FailureOr<FuzzReport> Fuzzer::run(llvm::ArrayRef<CorpusEntryText> seeds,
       .kv("corpus", report.corpusSize)
       .kv("failures",
           report.statusCount[static_cast<unsigned>(RunStatus::AssertFailed)] +
-              report.statusCount[static_cast<unsigned>(RunStatus::MemoryError)])
+              report
+                  .statusCount[static_cast<unsigned>(RunStatus::MemoryError)] +
+              report
+                  .statusCount[static_cast<unsigned>(RunStatus::LemmaViolated)])
       .kv("errors",
           report.statusCount[static_cast<unsigned>(RunStatus::Error)]);
   return report;
