@@ -89,10 +89,10 @@
 // read-not-dominated, other-read, no-witness, witness-unsupported,
 // straddle-unchecked. A
 // complete label rests on the witness and domain asserts being proved
-// (manifest `rests_on`); its basis is `sea-bed` for byte entries of a
-// pointer-indexed memory (mem_byte_free, mem_entry_free) and `analogy`
-// for address-indexed memories, keyed or exact, which sea-bed does not
-// model yet (manifest `basis`).
+// (manifest `rests_on`); its basis is `sea-bed` for every form (manifest
+// `basis`): mem_byte_free, mem_entry_free for byte entries of a
+// pointer-indexed memory, amem_cell_free, amem_entry_free for
+// address-indexed memories, keyed or exact (shallow model only).
 //
 // Contract.
 //   Accepts: any verified sea.program.
@@ -951,9 +951,8 @@ json::Object entryJson(Pre &p, unsigned index) {
     return o;
   }
   o["status"] = p.reasons.empty() ? "complete" : "incomplete";
-  // the free-memory premise: proved in sea-bed for pointer-indexed byte
-  // memories; address-indexed memories have no sea-bed model yet
-  o["basis"] = p.form == Form::ByteEntries ? "sea-bed" : "analogy";
+  // the free-memory premise: proved in sea-bed for every form
+  o["basis"] = "sea-bed";
   if (p.reasons.empty()) {
     // a sat at another assert is a run of the source once these are proved
     json::Array rests;

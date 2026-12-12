@@ -1284,8 +1284,9 @@ Shallow chapter.
 Still pending: that a `sea.box.all` whose body loads is `AllCells` over
 `loadView` (`boxAll1_pure` covers pure bodies only), and the
 program-level forms stated here (prophecy sites, oracles, `Refines`).
-Address-indexed memories (`!sea.addr` index), keyed or exact, have no
-sea-bed model: their completeness rests on the analogy with keyed cells.
+Address-indexed memories (`!sea.addr` index), keyed or exact, are covered
+by the same free-memory premise in the shallow model
+(`SeaBed/Shallow/AMem.lean`, 5.3).
 
 **Theorem I (soundness of instantiation).** Let `φ : BitVec 64 → Bool` be
 total (the instance body cannot fail: integer ops on loaded values whose
@@ -1382,13 +1383,10 @@ the same program; for several preconditions on one memory, one witness
 for all), and, for entries of a byte data memory, the domain assert of
 5.2 holds (the guard `hfree` needs); `instances: incomplete` with the
 reasons otherwise. One-byte and w-byte entries of a pointer-indexed byte
-memory have their free-memory premise proved (5.3). The keyed and exact
-memories the pass takes are address-indexed (`!sea.addr<64>`), which
-sea-bed does not model; they are labelled `complete` by analogy with keyed
-cells of pointer- and key-indexed memories (`kmem_cell_free`).
-The manifest records the basis of a complete label: `sea-bed` for the
-byte entries of a pointer-indexed byte memory, `analogy` for the
-address-indexed memories, keyed or exact.
+memory, and the cells and entries of the address-indexed memories the pass
+takes (`!sea.addr<64>` index, keyed or exact), have their free-memory
+premise proved (5.3).
+The manifest records the basis of a taken entry: `sea-bed` for every form.
 An unsat is a proof either way; a sat of an incomplete program is a run of
 the obligation program and possibly not one of the program with the
 universal. The pass does not refuse an incomplete program (open question
@@ -1580,10 +1578,20 @@ pointer pieces) and w-byte entries under `w * N <= 2^64`
 (`mem_entry_free`; the domain assert's bound implies it) cover the byte
 entries of a pointer-indexed memory: manifest `basis: sea-bed`.
 `kmem_cell_free` and `kmem_entry_free` cover keyed cells of pointer- and
-key-indexed memories only; the address-indexed forms taken here (keyed
+key-indexed memories. The address-indexed forms taken here (keyed
 `!sea.mem<!sea.addr<64>, iC, keyed>` and exact `!sea.addr<64>`
-memories, whose cells are i8) have no sea-bed model, and their complete
-label rests on the analogy with keyed cells: manifest `basis: analogy`.
+memories, whose cells are i8) are covered by the module
+[`SeaBed/Shallow/AMem.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/AMem.lean)
+(manual: <https://seahorn.github.io/sea-bed/>): `amem_cell_free` (no
+premises; keyed cells of any width, bytes at width 8) and `amem_entry_free`
+(entries of w cells at stride w; it needs `w * N ≤ 2^64`, and the entries
+may wrap), over the load views `run'_akload`, `run'_aload` and
+`run'_aload_one`. Manifest `basis: sea-bed` for these forms too.
+Caveats: this is the shallow model only (the deep embedding does not read
+`!sea.addr` yet); `sea.mem.nondet` on address memories, range ops,
+pointers stored as cells and tracked updates are not modelled; and the
+step that a nondet root ranges over every address memory holds by the
+definition of nondet, not by a stated theorem.
 A `sea.mem.nondet` root with no update before the assumption has no
 pointer pieces.
 
@@ -1621,7 +1629,7 @@ The manifest (JSON, keys sorted, readers must not depend on the order):
         {
           "asserts": [{"at_name": "sea.instances.witness", "role": "witness"}],
           "at": "in.mlir:6:10",
-          "basis": "analogy",
+          "basis": "sea-bed",
           "dims": 1,
           "entry_type": "i64",
           "form": "keyed-cells",
@@ -1647,7 +1655,7 @@ The manifest (JSON, keys sorted, readers must not depend on the order):
   program (a box whose claim reaches a `sea.assume`), in program order;
   `index` its position in that list, `tag` as above, `at` / `at_inlined`
   / `at_name` its location.
-- `basis` (taken entries): `sea-bed` or `analogy`, as above; `rests_on`
+- `basis` (taken entries): `sea-bed`, as above; `rests_on`
   (complete entries): the roles of the asserts the label rests on
   (`domain`, `witness`): a sat elsewhere is a run of the source only once
   they are proved.
@@ -1984,12 +1992,12 @@ that the unrolled controls stay cheap).
    `test/VC/instantiate-assumes.mlir`, one public case per use shape:
    a keyed i64 metadata memory keyed by element index with `T[e] == e
    udiv 4` over a symbolic `N`, a read at an arbitrary element (proved,
-   labelled `complete`, basis analogy; with `f` off by one at the read, a
+   labelled `complete`, basis sea-bed; with `f` off by one at the read, a
    replayed sat with the same label), and the same with a `sea.memmove`
    out of the memory (labelled incomplete, reason named); a keyed i32
    index table with `0 <= idx[j] < rows` read at two arbitrary rows
    (proved; a claim the contract does not give, a replayed sat, `complete`,
-   basis analogy); two preconditions `T[e] < 5` and `T[e] > 10` on one
+   basis sea-bed); two preconditions `T[e] < 5` and `T[e] > 10` on one
    memory and a claim that reads no cell of T (sat, but no run of the
    source exists: labelled incomplete, no common witness); `x := load T[0]` before `T[t] == x + 1` (labelled
    incomplete, cross-cell); a domain of i32 entries with `N = 2^62 + 1`
@@ -2253,8 +2261,8 @@ use. The free-memory premise of completeness is proved for all of these
 (keyed cells and entries without premises, w-byte entries of a byte
 memory over the load view under the domain guard; 5.3), so they are
 labelled `complete` when the other conditions hold.
-Address-indexed memories have no sea-bed model, and their complete label
-rests on analogy (5.3).
+The address-indexed memories rest on the shallow sea-bed model, with the
+caveats of 5.3.
 
 Q18. Two-loop exit routing: A's exits branch to B (this note, needed for
 soundness of Theorem P2) or the cross-loop pair is limited to L1 whose
