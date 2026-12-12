@@ -159,6 +159,19 @@ An oracle checks meaning against an independent reference. Today:
   when neither loop alone writes a byte twice, the claim fails exactly
   when the pair program fails for some pair of the run.
 
+- `Transforms/loop-effect2-random.test` + `unittests/LoopEffect2`: the
+  loop write rule effect over two loops, `effect=<h1>+<h2>` (Theorem E-k),
+  on sampled runs of random programs whose two loops write interleaved
+  tiles over one byte memory (round r: the first loop's tile, the
+  second's right after it), with rule functions (tile.lo, tile.len, rank,
+  trips per loop, one value; some mutated): for each run of the original
+  on which the instrumented program (instrument-only) halts, the
+  summarized program on the inputs of D6 halts with the original's prints
+  of every byte of the object after the second loop: the sea.box.set is
+  the memory after both loops. On programs without mutation every
+  obligation holds; each obligation fails on some run, and with adjacent
+  or trips failing the box.set differs from the memory after the loops.
+
 - `Transforms/lift-loops-random.test` + `unittests/LiftLoops`:
   sea-lift-loops on random seaimp programs over random CFGs (nested loops,
   exits across levels, irreducible CFGs, unreachable blocks, objects named
