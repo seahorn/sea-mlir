@@ -69,6 +69,27 @@
 - The summary manifest is version 2: per ruled loop `rules`, `writes` and
   the footprint functions, and the assert roles `within` and `distinct`.
   Version 1 fields are unchanged.
+- `sea-summarize-loops` applies the loop write rule effect of one loop
+  (docs/design/LoopWriteRules.md, section 4.2): `effect=<h>,...` adds
+  footprint, declares `@<program>.loop.<head>.effect.value` (the byte at
+  an offset) and `.effect.count.<j>` (the end of the written range at
+  exit j), and asserts at each `loop.next` that the iteration's tile
+  holds its values (`sea.loop.value`) and the next tile follows it
+  without wrap (`sea.loop.tile`), and at each `loop.exit` that the count
+  is the tile start (`sea.loop.count`). In the summarized program the
+  loop's memory after each exit is a `sea.box.set` over its initial
+  memory, so a claim after the loop about the written bytes is proved
+  for every trip count (a symbolic count needs `sea-vc --seam` or
+  `--mem=lambda`). First
+  stage, the tiled fill: constant-length memsets whose offsets are
+  functions of the state, exits that pass the memory unchanged;
+  refusals `summarize.effect-write-op`, `.effect-exit-memory`,
+  `.effect-exit-writes`, `.effect-other-memory`. The effect rests on
+  `sea-vc --check-inb` of its program (manifest `rests_on`), which checks
+  the box.set's range at the exit. The manifest adds the roles `value`,
+  `tile`, `count`, `effect.value`, `effect.count`, and per exit
+  `effect_value` (the box.set's value, which gets no fresh site: `null`
+  at its position in `fresh_sites`).
 - Pure macros (docs/design/PureFunctions.md): `sea.func`, a named
   expression over integer arguments (one block of total integer sea ops
   ending in `sea.return`; `sea.select` is the only conditional; no

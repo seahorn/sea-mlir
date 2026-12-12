@@ -44,6 +44,18 @@ Connection to sea-mlir: the interpreter `sea-run` is the reference. sea-bed
 is checked against it by running both on a corpus of benchmark programs and
 comparing the outcomes ([Formal semantics](../reference/semantics.md)).
 
+sea-bed also proves rules of the loop write design
+([Loops that write memory](../design/LoopWriteRules.md)): the memory at the
+exit of a loop that writes tiles, the pairwise disjointness of the updates
+of an iteration, and the universal assumptions at instances. The theorems
+are in
+[`SeaBed/Shallow/LoopWrite.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWrite.lean)
+and
+[`SeaBed/Shallow/LoopWriteMulti.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMulti.lean);
+the sea-bed manual describes them in
+["Loops that write memory"](https://seahorn.github.io/sea-bed/).
+Program-level forms of some of them are not proved yet; the note says which.
+
 Not covered: the core of the dialect only, not every op. It does not
 cover the encoding into SMT or the SeaM rewriter.
 

@@ -1,0 +1,9 @@
+REQUIRES: z3
+The effect rule's tile test, prefix union and box.set cells, and the parts
+the tile test cannot drop, derived with z3 at widths 1..6
+(utils/derive-loop-effect.py; docs/design/LoopWriteRules.md, section 4.2).
+RUN: %python %sea_src_root/utils/derive-loop-effect.py --z3 %z3 --widths 1-6 | FileCheck %s
+CHECK: loop-effect derivations: 54 checks, 0 failed
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

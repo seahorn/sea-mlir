@@ -74,6 +74,7 @@ llvm_config.add_tool_substitutions(
         "sea-inline-loops-test",
         "sea-inline-calls-test",
         "sea-summarize-loops-test",
+        "sea-loop-effect-test",
         "sea-lift-loops-test",
         "sea-block-order-test",
     ],
