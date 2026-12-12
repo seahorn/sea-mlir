@@ -197,11 +197,11 @@ LogicalResult checkUndefinedCalls(Operation *module, StringRef kind) {
 
 LogicalResult checkTopLevelOps(ModuleOp module) {
   for (Operation &op : *module.getBody())
-    if (!isa<ProgramOp, FuncOp>(op)) {
+    if (!isa<ProgramOp, FuncOp, LemmaOp>(op)) {
       diag::error("input.top-level-op",
                   "'" + op.getName().getStringRef() +
-                      "' at the top level: an input holds sea.program and "
-                      "sea.func ops only",
+                      "' at the top level: an input holds sea.program, "
+                      "sea.func and sea.lemma ops only",
                   op.getLoc());
       return failure();
     }

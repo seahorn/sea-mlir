@@ -48,6 +48,11 @@ Verify under named assumptions; never drop one silently.
   `under=`; with `--check-inb` or `--reach` the cut check asks about the
   executions the job considers, other jobs are refused,
   `unroll.cut-check-job`, Unroll.md "Composition with a job"),
+  `assume.lemma-obligations` (the lemmas' ensures assumed at their
+  applications without their obligations checked: `--reach`, or a
+  lowered program with an obligation's asserts gone, an R_T; discharged
+  by the program's own run, `sea-vc --lower`; `--split-asserts` lists it
+  in `under=`; docs/design/Lemmas.md),
   `seam.ptrint`, and any `seam.premises: off (fallback ...)` or
   `seam.premises: off (lowering: ...)`.
 - Front-end annotations (`align`, and the `inbounds`, `nusw` and `nuw`

@@ -31,6 +31,7 @@
 #include "sea/Support/Output.h"
 #include "sea/Support/Version.h"
 #include "sea/Support/WriteFile.h"
+#include "sea/Transforms/Lemmas.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/Unroll.h"
 #include "sea/VC/Split.h"
@@ -179,6 +180,11 @@ struct JobOptions {
   bool keep = false;
   /// --vcgen-only: write the parts and the manifest, run no part
   bool prepareOnly = false;
+  /// the lemmas whose obligations the input program no longer has (sea-vc's
+  /// assume.lemma-obligations, read before any pass; 0: none): the job
+  /// prints the line and lists `lemma-obligations` in under=, since its
+  /// parts drop the program's sea.lemmas
+  uint64_t lemmaObligations = 0;
   /// the input file (for the manifest: its path and hash) and the job's
   /// own command line (argv[1..])
   std::string source;
@@ -839,6 +845,9 @@ struct AssertWhere {
   std::vector<std::string> atInlined;
   std::string name;
   std::string conjunct;
+  /// the lemma whose obligation the assert belongs to (kLemmaAttr), else
+  /// empty
+  std::string lemma = {};
 };
 
 inline AssertWhere assertWhere(AssertOp a) {
@@ -850,6 +859,8 @@ inline AssertWhere assertWhere(AssertOp a) {
           a->getAttrOfType<mlir::DenseI64ArrayAttr>(kRecoveredConjunctAttr);
       c && c.size() == 2)
     w.conjunct = (llvm::Twine(c[0]) + "/" + llvm::Twine(c[1])).str();
+  if (auto l = a->getAttrOfType<mlir::StringAttr>(kLemmaAttr))
+    w.lemma = l.getValue().str();
   return w;
 }
 
@@ -1011,6 +1022,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   }
   // (read before the split consumes the program)
   const bool staticallySafe = isStaticallySafe(program);
+  // the lemmas whose obligations are branches of the program
+  // (docs/design/Lemmas.md)
+  std::vector<std::string> lemmaNames;
+  if (auto ls = program->getAttrOfType<mlir::ArrayAttr>(kLemmasAttr))
+    for (mlir::Attribute l : ls)
+      lemmaNames.push_back(llvm::cast<mlir::StringAttr>(l).getValue().str());
   const uint64_t atStart = o.splitAsserts() ? assertsAtStart : facts.left;
   const uint64_t folded = atStart > beforeSplit ? atStart - beforeSplit : 0;
   // the split consumes the program (Passes.h, "IR handles across passes"):
@@ -1035,6 +1052,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     /// `i/n`: the assert is conjunct i of n of a split recovered condition
     /// (kRecoveredConjunctAttr), else empty
     std::string conjunct;
+    /// the z3 parameters of the lemma whose obligation the assert is part
+    /// of (kLemmaZ3ParamsAttr; docs/design/Lemmas.md), else empty
+    std::vector<std::string> z3Params;
+    /// that lemma's name, else empty
+    std::string lemma;
   };
   std::vector<PartCheck> partChecks;
   for (ProgramOp part : parts) {
@@ -1053,6 +1075,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (o.splitAsserts())
       pc.name = w.name;
     pc.conjunct = w.conjunct;
+    pc.lemma = w.lemma;
     if (auto d = part->getAttrOfType<mlir::DictionaryAttr>(kSplitAssertAttr)) {
       if (auto n = d.getAs<mlir::IntegerAttr>("assumed"))
         pc.assumed = n.getInt();
@@ -1065,6 +1088,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     }
     if (auto id = a->getAttrOfType<mlir::IntegerAttr>(kInbCheckAttr))
       pc.id = id.getInt();
+    if (auto ps = a->getAttrOfType<mlir::ArrayAttr>(kLemmaZ3ParamsAttr))
+      for (mlir::Attribute p : ps)
+        pc.z3Params.push_back(llvm::cast<mlir::StringAttr>(p).getValue().str());
     partChecks.push_back(pc);
   }
   // optimize each part with the rest of --lower: the fold of facts (the
@@ -1094,7 +1120,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   auto whereOf = [&](unsigned i) {
     if (i < parts.size()) {
       const PartCheck &pc = partChecks[i];
-      return AssertWhere{pc.at, pc.atInlined, pc.name, pc.conjunct};
+      return AssertWhere{pc.at, pc.atInlined, pc.name, pc.conjunct, pc.lemma};
     }
     return settled[i - parts.size()];
   };
@@ -1365,6 +1391,41 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // it is relative to it, and a part runs with it as the working
   // directory (docs/design/CheckInb.md, "The manifest").
   const std::string partsCfg = "parts.cfg";
+  // a part of a lemma with z3_params (docs/design/Lemmas.md): its z3
+  // parameters are the command line's with the lemma's replacing those of
+  // the same key, given on each part's own command line. With such a part,
+  // the command line's --z3-param tokens leave parts.cfg for every part's
+  // argv (no duplicate key on any part's command line)
+  const bool lemmaParams = llvm::any_of(
+      partChecks, [](const PartCheck &pc) { return !pc.z3Params.empty(); });
+  std::vector<std::string> cfgArgs, cmdZ3;
+  for (const std::string &a : o.partArgs) {
+    llvm::StringRef t(a);
+    if (lemmaParams && t.consume_front("--z3-param=")) {
+      llvm::SmallVector<llvm::StringRef> kvs;
+      t.split(kvs, ',', -1, /*KeepEmpty=*/false);
+      for (llvm::StringRef kv : kvs)
+        cmdZ3.push_back(kv.str());
+      continue;
+    }
+    cfgArgs.push_back(a);
+  }
+  // z3 reads a name case-insensitively, `-` as `_`
+  auto z3Key = [](llvm::StringRef kv) {
+    std::string k = kv.split('=').first.trim().lower();
+    llvm::replace(k, '-', '_');
+    return k;
+  };
+  auto partZ3 = [&](const std::vector<std::string> &lemma) {
+    std::vector<std::string> out;
+    for (const std::string &kv : cmdZ3)
+      if (llvm::none_of(lemma, [&](const std::string &l) {
+            return z3Key(l) == z3Key(kv);
+          }))
+        out.push_back(kv);
+    out.insert(out.end(), lemma.begin(), lemma.end());
+    return out;
+  };
   if (mlir::failed(writeFileAtomic(
           dir + "/" + partsCfg,
           [&](llvm::raw_ostream &os) {
@@ -1387,7 +1448,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
               }
               os << "\"\n";
             };
-            for (const std::string &a : o.partArgs)
+            for (const std::string &a : cfgArgs)
               line(a);
             // the part is lowered: the pointer mode of the input, not of
             // the lowered program (sea-split-wide-access makes
@@ -1427,7 +1488,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       mlir::OpBuilder b(ctx);
       mlir::OwningOpRef<mlir::ModuleOp> m =
           mlir::ModuleOp::create(b.getUnknownLoc());
-      m->getBody()->push_back(part->clone());
+      mlir::Operation *c = part->clone();
+      // the job accounts for the obligations (every part run, else
+      // split-asserts.under): a part whose lemma asserts the split removed
+      // does not report assume.lemma-obligations of its own
+      c->removeAttr(kLemmasAttr);
+      m->getBody()->push_back(c);
       if (mlir::failed(writeFileAtomic(
               mlirPath,
               [&](llvm::raw_ostream &os) {
@@ -1449,6 +1515,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       sp.argv.push_back("--recover-asserts=false");
       if (abstractCopy)
         sp.argv.push_back("--abstract-in=" + abstractFile);
+      // the z3 parameters: the command line's with the lemma's in place
+      // of those of the same key (lemmaParams above)
+      if (lemmaParams)
+        for (const std::string &kv : partZ3(partChecks[i].z3Params))
+          sp.argv.push_back("--z3-param=" + kv);
     } else
       sp.argv.push_back("--check-inb=false");
     specs.push_back(std::move(sp));
@@ -1929,6 +2000,23 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (selected &&
         (*selected >= parts.size() || partChecks[*selected].assumed != 0))
       under.insert("earlier-asserts");
+    // --split-asserts-only: every lemma whose obligation this run does not
+    // check whole (an assert of its branch other than the selected one,
+    // or none known), `lemma.<L>`: an application's assumed ensures, in
+    // the checked part or in an assert it assumes, rests on it
+    // (docs/design/Lemmas.md). Conservative: every such lemma, applied on
+    // the part's path or not
+    if (selected)
+      for (const std::string &l : lemmaNames) {
+        bool any = false, whole = true;
+        for (unsigned i = 0; i < assertLines; ++i)
+          if (whereOf(i).lemma == l) {
+            any = true;
+            whole = whole && i == *selected;
+          }
+        if (!any || !whole)
+          under.insert("lemma." + l);
+      }
     // a premise the job discharges: A-SEP, A-NULL, A-NOWRAP only when
     // listed. Not in under= for a part, nor for the cut query, whose
     // accesses up to the cut are all checks it assumes (Unroll.md,
@@ -1957,6 +2045,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         if (!discharged(a))
           under.insert(a);
     }
+    // the obligations the input program lost (an R_T): no part checks them
+    if (o.lemmaObligations)
+      under.insert("lemma-obligations");
     std::string underText =
         under.empty() ? "none" : llvm::join(under.begin(), under.end(), ",");
     // with the cut check requested the line is never printed (as for the
@@ -1968,6 +2059,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                   << (unrollBound->at.empty()
                           ? std::string()
                           : " at=" + unrollAtText(unrollBound->at))
+                  << "\n";
+    if (o.lemmaObligations)
+      out.lines() << "assume.lemma-obligations: lemmas=" << o.lemmaObligations
                   << "\n";
     if (o.splitAsserts()) {
       // what the parts' answers rest on, as one list

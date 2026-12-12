@@ -80,8 +80,10 @@ SESSION:
   5. slow or no answer                                   -> --agent=slow
 
 INPUT FORM (checked; anything else is an error, never approximated):
-  top level: sea.program and sea.func ops only (input.top-level-op);
-  --link=<file> adds a side file's sea.func macros (--agent=solve).
+  top level: sea.program, sea.func and sea.lemma ops only
+  (input.top-level-op); --link=<file> adds a side file's sea.func macros
+  (--agent=solve). Lemmas are lowered first; the run checks every
+  lemma's obligation too (`lemmas:` line; docs/design/Lemmas.md).
   loop-free; one sea.halt; exactly one sea.assert right before it; no
   critical edges; distinct cond_br targets. No sea.halt and no sea.assert
   (every path ends in sea.unreachable): statically safe.
@@ -403,6 +405,8 @@ LEDGER (lines an answer rests on; read them after every unsat):
   seam.premises: assumed ...     A-SEP / A-NULL / A-NOWRAP (--agent=seam)
   assume.a-sep|a-null|a-nowrap: seam=<n>   rewrites resting on each
   assume.unroll-bound: cuts=<m> bound=<k>  executions within --unroll only
+  assume.lemma-obligations: lemmas=<n>   ensures assumed, obligations
+                                         unchecked (--reach, R_T)
   assume.memset-bound: count=<n> bound=<K> symbolic lengths <= K (no --seam)
   assume.symbolic-size-bound: allocs=<n> room=<r>   sizes <= room
   assume.ptr-meta-intact / ptr-int-copy-inb / ptrint-provenance /
@@ -600,6 +604,9 @@ FOOT-GUNS:
     (an assume of true, code after an assume of false) is not listed.
   - Not with --smt2, --vcgen-only, --sink-assumes, --ptr-companion=assume|check.
   - --reach-programs exits without a query; run sea-vc on each R_T.
+  - Lemmas: unreachable answers rest on the obligations
+    (assume.lemma-obligations); a vacuous lemma is every
+    name=lemma.<L>.ensures unreachable (docs/design/Lemmas.md).
 
 MORE: docs/guide/proof-controls.md, docs/reference/output-formats.md
 ("Reach"), docs/agents/sea-vc/reach.md (every rule and line);

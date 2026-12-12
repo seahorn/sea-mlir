@@ -26,7 +26,8 @@ OUTPUT (stdout, one `key: value` per line, stable order):
                 [inlined-at=..] [at_name=..] [base=..]
   print.note: <unmatched sea.print.end>
   print.truncated: <records dropped by --print-limit>
-  status: halted|assert-failed|assume-blocked|step-limit|memory-error|error
+  status: halted|assert-failed|assume-blocked|step-limit|lemma-violated|
+          memory-error|error
   at: <loc of the op that ended the run>   (a failing assert: the
                                     original assert of a sea-merge-asserts
                                     program, its whole MLIR location)
@@ -73,7 +74,7 @@ OUTPUT (stdout, one `key: value` per line, stable order):
                                     (memory-error: the op that made the
                                     violation reachable; at: is the
                                     violation)
-  message: <why, for error and memory-error>
+  message: <why, for error, memory-error and lemma-violated>
   deferred: <n> kind=null|out-of-bounds|use-after-free|double-free|bad-free
             at=<where>              (--defer-memory-errors, a run that went
                                     past n violations: the first one)

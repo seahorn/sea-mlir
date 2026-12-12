@@ -23,6 +23,7 @@ The main lines of `sea-vc`:
 | `tool.version: sea-mlir <x.y.z> (<git describe>)` | the first line of every run (with `--smt2` on stderr); `--version` prints `sea-vc (sea-mlir <x.y.z> (<git describe>))` instead, then the LLVM/MLIR, build and solver versions |
 | `vc.config: <path>` | `--config`: each profile loaded, in order, right after `tool.version` (with `--smt2` on stderr) |
 | `link: files=<n> funcs=<m>` | `--link`: the side files linked into the input and the sea.func macros they added ([PureFunctions.md](../design/PureFunctions.md), section 4) |
+| `lemmas: count=<n> applies=<k>` | the input has lemmas: the lemmas whose obligations this run checks with the program, and the applications in the input's programs ([Lemmas.md](../design/Lemmas.md)) |
 | `program: @<name>` | the program checked |
 | `vc.ptr-mode: opaque|address` | the pointer model |
 | `object: name=obj.<id> order= kind= base= size= align=` | `--seam`: a placed object of the base registry, in allocation order (`order`); `obj.<id>` is its constant in the query |
@@ -77,6 +78,7 @@ The main lines of `sea-vc`:
 | `summary-cex: unconfirmed loops=` | a confirmed `sat` of a program `sea-summarize-loops` made (`loops=` summarized loops): not a run of the original program, since it reads fresh values at context `[*]` or fails a summary obligation (the failing assert's `name=sea.summary.init\|step\|exit`); then `result: unknown`, exit status 10 |
 | `unroll: bound= copies= cuts= loops= [at=]` | `--unroll=k`: sea-unroll's bound (of loops without their own), the block copies, cut blocks and loops; `at=<head>:<k>,...` the per-loop bounds (`--unroll-at`, `--unroll-bounds`; [the loops file](loops-file.md)), only when there are any |
 | `assume.unroll-bound: cuts=<m> bound=<k> [at=<head>:<k>,...]` | `m` > 0: `--unroll=k` left `m` cut blocks, counted as `sea-unroll` made them, before the lowering's folds: the answer holds only for executions in which every loop head runs at most its bound per context (`bound`, or the loop's own in `at=`, only when some loop has one: `--unroll-at` / `--unroll-bounds`); it may be vacuous when every execution reaches a cut. Read from the program's `sea.unroll` attribute, so a dumped unrolled program reports it too; every job prints it (`--check-inb` also in `under=`; `--smt2` / `--split-smt2` queries start with `; sea.assume unroll-bound cuts=<m> bound=<k>`). Discharged by `--unroll-check-cuts`, which then does not print it |
+| `assume.lemma-obligations: lemmas=<n>` | a program whose `n` lemmas' obligations this run does not check: `--reach` on a module with lemmas, or a lowered program (attribute `sea.lemmas`, e.g. an R_T of `--reach-programs`) with no assert left of some obligation. Under `--reach` no reach query checks an assert, so no obligation is checked, and an `unreachable` answer after an application (or in an obligation branch whose body applies a lemma) holds only if the lemmas' ensures do ([Lemmas.md](../design/Lemmas.md#sea-vc)). A `reachable` answer does not rest on it: its replay is an execution in which every assumed ensures held. Discharged by the program's own run, `sea-vc --lower` without `--reach`, which checks every obligation |
 | `unroll-cuts.<line>` | `--unroll-check-cuts` (not with `--reach`, whose ledger is the run's own): a ledger line of the cut query's job (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`, `seam.inb-violation*`, `premise.failed`, and `vc.goal-constant`: the lowering erased every cut, so none is reachable) or a line that explains its failure status (`seam-check*`, `narrow-check*`, `budget*`), relayed with this prefix, those of the last round only (the round whose answer ends the check; when every cut is reached, the last sat round) (jsonl: a `stat` record, key `unroll-cuts.<key>`); the cut check's answer rests on them |
 | `replay: <status>` | the interpreter's status on the model's inputs, normally `assert-failed` (with `--ptr-companion=check` any status: the property is A-PTRINT, [Memory](../agents/sea-vc/memory.md)) |
 | `replay: assert-at: <where>` | after `replay: assert-failed`: where the failing condition is computed ([below](#where-a-counterexample-fails); under `sea-merge-asserts`, the original assert's condition). Only the program can name the reach site of an `assert false`: an exporter that leaves the error branch and the assert unlocated leaves the last op before them, maybe inside an inlined callee |
@@ -205,7 +207,17 @@ a safety verdict.
   without `sea-assume-fold` and `sea-prune-edges` unless `--reach-fold-facts`) or the input
   program.
 - An unreachable check site means unsatisfiable preconditions before it,
-  or dead code. The `seam.premises` and `assume.*` lines are the
+  or dead code.
+- Lemmas: the targets include each lemma's obligation branch; a target's
+  name (`at=... name=`, jsonl `at_name`) is its location's,
+  `lemma.<L>.<label>` in the branch of L and `apply.<L>.requires` /
+  `apply.<L>.ensures` at an application. Every `lemma.<L>.ensures`
+  unreachable is a vacuous lemma (its requires is unsatisfiable, or no
+  path of its body is feasible under it); an application followed by
+  unreachable targets has an ensures that contradicts its context. A
+  check that folds to true (often a lemma's ensures) is listed only with
+  `--reach-keep-sites`. The unreachable answers rest on the obligations,
+  `assume.lemma-obligations` ([Lemmas.md](../design/Lemmas.md#sea-vc)). The `seam.premises` and `assume.*` lines are the
   assumptions every answer rests on. The reach runs (the replays and the
   in-bounds check)
   use the interpreter's options of the safety replays (`--addr0-is-null`,
@@ -499,7 +511,7 @@ result and the exit status combine the parts as for `--check-inb`.
 | `split-asserts.part-error: <i> <first error>` | a failed part: its first error, all its lines |
 | `split-asserts.parts: total= unsat= sat= unknown= other= skipped= premise= median-time= max-time= solve-time= time=` | the summary |
 | `split-asserts.part-diags: none \| <kind>=<parts> ...` | the diagnostic kinds of the parts (the tags of their `diag` records) |
-| `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds; the job discharges nothing. With `--split-asserts-only`, `earlier-asserts` when the checked assert rests on asserts this run does not check (`assumed=` above 0, or `folded=split`; on a sat too, which is a counterexample whatever the assumed asserts) |
+| `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds; the job discharges nothing. With `--split-asserts-only`, `earlier-asserts` when the checked assert rests on asserts this run does not check (`assumed=` above 0, or `folded=split`; on a sat too, which is a counterexample whatever the assumed asserts), and `lemma.<L>` for each lemma whose obligation this run does not check whole (conservative: every lemma with an assert other than the checked one; [Lemmas.md](../design/Lemmas.md)) |
 
 The job directory's `manifest.json` (`--split-asserts-dir`, `--vcgen-only`)
 has the fields of the `--check-inb` manifest
@@ -789,6 +801,7 @@ The record kinds of `sea-vc`:
 | `diag` | `level`, [`tag`], `message`, [`loc`], [`notes`], [`count`, `first`]: a diagnostic ([Diagnostics](#diagnostics)) |
 | `stat` | `key`, `value` (a number when the text is one), and one field per `k=v` of the line: every `key: value [k=v ...]` line that has no kind of its own (`vc-time`, `seam.*`, `vc.ackermann-*`, `seam.premises: value=assumed accesses= conditions=`, `seam.out-of-object: accesses= object= ...`, `seam-check: firings= ...`, `vc.ptr-companion: loads= ...`); a field named `kind`, `text` or `value` twice gets a `_` suffix; `BRUNCH_STAT` lines have `"brunch": true` |
 | `line` | `text` only: a line not of the form `key: ...` |
+| `lemmas` | `count`, `applies` ([Lemmas.md](../design/Lemmas.md)) |
 | `program` | `name` |
 | `object` | `id` (the segment name, `<seg>`), `symbol` (the query constant, `obj.<id>`: the text's `name=`), `order`, `objkind`, `base`, `size`, `align` |
 | `result` | `value` (`sat`\|`unsat`\|`unknown`\|`none`), [`reason`] (`unknown` only: `replay-impossible`, a `sat` whose model the interpreter cannot run or finish (step limit); the text line stays `result: unknown`) |

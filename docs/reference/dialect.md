@@ -418,6 +418,44 @@ Effects: `MemoryEffects::Effect{}`
 
 
 
+### `sea.apply` (::sea::ApplyOp)
+
+_An application of a sea.lemma to terms_
+
+Syntax:
+
+```
+operation ::= `sea.apply` $lemma `(` ($args^ `:` type($args))? `)` attr-dict
+```
+
+`assert R(t); assume E(t)`: the lemma's requires is checked on the
+operands (an assertion failure here when it does not hold), then its
+ensures is assumed (docs/design/Lemmas.md). In a block of a
+`sea.program` or of a lemma's body; operand types are the lemma's
+argument types. The interpreter evaluates both: ensures false stops
+the run with status `lemma-violated`.
+
+```mlir
+sea.apply @shift3(%tau, %c4 : i16, i16)
+```
+
+Interfaces: `SymbolUserOpInterface`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>lemma</code></td><td>::mlir::FlatSymbolRefAttr</td><td>flat symbol reference attribute</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `args` | variadic of signless integer |
+
+
+
 ### `sea.ashr` (::sea::AShrOp)
 
 _Bit-vector `bvashr`_
@@ -1175,6 +1213,85 @@ Effects: `MemoryEffects::Effect{}`
 | Result | Description |
 | :----: | ----------- |
 | `result` | 1-bit signless integer |
+
+
+
+### `sea.lemma` (::sea::LemmaOp)
+
+_A lemma: a fact over integer arguments and its proof_
+
+Syntax:
+
+```
+operation ::= `sea.lemma` ($sym_visibility^)? $sym_name (`z3_params` $z3_params^)? attr-dict-with-keyword
+              `requires` $pre `body` $body
+              `ensures` $post
+```
+
+Three regions, each with the lemma's arguments as the arguments of its
+entry block (the same signless integer types in each): `requires`
+(R) and `ensures` (E), one block of pure integer ops ending in
+`sea.yield` of an i1 (the rule of a `sea.func` body), and `body` (B),
+a loop-free CFG of pure integer ops, guiding `sea.assert`s,
+`sea.apply` of other lemmas, `sea.br` / `sea.cond_br` and
+`sea.lemma.end` at the end of each proof path.
+
+The lemma's obligation is `assume R(x); B(x); assert E(x)` at each
+`sea.lemma.end`, for arbitrary x; an application `sea.apply @L(t)`
+means `assert R(t); assume E(t)` (docs/design/Lemmas.md). The apply
+graph must be acyclic (`lemma.cycle`). `z3_params` (`key=value`
+strings) are z3 parameters for the parts of the obligation under
+`sea-vc --split-asserts`.
+
+```mlir
+sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] requires {
+^bb0(%t: i16):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} body {
+^bb0(%t: i16):
+  sea.lemma.end
+} ensures {
+^bb0(%t: i16):
+  %c3 = sea.const 3 : i16
+  %r = sea.urem %t, %c3 : i16
+  %ok = sea.icmp ult, %r, %c3 : i16
+  sea.yield %ok
+}
+```
+
+Traits: `IsolatedFromAbove`, `SymbolName`, `SymbolVisibility`
+
+Interfaces: `Symbol`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>sym_name</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>sym_visibility</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>z3_params</code></td><td>::mlir::ArrayAttr</td><td>string array attribute</td></tr>
+</table>
+
+
+
+### `sea.lemma.end` (::sea::LemmaEndOp)
+
+_The end of a proof path of a sea.lemma body_
+
+Syntax:
+
+```
+operation ::= `sea.lemma.end` attr-dict
+```
+
+The lemma's ensures must hold here (docs/design/Lemmas.md).
+
+Traits: `AlwaysSpeculatableImplTrait`, `HasParent<LemmaOp>`, `Terminator`
+
+Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
 
 
 
@@ -3713,12 +3830,13 @@ Effects: `MemoryEffects::Effect{}`
 
 ### `sea.yield` (::sea::YieldOp)
 
-_The value of a sea.box.all body at one index, of a sea.loop summary (inv, post), or of a sea.box.set cell_
+_The value of a sea.box.all body at one index, of a sea.loop summary (inv, post), of a sea.box.set cell, or of a sea.lemma's requires / ensures_
 
-An i1 in a sea.box.all body and a sea.loop summary; the cell value
-(the memory's cell type) in a sea.box.set body.
+An i1 in a sea.box.all body, a sea.loop summary and a sea.lemma's
+requires / ensures; the cell value (the memory's cell type) in a
+sea.box.set body.
 
-Traits: `AlwaysSpeculatableImplTrait`, `HasParent<BoxAllOp, LoopOp, BoxSetOp>`, `Terminator`
+Traits: `AlwaysSpeculatableImplTrait`, `HasParent<BoxAllOp, LoopOp, BoxSetOp, LemmaOp>`, `Terminator`
 
 Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`
 

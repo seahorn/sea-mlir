@@ -256,6 +256,8 @@ StringRef stringifyRunStatus(RunStatus status) {
     return "step-limit";
   case RunStatus::MemoryError:
     return "memory-error";
+  case RunStatus::LemmaViolated:
+    return "lemma-violated";
   case RunStatus::Error:
     return "error";
   }
@@ -906,6 +908,16 @@ private:
                          RunStatus &status);
   /// The body of each called sea.func, by call op (a symbol lookup once).
   llvm::DenseMap<Operation *, Block *> calleeBodies;
+  /// Evaluates a sea.apply (docs/design/Lemmas.md, "sea-run"): the
+  /// lemma's requires on the operands (0: status AssertFailed at the
+  /// apply), then its ensures (0: status LemmaViolated). The body is not
+  /// run. On failure as execBoxAll.
+  LogicalResult execApply(ApplyOp apply, std::string &error, Operation *&at,
+                          RunStatus &status);
+  /// The value of a lemma's requires / ensures region on \p operands.
+  FailureOr<APInt> evalLemmaFormula(Region &r, ValueRange operands,
+                                    std::string &error, Operation *&at,
+                                    RunStatus &status);
   /// Executes a sea.box.set (docs/design/BoxSet.md): the body once per
   /// written cell, t = 0 .. min(n, 2^(w-a)) - 1, cell addr + stride * t.
   /// A data memory checks the whole extent first, as memset (null, bounds,
@@ -2500,6 +2512,60 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
   return success();
 }
 
+FailureOr<APInt> Interpreter::evalLemmaFormula(Region &r, ValueRange operands,
+                                               std::string &error,
+                                               Operation *&at,
+                                               RunStatus &status) {
+  Block &b = r.front();
+  if (failed(bindArgs(b.getArguments(), operands, error))) {
+    status = RunStatus::Error;
+    return failure();
+  }
+  for (Operation &op : b.without_terminator()) {
+    if (++result.steps > options.maxSteps) {
+      at = &op;
+      status = RunStatus::StepLimit;
+      return failure();
+    }
+    if (failed(execNestedOp(op, error, at, status)))
+      return failure();
+  }
+  return env.lookup(cast<YieldOp>(b.getTerminator()).getValue());
+}
+
+LogicalResult Interpreter::execApply(ApplyOp apply, std::string &error,
+                                     Operation *&at, RunStatus &status) {
+  at = apply;
+  auto lemma = SymbolTable::lookupNearestSymbolFrom<LemmaOp>(
+      apply, apply.getLemmaAttr());
+  if (!lemma) { // the verifier's
+    status = RunStatus::Error;
+    error = "sea.apply: no sea.lemma named " + apply.getLemma().str();
+    return failure();
+  }
+  FailureOr<APInt> pre =
+      evalLemmaFormula(lemma.getPre(), apply.getArgs(), error, at, status);
+  if (failed(pre))
+    return failure();
+  if (pre->isZero()) {
+    at = apply;
+    status = RunStatus::AssertFailed;
+    return failure();
+  }
+  FailureOr<APInt> post =
+      evalLemmaFormula(lemma.getPost(), apply.getArgs(), error, at, status);
+  if (failed(post))
+    return failure();
+  if (post->isZero()) {
+    at = apply;
+    status = RunStatus::LemmaViolated;
+    error = "lemma ensures violated: @" + apply.getLemma().str() +
+            " (its requires holds on these values, its ensures does not)";
+    return failure();
+  }
+  return success();
+}
+
 LogicalResult Interpreter::execBoxAll(BoxAllOp box, std::string &error,
                                       Operation *&at, RunStatus &status) {
   const unsigned n = box.getNumDims();
@@ -2786,6 +2852,13 @@ RunResult Interpreter::run() {
         Operation *at = &op;
         RunStatus status = RunStatus::Error;
         if (failed(execCall(call, error, at, status)))
+          return finish(status, at, error);
+        continue;
+      }
+      if (auto apply = dyn_cast<ApplyOp>(op)) {
+        Operation *at = &op;
+        RunStatus status = RunStatus::Error;
+        if (failed(execApply(apply, error, at, status)))
           return finish(status, at, error);
         continue;
       }

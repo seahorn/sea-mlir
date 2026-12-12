@@ -612,6 +612,12 @@ int main(int argc, char **argv) {
   auto m = parseSourceFile<ModuleOp>(input, ParserConfig(&c));
   if (!m || failed(verify(*m)) || failed(sea::checkTopLevelOps(*m)))
     return 1;
+  // lemmas (docs/design/Lemmas.md): their obligations are branches the
+  // export's straight-line form has no place for
+  if (!m->getOps<sea::LemmaOp>().empty())
+    fail("the input has lemmas (sea.lemma / sea.apply), which the export "
+         "does not support: it takes one straight-line program, and a "
+         "lemma's obligation is a branch of its own");
   // macro calls: inlined first, as in sea-vc (docs/design/PureFunctions.md,
   // section 3)
   if (failed(sea::inlineCalls(*m)))

@@ -219,7 +219,7 @@ def drive(a, sites, order, missing):
         if "blocked" in r:
             key = (r["blocked"], r["blocked_at"])
             blocked[key] = blocked.get(key, 0) + 1
-        if r["status"] in ("assert-failed", "memory-error"):
+        if r["status"] in ("assert-failed", "memory-error", "lemma-violated"):
             found = r
             break
     summary = server.close()

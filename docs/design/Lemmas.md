@@ -1,0 +1,292 @@
+# Lemmas: guided proofs inside a program
+
+`sea.lemma`, `sea.apply` and `sea.lemma.end` (ODS:
+`include/sea/Dialect/Sea/SeaOps.td`; verifiers: `lib/Dialect/Sea/SeaOps.cpp`),
+their interpreter semantics (`lib/Interp/Interpreter.cpp`, `execApply`) and
+their VC lowering `sea-lower-lemmas` (`lib/Transforms/LowerLemmas.cpp`, run
+by sea-vc right after parsing). Tests: `test/Dialect/Sea/lemma.mlir`,
+`test/Dialect/Sea/lemma-invalid.mlir`, `test/Interp/lemma.mlir`,
+`test/Transforms/lower-lemmas.mlir`, `test/VC/lemma-*.mlir` (`--reach`:
+`test/VC/lemma-reach.mlir`); the guided
+proof at 64 bits, not run by the suite:
+`test/VC/Inputs/lemma-straddle-64.mlir`.
+
+Status: implemented (first cut). Pure lemmas over integers only.
+
+## Why
+
+Some proofs are bit-vector arithmetic facts that a solver does not find
+unguided at 64 bits but does find when the proof is cut into steps: a few
+intermediate asserts and a case split, each step a query of its own, some
+steps solved best by bit-blasting and others by z3's int-blasting. Written
+as a stand-alone program, the guided proof is separate from the program that
+needs the fact. A lemma keeps it in the program, as a lemma does in Dafny:
+the fact is stated once, proved once (by its body), and used at each
+application by instantiation.
+
+## Syntax
+
+```mlir
+sea.lemma @shift3 z3_params ["sat.smt=true", "smt.bv.solver=2"]
+requires {
+^bb0(%t: i16, %j: i16):
+  %s = sea.add %t, %j : i16
+  %ok = sea.icmp uge, %s, %t : i16        // t + j does not wrap
+  sea.yield %ok
+} body {
+^bb0(%t: i16, %j: i16):
+  ...                                      // guiding asserts, case splits
+  sea.assert %g loc("rem")
+  sea.lemma.end
+} ensures {
+^bb0(%t: i16, %j: i16):
+  ...
+  sea.yield %eq
+}
+
+sea.program @main {
+  ...
+  sea.apply @shift3(%tau, %c4 : i16, i16)
+  ...
+}
+```
+
+- `sea.lemma @name`: a module-level symbol with three regions. The entry
+  block of each region has the lemma's arguments (the same signless integer
+  types in every region; none is allowed). No results.
+- `requires` and `ensures`: one block of pure integer ops (the rule of a
+  `sea.func` body: no effect, no control flow, no `nsw` / `nuw`; macro calls
+  allowed) ending in `sea.yield` of an i1. They mention only the arguments.
+- `body`: a loop-free CFG of pure integer ops, `sea.assert` (a guide),
+  `sea.apply` of another lemma, `sea.br` / `sea.cond_br` (case splits) and
+  `sea.lemma.end`, the end of a proof path. An empty proof is a body of one
+  `sea.lemma.end`.
+- `z3_params` (optional): z3 parameters, each `key=value`, for the parts
+  of the lemma's obligation (below).
+- `sea.apply @name(%a, ... : types)`: an application, in a block of a
+  `sea.program` or of a lemma's body. Operand types are the lemma's
+  argument types.
+
+## Semantics
+
+A lemma L with requires R, body B and ensures E has one obligation, a
+program of its own:
+
+```
+assume R(x); B(x); assert E(x) at every sea.lemma.end
+```
+
+for arbitrary x of the argument types. The obligation holds when no
+execution fails an assert: every guide in B on its path, and E at the end
+of every path, under R.
+
+An application `sea.apply @L(t)` means
+
+```
+assert R(t); assume E(t)
+```
+
+an explicit instantiation, no quantifier.
+
+This is the assume-guarantee rule. If every obligation holds, then at every
+application whose `assert R(t)` passes, E(t) is true, so the `assume E(t)`
+removes no execution: the program with its applications fails an assert iff
+the program in which each application is replaced by `assert R(t)` alone
+fails one. The argument is an induction over the applications ordered by the
+apply graph (lemma A uses lemma B when A's body applies B); it needs that
+graph to be acyclic. A cycle (a lemma that applies itself, directly or
+through others) would let a lemma assume its own conclusion, so it is
+refused (`lemma.cycle`).
+
+A verdict counts only with every obligation checked. sea-vc checks them in
+the same run as the program (below); a program that applies an unproved
+lemma gets no `unsat`.
+
+Unused lemmas are checked too: they are part of the program text, and a
+false lemma in a file is an error whether or not it is applied yet.
+
+## Lowering (`sea-lower-lemmas`)
+
+A module pass, run by sea-vc right after parsing and `--link`, before
+`sea-inline-calls` (so macro calls in lemma regions are inlined like the
+program's). When the module has lemmas, for each `sea.program` P:
+
+1. Each `sea.apply @L(t)` in P becomes R's ops on t, `sea.assert` of R's
+   value (location named `apply.L.requires` at the application), E's ops on
+   t, and `sea.assume` of E's value (named `apply.L.ensures`).
+2. For each lemma L of the module (in module order), an obligation branch
+   is added to P: one `sea.nondet` per argument (callee `lemma.L.arg<i>`),
+   `sea.assume` of R (named `lemma.L.requires`), a copy of B with its
+   applications lowered as in step 1, and at each `sea.lemma.end` the ops of
+   E, `sea.assert` of E (named `lemma.L.ensures`, at the end op) and
+   `sea.halt`.
+3. A new entry block chooses the branch: for each lemma an i1
+   `sea.nondet "lemma.L"`, a `sea.cond_br` to L's branch, and finally the
+   old entry, the program itself. Fresh sites follow the program's largest
+   site.
+4. The lemmas are erased.
+
+Every assert of L's branch is named `lemma.L.<label>`: a guide keeps its own
+name as the label (the verifier reserves the lowering's labels,
+`lemma.label`) (`loc("rem")` becomes `lemma.L.rem`), an unnamed guide
+gets `assert<i>` (its index among L's guides), the requires of an
+application of K in the body is `apply.K.requires`, the ensures is
+`ensures`. It carries the discardable attributes `sea.lemma = "L"` and,
+when L has `z3_params`, `sea.lemma_z3_params`. Program asserts keep their
+names; their application checks are `apply.L.requires`.
+
+The result is an ordinary program: one safety query, and P is safe iff P
+with its applications is safe and every obligation holds (each branch is
+one of them, and the branches are separate executions). A counterexample in
+a branch replays like any other: the model's `lemma.L` nondet says which
+obligation failed, the assert's name says where.
+
+The pass prints nothing for a module without lemmas, and changes nothing.
+
+## sea-vc
+
+- One run checks the program and every obligation. The line
+  `lemmas: count=<n> applies=<k>` (jsonl kind `lemmas`) says how many
+  lemmas the verdict includes.
+- `--split-asserts`: each assert is a part. The parts of L's branch are
+  named `lemma.L.<label>` on their `split-asserts.part` lines and in the
+  manifest (`at_name`). Within the branch the guides before an assert are
+  assumed in its part, as in any split: this is what makes a guided proof
+  fast. A part of a lemma with `z3_params` runs with the command line's
+  z3 parameters, each one whose key the lemma sets replaced by the
+  lemma's value (keys compared as z3 reads them: case-insensitive, `-` as
+  `_`), and the lemma's other parameters. When any part has lemma
+  parameters, every part gets its z3 parameters as `--z3-param` tokens on
+  its own command line (the manifest's `argv`), not in `parts.cfg`, so no
+  part sees a key twice. The parts of the program's own asserts get the
+  command line's parameters only.
+- `--split-asserts-only` checks one part: the answer then rests on every
+  lemma whose obligation the run did not check whole, and
+  `split-asserts.under:` lists each as `lemma.<L>` (with
+  `earlier-asserts` when the part assumes asserts before it). The list is
+  conservative: every lemma of the module with an assert other than the
+  selected one, applied on the part's path or not. A run of every part
+  checks every obligation and lists none.
+- Without `--split-asserts` there is one query with the command line's
+  solver options; a lemma's `z3_params` are not used (warning
+  `lemma.z3-params-unused`). With a solver other than z3 they are not
+  used either (warning `lemma.z3-params-ignored`).
+- Three jobs whose property is not the program's asserts refuse a module
+  with lemmas (error `lemma.job`, before their own preconditions):
+  `--check-inb`, `--check-align` and `--check-ptr-index`. Their answers
+  would rest on the lemmas' ensures without checking the obligations.
+- `--reach` (the vacuity check) runs on the lowered program, so its
+  targets include every obligation branch. A target's name is its
+  location's (`at=... name=`, jsonl `at_name`): `lemma.L.<label>` in L's
+  branch (`lemma.L.requires` is the assume of requires at its top),
+  `apply.L.requires` / `apply.L.ensures` at an application. Every
+  `lemma.L.ensures` unreachable is a vacuous lemma: its requires is
+  unsatisfiable, or no path of its body is feasible under it (a guide
+  false under requires, which the program's own run reports). Targets
+  after an application unreachable while `apply.L.ensures` is reached:
+  the ensures contradicts the context there (for a valid lemma whose
+  requires holds, the program's own preconditions do). No line of its own
+  reports a vacuous lemma: these are reach's `unreachable` lines, as for
+  any other check. A check that folds to true, often a lemma's ensures,
+  is erased by the lowering and listed only with `--reach-keep-sites`, as
+  for the program's own checks.
+  An `unreachable` answer rests on the obligations: no reach query checks
+  an assert, and a target after an application is unreachable only given
+  the ensures assumed there. The run reports it as
+  `assume.lemma-obligations: lemmas=<n>` (the module's lemmas, a
+  conservative count, as `split-asserts.under`), discharged by the
+  program's own run (`sea-vc --lower`), which checks every obligation. A
+  `reachable` answer rests on nothing: its replay is an execution in
+  which every assumed ensures held, an execution of the program with its
+  applications. A witness replays on the program after
+  `sea-lower-lemmas` (its header says so).
+- A lowered program keeps the lemmas' names (the program attribute
+  `sea.lemmas`), also in a file: `sea-opt --sea-lower-lemmas`, the R_T
+  programs of `--reach-programs`. sea-vc on such a program prints
+  `assume.lemma-obligations: lemmas=<n>` when some lemma it names has no
+  assert of its obligation left (read before any pass, by the asserts'
+  `sea.lemma` attribute): an R_T keeps no assert, so its `unsat` rests on
+  the obligations. A program lowered by `sea-lower-lemmas` alone keeps
+  every obligation, and its own run checks them. The rule errs on the
+  side of printing the line: a pass that erased an obligation's only
+  assert (one true by its folds) prints it too. It misses an obligation
+  that lost some of its asserts while another assert tagged with its
+  lemma stays; no tool removes part of an obligation, a hand edit can.
+  `--split-asserts` on such a program prints the line and lists
+  `lemma-obligations` in `split-asserts.under`. The four jobs that
+  refuse lemmas refuse such a program too (`lemma.job`). The parts of
+  `--split-asserts` drop the attribute: the job accounts for the
+  obligations itself (every part run, or `split-asserts.under`).
+- `--recover-asserts` refuses lemmas too (`lemma.job`): it
+  reads SeaHorn's one error block, and the obligations are asserts of
+  branches of their own. `--range-fold=check` and `--ptr-companion=check`
+  run: their checks are separate jobs too, but the program's own sea-vc
+  run (the property job) checks the obligations their premises rest on.
+- Without `--lower` a module with lemmas is error `lemma.lower`: each
+  obligation is a branch with its own asserts and `sea.halt`, and only the
+  lowering merges them into the BMC form.
+
+## sea-run
+
+The interpreter runs the program; lemma bodies are not run. At each
+`sea.apply @L(t)` it evaluates R(t): 0 is an assertion failure at the
+application (`status: assert-failed`, the apply's location). Then it
+evaluates E(t): 0 stops the run with `status: lemma-violated` and the
+message `lemma ensures violated: @L`: the concrete values are a
+counterexample to the lemma (R holds, E does not). `--fuzz` counts these as
+failures (`fuzz.lemma-violated` lines), so fuzzing a program with lemmas
+tests them on the values the program applies them to. To run an
+obligation, lower first (`sea-opt --sea-lower-lemmas`) and run the program:
+its `lemma.L` input selects the branch.
+
+## Refusals
+
+Verifier errors name their kind:
+
+- `lemma.signature`: an argument that is not a signless integer, or regions
+  whose arguments differ.
+- `lemma.region`: requires / ensures not one block ending in `sea.yield`
+  of an i1; a body block not ending in `sea.br`, `sea.cond_br` or
+  `sea.lemma.end`.
+- `lemma.op`: an op that a region does not allow, with the reason. In the
+  body: `sea.assume` and `sea.unreachable` (they would weaken the
+  obligation), nondet, memory, pointer, print and halt ops.
+- `lemma.body-cycle`: a CFG cycle in the body.
+- `lemma.undefined`, `lemma.apply-types`: an application of an unknown
+  symbol or with other operand types.
+- `lemma.apply-place`: an application outside a program block or a lemma
+  body (in requires / ensures, a `sea.loop`, a box body, a macro).
+- `lemma.cycle`: an application that closes a cycle of the apply graph,
+  self-application included.
+- `lemma.label`: a guide labelled as the lowering labels its own checks:
+  `ensures`, `requires`, `apply.<anything>`, or `assert<digits>` (an
+  unnamed guide's label). A name says which check it is. Reported on the
+  lemma (a guide's location is often its name alone).
+- `lemma.job`, `lemma.lower`: sea-vc options that do not take lemmas
+  (above): `--check-inb`, `--check-align`, `--check-ptr-index`,
+  `--recover-asserts`, also on a program lowered before (`sea.lemmas`);
+  lemmas without `--lower`.
+- sea-seam-export refuses a module with lemmas: it exports one
+  straight-line program.
+- `lemma.z3-params`: an entry of `z3_params` that is not one `key=value`
+  (a comma would split it on the parts' command line).
+
+## Limits
+
+- Pure integer lemmas only: no memory, pointers or structs as arguments, no
+  results. A lemma about a memory would need a frame rule; none is built
+  until there is a use.
+- Facts that depend on constants stay specialized. The motivating fact,
+  "(tau + jj) udiv w equals (tau + j) udiv w for some j in a small set",
+  depends on w and on the bound L: with w a symbolic argument, `udiv` by a
+  variable is nonlinear and the guided steps no longer solve fast. A
+  generator or a pass emits one lemma per (w, L) it uses, named for them
+  (`@straddle_3_5`).
+- Explicit instantiation only: a lemma holds where it is applied, with the
+  terms given. There are no quantifiers and no triggers.
+- `z3_params` apply to split parts only; another solver per lemma is not
+  built.
+- Each program of a module gets every lemma's obligation; sea-vc checks one
+  program per run, so each run checks the lemmas again.
+- An application in a `sea.loop` body is refused: lemma lowering runs
+  before loops are inlined, and nothing needs it yet.

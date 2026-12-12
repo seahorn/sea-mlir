@@ -1542,12 +1542,14 @@ def Sea_BoxSetOp : Sea_MemUpdateOp<"box.set", [SingleBlock]> {
 
 def Sea_YieldOp : Sea_Op<"yield", [Pure, Terminator,
                                    ParentOneOf<["BoxAllOp", "LoopOp",
-                                                "BoxSetOp"]>]> {
+                                                "BoxSetOp", "LemmaOp"]>]> {
   let summary = "The value of a sea.box.all body at one index, of a "
-                "sea.loop summary (inv, post), or of a sea.box.set cell";
+                "sea.loop summary (inv, post), of a sea.box.set cell, or "
+                "of a sea.lemma's requires / ensures";
   let description = [{
-    An i1 in a sea.box.all body and a sea.loop summary; the cell value
-    (the memory's cell type) in a sea.box.set body.
+    An i1 in a sea.box.all body, a sea.loop summary and a sea.lemma's
+    requires / ensures; the cell value (the memory's cell type) in a
+    sea.box.set body.
   }];
   let arguments = (ins Sea_BV:$value);
   // `: <type>` unless i1
@@ -1657,6 +1659,100 @@ def Sea_CallOp : Sea_Op<"call", [Pure, CallOpInterface,
           ::llvm::cast<::mlir::SymbolRefAttr>(callee)));
     }
   }];
+}
+
+//===----------------------------------------------------------------------===//
+// Lemmas: guided proofs of integer facts (docs/design/Lemmas.md)
+//===----------------------------------------------------------------------===//
+
+def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
+                                   SymbolVisibility, Symbol]> {
+  let summary = "A lemma: a fact over integer arguments and its proof";
+  let description = [{
+    Three regions, each with the lemma's arguments as the arguments of its
+    entry block (the same signless integer types in each): `requires`
+    (R) and `ensures` (E), one block of pure integer ops ending in
+    `sea.yield` of an i1 (the rule of a `sea.func` body), and `body` (B),
+    a loop-free CFG of pure integer ops, guiding `sea.assert`s,
+    `sea.apply` of other lemmas, `sea.br` / `sea.cond_br` and
+    `sea.lemma.end` at the end of each proof path.
+
+    The lemma's obligation is `assume R(x); B(x); assert E(x)` at each
+    `sea.lemma.end`, for arbitrary x; an application `sea.apply @L(t)`
+    means `assert R(t); assume E(t)` (docs/design/Lemmas.md). The apply
+    graph must be acyclic (`lemma.cycle`). `z3_params` (`key=value`
+    strings) are z3 parameters for the parts of the obligation under
+    `sea-vc --split-asserts`.
+
+    ```mlir
+    sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] requires {
+    ^bb0(%t: i16):
+      %ok = sea.const 1 : i1
+      sea.yield %ok
+    } body {
+    ^bb0(%t: i16):
+      sea.lemma.end
+    } ensures {
+    ^bb0(%t: i16):
+      %c3 = sea.const 3 : i16
+      %r = sea.urem %t, %c3 : i16
+      %ok = sea.icmp ult, %r, %c3 : i16
+      sea.yield %ok
+    }
+    ```
+  }];
+  let arguments = (ins SymbolNameAttr:$sym_name,
+                   OptionalAttr<StrAttr>:$sym_visibility,
+                   OptionalAttr<StrArrayAttr>:$z3_params);
+  let regions = (region SizedRegion<1>:$pre, MinSizedRegion<1>:$body,
+                 SizedRegion<1>:$post);
+  let assemblyFormat = [{
+    ($sym_visibility^)? $sym_name (`z3_params` $z3_params^)? attr-dict-with-keyword
+    `requires` $pre `body` $body
+    `ensures` $post
+  }];
+  let hasVerifier = 1;
+  let hasRegionVerifier = 1;
+  let extraClassDeclaration = [{
+    /// The argument types (those of each region's entry block).
+    ::mlir::TypeRange getArgumentTypes() {
+      return getPre().front().getArgumentTypes();
+    }
+    /// The i1 that requires / ensures yields.
+    ::mlir::Value getPreValue();
+    ::mlir::Value getPostValue();
+  }];
+}
+
+def Sea_LemmaEndOp : Sea_Op<"lemma.end", [Pure, Terminator,
+                                          HasParent<"LemmaOp">]> {
+  let summary = "The end of a proof path of a sea.lemma body";
+  let description = [{
+    The lemma's ensures must hold here (docs/design/Lemmas.md).
+  }];
+  let assemblyFormat = "attr-dict";
+}
+
+def Sea_ApplyOp : Sea_Op<"apply",
+    [DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "An application of a sea.lemma to terms";
+  let description = [{
+    `assert R(t); assume E(t)`: the lemma's requires is checked on the
+    operands (an assertion failure here when it does not hold), then its
+    ensures is assumed (docs/design/Lemmas.md). In a block of a
+    `sea.program` or of a lemma's body; operand types are the lemma's
+    argument types. The interpreter evaluates both: ensures false stops
+    the run with status `lemma-violated`.
+
+    ```mlir
+    sea.apply @shift3(%tau, %c4 : i16, i16)
+    ```
+  }];
+  let arguments = (ins FlatSymbolRefAttr:$lemma, Variadic<Sea_BV>:$args);
+  let assemblyFormat = [{
+    $lemma `(` ($args^ `:` type($args))? `)` attr-dict
+  }];
+  let hasVerifier = 1;
 }
 
 //===----------------------------------------------------------------------===//

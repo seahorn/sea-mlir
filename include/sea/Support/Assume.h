@@ -43,6 +43,13 @@
 //                                folds; discharged by the cut check,
 //                                sea-vc --unroll-check-cuts, which then
 //                                does not report it)
+//            lemma-obligations   every lemma's obligation holds: the
+//                                ensures assumed at each application
+//                                (VC, --reach on a module with lemmas,
+//                                whose queries check no assert; lemmas=
+//                                the module's lemmas; discharged by the
+//                                program's own run, sea-vc --lower, which
+//                                checks every obligation)
 //  Ledger  what one run / one VC / one report relied on:
 //            use(name, n)          n steps of a run rested on it (summed;
 //                                  a call with n > 0 counts one run)
@@ -103,8 +110,9 @@ enum class Name : unsigned {
   PtrMetaIntact,
   PtrIntCopyInb,
   UnrollBound,
+  LemmaObligations,
 };
-constexpr unsigned kNames = 12;
+constexpr unsigned kNames = 13;
 
 /// `memset-bound`, `a-sep`, ...
 llvm::StringRef nameOf(Name a);
