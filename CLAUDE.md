@@ -227,7 +227,10 @@ rules in docs/agents/rules.md, "IR handles").
   (`instances.<why>`, the box stays: sea-vc `box-all.use-assume`); a load
   in a cycle or a sea.loop refuses (`instances.load-in-loop`); after
   sea-summarize-loops{strip-markers} it covers a summarized loop's `ins`
-  memory; derivations `utils/derive-instances.py`;
+  memory; derivations `utils/derive-instances.py`; the straddle fact
+  of byte-entry loads at 64 bits: lemma modules of
+  `utils/gen-straddle-lemmas.py`, gate `utils/check-straddle-lemmas.py`
+  (w <= 8, L <= 16; outside: incomplete, `straddle-unchecked`);
   docs/design/LoopWriteRules.md, 5.6),
   `sea-lower-seaimp` (seaimp variables -> SSA values by upstream
   Mem2Reg, the verifier admitting only promotable variables; region ops

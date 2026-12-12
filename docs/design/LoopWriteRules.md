@@ -1330,8 +1330,11 @@ run of `pT` on oracle `o`. If
    body indexed by its own index, a load through another pointer that may
    alias). A load that may execute more than once (in a loop that is not
    summarized, a CFG cycle) is refused, `instances.load-in-loop` (5.2); a
-   load in a box body is a range read. Anything else is labelled
-   incomplete;
+   load in a box body is a range read. For w-byte entries, the terms of
+   a load cover every entry of the domain it touches by the straddle
+   fact, checked at 64 bits for entries of at most 8 bytes and loads of
+   at most 16 (5.6; outside that table, `straddle-unchecked`). Anything
+   else is labelled incomplete;
 3. *entries satisfiable where not instantiated*: `∀ k ∈ D, k ∉ {es i} →
    ∃ v, θ k v`;
 4. *free memory*: `M` is chosen cell by cell by the oracle at keys no
@@ -1530,8 +1533,24 @@ assumption is pinned at the assumption point. Byte entries: the load's
 pointer is a `ptr.add` / `ptr.index` chain from `c` (or from `c`'s
 root, the offset of `c` subtracted), at offset τ; a load of w' bytes
 gets one term per offset j in `{0, w, 2w, ... < w'} ∪ {w' - 1}`, the
-entry `(τ + j) udiv w` (these are exactly the entries it touches,
-modulo 2^64: `utils/derive-instances.py`, straddle). Keyed and address
+entry `(τ + j) udiv w`. Every entry of the domain that the load
+touches is one of them (the straddle fact: with `N ≤ (2^64 - 1) udiv w`,
+`jj < w'` and `(τ + jj) udiv w < N`, `(τ + jj) udiv w` is `(τ + j) udiv
+w` for some j in J). It is checked at 64 bits for the table w ≤ 8,
+w' ≤ 16 by lemma modules (docs/design/Lemmas.md):
+`utils/gen-straddle-lemmas.py` writes one per (w, w'), the guided proof
+`@divmod_<w>`, `@shift_<w>_<w'>` (int-blasting), `@straddle_<w>_<w'>`,
+and the gate `utils/check-straddle-lemmas.py` checks the table with
+`sea-vc --split-asserts` (not in check-sea: with the pinned z3, a Debug
+build and 4 jobs, the 128 pairs take about 8 minutes, all unsat; powers
+of two under 2 s a pair, other w up to 45 s, most of it the shift
+lemma). The lit test
+`test/VC/straddle-lemmas.test` checks a few pairs at 16 bits and two
+mutants of J. The table is `kStraddleMaxEntry` / `kStraddleMaxLoad` in
+the pass and the gate's defaults; a load outside it keeps its terms
+(sound) and labels the assumption incomplete, `straddle-unchecked`.
+`utils/derive-instances.py` (straddle, indomain) is the cross-check at
+small widths. Keyed and address
 cells: a one-cell load at `addr.from_int(x)` has the term `x - a` (`y`
 when x is `a + y`, `x` when the key is `from_int(t)`).
 
@@ -1553,6 +1572,7 @@ source once the `witness` and `domain` asserts are proved: manifest
 | `other-read` | another op uses a version of the chain |
 | `no-witness` | no witness function in the module |
 | `witness-unsupported` | the body uses a value that is not an integer, so no witness signature exists |
+| `straddle-unchecked` | byte entries: a load of more than 16 bytes, or entries of more than 8 bytes, outside the table whose straddle fact is checked |
 
 The free-memory premise of I-c (`hfree`), in sea-bed: one-byte cells of `Mem`
 (`mem_byte_free`; the byte view equals the load view where the root has no
@@ -1985,7 +2005,8 @@ that the unrolled controls stay cheap).
    `test/Transforms/instantiate-assumes*.mlir` and
    `test/VC/instantiate-assumes*.mlir`, a differential test against the
    cell-by-cell expansion (`instantiate-assumes-expand.mlir`) and the z3
-   derivations (`utils/derive-instances.py`). Not done: the equality form
+   derivations (`utils/derive-instances.py`), and the straddle fact at 64
+   bits as lemma modules with their gate (5.6). Not done: the equality form
    as `sea.box.set` (Q22 open), a common witness for several
    preconditions on one memory (they are labelled incomplete), and
    `sea-summarize-loops` calling the code itself: the summarized loop's

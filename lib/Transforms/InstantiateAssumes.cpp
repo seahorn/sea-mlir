@@ -48,7 +48,11 @@
 // Terms (5.2). In program order, per load of T's chain: byte entries, a
 // load of w' bytes through a ptr.add / ptr.index chain from c's root at
 // offset tau reads the entries (tau + j) udiv w for j in {0, w, 2w, ... <
-// w'} u {w' - 1} (utils/derive-instances.py, straddle); keyed and address
+// w'} u {w' - 1}: these cover every entry of the domain the load touches
+// for w <= 8 and w' <= 16, checked at 64 bits by the lemma modules of
+// utils/gen-straddle-lemmas.py (gate utils/check-straddle-lemmas.py); a
+// load outside that table is labelled incomplete, straddle-unchecked
+// (kStraddleMaxEntry / kStraddleMaxLoad); keyed and address
 // cells, a one-cell load at addr.from_int(x): tau = x - a. A load that may
 // run more than once (a CFG cycle, a memory passed to a sea.loop) refuses
 // the assumption, instances.load-in-loop: one prophecy index pins one
@@ -82,7 +86,8 @@
 // from T), the precondition is the only one on T, and the witness is
 // present; else incomplete with the reasons: cross-cell, cross-cell-operand,
 // several-preconditions, range-read, pointer-not-chained,
-// read-not-dominated, other-read, no-witness, witness-unsupported. A
+// read-not-dominated, other-read, no-witness, witness-unsupported,
+// straddle-unchecked. A
 // complete label rests on the witness and domain asserts being proved
 // (manifest `rests_on`); its basis is `sea-bed` for byte entries of a
 // pointer-indexed memory (mem_byte_free, mem_entry_free) and `analogy`
@@ -517,8 +522,21 @@ void thetaFreeValues(Pre &p) {
       p.thetaFree, [](Value v) { return isa<IntegerType>(v.getType()); });
 }
 
-/// The offsets J of a load of `wl` bytes whose entries cover it.
+/// The table of (entry bytes w, load bytes L) whose straddle fact is
+/// checked at 64 bits: every entry of the domain a load touches is one of
+/// the entries at J (straddleParts). The lemma modules of
+/// utils/gen-straddle-lemmas.py prove it per (w, L); the gate
+/// utils/check-straddle-lemmas.py checks this table (its defaults must
+/// match these constants). A load outside it keeps its terms (sound) and
+/// labels the assumption incomplete, straddle-unchecked.
+constexpr uint64_t kStraddleMaxEntry = 8;
+constexpr uint64_t kStraddleMaxLoad = 16;
+
+/// The offsets J of a load of `wl` bytes whose entries cover it; none for
+/// a load of no whole byte (labelled straddle-unchecked).
 SmallVector<int64_t> straddleParts(uint64_t w, uint64_t wl) {
+  if (wl < 1)
+    return {};
   std::set<int64_t> js;
   for (uint64_t j = 0; j < wl; j += w)
     js.insert(int64_t(j));
@@ -742,8 +760,12 @@ void analyse(Pre &p, ProgramOp program, ModuleOp module,
       return;
     }
     SmallVector<int64_t> parts{0};
-    if (p.form == Form::ByteEntries)
-      parts = straddleParts(p.w, loadBytes(ld));
+    if (p.form == Form::ByteEntries) {
+      uint64_t wl = loadBytes(ld);
+      if (p.w > kStraddleMaxEntry || wl < 1 || wl > kStraddleMaxLoad)
+        p.reasons.insert("straddle-unchecked");
+      parts = straddleParts(p.w, wl);
+    }
     for (int64_t j : parts)
       p.terms.push_back(Term{ld, j, before});
   });
