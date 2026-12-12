@@ -6,10 +6,10 @@
 // The loop write rules of docs/design/LoopWriteRules.md that
 // sea-summarize-loops applies to the loops a client names (section 4.1,
 // `footprint`; section 4.2, `effect` of one loop; section 4.3,
-// `distinct`): checks, declarations of the rule functions, and the
-// asserts in the loop body, before the loop is summarized; for effect also
-// the sea.box.set at each exit of the summarized loop
-// (lib/Transforms/LoopRules.cpp).
+// `distinct`; section 4.3, `pair` of one loop): checks, declarations of the
+// rule functions, and the asserts in the loop body, before the loop is
+// summarized; for effect also the sea.box.set at each exit of the
+// summarized loop; for pair the pair program (lib/Transforms/LoopRules.cpp).
 //
 //===----------------------------------------------------------------------===//
 
@@ -27,6 +27,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace sea {
 
@@ -36,6 +37,9 @@ inline constexpr llvm::StringLiteral kLoopDistinctName = "sea.loop.distinct";
 inline constexpr llvm::StringLiteral kLoopValueName = "sea.loop.value";
 inline constexpr llvm::StringLiteral kLoopTileName = "sea.loop.tile";
 inline constexpr llvm::StringLiteral kLoopCountName = "sea.loop.count";
+inline constexpr llvm::StringLiteral kLoopRankName = "sea.loop.rank";
+inline constexpr llvm::StringLiteral kLoopOnceName = "sea.loop.once";
+inline constexpr llvm::StringLiteral kPairDisjointName = "sea.pair.disjoint";
 
 /// The rules a client asked for on one loop.
 struct LoopRuleRequest {
@@ -44,7 +48,49 @@ struct LoopRuleRequest {
   /// effect of one loop; implies footprint (its within asserts are the
   /// effect's first obligation)
   bool effect = false;
-  bool any() const { return footprint || distinct || effect; }
+  /// pair of the same loop (section 4.3): the rank obligation in the loop,
+  /// and the pair program @<program>.pair.<head>
+  bool pair = false;
+  /// pair with instrument-only: the write-once claim sea.loop.once, a
+  /// shadow memory carried in the loop's state (set by the summarizer)
+  bool writeOnce = false;
+  /// pair: a loop before this one (on a path from the entry that does not
+  /// leave through this loop's exits) that the pair program's prefix
+  /// cannot summarize (set by the summarizer:
+  /// summarize.pair-prefix-loop)
+  mlir::Operation *pairPrefixLoop = nullptr;
+  bool any() const { return footprint || distinct || effect || pair; }
+};
+
+/// One update of the written memory, as the pair program copies it: the
+/// op, its destination pointer and its length (a value of the body, or a
+/// constant when `length` is null).
+struct LoopPairUpdate {
+  mlir::Operation *op = nullptr;
+  mlir::Value ptr;
+  mlir::Value length;
+  uint64_t constantLength = 0;
+};
+
+/// What the summarizer needs to build the pair program of a same-loop pair
+/// (docs/design/LoopWriteRules.md, section 4.3).
+struct LoopPairPlan {
+  std::string programName, rankName;
+  /// the updates of the written memory, in order, all in one block that
+  /// dominates every sea.loop.next and reaches no sea.loop.exit
+  llvm::SmallVector<LoopPairUpdate> updates;
+};
+
+/// What buildPairProgram made, for the manifest.
+struct PairProgramInfo {
+  /// the original program's sites in the loop body, and their copies in A
+  /// and B (aligned)
+  std::vector<uint64_t> bodySites, aSites, bSites;
+  /// the fresh sites of the state of A and of B (one per state component)
+  std::vector<uint64_t> aFresh, bFresh;
+  /// the disjointness asserts (kept as asserts; every other assert of the
+  /// pair program becomes an assume)
+  llvm::SmallVector<mlir::Operation *> disjoint;
 };
 
 /// What the summarizer needs to replace the written memory's exit value
@@ -101,6 +147,8 @@ struct LoopRuleOutcome {
   uint64_t declared = 0;
   /// effect: what the summarizer replaces at the exits
   std::optional<LoopEffectPlan> effect;
+  /// pair: what the summarizer needs for the pair program
+  std::optional<LoopPairPlan> pair;
 };
 
 /// Applies the requested rules to `loop`, a top-level loop of `program`
@@ -142,12 +190,51 @@ struct LoopRuleOutcome {
 ///                                                   (sea.loop.tile)
 ///       at each sea.loop.exit j (integer values v):
 ///         assert count_j(x, v) == lo                (sea.loop.count)
-///     (utils/derive-loop-effect.py); `out.effect` for the summarizer.
+///     (utils/derive-loop-effect.py); `out.effect` for the summarizer;
+///   pair (same loop, section 4.3): a declaration
+///     `@<program>.loop.<head>.rank` ((integer state, integer inputs) ->
+///     i64), called at the top of the head block, and at each
+///     sea.loop.next (state s'):
+///       assert rank ult rank(s', x)                 (sea.loop.rank)
+///     `out.pair` for the summarizer's pair program; with `writeOnce`
+///     (instrument-only) also the write-once claim: a shadow memory W
+///     (the written memory's type, cells 0) appended to the loop's state,
+///     and before each update, pointer p, length L:
+///       assert box.all (t) = (0) to (L) { load W[ptr.add(p, t)] == 0 }
+///                                                   (sea.loop.once)
+///       W := sea.memset W[p], 1, L
+///     Refusals of pair: summarize.write-not-state (as distinct),
+///     summarize.pair-cfg (the updates are not in one block that dominates
+///     every sea.loop.next and reaches no sea.loop.exit),
+///     summarize.pair-prefix-loop (`req.pairPrefixLoop`),
+///     summarize.rule-name-clash (the rank function or the pair program).
 mlir::LogicalResult applyLoopRules(mlir::ModuleOp module, ProgramOp program,
                                    LoopOp loop, llvm::StringRef head,
                                    const LoopRuleRequest &req,
                                    const MemoryRoles &roles,
                                    LoopRuleOutcome &out);
+
+/// The pair program of `loop` (a loop of `program` that applyLoopRules
+/// instrumented with pair, before it is summarized), inserted after
+/// `program` in `module` (docs/design/LoopWriteRules.md, section 4.3): a
+/// copy of `program` in which `loop` is replaced by
+///   A: fresh state (sites "sea.pair.a.state"), assume Inv(s_a, x); a
+///      copy of the body (sites renumbered); G := sea.mem.const 0 shadow
+///      at the top of the updates' block, and after each update, pointer
+///      p, length L: G := sea.memset G[p], 1, L; sea.loop.next -> B,
+///      sea.loop.exit -> sea.unreachable;
+///   B: fresh state ("sea.pair.b.state"), assume Inv(s_b, x), assume
+///      rank(s_a, x) ult rank(s_b, x); a copy of the body (sites
+///      renumbered), before each update, pointer q, length L:
+///        assert box.all (t) = (0) to (L) { load G[ptr.add(q, t)] == 0 }
+///                                                   (sea.pair.disjoint)
+///      sea.loop.next and sea.loop.exit -> sea.halt;
+/// and the blocks only the loop's exits reach erased. The other loops and
+/// the asserts are left to the caller (summarized; turned into assumes).
+mlir::FailureOr<ProgramOp> buildPairProgram(mlir::ModuleOp module,
+                                            ProgramOp program, LoopOp loop,
+                                            const LoopPairPlan &plan,
+                                            PairProgramInfo &info);
 
 } // namespace sea
 

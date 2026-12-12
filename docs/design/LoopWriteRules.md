@@ -3,9 +3,9 @@
 Status: proposal. Implemented: stage 2 of the plan (section 9), the
 analysis `sea::loopWrites` of section 3; stage 3, the instances of
 input-memory preconditions (`sea-instantiate-assumes`, section 5.6);
-stage 4, the rules footprint and distinct (sections 4.1 and 4.3); and
-stage 5, the effect of one loop (section 4.2). The rest is not
-implemented. Section 1.2 lists the uses that set the scope
+stage 4, the rules footprint and distinct (sections 4.1 and 4.3); stage
+5, the effect of one loop (section 4.2); and stage 6, the pair of one
+loop (section 4.3). The rest is not implemented. Section 1.2 lists the uses that set the scope
 and the order of the plan. Sections 2 to 4 state
 the rules and their theorems; section 5 adds universal assumptions at
 representatives; section 7 relates the rules to the PCMC proof rule;
@@ -446,8 +446,9 @@ above:
   and pair need that and refuse the others;
 - a length is a value of the body (`len`, a box.set's count) or a
   constant (a store's byte size, a fill's cell count);
-- `write-base` applies to every caller for now; pair, which takes any
-  pointer (section 4.3), will need it relaxed (stage 5).
+- `write-base` applies to every caller for now; pair, which could take
+  any pointer (section 4.3), keeps it in stage 6: every use has one base,
+  and `write-not-state` needs the offsets' terms from it.
 
 The test pass `sea-test-loop-writes` prints the result as `loop-writes.*`
 lines (`test/Transforms/loop-writes.mlir`, `loop-writes-refuse.mlir`,
@@ -1019,6 +1020,92 @@ Refused: the summary refusals; `summarize.write-memories`,
 a written memory that is not a data memory of the exact layout (G must
 have the same keys).
 
+Implemented, one loop (stage 6): `pair=<h>,...` in
+`lib/Transforms/LoopRules.cpp` (the checks, the rank obligation, the
+write-once claim, `applyLoopRules`; the pair program, `buildPairProgram`)
+and `lib/Transforms/SummarizeLoops.cpp` (the prefix, the assumes, the
+manifest). Theorem P is not proved in sea-bed yet (it needs `WS` and
+`Head`, section 8); the oracle `test/Transforms/loop-pair-random.test`
+(`unittests/LoopPair`) checks its program side on sampled runs: the pair
+program, run with A and B at the head states of two iterations of a
+run, fails `sea.pair.disjoint` exactly when the two write a common byte,
+and blocks when the rank does not order them; the write-once claim fails
+on a run exactly when the pair program fails for one of its pairs
+(growing rank, no byte written twice by one iteration). What the code
+fixes beyond the text above:
+
+- same loop only: `pair=<h1>+<h2>` (stage 7) names no loop and is
+  `summarize.rule-head`, with a message that says so;
+- the rank is called once at the top of the head block (after
+  footprint's calls), and again on `loop.next`'s integer values; the
+  assert `rank ult rank(s', x)` stands before each `loop.next`, named
+  `sea.loop.rank` around its location (role `rank`; the declaration's
+  role is `rank`, over the integer state components and the integer
+  inputs, as `fp.lo`);
+- the first stage's restrictions, beyond the text: writes whose offset or
+  length is a function of the head's arguments (`summarize.write-not-state`,
+  as distinct and effect), one base (`summarize.write-base`, from
+  `loopWrites`); the scatter of section 1.1 waits for stage 10;
+- `summarize.pair-cfg`: every update in one block, that block dominates
+  every block that ends in `loop.next`, and no `loop.exit` block is
+  reachable from it in the body (a rotated loop, which writes and then
+  tests, is refused; for the same loop the exit condition is not needed,
+  since A's exits are unreachable, but it is the condition stage 7
+  routes on, and no use needs more);
+- the pair program is a copy of the instrumented program `P'` (the rules'
+  asserts included) named `@<p>.pair.<h>`, inserted after `@<p>`; a
+  symbol of that name is `summarize.rule-name-clash`. In the copy the
+  loop's block branches to A, the blocks only the loop's exits reach are
+  erased, and the loop goes. A and B are copies of the body: the head gets
+  the fresh state and the loop's `ins` operands as block arguments
+  (`sea.br`). The fresh states are `sea.nondet` / `sea.mem.nondet` named
+  `sea.pair.a.state` / `sea.pair.b.state`, one site per state component;
+  the body's sites are renumbered in each copy, all numbered after the
+  program's sites, without a context (the loop is top-level);
+- G is `sea.mem.const 0 shadow` of the written memory's type at the top
+  of A's block of the updates, marked by `sea.memset G[p], 1, L` after
+  each update with the update's pointer and length; B reads the last G
+  directly (A's block of the updates dominates each of A's `loop.next`,
+  the only predecessors of B's entry). A's `loop.next` branches to B's
+  entry block, which makes B's fresh state, assumes Inv and `rank(s_a, x)
+  ult rank(s_b, x)`; A's `loop.exit` is `sea.unreachable`; B's `loop.next`
+  and `loop.exit` are `sea.halt`;
+- block ids, when the program has them: A's blocks keep the body's (the
+  loop's body is gone), B's get derived ids `<id>.b`, B's entry one
+  derived from the loop's block;
+- the prefix (Q15): every other loop on a path from the entry that does
+  not leave through the pair loop's exits must have a summary the summary
+  refusals accept, else `summarize.pair-prefix-loop` (checked on `P'`
+  before the copy); in the copy, `summarizeLoops` summarizes them as in
+  the iteration program (no rules: an effect loop in the prefix gets a
+  fresh exit memory, a weaker prefix), and the manifest lists them in
+  `prefix_loops`;
+- then every assert of the copy but the disjointness asserts becomes an
+  assume at its location (Q8), with one exception: an assert whose
+  condition is a `sea.box.all` (`sea.loop.value`, `sea.loop.distinct`) is
+  dropped, since `sea-vc` refuses an assumed box.all
+  (`box-all.use-assume`); dropping an assumption is sound and weaker;
+- the manifest's pair program entry (section 6): `kind: pair`, `loops`,
+  `asserts` (role `pair`), `iteration_sites` (`body`: the program's body
+  sites; `a`, `b`: their copies, aligned), `fresh_sites` (`a`, `b`, one
+  per state component), `prefix_loops`, and `rests_on`: `{program,
+  asserts: all, assumed, dropped}` (each location once: A and B copy the
+  body's asserts), `{program, check: check-inb}`, the no-wrap premise of
+  the marks, as for distinct, and `{program: <p>.pair.<h>, check:
+  check-inb}`, the pair program's own A-INB premise under `--seam`
+  (its copies of the body access the fresh memories); the loop's rule entry names the program,
+  `pair_program`;
+- `instrument-only` with pair adds the write-once claim: W =
+  `sea.mem.const 0 shadow` before the loop, appended to the loop's state
+  (the head's argument after the other state components; the `inv`
+  region and each `post` region get the argument too), before each
+  update `assert box.all (t) = (0) to (L) { load W[ptr.add(p, t)] == 0 }`
+  (`sea.loop.once`, role `once`) and the mark `W := sea.memset W[p], 1,
+  L`; each `loop.next` passes the last W; the exits do not pass it. It
+  counts a byte written twice by one iteration as well (distinct's part);
+- no derivation script: the rank test is one unsigned comparison, and the
+  marks and checks are distinct's (Theorem D's no-wrap premise).
+
 **distinct** (one iteration writes no cell twice; use 1 of section
 1.2). An obligation of the iteration program, requested with
 `distinct=<h>`: a local ghost `D := sea.mem.const 0 shadow` at the top of
@@ -1091,10 +1178,10 @@ with `status: refused`.
 | `summarize.rules-two-stage` | all | a rule without `strip-markers=true manifest=` |
 | `summarize.rule-head` | all | a head id that names no loop, or a loop without a summary and without `generate=` |
 | `summarize.rule-name-clash` | all | a generated function or pair program name already in the module |
-| `summarize.rules-no-module` | footprint, distinct, effect | the program is in no module, so the declarations have no place |
+| `summarize.rules-no-module` | footprint, distinct, effect, pair | the program is in no module, so the declarations have no place |
 | `summarize.write-memories` | all | more than one memory state component is written, or two memory chains meet at a block argument |
 | `summarize.write-op` | all | an update of the written chain that the rules do not handle (`tracked`, `reset_modified`, strided set, unknown op), or a `loop.next` / `loop.exit` / body block argument memory that is not a version of a state chain |
-| `summarize.write-base` | footprint, effect | an update pointer that is not a `ptr.add` / `ptr.index` chain from the one `ins` pointer `b` |
+| `summarize.write-base` | footprint, effect, pair (stage 6) | an update pointer that is not a `ptr.add` / `ptr.index` chain from the one `ins` pointer `b` |
 | `summarize.write-memory-kind` | all | a written memory other than a pointer-indexed exact byte data memory over `!sea.ptr<64>` |
 | `summarize.effect-exit-writes` | effect | an exit passes a written version, not the head's memory argument |
 | `summarize.effect-other-memory` | effect | another memory state component |
@@ -1102,8 +1189,8 @@ with `status: refused`.
 | `summarize.effect-write-op` | effect (first stage) | an update other than a `sea.memset` of constant length |
 | `summarize.pair-operands` | pair (two loops), effect (several loops) | an operand of a later loop defined after L1 |
 | `summarize.pair-chain` | pair (two loops) | L1 and L2 write different chains |
-| `summarize.pair-prefix-loop` | pair | a loop without a summary before the pair's loop |
-| `summarize.write-not-state` | distinct, effect (pair: later stages) | a write whose offset or length is not a function of the head's arguments (`LoopWrite::fromState`: it reads memory, a nondet site, a region or a block argument of the body) |
+| `summarize.pair-prefix-loop` | pair | a loop before the pair's loop (on a path from the entry that does not leave through its exits) without a summary, or with one the summary refusals refuse |
+| `summarize.write-not-state` | distinct, effect, pair | a write whose offset or length is not a function of the head's arguments (`LoopWrite::fromState`: it reads memory, a nondet site, a region or a block argument of the body) |
 | `summarize.pair-cfg` | pair, distinct | pair: an update outside the one block that dominates every `loop.next`, or an update on a path to `loop.exit`; distinct: updates in more than one block (until general threading, Q11) |
 | `summarize.effect-loops-chain` | effect (several loops) | Lj+1's initial memory is not Lj's exit memory, or that exit memory has another use |
 | `summarize.effect-loops-base` | effect (several loops) | the loops' bases (`writes.base`) are not one SSA value defined before L1 |
@@ -1743,12 +1830,21 @@ Manifest additions (version 2; readers of version 1 fields unchanged):
 - per exit of an effect loop: `effect_value`, the index of the exit value
   the box.set replaces (it gets no fresh site);
 - per pair program: `kind: pair`, `loops: [{program, head}]`,
-  `iteration_sites: {a: [...], b: [...]}`, `fresh_sites`, and `rests_on:
-  [{program, asserts: all}]`: the iteration program of each loop of the
-  pair (the program `@<p>` of the module), every assert of it, since the
-  pair program assumes each of them (section 4.3); with the locations of
-  the asserts the pair program turned into assumes, so a client can check
-  that each is proved there;
+  `asserts` (role `pair`), `iteration_sites: {body: [...], a: [...], b:
+  [...]}`, `fresh_sites: {a: [...], b: [...]}`, `prefix_loops` (the
+  entries of the loops the prefix summarizes), and `rests_on: [{program,
+  asserts: all, assumed, dropped}, {program, check: check-inb}]`: the
+  iteration program of each loop of the pair (the program `@<p>` of the
+  module), every assert of it, since the pair program assumes each of
+  them (section 4.3), with the locations of the asserts the pair program
+  turned into assumes (`assumed`) or dropped (`dropped`: box.all
+  conditions), so a client can check that each is proved there; the
+  updates' range check (`--check-inb` of `@<p>`), the no-wrap premise of
+  the marks; and the pair program's own A-INB premise under `--seam`
+  (`{program: <p>.pair.<h>, check: check-inb}`: `sea-vc --seam
+  --ackermannize=off --check-inb --program=<p>.pair.<h>`). A pair
+  program's entry reuses the key `loops` with another shape (`{program,
+  head}`, not summary records): a reader checks `kind` first;
 - per program with instances: `instances: {status: complete|incomplete,
   reasons: [...]}`, `instance_sites`.
 
@@ -2082,6 +2178,27 @@ that the unrolled controls stay cheap).
    body that writes one byte past its tile: the pair program is unsat
    because copy A blocks at the assumed `within`, its manifest's `rests_on`
    names the iteration program, and that program fails `sea.loop.within`.
+
+   Status: implemented (section 4.3, "Implemented, one loop"), with the
+   tests above: `test/Transforms/loop-rules-pair.mlir` (P' with the rank
+   and write-once claim, the pair program's shape, the manifest; the
+   refusals `summarize.pair-cfg` for writes in two blocks, a rotated loop
+   and a write that does not dominate a `loop.next`,
+   `summarize.write-not-state`, `summarize.pair-prefix-loop`,
+   `summarize.rule-name-clash`, and `pair=<h1>+<h2>`),
+   `test/VC/loop-rules-pair.test` (use 1 with effect, distinct and pair:
+   both programs proved, in bounds, the box.all asserts listed as
+   dropped, P' unrolled with the write-once claim proved; use 3's second
+   loop with the first summarized in the prefix; the mutants, each a
+   replayed sat at its assert: a short step with an invariant that
+   follows it at `sea.pair.disjoint` and, in P' unrolled, at
+   `sea.loop.once`; a store of the byte's own value, likewise; a rank that
+   does not grow at `sea.loop.rank`; footprint and pair on a write past
+   the tile), and the oracle `test/Transforms/loop-pair-random.test`
+   (`unittests/LoopPair`). Not proved in sea-bed: Theorem P (pending
+   `WS` and `Head`, section 8). Open: Q8's exception (box.all asserts are
+   dropped, not assumed) costs precision only; a pair program whose loop
+   writes no memory has no assert.
 7. **pair, two loops.** `pair=<h1>+<h2>`, `pair-operands`, `pair-chain`.
    Tests: the use-3 shape (halves, proved); the use-2 shape (the same loop
    twice: sat, confirmed by the write-once claim over both loops, a

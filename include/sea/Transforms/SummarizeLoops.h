@@ -21,6 +21,9 @@
 #include "llvm/Support/JSON.h"
 
 #include <functional>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace sea {
 
@@ -61,6 +64,9 @@ struct SummarizeCounts {
   /// rule refusals (errors): the program is left unsummarized and the
   /// caller fails after writing the manifest
   uint64_t ruleErrors = 0;
+  /// pair programs added to the module (docs/design/LoopWriteRules.md,
+  /// section 4.3)
+  uint64_t pairPrograms = 0;
 };
 
 /// Generated summaries (docs/design/PureLoops.md, "Generated summary
@@ -95,6 +101,10 @@ struct SummarizeOptions {
   bool instrumentOnly = false;
   /// when set: the head ids of `rules` that named a loop of the program
   llvm::StringSet<> *rulesMatched = nullptr;
+  /// when set: the manifest entries of the programs the rules added (the
+  /// pair programs, `kind: pair`), by program name, appended
+  std::vector<std::pair<std::string, llvm::json::Object>> *manifestPrograms =
+      nullptr;
 };
 
 /// Replaces every sea.loop of `program` that carries a summary by the
