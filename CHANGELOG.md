@@ -30,6 +30,25 @@
   cut-off is still `vc.replay-mismatch`.
 
 ### New
+- Lemmas (docs/design/Lemmas.md): `sea.lemma @L` with `requires`, `body`
+  and `ensures` regions over integer arguments, and `sea.apply @L(t)`, an
+  explicit instantiation (`assert requires(t); assume ensures(t)`). A
+  lemma's obligation (`assume requires; body; assert ensures`) is a
+  branch of every program (`sea-lower-lemmas`, run by `sea-vc` first), so
+  one `sea-vc` run checks the program and every lemma; under
+  `--split-asserts` each assert of a lemma is a part named
+  `lemma.<L>.<label>`, run with the lemma's `z3_params`. The body guides
+  the proof (asserts, case splits, applications of other lemmas); the
+  apply graph must be acyclic (`lemma.cycle`). `sea-run` evaluates
+  requires and ensures at each application: new status `lemma-violated`
+  (`fuzz.lemma-violated` under `--fuzz`). New `sea-vc` line `lemmas:`.
+  `sea-vc --reach` takes lemmas: its targets include the obligation
+  branches (an unreachable `lemma.<L>.ensures` is a vacuous lemma), and
+  its unreachable answers rest on the obligations, the new line
+  `assume.lemma-obligations: lemmas=<n>`, also printed for a lowered
+  program whose obligation asserts are gone (an R_T of
+  `--reach-programs`). The verifier reserves the guide labels the
+  lowering uses (`lemma.label`).
 - `sea-instantiate-assumes` (sea-opt, `manifest=<file>` required): a
   `sea.box.all` assumption over a root input memory (a precondition, which
   `sea-vc` refuses, `box-all.use-assume`) becomes its instances at the

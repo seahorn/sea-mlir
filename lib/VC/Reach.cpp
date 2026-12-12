@@ -302,14 +302,20 @@ std::string replaysOn(const ReachOptions &options) {
     links += " --link=" + f;
   if (options.lowered) {
     std::string of = program;
+    // the passes sea-vc runs before the lowering: --link, sea-lower-lemmas
     std::string first;
     if (!options.linkFiles.empty()) {
       of += " linked with" + links;
-      first = " (sea-opt: sea-link{files=";
+      first = "sea-link{files=";
       for (size_t i = 0; i < options.linkFiles.size(); ++i)
         first += (i ? "," : "") + options.linkFiles[i];
-      first += "} first)";
+      first += "}";
     }
+    if (options.lemmas)
+      first +=
+          (first.empty() ? "" : ", then ") + std::string("sea-lower-lemmas");
+    if (!first.empty())
+      first = " (sea-opt: " + first + " first)";
     return "replays on: the lowered program (sea-opt --sea-vc-lower with "
            "the run's lowering options, of " +
            of + first + "), with sea-run --input-file=<this file>";
