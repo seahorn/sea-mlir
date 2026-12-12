@@ -147,6 +147,18 @@ An oracle checks meaning against an independent reference. Today:
   written twice by one iteration, the write-once claim fails exactly when
   the pair program fails for some pair of the run (Theorem P on the run).
 
+- `Transforms/loop-pair2-random.test` + `unittests/LoopPair2`: the loop
+  write rule pair of two loops, `pair=<h1>+<h2>` (Theorem P2), on sampled
+  runs of random programs with two loops over one byte memory (the first
+  writing after its head's test or in its head, so that its exiting
+  iteration writes too): the pair program, run with A at a head state of
+  the first loop (the exiting one included) and B at one of the second,
+  fails sea.pair.disjoint exactly when those iterations write a common
+  byte (it blocks for a state outside an invariant); the write-once claim
+  over both loops fails exactly when the run writes a byte twice; and,
+  when neither loop alone writes a byte twice, the claim fails exactly
+  when the pair program fails for some pair of the run.
+
 - `Transforms/lift-loops-random.test` + `unittests/LiftLoops`:
   sea-lift-loops on random seaimp programs over random CFGs (nested loops,
   exits across levels, irreducible CFGs, unreachable blocks, objects named

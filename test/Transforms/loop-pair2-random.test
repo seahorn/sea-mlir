@@ -1,0 +1,23 @@
+ORACLE (test/README.md): the loop write rule pair of two loops,
+pair=<h1>+<h2> (docs/design/LoopWriteRules.md, section 4.3, Theorem P2;
+unittests/LoopPair2): on random programs with two loops over one byte
+memory, the second starting from the first's exit memory, each writing
+constant-length memsets per iteration (the first either after its head's
+test or in its head, so that the exiting iteration writes too), for each
+sampled run and each pair of head states (a of the first loop, the
+exiting one included; b of the second), the pair program with A at a and
+B at b fails sea.pair.disjoint iff the two iterations write a common
+byte, else it halts, and it blocks for a state outside an invariant; the
+instrumented program (instrument-only) fails the write-once claim
+sea.loop.once iff the run writes a byte twice, else it runs as the
+original; and when neither loop alone writes a byte twice, the claim fails
+iff the pair program fails for a pair of the run. Coverage: failing and
+passing pairs, a run whose only failing pairs have A at the first loop's
+exiting iteration (the exit routed to B is load-bearing), both outcomes
+of the claim.
+
+RUN: sea-loop-pair2-test | FileCheck %s
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
