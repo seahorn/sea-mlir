@@ -421,11 +421,12 @@ The rules are derived from theorems stated in
 are. Proved in sea-bed: the memory at the exit of one effect loop
 (Lemma E, `tile_effect`), the disjointness of the updates of one
 iteration that `distinct` checks (Theorem D, `distinct_of_ghost`), and
-the memory after two effect loops (Theorem E-k for two loops,
-`two_loop_effect`). Not proved yet: footprint (Theorem F), the
-program-level refinement of the effect program (Theorem E), and pair
-for one and for two loops (Theorems P and P2). The C++ code that applies
-the rules is not proved; randomized oracles compare it with sampled runs
+the memory after two effect loops with the trip counts read at their
+exits (Theorem E-k for two loops, `two_loop_effect_count`). Not proved
+yet: footprint (Theorem F), the program-level refinement of the effect
+program (Theorem E), and pair for one and for two loops (Theorems P and
+P2). The C++ code that applies the rules is not proved; randomized
+oracles compare it with sampled runs
 (`test/Transforms/loop-effect-random.test`, `loop-pair-random.test`,
 `loop-pair2-random.test`, `loop-effect2-random.test`).
 
