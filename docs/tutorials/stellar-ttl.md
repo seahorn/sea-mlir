@@ -50,8 +50,7 @@ B's smaller value. The arithmetic inside the callback needed no change.
 *The table's scenario in the port with the fix reverted: the callback in
 `maybeMergeRoTTLBumps` keeps 200, the method returns false, and
 `commitChangeFromThread` overwrites the entry with 150, so the harness's
-check against its specification fails (`ttl-caller-revert-7e4a427f-K2`
-below).*
+check against its specification fails.*
 
 The historical fix,
 [`7e4a427f`](https://github.com/stellar/stellar-core/commit/7e4a427f644e80c3eef86324b18fe493f4ca0394),

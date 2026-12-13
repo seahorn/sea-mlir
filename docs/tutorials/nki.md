@@ -145,6 +145,13 @@ the run time from roughly 0.9 to 6.6 to 71 seconds. Small tensors can
 therefore be expensive when their updates depend on runtime indices.
 These timings describe recorded experiments, not a limit on future tools.
 
+![Gather copies the rows that its indices select through an SBUF tile into the output; scatter-add with indices 1, 3, 1, 2 updates row 1 from both tiles](../img/nki-data-movement.svg)
+
+*Gather copies each selected input row through an SBUF tile, and its check
+compares every output element with the input element its index selects. In
+scatter-add, both row tiles update row 1, so the second must read what the
+first wrote.*
+
 ## Trying a check
 
 The [benchmark repository](https://github.com/seahorn/sea-mlir-bench)
@@ -167,7 +174,7 @@ result: sat
 ...
 replay: assert-failed
 ...
-validate: checked=137 mismatches=0 dontcare=0
+validate: checked=125 mismatches=0 dontcare=0
 ```
 
 `sat` means the checker found a violating input. Replay executes that
@@ -339,7 +346,7 @@ result: sat
 replay: assert-failed
 replay: assert-at: nki/gather-hw-N4D3K2-all-mut-src-shift.mlir:132:11
 replay: assert-op: nki/gather-hw-N4D3K2-all-mut-src-shift.mlir:169:3
-validate: checked=137 mismatches=0 dontcare=0
+validate: checked=125 mismatches=0 dontcare=0
 ```
 
 Without C debug information, `assert-at` points into the MLIR file. The

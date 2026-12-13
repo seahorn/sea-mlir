@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 The sea-mlir Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 614" width="1000" height="614" role="img" aria-labelledby="t d">
+<title id="t">Data movement in the NKI gather and scatter-add kernels, and the claims the checks make</title>
+<desc id="d">Left: gather as traced in the benchmark job gather-hw-N4D3K2-all-good, with an input of N = 4 rows by D = 3 elements and K = 2 indices: out[i, :] = input[index[i], :]. The index values are symbolic; the picture draws index = [1, 3]. The harness assumes 0 &lt;= index[i] &lt; 4 (pre.index0, pre.index1). The kernel copies each selected input row into the SBUF tile sbuf.t2 (dma.input-&gt;sbuf.t2.row0 and row1) and the tile into the output shared_hbm.t0. Before each input transfer the harness checks that the source row lies inside the input: 0 &lt;= 3*index[i] and 3*index[i] + 2 &lt; 12. One assertion conjoins those checks with shared_hbm.t0[i][j] = input[index[i]][j] for every i &lt; 2 and j &lt; 3, the expected values read before the kernel runs. sea-vc --lower --seam answers unsat; the mutant src-shift, which adds 1 to the source offset of each row copy, answers sat and the replay fails the assertion at line 132. The proof assumes SeaM's pointer premises A-SEP, A-NULL and A-NOWRAP, which hold when every access stays in its object (A-INB); the harness's tensor checks do not discharge A-INB. Right: scatter_add on the dim=0, unique_indices=True path with row tiles of 2 and the index vector [1, 3, 1, 2]: both tiles update row 1, so the second tile must read the value the first wrote. The claim is that each output cell holds its initial value plus the contributions addressed to it, with payload addition modeled as bit-vector addition; indices must be in range and distinct within each row tile.</desc>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#1f1f1f"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.25" markerHeight="5.25" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#c62828"/></marker>
+<marker id="ah-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d32"/></marker>
+</defs>
+<!-- Own light background: legible on light and dark site themes. -->
+<rect x="0" y="0" width="1000" height="614" rx="10" fill="#ffffff" stroke="#c8c8c8"/>
+<rect x="16" y="16" width="640" height="518" rx="6" fill="#f5f8fd" stroke="none" stroke-width="0"/>
+<text x="28" y="38" font-size="14" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">gather</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, as traced in </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">gather-hw-N4D3K2-all-good</tspan></text>
+<text x="28" y="58" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">N = 4, D = 3, K = 2:  </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">out[i, :] = input[index[i], :]</tspan></text>
+<text x="36" y="92" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">index</tspan></text>
+<text x="36" y="107" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">HBM, K = 2</tspan></text>
+<text x="184" y="92" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">input</tspan></text>
+<text x="184" y="107" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">HBM, 4 × 3</tspan></text>
+<text x="400" y="92" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">sbuf.t2</tspan></text>
+<text x="400" y="107" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">SBUF tile, 2 × 3</tspan></text>
+<text x="538" y="92" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">shared_hbm.t0</tspan></text>
+<text x="538" y="107" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">output, HBM, 2 × 3</tspan></text>
+<rect x="36" y="116" width="84" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="78" y="132" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">index[0]</tspan></text>
+<rect x="36" y="140" width="84" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="78" y="156" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">index[1]</tspan></text>
+<rect x="194" y="116" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="224" y="116" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="254" y="116" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="188" y="132" font-size="11" fill="#555555" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">0</tspan></text>
+<rect x="194" y="140" width="30" height="24" rx="0" fill="#fff4d6" stroke="#757575" stroke-width="1"/>
+<rect x="224" y="140" width="30" height="24" rx="0" fill="#fff4d6" stroke="#757575" stroke-width="1"/>
+<rect x="254" y="140" width="30" height="24" rx="0" fill="#fff4d6" stroke="#757575" stroke-width="1"/>
+<text x="188" y="156" font-size="11" fill="#555555" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">1</tspan></text>
+<rect x="194" y="164" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="224" y="164" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="254" y="164" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="188" y="180" font-size="11" fill="#555555" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">2</tspan></text>
+<rect x="194" y="188" width="30" height="24" rx="0" fill="#fff4d6" stroke="#757575" stroke-width="1"/>
+<rect x="224" y="188" width="30" height="24" rx="0" fill="#fff4d6" stroke="#757575" stroke-width="1"/>
+<rect x="254" y="188" width="30" height="24" rx="0" fill="#fff4d6" stroke="#757575" stroke-width="1"/>
+<text x="188" y="204" font-size="11" fill="#555555" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">3</tspan></text>
+<rect x="410" y="116" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="440" y="116" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="470" y="116" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="410" y="140" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="440" y="140" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="470" y="140" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="548" y="116" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="578" y="116" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="608" y="116" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="548" y="140" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="578" y="140" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="608" y="140" width="30" height="24" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<path d="M120,128.0 L174,152.0" fill="none" stroke="#2b5797" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M120,152.0 L174,200.0" fill="none" stroke="#2b5797" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M284,152.0 L406,128.0" fill="none" stroke="#2b5797" stroke-width="2.2" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M284,200.0 L406,152.0" fill="none" stroke="#2b5797" stroke-width="2.2" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M500,128.0 L544,128.0" fill="none" stroke="#2b5797" stroke-width="2.2" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M500,152.0 L544,152.0" fill="none" stroke="#2b5797" stroke-width="2.2" marker-end="url(#ah)" stroke-linejoin="round"/>
+<text x="300" y="112" font-size="11" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">DMA</tspan></text>
+<text x="506" y="112" font-size="11" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">DMA</tspan></text>
+<rect x="28" y="182" width="132" height="54" rx="6" fill="#ececec" stroke="#555555" stroke-width="1.4"/>
+<text x="36" y="200" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">assume</tspan></text>
+<text x="36" y="216" font-size="11" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">0 ≤ index[i] &lt; 4</tspan></text>
+<text x="36" y="231" font-size="10" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">pre.index0</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">1</tspan></text>
+<rect x="300" y="214" width="264" height="58" rx="6" fill="#ececec" stroke="#555555" stroke-width="1.4"/>
+<text x="310" y="232" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">check</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> before each input DMA:</tspan></text>
+<text x="310" y="248" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the source row lies inside input</tspan></text>
+<text x="310" y="265" font-size="11" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">0 ≤ 3·index[i],  3·index[i] + 2 &lt; 12</tspan></text>
+<path d="M330,214 L330,184" fill="none" stroke="#555555" stroke-width="1.2" stroke-linejoin="round"/>
+<text x="194" y="232" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">drawn for</tspan></text>
+<text x="194" y="246" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">index = [1, 3]</tspan></text>
+<text x="194" y="260" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">all are checked</tspan></text>
+<text x="300" y="290" font-size="11" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">dma.input-&gt;sbuf.t2.row0</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">.row1</tspan></text>
+<text x="300" y="306" font-size="11" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">dma.sbuf.t2-&gt;shared_hbm.t0.row0</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">.row1</tspan></text>
+<rect x="28" y="320" width="452" height="132" rx="6" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="38" y="340" font-size="12" fill="#6a2c91" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">THE CHECK: one assertion, the conjunction of</tspan></text>
+<text x="38" y="360" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">every bounds check, and for every i &lt; 2, j &lt; 3:</tspan></text>
+<text x="38" y="380" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">shared_hbm.t0[i][j] = input[index[i]][j]</tspan></text>
+<text x="38" y="398" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">spec.actual</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">spec.expect</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, expected values read before the kernel</tspan></text>
+<text x="38" y="420" font-size="13" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">good: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">unsat</tspan></text>
+<text x="38" y="440" font-size="13" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">src-shift: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">sat</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, replay </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">assert-failed</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> at line 132</tspan></text>
+<rect x="500" y="320" width="140" height="72" rx="6" fill="#fdecea" stroke="#c62828" stroke-width="2"/>
+<text x="510" y="340" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">mutant </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">src-shift</tspan></text>
+<text x="510" y="360" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">source offset + 1</tspan></text>
+<text x="510" y="378" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">on each row copy</tspan></text>
+<path d="M570,392 L570,434 L486,434" fill="none" stroke="#c62828" stroke-width="3" stroke-dasharray="8 4" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<text x="28" y="476" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the proof assumes</tspan></text>
+<rect x="150" y="463" width="49.11" height="19" rx="9.5" fill="#f3e8fb" stroke="#6a2c91" stroke-width="1.4"/>
+<text x="174.555" y="476" font-size="11" fill="#6a2c91" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">A-SEP</tspan></text>
+<rect x="205.11" y="463" width="55.732" height="19" rx="9.5" fill="#f3e8fb" stroke="#6a2c91" stroke-width="1.4"/>
+<text x="232.976" y="476" font-size="11" fill="#6a2c91" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">A-NULL</tspan></text>
+<rect x="266.842" y="463" width="68.976" height="19" rx="9.5" fill="#f3e8fb" stroke="#6a2c91" stroke-width="1.4"/>
+<text x="301.33" y="476" font-size="11" fill="#6a2c91" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">A-NOWRAP</tspan></text>
+<text x="343.818" y="476" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">seam.premises: assumed</tspan></text>
+<rect x="28" y="490" width="49.11" height="19" rx="9.5" fill="#f3e8fb" stroke="#6a2c91" stroke-width="1.4"/>
+<text x="52.555" y="503" font-size="11" fill="#6a2c91" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">A-INB</tspan></text>
+<text x="85.11" y="503" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">every access in its object implies them; the tensor checks</tspan></text>
+<text x="85.11" y="519" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">do not discharge it</tspan></text>
+<rect x="672" y="16" width="312" height="518" rx="6" fill="#f5f8fd" stroke="none" stroke-width="0"/>
+<text x="684" y="38" font-size="14" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">scatter_add</tspan></text>
+<text x="684" y="58" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">dim=0</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">unique_indices=True</tspan></text>
+<text x="684" y="92" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">row tiles of 2, index = </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">[1, 3, 1, 2]</tspan></text>
+<text x="736" y="116" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">updates</tspan></text>
+<text x="892" y="116" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">output rows</tspan></text>
+<rect x="736" y="126" width="56" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="764" y="146" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">k = 0</tspan></text>
+<rect x="736" y="156" width="56" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="764" y="176" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">k = 1</tspan></text>
+<rect x="736" y="186" width="56" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="764" y="206" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">k = 2</tspan></text>
+<rect x="736" y="216" width="56" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="764" y="236" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">k = 3</tspan></text>
+<rect x="892" y="126" width="30" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="922" y="126" width="30" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="958" y="145" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">0</tspan></text>
+<rect x="892" y="156" width="30" height="30" rx="0" fill="#fff4d6" stroke="#757575" stroke-width="1"/>
+<rect x="922" y="156" width="30" height="30" rx="0" fill="#fff4d6" stroke="#757575" stroke-width="1"/>
+<text x="958" y="175" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">1</tspan></text>
+<rect x="892" y="186" width="30" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="922" y="186" width="30" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="958" y="205" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">2</tspan></text>
+<rect x="892" y="216" width="30" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="922" y="216" width="30" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="958" y="235" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">3</tspan></text>
+<path d="M730,129 L724,129 L724,183 L730,183" fill="none" stroke="#555555" stroke-width="1.4" stroke-linejoin="round"/>
+<text x="718" y="160" font-size="11" fill="#555555" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">tile 0</tspan></text>
+<path d="M730,189 L724,189 L724,243 L730,243" fill="none" stroke="#555555" stroke-width="1.4" stroke-linejoin="round"/>
+<text x="718" y="220" font-size="11" fill="#555555" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">tile 1</tspan></text>
+<path d="M792,141.0 L888,166.0" fill="none" stroke="#2b5797" stroke-width="2" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M792,171.0 L888,231.0" fill="none" stroke="#2b5797" stroke-width="2" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M792,201.0 L888,176.0" fill="none" stroke="#2b5797" stroke-width="2" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M792,231.0 L888,201.0" fill="none" stroke="#2b5797" stroke-width="2" marker-end="url(#ah)" stroke-linejoin="round"/>
+<text x="684" y="272" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">each update reads its row, adds,</tspan></text>
+<text x="684" y="288" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">and writes it back; tile 1 must read</tspan></text>
+<text x="684" y="304" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the row 1 that tile 0 wrote</tspan></text>
+<rect x="684" y="318" width="288" height="58" rx="6" fill="#ececec" stroke="#555555" stroke-width="1.4"/>
+<text x="692" y="336" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">assume</tspan></text>
+<text x="692" y="352" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">indices in range, distinct</tspan></text>
+<text x="692" y="368" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">within each row tile</tspan></text>
+<rect x="684" y="384" width="288" height="112" rx="6" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="694" y="404" font-size="12" fill="#6a2c91" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">THE CHECK</tspan></text>
+<text x="694" y="424" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">each output cell holds its initial</tspan></text>
+<text x="694" y="442" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">value plus the contributions</tspan></text>
+<text x="694" y="460" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">addressed to it</tspan></text>
+<text x="694" y="482" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">payload addition: bit-vector, not IEEE</tspan></text>
+<path d="M24,570 L56,570" fill="none" stroke="#2b5797" stroke-width="2.2" marker-end="url(#ah)" stroke-linejoin="round"/>
+<text x="64" y="575" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">kernel transfer</tspan></text>
+<rect x="188" y="560" width="32" height="20" rx="0" fill="#fff4d6" stroke="#757575" stroke-width="1"/>
+<text x="228" y="575" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">selected row</tspan></text>
+<rect x="334" y="560" width="32" height="20" rx="4" fill="#ececec" stroke="#555555" stroke-width="1.4"/>
+<text x="374" y="575" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">harness</tspan></text>
+<rect x="448" y="560" width="32" height="20" rx="4" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="488" y="575" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the claim</tspan></text>
+<path d="M568,570 L600,570" fill="none" stroke="#c62828" stroke-width="3" stroke-dasharray="8 4" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<text x="608" y="575" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">mutant</tspan></text>
+<rect x="680" y="560" width="35.866" height="19" rx="9.5" fill="#f3e8fb" stroke="#6a2c91" stroke-width="1.4"/>
+<text x="697.933" y="573" font-size="11" fill="#6a2c91" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">A-x</tspan></text>
+<text x="726" y="575" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">named premise</tspan></text>
+</svg>
