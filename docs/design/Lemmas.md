@@ -318,7 +318,7 @@ each premise the job discharges. The implication needs no such argument
 and no check at the application: it holds wherever the lemma is valid.
 The job's checks are made per access or promise, before any fact of a
 lemma is used, so the weaker assume removes none of them. Whether R holds at an
-application is the program's own run's concern (`apply.L.requires`).
+application is the program's own run's concern (`apply.L.k.requires`).
 
 Rejected:
 - Keeping `assert R(t)` as a checked part of the job: it mixes a property
