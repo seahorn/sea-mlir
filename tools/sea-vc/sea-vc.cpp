@@ -2863,7 +2863,11 @@ int main(int argc, char **argv) {
     sea::AgentGuide guide{"sea-vc", seavc::kAgentRouter, seavc::kAgentTopics};
     return sea::runAgentGuide(outs(), errs(), guide, agent, argv[0]);
   }
-  sea::out::Emitter emitter(outs(), outFormat);
+  // --smt2 / --terms in text: stdout is the query, so every statistic and
+  // info line of the emitter goes to stderr (the query is written to outs())
+  sea::out::Emitter emitter(
+      queryOut() && outFormat == sea::out::Format::Text ? errs() : outs(),
+      outFormat);
   gOut = &emitter;
   sea::log::setFormat(outFormat);
   // --mlir-timing: reported on stderr when main returns

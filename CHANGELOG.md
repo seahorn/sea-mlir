@@ -336,6 +336,11 @@
   `split-asserts.part` line, `--split-asserts-only=n` found nothing, and
   no name on `replay: assert-op:`. The name is now taken from the callee
   location, as for a plain name location.
+- Under `--smt2` and `--terms` (text format), `sea-vc` printed statistics
+  and info lines on stdout before the query (`link:`, `vc.recover-asserts:`,
+  `words.check:`, `summarize:`, `lemmas:` and others), so the query was
+  not valid SMT-LIB. All lines of the text output now go to stderr in
+  these modes; stdout is the query. `--format=jsonl` is unchanged.
 
 ## 0.9.2
 
