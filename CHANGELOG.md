@@ -358,6 +358,11 @@
 - `vc.seam-companion-unmirrored` points to the shadow roots for
   metadata: `sea.mem.nondet ... shadow` for arbitrary cells (above),
   `sea.mem.const %c shadow` for constant ones.
+- `sea-vc --summarize-loops` refusals carry kinds: without `--lower`,
+  `vc.summarize-loops-config`; with `--replay-original`, `--check-inb`,
+  `--split-asserts` or `--reach`, `vc.summarize-loops-job`, whose text
+  names the first conflicting option (before: one untagged error listing
+  all four).
 
 ### Docs
 

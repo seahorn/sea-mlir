@@ -3399,17 +3399,30 @@ int main(int argc, char **argv) {
   // --summarize-loops: summarized loops first, before the loops file and
   // the unrolling see them (docs/design/PureLoops.md); refused ones stay
   if (summarizeLoopsOpt) {
-    if (!lower)
-      return fail("--summarize-loops needs --lower (the summarized program "
-                  "is lowered like any other)");
+    if (!lower) {
+      sea::diag::error("vc.summarize-loops-config",
+                       "--summarize-loops needs --lower (the summarized "
+                       "program is lowered like any other)");
+      return 1;
+    }
     // jobs whose sat or part answers mean something else, or that rerun
     // the original: not yet with summaries
-    if (replayOriginalOpt || checkInb || splitAssertsOpt || reach)
-      return fail("--summarize-loops is not supported with "
-                  "--replay-original, --check-inb, --split-asserts or "
-                  "--reach (a "
-                  "counterexample of the summarized program reads fresh "
-                  "values the original does not have)");
+    std::string with;
+    if (replayOriginalOpt)
+      with = "--replay-original";
+    else if (checkInb)
+      with = "--check-inb";
+    else if (splitAssertsOpt)
+      with = "--split-asserts";
+    else if (reach)
+      with = "--reach";
+    if (!with.empty()) {
+      sea::diag::error("vc.summarize-loops-job",
+                       "--summarize-loops is not with " + with +
+                           " (a counterexample of the summarized program "
+                           "reads fresh values the original does not have)");
+      return 1;
+    }
     // an unsat under --seam rests on A-INB, discharged by --check-inb,
     // which has no job for a summarized program yet
     // (docs/design/PureLoops.md, "Summaries: first slice")

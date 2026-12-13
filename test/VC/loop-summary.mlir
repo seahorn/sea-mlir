@@ -18,6 +18,9 @@
 // RUN: sea-vc --lower --unroll=1 --program=count %s 2>&1 | FileCheck %s --check-prefix=IGNORED
 // RUN: not sea-vc --summarize-loops --program=count %s 2>&1 | FileCheck %s --check-prefix=FLAGS
 // RUN: not sea-vc --lower --summarize-loops --replay-original --program=count %s 2>&1 | FileCheck %s --check-prefix=FLAGS2
+// RUN: not sea-vc --lower --summarize-loops --check-inb --program=count %s 2>&1 | FileCheck %s --check-prefix=FLAGS3
+// RUN: not sea-vc --lower --summarize-loops --split-asserts --program=count %s 2>&1 | FileCheck %s --check-prefix=FLAGS4
+// RUN: not sea-vc --lower --summarize-loops --reach --program=count %s 2>&1 | FileCheck %s --check-prefix=FLAGS5
 
 // Loop summaries in the VC (docs/design/PureLoops.md, "Formal semantics
 // and summaries"). @count counts to a nondet n: no unroll bound covers
@@ -45,8 +48,12 @@
 // BODY: summary-cex: unconfirmed loops=1
 // IGNORED: assume.unroll-bound: cuts=1
 // IGNORED-NOT: summarize:
-// FLAGS: --summarize-loops needs --lower
-// FLAGS2: --summarize-loops is not supported with --replay-original
+// The refused combinations, each by its kind.
+// FLAGS: --summarize-loops needs --lower {{.*}}[vc.summarize-loops-config]
+// FLAGS2: --summarize-loops is not with --replay-original {{.*}}[vc.summarize-loops-job]
+// FLAGS3: --summarize-loops is not with --check-inb {{.*}}[vc.summarize-loops-job]
+// FLAGS4: --summarize-loops is not with --split-asserts {{.*}}[vc.summarize-loops-job]
+// FLAGS5: --summarize-loops is not with --reach {{.*}}[vc.summarize-loops-job]
 // SEAM: [summarize.seam]
 
 sea.program @count {

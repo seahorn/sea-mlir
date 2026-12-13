@@ -793,10 +793,12 @@ special forms, until a use needs more.
   is unconfirmed, also one that reads no `[*]` key and fails an assert
   outside the summarized iteration (in a loop unrolled after it): the
   run is not classified yet. Not yet with `--replay-original` (its exit
-  6 would call a summary's run a lowering bug), `--check-inb` or
-  `--reach` (refused). The cut check of `--unroll-check-cuts` runs on the
-  summarized program, marked `sea.summary_cut_query` so that its sat is
-  a reached cut, reported as usual (exit 9).
+  6 would call a summary's run a lowering bug), `--check-inb`,
+  `--split-asserts` or `--reach` (refused, `vc.summarize-loops-job`;
+  without `--lower`, `vc.summarize-loops-config`). The cut check of
+  `--unroll-check-cuts` runs on the summarized program, marked
+  `sea.summary_cut_query` so that its sat is a reached cut, reported as
+  usual (exit 9).
 - `--seam` is refused (`summarize.seam`): an unsat under `--seam` rests
   on A-INB, discharged by `--check-inb`, which does not run on a
   summarized program yet. Follow-up: a summarized `--check-inb` job.
