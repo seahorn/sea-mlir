@@ -100,9 +100,9 @@ struct LoopWritesRefusal {
 };
 
 /// The writes of `loop`'s body, or none with `why` set. `roles`: the
-/// memory roles of the loop's program (a shadow written memory is
-/// refused). The written memory must be a pointer-indexed data memory of
-/// the exact byte layout over !sea.ptr<64>. Refusals, in the order
+/// memory roles of the loop's program. The written memory must be a
+/// pointer-indexed data or shadow memory of the exact byte layout over
+/// !sea.ptr<64> (a Mixed class is refused). Refusals, in the order
 /// checked: summarize.write-memories (two memory state components are
 /// written, or their chains meet at a block argument),
 /// summarize.write-memory-kind, summarize.write-op (a sea.loop.next,

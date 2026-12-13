@@ -648,6 +648,7 @@ READ (replay: assert-op: ... name=<n> of a sat):
   sea.loop.within              a write outside [lo, lo + len)
   sea.loop.distinct            a byte written twice in one iteration
   sea.loop.value|tile|count    effect: tile values, adjacency, exit count
+  sea.loop.nowrap              effect on a shadow memory: a tile reaches offset 2^64
   sea.loop.rank / sea.pair.disjoint   pair: rank growth, a common byte
   sea.loop.rank.init|rank.step|adjacent|trips   effect of two loops
   nondet: ... callee=sea.summary.state   the arbitrary iteration's state

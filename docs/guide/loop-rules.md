@@ -121,7 +121,10 @@ for (i = i0; ; i = step(i, x)) {
 ```
 
 The assert follows every write of the iteration, on the path that makes
-it: each write lies in the tile `[lo, lo + len)` from `a`.
+it: each write lies in the tile `[lo, lo + len)` from `a`. The rule has
+no premise of its own; under `--seam` the program's memory accesses
+assume that they stay in their objects, so it rests on the bounds check
+of the iteration program (`--check-inb`), as every rule does.
 
 ### distinct
 
@@ -340,6 +343,52 @@ so a `sat` is a real run that fails an assert: for `sea.loop.once`, a
 byte written twice. For a pair of loops, `W` leaves L1 at its exit and
 enters L2's state, so the claim covers both loops.
 
+### Shadow written memories
+
+The written memory `m` may also be a pointer-indexed shadow memory of
+bytes (`!sea.mem<!sea.ptr<64>, i8>` made by `sea.mem.const ... shadow`
+or `sea.mem.nondet ... shadow`): flags an application keeps beside its
+data. A shadow memory has a byte at every (object, offset), whatever the
+object's size, so its accesses get no bounds check. Its offsets do not
+wrap: `memset(p, c, L)` writes the offsets `off(p)` to `off(p) + L - 1`
+as integers, past 2^64 if need be, where `m[p + t]` reads `off(p) + t`
+modulo 2^64; `off(p)` is the offset of `p` in its object. The templates
+change in these places:
+
+```c
+// footprint: the write's offsets in the tile's, as integers
+k0 = off(a + o(i, x)); t0 = off(a + lo);
+assert(L == 0 ||                            // sea.loop.within, after each write
+       (k0 >= t0 && k0 - t0 <= len && L <= len - (k0 - t0)));
+
+// effect, one loop: the tile ends below offset 2^64
+  i = step(i, x);
+  assert(t0 == 0 || len < 0 - t0);          // sea.loop.nowrap, before the value assert
+  assert(forall t < len: ...);              // sea.loop.value
+
+// effect over two loops: in L1's iteration, both tiles of round r
+  assert(nowrap(tile_lo1(r, x), tile_len1(r, x))
+         && nowrap(tile_lo2(r, x), tile_len2(r, x)));   // sea.loop.nowrap
+
+// pair: A and B start from arbitrary shadow memories
+i = nondet(); m = nondet_shadow(); assume(Inv(i, x));
+```
+
+`nowrap(lo, len)` is the one-loop test on `t0 = off(a + lo)`. A tile
+that ends at 2^64 fails it: the next writes wrap to offset 0, while
+`box_set` would continue at 2^64. The bounds-check jobs go where nothing
+needs them: each program (the iteration program and the pair program)
+rests on its own `--check-inb` exactly when it accesses a data memory,
+in the loop or anywhere else. A program whose only accesses are to
+shadow memories rests on none, so `footprint`, `distinct` and `effect`
+have `rests_on: []` and the pair program rests on the iteration
+program's asserts alone. The `box_set` needs `--seam` or `--mem=lambda`, as for a
+data memory. Shadow memories indexed by addresses, keyed, or of words
+are refused, `summarize.write-memory-kind`. The tests
+`test/VC/loop-rules-shadow.test` and `test/VC/loop-rules-shadow2.test`
+carry the fill of this page and the two-loop example with a shadow flag
+memory.
+
 ### What the templates leave out
 
 The templates show one write and one exit, and no post-condition (as
@@ -547,7 +596,8 @@ lists under `rests_on`. `m.json` has, for the loop:
 
 ```json
 "rules": [
-  { "rule": "footprint", "status": "applied" },
+  { "rests_on": [ { "check": "check-inb", "program": "fill" } ],
+    "rule": "footprint", "status": "applied" },
   { "rests_on": [ { "check": "check-inb", "program": "fill" } ],
     "rule": "effect", "status": "applied" }
 ]
@@ -556,9 +606,10 @@ lists under `rests_on`. `m.json` has, for the loop:
 The effect rule rests on the bounds check of the same program (the
 second job of the [template](#effect-one-loop)): the
 `sea.box.set` is only the loop's memory if its range stays in the
-object. Each rule lists its own jobs: `distinct` and `effect` the bounds
-check of the iteration program, a pair program (below) the iteration
-program and both bounds checks. Run it:
+object. Each rule lists its own jobs: `footprint`, `distinct` and
+`effect` the bounds check of the iteration program (for `footprint` the
+A-INB premise of the `--seam` run alone), a pair program (below) the
+iteration program and both bounds checks. Run it:
 
 ```console
 $ sea-vc obl.mlir --link=fill-defs.mlir --lower --seam --ackermannize=off --check-inb
@@ -753,7 +804,10 @@ are. Proved in sea-bed: the memory at the exit of one effect loop
 (Lemma E, `tile_effect`), the disjointness of the updates of one
 iteration that `distinct` checks (Theorem D, `distinct_of_ghost`), and
 the memory after two effect loops with the trip counts read at their
-exits (Theorem E-k for two loops, `two_loop_effect_count`). Not proved
+exits (Theorem E-k for two loops, `two_loop_effect_count`). Their forms
+for shadow written memories (`tile_effect_shadow`,
+`two_loop_effect_count_shadow`, `two_loop_effect_shadow`,
+`distinct_of_ghost_shadow`) are proved in sea-bed too. Not proved
 yet: footprint (Theorem F), the program-level refinement of the effect
 program (Theorem E), and pair for one and for two loops (Theorems P and
 P2). The C++ code that applies the rules is not proved; randomized
@@ -777,7 +831,7 @@ the loop marked `refused`.
 | `summarize.effect-write-op` | an effect loop writes with something other than a constant-length `sea.memset` | the effect rule covers constant-length memsets only; use `footprint` or `pair` |
 | `summarize.effect-exit-writes` | an exit passes a memory written in the exiting iteration | put the exit test before the iteration's writes |
 | `summarize.write-not-state` | a write offset or length that is not a function of the head's arguments | `distinct`, `effect` and `pair` need offsets computed from the state and inputs |
-| `summarize.write-memory-kind` | the written memory is not a byte memory indexed by `!sea.ptr<64>` | |
+| `summarize.write-memory-kind` | the written memory is not a byte memory (data or shadow) indexed by `!sea.ptr<64>` | |
 | `summarize.mem-pointer-pieces`, `summarize.mem-tracked` | the program stores pointers into memory, or uses modification tracking | summaries do not cover these yet |
 
 ## Further reading

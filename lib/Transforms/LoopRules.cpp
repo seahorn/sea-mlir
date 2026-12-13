@@ -367,6 +367,64 @@ unsigned threadWriteOnce(LoopOp loop, ArrayRef<LoopPairUpdate> updates,
   return asserts;
 }
 
+/// off(p), the pointer's offset in its object, as an i64 at the builder's
+/// insertion point: sea.ptr.diff(p, sea.ptr.base(p)), the offset half of
+/// p's shadow key (sea-lower-shadow keys an access the same way)
+Value ptrOffset(OpBuilder &b, Location loc, Value p) {
+  Value base = PtrBaseOp::create(b, loc, p);
+  return PtrDiffOp::create(b, loc, b.getI64Type(), p, base);
+}
+
+/// The tile's no-wrap on a shadow written memory, an i1 at the builder's
+/// insertion point: off(b + lo) + len < 2^64 over the integers, the
+/// absolute premise of sea-bed's shadow effect theorems (htile of
+/// tile_effect_shadow, the adjacency of two_loop_effect_count_shadow):
+///   t0 == 0 or len ult 0 - t0,  t0 = off(b + lo)
+/// (utils/derive-loop-shadow.py, nowrap-exact). The tile's keys are then
+/// its cells modulo 2^64, each next tile starts right after it without
+/// passing 2^64, and the box.set from b + lo0 over the union of the tiles
+/// writes the keys the loop wrote.
+Value tileNoWrap(OpBuilder &b, Location loc, Value base, Value lo, Value len) {
+  Type i64 = b.getI64Type();
+  Value zero = ConstOp::create(b, loc, i64, IntegerAttr::get(i64, 0));
+  Value q = PtrAddOp::create(b, loc, base.getType(), base, lo);
+  Value t0 = ptrOffset(b, loc, q);
+  Value atZero = ICmpOp::create(b, loc, ICmpPredicate::eq, t0, zero);
+  Value room = SubOp::create(b, loc, zero, t0, UnitAttr());
+  Value fits = ICmpOp::create(b, loc, ICmpPredicate::ult, len, room);
+  return OrOp::create(b, loc, atZero, fits);
+}
+
+/// The within test of an update (offset o from the base b, length l,
+/// pointer p) against the tile (lo, len), an i1 at the builder's insertion
+/// point. A data memory: footprint's modular test
+///   l == 0 or ((o - lo) ule len and l ule len - (o - lo))
+/// (utils/derive-loop-within.py). A shadow memory, whose keys do not wrap:
+/// the same test on the keys' offsets, k0 = off(p) and t0 = off(b + lo),
+///   l == 0 or (k0 uge t0 and (k0 - t0) ule len and l ule len - (k0 - t0))
+/// the update's keys k0 + j lie in the tile's t0 + j' over the integers
+/// (utils/derive-loop-shadow.py, within-exact; sea-bed's ShadowTile).
+Value withinTest(OpBuilder &b, Location loc, Value o, Value l, Value lo,
+                 Value len, bool shadow, Value base, Value p) {
+  Type i64 = b.getI64Type();
+  Value from = o, at = lo;
+  if (shadow) {
+    from = ptrOffset(b, loc, p);
+    at = ptrOffset(b, loc, PtrAddOp::create(b, loc, base.getType(), base, lo));
+  }
+  Value d = SubOp::create(b, loc, from, at, UnitAttr());
+  Value zero = ConstOp::create(b, loc, i64, IntegerAttr::get(i64, 0));
+  Value empty = ICmpOp::create(b, loc, ICmpPredicate::eq, l, zero);
+  Value start = ICmpOp::create(b, loc, ICmpPredicate::ule, d, len);
+  Value room = SubOp::create(b, loc, len, d, UnitAttr());
+  Value fits = ICmpOp::create(b, loc, ICmpPredicate::ule, l, room);
+  Value both = AndOp::create(b, loc, start, fits);
+  if (shadow)
+    both = AndOp::create(
+        b, loc, ICmpOp::create(b, loc, ICmpPredicate::uge, from, at), both);
+  return OrOp::create(b, loc, empty, both);
+}
+
 /// value(e, x) as an i8, at the builder's insertion point
 Value callValue(OpBuilder &b, Location loc, StringRef name, Value e,
                 ValueRange insInts) {
@@ -378,6 +436,44 @@ Value callValue(OpBuilder &b, Location loc, StringRef name, Value e,
 }
 
 } // namespace
+
+bool hasDataAccess(ProgramOp program) {
+  MemoryRoles roles(program.getOperation());
+  auto data = [&](Value m) { return !roles.isShadow(m); };
+  return program
+      .walk([&](Operation *op) {
+        if (auto mv = dyn_cast<MemMoveOp>(op))
+          if (data(mv.getMem()) || data(mv.getSrc()))
+            return WalkResult::interrupt();
+        if (isa<LoadOp, StoreOp, MemSetOp, MemFillOp, MemHavocOp, BoxSetOp>(
+                op) &&
+            data(op->getOperand(0)))
+          return WalkResult::interrupt();
+        return WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+json::Array loopRulesCheckInb(ProgramOp program) {
+  json::Array a;
+  if (hasDataAccess(program))
+    a.push_back(json::Object{{"program", program.getSymName().str()},
+                             {"check", "check-inb"}});
+  return a;
+}
+
+static SmallVector<LoopPairUpdate> pairUpdates(const LoopWrites &w) {
+  SmallVector<LoopPairUpdate> ups;
+  for (const LoopWrite &u : w.updates) {
+    LoopPairUpdate pu;
+    pu.op = u.op;
+    pu.ptr = u.ptr;
+    pu.length = u.length;
+    pu.constantLength = u.constantLength.value_or(0);
+    ups.push_back(pu);
+  }
+  return ups;
+}
 
 Value buildEffectLo0(OpBuilder &b, const LoopEffectPlan &plan, LoopOp loop) {
   SmallVector<Value> args = integersOf(loop.getIterInit());
@@ -637,6 +733,17 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
   unsigned asserts = 0;
   size_t want = writes->updates.size() *
                 (unsigned(req.footprint) + unsigned(req.distinct));
+  // a shadow written memory (docs/design/LoopWriteRules.md, stage 9): its
+  // keys do not wrap; within compares them over the integers, effect's
+  // tile gets the absolute no-wrap (sea.loop.nowrap); its accesses need
+  // no --check-inb (the program's data accesses do: loopRulesCheckInb)
+  const bool shadow =
+      writes->memory && roles.roleOf(headBlk.getArgument(*writes->memory)) ==
+                            MemoryRoles::Role::Shadow;
+  // the iteration program's --check-inb when it accesses a data memory
+  // (on a data written memory always: the premises of distinct and
+  // effect it discharges); none for shadow accesses only
+  auto checkInb = [&] { return loopRulesCheckInb(program); };
 
   // the integer head arguments (state, then inputs) and their manifest
   // entries
@@ -704,19 +811,18 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       b.setInsertionPointAfter(u.op);
       Value o = ins.offset(u, ul);
       Value l = ins.length(u, ul);
-      Value d = SubOp::create(b, ul, o, lo, UnitAttr());
-      Value zero = ICmpOp::create(b, ul, ICmpPredicate::eq, l, ins.c64(ul, 0));
-      Value start = ICmpOp::create(b, ul, ICmpPredicate::ule, d, len);
-      Value room = SubOp::create(b, ul, len, d, UnitAttr());
-      Value fits = ICmpOp::create(b, ul, ICmpPredicate::ule, l, room);
-      Value both = AndOp::create(b, ul, start, fits);
-      Value ok = OrOp::create(b, ul, zero, both);
+      Value ok = withinTest(b, ul, o, l, lo, len, shadow,
+                            headBlk.getArgument(nIter + writes->base), u.ptr);
       auto a = AssertOp::create(
           b, NameLoc::get(b.getStringAttr(kLoopWithinName), ul), ok);
       out.assertRoles[a] = "within";
       ++asserts;
     }
-    out.rules.push_back(ruleJson("footprint", "applied"));
+    json::Object o = ruleJson("footprint", "applied");
+    // no premise of its own (Theorem F, over keys on a shadow memory);
+    // the program's data accesses assume A-INB under --seam
+    o["rests_on"] = checkInb();
+    out.rules.push_back(std::move(o));
   }
 
   if (req.distinct) {
@@ -757,10 +863,11 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       }
     }
     json::Object o = ruleJson("distinct", "applied");
-    // Theorem D's no-wrap premise: each update's range check, A-INB of
-    // this program (sea-vc --check-inb on it)
-    o["rests_on"] = json::Array{json::Object{
-        {"program", program.getSymName().str()}, {"check", "check-inb"}}};
+    // Theorem D's no-wrap premise on a data memory: each update's range
+    // check, A-INB of this program (sea-vc --check-inb on it); on a
+    // shadow memory no premise (distinct_of_ghost_shadow), but the
+    // program's other data accesses, if any, still assume A-INB
+    o["rests_on"] = checkInb();
     out.rules.push_back(std::move(o));
   }
 
@@ -804,6 +911,16 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       Location tl = t->getLoc();
       b.setInsertionPoint(t);
       if (auto next = dyn_cast<LoopNextOp>(t)) {
+        // a shadow memory: the tile's keys stay below offset 2^64, first
+        // (the value assert reads the tile through ptr.add, which wraps)
+        if (shadow) {
+          auto na = AssertOp::create(
+              b, NameLoc::get(b.getStringAttr(kLoopNoWrapName), tl),
+              tileNoWrap(b, tl, bArg, lo, len));
+          out.assertRoles[na] = "nowrap";
+          ++asserts;
+          ++want;
+        }
         // value: every byte of the tile holds value(lo + t)
         Value m1 = next.getValues()[*writes->memory];
         auto box = BoxAllOp::create(b, tl, i1, ValueRange{len},
@@ -865,9 +982,11 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
     json::Object o = ruleJson("effect", "applied");
     // the box.set's range check (Sea.boxSet's guard): sea-vc --check-inb
     // of this program checks the box.set at the exit as an access of its
-    // own, so a Post_j that does not fix count_j fails that part
-    o["rests_on"] = json::Array{json::Object{
-        {"program", program.getSymName().str()}, {"check", "check-inb"}}};
+    // own, so a Post_j that does not fix count_j fails that part. On a
+    // shadow memory the set has no range check; its keys are the cells of
+    // the tiles by the sea.loop.nowrap asserts of this program; its
+    // --check-inb stays when the program accesses a data memory
+    o["rests_on"] = checkInb();
     out.rules.push_back(std::move(o));
   }
 
@@ -901,14 +1020,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
     LoopPairPlan plan;
     plan.programName = pairName;
     plan.rankName = rankName;
-    for (const LoopWrite &u : writes->updates) {
-      LoopPairUpdate pu;
-      pu.op = u.op;
-      pu.ptr = u.ptr;
-      pu.length = u.length;
-      pu.constantLength = u.constantLength.value_or(0);
-      plan.updates.push_back(pu);
-    }
+    plan.updates = pairUpdates(*writes);
     out.pair = std::move(plan);
 
     // instrument-only: the write-once claim, a shadow memory W in the
@@ -938,23 +1050,6 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                                loop.getOperation());
   return success();
 }
-
-namespace {
-
-SmallVector<LoopPairUpdate> pairUpdates(const LoopWrites &w) {
-  SmallVector<LoopPairUpdate> ups;
-  for (const LoopWrite &u : w.updates) {
-    LoopPairUpdate pu;
-    pu.op = u.op;
-    pu.ptr = u.ptr;
-    pu.length = u.length;
-    pu.constantLength = u.constantLength.value_or(0);
-    ups.push_back(pu);
-  }
-  return ups;
-}
-
-} // namespace
 
 LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
                             StringRef h1, LoopOp second, StringRef h2,
@@ -1286,12 +1381,15 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
                       ".effect.value already",
                   first);
 
-  out.plan = LoopEffectsPlan{first, second, h1.str(), h2.str(), w1, w2};
+  bool shadow = roles.roleOf(first.getHead().getArgument(*w1->memory)) ==
+                MemoryRoles::Role::Shadow;
+  out.plan = LoopEffectsPlan{first, second, h1.str(), h2.str(), w1, w2, shadow};
   out.rule["status"] = "applied";
-  // the box.set's range check (Sea.boxSet's guard): --check-inb of the
-  // program, as for one loop
-  out.rule["rests_on"] = json::Array{json::Object{
-      {"program", program.getSymName().str()}, {"check", "check-inb"}}};
+  // the box.set's range check (Sea.boxSet's guard) on a data memory and
+  // the program's A-INB under --seam: --check-inb of the program when it
+  // accesses a data memory, as for one loop (a shadow written memory's
+  // tiles: the sea.loop.nowrap asserts)
+  out.rule["rests_on"] = loopRulesCheckInb(program);
   return success();
 }
 
@@ -1481,14 +1579,7 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
       OpBuilder &ib = ins.b;
       Value o = ins.offset(u, ul);
       Value ln = ins.length(u, ul);
-      Value d = SubOp::create(ib, ul, o, lo, UnitAttr());
-      Value zero =
-          ICmpOp::create(ib, ul, ICmpPredicate::eq, ln, ins.c64(ul, 0));
-      Value start = ICmpOp::create(ib, ul, ICmpPredicate::ule, d, len);
-      Value room = SubOp::create(ib, ul, len, d, UnitAttr());
-      Value fits = ICmpOp::create(ib, ul, ICmpPredicate::ule, ln, room);
-      Value both = AndOp::create(ib, ul, start, fits);
-      Value ok = OrOp::create(ib, ul, zero, both);
+      Value ok = withinTest(ib, ul, o, ln, lo, len, plan.shadow, bArg, u.ptr);
       auto a = AssertOp::create(ib, named(kLoopWithinName, ul), ok);
       L.out->assertRoles[a] = "within";
     }
@@ -1500,6 +1591,18 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
       Location tl = t->getLoc();
       b.setInsertionPoint(t);
       if (auto next = dyn_cast<LoopNextOp>(t)) {
+        if (plan.shadow && j == 0) {
+          // a shadow memory: both tiles of round r stay below offset
+          // 2^64, absolutely (the adjacency premise of
+          // two_loop_effect_count_shadow), checked at L1's sea.loop.next
+          // as adjacency is, before the value assert reads the tile
+          auto [lo2, len2] = tileAt(1, tl, r);
+          auto na = AssertOp::create(
+              b, named(kLoopNoWrapName, tl),
+              AndOp::create(b, tl, tileNoWrap(b, tl, bArg, lo, len),
+                            tileNoWrap(b, tl, bArg, lo2, len2)));
+          L.out->assertRoles[na] = "nowrap";
+        }
         // value: every byte of the tile holds value(lo + t)
         Value m1 = next.getValues()[*L.w->memory];
         auto box = BoxAllOp::create(b, tl, i1, ValueRange{len},
@@ -1667,15 +1770,24 @@ FailureOr<ProgramOp> buildPairProgram(ModuleOp module, ProgramOp program,
   SmallVector<Operation *> aSiteOps = siteOpsOf(L, info.bodySites);
   SmallVector<Operation *> bSiteOps =
       two ? siteOpsOf(L2, info.secondBodySites) : aSiteOps;
+  // the roles of the copied state: a Shadow component gets an arbitrary
+  // shadow memory, as the summary's havoc (docs/design/ShadowMemories.md,
+  // section 11); the copy keeps every class's role
+  MemoryRoles roles(program.getOperation());
   auto fresh = [&](LoopOp l, StringRef name, std::vector<uint64_t> &sites) {
     SmallVector<Value> st;
-    for (Type t : l.getIterInit().getTypes()) {
+    // l is the copy's loop; the original's state args carry the roles
+    LoopOp orig = l == L ? loop : LoopOp(plan.second);
+    for (auto [k, t] : llvm::enumerate(l.getIterInit().getTypes())) {
       sites.push_back(nextSite);
       IntegerAttr site = b.getI64IntegerAttr(nextSite++);
-      if (isa<MemType>(t))
-        st.push_back(MemNondetOp::create(b, loc, t, b.getStringAttr(name), site,
-                                         ArrayAttr()));
-      else
+      if (isa<MemType>(t)) {
+        auto mn = MemNondetOp::create(b, loc, t, b.getStringAttr(name), site,
+                                      ArrayAttr());
+        if (roles.roleOf(orig.getStateArgs()[k]) == MemoryRoles::Role::Shadow)
+          mn.setShadow(true);
+        st.push_back(mn);
+      } else
         st.push_back(NondetOp::create(b, loc, t, b.getStringAttr(name), site,
                                       ArrayAttr()));
     }

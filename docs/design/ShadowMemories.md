@@ -349,7 +349,7 @@ kind.
 | `shadow.mixed-chain` | a memory value that may be a shadow version on one path and a data version on another | one value with two semantics (checks, keys) | 1 |
 | `shadow.memmove-mixed` | a memmove between a shadow memory and a data memory, either direction | the two sides have different contracts; copy through loads and stores | 1 |
 | `shadow.pointer-cell` | a pointer- or address-valued load, store or strong print of a shadow memory | metadata cells are integers; a pointer in one would need fat-pointer companions with no data access to mirror | 1 |
-| `summarize.shadow-state` | sea-summarize-loops on a loop whose state (or a post exit's values) holds a memory that is shadow on some runs and data on others, or, for the loop write rules (footprint, distinct, effect, pair), any shadow memory: the loop is not summarized | no fresh value has both roles; the rules do not take a shadow state yet (LoopWriteRules.md, stage 9). A shadow memory alone gets an arbitrary shadow memory (section 11) | 1, narrowed in rev 7 |
+| `summarize.shadow-state` | sea-summarize-loops on a loop whose state (or a post exit's values) holds a memory that is shadow on some runs and data on others: the loop is not summarized | no fresh value has both roles. A shadow memory alone gets an arbitrary shadow memory (section 11), for the loop write rules too (LoopWriteRules.md, section 4.5) | 1, narrowed in rev 7 |
 | `shadow.tracked` | a `tracked` update of a shadow memory, `is_modified` / `reset_modified` of one | tracking of metadata is not defined; harmless today (the interpreter and sea-lower-tracking treat it as data tracking), refused when a use is not seen | 2 |
 | `shadow.key-from-int` | a key of a pointer-indexed shadow memory that may come from `sea.ptr.from_int` of a non-zero value | a diagnostic, not a soundness guard: the abstract interpreter already stops on such a pointer. The message points to address-indexed shadow memories for integer keys | 2 |
 | `shadow.layout` | a shadow memory of `aligned` or `unaligned` layout | not needed yet | 2 |
@@ -733,11 +733,13 @@ summary, a shadow memory in the havocked state does not trigger
 **Refused** (not until a use): `sea-erase-mem-ssa` (`erase-mem-ssa.
 unsupported`: a variable without init is a data memory),
 `sea-instantiate-assumes` (`instances.memory-form`), `sea-seam-export`
-(no export schema node), the loop write rules on a loop whose state holds
-a shadow memory (`summarize.shadow-state`, LoopWriteRules.md stage 9; the
-pair program's fresh state would be a data memory). A loop with a shadow
-state before a `pair=<h>` loop is summarized in the pair program's prefix
-by the plain path. seaimp has no form for
+(no export schema node). The loop write rules take a pointer-indexed
+shadow written memory (LoopWriteRules.md, section 4.5): the pair
+program's fresh states of a shadow component are `sea.mem.nondet ...
+shadow`; an address-indexed or keyed one stays refused
+(`summarize.write-memory-kind`). A loop with a shadow state before a
+`pair=<h>` loop is summarized in the pair program's prefix by the plain
+path. seaimp has no form for
 it (`seaimp.var` takes `shadow` with `init` only).
 
 **Summary.** `sea-summarize-loops` gives a state component and a post

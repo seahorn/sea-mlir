@@ -9,18 +9,16 @@
   arbitrary shadow memory (below). Such a loop was refused,
   `summarize.shadow-state`, and kept its CFG path (unrolled with
   `--unroll`, `vc.loop-unlowered` without). A memory that is shadow on
-  some runs and data on others, and a shadow memory in the state of a
-  loop that gets a loop write rule (footprint, distinct, effect, pair),
-  are still refused with that kind. A havocked shadow memory alone no
-  longer triggers `summarize.mem-pointer-pieces` (a shadow cell holds no
-  pointer). A loop with a shadow state before a `pair=<h>` loop is now
-  summarized in the pair program's prefix (it was
-  `summarize.pair-prefix-loop`). An `instrument-only` P' (the write-once
-  memory W of `pair=<h>` in the loop's state) is now summarized by
-  `sea-vc --lower --summarize-loops` instead of refused: W starts the
-  iteration arbitrary, so `sea.loop.once` may fail there, like any sat
-  of a summary `summary-cex: unconfirmed` (exit 10); confirm by
-  unrolling.
+  some runs and data on others is still refused with that kind. A
+  havocked shadow memory alone no longer triggers
+  `summarize.mem-pointer-pieces` (a shadow cell holds no pointer). A
+  loop with a shadow state before a `pair=<h>` loop is now summarized in
+  the pair program's prefix (it was `summarize.pair-prefix-loop`). An
+  `instrument-only` P' (the write-once memory W of `pair=<h>` in the
+  loop's state) is now summarized by `sea-vc --lower --summarize-loops`
+  instead of refused: W starts the iteration arbitrary, so
+  `sea.loop.once` may fail there, like any sat of a summary
+  `summary-cex: unconfirmed` (exit 10); confirm by unrolling.
 
 - A `sea.box.set` of a pointer-indexed shadow memory expanded into stores
   (`--lower`, and `--seam --seam-box-set=symbolic`) stepped its cells
@@ -48,6 +46,21 @@
   cut-off is still `vc.replay-mismatch`.
 
 ### New
+- The loop write rules (`sea-summarize-loops` `footprint=`, `distinct=`,
+  `effect=` of one and two loops, `pair=` of one and two loops,
+  `instrument-only=true`) take a pointer-indexed shadow written memory of
+  bytes (docs/design/LoopWriteRules.md, section 4.5); it was refused,
+  `summarize.write-memory-kind` (or `summarize.shadow-state` for a shadow
+  state). `sea.loop.within` compares the update's keys with the tile's,
+  without wrap; the effect asserts that every tile stays below offset
+  2^64, `sea.loop.nowrap` (manifest role `nowrap`; two loops: both tiles
+  of a round at L1's `loop.next`); the pair program's fresh states are
+  arbitrary shadow memories. A rule obligation program (iteration or
+  pair program) lists its own `--check-inb` in `rests_on` exactly when it
+  accesses a data memory; with shadow accesses only, none.
+  Address-indexed, keyed and word-layout shadow memories stay
+  `summarize.write-memory-kind`. Derivations
+  `utils/derive-loop-shadow.py`.
 - Arbitrary shadow memories: `sea.mem.nondet "<name>" [<site>] shadow`
   starts a shadow memory whose every cell (any object and offset, null and
   freed objects included, or any address) is arbitrary, under the contract

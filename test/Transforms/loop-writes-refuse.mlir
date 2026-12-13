@@ -259,15 +259,63 @@ sea.program @counter_cell {
   sea.halt
 }
 
-// A shadow written memory (stage 8 of the plan admits it).
+// A shadow written memory indexed by addresses (the rules take a
+// pointer-indexed shadow memory only).
 // CHECK-LABEL: loop-writes.program: shadow
 // CHECK-NEXT: loop-writes.loop: #0
 // CHECK-NEXT: loop-writes.refused: summarize.write-memory-kind
-// CHECK: the written memory (state component 0) is not a data memory of the exact byte layout indexed by !sea.ptr<64>{{.*}}[summarize.write-memory-kind]
+// CHECK: the written memory (state component 0) is not a data or shadow memory of the exact byte layout indexed by !sea.ptr<64>{{.*}}[summarize.write-memory-kind]
 sea.program @shadow {
+  %a = sea.nondet "a" [1] : i64
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z shadow : !sea.mem<!sea.addr<64>, i8>
+  sea.loop iter(%m0 : !sea.mem<!sea.addr<64>, i8>) ins(%a : i64) exits [^done] {
+  ^head(%m: !sea.mem<!sea.addr<64>, i8>, %a_: i64):
+    %v = sea.const 1 : i8
+    %p = sea.addr.from_int %a_ : i64 to !sea.addr<64>
+    %m1 = sea.store %m[%p], %v inplace : !sea.mem<!sea.addr<64>, i8>, i8
+    sea.loop.next %m1 : !sea.mem<!sea.addr<64>, i8>
+  }
+^done:
+  sea.halt
+}
+
+// A keyed shadow written memory (a cell of any width at every byte):
+// the rules take the exact byte layout only.
+// CHECK-LABEL: loop-writes.program: shadow_keyed
+// CHECK-NEXT: loop-writes.loop: #0
+// CHECK-NEXT: loop-writes.refused: summarize.write-memory-kind
+// CHECK: the written memory (state component 0) is not a data or shadow memory of the exact byte layout indexed by !sea.ptr<64>{{.*}}[summarize.write-memory-kind]
+sea.program @shadow_keyed {
   %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
   %z = sea.const 0 : i8
-  %m0 = sea.mem.const %z shadow : !m
+  %m0 = sea.mem.const %z shadow : !sea.mem<!sea.ptr<64>, i8, keyed>
+  sea.loop iter(%m0 : !sea.mem<!sea.ptr<64>, i8, keyed>) ins(%a : !sea.ptr<64>)
+      exits [^done] {
+  ^head(%m: !sea.mem<!sea.ptr<64>, i8, keyed>, %a_: !sea.ptr<64>):
+    %v = sea.const 1 : i8
+    %m1 = sea.store %m[%a_], %v inplace : !sea.mem<!sea.ptr<64>, i8, keyed>, i8
+    sea.loop.next %m1 : !sea.mem<!sea.ptr<64>, i8, keyed>
+  }
+^done:
+  sea.halt
+}
+
+// A written memory that is a shadow memory on one path and a data memory
+// on the other (MemoryRoles: Mixed; sea-verify-shadow refuses it too,
+// shadow.mixed-chain).
+// CHECK-LABEL: loop-writes.program: shadow_mixed
+// CHECK-NEXT: loop-writes.loop: #0
+// CHECK-NEXT: loop-writes.refused: summarize.write-memory-kind
+// CHECK: the written memory (state component 0) is not a data or shadow memory of the exact byte layout indexed by !sea.ptr<64>{{.*}}[summarize.write-memory-kind]
+sea.program @shadow_mixed {
+  %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
+  %c = sea.nondet "c" [2] : i1
+  %z = sea.const 0 : i8
+  %s0 = sea.mem.const %z shadow : !m
+  %d0 = sea.mem.nondet "d" [3] : !m
+  sea.cond_br %c, ^l(%s0 : !m), ^l(%d0 : !m)
+^l(%m0: !m):
   sea.loop iter(%m0 : !m) ins(%a : !sea.ptr<64>) exits [^done] {
   ^head(%m: !m, %a_: !sea.ptr<64>):
     %v = sea.const 1 : i8

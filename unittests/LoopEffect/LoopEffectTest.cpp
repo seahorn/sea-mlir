@@ -32,6 +32,16 @@
 // failure of each obligation, and runs where an obligation fails and the
 // box.set differs from the exit memory (the obligations are load-bearing).
 //
+// A third of the programs write a shadow memory (sea.mem.nondet ...
+// shadow, docs/design/LoopWriteRules.md, stage 9); half of those key it by
+// a base pointer 8 to 40 bytes below offset 2^64 of the object, so that
+// tiles reach past it: the keys of an update do not wrap while pointer
+// offsets do, so within (over the keys) or sea.loop.nowrap (a tile ending
+// at 2^64, the next one starting at offset 0) fails there, also without a
+// mutation. Coverage that must occur for them: runs whose obligations
+// hold, and a run that fails sea.loop.nowrap on which the box.set differs
+// from the exit memory (the obligation is load-bearing).
+//
 // Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
@@ -99,6 +109,15 @@ struct EffectGen {
   int B = 1, K = 1, L = 1, S = 1, dd = 0, d = 0, V = 1;
   bool alt = false;
   Mutation mut = None;
+  /// a shadow written memory; `high`: its base is `high` bytes below
+  /// offset 2^64 of the object (0: the object's start). From the seed, so
+  /// the random choices of the data programs stay as they were.
+  bool shadow = false;
+  int high = 0;
+  void shape(uint64_t seed) {
+    shadow = seed % 3 == 2;
+    high = shadow && seed % 6 == 5 ? 8 + int(seed % 33) : 0;
+  }
 
   std::string program() {
     B = pick(1, 4);
@@ -121,16 +140,24 @@ struct EffectGen {
     int other = (victim + 1) % K;
 
     std::string s =
-        "!m = !sea.mem<!sea.ptr<64>, i8>\nsea.program @e {\n"
-        "  %nn = sea.nondet \"n\" [1] : i32\n"
-        "  %three = sea.const 3 : i32\n"
-        "  %n = sea.and %nn, %three : i32\n"
-        "  %sz = sea.const 64 : i64\n"
-        "  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>\n"
-        "  %m0 = sea.mem.nondet \"m\" [3] : !m\n"
-        "  %z = sea.const 0 : i32\n"
-        "  sea.loop iter(%z, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) "
-        "exits [^done] {\n"
+        std::string("!m = !sea.mem<!sea.ptr<64>, i8>\nsea.program @e {\n"
+                    "  %nn = sea.nondet \"n\" [1] : i32\n"
+                    "  %three = sea.const 3 : i32\n"
+                    "  %n = sea.and %nn, %three : i32\n"
+                    "  %sz = sea.const 64 : i64\n") +
+        (high ? "  %a0 = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>\n"
+                "  %hb = sea.const " +
+                    std::to_string(-high) +
+                    " : i64\n"
+                    "  %a = sea.ptr.add %a0, %hb : !sea.ptr<64>, i64\n"
+              : std::string("  %a = sea.alloca %sz align 1 [2] : i64 -> "
+                            "!sea.ptr<64>\n")) +
+        (shadow ? "  %m0 = sea.mem.nondet \"m\" [3] shadow : !m\n"
+                : "  %m0 = sea.mem.nondet \"m\" [3] : !m\n") +
+        std::string("  %z = sea.const 0 : i32\n"
+                    "  sea.loop iter(%z, %m0 : i32, !m) ins(%n, %a : i32, "
+                    "!sea.ptr<64>) "
+                    "exits [^done] {\n") +
         "  ^h(%i: i32, %m: !m, %n_: i32, %b: !sea.ptr<64>):\n"
         "    %lt = sea.icmp ult, %i, %n_ : i32\n"
         "    sea.cond_br %lt, ^body, ^o\n"
@@ -280,8 +307,10 @@ public:
                 cast<sea::MemNondetOp>(siteOp).getName() == "sea.summary.state"
             ? 77
             : 0;
-    return llvm::APInt(cellWidth,
-                       mix(seed * 31 + tag + 1000 * addr.getZExtValue()) % 16);
+    // a shadow memory's cell key is wider than 64 bits (object, offset)
+    uint64_t at = addr.getBitWidth() > 64 ? uint64_t(llvm::hash_value(addr))
+                                          : addr.getZExtValue();
+    return llvm::APInt(cellWidth, mix(seed * 31 + tag + 1000 * at) % 16);
   }
 
 private:
@@ -372,10 +401,14 @@ int main() {
 
   const unsigned kPrograms = 150, kInputs = 4;
   unsigned runs = 0, held = 0, heldLong = 0, heldAlt = 0, differs = 0;
+  // shadow programs: runs whose obligations hold, runs that fail
+  // sea.loop.nowrap with a box.set that differs from the exit memory
+  unsigned shadowHeld = 0, shadowHigh = 0, noWrapDiffers = 0;
   std::map<std::string, unsigned> broken;
   std::map<std::string, unsigned> mutations;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
     EffectGen g(seed);
+    g.shape(seed);
     std::string text = g.program();
     std::string defs = g.defs();
     ++mutations[mutationName(g.mut)];
@@ -409,7 +442,11 @@ int main() {
       Run b = run(programOf(*inst), src2, nullptr);
       // the rule functions of an unmutated program are right: every
       // obligation holds (completeness of the instrumentation on runs)
-      CHECK(g.mut != None || b.status == "halted",
+      // (near 2^64 the tiles may pass it: sea.loop.nowrap, or within,
+      // which compares the keys over the integers, fails there)
+      CHECK(g.mut != None || b.status == "halted" ||
+                (g.high && (b.assertName == "sea.loop.nowrap" ||
+                            b.assertName == "sea.loop.within")),
             "seed " << seed << " input " << in
                     << ": an obligation fails on a loop without mutation\n"
                     << b.show() << text << defs);
@@ -420,6 +457,8 @@ int main() {
         // every obligation held on the run: the box.set is the exit
         // memory
         ++held;
+        shadowHeld += g.shadow && a.lastI->getZExtValue() >= 2;
+        shadowHigh += g.high && a.lastI->getZExtValue() >= 1;
         heldLong += a.lastI->getZExtValue() >= 2;
         heldAlt += g.alt && a.lastI->getZExtValue() >= 1;
         CHECK(b.prints == a.prints, "seed " << seed << " input " << in
@@ -441,19 +480,30 @@ int main() {
                     << b.show() << text);
       ++broken[b.assertName];
       differs += c.status != "halted" || c.prints != a.prints;
+      noWrapDiffers += b.assertName == "sea.loop.nowrap" &&
+                       (c.status != "halted" || c.prints != a.prints);
+      // only a shadow memory keyed near 2^64 can break the no-wrap
+      CHECK(b.assertName != "sea.loop.nowrap" || g.high,
+            "seed " << seed << " input " << in
+                    << ": sea.loop.nowrap fails on a base at offset 0\n"
+                    << b.show() << text);
     }
   }
   llvm::outs() << "programs: " << kPrograms << "\nruns: " << runs
                << "\nheld: " << held << " (two or more iterations: " << heldLong
                << ", offset-dependent value: " << heldAlt
-               << ")\nbroken-and-differs: " << differs << "\n";
+               << ")\nbroken-and-differs: " << differs
+               << "\nshadow: held with two or more iterations: " << shadowHeld
+               << ", held near 2^64: " << shadowHigh
+               << ", nowrap broken and differs: " << noWrapDiffers << "\n";
   for (auto &[k, v] : mutations)
     llvm::outs() << "mutation " << k << ": " << v << "\n";
   for (auto &[k, v] : broken)
     llvm::outs() << "broken " << k << ": " << v << "\n";
   CHECK(heldLong > 0 && heldAlt > 0 && differs > 0 &&
             broken["sea.loop.within"] > 0 && broken["sea.loop.value"] > 0 &&
-            broken["sea.loop.tile"] > 0 && broken["sea.loop.count"] > 0,
+            broken["sea.loop.tile"] > 0 && broken["sea.loop.count"] > 0 &&
+            shadowHeld > 0 && shadowHigh > 0 && noWrapDiffers > 0,
         "coverage");
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;

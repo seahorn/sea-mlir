@@ -45,6 +45,9 @@ inline constexpr llvm::StringLiteral kLoopRankInitName = "sea.loop.rank.init";
 inline constexpr llvm::StringLiteral kLoopRankStepName = "sea.loop.rank.step";
 inline constexpr llvm::StringLiteral kLoopAdjacentName = "sea.loop.adjacent";
 inline constexpr llvm::StringLiteral kLoopTripsName = "sea.loop.trips";
+/// a shadow written memory: the keys of an effect's tile stay below offset
+/// 2^64 (docs/design/LoopWriteRules.md, stage 9)
+inline constexpr llvm::StringLiteral kLoopNoWrapName = "sea.loop.nowrap";
 
 /// The rules a client asked for on one loop.
 struct LoopRuleRequest {
@@ -177,6 +180,17 @@ struct LoopRuleOutcome {
   llvm::SmallVector<std::pair<mlir::Operation *, std::string>> outerAsserts;
 };
 
+/// Whether `program` accesses a data memory: a load, store or range
+/// operation (memmove: either memory) whose memory is not a shadow memory
+/// (MemoryRoles). Such an access assumes A-INB under --seam.
+bool hasDataAccess(ProgramOp program);
+
+/// The rests_on entries of a rule obligation program's own --check-inb:
+/// `[{program, check: check-inb}]` when `program` accesses a data memory
+/// (hasDataAccess), `[]` when it accesses shadow memories only
+/// (docs/design/LoopWriteRules.md, section 4.5).
+llvm::json::Array loopRulesCheckInb(ProgramOp program);
+
 /// Applies the requested rules to `loop`, a top-level loop of `program`
 /// that the summary refusals accept, whose head id is `head`. Refusals are
 /// errors (one per rule, docs/design/LoopWriteRules.md, section 4.4,
@@ -298,6 +312,9 @@ struct LoopEffectsPlan {
   std::string h1, h2;
   /// loopWrites of each loop, taken before any rule changed the loops
   std::optional<LoopWrites> w1, w2;
+  /// the written memory is a shadow memory (within over the keys,
+  /// sea.loop.nowrap at L1's sea.loop.next)
+  bool shadow = false;
 };
 
 /// What checkLoopEffects found for `<h1>+<h2>`.

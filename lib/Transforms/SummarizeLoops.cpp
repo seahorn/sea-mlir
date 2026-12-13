@@ -189,14 +189,9 @@ json::Object assertJson(StringRef role, Operation *a) {
 /// The refusal kind and message for `loop`, or none. `postEverywhere`:
 /// decide as if every exit had a Post (the loop generate=inv-post would
 /// make), so a loop is refused before anything is generated for it.
-/// `forRules`: the loop gets a loop write rule (footprint, distinct,
-/// effect, pair); those do not take a shadow memory in the state yet
-/// (docs/design/LoopWriteRules.md, stage 9). A loop the pair program's
-/// prefix summarizes is decided without it (the plain path).
 std::optional<std::pair<std::string, std::string>>
 refusal(LoopOp loop, ProgramOp program, const Wto &wto,
-        const LoopProgramFacts &facts, bool postEverywhere = false,
-        bool forRules = false) {
+        const LoopProgramFacts &facts, bool postEverywhere = false) {
   Block *pre = loop->getBlock();
   if (loop->getParentOp() != program.getOperation() ||
       (wto.contains(pre) && wto.depth(pre) > 0))
@@ -247,23 +242,6 @@ refusal(LoopOp loop, ProgramOp program, const Wto &wto,
   for (unsigned j = 0, e = loop.getExits().size(); j < e; ++j)
     if (postEverywhere || loop.getPost(j))
       mixedState |= mixedIn(loop.getExits()[j]->getArguments());
-  if (forRules) {
-    auto shadowIn = [&](ValueRange vs) {
-      return llvm::any_of(vs, [&](Value v) {
-        return facts.roles->roleOf(v) != MemoryRoles::Role::Data;
-      });
-    };
-    bool shadowState = shadowIn(loop.getStateArgs());
-    for (unsigned j = 0, e = loop.getExits().size(); j < e; ++j)
-      if (postEverywhere || loop.getPost(j))
-        shadowState |= shadowIn(loop.getExits()[j]->getArguments());
-    if (shadowState)
-      return std::make_pair(
-          std::string("summarize.shadow-state"),
-          std::string("the loop write rules do not take a shadow memory in "
-                      "the loop's state yet (docs/design/"
-                      "LoopWriteRules.md, stage 9)"));
-  }
   if (mixedState)
     return std::make_pair(
         std::string("summarize.shadow-state"),
@@ -915,8 +893,7 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
           refusePair("summarize.rule-head",
                      "loop " + h + " has no summary and generate= is not given",
                      l);
-        else if (auto why = refusal(l, program, wto, facts, false,
-                                    /*forRules=*/true))
+        else if (auto why = refusal(l, program, wto, facts))
           refusePair(why->first, "loop " + h + ": " + why->second, l);
         else
           refused = false;
@@ -975,8 +952,7 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
           refuseEffect(
               "summarize.rule-head",
               "loop " + h + " has no summary and generate= is not given", l);
-        else if (auto why = refusal(l, program, wto, facts, false,
-                                    /*forRules=*/true))
+        else if (auto why = refusal(l, program, wto, facts))
           refuseEffect(why->first, "loop " + h + ": " + why->second, l);
         else if (inEffects[h] > 1 ||
                  (rq != opts.rules.end() && rq->second.effect))
@@ -1034,8 +1010,7 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
                "the loop has no summary and generate= is not given");
         continue;
       }
-      if (auto why = refusal(l, program, wto, facts, false,
-                             /*forRules=*/true)) {
+      if (auto why = refusal(l, program, wto, facts)) {
         refuse(why->first, why->second);
         continue;
       }
@@ -1060,6 +1035,14 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
         ruled[l].rules.push_back(json::Object(rule));
       }
     }
+    // the effects over two loops: their rule entries
+    for (auto &[l1, l2, rule] : effectRules) {
+      for (LoopOp l : {l1, l2}) {
+        if (!ruled.count(l) && !rule.getString("refusal"))
+          ++n.ruled;
+        ruled[l].rules.push_back(json::Object(rule));
+      }
+    }
     // instrument-only: the write-once claim over each pair of loops
     if (opts.instrumentOnly)
       for (AppliedPair &ap : pairPlans)
@@ -1068,13 +1051,6 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
           return failure();
     // the effects over two loops: their obligations, and the box.set plan
     // of the second loop
-    for (auto &[l1, l2, rule] : effectRules) {
-      for (LoopOp l : {l1, l2}) {
-        if (!ruled.count(l) && !rule.getString("refusal"))
-          ++n.ruled;
-        ruled[l].rules.push_back(json::Object(rule));
-      }
-    }
     for (LoopEffectsPlan &ep : effectPlans)
       if (failed(applyLoopEffects(module, program, ep, !opts.instrumentOnly,
                                   ruled[ep.first], ruled[ep.second])))
@@ -1165,6 +1141,22 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
     json::Array as;
     for (Operation *a : info.disjoint)
       as.push_back(assertJson("pair", a));
+    // the pair program assumes every assert of the iteration program it
+    // copies (on a shadow written memory the sea.loop.nowrap asserts
+    // among them). Each of the two programs that accesses a data memory
+    // rests on its --check-inb (loopRulesCheckInb): on a data written
+    // memory the no-wrap premise of the marks is the iteration program's
+    // range check, and under --seam a program's data accesses assume
+    // A-INB; a program with none (shadow accesses only) has no such
+    // premise
+    json::Array restsOn{json::Object{{"program", program.getSymName().str()},
+                                     {"asserts", "all"},
+                                     {"assumed", std::move(assumed)},
+                                     {"dropped", std::move(dropped)}}};
+    for (json::Value &v : loopRulesCheckInb(program))
+      restsOn.push_back(std::move(v));
+    for (json::Value &v : loopRulesCheckInb(*q))
+      restsOn.push_back(std::move(v));
     // two loops: `body` are L1's sites (aligned with `a`), `body_b` L2's
     // (aligned with `b`)
     json::Object sites{{"body", json::Array(info.bodySites)},
@@ -1180,20 +1172,7 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
                                      {"b", json::Array(info.bFresh)}}},
         {"asserts", std::move(as)},
         {"prefix_loops", std::move(prefix)},
-        // the pair program assumes every assert of the iteration
-        // program it copies; the no-wrap premise of the marks is the
-        // updates' range check, A-INB of the iteration program; the
-        // pair program's own accesses rest on A-INB under --seam,
-        // discharged by its own --check-inb
-        {"rests_on",
-         json::Array{json::Object{{"program", program.getSymName().str()},
-                                  {"asserts", "all"},
-                                  {"assumed", std::move(assumed)},
-                                  {"dropped", std::move(dropped)}},
-                     json::Object{{"program", program.getSymName().str()},
-                                  {"check", "check-inb"}},
-                     json::Object{{"program", plan.programName},
-                                  {"check", "check-inb"}}}}};
+        {"rests_on", std::move(restsOn)}};
     checkAssertKeys(*q, json::Array{json::Object(e)});
     opts.manifestPrograms->push_back({plan.programName, std::move(e)});
     return success();

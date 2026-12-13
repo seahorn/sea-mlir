@@ -75,6 +75,12 @@
 // PMAN: "role": "fp.len"
 // PMAN: "rules": [
 // PMAN-NEXT: {
+// PMAN-NEXT: "rests_on": [
+// PMAN-NEXT: {
+// PMAN-NEXT: "check": "check-inb",
+// PMAN-NEXT: "program": "rw"
+// PMAN-NEXT: }
+// PMAN-NEXT: ],
 // PMAN-NEXT: "rule": "footprint",
 // PMAN-NEXT: "status": "applied"
 // PMAN-NEXT: },
