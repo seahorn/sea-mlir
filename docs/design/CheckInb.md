@@ -221,6 +221,27 @@ manifest's argv (argv[0] its own binary), in the job directory. A runner
 outside sea-vc (distributed, threaded, in one process) can take the
 directory and run the parts its own way; the manifest is enough.
 
+The job makes the parts one at a time: each is copied from the program,
+pruned to its assert's cone, optimized, written to disk and freed before
+the next (`makeSplitAssertsPart`, `include/sea/Transforms/Passes.h`).
+Without `--check-inb-dir` / `--split-asserts-dir` the parts go straight
+into the job's temporary directory. With one, they go to a new sibling
+`<dir>.parts-XXXXXX` (mode 0700, in the same parent, so the job needs
+write access there) and are renamed into the job directory once the
+lines before it are printed: nothing goes to `$TMPDIR`. An error before
+then leaves no job directory and no sibling. A run that ends without
+unwinding (a signal, the `--mem-limit` exit, a Yices out-of-memory) can
+leave the sibling or the temporary job directory behind.
+
+The job holds the program, one part and a few fields per part (its
+location, the asserts it assumes), not k copies of the program. Two
+lists stay O(k^2) for k checks of a straight-line program, a word or two
+per assumed assert: the asserts each part assumes, and the
+`sea.split_assert` attributes of the parts, which MLIR keeps in the
+context (uniqued, never freed). The files themselves are O(k n) for k
+checks of a straight-line program of n ops, and so is the time to make
+them: each part runs the optimize stage on its own cone.
+
 The directory is self-contained and can be moved: every path in the
 manifest is relative to the manifest's directory, and a part runs with
 that directory as its working directory. `--config=parts.cfg` names a
@@ -596,10 +617,11 @@ instrument -> optimize -> lower -> optimize -> unique -> optimize each part
 4. *Optimize* again: placement made addresses constant.
 5. *Unique*: `sea-split-asserts` (or `sea-merge-asserts`; or, a hook not
    built yet, groups of g asserts merged within each group: the split's
-   `group` parameter, 1 today). The split consumes the program: the job
-   reads what it reports of it (the counters, the pointer width, the
-   largest object) before, and holds only the parts after
-   (`splitProgramAsserts`; docs/agents/rules.md, "IR handles").
+   `group` parameter, 1 today). The job makes one part at a time
+   (`makeSplitAssertsPart`) and runs step 6 on it before the next ("The
+   manifest" above); the program goes after the last part: the job reads
+   what it reports of it (the counters, the pointer width, the largest
+   object) before (docs/agents/rules.md, "IR handles").
 6. *Optimize each part*, with the rest of `--lower`: `sea-assume-fold`,
    `sea-merge-asserts` (one assert: a no-op), then the tail
    (`sea-split-wide-access`, `sea-expand-intrinsics`, `canonicalize`,

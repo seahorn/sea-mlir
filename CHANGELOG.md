@@ -377,6 +377,23 @@
 
 ### Fixes
 
+- `sea-vc --check-inb` and `--split-asserts` made every part before any
+  ran: one copy of the program per check, pruned to its cone, all in
+  memory at once, so the job's memory grew with the number of checks
+  times the program's size (a job of 5608 checks used up 8 GB before
+  its first part). The job now makes, writes and frees one part at a
+  time; its memory is the program, one part and a few fields per part
+  (`--check-inb` of 1500 accesses of a straight-line program: 2.4 GB ->
+  50 MB; 3000: 9.6 GB -> 110 MB; `--split-asserts` of 1500 asserts:
+  1.4 GB -> 55 MB). The `--split-asserts` manifest is written one part
+  entry at a time, and a part's model is dropped once printed. Output,
+  part numbering and the files of the job directory are unchanged. With
+  `--check-inb-dir` / `--split-asserts-dir` the parts are written to a
+  sibling `<dir>.parts-XXXXXX` first and renamed into the directory
+  (write access to its parent is needed; a run killed by a signal can
+  leave the sibling); without one, straight into the temporary job
+  directory.
+
 - `sea-vc --mem-limit` stopped some memory-limit hits with LLVM's crash
   report ("PLEASE submit a bug report ... Stack dump:") before `result:
   unknown` and `mem-limit: hit`, and `mem-limit-phase: none` under

@@ -1,0 +1,19 @@
+// The --split-asserts / --check-inb job makes one part at a time: its
+// memory is the program and one part, not one copy of the program per
+// assert (O(k n) for k asserts of a straight-line program of n ops).
+// 600 asserts under 200 MB of address space: making every part first
+// needs more than 250 MB (a std::bad_alloc abort), one at a time less
+// than 80 MB (Release and Debug). --split-asserts-only and the lean
+// lowering keep the run short: one part file, a short pipeline per part.
+// ASan reserves terabytes of address space: no RLIMIT_AS under it.
+// UNSUPPORTED: asan
+// REQUIRES: rlimit-as
+RUN: %python %S/Inputs/straight-loads.py 600 > %t.mlir
+RUN: rm -rf %t.dir
+RUN: sh -c 'ulimit -v 200000 && exec sea-vc "$0" --lower --split-asserts --split-asserts-only=part=0 --vcgen-only --lower-opt=false --lower-disable=sccp,assume-fold,prune-edges,normalize-bool --split-asserts-dir="$1"' %t.mlir %t.dir | FileCheck %s
+CHECK: split-asserts.split: folded=0 parts=600 trivial=0 to-solve=600
+CHECK: split-asserts.only: part=0 asserts=600 unchecked=599
+CHECK: result: none
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

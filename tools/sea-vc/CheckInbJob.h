@@ -934,6 +934,27 @@ inline std::string selectorText(const AssertWhere &w, unsigned index) {
 /// removed (or folded to true) are the ones `folded=` counts.
 inline constexpr llvm::StringLiteral kJobAssertAttr = "sea.split_asserts_job";
 
+/// A new directory, mode 0700, named by \p model with each `%` a random
+/// hex digit (in the system's temporary directory if \p inTemp); its path
+/// in \p out.
+inline std::error_code makeUniqueDirectory(const llvm::Twine &model,
+                                           bool inTemp, std::string &out) {
+  std::error_code ec;
+  for (int tries = 0; tries < 128; ++tries) {
+    llvm::SmallString<256> p;
+    llvm::sys::fs::createUniquePath(model, p, inTemp);
+    ec = llvm::sys::fs::create_directory(p, /*IgnoreExisting=*/false,
+                                         llvm::sys::fs::perms::owner_all);
+    if (!ec) {
+      out = p.str().str();
+      return ec;
+    }
+    if (ec != std::errc::file_exists)
+      return ec;
+  }
+  return ec;
+}
+
 inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                   out::Emitter &out) {
   using Clock = std::chrono::steady_clock;
@@ -951,10 +972,14 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // one pass manager run at a time, on one thread (the passes report
   // through the shared diagnostics)
   ctx->disableMultithreading();
-  auto run = [&](llvm::function_ref<void(mlir::OpPassManager &)> add) {
+  auto runOn = [&](mlir::ModuleOp m,
+                   llvm::function_ref<void(mlir::OpPassManager &)> add) {
     mlir::PassManager pm(ctx);
     add(pm.nest<ProgramOp>());
-    return pm.run(module);
+    return pm.run(m);
+  };
+  auto run = [&](llvm::function_ref<void(mlir::OpPassManager &)> add) {
+    return runOn(module, add);
   };
   const std::string pfx = o.prefix().str();
   // the program before the lowering, for the parts' replay (writeAbstract)
@@ -1076,12 +1101,43 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       lemmaNames.push_back(llvm::cast<mlir::StringAttr>(l).getValue().str());
   const uint64_t atStart = o.splitAsserts() ? assertsAtStart : facts.left;
   const uint64_t folded = atStart > beforeSplit ? atStart - beforeSplit : 0;
-  // the split consumes the program (Passes.h, "IR handles across passes"):
-  // from here on only the parts and the facts above
-  llvm::SmallVector<ProgramOp> parts;
-  if (mlir::failed(
-          splitProgramAsserts(module, std::exchange(program, nullptr), parts)))
+  // the split, one part at a time: a part is a copy of the program pruned
+  // to its assert's cone, so the parts of k asserts hold O(k) copies at
+  // once. Each part is made, read, optimized, checked and (when it runs)
+  // written to a staging directory, then freed; step 1 moves the files
+  // into the job directory. The program goes after the last part (from
+  // then on only the parts' data and the facts above)
+  // the program's asserts in split order (part i checks assert i): their
+  // locations (a part's assumed asserts are named by the parts that check
+  // them, checked), and what selects them (--split-asserts-only, before
+  // any part is made: a selector that matches no assert or several writes
+  // no part)
+  std::vector<mlir::Location> assertLocs;
+  std::vector<AssertWhere> assertWhereList;
+  program.walk([&](AssertOp a) {
+    assertLocs.push_back(a.getLoc());
+    AssertWhere w = assertWhere(a);
+    // --split-asserts: the assert's name (a check of --check-inb has its
+    // access's location, whose name is no name of the check)
+    if (!o.splitAsserts())
+      w.name.clear();
+    assertWhereList.push_back(std::move(w));
+  });
+  // a program with no assert has no part (and is not checked for covers)
+  unsigned nParts = 0;
+  if (!assertLocs.empty()) {
+    mlir::FailureOr<unsigned> k = splitAssertsCount(program);
+    if (mlir::failed(k))
+      return 1;
+    nParts = *k;
+  }
+  if (assertLocs.size() != nParts) {
+    diag::error("vc.check-inb-part",
+                "sea-split-asserts: " + llvm::Twine(nParts) + " parts of " +
+                    llvm::Twine(assertLocs.size()) +
+                    " asserts (a bug of sea-split-asserts)");
     return 1;
+  }
   // each part's check, before its own optimize merges it
   struct PartCheck {
     int64_t id = -1;
@@ -1090,16 +1146,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     std::vector<std::string> atInlined;
     /// the name of its location (locNameOf), else empty
     std::string name;
-    /// the asserts the part assumes (sea-split-asserts), with locations
-    /// and their call sites (inlinedAtTexts, one per location)
+    /// the number of asserts the part assumes (sea-split-asserts)
     int64_t assumed = -1;
-    std::vector<std::string> assumedAt;
-    std::vector<std::vector<std::string>> assumedAtInlined;
-    /// their split indices (assumed_index), parallel to assumedAt: the
-    /// part numbers of the parts that check them
+    /// --split-asserts: the part numbers of the parts that check them (their
+    /// split indices, the same: one program is split, its parts in index
+    /// order; checked). Their locations are those parts' `at`
     std::vector<int64_t> assumedIndex;
-    /// the part's own split index (index), -1 when not set
-    int64_t splitIndex = -1;
     /// `i/n`: the assert is conjunct i of n of a split recovered condition
     /// (kRecoveredConjunctAttr), else empty
     std::string conjunct;
@@ -1110,7 +1162,92 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     std::string lemma;
   };
   std::vector<PartCheck> partChecks;
-  for (ProgramOp part : parts) {
+  partChecks.reserve(nParts);
+  // --split-asserts-only: the one assert to check, among every assert that
+  // has a `split-asserts.part` line (the parts, then the asserts settled
+  // before the split, numbered after them). Exactly one must match: none
+  // or several stop the job before any part is written (reported after
+  // the parts are made, whose errors come first)
+  std::optional<unsigned> selected;
+  auto whereOf = [&](unsigned i) {
+    if (i < nParts)
+      return assertWhereList[i];
+    return settled[i - nParts];
+  };
+  const unsigned assertLines = nParts + settled.size();
+  std::vector<unsigned> hits;
+  if (o.only) {
+    for (unsigned i = 0; i < assertLines; ++i)
+      if (matchesSelector(*o.only, whereOf(i), i))
+        hits.push_back(i);
+    if (hits.size() == 1)
+      selected = hits.front();
+  }
+  const bool selectionFailed = o.only && hits.size() != 1;
+  auto skip = [&](unsigned i) { return selected && *selected != i; };
+  // where the parts' files go as they are made, before the job directory
+  // is announced (after the lines the job prints first): without
+  // --<pfx>-dir, the job's temporary directory itself; with it, a new
+  // sibling `<dir>.parts-XXXXXX` (one filesystem: step 1 renames), so
+  // nothing goes to $TMPDIR. Made at the first part. An error before step
+  // 1 leaves neither (a kept temporary directory is kept from step 1 on)
+  const bool tempDir = o.dir.empty();
+  const bool keepDir = !tempDir || o.keep || o.prepareOnly;
+  std::string tempJobDir, stage;
+  bool stepOne = false;
+  auto removeDirs = llvm::scope_exit([&] {
+    if (!tempDir && !stage.empty())
+      (void)llvm::sys::fs::remove_directories(stage);
+    if (!tempJobDir.empty() && (!stepOne || !keepDir))
+      (void)llvm::sys::fs::remove_directories(tempJobDir);
+  });
+  auto makeTempJobDir = [&]() -> bool {
+    if (!tempJobDir.empty())
+      return true;
+    if (std::error_code ec = makeUniqueDirectory("sea-vc-" + pfx + "-%%%%%%",
+                                                 /*inTemp=*/true, tempJobDir)) {
+      diag::error("vc." + pfx + "-dir",
+                  "cannot make a temporary directory: " + ec.message());
+      return false;
+    }
+    return true;
+  };
+  auto makeStage = [&]() -> bool {
+    if (tempDir) {
+      if (!makeTempJobDir())
+        return false;
+      stage = tempJobDir;
+      return true;
+    }
+    llvm::SmallString<256> abs(o.dir);
+    (void)llvm::sys::fs::make_absolute(abs);
+    while (abs.size() > 1 && llvm::sys::path::is_separator(abs.back()))
+      abs.pop_back();
+    std::error_code ec;
+    if (llvm::StringRef parent = llvm::sys::path::parent_path(abs);
+        !parent.empty())
+      ec = llvm::sys::fs::create_directories(parent);
+    if (!ec)
+      ec = makeUniqueDirectory(abs + ".parts-%%%%%%", /*inTemp=*/false, stage);
+    if (ec) {
+      diag::error("vc." + pfx + "-dir",
+                  "cannot make " + o.dir + ": " + ec.message());
+      return false;
+    }
+    return true;
+  };
+  // a part whose assert folded to true needs no solver: unsat
+  std::vector<bool> trivial;
+  trivial.reserve(nParts);
+  uint64_t trivialN = 0;
+  for (unsigned i = 0; i < nParts; ++i) {
+    // the part alone in a module of its own, as the part process reads it
+    mlir::OwningOpRef<mlir::ModuleOp> partModule =
+        mlir::ModuleOp::create(mlir::UnknownLoc::get(ctx));
+    mlir::OpBuilder pb = mlir::OpBuilder::atBlockEnd(partModule->getBody());
+    ProgramOp part = makeSplitAssertsPart(program, i, nParts, pb);
+    if (!part)
+      return 1;
     AssertOp a;
     part.walk([&](AssertOp x) { a = x; });
     if (!a) {
@@ -1121,145 +1258,93 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     AssertWhere w = assertWhere(a);
     pc.at = w.at;
     pc.atInlined = w.atInlined;
-    // --split-asserts: the assert's name (a check of --check-inb has its
-    // access's location, whose name is no name of the check)
     if (o.splitAsserts())
       pc.name = w.name;
     pc.conjunct = w.conjunct;
     pc.lemma = w.lemma;
+    int64_t splitIndex = -1;
+    std::vector<mlir::Attribute> assumedLocs;
     if (auto d = part->getAttrOfType<mlir::DictionaryAttr>(kSplitAssertAttr)) {
       if (auto n = d.getAs<mlir::IntegerAttr>("assumed"))
         pc.assumed = n.getInt();
-      if (auto locs = d.getAs<mlir::ArrayAttr>("assumed_at"))
-        for (mlir::Attribute l : locs)
-          if (auto la = llvm::dyn_cast<mlir::LocationAttr>(l)) {
-            pc.assumedAt.push_back(locText(mlir::Location(la)));
-            pc.assumedAtInlined.push_back(inlinedAtTexts(mlir::Location(la)));
-          }
-      if (auto js = d.getAs<mlir::DenseI64ArrayAttr>("assumed_index"))
-        pc.assumedIndex.assign(js.asArrayRef().begin(), js.asArrayRef().end());
+      if (o.splitAsserts()) {
+        if (auto locs = d.getAs<mlir::ArrayAttr>("assumed_at"))
+          assumedLocs.assign(locs.begin(), locs.end());
+        if (auto js = d.getAs<mlir::DenseI64ArrayAttr>("assumed_index"))
+          pc.assumedIndex.assign(js.asArrayRef().begin(),
+                                 js.asArrayRef().end());
+      }
       if (auto n = d.getAs<mlir::IntegerAttr>("index"))
-        pc.splitIndex = n.getInt();
+        splitIndex = n.getInt();
     }
     if (auto id = a->getAttrOfType<mlir::IntegerAttr>(kInbCheckAttr))
       pc.id = id.getInt();
     if (auto ps = a->getAttrOfType<mlir::ArrayAttr>(kLemmaZ3ParamsAttr))
       for (mlir::Attribute p : ps)
         pc.z3Params.push_back(llvm::cast<mlir::StringAttr>(p).getValue().str());
-    partChecks.push_back(pc);
-  }
-  // --split-asserts: an assumed assert is named by the part that checks it,
-  // its split index -> that part's number (the same here: one program is
-  // split, its parts in index order; checked)
-  if (o.splitAsserts()) {
-    llvm::DenseMap<int64_t, unsigned> partOf;
-    for (auto [k, pc] : llvm::enumerate(partChecks))
-      partOf[pc.splitIndex] = k;
-    for (auto [k, pc] : llvm::enumerate(partChecks)) {
-      if (pc.assumedIndex.size() != pc.assumedAt.size()) {
+    // --split-asserts: an assumed assert is named by the part that checks
+    // it: its split index is that part's number, and its location that
+    // part's assert's
+    if (o.splitAsserts()) {
+      if (splitIndex != int64_t(i) || a.getLoc() != assertLocs[i] ||
+          pc.assumedIndex.size() != assumedLocs.size()) {
         diag::error("vc.check-inb-part",
-                    "sea-split-asserts: part " + llvm::Twine(k) +
-                        " has no index for each assumed assert (a bug of "
+                    "sea-split-asserts: part " + llvm::Twine(i) +
+                        " is not the part of assert " + llvm::Twine(i) +
+                        " with an index for each assumed assert (a bug of "
                         "sea-split-asserts)");
         return 1;
       }
-      for (int64_t &j : pc.assumedIndex) {
-        auto it = partOf.find(j);
-        if (it == partOf.end()) {
+      for (auto [j, l] : llvm::zip_equal(pc.assumedIndex, assumedLocs))
+        if (j < 0 || uint64_t(j) >= nParts ||
+            l != mlir::Attribute(assertLocs[j])) {
           diag::error("vc.check-inb-part",
-                      "sea-split-asserts: part " + llvm::Twine(k) +
+                      "sea-split-asserts: part " + llvm::Twine(i) +
                           " assumes assert " + llvm::Twine(j) +
-                          ", which is no part (a bug of sea-split-asserts)");
+                          ", which is no part at its location (a bug of "
+                          "sea-split-asserts)");
           return 1;
         }
-        j = it->second;
-      }
     }
-  }
-  // optimize each part with the rest of --lower: the fold of facts (the
-  // earlier checks are assumes now), merge (one assert), the tail
-  if (mlir::failed(run([&](mlir::OpPassManager &prog) {
-        addVCAssumeFold(prog, o.lower);
-        prog.addPass(createMergeAssertsPass());
-        addVCLowerTail(prog, o.lower);
-      })))
-    return 1;
-  // a part whose assert folded to true needs no solver: unsat
-  std::vector<bool> trivial;
-  uint64_t trivialN = 0;
-  for (ProgramOp part : parts) {
+    // what selects the part is what selected it before it was made
+    // (--split-asserts-only)
+    const AssertWhere &sw = assertWhereList[i];
+    if (sw.at != pc.at || sw.atInlined != pc.atInlined || sw.name != pc.name ||
+        sw.conjunct != pc.conjunct || sw.lemma != pc.lemma) {
+      diag::error("vc.check-inb-part",
+                  "sea-split-asserts: part " + llvm::Twine(i) +
+                      " checks an assert other than assert " + llvm::Twine(i) +
+                      " (a bug of sea-split-asserts)");
+      return 1;
+    }
+    partChecks.push_back(std::move(pc));
+    // optimize the part with the rest of --lower: the fold of facts (the
+    // earlier checks are assumes now), merge (one assert), the tail
+    if (mlir::failed(runOn(*partModule, [&](mlir::OpPassManager &prog) {
+          addVCAssumeFold(prog, o.lower);
+          prog.addPass(createMergeAssertsPass());
+          addVCLowerTail(prog, o.lower);
+        })))
+      return 1;
     bool t = true;
-    part.walk([&](AssertOp a) {
-      t = t && mlir::matchPattern(a.getCond(), mlir::m_One());
+    part.walk([&](AssertOp x) {
+      t = t && mlir::matchPattern(x.getCond(), mlir::m_One());
     });
     trivial.push_back(t);
     trivialN += t;
-  }
-  // --split-asserts-only: the one assert to check, among every assert that
-  // has a `split-asserts.part` line (the parts, then the asserts settled
-  // before the split, numbered after them). Exactly one must match: none
-  // or several stop the job before any part is written
-  std::optional<unsigned> selected;
-  auto whereOf = [&](unsigned i) {
-    if (i < parts.size()) {
-      const PartCheck &pc = partChecks[i];
-      return AssertWhere{pc.at, pc.atInlined, pc.name, pc.conjunct, pc.lemma};
-    }
-    return settled[i - parts.size()];
-  };
-  const unsigned assertLines = parts.size() + settled.size();
-  if (o.only) {
-    std::vector<unsigned> hits;
-    for (unsigned i = 0; i < assertLines; ++i)
-      if (matchesSelector(*o.only, whereOf(i), i))
-        hits.push_back(i);
-    if (hits.size() != 1) {
-      // the candidates, as selectors to copy: the matches, or (none) the
-      // asserts there are, the first 10
-      std::vector<unsigned> shown = hits;
-      if (hits.empty())
-        for (unsigned i = 0; i < assertLines && i < 10; ++i)
-          shown.push_back(i);
-      std::string msg = "--split-asserts-only='" + o.only->text + "': ";
-      if (hits.empty())
-        msg += "no assert matches (" + std::to_string(assertLines) +
-               " asserts; no part run)";
-      else
-        msg += std::to_string(hits.size()) +
-               " asserts match (no part run); add fields of the one meant "
-               "(inlined-at=, conjunct=, or part=, the number after "
-               "`split-asserts.part:`)";
-      for (unsigned i : shown)
-        msg += "\n  " + selectorText(whereOf(i), i);
-      if (hits.empty() && assertLines > shown.size())
-        msg += "\n  ... " + std::to_string(assertLines - shown.size()) +
-               " more: run without --split-asserts-only for every "
-               "`split-asserts.part` line";
-      if (hits.empty() && folded > 0 && settled.empty())
-        msg += "\n  the " + std::to_string(folded) +
-               " asserts settled before the split are not known by name "
-               "(vc.split-asserts-folded-unknown)";
-      diag::error(hits.empty() ? "vc.split-asserts-only-none"
-                               : "vc.split-asserts-only-ambiguous",
-                  msg);
-      return 1;
-    }
-    selected = hits.front();
-  }
-  auto skip = [&](unsigned i) { return selected && *selected != i; };
-  // --split / --split-leaves: each part resolves the selectors on its own
-  // program, which is this one printed and read back, after --print-refs
-  // and --sink-assumes if given. Resolved here first, on a copy of every
-  // part that runs, before any is written: a selector that finds nothing
-  // or is ambiguous in a part stops the job with the one query's error,
-  // instead of one error line per part
-  if (!o.splitBool.empty() || !o.splitLeaves.empty()) {
-    for (auto [i, part] : llvm::enumerate(parts)) {
-      if (trivial[i] || skip(i))
-        continue;
-      // the part alone in a module of its own, as the part process reads
-      // it (ValueNames numbers the parent op: not every part's module), and
-      // the passes below leave parts[i] as it is
+    if (t || skip(i) || selectionFailed)
+      continue;
+    // --split / --split-leaves: each part resolves the selectors on its
+    // own program, which is this one printed and read back, after
+    // --print-refs and --sink-assumes if given. Resolved here first, on a
+    // copy of every part that runs, before any is written to the job
+    // directory: a selector that finds nothing or is ambiguous in a part
+    // stops the job with the one query's error, instead of one error line
+    // per part
+    if (!o.splitBool.empty() || !o.splitLeaves.empty()) {
+      // the passes below leave the part as it is (ValueNames numbers the
+      // parent op: the copy's module is the part's, as the part process
+      // reads it)
       mlir::OwningOpRef<mlir::ModuleOp> copy =
           mlir::ModuleOp::create(part.getLoc());
       copy->push_back(part->clone());
@@ -1283,16 +1368,64 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
            mlir::failed(resolveSplitTargets(
                target, o.splitLeaves, SplitTarget::Kind::Leaves, targets, error,
                /*namesSelectable=*/false)))) {
+        const PartCheck &pcI = partChecks[i];
         diag::error("vc.split-target",
                     "--" + pfx + " part " + std::to_string(i) +
-                        " (at=" + partChecks[i].at +
-                        inlinedAtText(partChecks[i].atInlined) +
+                        " (at=" + pcI.at + inlinedAtText(pcI.atInlined) +
                         ", no part run): " + error + "\n  under --" + pfx +
                         ", select by @<file>:<line>[:<col>] or nd.<site>: "
                         "value and block names are numbered per part");
         return 1;
       }
     }
+    // the part alone, with its source locations, staged
+    if (stage.empty() && !makeStage())
+      return 1;
+    // the job accounts for the obligations (every part run, else
+    // split-asserts.under): a part whose lemma asserts the split removed
+    // does not report assume.lemma-obligations of its own
+    part->removeAttr(kLemmasAttr);
+    if (mlir::failed(writeFileAtomic(
+            stage + "/part-" + std::to_string(i) + ".mlir",
+            [&](llvm::raw_ostream &os) {
+              partModule->print(os, mlir::OpPrintingFlags().enableDebugInfo());
+              return mlir::success();
+            },
+            "vc." + pfx + "-dir", "--" + pfx + " part")))
+      return 1;
+  }
+  program.erase();
+  program = nullptr;
+  if (selectionFailed) {
+    // the candidates, as selectors to copy: the matches, or (none) the
+    // asserts there are, the first 10
+    std::vector<unsigned> shown = hits;
+    if (hits.empty())
+      for (unsigned i = 0; i < assertLines && i < 10; ++i)
+        shown.push_back(i);
+    std::string msg = "--split-asserts-only='" + o.only->text + "': ";
+    if (hits.empty())
+      msg += "no assert matches (" + std::to_string(assertLines) +
+             " asserts; no part run)";
+    else
+      msg += std::to_string(hits.size()) +
+             " asserts match (no part run); add fields of the one meant "
+             "(inlined-at=, conjunct=, or part=, the number after "
+             "`split-asserts.part:`)";
+    for (unsigned i : shown)
+      msg += "\n  " + selectorText(whereOf(i), i);
+    if (hits.empty() && assertLines > shown.size())
+      msg += "\n  ... " + std::to_string(assertLines - shown.size()) +
+             " more: run without --split-asserts-only for every "
+             "`split-asserts.part` line";
+    if (hits.empty() && folded > 0 && settled.empty())
+      msg += "\n  the " + std::to_string(folded) +
+             " asserts settled before the split are not known by name "
+             "(vc.split-asserts-folded-unknown)";
+    diag::error(hits.empty() ? "vc.split-asserts-only-none"
+                             : "vc.split-asserts-only-ambiguous",
+                msg);
+    return 1;
   }
   if (!o.splitAsserts()) {
     out::Record rec("check-inb.solver");
@@ -1310,13 +1443,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   {
     out::Record rec(pfx + ".split");
     rec.num("folded", folded)
-        .num("parts", parts.size())
+        .num("parts", nParts)
         .num("trivial", trivialN)
-        .num("to_solve", parts.size() - trivialN);
+        .num("to_solve", nParts - trivialN);
     rec.text = llvm::formatv("{4}.split: folded={0} parts={1} "
                              "trivial={2} to-solve={3}",
-                             folded, parts.size(), trivialN,
-                             parts.size() - trivialN, pfx)
+                             folded, nParts, trivialN, nParts - trivialN, pfx)
                    .str();
     out.emit(rec);
   }
@@ -1338,7 +1470,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // true` while a halt is reachable (cause folded: the folds settled every
   // assert, or there was none); with no reachable halt no guarantee is left
   // (cause no-assert, VCGen's goalConstantCause)
-  if (o.splitAsserts() && parts.empty()) {
+  if (o.splitAsserts() && nParts == 0) {
     if (staticallySafe)
       out.lines() << "vc.statically-safe: no reachable sea.halt (every path "
                      "is blocked; the assertion cannot fail)\n";
@@ -1386,16 +1518,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
 
   // the work directory
   std::string dir = o.dir;
-  bool tempDir = dir.empty();
   if (tempDir) {
-    llvm::SmallString<128> d;
-    if (std::error_code ec =
-            llvm::sys::fs::createUniqueDirectory("sea-vc-" + pfx, d)) {
-      diag::error("vc." + pfx + "-dir",
-                  "cannot make a temporary directory: " + ec.message());
+    if (!makeTempJobDir())
       return 1;
-    }
-    dir = d.str().str();
+    dir = tempJobDir;
   } else if (std::error_code ec = llvm::sys::fs::create_directories(dir)) {
     diag::error("vc." + pfx + "-dir",
                 "cannot make " + dir + ": " + ec.message());
@@ -1408,12 +1534,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     dir = abs.str().str();
   }
   // a temporary directory goes on every return from here, unless kept
-  // (--check-inb-keep, --vcgen-only)
-  const bool keepDir = !tempDir || o.keep || o.prepareOnly;
-  auto removeTemp = llvm::scope_exit([&] {
-    if (!keepDir)
-      (void)llvm::sys::fs::remove_directories(dir);
-  });
+  // (--check-inb-keep, --vcgen-only; removeDirs)
+  stepOne = true;
   if (keepDir) {
     out::Record rec(pfx + "-dir");
     rec.str("path", dir);
@@ -1552,7 +1674,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
           "vc." + pfx + "-dir", "--" + pfx + " abstract program")))
     return 1;
   std::vector<PartSpec> specs;
-  for (auto [i, part] : llvm::enumerate(parts)) {
+  for (unsigned i = 0; i < nParts; ++i) {
     if (trivial[i] || skip(i))
       continue;
     PartSpec sp;
@@ -1565,26 +1687,27 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     sp.mlir = base + ".mlir";
     sp.stdoutFile = base + ".jsonl";
     sp.stderrFile = base + ".err";
-    std::string mlirPath = dir + "/" + sp.mlir;
-    {
-      // the part alone, with its source locations
-      mlir::OpBuilder b(ctx);
-      mlir::OwningOpRef<mlir::ModuleOp> m =
-          mlir::ModuleOp::create(b.getUnknownLoc());
-      mlir::Operation *c = part->clone();
-      // the job accounts for the obligations (every part run, else
-      // split-asserts.under): a part whose lemma asserts the split removed
-      // does not report assume.lemma-obligations of its own
-      c->removeAttr(kLemmasAttr);
-      m->getBody()->push_back(c);
+    // the part, staged when it was made (in the job directory already
+    // when it is a temporary one): moved, else copied whole
+    std::string staged = stage + "/" + sp.mlir, mlirPath = dir + "/" + sp.mlir;
+    if (!tempDir && llvm::sys::fs::rename(staged, mlirPath)) {
+      llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buf =
+          llvm::MemoryBuffer::getFile(staged);
+      if (!buf) {
+        diag::error("vc." + pfx + "-dir", "--" + pfx + " part: cannot read '" +
+                                              staged +
+                                              "': " + buf.getError().message());
+        return 1;
+      }
       if (mlir::failed(writeFileAtomic(
               mlirPath,
               [&](llvm::raw_ostream &os) {
-                m->print(os, mlir::OpPrintingFlags().enableDebugInfo());
+                os << (*buf)->getBuffer();
                 return mlir::success();
               },
               "vc." + pfx + "-dir", "--" + pfx + " part")))
         return 1;
+      (void)llvm::sys::fs::remove(staged);
     }
     // argv[0] names the tool, a runner substitutes its binary; paths are
     // relative to the job directory, the working directory of a part
@@ -1608,8 +1731,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     specs.push_back(std::move(sp));
   }
   {
-    llvm::json::Array partsJ;
-    for (const PartSpec &sp : specs) {
+    // a part's entry, made as it is written (the entries of --split-asserts
+    // list the asserts each part assumes: O(k) each)
+    auto partJson = [&](const PartSpec &sp) {
       llvm::json::Array argv;
       for (const std::string &s : sp.argv)
         argv.push_back(s);
@@ -1629,16 +1753,17 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       if (o.splitAsserts()) {
         const PartCheck &pc = partChecks[sp.index];
         llvm::json::Array locs;
-        for (const std::string &l : pc.assumedAt)
-          locs.push_back(l);
+        for (int64_t j : pc.assumedIndex)
+          locs.push_back(partChecks[j].at);
         pj["assumed"] = pc.assumed;
         pj["assumed_at"] = std::move(locs);
         // parallel to assumed_at, only when one of them was inlined
-        if (llvm::any_of(pc.assumedAtInlined,
-                         [](const auto &v) { return !v.empty(); })) {
+        if (llvm::any_of(pc.assumedIndex, [&](int64_t j) {
+              return !partChecks[j].atInlined.empty();
+            })) {
           llvm::json::Array lists;
-          for (const std::vector<std::string> &v : pc.assumedAtInlined)
-            lists.push_back(llvm::json::Array(v));
+          for (int64_t j : pc.assumedIndex)
+            lists.push_back(llvm::json::Array(partChecks[j].atInlined));
           pj["assumed_at_inlined"] = std::move(lists);
         }
         if (!pc.conjunct.empty())
@@ -1646,8 +1771,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       } else {
         pj["check_id"] = sp.checkId;
       }
-      partsJ.push_back(std::move(pj));
-    }
+      return pj;
+    };
     llvm::json::Array jobArgs;
     for (const std::string &s : o.jobArgs)
       jobArgs.push_back(s);
@@ -1675,16 +1800,15 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
          o.splitAsserts()
              ? llvm::json::Object{{"asserts", int64_t(assertsAtStart)},
                                   {"folded", int64_t(folded)},
-                                  {"parts", int64_t(parts.size())},
+                                  {"parts", int64_t(nParts)},
                                   {"trivial", int64_t(trivialN)}}
              : llvm::json::Object{{"checks", int64_t(facts.checks)},
                                   {"static", int64_t(facts.staticN)},
                                   {"left", int64_t(facts.left)},
                                   {"zero_length", int64_t(facts.zero)},
                                   {"folded", int64_t(folded)},
-                                  {"parts", int64_t(parts.size())},
-                                  {"trivial", int64_t(trivialN)}}},
-        {"parts", std::move(partsJ)}};
+                                  {"parts", int64_t(nParts)},
+                                  {"trivial", int64_t(trivialN)}}}};
     if (abstractCopy)
       manifest["abstract"] = abstractFile;
     // --split-asserts-only: the selector and the assert it selected (the
@@ -1715,9 +1839,26 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (mlir::failed(writeFileAtomic(
             dir + "/manifest.json",
             [&](llvm::raw_ostream &os) {
-              os << llvm::formatv("{0:2}",
-                                  llvm::json::Value(std::move(manifest)))
-                 << "\n";
+              // as llvm::json prints the whole object (keys sorted,
+              // indent 2), with `parts` streamed one entry at a time
+              std::vector<std::string> keys{"parts"};
+              for (const auto &kv : manifest)
+                keys.push_back(kv.first.str());
+              llvm::sort(keys);
+              llvm::json::OStream j(os, 2);
+              j.object([&] {
+                for (const std::string &k : keys) {
+                  if (k != "parts") {
+                    j.attribute(k, *manifest.get(k));
+                    continue;
+                  }
+                  j.attributeArray(k, [&] {
+                    for (const PartSpec &sp : specs)
+                      j.value(partJson(sp));
+                  });
+                }
+              });
+              os << "\n";
               return mlir::success();
             },
             "vc." + pfx + "-dir", "--" + pfx + " manifest")))
@@ -1741,14 +1882,16 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // --split-asserts-log: the asserts part i assumed, by location, name and
   // the number of the part that checks each
   auto emitAssumed = [&](unsigned i) {
-    const std::vector<std::string> &locs = partChecks[i].assumedAt;
     out::Record ar("split-asserts.assumed");
-    const std::vector<std::vector<std::string>> &sitesOf =
-        partChecks[i].assumedAtInlined;
+    // each assumed assert is the assert of the part that checks it
     const std::vector<int64_t> &partsOf = partChecks[i].assumedIndex;
-    std::vector<std::string> names;
-    for (int64_t j : partsOf)
+    std::vector<std::string> locs, names;
+    std::vector<std::vector<std::string>> sitesOf;
+    for (int64_t j : partsOf) {
+      locs.push_back(partChecks[j].at);
+      sitesOf.push_back(partChecks[j].atInlined);
       names.push_back(partChecks[j].name);
+    }
     ar.num("part", i).set("at", out::jstrs(locs));
     // parallel to `at`, only when one of them was inlined
     if (std::string v = inlinedListJson(sitesOf); !v.empty())
@@ -1803,7 +1946,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // step 2: run the parts, from the data the manifest was written from, in
   // the order of the parts (a trivial part has its line in its place)
   size_t nextSpec = 0;
-  for (unsigned i = 0; i < parts.size(); ++i) {
+  for (unsigned i = 0; i < nParts; ++i) {
     if (skip(i))
       continue;
     if (trivial[i]) {
@@ -2001,11 +2144,14 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       out.emit(er);
     }
     out.flush();
-    runs.push_back(r);
+    // the model is printed: the summary does not read it (a sat part's
+    // model can name every nondet of its cone, O(k n) for all parts)
+    r.model = {};
+    runs.push_back(std::move(r));
   }
   for (auto [k, w] : llvm::enumerate(settled))
-    if (!skip(parts.size() + k))
-      emitSettled(parts.size() + k, w, -1, "split");
+    if (!skip(nParts + k))
+      emitSettled(nParts + k, w, -1, "split");
 
   unsigned unsat = 0, sat = 0, unknown = 0, premise = 0, other = 0;
   std::vector<double> times;
@@ -2127,8 +2273,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // part assumes, which no part of this run checks (in a run of every
     // part, their own parts do). An assert settled before the split has
     // no part, and what the folds used is not known: assumed too
-    if (selected &&
-        (*selected >= parts.size() || partChecks[*selected].assumed != 0))
+    if (selected && (*selected >= nParts || partChecks[*selected].assumed != 0))
       under.insert("earlier-asserts");
     // --split-asserts-only: every lemma whose obligation this run does not
     // check whole (an assert of its branch other than the selected one,
