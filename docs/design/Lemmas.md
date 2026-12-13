@@ -255,8 +255,7 @@ is `mode=obligations`, the lowering above.
 - `--recover-asserts` refuses lemmas (`lemma.job`): it
   reads SeaHorn's one error block, and the obligations are asserts of
   branches of their own. `--range-fold=check` and `--ptr-companion=check`
-  run: their checks are separate jobs too, but the program's own sea-vc
-  run (the property job) checks the obligations their premises rest on.
+  run with the lowering above; next section, "The paranoid jobs".
 - Without `--lower` a module with lemmas is error `lemma.lower`: each
   obligation is a branch with its own asserts and `sea.halt`, and only the
   lowering merges them into the BMC form.
@@ -330,6 +329,50 @@ Rejected:
 - Dropping the applications: sound, but the job loses the facts its own
   proofs may need, so an answer may be unknown or a slow proof where the
   lemma was written to help: incompleteness, not unsoundness.
+
+### The paranoid jobs: the lowering of the run they check
+
+`--range-fold=check` and `--ptr-companion=check` drop the program's
+asserts too, but they keep the lowering of the program's own run
+(`assert R(t); assume E(t)` at each application, the obligation
+branches), not the implication. Their checks are not syntactic: the
+range-fold job checks the folds `sea-range-fold` decides on the program,
+which use the facts of dominating assumes, an ensures among them; the
+companion job checks the guards of the split pointer loads the encoding
+makes, after the folds. So each must see the program of the run it checks
+(RangeFold.md: the check job "covers exactly the folds a fold run
+makes"). With the implication, a fold made from an ensures in the fold
+run has no check in the job: `test/VC/lemma-range-fold-check.mlir`, where
+the fold run folds a comparison by the ensures (`icmp=1`) and the job
+checks it (`checks=2`), while on the implication form the job has
+`checks=0`. `test/VC/lemma-ptr-companion-check.mlir` pins the companion
+job: a valid lemma whose requires the program does not establish sends
+every execution, under its ensures, to the arm that stores a pointer's
+bytes, so the job is unsat; the property run fails the requires (step 1
+below). The three jobs above insert their checks per access or
+promise before any pass uses an assume (sea-check-inb on the abstract
+program; sea-check-align and sea-check-ptr-index before sea-assume-fold
+in the lowering), so the implication removes none of their checks.
+
+Why the dropped requires is sound for these two jobs. An argument in
+prose, not machine-checked:
+
+1. Order. Let e be an execution of the program and f its first failing
+   assert (or none). Before f, e passed R at every application, so if
+   the lemmas are valid E held there: e meets every assume the job keeps
+   on its path up to f. The job's unsat makes every fold (every split
+   load's guard) before f valid on e, so the run's folded program behaves
+   as e up to f and fails at f. A fold after f does not change the
+   failure condition at f (a fold settles a value at its definition from
+   assumes dominating it). So the run's verdict is the program's, given
+   valid lemmas.
+2. The lemmas. The run proves the obligations with the same folds. In
+   L's branch the job keeps `assume R_L` and, at an application of K in
+   L's body, `assume E_K` with R_K dropped. By induction over the apply
+   graph (acyclic, `lemma.cycle`): a lemma that applies none has a branch
+   whose kept assumes are its own requires only, so step 1 with no lemma
+   assumed makes its run's verdict exact; a lemma whose applied lemmas
+   are valid gets step 1 with them.
 
 `--recover-asserts` stays refused: it is the property job (its asserts
 are the program's), so its run is where obligations are checked, and it
