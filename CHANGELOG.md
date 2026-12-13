@@ -355,9 +355,9 @@
   only `skipped=` of the summary counted it.
 - The `vc.solve-timeout` warning names `--ackermannize=off` when the
   Ackermann lowering lowered an array.
-- `vc.seam-companion-unmirrored` points to a constant shadow
-  (`sea.mem.const %c shadow`) and `sea.memhavoc` of the region; there is
-  no nondet shadow memory.
+- `vc.seam-companion-unmirrored` points to the shadow roots for
+  metadata: `sea.mem.nondet ... shadow` for arbitrary cells (above),
+  `sea.mem.const %c shadow` for constant ones.
 
 ### Docs
 
