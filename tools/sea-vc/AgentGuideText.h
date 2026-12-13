@@ -449,9 +449,10 @@ LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
      [name=<n>] [conjunct=<i>/<n>] assumed=<n> result= time= (conjunct:
      which part of a split or.cond; inlined-at: an inlined assert's call
      sites, innermost caller first; at= is its own position; name: its
-     location's name) (split-asserts.assumed: <i> <loc> ...: the lemmas
-     it rests on); folded=part|split: settled before the solver (unsat,
-     no time); a part's model lines follow it: nondet: ... part=<i>
+     location's name) (split-asserts.assumed: <i> <loc> [name=] part=<j>
+     ...: the lemmas it rests on); folded=part|split: settled before the
+     solver (unsat, no time); result=skipped reason=max-time: not started
+     (--split-asserts-max-time); model lines follow a part: ... part=<i>
   3. result: a part's error status wins; else sat if a part is sat (its
      at= is the failing lemma); unsat iff every part is; else unknown (a
      part that timed out: strengthen or split the lemma at its at=)

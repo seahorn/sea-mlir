@@ -301,6 +301,21 @@
     part line, each with
     ` part=<i>` at the end (jsonl: the same records with field `part`).
     Before, it was only in `part-<i>.jsonl` of `--split-asserts-dir`.
+- `sea-vc --split-asserts --split-asserts-log`: `split-asserts.assumed:`
+  names each assumed assert as the part lines do: after its location (and
+  ` inlined-at=`), ` name=<name>` when its location has a name and
+  ` part=<j>`, the part that checks it (jsonl: arrays `at_name`, `""`
+  for an unnamed one and only when one has a name, and `parts`). A
+  consumer that took every word without `=` as a location still works;
+  one that took every word after the part number as a location sees the
+  new `name=` and `part=` words. The part line keeps the count,
+  `assumed=`. The parts carry the indices of their assumed asserts,
+  `assumed_index` of `sea.split_assert` (sea-opt `--sea-split-asserts`).
+- `sea-vc --split-asserts-max-time` / `--check-inb-max-time`: a part not
+  started because the time ran out has a part line, in its place, with
+  the fields before `result=` and `result=skipped reason=max-time`, no
+  status, no time (jsonl `result` `skipped`, `reason` `max-time`). Before,
+  only `skipped=` of the summary counted it.
 - The `vc.solve-timeout` warning names `--ackermannize=off` when the
   Ackermann lowering lowered an array.
 - `vc.seam-companion-unmirrored` points to a constant shadow

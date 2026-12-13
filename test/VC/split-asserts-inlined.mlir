@@ -27,18 +27,18 @@
 // SPLIT: split-asserts.assumed: 0 none
 // SPLIT: split-asserts.part: 1 at=h.c:3:5 inlined-at=main.c:10:3 assumed=1 result=unsat
 // SPLIT-NOT: fail-at=
-// SPLIT: split-asserts.assumed: 1 main.c:9:3{{$}}
+// SPLIT: split-asserts.assumed: 1 main.c:9:3 part=0{{$}}
 // SPLIT: split-asserts.part: 2 at=h.c:3:5 inlined-at=g.c:7:2,main.c:11:3 assumed=2 result=sat
 // SPLIT-SAME: fail-at=h.c:3:5 fail-at-inlined=g.c:7:2,main.c:11:3
-// SPLIT: split-asserts.assumed: 2 main.c:9:3 h.c:3:5 inlined-at=main.c:10:3{{$}}
+// SPLIT: split-asserts.assumed: 2 main.c:9:3 part=0 h.c:3:5 inlined-at=main.c:10:3 part=1{{$}}
 // SPLIT: result: sat
 // SPLITJ: {"kind":"split-asserts.part","part":0,"at":"main.c:9:3","assumed":0,
-// SPLITJ: {"kind":"split-asserts.assumed","part":0,"at":[],"text"
+// SPLITJ: {"kind":"split-asserts.assumed","part":0,"at":[],"parts":[],"text"
 // SPLITJ: {"kind":"split-asserts.part","part":1,"at":"h.c:3:5","at_inlined":["main.c:10:3"],"assumed":1,
-// SPLITJ: {"kind":"split-asserts.assumed","part":1,"at":["main.c:9:3"],"text"
+// SPLITJ: {"kind":"split-asserts.assumed","part":1,"at":["main.c:9:3"],"parts":[0],"text"
 // SPLITJ: {"kind":"split-asserts.part","part":2,"at":"h.c:3:5","at_inlined":["g.c:7:2","main.c:11:3"],"assumed":2,
 // SPLITJ-SAME: "fail_at":"h.c:3:5","fail_at_inlined":["g.c:7:2","main.c:11:3"]
-// SPLITJ: {"kind":"split-asserts.assumed","part":2,"at":["main.c:9:3","h.c:3:5"],"at_inlined":{{\[\[\],\["main.c:10:3"\]\]}},"text"
+// SPLITJ: {"kind":"split-asserts.assumed","part":2,"at":["main.c:9:3","h.c:3:5"],"at_inlined":{{\[\[\],\["main.c:10:3"\]\]}},"parts":[0,1],"text"
 // MAN: part 0 main.c:9:3 None [] None
 // MAN: part 1 h.c:3:5 ['main.c:10:3'] ['main.c:9:3'] None
 // MAN: part 2 h.c:3:5 ['g.c:7:2', 'main.c:11:3'] ['main.c:9:3', 'h.c:3:5'] {{\[\[\], \['main.c:10:3'\]\]}}

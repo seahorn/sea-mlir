@@ -24,9 +24,10 @@
 // part that fails), and @p is safe iff every part is.
 //
 // Each part carries kSplitAssertAttr = {index = i, count = k, assumed = n,
-// assumed_at = [locations]}: n is the number of other asserts the part
-// keeps as assumes (those on a path to a_i, in program order), with their
-// locations (lemma chains read which lemmas a part rests on). An assert
+// assumed_at = [locations], assumed_index = [j, ...]}: n is the number of
+// other asserts the part keeps as assumes (those on a path to a_i, in
+// program order), with their locations (lemma chains read which lemmas a
+// part rests on) and their indices j (the parts that check them). An assert
 // that is unreachable in the CFG (no path from the entry) gives a part that
 // is `assert true` (the assert's location and attributes): it cannot fail
 // (warning split-asserts.unreachable). A program with no assert is left
@@ -100,9 +101,11 @@ public:
 };
 
 /// Part `index` of `p` (a fresh copy, in place); failure after an error.
-/// \p assumedAt: the locations of the asserts the part keeps as assumes.
+/// \p assumedAt: the locations of the asserts the part keeps as assumes,
+/// \p assumedIndex: their indices (program order), parallel to it.
 LogicalResult makePart(ProgramOp part, unsigned index,
-                       SmallVectorImpl<Location> &assumedAt) {
+                       SmallVectorImpl<Location> &assumedAt,
+                       SmallVectorImpl<int64_t> &assumedIndex) {
   MLIRContext *ctx = part.getContext();
   OpBuilder b(ctx);
   auto i1 = IntegerType::get(ctx, 1);
@@ -112,7 +115,8 @@ LogicalResult makePart(ProgramOp part, unsigned index,
   AssertOp live = asserts[index];
   // every other assert: an assume of its condition
   SmallVector<AssumeOp> fromAsserts;
-  for (AssertOp a : asserts) {
+  SmallVector<int64_t> fromIndex;
+  for (auto [j, a] : llvm::enumerate(asserts)) {
     if (a == live)
       continue;
     b.setInsertionPoint(a);
@@ -120,6 +124,7 @@ LogicalResult makePart(ProgramOp part, unsigned index,
     as->setDiscardableAttrs(a->getDiscardableAttrDictionary());
     a.erase();
     fromAsserts.push_back(as);
+    fromIndex.push_back(static_cast<int64_t>(j));
   }
   Region &body = part.getBody();
   Block *home = live->getBlock();
@@ -168,11 +173,13 @@ LogicalResult makePart(ProgramOp part, unsigned index,
     return success();
   }
   // the asserts the part keeps as assumes: in the cone, before a_i in home
-  for (AssumeOp as : fromAsserts) {
+  for (auto [as, j] : llvm::zip_equal(fromAsserts, fromIndex)) {
     Block *blk = as->getBlock();
     if (cone.contains(blk) &&
-        (blk != home || as->isBeforeInBlock(live.getOperation())))
+        (blk != home || as->isBeforeInBlock(live.getOperation()))) {
       assumedAt.push_back(as.getLoc());
+      assumedIndex.push_back(j);
+    }
   }
   // the tail of home after the assert, then sea.halt
   SmallVector<Operation *> tail;
@@ -249,7 +256,8 @@ void SplitAssertsPass::runOnOperation() {
       auto part = cast<ProgramOp>(b.clone(*p.getOperation()));
       part.setSymName((p.getSymName() + ".assert" + Twine(i)).str());
       SmallVector<Location> assumedAt;
-      if (failed(makePart(part, i, assumedAt)))
+      SmallVector<int64_t> assumedIndex;
+      if (failed(makePart(part, i, assumedAt, assumedIndex)))
         return signalPassFailure();
       SmallVector<Attribute> locs(assumedAt.begin(), assumedAt.end());
       part->setAttr(
@@ -258,7 +266,9 @@ void SplitAssertsPass::runOnOperation() {
               {b.getNamedAttr("index", b.getI64IntegerAttr(i)),
                b.getNamedAttr("count", b.getI64IntegerAttr(k)),
                b.getNamedAttr("assumed", b.getI64IntegerAttr(assumedAt.size())),
-               b.getNamedAttr("assumed_at", b.getArrayAttr(locs))}));
+               b.getNamedAttr("assumed_at", b.getArrayAttr(locs)),
+               b.getNamedAttr("assumed_index",
+                              b.getDenseI64ArrayAttr(assumedIndex))}));
       // postcondition: one assert, right before the only halt
       unsigned na = 0, nh = 0;
       part.walk([&](AssertOp) { ++na; });

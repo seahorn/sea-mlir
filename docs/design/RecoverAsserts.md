@@ -399,7 +399,10 @@ it holds under the asserts before it. With the lines of the parts, every
 assert after the memory lowering has a line (the manifest's `counters`
 count them, `asserts`); `split-asserts.parts:` counts the parts run only.
 `--split-asserts-log` adds `split-asserts.assumed: <i> <loc> ...` with
-their locations. The full set of lines is in
+the asserts the part assumes: each by its location, its name when it has
+one and `part=<j>`, the part that checks it. A part that
+`--split-asserts-max-time` did not start has a line with
+`result=skipped reason=max-time`. The full set of lines is in
 [the output formats](../reference/output-formats.md). Without
 `--recover-asserts` a SeaHorn export has one assert, so one part.
 

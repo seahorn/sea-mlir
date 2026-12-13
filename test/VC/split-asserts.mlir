@@ -30,9 +30,9 @@
 // CHAIN: split-asserts.part: 0 at=c.c:1:3 assumed=0 result=unsat status=0
 // CHAIN: split-asserts.assumed: 0 none
 // CHAIN: split-asserts.part: 1 at=c.c:2:3 assumed=1 result=unsat status=0
-// CHAIN: split-asserts.assumed: 1 c.c:1:3
+// CHAIN: split-asserts.assumed: 1 c.c:1:3 part=0{{$}}
 // CHAIN: split-asserts.part: 2 at=c.c:3:3 assumed=2 result=unsat status=0
-// CHAIN: split-asserts.assumed: 2 c.c:1:3 c.c:2:3
+// CHAIN: split-asserts.assumed: 2 c.c:1:3 part=0 c.c:2:3 part=1{{$}}
 // CHAIN: split-asserts.parts: total=3 unsat=3 sat=0 unknown=0 other=0 skipped=0
 // CHAIN: result: unsat
 // JSON: {"kind":"split-asserts.part","part":2,"at":"c.c:3:3","assumed":2,"result":"unsat","status":0,

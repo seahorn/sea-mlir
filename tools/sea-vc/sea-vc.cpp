@@ -549,8 +549,8 @@ static cl::opt<bool> checkInbKeep(
     cl::init(false), cl::cat(catChecks), cl::Hidden);
 static cl::opt<unsigned> checkInbMaxTime(
     "check-inb-max-time",
-    cl::desc(
-        "With --check-inb: start no part after this many s; 0 (default): none"),
+    cl::desc("With --check-inb: start no part after this many s (a part not "
+             "started: result=skipped reason=max-time); 0 (default): none"),
     cl::value_desc("s"), cl::init(0), cl::cat(catChecks), cl::Hidden);
 
 static cl::opt<bool> recoverAsserts(
@@ -581,7 +581,8 @@ static cl::opt<std::string> splitAssertsOnly(
     cl::value_desc("selector"), cl::init(""), cl::cat(catChecks), cl::Hidden);
 static cl::opt<unsigned> splitAssertsMaxTime(
     "split-asserts-max-time",
-    cl::desc("With --split-asserts: start no part after this many s; 0 "
+    cl::desc("With --split-asserts: start no part after this many s (a "
+             "part not started: result=skipped reason=max-time); 0 "
              "(default): none"),
     cl::value_desc("s"), cl::init(0), cl::cat(catChecks), cl::Hidden);
 static cl::opt<std::string> abstractIn(
@@ -591,8 +592,8 @@ static cl::opt<std::string> abstractIn(
     cl::value_desc("file"), cl::init(""), cl::cat(catChecks), cl::Hidden);
 static cl::opt<bool> splitAssertsLog(
     "split-asserts-log",
-    cl::desc("With --split-asserts: print the assumed asserts per part; "
-             "default off"),
+    cl::desc("With --split-asserts: print the assumed asserts per part "
+             "(location, name=, part=); default off"),
     cl::init(false), cl::cat(catChecks));
 
 static cl::opt<bool> checkPtrIndex(
