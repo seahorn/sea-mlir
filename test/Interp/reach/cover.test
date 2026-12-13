@@ -1,0 +1,117 @@
+// sea.cover in sea-run: a cover changes nothing in a run (no stop, no step);
+// a run that reaches it with its condition 1 prints a `cover:` line (hits
+// counted, in the order of the first hit), and as a reach target
+// (--reach-targets, kind covers) it is reached only with its condition 1.
+// RUN: split-file %s %t
+
+// x = 3: cover c3 hit once, c5 reached with its condition 0 (no line, not
+// reached); the run goes on to the assert and halts.
+// RUN: sea-run %t/c.mlir --input=0=3 --reach-targets | FileCheck %s --check-prefix=RUN3
+// RUN3: cover: c.c:2:1 name=is3 hits=1
+// RUN3-NOT: cover:
+// RUN3: status: halted
+// RUN3: steps: 8
+// RUN3: reach: c.c:2:1 reached op=sea.cover by=run at=c.c:2:1 name=is3
+// RUN3: reach: c.c:3:1 not-reached op=sea.cover at=c.c:3:1 name=is5
+// RUN3: reach: c.c:4:1 reached op=sea.assert by=run
+// The twin without covers takes as many steps.
+// RUN: sed '/sea.cover/d' %t/c.mlir > %t/twin.mlir
+// RUN: sea-run %t/twin.mlir --input=0=3 | FileCheck %s --check-prefix=TWIN
+// TWIN: steps: 8
+// RUN: sea-run %t/c.mlir --input=0=3 | FileCheck %s --check-prefix=NSTEPS
+// NSTEPS: steps: 8
+// x = 5: the assert fails after cover c5; the run reached c5 first.
+// RUN: sea-run %t/c.mlir --input=0=5 | FileCheck %s --check-prefix=RUN5
+// RUN5-NOT: name=is3
+// RUN5: cover: c.c:3:1 name=is5 hits=1
+// RUN5: status: assert-failed
+// jsonl: a cover record.
+// RUN: sea-run %t/c.mlir --input=0=3 --format=jsonl | FileCheck %s --check-prefix=JSON
+// JSON: {"kind":"cover","at":"c.c:2:1","at_name":"is3","hits":1,"text":"cover: c.c:2:1 name=is3 hits=1"}
+// A cover in a loop: hits counted per run.
+// RUN: sea-run %t/loop.mlir --input=0=4 | FileCheck %s --check-prefix=LOOP
+// LOOP: cover: l.c:1:1 name=odd hits=2
+// Kinds: covers only; failures are sea-vc's.
+// RUN: sea-run %t/c.mlir --input=0=3 --reach-targets=covers | FileCheck %s --check-prefix=COVERS
+// COVERS: reach: c.c:2:1 reached op=sea.cover
+// COVERS-NEXT: reach: c.c:3:1 not-reached op=sea.cover
+// COVERS-NEXT: reach.summary: targets=2 reached=1 not-reached=1
+// RUN: not sea-run %t/c.mlir --input=0=3 --reach-targets=all 2>&1 | FileCheck %s --check-prefix=FAILS
+// FAILS: kind failures (also in `all`) is a target of sea-vc's reach lowering
+// Fuzzing: a trial reaches c5 only with x = 5.
+// RUN: sea-run %t/c.mlir --fuzz=2000 --keep-going --reach-targets=covers | FileCheck %s --check-prefix=FUZZ
+// FUZZ: reach: c.c:2:1 reached op=sea.cover by=trial:
+// FUZZ: reach: c.c:3:1 reached op=sea.cover by=trial:
+// A cover whose condition no run makes 1 (x < 3 assumed, x == 5) is
+// not reached, however often the fuzzer passes it.
+// RUN: sea-run %t/never.mlir --fuzz=500 --reach-targets=covers | FileCheck %s --check-prefix=NEVER
+// NEVER: reach: n.c:2:1 not-reached op=sea.cover
+// NEVER: reach.summary: targets=1 reached=0 not-reached=1
+// A block target is reached when the run enters the block, whatever the
+// condition of a cover at its top; the block is named past the cover.
+// RUN: sea-run %t/blk.mlir --input=0=4 --reach-targets=blocks | FileCheck %s --check-prefix=BLK
+// BLK: reach: a.c:4:1 reached op=block by=run
+// BLK: reach.summary: targets=3 reached=2 not-reached=1
+
+//--- never.mlir
+sea.program @main {
+  %x = sea.nondet "x" [0] : i8
+  %c3 = sea.const 3 : i8
+  %c5 = sea.const 5 : i8
+  %lt = sea.icmp ult, %x, %c3 : i8
+  sea.assume %lt loc("n.c":1:1)
+  %is5 = sea.icmp eq, %x, %c5 : i8
+  sea.cover %is5 loc("n.c":2:1)
+  sea.halt
+}
+
+//--- blk.mlir
+sea.program @main {
+  %x = sea.nondet "x" [0] : i8
+  %c3 = sea.const 3 : i8
+  %is3 = sea.icmp eq, %x, %c3 : i8
+  sea.cond_br %is3, ^a, ^b
+^a:
+  sea.cover %is3 loc("a.c":2:1)
+  sea.br ^b
+^b:
+  sea.cover %is3 loc("a.c":3:1)
+  sea.assert %is3 loc("a.c":4:1)
+  sea.halt
+}
+
+//--- c.mlir
+sea.program @main {
+  %x = sea.nondet "x" [0] : i8
+  %c3 = sea.const 3 : i8
+  %c5 = sea.const 5 : i8
+  %is3 = sea.icmp eq, %x, %c3 : i8
+  %is5 = sea.icmp eq, %x, %c5 : i8
+  sea.cover %is3 loc("is3"("c.c":2:1))
+  sea.cover %is5 loc("is5"("c.c":3:1))
+  %ok = sea.icmp ne, %x, %c5 : i8
+  sea.assert %ok loc("c.c":4:1)
+  sea.halt
+}
+
+//--- loop.mlir
+sea.program @main {
+  %z = sea.const 0 : i8
+  %one = sea.const 1 : i8
+  %n = sea.nondet "n" [0] : i8
+  sea.br ^h(%z : i8)
+^h(%i: i8):
+  %c = sea.icmp ult, %i, %n : i8
+  sea.cond_br %c, ^body, ^exit
+^body:
+  %b = sea.and %i, %one : i8
+  %odd = sea.icmp eq, %b, %one : i8
+  sea.cover %odd loc("odd"("l.c":1:1))
+  %j = sea.add %i, %one : i8
+  sea.br ^h(%j : i8)
+^exit:
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

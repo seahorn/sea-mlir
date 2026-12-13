@@ -876,6 +876,16 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
     // (docs/design/Print.md); their operands cost what their defs cost
     if (isPrintOp(&op))
       continue;
+    // a cover goal is a reach target (sea-split-covers makes it a branch
+    // to a marker) or erased before the VC (sea-erase-covers): never here
+    if (isa<CoverOp>(op)) {
+      diag::error("vc.cover-op",
+                  "sea.cover reaches the VC: covers are reach targets "
+                  "(sea-vc --reach, sea-split-covers) or erased first "
+                  "(sea-erase-covers)",
+                  op.getLoc());
+      return failure();
+    }
     defined = &op;
     curOp = &op;
     auto in = [&](unsigned i) { return lookup(op.getOperand(i), ctx); };

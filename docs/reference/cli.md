@@ -114,10 +114,11 @@ nondet sites, cast widths, terminators.
 |---|---|
 | `sea-opt p.mlir` | parse, verify, print |
 | `sea-opt p.mlir --sea-vc-lower` | the lowering that `sea-vc --lower` runs |
+| `sea-opt p.mlir --sea-split-covers`, `--sea-erase-covers` | each `sea.cover` a branch to its reach-site marker (the targets of `sea-vc --reach`, kind covers), or erased (what sea-vc does without that kind) |
 | `sea-opt p.mlir --sea-vc-lower='reach=true'` | the lowering that `sea-vc --lower --reach` runs (no `sea-assume-fold`, no `sea-prune-edges`; `reach-fold-facts=true`: with both, as `--reach-fold-facts`); `prune-edges=false`: the safety lowering without it |
 | `sea-opt p.mlir --sccp` | fold constants |
 | `sea-opt p.mlir --sea-place-static` | place abstract objects at addresses (`--sea-place-static="place-out=<file>"` writes the placement, `place-in=<file>` takes it from a file) |
-| `sea-opt p.mlir --sea-reach-target="id=<id>"` | R_T of a reach target (an id of `sea-vc --reach`; `kind=blocks` for a block target): every assert dropped, an `assert(false)` at the top of the target, every other `sea.halt` a `sea.unreachable` |
+| `sea-opt p.mlir --sea-reach-target="id=<id>"` | R_T of a reach target (an id of `sea-vc --reach`; `kind=` the run's kinds, e.g. `blocks` for a block target, `covers` for a `sea.cover`, whose R_T fails where the cover is reached with its condition 1): every assert dropped, an `assert(false)` at the top of the target, every other `sea.halt` a `sea.unreachable` |
 | `sea-opt p.mlir --mlir-print-debuginfo` | keep locations, and with them print names, between tools |
 | `sea-opt --help` | every pass and option |
 

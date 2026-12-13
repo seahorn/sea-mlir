@@ -85,6 +85,20 @@ sea.program @nondet {
 
 // -----
 
+sea.program @cover {
+  %n = sea.const 2 : i64
+  %all = sea.box.all (%i) = (0) to (%n) {
+    %t = sea.const 1 : i1
+    // expected-error@+1 {{not allowed in a sea.box.all body: an op with effects}}
+    sea.cover %t
+    sea.yield %t
+  }
+  sea.assert %all
+  sea.halt
+}
+
+// -----
+
 sea.program @assert {
   %n = sea.const 2 : i64
   %all = sea.box.all (%i) = (0) to (%n) {

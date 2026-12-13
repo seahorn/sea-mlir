@@ -479,6 +479,8 @@ void registerPasses() {
   registerPass([] { return createExpandSmallMemMovePass(); });
   registerPass([] { return createSplitCriticalEdgesPass(); });
   registerPass([] { return createSplitAtChecksPass(); });
+  registerPass([] { return createSplitCoversPass(); });
+  registerPass([] { return createEraseCoversPass(); });
   registerPass([] { return createSplitAssertFailuresPass(); });
   registerPass([] { return createReachTargetPass(); });
   registerPass([] { return createWidenMemoryPass(); });

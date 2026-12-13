@@ -102,6 +102,17 @@ void SinkAssumesPass::runOnOperation() {
   program.walk([&](HaltOp h) { halts.push_back(h); });
   if (moved)
     *moved = 0;
+  // moving an assume past a cover changes what reaches the cover
+  WalkResult covers = program.walk([&](CoverOp c) {
+    diag::error("sea-sink-assumes.cover",
+                "sea-sink-assumes: the program has a sea.cover; moving the "
+                "assumes before the assertion changes what reaches it (erase "
+                "covers first: sea-erase-covers; sea-vc does without --reach)",
+                c.getLoc());
+    return WalkResult::interrupt();
+  });
+  if (covers.wasInterrupted())
+    return signalPassFailure();
   // no assert and no halt (the statically safe BMC form: every path is
   // blocked): no path to sink the assumes along, nothing to do
   if (all.empty() || (asserts.empty() && halts.empty()))

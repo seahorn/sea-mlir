@@ -366,9 +366,9 @@ MORE: docs/agents/sea-run/memory.md, docs/reference/fuzzing.md (Deferred
 memory errors), docs/design/Memory.md; sea-run --help (category memory).
 )"},
     {"reach", "which checks or blocks runs reach; witnesses",
-     R"(INTENT: which reach targets (sea.assume, sea.assert, sea.unreachable, or
-every block; the ids of sea-vc --reach) do concrete runs reach, with a
-witness each. A cheap first pass: sea-vc --reach then queries the rest.
+     R"(INTENT: which reach targets (sea.assume, sea.assert, sea.unreachable,
+sea.cover with its condition 1, or every block; the ids of sea-vc --reach)
+do concrete runs reach, with a witness each. A cheap first pass: sea-vc --reach then queries the rest.
 
 SESSION:
   1. sea-run p.mlir --fuzz=100000 --keep-going --reach-targets
@@ -382,6 +382,7 @@ SESSION:
 
 COMBINATIONS (goal -> flags):
   every block, not only checks    --reach-targets=blocks
+  only the cover goals            --reach-targets=covers (alone: checks,covers)
   one run, no fuzzing             --input=0=5 --reach-targets
   the ids of sea-vc --lower --reach  run on the reach lowering:
                                   sea-opt p.mlir --sea-vc-lower='reach=true'
@@ -415,6 +416,7 @@ LINES (text, stable order -> jsonl kind):
   nondet: / memread:                                  nondet / memread
   value: <op> <loc> : <type> = <v>  (--trace)         value
   print: / print.object: / print.note: / print.truncated:   print*
+  cover: <where> hits=<n>  (a sea.cover reached with 1)  cover
   status: at: assert-at: assert-op: assert-ctx: assert-path:
   box-all-false: reached: message: deferred:          status (one record)
   steps:, interp.shadow-outside:, assume.*:, fuzz.*:  stat

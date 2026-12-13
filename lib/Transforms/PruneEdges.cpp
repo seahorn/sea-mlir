@@ -33,6 +33,8 @@
 // and the same failures; blocked prefixes are gone. No premise, no ledger
 // entry. Not for reachability of sites (sea-vc --reach): a blocked prefix
 // reaches the sites before the block; sea-vc leaves the pass out there.
+// A sea.cover is observed like an assert: an execution that reaches a cover
+// keeps its edge (a cover target of --reach-fold-facts stays).
 //
 // Counterexample attribution: the branches sea-merge-asserts made of an
 // assert (location `sea.assert`, MergeAsserts.cpp) keep their meaning. A
@@ -111,8 +113,9 @@ BlockScan scanBlock(Block *b) {
   for (Operation &op : *b) {
     if (isPrintOp(&op))
       continue;
-    // a region op may hold checks: an observation, conservatively
-    if (isa<AssertOp, HaltOp>(op) || op.getNumRegions()) {
+    // a region op may hold checks: an observation, conservatively; a
+    // cover is a reach target (sea-vc --reach-fold-facts keeps its edges)
+    if (isa<AssertOp, HaltOp, CoverOp>(op) || op.getNumRegions()) {
       s.observes = true;
       return s;
     }

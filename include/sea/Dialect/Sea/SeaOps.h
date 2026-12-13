@@ -152,6 +152,10 @@ bool isReachSiteMarker(mlir::Operation *op);
 /// execution reaches the assert with its condition false
 /// (sea-split-assert-failures, sea-merge-asserts' landing block).
 inline constexpr llvm::StringLiteral kAssertFailMarker = "sea.assert.fail";
+/// The tag of the reach-site marker of a cover goal (sea.cover): reached
+/// iff an execution reaches the cover with its condition 1
+/// (sea-split-covers, sea-vc --reach with kind `covers`).
+inline constexpr llvm::StringLiteral kCoverMarker = "sea.cover";
 /// A reach-site marker for `of` (an op name or kAssertFailMarker) with
 /// reach site `site`, at the builder's insertion point.
 mlir::Operation *createReachSiteMarker(mlir::OpBuilder &b, mlir::Location loc,

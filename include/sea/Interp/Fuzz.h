@@ -328,7 +328,8 @@ struct FuzzOptions {
   uint64_t maxSteps = 1'000'000;
   /// Reach coverage (sea-run --reach-targets, sea-vc --reach-corpus): the
   /// target ops (ReachTargets.h); FuzzReport::reachHits says which trial
-  /// first reached the top of each. Not with deferMemoryErrors (past a
+  /// first reached the top of each (a sea.cover: with its condition 1;
+  /// one op may be several targets). Not with deferMemoryErrors (past a
   /// substituted violation a run is not an execution of the program).
   std::vector<mlir::Operation *> reachTargets;
   /// Comparison coverage (sea-run --fuzz-cmp): per sea.icmp and

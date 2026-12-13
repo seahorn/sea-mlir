@@ -21,7 +21,9 @@
 // without a sea.halt (the statically safe form: unsat).
 //
 // Contract.
-//   Accepts: any program; the target by id (`id`, `kind`=checks|blocks);
+//   Accepts: any program; the target by id (`id`, `kind`: the kinds of
+//     sea-vc --reach, a comma list; a sea.cover target is split first,
+//     sea-split-covers, so that T is its marker);
 //     an id the program does not have is an error (reach-target.id).
 //   Produces: one sea.halt, right after the only sea.assert, whose
 //     condition is the constant false, or (a target no path reaches) no
@@ -142,7 +144,7 @@ public:
   StringRef getArgument() const final { return "sea-reach-target"; }
   StringRef getDescription() const final {
     return "R_T: drop every assert and put an assert(false) at the top of "
-           "the reach target `id` (sea-vc --reach ids; kind=checks|blocks)";
+           "the reach target `id` (sea-vc --reach ids; kind=<--reach kinds>)";
   }
 
   ReachTargetPass() = default;
@@ -154,15 +156,14 @@ public:
 
   void runOnOperation() override {
     ProgramOp program = getOperation();
-    if (kind != "checks" && kind != "blocks") {
-      diag::error("reach-target.kind",
-                  "sea-reach-target: kind is checks or blocks, not '" + kind +
-                      "'",
+    ReachKinds kinds;
+    std::string error;
+    if (!parseReachKinds(kind, kinds, error)) {
+      diag::error("reach-target.kind", "sea-reach-target: kind: " + error,
                   program.getLoc());
       return signalPassFailure();
     }
-    std::vector<ReachTarget> targets = collectReachTargets(
-        program, kind == "blocks" ? ReachKind::Blocks : ReachKind::Checks);
+    std::vector<ReachTarget> targets = collectReachTargets(program, kinds);
     auto it = llvm::find_if(targets,
                             [&](const ReachTarget &t) { return t.id == id; });
     if (it == targets.end()) {
@@ -173,7 +174,12 @@ public:
                   program.getLoc());
       return signalPassFailure();
     }
-    if (failed(buildReachTargetProgram(program, it->op, it->id)))
+    // a cover: reached with its condition 1, at its marker
+    Operation *target = it->op;
+    if (auto c = dyn_cast<CoverOp>(target))
+      if (!(target = splitCover(c)))
+        return signalPassFailure();
+    if (failed(buildReachTargetProgram(program, target, it->id)))
       return signalPassFailure();
   }
 
@@ -181,7 +187,10 @@ public:
                          llvm::cl::desc("the reach target's id (sea-vc "
                                         "--reach's reach: lines)")};
   Option<std::string> kind{*this, "kind",
-                           llvm::cl::desc("checks (default) or blocks"),
+                           llvm::cl::desc("the kinds of sea-vc --reach "
+                                          "(checks, blocks, failures, "
+                                          "covers, all; comma list); "
+                                          "default checks"),
                            llvm::cl::init("checks")};
 };
 

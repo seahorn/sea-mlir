@@ -361,17 +361,15 @@ static cl::opt<bool>
                        "response per line; default off"),
               cl::init(false), cl::cat(catServe));
 
-static cl::opt<sea::ReachKind> reachTargets(
+static cl::opt<std::string> reachTargetsOpt(
     "reach-targets",
     cl::desc("Report the sea-vc --reach targets the run or the trials "
-             "reached; default off"),
-    cl::init(sea::ReachKind::Off), cl::ValueOptional,
-    cl::values(clEnumValN(sea::ReachKind::Off, "off", "none (default)"),
-               clEnumValN(sea::ReachKind::Checks, "checks",
-                          "assumes, asserts, unreachables (alone: this)"),
-               clEnumValN(sea::ReachKind::Checks, "", ""),
-               clEnumValN(sea::ReachKind::Blocks, "blocks", "every block")),
+             "reached; kinds (comma list): checks, blocks, covers; alone: "
+             "checks,covers; default off"),
+    cl::init(""), cl::ValueOptional, cl::value_desc("kinds"),
     cl::cat(catReach));
+// the kinds --reach-targets selects (none: off)
+static sea::ReachKinds reachTargets;
 
 static cl::opt<std::string> reachWitness(
     "reach-witness",
@@ -480,6 +478,17 @@ static void printRun(sea::out::Emitter &out, sea::ProgramOp program,
     out.emit(rec);
   }
   sea::printPrintRecords(out, r, printMode, printLocs);
+  // the covers the run reached with their condition 1, in the order of the
+  // first such hit
+  for (const auto &[op, hits] : r.covers) {
+    sea::out::Record rec("cover");
+    std::string at = sea::formatLoc(op->getLoc());
+    rec.text = "cover: " + (at.empty() ? std::string("-") : at) +
+               " hits=" + std::to_string(hits);
+    sea::addLocFields(rec, "at", op->getLoc());
+    rec.num("hits", hits);
+    out.emit(rec);
+  }
   out.emit(statusRecord(r));
   out.emit(sea::out::parseLine("steps: " + std::to_string(r.steps)));
   if (r.shadowOutside)
@@ -720,9 +729,12 @@ struct ReachableBlocks {
   std::vector<std::string> status;
 };
 
-/// Reads the `reach:` lines of `sea-vc --reach=blocks` output (text). Every
-/// id must be a block target of `program`: another program or lowering is
-/// an error, not a partial match.
+/// Reads the block targets of `sea-vc --reach` output (text) whose kinds
+/// include blocks (`--reach=blocks`, `--reach=checks,blocks`): the `reach:`
+/// lines with op=block; the lines of check targets are skipped. Kinds
+/// failures and covers are refused: their splits add blocks the program
+/// does not have. Every block id must be a block target of `program`:
+/// another program or lowering is an error, not a partial match.
 static LogicalResult readReachable(StringRef path, sea::ProgramOp program,
                                    ReachableBlocks &out, std::string &error) {
   auto buf = MemoryBuffer::getFile(path, /*IsText=*/true);
@@ -731,7 +743,9 @@ static LogicalResult readReachable(StringRef path, sea::ProgramOp program,
             "': " + buf.getError().message();
     return failure();
   }
-  out.targets = sea::collectReachTargets(program, sea::ReachKind::Blocks);
+  sea::ReachKinds blocks;
+  blocks.blocks = true;
+  out.targets = sea::collectReachTargets(program, blocks);
   out.status.assign(out.targets.size(), "");
   llvm::StringMap<size_t> byId;
   for (auto [i, t] : llvm::enumerate(out.targets))
@@ -742,21 +756,42 @@ static LogicalResult readReachable(StringRef path, sea::ProgramOp program,
   for (StringRef line : lines) {
     ++lineNo;
     line = line.trim();
-    if (line.starts_with("reach.config:") && !line.contains(" kind=blocks")) {
-      error = path.str() + ":" + std::to_string(lineNo) +
-              ": not the output of sea-vc --reach=blocks (" + line.str() + ")";
-      return failure();
+    if (line.starts_with("reach.config:")) {
+      StringRef kind;
+      SmallVector<StringRef> fields;
+      line.split(fields, ' ', -1, /*KeepEmpty=*/false);
+      for (StringRef f : fields)
+        if (f.consume_front("kind="))
+          kind = f;
+      sea::ReachKinds listed;
+      std::string kindError;
+      if (!sea::parseReachKinds(kind, listed, kindError) || !listed.blocks) {
+        error = path.str() + ":" + std::to_string(lineNo) +
+                ": not the output of sea-vc --reach=blocks (" + line.str() +
+                ")";
+        return failure();
+      }
+      if (listed.failures || listed.covers) {
+        error = path.str() + ":" + std::to_string(lineNo) +
+                ": the blocks of sea-vc --reach with kind failures or "
+                "covers are those of a program split at its asserts or "
+                "covers, not of this one: run sea-vc --reach=blocks (" +
+                line.str() + ")";
+        return failure();
+      }
     }
     if (!line.consume_front("reach: "))
       continue;
     SmallVector<StringRef> toks;
     line.split(toks, ' ', -1, /*KeepEmpty=*/false);
-    if (toks.size() < 3 || toks[2] != "op=block") {
+    if (toks.size() < 3 || !toks[2].starts_with("op=")) {
       error = path.str() + ":" + std::to_string(lineNo) +
-              ": expected `reach: <id> <status> op=block ...` "
+              ": expected `reach: <id> <status> op=<op> ...` "
               "(sea-vc --reach=blocks)";
       return failure();
     }
+    if (toks[2] != "op=block")
+      continue;
     auto it = byId.find(toks[0]);
     if (it == byId.end()) {
       error = path.str() + ":" + std::to_string(lineNo) + ": block '" +
@@ -987,7 +1022,7 @@ static int runFuzz(sea::ProgramOp program) {
     out.flush();
   };
   std::vector<sea::ReachTarget> targets;
-  if (reachTargets != sea::ReachKind::Off) {
+  if (reachTargets.any()) {
     targets = sea::collectReachTargets(program, reachTargets);
     fo.reachTargets = sea::reachTargetOps(targets);
   }
@@ -1180,7 +1215,7 @@ static int runFuzz(sea::ProgramOp program) {
   }
   if (int rc = emitModelCoverage(out, program, *rep, reachable))
     return rc;
-  if (reachTargets != sea::ReachKind::Off)
+  if (reachTargets.any())
     if (int rc = emitReach(out, targets, rep->reachHits, /*plain=*/false))
       return rc;
   out.flush();
@@ -1517,8 +1552,20 @@ int main(int argc, char **argv) {
                 "take --fuzz, --fuzz-time, --input, --input-file, --trace, "
                 "--seed, --max-steps or --defer-memory-errors");
 
-  if (reachTargets != sea::ReachKind::Off &&
-      (fuzzServe || fuzzSites || deferMemoryErrors))
+  if (reachTargetsOpt.getNumOccurrences() && reachTargetsOpt != "off") {
+    std::string error;
+    if (reachTargetsOpt.empty())
+      reachTargets.checks = reachTargets.covers = true;
+    else if (!sea::parseReachKinds(reachTargetsOpt, reachTargets, error))
+      return fail("--reach-targets: " + error);
+    // an assert's failure is a target of the program after
+    // sea-split-assert-failures (sea-vc --reach-failures), not of the input
+    if (reachTargets.failures)
+      return fail("--reach-targets: kind failures (also in `all`) is a "
+                  "target of sea-vc's reach lowering (--reach-failures); "
+                  "sea-run takes checks, blocks, covers");
+  }
+  if (reachTargets.any() && (fuzzServe || fuzzSites || deferMemoryErrors))
     return fail("--reach-targets reports exact runs: not with --fuzz-serve, "
                 "--fuzz-sites or --defer-memory-errors (past a substituted "
                 "violation a run is not an execution of the program)");
@@ -1531,7 +1578,7 @@ int main(int argc, char **argv) {
                 "not with --defer-memory-errors (past a substituted "
                 "violation a run is not an execution of the program)");
   if (!reachWitness.empty() &&
-      (reachTargets == sea::ReachKind::Off || (!fuzzTrials && fuzzTime <= 0)))
+      (!reachTargets.any() || (!fuzzTrials && fuzzTime <= 0)))
     return fail("--reach-witness needs --reach-targets and --fuzz or "
                 "--fuzz-time (a plain run's witness is its input)");
 
@@ -1738,22 +1785,25 @@ int main(int argc, char **argv) {
   // --reach-targets: the targets the run reaches the top of
   std::vector<sea::ReachTarget> targets;
   std::vector<sea::ReachHit> hits;
-  if (reachTargets != sea::ReachKind::Off) {
+  if (reachTargets.any()) {
     targets = sea::collectReachTargets(program, reachTargets);
     hits.resize(targets.size());
-    llvm::DenseMap<Operation *, size_t> index;
+    llvm::DenseMap<Operation *, SmallVector<size_t, 1>> index;
     for (auto [k, t] : llvm::enumerate(targets))
-      index[t.op] = k;
-    options.onOp = [&, index](Operation &op, auto) {
-      if (auto it = index.find(&op); it != index.end())
-        hits[it->second].trial = 1;
+      index[t.op].push_back(k);
+    // a cover: reached with its condition 1
+    options.onOp = [&, index](Operation &op, auto value) {
+      if (auto it = index.find(&op);
+          it != index.end() && sea::isReachedTarget(op, value))
+        for (size_t k : it->second)
+          hits[k].trial = 1;
     };
   }
 
   sea::RunResult r = sea::interpret(program, source, options);
 
   printRun(out, program, r);
-  if (reachTargets != sea::ReachKind::Off) {
+  if (reachTargets.any()) {
     for (sea::ReachHit &h : hits)
       if (h.trial) {
         h.addr0IsNullUses = r.addr0IsNullUses;

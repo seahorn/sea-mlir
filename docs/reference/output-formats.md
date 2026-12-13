@@ -22,6 +22,7 @@ The main lines of `sea-vc`:
 |---|---|
 | `tool.version: sea-mlir <x.y.z> (<git describe>)` | the first line of every run (with `--smt2` on stderr); `--version` prints `sea-vc (sea-mlir <x.y.z> (<git describe>))` instead, then the LLVM/MLIR, build and solver versions |
 | `vc.config: <path>` | `--config`: each profile loaded, in order, right after `tool.version` (with `--smt2` on stderr) |
+| `covers: ignored=<n>` | the input has n `sea.cover` goals and the run does not ask about them (no `--reach` with the kind `covers`): sea-vc erased them before any pass; a cover changes no verdict ([Reach](#reach)) |
 | `link: files=<n> funcs=<m>` | `--link`: the side files linked into the input and the sea.func macros they added ([PureFunctions.md](../design/PureFunctions.md), section 4) |
 | `lemmas: count=<n> applies=<k>` | the input has lemmas: the lemmas whose obligations this run checks with the program, and the applications in the input's programs ([Lemmas.md](../design/Lemmas.md)) |
 | `program: @<name>` | the program checked |
@@ -129,21 +130,25 @@ The [sea-vc reference](../agents/sea-vc/index.md) lists every line, including al
 
 ### Reach
 
-`sea-vc --reach` (`=checks`, the default, or `=blocks`) asks, for each
-target of the lowered program, whether an execution reaches the top of it
-with every earlier assume holding. It prints no `result:` line: it is not
-a safety verdict.
+`sea-vc --reach[=<kinds>]` asks, for each target of the lowered program,
+whether an execution reaches the top of it with every earlier assume
+holding. It prints no `result:` line: it is not a safety verdict. The
+kinds of targets are a comma list: `checks`, `blocks`, `failures`,
+`covers`, or `all`; `--reach` alone is `checks,covers`.
 
 | line | meaning |
 |---|---|
-| `reach.config: kind=checks|blocks solver=incremental|separate rlimit=<n> splits=<n> model-runs=0|1 order=program|deepest` | the run's settings; `splits`: blocks split so that each target has a block right before it |
+| `reach.config: kind=<kinds> solver=incremental|separate rlimit=<n> splits=<n> model-runs=0|1 order=program|deepest [only=<n>/<m>]` | the run's settings; `kind`: the selected kinds (`covers` only when the program has a cover or it is the only kind, so `--reach` on a program without covers prints `kind=checks`); `splits`: blocks split so that each target has a block right before it; `only`: with `--reach-only`, the targets selected of all |
 | `reach: <id> <status> op=<op> [reason=] [replay=] [mismatches=] [witness=] time=<s> at=<where>` | one target, in program order; `status` is `reachable`, `unreachable` or `unknown` |
 | `reach.summary: targets= reachable= unreachable= unknown= queries= time=` | the totals |
 
 - Targets with `checks`: every `sea.assume`, `sea.assert` and
   `sea.unreachable` (where the lowering leaves an assume of constant
   false). With `blocks`: every block, at the location of its first located
-  op. Sites the lowering removed (an assume of true, the code after an
+  op. With `failures` (also `--reach-failures`): the failure of each tagged
+  assert, below. With `covers`: every `sea.cover`, below. Several kinds
+  list their targets in program order, per block the block first. Sites
+  the lowering removed (an assume of true, the code after an
   assume of false) are not listed. With `--check-align` or
   `--check-ptr-index`, the one merged assert of the promises is a target
   like any other.
@@ -174,18 +179,43 @@ a safety verdict.
   reached iff an execution reaches the assert with its condition false
   (`sea-split-assert-failures` before the targets are listed; for a merged
   assert, the landing block of `sea-merge-asserts`).
+  `sea.cover %c` is a cover goal: a target `op=sea.cover`, reached iff an
+  execution reaches the op with every earlier assume holding and `%c` = 1.
+  Its id and site are those of a check at its position. After the
+  lowering, `sea-split-covers` replaces it by a branch on `%c` to a block
+  holding its reach-site marker (`sea.print "sea.cover"` with the site), so
+  a run that reaches the cover with `%c` = 0 does not reach the target: a
+  model's run, a corpus or fuzz run and the A-INB run under `--seam` all
+  count only runs with `%c` = 1. A cover changes no verdict: without the
+  kind `covers` (the safety query, `--check-inb`, `--split-asserts`,
+  `--reach=checks`), sea-vc erases every cover before anything else and
+  prints `covers: ignored=<n>` (only when n > 0). A cover the lowering
+  erased (dead code after an assume of false; a fold of
+  `--reach-fold-facts`) is no target and is the warning
+  `vc.reach-cover-erased` at its location.
   The reach lowering leaves `sea-assume-fold` and `sea-prune-edges` out
   (they would erase the checks and blocks they make constant or dead, and
   their targets); `--reach-fold-facts` runs both, an opt-in for performance
   whose targets are a subset ([Assume folding](../design/AssumeFold.md#under---reach),
   [Edge pruning](../design/PruneEdges.md)).
+- `--reach-only=<selector>` (repeatable) keeps the targets a selector
+  matches; the others are neither queried nor reported (a model run still
+  decides any selected target it passes). A selector is the syntax of
+  `--split-asserts-only` with the fields of a `reach:` line: `name=`, `at=`
+  and `inlined-at=` (the parts of `at=`), `site=`, `id=`; a lone word is a
+  name. A selector that matches no target is the error
+  `vc.reach-only-none`. Hard instances: run every target with
+  `--reach-rlimit`, then rerun the `unknown` ones with
+  `--reach-only=id=<id>` and other options, or write their R_T programs
+  with `--reach-programs` and run those.
 - The id is the target's `file:line:col`, then the call sites it was
   inlined at, each after `@`; a position in the `.mlir` file itself (an op
   the exporter left without a source position) is written with the file's
   basename, so copies of one program in different directories give the
   same ids; `unlocated#<k>` for a target without a position, and `#<n>` on
   the second and later targets with one id. Ids are stable for one input
-  and one set of options.
+  and one set of options, the kinds included (a block and a check at one
+  position share the id's base).
 - `reason`: `cfg` (no path from the entry reaches the target), `rlimit`,
   `timeout`, or the solver's words for an `unknown`.
 - `replay`: each `reachable` target's model is run in the interpreter.
@@ -887,6 +917,7 @@ The record kinds of `sea-run` (the print kinds are those above):
 | `memread` | `site`, [`ctx`], `addr`, or `obj` + `off` for a cell of an abstract memory (no address), `width`, `value`, `origin`, [`obj` + `off`] (a placed cell in an object; text `obj=&<obj>[<off>]`) |
 | `value` | (`--trace`) `def` (the op name, or `block-arg`), `loc`, `type`, [`value`], [`ptr`] (the pointer token) |
 | `status` | `status`, [`loc`] (`at:`), [`at`, `at_inlined`, `at_name`] (assert-at), [`op`, `op_inlined`, `op_name`] (assert-op), [`assert_ctx`] (a string, `[3,0]`), [`path`] (an array) [`path_inlined`], [`box_all_false`, `box_all_op`, `box_all_op_inlined`, `box_all_op_name`], [`reached`, `reached_at`, `reached_at_inlined`, `reached_at_name`] (a `memory-error`), [`message`], [`deferred`, `deferred_kind`, `deferred_at`, `deferred_at_inlined`, `deferred_at_name`] (a run that went past a violation); one record for the `status:`, `at:`, `assert-*`, `reached:`, `message:` and `deferred:` lines (its `text` has several lines) |
+| `cover` | `hits`, [`at`, `at_inlined`, `at_name`] (a `sea.cover` the run reached with its condition 1) |
 | `reach` | (`--reach-targets`) `id`, `status` (`reached`\|`not-reached`), `op`, [`by`], [`witness`], [`at`, `at_inlined`, `at_name`]; `reach.summary` is a `stat` record |
 | `stat` | `key`, `value`: `steps`, and the `fuzz.*` lines (their `k=v` fields too; `fuzz.blocked`: `sites` and `cond` as strings) |
 | `diag` | as for `sea-vc` ([Diagnostics](#diagnostics)) |

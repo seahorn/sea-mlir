@@ -200,6 +200,10 @@ rules in docs/agents/rules.md, "IR handles").
   program, the program's asserts dropped, tier (a) static discharge) and
   `sea-split-asserts` (the counterpart of sea-merge-asserts: one program
   per assert, the other asserts assumed, pruned to its cone),
+  `sea-split-covers` / `sea-erase-covers` (`sea.cover %c`, a cover goal
+  that changes nothing: under `sea-vc --reach` (kind covers) a branch on
+  %c to its reach-site marker, a target; otherwise erased first, `covers:
+  ignored=<n>`; passes that would drop one refuse it, `*.cover`),
   `sea-recover-asserts` (the inverse of sea-merge-asserts on SeaHorn's
   export: each edge into the one error block `assert 0; halt` -> an assert
   of the edge's condition, `assume !X; br` -> `assert X`, conjunctions of

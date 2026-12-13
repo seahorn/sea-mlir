@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Interp/Fuzz.h"
+#include "sea/Interp/ReachTargets.h"
 
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
@@ -914,13 +915,17 @@ public:
       };
     if (!options.reachTargets.empty()) {
       for (auto [i, op] : llvm::enumerate(options.reachTargets))
-        targetIndex[op] = i;
+        targetIndex[op].push_back(i);
       report.reachHits.resize(options.reachTargets.size());
-      // the top of a target: the op is about to execute
-      runOptions.onOp = [this](Operation &op, auto) {
+      // the top of a target: the op is about to execute (a cover: with its
+      // condition 1)
+      runOptions.onOp = [this](Operation &op, auto value) {
         auto it = targetIndex.find(&op);
-        if (it != targetIndex.end() && !report.reachHits[it->second].trial)
-          runHits.push_back(it->second);
+        if (it == targetIndex.end() || !isReachedTarget(op, value))
+          return;
+        for (size_t i : it->second)
+          if (!report.reachHits[i].trial)
+            runHits.push_back(i);
       };
     }
   }
@@ -1315,7 +1320,7 @@ private:
   llvm::DenseMap<Operation *, uint64_t> blockedBy;
   /// FuzzOptions::reachTargets: op -> index; the targets the current run
   /// reached that no earlier one did (repeats possible)
-  llvm::DenseMap<Operation *, size_t> targetIndex;
+  llvm::DenseMap<Operation *, llvm::SmallVector<size_t, 1>> targetIndex;
   std::vector<size_t> runHits;
   /// the blocking ops' ids (blockingOpsOf); the run (epoch) that last
   /// passed each; the current run and its frontier

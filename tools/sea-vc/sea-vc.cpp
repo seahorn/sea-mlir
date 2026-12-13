@@ -1487,20 +1487,21 @@ static cl::opt<bool>
 
 // --reach (lib/VC/Reach.cpp): reachability of check sites or blocks, not
 // the safety query
-static cl::opt<sea::ReachKind> reachKind(
+static cl::opt<std::string> reachOpt(
     "reach",
     cl::desc("Per target, is it reached with every earlier assume holding? "
-             "Default off"),
-    cl::init(sea::ReachKind::Off), cl::ValueOptional,
-    cl::values(
-        clEnumValN(sea::ReachKind::Off, "off", "the safety query (default)"),
-        clEnumValN(
-            sea::ReachKind::Checks, "checks",
-            "every assume, assert, unreachable after the lowering (--reach)"),
-        clEnumValN(sea::ReachKind::Checks, "", ""),
-        clEnumValN(sea::ReachKind::Blocks, "blocks",
-                   "every block after the lowering")),
+             "Kinds (comma list): checks, blocks, failures, covers, all; "
+             "alone: checks,covers; default off"),
+    cl::init(""), cl::ValueOptional, cl::value_desc("kinds"),
     cl::cat(catReach));
+// the kinds --reach selects (none: off), from reachOpt and --reach-failures
+static sea::ReachKinds reachKinds;
+static cl::list<std::string> reachOnly(
+    "reach-only",
+    cl::desc("With --reach: only the targets this selector matches "
+             "(repeatable; name=, at=, inlined-at=, site=, id=; a lone word "
+             "is a name)"),
+    cl::value_desc("selector"), cl::cat(catReach));
 static cl::opt<uint64_t>
     reachRlimit("reach-rlimit",
                 cl::desc("z3 rlimit per reach query; 0 (default): none"),
@@ -2554,12 +2555,16 @@ static int writeReachPrograms(ModuleOp module, sea::ProgramOp program,
     for (auto q : copy->getOps<sea::ProgramOp>())
       if (q.getSymName() == program.getSymName())
         p = q;
-    // the same list on the copy: the k-th target is T
-    std::vector<sea::ReachTarget> ts = sea::collectReachTargets(p, reachKind);
-    if (ts.size() != targets.size() || ts[k].id != t.id)
+    // the same target on the copy, by its id (--reach-only may have
+    // selected some)
+    std::vector<sea::ReachTarget> ts = sea::collectReachTargets(p, reachKinds);
+    const std::string &id = t.id;
+    auto same = llvm::find_if(
+        ts, [&](const sea::ReachTarget &u) { return u.id == id; });
+    if (same == ts.end())
       return fail("--reach-programs: the targets of a copy of the program "
                   "differ (a bug)");
-    if (failed(sea::buildReachTargetProgram(p, ts[k].op, t.id)))
+    if (failed(sea::buildReachTargetProgram(p, same->op, t.id)))
       return 1;
     SmallString<128> path(reachPrograms);
     sys::path::append(path, "reach-" + Twine(k) + ".mlir");
@@ -2902,7 +2907,19 @@ int main(int argc, char **argv) {
                 "solver's query: use one");
   if (smt2 && terms)
     return fail("--smt2 and --terms both print the query: use one");
-  const bool reach = reachKind != sea::ReachKind::Off;
+  if (reachOpt.getNumOccurrences() && reachOpt != "off") {
+    std::string error;
+    if (reachOpt.empty())
+      reachKinds.checks = reachKinds.covers = true;
+    else if (!sea::parseReachKinds(reachOpt, reachKinds, error))
+      return fail("--reach: " + error);
+  }
+  // --reach-failures: the kind failures (an alias)
+  if (reachKinds.any() && reachFailures)
+    reachKinds.failures = true;
+  const bool reach = reachKinds.any();
+  if (!reach && !reachOnly.empty())
+    return fail("--reach-only needs --reach");
   if (!reach &&
       (reachRlimit || !reachWitness.empty() ||
        reachIncremental.getNumOccurrences() || !reachCorpus.empty() ||
@@ -3144,6 +3161,22 @@ int main(int argc, char **argv) {
     gOut->lines() << "link: files=" << linkFiles.size() << " funcs=" << *funcs
                   << "\n";
   }
+  // covers (sea.cover): reach targets of kind covers, otherwise ignored by
+  // the query; erased here, before any job or pass sees them, unless the
+  // run is a reach run (erased after the reach sites are tagged, so that the
+  // sites do not depend on the kinds)
+  auto eraseCovers = [&]() -> LogicalResult {
+    unsigned erased = 0;
+    PassManager pm(&context);
+    pm.addPass(sea::createEraseCoversPass(&erased));
+    if (failed(pm.run(*module)))
+      return failure();
+    if (erased)
+      gOut->lines() << "covers: ignored=" << erased << "\n";
+    return success();
+  };
+  if (!reachKinds.any() && failed(eraseCovers()))
+    return 1;
   // lemmas: lowered first, in every program, before the macro inlining
   // (calls in lemma regions are inlined with the program's) and before any
   // other pass or copy sees the program (docs/design/Lemmas.md): each
@@ -3371,8 +3404,7 @@ int main(int argc, char **argv) {
                   "is lowered like any other)");
     // jobs whose sat or part answers mean something else, or that rerun
     // the original: not yet with summaries
-    if (replayOriginalOpt || checkInb || splitAssertsOpt ||
-        reachKind != sea::ReachKind::Off)
+    if (replayOriginalOpt || checkInb || splitAssertsOpt || reach)
       return fail("--summarize-loops is not supported with "
                   "--replay-original, --check-inb, --split-asserts or "
                   "--reach (a "
@@ -3467,19 +3499,23 @@ int main(int argc, char **argv) {
         why = "its property is in the encoding (the split pointer loads), "
               "not in a program a cut query can be made of";
       }
-      if (reachKind == sea::ReachKind::Blocks) {
-        with = "--reach=blocks";
-        why = "a target is the top of a block, and the lowering merges a "
-              "cut into a block with other ops; --reach (=checks) has "
-              "every cut as a target";
+      if (reach && !reachKinds.checks) {
+        with = "--reach=" + reachKinds.text();
+        why = "a cut is a check target (its sea.unreachable), and the "
+              "lowering merges a cut into a block with other ops; --reach "
+              "with kind checks has every cut as a target";
       }
-      if (reachKind != sea::ReachKind::Off && reachFoldFacts) {
+      if (reach && !reachOnly.empty()) {
+        with = "--reach-only";
+        why = "every cut must be a target of the run";
+      }
+      if (reach && reachFoldFacts) {
         with = "--reach-fold-facts";
         why = "sea-prune-edges turns the edge into a cut into an assume (a "
               "cut reaches no assert), so a reachable cut would leave the "
               "targets";
       }
-      if (reachKind != sea::ReachKind::Off && !reachPrograms.empty()) {
+      if (reach && !reachPrograms.empty()) {
         with = "--reach-programs";
         why = "it writes programs and answers no target";
       }
@@ -3519,7 +3555,7 @@ int main(int argc, char **argv) {
     // do not survive the lowering; Unroll.md, "The cut")
     // --reach: only the list of cuts (they are targets of the run; no cut
     // query, no job; Unroll.md, "Composition with a job")
-    if (unrollCheckCuts && reachKind != sea::ReachKind::Off) {
+    if (unrollCheckCuts && reach) {
       if (!cutQueryArgs.empty() || cutQueryFromRound.getNumOccurrences())
         return fail("--x-cut-query-arg / --x-cut-query-from-round: under "
                     "--reach there is no cut query job");
@@ -3995,7 +4031,7 @@ int main(int argc, char **argv) {
       with = "--check-align";
     else if (checkPtrIndex)
       with = "--check-ptr-index";
-    else if (reachKind != sea::ReachKind::Off)
+    else if (reach)
       with = "--reach";
     else if (rangeFoldOpt == sea::RangeFoldMode::Check)
       with = "--range-fold=check";
@@ -4040,10 +4076,9 @@ int main(int argc, char **argv) {
     // --ptr-companion=check replaces the property of the query (every
     // split pointer load's guard, not the program's assertions): in a
     // part it would drop the part's bounds check
-    if (checkInb &&
-        (checkAlign || checkPtrIndex || reachKind != sea::ReachKind::Off ||
-         rangeFoldOpt == sea::RangeFoldMode::Check ||
-         ptrCompanion == CompanionMode::Check)) {
+    if (checkInb && (checkAlign || checkPtrIndex || reach ||
+                     rangeFoldOpt == sea::RangeFoldMode::Check ||
+                     ptrCompanion == CompanionMode::Check)) {
       sea::diag::error("vc.check-jobs",
                        "--check-inb is a job of its own: not with "
                        "--check-align, --check-ptr-index, --reach, "
@@ -4249,6 +4284,19 @@ int main(int argc, char **argv) {
   // (`site=`, utils/cover-diff.py)
   if (reach && failed(sea::tagReachSites(*module)))
     return 1;
+  // --reach without kind covers: covers ignored (above); with it, the reach
+  // site and location of each cover of the input, to name the covers the
+  // lowering erases (dead code, --reach-fold-facts), which are no target
+  std::map<std::string, std::vector<std::pair<int64_t, Location>>> inputCovers;
+  if (reach && !reachKinds.covers && failed(eraseCovers()))
+    return 1;
+  if (reachKinds.covers)
+    for (auto p : module->getOps<sea::ProgramOp>())
+      p.walk([&](sea::CoverOp c) {
+        auto site = c->getAttrOfType<IntegerAttr>(sea::kReachSiteAttr);
+        inputCovers[p.getSymName().str()].push_back(
+            {site ? site.getInt() : -1, c.getLoc()});
+      });
   // --reach: every block gets its stable id too (kBlockIdsAttr; the passes
   // keep them): R_T keeps them, and its --smt2 query names the ids of each
   // block guard, from which utils/query-diff.py builds Skolem hints
@@ -4258,7 +4306,7 @@ int main(int argc, char **argv) {
   for (auto p : module->getOps<sea::ProgramOp>()) {
     if (reachKeepSites)
       p->setAttr(sea::kKeepReachSitesAttr, UnitAttr::get(&context));
-    if (reachFailures)
+    if (reachKinds.failures)
       p->setAttr(sea::kReachFailuresAttr, UnitAttr::get(&context));
   }
   OwningOpRef<ModuleOp> abstractModule;
@@ -4672,22 +4720,88 @@ int main(int argc, char **argv) {
   // target's reachability
   std::vector<sea::ReachTarget> reachTargets;
   unsigned reachSplits = 0;
+  // --reach-only: the number of targets before the selection
+  std::optional<size_t> reachAll;
   if (reach) {
     // --reach-failures: the failure of each tagged assert, a target of
     // its own (a block with its reach-site marker; the program means the
     // same)
-    if (reachFailures) {
+    if (reachKinds.failures) {
       PassManager pm(&context, sea::ProgramOp::getOperationName());
       pm.addPass(sea::createSplitAssertFailuresPass());
       if (failed(configurePM(pm)) || failed(pm.run(program)))
         return 1;
     }
-    reachTargets = sea::collectReachTargets(program, reachKind);
+    // kind covers: each cover a branch on its condition to its marker
+    if (reachKinds.covers) {
+      PassManager pm(&context, sea::ProgramOp::getOperationName());
+      pm.addPass(sea::createSplitCoversPass());
+      if (failed(configurePM(pm)) || failed(pm.run(program)))
+        return 1;
+      // the covers the lowering erased: no target, said so
+      llvm::DenseSet<int64_t> kept;
+      program.walk([&](sea::PrintOp m) {
+        if (sea::isCoverMarker(m))
+          if (auto a = m->getAttrOfType<IntegerAttr>(sea::kReachSiteAttr))
+            kept.insert(a.getInt());
+      });
+      for (auto &[site, loc] : inputCovers[program.getSymName().str()])
+        if (site >= 0 && !kept.contains(site))
+          sea::diag::warn("vc.reach-cover-erased",
+                          "the lowering erased this sea.cover (site " +
+                              std::to_string(site) +
+                              "; dead code, or a fold of "
+                              "--reach-fold-facts): it is no target",
+                          loc);
+    }
+    reachTargets = sea::collectReachTargets(program, reachKinds);
+    // --reach-only: the selected targets only (neither queried nor
+    // reported otherwise)
+    if (!reachOnly.empty()) {
+      reachAll = reachTargets.size();
+      std::vector<sea::checkinb::AssertSelector> sels;
+      for (const std::string &text : reachOnly) {
+        sea::checkinb::AssertSelector sel;
+        std::string why;
+        if (!sea::checkinb::parseAssertSelector(
+                text, sel, why, sea::checkinb::SelectorKeys::Reach)) {
+          sea::diag::error("vc.reach-only-syntax",
+                           "--reach-only='" + text + "': " + why);
+          return 1;
+        }
+        sels.push_back(std::move(sel));
+      }
+      std::vector<bool> keep(reachTargets.size(), false);
+      for (const sea::checkinb::AssertSelector &sel : sels) {
+        bool any = false;
+        for (auto [i, t] : llvm::enumerate(reachTargets))
+          if (sea::checkinb::matchesReachSelector(sel, t)) {
+            keep[i] = any = true;
+          }
+        if (!any) {
+          sea::diag::error(
+              "vc.reach-only-none",
+              "--reach-only='" + sel.text +
+                  "' selects no target of --reach=" + reachKinds.text() +
+                  " (run without --reach-only for the list)");
+          return 1;
+        }
+      }
+      std::vector<sea::ReachTarget> selected;
+      for (auto [i, t] : llvm::enumerate(reachTargets))
+        if (keep[i])
+          selected.push_back(t);
+      reachTargets = std::move(selected);
+    }
     if (!reachPrograms.empty())
       return writeReachPrograms(*module, program, reachTargets);
+    // blocks: each block split at its front first; then each check site
+    // (of the checks, the failures and the covers) starts a block of its own
     PassManager pm(&context, sea::ProgramOp::getOperationName());
-    pm.addPass(sea::createSplitAtChecksPass(reachKind == sea::ReachKind::Blocks,
-                                            &reachSplits));
+    if (reachKinds.blocks)
+      pm.addPass(sea::createSplitAtChecksPass(true, &reachSplits));
+    if (reachKinds.checks || reachKinds.failures || reachKinds.covers)
+      pm.addPass(sea::createSplitAtChecksPass(false, &reachSplits));
     if (failed(configurePM(pm)) || failed(pm.run(program)))
       return 1;
   }
@@ -8034,8 +8148,13 @@ int main(int argc, char **argv) {
         for (auto p : abstractModule->getOps<sea::ProgramOp>())
           if (p.getSymName() == program.getSymName())
             ropts.abstractProgram = p;
-      vout() << "reach.config: kind="
-             << (reachKind == sea::ReachKind::Checks ? "checks" : "blocks")
+      // kind=: the selected kinds; covers only when they add targets or
+      // are alone (bare --reach on a program without covers: kind=checks)
+      sea::ReachKinds shown = reachKinds;
+      if (shown.covers && inputCovers[program.getSymName().str()].empty() &&
+          (shown.checks || shown.blocks || shown.failures))
+        shown.covers = false;
+      vout() << "reach.config: kind=" << shown.text()
              << " solver=" << (incremental ? "incremental" : "separate")
              << " rlimit=" << reachRlimit << " splits=" << reachSplits
              << " model-runs=" << (reachModelRuns ? 1 : 0) << " order="
@@ -8043,6 +8162,8 @@ int main(int argc, char **argv) {
                                                         : "program");
       if (!reachQuery)
         vout() << " query=0";
+      if (reachAll)
+        vout() << " only=" << reachTargets.size() << "/" << *reachAll;
       if (reachRuns)
         vout() << " corpus=" << reachRuns->seedTrials << " fuzz=" << reachFuzz;
       vout() << "\n";

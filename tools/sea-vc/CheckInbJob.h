@@ -27,6 +27,7 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Expr/Smt/LogicGuard.h"
 #include "sea/Interp/Interpreter.h"
+#include "sea/Interp/ReachTargets.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Output.h"
 #include "sea/Support/Version.h"
@@ -75,18 +76,30 @@ namespace sea::checkinb {
 /// `split-asserts.part:`); a lone word without `=` is a name. An assert
 /// matches when every given field equals its own (an absent field of the
 /// assert, as `name` of an unnamed one, matches nothing).
+///
+/// sea-vc --reach-only: the same syntax selects reach targets, in the words
+/// of their `reach:` line: `name`, `at`, `inlined-at` (of `at=`), `site`
+/// (the reach site) and `id` (SelectorKeys::Reach).
 struct AssertSelector {
   /// the option's value, as given
   std::string text;
-  std::optional<std::string> at, inlinedAt, name, conjunct;
+  std::optional<std::string> at, inlinedAt, name, conjunct, id;
   std::optional<unsigned> part;
+  std::optional<int64_t> site;
 };
 
+/// The keys a selector may have: --split-asserts-only's (name, at,
+/// inlined-at, conjunct, part) or --reach-only's (name, at, inlined-at,
+/// site, id).
+enum class SelectorKeys { SplitAsserts, Reach };
+
 /// Parses \p s into \p sel; false with \p error on an empty selector, an
-/// unknown key, an empty value, a key given twice or a part that is no
-/// number.
-inline bool parseAssertSelector(llvm::StringRef s, AssertSelector &sel,
-                                std::string &error) {
+/// unknown key, an empty value, a key given twice or a part / site that is
+/// no number.
+inline bool
+parseAssertSelector(llvm::StringRef s, AssertSelector &sel, std::string &error,
+                    SelectorKeys keys = SelectorKeys::SplitAsserts) {
+  const bool reach = keys == SelectorKeys::Reach;
   sel = AssertSelector();
   sel.text = s.str();
   llvm::SmallVector<llvm::StringRef> words;
@@ -111,9 +124,24 @@ inline bool parseAssertSelector(llvm::StringRef s, AssertSelector &sel,
     std::optional<std::string> *field = key == "name"         ? &sel.name
                                         : key == "at"         ? &sel.at
                                         : key == "inlined-at" ? &sel.inlinedAt
-                                        : key == "conjunct"   ? &sel.conjunct
-                                                              : nullptr;
-    if (key == "part") {
+                                        : key == "conjunct" && !reach
+                                            ? &sel.conjunct
+                                        : key == "id" && reach ? &sel.id
+                                                               : nullptr;
+    if (key == "site" && reach) {
+      int64_t n;
+      if (value.getAsInteger(10, n) || n < 0) {
+        error = "site=" + value.str() + " is no reach site";
+        return false;
+      }
+      if (sel.site) {
+        error = "site= given twice";
+        return false;
+      }
+      sel.site = n;
+      continue;
+    }
+    if (key == "part" && !reach) {
       unsigned n;
       if (value.getAsInteger(10, n)) {
         error = "part=" + value.str() + " is no part number";
@@ -127,9 +155,10 @@ inline bool parseAssertSelector(llvm::StringRef s, AssertSelector &sel,
       continue;
     }
     if (!field) {
-      error = "unknown field '" + key.str() +
-              "' (the fields are name=, at=, inlined-at=, conjunct=, part=; "
-              "a lone word is a name)";
+      error = "unknown field '" + key.str() + "' (the fields are " +
+              (reach ? "name=, at=, inlined-at=, site=, id="
+                     : "name=, at=, inlined-at=, conjunct=, part=") +
+              "; a lone word is a name)";
       return false;
     }
     if (*field) {
@@ -873,6 +902,23 @@ inline bool matchesSelector(const AssertSelector &sel, const AssertWhere &w,
   return eq(sel.at, w.at) && eq(sel.inlinedAt, llvm::join(w.atInlined, ",")) &&
          eq(sel.name, w.name) && eq(sel.conjunct, w.conjunct) &&
          (!sel.part || *sel.part == index);
+}
+
+/// Does the reach target \p t match \p sel (SelectorKeys::Reach)? `at` and
+/// `inlined-at` are the positions of its `at=`, `name` its location's name.
+inline bool matchesReachSelector(const AssertSelector &sel,
+                                 const ReachTarget &t) {
+  auto eq = [](const std::optional<std::string> &f, const std::string &v) {
+    return !f || (!v.empty() && *f == v);
+  };
+  SourcePositions p = positionsOf(t.loc);
+  std::vector<std::string> inlined;
+  for (size_t i = 1; i < p.size(); ++i)
+    inlined.push_back(fileLocText(p[i]));
+  return eq(sel.at, p.empty() ? "" : fileLocText(p.front())) &&
+         eq(sel.inlinedAt, llvm::join(inlined, ",")) &&
+         eq(sel.name, locNameOf(t.loc).value_or("")) && eq(sel.id, t.id) &&
+         (!sel.site || (t.site >= 0 && *sel.site == t.site));
 }
 
 /// The fields of an assert's line that select it, as a selector

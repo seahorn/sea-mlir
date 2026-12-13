@@ -69,25 +69,43 @@ sea-vc job.mlir --lower --seam --reach --reach-failures --reach-keep-sites
 ```
 
 A site is reachable when an execution gets to the top of the assume, not
-when it gets past it. What `--reach` cannot see:
+when it gets past it. Two cases need a cover goal, `sea.cover %c`, which
+is a target reached when an execution gets to it with `%c` true. A cover
+changes nothing in the program: it never blocks a run and never changes
+the verdict, and the safety query ignores it (`covers: ignored=<n>`).
+`--reach` alone has the cover targets; `--reach=covers` has only them.
 
-- A nondet pick among facts inside one assert. The site is reachable
-  through the other facts, so a fact whose domain is empty is not
-  reported. A twin does not see it either.
-- A value that is always the trivial one, such as a metadata read that
-  always returns 0. The site is reachable with that value.
+- A nondet pick among facts inside one assume. The assume is reachable
+  through the other facts, so a fact whose domain is empty is not seen.
+  A cover of the pick right after the assume is: for
+  `assume !(pick == 0) or dom0` with an empty `dom0`, the cover is
+  `unreachable`.
 
-The controls for these:
+  ```mlir
+  sea.assume %facts loc("facts")
+  sea.cover %pick0 loc("pick0")   // %pick0 = (pick == 0)
+  ```
 
-- Write one block per fact: the fact's assume, then an assert of its
-  own. The assert is the fact's site: for a dead fact it is
-  `unreachable` (the assume itself is reached). A job per fact with the
-  pick pinned to it and `assert(false)` (a twin per fact) does the same:
-  `unsat` for a dead fact.
-- A cover job asserts that the value is the trivial one
-  (`assert tag == 0`) and expects `sat`. An `unsat` shows that the value
-  is always the trivial one, so the checks that compare it with a
-  non-trivial value never see the case they were written for.
+  ```text
+  reach: job.c:12:3 unreachable op=sea.cover ... name=pick0 site=1
+  ```
+
+- A value that is always the trivial one, such as a tag check
+  `tag == 0 or tag == mine` where the metadata read always returns 0.
+  The check is reachable with that value. A cover of the non-trivial
+  value, `sea.cover %tag_set` with `%tag_set = (tag != 0)`, is
+  `unreachable` when the value is never there, so the checks that compare
+  it never see the case they were written for.
+
+A run that gets to a cover with `%c` false does not reach it: the model
+runs, `--reach-corpus` and `--reach-fuzz` count a cover only with `%c`
+true. `--reach-only=<selector>` asks about some targets only, by
+`name=`, `at=`, `site=` or `id=`: `--reach-only=pick0`.
+
+A hard job can leave targets `unknown`. Run every target with a budget
+(`--reach-rlimit`), then rerun the unknown ones by id with other options
+(`--reach-only=id=<id> --reach-incremental=false`), or write their
+programs with `--reach-programs` and run each one as a job.
 
 An empty `sea.box.all` range is seen: the lowering makes a block and an
 assume for it, and these are unreachable (`--reach=blocks` lists the
@@ -103,12 +121,16 @@ in 2 s. Time both modes when the reach run is the slow part.
 
 ## Reach jobs
 
-A reach job asserts the negation of one condition that the proof should
-cover, such as "an increment overflows the window". A `sat` with a
-validated replay shows a run in which the condition holds. It counts only
-if `assert-at` names the reach assertion. If the replay stops at another
-check, that check failed, and the job says nothing about the condition.
-Turning the other checks off in a reach job avoids that case.
+A reach job asks whether a condition that the proof should cover, such as
+"an increment overflows the window", happens on some run. Write it as a
+cover at the point of interest, `sea.cover %overflow`, and run the job
+with `--reach` (or `--reach=covers`): `reachable` with `replay=reached`
+shows a run in which the condition holds there, and the other checks of
+the job need not be turned off, since a cover does not end a run. The
+older form, a job that asserts the negation of the condition and expects
+`sat`, counts only if `assert-at` names that assertion: if the replay
+stops at another check, that check failed, and the job says nothing about
+the condition.
 
 ## Mutants and reverts
 

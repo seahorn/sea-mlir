@@ -247,6 +247,18 @@ void SplitAssertsPass::runOnOperation() {
       todo.push_back(p);
   OpBuilder b(&getContext());
   for (ProgramOp p : todo) {
+    // a part keeps its assert's cone only: covers elsewhere would be
+    // dropped, and a cover is no claim a part could check
+    WalkResult covers = p.walk([&](CoverOp c) {
+      diag::error("split-asserts.cover",
+                  "sea-split-asserts: the program has a sea.cover, which a "
+                  "part would drop outside its assert's cone (erase covers "
+                  "first: sea-erase-covers; sea-vc --split-asserts does)",
+                  c.getLoc());
+      return WalkResult::interrupt();
+    });
+    if (covers.wasInterrupted())
+      return signalPassFailure();
     unsigned k = 0;
     p.walk([&](AssertOp) { ++k; });
     if (k == 0)

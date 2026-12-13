@@ -1,0 +1,31 @@
+// utils/cover-diff.py on a program with sea.cover goals: a cover is a key
+// of its own (site/cover), matched across the two lowerings.
+// RUN: split-file %s %t
+// RUN: %python %sea_src_root/utils/cover-diff.py --sea-vc %sea_vc --z3 %z3 --par 1 --a=--lower-opt=false --b= %t/pick.mlir | FileCheck %s
+// CHECK: target: pick 1/cover equal a=unreachable b=unreachable
+// CHECK: target: pick 2/cover equal a=reachable b=reachable
+// CHECK: status: pass
+
+//--- pick.mlir
+sea.program @main {
+  %pick = sea.nondet "pick" [0] : i8
+  %x = sea.nondet "x" [1] : i8
+  %c0 = sea.const 0 : i8
+  %c1 = sea.const 1 : i8
+  %t = sea.const 1 : i1
+  %p0 = sea.icmp eq, %pick, %c0 : i8
+  %p1 = sea.icmp eq, %pick, %c1 : i8
+  %dom0 = sea.icmp ult, %x, %c0 : i8
+  %np0 = sea.xor %p0, %t : i1
+  %f0 = sea.or %np0, %dom0 : i1
+  sea.assume %f0 loc("p.c":2:1)
+  sea.cover %p0 loc("p.c":3:1)
+  sea.cover %p1 loc("p.c":4:1)
+  %c9 = sea.const 9 : i8
+  %ok = sea.icmp ne, %x, %c9 : i8
+  sea.assert %ok loc("p.c":5:1)
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -314,6 +314,10 @@ struct RunResult {
   /// with assertLoc (a MemoryError that reached a failing assert too).
   mlir::Operation *assertOp = nullptr;
   static constexpr unsigned kBranchPathLength = 5;
+  /// The sea.cover ops the run reached with their condition 1, in the
+  /// order of their first such hit, and how often each (a cover changes
+  /// nothing: the run goes on whatever its condition).
+  llvm::SmallVector<std::pair<mlir::Operation *, uint64_t>> covers;
   /// The output of the print ops the run executed (RunOptions::prints),
   /// and the number of records dropped past RunOptions::printLimit.
   std::vector<PrintRecord> prints;

@@ -735,8 +735,8 @@ private:
   /// The branches and constants sea-merge-asserts made of an assert are the
   /// assert, not the place it was reached from: skipped.
   void noteOp(Operation &op) {
-    // print ops change nothing: never a location of the run
-    if (isPrintOp(&op))
+    // print ops and covers change nothing: never a location of the run
+    if (isPrintOp(&op) || isa<CoverOp>(op))
       return;
     if (auto n = dyn_cast<NameLoc>(op.getLoc());
         n && n.getName() == kMergedAssertLocName)
@@ -2767,9 +2767,10 @@ RunResult Interpreter::run() {
     Block *next = nullptr;
     bool loopEdge = false;
     for (Operation &op : *block) {
-      // print ops change nothing: no step (a program with prints reaches
-      // the step limit where its print-free twin does, prints on or off)
-      if (!isPrintOp(&op) && ++result.steps > options.maxSteps)
+      // print ops and covers change nothing: no step (a program with prints
+      // or covers reaches the step limit where its twin without them does)
+      if (!isPrintOp(&op) && !isa<CoverOp>(op) &&
+          ++result.steps > options.maxSteps)
         return finish(RunStatus::StepLimit, &op);
       if (prevOp) {
         noteOp(*prevOp);
@@ -2846,6 +2847,18 @@ RunResult Interpreter::run() {
       if (auto check = dyn_cast<AssertOp>(op)) {
         if (env.lookup(check.getCond()).isZero())
           return finish(RunStatus::AssertFailed, &op);
+        continue;
+      }
+      // a cover goal: counted when its condition is 1; the run goes on
+      if (auto cover = dyn_cast<CoverOp>(op)) {
+        if (!env.lookup(cover.getCond()).isZero()) {
+          auto it = llvm::find_if(
+              result.covers, [&](const auto &c) { return c.first == &op; });
+          if (it == result.covers.end())
+            result.covers.push_back({&op, 1});
+          else
+            ++it->second;
+        }
         continue;
       }
       if (auto call = dyn_cast<CallOp>(op)) {

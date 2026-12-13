@@ -599,9 +599,9 @@ FOOT-GUNS:
     unroll.irreducible; an unknown head id is unroll.unknown-head (it
     lists the heads).
   - --unroll-check-cuts runs with the plain query, --check-inb and
-    --reach=checks only; with any other job (--smt2, --vcgen-only, --split*,
-    --check-align, --range-fold=check, --reach=blocks, ...) it is error
-    unroll.cut-check-job.
+    --reach with kind checks only; with any other job (--smt2, --vcgen-only,
+    --split*, --check-align, --range-fold=check, --reach=blocks,
+    --reach-only, ...) it is error unroll.cut-check-job.
   - --summarize-loops is not with --seam, --check-inb, --reach or
     --replay-original.
 
@@ -686,7 +686,9 @@ query per target, each reachable one replayed. Not the safety query: no
 SESSION:
   1. sea-vc p.mlir --lower --reach
        targets: every sea.assume, sea.assert and sea.unreachable (a folded
-       assume of false) of the lowered program; =blocks: every block
+       assume of false) and every sea.cover %c (reached with %c = 1) of the
+       lowered program; --reach=<kinds>: checks, blocks, failures, covers,
+       all (alone: checks,covers)
   2. read one `reach: <id> reachable|unreachable|unknown op=<op> ...` per
      target, then `reach.summary: targets= reachable= unreachable= unknown=`
      An unreachable check site is vacuity or dead code; a reachable one has
@@ -705,7 +707,14 @@ COMBINATIONS:
   R_T programs, no query            --reach-programs=<dir>: per target T,
                                     every assert dropped, assert(false) at T;
                                     sea-vc on R_T is sat iff T is reachable
-  an assert's failure as a target   --reach-failures
+  an assert's failure as a target   --reach-failures (= kind failures)
+  a fact behind a pick, a value     sea.cover %c in the program (no effect
+  that is never there               on the verdict); --reach=covers: only them
+  some targets only                 --reach-only=<selector> (repeatable;
+                                    name=, at=, inlined-at=, site=, id=)
+  hard instances                    all targets with --reach-rlimit, then
+                                    the unknown ones by --reach-only=id=<id>
+                                    with other options, or --reach-programs
   the lowering's facts kept         --reach-fold-facts (assume-fold and
                                     prune-edges, off under --reach)
 

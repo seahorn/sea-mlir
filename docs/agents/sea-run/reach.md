@@ -4,7 +4,7 @@ The details behind the `sea-run --help` category `reach` and the workflow topic 
 
 ## Reference
 
-A target is reached when a run is about to execute its op (a block: its first op), every earlier assume having held; the rest of the run does not matter. `not-reached` is no claim: `sea-vc --reach` decides it. Run on the lowered program (`sea-opt --sea-vc-lower='reach=true'` with sea-vc's options) to get the targets of `sea-vc --lower --reach`. `--reach-targets` reports exact runs: not with `--fuzz-serve`, `--fuzz-sites` or `--defer-memory-errors`. With `--fuzz`, use `--keep-going`: the fuzzer stops at the first failing assertion otherwise.
+A target is reached when a run is about to execute its op (a block: its first op), every earlier assume having held; the rest of the run does not matter. `not-reached` is no claim: `sea-vc --reach` decides it. A `sea.cover %c` is reached only with `%c` = 1; a plain run prints a `cover: <where> hits=<n>` line for each cover it reached so. Run on the lowered program (`sea-opt --sea-vc-lower='reach=true'` with sea-vc's options) to get the targets of `sea-vc --lower --reach`. `--reach-targets` reports exact runs: not with `--fuzz-serve`, `--fuzz-sites` or `--defer-memory-errors`. With `--fuzz`, use `--keep-going`: the fuzzer stops at the first failing assertion otherwise.
 
 ## Commands
 
@@ -23,8 +23,10 @@ A target is reached when a run is about to execute its op (a block: its first op
 
 The full descriptions; `sea-run --help` shows one line each.
 
-- `--reach-targets[=<value>]`: Report which reach targets (sea-vc --reach's targets and ids) the run, or the --fuzz trials, reached: the top of the op, every earlier assume holding
-    - `=off`: none (default)
-    - `=checks`: every sea.assume, sea.assert and sea.unreachable (--reach-targets alone)
-    - `=blocks`: every block
+- `--reach-targets[=<kinds>]`: Report which reach targets (sea-vc --reach's targets and ids) the run, or the --fuzz trials, reached: the top of the op, every earlier assume holding. The kinds, a comma list:
+    - `off`: none (default)
+    - `checks`: every sea.assume, sea.assert and sea.unreachable
+    - `blocks`: every block
+    - `covers`: every sea.cover, reached with its condition 1
+    - alone: `checks,covers`; `failures` and `all` are sea-vc's (refused)
 - `--reach-witness=<dir>`: With --fuzz --reach-targets: write the inputs of the trial that first reached each target to \<dir\>/reach-\<k\>.txt (not for a target a --corpus file reached: that file is its witness)

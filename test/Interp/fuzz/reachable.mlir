@@ -22,13 +22,20 @@
 // RUN: cat %t/reach.txt > %t/dup.txt
 // RUN: grep -m1 '^reach: ' %t/reach.txt >> %t/dup.txt
 // RUN: not sea-run %s --fuzz=3 --fuzz-reachable=%t/dup.txt 2>&1 | FileCheck %s --check-prefix=DUP
+// Output with check targets too: their lines are skipped. Kinds failures
+// and covers split the program (blocks it does not have): refused.
+// RUN: sea-vc %s --reach=checks,blocks > %t/cb.txt
+// RUN: sea-run %s --fuzz=3 --seed=1 --fuzz-reachable=%t/cb.txt | FileCheck %s
+// RUN: sea-vc %s --reach=all > %t/all.txt
+// RUN: not sea-run %s --fuzz=3 --fuzz-reachable=%t/all.txt 2>&1 | FileCheck %s --check-prefix=SPLIT
 // RUN: not sea-run %s --fuzz=3 --defer-memory-errors --fuzz-reachable=%t/reach.txt 2>&1 | FileCheck %s --check-prefix=DEFER
 
 // CHECK: fuzz.reachable: covered=6 reachable=7 unreachable=1 unknown=0 unknown-covered=0 unlisted=0
-// CHECK-NEXT: fuzz.uncovered: {{.*}}reachable.mlir:[[@LINE+26]]:3 at=
+// CHECK-NEXT: fuzz.uncovered: {{.*}}reachable.mlir:[[@LINE+27]]:3 at=
 // CHECK-NOT: fuzz.uncovered:
 // OTHER: block 'other.mlir:1:1' is not a block of this program
 // CHECKS: not the output of sea-vc --reach=blocks
+// SPLIT: all.txt:{{[0-9]+}}: the blocks of sea-vc --reach with kind failures or covers
 // NONE: has no `reach:` lines
 // BAD: which sea-vc --reach calls unreachable [fuzz.reach-inconsistent]
 // DUP: dup.txt:{{[0-9]+}}: block '{{.*}}' listed twice

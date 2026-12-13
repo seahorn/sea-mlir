@@ -29,6 +29,14 @@ sea.func @assume(%x: i1) -> i1 {
 
 // -----
 
+sea.func @cover(%x: i1) -> i1 {
+  // expected-error@+1 {{not allowed in a sea.func body: an op with effects}}
+  sea.cover %x
+  sea.return %x : i1
+}
+
+// -----
+
 sea.func @addr_op(%x: i8) -> i8 {
   %z = sea.const 0 : i64
   // expected-error@+1 {{not allowed in a sea.func body: a non-integer operand or result}}
