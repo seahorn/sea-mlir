@@ -173,6 +173,13 @@ accounting. The deliberate `==` edit then fails with a concrete replay: the
 applied sequence is later, T must be absent, and T is still live. This was a
 gap in our specification; the production comparison was already correct.
 
+![One step of an applied batch: the unchanged removeApplied retires T and releases its payer's reservation, two independent checks hold at the loop cut, and a deliberate edit of the sequence comparison fails the retirement check](../img/stellar-txqueue-retire.svg)
+
+*One step of an applied batch in the proved profile: the unchanged
+`removeApplied` retires T and releases P's reservation, and the `<=`-to-`==`
+edit, which the earlier accounting-only obligation accepted, fails the
+retirement check.*
+
 The strengthened gate detects four comparison mistakes: exact sequence
 matching, a strict comparison, hash-only matching, and removing a newer
 transaction. It also detects clearing a payer's entire reservation, omitting

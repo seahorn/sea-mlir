@@ -399,6 +399,13 @@ before `n`, the checked run is the real run up to `n`, for every choice of
 kappa, so the check at `n` holds for every column. That is exactly the
 assumption made at `n` about the other cell. Induction on `n` finishes it.
 
+![One pivot step on rows i and ii, the argument for one arbitrary column kappa, and the cleanup loop scanning downward in z3 and upward in a planted bug](../img/z3-pivot-step.svg)
+
+*The step eliminates column `j` from row `ii`; the argument follows one
+arbitrary column and checks its cell before it assumes the same of any other
+column's cell, and the downward cleanup scan is why a cell moved into a freed
+slot needs no second look.*
+
 ### The proof rule, precisely
 
 *Setting.* Fix a run of the body from a state satisfying P1-P5. Its
