@@ -87,6 +87,10 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+#ifdef WITH_YICES2
+#include "yices.h"
+#endif
+
 #include "mlir/IR/AsmState.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
@@ -1678,6 +1682,12 @@ static cl::opt<unsigned> memLimitPlantFaultLeft(
              "space, MiB; default 0"),
     cl::init(0), cl::value_desc("MiB"), cl::Hidden, cl::cat(catSolve));
 
+static cl::opt<bool> memLimitPlantYices(
+    "mem-limit-plant-yices",
+    cl::desc("Test only: the planted failure is a Yices allocation after the "
+             "address space is used up"),
+    cl::init(false), cl::Hidden, cl::cat(catSolve));
+
 static cl::opt<bool> memLimitPlantCrash(
     "mem-limit-plant-crash",
     cl::desc("Test only: the planted failure is a null write with address "
@@ -2053,6 +2063,8 @@ static uint64_t countOps(Operation *op) {
 
 /// The fault that memLimitFaultHandler took for the memory limit (0: none).
 static volatile sig_atomic_t gMemLimitFault = 0;
+/// Yices ran out of memory (its out-of-memory callback: memLimitYices).
+static volatile sig_atomic_t gMemLimitYices = 0;
 
 /// --mem-limit: an allocation that fails (operator new; Bitwuzla, the VC)
 /// ends the run as unknown (LLVM containers fail through
@@ -2106,6 +2118,16 @@ static volatile sig_atomic_t gMemLimitFault = 0;
       (void)!::write(1, jfault, sizeof(jfault) - 1);
     else
       (void)!::write(1, fault, sizeof(fault) - 1);
+  }
+  if (gMemLimitYices) {
+    static const char ys[] = "mem-limit-solver: yices\n";
+    static const char jys[] =
+        "{\"kind\":\"stat\",\"key\":\"mem-limit-solver\",\"value\":"
+        "\"yices\",\"text\":\"mem-limit-solver: yices\"}\n";
+    if (jsonl)
+      (void)!::write(1, jys, sizeof(jys) - 1);
+    else
+      (void)!::write(1, ys, sizeof(ys) - 1);
   }
   static const char err[] =
       "Error: memory limit (--mem-limit) hit [vc.mem-limit]\n";
@@ -2237,6 +2259,18 @@ static void memLimitFaultHandler(int sig, siginfo_t *info, void *ctx) {
   ::sigaction(sig, &gPrevSegv, nullptr);
 }
 
+#ifdef WITH_YICES2
+/// --mem-limit: Yices's out-of-memory callback (yices.h,
+/// yices_set_out_of_mem_callback): without it Yices prints "Out of memory"
+/// and exits with status 16. Yices may be left corrupted, so the callback
+/// must not use it; memLimitHit does not return (Yices would exit after a
+/// callback that returns).
+static void memLimitYices() {
+  gMemLimitYices = 1;
+  memLimitHit();
+}
+#endif
+
 /// --mem-limit-plant-fault: maps PROT_NONE address space until none is left
 /// but --mem-limit-plant-fault-left MiB (no resident memory; RLIMIT_AS
 /// counts it).
@@ -2259,6 +2293,15 @@ static void memLimitExhaustAddressSpace() {
 static int *volatile gPlantNull = nullptr;
 
 [[noreturn]] static void memLimitPlantNow() {
+#ifdef WITH_YICES2
+  if (memLimitPlantYices) {
+    // a Yices allocation of 32 MiB (the largest bit-vector constant's
+    // buffer) fails; the small ones glibc may still serve from free chunks
+    yices_init();
+    memLimitExhaustAddressSpace();
+    (void)yices_bvconst_zero(YICES_MAX_BVSIZE);
+  }
+#endif
   if (memLimitPlantFault || memLimitPlantCrash) {
     if (memLimitPlantFault)
       memLimitExhaustAddressSpace();
@@ -3051,7 +3094,7 @@ int main(int argc, char **argv) {
   // Yices is optional at build time (SEA_ENABLE_YICES); release binaries
   // from v0.5.0 link it (docs/Release.md)
   if (backend == Backend::Yices || !yicesParams.empty() ||
-      !yicesConfig.empty() || !yicesLogic.empty())
+      !yicesConfig.empty() || !yicesLogic.empty() || memLimitPlantYices)
     return fail("this sea-vc was built without Yices: --solver=yices and "
                 "--yices-* are unavailable (configure with "
                 "-DSEA_ENABLE_YICES=ON -DYICES2_ROOT=<install>)");
@@ -3287,6 +3330,9 @@ int main(int argc, char **argv) {
     gMemLimitBytes = uint64_t(bytes);
     if (long ps = ::sysconf(_SC_PAGESIZE); ps > 0)
       gPageSize = uint64_t(ps);
+#ifdef WITH_YICES2
+    yices_set_out_of_mem_callback(memLimitYices);
+#endif
     // no SA_NODEFER: a nested fault in the handler takes the default action
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);

@@ -387,7 +387,11 @@
   one below address 64 KiB with less than max(64 MiB, 5% of the limit)
   left, is now the memory limit, with the new line `mem-limit-fault:
   SIGSEGV`; any other fault keeps the crash report. The job's own work
-  is phase `check-inb` / `split-asserts` (`vc.phase`).
+  is phase `check-inb` / `split-asserts` (`vc.phase`). Yices running out
+  of memory under `--mem-limit` printed "Out of memory" and exited 16 (a
+  failed `--check-inb` part); it is now the memory limit too, with the
+  line `mem-limit-solver: yices` (Yices's out-of-memory callback). GMP's
+  abort on a failed allocation is still not caught.
 
 - The name of an assert whose location is `callsite("n"(...) at ...)`
   (the name inside the callee location) was dropped: no `name=` on the
