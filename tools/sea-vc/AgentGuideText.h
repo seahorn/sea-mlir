@@ -510,7 +510,8 @@ SESSION:
   3. sea-vc p.mlir --lower --split-asserts
        one part per assert; a lemma's guides are assumed in its later
        parts, and its z3_params apply to its parts only (e.g. int-blasting:
-       "smt.bv.solver=2"); unsat iff every part is
+       "smt.bv.solver=2"); the lemmas' parts run (and print) first;
+       unsat iff every part is
 
 READ:
   lemmas: count=<n> applies=<k>           (jsonl kind lemmas)

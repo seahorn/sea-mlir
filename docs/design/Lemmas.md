@@ -164,8 +164,18 @@ The pass prints nothing for a module without lemmas, and changes nothing.
   named `lemma.L.<label>` on their `split-asserts.part` lines and in the
   manifest (`at_name`). Within the branch the guides before an assert are
   assumed in its part, as in any split: this is what makes a guided proof
-  fast. A part of a lemma with `z3_params` runs with the command line's
-  z3 parameters, each one whose key the lemma sets replaced by the
+  fast. The parts of the obligations (asserts with `sea.lemma`) run
+  first, then the others, each group in part order: every other part's
+  answer rests on the obligations, so a false lemma is the first `sat`,
+  and `--split-asserts-max-time` skips the program's parts before any
+  lemma's. The part numbers stay the order of the asserts in the lowered
+  program (the obligation branches come after the program's own code),
+  as do the manifest's `parts` and the selectors of
+  `--split-asserts-only`; the part lines, printed as each part ends,
+  follow the run order. There is no early stop: every part runs (or is
+  skipped by the time limit), and a sat part makes the verdict `sat`.
+  A part of a lemma with `z3_params` runs with the command line's z3
+  parameters, each one whose key the lemma sets replaced by the
   lemma's value (keys compared as z3 reads them: case-insensitive, `-` as
   `_`), and the lemma's other parameters. When any part has lemma
   parameters, every part gets its z3 parameters as `--z3-param` tokens on

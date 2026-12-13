@@ -133,9 +133,9 @@ $ sea-vc div-mono.mlir --lower --split-asserts
 tool.version: sea-mlir ...
 lemmas: count=1 applies=2
 split-asserts.split: folded=2 parts=3 trivial=0 to-solve=3
-split-asserts.part: 0 at=div-mono.mlir:37:3 name=claim assumed=0 result=unsat status=0 time=0.053 solve-time=0.016
 split-asserts.part: 1 at=div-mono.mlir:12:3 name=lemma.div_mono.floor assumed=0 result=unsat status=0 time=0.060 solve-time=0.022
 split-asserts.part: 2 at=div-mono.mlir:13:3 name=lemma.div_mono.ensures assumed=1 result=unsat status=0 time=0.078 solve-time=0.039
+split-asserts.part: 0 at=div-mono.mlir:37:3 name=claim assumed=0 result=unsat status=0 time=0.053 solve-time=0.016
 split-asserts.part: 3 at=div-mono.mlir:31:3 name=apply.div_mono.0.requires result=unsat status=0 folded=split
 split-asserts.part: 4 at=div-mono.mlir:32:3 name=apply.div_mono.1.requires result=unsat status=0 folded=split
 split-asserts.parts: total=3 unsat=3 sat=0 unknown=0 other=0 skipped=0 ...
@@ -144,7 +144,10 @@ split-asserts.under: none
 result: unsat
 ```
 
-Each assertion is a part, a separate solver run:
+Each assertion is a part, a separate solver run. The parts of the
+lemmas' obligations run first, so a false lemma shows before the parts
+that rely on it; each line is printed when its part ends, so the part
+numbers (the order of the assertions) are out of order:
 
 - `name=claim`: the program's own assertion.
 - `name=lemma.div_mono.floor`: the guide, named `lemma.<L>.<label>`
@@ -249,16 +252,19 @@ assertion, the parts show where the proof breaks:
 ```console
 $ sea-vc div-mono-bad.mlir --lower --split-asserts
 ...
-split-asserts.part: 0 at=div-mono-bad.mlir:37:3 name=claim assumed=0 result=unsat ...
 split-asserts.part: 1 at=div-mono-bad.mlir:12:3 name=lemma.div_mono.floor assumed=0 result=unsat ...
 split-asserts.part: 2 at=div-mono-bad.mlir:13:3 name=lemma.div_mono.ensures assumed=1 result=sat ... fail-at=div-mono-bad.mlir:13:3
+...
+split-asserts.part: 0 at=div-mono-bad.mlir:37:3 name=claim assumed=0 result=unsat ...
 ...
 split-asserts.under: none
 result: sat
 ```
 
-The claim's part is `unsat`: it rests on the false conclusion that the
-applications assume. The verdict is `sat` because the lemma's part is.
+The lemma's parts ran first, so the failed conclusion is the first
+`sat` line. The claim's part is `unsat`: it rests on the false
+conclusion that the applications assume. The verdict is `sat` because
+the lemma's part is.
 
 ## Checking one part: split-asserts.under
 

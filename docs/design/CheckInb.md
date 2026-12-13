@@ -9,7 +9,11 @@ lines of
 `test/VC/seam/inb-circular.mlir` and `test/VC/seam/inb-ptrmem.mlir`.
 
 Status: first version. Static discharge has one tier; parts run one after
-the other.
+the other, the parts of lemma obligations (asserts with `sea.lemma`,
+docs/design/Lemmas.md) first, then the others, each group in part order;
+each part's line is printed when it ends, so the lines follow the run
+order, and part numbers, the manifest and `--split-asserts-only` keep the
+part order.
 
 ## Why
 

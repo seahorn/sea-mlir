@@ -1943,10 +1943,25 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     rec.text = text + " result=unsat status=0 folded=" + how.str();
     out.emit(rec);
   };
-  // step 2: run the parts, from the data the manifest was written from, in
-  // the order of the parts (a trivial part has its line in its place)
-  size_t nextSpec = 0;
-  for (unsigned i = 0; i < nParts; ++i) {
+  // step 2: run the parts, from the data the manifest was written from.
+  // The run order: the parts of lemma obligations (kLemmaAttr) first, then
+  // the others, each group in part order; a part's line is printed when
+  // it ends, so the lines follow the run order (a trivial part has its
+  // line in its place). Every other part's answer rests on the
+  // obligations (docs/design/Lemmas.md): a false lemma shows first, and
+  // --<pfx>-max-time skips the other parts before any of them. The part
+  // numbers, the manifest and the selectors keep the part order
+  std::vector<unsigned> runOrder;
+  runOrder.reserve(nParts);
+  for (bool lemma : {true, false})
+    for (unsigned i = 0; i < nParts; ++i)
+      if (partChecks[i].lemma.empty() != lemma)
+        runOrder.push_back(i);
+  // the spec of part i (trivial and unselected parts have none)
+  std::vector<size_t> specOf(nParts, specs.size());
+  for (auto [k, sp] : llvm::enumerate(specs))
+    specOf[sp.index] = k;
+  for (unsigned i : runOrder) {
     if (skip(i))
       continue;
     if (trivial[i]) {
@@ -1960,7 +1975,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       }
       continue;
     }
-    const PartSpec &sp = specs[nextSpec++];
+    const PartSpec &sp = specs[specOf[i]];
     PartRun r;
     r.index = i;
     r.at = sp.at;

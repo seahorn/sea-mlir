@@ -12,6 +12,10 @@ Each item is described in full in its entry below.
   `reach`, `replay: assert-op`, the `--split-asserts-dir` manifest) and
   in the locations of a lowered program (`sea-opt --sea-lower-lemmas`);
   inside lemma G's branch, `lemma.<G>.apply.<L>.<k>.requires`.
+- `--split-asserts` on a module with lemmas: the `split-asserts.part`
+  lines of the lemmas' obligations come first (they run first), so the
+  part numbers on the lines are not in increasing order. The numbers,
+  the manifest's `parts` and `--split-asserts-only` are unchanged.
 
 ### Changes
 
@@ -21,6 +25,10 @@ Each item is described in full in its entry below.
   application of L had the same names, so `--split-asserts-only=name=`
   could not select one and the part lines did not tell them apart
   (docs/design/Lemmas.md, "Lowering").
+- `--split-asserts` runs the parts of lemma obligations first, then the
+  others, each group in part order: a false lemma is the first `sat`
+  line instead of the last, and `--split-asserts-max-time` skips the
+  program's parts before any lemma's (docs/design/Lemmas.md, "sea-vc").
 
 ## 0.10.0
 
