@@ -136,8 +136,8 @@ split-asserts.split: folded=2 parts=3 trivial=0 to-solve=3
 split-asserts.part: 0 at=div-mono.mlir:37:3 name=claim assumed=0 result=unsat status=0 time=0.053 solve-time=0.016
 split-asserts.part: 1 at=div-mono.mlir:12:3 name=lemma.div_mono.floor assumed=0 result=unsat status=0 time=0.060 solve-time=0.022
 split-asserts.part: 2 at=div-mono.mlir:13:3 name=lemma.div_mono.ensures assumed=1 result=unsat status=0 time=0.078 solve-time=0.039
-split-asserts.part: 3 at=div-mono.mlir:31:3 name=apply.div_mono.requires result=unsat status=0 folded=split
-split-asserts.part: 4 at=div-mono.mlir:32:3 name=apply.div_mono.requires result=unsat status=0 folded=split
+split-asserts.part: 3 at=div-mono.mlir:31:3 name=apply.div_mono.0.requires result=unsat status=0 folded=split
+split-asserts.part: 4 at=div-mono.mlir:32:3 name=apply.div_mono.1.requires result=unsat status=0 folded=split
 split-asserts.parts: total=3 unsat=3 sat=0 unknown=0 other=0 skipped=0 ...
 split-asserts.part-diags: none
 split-asserts.under: none
@@ -153,7 +153,9 @@ Each assertion is a part, a separate solver run:
   `assumed=1`: the guide before it is assumed in this part. This is what
   makes a guided proof fast: each step is proved once and then used as a
   fact by the steps after it.
-- `name=apply.div_mono.requires`: the precondition at each application.
+- `name=apply.div_mono.0.requires`, `name=apply.div_mono.1.requires`:
+  the precondition at each application, numbered among the applications
+  of the lemma in program order.
   `folded=split` means the split settled it before the solver (here the
   assumes state it directly).
 
@@ -281,7 +283,7 @@ assumes assertions before it, the list includes `earlier-asserts`.
 
 `sea-vc --reach` runs on the lowered program, so its targets include the
 lemma branches (`name=lemma.<L>.<label>`) and the applications
-(`apply.<L>.requires`, `apply.<L>.ensures`). Its `unreachable` answers
+(`apply.<L>.<k>.requires`, `apply.<L>.<k>.ensures`). Its `unreachable` answers
 rest on the obligations, which the line
 `assume.lemma-obligations: lemmas=<n>` reports; the program's own run
 discharges it. A `lemma.<L>.ensures` that is unreachable marks a vacuous
@@ -328,7 +330,7 @@ $ sea-vc straddle.mlir --lower --split-asserts
 lemmas: count=3 applies=1
 split-asserts.part: 0 at=straddle.mlir:12:3 name=lemma.divmod_3.ensures assumed=0 result=unsat ...
 split-asserts.part: 1 at=straddle.mlir:37:3 name=lemma.shift_3_5.ensures assumed=0 result=unsat ...
-split-asserts.part: 2 at=straddle.mlir:73:3 name=lemma.straddle_3_5.apply.shift_3_5.requires assumed=0 result=unsat ...
+split-asserts.part: 2 at=straddle.mlir:73:3 name=lemma.straddle_3_5.apply.shift_3_5.0.requires assumed=0 result=unsat ...
 ...
 split-asserts.part: 4 at=straddle.mlir:80:3 name=lemma.straddle_3_5.ensures assumed=2 result=unsat ...
 ...
@@ -338,7 +340,7 @@ result: unsat
 ```
 
 Inside a lemma body, an application of another lemma is checked like a
-program's (`lemma.straddle_3_5.apply.shift_3_5.requires`), and each
+program's (`lemma.straddle_3_5.apply.shift_3_5.0.requires`), and each
 `sea.lemma.end` of the case split has its own `ensures` part. The
 script's default width is 64; `utils/check-straddle-lemmas.py` checks
 the table of `(w, L)` that the pass uses at that width.

@@ -28,8 +28,8 @@ SPLIT: {{^}}split-asserts.split: folded=2 parts=3 trivial=0 to-solve=3
 SPLIT: {{^}}split-asserts.part: 0 at=div-mono.mlir:37:3 name=claim assumed=0 result=unsat
 SPLIT: {{^}}split-asserts.part: 1 at=div-mono.mlir:12:3 name=lemma.div_mono.floor assumed=0 result=unsat
 SPLIT: {{^}}split-asserts.part: 2 at=div-mono.mlir:13:3 name=lemma.div_mono.ensures assumed=1 result=unsat
-SPLIT: {{^}}split-asserts.part: 3 at=div-mono.mlir:31:3 name=apply.div_mono.requires result=unsat status=0 folded=split
-SPLIT: {{^}}split-asserts.part: 4 at=div-mono.mlir:32:3 name=apply.div_mono.requires result=unsat status=0 folded=split
+SPLIT: {{^}}split-asserts.part: 3 at=div-mono.mlir:31:3 name=apply.div_mono.0.requires result=unsat status=0 folded=split
+SPLIT: {{^}}split-asserts.part: 4 at=div-mono.mlir:32:3 name=apply.div_mono.1.requires result=unsat status=0 folded=split
 SPLIT: {{^}}split-asserts.parts: total=3 unsat=3 sat=0
 SPLIT: {{^}}split-asserts.under: none
 SPLIT: {{^}}result: unsat
@@ -90,7 +90,7 @@ RUN: sea-vc straddle.mlir --lower --split-asserts | FileCheck %s --check-prefix=
 GEN: {{^}}lemmas: count=3 applies=1
 GEN: {{^}}split-asserts.part: 0 at=straddle.mlir:12:3 name=lemma.divmod_3.ensures assumed=0 result=unsat
 GEN: {{^}}split-asserts.part: 1 at=straddle.mlir:37:3 name=lemma.shift_3_5.ensures assumed=0 result=unsat
-GEN: {{^}}split-asserts.part: 2 at=straddle.mlir:73:3 name=lemma.straddle_3_5.apply.shift_3_5.requires assumed=0 result=unsat
+GEN: {{^}}split-asserts.part: 2 at=straddle.mlir:73:3 name=lemma.straddle_3_5.apply.shift_3_5.0.requires assumed=0 result=unsat
 GEN: {{^}}split-asserts.part: 4 at=straddle.mlir:80:3 name=lemma.straddle_3_5.ensures assumed=2 result=unsat
 GEN: {{^}}split-asserts.parts: total=7 unsat=7 sat=0 unknown=0 other=0 skipped=0
 GEN: {{^}}split-asserts.under: none

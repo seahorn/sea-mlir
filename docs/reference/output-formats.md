@@ -242,8 +242,9 @@ kinds of targets are a comma list: `checks`, `blocks`, `failures`,
   or dead code.
 - Lemmas: the targets include each lemma's obligation branch; a target's
   name (`at=... name=`, jsonl `at_name`) is its location's,
-  `lemma.<L>.<label>` in the branch of L and `apply.<L>.requires` /
-  `apply.<L>.ensures` at an application. Every `lemma.<L>.ensures`
+  `lemma.<L>.<label>` in the branch of L and `apply.<L>.<k>.requires` /
+  `apply.<L>.<k>.ensures` at application k of L (in program order, from
+  0). Every `lemma.<L>.ensures`
   unreachable is a vacuous lemma (its requires is unsatisfiable, or no
   path of its body is feasible under it); an application followed by
   unreachable targets has an ensures that contradicts its context. A

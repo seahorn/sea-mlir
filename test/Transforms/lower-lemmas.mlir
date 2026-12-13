@@ -3,8 +3,9 @@
 // RUN: sea-opt %s --sea-lower-lemmas --mlir-print-debuginfo | sea-run - --input=3=0 --input=4=1 --input=2=60 | FileCheck %s --check-prefix=BLOCK
 
 // sea-lower-lemmas (docs/design/Lemmas.md, "Lowering"): an application ->
-// assert of requires (apply.<L>.requires) and assume of ensures
-// (apply.<L>.ensures) on the operands; per lemma an obligation branch,
+// assert of requires (apply.<L>.<k>.requires, k the application's index
+// among those of L in its scope) and assume of ensures
+// (apply.<L>.<k>.ensures) on the operands; per lemma an obligation branch,
 // chosen by an i1 nondet `lemma.<L>` at a new entry block (sites after the
 // program's largest): nondet arguments, assume of requires, the body with
 // its guides named lemma.<L>.<label> and its applications lowered, and the
@@ -21,8 +22,8 @@
 // CHECK: sea.cond_br %{{.*}}, ^[[G:bb[0-9]+]], ^[[MAIN:bb[0-9]+]]
 // CHECK: ^[[MAIN]]:
 // CHECK: sea.nondet "x" [0] : i8
-// CHECK: sea.assert %{{.*}} loc("apply.g.requires"(
-// CHECK: sea.assume %{{.*}} loc("apply.g.ensures"(
+// CHECK: sea.assert %{{.*}} loc("apply.g.0.requires"(
+// CHECK: sea.assume %{{.*}} loc("apply.g.0.ensures"(
 // CHECK: sea.halt
 // CHECK: ^[[F]]:
 // CHECK: sea.nondet "lemma.f.arg0" [{{[0-9]+}}] : i8
@@ -32,8 +33,8 @@
 // CHECK-NEXT: sea.halt
 // CHECK: ^[[G]]:
 // CHECK: sea.nondet "lemma.g.arg0" [{{[0-9]+}}] : i8
-// CHECK: sea.assert %{{.*}} {sea.lemma = "g"} loc("lemma.g.apply.f.requires"(
-// CHECK: sea.assume %{{.*}} loc("lemma.g.apply.f.ensures"(
+// CHECK: sea.assert %{{.*}} {sea.lemma = "g"} loc("lemma.g.apply.f.0.requires"(
+// CHECK: sea.assume %{{.*}} loc("lemma.g.apply.f.0.ensures"(
 // CHECK: sea.cond_br
 // CHECK: sea.assert %{{.*}} {sea.lemma = "g"} loc("lemma.g.pos"
 // CHECK: sea.assert %{{.*}} {sea.lemma = "g"} loc("lemma.g.ensures"(

@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Changes that affect parsers of the output
+
+Each item is described in full in its entry below.
+
+- Lemma applications are numbered: `apply.<L>.<k>.requires` /
+  `apply.<L>.<k>.ensures` (was `apply.<L>.requires` / `.ensures`), in
+  every `name=` / `at_name` (`split-asserts.part`, `split-asserts.assumed`,
+  `reach`, `replay: assert-op`, the `--split-asserts-dir` manifest) and
+  in the locations of a lowered program (`sea-opt --sea-lower-lemmas`);
+  inside lemma G's branch, `lemma.<G>.apply.<L>.<k>.requires`.
+
+### Changes
+
+- `sea-lower-lemmas` names each application of a lemma L
+  `apply.<L>.<k>`, k its index among L's applications in program order
+  (the program's own, or one lemma body's), from 0. Before, every
+  application of L had the same names, so `--split-asserts-only=name=`
+  could not select one and the part lines did not tell them apart
+  (docs/design/Lemmas.md, "Lowering").
+
 ## 0.10.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")

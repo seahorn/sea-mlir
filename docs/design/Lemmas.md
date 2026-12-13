@@ -113,8 +113,18 @@ A module pass, run by sea-vc right after parsing and `--link`, before
 program's). When the module has lemmas, for each `sea.program` P:
 
 1. Each `sea.apply @L(t)` in P becomes R's ops on t, `sea.assert` of R's
-   value (location named `apply.L.requires` at the application), E's ops on
-   t, and `sea.assume` of E's value (named `apply.L.ensures`).
+   value (location named `apply.L.k.requires` at the application), E's ops
+   on t, and `sea.assume` of E's value (named `apply.L.k.ensures`). k is
+   the application's index among the applications of L in its scope, from
+   0 in program order (blocks in region order, ops in block order: the
+   order of the text): the program's own applications form one scope, the
+   body of each lemma another. So each application's names are its own
+   and do not change when another lemma is applied, or when L is applied
+   in another lemma's body; an application of L added before it
+   renumbers it. An application cannot be in a `sea.func` macro
+   (`lemma.apply-place`), so inlining never copies one. A copy that
+   `--unroll` makes of an application in a loop keeps its name (as any
+   assert in an unrolled loop does): its parts differ only in `part=`.
 2. For each lemma L of the module (in module order), an obligation branch
    is added to P: one `sea.nondet` per argument (callee `lemma.L.arg<i>`),
    `sea.assume` of R (named `lemma.L.requires`), a copy of B with its
@@ -131,10 +141,11 @@ Every assert of L's branch is named `lemma.L.<label>`: a guide keeps its own
 name as the label (the verifier reserves the lowering's labels,
 `lemma.label`) (`loc("rem")` becomes `lemma.L.rem`), an unnamed guide
 gets `assert<i>` (its index among L's guides), the requires of an
-application of K in the body is `apply.K.requires`, the ensures is
-`ensures`. It carries the discardable attributes `sea.lemma = "L"` and,
-when L has `z3_params`, `sea.lemma_z3_params`. Program asserts keep their
-names; their application checks are `apply.L.requires`.
+application of K in the body is `apply.K.<j>.requires` (j its index
+among the applications of K in L's body), the ensures is `ensures`. It
+carries the discardable attributes `sea.lemma = "L"` and, when L has
+`z3_params`, `sea.lemma_z3_params`. Program asserts keep their
+names; their application checks are `apply.L.k.requires`.
 
 The result is an ordinary program: one safety query, and P is safe iff P
 with its applications is safe and every obligation holds (each branch is
@@ -180,11 +191,11 @@ The pass prints nothing for a module without lemmas, and changes nothing.
   targets include every obligation branch. A target's name is its
   location's (`at=... name=`, jsonl `at_name`): `lemma.L.<label>` in L's
   branch (`lemma.L.requires` is the assume of requires at its top),
-  `apply.L.requires` / `apply.L.ensures` at an application. Every
+  `apply.L.k.requires` / `apply.L.k.ensures` at an application. Every
   `lemma.L.ensures` unreachable is a vacuous lemma: its requires is
   unsatisfiable, or no path of its body is feasible under it (a guide
   false under requires, which the program's own run reports). Targets
-  after an application unreachable while `apply.L.ensures` is reached:
+  after an application unreachable while `apply.L.k.ensures` is reached:
   the ensures contradicts the context there (for a valid lemma whose
   requires holds, the program's own preconditions do). No line of its own
   reports a vacuous lemma: these are reach's `unreachable` lines, as for

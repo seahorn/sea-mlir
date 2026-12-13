@@ -55,7 +55,7 @@
 // M1: result: sat
 // M2: name=lemma.shift_3_5.ensures {{.*}}result=sat
 // M2: result: sat
-// M3: name=apply.straddle_3_5.requires {{.*}}result=sat
+// M3: name=apply.straddle_3_5.0.requires {{.*}}result=sat
 // M3: result: sat
 
 // t == 3 * (t udiv 3) + t urem 3 and t urem 3 < 3

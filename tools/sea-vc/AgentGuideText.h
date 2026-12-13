@@ -515,9 +515,9 @@ SESSION:
 READ:
   lemmas: count=<n> applies=<k>           (jsonl kind lemmas)
   split-asserts.part: <i> ... name=<n> assumed=<k> result=
-    name=lemma.<L>.<label>  a guide (or .ensures, .apply.<K>.requires)
-    name=apply.<L>.requires  an application whose arguments break the
-      lemma's requires
+    name=lemma.<L>.<label>  a guide (or .ensures, .apply.<K>.<k>.requires)
+    name=apply.<L>.<k>.requires  application k of L (program order, from
+      0) whose arguments break the lemma's requires
     other names: the program's own asserts
   sat: `nondet: ... callee=lemma.<L> value=1` took L's obligation;
     `replay: assert-op: ... name=` names the failed assert

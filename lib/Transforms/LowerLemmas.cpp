@@ -6,15 +6,17 @@
 // sea-lower-lemmas (docs/design/Lemmas.md, "Lowering"). For a module with
 // lemmas, in every sea.program P:
 //   1. each `sea.apply @L(t)` -> L's requires on t, `sea.assert` of it
-//      (named `apply.L.requires`), L's ensures on t, `sea.assume` of it
-//      (named `apply.L.ensures`);
+//      (named `apply.L.k.requires`), L's ensures on t, `sea.assume` of it
+//      (named `apply.L.k.ensures`), k the application's index among the
+//      applications of L in its scope (P's own, or one lemma's body), in
+//      walk order from 0: each application's names are its own;
 //   2. for each lemma L (module order) an obligation branch: one nondet per
 //      argument (`lemma.L.arg<i>`), `sea.assume` of requires (named
 //      `lemma.L.requires`), a copy of the body with its applications
 //      lowered as in 1, and at each sea.lemma.end the ensures, `sea.assert`
 //      of it (named `lemma.L.ensures`) and `sea.halt`. Every assert of the
 //      branch is named `lemma.L.<label>` (a guide's own name, `assert<i>`
-//      for an unnamed one, `apply.K.requires`, `ensures`) and carries
+//      for an unnamed one, `apply.K.k.requires`, `ensures`) and carries
 //      kLemmaAttr (and kLemmaZ3ParamsAttr when L has z3_params);
 //   3. a new entry block: per lemma an i1 `sea.nondet "lemma.L"` and a
 //      cond_br to its branch, the last else-edge to the old entry. Fresh
@@ -43,6 +45,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/SymbolTable.h"
+#include "llvm/ADT/StringMap.h"
 
 using namespace mlir;
 
@@ -88,17 +91,27 @@ struct Lowering {
   }
 
   /// `apply @L(t)` -> assert requires(t); assume ensures(t). `prefix`:
-  /// the label prefix of the branch it is in (empty: the program's own).
-  void lowerApply(ApplyOp a, StringRef prefix, LemmaOp owner) {
+  /// the label prefix of the branch it is in (empty: the program's own);
+  /// `index`: the application's among those of L in that scope.
+  void lowerApply(ApplyOp a, StringRef prefix, LemmaOp owner, unsigned index) {
     auto l = symbols.lookup<LemmaOp>(a.getLemma());
     OpBuilder b(a);
     Location at = a.getLoc();
-    std::string base = (prefix + "apply." + a.getLemma()).str();
+    std::string base =
+        (prefix + "apply." + a.getLemma() + "." + Twine(index)).str();
     Value r = inlineFormula(b, l.getPre(), a.getArgs(), at);
     tag(AssertOp::create(b, named(base + ".requires", at), r), owner);
     Value e = inlineFormula(b, l.getPost(), a.getArgs(), at);
     AssumeOp::create(b, named(base + ".ensures", at), e);
     a.erase();
+  }
+
+  /// The applications of one scope, in walk order: each numbered among
+  /// those of its lemma.
+  void lowerApplies(ArrayRef<ApplyOp> scope, StringRef prefix, LemmaOp owner) {
+    llvm::StringMap<unsigned> next;
+    for (ApplyOp a : scope)
+      lowerApply(a, prefix, owner, next[a.getLemma()]++);
   }
 
   /// L's obligation as a branch of `region`; its first block.
@@ -150,8 +163,7 @@ struct Lowering {
           ends.push_back(e);
         }
       }
-    for (ApplyOp ap : applies)
-      lowerApply(ap, prefix, l);
+    lowerApplies(applies, prefix, l);
     for (LemmaEndOp e : ends) {
       OpBuilder eb(e);
       Value post = inlineFormula(eb, l.getPost(), args, e.getLoc());
@@ -166,8 +178,7 @@ struct Lowering {
     SmallVector<ApplyOp> work;
     p.walk([&](ApplyOp a) { work.push_back(a); });
     applies += work.size();
-    for (ApplyOp a : work)
-      lowerApply(a, "", LemmaOp());
+    lowerApplies(work, "", LemmaOp());
     // fresh sites after the program's largest
     uint64_t nextSite = 0;
     p.walk([&](NondetSiteOpInterface s) {
