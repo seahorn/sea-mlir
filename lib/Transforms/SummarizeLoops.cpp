@@ -154,13 +154,18 @@ std::string typeText(Type t) {
   return s;
 }
 
-/// A manifest value entry: `type`, and `name` when `v` is a block
-/// argument whose location has a name.
-json::Object valueJson(Value v) {
+/// A manifest value entry: `type`, and `name`, the name of the NameLoc
+/// at the top of `v`'s location (only at the top: a nested NameLoc gives
+/// no name), else of `alias`'s, a value `v` stands for (a loop input's
+/// operand); no name when neither has one.
+json::Object valueJson(Value v, Value alias = {}) {
   json::Object o;
   o["type"] = typeText(v.getType());
   if (auto n = dyn_cast<NameLoc>(v.getLoc()))
     o["name"] = n.getName().str();
+  else if (alias)
+    if (auto n = dyn_cast<NameLoc>(alias.getLoc()))
+      o["name"] = n.getName().str();
   return o;
 }
 
@@ -378,8 +383,8 @@ void Summarizer::summarize(
     o["fresh_site"] = site;
     state.push_back(std::move(o));
   }
-  for (Value in : loop.getInArgs())
-    ins.push_back(valueJson(in));
+  for (auto [in, operand] : llvm::zip_equal(loop.getInArgs(), loop.getIns()))
+    ins.push_back(valueJson(in, operand));
   args.assign(s.begin(), s.end());
   llvm::append_range(args, x);
   AssumeOp::create(b, loc, apply(inv, args));
@@ -481,6 +486,10 @@ void Summarizer::summarize(
       o["index"] = j;
       o["post"] = loop.getPost(j) != nullptr;
       o["fresh_sites"] = std::move(sites);
+      json::Array values;
+      for (BlockArgument a : exits[j]->getArguments())
+        values.push_back(valueJson(a));
+      o["values"] = std::move(values);
       if (effectValue[j])
         o["effect_value"] = *effectValue[j];
       exitsJson.push_back(std::move(o));

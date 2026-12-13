@@ -221,9 +221,13 @@
   `sea.summarized`, no site at a context with `*`), which `sea-vc` reads
   as any program (a sat is `result: sat`, status 0, replayed exactly), and
   a JSON manifest (`format` `sea-summary-manifest`, `version` 1): per
-  loop, the fresh site of each state component and exit value, the body's
-  sites, and the role (init / step / exit / body) of each assert, named
-  by its location. `manifest` works without `strip-markers` too. New
+  loop, the type of each state component, input and exit value (an
+  exit's `values`, listed per exit), an optional `name` of each (the
+  NameLoc at the top of its location: a state component's or input's head
+  block argument, else an input's loop operand; an exit value's exit
+  block argument), the fresh site of each state component and exit
+  value, the body's sites, and the role (init / step / exit / body) of
+  each assert, named by its location. `manifest` works without `strip-markers` too. New
   kinds: errors `summarize.strip-no-manifest`,
   `summarize.strip-marked-input`, `summarize.manifest-out` (the file
   cannot be written), `summarize.manifest-no-debuginfo` (a manifest with
