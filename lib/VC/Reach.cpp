@@ -47,6 +47,10 @@ const char *verdictName(Verdict v) {
                                      : "unknown";
 }
 
+/// The targets of each target op (a block and a check of --reach=all can
+/// share one: the check that starts the block).
+using ReachIndex = llvm::DenseMap<Operation *, llvm::SmallVector<size_t, 1>>;
+
 /// The replay of a reach model: up to the target, every value is compared
 /// with the model's (after it, the model leaves the blocks it does not need
 /// unconstrained, so their values are not compared).
@@ -61,8 +65,8 @@ struct ReachReplay {
 
 ReachReplay replayToTarget(ProgramOp program, solver::Model &model,
                            SeaOpSem &sem, OpSemContext &ctx,
-                           const llvm::DenseMap<Operation *, size_t> &index,
-                           Operation *target, const ReachOptions &ro) {
+                           const ReachIndex &index, Operation *target,
+                           const ReachOptions &ro) {
   ReachReplay r;
   const bool plantMismatch = ro.plantMismatch;
   if (plantMismatch)
@@ -86,11 +90,11 @@ ReachReplay replayToTarget(ProgramOp program, solver::Model &model,
     if (!mv || *mv != interp)
       ++r.mismatches;
   };
-  options.onOp = [&](Operation &op, auto) {
+  options.onOp = [&](Operation &op, auto value) {
     auto it = index.find(&op);
-    if (it == index.end())
+    if (it == index.end() || !isReachedTarget(op, value))
       return;
-    r.hit.push_back(it->second);
+    r.hit.insert(r.hit.end(), it->second.begin(), it->second.end());
     if (&op == target)
       r.reached = true;
   };
@@ -134,11 +138,24 @@ LogicalResult tagReachSites(mlir::ModuleOp module) {
   });
   if (w.wasInterrupted())
     return failure();
-  if (tagged)
+  if (tagged) {
+    // an untagged cover of a tagged input: a fresh site above every given
+    // one, so that every cover has a site (its marker, the erased-cover
+    // warning and the A-INB check find it by site)
+    int64_t next = 0;
+    for (auto &e : given)
+      next = std::max(next, e.first + 1);
+    module.walk([&](CoverOp c) {
+      if (!c->hasAttr(kReachSiteAttr))
+        c->setAttr(
+            kReachSiteAttr,
+            IntegerAttr::get(IntegerType::get(c->getContext(), 64), next++));
+    });
     return success();
+  }
   int64_t k = 0;
   module.walk([&](Operation *op) {
-    if (isa<AssumeOp, AssertOp>(op))
+    if (isa<AssumeOp, AssertOp, CoverOp>(op))
       op->setAttr(
           kReachSiteAttr,
           IntegerAttr::get(IntegerType::get(op->getContext(), 64), k++));
@@ -202,10 +219,14 @@ struct AbstractRun {
   /// the tags of the asserts the run reached with their condition false
   /// (the failure targets, kAssertFailMarker)
   llvm::DenseSet<int64_t> failed;
+  /// the tags of the covers the run reached with their condition 1 (the
+  /// cover targets, kCoverMarker)
+  llvm::DenseSet<int64_t> covered;
   llvm::DenseMap<const void *, llvm::SmallVector<StringRef, 2>> seen;
 
   static std::optional<int64_t> tagOf(Operation *op) {
-    if (auto a = op->getAttrOfType<IntegerAttr>(kReachSiteAttr))
+    if (auto a = op->getAttrOfType<IntegerAttr>(kReachSiteAttr);
+        a && a.getInt() >= 0)
       return a.getInt();
     return std::nullopt;
   }
@@ -218,6 +239,7 @@ struct AbstractRun {
       // its top
       auto m = dyn_cast<PrintOp>(t.op);
       at = m && m.getTag() == kAssertFailMarker ? failed.contains(*tag)
+           : m && m.getTag() == kCoverMarker    ? covered.contains(*tag)
                                                 : tags.contains(*tag);
     } else {
       auto it = seen.find(t.loc.getAsOpaquePointer());
@@ -262,6 +284,8 @@ AbstractRun runAbstract(ProgramOp abs, const RunResult &placed,
         if (std::optional<llvm::APInt> c = value(as.getCond());
             c && c->isZero())
           a.failed.insert(*tag);
+      if (isa<CoverOp>(op) && isReachedTarget(op, value))
+        a.covered.insert(*tag);
     }
     auto &names = a.seen[op.getLoc().getAsOpaquePointer()];
     StringRef name = op.getName().getStringRef();
@@ -479,9 +503,9 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
   filter(query, bind::IsConst(), std::inserter(consts, consts.begin()));
   Block *entry = &program.getBody().front();
 
-  llvm::DenseMap<Operation *, size_t> index;
+  ReachIndex index;
   for (auto [i, t] : llvm::enumerate(targets))
-    index[t.op] = i;
+    index[t.op].push_back(i);
   if (!options.witnessDir.empty())
     if (std::error_code ec =
             llvm::sys::fs::create_directories(options.witnessDir)) {

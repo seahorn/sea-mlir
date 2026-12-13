@@ -709,6 +709,14 @@ unroll-cuts: unreachable cuts=1 reached=0
 result: unsat
 ```
 
+Under `--seam`, unrolling one past the bound prints `vc.seam-out-of-object`
+warnings for the last body copy. That copy cannot run: it needs `n > 8`, and
+its only successor is the cut, which is unreachable. The warning is static
+and does not check reachability. `--check-inb` with `--unroll-check-cuts`
+discharges the in-bounds premise (A-INB) for every run. The explanation is in
+[LoopWriteRules.md](../design/LoopWriteRules.md), section 9, item 5 (effect,
+one loop).
+
 ## Write-once: the pair program
 
 The pair rule claims that no byte is written by two different iterations.

@@ -131,7 +131,9 @@ SeaM.md); with it off, the premises a part uses rest only on its own
 assumes. `--check-inb-dir=<dir>` keeps every part (`part-<i>.mlir`) and
 its output (`part-<i>.jsonl`, `part-<i>.err`); `--check-inb-static=false`
 turns the static discharge off; `--check-inb-max-time=<s>` starts no part
-after that many seconds (the rest are `skipped`, the verdict `unknown`);
+after that many seconds (the rest are `skipped`, each with a
+`check-inb.part` line `result=skipped reason=max-time`, the verdict
+`unknown`);
 `--check-inb-keep` keeps the temporary job directory;
 `--ptr-meta-addr=check` adds the address check (below). A directory that
 stays (given, kept, or with `--vcgen-only`) is printed as

@@ -22,6 +22,7 @@ The main lines of `sea-vc`:
 |---|---|
 | `tool.version: sea-mlir <x.y.z> (<git describe>)` | the first line of every run (with `--smt2` on stderr); `--version` prints `sea-vc (sea-mlir <x.y.z> (<git describe>))` instead, then the LLVM/MLIR, build and solver versions |
 | `vc.config: <path>` | `--config`: each profile loaded, in order, right after `tool.version` (with `--smt2` on stderr) |
+| `covers: ignored=<n>` | the input has n `sea.cover` goals and the run does not ask about them (no `--reach` with the kind `covers`): sea-vc erased them before any pass; a cover changes no verdict ([Reach](#reach)) |
 | `link: files=<n> funcs=<m>` | `--link`: the side files linked into the input and the sea.func macros they added ([PureFunctions.md](../design/PureFunctions.md), section 4) |
 | `lemmas: count=<n> applies=<k>` | the input has lemmas: the lemmas whose obligations this run checks with the program, and the applications in the input's programs ([Lemmas.md](../design/Lemmas.md)) |
 | `program: @<name>` | the program checked |
@@ -129,21 +130,25 @@ The [sea-vc reference](../agents/sea-vc/index.md) lists every line, including al
 
 ### Reach
 
-`sea-vc --reach` (`=checks`, the default, or `=blocks`) asks, for each
-target of the lowered program, whether an execution reaches the top of it
-with every earlier assume holding. It prints no `result:` line: it is not
-a safety verdict.
+`sea-vc --reach[=<kinds>]` asks, for each target of the lowered program,
+whether an execution reaches the top of it with every earlier assume
+holding. It prints no `result:` line: it is not a safety verdict. The
+kinds of targets are a comma list: `checks`, `blocks`, `failures`,
+`covers`, or `all`; `--reach` alone is `checks,covers`.
 
 | line | meaning |
 |---|---|
-| `reach.config: kind=checks|blocks solver=incremental|separate rlimit=<n> splits=<n> model-runs=0|1 order=program|deepest` | the run's settings; `splits`: blocks split so that each target has a block right before it |
+| `reach.config: kind=<kinds> solver=incremental|separate rlimit=<n> splits=<n> model-runs=0|1 order=program|deepest [only=<n>/<m>]` | the run's settings; `kind`: the selected kinds (`covers` only when the program has a cover or it is the only kind, so `--reach` on a program without covers prints `kind=checks`); `splits`: blocks split so that each target has a block right before it; `only`: with `--reach-only`, the targets selected of all |
 | `reach: <id> <status> op=<op> [reason=] [replay=] [mismatches=] [witness=] time=<s> at=<where>` | one target, in program order; `status` is `reachable`, `unreachable` or `unknown` |
 | `reach.summary: targets= reachable= unreachable= unknown= queries= time=` | the totals |
 
 - Targets with `checks`: every `sea.assume`, `sea.assert` and
   `sea.unreachable` (where the lowering leaves an assume of constant
   false). With `blocks`: every block, at the location of its first located
-  op. Sites the lowering removed (an assume of true, the code after an
+  op. With `failures` (also `--reach-failures`): the failure of each tagged
+  assert, below. With `covers`: every `sea.cover`, below. Several kinds
+  list their targets in program order, per block the block first. Sites
+  the lowering removed (an assume of true, the code after an
   assume of false) are not listed. With `--check-align` or
   `--check-ptr-index`, the one merged assert of the promises is a target
   like any other.
@@ -174,18 +179,43 @@ a safety verdict.
   reached iff an execution reaches the assert with its condition false
   (`sea-split-assert-failures` before the targets are listed; for a merged
   assert, the landing block of `sea-merge-asserts`).
+  `sea.cover %c` is a cover goal: a target `op=sea.cover`, reached iff an
+  execution reaches the op with every earlier assume holding and `%c` = 1.
+  Its id and site are those of a check at its position. After the
+  lowering, `sea-split-covers` replaces it by a branch on `%c` to a block
+  holding its reach-site marker (`sea.print "sea.cover"` with the site), so
+  a run that reaches the cover with `%c` = 0 does not reach the target: a
+  model's run, a corpus or fuzz run and the A-INB run under `--seam` all
+  count only runs with `%c` = 1. A cover changes no verdict: without the
+  kind `covers` (the safety query, `--check-inb`, `--split-asserts`,
+  `--reach=checks`), sea-vc erases every cover before anything else and
+  prints `covers: ignored=<n>` (only when n > 0). A cover the lowering
+  erased (dead code after an assume of false; a fold of
+  `--reach-fold-facts`) is no target and is the warning
+  `vc.reach-cover-erased` at its location.
   The reach lowering leaves `sea-assume-fold` and `sea-prune-edges` out
   (they would erase the checks and blocks they make constant or dead, and
   their targets); `--reach-fold-facts` runs both, an opt-in for performance
   whose targets are a subset ([Assume folding](../design/AssumeFold.md#under---reach),
   [Edge pruning](../design/PruneEdges.md)).
+- `--reach-only=<selector>` (repeatable) keeps the targets a selector
+  matches; the others are neither queried nor reported (a model run still
+  decides any selected target it passes). A selector is the syntax of
+  `--split-asserts-only` with the fields of a `reach:` line: `name=`, `at=`
+  and `inlined-at=` (the parts of `at=`), `site=`, `id=`; a lone word is a
+  name. A selector that matches no target is the error
+  `vc.reach-only-none`. Hard instances: run every target with
+  `--reach-rlimit`, then rerun the `unknown` ones with
+  `--reach-only=id=<id>` and other options, or write their R_T programs
+  with `--reach-programs` and run those.
 - The id is the target's `file:line:col`, then the call sites it was
   inlined at, each after `@`; a position in the `.mlir` file itself (an op
   the exporter left without a source position) is written with the file's
   basename, so copies of one program in different directories give the
   same ids; `unlocated#<k>` for a target without a position, and `#<n>` on
   the second and later targets with one id. Ids are stable for one input
-  and one set of options.
+  and one set of options, the kinds included (a block and a check at one
+  position share the id's base).
 - `reason`: `cfg` (no path from the entry reaches the target), `rlimit`,
   `timeout`, or the solver's words for an `unknown`.
 - `replay`: each `reachable` target's model is run in the interpreter.
@@ -413,6 +443,7 @@ check-inb.ptr-meta: addr=<off|check> checked=<n> unchecked=<n> aligned-ptr-write
 check-inb-dir: <path>                       (a kept directory only)
 check-inb.manifest: <path> parts=<k>        (--vcgen-only only)
 check-inb.part: <i> id=<check id> at=<loc> [inlined-at=<loc>,...] result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]]
+check-inb.part: <i> id=<check id> at=<loc> [inlined-at=<loc>,...] result=skipped reason=max-time   (a part not started, --check-inb-max-time)
 premise.failed: <name> size=<n> room=<r> at=<loc> part=<i>   (a part that failed a premise assert)
 check-inb.parts: total=<n> unsat=<n> sat=<n> unknown=<n> other=<n> skipped=<n> premise=<n> median-time=<s> max-time=<s> solve-time=<s> time=<s>
 check-inb.part-diags: none | <kind>=<parts> ...
@@ -420,7 +451,10 @@ check-inb.part-diags: none | <kind>=<parts> ...
 check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none under=<name>,... | none
 ```
 
-One `check-inb.part` line per part, as it ends. `at` and `fail-at` are
+One `check-inb.part` line per part, as it ends; a part that
+`--check-inb-max-time` did not start has one too, in its place, with
+`result=skipped reason=max-time` and no status or time (counted in
+`skipped=`). `at` and `fail-at` are
 the innermost position of an inlined op (the callee's, as `assert-at`).
 Only when the op was inlined, `inlined-at=` follows `at=` and
 `fail-at-inlined=` follows `fail-at=`: its call sites, innermost caller
@@ -507,9 +541,10 @@ result and the exit status combine the parts as for `--check-inb`.
 | `split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] assumed=<n> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]] [error=<kind>]` | one per part, as it ends: `at` is the part's assert (no check id), its innermost position when it was inlined, then ` inlined-at=` (only then) its call sites, innermost caller first: the parts of an assert in a helper inlined at two lines share `at`, not `inlined-at` (`fail-at-inlined=` alike for `fail-at`); `name` (only when the assert's location has one, `loc("<name>"(...))`; on an assert sea-recover-asserts made, the exporter's name of the condition's value) its name, as `name=` on `replay: assert-op:`; `conjunct` (only on a part whose assert sea-recover-asserts made of a split condition, an -O3 `or.cond`) is conjunct i of the site's n, from 1: the parts of one site can share `at` when a conjunct has no source position of its own, `assumed` the number of asserts on a path to it that the part assumes (premise asserts the lowering made, `--symbolic-size=assert`, count too); a `sat` part's `at` is the assert that fails |
 | `split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] [assumed=<n>] result=unsat status=0 folded=part\|split` | an assert settled before any solver, no time: `folded=part`, a part whose own optimize folded its assert to true (`trivial=` of the split line), in its place among the part lines; `folded=split`, an assert the optimize stage before the split removed (`folded=` of the split line), numbered after the parts, after their lines, without `assumed` (when the job cannot name them, warning `vc.split-asserts-folded-unknown` and no such line). It holds under the asserts before it, as a part's assert; `split-asserts.parts:` does not count it |
 | `nondet: ... part=<i>`, `memread: ... part=<i>`, `print: ... part=<i>` | after the line of a part (and its `split-asserts.assumed:` line) that printed model lines (a sat answer; a part whose replay is impossible may print them too): the part's model lines as the one query prints them ([Counterexamples](../agents/sea-vc/replay.md)), each with ` part=<i>` at the end; jsonl: the same records with field `part` |
-| `split-asserts.assumed: <i> <loc> [inlined-at=<loc>,...] ... \| none` | `--split-asserts-log`, after each part line: the locations of the asserts the part assumes, each followed by ` inlined-at=` its call sites when it was inlined |
+| `split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] assumed=<n> result=skipped reason=max-time` | a part not started because `--split-asserts-max-time` ran out, in its place among the part lines: the fields of its line before `result=`, no status, no time; counted in `skipped=` of `split-asserts.parts:`, and the result is unknown |
+| `split-asserts.assumed: <i> <loc> [inlined-at=<loc>,...] [name=<name>] part=<j> ... \| none` | `--split-asserts-log`, after each part line: the asserts the part assumes (the `assumed=` of its line), each by its location, then ` inlined-at=` its call sites when it was inlined, ` name=` the name of its location when it has one, and ` part=` the number of the part that checks it (its `split-asserts.part:` line; also with `--split-asserts-only`, which does not run that part). The part line keeps the count only: the list is as long as the asserts before it |
 | `split-asserts.part-error: <i> <first error>` | a failed part: its first error, all its lines |
-| `split-asserts.parts: total= unsat= sat= unknown= other= skipped= premise= median-time= max-time= solve-time= time=` | the summary |
+| `split-asserts.parts: total= unsat= sat= unknown= other= skipped= premise= median-time= max-time= solve-time= time=` | the summary: `total` the parts to solve, `skipped` those of them not started (`--split-asserts-max-time`, a `result=skipped` line each) |
 | `split-asserts.part-diags: none \| <kind>=<parts> ...` | the diagnostic kinds of the parts (the tags of their `diag` records) |
 | `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds; the job discharges nothing. With `--split-asserts-only`, `earlier-asserts` when the checked assert rests on asserts this run does not check (`assumed=` above 0, or `folded=split`; on a sat too, which is a counterexample whatever the assumed asserts), and `lemma.<L>` for each lemma whose obligation this run does not check whole (conservative: every lemma with an assert other than the checked one; [Lemmas.md](../design/Lemmas.md)) |
 
@@ -842,14 +877,14 @@ The record kinds of `sea-vc`:
 | `check-inb.ptr-meta` | `addr` (`off`\|`check`), `checked`, `unchecked`, `aligned_ptr_writes`, [`root`, `int_writes`, `partial_ptr_writes`, `intact`, `unwritten_loads`] (`--ptr-meta-addr=check`, or unchecked queries with `--ptr-meta-root=zero`) |
 | `check-inb-dir` | `path` (a kept job directory: `--check-inb-dir`, `--check-inb-keep`, `--vcgen-only`) |
 | `check-inb.manifest` | `path`, `parts` (`--check-inb --vcgen-only`: the parts and `manifest.json` written, none run; `result: none`) |
-| `check-inb.part` | `part`, `id`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined access only), `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`] (a failed part: its error kind, `-` without one); one per part, as it ends |
+| `check-inb.part` | `part`, `id`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined access only), `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`] (a failed part: its error kind, `-` without one); one per part, as it ends. A part not started (`--check-inb-max-time`): `result` `skipped`, `reason` `max-time`, no `status` or `time` |
 | `check-inb.part-error` | `part`, and the fields of the failed part's first `diag` record of level error: `level`, [`tag`], `message`, [`loc`], [`notes`]; `message` only (its first stderr line naming an error) for a part without one |
 | `check-inb.parts` | `total`, `unsat`, `sat`, `unknown`, `other`, `skipped`, `premise`, `median_time`, `max_time`, `solve_time` (summed over the parts), `time` |
 | `check-inb.part-diags` | one field per diagnostic kind (tag) of the parts' `diag` records: the number of parts that reported it |
 | `check-inb.discharges` | `premises` (`a-inb a-sep a-null[ a-nowrap]` or `none`; `a-nowrap` only when every object is below 2^(w-1) units), `under` (the assumptions the result rests on: the parts' `assume.*` names in effect but the discharged premises, `addr0-is-null` (the job's placement), the job's `*-assume` warning kinds, `memhavoc-null-noop` when a check passed for null or a memhavoc was guarded for it, `ptr-meta-intact` / `ptr-int-copy-inb` when a check rests on the loaded pointer metadata; comma-separated, or `none`) |
 | `split-asserts.split`, `split-asserts-dir`, `split-asserts.manifest`, `split-asserts.part-error`, `split-asserts.parts`, `split-asserts.part-diags` | as the `check-inb` records of the same name (`--split-asserts`) |
-| `split-asserts.part` | `part`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined assert only), [`at_name`] (the location's name), [`conjunct`] (a string `i/n`), `assumed` (not with `folded` `split`), `result`, `status`, `time` (not with `folded`), [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`], [`folded`] (`part`\|`split`: settled before any solver) (`--split-asserts`) |
-| `split-asserts.assumed` | `part`, `at` (an array of locations; `--split-asserts-log`), [`at_inlined`] (an array per location of its call sites, empty for one not inlined; only when one was, as `path_inlined`) |
+| `split-asserts.part` | `part`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined assert only), [`at_name`] (the location's name), [`conjunct`] (a string `i/n`), `assumed` (not with `folded` `split`), `result`, `status`, `time` (not with `folded`), [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`], [`folded`] (`part`\|`split`: settled before any solver) (`--split-asserts`). A part not started (`--split-asserts-max-time`): `result` `skipped`, `reason` `max-time`, no `status` or `time` |
+| `split-asserts.assumed` | `part`, `at` (an array of locations; `--split-asserts-log`), [`at_inlined`] (an array per location of its call sites, empty for one not inlined; only when one was, as `path_inlined`), [`at_name`] (an array of the locations' names, `""` for one without; only when one has a name), `parts` (an array: the number of the part that checks each) |
 | `split-asserts.under` | `under` (comma-separated, or `none`) |
 | `split-asserts.only` | `part`, `asserts`, `unchecked` (`--split-asserts-only`) |
 | `terms` | `text`: the query as a term file (`--terms`); the statistics follow as records on stdout (text mode: stderr) |
@@ -882,6 +917,7 @@ The record kinds of `sea-run` (the print kinds are those above):
 | `memread` | `site`, [`ctx`], `addr`, or `obj` + `off` for a cell of an abstract memory (no address), `width`, `value`, `origin`, [`obj` + `off`] (a placed cell in an object; text `obj=&<obj>[<off>]`) |
 | `value` | (`--trace`) `def` (the op name, or `block-arg`), `loc`, `type`, [`value`], [`ptr`] (the pointer token) |
 | `status` | `status`, [`loc`] (`at:`), [`at`, `at_inlined`, `at_name`] (assert-at), [`op`, `op_inlined`, `op_name`] (assert-op), [`assert_ctx`] (a string, `[3,0]`), [`path`] (an array) [`path_inlined`], [`box_all_false`, `box_all_op`, `box_all_op_inlined`, `box_all_op_name`], [`reached`, `reached_at`, `reached_at_inlined`, `reached_at_name`] (a `memory-error`), [`message`], [`deferred`, `deferred_kind`, `deferred_at`, `deferred_at_inlined`, `deferred_at_name`] (a run that went past a violation); one record for the `status:`, `at:`, `assert-*`, `reached:`, `message:` and `deferred:` lines (its `text` has several lines) |
+| `cover` | `hits`, [`at`, `at_inlined`, `at_name`] (a `sea.cover` the run reached with its condition 1) |
 | `reach` | (`--reach-targets`) `id`, `status` (`reached`\|`not-reached`), `op`, [`by`], [`witness`], [`at`, `at_inlined`, `at_name`]; `reach.summary` is a `stat` record |
 | `stat` | `key`, `value`: `steps`, and the `fuzz.*` lines (their `k=v` fields too; `fuzz.blocked`: `sites` and `cond` as strings) |
 | `diag` | as for `sea-vc` ([Diagnostics](#diagnostics)) |

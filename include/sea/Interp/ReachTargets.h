@@ -29,6 +29,13 @@
 // The failure of a tagged assert (its marker, kAssertFailMarker) has the
 // id of the check of its site plus `.fail`.
 //
+// A cover goal (sea.cover %c) is a target of kind `covers`: reached when a
+// run is about to execute the cover with %c = 1. After sea-split-covers
+// (sea-vc --reach) its marker (kCoverMarker) stands alone in a block entered
+// iff %c = 1, and is the target; before (sea-run on the input), the
+// sea.cover op itself is, and the runs check %c (FuzzOptions::reachTargets,
+// isReachedTarget). Its id is its position's, like a check's; op=sea.cover.
+//
 // A check target has the reach site (kReachSiteAttr) its op carries: the
 // input check it stands for, the same in every lowering of one input.
 //
@@ -44,20 +51,46 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 
 #include "mlir/IR/Location.h"
+#include "llvm/ADT/APInt.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace sea {
 
-enum class ReachKind { Off, Checks, Blocks };
+/// The kinds of targets a reach run lists (sea-vc --reach=<kinds>, sea-run
+/// --reach-targets=<kinds>): a comma list of `checks` (sea.assume,
+/// sea.assert, sea.unreachable and the reach-site markers of checks of
+/// true), `blocks` (every block), `failures` (the failure of each tagged
+/// assert, its kAssertFailMarker marker), `covers` (each sea.cover reached
+/// with its condition 1: its kCoverMarker marker after sea-split-covers,
+/// else the op itself) and `all` (every kind). None selected: off.
+struct ReachKinds {
+  bool checks = false, blocks = false, failures = false, covers = false;
+  bool any() const { return checks || blocks || failures || covers; }
+  /// the selected kinds in canonical order, comma separated
+  std::string text() const;
+  static ReachKinds all() { return {true, true, true, true}; }
+};
+
+/// Parses a comma list of kinds into \p kinds (added to what it holds);
+/// false with \p error on an empty item or an unknown kind.
+bool parseReachKinds(llvm::StringRef text, ReachKinds &kinds,
+                     std::string &error);
+
+/// Whether \p op is the reach-site marker of a cover goal (kCoverMarker).
+bool isCoverMarker(mlir::Operation *op);
 
 /// The id of the target an R_T stands for, on R_T's sea.assert.
 inline constexpr llvm::StringLiteral kReachTargetAttr = "sea.reach_target";
 
 struct ReachTarget {
   std::string id;
-  /// `sea.assume`, `sea.assert`, `sea.unreachable`; `block` for a block
+  /// `sea.assume`, `sea.assert`, `sea.unreachable`, `sea.print` (a
+  /// reach-site marker), `sea.cover` (a cover goal: the op, or its marker);
+  /// `block` for a block
   std::string opName;
   /// the op (a block: its first op): the target is the top of this op
   mlir::Operation *op = nullptr;
@@ -79,8 +112,17 @@ struct ReachTarget {
   std::string of;
 };
 
-/// The targets of `program`, in program order (`kind` is not Off).
-std::vector<ReachTarget> collectReachTargets(ProgramOp program, ReachKind kind);
+/// The targets of `program` of the selected kinds, in program order (per
+/// block: the block, then its check sites in order).
+std::vector<ReachTarget> collectReachTargets(ProgramOp program,
+                                             const ReachKinds &kinds);
+
+/// Whether a run about to execute target op \p op reaches the target: a
+/// sea.cover only when its condition is 1 (\p value: the run's values),
+/// any other target always.
+bool isReachedTarget(
+    mlir::Operation &op,
+    llvm::function_ref<std::optional<llvm::APInt>(mlir::Value)> value);
 
 /// The target ops of `targets`, in order (FuzzOptions::reachTargets).
 std::vector<mlir::Operation *>

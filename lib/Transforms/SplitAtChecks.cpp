@@ -14,6 +14,15 @@
 // `blocks`, every block is split at its front instead: the head is empty.
 // sea-vc --reach runs it after the lowering (lib/VC/Reach.cpp).
 //
+// sea-split-covers (in this file too): each `sea.cover %c` (in the
+// program's body; a nested one is error reach.cover-nested) becomes
+// `cond_br %c, ^hit, ^pass`, ^hit holding the cover's reach-site marker
+// (kCoverMarker, the cover's location and reach site, -1 when untagged),
+// both branching to the rest of the block; the cover is erased. No critical
+// edge is made (^pass is the else edge's own block), values are unchanged,
+// and the program means the same: a cover and a marker change nothing.
+// sea-erase-covers erases every cover of the op it runs on.
+//
 // Contract.
 //   Accepts: any program.
 //   Produces: every sea.assume, sea.assert and sea.unreachable is the first
@@ -27,6 +36,7 @@
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Builders.h"
@@ -167,6 +177,104 @@ public:
   }
 };
 } // namespace
+
+Operation *splitCover(CoverOp c) {
+  auto program = dyn_cast<ProgramOp>(c->getParentOp());
+  if (!program) {
+    diag::error("reach.cover-nested",
+                "sea.cover inside a region of another op (a sea.loop, a "
+                "lemma): the reach lowering needs it in the program's body "
+                "(--lower inlines loops with --unroll)",
+                c.getLoc());
+    return nullptr;
+  }
+  OpBuilder b(c.getContext());
+  Region &body = program.getBody();
+  BlockIdNamer ids(program);
+  Location loc = c.getLoc();
+  Block *head = c->getBlock();
+  Block *rest = head->splitBlock(c);
+  Block *pass = new Block(), *hit = new Block();
+  body.getBlocks().insert(Region::iterator(rest), pass);
+  body.getBlocks().insert(Region::iterator(rest), hit);
+  // block ids (kBlockIdsAttr): pass and hit are new (roles p, c), rest a
+  // piece of the block
+  b.setInsertionPointToEnd(pass);
+  BlockIdNamer::set(BrOp::create(b, loc, ValueRange{}, rest),
+                    ids.derive(rest, "p"));
+  b.setInsertionPointToEnd(hit);
+  // an untagged cover (of an input tagged before, by hand): site -1, no
+  // site of the input (a marker needs the attribute)
+  Attribute site = c->getAttr(kReachSiteAttr);
+  Operation *marker = createReachSiteMarker(
+      b, loc, kCoverMarker, site ? site : b.getI64IntegerAttr(-1));
+  BlockIdNamer::set(BrOp::create(b, loc, ValueRange{}, rest),
+                    ids.derive(rest, "c"));
+  ArrayAttr headIds = ids.splitTail(rest);
+  b.setInsertionPointToEnd(head);
+  auto cbr = CondBrOp::create(b, loc, c.getCond(), ValueRange{}, ValueRange{},
+                              hit, pass);
+  if (headIds)
+    cbr->setAttr(kBlockIdsAttr, headIds);
+  c.erase();
+  return marker;
+}
+
+namespace {
+class SplitCoversPass
+    : public PassWrapper<SplitCoversPass, OperationPass<ProgramOp>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SplitCoversPass)
+
+  StringRef getArgument() const final { return "sea-split-covers"; }
+  StringRef getDescription() const final {
+    return "Replace each sea.cover %c by a branch on %c to a block of its "
+           "own holding the cover's reach-site marker (sea-vc --reach, "
+           "kind covers)";
+  }
+
+  void runOnOperation() override {
+    SmallVector<CoverOp> covers;
+    getOperation().walk([&](CoverOp c) { covers.push_back(c); });
+    for (CoverOp c : covers)
+      if (!splitCover(c))
+        return signalPassFailure();
+  }
+};
+
+class EraseCoversPass : public PassWrapper<EraseCoversPass, OperationPass<>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(EraseCoversPass)
+
+  EraseCoversPass(unsigned *erased = nullptr) : erased(erased) {}
+
+  StringRef getArgument() const final { return "sea-erase-covers"; }
+  StringRef getDescription() const final {
+    return "Erase every sea.cover (covers change nothing; the safety query "
+           "ignores them)";
+  }
+
+  void runOnOperation() override {
+    SmallVector<CoverOp> covers;
+    getOperation()->walk([&](CoverOp c) { covers.push_back(c); });
+    for (CoverOp c : covers)
+      c.erase();
+    if (erased)
+      *erased += covers.size();
+  }
+
+private:
+  unsigned *erased;
+};
+} // namespace
+
+std::unique_ptr<Pass> createSplitCoversPass() {
+  return std::make_unique<SplitCoversPass>();
+}
+
+std::unique_ptr<Pass> createEraseCoversPass(unsigned *erased) {
+  return std::make_unique<EraseCoversPass>(erased);
+}
 
 std::unique_ptr<Pass> createSplitAssertFailuresPass() {
   return std::make_unique<SplitAssertFailuresPass>();

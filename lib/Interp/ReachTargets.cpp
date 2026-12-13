@@ -40,30 +40,100 @@ std::string positionId(Location loc) {
 }
 } // namespace
 
+std::string ReachKinds::text() const {
+  std::string t;
+  auto add = [&](bool on, const char *name) {
+    if (on)
+      t += (t.empty() ? "" : ",") + std::string(name);
+  };
+  add(checks, "checks");
+  add(blocks, "blocks");
+  add(failures, "failures");
+  add(covers, "covers");
+  return t.empty() ? "off" : t;
+}
+
+bool parseReachKinds(StringRef text, ReachKinds &kinds, std::string &error) {
+  SmallVector<StringRef> items;
+  text.split(items, ',');
+  for (StringRef item : items) {
+    item = item.trim();
+    if (item == "checks")
+      kinds.checks = true;
+    else if (item == "blocks")
+      kinds.blocks = true;
+    else if (item == "failures")
+      kinds.failures = true;
+    else if (item == "covers")
+      kinds.covers = true;
+    else if (item == "all")
+      kinds = ReachKinds::all();
+    else {
+      error = item.empty() ? "an empty kind in '" + text.str() + "'"
+                           : "unknown kind '" + item.str() +
+                                 "' (the kinds are checks, blocks, failures, "
+                                 "covers, all)";
+      return false;
+    }
+  }
+  return true;
+}
+
+bool isCoverMarker(Operation *op) {
+  auto p = dyn_cast<PrintOp>(op);
+  return p && isReachSiteMarker(op) && p.getTag() == kCoverMarker;
+}
+
+bool isReachedTarget(Operation &op,
+                     function_ref<std::optional<APInt>(Value)> value) {
+  auto c = dyn_cast<CoverOp>(op);
+  if (!c)
+    return true;
+  std::optional<APInt> v = value(c.getCond());
+  return v && !v->isZero();
+}
+
 std::vector<ReachTarget> collectReachTargets(ProgramOp program,
-                                             ReachKind kind) {
+                                             const ReachKinds &kinds) {
   std::vector<ReachTarget> targets;
   auto add = [&](Operation *op, StringRef name, Location loc, std::string id) {
     targets.push_back({std::move(id), name.str(), op, loc});
   };
+  // the kind of a check site, if `kinds` selects it
+  auto selected = [&](Operation &op) {
+    if (isa<CoverOp>(op) || isCoverMarker(&op))
+      return kinds.covers;
+    if (auto p = dyn_cast<PrintOp>(op);
+        p && isReachSiteMarker(&op) && p.getTag() == kAssertFailMarker)
+      return kinds.failures;
+    return kinds.checks && (isa<AssumeOp, AssertOp, UnreachableOp>(op) ||
+                            isReachSiteMarker(&op));
+  };
   for (Block &b : program.getBody()) {
-    if (kind == ReachKind::Blocks) {
-      Operation *named = nullptr;
-      for (Operation &op : b)
+    if (kinds.blocks) {
+      // a cover is not the top of its block: a run reaches the block
+      // whatever the cover's condition (sea-vc splits covers off before it
+      // lists blocks, so its blocks never start with one)
+      Operation *named = nullptr, *top = nullptr;
+      for (Operation &op : b) {
+        if (isa<CoverOp>(op))
+          continue;
+        if (!top)
+          top = &op;
         if (!positionsOf(op.getLoc()).empty()) {
           named = &op;
           break;
         }
-      Operation *top = &b.front();
+      }
       add(top, "block", named ? named->getLoc() : top->getLoc(),
           named ? positionId(named->getLoc()) : "");
-      continue;
     }
+    int64_t prevCheck = -1;
     for (Operation &op : b)
-      if (isa<AssumeOp, AssertOp, UnreachableOp>(op) ||
-          isReachSiteMarker(&op)) {
-        add(&op, op.getName().getStringRef(), op.getLoc(),
-            positionId(op.getLoc()));
+      if (selected(op)) {
+        const bool cover = isa<CoverOp>(op) || isCoverMarker(&op);
+        add(&op, cover ? StringRef(kCoverMarker) : op.getName().getStringRef(),
+            op.getLoc(), positionId(op.getLoc()));
         ReachTarget &t = targets.back();
         if (auto a = op.getAttrOfType<IntegerAttr>(kReachSiteAttr))
           t.site = a.getInt();
@@ -71,12 +141,15 @@ std::vector<ReachTarget> collectReachTargets(ProgramOp program,
           t.trueCheck = matchPattern(op.getOperand(0), m_One());
         else if (op.hasAttr(kReachCondTrueAttr))
           t.trueCheck = true; // the marker of a check of true
-        if (auto p = dyn_cast<PrintOp>(op))
+        if (auto p = dyn_cast<PrintOp>(op); p && !cover)
           t.of = p.getTag().str();
-        // the target before it in this block: T's next target
-        if (targets.size() > 1 && targets[targets.size() - 2].op &&
-            targets[targets.size() - 2].op->getBlock() == &b)
-          targets[targets.size() - 2].nextSite = t.site;
+        // the check target before it in this block: T's next target (not
+        // a cover, which is reached only with its condition 1)
+        if (cover)
+          continue;
+        if (prevCheck >= 0)
+          targets[prevCheck].nextSite = t.site;
+        prevCheck = int64_t(targets.size()) - 1;
       }
   }
   // R_T's own target: the id it stands for, taken by no other
@@ -92,8 +165,9 @@ std::vector<ReachTarget> collectReachTargets(ProgramOp program,
   // its site plus `.fail`, numbered with no other target
   std::vector<bool> fail(targets.size(), false);
   for (auto [i, t] : llvm::enumerate(targets))
-    if (auto p = dyn_cast<PrintOp>(t.op);
-        p && !fixed[i] && p.getTag() == kAssertFailMarker)
+    if (auto p = dyn_cast<PrintOp>(t.op); p && !fixed[i] &&
+                                          t.opName != "block" &&
+                                          p.getTag() == kAssertFailMarker)
       fail[i] = fixed[i] = true;
   // unlocated: by order; a repeated id: #<n> from the second on
   unsigned unlocated = 0;

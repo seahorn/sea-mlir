@@ -206,6 +206,17 @@ refusal(LoopOp loop, ProgramOp program, const Wto &wto,
     return std::make_pair(std::string("summarize.inner-loop"),
                           std::string("the body holds a sea.loop (first "
                                       "slice: no nested loops)"));
+  // a cover in the body would be reached from the summary's fresh state,
+  // which no execution need reach (the loop is kept: unrolled, its covers
+  // are copied)
+  if (loop.getBody()
+          .walk([](CoverOp) { return WalkResult::interrupt(); })
+          .wasInterrupted())
+    return std::make_pair(
+        std::string("summarize.cover"),
+        std::string("the body holds a sea.cover: the summary runs one "
+                    "iteration from a fresh state, which no execution need "
+                    "reach, so the cover's answer would not be the loop's"));
   // havocsMem: the summary havocs a memory; havocsData: a data memory
   bool havocsMem = false, havocsData = false;
   auto check = [&](ValueRange vs) {

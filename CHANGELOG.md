@@ -72,6 +72,30 @@
   `sea-erase-mem-ssa` (`erase-mem-ssa.unsupported`),
   `sea-instantiate-assumes` (`instances.memory-form`) and
   `sea-seam-export` (docs/design/ShadowMemories.md, section 11).
+- Cover goals: `sea.cover %c` (located and named like an assert) changes
+  nothing in a run and never changes a verdict. Under `sea-vc --reach` it
+  is a target, `op=sea.cover`, reachable iff an execution reaches it with
+  every earlier assume holding and `%c` = 1 (`sea-split-covers` makes it a
+  branch to its reach-site marker); model runs, `--reach-corpus`,
+  `--reach-fuzz`, witnesses, R_T and the `--seam` in-object replay treat
+  it like the other targets, and a run that reaches it with `%c` = 0 does
+  not count. Without the kind `covers`, sea-vc erases every cover first
+  and prints `covers: ignored=<n>`; a cover the lowering erased is warning
+  `vc.reach-cover-erased`. `sea-run` prints `cover: <where> hits=<n>` for
+  each cover a run reached with `%c` = 1. Passes that cannot carry a cover
+  refuse it: `split-asserts.cover`, `sea-sink-assumes.cover`,
+  `summarize.cover` (the loop is kept), `vc.cover-op` (the VC and
+  `sea-seam-export`); `sea-prune-edges` keeps the edges to a cover.
+- `sea-vc --reach=<kinds>`: a comma list of `checks`, `blocks`,
+  `failures` (`--reach-failures` is an alias), `covers` and `all`;
+  `--reach` alone is `checks,covers`, the same output as before on a
+  program without covers. `sea-run --reach-targets=<kinds>` takes
+  `checks`, `blocks` and `covers`. `sea-opt --sea-reach-target` takes the
+  kinds in `kind=`.
+- `sea-vc --reach-only=<selector>` (repeatable): only the targets the
+  selector matches are queried and reported (`name=`, `at=`,
+  `inlined-at=`, `site=`, `id=`, the syntax of `--split-asserts-only`);
+  `reach.config` has `only=<n>/<m>`; no match is `vc.reach-only-none`.
 - Lemmas (docs/design/Lemmas.md): `sea.lemma @L` with `requires`, `body`
   and `ensures` regions over integer arguments, and `sea.apply @L(t)`, an
   explicit instantiation (`assert requires(t); assume ensures(t)`). A
@@ -274,6 +298,19 @@
   `utils/derive-loop-within.py`.
 
 ### Changes
+- `sea-vc --reach=blocks --reach-failures` lists the failure targets
+  too (before: the blocks only); with several kinds the targets of a
+  block follow the block's own target, and an id repeated across kinds
+  gets `#<n>`. `reach.config` under `--reach-failures` shows
+  `kind=checks,failures` (before: `kind=checks`).
+- `sea-run --reach-targets` alone is `checks,covers` (the same targets
+  as before on a program without covers).
+- `sea-vc --unroll-check-cuts` with `--reach` needs the kind `checks` and
+  refuses `--reach-only`.
+- `sea-run --fuzz-reachable` reads the block lines of `sea-vc --reach`
+  output whose kinds include `blocks` (`--reach=checks,blocks`) and skips
+  the lines of check targets; kinds `failures` and `covers` (they split
+  the program) are refused.
 - `sea-summarize-loops` is a module pass (one manifest per module):
   pipelines name it as `builtin.module(sea-summarize-loops)`;
   `builtin.module(sea.program(sea-summarize-loops))` is now an error.
@@ -301,6 +338,21 @@
     part line, each with
     ` part=<i>` at the end (jsonl: the same records with field `part`).
     Before, it was only in `part-<i>.jsonl` of `--split-asserts-dir`.
+- `sea-vc --split-asserts --split-asserts-log`: `split-asserts.assumed:`
+  names each assumed assert as the part lines do: after its location (and
+  ` inlined-at=`), ` name=<name>` when its location has a name and
+  ` part=<j>`, the part that checks it (jsonl: arrays `at_name`, `""`
+  for an unnamed one and only when one has a name, and `parts`). A
+  consumer that took every word without `=` as a location still works;
+  one that took every word after the part number as a location sees the
+  new `name=` and `part=` words. The part line keeps the count,
+  `assumed=`. The parts carry the indices of their assumed asserts,
+  `assumed_index` of `sea.split_assert` (sea-opt `--sea-split-asserts`).
+- `sea-vc --split-asserts-max-time` / `--check-inb-max-time`: a part not
+  started because the time ran out has a part line, in its place, with
+  the fields before `result=` and `result=skipped reason=max-time`, no
+  status, no time (jsonl `result` `skipped`, `reason` `max-time`). Before,
+  only `skipped=` of the summary counted it.
 - The `vc.solve-timeout` warning names `--ackermannize=off` when the
   Ackermann lowering lowered an array.
 - `vc.seam-companion-unmirrored` points to a constant shadow
@@ -321,6 +373,11 @@
   `split-asserts.part` line, `--split-asserts-only=n` found nothing, and
   no name on `replay: assert-op:`. The name is now taken from the callee
   location, as for a plain name location.
+- Under `--smt2` and `--terms` (text format), `sea-vc` printed statistics
+  and info lines on stdout before the query (`link:`, `vc.recover-asserts:`,
+  `words.check:`, `summarize:`, `lemmas:` and others), so the query was
+  not valid SMT-LIB. All lines of the text output now go to stderr in
+  these modes; stdout is the query. `--format=jsonl` is unchanged.
 
 ## 0.9.2
 

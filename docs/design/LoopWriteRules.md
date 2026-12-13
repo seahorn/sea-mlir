@@ -2463,10 +2463,27 @@ that the unrolled controls stay cheap).
    (`summarize.effect-exit-memory`). Lemma E is `tile_effect`, proved in
    sea-bed (links in 5.3).
 
-   Open: `P'` unrolled without `--seam` takes 100 to 150 s of solving
-   (the array encoding of symbolic-offset memsets read by the lowered
-   box.all asserts of `sea.loop.value`); queued for diagnosis, not fixed
-   here. The VC test runs its unrolled checks under `--seam`.
+   `P'` unrolled (`--unroll=9`) without `--seam` takes about 170 s of
+   z3 solving, against 0.1 s under `--seam`. The cost is z3's array
+   theory: the memory is an SMT array, each copy's memory a store chain
+   at numeral addresses (the 256-byte clear, then 8 stores per memset),
+   and the lowered box.all asserts of `sea.loop.value` read it at
+   `a + nd` with `nd` symbolic. The `--smt2` query in the z3 binary
+   (`-st`, 246 s): `array-ax2` 1.25 million, 89 thousand conflicts. The
+   same query takes 3.7 s in Bitwuzla and 9.6 s in Yices. With
+   `--mem=lambda`, where each read becomes an ite over the stores, sea-vc
+   solves in 0.13 s.
+   The VC tests run their unrolled checks under `--seam`.
+
+   Under `--seam`, `P'` unrolled warns `vc.seam-out-of-object` for the
+   four memsets of the last copy (`i = 8`, bytes 256 to 287 of the
+   256-byte object). The check is path independent (SeaM.md, "The
+   premises: assumed and reported"; docs/reference/limitations.md): that
+   copy runs only if `n > 8`, which the contract excludes, and its only
+   successor is the cut, which `--unroll-check-cuts` reports unreachable.
+   `--check-inb --unroll-check-cuts` on the unrolled `P'` discharges
+   A-INB for every run (`under=addr0-is-null`, without `unroll-bound`):
+   `test/VC/loop-rules-effect.test`.
 6. **rank and pair, same loop.** The rank obligation, the pair program with
    the straight-line ghost G, the write-once claim of `instrument-only`,
    `rests_on`, earlier summarized loops in the prefix (Q15). Tests:

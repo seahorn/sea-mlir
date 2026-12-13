@@ -27,6 +27,7 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Expr/Smt/LogicGuard.h"
 #include "sea/Interp/Interpreter.h"
+#include "sea/Interp/ReachTargets.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Output.h"
 #include "sea/Support/Version.h"
@@ -75,18 +76,30 @@ namespace sea::checkinb {
 /// `split-asserts.part:`); a lone word without `=` is a name. An assert
 /// matches when every given field equals its own (an absent field of the
 /// assert, as `name` of an unnamed one, matches nothing).
+///
+/// sea-vc --reach-only: the same syntax selects reach targets, in the words
+/// of their `reach:` line: `name`, `at`, `inlined-at` (of `at=`), `site`
+/// (the reach site) and `id` (SelectorKeys::Reach).
 struct AssertSelector {
   /// the option's value, as given
   std::string text;
-  std::optional<std::string> at, inlinedAt, name, conjunct;
+  std::optional<std::string> at, inlinedAt, name, conjunct, id;
   std::optional<unsigned> part;
+  std::optional<int64_t> site;
 };
 
+/// The keys a selector may have: --split-asserts-only's (name, at,
+/// inlined-at, conjunct, part) or --reach-only's (name, at, inlined-at,
+/// site, id).
+enum class SelectorKeys { SplitAsserts, Reach };
+
 /// Parses \p s into \p sel; false with \p error on an empty selector, an
-/// unknown key, an empty value, a key given twice or a part that is no
-/// number.
-inline bool parseAssertSelector(llvm::StringRef s, AssertSelector &sel,
-                                std::string &error) {
+/// unknown key, an empty value, a key given twice or a part / site that is
+/// no number.
+inline bool
+parseAssertSelector(llvm::StringRef s, AssertSelector &sel, std::string &error,
+                    SelectorKeys keys = SelectorKeys::SplitAsserts) {
+  const bool reach = keys == SelectorKeys::Reach;
   sel = AssertSelector();
   sel.text = s.str();
   llvm::SmallVector<llvm::StringRef> words;
@@ -111,9 +124,24 @@ inline bool parseAssertSelector(llvm::StringRef s, AssertSelector &sel,
     std::optional<std::string> *field = key == "name"         ? &sel.name
                                         : key == "at"         ? &sel.at
                                         : key == "inlined-at" ? &sel.inlinedAt
-                                        : key == "conjunct"   ? &sel.conjunct
-                                                              : nullptr;
-    if (key == "part") {
+                                        : key == "conjunct" && !reach
+                                            ? &sel.conjunct
+                                        : key == "id" && reach ? &sel.id
+                                                               : nullptr;
+    if (key == "site" && reach) {
+      int64_t n;
+      if (value.getAsInteger(10, n) || n < 0) {
+        error = "site=" + value.str() + " is no reach site";
+        return false;
+      }
+      if (sel.site) {
+        error = "site= given twice";
+        return false;
+      }
+      sel.site = n;
+      continue;
+    }
+    if (key == "part" && !reach) {
       unsigned n;
       if (value.getAsInteger(10, n)) {
         error = "part=" + value.str() + " is no part number";
@@ -127,9 +155,10 @@ inline bool parseAssertSelector(llvm::StringRef s, AssertSelector &sel,
       continue;
     }
     if (!field) {
-      error = "unknown field '" + key.str() +
-              "' (the fields are name=, at=, inlined-at=, conjunct=, part=; "
-              "a lone word is a name)";
+      error = "unknown field '" + key.str() + "' (the fields are " +
+              (reach ? "name=, at=, inlined-at=, site=, id="
+                     : "name=, at=, inlined-at=, conjunct=, part=") +
+              "; a lone word is a name)";
       return false;
     }
     if (*field) {
@@ -875,6 +904,23 @@ inline bool matchesSelector(const AssertSelector &sel, const AssertWhere &w,
          (!sel.part || *sel.part == index);
 }
 
+/// Does the reach target \p t match \p sel (SelectorKeys::Reach)? `at` and
+/// `inlined-at` are the positions of its `at=`, `name` its location's name.
+inline bool matchesReachSelector(const AssertSelector &sel,
+                                 const ReachTarget &t) {
+  auto eq = [](const std::optional<std::string> &f, const std::string &v) {
+    return !f || (!v.empty() && *f == v);
+  };
+  SourcePositions p = positionsOf(t.loc);
+  std::vector<std::string> inlined;
+  for (size_t i = 1; i < p.size(); ++i)
+    inlined.push_back(fileLocText(p[i]));
+  return eq(sel.at, p.empty() ? "" : fileLocText(p.front())) &&
+         eq(sel.inlinedAt, llvm::join(inlined, ",")) &&
+         eq(sel.name, locNameOf(t.loc).value_or("")) && eq(sel.id, t.id) &&
+         (!sel.site || (t.site >= 0 && *sel.site == t.site));
+}
+
 /// The fields of an assert's line that select it, as a selector
 /// (`part=<i> at=<loc> [inlined-at=..] [name=..] [conjunct=..]`).
 inline std::string selectorText(const AssertWhere &w, unsigned index) {
@@ -1049,6 +1095,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     int64_t assumed = -1;
     std::vector<std::string> assumedAt;
     std::vector<std::vector<std::string>> assumedAtInlined;
+    /// their split indices (assumed_index), parallel to assumedAt: the
+    /// part numbers of the parts that check them
+    std::vector<int64_t> assumedIndex;
+    /// the part's own split index (index), -1 when not set
+    int64_t splitIndex = -1;
     /// `i/n`: the assert is conjunct i of n of a split recovered condition
     /// (kRecoveredConjunctAttr), else empty
     std::string conjunct;
@@ -1085,6 +1136,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
             pc.assumedAt.push_back(locText(mlir::Location(la)));
             pc.assumedAtInlined.push_back(inlinedAtTexts(mlir::Location(la)));
           }
+      if (auto js = d.getAs<mlir::DenseI64ArrayAttr>("assumed_index"))
+        pc.assumedIndex.assign(js.asArrayRef().begin(), js.asArrayRef().end());
+      if (auto n = d.getAs<mlir::IntegerAttr>("index"))
+        pc.splitIndex = n.getInt();
     }
     if (auto id = a->getAttrOfType<mlir::IntegerAttr>(kInbCheckAttr))
       pc.id = id.getInt();
@@ -1092,6 +1147,34 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       for (mlir::Attribute p : ps)
         pc.z3Params.push_back(llvm::cast<mlir::StringAttr>(p).getValue().str());
     partChecks.push_back(pc);
+  }
+  // --split-asserts: an assumed assert is named by the part that checks it,
+  // its split index -> that part's number (the same here: one program is
+  // split, its parts in index order; checked)
+  if (o.splitAsserts()) {
+    llvm::DenseMap<int64_t, unsigned> partOf;
+    for (auto [k, pc] : llvm::enumerate(partChecks))
+      partOf[pc.splitIndex] = k;
+    for (auto [k, pc] : llvm::enumerate(partChecks)) {
+      if (pc.assumedIndex.size() != pc.assumedAt.size()) {
+        diag::error("vc.check-inb-part",
+                    "sea-split-asserts: part " + llvm::Twine(k) +
+                        " has no index for each assumed assert (a bug of "
+                        "sea-split-asserts)");
+        return 1;
+      }
+      for (int64_t &j : pc.assumedIndex) {
+        auto it = partOf.find(j);
+        if (it == partOf.end()) {
+          diag::error("vc.check-inb-part",
+                      "sea-split-asserts: part " + llvm::Twine(k) +
+                          " assumes assert " + llvm::Twine(j) +
+                          ", which is no part (a bug of sea-split-asserts)");
+          return 1;
+        }
+        j = it->second;
+      }
+    }
   }
   // optimize each part with the rest of --lower: the fold of facts (the
   // earlier checks are assumes now), merge (one assert), the tail
@@ -1655,22 +1738,38 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   int worst = 0;
   unsigned skipped = 0;
   auto t0 = Clock::now();
-  // --split-asserts-log: the asserts part i assumed, by location
+  // --split-asserts-log: the asserts part i assumed, by location, name and
+  // the number of the part that checks each
   auto emitAssumed = [&](unsigned i) {
     const std::vector<std::string> &locs = partChecks[i].assumedAt;
     out::Record ar("split-asserts.assumed");
     const std::vector<std::vector<std::string>> &sitesOf =
         partChecks[i].assumedAtInlined;
+    const std::vector<int64_t> &partsOf = partChecks[i].assumedIndex;
+    std::vector<std::string> names;
+    for (int64_t j : partsOf)
+      names.push_back(partChecks[j].name);
     ar.num("part", i).set("at", out::jstrs(locs));
     // parallel to `at`, only when one of them was inlined
     if (std::string v = inlinedListJson(sitesOf); !v.empty())
       ar.set("at_inlined", v);
-    // each location, then ` inlined-at=` its call sites when it was inlined
+    // parallel to `at`, only when one of them has a name ("": none)
+    if (llvm::any_of(names, [](const std::string &n) { return !n.empty(); }))
+      ar.set("at_name", out::jstrs(names));
+    {
+      std::string ps = "[";
+      for (auto [k, j] : llvm::enumerate(partsOf))
+        ps += (k ? "," : "") + out::jnum(j);
+      ar.set("parts", ps + "]");
+    }
+    // each location, then ` inlined-at=` its call sites when it was
+    // inlined, ` name=` its name when it has one, ` part=` its part
     ar.text = "split-asserts.assumed: " + std::to_string(i);
     if (locs.empty())
       ar.text += " none";
-    for (auto [l, v] : llvm::zip_equal(locs, sitesOf))
-      ar.text += " " + l + inlinedAtText(v);
+    for (auto [l, v, n, j] : llvm::zip_equal(locs, sitesOf, names, partsOf))
+      ar.text += " " + l + inlinedAtText(v) + nameText(n) +
+                 " part=" + std::to_string(j);
     out.emit(ar);
   };
   // --split-asserts: the line of an assert settled without a solver, unsat
@@ -1724,7 +1823,38 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     r.at = sp.at;
     r.checkId = sp.checkId;
     if (o.maxSeconds && secondsSince(t0) > o.maxSeconds) {
+      // not started: its line says so (the fields of a run part's line
+      // before result=; no status, no time), counted in skipped=
       ++skipped;
+      const PartCheck &pc = partChecks[i];
+      out::Record rec(pfx + ".part");
+      rec.num("part", i);
+      std::string text = pfx + ".part: " + std::to_string(i);
+      if (!o.splitAsserts()) {
+        rec.snum("id", r.checkId);
+        text += " id=" + std::to_string(r.checkId);
+      }
+      rec.str("at", r.at);
+      text += " at=" + r.at + inlinedAtText(pc.atInlined);
+      if (!pc.atInlined.empty())
+        rec.set("at_inlined", out::jstrs(pc.atInlined));
+      if (!pc.name.empty())
+        rec.str("at_name", pc.name);
+      text += nameText(pc.name);
+      if (o.splitAsserts()) {
+        if (!pc.conjunct.empty()) {
+          rec.str("conjunct", pc.conjunct);
+          text += " conjunct=" + pc.conjunct;
+        }
+        rec.snum("assumed", pc.assumed);
+        text += " assumed=" + std::to_string(pc.assumed);
+      }
+      rec.str("result", "skipped").str("reason", "max-time");
+      rec.text = text + " result=skipped reason=max-time";
+      out.emit(rec);
+      if (o.splitAsserts() && o.logAssumed)
+        emitAssumed(i);
+      out.flush();
       continue;
     }
     std::string jsonFile = dir + "/" + sp.stdoutFile,

@@ -26,6 +26,9 @@ OUTPUT (stdout, one `key: value` per line, stable order):
                 [inlined-at=..] [at_name=..] [base=..]
   print.note: <unmatched sea.print.end>
   print.truncated: <records dropped by --print-limit>
+  cover: <where> hits=<n>           (each sea.cover the run reached with
+                                    its condition 1, n times; in the order
+                                    of the first such hit)
   status: halted|assert-failed|assume-blocked|step-limit|lemma-violated|
           memory-error|error
   at: <loc of the op that ended the run>   (a failing assert: the
@@ -182,7 +185,7 @@ parallel to path of call-site arrays, [] for an entry not inlined).
 
 ## jsonl records
 
-`program`, `nondet`, `memread`, `value`, `status`, `reach`, `stat`, and the print kinds (`print`, `print.mem`, `print.mem.row`, `print.scope`, `print.object`, `print.note`, `print.truncated`): [Output formats](../../reference/output-formats.md#jsonl).
+`program`, `nondet`, `memread`, `value`, `cover`, `status`, `reach`, `stat`, and the print kinds (`print`, `print.mem`, `print.mem.row`, `print.scope`, `print.object`, `print.note`, `print.truncated`): [Output formats](../../reference/output-formats.md#jsonl).
 
 ## Options
 

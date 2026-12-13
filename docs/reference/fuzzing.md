@@ -325,7 +325,8 @@ distance (`-`).
 
 **Reachable blocks** (`--fuzz-reachable=<file>`). `blocks-total` counts
 blocks no input reaches. `sea-vc --reach=blocks` decides which are
-reachable; give its output on the same file:
+reachable; give its output on the same file (kinds with `blocks`, without
+`failures` and `covers`, whose splits add blocks; other lines are skipped):
 
 ```console
 $ sea-vc p.mlir --reach=blocks > reach.txt
@@ -716,11 +717,15 @@ programs that have such an assume. `fuzz.status` is unchanged.
 
 ## Reach coverage
 
-`--reach-targets` (`=checks`, the default, or `=blocks`) reports which
-reach targets the runs reached: the targets of `sea-vc --reach`, with the
-same ids ([Reach](output-formats.md#reach)). A target is reached when a run
-is about to execute its op (a block: its first op), every earlier assume
-having held; what the run does after that does not matter. Run on the
+`--reach-targets[=<kinds>]` reports which reach targets the runs reached:
+the targets of `sea-vc --reach`, with the same ids
+([Reach](output-formats.md#reach)). The kinds are a comma list of
+`checks`, `blocks` and `covers`; alone it is `checks,covers`, as for
+`sea-vc --reach`. `failures` (and `all`, which includes it) is refused: the
+failure targets are made by sea-vc's reach lowering. A target is reached
+when a run is about to execute its op (a block: its first op), every
+earlier assume having held; what the run does after that does not matter.
+A `sea.cover %c` is reached only when `%c` is 1 there. Run on the
 lowered program (`sea-opt --sea-vc-lower='reach=true'` with `sea-vc`'s
 options; with `--reach-fold-facts`, also `reach-fold-facts=true`) to get
 the targets of `sea-vc --lower --reach`.
@@ -736,6 +741,14 @@ reach.summary: targets=2 reached=1 not-reached=1 by-seed=0 by-trial=1 witnesses=
 | `reach: <id> reached\|not-reached op=<op> [by=seed:<file>\|trial:<n>\|run] [witness=<file>] at=<where>` | one per target, in program order; `by`: the first run that reached it, a `--corpus` file, a trial (1-based, seed runs counted), or `run` for a plain run |
 | `reach.summary: targets=<n> reached=<n> not-reached=<n> [by-seed=<n> by-trial=<n> witnesses=<n>]` | the totals (`by-*` and `witnesses` with `--fuzz`) |
 | `assume.addr0-is-null: uses=<n>`, `assume.memhavoc-null-noop: uses=<n>` | the deciding runs' uses of the assumptions (each run once) |
+
+A plain run (no `--fuzz`) also prints, before `status:`, a line per
+`sea.cover` it reached with its condition 1, in the order of the first
+such hit; a cover changes nothing in the run:
+
+| line | meaning |
+|---|---|
+| `cover: <where> hits=<n>` | the cover at `<where>` was reached `n` times with its condition 1 |
 
 With `--fuzz`, the lines follow the `fuzz.*` lines. The corpus files run
 first, so a seed corpus and the witnesses of an earlier run count.

@@ -40,7 +40,7 @@
 // BLOCK:         sea.assert %{{.*}} {sea.reach_target = "t.c:6:1"}
 
 // NOID: no checks target with id 't.c:99:1' {{.*}}[reach-target.id]
-// KIND: kind is checks or blocks, not 'ops' {{.*}}[reach-target.kind]
+// KIND: kind: unknown kind 'ops' {{.*}}[reach-target.kind]
 
 sea.program @main {
   %x = sea.nondet "x" [0] : i8 loc("t.c":2:1)

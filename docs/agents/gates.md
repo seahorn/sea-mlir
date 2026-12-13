@@ -398,13 +398,14 @@ either under `--reach` compares identical lowerings),
 
 What is compared, per input:
 
-- Keys. `sea-vc --reach` tags every assume and assert of the input with its
+- Keys. `sea-vc --reach` tags every assume, assert and cover of the input with its
   position (`sea.reach_site`) before any pass. A key is a site and a role:
   `assume` (the top of input assume k, or of the `sea.unreachable` its
   folding to false left), `assert` (the top of input assert k), `assume`
   of an assert (the assume `sea-merge-asserts` makes of assert k: reached
   and holds), and `fail` (assert k reached with its condition false;
-  `sea-vc --reach-failures`). Checks the lowering made have no site and
+  `sea-vc --reach-failures`), and `cover` (cover k reached with its
+  condition 1). Checks the lowering made have no site and
   are not compared (`untagged=`).
 - Both sides run with `sea-vc --reach-keep-sites`: canonicalize replaces a
   tagged check of the constant true by a reach-site marker (an inert

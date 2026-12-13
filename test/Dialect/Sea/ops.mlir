@@ -51,6 +51,8 @@ sea.program @all_ops {
   // CHECK: sea.br ^bb2
   sea.br ^bb2
 ^bb2:
+  // CHECK: sea.cover %[[LT]]
+  sea.cover %lt
   // CHECK: sea.assert %[[LT]]
   sea.assert %lt
   // CHECK: sea.halt

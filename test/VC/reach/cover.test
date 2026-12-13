@@ -1,0 +1,322 @@
+// sea.cover under sea-vc --reach: a target reached iff an execution reaches
+// the cover with every earlier assume holding and its condition 1. Covers
+// never change a verdict: without the kind covers they are erased and
+// counted (`covers: ignored=<n>`).
+// RUN: split-file %s %t
+
+// A dead fact behind a nondet pick: the assume is reachable through the
+// other facts, the cover of pick == 0 is not (its domain is empty).
+// RUN: sea-vc %t/pick.mlir --lower --reach 2>&1 | FileCheck %s --check-prefix=PICK
+// PICK: reach.config: kind=checks,covers
+// PICK: reach: p.c:2:1 reachable op=sea.assume
+// PICK: reach: p.c:3:1 unreachable op=sea.cover {{.*}} name=pick0 site=1
+// PICK: reach: p.c:4:1 reachable op=sea.cover {{.*}} name=pick1 site=2
+// PICK: reach: p.c:5:1 reachable op=sea.assert
+// PICK: reach.summary: targets=4 reachable=3 unreachable=1 unknown=0
+// The safety query ignores covers, and says so.
+// RUN: sea-vc %t/pick.mlir --lower 2>&1 | FileCheck %s --check-prefix=SAFE
+// SAFE: covers: ignored=2
+// SAFE: result: sat
+// RUN: sea-vc %t/pick.mlir --lower --reach=checks 2>&1 | FileCheck %s --check-prefix=CHECKS
+// CHECKS: covers: ignored=2
+// CHECKS: reach.config: kind=checks solver
+// CHECKS-NOT: op=sea.cover
+// CHECKS: reach.summary: targets=2
+// --reach=covers: the covers only.
+// RUN: sea-vc %t/pick.mlir --lower --reach=covers 2>&1 | FileCheck %s --check-prefix=COVERS
+// COVERS: reach.config: kind=covers solver
+// COVERS-NEXT: reach: p.c:3:1 unreachable op=sea.cover
+// COVERS-NEXT: reach: p.c:4:1 reachable op=sea.cover
+// COVERS-NEXT: reach.summary: targets=2 reachable=1 unreachable=1
+// --reach-only: by name, by position, by site, by id; repeatable.
+// RUN: sea-vc %t/pick.mlir --lower --reach --reach-only=pick0 2>&1 | FileCheck %s --check-prefix=ONLY-NAME
+// ONLY-NAME: only=1/4
+// ONLY-NAME-NEXT: reach: p.c:3:1 unreachable op=sea.cover
+// ONLY-NAME-NEXT: reach.summary: targets=1 reachable=0 unreachable=1
+// RUN: sea-vc %t/pick.mlir --lower --reach --reach-only=at=p.c:4:1 --reach-only=site=3 2>&1 | FileCheck %s --check-prefix=ONLY-AT
+// ONLY-AT: only=2/4
+// ONLY-AT-NEXT: reach: p.c:4:1 reachable op=sea.cover
+// ONLY-AT-NEXT: reach: p.c:5:1 reachable op=sea.assert
+// ONLY-AT-NEXT: reach.summary: targets=2
+// RUN: sea-vc %t/pick.mlir --lower --reach --reach-only='id=p.c:2:1 site=0' 2>&1 | FileCheck %s --check-prefix=ONLY-ID
+// ONLY-ID: only=1/4
+// ONLY-ID-NEXT: reach: p.c:2:1 reachable op=sea.assume
+// RUN: not sea-vc %t/pick.mlir --lower --reach --reach-only=nosuch 2>&1 | FileCheck %s --check-prefix=ONLY-NONE
+// ONLY-NONE: [vc.reach-only-none]
+// RUN: not sea-vc %t/pick.mlir --lower --reach --reach-only=part=1 2>&1 | FileCheck %s --check-prefix=ONLY-SYNTAX
+// ONLY-SYNTAX: unknown field 'part' {{.*}}[vc.reach-only-syntax]
+// RUN: not sea-vc %t/pick.mlir --lower --reach-only=pick0 2>&1 | FileCheck %s --check-prefix=ONLY-NEED
+// ONLY-NEED: --reach-only needs --reach
+// RUN: not sea-vc %t/pick.mlir --lower --reach=checks,bogus 2>&1 | FileCheck %s --check-prefix=KIND
+// KIND: --reach: unknown kind 'bogus'
+
+// A value that is always the trivial one: the tag a metadata read gives is
+// always 0. The tag check is reachable; the cover of a set tag is not.
+// RUN: sea-vc %t/absent.mlir --lower --reach 2>&1 | FileCheck %s --check-prefix=ABSENT
+// ABSENT: reach: t.c:2:1 reachable op=sea.assume
+// ABSENT: reach: t.c:3:1 unreachable op=sea.cover {{.*}} name=tagset
+
+// A run that reaches the cover with its condition 0 does not reach the
+// target: x = 3 reaches the top of the cover and of the assume.
+// RUN: not sea-vc %t/model.mlir --lower --reach --reach-query=false --reach-corpus=%t/x3.txt 2>&1 | FileCheck %s --check-prefix=FALSE
+// FALSE: reach: m.c:2:1 unknown op=sea.cover reason=no-query
+// FALSE: reach: m.c:3:1 reachable op=sea.assume via=run by=seed:
+// RUN: sea-vc %t/model.mlir --lower --reach --reach-query=false --reach-corpus=%t/x250.txt 2>&1 | FileCheck %s --check-prefix=TRUE
+// TRUE: reach: m.c:2:1 reachable op=sea.cover via=run by=seed:
+// A model's run decides the cover: the assert's model has x > 200.
+// RUN: sea-vc %t/model.mlir --lower --reach 2>&1 | FileCheck %s --check-prefix=MODEL
+// MODEL: reach: m.c:2:1 reachable op=sea.cover via=model-run by=m.c:4:1
+// MODEL: reach: m.c:4:1 reachable op=sea.assert replay=reached
+// Fuzz trials decide it.
+// RUN: sea-vc %t/model.mlir --lower --reach=covers --reach-fuzz=500 2>&1 | FileCheck %s --check-prefix=FUZZ
+// FUZZ: reach: m.c:2:1 reachable op=sea.cover via=run by=trial:
+// FUZZ: reach.runs: decided=1
+
+// The witness of a cover replays to it on the lowered program, and its
+// R_T is sat (sea-opt's R_T of the cover op is too).
+// RUN: rm -rf %t/w && sea-vc %t/model.mlir --lower --reach=covers --reach-witness=%t/w > /dev/null
+// RUN: sea-opt %t/model.mlir --sea-vc-lower='reach=true' --mlir-print-debuginfo > %t/model-lowered.mlir
+// RUN: sea-run %t/model-lowered.mlir --input-file=%t/w/reach-0.txt --reach-targets=covers | FileCheck %s --check-prefix=WIT
+// WIT: cover: m.c:2:1 name=big hits=1
+// WIT: reach: m.c:2:1 reached op=sea.cover
+// RUN: rm -rf %t/rt && sea-vc %t/pick.mlir --lower --reach=covers --reach-programs=%t/rt | FileCheck %s --check-prefix=RT
+// RT: reach.program: p.c:3:1 op=sea.cover file={{.*}}reach-0.mlir
+// RT: reach.program: p.c:4:1 op=sea.cover file={{.*}}reach-1.mlir
+// RUN: sea-vc %t/rt/reach-0.mlir | FileCheck %s --check-prefix=RT0
+// RT0: result: unsat
+// RUN: sea-vc %t/rt/reach-1.mlir | FileCheck %s --check-prefix=RT1
+// RT1: result: sat
+// RUN: sea-opt %t/model-lowered.mlir --pass-pipeline='builtin.module(sea.program(sea-reach-target{id=m.c:2:1 kind=covers}))' --mlir-print-debuginfo > %t/rt-big.mlir
+// RUN: sea-vc %t/rt-big.mlir | FileCheck %s --check-prefix=RTBIG
+// RTBIG: nondet: site=0 callee=x width=8 value={{2[0-9][0-9]}}
+// RTBIG: result: sat
+
+// A program without covers: bare --reach is --reach=checks.
+// RUN: sea-vc %t/plain.mlir --lower --reach 2>&1 | grep '^reach' | sed 's/ time=[0-9.]*//' > %t/bare.txt
+// RUN: sea-vc %t/plain.mlir --lower --reach=checks 2>&1 | grep '^reach' | sed 's/ time=[0-9.]*//' > %t/checks.txt
+// RUN: sea-vc %t/plain.mlir --lower --reach=checks,covers 2>&1 | grep '^reach' | sed 's/ time=[0-9.]*//' > %t/both.txt
+// RUN: diff %t/bare.txt %t/checks.txt
+// RUN: diff %t/bare.txt %t/both.txt
+// RUN: FileCheck %s --check-prefix=PLAIN < %t/bare.txt
+// PLAIN: reach.config: kind=checks solver
+
+// Kinds combine; all lists every kind (the failure of the assert, a
+// marker, and the blocks).
+// RUN: sea-vc %t/pick.mlir --lower --reach=all 2>&1 | FileCheck %s --check-prefix=ALL
+// ALL: reach.config: kind=checks,blocks,failures,covers
+// ALL-DAG: op=block
+// ALL-DAG: op=sea.print {{.*}} of=sea.assert.fail
+// ALL-DAG: unreachable op=sea.cover {{.*}} name=pick0
+// ALL: reach.summary: targets=15
+// Ids are unique across kinds: a block whose first op is an assert does
+// not take the failure's `.fail` id.
+// RUN: sea-vc %t/plain.mlir --lower --reach=all | grep '^reach:' | awk '{print $2}' | sort | uniq -d | FileCheck %s --allow-empty --check-prefix=NODUP
+// RUN: sea-vc %t/plain.mlir --lower --reach=blocks --reach-failures | grep '^reach:' | awk '{print $2}' | sort | uniq -d | FileCheck %s --allow-empty --check-prefix=NODUP
+// RUN: sea-vc %t/pick.mlir --lower --reach=all | grep '^reach:' | awk '{print $2}' | sort | uniq -d | FileCheck %s --allow-empty --check-prefix=NODUP
+// NODUP-NOT: {{.}}
+// RUN: sea-vc %t/pick.mlir --lower --reach=all | FileCheck %s --check-prefix=BLOCKIDS
+// BLOCKIDS-NOT: .fail {{.*}}op=block
+// BLOCKIDS: .fail {{.*}}op=sea.print
+// BLOCKIDS-NOT: .fail {{.*}}op=block
+// RUN: sea-vc %t/pick.mlir --lower --reach=covers --reach-failures 2>&1 | FileCheck %s --check-prefix=FAILURES
+// FAILURES: reach.config: kind=failures,covers
+// FAILURES: reach.summary: targets=3
+
+// A cover in a loop: unrolling copies it, each copy a target of its own;
+// only the third iteration's is reachable.
+// RUN: sea-vc %t/loop.mlir --lower --unroll=4 --reach=covers 2>&1 | FileCheck %s --check-prefix=LOOP
+// LOOP: reach: l.c:1:1 unreachable op=sea.cover
+// LOOP-NEXT: reach: l.c:1:1#2 unreachable op=sea.cover
+// LOOP-NEXT: reach: l.c:1:1#3 reachable op=sea.cover
+// LOOP-NEXT: reach: l.c:1:1#4 unreachable op=sea.cover
+// LOOP-NEXT: reach.summary: targets=4 reachable=1 unreachable=3
+
+// A cover the lowering erases (dead code after an assume of false) is no
+// target, and said so.
+// RUN: sea-vc %t/dead.mlir --lower --reach 2>&1 | FileCheck %s --check-prefix=DEAD
+// DEAD: the lowering erased this sea.cover (site 1{{.*}}[vc.reach-cover-erased]
+// DEAD-NOT: op=sea.cover
+// DEAD: reach.summary:
+// An input with reach sites (a lowered or hand-tagged program) gives an
+// untagged cover a fresh site above them, so its erasure is said too.
+// RUN: sed 's/sea.assert %ok loc/sea.assert %ok {sea.reach_site = 0 : i64} loc/' %t/dead.mlir > %t/deadtag.mlir
+// RUN: sea-vc %t/deadtag.mlir --lower --reach 2>&1 | FileCheck %s --check-prefix=DEADTAG
+// DEADTAG: the lowering erased this sea.cover (site 1{{.*}}[vc.reach-cover-erased]
+// DEADTAG-NOT: op=sea.cover
+// DEADTAG: reach: d.c:3:1 reachable op=sea.assert {{.*}}site=0
+// With --reach-fold-facts, sea-prune-edges keeps the edge to a cover whose
+// path blocks later.
+// RUN: sea-vc %t/later.mlir --lower --reach=covers --reach-fold-facts 2>&1 | FileCheck %s --check-prefix=LATER
+// LATER-NOT: vc.reach-cover-erased
+// LATER: reach: k.c:2:1 reachable op=sea.cover
+
+// Under --seam a model's run also runs on the input program: the cover
+// after an out-of-bounds store is replay=memory-error (status 4), the one
+// before it stands; a fuzz run that leaves the object decides nothing.
+// RUN: not sea-vc %t/oob.mlir --lower --seam --reach=covers --reach-model-runs=false --brunch-stats 2>&1 | FileCheck %s --check-prefix=OOB
+// OOB: reach: o.c:2:1 reachable op=sea.cover replay=reached
+// OOB: reach: o.c:3:1 reachable op=sea.cover replay=memory-error
+// OOB: reach: o.c:4:1 reachable op=sea.cover replay=reached
+// OOB: BRUNCH_STAT status 4
+// A tagged input: the covers get sites above the given one, and the run
+// on the input program matches them by site.
+// RUN: sed 's/sea.assert %f loc/sea.assert %f {sea.reach_site = 0 : i64} loc/' %t/oob.mlir > %t/oobtag.mlir
+// RUN: not sea-vc %t/oobtag.mlir --lower --seam --reach=covers --reach-model-runs=false 2>&1 | FileCheck %s --check-prefix=OOBTAG
+// OOBTAG: reach: o.c:2:1 reachable op=sea.cover replay=reached {{.*}} site=1
+// OOBTAG: reach: o.c:3:1 reachable op=sea.cover replay=memory-error {{.*}} site=2
+// OOBTAG: reach: o.c:4:1 reachable op=sea.cover replay=reached {{.*}} site=3
+// RUN: not sea-vc %t/oob.mlir --lower --seam --reach=covers --reach-fuzz=200 2>&1 | FileCheck %s --check-prefix=OOBFZ
+// OOBFZ: reach: o.c:3:1 reachable op=sea.cover replay=memory-error
+// OOBFZ: reach.runs: {{.*}} inb-violated=1
+
+//--- pick.mlir
+sea.program @main {
+  %pick = sea.nondet "pick" [0] : i8
+  %x = sea.nondet "x" [1] : i8
+  %c0 = sea.const 0 : i8
+  %c1 = sea.const 1 : i8
+  %t = sea.const 1 : i1
+  %p0 = sea.icmp eq, %pick, %c0 : i8
+  %p1 = sea.icmp eq, %pick, %c1 : i8
+  %dom0 = sea.icmp ult, %x, %c0 : i8
+  %np0 = sea.xor %p0, %t : i1
+  %f0 = sea.or %np0, %dom0 : i1
+  sea.assume %f0 loc("facts"("p.c":2:1))
+  sea.cover %p0 loc("pick0"("p.c":3:1))
+  sea.cover %p1 loc("pick1"("p.c":4:1))
+  %c9 = sea.const 9 : i8
+  %ok = sea.icmp ne, %x, %c9 : i8
+  sea.assert %ok loc("claim"("p.c":5:1))
+  sea.halt
+}
+
+//--- absent.mlir
+sea.program @main {
+  %z = sea.const 0 : i8
+  %one = sea.const 1 : i8
+  %tag = sea.nondet "tag" [0] : i8
+  %mine = sea.nondet "mine" [1] : i8
+  %lt1 = sea.icmp ult, %tag, %one : i8
+  sea.assume %lt1 loc("meta"("t.c":1:1))
+  %t0 = sea.icmp eq, %tag, %z : i8
+  %tm = sea.icmp eq, %tag, %mine : i8
+  %ok = sea.or %t0, %tm : i1
+  sea.assume %ok loc("tagcheck"("t.c":2:1))
+  %set = sea.icmp ne, %tag, %z : i8
+  sea.cover %set loc("tagset"("t.c":3:1))
+  %f = sea.const 0 : i1
+  sea.assert %f loc("t.c":4:1)
+  sea.halt
+}
+
+//--- model.mlir
+sea.program @main {
+  %x = sea.nondet "x" [0] : i8
+  %c200 = sea.const 200 : i8
+  %big = sea.icmp ugt, %x, %c200 : i8
+  sea.cover %big loc("big"("m.c":2:1))
+  sea.assume %big loc("m.c":3:1)
+  %f = sea.const 0 : i1
+  sea.assert %f loc("m.c":4:1)
+  sea.halt
+}
+
+//--- x3.txt
+0=3
+
+//--- x250.txt
+0=250
+
+//--- plain.mlir
+sea.program @main {
+  %x = sea.nondet "x" [0] : i8
+  %c9 = sea.const 9 : i8
+  %lt = sea.icmp ult, %x, %c9 : i8
+  sea.assume %lt loc("q.c":2:1)
+  %c5 = sea.const 5 : i8
+  %ok = sea.icmp ne, %x, %c5 : i8
+  sea.assert %ok loc("q.c":3:1)
+  sea.halt
+}
+
+//--- loop.mlir
+sea.program @main {
+  %z = sea.const 0 : i32
+  %one = sea.const 1 : i32
+  %two = sea.const 2 : i32
+  %n = sea.nondet "n" [0] : i32
+  %max = sea.const 3 : i32
+  %le = sea.icmp ule, %n, %max : i32
+  sea.assume %le
+  sea.br ^h(%z : i32)
+^h(%i: i32):
+  %c = sea.icmp ult, %i, %n : i32
+  sea.cond_br %c, ^body, ^exit
+^body:
+  %at2 = sea.icmp eq, %i, %two : i32
+  sea.cover %at2 loc("third"("l.c":1:1))
+  %j = sea.add %i, %one : i32
+  sea.br ^h(%j : i32)
+^exit:
+  %ok = sea.icmp ule, %i, %max : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- dead.mlir
+sea.program @main {
+  %x = sea.nondet "x" [0] : i8
+  %c9 = sea.const 9 : i8
+  %f = sea.const 0 : i1
+  %big = sea.icmp ugt, %x, %c9 : i8
+  sea.cond_br %big, ^a, ^b
+^a:
+  sea.assume %f loc("d.c":1:1)
+  sea.cover %big loc("deadcover"("d.c":2:1))
+  sea.br ^b
+^b:
+  %ok = sea.icmp ne, %x, %c9 : i8
+  sea.assert %ok loc("d.c":3:1)
+  sea.halt
+}
+
+//--- later.mlir
+sea.program @main {
+  %x = sea.nondet "x" [0] : i8
+  %c9 = sea.const 9 : i8
+  %f = sea.const 0 : i1
+  %big = sea.icmp ugt, %x, %c9 : i8
+  sea.cond_br %big, ^a, ^b
+^a:
+  sea.cover %big loc("k.c":2:1)
+  sea.assume %f loc("k.c":3:1)
+  sea.br ^b
+^b:
+  %ok = sea.icmp ne, %x, %c9 : i8
+  sea.assert %ok loc("k.c":4:1)
+  sea.halt
+}
+
+//--- oob.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %i = sea.nondet "i" [3] : i64 loc("o.c":1:1)
+  %ge = sea.icmp uge, %i, %c4 : i64
+  %lt = sea.icmp ult, %i, %c4 : i64
+  sea.cover %ge loc("o.c":2:1)
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.cover %ge loc("o.c":3:1)
+  sea.cover %lt loc("o.c":4:1)
+  %f = sea.const 0 : i1
+  sea.assert %f loc("o.c":5:1)
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

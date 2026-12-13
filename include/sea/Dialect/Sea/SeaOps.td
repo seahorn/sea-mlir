@@ -300,6 +300,28 @@ def Sea_AssertOp : Sea_Op<"assert"> {
   let assemblyFormat = "$cond attr-dict";
 }
 
+def Sea_CoverOp : Sea_Op<"cover"> {
+  let summary = "A cover goal: is this op reached with the condition 1?";
+  let description = [{
+    Changes nothing: a run goes on whatever the condition, and the safety
+    query ignores it (sea-vc prints `covers: ignored=<n>`). Under
+    `sea-vc --reach` (kinds `covers`, default) it is a reach target,
+    reachable iff some execution reaches the op with every earlier assume
+    holding and the condition 1. sea-run prints a `cover:` line for each
+    cover a run reaches with the condition 1. Located and named like an
+    assert (`loc("name")`). Not erased by dead-code elimination; copied by
+    unrolling and by sea.loop inlining; passes that cannot carry it refuse
+    it. Not allowed in a sea.func or sea.box.all body (their verifiers
+    refuse an op with effects).
+
+    ```mlir
+    sea.cover %c loc("pick0")
+    ```
+  }];
+  let arguments = (ins I1:$cond);
+  let assemblyFormat = "$cond attr-dict";
+}
+
 def Sea_NondetOp : Sea_Op<"nondet", [Sea_NondetSiteOpInterface]> {
   let summary = "A nondeterministic bit-vector";
   let description = [{

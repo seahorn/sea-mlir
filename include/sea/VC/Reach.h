@@ -59,7 +59,8 @@ namespace sea {
 /// repeats; two lowerings of one input match their targets by it
 /// (utils/cover-diff.py). An input that already carries the attribute (a
 /// lowered program, R_T, a hand-tagged pair of programs) keeps its tags:
-/// nothing is retagged, an untagged check stays untagged. Fails (error
+/// nothing is retagged, an untagged check stays untagged (an untagged
+/// sea.cover gets a fresh site above every given one). Fails (error
 /// vc.reach-site) on a tag that two checks share.
 mlir::LogicalResult tagReachSites(mlir::ModuleOp module);
 

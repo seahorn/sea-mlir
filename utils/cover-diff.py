@@ -9,7 +9,7 @@ sets, e.g. B = the default and A = --lower-opt=false, or A =
 --lower-disable=<pass>); the change from A to B is validated by what the
 two lowered programs let reach their check sites.
 
-Targets. sea-vc --reach tags every sea.assume and sea.assert of the input
+Targets. sea-vc --reach tags every sea.assume, sea.assert and sea.cover of the input
 before any pass (sea.reach_site, its position in program order) and
 reports it on each target as site=<k>. A target of A matches the target
 of B with the same key, the site and the role:
@@ -23,7 +23,9 @@ of B with the same key, the site and the role:
   fail     the failure of the input assert k: an execution reaches it with
            its condition false (sea-vc's reach-site marker of=sea.assert.fail
            in a block of its own: sea-split-assert-failures, or the landing
-           block of sea-merge-asserts).
+           block of sea-merge-asserts);
+  cover    the input cover k reached with its condition 1 (sea-vc --reach
+           lists covers by default, op=sea.cover).
 So both the reach of every check and whether each assert can fail are
 compared; the program's safety verdict is too (sea-vc without --reach on
 each side, the `verdict:` line; sat against unsat is a DIFF; --no-verdict
@@ -159,7 +161,7 @@ USAGE:
   --rt-args: default --args without the lowering's flags (--lower*,
   --widen-memory*, --check-*, --print-refs).
 KEYS: site/role, site = sea.reach_site of the input check (sea-vc --reach
-  site=), role assume|assert|fail (a folded assume's sea.unreachable is its
+  site=), role assume|assert|fail|cover (a folded assume's sea.unreachable is its
   assume; sea-merge-asserts' assume of assert k is k/assume; k/fail: assert
   k reached with its condition false, sea-vc of=sea.assert.fail).
   Also compared: the safety verdicts (verdict: line; --no-verdict: not).
@@ -298,6 +300,8 @@ def role(rec):
         return "assert"
     if op == "sea.assert.fail":
         return "fail"
+    if op == "sea.cover":
+        return "cover"
     raise SeaVcError(f"reach target of op {op!r}")
 
 

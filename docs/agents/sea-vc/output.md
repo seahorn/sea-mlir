@@ -79,6 +79,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 - [`solve-time`](../../reference/output-formats.md#text)
 - [`solver-answer`](../../reference/output-formats.md#text)
 - [`result`](../../reference/output-formats.md#text)
+- [`covers`](../../reference/output-formats.md#text) (`covers: ignored=<n>`: a program with sea.cover ops, run without --reach kind covers)
 
 ## jsonl records
 

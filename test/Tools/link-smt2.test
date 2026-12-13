@@ -1,0 +1,36 @@
+// The link line (`link: files=.. funcs=..`) is a statistic: under --smt2
+// stdout is the query, so it goes to stderr, as the other statistics do;
+// stdout holds only SMT-LIB.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// RUN: sea-vc %t/main.mlir --link=%t/defs.mlir --program=p --lower --smt2 2>%t/err | FileCheck %s --implicit-check-not='link:'
+// RUN: FileCheck %s --check-prefix=ERR < %t/err
+// RUN: sea-vc %t/main.mlir --link=%t/defs.mlir --program=p --lower --smt2 2>/dev/null | head -n 1 | FileCheck %s --check-prefix=FIRST
+// CHECK: (check-sat)
+// FIRST: {{^[;(]}}
+// ERR: link: files=1 funcs=1
+// RUN: sea-vc %t/main.mlir --link=%t/defs.mlir --program=p --lower --terms 2>/dev/null | FileCheck %s --check-prefix=TERMS --implicit-check-not='link:'
+// TERMS: sea-terms
+//
+// The statistics and info lines of other options go to stderr too (the
+// first stdout line is the query).
+// RUN: sea-vc %S/../VC/recover-asserts-or-cond.mlir --program=main --lower --recover-asserts --smt2 2>/dev/null | head -n 1 | FileCheck %s --check-prefix=FIRST
+// RUN: sea-vc %S/../VC/seam/initial-words.mlir --program=eq --lower --seam --seam-wide --seam-words=all --words-check --smt2 2>/dev/null | head -n 1 | FileCheck %s --check-prefix=FIRST
+// RUN: sea-vc %S/../VC/loop-summary.mlir --program=count --lower --summarize-loops --smt2 2>/dev/null | head -n 1 | FileCheck %s --check-prefix=FIRST
+
+//--- defs.mlir
+sea.func @le(%a: i32, %b: i32) -> i1 {
+  %ok = sea.icmp ule, %a, %b : i32
+  sea.return %ok : i1
+}
+
+//--- main.mlir
+sea.program @p {
+^bb0:
+  %x = sea.nondet "x" [0] : i32
+  %ok = sea.call @le(%x, %x) : (i32, i32) -> i1
+  sea.assert %ok
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

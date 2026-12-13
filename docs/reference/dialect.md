@@ -877,6 +877,39 @@ Effects: `MemoryEffects::Effect{}`
 
 
 
+### `sea.cover` (::sea::CoverOp)
+
+_A cover goal: is this op reached with the condition 1?_
+
+Syntax:
+
+```
+operation ::= `sea.cover` $cond attr-dict
+```
+
+Changes nothing: a run goes on whatever the condition, and the safety
+query ignores it (sea-vc prints `covers: ignored=<n>`). Under
+`sea-vc --reach` (kinds `covers`, default) it is a reach target,
+reachable iff some execution reaches the op with every earlier assume
+holding and the condition 1. sea-run prints a `cover:` line for each
+cover a run reaches with the condition 1. Located and named like an
+assert (`loc("name")`). Not erased by dead-code elimination; copied by
+unrolling and by sea.loop inlining; passes that cannot carry it refuse
+it. Not allowed in a sea.func or sea.box.all body (their verifiers
+refuse an op with effects).
+
+```mlir
+sea.cover %c loc("pick0")
+```
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `cond` | 1-bit signless integer |
+
+
+
 ### `sea.ctpop` (::sea::CtPopOp)
 
 _The number of 1 bits (llvm.ctpop)_

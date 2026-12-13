@@ -19,6 +19,7 @@ class ModuleOp;
 namespace sea {
 
 class ProgramOp;
+class CoverOp;
 
 // IR handles across passes (docs/agents/rules.md, "IR handles"). Every pass
 // below rewrites a program in place: the sea.program op stays, so a
@@ -303,7 +304,21 @@ std::unique_ptr<mlir::Pass> createSplitCriticalEdgesPass();
 /// target reached iff an execution reaches the assert with c false
 /// (sea-vc --reach-failures). The program means the same (the marker is a
 /// print).
+/// sea-split-covers: each sea.cover %c -> `cond_br %c, ^hit, ^pass`, ^hit
+/// holding the reach-site marker of the cover (kCoverMarker; the cover's
+/// location and reach site), both branching to the rest of the block: a
+/// reach target reached iff an execution reaches the cover with %c = 1
+/// (sea-vc --reach, kind covers). The cover is erased; the program means
+/// the same (a cover and the marker change nothing).
+/// sea-erase-covers: every sea.cover of the module erased (the safety
+/// query, and reach runs without kind covers, ignore covers); adds their
+/// number to `*erased`.
 std::unique_ptr<mlir::Pass> createSplitAssertFailuresPass();
+std::unique_ptr<mlir::Pass> createSplitCoversPass();
+/// sea-split-covers on one cover (in a program's body); returns its marker,
+/// or null after an error (reach.cover-nested: a cover in a nested region).
+mlir::Operation *splitCover(CoverOp cover);
+std::unique_ptr<mlir::Pass> createEraseCoversPass(unsigned *erased = nullptr);
 std::unique_ptr<mlir::Pass> createSplitAtChecksPass(bool blocks = false,
                                                     unsigned *splits = nullptr);
 
