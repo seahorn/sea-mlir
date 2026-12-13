@@ -312,10 +312,13 @@ program's asserts, so the requires check would go and `assume E(t)` would
 stay unconditional, an assumption no obligation justifies (a valid lemma
 gives E only where R holds; `@guarded` of `test/VC/lemma-check-jobs.mlir`
 is sat because of it). Its justification would be R at every
-application, which only the program's own run checks, under the premises
-the job is to discharge: the two answers would rest on each other. The
-implication needs no check at the application: it holds wherever the
-lemma is valid. Whether R holds at an
+application, which only the program's own run checks: an argument over
+the order of the checks (an execution that fails R fails the program's
+run there, before anything the ensures justifies), to be made again for
+each premise the job discharges. The implication needs no such argument
+and no check at the application: it holds wherever the lemma is valid.
+The job's checks are made per access or promise, before any fact of a
+lemma is used, so the weaker assume removes none of them. Whether R holds at an
 application is the program's own run's concern (`apply.L.requires`).
 
 Rejected:
