@@ -6,8 +6,10 @@ their interpreter semantics (`lib/Interp/Interpreter.cpp`, `execApply`) and
 their VC lowering `sea-lower-lemmas` (`lib/Transforms/LowerLemmas.cpp`, run
 by sea-vc right after parsing). Tests: `test/Dialect/Sea/lemma.mlir`,
 `test/Dialect/Sea/lemma-invalid.mlir`, `test/Interp/lemma.mlir`,
-`test/Transforms/lower-lemmas.mlir`, `test/VC/lemma-*.mlir` (`--reach`:
-`test/VC/lemma-reach.mlir`); the guided
+`test/Transforms/lower-lemmas.mlir`,
+`test/Transforms/lower-lemmas-implication.mlir`, `test/VC/lemma-*.mlir`
+(`--reach`: `test/VC/lemma-reach.mlir`; the jobs that drop the program's
+asserts: `test/VC/lemma-check-jobs.mlir`); the guided
 proof at 64 bits, not run by the suite:
 `test/VC/Inputs/lemma-straddle-64.mlir`; its generated form per (w, L),
 `utils/gen-straddle-lemmas.py` (`test/VC/straddle-lemmas.test`).
@@ -155,6 +157,13 @@ obligation failed, the assert's name says where.
 
 The pass prints nothing for a module without lemmas, and changes nothing.
 
+The option `mode=assume-implication` lowers for the jobs that drop the
+program's asserts (below): each application becomes one `sea.assume` of
+`!R(t) | E(t)` (named `apply.L.k.implication`, k numbered as in step 1),
+there is no obligation
+branch and no new entry block, and P still gets `sea.lemmas`. The default
+is `mode=obligations`, the lowering above.
+
 ## sea-vc
 
 - One run checks the program and every obligation. The line
@@ -193,10 +202,10 @@ The pass prints nothing for a module without lemmas, and changes nothing.
   solver options; a lemma's `z3_params` are not used (warning
   `lemma.z3-params-unused`). With a solver other than z3 they are not
   used either (warning `lemma.z3-params-ignored`).
-- Three jobs whose property is not the program's asserts refuse a module
-  with lemmas (error `lemma.job`, before their own preconditions):
-  `--check-inb`, `--check-align` and `--check-ptr-index`. Their answers
-  would rest on the lemmas' ensures without checking the obligations.
+- The three jobs whose property is not the program's asserts,
+  `--check-inb`, `--check-align` and `--check-ptr-index`, lower the lemmas
+  with `mode=assume-implication` and rest on the obligations (next
+  section).
 - `--reach` (the vacuity check) runs on the lowered program, so its
   targets include every obligation branch. A target's name is its
   location's (`at=... name=`, jsonl `at_name`): `lemma.L.<label>` in L's
@@ -235,11 +244,15 @@ The pass prints nothing for a module without lemmas, and changes nothing.
   that lost some of its asserts while another assert tagged with its
   lemma stays; no tool removes part of an obligation, a hand edit can.
   `--split-asserts` on such a program prints the line and lists
-  `lemma-obligations` in `split-asserts.under`. The four jobs that
-  refuse lemmas refuse such a program too (`lemma.job`). The parts of
+  `lemma-obligations` in `split-asserts.under`. `--recover-asserts`,
+  `--check-inb`, `--check-align` and `--check-ptr-index` refuse such a
+  program (`lemma.job`): its applications are `assert R; assume E` (or,
+  from `mode=assume-implication`, assumes the job cannot tell from the
+  program's own), and a job that drops the asserts would keep E assumed
+  alone. They take the module with its lemmas. The parts of
   `--split-asserts` drop the attribute: the job accounts for the
   obligations itself (every part run, or `split-asserts.under`).
-- `--recover-asserts` refuses lemmas too (`lemma.job`): it
+- `--recover-asserts` refuses lemmas (`lemma.job`): it
   reads SeaHorn's one error block, and the obligations are asserts of
   branches of their own. `--range-fold=check` and `--ptr-companion=check`
   run: their checks are separate jobs too, but the program's own sea-vc
@@ -247,6 +260,78 @@ The pass prints nothing for a module without lemmas, and changes nothing.
 - Without `--lower` a module with lemmas is error `lemma.lower`: each
   obligation is a branch with its own asserts and `sea.halt`, and only the
   lowering merges them into the BMC form.
+
+## Jobs that drop the program's asserts
+
+`--check-inb` (A-INB), `--check-align` (A-ALIGN) and `--check-ptr-index`
+(the GEP no-wrap promises) check a premise, not the program's property:
+they drop the program's asserts and keep its assumes. On a module with
+lemmas sea-vc lowers each application `sea.apply @L(t)` as
+
+```
+assume (R(t) => E(t))
+```
+
+(`mode=assume-implication`), with no obligation branch, so no lemma
+assert is in the job's query or in its parts.
+
+Soundness, conditional on the lemmas. If the obligation of L holds, then
+R(x) => E(x) for every x: every path of the body ends at a
+`sea.lemma.end` (its blocks end in a branch or an end, and the body is
+loop-free), the body has no assume, unreachable or nondet (`lemma.op`),
+so no path is cut, and E is asserted at each end under R; an application
+of K inside the body asserts R_K and assumes E_K, which removes no path
+when K's obligation holds (the apply graph is acyclic: induction as in "Semantics"). If every
+obligation holds, `R(t) => E(t)` is true on every execution, so the
+assume removes none: the job's answer is the answer for the program
+without its applications. The answer therefore rests on the obligations,
+the named assumption `lemma-obligations`: the job prints
+`assume.lemma-obligations: lemmas=<n>` (the module's lemmas, a
+conservative count, as for `--reach`), and `--check-inb` lists
+`lemma-obligations` in `check-inb.discharges: ... under=` and in the
+manifest's `discharge.under`. The program's own run (`sea-vc --lower`, or
+`--split-asserts`, whose parts `lemma.<L>.*` are the obligations)
+discharges it. A false lemma can make such a job unsat wrongly; that run
+then fails the lemma's obligation.
+
+No circularity. The obligations are integer code only: requires,
+ensures and body admit only effect-free ops over signless integers (the
+rule of a `sea.func` body, `sea::macroBodyRefusal`: no load, store,
+pointer, address or struct op, no `nsw` / `nuw`), asserts, applications
+and branches; the arguments are integers (`lemma.signature`). An
+obligation has no memory access, alignment promise, GEP or wrap promise,
+so no premise these jobs discharge (A-INB and the SeaM premises it
+implies, A-ALIGN, the GEP promises) is used to prove it: under
+`--split-asserts` an obligation's part is the branch alone, a query
+without a memory or pointer term; in the one merged query its failure
+condition has none either, so no rule that rests on a premise rewrites
+it. The obligations' proofs do not rest on the jobs' answers.
+
+Why the implication and not `assert R(t); assume E(t)`: the jobs drop the
+program's asserts, so the requires check would go and `assume E(t)` would
+stay unconditional, an assumption no obligation justifies (a valid lemma
+gives E only where R holds; `@guarded` of `test/VC/lemma-check-jobs.mlir`
+is sat because of it). Its justification would be R at every
+application, which only the program's own run checks, under the premises
+the job is to discharge: the two answers would rest on each other. The
+implication needs no check at the application: it holds wherever the
+lemma is valid. Whether R holds at an
+application is the program's own run's concern (`apply.L.requires`).
+
+Rejected:
+- Keeping `assert R(t)` as a checked part of the job: it mixes a property
+  check into a premise job (`sea-check-inb` drops the program's asserts
+  on purpose; `sea.premise` asserts are premises of the job's own
+  lowering, whose failure is `premise.failed`, not a property), and the
+  job would still assume E after it, for no gain over the implication.
+- Dropping the applications: sound, but the job loses the facts its own
+  proofs may need, so an answer may be unknown or a slow proof where the
+  lemma was written to help: incompleteness, not unsoundness.
+
+`--recover-asserts` stays refused: it is the property job (its asserts
+are the program's), so its run is where obligations are checked, and it
+reads SeaHorn's one error block, which a program with obligation
+branches does not have.
 
 ## sea-run
 
@@ -285,9 +370,11 @@ Verifier errors name their kind:
   unnamed guide's label). A name says which check it is. Reported on the
   lemma (a guide's location is often its name alone).
 - `lemma.job`, `lemma.lower`: sea-vc options that do not take lemmas
-  (above): `--check-inb`, `--check-align`, `--check-ptr-index`,
-  `--recover-asserts`, also on a program lowered before (`sea.lemmas`);
-  lemmas without `--lower`.
+  (above): `--recover-asserts`, also on a program lowered before
+  (`sea.lemmas`); `--check-inb`, `--check-align`, `--check-ptr-index` on a
+  program lowered before; lemmas without `--lower`.
+- `lemma.option`: `sea-lower-lemmas` with a `mode` other than
+  `obligations` or `assume-implication`.
 - sea-seam-export refuses a module with lemmas: it exports one
   straight-line program.
 - `lemma.z3-params`: an entry of `z3_params` that is not one `key=value`

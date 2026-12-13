@@ -125,7 +125,8 @@ result: sat
   check compared the address and the program has an integer load from a
   pointer-holding memory and an integer write into one, or a pointer
   store or memmove into one that may cover part of a stored pointer
-  (below, "Stale pointer metadata"). A
+  (below, "Stale pointer metadata"); `lemma-obligations` when the
+  module has lemmas (below, "Lemmas"). A
   premise ledger reads the line as "discharged by `--check-inb` under
   ...". After any other verdict the line is `none under=<...>`.
 
@@ -271,7 +272,7 @@ ignores fields it does not know and checks `format` and `version`.
 | `args` | the job's command line, without the binary |
 | `counters` | `{checks, static, left, zero_length}`, as on the `check-inb:` line, and `{folded, parts, trivial}`, as on `check-inb.split:` |
 | `parts` | one object per part that needs a solver, in order (a trivial part, whose assert folded to true, is counted, not listed) |
-| `discharge` | the job-level inputs of `check-inb.discharges` (below): `pointer_width`; `largest_object` (decimal string, units: the largest placed object, null aside); `nowrap_implied` (`largest_object` < 2^(pointer_width-1)); `null_noop` (checks that pass for memhavoc(null), plus memhavocs the lowering guarded or dropped for it); `shadow_room` (0: the shadow accesses an interim premise once checked, before pair keys, docs/design/ShadowMemories.md); `under` (the job's own contributions to `under=`, sorted: `addr0-is-null`, `memhavoc-null-noop` when `null_noop` > 0, `ptrint-provenance` when `--ptr-int-idiom` rewrote any idiom, `symbolic-size-bound`, `ptr-meta-intact` when a check or the program's own query read a loaded pointer's metadata without the address check, `ptr-int-copy-inb` when a check compared the address and the program has an integer load from a pointer-holding memory and an integer write into one or a pointer store or memmove that may cover part of a stored pointer, the job's `*-assume` warning kinds) |
+| `discharge` | the job-level inputs of `check-inb.discharges` (below): `pointer_width`; `largest_object` (decimal string, units: the largest placed object, null aside); `nowrap_implied` (`largest_object` < 2^(pointer_width-1)); `null_noop` (checks that pass for memhavoc(null), plus memhavocs the lowering guarded or dropped for it); `shadow_room` (0: the shadow accesses an interim premise once checked, before pair keys, docs/design/ShadowMemories.md); `under` (the job's own contributions to `under=`, sorted: `addr0-is-null`, `memhavoc-null-noop` when `null_noop` > 0, `ptrint-provenance` when `--ptr-int-idiom` rewrote any idiom, `symbolic-size-bound`, `ptr-meta-intact` when a check or the program's own query read a loaded pointer's metadata without the address check, `ptr-int-copy-inb` when a check compared the address and the program has an integer load from a pointer-holding memory and an integer write into one or a pointer store or memmove that may cover part of a stored pointer, `lemma-obligations` when no part checks the lemmas' obligations, the job's `*-assume` warning kinds) |
 
 Each part:
 
@@ -535,6 +536,23 @@ Not built: `--ptr-meta-addr=assert`, the address check as a program
 assertion at each pointer load (CHERI-like: safe metadata instead of
 tags), split into one part per load like this job, so that the share the
 optimize stages discharge statically is measured.
+
+## Lemmas
+
+A module with lemmas (docs/design/Lemmas.md) runs: each application
+`sea.apply @L(t)` is lowered to `assume (requires(t) => ensures(t))`
+before the job instruments the program, and no obligation branch is
+added (`sea-lower-lemmas{mode=assume-implication}`). The job checks no
+lemma, so its answer rests on the obligations: it prints
+`assume.lemma-obligations: lemmas=<n>` and lists `lemma-obligations` in
+`under=` and in the manifest's `discharge.under`. The program's own run
+checks the obligations; their proofs use no premise of this job (a lemma
+is integer code without memory or pointer ops), so the two answers do
+not rest on each other. The argument, and why not `assert requires;
+assume ensures` (this job drops the asserts, which would leave the
+ensures assumed alone): Lemmas.md, "Jobs that drop the program's
+asserts". A program whose lemmas were lowered before (`sea.lemmas`) is
+refused, `lemma.job`.
 
 ## Static discharge
 

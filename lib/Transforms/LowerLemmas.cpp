@@ -23,6 +23,18 @@
 //      sites follow P's largest one.
 // P gets kLemmasAttr, the lemmas' names. Then the lemmas are erased.
 //
+// Mode assume-implication (LemmaLowering::AssumeImplication, option
+// `mode=assume-implication`; sea-vc's choice for --check-inb, --check-align
+// and --check-ptr-index): each `sea.apply @L(t)` -> `sea.assume` of
+// `!requires(t) | ensures(t)` (named `apply.L.k.implication`, k as in 1),
+// no obligation branch, no new entry. A valid lemma makes the assume true on
+// every execution: a job's answer rests on the obligations, which the program's
+// own run checks (kLemmasAttr names them, no assert of theirs is left:
+// sea-vc reports assume.lemma-obligations). Not `assert requires; assume
+// ensures`: those jobs drop the program's asserts, which would leave the
+// ensures assumed unconditionally (docs/design/Lemmas.md, "Jobs that drop
+// the program's asserts").
+//
 // Meaning. P safe iff P with its applications is safe and every obligation
 // holds, given an acyclic apply graph (the sea.apply verifier): the
 // assume-guarantee rule of docs/design/Lemmas.md, "Semantics". The
@@ -33,12 +45,14 @@
 //   Produces: no sea.lemma in the module, no sea.apply / sea.lemma.end in
 //     a program (checked: sea-lower-lemmas.postcondition). A module
 //     without lemmas is unchanged.
-//   Reports: the log event lower.lemmas (lemmas=<n> applies=<k>).
+//   Reports: the log event lower.lemmas (lemmas=<n> applies=<k>
+//     mode=<mode>).
 //
 //===----------------------------------------------------------------------===//
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 #include "sea/Transforms/Lemmas.h"
 
@@ -112,6 +126,44 @@ struct Lowering {
     llvm::StringMap<unsigned> next;
     for (ApplyOp a : scope)
       lowerApply(a, prefix, owner, next[a.getLemma()]++);
+  }
+
+  /// assume-implication: `apply @L(t)` -> assume (!requires(t) |
+  /// ensures(t)), named `apply.L.<index>.implication`, in a program block
+  /// (no lemma body is copied in this mode). `index`: the application's
+  /// among those of L in the program, as lowerApplies numbers them.
+  void lowerApplyAsImplication(ApplyOp a, unsigned index) {
+    auto l = symbols.lookup<LemmaOp>(a.getLemma());
+    OpBuilder b(a);
+    Location at = a.getLoc();
+    Value r = inlineFormula(b, l.getPre(), a.getArgs(), at);
+    Value e = inlineFormula(b, l.getPost(), a.getArgs(), at);
+    Type i1 = b.getI1Type();
+    Value one = ConstOp::create(b, at, i1, IntegerAttr::get(i1, 1));
+    Value nr = XorOp::create(b, at, r, one);
+    Value imp = OrOp::create(b, at, nr, e);
+    AssumeOp::create(
+        b,
+        named(("apply." + a.getLemma() + "." + Twine(index) + ".implication")
+                  .str(),
+              at),
+        imp);
+    a.erase();
+  }
+
+  /// assume-implication: every application of P lowered, P named the
+  /// lemmas (none of whose obligations is left).
+  void lowerProgramAsImplication(ProgramOp p, ArrayRef<LemmaOp> lemmas) {
+    SmallVector<ApplyOp> work;
+    p.walk([&](ApplyOp a) { work.push_back(a); });
+    applies += work.size();
+    llvm::StringMap<unsigned> next;
+    for (ApplyOp a : work)
+      lowerApplyAsImplication(a, next[a.getLemma()]++);
+    SmallVector<Attribute> names;
+    for (LemmaOp l : lemmas)
+      names.push_back(l.getSymNameAttr());
+    p->setAttr(kLemmasAttr, ArrayAttr::get(p.getContext(), names));
   }
 
   /// L's obligation as a branch of `region`; its first block.
@@ -222,7 +274,7 @@ struct Lowering {
 
 } // namespace
 
-FailureOr<LemmaCounts> lowerLemmas(ModuleOp module) {
+FailureOr<LemmaCounts> lowerLemmas(ModuleOp module, LemmaLowering mode) {
   LemmaCounts counts;
   SmallVector<LemmaOp> lemmas(module.getOps<LemmaOp>());
   if (lemmas.empty())
@@ -232,8 +284,12 @@ FailureOr<LemmaCounts> lowerLemmas(ModuleOp module) {
       lemmas, [](LemmaOp l) { return l.getZ3Params().has_value(); });
   SymbolTable symbols(module);
   Lowering low{symbols};
-  for (ProgramOp p : module.getOps<ProgramOp>())
-    low.lowerProgram(p, lemmas);
+  for (ProgramOp p : module.getOps<ProgramOp>()) {
+    if (mode == LemmaLowering::AssumeImplication)
+      low.lowerProgramAsImplication(p, lemmas);
+    else
+      low.lowerProgram(p, lemmas);
+  }
   counts.applies = low.applies;
   for (LemmaOp l : lemmas)
     l.erase();
@@ -261,6 +317,9 @@ class LowerLemmasPass
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LowerLemmasPass)
 
+  LowerLemmasPass() = default;
+  LowerLemmasPass(const LowerLemmasPass &other) : PassWrapper(other) {}
+
   StringRef getArgument() const final { return "sea-lower-lemmas"; }
   StringRef getDescription() const final {
     return "sea.apply -> assert requires / assume ensures; every lemma's "
@@ -268,14 +327,35 @@ public:
            "(docs/design/Lemmas.md)";
   }
   void runOnOperation() override {
-    FailureOr<LemmaCounts> n = lowerLemmas(getOperation());
+    LemmaLowering m;
+    if (mode == "obligations") {
+      m = LemmaLowering::Obligations;
+    } else if (mode == "assume-implication") {
+      m = LemmaLowering::AssumeImplication;
+    } else {
+      diag::error("lemma.option", "sea-lower-lemmas: mode must be "
+                                  "obligations or assume-implication, not '" +
+                                      mode + "'");
+      return signalPassFailure();
+    }
+    FailureOr<LemmaCounts> n = lowerLemmas(getOperation(), m);
     if (failed(n))
       return signalPassFailure();
     if (n->lemmas)
       SEA_LOG(logLowerLemmas, log::Flow)
           .kv("lemmas", n->lemmas)
-          .kv("applies", n->applies);
+          .kv("applies", n->applies)
+          .kv("mode", StringRef(mode));
   }
+
+  Option<std::string> mode{
+      *this, "mode",
+      llvm::cl::desc("obligations (default): each application assert "
+                     "requires / assume ensures, each obligation a branch; "
+                     "assume-implication: each application assume "
+                     "(requires => ensures), no obligation (the jobs that "
+                     "drop the program's asserts)"),
+      llvm::cl::init("obligations")};
 };
 } // namespace
 

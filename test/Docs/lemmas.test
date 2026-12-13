@@ -81,7 +81,7 @@ ONLY: {{^}}result: unsat
 # Refusals the table names
 RUN: not sea-vc div-mono.mlir 2>&1 | FileCheck %s --check-prefix=NOLOWER
 NOLOWER: [lemma.lower]
-RUN: not sea-vc div-mono.mlir --lower --seam --ackermannize=off --check-inb 2>&1 | FileCheck %s --check-prefix=JOB
+RUN: not sea-vc div-mono.mlir --lower --recover-asserts 2>&1 | FileCheck %s --check-prefix=JOB
 JOB: [lemma.job]
 
 # Generated lemmas

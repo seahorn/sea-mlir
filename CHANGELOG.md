@@ -16,6 +16,11 @@ Each item is described in full in its entry below.
   lines of the lemmas' obligations come first (they run first), so the
   part numbers on the lines are not in increasing order. The numbers,
   the manifest's `parts` and `--split-asserts-only` are unchanged.
+- `--check-inb`, `--check-align` and `--check-ptr-index` on a module with
+  lemmas print `assume.lemma-obligations: lemmas=<n>` and their verdict
+  (was error `lemma.job`); `--check-inb` lists `lemma-obligations` in
+  `check-inb.discharges: ... under=` and in the manifest's
+  `discharge.under`.
 
 ### Changes
 
@@ -29,6 +34,16 @@ Each item is described in full in its entry below.
   others, each group in part order: a false lemma is the first `sat`
   line instead of the last, and `--split-asserts-max-time` skips the
   program's parts before any lemma's (docs/design/Lemmas.md, "sea-vc").
+- Lemmas in the jobs that drop the program's asserts: `--check-inb`,
+  `--check-align` and `--check-ptr-index` accept a module with lemmas.
+  Each application is assumed as `requires => ensures`
+  (`sea-lower-lemmas{mode=assume-implication}`, new; the assume is named
+  `apply.<L>.<k>.implication`), no obligation is
+  checked, and the answer rests on the obligations
+  (`assume.lemma-obligations`), which the program's own run checks
+  (docs/design/Lemmas.md, "Jobs that drop the program's asserts").
+  `--recover-asserts` still refuses lemmas, and the three jobs refuse a
+  program whose lemmas were lowered before (`sea.lemmas`), `lemma.job`.
 
 ## 0.10.0
 

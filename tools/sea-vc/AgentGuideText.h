@@ -83,7 +83,8 @@ INPUT FORM (checked; anything else is an error, never approximated):
   top level: sea.program, sea.func and sea.lemma ops only
   (input.top-level-op); --link=<file> adds a side file's sea.func macros
   (--agent=solve). Lemmas are lowered first; the run checks every
-  lemma's obligation too (`lemmas:` line; docs/design/Lemmas.md).
+  lemma's obligation too (`lemmas:` line; docs/design/Lemmas.md; not
+  --check-inb / --check-align / --check-ptr-index: assume.lemma-obligations).
   loop-free; one sea.halt; exactly one sea.assert right before it; no
   critical edges; distinct cond_br targets. No sea.halt and no sea.assert
   (every path ends in sea.unreachable): statically safe.
@@ -405,8 +406,9 @@ LEDGER (lines an answer rests on; read them after every unsat):
   seam.premises: assumed ...     A-SEP / A-NULL / A-NOWRAP (--agent=seam)
   assume.a-sep|a-null|a-nowrap: seam=<n>   rewrites resting on each
   assume.unroll-bound: cuts=<m> bound=<k>  executions within --unroll only
-  assume.lemma-obligations: lemmas=<n>   ensures assumed, obligations
-                                         unchecked (--reach, R_T)
+  assume.lemma-obligations: lemmas=<n>   obligations unchecked: --reach /
+    R_T (ensures assumed), --check-inb / --check-align / --check-ptr-index
+    (requires => ensures assumed)
   assume.memset-bound: count=<n> bound=<K> symbolic lengths <= K (no --seam)
   assume.symbolic-size-bound: allocs=<n> room=<r>   sizes <= room
   assume.ptr-meta-intact / ptr-int-copy-inb / ptrint-provenance /
@@ -531,12 +533,14 @@ FOOT-GUNS:
     it rests on the false ensures; the verdict is sat.
   - z3_params without --split-asserts: warning lemma.z3-params-unused
     (one query, the command line's options); other solvers ignore them.
-  - Refused: lemmas without --lower (lemma.lower); --check-inb,
-    --check-align, --check-ptr-index, --recover-asserts (lemma.job: they
-    would rest on unchecked ensures); an apply in a sea.loop, requires or
-    a macro (lemma.apply-place); a cycle of applications (lemma.cycle).
-  - --reach: unreachable answers rest on the obligations
-    (assume.lemma-obligations); the program's own run discharges them.
+  - Refused: lemmas without --lower (lemma.lower); --recover-asserts
+    (lemma.job); --check-inb, --check-align, --check-ptr-index on a
+    program lowered before (sea.lemmas, lemma.job); an apply in a
+    sea.loop, requires or a macro (lemma.apply-place); a cycle of
+    applications (lemma.cycle).
+  - --reach, --check-inb, --check-align, --check-ptr-index: answers rest
+    on the obligations (assume.lemma-obligations); the check jobs assume
+    each apply as requires => ensures; the program's own run discharges.
   - A fact that depends on constants (a divisor): one lemma per constant,
     named for it; utils/gen-straddle-lemmas.py generates such modules.
 

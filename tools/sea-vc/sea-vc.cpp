@@ -3399,48 +3399,63 @@ int main(int argc, char **argv) {
   // (calls in lemma regions are inlined with the program's) and before any
   // other pass or copy sees the program (docs/design/Lemmas.md): each
   // application -> assert requires / assume ensures, each lemma's
-  // obligation a branch of the program, so the one verdict includes them
+  // obligation a branch of the program, so the one verdict includes them.
+  // The jobs that drop the program's asserts (--check-inb, --check-align,
+  // --check-ptr-index) lower each application to assume (requires =>
+  // ensures) instead, with no obligation branch: their answers rest on the
+  // obligations (assume.lemma-obligations), which the program's own run
+  // checks
   // whether this run lowered lemmas (a witness replays on the program
   // after sea-lower-lemmas; a program lowered before needs no such step)
   bool loweredLemmas = false;
   {
-    FailureOr<sea::LemmaCounts> lc = sea::lowerLemmas(*module);
-    if (failed(lc))
-      return 1;
-    loweredLemmas = lc->lemmas > 0;
     // a program lowered before (sea-opt --sea-lower-lemmas, an R_T of
-    // --reach-programs) carries the lemmas' names too (kLemmasAttr)
-    const bool lemmaPrograms =
+    // --reach-programs) carries the lemmas' names (kLemmasAttr); read
+    // before this run's lowering, which sets it too
+    const bool loweredBefore =
         llvm::any_of(module->getOps<sea::ProgramOp>(), [](sea::ProgramOp p) {
           return bool(p->getAttr(sea::kLemmasAttr));
         });
-    if (lemmaPrograms) {
-      // the jobs whose property is not the program's asserts would drop
-      // the obligations and keep the assumed ensures; --recover-asserts
-      // reads SeaHorn's one error block, which a program with obligation
-      // branches does not have. --reach runs: its targets include the
-      // obligation branches, and its unreachable answers rest on the
-      // obligations, reported as assume.lemma-obligations (the program's
-      // own run discharges it)
-      std::string job = checkInb         ? "--check-inb"
-                        : checkAlign     ? "--check-align"
-                        : checkPtrIndex  ? "--check-ptr-index"
-                        : recoverAsserts ? "--recover-asserts"
-                                         : "";
-      if (!job.empty()) {
-        sea::diag::error(
-            "lemma.job",
-            job + " with lemmas: " +
-                (recoverAsserts && job == "--recover-asserts"
-                     ? std::string("the recovery takes a SeaHorn export with "
-                                   "one error block; the lemmas' obligations "
-                                   "are asserts of branches of their own")
-                     : std::string("the job does not check the lemmas' "
-                                   "obligations, and its answer would rest "
-                                   "on their ensures")) +
-                " (docs/design/Lemmas.md)");
-        return 1;
-      }
+    const bool dropsAsserts = checkInb || checkAlign || checkPtrIndex;
+    FailureOr<sea::LemmaCounts> lc =
+        sea::lowerLemmas(*module, dropsAsserts && !recoverAsserts
+                                      ? sea::LemmaLowering::AssumeImplication
+                                      : sea::LemmaLowering::Obligations);
+    if (failed(lc))
+      return 1;
+    loweredLemmas = lc->lemmas > 0;
+    // refused: --recover-asserts with lemmas, which reads SeaHorn's one
+    // error block (a program with obligation branches does not have it,
+    // and with applications lowered to implications the obligations would
+    // go unchecked by the property job itself); and the jobs that drop the
+    // program's asserts on a program lowered before, whose applications
+    // are `assert requires; assume ensures`: the job would drop the
+    // requires and keep the ensures. --reach runs: its targets include the
+    // obligation branches, and its unreachable answers rest on the
+    // obligations, reported as assume.lemma-obligations (the program's own
+    // run discharges it)
+    std::string job;
+    if (recoverAsserts && (loweredLemmas || loweredBefore))
+      job = "--recover-asserts";
+    else if (dropsAsserts && loweredBefore)
+      job = checkInb     ? "--check-inb"
+            : checkAlign ? "--check-align"
+                         : "--check-ptr-index";
+    if (!job.empty()) {
+      sea::diag::error(
+          "lemma.job",
+          job + " with lemmas: " +
+              (job == "--recover-asserts"
+                   ? std::string("the recovery takes a SeaHorn export with "
+                                 "one error block; the lemmas' obligations "
+                                 "are asserts of branches of their own")
+                   : std::string("a program whose lemmas were lowered "
+                                 "before (sea.lemmas): its applications "
+                                 "assert requires and assume ensures, and "
+                                 "the job drops the asserts; give it the "
+                                 "module with its lemmas")) +
+              " (docs/design/Lemmas.md)");
+      return 1;
     }
     if (lc->lemmas) {
       // each obligation is a branch ending in its own sea.halt: only the
@@ -3458,12 +3473,14 @@ int main(int argc, char **argv) {
       rec.text = "lemmas: count=" + std::to_string(lc->lemmas) +
                  " applies=" + std::to_string(lc->applies);
       gOut->emit(rec);
-      if (lc->z3Params && !splitAssertsOpt)
+      // the jobs that drop the asserts check no obligation: z3_params
+      // have nothing to apply to there
+      if (lc->z3Params && !dropsAsserts && !splitAssertsOpt)
         sea::diag::warn("lemma.z3-params-unused",
                         "a lemma has z3_params: they apply to its parts "
                         "under --split-asserts; this one query runs with "
                         "the command line's solver options");
-      else if (lc->z3Params && !z3Family())
+      else if (lc->z3Params && !dropsAsserts && !z3Family())
         sea::diag::warn("lemma.z3-params-ignored",
                         "a lemma has z3_params, but the solver is not z3: "
                         "they have no effect on its parts");

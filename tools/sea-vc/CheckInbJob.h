@@ -209,10 +209,13 @@ struct JobOptions {
   bool keep = false;
   /// --vcgen-only: write the parts and the manifest, run no part
   bool prepareOnly = false;
-  /// the lemmas whose obligations the input program no longer has (sea-vc's
-  /// assume.lemma-obligations, read before any pass; 0: none): the job
-  /// prints the line and lists `lemma-obligations` in under=, since its
-  /// parts drop the program's sea.lemmas
+  /// the lemmas whose obligations no part checks (sea-vc's
+  /// assume.lemma-obligations: --check-inb on a module with lemmas, whose
+  /// applications are assumed implications, or --split-asserts on an input
+  /// program that lost its obligations; 0: none): the job prints the line
+  /// and lists `lemma-obligations` in under= (--check-inb: also in the
+  /// manifest's discharge.under), since its parts drop the program's
+  /// sea.lemmas
   uint64_t lemmaObligations = 0;
   /// the input file (for the manifest: its path and hash) and the job's
   /// own command line (argv[1..])
@@ -1583,6 +1586,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // unrolled program): the checks hold within the bound only
   if (unrollBound && unrollBound->cuts)
     jobUnder.insert("unroll-bound");
+  // the lemmas' obligations, which no part checks: an application's
+  // implication assumed (--check-inb), or an input that lost them (an R_T,
+  // --split-asserts)
+  if (o.lemmaObligations)
+    jobUnder.insert("lemma-obligations");
   // the lowering's explicit assumptions: the job's own `*-assume` warnings
   for (const std::string &k : diag::warningKinds())
     if (llvm::StringRef(k).ends_with("-assume"))
@@ -2335,9 +2343,6 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         if (!discharged(a))
           under.insert(a);
     }
-    // the obligations the input program lost (an R_T): no part checks them
-    if (o.lemmaObligations)
-      under.insert("lemma-obligations");
     std::string underText =
         under.empty() ? "none" : llvm::join(under.begin(), under.end(), ",");
     // with the cut check requested the line is never printed (as for the

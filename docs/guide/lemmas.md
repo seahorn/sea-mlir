@@ -298,15 +298,21 @@ feasible. A conclusion that folds to true is erased by the lowering and
 listed only with `--reach-keep-sites`, so its absence from the reach
 output is not a sign of vacuity.
 
-Jobs whose property is not the program's assertions would rest on the
-lemmas without checking them, so they refuse a module with lemmas.
+The jobs whose property is not the program's assertions, `--check-inb`,
+`--check-align` and `--check-ptr-index`, drop the program's assertions.
+In them each application is assumed as `requires => ensures`, which a
+valid lemma makes true everywhere, and no obligation is checked: their
+answers rest on the obligations, again reported as
+`assume.lemma-obligations: lemmas=<n>` (and as `lemma-obligations` in
+`check-inb.discharges: ... under=`). The program's own run checks them.
+`--recover-asserts` refuses a module with lemmas.
 
 ## Refusals
 
 | kind | cause | what to do |
 |---|---|---|
 | `lemma.lower` | a module with lemmas without `--lower` | add `--lower` |
-| `lemma.job` | `--check-inb`, `--check-align`, `--check-ptr-index` or `--recover-asserts` on a module with lemmas | these jobs do not check obligations; run them on a copy without the lemmas and their applications (dropping an application only drops an assumption) |
+| `lemma.job` | `--recover-asserts` on a module with lemmas; `--check-inb`, `--check-align` or `--check-ptr-index` on a program whose lemmas were lowered before (`sea.lemmas`) | run `--recover-asserts` on a copy without the lemmas and their applications (dropping an application only drops an assumption); give the check jobs the module with its lemmas |
 | `lemma.z3-params-unused` (warning) | `z3_params` without `--split-asserts` | add `--split-asserts` for the per-lemma parameters |
 | `lemma.z3-params-ignored` (warning) | `z3_params` with a solver other than z3 | per-lemma parameters are z3 only |
 | `lemma.cycle` | a lemma applies itself, directly or through others | restructure the proof |
