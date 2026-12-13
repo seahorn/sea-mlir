@@ -1,6 +1,95 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
+
+A minor release (docs/Release.md, "Version numbers of the 0.x preview")
+with the pins of 0.9.x: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0, Bitwuzla
+0.11.1, Yices 2.8.0 and the bundle's SeaHorn. New for users of 0.9.2:
+
+- Loop summaries as a separate stage: `sea-summarize-loops{strip-markers=true
+  manifest=<file>}` writes a plain obligation program that `sea-vc` reads
+  as any program, and a JSON manifest (version 2) of the roles of its
+  asserts and sites; `generate=inv|inv-post` declares the loops' `inv` /
+  `post` functions, defined by `--link` side files of `sea.func` macros
+  (new: `sea.func`, `sea.call`, declarations, `sea-inline-calls`).
+- The loop write rules `footprint=`, `distinct=`, `effect=` and `pair=`,
+  on one loop and on two loops, also on a pointer-indexed shadow written
+  memory; `instrument-only=true` for bounded runs.
+- Arbitrary shadow memories, `sea.mem.nondet ... shadow`; a loop whose
+  state holds a shadow memory is summarized.
+- `sea-instantiate-assumes`: a `sea.box.all` precondition over an input
+  memory becomes its instances at the cells the program reads, each
+  labeled `complete` or `incomplete` in a manifest.
+- Lemmas: `sea.lemma` and `sea.apply`, with the lemmas' obligations
+  checked in the same `sea-vc` run.
+- `--split-asserts`: assert names on the part lines, a line for every
+  assert (folded ones too), `--split-asserts-only=<selector>` to check
+  one assert, and the assumed asserts named in `split-asserts.assumed`.
+- Cover goals, `sea.cover`; `--reach=<kinds>` (`checks`, `blocks`,
+  `failures`, `covers`, `all`) and `--reach-only=<selector>`.
+- `--mem-limit`: a fault at the limit ends the run as the memory limit
+  instead of LLVM's crash report, and a Yices out-of-memory as the memory
+  limit instead of a failed part; `--check-inb` and
+  `--split-asserts` make one part at a time, so their memory no longer
+  grows with the number of checks.
+- `--summarize-loops` refusals carry the kinds
+  `vc.summarize-loops-config` and `vc.summarize-loops-job`; the summary
+  manifest names inputs and exit values.
+
+Verdicts change (below, "Verdict changes"): a loop with a shadow memory
+in its state is summarized instead of refused; a `sea.box.set` of a
+pointer-indexed shadow memory no longer wraps its offset, in the VC as
+in the interpreter; and a replay that reaches the interpreter's step
+limit is `vc.replay-impossible`.
+
+### Changes that affect parsers of the output
+
+Each item is described in full in its entry below.
+
+- `split-asserts.part` lines: ` name=<name>` between `at=` (and its
+  ` inlined-at=`) and `assumed=` when the assert's location has a name
+  (jsonl `at_name`). Every assert has a part line: an assert settled
+  before the solver has `result=unsat status=0`, no time, and
+  ` folded=part` or ` folded=split`; a `folded=split` line has no
+  `assumed=` and is numbered after the parts. A part skipped by
+  `--split-asserts-max-time` / `--check-inb-max-time` has a line with
+  `result=skipped reason=max-time` and no status or time.
+  `split-asserts.parts:` still counts the parts run only.
+- `--split-asserts`: a part's `nondet:`, `memread:` and `print:` model
+  lines are in the job's output, after its part line, each ending in
+  ` part=<i>` (jsonl field `part`).
+- `split-asserts.assumed:` (`--split-asserts-log`): after each location
+  (and ` inlined-at=`), ` name=<name>` when the location has a name and
+  ` part=<j>`; jsonl arrays `at_name` and `parts`.
+- `--smt2` / `--terms` (text format): every statistic and info line is
+  on stderr; stdout is only the query. `--format=jsonl` is unchanged.
+- `reach.config: kind=` lists the selected kinds, e.g.
+  `kind=checks,failures` under `--reach-failures` (was `kind=checks`).
+  `--reach` alone is `checks,covers`: the same output on a program
+  without covers; with covers, the covers are targets too
+  (`op=sea.cover`). With several kinds, an id repeated across kinds gets
+  `#<n>`. New line `covers: ignored=<n>` when covers are erased.
+- `sea-run --reach-targets` alone is `checks,covers`. `sea-run
+  --fuzz-reachable` reads the block lines of a `sea-vc --reach` output
+  whose kinds include `blocks` and skips check targets; an output of
+  kinds `failures` or `covers` is refused.
+- `--mem-limit`: new lines `mem-limit-fault: SIGSEGV` and
+  `mem-limit-solver: yices`; `mem-limit-phase:` can be `check-inb` or
+  `split-asserts`. A Yices out-of-memory in a `--check-inb` part was a
+  failed part (Yices exit 16); it is now the memory limit, `result:
+  unknown`.
+- A `sat` whose replay reaches the interpreter step limit is error
+  `vc.replay-impossible`, `result: unknown`, exit 1 (was
+  `vc.replay-no-failure`, exit 2).
+- `sea-run`, `sea-vc` and `sea-seam-export` refuse a top-level op other
+  than `sea.program` / `sea.func`, error `input.top-level-op`, exit 1
+  (such ops were skipped).
+- `sea-summarize-loops` is a module pass:
+  `builtin.module(sea.program(sea-summarize-loops))` is an error.
+- `sea-vc --summarize-loops` refusals: kinds `vc.summarize-loops-config`
+  and `vc.summarize-loops-job` (was an untagged error).
+- New lines only for new features: `link:`, `lemmas:`,
+  `assume.lemma-obligations:`, `split-asserts.only:`, `cover:` (sea-run).
 
 ### Verdict changes
 
@@ -158,9 +247,9 @@
   `.pair-cfg` (distinct: writes in more than one block),
   `.write-not-state`, `.rules-no-module`, the `summarize.write-*` kinds of `sea::loopWrites`, and
   the summary refusals for a named loop).
-- The summary manifest is version 2: per ruled loop `rules`, `writes` and
-  the footprint functions, and the assert roles `within` and `distinct`.
-  Version 1 fields are unchanged.
+- The summary manifest (version 2) lists, per ruled loop, `rules`,
+  `writes` and the footprint functions, and the assert roles `within` and
+  `distinct`.
 - `sea-summarize-loops` applies the loop write rule effect of one loop
   (docs/design/LoopWriteRules.md, section 4.2): `effect=<h>,...` adds
   footprint, declares `@<program>.loop.<head>.effect.value` (the byte at
@@ -220,7 +309,7 @@
   writes the obligation program without the summary markers (no
   `sea.summarized`, no site at a context with `*`), which `sea-vc` reads
   as any program (a sat is `result: sat`, status 0, replayed exactly), and
-  a JSON manifest (`format` `sea-summary-manifest`, `version` 1): per
+  a JSON manifest (`format` `sea-summary-manifest`, `version` 2): per
   loop, the type of each state component, input and exit value (an
   exit's `values`, listed per exit), an optional `name` of each (the
   NameLoc at the top of its location: a state component's or input's head
