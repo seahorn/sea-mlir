@@ -20,7 +20,7 @@ $ sea-vc --log=help
 log tags (--log=<pattern>[:<level>]; level 1 flow, 2 object, 3 detail; docs/reference/logging.md):
   lower.pass     1  each pass of a pass manager sea-vc runs (--lower, --sink-assumes, --print-refs): ops before and after, time
   vc.mem         1  a memory heartbeat (--mem-trace): every --mem-trace-interval seconds while Expr nodes are made, and at the end of each phase: memory, live nodes, the top operators, rules and sea ops (docs/agents/blowups.md)
-  vc.phase       1  the start and end of each sea-vc phase (lower, encode, simplify, solver-term, ackermann, solve, replay, replay-original); the end with time, memory and sizes; progress inside encode
+  vc.phase       1  the start and end of each sea-vc phase (lower, encode, simplify, solver-term, ackermann, solve, replay, replay-original, check-inb, split-asserts); the end with time, memory and sizes; progress inside encode
   vc.reach       2  each sea-vc --reach query: target, answer, solve and replay time; each target a run decided
   vc.solve       1  each solver call of the verdict: backend, result, time, Expr nodes made so far
   vc.store-read  3  a SymStore key read before any write (its initial value made)

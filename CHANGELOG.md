@@ -377,6 +377,18 @@
 
 ### Fixes
 
+- `sea-vc --mem-limit` stopped some memory-limit hits with LLVM's crash
+  report ("PLEASE submit a bug report ... Stack dump:") before `result:
+  unknown` and `mem-limit: hit`, and `mem-limit-phase: none` under
+  `--check-inb`. MLIR allocates IR with a `malloc` it does not check, so
+  at the limit a copy of the program (the split into parts of
+  `--check-inb` / `--split-asserts`, one copy per check) wrote through
+  null. A kernel SIGSEGV with less than 1 MiB of `RLIMIT_AS` left, or
+  one below address 64 KiB with less than max(64 MiB, 5% of the limit)
+  left, is now the memory limit, with the new line `mem-limit-fault:
+  SIGSEGV`; any other fault keeps the crash report. The job's own work
+  is phase `check-inb` / `split-asserts` (`vc.phase`).
+
 - The name of an assert whose location is `callsite("n"(...) at ...)`
   (the name inside the callee location) was dropped: no `name=` on the
   `split-asserts.part` line, `--split-asserts-only=n` found nothing, and
