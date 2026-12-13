@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 The sea-mlir Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" width="1000" height="540" role="img" aria-labelledby="t d">
+<title id="t">HPACK Huffman decoding: the input and output buffers, the decode table, the checks, and the mutant hpack-huff-mut-extra</title>
+<desc id="d">The harness calls nghttp2_hd_huff_decode once on the input hp_in, n bytes with n at most NMAX = 4096, and the output hp_out of 2 NMAX bytes. The read cursor r starts at r0 and must stay in the n input bytes, checked at each read (claim H1); the write cursor w starts at w0 and must stay in the first 2n output bytes, checked at each write (claim H2). Each input byte is decoded in two halves, c &gt;&gt; 4 and c &amp; 0xf; each half selects an entry of huff_decode_table[fstate &amp; 0x1ff], 257 rows of 16 entries {fstate, sym}, and writes sym if the entry carries a symbol, so at most two output bytes per input byte. The row index is checked (H3). In this export the table is symbolic; each read assumes the entry's next state is valid, a fact checked natively over the real table. The loop is replaced by an inductive cut with the invariant r0 &lt;= r &lt;= end, w &gt;= w0, w - w0 &lt;= 2 (r - r0), and a valid state. The mutant hpack-huff-mut-extra writes an extra zero byte before the first half's symbol. In one counterexample of sea-vc 0.10.0 the cut starts at r = r0 and w = w0 with hp_in[0] = 0x01, and both halves select entries with a symbol: one input byte gives three output bytes, so w - w0 = 3 &gt; 2 and the invariant asserted again at the loop head, nghttp2_hd_huffman.c line 50, fails. sea-vc answers sat and the replay confirms it; the original decoder's proof answers unsat.</desc>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#1f1f1f"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.25" markerHeight="5.25" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#c62828"/></marker>
+<marker id="ah-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d32"/></marker>
+</defs>
+<!-- Own light background: legible on light and dark site themes. -->
+<rect x="0" y="0" width="1000" height="540" rx="10" fill="#ffffff" stroke="#c8c8c8"/>
+<rect x="16" y="16" width="640" height="448" rx="6" fill="#f5f8fd" stroke="none" stroke-width="0"/>
+<text x="28" y="38" font-size="14" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">nghttp2_hd_huff_decode</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">, one call from the harness </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">hpack_huff.c</tspan></text>
+<text x="28" y="75" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">hp_in</tspan></text>
+<text x="28" y="90" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">NMAX = 4096 B</tspan></text>
+<rect x="128" y="62" width="44" height="30" rx="0" fill="#fff4d6" stroke="#8a5a00" stroke-width="2"/>
+<text x="150" y="82" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">0x01</tspan></text>
+<rect x="172" y="62" width="44" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="216" y="62" width="44" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="260" y="62" width="134" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="327" y="82" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">…</tspan></text>
+<rect x="394" y="62" width="44" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="438" y="62" width="120" height="30" rx="0" fill="#ececec" stroke="#9e9e9e" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="498" y="82" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">not input</tspan></text>
+<path d="M438,54 L438,100" fill="none" stroke="#8a5a00" stroke-width="2" stroke-linejoin="round"/>
+<text x="128" y="54" font-size="11" fill="#8a5a00" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">r</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">r0</tspan></text>
+<text x="438" y="50" font-size="11" fill="#8a5a00" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">end</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">r0</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> + n</tspan></text>
+<text x="128" y="108" font-size="11" fill="#8a5a00" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">H1: reads only these </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">n</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> bytes; each read is checked</tspan></text>
+<rect x="28" y="140" width="200" height="104" rx="6" fill="#ffffff" stroke="#2b5797" stroke-width="1.4"/>
+<text x="38" y="159" font-size="12" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">one input byte </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">c</tspan></text>
+<text x="38" y="180" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">c &gt;&gt; 4</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">   first half</tspan></text>
+<text x="38" y="198" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">c &amp; 0xf</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">  second half</tspan></text>
+<text x="38" y="220" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">each half selects one</tspan></text>
+<text x="38" y="236" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">table entry</tspan></text>
+<path d="M150.0,114 L150.0,138" fill="none" stroke="#2b5797" stroke-width="1.6" marker-end="url(#ah)" stroke-linejoin="round"/>
+<rect x="250" y="140" width="250" height="104" rx="6" fill="#fff4d6" stroke="#8a5a00" stroke-width="1.6"/>
+<text x="260" y="159" font-size="12" fill="#8a5a00" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">huff_decode_table</tspan></text>
+<text x="260" y="178" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">[fstate &amp; 0x1ff][half]</tspan></text>
+<text x="260" y="196" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">257 rows × 16 entries </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">{fstate, sym}</tspan></text>
+<text x="260" y="214" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">H3: the row index &lt; 257, checked</tspan></text>
+<text x="260" y="232" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">symbolic here: next state assumed valid</tspan></text>
+<path d="M228,190 L248,190" fill="none" stroke="#1f1f1f" stroke-width="1.7" marker-end="url(#ah)" stroke-linejoin="round"/>
+<rect x="522" y="140" width="120" height="104" rx="6" fill="#ffffff" stroke="#2b5797" stroke-width="1.4"/>
+<text x="532" y="159" font-size="12" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">per half:</tspan></text>
+<text x="532" y="180" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">write </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sym</tspan></text>
+<text x="532" y="198" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">if the entry</tspan></text>
+<text x="532" y="216" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">has a symbol</tspan></text>
+<text x="532" y="236" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">≤ 2 B per byte</tspan></text>
+<path d="M500,190 L520,190" fill="none" stroke="#1f1f1f" stroke-width="1.7" marker-end="url(#ah)" stroke-linejoin="round"/>
+<text x="28" y="313" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">hp_out</tspan></text>
+<text x="28" y="328" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">2·NMAX = 8192 B</tspan></text>
+<rect x="128" y="300" width="44" height="30" rx="0" fill="#fdecea" stroke="#c62828" stroke-width="3"/>
+<text x="150" y="320" font-size="11" fill="#c62828" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">0</tspan></text>
+<rect x="172" y="300" width="44" height="30" rx="0" fill="#e6effa" stroke="#2b5797" stroke-width="1.4"/>
+<text x="194" y="320" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sym</tspan></text>
+<rect x="216" y="300" width="44" height="30" rx="0" fill="#e6effa" stroke="#2b5797" stroke-width="1.4"/>
+<text x="238" y="320" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sym</tspan></text>
+<rect x="260" y="300" width="44" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="304" y="300" width="90" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="349" y="320" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">…</tspan></text>
+<rect x="394" y="300" width="44" height="30" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<rect x="438" y="300" width="120" height="30" rx="0" fill="#ececec" stroke="#9e9e9e" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="498" y="320" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">not writable</tspan></text>
+<path d="M438,292 L438,338" fill="none" stroke="#8a5a00" stroke-width="2" stroke-linejoin="round"/>
+<text x="128" y="292" font-size="11" fill="#8a5a00" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">w0</tspan></text>
+<text x="438" y="288" font-size="11" fill="#8a5a00" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">w0</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> + 2n</tspan></text>
+<text x="128" y="346" font-size="11" fill="#8a5a00" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">H2: writes only these 2</tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">n</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> bytes; each write is checked</tspan></text>
+<path d="M582,244 L582,268 L212,268 L212,298" fill="none" stroke="#2b5797" stroke-width="1.4" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M128,360 L128,368 L216,368 L216,360" fill="none" stroke="#2e7d32" stroke-width="1.6" stroke-linejoin="round"/>
+<text x="128" y="384" font-size="11" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">invariant after one byte:</tspan></text>
+<text x="128" y="398" font-size="11" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">w − w0 ≤ 2</tspan></text>
+<path d="M128,408 L128,416 L260,416 L260,408" fill="none" stroke="#c62828" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="128" y="432" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the mutant: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">w − w0 = 3</tspan></text>
+<rect x="330" y="378" width="312" height="74" rx="6" fill="#fdecea" stroke="#c62828" stroke-width="2"/>
+<text x="340" y="397" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">mutant </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">hpack-huff-mut-extra</tspan></text>
+<text x="340" y="416" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">*buf-&gt;last++ = 0;</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> before the first</tspan></text>
+<text x="340" y="434" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">half's symbol: up to 3 bytes per byte</tspan></text>
+<path d="M150.0,332 L150.0,334" fill="none" stroke="#c62828" stroke-width="1" stroke-linejoin="round"/>
+<rect x="670" y="16" width="314" height="448" rx="6" fill="#f7f7f7" stroke="none" stroke-width="0"/>
+<text x="682" y="38" font-size="14" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">the loop, replaced by a cut</tspan></text>
+<rect x="686" y="52" width="282" height="132" rx="6" fill="#ffffff" stroke="#555555" stroke-width="1.4"/>
+<text x="696" y="71" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">invariant: asserted on entry, assumed</tspan></text>
+<text x="696" y="87" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">at an arbitrary iteration, asserted</tspan></text>
+<text x="696" y="103" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">again after it</tspan></text>
+<text x="696" y="127" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">r0 ≤ r ≤ end,  w ≥ w0,</tspan></text>
+<text x="696" y="147" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">w − w0 ≤ 2·(r − r0)</tspan></text>
+<text x="696" y="168" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">and the decoder state is valid</tspan></text>
+<rect x="686" y="198" width="282" height="92" rx="6" fill="#ffffff" stroke="#c62828" stroke-width="1.6" stroke-dasharray="5 3"/>
+<text x="696" y="217" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">one counterexample (sea-vc 0.10.0):</tspan></text>
+<text x="696" y="237" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the iteration starts at </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">r = r0</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">,</tspan></text>
+<text x="696" y="255" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">w = w0</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, reads </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">hp_in[0] = 0x01</tspan></text>
+<text x="696" y="273" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">both halves' entries have a symbol</tspan></text>
+<rect x="686" y="304" width="282" height="148" rx="6" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="696" y="324" font-size="12" fill="#6a2c91" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">THE CHECK: the invariant, asserted</tspan></text>
+<text x="696" y="340" font-size="12" fill="#6a2c91" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">again at the loop head</tspan></text>
+<text x="696" y="362" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">nghttp2_hd_huffman.c:50:3</tspan></text>
+<text x="696" y="384" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">3 ≤ 2·1</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> is false</tspan></text>
+<text x="696" y="410" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">mutant: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">sat</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, replay </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">assert-failed</tspan></text>
+<text x="696" y="430" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">hpack-huff-proof</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">unsat</tspan></text>
+<path d="M642,415 L682,415" fill="none" stroke="#ffffff" stroke-width="10"/>
+<path d="M642,415 L682,415" fill="none" stroke="#c62828" stroke-width="3" stroke-dasharray="8 4" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<rect x="24" y="488" width="32" height="20" rx="0" fill="#fff4d6" stroke="#8a5a00" stroke-width="2"/>
+<text x="64" y="503" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the byte read</tspan></text>
+<rect x="180" y="488" width="32" height="20" rx="0" fill="#e6effa" stroke="#2b5797" stroke-width="1.4"/>
+<text x="220" y="503" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">decoder writes</tspan></text>
+<rect x="350" y="488" width="32" height="20" rx="0" fill="#fdecea" stroke="#c62828" stroke-width="3"/>
+<text x="390" y="503" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the mutant's extra byte</tspan></text>
+<path d="M580,498 L612,498" fill="none" stroke="#8a5a00" stroke-width="2" stroke-linejoin="round"/>
+<text x="620" y="503" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">buffer bound</tspan></text>
+<rect x="740" y="488" width="32" height="20" rx="4" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="780" y="503" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the failed check</tspan></text>
+</svg>

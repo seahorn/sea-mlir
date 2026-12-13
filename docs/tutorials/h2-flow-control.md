@@ -160,6 +160,14 @@ overwritten since that version, as the program's memory form claims.
 `validate` checks the value of each of these loads, and found no
 mismatch.
 
+![Send windows as bars with the accounting invariant; with the 31-bit limit reverted, a connection WINDOW_UPDATE takes the window above 2^31 - 1 and the connection stays live](../img/firedancer-h2-window.svg)
+
+*The harness ties the client's counters to the RFC's windows, a stream's
+debt included; with the limit of `5f588f335` reverted, the update in the
+counterexample takes the connection window to 2,728,071,386, above
+$2^{31}-1$, and the connection stays live where the RFC requires a
+flow-control error.*
+
 ### A reach job
 
 A reach job asserts the negation of one condition, with the other checks

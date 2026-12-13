@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 The sea-mlir Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 560" width="1000" height="560" role="img" aria-labelledby="t d">
+<title id="t">QUIC fragment reassembly: one inductive step, and the mutant step-mut-bounds-1 writing one byte past the payload</title>
+<desc id="d">Left: the inductive step of the harness reasm_step.c. It starts from any reassembly state that satisfies the invariant Inv (slots, queue, map membership as the ghost in_map, and a model of the target slot t), reads two probes (a payload byte of t for C3, and a byte of the data region dcache_mem outside t's payload for C4), runs one call of fd_tpu_reasm_frag or fd_tpu_reasm_cancel with arbitrary arguments, and asserts the claims C1 to C6 and Inv again. A state after the step satisfies Inv, so the next call starts from such a state; Inv after initialization is checked by a native test. Right: the mutant step-mut-bounds-1 relaxes the size check of fd_tpu_reasm.c line 198 from sz1 &gt; FD_TPU_MTU to sz1 &gt; FD_TPU_MTU + 1, where sz1 is the fragment's end offset and FD_TPU_MTU is 4096 in this harness. In one counterexample of sea-vc 0.10.0, slot t = 2 holds 2 received bytes and a fragment arrives at offset 1 with 4096 bytes. Its first byte overlaps the received data and is skipped; the rest ends at 4097. The original check rejects that end with FD_TPU_REASM_ERR_SZ before the copy; the mutant copies, and its last byte lands at payload offset 4096, dcache_mem[12632], outside the target payload. That byte was 255 and becomes 0, so the C4 check of reasm_step.c line 284 fails: sea-vc answers sat and the replay confirms it.</desc>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#1f1f1f"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.25" markerHeight="5.25" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#c62828"/></marker>
+<marker id="ah-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d32"/></marker>
+</defs>
+<!-- Own light background: legible on light and dark site themes. -->
+<rect x="0" y="0" width="1000" height="560" rx="10" fill="#ffffff" stroke="#c8c8c8"/>
+<rect x="16" y="16" width="360" height="474" rx="6" fill="#f7f7f7" stroke="none" stroke-width="0"/>
+<text x="28" y="38" font-size="14" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">one inductive step, </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">reasm_step.c</tspan></text>
+<rect x="32" y="52" width="236" height="86" rx="6" fill="#ececec" stroke="#555555" stroke-width="1.6"/>
+<text x="42" y="71" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">1. any state s with Inv(s)</tspan></text>
+<text x="42" y="91" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">slots, queue, map</tspan></text>
+<text x="42" y="110" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">membership (</tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">in_map</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">),</tspan></text>
+<text x="42" y="129" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">a model of target slot </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">t</tspan></text>
+<rect x="32" y="156" width="236" height="86" rx="6" fill="#ececec" stroke="#555555" stroke-width="1.6"/>
+<text x="42" y="175" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">2. probes before the call</tspan></text>
+<text x="42" y="195" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">C3: payload byte </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">p</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> of </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">t</tspan></text>
+<text x="42" y="214" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">C4: byte </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">fb</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> of </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">dcache_mem</tspan></text>
+<text x="42" y="233" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">outside </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">t</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">'s payload</tspan></text>
+<rect x="32" y="260" width="236" height="86" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="1.6"/>
+<text x="42" y="279" font-size="12" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">3. one call, any arguments</tspan></text>
+<text x="42" y="299" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">fd_tpu_reasm_frag</tspan></text>
+<text x="42" y="318" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">or </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">fd_tpu_reasm_cancel</tspan></text>
+<text x="42" y="337" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">offset, length, bytes</tspan></text>
+<rect x="32" y="364" width="236" height="86" rx="6" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="42" y="383" font-size="12" fill="#6a2c91" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">4. THE CHECK, in the harness</tspan></text>
+<text x="42" y="403" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">assert C1 to C6</tspan></text>
+<text x="42" y="422" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">and Inv(s') again</tspan></text>
+<text x="42" y="441" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">(C6: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">verify_state</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">)</tspan></text>
+<path d="M150,138 L150,156" fill="none" stroke="#1f1f1f" stroke-width="1.7" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M150,242 L150,260" fill="none" stroke="#1f1f1f" stroke-width="1.7" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M150,346 L150,364" fill="none" stroke="#1f1f1f" stroke-width="1.7" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M268,407 L300,407 L300,95 L274,95" fill="none" stroke="#2e7d32" stroke-width="2" marker-end="url(#ah-green)" stroke-linejoin="round"/>
+<rect x="284" y="206" width="88" height="90" rx="3" fill="#f7f7f7" stroke="none" stroke-width="0"/>
+<text x="308" y="222" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">Inv(s')</tspan></text>
+<text x="308" y="238" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">holds: the</tspan></text>
+<text x="308" y="254" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">next call</tspan></text>
+<text x="308" y="270" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">starts</tspan></text>
+<text x="308" y="286" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">like s</tspan></text>
+<text x="28" y="466" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">base case, Inv after initialization:</tspan></text>
+<text x="28" y="482" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">a native test outside the benchmark</tspan></text>
+<rect x="390" y="16" width="594" height="474" rx="6" fill="#f5f8fd" stroke="none" stroke-width="0"/>
+<text x="402" y="38" font-size="14" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">mutant </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">step-mut-bounds-1</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">: checks C4 alone</tspan></text>
+<rect x="406" y="52" width="278" height="74" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="1.6"/>
+<text x="416" y="71" font-size="12" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">fd_tpu_reasm_frag</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, line 198</tspan></text>
+<text x="416" y="92" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sz1&gt;FD_TPU_MTU</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">  rejects</tspan></text>
+<text x="416" y="114" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sz1</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: the fragment's end offset</tspan></text>
+<rect x="698" y="52" width="270" height="74" rx="6" fill="#fdecea" stroke="#c62828" stroke-width="2"/>
+<text x="708" y="71" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">mutant: one byte more</tspan></text>
+<text x="708" y="92" font-size="13" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">sz1&gt;FD_TPU_MTU+1UL</tspan></text>
+<text x="708" y="114" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">FD_TPU_MTU</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = 4096 in this harness</tspan></text>
+<text x="406" y="148" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">one counterexample (sea-vc 0.10.0): slot </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">t</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = 2 holds 2 bytes;</tspan></text>
+<text x="406" y="164" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">a fragment arrives with </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">off</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = 1, </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">len</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = 4096: it ends at 4097</tspan></text>
+<rect x="508" y="186" width="38" height="18" rx="2" fill="#ffffff" stroke="#555555" stroke-width="1.2" stroke-dasharray="3 2"/>
+<text x="502" y="199" font-size="11" fill="#555555" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">skipped</tspan></text>
+<rect x="546" y="186" width="272" height="18" rx="2" fill="#e6effa" stroke="#2b5797" stroke-width="1.4"/>
+<text x="682" y="199" font-size="11" fill="#2b5797" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">copied</tspan></text>
+<rect x="818" y="186" width="38" height="18" rx="2" fill="#c62828" stroke="#c62828" stroke-width="1.4"/>
+<text x="864" y="199" font-size="11" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the last byte</tspan></text>
+<text x="464" y="247" font-size="11" fill="#8a5a00" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">payload</tspan></text>
+<text x="464" y="261" font-size="11" fill="#8a5a00" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">of </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">t</tspan></text>
+<rect x="470" y="232" width="38" height="34" rx="0" fill="#d9d9d9" stroke="#757575" stroke-width="1"/>
+<text x="489" y="254" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">0</tspan></text>
+<rect x="508" y="232" width="38" height="34" rx="0" fill="#d9d9d9" stroke="#757575" stroke-width="1"/>
+<text x="527" y="254" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">1</tspan></text>
+<rect x="546" y="232" width="38" height="34" rx="0" fill="#e6effa" stroke="#757575" stroke-width="1"/>
+<text x="565" y="254" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">2</tspan></text>
+<rect x="584" y="232" width="38" height="34" rx="0" fill="#e6effa" stroke="#757575" stroke-width="1"/>
+<text x="603" y="254" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">3</tspan></text>
+<rect x="622" y="232" width="120" height="34" rx="0" fill="#e6effa" stroke="#757575" stroke-width="1"/>
+<text x="682" y="254" font-size="16" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">…</tspan></text>
+<rect x="742" y="232" width="38" height="34" rx="0" fill="#e6effa" stroke="#757575" stroke-width="1"/>
+<text x="761" y="254" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">4094</tspan></text>
+<rect x="780" y="232" width="38" height="34" rx="0" fill="#e6effa" stroke="#757575" stroke-width="1"/>
+<text x="799" y="254" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">4095</tspan></text>
+<rect x="818" y="232" width="38" height="34" rx="0" fill="#fdecea" stroke="#c62828" stroke-width="3"/>
+<text x="837" y="254" font-size="11" fill="#c62828" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">4096</tspan></text>
+<rect x="856" y="232" width="60" height="34" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="886" y="254" font-size="16" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">…</tspan></text>
+<path d="M837.0,204 L837.0,230" fill="none" stroke="#c62828" stroke-width="2.5" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<path d="M818,224 L818,292" fill="none" stroke="#8a5a00" stroke-width="2" stroke-linejoin="round"/>
+<text x="812" y="286" font-size="11" fill="#8a5a00" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">end of the payload</tspan></text>
+<text x="847" y="286" font-size="11" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">dcache_mem[12632]</tspan></text>
+<text x="470" y="286" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">received</tspan></text>
+<rect x="406" y="324" width="270" height="66" rx="6" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+<text x="416" y="343" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">original: 4097 &gt; 4096, so it</tspan></text>
+<text x="416" y="362" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">returns </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">FD_TPU_REASM_ERR_SZ</tspan></text>
+<text x="416" y="380" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">before the copy</tspan></text>
+<rect x="406" y="400" width="270" height="70" rx="6" fill="#ffffff" stroke="#555555" stroke-width="1.2" stroke-dasharray="5 3"/>
+<text x="416" y="419" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">C4 probe: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">dcache_mem[12632]</tspan></text>
+<text x="416" y="438" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">= payload offset 4096 of slot 2,</tspan></text>
+<text x="416" y="457" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">outside the payload; was </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">255</tspan></text>
+<rect x="690" y="324" width="278" height="152" rx="6" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="700" y="344" font-size="12" fill="#6a2c91" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">THE CHECK, C4, reasm_step.c:284</tspan></text>
+<text x="700" y="366" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">CK(11, *fptr == fval);</tspan></text>
+<text x="700" y="388" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">*fptr</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = 0, copied from </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">in[4095]</tspan></text>
+<text x="700" y="406" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">fval</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = 255</tspan></text>
+<text x="700" y="432" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">fails: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sea-vc</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> answers </tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">sat</tspan></text>
+<text x="700" y="452" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">replay: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">assert-failed</tspan></text>
+<text x="700" y="468" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">validate: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">mismatches=0</tspan></text>
+<path d="M837.0,294 L837.0,320" fill="none" stroke="#ffffff" stroke-width="11"/>
+<path d="M837.0,294 L837.0,320" fill="none" stroke="#c62828" stroke-width="4" stroke-dasharray="10 5" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<rect x="24" y="510" width="32" height="20" rx="4" fill="#ececec" stroke="#555555" stroke-width="1.6"/>
+<text x="64" y="525" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">harness</tspan></text>
+<rect x="140" y="510" width="32" height="20" rx="4" fill="#e6effa" stroke="#2b5797" stroke-width="1.6"/>
+<text x="180" y="525" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">Firedancer code</tspan></text>
+<rect x="310" y="510" width="32" height="20" rx="0" fill="#d9d9d9" stroke="#757575" stroke-width="1"/>
+<text x="350" y="525" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">bytes received</tspan></text>
+<path d="M470,520 L502,520" fill="none" stroke="#c62828" stroke-width="4" stroke-dasharray="10 5" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<text x="510" y="525" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the byte past the payload</tspan></text>
+<rect x="720" y="510" width="32" height="20" rx="4" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="760" y="525" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the failed check</tspan></text>
+</svg>

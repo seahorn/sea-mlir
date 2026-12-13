@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 The sea-mlir Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 600" width="1000" height="600" role="img" aria-labelledby="t d">
+<title id="t">Transaction parsing: the payload read field by field, the address-table byte count, and the descriptor bound FD_TXN_MAX_SZ = 854</title>
+<desc id="d">Top: fd_txn_parse_core reads an untrusted payload of at most 1232 bytes field by field (signatures, header, account addresses, recent blockhash, instructions, address tables; not to scale), with a read position i that only grows. Each read is preceded by a check that enough bytes are left, and the harness claims every read stays inside the payload. Each instruction takes at least 3 bytes. An address table takes 32 bytes for its address, one byte for each of two compact-u16 counts, and its account indices; the parser rejects a table with no entries (1 &lt;= writable_cnt + readonly_cnt), so a table takes at least 35 bytes, one more than the parser's MIN_ADDR_LUT_SIZE of 34. Bottom, to scale: the descriptor written to out, FD_TXN_MAX_SZ = 854 bytes: 22 bytes before the instructions, 10 bytes per instruction, 8 bytes per address table. 64 instructions and 24 tables fill it exactly. The mutant txn-pf-legacy-mut-alt-empty-w34 removes the empty-table check and uses 34 bytes per table in its invariant: 64 instructions and 25 tables fit in a 1232-byte payload, and table 25 is written at bytes 854 to 862, past the buffer. The writes check at fd_txn_parse.c line 346 fails: sea-vc answers sat and the replay of the loop-cut program confirms it.</desc>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#1f1f1f"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.25" markerHeight="5.25" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#c62828"/></marker>
+<marker id="ah-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d32"/></marker>
+</defs>
+<!-- Own light background: legible on light and dark site themes. -->
+<rect x="0" y="0" width="1000" height="600" rx="10" fill="#ffffff" stroke="#c8c8c8"/>
+<rect x="16" y="16" width="968" height="262" rx="6" fill="#f5f8fd" stroke="none" stroke-width="0"/>
+<text x="28" y="38" font-size="14" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">payload</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">: an untrusted transaction, at most 1232 bytes, read by </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">fd_txn_parse_core</tspan></text>
+<rect x="40" y="76" width="120" height="34" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="100" y="98" font-size="12" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">signatures</tspan></text>
+<rect x="43" y="114" width="114" height="6" rx="2" fill="#fff4d6" stroke="#8a5a00" stroke-width="1"/>
+<rect x="160" y="76" width="70" height="34" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="195" y="98" font-size="12" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">header</tspan></text>
+<rect x="163" y="114" width="64" height="6" rx="2" fill="#fff4d6" stroke="#8a5a00" stroke-width="1"/>
+<rect x="230" y="76" width="160" height="34" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="310" y="98" font-size="12" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">account addresses</tspan></text>
+<rect x="233" y="114" width="154" height="6" rx="2" fill="#fff4d6" stroke="#8a5a00" stroke-width="1"/>
+<rect x="390" y="76" width="96" height="34" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="438" y="98" font-size="12" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">blockhash</tspan></text>
+<rect x="393" y="114" width="90" height="6" rx="2" fill="#fff4d6" stroke="#8a5a00" stroke-width="1"/>
+<rect x="486" y="76" width="220" height="34" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="596" y="98" font-size="12" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">instructions</tspan></text>
+<rect x="489" y="114" width="214" height="6" rx="2" fill="#fff4d6" stroke="#8a5a00" stroke-width="1"/>
+<rect x="706" y="76" width="236" height="34" rx="0" fill="#ffffff" stroke="#757575" stroke-width="1"/>
+<text x="824" y="98" font-size="12" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">address tables</tspan></text>
+<rect x="709" y="114" width="230" height="6" rx="2" fill="#fff4d6" stroke="#8a5a00" stroke-width="1"/>
+<text x="40" y="154" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">fields not to scale</tspan></text>
+<path d="M40,66 L942,66" fill="none" stroke="#2b5797" stroke-width="1.6" marker-end="url(#ah)" stroke-linejoin="round"/>
+<text x="942" y="60" font-size="12" fill="#2b5797" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">i</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, the read position, only grows</tspan></text>
+<text x="40" y="136" font-size="12" fill="#8a5a00" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">before each read, a check that enough bytes are left (</tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">CHECK_LEFT</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">); claim: every read stays inside the payload</tspan></text>
+<path d="M486,142 L366,168" fill="none" stroke="#555555" stroke-width="1" stroke-dasharray="3 3" stroke-linejoin="round"/>
+<path d="M546,142 L546,168" fill="none" stroke="#555555" stroke-width="1" stroke-dasharray="3 3" stroke-linejoin="round"/>
+<rect x="366" y="172" width="180" height="92" rx="6" fill="#ffffff" stroke="#2b5797" stroke-width="1.4"/>
+<text x="376" y="191" font-size="12" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">one instruction</tspan></text>
+<text x="376" y="211" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">program id, account count,</tspan></text>
+<text x="376" y="228" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">indices, data size, data</tspan></text>
+<text x="376" y="252" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">at least 3 bytes</tspan></text>
+<path d="M706,142 L586,168" fill="none" stroke="#555555" stroke-width="1" stroke-dasharray="3 3" stroke-linejoin="round"/>
+<path d="M942,142 L942,168" fill="none" stroke="#555555" stroke-width="1" stroke-dasharray="3 3" stroke-linejoin="round"/>
+<rect x="586" y="172" width="356" height="92" rx="6" fill="#ffffff" stroke="#2b5797" stroke-width="1.4"/>
+<text x="596" y="191" font-size="12" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">one address table</tspan></text>
+<rect x="596" y="200" width="112" height="26" rx="0" fill="#e6effa" stroke="#757575" stroke-width="1"/>
+<text x="652" y="217" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">address</tspan></text>
+<text x="652" y="240" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">32</tspan></text>
+<rect x="708" y="200" width="46" height="26" rx="0" fill="#e6effa" stroke="#757575" stroke-width="1"/>
+<text x="731" y="217" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">count</tspan></text>
+<text x="731" y="240" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">1</tspan></text>
+<rect x="754" y="200" width="36" height="26" rx="0" fill="#e6effa" stroke="#757575" stroke-width="1"/>
+<text x="772" y="217" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">idx</tspan></text>
+<text x="772" y="240" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">…</tspan></text>
+<rect x="790" y="200" width="46" height="26" rx="0" fill="#e6effa" stroke="#757575" stroke-width="1"/>
+<text x="813" y="217" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">count</tspan></text>
+<text x="813" y="240" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">1</tspan></text>
+<rect x="836" y="200" width="36" height="26" rx="0" fill="#e6effa" stroke="#757575" stroke-width="1"/>
+<text x="854" y="217" font-size="11" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">idx</tspan></text>
+<text x="854" y="240" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">…</tspan></text>
+<text x="880" y="217" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">≥ 35 B</tspan></text>
+<text x="596" y="258" font-size="11" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">1 &lt;= writable_cnt+readonly_cnt</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: one index at least</tspan></text>
+<rect x="28" y="172" width="326" height="92" rx="6" fill="#ffffff" stroke="#555555" stroke-width="1.2" stroke-dasharray="5 3"/>
+<text x="38" y="191" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">cut invariants, in copies</tspan></text>
+<text x="38" y="211" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">of the parser's loops:</tspan></text>
+<text x="38" y="231" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">i ≥ i0 + 3·j</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">  instructions</tspan></text>
+<text x="38" y="251" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">i ≥ i0 + 35·j</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> tables (mutant: 34)</tspan></text>
+<rect x="16" y="292" width="968" height="228" rx="6" fill="#fffbf0" stroke="none" stroke-width="0"/>
+<text x="28" y="314" font-size="14" fill="#8a5a00" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">out</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">: the descriptor, </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">FD_TXN_MAX_SZ</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold"> = 854 bytes</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">   a constant the proof explained</tspan></text>
+<rect x="40" y="352" width="21.12" height="34" rx="0" fill="#ececec" stroke="#555555" stroke-width="1"/>
+<rect x="61.12" y="352" width="614.4" height="34" rx="0" fill="#e6effa" stroke="#2b5797" stroke-width="1.2"/>
+<text x="368.32" y="374" font-size="12" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">64 instructions × 10 B = 640</tspan></text>
+<rect x="675.52" y="352" width="184.32" height="34" rx="0" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="767.68" y="374" font-size="12" fill="#2e7d32" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">24 tables × 8 B = 192</tspan></text>
+<rect x="859.84" y="352" width="7.68" height="34" rx="0" fill="#c62828" stroke="#c62828" stroke-width="1.2"/>
+<path d="M40.0,386 L40.0,392" fill="none" stroke="#555555" stroke-width="1" stroke-linejoin="round"/>
+<text x="40" y="404" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">0</tspan></text>
+<path d="M61.12,386 L61.12,392" fill="none" stroke="#555555" stroke-width="1" stroke-linejoin="round"/>
+<text x="61.12" y="404" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">22</tspan></text>
+<path d="M675.52,386 L675.52,392" fill="none" stroke="#555555" stroke-width="1" stroke-linejoin="round"/>
+<text x="675.52" y="404" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">662</tspan></text>
+<path d="M859.8399999999999,386 L859.8399999999999,392" fill="none" stroke="#555555" stroke-width="1" stroke-linejoin="round"/>
+<text x="855.84" y="404" font-size="11" fill="#555555" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">854</tspan></text>
+<path d="M859.8399999999999,342 L859.8399999999999,394" fill="none" stroke="#8a5a00" stroke-width="2.5" stroke-linejoin="round"/>
+<text x="853.84" y="346" font-size="11" fill="#8a5a00" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">end of out</tspan></text>
+<text x="873.52" y="367" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">table 25,</tspan></text>
+<text x="873.52" y="383" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">854</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> to </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">862</tspan></text>
+<text x="40" y="346" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">to scale</tspan></text>
+<rect x="40" y="418" width="420" height="90" rx="6" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+<text x="50" y="437" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the proof, at least 35 B per table</tspan></text>
+<text x="50" y="457" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">footprint claim T1, the descriptor fits in 854 B:</tspan></text>
+<text x="50" y="475" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">txn-pf-legacy-spec</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">unsat</tspan></text>
+<text x="50" y="495" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the header's derivation: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">22 + 64·10 + 24·8 = 854</tspan></text>
+<rect x="474" y="418" width="252" height="90" rx="6" fill="#fdecea" stroke="#c62828" stroke-width="2"/>
+<text x="484" y="437" font-size="11" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">txn-pf-legacy-mut-alt-empty-w34</tspan></text>
+<text x="484" y="457" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">empty tables allowed: 34 B each;</tspan></text>
+<text x="484" y="475" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">64 instructions and 25 tables</tspan></text>
+<text x="484" y="493" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">fit in a 1232-byte payload</tspan></text>
+<rect x="740" y="418" width="228" height="90" rx="6" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="750" y="437" font-size="12" fill="#6a2c91" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">THE CHECK: the writes contract</tspan></text>
+<text x="750" y="455" font-size="12" fill="#6a2c91" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">fd_txn_parse.c:346</tspan></text>
+<text x="750" y="475" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">22 + 64·10 + 25·8 = </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">862</tspan></text>
+<text x="750" y="497" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">fails: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sea-vc</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> answers </tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">sat</tspan></text>
+<path d="M863.68,390 L863.68,414" fill="none" stroke="#ffffff" stroke-width="10.5"/>
+<path d="M863.68,390 L863.68,414" fill="none" stroke="#c62828" stroke-width="3.5" stroke-dasharray="9 4" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<path d="M726,463 L736,463" fill="none" stroke="#c62828" stroke-width="3" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<rect x="24" y="540" width="32" height="20" rx="2" fill="#fff4d6" stroke="#8a5a00" stroke-width="1"/>
+<text x="64" y="555" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">checked room to read</tspan></text>
+<rect x="230" y="540" width="32" height="20" rx="0" fill="#e6effa" stroke="#2b5797" stroke-width="1.2"/>
+<text x="270" y="555" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">instructions</tspan></text>
+<rect x="370" y="540" width="32" height="20" rx="0" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="410" y="555" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">address tables</tspan></text>
+<rect x="530" y="540" width="32" height="20" rx="0" fill="#c62828" stroke="#c62828" stroke-width="1.2"/>
+<text x="570" y="555" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">written past the buffer</tspan></text>
+<rect x="760" y="540" width="32" height="20" rx="4" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="800" y="555" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the failed check</tspan></text>
+</svg>

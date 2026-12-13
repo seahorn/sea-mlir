@@ -161,6 +161,13 @@ iteration from a havocked state that satisfies the invariant.
 [Counterexamples](../guide/counterexamples.md#reading-a-counterexample)
 reads this output line by line.
 
+![The decoder reads the n input bytes and writes at most two output bytes per input byte through the decode table; the mutant writes three, and the cut's invariant fails](../img/firedancer-hpack-huffman.svg)
+
+*Each input byte selects two table entries and writes at most one symbol
+for each, which the cut's invariant $w - w_0 \le 2\,(r - r_0)$ states; the
+mutant's extra zero byte makes three bytes from one, and the invariant
+fails at the loop head.*
+
 ### The same run as JSON
 
 An agent asks for JSON and selects what it needs. `--config=seam` loads

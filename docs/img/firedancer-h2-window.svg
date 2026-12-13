@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 The sea-mlir Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 580" width="1000" height="580" role="img" aria-labelledby="t d">
+<title id="t">HTTP/2 flow control: the send windows as bars, the accounting invariant, and the revert of 5f588f335 overflowing the connection window</title>
+<desc id="d">Top, with illustrative values: the harness h2fc_step.c keeps the RFC 9113 windows as ghost variables. The connection send window E_c equals the counter tx_wnd and is at most 2^31 - 1. A stream's send window E_s[k] equals tx_wnd minus tx_wnd_debt, and one of the two is zero; after the peer lowers the initial window below what a stream has already sent, the stream has debt and a negative window, which later WINDOW_UPDATE frames repay before it can send again. Sending n bytes takes n from both windows and may not exceed either; a WINDOW_UPDATE adds its increment. Each job assumes this invariant, runs one operation, checks the RFC's error decisions, and asserts the invariant again. Bottom, values of one sea-vc 0.10.0 counterexample of h2fc-wu-conn-revert-5f588f335, to scale: the connection window is 1,641,978,813 and a connection WINDOW_UPDATE carries 1,086,092,573, so the sum 2,728,071,386 exceeds 2^31 - 1 = 2,147,483,647 and the RFC requires a FLOW_CONTROL error. The fix 5f588f335 in fd_h2_conn.c rejects tx_wnd_new &gt; 0x7fffffff besides the 32-bit overflow; with it reverted only the overflow is checked, the sum is below 2^32, and the connection stays live. The harness check at h2fc_step.c line 269, sassert(dead() &amp;&amp; c-&gt;conn_error == FD_H2_ERR_FLOW_CONTROL), fails: sea-vc answers sat, and h2fc-wu-conn-proof on the unchanged code answers unsat.</desc>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#1f1f1f"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.25" markerHeight="5.25" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#c62828"/></marker>
+<marker id="ah-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d32"/></marker>
+</defs>
+<!-- Own light background: legible on light and dark site themes. -->
+<rect x="0" y="0" width="1000" height="580" rx="10" fill="#ffffff" stroke="#c8c8c8"/>
+<rect x="16" y="16" width="968" height="236" rx="6" fill="#f7f7f7" stroke="none" stroke-width="0"/>
+<text x="28" y="38" font-size="14" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">send windows in </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">h2fc_step.c</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">, illustrative values</tspan></text>
+<path d="M280,56 L280,196" fill="none" stroke="#555555" stroke-width="1.2" stroke-linejoin="round"/>
+<text x="280" y="210" font-size="11" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">0</tspan></text>
+<rect x="560" y="56" width="50" height="140" rx="0" fill="#fdecea" stroke="none" stroke-width="0"/>
+<path d="M560,56 L560,196" fill="none" stroke="#8a5a00" stroke-width="2" stroke-linejoin="round"/>
+<text x="560" y="210" font-size="11" fill="#8a5a00" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">2^31 − 1</tspan></text>
+<text x="564" y="228" font-size="11" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">above: an error</tspan></text>
+<text x="208" y="86" font-size="12" fill="#1f1f1f" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">connection</tspan></text>
+<text x="208" y="101" font-size="11" fill="#555555" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">E_c = tx_wnd</tspan></text>
+<rect x="280" y="74" width="160" height="24" rx="0" fill="#e6effa" stroke="#2b5797" stroke-width="1.4"/>
+<rect x="440" y="74" width="80" height="24" rx="0" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="480" y="90" font-size="11" fill="#2e7d32" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">+ inc</tspan></text>
+<rect x="392" y="74" width="48" height="24" rx="0" fill="#ffffff" stroke="#2b5797" stroke-width="1.2" stroke-dasharray="3 2"/>
+<text x="416" y="90" font-size="11" fill="#2b5797" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">− n</tspan></text>
+<text x="336" y="90" font-size="11" fill="#2b5797" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the window</tspan></text>
+<text x="208" y="146" font-size="12" fill="#1f1f1f" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">stream </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">k</tspan></text>
+<text x="208" y="161" font-size="11" fill="#555555" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">E_s[k] = tx_wnd − debt</tspan></text>
+<rect x="220" y="134" width="60" height="24" rx="0" fill="#fff4d6" stroke="#8a5a00" stroke-width="1.4"/>
+<text x="250" y="150" font-size="11" fill="#8a5a00" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">debt</tspan></text>
+<text x="288" y="145" font-size="11" fill="#8a5a00" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">tx_wnd = 0</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: the peer lowered</tspan></text>
+<text x="288" y="160" font-size="11" fill="#8a5a00" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the initial window</tspan></text>
+<text x="288" y="184" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">WINDOW_UPDATE frames repay the debt</tspan></text>
+<rect x="668" y="50" width="300" height="190" rx="6" fill="#ffffff" stroke="#555555" stroke-width="1.4"/>
+<text x="678" y="70" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">each job: assume Inv, run one</tspan></text>
+<text x="678" y="86" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">operation, check the RFC's errors,</tspan></text>
+<text x="678" y="102" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">assert Inv again</tspan></text>
+<text x="678" y="126" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">tx_wnd == E_c ≤ 2^31−1</tspan></text>
+<text x="678" y="146" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">tx_wnd − debt == E_s[k]</tspan></text>
+<text x="678" y="166" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">tx_wnd == 0 || debt == 0</tspan></text>
+<text x="678" y="190" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">send </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">n</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">n ≤ E_c</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">n ≤ E_s[k]</tspan></text>
+<text x="678" y="208" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">WINDOW_UPDATE: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">E += inc</tspan></text>
+<text x="678" y="228" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">(receive windows alike)</tspan></text>
+<rect x="16" y="266" width="968" height="248" rx="6" fill="#f5f8fd" stroke="none" stroke-width="0"/>
+<text x="28" y="288" font-size="14" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">revert </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">h2fc-wu-conn-revert-5f588f335</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">: one counterexample (sea-vc 0.10.0), to scale</tspan></text>
+<rect x="60" y="318" width="229.382" height="26" rx="0" fill="#e6effa" stroke="#2b5797" stroke-width="1.4"/>
+<text x="68" y="336" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">tx_wnd</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = 1,641,978,813</tspan></text>
+<rect x="289.382" y="318" width="151.725" height="26" rx="0" fill="#fdecea" stroke="#c62828" stroke-width="2.4"/>
+<text x="295.382" y="336" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">+ inc</tspan></text>
+<text x="449.107" y="336" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">= 2,728,071,386</tspan></text>
+<path d="M360.0,312 L360.0,352" fill="none" stroke="#8a5a00" stroke-width="2.2" stroke-linejoin="round"/>
+<text x="360" y="366" font-size="11" fill="#8a5a00" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">2^31 − 1</tspan></text>
+<text x="60" y="366" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">inc</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = 1,086,092,573</tspan></text>
+<text x="60" y="382" font-size="11" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">a connection WINDOW_UPDATE</tspan></text>
+<path d="M395.24448033200787,346 L395.24448033200787,394" fill="none" stroke="#ffffff" stroke-width="10"/>
+<path d="M395.24448033200787,346 L395.24448033200787,394" fill="none" stroke="#c62828" stroke-width="3" stroke-dasharray="8 4" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<rect x="32" y="400" width="296" height="98" rx="6" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+<text x="42" y="419" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">fix </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">5f588f335</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">fd_h2_conn.c</tspan></text>
+<text x="42" y="439" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">__builtin_uadd_overflow(...)</tspan></text>
+<text x="42" y="457" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">|| tx_wnd_new&gt;0x7fffffffU</tspan></text>
+<text x="42" y="477" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">2,728,071,386 &gt; 0x7fffffff: </tspan></text>
+<text x="42" y="493" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">FLOW_CONTROL</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> error</tspan></text>
+<rect x="344" y="400" width="290" height="98" rx="6" fill="#fdecea" stroke="#c62828" stroke-width="2"/>
+<text x="354" y="419" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">reverted: only the 32-bit overflow</tspan></text>
+<text x="354" y="439" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">__builtin_uadd_overflow(...)</tspan></text>
+<text x="354" y="459" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the sum is below 2^32: no error,</tspan></text>
+<text x="354" y="477" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the connection stays live and its</tspan></text>
+<text x="354" y="493" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">window exceeds 2^31 − 1</tspan></text>
+<rect x="650" y="330" width="318" height="168" rx="6" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="660" y="350" font-size="12" fill="#6a2c91" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">THE CHECK, h2fc_step.c:269</tspan></text>
+<text x="660" y="372" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">E_c + inc &gt; MAXW</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: the RFC requires</tspan></text>
+<text x="660" y="388" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">a flow-control error</tspan></text>
+<text x="660" y="410" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sassert( dead() &amp;&amp;</tspan></text>
+<text x="660" y="426" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">  c-&gt;conn_error==</tspan></text>
+<text x="660" y="442" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">  FD_H2_ERR_FLOW_CONTROL );</tspan></text>
+<text x="660" y="466" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">fails: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sea-vc</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> answers </tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">sat</tspan></text>
+<text x="660" y="486" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">h2fc-wu-conn-proof</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">unsat</tspan></text>
+<path d="M634,449 L646,449" fill="none" stroke="#c62828" stroke-width="3" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<rect x="24" y="532" width="32" height="20" rx="0" fill="#e6effa" stroke="#2b5797" stroke-width="1.4"/>
+<text x="64" y="547" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">send window</tspan></text>
+<rect x="180" y="532" width="32" height="20" rx="0" fill="#fff4d6" stroke="#8a5a00" stroke-width="1.4"/>
+<text x="220" y="547" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">stream debt</tspan></text>
+<rect x="330" y="532" width="32" height="20" rx="0" fill="#fdecea" stroke="#c62828" stroke-width="2.4"/>
+<text x="370" y="547" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the revert's accepted increment</tspan></text>
+<path d="M620,542 L652,542" fill="none" stroke="#8a5a00" stroke-width="2.2" stroke-linejoin="round"/>
+<text x="660" y="547" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">2^31 − 1</tspan></text>
+<rect x="760" y="532" width="32" height="20" rx="4" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="800" y="547" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the failed check</tspan></text>
+</svg>

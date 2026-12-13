@@ -62,6 +62,13 @@ The header's derivation uses 24 tables that each load one account. The
 proof ties that premise to the empty-table rejection; the mutant and the
 size calculation show why removing the rejection invalidates the bound.
 
+![The parser reads the payload field by field with a checked read position; an address table takes at least 35 bytes; the 854-byte descriptor holds 64 instructions and 24 tables, and the mutant writes table 25 past it](../img/firedancer-txn-descriptor.svg)
+
+*The empty-table check makes each address table cost at least 35 payload
+bytes, which keeps the descriptor within `FD_TXN_MAX_SZ` = 854 bytes;
+without it, 64 instructions and 25 tables fit in the payload, and table 25
+is written at bytes 854 to 862.*
+
 ## The proofs
 
 | jobs | payloads | result | time when established |

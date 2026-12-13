@@ -214,3 +214,10 @@ the data region outside the target payload has changed. `assert-path`
 lists the branches before it, most recent first. They are in the mutated
 copy of `fd_tpu_reasm.c` (`OUT/` is the export's output directory), so
 the run went through the relaxed check.
+
+![One inductive step: from any state satisfying the invariant, one fragment or cancel call, then the claims and the invariant again; the mutant's fragment ends one byte past the payload and changes a byte of the data region](../img/firedancer-reasm-step.svg)
+
+*The step starts from any state that satisfies the invariant, so its proof
+covers any number of calls; in the mutant's counterexample, a fragment
+ending at 4097 passes the relaxed size check, its last byte lands outside
+the 4096-byte payload, and the frame check C4 sees the changed byte.*
