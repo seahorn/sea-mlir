@@ -32,6 +32,332 @@ manifest lists the further jobs that the proof rests on.
 the loop's invariant, which you define too. Rules combine, for example
 `effect=1 pair=1`; `effect` includes `footprint`.
 
+## What a rule reduces to
+
+The templates below show, in C-like pseudocode, the programs that a rule
+turns a loop into: the program `sea-vc` checks, and any further program
+the proof rests on. The running example is one loop:
+
+```c
+// state s = (i, m): the counter and the memory, from (i0, m0)
+// inputs x = (n, a): read-only, a is the base pointer
+for (i = i0; cond(i, x); i = step(i, x))
+  memset(a + o(i, x), c, L);    // writes L bytes at offset o(i, x) from a
+claim(i, m);                    // the rest of the program
+```
+
+The loop's head is where `cond` is tested; the loop leaves through exit
+0, which passes the state `(i, m)` to the rest of the program.
+
+### Reading the templates
+
+- `nondet()`: an arbitrary value. `i = nondet(); m = nondet();` starts
+  from an arbitrary state: any counter, any memory.
+- `assume(e)`: only the runs where `e` holds count. `assume(false)`
+  blocks the path: nothing after it is checked.
+- `assert(e)`: a check, labelled in a comment with its sea name. A
+  failing assert is a `sat` answer, and the replay names it.
+- `return;`: the run ends here (`sea.halt`); it is not blocked, and every
+  assert before it was checked.
+- `m[p]`: the byte of memory `m` at pointer `p`. `memset` writes the
+  current memory `m`.
+- `box_set(m0, p, k, value)`: the memory `m0` with the byte at `p + t`
+  set to `value(d + t, x)` for every `t < k`, where `d` is the offset of
+  `p` from `a`; every other byte unchanged.
+- `G`, `D`, `W`: ghost memories (shadow memories). `zero()` is one with
+  every byte 0. `mark(G, p, k)` sets the `k` bytes from `p` to 1;
+  `unmarked(G, p, k)` says that all `k` bytes from `p` are 0. A ghost
+  memory is not program memory: its accesses get no bounds checks.
+- `Inv`, `fp_lo`, `fp_len`, `value`, `count_0`, `rank`, `tile_lo`,
+  `tile_len`, `trips`: the functions you define in the side file
+  (`@<program>.loop.<head>.inv`, `.fp.lo`, `.fp.len`, `.effect.value`,
+  `.effect.count.0`, `.rank`, `.tile.lo`, `.tile.len`, `.trips.0`). A
+  call passes the integer components only: `fp_lo(i, x)` is
+  `fp_lo(i, n)`; memories and pointers are left out. With two loops, a
+  suffix `1` or `2` names the loop: `tile_lo1` is
+  `@<program>.loop.<h1>.tile.lo`, and `Inv1`, `cond1`, `o1` belong to
+  L1.
+- Comparisons of offsets, lengths and ranks are unsigned, and `+` and `-`
+  wrap modulo 2^64.
+
+### The loop summary
+
+Every rule needs the loop's summary; all but instrument-only use it.
+The obligation program (the
+iteration program) checks the invariant and runs one iteration from an
+arbitrary state:
+
+```c
+assert(Inv(i0, x));               // sea.summary.init
+i = nondet(); m = nondet();       // arbitrary state (sea.summary.state)
+assume(Inv(i, x));
+if (cond(i, x)) {                 // the iteration continues
+  memset(a + o(i, x), c, L);
+  i = step(i, x);
+  assert(Inv(i, x));              // sea.summary.step
+  assume(false);                  // later iterations start from another arbitrary state
+}
+claim(i, m);                      // exit 0, from the arbitrary state
+```
+
+An exit with a post-condition `Post_0` checks it on the exit values `v`
+and continues from fresh ones: `assert(Post_0(x, i0, v))`
+(`sea.summary.exit`), then `v = nondet(); assume(Post_0(x, i0, v));`.
+Without the rules, `m` after the loop is an arbitrary memory, so a claim
+about the written bytes fails.
+The rules add asserts to the loop body (the templates below show the
+body) and, for `effect`, a memory after the loop.
+
+### footprint
+
+```c
+for (i = i0; ; i = step(i, x)) {
+  lo = fp_lo(i, x); len = fp_len(i, x);     // at the head, on the iteration's state
+  if (!cond(i, x)) break;
+  memset(a + o(i, x), c, L);
+  assert(L == 0 ||                          // sea.loop.within, after each write
+         (o(i, x) - lo <= len && L <= len - (o(i, x) - lo)));
+}
+```
+
+The assert follows every write of the iteration, on the path that makes
+it: each write lies in the tile `[lo, lo + len)` from `a`.
+
+### distinct
+
+```c
+for (i = i0; cond(i, x); i = step(i, x)) {
+  D = zero();                               // ghost, local to the iteration
+  assert(unmarked(D, a + o(i, x), L));      // sea.loop.distinct, before each write
+  mark(D, a + o(i, x), L);
+  memset(a + o(i, x), c, L);
+}
+```
+
+`D` starts at the top of the block that holds the writes, unmarked in
+every iteration; it is not loop state. So distinct compares the writes
+of one iteration with each other; with one write, as here, it always
+holds. Writes of different iterations are the pair rule's. The rule rests on the bounds check
+of the iteration program (`--check-inb`): a mark covers the bytes that
+the check reads only if the write's offsets do not wrap, which the
+write's bounds check gives.
+
+### effect, one loop
+
+```c
+lo0 = fp_lo(i0, x);
+assert(Inv(i0, x));                         // sea.summary.init
+i = nondet(); m = nondet(); assume(Inv(i, x));
+lo = fp_lo(i, x); len = fp_len(i, x);
+if (cond(i, x)) {
+  memset(a + o(i, x), c, L);
+  assert(within(o(i, x), L, lo, len));      // sea.loop.within
+  i = step(i, x);
+  assert(forall t < len:                    // sea.loop.value
+           m[a + lo + t] == value(lo + t, x));
+  assert(fp_lo(i, x) == lo + len            // sea.loop.tile
+         && lo + len >= lo);
+  assert(Inv(i, x));                        // sea.summary.step
+  assume(false);
+}
+assert(count_0(x, i) == lo);                // sea.loop.count
+m = box_set(m0, a + lo0, count_0(x, i) - lo0, value);
+claim(i, m);
+```
+
+`within(...)` is the footprint test above. The value assert reads the
+memory at the end of the iteration; the tile assert's second conjunct
+says that the tiles do not wrap. After the exit the memory is not
+arbitrary: it is the initial memory with `value` on the bytes from
+`lo0` up to `count_0`. With a `Post_0`, `count_0` is computed on the
+fresh exit values; the memory is never fresh. The rule takes
+constant-length memsets only, and an exit that passes the memory of the
+head (the exit test before the writes, as here).
+
+The rule rests on a second job, the bounds check of the same program:
+
+```c
+// sea-vc --check-inb on the iteration program above: its asserts are
+// dropped; a check that the access stays in its object stands before
+// every memory access
+assert(in_bounds(a + o(i, x), L));          // the memset
+assert(in_bounds(a + lo + t, 1));           // each load of the value assert
+assert(in_bounds(a + lo0, count_0(x, i) - lo0));  // the box_set
+// ... and every access of the rest of the program
+```
+
+The `box_set` is the loop's memory only if its range lies in the
+object; its own bounds check says so.
+
+### pair, one loop
+
+The iteration program gets one more assert, at the end of a continuing
+iteration:
+
+```c
+r = rank(i, x);                             // at the head
+...
+i = step(i, x);
+assert(r < rank(i, x));                     // sea.loop.rank
+```
+
+The rule adds a second program, the pair program
+`@<program>.pair.<head>`: two copies of the loop body, A and B, from two
+arbitrary states.
+
+```c
+// the program up to the loop, its asserts assumed
+i = nondet(); m = nondet(); assume(Inv(i, x));   // A (sea.pair.a.state)
+ia = i;
+G = zero();                                 // ghost: the bytes A writes
+if (!cond(i, x)) assume(false);             // an exiting iteration has no later one
+memset(a + o(i, x), c, L);
+mark(G, a + o(i, x), L);                    // after each write
+i = step(i, x);
+// A's other asserts assumed: within, tile, rank, ...
+
+i = nondet(); m = nondet(); assume(Inv(i, x));   // B (sea.pair.b.state)
+assume(rank(ia, x) < rank(i, x));           // B is a later iteration
+if (!cond(i, x)) return;
+assert(unmarked(G, a + o(i, x), L));        // sea.pair.disjoint, before each write
+memset(a + o(i, x), c, L);
+return;                                     // B's other asserts assumed
+```
+
+Every assert of the pair program but `sea.pair.disjoint` is an assume
+(an assert over a range, `sea.loop.value` and `sea.loop.distinct`, is
+dropped). Its `unsat` counts only with the jobs under `rests_on`: the
+iteration program (whose asserts it assumed), its bounds check, and the
+bounds check of the pair program. A loop before the pair's loop is
+summarized in the pair program, its asserts assumed too. The writes must
+lie in one block that every continuing iteration passes, and no exit
+may follow a write.
+
+### effect over two loops
+
+The two loops, L1 and then L2, write from one base `a` with the same
+inputs `x`; L2 starts from L1's exit memory, and its initial state `j0`
+is computed before L1.
+
+```c
+assert(rank1(i0, x) == 0);                  // sea.loop.rank.init
+lo0 = tile_lo1(0, x);
+assert(Inv1(i0, x));                        // sea.summary.init
+i = nondet(); m = nondet(); assume(Inv1(i, x));   // L1's iteration
+r = rank1(i, x); lo = tile_lo1(r, x); len = tile_len1(r, x);
+if (cond1(i, x)) {
+  memset(a + o1(i, x), c1, K1);
+  assert(within(o1(i, x), K1, lo, len));    // sea.loop.within
+  i = step1(i, x);
+  assert(forall t < len:                    // sea.loop.value
+           m[a + lo + t] == value(lo + t, x));
+  assert(rank1(i, x) == r + 1 && r + 1 > r);     // sea.loop.rank.step
+  lo2 = tile_lo2(r, x); len2 = tile_len2(r, x);
+  assert(lo2 == lo + len && lo + len >= lo       // sea.loop.adjacent
+         && tile_lo1(r + 1, x) == lo2 + len2 && lo2 + len2 >= lo2);
+  assert(Inv1(i, x));                       // sea.summary.step
+  assume(false);
+}
+assert(r == trips1(x, i));                  // sea.loop.trips, L1's exit
+// between the loops
+assert(rank2(j0, x) == 0);                  // sea.loop.rank.init
+T = trips1(x, i); end = tile_lo1(T, x);
+assert(Inv2(j0, x));                        // sea.summary.init
+j = nondet(); m = nondet(); assume(Inv2(j, x));   // L2's iteration
+r = rank2(j, x); lo = tile_lo2(r, x); len = tile_len2(r, x);
+if (cond2(j, x)) {
+  memset(a + o2(j, x), c2, K2);
+  assert(within(o2(j, x), K2, lo, len));    // sea.loop.within
+  j = step2(j, x);
+  assert(forall t < len:                    // sea.loop.value
+           m[a + lo + t] == value(lo + t, x));
+  assert(rank2(j, x) == r + 1 && r + 1 > r);     // sea.loop.rank.step
+  assert(Inv2(j, x));                       // sea.summary.step
+  assume(false);
+}
+assert(r == trips2(x, j));                  // sea.loop.trips, L2's exit
+m = box_set(m0, a + lo0, end - lo0, value);
+assert(trips2(x, j) == T);                  // sea.loop.trips, after L2
+claim(j, m);
+```
+
+The tiles lie in memory in round order: L1's tile of round `r`, L2's
+right after it, then L1's tile of round `r + 1` (L1 still runs to its
+end before L2 starts); the adjacency is checked in L1's iteration only, where
+both loops' tiles are called at the same `r`. `rank` numbers the
+iterations exactly (0 first, one more each time), so `r` is the round.
+`trips1` and `trips2` are functions of each loop's exit values; the
+assert after L2 says that both loops ran the same number of rounds. One
+`value` serves both loops. Each loop has one exit, and like one loop the
+rule rests on `--check-inb` of the program.
+
+### pair over two loops
+
+The pair program `@<program>.pair.<h1>.<h2>` runs an iteration of L1
+and then one of L2; no rank is needed, since L2 runs after L1:
+
+```c
+// the program up to L1, its asserts assumed
+i = nondet(); m = nondet(); assume(Inv1(i, x));  // A: an iteration of L1
+G = zero();
+if (cond1(i, x)) {
+  memset(a + o1(i, x), c1, K1);
+  mark(G, a + o1(i, x), K1);
+  i = step1(i, x);
+}
+// A's next and A's exit both go to B
+j = nondet(); m = nondet(); assume(Inv2(j, x2));  // B: an iteration of L2
+if (!cond2(j, x2)) return;
+assert(unmarked(G, a + o2(j, x2), K2));     // sea.pair.disjoint
+memset(a + o2(j, x2), c2, K2);
+return;
+```
+
+A's exit goes to B too: an L1 that writes before its exit test writes in
+its last iteration as well. L2's inputs `x2` must be defined before L1;
+L2's initial state may come from L1, since B starts from an arbitrary
+state. `rests_on` is as for one loop.
+
+### instrument-only: the loop for bounded runs
+
+`instrument-only=true` writes the original program with the rules'
+asserts in the loop body, as in the footprint and distinct templates,
+and summarizes nothing. With `pair`, it adds the write-once claim:
+
+```c
+W = zero();                                 // ghost, part of the loop state
+for (i = i0; cond(i, x); i = step(i, x)) {
+  assert(unmarked(W, a + o(i, x), L));      // sea.loop.once, before each write
+  mark(W, a + o(i, x), L);
+  memset(a + o(i, x), c, L);
+  // the other rules' asserts: within, value, tile, rank (count at the exit)
+}
+claim(i, m);
+```
+
+`sea-vc --unroll=k` checks this program on runs of up to `k` iterations,
+so a `sat` is a real run that fails an assert: for `sea.loop.once`, a
+byte written twice. For a pair of loops, `W` leaves L1 at its exit and
+enters L2's state, so the claim covers both loops.
+
+### What the templates leave out
+
+The templates show one write and one exit, and no post-condition (as
+`generate=inv` makes). With several writes in an iteration each gets
+its asserts and marks, in order; with several exits each exit `j` gets
+its own `count_j`. `within(...)` and `in_bounds(...)` are shorthands
+for the footprint test and for the bounds check of `--check-inb`.
+`o(i, x)` and `L` stand for the write's offset and length as the pass
+computes them; `distinct`, `effect` and `pair` refuse a write whose
+offset or length is not a function of the state and inputs
+(`summarize.write-not-state`). The arbitrary state covers every state
+component, the memory included; the functions see only its integer
+components. Where the templates put a computation before the loop, they
+follow the generated code; the order of such computations does not
+change what is checked. The templates follow the generator; the tests
+`test/Transforms/loop-rules-*.mlir` in the repository pin its exact
+output.
+
 ## A loop that fills a buffer
 
 Save this as `fill.mlir`:
@@ -195,7 +521,8 @@ result: unsat
 
 The obligation program runs the loop body once, from an arbitrary state
 that satisfies the invariant (the manifest and the design notes call
-this program, `@fill` here, the iteration program), and checks:
+this program, `@fill` here, the iteration program;
+[template](#effect-one-loop)), and checks:
 
 - `sea.summary.init`, `sea.summary.step`: the invariant holds before the
   loop and is kept by an iteration that continues.
@@ -226,7 +553,8 @@ lists under `rests_on`. `m.json` has, for the loop:
 ]
 ```
 
-The effect rule rests on the bounds check of the same program: the
+The effect rule rests on the bounds check of the same program (the
+second job of the [template](#effect-one-loop)): the
 `sea.box.set` is only the loop's memory if its range stays in the
 object. Each rule lists its own jobs: `distinct` and `effect` the bounds
 check of the iteration program, a pair program (below) the iteration
@@ -291,7 +619,8 @@ the functions is wrong, not the loop.
 ### Confirm with a bounded run
 
 `instrument-only=true` writes the source program with the rule
-assertions in the loop body, without summarizing it. Unrolled, its
+assertions in the loop body, without summarizing it
+([template](#instrument-only-the-loop-for-bounded-runs)). Unrolled, its
 `sat` is a run of the source:
 
 ```console
@@ -337,7 +666,8 @@ from two arbitrary states A and B that satisfy the invariant, with
 `rank(A) < rank(B)`. Copy A marks the bytes it writes; copy B asserts
 that the bytes it writes are unmarked (`sea.pair.disjoint`). The
 iteration program asserts that `rank` grows by at least one per
-iteration (`sea.loop.rank`). Here `rank` is the counter `i`.
+iteration (`sea.loop.rank`). Here `rank` is the counter `i`. The
+[template](#pair-one-loop) shows both programs.
 
 ```console
 $ sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 pair=1 strip-markers=true manifest=mp.json' fill.mlir -o obl-pair.mlir
@@ -404,10 +734,11 @@ leaves, are named together as `<h1>+<h2>`:
   (`sea.loop.adjacent`). One `effect.value` serves both loops. The
   memory after the second loop is one `sea.box.set`. Both loops must
   write from one base pointer defined before the first loop and take
-  the same integer inputs.
+  the same integer inputs ([template](#effect-over-two-loops)).
 - `pair=<h1>+<h2>`: the pair program `@<program>.pair.<h1>.<h2>` runs an
   iteration of the first loop and one of the second and asserts that
-  their writes are disjoint. No rank is needed.
+  their writes are disjoint. No rank is needed
+  ([template](#pair-over-two-loops)).
 
 The tests `test/VC/loop-rules-effect2.test` and
 `test/VC/loop-rules-pair2.test` in the repository carry complete
