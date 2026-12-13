@@ -9,7 +9,8 @@ by sea-vc right after parsing). Tests: `test/Dialect/Sea/lemma.mlir`,
 `test/Transforms/lower-lemmas.mlir`, `test/VC/lemma-*.mlir` (`--reach`:
 `test/VC/lemma-reach.mlir`); the guided
 proof at 64 bits, not run by the suite:
-`test/VC/Inputs/lemma-straddle-64.mlir`.
+`test/VC/Inputs/lemma-straddle-64.mlir`; its generated form per (w, L),
+`utils/gen-straddle-lemmas.py` (`test/VC/straddle-lemmas.test`).
 
 Status: implemented (first cut). Pure lemmas over integers only.
 
@@ -281,7 +282,13 @@ Verifier errors name their kind:
   depends on w and on the bound L: with w a symbolic argument, `udiv` by a
   variable is nonlinear and the guided steps no longer solve fast. A
   generator or a pass emits one lemma per (w, L) it uses, named for them
-  (`@straddle_3_5`).
+  (`@straddle_3_5`). This is how the straddle fact of
+  sea-instantiate-assumes is checked: `utils/gen-straddle-lemmas.py`
+  writes the module for one (w, L), and `utils/check-straddle-lemmas.py`
+  checks the table the pass relies on at 64 bits
+  (docs/design/LoopWriteRules.md, 5.6). The fact depends on w and L
+  only, not on a program, so it is checked once per table, not in each
+  program's run.
 - Explicit instantiation only: a lemma holds where it is applied, with the
   terms given. There are no quantifiers and no triggers.
 - `z3_params` apply to split parts only; another solver per lemma is not

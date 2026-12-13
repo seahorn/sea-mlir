@@ -1,0 +1,422 @@
+// The pair rule of two loops end to end (docs/design/LoopWriteRules.md,
+// section 4.3, Theorem P2): sea-summarize-loops{pair=<h1>+<h2>}, then
+// sea-vc --seam on the iteration program, the pair program and its
+// --check-inb job; and instrument-only's write-once claim over both
+// loops, unrolled. Uses 2 and 3 of section 1.2, reduced.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{rules} = sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops
+// DEFINE: %{vc} = sea-vc --lower --seam
+// RUN: %{rules}='pair=1+5 strip-markers=true manifest=%t/v.json' %t/vc.mlir -o %t/v.mlir
+// RUN: %{rules}='pair=1+5 instrument-only=true manifest=%t/vp.json' %t/vc.mlir -o %t/vp.mlir
+
+// Interleaved halves (use 3): the loops write disjoint bytes. The
+// iteration program, the pair program and its A-INB job are unsat; the
+// write-once claim over both loops holds on runs unrolled to 5.
+// RUN: %{vc} --program=hv %t/v.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=hv.pair.1.5 %t/v.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --ackermannize=off --check-inb --program=hv.pair.1.5 %t/v.mlir | FileCheck %s --check-prefix=INB
+// RUN: %{vc} --unroll=5 --unroll-check-cuts --program=hv %t/vp.mlir | FileCheck %s --check-prefix=BOUNDED
+// PROVED: result: unsat
+// INB: check-inb.parts: {{.*}}sat=0 unknown=0
+// INB: result: unsat
+// BOUNDED: unroll-cuts: unreachable
+// BOUNDED: result: unsat
+
+// Duplicated fill (use 2): the same loop twice. The pair program fails
+// sea.pair.disjoint (a pair of states the invariants allow), and P'
+// unrolled replays the double write of the source at sea.loop.once.
+// RUN: %{vc} --program=dup %t/v.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=dup.pair.1.5 %t/v.mlir | FileCheck %s --check-prefix=DUP
+// RUN: %{vc} --unroll=5 --program=dup %t/vp.mlir | FileCheck %s --check-prefix=DUPONCE
+// DUP: replay: assert-op: {{.*}}vc.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.pair.disjoint
+// DUP: validate: checked={{[0-9]+}} mismatches=0
+// DUP: result: sat
+// DUPONCE: replay: assert-op: {{.*}}vc.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.once
+// DUPONCE: validate: checked={{[0-9]+}} mismatches=0
+// DUPONCE: result: sat
+
+// The first loop's exiting iteration writes (in its head, before the
+// test) what the second loop writes: only A's sea.loop.exit, routed to B,
+// finds it (the second loop's invariant admits j = n only). The pair
+// program fails, and so does the write-once claim.
+// RUN: %{vc} --program=exitw %t/v.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=exitw.pair.1.5 %t/v.mlir | FileCheck %s --check-prefix=EXITW
+// RUN: %{vc} --unroll=5 --program=exitw %t/vp.mlir | FileCheck %s --check-prefix=EXITWONCE
+// EXITW: replay: assert-op: {{.*}}vc.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.pair.disjoint
+// EXITW: validate: checked={{[0-9]+}} mismatches=0
+// EXITW: result: sat
+// EXITWONCE: replay: assert-op: {{.*}}vc.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.once
+// EXITWONCE: validate: checked={{[0-9]+}} mismatches=0
+// EXITWONCE: result: sat
+
+// B assumes the second loop's invariant (n <= j <= 4), which allows the
+// state j = 2 whose tile, bytes 16..19, the first loop wrote (n = 1, at
+// offset 16): the pair program fails. With the first loop's invariant
+// (j <= n) in B instead, it would be proved.
+// RUN: %{vc} --program=invs %t/v.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=invs.pair.1.5 %t/v.mlir | FileCheck %s --check-prefix=INVS
+// INVS: replay: assert-op: {{.*}}vc.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.pair.disjoint
+// INVS: validate: checked={{[0-9]+}} mismatches=0
+// INVS: result: sat
+
+// The second loop's counter continues from the first loop's exit value
+// (its initial state comes from L1; only its inputs must be computed
+// before L1). Writing from index n on, the loops write disjoint bytes:
+// proved; writing from index n - 1 on (offset -8), byte 8(n - 1) twice:
+// the pair program and the write-once claim fail.
+// RUN: %{vc} --program=cont %t/v.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=cont.pair.1.5 %t/v.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --unroll=5 --unroll-check-cuts --program=cont %t/vp.mlir | FileCheck %s --check-prefix=BOUNDED
+// RUN: %{vc} --program=back %t/v.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=back.pair.1.5 %t/v.mlir | FileCheck %s --check-prefix=BACK
+// RUN: %{vc} --unroll=5 --program=back %t/vp.mlir | FileCheck %s --check-prefix=BACKONCE
+// BACK: replay: assert-op: {{.*}}vc.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.pair.disjoint
+// BACK: validate: checked={{[0-9]+}} mismatches=0
+// BACK: result: sat
+// BACKONCE: replay: assert-op: {{.*}}vc.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.once
+// BACKONCE: validate: checked={{[0-9]+}} mismatches=0
+// BACKONCE: result: sat
+
+//--- vc.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+// Interleaved halves (use 3, reduced).
+sea.program @hv {
+  %nn = sea.nondet "n" [1] : i32
+  %three = sea.const 3 : i32
+  %n = sea.and %nn, %three : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 4 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  sea.halt
+}
+
+
+// The same loop twice (use 2, reduced).
+sea.program @dup {
+  %nn = sea.nondet "n" [1] : i32
+  %three = sea.const 3 : i32
+  %n = sea.and %nn, %three : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  sea.halt
+}
+
+
+// The first loop writes in its head, before the test: the iteration that
+// exits (i = n) writes too; the second loop runs once, j = n, and writes
+// what that iteration wrote.
+sea.program @exitw {
+  %nn = sea.nondet "n" [1] : i32
+  %three = sea.const 3 : i32
+  %n = sea.and %nn, %three : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  %c1o = sea.const 1 : i32
+  %n1 = sea.add %n, %c1o : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m1 : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%n, %mm : i32, !m) ins(%n1, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %j, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %one = sea.const 1 : i32
+    %lo = sea.sub %sn, %one : i32
+    %ge = sea.icmp uge, %sj, %lo : i32
+    %le = sea.icmp ule, %sj, %sn : i32
+    %ok = sea.and %ge, %le : i1
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  sea.halt
+}
+
+// The second loop assumes its own invariant.
+sea.program @invs {
+  %nn = sea.nondet "n" [1] : i32
+  %one = sea.const 1 : i32
+  %n = sea.and %nn, %one : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 16 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%n, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %c4 = sea.const 4 : i32
+    %lt = sea.icmp ult, %j, %c4 : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %k4 = sea.const 4 : i32
+    %ge = sea.icmp uge, %sj, %sn : i32
+    %le = sea.icmp ule, %sj, %k4 : i32
+    %ok = sea.and %ge, %le : i1
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  sea.halt
+}
+// The second loop continues from the first loop's counter.
+sea.program @cont {
+  %nn = sea.nondet "n" [1] : i32
+  %three = sea.const 3 : i32
+  %n = sea.and %nn, %three : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i32, !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  } post 0 {
+  ^bb0(%sn: i32, %sb: !sea.ptr<64>, %i0: i32, %mi: !m, %vi: i32, %vm: !m):
+    %ok = sea.icmp eq, %vi, %sn : i32
+    sea.yield %ok
+  }
+^mid(%ie: i32, %mm: !m):
+  sea.loop iter(%ie, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %c4 = sea.const 4 : i32
+    %lt = sea.icmp ult, %j, %c4 : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 2 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %k4 = sea.const 4 : i32
+    %ge = sea.icmp uge, %sj, %sn : i32
+    %le = sea.icmp ule, %sj, %k4 : i32
+    %ok = sea.and %ge, %le : i1
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  sea.halt
+}
+sea.program @back {
+  %nn = sea.nondet "n" [1] : i32
+  %three = sea.const 3 : i32
+  %n = sea.and %nn, %three : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i32, !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  } post 0 {
+  ^bb0(%sn: i32, %sb: !sea.ptr<64>, %i0: i32, %mi: !m, %vi: i32, %vm: !m):
+    %ok = sea.icmp eq, %vi, %sn : i32
+    sea.yield %ok
+  }
+^mid(%ie: i32, %mm: !m):
+  sea.loop iter(%ie, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %c4 = sea.const 4 : i32
+    %lt = sea.icmp ult, %j, %c4 : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 2 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset -8 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %k4 = sea.const 4 : i32
+    %ge = sea.icmp uge, %sj, %sn : i32
+    %le = sea.icmp ule, %sj, %k4 : i32
+    %ok = sea.and %ge, %le : i1
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

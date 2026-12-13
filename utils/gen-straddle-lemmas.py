@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+"""The straddle fact of sea-instantiate-assumes as a guided lemma module.
+
+A load of L bytes at offset tau of a memory of w-byte entries touches the
+entries (tau + jj) udiv w, jj < L. The pass instantiates the entries at the
+offsets J = {0, w, 2w, ... < L} u {L - 1} only (straddleParts in
+lib/Transforms/InstantiateAssumes.cpp). Its `complete` label needs every
+touched entry of the domain D = [0, N) to be one of them
+(docs/design/LoopWriteRules.md, 5.3, Theorem I-c condition 2):
+
+  N <=u (2^n - 1) udiv w  and  jj <u L  and  (tau + jj) udiv w <u N
+    =>  (tau + jj) udiv w == (tau + j) udiv w  for some j in J
+
+This script prints, for one (w, L) at index width n, a module of lemmas
+(docs/design/Lemmas.md) whose obligations prove it, and a program that
+applies it:
+
+  @divmod_<w>         t == w * (t udiv w) + t urem w, t urem w < w
+  @shift_<w>_<L>      j < L, t + j does not wrap =>
+                        (t + j) udiv w == t udiv w + (t urem w + j) udiv w
+                      (z3_params: int-blasting)
+  @straddle_<w>_<L>   the fact; its body splits on whether tau + L - 1
+                      wraps and, when it does not, applies the guides
+  @main               assumes the requires, applies @straddle_<w>_<L>,
+                      asserts the claim
+
+Check: sea-vc <module> --lower --split-asserts; every part unsat. The lit
+test checks a few (w, L) at 16 bits (test/VC/straddle-lemmas.test); the
+table the pass relies on at 64 bits is checked by
+utils/check-straddle-lemmas.py (the gate; not in check-sea).
+
+--offsets replaces J (for mutation tests: a wrong J fails
+lemma.straddle_<w>_<L>.ensures).
+
+Usage: gen-straddle-lemmas.py --w W --load L [--width 64] [--offsets 0,3]
+"""
+
+import argparse
+import sys
+
+INTBLAST = '["sat.smt=true", "smt.bv.solver=2"]'
+
+
+def offsets(w, load):
+    """J of straddleParts: the offsets whose entries the pass instantiates."""
+    return sorted(set(range(0, load, w)) | {load - 1})
+
+
+class Block:
+    """Straight-line SSA text with fresh names."""
+
+    def __init__(self, n, indent="  "):
+        self.n = n
+        self.ty = f"i{n}"
+        self.lines = []
+        self.k = 0
+        self.ind = indent
+
+    def fresh(self, p):
+        self.k += 1
+        return f"%{p}{self.k}"
+
+    def emit(self, s):
+        self.lines.append(self.ind + s)
+
+    def const(self, v, ty=None):
+        ty = ty or self.ty
+        bits = 1 if ty == "i1" else self.n
+        v %= 1 << bits
+        if bits > 1 and v >= 1 << (bits - 1):
+            v -= 1 << bits  # signed text: the parser takes it for any width
+        x = self.fresh("c")
+        self.emit(f"{x} = sea.const {v} : {ty}")
+        return x
+
+    def op(self, name, a, b, ty=None):
+        x = self.fresh("v")
+        self.emit(f"{x} = sea.{name} {a}, {b} : {ty or self.ty}")
+        return x
+
+    def cmp(self, pred, a, b):
+        x = self.fresh("b")
+        self.emit(f"{x} = sea.icmp {pred}, {a}, {b} : {self.ty}")
+        return x
+
+    def all_of(self, xs):
+        acc = xs[0]
+        for x in xs[1:]:
+            acc = self.op("and", acc, x, "i1")
+        return acc
+
+    def any_of(self, xs):
+        acc = xs[0]
+        for x in xs[1:]:
+            acc = self.op("or", acc, x, "i1")
+        return acc
+
+    def entry(self, tau, j, w):
+        """(tau + j) udiv w, j an SSA value."""
+        return self.op("udiv", self.op("add", tau, j), w)
+
+    def requires(self, tau, jj, n, w, load):
+        """N <= (2^n - 1) / w, jj < L, (tau + jj) / w < N."""
+        bound = self.const(((1 << self.n) - 1) // w)
+        a = self.cmp("ule", n, bound)
+        b = self.cmp("ult", jj, self.const(load))
+        e = self.entry(tau, jj, self.const(w))
+        c = self.cmp("ult", e, n)
+        return [a, b, c]
+
+    def claim(self, tau, jj, w, js):
+        """(tau + jj) / w is (tau + j) / w for some j in js."""
+        cw = self.const(w)
+        e = self.entry(tau, jj, cw)
+        return self.any_of(
+            [self.cmp("eq", e, self.entry(tau, self.const(j), cw)) for j in js]
+        )
+
+
+def args_of(names, ty):
+    return ", ".join(f"%{x}: {ty}" for x in names)
+
+
+def lemma(name, params, ty, req, body, ens, z3=None):
+    """A sea.lemma; req / ens: Block whose last value is the yield."""
+    head = f"sea.lemma @{name}" + (f" z3_params {z3}" if z3 else "")
+    bb = f"^bb0({args_of(params, ty)}):"
+    out = [head + " requires {", bb, *req.lines, "} body {", bb]
+    out += body
+    out += ["} ensures {", bb, *ens.lines, "}"]
+    return out
+
+
+def module(w, load, n, js):
+    ty = f"i{n}"
+    out = []
+    jtext = "{" + ", ".join(map(str, js)) + "}"
+    out.append(
+        f"// The straddle fact for entries of {w} bytes and loads of {load} "
+        f"bytes at {n} bits, J = {jtext}."
+    )
+    out.append("// Generated by utils/gen-straddle-lemmas.py; check with")
+    out.append("//   sea-vc <this file> --lower --split-asserts")
+    out.append("// Expected: every part unsat, result: unsat.")
+    out.append("")
+    divmod, shift, straddle = (
+        f"divmod_{w}",
+        f"shift_{w}_{load}",
+        f"straddle_{w}_{load}",
+    )
+
+    # divmod
+    r = Block(n)
+    r.emit("%ok = sea.const 1 : i1")
+    r.emit("sea.yield %ok")
+    e = Block(n)
+    cw = e.const(w)
+    q = e.op("udiv", "%t", cw)
+    m = e.op("urem", "%t", cw)
+    s = e.op("add", e.op("mul", cw, q), m)
+    ok = e.all_of([e.cmp("eq", "%t", s), e.cmp("ult", m, cw)])
+    e.emit(f"sea.yield {ok}")
+    out += lemma(divmod, ["t"], ty, r, ["  sea.lemma.end"], e)
+    out.append("")
+
+    # shift
+    r = Block(n)
+    nw = r.cmp("uge", r.op("add", "%t", "%j"), "%t")
+    lt = r.cmp("ult", "%j", r.const(load))
+    r.emit(f"sea.yield {r.all_of([nw, lt])}")
+    e = Block(n)
+    cw = e.const(w)
+    lhs = e.op("udiv", e.op("add", "%t", "%j"), cw)
+    q = e.op("udiv", "%t", cw)
+    m = e.op("urem", "%t", cw)
+    rhs = e.op("add", q, e.op("udiv", e.op("add", m, "%j"), cw))
+    e.emit(f"sea.yield {e.cmp('eq', lhs, rhs)}")
+    body = [f"  sea.apply @{divmod}(%t : {ty})", "  sea.lemma.end"]
+    out += lemma(shift, ["t", "j"], ty, r, body, e, INTBLAST)
+    out.append("")
+
+    # straddle
+    r = Block(n)
+    r.emit(f"sea.yield {r.all_of(r.requires('%tau', '%jj', '%n', w, load))}")
+    b = Block(n)
+    top = b.op("add", "%tau", b.const(load - 1))
+    full = b.cmp("uge", top, "%tau")
+    b.emit(f"sea.cond_br {full}, ^nowrap, ^edge")
+    b.lines.append("^nowrap:")
+    b.emit(f"sea.apply @{divmod}(%tau : {ty})")
+    b.emit(f"sea.apply @{shift}(%tau, %jj : {ty}, {ty})")
+    for j in js:
+        cj = b.const(j)
+        b.emit(f"sea.apply @{shift}(%tau, {cj} : {ty}, {ty})")
+    b.emit("sea.lemma.end")
+    # tau + L - 1 wraps: solved unguided; split on whether tau + jj does
+    b.lines.append("^edge:")
+    part = b.cmp("uge", b.op("add", "%tau", "%jj"), "%tau")
+    b.emit(f"sea.cond_br {part}, ^top, ^wrap")
+    b.lines.append("^top:")
+    b.emit("sea.lemma.end")
+    b.lines.append("^wrap:")
+    b.emit("sea.lemma.end")
+    e = Block(n)
+    e.emit(f"sea.yield {e.claim('%tau', '%jj', w, js)}")
+    out += lemma(straddle, ["tau", "jj", "n"], ty, r, b.lines, e)
+    out.append("")
+
+    # the program
+    p = Block(n)
+    p.emit(f'%tau = sea.nondet "tau" [0] : {ty}')
+    p.emit(f'%jj = sea.nondet "jj" [1] : {ty}')
+    p.emit(f'%n = sea.nondet "N" [2] : {ty}')
+    for c in p.requires("%tau", "%jj", "%n", w, load):
+        p.emit(f"sea.assume {c}")
+    p.emit(f"sea.apply @{straddle}(%tau, %jj, %n : {ty}, {ty}, {ty})")
+    p.emit(f'sea.assert {p.claim("%tau", "%jj", w, js)} loc("claim")')
+    p.emit("sea.halt")
+    out += ["sea.program @main {", *p.lines, "}"]
+    return "\n".join(out) + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--w", type=int, required=True, help="entry bytes")
+    ap.add_argument("--load", type=int, required=True, help="load bytes")
+    ap.add_argument("--width", type=int, default=64, help="index bits")
+    ap.add_argument("--offsets", help="J to use instead of the pass's (mutation tests)")
+    args = ap.parse_args()
+    w, load, n = args.w, args.load, args.width
+    if w < 1 or load < 1 or n < 2 or w > (1 << (n - 1)) or load > (1 << (n - 1)):
+        ap.error(f"need 1 <= w, load <= 2^(width-1); got w={w} load={load}")
+    js = offsets(w, load)
+    if args.offsets is not None:
+        js = sorted({int(x) for x in args.offsets.split(",") if x != ""})
+        if not js or any(j < 0 or j >= load for j in js):
+            ap.error("--offsets: a nonempty list of offsets below --load")
+    sys.stdout.write(module(w, load, n, js))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

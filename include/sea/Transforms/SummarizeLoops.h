@@ -21,6 +21,9 @@
 #include "llvm/Support/JSON.h"
 
 #include <functional>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace sea {
 
@@ -61,6 +64,9 @@ struct SummarizeCounts {
   /// rule refusals (errors): the program is left unsummarized and the
   /// caller fails after writing the manifest
   uint64_t ruleErrors = 0;
+  /// pair programs added to the module (docs/design/LoopWriteRules.md,
+  /// section 4.3)
+  uint64_t pairPrograms = 0;
 };
 
 /// Generated summaries (docs/design/PureLoops.md, "Generated summary
@@ -90,11 +96,22 @@ struct SummarizeOptions {
   /// sections 4 and 6): footprint, distinct. Needs manifestLoops and
   /// stripMarkers, or instrumentOnly (the pass checks it).
   llvm::StringMap<LoopRuleRequest> rules;
+  /// the pair rule over two loops, by head ids (L1, L2): `pair=<h1>+<h2>`
+  /// (docs/design/LoopWriteRules.md, section 4.3, Theorem P2)
+  std::vector<std::pair<std::string, std::string>> pairs;
+  /// the effect over two loops, by head ids (L1, L2): `effect=<h1>+<h2>`
+  /// (docs/design/LoopWriteRules.md, section 4.2, "Several loops")
+  std::vector<std::pair<std::string, std::string>> effects;
   /// apply the rules and summarize nothing: the instrumented program P'
   /// for bounded runs
   bool instrumentOnly = false;
-  /// when set: the head ids of `rules` that named a loop of the program
+  /// when set: the head ids of `rules` that named a loop of the program,
+  /// and the `<h1>+<h2>` of `pairs` and `effects` that named two
   llvm::StringSet<> *rulesMatched = nullptr;
+  /// when set: the manifest entries of the programs the rules added (the
+  /// pair programs, `kind: pair`), by program name, appended
+  std::vector<std::pair<std::string, llvm::json::Object>> *manifestPrograms =
+      nullptr;
 };
 
 /// Replaces every sea.loop of `program` that carries a summary by the

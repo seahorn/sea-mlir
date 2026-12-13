@@ -1,0 +1,21 @@
+ORACLE (test/README.md): Theorem E-k of the loop write rule effect over
+two loops (docs/design/LoopWriteRules.md, section 4.2, "Several loops";
+unittests/LoopEffect2): on random programs with two loops over one byte
+memory whose straight-line bodies write interleaved tiles (round r: L1's
+tile, then L2's right after it) with constant-length memsets in a random
+order, with the rule functions a client would declare (some mutated), for
+each sampled run of the original on which the instrumented program
+(effect=1+2, instrument-only) halts, i.e. every obligation holds, the
+summarized program on the inputs of D6 (each loop's fresh state = the
+state the run exits it from) halts with the original's prints: every byte
+of the object after the second loop, so the sea.box.set equals the memory
+after both loops. On programs without mutation every obligation holds.
+Coverage: each obligation (rank.init, within, value, rank.step, adjacent,
+trips) fails on some run, and with adjacent or trips failing the box.set
+differs from the memory after the loops.
+
+RUN: sea-loop-effect2-test | FileCheck %s
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

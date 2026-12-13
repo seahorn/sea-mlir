@@ -49,6 +49,13 @@
   program whose obligation asserts are gone (an R_T of
   `--reach-programs`). The verifier reserves the guide labels the
   lowering uses (`lemma.label`).
+- The straddle fact of `sea-instantiate-assumes` (the terms of a load of
+  L bytes cover every entry of w bytes it touches in the domain) is
+  checked at 64 bits by lemma modules: `utils/gen-straddle-lemmas.py`
+  writes the guided proof for one (w, L), `utils/check-straddle-lemmas.py`
+  checks the table w <= 8, L <= 16 (a gate, not in check-sea). A load
+  outside the table labels its assumption `incomplete`, new reason
+  `straddle-unchecked` (it was `complete` with no check of the fact).
 - `sea-instantiate-assumes` (sea-opt, `manifest=<file>` required): a
   `sea.box.all` assumption over a root input memory (a precondition, which
   `sea-vc` refuses, `box-all.use-assume`) becomes its instances at the

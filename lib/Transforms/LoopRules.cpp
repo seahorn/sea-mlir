@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-//===- LoopRules.cpp - footprint, distinct, effect on a sea.loop body -----===//
+//===- LoopRules.cpp - footprint, distinct, effect, pair on a sea.loop ---===//
 //
 // The loop write rules footprint (docs/design/LoopWriteRules.md, section
-// 4.1), distinct (section 4.3, "distinct") and effect of one loop (section
-// 4.2), applied by
+// 4.1), distinct (section 4.3, "distinct"), effect of one loop (section
+// 4.2) and pair of one loop and of two loops (section 4.3), applied by
 // sea-summarize-loops to the loops a client names, before the loop is
 // summarized: the asserts are in the loop body, so they are claims about
 // the original loop, checked for one arbitrary iteration once the loop is
@@ -77,6 +77,45 @@
 // allocation in the body) is the sea.loop verifier's. No fixed trip count
 // is needed: the count function is of the exit values.
 //
+// pair (one loop, section 4.3). A declaration @<p>.loop.<h>.rank over the
+// integer state components and the integer inputs (-> i64), called at the
+// top of the head block, and at each sea.loop.next (state s'):
+//
+//   assert rank ult rank(s', x)                         sea.loop.rank
+//
+// The pair program @<p>.pair.<h> (buildPairProgram, completed by the
+// summarizer): a copy of P' in which the loop is replaced by copy A of the
+// body from a fresh state with Inv, which marks its writes in a ghost G
+// (sea.mem.const 0 shadow; G := sea.memset G[p], 1, L after each update),
+// continuing at loop.next into copy B from a fresh state with Inv and
+// rank(s_a) <u rank(s_b), which asserts before each update
+//
+//   assert box.all (t) = (0) to (L) { load G[ptr.add(q, t)] == 0 }
+//                                                       sea.pair.disjoint
+//
+// A's exits are unreachable (an exiting iteration has no later one); B
+// halts. Theorem P (pending in sea-bed: write sets, Head) needs the
+// iteration program's asserts (Init, Step, rank, the other rules', the
+// body's), which the pair program assumes (manifest rests_on), and the
+// no-wrap of the marks, the updates' range check (--check-inb of the
+// iteration program). The ghost leaves the iteration, so the updates must
+// lie in one block that dominates every sea.loop.next and reaches no
+// sea.loop.exit (summarize.pair-cfg; Q11). With instrument-only, the
+// write-once claim instead: a shadow memory W appended to the loop state,
+// checked (sea.loop.once) and marked before each update, for bounded runs.
+//
+// pair of two loops, L1 then L2 (section 4.3, Theorem P2; checkLoopPair,
+// addPairWriteOnce). No rank. The pair program @<p>.pair.<h1>.<h2>: A is
+// L1's body, B L2's (L2's fresh state, Inv and inputs); A's sea.loop.exit
+// branches to B as its sea.loop.next does (the exiting iteration of L1
+// may write, and L2 runs after it), each with the last mark of G or the
+// unmarked G, so L1's updates lie in one block that dominates or does not
+// reach each sea.loop.next and sea.loop.exit (summarize.pair-cfg). L2's
+// written memory is L1's exit memory (summarize.pair-chain) and its
+// inputs are defined before L1 (summarize.pair-operands). With
+// instrument-only one write-once claim runs through both loops: W leaves
+// L1 at its exits (an exit block argument) and enters L2's state.
+//
 // The restrictions of the first stage (section 1.2, use 1): the updates
 // are sea.memset of a constant length with offsets that are functions of
 // the head's arguments (summarize.write-not-state); every exit passes the
@@ -88,7 +127,8 @@
 //     head id; the requested rules.
 //   Produces: on success the instrumented loop and the declarations; on a
 //     refusal (an error per rule) nothing changed.
-//   Checks: every update loopWrites lists got its asserts (postcondition,
+//   Checks: every update loopWrites lists got its asserts, and every
+//     sea.loop.next its rank assert (postcondition,
 //     sea-summarize-loops.postcondition).
 //
 //===----------------------------------------------------------------------===//
@@ -101,7 +141,10 @@
 #include "sea/Transforms/SummarizeLoops.h"
 
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/SymbolTable.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 using namespace mlir;
 namespace json = llvm::json;
@@ -204,6 +247,126 @@ SmallVector<Value> integersOf(ValueRange vs) {
   return out;
 }
 
+/// Why a ghost marked in the block `u` of the updates cannot be passed on by
+/// the body's sea.loop.next (and, with `exits`, sea.loop.exit) ops, or
+/// empty: each is in a block that `u` dominates (it passes the last mark)
+/// or that `u` does not reach (it passes the unmarked ghost). The body has
+/// no back edge (sea.loop.next is the loop's), so "reaches" is a DAG walk.
+std::string routeRefusal(LoopOp loop, Block *u, bool exits) {
+  DominanceInfo dom(loop);
+  llvm::SmallPtrSet<Block *, 8> reach{u};
+  SmallVector<Block *> work{u};
+  while (!work.empty())
+    for (Block *succ : work.pop_back_val()->getSuccessors())
+      if (reach.insert(succ).second)
+        work.push_back(succ);
+  for (Block &blk : loop.getBody()) {
+    Operation *t = blk.getTerminator();
+    bool routed = isa<LoopNextOp>(t) || (exits && isa<LoopExitOp>(t));
+    if (routed && reach.contains(&blk) && !dom.dominates(u, &blk))
+      return (Twine("a ") + t->getName().getStringRef() +
+              " is reached from the block of the updates without that "
+              "block dominating it (a join of marked and unmarked paths)")
+          .str();
+  }
+  return "";
+}
+
+/// The length of `u` as an i64 at the builder's insertion point.
+Value pairLength(OpBuilder &b, const LoopPairUpdate &u, Location loc) {
+  Type i64 = b.getI64Type();
+  if (!u.length)
+    return ConstOp::create(b, loc, i64,
+                           IntegerAttr::get(i64, u.constantLength));
+  if (u.length.getType() == i64)
+    return u.length;
+  return ZExtOp::create(b, loc, i64, u.length);
+}
+
+/// The write-once claim W through `loop` (section 4.3), `w0` its initial
+/// value: W is appended to the loop's state (the head's argument after
+/// the other state components; the inv region and each post region get it
+/// too, as part of s0); before each update of `updates` (all in one block
+/// U), pointer p, length L:
+///   assert box.all (t) = (0) to (L) { load W[ptr.add(p, t)] == 0 }
+///                                                   (sea.loop.once)
+///   W := sea.memset W[p], 1, L
+/// Each sea.loop.next passes the last mark when U dominates it, the head's
+/// W otherwise (routeRefusal holds); with `exits` each sea.loop.exit
+/// passes W likewise, as a new last argument of its exit block and of the
+/// exit's post region. Returns the number of asserts added.
+unsigned threadWriteOnce(LoopOp loop, ArrayRef<LoopPairUpdate> updates,
+                         Value w0, bool exits, LoopRuleOutcome &out) {
+  OpBuilder b(loop.getContext());
+  Location loc = loop.getLoc();
+  Type i1 = b.getI1Type(), i8 = b.getI8Type(), i64 = b.getI64Type();
+  auto memTy = cast<MemType>(w0.getType());
+  Block &headBlk = loop.getHead();
+  const unsigned nIter = loop.getIterInit().size();
+  const unsigned nIns = loop.getIns().size();
+  loop.getIterInitMutable().append(w0);
+  Value wHead = headBlk.insertArgument(nIter, memTy, loc);
+  // the summary regions take the state too: (state, ins) for inv,
+  // (ins, s0, exit values) for post j
+  loop.getInv().front().insertArgument(nIter, memTy, loc);
+  for (unsigned j = 0, e = loop.getExits().size(); j < e; ++j)
+    if (Region *post = loop.getPost(j)) {
+      post->front().insertArgument(nIns + nIter, memTy, loc);
+      if (exits)
+        post->front().addArgument(memTy, loc);
+    }
+  if (exits) {
+    llvm::SmallPtrSet<Block *, 4> done;
+    for (Block *dest : loop.getExits())
+      if (done.insert(dest).second)
+        dest->addArgument(memTy, loc);
+  }
+  Value w = wHead;
+  Block *u = updates.empty() ? nullptr : updates.front().op->getBlock();
+  unsigned asserts = 0;
+  if (u) {
+    b.setInsertionPointToStart(u);
+    Value z8 = ConstOp::create(b, loc, i8, IntegerAttr::get(i8, 0));
+    Value one8 = ConstOp::create(b, loc, i8, IntegerAttr::get(i8, 1));
+    for (const LoopPairUpdate &up : updates) {
+      Location ul = up.op->getLoc();
+      b.setInsertionPoint(up.op);
+      Value l = pairLength(b, up, ul);
+      auto box = BoxAllOp::create(b, ul, i1, ValueRange{l},
+                                  b.getDenseI64ArrayAttr({0}),
+                                  b.getDenseI64ArrayAttr({1}));
+      Block *body = new Block;
+      box.getBody().push_back(body);
+      Value t = body->addArgument(i64, ul);
+      {
+        OpBuilder::InsertionGuard g(b);
+        b.setInsertionPointToStart(body);
+        Value q = PtrAddOp::create(b, ul, up.ptr.getType(), up.ptr, t);
+        Value x = LoadOp::create(b, ul, i8, w, q, IntegerAttr());
+        Value e = ICmpOp::create(b, ul, ICmpPredicate::eq, x, z8);
+        YieldOp::create(b, ul, e);
+      }
+      auto a = AssertOp::create(
+          b, NameLoc::get(b.getStringAttr(kLoopOnceName), ul), box.getResult());
+      out.assertRoles[a] = "once";
+      ++asserts;
+      w = MemSetOp::create(b, ul, memTy, w, up.ptr, one8, l, b.getUnitAttr(),
+                           IntegerAttr(), UnitAttr())
+              .getResult();
+    }
+  }
+  DominanceInfo dom(loop);
+  for (Block &blk : loop.getBody()) {
+    Operation *t = blk.getTerminator();
+    Value wt = u && dom.dominates(u, &blk) ? w : wHead;
+    if (auto next = dyn_cast<LoopNextOp>(t))
+      next.getValuesMutable().append(wt);
+    else if (auto ex = dyn_cast<LoopExitOp>(t); ex && exits)
+      ex.getValuesMutable().append(wt);
+  }
+  return asserts;
+}
+
 /// value(e, x) as an i8, at the builder's insertion point
 Value callValue(OpBuilder &b, Location loc, StringRef name, Value e,
                 ValueRange insInts) {
@@ -229,11 +392,21 @@ Value buildEffectSet(OpBuilder &b, Location loc, const LoopEffectPlan &plan,
                      ValueRange ins, ValueRange exitValues) {
   Type i64 = b.getI64Type();
   SmallVector<Value> insInts = integersOf(ins);
-  SmallVector<Value> args(insInts);
-  llvm::append_range(args, integersOf(exitValues));
-  Value count = CallOp::create(b, loc, TypeRange{i64}, plan.countNames[exit],
-                               args, ArrayAttr(), ArrayAttr())
-                    .getResult(0);
+  Value count;
+  if (plan.multiEnd) {
+    // several loops: every operand computed before the loops
+    m0 = plan.multiM0;
+    base = plan.multiBase;
+    lo0 = plan.multiLo0;
+    insInts.assign(plan.multiIns.begin(), plan.multiIns.end());
+    count = plan.multiEnd;
+  } else {
+    SmallVector<Value> args(insInts);
+    llvm::append_range(args, integersOf(exitValues));
+    count = CallOp::create(b, loc, TypeRange{i64}, plan.countNames[exit], args,
+                           ArrayAttr(), ArrayAttr())
+                .getResult(0);
+  }
   Value n = SubOp::create(b, loc, count, lo0, UnitAttr());
   Value p = PtrAddOp::create(b, loc, base.getType(), base, lo0);
   auto set = BoxSetOp::create(b, loc, m0.getType(), m0, p, n, uint64_t(1),
@@ -261,6 +434,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
     asked.push_back("distinct");
   if (req.effect)
     asked.push_back("effect");
+  if (req.pair)
+    asked.push_back("pair");
   // one error per requested rule; the manifest records each
   auto refuseAll = [&](StringRef kind, const Twine &msg, Operation *at,
                        ArrayRef<StringRef> rules) {
@@ -287,6 +462,16 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
   if (!writes)
     return refuseAll(why.kind, why.message, why.at, asked);
 
+  // pair: the prefix of the pair program summarizes every loop before this
+  // one; one it cannot summarize is refused (Q15)
+  if (req.pair && req.pairPrefixLoop)
+    return refuseAll("summarize.pair-prefix-loop",
+                     "a sea.loop before it has no summary, or one that "
+                     "sea-summarize-loops refuses: the pair program's "
+                     "prefix cannot summarize it (docs/design/"
+                     "LoopWriteRules.md, Q15)",
+                     req.pairPrefixLoop, {"pair"});
+
   // distinct and effect need offsets and lengths that are functions of
   // the head's arguments (LoopWrite::fromState)
   SmallVector<StringRef, 2> needState;
@@ -294,6 +479,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
     needState.push_back("distinct");
   if (req.effect)
     needState.push_back("effect");
+  if (req.pair)
+    needState.push_back("pair");
   if (!needState.empty())
     for (const LoopWrite &u : writes->updates)
       if (!u.fromState)
@@ -311,6 +498,42 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                              "one block only; docs/design/LoopWriteRules.md, "
                              "Q11)",
                        loop, {"distinct"});
+
+  // pair: the ghost G leaves the iteration (A's loop.next branches to B
+  // with it), so the block of the updates must dominate every loop.next;
+  // and no update may lie on a path to a loop.exit (section 4.3)
+  Block *pairBlock = nullptr;
+  if (req.pair && !writes->updates.empty()) {
+    std::string bad = ghostCfgRefusal(*writes, pairBlock);
+    if (bad.empty()) {
+      DominanceInfo dom(loop);
+      for (Block &blk : loop.getBody())
+        if (isa<LoopNextOp>(blk.getTerminator()) &&
+            !dom.dominates(pairBlock, &blk)) {
+          bad = "the block of the updates does not dominate every "
+                "sea.loop.next";
+          break;
+        }
+    }
+    if (bad.empty()) {
+      SmallVector<Block *> work{pairBlock};
+      llvm::SmallPtrSet<Block *, 8> seen{pairBlock};
+      while (!work.empty() && bad.empty()) {
+        Block *blk = work.pop_back_val();
+        if (isa<LoopExitOp>(blk->getTerminator()))
+          bad = "an update lies on a path to a sea.loop.exit";
+        for (Block *succ : blk->getSuccessors())
+          if (seen.insert(succ).second)
+            work.push_back(succ);
+      }
+    }
+    if (!bad.empty())
+      return refuseAll("summarize.pair-cfg",
+                       bad + " (the ghost of pair is threaded through one "
+                             "block only; docs/design/LoopWriteRules.md, "
+                             "section 4.3, Q11)",
+                       loop, {"pair"});
+  }
 
   Block &headBlk = loop.getHead();
   const unsigned nIter = loop.getIterInit().size();
@@ -360,6 +583,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
   std::string base = program.getSymName().str() + ".loop." + head.str();
   std::string loName = base + ".fp.lo", lenName = base + ".fp.len";
   std::string valueName = base + ".effect.value";
+  std::string rankName = base + ".rank";
+  std::string pairName = program.getSymName().str() + ".pair." + head.str();
   SmallVector<std::string> countNames;
   if (req.effect)
     for (unsigned j = 0, e = loop.getExits().size(); j < e; ++j)
@@ -374,11 +599,15 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       names.push_back(valueName);
       llvm::append_range(names, countNames);
     }
-    SmallVector<StringRef, 2> declaring;
+    if (req.pair)
+      names.append({rankName, pairName});
+    SmallVector<StringRef, 3> declaring;
     if (req.footprint)
       declaring.push_back("footprint");
     if (req.effect)
       declaring.push_back("effect");
+    if (req.pair)
+      declaring.push_back("pair");
     for (const std::string &n : names)
       if (SymbolTable::lookupSymbolIn(module, n))
         return refuseAll("summarize.rule-name-clash",
@@ -642,12 +871,1013 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
     out.rules.push_back(std::move(o));
   }
 
+  if (req.pair) {
+    declare(rankName, "rank", types, i64, json::Array(argsJson),
+            json::Array(omitted), std::nullopt);
+    // rank(s) at the top of the head block, after footprint's calls
+    if (len)
+      b.setInsertionPointAfter(len.getDefiningOp());
+    else
+      b.setInsertionPointToStart(&headBlk);
+    Value rank = ins.call(loc, rankName, args);
+    // rank grows strictly along the iterations: at each loop.next
+    SmallVector<LoopNextOp> nexts;
+    for (Block &blk : loop.getBody())
+      if (auto next = dyn_cast<LoopNextOp>(blk.getTerminator()))
+        nexts.push_back(next);
+    for (LoopNextOp next : nexts) {
+      Location tl = next.getLoc();
+      b.setInsertionPoint(next);
+      SmallVector<Value> nextArgs = integersOf(next.getValues());
+      llvm::append_range(nextArgs, insInts);
+      Value rank1 = ins.call(tl, rankName, nextArgs);
+      Value lt = ICmpOp::create(b, tl, ICmpPredicate::ult, rank, rank1);
+      auto ra = AssertOp::create(
+          b, NameLoc::get(b.getStringAttr(kLoopRankName), tl), lt);
+      out.assertRoles[ra] = "rank";
+      ++asserts;
+      ++want;
+    }
+    LoopPairPlan plan;
+    plan.programName = pairName;
+    plan.rankName = rankName;
+    for (const LoopWrite &u : writes->updates) {
+      LoopPairUpdate pu;
+      pu.op = u.op;
+      pu.ptr = u.ptr;
+      pu.length = u.length;
+      pu.constantLength = u.constantLength.value_or(0);
+      plan.updates.push_back(pu);
+    }
+    out.pair = std::move(plan);
+
+    // instrument-only: the write-once claim, a shadow memory W in the
+    // loop's state (the last component), marked by every update
+    if (req.writeOnce && writes->memory) {
+      auto memTy =
+          cast<MemType>(headBlk.getArgument(*writes->memory).getType());
+      b.setInsertionPoint(loop);
+      Value z8o = ConstOp::create(b, loc, i8, IntegerAttr::get(i8, 0));
+      Value w0 =
+          MemConstOp::create(b, loc, memTy, z8o, b.getUnitAttr()).getResult();
+      asserts += threadWriteOnce(loop, out.pair->updates, w0,
+                                 /*exits=*/false, out);
+      want += out.pair->updates.size();
+    }
+    json::Object o = ruleJson("pair", "applied");
+    // instrument-only makes no pair program
+    if (!req.writeOnce)
+      o["pair_program"] = pairName;
+    out.rules.push_back(std::move(o));
+  }
+
   if (asserts != want)
     return postconditionFailed("sea-summarize-loops",
                                "a listed update of the written memory got "
                                "no rule assert",
                                loop.getOperation());
   return success();
+}
+
+namespace {
+
+SmallVector<LoopPairUpdate> pairUpdates(const LoopWrites &w) {
+  SmallVector<LoopPairUpdate> ups;
+  for (const LoopWrite &u : w.updates) {
+    LoopPairUpdate pu;
+    pu.op = u.op;
+    pu.ptr = u.ptr;
+    pu.length = u.length;
+    pu.constantLength = u.constantLength.value_or(0);
+    ups.push_back(pu);
+  }
+  return ups;
+}
+
+} // namespace
+
+LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
+                            StringRef h1, LoopOp second, StringRef h2,
+                            Operation *prefixLoop, bool writeOnce,
+                            const MemoryRoles &roles, LoopPairOutcome &out) {
+  std::string heads = (h1 + "+" + h2).str();
+  out.rule = json::Object{{"rule", "pair"},
+                          {"heads", json::Array{h1.str(), h2.str()}}};
+  auto refuse = [&](StringRef kind, const Twine &msg, Operation *at) {
+    diag::error(kind,
+                "sea-summarize-loops{pair}: loops " + heads + " of program @" +
+                    program.getSymName() + " refused: " + msg,
+                at->getLoc());
+    out.rule["status"] = "refused";
+    out.rule["refusal"] = kind.str();
+    return failure();
+  };
+  LoopWritesRefusal why;
+  std::optional<LoopWrites> w1 = loopWrites(first, roles, why);
+  if (!w1)
+    return refuse(why.kind, why.message, why.at);
+  std::optional<LoopWrites> w2 = loopWrites(second, roles, why);
+  if (!w2)
+    return refuse(why.kind, why.message, why.at);
+
+  if (prefixLoop)
+    return refuse("summarize.pair-prefix-loop",
+                  "a sea.loop before the first loop has no summary, or one "
+                  "that sea-summarize-loops refuses: the pair program's "
+                  "prefix cannot summarize it (docs/design/"
+                  "LoopWriteRules.md, Q15)",
+                  prefixLoop);
+
+  for (const LoopWrites *w : {&*w1, &*w2})
+    for (const LoopWrite &u : w->updates)
+      if (!u.fromState)
+        return refuse("summarize.write-not-state",
+                      "a write's offset or length is not a function of the "
+                      "head's arguments (it reads memory, a nondet site, a "
+                      "region or a block argument of the body)",
+                      u.op);
+
+  // pair-chain: one memory, L2's written memory is L1's exit memory
+  // (through memory updates between the loops)
+  if (!w1->memory || !w2->memory)
+    return refuse("summarize.pair-chain",
+                  Twine("the ") + (w1->memory ? "second" : "first") +
+                      " loop writes no memory (a pair of loops compares the "
+                      "bytes both write in one memory)",
+                  w1->memory ? second : first);
+  Type memTy = first.getHead().getArgument(*w1->memory).getType();
+  Value v = second.getIterInit()[*w2->memory];
+  if (v.getType() != memTy)
+    return refuse("summarize.pair-chain",
+                  "the loops write memories of different types", second);
+  while (Operation *d = v.getDefiningOp()) {
+    Value prev;
+    unsigned mems = 0;
+    for (Value o : d->getOperands())
+      if (isa<MemType>(o.getType())) {
+        prev = o;
+        ++mems;
+      }
+    if (mems != 1 || d->getNumResults() != 1)
+      return refuse("summarize.pair-chain",
+                    "the second loop's written memory does not descend from "
+                    "the first loop's exit memory (" +
+                        d->getName().getStringRef() + ")",
+                    d);
+    v = prev;
+  }
+  auto arg = cast<BlockArgument>(v);
+  Block *exitBlk = arg.getOwner();
+  bool onlyFirst = !exitBlk->hasNoPredecessors() &&
+                   llvm::all_of(exitBlk->getPredecessors(), [&](Block *p) {
+                     return p->getTerminator() == first.getOperation();
+                   });
+  bool passes = onlyFirst;
+  for (const LoopWriteExit &e : w1->exits) {
+    auto ex = cast<LoopExitOp>(e.op);
+    if (first.getExits()[ex.getExit()] == exitBlk &&
+        (!e.operand || *e.operand != arg.getArgNumber()))
+      passes = false;
+  }
+  if (!passes)
+    return refuse("summarize.pair-chain",
+                  "the second loop's written memory does not descend from "
+                  "the first loop's exit memory (a block argument of an "
+                  "exit block of the first loop that only it reaches, "
+                  "passed the written memory by every sea.loop.exit to it)",
+                  second);
+
+  // pair-operands: L2's inputs, which B's Inv and body use, are computed
+  // before L1 (Theorem P2's x2); its initial state is not used (B's state
+  // is fresh)
+  {
+    DominanceInfo dom(program);
+    for (Value o : second.getIns())
+      if (!dom.properlyDominates(o, first))
+        return refuse("summarize.pair-operands",
+                      "an input of the second loop is defined after the "
+                      "first loop (the pair program's second iteration "
+                      "takes it from before the first loop)",
+                      o.getDefiningOp() ? o.getDefiningOp()
+                                        : second.getOperation());
+  }
+
+  // pair-cfg: G (and W) leave L1 at its sea.loop.next and sea.loop.exit
+  // ops; W also leaves L2 at its sea.loop.next ops and enters it from the
+  // block L1's exits reach
+  auto cfg = [&](const LoopWrites &w, LoopOp l, bool exits) -> std::string {
+    if (w.updates.empty())
+      return "";
+    Block *u = nullptr;
+    std::string bad = ghostCfgRefusal(w, u);
+    if (bad.empty())
+      bad = routeRefusal(l, u, exits);
+    return bad;
+  };
+  if (std::string bad = cfg(*w1, first, true); !bad.empty())
+    return refuse("summarize.pair-cfg",
+                  "the first loop: " + bad +
+                      " (the ghost of pair is threaded through one block "
+                      "only; docs/design/LoopWriteRules.md, section 4.3, "
+                      "Q11)",
+                  first);
+  if (writeOnce) {
+    if (std::string bad = cfg(*w2, second, false); !bad.empty())
+      return refuse("summarize.pair-cfg",
+                    "the second loop: " + bad +
+                        " (the write-once claim is threaded through one "
+                        "block only)",
+                    second);
+    if (second->getBlock() != exitBlk)
+      return refuse("summarize.pair-cfg",
+                    "the second loop is not in the block the first loop "
+                    "exits to (the write-once claim passes from one loop "
+                    "to the other directly)",
+                    second);
+    for (Block *dest : first.getExits())
+      if (!llvm::all_of(dest->getPredecessors(), [&](Block *p) {
+            return p->getTerminator() == first.getOperation();
+          }))
+        return refuse("summarize.pair-cfg",
+                      "an exit block of the first loop has another "
+                      "predecessor (the write-once claim adds an argument "
+                      "to it)",
+                      first);
+  }
+
+  std::string name = (program.getSymName() + ".pair." + h1 + "." + h2).str();
+  if (SymbolTable::lookupSymbolIn(module, name))
+    return refuse("summarize.rule-name-clash",
+                  "the module has a symbol @" + name + " already", first);
+
+  LoopPairPlan plan;
+  plan.programName = name;
+  plan.updates = pairUpdates(*w1);
+  plan.second = second;
+  plan.secondUpdates = pairUpdates(*w2);
+  out.plan = std::move(plan);
+  out.rule["status"] = "applied";
+  // instrument-only makes no pair program
+  if (!writeOnce)
+    out.rule["pair_program"] = name;
+  return success();
+}
+
+LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
+                               StringRef h1, LoopOp second, StringRef h2,
+                               const MemoryRoles &roles,
+                               LoopEffectsOutcome &out) {
+  std::string heads = (h1 + "+" + h2).str();
+  out.rule = json::Object{{"rule", "effect"},
+                          {"heads", json::Array{h1.str(), h2.str()}}};
+  auto refuse = [&](StringRef kind, const Twine &msg, Operation *at) {
+    diag::error(kind,
+                "sea-summarize-loops{effect}: loops " + heads +
+                    " of program @" + program.getSymName() + " refused: " + msg,
+                at->getLoc());
+    out.rule["status"] = "refused";
+    out.rule["refusal"] = kind.str();
+    return failure();
+  };
+  LoopWritesRefusal why;
+  std::optional<LoopWrites> w1 = loopWrites(first, roles, why);
+  if (!w1)
+    return refuse(why.kind, why.message, why.at);
+  std::optional<LoopWrites> w2 = loopWrites(second, roles, why);
+  if (!w2)
+    return refuse(why.kind, why.message, why.at);
+
+  // each loop: the shape of the effect of one loop (Lemma E's IR checks
+  // and the first stage's restrictions)
+  for (auto [l, w, which] :
+       {std::make_tuple(first, &*w1, "the first loop"),
+        std::make_tuple(second, &*w2, "the second loop")}) {
+    if (!w->memory)
+      return refuse("summarize.effect-exit-memory",
+                    Twine(which) + " writes no memory", l);
+    for (const LoopWrite &u : w->updates) {
+      if (!u.fromState)
+        return refuse("summarize.write-not-state",
+                      "a write's offset or length is not a function of the "
+                      "head's arguments",
+                      u.op);
+      if (!isa<MemSetOp>(u.op) || !u.constantLength)
+        return refuse("summarize.effect-write-op",
+                      "an update other than a sea.memset of constant length "
+                      "(" +
+                          u.op->getName().getStringRef() + ")",
+                      u.op);
+    }
+    Block &hb = l.getHead();
+    const unsigned nIter = l.getIterInit().size();
+    for (unsigned k = 0; k < nIter; ++k)
+      if (k != *w->memory && isa<MemType>(hb.getArgument(k).getType()))
+        return refuse("summarize.effect-other-memory",
+                      Twine(which) + ": state component " + Twine(k) +
+                          " is a memory besides the written one",
+                      l);
+    Value mem = hb.getArgument(*w->memory);
+    for (const LoopWriteExit &e : w->exits) {
+      if (!e.operand)
+        return refuse("summarize.effect-exit-memory",
+                      "a sea.loop.exit passes no version of the written "
+                      "memory",
+                      e.op);
+      if (e.op->getOperand(*e.operand) != mem)
+        return refuse("summarize.effect-exit-writes",
+                      "a sea.loop.exit passes a written version of the "
+                      "memory, not the head's argument: the exiting "
+                      "iteration writes",
+                      e.op);
+    }
+    if (l.getExits().size() != 1 || w->exits.empty())
+      return refuse("summarize.effect-loops-chain",
+                    Twine(which) +
+                        " has not exactly one exit, left by a sea.loop.exit "
+                        "(the first stage takes one exit per loop: the trip "
+                        "count and the chain pass there)",
+                    l);
+  }
+
+  // the chain: L2's initial written memory is L1's exit memory itself,
+  // used by L2 only
+  Block *exitBlk = first.getExits()[0];
+  Value m2 = second.getIterInit()[*w2->memory];
+  auto arg = dyn_cast<BlockArgument>(m2);
+  bool chain = arg && arg.getOwner() == exitBlk && m2.hasOneUse() &&
+               llvm::all_of(exitBlk->getPredecessors(), [&](Block *p) {
+                 return p->getTerminator() == first.getOperation();
+               });
+  if (chain)
+    for (const LoopWriteExit &e : w1->exits)
+      chain &= *e.operand == arg.getArgNumber();
+  if (!chain)
+    return refuse("summarize.effect-loops-chain",
+                  "the second loop's initial written memory is not the first "
+                  "loop's exit memory (the argument of its exit block, which "
+                  "only the first loop reaches), or that memory has another "
+                  "use",
+                  second);
+  Block *exit2 = second.getExits()[0];
+  if (!llvm::all_of(exit2->getPredecessors(), [&](Block *p) {
+        return p->getTerminator() == second.getOperation();
+      }))
+    return refuse("summarize.effect-loops-chain",
+                  "the second loop's exit block has another predecessor (the "
+                  "trip counts are compared there)",
+                  second);
+
+  // L2's operands are computed before L1 (Theorem E-k's x2 and s02)
+  {
+    DominanceInfo dom(program);
+    SmallVector<Value> ops(second.getIns());
+    for (auto [k, iv] : llvm::enumerate(second.getIterInit()))
+      if (k != *w2->memory && isa<IntegerType>(iv.getType()))
+        ops.push_back(iv);
+    for (Value o : ops)
+      if (!dom.properlyDominates(o, first))
+        return refuse("summarize.pair-operands",
+                      "an input or an integer initial state value of the "
+                      "second loop is defined after the first loop (Theorem "
+                      "E-k: the second loop's start depends on the memory "
+                      "only)",
+                      o.getDefiningOp() ? o.getDefiningOp()
+                                        : second.getOperation());
+  }
+  // one base b for all tiles, and one value function: the same integer
+  // inputs
+  if (!w1->updates.empty() && !w2->updates.empty() &&
+      first.getIns()[w1->base] != second.getIns()[w2->base])
+    return refuse("summarize.effect-loops-base",
+                  "the loops' bases are not one SSA value (the tiles of both "
+                  "loops are offsets from one base pointer)",
+                  second);
+  {
+    SmallVector<Value> x1 = integersOf(first.getIns());
+    SmallVector<Value> x2 = integersOf(second.getIns());
+    if (x1 != x2)
+      return refuse("summarize.effect-loops-inputs",
+                    "the loops' integer inputs are not the same values in "
+                    "the same order (value, the tile functions and the trip "
+                    "counts of both loops are functions of one input)",
+                    second);
+  }
+
+  // names (a generated rank of the loop is shared, e.g. with pair)
+  std::string p = program.getSymName().str();
+  for (auto [l, h] : {std::make_pair(first, h1), std::make_pair(second, h2)}) {
+    std::string base = p + ".loop." + h.str();
+    for (const char *sfx : {".tile.lo", ".tile.len", ".trips.0"})
+      if (SymbolTable::lookupSymbolIn(module, base + sfx))
+        return refuse("summarize.rule-name-clash",
+                      "the module has a symbol @" + base + sfx + " already", l);
+    if (Operation *r = SymbolTable::lookupSymbolIn(module, base + ".rank")) {
+      auto tag = r->getAttrOfType<DictionaryAttr>(kSummaryGeneratedAttr);
+      auto role = tag ? tag.getAs<StringAttr>("role") : StringAttr();
+      if (!role || role.getValue() != "rank")
+        return refuse("summarize.rule-name-clash",
+                      "the module has a symbol @" + base + ".rank already", l);
+    }
+  }
+  if (SymbolTable::lookupSymbolIn(module,
+                                  p + ".loop." + h1.str() + ".effect.value"))
+    return refuse("summarize.rule-name-clash",
+                  "the module has a symbol @" + p + ".loop." + h1 +
+                      ".effect.value already",
+                  first);
+
+  out.plan = LoopEffectsPlan{first, second, h1.str(), h2.str(), w1, w2};
+  out.rule["status"] = "applied";
+  // the box.set's range check (Sea.boxSet's guard): --check-inb of the
+  // program, as for one loop
+  out.rule["rests_on"] = json::Array{json::Object{
+      {"program", program.getSymName().str()}, {"check", "check-inb"}}};
+  return success();
+}
+
+LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
+                               const LoopEffectsPlan &plan, bool summarize,
+                               LoopRuleOutcome &out1, LoopRuleOutcome &out2) {
+  LoopOp first = plan.first, second = plan.second;
+  OpBuilder b(module.getContext());
+  Builder ab(module.getContext());
+  Type i1 = b.getI1Type(), i8 = b.getI8Type(), i64 = b.getI64Type();
+  std::string p = program.getSymName().str();
+  auto call = [&](Location loc, StringRef name, Type res, ValueRange args) {
+    return CallOp::create(b, loc, TypeRange{res}, name, args, ArrayAttr(),
+                          ArrayAttr())
+        .getResult(0);
+  };
+  auto c64 = [&](Location loc, uint64_t v) {
+    return ConstOp::create(b, loc, i64, IntegerAttr::get(i64, v)).getResult();
+  };
+  auto named = [&](StringRef n, Location loc) {
+    return NameLoc::get(b.getStringAttr(n), loc);
+  };
+  // the manifest's arguments of a value list
+  auto argsJson = [&](StringRef from, ValueRange vs) {
+    json::Array a;
+    for (auto [k, v] : llvm::enumerate(vs))
+      if (isa<IntegerType>(v.getType()))
+        a.push_back(json::Object{{"from", from.str()},
+                                 {"index", unsigned(k)},
+                                 {"type", typeText(v.getType())}});
+    return a;
+  };
+  auto declare = [&](LoopRuleOutcome &out, StringRef head, StringRef name,
+                     StringRef role, ArrayRef<Type> in, Type res,
+                     json::Array fnArgs, std::optional<unsigned> exit) {
+    OpBuilder::InsertionGuard g(b);
+    b.setInsertionPointToEnd(module.getBody());
+    auto fn =
+        FuncOp::create(b, program.getLoc(), name, b.getFunctionType(in, {res}),
+                       b.getStringAttr("private"), ArrayAttr(), ArrayAttr());
+    SmallVector<NamedAttribute> tag{
+        ab.getNamedAttr("program", program.getSymNameAttr()),
+        ab.getNamedAttr("head", ab.getStringAttr(head)),
+        ab.getNamedAttr("role", ab.getStringAttr(role))};
+    if (exit)
+      tag.push_back(ab.getNamedAttr("exit", ab.getI64IntegerAttr(*exit)));
+    fn->setAttr(kSummaryGeneratedAttr, ab.getDictionaryAttr(tag));
+    json::Object o{{"name", name.str()},
+                   {"role", role.str()},
+                   {"args", std::move(fnArgs)},
+                   {"omitted", json::Array()}};
+    if (exit)
+      o["exit"] = *exit;
+    out.functions.push_back(std::move(o));
+    ++out.declared;
+  };
+
+  struct Loop {
+    LoopOp l;
+    std::string head, base;
+    const LoopWrites *w;
+    LoopRuleOutcome *out;
+  };
+  Loop loops[2] = {{first, plan.h1, p + ".loop." + plan.h1, &*plan.w1, &out1},
+                   {second, plan.h2, p + ".loop." + plan.h2, &*plan.w2, &out2}};
+  // x: the integer inputs (one list for both loops, checked)
+  SmallVector<Value> xOut = integersOf(first.getIns());
+  SmallVector<Type> xTypes;
+  for (Value v : xOut)
+    xTypes.push_back(v.getType());
+  std::string valueName = loops[0].base + ".effect.value";
+  auto tileLo = [&](unsigned j) { return loops[j].base + ".tile.lo"; };
+  auto tileLen = [&](unsigned j) { return loops[j].base + ".tile.len"; };
+  auto rankOf = [&](unsigned j) { return loops[j].base + ".rank"; };
+  auto tripsOf = [&](unsigned j) { return loops[j].base + ".trips.0"; };
+
+  // declarations
+  {
+    json::Array insArgs = argsJson("ins", first.getIns());
+    json::Array rArgs{json::Object{{"from", "rank"}, {"type", "i64"}}};
+    for (const json::Value &v : insArgs)
+      rArgs.push_back(v);
+    SmallVector<Type> rTypes{i64};
+    llvm::append_range(rTypes, xTypes);
+    json::Array vArgs{json::Object{{"from", "offset"}, {"type", "i64"}}};
+    for (const json::Value &v : insArgs)
+      vArgs.push_back(v);
+    declare(out1, plan.h1, valueName, "effect.value", rTypes, i8,
+            std::move(vArgs), std::nullopt);
+    for (unsigned j = 0; j < 2; ++j) {
+      Loop &L = loops[j];
+      declare(*L.out, L.head, tileLo(j), "tile.lo", rTypes, i64,
+              json::Array(rArgs), std::nullopt);
+      declare(*L.out, L.head, tileLen(j), "tile.len", rTypes, i64,
+              json::Array(rArgs), std::nullopt);
+      if (!SymbolTable::lookupSymbolIn(module, rankOf(j))) {
+        SmallVector<Type> st;
+        json::Array sArgs = argsJson("state", L.l.getIterInit());
+        for (Value v : integersOf(L.l.getIterInit()))
+          st.push_back(v.getType());
+        llvm::append_range(st, xTypes);
+        for (const json::Value &v : insArgs)
+          sArgs.push_back(v);
+        declare(*L.out, L.head, rankOf(j), "rank", st, i64, std::move(sArgs),
+                std::nullopt);
+      }
+      SmallVector<Type> tt(xTypes);
+      json::Array tArgs(insArgs);
+      for (auto [k, t] : llvm::enumerate(L.l.getExits()[0]->getArgumentTypes()))
+        if (isa<IntegerType>(t)) {
+          tt.push_back(t);
+          tArgs.push_back(json::Object{
+              {"from", "exit"}, {"index", unsigned(k)}, {"type", typeText(t)}});
+        }
+      declare(*L.out, L.head, tripsOf(j), "trips", tt, i64, std::move(tArgs),
+              0u);
+    }
+  }
+
+  // before each loop: rank(s0) == 0; before L1 also lo0, before L2 the
+  // end of the range (T = trips_1(x, v1))
+  Block *exitBlk = first.getExits()[0];
+  SmallVector<Value> v1 = integersOf(exitBlk->getArguments());
+  Value lo0, end;
+  for (unsigned j = 0; j < 2; ++j) {
+    Loop &L = loops[j];
+    Location loc = L.l.getLoc();
+    b.setInsertionPoint(L.l);
+    SmallVector<Value> a = integersOf(L.l.getIterInit());
+    llvm::append_range(a, xOut);
+    Value r0 = call(loc, rankOf(j), i64, a);
+    Value ok = ICmpOp::create(b, loc, ICmpPredicate::eq, r0, c64(loc, 0));
+    auto ra = AssertOp::create(b, named(kLoopRankInitName, loc), ok);
+    L.out->outerAsserts.push_back({ra, "rank.init"});
+    if (j == 0) {
+      if (summarize) {
+        SmallVector<Value> la{c64(loc, 0)};
+        llvm::append_range(la, xOut);
+        lo0 = call(loc, tileLo(0), i64, la);
+      }
+    } else {
+      SmallVector<Value> ta(xOut);
+      llvm::append_range(ta, v1);
+      Value T = call(loc, tripsOf(0), i64, ta);
+      SmallVector<Value> ea{T};
+      llvm::append_range(ea, xOut);
+      if (summarize)
+        end = call(loc, tileLo(0), i64, ea);
+      // after L2: its trip count is L1's (L2's exit block, which only L2
+      // reaches, sees L1's exit values)
+      Block *exit2 = L.l.getExits()[0];
+      b.setInsertionPointToStart(exit2);
+      Location el = L.l.getLoc();
+      SmallVector<Value> t2(xOut);
+      llvm::append_range(t2, integersOf(exit2->getArguments()));
+      Value T2 = call(el, tripsOf(1), i64, t2);
+      Value same = ICmpOp::create(b, el, ICmpPredicate::eq, T2, T);
+      auto ta2 = AssertOp::create(b, named(kLoopTripsName, el), same);
+      L.out->outerAsserts.push_back({ta2, "trips"});
+    }
+  }
+
+  // in each body
+  for (unsigned j = 0; j < 2; ++j) {
+    Loop &L = loops[j];
+    LoopOp l = L.l;
+    Location loc = l.getLoc();
+    Block &hb = l.getHead();
+    SmallVector<Value> x = integersOf(l.getInArgs());
+    Value bArg = l.getInArgs()[L.w->base];
+    b.setInsertionPointToStart(&hb);
+    SmallVector<Value> sa = integersOf(l.getStateArgs());
+    llvm::append_range(sa, x);
+    Value r = call(loc, rankOf(j), i64, sa);
+    auto tileAt = [&](unsigned k, Location at, Value rr) {
+      SmallVector<Value> ta{rr};
+      llvm::append_range(ta, x);
+      return std::make_pair(call(at, tileLo(k), i64, ta),
+                            call(at, tileLen(k), i64, ta));
+    };
+    auto [lo, len] = tileAt(j, loc, r);
+    // within, after each update (footprint's formula)
+    Instrumenter ins(l);
+    for (const LoopWrite &u : L.w->updates) {
+      Location ul = u.op->getLoc();
+      ins.b.setInsertionPointAfter(u.op);
+      OpBuilder &ib = ins.b;
+      Value o = ins.offset(u, ul);
+      Value ln = ins.length(u, ul);
+      Value d = SubOp::create(ib, ul, o, lo, UnitAttr());
+      Value zero =
+          ICmpOp::create(ib, ul, ICmpPredicate::eq, ln, ins.c64(ul, 0));
+      Value start = ICmpOp::create(ib, ul, ICmpPredicate::ule, d, len);
+      Value room = SubOp::create(ib, ul, len, d, UnitAttr());
+      Value fits = ICmpOp::create(ib, ul, ICmpPredicate::ule, ln, room);
+      Value both = AndOp::create(ib, ul, start, fits);
+      Value ok = OrOp::create(ib, ul, zero, both);
+      auto a = AssertOp::create(ib, named(kLoopWithinName, ul), ok);
+      L.out->assertRoles[a] = "within";
+    }
+    SmallVector<Operation *> terms;
+    for (Block &blk : l.getBody())
+      if (isa<LoopNextOp, LoopExitOp>(blk.getTerminator()))
+        terms.push_back(blk.getTerminator());
+    for (Operation *t : terms) {
+      Location tl = t->getLoc();
+      b.setInsertionPoint(t);
+      if (auto next = dyn_cast<LoopNextOp>(t)) {
+        // value: every byte of the tile holds value(lo + t)
+        Value m1 = next.getValues()[*L.w->memory];
+        auto box = BoxAllOp::create(b, tl, i1, ValueRange{len},
+                                    b.getDenseI64ArrayAttr({0}),
+                                    b.getDenseI64ArrayAttr({1}));
+        Block *body = new Block;
+        box.getBody().push_back(body);
+        Value tv = body->addArgument(i64, tl);
+        {
+          OpBuilder::InsertionGuard g(b);
+          b.setInsertionPointToStart(body);
+          Value e = AddOp::create(b, tl, lo, tv, UnitAttr());
+          Value q = PtrAddOp::create(b, tl, bArg.getType(), bArg, e);
+          Value xv = LoadOp::create(b, tl, i8, m1, q, IntegerAttr());
+          Value want8 = callValue(b, tl, valueName, e, x);
+          YieldOp::create(b, tl,
+                          ICmpOp::create(b, tl, ICmpPredicate::eq, xv, want8));
+        }
+        auto va =
+            AssertOp::create(b, named(kLoopValueName, tl), box.getResult());
+        L.out->assertRoles[va] = "value";
+        // exact numbering: rank(s') == r + 1, without wrap
+        SmallVector<Value> na = integersOf(next.getValues());
+        llvm::append_range(na, x);
+        Value r1 = call(tl, rankOf(j), i64, na);
+        Value rp = AddOp::create(b, tl, r, c64(tl, 1), UnitAttr());
+        Value step = AndOp::create(
+            b, tl, ICmpOp::create(b, tl, ICmpPredicate::eq, r1, rp),
+            ICmpOp::create(b, tl, ICmpPredicate::ugt, rp, r));
+        auto sa2 = AssertOp::create(b, named(kLoopRankStepName, tl), step);
+        L.out->assertRoles[sa2] = "rank.step";
+        if (j == 0) {
+          // adjacency: L1(r), L2(r), L1(r + 1), each sum without wrap
+          auto [lo2, len2] = tileAt(1, tl, r);
+          SmallVector<Value> na1{rp};
+          llvm::append_range(na1, x);
+          Value loN = call(tl, tileLo(0), i64, na1);
+          Value e1 = AddOp::create(b, tl, lo, len, UnitAttr());
+          Value e2 = AddOp::create(b, tl, lo2, len2, UnitAttr());
+          Value c1 = AndOp::create(
+              b, tl, ICmpOp::create(b, tl, ICmpPredicate::eq, lo2, e1),
+              ICmpOp::create(b, tl, ICmpPredicate::uge, e1, lo));
+          Value c2 = AndOp::create(
+              b, tl, ICmpOp::create(b, tl, ICmpPredicate::eq, loN, e2),
+              ICmpOp::create(b, tl, ICmpPredicate::uge, e2, lo2));
+          auto aa = AssertOp::create(b, named(kLoopAdjacentName, tl),
+                                     AndOp::create(b, tl, c1, c2));
+          L.out->assertRoles[aa] = "adjacent";
+        }
+        continue;
+      }
+      auto exit = cast<LoopExitOp>(t);
+      SmallVector<Value> ta(x);
+      llvm::append_range(ta, integersOf(exit.getValues()));
+      Value T = call(tl, tripsOf(j), i64, ta);
+      auto tr =
+          AssertOp::create(b, named(kLoopTripsName, tl),
+                           ICmpOp::create(b, tl, ICmpPredicate::eq, r, T));
+      L.out->assertRoles[tr] = "trips";
+    }
+  }
+
+  if (!summarize)
+    return success();
+  // the summarizer's box.set at L2's exit
+  LoopEffectPlan ep;
+  ep.memory = *plan.w2->memory;
+  ep.base = plan.w2->base;
+  ep.valueName = valueName;
+  // the exit ops as they are now (a per-loop rule may have rebuilt them;
+  // the operand of the written memory is unchanged: checked, one exit)
+  unsigned memOperand = *plan.w2->exits.front().operand;
+  for (Block &blk : second.getBody())
+    if (isa<LoopExitOp>(blk.getTerminator()))
+      ep.exitOperand[blk.getTerminator()] = memOperand;
+  ep.multiM0 = first.getIterInit()[*plan.w1->memory];
+  ep.multiBase = first.getIns()[plan.w1->base];
+  ep.multiLo0 = lo0;
+  ep.multiEnd = end;
+  ep.multiIns = xOut;
+  out2.effect = std::move(ep);
+  return success();
+}
+
+LogicalResult addPairWriteOnce(LoopOp first, const LoopPairPlan &plan,
+                               LoopRuleOutcome &out1, LoopRuleOutcome &out2) {
+  LoopOp second = plan.second;
+  if (plan.updates.empty())
+    return postconditionFailed("sea-summarize-loops",
+                               "a pair of loops without updates of the first",
+                               first.getOperation());
+  OpBuilder b(first);
+  Location loc = first.getLoc();
+  Type i8 = b.getI8Type();
+  Type memTy = plan.updates.front().op->getResult(0).getType();
+  Value z8 = ConstOp::create(b, loc, i8, IntegerAttr::get(i8, 0));
+  Value w0 = MemConstOp::create(b, loc, memTy, z8, b.getUnitAttr()).getResult();
+  unsigned n1 = threadWriteOnce(first, plan.updates, w0, /*exits=*/true, out1);
+  Value w1 = second->getBlock()->getArguments().back();
+  unsigned n2 =
+      threadWriteOnce(second, plan.secondUpdates, w1, /*exits=*/false, out2);
+  if (n1 != plan.updates.size() || n2 != plan.secondUpdates.size())
+    return postconditionFailed("sea-summarize-loops",
+                               "a listed update of the written memory got "
+                               "no write-once assert",
+                               first.getOperation());
+  return success();
+}
+
+namespace {
+
+/// The value the summary region `r` (one block, pure integer ops, a
+/// sea.yield) gives on `args`, its ops cloned at the builder's insertion
+/// point.
+Value applyRegion(OpBuilder &b, Region &r, ValueRange args) {
+  IRMapping map;
+  Block &blk = r.front();
+  map.map(blk.getArguments(), args);
+  for (Operation &op : blk.without_terminator())
+    b.clone(op, map);
+  return map.lookup(cast<YieldOp>(blk.getTerminator()).getValue());
+}
+
+} // namespace
+
+FailureOr<ProgramOp> buildPairProgram(ModuleOp module, ProgramOp program,
+                                      LoopOp loop, const LoopPairPlan &plan,
+                                      PairProgramInfo &info) {
+  const bool two = bool(plan.second);
+  IRMapping pmap;
+  auto q = cast<ProgramOp>(program->clone(pmap));
+  q.setSymName(plan.programName);
+  module.getBody()->getOperations().insertAfter(program->getIterator(), q);
+  auto L = cast<LoopOp>(pmap.lookup(loop.getOperation()));
+  // B's loop: the same one, or L2 (only L1's exits reach it: it goes with
+  // them)
+  auto L2 =
+      two ? cast<LoopOp>(pmap.lookup(LoopOp(plan.second).getOperation())) : L;
+  const SmallVector<LoopPairUpdate> &bUpdates =
+      two ? plan.secondUpdates : plan.updates;
+  Region &region = q.getBody();
+  Block *pre = L->getBlock();
+  Location loc = L.getLoc();
+  OpBuilder b(q.getContext());
+  Type i8 = b.getI8Type(), i64 = b.getI64Type(), i1 = b.getI1Type();
+  SmallVector<Value> x(L.getIns()), x2(L2.getIns());
+  SmallVector<Value> xInts = integersOf(x);
+
+  uint64_t nextSite = 0;
+  q.walk([&](NondetSiteOpInterface s) {
+    if (std::optional<uint64_t> n = s.getSite())
+      nextSite = std::max<uint64_t>(nextSite, *n + 1);
+  });
+  // the body's site ops, in order: renumbered in each copy
+  auto siteOpsOf = [&](LoopOp l, std::vector<uint64_t> &sites) {
+    SmallVector<Operation *> ops;
+    l.getBody().walk([&](NondetSiteOpInterface s) {
+      if (std::optional<uint64_t> n = s.getSite()) {
+        ops.push_back(s);
+        sites.push_back(*n);
+      }
+    });
+    return ops;
+  };
+  SmallVector<Operation *> aSiteOps = siteOpsOf(L, info.bodySites);
+  SmallVector<Operation *> bSiteOps =
+      two ? siteOpsOf(L2, info.secondBodySites) : aSiteOps;
+  auto fresh = [&](LoopOp l, StringRef name, std::vector<uint64_t> &sites) {
+    SmallVector<Value> st;
+    for (Type t : l.getIterInit().getTypes()) {
+      sites.push_back(nextSite);
+      IntegerAttr site = b.getI64IntegerAttr(nextSite++);
+      if (isa<MemType>(t))
+        st.push_back(MemNondetOp::create(b, loc, t, b.getStringAttr(name), site,
+                                         ArrayAttr()));
+      else
+        st.push_back(NondetOp::create(b, loc, t, b.getStringAttr(name), site,
+                                      ArrayAttr()));
+    }
+    return st;
+  };
+  auto invOf = [&](LoopOp l, ValueRange s, ValueRange ins) {
+    SmallVector<Value> args(s);
+    llvm::append_range(args, ins);
+    return applyRegion(b, l.getInv(), args);
+  };
+  // a copy of the body at the end of the program's region, its sites
+  // renumbered; the copy's head
+  auto copyBody = [&](LoopOp l, ArrayRef<Operation *> siteOps, IRMapping &map,
+                      std::vector<uint64_t> &sites) {
+    l.getBody().cloneInto(&region, region.end(), map);
+    for (Operation *op : siteOps) {
+      sites.push_back(nextSite);
+      map.lookup(op)->setAttr("site", b.getI64IntegerAttr(nextSite++));
+    }
+    return map.lookup(&l.getHead());
+  };
+  auto copyOf = [&](IRMapping &map, Value v) {
+    return map.lookupOrDefault(pmap.lookupOrDefault(v));
+  };
+  auto lengthOf = [&](IRMapping &map, const LoopPairUpdate &up, Location ul) {
+    LoopPairUpdate c = up;
+    if (up.length)
+      c.length = copyOf(map, up.length);
+    return pairLength(b, c, ul);
+  };
+  // the copy's sea.loop.next and sea.loop.exit ops, with the blocks of
+  // `l` they end
+  auto terminatorsOf = [&](LoopOp l, IRMapping &map) {
+    SmallVector<std::pair<Block *, Operation *>> ts;
+    for (Block &blk : l.getBody())
+      if (isa<LoopNextOp, LoopExitOp>(blk.getTerminator()))
+        ts.push_back({&blk, map.lookup(&blk)->getTerminator()});
+    return ts;
+  };
+
+  // A: a fresh state with Inv, one iteration that marks its writes in G
+  b.setInsertionPoint(L);
+  SmallVector<Value> sa = fresh(L, "sea.pair.a.state", info.aFresh);
+  AssumeOp::create(b, loc, invOf(L, sa, x));
+  IRMapping amap;
+  Block *aHead = copyBody(L, aSiteOps, amap, info.aSites);
+  {
+    SmallVector<Value> ops(sa);
+    llvm::append_range(ops, x);
+    // the loop's block keeps its ids (on the loop op, its terminator)
+    BrOp::create(b, loc, ops, aHead)
+        ->setDiscardableAttrs(L->getDiscardableAttrDictionary());
+  }
+  // G: unmarked at the top of A, the last mark after the updates (in one
+  // block U of the body)
+  Value g0, g;
+  Block *u = nullptr;
+  if (!plan.updates.empty()) {
+    Operation *first =
+        copyOf(amap, plan.updates.front().op->getResult(0)).getDefiningOp();
+    auto memTy = cast<MemType>(first->getResult(0).getType());
+    u = pmap.lookup(plan.updates.front().op->getBlock());
+    b.setInsertionPointToStart(aHead);
+    Value z8 = ConstOp::create(b, loc, i8, IntegerAttr::get(i8, 0));
+    g0 = g = MemConstOp::create(b, loc, memTy, z8, b.getUnitAttr()).getResult();
+    b.setInsertionPointToStart(first->getBlock());
+    Value one8 = ConstOp::create(b, loc, i8, IntegerAttr::get(i8, 1));
+    for (const LoopPairUpdate &up : plan.updates) {
+      Operation *op = copyOf(amap, up.op->getResult(0)).getDefiningOp();
+      Location ul = op->getLoc();
+      b.setInsertionPointAfter(op);
+      Value l = lengthOf(amap, up, ul);
+      g = MemSetOp::create(b, ul, memTy, g, copyOf(amap, up.ptr), one8, l,
+                           b.getUnitAttr(), IntegerAttr(), UnitAttr())
+              .getResult();
+    }
+  }
+
+  // B: a fresh state with Inv (and, for the same loop, a larger rank), one
+  // iteration whose writes are checked against G
+  Block *bEntry = new Block;
+  region.push_back(bEntry);
+  Value gb = g ? bEntry->addArgument(g.getType(), loc) : Value();
+  {
+    DominanceInfo dom(L);
+    for (auto [blk, t] : terminatorsOf(L, amap)) {
+      b.setInsertionPoint(t);
+      Operation *nt;
+      if (isa<LoopNextOp>(t) || two) {
+        // the marks reach it (U dominates it) or none does (routeRefusal)
+        SmallVector<Value> gs;
+        if (g)
+          gs.push_back(dom.dominates(u, blk) ? g : g0);
+        nt = BrOp::create(b, t->getLoc(), gs, bEntry);
+      } else {
+        // an exiting iteration has no later one
+        nt = UnreachableOp::create(b, t->getLoc());
+      }
+      nt->setDiscardableAttrs(t->getDiscardableAttrDictionary());
+      t->erase();
+    }
+  }
+  b.setInsertionPointToEnd(bEntry);
+  SmallVector<Value> sb = fresh(L2, "sea.pair.b.state", info.bFresh);
+  AssumeOp::create(b, loc, invOf(L2, sb, x2));
+  if (!two) {
+    auto rankOf = [&](ValueRange s) {
+      SmallVector<Value> args = integersOf(s);
+      llvm::append_range(args, xInts);
+      return CallOp::create(b, loc, TypeRange{i64}, plan.rankName, args,
+                            ArrayAttr(), ArrayAttr())
+          .getResult(0);
+    };
+    Value ra = rankOf(sa);
+    Value rb = rankOf(sb);
+    AssumeOp::create(b, loc,
+                     ICmpOp::create(b, loc, ICmpPredicate::ult, ra, rb));
+  }
+  IRMapping bmap;
+  Block *bHead = copyBody(L2, bSiteOps, bmap, info.bSites);
+  Operation *entryBr = nullptr;
+  {
+    b.setInsertionPointToEnd(bEntry);
+    SmallVector<Value> ops(sb);
+    llvm::append_range(ops, x2);
+    entryBr = BrOp::create(b, loc, ops, bHead);
+  }
+  for (const LoopPairUpdate &up : bUpdates) {
+    if (!gb)
+      break;
+    Operation *op = copyOf(bmap, up.op->getResult(0)).getDefiningOp();
+    Location ul = op->getLoc();
+    b.setInsertionPoint(op);
+    Value l = lengthOf(bmap, up, ul);
+    Value ptr = copyOf(bmap, up.ptr);
+    auto box =
+        BoxAllOp::create(b, ul, i1, ValueRange{l}, b.getDenseI64ArrayAttr({0}),
+                         b.getDenseI64ArrayAttr({1}));
+    Block *body = new Block;
+    box.getBody().push_back(body);
+    Value t = body->addArgument(i64, ul);
+    {
+      OpBuilder::InsertionGuard guard(b);
+      b.setInsertionPointToStart(body);
+      Value z8 = ConstOp::create(b, ul, i8, IntegerAttr::get(i8, 0));
+      Value qp = PtrAddOp::create(b, ul, ptr.getType(), ptr, t);
+      Value v = LoadOp::create(b, ul, i8, gb, qp, IntegerAttr());
+      Value e = ICmpOp::create(b, ul, ICmpPredicate::eq, v, z8);
+      YieldOp::create(b, ul, e);
+    }
+    auto a = AssertOp::create(
+        b, NameLoc::get(b.getStringAttr(kPairDisjointName), ul),
+        box.getResult());
+    info.disjoint.push_back(a);
+  }
+  for (auto [blk, t] : terminatorsOf(L2, bmap)) {
+    b.setInsertionPoint(t);
+    HaltOp::create(b, t->getLoc())
+        ->setDiscardableAttrs(t->getDiscardableAttrDictionary());
+    t->erase();
+  }
+  // block ids (when the program has them): A's blocks keep the body's
+  // (the loop goes), B's get derived ones, `<id>.b`, and B's entry one
+  // derived from the loop's block
+  if (llvm::any_of(region, [](Block &blk) { return bool(blockIdsOf(&blk)); })) {
+    BlockIdNamer namer(q);
+    BlockIdNamer::set(entryBr, namer.derive(pre, "pb"));
+    for (Block &blk : L2.getBody()) {
+      Operation *t = bmap.lookup(&blk)->getTerminator();
+      ArrayAttr ids = blockIdsOf(t->getBlock());
+      if (!ids)
+        continue;
+      SmallVector<Attribute> renamed;
+      for (Attribute id : ids)
+        renamed.push_back(
+            namer.fresh((cast<StringAttr>(id).getValue() + ".b").str()));
+      t->setAttr(kBlockIdsAttr, ArrayAttr::get(q.getContext(), renamed));
+    }
+  }
+
+  // the loop goes; so do the blocks that only its exits reach (L2 among
+  // them, for two loops)
+  b.setInsertionPoint(L);
+  L->erase();
+  llvm::SmallPtrSet<Block *, 32> reach;
+  SmallVector<Block *> work{&region.front()};
+  reach.insert(&region.front());
+  while (!work.empty())
+    for (Block *succ : work.pop_back_val()->getSuccessors())
+      if (reach.insert(succ).second)
+        work.push_back(succ);
+  SmallVector<Block *> dead;
+  for (Block &blk : region)
+    if (!reach.contains(&blk))
+      dead.push_back(&blk);
+  for (Block *blk : dead)
+    blk->dropAllReferences();
+  for (Block *blk : dead) {
+    blk->dropAllDefinedValueUses();
+    blk->erase();
+  }
+  return q;
 }
 
 } // namespace sea

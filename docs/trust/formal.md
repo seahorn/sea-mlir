@@ -54,6 +54,11 @@ and
 [`SeaBed/Shallow/LoopWriteMulti.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMulti.lean);
 the sea-bed manual describes them in
 ["Loops that write memory"](https://seahorn.github.io/sea-bed/).
+The free-memory premise of the instances is proved for pointer-indexed
+memories and, in
+[`SeaBed/Shallow/AMem.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/AMem.lean),
+for address-indexed ones (shallow model only; the deep embedding does not
+read `!sea.addr` yet).
 Program-level forms of some of them are not proved yet; the note says which.
 
 Not covered: the core of the dialect only, not every op. It does not

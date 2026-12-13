@@ -37,6 +37,11 @@ decides, over symbolic values:
             term of a load at address x is tau = x - a, and
             key(tau) = x; distinct k give distinct cells           (unsat)
 
+straddle and indomain are the cross-check at small widths of the fact the
+pass relies on at 64 bits, which the lemma modules of
+utils/gen-straddle-lemmas.py prove (gate utils/check-straddle-lemmas.py,
+entries w <= 8 and loads w' <= 16).
+
 The expected answers are in parentheses; any other answer is printed as a
 FAIL and the exit status is 1.
 

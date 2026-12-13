@@ -1,10 +1,13 @@
 REQUIRES: z3
 The semantics questions of sea-instantiate-assumes, derived with z3 at
-index widths 4..8 (utils/derive-instances.py; 64 by hand): the domain
+index widths 4..8 (utils/derive-instances.py): the domain
 assert and its wrap bound, entries that neither wrap nor overlap, the
 entries a straddling load reads (modular for powers of two; in the domain
 for every entry width 1..8 and load width 1..16), the box domain with
-lo = 0 and step = 1, and the keyed term.
+lo = 0 and step = 1, and the keyed term. The straddle fact at 64 bits is
+checked by lemma modules (test/VC/straddle-lemmas.test and the gate
+utils/check-straddle-lemmas.py); straddle and indomain here are its
+cross-check at small widths.
 RUN: %python %sea_src_root/utils/derive-instances.py --z3 %z3 --widths 4-8 | FileCheck %s
 CHECK-NOT: FAIL
 CHECK: ok width=4 wrap w=4: sat

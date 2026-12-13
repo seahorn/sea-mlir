@@ -1,0 +1,1091 @@
+// The loop write rule effect over two loops end to end
+// (docs/design/LoopWriteRules.md, section 4.2, "Several loops", Theorem
+// E-k; section 1.2, use 3, reduced): L1 writes the first half of each
+// 8-byte cell, L2 the second half, n <= 7 cells of a 64-byte object. The
+// client's side file defines per loop the tile (8 r and 8 r + 4, length
+// 4), the rank (the counter), the trip count (n), and one value (1).
+// After L2, a claim at an arbitrary byte k of the object: below 8 n it is
+// 1 (coverage), at or above it keeps its initial value (the count). The
+// summarized program proves it for every n the contract allows (the
+// box.set's count is symbolic, under --seam); each mutant fails its own
+// obligation with a replayed counterexample, in the summarized program
+// and in the instrumented one unrolled.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{rules} = sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops
+// DEFINE: %{vc} = sea-vc --link=%t/defs.mlir --lower --seam
+// RUN: %{rules}='effect=1+5 strip-markers=true manifest=%t/m.json' %t/main.mlir -o %t/obl.mlir
+// RUN: %{rules}='effect=1+5 instrument-only=true manifest=%t/p.json' %t/main.mlir -o %t/p.mlir
+
+// The use-3 shape: the obligations and the claim hold for every n <= 7,
+// every access is in bounds (the box.set's included), and the claim holds
+// on runs of the source unrolled past the contract's bound.
+// RUN: %{vc} --program=hv %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --ackermannize=off --check-inb --program=hv %t/obl.mlir | FileCheck %s --check-prefix=INB
+// RUN: %{vc} --unroll=9 --unroll-check-cuts --program=hv %t/p.mlir | FileCheck %s --check-prefix=BOUNDED
+// PROVED-NOT: summary-cex
+// PROVED: result: unsat
+// INB: check-inb.parts: {{.*}}sat=0 unknown=0
+// INB: result: unsat
+// BOUNDED: unroll-cuts: unreachable
+// BOUNDED: result: unsat
+
+// L2's halves one byte late (its tile functions follow its writes): a gap
+// at 8 r + 4 and an overlap with L1's next tile, sea.loop.adjacent.
+// RUN: %{vc} --program=shift %t/obl.mlir | FileCheck %s --check-prefix=SHIFT
+// RUN: %{vc} --unroll=9 --program=shift %t/p.mlir | FileCheck %s --check-prefix=SHIFT
+// SHIFT: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.adjacent
+// SHIFT: validate: checked={{[0-9]+}} mismatches=0
+// SHIFT: result: sat
+
+// L2 runs n + 1 iterations (its trip count n + 1): each loop's own trip
+// count holds, the common one fails after L2, sea.loop.trips (the box.set
+// of n rounds would miss L2's last half).
+// RUN: %{vc} --program=trips %t/obl.mlir | FileCheck %s --check-prefix=TRIPS
+// RUN: %{vc} --unroll=9 --program=trips %t/p.mlir | FileCheck %s --check-prefix=TRIPS
+// TRIPS: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.trips
+// TRIPS: validate: checked={{[0-9]+}} mismatches=0
+// TRIPS: result: sat
+
+// L2 writes 2, the value function says 1: sea.loop.value.
+// RUN: %{vc} --program=value %t/obl.mlir | FileCheck %s --check-prefix=VALUE
+// RUN: %{vc} --unroll=9 --program=value %t/p.mlir | FileCheck %s --check-prefix=VALUE
+// VALUE: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.value
+// VALUE: validate: checked={{[0-9]+}} mismatches=0
+// VALUE: result: sat
+
+// L2's memsets are 5 bytes, its tile 4: sea.loop.within.
+// RUN: %{vc} --program=far %t/obl.mlir | FileCheck %s --check-prefix=FAR
+// RUN: %{vc} --unroll=9 --program=far %t/p.mlir | FileCheck %s --check-prefix=FAR
+// FAR: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.within
+// FAR: validate: checked={{[0-9]+}} mismatches=0
+// FAR: result: sat
+
+// L2 runs one iteration fewer than its trip count says (it tests j + 1 <
+// n): its own trip count fails at its exit, sea.loop.trips (the equality
+// after L2 alone would hold, and the box.set would claim L2's last half).
+// RUN: %{vc} --program=short %t/obl.mlir | FileCheck %s --check-prefix=SHORT
+// RUN: %{vc} --unroll=9 --program=short %t/p.mlir | FileCheck %s --check-prefix=SHORT
+// SHORT: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.trips
+// SHORT: validate: checked={{[0-9]+}} mismatches=0
+// SHORT: result: sat
+
+// Cells of 9 bytes: L2's half follows L1's, but L1's next tile starts a
+// byte later (the gap at 9 r + 8): the second conjunct of
+// sea.loop.adjacent fails.
+// RUN: %{vc} --program=gap %t/obl.mlir | FileCheck %s --check-prefix=GAP
+// RUN: %{vc} --unroll=9 --program=gap %t/p.mlir | FileCheck %s --check-prefix=GAP
+// GAP: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.adjacent
+// GAP: validate: checked={{[0-9]+}} mismatches=0
+// GAP: result: sat
+
+// The second loop's rank starts at 1 (j + 1, and its trip count j + 1),
+// and it skips the first round's half (it writes at 8 j + 12, from j = 0 to n - 2;
+// n odd): every other obligation holds, sea.loop.rank.init fails before
+// L2 (without it the box.set would claim bytes 4..7).
+// RUN: %{vc} --program=r2 %t/obl.mlir | FileCheck %s --check-prefix=RANKINIT
+// RUN: %{vc} --unroll=9 --program=r2 %t/p.mlir | FileCheck %s --check-prefix=RANKINIT
+// RANKINIT: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.rank.init
+// RANKINIT: validate: checked={{[0-9]+}} mismatches=0
+// RANKINIT: result: sat
+
+// The first loop's rank steps by 2 (2 i, its trip count 2 n) against L2's
+// 2 n rounds of 6-byte cells: the tiles chain, but L1 writes its 4 bytes
+// in the even rounds only (bytes 6..9 keep their old value);
+// sea.loop.rank.step fails in L1.
+// RUN: %{vc} --program=r3 %t/obl.mlir | FileCheck %s --check-prefix=RANKSTEP
+// RUN: %{vc} --unroll=9 --program=r3 %t/p.mlir | FileCheck %s --check-prefix=RANKSTEP
+// RANKSTEP: replay: assert-op: {{.*}}main.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.rank.step
+// RANKSTEP: validate: checked={{[0-9]+}} mismatches=0
+// RANKSTEP: result: sat
+
+//--- main.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @hv {
+  %nn = sea.nondet "n" [1] : i32
+  %seven = sea.const 7 : i32
+  %n = sea.and %nn, %seven : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %j, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 4 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %sj, %sn : i32
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  %k = sea.nondet "k" [4] : i64
+  %lim = sea.const 64 : i64
+  %kin = sea.icmp ult, %k, %lim : i64
+  sea.assume %kin
+  %n64 = sea.zext %n : i32 to i64
+  %c8 = sea.const 8 : i64
+  %end = sea.mul %n64, %c8 : i64
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %vk = sea.load %rm[%pk] : !m -> i8
+  %old = sea.load %m0[%pk] : !m -> i8
+  %one = sea.const 1 : i8
+  %w1 = sea.icmp eq, %vk, %one : i8
+  %w0 = sea.icmp eq, %vk, %old : i8
+  %below = sea.icmp ult, %k, %end : i64
+  %ok = sea.select %below, %w1, %w0 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+sea.program @shift {
+  %nn = sea.nondet "n" [1] : i32
+  %seven = sea.const 7 : i32
+  %n = sea.and %nn, %seven : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %j, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 5 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %sj, %sn : i32
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  %k = sea.nondet "k" [4] : i64
+  %lim = sea.const 64 : i64
+  %kin = sea.icmp ult, %k, %lim : i64
+  sea.assume %kin
+  %n64 = sea.zext %n : i32 to i64
+  %c8 = sea.const 8 : i64
+  %end = sea.mul %n64, %c8 : i64
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %vk = sea.load %rm[%pk] : !m -> i8
+  %old = sea.load %m0[%pk] : !m -> i8
+  %one = sea.const 1 : i8
+  %w1 = sea.icmp eq, %vk, %one : i8
+  %w0 = sea.icmp eq, %vk, %old : i8
+  %below = sea.icmp ult, %k, %end : i64
+  %ok = sea.select %below, %w1, %w0 : i1
+  sea.assert %ok
+  sea.halt
+}
+sea.program @trips {
+  %nn = sea.nondet "n" [1] : i32
+  %seven = sea.const 7 : i32
+  %n = sea.and %nn, %seven : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ule, %j, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 4 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %one1 = sea.const 1 : i32
+    %sn1 = sea.add %sn, %one1 : i32
+    %ok = sea.icmp ule, %sj, %sn1 : i32
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  %k = sea.nondet "k" [4] : i64
+  %lim = sea.const 64 : i64
+  %kin = sea.icmp ult, %k, %lim : i64
+  sea.assume %kin
+  %n64 = sea.zext %n : i32 to i64
+  %c8 = sea.const 8 : i64
+  %end = sea.mul %n64, %c8 : i64
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %vk = sea.load %rm[%pk] : !m -> i8
+  %old = sea.load %m0[%pk] : !m -> i8
+  %one = sea.const 1 : i8
+  %w1 = sea.icmp eq, %vk, %one : i8
+  %w0 = sea.icmp eq, %vk, %old : i8
+  %below = sea.icmp ult, %k, %end : i64
+  %ok = sea.select %below, %w1, %w0 : i1
+  sea.assert %ok
+  sea.halt
+}
+sea.program @value {
+  %nn = sea.nondet "n" [1] : i32
+  %seven = sea.const 7 : i32
+  %n = sea.and %nn, %seven : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %j, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 2 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 4 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %sj, %sn : i32
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  %k = sea.nondet "k" [4] : i64
+  %lim = sea.const 64 : i64
+  %kin = sea.icmp ult, %k, %lim : i64
+  sea.assume %kin
+  %n64 = sea.zext %n : i32 to i64
+  %c8 = sea.const 8 : i64
+  %end = sea.mul %n64, %c8 : i64
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %vk = sea.load %rm[%pk] : !m -> i8
+  %old = sea.load %m0[%pk] : !m -> i8
+  %one = sea.const 1 : i8
+  %w1 = sea.icmp eq, %vk, %one : i8
+  %w0 = sea.icmp eq, %vk, %old : i8
+  %below = sea.icmp ult, %k, %end : i64
+  %ok = sea.select %below, %w1, %w0 : i1
+  sea.assert %ok
+  sea.halt
+}
+sea.program @far {
+  %nn = sea.nondet "n" [1] : i32
+  %seven = sea.const 7 : i32
+  %n = sea.and %nn, %seven : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %j, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 5 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 4 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %sj, %sn : i32
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  %k = sea.nondet "k" [4] : i64
+  %lim = sea.const 64 : i64
+  %kin = sea.icmp ult, %k, %lim : i64
+  sea.assume %kin
+  %n64 = sea.zext %n : i32 to i64
+  %c8 = sea.const 8 : i64
+  %end = sea.mul %n64, %c8 : i64
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %vk = sea.load %rm[%pk] : !m -> i8
+  %old = sea.load %m0[%pk] : !m -> i8
+  %one = sea.const 1 : i8
+  %w1 = sea.icmp eq, %vk, %one : i8
+  %w0 = sea.icmp eq, %vk, %old : i8
+  %below = sea.icmp ult, %k, %end : i64
+  %ok = sea.select %below, %w1, %w0 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+sea.program @short {
+  %nn = sea.nondet "n" [1] : i32
+  %seven = sea.const 7 : i32
+  %n = sea.and %nn, %seven : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %h1 = sea.const 1 : i32
+    %jp = sea.add %j, %h1 : i32
+    %lt = sea.icmp ult, %jp, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 4 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %sj, %sn : i32
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  %k = sea.nondet "k" [4] : i64
+  %lim = sea.const 64 : i64
+  %kin = sea.icmp ult, %k, %lim : i64
+  sea.assume %kin
+  %n64 = sea.zext %n : i32 to i64
+  %c8 = sea.const 8 : i64
+  %end = sea.mul %n64, %c8 : i64
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %vk = sea.load %rm[%pk] : !m -> i8
+  %old = sea.load %m0[%pk] : !m -> i8
+  %one = sea.const 1 : i8
+  %w1 = sea.icmp eq, %vk, %one : i8
+  %w0 = sea.icmp eq, %vk, %old : i8
+  %below = sea.icmp ult, %k, %end : i64
+  %ok = sea.select %below, %w1, %w0 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+sea.program @gap {
+  %nn = sea.nondet "n" [1] : i32
+  %seven = sea.const 7 : i32
+  %n = sea.and %nn, %seven : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [9] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %j, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [9] offset 4 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %sj, %sn : i32
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  %k = sea.nondet "k" [4] : i64
+  %lim = sea.const 64 : i64
+  %kin = sea.icmp ult, %k, %lim : i64
+  sea.assume %kin
+  %n64 = sea.zext %n : i32 to i64
+  %c8 = sea.const 8 : i64
+  %end = sea.mul %n64, %c8 : i64
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %vk = sea.load %rm[%pk] : !m -> i8
+  %old = sea.load %m0[%pk] : !m -> i8
+  %one = sea.const 1 : i8
+  %w1 = sea.icmp eq, %vk, %one : i8
+  %w0 = sea.icmp eq, %vk, %old : i8
+  %below = sea.icmp ult, %k, %end : i64
+  %ok = sea.select %below, %w1, %w0 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+sea.program @r2 {
+  %nn = sea.nondet "n" [1] : i32
+  %seven = sea.const 7 : i32
+  %one32 = sea.const 1 : i32
+  %n0 = sea.and %nn, %seven : i32
+  %n = sea.or %n0, %one32 : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %c1h = sea.const 1 : i32
+    %jp = sea.add %j, %c1h : i32
+    %lt = sea.icmp ult, %jp, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 12 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%j, %m : i32, !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ult, %sj, %sn : i32
+    sea.yield %ok
+  } post 0 {
+  ^bb0(%sn: i32, %sb: !sea.ptr<64>, %j0: i32, %mi: !m, %vj: i32, %vm: !m):
+    %c1p = sea.const 1 : i32
+    %vj1 = sea.add %vj, %c1p : i32
+    %ok = sea.icmp eq, %vj1, %sn : i32
+    sea.yield %ok
+  }
+^done(%rj: i32, %rm: !m):
+  %k = sea.nondet "k" [4] : i64
+  %lim = sea.const 64 : i64
+  %kin = sea.icmp ult, %k, %lim : i64
+  sea.assume %kin
+  %n64 = sea.zext %n : i32 to i64
+  %c8 = sea.const 8 : i64
+  %end = sea.mul %n64, %c8 : i64
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %vk = sea.load %rm[%pk] : !m -> i8
+  %old = sea.load %m0[%pk] : !m -> i8
+  %one = sea.const 1 : i8
+  %w1 = sea.icmp eq, %vk, %one : i8
+  %w0 = sea.icmp eq, %vk, %old : i8
+  %below = sea.icmp ult, %k, %end : i64
+  %ok = sea.select %below, %w1, %w0 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+sea.program @r3 {
+  %nn = sea.nondet "n" [1] : i32
+  %three = sea.const 3 : i32
+  %n = sea.and %nn, %three : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [12] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %n2 = sea.add %n_, %n_ : i32
+    %lt = sea.icmp ult, %j, %n2 : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 2 : i64
+    %p = sea.ptr.index %a_ [%j] strides [6] offset 4 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %sn2 = sea.add %sn, %sn : i32
+    %ok = sea.icmp ule, %sj, %sn2 : i32
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  %k = sea.nondet "k" [4] : i64
+  %lim = sea.const 64 : i64
+  %kin = sea.icmp ult, %k, %lim : i64
+  sea.assume %kin
+  %n64 = sea.zext %n : i32 to i64
+  %c12 = sea.const 12 : i64
+  %end = sea.mul %n64, %c12 : i64
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %vk = sea.load %rm[%pk] : !m -> i8
+  %old = sea.load %m0[%pk] : !m -> i8
+  %one = sea.const 1 : i8
+  %w1 = sea.icmp eq, %vk, %one : i8
+  %w0 = sea.icmp eq, %vk, %old : i8
+  %below = sea.icmp ult, %k, %end : i64
+  %ok = sea.select %below, %w1, %w0 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- defs.mlir
+sea.func @hv.loop.1.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @hv.loop.5.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @hv.loop.1.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %o = sea.mul %r, %c8 : i64
+  sea.return %o : i64
+}
+sea.func @hv.loop.5.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %o = sea.mul %r, %c8 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @hv.loop.1.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @hv.loop.5.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @hv.loop.1.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @hv.loop.5.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @hv.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @shift.loop.1.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @shift.loop.5.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @shift.loop.1.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %o = sea.mul %r, %c8 : i64
+  sea.return %o : i64
+}
+sea.func @shift.loop.5.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 5 : i64
+  %o = sea.mul %r, %c8 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @shift.loop.1.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @shift.loop.5.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @shift.loop.1.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @shift.loop.5.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @shift.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @trips.loop.1.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @trips.loop.5.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @trips.loop.1.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %o = sea.mul %r, %c8 : i64
+  sea.return %o : i64
+}
+sea.func @trips.loop.5.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %o = sea.mul %r, %c8 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @trips.loop.1.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @trips.loop.5.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @trips.loop.1.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @trips.loop.5.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  %c1 = sea.const 1 : i64
+  %r1 = sea.add %r, %c1 : i64
+  sea.return %r1 : i64
+}
+sea.func @trips.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @value.loop.1.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @value.loop.5.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @value.loop.1.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %o = sea.mul %r, %c8 : i64
+  sea.return %o : i64
+}
+sea.func @value.loop.5.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %o = sea.mul %r, %c8 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @value.loop.1.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @value.loop.5.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @value.loop.1.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @value.loop.5.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @value.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @far.loop.1.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @far.loop.5.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @far.loop.1.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %o = sea.mul %r, %c8 : i64
+  sea.return %o : i64
+}
+sea.func @far.loop.5.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %o = sea.mul %r, %c8 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @far.loop.1.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @far.loop.5.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @far.loop.1.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @far.loop.5.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @far.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @short.loop.1.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @short.loop.5.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @short.loop.1.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %o = sea.mul %r, %c8 : i64
+  sea.return %o : i64
+}
+sea.func @short.loop.5.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %o = sea.mul %r, %c8 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @short.loop.1.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @short.loop.5.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @short.loop.1.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @short.loop.5.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @short.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @gap.loop.1.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @gap.loop.5.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @gap.loop.1.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 9 : i64
+  %o = sea.mul %r, %c8 : i64
+  sea.return %o : i64
+}
+sea.func @gap.loop.5.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 9 : i64
+  %c4 = sea.const 4 : i64
+  %o = sea.mul %r, %c8 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @gap.loop.1.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @gap.loop.5.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @gap.loop.1.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @gap.loop.5.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @gap.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @r2.loop.1.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  sea.return %r : i64
+}
+sea.func @r2.loop.5.rank(%j: i32, %n: i32) -> i64 {
+  %r = sea.zext %j : i32 to i64
+  %c1 = sea.const 1 : i64
+  %r1 = sea.add %r, %c1 : i64
+  sea.return %r1 : i64
+}
+sea.func @r2.loop.1.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %o = sea.mul %r, %c8 : i64
+  sea.return %o : i64
+}
+sea.func @r2.loop.5.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %o = sea.mul %r, %c8 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @r2.loop.1.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @r2.loop.5.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @r2.loop.1.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  sea.return %r : i64
+}
+sea.func @r2.loop.5.trips.0(%n: i32, %j: i32) -> i64 {
+  %r = sea.zext %j : i32 to i64
+  %c1 = sea.const 1 : i64
+  %r1 = sea.add %r, %c1 : i64
+  sea.return %r1 : i64
+}
+sea.func @r2.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @r3.loop.1.rank(%i: i32, %n: i32) -> i64 {
+  %r = sea.zext %i : i32 to i64
+  %r2 = sea.add %r, %r : i64
+  sea.return %r2 : i64
+}
+sea.func @r3.loop.5.rank(%j: i32, %n: i32) -> i64 {
+  %r = sea.zext %j : i32 to i64
+  sea.return %r : i64
+}
+sea.func @r3.loop.1.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c6 = sea.const 6 : i64
+  %o = sea.mul %r, %c6 : i64
+  sea.return %o : i64
+}
+sea.func @r3.loop.5.tile.lo(%r: i64, %n: i32) -> i64 {
+  %c6 = sea.const 6 : i64
+  %c4 = sea.const 4 : i64
+  %o = sea.mul %r, %c6 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @r3.loop.1.tile.len(%r: i64, %n: i32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @r3.loop.5.tile.len(%r: i64, %n: i32) -> i64 {
+  %c2 = sea.const 2 : i64
+  sea.return %c2 : i64
+}
+sea.func @r3.loop.1.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  %r2 = sea.add %r, %r : i64
+  sea.return %r2 : i64
+}
+sea.func @r3.loop.5.trips.0(%n: i32) -> i64 {
+  %r = sea.zext %n : i32 to i64
+  %r2 = sea.add %r, %r : i64
+  sea.return %r2 : i64
+}
+sea.func @r3.loop.1.effect.value(%e: i64, %n: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

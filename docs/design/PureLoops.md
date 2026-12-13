@@ -1106,16 +1106,18 @@ verify, so sea-opt fails after the pass) and a default definition `true`
 
 ### Loop write rules
 
-`footprint=<h>,...`, `distinct=<h>,...`, `effect=<h>,...` and
-`instrument-only=true` apply the loop write rules of
+`footprint=<h>,...`, `distinct=<h>,...`, `effect=<h>|<h1>+<h2>,...`, `pair=<h>|<h1>+<h2>,...`
+and `instrument-only=true` apply the loop write rules of
 [LoopWriteRules.md](LoopWriteRules.md) (sections 4.1, 4.3 and 4.2) to the
 loops with those head ids, before summarization:
 
     sea-opt --mlir-print-debuginfo --sea-stamp-block-ids \
-      --sea-summarize-loops='generate=inv footprint=1 distinct=1 strip-markers=true manifest=m.json' \
+      --sea-summarize-loops='generate=inv footprint=1 distinct=1 pair=1 strip-markers=true manifest=m.json' \
       in.mlir -o obl.mlir
-    sea-vc --link=defs.mlir --lower --seam obl.mlir                       # summary, within, distinct
-    sea-vc --link=defs.mlir --lower --seam --ackermannize=off --check-inb obl.mlir   # in bounds (rests_on)
+    sea-vc --link=defs.mlir --lower --seam --program=<p> obl.mlir         # summary, within, distinct, rank
+    sea-vc --link=defs.mlir --lower --seam --ackermannize=off --check-inb --program=<p> obl.mlir   # in bounds (rests_on)
+    sea-vc --link=defs.mlir --lower --seam --program=<p>.pair.1 obl.mlir  # pair
+    sea-vc --link=defs.mlir --lower --seam --ackermannize=off --check-inb --program=<p>.pair.1 obl.mlir   # its A-INB (rests_on)
 
 - They need the two-stage form, `strip-markers=true manifest=<file>`
   (`instrument-only`: `manifest=<file>`); otherwise error
@@ -1144,14 +1146,56 @@ loops with those head ids, before summarization:
   symbolic count needs `sea-vc --seam` or `--mem=lambda`. First
   stage: the updates are memsets of constant length, and every exit
   passes the head's memory unchanged.
+- effect over two loops, `effect=<h1>+<h2>` (L1 before L2, L2's memory
+  L1's exit memory, tiles interleaved: round r writes L1's tile, then
+  L2's right after it): per loop `.tile.lo` / `.tile.len` ((r: i64,
+  integer inputs) -> i64), `.rank` ((integer state, integer inputs) ->
+  i64), `.trips.0` ((integer inputs, integer exit values) -> i64), and
+  one `@<program>.loop.<h1>.effect.value`; asserts `rank(s0) == 0`
+  before each loop (`sea.loop.rank.init`), within and value as for one
+  loop, the exact rank step without wrap (`sea.loop.rank.step`), at L1's
+  `loop.next` the adjacency of L1's tile, L2's tile and L1's next tile
+  (`sea.loop.adjacent`), and the trip counts at each exit and their
+  equality after L2 (`sea.loop.trips`). In the summarized program L2's
+  exit memory is one `sea.box.set` over L1's initial memory, from
+  `tile.lo_1(0)` to `tile.lo_1(T)`. Refusals besides those of one loop:
+  `summarize.effect-loops-chain`, `-base`, `-inputs`, `-count`,
+  `summarize.pair-operands`.
+- pair (one loop) declares `@<program>.loop.<head>.rank` (the integer
+  state components, then the integer inputs -> i64) and asserts at each
+  `loop.next` that the rank grows, unsigned (`sea.loop.rank`). It adds
+  the pair program `@<program>.pair.<head>` after the program: the
+  program's prefix (earlier loops summarized, their asserts assumed),
+  then copy A of the body from a fresh state with Inv, which marks its
+  writes in a ghost shadow memory G, then copy B from a fresh state with
+  Inv and a larger rank, which asserts before each write that its bytes
+  are unmarked in G (`sea.pair.disjoint`). Every other assert of the
+  pair program is an assume, so its unsat proves that no byte is written
+  by two iterations only together with the iteration program and the
+  `--check-inb` jobs of both programs (the manifest's `rests_on`). Under `instrument-only` pair adds the
+  write-once claim instead: a shadow memory in the loop's state, checked
+  and marked at each write (`sea.loop.once`), for bounded runs.
+- pair of two loops, `pair=<h1>+<h2>` (L1 before L2, L2's memory L1's
+  exit memory): the pair program `@<program>.pair.<h1>.<h2>`, copy A of
+  L1's body, whose `loop.next` and `loop.exit` both go to copy B of L2's
+  body (the exiting iteration of L1 may write), no rank. Under
+  `instrument-only` the write-once claim runs through both loops (L1's
+  exits pass it into L2's state). Refusals besides those of pair:
+  `summarize.pair-chain`, `summarize.pair-operands`.
 - `instrument-only=true` writes the instrumented loop and summarizes
   nothing: the program for bounded runs (`sea-vc --unroll`), whose sat is
   a run of the source.
 - Refusals are errors (LoopWriteRules.md, section 4.4): the summary
   refusals, `summarize.write-memories` / `-memory-kind` / `-op` / `-base`,
   `summarize.write-not-state` and `summarize.pair-cfg` (distinct: writes
-  in more than one block), `summarize.effect-exit-writes`,
+  in more than one block; pair: writes not in one block that dominates
+  every `loop.next` and reaches no `loop.exit`),
+  `summarize.pair-prefix-loop` (pair: a loop before it that the prefix
+  cannot summarize), `summarize.pair-chain` and `summarize.pair-operands`
+  (a pair of loops), `summarize.effect-exit-writes`,
   `-exit-memory`, `-other-memory`, `-write-op` (effect),
+  `summarize.effect-loops-chain`, `-base`, `-inputs`, `-count` (effect
+  over two loops),
   `summarize.rule-name-clash`,
   `summarize.rules-no-module` (a program outside a module: the
   declarations have nowhere to go). The pass
@@ -1161,9 +1205,13 @@ loops with those head ids, before summarization:
   rest on `--check-inb` of their program), `writes` (`memory`: the state
   index, `base`: the `ins` index, `updates`: `{at, op}`), the
   declarations in `functions` (roles `fp.lo`, `fp.len`, `effect.value`,
-  `effect.count`), the assert roles `within`, `distinct`, `value`, `tile`
-  and `count`, and per exit of an effect loop `effect_value` (its
-  `fresh_sites` entry is `null`). effect's `--check-inb` checks the
+  `effect.count`, `rank`, `tile.lo`, `tile.len`, `trips`), the assert
+  roles `within`, `distinct`, `value`, `tile`, `count`, `rank`, `once`,
+  `rank.init`, `rank.step`, `adjacent` and `trips` (an effect over two
+  loops lists both heads in its rule, `heads`), and per exit of an effect
+  loop `effect_value` (its `fresh_sites` entry is `null`). A pair
+  program is an entry of its own under `programs`, `kind: pair`
+  (LoopWriteRules.md, section 6). effect's `--check-inb` checks the
   box.set's range at the exit. Under
   `instrument-only` the loop's `status` is `instrumented`, and `asserts`
   lists the rule asserts only. Version 1 fields are unchanged.

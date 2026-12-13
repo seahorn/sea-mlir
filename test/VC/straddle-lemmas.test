@@ -1,0 +1,57 @@
+REQUIRES: z3
+The straddle fact of sea-instantiate-assumes as lemma modules
+(utils/gen-straddle-lemmas.py; docs/design/LoopWriteRules.md, 5.6), at 16
+bits so that each solves in about a second: entries of w bytes, loads of
+L bytes, powers of two and not. Every lemma obligation and the program's
+claim are unsat. The 64-bit table (w <= 8, L <= 16) is the gate
+utils/check-straddle-lemmas.py, not run here.
+
+RUN: %python %sea_src_root/utils/gen-straddle-lemmas.py --w 3 --load 5 --width 16 > %t.3_5.mlir
+RUN: sea-vc %t.3_5.mlir --lower --split-asserts | FileCheck %s --check-prefixes=OK,OK35
+RUN: %python %sea_src_root/utils/gen-straddle-lemmas.py --w 7 --load 16 --width 16 > %t.7_16.mlir
+RUN: sea-vc %t.7_16.mlir --lower --split-asserts | FileCheck %s --check-prefix=OK
+RUN: %python %sea_src_root/utils/gen-straddle-lemmas.py --w 4 --load 8 --width 16 > %t.4_8.mlir
+RUN: FileCheck %s --check-prefix=J48 < %t.4_8.mlir
+RUN: sea-vc %t.4_8.mlir --lower --split-asserts | FileCheck %s --check-prefix=OK
+RUN: %python %sea_src_root/utils/gen-straddle-lemmas.py --w 1 --load 1 --width 16 > %t.1_1.mlir
+RUN: sea-vc %t.1_1.mlir --lower --split-asserts | FileCheck %s --check-prefix=OK
+
+Mutants of J, each caught by the straddle lemma's obligation: without
+L - 1 (J = {0, 3} for w = 3, L = 5) and without a multiple of w
+(J = {0, 4}).
+RUN: %python %sea_src_root/utils/gen-straddle-lemmas.py --w 3 --load 5 --width 16 --offsets 0,3 > %t.m1.mlir
+RUN: sea-vc %t.m1.mlir --lower --split-asserts | FileCheck %s --check-prefix=BAD
+RUN: %python %sea_src_root/utils/gen-straddle-lemmas.py --w 3 --load 5 --width 16 --offsets 0,4 > %t.m2.mlir
+RUN: sea-vc %t.m2.mlir --lower --split-asserts | FileCheck %s --check-prefix=BAD
+
+The gate script itself, on one pair at 16 bits.
+RUN: %python %sea_src_root/utils/check-straddle-lemmas.py --sea-vc sea-vc --width 16 --w 3 --load 5 -j 1 | FileCheck %s --check-prefix=GATE
+RUN: not %python %sea_src_root/utils/gen-straddle-lemmas.py --w 3 --load 5 --offsets 5 2>&1 | FileCheck %s --check-prefix=ARG
+
+The table the pass relies on (kStraddleMaxEntry / kStraddleMaxLoad) is the
+gate's default ranges: neither may change alone.
+RUN: grep -c -E 'constexpr uint64_t kStraddleMax(Entry = 8|Load = 16);' %sea_src_root/lib/Transforms/InstantiateAssumes.cpp | FileCheck %s --check-prefix=TABLE
+RUN: grep -c -E 'add_argument\("--(w", default="1-8"|load", default="1-16"),' %sea_src_root/utils/check-straddle-lemmas.py | FileCheck %s --check-prefix=TABLE
+
+OK: lemmas: count=3 applies=1
+OK-NOT: result=sat
+OK-NOT: result=unknown
+OK35-DAG: name=lemma.divmod_3.ensures {{.*}}result=unsat
+OK35-DAG: name=lemma.shift_3_5.ensures {{.*}}result=unsat
+OK35-DAG: name=lemma.straddle_3_5.ensures {{.*}}result=unsat
+OK: result: unsat
+
+J48: J = {0, 4, 7}
+
+BAD: name=lemma.straddle_3_5.ensures {{.*}}result=sat
+BAD: result: sat
+
+GATE: straddle: w=3 load=5 result=unsat
+GATE: straddle-gate: pairs=1 unsat=1 other=0
+
+TABLE: {{^}}2{{$}}
+
+ARG: --offsets: a nonempty list of offsets below --load
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
