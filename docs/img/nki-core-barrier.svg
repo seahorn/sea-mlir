@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 The sea-mlir Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 640" width="1000" height="640" role="img" aria-labelledby="t d">
+<title id="t">Core-barrier check on the blockwise MoE kernel: two access pairs to output in epoch 0 with no barrier between them</title>
+<desc id="d">Two virtual cores run blockwise_mm_baseline_shard_intermediate from nki-library's bwmm_shard_on_I.py at commit ad2f1b9, traced at a scaled size: two-row tiles, two tiles per block, four output rows, one block; the token indices are assumed distinct and in range. Each core's epoch for the shared output tensor is the number of nisa.core_barrier calls on output it has executed; the first barrier comes at the end of block 0, and program end counts as a final barrier. In epoch 0 each core zeroes all rows of output, loads the previous partial result for all rows of the block, runs the stubbed computation, and stores its own rows. The epoch monitor asserts that in every epoch the cells one core writes are disjoint from the cells the other core accesses. Two patterns violate it: core 1's zero writes against core 0's block-0 stores, and one core's whole-block load against the other core's store. The zero/zero pair of the two initializations writes identical values and is reported too. sea-vc --lower --seam answers sat in every configuration traced; the single-core trace, a control for the monitor, is unsat. The check does not establish that either pattern is a bug on hardware.</desc>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#1f1f1f"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.25" markerHeight="5.25" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#c62828"/></marker>
+<marker id="ah-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d32"/></marker>
+</defs>
+<!-- Own light background: legible on light and dark site themes. -->
+<rect x="0" y="0" width="1000" height="640" rx="10" fill="#ffffff" stroke="#c8c8c8"/>
+<rect x="16" y="16" width="968" height="58" rx="6" fill="#f5f8fd" stroke="none" stroke-width="0"/>
+<text x="28" y="38" font-size="14" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">nki-library </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">blockwise_mm_baseline_shard_intermediate</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> (</tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">bwmm_shard_on_I.py</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">, </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">ad2f1b9</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">), tracked tensor </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">output</tspan></text>
+<text x="28" y="60" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">scaled: two-row tiles, two tiles per block, four output rows, one block; assumed: token indices distinct and in range</tspan></text>
+<rect x="112" y="86" width="436" height="290" rx="4" fill="#fafafa" stroke="#bdbdbd" stroke-width="1" stroke-dasharray="3 3"/>
+<text x="122" y="104" font-size="13" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">epoch 0</tspan></text>
+<rect x="560" y="86" width="140" height="290" rx="4" fill="#fafafa" stroke="#bdbdbd" stroke-width="1" stroke-dasharray="3 3"/>
+<text x="570" y="104" font-size="13" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">epoch 1</tspan></text>
+<text x="570" y="124" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">program end counts</tspan></text>
+<text x="570" y="140" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">as a final barrier</tspan></text>
+<rect x="16" y="120" width="88" height="92" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="1.6"/>
+<text x="60" y="162" font-size="14" fill="#2b5797" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">core 0</tspan></text>
+<text x="60" y="182" font-size="11" fill="#2b5797" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">program_id 0</tspan></text>
+<path d="M104,166.0 L696,166.0" fill="none" stroke="#9e9e9e" stroke-width="1.2" marker-end="url(#ah)" stroke-linejoin="round"/>
+<rect x="16" y="276" width="88" height="92" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="1.6"/>
+<text x="60" y="318" font-size="14" fill="#2b5797" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">core 1</tspan></text>
+<text x="60" y="338" font-size="11" fill="#2b5797" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">program_id 1</tspan></text>
+<path d="M104,322.0 L696,322.0" fill="none" stroke="#9e9e9e" stroke-width="1.2" marker-end="url(#ah)" stroke-linejoin="round"/>
+<rect x="549" y="92" width="10" height="278" rx="2" fill="#424242" stroke="none" stroke-width="0"/>
+<text x="570" y="272" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">core_barrier</tspan></text>
+<text x="570" y="288" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">(output, (0, 1))</tspan></text>
+<text x="570" y="305" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">end of block 0</tspan></text>
+<rect x="120" y="138" width="120" height="56" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="2.2"/>
+<text x="128" y="156" font-size="11" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">write</tspan></text>
+<text x="128" y="172" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">zero all rows</tspan></text>
+<text x="128" y="188" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">(initializer)</tspan></text>
+<rect x="252" y="138" width="130" height="56" rx="6" fill="#ffffff" stroke="#2b5797" stroke-width="1.6"/>
+<text x="260" y="156" font-size="11" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">read</tspan></text>
+<text x="260" y="172" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">previous result,</tspan></text>
+<text x="260" y="188" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">all rows of block</tspan></text>
+<rect x="394" y="138" width="46" height="56" rx="6" fill="#ffffff" stroke="#555555" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="417" y="162" font-size="12" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">comp.</tspan></text>
+<text x="417" y="180" font-size="12" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">stub</tspan></text>
+<rect x="452" y="138" width="88" height="56" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="2.2"/>
+<text x="460" y="156" font-size="11" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">write</tspan></text>
+<text x="460" y="172" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">store</tspan></text>
+<text x="460" y="188" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">own rows</tspan></text>
+<rect x="120" y="294" width="120" height="56" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="2.2"/>
+<text x="128" y="312" font-size="11" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">write</tspan></text>
+<text x="128" y="328" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">zero all rows</tspan></text>
+<text x="128" y="344" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">(initializer)</tspan></text>
+<rect x="252" y="294" width="130" height="56" rx="6" fill="#ffffff" stroke="#2b5797" stroke-width="1.6"/>
+<text x="260" y="312" font-size="11" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">read</tspan></text>
+<text x="260" y="328" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">previous result,</tspan></text>
+<text x="260" y="344" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">all rows of block</tspan></text>
+<rect x="394" y="294" width="46" height="56" rx="6" fill="#ffffff" stroke="#555555" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="417" y="318" font-size="12" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">comp.</tspan></text>
+<text x="417" y="336" font-size="12" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">stub</tspan></text>
+<rect x="452" y="294" width="88" height="56" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="2.2"/>
+<text x="460" y="312" font-size="11" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">write</tspan></text>
+<text x="460" y="328" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">store</tspan></text>
+<text x="460" y="344" font-size="12" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">own rows</tspan></text>
+<path d="M146,194 L146,294" fill="none" stroke="#757575" stroke-width="1.6" stroke-dasharray="2 3" stroke-linejoin="round"/>
+<rect x="152" y="234" width="44" height="18" rx="3" fill="#ffffff" stroke="none" stroke-width="0"/>
+<text x="155" y="247" font-size="11" fill="#616161" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">0 / 0</tspan></text>
+<path d="M216,294 L216,254 L476,254 L476,194" fill="none" stroke="#ffffff" stroke-width="10"/>
+<path d="M216,294 L216,254 L476,254 L476,194" fill="none" stroke="#c62828" stroke-width="3" stroke-dasharray="8 4" stroke-linejoin="round"/>
+<path d="M300,194 L300,222 L516,222 L516,294" fill="none" stroke="#ffffff" stroke-width="10"/>
+<path d="M300,194 L300,222 L516,222 L516,294" fill="none" stroke="#c62828" stroke-width="3" stroke-dasharray="8 4" stroke-linejoin="round"/>
+<circle cx="340" cy="254" r="10" fill="#ffffff" stroke="#c62828" stroke-width="2"/>
+<text x="340" y="259" font-size="13" fill="#c62828" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">1</tspan></text>
+<circle cx="400" cy="222" r="10" fill="#ffffff" stroke="#c62828" stroke-width="2"/>
+<text x="400" y="227" font-size="13" fill="#c62828" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">2</tspan></text>
+<path d="M530,238 L700,238 L700,262 L716,262" fill="none" stroke="#c62828" stroke-width="3" stroke-dasharray="8 4" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<text x="570" y="232" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">after tracing</tspan></text>
+<rect x="716" y="86" width="268" height="128" rx="6" fill="#ececec" stroke="#555555" stroke-width="1.6"/>
+<text x="726" y="106" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">THE EPOCH MONITOR, in the tracer</tspan></text>
+<text x="726" y="126" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">epoch</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> = barriers on </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">output</tspan></text>
+<text x="726" y="143" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the core has executed</tspan></text>
+<text x="726" y="166" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">in every epoch, the cells one core</tspan></text>
+<text x="726" y="183" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">writes are disjoint from the cells</tspan></text>
+<text x="726" y="200" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the other core accesses</tspan></text>
+<rect x="716" y="232" width="268" height="144" rx="6" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="726" y="252" font-size="12" fill="#6a2c91" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">THE CHECK: their conjunction</tspan></text>
+<text x="726" y="274" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sea-vc --lower --seam</tspan></text>
+<text x="726" y="294" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">answers </tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">sat</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: a race in epoch 0,</tspan></text>
+<text x="726" y="312" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">with a replayed witness</tspan></text>
+<text x="726" y="336" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">not shown to be a hardware bug:</tspan></text>
+<text x="726" y="352" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">that depends on DMA completion</tspan></text>
+<text x="726" y="368" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">order the source does not state</tspan></text>
+<rect x="16" y="392" width="676" height="160" rx="6" fill="#fdecea" stroke="#c62828" stroke-width="1.6"/>
+<circle cx="36" cy="414" r="10" fill="#ffffff" stroke="#c62828" stroke-width="2"/>
+<text x="36" y="419" font-size="13" fill="#c62828" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">1</tspan></text>
+<text x="54" y="419" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">Initialization against the first block</tspan></text>
+<text x="54" y="439" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">core 1 zeroes output while core 0 stores its block-0 result; if the zeroing</tspan></text>
+<text x="54" y="457" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">runs late, it erases core 0's first partial result</tspan></text>
+<circle cx="36" cy="484" r="10" fill="#ffffff" stroke="#c62828" stroke-width="2"/>
+<text x="36" y="489" font-size="13" fill="#c62828" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">2</tspan></text>
+<text x="54" y="489" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">Whole-block load against the peer's store</tspan></text>
+<text x="54" y="509" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">each core loads all rows of the block and stores only its own rows, so it</tspan></text>
+<text x="54" y="527" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">reads rows the other core writes in the same epoch</tspan></text>
+<text x="54" y="545" font-size="12" fill="#616161" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">0 / 0</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: the two zero writes; identical values, reported as a write-write pair</tspan></text>
+<rect x="716" y="392" width="268" height="160" rx="6" fill="#f7f7f7" stroke="none" stroke-width="0"/>
+<text x="726" y="412" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">other configurations</tspan></text>
+<text x="726" y="434" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">initialization removed: </tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">sat</tspan></text>
+<text x="726" y="452" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">(pattern 2 alone)</tspan></text>
+<text x="726" y="476" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">barrier after it: </tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">sat</tspan></text>
+<text x="726" y="494" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">(0 / 0 and pattern 2 remain)</tspan></text>
+<text x="726" y="518" font-size="13" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">control, one core only: </tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">unsat</tspan></text>
+<text x="726" y="536" font-size="12" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">no cross-core pairs, nothing asserted</tspan></text>
+<rect x="24" y="576" width="32" height="20" rx="4" fill="#e6effa" stroke="#2b5797" stroke-width="2.2"/>
+<text x="64" y="591" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">write to output</tspan></text>
+<rect x="190" y="576" width="32" height="20" rx="4" fill="#ffffff" stroke="#2b5797" stroke-width="1.6"/>
+<text x="230" y="591" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">read</tspan></text>
+<rect x="297" y="572" width="10" height="28" rx="2" fill="#424242" stroke="none" stroke-width="0"/>
+<text x="326" y="591" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">barrier</tspan></text>
+<path d="M400,586 L432,586" fill="none" stroke="#c62828" stroke-width="3" stroke-dasharray="8 4" stroke-linejoin="round"/>
+<text x="440" y="591" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">cross-core pair, same epoch</tspan></text>
+<rect x="640" y="576" width="32" height="20" rx="4" fill="#ececec" stroke="#555555" stroke-width="1.6"/>
+<text x="680" y="591" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">monitor</tspan></text>
+<rect x="760" y="576" width="32" height="20" rx="4" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="800" y="591" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the failed check</tspan></text>
+</svg>

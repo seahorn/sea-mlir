@@ -163,6 +163,12 @@ pattern, so that configuration is also `sat`. The variant of the initializer
 that writes one core's part expects a three-dimensional output with one plane
 per core and does not apply to this kernel's two-dimensional output.
 
+![Two cores' accesses to output in epoch 0, before the first core_barrier: two cross-core access pairs violate the epoch monitor's rule and the check answers sat](../img/nki-core-barrier.svg)
+
+*The kernel trace in epoch 0: core 1's zeroing against core 0's block-0
+stores (1) and a whole-block load against the other core's store (2) are
+cross-core pairs with no barrier between them, so the check fails.*
+
 Whether either pattern produces a wrong result on hardware depends on
 execution ordering that the Python source does not state: when each core's
 DMA transfers complete relative to the other core's, and whether a core uses
