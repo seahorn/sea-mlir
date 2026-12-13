@@ -123,7 +123,7 @@ On the NKI gather proofs, SeaM resolves every load: the query has no
 memory constraints left, and the $N = 64$ proof is solved in under a
 tenth of a second, while the same program without SeaM does not finish
 within two minutes ([NKI kernels](../tutorials/nki.md)). On Firedancer's
-flow-control step, 437 accesses are resolved with no in-bounds condition
+flow-control step, 378 accesses are resolved with no in-bounds condition
 left for the solver. Where SeaM cannot decide a comparison, for example
 between two indices computed by a hash, the `ite` chains reach the solver
 ([Inductive proof: FD-FRAG](../tutorials/inductive-proof.md)).

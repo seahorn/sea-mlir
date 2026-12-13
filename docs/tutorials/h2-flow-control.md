@@ -184,7 +184,7 @@ result: sat
 ...
 replay: assert-at: .../h2fc_step.c:271:3
 ...
-validate: checked=846 mismatches=0 dontcare=0
+validate: checked=804 mismatches=0 dontcare=0
 ```
 
 `assert-at` names the reach assertion, so an increment that overflows
