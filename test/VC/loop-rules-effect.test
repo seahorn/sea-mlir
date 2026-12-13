@@ -41,6 +41,14 @@
 // RUN: %{vc} --seam --unroll=9 --unroll-check-cuts --program=fill %t/p.mlir | FileCheck %s --check-prefix=BOUNDED
 // BOUNDED: unroll-cuts: unreachable
 // BOUNDED: result: unsat
+// Its last copy (i = 8) writes past the object, statically (the warning
+// vc.seam-out-of-object); that copy runs only if n > 8. The A-INB job on
+// P' unrolled proves every access in bounds on every run: the cut is
+// unreachable, so the discharge does not rest on the unroll bound.
+// RUN: %{vc} --seam --ackermannize=off --check-inb --unroll=9 --unroll-check-cuts --program=fill %t/p.mlir | FileCheck %s --check-prefix=PINB
+// PINB: unroll-cuts: unreachable cuts=1 reached=0
+// PINB: check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null{{$}}
+// PINB: result: unsat
 
 // The contract weakened: the claim is over the whole object (j < 256),
 // while n may be below 8. A replayed counterexample of the effect program
