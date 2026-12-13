@@ -114,6 +114,13 @@ A change that keeps Q1-Q5 and breaks one of these still fails the gate.
 
 ## What a developer sees
 
+![A pull request that touches the two headers runs Tier A: z3's unmodified headers compiled with the harness, the stale checks, the export, 45 sea-vc jobs, and five result classes with their exit codes](../img/z3-pivot-gate.svg)
+
+*A pull request that touches the two headers runs Tier A: the harness
+compiles z3's unmodified headers, five checks decide before any solver runs
+whether the gate is stale, 45 jobs run under `sea-vc`, and the run exits
+with one of five result classes.*
+
 ### Triggers (proposed)
 
 | a change to | runs |
