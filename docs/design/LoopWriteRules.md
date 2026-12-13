@@ -878,17 +878,14 @@ follows the Lean statement:
   v2) == trips_1(x, v1)`. Each loop has one exit (`effect-loops-chain`).
   `two_loop_effect`'s `hexit` asks for one fixed `T` at both exits; the
   asserts give `rank s = trips_j(x, v)`, a function of the exit values.
-  The argument that this suffices (an argument, not a Lean theorem): the
-  assert after L2 ranges over every pair `(v1, v2)` of fresh exit values
-  that Post_1 and Post_2 allow, and `sea.summary.exit` asserts Post_j at
-  every exit from an Inv state, so an unsat makes `trips_1(x, .)` one
-  value `T(x)` at every exit L1 can take, and `trips_2(x, .)` the same
-  value at every exit of L2; besides, `painted_loop` uses `hexit` only at
-  the exit the run takes. sea-bed is stating the per-exit variant (not
-  published yet; to be cited by name when it is): `rank₁ s = count₁ e`
-  and `rank₂ s = count₂ e` at the exits, as `tile_effect` takes `count`
-  of the exit state, and the conclusion conditioned on `count₂ e₂ =
-  count₁ e₁` for the exits taken, which is the assert after L2;
+  sea-bed proves the per-exit form, `two_loop_effect_count` (same
+  module): `hexit₁` and `hexit₂` take `rank s = count_j e` at each exit
+  `e`, with `count_j e = (trips_j e).toNat`, and the conclusion holds for
+  the exits `e₁`, `e₂` the run takes, given adjacency for `r < count₁ e₁`
+  and `count₂ e₂ = count₁ e₁`, which is the assert after L2 (equal 64-bit
+  counts give equal numbers). Its one-loop step is `painted_loop_count`;
+  `loop_exit_post` turns a property asserted at every exit from an Inv
+  state into one of the exit taken;
 - one `value` and the tiles of both loops at the same arguments: L2's
   integer inputs are L1's, the same SSA values in the same order
   (`summarize.effect-loops-inputs`); the Lean statement has one value
@@ -926,13 +923,13 @@ What the code fixes beyond that:
   status, rests_on: [{program, check: check-inb}]}` (the box.set's range
   check, as for one loop); `functions` list `tile.lo`, `tile.len`,
   `rank`, `trips` (with `exit`) per loop and `effect.value` in L1's entry;
-- the premises of `two_loop_effect` and what discharges them: `hinit₁`
+- the premises of `two_loop_effect_count` and what discharges them: `hinit₁`
   and the next half of `hind`, the summary's init and step asserts;
   `hrank₁0` and the rank part of `hinit₂`, `rank.init`; the rest of
   `hinit₂`, the chain and `pair-operands`; `hrank`, `rank.step`;
   `hwithin`, `hvalue`, `hclean`, as for one loop; `hexit`,
-  `effect-exit-writes` and the trip asserts (through the argument on
-  the trip counts above, not yet a Lean statement); `hadj`,
+  `effect-exit-writes` and the trip asserts at each `loop.exit`, with
+  the assert after L2 the count premise of `two_loop_effect_count`; `hadj`,
   `adjacent`; the one base `b`, `effect-loops-base`;
 - the formulas are derived with z3 in `utils/derive-loop-effect2.py`
   (the rank step is the Nat step and its no-wrap conjunct cannot be
@@ -2123,7 +2120,9 @@ Proved, in sea-bed's modules `SeaBed.Shallow.LoopWrite` and
   `kmem_cell_free`, `kmem_entry_free`, `mem_entry_free` (over `loadView`,
   with `entries_of_guard` and `loadView_of_noPtr`);
 - `two_loop_effect` (Theorem E-k for two loops, with `Painted`,
-  `painted_loop`, `tiles2_union`, `tile_rebase`) and `distinct_of_ghost`
+  `painted_loop`, `tiles2_union`, `tile_rebase`), its per-exit form
+  `two_loop_effect_count` (with `painted_loop_count`, `loop_exit_post`),
+  which the implementation follows, and `distinct_of_ghost`
   (Theorem D).
 
 The iteration index. `Sea.loop` gives a body no iteration index:
