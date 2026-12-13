@@ -9,6 +9,12 @@ These studies show how to turn such requirements into checks on real code.
 Start with the system closest to yours. Each tutorial explains the domain
 problem and the scope of the check before discussing verification machinery.
 
+![The sea-mlir workflow, from a harness to a replayed counterexample or a proof](../img/workflow.svg)
+
+*From a harness to an answer: `sea-vc` lowers the `sea` program and asks a
+solver; a `sat` answer is replayed in the interpreter, and an `unsat`
+answer names the premises that `--check-inb` discharges.*
+
 | Tutorial | Code under test | Engineering question |
 |---|---|---|
 | [NKI kernels](nki.md) | `nki-library` gather, dynamic add and scatter-add | Do tiled transfers and runtime updates preserve the intended tensor values? |
