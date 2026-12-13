@@ -48,6 +48,12 @@
 // trip counts are the counters), invariants that cut the head states,
 // refusals (test/Transforms/loop-rules-effect2.mlir).
 //
+// A third of the programs (by seed) write a shadow memory instead
+// (sea.mem.nondet ... shadow; docs/design/LoopWriteRules.md, stage 9):
+// the same property must hold for them, Coverage that must
+// occur: a run on a shadow memory whose obligations hold with
+// at least two iterations.
+//
 // Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
@@ -368,8 +374,10 @@ public:
                 cast<sea::MemNondetOp>(siteOp).getName() == "sea.summary.state"
             ? 77
             : 0;
-    return llvm::APInt(cellWidth,
-                       mix(seed * 31 + tag + 1000 * addr.getZExtValue()) % 16);
+    // a shadow memory's cell key is wider than 64 bits (object, offset)
+    uint64_t at = addr.getBitWidth() > 64 ? uint64_t(llvm::hash_value(addr))
+                                          : addr.getZExtValue();
+    return llvm::APInt(cellWidth, mix(seed * 31 + tag + 1000 * at) % 16);
   }
 
 private:
@@ -467,11 +475,20 @@ int main() {
 
   const unsigned kPrograms = 200, kInputs = 4;
   unsigned runs = 0, held = 0, heldLong = 0, heldAlt = 0, differs = 0;
+  unsigned shadowHeld = 0;
   std::map<std::string, unsigned> broken, brokenDiffers;
   std::map<std::string, unsigned> mutations;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
     Effect2Gen g(seed);
     std::string text = g.program();
+    // a third of the programs write a shadow memory (from the seed: the
+    // generator's choices stay those of the data programs)
+    const bool shadow = seed % 3 == 2;
+    if (shadow) {
+      std::string from = "sea.mem.nondet \"m\" [3] : !m";
+      text.replace(text.find(from), from.size(),
+                   "sea.mem.nondet \"m\" [3] shadow : !m");
+    }
     std::string defs = g.defs();
     ++mutations[mutationName(g.mut)];
     OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
@@ -541,6 +558,7 @@ int main() {
         // every obligation held on the run: the box.set is the memory
         // after both loops
         ++held;
+        shadowHeld += shadow && a.last[0]->getZExtValue() >= 2;
         heldLong += a.last[0]->getZExtValue() >= 2;
         heldAlt += g.alt && a.last[0]->getZExtValue() >= 1;
         CHECK(b.prints == a.prints, "seed " << seed << " input " << in
@@ -588,8 +606,11 @@ int main() {
             broken["sea.loop.within"] > 0 && broken["sea.loop.value"] > 0 &&
             broken["sea.loop.adjacent"] > 0 &&
             broken["sea.loop.rank.init"] > 0 &&
-            broken["sea.loop.rank.step"] > 0 && broken["sea.loop.trips"] > 0,
+            broken["sea.loop.rank.step"] > 0 && broken["sea.loop.trips"] > 0 &&
+            shadowHeld > 0,
         "coverage");
+  llvm::outs() << "shadow: held with two or more iterations: " << shadowHeld
+               << "\n";
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }

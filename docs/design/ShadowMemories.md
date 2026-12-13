@@ -1,6 +1,8 @@
 # Shadow memories for application metadata
 
-Status: rev 6. Stage 3 (parity with address keys, section 3.6) is
+Status: rev 7. Arbitrary shadow memories (`sea.mem.nondet ... shadow`,
+section 11, for the summary's havoc of a shadow memory in a loop's state)
+are implemented. Stage 3 (parity with address keys, section 3.6) is
 implemented, with w-bit in-tests and copy source keys (rev 6, section
 9.4). Stage 1 (the contract) and stage 2 (pair keys, the rule
 `shadow.key-apart`, the per-base chain index) are implemented; the
@@ -41,7 +43,8 @@ an encoding that costs what the internal metadata memories cost.
 ## 1. The contract
 
 A shadow memory is a memory version whose Mem-SSA chain starts at
-`sea.mem.const %v shadow`. Its index type decides what a key is.
+`sea.mem.const %v shadow` (every cell %v) or `sea.mem.nondet ... shadow`
+(every cell arbitrary, section 11). Its index type decides what a key is.
 
 **Pointer index (`!sea.mem<!sea.ptr<w>, iC[, layout]>`).** A total map
 from keys (object, offset) to cells. The key of an access through pointer
@@ -346,7 +349,7 @@ kind.
 | `shadow.mixed-chain` | a memory value that may be a shadow version on one path and a data version on another | one value with two semantics (checks, keys) | 1 |
 | `shadow.memmove-mixed` | a memmove between a shadow memory and a data memory, either direction | the two sides have different contracts; copy through loads and stores | 1 |
 | `shadow.pointer-cell` | a pointer- or address-valued load, store or strong print of a shadow memory | metadata cells are integers; a pointer in one would need fat-pointer companions with no data access to mirror | 1 |
-| `summarize.shadow-state` | sea-summarize-loops on a loop whose state (or a post exit's values) holds a shadow memory: the loop is not summarized | its fresh value would be a `sea.mem.nondet`, a data memory | 1 |
+| `summarize.shadow-state` | sea-summarize-loops on a loop whose state (or a post exit's values) holds a memory that is shadow on some runs and data on others: the loop is not summarized | no fresh value has both roles. A shadow memory alone gets an arbitrary shadow memory (section 11), for the loop write rules too (LoopWriteRules.md, section 4.5) | 1, narrowed in rev 7 |
 | `shadow.tracked` | a `tracked` update of a shadow memory, `is_modified` / `reset_modified` of one | tracking of metadata is not defined; harmless today (the interpreter and sea-lower-tracking treat it as data tracking), refused when a use is not seen | 2 |
 | `shadow.key-from-int` | a key of a pointer-indexed shadow memory that may come from `sea.ptr.from_int` of a non-zero value | a diagnostic, not a soundness guard: the abstract interpreter already stops on such a pointer. The message points to address-indexed shadow memories for integer keys | 2 |
 | `shadow.layout` | a shadow memory of `aligned` or `unaligned` layout | not needed yet | 2 |
@@ -443,7 +446,8 @@ warning fires only for a companion that lost its mirror.
    sea-lower-fat-pointers; drop the warning for unmarked keyed memories.
    Separate change.
 5. **Unknown initial metadata** (`sea.mem.nondet ... shadow`).
-   Recommendation: not until a use.
+   Recommendation: not until a use. The use came (the summary's havoc of
+   a shadow memory in a loop's state); section 11.
 6. **Cancellation of `x + (0 - x)` in the normalizer.** Recommendation:
    inside the rule in stage 2; a global normalization changes tracking's
    queries and is its own change.
@@ -657,9 +661,96 @@ with 1-2% fewer DAG nodes.
 
 ## 10. Docs
 
+Rev 7 (section 11): `sea.mem.nondet` in SeaOps.td (regenerated into
+dialect.md), PureLoops.md (`summarize.shadow-state` narrowed),
+docs/agents/sea-vc/unroll.md, docs/agents/sea-run/memory.md, the
+CHANGELOG.
+
 Done: `sea.mem.const` in SeaOps.td (the contract; regenerated into
 dialect.md, with the key type and op), `docs/reference/output-formats.md`
 (`interp.shadow-outside`), SeaM-null.md "Shadow memories" point 2 (pair
 keys and the rules), CheckInb.md "The check" and the rebuild rule,
 PureLoops.md (`summarize.shadow-state`), CLAUDE.md's pass list, the
 CHANGELOG.
+
+## 11. Arbitrary shadow memories
+
+A shadow memory whose initial cells are unknown. The use is the loop
+summary: the iteration program of `sea-summarize-loops` starts from a
+fresh state, and a shadow memory in the state (flag memories of an
+application, LoopWriteRules.md, use 5) needs a fresh value that is still a
+shadow memory. A `sea.mem.nondet` is a data memory, and the workaround
+`sea.mem.const 0 shadow` plus one `sea.memhavoc` of a region covers one
+region only.
+
+**Op.** `%s = sea.mem.nondet "<name>" [<site>] [ctx [...]] shadow :
+!sea.mem<I, iC[, keyed]>`: the unit attribute `shadow` on the existing op,
+as on `sea.mem.const`. `MemoryRoles` takes it as a shadow root
+(`isShadowRoot`, ShadowMemory.h): its class is Shadow, or Mixed when a
+data root reaches it (`shadow.mixed-chain`). Every rule of sections 1 and
+4 applies to its chain unchanged; no new kind of access.
+
+**Semantics.** An arbitrary total map from keys to cells, every key
+included: on a pointer-indexed memory every (object, offset), offsets of
+w + 1 bits, null, size-0, freed and `sea.ptr.nondet` objects alike; on an
+address-indexed memory every address; on a keyed layout one independent
+cell per key. Two keys are one cell iff they are equal (section 1).
+Nothing relates its cells to a program object's bounds or contents.
+
+**VC.** The same term as a data `sea.mem.nondet`: a fresh array over the
+memory's index sort (after sea-lower-shadow: `!sea.key<w>`, 2w + 1 bits,
+for the pair form; `!sea.ptr<w>` placed as addresses for the per-object
+form, which sea-lower-shadow marks on this root as on a constant one;
+`!sea.addr<w>` for the address-indexed form). Per encoding:
+
+- arrays (`--lower`): the fresh array, Ackermann over its reads as for
+  any nondet memory;
+- `--seam`: the fresh array is registered as a shadow root
+  (`BaseRegistry::addShadowRoot`, at the op), so every term over it is
+  read by object identity without a premise (shadow.distinct-base,
+  shadow.key-apart and the rest of section 3), and its accesses are not
+  counted in `seam.premises`;
+- `--mem=lambda`: the havocked array coerced to a function, kept for the
+  replay (`initialArray`), as a data nondet memory.
+
+**Interpreter and replay.** A shadow root's buffer (`Buffer::shadow`): no
+bounds, null or liveness check, `interp.shadow-outside` counts. Its
+never-written cells come lazily from the source like a data nondet
+memory's: `--input=<site>@<object>+<offset>=v` (offset up to 2^(w+1) - 1,
+`null+<offset>` for null), the model on replay (the cell key is the pair
+key or the placed address; `--replay-original` maps (object, offset) to
+concat(base, offset) through the placement). A shadow cell holds an
+integer only (`shadow.pointer-cell`), so no pointer pieces are read from
+it.
+
+**What it does not add.** No premise: no A-INB condition, nothing in
+`seam.premises`, no `--check-inb` check (sea-check-inb skips shadow
+accesses by their class), no A-SEP / A-NULL / A-NOWRAP rule. In the
+summary, a shadow memory in the havocked state does not trigger
+`summarize.mem-pointer-pieces` (a shadow memory holds no pointer);
+`summarize.mem-tracked` still counts it.
+
+**Refused** (not until a use): `sea-erase-mem-ssa` (`erase-mem-ssa.
+unsupported`: a variable without init is a data memory),
+`sea-instantiate-assumes` (`instances.memory-form`), `sea-seam-export`
+(no export schema node). The loop write rules take a pointer-indexed
+shadow written memory (LoopWriteRules.md, section 4.5): the pair
+program's fresh states of a shadow component are `sea.mem.nondet ...
+shadow`; an address-indexed or keyed one stays refused
+(`summarize.write-memory-kind`). A loop with a shadow state before a
+`pair=<h>` loop is summarized in the pair program's prefix by the plain
+path. seaimp has no form for
+it (`seaimp.var` takes `shadow` with `init` only).
+
+**Summary.** `sea-summarize-loops` gives a state component and a post
+exit's value of a Shadow class `sea.mem.nondet "sea.summary.state" /
+"sea.summary.exit" [n] ctx [*] shadow` (the manifest's fresh site entries
+are unchanged). A class that is Mixed keeps `summarize.shadow-state`. Tests:
+test/VC/shadow/nondet.mlir (keys out of their object and of null, per-object
+and address forms; arrays, --seam, --mem=lambda; replay-original; no
+check-inb check), test/Interp/mem/shadow-nondet.mlir,
+test/VC/loop-summary-shadow.mlir (proved; a wrong invariant: unconfirmed in
+one stage, a replayed sat on the obligation program in two),
+test/Transforms/shadow-nondet-refusals.mlir, the oracle
+`sea-summarize-loops-test` (a third of its programs carry a shadow state
+memory).

@@ -28,7 +28,9 @@
 // does not need (it checks runs, not the obligations).
 //
 // Random programs (fixed seeds): one top-level sea.loop with an i32
-// counter, an i32 accumulator and a memory as state, an input memory and
+// counter, an i32 accumulator and a memory as state (in every third
+// program an arbitrary shadow memory, `sea.mem.nondet ... shadow`, whose
+// fresh values in S must be shadow memories too), an input memory and
 // an i32 as `ins`, trip count T in 1..3; its body reads an i32 nondet,
 // stores it into the state memory, sometimes asserts or assumes on it,
 // loads the input memory, may break on a nondet bit (exit 1); after the
@@ -87,13 +89,19 @@ struct Gen {
 
   bool post0 = false, post1 = false, doneAssert = false;
 
+  /// the state memory is a shadow memory (not drawn from rng: the other
+  /// programs stay those of the seeds without it)
+  bool shadow = false;
+
   std::string program() {
     std::string t = std::to_string(pick(1, 3));
     std::string s = "!m = !sea.mem<!sea.addr<64>, i8>\nsea.program @p {\n"
                     "  %c = sea.mem.nondet \"c\" [1] : !m\n"
                     "  %k = sea.nondet \"k\" [2] : i32\n"
                     "  %a0 = sea.nondet \"a0\" [3] : i32\n"
-                    "  %ms0 = sea.mem.nondet \"ms\" [6] : !m\n"
+                    "  %ms0 = sea.mem.nondet \"ms\" [6]" +
+                    std::string(shadow ? " shadow" : "") +
+                    " : !m\n"
                     "  %z = sea.const 0 : i32\n"
                     "  sea.loop iter(%z, %a0, %ms0 : i32, i32, !m) "
                     "ins(%c, %k : !m, i32) exits [^done, ^brk] {\n"
@@ -600,9 +608,11 @@ int main() {
   const unsigned kPrograms = 300, kInputs = 8;
   unsigned runs = 0, assertLater = 0, blocked = 0, haltDone = 0, haltBrk = 0,
            withPost0 = 0, withPost1 = 0, viaPost = 0, perturbed = 0,
-           cellReads = 0, exitCells = 0;
+           cellReads = 0, exitCells = 0, shadowPrograms = 0, shadowFresh = 0;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
     Gen g(seed);
+    g.shadow = seed % 3 == 2;
+    shadowPrograms += g.shadow;
     std::string text = g.program();
     OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
     CHECK(orig && succeeded(verify(*orig)),
@@ -623,6 +633,17 @@ int main() {
           "seed " << seed << ": summarizeLoops");
     CHECK(succeeded(verify(*sum)) && !sea::findLoopOp(q),
           "seed " << seed << ": summarized program not verified / loop left");
+    // a fresh memory has the role of the memory it stands for
+    q.walk([&](sea::MemNondetOp mn) {
+      if (!mn.getName().starts_with("sea.summary."))
+        return;
+      shadowFresh += mn.getShadow();
+      CHECK(mn.getShadow() == g.shadow,
+            "seed " << seed << ": fresh memory " << mn.getName()
+                    << (g.shadow ? " is no shadow memory" : " is shadow")
+                    << "\n"
+                    << text);
+    });
 
     for (unsigned in = 0; in < kInputs; ++in) {
       uint64_t s = seed * 1000 + in;
@@ -694,9 +715,12 @@ int main() {
                << "\nruns-through-post: " << viaPost
                << "\nruns-fresh-exit-value-changed: " << perturbed
                << "\nruns-memory-cell-changed-by-loop: " << cellReads
-               << "\nruns-fresh-exit-memory-changed: " << exitCells << "\n";
+               << "\nruns-fresh-exit-memory-changed: " << exitCells
+               << "\nshadow-state-programs: " << shadowPrograms
+               << " (fresh shadow memories: " << shadowFresh << ")\n";
   CHECK(assertLater > 0 && blocked > 0 && haltDone > 0 && haltBrk > 0 &&
-            viaPost > 0 && perturbed > 0 && cellReads > 0 && exitCells > 0,
+            viaPost > 0 && perturbed > 0 && cellReads > 0 && exitCells > 0 &&
+            shadowFresh > shadowPrograms,
         "coverage");
   unsigned broken = 0, clean = 0, brokenDistinct = 0;
   unsigned rulesPrograms = rulesOracle(ctx, broken, clean, brokenDistinct);

@@ -126,8 +126,8 @@ namespace {
 struct LoopProgramFacts {
   Operation *pointerStore = nullptr; // a store of a non-integer value
   Operation *tracking = nullptr;     // tracked update or tracking marker
-  /// the memory classes: a shadow chain is never replaced by a fresh
-  /// sea.mem.nondet, which would make it a data memory
+  /// the memory classes: a shadow chain's fresh value is a shadow
+  /// sea.mem.nondet, a data chain's a data one
   std::shared_ptr<MemoryRoles> roles;
 };
 
@@ -206,44 +206,52 @@ refusal(LoopOp loop, ProgramOp program, const Wto &wto,
     return std::make_pair(std::string("summarize.inner-loop"),
                           std::string("the body holds a sea.loop (first "
                                       "slice: no nested loops)"));
-  bool havocsMem = false;
-  auto check = [&](TypeRange ts) {
-    for (Type t : ts) {
-      if (!freshType(t))
+  // havocsMem: the summary havocs a memory; havocsData: a data memory
+  bool havocsMem = false, havocsData = false;
+  auto check = [&](ValueRange vs) {
+    for (Value v : vs) {
+      if (!freshType(v.getType()))
         return false;
-      havocsMem |= isa<MemType>(t);
+      if (isa<MemType>(v.getType())) {
+        havocsMem = true;
+        havocsData |= facts.roles->roleOf(v) == MemoryRoles::Role::Data;
+      }
     }
     return true;
   };
-  bool typesOk = check(loop.getIterInit().getTypes());
+  bool typesOk = check(loop.getStateArgs());
   for (unsigned j = 0, e = loop.getExits().size(); j < e && typesOk; ++j)
     if (postEverywhere || loop.getPost(j))
-      typesOk = check(loop.getExits()[j]->getArgumentTypes());
+      typesOk = check(loop.getExits()[j]->getArguments());
   if (!typesOk)
     return std::make_pair(
         std::string("summarize.state-type"),
         std::string("a state value or a value of an exit with post is "
                     "neither an integer nor a memory (no fresh pointer or "
                     "struct in the first slice)"));
-  // a shadow memory in the state (or a post exit's values): its fresh
-  // value would be a sea.mem.nondet, a data memory (no shadow start), and
-  // its accesses would become program accesses
-  auto shadowIn = [&](ValueRange vs) {
+  // a shadow memory in the state (or a post exit's values) is havocked by
+  // an arbitrary shadow memory (sea.mem.nondet ... shadow); a memory value
+  // that is shadow on some runs and data on others has no fresh value
+  // (sea-verify-shadow refuses it too, shadow.mixed-chain)
+  auto mixedIn = [&](ValueRange vs) {
     return llvm::any_of(vs, [&](Value v) {
-      return facts.roles->roleOf(v) != MemoryRoles::Role::Data;
+      return facts.roles->roleOf(v) == MemoryRoles::Role::Mixed;
     });
   };
-  bool shadowState = shadowIn(loop.getStateArgs());
+  bool mixedState = mixedIn(loop.getStateArgs());
   for (unsigned j = 0, e = loop.getExits().size(); j < e; ++j)
     if (postEverywhere || loop.getPost(j))
-      shadowState |= shadowIn(loop.getExits()[j]->getArguments());
-  if (shadowState)
+      mixedState |= mixedIn(loop.getExits()[j]->getArguments());
+  if (mixedState)
     return std::make_pair(
         std::string("summarize.shadow-state"),
-        std::string("the summary would havoc a shadow memory (a fresh "
-                    "memory is a data memory; docs/design/"
+        std::string("the summary would havoc a memory that is a shadow "
+                    "memory on some runs and a data memory on others (no "
+                    "fresh value has both roles; docs/design/"
                     "ShadowMemories.md)"));
-  if (havocsMem && facts.pointerStore)
+  // a shadow memory holds no pointer (shadow.pointer-cell): its fresh value
+  // misses no pointer pieces
+  if (havocsData && facts.pointerStore)
     return std::make_pair(
         std::string("summarize.mem-pointer-pieces"),
         std::string("the summary havocs a memory, and the program stores a "
@@ -260,7 +268,8 @@ refusal(LoopOp loop, ProgramOp program, const Wto &wto,
 
 class Summarizer {
 public:
-  Summarizer(ProgramOp program) : program(program), b(program.getContext()) {
+  Summarizer(ProgramOp program, std::shared_ptr<MemoryRoles> roles)
+      : program(program), b(program.getContext()), roles(std::move(roles)) {
     program.walk([&](Operation *op) {
       if (auto s = op->getAttrOfType<IntegerAttr>("site"))
         nextSite =
@@ -291,15 +300,22 @@ private:
       b.clone(op, map);
     return map.lookup(cast<YieldOp>(blk.getTerminator()).getValue());
   }
-  /// A fresh value of type `t` at a new site, context [*]; `site`, when
-  /// set, gets its site number.
-  Value fresh(Location loc, Type t, StringRef name,
+  /// A fresh value for `of` (its type) at a new site, context [*]; `site`,
+  /// when set, gets its site number. A memory of a shadow class gets an
+  /// arbitrary shadow memory (docs/design/ShadowMemories.md, 11).
+  Value fresh(Location loc, Value of, StringRef name,
               uint64_t *siteOut = nullptr) {
     if (siteOut)
       *siteOut = nextSite;
     IntegerAttr site = b.getI64IntegerAttr(nextSite++);
-    if (isa<MemType>(t))
-      return MemNondetOp::create(b, loc, t, b.getStringAttr(name), site, star);
+    Type t = of.getType();
+    if (isa<MemType>(t)) {
+      auto mn =
+          MemNondetOp::create(b, loc, t, b.getStringAttr(name), site, star);
+      if (roles->roleOf(of) == MemoryRoles::Role::Shadow)
+        mn.setShadow(true);
+      return mn;
+    }
     return NondetOp::create(b, loc, t, b.getStringAttr(name), site, star);
   }
   Location named(StringRef what, Location loc) {
@@ -310,6 +326,9 @@ private:
   OpBuilder b;
   uint64_t nextSite = 0;
   ArrayAttr star;
+  /// the program's memory classes before any loop was summarized (the
+  /// fresh values' roles; a summary keeps every class's role)
+  std::shared_ptr<MemoryRoles> roles;
 };
 
 void Summarizer::summarize(
@@ -341,9 +360,9 @@ void Summarizer::summarize(
   json::Array asserts, state, ins, exitsJson;
   asserts.push_back(assertJson("init", init));
   SmallVector<Value> s;
-  for (auto [k, t] : llvm::enumerate(loop.getIterInit().getTypes())) {
+  for (auto [k, sk] : llvm::enumerate(loop.getStateArgs())) {
     uint64_t site = 0;
-    s.push_back(fresh(loc, t, "sea.summary.state", &site));
+    s.push_back(fresh(loc, sk, "sea.summary.state", &site));
     json::Object o = valueJson(loop.getStateArgs()[k]);
     o["fresh_site"] = site;
     state.push_back(std::move(o));
@@ -421,7 +440,8 @@ void Summarizer::summarize(
           continue;
         }
         uint64_t site = 0;
-        vi = fresh(t->getLoc(), vi.getType(), "sea.summary.exit", &site);
+        vi = fresh(t->getLoc(), exits[j]->getArgument(k), "sea.summary.exit",
+                   &site);
         exitSites[j].push_back(site);
       }
       args.assign(x.begin(), x.end());
@@ -724,6 +744,8 @@ Operation *pairPrefixLoop(LoopOp loop, ProgramOp program, const Wto &wto,
     if (!reach.contains(&blk))
       continue;
     for (LoopOp other : blk.getOps<LoopOp>())
+      // the prefix is summarized by the plain path (summarizeLoops on the
+      // pair program), which takes a shadow state
       if (other != loop && (!other.hasSummary() || gen.refused.count(other) ||
                             refusal(other, program, wto, facts)))
         return other;
@@ -1013,6 +1035,14 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
         ruled[l].rules.push_back(json::Object(rule));
       }
     }
+    // the effects over two loops: their rule entries
+    for (auto &[l1, l2, rule] : effectRules) {
+      for (LoopOp l : {l1, l2}) {
+        if (!ruled.count(l) && !rule.getString("refusal"))
+          ++n.ruled;
+        ruled[l].rules.push_back(json::Object(rule));
+      }
+    }
     // instrument-only: the write-once claim over each pair of loops
     if (opts.instrumentOnly)
       for (AppliedPair &ap : pairPlans)
@@ -1021,13 +1051,6 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
           return failure();
     // the effects over two loops: their obligations, and the box.set plan
     // of the second loop
-    for (auto &[l1, l2, rule] : effectRules) {
-      for (LoopOp l : {l1, l2}) {
-        if (!ruled.count(l) && !rule.getString("refusal"))
-          ++n.ruled;
-        ruled[l].rules.push_back(json::Object(rule));
-      }
-    }
     for (LoopEffectsPlan &ep : effectPlans)
       if (failed(applyLoopEffects(module, program, ep, !opts.instrumentOnly,
                                   ruled[ep.first], ruled[ep.second])))
@@ -1118,6 +1141,22 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
     json::Array as;
     for (Operation *a : info.disjoint)
       as.push_back(assertJson("pair", a));
+    // the pair program assumes every assert of the iteration program it
+    // copies (on a shadow written memory the sea.loop.nowrap asserts
+    // among them). Each of the two programs that accesses a data memory
+    // rests on its --check-inb (loopRulesCheckInb): on a data written
+    // memory the no-wrap premise of the marks is the iteration program's
+    // range check, and under --seam a program's data accesses assume
+    // A-INB; a program with none (shadow accesses only) has no such
+    // premise
+    json::Array restsOn{json::Object{{"program", program.getSymName().str()},
+                                     {"asserts", "all"},
+                                     {"assumed", std::move(assumed)},
+                                     {"dropped", std::move(dropped)}}};
+    for (json::Value &v : loopRulesCheckInb(program))
+      restsOn.push_back(std::move(v));
+    for (json::Value &v : loopRulesCheckInb(*q))
+      restsOn.push_back(std::move(v));
     // two loops: `body` are L1's sites (aligned with `a`), `body_b` L2's
     // (aligned with `b`)
     json::Object sites{{"body", json::Array(info.bodySites)},
@@ -1133,20 +1172,7 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
                                      {"b", json::Array(info.bFresh)}}},
         {"asserts", std::move(as)},
         {"prefix_loops", std::move(prefix)},
-        // the pair program assumes every assert of the iteration
-        // program it copies; the no-wrap premise of the marks is the
-        // updates' range check, A-INB of the iteration program; the
-        // pair program's own accesses rest on A-INB under --seam,
-        // discharged by its own --check-inb
-        {"rests_on",
-         json::Array{json::Object{{"program", program.getSymName().str()},
-                                  {"asserts", "all"},
-                                  {"assumed", std::move(assumed)},
-                                  {"dropped", std::move(dropped)}},
-                     json::Object{{"program", program.getSymName().str()},
-                                  {"check", "check-inb"}},
-                     json::Object{{"program", plan.programName},
-                                  {"check", "check-inb"}}}}};
+        {"rests_on", std::move(restsOn)}};
     checkAssertKeys(*q, json::Array{json::Object(e)});
     opts.manifestPrograms->push_back({plan.programName, std::move(e)});
     return success();
@@ -1222,7 +1248,7 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
   // a refused loop may hold a summarized one only if that one is nested,
   // which is refused too: every loop in todo is top-level, so none is
   // erased by another's rewrite
-  Summarizer s(program);
+  Summarizer s(program, facts.roles);
   for (auto [l, i] : todo) {
     auto it = ruled.find(l);
     const LoopRuleOutcome *out = it == ruled.end() ? nullptr : &it->second;

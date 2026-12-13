@@ -477,7 +477,8 @@ void DropFreshMemHavocPass::runOnOperation() {
   ProgramOp program = getOperation();
   SmallVector<MemHavocOp> havocs;
   // not of a shadow memory: null is a key there, and a shadow chain starts
-  // at a constant (a memhavoc of null with no allocation would pass the
+  // at a constant or an arbitrary shadow root (sea.mem.const / sea.mem.nondet
+  // ... shadow; a memhavoc of null with no allocation would pass the
   // freshness test vacuously; docs/design/ShadowMemories.md)
   MemoryRoles roles(program.getOperation());
   program.walk([&](MemHavocOp op) {

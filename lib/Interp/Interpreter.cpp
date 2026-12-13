@@ -1644,10 +1644,10 @@ LogicalResult Interpreter::execMem(Operation &op, std::string &error) {
     b->baseOp = &op;
     if (isa<MemNondetOp>(op) && failed(siteCtxOf(&op, b->baseCtx, error)))
       return failure();
-    if (auto mc = dyn_cast<MemConstOp>(op)) {
+    if (auto mc = dyn_cast<MemConstOp>(op))
       b->fill = env.lookup(mc.getValue());
-      b->shadow = mc.getShadow();
-    }
+    // a shadow root, constant or arbitrary: no program accesses
+    b->shadow = isShadowRoot(&op);
     b->cellWidth = memTy.getCell().getWidth();
     b->units = memTy.getCellUnits();
     b->layout = memTy.getLayout();

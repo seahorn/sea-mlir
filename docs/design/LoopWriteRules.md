@@ -6,8 +6,9 @@ input-memory preconditions (`sea-instantiate-assumes`, section 5.6);
 stage 4, the rules footprint and distinct (sections 4.1 and 4.3); stage
 5, the effect of one loop (section 4.2); stage 6, the pair of one
 loop, and stage 7, the pair of two loops (section 4.3); stage 8, the
-effect over two loops (section 4.2). The rest is not implemented. Section 1.2 lists the uses that set the scope
-and the order of the plan. Sections 2 to 4 state
+effect over two loops (section 4.2); stage 9, the rules on shadow
+written memories (section 4.5). The rest is not implemented. Section
+1.2 lists the uses that set the scope and the order of the plan. Sections 2 to 4 state
 the rules and their theorems; section 5 adds universal assumptions at
 representatives; section 7 relates the rules to the PCMC proof rule;
 section 9 is the staged plan and section 10 the open decisions.
@@ -199,11 +200,13 @@ input memories, mostly outside loops.
    two objects).
 5. **Flags in a shadow memory.** As use 1 with the flag memory a
    pointer-indexed shadow memory carried by the loop. The application
-   wants to move its flag memories to shadow memories. Today the summary
-   refuses it (`summarize.shadow-state`), and a `sea.box.set` with a
-   symbolic count on a pointer-indexed shadow memory is refused
-   (`vc.box-set-symbolic`). It is the first widening after the data-memory
-   stages, and it depends on those two.
+   wants to move its flag memories to shadow memories. The summary havocs
+   such a state with an arbitrary shadow memory (`sea.mem.nondet ...
+   shadow`, ShadowMemories.md, section 11), and the rules take a
+   pointer-indexed shadow written memory (stage 9, section 4.5). The
+   effect's `sea.box.set` with a symbolic count is one term under `--seam`
+   and `--mem=lambda`; the array encoding refuses it
+   (`vc.box-set-symbolic`).
 
 The same application asks for `sea.box.all` as an assumption: facts about
 every cell of an input memory, today refused (`box-all.use-assume`). Its
@@ -289,7 +292,7 @@ memory that has been written.
   Post_j at an exit; the body's asserts stay (Body safety). Refusals:
   `summarize.nested`, `.inner-loop`, `.state-type`, `.mem-pointer-pieces`,
   `.mem-tracked`, `.shadow-state`. A memory state is havocked whole
-  (`sea.mem.nondet`).
+  (`sea.mem.nondet`; a shadow memory by `sea.mem.nondet ... shadow`).
 - Two stages: `strip-markers=true manifest=<file>` gives a plain obligation
   program (fresh sites are ordinary sites) and a JSON manifest of the
   roles of its asserts (`init`, `step`, `exit`, `body`) and of the
@@ -302,7 +305,8 @@ memory that has been written.
 - `sea.box.set` ([BoxSet.md](BoxSet.md)): cell `p + stride * t := f(t)` for
   `t < n`, f a pure integer body; data memories of the exact layout take
   stride 1 only; the SeaM term `mgen` keeps a symbolic count for data
-  memories with a 64-bit index and for address-indexed shadow memories;
+  memories with a 64-bit index and for shadow memories (a pointer-indexed
+  one after `sea-lower-shadow`, over pair keys);
   without `--seam` a symbolic count needs `--mem=lambda`. The interpreter
   writes at most 2^20 cells per set.
 - `sea.box.all` ([BoxAll.md](BoxAll.md)): a conjunction over a box of 1 or
@@ -518,9 +522,10 @@ postcondition checks against `sea::isMemConsumer` (every consumer of a
 version of the chain is a listed update, a branch, or the terminator).
 
 Refused: the summary refusals; `summarize.write-*` above; a written memory
-that is not a pointer-indexed data memory of the exact byte layout
-(`summarize.write-memory-kind`; word layouts, keyed memories, shadow
-memories and address-indexed memories wait for a use).
+that is not a pointer-indexed data or shadow memory of the exact byte
+layout (`summarize.write-memory-kind`; word layouts, keyed memories and
+address-indexed memories wait for a use). On a shadow written memory
+the within test compares keys (section 4.5).
 
 Implemented, with distinct: `include/sea/Transforms/LoopRules.h`,
 `lib/Transforms/LoopRules.cpp`, called by `sea-summarize-loops` before it
@@ -544,6 +549,11 @@ summarizes. What the code fixes beyond the text above:
   writes the manifest (the loop `status: refused` with the first kind, the
   rule entries `refused` or, when another rule of the loop was refused,
   `skipped`), then fails;
+- the rule entry carries `rests_on`: `[{program, check: check-inb}]`
+  when the program accesses a data memory (on a data written memory
+  always), `[]` otherwise (section 4.5). Footprint has no premise of its
+  own (Theorem F is about the writes, not their bounds); the entry
+  lists the A-INB its `--seam` run assumes;
 - `instrument-only=true` writes `P'`: the rules' asserts and declarations,
   no summarization; the loop must still have a summary (given or from
   `generate=`), and the manifest lists the ruled loops as `instrumented`
@@ -1094,8 +1104,9 @@ A failed pair assert is a pair of states allowed by Inv, not a run. The
 client classifies it, as for summaries. For that, `instrument-only=true`
 with `pair=<h>` also inserts a write-once claim into `P'`: a shadow memory
 `W` carried in the loop's state, `assert` before each update that its
-cells are unmarked in `W`, then mark them (`sea.loop.once`). `P'` with this
-claim cannot be summarized (`summarize.shadow-state`); it is for
+cells are unmarked in `W`, then mark them (`sea.loop.once`). Summarized,
+`P'` would start the iteration from an arbitrary `W` (a fresh shadow
+memory), where `sea.loop.once` fails on marks no iteration made; it is for
 `sea-vc --unroll`, where a sat is a replayed double write.
 
 Refused: the summary refusals; `summarize.write-memories`,
@@ -1176,7 +1187,9 @@ fixes beyond the text above:
   body's asserts), `{program, check: check-inb}`, the no-wrap premise of
   the marks, as for distinct, and `{program: <p>.pair.<h>, check:
   check-inb}`, the pair program's own A-INB premise under `--seam`
-  (its copies of the body access the fresh memories); the loop's rule entry names the program,
+  (its copies of the body access the fresh memories; each `check-inb`
+  entry only for a program that accesses a data memory, section 4.5);
+  the loop's rule entry names the program,
   `pair_program`;
 - `instrument-only` with pair adds the write-once claim: W =
   `sea.mem.const 0 shadow` before the loop, appended to the loop's state
@@ -1326,7 +1339,7 @@ with `status: refused`.
 | `summarize.write-memories` | all | more than one memory state component is written, or two memory chains meet at a block argument |
 | `summarize.write-op` | all | an update of the written chain that the rules do not handle (`tracked`, `reset_modified`, strided set, unknown op), or a `loop.next` / `loop.exit` / body block argument memory that is not a version of a state chain |
 | `summarize.write-base` | footprint, effect, pair (stage 6) | an update pointer that is not a `ptr.add` / `ptr.index` chain from the one `ins` pointer `b` |
-| `summarize.write-memory-kind` | all | a written memory other than a pointer-indexed exact byte data memory over `!sea.ptr<64>` |
+| `summarize.write-memory-kind` | all | a written memory other than a pointer-indexed exact byte data or shadow memory over `!sea.ptr<64>` (also a memory whose chain mixes data and shadow roots, `MemoryRoles`) |
 | `summarize.effect-exit-writes` | effect | an exit passes a written version, not the head's memory argument |
 | `summarize.effect-other-memory` | effect | another memory state component |
 | `summarize.effect-exit-memory` | effect | an exit passes no version of the written memory, or the loop writes none |
@@ -1342,7 +1355,142 @@ with `status: refused`.
 | `summarize.effect-loops-count` | effect (several loops) | more than two loops (no k-loop theorem yet) |
 
 Every summary refusal (`summarize.nested`, `.inner-loop`, `.state-type`,
-`.mem-pointer-pieces`, `.mem-tracked`, `.shadow-state`) applies first.
+`.mem-pointer-pieces`, `.mem-tracked`, `.shadow-state`) applies first;
+`.shadow-state` is left for a state memory of mixed role only (a shadow
+state is havocked with `sea.mem.nondet ... shadow`, section 4.5).
+
+### 4.5 Shadow written memories (stage 9)
+
+The rules take a written memory that is a pointer-indexed shadow memory of
+the exact byte layout over `!sea.ptr<64>` (use 5 of section 1.2;
+ShadowMemories.md). Such a memory has a cell at every key (object,
+offset), offsets over the integers: an update of L cells through `p`
+writes the keys (obj(p), off(p) + j), j <u L, without wrap, while a
+single-cell load through `ptr.add(p, t)` reads (obj(p), off(p) + t mod
+2^64). No access is a program access: there is no bounds check and no
+A-INB premise for the shadow accesses. The data rules use A-INB for two
+things, the no-wrap of an update's range (Theorem D, the marks of pair)
+and the range check of the effect's box.set (the guard of
+`Sea.boxSet`); on a shadow memory the first is not needed and the second
+does not exist, but the tiles must not pass offset 2^64. Each rule
+below states its shadow form and the theorem behind it.
+
+The theorems of the shadow forms are proved in
+[sea-bed](https://github.com/seahorn/sea-bed) (namespace
+`SeaBed.LoopWrite`, files `SeaBed/Shallow/LoopWriteShadow.lean` and
+`SeaBed/Shallow/LoopWriteMulti.lean`):
+
+- `tile_effect_shadow`: Lemma E over a shadow memory (`ShadowTile`, the
+  tile the keys (obj(b), off(b + lo) + k), k <u len, over the integers),
+  with the absolute no-wrap premise `(b.off + lo).toNat + len.toNat <
+  2^64` for every tile in place of `htile`'s modular conjunct, and no
+  `hclean` (a shadow memory holds no pointer pieces, ShadowMemories.md,
+  `shadow.pointer-cell`) and no in-bounds premise;
+- `two_loop_effect_count_shadow` / `two_loop_effect_shadow`: Theorem E-k
+  for two loops, with that bound for both loops' tiles of every round
+  below the trip count (in the adjacency premise);
+- `distinct_of_ghost_shadow`: Theorem D over a shadow written memory
+  (`ShadowDisjointUpd`), with no no-wrap premise. The check is sound and
+  not complete: updates whose keys cross 2^64 can fail the check without
+  meeting (the check reads wrapped offsets).
+
+Footprint and pair use their data statements: Theorem F's `hwithin` is
+a statement about keys and Theorem P / P2 about write sets; neither has an
+in-bounds premise. Only stride-1 tiles are covered; a shadow form of
+`storeLoop_eq_boxSet` does not exist (section 8).
+
+The rules on a shadow written memory, against the data forms:
+
+- **footprint**: `sea.loop.within` compares keys, not modular offsets.
+  With k0 = off(p) and t0 = off(b + lo) (`sea.ptr.diff` from
+  `sea.ptr.base`), the update's keys lie in the tile iff
+
+      L = 0  or  (k0 >=u t0  and  k0 - t0 <=u len  and  L <=u len - (k0 - t0))
+
+  exact over the integers (`utils/derive-loop-shadow.py`, `within-exact`).
+  The data test on o and lo is not: it accepts an update past offset 2^64
+  in a tile that ends below it (`within-modular`). Both pointers come
+  from the same `ins` base through `ptr.add` / `ptr.index`
+  (`summarize.write-base`), so their objects agree. No premise of its
+  own; `rests_on` as below.
+- **rests_on, every rule**: a rule obligation program (the iteration
+  program, the pair program) lists its own `{program, check: check-inb}`
+  exactly when it accesses a data memory (`hasDataAccess`: a load,
+  store or range operation on a memory that is not a shadow memory),
+  wherever the access is, in the loop or not; under `--seam` such an
+  access assumes A-INB, and every assumed premise needs a listed
+  discharge (`seam.premises` reports, it does not discharge). On a data
+  written memory this is always the case, and the entry also discharges
+  the rule's own premises (the no-wrap of Theorem D, the box.set's range
+  check). A program that accesses shadow memories only has no entry:
+  the rules on a shadow written memory have no A-INB premise.
+- **distinct**: unchanged asserts (the ghost D is a shadow memory either
+  way); no premise of its own (Theorem D's no-wrap premise is gone,
+  `distinct_of_ghost_shadow`; `ghost-sound` / `ghost-complete` in the
+  derivation), so `rests_on: []` for a program with shadow accesses
+  only.
+- **effect, one loop**: before the value assert at each `loop.next`,
+  `sea.loop.nowrap` (role `nowrap`) asserts the tile's no-wrap premise of
+  `tile_effect_shadow`, `t0 = 0 or len <u 0 - t0`, which is `t0 + len <
+  2^64` over the integers (`nowrap-exact`). It is strict: a tile that ends
+  at 2^64 passes the weaker `len <=u 0 - t0` (`nowrap-le`), and then the
+  next tile starts at offset 0, which the stores write while the box.set's
+  keys continue at 2^64 (the counterexample `@wrap` of
+  `test/VC/loop-rules-shadow.test`; with the assert removed, the effect
+  program proves its false claim). The box.set is over the loop's
+  initial memory as for data; a shadow box.set has no range check, so
+  the rule has no premise of its own (`rests_on` as above).
+- **effect, two loops**: at L1's `loop.next`, before the value assert,
+  `sea.loop.nowrap` asserts the bound for L1's tile and for L2's tile at
+  the same rank r (`tile.lo` / `tile.len` of L2 called with L1's state),
+  the adjacency premise of `two_loop_effect_count_shadow` for every round
+  below the trip count; L2 gets no nowrap assert. `rests_on` as above.
+- **pair**: the pair program's fresh states of a shadow component are
+  `sea.mem.nondet ... shadow` (`sea.pair.a.state` / `.b.state`), as the
+  summary's havoc; the refusal of a shadow state for rules is lifted. Its
+  `rests_on` keeps `{program, asserts: all, assumed, dropped}`; the
+  `check-inb` entries of the iteration program and of the pair program
+  follow the rule above, each for its own accesses (the marks' no-wrap
+  premise is gone, as for distinct). A body that loads an input data
+  memory gives both; a data load after the loop gives the iteration
+  program's only (the pair program does not copy the code after the
+  loop).
+- **instrument-only**: the write-once claim's W is a second shadow
+  memory beside the written one; its marks and checks are those of the
+  data form (`sea.loop.once`), and the within and nowrap asserts are
+  added as above.
+- **encodings**: the effect's box.set over a pointer-indexed shadow
+  memory with a symbolic count is one `mgen` term under `--seam`
+  (`sea-lower-shadow` keys its start and clamps its count) and under
+  `--mem=lambda`; the array encoding expands constant counts only and
+  refuses a symbolic one, `vc.box-set-symbolic`.
+
+Refused (section 4.4): an address-indexed or keyed shadow memory, and a
+shadow memory of a word layout, `summarize.write-memory-kind`; a state
+memory whose chain mixes data and shadow roots, `summarize.shadow-state`
+(summary refusal) or `summarize.write-memory-kind` (the written memory);
+a pair of loops writing a shadow and a data memory, `summarize.pair-chain`
+(different chains).
+
+Implemented: `lib/Transforms/LoopWrites.cpp` (the memory kind),
+`lib/Transforms/LoopRules.cpp` (`withinTest`, `tileNoWrap`, the plans'
+`shadow` flag, the pair program's fresh shadow states),
+`lib/Transforms/SummarizeLoops.cpp` (the pair program's `rests_on`).
+Tests: `test/Transforms/loop-rules-shadow.mlir` (the shapes and the
+manifest), `test/Transforms/loop-rules-shadow-state.mlir` (within on
+keys, distinct's `rests_on`, the refusals, a mixed written memory),
+`test/VC/loop-rules-shadow.test` (use 1 with a shadow flag memory:
+footprint, distinct, effect and pair proved under `--seam` with no
+premise, `--mem=lambda`, the array refusal, the instrument-only claim
+unrolled, the mutants of use 1 failing their asserts, the `@wrap`
+counterexample), `test/VC/loop-rules-shadow2.test` (use 3 with a shadow
+flag memory: effect and pair over two loops, mutants, the nowrap of two
+loops), `test/Transforms/loop-shadow-derive.test`. The oracles
+`sea-loop-effect-test`, `-pair-test`, `-pair2-test`, `-effect2-test`
+draw a third of their programs over a shadow flag memory; the effect
+oracle also places some bases near offset 2^64: there a run may fail
+nowrap or within, nowrap fails on no other run, and a run that passes
+every obligation has the box.set equal to the loop's memory.
 
 ## 5. Universal assumptions at representatives
 
@@ -1962,12 +2110,14 @@ numbered after every site of the program, in that order, as today.
 
 Manifest additions (version 2; readers of version 1 fields unchanged):
 
-- per loop: `rules: [{rule, status, refusal?}]`; `writes: {memory: <state
+- per loop: `rules: [{rule, status, refusal?, rests_on?}]` (every
+  applied rule but the pair has `rests_on`, section 4.5); `writes: {memory: <state
   index>, base: <ins index>, updates: [{at, op}]}`;
 - `functions`: the generated declarations, with signatures, as for
   `generate=` (roles `fp.lo`, `fp.len`, `effect.value`, `effect.count`,
   `rank`, `tile.lo`, `tile.len`, `trips`, `cells.*`);
 - assert roles: `within`, `distinct`, `value`, `tile`, `count`, `rank`,
+  `nowrap` (shadow written memories, section 4.5),
   `rank.init`, `rank.step`, `adjacent`, `trips`, `once`
   (instrument-only), `pair`, `cells.init`, `cells.step`, `cells.exit`,
   `instances.domain`, `instances.witness`, next to `init`, `step`, `exit`,
@@ -1978,7 +2128,9 @@ Manifest additions (version 2; readers of version 1 fields unchanged):
   `asserts` (role `pair`), `iteration_sites: {body: [...], a: [...], b:
   [...]}`, `fresh_sites: {a: [...], b: [...]}`, `prefix_loops` (the
   entries of the loops the prefix summarizes), and `rests_on: [{program,
-  asserts: all, assumed, dropped}, {program, check: check-inb}]`: the
+  asserts: all, assumed, dropped}, {program, check: check-inb}]` (each
+  `check-inb` entry only for a program that accesses a data memory,
+  section 4.5): the
   iteration program of each loop of the pair (the program `@<p>` of the
   module), every assert of it, since the pair program assumes each of
   them (section 4.3), with the locations of the asserts the pair program
@@ -2412,14 +2564,17 @@ that the unrolled controls stay cheap).
    (`unittests/LoopEffect2`). Differences from the statement in 4.2,
    taken from the Lean statement: the rank step's no-wrap conjunct, the
    trip counts per loop with their equality after L2, the same inputs.
-9. **Shadow written memories** (use 5). Needs, outside this note, a fresh
-   shadow memory for the summary's havoc (`summarize.shadow-state` lifted
-   for written shadow memories) and a one-term `sea.box.set` with a
-   symbolic count on pointer-indexed shadow memories (today
-   `vc.box-set-symbolic`). Then `summarize.write-memory-kind` admits them;
-   footprint, distinct, pair and effect carry over (no A-INB, no
-   `--check-inb` for the shadow accesses). Tests: stages 4 to 8 rerun on
-   the use-1 and use-3 shapes with the flag memory as a shadow memory.
+9. **Shadow written memories** (use 5). Status: implemented (section
+   4.5): the fresh shadow memory, `sea.mem.nondet ... shadow`
+   (ShadowMemories.md, section 11), for the summary's havoc and the pair
+   program's fresh states; footprint, distinct, effect (one and two
+   loops), pair (one and two loops) and instrument-only on a
+   pointer-indexed shadow written memory, within over keys, the tiles'
+   no-wrap asserted (`sea.loop.nowrap`), a program's `--check-inb` in
+   `rests_on` only when it accesses a data memory. The box.set with a
+   symbolic count is one term under `--seam` and `--mem=lambda`. Tests:
+   the use-1 and use-3 shapes with the flag memory as a shadow memory
+   (section 4.5).
 10. **The cells rule** (5.4), and instances in rule obligation programs
    beyond `ins` preconditions. Tests: the stride-2 loop proved; a θ that
    is not preserved for a non-written cell fails `sea.cells.step` at the
@@ -2589,9 +2744,10 @@ Q19. Shadow written memories (use 5 of section 1.2): the first widening
 after the data-memory stages (recommended, stage 9), since the
 application is moving its flag memories to shadow memories. It depends on
 two changes outside this note: a fresh shadow memory for the summary's
-havoc and a one-term `sea.box.set` with a symbolic count on
-pointer-indexed shadow memories. Until both exist the rules refuse shadow
-written memories (`summarize.write-memory-kind`).
+havoc (done, stage 9a) and a one-term `sea.box.set` with a symbolic count
+on pointer-indexed shadow memories. Resolved (stage 9): both exist under
+`--seam` and `--mem=lambda`, and the rules take pointer-indexed shadow
+written memories (section 4.5).
 
 Q20. A counter in a memory cell (use 4): out of these rules for now
 (recommended). The simplest route is the application's: keep the counter

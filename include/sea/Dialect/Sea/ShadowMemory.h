@@ -4,7 +4,8 @@
 //===- ShadowMemory.h - which memory values are shadow memories -*- C++ -*-===//
 //
 // A shadow memory is a memory version whose Mem-SSA chain starts at
-// `sea.mem.const ... shadow` (docs/design/ShadowMemories.md). Its accesses
+// `sea.mem.const ... shadow` or `sea.mem.nondet ... shadow`
+// (docs/design/ShadowMemories.md). Its accesses
 // are no program accesses: no memory-safety check in the interpreter, no
 // A-INB condition in the VC, no check in sea-check-inb. The passes and the
 // verifier that need to know it statically ask MemoryRoles.
@@ -16,7 +17,7 @@
 // the head argument, a loop.exit operand and the exit block's argument).
 // A memmove's source is not linked to its destination. A class's role is
 // Shadow when every root in it (sea.mem.const, sea.mem.nondet) is a shadow
-// sea.mem.const, Data when none is (or it has no root: an argument), and
+// root (isShadowRoot), Data when none is (or it has no root: an argument), and
 // Mixed otherwise: one memory value that is shadow on some runs and data
 // on others, which the verifier refuses (shadow.mixed-chain).
 //
@@ -33,6 +34,10 @@
 #include "llvm/ADT/StringRef.h"
 
 namespace sea {
+
+/// A root of a shadow memory's chain: `sea.mem.const ... shadow` (a constant
+/// start) or `sea.mem.nondet ... shadow` (an arbitrary start).
+bool isShadowRoot(mlir::Operation *op);
 
 class MemoryRoles {
 public:
@@ -100,7 +105,7 @@ struct PairFormAccess {
 llvm::SmallVector<PairFormAccess> pairFormAccesses(mlir::Operation *program,
                                                    const MemoryRoles &roles);
 
-/// On a pointer-indexed shadow root (sea.mem.const ... shadow): its class
+/// On a pointer-indexed shadow root (isShadowRoot): its class
 /// is of the per-object form, keys at sea.ptr.base (set by sea-lower-shadow
 /// and sea-lower-tracking). sea-place-static refuses any other
 /// pointer-indexed shadow root: placement would key it by address.

@@ -682,6 +682,12 @@ void analyse(Pre &p, ProgramOp program, ModuleOp module,
                box);
     return;
   }
+  // an arbitrary shadow memory: its cells are metadata keys, not the
+  // forms below (not until a use)
+  if (root.getShadow()) {
+    p.refuse("memory-form", "the memory is a shadow memory", root);
+    return;
+  }
   auto mt = cast<MemType>(p.mem.getType());
   if (auto pt = dyn_cast<PtrType>(mt.getIndex());
       pt && pt.getWidth() == 64 && mt.getLayout() == MemLayout::exact &&

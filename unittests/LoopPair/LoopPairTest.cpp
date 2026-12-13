@@ -44,6 +44,12 @@
 // invariant that cuts the head states of a run; the VC tests cover them
 // (test/VC/loop-rules-pair.test).
 //
+// A third of the programs (by seed) write a shadow memory instead
+// (sea.mem.nondet ... shadow; docs/design/LoopWriteRules.md, stage 9):
+// the same property must hold for them, and the pair program's fresh
+// states of that memory are shadow memories. Coverage that must
+// occur: a pair program on a shadow memory that fails and one that halts.
+//
 // Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
@@ -276,8 +282,10 @@ public:
                            cast<sea::MemNondetOp>(siteOp).getName() != "m"
                        ? 77
                        : 0;
-    return llvm::APInt(cellWidth,
-                       mix(seed * 31 + tag + 1000 * addr.getZExtValue()) % 16);
+    // a shadow memory's cell key is wider than 64 bits (object, offset)
+    uint64_t at = addr.getBitWidth() > 64 ? uint64_t(llvm::hash_value(addr))
+                                          : addr.getZExtValue();
+    return llvm::APInt(cellWidth, mix(seed * 31 + tag + 1000 * at) % 16);
   }
 
 private:
@@ -372,6 +380,7 @@ int main() {
   ctx.printOpOnDiagnostic(true);
 
   const unsigned kPrograms = 150, kInputs = 4;
+  unsigned shadowFails = 0, shadowHalts = 0;
   unsigned invBlocked = 0, runs = 0, pairs = 0, pairFails = 0, pairHalts = 0,
            pairBlocked = 0, blindRuns = 0;
   std::map<std::string, unsigned> claim;
@@ -379,6 +388,14 @@ int main() {
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
     PairGen g(seed);
     std::string text = g.program();
+    // a third of the programs write a shadow memory (from the seed: the
+    // generator's choices stay those of the data programs)
+    const bool shadow = seed % 3 == 2;
+    if (shadow) {
+      std::string from = "sea.mem.nondet \"m\" [3] : !m";
+      text.replace(text.find(from), from.size(),
+                   "sea.mem.nondet \"m\" [3] shadow : !m");
+    }
     std::string defs = g.defs();
     ++mutations[mutationName(g.mut)];
     OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
@@ -393,6 +410,14 @@ int main() {
       continue;
     sea::ProgramOp p = programNamed(*orig, "e");
     sea::ProgramOp pq = programNamed(*sum, "e.pair.1");
+    // the fresh states of the written memory: a shadow memory iff it is one
+    if (pq)
+      pq.walk([&](sea::MemNondetOp mn) {
+        if (mn.getName().starts_with("sea.pair."))
+          CHECK(mn.getShadow() == shadow,
+                "seed " << seed << ": a fresh state of the pair program is "
+                        << (shadow ? "no" : "a") << " shadow memory");
+      });
     CHECK(pq && !sea::findLoopOp(pq),
           "seed " << seed << ": no pair program, or a loop left in it");
     if (!pq)
@@ -452,6 +477,8 @@ int main() {
           someFails |= fails;
           pairFails += fails;
           pairHalts += q.status == "halted";
+          shadowFails += shadow && fails;
+          shadowHalts += shadow && q.status == "halted";
           CHECK((fails && q.assertName == "sea.pair.disjoint") ||
                     (!fails && q.status == "halted"),
                 "seed " << seed << " input " << in << " pair (" << a << ", "
@@ -508,8 +535,11 @@ int main() {
     eachMutation &= mutationsLong[mutationName(m)] > 0;
   CHECK(eachMutation && pairFails > 0 && pairHalts > 0 && blindRuns > 0 &&
             claim["sea.loop.once"] > 0 && claim["sea.loop.rank"] > 0 &&
-            claim["halted"] > 0 && invBlocked > 0,
+            claim["halted"] > 0 && invBlocked > 0 && shadowFails > 0 &&
+            shadowHalts > 0,
         "coverage");
+  llvm::outs() << "shadow: pair fails: " << shadowFails
+               << ", halts: " << shadowHalts << "\n";
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }

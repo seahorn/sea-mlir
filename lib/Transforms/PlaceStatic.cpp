@@ -750,18 +750,19 @@ void PlaceStaticPass::runOnOperation() {
   // address, where an access outside its object meets another object's
   // cell (docs/design/ShadowMemories.md)
   {
-    MemConstOp bad;
-    program.walk([&](MemConstOp mc) {
-      if (!bad && mc.getShadow() && isa<PtrType>(mc.getType().getIndex()) &&
-          !mc->hasAttr(kShadowPerObjectAttr))
-        bad = mc;
+    Operation *bad = nullptr;
+    program.walk([&](Operation *op) {
+      if (!bad && isShadowRoot(op) &&
+          isa<PtrType>(cast<MemType>(op->getResult(0).getType()).getIndex()) &&
+          !op->hasAttr(kShadowPerObjectAttr))
+        bad = op;
     });
     if (bad) {
       diag::error("place.shadow-unlowered",
                   "sea-place-static: a pointer-indexed shadow memory not "
                   "lowered by sea-lower-shadow (pair keys or the per-object "
                   "form)",
-                  bad.getLoc());
+                  bad->getLoc());
       return signalPassFailure();
     }
   }

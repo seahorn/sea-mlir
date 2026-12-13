@@ -400,5 +400,40 @@ sea.program @not_state {
   sea.halt
 }
 
+// A pointer-indexed shadow written memory (docs/design/LoopWriteRules.md,
+// stage 9): the same analysis as for a data memory.
+// CHECK-LABEL: loop-writes.program: shadow
+// CHECK-NEXT: loop-writes.loop: 1
+// CHECK-NEXT: loop-writes.memory: s1
+// CHECK-NEXT: loop-writes.base: x1
+// CHECK-NEXT: loop-writes.update: memset offset=0+8*sext64(s0) length=8{{$}}
+// CHECK-NEXT: loop-writes.updates: 1
+sea.program @shadow {
+  %n = sea.nondet "n" [1] : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %z8 = sea.const 0 : i8
+  %f0 = sea.mem.const %z8 shadow : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %f0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>)
+      exits [^done] {
+  ^head(%i: i32, %f: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 8 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %f1 = sea.memset %f[%p], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %f1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%f : !m)
+  }
+^done(%ff: !m):
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

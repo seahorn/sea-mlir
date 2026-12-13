@@ -34,10 +34,12 @@
 //     the offset is the chain's sum, a constant plus scaled terms;
 //     LoopWrite::fromState says whether the terms and the length are
 //     functions of the head's arguments.
-// The written memory must be a pointer-indexed data memory of the exact
-// byte layout over 64-bit pointers (summarize.write-memory-kind): the
-// note's memory model, and what the rules' declared functions (i64
-// offsets) and ghosts assume.
+// The written memory must be a pointer-indexed data or shadow memory of
+// the exact byte layout over 64-bit pointers (summarize.write-memory-kind):
+// the note's memory model, and what the rules' declared functions (i64
+// offsets) and ghosts assume. A shadow one (keys (object, offset), offsets
+// without wrap) gets the rules' sea.loop.nowrap obligations (LoopRules.cpp);
+// a memory that is shadow on some runs and data on others is refused.
 //
 // Contract.
 //   Accepts: a verified sea.loop (any nesting; the rules' callers apply
@@ -397,11 +399,12 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
     auto mt = cast<MemType>(mem.getType());
     auto pt = dyn_cast<PtrType>(mt.getIndex());
     if (!pt || pt.getWidth() != 64 || mt.getLayout() != MemLayout::exact ||
-        !mt.isByteCells() || roles.roleOf(mem) != MemoryRoles::Role::Data)
+        !mt.isByteCells() || roles.roleOf(mem) == MemoryRoles::Role::Mixed)
       return refuse("summarize.write-memory-kind",
                     llvm::formatv("the written memory (state component {0}) "
-                                  "is not a data memory of the exact byte "
-                                  "layout indexed by !sea.ptr<64>",
+                                  "is not a data or shadow memory of the "
+                                  "exact byte layout indexed by "
+                                  "!sea.ptr<64>",
                                   k),
                     loop);
   }

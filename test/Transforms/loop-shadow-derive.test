@@ -1,0 +1,12 @@
+REQUIRES: z3
+The shadow forms of the loop write rules, derived with z3 at widths 2..6
+(utils/derive-loop-shadow.py; docs/design/LoopWriteRules.md, stage 9):
+within over unwrapped keys is the exact quantified meaning and the
+modular test is not; the tile's no-wrap condition is exact and the weaker
+one is not; the ghost disjointness check is sound, not complete, for
+updates whose keys cross 2^64.
+RUN: %python %sea_src_root/utils/derive-loop-shadow.py --z3 %z3 --widths 2-6 | FileCheck %s
+CHECK: loop-shadow derivations: 30 checks, 0 failed
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

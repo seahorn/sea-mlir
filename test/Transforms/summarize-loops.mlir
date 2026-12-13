@@ -207,14 +207,71 @@ sea.program @tracked {
   sea.halt
 }
 
-// A shadow memory in the state: its fresh value would be a sea.mem.nondet,
-// a data memory (docs/design/ShadowMemories.md).
-// WARN-DAG: the summary would havoc a shadow memory{{.*}}[summarize.shadow-state]
-// CHECK-LABEL: sea.program @shadow_state
-// CHECK: sea.loop
+// A shadow memory in the state, and in a post exit's values: its fresh
+// value is an arbitrary shadow memory, `sea.mem.nondet ... shadow`
+// (docs/design/ShadowMemories.md, section 11); a data memory's stays a data
+// one. The program stores a pointer into a data memory: a shadow memory
+// holds none, so no mem-pointer-pieces refusal.
+// CHECK-LABEL: sea.program @shadow_state attributes {sea.summarized = 1 : i64}
+// CHECK: sea.mem.nondet "sea.summary.state" [{{[0-9]+}}] ctx [*] shadow : !sea.mem<!sea.ptr<64>, i8>
+// CHECK: sea.mem.nondet "sea.summary.exit" [{{[0-9]+}}] ctx [*] shadow : !sea.mem<!sea.ptr<64>, i8>
+// CHECK-NOT: sea.loop {{.*}}{
 sea.program @shadow_state {
   %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z shadow : !pm
+  %d0 = sea.mem.nondet "d" [1] : !pm
+  %s = sea.const 8 : i64
+  %a = sea.alloca %s align 8 [2] : i64 -> !sea.ptr<64>
+  %d1 = sea.store %d0[%a], %a inplace : !pm, !sea.ptr<64>
+  sea.loop iter(%m0 : !pm) exits [^end] {
+  ^h(%m: !pm):
+    sea.loop.exit 0 (%m : !pm)
+  } inv {
+  ^bb0(%m: !pm):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  } post 0 {
+  ^bb0(%pm0: !pm, %vm: !pm):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^end(%r: !pm):
+  sea.halt
+}
+
+// A data and a shadow memory in the state: one fresh value of each role.
+// CHECK-LABEL: sea.program @shadow_and_data attributes {sea.summarized = 1 : i64}
+// CHECK: sea.mem.nondet "sea.summary.state" [{{[0-9]+}}] ctx [*] : !sea.mem<!sea.addr<64>, i8>
+// CHECK-NEXT: sea.mem.nondet "sea.summary.state" [{{[0-9]+}}] ctx [*] shadow : !sea.mem<!sea.addr<64>, i8>
+sea.program @shadow_and_data {
+  %z = sea.const 0 : i8
+  %d0 = sea.mem.nondet "d" [1] : !m
   %m0 = sea.mem.const %z shadow : !m
+  sea.loop iter(%d0, %m0 : !m, !m) exits [^end] {
+  ^h(%d: !m, %m: !m):
+    sea.loop.exit 0
+  } inv {
+  ^bb0(%d: !m, %m: !m):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^end:
+  sea.halt
+}
+
+// A memory that is a shadow memory on one path and a data memory on the
+// other (sea-verify-shadow refuses it too, shadow.mixed-chain): no fresh
+// value has both roles.
+// WARN-DAG: shadow memory on some runs and a data memory on others{{.*}}[summarize.shadow-state]
+// CHECK-LABEL: sea.program @mixed_state
+// CHECK: sea.loop
+sea.program @mixed_state {
+  %z = sea.const 0 : i8
+  %c = sea.nondet "c" [1] : i1
+  %s0 = sea.mem.const %z shadow : !m
+  %d0 = sea.mem.nondet "d" [2] : !m
+  sea.cond_br %c, ^l(%s0 : !m), ^l(%d0 : !m)
+^l(%m0: !m):
   sea.loop iter(%m0 : !m) exits [^end] {
   ^h(%m: !m):
     sea.loop.exit 0

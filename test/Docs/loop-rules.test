@@ -32,7 +32,7 @@ MAN: fn fill.loop.1.fp.lo state ins{{$}}
 MAN: fn fill.loop.1.fp.len state ins{{$}}
 MAN: fn fill.loop.1.effect.value offset ins{{$}}
 MAN: fn fill.loop.1.effect.count.0 ins exit{{$}}
-MAN: rule footprint applied{{$}}
+MAN: rule footprint applied check-inb:fill{{$}}
 MAN: rule effect applied check-inb:fill{{$}}
 
 # Stage 2: the iteration program and its rests_on job

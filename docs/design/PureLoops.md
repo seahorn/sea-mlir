@@ -764,9 +764,14 @@ special forms, until a use needs more.
   can enter a memory only that way, a memmove copies what is there) or
   a tracked update or tracking marker. A fresh memory has neither, so it
   would not cover such a state. The check is program-wide, not per
-  chain: conservative. `shadow-state`: a shadow memory in the state or in
-  the values of an exit with Post; its fresh value would be a
-  `sea.mem.nondet`, a data memory (docs/design/ShadowMemories.md).
+  chain: conservative. A havocked shadow memory alone does not count for
+  `mem-pointer-pieces` (a shadow cell holds no pointer). `shadow-state`:
+  a memory in the state or in the values of an exit with Post that is a
+  shadow memory on some runs and a data memory on others (no fresh value
+  has both roles). A shadow memory alone gets an arbitrary shadow
+  memory, `sea.mem.nondet ... shadow` at `[*]`
+  (docs/design/ShadowMemories.md, section 11), also in a loop that gets
+  a loop write rule (docs/design/LoopWriteRules.md, section 4.5).
   Open, D8: summaries of abstract programs vs placed ones (the pass runs
   on the program as read, before placement).
 - `sea-vc --summarize-loops` (needs `--lower`) runs the pass first, on
@@ -1201,8 +1206,9 @@ loops with those head ids, before summarization:
   declarations have nowhere to go). The pass
   still writes the manifest, with the loop `status: refused`.
 - The manifest is version 2. Per ruled loop: `rules` (`{rule, status:
-  applied | refused | skipped, refusal, rests_on}`; distinct and effect
-  rest on `--check-inb` of their program), `writes` (`memory`: the state
+  applied | refused | skipped, refusal, rests_on}`; footprint, distinct
+  and effect rest on `--check-inb` of their program when it accesses a
+  data memory, docs/design/LoopWriteRules.md section 4.5), `writes` (`memory`: the state
   index, `base`: the `ins` index, `updates`: `{at, op}`), the
   declarations in `functions` (roles `fp.lo`, `fp.len`, `effect.value`,
   `effect.count`, `rank`, `tile.lo`, `tile.len`, `trips`), the assert

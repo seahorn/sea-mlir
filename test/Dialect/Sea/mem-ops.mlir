@@ -9,6 +9,9 @@
 // CHECK: sea.memhavoc {{.*}} [2] inplace
 // CHECK: sea.mem.nondet "words" [3] : !sea.mem<!sea.addr<61, unit = 64>, i64>
 // CHECK: sea.load {{.*}} -> !sea.addr<64>
+// An arbitrary shadow memory (docs/design/ShadowMemories.md, section 11).
+// CHECK: sea.mem.nondet "tags" [4] shadow : !sea.mem<!sea.ptr<64>, i8>
+// CHECK: sea.mem.nondet "tags" [5] ctx [*] shadow : !sea.mem<!sea.addr<64>, i8>
 sea.program @mem {
   %m0 = sea.mem.nondet "heap" [0] : !sea.mem<!sea.addr<64>, i8>
   %i = sea.nondet "nondet_u64" [1] : i64
@@ -28,6 +31,8 @@ sea.program @mem {
   %wz = sea.const 0 : i61
   %wa = sea.addr.from_int %wz : i61 to !sea.addr<61, unit = 64>
   %pa = sea.load %w[%wa] : !sea.mem<!sea.addr<61, unit = 64>, i64> -> !sea.addr<64>
+  %s0 = sea.mem.nondet "tags" [4] shadow : !sea.mem<!sea.ptr<64>, i8>
+  %s1 = sea.mem.nondet "tags" [5] ctx [*] shadow : !sea.mem<!sea.addr<64>, i8>
   sea.halt
 }
 

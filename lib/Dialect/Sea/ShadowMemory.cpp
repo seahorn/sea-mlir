@@ -19,6 +19,14 @@ using namespace mlir;
 
 namespace sea {
 
+bool isShadowRoot(Operation *op) {
+  if (auto mc = dyn_cast_or_null<MemConstOp>(op))
+    return mc.getShadow();
+  if (auto mn = dyn_cast_or_null<MemNondetOp>(op))
+    return mn.getShadow();
+  return false;
+}
+
 static bool isMem(Value v) { return v && isa<MemType>(v.getType()); }
 
 Value MemoryRoles::find(Value v) const { return classes.find(v); }
@@ -32,12 +40,10 @@ void MemoryRoles::unite(Value a, Value b) {
 MemoryRoles::MemoryRoles(Operation *root) {
   SmallVector<Value> shadowRoots, dataRoots;
   root->walk([&](Operation *op) {
-    if (auto mc = dyn_cast<MemConstOp>(op)) {
-      (mc.getShadow() ? shadowRoots : dataRoots).push_back(mc.getResult());
-      classes.insert(mc.getResult());
-    } else if (auto mn = dyn_cast<MemNondetOp>(op)) {
-      dataRoots.push_back(mn.getResult());
-      classes.insert(mn.getResult());
+    if (isa<MemConstOp, MemNondetOp>(op)) {
+      Value r = op->getResult(0);
+      (isShadowRoot(op) ? shadowRoots : dataRoots).push_back(r);
+      classes.insert(r);
     } else if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp,
                    BoxSetOp, ResetModifiedOp>(op)) {
       unite(op->getOperand(0), op->getResult(0));
@@ -158,7 +164,7 @@ LogicalResult verifyShadowMemories(Operation *program) {
   for (const MemoryRoles::MixedClass &m : roles.mixedClasses()) {
     diag::error("shadow.mixed-chain",
                 "a memory value may be a shadow memory (started by the "
-                "sea.mem.const ... shadow here) on one path and a data "
+                "shadow root here) on one path and a data "
                 "memory on another; keep them apart",
                 m.shadowRoot.getLoc());
     ok = false;
