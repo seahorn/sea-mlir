@@ -1,10 +1,9 @@
-// The text of vc.seam-companion-unmirrored for the metadata case: there is
-// no nondet shadow memory, so it names a constant shadow
-// (`sea.mem.const %c shadow`) and `sea.memhavoc` of the region, and not
-// a nondet one.
+// The text of vc.seam-companion-unmirrored for the metadata case: it names
+// both shadow roots, an arbitrary one (`sea.mem.nondet ... shadow`) and a
+// constant one (`sea.mem.const %c shadow`).
 // RUN: sea-vc %s --program=kind --seam 2>&1 | FileCheck %s
-// CHECK: sea.mem.const %c shadow
-// CHECK-SAME: sea.memhavoc
+// CHECK: sea.mem.nondet ... shadow
+// CHECK-SAME: sea.mem.const %c shadow
 // CHECK-SAME: [vc.seam-companion-unmirrored]
 !m = !sea.mem<!sea.addr<64>, i8>
 !k = !sea.mem<!sea.addr<64>, i64, keyed>

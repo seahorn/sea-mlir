@@ -154,6 +154,10 @@ build_feature("yices", config.yices == "ON")
 # is an error (vc.rss-budget-unsupported)
 build_feature("proc-rss", os.path.exists("/proc/self/statm"))
 
+# sea-vc --mem-limit sets RLIMIT_AS, which Linux enforces (macOS refuses a
+# finite one: vc.mem-limit-unenforced)
+build_feature("rlimit-as", os.uname().sysname == "Linux")
+
 # The command-line solvers of those installs (reading a --smt2 query):
 # yices-smt2 in YICES2_ROOT/bin, bitwuzla in BITWUZLA_ROOT/bin.
 for feature, subst, path in (

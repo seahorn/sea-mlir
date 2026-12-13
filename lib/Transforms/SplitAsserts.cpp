@@ -46,9 +46,11 @@
 //     targets, which the usual lowering removes (sea-merge-asserts leaves
 //     it as it is).
 //   Consumes: each split program is erased; a handle into it (ProgramOp,
-//     Operation *, Value, Block *) dangles after the pass. Drivers run it
-//     through splitProgramAsserts, which returns the parts (Passes.h, "IR
-//     handles across passes").
+//     Operation *, Value, Block *) dangles after the pass. Drivers do not
+//     run the pass: they make the parts one at a time with
+//     splitAssertsCount and makeSplitAssertsPart (Passes.h, "IR handles
+//     across passes"), which leave the program, so that one part at a
+//     time is in memory.
 //
 //===----------------------------------------------------------------------===//
 
@@ -247,53 +249,16 @@ void SplitAssertsPass::runOnOperation() {
       todo.push_back(p);
   OpBuilder b(&getContext());
   for (ProgramOp p : todo) {
-    // a part keeps its assert's cone only: covers elsewhere would be
-    // dropped, and a cover is no claim a part could check
-    WalkResult covers = p.walk([&](CoverOp c) {
-      diag::error("split-asserts.cover",
-                  "sea-split-asserts: the program has a sea.cover, which a "
-                  "part would drop outside its assert's cone (erase covers "
-                  "first: sea-erase-covers; sea-vc --split-asserts does)",
-                  c.getLoc());
-      return WalkResult::interrupt();
-    });
-    if (covers.wasInterrupted())
+    FailureOr<unsigned> k = splitAssertsCount(p);
+    if (failed(k))
       return signalPassFailure();
-    unsigned k = 0;
-    p.walk([&](AssertOp) { ++k; });
-    if (k == 0)
+    if (*k == 0)
       continue;
     b.setInsertionPointAfter(p);
-    for (unsigned i = 0; i < k; ++i) {
-      auto part = cast<ProgramOp>(b.clone(*p.getOperation()));
-      part.setSymName((p.getSymName() + ".assert" + Twine(i)).str());
-      SmallVector<Location> assumedAt;
-      SmallVector<int64_t> assumedIndex;
-      if (failed(makePart(part, i, assumedAt, assumedIndex)))
+    for (unsigned i = 0; i < *k; ++i) {
+      ProgramOp part = makeSplitAssertsPart(p, i, *k, b);
+      if (!part)
         return signalPassFailure();
-      SmallVector<Attribute> locs(assumedAt.begin(), assumedAt.end());
-      part->setAttr(
-          kSplitAssertAttr,
-          b.getDictionaryAttr(
-              {b.getNamedAttr("index", b.getI64IntegerAttr(i)),
-               b.getNamedAttr("count", b.getI64IntegerAttr(k)),
-               b.getNamedAttr("assumed", b.getI64IntegerAttr(assumedAt.size())),
-               b.getNamedAttr("assumed_at", b.getArrayAttr(locs)),
-               b.getNamedAttr("assumed_index",
-                              b.getDenseI64ArrayAttr(assumedIndex))}));
-      // postcondition: one assert, right before the only halt
-      unsigned na = 0, nh = 0;
-      part.walk([&](AssertOp) { ++na; });
-      part.walk([&](HaltOp) { ++nh; });
-      AssertOp a;
-      part.walk([&](AssertOp x) { a = x; });
-      if (na != 1 || nh != 1 || !isa_and_nonnull<HaltOp>(a->getNextNode())) {
-        (void)postconditionFailed("sea-split-asserts",
-                                  "a part without exactly one assert "
-                                  "before its only halt",
-                                  part);
-        return signalPassFailure();
-      }
       b.setInsertionPointAfter(part);
     }
     p.erase();
@@ -306,38 +271,59 @@ std::unique_ptr<Pass> createSplitAssertsPass(std::string program) {
   return std::make_unique<SplitAssertsPass>(std::move(program));
 }
 
-LogicalResult splitProgramAsserts(ModuleOp module, ProgramOp program,
-                                  SmallVectorImpl<ProgramOp> &parts) {
-  parts.clear();
-  // the programs before the split: the parts are the ones not among them
-  // (made while the input is alive, so none takes its address)
-  llvm::SmallPtrSet<Operation *, 8> before;
-  for (ProgramOp p : module.getOps<ProgramOp>())
-    before.insert(p);
-  std::string name = program.getSymName().str();
-  assert(!name.empty() && "splitProgramAsserts: a named program (an empty "
-                          "name splits every program)");
-  // the parts are the programs the split makes: an input that carries the
-  // attribute already (a part of an earlier split) is not one
-  program->removeAttr(kSplitAssertAttr);
-  // a program with no assert is left by the pass; here it goes too
-  bool hasAssert = false;
-  program.walk([&](AssertOp) {
-    hasAssert = true;
+FailureOr<unsigned> splitAssertsCount(ProgramOp program) {
+  // a part keeps its assert's cone only: covers elsewhere would be
+  // dropped, and a cover is no claim a part could check
+  WalkResult covers = program.walk([&](CoverOp c) {
+    diag::error("split-asserts.cover",
+                "sea-split-asserts: the program has a sea.cover, which a "
+                "part would drop outside its assert's cone (erase covers "
+                "first: sea-erase-covers; sea-vc --split-asserts does)",
+                c.getLoc());
     return WalkResult::interrupt();
   });
-  if (!hasAssert) {
-    program.erase();
-    return success();
-  }
-  PassManager pm(module.getContext());
-  pm.addPass(createSplitAssertsPass(name));
-  if (failed(pm.run(module)))
+  if (covers.wasInterrupted())
     return failure();
-  for (ProgramOp p : module.getOps<ProgramOp>())
-    if (!before.contains(p))
-      parts.push_back(p);
-  return success();
+  unsigned k = 0;
+  program.walk([&](AssertOp) { ++k; });
+  return k;
+}
+
+ProgramOp makeSplitAssertsPart(ProgramOp program, unsigned index,
+                               unsigned count, OpBuilder &b) {
+  auto part = cast<ProgramOp>(b.clone(*program.getOperation()));
+  part.setSymName((program.getSymName() + ".assert" + Twine(index)).str());
+  SmallVector<Location> assumedAt;
+  SmallVector<int64_t> assumedIndex;
+  if (failed(makePart(part, index, assumedAt, assumedIndex))) {
+    part.erase();
+    return nullptr;
+  }
+  SmallVector<Attribute> locs(assumedAt.begin(), assumedAt.end());
+  part->setAttr(
+      kSplitAssertAttr,
+      b.getDictionaryAttr(
+          {b.getNamedAttr("index", b.getI64IntegerAttr(index)),
+           b.getNamedAttr("count", b.getI64IntegerAttr(count)),
+           b.getNamedAttr("assumed", b.getI64IntegerAttr(assumedAt.size())),
+           b.getNamedAttr("assumed_at", b.getArrayAttr(locs)),
+           b.getNamedAttr("assumed_index",
+                          b.getDenseI64ArrayAttr(assumedIndex))}));
+  // postcondition: one assert, right before the only halt
+  unsigned na = 0, nh = 0;
+  part.walk([&](AssertOp) { ++na; });
+  part.walk([&](HaltOp) { ++nh; });
+  AssertOp a;
+  part.walk([&](AssertOp x) { a = x; });
+  if (na != 1 || nh != 1 || !isa_and_nonnull<HaltOp>(a->getNextNode())) {
+    (void)postconditionFailed("sea-split-asserts",
+                              "a part without exactly one assert "
+                              "before its only halt",
+                              part);
+    part.erase();
+    return nullptr;
+  }
+  return part;
 }
 
 } // namespace sea

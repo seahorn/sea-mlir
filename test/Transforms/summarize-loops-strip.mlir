@@ -1,5 +1,7 @@
 // RUN: sea-opt --mlir-print-debuginfo --sea-summarize-loops='strip-markers=true manifest=%t.json' %s 2>%t.err | FileCheck %s
 // RUN: FileCheck %s --check-prefix=MAN < %t.json
+// RUN: FileCheck %s --check-prefix=NONAME < %t.json
+// RUN: FileCheck %s --check-prefix=EDGE < %t.json
 // RUN: FileCheck %s --check-prefix=WARN < %t.err
 // RUN: sea-opt --mlir-print-debuginfo --sea-summarize-loops='manifest=-' %s 2>/dev/null | FileCheck %s --check-prefix=KEEP
 // RUN: not sea-opt --sea-summarize-loops='strip-markers=true' %s 2>&1 | FileCheck %s --check-prefix=NOMAN
@@ -44,7 +46,14 @@
 // MAN-NEXT: 4
 // MAN-NEXT: ],
 // MAN-NEXT: "index": 0,
-// MAN-NEXT: "post": true
+// MAN-NEXT: "post": true,
+// MAN-NEXT: "values": [
+// MAN-NEXT: {
+// MAN-NEXT: "name": "r",
+// MAN-NEXT: "type": "i32"
+// The names: of the head block's argument (state `i`), else of the
+// loop's operand (input `n`), of the exit block's argument (exit value
+// `r`); none when no NameLoc names the value (@ambig's state).
 // MAN: "head": "1",
 // MAN-NEXT: "index": 0,
 // MAN-NEXT: "ins": [
@@ -60,6 +69,41 @@
 // MAN-NEXT: "name": "i",
 // MAN-NEXT: "type": "i32"
 // MAN: "status": "summarized"
+// (its init operand %c0 is named, but a state takes no name from it)
+// NONAME: "ambig": {
+// NONAME: "state": [
+// NONAME-NEXT: {
+// NONAME-NEXT: "fresh_site": 0,
+// NONAME-NEXT: "type": "i32"
+
+// @two: an input's head argument name (`bound`) wins over its operand's
+// (`n`); a constant input takes the constant's name (`seven`); an exit
+// without Post_j has no fresh sites but lists its values, named or not.
+// EDGE: "two": {
+// EDGE: "exits": [
+// EDGE-NEXT: {
+// EDGE-NEXT: "fresh_sites": [],
+// EDGE-NEXT: "index": 0,
+// EDGE-NEXT: "post": false,
+// EDGE-NEXT: "values": [
+// EDGE-NEXT: {
+// EDGE-NEXT: "name": "r",
+// EDGE-NEXT: "type": "i32"
+// EDGE-NEXT: },
+// EDGE-NEXT: {
+// EDGE-NEXT: "type": "i32"
+// EDGE-NEXT: }
+// EDGE-NEXT: ]
+// EDGE: "ins": [
+// EDGE-NEXT: {
+// EDGE-NEXT: "name": "bound",
+// EDGE-NEXT: "type": "i32"
+// EDGE-NEXT: },
+// EDGE-NEXT: {
+// EDGE-NEXT: "name": "seven",
+// EDGE-NEXT: "type": "i32"
+// EDGE-NEXT: }
+// EDGE-NEXT: ],
 // MAN: "nested": {
 // MAN: "refusal": "summarize.nested",
 // MAN-NEXT: "status": "refused"
@@ -80,10 +124,10 @@
 // MARKED: [summarize.strip-marked-input]
 
 sea.program @count {
-  %n = sea.nondet "n" [1] : i32
+  %n = sea.nondet "n" [1] : i32 loc("n")
   %c0 = sea.const 0 : i32
   sea.loop iter(%c0 : i32) ins(%n : i32) exits [^done] {
-  ^head(%i: i32 loc("i"), %n_: i32 loc("n")):
+  ^head(%i: i32 loc("i"), %n_: i32):
     %lt = sea.icmp ult, %i, %n_ : i32
     sea.cond_br %lt, ^body, ^out {sea.block_ids = ["1"]}
   ^body:
@@ -104,7 +148,7 @@ sea.program @count {
     %ok = sea.icmp eq, %v, %n_ : i32
     sea.yield %ok
   }
-^done(%r: i32):
+^done(%r: i32 loc("r")):
   sea.halt
 }
 
@@ -128,7 +172,7 @@ sea.program @nested {
 }
 
 sea.program @ambig {
-  %c0 = sea.const 0 : i32
+  %c0 = sea.const 0 : i32 loc("c0")
   sea.loop iter(%c0 : i32) exits [^done] {
   ^h(%i: i32):
     %t = sea.const 1 : i1
@@ -142,6 +186,56 @@ sea.program @ambig {
 ^done:
   %t = sea.const 1 : i1
   sea.assert %t loc("x.c":3:1)
+  sea.halt
+}
+
+sea.program @two {
+  %n = sea.nondet "n" [1] : i32 loc("n")
+  %k = sea.const 7 : i32 loc("seven")
+  %c0 = sea.const 0 : i32 loc("zero")
+  sea.loop iter(%c0 : i32) ins(%n, %k : i32, i32) exits [^mid, ^mid2] {
+  ^head(%i: i32, %n_: i32 loc("bound"), %k_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out {sea.block_ids = ["1"]}
+  ^body:
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %eq = sea.icmp eq, %i1, %k_ : i32
+    sea.cond_br %eq, ^out2, ^cont
+  ^cont:
+    sea.loop.next %i1 : i32
+  ^out:
+    sea.loop.exit 0 (%i, %k_ : i32, i32)
+  ^out2:
+    sea.loop.exit 1 (%i1 : i32)
+  } inv {
+  ^bb0(%i: i32, %n_: i32, %k_: i32):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  } post 1 {
+  ^bb0(%n_: i32, %k_: i32, %i0: i32, %v: i32):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^mid(%r: i32 loc("r"), %s: i32):
+  sea.br ^go
+^mid2(%r2: i32):
+  sea.br ^go
+^go:
+  sea.loop iter(%c0 : i32) ins(%k : i32) exits [^done] {
+  ^h2(%j: i32, %k2: i32):
+    %lt = sea.icmp ult, %j, %k2 : i32
+    sea.cond_br %lt, ^b2, ^o2 {sea.block_ids = ["2"]}
+  ^b2:
+    sea.loop.next %j : i32
+  ^o2:
+    sea.loop.exit 0
+  } inv {
+  ^bb0(%j: i32, %k2: i32):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^done:
   sea.halt
 }
 

@@ -793,10 +793,12 @@ special forms, until a use needs more.
   is unconfirmed, also one that reads no `[*]` key and fails an assert
   outside the summarized iteration (in a loop unrolled after it): the
   run is not classified yet. Not yet with `--replay-original` (its exit
-  6 would call a summary's run a lowering bug), `--check-inb` or
-  `--reach` (refused). The cut check of `--unroll-check-cuts` runs on the
-  summarized program, marked `sea.summary_cut_query` so that its sat is
-  a reached cut, reported as usual (exit 9).
+  6 would call a summary's run a lowering bug), `--check-inb`,
+  `--split-asserts` or `--reach` (refused, `vc.summarize-loops-job`;
+  without `--lower`, `vc.summarize-loops-config`). The cut check of
+  `--unroll-check-cuts` runs on the summarized program, marked
+  `sea.summary_cut_query` so that its sat is a reached cut, reported as
+  usual (exit 9).
 - `--seam` is refused (`summarize.seam`): an unsat under `--seam` rests
   on A-INB, discharged by `--check-inb`, which does not run on a
   summarized program yet. Follow-up: a summarized `--check-inb` job.
@@ -985,7 +987,8 @@ the order), versioned like the loops file (docs/reference/loops-file.md):
             {"at": "in.mlir:14:5", "at_name": "sea.summary.exit", "exit": 0, "role": "exit"}
           ],
           "at": "in.mlir:4:3",
-          "exits": [{"fresh_sites": [4], "index": 0, "post": true}],
+          "exits": [{"fresh_sites": [4], "index": 0, "post": true,
+                     "values": [{"name": "r", "type": "i32"}]}],
           "head": "1",
           "index": 0,
           "ins": [{"type": "i32"}],
@@ -1012,12 +1015,19 @@ the order), versioned like the loops file (docs/reference/loops-file.md):
   (`summarize.nested`, ...); a refused loop has only `index`, `head`,
   `at`, `status` and `refusal`.
 - `state`: per state component, in order: `type` (the printed MLIR
-  type), `name` when the head block's argument has a NameLoc, and
-  `fresh_site`, the site of its fresh value.
-- `ins`: per input, `type` and `name` as for the state.
-- `exits`: per exit, `index`, `post` (Post_j given) and `fresh_sites`
+  type), `name` when the head block's argument has a NameLoc at the top
+  of its location (`loc("i")`, `loc("i"(...))`; a NameLoc nested in a
+  callsite or fused location, which `--mlir-use-nameloc-as-prefix` also
+  prints, gives no name), and `fresh_site`, the site of its fresh value.
+  Without such a NameLoc there is no `name`.
+- `ins`: per input, `type` and `name`: the head block argument's, else
+  that of the loop's operand (the same value outside the loop).
+- `exits`: per exit, `index`, `post` (Post_j given), `values` (per exit
+  value, in order: `type`, and `name` from the exit block's argument as
+  for the state) and `fresh_sites`
   (the sites of the fresh exit values, one per value; an exit left from
-  several blocks gets fresh values at each, listed in body order; empty
+  several blocks gets fresh values at each, listed in body order, so
+  `fresh_sites[i]` belongs to `values[i mod n]` for n values; empty
   without Post_j; `null` at the memory an effect loop's `sea.box.set`
   gives, which gets no fresh site, named by `effect_value`, LoopWriteRules.md).
 - `iteration_sites`: the sites of the body, which read the summarized

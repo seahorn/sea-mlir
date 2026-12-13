@@ -86,6 +86,9 @@ timeout 900 sea-vc job.mlir --lower --seam --widen-memory=4 \
   `mem-limit-progress:` (the counters of the last progress tick, with the
   slowest operation and the one that made the most terms so far) and
   `mem-limit-op:` (the operation being encoded, with its source position).
+  `mem-limit-fault: SIGSEGV` says the limit was met by a fault at the
+  limit (an allocation that is not checked), not a crash; the rules are
+  in [Output formats](../reference/output-formats.md).
 - The end of each phase has the memory (`rss-mb`, `vm-mb`, `peak-rss-mb`);
   inside `encode`, `--progress` adds a `vc.phase progress` line every
   `--progress-interval` seconds (default 10, not tuned).

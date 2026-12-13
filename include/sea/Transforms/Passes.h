@@ -14,6 +14,7 @@
 namespace mlir {
 class PassManager;
 class ModuleOp;
+class OpBuilder;
 } // namespace mlir
 
 namespace sea {
@@ -26,9 +27,8 @@ class CoverOp;
 // ProgramOp held across the pass is valid after it, while an Operation *,
 // Value or Block * inside the program is valid only if the pass's contract
 // keeps it. One pass consumes its input program: sea-split-asserts replaces
-// it by its parts and erases it. Run it through splitProgramAsserts, which
-// returns the parts; no handle into the input (ProgramOp, Operation *,
-// Value, Block *) is used after it.
+// it by its parts and erases it. Drivers make the parts one at a time with
+// makeSplitAssertsPart instead, which leaves the input.
 
 /// sea-place-static: lowers abstract pointers to addresses by placing every
 /// object at a constant address (docs/design/Memory-Step2.md) and records
@@ -86,15 +86,18 @@ std::unique_ptr<mlir::Pass> createRecoverAssertsPass(bool markers = false);
 /// only that program (empty: all).
 /// Consumes its input program (see "IR handles across passes" above).
 std::unique_ptr<mlir::Pass> createSplitAssertsPass(std::string program = "");
-/// sea-split-asserts on \p program of \p module, the one way the drivers
-/// run it. Consumes \p program: on return it is erased, replaced by its
-/// parts (none if it had no assert); \p parts receives them in order. An
-/// input that is itself a part (kSplitAssertAttr) is split as a program.
-/// Fails after the pass reported an error (the module is then as the pass
-/// left it).
-mlir::LogicalResult
-splitProgramAsserts(mlir::ModuleOp module, ProgramOp program,
-                    llvm::SmallVectorImpl<ProgramOp> &parts);
+/// sea-split-asserts one part at a time, the way the drivers run it (only
+/// one part in memory at a time; the pass makes every part at once).
+/// splitAssertsCount: the number of parts of \p program, its sea.assert
+/// ops (0: no part); fails after error split-asserts.cover.
+mlir::FailureOr<unsigned> splitAssertsCount(ProgramOp program);
+/// Part \p index of the \p count parts of \p program (count from
+/// splitAssertsCount): a new program `<name>.assert<index>` at \p b's
+/// insertion point, as the pass makes it (kSplitAssertAttr included).
+/// Leaves \p program as it is. Null after an error (split-asserts.cycle,
+/// the postcondition), with no new program left.
+ProgramOp makeSplitAssertsPart(ProgramOp program, unsigned index,
+                               unsigned count, mlir::OpBuilder &b);
 /// On an assert sea-recover-asserts made of a split condition: conjunct i
 /// of n (array<i64: i, n>, i from 1); sea-vc's split-asserts.part shows it.
 inline constexpr llvm::StringLiteral kRecoveredConjunctAttr =

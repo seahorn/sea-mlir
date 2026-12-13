@@ -139,9 +139,10 @@ a bug even when the tests pass.
 - Most passes rewrite a program in place: a `ProgramOp` held across them
   stays valid. A pass that consumes its input program says so in
   `include/sea/Transforms/Passes.h`; today that is `sea-split-asserts`.
-  Run it through the function that returns the new programs
-  (`splitProgramAsserts`), and use no handle into the input after it. Read
-  what you need from the input (its counters, its sizes) before.
+  Drivers do not run it: `makeSplitAssertsPart` makes one part at a time
+  and leaves the input, which the driver erases after the last part; use
+  no handle into it after that. Read what you need from the input (its
+  counters, its sizes) before.
 - A pass that collects a work list and then rewrites either erases nothing
   but the entry it rewrites, or checks each entry before use. Erase
   through an `IRRewriter` with an `ErasedOps` listener and call

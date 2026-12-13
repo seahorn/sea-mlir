@@ -74,14 +74,22 @@
 #include "sea/VC/VCGen.h"
 
 #include <atomic>
+#include <cerrno>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <map>
 #include <new>
 #include <set>
 #include <sstream>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
+
+#ifdef WITH_YICES2
+#include "yices.h"
+#endif
 
 #include "mlir/IR/AsmState.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -1581,7 +1589,8 @@ static cl::opt<sea::ReachOrder> reachOrder(
 static sea::log::Tag logPhase(
     "vc.phase", 1,
     "the start and end of each sea-vc phase (lower, encode, simplify, "
-    "solver-term, ackermann, solve, replay, replay-original); the end with "
+    "solver-term, ackermann, solve, replay, replay-original, check-inb, "
+    "split-asserts); the end with "
     "time, memory and sizes; progress inside encode");
 static sea::log::Tag logSolve("vc.solve", 1,
                               "each solver call of the verdict: backend, "
@@ -1654,6 +1663,35 @@ static cl::opt<uint64_t> memLimitPlant(
 static cl::opt<bool> memLimitPlantLlvm(
     "mem-limit-plant-llvm",
     cl::desc("Test only: --mem-limit-plant through LLVM's bad-alloc path"),
+    cl::init(false), cl::Hidden, cl::cat(catSolve));
+
+static cl::opt<std::string> memLimitPlantPhase(
+    "mem-limit-plant-phase",
+    cl::desc("Test only: fail allocation as phase <name> starts"), cl::init(""),
+    cl::value_desc("name"), cl::Hidden, cl::cat(catSolve));
+
+static cl::opt<bool> memLimitPlantFault(
+    "mem-limit-plant-fault",
+    cl::desc("Test only: the planted failure is a null write after the "
+             "address space is used up"),
+    cl::init(false), cl::Hidden, cl::cat(catSolve));
+
+static cl::opt<unsigned> memLimitPlantFaultLeft(
+    "mem-limit-plant-fault-left",
+    cl::desc("Test only: --mem-limit-plant-fault leaves this much address "
+             "space, MiB; default 0"),
+    cl::init(0), cl::value_desc("MiB"), cl::Hidden, cl::cat(catSolve));
+
+static cl::opt<bool> memLimitPlantYices(
+    "mem-limit-plant-yices",
+    cl::desc("Test only: the planted failure is a Yices allocation after the "
+             "address space is used up"),
+    cl::init(false), cl::Hidden, cl::cat(catSolve));
+
+static cl::opt<bool> memLimitPlantCrash(
+    "mem-limit-plant-crash",
+    cl::desc("Test only: the planted failure is a null write with address "
+             "space left (a crash)"),
     cl::init(false), cl::Hidden, cl::cat(catSolve));
 
 namespace {
@@ -1821,6 +1859,9 @@ static sea::MemWatch *gMemWatch = nullptr;
 /// PassManager and the phases (Phase); set in main when timing is on
 static mlir::TimingScope *gTiming = nullptr;
 
+/// --mem-limit-plant / --mem-limit-plant-phase: the planted failure
+[[noreturn]] static void memLimitPlantNow();
+
 namespace {
 /// A phase of the run: the start event is written when it is made; the end
 /// event is SEA_PHASE_END(phase) with the phase's sizes after it, which also
@@ -1841,6 +1882,8 @@ struct Phase {
         t += " run=" + std::to_string(run);
       memPhaseNote.set(t);
       memProgressNote.clear();
+      if (memLimitPlantPhase == name)
+        memLimitPlantNow();
     }
     if (gMemWatch)
       gMemWatch->phaseStart(name, run);
@@ -1915,8 +1958,7 @@ public:
       memCurOpIndex.store(p.ops, std::memory_order_relaxed);
       memCurOp.store(p.op, std::memory_order_release);
       if (memLimitPlant && p.op && p.ops == memLimitPlant)
-        memLimitPlantLlvm ? llvm::report_bad_alloc_error("planted", false)
-                          : memLimitHit();
+        memLimitPlantNow();
     }
     // one clock read per op: the op's start, and the end of the one before
     const TimePoint now = sea::wallNow();
@@ -2019,9 +2061,15 @@ static uint64_t countOps(Operation *op) {
   return n;
 }
 
+/// The fault that memLimitFaultHandler took for the memory limit (0: none).
+static volatile sig_atomic_t gMemLimitFault = 0;
+/// Yices ran out of memory (its out-of-memory callback: memLimitYices).
+static volatile sig_atomic_t gMemLimitYices = 0;
+
 /// --mem-limit: an allocation that fails (operator new; Bitwuzla, the VC)
 /// ends the run as unknown (LLVM containers fail through
-/// llvm::report_bad_alloc_error: memLimitHitLlvm). Writes without allocating.
+/// llvm::report_bad_alloc_error: memLimitHitLlvm; an unchecked malloc that
+/// faults: memLimitFaultHandler). Writes without allocating.
 [[noreturn]] static void memLimitHit() {
   outs().flush();
   // the run's one `result:` line, unless its answer was settled before
@@ -2061,6 +2109,26 @@ static uint64_t countOps(Operation *op) {
   memPhaseNote.write(1);
   memProgressNote.write(1);
   writeMemCurOp(1);
+  if (gMemLimitFault) {
+    static const char fault[] = "mem-limit-fault: SIGSEGV\n";
+    static const char jfault[] =
+        "{\"kind\":\"stat\",\"key\":\"mem-limit-fault\",\"value\":"
+        "\"SIGSEGV\",\"text\":\"mem-limit-fault: SIGSEGV\"}\n";
+    if (jsonl)
+      (void)!::write(1, jfault, sizeof(jfault) - 1);
+    else
+      (void)!::write(1, fault, sizeof(fault) - 1);
+  }
+  if (gMemLimitYices) {
+    static const char ys[] = "mem-limit-solver: yices\n";
+    static const char jys[] =
+        "{\"kind\":\"stat\",\"key\":\"mem-limit-solver\",\"value\":"
+        "\"yices\",\"text\":\"mem-limit-solver: yices\"}\n";
+    if (jsonl)
+      (void)!::write(1, jys, sizeof(jys) - 1);
+    else
+      (void)!::write(1, ys, sizeof(ys) - 1);
+  }
   static const char err[] =
       "Error: memory limit (--mem-limit) hit [vc.mem-limit]\n";
   // jsonl: the diag record sea::diag::error would print
@@ -2110,6 +2178,138 @@ static uint64_t countOps(Operation *op) {
 /// The LLVM bad-alloc handler (llvm::safe_malloc, SmallVector growth, ...);
 /// it must not return.
 [[noreturn]] static void memLimitHitLlvm(void *, const char *, bool) {
+  memLimitHit();
+}
+
+/// --mem-limit: a fault is the memory limit when the address space is used
+/// up (rule 1) or a write through a null result is near it (rule 2). Not
+/// tuned.
+/// Rule 1: an mmap of this much fails with ENOMEM at the fault. glibc's
+/// malloc returns null only after a fallback mmap of at least 1 MiB failed
+/// (MMAP_AS_MORECORE_SIZE), and a stack that cannot grow has less than a
+/// page left.
+static constexpr size_t kMemLimitFaultProbe = size_t(1) << 20;
+/// Rule 2: a failed malloc of more than kMemLimitFaultProbe can leave more
+/// than that. The fault address is below kMemLimitNullRegion (a null result
+/// plus a small offset) and the address space left (the RLIMIT_AS set, less
+/// the process's size) is below kMemLimitNearMin or kMemLimitNearPercent of
+/// the limit, the larger.
+static constexpr uintptr_t kMemLimitNullRegion = uintptr_t(64) << 10;
+static constexpr uint64_t kMemLimitNearMin = uint64_t(64) << 20;
+static constexpr uint64_t kMemLimitNearPercent = 5;
+
+/// The RLIMIT_AS --mem-limit set and the page size, for the fault handler
+/// (read at setup: the handler calls neither getrlimit nor sysconf).
+static uint64_t gMemLimitBytes = 0, gPageSize = 4096;
+
+/// The SIGSEGV action before memLimitFaultHandler (LLVM's crash handler).
+static struct sigaction gPrevSegv;
+
+/// Rule 2's distance: the process's size (/proc/self/statm, first field,
+/// pages) is within the margin of gMemLimitBytes. open / read / close only
+/// (async-signal-safe, no allocation); false when it cannot be read.
+static bool memLimitNear() {
+  const int fd = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return false;
+  char buf[128];
+  const ssize_t n = ::read(fd, buf, sizeof(buf));
+  ::close(fd);
+  uint64_t pages = 0;
+  ssize_t i = 0;
+  for (; i < n && buf[i] >= '0' && buf[i] <= '9'; ++i)
+    pages = pages * 10 + uint64_t(buf[i] - '0');
+  if (i == 0 || !gMemLimitBytes)
+    return false;
+  const uint64_t size = pages * gPageSize;
+  const uint64_t margin =
+      std::max(kMemLimitNearMin, gMemLimitBytes / 100 * kMemLimitNearPercent);
+  return size + margin > gMemLimitBytes;
+}
+
+/// --mem-limit: a SIGSEGV of the memory limit is a malloc that failed where
+/// its caller does not check (MLIR's Operation::create and
+/// OperandStorage::resize write through it), or a stack that cannot grow.
+/// Only a fault the kernel raised counts (si_code > 0, not kill / raise),
+/// by rule 1 or rule 2 above (RLIMIT_AS counts the PROT_NONE probe). Any
+/// other SIGSEGV is a crash: LLVM's handler reports it.
+static void memLimitFaultHandler(int sig, siginfo_t *info, void *ctx) {
+  if (info && info->si_code > 0) {
+    void *p = ::mmap(nullptr, kMemLimitFaultProbe, PROT_NONE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    const bool usedUp = p == MAP_FAILED && errno == ENOMEM;
+    if (p != MAP_FAILED)
+      ::munmap(p, kMemLimitFaultProbe);
+    if (usedUp ||
+        (reinterpret_cast<uintptr_t>(info->si_addr) < kMemLimitNullRegion &&
+         memLimitNear())) {
+      gMemLimitFault = sig;
+      memLimitHit();
+    }
+  }
+  if (gPrevSegv.sa_flags & SA_SIGINFO) {
+    gPrevSegv.sa_sigaction(sig, info, ctx);
+    return;
+  }
+  if (gPrevSegv.sa_handler != SIG_DFL && gPrevSegv.sa_handler != SIG_IGN) {
+    gPrevSegv.sa_handler(sig);
+    return;
+  }
+  // no handler before: the default action, as the fault repeats
+  ::sigaction(sig, &gPrevSegv, nullptr);
+}
+
+#ifdef WITH_YICES2
+/// --mem-limit: Yices's out-of-memory callback (yices.h,
+/// yices_set_out_of_mem_callback): without it Yices prints "Out of memory"
+/// and exits with status 16. Yices may be left corrupted, so the callback
+/// must not use it; memLimitHit does not return (Yices would exit after a
+/// callback that returns).
+static void memLimitYices() {
+  gMemLimitYices = 1;
+  memLimitHit();
+}
+#endif
+
+/// --mem-limit-plant-fault: maps PROT_NONE address space until none is left
+/// but --mem-limit-plant-fault-left MiB (no resident memory; RLIMIT_AS
+/// counts it).
+static void memLimitExhaustAddressSpace() {
+  const size_t left = size_t(memLimitPlantFaultLeft) << 20;
+  void *reserve = MAP_FAILED;
+  if (left)
+    reserve = ::mmap(nullptr, left, PROT_NONE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  for (size_t n = size_t(1) << 40; n >= 4096;)
+    if (::mmap(nullptr, n, PROT_NONE,
+               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1,
+               0) == MAP_FAILED)
+      n /= 2;
+  if (reserve != MAP_FAILED)
+    ::munmap(reserve, left);
+}
+
+/// Read through a volatile, so no compiler knows it is null.
+static int *volatile gPlantNull = nullptr;
+
+[[noreturn]] static void memLimitPlantNow() {
+#ifdef WITH_YICES2
+  if (memLimitPlantYices) {
+    // a Yices allocation of 32 MiB (the largest bit-vector constant's
+    // buffer) fails; the small ones glibc may still serve from free chunks
+    yices_init();
+    memLimitExhaustAddressSpace();
+    (void)yices_bvconst_zero(YICES_MAX_BVSIZE);
+  }
+#endif
+  if (memLimitPlantFault || memLimitPlantCrash) {
+    if (memLimitPlantFault)
+      memLimitExhaustAddressSpace();
+    // a null result plus an offset, as a field of a failed allocation
+    gPlantNull[1024] = 1;
+  }
+  if (memLimitPlantLlvm)
+    llvm::report_bad_alloc_error("planted", false);
   memLimitHit();
 }
 
@@ -2894,7 +3094,7 @@ int main(int argc, char **argv) {
   // Yices is optional at build time (SEA_ENABLE_YICES); release binaries
   // from v0.5.0 link it (docs/Release.md)
   if (backend == Backend::Yices || !yicesParams.empty() ||
-      !yicesConfig.empty() || !yicesLogic.empty())
+      !yicesConfig.empty() || !yicesLogic.empty() || memLimitPlantYices)
     return fail("this sea-vc was built without Yices: --solver=yices and "
                 "--yices-* are unavailable (configure with "
                 "-DSEA_ENABLE_YICES=ON -DYICES2_ROOT=<install>)");
@@ -3056,6 +3256,8 @@ int main(int argc, char **argv) {
     return fail("--arena-effort: full or fast, not '" + arenaEffort + "'");
   if (memLimitPlant && !memLimit)
     return fail("--mem-limit-plant needs --mem-limit");
+  if (!memLimitPlantPhase.empty() && !memLimit)
+    return fail("--mem-limit-plant-phase needs --mem-limit");
   // --mem-trace / --max-nodes / --max-rss: the watch of every VC run's
   // factory (MemWatch.h)
   std::optional<sea::MemWatch> memWatch;
@@ -3120,6 +3322,22 @@ int main(int argc, char **argv) {
                           std::to_string(uint64_t(memLimit) * 1024).c_str());
     std::set_new_handler(memLimitHit);
     llvm::install_bad_alloc_error_handler(memLimitHitLlvm);
+    // in front of LLVM's crash handler (InitLLVM), which it calls for a
+    // SIGSEGV that is not the memory limit
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = memLimitFaultHandler;
+    gMemLimitBytes = uint64_t(bytes);
+    if (long ps = ::sysconf(_SC_PAGESIZE); ps > 0)
+      gPageSize = uint64_t(ps);
+#ifdef WITH_YICES2
+    yices_set_out_of_mem_callback(memLimitYices);
+#endif
+    // no SA_NODEFER: a nested fault in the handler takes the default action
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    if (::sigaction(SIGSEGV, &sa, &gPrevSegv) != 0)
+      return fail("--mem-limit: sigaction(SIGSEGV) failed");
   }
 
   MLIRContext context;
@@ -3399,17 +3617,30 @@ int main(int argc, char **argv) {
   // --summarize-loops: summarized loops first, before the loops file and
   // the unrolling see them (docs/design/PureLoops.md); refused ones stay
   if (summarizeLoopsOpt) {
-    if (!lower)
-      return fail("--summarize-loops needs --lower (the summarized program "
-                  "is lowered like any other)");
+    if (!lower) {
+      sea::diag::error("vc.summarize-loops-config",
+                       "--summarize-loops needs --lower (the summarized "
+                       "program is lowered like any other)");
+      return 1;
+    }
     // jobs whose sat or part answers mean something else, or that rerun
     // the original: not yet with summaries
-    if (replayOriginalOpt || checkInb || splitAssertsOpt || reach)
-      return fail("--summarize-loops is not supported with "
-                  "--replay-original, --check-inb, --split-asserts or "
-                  "--reach (a "
-                  "counterexample of the summarized program reads fresh "
-                  "values the original does not have)");
+    std::string with;
+    if (replayOriginalOpt)
+      with = "--replay-original";
+    else if (checkInb)
+      with = "--check-inb";
+    else if (splitAssertsOpt)
+      with = "--split-asserts";
+    else if (reach)
+      with = "--reach";
+    if (!with.empty()) {
+      sea::diag::error("vc.summarize-loops-job",
+                       "--summarize-loops is not with " + with +
+                           " (a counterexample of the summarized program "
+                           "reads fresh values the original does not have)");
+      return 1;
+    }
     // an unsat under --seam rests on A-INB, discharged by --check-inb,
     // which has no job for a summarized program yet
     // (docs/design/PureLoops.md, "Summaries: first slice")
@@ -4270,7 +4501,11 @@ int main(int argc, char **argv) {
         return runCutCheck(/*printResult=*/false, &assumes);
       };
     }
+    // the job's own work (instrument, split, write the parts): a parent's
+    // --mem-limit hit names it; each part notes its own phases
+    Phase jobPhase(jo.splitAsserts() ? "split-asserts" : "check-inb");
     const int jrc = sea::checkinb::runJob(*module, program, jo, *gOut);
+    SEA_PHASE_END(jobPhase);
     settleResult(jrc);
     return jrc;
   }
