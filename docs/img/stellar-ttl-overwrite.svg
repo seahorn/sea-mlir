@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 The sea-mlir Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 620" width="1000" height="620" role="img" aria-labelledby="t d">
+<title id="t">The historical Stellar TTL regression: the merge computes the maximum, the caller overwrites it</title>
+<desc id="d">Two clusters start from the same ledger entry, whose lifetime extends to ledger 100. Cluster A bumps the TTL to 200 and commits first; the global entry becomes 200. Cluster B bumps it to 150 and commits second. commitChangeFromThread calls maybeMergeRoTTLBumps, whose callback sets the TTL to the maximum of 200 and 150, that is 200, and returns true; with the historical fix 7e4a427f reverted, the method returns false. The caller reads false as no merge and runs it-&gt;second = std::move(rescoped), which puts B's TTL 150 into the global entry. The harness specification keeps 200, so the check sassert(optle_eq(gm.mLedgerEntry.mEntry, sVal)) fails: sea-vc answers sat on ttl-caller-revert-7e4a427f-K2 and the replay confirms the failed assertion. The fix carries the merge result back to the caller, which then keeps 200. Values follow the tutorial's table.</desc>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#1f1f1f"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.25" markerHeight="5.25" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#c62828"/></marker>
+<marker id="ah-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d32"/></marker>
+</defs>
+<!-- Own light background: legible on light and dark site themes. -->
+<rect x="0" y="0" width="1000" height="620" rx="10" fill="#ffffff" stroke="#c8c8c8"/>
+<rect x="16" y="16" width="236" height="124" rx="6" fill="#f7f7f7" stroke="none" stroke-width="0"/>
+<text x="28" y="38" font-size="14" fill="#555555" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">harness: two clusters</tspan></text>
+<rect x="266" y="16" width="718" height="124" rx="6" fill="#f5f8fd" stroke="none" stroke-width="0"/>
+<text x="278" y="38" font-size="14" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">stellar-core, ported to C: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">ttl_merge_port.c</tspan></text>
+<rect x="32" y="52" width="204" height="76" rx="6" fill="#ececec" stroke="#555555" stroke-width="1.6"/>
+<text x="42" y="74" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">Cluster A</tspan></text>
+<text x="42" y="96" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">read-only TTL bump</tspan></text>
+<text x="42" y="117" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">100 → 200</tspan></text>
+<rect x="284" y="52" width="260" height="76" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="1.6"/>
+<text x="294" y="72" font-size="12" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">1. commit A</tspan></text>
+<text x="294" y="95" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">commitChangeFromThread</tspan></text>
+<text x="294" y="116" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the global entry gets TTL 200</tspan></text>
+<path d="M236,90 L284,90" fill="none" stroke="#1f1f1f" stroke-width="1.7" marker-end="url(#ah)" stroke-linejoin="round"/>
+<rect x="16" y="154" width="664" height="94" rx="6" fill="#fffbf0" stroke="none" stroke-width="0"/>
+<text x="28" y="176" font-size="14" fill="#8a5a00" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">global entry for the key (</tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">gm</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">)</tspan></text>
+<rect x="110" y="186" width="110" height="30" rx="6" fill="#ffffff" stroke="#555555" stroke-width="1.6"/>
+<text x="165" y="207" font-size="15" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">TTL 100</tspan></text>
+<text x="165" y="236" font-size="12" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">shared start</tspan></text>
+<rect x="359" y="186" width="110" height="30" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="1.6"/>
+<text x="414" y="207" font-size="15" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">TTL 200</tspan></text>
+<text x="414" y="236" font-size="12" fill="#555555" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">after commit A</tspan></text>
+<rect x="560" y="186" width="110" height="30" rx="6" fill="#fdecea" stroke="#c62828" stroke-width="3"/>
+<text x="615" y="207" font-size="15" fill="#1f1f1f" text-anchor="middle" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">TTL 150</tspan></text>
+<text x="604" y="236" font-size="12" fill="#555555" text-anchor="end" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">after commit B</tspan></text>
+<path d="M220,201 L359,201" fill="none" stroke="#777777" stroke-width="1.4" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M469,201 L560,201" fill="none" stroke="#777777" stroke-width="1.4" marker-end="url(#ah)" stroke-linejoin="round"/>
+<path d="M414,128 L414,186" fill="none" stroke="#1f1f1f" stroke-width="1.7" marker-end="url(#ah)" stroke-linejoin="round"/>
+<rect x="694" y="150" width="274" height="120" rx="6" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="704" y="170" font-size="12" fill="#6a2c91" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">THE CHECK, in the harness</tspan></text>
+<text x="704" y="192" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sassert(optle_eq(</tspan></text>
+<text x="704" y="210" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">  gm.mLedgerEntry.mEntry, sVal));</tspan></text>
+<text x="704" y="232" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">gm</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: 150; spec </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sVal</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: 200, the max</tspan></text>
+<text x="704" y="256" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">fails: </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">sea-vc</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> answers </tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">sat</tspan></text>
+<path d="M670,201 L694,201" fill="none" stroke="#ffffff" stroke-width="11"/>
+<path d="M670,201 L694,201" fill="none" stroke="#c62828" stroke-width="4" stroke-dasharray="10 5" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<rect x="16" y="282" width="236" height="236" rx="6" fill="#f7f7f7" stroke="none" stroke-width="0"/>
+<rect x="266" y="282" width="718" height="236" rx="6" fill="#f5f8fd" stroke="none" stroke-width="0"/>
+<rect x="32" y="340" width="204" height="76" rx="6" fill="#ececec" stroke="#555555" stroke-width="1.6"/>
+<text x="42" y="362" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">Cluster B</tspan></text>
+<text x="42" y="384" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">read-only TTL bump</tspan></text>
+<text x="42" y="405" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">100 → 150</tspan></text>
+<rect x="284" y="296" width="684" height="208" rx="8" fill="#ffffff" stroke="#2b5797" stroke-width="1.6"/>
+<text x="294" y="318" font-size="12" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">2. commit B</tspan></text>
+<text x="380" y="318" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">commitChangeFromThread</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif"> (the caller)</tspan></text>
+<path d="M236,378 L300,378" fill="none" stroke="#1f1f1f" stroke-width="1.7" marker-end="url(#ah)" stroke-linejoin="round"/>
+<rect x="300" y="330" width="330" height="162" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="1.6"/>
+<text x="310" y="352" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">maybeMergeRoTTLBumps</tspan></text>
+<rect x="316" y="362" width="298" height="70" rx="6" fill="#ffffff" stroke="#2e7d32" stroke-width="1.6" stroke-dasharray="5 3"/>
+<text x="326" y="380" font-size="12" fill="#2e7d32" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">callback</tspan></text>
+<text x="326" y="401" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">ttl = max(200, 150) = 200</tspan></text>
+<text x="326" y="422" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">returns </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">true</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: merged</tspan></text>
+<rect x="316" y="440" width="298" height="44" rx="6" fill="#fdecea" stroke="#c62828" stroke-width="2"/>
+<text x="326" y="459" font-size="14" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the method returns </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">false</tspan></text>
+<text x="326" y="476" font-size="12" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">historical regression: fix 7e4a427f reverted</tspan></text>
+<rect x="670" y="372" width="282" height="86" rx="6" fill="#e6effa" stroke="#2b5797" stroke-width="1.6"/>
+<text x="680" y="392" font-size="12" fill="#2b5797" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">reads false as “no merge”</tspan></text>
+<text x="680" y="414" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">if (!merged)</tspan></text>
+<text x="680" y="436" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">  it-&gt;second =</tspan></text>
+<text x="680" y="452" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace">    std::move(rescoped);</tspan></text>
+<path d="M614,462 L642,462 L642,415 L670,415" fill="none" stroke="#ffffff" stroke-width="11"/>
+<path d="M614,462 L642,462 L642,415 L670,415" fill="none" stroke="#c62828" stroke-width="4" stroke-dasharray="10 5" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<path d="M760,372 L760,276 L645,276 L645,216" fill="none" stroke="#ffffff" stroke-width="11"/>
+<path d="M760,372 L760,276 L645,276 L645,216" fill="none" stroke="#c62828" stroke-width="4" stroke-dasharray="10 5" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<rect x="768" y="336" width="120" height="20" rx="3" fill="#ffffff" stroke="none" stroke-width="0"/>
+<text x="772" y="351" font-size="13" fill="#c62828" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">TTL 150 written</tspan></text>
+<rect x="16" y="532" width="620" height="36" rx="6" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+<text x="28" y="556" font-size="14" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="bold">fix </tspan><tspan font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="bold">7e4a427f</tspan><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">: the method returns the merge result; the caller keeps 200</tspan></text>
+<rect x="24" y="584" width="32" height="20" rx="4" fill="#ececec" stroke="#555555" stroke-width="1.6"/>
+<text x="64" y="599" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">harness</tspan></text>
+<rect x="140" y="584" width="32" height="20" rx="4" fill="#e6effa" stroke="#2b5797" stroke-width="1.6"/>
+<text x="180" y="599" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">stellar-core port</tspan></text>
+<rect x="320" y="584" width="32" height="20" rx="4" fill="#ffffff" stroke="#2e7d32" stroke-width="1.6" stroke-dasharray="5 3"/>
+<text x="360" y="599" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">correct maximum</tspan></text>
+<path d="M500,594 L532,594" fill="none" stroke="#c62828" stroke-width="4" stroke-dasharray="10 5" marker-end="url(#ah-red)" stroke-linejoin="round"/>
+<text x="540" y="599" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the lost merge result</tspan></text>
+<rect x="720" y="584" width="32" height="20" rx="4" fill="#f3e8fb" stroke="#6a2c91" stroke-width="3"/>
+<text x="760" y="599" font-size="13" fill="#1f1f1f" xml:space="preserve"><tspan font-family="'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif">the failed check</tspan></text>
+</svg>
