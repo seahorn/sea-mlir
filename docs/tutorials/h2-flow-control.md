@@ -121,16 +121,16 @@ asserts the invariant again.
 $ sea-vc firedancer/h2fc-wu-conn-proof.mlir --lower --seam --widen-memory=4
 ...
 vc.ackermann-constraints: 0
-seam.premises: assumed accesses=437 conditions=0
+seam.premises: assumed accesses=378 conditions=0
 solve-time: 0.515
 result: unsat
 ```
 
-SeaM resolved all 437 accesses, with no in-bounds condition left in the
+SeaM resolved all 378 accesses, with no in-bounds condition left in the
 query and no memory constraints for the solver. With `--seam-stats`, the
-counters show how: 228 reads were answered by a lookup in a Store-Map, a
+counters show how: 162 reads were answered by a lookup in a Store-Map, a
 per-object map of the writes at constant offsets
-(`seam.rule.row.smap-hit: 228`).
+(`seam.rule.row.smap-hit: 162`).
 
 ### A revert
 
@@ -147,8 +147,8 @@ replay: assert-failed
 replay: assert-at: .../h2fc_step.c:269:21
 replay: assert-op: firedancer/h2fc-wu-conn-revert-5f588f335.mlir:1330:3
 replay: assert-path: .../h2fc_step.c:269:21 <- .../h2fc_step.c:269:12 <- OUT/fd_h2_conn.c:564:3 <- ...
-validate: checked=839 mismatches=0 dontcare=0
-interp.earlier-version-loads: 101
+validate: checked=695 mismatches=0 dontcare=0
+interp.earlier-version-loads: 64
 ```
 
 `assert-at` names the flow-control claim of the harness: the window

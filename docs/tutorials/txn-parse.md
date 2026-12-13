@@ -138,8 +138,8 @@ $ sea-vc firedancer/txn-pf-v1-mut-read.mlir --lower --seam --widen-memory=4
 ...
 vc-time: 0.614
 ...
-vc.ackermann-constraints: 12563
-seam.premises: assumed accesses=652 conditions=479
+vc.ackermann-constraints: 7009
+seam.premises: assumed accesses=451 conditions=325
 solve-time: 79.656
 result: sat
 ...
@@ -147,7 +147,7 @@ replay: assert-failed
 replay: assert-at: OUT/fd_txn_parse.c:118:31
 replay: assert-op: firedancer/txn-pf-v1-mut-read.mlir:6882:3
 replay: assert-path: OUT/fd_txn_parse.c:118:31 <- OUT/fd_txn_parse.c:114:77 <- OUT/fd_txn_parse.c:112:77 <- OUT/fd_txn_parse.c:103:7
-validate: checked=96 mismatches=0 dontcare=1
+validate: checked=93 mismatches=0 dontcare=1
 ```
 
 The replay fails and agrees with the model. `assert-at` names the read
@@ -161,7 +161,7 @@ the invariant and the code disagree. Turning it into a concrete payload
 is a separate step.
 
 Unlike the Stellar and NKI jobs, this one leaves real memory work to the
-solver: 12,563 constraints, and most of the run's time is in the solver.
+solver: 7,009 constraints, and most of the run's time is in the solver.
 
 ### Checking the right obligation
 
