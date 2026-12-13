@@ -13,7 +13,9 @@ RUN: sea-vc --agent=slow > %t/topic-slow.txt
 RUN: sea-vc --agent=split > %t/topic-split.txt
 RUN: sea-vc --agent=seam > %t/topic-seam.txt
 RUN: sea-vc --agent=checks > %t/topic-checks.txt
+RUN: sea-vc --agent=lemma > %t/topic-lemma.txt
 RUN: sea-vc --agent=unroll > %t/topic-unroll.txt
+RUN: sea-vc --agent=loop-rules > %t/topic-loop-rules.txt
 RUN: sea-vc --agent=reach > %t/topic-reach.txt
 RUN: sea-vc --agent=smt2 > %t/topic-smt2.txt
 RUN: sea-vc --agent=output > %t/topic-output.txt
@@ -27,7 +29,7 @@ RUN: sea-vc --help > %t/help.txt
 RUN: grep -v -e '^DOCS: ' -e '^DOCS-WEB: ' %t/router.txt > %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 3072 %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 6144 %t/topic-*.txt | FileCheck %s --check-prefix=TOPICS
-TOPICS-COUNT-11: agent-budget: topic-
+TOPICS-COUNT-13: agent-budget: topic-
 RUN: %python %S/Inputs/agent-budget.py 13440 %t/help.txt
 RUN: not %python %S/Inputs/agent-budget.py 100 %t/router.txt | FileCheck %s --check-prefix=OVER
 OVER: agent-budget.over: router.txt
@@ -41,13 +43,15 @@ ROUTER-NEXT: {{^}}  slow
 ROUTER-NEXT: {{^}}  split
 ROUTER-NEXT: {{^}}  seam
 ROUTER-NEXT: {{^}}  checks
+ROUTER-NEXT: {{^}}  lemma
 ROUTER-NEXT: {{^}}  unroll
+ROUTER-NEXT: {{^}}  loop-rules
 ROUTER-NEXT: {{^}}  reach
 ROUTER-NEXT: {{^}}  smt2
 ROUTER-NEXT: {{^}}  output
 ROUTER-NEXT: {{^}}  status
 RUN: tail -n 1 -q %t/topic-*.txt | FileCheck %s --check-prefix=BACK
-BACK-COUNT-11: {{^}}BACK: sea-vc --agent (the router: goals, status codes, topics){{$}}
+BACK-COUNT-13: {{^}}BACK: sea-vc --agent (the router: goals, status codes, topics){{$}}
 RUN: FileCheck %s --check-prefix=TOPIC < %t/topic-slow.txt
 TOPIC: {{^}}sea-vc --agent=slow: {{.+}}
 TOPIC-NEXT: {{^}}DOCS: {{.+}}

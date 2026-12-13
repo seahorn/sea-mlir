@@ -1,0 +1,109 @@
+# docs/guide/lemmas.md runs as written (Inputs/doc-source-check.py): the
+# page shows Inputs/div-mono.mlir verbatim (source), every `$ ` command of
+# the page is a RUN line below (commands), its one-line change is what the
+# sed below makes (variant), and the checks pin the output lines the page
+# shows and explains.
+REQUIRES: z3
+
+RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/div-mono.mlir %t/
+RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/guide/lemmas.md div-mono.mlir %S/Inputs/div-mono.mlir | FileCheck %s --check-prefix=SRC
+SRC: doc-source: div-mono.mlir ok
+RUN: %python %S/Inputs/doc-source-check.py commands %sea_src_root/docs/guide/lemmas.md %s | FileCheck %s --check-prefix=CMDS
+CMDS: doc-commands: {{[0-9]+}} ok
+RUN: cd %t
+
+# Check the program and the lemma
+RUN: sea-vc div-mono.mlir --lower > one.txt 2>&1
+RUN: FileCheck %s --check-prefix=ONE < one.txt
+ONE: {{^}}lemmas: count=1 applies=2
+ONE: [lemma.z3-params-unused]
+ONE: {{^}}program: @main
+ONE: {{^}}solver-answer: unsat
+ONE: {{^}}result: unsat
+
+# One query per step
+RUN: sea-vc div-mono.mlir --lower --split-asserts | FileCheck %s --check-prefix=SPLIT
+SPLIT: {{^}}lemmas: count=1 applies=2
+SPLIT: {{^}}split-asserts.split: folded=2 parts=3 trivial=0 to-solve=3
+SPLIT: {{^}}split-asserts.part: 0 at=div-mono.mlir:37:3 name=claim assumed=0 result=unsat
+SPLIT: {{^}}split-asserts.part: 1 at=div-mono.mlir:12:3 name=lemma.div_mono.floor assumed=0 result=unsat
+SPLIT: {{^}}split-asserts.part: 2 at=div-mono.mlir:13:3 name=lemma.div_mono.ensures assumed=1 result=unsat
+SPLIT: {{^}}split-asserts.part: 3 at=div-mono.mlir:31:3 name=apply.div_mono.requires result=unsat status=0 folded=split
+SPLIT: {{^}}split-asserts.part: 4 at=div-mono.mlir:32:3 name=apply.div_mono.requires result=unsat status=0 folded=split
+SPLIT: {{^}}split-asserts.parts: total=3 unsat=3 sat=0
+SPLIT: {{^}}split-asserts.under: none
+SPLIT: {{^}}result: unsat
+# the parts' command lines (the page's prose on --split-asserts-dir)
+RUN: sea-vc div-mono.mlir --lower --split-asserts --vcgen-only --split-asserts-dir=parts > /dev/null
+RUN: %python -c "import json,sys; [print('part', p.get('at_name'), *[a for a in p['argv'] if a.startswith('--z3-param')]) for p in json.load(open(sys.argv[1]))['parts']]" parts/manifest.json | FileCheck %s --check-prefix=ARGV
+ARGV-DAG: part claim{{$}}
+ARGV-DAG: part lemma.div_mono.floor --z3-param=sat.smt=true --z3-param=smt.bv.solver=2{{$}}
+ARGV-DAG: part lemma.div_mono.ensures --z3-param=sat.smt=true --z3-param=smt.bv.solver=2{{$}}
+
+# A false lemma: the page's one-line change
+RUN: sed 's/%%ok = sea.icmp ule, %%qx, %%qy : i16/%%ok = sea.icmp ult, %%qx, %%qy : i16/' div-mono.mlir > div-mono-bad.mlir
+RUN: %python %S/Inputs/doc-source-check.py variant %sea_src_root/docs/guide/lemmas.md div-mono-bad.mlir div-mono.mlir div-mono-bad.mlir | FileCheck %s --check-prefix=CHANGE
+CHANGE: doc-variant: div-mono-bad.mlir ok
+
+RUN: sea-run div-mono-bad.mlir --input=0=5 --input=1=5 --input=2=9 | FileCheck %s --check-prefix=RUN1
+RUN1: {{^}}status: lemma-violated
+RUN1-NEXT: {{^}}at: loc("div-mono-bad.mlir":31:3)
+RUN1-NEXT: {{^}}message: lemma ensures violated: @div_mono (its requires holds on these values, its ensures does not)
+
+RUN: sea-run div-mono-bad.mlir --fuzz=1000 | FileCheck %s --check-prefix=FUZZ
+FUZZ: {{^}}status: lemma-violated
+FUZZ: {{^}}fuzz.lemma-violated: 1 trial={{[0-9]+}} at=div-mono-bad.mlir:31:3
+FUZZ: {{^}}fuzz.status: {{.*}} lemma-violated=1
+
+RUN: sea-vc div-mono-bad.mlir --lower 2>/dev/null | FileCheck %s --check-prefix=BAD
+BAD: {{^}}solver-answer: sat
+BAD: {{^}}nondet: site=5 callee=lemma.div_mono width=1 value=1
+BAD: {{^}}nondet: site=3 callee=lemma.div_mono.arg0 width=16 value=
+BAD: {{^}}nondet: site=4 callee=lemma.div_mono.arg1 width=16 value=
+BAD: {{^}}replay: assert-failed
+BAD: {{^}}replay: assert-op: div-mono-bad.mlir:13:3 name=lemma.div_mono.ensures
+BAD: {{^}}validate: checked={{[0-9]+}} mismatches=0
+BAD: {{^}}result: sat
+
+RUN: sea-vc div-mono-bad.mlir --lower --split-asserts | FileCheck %s --check-prefix=BADSPLIT
+BADSPLIT: {{^}}split-asserts.part: 0 at=div-mono-bad.mlir:37:3 name=claim assumed=0 result=unsat
+BADSPLIT: {{^}}split-asserts.part: 1 at=div-mono-bad.mlir:12:3 name=lemma.div_mono.floor assumed=0 result=unsat
+BADSPLIT: {{^}}split-asserts.part: 2 at=div-mono-bad.mlir:13:3 name=lemma.div_mono.ensures assumed=1 result=sat {{.*}}fail-at=div-mono-bad.mlir:13:3
+BADSPLIT: {{^}}split-asserts.under: none
+BADSPLIT: {{^}}result: sat
+
+# Checking one part
+RUN: sea-vc div-mono.mlir --lower --split-asserts --split-asserts-only=claim | FileCheck %s --check-prefix=ONLY
+ONLY: {{^}}split-asserts.part: 0 at=div-mono.mlir:37:3 name=claim assumed=0 result=unsat
+ONLY: {{^}}split-asserts.under: lemma.div_mono{{$}}
+ONLY: {{^}}result: unsat
+
+# Refusals the table names
+RUN: not sea-vc div-mono.mlir 2>&1 | FileCheck %s --check-prefix=NOLOWER
+NOLOWER: [lemma.lower]
+RUN: not sea-vc div-mono.mlir --lower --seam --ackermannize=off --check-inb 2>&1 | FileCheck %s --check-prefix=JOB
+JOB: [lemma.job]
+
+# Generated lemmas
+RUN: %python %sea_src_root/utils/gen-straddle-lemmas.py --w 3 --load 5 --width 16 > straddle.mlir
+RUN: sea-vc straddle.mlir --lower --split-asserts | FileCheck %s --check-prefix=GEN
+GEN: {{^}}lemmas: count=3 applies=1
+GEN: {{^}}split-asserts.part: 0 at=straddle.mlir:12:3 name=lemma.divmod_3.ensures assumed=0 result=unsat
+GEN: {{^}}split-asserts.part: 1 at=straddle.mlir:37:3 name=lemma.shift_3_5.ensures assumed=0 result=unsat
+GEN: {{^}}split-asserts.part: 2 at=straddle.mlir:73:3 name=lemma.straddle_3_5.apply.shift_3_5.requires assumed=0 result=unsat
+GEN: {{^}}split-asserts.part: 4 at=straddle.mlir:80:3 name=lemma.straddle_3_5.ensures assumed=2 result=unsat
+GEN: {{^}}split-asserts.parts: total=7 unsat=7 sat=0 unknown=0 other=0 skipped=0
+GEN: {{^}}split-asserts.under: none
+GEN: {{^}}result: unsat
+
+# The checks find drift: a page command no RUN line has, a variant line
+# the sed does not make.
+RUN: sed 's/--split-asserts-only=claim/--split-asserts-only=lemma.div_mono.ensures/' %sea_src_root/docs/guide/lemmas.md > drift.md
+RUN: not %python %S/Inputs/doc-source-check.py commands drift.md %s | FileCheck %s --check-prefix=DRIFT
+DRIFT: doc-commands.missing: sea-vc div-mono.mlir --lower --split-asserts --split-asserts-only=lemma.div_mono.ensures
+RUN: sed 's/  %%ok = sea.icmp ult, %%qx, %%qy : i16/  %%ok = sea.icmp ugt, %%qx, %%qy : i16/' %sea_src_root/docs/guide/lemmas.md > drift2.md
+RUN: not %python %S/Inputs/doc-source-check.py variant drift2.md div-mono-bad.mlir div-mono.mlir div-mono-bad.mlir | FileCheck %s --check-prefix=DRIFT2
+DRIFT2: doc-variant.mismatch: div-mono-bad.mlir (page shows
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

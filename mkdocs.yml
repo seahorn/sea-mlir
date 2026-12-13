@@ -85,6 +85,8 @@ nav:
       - Reading the output: guide/output.md
       - Counterexamples: guide/counterexamples.md
       - Proof controls: guide/proof-controls.md
+      - "Lemmas: guided proofs": guide/lemmas.md
+      - Proving what loops write: guide/loop-rules.md
   - Applications:
       - tutorials/index.md
       - NKI kernels: tutorials/nki.md

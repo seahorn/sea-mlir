@@ -85,6 +85,15 @@ are deterministic. When a problem is too large to study, reduce it first
 out, follow [Diagnosing a slow or timed-out VC](slow-vc.md). For a job that
 runs out of memory, follow [Diagnosing a VC blowup](blowups.md).
 
+Two proof structures shorten hard jobs. An arithmetic fact that the
+solver misses whole, or that is needed at many places, can be proved once
+as a lemma and applied by instantiation
+([Lemmas: guided proofs](../guide/lemmas.md); `sea-vc --agent=lemma`).
+A loop whose writes matter for every trip count can be summarized with
+the loop write rules instead of unrolled
+([Proving what loops write](../guide/loop-rules.md);
+`sea-vc --agent=loop-rules`).
+
 ### 4. Save the verification package
 
 Save the harness, its property and assumptions, the source revision, the

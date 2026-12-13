@@ -1,0 +1,115 @@
+# docs/guide/loop-rules.md runs as written (Inputs/doc-source-check.py):
+# the page shows Inputs/fill.mlir and Inputs/fill-defs.mlir verbatim
+# (source), every `$ ` command of the page is a RUN line below (commands),
+# its one-line change is what the sed below makes (variant), and the
+# checks pin the output lines the page shows and explains.
+REQUIRES: z3
+
+RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/fill.mlir %S/Inputs/fill-defs.mlir %t/
+RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/guide/loop-rules.md fill.mlir %S/Inputs/fill.mlir | FileCheck %s --check-prefix=SRC1
+RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/guide/loop-rules.md fill-defs.mlir %S/Inputs/fill-defs.mlir | FileCheck %s --check-prefix=SRC2
+SRC1: doc-source: fill.mlir ok
+SRC2: doc-source: fill-defs.mlir ok
+RUN: %python %S/Inputs/doc-source-check.py commands %sea_src_root/docs/guide/loop-rules.md %s | FileCheck %s --check-prefix=CMDS
+CMDS: doc-commands: {{[0-9]+}} ok
+RUN: cd %t
+
+# Name the loop
+RUN: sea-opt --sea-stamp-block-ids --sea-dump-loops=format=wto fill.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=WTO
+WTO: {{^}}wto: 0 (1 2) 3 4{{$}}
+
+# Stage 1
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 strip-markers=true manifest=m.json' fill.mlir -o obl.mlir
+RUN: FileCheck %s --check-prefix=DECL < obl.mlir
+DECL-DAG: sea.func private @fill.loop.1.inv(i64, i64) -> i1
+DECL-DAG: sea.func private @fill.loop.1.fp.lo(i64, i64) -> i64
+DECL-DAG: sea.func private @fill.loop.1.fp.len(i64, i64) -> i64
+DECL-DAG: sea.func private @fill.loop.1.effect.value(i64, i64) -> i8
+DECL-DAG: sea.func private @fill.loop.1.effect.count.0(i64, i64) -> i64
+RUN: %python -c "import json,sys; l=json.load(open(sys.argv[1]))['programs']['fill']['loops'][0]; [print('fn', f['name'], *[a['from'] for a in f['args']]) for f in l['functions']]; [print('rule', r['rule'], r['status'], *[o.get('check', '') + ':' + o['program'] for o in r.get('rests_on', [])]) for r in l['rules']]" m.json | FileCheck %s --check-prefix=MAN
+MAN: fn fill.loop.1.inv state ins{{$}}
+MAN: fn fill.loop.1.fp.lo state ins{{$}}
+MAN: fn fill.loop.1.fp.len state ins{{$}}
+MAN: fn fill.loop.1.effect.value offset ins{{$}}
+MAN: fn fill.loop.1.effect.count.0 ins exit{{$}}
+MAN: rule footprint applied{{$}}
+MAN: rule effect applied check-inb:fill{{$}}
+
+# Stage 2: the iteration program and its rests_on job
+RUN: sea-vc obl.mlir --link=fill-defs.mlir --lower --seam | FileCheck %s --check-prefix=PROVED
+PROVED: {{^}}link: files=1 funcs=6
+PROVED: {{^}}program: @fill
+PROVED: {{^}}solver-answer: unsat
+PROVED: {{^}}result: unsat
+RUN: sea-vc obl.mlir --link=fill-defs.mlir --lower --seam --ackermannize=off --check-inb | FileCheck %s --check-prefix=INB
+INB: {{^}}check-inb.part: 0 id=0 at=fill.mlir:23:11 result=unsat
+INB: {{^}}check-inb.part: 1 id=1 at=fill.mlir:26:5 result=unsat
+INB: {{^}}check-inb.part: 9 id=9 at=fill.mlir:28:5 result=unsat
+INB: {{^}}check-inb.part: 10 id=10 at=fill.mlir:36:9 result=unsat
+INB: {{^}}check-inb.parts: total=11 unsat=11 sat=0 unknown=0 other=0 skipped=0
+INB: {{^}}check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null
+INB: {{^}}result: unsat
+
+# A wrong loop: the page's one-line change
+RUN: sed 's/%%off = sea.mul %%i, %%k8 : i64/%%off = sea.add %%i, %%k8 : i64/' fill.mlir > fill-bad.mlir
+RUN: %python %S/Inputs/doc-source-check.py variant %sea_src_root/docs/guide/loop-rules.md fill-bad.mlir fill.mlir fill-bad.mlir | FileCheck %s --check-prefix=CHANGE
+CHANGE: doc-variant: fill-bad.mlir ok
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 strip-markers=true manifest=m-bad.json' fill-bad.mlir -o obl-bad.mlir
+RUN: sea-vc obl-bad.mlir --link=fill-defs.mlir --lower --seam | FileCheck %s --check-prefix=BAD
+BAD: {{^}}solver-answer: sat
+BAD: {{^}}nondet: site=4 callee=sea.summary.state width=64 value=
+BAD: {{^}}replay: assert-failed
+BAD: {{^}}replay: assert-op: fill-bad.mlir:23:11 name=sea.loop.within
+BAD: {{^}}validate: checked={{[0-9]+}} mismatches=0
+BAD: {{^}}result: sat
+
+# Confirm with a bounded run
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 instrument-only=true manifest=p-bad.json' fill-bad.mlir -o p-bad.mlir
+RUN: sea-vc p-bad.mlir --link=fill-defs.mlir --lower --unroll=2 > bounded-bad.txt 2>&1
+RUN: FileCheck %s --check-prefix=BBAD < bounded-bad.txt
+BBAD: [fold.assert-false]
+BBAD: {{^}}unroll: bound=2
+BBAD: {{^}}solver-answer: sat
+BBAD: {{^}}nondet: site=0 callee=n width=64 value=
+BBAD: {{^}}replay: assert-op: fill-bad.mlir:23:11 name=sea.loop.within
+BBAD: {{^}}validate: checked={{[0-9]+}} mismatches=0
+BBAD: {{^}}result: sat
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 instrument-only=true manifest=p.json' fill.mlir -o p.mlir
+RUN: sea-vc p.mlir --link=fill-defs.mlir --lower --unroll=9 --unroll-check-cuts | FileCheck %s --check-prefix=BOUNDED
+BOUNDED: {{^}}unroll: bound=9
+BOUNDED: {{^}}unroll-cuts: unreachable cuts=1 reached=0
+BOUNDED: {{^}}result: unsat
+
+# Write-once: the pair program
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 pair=1 strip-markers=true manifest=mp.json' fill.mlir -o obl-pair.mlir
+RUN: FileCheck %s --check-prefix=PAIRMOD < obl-pair.mlir
+PAIRMOD-DAG: sea.program @fill {
+PAIRMOD-DAG: sea.program @fill.pair.1 {
+PAIRMOD-DAG: sea.func private @fill.loop.1.rank(i64, i64) -> i64
+RUN: %python -c "import json,sys; p=json.load(open(sys.argv[1]))['programs']['fill.pair.1']; print('kind', p['kind']); [print('rests_on', r.get('asserts', r.get('check')), r['program'], *[a['at_name'] for a in r.get('assumed', [])], '/', *[a['at_name'] for a in r.get('dropped', [])]) for r in p['rests_on']]" mp.json | FileCheck %s --check-prefix=PAIRMAN
+PAIRMAN: kind pair
+PAIRMAN-NEXT: rests_on all fill sea.loop.within sea.loop.tile sea.loop.rank sea.loop.count / sea.loop.value{{$}}
+PAIRMAN-NEXT: rests_on check-inb fill /{{$}}
+PAIRMAN-NEXT: rests_on check-inb fill.pair.1 /{{$}}
+RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill.pair.1 | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill --ackermannize=off --check-inb | FileCheck %s --check-prefixes=UNSAT,INB1
+RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill.pair.1 --ackermannize=off --check-inb | FileCheck %s --check-prefixes=UNSAT,INB2
+INB1: {{^}}check-inb.parts: total=11 unsat=11 sat=0
+INB2: {{^}}check-inb.parts: total=2 unsat=2 sat=0
+UNSAT: {{^}}result: unsat
+
+# Refusals the table names
+RUN: not sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1' fill.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWO
+TWO: [summarize.rules-two-stage]
+RUN: not sea-opt --mlir-print-debuginfo --sea-summarize-loops='generate=inv effect=1 strip-markers=true manifest=x.json' fill.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=HEAD
+HEAD: [summarize.rule-head]
+RUN: not sea-opt --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 strip-markers=true manifest=x.json' fill.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=DEBUG
+DEBUG: [summarize.manifest-no-debuginfo]
+RUN: not sea-vc obl.mlir --lower --seam 2>&1 | FileCheck %s --check-prefix=UNDEF
+UNDEF: [call.undefined]
+RUN: not sea-vc obl.mlir --link=fill-defs.mlir --lower 2>&1 | FileCheck %s --check-prefix=SYM
+SYM: [vc.box-set-symbolic]
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
