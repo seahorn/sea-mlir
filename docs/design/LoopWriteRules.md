@@ -2470,8 +2470,9 @@ that the unrolled controls stay cheap).
    and the lowered box.all asserts of `sea.loop.value` read it at
    `a + nd` with `nd` symbolic. The `--smt2` query in the z3 binary
    (`-st`, 246 s): `array-ax2` 1.25 million, 89 thousand conflicts. The
-   same query takes 3.7 s in Bitwuzla and 9.6 s in Yices, and 0.13 s
-   with `--mem=lambda`, where each read becomes an ite over the stores.
+   same query takes 3.7 s in Bitwuzla and 9.6 s in Yices. With
+   `--mem=lambda`, where each read becomes an ite over the stores, sea-vc
+   solves in 0.13 s.
    The VC tests run their unrolled checks under `--seam`.
 
    Under `--seam`, `P'` unrolled warns `vc.seam-out-of-object` for the
