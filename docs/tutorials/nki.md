@@ -174,7 +174,7 @@ result: sat
 ...
 replay: assert-failed
 ...
-validate: checked=137 mismatches=0 dontcare=0
+validate: checked=125 mismatches=0 dontcare=0
 ```
 
 `sat` means the checker found a violating input. Replay executes that
@@ -346,7 +346,7 @@ result: sat
 replay: assert-failed
 replay: assert-at: nki/gather-hw-N4D3K2-all-mut-src-shift.mlir:132:11
 replay: assert-op: nki/gather-hw-N4D3K2-all-mut-src-shift.mlir:169:3
-validate: checked=137 mismatches=0 dontcare=0
+validate: checked=125 mismatches=0 dontcare=0
 ```
 
 Without C debug information, `assert-at` points into the MLIR file. The
