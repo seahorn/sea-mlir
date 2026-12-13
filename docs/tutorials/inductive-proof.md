@@ -169,7 +169,7 @@ assume.a-sep: seam=0
 assume.a-null: seam=0
 assume.a-nowrap: seam=0
 ...
-seam.premises: assumed accesses=230 conditions=83
+seam.premises: assumed accesses=230 conditions=63
 solve-time: 9.134
 result: unsat
 ```
@@ -197,7 +197,7 @@ checks the frame claim C4 alone:
 ```console
 $ sea-vc firedancer/step-mut-bounds-1.mlir --lower --seam --widen-memory=4
 ...
-seam.premises: assumed accesses=152 conditions=66
+seam.premises: assumed accesses=152 conditions=46
 solve-time: 0.896
 result: sat
 ...
@@ -205,7 +205,7 @@ replay: assert-failed
 replay: assert-at: .../reasm_step.c:284:3
 replay: assert-op: firedancer/step-mut-bounds-1.mlir:1030:3
 replay: assert-path: .../reasm_step.c:284:3 <- OUT/fd_tpu_reasm.c:206:3 <- OUT/fd_tpu_reasm.c:198:7 <- ...
-validate: checked=472 mismatches=0 dontcare=0
+validate: checked=424 mismatches=0 dontcare=0
 ```
 
 The replay fails and agrees with the model, so this is a counterexample.
@@ -214,3 +214,10 @@ the data region outside the target payload has changed. `assert-path`
 lists the branches before it, most recent first. They are in the mutated
 copy of `fd_tpu_reasm.c` (`OUT/` is the export's output directory), so
 the run went through the relaxed check.
+
+![One inductive step: from any state satisfying the invariant, one fragment or cancel call, then the claims and the invariant again; the mutant's fragment ends one byte past the payload and changes a byte of the data region](../img/firedancer-reasm-step.svg)
+
+*The step starts from any state that satisfies the invariant, so its proof
+covers any number of calls; in the mutant's counterexample, a fragment
+ending at 4097 passes the relaxed size check, its last byte lands outside
+the 4096-byte payload, and the frame check C4 sees the changed byte.*

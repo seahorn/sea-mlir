@@ -121,16 +121,16 @@ asserts the invariant again.
 $ sea-vc firedancer/h2fc-wu-conn-proof.mlir --lower --seam --widen-memory=4
 ...
 vc.ackermann-constraints: 0
-seam.premises: assumed accesses=437 conditions=0
+seam.premises: assumed accesses=378 conditions=0
 solve-time: 0.515
 result: unsat
 ```
 
-SeaM resolved all 437 accesses, with no in-bounds condition left in the
+SeaM resolved all 378 accesses, with no in-bounds condition left in the
 query and no memory constraints for the solver. With `--seam-stats`, the
-counters show how: 228 reads were answered by a lookup in a Store-Map, a
+counters show how: 162 reads were answered by a lookup in a Store-Map, a
 per-object map of the writes at constant offsets
-(`seam.rule.row.smap-hit: 228`).
+(`seam.rule.row.smap-hit: 162`).
 
 ### A revert
 
@@ -147,8 +147,8 @@ replay: assert-failed
 replay: assert-at: .../h2fc_step.c:269:21
 replay: assert-op: firedancer/h2fc-wu-conn-revert-5f588f335.mlir:1330:3
 replay: assert-path: .../h2fc_step.c:269:21 <- .../h2fc_step.c:269:12 <- OUT/fd_h2_conn.c:564:3 <- ...
-validate: checked=839 mismatches=0 dontcare=0
-interp.earlier-version-loads: 101
+validate: checked=695 mismatches=0 dontcare=0
+interp.earlier-version-loads: 64
 ```
 
 `assert-at` names the flow-control claim of the harness: the window
@@ -159,6 +159,14 @@ reads memory in place, which is correct only if the cell was not
 overwritten since that version, as the program's memory form claims.
 `validate` checks the value of each of these loads, and found no
 mismatch.
+
+![Send windows as bars with the accounting invariant; with the 31-bit limit reverted, a connection WINDOW_UPDATE takes the window above 2^31 - 1 and the connection stays live](../img/firedancer-h2-window.svg)
+
+*The harness ties the client's counters to the RFC's windows, a stream's
+debt included; with the limit of `5f588f335` reverted, the update in the
+counterexample takes the connection window to 2,728,071,386, above
+$2^{31}-1$, and the connection stays live where the RFC requires a
+flow-control error.*
 
 ### A reach job
 
@@ -176,7 +184,7 @@ result: sat
 ...
 replay: assert-at: .../h2fc_step.c:271:3
 ...
-validate: checked=846 mismatches=0 dontcare=0
+validate: checked=804 mismatches=0 dontcare=0
 ```
 
 `assert-at` names the reach assertion, so an increment that overflows

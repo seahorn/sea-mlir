@@ -17,38 +17,39 @@ $ sea-vc firedancer/hpack-huff-mut-extra.mlir --lower --seam --widen-memory=4
 ...
 result: sat
 ...
-memread: site=5 addr=134512672 width=8 value=192 obj=&global.hp_in[0]
-memread: site=7 addr=134541392 width=8 value=0 obj=&global.huff_decode_table[16432]
+memread: site=5 addr=134520832 width=8 value=1 obj=&global.hp_in[0]
+memread: site=7 addr=134545409 width=8 value=128 obj=&global.huff_decode_table[1]
 ...
-nondet: site=9 callee=nd_ulong width=64 value=1
+nondet: site=9 callee=nd_ulong width=64 value=4096
 nondet: site=10 callee=nd_int width=32 value=0
-nondet: site=11 callee=nd_ushort width=16 value=3840
+nondet: site=11 callee=nd_ushort width=16 value=512
 ...
 replay: assert-failed
-replay: assert-at: OUT/nghttp2_hd_huffman.c:59:7
+replay: assert-at: OUT/nghttp2_hd_huffman.c:50:3
 at: loc("firedancer/hpack-huff-mut-extra.mlir":321:3)
 replay: assert-op: firedancer/hpack-huff-mut-extra.mlir:321:3
-replay: assert-path: OUT/nghttp2_hd_huffman.c:59:7 <- OUT/nghttp2_hd_huffman.c:58:9 <- ...
-validate: checked=157 mismatches=0 dontcare=1
+replay: assert-path: OUT/nghttp2_hd_huffman.c:50:3 <- OUT/nghttp2_hd_huffman.c:60:5 <- OUT/nghttp2_hd_huffman.c:59:7 <- ...
+validate: checked=161 mismatches=0 dontcare=1
 ```
 
 - `nondet:` lines are the inputs, by site, with the name of the function
-  that produced them in C: the input length $n = 1$
+  that produced them in C: the input length $n = 4096$
   (`nd_ulong`), a call that is not the final one (`nd_int` = 0), and the
-  decoder state `0x0f00` (3840).
+  decoder state `0x200` (512).
 - `memread:` lines are memory cells the model chose, with the object and
-  offset they lie in: the input byte `0xc0` (192) at `hp_in[0]`, and
+  offset they lie in: the input byte `0x01` (1) at `hp_in[0]`, and
   entries of the decode table.
 - `assert-at` identifies the failed check; here it is the decoder loop's
-  bound on bytes written. `assert-op` identifies the assertion in the
+  head, where the loop cut asserts its invariant again after an iteration. `assert-op` identifies the assertion in the
   extracted program, and `assert-path` shows the branches leading to it.
 - `replay: assert-failed` and `validate: ... mismatches=0` show that the
   interpreter reproduced the failure and agreed with the checked model
   values. A `sat` verdict alone is not enough.
 
-In this example, the input length is 1 and the byte is `0xc0`. The mutant
-writes three bytes, violating the loop-cut invariant
-`w - w0 ≤ 2*(r - r0)` for one consumed byte. The failure is
+In this example, the iteration starts at the first input byte, `0x01`,
+and both table entries it selects emit a symbol. The mutant writes three
+bytes, violating the loop-cut invariant `w - w0 ≤ 2*(r - r0)` for one
+consumed byte. The failure is
 in the loop-cut program: the iteration starts from an arbitrary state
 satisfying the invariant. The decode table is also modeled, so its chosen
 entries need not match the actual table. See the

@@ -62,6 +62,13 @@ The header's derivation uses 24 tables that each load one account. The
 proof ties that premise to the empty-table rejection; the mutant and the
 size calculation show why removing the rejection invalidates the bound.
 
+![The parser reads the payload field by field with a checked read position; an address table takes at least 35 bytes; the 854-byte descriptor holds 64 instructions and 24 tables, and the mutant writes table 25 past it](../img/firedancer-txn-descriptor.svg)
+
+*The empty-table check makes each address table cost at least 35 payload
+bytes, which keeps the descriptor within `FD_TXN_MAX_SZ` = 854 bytes;
+without it, 64 instructions and 25 tables fit in the payload, and table 25
+is written at bytes 854 to 862.*
+
 ## The proofs
 
 | jobs | payloads | result | time when established |
@@ -138,8 +145,8 @@ $ sea-vc firedancer/txn-pf-v1-mut-read.mlir --lower --seam --widen-memory=4
 ...
 vc-time: 0.614
 ...
-vc.ackermann-constraints: 12563
-seam.premises: assumed accesses=652 conditions=479
+vc.ackermann-constraints: 7009
+seam.premises: assumed accesses=451 conditions=325
 solve-time: 79.656
 result: sat
 ...
@@ -147,7 +154,7 @@ replay: assert-failed
 replay: assert-at: OUT/fd_txn_parse.c:118:31
 replay: assert-op: firedancer/txn-pf-v1-mut-read.mlir:6882:3
 replay: assert-path: OUT/fd_txn_parse.c:118:31 <- OUT/fd_txn_parse.c:114:77 <- OUT/fd_txn_parse.c:112:77 <- OUT/fd_txn_parse.c:103:7
-validate: checked=96 mismatches=0 dontcare=1
+validate: checked=93 mismatches=0 dontcare=1
 ```
 
 The replay fails and agrees with the model. `assert-at` names the read
@@ -161,7 +168,7 @@ the invariant and the code disagree. Turning it into a concrete payload
 is a separate step.
 
 Unlike the Stellar and NKI jobs, this one leaves real memory work to the
-solver: 12,563 constraints, and most of the run's time is in the solver.
+solver: 7,009 constraints, and most of the run's time is in the solver.
 
 ### Checking the right obligation
 

@@ -19,7 +19,7 @@ assume.a-sep: seam=0
 assume.a-null: seam=0
 assume.a-nowrap: seam=0
 assume.addr0-is-null: vc null-uses=1
-seam.premises: assumed accesses=51 conditions=9
+seam.premises: assumed accesses=40 conditions=9
 ...
 result: unsat
 ```
@@ -44,7 +44,7 @@ claim your harness is intended to establish.
    `assume.a-nowrap` count the rewrites that rest on each pointer premise
    (no cell accessed through two objects; no access through null or another
    object of size 0; no address wraps). `seam.premises: assumed
-   accesses=51 conditions=9` says the premises were on for 51 memory
+   accesses=40 conditions=9` says the premises were on for 40 memory
    accesses; for 9 of them the in-bounds condition, which a bounds check
    would check, was not constant. The other assumption lines are
    `assume.memset-bound` (a memset of symbolic length was bounded),
@@ -85,15 +85,15 @@ vc.ptr-from-int-opaque: 0
 object: name=obj.null order=0 kind=null base=0 size=0 align=4611686018427387904
 object: name=obj.global.hp_lo order=1 kind=global base=134512640 size=8 align=8
 ...
-object: name=obj.global.hp_in order=6 kind=global base=134512672 size=4096 align=16
-object: name=obj.global.hp_out order=7 kind=global base=134516768 size=8192 align=16
-object: name=obj.global.huff_decode_table order=8 kind=global base=134524960 size=16448 align=16
+object: name=obj.global.hp_in order=6 kind=global base=134520832 size=4096 align=16
+object: name=obj.global.hp_out order=7 kind=global base=134529024 size=8192 align=16
+object: name=obj.global.huff_decode_table order=8 kind=global base=134545408 size=16448 align=16
 vc-time: 0.021
 vc.ackermann: on
 vc.ackermann-arrays: 2
 ...
 vc.ackermann-constraints: 2
-seam.premises: assumed accesses=51 conditions=9
+seam.premises: assumed accesses=40 conditions=9
 solve-time: 0.424
 result: unsat
 ```

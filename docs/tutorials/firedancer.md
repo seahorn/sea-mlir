@@ -111,18 +111,18 @@ invariant and has $r = \mathit{end}$.
 ```console
 $ sea-vc firedancer/hpack-huff-proof.mlir --lower --seam --widen-memory=4
 ...
-object: name=obj.global.hp_in order=6 kind=global base=134512672 size=4096 align=16
-object: name=obj.global.hp_out order=7 kind=global base=134516768 size=8192 align=16
-object: name=obj.global.huff_decode_table order=8 kind=global base=134524960 size=16448 align=16
+object: name=obj.global.hp_in order=6 kind=global base=134520832 size=4096 align=16
+object: name=obj.global.hp_out order=7 kind=global base=134529024 size=8192 align=16
+object: name=obj.global.huff_decode_table order=8 kind=global base=134545408 size=16448 align=16
 vc-time: 0.021
 ...
-seam.premises: assumed accesses=51 conditions=9
+seam.premises: assumed accesses=40 conditions=9
 solve-time: 0.424
 result: unsat
 ```
 
 The contract holds for every input length up to `NMAX`, under the
-assumption that the 51 reported accesses stay in their objects.
+assumption that the 40 reported accesses stay in their objects.
 
 ### A mutant
 
@@ -133,30 +133,40 @@ two.
 ```console
 $ sea-vc firedancer/hpack-huff-mut-extra.mlir --lower --seam --widen-memory=4
 ...
-seam.premises: assumed accesses=52 conditions=10
+seam.premises: assumed accesses=41 conditions=10
 solve-time: 0.210
 result: sat
 ...
-memread: site=5 addr=134512672 width=8 value=192 obj=&global.hp_in[0]
+memread: site=5 addr=134520832 width=8 value=1 obj=&global.hp_in[0]
 ...
-nondet: site=9 callee=nd_ulong width=64 value=1
+nondet: site=9 callee=nd_ulong width=64 value=4096
 ...
 replay: assert-failed
-replay: assert-at: OUT/nghttp2_hd_huffman.c:59:7
+replay: assert-at: OUT/nghttp2_hd_huffman.c:50:3
 ...
-validate: checked=157 mismatches=0 dontcare=1
+validate: checked=161 mismatches=0 dontcare=1
 ```
 
-One input byte is enough: $n = 1$ and `hp_in[0]` = `0xc0`. The replay
-fails inside the decoder's loop, in the copy of `nghttp2_hd_huffman.c`
-that carries the cut (`OUT/` is the export's output directory, where the
-modified sources are written). The claims are in the harness, so the
-failing check is the cut's invariant: after one input byte the mutant has
-written three, and $w - w_0 \le 2\,(r - r_0)$ no longer holds. This is a
-run of the cut program, which starts the iteration from a havocked state
-that satisfies the invariant.
+One iteration is enough. The solver chose $n = 4096$, and the cut starts
+the iteration at the first input byte ($r = r_0$, $w = w_0$), with
+`hp_in[0]` = `0x01`; both table entries that the byte's two halves select
+emit a symbol. The replay fails at line 50 of the copy of
+`nghttp2_hd_huffman.c` that carries the cut (`OUT/` is the export's output
+directory, where the modified sources are written): the loop head, where
+the cut asserts its invariant again after the iteration. The claims are in
+the harness, so the failing check is the cut's invariant: after one input
+byte the mutant has written three, and $w - w_0 \le 2\,(r - r_0)$ no
+longer holds. This is a run of the cut program, which starts the
+iteration from a havocked state that satisfies the invariant.
 [Counterexamples](../guide/counterexamples.md#reading-a-counterexample)
 reads this output line by line.
+
+![The decoder reads the n input bytes and writes at most two output bytes per input byte through the decode table; the mutant writes three, and the cut's invariant fails](../img/firedancer-hpack-huffman.svg)
+
+*Each input byte selects two table entries and writes at most one symbol
+for each, which the cut's invariant $w - w_0 \le 2\,(r - r_0)$ states; the
+mutant's extra zero byte makes three bytes from one, and the invariant
+fails at the loop head.*
 
 ### The same run as JSON
 
@@ -168,13 +178,13 @@ $ sea-vc firedancer/hpack-huff-mut-extra.mlir --config=seam --widen-memory=4 --f
 $ jq -r 'select(.kind=="stat" and .key=="vc.config").value' run.jsonl
 .../profiles/seam.cfg
 $ jq -c 'select(.kind=="stat" and .key=="seam.premises") | {value, accesses, conditions}' run.jsonl
-{"value":"assumed","accesses":52,"conditions":10}
+{"value":"assumed","accesses":41,"conditions":10}
 $ jq -r 'select(.kind=="result").value' run.jsonl
 sat
 $ jq -c 'select(.kind=="replay") | {status, at}' run.jsonl
-{"status":"assert-failed","at":"OUT/nghttp2_hd_huffman.c:59:7"}
+{"status":"assert-failed","at":"OUT/nghttp2_hd_huffman.c:50:3"}
 $ jq -c 'select(.kind=="validate") | {checked, mismatches}' run.jsonl
-{"checked":157,"mismatches":0}
+{"checked":161,"mismatches":0}
 ```
 
 The run records which profile file it loaded (`vc.config`).
@@ -185,7 +195,7 @@ The model in the counterexample also chose entries of
 `huff_decode_table`:
 
 ```text
-memread: site=7 addr=134541392 width=8 value=0 obj=&global.huff_decode_table[16432]
+memread: site=7 addr=134545413 width=8 value=128 obj=&global.huff_decode_table[5]
 ```
 
 The table is a constant in nghttp2, but the exporter used for this
