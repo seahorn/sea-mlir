@@ -941,6 +941,11 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
     if (auto mn = dyn_cast<MemNondetOp>(op)) {
       Expr reg = mkSymbReg(mn.getResult());
       Expr a = ctx.havoc(reg);
+      // an arbitrary shadow memory: its start (a fresh array, no other
+      // memory's) is a shadow root, read by object identity without a
+      // premise as a constant one (docs/design/ShadowMemories.md, 11)
+      if (seamMode && mn.getShadow())
+        addShadowRoot(a);
       // lambda encoding: the havoced array, coerced to a function (the
       // array is kept for replay: initialArray)
       if (lambdaMode) {

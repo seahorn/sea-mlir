@@ -49,11 +49,11 @@
 //     operand and its block argument); none: unchanged. Refused, with an
 //     error and no change: several memories (erase-mem-ssa.regions: one
 //     region only), a non-linear chain (erase-mem-ssa.non-linear), a memory
-//     that does not start at one root (sea.mem.nondet, or sea.mem.const of a
-//     constant) in the entry block (a second root, no root, a root
-//     elsewhere), a memory value made by
-//     an op that is no root or update or in a nested region, a reader with
-//     no region form (erase-mem-ssa.unsupported).
+//     that does not start at one root (sea.mem.nondet without shadow, or
+//     sea.mem.const of a constant) in the entry block (a second root, no root,
+//     a root elsewhere), a memory value made by an op that is no root or update
+//     or in a nested region, a reader with no region form
+//     (erase-mem-ssa.unsupported).
 //   Produces: no memory value (checked: sea-erase-mem-ssa.postcondition).
 //
 //===----------------------------------------------------------------------===//
@@ -198,6 +198,16 @@ LogicalResult Eraser::collect() {
             diag::error("erase-mem-ssa.unsupported",
                         Twine(kPass) + ": a sea.mem.nondet root with a "
                                        "context (a variable has none)",
+                        op.getLoc());
+            return failure();
+          }
+          // a variable's nondet start is a data memory (seaimp.var has
+          // shadow only with init)
+          if (auto mn = dyn_cast<MemNondetOp>(&op); mn && mn.getShadow()) {
+            diag::error("erase-mem-ssa.unsupported",
+                        Twine(kPass) + ": a sea.mem.nondet ... shadow root "
+                                       "(a variable without init is no "
+                                       "shadow memory)",
                         op.getLoc());
             return failure();
           }

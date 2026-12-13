@@ -636,6 +636,12 @@ int main(int argc, char **argv) {
   if (!p.getBody().getOps<sea::BoxSetOp>().empty())
     fail("sea.box.set (the SeaM term mgen) has no export schema node yet "
          "(docs/design/BoxSet.md, stage 4)");
+  // an arbitrary shadow memory: the export has no shadow role for a source
+  // (docs/design/ShadowMemories.md, section 11; not until a use)
+  for (auto mn : p.getBody().getOps<sea::MemNondetOp>())
+    if (mn.getShadow())
+      fail("sea.mem.nondet ... shadow (an arbitrary shadow memory) has no "
+           "export schema node yet");
   // as sea-vc refuses it: OpSem encodes placed programs only
   if (sea::isAbstract(p)) {
     sea::diag::error("vc.abstract-program",

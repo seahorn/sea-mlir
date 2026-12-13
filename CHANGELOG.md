@@ -4,6 +4,24 @@
 
 ### Verdict changes
 
+- `sea-vc --lower --summarize-loops` summarizes a loop whose state (or a
+  post exit's values) holds a shadow memory: the iteration starts from an
+  arbitrary shadow memory (below). Such a loop was refused,
+  `summarize.shadow-state`, and kept its CFG path (unrolled with
+  `--unroll`, `vc.loop-unlowered` without). A memory that is shadow on
+  some runs and data on others, and a shadow memory in the state of a
+  loop that gets a loop write rule (footprint, distinct, effect, pair),
+  are still refused with that kind. A havocked shadow memory alone no
+  longer triggers `summarize.mem-pointer-pieces` (a shadow cell holds no
+  pointer). A loop with a shadow state before a `pair=<h>` loop is now
+  summarized in the pair program's prefix (it was
+  `summarize.pair-prefix-loop`). An `instrument-only` P' (the write-once
+  memory W of `pair=<h>` in the loop's state) is now summarized by
+  `sea-vc --lower --summarize-loops` instead of refused: W starts the
+  iteration arbitrary, so `sea.loop.once` may fail there, like any sat
+  of a summary `summary-cex: unconfirmed` (exit 10); confirm by
+  unrolling.
+
 - A `sea.box.set` of a pointer-indexed shadow memory expanded into stores
   (`--lower`, and `--seam --seam-box-set=symbolic`) stepped its cells
   through `ptr.add`, which wraps the offset mod 2^w, while the
@@ -30,6 +48,17 @@
   cut-off is still `vc.replay-mismatch`.
 
 ### New
+- Arbitrary shadow memories: `sea.mem.nondet "<name>" [<site>] shadow`
+  starts a shadow memory whose every cell (any object and offset, null and
+  freed objects included, or any address) is arbitrary, under the contract
+  of `sea.mem.const ... shadow`: no bounds check in `sea-run`, no A-INB
+  condition, nothing in `seam.premises`, no `--check-inb` check. Its cells
+  are inputs of `sea-run` (`<site>@<object>+<offset>`) and are replayed
+  from the model in every encoding (arrays, `--seam`, `--mem=lambda`);
+  `--replay-original` maps them through the placement. Refused by
+  `sea-erase-mem-ssa` (`erase-mem-ssa.unsupported`),
+  `sea-instantiate-assumes` (`instances.memory-form`) and
+  `sea-seam-export` (docs/design/ShadowMemories.md, section 11).
 - Lemmas (docs/design/Lemmas.md): `sea.lemma @L` with `requires`, `body`
   and `ensures` regions over integer arguments, and `sea.apply @L(t)`, an
   explicit instantiation (`assert requires(t); assume ensures(t)`). A

@@ -133,10 +133,11 @@ void LowerShadowPass::runOnOperation() {
   for (const PairFormAccess &a : accesses)
     for (Value r : roles.shadowRootsOf(a.mem))
       pairRoots.insert(r);
-  program.walk([&](MemConstOp mc) {
-    if (mc.getShadow() && isa<PtrType>(mc.getType().getIndex()) &&
-        !pairRoots.contains(mc.getResult()))
-      mc->setAttr(kShadowPerObjectAttr, UnitAttr::get(&getContext()));
+  program.walk([&](Operation *op) {
+    if (isShadowRoot(op) &&
+        isa<PtrType>(cast<MemType>(op->getResult(0).getType()).getIndex()) &&
+        !pairRoots.contains(op->getResult(0)))
+      op->setAttr(kShadowPerObjectAttr, UnitAttr::get(&getContext()));
   });
   if (accesses.empty())
     return;

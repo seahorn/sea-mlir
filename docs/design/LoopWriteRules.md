@@ -6,7 +6,9 @@ input-memory preconditions (`sea-instantiate-assumes`, section 5.6);
 stage 4, the rules footprint and distinct (sections 4.1 and 4.3); stage
 5, the effect of one loop (section 4.2); stage 6, the pair of one
 loop, and stage 7, the pair of two loops (section 4.3); stage 8, the
-effect over two loops (section 4.2). The rest is not implemented. Section 1.2 lists the uses that set the scope
+effect over two loops (section 4.2); of stage 9, its first half, the
+arbitrary shadow memory for the summary's havoc. The rest is not
+implemented. Section 1.2 lists the uses that set the scope
 and the order of the plan. Sections 2 to 4 state
 the rules and their theorems; section 5 adds universal assumptions at
 representatives; section 7 relates the rules to the PCMC proof rule;
@@ -199,11 +201,13 @@ input memories, mostly outside loops.
    two objects).
 5. **Flags in a shadow memory.** As use 1 with the flag memory a
    pointer-indexed shadow memory carried by the loop. The application
-   wants to move its flag memories to shadow memories. Today the summary
-   refuses it (`summarize.shadow-state`), and a `sea.box.set` with a
-   symbolic count on a pointer-indexed shadow memory is refused
-   (`vc.box-set-symbolic`). It is the first widening after the data-memory
-   stages, and it depends on those two.
+   wants to move its flag memories to shadow memories. The summary havocs
+   such a state with an arbitrary shadow memory (`sea.mem.nondet ...
+   shadow`, ShadowMemories.md, section 11); the rules still refuse it
+   (`summarize.shadow-state`), and a `sea.box.set` with a symbolic count
+   on a pointer-indexed shadow memory is refused (`vc.box-set-symbolic`).
+   It is the first widening after the data-memory stages, and it depends
+   on those two.
 
 The same application asks for `sea.box.all` as an assumption: facts about
 every cell of an input memory, today refused (`box-all.use-assume`). Its
@@ -289,7 +293,7 @@ memory that has been written.
   Post_j at an exit; the body's asserts stay (Body safety). Refusals:
   `summarize.nested`, `.inner-loop`, `.state-type`, `.mem-pointer-pieces`,
   `.mem-tracked`, `.shadow-state`. A memory state is havocked whole
-  (`sea.mem.nondet`).
+  (`sea.mem.nondet`; a shadow memory by `sea.mem.nondet ... shadow`).
 - Two stages: `strip-markers=true manifest=<file>` gives a plain obligation
   program (fresh sites are ordinary sites) and a JSON manifest of the
   roles of its asserts (`init`, `step`, `exit`, `body`) and of the
@@ -1094,8 +1098,9 @@ A failed pair assert is a pair of states allowed by Inv, not a run. The
 client classifies it, as for summaries. For that, `instrument-only=true`
 with `pair=<h>` also inserts a write-once claim into `P'`: a shadow memory
 `W` carried in the loop's state, `assert` before each update that its
-cells are unmarked in `W`, then mark them (`sea.loop.once`). `P'` with this
-claim cannot be summarized (`summarize.shadow-state`); it is for
+cells are unmarked in `W`, then mark them (`sea.loop.once`). Summarized,
+`P'` would start the iteration from an arbitrary `W` (a fresh shadow
+memory), where `sea.loop.once` fails on marks no iteration made; it is for
 `sea-vc --unroll`, where a sat is a replayed double write.
 
 Refused: the summary refusals; `summarize.write-memories`,
@@ -2412,7 +2417,11 @@ that the unrolled controls stay cheap).
    (`unittests/LoopEffect2`). Differences from the statement in 4.2,
    taken from the Lean statement: the rank step's no-wrap conjunct, the
    trip counts per loop with their equality after L2, the same inputs.
-9. **Shadow written memories** (use 5). Needs, outside this note, a fresh
+9. **Shadow written memories** (use 5). Status: 9a done (the fresh
+   shadow memory, `sea.mem.nondet ... shadow`, ShadowMemories.md section
+   11; the summary havocs a shadow state with it; the rules still refuse
+   a shadow state, `summarize.shadow-state`); 9b open (the rules). Needs,
+   outside this note, a fresh
    shadow memory for the summary's havoc (`summarize.shadow-state` lifted
    for written shadow memories) and a one-term `sea.box.set` with a
    symbolic count on pointer-indexed shadow memories (today
@@ -2589,9 +2598,10 @@ Q19. Shadow written memories (use 5 of section 1.2): the first widening
 after the data-memory stages (recommended, stage 9), since the
 application is moving its flag memories to shadow memories. It depends on
 two changes outside this note: a fresh shadow memory for the summary's
-havoc and a one-term `sea.box.set` with a symbolic count on
-pointer-indexed shadow memories. Until both exist the rules refuse shadow
-written memories (`summarize.write-memory-kind`).
+havoc (done, stage 9a) and a one-term `sea.box.set` with a symbolic count
+on pointer-indexed shadow memories. Until both exist the rules refuse
+shadow written memories (`summarize.write-memory-kind`) and a shadow
+memory in a ruled loop's state (`summarize.shadow-state`).
 
 Q20. A counter in a memory cell (use 4): out of these rules for now
 (recommended). The simplest route is the application's: keep the counter

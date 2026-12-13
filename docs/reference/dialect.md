@@ -1681,8 +1681,11 @@ shadow memory. Contract (docs/design/ShadowMemories.md):
   that may be a shadow memory on one path and a data memory on another
   (`shadow.mixed-chain`), a memmove between a shadow and a data memory
   (`shadow.memmove-mixed`), a pointer or address in a shadow cell
-  (`shadow.pointer-cell`). sea-summarize-loops does not havoc a shadow
-  memory (`summarize.shadow-state`).
+  (`shadow.pointer-cell`).
+
+`sea.mem.nondet ... shadow` starts a shadow memory with arbitrary
+cells under the same contract (sea-summarize-loops havocs a shadow
+memory with it).
 
 For metadata over integer indices use an address-indexed shadow memory;
 for a cell wider than a byte at every address use the `keyed` layout
@@ -1820,14 +1823,25 @@ _Unconstrained initial contents of a memory region_
 Syntax:
 
 ```
-operation ::= `sea.mem.nondet` $name ` ` `[` $site `]` `` custom<SiteContext>($ctx) attr-dict `:` qualified(type($result))
+operation ::= `sea.mem.nondet` $name ` ` `[` $site `]` `` custom<SiteContext>($ctx) (`shadow` $shadow^)? attr-dict `:` qualified(type($result))
 ```
 
 `site` is the replay key, unique per program together with the sites of
 `sea.nondet` and `sea.memhavoc`.
 
+`shadow` starts a shadow memory with arbitrary contents: an arbitrary
+total map from keys to cells, every key (any object and offset of a
+pointer-indexed memory, every address of an address-indexed one), under
+the contract of `sea.mem.const ... shadow` (no bounds, null or liveness
+check of its accesses, no A-INB condition, no `--check-inb` check;
+docs/design/ShadowMemories.md, section 11). sea-summarize-loops makes
+one for the fresh value of a shadow memory in a loop's state. Refused:
+`sea-erase-mem-ssa` (`erase-mem-ssa.unsupported`),
+`sea-instantiate-assumes` (`instances.memory-form`), sea-seam-export.
+
 ```mlir
 %m = sea.mem.nondet "heap" [4] : !sea.mem<!sea.addr<64>, i8>
+%s = sea.mem.nondet "tags" [5] shadow : !sea.mem<!sea.ptr<64>, i8>
 ```
 
 Interfaces: `Sea_NondetSiteOpInterface`
@@ -1839,6 +1853,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 <tr><td><code>name</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
 <tr><td><code>site</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute whose value is non-negative</td></tr>
 <tr><td><code>ctx</code></td><td>::mlir::ArrayAttr</td><td>array attribute</td></tr>
+<tr><td><code>shadow</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
 </table>
 
 #### Results:

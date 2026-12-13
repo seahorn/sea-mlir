@@ -39,6 +39,12 @@ access overlapping a cell that starts elsewhere is an error (accesses must
 match), in any order: every cell touched counts (inputs, stores, the
 mem.const fill, each cell of a memhavoc). Range-op lengths must be whole
 cells.
+Shadow memories (a chain from `sea.mem.const ... shadow` or
+`sea.mem.nondet ... shadow`): no bounds, null or liveness check of their
+accesses (interp.shadow-outside counts those outside their object). An
+arbitrary one's cells are inputs like a data nondet memory's, for any key:
+<site>@<object>+<offset> past the end, of null (null+<offset>) or of a
+freed object (docs/design/ShadowMemories.md, section 11).
 ```
 
 <a id="box"></a>CLAIMS OVER AN INDEX BOX:
