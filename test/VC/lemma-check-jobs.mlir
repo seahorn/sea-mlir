@@ -21,7 +21,7 @@
 // jobs, a valid lemma (x == 0 implies x < 1) whose requires the program
 // does not establish: sat. Refused still (lemma.job): a program whose lemmas
 // were lowered before (sea.lemmas), in either mode.
-// RUN: sea-vc %s --program=use --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=USE
+// RUN: sea-vc %s --program=use --check-inb --check-inb-range-fold=off --lower --seam --ackermannize=off | FileCheck %s --check-prefix=USE
 // RUN: sea-vc %s --program=use --check-inb --lower --seam --ackermannize=off --format=jsonl | FileCheck %s --check-prefix=USEJ
 // RUN: rm -rf %t.dir && sea-vc %s --program=use --check-inb --lower --seam --ackermannize=off --vcgen-only --check-inb-dir=%t.dir | FileCheck %s --check-prefix=PREP
 // RUN: FileCheck %s --check-prefix=MANIFEST < %t.dir/manifest.json

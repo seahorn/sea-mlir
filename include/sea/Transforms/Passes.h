@@ -179,6 +179,8 @@ createExpandIntrinsicsPass(bool keepMulOverflow = false);
 /// sea.assert (mode=assert) of "no overflow", or drops them (mode=drop);
 /// removes the flags.
 std::unique_ptr<mlir::Pass> createWrapFlagsPass();
+/// The same with its mode set ("assume", "assert" or "drop").
+std::unique_ptr<mlir::Pass> createWrapFlagsPass(llvm::StringRef mode);
 
 /// sea-print-strengthen / sea-print-weaken: convert print ops between the
 /// weak form (names) and the strong form (SSA operands)

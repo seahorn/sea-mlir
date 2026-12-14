@@ -34,6 +34,7 @@
 #include "sea/Support/WriteFile.h"
 #include "sea/Transforms/Lemmas.h"
 #include "sea/Transforms/Passes.h"
+#include "sea/Transforms/RangeFold.h"
 #include "sea/Transforms/Unroll.h"
 #include "sea/VC/Split.h"
 #include "sea/VC/VCGen.h"
@@ -212,6 +213,10 @@ struct JobOptions {
   std::string dir;
   bool staticDischarge = true;
   bool memhavocNullNoop = true;
+  /// --check-inb-range-fold: sea-range-fold on the program with every
+  /// check, before the split (docs/design/CheckInb.md, "Range fold");
+  /// Check: the job checks those folds instead of the bounds
+  RangeFoldMode rangeFold = RangeFoldMode::Off;
   /// stop starting parts after this many seconds (0: no limit); the parts
   /// not run are `skipped` and the verdict is unknown
   unsigned maxSeconds = 0;
@@ -602,15 +607,15 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
   // the job's own options, and the lowering's: a part is lowered already
   static const llvm::StringSet<> dropped = {
       "check-inb", "check-inb-dir", "check-inb-keep", "check-inb-static",
-      "check-inb-max-time", "split-asserts", "split-asserts-dir",
-      "split-asserts-max-time", "split-asserts-log", "split-asserts-only",
-      "recover-asserts", "abstract-in", "recover-asserts-markers", "program",
-      "format", "vcgen-only", "config", "link", "lower", "lower-opt",
-      "lower-disable", "range-fold", "expand-memmove", "box-all-expand",
-      "place-in", "place-out", "symbolic-size", "max-symbolic-size",
-      "place-slots", "place-redzone", "ptr-meta-addr", "ptr-meta-root",
-      "widen-memory", "widen-memory-report", "widen-memory-per-class",
-      "ptr-mode", "ptr-int-idiom",
+      "check-inb-max-time", "check-inb-range-fold", "split-asserts",
+      "split-asserts-dir", "split-asserts-max-time", "split-asserts-log",
+      "split-asserts-only", "recover-asserts", "abstract-in",
+      "recover-asserts-markers", "program", "format", "vcgen-only", "config",
+      "link", "lower", "lower-opt", "lower-disable", "range-fold",
+      "expand-memmove", "box-all-expand", "place-in", "place-out",
+      "symbolic-size", "max-symbolic-size", "place-slots", "place-redzone",
+      "ptr-meta-addr", "ptr-meta-root", "widen-memory", "widen-memory-report",
+      "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
       // the unrolling (a part is unrolled already; the loops file is the
       // run's) and the cut check (the job's, after the parts)
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
@@ -1116,7 +1121,47 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         addVCOptimizeChecks(prog, o.lower);
       })))
     return 1;
+  // --check-inb-range-fold (docs/design/CheckInb.md, "Range fold"): the
+  // range fold on the program with every check, each earlier check a fact
+  // (first failure: an execution past a check passed it), then the
+  // optimize stage again to drop what it settled. Off, or nothing folded:
+  // the program is as before. Check: the folds become asserts, the checks
+  // assumes
+  const uint64_t beforeRange = countOpenAsserts(program);
+  const bool rangeCheck = o.rangeFold == RangeFoldMode::Check;
+  std::map<std::string, int64_t> rangeStats;
+  uint64_t rangeFolds = 0;
+  if (o.rangeFold != RangeFoldMode::Off) {
+    if (mlir::failed(run([&](mlir::OpPassManager &prog) {
+          prog.addPass(createRangeFoldPass(o.rangeFold, /*keepAsserts=*/true));
+          // check: the folds are checked under the nsw / nuw flags they
+          // used (binding semantics, which the VC encoding drops): each
+          // flag an assume before its op, so a sat is a wrong fold, not a
+          // broken flag
+          if (rangeCheck)
+            prog.addPass(createWrapFlagsPass("assume"));
+        })))
+      return 1;
+    if (auto d =
+            program->getAttrOfType<mlir::DictionaryAttr>(kRangeFoldStatsAttr)) {
+      for (mlir::NamedAttribute a : d)
+        if (auto i = llvm::dyn_cast<mlir::IntegerAttr>(a.getValue()))
+          rangeStats[a.getName().str()] = i.getInt();
+      program->removeAttr(kRangeFoldStatsAttr);
+    }
+    for (const char *k : {"icmp", "addr", "bool", "select"})
+      rangeFolds += rangeStats[k];
+    if ((rangeFolds || rangeCheck) &&
+        mlir::failed(run([&](mlir::OpPassManager &prog) {
+          addVCOptimizeChecks(prog, o.lower);
+        })))
+      return 1;
+  }
   uint64_t beforeSplit = countOpenAsserts(program);
+  // the checks the range fold settled (check: none, its asserts are the
+  // folds'; --split-asserts: not run)
+  const uint64_t rangeFolded =
+      !rangeCheck && beforeRange > beforeSplit ? beforeRange - beforeSplit : 0;
   // the marked asserts still there, the marks removed (the parts do not
   // carry them): each is a part (one still constant true is a trivial
   // part, folded=part); the others were settled. An open assert without a
@@ -1160,7 +1205,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     for (mlir::Attribute l : ls)
       lemmaNames.push_back(llvm::cast<mlir::StringAttr>(l).getValue().str());
   const uint64_t atStart = o.splitAsserts() ? assertsAtStart : facts.left;
-  const uint64_t folded = atStart > beforeSplit ? atStart - beforeSplit : 0;
+  // folded=: the checks the optimize stages settled, not those of the
+  // range fold (--check-inb: checks = static + folded + range-folded +
+  // parts); --split-asserts: the marked asserts no part checks
+  const uint64_t openAfterFolds = o.splitAsserts() ? beforeSplit : beforeRange;
+  const uint64_t folded =
+      atStart > openAfterFolds ? atStart - openAfterFolds : 0;
   // the split, one part at a time: a part is a copy of the program pruned
   // to its assert's cone, so the parts of k asserts hold O(k) copies at
   // once. Each part is made, read, optimized, checked and (when it runs)
@@ -1527,6 +1577,26 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                 ") ro-arrays=" + o.roArraysNote);
     out.emit(rec);
   }
+  // the job's range fold, when it changed the program (or checks it):
+  // the checks it settled and its folds by kind
+  if (o.rangeFold != RangeFoldMode::Off && (rangeFolds || rangeCheck)) {
+    out::Record rec("check-inb.range-fold");
+    std::string text = std::string("check-inb.range-fold: mode=") +
+                       (rangeCheck ? "check" : "on");
+    rec.str("mode", rangeCheck ? "check" : "on");
+    auto field = [&](llvm::StringRef key, int64_t v) {
+      std::string k = key.str();
+      llvm::replace(k, '-', '_');
+      rec.snum(k, v);
+      text += " " + key.str() + "=" + std::to_string(v);
+    };
+    field("checks-folded", int64_t(rangeFolded));
+    for (const char *k : {"icmp", "addr", "bool", "select", "assert-facts",
+                          "wrap-flags", "checks"})
+      field(k, rangeStats[k]);
+    rec.text = text;
+    out.emit(rec);
+  }
   {
     out::Record rec(pfx + ".split");
     rec.num("folded", folded)
@@ -1679,6 +1749,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // a pair program: the iteration program's asserts, assumed
   if (o.pairIterationAsserts)
     jobUnder.insert("pair-iteration");
+  // the job's range fold settled values (checks among them) with the
+  // earlier checks as facts: the answer rests on those folds, which
+  // --check-inb-range-fold=check discharges
+  if (!rangeCheck && rangeFolds)
+    jobUnder.insert("range-fold");
   // the lowering's explicit assumptions: the job's own `*-assume` warnings
   for (const std::string &k : diag::warningKinds())
     if (llvm::StringRef(k).ends_with("-assume"))
@@ -1907,8 +1982,19 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                                   {"left", int64_t(facts.left)},
                                   {"zero_length", int64_t(facts.zero)},
                                   {"folded", int64_t(folded)},
+                                  {"range_folded", int64_t(rangeFolded)},
                                   {"parts", int64_t(nParts)},
                                   {"trivial", int64_t(trivialN)}}}};
+    // --check-inb: the job's range fold (its mode; its folds, of which
+    // checks_folded were checks; check: the parts check the folds)
+    if (!o.splitAsserts())
+      manifest["range_fold"] =
+          llvm::json::Object{{"mode", o.rangeFold == RangeFoldMode::Off ? "off"
+                                      : rangeCheck ? "check"
+                                                   : "on"},
+                             {"folds", int64_t(rangeFolds)},
+                             {"checks_folded", int64_t(rangeFolded)},
+                             {"wrap_flags", rangeStats["wrap-flags"]}};
     if (abstractCopy)
       manifest["abstract"] = abstractFile;
     // --split-asserts-only: the selector and the assert it selected (the
@@ -2385,7 +2471,13 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // so A-INB implies it only for objects of fewer than 2^(w-1) units:
     // the largest placed object decides.
     std::string what = "none";
-    if (verdict == "unsat" && !o.splitAsserts()) {
+    // --check-inb-range-fold=check: the parts checked the folds, not the
+    // bounds: an unsat discharges the job's range fold, under the parts'
+    // assumptions (their premises included: each rests on the bounds
+    // checks before its fold, which a run of the job checks)
+    if (verdict == "unsat" && rangeCheck)
+      what = "range-fold";
+    else if (verdict == "unsat" && !o.splitAsserts()) {
       what = "a-inb a-sep a-null";
       std::string whyNot;
       if (!nowrapImplied)
@@ -2436,7 +2528,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // "Composition with a job")
     // --split-asserts discharges nothing
     auto discharged = [&](const std::string &a) {
-      if (o.splitAsserts())
+      if (o.splitAsserts() || rangeCheck)
         return false;
       return a == "a-sep" || a == "a-null" ||
              (a == "a-nowrap" &&

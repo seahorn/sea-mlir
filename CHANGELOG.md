@@ -6,6 +6,14 @@
 
 Each item is described in full in its entry below.
 
+- `--check-inb` runs `sea-range-fold` before its split (default on): the
+  checks it settles have no `check-inb.part` line, so a job prints fewer
+  parts and its part numbers change; a new line `check-inb.range-fold:`
+  (jsonl `check-inb.range-fold`) when it folded something; `range-fold`
+  in `check-inb.discharges: ... under=` and in the manifest's
+  `discharge.under`; manifest fields `counters.range_folded` and
+  `range_fold`. `vc.range-fold:` has two more fields, `addr=` and
+  `assert-facts=`. `--check-inb-range-fold=off` gives the job of before.
 - Lemma applications are numbered: `apply.<L>.<k>.requires` /
   `apply.<L>.<k>.ensures` (was `apply.<L>.requires` / `.ensures`), in
   every `name=` / `at_name` (`split-asserts.part`, `split-asserts.assumed`,
@@ -50,6 +58,23 @@ Each item is described in full in its entry below.
 
 ### Changes
 
+- `--check-inb` settles most bounds checks before any part exists:
+  `sea-range-fold` now runs on the program with every check, after the
+  job's lowering, with the earlier checks as facts (exact: an execution
+  past a check passed it), and folds a pointer's null test when its
+  offset's range keeps base + offset from wrapping to 0. On a program of
+  5,608 checks with assumed offsets the job made 2,605 parts (3 GB, about
+  400 s before the first ran); now none, in 1 s. The answer names
+  `range-fold` in `under=`, and a fold that used an `nsw` / `nuw` flag
+  makes it rest on the flag (counted, `wrap-flags=`; the VC encoding
+  wraps). `--check-inb-range-fold=check` is the paranoid job of those
+  folds, under the flags (one part per fold: slow on large programs),
+  `=off` turns the fold off; the `--check-inb-*` options now need
+  `--check-inb`
+  (docs/design/CheckInb.md, "Range fold"). `sea-range-fold` itself takes
+  dominating asserts as facts and folds `sea.addr.cmp` (also under
+  `--lower --range-fold=on`); its `mode=check` keeps an assert whose fact
+  a fold used, as an assume, and `keep-asserts=true` keeps all.
 - `--check-inb`, `--split-asserts` and the other part jobs remove their
   temporary job directory (and the staging sibling of `--check-inb-dir` /
   `--split-asserts-dir`) also on SIGINT, SIGTERM and SIGHUP, after

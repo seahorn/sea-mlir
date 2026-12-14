@@ -37,7 +37,7 @@
 // --check-inb: the parts inherit the option; each stops with status 8
 // (unknown, error vc.test-budget) and the job's status is 8 (8 ranks with
 // the unknowns: worseStatus).
-// RUN: sh -c 'sea-vc "$0" --check-inb --lower --seam --ackermannize=off --budget-test-hit=encode >%t.inb 2>/dev/null; test $? -eq 8' %S/../seam/inb-ptrmem.mlir
+// RUN: sh -c 'sea-vc "$0" --check-inb --check-inb-range-fold=off --lower --seam --ackermannize=off --budget-test-hit=encode >%t.inb 2>/dev/null; test $? -eq 8' %S/../seam/inb-ptrmem.mlir
 // RUN: FileCheck %s --check-prefix=INB < %t.inb
 // INB: check-inb.part: 0 {{.*}} result=unknown status=8 {{.*}} error=vc.test-budget
 // INB: check-inb.part: 1 {{.*}} result=unknown status=8

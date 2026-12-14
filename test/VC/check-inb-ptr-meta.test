@@ -48,7 +48,7 @@
 // RUN: %{job} %t/intact-plain.mlir | FileCheck %s --check-prefix=OFF
 // RUN: %{job} %t/intact-plain.mlir --ptr-meta-addr=check | FileCheck %s --check-prefix=INTACT
 // INTACT: check-inb.ptr-meta: addr=check checked=1 unchecked=0 aligned-ptr-writes=1
-// INTACT: check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null{{$}}
+// INTACT: check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null{{(,range-fold)?$}}
 // INTACT: result: unsat
 // The program's own query of a loaded pointer (an assume here) is not
 // strengthened: it reads the metadata unchecked, and the discharge rests on

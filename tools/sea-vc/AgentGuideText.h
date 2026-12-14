@@ -93,7 +93,8 @@ INPUT FORM (checked; anything else is an error, never approximated):
   objects; place.* lines), sea.box.all / sea.box.set, merging asserts,
   wide accesses, intrinsics. Loops also need --unroll=k (--agent=unroll).
   nsw / nuw are trusted semantics; the VC encodes the wrapped value (an
-  over-approximation, as SeaHorn) unless --range-fold=on uses them.
+  over-approximation, as SeaHorn) unless a range fold uses them
+  (--range-fold=on, --check-inb's fold; counted wrap-flags=).
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla
@@ -429,6 +430,8 @@ JOBS (premise -> command -> unsat means):
              every used inbounds / nusw / nuw promise of sea.ptr.index
   ranges     sea-vc p.mlir --lower --range-fold=check
              every fold of --range-fold=on is valid
+  job folds  --check-inb ... --check-inb-range-fold=check
+             every fold of the job's range fold (under=range-fold)
   A-PTRINT   sea-vc p.mlir --lower --seam --ptr-companion=check
              every split pointer load reads the stored pointer
   sizes      --symbolic-size=assert: assert, not assume, room >= size
@@ -437,7 +440,8 @@ JOBS (premise -> command -> unsat means):
 
 SESSION (A-INB):
   1. sea-vc p.mlir --check-inb --lower --seam --ackermannize=off
-       one part per bounds check left after static discharge, each a
+       one part per bounds check left after static discharge and the
+       range fold (check-inb.range-fold:, under=range-fold), each a
        sea-vc process (earlier checks assumed)
   2. read check-inb.part: <i> ... at=<loc> [inlined-at=<loc>,...]
      result= status= (inlined-at: an inlined access's call sites),

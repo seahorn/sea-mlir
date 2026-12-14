@@ -43,6 +43,7 @@ public:
 
   WrapFlagsPass() = default;
   WrapFlagsPass(const WrapFlagsPass &other) : PassWrapper(other) {}
+  explicit WrapFlagsPass(StringRef m) { mode = m.str(); }
 
   StringRef getArgument() const final { return "sea-wrap-flags"; }
   StringRef getDescription() const final {
@@ -128,6 +129,10 @@ void WrapFlagsPass::runOnOperation() {
 
 std::unique_ptr<Pass> createWrapFlagsPass() {
   return std::make_unique<WrapFlagsPass>();
+}
+
+std::unique_ptr<Pass> createWrapFlagsPass(StringRef mode) {
+  return std::make_unique<WrapFlagsPass>(mode);
 }
 
 } // namespace sea

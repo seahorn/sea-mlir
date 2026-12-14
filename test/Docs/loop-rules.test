@@ -42,12 +42,13 @@ PROVED: {{^}}program: @fill
 PROVED: {{^}}solver-answer: unsat
 PROVED: {{^}}result: unsat
 RUN: sea-vc obl.mlir --link=fill-defs.mlir --lower --seam --ackermannize=off --check-inb | FileCheck %s --check-prefix=INB
+INB: {{^}}check-inb.range-fold: mode=on checks-folded=1
 INB: {{^}}check-inb.part: 0 id=0 at=fill.mlir:23:11 result=unsat
-INB: {{^}}check-inb.part: 1 id=1 at=fill.mlir:26:5 result=unsat
-INB: {{^}}check-inb.part: 9 id=9 at=fill.mlir:28:5 result=unsat
-INB: {{^}}check-inb.part: 10 id=10 at=fill.mlir:36:9 result=unsat
-INB: {{^}}check-inb.parts: total=11 unsat=11 sat=0 unknown=0 other=0 skipped=0
-INB: {{^}}check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null
+INB: {{^}}check-inb.part: 1 id=2 at=fill.mlir:26:5 result=unsat
+INB: {{^}}check-inb.part: 8 id=9 at=fill.mlir:28:5 result=unsat
+INB: {{^}}check-inb.part: 9 id=10 at=fill.mlir:36:9 result=unsat
+INB: {{^}}check-inb.parts: total=10 unsat=10 sat=0 unknown=0 other=0 skipped=0
+INB: {{^}}check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null,range-fold
 INB: {{^}}result: unsat
 
 # A wrong loop: the page's one-line change
@@ -95,8 +96,8 @@ RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill | 
 RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill.pair.1 | FileCheck %s --check-prefix=UNSAT
 RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill --ackermannize=off --check-inb | FileCheck %s --check-prefixes=UNSAT,INB1
 RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill.pair.1 --ackermannize=off --check-inb | FileCheck %s --check-prefixes=UNSAT,INB2
-INB1: {{^}}check-inb.parts: total=11 unsat=11 sat=0
-INB2: {{^}}check-inb.parts: total=2 unsat=2 sat=0
+INB1: {{^}}check-inb.parts: total=[[N1:[0-9]+]] unsat=[[N1]] sat=0
+INB2: {{^}}check-inb.parts: total=[[N2:[0-9]+]] unsat=[[N2]] sat=0
 UNSAT: {{^}}result: unsat
 
 # Refusals the table names

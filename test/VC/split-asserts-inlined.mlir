@@ -19,8 +19,8 @@
 // RUN: %python -c "import json,sys; [print('part', p['index'], p['at'], p.get('at_inlined'), p['assumed_at'], p.get('assumed_at_inlined')) for p in json.load(open(sys.argv[1]))['parts']]" %t.dir/manifest.json | FileCheck %s --check-prefix=MAN
 // RUN: not sea-vc %s --program=amb --lower --split-asserts --split=@t.c:5 > %t.amb.out 2> %t.amb.err
 // RUN: FileCheck %s --check-prefix=AMB --input-file=%t.amb.err
-// RUN: sea-vc %s --program=inb --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=INB
-// RUN: sea-vc %s --program=inb --check-inb --lower --seam --ackermannize=off --format=jsonl | FileCheck %s --check-prefix=INBJ
+// RUN: sea-vc %s --program=inb --check-inb --check-inb-range-fold=off --lower --seam --ackermannize=off | FileCheck %s --check-prefix=INB
+// RUN: sea-vc %s --program=inb --check-inb --check-inb-range-fold=off --lower --seam --ackermannize=off --format=jsonl | FileCheck %s --check-prefix=INBJ
 
 // SPLIT: split-asserts.part: 0 at=main.c:9:3 assumed=0 result=unsat
 // SPLIT-NOT: inlined-at=

@@ -442,6 +442,7 @@ for the check jobs (`--check-align`, `--check-ptr-index`,
 ```text
 check-inb: checks=<n> static=<n> left=<n> zero-length=<n>
 check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>)
+check-inb.range-fold: mode=<on|check> checks-folded=<n> icmp=<n> addr=<n> bool=<n> select=<n> assert-facts=<n> wrap-flags=<n> checks=<n>   (the job's range fold changed the program, or =check)
 check-inb.split: folded=<n> parts=<n> trivial=<n> to-solve=<n>
 check-inb.ptr-meta: addr=<off|check> checked=<n> unchecked=<n> aligned-ptr-writes=<n> [root=zero int-writes=<n> partial-ptr-writes=<n> intact=<syntax|assumed> unwritten-loads=<n>]   (--ptr-meta-addr=check, or unchecked queries with --ptr-meta-root=zero)
 check-inb-dir: <path>                       (a kept directory only)
@@ -493,6 +494,24 @@ assumed as requires => ensures) (`--split-asserts`, in
 `--unroll-check-cuts` answered `unroll-cuts: unreachable`; then
 `under=` also has the cut query's `unroll-cuts.assume.*` names in
 effect (but the premises the job discharges).
+`check-inb.range-fold` is printed when the job's range fold
+(`--check-inb-range-fold`, default on;
+[Range fold](../design/CheckInb.md#range-fold)) folded something, or
+with `=check`: `checks-folded`, the checks it settled (no part, no line,
+not in `folded=` of `check-inb.split`; `left=` = `folded=` +
+`checks-folded=` + `parts=` when the lowering adds no assert); its
+folds by kind (`icmp`, `addr`: address
+compares, a pointer's null test among them, `bool`, `select`);
+`assert-facts`, the folds that used an earlier check as a fact;
+`wrap-flags`, the folds whose ranges used a trusted `nsw` / `nuw` flag
+(the answer rests on those flags; `range_fold.wrap_flags` in the
+manifest);
+`checks`, with `=check`, the asserts of the folds, which are then the
+parts. With folds, `under=` names `range-fold`. With `=check` the parts
+check the folds instead of the bounds, under the `nsw` / `nuw` flags
+(assumed), and an unsat prints
+`check-inb.discharges: range-fold under=...` (the parts' assumptions, the
+premises not discharged by this run).
 `check-inb.ptr-meta` counts, with `--ptr-meta-addr=check`, the checks of
 loaded pointers that check the metadata's address and the program's own
 queries that do not, and the pointer writes whose `align` says they
@@ -514,6 +533,8 @@ follows, with `part=<i>`: the job exits 4 (the premise class; with a sat
 part too, the same) and prints `result: unknown`. In jsonl the records are
 `check-inb`, `check-inb.solver` (solver, reason, ro_arrays (`uf` or `array`),
 ro_arrays_reason (`default`, `--ro-arrays` or `--z3-logic`)),
+`check-inb.range-fold` (mode, checks_folded, icmp, addr, bool, select,
+assert_facts, wrap_flags, checks),
 `check-inb.split` (folded, parts, trivial, to_solve),
 `check-inb.ptr-meta` (addr, checked, unchecked, aligned_ptr_writes,
 [root, int_writes, partial_ptr_writes, intact, unwritten_loads]),
@@ -758,6 +779,7 @@ The lines of `sea-vc` not in the tables above, by the area of the [sea-vc refere
 |---|---|
 | `check-inb: checks= static= left= zero-length=` | `--check-inb`: the bounds checks, those proved statically, those left, ranges of constant length 0 |
 | `check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>)` | `--check-inb`: the parts' solver: `--solver=` wins; else z3 if a z3-only option is given (`--z3-tactic` ...: reason is the option); else yices if the binary has it (default), else z3 (no yices in this build). z3 gets `--ro-arrays=uf` unless given; with `--z3-logic` without UF, `--ro-arrays=array` (reason `--z3-logic`), or the job is refused when the logic has no arrays either (check-inb.z3-logic). The lowering follows it. |
+| `check-inb.range-fold: mode= checks-folded= icmp= addr= bool= select= assert-facts= wrap-flags= checks=` | the job's range fold before the split (when it folded something, or `=check`): the checks it settled, its folds by kind, those that used an earlier check, those that used a trusted wrap flag, and with `=check` the asserts of the folds (the parts) |
 | `check-inb.split: folded= parts= trivial= to-solve=` | checks the optimize stages removed before the split; parts; parts folded to true in their own optimize; parts run |
 | `check-inb.ptr-meta: addr=check checked= unchecked= aligned-ptr-writes=` | `--ptr-meta-addr=check`: the bounds checks of loaded pointers that check the metadata's address; the program's own sea.ptr.base / dereferenceable of loaded pointers, which do not: under= then names ptr-meta-intact; the pointer stores and memmoves of pointer memory whose align (trusted) says they cover whole pointer cells; under= names ptr-int-copy-inb as in assume.ptr-int-copy-inb. `--ptr-meta-root=zero` (default): followed by root=zero int-writes= partial-ptr-writes= intact=syntax\|assumed (syntax when both are 0: the unchecked queries need no ptr-meta-intact) unwritten-loads= (the pointer loads warned fat.ptr-load-unwritten: a discharge that needs an assume about such a pointer is vacuous there); also with addr=off when there are unchecked queries |
 | `check-inb-dir: <path>` | a kept job directory: `--check-inb-dir`, `--check-inb-keep`, `--vcgen-only` |
@@ -893,6 +915,7 @@ The record kinds of `sea-vc`:
 | `hint` | `topic` (`split`), `open_aliases`, [`ackermann_constraints`] (only with `open_aliases` 0), `option` (`--split-candidates`) |
 | `check-inb` | `checks`, `static`, `left`, `zero_length` (`--check-inb`) |
 | `check-inb.solver` | `solver`, `reason` (`default`\|`--solver`\|`--z3-<option>`\|`no yices in this build`), `ro_arrays` (`uf`\|`array`), `ro_arrays_reason` (`default`\|`--ro-arrays`\|`--z3-logic`) |
+| `check-inb.range-fold` | `mode` (`on`\|`check`), `checks_folded`, `icmp`, `addr`, `bool`, `select`, `assert_facts`, `wrap_flags`, `checks` |
 | `check-inb.split` | `folded` (checks the optimize stages removed before the split), `parts`, `trivial` (folded to true in their own optimize: not run), `to_solve` |
 | `check-inb.ptr-meta` | `addr` (`off`\|`check`), `checked`, `unchecked`, `aligned_ptr_writes`, [`root`, `int_writes`, `partial_ptr_writes`, `intact`, `unwritten_loads`] (`--ptr-meta-addr=check`, or unchecked queries with `--ptr-meta-root=zero`) |
 | `check-inb-dir` | `path` (a kept job directory: `--check-inb-dir`, `--check-inb-keep`, `--vcgen-only`) |

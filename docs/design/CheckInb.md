@@ -35,7 +35,9 @@ The input is an abstract program (`!sea.ptr`). The job:
 
 1. inserts a bounds check before every access (`sea-check-inb`), drops
    the program's own asserts and keeps its assumes;
-2. removes the checks it proves with constants (static discharge, below);
+2. removes the checks it proves with constants (static discharge, below),
+   and, after its lowering, the checks the optimize stages and the range
+   fold settle (below, "Range fold");
 3. makes one program per check left (`sea-split-asserts`): part i keeps
    check i and assumes every other check on the paths to it;
 4. runs each part as an ordinary safety job, in a process of its own,
@@ -133,7 +135,8 @@ result: sat
   pointer-holding memory and an integer write into one, or a pointer
   store or memmove into one that may cover part of a stored pointer
   (below, "Stale pointer metadata"); `lemma-obligations` when the
-  module has lemmas (below, "Lemmas"). A
+  module has lemmas (below, "Lemmas"); `range-fold` when the job's range
+  fold folded something (below, "Range fold"). A
   premise ledger reads the line as "discharged by `--check-inb` under
   ...". After any other verdict the line is `none under=<...>`.
 
@@ -294,7 +297,8 @@ ignores fields it does not know and checks `format` and `version`.
 | `source` | `{path, sha256}`: the input file (absolute path) and the SHA-256 of its contents (`null` for standard input); provenance only |
 | `program` | the program's name |
 | `args` | the job's command line, without the binary |
-| `counters` | `{checks, static, left, zero_length}`, as on the `check-inb:` line, and `{folded, parts, trivial}`, as on `check-inb.split:` |
+| `counters` | `{checks, static, left, zero_length}`, as on the `check-inb:` line, `{folded, parts, trivial}`, as on `check-inb.split:`, and `range_folded`, the checks the job's range fold settled (`checks-folded=`) |
+| `range_fold` | the job's range fold: `{mode, folds, checks_folded, wrap_flags}` (`on`, `off` or `check`; its folds; the checks it settled; the folds that used an `nsw` / `nuw` flag, on which the answer then rests) |
 | `parts` | one object per part that needs a solver, in order (a trivial part, whose assert folded to true, is counted, not listed) |
 | `discharge` | the job-level inputs of `check-inb.discharges` (below): `pointer_width`; `largest_object` (decimal string, units: the largest placed object, null aside); `nowrap_implied` (`largest_object` < 2^(pointer_width-1)); `null_noop` (checks that pass for memhavoc(null), plus memhavocs the lowering guarded or dropped for it); `shadow_room` (0: the shadow accesses an interim premise once checked, before pair keys, docs/design/ShadowMemories.md); `under` (the job's own contributions to `under=`, sorted: `addr0-is-null`, `memhavoc-null-noop` when `null_noop` > 0, `ptrint-provenance` when `--ptr-int-idiom` rewrote any idiom, `symbolic-size-bound`, `ptr-meta-intact` when a check or the program's own query read a loaded pointer's metadata without the address check, `ptr-int-copy-inb` when a check compared the address and the program has an integer load from a pointer-holding memory and an integer write into one or a pointer store or memmove that may cover part of a stored pointer, `lemma-obligations` when no part checks the lemmas' obligations, the job's `*-assume` warning kinds) |
 
@@ -579,6 +583,82 @@ ensures assumed alone): Lemmas.md, "Jobs that drop the program's
 asserts". A program whose lemmas were lowered before (`sea.lemmas`) is
 refused, `lemma.job`.
 
+## Range fold
+
+After its lowering and before the split, the job runs `sea-range-fold`
+(docs/design/RangeFold.md) on the program with every check in place
+(`--check-inb-range-fold=on`, the default). The pass folds a comparison,
+an i1 op, a select's condition or an address compare whose value the
+integer ranges settle at its position, with the simple bounds of the
+dominating assumes and asserts as facts. Here the asserts are the bounds
+checks: a check made true on every execution that passed the checks
+before it is settled, and the optimize stage after the fold removes it.
+On a program whose offsets are bounded by assumes, every check goes this
+way: no part is made. A check that stays is split as before; its part's
+program differs from the one without the fold only by the values the
+fold made constant.
+
+An address compare is settled when the ranges of its two addresses
+decide it, a placed object's address being its base plus the offset's
+range (the sum of `sea.addr.add`, modulo 2^w, as in Semantics.cpp). The
+null test of a check, `p != null` with `p = base + off`, folds when the
+range of `off` keeps the sum from wrapping to 0: no premise (A-NOWRAP is
+not used; the range shows the sum does not wrap). `sea.ptr.index` and
+loads are leaves (full range): their pointers' null tests stay.
+
+Exact by the first-failure argument (docs/design/AssumeFold.md, "Exact";
+RangeFold.md, "Facts"): an execution that reaches the fold passed every
+check that dominates it, holding; one that fails a check stops there, and
+fails the same first check with the fold or without it. A later check is
+never a fact for an earlier point. So the job's answer is the one without
+the fold, given that the pass is right: the transfer functions are checked
+by the oracle `sea-int-ranges-test`. When `wrap-flags=` is above 0 the
+answer also rests on the `nsw` / `nuw` flags those folds used: flags are
+binding semantics (RangeFold.md), which the VC encoding drops (the value
+wraps), so such a fold can settle a check the parts would answer sat on
+an execution the flag rules out. The reliance is counted (`wrap-flags=`
+on the line, `range_fold.wrap_flags` in the manifest), not an assumption
+line; `=check` checks those folds under the flags. The answer names
+`range-fold` in `under=` and in the manifest's `discharge.under` when the
+fold folded anything.
+
+`--check-inb-range-fold=check` is its paranoid job: the pass inserts
+`assert (v == k)` for every fold it would make and turns every bounds
+check into an assume (`sea-range-fold{mode=check keep-asserts=true}`),
+then every `nsw` / `nuw` flag becomes an assume of no overflow before its
+op (`sea-wrap-flags{mode=assume}`), so the folds are checked under the
+flags they used and a sat is a wrong fold, not a broken flag; the job
+splits and runs those asserts as its parts, one per fold the optimize
+stage leaves: up to about three per settled check (its two comparisons
+and its null test). An optional job, slow on a large program, as the job
+without the fold. Part i assumes
+the checks before its fold, as the fold used them, and the bounds checks
+after it are cut away with the rest of the cone. An unsat prints
+`check-inb.discharges: range-fold under=...`, with the parts'
+assumptions, the pointer premises among them (not discharged by this
+run). The two runs together give A-INB without the assumption: on an
+execution, the first point that fails is either a bounds check (the
+normal run: its part holds given the folds before it, which are valid
+since no check failed before them) or a fold (this run: it holds given
+the checks before it), and each run rests only on points strictly before.
+`--check-inb-range-fold=off` gives the job of before.
+
+`check-inb.range-fold: mode=on checks-folded=<n> icmp=<n> addr=<n>
+bool=<n> select=<n> assert-facts=<n> wrap-flags=<n> checks=<n>` is
+printed when the fold folded something, or with `check` (then `checks=`
+is the number of fold asserts, the parts); `checks-folded` is not part
+of `folded=` on `check-inb.split:`, so `left=` of `check-inb:` is
+`folded=` + `checks-folded=` + `parts=` when the lowering adds no
+assert (`checks-folded=` 0 with `check`). A settled check has no line
+of its own: the per-assert `folded=split` lines are `--split-asserts`',
+which runs no range fold.
+
+Measured (one program of 5,608 bounds checks, a straight-line harness
+with assumed offsets): before, the split made 2,605 parts (5,608 less
+3,003 the optimize stages removed), 3.0 GB of part files written in
+about 400 s before the first part ran; with the fold, `checks-folded=2605`
+(`icmp=5208 addr=2603`), no part, 1.0 s.
+
 ## Static discharge
 
 Tier (a): an access of constant length through a pointer with a constant
@@ -661,7 +741,10 @@ instrument -> optimize -> lower -> optimize -> unique -> optimize each part
    `sea-place-static`, widening and the memory-operation expansions). The
    checks become offset and size arithmetic; placement happens once for
    every part.
-4. *Optimize* again: placement made addresses constant.
+4. *Optimize* again: placement made addresses constant. Then the range
+   fold (`--check-inb-range-fold`, default on; below), and when it folded
+   something the optimize stage once more, which removes the checks it
+   settled.
 5. *Unique*: `sea-split-asserts` (or `sea-merge-asserts`; or, a hook not
    built yet, groups of g asserts merged within each group: the split's
    `group` parameter, 1 today). The job makes one part at a time
@@ -721,6 +804,9 @@ span of the access, `[off, off + n)`. The A-NOWRAP of the C++ rules
 covers both.
 
 ## Not done
+
+- `--split-asserts` does not run the range fold before its split (its
+  parts' queries are as before); the same position would fit.
 
 - Tiers (b) and (c) of the static discharge.
 - Grouping parts, running them in parallel, and stopping at the first

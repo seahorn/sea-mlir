@@ -555,6 +555,17 @@ static cl::opt<bool> checkInbKeep(
     "check-inb-keep",
     cl::desc("With --check-inb: keep the temporary job directory and print it"),
     cl::init(false), cl::cat(catChecks), cl::Hidden);
+static cl::opt<sea::RangeFoldMode> checkInbRangeFold(
+    "check-inb-range-fold",
+    cl::desc("With --check-inb: sea-range-fold on the program with every "
+             "check, before the split (the earlier checks are facts); "
+             "default on"),
+    cl::values(clEnumValN(sea::RangeFoldMode::Off, "off", "not run"),
+               clEnumValN(sea::RangeFoldMode::Fold, "on", "fold (default)"),
+               clEnumValN(sea::RangeFoldMode::Check, "check",
+                          "the paranoid job: check every fold the job's range "
+                          "fold makes, instead of the bounds")),
+    cl::init(sea::RangeFoldMode::Fold), cl::cat(catChecks), cl::Hidden);
 static cl::opt<unsigned> checkInbMaxTime(
     "check-inb-max-time",
     cl::desc("With --check-inb: start no part after this many s (a part not "
@@ -3181,6 +3192,14 @@ int main(int argc, char **argv) {
         sea::LowerDisableAssumeFold | sea::LowerDisablePruneEdges;
   if (rangeFoldOpt != sea::RangeFoldMode::Off && !lower)
     return fail("--range-fold needs --lower");
+  // the --check-inb job's own options (--split-asserts refuses them below,
+  // vc.split-asserts-job)
+  if (!checkInb && !splitAssertsOpt)
+    for (const cl::Option *opt : std::initializer_list<const cl::Option *>{
+             &checkInbDir, &checkInbKeep, &checkInbStatic, &checkInbMaxTime,
+             &checkInbRangeFold})
+      if (opt->getNumOccurrences())
+        return fail("--" + opt->ArgStr + " needs --check-inb");
   if (expandMemMoveOpt && !lower)
     return fail("--expand-memmove needs --lower");
   if (boxAllExpandOpt.getNumOccurrences() && !lower)
@@ -4332,6 +4351,8 @@ int main(int argc, char **argv) {
       with = "--check-inb-static";
     else if (checkInbMaxTime.getNumOccurrences())
       with = "--check-inb-max-time";
+    else if (checkInbRangeFold.getNumOccurrences())
+      with = "--check-inb-range-fold";
     if (!with.empty()) {
       sea::diag::error("vc.split-asserts-job",
                        "--split-asserts is not with " + with +
@@ -4401,6 +4422,9 @@ int main(int argc, char **argv) {
     jo.dir = splitAssertsOpt ? std::string(splitAssertsDir)
                              : std::string(checkInbDir);
     jo.staticDischarge = checkInbStatic;
+    // --split-asserts: not run (its parts' queries stay as they were)
+    jo.rangeFold = splitAssertsOpt ? sea::RangeFoldMode::Off
+                                   : checkInbRangeFold.getValue();
     jo.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
     jo.maxSeconds = splitAssertsOpt ? splitAssertsMaxTime : checkInbMaxTime;
     jo.logAssumed = splitAssertsLog;

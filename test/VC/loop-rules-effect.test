@@ -47,7 +47,7 @@
 // unreachable, so the discharge does not rest on the unroll bound.
 // RUN: %{vc} --seam --ackermannize=off --check-inb --unroll=9 --unroll-check-cuts --program=fill %t/p.mlir | FileCheck %s --check-prefix=PINB
 // PINB: unroll-cuts: unreachable cuts=1 reached=0
-// PINB: check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null{{$}}
+// PINB: check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null{{(,range-fold)?$}}
 // PINB: result: unsat
 
 // The contract weakened: the claim is over the whole object (j < 256),

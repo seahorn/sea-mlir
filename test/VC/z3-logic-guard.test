@@ -46,7 +46,7 @@
 // INBBV-NOT: check-inb.part:
 // INBBV-NOT: result:
 // an explicit --ro-arrays= wins: the part outside the logic fails
-// RUN: not sea-vc %t/inb.mlir --check-inb --lower --seam --ackermannize=off --ro-arrays=uf --z3-logic=QF_ABV 2>&1 | FileCheck %s --check-prefix=INBRO
+// RUN: not sea-vc %t/inb.mlir --check-inb --check-inb-range-fold=off --lower --seam --ackermannize=off --ro-arrays=uf --z3-logic=QF_ABV 2>&1 | FileCheck %s --check-prefix=INBRO
 // INBRO: check-inb.part: 0 {{.*}}result=error {{.*}}error=vc.z3-logic-mismatch
 //
 // a logic without bit-vectors: the first bit-vector term is refused

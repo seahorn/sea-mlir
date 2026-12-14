@@ -26,6 +26,14 @@ The details behind the `sea-vc --help` category `checks` and the workflow topics
                                  #   the parts' solver: Yices if built in
                                  #   (else z3), --solver= wins; z3 gets
                                  #   --ro-arrays=uf (check-inb.solver:)
+                                 #   checks the range fold settles before
+                                 #   the split have no part (check-inb.
+                                 #   range-fold:, under=range-fold)
+  sea-vc p.mlir --check-inb ... --check-inb-range-fold=check
+                                 # the range fold's paranoid job: the
+                                 #   parts check the job's folds (the
+                                 #   bounds checks assumed); unsat:
+                                 #   check-inb.discharges: range-fold
   sea-vc p.mlir --check-inb ... --ptr-meta-addr=check
                                  # the fat-pointer metadata also records
                                  #   its address; a bounds check through a
@@ -76,12 +84,34 @@ The details behind the `sea-vc --help` category `checks` and the workflow topics
                                  #   fold valid (docs/design/RangeFold.md)
 ```
 
+## Discharging checks without a solver
+
+A check job's cost is in its parts: the MLIR -> MLIR passes settle most
+checks before any part exists, each with what it rests on and the job
+that checks it. A client that needs speed runs them (they are what
+they are for), and reads `under=` for what the answer then rests on.
+
+| pass | where | on | rests on | checked by |
+|---|---|---|---|---|
+| static discharge, tier (a) (`sea-check-inb`) | `--check-inb`, before the lowering | default; `--check-inb-static=false` | nothing (constants) | exact |
+| `sccp`, `cse`, `sea-assume-fold`, `canonicalize` | every `--lower`; the job's optimize stages (`folded=`) | default | nothing (exact: a dominating assume or assert fixes an i1) | exact ([AssumeFold.md](../../design/AssumeFold.md)) |
+| `sea-range-fold` in the job (comparisons, null tests) | `--check-inb`, before the split (`checks-folded=`) | default; `--check-inb-range-fold=off` | `range-fold` in `under=` (the pass's transfer functions; trusted `nsw` / `nuw` flags, counted `wrap-flags=`) | `--check-inb-range-fold=check` |
+| `sea-range-fold` in the lowering | `--lower --range-fold=on` (any query; `--check-align`, `--check-ptr-index`: their checks are merged first, so the earlier checks are facts) | off (untuned) | the same; `vc.range-fold:` | `--lower --range-fold=check` (of the program's own query; with `--check-align` / `--check-ptr-index` no job checks the folds of their instrumented program yet: `vc.check-jobs` refuses the pair) |
+
+The range fold uses the simple bounds (`icmp x, C`) of dominating assumes
+and asserts, through the ops' integer ranges; a null test `p != null`
+of a placed pointer `base + off` folds when `off`'s range keeps the sum
+from wrapping to 0 (no premise: the range shows it). It does not reason
+about memory or relations of two values: a check whose offset is bounded
+only by another value (`i < n`, `n <= 64`) stays a part.
+
 ## Output lines
 
 The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
 
 - [`check-inb`](../../reference/output-formats.md#lines-of-checks)
 - [`check-inb.solver`](../../reference/output-formats.md#lines-of-checks)
+- [`check-inb.range-fold`](../../reference/output-formats.md#lines-of-checks)
 - [`check-inb.split`](../../reference/output-formats.md#lines-of-checks)
 - [`check-inb.ptr-meta`](../../reference/output-formats.md#lines-of-checks)
 - [`check-inb-dir`](../../reference/output-formats.md#lines-of-checks)
@@ -112,7 +142,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 
 ## jsonl records
 
-The records of this area (`--format=jsonl`): `check-inb`, `check-inb.solver`, `check-inb.split`, `check-inb.ptr-meta`, `check-inb-dir`, `check-inb.manifest`, `check-inb.part`, `check-inb.part-error`, `check-inb.parts`, `check-inb.part-diags`, `check-inb.discharges`, `premise`, `split-asserts.split`, `split-asserts.only`, `split-asserts-dir`, `split-asserts.manifest`, `split-asserts.part`, `split-asserts.part-error`, `split-asserts.assumed`, `split-asserts.parts`, `split-asserts.part-diags`, `split-asserts.under`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
+The records of this area (`--format=jsonl`): `check-inb`, `check-inb.solver`, `check-inb.range-fold`, `check-inb.split`, `check-inb.ptr-meta`, `check-inb-dir`, `check-inb.manifest`, `check-inb.part`, `check-inb.part-error`, `check-inb.parts`, `check-inb.part-diags`, `check-inb.discharges`, `premise`, `split-asserts.split`, `split-asserts.only`, `split-asserts-dir`, `split-asserts.manifest`, `split-asserts.part`, `split-asserts.part-error`, `split-asserts.assumed`, `split-asserts.parts`, `split-asserts.part-diags`, `split-asserts.under`. Their fields: [Output formats and exit codes](../../reference/output-formats.md#jsonl).
 
 ## Options
 
@@ -121,6 +151,7 @@ The full descriptions; `sea-vc --help` shows one line each.
 - `--check-inb`: With `--lower --seam --ackermannize=off`, on an abstract program: the A-INB discharge job: a bounds check before every access (`sea-check-inb`) instead of the program's assertions, which are dropped; one part per check left (`sea-split-asserts`, the earlier checks assumed), each part an ordinary safety query in a process of its own; `result: unsat` iff every part is unsat: every access stays in its object (within the bound). The parts run with `--solver=yices` when the binary has Yices (else z3, said in `check-inb.solver:`), an explicit `--solver=` wins, and with z3 `--ro-arrays=uf` unless `--ro-arrays=` is given (`--ro-arrays=array` under a `--z3-logic` with arrays but no `UF`; a logic with neither is refused) ; on a module with lemmas each application is assumed as requires => ensures and the answer rests on the obligations (`assume.lemma-obligations`, `under=...lemma-obligations`) ([The A-INB discharge job](../../design/CheckInb.md))
 - `--check-inb-dir=<dir>`: With `--check-inb`: keep the parts (`part-<i>.mlir`), `parts.cfg`, `manifest.json` and the outputs (`part-<i>.jsonl`, `part-<i>.err`) in this directory, self-contained (paths relative to it); default: a temporary one, removed (also on SIGINT / SIGTERM / SIGHUP and the fatal exits; not on SIGKILL). With `--vcgen-only`: write the parts and the manifest, run none, `result: none` ([manifest](../../design/CheckInb.md#the-manifest))
 - `--check-inb-static`: With --check-inb: the static discharge of checks proved with constants (tier (a); default on; off: every check is a part)
+- `--check-inb-range-fold=<on|off|check>`: With `--check-inb`: `sea-range-fold` on the program with every check, after the job's lowering and before the split; a dominating earlier check is a fact (an execution past a check passed it), and a pointer's null test folds when its object's base plus the offset's range holds no 0. A check it settles has no part (`check-inb.range-fold: checks-folded=`), and the answer names `range-fold` in `under=` and the manifest's `discharge.under`. `on` (default), `off` (the parts of before), `check` (the paranoid job: the parts check the folds, the bounds checks and the `nsw` / `nuw` flags assumed; `check-inb.discharges: range-fold` on unsat; one part per fold, slow on large programs). Needs `--check-inb`, as the other `--check-inb-*` options ([Range fold](../../design/CheckInb.md#range-fold))
 - `--check-inb-keep`: With --check-inb: keep the temporary job directory (parts, manifest.json, outputs) and print its path (check-inb-dir: \<path\>); for debugging
 - `--check-inb-max-time=<s>`: With --check-inb: start no part after this many seconds (0: no limit); the parts not run are skipped (a `check-inb.part` line each, `result=skipped reason=max-time`, counted in `skipped=`), the verdict unknown
 - `--check-align`: With `--lower`: the A-ALIGN discharge job: assert every `align` promise of a load / store / memset / memmove (after placement, before widening) instead of the program's own asserts, which are dropped; unsat = every promise holds (within the bound)

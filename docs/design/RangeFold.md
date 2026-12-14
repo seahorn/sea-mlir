@@ -193,7 +193,10 @@ premises rest). `sea-vc --lower --range-fold=check` answers unsat iff
 every fold the pass would make is valid on every execution (within the
 bound) of the VC encoding, which ignores nsw / nuw: a fold that uses a flag
 (`wrap-flags`) can fail the check job only on executions the flag rules
-out (@wrap: check sat). Not combined with `--check-align` or `--check-ptr-index`
+out (@wrap: check sat). The `--check-inb` job's check
+(`--check-inb-range-fold=check`) runs `sea-wrap-flags{mode=assume}` after
+the pass, so its folds are checked under the flags (CheckInb.md, "Range
+fold"). Not combined with `--check-align` or `--check-ptr-index`
 (`vc.check-jobs`). Both modes decide every candidate first, on the
 unmodified program, and only then fold or insert the checks, so the check
 job covers exactly the folds a fold run makes (deciding and folding in one

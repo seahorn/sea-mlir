@@ -1,17 +1,17 @@
 // sea-vc --check-inb: the A-INB discharge job (docs/design/CheckInb.md).
 // A bounds check before every access, one part per check left, each part
 // an ordinary safety query with --seam --ackermannize=off.
-// RUN: sea-vc %s --program=inb --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=INB
-// RUN: %if yices %{ sea-vc %s --program=inb --check-inb --lower --seam --ackermannize=off --solver=yices | FileCheck %s --check-prefix=INB %}
-// RUN: %if bitwuzla %{ sea-vc %s --program=inb --check-inb --lower --seam --ackermannize=off --solver=bitwuzla | FileCheck %s --check-prefix=INB %}
-// RUN: sea-vc %s --program=inb --check-inb --check-inb-static=false --lower --seam --ackermannize=off | FileCheck %s --check-prefix=INB
+// RUN: sea-vc %s --program=inb --check-inb --check-inb-range-fold=off --lower --seam --ackermannize=off | FileCheck %s --check-prefix=INB
+// RUN: %if yices %{ sea-vc %s --program=inb --check-inb --check-inb-range-fold=off --lower --seam --ackermannize=off --solver=yices | FileCheck %s --check-prefix=INB %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=inb --check-inb --check-inb-range-fold=off --lower --seam --ackermannize=off --solver=bitwuzla | FileCheck %s --check-prefix=INB %}
+// RUN: sea-vc %s --program=inb --check-inb --check-inb-range-fold=off --check-inb-static=false --lower --seam --ackermannize=off | FileCheck %s --check-prefix=INB
 // RUN: sea-vc %s --program=oob --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=OOB
 // RUN: %if yices %{ sea-vc %s --program=oob --check-inb --lower --seam --ackermannize=off --solver=yices | FileCheck %s --check-prefix=OOB %}
 // RUN: %if bitwuzla %{ sea-vc %s --program=oob --check-inb --lower --seam --ackermannize=off --solver=bitwuzla | FileCheck %s --check-prefix=OOB %}
 // RUN: sea-vc %s --program=ag --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=AG
 // RUN: %if yices %{ sea-vc %s --program=ag --check-inb --lower --seam --ackermannize=off --solver=yices | FileCheck %s --check-prefix=AG %}
 // RUN: sea-vc %s --program=ag_alone --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=ALONE
-// RUN: sea-vc %s --program=diag --check-inb --lower --seam --ackermannize=off 2>&1 | FileCheck %s --check-prefix=DIAG
+// RUN: sea-vc %s --program=diag --check-inb --check-inb-range-fold=off --lower --seam --ackermannize=off 2>&1 | FileCheck %s --check-prefix=DIAG
 // RUN: sea-opt %s --sea-check-inb --sea-split-asserts=program=ag | FileCheck %s --check-prefix=PARTS
 // RUN: sea-vc %s --program=implied --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=FOLD
 // RUN: sea-vc %s --program=mhnull --check-inb --lower --seam --ackermannize=off 2>&1 | FileCheck %s --check-prefix=MHNULL
