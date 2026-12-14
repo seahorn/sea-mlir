@@ -184,6 +184,19 @@ Each item is described in full in its entry below.
   `--recover-asserts` still refuses lemmas, and the three jobs refuse a
   program whose lemmas were lowered before (`sea.lemmas`), `lemma.job`.
 
+### Fixes
+
+- `sea-vc` under `--mem-limit` (or `--z3-param=memory_max_size`) could
+  abort (`terminate called after throwing an instance of
+  'out_of_memory_error'`, a crash report, status 134) instead of ending
+  as `result: unknown`, `mem-limit: hit`, status 3. z3 runs out of memory
+  in its SAT tactic, and the SAT solver's destructor allocates while it
+  unwinds; z3 throws again from that destructor, past its API, into
+  `std::terminate`. sea-vc now takes the memory-limit outcome there too
+  (job directories removed; under `memory_max_size` alone, `result:
+  unknown` with the memout warning, as a memout in a check); any other
+  exception still aborts.
+
 ## 0.10.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")

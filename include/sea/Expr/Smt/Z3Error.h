@@ -8,7 +8,8 @@
 // would go unnoticed. Every z3 context gets a handler (installZ3ErrorHandler)
 // that reports diag kind smt.z3-internal and ends the process with a non-zero
 // status. It runs only when z3 reports an error. A z3 memory-out is not
-// internal: it takes the memory-limit outcome of the application (a hook).
+// internal: it takes the memory-limit outcome of the application (a hook),
+// also when z3 throws it past its API into std::terminate.
 //
 // Outside input (a tactic, a --z3-param) is checked where it enters, so the
 // user sees the specific kind; a call that checks an error code itself holds a
@@ -29,7 +30,10 @@ namespace sea {
 
 /// The application's hooks: \p flushOutput writes its pending output before
 /// the process ends on an error; \p memout ends the process with the
-/// memory-limit outcome (it does not return)
+/// memory-limit outcome (it does not return). With \p memout set, a z3
+/// memory-out exception that reaches std::terminate (thrown where z3's API
+/// cannot catch it, e.g. from a destructor) calls it too; any other
+/// exception goes on to the previous terminate handler.
 void setZ3ErrorHooks(void (*flushOutput)(), void (*memout)());
 
 /// Reports \p code of \p ctx: the memory-limit outcome for Z3_MEMOUT_FAIL,

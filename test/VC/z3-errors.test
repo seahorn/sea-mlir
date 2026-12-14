@@ -42,11 +42,21 @@ RUN: sh -c 'sea-vc "$0" --program=check --z3-tactic=qfbv --z3-param=memory_max_s
 RUN: FileCheck %s --check-prefix=MEMOUT < %t.tac
 RUN: sh -c 'sea-vc "$0" --program=sort --reach --z3-param=memory_max_size=48 --mem-limit=2000 >%t.lim 2>&1; test $? -eq 3' %S/Inputs/z3-memout.mlir
 RUN: FileCheck %s --check-prefix=MEMLIM < %t.lim
+
+A memory-out that z3 throws from a destructor (@check128; the limit sits in
+the window where it does, about 72-96 MB with the pinned z3) ends the process through
+std::terminate: it takes the same outcome, not an abort.
+RUN: sh -c 'sea-vc "$0" --program=check128 --z3-param=memory_max_size=84 >%t.dtor 2>&1; test $? -eq 3' %S/Inputs/z3-memout.mlir
+RUN: FileCheck %s --check-prefix=MEMOUT < %t.dtor
+RUN: sh -c 'sea-vc "$0" --program=check128 --z3-param=memory_max_size=84 --mem-limit=2000 >%t.dtorlim 2>&1; test $? -eq 3' %S/Inputs/z3-memout.mlir
+RUN: FileCheck %s --check-prefix=MEMLIM < %t.dtorlim
 MEMOUT: result: unknown
 MEMOUT-NOT: smt.z3-internal
+MEMOUT-NOT: terminate
 MEMLIM: result: unknown
 MEMLIM: mem-limit: hit
 MEMLIM-NOT: smt.z3-internal
+MEMLIM-NOT: terminate
 
 An error z3 reports from inside sea-vc reaches the handler (planted: an invalid
 API call):
