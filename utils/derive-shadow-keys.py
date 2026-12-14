@@ -12,7 +12,9 @@ For every pointer width w in a range (default 1..8), z3 decides:
           is r + (c - cx) at w bits                                (unsat)
   cancel-stride  ptrindex.cancel-neg-sum: the indices (x_i, s) and
           (0 - x, s) of a node, x = x_1 + ... + x_k + cx, add
-          -cx * s to the node's numeral, any stride s (w bits)     (unsat)
+          -cx * s to the node's numeral, any stride s (w bits); the
+          rule's split of the other indices of stride s into summands
+          and numerals is distributivity, not modelled here        (unsat)
   copy-diff  shadow.key-copy-diff: keys concat(B, X), concat(B, Y) of one
           base B with X = zext(x), Y = zext(y) (x, y: w bits; keys of
           2w + 1 bits), in the copy's hit (concat(B, X) - concat(B, Y))

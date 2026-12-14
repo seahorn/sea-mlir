@@ -12,6 +12,12 @@
 // RUN: sea-vc %s --lower --seam --seam-stats --seam-check --replay-original --program=copyrow2sat 2>&1 | FileCheck %s --check-prefixes=COPY,SAT,CHECKED
 // RUN: sea-vc %s --lower --seam --seam-stats --seam-check --replay-original --program=copywrapsat 2>&1 | FileCheck %s --check-prefixes=COPY,SAT,CHECKED
 // RUN: sea-vc %s --lower --seam --seam-stats --seam-check --program=copyfree 2>&1 | FileCheck %s --check-prefixes=COPY,UNSAT,CHECKED
+// RUN: sea-vc %s --lower --seam --seam-stats --seam-check --program=copynum 2>&1 | FileCheck %s --check-prefixes=COPY,UNSAT,CHECKED
+// RUN: sea-vc %s --lower --seam --seam-stats --seam-check --replay-original --program=copynumsat 2>&1 | FileCheck %s --check-prefixes=COPY,SAT,CHECKED
+// RUN: sea-vc %s --lower --seam --seam-stats --seam-check --program=copyleft 2>&1 | FileCheck %s --check-prefixes=COPY,UNSAT,CHECKED
+// RUN: sea-vc %s --lower --seam --seam-stats --seam-check --replay-original --program=copyleftsat 2>&1 | FileCheck %s --check-prefixes=COPY,SAT,CHECKED
+// RUN: sea-vc %s --lower --seam --seam-check --replay-original --program=mixedstride 2>&1 | FileCheck %s --check-prefixes=SAT,CHECKED
+// RUN: sea-vc %s --lower --seam --seam-cancel-neg=0 --seam-check --program=keyoff 2>&1 | FileCheck %s --check-prefixes=UNSAT,CHECKED
 // RUN: sea-vc %s --lower --seam --smt2 --program=copyrow | FileCheck %s --check-prefix=CQUERY
 // RUN: sea-vc %s --lower --seam --smt2 --program=copyrow2 | FileCheck %s --check-prefix=CQUERY
 // RUN: sea-vc %s --lower --seam --seam-cancel-neg=0 --program=nest 2>&1 | FileCheck %s --check-prefix=UNSAT
@@ -401,6 +407,201 @@ sea.program @stride {
   %q = sea.ptr.index %p [%nk] strides [64] offset 0 : !sea.ptr<16>, i16
   %e = sea.ptr.index %a [%c1] strides [64] offset 0 : !sea.ptr<16>, i16
   %ok = sea.ptr.cmp eq, %q, %e : !sea.ptr<16>
+  sea.assert %ok
+  sea.halt
+}
+
+// s's cells r + [0, 4) hold 7, copied to t's r + 1 + [0, 4); a read of t
+// at r + 2 + i, i < 3: 7. Shared r, numerals 2 and 1: the source offset
+// is r + i + 1 (shadow.key-copy-diff keeps cx - cy).
+sea.program @copynum {
+  %z = sea.const 0 : i8
+  %seven = sea.const 7 : i8
+  %size = sea.const 4096 : i16
+  %one = sea.const 1 : i16
+  %two = sea.const 2 : i16
+  %three = sea.const 3 : i16
+  %four = sea.const 4 : i16
+  %c64 = sea.const 64 : i16
+  %s = sea.alloca %size align 1 [0] : i16 -> !sea.ptr<16>
+  %t = sea.alloca %size align 1 [1] : i16 -> !sea.ptr<16>
+  %b = sea.nondet "row" [2] : i16
+  %lt = sea.icmp ult, %b, %c64 : i16
+  sea.assume %lt
+  %r = sea.mul %b, %c64 : i16
+  %S0 = sea.mem.const %z shadow : !m
+  %T0 = sea.mem.const %z shadow : !m
+  %ps = sea.ptr.add %s, %r : !sea.ptr<16>, i16
+  %S1 = sea.memset %S0[%ps], %seven, %four inplace : !m
+  %r1 = sea.add %r, %one : i16
+  %pt = sea.ptr.add %t, %r1 : !sea.ptr<16>, i16
+  %T1 = sea.memmove %T0[%pt], %S1[%ps], %four inplace : !m
+  %i = sea.nondet "i" [3] : i16
+  %ilt = sea.icmp ult, %i, %three : i16
+  sea.assume %ilt
+  %i2 = sea.add %i, %two : i16
+  %ri = sea.add %r, %i2 : i16
+  %q = sea.ptr.add %t, %ri : !sea.ptr<16>, i16
+  %v = sea.load %T1[%q] : !m -> i8
+  %ok = sea.icmp eq, %v, %seven : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// The same with i < 4: i = 3 reads s's r + 4, which holds 0.
+sea.program @copynumsat {
+  %z = sea.const 0 : i8
+  %seven = sea.const 7 : i8
+  %size = sea.const 4096 : i16
+  %one = sea.const 1 : i16
+  %two = sea.const 2 : i16
+  %four = sea.const 4 : i16
+  %c64 = sea.const 64 : i16
+  %s = sea.alloca %size align 1 [0] : i16 -> !sea.ptr<16>
+  %t = sea.alloca %size align 1 [1] : i16 -> !sea.ptr<16>
+  %b = sea.nondet "row" [2] : i16
+  %lt = sea.icmp ult, %b, %c64 : i16
+  sea.assume %lt
+  %r = sea.mul %b, %c64 : i16
+  %S0 = sea.mem.const %z shadow : !m
+  %T0 = sea.mem.const %z shadow : !m
+  %ps = sea.ptr.add %s, %r : !sea.ptr<16>, i16
+  %S1 = sea.memset %S0[%ps], %seven, %four inplace : !m
+  %r1 = sea.add %r, %one : i16
+  %pt = sea.ptr.add %t, %r1 : !sea.ptr<16>, i16
+  %T1 = sea.memmove %T0[%pt], %S1[%ps], %four inplace : !m
+  %i = sea.nondet "i" [3] : i16
+  %ilt = sea.icmp ult, %i, %four : i16
+  sea.assume %ilt
+  %i2 = sea.add %i, %two : i16
+  %ri = sea.add %r, %i2 : i16
+  %q = sea.ptr.add %t, %ri : !sea.ptr<16>, i16
+  %v = sea.load %T1[%q] : !m -> i8
+  %ok = sea.icmp eq, %v, %seven : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// A summand of y left after the shared r: s's cells [0, 4) hold 7, copied
+// to t's r + u + [0, 4), r and u any; a read of t at r + j holds 7
+// exactly when r + j - (r + u) is in [0, 4) without passing 2^16 - 1
+// (X - Y = zext(j - u): the leftover u is subtracted).
+sea.program @copyleft {
+  %z = sea.const 0 : i8
+  %seven = sea.const 7 : i8
+  %size = sea.const 4096 : i16
+  %four = sea.const 4 : i16
+  %c64 = sea.const 64 : i16
+  %s = sea.alloca %size align 1 [0] : i16 -> !sea.ptr<16>
+  %t = sea.alloca %size align 1 [1] : i16 -> !sea.ptr<16>
+  %r = sea.nondet "r" [2] : i16
+  %u = sea.nondet "u" [4] : i16
+  %j = sea.nondet "j" [3] : i16
+  %S0 = sea.mem.const %z shadow : !m
+  %T0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memset %S0[%s], %seven, %four inplace : !m
+  %ru = sea.add %r, %u : i16
+  %pt = sea.ptr.add %t, %ru : !sea.ptr<16>, i16
+  %T1 = sea.memmove %T0[%pt], %S1[%s], %four inplace : !m
+  %rj = sea.add %r, %j : i16
+  %q = sea.ptr.add %t, %rj : !sea.ptr<16>, i16
+  %v = sea.load %T1[%q] : !m -> i8
+  %is7 = sea.icmp eq, %v, %seven : i8
+  %ge = sea.icmp uge, %rj, %ru : i16
+  %d = sea.sub %rj, %ru : i16
+  %dlt = sea.icmp ult, %d, %four : i16
+  %in = sea.and %ge, %dlt : i1
+  %ok = sea.icmp eq, %is7, %in : i1
+  sea.assert %ok
+  sea.halt
+}
+
+// The same claiming 7 exactly when j - u <u 4, wrap ignored: r + u near
+// 2^16 - 1 breaks it.
+sea.program @copyleftsat {
+  %z = sea.const 0 : i8
+  %seven = sea.const 7 : i8
+  %size = sea.const 4096 : i16
+  %four = sea.const 4 : i16
+  %s = sea.alloca %size align 1 [0] : i16 -> !sea.ptr<16>
+  %t = sea.alloca %size align 1 [1] : i16 -> !sea.ptr<16>
+  %r = sea.nondet "r" [2] : i16
+  %u = sea.nondet "u" [4] : i16
+  %j = sea.nondet "j" [3] : i16
+  %S0 = sea.mem.const %z shadow : !m
+  %T0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memset %S0[%s], %seven, %four inplace : !m
+  %ru = sea.add %r, %u : i16
+  %pt = sea.ptr.add %t, %ru : !sea.ptr<16>, i16
+  %T1 = sea.memmove %T0[%pt], %S1[%s], %four inplace : !m
+  %rj = sea.add %r, %j : i16
+  %q = sea.ptr.add %t, %rj : !sea.ptr<16>, i16
+  %v = sea.load %T1[%q] : !m -> i8
+  %is7 = sea.icmp eq, %v, %seven : i8
+  %d = sea.sub %j, %u : i16
+  %dlt = sea.icmp ult, %d, %four : i16
+  %ok = sea.icmp eq, %is7, %dlt : i1
+  sea.assert %ok
+  sea.halt
+}
+
+// Mixed strides: (a + 64 b) + 1 i + 64 (0 - (b + i)) is a - 63 i, not
+// a + i: no ptrindex.cancel-neg-sum across strides (i = 1 tells them apart).
+sea.program @mixedstride {
+  %size = sea.const 4096 : i16
+  %c0 = sea.const 0 : i16
+  %a = sea.alloca %size align 1 [0] : i16 -> !sea.ptr<16>
+  %b = sea.nondet "b" [1] : i16
+  %i = sea.nondet "i" [2] : i16
+  %k = sea.add %b, %i : i16
+  %nk = sea.sub %c0, %k : i16
+  %d = sea.ptr.index %a [%b] strides [64] offset 0 : !sea.ptr<16>, i16
+  %p = sea.ptr.index %d [%i] strides [1] offset 0 : !sea.ptr<16>, i16
+  %q = sea.ptr.index %p [%nk] strides [64] offset 0 : !sea.ptr<16>, i16
+  %e = sea.ptr.index %a [%i] strides [1] offset 0 : !sea.ptr<16>, i16
+  %ok = sea.ptr.cmp eq, %q, %e : !sea.ptr<16>
+  sea.assert %ok
+  sea.halt
+}
+
+// A hand-written key whose base is a + 1, reached through a nested row
+// pointer: after its base's sum cancels, the numeral 1 stays, so it is no
+// key of a (pairKey refuses it) and never in the memset's keys of base a.
+// The read is 0. pairKey cancels both forms with --seam-cancel-neg=0 too.
+sea.program @keyoff {
+  %z = sea.const 0 : i8
+  %seven = sea.const 7 : i8
+  %size = sea.const 4096 : i16
+  %four = sea.const 4 : i16
+  %c1 = sea.const 1 : i16
+  %c8 = sea.const 8 : i16
+  %c64 = sea.const 64 : i16
+  %a = sea.alloca %size align 1 [0] : i16 -> !sea.ptr<16>
+  %b = sea.nondet "row" [1] : i16
+  %lt = sea.icmp ult, %b, %c64 : i16
+  sea.assume %lt
+  %r = sea.mul %b, %c64 : i16
+  %d = sea.ptr.add %a, %r : !sea.ptr<16>, i16
+  %S0 = sea.mem.const %z shadow : !sea.mem<!sea.key<16>, i8>
+  %p = sea.ptr.add %d, %c8 : !sea.ptr<16>, i16
+  %pb = sea.ptr.base %p : !sea.ptr<16>
+  %po = sea.ptr.diff %p, %pb : !sea.ptr<16> -> i16
+  %pz = sea.zext %po : i16 to i17
+  %k = sea.shadow.key %pb, %pz : !sea.ptr<16>, i17 -> !sea.key<16>
+  %n = sea.zext %four : i16 to i33
+  %S1 = sea.memset %S0[%k], %seven, %n inplace : !sea.mem<!sea.key<16>, i8>
+  %i = sea.nondet "i" [2] : i16
+  %ilt = sea.icmp ult, %i, %four : i16
+  sea.assume %ilt
+  %i8 = sea.add %i, %c8 : i16
+  %q = sea.ptr.add %d, %i8 : !sea.ptr<16>, i16
+  %qb = sea.ptr.base %q : !sea.ptr<16>
+  %qo = sea.ptr.diff %q, %qb : !sea.ptr<16> -> i16
+  %qz = sea.zext %qo : i16 to i17
+  %qb1 = sea.ptr.add %qb, %c1 : !sea.ptr<16>, i16
+  %qk = sea.shadow.key %qb1, %qz : !sea.ptr<16>, i17 -> !sea.key<16>
+  %t = sea.load %S1[%qk] : !sea.mem<!sea.key<16>, i8> -> i8
+  %ok = sea.icmp eq, %t, %z : i8
   sea.assert %ok
   sea.halt
 }

@@ -247,7 +247,8 @@ Each item is described in full in its entry below.
   so every in-test of such a key was a 2w + 1-bit compare. A summand
   0 - x with x a sum now cancels against x's summands among the others
   (new rule labels `add.cancel-neg-sum`, `ptrindex.cancel-neg-sum`; exact,
-  under `--seam-cancel-neg`). The source key of a read through a copy
+  under `--seam-cancel-neg`; pairKey's reading of a key base cancels both
+  forms regardless of the switch, as it did the plain form). The source key of a read through a copy
   between pair-keyed memories, concat(B_s, S + (X - Y)), is concat(B_s,
   X) when S = Y and otherwise has X - Y = zext(x) - zext(y) as zext(x - y)
   with the summands x and y share dropped (`shadow.key-copy-diff`, exact

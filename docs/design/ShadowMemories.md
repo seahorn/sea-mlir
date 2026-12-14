@@ -414,9 +414,11 @@ firings):
   multiset) and takes cx from the numeral; in a node, against the
   summands of the indices of the same stride s (each index split one
   level), cx * s from the node's numeral. Identities mod 2^w (z3:
-  cancel-sum, cancel-stride, k = 1..3). Under `--seam-cancel-neg`; the
-  stride's indices are rebuilt only when a sum cancels, so a node
-  without the shape is unchanged.
+  cancel-sum, cancel-stride, k = 1..3). The two rewrites are under
+  `--seam-cancel-neg`; the stride's indices are rebuilt only when a sum
+  cancels, so a node without the shape is unchanged. pairKey's reading
+  of a key base cancels both forms regardless of `--seam-cancel-neg`
+  (as it did the plain form): it reads the base, it does not rewrite it.
 
 The three labels `add.cancel-neg-sum`, `ptrindex.cancel-neg-sum` and
 `shadow.key-copy-diff` are new to seam-lean's rule inventory: the first
