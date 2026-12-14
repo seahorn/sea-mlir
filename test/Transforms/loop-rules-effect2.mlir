@@ -134,12 +134,19 @@
 // REF-DAG: loops 1+5 of program @inputs refused: the loops' integer inputs are not the same values in the same order {{.*}}[summarize.effect-loops-inputs]
 // REF-DAG: loops 1+5 of program @operands refused: an input or an initial state value (other than the written memory) of the second loop is defined after the first loop {{.*}}[summarize.pair-operands]
 // REF-DAG: loops 1+5 of program @exitw refused: a sea.loop.exit passes a written version of the memory, not the head's argument: the exiting iteration writes {{.*}}[summarize.effect-exit-writes]
+// REF-DAG: loops 1+5 of program @havoc2 refused: an update other than a sea.store of an integer or a sea.memset (sea.memhavoc){{.*}}[summarize.effect-write-op]
 // RUN: FileCheck %s --check-prefix=REFMAN < %t/x.json
 // REFMAN: "chain": {
 // REFMAN: "heads": [
 // REFMAN: "refusal": "summarize.effect-loops-chain",
 // REFMAN-NEXT: "rule": "effect",
 // REFMAN-NEXT: "status": "refused"
+
+// The second loop writes its tiles with an i32 store: the effect applies.
+// RUN: %{rules}='effect=1+5 strip-markers=true manifest=%t/st.json' %t/store2.mlir -o /dev/null
+// RUN: FileCheck %s --check-prefix=STORE2 < %t/st.json
+// STORE2: "rule": "effect",
+// STORE2-NEXT: "status": "applied"
 
 // More than two loops, a loop in two effects (or also in a one-loop
 // effect), one head twice, heads that name no two loops, no summary, and
@@ -494,6 +501,56 @@ sea.program @exitw {
   sea.halt
 }
 
+sea.program @havoc2 {
+  %nn = sea.nondet "n" [1] : i32
+  %seven = sea.const 7 : i32
+  %n = sea.and %nn, %seven : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m0h: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %j, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %ph = sea.ptr.index %a_ [%j] strides [8] offset 4 : !sea.ptr<64>, i32
+    %lenh = sea.const 4 : i64
+    %m1 = sea.memhavoc %m0h[%ph], %lenh [4] inplace : !m
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m0h : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %sj, %sn : i32
+    sea.yield %ok
+  }
+^done(%rm: !m):
+  sea.halt
+}
+
 //--- nosum.mlir
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @hv {
@@ -538,6 +595,58 @@ sea.program @hv {
     sea.loop.next %j1, %m1 : i32, !m
   ^out:
     sea.loop.exit 0 (%m : !m)
+  }
+^done(%rm: !m):
+  sea.halt
+}
+
+//--- store2.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @store2 {
+  %nn = sea.nondet "n" [1] : i32
+  %seven = sea.const 7 : i32
+  %n = sea.and %nn, %seven : i32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0, %m0 : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i32
+    %m1 = sea.memset %m[%p], %v, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  } inv {
+  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i32
+    sea.yield %ok
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %mm : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i32, %m0h: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %j, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %ph = sea.ptr.index %a_ [%j] strides [8] offset 4 : !sea.ptr<64>, i32
+    %w = sea.const 16843009 : i32
+    %m1 = sea.store %m0h[%ph], %w inplace : !m, i32
+    %c1 = sea.const 1 : i32
+    %j1 = sea.add %j, %c1 : i32
+    sea.loop.next %j1, %m1 : i32, !m
+  ^out:
+    sea.loop.exit 0 (%m0h : !m)
+  } inv {
+  ^bb0(%sj: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):
+    %ok = sea.icmp ule, %sj, %sn : i32
+    sea.yield %ok
   }
 ^done(%rm: !m):
   sea.halt

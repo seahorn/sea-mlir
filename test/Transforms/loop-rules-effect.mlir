@@ -127,8 +127,7 @@
 // REF: {effect}: loop 1 of program @exit_writes refused: a sea.loop.exit passes a written version{{.*}}[summarize.effect-exit-writes]
 // REF-NEXT: {effect}: loop 1 of program @exit_memory refused: a sea.loop.exit passes no version of the written memory{{.*}}[summarize.effect-exit-memory]
 // REF-NEXT: {effect}: loop 1 of program @no_writes refused: the loop writes no memory{{.*}}[summarize.effect-exit-memory]
-// REF-NEXT: {effect}: loop 1 of program @store refused: an update other than a sea.memset of constant length (sea.store{{.*}}[summarize.effect-write-op]
-// REF-NEXT: {effect}: loop 1 of program @symlen refused: an update other than a sea.memset of constant length (sea.memset{{.*}}[summarize.effect-write-op]
+// REF-NEXT: {effect}: loop 1 of program @havoc refused: an update other than a sea.store of an integer or a sea.memset (sea.memhavoc{{.*}}[summarize.effect-write-op]
 // REF: Warning: sea-summarize-loops: loop 1 of program @loaded: writes with an offset or length read from a memory state component of the loop (1 from the written memory, 0 from another one){{.*}}[summarize.write-from-state-memory]
 // REFMAN: "exit_writes": {
 // REFMAN: "refusal": "summarize.effect-exit-writes",
@@ -305,8 +304,8 @@ sea.program @no_writes {
 ^done(%mf: !m):
   sea.halt
 }
-// A store (the first stage takes memsets of constant length only).
-sea.program @store {
+// A memhavoc (effect takes integer stores and memsets only).
+sea.program @havoc {
   %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
   %c = sea.nondet "c" [2] : i1
   %m0 = sea.mem.nondet "m" [3] : !m
@@ -314,27 +313,8 @@ sea.program @store {
   ^head(%m: !m, %a_: !sea.ptr<64>, %c_: i1):
     sea.cond_br %c_, ^body, ^out
   ^body:
-    %v = sea.const 1 : i8
-    %m1 = sea.store %m[%a_], %v inplace : !m, i8
-    sea.loop.next %m1 : !m
-  ^out:
-    sea.loop.exit 0 (%m : !m)
-  }
-^done(%mf: !m):
-  sea.halt
-}
-// A memset of a symbolic length.
-sea.program @symlen {
-  %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
-  %c = sea.nondet "c" [2] : i1
-  %l = sea.nondet "l" [3] : i64
-  %m0 = sea.mem.nondet "m" [4] : !m
-  sea.loop iter(%m0 : !m) ins(%a, %c, %l : !sea.ptr<64>, i1, i64) exits [^done] {
-  ^head(%m: !m, %a_: !sea.ptr<64>, %c_: i1, %l_: i64):
-    sea.cond_br %c_, ^body, ^out
-  ^body:
-    %v = sea.const 1 : i8
-    %m1 = sea.memset %m[%a_], %v, %l_ inplace : !m
+    %l = sea.const 4 : i64
+    %m1 = sea.memhavoc %m[%a_], %l [4] inplace : !m
     sea.loop.next %m1 : !m
   ^out:
     sea.loop.exit 0 (%m : !m)

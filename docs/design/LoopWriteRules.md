@@ -858,7 +858,16 @@ state, the fresh memory and the iteration's inputs reach every such state
 and view). `hclean` (the tile written at next holds no pointer pieces)
 follows from the D8 condition of summaries (PureLoops.md, "Summaries:
 first slice"): the pass refuses a program that may store a pointer into
-a memory, so no update of the body writes a pointer piece; the
+a memory, so no memory of a run holds a pointer piece (`Mem.NoPtr`: the
+root and the summary's fresh memory are `sea.mem.nondet`,
+`noPtr_ofByte`), and the updates effect takes, integer stores and
+memsets of any length, keep a memory without pieces
+(`noPtr_run'_store`, `noPtr_run'_memset`). So the invariant may carry
+`NoPtr (mem s)`, the memory at `loop.next` has no piece, and
+`tile_effect_noPtr` (sea-bed, `SeaBed.Shallow.LoopWrite`: `tile_effect`
+with `hclean` replaced by `NoPtr (mem s')`) applies. The writes need not
+cover the tile: a tile cell the iteration leaves alone keeps its bits,
+which the value assert reads, and its piece, which is none. The
 obligation program needs no assert for it.
 
 The guard of `Sea.boxSet` (the range check and the 2^20-cell limit):
@@ -904,12 +913,20 @@ text above:
 
 - effect implies footprint (its within asserts are obligation 1); the
   manifest lists both rules, and a refusal of effect skips footprint;
-- the first stage takes the shape of use 1 only, and refuses the rest:
-  every update a `sea.memset` of constant length
-  (`summarize.effect-write-op`: a store, a memset of symbolic length, a
-  memmove, memhavoc, fill or box.set), every exit passing the written
-  memory (`summarize.effect-exit-memory`, also for a loop that writes
-  none, which has no box.set to give). Offsets of any source (section 3);
+- every update a `sea.store` of an integer (any width; its bytes are
+  little-endian, and the value assert compares each byte of the tile
+  with `value`, so a value function for a stored word gives the byte of
+  the word at each offset) or a `sea.memset` of any length, constant or
+  not (`summarize.effect-write-op` otherwise: a store of a pointer, a
+  memmove, memhavoc, fill or box.set; a memmove copies its source's
+  pointer pieces, the others have no use yet), every exit passing the
+  written memory (`summarize.effect-exit-memory`, also for a loop that
+  writes none, which has no box.set to give). A write shorter than its
+  tile leaves tile bytes the value assert reads from the arbitrary
+  memory of the iteration program (`sea.loop.value` fails), a write past
+  the tile fails `sea.loop.within`, a loop that stops one iteration
+  early fails `sea.loop.count` (`test/VC/loop-rules-effect-store.test`).
+  Offsets of any source (section 3);
 - the checks of the IR: an exit must pass the head's block argument
   itself (`summarize.effect-exit-writes`; a join of versions is refused
   too); other memory state components are loop state, `ins` memories
@@ -945,10 +962,12 @@ text above:
   tracked update is refused (`summarize.write-op`,
   `summarize.mem-tracked`); `hvalue`, the value assert; `htile`, the tile
   assert (its second conjunct the no-wrap premise); `hexit`, the count
-  assert and `summarize.effect-exit-writes`; `hclean`, the summary refusal
-  `summarize.mem-pointer-pieces` (no pointer store in the program, so no
-  memory holds pointer pieces) with the updates restricted to memsets of
-  an i8; other memory components are part of Lemma E's `S` and `E`,
+  assert and `summarize.effect-exit-writes`; `hclean`, through
+  `tile_effect_noPtr`, the summary refusal `summarize.mem-pointer-pieces`
+  (no pointer store in the program, so no memory holds pointer pieces)
+  with the updates restricted to integer stores and memsets
+  (`summarize.effect-write-op`; `noPtr_run'_store`,
+  `noPtr_run'_memset`); other memory components are part of Lemma E's `S` and `E`,
   unconstrained (section 3, "The claimed memory"). Theorem
   E's `KeepsTable` (no allocation in the body) is the `sea.loop`
   verifier's; `HavocsFromPost` is the summary's (D8). No fixed trip count
@@ -1023,7 +1042,9 @@ Premises, per loop:
   whatever that memory is, so L2's invariant may not constrain the memory;
 - the "next keeps inv" half;
 - `hclean`: the tile written at next holds no pointer pieces (local to
-  the tile, as in `tile_effect`);
+  the tile, as in `tile_effect`); the memory at next holding none at all
+  implies it, which is how the code discharges it for both loops, as for
+  one (`tile_effect_noPtr`);
 - `hwithin` and `hvalue` against the tile of iteration `rank s`;
 - exact numbering (rank 0 at entry, +1 per iteration);
 - `hexit`: the exit passes the memory unchanged and `rank s = T`, the same
@@ -1537,7 +1558,7 @@ with `status: refused`.
 | `summarize.write-memory-kind` | all | a written memory other than a pointer-indexed exact byte data or shadow memory over `!sea.ptr<64>` (also a memory whose chain mixes data and shadow roots, `MemoryRoles`) |
 | `summarize.effect-exit-writes` | effect | an exit passes a written version, not the head's memory argument (directly or forwarded through body block arguments) |
 | `summarize.effect-exit-memory` | effect | an exit passes no version of the written memory, or the loop writes none |
-| `summarize.effect-write-op` | effect (first stage) | an update other than a `sea.memset` of constant length |
+| `summarize.effect-write-op` | effect | an update other than a `sea.store` of an integer or a `sea.memset` (of any length) |
 | `summarize.pair-operands` | pair (two loops), effect (several loops) | pair: an input of L2 defined after L1; effect: an input or an initial state value other than the written memory (other memories included) of a later loop defined after L1 |
 | `summarize.pair-chain` | pair (two loops) | L1 and L2 write different chains: a loop writes no memory, the types differ, or L2's initial written memory is not L1's exit memory through updates between them (section 4.3) |
 | `summarize.pair-prefix-loop` | pair | a loop before the pair's loop (on a path from the entry that does not leave through its exits) without a summary, or with one the summary refusals refuse |
@@ -2662,11 +2683,14 @@ that the unrolled controls stay cheap).
    bound past the object failing `--check-inb`), the oracle
    `test/Transforms/loop-effect-random.test` (`sea-loop-effect-test`) and
    the derivations `utils/derive-loop-effect.py`
-   (`test/Transforms/loop-effect-derive.test`). The first stage refuses
-   every update but a constant-length memset (`summarize.effect-write-op`)
-   and an exit that passes no written memory
+   (`test/Transforms/loop-effect-derive.test`). The first stage refused
+   every update but a constant-length memset; integer stores and memsets
+   of any length came after (`test/VC/loop-rules-effect-store.test`; the
+   oracle draws both). Refused: other updates
+   (`summarize.effect-write-op`) and an exit that passes no written memory
    (`summarize.effect-exit-memory`). Lemma E is `tile_effect`, proved in
-   sea-bed (links in 5.3).
+   sea-bed (links in 5.3), and `tile_effect_noPtr` its form with no
+   pointer piece in the memory.
 
    `P'` unrolled (`--unroll=9`) without `--seam` takes about 170 s of
    z3 solving, against 0.1 s under `--seam`. The cost is z3's array

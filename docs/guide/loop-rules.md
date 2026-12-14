@@ -176,9 +176,19 @@ memory at the end of the iteration; the tile assert's second conjunct
 says that the tiles do not wrap. After the exit the memory is not
 arbitrary: it is the initial memory with `value` on the bytes from
 `lo0` up to `count_0`. With a `Post_0`, `count_0` is computed on the
-fresh exit values; the memory is never fresh. The rule takes
-constant-length memsets only, and an exit that passes the memory of the
-head (the exit test before the writes, as here).
+fresh exit values; the memory is never fresh. The rule takes memsets
+(of any length, a loop input or a value of the body as well as a
+constant) and stores of integers, and an exit that passes the memory of
+the head (the exit test before the writes, as here).
+
+`value` gives one byte. For a loop that stores words, it gives the byte
+of the word at each offset, little-endian: with `*(uint32_t *)(a + 4 *
+i) = w(i)`, `value(e) = (w(e / 4) >> (8 * (e % 4))) & 0xff`. The value
+assert compares the tile byte by byte, so a loop that writes fewer bytes
+than its tile (an `i16` store where the tile is 4 bytes) fails it: the
+bytes left out hold whatever the memory held. A write past the tile
+fails `sea.loop.within`, and a loop that stops an iteration early fails
+`sea.loop.count` when the count says where the full loop would end.
 
 The rule rests on a second job, the bounds check of the same program:
 
@@ -986,7 +996,7 @@ the loop marked `refused`.
 | `summarize.manifest-no-debuginfo` | text output without locations | add `--mlir-print-debuginfo` (or `--emit-bytecode`) |
 | `call.undefined` (sea-vc) | a declared function without a definition | pass the side file with `--link` and define every declaration with its exact signature |
 | `vc.box-set-symbolic` (sea-vc) | the effect's count is symbolic | run with `--seam` or `--mem=lambda` |
-| `summarize.effect-write-op` | an effect loop writes with something other than a constant-length `sea.memset` | the effect rule covers constant-length memsets only; use `footprint` or `pair` |
+| `summarize.effect-write-op` | an effect loop writes with something other than a `sea.memset` or a `sea.store` of an integer (a memmove, memhavoc, `sea.mem.fill`, `sea.box.set`, a pointer store) | the effect rule covers memsets and integer stores only; use `footprint` or `pair` |
 | `summarize.effect-exit-writes` | an exit passes a memory written in the exiting iteration | put the exit test before the iteration's writes |
 | `summarize.write-memories` | the loop writes two memory state components | name the one the rules are about, `<h>@<k>`: [A loop that writes two memories](#a-loop-that-writes-two-memories) |
 | `summarize.rule-memory` | `<h>@<k>` with `k` not the index of a memory state component, or two indices for one loop | read the head's arguments (state first, then inputs) in the lifted program |

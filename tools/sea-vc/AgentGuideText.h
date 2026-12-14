@@ -648,7 +648,7 @@ CHOOSE (rule=<head> -> claim -> you define @<prog>.loop.<head>.<fn>):
   footprint  each write in [lo, lo + len) from the base       fp.lo fp.len
   distinct   no byte written twice in one iteration            -
   effect     memory after = box.set of value over [lo0, count)  fp.lo fp.len
-             (constant-length memsets; exits write nothing)    effect.value
+             (memsets, integer stores; exits write nothing)    effect.value
                                                                effect.count.<j>
   pair       no byte written by two iterations (pair program)  rank
   effect=<h1>+<h2>, pair=<h1>+<h2>: two loops in sequence, the second

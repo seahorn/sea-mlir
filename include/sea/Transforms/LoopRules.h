@@ -222,7 +222,7 @@ void warnStateMemorySources(ProgramOp program, llvm::StringRef head,
 /// summarize.pair-cfg (distinct: the updates are not all in one block),
 /// summarize.rule-name-clash (a footprint function's name is in the module
 /// already); for effect (section 4.2): summarize.effect-write-op (an
-/// update other than a sea.memset of constant length),
+/// update other than a sea.store of an integer or a sea.memset),
 /// summarize.effect-exit-memory (an exit that passes no version of the written
 /// memory, or a loop that writes none), summarize.effect-exit-writes (an exit
 /// that passes a written version, not the head's argument, directly or

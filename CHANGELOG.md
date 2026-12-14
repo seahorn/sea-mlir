@@ -259,6 +259,19 @@ Each item is described in full in its entry below.
   defined before the first loop (`summarize.pair-operands`, as its
   integer state). docs/design/LoopWriteRules.md, section 3, "The claimed
   memory"; docs/guide/loop-rules.md, "A loop that writes two memories".
+- The loop write rule `effect` (one loop and two loops) takes loops that
+  write with `sea.store`s of integers and with `sea.memset`s of any
+  length; it took memsets of a constant length only. A loop that writes
+  fewer bytes than its tile (an `i16` store into a 4-byte tile) now fails
+  `sea.loop.value` instead of being refused; for a stored word the value
+  function gives its bytes, little-endian. Still refused,
+  `summarize.effect-write-op`: memmove, memhavoc, `sea.mem.fill`,
+  `sea.box.set` and pointer stores (the message names what is taken).
+  The rule's `hclean` premise rests on sea-bed's `tile_effect_noPtr`:
+  with no pointer store in the program no memory holds a pointer piece,
+  and integer stores and memsets keep it so
+  (docs/design/LoopWriteRules.md, section 4.2; docs/guide/loop-rules.md,
+  "effect, one loop").
 
 ### Fixes
 

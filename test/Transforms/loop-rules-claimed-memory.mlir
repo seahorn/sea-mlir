@@ -49,12 +49,19 @@
 // WMAN-NEXT: "memory_by": "writes",
 // WMAN-NEXT: "other_written": [],
 
-// Claimed memory 2 (stores): footprint applies; effect refuses the store
-// (the first stage's memsets), as on a loop that writes that memory only.
+// Claimed memory 2 (an integer store): footprint and effect apply; the
+// value assert reads the stored version of memory 2.
 // RUN: %{rules}='generate=inv footprint=1@2 instrument-only=true manifest=%t/s.json' %t/two.mlir -o %t/s.mlir
 // RUN: grep -c 'sea.loop.within' %t/s.mlir | FileCheck %s --check-prefix=ONE
-// RUN: not %{rules}='generate=inv effect=1@2 strip-markers=true manifest=%t/e.json' %t/two.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=STORE
-// STORE: {effect}: loop 1 of program @two refused: an update other than a sea.memset of constant length (sea.store{{.*}}[summarize.effect-write-op]
+// RUN: %{rules}='generate=inv effect=1@2 instrument-only=true manifest=%t/e.json' %t/two.mlir -o %t/e.mlir
+// RUN: grep -c 'sea.loop.value' %t/e.mlir | FileCheck %s --check-prefix=ONE
+// RUN: sea-opt %t/e.mlir | FileCheck %s --check-prefix=STORE
+// RUN: FileCheck %s --check-prefix=STOREMAN < %t/e.json
+// STORE: %[[G1:.*]] = sea.store %arg2[%arg5], %arg0 inplace
+// STORE: sea.box.all
+// STORE: sea.load %[[G1]][
+// STOREMAN: "rule": "effect",
+// STOREMAN-NEXT: "status": "applied"
 
 // The index: not a number, empty, no head, two claims of one loop, an
 // index past the state, an integer component.

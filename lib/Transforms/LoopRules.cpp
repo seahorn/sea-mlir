@@ -72,12 +72,14 @@
 // forwarded through body block arguments with no consumer of it reaching
 // the exit (LoopWriteExit::source, the form sea-lift-loops makes)
 // (summarize.effect-exit-writes); hclean (the tile at next holds no pointer
-// pieces) the summary refusal summarize.mem-pointer-pieces (no pointer store in
-// the program, so no memory holds pieces) with the updates restricted to
-// integer memsets (summarize.effect-write-op). Other memory state
-// components, written or not, are loop state: Lemma E's state is any type,
-// and its premises and conclusion speak of the written memory's projection
-// only; the summary havocs the others at the exits (section 3, "The
+// pieces) through tile_effect_noPtr: the summary refusal
+// summarize.mem-pointer-pieces (no pointer store in the program, so no memory
+// holds pieces, the fresh one included) with the updates restricted to
+// integer stores and memsets of any length (summarize.effect-write-op), which
+// keep a memory free of pieces (noPtr_run'_store, noPtr_run'_memset). Other
+// memory state components, written or not, are loop state: Lemma E's state is
+// any type, and its premises and conclusion speak of the written memory's
+// projection only; the summary havocs the others at the exits (section 3, "The
 // claimed memory"). KeepsTable of the summary (no allocation in the body) is
 // the sea.loop verifier's. No fixed trip count is needed: the count function is
 // of the exit values.
@@ -121,8 +123,8 @@
 // instrument-only one write-once claim runs through both loops: W leaves
 // L1 at its exits (an exit block argument) and enters L2's state.
 //
-// The restrictions of the first stage (section 1.2, use 1): the updates
-// are sea.memset of a constant length; every exit passes the written
+// The restrictions of effect (section 4.2): the updates are sea.store of
+// an integer or sea.memset of any length; every exit passes the written
 // memory (summarize.effect-exit-memory otherwise, also for a loop that
 // writes none).
 //
@@ -195,6 +197,19 @@ json::Object ruleJson(StringRef rule, StringRef status) {
 /// where the block sits in the body's CFG does not matter (a rotated loop
 /// writes, then branches to sea.loop.next or sea.loop.exit). Pair's ghost,
 /// which leaves the iteration, needs more (section 4.3).
+/// An update the effect rule takes (docs/design/LoopWriteRules.md, section
+/// 4.2): a sea.store of an integer or a sea.memset of any length. Both
+/// write plain bits, so a memory with no pointer piece keeps none
+/// (sea-bed's noPtr_run'_store, noPtr_run'_memset), which with the summary
+/// refusal summarize.mem-pointer-pieces gives Lemma E's hclean
+/// (tile_effect_noPtr). A memmove copies its source's pieces; memhavoc,
+/// sea.mem.fill and box.set have no use yet.
+bool effectWriteOp(const LoopWrite &u) {
+  if (auto st = dyn_cast<StoreOp>(u.op))
+    return isa<IntegerType>(st.getValue().getType());
+  return isa<MemSetOp>(u.op);
+}
+
 std::string ghostCfgRefusal(const LoopWrites &w, Block *&blk) {
   blk = w.updates.front().op->getBlock();
   for (const LoopWrite &u : w.updates)
@@ -697,14 +712,13 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                        "sea.box.set of the written memory)",
                        loop, {"effect"});
     for (const LoopWrite &u : writes->updates)
-      if (!isa<MemSetOp>(u.op) || !u.constantLength)
-        return refuseAll(
-            "summarize.effect-write-op",
-            "an update other than a sea.memset of constant length (" +
-                u.op->getName().getStringRef() +
-                "; the first stage takes the tiled fill of "
-                "docs/design/LoopWriteRules.md, section 1.2, use 1)",
-            u.op, {"effect"});
+      if (!effectWriteOp(u))
+        return refuseAll("summarize.effect-write-op",
+                         "an update other than a sea.store of an integer or "
+                         "a sea.memset (" +
+                             u.op->getName().getStringRef() +
+                             "; docs/design/LoopWriteRules.md, section 4.2)",
+                         u.op, {"effect"});
     Value mem = headBlk.getArgument(*writes->memory);
     for (const LoopWriteExit &e : writes->exits) {
       if (!e.operand)
@@ -1290,10 +1304,10 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
       return refuse("summarize.effect-exit-memory",
                     Twine(which) + " writes no memory", l);
     for (const LoopWrite &u : w->updates) {
-      if (!isa<MemSetOp>(u.op) || !u.constantLength)
+      if (!effectWriteOp(u))
         return refuse("summarize.effect-write-op",
-                      "an update other than a sea.memset of constant length "
-                      "(" +
+                      "an update other than a sea.store of an integer or a "
+                      "sea.memset (" +
                           u.op->getName().getStringRef() + ")",
                       u.op);
     }

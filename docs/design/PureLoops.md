@@ -1191,9 +1191,9 @@ loops with those head ids, before summarization:
   loop's initial memory, `count - lo0` bytes from `b + lo0` (no fresh
   memory: the manifest's exit entry names it, `effect_value`, and its
   `fresh_sites` entry is `null`); the code after the loop runs on it. A
-  symbolic count needs `sea-vc --seam` or `--mem=lambda`. First
-  stage: the updates are memsets of constant length, and every exit
-  passes the head's memory unchanged.
+  symbolic count needs `sea-vc --seam` or `--mem=lambda`. The updates
+  are memsets of any length and integer stores, and every exit passes
+  the head's memory unchanged.
 - effect over two loops, `effect=<h1>+<h2>` (L1 before L2, L2's memory
   L1's exit memory, tiles interleaved: round r writes L1's tile, then
   L2's right after it): per loop `.tile.lo` / `.tile.len` ((r: i64,
