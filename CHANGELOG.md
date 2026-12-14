@@ -32,8 +32,28 @@ Each item is described in full in its entry below.
   copy prints `replay: assert-ctx: [i,...]` (jsonl `assert_ctx` of
   `replay`), which an unrolled program's replay never printed. Asserts
   outside every loop, and so every loop-free program, print none.
+- `--split-asserts`: an assert whose condition is constant true before
+  the split (a literal true, `x == x`, a macro call returning true, an
+  `--unroll` copy whose context settles it) now has its
+  `split-asserts.part` line, `folded=split` (or `folded=part` when it
+  stays a part), where it had none. `folded=` of
+  `split-asserts.split` and the manifest's `counters.folded` /
+  `counters.asserts` count these asserts too: `asserts` is every assert
+  of the program as given plus the premise asserts the memory lowering
+  made, `asserts = parts + folded`.
 
 ### Changes
+
+- `--split-asserts` marks the program's asserts before the lowering's
+  first fold (sccp), not after the memory lowering, so every assert of
+  the program as given has a `split-asserts.part` line and is
+  selectable by `--split-asserts-only`, also one the lowering folds to
+  true before the split (a literal true, `x == x`, a macro call
+  returning true, an unrolled copy whose context settles it: before,
+  no line, and `--split-asserts-only` on it gave
+  `vc.split-asserts-only-none`). The parts and their queries are
+  unchanged: the marks are removed before the split
+  (docs/design/RecoverAsserts.md, "Checking one assert").
 
 - `--split-asserts` tells apart the copies `--unroll` makes of one assert
   (an application `apply.<L>.<k>.requires` in a loop, or any assert in

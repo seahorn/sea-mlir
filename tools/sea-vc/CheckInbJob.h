@@ -966,9 +966,11 @@ inline std::string selectorText(const AssertWhere &w, unsigned index) {
          ctxFieldText(w.ctx);
 }
 
-/// --split-asserts: the job's mark of each open assert before the optimize
-/// stage (its index), removed right after it: the marked asserts the stage
-/// removed (or folded to true) are the ones `folded=` counts.
+/// --split-asserts: the job's mark of each assert (its index): those of the
+/// program before the lowering (constant ones too), then the premise
+/// asserts the memory lowering made; removed right after the optimize
+/// stage: the marked asserts the lowering and that stage removed (or
+/// folded to true) are the ones `folded=` counts.
 inline constexpr llvm::StringLiteral kJobAssertAttr = "sea.split_asserts_job";
 
 /// A new directory, mode 0700, named by \p model with each `%` a random
@@ -1027,7 +1029,24 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // loads of a box's body become ordinary loads at the box's place), then
   // the checks (static discharge included). --split-asserts: no checks,
   // the lowering's prefix
+  // --split-asserts: each assert marked (kJobAssertAttr) before any fold,
+  // the constant ones too, so that every assert of the program as given
+  // (an unrolled copy, an inlined macro's) has a `split-asserts.part`
+  // line, the ones the lowering settles with folded=split
+  std::vector<AssertWhere> marked;
+  auto markAsserts = [&](bool constantToo) {
+    program.walk([&](AssertOp a) {
+      if (a->hasAttr(kJobAssertAttr) ||
+          (!constantToo && mlir::matchPattern(a.getCond(), mlir::m_One())))
+        return;
+      a->setAttr(kJobAssertAttr,
+                 mlir::IntegerAttr::get(mlir::IntegerType::get(ctx, 64),
+                                        int64_t(marked.size())));
+      marked.push_back(assertWhere(a));
+    });
+  };
   if (o.splitAsserts()) {
+    markAsserts(/*constantToo=*/true);
     if (mlir::failed(run([&](mlir::OpPassManager &prog) {
           addVCLowerPrefix(prog, o.lower);
         })))
@@ -1077,51 +1096,48 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // after placement (the folds after it erase unused ones), every part's
   // objects among them (null aside: size 0)
   facts.largestObject = largestPlacedObject(program);
-  // --split-asserts: the asserts after the memory lowering, the program's
-  // and the premise asserts it made (--symbolic-size=assert); folded= says
-  // how many of them the optimize stage settled
-  const uint64_t assertsAtStart = countOpenAsserts(program);
-  readLoweringFacts(program, facts);
-  // --split-asserts: each of these asserts marked, to name the ones the
-  // optimize stage settles (a `split-asserts.part` line with folded=split)
-  std::vector<AssertWhere> marked;
+  // --split-asserts: the premise asserts the memory lowering made
+  // (--symbolic-size=assert) marked too, after the program's; folded= says
+  // how many of all the marked asserts the lowering and the optimize stage
+  // settled (a `split-asserts.part` line with folded=split each)
   if (o.splitAsserts())
-    program.walk([&](AssertOp a) {
-      if (mlir::matchPattern(a.getCond(), mlir::m_One()))
-        return;
-      a->setAttr(kJobAssertAttr,
-                 mlir::IntegerAttr::get(mlir::IntegerType::get(ctx, 64),
-                                        int64_t(marked.size())));
-      marked.push_back(assertWhere(a));
-    });
+    markAsserts(/*constantToo=*/false);
+  const uint64_t assertsAtStart =
+      o.splitAsserts() ? marked.size() : countOpenAsserts(program);
+  readLoweringFacts(program, facts);
   if (mlir::failed(run([&](mlir::OpPassManager &prog) {
         addVCOptimizeChecks(prog, o.lower);
       })))
     return 1;
-  const uint64_t beforeSplit = countOpenAsserts(program);
-  // the marked asserts still open, the marks removed (the parts do not
-  // carry them); an open assert without a mark (a pass made it) leaves the
-  // settled ones unknown: no folded=split lines, said by a warning
+  uint64_t beforeSplit = countOpenAsserts(program);
+  // the marked asserts still there, the marks removed (the parts do not
+  // carry them): each is a part (one still constant true is a trivial
+  // part, folded=part); the others were settled. An open assert without a
+  // mark (a pass made it) leaves the settled ones unknown: no folded=split
+  // lines, said by a warning
   std::vector<AssertWhere> settled;
   if (o.splitAsserts()) {
-    std::vector<bool> open(marked.size(), false);
+    std::vector<bool> present(marked.size(), false);
     bool unmarked = false;
+    uint64_t presentMarked = 0;
     program.walk([&](AssertOp a) {
       auto m = a->getAttrOfType<mlir::IntegerAttr>(kJobAssertAttr);
       a->removeAttr(kJobAssertAttr);
-      if (mlir::matchPattern(a.getCond(), mlir::m_One()))
-        return;
-      if (m && uint64_t(m.getInt()) < open.size())
-        open[m.getInt()] = true;
-      else
+      if (m && uint64_t(m.getInt()) < present.size()) {
+        present[m.getInt()] = true;
+        ++presentMarked;
+      } else if (!mlir::matchPattern(a.getCond(), mlir::m_One())) {
         unmarked = true;
+      }
     });
     for (auto [i, w] : llvm::enumerate(marked))
-      if (!open[i])
+      if (!present[i])
         settled.push_back(w);
+    // folded= below: the marked asserts no part checks
+    beforeSplit = presentMarked;
     if (unmarked || settled.size() != assertsAtStart - beforeSplit) {
       diag::warn("vc.split-asserts-folded-unknown",
-                 "the asserts the optimize stage settled before the split "
+                 "the asserts the lowering settled before the split "
                  "are not known by name (an open assert without the job's "
                  "mark, or a count other than folded=): no "
                  "`split-asserts.part` line with folded=split for them");
@@ -1976,7 +1992,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // (it holds under the asserts before it, as a part's): folded=part, a
   // part whose assert its own optimize folded to true (the split line's
   // trivial=), with the asserts it assumed; folded=split, an assert the
-  // optimize stage before the split settled (folded=), numbered after the
+  // lowering before the split settled (folded=), numbered after the
   // parts, assumed unknown. No time: no part ran
   auto emitSettled = [&](unsigned i, const AssertWhere &w, int64_t assumed,
                          llvm::StringRef how) {

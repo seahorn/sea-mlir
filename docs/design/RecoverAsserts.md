@@ -394,12 +394,19 @@ split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=
 
 `folded=part`: the optimize of its own part folded its assert to true
 (counted by `trivial=` on `split-asserts.split:`), in its place among
-the parts; `folded=split`: the optimize stage before the split removed
-it (counted by `folded=`), numbered after the parts, without
-`assumed=` (the facts it was folded with are not tracked). Like a part,
-it holds under the asserts before it. With the lines of the parts, every
-assert after the memory lowering has a line (the manifest's `counters`
-count them, `asserts`); `split-asserts.parts:` counts the parts run only.
+the parts; `folded=split`: the lowering before the split removed it or
+folded it to true (counted by `folded=`; the job marks the asserts
+before the lowering's first fold, so a literal true, `x == x`, a macro
+call returning true and an unrolled copy its context settles get this
+line), numbered after the parts, without `assumed=` (the facts it was
+folded with are not tracked). Like a part, it holds under the asserts
+before it. With the lines of the parts, every assert of the program as
+given, and every premise assert the memory lowering made, has a line
+(the manifest's `counters` count them, `asserts`);
+`split-asserts.parts:` counts the parts run only. With
+`--recover-asserts`, "as given" means after the recovery: a site whose
+condition is constant true when it is recovered gets no assert (counted
+by `trivial=` of `vc.recover-asserts:`), so no line.
 `--split-asserts-log` adds `split-asserts.assumed: <i> <loc> ...` with
 the asserts the part assumes: each by its location, its name when it has
 one, its unroll context (`ctx=`) when it has one and `part=<j>`, the
@@ -476,8 +483,7 @@ every bound above i (Unroll.md), so a selector with `ctx=` survives a
 change of the bounds. `name=` with `ctx=` names one when the name is
 unique in the program as written (an application's `apply.L.k.requires`
 is, Lemmas.md). A copy whose condition becomes constant after unrolling
-is folded before the split marks its asserts and gets no line, so
-selecting it by `ctx=` gives `vc.split-asserts-only-none`. A malformed selector (an unknown field, an
+has its `folded=split` line and is selected by `ctx=` like any other. A malformed selector (an unknown field, an
 empty value, a field twice) is `vc.split-asserts-only-syntax`; the
 option without `--split-asserts` is `vc.split-asserts-config`.
 
