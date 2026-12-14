@@ -92,8 +92,10 @@ Each item is described in full in its entry below.
   now warns `shadow.range-before-object` when the start offset is a
   negative constant, and `sea-vc --lower --check-shadow-start` (hidden
   option) is a job of its own that asserts, before each such operation,
-  that its length is 0 or its start is at or after its object's base
-  (asserts named `sea.shadow.start`, the program's asserts dropped).
+  that its length is 0, its start is at or after its object's base, or
+  its start cell is in its object (so it flags exactly the starts sea-run
+  counts outside; asserts named `sea.shadow.start`, the program's asserts
+  dropped).
   docs/design/ShadowMemories.md, "Ranges that start before their object".
 - `--check-inb` settles most bounds checks before any part exists:
   `sea-range-fold` now runs on the program with every check, after the

@@ -283,21 +283,33 @@ semantics:
   memmove, memhavoc, mem.fill, box.set) whose start offset is a constant
   negative number: an allocation, a global, a `sea.ptr.base` or null
   through `sea.ptr.add` of constants and `sea.ptr.index` of constant
-  indices. Constants only (no false alarms; a symbolic start is the job's).
+  indices. Constants only (no false alarms; a symbolic start is the
+  job's), and not when the object has a constant size above the offset
+  read unsigned (the start cell is in an object of more than 2^(w-1)
+  units, as the job's dereferenceable disjunct below).
 - `sea-vc --check-shadow-start` (`sea-check-shadow-start`, before
   sea-lower-shadow): a job of its own, like `--check-align` and
   `--check-ptr-index`: before each such operation, `sea.assert (len == 0)
-  | (sea.ptr.diff p, (sea.ptr.base p)) >=s 0`, named `sea.shadow.start`
+  | (sea.ptr.diff p, (sea.ptr.base p)) >=s 0 | sea.ptr.dereferenceable p,
+  1`, named `sea.shadow.start`
   (`replay: assert-op: ... name=sea.shadow.start`); the program's own
   asserts dropped. Unsat: no execution (within the bound) starts a shadow
   range before its object. A job rather than extra asserts in the
   program: it answers its own question whatever the property, and a sat
   is always a start violation; the same reasons as the other jobs that
   drop the program's asserts. Every execution it finds is one sea-run
-  counts in `interp.shadow-outside` (a range of length 0 touches no cell
-  and is not flagged, as sea-run counts none); the converse does not hold:
-  a range that runs past the end is outside too, and intended. A start
-  offset in [2^(w-1), 2^w) counts as negative. No pair-form range
+  counts in `interp.shadow-outside`: sea-run's start cell is outside when
+  the pointer is null, its object dead, or off >=u size
+  (`Interpreter::shadowKey`); the assert fails only when the length is
+  not 0 (a range of length 0 touches no cell, and sea-run counts none),
+  the offset is negative, and `dereferenceable p, 1` is false, which is
+  null or off >=u size. The last disjunct is what makes this hold for an
+  object of more than 2^(w-1) units: a start offset in [2^(w-1), size)
+  reads negative but is a cell of the object, which sea-run does not
+  count; it is not flagged (a negative offset at or past the size is). A
+  dead object's start cell is outside for sea-run and not flagged here:
+  that is liveness, not a start before the object. The converse does not
+  hold: a range that runs past the end is outside too, and intended. No pair-form range
   operation: warning `check-shadow-start.none` (the unsat says nothing).
   Abstract programs only (`vc.check-shadow-start-config`). Multi-cell
   loads and stores from before the object are not checked (not range

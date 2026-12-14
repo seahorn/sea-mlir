@@ -14,10 +14,17 @@
 // execution does it: before every range operation of a pair-form shadow
 // memory (memset, memmove per shadow side, memhavoc, mem.fill, box.set)
 //     sea.assert (len == 0) | (sea.ptr.diff p, (sea.ptr.base p)) >=s 0
+//                | sea.ptr.dereferenceable p, 1
 // named `sea.shadow.start` (loc("sea.shadow.start"(<op's loc>))). A range of
 // length 0 touches no cell, as in sea-run, whose count is per cell access.
-// Every execution that fails it is one sea-run counts in interp.shadow-outside;
-// ranges that run past the end are not checked (they are intended).
+// The last disjunct keeps a start cell that is in its object (an object of
+// more than 2^(w-1) units, whose offsets above 2^(w-1) read negative):
+// dereferenceable p, 1 is off <u size and p not null, the complement of
+// sea-run's "outside" for the start cell but for liveness, so every
+// execution that fails the assert is one sea-run counts in
+// interp.shadow-outside (a negative offset, the start cell null or past its
+// object's size); ranges that run past the end are not checked (they are
+// intended).
 //
 // The program's own asserts are dropped (the job checks every execution,
 // not the functional property); premise asserts (kPremiseAttr) stay, and the
@@ -103,6 +110,12 @@ void CheckShadowStartPass::runOnOperation() {
     Value off = PtrDiffOp::create(b, loc, iW, a.addr, base);
     Value zero = ConstOp::create(b, loc, iW, IntegerAttr::get(iW, 0));
     Value ok = ICmpOp::create(b, loc, ICmpPredicate::sge, off, zero);
+    // a start cell inside its object is no start before it, whatever the
+    // sign of its offset (an object larger than 2^(w-1)): sea-run's
+    // shadowKey counts no such cell as outside
+    Value one = ConstOp::create(b, loc, iW, IntegerAttr::get(iW, 1));
+    Value in = PtrDereferenceableOp::create(b, loc, a.addr, one);
+    ok = OrOp::create(b, loc, ok, in);
     if (len) {
       Type lt = len.getType();
       Value lz = ConstOp::create(b, loc, lt, IntegerAttr::get(lt, 0));

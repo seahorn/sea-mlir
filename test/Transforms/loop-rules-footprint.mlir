@@ -134,7 +134,7 @@
 // RUN: FileCheck %s --check-prefix=NOWRITE < %t/n.mlir
 // RUN: FileCheck %s --check-prefix=NOWRITEMAN < %t/n.json
 // NOWRITE-NOT: sea.assert
-// NOWRITE-NOT: shadow
+// NOWRITE-NOT: {{sea\.mem\.const .* shadow|sea\.shadow\.}}
 // NOWRITE: sea.func private @nowrite.loop.1.fp.lo(i32) -> i64
 // NOWRITEMAN: "asserts": [],
 // NOWRITEMAN-NOT: "writes"

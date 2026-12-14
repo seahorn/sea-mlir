@@ -466,7 +466,7 @@ The allowed combinations:
 
 Refused, each with error `unroll.cut-check-job` and its reason:
 
-- `--check-align`, `--check-ptr-index`: meaningful, the same case as
+- `--check-align`, `--check-ptr-index`, `--check-shadow-start`: meaningful, the same case as
   `--check-inb` (asserts only, the program's asserts dropped), but the
   instrumentation runs inside the job's lowering pipeline, where no cut
   query is made. Not composed until there is a use.
