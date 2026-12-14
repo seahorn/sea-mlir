@@ -14,7 +14,11 @@
 // HALT: status: halted
 // Two declarations with different signatures.
 // RUN: not sea-vc --link=%t/decl2.mlir --lower %t/decl-main.mlir 2>&1 | FileCheck %s --check-prefix=MISMATCH
-// MISMATCH: @le of side file '{{.*}}decl2.mlir' has another signature{{.*}}[link.signature-mismatch]
+// The error names both signatures: the one found and the expected one.
+// MISMATCH: @le of side file '{{.*}}decl2.mlir' has the signature (i32) -> i1, expected (i32, i32) -> i1 as the declaration at {{.*}}decl-main.mlir:{{.*}}[link.signature-mismatch]
+// A memory argument: the verifier's message (sea.func takes integers).
+// RUN: not sea-vc --lower %t/mem-arg.mlir 2>&1 | FileCheck %s --check-prefix=MEMARG
+// MEMARG: 'sea.func' op arguments and results must be signless integers
 
 //--- def-main.mlir
 sea.func @le(%x: i32, %y: i32) -> i1 {
@@ -43,6 +47,15 @@ sea.program @p {
 
 //--- decl.mlir
 sea.func private @le(i32, i32) -> i1
+
+//--- mem-arg.mlir
+sea.func @f(%m: !sea.mem<!sea.addr<64>, i8>, %i: i32) -> i1 {
+  %t = sea.const 1 : i1
+  sea.return %t : i1
+}
+sea.program @p {
+  sea.halt
+}
 
 //--- decl2.mlir
 sea.func private @le(i32) -> i1

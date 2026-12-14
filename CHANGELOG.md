@@ -44,6 +44,17 @@ Each item is described in full in its entry below.
 
 ### Changes
 
+- `link.signature-mismatch` prints both signatures: `@<f> of side file
+  '<file>' has the signature <found>, expected <sig> as the declaration
+  at <loc>` (was `has another signature than at <loc>`). The text of
+  `vc.box-set-symbolic` names what is accepted: `--mem=lambda` for any
+  set, and under `--seam` a shadow memory rooted at `sea.mem.const ...
+  shadow` or `sea.mem.nondet ... shadow`, or a data memory of the exact
+  layout (not keyed) with an index of at least 64 bits (it advised only
+  a constant shadow root). A memory
+  argument of a `sea.func` already gets the verifier's message
+  (arguments and results must be signless integers); the parse error
+  `expected '->'` comes from a type that does not parse.
 - Documented: z3 can stop seconds past `--timeout` (its timeout is a
   flag it polls; after the deadline its QF_BV tactic still builds and
   frees the SAT solver's model converter terms, about 3.5 s on a 1 GB

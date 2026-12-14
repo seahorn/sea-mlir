@@ -55,7 +55,7 @@
 
 // A definition with another signature.
 // RUN: not sea-vc --link=%t/mismatch.mlir --lower --program=count %t/obl.mlir 2>&1 | FileCheck %s --check-prefix=MISMATCH
-// MISMATCH: @count.loop.1.inv of side file '{{.*}}mismatch.mlir' has another signature{{.*}}[link.signature-mismatch]
+// MISMATCH: @count.loop.1.inv of side file '{{.*}}mismatch.mlir' has the signature (i32) -> i1, expected ({{.*}}) -> i1 as the declaration at{{.*}}[link.signature-mismatch]
 
 // A loop without block ids gets no functions (warning, the loop stays);
 // two loops with one head id clash (error).

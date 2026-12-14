@@ -144,7 +144,7 @@ The points below are decided here.
 | `box-set.value-type` | op verifier | a yield of another type than the cell type |
 | `box-set.body` | op verifier | a body op that is not a pure integer op: loads, pointer / address / key / struct ops, nondets and other effects, nested regions, nsw / nuw |
 | `box-set.stride-layout` | sea-verify-shadow (and the interpreter) | a stride above 1 on a data memory of the exact layout |
-| `vc.box-set-symbolic` | sea-expand-box-set | a count that is not a constant, outside `--mem=lambda`; under `--seam` a set mgen does not take (the message names why: a keyed memory that is not a shadow memory, a data memory with an index of fewer than 64 bits) |
+| `vc.box-set-symbolic` | sea-expand-box-set | a count that is not a constant, outside `--mem=lambda`; under `--seam` a set mgen does not take (the message names why: a keyed memory that is not a shadow memory, a data memory with an index of fewer than 64 bits; and what is accepted: `--mem=lambda` for any set; under `--seam` a shadow memory, rooted at `sea.mem.const ... shadow` or `sea.mem.nondet ... shadow`, or a data memory of the exact layout (not keyed) with an index of at least 64 bits) |
 | `vc.box-set-large` | sea-expand-box-set | more than 2^16 cells to expand (memset's VC bound; above 1024 the warning `vc.box-set-expanded-large`) |
 | `vc.box-set` | VC | a set that reaches the array encoding (not lowered), or the SeaM encoding outside mgen's memories |
 | `box-set.shadow-pointer-expand` | sea-expand-box-set | a set of a pointer-indexed shadow memory to expand when the pass runs without `defer-pointer-shadow` (alone, not in the VC lowering): its offsets do not wrap, the stores would; expand after sea-lower-shadow |

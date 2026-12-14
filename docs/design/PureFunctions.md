@@ -383,7 +383,9 @@ Declarations (implemented with generated loop summaries,
   defined `sea.func`, never an unresolved symbol.
 - Linking: a definition and a declaration of one name (in either order,
   the input or a side file) must have the same signature
-  (`link.signature-mismatch`); the declaration is erased and the
+  (`link.signature-mismatch`, which prints the signature found and the
+  one expected, e.g. `has the signature (i32) -> i1, expected (i32, i32)
+  -> i1 as the declaration at <loc>`); the declaration is erased and the
   definition stays where it is. Two declarations of one name become one.
   Two definitions stay `link.symbol-clash`.
 - A call of a declaration left undefined, anywhere in the module (every

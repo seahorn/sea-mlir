@@ -75,10 +75,19 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
     auto cur = cast<FuncOp>(op);
     if (prev && (prev.isExternal() || cur.isExternal())) {
       if (prev.getFunctionType() != cur.getFunctionType()) {
+        // both signatures, the one found and the one it must have
+        auto text = [](FuncOp f) {
+          std::string t;
+          llvm::raw_string_ostream os(t);
+          f.getFunctionType().print(os);
+          return t;
+        };
         diag::error("link.signature-mismatch",
                     "@" + name.getValue() + " of side file '" + file +
-                        "' has another signature than at " +
-                        formatLoc(prev.getLoc()) +
+                        "' has the signature " + text(cur) + ", expected " +
+                        text(prev) + " as the " +
+                        (prev.isExternal() ? "declaration" : "definition") +
+                        " at " + formatLoc(prev.getLoc()) +
                         " (a declaration and its definition must agree in "
                         "arguments and results)",
                     op.getLoc());
