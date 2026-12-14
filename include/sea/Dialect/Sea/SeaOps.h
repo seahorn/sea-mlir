@@ -16,6 +16,8 @@
 #include "mlir/Interfaces/InferIntRangeInterface.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringSet.h"
 
 #include "sea/Dialect/Sea/SeaDialect.h"
@@ -98,11 +100,71 @@ bool isMemConsumer(mlir::OpOperand &use);
 /// reachable from the successor of the edge that forwards this operand (none
 /// when no edge forwards it); for any other consumer, the blocks reachable
 /// from its own block, that block included. A version passed in a block
-/// of `seen` is not the last one on its path: the sea.loop verifier's
-/// linearity check (no two consumers of one version on one path), and
-/// loopWrites' of forwarded exit memories (LoopWriteExit::source).
+/// of `seen` is not the last one on its path: loopWrites' check of
+/// forwarded exit memories (LoopWriteExit::source).
 void memConsumerReach(mlir::OpOperand &use,
                       llvm::SmallPtrSetImpl<mlir::Block *> &seen);
+
+/// One iteration of a loop body as an acyclic CFG, for the memory rules
+/// of the sea.loop verifier and of sea-lift-loops (which states them on
+/// the CFG before lifting). `level` holds the blocks whose ops count (a
+/// sea.loop body; in a CFG loop, the blocks of the loop that no inner loop
+/// contains); `topo` numbers the blocks the iteration may visit so that
+/// every followed edge u -> v has topo(u) < topo(v); `follows(u, v)`: the
+/// edge stays in the iteration (not a feedback or exit edge). Reachability
+/// is a DFS bounded by the target's number, cached.
+class MemIteration {
+public:
+  MemIteration(llvm::function_ref<bool(mlir::Block *)> level,
+               llvm::function_ref<unsigned(mlir::Block *)> topo,
+               llvm::function_ref<bool(mlir::Block *, mlir::Block *)> follows)
+      : level(level), topo(topo), follows(follows) {}
+
+  /// A conflict of the in-place rule (Memory.md, "In place"): `later` and
+  /// `earlier` consume one version, or one and an alias of it (a block
+  /// argument that an edge of the path bound to it), on one path, and one
+  /// of them, or a consumer its version is forwarded to on that path,
+  /// updates it `inplace`. Two plain consumers are a persistent fork.
+  struct Conflict {
+    mlir::Operation *later = nullptr;
+    mlir::Operation *earlier = nullptr;
+  };
+  /// The first conflict over the memory values defined in `blocks` (block
+  /// arguments and op results), or none.
+  std::optional<Conflict>
+  findInPlaceConflict(llvm::ArrayRef<mlir::Block *> blocks);
+  /// A consumer of the operand `use` of a loop.next / loop.exit (or of a
+  /// branch on an edge that ends the iteration) that may run before it on
+  /// its path: the version passed is not the last one. Null when none.
+  mlir::Operation *earlierConsumer(mlir::OpOperand &use);
+  /// True if `to` is reachable from `from` (inclusive) along followed edges.
+  bool reaches(mlir::Block *from, mlir::Block *to);
+
+private:
+  /// Where a consumer use takes the version: an op in its block, or a
+  /// branch edge (`succ` >= 0).
+  struct Pos {
+    mlir::Block *block;
+    mlir::Operation *op;
+    int succ;
+  };
+  Pos posOf(mlir::OpOperand &use);
+  /// x may run before y (or they are one point) on some path
+  bool le(const Pos &x, const Pos &y);
+  /// the block argument a followed edge binds `use` to, if any
+  std::optional<mlir::BlockArgument> forwardedTo(mlir::OpOperand &use);
+  bool inPlace(mlir::OpOperand &use);
+  bool leads(mlir::OpOperand &use);
+  bool leadsValue(mlir::Value v);
+  bool conflictAfter(const Pos &q, mlir::Value a);
+  llvm::SmallVector<mlir::OpOperand *, 4> consumers(mlir::Value v);
+
+  llvm::function_ref<bool(mlir::Block *)> level;
+  llvm::function_ref<unsigned(mlir::Block *)> topo;
+  llvm::function_ref<bool(mlir::Block *, mlir::Block *)> follows;
+  llvm::DenseMap<std::pair<mlir::Block *, mlir::Block *>, bool> reachCache;
+  llvm::DenseMap<mlir::Value, bool> leadCache;
+};
 /// The first sea.loop in `root` (docs/design/PureLoops.md), or null.
 mlir::Operation *findLoopOp(mlir::Operation *root);
 /// Why `op` may not be in a sea.box.set body (empty: it may): a pure

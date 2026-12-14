@@ -574,10 +574,10 @@ Input: as for footprint, plus:
   argument or of a forwarding block argument, other than the forwarding
   edges and the exit, reaches the exit's block (the verifier's test,
   `sea::memConsumerReach`). Refused otherwise,
-  `summarize.effect-exit-writes`. The sea.loop verifier applies
-  linearity to forwarded versions too (`sea.memset %m ...; cond_br %c,
-  ^e(%m), ^e(%m)` does not verify), so on verified IR this test is a
-  second guard.
+  `summarize.effect-exit-writes`. With an `inplace` update the body does
+  not verify (the sea.loop verifier's in-place rule: `sea.memset %m ...
+  inplace; cond_br %c, ^e(%m), ^e(%m)`); a plain update verifies and is
+  refused here.
 - the loop carries no other memory state component
   (`summarize.effect-other-memory`).
 

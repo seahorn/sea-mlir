@@ -1,14 +1,14 @@
 // RUN: sea-opt %s -split-input-file -verify-diagnostics
-// The sea.loop verifier's last-version rule on versions that a branch
-// forwards to a block argument (docs/design/PureLoops.md, "Minimal first
-// step"): no consumer of a version may run on a path after another
-// consumer of it when the later one passes the version on (loop.next /
-// loop.exit, a branch that forwards it) or either is an `inplace` update.
-// Accepted: forwarding through two block arguments, one version on both
-// edges of a branch, and a persistent fork (two plain updates).
+// The sea.loop verifier's memory rules on versions that branches forward
+// to block arguments (docs/design/PureLoops.md, "Minimal first step";
+// Memory.md, "In place"). Rule I (in place): a version that an `inplace`
+// update consumes has no other consumer on its path, block arguments that
+// the path's edges bind to it included. Rule L (last version): no consumer
+// of a loop.next / loop.exit operand runs before it on its path. Plain
+// consumers may share a version (a persistent fork).
 
 !m = !sea.mem<!sea.addr<64>, i8>
-// a stale name: the path writes %m in place, then forwards %m
+// Rule I: the path writes %m in place, then forwards %m
 sea.program @fwd_stale {
   %m0 = sea.mem.nondet "m" [1] : !m
   %c = sea.nondet "c" [2] : i1
@@ -17,9 +17,9 @@ sea.program @fwd_stale {
     %a = sea.const 0 : i64
     %p = sea.addr.from_int %a : i64 to !sea.addr<64>
     %v = sea.const 1 : i8
-    // expected-note@+1 {{consumed here}}
+    // expected-note@+1 {{also consumed here}}
     %m1 = sea.store %m[%p], %v inplace : !m, i8
-    // expected-error@+1 {{not the last version on its path}}
+    // expected-error@+1 {{updates it in place}}
     sea.cond_br %c_, ^e(%m : !m), ^e(%m : !m)
   ^e(%x: !m):
     sea.loop.exit 0 (%x : !m)
@@ -31,7 +31,8 @@ sea.program @fwd_stale {
 // -----
 
 !m = !sea.mem<!sea.addr<64>, i8>
-// the version before the write on one edge, the written one on the other
+// Rule I: the version before the in-place write on one edge, the written
+// one on the other
 sea.program @fwd_mixed {
   %m0 = sea.mem.nondet "m" [1] : !m
   %c = sea.nondet "c" [2] : i1
@@ -40,9 +41,9 @@ sea.program @fwd_mixed {
     %a = sea.const 0 : i64
     %p = sea.addr.from_int %a : i64 to !sea.addr<64>
     %v = sea.const 1 : i8
-    // expected-note@+1 {{consumed here}}
+    // expected-note@+1 {{also consumed here}}
     %m1 = sea.store %m[%p], %v inplace : !m, i8
-    // expected-error@+1 {{not the last version on its path}}
+    // expected-error@+1 {{updates it in place}}
     sea.cond_br %c_, ^e(%m : !m), ^e(%m1 : !m)
   ^e(%x: !m):
     sea.loop.exit 0 (%x : !m)
@@ -54,8 +55,8 @@ sea.program @fwd_mixed {
 // -----
 
 !m = !sea.mem<!sea.addr<64>, i8>
-// the join takes %m, then its block writes %m in place under the old
-// name and forwards the join's argument
+// Rule I: the join takes %m, then its block writes %m in place under the
+// old name and forwards the join's argument
 sea.program @fwd_join_stale {
   %m0 = sea.mem.nondet "m" [1] : !m
   %c = sea.nondet "c" [2] : i1
@@ -64,10 +65,10 @@ sea.program @fwd_join_stale {
     %a = sea.const 0 : i64
     %p = sea.addr.from_int %a : i64 to !sea.addr<64>
     %v = sea.const 1 : i8
-    // expected-note@+1 {{consumed here}}
+    // expected-note@+1 {{also consumed here}}
     sea.cond_br %c_, ^j(%m : !m), ^j(%m : !m)
   ^j(%mj: !m):
-    // expected-error@+1 {{not the last version on its path}}
+    // expected-error@+1 {{updates it in place}}
     %m1 = sea.store %m[%p], %v inplace : !m, i8
     sea.br ^e(%mj : !m)
   ^e(%x: !m):
@@ -80,7 +81,32 @@ sea.program @fwd_join_stale {
 // -----
 
 !m = !sea.mem<!sea.addr<64>, i8>
-// a branch passes one version to two block arguments
+// Rule I through an alias: the join's argument is updated in place, then
+// a plain update of %m, the version the edge bound to it
+sea.program @alias_then_stale {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^h(%m: !m):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    // expected-note@+1 {{also consumed here}}
+    sea.br ^j(%m : !m)
+  ^j(%mj: !m):
+    %m1 = sea.store %mj[%p], %v inplace : !m, i8
+    // expected-error@+1 {{updates it in place}}
+    %m2 = sea.store %m[%p], %v : !m, i8
+    sea.loop.exit 0 (%m1 : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// Rule I: one edge passes %m twice, and one of the two arguments is
+// updated in place
 sea.program @fwd_twice {
   %m0 = sea.mem.nondet "m" [1] : !m
   sea.loop iter(%m0 : !m) exits [^done] {
@@ -88,6 +114,10 @@ sea.program @fwd_twice {
     // expected-error@+1 {{passes one memory version twice}}
     sea.br ^e(%m, %m : !m, !m)
   ^e(%x: !m, %y: !m):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    %y1 = sea.store %y[%p], %v inplace : !m, i8
     sea.loop.exit 0 (%x : !m)
   }
 ^done(%r: !m):
@@ -97,9 +127,34 @@ sea.program @fwd_twice {
 // -----
 
 !m = !sea.mem<!sea.addr<64>, i8>
+// Rule I: a nested loop takes %m after an in-place update of it
+sea.program @iter_after_inplace {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^h(%m: !m):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    // expected-note@+1 {{also consumed here}}
+    %m1 = sea.store %m[%p], %v inplace : !m, i8
+    // expected-error@+1 {{updates it in place}}
+    sea.loop iter(%m : !m) exits [^x] {
+    ^ih(%q: !m):
+      sea.loop.exit 0 (%q : !m)
+    }
+  ^x(%r1: !m):
+    sea.loop.exit 0 (%r1 : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
 // accepted: two levels of forwarding (a join whose edges both pass %m,
-// then ^e), a write of the join's argument on one path, and one version
-// on both edges of a branch
+// then ^e), an in-place write of the join's argument on one path, and one
+// version on both edges of a branch
 sea.program @fwd_ok {
   %m0 = sea.mem.nondet "m" [1] : !m
   %c = sea.nondet "c" [2] : i1
@@ -126,20 +181,140 @@ sea.program @fwd_ok {
 // -----
 
 !m = !sea.mem<!sea.addr<64>, i8>
-// a plain (persistent) update, then a branch forwards the old version
-sea.program @fwd_stale_plain {
+// accepted: on one path the join's argument is %t, updated plainly on
+// the way to the join; on the other it is %t itself; the join's argument
+// is updated in place (its version is %t only on the path without the
+// plain update)
+sea.program @join_ok {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %c = sea.nondet "c" [2] : i1
+  sea.loop iter(%m0 : !m) ins(%c : i1) exits [^done] {
+  ^h(%t: !m, %c_: i1):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    sea.cond_br %c_, ^v(%t : !m), ^w
+  ^w:
+    %k = sea.store %t[%p], %v : !m, i8
+    sea.br ^v(%k : !m)
+  ^v(%x: !m):
+    %x1 = sea.store %x[%p], %v inplace : !m, i8
+    sea.loop.exit 0 (%x1 : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// accepted: an edge passes %m, then two paths: a plain update of %m on
+// one, an in-place update of the argument on the other
+sea.program @diamond_ok {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %c = sea.nondet "c" [2] : i1
+  sea.loop iter(%m0 : !m) ins(%c : i1) exits [^done] {
+  ^h(%m: !m, %c_: i1):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    sea.br ^b(%m : !m)
+  ^b(%y: !m):
+    sea.cond_br %c_, ^l, ^r
+  ^l:
+    %m1 = sea.store %m[%p], %v : !m, i8
+    sea.loop.exit 0 (%m1 : !m)
+  ^r:
+    %y1 = sea.store %y[%p], %v inplace : !m, i8
+    sea.loop.exit 0 (%y1 : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// accepted (Rule L tests the exit's own operand): a plain update, then a
+// branch forwards the old version to the exit
+sea.program @plain_then_forward {
   %m0 = sea.mem.nondet "m" [1] : !m
   sea.loop iter(%m0 : !m) exits [^done] {
   ^h(%m: !m):
     %a = sea.const 0 : i64
     %p = sea.addr.from_int %a : i64 to !sea.addr<64>
     %v = sea.const 1 : i8
-    // expected-note@+1 {{consumed here}}
     %m1 = sea.store %m[%p], %v : !m, i8
-    // expected-error@+1 {{not the last version on its path}}
     sea.br ^e(%m : !m)
   ^e(%x: !m):
     sea.loop.exit 0 (%x : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// accepted: a plain update, the old version forwarded to a block that only
+// reads it
+sea.program @plain_then_read {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^h(%m: !m):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %v : !m, i8
+    sea.br ^r(%m : !m)
+  ^r(%x: !m):
+    %l = sea.load %x[%p] : !m -> i8
+    sea.loop.exit 0 (%m1 : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// accepted: a plain update, then a nested loop on the old version
+sea.program @plain_then_iter {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^h(%m: !m):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %v : !m, i8
+    sea.loop iter(%m : !m) exits [^x] {
+    ^ih(%q: !m):
+      sea.loop.exit 0 (%q : !m)
+    }
+  ^x(%r1: !m):
+    %m2 = sea.store %m1[%p], %v : !m, i8
+    sea.loop.exit 0 (%r1 : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// accepted: one edge passes %m twice, both arguments updated plainly
+sea.program @twice_plain {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^h(%m: !m):
+    sea.br ^e(%m, %m : !m, !m)
+  ^e(%x: !m, %y: !m):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    %x1 = sea.store %x[%p], %v : !m, i8
+    %y1 = sea.store %y[%p], %v : !m, i8
+    sea.loop.exit 0 (%x1 : !m)
   }
 ^done(%r: !m):
   sea.halt

@@ -126,25 +126,27 @@ The values a loop takes and returns are its *state*.
 - Memory follows Mem-SSA as everywhere else. `iter` consumes the initial
   version, as a branch to a block argument does. Linearity and `inplace`
   stay as in Memory.md. A memory the loop only reads is an `ins` operand.
-- Verifier rule: `loop.next`, `loop.exit`, a branch that forwards a
-  memory version to a block argument and a nested loop's `iter` pass the
-  last version on their path, and an `inplace` update takes it.
-  Precisely: of two consumers of one version (Memory.md, "In place": an
+- Verifier rule (last version): `loop.next` and `loop.exit` pass the
+  last version of each memory on their path, never an earlier version.
+  Precisely: no consumer of a memory operand (Memory.md, "In place": an
   update's memory operand, a branch operand, a nested loop's `iter`
-  operand; `sea::isMemConsumer`) on one path of the (acyclic) body, that
-  is, one reaches the other's block (in one block, op order decides), the
-  later one does not pass the version on and neither is an `inplace`
-  update; two plain updates of one version are a persistent fork, as in
-  Memory.md. No terminator, or edge of a branch, passes a memory version
-  twice. An update or a nested loop consumes the version in its own
-  block, so the search starts there; a branch consumes it only on the
-  edges that carry it, so the search starts at those successors
-  (`cond_br %c, ^x(%m), ^y` with `^y: loop.exit 0 (%m)` is linear, and so
-  is `cond_br %c, ^e(%m), ^e(%m)`). A block argument is a version of its
-  own, so the rule refuses a stale name forwarded after an update
-  (`sea.memset %m ...; cond_br %c, ^e(%m), ...`) and an in-place update
-  of a version that a branch already passed on (`cond_br %c, ^j(%m),
-  ^j(%m)` then `sea.memset %m ... inplace` in `^j`). A memory input (`ins`) has no consumer in the
+  operand; `sea::isMemConsumer`) other than the terminator itself may run
+  before the terminator on its path in the (acyclic) body, and no memory
+  version is passed twice. An update or a nested loop consumes the version
+  in its own block; a branch consumes it only on the edges that carry it
+  (`cond_br %c, ^x(%m), ^y` with `^y: loop.exit 0 (%m)` is linear). The
+  rule tests the terminator's own operand: a plain update of `%m`, then
+  `sea.br ^e(%m)` and `^e(%x): loop.exit 0 (%x)`, verifies (Memory.md
+  allows plain consumers to share a version).
+- Verifier rule (in place): Memory.md's, on the body: a version that an
+  `inplace` update consumes has no other consumer on its path, where a
+  block argument counts as the version an edge of the path binds to it.
+  So `sea.memset %m ... inplace` then `cond_br %c, ^e(%m), ^e(%m)` does
+  not verify, nor `cond_br %c, ^j(%m), ^j(%m)` then an in-place update of
+  `%m` in `^j`, nor `sea.br ^e(%m, %m)` when one of the two arguments is
+  updated in place. Two plain updates of one version are a persistent
+  fork and verify. `sea::MemIteration` (SeaOps.h) checks it, and
+  sea-lift-loops runs it on the CFG. A memory input (`ins`) has no consumer in the
   body, and no version is both state and input of one loop. Reads of an earlier
   version are where sea-run and the formal semantics diverge: sea-run
   reads the current buffer, and the semantics reads the version named
@@ -292,12 +294,11 @@ with these choices beyond the steps above:
   reaches the edge's block in the same iteration. For a `sea.br` back
   edge these are the verifier's rules on the lifted loop, which the
   postcondition checks again; for an edge of a `cond_br`, which goes
-  through a new body block, the verifier checks the branch that forwards
-  the version to that block. The CFG check covers exit and feedback edges
-  only, not a stale version forwarded on an edge inside the loop: the
-  verifier refuses such a lifted loop, and the lifter fails its
-  postcondition (`sea-lift-loops.postcondition`) where it should refuse
-  (`lift.memory-linearity`); an open item.
+  through a new body block, the CFG check is the guard. The in-place rule
+  runs on the blocks of the loop outside its inner loops, with the
+  verifier's code (`sea::MemIteration`): an edge into an inner head is
+  the nested loop's `iter`, an exit or feedback edge passes its values to
+  `loop.exit` / `loop.next`.
 - An exit edge that passes a memory input goes to a new block outside
   the body (`<id>.w<k>`), which passes the input itself; the body passes
   only the values it defines (a `loop.exit` of an input would consume

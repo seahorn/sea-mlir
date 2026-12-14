@@ -73,8 +73,10 @@
 //                   is both state and input), an exit or feedback edge
 //                   passes one version twice, or a version passed by an
 //                   exit or feedback edge was consumed earlier on a path
-//                   of the same iteration (the sea.loop verifier's rules,
-//                   on the CFG);
+//                   of the same iteration, or a version an `inplace`
+//                   update consumes has another consumer on a path of the
+//                   iteration, through forwarded block arguments too (the
+//                   sea.loop verifier's rules, on the CFG);
 //   dead-code       an unreachable block uses a value defined in the loop
 //                   (sea-lcssa leaves those uses) or branches into the
 //                   loop at a block other than its head: the moved blocks
@@ -388,6 +390,27 @@ Refusal Lifter::refusal(const Wto &w, unsigned c) {
           break;
       }
     }
+  }
+  // in place (Memory.md), the verifier's rule on the body the loop
+  // becomes: the blocks of C outside its inner loops (those become nested
+  // sea.loops, whose bodies their own components check), one iteration
+  // (no feedback edge), edges that stay in C. An edge into an inner head is
+  // the nested loop's `iter`; an exit or feedback edge passes its values
+  // to loop.exit / loop.next
+  if (!memAt) {
+    MemIteration it(
+        [&](Block *b) { return inC(b) && w.componentOf(b) == c; },
+        [&](Block *b) { return w.position(b); },
+        [&](Block *u, Block *v) { return inC(v) && !w.isFeedback(u, v); });
+    SmallVector<Block *> level;
+    for (Block *b : blocks)
+      if (w.componentOf(b) == c)
+        level.push_back(b);
+    if (std::optional<MemIteration::Conflict> k = it.findInPlaceConflict(level))
+      memRefuse("a memory version that an `inplace` update consumes has "
+                "another consumer on a path of the same iteration (also "
+                "through block arguments a branch binds to it)",
+                k->later);
   }
   if (memAt)
     return {"memory-linearity", memWhy, memAt};
