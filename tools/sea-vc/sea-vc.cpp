@@ -321,7 +321,7 @@ static cl::opt<unsigned>
 static cl::opt<bool> mergeWitnessesOpt(
     "merge-witnesses",
     cl::desc("With --lower: box.all indices share one nondet; default off"),
-    cl::init(false), cl::cat(catLower));
+    cl::init(false), cl::cat(catLower), cl::Hidden);
 
 static cl::list<std::string>
     lowerDisable("lower-disable",
