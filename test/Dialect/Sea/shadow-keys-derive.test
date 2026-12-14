@@ -1,0 +1,16 @@
+REQUIRES: z3
+The cancellations of pair-key arithmetic (add.cancel-neg-sum,
+ptrindex.cancel-neg-sum, shadow.key-copy-diff) derived with z3 at pointer
+widths 1..6 (utils/derive-shadow-keys.py; docs/design/ShadowMemories.md
+3.6: 1..8 by hand). The copy-diff-wide and copy-diff-nohit queries are sat:
+the hit and its bound are needed.
+RUN: %python %sea_src_root/utils/derive-shadow-keys.py --z3 %z3 --widths 1-6 | FileCheck %s
+CHECK-NOT: FAIL
+CHECK: w=6 copy-diff: unsat
+CHECK: w=6 copy-diff-wide: sat
+CHECK: w=6 copy-diff-nohit: sat
+CHECK-NOT: FAIL
+CHECK: derive-shadow-keys: ok
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

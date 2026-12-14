@@ -8,6 +8,13 @@
 // RUN: sea-vc %t.sc.mlir --lower --seam --smt2 | FileCheck %s --check-prefix=QUERY
 // RUN: FileCheck %s --check-prefix=UNSAT < %t.s.out
 // RUN: sea-vc %t.sc.mlir --lower --seam | FileCheck %s --check-prefix=UNSAT
+// RUN: %python %S/../Inputs/shadow-sum.py shadow -M 16 -L 4 --nested > %t.n.mlir
+// RUN: %python %S/../Inputs/shadow-sum.py shadow -M 16 -L 4 --copy --nested > %t.nc.mlir
+// RUN: sea-vc %t.n.mlir --lower --seam --dag-stats > %t.n.out
+// RUN: %python %S/../Inputs/dag-near.py %t.n.out %t.p.out 0.01 | FileCheck %s --check-prefix=NEAR
+// RUN: sea-vc %t.n.mlir --lower --seam --smt2 | FileCheck %s --check-prefix=QUERY
+// RUN: sea-vc %t.nc.mlir --lower --seam --smt2 | FileCheck %s --check-prefix=QUERY
+// RUN: FileCheck %s --check-prefix=UNSAT < %t.n.out
 // RUN: %python %S/../Inputs/shadow-sum.py shadow -M 2 -L 1 --copy > %t.small.mlir
 // RUN: sea-vc %t.small.mlir --lower --seam --seam-check 2>&1 | FileCheck %s --check-prefix=CHECK-FIRINGS
 // Metadata runs and reads of one object at a symbolic row offset A + c
@@ -18,7 +25,9 @@
 // in the bit-blast. A read through a copy keeps a pair key of the source
 // object (shadow.key-copy), whose in-tests are the same w-bit compares,
 // not 2w + 1-bit key arithmetic. The VC of the runs and reads equals the
-// plain memory's (A-SEP) in size, with no premise.
+// plain memory's (A-SEP) in size, with no premise. The same with every
+// address an add over the row pointer, (S + A) + c (--nested): the key's
+// base cancels (add.cancel-neg-sum / ptrindex.cancel-neg-sum).
 // NEAR: dag-near
 // QUERY-NOT: (_ zero_extend 2)
 // QUERY-NOT: #b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000

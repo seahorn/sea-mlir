@@ -241,6 +241,21 @@ Each item is described in full in its entry below.
   check; a nest that breaks a rule stays a CFG nest
   (`lift.memory-linearity`, the warning names the rule and the op);
   before, it lifted it.
+- `sea-vc --seam`: pair keys of shadow memories at a pointer added to a
+  row pointer, (a + r) + i, are pair keys again: the key's base p + (0 -
+  off(p)) kept r + i + (0 - (r + i)) (p's summands flat, off(p) one sum),
+  so every in-test of such a key was a 2w + 1-bit compare. A summand
+  0 - x with x a sum now cancels against x's summands among the others
+  (new rule labels `add.cancel-neg-sum`, `ptrindex.cancel-neg-sum`; exact,
+  under `--seam-cancel-neg`). The source key of a read through a copy
+  between pair-keyed memories, concat(B_s, S + (X - Y)), is concat(B_s,
+  X) when S = Y and otherwise has X - Y = zext(x) - zext(y) as zext(x - y)
+  with the summands x and y share dropped (`shadow.key-copy-diff`, exact
+  where the key is read, under `--seam-shadow-key-copy`). Queries with
+  these shapes change; on test/VC/Inputs/shadow-sum.py `--nested` the VC
+  equals the flat program's (M = 48, L = 16: 3,065 -> 2,679 DAG nodes,
+  Debug solve time 1.8 -> 0.06 s). Derivations:
+  `utils/derive-shadow-keys.py` (docs/design/ShadowMemories.md, 3.6).
 
 - `sea-vc` under `--mem-limit` (or `--z3-param=memory_max_size`) could
   abort (`terminate called after throwing an instance of
