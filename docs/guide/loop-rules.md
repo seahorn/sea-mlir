@@ -810,19 +810,48 @@ examples with their side files.
 
 ## Loops of a CFG program
 
-The rules take `sea.loop`s. `sea-lift-loops` makes them from the CFG
-loops of a program in sea form: run `sea-lcssa`, then `sea-lift-loops`,
-then `sea-stamp-block-ids` to read the head ids. Run `canonicalize`
-before `sea-lift-loops`: without it, a memory that the loop does not
-write, but that the CFG still passes around the loop as an argument of
-the head, stays a state component of the loop, and `effect` refuses it
-with `summarize.effect-other-memory`. For `effect=<h1>+<h2>`, run
-`canonicalize` after `sea-lift-loops` too, before or after
-`sea-stamp-block-ids`: it folds the block that the lifter puts before
-the second loop into the first loop's exit block, which the chain check
-needs (`summarize.effect-loops-chain` otherwise). The test
-`test/VC/loop-rules-effect-lifted.test` in the repository lifts one loop
-and two loops and proves their effect.
+The rules take `sea.loop`s. A program in CFG form (a loop of branches,
+as SeaHorn exports it) gets them from `sea-lift-loops`, which needs the
+program in sea form and loop-closed:
+
+```console
+$ sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 distinct=1 pair=1 strip-markers=true manifest=m.json' prog.mlir -o obl.mlir
+```
+
+- `sea-promote-allocas` turns stack cells that are only loaded and stored
+  whole, at constant offsets, into variables (one per slot), and
+  `sea-lower-seaimp` makes them SSA values. A loop counter kept in such a
+  cell becomes an integer state component of the lifted loop. Without it
+  the counter's stores are writes of the loop to a second object, and the
+  rules refuse the loop (`summarize.write-base`), or its offsets are loads
+  from memory, not functions of the state (`summarize.write-not-state`).
+  The pass prints `promote: program=<p> objects=<n> promoted=<p>
+  kept=<k> slots=<s>`, and a cell it keeps in memory gets a warning
+  `promote.kept-<reason>` (docs/design/PromoteAllocas.md lists the
+  reasons). A cell through which the loop itself writes with a memset
+  (the tile's buffer) stays: `range-op`.
+- Run `canonicalize` before `sea-lift-loops`: it removes the pointer
+  arithmetic the promotion leaves without uses, and without it a memory
+  that the loop does not write, but that the CFG still passes around the
+  loop as an argument of the head, stays a state component of the loop,
+  and `effect` refuses it with `summarize.effect-other-memory`.
+- `sea-stamp-block-ids` runs after the lift: the head ids name the
+  `sea.loop` ops. Read the id with `--sea-dump-loops=format=wto` on the
+  lifted program.
+- For `effect=<h1>+<h2>`, run `canonicalize` after `sea-lift-loops` too,
+  before or after `sea-stamp-block-ids`: it folds the block that the
+  lifter puts before the second loop into the first loop's exit block,
+  which the chain check needs (`summarize.effect-loops-chain` otherwise).
+- The generated functions take the lifted loop's integer state in the
+  order of the head's arguments, then the integer inputs; the manifest's
+  `functions` entry lists them.
+
+The tests in the repository carry complete examples.
+`test/VC/loop-rules-effect-lifted.test` lifts one loop and two loops and
+proves their effect. `test/VC/promote-allocas-loop-rules.test` starts
+from a counter cell that is the offset of a 32-byte tile and proves
+footprint, distinct and pair, with a short-step mutant that fails
+the summary and an overlapping one that fails the pair program.
 
 ## What this rests on
 
@@ -860,7 +889,8 @@ the loop marked `refused`.
 | `summarize.effect-write-op` | an effect loop writes with something other than a constant-length `sea.memset` | the effect rule covers constant-length memsets only; use `footprint` or `pair` |
 | `summarize.effect-exit-writes` | an exit passes a memory written in the exiting iteration | put the exit test before the iteration's writes |
 | `summarize.effect-other-memory` | the loop carries a second memory as state | if the loop does not write it, run `canonicalize` before `sea-lift-loops` |
-| `summarize.write-not-state` | a write offset or length that is not a function of the head's arguments | `distinct`, `effect` and `pair` need offsets computed from the state and inputs |
+| `summarize.write-not-state` | a write offset or length that is not a function of the head's arguments | `distinct`, `effect` and `pair` need offsets computed from the state and inputs; a counter in a stack cell: [Loops of a CFG program](#loops-of-a-cfg-program) |
+| `summarize.write-base` | the loop writes through two `ins` pointers (for a CFG loop: often a counter kept in a stack cell) | [Loops of a CFG program](#loops-of-a-cfg-program): `sea-promote-allocas` first |
 | `summarize.write-memory-kind` | the written memory is not a byte memory (data or shadow) indexed by `!sea.ptr<64>` | |
 | `summarize.mem-pointer-pieces`, `summarize.mem-tracked` | the program stores pointers into memory, or uses modification tracking | summaries do not cover these yet |
 

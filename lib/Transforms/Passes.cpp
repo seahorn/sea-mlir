@@ -166,6 +166,7 @@
 #include "sea/Transforms/LiftLoops.h"
 #include "sea/Transforms/Link.h"
 #include "sea/Transforms/LoopWrites.h"
+#include "sea/Transforms/PromoteAllocas.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
 #include "sea/Transforms/StampBlockIds.h"
@@ -511,6 +512,7 @@ void registerPasses() {
   registerPass([] { return createMergeWitnessesPass(); });
   registerPass([] { return createLowerSeaImpPass(); });
   registerPass([] { return createEraseMemSsaPass(); });
+  registerPass([] { return createPromoteAllocasPass(); });
   registerPass([] { return createLowerPtrIndexPass(); });
   registerPass([] { return createCheckAlignPass(); });
   registerPass([] { return createCheckPtrIndexPass(); });

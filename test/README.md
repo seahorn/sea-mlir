@@ -183,6 +183,16 @@ An oracle checks meaning against an independent reference. Today:
   least 80% of the loops of reducible programs are lifted
   (docs/design/PureLoops.md).
 
+- `Transforms/promote-allocas-random.test` + `unittests/PromoteAllocas`:
+  sea-promote-allocas on random seaimp programs over random CFGs with
+  private cells (scalars, three-slot structs, objects allocated in loops),
+  a decoy for each escape reason, non-linear second memories and
+  int-to-ptr programs, lowered by sea-lower-seaimp: on the same inputs (a
+  promoted slot's initial nondet is the cells the original reads) the
+  program and its promoted form reach the same status with the same
+  prints, and every object gets the verdict its kind expects
+  (docs/design/PromoteAllocas.md).
+
 Coming: expected verdicts of benchmark programs, verdict diffs against
 SeaHorn BMC.
 

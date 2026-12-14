@@ -112,5 +112,13 @@ UNDEF: [call.undefined]
 RUN: not sea-vc obl.mlir --link=fill-defs.mlir --lower 2>&1 | FileCheck %s --check-prefix=SYM
 SYM: [vc.box-set-symbolic]
 
+# Loops of a CFG program (last: it writes obl.mlir and m.json again)
+RUN: cp %S/Inputs/prog.mlir %t/
+RUN: sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 distinct=1 pair=1 strip-markers=true manifest=m.json' prog.mlir -o obl.mlir 2>&1 | FileCheck %s --check-prefix=CFG
+CFG: promote: program=tiles objects=2 promoted=1 kept=1 slots=1
+RUN: FileCheck %s --check-prefix=CFGDECL < obl.mlir
+CFGDECL-DAG: sea.func private @tiles.loop.1.inv(i32, i32) -> i1
+CFGDECL-DAG: sea.program @tiles.pair.1
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

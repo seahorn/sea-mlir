@@ -116,6 +116,18 @@ TYPICAL:
                                           #   root -> `seaimp.var "mem" init
                                           #   %v`; sea.mem.fill ->
                                           #   seaimp.mem.fill
+  sea-opt p.mlir --sea-promote-allocas --sea-lower-seaimp
+                                          # private stack cells (whole
+                                          #   integer loads / stores at
+                                          #   constant offsets, no escape)
+                                          #   -> seaimp.var per slot -> SSA;
+                                          #   kept: warning
+                                          #   promote.kept-<reason>; lines
+                                          #   promote: / promote.kept: on
+                                          #   stderr; before sea-lcssa +
+                                          #   sea-lift-loops for the loop
+                                          #   rules (docs/design/
+                                          #   PromoteAllocas.md)
   sea-opt p.mlir --sea-dump-loops=format=wto -o /dev/null
                                           # each program's weak topological
                                           #   order (wto.* key: value lines
@@ -143,7 +155,7 @@ TYPICAL:
 
 OUTPUT: the module on stdout; diagnostics on stderr as
 `<file>:<line>:<col>: error: <message>`. sea-dump-loops{format=wto} writes
-its wto.* lines to stderr.
+its wto.* lines to stderr, sea-promote-allocas its promote: lines.
 
 STATUS CODES: 0 ok; 1 parse, verify or pass failure.
 )";

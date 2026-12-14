@@ -1,0 +1,15 @@
+ORACLE (test/README.md): sea-promote-allocas vs the interpreter
+(docs/design/PromoteAllocas.md; unittests/PromoteAllocas): on random
+seaimp programs over random CFGs with private cells (scalars, structs of
+three slots, objects allocated in loops), decoys for each escape reason,
+non-linear second memories and int-to-ptr programs, lowered by
+sea-lower-seaimp, the interpreter on P and on sea-lower-seaimp of
+sea-promote-allocas(P), given the same inputs (a promoted slot's initial
+nondet = the cells the original reads), reaches the same status with the
+same prints; every object gets the verdict its kind expects.
+
+RUN: sea-promote-allocas-test | FileCheck %s
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

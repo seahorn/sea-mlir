@@ -79,6 +79,7 @@ llvm_config.add_tool_substitutions(
         "sea-loop-pair2-test",
         "sea-loop-effect2-test",
         "sea-lift-loops-test",
+        "sea-promote-allocas-test",
         "sea-block-order-test",
     ],
     [sea_test_bin_dir],
