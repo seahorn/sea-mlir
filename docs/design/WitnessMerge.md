@@ -160,7 +160,7 @@ value must satisfy every assumed claim at once). So:
   lowers its program without the merge.
 - `sea-vc` runs the merge only in the plain safety job: with
   `--split-asserts`, `--check-inb`, `--check-align`, `--check-ptr-index`,
-  `--range-fold=check`, `--ptr-companion=check`,
+  `--check-shadow-start`, `--range-fold=check`, `--ptr-companion=check`,
   `--seam-check-inb-premise` or `--reach` it is not run (warning
   `vc.merge-witnesses-job`). The check jobs drop the program's asserts and
   add checks of their own, which would sit on witness-dependent addresses

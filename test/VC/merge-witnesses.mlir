@@ -7,6 +7,7 @@
 // RUN: sea-vc %s --program=apart --lower --seam --ackermannize=off --check-inb --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--check-inb
 // RUN: sea-vc %s --program=apart --lower --check-align --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--check-align
 // RUN: sea-vc %s --program=apart --lower --check-ptr-index --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--check-ptr-index
+// RUN: sea-vc %s --program=apart --lower --check-shadow-start --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--check-shadow-start
 // RUN: sea-vc %s --program=apart --lower --range-fold=check --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--range-fold=check
 // RUN: sea-vc %s --program=apart --lower --seam --ptr-companion=check --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--ptr-companion=check
 // RUN: sea-vc %s --program=apart --lower --seam --seam-check-inb-premise --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--seam-check-inb-premise

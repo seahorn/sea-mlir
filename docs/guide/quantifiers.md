@@ -290,7 +290,8 @@ The equivalence holds for the safety query only. A job that turns
 assertions into assumptions, drops them for checks of its own, or asks
 about reachability runs without the merge and warns
 `vc.merge-witnesses-job`: `--split-asserts`, `--check-inb`,
-`--check-align`, `--check-ptr-index`, `--range-fold=check`,
+`--check-align`, `--check-ptr-index`, `--check-shadow-start`,
+`--range-fold=check`,
 `--ptr-companion=check`, `--seam-check-inb-premise` and `--reach`. The
 query of `--unroll-check-cuts` is made without it as well. Run alone,
 `sea-split-asserts` refuses a merged program
