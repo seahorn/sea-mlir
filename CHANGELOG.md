@@ -44,6 +44,12 @@ Each item is described in full in its entry below.
 
 ### Changes
 
+- Documented: z3 can stop seconds past `--timeout` (its timeout is a
+  flag it polls; after the deadline its QF_BV tactic still builds and
+  frees the SAT solver's model converter terms, about 3.5 s on a 1 GB
+  clause database, 130.8 s seen at `--timeout=120`); an external
+  `timeout` around sea-vc needs a margin (docs/reference/limitations.md,
+  "Running").
 - `--split-asserts` marks the program's asserts before the lowering's
   first fold (sccp), not after the memory lowering, so every assert of
   the program as given has a `split-asserts.part` line and is

@@ -118,6 +118,8 @@ FOOT-GUNS:
   - --timeout bounds the solver's check only, not lowering, encoding or the
     SeaM rewrite: a VC blowup runs past it. Bound those with --mem-limit,
     --max-nodes (exit 8) or an external `timeout`; --progress shows the phase.
+    z3 itself can stop seconds past --timeout (a check is stopped only where
+    z3 polls its limit): give an external timeout a margin (limitations.md).
   - --mem-limit is RLIMIT_AS (address space, not resident memory): set it
     above the expected resident size with headroom; macOS ignores it
     (warning vc.mem-limit-unenforced; solver limits only).

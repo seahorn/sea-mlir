@@ -107,6 +107,20 @@
   encoding, SeaM rewriting) is not bounded by it, and large exports have
   needed tens of GB. Use an external `timeout` and `--mem-limit`; there is
   no memory limit by default.
+- z3 can stop seconds past `--timeout`. Its timeout sets a flag that z3
+  reads only at some points of its work. A step that does not read it runs
+  to its end after the deadline. Measured on a QF_BV query whose SAT stage
+  held about 1 GB of clauses: after the deadline, z3's tactic built and
+  freed terms of the SAT solver's model converter for about 3.5 s, which
+  also doubled z3's peak memory. This happened in 2 of 3 runs at
+  `--timeout=20`; the other run stopped within 0.6 s. At `--timeout=120`,
+  a part of `--split-asserts` stopped after 130.8 s. `solve-time` reports
+  the real time. Calling z3's interrupt from a watchdog at the deadline
+  would not help: it sets the same flag. When you wrap `sea-vc` in an
+  external `timeout`, add a margin: for example 25 % of `--timeout`, and
+  at least 30 s, plus the time to generate the VC. Yices (a watchdog thread
+  that calls `yices_stop_search`) and Bitwuzla (`time-limit-per`) were
+  not measured.
 - When the static in-bounds check finds an access that leaves its object
   (`vc.seam-out-of-object`), `sea-vc` warns, names the accesses with where
   they land, and keeps the premises: an `unsat` then holds only if those

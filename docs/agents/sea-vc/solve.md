@@ -51,7 +51,10 @@ The details behind the `sea-vc --help` category `solve` and the workflow topics 
                                  #   memory (GB: RLIMIT_AS, z3
                                  #   memory_max_size, Bitwuzla memory-limit);
                                  #   either one gives result: unknown,
-                                 #   status 3
+                                 #   status 3; z3 can stop seconds
+                                 #   after the deadline (it polls the
+                                 #   limit; limitations.md): an external
+                                 #   timeout needs a margin
                                  #   --timeout does not bound VC generation
                                  #   (lowering, encoding, the SeaM rewrite);
                                  #   a run whose VC generation may not
