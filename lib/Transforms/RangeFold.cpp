@@ -4,9 +4,12 @@
 //===- RangeFold.cpp - fold values that integer ranges settle -------------===//
 //
 // sea-range-fold (docs/design/RangeFold.md): a sea.icmp, an i1 sea.and /
-// sea.or / sea.xor, or the condition of a sea.select whose value the integer
-// ranges of its operands settle, at its position, is folded: the icmp / i1
-// op is replaced by the constant, the select by the arm it takes.
+// sea.or / sea.xor, a sea.addr.cmp, or the condition of a sea.select whose
+// value the integer ranges of its operands settle, at its position, is
+// folded: the icmp / i1 op / addr.cmp is replaced by the constant, the
+// select by the arm it takes. An address's range is a segment's base, or
+// the sum of an addr.add (mod 2^w), or a from_int's integer: a null test
+// base + off != 0 folds when off's range keeps the sum from wrapping.
 //
 // Ranges are computed at fold time, per candidate (value tracking, not a
 // dataflow analysis: the facts depend on the candidate's position): the
@@ -17,13 +20,15 @@
 //     leaf (a load, a nondet, a block argument, an op without the
 //     interface, or the depth cap) has the full range;
 //   - intersected, at every value of the walk, with the facts on that value
-//     whose sea.assume dominates the candidate: same block, before it; or
+//     whose sea.assume or sea.assert dominates the candidate (an assert:
+//     an execution past it passed it; one that fails it stops there, with
+//     the same first failure, as in sea-assume-fold): same block, before it; or
 //     a block that dominates its block (mlir::DominanceInfo). A fact from
 //     anywhere else is never used (a non-dominating fact can make a
 //     verdict wrong).
-// A fact is a simple bound: `sea.assume c` with c a sea.icmp of a value x
-// and a constant (either order, any predicate; `ne` only at the ends of
-// x's range, else it is a hole and skipped), or an i1 sea.and or its
+// A fact is a simple bound: `sea.assume c` / `sea.assert c` with c a sea.icmp
+// of a value x and a constant (either order, any predicate; `ne` only at the
+// ends of x's range, else it is a hole and skipped), or an i1 sea.and or its
 // select form `select a, b, false` (nested, matchConnective) of such
 // conjuncts. A bound on sext(y) / zext(y) is also one on y (inverted
 // exactly, RangeFold.h). Anything else is not a fact; each such conjunct is
@@ -53,9 +58,10 @@
 //   Produces (mode=check): for every such candidate, right after it (the
 //     select: right before it), `sea.assert (icmp eq v, k)` of the settled
 //     value k; nothing is folded; the program's own asserts are dropped
-//     (reach-site markers kept, as sea-check-align). unsat = every fold
-//     the pass makes is valid. Checked: one assert per fold, none of the
-//     program's.
+//     (reach-site markers kept, as sea-check-align), but those whose fact
+//     a fold used become assumes (all of them with keep-asserts). unsat =
+//     every fold the pass makes is valid. Checked: one assert per fold,
+//     none of the program's.
 //   Reports: the counters (kRangeFoldStatsAttr on the program; the
 //     lower.range-fold log).
 //
@@ -71,6 +77,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/Interfaces/Utils/InferIntRangeCommon.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -256,14 +263,15 @@ ConstantIntRanges rangeBeforeExt(const ConstantIntRanges &r, bool isSigned,
 namespace {
 
 struct Fact {
+  /// the sea.assume or sea.assert whose condition gives the bound
   Operation *assume;
   ConstantIntRanges range;
 };
 
 struct Counters {
-  uint64_t icmp = 0, boolean = 0, select = 0, facts = 0, factsSkipped = 0,
-           factsUsed = 0, noFacts = 0, depthCap = 0, empty = 0, wrapFlags = 0,
-           queries = 0;
+  uint64_t icmp = 0, boolean = 0, select = 0, addr = 0, facts = 0,
+           factsSkipped = 0, factsUsed = 0, noFacts = 0, depthCap = 0,
+           empty = 0, wrapFlags = 0, queries = 0, assertFacts = 0;
 };
 
 bool isWrapFlagged(Operation *op) {
@@ -280,11 +288,15 @@ bool isWrapFlagged(Operation *op) {
 
 bool isI1(Value v) { return v.getType().isInteger(1); }
 
-/// The facts of a program: per value, the simple bounds and their assumes.
+/// The facts of a program: per value, the simple bounds and the assumes
+/// and asserts that give them.
 class FactIndex {
 public:
   explicit FactIndex(ProgramOp program, Counters &n) : n(n) {
-    program.walk([&](AssumeOp a) { add(a); });
+    program.walk([&](Operation *op) {
+      if (isa<AssumeOp, AssertOp>(op))
+        add(op, op->getOperand(0));
+    });
   }
   ArrayRef<Fact> of(Value v) const {
     auto it = facts.find(v);
@@ -292,8 +304,8 @@ public:
   }
 
 private:
-  void add(AssumeOp a) {
-    SmallVector<Value> todo{a.getCond()};
+  void add(Operation *a, Value cond) {
+    SmallVector<Value> todo{cond};
     while (!todo.empty()) {
       Value c = todo.pop_back_val();
       // `and` and its select form `select a, b, false` (AssumeFold.h)
@@ -305,11 +317,13 @@ private:
       APInt k;
       if (matchPattern(c, m_ConstantInt(&k)) && k.isOne())
         continue; // `and true, ...`: no constraint
-      if (!bound(c, a))
+      // facts / facts-skipped count the assumes' bounds only (an assert's
+      // bounds count where a fold uses them: assert-facts)
+      if (!bound(c, a) && isa<AssumeOp>(a))
         ++n.factsSkipped;
     }
   }
-  bool bound(Value c, AssumeOp a) {
+  bool bound(Value c, Operation *a) {
     auto cmp = c.getDefiningOp<ICmpOp>();
     if (!cmp)
       return false;
@@ -329,7 +343,8 @@ private:
     std::optional<ConstantIntRanges> r = boundOfPredicate(p, k);
     if (!r)
       return false;
-    ++n.facts;
+    if (isa<AssumeOp>(a))
+      ++n.facts;
     facts[x].push_back({a, *r});
     // exactly inverted through extensions
     while (Operation *def = x.getDefiningOp()) {
@@ -394,6 +409,8 @@ public:
       ConstantIntRanges n = tightenRange(r.intersection(f.range));
       if (!(n == r)) {
         ++factsUsed;
+        if (isa<AssertOp>(f.assume))
+          assertsUsed.insert(f.assume);
         r = n;
       }
     }
@@ -406,8 +423,36 @@ public:
     return r;
   }
 
+  /// The range of an address value, as its w-bit number: a segment's base;
+  /// addr.add of an address and an offset, the sum mod 2^w (the transfer
+  /// function of sea.add without flags, as addr.add's semantics is that sum,
+  /// Semantics.cpp); addr.from_int / from_bits of an integer, its range;
+  /// anything else the full range. No fact is on an address.
+  ConstantIntRanges addrRange(Value a, unsigned depth = 0) {
+    unsigned w = cast<AddrType>(a.getType()).getWidth();
+    Operation *def = a.getDefiningOp();
+    if (auto seg = dyn_cast_if_present<SegmentOp>(def))
+      return ConstantIntRanges::constant(seg.getBase());
+    if (depth >= maxDepth) {
+      ++capHits;
+      return ConstantIntRanges::maxRange(w);
+    }
+    if (auto add = dyn_cast_if_present<AddrAddOp>(def)) {
+      ConstantIntRanges b = addrRange(add.getAddr(), depth + 1);
+      ConstantIntRanges o = range(add.getOffset(), depth + 1);
+      if (isEmptyRange(b) || isEmptyRange(o))
+        return emptyRange(w);
+      return tightenRange(intrange::inferAdd({b, o}));
+    }
+    if (isa_and_present<AddrFromIntOp, AddrFromBitsOp>(def))
+      return range(def->getOperand(0), depth + 1);
+    return ConstantIntRanges::maxRange(w);
+  }
+
   bool empty = false, wrapFlags = false;
   unsigned factsUsed = 0, capHits = 0;
+  /// the asserts whose facts narrowed a range of this query
+  llvm::SmallPtrSet<Operation *, 4> assertsUsed;
 
 private:
   const FactIndex &facts;
@@ -424,9 +469,10 @@ public:
 
   RangeFoldPass() = default;
   RangeFoldPass(const RangeFoldPass &other) : PassWrapper(other) {}
-  RangeFoldPass(RangeFoldMode m, unsigned depth) {
+  RangeFoldPass(RangeFoldMode m, unsigned depth, bool keep = false) {
     mode = m == RangeFoldMode::Check ? "check" : "fold";
     maxDepth = depth;
+    keepAsserts = keep;
   }
 
   StringRef getArgument() const final { return "sea-range-fold"; }
@@ -443,12 +489,45 @@ public:
       llvm::cl::desc("fold (default) or check (assert every fold, drop the "
                      "program's asserts)"),
       llvm::cl::init("fold")};
+  Option<bool> keepAsserts{
+      *this, "keep-asserts",
+      llvm::cl::desc("mode=check: every assert of the program becomes an "
+                     "assume, not only those whose facts a fold used "
+                     "(default false: those are dropped)"),
+      llvm::cl::init(false)};
   Option<unsigned> maxDepth{
       *this, "max-depth",
       llvm::cl::desc("Ops deep the range walk goes from a candidate (untuned; "
                      "default 12)"),
       llvm::cl::init(12)};
 };
+
+/// sea's icmp predicate as the range library's (as SeaIntRanges.cpp).
+intrange::CmpPredicate toIntRangePred(ICmpPredicate p) {
+  switch (p) {
+  case ICmpPredicate::eq:
+    return intrange::CmpPredicate::eq;
+  case ICmpPredicate::ne:
+    return intrange::CmpPredicate::ne;
+  case ICmpPredicate::slt:
+    return intrange::CmpPredicate::slt;
+  case ICmpPredicate::sle:
+    return intrange::CmpPredicate::sle;
+  case ICmpPredicate::sgt:
+    return intrange::CmpPredicate::sgt;
+  case ICmpPredicate::sge:
+    return intrange::CmpPredicate::sge;
+  case ICmpPredicate::ult:
+    return intrange::CmpPredicate::ult;
+  case ICmpPredicate::ule:
+    return intrange::CmpPredicate::ule;
+  case ICmpPredicate::ugt:
+    return intrange::CmpPredicate::ugt;
+  case ICmpPredicate::uge:
+    return intrange::CmpPredicate::uge;
+  }
+  llvm_unreachable("unknown icmp predicate");
+}
 
 bool allConstantOperands(Operation *op) {
   return llvm::all_of(op->getOperands(),
@@ -472,7 +551,7 @@ void RangeFoldPass::runOnOperation() {
     program.walk([&](AssertOp a) { original.push_back(a); });
   SmallVector<Operation *> candidates;
   program.walk([&](Operation *op) {
-    if (isa<ICmpOp>(op) ||
+    if (isa<ICmpOp, AddrCmpOp>(op) ||
         (isa<AndOp, OrOp, XorOp>(op) && isI1(op->getResult(0))) ||
         isa<SelectOp>(op))
       candidates.push_back(op);
@@ -486,6 +565,9 @@ void RangeFoldPass::runOnOperation() {
     Value target;
     APInt k;
   };
+  // the asserts whose facts some fold used (mode=check keeps them, as
+  // assumes)
+  llvm::SmallPtrSet<Operation *, 16> assertFacts;
   SmallVector<Decision> decisions;
   for (Operation *op : candidates) {
     if (!dom.isReachableFromEntry(op->getBlock()))
@@ -497,7 +579,20 @@ void RangeFoldPass::runOnOperation() {
       continue;
     ++n.queries;
     RangeQuery q(facts, dom, op, maxDepth);
-    ConstantIntRanges r = q.range(target);
+    // an address compare: the two addresses' ranges decide it as the
+    // icmp of their numbers would (addr.cmp's semantics, Semantics.cpp)
+    ConstantIntRanges r = ConstantIntRanges::maxRange(1);
+    if (auto ac = dyn_cast<AddrCmpOp>(op)) {
+      ConstantIntRanges l = q.addrRange(ac.getLhs()),
+                        rr = q.addrRange(ac.getRhs());
+      if (isEmptyRange(l) || isEmptyRange(rr))
+        q.empty = true;
+      else if (std::optional<bool> v = intrange::evaluatePred(
+                   toIntRangePred(ac.getPredicate()), l, rr))
+        r = ConstantIntRanges::constant(APInt(1, *v));
+    } else {
+      r = q.range(target);
+    }
     if (q.capHits)
       ++n.depthCap;
     if (q.empty) {
@@ -507,8 +602,17 @@ void RangeFoldPass::runOnOperation() {
     std::optional<APInt> k = r.getConstantValue();
     if (!k)
       continue;
-    StringRef kind = sel ? "select" : isa<ICmpOp>(op) ? "icmp" : "bool";
-    ++(sel ? n.select : isa<ICmpOp>(op) ? n.icmp : n.boolean);
+    StringRef kind = sel                  ? "select"
+                     : isa<ICmpOp>(op)    ? "icmp"
+                     : isa<AddrCmpOp>(op) ? "addr"
+                                          : "bool";
+    ++(sel                  ? n.select
+       : isa<ICmpOp>(op)    ? n.icmp
+       : isa<AddrCmpOp>(op) ? n.addr
+                            : n.boolean);
+    if (!q.assertsUsed.empty())
+      ++n.assertFacts;
+    assertFacts.insert(q.assertsUsed.begin(), q.assertsUsed.end());
     n.factsUsed += q.factsUsed;
     if (!q.factsUsed)
       ++n.noFacts;
@@ -568,10 +672,20 @@ void RangeFoldPass::runOnOperation() {
   if (check) {
     OpBuilder mb(ctx);
     for (AssertOp a : original) {
+      // an assert whose fact a fold used: an assume here, so the check of
+      // that fold has the fact (an execution reaches the fold only past
+      // the assert holding; a failure of a fold's check is the first
+      // failure of its path, so later assumes do not restrict it)
       if (Attribute site = a->getAttr(kReachSiteAttr)) {
         mb.setInsertionPoint(a);
         createReachSiteMarker(mb, a.getLoc(), a->getName().getStringRef(),
                               site);
+      }
+      if (keepAsserts || assertFacts.contains(a)) {
+        mb.setInsertionPoint(a);
+        auto as = AssumeOp::create(mb, a.getLoc(), a.getCond());
+        as->setDiscardableAttrs(a->getDiscardableAttrDictionary());
+        as->removeAttr(kReachSiteAttr);
       }
       a.erase();
     }
@@ -592,6 +706,8 @@ void RangeFoldPass::runOnOperation() {
         NamedAttribute(StringAttr::get(ctx, key), IntegerAttr::get(i64, v)));
   };
   stat("icmp", n.icmp);
+  stat("addr", n.addr);
+  stat("assert-facts", n.assertFacts);
   stat("bool", n.boolean);
   stat("select", n.select);
   stat("checks", checks);
@@ -607,6 +723,8 @@ void RangeFoldPass::runOnOperation() {
   SEA_LOG(logRangeFold, log::Flow)
       .kv("mode", StringRef(mode))
       .kv("icmp", n.icmp)
+      .kv("addr", n.addr)
+      .kv("assert-facts", n.assertFacts)
       .kv("bool", n.boolean)
       .kv("select", n.select)
       .kv("checks", checks)
@@ -627,6 +745,11 @@ void RangeFoldPass::runOnOperation() {
 std::unique_ptr<Pass> createRangeFoldPass(RangeFoldMode mode,
                                           unsigned maxDepth) {
   return std::make_unique<RangeFoldPass>(mode, maxDepth);
+}
+
+std::unique_ptr<Pass> createRangeFoldPass(RangeFoldMode mode, bool keepAsserts,
+                                          unsigned maxDepth) {
+  return std::make_unique<RangeFoldPass>(mode, maxDepth, keepAsserts);
 }
 
 std::unique_ptr<Pass> createRangeFoldPass() {

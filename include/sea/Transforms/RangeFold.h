@@ -28,6 +28,12 @@ namespace sea {
 std::unique_ptr<mlir::Pass> createRangeFoldPass(RangeFoldMode mode,
                                                 unsigned maxDepth = 12);
 std::unique_ptr<mlir::Pass> createRangeFoldPass();
+/// \p keepAsserts: mode=check turns every assert of the program into an
+/// assume (the check jobs' checks, which their premises rest on), not only
+/// those whose facts a fold used.
+std::unique_ptr<mlir::Pass> createRangeFoldPass(RangeFoldMode mode,
+                                                bool keepAsserts,
+                                                unsigned maxDepth = 12);
 
 /// On the sea.program after sea-range-fold: its counters (a dictionary of
 /// i64 attributes, the keys of `vc.range-fold`).

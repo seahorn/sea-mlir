@@ -23,7 +23,8 @@ The pass folds the comparison in the program, before the VC.
 ## What it folds
 
 Candidates: every `sea.icmp`, every i1 `sea.and` / `sea.or` / `sea.xor`,
-and the condition of every `sea.select`. A candidate whose range at its
+the condition of every `sea.select`, and every `sea.addr.cmp` (below,
+"Address compares"). A candidate whose range at its
 position is one value is replaced: the icmp or i1 op by `sea.const`, the
 select by the arm it takes. An op whose operands are all constants is left
 to the folders (canonicalize). canonicalize then folds what the constants
@@ -45,7 +46,7 @@ an unsigned and a signed interval):
    block argument, a memory, address or pointer op): the full range. There
    is no memory reasoning: a load is a leaf, refined only by facts on that
    same SSA value.
-2. Intersected with every fact on `v` whose `sea.assume` dominates `P`
+2. Intersected with every fact on `v` whose `sea.assume` or `sea.assert` dominates `P`
    (`mlir::DominanceInfo::properlyDominates`: same block and before `P`, or
    in a block that dominates `P`'s block). Facts apply at every value of the
    walk, not only at leaves (`sext x` in the motivating case).
@@ -59,7 +60,7 @@ The walk is memoized per candidate. An empty range (contradictory facts:
 
 ## Facts
 
-A fact is a simple bound: `sea.assume c` where `c` is `sea.icmp pred x, C`
+A fact is a simple bound: `sea.assume c` or `sea.assert c` where `c` is `sea.icmp pred x, C`
 or `sea.icmp pred C, x` (C a constant, any predicate), or an i1 `sea.and`,
 nested, of such conjuncts (a conjunct `true` adds nothing). `eq` gives a
 point; `ne` gives an interval only when C is an end of the unsigned or
@@ -72,11 +73,37 @@ the comparison) is not a fact and is counted (`facts-skipped`). A bound on
 conjunction too (`matchConnective`, docs/design/AssumeFold.md, "Select
 form"; `test/VC/assume-fold.mlir` @select_and).
 
+An assert is a fact for the points it dominates, as in sea-assume-fold
+(AssumeFold.md, "Exact"): an execution continues past an assert only if
+it held, and one that fails it stops there, failing the same first
+assert with the fold or without it. A later assert is never a fact for
+an earlier point. In `sea-vc --lower` the pass runs after
+sea-merge-asserts, whose program has one assert, before the halt: no
+fact. The `--check-inb` job runs it with every bounds check in place
+(CheckInb.md, "Range fold"), where the earlier checks are the facts that
+settle later ones. `facts` and `facts-skipped` count the assumes' bounds
+only; `assert-facts` counts the folds that used an assert's.
+
 No per-value cache of facts. Caching a fact as a value's range for all uses
 when its assume "dominates every use" is not sound as stated: the assume's
 own condition uses the value before the assume, and a candidate there (the
 icmp the assume tests) would fold to `true` by its own fact. The dominance
 check per fact and candidate is cheap (one dominator-tree query).
+
+## Address compares
+
+`sea.addr.cmp pred, a, b` compares the two addresses as w-bit numbers
+(`evalICmp`, Semantics.cpp). The range of an address: a `sea.segment`'s
+base; `sea.addr.add a, x`, the sum of the ranges of `a` and `x` by the
+transfer function of `sea.add` without flags (addr.add is that sum,
+modulo 2^w: a possible wrap gives the full range); `sea.addr.from_int` /
+`from_bits` of an integer, its range; anything else (a block argument, a
+load, `sea.ptr.index`) the full range. No fact is on an address; the
+offsets' facts reach it through the sum. The fold this is for: the null
+test of a bounds check, `base + off != null` (null is the segment of base
+0), settled when `off`'s range keeps the sum away from 0. It uses no
+premise (not A-NOWRAP): the range shows the sum does not wrap. Counted
+`addr`.
 
 ## Soundness
 
@@ -88,6 +115,20 @@ has at `P`; a range of one value is its value in every execution reaching
 `P`, and every use of `P`'s result is dominated by `P`. There is no
 circularity: a fact from `A` is used only at points `A` dominates, while
 `A`'s condition is computed before `A`.
+
+A dominating assert `S` is a fact by first failure (AssumeFold.md,
+"Exact"): an execution that reaches `P` passed `S` holding, so the fact
+holds at `P` as for an assume; one that fails `S` stops there, the first
+failure of its path, before `P`, and fails the same first assert with the
+fold or without it. The answer (the first failing assert, or none) is
+unchanged. An assert after `P` or in a sibling branch is never used
+(`test/Transforms/range-fold.mlir` @assert_later, @assert_sibling).
+
+An address compare folds by the same ranges: the range of `base + off`
+is the sum of the two ranges modulo 2^w (`sea.addr.add` is that sum), so
+an address outside it is not a value of the sum on any execution; no
+premise (A-NOWRAP or another) is used (@addr_null, @addr_wrap_edge,
+@addr_below_edge).
 
 A fact from a non-dominating assume is never used: a sibling branch's assume
 or an assume after the use (such a fact can give a wrong unsat);
@@ -143,7 +184,12 @@ mattered).
 `mode=check` folds nothing: after each candidate it would fold (before a
 select) it inserts `sea.assert (icmp eq v, k)` for the settled value `k`,
 and drops the program's own asserts (reach-site markers kept, as
-`sea-check-align`). `sea-vc --lower --range-fold=check` answers unsat iff
+`sea-check-align`), except those whose fact a fold used: they become
+assumes, so the fold's check has the fact (a failure of a fold's check is
+the first failure of its path; the merged and split forms do not let a
+later assume restrict it). `keep-asserts=true` turns every assert into
+an assume (the `--check-inb` job: the bounds checks, on which the parts'
+premises rest). `sea-vc --lower --range-fold=check` answers unsat iff
 every fold the pass would make is valid on every execution (within the
 bound) of the VC encoding, which ignores nsw / nuw: a fold that uses a flag
 (`wrap-flags`) can fail the check job only on executions the flag rules
@@ -176,8 +222,8 @@ On the program as the attribute `sea.range_fold`, printed by sea-vc as
 `vc.range-fold: mode=on|check ...` and by the log `lower.range-fold`
 (level 1 per run, level 2 per fold with its location):
 
-- `icmp`, `bool`, `select`: folds by kind; `checks`: asserts of the check
-  job;
+- `icmp`, `addr`, `bool`, `select`: folds by kind; `checks`: asserts of
+  the check job; `assert-facts`: folds that used an assert's fact;
 - `queries`: candidates looked at; `facts`: simple bounds found (before the
   steps through extensions); `facts-skipped`: conjuncts that are not simple
   bounds; `facts-used`: fact intersections that narrowed a range in a fold;

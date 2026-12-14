@@ -389,5 +389,129 @@ sea.program @check_select {
 }
 
 
+// A dominating assert is a fact too (first failure: an execution past it
+// passed it): x <= 5 from the assert settles x < 9 after it, and the
+// counters say a fold used an assert (assert-facts = 1). mode=check keeps
+// that assert as an assume (the fold's check needs the fact); the program's
+// other assert, whose fact no fold used, is dropped.
+// CHECK-LABEL: sea.program @assert_fact
+// CHECK-SAME: "assert-facts" = 1 : i64
+// CHECK-SAME: icmp = 1 : i64
+// CHK-LABEL: sea.program @assert_fact
+// CHK: %[[LE:.*]] = sea.icmp ule
+// CHK-NEXT: sea.assume %[[LE]] {sea.inb_check = 0 : i64}
+// CHK: sea.assert
+// CHK-NOT: sea.assert
+// CHK: sea.halt
+sea.program @assert_fact {
+  %c5 = sea.const 5 : i8
+  %c9 = sea.const 9 : i8
+  %x = sea.nondet "x" [0] : i8
+  %le = sea.icmp ule, %x, %c5 : i8
+  sea.assert %le {sea.inb_check = 0 : i64}
+  %ok = sea.icmp ult, %x, %c9 : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// An assert after the candidate is no fact for it.
+// CHECK-LABEL: sea.program @assert_later
+// CHECK-SAME: "assert-facts" = 0 : i64
+// CHECK-SAME: icmp = 0 : i64
+sea.program @assert_later {
+  %c5 = sea.const 5 : i8
+  %c9 = sea.const 9 : i8
+  %x = sea.nondet "x" [0] : i8
+  %ok = sea.icmp ult, %x, %c9 : i8
+  %le = sea.icmp ule, %x, %c5 : i8
+  sea.assert %le
+  sea.assert %ok
+  sea.halt
+}
+
+// An address compare: a placed object's base plus an offset in [0, 63]
+// lies in [B, B + 63], which holds no 0: the test against null folds
+// (addr = 1). The same object plus a free offset can wrap to 0: no fold.
+// CHECK-LABEL: sea.program @addr_null
+// CHECK-SAME: addr = 1 : i64
+// CHECK: sea.addr.cmp ne, %{{.*}}, %{{.*}} : !sea.addr<64>
+// CHECK-NOT: sea.addr.cmp
+// CHECK: sea.halt
+sea.program @addr_null {
+  %c64 = sea.const 64 : i64
+  %null = sea.segment "null" base 0 : i64 size 0 : i64 align 4611686018427387904 kind "null" : !sea.addr<64>
+  %o = sea.segment "heap.1" base 134512640 : i64 size 64 : i64 align 8 kind "heap" : !sea.addr<64>
+  %i = sea.nondet "i" [0] : i64
+  %lt = sea.icmp ult, %i, %c64 : i64
+  sea.assume %lt
+  %p = sea.addr.add %o, %i : !sea.addr<64>, i64
+  %nn = sea.addr.cmp ne, %p, %null : !sea.addr<64>
+  %j = sea.nondet "j" [1] : i64
+  %q = sea.addr.add %o, %j : !sea.addr<64>, i64
+  %nq = sea.addr.cmp ne, %q, %null : !sea.addr<64>
+  %ok = sea.and %nn, %nq : i1
+  sea.assert %ok
+  sea.halt
+}
+
+// An assert in a sibling branch is no fact at the join (it does not
+// dominate it): x < 5 asserted in one arm does not settle x < 9 after the
+// join.
+// CHECK-LABEL: sea.program @assert_sibling
+// CHECK-SAME: "assert-facts" = 0 : i64
+// CHECK-SAME: icmp = 0 : i64
+sea.program @assert_sibling {
+  %c5 = sea.const 5 : i8
+  %c9 = sea.const 9 : i8
+  %x = sea.nondet "x" [0] : i8
+  %c = sea.nondet "c" [1] : i1
+  sea.cond_br %c, ^a, ^b
+^a:
+  %lt5 = sea.icmp ult, %x, %c5 : i8
+  sea.assert %lt5
+  sea.br ^j
+^b:
+  sea.br ^j
+^j:
+  %ok = sea.icmp ult, %x, %c9 : i8
+  sea.assert %ok
+  sea.halt
+}
+
+// The null test at the wrap boundary (8-bit addresses, an object at 248):
+// an offset below 9 reaches 248 + 8 = 256 = 0 (mod 2^8), no fold; below 8
+// the sum is at most 255, the test folds.
+// CHECK-LABEL: sea.program @addr_wrap_edge
+// CHECK-SAME: addr = 0 : i64
+// CHECK: sea.addr.cmp ne
+// CHECK-LABEL: sea.program @addr_below_edge
+// CHECK-SAME: addr = 1 : i64
+// CHECK-NOT: sea.addr.cmp
+// CHECK: sea.halt
+sea.program @addr_wrap_edge {
+  %c9 = sea.const 9 : i8
+  %null = sea.segment "null" base 0 : i8 size 0 : i8 align 64 kind "null" : !sea.addr<8>
+  %o = sea.segment "heap.1" base 248 : i8 size 8 : i8 align 8 kind "heap" : !sea.addr<8>
+  %i = sea.nondet "i" [0] : i8
+  %lt = sea.icmp ult, %i, %c9 : i8
+  sea.assume %lt
+  %p = sea.addr.add %o, %i : !sea.addr<8>, i8
+  %nn = sea.addr.cmp ne, %p, %null : !sea.addr<8>
+  sea.assert %nn
+  sea.halt
+}
+sea.program @addr_below_edge {
+  %c8 = sea.const 8 : i8
+  %null = sea.segment "null" base 0 : i8 size 0 : i8 align 64 kind "null" : !sea.addr<8>
+  %o = sea.segment "heap.1" base 248 : i8 size 8 : i8 align 8 kind "heap" : !sea.addr<8>
+  %i = sea.nondet "i" [0] : i8
+  %lt = sea.icmp ult, %i, %c8 : i8
+  sea.assume %lt
+  %p = sea.addr.add %o, %i : !sea.addr<8>, i8
+  %nn = sea.addr.cmp ne, %p, %null : !sea.addr<8>
+  sea.assert %nn
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
