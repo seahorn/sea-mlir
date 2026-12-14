@@ -507,6 +507,73 @@ $ sea-vc box-ramp.mlir --lower --mem=lambda
 result: unsat
 ```
 
+## Cost of the index form
+
+When a claim quantifies over the cells of one row of a two-dimensional
+object, with row start `R = obj + pitch * r`, write the bound variable
+relative to `R`: `ptr.add(R, t)` with `t` in `[0, len)`. The other form
+has an index `j` that ranges over object offsets, and the claim tests
+`j - (pitch * r + c)` for the row. The two state the same claim. In the
+object form the symbolic term `pitch * r` does not cancel against the
+offsets of the accesses, and the bit-blasted query is many times larger.
+In one measurement the object form had about 13 times more bit-blast
+expressions and 12 times more conflicts, and took 50 times longer or
+more (about 1 s against about 60 s).
+
+```mlir
+// Object-relative: j is an offset in obj; the row test mentions pitch * r.
+%row = sea.mul %pitch, %r : i64
+%hi = sea.add %row, %len : i64
+%true = sea.const 1 : i1
+%bad = sea.box.all (%j) = (0) to (%hi) {
+  %in = sea.icmp uge, %j, %row : i64
+  %p = sea.ptr.add %obj, %j : !sea.ptr<64>, i64
+  %x = sea.load %m[%p] : !m -> i8
+  %e = sea.icmp eq, %x, %v : i8
+  %out = sea.xor %in, %true : i1
+  %ok = sea.or %out, %e : i1
+  sea.yield %ok
+}
+
+// Row-relative: the same claim after the change of variable j = pitch * r + t.
+%R = sea.ptr.add %obj, %row : !sea.ptr<64>, i64
+%good = sea.box.all (%t) = (0) to (%len) {
+  %p = sea.ptr.add %R, %t : !sea.ptr<64>, i64
+  %x = sea.load %m[%p] : !m -> i8
+  %e = sea.icmp eq, %x, %v : i8
+  sea.yield %e
+}
+```
+
+Rewrite a claim in the first form to the second by that change of
+variable.
+
+## Large jobs: --z3-aig-max-memory
+
+After bit-blasting, z3's QF_BV tactic simplifies the circuit (simplify,
+solve-eqs, aig) only while the process has allocated less than
+`tactic.qfbv.aig.max_memory`. The default is z3's 300 MB. It is low on
+purpose: a job that reaches it has a query that grew, and the cause is
+worth a look first. A job that reaches it solves the unsimplified
+circuit, which can be much slower. In one case, `--z3-aig-max-memory=16000`
+took a job from 1142 s to 41 s, and its peak memory went down too.
+
+`--z3-aig-max-memory=<MB>` sets the parameter, in MB, for one run
+(`--z3-param=tactic.qfbv.aig.max_memory=...` names the same parameter;
+give one of the two). To see whether a job reached the guard:
+
+- the warning `smt.aig-limit-exceeded` is printed when z3's peak
+  allocation in the process reached the limit. The peak
+  (`smt.z3-max-memory-mb`) counts earlier queries of the process, so the
+  warning is a hint. With `--z3-param=verbose=10`, a missing `(aig` line
+  after `(bit-blast` shows that the steps were skipped.
+- the `smt.z3-max-memory-mb` line gives the peak and, as
+  `aig-max-memory=`, the limit in force.
+
+For a large shadow or quantifier job, set the option on that job, after
+checking its memory budget: the simplification of a large circuit needs
+the memory. The default stays as it is.
+
 ## Other jobs
 
 - `--split-asserts`: each assertion is a part. A claim is lowered at its
