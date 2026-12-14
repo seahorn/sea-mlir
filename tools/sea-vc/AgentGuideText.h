@@ -269,6 +269,12 @@ FOOT-GUNS:
     (warning smt.aig-limit-exceeded): a sign the query grew; raise it per
     job with --z3-aig-max-memory, never by default.
 
+SPEED: --range-fold=on on the normal lowering (off by default) folds
+comparisons the integer ranges settle; no premise but the counted nsw / nuw
+flags (wrap-flags=, an upper bound); --range-fold=check checks it
+(docs/agents/sea-vc/lower.md, "SPEED"). --split-asserts does not run it:
+add --range-fold=on.
+
 MORE: docs/agents/slow-vc.md (steps 0-8), docs/agents/blowups.md (census,
 growth, switches), docs/agents/sea-vc/slow.md (every stats and budget line),
 docs/agents/sea-vc/ackermann.md, docs/agents/sea-vc/encode.md,
@@ -429,7 +435,8 @@ JOBS (premise -> command -> unsat means):
   GEP flags  sea-vc p.mlir --lower --check-ptr-index
              every used inbounds / nusw / nuw promise of sea.ptr.index
   ranges     sea-vc p.mlir --lower --range-fold=check
-             every fold of --range-fold=on is valid
+             every fold of --range-fold=on is valid, checked under the
+             nsw / nuw flags it used (also the job's: --check-inb-range-fold)
   job folds  --check-inb ... --check-inb-range-fold=check
              every fold of the job's range fold (under=range-fold)
   A-PTRINT   sea-vc p.mlir --lower --seam --ptr-companion=check

@@ -176,8 +176,9 @@ semantics. The upstream functions use the flags when the op carries them
 `test/VC/range-fold.mlir` @wrap (x in [0, 10], `x + 250 nuw`) is sat
 without the fold (the encoding wraps) and unsat with it (the flag says no
 wrap), the intended answer. Folds whose walk met a flagged op are counted
-(`wrap-flags`, informational, an over-count: the flag may not have
-mattered).
+(`wrap-flags`, informational). The count is an upper bound: it counts every
+fold whose range walk passed a flagged op, whether or not the flag changed
+the result.
 
 ## The paranoid job: `--range-fold=check`
 
@@ -191,12 +192,14 @@ later assume restrict it). `keep-asserts=true` turns every assert into
 an assume (the `--check-inb` job: the bounds checks, on which the parts'
 premises rest). `sea-vc --lower --range-fold=check` answers unsat iff
 every fold the pass would make is valid on every execution (within the
-bound) of the VC encoding, which ignores nsw / nuw: a fold that uses a flag
-(`wrap-flags`) can fail the check job only on executions the flag rules
-out (@wrap: check sat). The `--check-inb` job's check
-(`--check-inb-range-fold=check`) runs `sea-wrap-flags{mode=assume}` after
-the pass, so its folds are checked under the flags (CheckInb.md, "Range
-fold"). Not combined with `--check-align` or `--check-ptr-index`
+bound) of the VC encoding, which ignores nsw / nuw. Both the standalone
+check and the `--check-inb` job's check (`--check-inb-range-fold=check`)
+run `sea-wrap-flags{mode=assume}` after the pass (then expand the
+intrinsics it makes), so the folds are checked under the flags: a flag is
+an assume before its op, a fold that needs it is valid (@wrap: check
+unsat), and a sat is a wrong fold, not a broken flag. `wrap-flags=` is
+printed on the `vc.range-fold` line in check mode too (CheckInb.md,
+"Range fold"). Not combined with `--check-align` or `--check-ptr-index`
 (`vc.check-jobs`). Both modes decide every candidate first, on the
 unmodified program, and only then fold or insert the checks, so the check
 job covers exactly the folds a fold run makes (deciding and folding in one
@@ -232,7 +235,7 @@ On the program as the attribute `sea.range_fold`, printed by sea-vc as
   bounds; `facts-used`: fact intersections that narrowed a range in a fold;
   `no-facts`: folds that used no fact (the ranges alone decide);
 - `depth-cap`: candidates whose walk hit `max-depth`; `empty`: candidates
-  under contradictory facts; `wrap-flags`: folds that met a flagged op.
+  under contradictory facts; `wrap-flags`: folds that met a flagged op (an upper bound: the flag may not have changed the result).
 
 ## Loads of the same cell
 

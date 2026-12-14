@@ -298,7 +298,7 @@ ignores fields it does not know and checks `format` and `version`.
 | `program` | the program's name |
 | `args` | the job's command line, without the binary |
 | `counters` | `{checks, static, left, zero_length}`, as on the `check-inb:` line, `{folded, parts, trivial}`, as on `check-inb.split:`, and `range_folded`, the checks the job's range fold settled (`checks-folded=`) |
-| `range_fold` | the job's range fold: `{mode, folds, checks_folded, wrap_flags}` (`on`, `off` or `check`; its folds; the checks it settled; the folds that used an `nsw` / `nuw` flag, on which the answer then rests) |
+| `range_fold` | the job's range fold: `{mode, folds, checks_folded, wrap_flags}` (`on`, `off` or `check`; its folds; the checks it settled; the folds whose range walk passed an `nsw` / `nuw` flag, an upper bound of the folds that used one, on which the answer then rests) |
 | `parts` | one object per part that needs a solver, in order (a trivial part, whose assert folded to true, is counted, not listed) |
 | `discharge` | the job-level inputs of `check-inb.discharges` (below): `pointer_width`; `largest_object` (decimal string, units: the largest placed object, null aside); `nowrap_implied` (`largest_object` < 2^(pointer_width-1)); `null_noop` (checks that pass for memhavoc(null), plus memhavocs the lowering guarded or dropped for it); `shadow_room` (0: the shadow accesses an interim premise once checked, before pair keys, docs/design/ShadowMemories.md); `under` (the job's own contributions to `under=`, sorted: `addr0-is-null`, `memhavoc-null-noop` when `null_noop` > 0, `ptrint-provenance` when `--ptr-int-idiom` rewrote any idiom, `symbolic-size-bound`, `ptr-meta-intact` when a check or the program's own query read a loaded pointer's metadata without the address check, `ptr-int-copy-inb` when a check compared the address and the program has an integer load from a pointer-holding memory and an integer write into one or a pointer store or memmove that may cover part of a stored pointer, `lemma-obligations` when no part checks the lemmas' obligations, the job's `*-assume` warning kinds) |
 
@@ -618,7 +618,8 @@ binding semantics (RangeFold.md), which the VC encoding drops (the value
 wraps), so such a fold can settle a check the parts would answer sat on
 an execution the flag rules out. The reliance is counted (`wrap-flags=`
 on the line, `range_fold.wrap_flags` in the manifest), not an assumption
-line; `=check` checks those folds under the flags. The answer names
+line. The count is an upper bound: it counts every fold whose range walk
+passed a flagged op, whether or not the flag changed the result; `=check` checks those folds under the flags. The answer names
 `range-fold` in `under=` and in the manifest's `discharge.under` when the
 fold folded anything.
 

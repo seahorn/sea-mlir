@@ -433,6 +433,11 @@ replay mismatch (status 2). The other uses of the input program in the
 one query (`--replay-original`, `--reach`) are refused with
 `--split-asserts`.
 
+`--split-asserts` does not run the range fold by itself (unlike
+`--check-inb`, whose own fold is `--check-inb-range-fold`). A client that
+wants folded asserts to disappear before the split adds `--range-fold=on`
+(RangeFold.md).
+
 `--split-asserts` needs `--lower` (`vc.split-asserts-config`) and is
 refused with `--check-inb`, `--check-align`, `--check-ptr-index`,
 `--reach`, `--range-fold=check`, `--ptr-companion=check`,

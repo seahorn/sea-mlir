@@ -12,7 +12,9 @@ The details behind the `sea-vc --help` category `lower` and the workflow topics 
   no sea.assert (every path ends in sea.unreachable): statically safe.
 ```
 
-nsw / nuw flags are binding semantics (a front end that does not trust them strips them: sea-wrap-flags mode=drop). The VC encoding ignores them (the value wraps, as in SeaHorn: an over-approximation); --range-fold=on uses them (counted: vc.range-fold wrap-flags=). sea-wrap-flags turns them into assumes or asserts.
+nsw / nuw flags are binding semantics (a front end that does not trust them strips them: sea-wrap-flags mode=drop). The VC encoding ignores them (the value wraps, as in SeaHorn: an over-approximation); --range-fold=on uses them (counted: vc.range-fold wrap-flags=, an upper bound: every fold whose range walk passed a flagged op, whether or not the flag changed the result). sea-wrap-flags turns them into assumes or asserts.
+
+<a id="speed-passes"></a>SPEED: a client that needs speed runs the MLIR-to-MLIR passes, in particular `--range-fold=on` on the normal lowering (it stays off by default). It folds a `sea.icmp`, an i1 op, a select condition or an address compare that the integer ranges settle, with the simple bounds of the dominating assumes and asserts as facts, so branches, selects and Ackermann constraints that depend on them disappear before the VC is built. It rests on no premise except the counted `nsw` / `nuw` flags (`vc.range-fold: wrap-flags=`, an upper bound). `sea-vc p.mlir --lower --range-fold=check` checks the folds the same run would make, under the flags: unsat means every fold is valid ([Range folding](../../design/RangeFold.md)).
 
 The module holds sea.program ops, sea.func macros (docs/design/PureFunctions.md) and sea.lemma lemmas (docs/design/Lemmas.md); any other top-level op is error input.top-level-op. Lemmas are lowered first, before the macro inlining (sea-lower-lemmas): each sea.apply becomes assert requires / assume ensures, and every program gets each lemma's obligation as a branch, so one run checks them all (`lemmas:` line; --check-inb, --check-align and --check-ptr-index, which drop the program's asserts, lower each application to assume (requires => ensures) with no obligation branch instead, sea-lower-lemmas{mode=assume-implication}: their answers rest on the obligations, assume.lemma-obligations, checked by the program's own run; --recover-asserts refuses lemmas, and the three check jobs a program lowered before (sea.lemmas), lemma.job; --reach runs on the lowered program, its unreachable answers resting on the obligations, assume.lemma-obligations; lemmas need --lower, lemma.lower; under --split-asserts-only, split-asserts.under lists lemma.<L> for each obligation not checked whole). Macros may come from side files, --link=<file> (repeatable; --agent=solve, docs/agents/sea-vc/solve.md), linked right after parsing. sea-vc inlines every sea.call (sea-inline-calls) right after parsing and linking, in every program, before any other step: the lowering, the summaries, the unrolling and --replay-original see the macros' ops, located callsite(<macro op> at <call>), so assert-at and prints name the macro with inlined-at= the call.
 
@@ -153,9 +155,11 @@ sea.box.set (cell p + stride\*t := f(t) for t \< n, a pure integer body; docs/de
                                  #   facts-skipped= facts-used= icmp=
                                  #   no-facts= queries= select=
                                  #   wrap-flags= (folds whose walk met an
-                                 #   op with nsw / nuw: they use the flag
+                                 #   op with nsw / nuw: an upper bound of
+                                 #   the folds that used the flag
                                  #   semantics, which the VC encoding
-                                 #   over-approximates)
+                                 #   over-approximates; =check checks the
+                                 #   folds under the flags)
   sea-vc p.mlir --lower --seam --expand-memmove=K  # a memmove of a
                                  #   constant length <= K bytes as copies:
                                  #   loads of every source byte, then

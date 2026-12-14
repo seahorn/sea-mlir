@@ -585,7 +585,7 @@ static cl::opt<bool> recoverAssertsMarkers(
 static cl::opt<bool> splitAssertsOpt(
     "split-asserts",
     cl::desc("With --lower: one part per assert, earlier asserts assumed; "
-             "default off"),
+             "no range fold unless --range-fold=on; default off"),
     cl::init(false), cl::cat(catChecks));
 static cl::opt<std::string> splitAssertsDir(
     "split-asserts-dir",
