@@ -5,9 +5,9 @@
 // iteration) is the offset of a 32-byte memset tile in a second object of
 // 256 bytes; the trip count n is at most 8. After the promotion the cell
 // is an integer state component of the lifted loop, and footprint,
-// distinct and pair prove the loop under --seam, in bounds. The effect
-// rule refuses such a lifted loop (summarize.effect-exit-memory): not run
-// here.
+// distinct and pair prove the loop under --seam, in bounds. With a claim
+// after the loop (every byte below lim is 1), effect applies to the lifted
+// loop and proves the claim; a tile one byte short fails sea.loop.value.
 // RUN: rm -rf %t && split-file --leading-lines %s %t
 // DEFINE: %{pipe} = sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids
 // DEFINE: %{rules} = --sea-summarize-loops='generate=inv footprint=1 distinct=1 pair=1 strip-markers=true manifest=%t/m.json'
@@ -38,6 +38,21 @@
 // RUN: %{vc} --program=overlap.pair.1 %t/obl.mlir | FileCheck %s --check-prefix=OVERLAP
 // OVERLAP: replay: assert-op: {{.*}} name=sea.pair.disjoint
 // OVERLAP: result: sat
+
+// Effect (eff.mlir: the loop followed by the claim; a separate run, as
+// effect needs a loop whose exit passes the written memory): the
+// obligations and the claim hold, in bounds. A 31-byte tile under the
+// 32-byte footprint leaves a byte of each tile unset: sea.loop.value
+// fails, a replayed run.
+// RUN: sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 strip-markers=true manifest=%t/me.json' %t/eff.mlir -o %t/obl-eff.mlir 2> /dev/null
+// RUN: FileCheck %s --check-prefix=EFFMAN --implicit-check-not=refus < %t/me.json
+// EFFMAN-COUNT-2: "rule": "effect",
+// RUN: %{vc} --program=fill %t/obl-eff.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --ackermannize=off --check-inb --program=fill %t/obl-eff.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=gap %t/obl-eff.mlir | FileCheck %s --check-prefix=GAP
+// GAP: replay: assert-op: {{.*}} name=sea.loop.value
+// GAP: validate: {{.*}} mismatches=0
+// GAP: result: sat
 
 // Without the promotion the counter's stores are writes of the loop to a
 // second object: the rules refuse the loop.
@@ -158,6 +173,107 @@ sea.program @overlap {
   sea.halt
 }
 
+//--- eff.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+// The tile loop, then a claim on every byte below lim.
+sea.program @fill {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %c32i = sea.const 32 : i32
+  %lim = sea.mul %n, %c32i : i32
+  %sz = sea.const 256 : i64
+  %c4 = sea.const 4 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %cell = sea.alloca %c4 align 4 [3] label "off" : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [4] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  %m2 = sea.store %m1[%cell], %c0 inplace align 4 : !m, i32
+  sea.br ^head(%m2 : !m)
+^head(%m: !m):
+  %off = sea.load %m[%cell] align 4 : !m -> i32
+  %lt = sea.icmp slt, %off, %lim : i32
+  sea.cond_br %lt, ^body, ^done
+^body:
+  %w = sea.sext %off : i32 to i64
+  %p = sea.ptr.add %a, %w : !sea.ptr<64>, i64
+  %one = sea.const 1 : i8
+  %len = sea.const 32 : i64
+  %m3 = sea.memset %m[%p], %one, %len inplace : !m
+  %step = sea.const 32 : i32
+  %off1 = sea.add %off, %step : i32
+  %m4 = sea.store %m3[%cell], %off1 inplace align 4 : !m, i32
+  sea.br ^head(%m4 : !m)
+^done:
+  %j = sea.nondet "j" [5] : i32
+  %j0 = sea.icmp sge, %j, %c0 : i32
+  %j1 = sea.icmp slt, %j, %lim : i32
+  %jin = sea.and %j0, %j1 : i1
+  sea.assume %jin
+  %jw = sea.sext %j : i32 to i64
+  %pj = sea.ptr.add %a, %jw : !sea.ptr<64>, i64
+  %vj = sea.load %m[%pj] : !m -> i8
+  %one8 = sea.const 1 : i8
+  %eq = sea.icmp eq, %vj, %one8 : i8
+  sea.assert %eq
+  sea.halt
+}
+
+// A 31-byte tile under a step of 32.
+sea.program @gap {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %c32i = sea.const 32 : i32
+  %lim = sea.mul %n, %c32i : i32
+  %sz = sea.const 256 : i64
+  %c4 = sea.const 4 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %cell = sea.alloca %c4 align 4 [3] label "off" : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [4] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  %m2 = sea.store %m1[%cell], %c0 inplace align 4 : !m, i32
+  sea.br ^head(%m2 : !m)
+^head(%m: !m):
+  %off = sea.load %m[%cell] align 4 : !m -> i32
+  %lt = sea.icmp slt, %off, %lim : i32
+  sea.cond_br %lt, ^body, ^done
+^body:
+  %w = sea.sext %off : i32 to i64
+  %p = sea.ptr.add %a, %w : !sea.ptr<64>, i64
+  %one = sea.const 1 : i8
+  %len = sea.const 31 : i64
+  %m3 = sea.memset %m[%p], %one, %len inplace : !m
+  %step = sea.const 32 : i32
+  %off1 = sea.add %off, %step : i32
+  %m4 = sea.store %m3[%cell], %off1 inplace align 4 : !m, i32
+  sea.br ^head(%m4 : !m)
+^done:
+  %j = sea.nondet "j" [5] : i32
+  %j0 = sea.icmp sge, %j, %c0 : i32
+  %j1 = sea.icmp slt, %j, %lim : i32
+  %jin = sea.and %j0, %j1 : i1
+  sea.assume %jin
+  %jw = sea.sext %j : i32 to i64
+  %pj = sea.ptr.add %a, %jw : !sea.ptr<64>, i64
+  %vj = sea.load %m[%pj] : !m -> i8
+  %one8 = sea.const 1 : i8
+  %eq = sea.icmp eq, %vj, %one8 : i8
+  sea.assert %eq
+  sea.halt
+}
+
 //--- defs.mlir
 // 0 <= off <= lim <= 256, off a multiple of k
 sea.func @tiles.inv(%off: i32, %lim: i32, %k: i32) -> i1 {
@@ -222,6 +338,49 @@ sea.func @overlap.loop.1.fp.len(%off: i32, %lim: i32) -> i64 {
 }
 sea.func @overlap.loop.1.rank(%off: i32, %lim: i32) -> i64 {
   %w = sea.sext %off : i32 to i64
+  sea.return %w : i64
+}
+// effect: every written byte is 1; leaving, the written range is [0, lim)
+sea.func @fill.loop.1.inv(%off: i32, %lim: i32) -> i1 {
+  %k = sea.const 32 : i32
+  %r = sea.call @tiles.inv(%off, %lim, %k) : (i32, i32, i32) -> i1
+  sea.return %r : i1
+}
+sea.func @fill.loop.1.fp.lo(%off: i32, %lim: i32) -> i64 {
+  %w = sea.sext %off : i32 to i64
+  sea.return %w : i64
+}
+sea.func @fill.loop.1.fp.len(%off: i32, %lim: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @fill.loop.1.effect.value(%e: i64, %lim: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @fill.loop.1.effect.count.0(%lim: i32) -> i64 {
+  %w = sea.sext %lim : i32 to i64
+  sea.return %w : i64
+}
+sea.func @gap.loop.1.inv(%off: i32, %lim: i32) -> i1 {
+  %k = sea.const 32 : i32
+  %r = sea.call @tiles.inv(%off, %lim, %k) : (i32, i32, i32) -> i1
+  sea.return %r : i1
+}
+sea.func @gap.loop.1.fp.lo(%off: i32, %lim: i32) -> i64 {
+  %w = sea.sext %off : i32 to i64
+  sea.return %w : i64
+}
+sea.func @gap.loop.1.fp.len(%off: i32, %lim: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @gap.loop.1.effect.value(%e: i64, %lim: i32) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @gap.loop.1.effect.count.0(%lim: i32) -> i64 {
+  %w = sea.sext %lim : i32 to i64
   sea.return %w : i64
 }
 

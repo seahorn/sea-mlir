@@ -207,6 +207,16 @@ Each item is described in full in its entry below.
   before). docs/guide/loop-rules.md, "Loops of a CFG program": run
   `canonicalize` before `sea-lift-loops`, and after it for an effect over
   two loops.
+- New pass `sea-opt --sea-promote-allocas` (opt-in, not in `sea-vc`):
+  a stack object (`sea.alloca`) whose pointer is only loaded from and
+  stored to whole, at constant offsets, becomes `seaimp.var`s, one per
+  slot; `sea-lower-seaimp` then makes them SSA values. A loop counter
+  kept in such a cell becomes an integer state component of the lifted
+  loop, so the loop write rules apply to it. Per program it prints
+  `promote: program=<p> objects=<n> promoted=<n> kept=<n> slots=<n>` and
+  `promote.kept: program=<p> reason=<r> count=<n>`, and warns
+  `promote.kept-<reason>` per kept object (docs/design/PromoteAllocas.md;
+  docs/guide/loop-rules.md, "Loops of a CFG program").
 
 ### Fixes
 

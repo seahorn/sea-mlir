@@ -850,8 +850,9 @@ The tests in the repository carry complete examples.
 `test/VC/loop-rules-effect-lifted.test` lifts one loop and two loops and
 proves their effect. `test/VC/promote-allocas-loop-rules.test` starts
 from a counter cell that is the offset of a 32-byte tile and proves
-footprint, distinct and pair, with a short-step mutant that fails
-the summary and an overlapping one that fails the pair program.
+footprint, distinct, pair and, with a claim after the loop, effect. Its
+mutants: a short step fails the summary, an overlapping step fails the
+pair program, a tile one byte short fails `sea.loop.value`.
 
 ## What this rests on
 
