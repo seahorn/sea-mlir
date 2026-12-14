@@ -193,11 +193,12 @@ K x m range tests and grows quadratically. `--merge-witnesses` (with
 2. `sea-merge-witnesses` replaces the indices of one type by one shared
    nondet (callee `witness.<k>`), never two in one conjunct of an
    assertion: a claim that reads two indices (a two-dimensional box) keeps
-   them apart. An address `ptr.add(ptr.add(b, o), t)` whose base and
-   offsets do not depend on any index is re-indexed to `ptr.add(b, c)`
-   with `t = c - o`, so that the claims read one address `b + c`; b is
-   the deepest base the claims' addresses share, such as a row base
-   `ptr.add(obj, s)` that every claim starts from.
+   them apart. An address `ptr.add(ptr.add(p, o), t)` whose base and
+   offsets do not depend on any index is re-indexed to `ptr.add(p, c)`
+   with `t = c - o`, so that the claims read one address `p + c`. p is
+   chosen per object: the deepest base that the claims over that object
+   share, such as a row base `ptr.add(obj, s)` that each of them starts
+   from. A claim alone on its object keeps its own address.
 
 The merged program fails if and only if the original fails: each run of
 the merged program is a run of the original, and for a run of the

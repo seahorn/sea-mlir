@@ -69,9 +69,9 @@ sea.program @reindex {
 // CHECK: %[[R:.*]] = sea.ptr.add %[[B:.*]], %[[S:.*]] : !sea.ptr<64>, i64
 // CHECK-NEXT: %[[A:.*]] = sea.ptr.add %[[R]], %[[C]] : !sea.ptr<64>, i64
 // CHECK-NOT: sea.ptr.add %[[B]], %[[C]]
-// CHECK: sea.sub %[[C]], %[[O1:[^ ]*]] : i64
+// CHECK: sea.sub %[[C]], %[[O1:[0-9]+]] : i64
 // CHECK: sea.load %{{.*}}[%[[A]]]
-// CHECK: sea.sub %[[C]], %[[O2:[^ ]*]] : i64
+// CHECK: sea.sub %[[C]], %[[O2:[0-9]+]] : i64
 // CHECK: sea.load %{{.*}}[%[[A]]]
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @row_base {

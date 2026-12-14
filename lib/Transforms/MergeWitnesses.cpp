@@ -116,8 +116,9 @@ public:
                    llvm::cl::init(false)};
   Option<bool> reindex{
       *this, "reindex",
-      llvm::cl::desc("Re-index ptr.add(ptr.add(b, o), w) to ptr.add(b, c) "
-                     "with w = c - o"),
+      llvm::cl::desc("Re-index ptr.add(q, w) to ptr.add(p, c), p the deepest "
+                     "base of q's chain the class's members over one object "
+                     "share, with w = c - (offsets of q above p)"),
       llvm::cl::init(true)};
 };
 

@@ -223,8 +223,9 @@ rules in docs/agents/rules.md, "IR handles").
   assume, the index marked `sea.witness`; docs/design/BoxAll.md),
   `sea-merge-witnesses` (nondets whose forward cone through pure ops and
   loads reaches only assert conditions share one nondet per type, no two
-  in one conjunct of an assert; `ptr.add(ptr.add(b, o), w)` re-indexed to
-  `ptr.add(b, c)`, w = c - o; candidates the `sea.witness`-marked nondets,
+  in one conjunct of an assert; `ptr.add(ptr.add(p, o), w)` re-indexed to
+  `ptr.add(p, c)`, w = c - o, p the deepest base the class's chains over
+  one object share; candidates the `sea.witness`-marked nondets,
   `all=true` every one; exact for the safety query; `sea-vc
   --merge-witnesses` (off by default) runs it after sea-lower-box-all in
   witness form, not in the jobs that assume or drop asserts;

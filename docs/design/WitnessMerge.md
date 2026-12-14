@@ -229,9 +229,10 @@ On the program (`sea.merge_witnesses`) and in sea-vc's output:
 reindexed= shared= unused= witnesses=` (candidates: nondets tried;
 witnesses: those whose cone passed; unused: witnesses that reach no
 assert; merged: witnesses replaced by a shared nondet; shared: the shared
-nondets; reindexed: members re-indexed; refused-assume / -branch /
--control / -print / -flags / -effect / -nested, nested: a nondet in a
-nested region such as a sea.loop body). A program with a CFG cycle gets
+nondets; reindexed: members whose address reads the shared nondet
+directly (a member alone with its base, p = q, included); refused-assume
+/ -branch / -control / -print / -flags / -effect / -nested, nested: a
+nondet in a nested region such as a sea.loop body). A program with a CFG cycle gets
 `cyclic=1 merged=0` only. `vc.box-all` gains `witness=` (the indices made
 in witness form). Log tag `lower.merge-witnesses`.
 
@@ -265,27 +266,29 @@ A synthetic loop with K memsets of 8 bytes per iteration (pair program;
 | 64 | 10448 | 1743 | 49.6 s | 0.66 s |
 | 128 | 37200 | 3407 | unknown at 120 s | 1.7 s |
 
-Linear in K merged, quadratic without.
+Linear in K merged, quadratic without. With the default expansion
+(K <= 16 cells per claim expanded, no witness left) the solve times were
+1.4 s, 5.7 s, 23.1 s at K = 32, 64, 128: expansion keeps the quadratic
+shape.
+A mutant with overlapping writes stays sat, replays (mismatches 0) and
+`--replay-original` matches.
 
 A synthetic row-base family: a tile of 64 rows of 1024 bytes, a
 nondet row r, the row written by a box.set at r = obj + 1024 * r and 1024
 one-byte memsets at r + j, 8 claims over [r + o_k, +8) (the program of
-`test/VC/merge-witnesses.mlir` @rows, scaled). z3 on the `--smt2` query
-(the build's z3; bit-blast expressions, conflicts, total time):
+`test/VC/merge-witnesses.mlir` @rows, scaled). All three rows use
+`--box-all-expand=0` and are single runs of z3 (the build's pin) on the
+`--smt2` query: bit-blast expressions, conflicts, and z3's total-time:
 
 | | bit-blast | conflicts | time |
 |---|---|---|---|
-| default | 330437 | 429 | 2.97 s |
+| no merge | 330437 | 429 | 2.97 s |
 | merged, re-indexed to obj | 466441 | 154 | 6.16 s |
 | merged, re-indexed to r | 17528 | 135 | 0.21 s |
 
 The shape of the K-memset family (`test/VC/merge-witnesses.mlir` @apart
 at K = 32, 64, 128) gives a byte-identical `--smt2` query with either
-rule: its claims share only the object base. With the default expansion (K <= 16
-cells per claim expanded, no witness left) the solve times were 1.4 s,
-5.7 s, 23.1 s at K = 32, 64, 128: expansion keeps the quadratic shape.
-A mutant with overlapping writes stays sat, replays (mismatches 0) and
-`--replay-original` matches.
+rule: its claims share only the object base.
 
 ## Default
 

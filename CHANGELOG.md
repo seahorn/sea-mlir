@@ -68,14 +68,16 @@ Each item is described in full in its entry below.
   witness form (the bound in the claim, no assume) and the new pass
   `sea-merge-witnesses`: nondets whose values reach only assert
   conditions share one nondet per type (never two in one conjunct), and
-  `ptr.add(ptr.add(b, o), w)` is re-indexed to `ptr.add(b, c)`. Exact for
-  the safety query; not run with the jobs that assume or drop asserts
-  (warning `vc.merge-witnesses-job`, also with `--ptr-companion=check` and
-  `--seam-check-inb-premise`); new line `vc.merge-witnesses:`,
-  `vc.box-all` `witness=` with the flag. The pair program of a loop with
-  256 writes per iteration: DAG 144483 -> 11107, unknown at 300 s ->
-  unsat, z3 solve time 2.6 s. `sea-split-asserts` refuses a merged program
-  (`split-asserts.merged-witnesses`). docs/design/WitnessMerge.md.
+  `ptr.add(ptr.add(p, o), w)` is re-indexed to `ptr.add(p, c)`,
+  w = c - o, p the deepest base the class's chains over one object
+  share. Exact for the safety query; not run with the jobs that assume
+  or drop asserts (warning `vc.merge-witnesses-job`, also with
+  `--ptr-companion=check` and `--seam-check-inb-premise`); new line
+  `vc.merge-witnesses:`, `vc.box-all` `witness=` with the flag. The pair
+  program of a loop with 256 writes per iteration: DAG 144483 -> 11107,
+  unknown at 300 s -> unsat, z3 solve time 2.6 s. `sea-split-asserts`
+  refuses a merged program (`split-asserts.merged-witnesses`).
+  docs/design/WitnessMerge.md.
 - `--merge-witnesses` sets `--box-all-expand=0` unless `--box-all-expand`
   is given (an expanded claim leaves no index to merge), and is listed in
   `--help`.

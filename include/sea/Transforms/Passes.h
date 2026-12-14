@@ -529,8 +529,11 @@ inline constexpr llvm::StringLiteral kBoxAllStatsAttr = "sea.box_all";
 /// sea-merge-witnesses: witness nondets (every use of their forward cone
 /// through pure ops and loads is an assert condition) of one type share one
 /// nondet at the entry, no two in one conjunct of an assert; an address
-/// `ptr.add(ptr.add(b, o), w)` is re-indexed to `ptr.add(b, c)` with
-/// w = c - o (MergeWitnesses.cpp, docs/design/WitnessMerge.md). Exact for
+/// `ptr.add(q, w)`, q = `ptr.add(... ptr.add(b, o_1) ..., o_m)`, is
+/// re-indexed to `ptr.add(p, c)`, p the deepest pointer of the chain that
+/// the class's members over b share (q itself when alone), with w = c minus
+/// the offsets above p (MergeWitnesses.cpp, docs/design/WitnessMerge.md).
+/// Exact for
 /// the safety query. Candidates: the nondets marked kWitnessAttr, every
 /// integer nondet with all=true.
 std::unique_ptr<mlir::Pass> createMergeWitnessesPass();
