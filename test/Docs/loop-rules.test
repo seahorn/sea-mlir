@@ -121,6 +121,13 @@ RUN: %python -c "import json,sys; m=json.load(open(sys.argv[1]))['programs']; [p
 TABLE: inst table 2{{$}}
 TABLE: inst table.pair.1 4{{$}}
 
+# A loop that writes two memories: the marks claimed, the counter memory
+# loop state (summarize.write-memories without the claim)
+RUN: cp %S/Inputs/marks.mlir %t/
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1@1 distinct=1@1 effect=1@1 pair=1@1 strip-markers=true manifest=marks.json' marks.mlir -o marks.s.mlir
+RUN: %python -c "import json,sys; w=json.load(open(sys.argv[1]))['programs']['marks']['loops'][0]['writes']; print('writes', w['memory'], w['memory_by'], *w['other_written'])" marks.json | FileCheck %s --check-prefix=MARKS
+MARKS: writes 1 option 2{{$}}
+
 # Loops of a CFG program (last: it writes obl.mlir and m.json again)
 RUN: cp %S/Inputs/prog.mlir %t/
 RUN: sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 distinct=1 pair=1 strip-markers=true manifest=m.json' prog.mlir -o obl.mlir 2>&1 | FileCheck %s --check-prefix=CFG

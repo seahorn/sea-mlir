@@ -12,6 +12,8 @@
 //                                       head, else #<n>: its position among
 //                                       the program's loops
 //   loop-writes.memory: s<k> | none     the written memory state component
+//   loop-writes.other-written: s<k>,... with memory=<k>: the other memory
+//                                       state components the body writes
 //   loop-writes.base: x<k>              the `ins` pointer (with updates)
 //   loop-writes.update: <op> offset=<term> length=<term> [from-state=no]
 //   loop-writes.updates: <n>
@@ -31,6 +33,10 @@
 // something besides the head's arguments and constants
 // (LoopWrite::offsetSources / lengthSources: a nondet site, a read of an
 // unwritten or of the written memory).
+//
+// Option memory=<k>: the claimed memory of every loop (loopWrites'
+// `claimed`; docs/design/LoopWriteRules.md, section 3, "The claimed
+// memory"); none by default.
 //
 // A refusal is also an error of its kind (sea::diag::error), and the pass
 // fails after reporting every loop. The program is read, not changed.
@@ -130,10 +136,16 @@ class TestLoopWritesPass
     : public PassWrapper<TestLoopWritesPass, OperationPass<ModuleOp>> {
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(TestLoopWritesPass)
+  TestLoopWritesPass() = default;
+  TestLoopWritesPass(const TestLoopWritesPass &other) : PassWrapper(other) {}
   StringRef getArgument() const final { return "sea-test-loop-writes"; }
   StringRef getDescription() const final {
     return "Test only: print sea::loopWrites of every sea.loop (stderr)";
   }
+  Option<int> memory{*this, "memory",
+                     llvm::cl::desc("the claimed memory's state index for "
+                                    "every loop (-1: none)"),
+                     llvm::cl::init(-1)};
 
   void runOnOperation() override {
     bool refused = false;
@@ -154,7 +166,10 @@ public:
         os << "\n";
         ++index;
         LoopWritesRefusal why;
-        std::optional<LoopWrites> lw = loopWrites(loop, roles, why);
+        std::optional<unsigned> claim;
+        if (memory >= 0)
+          claim = unsigned(memory);
+        std::optional<LoopWrites> lw = loopWrites(loop, roles, why, claim);
         if (!lw) {
           os << "loop-writes.refused: " << why.kind << "\n";
           diag::error(why.kind, why.message, why.at->getLoc());
@@ -166,6 +181,12 @@ public:
           os << "loop-writes.memory: none\n";
         } else {
           os << "loop-writes.memory: s" << *lw->memory << "\n";
+          if (!lw->otherWritten.empty()) {
+            os << "loop-writes.other-written:";
+            for (auto [j, k] : llvm::enumerate(lw->otherWritten))
+              os << (j ? ",s" : " s") << k;
+            os << "\n";
+          }
           if (!lw->updates.empty())
             os << "loop-writes.base: x" << lw->base << "\n";
         }

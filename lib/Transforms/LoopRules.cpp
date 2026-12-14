@@ -74,10 +74,13 @@
 // (summarize.effect-exit-writes); hclean (the tile at next holds no pointer
 // pieces) the summary refusal summarize.mem-pointer-pieces (no pointer store in
 // the program, so no memory holds pieces) with the updates restricted to
-// integer memsets (summarize.effect-write-op); one memory component,
-// summarize.effect-other-memory. KeepsTable of the summary (no allocation in
-// the body) is the sea.loop verifier's. No fixed trip count is needed: the
-// count function is of the exit values.
+// integer memsets (summarize.effect-write-op). Other memory state
+// components, written or not, are loop state: Lemma E's state is any type,
+// and its premises and conclusion speak of the written memory's projection
+// only; the summary havocs the others at the exits (section 3, "The
+// claimed memory"). KeepsTable of the summary (no allocation in the body) is
+// the sea.loop verifier's. No fixed trip count is needed: the count function is
+// of the exit values.
 //
 // pair (one loop, section 4.3). A declaration @<p>.loop.<h>.rank over the
 // integer state components and the integer inputs (-> i64), called at the
@@ -477,6 +480,11 @@ json::Object loopWritesJson(const LoopWrites &w) {
   if (!w.memory)
     return out;
   out["memory"] = *w.memory;
+  out["memory_by"] = w.claimed ? "option" : "writes";
+  json::Array other;
+  for (unsigned k : w.otherWritten)
+    other.push_back(k);
+  out["other_written"] = std::move(other);
   if (!w.updates.empty())
     out["base"] = w.base;
   json::Array ups;
@@ -517,7 +525,7 @@ void warnStateMemorySources(ProgramOp program, StringRef head,
                  "read from a memory state component of the loop (" +
                  Twine(written) + " from the written memory, " +
                  Twine(unwritten) +
-                 " from an unwritten one); the rules apply, but the "
+                 " from another one); the rules apply, but the "
                  "iteration and pair programs start from an arbitrary "
                  "state, so such an offset is unconstrained there and an "
                  "obligation may fail on a correct loop (incomplete, not "
@@ -618,7 +626,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
   };
 
   LoopWritesRefusal why;
-  std::optional<LoopWrites> writes = loopWrites(loop, roles, why);
+  std::optional<LoopWrites> writes = loopWrites(loop, roles, why, req.memory);
   if (!writes)
     return refuseAll(why.kind, why.message, why.at, asked);
 
@@ -697,15 +705,6 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                 "; the first stage takes the tiled fill of "
                 "docs/design/LoopWriteRules.md, section 1.2, use 1)",
             u.op, {"effect"});
-    for (unsigned k = 0; k < nIter; ++k)
-      if (k != *writes->memory &&
-          isa<MemType>(headBlk.getArgument(k).getType()))
-        return refuseAll("summarize.effect-other-memory",
-                         "state component " + Twine(k) +
-                             " is a memory besides the written one "
-                             "(component " +
-                             Twine(*writes->memory) + ")",
-                         loop, {"effect"});
     Value mem = headBlk.getArgument(*writes->memory);
     for (const LoopWriteExit &e : writes->exits) {
       if (!e.operand)
@@ -1094,7 +1093,10 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
 LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
                             StringRef h1, LoopOp second, StringRef h2,
                             Operation *prefixLoop, bool writeOnce,
-                            const MemoryRoles &roles, LoopPairOutcome &out) {
+                            const MemoryRoles &roles,
+                            std::optional<unsigned> claim1,
+                            std::optional<unsigned> claim2,
+                            LoopPairOutcome &out) {
   std::string heads = (h1 + "+" + h2).str();
   out.rule = json::Object{{"rule", "pair"},
                           {"heads", json::Array{h1.str(), h2.str()}}};
@@ -1108,10 +1110,10 @@ LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
     return failure();
   };
   LoopWritesRefusal why;
-  std::optional<LoopWrites> w1 = loopWrites(first, roles, why);
+  std::optional<LoopWrites> w1 = loopWrites(first, roles, why, claim1);
   if (!w1)
     return refuse(why.kind, why.message, why.at);
-  std::optional<LoopWrites> w2 = loopWrites(second, roles, why);
+  std::optional<LoopWrites> w2 = loopWrites(second, roles, why, claim2);
   if (!w2)
     return refuse(why.kind, why.message, why.at);
 
@@ -1256,6 +1258,8 @@ LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
 LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
                                StringRef h1, LoopOp second, StringRef h2,
                                const MemoryRoles &roles,
+                               std::optional<unsigned> claim1,
+                               std::optional<unsigned> claim2,
                                LoopEffectsOutcome &out) {
   std::string heads = (h1 + "+" + h2).str();
   out.rule = json::Object{{"rule", "effect"},
@@ -1270,10 +1274,10 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
     return failure();
   };
   LoopWritesRefusal why;
-  std::optional<LoopWrites> w1 = loopWrites(first, roles, why);
+  std::optional<LoopWrites> w1 = loopWrites(first, roles, why, claim1);
   if (!w1)
     return refuse(why.kind, why.message, why.at);
-  std::optional<LoopWrites> w2 = loopWrites(second, roles, why);
+  std::optional<LoopWrites> w2 = loopWrites(second, roles, why, claim2);
   if (!w2)
     return refuse(why.kind, why.message, why.at);
 
@@ -1293,15 +1297,7 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
                           u.op->getName().getStringRef() + ")",
                       u.op);
     }
-    Block &hb = l.getHead();
-    const unsigned nIter = l.getIterInit().size();
-    for (unsigned k = 0; k < nIter; ++k)
-      if (k != *w->memory && isa<MemType>(hb.getArgument(k).getType()))
-        return refuse("summarize.effect-other-memory",
-                      Twine(which) + ": state component " + Twine(k) +
-                          " is a memory besides the written one",
-                      l);
-    Value mem = hb.getArgument(*w->memory);
+    Value mem = l.getHead().getArgument(*w->memory);
     for (const LoopWriteExit &e : w->exits) {
       if (!e.operand)
         return refuse("summarize.effect-exit-memory",
@@ -1352,20 +1348,23 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
                   "trip counts are compared there)",
                   second);
 
-  // L2's operands are computed before L1 (Theorem E-k's x2 and s02)
+  // L2's operands are computed before L1 (Theorem E-k's x2 and s02): its
+  // inputs and every initial state value but the written memory, the
+  // other memory components included (Lean's L2 starts from init₂ m, a
+  // function of L1's exit memory m only)
   {
     DominanceInfo dom(program);
     SmallVector<Value> ops(second.getIns());
     for (auto [k, iv] : llvm::enumerate(second.getIterInit()))
-      if (k != *w2->memory && isa<IntegerType>(iv.getType()))
+      if (k != *w2->memory)
         ops.push_back(iv);
     for (Value o : ops)
       if (!dom.properlyDominates(o, first))
         return refuse("summarize.pair-operands",
-                      "an input or an integer initial state value of the "
-                      "second loop is defined after the first loop (Theorem "
-                      "E-k: the second loop's start depends on the memory "
-                      "only)",
+                      "an input or an initial state value (other than the "
+                      "written memory) of the second loop is defined after "
+                      "the first loop (Theorem E-k: the second loop's start "
+                      "depends on the written memory only)",
                       o.getDefiningOp() ? o.getDefiningOp()
                                         : second.getOperation());
   }

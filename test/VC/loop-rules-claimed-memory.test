@@ -1,0 +1,371 @@
+// The loop write rules on a loop that writes two memories
+// (docs/design/LoopWriteRules.md, section 3, "The claimed memory"): the
+// rule names the memory it makes claims about, `<rule>=<head>@<k>`, and
+// the other memory is loop state, havocked by the summary like any state.
+// Each loop marks 4- or 16-byte tiles of a shadow memory (claimed) and
+// keeps a counter in a private data memory (state):
+//   @claim:   one loop, footprint, distinct, effect and pair;
+//   @pair2:   two loops, the pair rule, the second loop continuing the
+//             first one's counter memory;
+//   @effect2: two loops, the effect over both, the second loop with a
+//             counter memory of its own (Theorem E-k: its start depends on
+//             the written memory only).
+// Without the claim every loop was refused (summarize.write-memories).
+// Every obligation, the claims after the loops and the pair programs are
+// proved; each mutant of the claimed memory's writes fails with a replayed
+// counterexample; a mutant of the counter memory changes no verdict.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{rules} = sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops
+// DEFINE: %{all} = generate=inv footprint=1@1 distinct=1@1 effect=1@1 pair=1@1
+// DEFINE: %{vc} = sea-vc --link=%t/defs.mlir --lower --seam
+// RUN: %{rules}='%{all} strip-markers=true manifest=%t/m.json' %t/claim.mlir -o %t/c.mlir
+// RUN: %{vc} --program=claim %t/c.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=claim.pair.1 %t/c.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --ackermannize=off --check-inb --program=claim %t/c.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{rules}='pair=1@2+5@1 strip-markers=true manifest=%t/p.json' %t/pair2.mlir -o %t/p.mlir
+// RUN: %{vc} --program=pair2 %t/p.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=pair2.pair.1.5 %t/p.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{rules}='effect=1@2+5@1 strip-markers=true manifest=%t/e.json' %t/effect2.mlir -o %t/e.mlir
+// RUN: %{vc} --program=effect2 %t/e.mlir | FileCheck %s --check-prefix=PROVED
+// PROVED-NOT: summary-cex
+// PROVED: result: unsat
+// The instrumented program, unrolled: the claims hold on runs too.
+// RUN: %{rules}='%{all} instrument-only=true manifest=%t/i.json' %t/claim.mlir -o %t/i.mlir
+// RUN: %{vc} --unroll=6 --unroll-check-cuts --program=claim %t/i.mlir | FileCheck %s --check-prefix=BOUNDED
+// BOUNDED: unroll-cuts: unreachable
+// BOUNDED: result: unsat
+
+// The manifest names the claimed memory and the other written one.
+// RUN: FileCheck %s --check-prefix=MAN < %t/m.json
+// RUN: FileCheck %s --check-prefix=MAN2 < %t/p.json
+// MAN: "memory": 1,
+// MAN-NEXT: "memory_by": "option",
+// MAN-NEXT: "other_written": [
+// MAN-NEXT: 2
+// MAN-NEXT: ],
+// MAN2: "memory": 2,
+// MAN2-NEXT: "memory_by": "option",
+// MAN2-NEXT: "other_written": [
+// MAN2-NEXT: 1
+// MAN2-NEXT: ],
+// MAN2: "memory": 1,
+// MAN2-NEXT: "memory_by": "option",
+// MAN2-NEXT: "other_written": [
+// MAN2-NEXT: 2
+// MAN2-NEXT: ],
+
+// Mutants of the claimed memory. The tile's marks 12 bytes long: the
+// iteration leaves 4 bytes of its tile unmarked, sea.loop.value.
+// RUN: sed 's/%%flen = sea.const 16/%%flen = sea.const 12/' %t/claim.mlir > %t/short.mlir
+// RUN: %{rules}='%{all} strip-markers=true manifest=%t/short.json' %t/short.mlir -o %t/short.s.mlir
+// RUN: %{vc} --program=claim %t/short.s.mlir | FileCheck %s --check-prefix=SHORT
+// SHORT: replay: assert-op: {{.*}}short.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.value
+// SHORT: validate: checked={{[0-9]+}} mismatches=0
+// SHORT: result: sat
+// The marks one byte too long: past the tile, sea.loop.within; and into
+// the next iteration's tile, sea.pair.disjoint (in a pair program of its
+// own: the pair program assumes the iteration program's asserts, within
+// among them).
+// RUN: sed 's/%%flen = sea.const 16/%%flen = sea.const 17/' %t/claim.mlir > %t/long.mlir
+// RUN: %{rules}='%{all} strip-markers=true manifest=%t/long.json' %t/long.mlir -o %t/long.s.mlir
+// RUN: %{vc} --program=claim %t/long.s.mlir | FileCheck %s --check-prefix=LONG
+// RUN: %{rules}='generate=inv pair=1@1 strip-markers=true manifest=%t/longp.json' %t/long.mlir -o %t/longp.s.mlir
+// RUN: %{vc} --program=claim.pair.1 %t/longp.s.mlir | FileCheck %s --check-prefix=LONGPAIR
+// LONG: replay: assert-op: {{.*}}long.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.within
+// LONG: validate: checked={{[0-9]+}} mismatches=0
+// LONG: result: sat
+// LONGPAIR: replay: assert-op: {{.*}}long.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.pair.disjoint
+// LONGPAIR: validate: checked={{[0-9]+}} mismatches=0
+// LONGPAIR: result: sat
+// The second loop's half one byte early: it overlaps the first loop's
+// half of the same cell, sea.pair.disjoint.
+// RUN: sed 's/offset 4 :/offset 3 :/' %t/pair2.mlir > %t/early.mlir
+// RUN: %{rules}='pair=1@2+5@1 strip-markers=true manifest=%t/early.json' %t/early.mlir -o %t/early.s.mlir
+// RUN: %{vc} --program=pair2.pair.1.5 %t/early.s.mlir | FileCheck %s --check-prefix=EARLY
+// EARLY: replay: assert-op: {{.*}}early.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.pair.disjoint
+// EARLY: validate: checked={{[0-9]+}} mismatches=0
+// EARLY: result: sat
+// The second loop marks 2: sea.loop.value.
+// RUN: sed 's/%%v2 = sea.const 1/%%v2 = sea.const 2/' %t/effect2.mlir > %t/two.mlir
+// RUN: %{rules}='effect=1@2+5@1 strip-markers=true manifest=%t/two.json' %t/two.mlir -o %t/two.s.mlir
+// RUN: %{vc} --program=effect2 %t/two.s.mlir | FileCheck %s --check-prefix=VALUE2
+// VALUE2: replay: assert-op: {{.*}}two.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.value
+// VALUE2: validate: checked={{[0-9]+}} mismatches=0
+// VALUE2: result: sat
+
+// Mutants of the counter memory: its writes are no claim of any rule, and
+// every verdict stays (the claimed memory's obligations do not read it).
+// RUN: sed -e 's/%%sd = sea.const 8/%%sd = sea.const 0/' -e 's/%%sv = sea.const 0/%%sv = sea.const 7/' %t/claim.mlir > %t/scratch.mlir
+// RUN: %{rules}='%{all} strip-markers=true manifest=%t/scratch.json' %t/scratch.mlir -o %t/scratch.s.mlir
+// RUN: %{vc} --program=claim %t/scratch.s.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=claim.pair.1 %t/scratch.s.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: sed 's/%%sk = sea.const 0/%%sk = sea.const 3/' %t/effect2.mlir > %t/scratch2.mlir
+// RUN: %{rules}='effect=1@2+5@1 strip-markers=true manifest=%t/scratch2.json' %t/scratch2.mlir -o %t/scratch2.s.mlir
+// RUN: %{vc} --program=effect2 %t/scratch2.s.mlir | FileCheck %s --check-prefix=PROVED
+
+//--- claim.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+// marks 16-byte tiles of a shadow memory (claimed, state component 1)
+// and keeps a counter in a private data memory (state component 2)
+sea.program @claim {
+  %n = sea.nondet "n" [1] : i64
+  %c4 = sea.const 4 : i64
+  %le = sea.icmp ule, %n, %c4 : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %ssz = sea.const 16 : i64
+  %sp = sea.alloca %ssz align 8 [3] : i64 -> !sea.ptr<64>
+  %z8 = sea.const 0 : i8
+  %f0 = sea.mem.const %z8 shadow : !m
+  %s0 = sea.mem.nondet "s" [4] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %f0, %s0 : i64, !m, !m) ins(%n, %a, %sp : i64, !sea.ptr<64>, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %f: !m, %s: !m, %n_: i64, %a_: !sea.ptr<64>, %sp_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %k16 = sea.const 16 : i64
+    %one = sea.const 1 : i8
+    %off = sea.mul %i, %k16 : i64
+    %p = sea.ptr.add %a_, %off : !sea.ptr<64>, i64
+    %flen = sea.const 16 : i64
+    %f1 = sea.memset %f[%p], %one, %flen inplace : !m
+    %s1 = sea.store %s[%sp_], %i inplace : !m, i64
+    %k8 = sea.const 8 : i64
+    %sd = sea.const 8 : i64
+    %sq = sea.ptr.add %sp_, %sd : !sea.ptr<64>, i64
+    %sv = sea.const 0 : i8
+    %s2 = sea.memset %s1[%sq], %sv, %k8 inplace : !m
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %f1, %s2 : i64, !m, !m
+  ^out:
+    sea.loop.exit 0 (%i, %f, %s : i64, !m, !m)
+  }
+^done(%if: i64, %ff: !m, %sf: !m):
+  %j = sea.nondet "j" [5] : i64
+  %c16 = sea.const 16 : i64
+  %lim = sea.mul %n, %c16 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %ff[%pj] : !m -> i8
+  %one = sea.const 1 : i8
+  %ok = sea.icmp eq, %vj, %one : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- pair2.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+// L1 marks the first half of each 8-byte cell, L2 the second half; both
+// keep a counter in a private data memory, which L2 continues from L1
+sea.program @pair2 {
+  %nn = sea.nondet "n" [1] : i64
+  %seven = sea.const 7 : i64
+  %n = sea.and %nn, %seven : i64
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %ssz = sea.const 8 : i64
+  %sp = sea.alloca %ssz align 8 [3] : i64 -> !sea.ptr<64>
+  %z8 = sea.const 0 : i8
+  %f0 = sea.mem.const %z8 shadow : !m
+  %s0 = sea.mem.nondet "s" [4] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %s0, %f0 : i64, !m, !m) ins(%n, %a, %sp : i64, !sea.ptr<64>, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i64, %s: !m, %f: !m, %n_: i64, %a_: !sea.ptr<64>, %sp_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i64
+    %f1 = sea.memset %f[%p], %v, %len inplace : !m
+    %s1 = sea.store %s[%sp_], %i inplace : !m, i64
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %s1, %f1 : i64, !m, !m
+  ^out:
+    sea.loop.exit 0 (%s, %f : !m, !m)
+  } inv {
+  ^bb0(%si: i64, %ss: !m, %sf: !m, %sn: i64, %sa: !sea.ptr<64>, %ssp: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i64
+    sea.yield %ok
+  }
+^mid(%ms: !m, %mf: !m):
+  sea.loop iter(%c0, %mf, %ms : i64, !m, !m) ins(%n, %a, %sp : i64, !sea.ptr<64>, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i64, %f: !m, %s: !m, %n_: i64, %a_: !sea.ptr<64>, %sp_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %j, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 4 : !sea.ptr<64>, i64
+    %f1 = sea.memset %f[%p], %v, %len inplace : !m
+    %s1 = sea.store %s[%sp_], %j inplace : !m, i64
+    %c1 = sea.const 1 : i64
+    %j1 = sea.add %j, %c1 : i64
+    sea.loop.next %j1, %f1, %s1 : i64, !m, !m
+  ^out:
+    sea.loop.exit 0 (%f, %s : !m, !m)
+  } inv {
+  ^bb0(%sj: i64, %sf: !m, %ss: !m, %sn: i64, %sa: !sea.ptr<64>, %ssp: !sea.ptr<64>):
+    %ok = sea.icmp ule, %sj, %sn : i64
+    sea.yield %ok
+  }
+^done(%rf: !m, %rs: !m):
+  sea.halt
+}
+
+//--- effect2.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+// as @pair2, the halves under the effect over two loops; L2's counter
+// memory is its own (an initial state value defined before L1)
+sea.program @effect2 {
+  %nn = sea.nondet "n" [1] : i64
+  %seven = sea.const 7 : i64
+  %n = sea.and %nn, %seven : i64
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %ssz = sea.const 16 : i64
+  %sp = sea.alloca %ssz align 8 [3] : i64 -> !sea.ptr<64>
+  %z8 = sea.const 0 : i8
+  %f0 = sea.mem.const %z8 shadow : !m
+  %s0 = sea.mem.nondet "s" [4] : !m
+  %t0 = sea.mem.nondet "t" [5] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %s0, %f0 : i64, !m, !m) ins(%n, %a, %sp : i64, !sea.ptr<64>, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i64, %s: !m, %f: !m, %n_: i64, %a_: !sea.ptr<64>, %sp_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i64
+    %f1 = sea.memset %f[%p], %v, %len inplace : !m
+    %s1 = sea.store %s[%sp_], %i inplace : !m, i64
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %s1, %f1 : i64, !m, !m
+  ^out:
+    sea.loop.exit 0 (%s, %f : !m, !m)
+  } inv {
+  ^bb0(%si: i64, %ss: !m, %sf: !m, %sn: i64, %sa: !sea.ptr<64>, %ssp: !sea.ptr<64>):
+    %ok = sea.icmp ule, %si, %sn : i64
+    sea.yield %ok
+  }
+^mid(%ms: !m, %mf: !m):
+  sea.loop iter(%c0, %mf, %t0 : i64, !m, !m) ins(%n, %a, %sp : i64, !sea.ptr<64>, !sea.ptr<64>) exits [^done] {
+  ^head(%j: i64, %f: !m, %s: !m, %n_: i64, %a_: !sea.ptr<64>, %sp_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %j, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %v2 = sea.const 1 : i8
+    %len = sea.const 4 : i64
+    %p = sea.ptr.index %a_ [%j] strides [8] offset 4 : !sea.ptr<64>, i64
+    %f1 = sea.memset %f[%p], %v2, %len inplace : !m
+    %sk = sea.const 0 : i64
+    %sq = sea.ptr.add %sp_, %sk : !sea.ptr<64>, i64
+    %s1 = sea.store %s[%sq], %j inplace : !m, i64
+    %c1 = sea.const 1 : i64
+    %j1 = sea.add %j, %c1 : i64
+    sea.loop.next %j1, %f1, %s1 : i64, !m, !m
+  ^out:
+    sea.loop.exit 0 (%f, %s : !m, !m)
+  } inv {
+  ^bb0(%sj: i64, %sf: !m, %ss: !m, %sn: i64, %sa: !sea.ptr<64>, %ssp: !sea.ptr<64>):
+    %ok = sea.icmp ule, %sj, %sn : i64
+    sea.yield %ok
+  }
+^done(%rf: !m, %rs: !m):
+  %k = sea.nondet "k" [6] : i64
+  %lim = sea.const 64 : i64
+  %kin = sea.icmp ult, %k, %lim : i64
+  sea.assume %kin
+  %c8 = sea.const 8 : i64
+  %end = sea.mul %n, %c8 : i64
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %vk = sea.load %rf[%pk] : !m -> i8
+  %one = sea.const 1 : i8
+  %below = sea.icmp ult, %k, %end : i64
+  %want = sea.select %below, %one, %z8 : i8
+  %ok = sea.icmp eq, %vk, %want : i8
+  sea.assert %ok
+  sea.halt
+}
+//--- defs.mlir
+sea.func @inv4(%i: i64, %n: i64) -> i1 {
+  %c4 = sea.const 4 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %c4 : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+sea.func @claim.loop.1.inv(%i: i64, %n: i64) -> i1 {
+  %r = sea.call @inv4(%i, %n) : (i64, i64) -> i1
+  sea.return %r : i1
+}
+sea.func @claim.loop.1.fp.lo(%i: i64, %n: i64) -> i64 {
+  %k = sea.const 16 : i64
+  %r = sea.mul %i, %k : i64
+  sea.return %r : i64
+}
+sea.func @claim.loop.1.fp.len(%i: i64, %n: i64) -> i64 {
+  %r = sea.const 16 : i64
+  sea.return %r : i64
+}
+sea.func @claim.loop.1.effect.value(%e: i64, %n: i64) -> i8 {
+  %r = sea.const 1 : i8
+  sea.return %r : i8
+}
+sea.func @claim.loop.1.effect.count.0(%n: i64, %i: i64) -> i64 {
+  %k = sea.const 16 : i64
+  %r = sea.mul %i, %k : i64
+  sea.return %r : i64
+}
+sea.func @claim.loop.1.rank(%i: i64, %n: i64) -> i64 {
+  sea.return %i : i64
+}
+sea.func @effect2.loop.1.rank(%i: i64, %n: i64) -> i64 {
+  sea.return %i : i64
+}
+sea.func @effect2.loop.5.rank(%i: i64, %n: i64) -> i64 {
+  sea.return %i : i64
+}
+sea.func @effect2.loop.1.tile.lo(%r: i64, %n: i64) -> i64 {
+  %c8 = sea.const 8 : i64
+  %o = sea.mul %r, %c8 : i64
+  sea.return %o : i64
+}
+sea.func @effect2.loop.5.tile.lo(%r: i64, %n: i64) -> i64 {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %o = sea.mul %r, %c8 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @effect2.loop.1.tile.len(%r: i64, %n: i64) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @effect2.loop.5.tile.len(%r: i64, %n: i64) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @effect2.loop.1.trips.0(%n: i64) -> i64 {
+  sea.return %n : i64
+}
+sea.func @effect2.loop.5.trips.0(%n: i64) -> i64 {
+  sea.return %n : i64
+}
+sea.func @effect2.loop.1.effect.value(%e: i64, %n: i64) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

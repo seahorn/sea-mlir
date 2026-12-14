@@ -50,7 +50,8 @@ enum : unsigned {
   /// `ins` memory (with Invariant) or a memory made in the body; the same
   /// memory in the iteration and pair programs as in the loop
   UnwrittenMemory = 8,
-  /// a read of a memory state component the loop does not write: an
+  /// a read of a memory state component other than the written one (the
+  /// claimed one when the rule names it), written by the loop or not: an
   /// arbitrary memory in the iteration and pair programs (fresh state)
   StateMemory = 16,
   /// a read of a version of the written memory's chain: arbitrary at the
@@ -124,10 +125,20 @@ struct LoopWriteExit {
 
 /// What a sea.loop body writes.
 struct LoopWrites {
-  /// the state index of the written memory; none: the body writes no
-  /// memory (no update; every sea.loop.next and sea.loop.exit passes each
-  /// memory unchanged or as a version of its state chain)
+  /// the state index of the written memory, the one the rules make claims
+  /// about: the claimed memory when the caller names one (written or not),
+  /// else the one memory state component the body writes; none: no claim
+  /// and the body writes no memory (no update; every sea.loop.next and
+  /// sea.loop.exit passes each memory unchanged or as a version of its
+  /// state chain)
   std::optional<unsigned> memory;
+  /// `memory` was named by the caller (a claimed memory)
+  bool claimed = false;
+  /// the other memory state components the body writes (only with a
+  /// claim), in index order: loop state to the rules, havocked by the
+  /// summary like any state (docs/design/LoopWriteRules.md, section 3,
+  /// "The claimed memory")
+  llvm::SmallVector<unsigned> otherWritten;
   /// the `ins` index of the base pointer b, shared by every update (only
   /// meaningful when `updates` is not empty)
   unsigned base = 0;
@@ -138,8 +149,8 @@ struct LoopWrites {
   llvm::SmallVector<LoopWriteExit> exits;
 };
 
-/// Why loopWrites refused a loop: `kind` (summarize.write-memories,
-/// .write-op, .write-base, .write-memory-kind, or
+/// Why loopWrites refused a loop: `kind` (summarize.rule-memory,
+/// .write-memories, .write-op, .write-base, .write-memory-kind, or
 /// loop-writes.postcondition: a bug in the analysis), a message, and the
 /// op it is about (the loop when there is no better one).
 struct LoopWritesRefusal {
@@ -149,24 +160,33 @@ struct LoopWritesRefusal {
 };
 
 /// The writes of `loop`'s body, or none with `why` set. `roles`: the
-/// memory roles of the loop's program. The written memory must be a
+/// memory roles of the loop's program. `claimed`: the state index of the
+/// memory the rules are about (docs/design/LoopWriteRules.md, section 3,
+/// "The claimed memory"); its chain is the written chain and every other
+/// memory state component is loop state, whatever the body does with it
+/// (any update but a nested sea.loop). Without it at most one memory
+/// state component may be written. The written memory must be a
 /// pointer-indexed data or shadow memory of the exact byte layout over
 /// !sea.ptr<64> (a Mixed class is refused). Refusals, in the order
-/// checked: summarize.write-memories (two memory state components are
-/// written, or their chains meet at a block argument),
+/// checked: summarize.rule-memory (`claimed` is not the index of a memory
+/// state component), summarize.write-memories (without `claimed`, two
+/// memory state components are written; or two chains meet at a block
+/// argument),
 /// summarize.write-memory-kind, summarize.write-op (a sea.loop.next,
 /// sea.loop.exit or block argument of the body gets a memory that is not
 /// a version of a state component's chain, for sea.loop.next of its own
 /// position's; an exit passes two versions of the written chain; a memory
 /// block argument of a block without predecessors; or an update the rules do
 /// not handle: tracked, sea.mem.reset_modified, a strided sea.box.set, a nested
-/// sea.loop, any other consumer), summarize.write-base (an update pointer that
+/// sea.loop, any other consumer; a nested sea.loop that carries another
+/// state component's chain), summarize.write-base (an update pointer that
 /// is not a sea.ptr.add / sea.ptr.index chain from an `ins` pointer, or two
 /// different `ins` pointers). The postcondition is checked by a walk of
 /// the body that does not use the chains (lib/Transforms/LoopWrites.cpp);
 /// a violation is loop-writes.postcondition.
-std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
-                                     LoopWritesRefusal &why);
+std::optional<LoopWrites>
+loopWrites(LoopOp loop, const MemoryRoles &roles, LoopWritesRefusal &why,
+           std::optional<unsigned> claimed = std::nullopt);
 
 /// sea-test-loop-writes (tests only): loopWrites of every sea.loop, as
 /// `loop-writes.*` lines on stderr; refusals as errors of their kind.

@@ -883,6 +883,13 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
     }
     Wto wto(program.getBody());
     LoopProgramFacts facts = programFacts(program);
+    // the claimed memory of a loop, by head id
+    auto claimOf = [&](StringRef h) -> std::optional<unsigned> {
+      auto it = opts.claims.find(h);
+      if (it == opts.claims.end())
+        return std::nullopt;
+      return it->second;
+    };
     // the pairs of loops first: checkLoopPair reads the loops before the
     // per-loop rules instrument them (their write-once claims would be a
     // second written memory); the rule entries go to the loops after them
@@ -933,7 +940,8 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
       if (!refused &&
           failed(checkLoopPair(module, program, l1, h1, l2, h2,
                                pairPrefixLoop(l1, program, wto, facts, gen),
-                               opts.instrumentOnly, *facts.roles, po)))
+                               opts.instrumentOnly, *facts.roles, claimOf(h1),
+                               claimOf(h2), po)))
         refused = true;
       if (refused) {
         ++n.ruleErrors;
@@ -990,8 +998,9 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
         else
           refused = false;
       }
-      if (!refused && failed(checkLoopEffects(module, program, l1, h1, l2, h2,
-                                              *facts.roles, eo)))
+      if (!refused &&
+          failed(checkLoopEffects(module, program, l1, h1, l2, h2, *facts.roles,
+                                  claimOf(h1), claimOf(h2), eo)))
         refused = true;
       if (refused) {
         ++n.ruleErrors;
@@ -1008,6 +1017,7 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
       if (opts.rulesMatched)
         opts.rulesMatched->insert(head);
       LoopRuleRequest req = opts.rules.find(head)->second;
+      req.memory = claimOf(head);
       // a loop in a pair of loops gets that pair's write-once claim, which
       // covers its own iterations too
       req.writeOnce = req.pair && opts.instrumentOnly && !inPairs.count(head);
@@ -1412,7 +1422,10 @@ public:
                      ".fp.len (defined by a side file, --link) and an "
                      "assert sea.loop.within after each write; needs "
                      "strip-markers=true manifest=, or instrument-only "
-                     "(docs/design/LoopWriteRules.md, section 4.1)")};
+                     "(docs/design/LoopWriteRules.md, section 4.1); in "
+                     "every rule, <head>@<k> names the memory the rules are "
+                     "about, state component k (the loop's other memories "
+                     "are loop state; section 3, \"The claimed memory\")")};
   ListOption<std::string> distinct{
       *this, "distinct",
       llvm::cl::desc("loop write rule distinct on the loops with these head "
@@ -1488,17 +1501,68 @@ public:
                       "' is not inv or inv-post");
       return signalPassFailure();
     }
+    // a loop named as <head>@<k>: the rules are about its memory state
+    // component k, every other memory component is loop state
+    // (docs/design/LoopWriteRules.md, section 3, "The claimed memory"); one
+    // claimed memory per loop, given in any item that names it
+    llvm::StringMap<unsigned> claims;
+    auto headOf = [&](StringRef rule, StringRef item,
+                      std::string &head) -> LogicalResult {
+      if (!item.contains('@')) {
+        head = item.str();
+        return success();
+      }
+      auto [h, k] = item.split('@');
+      unsigned idx = 0;
+      if (h.empty() || k.getAsInteger(10, idx)) {
+        diag::error("summarize.rule-memory",
+                    "sea-summarize-loops{" + rule + "}: '" + item +
+                        "' is not <head>@<index> with the state component "
+                        "index of the claimed memory");
+        return failure();
+      }
+      head = h.str();
+      auto [it, fresh] = claims.try_emplace(h, idx);
+      if (!fresh && it->second != idx) {
+        diag::error("summarize.rule-memory",
+                    "sea-summarize-loops{" + rule + "}: loop " + h +
+                        " is claimed with memories @" + Twine(it->second) +
+                        " and @" + Twine(idx) +
+                        " (one claimed memory per loop)");
+        return failure();
+      }
+      return success();
+    };
     llvm::StringMap<LoopRuleRequest> rules;
-    for (const std::string &h : footprint)
-      rules[h].footprint = true;
-    for (const std::string &h : distinct)
-      rules[h].distinct = true;
+    std::string head;
+    for (const std::string &h : footprint) {
+      if (failed(headOf("footprint", h, head)))
+        return signalPassFailure();
+      rules[head].footprint = true;
+    }
+    for (const std::string &h : distinct) {
+      if (failed(headOf("distinct", h, head)))
+        return signalPassFailure();
+      rules[head].distinct = true;
+    }
+    // the heads of an item <h1>+<h2> (each may carry its claim)
+    auto headsOf = [&](StringRef rule, SmallVectorImpl<StringRef> &parts,
+                       SmallVectorImpl<std::string> &heads) -> LogicalResult {
+      for (StringRef x : parts) {
+        if (failed(headOf(rule, x, head)))
+          return failure();
+        heads.push_back(head);
+      }
+      return success();
+    };
     // effect=<h1>+<h2>: an effect over two loops (Theorem E-k)
     std::vector<std::pair<std::string, std::string>> effects;
     for (const std::string &h : effect) {
       StringRef hs(h);
       if (!hs.contains('+')) {
-        rules[h].effect = true;
+        if (failed(headOf("effect", h, head)))
+          return signalPassFailure();
+        rules[head].effect = true;
         continue;
       }
       SmallVector<StringRef> parts;
@@ -1512,34 +1576,42 @@ public:
                         "section 4.2)");
         return signalPassFailure();
       }
-      if (parts.size() != 2 || parts[0].empty() || parts[1].empty() ||
-          parts[0] == parts[1]) {
+      SmallVector<std::string> heads;
+      if (parts.size() == 2 && failed(headsOf("effect", parts, heads)))
+        return signalPassFailure();
+      if (parts.size() != 2 || heads[0].empty() || heads[1].empty() ||
+          heads[0] == heads[1]) {
         diag::error("summarize.rule-head",
                     "sea-summarize-loops{effect}: '" + h +
                         "' is not <h1>+<h2> with two different head ids");
         return signalPassFailure();
       }
-      effects.push_back({parts[0].str(), parts[1].str()});
+      effects.push_back({heads[0], heads[1]});
     }
     // pair=<h1>+<h2>: a pair of loops (Theorem P2)
     std::vector<std::pair<std::string, std::string>> pairs;
     for (const std::string &h : pair) {
       StringRef hs(h);
       if (!hs.contains('+')) {
-        rules[h].pair = true;
+        if (failed(headOf("pair", h, head)))
+          return signalPassFailure();
+        rules[head].pair = true;
         continue;
       }
       SmallVector<StringRef> parts;
       hs.split(parts, '+');
-      if (parts.size() != 2 || parts[0].empty() || parts[1].empty() ||
-          parts[0] == parts[1]) {
+      SmallVector<std::string> heads;
+      if (parts.size() == 2 && failed(headsOf("pair", parts, heads)))
+        return signalPassFailure();
+      if (parts.size() != 2 || heads[0].empty() || heads[1].empty() ||
+          heads[0] == heads[1]) {
         diag::error("summarize.rule-head",
                     "sea-summarize-loops{pair}: '" + h +
                         "' is not <h1>+<h2> with two different head ids "
                         "(the rule pair takes one loop or two)");
         return signalPassFailure();
       }
-      pairs.push_back({parts[0].str(), parts[1].str()});
+      pairs.push_back({heads[0], heads[1]});
     }
     if ((!rules.empty() || !pairs.empty() || !effects.empty() ||
          instrumentOnly) &&
@@ -1565,6 +1637,7 @@ public:
       opts.stripMarkers = strip;
       opts.generate = mode;
       opts.rules = rules;
+      opts.claims = claims;
       opts.pairs = pairs;
       opts.effects = effects;
       opts.instrumentOnly = instrumentOnly;

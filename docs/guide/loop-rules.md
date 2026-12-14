@@ -27,7 +27,10 @@ manifest lists the further jobs that the proof rests on.
 | `effect=<h1>+<h2>` | two loops in sequence write interleaved tiles; the memory after the second is one `sea.box.set` | per loop `tile.lo`, `tile.len`, `rank`, `trips.0`; one `effect.value` |
 | `pair=<h1>+<h2>` | no byte is written by an iteration of each of two loops in sequence | none |
 
-`<h>` is the loop's head id. A function is named
+`<h>` is the loop's head id; `<h>@<k>` also names the memory the rules
+are about, state component `k`, when the loop writes more than one
+([A loop that writes two memories](#a-loop-that-writes-two-memories)).
+A function is named
 `@<program>.loop.<head>.<role>`; `generate=inv` adds `@<program>.loop.<head>.inv`,
 the loop's invariant, which you define too. Rules combine, for example
 `effect=1 pair=1`; `effect` includes `footprint`.
@@ -867,6 +870,42 @@ The test `test/VC/loop-rules-offset-source.test` in the repository
 carries the three cases (a table, a nondet, a load of the written
 memory), with a wrong write for each that fails at its assert.
 
+## A loop that writes two memories
+
+A rule makes claims about one memory. When the loop writes two memory
+state components, say the tile's marks and a scratch buffer, the rules
+refuse the loop (`summarize.write-memories`) until you name the memory
+the claims are about: append `@<k>`, its state component index, to the
+head id in a rule option:
+
+```console
+$ sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1@1 distinct=1@1 effect=1@1 pair=1@1 strip-markers=true manifest=marks.json' marks.mlir -o marks.s.mlir
+```
+
+Every other memory component is then ordinary loop state: the rules
+check and mark the claimed memory's writes only, and the summary gives
+the other memories arbitrary values, as it does for any state (after the
+loop too: a claim after the loop about the scratch buffer needs its own
+rule or fails as `summary-cex`). For two loops each head carries its own
+index, `pair=1@2+5@1`. A loop has one claimed memory: name it in one
+option or repeat the same index; two different indices for one loop are
+an error (`summarize.rule-memory`), as is an index that is not a memory
+state component. The manifest's `writes` records the choice: `memory`
+(the index), `memory_by` (`option`, or `writes` for the one written
+memory of an unnamed loop) and `other_written` (the other memories the
+loop writes).
+
+For `effect=<h1>+<h2>`, the second loop must start from the first
+loop's claimed memory and from values computed before the first loop:
+its other memories may not come from the first loop
+(`summarize.pair-operands`). `pair=<h1>+<h2>` has no such restriction.
+
+The test `test/VC/loop-rules-claimed-memory.test` in the repository
+proves all four rules on a loop that marks tiles and keeps a counter in
+a private memory, and the two-loop rules on two such loops, with a
+mutant of the marks failing at its assert and a mutant of the counter
+memory changing no verdict.
+
 ## Loops of a CFG program
 
 The rules take `sea.loop`s. A program in CFG form (a loop of branches,
@@ -893,8 +932,8 @@ $ sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --cano
 - Run `canonicalize` before `sea-lift-loops`: it removes the pointer
   arithmetic the promotion leaves without uses, and without it a memory
   that the loop does not write, but that the CFG still passes around the
-  loop as an argument of the head, stays a state component of the loop,
-  and `effect` refuses it with `summarize.effect-other-memory`.
+  loop as an argument of the head, stays a state component of the loop
+  (loop state to the rules, havocked by the summary).
 - `sea-stamp-block-ids` runs after the lift: the head ids name the
   `sea.loop` ops. Read the id with `--sea-dump-loops=format=wto` on the
   lifted program.
@@ -949,7 +988,8 @@ the loop marked `refused`.
 | `vc.box-set-symbolic` (sea-vc) | the effect's count is symbolic | run with `--seam` or `--mem=lambda` |
 | `summarize.effect-write-op` | an effect loop writes with something other than a constant-length `sea.memset` | the effect rule covers constant-length memsets only; use `footprint` or `pair` |
 | `summarize.effect-exit-writes` | an exit passes a memory written in the exiting iteration | put the exit test before the iteration's writes |
-| `summarize.effect-other-memory` | the loop carries a second memory as state | if the loop does not write it, run `canonicalize` before `sea-lift-loops` |
+| `summarize.write-memories` | the loop writes two memory state components | name the one the rules are about, `<h>@<k>`: [A loop that writes two memories](#a-loop-that-writes-two-memories) |
+| `summarize.rule-memory` | `<h>@<k>` with `k` not the index of a memory state component, or two indices for one loop | read the head's arguments (state first, then inputs) in the lifted program |
 | `summarize.write-from-state-memory` (a warning) | a write offset or length read from a memory the loop carries as state; the rules apply, but the offset is arbitrary in the obligation programs | a counter in a stack cell: [Loops of a CFG program](#loops-of-a-cfg-program) |
 | `summarize.write-base` | the loop writes through two `ins` pointers (for a CFG loop: often a counter kept in a stack cell) | [Loops of a CFG program](#loops-of-a-cfg-program): `sea-promote-allocas` first |
 | `summarize.write-memory-kind` | the written memory is not a byte memory (data or shadow) indexed by `!sea.ptr<64>` | |

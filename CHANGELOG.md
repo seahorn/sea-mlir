@@ -67,6 +67,12 @@ Each item is described in full in its entry below.
   `state-memory`, `written-memory`; `[]` for a constant), and a loop
   named only in a rule over two loops (`pair=<h1>+<h2>`,
   `effect=<h1>+<h2>`) now has `writes` too.
+- `sea-summarize-loops` with loop write rules: a loop's manifest `writes`
+  has `memory_by` (`option`: the claimed memory `<head>@<k>`; `writes`:
+  the one written memory) and `other_written` (the other memory state
+  components the loop writes, a list of indices). The warning
+  `summarize.write-from-state-memory` says `from another one` (was `from
+  an unwritten one`): the other memory may be written now.
 
 ### Changes
 
@@ -237,6 +243,20 @@ Each item is described in full in its entry below.
   `sea.box.all` assume before the loop, instantiated by
   `sea-instantiate-assumes` after `canonicalize` (docs/guide/loop-rules.md,
   "Offsets from a table, a nondet or memory").
+- The loop write rules take a loop that writes several memories: a rule
+  names the memory it is about by its state component index,
+  `<rule>=<head>@<k>` (`pair=<h1>@<k1>+<h2>@<k2>` for two loops), and
+  every other memory component is loop state, havocked by the summary
+  like any state. No automatic choice: a loop that writes two memories
+  and names none is still refused (`summarize.write-memories`, whose
+  message now says how to name one); a bad index, or two indices for one
+  loop, is `summarize.rule-memory`. The refusal
+  `summarize.effect-other-memory` is removed: Lemma E and Theorem E-k
+  are about the written memory's projection of any state type. For an
+  effect over two loops, the second loop's other memories must be
+  defined before the first loop (`summarize.pair-operands`, as its
+  integer state). docs/design/LoopWriteRules.md, section 3, "The claimed
+  memory"; docs/guide/loop-rules.md, "A loop that writes two memories".
 
 ### Fixes
 

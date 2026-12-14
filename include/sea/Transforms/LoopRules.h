@@ -67,6 +67,11 @@ struct LoopRuleRequest {
   /// cannot summarize (set by the summarizer:
   /// summarize.pair-prefix-loop)
   mlir::Operation *pairPrefixLoop = nullptr;
+  /// the claimed memory (`<rule>=<head>@<k>`): the state index of the
+  /// memory the rules are about; every other memory state component is
+  /// loop state (docs/design/LoopWriteRules.md, section 3, "The claimed
+  /// memory"). None: the one written memory component
+  std::optional<unsigned> memory;
   bool any() const { return footprint || distinct || effect || pair; }
 };
 
@@ -191,8 +196,11 @@ bool hasDataAccess(ProgramOp program);
 /// (docs/design/LoopWriteRules.md, section 4.5).
 llvm::json::Array loopRulesCheckInb(ProgramOp program);
 
-/// The manifest's `writes` of a loop: {memory, base (with updates),
-/// updates: [{op, at, offset_sources, length_sources}]}, the sources the
+/// The manifest's `writes` of a loop: {memory, memory_by (`option`: a
+/// claimed memory, `writes`: the one written component), other_written
+/// (the other memory state components the loop writes, loop state), base
+/// (with updates), updates: [{op, at, offset_sources, length_sources}]},
+/// the sources the
 /// names of LoopWrite::offsetSources / lengthSources (writeSourceNames;
 /// [] = a constant). Empty when the loop writes no memory.
 llvm::json::Object loopWritesJson(const LoopWrites &w);
@@ -209,12 +217,12 @@ void warnStateMemorySources(ProgramOp program, llvm::StringRef head,
 /// Applies the requested rules to `loop`, a top-level loop of `program`
 /// that the summary refusals accept, whose head id is `head`. Refusals are
 /// errors (one per rule, docs/design/LoopWriteRules.md, section 4.4,
-/// Q7): summarize.write-memories / -memory-kind / -op / -base (loopWrites),
+/// Q7): summarize.rule-memory / write-memories / -memory-kind / -op /
+/// -base (loopWrites, with `req.memory` as the claim),
 /// summarize.pair-cfg (distinct: the updates are not all in one block),
 /// summarize.rule-name-clash (a footprint function's name is in the module
 /// already); for effect (section 4.2): summarize.effect-write-op (an
 /// update other than a sea.memset of constant length),
-/// summarize.effect-other-memory (another memory state component),
 /// summarize.effect-exit-memory (an exit that passes no version of the written
 /// memory, or a loop that writes none), summarize.effect-exit-writes (an exit
 /// that passes a written version, not the head's argument, directly or
@@ -284,7 +292,8 @@ struct LoopPairOutcome {
 /// `second` (L2, head `h2`) of `program`, both accepted by the summary
 /// refusals (docs/design/LoopWriteRules.md, section 4.3, Theorem P2).
 /// Changes nothing; the refusals are errors, recorded in `out.rule`:
-/// those of loopWrites on either loop; summarize.pair-prefix-loop
+/// those of loopWrites on either loop (claims `claim1`, `claim2`: the
+/// claimed memories of L1 and L2); summarize.pair-prefix-loop
 /// (`prefixLoop`, a loop before L1 the prefix cannot summarize);
 /// summarize.pair-chain
 /// (a loop writes no memory, the two written memories differ in type, or
@@ -299,12 +308,12 @@ struct LoopPairOutcome {
 /// a sea.loop.next of L2 that its block reaches but does not dominate, L2
 /// not in the block L1's exits reach, or an exit block of L1 that another
 /// block reaches); summarize.rule-name-clash (@<program>.pair.<h1>.<h2>).
-mlir::LogicalResult checkLoopPair(mlir::ModuleOp module, ProgramOp program,
-                                  LoopOp first, llvm::StringRef h1,
-                                  LoopOp second, llvm::StringRef h2,
-                                  mlir::Operation *prefixLoop, bool writeOnce,
-                                  const MemoryRoles &roles,
-                                  LoopPairOutcome &out);
+mlir::LogicalResult
+checkLoopPair(mlir::ModuleOp module, ProgramOp program, LoopOp first,
+              llvm::StringRef h1, LoopOp second, llvm::StringRef h2,
+              mlir::Operation *prefixLoop, bool writeOnce,
+              const MemoryRoles &roles, std::optional<unsigned> claim1,
+              std::optional<unsigned> claim2, LoopPairOutcome &out);
 
 /// The write-once claim over the loops of `plan` (checkLoopPair applied,
 /// with writeOnce; instrument-only), section 4.3: a shadow memory W
@@ -346,22 +355,23 @@ struct LoopEffectsOutcome {
 
 /// The refusals of an effect over the two top-level loops `first` (L1)
 /// and `second` (L2) of `program`, both accepted by the summary refusals.
-/// Changes nothing; errors, recorded in `out.rule`: those of loopWrites;
-/// per loop, those of the effect of one loop (summarize.effect-write-op,
-/// summarize.effect-other-memory, summarize.effect-exit-memory,
+/// Changes nothing; errors, recorded in `out.rule`: those of loopWrites
+/// (claims `claim1`, `claim2`); per loop, those of the effect of one loop
+/// (summarize.effect-write-op, summarize.effect-exit-memory,
 /// summarize.effect-exit-writes); summarize.effect-loops-chain (a loop with
 /// more than one exit; L2's initial written memory not the argument of L1's
 /// exit block that L1's exit passes its memory in, or that argument with
 /// another use, or that block reached by another block; L2's exit block reached
-/// by another block); summarize.pair-operands (an input or integer initial
-/// state value of L2 defined after L1); summarize.effect-loops-base (the bases
-/// are not one SSA value); summarize.effect-loops-inputs (the integer
-/// inputs of the loops differ); summarize.rule-name-clash.
-mlir::LogicalResult checkLoopEffects(mlir::ModuleOp module, ProgramOp program,
-                                     LoopOp first, llvm::StringRef h1,
-                                     LoopOp second, llvm::StringRef h2,
-                                     const MemoryRoles &roles,
-                                     LoopEffectsOutcome &out);
+/// by another block); summarize.pair-operands (an input or an initial state
+/// value of L2 other than its written memory defined after L1);
+/// summarize.effect-loops-base (the bases are not one SSA value);
+/// summarize.effect-loops-inputs (the integer inputs of the loops differ);
+/// summarize.rule-name-clash.
+mlir::LogicalResult
+checkLoopEffects(mlir::ModuleOp module, ProgramOp program, LoopOp first,
+                 llvm::StringRef h1, LoopOp second, llvm::StringRef h2,
+                 const MemoryRoles &roles, std::optional<unsigned> claim1,
+                 std::optional<unsigned> claim2, LoopEffectsOutcome &out);
 
 /// The obligations of the effect over the loops of `plan`
 /// (checkLoopEffects applied), after the per-loop rules: per loop j,

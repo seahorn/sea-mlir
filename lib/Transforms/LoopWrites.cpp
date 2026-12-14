@@ -11,8 +11,11 @@
 // every version that descends from it in the body, through the result of
 // an update (operand 0 of an op that returns the next version) or a branch
 // to a block argument (sea::isMemConsumer). Component k is written when its
-// chain holds an update. At most one component may be written, and two
-// chains must not meet.
+// chain holds an update. Two chains must not meet. The written chain is the
+// claimed component's when the caller names one (every other memory
+// component is loop state, its updates unlisted; docs/design/
+// LoopWriteRules.md, section 3, "The claimed memory"); without a claim at
+// most one component may be written.
 //
 // Every memory that leaves the body or meets another path is a version of
 // a state chain: each memory operand of a sea.loop.next (at position k: a
@@ -54,12 +57,13 @@
 //     argument, nested loop exits included; none for any other memory),
 //     computed to a fixpoint. Every block argument, sea.loop.exit operand
 //     and sea.loop.next operand (at k: origin k) has an origin; every
-//     update of the written component is listed and none of another
-//     component exists; an exit passes at most one version of the written
-//     chain; no nested sea.loop takes a version as state. It shares only
-//     incoming() (the edges into a block argument) with the main check. The
-//     footprint and pair theorems rest on this: no write of the chain is
-//     missed and no memory replaces it unseen.
+//     update of the written component is listed, and an update of
+//     another component exists only for a component the claim made loop
+//     state (LoopWrites::otherWritten); an exit passes at most one version
+//     of the written chain; no nested sea.loop takes a version as state. It
+//     shares only incoming() (the edges into a block argument) with the main
+//     check. The footprint and pair theorems rest on this: no write of the
+//     chain is missed and no memory replaces it unseen.
 //
 //===----------------------------------------------------------------------===//
 
@@ -389,8 +393,9 @@ SmallVector<StringRef, 6> writeSourceNames(unsigned sources) {
 /// (a body-made memory, an `ins` memory, a nested loop's exit) has none.
 /// Then: every sea.loop.next passes at position k a version of k, every
 /// sea.loop.exit and every block argument a version of some component,
-/// every update of the written component is listed, no update of another
-/// component exists, and no nested sea.loop consumes a version. Returns
+/// every update of the written component is listed, an update of another
+/// component exists only for one in LoopWrites::otherWritten, and no
+/// nested sea.loop consumes a version. Returns
 /// the op that breaks it, or null.
 static Operation *postconditionBreak(LoopOp loop, const LoopWrites &out) {
   enum : int { Unknown = -3, Foreign = -2, Conflict = -1 };
@@ -471,10 +476,16 @@ static Operation *postconditionBreak(LoopOp loop, const LoopWrites &out) {
           if (isa<MemType>(v.getType()) && get(v) >= 0)
             return &op;
       } else if (isUpdate(op) && get(op.getOperand(0)) >= 0) {
-        if (!out.memory || get(op.getOperand(0)) != int(*out.memory) ||
-            !listed.contains(&op))
+        int o = get(op.getOperand(0));
+        if (out.memory && o == int(*out.memory)) {
+          if (!listed.contains(&op))
+            return &op;
+          ++updatesOfWritten;
+        } else if (!llvm::is_contained(out.otherWritten, unsigned(o))) {
+          // an update of a component that is neither the written one nor
+          // a written one of the claim's loop state
           return &op;
-        ++updatesOfWritten;
+        }
       }
     }
   }
@@ -484,7 +495,8 @@ static Operation *postconditionBreak(LoopOp loop, const LoopWrites &out) {
 }
 
 std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
-                                     LoopWritesRefusal &why) {
+                                     LoopWritesRefusal &why,
+                                     std::optional<unsigned> claimed) {
   auto refuse = [&](StringRef kind, const Twine &msg, Operation *at) {
     why.kind = kind.str();
     why.message = msg.str();
@@ -494,8 +506,23 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
   Block &head = loop.getHead();
   const unsigned nIter = loop.getIterInit().size();
 
-  // the chains of the memory state components; the written one
+  // the claimed memory: a memory state component
+  if (claimed && (*claimed >= nIter ||
+                  !isa<MemType>(head.getArgument(*claimed).getType())))
+    return refuse("summarize.rule-memory",
+                  llvm::formatv("the claimed memory @{0} is not a memory "
+                                "state component (the loop has {1} state "
+                                "components{2})",
+                                *claimed, nIter,
+                                *claimed < nIter ? ", and this one is not a "
+                                                   "memory"
+                                                 : ""),
+                  loop);
+
+  // the chains of the memory state components; the written one (the
+  // claimed one, when named)
   LoopWrites out;
+  out.claimed = claimed.has_value();
   Chain written;
   llvm::DenseMap<Value, unsigned> owner; // version -> component
   for (unsigned k = 0; k < nIter; ++k) {
@@ -510,12 +537,36 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
                                     "{0} and {1} meet at a block argument",
                                     it->second, k),
                       loop);
+    if (claimed) {
+      if (k == *claimed) {
+        out.memory = k;
+        written = std::move(c);
+        continue;
+      }
+      // another component: loop state, whatever updates it, but a nested
+      // loop's state is not followed (the postcondition's origins stop
+      // there)
+      for (Operation *op : c.consumers)
+        if (isa<LoopOp>(op))
+          return refuse("summarize.write-op",
+                        llvm::formatv("a nested sea.loop carries memory state "
+                                      "component {0}",
+                                      k),
+                        op);
+      if (!c.consumers.empty())
+        out.otherWritten.push_back(k);
+      continue;
+    }
     if (c.consumers.empty())
       continue;
     if (out.memory)
       return refuse("summarize.write-memories",
                     llvm::formatv("memory state components {0} and {1} are "
-                                  "both written (one written memory only)",
+                                  "both written: name the one the rules are "
+                                  "about, <rule>=<head>@<index> (the others "
+                                  "are then loop state; docs/design/"
+                                  "LoopWriteRules.md, section 3, \"The "
+                                  "claimed memory\")",
                                   *out.memory, k),
                     loop);
     out.memory = k;

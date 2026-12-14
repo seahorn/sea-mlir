@@ -132,7 +132,7 @@
 // REF-DAG: loops 1+5 of program @chain refused: the second loop's initial written memory is not the first loop's exit memory {{.*}}[summarize.effect-loops-chain]
 // REF-DAG: loops 1+5 of program @base refused: the loops' bases are not one SSA value {{.*}}[summarize.effect-loops-base]
 // REF-DAG: loops 1+5 of program @inputs refused: the loops' integer inputs are not the same values in the same order {{.*}}[summarize.effect-loops-inputs]
-// REF-DAG: loops 1+5 of program @operands refused: an input or an integer initial state value of the second loop is defined after the first loop {{.*}}[summarize.pair-operands]
+// REF-DAG: loops 1+5 of program @operands refused: an input or an initial state value (other than the written memory) of the second loop is defined after the first loop {{.*}}[summarize.pair-operands]
 // REF-DAG: loops 1+5 of program @exitw refused: a sea.loop.exit passes a written version of the memory, not the head's argument: the exiting iteration writes {{.*}}[summarize.effect-exit-writes]
 // RUN: FileCheck %s --check-prefix=REFMAN < %t/x.json
 // REFMAN: "chain": {

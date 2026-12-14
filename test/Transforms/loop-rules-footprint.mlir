@@ -97,6 +97,8 @@
 // PMAN-NEXT: "writes": {
 // PMAN-NEXT: "base": 2,
 // PMAN-NEXT: "memory": 1,
+// PMAN-NEXT: "memory_by": "writes",
+// PMAN-NEXT: "other_written": [],
 // PMAN-NEXT: "updates": [
 // PMAN-NEXT: {
 // PMAN-NEXT: "at": "{{.*}}rw.mlir:[[#STORE]]:11",
@@ -168,7 +170,7 @@
 // REF-NEXT: [summarize.state-type]
 // REF-NEXT: {footprint}: loop 1 of program @ptr_state refused: generate= refused its summary{{.*}}[summarize.state-type]
 // REF-NEXT: {distinct}: loop 1 of program @ptr_state refused{{.*}}[summarize.state-type]
-// REF: Warning: sea-summarize-loops: loop 1 of program @loaded: writes with an offset or length read from a memory state component of the loop (1 from the written memory, 0 from an unwritten one){{.*}}[summarize.write-from-state-memory]
+// REF: Warning: sea-summarize-loops: loop 1 of program @loaded: writes with an offset or length read from a memory state component of the loop (1 from the written memory, 0 from another one){{.*}}[summarize.write-from-state-memory]
 // REFMAN: "loaded": {
 // REFMAN: "rule": "footprint",
 // REFMAN-NEXT: "status": "applied"

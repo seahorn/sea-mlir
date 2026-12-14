@@ -104,6 +104,12 @@ struct SummarizeOptions {
   /// sections 4 and 6): footprint, distinct. Needs manifestLoops and
   /// stripMarkers, or instrumentOnly (the pass checks it).
   llvm::StringMap<LoopRuleRequest> rules;
+  /// the claimed memory of a loop, by head id (`<rule>=<head>@<k>`): the
+  /// state index of the memory every rule on that loop is about, the other
+  /// memory components being loop state (docs/design/LoopWriteRules.md,
+  /// section 3, "The claimed memory"); for the loops of `rules`, `pairs`
+  /// and `effects`
+  llvm::StringMap<unsigned> claims;
   /// the pair rule over two loops, by head ids (L1, L2): `pair=<h1>+<h2>`
   /// (docs/design/LoopWriteRules.md, section 4.3, Theorem P2)
   std::vector<std::pair<std::string, std::string>> pairs;

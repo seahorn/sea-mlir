@@ -66,7 +66,7 @@
 // RUN: FileCheck %s --check-prefix=WMAN < %t/w.json
 // RUN: %{vc} --program=written %t/w.mlir | FileCheck %s --check-prefix=PROVED
 // RUN: %{vc} --program=written.pair.1 %t/w.mlir | FileCheck %s --check-prefix=PROVED
-// WARN: Warning: sea-summarize-loops: loop 1 of program @written: writes with an offset or length read from a memory state component of the loop (1 from the written memory, 0 from an unwritten one){{.*}}[summarize.write-from-state-memory]
+// WARN: Warning: sea-summarize-loops: loop 1 of program @written: writes with an offset or length read from a memory state component of the loop (1 from the written memory, 0 from another one){{.*}}[summarize.write-from-state-memory]
 // WMAN: "offset_sources": [
 // WMAN-NEXT: "state",
 // WMAN-NEXT: "invariant",
