@@ -19,6 +19,8 @@
 // RUN: sea-vc %S/box-all-bounds.mlir --program=two_out --lower --merge-witnesses | FileCheck %s --check-prefix=BUNSAT
 // RUN: sea-vc %s --program=apart --lower --seam --merge-witnesses | FileCheck %s --check-prefix=IMPLIED
 // RUN: sea-vc %s --program=apart --lower --seam --merge-witnesses --box-all-expand=16 | FileCheck %s --check-prefix=EXPLICIT
+// RUN: sea-vc %s --program=rows --lower --seam --merge-witnesses | FileCheck %s --check-prefix=ROWS
+// RUN: sea-vc %s --program=rows_bad --lower --seam --merge-witnesses --replay-original | FileCheck %s --check-prefix=RSAT
 // sea-vc --merge-witnesses (docs/design/WitnessMerge.md): K = 4 claims
 // that the bytes [s + 16k + d, +8) (s = 16t) of an object are unmarked after marks
 // at [16k, +8): with d = 8 (apart) unsat, with d = 4 (overlap) sat. The
@@ -195,6 +197,145 @@ sea.program @overlap {
     sea.yield %e
   }
   sea.assert %all3
+  sea.halt
+}
+
+// A row base r = obj + 64 * row (row a nondet), written by a box.set and
+// memsets relative to r; two claims over [r + o, +4) each, re-indexed to
+// r (the base their chains share): unsat; with one claim expecting a wrong
+// value (rows_bad) sat, replayed on the merged program and the original.
+// ROWS: vc.merge-witnesses: {{.*}}merged=2 {{.*}}reindexed=2 shared=1
+// ROWS: result: unsat
+// RSAT: vc.merge-witnesses: {{.*}}merged=2 {{.*}}reindexed=2 shared=1
+// RSAT: replay: assert-failed
+// RSAT: validate: {{.*}} mismatches=0
+// RSAT: replay.original: status=assert-failed {{.*}}match={{yes|other-assert}}
+// RSAT: result: sat
+sea.program @rows {
+  %size = sea.const 512 : i64
+  %w = sea.const 64 : i64
+  %nrows = sea.const 8 : i64
+  %n = sea.const 4 : i64
+  %z8 = sea.const 0 : i8
+  %one = sea.const 1 : i64
+  %obj = sea.alloca %size align 8 [0] label "tile" : i64 -> !sea.ptr<64>
+  %r = sea.nondet "r" [1] : i64
+  %rok = sea.icmp ult, %r, %nrows : i64
+  sea.assume %rok
+  %s = sea.mul %r, %w : i64
+  %row = sea.ptr.add %obj, %s : !sea.ptr<64>, i64
+  %g0 = sea.mem.const %z8 : !m
+  %g1 = sea.box.set %g0[%row] (%t) = 0 to %w {
+    %y = sea.add %t, %one : i64
+    %z = sea.trunc %y : i64 to i8
+    sea.yield %z : i8
+  } inplace : !m
+  %mo0 = sea.const 0 : i64
+  %mp0 = sea.ptr.add %row, %mo0 : !sea.ptr<64>, i64
+  %mv0 = sea.const 1 : i8
+  %m0 = sea.memset %g1[%mp0], %mv0, %one inplace : !m
+  %mo1 = sea.const 1 : i64
+  %mp1 = sea.ptr.add %row, %mo1 : !sea.ptr<64>, i64
+  %mv1 = sea.const 2 : i8
+  %m1 = sea.memset %m0[%mp1], %mv1, %one inplace : !m
+  %mo2 = sea.const 2 : i64
+  %mp2 = sea.ptr.add %row, %mo2 : !sea.ptr<64>, i64
+  %mv2 = sea.const 3 : i8
+  %m2 = sea.memset %m1[%mp2], %mv2, %one inplace : !m
+  %mo3 = sea.const 3 : i64
+  %mp3 = sea.ptr.add %row, %mo3 : !sea.ptr<64>, i64
+  %mv3 = sea.const 4 : i8
+  %m3 = sea.memset %m2[%mp3], %mv3, %one inplace : !m
+  %o0 = sea.const 0 : i64
+  %q0 = sea.ptr.add %row, %o0 : !sea.ptr<64>, i64
+  %all0 = sea.box.all (%i) = (0) to (%n) {
+    %p = sea.ptr.add %q0, %i : !sea.ptr<64>, i64
+    %x = sea.load %m3[%p] : !m -> i8
+    %j = sea.add %o0, %i : i64
+    %c1 = sea.const 1 : i64
+    %j1 = sea.add %j, %c1 : i64
+    %v = sea.trunc %j1 : i64 to i8
+    %eq = sea.icmp eq, %x, %v : i8
+    sea.yield %eq
+  }
+  sea.assert %all0
+  %o1 = sea.const 32 : i64
+  %q1 = sea.ptr.add %row, %o1 : !sea.ptr<64>, i64
+  %all1 = sea.box.all (%i) = (0) to (%n) {
+    %p = sea.ptr.add %q1, %i : !sea.ptr<64>, i64
+    %x = sea.load %m3[%p] : !m -> i8
+    %j = sea.add %o1, %i : i64
+    %c1 = sea.const 1 : i64
+    %j1 = sea.add %j, %c1 : i64
+    %v = sea.trunc %j1 : i64 to i8
+    %eq = sea.icmp eq, %x, %v : i8
+    sea.yield %eq
+  }
+  sea.assert %all1
+  sea.halt
+}
+
+sea.program @rows_bad {
+  %size = sea.const 512 : i64
+  %w = sea.const 64 : i64
+  %nrows = sea.const 8 : i64
+  %n = sea.const 4 : i64
+  %z8 = sea.const 0 : i8
+  %one = sea.const 1 : i64
+  %obj = sea.alloca %size align 8 [0] label "tile" : i64 -> !sea.ptr<64>
+  %r = sea.nondet "r" [1] : i64
+  %rok = sea.icmp ult, %r, %nrows : i64
+  sea.assume %rok
+  %s = sea.mul %r, %w : i64
+  %row = sea.ptr.add %obj, %s : !sea.ptr<64>, i64
+  %g0 = sea.mem.const %z8 : !m
+  %g1 = sea.box.set %g0[%row] (%t) = 0 to %w {
+    %y = sea.add %t, %one : i64
+    %z = sea.trunc %y : i64 to i8
+    sea.yield %z : i8
+  } inplace : !m
+  %mo0 = sea.const 0 : i64
+  %mp0 = sea.ptr.add %row, %mo0 : !sea.ptr<64>, i64
+  %mv0 = sea.const 1 : i8
+  %m0 = sea.memset %g1[%mp0], %mv0, %one inplace : !m
+  %mo1 = sea.const 1 : i64
+  %mp1 = sea.ptr.add %row, %mo1 : !sea.ptr<64>, i64
+  %mv1 = sea.const 2 : i8
+  %m1 = sea.memset %m0[%mp1], %mv1, %one inplace : !m
+  %mo2 = sea.const 2 : i64
+  %mp2 = sea.ptr.add %row, %mo2 : !sea.ptr<64>, i64
+  %mv2 = sea.const 3 : i8
+  %m2 = sea.memset %m1[%mp2], %mv2, %one inplace : !m
+  %mo3 = sea.const 3 : i64
+  %mp3 = sea.ptr.add %row, %mo3 : !sea.ptr<64>, i64
+  %mv3 = sea.const 4 : i8
+  %m3 = sea.memset %m2[%mp3], %mv3, %one inplace : !m
+  %o0 = sea.const 0 : i64
+  %q0 = sea.ptr.add %row, %o0 : !sea.ptr<64>, i64
+  %all0 = sea.box.all (%i) = (0) to (%n) {
+    %p = sea.ptr.add %q0, %i : !sea.ptr<64>, i64
+    %x = sea.load %m3[%p] : !m -> i8
+    %j = sea.add %o0, %i : i64
+    %c1 = sea.const 1 : i64
+    %j1 = sea.add %j, %c1 : i64
+    %v = sea.trunc %j1 : i64 to i8
+    %eq = sea.icmp eq, %x, %v : i8
+    sea.yield %eq
+  }
+  sea.assert %all0
+  %o1 = sea.const 32 : i64
+  %q1 = sea.ptr.add %row, %o1 : !sea.ptr<64>, i64
+  %all1 = sea.box.all (%i) = (0) to (%n) {
+    %p = sea.ptr.add %q1, %i : !sea.ptr<64>, i64
+    %x = sea.load %m3[%p] : !m -> i8
+    %j = sea.add %o1, %i : i64
+    %c1 = sea.const 2 : i64
+    %j1 = sea.add %j, %c1 : i64
+    %v = sea.trunc %j1 : i64 to i8
+    %eq = sea.icmp eq, %x, %v : i8
+    sea.yield %eq
+  }
+  sea.assert %all1
   sea.halt
 }
 

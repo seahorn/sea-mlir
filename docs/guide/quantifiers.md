@@ -195,7 +195,9 @@ K x m range tests and grows quadratically. `--merge-witnesses` (with
    assertion: a claim that reads two indices (a two-dimensional box) keeps
    them apart. An address `ptr.add(ptr.add(b, o), t)` whose base and
    offsets do not depend on any index is re-indexed to `ptr.add(b, c)`
-   with `t = c - o`, so that the claims read one address `b + c`.
+   with `t = c - o`, so that the claims read one address `b + c`; b is
+   the deepest base the claims' addresses share, such as a row base
+   `ptr.add(obj, s)` that every claim starts from.
 
 The merged program fails if and only if the original fails: each run of
 the merged program is a run of the original, and for a run of the

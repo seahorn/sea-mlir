@@ -38,11 +38,17 @@
 //
 // Re-index. A member w used as the offset of `ptr.add q, w` with q a chain
 // `ptr.add(... ptr.add(b, o_1) ..., o_m)` (m >= 0), b and the o_i outside
-// every witness cone and the o_i dominating w: w := c - (o_1 + ... + o_m),
-// and every `ptr.add q, w` becomes `ptr.add b, c` (one op per base b and
-// class, after b's definition): every such address of a class is one term.
-// c -> c - o is a bijection for each state, so the argument above holds
-// with c = w's value + o_w.
+// every witness cone and the o_i dominating w. Its re-index base p is the
+// deepest pointer of the chain (b, ptr.add(b, o_1), ...) that every
+// re-indexed member of its class with the same b has in its chain (by SSA
+// value; q itself for a member alone with its b): with q = ptr.add(...
+// ptr.add(p, o_k) ..., o_m), w := c - (o_k + ... + o_m), and every
+// `ptr.add q, w` becomes `ptr.add p, c` (one op per base p and class,
+// after p's definition): every such address of a class over p is one
+// term, and a row base p = ptr.add(b, s) stays in it, so s still cancels
+// against the addresses of writes relative to p. c -> c - o is a
+// bijection for each state, so the argument above holds with c = w's
+// value + o_w.
 //
 // Contract.
 //   Accepts: any sea.program (no region op uses a cone value but through
@@ -357,11 +363,17 @@ void MergeWitnessesPass::runOnOperation() {
   // the re-index plans, all made on the program before any rewrite: an
   // address `ptr.add q, w` whose chain q = ptr.add(... ptr.add(b, o_1)
   // ..., o_m) has its base and offsets outside every witness cone (so no
-  // rewrite of another member touches them) and the offsets dominating w
+  // rewrite of another member touches them) and the offsets dominating w.
+  // The members of a class with one innermost base b are re-indexed to the
+  // deepest pointer of their chains they all share (b, or a row base
+  // ptr.add(b, s) all of them start from): re-indexing past it would turn
+  // `q + w`, which cancels s against the writes at that row base, into
+  // `b + c` and `c - (s + o)`, in which s stays
   struct Plan {
     PtrAddOp addr;
     Value base;
-    SmallVector<Value> offs;
+    SmallVector<Value> offs;  // offs[i]: the offset of links[i]
+    SmallVector<Value> links; // q = links[0], ..., links[m] = b
   };
   llvm::DenseMap<Operation *, Plan> plans;
   for (auto &entryTC : classes)
@@ -381,9 +393,11 @@ void MergeWitnessesPass::runOnOperation() {
         if (!plan.addr)
           continue;
         plan.base = plan.addr.getPtr();
+        plan.links.push_back(plan.base);
         while (auto pa = plan.base.getDefiningOp<PtrAddOp>()) {
           plan.offs.push_back(pa.getOffset());
           plan.base = pa.getPtr();
+          plan.links.push_back(plan.base);
         }
         bool ok = !inCone.contains(plan.base) &&
                   llvm::all_of(plan.offs, [&](Value o) {
@@ -392,6 +406,30 @@ void MergeWitnessesPass::runOnOperation() {
                   });
         if (ok)
           plans[nd] = std::move(plan);
+      }
+      // per innermost base, the longest chain prefix (from the base) all
+      // members share, by SSA value; each member keeps the offsets above it
+      llvm::MapVector<Value, SmallVector<Plan *>> byBase;
+      for (Witness *w : cl.members)
+        if (auto it = plans.find(w->op); it != plans.end())
+          byBase[it->second.base].push_back(&it->second);
+      for (auto &entryB : byBase) {
+        SmallVector<Plan *> &group = entryB.second;
+        // the j-th link above the base, of a plan with at least j links
+        auto above = [](Plan *p, size_t j) {
+          return p->links[p->links.size() - 1 - j];
+        };
+        size_t depth = 0; // links shared above the base
+        while (llvm::all_of(group, [&](Plan *p) {
+          return p->links.size() > depth + 1 &&
+                 above(p, depth + 1) == above(group.front(), depth + 1);
+        }))
+          ++depth;
+        for (Plan *p : group) {
+          size_t cut = p->links.size() - 1 - depth;
+          p->base = p->links[cut];
+          p->offs.resize(cut);
+        }
       }
     }
   OpBuilder b(ctx);

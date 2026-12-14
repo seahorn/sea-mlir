@@ -59,6 +59,148 @@ sea.program @reindex {
 
 // -----
 
+// The members share a row base r = b + s: re-indexed to r, not to b, so
+// the address is r + c and each guard reads c - o (s stays in r, where it
+// cancels against addresses relative to r).
+// CHECK-LABEL: sea.program @row_base
+// CHECK-SAME: merged = 2 : i64
+// CHECK-SAME: reindexed = 2 : i64
+// CHECK: %[[C:.*]] = sea.nondet "witness.0" [{{[0-9]+}}] {sea.witness} : i64
+// CHECK: %[[R:.*]] = sea.ptr.add %[[B:.*]], %[[S:.*]] : !sea.ptr<64>, i64
+// CHECK-NEXT: %[[A:.*]] = sea.ptr.add %[[R]], %[[C]] : !sea.ptr<64>, i64
+// CHECK-NOT: sea.ptr.add %[[B]], %[[C]]
+// CHECK: sea.sub %[[C]], %[[O1:[^ ]*]] : i64
+// CHECK: sea.load %{{.*}}[%[[A]]]
+// CHECK: sea.sub %[[C]], %[[O2:[^ ]*]] : i64
+// CHECK: sea.load %{{.*}}[%[[A]]]
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @row_base {
+  %c4096 = sea.const 4096 : i64
+  %c512 = sea.const 512 : i64
+  %n = sea.const 8 : i64
+  %z = sea.const 0 : i8
+  %row = sea.nondet "row" [0] : i64
+  %c8 = sea.const 8 : i64
+  %rok = sea.icmp ult, %row, %c8 : i64
+  sea.assume %rok
+  %m = sea.mem.nondet "m" [1] : !m
+  %b = sea.alloca %c4096 align 8 [2] : i64 -> !sea.ptr<64>
+  %s = sea.mul %row, %c512 : i64
+  %r = sea.ptr.add %b, %s : !sea.ptr<64>, i64
+  %o1 = sea.const 16 : i64
+  %q1 = sea.ptr.add %r, %o1 : !sea.ptr<64>, i64
+  %w1 = sea.nondet "w1" [3] : i64
+  %out1 = sea.icmp uge, %w1, %n : i64
+  %p1 = sea.ptr.add %q1, %w1 : !sea.ptr<64>, i64
+  %x1 = sea.load %m[%p1] : !m -> i8
+  %e1 = sea.icmp eq, %x1, %z : i8
+  %ok1 = sea.or %out1, %e1 : i1
+  sea.assert %ok1
+  %o2 = sea.const 48 : i64
+  %q2 = sea.ptr.add %r, %o2 : !sea.ptr<64>, i64
+  %w2 = sea.nondet "w2" [4] : i64
+  %out2 = sea.icmp uge, %w2, %n : i64
+  %p2 = sea.ptr.add %q2, %w2 : !sea.ptr<64>, i64
+  %x2 = sea.load %m[%p2] : !m -> i8
+  %e2 = sea.icmp eq, %x2, %z : i8
+  %ok2 = sea.or %out2, %e2 : i1
+  sea.assert %ok2
+  sea.halt
+}
+
+// -----
+
+// The chains share only the object base b (one member through the row
+// base r, one at b directly): both are re-indexed to b.
+// CHECK-LABEL: sea.program @row_and_object
+// CHECK-SAME: reindexed = 2 : i64
+// CHECK: %[[C:.*]] = sea.nondet "witness.0" [{{[0-9]+}}] {sea.witness} : i64
+// CHECK: %[[B:.*]] = sea.alloca
+// CHECK-NEXT: %[[A:.*]] = sea.ptr.add %[[B]], %[[C]] : !sea.ptr<64>, i64
+// CHECK: sea.load %{{.*}}[%[[A]]]
+// CHECK: sea.load %{{.*}}[%[[A]]]
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @row_and_object {
+  %c4096 = sea.const 4096 : i64
+  %c512 = sea.const 512 : i64
+  %n = sea.const 8 : i64
+  %z = sea.const 0 : i8
+  %row = sea.nondet "row" [0] : i64
+  %c8 = sea.const 8 : i64
+  %rok = sea.icmp ult, %row, %c8 : i64
+  sea.assume %rok
+  %m = sea.mem.nondet "m" [1] : !m
+  %b = sea.alloca %c4096 align 8 [2] : i64 -> !sea.ptr<64>
+  %s = sea.mul %row, %c512 : i64
+  %r = sea.ptr.add %b, %s : !sea.ptr<64>, i64
+  %o1 = sea.const 16 : i64
+  %q1 = sea.ptr.add %r, %o1 : !sea.ptr<64>, i64
+  %w1 = sea.nondet "w1" [3] : i64
+  %out1 = sea.icmp uge, %w1, %n : i64
+  %p1 = sea.ptr.add %q1, %w1 : !sea.ptr<64>, i64
+  %x1 = sea.load %m[%p1] : !m -> i8
+  %e1 = sea.icmp eq, %x1, %z : i8
+  %ok1 = sea.or %out1, %e1 : i1
+  sea.assert %ok1
+  %o2 = sea.const 48 : i64
+  %q2 = sea.ptr.add %b, %o2 : !sea.ptr<64>, i64
+  %w2 = sea.nondet "w2" [4] : i64
+  %out2 = sea.icmp uge, %w2, %n : i64
+  %p2 = sea.ptr.add %q2, %w2 : !sea.ptr<64>, i64
+  %x2 = sea.load %m[%p2] : !m -> i8
+  %e2 = sea.icmp eq, %x2, %z : i8
+  %ok2 = sea.or %out2, %e2 : i1
+  sea.assert %ok2
+  sea.halt
+}
+
+// -----
+
+// Two objects, one member each: a member alone with its base keeps its
+// own address q + c (w := c, no offset taken off).
+// CHECK-LABEL: sea.program @two_objects
+// CHECK-SAME: merged = 2 : i64
+// CHECK-SAME: reindexed = 2 : i64
+// CHECK: %[[C:.*]] = sea.nondet "witness.0" [{{[0-9]+}}] {sea.witness} : i64
+// CHECK: %[[Q1:.*]] = sea.ptr.add %{{.*}}, %{{.*}} : !sea.ptr<64>, i64
+// CHECK-NEXT: %[[A1:.*]] = sea.ptr.add %[[Q1]], %[[C]] : !sea.ptr<64>, i64
+// CHECK-NOT: sea.sub
+// CHECK: sea.icmp uge, %[[C]], %{{.*}} : i64
+// CHECK: sea.load %{{.*}}[%[[A1]]]
+// CHECK: %[[Q2:.*]] = sea.ptr.add %{{.*}}, %{{.*}} : !sea.ptr<64>, i64
+// CHECK-NEXT: %[[A2:.*]] = sea.ptr.add %[[Q2]], %[[C]] : !sea.ptr<64>, i64
+// CHECK-NOT: sea.sub
+// CHECK: sea.load %{{.*}}[%[[A2]]]
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @two_objects {
+  %c64 = sea.const 64 : i64
+  %n = sea.const 8 : i64
+  %z = sea.const 0 : i8
+  %m = sea.mem.nondet "m" [0] : !m
+  %b1 = sea.alloca %c64 align 8 [1] : i64 -> !sea.ptr<64>
+  %b2 = sea.alloca %c64 align 8 [2] : i64 -> !sea.ptr<64>
+  %o = sea.const 16 : i64
+  %q1 = sea.ptr.add %b1, %o : !sea.ptr<64>, i64
+  %w1 = sea.nondet "w1" [3] : i64
+  %out1 = sea.icmp uge, %w1, %n : i64
+  %p1 = sea.ptr.add %q1, %w1 : !sea.ptr<64>, i64
+  %x1 = sea.load %m[%p1] : !m -> i8
+  %e1 = sea.icmp eq, %x1, %z : i8
+  %ok1 = sea.or %out1, %e1 : i1
+  sea.assert %ok1
+  %q2 = sea.ptr.add %b2, %o : !sea.ptr<64>, i64
+  %w2 = sea.nondet "w2" [4] : i64
+  %out2 = sea.icmp uge, %w2, %n : i64
+  %p2 = sea.ptr.add %q2, %w2 : !sea.ptr<64>, i64
+  %x2 = sea.load %m[%p2] : !m -> i8
+  %e2 = sea.icmp eq, %x2, %z : i8
+  %ok2 = sea.or %out2, %e2 : i1
+  sea.assert %ok2
+  sea.halt
+}
+
+// -----
+
 // Two witnesses in one conjunct (assert(P1(w1) or P2(w2))) are never one
 // nondet: w3, in another assert, joins w1's class; w2 stays.
 // CHECK-LABEL: sea.program @one_assert

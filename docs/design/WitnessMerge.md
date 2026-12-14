@@ -117,13 +117,27 @@ nondet.
 
 A member w used as `ptr.add q, w`, with q a chain
 `ptr.add(... ptr.add(b, o_1) ..., o_m)` (m >= 0) whose base b and offsets
-o_i are outside every witness cone and whose offsets dominate w, gets
-`w := c - (o_1 + ... + o_m)`, and `ptr.add q, w` becomes `ptr.add b, c`
-(the same pointer: offsets add modulo 2^n, `sea.ptr.add` keeps the
-object). This is H3 with `f(c) = c - o_w`, `g(v) = v + o_w`. The base
-and offsets being outside every cone makes o_w a value of the actions,
-independent of the members; the plans are made on the program before any
-rewrite.
+o_i are outside every witness cone and whose offsets dominate w, is
+re-indexed to a base p of its chain: the deepest pointer of the chain
+(b, `ptr.add(b, o_1)`, ..., q) that the chains of every such member of
+its class with the same b contain (the same SSA value). With q =
+`ptr.add(... ptr.add(p, o_k) ..., o_m)` it gets `w := c - (o_k + ... +
+o_m)`, and `ptr.add q, w` becomes `ptr.add p, c` (the same pointer:
+offsets add modulo 2^n, `sea.ptr.add` keeps the object). This is H3 with
+`f(c) = c - o_w`, `g(v) = v + o_w`. The base and offsets being outside
+every cone makes o_w a value of the actions, independent of the members;
+the plans are made on the program before any rewrite.
+
+Why the deepest shared base, not b. Claims stated over a row base r =
+`ptr.add(b, s)` (s = 512 * row, say) read `r + o_k + t`, and the writes
+of the row are at `r + j`: the difference of the two addresses is `o_k +
+t - j`, in which s cancels. Re-indexed to b, the read is `b + c` and the
+difference `c - (s + j)`: s stays, one adder per write, and the claim's
+bound reads `c - (s + o_k)`. Re-indexed to r, the read is `r + c` and s
+cancels again. The members of a class still read one address term per
+base p. A member alone with its b keeps its own address (`p = q`,
+`w := c`). Bases are compared by SSA value: chains that recompute the
+same row base separately (no CSE before the merge) share only b.
 
 ### Witness form of a box
 
@@ -251,7 +265,23 @@ A synthetic loop with K memsets of 8 bytes per iteration (pair program;
 | 64 | 10448 | 1743 | 49.6 s | 0.66 s |
 | 128 | 37200 | 3407 | unknown at 120 s | 1.7 s |
 
-Linear in K merged, quadratic without. With the default expansion (K <= 16
+Linear in K merged, quadratic without.
+
+A synthetic row-base family: a tile of 64 rows of 1024 bytes, a
+nondet row r, the row written by a box.set at r = obj + 1024 * r and 1024
+one-byte memsets at r + j, 8 claims over [r + o_k, +8) (the program of
+`test/VC/merge-witnesses.mlir` @rows, scaled). z3 on the `--smt2` query
+(the build's z3; bit-blast expressions, conflicts, total time):
+
+| | bit-blast | conflicts | time |
+|---|---|---|---|
+| default | 330437 | 429 | 2.97 s |
+| merged, re-indexed to obj | 466441 | 154 | 6.16 s |
+| merged, re-indexed to r | 17528 | 135 | 0.21 s |
+
+The shape of the K-memset family (`test/VC/merge-witnesses.mlir` @apart
+at K = 32, 64, 128) gives a byte-identical `--smt2` query with either
+rule: its claims share only the object base. With the default expansion (K <= 16
 cells per claim expanded, no witness left) the solve times were 1.4 s,
 5.7 s, 23.1 s at K = 32, 64, 128: expansion keeps the quadratic shape.
 A mutant with overlapping writes stays sat, replays (mismatches 0) and
@@ -276,6 +306,10 @@ for such a program. A job that runs without the merge
 
 - Nondets on mutually exclusive paths could share one nondet for any use
   (one runs per execution; exact in the formal model); not implemented.
+- Row bases are matched by SSA value. A program that recomputes the same
+  row base in each claim (the merge runs before CSE) is re-indexed to the
+  object base and keeps s; matching bases by structure, or a CSE before
+  the merge, is not implemented.
 - Re-indexing of a member scaled by a step (`ptr.add q, t * s`): not a
   bijection for even s; only `t` itself as the offset is re-indexed.
 - The premise hypothesis above, as a lemma of SeaM's rewrites.
