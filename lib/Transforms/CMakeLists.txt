@@ -44,6 +44,7 @@ add_mlir_library(SeaTransforms
   MergeWitnesses.cpp
   LowerSeaImp.cpp
   EraseMemSsa.cpp
+  MemChain.cpp
   TestInsertPrints.cpp
   DumpLoopsWto.cpp
   InlineCalls.cpp
