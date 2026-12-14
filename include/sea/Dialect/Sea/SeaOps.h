@@ -98,9 +98,9 @@ bool isMemConsumer(mlir::OpOperand &use);
 /// reachable from the successor of the edge that forwards this operand (none
 /// when no edge forwards it); for any other consumer, the blocks reachable
 /// from its own block, that block included. A version passed in a block
-/// of `seen` is not the last one on its path: the sea.loop verifier's check
-/// of loop.next / loop.exit operands, and loopWrites' of forwarded exit
-/// memories (LoopWriteExit::source).
+/// of `seen` is not the last one on its path: the sea.loop verifier's
+/// linearity check (no two consumers of one version on one path), and
+/// loopWrites' of forwarded exit memories (LoopWriteExit::source).
 void memConsumerReach(mlir::OpOperand &use,
                       llvm::SmallPtrSetImpl<mlir::Block *> &seen);
 /// The first sea.loop in `root` (docs/design/PureLoops.md), or null.

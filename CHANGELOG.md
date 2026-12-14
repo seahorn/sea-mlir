@@ -220,6 +220,20 @@ Each item is described in full in its entry below.
 
 ### Fixes
 
+- The `sea.loop` verifier now applies Mem-SSA linearity to memory
+  versions forwarded through branches: on a path of the body, no
+  consumer of a version (an update, a branch that passes it to a block
+  argument, `loop.next`, `loop.exit`, a nested loop's `iter`) after
+  another one when the later one passes the version on or either is an
+  `inplace` update, and no branch edge that passes one version twice. Before, only the operands of
+  `loop.next` / `loop.exit` were checked, so `sea.memset %m ... inplace`
+  then `cond_br %c, ^e(%m), ^e(%m)` (a written memory under its old
+  name), or an update of `%m` in a block a branch had passed `%m` into,
+  verified. Such IR is now refused (`not the last version on its path`).
+  `sea-lift-loops` does not refuse a CFG loop whose body forwards a stale
+  version on an edge inside the loop; it now fails its postcondition on
+  one instead of producing a sea.loop that the verifier accepted.
+
 - `sea-vc` under `--mem-limit` (or `--z3-param=memory_max_size`) could
   abort (`terminate called after throwing an instance of
   'out_of_memory_error'`, a crash report, status 134) instead of ending

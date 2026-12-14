@@ -570,14 +570,14 @@ Input: as for footprint, plus:
   incoming edge of which forwards that argument (recursively; the
   `^e(%x): loop.exit j(%x)` blocks of `sea-lift-loops`): it equals the
   head's argument whenever the exit runs (`LoopWriteExit::source`).
-  Linearity does not cover that form: the verifier tests only the exit's
-  own operands, so `sea.memset %m ...; cond_br %c, ^e(%m), ^e(%m)`
-  verifies and passes a memory written in place under the head's name.
   The forwarded form is accepted only when no consumer of the head's
   argument or of a forwarding block argument, other than the forwarding
   edges and the exit, reaches the exit's block (the verifier's test,
   `sea::memConsumerReach`). Refused otherwise,
-  `summarize.effect-exit-writes`.
+  `summarize.effect-exit-writes`. The sea.loop verifier applies
+  linearity to forwarded versions too (`sea.memset %m ...; cond_br %c,
+  ^e(%m), ^e(%m)` does not verify), so on verified IR this test is a
+  second guard.
 - the loop carries no other memory state component
   (`summarize.effect-other-memory`).
 

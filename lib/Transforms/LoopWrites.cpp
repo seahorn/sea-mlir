@@ -178,8 +178,9 @@ Value forwardedSource(Value v, Block *head,
 /// (memConsumerReach, the sea.loop verifier's test) took the version
 /// before the exit: an update writes it in place, so the exit passes a
 /// written memory under a stale name, `cond_br %c, ^e(%m), ^e(%m)` after
-/// `sea.memset %m`, which the verifier accepts (it tests the exit's own
-/// operands only). Then the source is the operand itself.
+/// `sea.memset %m`. Then the source is the operand itself. The sea.loop
+/// verifier refuses such a body too (linearity of forwarded versions);
+/// this stays as a second guard.
 Value exitSource(Value operand, Operation *exit, Block *head,
                  llvm::DenseMap<Value, Value> &memo) {
   Value src = forwardedSource(operand, head, memo);

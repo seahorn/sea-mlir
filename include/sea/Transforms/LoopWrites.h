@@ -78,9 +78,9 @@ struct LoopWriteExit {
   /// routes an exit edge of a cond_br through a block `^e(%x): loop.exit
   /// j(%x)`), kept only when no consumer of the source or of a forwarding
   /// argument, other than the forwarding edges and the exit, reaches the
-  /// exit's block (sea::memConsumerReach; the verifier checks this for an
-  /// exit's own operands only, so a stale name forwarded after an in-place
-  /// update would verify); the operand itself otherwise. The head's
+  /// exit's block (sea::memConsumerReach; the sea.loop verifier's
+  /// linearity rule implies it, this is a second guard); the operand
+  /// itself otherwise. The head's
   /// argument of the written memory here means the exiting iteration
   /// passes the memory it started with: no update lies on the path.
   mlir::Value source;

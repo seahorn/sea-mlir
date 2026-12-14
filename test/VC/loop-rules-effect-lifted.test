@@ -50,17 +50,17 @@
 // REF: loop 1 of program @head_writes refused: a sea.loop.exit passes a written version{{.*}}[summarize.effect-exit-writes]
 // REF: loop 1 of program @join_writes refused: a sea.loop.exit passes a written version{{.*}}[summarize.effect-exit-writes]
 
-// Forwarded forms written as sea.loop (the verifier accepts them; it
-// tests the exit's own operands only). Refused: a stale name (the exiting
-// path writes %m in place, then forwards %m), the head's memory on one
-// edge and a written one on the other, and a join that forwards %m whose
-// block then writes %m in place. Applied and proved: two levels of
-// forwarding, a join whose edges both pass the head's memory, then ^e(%x).
+// Forwarded forms written as sea.loop. Not valid IR (the verifier's
+// linearity of forwarded versions): a stale name (the exiting path writes
+// %m in place, then forwards %m), the head's memory on one edge and a
+// written one on the other, and a join that forwards %m whose block then
+// writes %m in place. Applied and proved: two levels of forwarding, a
+// join whose edges both pass the head's memory, then ^e(%x).
 // DEFINE: %{rules0} = sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops
-// RUN: not %{rules0}='generate=inv effect=1 strip-markers=true manifest=%t/f.json' %t/forms.mlir -o %t/f.mlir 2>&1 | FileCheck %s --check-prefix=FWD
-// FWD: loop 1 of program @fwd_stale refused: a sea.loop.exit passes a written version{{.*}}[summarize.effect-exit-writes]
-// FWD: loop 1 of program @fwd_mixed refused: a sea.loop.exit passes a written version{{.*}}[summarize.effect-exit-writes]
-// FWD: loop 1 of program @fwd_join_stale refused: a sea.loop.exit passes a written version{{.*}}[summarize.effect-exit-writes]
+// RUN: not sea-opt --split-input-file %t/forms.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=FWD
+// FWD: error: 'sea.cond_br' op passes a memory version that an earlier op consumed (not the last version on its path)
+// FWD: error: 'sea.cond_br' op passes a memory version that an earlier op consumed (not the last version on its path)
+// FWD: error: 'sea.memset' op consumes a memory version that an earlier op consumed (not the last version on its path)
 // RUN: %{rules0}='generate=inv effect=1 strip-markers=true manifest=%t/f2.json' %t/fwd2.mlir -o %t/obl-fwd2.mlir
 // RUN: sed 's/@fill\./@fwd2./' %t/defs.mlir > %t/defs-fwd2.mlir
 // RUN: %{vc} --link=%t/defs-fwd2.mlir %t/obl-fwd2.mlir | FileCheck %s --check-prefix=PROVED
@@ -350,6 +350,10 @@ sea.program @fwd_stale {
   sea.halt
 }
 
+// -----
+
+!m = !sea.mem<!sea.ptr<64>, i8>
+
 // the head's memory on one edge, a written one on the other
 sea.program @fwd_mixed {
   %n = sea.nondet "n" [0] : i64
@@ -380,6 +384,10 @@ sea.program @fwd_mixed {
 ^done(%mf: !m):
   sea.halt
 }
+
+// -----
+
+!m = !sea.mem<!sea.ptr<64>, i8>
 
 // the join forwards the head's memory, then the join's block writes it
 // in place under the head's name before forwarding the join's argument

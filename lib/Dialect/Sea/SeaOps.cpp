@@ -2207,31 +2207,86 @@ LogicalResult LoopOp::verifyRegions() {
         return use.getOwner()->emitOpError(
             "consumes a memory input (`ins`) of its sea.loop; a memory the "
             "body updates must be state (`iter`)");
+  // a terminator, or one edge of a branch, passes a version once
   for (Block &b : getBody()) {
     Operation *t = b.getTerminator();
-    if (!isa<LoopNextOp, LoopExitOp>(t))
-      continue;
-    llvm::SmallPtrSet<Value, 4> seenMem;
-    for (Value v : t->getOperands()) {
+    auto twice = [&](OperandRange vs) {
+      llvm::SmallPtrSet<Value, 4> seenMem;
+      for (Value v : vs)
+        if (isa<MemType>(v.getType()) && !seenMem.insert(v).second)
+          return true;
+      return false;
+    };
+    if (isa<LoopNextOp, LoopExitOp>(t) && twice(t->getOperands()))
+      return t->emitOpError("passes one memory version twice");
+    if (auto br = dyn_cast<BranchOpInterface>(t))
+      for (unsigned i = 0, e = t->getNumSuccessors(); i < e; ++i)
+        if (twice(br.getSuccessorOperands(i).getForwardedOperands()))
+          return t->emitOpError("passes one memory version twice to ^")
+                 << i << "'s arguments";
+  }
+  // no two consumers of one version on one path when the later one passes
+  // the version on (loop.next / loop.exit, a branch to a block argument, a
+  // nested loop's iter: it takes the last version) or either is an
+  // `inplace` update (Memory.md: its operand is dead after it). Two plain
+  // updates of one version are a persistent fork, allowed. The body is
+  // acyclic, so a later consumer is one whose block the earlier one's
+  // reach contains (memConsumerReach); in one block, op order decides. A
+  // forwarded version is a new value, the block argument, so the check
+  // per value also covers `sea.memset %m ... inplace` then `cond_br %c,
+  // ^e(%m), ...`, and an in-place update of %m in a block that a branch
+  // passed %m into
+  auto passes = [](Operation *op) {
+    return isa<LoopNextOp, LoopExitOp, LoopOp, BranchOpInterface>(op);
+  };
+  auto inPlace = [](Operation *op) { return op->hasAttr("inplace"); };
+  for (Block &b : getBody()) {
+    auto check = [&](Value v) -> LogicalResult {
       if (!isa<MemType>(v.getType()))
-        continue;
-      if (!seenMem.insert(v).second)
-        return t->emitOpError("passes one memory version twice");
-      for (OpOperand &use : v.getUses()) {
-        Operation *c = use.getOwner();
-        if (c == t || !isMemConsumer(use))
-          continue;
+        return success();
+      SmallVector<OpOperand *> consumers;
+      for (OpOperand &use : v.getUses())
+        if (use.getOwner()->getParentRegion() == &getBody() &&
+            isMemConsumer(use))
+          consumers.push_back(&use);
+      if (consumers.size() < 2)
+        return success();
+      for (OpOperand *early : consumers) {
+        Operation *e = early->getOwner();
         llvm::SmallPtrSet<Block *, 16> seen;
-        memConsumerReach(use, seen);
-        if (seen.contains(&b)) {
+        memConsumerReach(*early, seen);
+        for (OpOperand *late : consumers) {
+          Operation *l = late->getOwner();
+          // two operands of one terminator: different edges (one edge
+          // passing it twice is refused above), or next / exit, refused
+          // above
+          if (l == e || !seen.contains(l->getBlock()))
+            continue;
+          if (l->getBlock() == e->getBlock() && l->isBeforeInBlock(e))
+            continue; // found with the roles swapped
+          if (!passes(l) && !inPlace(l) && !inPlace(e))
+            continue;
           InFlightDiagnostic d =
-              t->emitOpError("passes a memory version that an earlier op "
-                             "consumed (not the last version on its path)");
-          d.attachNote(c->getLoc()) << "consumed here";
+              passes(l)
+                  ? l->emitOpError("passes a memory version that an earlier "
+                                   "op consumed (not the last version on "
+                                   "its path)")
+                  : l->emitOpError("consumes a memory version that an "
+                                   "earlier op consumed (not the last "
+                                   "version on its path)");
+          d.attachNote(e->getLoc()) << "consumed here";
           return d;
         }
       }
-    }
+      return success();
+    };
+    for (BlockArgument a : b.getArguments())
+      if (failed(check(a)))
+        return failure();
+    for (Operation &op : b)
+      for (Value r : op.getResults())
+        if (failed(check(r)))
+          return failure();
   }
   return success();
 }
