@@ -213,8 +213,8 @@ static cl::opt<bool> smt2(
 
 static cl::opt<bool>
     terms("terms",
-          cl::desc("Print the query in the arena term format "
-                   "and exit (bit-vector / Boolean only); default off"),
+          cl::desc("Print the query in the arena term format and exit; "
+                   "default off"),
           cl::cat(catSmt2), cl::init(false));
 
 /// --smt2 or --terms: stdout is the query, the statistics go to stderr
@@ -252,8 +252,8 @@ static cl::opt<std::string> unrollBoundsFile(
 
 static cl::opt<std::string>
     unrollLoopsOut("unroll-loops-out",
-                   cl::desc("Write the loops file (heads, bounds; reached cuts "
-                            "after a cut check); default none"),
+                   cl::desc("Write the loops file (heads, bounds, reached "
+                            "cuts); default none"),
                    cl::value_desc("file"), cl::cat(catUnroll));
 
 static cl::list<std::string>
@@ -321,7 +321,7 @@ static cl::opt<unsigned>
 static cl::opt<bool> mergeWitnessesOpt(
     "merge-witnesses",
     cl::desc("With --lower: box.all indices share one nondet; default off"),
-    cl::init(false), cl::cat(catLower), cl::Hidden);
+    cl::init(false), cl::cat(catLower));
 
 static cl::list<std::string>
     lowerDisable("lower-disable",
@@ -590,7 +590,7 @@ static cl::opt<bool> recoverAssertsMarkers(
 static cl::opt<bool> splitAssertsOpt(
     "split-asserts",
     cl::desc("With --lower: one part per assert, earlier asserts assumed; "
-             "range fold per part only with --range-fold=on; default off"),
+             "default off"),
     cl::init(false), cl::cat(catChecks));
 static cl::opt<std::string> splitAssertsDir(
     "split-asserts-dir",
@@ -616,8 +616,8 @@ static cl::opt<std::string> abstractIn(
     cl::value_desc("file"), cl::init(""), cl::cat(catChecks), cl::Hidden);
 static cl::opt<bool> splitAssertsLog(
     "split-asserts-log",
-    cl::desc("With --split-asserts: print the assumed asserts per part "
-             "(location, name=, part=); default off"),
+    cl::desc("With --split-asserts: print the assumed asserts per part; "
+             "default off"),
     cl::init(false), cl::cat(catChecks));
 
 static cl::opt<bool> checkPtrIndex(
@@ -648,7 +648,7 @@ static cl::opt<bool>
     ptrIntIdiom("ptr-int-idiom",
                 cl::desc("Rewrite pointer-or-null integer idioms (assume "
                          "ptrint-provenance); default off"),
-                cl::init(false), cl::cat(catLower), cl::Hidden);
+                cl::init(false), cl::cat(catLower));
 
 static cl::opt<bool> vcTypecheckPlant(
     "vc-typecheck-plant", cl::Hidden,
@@ -664,7 +664,7 @@ static cl::opt<bool> widenMemoryReport(
     "widen-memory-report",
     cl::desc(
         "With --widen-memory: a remark per memory, widened or not and why"),
-    cl::init(false), cl::cat(catLower), cl::Hidden);
+    cl::init(false), cl::cat(catLower));
 
 static cl::opt<std::string> z3Tactic(
     "z3-tactic",
@@ -1249,8 +1249,8 @@ static cl::opt<bool> seamStoreMap(
 
 static cl::opt<std::string>
     seamTrail("seam-trail",
-              cl::desc("With --seam or --simplify: write the rule trail (JSON "
-                       "lines) to this file; default none"),
+              cl::desc("With --seam or --simplify: write the rule trail to "
+                       "this file; default none"),
               cl::value_desc("file"), cl::cat(catSeam));
 
 static cl::opt<bool> seamTrailText(
@@ -1273,7 +1273,7 @@ static cl::opt<std::string>
 static cl::opt<std::string>
     eqAudit("eq-audit",
             cl::desc("With --seam: classify undecided equalities (N per "
-                     "source, 200 without N); default off"),
+                     "source); default off"),
             cl::ValueOptional, cl::value_desc("N"), cl::cat(catSeam));
 
 static cl::opt<unsigned>
@@ -1448,9 +1448,8 @@ static void settleResult(int rc) {
 
 static cl::opt<unsigned>
     solveTimeout("timeout",
-                 cl::desc("Solver check wall-clock limit, s; 0 (default): "
-                          "none; not VC generation; expiry: unknown and "
-                          "warning vc.solve-timeout"),
+                 cl::desc("Solver check wall-clock limit, s (not VC "
+                          "generation; expiry: unknown); 0 (default): none"),
                  cl::init(0), cl::value_desc("seconds"), cl::cat(catSolve));
 
 /// Warning vc.solve-timeout: the solve of the query ended at a limit
@@ -1505,27 +1504,26 @@ static cl::opt<unsigned> memLimit(
 
 static cl::opt<bool>
     vcgenOnly("vcgen-only",
-              cl::desc("Generate and check the VC, print statistics, `result: "
-                       "none`; no solver; default off"),
+              cl::desc("Generate and check the VC, print statistics; no "
+                       "solver; default off"),
               cl::init(false), cl::cat(catSmt2));
 
 // --reach (lib/VC/Reach.cpp): reachability of check sites or blocks, not
 // the safety query
 static cl::opt<std::string> reachOpt(
     "reach",
-    cl::desc("Per target, is it reached with every earlier assume holding? "
-             "Kinds (comma list): checks, blocks, failures, covers, all; "
-             "alone: checks,covers; default off"),
+    cl::desc("Is each target reached, earlier assumes holding? Kinds: "
+             "checks, blocks, failures, covers, all (alone: checks,covers); "
+             "default off"),
     cl::init(""), cl::ValueOptional, cl::value_desc("kinds"),
     cl::cat(catReach));
 // the kinds --reach selects (none: off), from reachOpt and --reach-failures
 static sea::ReachKinds reachKinds;
-static cl::list<std::string> reachOnly(
-    "reach-only",
-    cl::desc("With --reach: only the targets this selector matches "
-             "(repeatable; name=, at=, inlined-at=, site=, id=; a lone word "
-             "is a name)"),
-    cl::value_desc("selector"), cl::cat(catReach));
+static cl::list<std::string>
+    reachOnly("reach-only",
+              cl::desc("With --reach: only the targets a selector matches "
+                       "(repeatable; the syntax of --split-asserts-only)"),
+              cl::value_desc("selector"), cl::cat(catReach));
 static cl::opt<uint64_t>
     reachRlimit("reach-rlimit",
                 cl::desc("z3 rlimit per reach query; 0 (default): none"),
@@ -4784,8 +4782,14 @@ int main(int argc, char **argv) {
         sea::PlaceFiles{placeIn, placeOut, symbolicSizeOpt, maxSymbolicSizeOpt,
                         placeSlotsOpt, placeRedzoneOpt},
         rangeFoldOpt, expandMemMoveOpt, ptrCompanion != CompanionMode::Off,
-        boxAllExpandOpt, widenMemoryPerClass, /*expandByteFills=*/!seam,
-        ptrMetaAddrOpt, ptrMetaRootOpt, boxSetKeep, mergeWitnesses);
+        // --merge-witnesses: no expansion unless --box-all-expand is
+        // given (an expanded claim leaves no witness to merge;
+        // docs/design/WitnessMerge.md, "Default")
+        mergeWitnesses && !boxAllExpandOpt.getNumOccurrences()
+            ? 0u
+            : unsigned(boxAllExpandOpt),
+        widenMemoryPerClass, /*expandByteFills=*/!seam, ptrMetaAddrOpt,
+        ptrMetaRootOpt, boxSetKeep, mergeWitnesses);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))

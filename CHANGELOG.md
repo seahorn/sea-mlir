@@ -76,6 +76,9 @@ Each item is described in full in its entry below.
   256 writes per iteration: DAG 144483 -> 11107, unknown at 300 s ->
   unsat, z3 solve time 2.6 s. `sea-split-asserts` refuses a merged program
   (`split-asserts.merged-witnesses`). docs/design/WitnessMerge.md.
+- `--merge-witnesses` sets `--box-all-expand=0` unless `--box-all-expand`
+  is given (an expanded claim leaves no index to merge), and is listed in
+  `--help`.
 - `--replay-original` accepts a counterexample whose original run fails
   first a claim over a box other than the lowered program's failing one:
   the lowering checks each `sea.box.all` at one index, the original

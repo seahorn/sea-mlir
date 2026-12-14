@@ -41,8 +41,8 @@ MARKS: {{^}}result: unsat
 
 # --merge-witnesses: the claims share one index, re-indexed
 RUN: sea-vc box-marks.mlir --lower --seam --merge-witnesses | FileCheck %s --check-prefix=MERGE
-MERGE: {{^}}vc.box-all: {{.*}}witness=
-MERGE: {{^}}vc.merge-witnesses:
+MERGE: {{^}}vc.box-all: dead=0 empty=0 expand-max=0 expanded=0 guarded=0 lowered=2 nondets=2 witness=2{{$}}
+MERGE: {{^}}vc.merge-witnesses: candidates=2 merged=2 refused=0 reindexed=2 shared=1 unused=0 witnesses=2{{$}}
 MERGE: {{^}}result: unsat
 
 # Not run with --split-asserts

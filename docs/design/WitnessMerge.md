@@ -260,11 +260,17 @@ A mutant with overlapping writes stays sat, replays (mismatches 0) and
 ## Default
 
 Off: a speed pass that clients turn on, measured on one application
-family and a synthetic one. It is exact, so turning it on by default is
-an open choice; so is whether `--merge-witnesses` should turn box
-expansion off (the measurements above favor it for many claims over one
-memory; [BoxAll.md](BoxAll.md) favors expansion for one claim of few
-cells).
+family and a synthetic one. It is exact; turning it on by default is an
+open choice.
+
+`--merge-witnesses` sets `--box-all-expand=0` unless `--box-all-expand`
+is given (an explicit value wins). Expansion makes a small constant claim
+one check per cell at concrete addresses, which leaves no index to merge
+and keeps the quadratic shape (the synthetic family above: 5.7 s expanded
+against 0.66 s merged at K = 64). [BoxAll.md](BoxAll.md) measured
+expansion as faster for one claim of few cells; give `--box-all-expand`
+for such a program. A job that runs without the merge
+(`vc.merge-witnesses-job`) keeps the expansion default.
 
 ## Open
 

@@ -16,6 +16,8 @@
 // RUN: sea-vc %S/box-all-bounds.mlir --program=step_edge --lower --merge-witnesses | FileCheck %s --check-prefix=BUNSAT
 // RUN: sea-vc %S/box-all-bounds.mlir --program=two --lower --merge-witnesses | FileCheck %s --check-prefixes=BSAT,TWO
 // RUN: sea-vc %S/box-all-bounds.mlir --program=two_out --lower --merge-witnesses | FileCheck %s --check-prefix=BUNSAT
+// RUN: sea-vc %s --program=apart --lower --seam --merge-witnesses | FileCheck %s --check-prefix=IMPLIED
+// RUN: sea-vc %s --program=apart --lower --seam --merge-witnesses --box-all-expand=16 | FileCheck %s --check-prefix=EXPLICIT
 // sea-vc --merge-witnesses (docs/design/WitnessMerge.md): K = 4 claims
 // that the bytes [s + 16k + d, +8) (s = 16t) of an object are unmarked after marks
 // at [16k, +8): with d = 8 (apart) unsat, with d = 4 (overlap) sat. The
@@ -32,6 +34,14 @@
 // BSAT: validate: {{.*}} mismatches=0
 // BSAT: result: sat
 // BUNSAT: result: unsat
+// --merge-witnesses implies --box-all-expand=0 (the constant 8-cell claims
+// are merged, not expanded); an explicit --box-all-expand wins.
+// IMPLIED: vc.box-all: {{.*}}expand-max=0 expanded=0 {{.*}}witness=4
+// IMPLIED: vc.merge-witnesses: {{.*}}merged=4
+// IMPLIED: result: unsat
+// EXPLICIT: vc.box-all: {{.*}}expand-max=16 expanded=4 {{.*}}witness=0
+// EXPLICIT: vc.merge-witnesses: {{.*}}merged=0
+// EXPLICIT: result: unsat
 // UNSAT: vc.box-all: {{.*}}witness=4
 // UNSAT: vc.merge-witnesses: {{.*}}merged=4 {{.*}}reindexed=4 shared=1
 // UNSAT: result: unsat
