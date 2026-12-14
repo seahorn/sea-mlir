@@ -691,6 +691,15 @@ void addVCLowerTail(OpPassManager &prog, const VCLowerConfig &c) {
     if (cse)
       prog.addPass(createCSEPass());
     prog.addPass(createRangeFoldPass(c.rangeFold));
+    // check: the folds are checked under the nsw / nuw flags they used
+    // (binding semantics, which the VC encoding drops): each flag an
+    // assume before its op, so a sat is a wrong fold, not a broken flag
+    // (as --check-inb-range-fold=check)
+    if (c.rangeFold == RangeFoldMode::Check) {
+      prog.addPass(createWrapFlagsPass("assume"));
+      // the assumes test the overflow flag of an intrinsic
+      prog.addPass(createExpandIntrinsicsPass(c.nativeMulOverflow));
+    }
   }
   if (canonicalize)
     prog.addPass(createCanonicalizePass());

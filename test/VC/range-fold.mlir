@@ -32,15 +32,19 @@
 // @wrap: nsw / nuw are binding semantics. x + 250 nuw with x in [0, 10]
 // cannot wrap by the flag, so y >= 250 and the fold makes it unsat: the
 // intended answer. The VC encoding ignores the flag (wraps for x >= 6, an
-// over-approximation), so without the fold it is sat; the check job asserts
-// the fold against that encoding and is sat too. The fold is counted
+// over-approximation), so without the fold it is sat; the check job runs
+// sea-wrap-flags mode=assume after the fold, so it checks the fold under
+// the flag and is unsat (not a false alarm). The fold is counted
 // (wrap-flags=1), not reported as an assumption.
 // WRAP-OFF: result: sat
 // WRAP-ON: vc.range-fold: mode=on
 // WRAP-ON-SAME: wrap-flags=1
 // WRAP-ON-NOT: assume.wrap-flags
 // WRAP-ON: result: unsat
-// WRAP-CHECK: result: sat
+// WRAP-CHECK: vc.range-fold: mode=check
+// WRAP-CHECK-SAME: wrap-flags=1
+// WRAP-CHECK-NOT: assume.wrap-flags
+// WRAP-CHECK: result: unsat
 // NOLOWER: --range-fold needs --lower
 // JOBS: [vc.check-jobs]
 !m = !sea.mem<!sea.ptr<64>, i8>
