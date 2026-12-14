@@ -241,9 +241,26 @@ into the job's temporary directory. With one, they go to a new sibling
 `<dir>.parts-XXXXXX` (mode 0700, in the same parent, so the job needs
 write access there) and are renamed into the job directory once the
 lines before it are printed: nothing goes to `$TMPDIR`. An error before
-then leaves no job directory and no sibling. A run that ends without
-unwinding (a signal, the `--mem-limit` exit, a Yices out-of-memory) can
-leave the sibling or the temporary job directory behind.
+then leaves no job directory and no sibling.
+
+The directories the job would remove at its end (the sibling, and the
+temporary job directory unless kept) also go when it ends without
+unwinding (`tools/sea-vc/JobDirCleanup.h`): on SIGINT, SIGTERM and
+SIGHUP the job kills its running part (SIGKILL) and removes them, then
+ends as the signal would; the fatal exits of sea-vc (the `--mem-limit`
+hit, a z3 memout outside a check, a `--max-rss` / `--max-nodes` budget)
+remove them before they exit. A signal the job inherited as ignored (as
+under `nohup`) stays ignored. SIGKILL cannot be caught, and the parts'
+own out-of-memory ends (a Yices abort) are the part's, not the job's: a
+job killed with SIGKILL leaves its directory and what it holds. A
+directory given by `--check-inb-dir` and a kept one stay, as on a normal
+end. The part is known to the handler from its spawn to its reaping:
+the three signals are blocked around the spawn until the part is
+recorded and again from its exit (a non-reaping wait) until it is
+forgotten and reaped, so a signal neither misses a running part nor
+kills a reaped part's pid; the part starts with them blocked and sea-vc
+unblocks them first. A round of `--unroll-check-cuts` is a child the same
+way, and its three temporary files are removed with it.
 
 The job holds the program, one part and a few fields per part (its
 location, the asserts it assumes), not k copies of the program. Two

@@ -42,6 +42,7 @@
 #include "sea/Transforms/Unroll.h"
 #include "sea/Transforms/UnrollLoops.h"
 
+#include "JobDirCleanup.h"
 #include "OptionTokens.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -174,14 +175,22 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
     return !llvm::sys::fs::createTemporaryFile("sea-vc-cuts", suffix, path);
   };
   auto cleanup = llvm::scope_exit([&] {
+    for (jobdir::Slot k :
+         {jobdir::CutQuery, jobdir::CutOutput, jobdir::CutErrors})
+      jobdir::untrack(k);
     for (llvm::StringRef p : {mlir.str(), jsonl.str(), err.str()})
       if (!p.empty())
         llvm::sys::fs::remove(p);
   });
+  // a signal or a fatal exit removes them too (JobDirCleanup.h)
+  jobdir::installHandlers();
   if (!tmp("mlir", mlir) || !tmp("jsonl", jsonl) || !tmp("err", err)) {
     round.error = "cannot create the cut query's files";
     return round;
   }
+  jobdir::track(jobdir::CutQuery, mlir.str().str());
+  jobdir::track(jobdir::CutOutput, jsonl.str().str());
+  jobdir::track(jobdir::CutErrors, err.str().str());
   std::string error;
   if (failed(writeFileAtomic(
           mlir,
@@ -205,8 +214,8 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
   std::optional<llvm::StringRef> redirects[] = {std::nullopt, jsonl.str(),
                                                 err.str()};
   out.flush();
-  int rc = llvm::sys::ExecuteAndWait(job.self, refs, std::nullopt, redirects, 0,
-                                     0, &error);
+  // the running round is killed by a signal's cleanup
+  int rc = jobdir::executeTracked(job.self, refs, redirects, &error);
   // the job's diagnostics (its warnings belong to the answer): its diag
   // records, relayed as they are (text: their text on stderr), then the
   // rest of its stderr (logs, a crash)

@@ -50,6 +50,16 @@ Each item is described in full in its entry below.
 
 ### Changes
 
+- `--check-inb`, `--split-asserts` and the other part jobs remove their
+  temporary job directory (and the staging sibling of `--check-inb-dir` /
+  `--split-asserts-dir`) also on SIGINT, SIGTERM and SIGHUP, after
+  killing the running part, and before sea-vc's fatal exits (the
+  `--mem-limit` hit, a z3 memout, a `--max-rss` / `--max-nodes` budget);
+  a run killed by a signal left gigabytes of parts in `$TMPDIR`. The same
+  holds for a round of `--unroll-check-cuts`: its process is killed and
+  its three temporary files removed (it ran on, orphaned). A signal
+  inherited as ignored stays ignored; SIGKILL still leaves the directory
+  (docs/design/CheckInb.md, "The manifest").
 - A pair program of `sea-summarize-loops` (`pair=`) carries
   `sea.pair_iteration = {program, asserts}`, and sea-vc prints
   `assume.pair-iteration: program=<p> asserts=<n>` on every run of it:

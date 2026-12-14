@@ -1,0 +1,28 @@
+# A signal to a --check-inb job removes its temporary job directory: the
+# running part is killed and the directory goes, whatever it holds
+# (JobDirCleanup.h; docs/design/CheckInb.md, "The manifest").
+# RUN: %python %S/Inputs/many-checks.py 300 > %t.mlir
+# RUN: rm -rf %t.term %t.int %t.hup
+# RUN: %python %S/Inputs/signal-job.py %t.term 'part-*.jsonl' SIGTERM -- sea-vc %t.mlir --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=TERM
+# RUN: %python %S/Inputs/signal-job.py %t.int 'part-*.jsonl' SIGINT -- sea-vc %t.mlir --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=INT
+# RUN: %python %S/Inputs/signal-job.py %t.hup 'part-*.mlir' SIGHUP -- sea-vc %t.mlir --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=HUP
+
+# TERM: matched: yes
+# TERM-NEXT: ended: signal=SIGTERM
+# TERM-NEXT: left: none
+# INT: matched: yes
+# INT-NEXT: ended: signal=SIGINT
+# INT-NEXT: left: none
+# A signal inherited as ignored stays ignored (nohup): the job runs on.
+# RUN: rm -rf %t.ign
+# RUN: %python -c "import signal,subprocess,sys; signal.signal(signal.SIGHUP, signal.SIG_IGN); sys.exit(subprocess.call(sys.argv[1:]))" %python %S/Inputs/signal-job.py --inherit %t.ign 'part-*.jsonl' SIGHUP -- sea-vc %t.mlir --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=IGN
+
+# HUP: matched: yes
+# HUP-NEXT: ended: signal=SIGHUP
+# HUP-NEXT: left: none
+# IGN: matched: yes
+# IGN-NEXT: ended: status=0
+# IGN-NEXT: left: none
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

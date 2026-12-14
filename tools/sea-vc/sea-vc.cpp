@@ -2140,6 +2140,8 @@ static volatile sig_atomic_t gMemLimitYices = 0;
     (void)!::write(1, jerr, sizeof(jerr) - 1);
   else
     (void)!::write(2, err, sizeof(err) - 1);
+  // a check job's directories (JobDirCleanup.h)
+  sea::jobdir::removeNow();
   ::_exit(settled ? gSettledStatus : 3);
 }
 
@@ -2172,6 +2174,8 @@ static volatile sig_atomic_t gMemLimitYices = 0;
     (void)!::write(1, jerr, sizeof(jerr) - 1);
   else
     (void)!::write(2, err, sizeof(err) - 1);
+  // a check job's directories (JobDirCleanup.h)
+  sea::jobdir::removeNow();
   ::_exit(settled ? gSettledStatus : 3);
 }
 
@@ -2400,6 +2404,8 @@ static int *volatile gPlantNull = nullptr;
                     "lines");
   sea::diag::printSummary();
   errs().flush();
+  // a check job's directories (JobDirCleanup.h)
+  sea::jobdir::removeNow();
   ::_exit(8);
 }
 
@@ -2951,6 +2957,12 @@ static void printIteStats(const sea::IteCensus &c, sea::ProgramOp program,
 }
 
 int main(int argc, char **argv) {
+  // a part or a cut round starts with SIGINT / SIGTERM / SIGHUP blocked
+  // (JobDirCleanup.h): unblocked first. Then, before InitLLVM's handlers,
+  // the signals the job directories' cleanup leaves alone (ignored by the
+  // parent, as under nohup)
+  sea::jobdir::unblockOnStart();
+  sea::jobdir::noteInherited();
   InitLLVM y(argc, argv);
   // SEA_LOG / SEA_LOG_FILE, before --log entries override them
   sea::log::init();

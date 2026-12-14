@@ -39,6 +39,7 @@
 #include "sea/VC/VCGen.h"
 
 #include "CutCheck.h"
+#include "JobDirCleanup.h"
 #include "OptionTokens.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -1256,12 +1257,29 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   const bool keepDir = !tempDir || o.keep || o.prepareOnly;
   std::string tempJobDir, stage;
   bool stepOne = false;
+  // the directories this scope removes also go on SIGINT / SIGTERM /
+  // SIGHUP and on sea-vc's fatal exits (JobDirCleanup.h)
+  jobdir::installHandlers();
   auto removeDirs = llvm::scope_exit([&] {
+    jobdir::untrack(jobdir::Stage);
+    jobdir::untrack(jobdir::TempJobDir);
     if (!tempDir && !stage.empty())
       (void)llvm::sys::fs::remove_directories(stage);
     if (!tempJobDir.empty() && (!stepOne || !keepDir))
       (void)llvm::sys::fs::remove_directories(tempJobDir);
   });
+  // the temporary job directory goes on a fatal end while removeDirs
+  // would remove it: before step 1, and after it unless kept
+  auto trackTempJobDir = [&] {
+    if (!tempJobDir.empty() && (!stepOne || !keepDir) &&
+        !jobdir::track(jobdir::TempJobDir, tempJobDir))
+      diag::warn("vc." + pfx + "-dir-untracked",
+                 "the temporary directory's path is too long to be removed "
+                 "on a signal: " +
+                     tempJobDir);
+    if (stepOne && keepDir)
+      jobdir::untrack(jobdir::TempJobDir);
+  };
   auto makeTempJobDir = [&]() -> bool {
     if (!tempJobDir.empty())
       return true;
@@ -1271,6 +1289,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                   "cannot make a temporary directory: " + ec.message());
       return false;
     }
+    trackTempJobDir();
     return true;
   };
   auto makeStage = [&]() -> bool {
@@ -1295,6 +1314,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                   "cannot make " + o.dir + ": " + ec.message());
       return false;
     }
+    if (!jobdir::track(jobdir::Stage, stage))
+      diag::warn("vc." + pfx + "-dir-untracked",
+                 "the staging directory's path is too long to be removed "
+                 "on a signal: " +
+                     stage);
     return true;
   };
   // a part whose assert folded to true needs no solver: unsat
@@ -1599,6 +1623,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // a temporary directory goes on every return from here, unless kept
   // (--check-inb-keep, --vcgen-only; removeDirs)
   stepOne = true;
+  trackTempJobDir();
   if (keepDir) {
     out::Record rec(pfx + "-dir");
     rec.str("path", dir);
@@ -2123,8 +2148,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                   "cannot enter " + dir + ": " + ec.message());
       return 1;
     }
-    r.status = llvm::sys::ExecuteAndWait(o.self, args, std::nullopt, redirects,
-                                         0, 0, &err);
+    // as ExecuteAndWait, with the process known to the signal cleanup
+    // (a signal kills the running part before the directory goes)
+    r.status = jobdir::executeTracked(o.self, args, redirects, &err);
     (void)llvm::sys::fs::set_current_path(cwd);
     r.seconds = secondsSince(tp);
     if (r.status < 0) {
