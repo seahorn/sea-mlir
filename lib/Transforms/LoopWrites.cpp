@@ -32,8 +32,10 @@
 //   - each update's pointer is a chain of sea.ptr.add / sea.ptr.index from
 //     one `ins` pointer b, the same for every update (summarize.write-base);
 //     the offset is the chain's sum, a constant plus scaled terms;
-//     LoopWrite::fromState says whether the terms and the length are
-//     functions of the head's arguments.
+//     LoopWrite::offsetSources / lengthSources say what the terms and the
+//     length are computed from (state, inputs, nondet sites, reads of
+//     memories: no state component, an unwritten state component, the
+//     written one); no source is refused.
 // The written memory must be a pointer-indexed data or shadow memory of
 // the exact byte layout over 64-bit pointers (summarize.write-memory-kind):
 // the note's memory model, and what the rules' declared functions (i64
@@ -211,28 +213,69 @@ Value exitSource(Value operand, Operation *exit, Block *head,
   return seen.contains(exit->getBlock()) ? operand : src;
 }
 
-/// Whether `v` is computed from the head's arguments and constants only,
-/// by ops without memory operands, nondet sites or regions, and not
-/// through a block argument of the body.
-bool fromState(Value v, Block *head, llvm::DenseMap<Value, bool> &memo) {
-  if (auto it = memo.find(v); it != memo.end())
-    return it->second;
-  // a cycle (possible only in a block the head does not reach) is no
-  // function of the state
-  memo[v] = false;
-  bool ok;
-  if (auto a = dyn_cast<BlockArgument>(v)) {
-    ok = a.getOwner() == head;
-  } else {
+/// The write_source bits of `vs` (values of the body of the loop with head
+/// `head` and `nIter` state components): the leaves their definitions reach
+/// through operands, every edge into a block argument of the body, and the
+/// values an op with regions uses from outside them. `owner` maps each
+/// version of a memory state chain to its component, `written` is the
+/// written component. A union over everything reached, so a cycle (a body
+/// CFG loop, or a block the head does not reach) needs no fixpoint.
+unsigned sourcesOf(ArrayRef<Value> vs, Block *head, unsigned nIter,
+                   const llvm::DenseMap<Value, unsigned> &owner,
+                   std::optional<unsigned> written) {
+  namespace ws = write_source;
+  unsigned out = 0;
+  llvm::DenseSet<Value> seen;
+  SmallVector<Value> work(vs.begin(), vs.end());
+  // an operand: a version of a state chain is a leaf, any other value
+  // (an `ins` memory or a body-made one included) is followed
+  auto operand = [&](Value v) {
+    if (isa<MemType>(v.getType())) {
+      auto it = owner.find(v);
+      if (it != owner.end()) {
+        out |= written && it->second == *written ? ws::WrittenMemory
+                                                 : ws::StateMemory;
+        return;
+      }
+      out |= ws::UnwrittenMemory;
+    }
+    work.push_back(v);
+  };
+  while (!work.empty()) {
+    Value v = work.pop_back_val();
+    if (!seen.insert(v).second)
+      continue;
+    if (auto a = dyn_cast<BlockArgument>(v)) {
+      if (a.getOwner() == head) {
+        out |= a.getArgNumber() < nIter ? ws::State : ws::Invariant;
+        continue;
+      }
+      // a join of the body: every incoming value; an edge without one (no
+      // branch op) passes an unknown value
+      for (Incoming in : incoming(a)) {
+        if (in.value)
+          operand(in.value);
+        else
+          out |= ws::Nondet;
+      }
+      continue;
+    }
     Operation *d = v.getDefiningOp();
-    ok = d->getNumRegions() == 0 && !isa<NondetSiteOpInterface>(d) &&
-         llvm::none_of(d->getOperandTypes(),
-                       [](Type t) { return isa<MemType>(t); });
+    if (isa<NondetSiteOpInterface>(d))
+      out |= ws::Nondet;
     for (Value o : d->getOperands())
-      ok = ok && fromState(o, head, memo);
+      operand(o);
+    // an op with regions (a sea.box.all): the values its regions use from
+    // outside it
+    d->walk([&](Operation *inner) {
+      if (inner == d)
+        return;
+      for (Value o : inner->getOperands())
+        if (!d->isAncestor(o.getParentRegion()->getParentOp()))
+          operand(o);
+    });
   }
-  memo[v] = ok;
-  return ok;
+  return out;
 }
 
 std::string opName(Operation *op) { return op->getName().getStringRef().str(); }
@@ -324,6 +367,20 @@ std::string notInsWhy(Value root, LoopOp loop) {
 }
 
 } // namespace
+
+SmallVector<StringRef, 6> writeSourceNames(unsigned sources) {
+  SmallVector<StringRef, 6> names;
+  for (auto [bit, name] :
+       {std::pair<unsigned, StringRef>{write_source::State, "state"},
+        {write_source::Invariant, "invariant"},
+        {write_source::Nondet, "nondet"},
+        {write_source::UnwrittenMemory, "unwritten-memory"},
+        {write_source::StateMemory, "state-memory"},
+        {write_source::WrittenMemory, "written-memory"}})
+    if (sources & bit)
+      names.push_back(name);
+  return names;
+}
 
 /// The postcondition, by a walk that does not use the chains: the origin of
 /// every memory value of the body (the state component it is a version
@@ -559,9 +616,8 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
   }
 
   if (out.memory) {
-    // the base pointer, and whether offset and length are state functions
+    // the base pointer, and where offsets and lengths come from
     std::optional<unsigned> base;
-    llvm::DenseMap<Value, bool> memo;
     for (LoopWrite &w : out.updates) {
       Value root = pointerChain(w);
       auto a = dyn_cast<BlockArgument>(root);
@@ -580,11 +636,13 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
                                     *base, in),
                       w.op);
       base = in;
-      w.fromState = llvm::all_of(w.terms,
-                                 [&](const LoopWriteTerm &t) {
-                                   return fromState(t.value, &head, memo);
-                                 }) &&
-                    (!w.length || fromState(w.length, &head, memo));
+      SmallVector<Value> terms;
+      for (const LoopWriteTerm &t : w.terms)
+        terms.push_back(t.value);
+      w.offsetSources = sourcesOf(terms, &head, nIter, owner, out.memory);
+      if (w.length)
+        w.lengthSources =
+            sourcesOf({w.length}, &head, nIter, owner, out.memory);
     }
     out.base = base.value_or(0);
   }

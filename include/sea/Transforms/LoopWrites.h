@@ -35,6 +35,35 @@ struct LoopWriteTerm {
   int64_t scale = 1;
 };
 
+/// Where the value of an update's offset or length comes from
+/// (docs/design/LoopWriteRules.md, section 3): what its definition reaches
+/// through the body, as a set of these bits. None: a constant.
+namespace write_source {
+enum : unsigned {
+  /// a state component of the loop (a head argument before the inputs)
+  State = 1,
+  /// an `ins` operand: a value fixed for the whole loop
+  Invariant = 2,
+  /// a nondet site of the body
+  Nondet = 4,
+  /// a read (sea.load, ...) of a memory that is no state component: an
+  /// `ins` memory (with Invariant) or a memory made in the body; the same
+  /// memory in the iteration and pair programs as in the loop
+  UnwrittenMemory = 8,
+  /// a read of a memory state component the loop does not write: an
+  /// arbitrary memory in the iteration and pair programs (fresh state)
+  StateMemory = 16,
+  /// a read of a version of the written memory's chain: arbitrary at the
+  /// head in the iteration and pair programs
+  WrittenMemory = 32,
+};
+} // namespace write_source
+
+/// The names of the bits of `sources`, in the order of write_source:
+/// `state`, `invariant`, `nondet`, `unwritten-memory`, `state-memory`,
+/// `written-memory`.
+llvm::SmallVector<llvm::StringRef, 6> writeSourceNames(unsigned sources);
+
 /// One update of the written memory's chain.
 struct LoopWrite {
   /// the update: sea.store, sea.memset, sea.memmove (its destination),
@@ -55,12 +84,19 @@ struct LoopWrite {
   /// the length when it is a constant: a store's byte size, a fill's
   /// cell count, or a `length` defined by sea.const
   std::optional<uint64_t> constantLength;
-  /// true when every offset term and the length are computed from the
-  /// head's arguments (state and inputs) and constants only: by ops without
-  /// memory operands (no load), nondet sites or regions, and not through a
-  /// block argument of the body. Footprint takes any term; effect,
-  /// distinct and pair need functions of the state and refuse the others.
-  bool fromState = false;
+  /// where the offset terms and the length come from (write_source bits):
+  /// the leaves the values reach through operands, through every edge into
+  /// a block argument of the body and through the values an op with
+  /// regions uses from outside them; a memory operand of a state chain is
+  /// a leaf (WrittenMemory, StateMemory), any other memory is
+  /// UnwrittenMemory and followed. No rule refuses a source: the rules'
+  /// theorems quantify over every state, view and memory of the iteration
+  /// (docs/design/LoopWriteRules.md, section 3, "Offsets of any source");
+  /// the manifest records them, and a StateMemory or WrittenMemory source
+  /// is warned about (incomplete, not unsound)
+  unsigned offsetSources = 0;
+  /// the same for `length`; 0 without one
+  unsigned lengthSources = 0;
 };
 
 /// A sea.loop.exit of the body and the operand that passes the written

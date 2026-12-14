@@ -397,9 +397,9 @@ its asserts and marks, in order; with several exits each exit `j` gets
 its own `count_j`. `within(...)` and `in_bounds(...)` are shorthands
 for the footprint test and for the bounds check of `--check-inb`.
 `o(i, x)` and `L` stand for the write's offset and length as the pass
-computes them; `distinct`, `effect` and `pair` refuse a write whose
-offset or length is not a function of the state and inputs
-(`summarize.write-not-state`). The arbitrary state covers every state
+computes them, from anything the body computes: the state, the inputs,
+a nondet, a load ([Offsets from a table, a nondet or
+memory](#offsets-from-a-table-a-nondet-or-memory)). The arbitrary state covers every state
 component, the memory included; the functions see only its integer
 components. Where the templates put a computation before the loop, they
 follow the generated code; the order of such computations does not
@@ -779,9 +779,9 @@ adds the write-once claim `sea.loop.once` to the loop itself (a shadow
 memory in the loop state), and an unrolled run of that program confirms
 the overlap on a real run.
 
-The pair rule needs no footprint functions, but its write offsets must
-still be functions of the loop state and inputs
-(`summarize.write-not-state` refuses an offset read from memory).
+The pair rule needs no footprint functions, and its write offsets may
+come from anything the body computes, as for the other rules (next
+sections).
 
 ## Two loops
 
@@ -808,6 +808,65 @@ The tests `test/VC/loop-rules-effect2.test` and
 `test/VC/loop-rules-pair2.test` in the repository carry complete
 examples with their side files.
 
+## Offsets from a table, a nondet or memory
+
+A write's offset need not be a function of the loop state. Every rule
+takes offsets the body loads from a table, draws from a nondet, or reads
+from memory: the theorems behind the rules hold for every state, every
+nondet value and every memory of an iteration, and the obligation
+programs check exactly that. What the source changes is whether the
+checks can succeed. The manifest's `writes` lists, for each write,
+`offset_sources` and `length_sources`:
+
+- `state`, `invariant`: computed from state components and from `ins`
+  operands;
+- `nondet`: a nondet of the body. Its assumes are in the iteration
+  program and in both copies of the pair program, so a choice such as
+  "r < 2 picks which half of the tile goes first" proves as it is;
+- `unwritten-memory`: a load from a memory the loop does not carry as
+  state, usually an `ins` memory such as a read-only table. The loop's
+  own table is read, so facts about it before the loop hold: state the
+  table's contract as a `sea.box.all` assume before the loop and
+  instantiate it at the loads with `sea-instantiate-assumes`;
+- `state-memory`, `written-memory`: a load from a memory the loop
+  carries as state, not written or written. The obligation programs
+  start from an arbitrary state, so such an offset is arbitrary there:
+  the rules apply and an unsat is still a proof, but an obligation may
+  fail on a correct loop. The pass warns,
+  `summarize.write-from-state-memory`. A counter kept in a stack cell is
+  the usual cause: [Loops of a CFG program](#loops-of-a-cfg-program).
+
+A table contract, tab[t] = 16 t for t < 4, in the program before the
+loop:
+
+```mlir
+%all = sea.box.all (%t) = (0) to (%c4) {
+  %k8 = sea.const 8 : i64
+  %o = sea.mul %t, %k8 : i64
+  %p = sea.ptr.add %tab, %o : !sea.ptr<64>, i64
+  %v = sea.load %tm[%p] : !m -> i64
+  %k16 = sea.const 16 : i64
+  %w = sea.mul %t, %k16 : i64
+  %eq = sea.icmp eq, %v, %w : i64
+  sea.yield %eq
+}
+sea.assume %all
+```
+
+and the obligation program instantiated, `canonicalize` first (the pair
+program hands the table's pointer to its copies of the body through
+block arguments, which `canonicalize` folds, so the loads chain from the
+table's object):
+
+```console
+$ sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 distinct=1 effect=1 pair=1 strip-markers=true manifest=table.json' table.mlir -o table.s.mlir
+$ sea-opt --mlir-print-debuginfo --canonicalize --sea-instantiate-assumes='manifest=table.i.json' table.s.mlir -o table.obl.mlir
+```
+
+The test `test/VC/loop-rules-offset-source.test` in the repository
+carries the three cases (a table, a nondet, a load of the written
+memory), with a wrong write for each that fails at its assert.
+
 ## Loops of a CFG program
 
 The rules take `sea.loop`s. A program in CFG form (a loop of branches,
@@ -824,7 +883,8 @@ $ sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --cano
   cell becomes an integer state component of the lifted loop. Without it
   the counter's stores are writes of the loop to a second object, and the
   rules refuse the loop (`summarize.write-base`), or its offsets are loads
-  from memory, not functions of the state (`summarize.write-not-state`).
+  from memory the loop writes: the rules apply but the iteration program
+  reads an arbitrary counter (warning `summarize.write-from-state-memory`).
   The pass prints `promote: program=<p> objects=<n> promoted=<p>
   kept=<k> slots=<s>`, and a cell it keeps in memory gets a warning
   `promote.kept-<reason>` (docs/design/PromoteAllocas.md lists the
@@ -890,7 +950,7 @@ the loop marked `refused`.
 | `summarize.effect-write-op` | an effect loop writes with something other than a constant-length `sea.memset` | the effect rule covers constant-length memsets only; use `footprint` or `pair` |
 | `summarize.effect-exit-writes` | an exit passes a memory written in the exiting iteration | put the exit test before the iteration's writes |
 | `summarize.effect-other-memory` | the loop carries a second memory as state | if the loop does not write it, run `canonicalize` before `sea-lift-loops` |
-| `summarize.write-not-state` | a write offset or length that is not a function of the head's arguments | `distinct`, `effect` and `pair` need offsets computed from the state and inputs; a counter in a stack cell: [Loops of a CFG program](#loops-of-a-cfg-program) |
+| `summarize.write-from-state-memory` (a warning) | a write offset or length read from a memory the loop carries as state; the rules apply, but the offset is arbitrary in the obligation programs | a counter in a stack cell: [Loops of a CFG program](#loops-of-a-cfg-program) |
 | `summarize.write-base` | the loop writes through two `ins` pointers (for a CFG loop: often a counter kept in a stack cell) | [Loops of a CFG program](#loops-of-a-cfg-program): `sea-promote-allocas` first |
 | `summarize.write-memory-kind` | the written memory is not a byte memory (data or shadow) indexed by `!sea.ptr<64>` | |
 | `summarize.mem-pointer-pieces`, `summarize.mem-tracked` | the program stores pointers into memory, or uses modification tracking | summaries do not cover these yet |

@@ -226,7 +226,7 @@ sea.program @halves {
 // CHECK-NEXT: loop-writes.update: memmove offset=-8+2*s0 length=16{{$}}
 // CHECK-NEXT: loop-writes.update: memhavoc offset=0 length=s0{{$}}
 // CHECK-NEXT: loop-writes.update: mem.fill offset=32 length=3{{$}}
-// CHECK-NEXT: loop-writes.update: box.set offset=0+^3.1 length=8 from-state=no
+// CHECK-NEXT: loop-writes.update: box.set offset=0+^3.1 length=8{{$}}
 // CHECK-NEXT: loop-writes.updates: 6
 // CHECK-NEXT: loop-writes.exits: 0
 sea.program @kinds {
@@ -320,8 +320,8 @@ sea.program @reads {
 }
 
 // Offsets: a sea.ptr.index with a negative stride and an i32 index, a
-// sea.ptr.add of a zext'd i32, an offset loaded from an input memory (not
-// a function of the state); an update on a path that ends only in
+// sea.ptr.add of a zext'd i32, an offset loaded from an input memory
+// (sources invariant, unwritten-memory); an update on a path that ends only in
 // sea.loop.exit; a memmove whose source is a version of the chain.
 // CHECK-LABEL: loop-writes.program: offsets
 // CHECK-NEXT: loop-writes.loop: 1
@@ -329,7 +329,7 @@ sea.program @reads {
 // CHECK-NEXT: loop-writes.base: x0
 // CHECK-NEXT: loop-writes.update: store offset=100+-4*sext64(s0) length=1{{$}}
 // CHECK-NEXT: loop-writes.update: store offset=0+zext64(s0) length=1{{$}}
-// CHECK-NEXT: loop-writes.update: memmove offset=0+load(mem, x0) length=8 from-state=no
+// CHECK-NEXT: loop-writes.update: memmove offset=0+load(mem, x0) length=8 offset-from=invariant,unwritten-memory{{$}}
 // CHECK-NEXT: loop-writes.update: store offset=0 length=1{{$}}
 // CHECK-NEXT: loop-writes.updates: 4
 // CHECK-NEXT: loop-writes.exits: 0
@@ -367,14 +367,14 @@ sea.program @offsets {
 }
 
 // An offset from a nondet of the body, and an integer cycle in a block the
-// head does not reach: neither is a function of the state. The exit
-// passes the written chain as its operand 1.
+// head does not reach (it reaches no source: printed as a constant). The
+// exit passes the written chain as its operand 1.
 // CHECK-LABEL: loop-writes.program: not_state
 // CHECK-NEXT: loop-writes.loop: 1
 // CHECK-NEXT: loop-writes.memory: s1
 // CHECK-NEXT: loop-writes.base: x0
-// CHECK-NEXT: loop-writes.update: store offset=0+nondet() length=1 from-state=no
-// CHECK-NEXT: loop-writes.update: store offset=0+add({{.*}}, 1) length=1 from-state=no
+// CHECK-NEXT: loop-writes.update: store offset=0+nondet() length=1 offset-from=nondet{{$}}
+// CHECK-NEXT: loop-writes.update: store offset=0+add({{.*}}, 1) length=1{{$}}
 // CHECK-NEXT: loop-writes.updates: 2
 // CHECK-NEXT: loop-writes.exits: 1
 sea.program @not_state {
@@ -397,6 +397,43 @@ sea.program @not_state {
     sea.loop.next %i, %m2 : i64, !m
   }
 ^done(%k: i64, %mf: !m):
+  sea.halt
+}
+
+// The sources of offsets and lengths (LoopWrite::offsetSources /
+// lengthSources): a load of a memory state component the loop does not
+// write (s2), a nondet of a body-made memory read, and a length loaded
+// from the written memory (s1).
+// CHECK-LABEL: loop-writes.program: sources
+// CHECK-NEXT: loop-writes.loop: 1
+// CHECK-NEXT: loop-writes.memory: s1
+// CHECK-NEXT: loop-writes.base: x0
+// CHECK-NEXT: loop-writes.update: store offset={{.*}} length=1 offset-from=invariant,state-memory{{$}}
+// CHECK-NEXT: loop-writes.update: store offset={{.*}} length=1 offset-from=invariant,nondet,unwritten-memory{{$}}
+// CHECK-NEXT: loop-writes.update: memset offset={{.*}} length={{.*}} length-from=invariant,written-memory{{$}}
+// CHECK-NEXT: loop-writes.updates: 3
+sea.program @sources {
+  %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %t0 = sea.mem.nondet "t" [3] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0, %t0 : i64, !m, !m) ins(%a : !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %t: !m, %a_: !sea.ptr<64>):
+    %v = sea.const 1 : i8
+    %o = sea.load %t[%a_] : !m -> i64
+    %p = sea.ptr.add %a_, %o : !sea.ptr<64>, i64
+    %m1 = sea.store %m[%p], %v inplace : !m, i8
+    %f = sea.mem.nondet "f" [4] : !m
+    %c0b = sea.const 0 : i64
+    %fp = sea.ptr.add %a_, %c0b : !sea.ptr<64>, i64
+    %o2 = sea.load %f[%fp] : !m -> i64
+    %q = sea.ptr.add %a_, %o2 : !sea.ptr<64>, i64
+    %m2 = sea.store %m1[%q], %v inplace : !m, i8
+    %l = sea.load %m2[%a_] : !m -> i64
+    %m3 = sea.memset %m2[%a_], %v, %l inplace : !m
+    sea.loop.next %i, %m3, %t : i64, !m, !m
+  }
+^done:
   sea.halt
 }
 

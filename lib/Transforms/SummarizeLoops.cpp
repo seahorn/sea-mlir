@@ -832,6 +832,9 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
   // the loop write rules (docs/design/LoopWriteRules.md, section 6):
   // refusals (errors), then the instrumentation P', before summarization
   llvm::DenseMap<Operation *, LoopRuleOutcome> ruled;
+  // the manifest's writes of the loops of applied rules over two loops,
+  // for a loop no per-loop rule records them for
+  llvm::DenseMap<Operation *, json::Object> twoLoopWrites;
   // the pairs of loops (L1, L2, head ids) the rule pair applies to
   struct AppliedPair {
     LoopOp first, second;
@@ -932,10 +935,13 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
                                pairPrefixLoop(l1, program, wto, facts, gen),
                                opts.instrumentOnly, *facts.roles, po)))
         refused = true;
-      if (refused)
+      if (refused) {
         ++n.ruleErrors;
-      else
+      } else {
+        twoLoopWrites.try_emplace(l1, std::move(po.writes1));
+        twoLoopWrites.try_emplace(l2, std::move(po.writes2));
         pairPlans.push_back({l1, l2, h1, h2, std::move(*po.plan)});
+      }
       pairRules.push_back({l1, l2, std::move(po.rule)});
     }
     // the effects over two loops, checked before the per-loop rules change
@@ -987,10 +993,13 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
       if (!refused && failed(checkLoopEffects(module, program, l1, h1, l2, h2,
                                               *facts.roles, eo)))
         refused = true;
-      if (refused)
+      if (refused) {
         ++n.ruleErrors;
-      else
+      } else {
+        twoLoopWrites.try_emplace(l1, std::move(eo.writes1));
+        twoLoopWrites.try_emplace(l2, std::move(eo.writes2));
         effectPlans.push_back(std::move(*eo.plan));
+      }
       effectRules.push_back({l1, l2, std::move(eo.rule)});
     }
     for (auto &entry : named) {
@@ -1085,6 +1094,9 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
     o["rules"] = std::move(out.rules);
     if (out.hasWrites)
       o["writes"] = std::move(out.writes);
+    else if (auto w = twoLoopWrites.find(l);
+             w != twoLoopWrites.end() && !w->second.empty())
+      o["writes"] = std::move(w->second);
     if (!out.functions.empty()) {
       json::Array fns;
       if (json::Array *given = o.getArray("functions"))

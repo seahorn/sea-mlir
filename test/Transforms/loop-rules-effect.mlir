@@ -113,10 +113,12 @@
 // SMAN-NEXT: ],
 // SMAN: "status": "summarized",
 
-// Refusals: one error per loop (the effect's kinds, write-not-state); the
-// manifest lists each loop as refused; the pass fails.
+// Refusals: one error per loop (the effect's kinds); the manifest lists
+// each loop as refused; the pass fails. @loaded, whose offset is loaded
+// from the written memory, is not refused: a warning.
 // RUN: not %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/r.json' %t/refuse.mlir -o %t/r.mlir 2> %t/r.err
 // RUN: FileCheck %s --check-prefix=REF < %t/r.err
+// RUN: not grep "@loaded refused" %t/r.err
 // RUN: FileCheck %s --check-prefix=REFMAN < %t/r.json
 // REF: {effect}: loop 1 of program @exit_writes refused: a sea.loop.exit passes a written version{{.*}}[summarize.effect-exit-writes]
 // REF-NEXT: {effect}: loop 1 of program @other_memory refused: state component 1 is a memory{{.*}}[summarize.effect-other-memory]
@@ -124,7 +126,7 @@
 // REF-NEXT: {effect}: loop 1 of program @no_writes refused: the loop writes no memory{{.*}}[summarize.effect-exit-memory]
 // REF-NEXT: {effect}: loop 1 of program @store refused: an update other than a sea.memset of constant length (sea.store{{.*}}[summarize.effect-write-op]
 // REF-NEXT: {effect}: loop 1 of program @symlen refused: an update other than a sea.memset of constant length (sea.memset{{.*}}[summarize.effect-write-op]
-// REF-NEXT: {effect}: loop 1 of program @loaded refused: a write's offset or length is not a function of the head's arguments{{.*}}[summarize.write-not-state]
+// REF: Warning: sea-summarize-loops: loop 1 of program @loaded: writes with an offset or length read from a memory state component of the loop (1 from the written memory, 0 from an unwritten one){{.*}}[summarize.write-from-state-memory]
 // REFMAN: "exit_writes": {
 // REFMAN: "refusal": "summarize.effect-exit-writes",
 // REFMAN-NEXT: "rules": [

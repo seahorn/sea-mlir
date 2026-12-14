@@ -1237,7 +1237,7 @@ loops with those head ids, before summarization:
   a run of the source.
 - Refusals are errors (LoopWriteRules.md, section 4.4): the summary
   refusals, `summarize.write-memories` / `-memory-kind` / `-op` / `-base`,
-  `summarize.write-not-state` and `summarize.pair-cfg` (distinct: writes
+  and `summarize.pair-cfg` (distinct: writes
   in more than one block; pair: writes not in one block that dominates
   every `loop.next` and reaches no `loop.exit`),
   `summarize.pair-prefix-loop` (pair: a loop before it that the prefix

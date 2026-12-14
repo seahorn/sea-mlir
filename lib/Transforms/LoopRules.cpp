@@ -119,10 +119,18 @@
 // L1 at its exits (an exit block argument) and enters L2's state.
 //
 // The restrictions of the first stage (section 1.2, use 1): the updates
-// are sea.memset of a constant length with offsets that are functions of
-// the head's arguments (summarize.write-not-state); every exit passes the
-// written memory (summarize.effect-exit-memory otherwise, also for a loop
-// that writes none).
+// are sea.memset of a constant length; every exit passes the written
+// memory (summarize.effect-exit-memory otherwise, also for a loop that
+// writes none).
+//
+// Offsets and lengths of any source (section 3, "Offsets of any source"):
+// no rule looks at what an offset is computed from; the asserts use the
+// update's own pointer and length. The manifest's writes record each
+// update's sources (LoopWrite::offsetSources), and a read of a memory
+// state component (written or not) is warned about,
+// summarize.write-from-state-memory: the iteration and pair programs start
+// from an arbitrary state, so such an offset is unconstrained there
+// (incomplete, not unsound).
 //
 // Contract.
 //   Accepts: a top-level sea.loop that the summary refusals accept, with a
@@ -464,6 +472,60 @@ json::Array loopRulesCheckInb(ProgramOp program) {
   return a;
 }
 
+json::Object loopWritesJson(const LoopWrites &w) {
+  json::Object out;
+  if (!w.memory)
+    return out;
+  out["memory"] = *w.memory;
+  if (!w.updates.empty())
+    out["base"] = w.base;
+  json::Array ups;
+  for (const LoopWrite &u : w.updates) {
+    json::Object o{{"op", u.op->getName().getStringRef().str()}};
+    addLoc(o, u.op->getLoc());
+    json::Array off, len;
+    for (StringRef n : writeSourceNames(u.offsetSources))
+      off.push_back(n.str());
+    for (StringRef n : writeSourceNames(u.lengthSources))
+      len.push_back(n.str());
+    o["offset_sources"] = std::move(off);
+    o["length_sources"] = std::move(len);
+    ups.push_back(std::move(o));
+  }
+  out["updates"] = std::move(ups);
+  return out;
+}
+
+void warnStateMemorySources(ProgramOp program, StringRef head,
+                            const LoopWrites &w) {
+  Operation *first = nullptr;
+  unsigned written = 0, unwritten = 0;
+  for (const LoopWrite &u : w.updates) {
+    unsigned src = u.offsetSources | u.lengthSources;
+    written += bool(src & write_source::WrittenMemory);
+    unwritten += bool(src & write_source::StateMemory);
+    if (!first &&
+        (src & (write_source::WrittenMemory | write_source::StateMemory)))
+      first = u.op;
+  }
+  if (!first)
+    return;
+  diag::warn("summarize.write-from-state-memory",
+             "sea-summarize-loops: loop " + head + " of program @" +
+                 program.getSymName() +
+                 ": writes with an offset or length "
+                 "read from a memory state component of the loop (" +
+                 Twine(written) + " from the written memory, " +
+                 Twine(unwritten) +
+                 " from an unwritten one); the rules apply, but the "
+                 "iteration and pair programs start from an arbitrary "
+                 "state, so such an offset is unconstrained there and an "
+                 "obligation may fail on a correct loop (incomplete, not "
+                 "unsound; the manifest's writes give each source; a "
+                 "counter kept in a private cell: sea-promote-allocas)",
+             first->getLoc());
+}
+
 static SmallVector<LoopPairUpdate> pairUpdates(const LoopWrites &w) {
   SmallVector<LoopPairUpdate> ups;
   for (const LoopWrite &u : w.updates) {
@@ -569,24 +631,6 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                      "prefix cannot summarize it (docs/design/"
                      "LoopWriteRules.md, Q15)",
                      req.pairPrefixLoop, {"pair"});
-
-  // distinct and effect need offsets and lengths that are functions of
-  // the head's arguments (LoopWrite::fromState)
-  SmallVector<StringRef, 2> needState;
-  if (req.distinct)
-    needState.push_back("distinct");
-  if (req.effect)
-    needState.push_back("effect");
-  if (req.pair)
-    needState.push_back("pair");
-  if (!needState.empty())
-    for (const LoopWrite &u : writes->updates)
-      if (!u.fromState)
-        return refuseAll("summarize.write-not-state",
-                         "a write's offset or length is not a function of "
-                         "the head's arguments (it reads memory, a nondet "
-                         "site, a region or a block argument of the body)",
-                         u.op, needState);
 
   Block *ghostBlock = nullptr;
   if (req.distinct && !writes->updates.empty())
@@ -713,20 +757,13 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                          declaring);
   }
 
-  // the manifest's writes
+  // the manifest's writes, with each update's sources; a read of a
+  // memory state component is warned about
   if (writes->memory) {
     out.hasWrites = true;
-    out.writes["memory"] = *writes->memory;
-    if (!writes->updates.empty())
-      out.writes["base"] = writes->base;
-    json::Array ups;
-    for (const LoopWrite &u : writes->updates) {
-      json::Object o{{"op", u.op->getName().getStringRef().str()}};
-      addLoc(o, u.op->getLoc());
-      ups.push_back(std::move(o));
-    }
-    out.writes["updates"] = std::move(ups);
+    out.writes = loopWritesJson(*writes);
   }
+  warnStateMemorySources(program, head, *writes);
 
   Instrumenter ins(loop);
   OpBuilder &b = ins.b;
@@ -1085,15 +1122,6 @@ LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
                   "LoopWriteRules.md, Q15)",
                   prefixLoop);
 
-  for (const LoopWrites *w : {&*w1, &*w2})
-    for (const LoopWrite &u : w->updates)
-      if (!u.fromState)
-        return refuse("summarize.write-not-state",
-                      "a write's offset or length is not a function of the "
-                      "head's arguments (it reads memory, a nondet site, a "
-                      "region or a block argument of the body)",
-                      u.op);
-
   // pair-chain: one memory, L2's written memory is L1's exit memory
   // (through memory updates between the loops)
   if (!w1->memory || !w2->memory)
@@ -1214,6 +1242,10 @@ LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
   plan.secondUpdates = pairUpdates(*w2);
   out.plan = std::move(plan);
   out.rule["status"] = "applied";
+  out.writes1 = loopWritesJson(*w1);
+  out.writes2 = loopWritesJson(*w2);
+  warnStateMemorySources(program, h1, *w1);
+  warnStateMemorySources(program, h2, *w2);
   // instrument-only makes no pair program
   if (!writeOnce)
     out.rule["pair_program"] = name;
@@ -1253,11 +1285,6 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
       return refuse("summarize.effect-exit-memory",
                     Twine(which) + " writes no memory", l);
     for (const LoopWrite &u : w->updates) {
-      if (!u.fromState)
-        return refuse("summarize.write-not-state",
-                      "a write's offset or length is not a function of the "
-                      "head's arguments",
-                      u.op);
       if (!isa<MemSetOp>(u.op) || !u.constantLength)
         return refuse("summarize.effect-write-op",
                       "an update other than a sea.memset of constant length "
@@ -1387,6 +1414,10 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
                 MemoryRoles::Role::Shadow;
   out.plan = LoopEffectsPlan{first, second, h1.str(), h2.str(), w1, w2, shadow};
   out.rule["status"] = "applied";
+  out.writes1 = loopWritesJson(*w1);
+  out.writes2 = loopWritesJson(*w2);
+  warnStateMemorySources(program, h1, *w1);
+  warnStateMemorySources(program, h2, *w2);
   // the box.set's range check (Sea.boxSet's guard) on a data memory and
   // the program's A-INB under --seam: --check-inb of the program when it
   // accesses a data memory, as for one loop (a shadow written memory's

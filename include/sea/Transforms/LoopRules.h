@@ -191,23 +191,36 @@ bool hasDataAccess(ProgramOp program);
 /// (docs/design/LoopWriteRules.md, section 4.5).
 llvm::json::Array loopRulesCheckInb(ProgramOp program);
 
+/// The manifest's `writes` of a loop: {memory, base (with updates),
+/// updates: [{op, at, offset_sources, length_sources}]}, the sources the
+/// names of LoopWrite::offsetSources / lengthSources (writeSourceNames;
+/// [] = a constant). Empty when the loop writes no memory.
+llvm::json::Object loopWritesJson(const LoopWrites &w);
+
+/// Warns summarize.write-from-state-memory (once per loop, at its first
+/// such update) when an update of `w` has an offset or length read from a
+/// memory state component (write_source::WrittenMemory, StateMemory): the
+/// rules apply, but the iteration and pair programs start from an
+/// arbitrary state, so the obligations may fail on a correct loop
+/// (docs/design/LoopWriteRules.md, section 3, "Offsets of any source").
+void warnStateMemorySources(ProgramOp program, llvm::StringRef head,
+                            const LoopWrites &w);
+
 /// Applies the requested rules to `loop`, a top-level loop of `program`
 /// that the summary refusals accept, whose head id is `head`. Refusals are
 /// errors (one per rule, docs/design/LoopWriteRules.md, section 4.4,
 /// Q7): summarize.write-memories / -memory-kind / -op / -base (loopWrites),
-/// summarize.write-not-state (distinct: a write whose offset or length is
-/// not a function of the head's arguments, LoopWrite::fromState),
 /// summarize.pair-cfg (distinct: the updates are not all in one block),
 /// summarize.rule-name-clash (a footprint function's name is in the module
-/// already); for effect (section 4.2): summarize.write-not-state (as
-/// distinct), summarize.effect-write-op (an update other than a
-/// sea.memset of constant length), summarize.effect-other-memory (another
-/// memory state component), summarize.effect-exit-memory (an exit that
-/// passes no version of the written memory, or a loop that writes none),
-/// summarize.effect-exit-writes (an exit that passes a written version,
-/// not the head's argument, directly or forwarded through body block
-/// arguments: LoopWriteExit::source). On a refusal nothing is changed,
-/// `out.rules` records it and the result is failure. Otherwise:
+/// already); for effect (section 4.2): summarize.effect-write-op (an
+/// update other than a sea.memset of constant length),
+/// summarize.effect-other-memory (another memory state component),
+/// summarize.effect-exit-memory (an exit that passes no version of the written
+/// memory, or a loop that writes none), summarize.effect-exit-writes (an exit
+/// that passes a written version, not the head's argument, directly or
+/// forwarded through body block arguments: LoopWriteExit::source). On a refusal
+/// nothing is changed, `out.rules` records it and the result is failure.
+/// Otherwise:
 ///   footprint: two body-less declarations `@<program>.loop.<head>.fp.lo`
 ///     and `.fp.len` (integer state components, then integer inputs ->
 ///     i64) at the end of `module`, called at the top of the head block,
@@ -244,9 +257,8 @@ llvm::json::Array loopRulesCheckInb(ProgramOp program);
 ///       assert box.all (t) = (0) to (L) { load W[ptr.add(p, t)] == 0 }
 ///                                                   (sea.loop.once)
 ///       W := sea.memset W[p], 1, L
-///     Refusals of pair: summarize.write-not-state (as distinct),
-///     summarize.pair-cfg (the updates are not in one block that dominates
-///     every sea.loop.next and reaches no sea.loop.exit),
+///     Refusals of pair: summarize.pair-cfg (the updates are not in one block
+///     that dominates every sea.loop.next and reaches no sea.loop.exit),
 ///     summarize.pair-prefix-loop (`req.pairPrefixLoop`),
 ///     summarize.rule-name-clash (the rank function or the pair program).
 mlir::LogicalResult applyLoopRules(mlir::ModuleOp module, ProgramOp program,
@@ -260,6 +272,9 @@ struct LoopPairOutcome {
   /// the rule entry for the `rules` of both loops' manifest entries:
   /// {rule: pair, heads: [h1, h2], status, refusal? / pair_program?}
   llvm::json::Object rule;
+  /// applied: the manifest's `writes` of L1 and of L2 (loopWritesJson),
+  /// for a loop no per-loop rule records them for
+  llvm::json::Object writes1, writes2;
   /// applied: what the summarizer needs for the pair program and the
   /// write-once claim
   std::optional<LoopPairPlan> plan;
@@ -271,7 +286,7 @@ struct LoopPairOutcome {
 /// Changes nothing; the refusals are errors, recorded in `out.rule`:
 /// those of loopWrites on either loop; summarize.pair-prefix-loop
 /// (`prefixLoop`, a loop before L1 the prefix cannot summarize);
-/// summarize.write-not-state (as for one loop); summarize.pair-chain
+/// summarize.pair-chain
 /// (a loop writes no memory, the two written memories differ in type, or
 /// L2's initial written memory is not L1's exit memory, through memory
 /// updates between the loops: a block argument of an exit block of L1
@@ -323,21 +338,23 @@ struct LoopEffectsOutcome {
   /// the rule entry for the `rules` of both loops' manifest entries:
   /// {rule: effect, heads: [h1, h2], status, refusal? / rests_on?}
   llvm::json::Object rule;
+  /// applied: the manifest's `writes` of L1 and of L2 (loopWritesJson),
+  /// for a loop no per-loop rule records them for
+  llvm::json::Object writes1, writes2;
   std::optional<LoopEffectsPlan> plan;
 };
 
 /// The refusals of an effect over the two top-level loops `first` (L1)
 /// and `second` (L2) of `program`, both accepted by the summary refusals.
 /// Changes nothing; errors, recorded in `out.rule`: those of loopWrites;
-/// per loop, those of the effect of one loop (summarize.write-not-state,
-/// summarize.effect-write-op, summarize.effect-other-memory,
-/// summarize.effect-exit-memory, summarize.effect-exit-writes);
-/// summarize.effect-loops-chain (a loop with more than one exit; L2's
-/// initial written memory not the argument of L1's exit block that L1's
-/// exit passes its memory in, or that argument with another use, or that
-/// block reached by another block; L2's exit block reached by another
-/// block); summarize.pair-operands (an input or integer initial state
-/// value of L2 defined after L1); summarize.effect-loops-base (the bases
+/// per loop, those of the effect of one loop (summarize.effect-write-op,
+/// summarize.effect-other-memory, summarize.effect-exit-memory,
+/// summarize.effect-exit-writes); summarize.effect-loops-chain (a loop with
+/// more than one exit; L2's initial written memory not the argument of L1's
+/// exit block that L1's exit passes its memory in, or that argument with
+/// another use, or that block reached by another block; L2's exit block reached
+/// by another block); summarize.pair-operands (an input or integer initial
+/// state value of L2 defined after L1); summarize.effect-loops-base (the bases
 /// are not one SSA value); summarize.effect-loops-inputs (the integer
 /// inputs of the loops differ); summarize.rule-name-clash.
 mlir::LogicalResult checkLoopEffects(mlir::ModuleOp module, ProgramOp program,

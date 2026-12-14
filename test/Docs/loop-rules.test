@@ -112,6 +112,15 @@ UNDEF: [call.undefined]
 RUN: not sea-vc obl.mlir --link=fill-defs.mlir --lower 2>&1 | FileCheck %s --check-prefix=SYM
 SYM: [vc.box-set-symbolic]
 
+# Offsets from a table: the rules apply (summarize.write-not-state
+# before), the table's loads get instances in both programs
+RUN: cp %S/Inputs/table.mlir %t/
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 distinct=1 effect=1 pair=1 strip-markers=true manifest=table.json' table.mlir -o table.s.mlir
+RUN: sea-opt --mlir-print-debuginfo --canonicalize --sea-instantiate-assumes='manifest=table.i.json' table.s.mlir -o table.obl.mlir
+RUN: %python -c "import json,sys; m=json.load(open(sys.argv[1]))['programs']; [print('inst', p, len(a['terms'])) for p in sorted(m) for a in m[p]['assumptions']]" table.i.json | FileCheck %s --check-prefix=TABLE
+TABLE: inst table 2{{$}}
+TABLE: inst table.pair.1 4{{$}}
+
 # Loops of a CFG program (last: it writes obl.mlir and m.json again)
 RUN: cp %S/Inputs/prog.mlir %t/
 RUN: sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 distinct=1 pair=1 strip-markers=true manifest=m.json' prog.mlir -o obl.mlir 2>&1 | FileCheck %s --check-prefix=CFG

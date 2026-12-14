@@ -696,8 +696,11 @@ FOOT-GUNS:
   - Refusals are sea-opt errors (the manifest marks the loop refused):
     summarize.rules-two-stage (add strip-markers=true manifest=),
     summarize.rule-head (stamp ids; read the head from wto),
-    summarize.manifest-no-debuginfo, summarize.effect-write-op,
-    summarize.write-not-state; full table: docs/guide/loop-rules.md.
+    summarize.manifest-no-debuginfo, summarize.effect-write-op; full
+    table: docs/guide/loop-rules.md.
+  - An offset read from a memory the loop carries (a counter in a stack
+    cell) is arbitrary in the obligation programs: warning
+    summarize.write-from-state-memory; run sea-promote-allocas first.
   - sea-vc: call.undefined (a declaration without --link definition),
     vc.box-set-symbolic (effect's count is symbolic: add --seam).
 

@@ -443,21 +443,95 @@ above:
 - an offset is `c + Σ s_k · v_k`: `c` and the strides from the chain's
   `sea.ptr.index` ops (`s_k = 1` for a `sea.ptr.add`), `v_k` integer
   values of the body, sign-extended to 64 bits when narrower. Nothing
-  restricts what `v_k` is computed from (a load included): footprint's
-  asserts are in the body, where any term is usable. Each write says
-  whether its offset terms and length are functions of the head's
-  arguments (`fromState`: ops without memory operands, nondet sites or
-  regions, not through a block argument of the body); effect, distinct
-  and pair need that and refuse the others;
+  restricts what `v_k` is computed from (a load included): the rules'
+  asserts are in the body, where any term is usable, and their theorems
+  hold for offsets of any source (below, "Offsets of any source"). Each
+  write records the sources of its offset terms and of its length
+  (`offsetSources`, `lengthSources`);
 - a length is a value of the body (`len`, a box.set's count) or a
   constant (a store's byte size, a fill's cell count);
 - `write-base` applies to every caller for now; pair, which could take
-  any pointer (section 4.3), keeps it in stage 6: every use has one base,
-  and `write-not-state` needs the offsets' terms from it.
+  any pointer (section 4.3), keeps it in stage 6: every use has one base.
 
 The test pass `sea-test-loop-writes` prints the result as `loop-writes.*`
 lines (`test/Transforms/loop-writes.mlir`, `loop-writes-refuse.mlir`,
-`loop-writes-escape.mlir`).
+`loop-writes-escape.mlir`); a source other than the head's arguments and
+constants as `offset-from=` / `length-from=`.
+
+### Offsets of any source
+
+The first stages refused, for distinct, effect and pair, a write whose
+offset or length was not a function of the head's arguments
+(`summarize.write-not-state`): a load, a nondet site of the body, a
+join. The refusal guarded no premise, and it is lifted. The argument,
+rule by rule:
+
+- No obligation, declaration or output is built from what an offset is
+  computed from. within uses the update's offset and length as values of
+  the body at the update; distinct and pair mark and check through the
+  update's own pointer and length; effect's value, tile and count
+  asserts and its box.set use the declared functions of the integer
+  state and inputs (`fp.lo`, `fp.len`, `effect.value`,
+  `effect.count.<j>`), never an offset term.
+- The theorems quantify over every state, view and memory of an
+  iteration. Lemma E (`tile_effect`, proved in sea-bed) takes `lo len : S
+  → BitVec 64` and premises `∀ v t s s' t', inv s → ...`; no offset term
+  occurs in it, and `hwithin` is a `Frame` of the tile, whatever cells the
+  body writes and however it computes them. `two_loop_effect_count`
+  likewise, per loop. Theorem D (`distinct_of_ghost`, proved) is about an
+  arbitrary list of (pointer, length) updates. Theorem F's `hwithin`
+  quantifies over `v`, `t` and `s` with `inv`. Theorem P's `hpair` (and
+  P2's `hpair2`) quantifies over the states `sa`, `sb` (their memories
+  included) and the views `va`, `vb` independently, for the one input
+  `x`, and the proof of P from it uses `Head`, `inv` and `rank`, not the
+  offsets.
+- The obligation programs discharge the premises in that form. The
+  iteration program starts from a fresh state (memories included) under
+  `inv` and gives every nondet site of the body a fresh value at `[*]`
+  (`HavocsFromPost`); its `ins` operands are the program's own values
+  before the loop, under the program's assumes. The pair program's A and
+  B start from fresh states and memories, their sites are renumbered
+  apart (independent views), and both read the same `ins` operands (one
+  `x`). So an offset read from an `ins` memory, from a nondet of the
+  body, or from a memory state component is covered as an offset of the
+  state is.
+
+What changes with the source is completeness, so the manifest's `writes`
+records, per update, `offset_sources` and `length_sources`
+(`LoopWrite::offsetSources`, `include/sea/Transforms/LoopWrites.h`): what
+the values reach through operands, edges into block arguments of the
+body and values used inside an op's regions, as a list of
+
+| source | the value reaches | in the iteration and pair programs |
+|---|---|---|
+| `state` | a state component (a head argument before the inputs) | arbitrary under `inv` |
+| `invariant` | an `ins` operand | the loop's own input |
+| `nondet` | a nondet site of the body | fresh; the body's assumes on it hold in each copy |
+| `unwritten-memory` | a read of a memory that is no state component (an `ins` memory, with `invariant`, or one made in the body) | the loop's own memory: facts about it come from the program before the loop, e.g. a `sea.box.all` assume instantiated by `sea-instantiate-assumes` (5.6) |
+| `state-memory` | a read of a memory state component the loop does not write | arbitrary (a fresh state) |
+| `written-memory` | a read of a version of the written memory | arbitrary at the head (a fresh state) |
+
+(`[]` is a constant). An offset read from a memory state component, the
+written one or another, is unconstrained in the obligation programs: an
+obligation may fail on a correct loop.
+The pass applies the rules, keeps the verdicts (an unsat is still a
+proof) and warns once per loop, `summarize.write-from-state-memory`,
+naming how many writes read the written memory and how many an unwritten
+one. A counter kept in a private cell is the usual cause;
+`sea-promote-allocas` makes it an integer state component
+([PromoteAllocas.md](PromoteAllocas.md)).
+
+For a table read by both copies of the pair program, the instances of
+`sea-instantiate-assumes` need the loads' pointers chained from the
+table's object; the pair program passes the `ins` operands to A's and
+B's head blocks as block arguments, which `canonicalize` folds (one
+predecessor each), so the recipe is `--canonicalize
+--sea-instantiate-assumes` on the obligation program; without it the
+pair program's instances are `pointer-not-chained` (incomplete, the
+assume stays unpinned). Tested end to end in
+`test/VC/loop-rules-offset-source.test` (a table offset, a nondet order
+of the halves of a tile, an offset read from the written memory; a
+mutant per source caught at its assert).
 
 ## 4. The rules
 
@@ -731,10 +805,9 @@ text above:
 - the first stage takes the shape of use 1 only, and refuses the rest:
   every update a `sea.memset` of constant length
   (`summarize.effect-write-op`: a store, a memset of symbolic length, a
-  memmove, memhavoc, fill or box.set), offsets that are functions of the
-  head's arguments (`summarize.write-not-state`), every exit passing the
-  written memory (`summarize.effect-exit-memory`, also for a loop that
-  writes none, which has no box.set to give);
+  memmove, memhavoc, fill or box.set), every exit passing the written
+  memory (`summarize.effect-exit-memory`, also for a loop that writes
+  none, which has no box.set to give). Offsets of any source (section 3);
 - the checks of the IR: an exit must pass the head's block argument
   itself (`summarize.effect-exit-writes`; a join of versions is refused
   too), and no other state component is a memory
@@ -918,8 +991,7 @@ follows the Lean statement:
 What the code fixes beyond that:
 
 - both loops take the restrictions of one loop (`effect-write-op`,
-  `write-not-state`, `effect-other-memory`, `effect-exit-memory`,
-  `effect-exit-writes`), checked before the per-loop rules change the
+  `effect-other-memory`, `effect-exit-memory`, `effect-exit-writes`), checked before the per-loop rules change the
   loops; a loop in two effects, or also in `effect=<h>`, is
   `summarize.rule-head`;
 - the chain, precisely: L2's initial written memory is the argument of
@@ -1148,10 +1220,9 @@ fixes beyond the text above:
   `sea.loop.rank` around its location (role `rank`; the declaration's
   role is `rank`, over the integer state components and the integer
   inputs, as `fp.lo`);
-- the first stage's restrictions, beyond the text: writes whose offset or
-  length is a function of the head's arguments (`summarize.write-not-state`,
-  as distinct and effect), one base (`summarize.write-base`, from
-  `loopWrites`); the scatter of section 1.1 waits for stage 10;
+- the first stage's restriction, beyond the text: one base
+  (`summarize.write-base`, from `loopWrites`); the scatter of section 1.1
+  waits for stage 10. Offsets of any source (section 3);
 - `summarize.pair-cfg`: every update in one block, that block dominates
   every block that ends in `loop.next`, and no `loop.exit` block is
   reachable from it in the body (a rotated loop, which writes and then
@@ -1325,11 +1396,9 @@ Implemented (`lib/Transforms/LoopRules.cpp`): the ghost `D` has the
 written memory's type and starts at the top of the block that holds every
 update, with the constants 0 and 1 (i8); the box and the mark use the
 update's pointer and length, so a symbolic length is marked exactly.
-A write whose offset or length is not a function of the head's arguments
-is refused, `summarize.write-not-state`. Distinct itself would accept such
-writes (D is local to the iteration, so the ghost reads whatever the
-write's pointer is); the refusal is kept for effect and pair, which need
-offsets as functions of the state. `summarize.pair-cfg` refuses, for
+Offsets and lengths of any source (section 3): D is local to the
+iteration, so the ghost reads whatever the write's pointer is.
+`summarize.pair-cfg` refuses, for
 distinct, only updates in more than one block: D is local to the block
 that holds them, so the updates are a straight-line list of one iteration
 (the setting of `distinct_of_ghost`) wherever the block sits in the
@@ -1369,12 +1438,15 @@ with `status: refused`.
 | `summarize.pair-operands` | pair (two loops), effect (several loops) | pair: an input of L2 defined after L1; effect: an input or integer initial state value of a later loop defined after L1 |
 | `summarize.pair-chain` | pair (two loops) | L1 and L2 write different chains: a loop writes no memory, the types differ, or L2's initial written memory is not L1's exit memory through updates between them (section 4.3) |
 | `summarize.pair-prefix-loop` | pair | a loop before the pair's loop (on a path from the entry that does not leave through its exits) without a summary, or with one the summary refusals refuse |
-| `summarize.write-not-state` | distinct, effect, pair | a write whose offset or length is not a function of the head's arguments (`LoopWrite::fromState`: it reads memory, a nondet site, a region or a block argument of the body) |
 | `summarize.pair-cfg` | pair, distinct | pair (one loop): an update outside the one block that dominates every `loop.next`, or an update on a path to `loop.exit`; pair (two loops): L1's updates in more than one block, or a `loop.next` / `loop.exit` of L1 reached from that block without it dominating; with `instrument-only` also L2's write-once threading (section 4.3) and a loop in two pairs; distinct: updates in more than one block (until general threading, Q11) |
 | `summarize.effect-loops-chain` | effect (several loops) | Lj+1's initial memory is not Lj's exit memory (the argument of Lj's exit block, reached by Lj only), or that exit memory has another use; a loop with more than one exit; L2's exit block reached by another block |
 | `summarize.effect-loops-base` | effect (several loops) | the loops' bases (`writes.base`) are not one SSA value defined before L1 |
 | `summarize.effect-loops-inputs` | effect (several loops) | the loops' integer inputs are not the same SSA values in the same order |
 | `summarize.effect-loops-count` | effect (several loops) | more than two loops (no k-loop theorem yet) |
+
+One warning, not a refusal: `summarize.write-from-state-memory`, a
+write whose offset or length reads a memory state component (section 3,
+"Offsets of any source"; incomplete, not unsound).
 
 Every summary refusal (`summarize.nested`, `.inner-loop`, `.state-type`,
 `.mem-pointer-pieces`, `.mem-tracked`, `.shadow-state`) applies first;
@@ -2134,7 +2206,9 @@ Manifest additions (version 2; readers of version 1 fields unchanged):
 
 - per loop: `rules: [{rule, status, refusal?, rests_on?}]` (every
   applied rule but the pair has `rests_on`, section 4.5); `writes: {memory: <state
-  index>, base: <ins index>, updates: [{at, op}]}`;
+  index>, base: <ins index>, updates: [{at, op, offset_sources,
+  length_sources}]}` (section 3, "Offsets of any source"; also for a
+  loop in a rule over two loops only);
 - `functions`: the generated declarations, with signatures, as for
   `generate=` (roles `fp.lo`, `fp.len`, `effect.value`, `effect.count`,
   `rank`, `tile.lo`, `tile.len`, `trips`, `cells.*`);
@@ -2525,7 +2599,8 @@ that the unrolled controls stay cheap).
    and write-once claim, the pair program's shape, the manifest; the
    refusals `summarize.pair-cfg` for writes in two blocks, a rotated loop
    and a write that does not dominate a `loop.next`,
-   `summarize.write-not-state`, `summarize.pair-prefix-loop`,
+   `summarize.write-not-state` (lifted since: section 3, "Offsets of any
+   source"), `summarize.pair-prefix-loop`,
    `summarize.rule-name-clash`, and a `+` list for another rule),
    `test/VC/loop-rules-pair.test` (use 1 with effect, distinct and pair:
    both programs proved, in bounds, the box.all asserts listed as

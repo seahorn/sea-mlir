@@ -61,6 +61,12 @@ Each item is described in full in its entry below.
   `assume.pair-iteration-program` / `-asserts`), a job line under
   `--split-asserts` / `--check-inb`, whose `under=` (and the check-inb
   manifest's `discharge.under`) lists `pair-iteration`.
+- `sea-summarize-loops` with loop write rules: each entry of a loop's
+  manifest `writes.updates` has `offset_sources` and `length_sources`
+  (lists of `state`, `invariant`, `nondet`, `unwritten-memory`,
+  `state-memory`, `written-memory`; `[]` for a constant), and a loop
+  named only in a rule over two loops (`pair=<h1>+<h2>`,
+  `effect=<h1>+<h2>`) now has `writes` too.
 
 ### Changes
 
@@ -217,6 +223,20 @@ Each item is described in full in its entry below.
   `promote.kept: program=<p> reason=<r> count=<n>`, and warns
   `promote.kept-<reason>` per kept object (docs/design/PromoteAllocas.md;
   docs/guide/loop-rules.md, "Loops of a CFG program").
+- The loop write rules `distinct`, `effect` and `pair` take writes whose
+  offset or length is not a function of the loop state: an offset loaded
+  from a table (an `ins` memory), a nondet of the body, a load of memory.
+  They refused such writes (`summarize.write-not-state`, removed); their
+  theorems quantify over every state, nondet value and memory of an
+  iteration, so the refusal guarded nothing (docs/design/LoopWriteRules.md,
+  section 3, "Offsets of any source"). The manifest records each write's
+  sources; an offset or length read from a memory the loop carries as
+  state, written or not, is arbitrary in the obligation programs (an
+  obligation may fail on a correct loop) and warned about,
+  `summarize.write-from-state-memory`. A table's contract is a
+  `sea.box.all` assume before the loop, instantiated by
+  `sea-instantiate-assumes` after `canonicalize` (docs/guide/loop-rules.md,
+  "Offsets from a table, a nondet or memory").
 
 ### Fixes
 

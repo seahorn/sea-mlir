@@ -100,10 +100,20 @@
 // PMAN-NEXT: "updates": [
 // PMAN-NEXT: {
 // PMAN-NEXT: "at": "{{.*}}rw.mlir:[[#STORE]]:11",
+// PMAN-NEXT: "length_sources": [],
+// PMAN-NEXT: "offset_sources": [
+// PMAN-NEXT: "state"
+// PMAN-NEXT: ],
 // PMAN-NEXT: "op": "sea.store"
 // PMAN-NEXT: },
 // PMAN-NEXT: {
 // PMAN-NEXT: "at": "{{.*}}rw.mlir:[[#STORE+3]]:11",
+// PMAN-NEXT: "length_sources": [
+// PMAN-NEXT: "invariant"
+// PMAN-NEXT: ],
+// PMAN-NEXT: "offset_sources": [
+// PMAN-NEXT: "state"
+// PMAN-NEXT: ],
 // PMAN-NEXT: "op": "sea.memset"
 // PMAN: "stripped": false,
 // PMAN-NEXT: "version": 2
@@ -144,6 +154,7 @@
 // loop as refused, a rule not refused itself as skipped; the pass fails.
 // RUN: not %{rules}='generate=inv footprint=1 distinct=1 strip-markers=true manifest=%t/r.json' %t/refuse.mlir -o %t/r.mlir 2> %t/r.err
 // RUN: FileCheck %s --check-prefix=REF < %t/r.err
+// RUN: not grep "@loaded refused" %t/r.err
 // RUN: FileCheck %s --check-prefix=REFMAN < %t/r.json
 // REF: {footprint}: loop 1 of program @two_memories refused: memory state components 0 and 1 are both written{{.*}}[summarize.write-memories]
 // REF-NEXT: {distinct}: loop 1 of program @two_memories refused{{.*}}[summarize.write-memories]
@@ -157,7 +168,15 @@
 // REF-NEXT: [summarize.state-type]
 // REF-NEXT: {footprint}: loop 1 of program @ptr_state refused: generate= refused its summary{{.*}}[summarize.state-type]
 // REF-NEXT: {distinct}: loop 1 of program @ptr_state refused{{.*}}[summarize.state-type]
-// REF-NEXT: {distinct}: loop 1 of program @loaded refused: a write's offset or length is not a function of the head's arguments{{.*}}[summarize.write-not-state]
+// REF: Warning: sea-summarize-loops: loop 1 of program @loaded: writes with an offset or length read from a memory state component of the loop (1 from the written memory, 0 from an unwritten one){{.*}}[summarize.write-from-state-memory]
+// REFMAN: "loaded": {
+// REFMAN: "rule": "footprint",
+// REFMAN-NEXT: "status": "applied"
+// REFMAN: "rule": "distinct",
+// REFMAN-NEXT: "status": "applied"
+// REFMAN: "offset_sources": [
+// REFMAN-NEXT: "invariant",
+// REFMAN-NEXT: "written-memory"
 // REFMAN: "two_blocks": {
 // REFMAN: "refusal": "summarize.pair-cfg",
 // REFMAN-NEXT: "rules": [
@@ -358,8 +377,8 @@ sea.program @ptr_state {
 ^done:
   sea.halt
 }
-// The offset is loaded from memory: footprint takes it, distinct does
-// not.
+// The offset is loaded from the written memory: footprint and distinct
+// take it, with the warning summarize.write-from-state-memory.
 sea.program @loaded {
   %a = sea.ptr.nondet "a" [1] : !sea.ptr<64>
   %m0 = sea.mem.nondet "m" [2] : !m

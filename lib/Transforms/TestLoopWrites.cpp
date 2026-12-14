@@ -26,8 +26,11 @@
 // `sea.` prefix (icmp with its predicate), a memory operand `mem`. An
 // offset is `c + scale*value + ...`, its value sign-extended (`sext64`)
 // when narrower than 64 bits; terms deeper than 12 ops print as `...`.
-// `from-state=no`: an offset or length term is not a function of the
-// head's arguments (LoopWrite::fromState).
+// `offset-from=<sources>` / `length-from=<sources>` (comma-separated
+// writeSourceNames): printed when the offset terms / the length reach
+// something besides the head's arguments and constants
+// (LoopWrite::offsetSources / lengthSources: a nondet site, a read of an
+// unwritten or of the written memory).
 //
 // A refusal is also an error of its kind (sea::diag::error), and the pass
 // fails after reporting every loop. The program is read, not changed.
@@ -40,6 +43,7 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 using namespace mlir;
@@ -169,8 +173,15 @@ public:
           StringRef name = w.op->getName().getStringRef();
           name.consume_front("sea.");
           os << "loop-writes.update: " << name << " offset=" << tp.offset(w)
-             << " length=" << tp.length(w)
-             << (w.fromState ? "" : " from-state=no") << "\n";
+             << " length=" << tp.length(w);
+          const unsigned args = write_source::State | write_source::Invariant;
+          if (w.offsetSources & ~args)
+            os << " offset-from="
+               << llvm::join(writeSourceNames(w.offsetSources), ",");
+          if (w.lengthSources & ~args)
+            os << " length-from="
+               << llvm::join(writeSourceNames(w.lengthSources), ",");
+          os << "\n";
         }
         os << "loop-writes.updates: " << lw->updates.size() << "\n";
         os << "loop-writes.exits:";
