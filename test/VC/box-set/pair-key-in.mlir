@@ -8,6 +8,7 @@
 // RUN: sea-vc %s --lower --box-all-expand=0 --seam --seam-stats --seam-check --program=wrap | FileCheck %s --check-prefixes=LOW,UNSAT,VALID
 // RUN: sea-vc %s --lower --box-all-expand=0 --seam --seam-stats --seam-check --replay-original --program=wrap_hit | FileCheck %s --check-prefixes=LOW,SAT,VALID
 // RUN: sea-vc %s --lower --box-all-expand=0 --seam --seam-stats --seam-shadow-key-in=0 --program=sym_any | FileCheck %s --check-prefixes=OFF,UNSAT
+// RUN: sea-vc %s --lower --box-all-expand=0 --seam --seam-stats --seam-shadow-key-aligned=0 --program=sym_any | FileCheck %s --check-prefixes=NOALIGN,UNSAT
 // RUN: sea-vc %s --lower --box-all-expand=0 --mem=lambda --program=ramp | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --lower --box-all-expand=0 --mem=lambda --program=sym | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --lower --box-all-expand=0 --mem=lambda --program=wrap | FileCheck %s --check-prefix=UNSAT
@@ -18,9 +19,11 @@
 // difference k of the keys (docs/design/BoxSet.md, "Pair keys"): at a key
 // of the set's own object the count test zext(k >>u a) <u zext(n) becomes
 // shadow.key-in's in-test of a range of length 2^a * n, and the alignment
-// test k[a-1:0] = 0 becomes shadow.key-aligned's. The reads are under a
-// sea.box.all (one nondet index, --box-all-expand=0). Each verdict is the
-// one of --mem=lambda; each sat replays on the input program.
+// test k[a-1:0] = 0 becomes shadow.key-aligned's (each with its own
+// switch, --seam-shadow-key-in / --seam-shadow-key-aligned). The reads
+// are under a sea.box.all (one nondet index, --box-all-expand=0). Each
+// verdict is the one of --mem=lambda; each sat replays on the input
+// program.
 //  - @ramp / @ramp_past: stride 1, 64 cells, read at 64 / 65 cells: the
 //    w-bit form (64 <= 2^6);
 //  - @sym / @sym_past: stride 4, a symbolic count n <= 64, which
@@ -46,8 +49,11 @@
 // ALIGN: seam.rule.row.mgen: {{[1-9]}}
 // ALIGN: seam.rule.shadow.key-aligned: {{[1-9]}}
 // ALIGN: seam.rule.shadow.key-in: {{[1-9]}}
+// NOALIGN-NOT: shadow.key-aligned
+// NOALIGN: seam.rule.shadow.key-in: {{[1-9]}}
+// NOALIGN-NOT: shadow.key-aligned
 // OFF: seam.rule.row.mgen: {{[1-9]}}
-// OFF-NOT: shadow.key-aligned
+// OFF: seam.rule.shadow.key-aligned: {{[1-9]}}
 // OFF-NOT: shadow.key-in
 // UNSAT: result: unsat
 // SAT: replay.original: status=assert-failed {{.*}}match=yes

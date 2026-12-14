@@ -278,7 +278,7 @@ difference), never from an interval, an `align` promise or A-INB.
 | `row.mgen-skip` | n = 0 (`mem.empty`); k outside [0, E) under the bound; another object (cmp.diff-base / arm.skip) or an object of size 0 (cmp.size0-vacuous), only where the run is a stated A-INB range (a data memory, stride 1, index of at least 64 bits; never a shadow memory) | select(M, j) | A-SEP / A-NULL for the object decisions; none otherwise |
 | `row.mgen-skip-unaligned` | k's low a bits a nonzero numeral (exact or by shape; `mem.gen-unaligned`) | select(M, j) | none |
 | `row.mgen` | anything else | ite(in, body[tv := k >>u a], select(M, j)), in the undecided part of the membership: the alignment test, the count test, or both | none (what was decided: its reasons) |
-| `shadow.key-in` (in `row.mgen`) | a pair-keyed shadow memory, j and d keys of one object without a numeral outside the concat, 2^a * ub(n) <= 2^(w+1) (ub(n): n's range, the clamp ite(x <u C, x, C) <= C, or 2^64 - 1) | the count test as shadow.key-in's in-test of a range of length E = 2^a * n (section "Pair keys") | none |
+| `shadow.key-in` (in `row.mgen`) | a pair-keyed shadow memory, j and d keys of one object without a numeral outside the concat, 2^a * ub(n) <= 2^(w+1) (ub(n): n's range, the clamp ite(x <u C, x, C) <= C, another ite the larger bound of its branches, or 2^64 - 1) | the count test as shadow.key-in's in-test of a range of length E = 2^a * n (section "Pair keys") | none |
 | `shadow.key-aligned` (in `row.mgen`) | a pair-keyed shadow memory, j and d keys without a numeral outside the concat, 0 < a <= w + 1 | the alignment test k[a-1:0] = 0 as (X - Y)[a-1:0] = 0 on the offsets | none |
 | `row.mgen-split` | j or d an ite, a leaf pair decided | the membership as a tree over the leaf pairs (true / false / the leaf's open test), then the hit, below, or one ite; each leaf's rule counted | the leaves' |
 | `mem.gen-const` | body without tv, stride 1, an 8-bit cell | mset(M, d, n', body), n' = n at w = 64, zext(n) above, its low w bits below 64 when n's range is below 2^w | none |
@@ -422,7 +422,8 @@ the keys' offsets instead of the 2w + 1-bit difference k (test/VC/box-set/pair-k
   So a symbolic count of a run of stride 2^a at w = 64 qualifies for a
   <= 1 unclamped and for every a clamped (2^a * 2^(64-a) = 2^64).
   Derived with z3 at w = 1..8, a = 0..w + 1 (`utils/derive-box-set.py`
-  `keyin`; sat without the bound, `keyin-nobound`).
+  `keyin`; the step needs only 2^a * n < 2^(2w+1); the 2^(w+1) bound is
+  shadow.key-in's; `keyin-nobound` is sat when n << a wraps).
 - Alignment (`shadow.key-aligned`). concat(B, X) = B 2^(w+1) + X, so k =
   X - Y mod 2^(w+1) and k[a-1:0] = (X - Y)[a-1:0] for a <= w + 1, of any
   two keys (no base condition); the a-bit difference of the offsets' low
@@ -430,7 +431,8 @@ the keys' offsets instead of the 2w + 1-bit difference k (test/VC/box-set/pair-k
   Derived likewise (`keyaligned`).
 
 Both apply per leaf in `row.mgen-split` too, and only where `row.mgen`
-builds its ite (`--seam-shadow-key-in=0` turns both off). The hit keeps
+builds its ite (`--seam-shadow-key-in=0` turns off the count rewrite,
+`--seam-shadow-key-aligned=0` the alignment one). The hit keeps
 the cell number k >>u a at 2w + 1 bits.
 
 Measured (Debug build, z3 pin): 16 reads at symbolic offsets of a
@@ -438,9 +440,10 @@ Measured (Debug build, z3 pin): 16 reads at symbolic offsets of a
 0.035 s, against 313 nodes and 0.020 s for the same program on an
 address-indexed shadow memory, and 14,121 nodes for the stores of a
 1024-cell set before (one read); that was before the two rewrites above.
-With them, K claims x(o + 1) = x(o) + 1 over a run of 4096 cells with a
-symbolic count n <= 4096 (z3 pin, rlimit, mean of 3 seeds; SMT-LIB
-bytes):
+With them, on a program of K claims, each x(o + 1) = x(o) + 1 for the
+reads x(o), x(o + 1) of two adjacent cells at a symbolic o (K = 64 below),
+over a run of 4096 cells with a symbolic count n <= 4096 (z3 pin,
+rlimit, mean of 3 seeds; SMT-LIB bytes):
 
 | stride | K | bytes before | bytes after | rlimit before | rlimit after |
 |---|---|---|---|---|---|

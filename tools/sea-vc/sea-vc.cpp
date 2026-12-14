@@ -1162,6 +1162,12 @@ static cl::opt<bool> seamShadowKeyIn(
     cl::desc("With --seam: shadow pair-key reads compare offsets; default on"),
     cl::init(true), cl::cat(catSeam), cl::Hidden);
 
+static cl::opt<bool> seamShadowKeyAligned(
+    "seam-shadow-key-aligned",
+    cl::desc("With --seam: box.set reads over pair keys test alignment on "
+             "offsets; default on"),
+    cl::init(true), cl::cat(catSeam), cl::Hidden);
+
 static cl::opt<bool>
     seamShadowKeyCopy("seam-shadow-key-copy",
                       cl::desc("With --seam: shadow reads through memmove use "
@@ -4015,9 +4021,9 @@ int main(int argc, char **argv) {
     }
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
        !seamRowGroup || !seamShadowIndex || !seamCancelNeg ||
-       !seamShadowKeyIn || !seamShadowKeyCopy || seamCheckInbPremise ||
-       !seamLayout || !seamArm || !seamPruneSize0 || seamWide ||
-       seamWideIteOpen || !seamLeafSplit || seamLeafSplitPartial ||
+       !seamShadowKeyIn || !seamShadowKeyAligned || !seamShadowKeyCopy ||
+       seamCheckInbPremise || !seamLayout || !seamArm || !seamPruneSize0 ||
+       seamWide || seamWideIteOpen || !seamLeafSplit || seamLeafSplitPartial ||
        seamPullIndex || seamOffsetLeaves.getNumOccurrences() ||
        seamResolveIteNodes || seamPullConcat ||
        seamCongruence.getNumOccurrences() ||
@@ -4025,7 +4031,8 @@ int main(int argc, char **argv) {
       !seam)
     return fail("--seam-premises, --seam-out-of-object, --seam-row-expand, "
                 "--seam-row-group, --seam-shadow-index, --seam-cancel-neg, "
-                "--seam-shadow-key-in, --seam-shadow-key-copy, "
+                "--seam-shadow-key-in, --seam-shadow-key-aligned, "
+                "--seam-shadow-key-copy, "
                 "--seam-check-inb-premise, --seam-layout, --seam-prune-size0, "
                 "--seam-wide, --seam-wide-ite-open, --seam-leaf-split, "
                 "--seam-leaf-split-partial, --seam-offset-leaves, "
@@ -5627,6 +5634,7 @@ int main(int argc, char **argv) {
     seamOpts.shadowIndex = seamShadowIndex;
     seamOpts.cancelNeg = seamCancelNeg;
     seamOpts.shadowKeyIn = seamShadowKeyIn;
+    seamOpts.shadowKeyAligned = seamShadowKeyAligned;
     seamOpts.shadowKeyCopy = seamShadowKeyCopy;
     seamOpts.checkInbPremise = seamCheckInbPremise;
     // own reads with their loads' execution conditions: also for the

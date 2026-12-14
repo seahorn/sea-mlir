@@ -38,7 +38,9 @@ uninterpreted body f (i64 -> i8):
           zext(k >>u a) <u zext(n) (max(W, 64) bits) = k <u (n << a) at W
           bits (n's low W bits) when 2^a * n <= 2^(w+1) (shadow.key-in's
           length bound; SeaMRules.hh genKeyIn)                      (unsat)
-  keyin-nobound  the same without the bound                         (sat)
+  keyin-nobound  the same without a bound: n's W-bit value or n << a
+          wraps (the step itself needs only 2^a * n < 2^W; 2^(w+1) is
+          shadow.key-in's own bound)                                (sat)
   keyaligned  the alignment test of any two keys concat(B, X), concat(B2,
           Y): k[a-1:0] = 0 iff (X - Y)[a-1:0] = 0, 1 <= a <= w + 1
           (shadow.key-aligned)                                      (unsat)

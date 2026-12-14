@@ -335,15 +335,16 @@ firings):
   `shadow.key-in` tests (zext_{w+2}(x) - zext_{w+2}(y)) <u n[w+1:0]
   instead. Derived with z3 at w = 1..16: equivalent for n <= 2^(w+1) +
   1, not at 2^(w+1) + 2 (w >= 2); the rule asks n <= 2^(w+1) on n's
-  range;
+  range (on a box.set's run, also on the clamp bound; BoxSet.md, "Pair
+  keys");
   both keys have the same base object (the same term up to cancelling
   summands) and no numeral outside the concat. A store's compare
   concat(B, x) = concat(B, y) becomes x = y (`shadow.key-eq`), on the
   unextended w-bit offsets when both sides are zero extensions of w bits
   or numerals below 2^w. `--seam-shadow-key-in=0` turns both off, and
-  the two rewrites of a box.set's run that use them: its count test as
-  this in-test, its alignment test on the offsets (`shadow.key-aligned`;
-  docs/design/BoxSet.md, "Pair keys").
+  the count test of a box.set's run as this in-test; its alignment test
+  on the offsets (`shadow.key-aligned`) has its own switch,
+  `--seam-shadow-key-aligned=0` (docs/design/BoxSet.md, "Pair keys").
 - w-bit in-tests. The w + 2-bit form is exact but costs the solver when
   the two offsets share a symbolic summand, the usual case of a run and a
   read at a row offset A + c: z3 cancels A in the w-bit difference

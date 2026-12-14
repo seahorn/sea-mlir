@@ -174,6 +174,9 @@ struct SeaMOptions {
   /// shadow.key-in: the in-test of a same-object read of a pair-keyed
   /// shadow memory at w + 2 bits. sea-vc --seam-shadow-key-in.
   bool shadowKeyIn = true;
+  /// shadow.key-aligned: the alignment test of a read of an mgen run over
+  /// pair keys on the keys' offsets. sea-vc --seam-shadow-key-aligned.
+  bool shadowKeyAligned = true;
   /// shadow.key-copy: the source key of a read through a copy between
   /// pair-keyed shadow memories is a pair key of the source object, its
   /// offset at w + 1 bits. sea-vc --seam-shadow-key-copy.
@@ -7263,7 +7266,8 @@ public:
       open = align;
       return GenLeaf::Open;
     }
-    Expr count = keyIn ? genKeyIn(t, j, d) : Expr();
+    // an exact k leaves a numeral against n: nothing to narrow
+    Expr count = keyIn && kv.sgn() < 0 ? genKeyIn(t, j, d) : Expr();
     if (!count)
       count = genBelowCount(k, n, w, a);
     open = aligned ? count : mk<AND>(align, count);
@@ -7278,7 +7282,7 @@ public:
   /// = B 2^(w+1) + X, so k = X - Y mod 2^(w+1). Null otherwise.
   Expr genKeyAligned(const Expr &t, const Expr &j, const Expr &d) {
     const unsigned a = op::array::genStrideLog2(t);
-    if (!a || !m_opts.shadowKeyIn || !shadowMemory(t))
+    if (!a || !m_opts.shadowKeyAligned || !shadowMemory(t))
       return Expr();
     std::optional<PairKey> kj = pairKey(j), kd = pairKey(d);
     if (!kj || !kd || kj->w != kd->w || kj->c != 0 || kd->c != 0 ||
@@ -7292,22 +7296,33 @@ public:
   /// (lenRange), else by shape: the clamp sea-lower-shadow writes,
   /// ite(x <u C, x, C) with C a numeral, is at most C (x < C on the first
   /// branch); another ite, the larger of its branches' bounds; anything
-  /// else 2^v - 1 at v bits.
+  /// else 2^v - 1 at v bits. Memoized per call (shared ite branches).
   mpz_class genCountUpper(const Expr &n) const {
-    mpz_class lo, hi;
-    if (lenRange(n, lo, hi))
-      return hi;
+    llvm::DenseMap<ENode *, mpz_class> memo;
+    return genCountUpperM(n, memo);
+  }
+  mpz_class genCountUpperM(const Expr &n,
+                           llvm::DenseMap<ENode *, mpz_class> &memo) const {
+    if (auto it = memo.find(&*n); it != memo.end())
+      return it->second;
+    mpz_class r, lo;
     unsigned nw;
-    if (isOpX<ITE>(n)) {
+    if (lenRange(n, lo, r)) {
+      // r: n's range
+    } else if (isOpX<ITE>(n)) {
       const Expr c = n->arg(0), x = n->arg(1), y = n->arg(2);
       if (op::bv::isBvNum(y, nw) && isOpX<BULT>(c) && c->arg(0) == x &&
           c->arg(1) == y)
-        return numVal(y);
-      return std::max(genCountUpper(x), genCountUpper(y));
+        r = numVal(y);
+      else
+        r = std::max(genCountUpperM(x, memo), genCountUpperM(y, memo));
+    } else {
+      r = 1;
+      mpz_mul_2exp(r.get_mpz_t(), r.get_mpz_t(), widthOf(n));
+      mpz_sub_ui(r.get_mpz_t(), r.get_mpz_t(), 1);
     }
-    mpz_class top = 1;
-    mpz_mul_2exp(top.get_mpz_t(), top.get_mpz_t(), widthOf(n));
-    return top - 1;
+    memo[&*n] = r;
+    return r;
   }
 
   /// shadow.key-in on an mgen run (docs/design/BoxSet.md, "Pair keys"):
@@ -7483,7 +7498,8 @@ public:
     Decision dec;
     mpz_class kv;
     Expr open;
-    // the count test by shadow.key-in only where the ite is built
+    // the count and alignment tests on the offsets (shadow.key-in /
+    // -aligned) only where the ite is built
     GenLeaf g = genLeaf(t, idx, d, haveE, elo, ehi, inb,
                         /*keyIn=*/m_opts.expandUnknownRow, dec, kv, open);
     const Expr k = kv.sgn() >= 0 ? num(kv, w) : mk<PTR_DIFF>(idx, d);
