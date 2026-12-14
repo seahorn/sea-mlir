@@ -68,14 +68,16 @@
 // kept, since a tracked update is refused, summarize.write-op /
 // mem-tracked); hvalue the value assert; htile the tile assert, its
 // second conjunct the no-wrap premise; hexit the count assert and the
-// check that every exit passes the head's memory argument
+// check that every exit passes the head's memory argument, directly or
+// forwarded through body block arguments with no consumer of it reaching
+// the exit (LoopWriteExit::source, the form sea-lift-loops makes)
 // (summarize.effect-exit-writes); hclean (the tile at next holds no pointer
-// pieces) the summary refusal summarize.mem-pointer-pieces (no pointer
-// store in the program, so no memory holds pieces) with the updates
-// restricted to integer memsets (summarize.effect-write-op); one memory
-// component, summarize.effect-other-memory. KeepsTable of the summary (no
-// allocation in the body) is the sea.loop verifier's. No fixed trip count
-// is needed: the count function is of the exit values.
+// pieces) the summary refusal summarize.mem-pointer-pieces (no pointer store in
+// the program, so no memory holds pieces) with the updates restricted to
+// integer memsets (summarize.effect-write-op); one memory component,
+// summarize.effect-other-memory. KeepsTable of the summary (no allocation in
+// the body) is the sea.loop verifier's. No fixed trip count is needed: the
+// count function is of the exit values.
 //
 // pair (one loop, section 4.3). A declaration @<p>.loop.<h>.rank over the
 // integer state components and the integer inputs (-> i64), called at the
@@ -667,7 +669,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                          "a sea.loop.exit passes no version of the written "
                          "memory (the effect replaces that value)",
                          e.op, {"effect"});
-      if (e.op->getOperand(*e.operand) != mem)
+      if (e.source != mem)
         return refuseAll("summarize.effect-exit-writes",
                          "a sea.loop.exit passes a written version of the "
                          "memory, not the head's argument: the exiting "
@@ -1278,7 +1280,7 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
                       "a sea.loop.exit passes no version of the written "
                       "memory",
                       e.op);
-      if (e.op->getOperand(*e.operand) != mem)
+      if (e.source != mem)
         return refuse("summarize.effect-exit-writes",
                       "a sea.loop.exit passes a written version of the "
                       "memory, not the head's argument: the exiting "

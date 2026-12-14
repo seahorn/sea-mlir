@@ -71,6 +71,19 @@ struct LoopWriteExit {
   /// chain (at most one: summarize.write-op otherwise); none: the exit
   /// passes no version of it, or the body writes no memory
   std::optional<unsigned> operand;
+  /// the value that operand equals whenever the exit runs (null without
+  /// `operand`): the operand itself, or, for a block argument of a body
+  /// block other than the head, the value every incoming edge forwards
+  /// when all of them resolve to one value (recursively; sea-lift-loops
+  /// routes an exit edge of a cond_br through a block `^e(%x): loop.exit
+  /// j(%x)`), kept only when no consumer of the source or of a forwarding
+  /// argument, other than the forwarding edges and the exit, reaches the
+  /// exit's block (sea::memConsumerReach; the verifier checks this for an
+  /// exit's own operands only, so a stale name forwarded after an in-place
+  /// update would verify); the operand itself otherwise. The head's
+  /// argument of the written memory here means the exiting iteration
+  /// passes the memory it started with: no update lies on the path.
+  mlir::Value source;
 };
 
 /// What a sea.loop body writes.

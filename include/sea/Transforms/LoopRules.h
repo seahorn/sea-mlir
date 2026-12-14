@@ -205,8 +205,9 @@ llvm::json::Array loopRulesCheckInb(ProgramOp program);
 /// memory state component), summarize.effect-exit-memory (an exit that
 /// passes no version of the written memory, or a loop that writes none),
 /// summarize.effect-exit-writes (an exit that passes a written version,
-/// not the head's argument). On a refusal nothing is changed, `out.rules`
-/// records it and the result is failure. Otherwise:
+/// not the head's argument, directly or forwarded through body block
+/// arguments: LoopWriteExit::source). On a refusal nothing is changed,
+/// `out.rules` records it and the result is failure. Otherwise:
 ///   footprint: two body-less declarations `@<program>.loop.<head>.fp.lo`
 ///     and `.fp.len` (integer state components, then integer inputs ->
 ///     i64) at the end of `module`, called at the top of the head block,

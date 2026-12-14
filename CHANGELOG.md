@@ -197,6 +197,16 @@ Each item is described in full in its entry below.
   (docs/design/Lemmas.md, "Jobs that drop the program's asserts").
   `--recover-asserts` still refuses lemmas, and the three jobs refuse a
   program whose lemmas were lowered before (`sea.lemmas`), `lemma.job`.
+- The loop write rule `effect` (`sea-summarize-loops`) applies to loops
+  lifted by `sea-lift-loops`, whose exit passes the written memory
+  through a body block argument (`^e(%x): sea.loop.exit j(%x)`); it
+  refused every such loop with `summarize.effect-exit-writes`. The
+  forwarded value must be the head's memory argument on every edge, with
+  no consumer of it or of a forwarding block argument, other than the
+  forwarding edges, reaching the exit's block (refused otherwise, as
+  before). docs/guide/loop-rules.md, "Loops of a CFG program": run
+  `canonicalize` before `sea-lift-loops`, and after it for an effect over
+  two loops.
 
 ### Fixes
 

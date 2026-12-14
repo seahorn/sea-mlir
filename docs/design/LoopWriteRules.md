@@ -566,7 +566,18 @@ Input: as for footprint, plus:
 - every `loop.exit` passes, as the written memory's exit value, the head's
   block argument: the exiting iteration writes nothing. Checked on the IR
   (Mem-SSA linearity makes it exact: no update consumed that version on
-  the path). Refused otherwise, `summarize.effect-exit-writes`.
+  the path). The operand may be a block argument of a body block every
+  incoming edge of which forwards that argument (recursively; the
+  `^e(%x): loop.exit j(%x)` blocks of `sea-lift-loops`): it equals the
+  head's argument whenever the exit runs (`LoopWriteExit::source`).
+  Linearity does not cover that form: the verifier tests only the exit's
+  own operands, so `sea.memset %m ...; cond_br %c, ^e(%m), ^e(%m)`
+  verifies and passes a memory written in place under the head's name.
+  The forwarded form is accepted only when no consumer of the head's
+  argument or of a forwarding block argument, other than the forwarding
+  edges and the exit, reaches the exit's block (the verifier's test,
+  `sea::memConsumerReach`). Refused otherwise,
+  `summarize.effect-exit-writes`.
 - the loop carries no other memory state component
   (`summarize.effect-other-memory`).
 
@@ -1351,7 +1362,7 @@ with `status: refused`.
 | `summarize.write-op` | all | an update of the written chain that the rules do not handle (`tracked`, `reset_modified`, strided set, unknown op), or a `loop.next` / `loop.exit` / body block argument memory that is not a version of a state chain |
 | `summarize.write-base` | footprint, effect, pair (stage 6) | an update pointer that is not a `ptr.add` / `ptr.index` chain from the one `ins` pointer `b` |
 | `summarize.write-memory-kind` | all | a written memory other than a pointer-indexed exact byte data or shadow memory over `!sea.ptr<64>` (also a memory whose chain mixes data and shadow roots, `MemoryRoles`) |
-| `summarize.effect-exit-writes` | effect | an exit passes a written version, not the head's memory argument |
+| `summarize.effect-exit-writes` | effect | an exit passes a written version, not the head's memory argument (directly or forwarded through body block arguments) |
 | `summarize.effect-other-memory` | effect | another memory state component |
 | `summarize.effect-exit-memory` | effect | an exit passes no version of the written memory, or the loop writes none |
 | `summarize.effect-write-op` | effect (first stage) | an update other than a `sea.memset` of constant length |

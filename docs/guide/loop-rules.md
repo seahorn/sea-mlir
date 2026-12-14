@@ -808,6 +808,22 @@ The tests `test/VC/loop-rules-effect2.test` and
 `test/VC/loop-rules-pair2.test` in the repository carry complete
 examples with their side files.
 
+## Loops of a CFG program
+
+The rules take `sea.loop`s. `sea-lift-loops` makes them from the CFG
+loops of a program in sea form: run `sea-lcssa`, then `sea-lift-loops`,
+then `sea-stamp-block-ids` to read the head ids. Run `canonicalize`
+before `sea-lift-loops`: without it, a memory that the loop does not
+write, but that the CFG still passes around the loop as an argument of
+the head, stays a state component of the loop, and `effect` refuses it
+with `summarize.effect-other-memory`. For `effect=<h1>+<h2>`, run
+`canonicalize` after `sea-lift-loops` too, before or after
+`sea-stamp-block-ids`: it folds the block that the lifter puts before
+the second loop into the first loop's exit block, which the chain check
+needs (`summarize.effect-loops-chain` otherwise). The test
+`test/VC/loop-rules-effect-lifted.test` in the repository lifts one loop
+and two loops and proves their effect.
+
 ## What this rests on
 
 The rules are derived from theorems stated in
@@ -843,6 +859,7 @@ the loop marked `refused`.
 | `vc.box-set-symbolic` (sea-vc) | the effect's count is symbolic | run with `--seam` or `--mem=lambda` |
 | `summarize.effect-write-op` | an effect loop writes with something other than a constant-length `sea.memset` | the effect rule covers constant-length memsets only; use `footprint` or `pair` |
 | `summarize.effect-exit-writes` | an exit passes a memory written in the exiting iteration | put the exit test before the iteration's writes |
+| `summarize.effect-other-memory` | the loop carries a second memory as state | if the loop does not write it, run `canonicalize` before `sea-lift-loops` |
 | `summarize.write-not-state` | a write offset or length that is not a function of the head's arguments | `distinct`, `effect` and `pair` need offsets computed from the state and inputs |
 | `summarize.write-memory-kind` | the written memory is not a byte memory (data or shadow) indexed by `!sea.ptr<64>` | |
 | `summarize.mem-pointer-pieces`, `summarize.mem-tracked` | the program stores pointers into memory, or uses modification tracking | summaries do not cover these yet |

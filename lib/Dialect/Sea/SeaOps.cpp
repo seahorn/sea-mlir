@@ -2018,6 +2018,21 @@ static void reachableFrom(Block *from, llvm::SmallPtrSetImpl<Block *> &seen) {
   }
 }
 
+void sea::memConsumerReach(OpOperand &use,
+                           llvm::SmallPtrSetImpl<Block *> &seen) {
+  // a branch consumes the version on the edge that carries it only: reach
+  // from that successor; an update or a nested loop's iter consumes it in
+  // its own block
+  Operation *c = use.getOwner();
+  if (auto br = dyn_cast<BranchOpInterface>(c)) {
+    if (std::optional<BlockArgument> a =
+            br.getSuccessorBlockArgument(use.getOperandNumber()))
+      reachableFrom(a->getOwner(), seen);
+    return;
+  }
+  reachableFrom(c->getBlock(), seen);
+}
+
 // Why `op` may not be in a summary region (inv, post) of a sea.loop
 // (empty: it may). The rule makes Inv and Post_j pure and unable to fail
 // (docs/design/PureLoops.md, "Formal semantics and summaries"): integer
@@ -2206,18 +2221,8 @@ LogicalResult LoopOp::verifyRegions() {
         Operation *c = use.getOwner();
         if (c == t || !isMemConsumer(use))
           continue;
-        // a branch consumes v on the edges that carry it only: reach from
-        // those successors; an update or a nested loop's iter consumes it
-        // in its own block
         llvm::SmallPtrSet<Block *, 16> seen;
-        if (auto br = dyn_cast<BranchOpInterface>(c)) {
-          for (unsigned i = 0, e = c->getNumSuccessors(); i < e; ++i)
-            if (llvm::is_contained(
-                    br.getSuccessorOperands(i).getForwardedOperands(), v))
-              reachableFrom(c->getSuccessor(i), seen);
-        } else {
-          reachableFrom(c->getBlock(), seen);
-        }
+        memConsumerReach(use, seen);
         if (seen.contains(&b)) {
           InFlightDiagnostic d =
               t->emitOpError("passes a memory version that an earlier op "

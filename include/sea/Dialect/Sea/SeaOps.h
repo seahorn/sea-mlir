@@ -93,6 +93,16 @@ namespace sea {
 /// operand of a sea.loop (not its `ins`). Readers (load, memmove's
 /// source, is_modified) are not consumers.
 bool isMemConsumer(mlir::OpOperand &use);
+/// The blocks that may run after `use`, a consumer of a memory version
+/// (isMemConsumer), took it, added to `seen`: for a branch, the blocks
+/// reachable from the successor of the edge that forwards this operand (none
+/// when no edge forwards it); for any other consumer, the blocks reachable
+/// from its own block, that block included. A version passed in a block
+/// of `seen` is not the last one on its path: the sea.loop verifier's check
+/// of loop.next / loop.exit operands, and loopWrites' of forwarded exit
+/// memories (LoopWriteExit::source).
+void memConsumerReach(mlir::OpOperand &use,
+                      llvm::SmallPtrSetImpl<mlir::Block *> &seen);
 /// The first sea.loop in `root` (docs/design/PureLoops.md), or null.
 mlir::Operation *findLoopOp(mlir::Operation *root);
 /// Why `op` may not be in a sea.box.set body (empty: it may): a pure

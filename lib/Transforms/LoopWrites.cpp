@@ -138,6 +138,77 @@ SmallVector<Incoming> incoming(BlockArgument a) {
   return in;
 }
 
+/// The value `v` equals on every path into its block (exitSource):
+/// a block argument of a body block other than the head resolves to the one
+/// value its incoming edges forward, when every edge forwards a value and
+/// they all resolve to the same one; anything else is itself. A cycle of
+/// body blocks (none in a verified body, whose back edges are loop.next)
+/// stops the walk: the argument is itself. Exact: each edge passes a value
+/// equal to the common one, so the argument is that value.
+Value forwardedSource(Value v, Block *head,
+                      llvm::DenseMap<Value, Value> &memo) {
+  auto a = dyn_cast<BlockArgument>(v);
+  if (!a || a.getOwner() == head ||
+      a.getOwner()->getParent() != head->getParent())
+    return v;
+  if (auto it = memo.find(v); it != memo.end())
+    return it->second ? it->second : v;
+  memo[v] = Value(); // in progress: a cycle resolves to the argument
+  Value common;
+  bool one = true;
+  for (Incoming in : incoming(a)) {
+    Value r = in.value ? forwardedSource(in.value, head, memo) : Value();
+    if (!r || (common && r != common)) {
+      one = false;
+      break;
+    }
+    common = r;
+  }
+  Value res = one && common ? common : v;
+  memo[v] = res;
+  return res;
+}
+
+/// LoopWriteExit::source of `operand`, the written memory's operand of the
+/// sea.loop.exit `exit`: forwardedSource, kept only when that value is the
+/// last version wherever the exit runs. The aliases S are the source and
+/// the block arguments forwarded to the operand (each equals the source
+/// when its block runs). A consumer of a value of S, other than `exit` and
+/// the edges into those arguments, that reaches the exit's block
+/// (memConsumerReach, the sea.loop verifier's test) took the version
+/// before the exit: an update writes it in place, so the exit passes a
+/// written memory under a stale name, `cond_br %c, ^e(%m), ^e(%m)` after
+/// `sea.memset %m`, which the verifier accepts (it tests the exit's own
+/// operands only). Then the source is the operand itself.
+Value exitSource(Value operand, Operation *exit, Block *head,
+                 llvm::DenseMap<Value, Value> &memo) {
+  Value src = forwardedSource(operand, head, memo);
+  if (src == operand)
+    return operand;
+  llvm::SetVector<Value> aliases;
+  aliases.insert(operand);
+  for (size_t i = 0; i < aliases.size(); ++i) {
+    auto a = dyn_cast<BlockArgument>(aliases[i]);
+    if (aliases[i] == src || !a)
+      continue;
+    for (Incoming in : incoming(a))
+      aliases.insert(in.value);
+  }
+  llvm::SmallPtrSet<Block *, 16> seen;
+  for (Value v : aliases)
+    for (OpOperand &use : v.getUses()) {
+      if (use.getOwner() == exit || !isMemConsumer(use))
+        continue;
+      if (auto br = dyn_cast<BranchOpInterface>(use.getOwner()))
+        if (std::optional<BlockArgument> to =
+                br.getSuccessorBlockArgument(use.getOperandNumber());
+            to && aliases.contains(*to))
+          continue;
+      memConsumerReach(use, seen);
+    }
+  return seen.contains(exit->getBlock()) ? operand : src;
+}
+
 /// Whether `v` is computed from the head's arguments and constants only,
 /// by ops without memory operands, nondet sites or regions, and not
 /// through a block argument of the body.
@@ -424,6 +495,7 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
   // every memory that leaves the body or reaches a block argument is a
   // version of a state component's chain (next: of its own position's);
   // anything else replaces a chain, or hands out a memory, unseen
+  llvm::DenseMap<Value, Value> sources;
   for (Block &b : loop.getBody()) {
     Operation *t = b.getTerminator();
     if (auto next = dyn_cast<LoopNextOp>(t)) {
@@ -439,7 +511,7 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
                         t);
       }
     } else if (isa<LoopExitOp>(t)) {
-      LoopWriteExit ex{t, std::nullopt};
+      LoopWriteExit ex{t, std::nullopt, Value()};
       for (auto [j, v] : llvm::enumerate(t->getOperands())) {
         if (!isa<MemType>(v.getType()))
           continue;
@@ -459,6 +531,7 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
                                       *ex.operand, j),
                         t);
         ex.operand = j;
+        ex.source = exitSource(v, t, &head, sources);
       }
       out.exits.push_back(ex);
     }
