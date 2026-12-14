@@ -22,8 +22,9 @@
 // strong `sea.print` of the pointer is admitted (it shows the pointer,
 // which does not change). Otherwise O stays in memory with the first
 // reason of this list that applies (the warning `promote.kept-<reason>`):
-//   loop-op          O is allocated in, or its pointer passed to, a
-//                    sea.loop (run sea-inline-loops first);
+//   loop-op          O is allocated in a sea.loop, or its pointer or
+//                    memory is passed into or out of one (run
+//                    sea-inline-loops first);
 //   irreducible      O is allocated outside the entry block of an
 //                    irreducible program: the interpreter runs such a
 //                    program without loop contexts, so a nondet made at
@@ -49,7 +50,8 @@
 //   pointer          a load or store of a pointer or an address;
 //   width            two slots that overlap and are not equal;
 //   layout           a memory whose cells are not bytes (aligned words
-//                    over bytes: an access at a non-word offset);
+//                    over bytes: an access at a non-word offset, or an
+//                    object aligned below the word size);
 //   memories         accesses in two memories;
 //   shadow           the memory is a shadow memory;
 //   other            any other use (named in the warning);
@@ -86,7 +88,10 @@
 //   Produces: no load or store through a promoted object; the program
 //     verifies (checked: sea-promote-allocas.postcondition). The result
 //     holds seaimp ops when an object was promoted.
-//   Reports: the warnings above; on stderr, per program,
+//   Reports: the warnings above (and promote.weak-print-mem once when a
+//     program with a promoted object has a weak sea.print.mem: it shows
+//     the memory, which no longer holds the promoted stores); on stderr,
+//     per program,
 //     `promote: program=<p> objects=<n> promoted=<p> kept=<k> slots=<s>`
 //     and per reason `promote.kept: program=<p> reason=<r> count=<c>`.
 //
@@ -187,6 +192,9 @@ struct PrivateObjects::Impl {
     };
     findIntToPtr(program);
     irreducible = Wto(body).isIrreducible();
+    // reads the module's sea.func ops (a call could inline one), changes
+    // nothing outside the program. Defensive: the sea.func verifier admits
+    // integer ops only, so no function holds a ptr.from_int today
     if (auto module = program->getParentOfType<ModuleOp>())
       for (auto f : module.getOps<FuncOp>())
         findIntToPtr(f);
@@ -214,6 +222,17 @@ struct PrivateObjects::Impl {
     };
     Region &body = program.getBody();
     SmallVector<Operation *> roots;
+    // a version that a sea.loop passes out at an exit (the block argument
+    // of its exit successor)
+    for (Block &b : body)
+      for (BlockArgument a : b.getArguments())
+        if (inClass(a))
+          for (Block *pred : b.getPredecessors())
+            if (isa<LoopOp>(pred->getTerminator()))
+              fail("loop-op",
+                   "a version of the memory comes out of a sea.loop (run "
+                   "sea-inline-loops first)",
+                   pred->getTerminator());
     for (Block &b : body)
       for (Operation &op : b) {
         if (isa<LoopOp>(&op) && llvm::any_of(op.getOperands(), inClass))
@@ -463,13 +482,20 @@ PrivateObject PrivateObjects::check(AllocaOp alloca) {
              "the object's memory has no byte cells (exact i8, or aligned "
              "words)",
              alloca);
-      else if (words)
+      else if (words) {
+        // the interpreter checks a word access's alignment (the object's
+        // alignment and the offset): a dropped access must not be one
+        // that fails it
+        if (alloca.getAlign() % mt.getCellUnits())
+          keep("layout", "the object is less aligned than the memory's words",
+               alloca);
         for (const PromoteSlotKey &s : slots)
           if (s.offset % mt.getCellUnits()) {
             keep("layout", "an access of the object at a non-word offset",
                  alloca);
             break;
           }
+      }
       const ClassInfo &ci = impl->classInfo(reps.front());
       if (!ci.reason.empty())
         keep(ci.reason, ci.detail, ci.at);
@@ -525,6 +551,23 @@ FailureOr<PromoteCounts> promoteAllocas(ProgramOp program, bool report) {
       counts.slots += r.slots.size();
       promote.push_back({a, std::move(r)});
     }
+  }
+
+  // a weak print.mem names a memory, not an object: after the promotion
+  // it shows the promoted cells as the memory holds them (no longer
+  // written); prints change nothing
+  if (!promote.empty()) {
+    Operation *weak = nullptr;
+    program.walk([&](PrintMemOp pm) {
+      if (!weak && !pm.isStrong())
+        weak = pm;
+    });
+    if (weak)
+      diag::warn("promote.weak-print-mem",
+                 Twine(kPass) +
+                     ": a weak sea.print.mem in a program with promoted "
+                     "objects shows their cells without the promoted stores",
+                 weak->getLoc());
   }
 
   // fresh sites: above every site of the program

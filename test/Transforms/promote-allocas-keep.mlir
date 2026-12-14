@@ -32,6 +32,9 @@
 // STAT-DAG: promote.kept: program=nonlinear reason=non-linear count=1
 // STAT-DAG: promote.kept: program=root reason=root count=2
 // STAT-DAG: promote: program=addr objects=1 promoted=1 kept=0
+// STAT-DAG: promote.kept: program=alignword reason=layout count=1
+// STAT-DAG: promote.kept: program=loopmem reason=loop-op count=1
+// STAT-DAG: promote.kept: program=irreducible reason=irreducible count=1
 
 // One warning per kind; repeats summarized.
 // WARN-DAG: [promote.kept-stored]
@@ -315,6 +318,58 @@ sea.program @addr {
   %k = sea.const 16 : i64
   %ad = sea.addr.from_int %k : i64 to !sea.addr<64>
   sea.print "x" %x : i32
+  sea.halt
+}
+
+// An aligned word memory and an object aligned below the word: the
+// interpreter refuses its accesses (misaligned words), so they must stay.
+sea.program @alignword {
+  %c8 = sea.const 8 : i64
+  %m0 = sea.mem.nondet "m" [0] : !sea.mem<!sea.ptr<64>, i32, aligned>
+  %a = sea.alloca %c8 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.load %m0[%a] : !sea.mem<!sea.ptr<64>, i32, aligned> -> i32
+  sea.print "x" %x : i32
+  sea.halt
+}
+
+// The memory comes out of a sea.loop at its exit: loop-op. (sea.loop is
+// the only op besides roots and updates that makes a memory version; a
+// memory is no register value for select, call or sea.func, so the
+// non-linear case "a version made by another op" has no program today.)
+sea.program @loopmem {
+  %c8 = sea.const 8 : i64
+  %c0 = sea.const 0 : i32
+  %v = sea.const 5 : i32
+  %m0 = sea.mem.nondet "m" [0] : !m
+  %a = sea.alloca %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^head(%m: !m):
+    sea.loop.exit 0 (%m : !m)
+  }
+^done(%mf: !m):
+  %m1 = sea.store %mf[%a], %v inplace : !m, i32
+  %x = sea.load %m1[%a] : !m -> i32
+  sea.print "x" %x : i32
+  sea.halt
+}
+
+// An object allocated in a block of an irreducible CFG (two entries into
+// the cycle ^a <-> ^b): the interpreter runs it without loop contexts.
+sea.program @irreducible {
+  %c4 = sea.const 4 : i64
+  %m0 = sea.mem.nondet "m" [0] : !m
+  %k0 = sea.nondet "k" [2] : i1
+  sea.cond_br %k0, ^a(%m0 : !m), ^b(%m0 : !m)
+^a(%ma: !m):
+  %o = sea.alloca %c4 align 4 [1] : i64 -> !sea.ptr<64>
+  %x = sea.load %ma[%o] : !m -> i32
+  sea.print "x" %x : i32
+  %k1 = sea.nondet "k1" [3] : i1
+  sea.cond_br %k1, ^b(%ma : !m), ^done
+^b(%mb: !m):
+  %k2 = sea.nondet "k2" [4] : i1
+  sea.cond_br %k2, ^a(%mb : !m), ^done
+^done:
   sea.halt
 }
 

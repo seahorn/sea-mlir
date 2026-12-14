@@ -36,7 +36,7 @@ the result of a `sea.alloca` in the program's region, is private when:
 - they all access one data memory (one class of Mem-SSA values: an update
   and the version it consumes, a branch operand and its block argument) of
   byte cells, or of aligned words over bytes with every access at a word
-  offset;
+  offset of an object aligned to the word;
 - that memory's chain is linear (the check of `sea-erase-mem-ssa`, shared
   in `include/sea/Transforms/MemChain.h`) and starts at one root in the
   entry block, a `sea.mem.nondet` or a `sea.mem.const` of a constant, no
@@ -50,7 +50,7 @@ warning `promote.kept-<reason>`, once per kind, repeats summarized):
 
 | reason | cause |
 |---|---|
-| `loop-op` | O's pointer is an operand of a `sea.loop`, or its memory is passed to one (run `sea-inline-loops` first) |
+| `loop-op` | O's pointer is an operand of a `sea.loop`, or its memory is passed to one or comes out of one (run `sea-inline-loops` first) |
 | `irreducible` | O is allocated outside the entry block of an irreducible program |
 | `size` | the size is not a constant |
 | `stored` | the pointer (or one derived from it) is a stored value |
@@ -65,7 +65,7 @@ warning `promote.kept-<reason>`, once per kind, repeats summarized):
 | `out-of-bounds` | a constant access or pointer outside O, or a flagged `ptr.index` whose constant products or sum break its promise |
 | `pointer` | a load or store of a pointer or an address through O |
 | `width` | two slots that overlap and are not equal |
-| `layout` | the memory's cells are not bytes, or an access of aligned words at a non-word offset |
+| `layout` | the memory's cells are not bytes, or an access of aligned words at a non-word offset, or an object aligned below the word size |
 | `memories` | O is accessed in two memories |
 | `shadow` | O's memory is a shadow memory |
 | `other` | any other use of the pointer (named in the warning) |
@@ -80,7 +80,9 @@ never become pointers (the only integer-to-pointer op is
 
 A weak `sea.print.mem` (by name) of O's memory is not seen by the check:
 after the promotion it shows O's cells as the memory holds them, which no
-longer includes the promoted stores. Prints change nothing in the program.
+longer includes the promoted stores. Prints change nothing in the program;
+the pass warns `promote.weak-print-mem` when a program with a promoted
+object has a weak `sea.print.mem`.
 
 ## 2. The rewrite
 
@@ -145,7 +147,7 @@ but O's dropped accesses.
    a pointer obtains O's object only from O's alloca. With no int-to-ptr in
    the program, every pointer has provenance. O's pointer is never stored,
    so no pointer loaded from memory is O's: a stored pointer is another
-   object's. A pointer loaded from a cell that no pointer store wrote is
+   object's. A pointer loaded from a cell that holds no whole pointer is
    not O's either (checked against the semantics, below).
 3. Chain linearity makes the version an access reads the last one made on
    its path (sea-erase-mem-ssa's check, shared). With 1 and 2, the value a
@@ -158,8 +160,11 @@ but O's dropped accesses.
    keeps the chain linear and leaves every other cell's value unchanged:
    the store wrote only O's cells.
 5. The dropped accesses were statically in bounds, of an object that is
-   never freed (only heap objects are), so the interpreter reports no
-   error at them and no failing in-bounds check is lost. Their `align`
+   never freed (only heap objects are), and on a memory of aligned words
+   the object's alignment is at least the word size and every access is at
+   a word offset (checked, `layout`), so the interpreter's layout check
+   cannot fail at a dropped access: it reports no error at them and no
+   failing in-bounds check is lost. Their `align`
    promises are dropped, as passes may (CLAUDE.md, "Memory").
 6. Under the placed encoding (sea-place-static, the VC), objects are
    address ranges and an out-of-bounds access through another object's
@@ -192,7 +197,13 @@ store wrote is never O's. Checked against the semantics:
   access through the loaded pointer is kept). With `ptr-meta-root=free`
   the metadata of such a pointer is unconstrained and the bounds check
   of an access through it rests on `ptr-meta-intact`, which that mode
-  reports.
+  reports. Under either root, a pointer loaded from a cell where an
+  integer or partial pointer store overwrote an earlier pointer carries
+  that pointer's metadata; its bounds check rests on `ptr-meta-intact`
+  (reported when the program has such writes), or checks the metadata's
+  address with `--ptr-meta-addr=check` (which rests on `ptr-int-copy-inb`
+  when pointer bytes reach another pointer's cell other than whole;
+  docs/design/CheckInb.md).
 
 ## 4. Checks
 

@@ -1,13 +1,13 @@
 // sea-promote-allocas makes the loop write rules apply to a CFG loop
 // whose counter lives in a stack cell (docs/design/PromoteAllocas.md;
-// docs/design/LoopWriteRules.md, "CFG loops with counters in memory"):
+// docs/guide/loop-rules.md, "Loops in CFG form"):
 // the counter `off` (an i32 alloca, loaded, advanced by 32 and stored each
 // iteration) is the offset of a 32-byte memset tile in a second object of
 // 256 bytes; the trip count n is at most 8. After the promotion the cell
 // is an integer state component of the lifted loop, and footprint,
 // distinct and pair prove the loop under --seam, in bounds. The effect
-// rule follows the fix of effect on lifted loops (the exit passes the
-// head's memory through a block argument): not run here yet.
+// rule refuses such a lifted loop (summarize.effect-exit-memory): not run
+// here.
 // RUN: rm -rf %t && split-file --leading-lines %s %t
 // DEFINE: %{pipe} = sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids
 // DEFINE: %{rules} = --sea-summarize-loops='generate=inv footprint=1 distinct=1 pair=1 strip-markers=true manifest=%t/m.json'

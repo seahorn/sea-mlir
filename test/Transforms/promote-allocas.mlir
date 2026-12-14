@@ -2,6 +2,8 @@
 // one seaimp variable per slot, then sea-lower-seaimp makes SSA values.
 // RUN: sea-opt --mlir-disable-threading --sea-promote-allocas %s 2>%t.err | FileCheck %s
 // RUN: FileCheck %s --check-prefix=STAT < %t.err
+// RUN: FileCheck %s --check-prefix=WARN < %t.err
+// WARN: [promote.weak-print-mem]
 // RUN: sea-opt --sea-promote-allocas --sea-lower-seaimp --canonicalize %s 2>/dev/null | FileCheck %s --check-prefix=LOWER
 
 !m = !sea.mem<!sea.ptr<64>, i8>
@@ -112,6 +114,35 @@ sea.program @inloop {
   %k = sea.nondet "k" [2] : i1
   sea.cond_br %k, ^head(%m1 : !m), ^done
 ^done:
+  sea.halt
+}
+
+// Aligned i32 words, an object aligned to the word: an i64 slot over two
+// words starts as the constant word repeated (0x01020304 twice).
+// STAT: promote: program=words objects=1 promoted=1 kept=0 slots=1
+// LOWER-LABEL: sea.program @words
+// LOWER: %[[K:.*]] = sea.const 72623859723010820 : i64
+// LOWER: sea.print "x" %[[K]] : i64
+sea.program @words {
+  %c8 = sea.const 8 : i64
+  %w = sea.const 16909060 : i32
+  %m0 = sea.mem.const %w : !sea.mem<!sea.ptr<64>, i32, aligned>
+  %a = sea.alloca %c8 align 4 [1] : i64 -> !sea.ptr<64>
+  %x = sea.load %m0[%a] : !sea.mem<!sea.ptr<64>, i32, aligned> -> i64
+  sea.print "x" %x : i64
+  sea.halt
+}
+
+// A weak print.mem (by name) in a program with a promoted object shows the
+// memory, which no longer holds the promoted stores: warned.
+// STAT: promote: program=weakprint objects=1 promoted=1 kept=0 slots=1
+sea.program @weakprint {
+  %c4 = sea.const 4 : i64
+  %v = sea.const 9 : i32
+  %m0 = sea.mem.nondet "mem" [0] : !m
+  %a = sea.alloca %c4 align 4 [1] : i64 -> !sea.ptr<64>
+  %m1 = sea.store %m0[%a], %v inplace : !m, i32
+  sea.print.mem "a" = "mem"["a"] : i32
   sea.halt
 }
 
