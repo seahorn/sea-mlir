@@ -278,10 +278,11 @@ claims are made in witness form, merged into one shared index and
 re-indexed to one address.
 
 `vc.merge-witnesses: candidates= merged= refused= [refused-<why>=] reindexed= shared= unused= witnesses=`:
-indices tried, indices whose uses passed the check, those that reach no
-assertion, those replaced by a shared index, the shared indices, the
-re-indexed ones, and refusals by reason (`assume`, `branch`, `control`,
-`print`, `flags`, `effect`, `nested`). Log tag `lower.merge-witnesses`.
+indices tried, those replaced by a shared index, refusals in total and by
+reason (`assume`, `branch`, `control`, `print`, `flags`, `effect`,
+`nested`), the re-indexed ones, the shared indices, those that reach no
+assertion, and those whose uses passed the check. Log tag
+`lower.merge-witnesses`.
 
 ### Jobs that run without the merge
 
@@ -318,8 +319,8 @@ A mismatch at any other assertion stays `match=no` (exit 6).
 `sea-vc` refuses an assumed box (`box-all.use-assume`). Lowered at one
 arbitrary index, `assume box.all ...` would assume the body at one index
 only: a weaker hypothesis than the claim, which admits runs that the
-claim excludes (a `sat` that is not a run of the program). Expanding it, or passing a quantifier
-to the solver, is not done.
+claim excludes (a `sat` that is not a run of the program). Expanding it,
+or passing a quantifier to the solver, is not done.
 
 ### Preconditions on an input memory: sea-instantiate-assumes
 
@@ -330,7 +331,8 @@ instances at the cells the program reads: one prophecy index per load of
 `T` (`assume e == <the load's entry>` at the load), and the body at each
 index in a branch `e <u N`. It takes the assumption when:
 
-- the claim has exactly one use, the `sea.assume`;
+- the claim has exactly one use, the `sea.assume` (else
+  `instances.claim-uses`);
 - lower bounds are 0 and steps 1 (else `instances.box-shape`);
 - the body reads one memory `T`, only at the cells of its own index
   (else `instances.body-form`);
@@ -436,9 +438,12 @@ other cell, including those between strided cells. `%n` is an `i64`
 count of cells; the stride is a constant power of two (default 1). The
 body has one `i64` argument, the cell number, and holds pure integer ops
 only: no loads, pointers, nondets, nested regions or `nsw` / `nuw`
-(`box-set.body`). The count is clamped where `stride * t` would wrap the
-index; at 64-bit indices only a huge count reaches the clamp (BoxSet.md,
-"Semantics").
+(`box-set.body`), and yields the memory's cell type
+(`box-set.value-type`). The memory has the exact or keyed layout, not a
+word layout (`box-set.layout`); a stride above 1 needs a keyed or a
+shadow memory (`box-set.stride-layout`). The count is clamped where
+`stride * t` would wrap the index; at 64-bit indices only a huge count
+reaches the clamp (BoxSet.md, "Semantics").
 
 The encoding depends on the memory mode:
 
@@ -449,9 +454,9 @@ The encoding depends on the memory mode:
 | `--mem=lambda` | the definition, as a lambda | the definition, as a lambda |
 
 `--check-inb` checks a set of a data memory as one range,
-`n == 0 or deref(p, n)`, and runs under `--seam`, so a symbolic count is
-the `mgen` term there; a strided set of a data memory is refused
-(`check-inb.unsupported`).
+`n == 0 or deref(p, n)`, and runs under `--seam`, which then lowers the
+set; it needs stride 1, one-unit cells and 64-bit pointers (else
+`check-inb.unsupported`).
 
 Example, `box-ramp.mlir`: a ramp of `n` bytes, read back at one index.
 
@@ -535,10 +540,10 @@ result: unsat
 - Many claims over one memory give a query quadratic in the number of
   claims and writes: use `--merge-witnesses`.
 - `--merge-witnesses` merges only indices whose values reach assertion
-  conditions alone; a re-index takes an offset that is the index itself,
-  not a scaled index (`t * s`).
-- `sea.box.set` bodies cannot load; strides are powers of two; a set of
-  a symbolic count needs `--seam` on the memories listed above or
-  `--mem=lambda`. `sea-seam-export` refuses a program with a set.
+  conditions alone; a re-index takes an offset that is the index itself
+  (lower bound 0, step 1), not `lo + t` or a scaled index (`t * s`).
+- `sea.box.set` bodies cannot load; strides are powers of two, and above
+  1 only on a keyed or a shadow memory; a set of a symbolic count needs
+  `--seam` on the memories listed above or `--mem=lambda`. `sea-seam-export` refuses a program with a set.
 - `--replay-original` runs every index of a box in the interpreter: with
   a large symbolic bound the match is `undetermined`.

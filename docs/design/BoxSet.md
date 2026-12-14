@@ -165,7 +165,7 @@ memory of a set (the variable verifier admits seaimp ops only); a
 | arrays (default) | sea-expand-box-set: one store per cell | error vc.box-set-symbolic |
 | `--seam` | the mgen term (`--seam-box-set=symbolic`: sea-expand-box-set, as arrays) | the mgen term (section "SeaM"); a set it does not take: error vc.box-set-symbolic |
 | `--mem=lambda` | the definition, a lambda | the definition, a lambda |
-| `--check-inb` | one range check, then expanded | one range check (`n == 0 or deref(p, n)`), then the mgen term |
+| `--check-inb` | one range check (`n == 0 or deref(p, n)`), then as `--seam` | the same |
 
 **Expansion.** `sea-expand-box-set` runs in the VC lowering right after
 sea-lower-box-all and the first sccp / cse (a count computed from
@@ -192,11 +192,13 @@ cases of the op loop. A body intrinsic is expanded by
 sea-expand-intrinsics (which walks the body) like any other.
 
 **A-INB.** `sea-check-inb` checks a data memory's set as memset's range
-(n cells of one unit from p; v1: stride 1). The `--check-inb` job
-instruments first and expands after its first sccp / assume-fold /
-canonicalize (a count computed from constants is a constant there), so
-the job sees one check per set. The job runs `--seam`: a set of a
-symbolic count is the mgen term there.
+(n cells of one unit from p; v1: stride 1, one-unit cells, 64-bit
+pointers, else `check-inb.unsupported`). The `--check-inb` job
+instruments first and runs sea-expand-box-set after its first sccp /
+assume-fold / canonicalize (a count computed from constants is a constant
+there), so the job sees one check per set. The job runs `--seam`: a set
+is then lowered as `--seam` lowers it (the mgen term where it takes the
+set, constant counts too unless `--seam-box-set=symbolic`).
 Shadow sets get none.
 
 **Wide cells and memset.** `sea.memset` writes i8 units: on a keyed cell

@@ -252,8 +252,8 @@ static cl::opt<std::string> unrollBoundsFile(
 
 static cl::opt<std::string>
     unrollLoopsOut("unroll-loops-out",
-                   cl::desc("Write the loops file (heads, bounds, reached "
-                            "cuts); default none"),
+                   cl::desc("Write the loops file (heads, bounds; reached cuts "
+                            "after a cut check); default none"),
                    cl::value_desc("file"), cl::cat(catUnroll));
 
 static cl::list<std::string>
@@ -320,7 +320,8 @@ static cl::opt<unsigned>
 
 static cl::opt<bool> mergeWitnessesOpt(
     "merge-witnesses",
-    cl::desc("With --lower: box.all indices share one nondet; default off"),
+    cl::desc("With --lower: box.all indices share one nondet; sets "
+             "--box-all-expand=0 unless given; default off"),
     cl::init(false), cl::cat(catLower));
 
 static cl::list<std::string>
@@ -648,7 +649,7 @@ static cl::opt<bool>
     ptrIntIdiom("ptr-int-idiom",
                 cl::desc("Rewrite pointer-or-null integer idioms (assume "
                          "ptrint-provenance); default off"),
-                cl::init(false), cl::cat(catLower));
+                cl::init(false), cl::cat(catLower), cl::Hidden);
 
 static cl::opt<bool> vcTypecheckPlant(
     "vc-typecheck-plant", cl::Hidden,
@@ -664,7 +665,7 @@ static cl::opt<bool> widenMemoryReport(
     "widen-memory-report",
     cl::desc(
         "With --widen-memory: a remark per memory, widened or not and why"),
-    cl::init(false), cl::cat(catLower));
+    cl::init(false), cl::cat(catLower), cl::Hidden);
 
 static cl::opt<std::string> z3Tactic(
     "z3-tactic",
@@ -1522,7 +1523,7 @@ static sea::ReachKinds reachKinds;
 static cl::list<std::string>
     reachOnly("reach-only",
               cl::desc("With --reach: only the targets a selector matches "
-                       "(repeatable; the syntax of --split-asserts-only)"),
+                       "(repeatable; name=, at=, inlined-at=, site=, id=)"),
               cl::value_desc("selector"), cl::cat(catReach));
 static cl::opt<uint64_t>
     reachRlimit("reach-rlimit",

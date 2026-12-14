@@ -51,6 +51,12 @@ SPLIT: Warning: --merge-witnesses is not run with --split-asserts (exact for the
 SPLIT-NOT: vc.merge-witnesses:
 SPLIT: {{^}}result: unsat
 
+# A job without the merge keeps the expansion default
+RUN: sea-vc box-marks.mlir --lower --seam --merge-witnesses --reach 2>&1 | FileCheck %s --check-prefix=REACH
+REACH: Warning: --merge-witnesses is not run with --reach (exact for the safety query only) [vc.merge-witnesses-job]
+REACH: {{^}}vc.box-all: dead=0 empty=0 expand-max=16 expanded=2 guarded=0 lowered=0 nondets=0{{$}}
+REACH-NOT: vc.merge-witnesses:
+
 # An assumed claim: refused by sea-vc, instantiated by sea-opt
 RUN: not sea-vc box-table.mlir --lower 2>&1 | FileCheck %s --check-prefix=ASSUME
 ASSUME: [box-all.use-assume]
