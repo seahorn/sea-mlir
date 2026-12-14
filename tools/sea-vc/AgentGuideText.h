@@ -435,6 +435,9 @@ JOBS (premise -> command -> unsat means):
              every `align` promise of a load / store / memset / memmove
   GEP flags  sea-vc p.mlir --lower --check-ptr-index
              every used inbounds / nusw / nuw promise of sea.ptr.index
+  shadow     sea-vc p.mlir --lower --check-shadow-start
+             no shadow range op starts before its object (buf - 1;
+             no premise: the keys do not wrap, such a range misses)
   ranges     sea-vc p.mlir --lower --range-fold=check
              every fold of --range-fold=on is valid, checked under the
              program's nsw / nuw flags (also the job's: --check-inb-range-fold)

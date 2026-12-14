@@ -85,6 +85,16 @@ Each item is described in full in its entry below.
   evaluates it whole and can fail it earlier on the same inputs
   (`match=other-assert`, exit status 0). A mismatch at any other
   assertion is still exit 6.
+- Shadow ranges that start before their object: pair keys do not wrap,
+  so a memset / memmove / memhavoc / fill / box.set of a pointer-keyed
+  shadow memory from `buf - 1` covers none of buf's first cells (by
+  design; sea-run counts it in `interp.shadow-outside`). The VC lowering
+  now warns `shadow.range-before-object` when the start offset is a
+  negative constant, and `sea-vc --lower --check-shadow-start` (hidden
+  option) is a job of its own that asserts, before each such operation,
+  that its length is 0 or its start is at or after its object's base
+  (asserts named `sea.shadow.start`, the program's asserts dropped).
+  docs/design/ShadowMemories.md, "Ranges that start before their object".
 - `--check-inb` settles most bounds checks before any part exists:
   `sea-range-fold` now runs on the program with every check, after the
   job's lowering, with the earlier checks as facts (exact: an execution

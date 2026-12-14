@@ -23,6 +23,7 @@ add_mlir_library(SeaTransforms
   CheckAlign.cpp
   CheckInb.cpp
   CheckPtrIndex.cpp
+  CheckShadowStart.cpp
   WidenMemory.cpp
   ApplyTracking.cpp
   LowerShadow.cpp

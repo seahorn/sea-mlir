@@ -195,6 +195,7 @@ rules in docs/agents/rules.md, "IR handles").
   size, memmove length not a constant multiple of it));
   `sea-lower-ptr-index` (`sea.ptr.index`, explicit GEP pointer arithmetic with trusted no-wrap flags, -> mul / add / ptr.add, flags dropped; standalone only: the VC encodes the op as a PTR_INDEX node, docs/design/PtrIndex.md),
   `sea-check-ptr-index` (paranoid job: assert every used GEP no-wrap promise, docs/design/PtrIndex.md section 6; `sea-vc --check-ptr-index`),
+  `sea-check-shadow-start` (job: assert that no range op of a pair-form shadow memory starts before its object, asserts `sea.shadow.start`, the program's asserts dropped; `sea-vc --check-shadow-start`; sea-lower-shadow warns `shadow.range-before-object` on a constant negative start; docs/design/ShadowMemories.md),
   `sea-check-inb` (the A-INB discharge job's instrumentation: a bounds
   check, `sea.ptr.dereferenceable`, before every access of an abstract
   program, the program's asserts dropped, tier (a) static discharge) and

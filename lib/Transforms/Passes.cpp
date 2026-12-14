@@ -514,6 +514,7 @@ void registerPasses() {
   registerPass([] { return createLowerPtrIndexPass(); });
   registerPass([] { return createCheckAlignPass(); });
   registerPass([] { return createCheckPtrIndexPass(); });
+  registerPass([] { return createCheckShadowStartPass(); });
   registerPass([] { return createCheckInbPass(); });
   registerPass([] { return createExpandIntrinsicsPass(); });
   registerPass([] { return createWrapFlagsPass(); });
@@ -605,6 +606,10 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
 
 void addVCLowerMemory(OpPassManager &prog, const VCLowerConfig &c) {
   if (c.abstract) {
+    // the shadow-start job: on the pointers of the program as written,
+    // before their keys
+    if (c.checkShadowStart)
+      prog.addPass(createCheckShadowStartPass());
     // the pair keys of shadow memories (docs/design/ShadowMemories.md),
     // first: their ptr.base / ptr.diff go through the fat-pointer lowering
     prog.addPass(createLowerShadowPass());
@@ -743,9 +748,10 @@ void buildVCLoweringPipeline(
     RangeFoldMode rangeFold, unsigned expandMemMove, bool ptrCompanion,
     unsigned boxAllExpand, bool widenPerClass, bool expandByteFills,
     PtrMetaAddr ptrMetaAddr, PtrMetaRoot ptrMetaRoot, BoxSetKeep keepBoxSet,
-    bool mergeWitnesses) {
+    bool mergeWitnesses, bool checkShadowStart) {
   VCLowerConfig c;
   c.mergeWitnesses = mergeWitnesses;
+  c.checkShadowStart = checkShadowStart;
   c.keepBoxSet = keepBoxSet;
   c.abstract = abstract;
   c.nativeMulOverflow = nativeMulOverflow;

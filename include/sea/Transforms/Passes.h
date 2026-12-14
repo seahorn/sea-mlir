@@ -147,6 +147,15 @@ std::unique_ptr<mlir::Pass> createCheckAlignPass();
 /// (the paranoid job of the trusted GEP flags, docs/design/PtrIndex.md
 /// section 6).
 std::unique_ptr<mlir::Pass> createCheckPtrIndexPass(bool assumeAsserts = false);
+/// sea-check-shadow-start: before every range operation of a pair-form
+/// (pointer-keyed) shadow memory, assert that its start offset is not
+/// negative (signed), named kShadowStartAssertName; drop the program's
+/// asserts (docs/design/ShadowMemories.md, "Ranges that start before their
+/// object").
+std::unique_ptr<mlir::Pass> createCheckShadowStartPass();
+/// The name (NameLoc) of sea-check-shadow-start's asserts.
+inline constexpr llvm::StringLiteral kShadowStartAssertName =
+    "sea.shadow.start";
 /// sea-check-inb: before every access of an abstract program, assert that
 /// its span lies in its pointer's object (sea.ptr.dereferenceable; the
 /// A-INB discharge job's instrumentation, docs/design/CheckInb.md); drop
@@ -614,7 +623,9 @@ enum class RangeFoldMode { Off, Fold, Check };
 /// k; sea-vc --widen-memory-per-class). \p expandByteFills: false keeps
 /// the fills of byte memories (sea-expand-mem-fill{keep-bytes}; sea-vc
 /// --seam encodes them as terms). \p ptrMetaAddr: sea-lower-fat-pointers'
-/// ptr-meta-addr (sea-vc --ptr-meta-addr).
+/// ptr-meta-addr (sea-vc --ptr-meta-addr). \p checkShadowStart: the
+/// shadow-start job (sea-check-shadow-start, abstract programs, before
+/// sea-lower-shadow); not with checkAlign or checkPtrIndex.
 void buildVCLoweringPipeline(
     mlir::OpPassManager &pm, bool abstract, bool nativeMulOverflow = false,
     bool fold = true, unsigned widenMemory = 0, bool expandMemSet = true,
@@ -626,7 +637,8 @@ void buildVCLoweringPipeline(
     unsigned boxAllExpand = kBoxAllExpandDefault, bool widenPerClass = true,
     bool expandByteFills = true, PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off,
     PtrMetaRoot ptrMetaRoot = PtrMetaRoot::Zero,
-    BoxSetKeep keepBoxSet = BoxSetKeep::None, bool mergeWitnesses = false);
+    BoxSetKeep keepBoxSet = BoxSetKeep::None, bool mergeWitnesses = false,
+    bool checkShadowStart = false);
 
 /// The options of the VC lowering (buildVCLoweringPipeline's parameters,
 /// documented there), for its stages one by one.
@@ -640,6 +652,7 @@ struct VCLowerConfig {
   bool keepByteWide = false;
   bool checkAlign = false;
   unsigned checkPtrIndex = 0;
+  bool checkShadowStart = false;
   bool opt = true;
   bool memhavocNullNoop = true;
   unsigned disable = 0;

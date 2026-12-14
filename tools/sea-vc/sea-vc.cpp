@@ -627,6 +627,12 @@ static cl::opt<bool> checkPtrIndex(
         "With --lower: assert every used GEP no-wrap promise; default off"),
     cl::init(false), cl::cat(catChecks));
 
+static cl::opt<bool> checkShadowStart(
+    "check-shadow-start",
+    cl::desc("With --lower: assert that no range op of a pointer-keyed "
+             "shadow memory starts before its object; default off"),
+    cl::init(false), cl::cat(catChecks), cl::Hidden);
+
 static cl::opt<bool>
     vcTypecheck("vc-typecheck",
                 cl::desc("Type-check the query before the solver (error "
@@ -3453,7 +3459,8 @@ int main(int argc, char **argv) {
         llvm::any_of(module->getOps<sea::ProgramOp>(), [](sea::ProgramOp p) {
           return bool(p->getAttr(sea::kLemmasAttr));
         });
-    const bool dropsAsserts = checkInb || checkAlign || checkPtrIndex;
+    const bool dropsAsserts =
+        checkInb || checkAlign || checkPtrIndex || checkShadowStart;
     FailureOr<sea::LemmaCounts> lc =
         sea::lowerLemmas(*module, dropsAsserts && !recoverAsserts
                                       ? sea::LemmaLowering::AssumeImplication
@@ -3475,9 +3482,10 @@ int main(int argc, char **argv) {
     if (recoverAsserts && (loweredLemmas || loweredBefore))
       job = "--recover-asserts";
     else if (dropsAsserts && loweredBefore)
-      job = checkInb     ? "--check-inb"
-            : checkAlign ? "--check-align"
-                         : "--check-ptr-index";
+      job = checkInb        ? "--check-inb"
+            : checkAlign    ? "--check-align"
+            : checkPtrIndex ? "--check-ptr-index"
+                            : "--check-shadow-start";
     if (!job.empty()) {
       sea::diag::error(
           "lemma.job",
@@ -3629,11 +3637,12 @@ int main(int argc, char **argv) {
     if (!lower)
       return fail("--recover-asserts needs --lower (the recovered program "
                   "has one assert per site, not the BMC form)");
-    if (checkInb || checkAlign || checkPtrIndex) {
+    if (checkInb || checkAlign || checkPtrIndex || checkShadowStart) {
       sea::diag::error("vc.recover-asserts-job",
                        "--recover-asserts is not with --check-inb, "
-                       "--check-align or --check-ptr-index: the job drops "
-                       "the program's asserts");
+                       "--check-align, --check-ptr-index or "
+                       "--check-shadow-start: the job drops the program's "
+                       "asserts");
       return 1;
     }
     // several programs recovered: each line names its program
@@ -3763,8 +3772,10 @@ int main(int argc, char **argv) {
     // other job is refused, with its reason.
     if (unrollCheckCuts) {
       std::string with, why;
-      if (checkAlign || checkPtrIndex) {
-        with = checkAlign ? "--check-align" : "--check-ptr-index";
+      if (checkAlign || checkPtrIndex || checkShadowStart) {
+        with = checkAlign      ? "--check-align"
+               : checkPtrIndex ? "--check-ptr-index"
+                               : "--check-shadow-start";
         why = "not composed: the job instruments the program inside the "
               "lowering, and no cut query is made there (no use yet)";
       }
@@ -3890,7 +3901,7 @@ int main(int argc, char **argv) {
            llvm::concat<const std::string>(cutArgs, cutLateArgs)) {
         auto [name, value] = t.ltrim('-').split('=');
         if (name == "check-inb" || name == "check-align" ||
-            name == "check-ptr-index" ||
+            name == "check-ptr-index" || name == "check-shadow-start" ||
             name == "check-ptr-index-assume-asserts" || name == "reach" ||
             ((name == "range-fold" || name == "ptr-companion") &&
              value == "check"))
@@ -4338,6 +4349,8 @@ int main(int argc, char **argv) {
       with = "--check-align";
     else if (checkPtrIndex)
       with = "--check-ptr-index";
+    else if (checkShadowStart)
+      with = "--check-shadow-start";
     else if (reach)
       with = "--reach";
     else if (rangeFoldOpt == sea::RangeFoldMode::Check)
@@ -4382,6 +4395,7 @@ int main(int argc, char **argv) {
         : checkInb                                  ? "--check-inb"
         : checkAlign                                ? "--check-align"
         : checkPtrIndex                             ? "--check-ptr-index"
+        : checkShadowStart                          ? "--check-shadow-start"
         : rangeFoldOpt == sea::RangeFoldMode::Check ? "--range-fold=check"
         : ptrCompanion == CompanionMode::Check      ? "--ptr-companion=check"
         : seamCheckInbPremise                       ? "--seam-check-inb-premise"
@@ -4410,13 +4424,14 @@ int main(int argc, char **argv) {
     // --ptr-companion=check replaces the property of the query (every
     // split pointer load's guard, not the program's assertions): in a
     // part it would drop the part's bounds check
-    if (checkInb && (checkAlign || checkPtrIndex || reach ||
+    if (checkInb && (checkAlign || checkPtrIndex || checkShadowStart || reach ||
                      rangeFoldOpt == sea::RangeFoldMode::Check ||
                      ptrCompanion == CompanionMode::Check)) {
       sea::diag::error("vc.check-jobs",
                        "--check-inb is a job of its own: not with "
-                       "--check-align, --check-ptr-index, --reach, "
-                       "--range-fold=check or --ptr-companion=check");
+                       "--check-align, --check-ptr-index, "
+                       "--check-shadow-start, --reach, --range-fold=check "
+                       "or --ptr-companion=check");
       return 1;
     }
     if (checkInb && !sea::isAbstract(program)) {
@@ -4725,16 +4740,27 @@ int main(int argc, char **argv) {
                     "still identifies null with address 0 (placement puts "
                     "the null object there; assume.addr0-is-null: vc)");
   if (rangeFoldOpt == sea::RangeFoldMode::Check &&
-      (checkAlign || checkPtrIndex)) {
+      (checkAlign || checkPtrIndex || checkShadowStart)) {
     sea::diag::error("vc.check-jobs",
                      "--range-fold=check is a job of its own (each check "
                      "job drops the program's asserts): run one at a time");
     return 1;
   }
-  if (checkAlign && checkPtrIndex) {
+  if (int(checkAlign) + int(checkPtrIndex) + int(checkShadowStart) > 1) {
     sea::diag::error("vc.check-jobs",
-                     "--check-align and --check-ptr-index are separate jobs "
-                     "(each drops the program's asserts): run one at a time");
+                     "--check-align, --check-ptr-index and "
+                     "--check-shadow-start are separate jobs (each drops the "
+                     "program's asserts): run one at a time");
+    return 1;
+  }
+  if (checkShadowStart && !lower)
+    return fail("--check-shadow-start needs --lower (the job instruments the "
+                "program in the lowering)");
+  if (checkShadowStart && !sea::isAbstract(program)) {
+    sea::diag::error("vc.check-shadow-start-config",
+                     "--check-shadow-start needs an abstract program "
+                     "(pointers with their objects)",
+                     program.getLoc());
     return 1;
   }
   // --replay-original: the input before any pass of sea-vc (with
@@ -4790,7 +4816,7 @@ int main(int argc, char **argv) {
             ? 0u
             : unsigned(boxAllExpandOpt),
         widenMemoryPerClass, /*expandByteFills=*/!seam, ptrMetaAddrOpt,
-        ptrMetaRootOpt, boxSetKeep, mergeWitnesses);
+        ptrMetaRootOpt, boxSetKeep, mergeWitnesses, checkShadowStart);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))
@@ -5340,7 +5366,7 @@ int main(int argc, char **argv) {
     const char *skip = nullptr;
     if (!lower && !sinkAssumes)
       skip = "no lowering: the same program";
-    else if (checkAlign || checkPtrIndex)
+    else if (checkAlign || checkPtrIndex || checkShadowStart)
       skip = "a check job: its assertions are not the program's";
     else if (ptrIntCheck)
       skip = "--ptr-companion=check: the property is A-PTRINT";

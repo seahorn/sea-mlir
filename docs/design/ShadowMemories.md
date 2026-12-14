@@ -60,6 +60,8 @@ Offsets past 2^w - 1. `off(p)` is the pointer's offset (w bits, as
 access or a range. Stage 1 stops `sea-run` there (not defined). Stage 2
 defines it (open question 2): no wrap (a cell of the same object that no
 pointer reaches directly; the recommendation) or wrap modulo 2^w.
+A range from before its object (`buf - 1`) therefore misses the
+object's first cells: section 3, "Ranges that start before their object".
 
 **Address index (`!sea.mem<!sea.addr<w>, iC[, layout]>`).** A total map
 from w-bit integers to cells, as any address-indexed memory: the cell of
@@ -264,6 +266,42 @@ differ. Through a loaded pointer they agree under the premises of section
 1. `--replay-original` runs the input program, whose keys are (object,
 offset) already: no decoding. The replay of the lowered program prints a
 key as `<object>+<offset>`, decoded through the placement.
+
+### Ranges that start before their object
+
+No wrap has a consequence for a range whose start pointer is before its
+object (offset negative as a signed number, e.g. `buf - 1`): its offset
+is 2^w - k, and its cells are (object, 2^w - k + j), past 2^w - 1. A
+memset of n cells from `buf - 1` writes none of buf's cells 0..n-2 that
+it seems to cover. That is the contract, and sea-run agrees (it counts
+such an access in `interp.shadow-outside`), but a client's claim over the
+marks then misses writes it meant. Two aids, neither changing the
+semantics:
+
+- Warning `shadow.range-before-object` (sea-lower-shadow): a range
+  operation of a pair-form memory (memset, either shadow side of a
+  memmove, memhavoc, mem.fill, box.set) whose start offset is a constant
+  negative number: an allocation, a global, a `sea.ptr.base` or null
+  through `sea.ptr.add` of constants and `sea.ptr.index` of constant
+  indices. Constants only (no false alarms; a symbolic start is the job's).
+- `sea-vc --check-shadow-start` (`sea-check-shadow-start`, before
+  sea-lower-shadow): a job of its own, like `--check-align` and
+  `--check-ptr-index`: before each such operation, `sea.assert (len == 0)
+  | (sea.ptr.diff p, (sea.ptr.base p)) >=s 0`, named `sea.shadow.start`
+  (`replay: assert-op: ... name=sea.shadow.start`); the program's own
+  asserts dropped. Unsat: no execution (within the bound) starts a shadow
+  range before its object. A job rather than extra asserts in the
+  program: it answers its own question whatever the property, and a sat
+  is always a start violation; the same reasons as the other jobs that
+  drop the program's asserts. Every execution it finds is one sea-run
+  counts in `interp.shadow-outside` (a range of length 0 touches no cell
+  and is not flagged, as sea-run counts none); the converse does not hold:
+  a range that runs past the end is outside too, and intended. A start
+  offset in [2^(w-1), 2^w) counts as negative. No pair-form range
+  operation: warning `check-shadow-start.none` (the unsat says nothing).
+  Abstract programs only (`vc.check-shadow-start-config`). Multi-cell
+  loads and stores from before the object are not checked (not range
+  operations).
 
 ### 3.6 Parity with address keys (stage 3)
 

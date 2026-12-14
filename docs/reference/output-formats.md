@@ -87,7 +87,7 @@ The main lines of `sea-vc`:
 | `replay: <status>` | the interpreter's status on the model's inputs, normally `assert-failed` (with `--ptr-companion=check` any status: the property is A-PTRINT, [Memory](../agents/sea-vc/memory.md)) |
 | `replay: assert-at: <where>` | after `replay: assert-failed`: where the failing condition is computed ([below](#where-a-counterexample-fails); under `sea-merge-asserts`, the original assert's condition). Only the program can name the reach site of an `assert false`: an exporter that leaves the error branch and the assert unlocated leaves the last op before them, maybe inside an inlined callee |
 | `at: <MLIR location>` | the whole MLIR location of the op that ended the replay (a failing assert: the original assert under `sea-merge-asserts`) |
-| `replay: assert-op: <where>` | the `sea.assert` that failed (the original one under `sea-merge-asserts`) |
+| `replay: assert-op: <where>` | the `sea.assert` that failed (the original one under `sea-merge-asserts`); ` name=<n>` when its location has a name, e.g. `name=sea.shadow.start` for a check of `--check-shadow-start` (a range of a pointer-keyed shadow memory that starts before its object, [ShadowMemories.md](../design/ShadowMemories.md#ranges-that-start-before-their-object)) |
 | `replay: assert-path: <where> <- <where> ...` | up to five distinct locations of executed branches, most recent first, each `<file:line:col>[ inlined-at=..]`; in a program with source locations an unlocated `sea.cond_br` is shown at its condition's location, else at the last op before it in its block, else left out, as an unlocated `sea.br` is ([below](#where-a-counterexample-fails)) |
 | `replay: no-clobber-violated: <file:line:col> ...` | after the mismatches: a load of an earlier memory version whose value mismatches, or that a mismatch depends on (an `is_modified` appears as a load of its shadow memory, at the `is_modified`'s location): the in-place interpreter read a cell overwritten since the version; the program's Mem-SSA no-clobber claim ([Memory.md](../design/Memory.md)) fails there, not the VC; exit 2, `vc.replay-mismatch` names the claim. Also a memmove from an earlier version that a mismatch depends on: it may have copied such cells (not checked per cell); with only memmoves named, `vc.replay-mismatch` leaves a VC bug open |
 | `print: <path> = <value>` | `sat`: a print operation of the program, run on the model's inputs, after the replay status ([notation](print.md)); also `print.object:`, `print.note:`, `print.truncated: <n>` |
@@ -153,9 +153,9 @@ kinds of targets are a comma list: `checks`, `blocks`, `failures`,
   assert, below. With `covers`: every `sea.cover`, below. Several kinds
   list their targets in program order, per block the block first. Sites
   the lowering removed (an assume of true, the code after an
-  assume of false) are not listed. With `--check-align` or
-  `--check-ptr-index`, the one merged assert of the promises is a target
-  like any other.
+  assume of false) are not listed. With `--check-align`,
+  `--check-ptr-index` or `--check-shadow-start`, the one merged assert of
+  the job's checks is a target like any other.
 - `site=<k>` (at the end of the line): the reach site of the target, the
   position in program order of the input check it stands for. `--reach`
   tags every `sea.assume` and `sea.assert` of the input with it
@@ -177,7 +177,7 @@ kinds of targets are a comma list: `checks`, `blocks`, `failures`,
   for; jsonl field `of`): an input assert whose marker has `cond=true`
   folded to true. The markers of the jobs that drop the program's asserts
   (`--check-inb`, `--check-align`, `--check-ptr-index`,
-  `--range-fold=check`) have no `cond=true`. With `--reach-failures`,
+  `--check-shadow-start`, `--range-fold=check`) have no `cond=true`. With `--reach-failures`,
   the failure of each tagged assert is a target too: a marker `of=sea.assert.fail`
   with the assert's site and the id `<assert id>.fail`, alone in a block
   reached iff an execution reaches the assert with its condition false
@@ -373,7 +373,10 @@ error), `deferred:` (with `--defer-memory-errors`, when the run went past a
 memory-safety violation), `steps:` and `interp.shadow-outside: <n>` (only
 when n > 0: accesses of pointer-indexed shadow memories with a cell outside
 its object, which are not errors; see `sea.mem.const` in
-[the dialect reference](dialect.md)). See
+[the dialect reference](dialect.md); a range from before its object,
+`buf - 1`, is one of them: sea-vc warns `shadow.range-before-object` when
+the start is a constant, and `sea-vc --check-shadow-start` finds any such
+execution, [ShadowMemories.md](../design/ShadowMemories.md#ranges-that-start-before-their-object)). See
 [Deferred memory errors](fuzzing.md#deferred-memory-errors).
 
 ### Replay on the original program
@@ -442,7 +445,8 @@ loop, a line `replay.original: assert-ctx: [<i>,<j>]` (jsonl `assert_ctx` of
 the `replay-original` record). Without a lowering (`--lower` or
 `--sink-assumes`) it prints `replay.original: skipped (...)`, and the same
 for the check jobs (`--check-align`, `--check-ptr-index`,
-`--ptr-companion=check`), whose assertions are not the program's.
+`--check-shadow-start`, `--ptr-companion=check`), whose assertions are not
+the program's.
 
 ### The A-INB discharge job
 
