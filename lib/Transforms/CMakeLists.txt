@@ -40,6 +40,7 @@ add_mlir_library(SeaTransforms
   PruneEdges.cpp
   PtrIntIdiom.cpp
   LowerBoxAll.cpp
+  MergeWitnesses.cpp
   LowerSeaImp.cpp
   EraseMemSsa.cpp
   TestInsertPrints.cpp

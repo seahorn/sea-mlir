@@ -16,6 +16,12 @@
 //                                which cannot see into the region, and
 //                                before every pass that is not written for
 //                                region ops; refusals stop the lowering
+//  -1''. sea-merge-witnesses     (sea-vc --merge-witnesses, with the
+//                                box lowering in witness form) witness
+//                                nondets share one nondet, their
+//                                addresses one term
+//                                (docs/design/WitnessMerge.md); safety
+//                                query only
 //   0. sccp                      (upstream) first: values computed from
 //                                constants become sea.const (by the op
 //                                folders = evalPureOp), so allocation sizes
@@ -502,6 +508,7 @@ void registerPasses() {
   registerPass([] { return createNormalizeBoolPass(); });
   registerPass([] { return createPruneEdgesPass(); });
   registerPass([] { return createLowerBoxAllPass(); });
+  registerPass([] { return createMergeWitnessesPass(); });
   registerPass([] { return createLowerSeaImpPass(); });
   registerPass([] { return createEraseMemSsaPass(); });
   registerPass([] { return createLowerPtrIndexPass(); });
@@ -570,7 +577,13 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
   prog.addPass(createVerifyShadowPass());
   prog.addPass(createApplyTrackingPass());
   // claims over index boxes, before anything else sees a region op
-  prog.addPass(createLowerBoxAllPass(c.boxAllExpand));
+  prog.addPass(createLowerBoxAllPass(c.boxAllExpand, c.mergeWitnesses));
+  // witnesses (the box indices in witness form, values only asserts read)
+  // share one nondet per type, their addresses one term
+  // (docs/design/WitnessMerge.md): before sccp / cse, which then share the
+  // loads too, and before the memory lowerings rewrite the addresses
+  if (c.mergeWitnesses)
+    prog.addPass(createMergeWitnessesPass());
   if (c.fold && !(c.disable & LowerDisableSccp))
     prog.addPass(createSCCPPass());
   // the i1 normal forms (docs/design/FactFolds.md, K8), before the cse
@@ -729,8 +742,10 @@ void buildVCLoweringPipeline(
     bool memhavocNullNoop, unsigned disable, const PlaceFiles &place,
     RangeFoldMode rangeFold, unsigned expandMemMove, bool ptrCompanion,
     unsigned boxAllExpand, bool widenPerClass, bool expandByteFills,
-    PtrMetaAddr ptrMetaAddr, PtrMetaRoot ptrMetaRoot, BoxSetKeep keepBoxSet) {
+    PtrMetaAddr ptrMetaAddr, PtrMetaRoot ptrMetaRoot, BoxSetKeep keepBoxSet,
+    bool mergeWitnesses) {
   VCLowerConfig c;
+  c.mergeWitnesses = mergeWitnesses;
   c.keepBoxSet = keepBoxSet;
   c.abstract = abstract;
   c.nativeMulOverflow = nativeMulOverflow;

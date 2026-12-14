@@ -228,6 +228,14 @@ Placement in the lowering: first after `sea-apply-tracking`, before
 `sccp`. sccp cannot see into the region, and no later pass is written for
 region ops; the polarity test reads the program as the front end wrote it.
 
+### Witness form
+
+`witness=true` (`sea-vc --merge-witnesses`): no assume and no guard
+block; the claim is `or(t outside the box, body(t))`, its index marked
+`sea.witness`, so that `sea-merge-witnesses` can give the indices of all
+claims one nondet ([WitnessMerge.md](WitnessMerge.md)). Exact by the
+argument above with `B'(t) = (t outside) or B(t)`.
+
 ### Expansion of small boxes
 
 `sea-vc --box-all-expand=K` (pass option `expand-max`; K <= 1024, a guard

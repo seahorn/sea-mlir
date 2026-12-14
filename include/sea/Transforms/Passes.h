@@ -506,10 +506,35 @@ inline constexpr unsigned kBoxAllExpandDefault = 16;
 /// against a mistaken K, well above the measured crossover
 /// (docs/design/BoxAll.md).
 inline constexpr unsigned kMaxBoxAllExpand = 1024;
+/// With witness = \p witness too: the one-index form puts the box's bound
+/// into the claim, `or(t outside the box, body(t))`, with no assume and no
+/// guard block, and marks each index nondet kWitnessAttr: the form
+/// sea-merge-witnesses merges (docs/design/WitnessMerge.md).
+std::unique_ptr<mlir::Pass> createLowerBoxAllPass(unsigned expandMax,
+                                                  bool witness);
 /// On the sea.program after sea-lower-box-all: its counters (i64
 /// attributes: lowered, guarded, expanded, expand-max, empty, dead,
-/// nondets; `vc.box-all`).
+/// nondets, and witness with witness=true; `vc.box-all`).
 inline constexpr llvm::StringLiteral kBoxAllStatsAttr = "sea.box_all";
+
+/// sea-merge-witnesses: witness nondets (every use of their forward cone
+/// through pure ops and loads is an assert condition) of one type share one
+/// nondet at the entry, no two in one conjunct of an assert; an address
+/// `ptr.add(ptr.add(b, o), w)` is re-indexed to `ptr.add(b, c)` with
+/// w = c - o (MergeWitnesses.cpp, docs/design/WitnessMerge.md). Exact for
+/// the safety query. Candidates: the nondets marked kWitnessAttr, every
+/// integer nondet with all=true.
+std::unique_ptr<mlir::Pass> createMergeWitnessesPass();
+/// The unit attribute of a nondet made to be a witness (sea-lower-box-all
+/// with witness=true; the shared nondets of sea-merge-witnesses). A hint
+/// of which nondets to try: sea-merge-witnesses checks the cone of each.
+inline constexpr llvm::StringLiteral kWitnessAttr = "sea.witness";
+/// On the sea.program after sea-merge-witnesses: its counters (i64
+/// attributes; `vc.merge-witnesses`). Its presence also marks a program
+/// whose asserts must stay asserts: sea-split-asserts refuses it
+/// (split-asserts.merged-witnesses).
+inline constexpr llvm::StringLiteral kMergeWitnessesStatsAttr =
+    "sea.merge_witnesses";
 
 /// sea-widen-memory: byte memories whose accesses are all k-aligned whole
 /// words get k-byte cells (aligned word layout); per memory, the largest
@@ -601,7 +626,7 @@ void buildVCLoweringPipeline(
     unsigned boxAllExpand = kBoxAllExpandDefault, bool widenPerClass = true,
     bool expandByteFills = true, PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off,
     PtrMetaRoot ptrMetaRoot = PtrMetaRoot::Zero,
-    BoxSetKeep keepBoxSet = BoxSetKeep::None);
+    BoxSetKeep keepBoxSet = BoxSetKeep::None, bool mergeWitnesses = false);
 
 /// The options of the VC lowering (buildVCLoweringPipeline's parameters,
 /// documented there), for its stages one by one.
@@ -623,6 +648,10 @@ struct VCLowerConfig {
   unsigned expandMemMove = 0;
   bool ptrCompanion = false;
   unsigned boxAllExpand = kBoxAllExpandDefault;
+  /// sea-lower-box-all in witness form and sea-merge-witnesses after it
+  /// (sea-vc --merge-witnesses; the safety query only: a job that turns
+  /// asserts into assumes or targets runs without, docs/design/WitnessMerge.md)
+  bool mergeWitnesses = false;
   bool widenPerClass = true;
   bool expandByteFills = true;
   /// the sea.box.set ops kept: every one (--mem=lambda encodes them

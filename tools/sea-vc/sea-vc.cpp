@@ -318,6 +318,11 @@ static cl::opt<unsigned>
                     cl::value_desc("K"), cl::init(sea::kBoxAllExpandDefault),
                     cl::cat(catLower), cl::Hidden);
 
+static cl::opt<bool> mergeWitnessesOpt(
+    "merge-witnesses",
+    cl::desc("With --lower: box.all indices share one nondet; default off"),
+    cl::init(false), cl::cat(catLower));
+
 static cl::list<std::string>
     lowerDisable("lower-disable",
                  cl::desc("With --lower: leave out passes (sccp,cse,"
@@ -3204,6 +3209,8 @@ int main(int argc, char **argv) {
     return fail("--expand-memmove needs --lower");
   if (boxAllExpandOpt.getNumOccurrences() && !lower)
     return fail("--box-all-expand needs --lower");
+  if (mergeWitnessesOpt && !lower)
+    return fail("--merge-witnesses needs --lower");
   if (boxAllExpandOpt > sea::kMaxBoxAllExpand)
     return fail("--box-all-expand=" + Twine(boxAllExpandOpt) +
                 " is above the limit (" + Twine(sea::kMaxBoxAllExpand) + ")");
@@ -4363,6 +4370,27 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
+  // --merge-witnesses: exact for the safety query only; a job that turns
+  // asserts into assumes (--split-asserts' parts), drops them for checks of
+  // its own (--check-*, --range-fold=check) or asks for reachability
+  // (--reach) runs without (docs/design/WitnessMerge.md, "Jobs")
+  bool mergeWitnesses = mergeWitnessesOpt;
+  if (mergeWitnessesOpt) {
+    const char *job = splitAssertsOpt ? "--split-asserts"
+                      : checkInb      ? "--check-inb"
+                      : checkAlign    ? "--check-align"
+                      : checkPtrIndex ? "--check-ptr-index"
+                      : rangeFoldOpt == sea::RangeFoldMode::Check
+                          ? "--range-fold=check"
+                      : reachKinds.any() ? "--reach"
+                                         : nullptr;
+    if (job) {
+      mergeWitnesses = false;
+      sea::diag::warn("vc.merge-witnesses-job",
+                      Twine("--merge-witnesses is not run with ") + job +
+                          " (exact for the safety query only)");
+    }
+  }
   if (checkInb || splitAssertsOpt) {
     if (!program)
       return fail(programName.empty()
@@ -4753,7 +4781,7 @@ int main(int argc, char **argv) {
                         placeSlotsOpt, placeRedzoneOpt},
         rangeFoldOpt, expandMemMoveOpt, ptrCompanion != CompanionMode::Off,
         boxAllExpandOpt, widenMemoryPerClass, /*expandByteFills=*/!seam,
-        ptrMetaAddrOpt, ptrMetaRootOpt, boxSetKeep);
+        ptrMetaAddrOpt, ptrMetaRootOpt, boxSetKeep, mergeWitnesses);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))
@@ -4972,6 +5000,14 @@ int main(int argc, char **argv) {
   // sea-lower-box-all's counters (a program with sea.box.all ops)
   if (auto d = program->getAttrOfType<DictionaryAttr>(sea::kBoxAllStatsAttr)) {
     sea::stats::Line &l = lowerStats.line("vc.box-all");
+    for (NamedAttribute a : d)
+      if (auto i = dyn_cast<IntegerAttr>(a.getValue()))
+        l.kv(a.getName().getValue(), i.getInt());
+  }
+  // sea-merge-witnesses' counters (--merge-witnesses)
+  if (auto d = program->getAttrOfType<DictionaryAttr>(
+          sea::kMergeWitnessesStatsAttr)) {
+    sea::stats::Line &l = lowerStats.line("vc.merge-witnesses");
     for (NamedAttribute a : d)
       if (auto i = dyn_cast<IntegerAttr>(a.getValue()))
         l.kv(a.getName().getValue(), i.getInt());
@@ -5384,8 +5420,22 @@ int main(int argc, char **argv) {
       undetermined = "the original program reads an earlier memory version "
                      "(memmove source or is_modified: a Mem-SSA no-clobber "
                      "claim the in-place interpreter cannot check)";
+    // a claim lowered to one index (sea.box.all; its index merged with
+    // others by --merge-witnesses): the lowered program fails a claim at
+    // that index, the original evaluates each claim whole and may fail an
+    // earlier one first, on the same inputs. Its run then is a
+    // counterexample of the original too, of another assert
+    // (docs/design/WitnessMerge.md, "Which assert fails")
+    bool otherAssert = false;
+    if (!match && !undetermined && origId &&
+        o.run.status == sea::RunStatus::AssertFailed && !o.run.deferredCount)
+      if (auto d =
+              program->getAttrOfType<DictionaryAttr>(sea::kBoxAllStatsAttr))
+        if (auto n = d.getAs<IntegerAttr>("lowered"); n && n.getInt() > 0)
+          otherAssert = true;
     const char *matchText = match          ? "yes"
                             : undetermined ? "undetermined"
+                            : otherAssert  ? "other-assert"
                                            : "no";
     SEA_PHASE_END(phase)
         .kv("status", sea::stringifyRunStatus(o.run.status))
@@ -5461,7 +5511,7 @@ int main(int argc, char **argv) {
       r.printEach(vout(), brunchStats);
     }
     gOut->flush();
-    if (match)
+    if (match || otherAssert)
       return 0;
     if (undetermined) {
       sea::diag::warn("vc.replay-original-undetermined",

@@ -218,7 +218,16 @@ rules in docs/agents/rules.md, "IR handles").
   with `assume(t ult tripcount)`, guarded when the box may be empty; other
   uses are errors; a constant box of at most K indices is expanded instead,
   `sea-vc --box-all-expand=K`; first after sea-apply-tracking in the lowering;
-  docs/design/BoxAll.md),
+  `witness=true`: the bound in the claim, `or(t outside, body(t))`, no
+  assume, the index marked `sea.witness`; docs/design/BoxAll.md),
+  `sea-merge-witnesses` (nondets whose forward cone through pure ops and
+  loads reaches only assert conditions share one nondet per type, no two
+  in one conjunct of an assert; `ptr.add(ptr.add(b, o), w)` re-indexed to
+  `ptr.add(b, c)`, w = c - o; candidates the `sea.witness`-marked nondets,
+  `all=true` every one; exact for the safety query; `sea-vc
+  --merge-witnesses` (off by default) runs it after sea-lower-box-all in
+  witness form, not in the jobs that assume or drop asserts;
+  sea-split-asserts refuses a merged program; docs/design/WitnessMerge.md),
   `sea-instantiate-assumes{manifest=}` (module pass, standalone: a
   `sea.box.all` assumption over a root `sea.mem.nondet` with no update
   before it (byte entries ptr.add(c, w*t) of a byte data memory, keyed or

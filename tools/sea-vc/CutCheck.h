@@ -76,6 +76,9 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
       "unroll-check-cuts", "x-cut-query-arg", "x-cut-query-from-round",
       "x-diag-kind-prefix",
+      // the cut query assumes the program's asserts: no witness merging
+      // (docs/design/WitnessMerge.md, "Assumed asserts")
+      "merge-witnesses",
       // the query has its macros inlined already
       "link",
       // --solver=arena: the cut query would write the same log files

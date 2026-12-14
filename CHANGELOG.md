@@ -49,6 +49,10 @@ Each item is described in full in its entry below.
   `counters.asserts` count these asserts too: `asserts` is every assert
   of the program as given plus the premise asserts the memory lowering
   made, `asserts = parts + folded`.
+- `replay.original:` has a fourth `match=` value, `other-assert`: after a
+  one-index `sea.box.all` lowering the original fails another assertion
+  first on the model's inputs (a counterexample of it too; exit status
+  0, was `match=no` with exit 6 and `vc.replay-original-mismatch`).
 - New line `assume.pair-iteration: program=<p> asserts=<n>` on every
   sea-vc run of a pair program of `sea-summarize-loops` (`pair=`): with
   the VC's `assume.*` lines in one query (BRUNCH_STAT
@@ -58,6 +62,17 @@ Each item is described in full in its entry below.
 
 ### Changes
 
+- `sea-vc --merge-witnesses` (off by default): `sea.box.all` indices in
+  witness form (the bound in the claim, no assume) and the new pass
+  `sea-merge-witnesses`: nondets whose values reach only assert
+  conditions share one nondet per type (never two in one conjunct), and
+  `ptr.add(ptr.add(b, o), w)` is re-indexed to `ptr.add(b, c)`. Exact for
+  the safety query; not run with the jobs that assume or drop asserts
+  (warning `vc.merge-witnesses-job`); new line `vc.merge-witnesses:`,
+  `vc.box-all` `witness=` with the flag. The pair program of a loop with
+  256 writes per iteration: DAG 144483 -> 11107, unknown at 300 s ->
+  unsat in 3.4 s. `sea-split-asserts` refuses a merged program
+  (`split-asserts.merged-witnesses`). docs/design/WitnessMerge.md.
 - `--check-inb` settles most bounds checks before any part exists:
   `sea-range-fold` now runs on the program with every check, after the
   job's lowering, with the earlier checks as facts (exact: an execution
