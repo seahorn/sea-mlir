@@ -16,6 +16,7 @@
 // RUN: rm -rf %t.flags
 // RUN: sea-vc %s --program=flags --check-inb --lower --seam --ackermannize=off --vcgen-only --check-inb-dir=%t.flags > /dev/null
 // RUN: %python -c "import json,sys; m=json.load(open(sys.argv[1])); print('manifest', m['range_fold'])" %t.flags/manifest.json | FileCheck %s --check-prefix=MAN-FLAGS
+// RUN: sea-vc %s --program=gep --check-inb --lower --seam --ackermannize=off --check-inb-range-fold=check 2>&1 | FileCheck %s --check-prefix=GEP-CHECK
 // RUN: not sea-vc %s --program=bounded --lower --check-inb-range-fold=off 2>&1 | FileCheck %s --check-prefix=NEEDS
 // RUN: not sea-vc %s --program=bounded --lower --check-inb-max-time=5 2>&1 | FileCheck %s --check-prefix=NEEDS-MT
 // RUN: rm -rf %t.dir
@@ -145,6 +146,26 @@ sea.program @flags {
   %off = sea.select %ypos, %z, %c64 : i64
   %p = sea.ptr.add %a, %off : !sea.ptr<64>, i64
   %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.halt
+}
+
+// @gep: a sea.ptr.index nuw keeps its GEP flags: the check job's
+// sea-wrap-flags leaves it, no internal error.
+// GEP-CHECK-NOT: sea-wrap-flags.postcondition
+// GEP-CHECK: check-inb.range-fold: mode=check
+sea.program @gep {
+  %m0 = sea.mem.nondet "m" [0] : !m
+  %n = sea.const 96 : i64
+  %p = sea.malloc %n align 8 [1] : i64 -> !sea.ptr<64>
+  %i = sea.nondet "i" [2] : i64
+  %three = sea.const 3 : i64
+  %iok = sea.icmp ult, %i, %three : i64
+  sea.assume %iok
+  %a = sea.ptr.index %p [%i] strides [24] offset 8 inbounds nuw : !sea.ptr<64>, i64
+  %x = sea.load %m0[%a] : !m -> i8
+  %z = sea.const 0 : i8
+  %ok = sea.icmp eq, %x, %z : i8
+  sea.assert %ok
   sea.halt
 }
 
