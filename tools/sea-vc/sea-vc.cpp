@@ -4372,18 +4372,22 @@ int main(int argc, char **argv) {
   }
   // --merge-witnesses: exact for the safety query only; a job that turns
   // asserts into assumes (--split-asserts' parts), drops them for checks of
-  // its own (--check-*, --range-fold=check) or asks for reachability
-  // (--reach) runs without (docs/design/WitnessMerge.md, "Jobs")
+  // its own (--check-*, --range-fold=check, --ptr-companion=check), checks
+  // the addresses of SeaM's decisions (--seam-check-inb-premise: a merged
+  // load outside its box would fail it) or asks for reachability (--reach)
+  // runs without (docs/design/WitnessMerge.md, "Assumed asserts and jobs")
   bool mergeWitnesses = mergeWitnessesOpt;
   if (mergeWitnessesOpt) {
-    const char *job = splitAssertsOpt ? "--split-asserts"
-                      : checkInb      ? "--check-inb"
-                      : checkAlign    ? "--check-align"
-                      : checkPtrIndex ? "--check-ptr-index"
-                      : rangeFoldOpt == sea::RangeFoldMode::Check
-                          ? "--range-fold=check"
-                      : reachKinds.any() ? "--reach"
-                                         : nullptr;
+    const char *job =
+        splitAssertsOpt                             ? "--split-asserts"
+        : checkInb                                  ? "--check-inb"
+        : checkAlign                                ? "--check-align"
+        : checkPtrIndex                             ? "--check-ptr-index"
+        : rangeFoldOpt == sea::RangeFoldMode::Check ? "--range-fold=check"
+        : ptrCompanion == CompanionMode::Check      ? "--ptr-companion=check"
+        : seamCheckInbPremise                       ? "--seam-check-inb-premise"
+        : reachKinds.any()                          ? "--reach"
+                                                    : nullptr;
     if (job) {
       mergeWitnesses = false;
       sea::diag::warn("vc.merge-witnesses-job",
@@ -5420,19 +5424,40 @@ int main(int argc, char **argv) {
       undetermined = "the original program reads an earlier memory version "
                      "(memmove source or is_modified: a Mem-SSA no-clobber "
                      "claim the in-place interpreter cannot check)";
-    // a claim lowered to one index (sea.box.all; its index merged with
-    // others by --merge-witnesses): the lowered program fails a claim at
-    // that index, the original evaluates each claim whole and may fail an
-    // earlier one first, on the same inputs. Its run then is a
+    // the original's first failing assert is a claim over a box
+    // (sea.box.all in its condition): the lowered program checks each
+    // claim at one index (shared by --merge-witnesses), the original
+    // evaluates it whole and may fail it first, on the same inputs, while
+    // the lowered program goes on to fail a later claim. That run is a
     // counterexample of the original too, of another assert
-    // (docs/design/WitnessMerge.md, "Which assert fails")
+    // (docs/design/WitnessMerge.md, "Which assert fails"). Any other
+    // mismatch stays a mismatch (a lowering bug's signal)
     bool otherAssert = false;
     if (!match && !undetermined && origId &&
-        o.run.status == sea::RunStatus::AssertFailed && !o.run.deferredCount)
-      if (auto d =
-              program->getAttrOfType<DictionaryAttr>(sea::kBoxAllStatsAttr))
-        if (auto n = d.getAs<IntegerAttr>("lowered"); n && n.getInt() > 0)
-          otherAssert = true;
+        o.run.status == sea::RunStatus::AssertFailed && !o.run.deferredCount) {
+      sea::AssertOp failed;
+      orig.walk([&](sea::AssertOp a) {
+        if (auto id = a->getAttrOfType<IntegerAttr>(sea::kAssertIdAttr);
+            id && uint64_t(id.getInt()) == *origId)
+          failed = a;
+      });
+      if (failed) {
+        SmallVector<Value> work{failed.getCond()};
+        llvm::DenseSet<Value> seen{failed.getCond()};
+        while (!work.empty() && !otherAssert) {
+          Operation *d = work.pop_back_val().getDefiningOp();
+          if (!d)
+            continue;
+          if (isa<sea::BoxAllOp>(d)) {
+            otherAssert = true;
+            break;
+          }
+          for (Value v : d->getOperands())
+            if (seen.insert(v).second)
+              work.push_back(v);
+        }
+      }
+    }
     const char *matchText = match          ? "yes"
                             : undetermined ? "undetermined"
                             : otherAssert  ? "other-assert"

@@ -4,6 +4,12 @@
 // RUN: sea-vc %s --program=overlap --lower --box-all-expand=0 --merge-witnesses | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --program=overlap --lower --box-all-expand=0 --merge-witnesses --split-asserts 2>&1 | FileCheck %s --check-prefix=SPLIT
 // RUN: sea-vc %s --program=overlap --lower --box-all-expand=0 --merge-witnesses --reach 2>&1 | FileCheck %s --check-prefix=REACH
+// RUN: sea-vc %s --program=apart --lower --seam --ackermannize=off --check-inb --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--check-inb
+// RUN: sea-vc %s --program=apart --lower --check-align --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--check-align
+// RUN: sea-vc %s --program=apart --lower --check-ptr-index --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--check-ptr-index
+// RUN: sea-vc %s --program=apart --lower --range-fold=check --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--range-fold=check
+// RUN: sea-vc %s --program=apart --lower --seam --ptr-companion=check --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--ptr-companion=check
+// RUN: sea-vc %s --program=apart --lower --seam --seam-check-inb-premise --box-all-expand=0 --merge-witnesses 2>&1 | FileCheck %s --check-prefix=JOB -DJOB=--seam-check-inb-premise
 // RUN: sea-vc %S/box-all-bounds.mlir --program=empty_keeps_path --lower --merge-witnesses | FileCheck %s --check-prefix=BSAT
 // RUN: sea-vc %S/box-all-bounds.mlir --program=step --lower --merge-witnesses | FileCheck %s --check-prefix=BSAT
 // RUN: sea-vc %S/box-all-bounds.mlir --program=step_out --lower --merge-witnesses | FileCheck %s --check-prefix=BUNSAT
@@ -40,6 +46,10 @@
 // SPLIT-NOT: vc.merge-witnesses:
 // REACH: Warning: --merge-witnesses is not run with --reach {{.*}}[vc.merge-witnesses-job]
 // REACH-NOT: vc.merge-witnesses:
+// The jobs that drop or assume the asserts, or check addresses of their
+// own, run without the merge.
+// JOB: Warning: --merge-witnesses is not run with [[JOB]] {{.*}}[vc.merge-witnesses-job]
+// JOB-NOT: vc.merge-witnesses:
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @apart {
   %sz = sea.const 256 : i64

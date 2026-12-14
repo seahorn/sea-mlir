@@ -228,5 +228,32 @@ sea.program @cyclic {
   sea.halt
 }
 
+// -----
+
+// A nondet in a nested region (a sea.loop body) is refused: the shared
+// nondet at the entry would not reach it.
+// CHECK-LABEL: sea.program @nested
+// CHECK-SAME: merged = 0 : i64
+// CHECK-SAME: "refused-nested" = 1 : i64
+// MARKED-LABEL: sea.program @nested
+// CHECK: sea.nondet "w1"
+// CHECK: sea.nondet "w2"
+sea.program @nested {
+  %k = sea.const 5 : i32
+  %w1 = sea.nondet "w1" [0] : i32
+  %a = sea.icmp ne, %w1, %k : i32
+  sea.assert %a
+  %z = sea.const 0 : i32
+  sea.loop iter(%z : i32) ins(%k : i32) exits [^done] {
+  ^head(%i: i32, %kk: i32):
+    %w2 = sea.nondet "w2" [1] : i32
+    %b = sea.icmp ne, %w2, %kk : i32
+    sea.assert %b
+    sea.loop.exit 0 (%i : i32)
+  }
+^done(%f: i32):
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -55,8 +55,10 @@
 //     which merging is not exact. Run it on the safety query only (not
 //     before a split into asserts, nor for reachability: sea-vc runs it
 //     only in its plain job).
-//   Checked: no merged nondet left; c dominates every use (it is the
-//     entry's first op) (sea-merge-witnesses.postcondition).
+//   Refused too (reason `nested`): a nondet in a nested region (a
+//     sea.loop body): the shared nondet at the entry would not reach it.
+//   Checked: no merged nondet left (by site and context); each shared
+//     nondet dominates every use (sea-merge-witnesses.postcondition).
 //
 //===----------------------------------------------------------------------===//
 
@@ -77,7 +79,7 @@ using namespace mlir;
 
 namespace sea {
 
-static log::Tag logMerge("merge-witnesses", 2,
+static log::Tag logMerge("lower.merge-witnesses", 2,
                          "sea-merge-witnesses: the counters of a run (1), "
                          "each refusal and class (2)");
 
@@ -274,6 +276,14 @@ void MergeWitnessesPass::runOnOperation() {
     if (!isa<IntegerType>(nd.getType()) || (!all && !nd->hasAttr(kWitnessAttr)))
       return;
     ++candidates;
+    if (nd->getParentRegion() != &program.getBody()) {
+      ++refused["nested"];
+      SEA_LOG(logMerge, log::Object)
+          .msg("refused")
+          .kv("reason", "nested")
+          .at(nd.getLoc());
+      return;
+    }
     Cone c = coneOf(nd.getResult());
     if (!c.refusal.empty()) {
       ++refused[c.refusal];
@@ -386,6 +396,7 @@ void MergeWitnessesPass::runOnOperation() {
     }
   OpBuilder b(ctx);
   Operation *lastShared = nullptr;
+  llvm::DenseSet<std::pair<uint64_t, Attribute>> mergedSites;
   for (auto &entryTC : classes) {
     Type type = entryTC.first;
     SmallVector<Class> &cs = entryTC.second;
@@ -452,6 +463,7 @@ void MergeWitnessesPass::runOnOperation() {
           ++reindexed;
         }
         nd.getResult().replaceAllUsesWith(x);
+        mergedSites.insert({nd.getSite(), nd.getCtxAttr()});
         nd.erase();
       }
       SEA_LOG(logMerge, log::Object)
@@ -461,8 +473,18 @@ void MergeWitnessesPass::runOnOperation() {
     }
   }
 
-  // postcondition: the shared nondets dominate their uses (entry first)
-  // and are entry ops; the merged ones are gone (erased above)
+  // postcondition: the merged nondets are gone, the shared ones dominate
+  // their uses
+  WalkResult left = program.walk([&](NondetOp nd) {
+    return mergedSites.count({nd.getSite(), nd.getCtxAttr()})
+               ? WalkResult::interrupt()
+               : WalkResult::advance();
+  });
+  if (left.wasInterrupted()) {
+    (void)postconditionFailed("sea-merge-witnesses", "a merged nondet left",
+                              program);
+    return signalPassFailure();
+  }
   WalkResult bad = program.walk([&](NondetOp nd) {
     if (!nd->hasAttr(kWitnessAttr) || nd->getBlock() != &entry)
       return WalkResult::advance();
@@ -495,7 +517,7 @@ void MergeWitnessesPass::runOnOperation() {
   stat("reindexed", reindexed);
   stat("refused", refusedAll);
   for (StringRef why :
-       {"assume", "branch", "control", "print", "flags", "effect"})
+       {"assume", "branch", "control", "print", "flags", "effect", "nested"})
     if (uint64_t n = refused.lookup(why))
       stat(("refused-" + why).str(), n);
   program->setAttr(kMergeWitnessesStatsAttr, DictionaryAttr::get(ctx, stats));

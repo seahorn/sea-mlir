@@ -53,6 +53,7 @@ To see what a solver receives, use `--smt2`, not a log.
 | `vc.mem` | 1 | `sea-vc` | a memory heartbeat while terms are made, and the census at the end of each phase ([Diagnosing a VC blowup](../agents/blowups.md)) |
 | `lower.pass` | 1 | `sea-vc` | one pass run |
 | `lower.box-all` | 1, 2 | `sea-vc`, `sea-opt` | `sea-lower-box-all`: its counters per run, refusals by reason (1); each op lowered, expanded, empty or dead (2) |
+| `lower.merge-witnesses` | 1, 2 | `sea-vc`, `sea-opt` | `sea-merge-witnesses`: its counters per run (1); each refusal with its reason and each class with its members (2) |
 | `lower.expand-memmove` | 1, 2 | `sea-vc`, `sea-opt` | `sea-expand-small-memmove`: its counters per run (1); each memmove expanded (bytes) or kept (reason) (2) |
 | `lower.assume-fold` | 1, 2 | `sea-vc`, `sea-opt` | `sea-assume-fold`: its counters per run (1); each folded use: `fold` (op, value, by: the fact kind assume / assert / edge) and `fold-int` (op, by) (2) |
 | `lower.prune-edges` | 1, 2 | `sea-vc`, `sea-opt` | `sea-prune-edges`: its counters per run (1); each pruned edge, its reason (2) |

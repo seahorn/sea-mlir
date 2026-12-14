@@ -49,10 +49,12 @@ Each item is described in full in its entry below.
   `counters.asserts` count these asserts too: `asserts` is every assert
   of the program as given plus the premise asserts the memory lowering
   made, `asserts = parts + folded`.
-- `replay.original:` has a fourth `match=` value, `other-assert`: after a
-  one-index `sea.box.all` lowering the original fails another assertion
-  first on the model's inputs (a counterexample of it too; exit status
-  0, was `match=no` with exit 6 and `vc.replay-original-mismatch`).
+- `replay.original:` has a fourth `match=` value, `other-assert`: the
+  original fails first, on the model's inputs, another assertion whose
+  condition holds a `sea.box.all` (a counterexample of it too; exit
+  status 0, was `match=no` with exit 6 and
+  `vc.replay-original-mismatch`). `bench.py`'s `replay-original:` summary
+  line has a field `other-assert=`.
 - New line `assume.pair-iteration: program=<p> asserts=<n>` on every
   sea-vc run of a pair program of `sea-summarize-loops` (`pair=`): with
   the VC's `assume.*` lines in one query (BRUNCH_STAT
@@ -68,11 +70,18 @@ Each item is described in full in its entry below.
   conditions share one nondet per type (never two in one conjunct), and
   `ptr.add(ptr.add(b, o), w)` is re-indexed to `ptr.add(b, c)`. Exact for
   the safety query; not run with the jobs that assume or drop asserts
-  (warning `vc.merge-witnesses-job`); new line `vc.merge-witnesses:`,
+  (warning `vc.merge-witnesses-job`, also with `--ptr-companion=check` and
+  `--seam-check-inb-premise`); new line `vc.merge-witnesses:`,
   `vc.box-all` `witness=` with the flag. The pair program of a loop with
   256 writes per iteration: DAG 144483 -> 11107, unknown at 300 s ->
-  unsat in 3.4 s. `sea-split-asserts` refuses a merged program
+  unsat, z3 solve time 2.6 s. `sea-split-asserts` refuses a merged program
   (`split-asserts.merged-witnesses`). docs/design/WitnessMerge.md.
+- `--replay-original` accepts a counterexample whose original run fails
+  first a claim over a box other than the lowered program's failing one:
+  the lowering checks each `sea.box.all` at one index, the original
+  evaluates it whole and can fail it earlier on the same inputs
+  (`match=other-assert`, exit status 0). A mismatch at any other
+  assertion is still exit 6.
 - `--check-inb` settles most bounds checks before any part exists:
   `sea-range-fold` now runs on the program with every check, after the
   job's lowering, with the earlier checks as facts (exact: an execution

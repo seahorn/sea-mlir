@@ -22,7 +22,8 @@ had a DAG of 144483 nodes and z3 did not decide it in 300 s (17 GB).
 The indices are witnesses: an index only chooses where a claim is checked.
 One shared index c, and per claim the index `c - off_k` (with `q_k = b +
 off_k`), makes every read `G[b + c]`: one read term, m range tests in
-total. The same query: 11107 nodes, unsat in 3.4 s, 183 MB.
+total. The same query: 11107 nodes, unsat, z3 solve time 2.6 s (wall
+3.3 s for the whole sea-vc run), 183 MB peak RSS.
 
 ## Program model and theorem
 
@@ -159,11 +160,14 @@ value must satisfy every assumed claim at once). So:
   lowers its program without the merge.
 - `sea-vc` runs the merge only in the plain safety job: with
   `--split-asserts`, `--check-inb`, `--check-align`, `--check-ptr-index`,
-  `--range-fold=check` or `--reach` it is not run (warning
+  `--range-fold=check`, `--ptr-companion=check`,
+  `--seam-check-inb-premise` or `--reach` it is not run (warning
   `vc.merge-witnesses-job`). The check jobs drop the program's asserts and
   add checks of their own, which would sit on witness-dependent addresses
-  without the range condition (a bounds or alignment check at an index
-  outside the box would fail spuriously); `--reach` asks about
+  without the range condition (a bounds, alignment or pointer-companion
+  check at an index outside the box would fail spuriously; so would the
+  in-object check of `--seam-check-inb-premise` on a merged load outside
+  its box); `--reach` asks about
   reachability past asserts, for which the merge is not exact. The cut
   query of `--unroll-check-cuts` (the program's asserts assumed) gets no
   `--merge-witnesses`.
@@ -192,9 +196,10 @@ assert it fails. `--replay-original` runs the input program, which
 evaluates each claim whole: on the same inputs it may fail an earlier
 claim first (a box that is false at another index than the shared one).
 That run is a counterexample of the original too: `match=other-assert`,
-exit status unchanged, with `expected:` / `got:` lines. It applies after
-any one-index lowering of a box (`vc.box-all` `lowered=` > 0), merged or
-not.
+exit status unchanged, with `expected:` / `got:` lines, when the assert
+the original fails holds a `sea.box.all` in its condition (merged or
+not: the default one-index lowering can do the same). Any other
+assert is `match=no`, exit 6: the oracle of a lowering bug stays.
 
 Sites. The shared nondet has a fresh site (callee `witness.<k>`), which
 the original program does not have; the box indices it replaces are not
@@ -211,26 +216,29 @@ reindexed= shared= unused= witnesses=` (candidates: nondets tried;
 witnesses: those whose cone passed; unused: witnesses that reach no
 assert; merged: witnesses replaced by a shared nondet; shared: the shared
 nondets; reindexed: members re-indexed; refused-assume / -branch /
--control / -print / -flags / -effect). `vc.box-all` gains `witness=` (the
-indices made in witness form). Log tag `merge-witnesses`.
+-control / -print / -flags / -effect / -nested, nested: a nondet in a
+nested region such as a sea.loop body). A program with a CFG cycle gets
+`cyclic=1 merged=0` only. `vc.box-all` gains `witness=` (the indices made
+in witness form). Log tag `lower.merge-witnesses`.
 
 ## Measurements
 
-Release build, z3 pin of the build, `--lower --seam`, one run each.
+Release build, z3 pin of the build, `--lower --seam`, one run each;
+solve is z3's time (`solve-time`), RSS the whole sea-vc process.
 
 The pair program of a loop with 256 writes per iteration (`--program=<p>.pair.1`):
 
 | | DAG | result | solve | peak RSS |
 |---|---|---|---|---|
 | default | 144483 | unknown at 300 s | | 17 GB |
-| --merge-witnesses | 11107 | unsat | 3.4 s | 183 MB |
+| --merge-witnesses | 11107 | unsat | 2.6 s | 183 MB |
 
 Its iteration program (distinct rule; 257 claims):
 
 | | DAG | result | solve | peak RSS |
 |---|---|---|---|---|
 | default | 80560 | unknown (memory limit 10 GB at 59 s) | | 9.3 GB |
-| --merge-witnesses | 13232 | unsat | 2.1 s | 157 MB |
+| --merge-witnesses | 13232 | unsat | 1.6 s | 158 MB |
 
 A synthetic loop with K memsets of 8 bytes per iteration (pair program;
 `--box-all-expand=0` so that every claim is one box):
