@@ -507,13 +507,14 @@ body and values used inside an op's regions, as a list of
 | `state` | a state component (a head argument before the inputs) | arbitrary under `inv` |
 | `invariant` | an `ins` operand | the loop's own input |
 | `nondet` | a nondet site of the body | fresh; the body's assumes on it hold in each copy |
-| `unwritten-memory` | a read of a memory that is no state component (an `ins` memory, with `invariant`, or one made in the body) | the loop's own memory: facts about it come from the program before the loop, e.g. a `sea.box.all` assume instantiated by `sea-instantiate-assumes` (5.6) |
+| `unwritten-memory` | a read of a memory that is no state component (an `ins` memory, with `invariant`, or one made in the body) | an `ins` memory is the loop's own: facts about it come from the program before the loop, e.g. a `sea.box.all` assume instantiated by `sea-instantiate-assumes` (5.6); a memory made in the body is fresh in each copy (its site renumbered) |
 | `state-memory` | a read of a memory state component the loop does not write | arbitrary (a fresh state) |
 | `written-memory` | a read of a version of the written memory | arbitrary at the head (a fresh state) |
 
-(`[]` is a constant). An offset read from a memory state component, the
-written one or another, is unconstrained in the obligation programs: an
-obligation may fail on a correct loop.
+(`[]`: a constant, or a value reaching no source, e.g. a cycle in a
+block the head does not reach). An offset read from a memory state
+component, the written one or another, is unconstrained in the
+obligation programs: an obligation may fail on a correct loop.
 The pass applies the rules, keeps the verdicts (an unsat is still a
 proof) and warns once per loop, `summarize.write-from-state-memory`,
 naming how many writes read the written memory and how many an unwritten
@@ -991,9 +992,9 @@ follows the Lean statement:
 What the code fixes beyond that:
 
 - both loops take the restrictions of one loop (`effect-write-op`,
-  `effect-other-memory`, `effect-exit-memory`, `effect-exit-writes`), checked before the per-loop rules change the
-  loops; a loop in two effects, or also in `effect=<h>`, is
-  `summarize.rule-head`;
+  `effect-other-memory`, `effect-exit-memory`, `effect-exit-writes`),
+  checked before the per-loop rules change the loops; a loop in two
+  effects, or also in `effect=<h>`, is `summarize.rule-head`;
 - the chain, precisely: L2's initial written memory is the argument of
   L1's exit block that L1's exit passes its memory in, used by L2 only,
   and that block is reached by L1 only; L2's exit block is reached by L2

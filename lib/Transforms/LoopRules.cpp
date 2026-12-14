@@ -757,13 +757,11 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                          declaring);
   }
 
-  // the manifest's writes, with each update's sources; a read of a
-  // memory state component is warned about
+  // the manifest's writes, with each update's sources
   if (writes->memory) {
     out.hasWrites = true;
     out.writes = loopWritesJson(*writes);
   }
-  warnStateMemorySources(program, head, *writes);
 
   Instrumenter ins(loop);
   OpBuilder &b = ins.b;
@@ -1087,6 +1085,9 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                                "a listed update of the written memory got "
                                "no rule assert",
                                loop.getOperation());
+  // applied: a read of a memory state component is warned about (the
+  // updates are the ones loopWrites found before the instrumentation)
+  warnStateMemorySources(program, head, *writes);
   return success();
 }
 

@@ -100,6 +100,29 @@
 // WIDE: replay: assert-op: {{.*}}r3.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.within
 // WIDE: validate: checked={{[0-9]+}} mismatches=0
 // WIDE: result: sat
+// pair alone on one 16-byte memset at 16 i + 16 r, r < 2 a nondet of the
+// body: two iterations overlap when the earlier draws r = 1 and the later
+// r = 0. The pair program finds it because A's and B's copies of r are
+// independent nondets (renumbered sites); with one shared r the two tiles
+// would be disjoint.
+// RUN: sed -e '/^sea.program @swap/,/^}/{' -e '/%%h2 = \|%%off2 = \|%%q = \|%%f2 = sea.memset %%f1/d' -e 's/%%h = sea.mul %%r, %%k8 : i64/%%h = sea.mul %%r, %%k16 : i64/' -e 's/%%f1 = sea.memset %%f\[%%p\], %%one, %%k8/%%f2 = sea.memset %%f[%%p], %%one, %%k16/' -e '}' %t/fill.mlir > %t/rpair.mlir
+// RUN: %{rules}='generate=inv pair=1 strip-markers=true manifest=%t/rpair.json' %t/rpair.mlir -o %t/rpair.s.mlir
+// RUN: %{inst}='manifest=%t/rpair.i.json' %t/rpair.s.mlir -o %t/rpair.obl.mlir
+// RUN: %{vc} --program=swap.pair.1 %t/rpair.obl.mlir | FileCheck %s --check-prefix=RPAIR
+// RPAIR: replay: assert-op: {{.*}}rpair.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.pair.disjoint
+// RPAIR: validate: checked={{[0-9]+}} mismatches=0
+// RPAIR: result: sat
+// The incompleteness the warning names: @written with 16-byte writes is
+// still correct (the byte read is 0 on every run, so iteration i writes
+// [16 i, 16 i + 16)), but A and B read fresh memories, A's byte picks
+// 16 i + 8 and B's 16 (i + 1): the pair program is sat, a pair of states
+// no run reaches.
+// RUN: sed 's/%%f1 = sea.memset %%f\[%%p\], %%one, %%k8/%%f1 = sea.memset %%f[%%p], %%one, %%k16/' %t/written.mlir > %t/wpair.mlir
+// RUN: %{rules}='generate=inv pair=1 strip-markers=true manifest=%t/wpair.json' %t/wpair.mlir -o %t/wpair.obl.mlir 2> /dev/null
+// RUN: %{vc} --program=written.pair.1 %t/wpair.obl.mlir | FileCheck %s --check-prefix=WPAIR
+// WPAIR: replay: assert-op: {{.*}}wpair.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.pair.disjoint
+// WPAIR: validate: checked={{[0-9]+}} mismatches=0
+// WPAIR: result: sat
 // The written byte masked with 24: the offset reaches 16 i + 24, past the
 // tile, sea.loop.within.
 // RUN: sed 's/%%b8 = sea.const 8 : i8/%%b8 = sea.const 24 : i8/' %t/written.mlir > %t/mask.mlir
