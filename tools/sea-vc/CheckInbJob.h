@@ -1724,8 +1724,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // before any part runs: the manifest's `discharge` object and the
   // discharges line read the same set
   std::set<std::string> jobUnder;
-  // the parts' folds rest on nsw / nuw flags (counted: split.wrap-flags=)
-  if (o.splitAsserts() && partWrapFlags)
+  // the parts' folds rest on nsw / nuw flags (counted: wrap-flags= on the split
+  // line)
+  if (partWrapFlags)
     jobUnder.insert("wrap-flags");
   // placement made null address 0
   if (o.lower.abstract)
@@ -2017,8 +2018,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                              {"folds", int64_t(rangeFolds)},
                              {"checks_folded", int64_t(rangeFolded)},
                              {"wrap_flags", rangeStats["wrap-flags"]}};
-    // --split-asserts --range-fold=on: the parts' wrap-flags, when any
-    if (o.splitAsserts() && partWrapFlags)
+    // --range-fold=on: the parts' wrap-flags, when any
+    if (partWrapFlags)
       manifest["counters"].getAsObject()->try_emplace("wrap_flags",
                                                       int64_t(partWrapFlags));
     if (abstractCopy)

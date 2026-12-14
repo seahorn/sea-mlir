@@ -13,6 +13,7 @@
 // RUN: sea-vc %s --program=flags --check-inb --lower --seam --ackermannize=off --check-inb-range-fold=off | FileCheck %s --check-prefix=FLAGS-OFF
 // RUN: sea-vc %s --program=flags --check-inb --lower --seam --ackermannize=off | FileCheck %s --check-prefix=FLAGS-ON
 // RUN: sea-vc %s --program=flags --check-inb --lower --seam --ackermannize=off --check-inb-range-fold=check | FileCheck %s --check-prefix=FLAGS-CHECK
+// RUN: sea-vc %s --program=flags --check-inb --lower --seam --ackermannize=off --check-inb-range-fold=off --range-fold=on | FileCheck %s --check-prefix=PART-FLAGS
 // RUN: rm -rf %t.flags
 // RUN: sea-vc %s --program=flags --check-inb --lower --seam --ackermannize=off --vcgen-only --check-inb-dir=%t.flags > /dev/null
 // RUN: %python -c "import json,sys; m=json.load(open(sys.argv[1])); print('manifest', m['range_fold'])" %t.flags/manifest.json | FileCheck %s --check-prefix=MAN-FLAGS
@@ -129,6 +130,10 @@ sea.program @later {
 // FLAGS-CHECK: check-inb.parts: total=[[N:[1-9][0-9]*]] unsat=[[N]] sat=0
 // FLAGS-CHECK: check-inb.discharges: range-fold under=
 // FLAGS-CHECK: result: unsat
+// The parts' lowering folds (--range-fold=on) that met a flag are counted
+// on the split line and listed in under=.
+// PART-FLAGS: check-inb.split: {{.*}}wrap-flags={{[1-9]}}
+// PART-FLAGS: check-inb.discharges: {{.*}}under={{.*}}wrap-flags
 // MAN-FLAGS: manifest {{.*}}'mode': 'on', 'wrap_flags': {{[1-9][0-9]*}}}
 sea.program @flags {
   %m0 = sea.mem.nondet "m" [0] : !m

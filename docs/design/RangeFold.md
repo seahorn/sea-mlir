@@ -236,7 +236,8 @@ On the program as the attribute `sea.range_fold`, printed by sea-vc as
   bounds; `facts-used`: fact intersections that narrowed a range in a fold;
   `no-facts`: folds that used no fact (the ranges alone decide);
 - `depth-cap`: candidates whose walk hit `max-depth`; `empty`: candidates
-  under contradictory facts; `wrap-flags`: folds that met a flagged op (an upper bound: the flag may not have changed the result).
+  under contradictory facts; `wrap-flags`: folds that met a flagged op
+  (an upper bound: the flag may not have changed the result).
 
 ## Loads of the same cell
 

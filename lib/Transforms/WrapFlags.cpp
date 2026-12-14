@@ -20,7 +20,8 @@
 //   Accepts: any program. Produces: no nsw / nuw on add / sub / mul / shl /
 //   abs (checked; sea.ptr.index keeps its GEP flags, its promise is
 //   --check-ptr-index's); in assume / assert mode, one check per flag,
-//   inserted right before the flagged op (mode=assert output has several asserts: not BMC form).
+//   inserted right before the flagged op (mode=assert output has several
+//   asserts: not BMC form).
 //
 //===----------------------------------------------------------------------===//
 
