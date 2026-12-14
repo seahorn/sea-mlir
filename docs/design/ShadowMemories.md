@@ -340,7 +340,10 @@ firings):
   summands) and no numeral outside the concat. A store's compare
   concat(B, x) = concat(B, y) becomes x = y (`shadow.key-eq`), on the
   unextended w-bit offsets when both sides are zero extensions of w bits
-  or numerals below 2^w. `--seam-shadow-key-in=0` turns both off.
+  or numerals below 2^w. `--seam-shadow-key-in=0` turns both off, and
+  the two rewrites of a box.set's run that use them: its count test as
+  this in-test, its alignment test on the offsets (`shadow.key-aligned`;
+  docs/design/BoxSet.md, "Pair keys").
 - w-bit in-tests. The w + 2-bit form is exact but costs the solver when
   the two offsets share a symbolic summand, the usual case of a run and a
   read at a row offset A + c: z3 cancels A in the w-bit difference

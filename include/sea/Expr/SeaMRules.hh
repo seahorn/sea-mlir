@@ -6796,13 +6796,21 @@ public:
   Expr shadowKeyIn(const Expr &t, const Expr &idx, const Expr &d) {
     if (!m_opts.shadowKeyIn || !shadowMemory(t))
       return Expr();
+    mpz_class nlo, nhi;
+    const Expr n = memOpLen(t);
+    if (!lenRange(n, nlo, nhi))
+      return Expr();
+    return shadowKeyInLen(idx, d, n, nhi);
+  }
+  /// shadowKeyIn's rewrite of (idx - d) <u n for a 2w + 1-bit length term
+  /// \p n whose value is at most \p nhi (the caller's bound).
+  Expr shadowKeyInLen(const Expr &idx, const Expr &d, const Expr &n,
+                      const mpz_class &nhi) {
     std::optional<PairKey> kj = pairKey(idx), kd = pairKey(d);
     if (!kj || !kd || kj->real != kd->real || kj->w != kd->w || kj->c != 0 ||
         kd->c != 0)
       return Expr();
-    mpz_class nlo, nhi;
-    const Expr n = memOpLen(t);
-    if (!lenRange(n, nlo, nhi) || nhi > pairBlock(kj->w))
+    if (nhi > pairBlock(kj->w))
       return Expr();
     const unsigned w = kj->w;
     unsigned k = 0; // the least k with n <= 2^k
@@ -7208,12 +7216,15 @@ public:
   ///     genAlignedByShape): no cell of the run, whatever n is; no premise;
   ///   Hit: In over the extent and aligned: idx = k >>u a < nlo <= n;
   ///   Open: else, with \p open the undecided part of the membership (the
-  ///     alignment test, the count test, or both).
+  ///     alignment test, the count test, or both). With \p keyIn, on the
+  ///     offsets of pair keys: the alignment test by shadow.key-aligned
+  ///     (genKeyAligned), the count test, at a key of the run's own
+  ///     object, by shadow.key-in (genKeyIn).
   /// \p dec gets the leaf's reasons; \p kv the exact offset (-1: none).
   enum class GenLeaf { Hit, Skip, Unaligned, Open };
   GenLeaf genLeaf(const Expr &t, const Expr &j, const Expr &d, bool haveE,
                   const mpz_class &elo, const mpz_class &ehi, bool inb,
-                  Decision &dec, mpz_class &kv, Expr &open) const {
+                  bool keyIn, Decision &dec, mpz_class &kv, Expr &open) {
     const unsigned a = op::array::genStrideLog2(t), w = widthOf(d);
     kv = -1;
     Decision dr;
@@ -7242,13 +7253,96 @@ public:
     // an open leaf keeps the reasons of what was decided (the alignment by
     // shape): no premise among them
     dec.add(dr);
-    if (r == Range::In) // aligned open: In and aligned imply idx < nlo <= n
-      open = genAligned(k, a);
-    else if (aligned)
-      open = genBelowCount(k, n, w, a);
-    else
-      open = genIn(k, n, w, a);
+    Expr align;
+    if (!aligned) {
+      align = keyIn ? genKeyAligned(t, j, d) : Expr();
+      if (!align)
+        align = genAligned(k, a);
+    }
+    if (r == Range::In) { // aligned open: In and aligned imply idx < nlo <= n
+      open = align;
+      return GenLeaf::Open;
+    }
+    Expr count = keyIn ? genKeyIn(t, j, d) : Expr();
+    if (!count)
+      count = genBelowCount(k, n, w, a);
+    open = aligned ? count : mk<AND>(align, count);
     return GenLeaf::Open;
+  }
+
+  /// shadow.key-aligned (docs/design/BoxSet.md, "Pair keys"): the alignment
+  /// part k[a-1:0] = 0 of the membership of a read at the pair key \p j in
+  /// an mgen run from the pair key \p d (2w + 1 bits, no numeral outside
+  /// the concat, a <= w + 1), on the offsets: (X - Y)[a-1:0] = 0, an a-bit
+  /// difference of their low bits (LowBits). Exact, any bases: concat(B, X)
+  /// = B 2^(w+1) + X, so k = X - Y mod 2^(w+1). Null otherwise.
+  Expr genKeyAligned(const Expr &t, const Expr &j, const Expr &d) {
+    const unsigned a = op::array::genStrideLog2(t);
+    if (!a || !m_opts.shadowKeyIn || !shadowMemory(t))
+      return Expr();
+    std::optional<PairKey> kj = pairKey(j), kd = pairKey(d);
+    if (!kj || !kd || kj->w != kd->w || kj->c != 0 || kd->c != 0 ||
+        a > kj->w + 1)
+      return Expr();
+    m_stats.count("shadow.key-aligned");
+    return mk<EQ>(m_lowBits.of(mk<BSUB>(kj->lo, kd->lo), a), num(0, a));
+  }
+
+  /// An upper bound of the count \p n of an mgen as an integer: its range
+  /// (lenRange), else by shape: the clamp sea-lower-shadow writes,
+  /// ite(x <u C, x, C) with C a numeral, is at most C (x < C on the first
+  /// branch); another ite, the larger of its branches' bounds; anything
+  /// else 2^v - 1 at v bits.
+  mpz_class genCountUpper(const Expr &n) const {
+    mpz_class lo, hi;
+    if (lenRange(n, lo, hi))
+      return hi;
+    unsigned nw;
+    if (isOpX<ITE>(n)) {
+      const Expr c = n->arg(0), x = n->arg(1), y = n->arg(2);
+      if (op::bv::isBvNum(y, nw) && isOpX<BULT>(c) && c->arg(0) == x &&
+          c->arg(1) == y)
+        return numVal(y);
+      return std::max(genCountUpper(x), genCountUpper(y));
+    }
+    mpz_class top = 1;
+    mpz_mul_2exp(top.get_mpz_t(), top.get_mpz_t(), widthOf(n));
+    return top - 1;
+  }
+
+  /// shadow.key-in on an mgen run (docs/design/BoxSet.md, "Pair keys"):
+  /// the count part zext(k >>u a) <u zext(n) of a read at the pair key \p j
+  /// of a run from the pair key \p d (2w + 1 bits, one object), when the
+  /// extent's bound E_hi = 2^a * ub(n) (genCountUpper) is at most 2^(w+1).
+  /// As integers, floor(k / 2^a) < n iff k < 2^a * n = E, and E < 2^(2w+1),
+  /// so the test is k <u E at 2w + 1 bits: shadowKeyIn's in-test of a range
+  /// of length E, rewritten by the same rule (its side conditions are
+  /// checked there). Exact, no premise. Null when the rule does not apply.
+  Expr genKeyIn(const Expr &t, const Expr &j, const Expr &d) {
+    if (!m_opts.shadowKeyIn || !shadowMemory(t))
+      return Expr();
+    const unsigned W = widthOf(d), a = op::array::genStrideLog2(t);
+    if (W % 2 == 0)
+      return Expr();
+    const Expr n = t->arg(2); // the i64 count
+    const mpz_class nhi = genCountUpper(n);
+    mpz_class ehi;
+    mpz_mul_2exp(ehi.get_mpz_t(), nhi.get_mpz_t(), a);
+    if (ehi > pairBlock((W - 1) / 2))
+      return Expr();
+    mpz_class nlo, nhi2;
+    Expr e;
+    if (lenRange(n, nlo, nhi2) && nlo == nhi2) {
+      e = num(ehi, W);
+    } else {
+      // n <= ehi < 2^W: its value at W bits, then times 2^a (no wrap)
+      const unsigned nw = widthOf(n);
+      Expr nW = W > nw   ? op::bv::zext(n, W)
+                : W < nw ? bv::extract(W - 1, 0, n)
+                         : n;
+      e = a ? mk<BSHL>(nW, num(mpz_class((unsigned long)a), W)) : nW;
+    }
+    return shadowKeyInLen(j, d, e, ehi);
   }
 
   /// The membership of a read at \p l in mgen \p t over the leaf pairs of
@@ -7263,7 +7357,7 @@ public:
   };
   Expr genTree(const Expr &t, const Expr &l, const Expr &r, bool haveE,
                const mpz_class &elo, const mpz_class &ehi, bool inb,
-               GenTreeCounts &c) const {
+               GenTreeCounts &c) {
     const Expr a = op::ptr::stripObservation(l),
                b = op::ptr::stripObservation(r);
     auto branches = [&](const Expr &cond, const Expr &lt, const Expr &rt,
@@ -7281,7 +7375,8 @@ public:
     Decision d;
     mpz_class kv;
     Expr open;
-    GenLeaf g = genLeaf(t, a, b, haveE, elo, ehi, inb, d, kv, open);
+    GenLeaf g =
+        genLeaf(t, a, b, haveE, elo, ehi, inb, /*keyIn=*/true, d, kv, open);
     c.all.add(d);
     if (d.premises & (PremASep | PremANull))
       c.premised.emplace_back(a, b);
@@ -7388,7 +7483,9 @@ public:
     Decision dec;
     mpz_class kv;
     Expr open;
-    GenLeaf g = genLeaf(t, idx, d, haveE, elo, ehi, inb, dec, kv, open);
+    // the count test by shadow.key-in only where the ite is built
+    GenLeaf g = genLeaf(t, idx, d, haveE, elo, ehi, inb,
+                        /*keyIn=*/m_opts.expandUnknownRow, dec, kv, open);
     const Expr k = kv.sgn() >= 0 ? num(kv, w) : mk<PTR_DIFF>(idx, d);
     switch (g) {
     case GenLeaf::Skip:

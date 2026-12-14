@@ -278,6 +278,8 @@ difference), never from an interval, an `align` promise or A-INB.
 | `row.mgen-skip` | n = 0 (`mem.empty`); k outside [0, E) under the bound; another object (cmp.diff-base / arm.skip) or an object of size 0 (cmp.size0-vacuous), only where the run is a stated A-INB range (a data memory, stride 1, index of at least 64 bits; never a shadow memory) | select(M, j) | A-SEP / A-NULL for the object decisions; none otherwise |
 | `row.mgen-skip-unaligned` | k's low a bits a nonzero numeral (exact or by shape; `mem.gen-unaligned`) | select(M, j) | none |
 | `row.mgen` | anything else | ite(in, body[tv := k >>u a], select(M, j)), in the undecided part of the membership: the alignment test, the count test, or both | none (what was decided: its reasons) |
+| `shadow.key-in` (in `row.mgen`) | a pair-keyed shadow memory, j and d keys of one object without a numeral outside the concat, 2^a * ub(n) <= 2^(w+1) (ub(n): n's range, the clamp ite(x <u C, x, C) <= C, or 2^64 - 1) | the count test as shadow.key-in's in-test of a range of length E = 2^a * n (section "Pair keys") | none |
+| `shadow.key-aligned` (in `row.mgen`) | a pair-keyed shadow memory, j and d keys without a numeral outside the concat, 0 < a <= w + 1 | the alignment test k[a-1:0] = 0 as (X - Y)[a-1:0] = 0 on the offsets | none |
 | `row.mgen-split` | j or d an ite, a leaf pair decided | the membership as a tree over the leaf pairs (true / false / the leaf's open test), then the hit, below, or one ite; each leaf's rule counted | the leaves' |
 | `mem.gen-const` | body without tv, stride 1, an 8-bit cell | mset(M, d, n', body), n' = n at w = 64, zext(n) above, its low w bits below 64 when n's range is below 2^w | none |
 | boundary (`MemOpTranslator`) | a read left over | the read equation above | none |
@@ -405,15 +407,53 @@ of another object is skipped by `shadow.key-apart` with the extent as the
 range's length (uses: LAYOUT, as the other pair-key decisions); a set
 whose body has no `t` (stride 1, byte cells) becomes an mset over the
 keys (`mem.gen-const`), whose reads `shadow.key-in` decides. A read of the
-same object keeps the membership open (`row.mgen`) at 2w + 1 bits.
+same object keeps the membership open (`row.mgen`), with both parts on
+the keys' offsets instead of the 2w + 1-bit difference k (test/VC/box-set/pair-key-in.mlir):
+
+- Count (`shadow.key-in`). zext(k >>u a) <u zext(n) is floor(k / 2^a) <
+  n, that is k < E = 2^a * n as integers. When E's bound 2^a * ub(n) is
+  at most 2^(w+1) (so E < 2^(2w+1): E is the 2w + 1-bit term n << a),
+  the test is k <u E, the in-test of a range of length E, which
+  `shadow.key-in` rewrites under its own conditions (one object, no
+  numeral outside the concat; ShadowMemories.md 3.6): the w-bit form when
+  E <= 2^k with k < w, else the w + 2-bit form. ub(n) is n's range, else
+  by shape: sea-lower-shadow's clamp ite(x <u C, x, C) is at most C,
+  another ite the larger bound of its branches, any other count 2^64 - 1.
+  So a symbolic count of a run of stride 2^a at w = 64 qualifies for a
+  <= 1 unclamped and for every a clamped (2^a * 2^(64-a) = 2^64).
+  Derived with z3 at w = 1..8, a = 0..w + 1 (`utils/derive-box-set.py`
+  `keyin`; sat without the bound, `keyin-nobound`).
+- Alignment (`shadow.key-aligned`). concat(B, X) = B 2^(w+1) + X, so k =
+  X - Y mod 2^(w+1) and k[a-1:0] = (X - Y)[a-1:0] for a <= w + 1, of any
+  two keys (no base condition); the a-bit difference of the offsets' low
+  bits (LowBits), which the simplifier often decides (a read at 4i).
+  Derived likewise (`keyaligned`).
+
+Both apply per leaf in `row.mgen-split` too, and only where `row.mgen`
+builds its ite (`--seam-shadow-key-in=0` turns both off). The hit keeps
+the cell number k >>u a at 2w + 1 bits.
+
 Measured (Debug build, z3 pin): 16 reads at symbolic offsets of a
 4096-cell ramp of stride 2, with a second object's run: 330 nodes, solve
 0.035 s, against 313 nodes and 0.020 s for the same program on an
 address-indexed shadow memory, and 14,121 nodes for the stores of a
-1024-cell set before (one read). Not done: a w-bit membership test (as
-`shadow.key-in`), alignment by shape through the key's concat, and the
-per-base chain index jumping over an mgen of another base (it is a
-barrier).
+1024-cell set before (one read); that was before the two rewrites above.
+With them, K claims x(o + 1) = x(o) + 1 over a run of 4096 cells with a
+symbolic count n <= 4096 (z3 pin, rlimit, mean of 3 seeds; SMT-LIB
+bytes):
+
+| stride | K | bytes before | bytes after | rlimit before | rlimit after |
+|---|---|---|---|---|---|
+| 1 | 64 | 81,187 | 74,706 | 55.8 M | 47.3 M |
+| 2 | 64 | 171,568 | 109,042 | 58.6 M | 58.7 M |
+
+With the count rewrite alone, stride 2 took 68.9 M: the alignment test
+kept the 2w + 1-bit difference alive next to the new w + 2-bit compare.
+
+Not done: the hit's cell number on the offsets (exact under the
+membership: k = X - Y there), alignment by shape through the key's
+concat (`genAlignedByShape`), and the per-base chain index jumping over
+an mgen of another base (it is a barrier).
 
 ## Pass audit
 
@@ -462,7 +502,7 @@ memory updates or walks ops. Status of each pass:
 |---|---|
 | 1 (done) | op, verifier, interpreter, expansion, lambda encoding, A-INB check, pass audit |
 | 2 (done) | SeaM term `mgen(M, d, n, a, tv, body)` for data memories (exact, 64-bit index) and address-indexed shadow memories: read rules (hit, skip, unaligned skip, undecided ite, split over ites), the boundary read equation, `--seam-check`, `mem.gen-const` (a body without t, stride 1, byte cells -> mset); measured against fills and stores on ramp reads |
-| 3 (done) | pair-key shadow memories: sea-lower-shadow keys the set's start and clamps its count; mgen and the lambda encoding over the keys; key-apart with the extent (section "Pair keys"). Not done: a w-bit membership test (as shadow.key-in), alignment by shape through the key's concat, the per-base chain index over an mgen |
+| 3 (done) | pair-key shadow memories: sea-lower-shadow keys the set's start and clamps its count; mgen and the lambda encoding over the keys; key-apart with the extent; the membership on the keys' offsets, shadow.key-in and shadow.key-aligned (section "Pair keys"). Not done: the hit's cell number on the offsets, alignment by shape through the key's concat, the per-base chain index over an mgen |
 | 4 | the exported term and its model |
 
 Until stage 4, sea-seam-export refuses a set.

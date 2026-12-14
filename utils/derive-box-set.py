@@ -33,6 +33,15 @@ uninterpreted body f (i64 -> i8):
           wrap), its value f((o' - o) >>u a)                       (unsat)
   noclamp the same with the count n: differs (a run past 2^(w+1) carries
           into the next base)                                       (sat)
+  keyin   the count test of a read of the key set at a key of the run's
+          object, k = concat(B, X) - concat(B, Y), a <= w + 1:
+          zext(k >>u a) <u zext(n) (max(W, 64) bits) = k <u (n << a) at W
+          bits (n's low W bits) when 2^a * n <= 2^(w+1) (shadow.key-in's
+          length bound; SeaMRules.hh genKeyIn)                      (unsat)
+  keyin-nobound  the same without the bound                         (sat)
+  keyaligned  the alignment test of any two keys concat(B, X), concat(B2,
+          Y): k[a-1:0] = 0 iff (X - Y)[a-1:0] = 0, 1 <= a <= w + 1
+          (shadow.key-aligned)                                      (unsat)
 
 The expected answers are in parentheses; any other answer is printed as a
 FAIL and the exit status is 1. One z3 process per width, (reset) between
@@ -173,6 +182,7 @@ def queries(w):
                 )
             )
     out += pair_queries(w)
+    out += key_membership_queries(w)
     return out
 
 
@@ -213,6 +223,47 @@ def pair_queries(w):
                 decl + f"(assert (not (= {nokey} {ptr})))",
             )
         )
+    return out
+
+
+def key_membership_queries(w):
+    """The checks keyin / keyin-nobound / keyaligned at pointer width w."""
+    W = 2 * w + 1
+    M = max(W, 64)
+    decl = (
+        f"(declare-const B (_ BitVec {w}))(declare-const B2 (_ BitVec {w}))"
+        f"(declare-const X (_ BitVec {w + 1}))(declare-const Y (_ BitVec {w + 1}))"
+        f"(declare-const n (_ BitVec 64))"
+    )
+
+    def zext(e, k):
+        return e if k == 0 else f"((_ zero_extend {k}) {e})"
+
+    out = []
+    for a in range(0, w + 2):
+        k = "(bvsub (concat B X) (concat B Y))"
+        sh = bv(a, W)
+        orig = f"(bvult {zext(f'(bvlshr {k} {sh})', M - W)} {zext('n', M - 64)})"
+        nw = f"((_ extract {W - 1} 0) n)" if W < 64 else zext("n", W - 64)
+        new = f"(bvult {k} (bvshl {nw} {sh}))"
+        bound = (
+            f"(bvule (bvmul {zext('n', a + 2)} {bv(1 << a, 66 + a)}) "
+            f"{bv(1 << (w + 1), 66 + a)})"
+        )
+        diff = f"(assert (not (= {orig} {new})))"
+        out.append((f"keyin w={w} a={a}", "unsat", decl + f"(assert {bound})" + diff))
+        out.append((f"keyin-nobound w={w} a={a}", "sat", decl + diff))
+        if a:
+            k2 = "(bvsub (concat B X) (concat B2 Y))"
+            out.append(
+                (
+                    f"keyaligned w={w} a={a}",
+                    "unsat",
+                    decl + f"(assert (not (= (= ((_ extract {a - 1} 0) {k2}) "
+                    f"{bv(0, a)}) (= ((_ extract {a - 1} 0) (bvsub X Y)) "
+                    f"{bv(0, a)}))))",
+                )
+            )
     return out
 
 
