@@ -2309,9 +2309,14 @@ Manifest additions (version 2; readers of version 1 fields unchanged):
 
 - per loop: `rules: [{rule, status, refusal?, rests_on?}]` (every
   applied rule but the pair has `rests_on`, section 4.5); `writes: {memory: <state
-  index>, base: <ins index>, updates: [{at, op, offset_sources,
+  index>, memory_by: option|writes, other_written: [<state index>...],
+  base: <ins index>, updates: [{at, op, offset_sources,
   length_sources}]}` (section 3, "Offsets of any source"; also for a
   loop in a rule over two loops only);
+  `memory_by` says how the claimed memory was chosen (`option`: the
+  `<head>@<k>` claim; `writes`: the one written memory), `other_written`
+  lists the other written memory components (section 3, "The claimed
+  memory");
 - `functions`: the generated declarations, with signatures, as for
   `generate=` (roles `fp.lo`, `fp.len`, `effect.value`, `effect.count`,
   `rank`, `tile.lo`, `tile.len`, `trips`, `cells.*`);

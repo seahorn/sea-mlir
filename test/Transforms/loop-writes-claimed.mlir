@@ -9,6 +9,7 @@
 // RUN: sea-opt --sea-test-loop-writes=memory=1 %t/two.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=C1
 // RUN: sea-opt --sea-test-loop-writes=memory=2 %t/two.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=C2
 // RUN: not sea-opt --sea-test-loop-writes=memory=3 %t/two.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=RANGE
+// RUN: not sea-opt --sea-test-loop-writes=memory=-2 %t/two.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=NEG
 // RUN: not sea-opt --sea-test-loop-writes=memory=0 %t/int.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=INT
 // RUN: not sea-opt --sea-test-loop-writes=memory=0 %t/inner.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=INNER
 
@@ -36,6 +37,8 @@
 // C2-NEXT: loop-writes.other-written: s0,s1
 // C2-NEXT: loop-writes.updates: 0
 // C2-NEXT: loop-writes.exits: 2
+
+// NEG: memory must be >= 0, or -1 for none
 
 // RANGE: loop-writes.refused: summarize.rule-memory
 // RANGE: the claimed memory @3 is not a memory state component (the loop has 3 state components){{.*}}[summarize.rule-memory]

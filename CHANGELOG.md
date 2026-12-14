@@ -73,6 +73,8 @@ Each item is described in full in its entry below.
   components the loop writes, a list of indices). The warning
   `summarize.write-from-state-memory` says `from another one` (was `from
   an unwritten one`): the other memory may be written now.
+  The refusal `summarize.effect-other-memory` is no longer reported
+  (removed; a second memory component is loop state).
 
 ### Changes
 

@@ -148,6 +148,10 @@ public:
                      llvm::cl::init(-1)};
 
   void runOnOperation() override {
+    if (memory < -1) {
+      getOperation().emitError("memory must be >= 0, or -1 for none");
+      return signalPassFailure();
+    }
     bool refused = false;
     llvm::raw_ostream &os = llvm::errs();
     for (ProgramOp program : getOperation().getOps<ProgramOp>()) {
