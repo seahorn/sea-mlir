@@ -192,13 +192,14 @@ later assume restrict it). `keep-asserts=true` turns every assert into
 an assume (the `--check-inb` job: the bounds checks, on which the parts'
 premises rest). `sea-vc --lower --range-fold=check` answers unsat iff
 every fold the pass would make is valid on every execution (within the
-bound) of the VC encoding, which ignores nsw / nuw. Both the standalone
-check and the `--check-inb` job's check (`--check-inb-range-fold=check`)
-run `sea-wrap-flags{mode=assume}` after the pass (then expand the
-intrinsics it makes), so the folds are checked under the flags: a flag is
-an assume before its op, a fold that needs it is valid (@wrap: check
-unsat), and a sat is a wrong fold, not a broken flag. `wrap-flags=` is
-printed on the `vc.range-fold` line in check mode too (CheckInb.md,
+bound) of the VC encoding with every nsw / nuw flag assumed (the encoding
+itself ignores them). Both the standalone check and the `--check-inb`
+job's check (`--check-inb-range-fold=check`) run
+`sea-wrap-flags{mode=assume}` after the pass (then expand the intrinsics
+it makes), so the folds are checked under every flag of the program: a
+flag is an assume before its op, a fold that needs it is valid (@wrap:
+check unsat), and a sat is a wrong fold, not a broken flag. `wrap-flags=`
+is printed on the `vc.range-fold` line in check mode too (CheckInb.md,
 "Range fold"). Not combined with `--check-align` or `--check-ptr-index`
 (`vc.check-jobs`). Both modes decide every candidate first, on the
 unmodified program, and only then fold or insert the checks, so the check

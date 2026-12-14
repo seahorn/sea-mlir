@@ -613,13 +613,14 @@ fails the same first check with the fold or without it. A later check is
 never a fact for an earlier point. So the job's answer is the one without
 the fold, given that the pass is right: the transfer functions are checked
 by the oracle `sea-int-ranges-test`. When `wrap-flags=` is above 0 the
-answer also rests on the `nsw` / `nuw` flags those folds used: flags are
-binding semantics (RangeFold.md), which the VC encoding drops (the value
-wraps), so such a fold can settle a check the parts would answer sat on
-an execution the flag rules out. The reliance is counted (`wrap-flags=`
-on the line, `range_fold.wrap_flags` in the manifest), not an assumption
-line. The count is an upper bound: it counts every fold whose range walk
-passed a flagged op, whether or not the flag changed the result; `=check` checks those folds under the flags. The answer names
+answer also rests on the `nsw` / `nuw` flags those folds used: flags
+are binding semantics (RangeFold.md), which the VC encoding drops (the
+value wraps), so such a fold can settle a check the parts would answer
+sat on an execution the flag rules out. The reliance is counted
+(`wrap-flags=` on the line, `range_fold.wrap_flags` in the manifest), not
+an assumption line. The count is an upper bound: it counts every fold
+whose range walk passed a flagged op, whether or not the flag changed
+the result. `=check` checks those folds under the flags. The answer names
 `range-fold` in `under=` and in the manifest's `discharge.under` when the
 fold folded anything.
 
@@ -806,8 +807,10 @@ covers both.
 
 ## Not done
 
-- `--split-asserts` does not run the range fold before its split (its
-  parts' queries are as before); the same position would fit.
+- `--split-asserts` does not run the range fold before its split; with
+  `--range-fold=on` each part's lowering runs it (a part whose assert it
+  settles is `folded=part`), and the parts' `wrap-flags` are summed on
+  the `split-asserts.split` line. The job's position would fit too.
 
 - Tiers (b) and (c) of the static discharge.
 - Grouping parts, running them in parallel, and stopping at the first

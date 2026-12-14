@@ -434,9 +434,11 @@ one query (`--replay-original`, `--reach`) are refused with
 `--split-asserts`.
 
 `--split-asserts` does not run the range fold by itself (unlike
-`--check-inb`, whose own fold is `--check-inb-range-fold`). A client that
-wants folded asserts to disappear before the split adds `--range-fold=on`
-(RangeFold.md).
+`--check-inb`, whose own fold is `--check-inb-range-fold`). With
+`--range-fold=on` each part's lowering runs the fold; a part whose assert
+it settles is `folded=part`. The parts' folds that met an `nsw` / `nuw`
+flag are summed as `wrap-flags=` on the `split-asserts.split` line and
+listed as `wrap-flags` in `split-asserts.under` (RangeFold.md).
 
 `--split-asserts` needs `--lower` (`vc.split-asserts-config`) and is
 refused with `--check-inb`, `--check-align`, `--check-ptr-index`,

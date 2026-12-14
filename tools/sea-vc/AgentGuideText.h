@@ -272,8 +272,9 @@ FOOT-GUNS:
 SPEED: --range-fold=on on the normal lowering (off by default) folds
 comparisons the integer ranges settle; no premise but the counted nsw / nuw
 flags (wrap-flags=, an upper bound); --range-fold=check checks it
-(docs/agents/sea-vc/lower.md, "SPEED"). --split-asserts does not run it:
-add --range-fold=on.
+(docs/agents/sea-vc/lower.md, "SPEED"). --split-asserts does not run it
+by itself: with --range-fold=on each part's lowering folds (wrap-flags on
+the split-asserts.split line).
 
 MORE: docs/agents/slow-vc.md (steps 0-8), docs/agents/blowups.md (census,
 growth, switches), docs/agents/sea-vc/slow.md (every stats and budget line),
@@ -436,7 +437,7 @@ JOBS (premise -> command -> unsat means):
              every used inbounds / nusw / nuw promise of sea.ptr.index
   ranges     sea-vc p.mlir --lower --range-fold=check
              every fold of --range-fold=on is valid, checked under the
-             nsw / nuw flags it used (also the job's: --check-inb-range-fold)
+             program's nsw / nuw flags (also the job's: --check-inb-range-fold)
   job folds  --check-inb ... --check-inb-range-fold=check
              every fold of the job's range fold (under=range-fold)
   A-PTRINT   sea-vc p.mlir --lower --seam --ptr-companion=check

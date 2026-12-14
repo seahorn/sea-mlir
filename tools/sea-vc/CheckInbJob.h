@@ -1134,8 +1134,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   if (o.rangeFold != RangeFoldMode::Off) {
     if (mlir::failed(run([&](mlir::OpPassManager &prog) {
           prog.addPass(createRangeFoldPass(o.rangeFold, /*keepAsserts=*/true));
-          // check: the folds are checked under the nsw / nuw flags they
-          // used (binding semantics, which the VC encoding drops): each
+          // check: the folds are checked under the nsw / nuw flags of the
+          // program (binding semantics, which the VC encoding drops): each
           // flag an assume before its op, so a sat is a wrong fold, not a
           // broken flag
           if (rangeCheck)
@@ -1375,6 +1375,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   std::vector<bool> trivial;
   trivial.reserve(nParts);
   uint64_t trivialN = 0;
+  // --split-asserts with --range-fold=on: the folds of every part's
+  // lowering that met an nsw / nuw flag (an upper bound), folded=part
+  // parts included
+  uint64_t partWrapFlags = 0;
   for (unsigned i = 0; i < nParts; ++i) {
     // the part alone in a module of its own, as the part process reads it
     mlir::OwningOpRef<mlir::ModuleOp> partModule =
@@ -1463,6 +1467,13 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
           addVCLowerTail(prog, o.lower);
         })))
       return 1;
+    if (auto d =
+            part->getAttrOfType<mlir::DictionaryAttr>(kRangeFoldStatsAttr)) {
+      if (auto w = d.getAs<mlir::IntegerAttr>("wrap-flags"))
+        if (!skip(i))
+          partWrapFlags += w.getInt();
+      part->removeAttr(kRangeFoldStatsAttr);
+    }
     bool t = true;
     part.walk([&](AssertOp x) {
       t = t && mlir::matchPattern(x.getCond(), mlir::m_One());
@@ -1603,10 +1614,18 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         .num("parts", nParts)
         .num("trivial", trivialN)
         .num("to_solve", nParts - trivialN);
-    rec.text = llvm::formatv("{4}.split: folded={0} parts={1} "
-                             "trivial={2} to-solve={3}",
-                             folded, nParts, trivialN, nParts - trivialN, pfx)
-                   .str();
+    std::string text =
+        llvm::formatv("{4}.split: folded={0} parts={1} "
+                      "trivial={2} to-solve={3}",
+                      folded, nParts, trivialN, nParts - trivialN, pfx)
+            .str();
+    // the parts' folds that met an nsw / nuw flag (--split-asserts
+    // --range-fold=on: counted, an upper bound)
+    if (partWrapFlags) {
+      rec.num("wrap_flags", partWrapFlags);
+      text += " wrap-flags=" + std::to_string(partWrapFlags);
+    }
+    rec.text = text;
     out.emit(rec);
   }
   // --split-asserts-only: the assert checked, among how many; the others
@@ -1705,6 +1724,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // before any part runs: the manifest's `discharge` object and the
   // discharges line read the same set
   std::set<std::string> jobUnder;
+  // the parts' folds rest on nsw / nuw flags (counted: split.wrap-flags=)
+  if (o.splitAsserts() && partWrapFlags)
+    jobUnder.insert("wrap-flags");
   // placement made null address 0
   if (o.lower.abstract)
     jobUnder.insert("addr0-is-null");
@@ -1995,6 +2017,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                              {"folds", int64_t(rangeFolds)},
                              {"checks_folded", int64_t(rangeFolded)},
                              {"wrap_flags", rangeStats["wrap-flags"]}};
+    // --split-asserts --range-fold=on: the parts' wrap-flags, when any
+    if (o.splitAsserts() && partWrapFlags)
+      manifest["counters"].getAsObject()->try_emplace("wrap_flags",
+                                                      int64_t(partWrapFlags));
     if (abstractCopy)
       manifest["abstract"] = abstractFile;
     // --split-asserts-only: the selector and the assert it selected (the
