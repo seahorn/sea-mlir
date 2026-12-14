@@ -11,9 +11,10 @@
 // @check128: @check on 128 bits. Under a memory_max_size of about 72-96 MB
 // z3 runs out of memory in its SAT tactic while it converts the bit-blasted
 // goal to clauses; the SAT solver's destructor then frees the clauses made so
-// far, which allocates (a free list of clause ids), and z3 throws its
-// out-of-memory exception again from that destructor (noexcept): the
-// exception leaves z3 through std::terminate, past every handler of its API.
+// far, which allocates (the SAT allocator pushes each freed clause onto a
+// free-list vector), and z3 throws its out-of-memory exception again from
+// that destructor (noexcept): the exception leaves z3 through std::terminate,
+// past every handler of its API.
 sea.program @check {
   %x = sea.nondet "x" [0] : i256
   %y = sea.nondet "y" [1] : i256
