@@ -119,6 +119,15 @@ inline constexpr llvm::StringLiteral kMergedAssertLocName = "sea.assert";
 /// it onto the branches it makes of the assert, and RunResult::assertOp
 /// is the op that carries it for the failing assert.
 inline constexpr llvm::StringLiteral kAssertIdAttr = "sea.assert_id";
+/// On a sea.assert that sea-unroll copied into a block copy with a
+/// non-empty context: that context (an ArrayAttr of i64, outermost first,
+/// as a site op's `ctx`; docs/design/Unroll.md, "Names"). It tells apart
+/// the copies of one assert, which share their location. sea-merge-asserts
+/// copies it onto the branch it makes of the assert (not onto the landing
+/// block's), and the interpreter reports it as the failing assert's
+/// context (RunResult::assertCtx). Asserts that passes make after
+/// sea-unroll (bounds checks, premise asserts) have none.
+inline constexpr llvm::StringLiteral kAssertCtxAttr = "sea.assert_ctx";
 /// sea-lower-seaimp: seaimp variables -> SSA values by MLIR's Mem2Reg; a
 /// read before any write is the variable's nondet initial value
 /// (docs/design/SeaImp.md). First in the VC lowering.

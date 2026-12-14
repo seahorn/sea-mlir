@@ -448,10 +448,11 @@ LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
   1. sea-vc p.mlir --lower --recover-asserts --split-asserts --split-asserts-log
        one part per sassert, the asserts before it on its path assumed
   2. read split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...]
-     [name=<n>] [conjunct=<i>/<n>] assumed=<n> result= time= (conjunct:
-     which part of a split or.cond; inlined-at: an inlined assert's call
-     sites, innermost caller first; at= is its own position; name: its
-     location's name) (split-asserts.assumed: <i> <loc> [name=] part=<j>
+     [name=<n>] [conjunct=<i>/<n>] [ctx=[i,..]] assumed=<n> result= time=
+     (conjunct: which part of a split or.cond; inlined-at: an inlined
+     assert's call sites, innermost caller first; at= is its own position;
+     name: its location's name; ctx: an --unroll copy's context, stable
+     across bounds) (split-asserts.assumed: <i> <loc> [name=] [ctx=] part=<j>
      ...: the lemmas it rests on); folded=part|split: settled before the
      solver (unsat, no time); result=skipped reason=max-time: not started
      (--split-asserts-max-time); model lines follow a part: ... part=<i>
@@ -459,12 +460,13 @@ LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
      at= is the failing lemma); unsat iff every part is; else unknown (a
      part that timed out: strengthen or split the lemma at its at=)
   4. one assert only: --split-asserts-only=<name> (or fields copied from
-     its part line: "name=<n> inlined-at=<loc>", at=, conjunct=, part=);
+     its part line: "name=<n> inlined-at=<loc>", at=, conjunct=, ctx=,
+     part=);
      the asserts it assumes are not checked: under= earlier-asserts; no
      match or several: error (candidates listed), no part run
 
 READ (jsonl kind: fields):
-  check-inb.part: part, id, at, [at_inlined], result, status, time
+  check-inb.part: part, id, at, [at_inlined], [ctx], result, status, time
   check-inb.parts: total, unsat, sat, unknown, other, skipped, premise
   check-inb.discharges: premises, under
   premise: status, name, [size, room], at
@@ -520,7 +522,9 @@ READ:
   split-asserts.part: <i> ... name=<n> assumed=<k> result=
     name=lemma.<L>.<label>  a guide (or .ensures, .apply.<K>.<k>.requires)
     name=apply.<L>.<k>.requires  application k of L (program order, from
-      0) whose arguments break the lemma's requires
+      0) whose arguments break the lemma's requires; in a loop under
+      --unroll each copy adds ctx=[i,..]: select one with
+      --split-asserts-only="name=apply.<L>.<k>.requires ctx=[i]"
     other names: the program's own asserts
   sat: `nondet: ... callee=lemma.<L> value=1` took L's obligation;
     `replay: assert-op: ... name=` names the failed assert
@@ -556,7 +560,8 @@ SESSION:
        k = 4 executions of each loop head per context (a body that runs n
        times needs k = n + 1); a back edge past k goes to a cut
   2. sat: a real counterexample within the bound (replayed; sites carry a
-     context: `nondet: site=7 ctx=[3] ...`)
+     context: `nondet: site=7 ctx=[3] ...`; the failing copy of an assert:
+     `replay: assert-ctx: [3]`; --split-asserts parts: ` ctx=[3]`)
      unsat: holds only for executions within the bound:
      `assume.unroll-bound: cuts=<m> bound=<k>`
   3. sea-vc p.mlir --lower --unroll=4 --unroll-check-cuts

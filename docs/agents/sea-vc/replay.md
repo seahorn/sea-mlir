@@ -44,6 +44,8 @@ print.mem attributes: count (elements, default 1; count\_ref = "\<name\>": the v
 
 --print-limit=N (default 1000, 0 none) then print.truncated: \<dropped\>; --print-locs appends at=\<file:line:col\> \[inlined-at=..\] \[at\_name=\<name\>\] of each print op. Names live in locations: keep them (sea-opt --mlir-print-debuginfo) between tools.
 
+A failing assert that --unroll copied out of a loop: `replay: assert-ctx: [i,...]` (jsonl `assert_ctx` of `replay`) after `replay: assert-op:`, the context of the copy (outermost loop first, as `ctx=` of `nondet:`); the copies share assert-op's location and name. None outside loops; `replay.original: assert-ctx:` is the original program's (--replay-original).
+
 <a id="locations"></a>LOCATIONS (assert-at, assert-op, assert-path entries; print at=): \<where\> is
 
 ```text

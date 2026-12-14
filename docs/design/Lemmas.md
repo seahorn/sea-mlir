@@ -126,7 +126,11 @@ program's). When the module has lemmas, for each `sea.program` P:
    renumbers it. An application cannot be in a `sea.func` macro
    (`lemma.apply-place`), so inlining never copies one. A copy that
    `--unroll` makes of an application in a loop keeps its name (as any
-   assert in an unrolled loop does): its parts differ only in `part=`.
+   assert in an unrolled loop does) and gets the context of its copy:
+   its parts have ` ctx=[i,...]` (Unroll.md, "Names"), and
+   `--split-asserts-only='name=apply.L.k.requires ctx=[3]'` selects one
+   copy. The name and the context hold for every bound above the
+   iteration; part numbers do not.
 2. For each lemma L of the module (in module order), an obligation branch
    is added to P: one `sea.nondet` per argument (callee `lemma.L.arg<i>`),
    `sea.assume` of R (named `lemma.L.requires`), a copy of B with its

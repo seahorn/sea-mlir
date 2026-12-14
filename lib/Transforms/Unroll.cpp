@@ -31,11 +31,13 @@
 // that no cut is reached.
 //
 // Names (Unroll.md, "Names"): a copied site op keeps its site and gets the
-// copy's context (`ctx [...]`), a copied block keeps its sea.block_ids and
-// gets the context on its terminator (kBlockCtxAttr). A component is named
-// by its head's first id: a program with a loop and no ids gets position
-// ids ("<n>", as tagBlockIds under --reach) first. Copies of iteration i
-// have the same site, block and context names for every bound above i.
+// copy's context (`ctx [...]`), a copied sea.assert gets it in
+// kAssertCtxAttr (its copies share its location), a copied block keeps its
+// sea.block_ids and gets the context on its terminator (kBlockCtxAttr). A
+// component is named by its head's first id: a program with a loop and no ids
+// gets position ids ("<n>", as tagBlockIds under --reach) first. Copies of
+// iteration i have the same site, block and context names for every bound above
+// i.
 //
 // It runs at the seaimp level, before sea-lower-seaimp: get / set and the
 // region ops are copied like other ops (each copy of a seaimp site op gets
@@ -509,6 +511,15 @@ public:
 void extendSiteContexts(Operation *root, ArrayAttr prefix) {
   if (!prefix || prefix.empty())
     return;
+  // the asserts too (kAssertCtxAttr): the copies of one assert share its
+  // location, the context tells them apart (sea-vc --split-asserts)
+  root->walk([&](AssertOp a) {
+    auto own = a->getAttrOfType<ArrayAttr>(kAssertCtxAttr);
+    SmallVector<Attribute> es(prefix.begin(), prefix.end());
+    if (own)
+      es.append(own.begin(), own.end());
+    a->setAttr(kAssertCtxAttr, ArrayAttr::get(a->getContext(), es));
+  });
   root->walk([&](NondetSiteOpInterface s) {
     if (!s.getSite())
       return;

@@ -21,8 +21,34 @@ Each item is described in full in its entry below.
   (was error `lemma.job`); `--check-inb` lists `lemma-obligations` in
   `check-inb.discharges: ... under=` and in the manifest's
   `discharge.under`.
+- Fields added (none changed): a copy `--unroll` made of an assert in a
+  loop has ` ctx=[i,...]` on its `split-asserts.part` line (after
+  `conjunct=`, before `assumed=`; jsonl `ctx`, a string), on
+  `check-inb.part` (after `inlined-at=`; never printed today: the bounds
+  checks have no context), in the manifest's part entries (`ctx`), per
+  assumed assert on `split-asserts.assumed` (` ctx=` before ` part=`;
+  jsonl `at_ctx`, parallel to `at`, only when one has a context) and in
+  the candidates of `vc.split-asserts-only-*`. The replay of a failing
+  copy prints `replay: assert-ctx: [i,...]` (jsonl `assert_ctx` of
+  `replay`), which an unrolled program's replay never printed. Asserts
+  outside every loop, and so every loop-free program, print none.
 
 ### Changes
+
+- `--split-asserts` tells apart the copies `--unroll` makes of one assert
+  (an application `apply.<L>.<k>.requires` in a loop, or any assert in
+  a loop), which share `at=`, `inlined-at=` and `name=`: sea-unroll
+  records each copy's context on the assert (`sea.assert_ctx`), the part
+  line prints it (`ctx=[3,0]`, the context text of `nondet:` lines), and
+  `--split-asserts-only` takes it as a field, e.g.
+  `--split-asserts-only="name=apply.f.0.requires ctx=[3]"`; a name alone
+  still matches every copy (error `vc.split-asserts-only-ambiguous`, the
+  candidates listed with their `ctx=`). The context of iteration i is the
+  same for every bound above i; part numbers are not. No query changes:
+  the lowering merges no identical blocks (sea-canonicalize simplifies
+  regions at level normal; MLIR merges blocks only at aggressive), and
+  cse leaves asserts and branches alone (docs/design/Unroll.md, "Names";
+  docs/design/RecoverAsserts.md, "Checking one assert").
 
 - `sea-lower-lemmas` names each application of a lemma L
   `apply.<L>.<k>`, k its index among L's applications in program order

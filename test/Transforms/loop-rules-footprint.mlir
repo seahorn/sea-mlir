@@ -116,7 +116,7 @@
 // SUMP-NOT: sea.loop iter
 // SUMP: sea.call @rw.loop.1.fp.lo
 // SUMP: sea.mem.const %{{[0-9]+}} shadow
-// SUMP-NOT: ctx
+// SUMP-NOT: {{ ctx \[}}
 // SMAN: "role": "init"
 // SMAN: "role": "distinct"
 // SMAN: "role": "within"

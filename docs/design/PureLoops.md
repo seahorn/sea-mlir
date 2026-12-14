@@ -460,8 +460,11 @@ program. The verdict rests on Inv, a named premise discharged by the
   `assert-failed` when the context is not empty, for both CFG loops (from
   `runCtx`) and `sea.loop`.
   In the unrolled program the asserts are merged by the lowering, and
-  `sea.block_ctx` does not survive it (Unroll.md, step 3), so the context
-  comes from `--replay-original`.
+  `sea.block_ctx` does not survive it (Unroll.md, step 3); the context
+  of a copied assert comes from the attribute sea-unroll puts on it,
+  `sea.assert_ctx`, which sea-merge-asserts keeps on the branch it makes
+  (Unroll.md, "Names"), and `--replay-original` gives it for the
+  original program's run.
 
 ## Formal semantics and summaries
 
@@ -630,7 +633,9 @@ D7. `assert-ctx:` in run reports (section 4). It is independent of
 `sea.loop` and useful for CFG loops now. Implemented: `sea-run` prints
 `assert-ctx: [i,j]` (jsonl `assert_ctx`) from the interpreter's run
 context, and `sea-vc --replay-original` prints `replay.original:
-assert-ctx:` for the original program's run.
+assert-ctx:` for the original program's run; the replay of an unrolled
+program prints `replay: assert-ctx:` from the copied assert's
+`sea.assert_ctx` (Unroll.md, "Names").
 
 D8. Summary havoc of a carried memory with pointer pieces or tracked
 marks. Havocking a carried memory whole (section 3, "Summaries") also

@@ -1,8 +1,8 @@
 // sea-vc --split-asserts --split-asserts-only=<selector> checks one assert:
 // the one whose `split-asserts.part` line has the selector's fields
-// (name=, at=, inlined-at=, conjunct=, part=; a lone word is a name). Its
-// part is the one of the full split, the other asserts assumed on the way
-// to it and not checked: `split-asserts.only:` says how many, and under=
+// (name=, at=, inlined-at=, conjunct=, ctx=, part=; a lone word is a name).
+// Its part is the one of the full split, the other asserts assumed on the
+// way to it and not checked: `split-asserts.only:` says how many, and under=
 // names `earlier-asserts` when the checked assert rests on some. Exactly
 // one assert must match: none or several is an error, no part run.
 // RUN: sea-vc %s --program=p --lower --range-fold=on --split-asserts --split-asserts-only=claim.ne | FileCheck %s --check-prefix=SAT

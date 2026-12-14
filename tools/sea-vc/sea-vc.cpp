@@ -585,7 +585,7 @@ static cl::opt<std::string> splitAssertsOnly(
     "split-asserts-only",
     cl::desc("With --split-asserts: check only the assert selected by the "
              "fields of its part line (name=, at=, inlined-at=, conjunct=, "
-             "part=; a lone word is a name); default all"),
+             "ctx=, part=; a lone word is a name); default all"),
     cl::value_desc("selector"), cl::init(""), cl::cat(catChecks), cl::Hidden);
 static cl::opt<unsigned> splitAssertsMaxTime(
     "split-asserts-max-time",

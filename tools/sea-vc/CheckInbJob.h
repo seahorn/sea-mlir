@@ -72,10 +72,12 @@ namespace sea::checkinb {
 /// --split-asserts-only: which one assert to check, in the words of its
 /// `split-asserts.part` line. Fields separated by blanks, each
 /// `<key>=<value>` with key `name`, `at`, `inlined-at`, `conjunct` (the
-/// line's fields, compared as text) or `part` (the number after
+/// line's fields, compared as text), `ctx` (the unroll context, `[3,0]`,
+/// compared as a context) or `part` (the number after
 /// `split-asserts.part:`); a lone word without `=` is a name. An assert
 /// matches when every given field equals its own (an absent field of the
-/// assert, as `name` of an unnamed one, matches nothing).
+/// assert, as `name` of an unnamed one or `ctx` of one not in an unrolled
+/// copy, matches nothing).
 ///
 /// sea-vc --reach-only: the same syntax selects reach targets, in the words
 /// of their `reach:` line: `name`, `at`, `inlined-at` (of `at=`), `site`
@@ -84,18 +86,20 @@ struct AssertSelector {
   /// the option's value, as given
   std::string text;
   std::optional<std::string> at, inlinedAt, name, conjunct, id;
+  /// ctx=, in ctxText's form (parsed and printed again)
+  std::optional<std::string> ctx;
   std::optional<unsigned> part;
   std::optional<int64_t> site;
 };
 
 /// The keys a selector may have: --split-asserts-only's (name, at,
-/// inlined-at, conjunct, part) or --reach-only's (name, at, inlined-at,
+/// inlined-at, conjunct, ctx, part) or --reach-only's (name, at, inlined-at,
 /// site, id).
 enum class SelectorKeys { SplitAsserts, Reach };
 
 /// Parses \p s into \p sel; false with \p error on an empty selector, an
-/// unknown key, an empty value, a key given twice or a part / site that is
-/// no number.
+/// unknown key, an empty value, a key given twice, a part / site that is
+/// no number or a ctx that is no non-empty context.
 inline bool
 parseAssertSelector(llvm::StringRef s, AssertSelector &sel, std::string &error,
                     SelectorKeys keys = SelectorKeys::SplitAsserts) {
@@ -141,6 +145,22 @@ parseAssertSelector(llvm::StringRef s, AssertSelector &sel, std::string &error,
       sel.site = n;
       continue;
     }
+    if (key == "ctx" && !reach) {
+      llvm::SmallVector<int64_t, 4> es;
+      if (mlir::failed(parseCtxText(value, es)) || es.empty()) {
+        error = "ctx=" + value.str() +
+                " is no unroll context (`[i,j,...]`, as on the "
+                "`split-asserts.part` line; an assert outside every "
+                "unrolled copy has no ctx=)";
+        return false;
+      }
+      if (sel.ctx) {
+        error = "ctx= given twice";
+        return false;
+      }
+      sel.ctx = ctxText(es);
+      continue;
+    }
     if (key == "part" && !reach) {
       unsigned n;
       if (value.getAsInteger(10, n)) {
@@ -157,7 +177,7 @@ parseAssertSelector(llvm::StringRef s, AssertSelector &sel, std::string &error,
     if (!field) {
       error = "unknown field '" + key.str() + "' (the fields are " +
               (reach ? "name=, at=, inlined-at=, site=, id="
-                     : "name=, at=, inlined-at=, conjunct=, part=") +
+                     : "name=, at=, inlined-at=, conjunct=, ctx=, part=") +
               "; a lone word is a name)";
       return false;
     }
@@ -743,6 +763,8 @@ struct PartSpec {
   std::vector<std::string> atInlined;
   /// the name of its assert's location (locNameOf), else empty
   std::string atName;
+  /// the unroll context of its assert (AssertWhere::ctx), else empty
+  std::string ctx;
   /// file names in the job directory
   std::string mlir, stdoutFile, stderrFile;
   /// the exact command line (argv[0] the sea-vc binary; absolute paths)
@@ -880,7 +902,16 @@ struct AssertWhere {
   /// the lemma whose obligation the assert belongs to (kLemmaAttr), else
   /// empty
   std::string lemma = {};
+  /// the unroll context of the copy the assert is in (kAssertCtxAttr), as
+  /// ctxText (`[3,0]`), else empty: with the fields above it tells apart
+  /// the copies of one assert
+  std::string ctx = {};
 };
+
+/// ` ctx=<ctx>` after the fields that name an assert; empty for none.
+inline std::string ctxFieldText(llvm::StringRef ctx) {
+  return ctx.empty() ? std::string() : " ctx=" + ctx.str();
+}
 
 inline AssertWhere assertWhere(AssertOp a) {
   AssertWhere w;
@@ -893,6 +924,8 @@ inline AssertWhere assertWhere(AssertOp a) {
     w.conjunct = (llvm::Twine(c[0]) + "/" + llvm::Twine(c[1])).str();
   if (auto l = a->getAttrOfType<mlir::StringAttr>(kLemmaAttr))
     w.lemma = l.getValue().str();
+  if (auto c = a->getAttrOfType<mlir::ArrayAttr>(kAssertCtxAttr))
+    w.ctx = ctxText(ctxEntries(c));
   return w;
 }
 
@@ -904,7 +937,7 @@ inline bool matchesSelector(const AssertSelector &sel, const AssertWhere &w,
   };
   return eq(sel.at, w.at) && eq(sel.inlinedAt, llvm::join(w.atInlined, ",")) &&
          eq(sel.name, w.name) && eq(sel.conjunct, w.conjunct) &&
-         (!sel.part || *sel.part == index);
+         eq(sel.ctx, w.ctx) && (!sel.part || *sel.part == index);
 }
 
 /// Does the reach target \p t match \p sel (SelectorKeys::Reach)? `at` and
@@ -925,11 +958,12 @@ inline bool matchesReachSelector(const AssertSelector &sel,
 }
 
 /// The fields of an assert's line that select it, as a selector
-/// (`part=<i> at=<loc> [inlined-at=..] [name=..] [conjunct=..]`).
+/// (`part=<i> at=<loc> [inlined-at=..] [name=..] [conjunct=..] [ctx=..]`).
 inline std::string selectorText(const AssertWhere &w, unsigned index) {
   return "part=" + std::to_string(index) + " at=" + w.at +
          inlinedAtText(w.atInlined) + nameText(w.name) +
-         (w.conjunct.empty() ? "" : " conjunct=" + w.conjunct);
+         (w.conjunct.empty() ? "" : " conjunct=" + w.conjunct) +
+         ctxFieldText(w.ctx);
 }
 
 /// --split-asserts: the job's mark of each open assert before the optimize
@@ -1163,6 +1197,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     std::vector<std::string> z3Params;
     /// that lemma's name, else empty
     std::string lemma;
+    /// the unroll context of its assert (AssertWhere::ctx), else empty
+    std::string ctx;
   };
   std::vector<PartCheck> partChecks;
   partChecks.reserve(nParts);
@@ -1265,6 +1301,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       pc.name = w.name;
     pc.conjunct = w.conjunct;
     pc.lemma = w.lemma;
+    pc.ctx = w.ctx;
     int64_t splitIndex = -1;
     std::vector<mlir::Attribute> assumedLocs;
     if (auto d = part->getAttrOfType<mlir::DictionaryAttr>(kSplitAssertAttr)) {
@@ -1313,7 +1350,8 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // (--split-asserts-only)
     const AssertWhere &sw = assertWhereList[i];
     if (sw.at != pc.at || sw.atInlined != pc.atInlined || sw.name != pc.name ||
-        sw.conjunct != pc.conjunct || sw.lemma != pc.lemma) {
+        sw.conjunct != pc.conjunct || sw.lemma != pc.lemma ||
+        sw.ctx != pc.ctx) {
       diag::error("vc.check-inb-part",
                   "sea-split-asserts: part " + llvm::Twine(i) +
                       " checks an assert other than assert " + llvm::Twine(i) +
@@ -1413,7 +1451,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     else
       msg += std::to_string(hits.size()) +
              " asserts match (no part run); add fields of the one meant "
-             "(inlined-at=, conjunct=, or part=, the number after "
+             "(inlined-at=, conjunct=, ctx=, or part=, the number after "
              "`split-asserts.part:`)";
     for (unsigned i : shown)
       msg += "\n  " + selectorText(whereOf(i), i);
@@ -1690,6 +1728,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     sp.at = partChecks[i].at;
     sp.atInlined = partChecks[i].atInlined;
     sp.atName = partChecks[i].name;
+    sp.ctx = partChecks[i].ctx;
     sp.checkId = partChecks[i].id;
     std::string base = ("part-" + llvm::Twine(i)).str();
     sp.mlir = base + ".mlir";
@@ -1757,6 +1796,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       // the name of its location, only for a named one
       if (!sp.atName.empty())
         pj["at_name"] = sp.atName;
+      // the unroll context of its assert, only for a copy in one
+      if (!sp.ctx.empty())
+        pj["ctx"] = sp.ctx;
       // --split-asserts: the asserts the part assumes, no check id
       if (o.splitAsserts()) {
         const PartCheck &pc = partChecks[sp.index];
@@ -1893,12 +1935,13 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     out::Record ar("split-asserts.assumed");
     // each assumed assert is the assert of the part that checks it
     const std::vector<int64_t> &partsOf = partChecks[i].assumedIndex;
-    std::vector<std::string> locs, names;
+    std::vector<std::string> locs, names, ctxs;
     std::vector<std::vector<std::string>> sitesOf;
     for (int64_t j : partsOf) {
       locs.push_back(partChecks[j].at);
       sitesOf.push_back(partChecks[j].atInlined);
       names.push_back(partChecks[j].name);
+      ctxs.push_back(partChecks[j].ctx);
     }
     ar.num("part", i).set("at", out::jstrs(locs));
     // parallel to `at`, only when one of them was inlined
@@ -1907,6 +1950,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // parallel to `at`, only when one of them has a name ("": none)
     if (llvm::any_of(names, [](const std::string &n) { return !n.empty(); }))
       ar.set("at_name", out::jstrs(names));
+    // parallel to `at`, only when one of them is in an unrolled copy ("":
+    // none)
+    if (llvm::any_of(ctxs, [](const std::string &c) { return !c.empty(); }))
+      ar.set("at_ctx", out::jstrs(ctxs));
     {
       std::string ps = "[";
       for (auto [k, j] : llvm::enumerate(partsOf))
@@ -1914,12 +1961,14 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       ar.set("parts", ps + "]");
     }
     // each location, then ` inlined-at=` its call sites when it was
-    // inlined, ` name=` its name when it has one, ` part=` its part
+    // inlined, ` name=` its name when it has one, ` ctx=` its unroll
+    // context when it has one, ` part=` its part
     ar.text = "split-asserts.assumed: " + std::to_string(i);
     if (locs.empty())
       ar.text += " none";
-    for (auto [l, v, n, j] : llvm::zip_equal(locs, sitesOf, names, partsOf))
-      ar.text += " " + l + inlinedAtText(v) + nameText(n) +
+    for (auto [l, v, n, c, j] :
+         llvm::zip_equal(locs, sitesOf, names, ctxs, partsOf))
+      ar.text += " " + l + inlinedAtText(v) + nameText(n) + ctxFieldText(c) +
                  " part=" + std::to_string(j);
     out.emit(ar);
   };
@@ -1939,10 +1988,13 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       rec.str("at_name", w.name);
     if (!w.conjunct.empty())
       rec.str("conjunct", w.conjunct);
+    if (!w.ctx.empty())
+      rec.str("ctx", w.ctx);
     std::string text = "split-asserts.part: " + std::to_string(i) +
                        " at=" + w.at + inlinedAtText(w.atInlined) +
                        nameText(w.name) +
-                       (w.conjunct.empty() ? "" : " conjunct=" + w.conjunct);
+                       (w.conjunct.empty() ? "" : " conjunct=" + w.conjunct) +
+                       ctxFieldText(w.ctx);
     if (assumed >= 0) {
       rec.snum("assumed", assumed);
       text += " assumed=" + std::to_string(assumed);
@@ -1975,7 +2027,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (trivial[i]) {
       if (o.splitAsserts()) {
         const PartCheck &pc = partChecks[i];
-        emitSettled(i, AssertWhere{pc.at, pc.atInlined, pc.name, pc.conjunct},
+        emitSettled(i,
+                    AssertWhere{pc.at, pc.atInlined, pc.name, pc.conjunct,
+                                pc.lemma, pc.ctx},
                     pc.assumed, "part");
         if (o.logAssumed)
           emitAssumed(i);
@@ -2007,11 +2061,15 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       if (!pc.name.empty())
         rec.str("at_name", pc.name);
       text += nameText(pc.name);
+      if (o.splitAsserts() && !pc.conjunct.empty()) {
+        rec.str("conjunct", pc.conjunct);
+        text += " conjunct=" + pc.conjunct;
+      }
+      if (!pc.ctx.empty()) {
+        rec.str("ctx", pc.ctx);
+        text += ctxFieldText(pc.ctx);
+      }
       if (o.splitAsserts()) {
-        if (!pc.conjunct.empty()) {
-          rec.str("conjunct", pc.conjunct);
-          text += " conjunct=" + pc.conjunct;
-        }
         rec.snum("assumed", pc.assumed);
         text += " assumed=" + std::to_string(pc.assumed);
       }
@@ -2084,6 +2142,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     const std::string &conj = partChecks[i].conjunct;
     if (o.splitAsserts() && !conj.empty())
       rec.str("conjunct", conj);
+    // the unroll context of its assert (only for a copy in one): the
+    // copies of one assert share at=, inlined-at= and name=
+    const std::string &actx = partChecks[i].ctx;
+    if (!actx.empty())
+      rec.str("ctx", actx);
     // --split-asserts: how many asserts the part assumes (a lemma chain:
     // the part checks its assert under these)
     if (o.splitAsserts())
@@ -2093,17 +2156,18 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         .str("time", llvm::formatv("{0:f3}", r.seconds).str());
     std::string text =
         o.splitAsserts()
-            ? llvm::formatv("split-asserts.part: {0} at={1}{7}{8}{6} "
+            ? llvm::formatv("split-asserts.part: {0} at={1}{7}{8}{6}{9} "
                             "assumed={2} result={3} status={4} time={5:f3}",
                             i, r.at, partChecks[i].assumed, r.result, r.status,
                             r.seconds,
                             conj.empty() ? std::string() : " conjunct=" + conj,
-                            inlinedAtText(atInlined), nameText(atName))
+                            inlinedAtText(atInlined), nameText(atName),
+                            ctxFieldText(actx))
                   .str()
-            : llvm::formatv("check-inb.part: {0} id={1} at={2}{6} "
+            : llvm::formatv("check-inb.part: {0} id={1} at={2}{6}{7} "
                             "result={3} status={4} time={5:f3}",
                             i, r.checkId, r.at, r.result, r.status, r.seconds,
-                            inlinedAtText(atInlined))
+                            inlinedAtText(atInlined), ctxFieldText(actx))
                   .str();
     if (r.solveSeconds >= 0) {
       rec.str("solve_time", llvm::formatv("{0:f3}", r.solveSeconds).str());

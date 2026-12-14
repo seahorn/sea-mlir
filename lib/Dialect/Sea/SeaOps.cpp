@@ -261,8 +261,9 @@ struct SimplifyCondBr : OpRewritePattern<CondBrOp> {
     // reports) go to the new branch
     auto n = dyn_cast<NameLoc>(op.getLoc());
     const bool merged = n && n.getName().getValue() == "sea.assert";
-    // the br is not that assert (kAssertIdAttr, "sea.assert_id", and
-    // kPremiseAttr, "sea.premise", Passes.h)
+    // the br is not that assert (kAssertIdAttr, "sea.assert_id",
+    // kPremiseAttr, "sea.premise", and kAssertCtxAttr, "sea.assert_ctx",
+    // Passes.h)
     const bool dropAssertId =
         merged && matchPattern(op.getCondition(), m_One());
     auto toBr = [&](ValueRange args, Block *dest,
@@ -271,6 +272,7 @@ struct SimplifyCondBr : OpRewritePattern<CondBrOp> {
       if (dropAssertId) {
         marks.erase("sea.assert_id");
         marks.erase("sea.premise");
+        marks.erase("sea.assert_ctx");
       }
       DictionaryAttr kept = marks.getDictionary(op->getContext());
       auto br = rewriter.replaceOpWithNewOp<BrOp>(op, args, dest);

@@ -288,12 +288,13 @@ private:
 
 /// The discardable attributes of \p op for the op that replaces it; with
 /// \p noFailure (a merged assert's branch that is no failure site any
-/// more): without the assert id and the premise mark.
+/// more): without the assert id, the premise mark and the unroll context.
 DictionaryAttr marksOf(Operation *op, bool noFailure) {
   NamedAttrList marks(op->getDiscardableAttrDictionary());
   if (noFailure) {
     marks.erase(kAssertIdAttr);
     marks.erase(kPremiseAttr);
+    marks.erase(kAssertCtxAttr);
   }
   return marks.getDictionary(op->getContext());
 }

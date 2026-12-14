@@ -367,7 +367,7 @@ lowered to the end and run as a sea-vc process of its own, with the
 command line's solver and options. It prints, per part as it ends,
 
 ```text
-split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] assumed=<n> result=<r> status=<s> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]] [error=<kind>]
+split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] [ctx=[i,...]] assumed=<n> result=<r> status=<s> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]] [error=<kind>]
 ```
 
 `at=` is the part's assert location (the recovered sassert's; of an
@@ -376,7 +376,9 @@ innermost caller first), `name=` the name of that location when it has
 one (a `loc("<name>"(...))`; on a recovered assert, the exporter's name
 of the condition's value),
 `conjunct=` (only on a part made of a split condition) which conjunct of
-how many it is, and `assumed=` the number of asserts on a path to it
+how many it is, `ctx=` (only on a copy `--unroll` made of an assert in a
+loop; jsonl `ctx`, the manifest's part entry `ctx`) the context of the
+copy, as on the `nondet:` lines (Unroll.md, "Names"), and `assumed=` the number of asserts on a path to it
 that the part assumes. The model lines of a part that printed them (a sat
 answer; a part whose replay is impossible may print them too) follow its
 line: the part's
@@ -387,7 +389,7 @@ An assert settled before any solver has a line too, `result=unsat
 status=0` and no time:
 
 ```text
-split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] [assumed=<n>] result=unsat status=0 folded=part|split
+split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] [ctx=[i,...]] [assumed=<n>] result=unsat status=0 folded=part|split
 ```
 
 `folded=part`: the optimize of its own part folded its assert to true
@@ -400,7 +402,8 @@ assert after the memory lowering has a line (the manifest's `counters`
 count them, `asserts`); `split-asserts.parts:` counts the parts run only.
 `--split-asserts-log` adds `split-asserts.assumed: <i> <loc> ...` with
 the asserts the part assumes: each by its location, its name when it has
-one and `part=<j>`, the part that checks it. A part that
+one, its unroll context (`ctx=`) when it has one and `part=<j>`, the
+part that checks it. A part that
 `--split-asserts-max-time` did not start has a line with
 `result=skipped reason=max-time`. The full set of lines is in
 [the output formats](../reference/output-formats.md). Without
@@ -447,6 +450,7 @@ can be copied from the output of a run without the option:
 | `at=<loc>` | `at=`, as printed (`<file>:<line>:<col>`) |
 | `inlined-at=<loc>,...` | `inlined-at=`, the whole list as printed |
 | `conjunct=<i>/<n>` | `conjunct=` |
+| `ctx=[i,...]` | `ctx=`, the unroll context of the assert's copy, compared as a context |
 | `part=<i>` | the number after `split-asserts.part:` |
 
 An assert matches when every given field equals its own; a field the
@@ -454,14 +458,26 @@ assert's line does not have (`name=` of an unnamed assert) matches
 nothing. Exactly one assert must match. A name or location that contains a blank
 cannot be written as a field; select it by `part=`. Unrolled copies of
 one assert share `at=`, `name=` and `inlined-at=` and are told apart by
-`part=`. With none the run stops with
+`ctx=` (a name alone matches every copy: ambiguous); `ctx=[]` is a
+syntax error (an assert outside every unrolled copy has no `ctx=`).
+With none the run stops with
 error `vc.split-asserts-only-none`, with several with
 `vc.split-asserts-only-ambiguous`, status 1 and no part run; both list
 the candidates as selectors (the matches, or the first ten asserts). One
 name at several call sites (a helper inlined twice) or several
 conjuncts of one site are told apart by adding `inlined-at=` or
-`conjunct=`; `part=` tells apart any two, but its number holds only for
-the same input and options. A malformed selector (an unknown field, an
+`conjunct=`, the copies of one assert by `ctx=`; `part=` tells apart any
+two, but its number holds only for the same input and options. The
+identity this promises: `at=` with `inlined-at=`, `conjunct=` and `ctx=`
+names one assert of the program, unless two asserts of the input share a
+location (one macro expansion: select by `part=`), for every run with
+the same input and the same lowering options; the context of iteration i is the same for
+every bound above i (Unroll.md), so a selector with `ctx=` survives a
+change of the bounds. `name=` with `ctx=` names one when the name is
+unique in the program as written (an application's `apply.L.k.requires`
+is, Lemmas.md). A copy whose condition becomes constant after unrolling
+is folded before the split marks its asserts and gets no line, so
+selecting it by `ctx=` gives `vc.split-asserts-only-none`. A malformed selector (an unknown field, an
 empty value, a field twice) is `vc.split-asserts-only-syntax`; the
 option without `--split-asserts` is `vc.split-asserts-config`.
 
