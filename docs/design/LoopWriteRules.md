@@ -1191,6 +1191,17 @@ fixes beyond the text above:
   entry only for a program that accesses a data memory, section 4.5);
   the loop's rule entry names the program,
   `pair_program`;
+- the pair program carries `sea.pair_iteration = {program = "<p>",
+  asserts = <n>}`, n the length of `assumed` (the asserts of the
+  iteration program it assumes: `sea.loop.rank` alone for pair alone,
+  also `sea.loop.within` / `.tile` / `.count` and the summary's with
+  other rules in the run, so its unsat flips with the rules asked).
+  sea-vc reads it before any pass and prints
+  `assume.pair-iteration: program=<p> asserts=<n>` on every run of the
+  pair program (one query: the VC's ledger lines; `--split-asserts` and
+  `--check-inb`: a job line, and `pair-iteration` in `under=`), none for
+  n = 0. Discharged by the iteration program's own run (every assert
+  unsat); a malformed attribute is error `vc.pair-iteration-attr`;
 - `instrument-only` with pair adds the write-once claim: W =
   `sea.mem.const 0 shadow` before the loop, appended to the loop's state
   (the head's argument after the other state components; the `inv`

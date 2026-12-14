@@ -1155,6 +1155,14 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
                                  q->getOperation());
     json::Array assumed, dropped;
     assumeAsserts(*q, info.disjoint, assumed, dropped);
+    // what the pair program's answer rests on, for sea-vc's
+    // assume.pair-iteration line (the manifest's rests_on, on the program)
+    Builder pb(q->getContext());
+    (*q)->setAttr(kPairIterationAttr,
+                  pb.getDictionaryAttr(
+                      {pb.getNamedAttr("program", program.getSymNameAttr()),
+                       pb.getNamedAttr("asserts", pb.getI64IntegerAttr(int64_t(
+                                                      assumed.size())))}));
     ++n.pairPrograms;
     if (!opts.manifestPrograms)
       return success();

@@ -1192,7 +1192,9 @@ loops with those head ids, before summarization:
   are unmarked in G (`sea.pair.disjoint`). Every other assert of the
   pair program is an assume, so its unsat proves that no byte is written
   by two iterations only together with the iteration program and the
-  `--check-inb` jobs of both programs (the manifest's `rests_on`). Under `instrument-only` pair adds the
+  `--check-inb` jobs of both programs (the manifest's `rests_on`); every
+  sea-vc run of the pair program says so, `assume.pair-iteration:
+  program=<p> asserts=<n>` (LoopWriteRules.md, section 6). Under `instrument-only` pair adds the
   write-once claim instead: a shadow memory in the loop's state, checked
   and marked at each write (`sea.loop.once`), for bounded runs.
 - pair of two loops, `pair=<h1>+<h2>` (L1 before L2, L2's memory L1's

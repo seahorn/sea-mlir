@@ -411,6 +411,8 @@ LEDGER (lines an answer rests on; read them after every unsat):
   assume.lemma-obligations: lemmas=<n>   obligations unchecked: --reach /
     R_T (ensures assumed), --check-inb / --check-align / --check-ptr-index
     (requires => ensures assumed)
+  assume.pair-iteration: program=<p> asserts=<n>   a pair program assumes
+    n asserts of iteration program <p>: unsat needs <p> unsat too
   assume.memset-bound: count=<n> bound=<K> symbolic lengths <= K (no --seam)
   assume.symbolic-size-bound: allocs=<n> room=<r>   sizes <= room
   assume.ptr-meta-intact / ptr-int-copy-inb / ptrint-provenance /

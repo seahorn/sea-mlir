@@ -41,9 +41,23 @@ Each item is described in full in its entry below.
   `counters.asserts` count these asserts too: `asserts` is every assert
   of the program as given plus the premise asserts the memory lowering
   made, `asserts = parts + folded`.
+- New line `assume.pair-iteration: program=<p> asserts=<n>` on every
+  sea-vc run of a pair program of `sea-summarize-loops` (`pair=`): with
+  the VC's `assume.*` lines in one query (BRUNCH_STAT
+  `assume.pair-iteration-program` / `-asserts`), a job line under
+  `--split-asserts` / `--check-inb`, whose `under=` (and the check-inb
+  manifest's `discharge.under`) lists `pair-iteration`.
 
 ### Changes
 
+- A pair program of `sea-summarize-loops` (`pair=`) carries
+  `sea.pair_iteration = {program, asserts}`, and sea-vc prints
+  `assume.pair-iteration: program=<p> asserts=<n>` on every run of it:
+  its unsat holds only when the `n` asserts of the iteration program it
+  assumes hold, and which ones depends on the other rules of the run
+  (pair alone: `sea.loop.rank`; with effect also `sea.loop.within` /
+  `.tile` / `.count`). Before, only the manifest's `rests_on` said so
+  (docs/design/LoopWriteRules.md, section 6).
 - `link.signature-mismatch` prints both signatures: `@<f> of side file
   '<file>' has the signature <found>, expected <sig> as the declaration
   at <loc>` (was `has another signature than at <loc>`). The text of

@@ -84,7 +84,7 @@ BOUNDED: {{^}}result: unsat
 RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 pair=1 strip-markers=true manifest=mp.json' fill.mlir -o obl-pair.mlir
 RUN: FileCheck %s --check-prefix=PAIRMOD < obl-pair.mlir
 PAIRMOD-DAG: sea.program @fill {
-PAIRMOD-DAG: sea.program @fill.pair.1 {
+PAIRMOD-DAG: sea.program @fill.pair.1 attributes {sea.pair_iteration = {asserts = 4 : i64, program = "fill"}} {
 PAIRMOD-DAG: sea.func private @fill.loop.1.rank(i64, i64) -> i64
 RUN: %python -c "import json,sys; p=json.load(open(sys.argv[1]))['programs']['fill.pair.1']; print('kind', p['kind']); [print('rests_on', r.get('asserts', r.get('check')), r['program'], *[a['at_name'] for a in r.get('assumed', [])], '/', *[a['at_name'] for a in r.get('dropped', [])]) for r in p['rests_on']]" mp.json | FileCheck %s --check-prefix=PAIRMAN
 PAIRMAN: kind pair

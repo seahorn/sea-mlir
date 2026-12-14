@@ -237,6 +237,12 @@ struct JobOptions {
   /// manifest's discharge.under), since its parts drop the program's
   /// sea.lemmas
   uint64_t lemmaObligations = 0;
+  /// a pair program of sea-summarize-loops (sea-vc's
+  /// assume.pair-iteration): the iteration program and the number of its
+  /// asserts the pair program assumes (0: none, not a pair program); the
+  /// job prints the line and lists `pair-iteration` in under=
+  std::string pairIterationProgram;
+  uint64_t pairIterationAsserts = 0;
   /// the input file (for the manifest: its path and hash) and the job's
   /// own command line (argv[1..])
   std::string source;
@@ -1645,6 +1651,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // --split-asserts)
   if (o.lemmaObligations)
     jobUnder.insert("lemma-obligations");
+  // a pair program: the iteration program's asserts, assumed
+  if (o.pairIterationAsserts)
+    jobUnder.insert("pair-iteration");
   // the lowering's explicit assumptions: the job's own `*-assume` warnings
   for (const std::string &k : diag::warningKinds())
     if (llvm::StringRef(k).ends_with("-assume"))
@@ -2438,6 +2447,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (o.lemmaObligations)
       out.lines() << "assume.lemma-obligations: lemmas=" << o.lemmaObligations
                   << "\n";
+    if (o.pairIterationAsserts)
+      out.lines() << "assume.pair-iteration: program=" << o.pairIterationProgram
+                  << " asserts=" << o.pairIterationAsserts << "\n";
     if (o.splitAsserts()) {
       // what the parts' answers rest on, as one list
       out::Record rec("split-asserts.under");

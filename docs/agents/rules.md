@@ -52,7 +52,10 @@ Verify under named assumptions; never drop one silently.
   applications without their obligations checked: `--reach`, or a
   lowered program with an obligation's asserts gone, an R_T; discharged
   by the program's own run, `sea-vc --lower`; `--split-asserts` lists it
-  in `under=`; docs/design/Lemmas.md),
+  in `under=`; docs/design/Lemmas.md), `assume.pair-iteration` (a pair
+  program of sea-summarize-loops assumes asserts of its iteration
+  program, `program=<p> asserts=<n>`; discharged by `<p>`'s own run;
+  the jobs list it in `under=`; docs/design/LoopWriteRules.md, 6),
   `seam.ptrint`, and any `seam.premises: off (fallback ...)` or
   `seam.premises: off (lowering: ...)`.
 - Front-end annotations (`align`, and the `inbounds`, `nusw` and `nuw`

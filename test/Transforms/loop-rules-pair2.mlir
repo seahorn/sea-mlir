@@ -64,7 +64,7 @@
 // SRULE-NEXT: "status": "applied"
 // SRULE: "head": "5",
 // SRULE: "pair_program": "hv.pair.1.5",
-// S-LABEL: sea.program @hv.pair.1.5 {
+// S-LABEL: sea.program @hv.pair.1.5 attributes {sea.pair_iteration
 // S: %[[N:[0-9]+]] = sea.and
 // S: %[[SA:[0-9]+]] = sea.nondet "sea.pair.a.state" [6] : i32
 // S-NEXT: sea.mem.nondet "sea.pair.a.state" [7]
@@ -140,8 +140,8 @@
 // RUN: %{rules}='pair=1+5,5+9 strip-markers=true manifest=%t/t.json' %t/tri.mlir -o %t/t.mlir
 // RUN: sea-opt %t/t.mlir | FileCheck %s --check-prefix=TRI
 // TRI: sea.program @tri {
-// TRI-DAG: sea.program @tri.pair.1.5 {
-// TRI-DAG: sea.program @tri.pair.5.9 {
+// TRI-DAG: sea.program @tri.pair.1.5 attributes {sea.pair_iteration
+// TRI-DAG: sea.program @tri.pair.5.9 attributes {sea.pair_iteration
 // RUN: not %{rules}='pair=1+9 strip-markers=true manifest=%t/t2.json' %t/tri.mlir -o %t/t2.mlir 2>&1 | FileCheck %s --check-prefix=TRICHAIN
 // TRICHAIN: loops 1+9 of program @tri refused: the second loop's written memory does not descend from the first loop's exit memory {{.*}}[summarize.pair-chain]
 // RUN: not %{rules}='pair=1+5,5+9 instrument-only=true manifest=%t/t3.json' %t/tri.mlir -o %t/t3.mlir 2> %t/t3.err
@@ -186,7 +186,7 @@
 // first loop's exit block to the second loop directly, is refused.
 // RUN: %{rules}='pair=1+6 strip-markers=true manifest=%t/a.json' %t/apart.mlir -o %t/a.mlir
 // RUN: sea-opt %t/a.mlir | FileCheck %s --check-prefix=APART
-// APART: sea.program @apart.pair.1.6 {
+// APART: sea.program @apart.pair.1.6 attributes {sea.pair_iteration
 // RUN: not %{rules}='pair=1+6 instrument-only=true manifest=%t/a2.json' %t/apart.mlir -o %t/a2.mlir 2>&1 | FileCheck %s --check-prefix=APARTONCE
 // APARTONCE: loops 1+6 of program @apart refused: the second loop is not in the block the first loop exits to {{.*}}[summarize.pair-cfg]
 

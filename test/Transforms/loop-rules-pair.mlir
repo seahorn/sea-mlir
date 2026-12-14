@@ -61,7 +61,7 @@
 // S-LABEL: sea.program @px {
 // S: sea.call @px.loop.1.rank
 // S: sea.assert
-// S-LABEL: sea.program @px.pair.1 {
+// S-LABEL: sea.program @px.pair.1 attributes {sea.pair_iteration
 // The prefix, then A: a fresh state with Inv; the loop's block keeps its
 // ids.
 // S: %[[N:[0-9]+]] = sea.nondet "n" [1] : i32

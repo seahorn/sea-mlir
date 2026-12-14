@@ -45,6 +45,14 @@ inline constexpr llvm::StringLiteral kSummaryCutQueryAttr =
 inline constexpr llvm::StringLiteral kSummaryGeneratedAttr =
     "sea.summary.generated";
 
+/// On a pair program (pair=): a dictionary {program = the iteration
+/// program's name, asserts = the number of its asserts the pair program
+/// assumes (i64; the manifest's rests_on `assumed`, one per location)}.
+/// Its unsat holds only when those asserts hold: sea-vc reports it as
+/// `assume.pair-iteration: program=<p> asserts=<n>`
+/// (docs/design/LoopWriteRules.md, section 6).
+inline constexpr llvm::StringLiteral kPairIterationAttr = "sea.pair_iteration";
+
 /// What sea-summarize-loops did to a program.
 struct SummarizeCounts {
   /// loops replaced by their summary

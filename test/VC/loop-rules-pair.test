@@ -28,6 +28,24 @@
 // PROVED-NOT: summary-cex
 // PROVED: result: unsat
 // RUN: FileCheck %s --check-prefix=FMAN < %t/f.json
+// sea-vc names what a pair program's answer rests on: the asserts of the
+// iteration program it assumes, as many as the manifest's rests_on
+// `assumed` (assume.pair-iteration; also on the check jobs' lines and in
+// under=). The iteration program has no such line. Pair-only, the pair
+// program assumes the rank alone (below, stepinv).
+// RUN: %{vc} --program=fill.pair.1 %t/f.mlir > %t/fp1.txt
+// RUN: %python -c "import json,re,sys; n=len(json.load(open(sys.argv[1]))['programs']['fill.pair.1']['rests_on'][0]['assumed']); l=[x for x in open(sys.argv[2]) if x.startswith('assume.pair-iteration:')]; assert l == ['assume.pair-iteration: program=fill asserts=%d\n' % n] and n > 1, (n, l)" %t/f.json %t/fp1.txt
+// RUN: %{vc} --program=fill.pair.1 %t/f.mlir --format=jsonl > %t/fp1.jsonl
+// RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/fp1.txt --jsonl %t/fp1.jsonl
+// RUN: %{vc} --program=fill %t/f.mlir | FileCheck %s --check-prefix=NOPAIR
+// RUN: %{vc} --program=fill.pair.1 --split-asserts %t/f.mlir | FileCheck %s --check-prefix=PAIRJOB --check-prefix=PAIRSPLIT
+// RUN: %{vc} --ackermannize=off --check-inb --program=fill.pair.1 %t/f.mlir | FileCheck %s --check-prefix=PAIRJOB --check-prefix=PAIRINBJOB
+// NOPAIR-NOT: assume.pair-iteration
+// NOPAIR: result: unsat
+// PAIRJOB: assume.pair-iteration: program=fill asserts=
+// PAIRSPLIT: split-asserts.under: {{.*}}pair-iteration
+// PAIRINBJOB: check-inb.discharges: {{.*}}under={{.*}}pair-iteration
+// PAIRJOB: result: unsat
 // FMAN: "fill.pair.1": {
 // FMAN: "rests_on": [
 // FMAN: "assumed": [
@@ -59,6 +77,7 @@
 // replays the double write of the source at sea.loop.once.
 // RUN: %{vc} --program=stepinv %t/m.mlir | FileCheck %s --check-prefix=PROVED
 // RUN: %{vc} --program=stepinv.pair.1 %t/m.mlir | FileCheck %s --check-prefix=STEP
+// STEP: assume.pair-iteration: program=stepinv asserts=1{{$}}
 // RUN: %{vc} --unroll=2 --program=stepinv %t/mp.mlir | FileCheck %s --check-prefix=STEPONCE
 
 // A store of the value the byte already holds (0, over the cleared

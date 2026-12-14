@@ -3943,6 +3943,28 @@ int main(int argc, char **argv) {
       if (reach || missing)
         lemmaObligationsAssumed = ls.size();
     }
+  // a pair program of sea-summarize-loops (pair=): the asserts of the
+  // iteration program it assumes (assume.pair-iteration), read before any
+  // pass: its unsat holds only when they hold (LoopWriteRules.md, 6)
+  std::string pairIterationProgram;
+  uint64_t pairIterationAsserts = 0;
+  if (program)
+    if (auto d =
+            program->getAttrOfType<DictionaryAttr>(sea::kPairIterationAttr)) {
+      auto p = d.getAs<StringAttr>("program");
+      auto n = d.getAs<IntegerAttr>("asserts");
+      if (!p || !n || n.getInt() < 0) {
+        sea::diag::error("vc.pair-iteration-attr",
+                         "the program's " + sea::kPairIterationAttr +
+                             " is not {program = <name>, asserts = <n>}",
+                         program.getLoc());
+        return 1;
+      }
+      if (n.getInt() > 0) {
+        pairIterationProgram = p.getValue().str();
+        pairIterationAsserts = n.getInt();
+      }
+    }
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
        !seamRowGroup || !seamShadowIndex || !seamCancelNeg ||
        !seamShadowKeyIn || !seamShadowKeyCopy || seamCheckInbPremise ||
@@ -4481,6 +4503,8 @@ int main(int argc, char **argv) {
     // --vcgen-only: the parts and the manifest, no part run
     jo.prepareOnly = vcgenOnly;
     jo.lemmaObligations = lemmaObligationsAssumed;
+    jo.pairIterationProgram = pairIterationProgram;
+    jo.pairIterationAsserts = pairIterationAsserts;
     jo.source = inputFilename;
     for (int i = 1; i < argc; ++i)
       jo.jobArgs.push_back(argv[i]);
@@ -7508,6 +7532,12 @@ int main(int argc, char **argv) {
       if (lemmaObligationsAssumed)
         vcAssumes.site(Name::LemmaObligations, "lemmas",
                        lemmaObligationsAssumed);
+      // a pair program: the iteration program's asserts it assumes
+      if (pairIterationAsserts) {
+        vcAssumes.site(Name::PairIteration, "program",
+                       llvm::StringRef(pairIterationProgram));
+        vcAssumes.site(Name::PairIteration, "asserts", pairIterationAsserts);
+      }
       vcAssumes.report(r);
       if (sem.seam()) {
         // whether the premises are on, always visible: the accesses they
