@@ -40,6 +40,7 @@ jq one-liners:
   sea-vc p.mlir --format=jsonl | jq -r 'select(.kind=="result").value'
   ... | jq -c 'select(.kind=="replay") | {status, at, path}'
   ... | jq -r 'select(.kind=="print") | [.path, .repr] | @tsv'
+  ... | jq -r 'select(.kind=="print" and (.scope//""|startswith("loop."))) | .text'   # a summarized loop's values
   ... | jq 'select(.kind=="stat" and (.key|startswith("seam.rule."))) | {(.key): .value}'
   ... | jq -s 'map(select(.kind=="stat" and (.brunch|not))) | map({(.key): .value}) | add'
 ```

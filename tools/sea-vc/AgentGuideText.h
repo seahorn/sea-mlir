@@ -174,6 +174,11 @@ PRINTS (show values in the counterexample; the VC ignores them):
   --print=lines|tree|off, --print-limit=N (default 1000), --print-locs,
   --print-refs=weak|strong (convert before the lowering; default asis)
   Keep names between tools: sea-opt --mlir-print-debuginfo.
+  A summarized loop prints what its obligations read (strong, made by
+  sea-summarize-loops, also with strip-markers): print: loop.<head>.<w>.
+  <name> = .., w = init (s0), in, state (fresh s), next (loop.next's
+  values), exit.<j>; name = the block argument's loc name, else its
+  position (docs/design/PureLoops.md, "Replay prints").
 
 LOCATIONS (<where> in assert-at, assert-op, assert-path, print at=):
   the op's source position, else its position in the .mlir file, `-` if none;
@@ -867,6 +872,8 @@ SESSION:
 JQ (on run.jsonl):
   jq -c 'select(.kind=="replay") | {status, at, path}'
   jq -r 'select(.kind=="print") | [.path, .repr] | @tsv'
+  jq -r 'select(.kind=="print" and (.scope//""|startswith("loop.")))
+         | .text'                  a summarized loop's values
   jq -c 'select(.kind=="stat" and (.key|startswith("assume.")))'
   jq 'select(.kind=="stat" and (.key|startswith("seam.rule."))) | {(.key): .value}'
   jq -s 'map(select(.kind=="stat" and (.brunch|not))) | map({(.key): .value}) | add'
@@ -970,7 +977,8 @@ STATUS (code: condition -> meaning -> next step):
      -> raise those loops' bounds: --agent=unroll step 4
   10 (--summarize-loops) sat of the summarized program, no run of the
      original confirms it (summary-cex: unconfirmed, result: unknown)
-     -> inconclusive
+     -> inconclusive; print: loop.<head>.* lines show the values the
+        failed obligation read (state, next, exit.<j>)
      -> unroll those loops instead (--unroll) for a concrete run
   Split (--split*): the verdict's status (0, 3); a part's status 1, 2,
   4, 5 or 6 stops the split with it.

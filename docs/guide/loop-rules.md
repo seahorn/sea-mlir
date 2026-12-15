@@ -756,14 +756,25 @@ replay: assert-failed
 replay: assert-at: fill-bad.mlir:23:11
 replay: assert-op: fill-bad.mlir:23:11 name=sea.loop.within
 replay: assert-path: fill-bad.mlir:17:5
+print: loop.1.init.0 = 0 : ui64
+print: loop.1.in.0 = 4 : ui64
+print.object: stack.1 kind=stack size=64 at=fill-bad.mlir:11:8 base=0xbfffff80
+print: loop.1.in.1 = &stack.1[0]
+print: loop.1.state.0 = 1 : ui64
 validate: checked=27 mismatches=0 dontcare=0
 result: sat
 ```
 
-`name=sea.loop.within` says which obligation failed. In the run shown, the
-memset of the iteration with `i = 1` (`sea.summary.state`, the arbitrary state the
-iteration starts from) writes the bytes `[9, 17)`, which leave its tile
-`[8, 16)`.
+`name=sea.loop.within` says which obligation failed. The `print:` lines
+are the pass's: the values of loop `1` that the obligations read, `init`
+the state the loop starts with, `in` its inputs, `state` the arbitrary
+state the iteration starts from, and, when the run gets that far,
+`next` the state `loop.next` passes and `exit.<j>` the values of an
+exit. Each value is named by its block argument's location name
+(`^head(%i: i64 loc("i"), ...)` gives `loop.1.state.i`), else by its
+position; memories are not printed. In the run shown, the memset of the
+iteration with `i = 1` (`loop.1.state.0`) writes the bytes `[9, 17)`,
+which leave its tile `[8, 16)`.
 The replay is exact on the obligation program. The state comes from the
 invariant, not from a run, so for the source program a `sat` is a
 state that the invariant allows; it is a run of the source only if that

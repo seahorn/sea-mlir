@@ -549,8 +549,11 @@ Run run(sea::ProgramOp p, Source &src, Block *head) {
   if (r.assertLoc)
     if (auto n = sea::locNameOf(*r.assertLoc))
       out.assertName = *n;
+  // not the summarized program's replay prints (scopes `loop.<head>.*`,
+  // PureLoops.md "Replay prints"): the original has no counterpart
   for (const sea::PrintRecord &pr : r.prints)
-    out.prints.push_back(pr.text);
+    if (!llvm::StringRef(pr.path).starts_with("loop."))
+      out.prints.push_back(pr.text);
   return out;
 }
 

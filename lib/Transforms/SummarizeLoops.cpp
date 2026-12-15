@@ -27,6 +27,18 @@
 // once per use (Inv three times, Post_j twice); the verifier made them
 // pure integer ops that cannot fail.
 //
+// Replay prints (PureLoops.md, "Replay prints"): strong sea.print ops in
+// scopes `loop.<head>.<what>` (`loop.#<index>` without block ids) show
+// the values each obligation reads: `init` (s0) and `in` (x) before
+// Init, `state` (the fresh s) after its assume, `next` (s') and
+// `exit.<j>` (v) in the terminator's block, as soon as the values are
+// defined (before the loop rules' asserts there and the obligation). A
+// value is tagged by its block argument's NameLoc name (as the
+// manifest's `name`), else by its position; memories are not printed
+// (no range to show). Their operands are values the obligations or the
+// exit branches use already, and OpSem encodes no print: the query is
+// byte-identical without them (test/VC/loop-summary-prints.mlir).
+//
 // Fresh values (D6). The fresh state and v' are sea.nondet (integers) or
 // sea.mem.nondet (memories) at new sites, numbered after every site of the
 // program (in loop order: the state, then each Post exit's values), with
@@ -391,8 +403,9 @@ public:
   /// `effect`, when set: the written memory's value at each exit is the
   /// effect's sea.box.set (docs/design/LoopWriteRules.md, section 4.2), never
   /// a fresh memory
+  /// `index`: the loop's pre-order index (its print scope without a head)
   void
-  summarize(LoopOp loop, json::Object *rec,
+  summarize(LoopOp loop, unsigned index, json::Object *rec,
             const llvm::DenseMap<Operation *, std::string> *ruleRoles = nullptr,
             const LoopEffectPlan *effect = nullptr);
 
@@ -428,18 +441,65 @@ private:
   Location named(StringRef what, Location loc) {
     return obligationLoc(what, loc);
   }
+  /// Strong prints of `vals` in the scope `<loopTag>.<what>`, each tagged
+  /// by `names[k]`; a memory is skipped (a sea.print shows a register
+  /// value). Nothing when no value is printable.
+  void printValues(Location loc, const Twine &what, ValueRange vals,
+                   ArrayRef<std::string> names) {
+    std::string scope = (loopTag + "." + what).str();
+    bool opened = false;
+    for (auto [v, name] : llvm::zip_equal(vals, names)) {
+      if (!isa<IntegerType, AddrType, PtrType, StructType>(v.getType()))
+        continue;
+      if (!opened)
+        PrintScopeOp::create(b, loc, b.getStringAttr(scope));
+      opened = true;
+      PrintOp::create(b, loc, ValueRange{v}, b.getStringAttr(name),
+                      StringAttr(), TypeAttr(), StringAttr(), ArrayAttr());
+    }
+    if (opened)
+      PrintEndOp::create(b, loc, b.getStringAttr(scope));
+  }
+  /// The builder at the first point of `t`'s block where every value of
+  /// `vals` is defined: after the last of them defined in the block, else
+  /// at its start (so a loop rule's assert before `t` fails after them).
+  void setPrintPoint(Operation *t, ValueRange vals) {
+    Block *blk = t->getBlock();
+    Operation *last = nullptr;
+    for (Value v : vals)
+      if (Operation *d = v.getDefiningOp(); d && d->getBlock() == blk)
+        if (!last || last->isBeforeInBlock(d))
+          last = d;
+    if (last)
+      b.setInsertionPointAfter(last);
+    else
+      b.setInsertionPointToStart(blk);
+  }
 
   ProgramOp program;
   OpBuilder b;
   uint64_t nextSite = 0;
   ArrayAttr star;
+  /// the print scope prefix of the loop being summarized
+  std::string loopTag;
   /// the program's memory classes before any loop was summarized (the
   /// fresh values' roles; a summary keeps every class's role)
   std::shared_ptr<MemoryRoles> roles;
 };
 
+/// The print tag of a loop value: the NameLoc name at the top of `v`'s
+/// location, else of `alias`'s (as the manifest's `name`), else `k`.
+static std::string printName(Value v, Value alias, unsigned k) {
+  if (auto n = dyn_cast<NameLoc>(v.getLoc()))
+    return n.getName().str();
+  if (alias)
+    if (auto n = dyn_cast<NameLoc>(alias.getLoc()))
+      return n.getName().str();
+  return std::to_string(k);
+}
+
 void Summarizer::summarize(
-    LoopOp loop, json::Object *rec,
+    LoopOp loop, unsigned index, json::Object *rec,
     const llvm::DenseMap<Operation *, std::string> *ruleRoles,
     const LoopEffectPlan *effect) {
   Location loc = loop.getLoc();
@@ -450,6 +510,17 @@ void Summarizer::summarize(
   SmallVector<Value> x(loop.getIns());
   SmallVector<Block *> exits(loop.getExits().begin(), loop.getExits().end());
   Region &inv = loop.getInv();
+  loopTag = "loop.";
+  if (ArrayAttr ids = blockIdsOf(head);
+      ids && !ids.empty() && isa<StringAttr>(ids[0]))
+    loopTag += cast<StringAttr>(ids[0]).str();
+  else
+    loopTag += "#" + std::to_string(index);
+  SmallVector<std::string> stateNames, inNames;
+  for (auto [k, a] : llvm::enumerate(loop.getStateArgs()))
+    stateNames.push_back(printName(a, {}, k));
+  for (auto [k, a] : llvm::enumerate(loop.getInArgs()))
+    inNames.push_back(printName(a, x[k], k));
 
   // P: Init, the fresh state, assume Inv
   b.setInsertionPoint(loop);
@@ -460,6 +531,8 @@ void Summarizer::summarize(
     m0 = s0[effect->memory];
     base = x[effect->base];
   }
+  printValues(loc, "init", s0, stateNames);
+  printValues(loc, "in", x, inNames);
   SmallVector<Value> args(s0);
   llvm::append_range(args, x);
   auto init =
@@ -479,6 +552,7 @@ void Summarizer::summarize(
   args.assign(s.begin(), s.end());
   llvm::append_range(args, x);
   AssumeOp::create(b, loc, apply(inv, args));
+  printValues(loc, "state", s, stateNames);
 
   // the body: inputs -> operands, sites at [*]
   for (auto [arg, v] : llvm::zip_equal(loop.getInArgs(), x))
@@ -509,6 +583,18 @@ void Summarizer::summarize(
 
   // the terminators, while the summary regions still exist
   for (Operation *t : terms) {
+    if (auto next = dyn_cast<LoopNextOp>(t)) {
+      setPrintPoint(t, next.getValues());
+      printValues(t->getLoc(), "next", next.getValues(), stateNames);
+    } else {
+      auto exit = cast<LoopExitOp>(t);
+      SmallVector<std::string> names;
+      for (auto [k, a] : llvm::enumerate(exits[exit.getExit()]->getArguments()))
+        names.push_back(printName(a, {}, k));
+      setPrintPoint(t, exit.getValues());
+      printValues(t->getLoc(), "exit." + Twine(exit.getExit()),
+                  exit.getValues(), names);
+    }
     b.setInsertionPoint(t);
     if (auto next = dyn_cast<LoopNextOp>(t)) {
       args.assign(next.getValues().begin(), next.getValues().end());
@@ -1432,7 +1518,7 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
   for (auto [l, i] : todo) {
     auto it = ruled.find(l);
     const LoopRuleOutcome *out = it == ruled.end() ? nullptr : &it->second;
-    s.summarize(l, opts.manifestLoops ? &recs[i] : nullptr,
+    s.summarize(l, i, opts.manifestLoops ? &recs[i] : nullptr,
                 out ? &out->assertRoles : nullptr,
                 out && out->effect ? &*out->effect : nullptr);
     // the rule asserts outside the body (effect over several loops)

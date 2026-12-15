@@ -12,7 +12,12 @@ Each item is described in full in its entry below.
   the `head` of the `sea.summary.generated` tag are the loop's name
   (match them against a loop entry's `name`, else its `head`).
   Unchanged without either.
-
+- The replay of a program `sea-summarize-loops` made (with or without
+  `strip-markers`) has more `print:` lines (jsonl `print` records): per
+  summarized loop, scopes `loop.<head>.init` / `.in` / `.state` / `.next`
+  / `.exit.<j>`. A harness that reads every `print:` line of such a
+  replay as its own selects by scope
+  (`select(.scope//""|startswith("loop.")|not)`).
 - `sea-lift-loops` drops trivial head arguments (every incoming value one
   value or the argument itself), so such an argument becomes an input of
   the lifted loop: `<h>@<k>` state indices after it shift down, and the
@@ -137,6 +142,19 @@ Each item is described in full in its entry below.
   and a program's `side_prefix` when given. Without the attribute and the
   option, names and output are unchanged (docs/design/PureLoops.md,
   "Loop names").
+- `sea-summarize-loops` prints the values its obligations read, so the
+  replay of a failing step shows the successor state and that of a
+  failing Post the exit values, without hand-written `sea.print`s:
+  strong prints in scopes `loop.<head>.<what>` (`loop.#<index>` without
+  block ids): `init` (the initial state) and `in` (the inputs) before
+  `sea.summary.init`, `state` (the fresh state), `next` (the values
+  `loop.next` passes) and `exit.<j>` (the values of `loop.exit j`), the
+  last two as soon as the values are defined in the terminator's block,
+  before the loop rules' asserts there. Each value is named by its block
+  argument's NameLoc, else by its position; memories are not printed. The
+  query is byte-identical without them. They stay in the plain
+  obligation program of `strip-markers=true`. Closes PureLoops.md O4
+  (docs/design/PureLoops.md, "Replay prints").
 - `sea-promote-allocas` / `sea-isolate-allocas`: an object kept for a
   reason that only says it is an array (`size`, `range-op`, `box-body`,
   `symbolic-offset`; such as the tiles a loop rule claims) no longer

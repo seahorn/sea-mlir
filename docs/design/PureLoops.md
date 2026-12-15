@@ -802,7 +802,8 @@ special forms, until a use needs more.
   ("sea.summary.exit") and `assume Post_j(x, s0, v')` when Post_j is
   given. The three obligation asserts carry the names `sea.summary.init`,
   `.step`, `.exit` (a NameLoc around the loop's or the terminator's
-  location), which a replay prints with the failing assert. The program
+  location), which a replay prints with the failing assert; strong
+  prints show the values they read ("Replay prints"). The program
   gets `sea.summarized = <n>`.
 - Refusals (warning `summarize.<why>`, the loop and its summary stay):
   `nested` (in a sea.loop body or a CFG loop: c is not a constant, so
@@ -1408,6 +1409,67 @@ manifest still needs `--mlir-print-debuginfo` or `--emit-bytecode`, since
 the pass refuses a manifest with text output without debug info,
 `-o /dev/null` included (`summarize.manifest-no-debuginfo`).
 
+### Replay prints
+
+A sat of an obligation says which assert failed; to read it one needs
+the values the assert read, most of which are no input of the replay:
+the successor state is computed in the body, and an exit value often
+too. `sea-summarize-loops` therefore adds print ops of those values to
+the iteration program, so neither the user nor a client inserts
+`sea.print`s by hand. Per summarized loop, scopes `loop.<head>.<what>`
+(`loop.#<index>`, the manifest's index, for a loop without block ids):
+
+| scope | values | where |
+|---|---|---|
+| `init` | s0 | in P, before `sea.summary.init` |
+| `in` | the ins x | in P, before `sea.summary.init` |
+| `state` | the fresh state s | in P, after `assume Inv(s, x)` |
+| `next` | s', the values of `loop.next` | in its block, once all are defined |
+| `exit.<j>` | v, the values of `loop.exit j` (every exit, with or without Post_j) | in its block, once all are defined |
+
+Each value is tagged by the NameLoc name of its block argument (the
+head's for s0, s and s'; the head's or the operand's for x; the exit
+block's for v), the manifest's `name`, else by its position:
+
+    print: loop.1.state.i = 9 : ui32
+    print: loop.1.next.i = 11 : ui32
+
+`next` and `exit.<j>` sit right after the last of their values defined
+in the terminator's block (at its start when none is), so they come
+before the loop rules' asserts at the terminator (`sea.loop.rank`,
+`sea.loop.count`, ...) and before the body's asserts that follow the
+values, and a failure of any of those shows them too. A memory is not
+printed (a sea.print shows a register value; a range would need an
+address and a length the pass does not know): its position is skipped.
+
+Strong prints, not weak ones: the successor and exit values are
+computed, rarely carry a name, and a weak print would need a fresh
+NameLoc (which renames the value's VC symbol) and would dangle where
+the lowering folds the value. The strong operands are values the
+obligations, the assume or the exit branch use already, and OpSem
+encodes no print, so the query is byte-identical without the prints
+(test/VC/loop-summary-prints.mlir; also checked over every summarized
+program of the tests and the loop-rule obligation programs, with and
+without `--seam`). A client that wants none runs `--print=off`, or
+`--print-refs=weak` (which renames, see Print.md).
+
+The prints are ordinary ops, so they stay in the plain obligation
+program of `strip-markers=true` and print in a client's own sea-vc
+run, and in sea-run. Not printed: the pair programs' copies of the
+body (`@<program>.pair.<head>`), the instrument-only program (no
+summary; its prints would be the source's), the fresh exit values v'
+(their `nondet:` lines show them). The oracles `sea-summarize-loops-test`,
+`sea-loop-effect-test` and `sea-loop-effect2-test` compare the prints
+of the original and the summarized program after the loop: they leave
+out the `loop.` scopes, which the original has no counterpart of.
+
+Names: the MLIR parser keeps no SSA names, so a hand-written program
+gets names only from locations (`^head(%i: i64 loc("i"), ...)`); a
+producer that has names (the SeaHorn exporter, a front end) puts them
+in NameLocs, and `--mlir-print-debuginfo` keeps them between tools.
+A value printed without one, and a value that `--print-refs=weak`
+leaves without one, are still a strong value at a stable position.
+
 ### Open decisions
 
 - O1. `strip-markers` without `manifest`: an error (implemented) or
@@ -1420,9 +1482,10 @@ the pass refuses a manifest with text output without debug info,
   a client hits the ambiguity.
 - O3. A sea-vc flag that strips. Recommendation: none; the two stages
   are the interface.
-- O4. Prints of the initial state, the ins, the successor state and the
-  exit values, emitted by the pass. Recommendation: a follow-up with a
-  use; the manifest's sites and types cover the fresh values.
+- O4. Closed: the pass prints the initial state, the ins, the fresh
+  state, the successor state and the exit values ("Replay prints"); the
+  use was a failing step whose replay showed neither the successor nor
+  the components' names.
 - O5. Two programs of one module that share a prefix and a loop name:
   refused (implemented), or one declaration that both call when the
   signatures match. Recommendation: refuse until a client runs mutants in

@@ -61,6 +61,8 @@ BAD: {{^}}solver-answer: sat
 BAD: {{^}}nondet: site=4 callee=sea.summary.state width=64 value=
 BAD: {{^}}replay: assert-failed
 BAD: {{^}}replay: assert-op: fill-bad.mlir:23:11 name=sea.loop.within
+BAD: {{^}}print: loop.1.in.0 = {{[0-9]+}} : ui64
+BAD: {{^}}print: loop.1.state.0 = {{[0-9]+}} : ui64
 BAD: {{^}}validate: checked={{[0-9]+}} mismatches=0
 BAD: {{^}}result: sat
 

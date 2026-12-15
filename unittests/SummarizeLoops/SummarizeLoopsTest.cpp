@@ -359,9 +359,13 @@ Run run(sea::ProgramOp p, Source &src, Block *head,
   Run out;
   out.status = sea::stringifyRunStatus(r.status).str();
   out.at = locText(r.at);
-  // the body prints nothing: these are the prints after the loop
+  // the body prints nothing: these are the prints after the loop, and
+  // the summarized program's replay prints (scopes `loop.<head>.*`,
+  // PureLoops.md "Replay prints"), which the original has no counterpart
+  // of: left out
   for (const sea::PrintRecord &pr : r.prints)
-    out.prints.push_back(pr.text);
+    if (!StringRef(pr.path).starts_with("loop."))
+      out.prints.push_back(pr.text);
   return out;
 }
 
