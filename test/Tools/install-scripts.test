@@ -1,0 +1,52 @@
+The utils/ scripts that user workflows name are installed as bin/sea-<name>
+(CMakeLists.txt, component sea-scripts; docs/Release.md, "What is
+installed"). The list here is independent of the install rules: a script
+dropped from the install, or one installed but not listed here, fails.
+Each installed copy runs on its own, away from the source tree (no import
+of a utils/ sibling).
+
+RUN: rm -rf %t && mkdir -p %t
+RUN: %cmake --install %sea_obj_root --component sea-scripts --prefix %t/prefix > %t/install.log
+RUN: ls %t/prefix/bin | FileCheck %s --check-prefix=BIN
+BIN: {{^}}sea-fuzz-driver{{$}}
+BIN-NEXT: {{^}}sea-fuzz-par{{$}}
+BIN-NEXT: {{^}}sea-gen-straddle-lemmas{{$}}
+BIN-NEXT: {{^}}sea-reduce-test{{$}}
+BIN-NEXT: {{^}}sea-seam-trail{{$}}
+BIN-NOT: {{.}}
+
+RUN: test -x %t/prefix/bin/sea-fuzz-driver
+RUN: test -x %t/prefix/bin/sea-fuzz-par
+RUN: test -x %t/prefix/bin/sea-gen-straddle-lemmas
+RUN: test -x %t/prefix/bin/sea-reduce-test
+RUN: test -x %t/prefix/bin/sea-seam-trail
+
+RUN: cd %t && %t/prefix/bin/sea-fuzz-driver --help | FileCheck %s --check-prefix=DRIVER
+DRIVER: usage: sea-fuzz-driver
+RUN: cd %t && %t/prefix/bin/sea-fuzz-par --help | FileCheck %s --check-prefix=PAR
+PAR: usage: sea-fuzz-par
+RUN: cd %t && %t/prefix/bin/sea-reduce-test --help | FileCheck %s --check-prefix=REDUCE
+REDUCE: usage: sea-reduce-test
+RUN: cd %t && %t/prefix/bin/sea-seam-trail --help | FileCheck %s --check-prefix=TRAIL
+TRAIL: usage: sea-seam-trail
+
+The installed generator writes the module the guide checks
+(docs/guide/lemmas.md).
+RUN: cd %t && %t/prefix/bin/sea-gen-straddle-lemmas --w 3 --load 5 --width 16 > %t/straddle.mlir
+RUN: %python %sea_src_root/utils/gen-straddle-lemmas.py --w 3 --load 5 --width 16 > %t/straddle-src.mlir
+RUN: diff %t/straddle.mlir %t/straddle-src.mlir
+RUN: FileCheck %s --check-prefix=GEN < %t/straddle.mlir
+GEN: sea.lemma @straddle_3_5
+
+docs/Release.md names each installed script.
+RUN: FileCheck %s --check-prefix=DOC < %sea_src_root/docs/Release.md
+DOC: ### What is installed
+DOC: `bin/sea-reduce-test`
+DOC: `bin/sea-gen-straddle-lemmas`
+DOC: `bin/sea-fuzz-par`
+DOC: `bin/sea-fuzz-driver`
+DOC: `bin/sea-seam-trail`
+DOC: The following are not installed:
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

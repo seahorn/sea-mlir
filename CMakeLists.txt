@@ -192,10 +192,19 @@ add_subdirectory(test)
 
 # sea-vc --config profiles (docs/Profiles.md): example config files
 install(DIRECTORY profiles/ DESTINATION share/sea-mlir/profiles)
-# sea-reduce's interestingness tests (docs/Reducer.md), for minimizing bug
-# reports; finds the tools next to itself. The other utils/ scripts are
-# development tools of the source tree (docs/Release.md).
-install(PROGRAMS utils/reduce-test.py DESTINATION bin RENAME sea-reduce-test)
+# The utils/ scripts of user workflows, installed as bin/sea-<name>
+# (docs/Release.md, "What is installed"; Python 3 standard library only):
+# sea-reduce's interestingness tests (docs/Reducer.md; finds the tools next
+# to itself), the straddle lemma generator (docs/guide/lemmas.md), the
+# parallel fuzzer and the --fuzz-serve driver (docs/reference/fuzzing.md)
+# and the SeaM rule trail reader (sea-vc --seam-trail). The other utils/
+# scripts are development tools of the source tree. Component sea-scripts:
+# test/Tools/install-scripts.test installs it alone; utils/release-check.sh
+# checks the full install.
+foreach(_script reduce-test gen-straddle-lemmas fuzz-par fuzz-driver seam-trail)
+  install(PROGRAMS utils/${_script}.py DESTINATION bin
+    RENAME sea-${_script} COMPONENT sea-scripts)
+endforeach()
 # documentation
 install(FILES README.md CHANGELOG.md LICENSE DESTINATION share/doc/sea-mlir
   OPTIONAL)

@@ -209,7 +209,7 @@ The details behind the `sea-vc --help` category `seam` and the workflow topics o
                                  #   in t.jsonl, the term DAG in
                                  #   t.jsonl.terms; --seam-trail-text adds
                                  #   the printed terms. Query it with
-                                 #   utils/seam-trail.py (--agent)
+                                 #   sea-seam-trail (--agent)
   sea-vc p.mlir --lower --seam --seam-trace=row.store-skip,cmp.*   # print
                                  #   the firings of those rules to stderr
                                  #   (`seam-trace:` lines; `all` = every one)

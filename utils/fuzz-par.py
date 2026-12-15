@@ -24,8 +24,8 @@ AGENT = """\
 fuzz-par: run N `sea-run --fuzz` processes on one program, distinct seeds.
 WHY: the fuzzer is single-threaded; N processes find a failure in the least
   time of N independent runs, and their coverage joins.
-USAGE:
-  utils/fuzz-par.py -n N --out DIR [--seed-base B] [--sea-run PATH]
+USAGE (installed: sea-fuzz-par; in a source checkout: utils/fuzz-par.py):
+  sea-fuzz-par -n N --out DIR [--seed-base B] [--sea-run PATH]
       [--progress S] [--wait-all] [--sync [--sync-period S]]
       -- <program.mlir> <sea-run args>...
   The args after -- go to every process (give --fuzz=<n> and/or

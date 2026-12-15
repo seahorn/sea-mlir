@@ -23,7 +23,7 @@ None of the defaults of this category is tuned (the shares, the keep rule, the M
   sea-run p.mlir --fuzz=200000 --seed=1 --fuzz-keep=blocks,cmp  # keep trials that came closer
   sea-vc p.mlir --reach=blocks > reach.txt
   sea-run p.mlir --fuzz=100000 --fuzz-reachable=reach.txt       # coverage of the reachable blocks
-  python3 utils/fuzz-par.py -n 4 --out par --sync -- p.mlir --fuzz-time=600
+  sea-fuzz-par -n 4 --out par --sync -- p.mlir --fuzz-time=600
 ```
 
 ## Output lines

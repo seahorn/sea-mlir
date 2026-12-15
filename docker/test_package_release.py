@@ -359,6 +359,22 @@ class LicenseGateTests(unittest.TestCase):
     def audit(self, libraries=None):
         return pr.license_audit(self.prefix, self.repos, libraries or {})
 
+    def test_scripts_are_sea_mlir_sources(self):
+        # the installed utils/ scripts are sea-mlir's own Python, not tools
+        # linked with LLVM (CMakeLists.txt, component sea-scripts)
+        for name in (
+            "reduce-test",
+            "gen-straddle-lemmas",
+            "fuzz-par",
+            "fuzz-driver",
+            "seam-trail",
+        ):
+            path = "bin/sea-" + name
+            self.assertEqual(pr.file_component(path), "sea-mlir", path)
+            rules = pr.BOTTLE_RULES["sea-mlir"]
+            self.assertEqual(pr.file_component(path, rules), "sea-mlir", path)
+        self.assertEqual(pr.file_component("bin/sea-vc"), "sea-mlir-tools")
+
     def test_release_passes(self):
         audit = self.audit()
         self.assertEqual(audit["sea-mlir"]["license"], "Apache-2.0 AND MIT")

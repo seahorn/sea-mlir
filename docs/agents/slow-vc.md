@@ -94,9 +94,10 @@ often exposes a weakness that was already there.
    diff old.low.mlir new.low.mlir
    ```
 
-   and the queries: `utils/encoding-diff.py` compares the queries of two
-   programs under one `sea-vc`; `utils/query-diff.py` compares the queries
-   of two `sea-vc` binaries on one corpus. Both read the printed queries,
+   and the queries, in a source checkout: `utils/encoding-diff.py`
+   compares the queries of two programs under one `sea-vc`;
+   `utils/query-diff.py` compares the queries of two `sea-vc` binaries on
+   one corpus. Both read the printed queries,
    so they can be slow on queries with deep terms; start with a reduced
    program (step 4).
 
@@ -134,7 +135,7 @@ Then attribute the large terms to program values:
 
 Reduce the program with `sea-reduce` ([Minimizing a problem](minimizing.md)),
 with an interestingness test on a number and not on time. `slow` mode of
-`utils/reduce-test.py` takes `--metric time|mem|<counter>`, where a
+`sea-reduce-test` takes `--metric time|mem|<counter>`, where a
 counter is a `--seam-stats` line; prefer a counter. For a quantity of the
 solver phase, such as the ratio of the `bit-blast` `num-exprs` to the
 `ackermannize_bv` `num-exprs` in the `-v:10` log, write the test: run z3
@@ -155,7 +156,7 @@ exit ${PIPESTATUS[1]}
 ```
 
 The pipe ends z3 at its next write after awk exits. Use `timeout` as a
-safety limit, not as the metric. `utils/reduce-test.py script` wraps a
+safety limit, not as the metric. `sea-reduce-test script` wraps a
 built-in mode the same way, with the parse check first; the sketch does
 the same with `sea-opt`. Start from the optimized program: the lowered
 program (`--print-lowered=low.mlir`) can be read back without `--lower`

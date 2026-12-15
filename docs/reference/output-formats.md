@@ -167,8 +167,8 @@ kinds of targets are a comma list: `checks`, `blocks`, `failures`,
   once the assert holds; an assert of constant true becomes only that
   assume, with no branch). Checks the lowering makes have none. Two
   lowerings of one input match their targets by site
-  (`utils/cover-diff.py`). A check of the constant true also has
-  `cond=true`, and `next=<k>`, the site of the next target in its block,
+  (`utils/cover-diff.py` in a source checkout). A check of the constant
+  true also has `cond=true`, and `next=<k>`, the site of the next target in its block,
   if there is one: the check is reached iff that target is. Canonicalize
   (in `--lower`) erases such a check, and the site is not listed. With
   `--reach-keep-sites`, canonicalize replaces it (tagged) by a reach-site
@@ -304,7 +304,7 @@ failing assert, a memory-safety stop) does not matter.
 - `reach.config` has `corpus=<n> fuzz=<n>` at its end.
 - `--reach-query=false`: no query at all; a target no run reached is
   `unknown reason=no-query` (exit status 3), and `reach.config` has
-  `query=0`. `utils/cover-diff.py` runs a witness of one lowering so on
+  `query=0`. `utils/cover-diff.py` (in a source checkout) runs a witness of one lowering so on
   another.
 - Under `--seam`, a run that reaches a target also runs on the input
   program, as a model's run does; a run that leaves an object before the
@@ -333,7 +333,7 @@ asserts and `t` R_T's target block; an edge block of
 first of its target); the ids of an erased block are gone. R_T keeps the
 ids, and `sea-vc --smt2` on a program that carries them ends the query
 with one comment per block guard, `; sea.block-ids <guard> <id>,<id>...`:
-`utils/query-diff.py` builds its Skolem hints from them. A block a path
+`utils/query-diff.py` (in a source checkout) builds its Skolem hints from them. A block a path
 from the entry reaches without ids (a pass lost them) is the warning
 `vc.block-ids-missing`. Without `--reach` (and on a program without ids)
 nothing is added.
@@ -716,7 +716,7 @@ as an allocator, and each violation is an error:
 Objects of the file that the program does not have are holes. Two
 lowerings of one program that share a file put their common objects at the
 same addresses, so their queries agree on `obj.<name>`
-(`utils/cover-diff.py`, [Pass validation](../agents/gates.md#pass-validation)).
+(`utils/cover-diff.py` in a source checkout, [Pass validation](../agents/gates.md#pass-validation)).
 Either option needs `--lower`, and a module with one program
 (`place.file-programs`).
 

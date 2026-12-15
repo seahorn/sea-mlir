@@ -78,7 +78,7 @@ there; the census says which phase and which operators.
 
 A smaller program with the same curve makes the analysis fast:
 `--max-nodes` makes the interestingness test cheap and deterministic
-(`budget: hit` within a phase). `utils/reduce-test.py` does not recognize
+(`budget: hit` within a phase). `sea-reduce-test` does not recognize
 `budget: hit` yet: its `slow` mode with `--metric mem` accepts a kill,
 `mem-limit: hit` or an out-of-memory message, so for a budget write a
 custom interestingness test that looks for `budget: hit` in the output

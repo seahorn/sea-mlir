@@ -10,7 +10,8 @@ The regression tests (lit, `test/`) are in the sea-mlir repository. The
 benchmarks are not: they are large and carry third-party code under its
 own licenses. They live in their own repository,
 [seahorn/sea-mlir-bench](https://github.com/seahorn/sea-mlir-bench), and
-are connected to a sea-mlir checkout on demand. `utils/bench.py` runs them;
+are connected to a sea-mlir checkout on demand. `utils/bench.py` runs them
+from that checkout (it is not installed with a release);
 `python3 utils/bench.py --agent` is its terse reference.
 
 ## The suites

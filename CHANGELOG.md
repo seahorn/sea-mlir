@@ -98,6 +98,19 @@ Each item is described in full in its entry below.
 
 ### Changes
 
+- The release installs the `utils/` scripts that user workflows name, as
+  `bin/sea-gen-straddle-lemmas` (lemma modules, docs/guide/lemmas.md),
+  `bin/sea-fuzz-par` and `bin/sea-fuzz-driver` (fuzzing with `sea-run`,
+  docs/reference/fuzzing.md) and `bin/sea-seam-trail` (the rule trail of
+  `sea-vc --seam-trail`), next to `bin/sea-reduce-test`; each needs Python 3,
+  standard library only. The guides, the reference and the `--agent` texts
+  of sea-vc, sea-run and sea-reduce name the installed commands, and say
+  "in a source checkout" for the scripts that are not installed
+  (benchmarks, the comparisons of builds and lowerings, the fuzzers of
+  sea-mlir itself, the gates). `just release-check` fails when an
+  installed script is missing, and runs each one (docs/Release.md, "What
+  is installed").
+
 - `sea-promote-allocas` / `sea-isolate-allocas`: an object kept for a
   reason that only says it is an array (`size`, `range-op`, `box-body`,
   `symbolic-offset`; such as the tiles a loop rule claims) no longer

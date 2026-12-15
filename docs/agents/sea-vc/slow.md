@@ -16,7 +16,7 @@ The details behind the `sea-vc --help` category `slow` and the workflow topics o
   sea-vc p.mlir <flags> --z3-param=verbose=10   # the same inside a run
   sea-vc p.mlir <flags> --dag-stats --vcgen-only  # size with sharing
   sea-vc p.mlir <flags> --ack-dump-pairs=f --eq-audit   # big terms by value
-  utils/reduce-test.py (--agent): reduce on a counter, not on time
+  sea-reduce-test (--agent): reduce on a counter, not on time
 ```
 
 <a id="memory-trace"></a>MEMORY TRACE (--mem-trace = --log=vc.mem; docs/agents/blowups.md; on stderr, or the log file, each line flushed): while Expr nodes are made, every --mem-trace-interval=\<s\> seconds (default 10, untuned; a beat also waits 20 times its census's time; 0: every check), and at the end of each phase: `log: vc.mem beat|phase-end phase=<p> [run=<n>] time=<s> <memory> nodes-live=<n> nodes-made=<n> [rw-cache=<n> rule-calls=<n>] [op=<op> op-at=<where> op-nodes=<n>] top-ops=<n>:<operator>,... [top-rules=<n>:<rule>,...] [top-sites=<n>:<op>@<where>,...]`: live hash-consed nodes, nodes made so far, the rewriter's cache entries and rule calls; in encode the op in progress and the nodes it made so far; the operators with the most live nodes; the rules fired since the last beat; the sea ops (encode) that made the most nodes. Lists: --mem-top=\<n\> items (default 8), count first, `-` when empty. The checks run every 4096 nodes made, so a phase that makes none (solve) has its phase-end line only. Budgets: --max-nodes=\<n\> (live nodes), --max-rss=\<MiB\>, checked at the same points and at phase boundaries: exceeded, the run stops with result: unknown, budget: hit and the census ([OUTPUT FORMATS](output.md#output-formats)), status 8. The budgets bound encoding and solving: once the solver has answered (sat, unsat) they are off, so a verdict is never replaced (the replay is bounded by --mem-limit only). Off (no flag): one compare per node made.
@@ -104,6 +104,6 @@ The full descriptions; `sea-vc --help` shows one line each.
 - `--x-arena-no-fanout-revisit`: With --x-arena-compare: do not wake the nodes of rejected candidates when a fanout their costing read changes (docs/design/Arena.md, "Revisiting rejected candidates")
 - `--x-arena-no-lookahead`: With --x-arena-compare: cost every step alone, without the follow-ups its rule enables (docs/design/Arena.md, "Lookahead")
 - `--x-arena-ties=<string>`: With --x-arena-compare --x-arena-policy=dag: the queue's order among nodes of one rank, id, term or walk (docs/design/Arena.md, "Term-order ties in the queue")
-- `--x-arena-log=<string>`: With --x-arena-compare: write \<prefix\>.log, .in.terms, .out.terms and .rules.json for utils/arena-certify.py
-- `--x-arena-dumps=<string>`: With --x-arena-log: the query files, a comma-separated list of terms (docs/design/ArenaFormat.md; what utils/arena-check.py reads) and smt2 (for solvers; not read by the checker); default terms
+- `--x-arena-log=<string>`: With --x-arena-compare: write \<prefix\>.log, .in.terms, .out.terms and .rules.json for utils/arena-certify.py (a source checkout)
+- `--x-arena-dumps=<string>`: With --x-arena-log: the query files, a comma-separated list of terms (docs/design/ArenaFormat.md; what a source checkout's utils/arena-check.py reads) and smt2 (for solvers; not read by the checker); default terms
 - `--x-arena-log-input-ref`: With --x-arena-log and terms dumps: the log names \<prefix\>.in.terms and its hash instead of defining the input

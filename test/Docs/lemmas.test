@@ -85,7 +85,7 @@ RUN: not sea-vc div-mono.mlir --lower --recover-asserts 2>&1 | FileCheck %s --ch
 JOB: [lemma.job]
 
 # Generated lemmas
-RUN: %python %sea_src_root/utils/gen-straddle-lemmas.py --w 3 --load 5 --width 16 > straddle.mlir
+RUN: sea-gen-straddle-lemmas --w 3 --load 5 --width 16 > straddle.mlir
 RUN: sea-vc straddle.mlir --lower --split-asserts | FileCheck %s --check-prefix=GEN
 GEN: {{^}}lemmas: count=3 applies=1
 GEN: {{^}}split-asserts.part: 0 at=straddle.mlir:12:3 name=lemma.divmod_3.ensures assumed=0 result=unsat

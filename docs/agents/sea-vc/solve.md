@@ -38,7 +38,8 @@ The details behind the `sea-vc --help` category `solve` and the workflow topics 
                                  #   usual. --arena-effort=full|fast (full),
                                  #   --arena-drop-defs (off), --arena-log=
                                  #   <prefix> (certificate log per check, for
-                                 #   utils/arena-certify.py). --timeout
+                                 #   utils/arena-certify.py of a source
+                                 #   checkout). --timeout
                                  #   covers the bit-vector check, rewrite and
                                  #   solve (the rewrite is not interrupted);
                                  #   --reach-rlimit is z3's after the
@@ -155,7 +156,7 @@ The full descriptions; `sea-vc --help` shows one line each.
     - `=arena`: the arena rewriter in front of z3, an experiment backend (each check rewritten as sea-terms --rewrite=dag, then z3; [The arena backend](../../design/QfbvDriver.md#the-arena-backend))
 - `--arena-effort=<string>`: With --solver=arena: the rewrite's effort, full (solve-eqs to its fixpoint, checked by a whole-cone size phase; default) or fast (at most 32 phases, no whole-cone check), as sea-terms --rewrite-effort
 - `--arena-drop-defs`: With `--solver=arena`: drop-def as the rewrite's final phase (definitions x = t whose atom has no other use are removed; a model gives each dropped atom the value of its definition); default off
-- `--arena-log=<prefix>`: With --solver=arena: write the certificate log of each rewrite, \<prefix\>.log, .rules.json, .in.terms, .out.terms (check k \> 1 of the run: \<prefix\>.\<k\>.\*), for utils/arena-certify.py
+- `--arena-log=<prefix>`: With --solver=arena: write the certificate log of each rewrite, \<prefix\>.log, .rules.json, .in.terms, .out.terms (check k \> 1 of the run: \<prefix\>.\<k\>.\*), for utils/arena-certify.py (a source checkout)
 - `--timeout=<seconds>`: Wall-clock limit of the solver's check in seconds (0: none; with --ack-relax, of the whole loop of rounds); VC generation (lowering, encoding, the SeaM rewrite) is not covered; on expiry `result: unknown`, `solve-timeout: true` and warning `vc.solve-timeout`
 - `--mem-limit=<GB>`: Memory limit in GB (0: none): `RLIMIT_AS` of the process, z3's memory\_max\_size, Bitwuzla's memory-limit; when hit, `result: unknown`, `mem-limit: hit` and where it was (`mem-limit-phase:`, in encode also `mem-limit-progress:`, `mem-limit-op:`; `mem-limit-fault:` when it was a fault at the limit (a SIGSEGV from the kernel with less than 1 MiB of address space left, or a write below 64 KiB with less than max(64 MiB, 5% of the limit) left; untuned sizes; a real null-pointer bug near the limit is reported so, the line showing it); `mem-limit-solver: yices` when Yices ran out (its out-of-memory callback); GMP's abort is not caught; [Output formats](../../reference/output-formats.md)). macOS refuses `RLIMIT_AS`: the solvers' limits only (warning `vc.mem-limit-unenforced`)
 - `--z3-param=<key=value>`: A global z3 parameter, key=value (repeatable, or comma separated), set before any z3 solver is made; a name or value z3 rejects is an error, kind `smt.z3-param`. Printed as `solver.z3-param` lines (`--solver=z3`)

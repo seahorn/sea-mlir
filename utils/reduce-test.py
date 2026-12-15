@@ -54,13 +54,13 @@ reduce-test: interestingness tests for sea-reduce, and the reduction loop.
 WHY: a hand-written test lets parse errors, BMC-form errors or unrelated
   crashes count as the symptom; this one makes them uninteresting, and
   enforces time / memory budgets.
-USAGE:
-  utils/reduce-test.py reduce <mode options> in.mlir -o out.mlir [--rounds 4]
+USAGE (installed: sea-reduce-test; in a source checkout: utils/reduce-test.py):
+  sea-reduce-test reduce <mode options> in.mlir -o out.mlir [--rounds 4]
       [--work <dir>] [--log <file>]
-  utils/reduce-test.py script <mode options> -o t.sh   # for sea-reduce test=
-  utils/reduce-test.py test   <mode options> <file>    # exit 1 interesting
-  utils/reduce-test.py summary <log>                    # outcome table
-  utils/reduce-test.py audit --mode result --result none \
+  sea-reduce-test script <mode options> -o t.sh   # for sea-reduce test=
+  sea-reduce-test test   <mode options> <file>    # exit 1 interesting
+  sea-reduce-test summary <log>                    # outcome table
+  sea-reduce-test audit --mode result --result none \
       --config="--lower --vcgen-only" in.mlir --samples 20  # per pattern
 MODES (--mode):
   crash            --config "<sea-vc args>" [--tool <exe>]

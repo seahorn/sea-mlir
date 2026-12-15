@@ -63,9 +63,9 @@ end costs all of them. Compare campaigns by steps, not trials. A run with
 `--fuzz-time` is reproducible only up to where the time ran out; give
 `--fuzz` alone for a fixed run.
 
-One process uses one core. `utils/fuzz-par.py -n <k>` uses `k` cores for
+One process uses one core. `sea-fuzz-par -n <k>` uses `k` cores for
 the wall time given; on a shared machine, keep `k` within the machine's
-limit for heavy jobs. `--fuzz-sync` (and `fuzz-par.py --sync`) adds
+limit for heavy jobs. `--fuzz-sync` (and `sea-fuzz-par --sync`) adds
 directory reads every period and makes the run not reproducible.
 
 `fuzz.status` shows where the steps went. Many `step-limit` trials mean
@@ -227,9 +227,10 @@ distance of 183).
 | many `step-limit` in `fuzz.status` | long loops on random inputs: lower `--max-steps`, or seed bounded loop counts |
 | `fuzz.memory-check` lines | a run stopped at a memory-safety check; feasibility unknown: rerun with `--defer-memory-errors` to classify |
 | `fuzz.limit` lines | the interpreter cannot run that op: not a finding; lower the program first ([Programs that do not run](../reference/fuzzing.md#programs-that-do-not-run)) |
-| a long campaign is needed and there are cores | `utils/fuzz-par.py -n <k> --out <dir> --sync -- p.mlir <args>`; read `fuzz-par.model` for the joined frontier and closed gates |
+| a long campaign is needed and there are cores | `sea-fuzz-par -n <k> --out <dir> --sync -- p.mlir <args>`; read `fuzz-par.model` for the joined frontier and closed gates |
 
-`utils/fuzz-par.py --agent` lists its lines. Its `fuzz-par.model` line
+`sea-fuzz-par --agent` lists its lines (`utils/fuzz-par.py` in a source
+checkout). Its `fuzz-par.model` line
 joins the gates of all processes:
 
 ```text

@@ -1,10 +1,12 @@
-# Reducing sea programs (sea-reduce, utils/reduce-test.py)
+# Reducing sea programs (sea-reduce, sea-reduce-test)
 
 A crash, a configuration disagreement or a blowup on a 14k-line SeaHorn
 export is hard to debug and useless as a regression test. `sea-reduce`
 shrinks the input while an *interestingness test* keeps saying the
-symptom is still there; `utils/reduce-test.py` is that test for the usual
-questions, and runs the reduction loop.
+symptom is still there; `sea-reduce-test` is that test for the usual
+questions, and runs the reduction loop. A release installs it in `bin/`;
+in a source checkout it is `utils/reduce-test.py`, which takes the same
+arguments.
 
 The result is not equivalent to the input: it is a smaller program with
 the same symptom, nothing more. A reduced performance case says where to
@@ -14,24 +16,24 @@ look, not why.
 
 ```bash
 # a verdict disagreement between two sea-vc configurations
-utils/reduce-test.py reduce --mode verdict-differs \
+sea-reduce-test reduce --mode verdict-differs \
     --a="--lower" --b="--lower --seam" in.mlir -o small.mlir --log t.log
 
 # a slowdown: configuration A over 12 s while B stays under 10 s
-utils/reduce-test.py reduce --mode slow --metric time \
+sea-reduce-test reduce --mode slow --metric time \
     --a="--lower --seam --widen-memory=4 --vcgen-only --seam-row-group=0" \
     --b="--lower --seam --widen-memory=4 --vcgen-only --seam-row-group=1" \
     --a-over 12 --b-under 10 --sea-vc build-release/bin/sea-vc \
     in.mlir -o small.mlir --log t.log
 
 # a crash (signal) or a diagnostic
-utils/reduce-test.py reduce --mode crash --config="--lower --seam" \
+sea-reduce-test reduce --mode crash --config="--lower --seam" \
     --signal any in.mlir -o small.mlir
-utils/reduce-test.py reduce --mode crash --config="--lower" \
+sea-reduce-test reduce --mode crash --config="--lower" \
     --match "vc.mem-op-symbolic-length" in.mlir -o small.mlir
 
 # a specific result (and exit status)
-utils/reduce-test.py reduce --mode result --config="--lower --seam" \
+sea-reduce-test reduce --mode result --config="--lower --seam" \
     --result unknown --status 2 in.mlir -o small.mlir
 ```
 
@@ -77,7 +79,7 @@ or mechanism counter.
 
 To write a test by hand: `sea-reduce` runs `<test> [test-arg...] <file>`;
 exit status nonzero = interesting, 0 = not (upstream
-`mlir/lib/Reducer/Tester.cpp`). `reduce-test.py script <mode options> -o
+`mlir/lib/Reducer/Tester.cpp`). `sea-reduce-test script <mode options> -o
 t.sh` writes such a script for a mode.
 
 ## Candidate outcomes, and whether the patterns make valid sea-vc input
@@ -97,7 +99,7 @@ Only `interesting` is kept; every other outcome is uninteresting in every
 mode (crash mode excepted for the one diagnostic it matches;
 `test/Reduce/form-errors.mlir`). `reduce` prints the table per stage
 (`reduce.stage:` lines, then `reduce.kind:` lines for the error kinds);
-`reduce-test.py summary <log>` prints it for any log. Stages:
+`sea-reduce-test summary <log>` prints it for any log. Stages:
 `global:<pattern>` (a pattern everywhere at once), `cleanup[:part]`,
 `tree:<pattern>` (sea-reduction-tree with that pattern only),
 `tree:delete` (upstream reduction-tree with no pattern: op-range
@@ -106,7 +108,7 @@ counts repeats answered from the cache; the outcome columns count each
 candidate once. An opt-reduction stage first re-tests its input
 (upstream), which counts as one candidate.
 
-`reduce-test.py audit <mode options> in.mlir --samples n` asks the
+`sea-reduce-test audit <mode options> in.mlir --samples n` asks the
 pattern question directly: each pattern applied once at n sampled sites
 (`sea-reduce-apply{pattern=p op-index=i}`; `report=true` lists the
 sites) and each candidate classified. A pattern whose candidates sea-vc
@@ -155,7 +157,7 @@ As passes: `sea-reduce-apply{pattern=<name>,... limit=<n>}` (the first n
 matches, 0 = all; in sea-opt too) and `sea-reduce-cleanup` (dead ops,
 unreachable blocks, unused block arguments, br chains merged; options
 `dead-ops=false` / `blocks=false` keep one part).
-`reduce-test.py reduce` runs per round: each of drop-assume,
+`sea-reduce-test reduce` runs per round: each of drop-assume,
 select-branch, memory-bypass, load-to-nondet everywhere at once (one test
 each), cleanup (whole, then each part), sea-reduction-tree once per
 pattern, cleanup, upstream reduction-tree with no pattern (op deletion;

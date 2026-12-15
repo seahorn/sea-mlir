@@ -61,7 +61,7 @@ OPTIONS: sea-vc --help (--help-hidden: all).
 DOCS PAGES: docs/agents/sea-vc/index.md (per --help category),
 docs/agents/index.md (every agent page).
 SISTER TOOLS: sea-run --agent (interpreter, fuzzing), sea-opt --agent (passes),
-sea-seam-export --agent, utils/reduce-test.py --agent (minimize a job).
+sea-seam-export --agent, sea-reduce-test --agent (minimize a job).
 )";
 
 inline const sea::AgentTopic kAgentTopics[] = {
@@ -156,7 +156,7 @@ WHEN THE REPLAY DOES NOT CONFIRM (exit code -> meaning -> next):
   2  a value differs (`mismatch:` lines) or the run does not fail:
      a VC or interpreter bug, or a load of an earlier memory version whose
      cell was clobbered (`replay: no-clobber-violated:` names it: the
-     program's Mem-SSA claim, not the VC) -> reduce it (utils/reduce-test.py)
+     program's Mem-SSA claim, not the VC) -> reduce it (sea-reduce-test)
   4  (--seam) the run leaves an object: A-INB fails, the program has a
      memory-safety error (`seam.inb-violation:`); also a failed premise
      assert (`premise.failed:`, --symbolic-size=assert)
@@ -233,7 +233,7 @@ SESSION:
        `log: vc.phase start|end phase=<p>`: a killed run's last start names
        the phase (lower, encode, simplify, solver-term, ackermann, solve,
        replay)
-  4. reduce on a counter, not on time: utils/reduce-test.py --agent
+  4. reduce on a counter, not on time: sea-reduce-test --agent
   5. change one thing, compare counters, then times (seeds for variance)
 
 COMBINATIONS (goal -> flags; each one changes the query):
@@ -372,7 +372,7 @@ COMBINATIONS (goal -> flags):
   no premises at all              --seam-premises=0 (and --seam-layout=0)
   what fired                      --seam-stats (seam.<counter>: <n>)
   check every rewrite             --seam-check[=N] (exit 5 if one is invalid)
-  the rule trail                  --seam-trail=t.jsonl (utils/seam-trail.py)
+  the rule trail                  --seam-trail=t.jsonl (sea-seam-trail)
   undecided equalities            --eq-audit[=N] (were they decidable?)
   wide accesses as one term       --seam-wide (experimental)
   read-only bytes as 8-byte words --seam-words=auto [--words-check]
@@ -565,7 +565,7 @@ FOOT-GUNS:
     on the obligations (assume.lemma-obligations); the check jobs assume
     each apply as requires => ensures; the program's own run discharges.
   - A fact that depends on constants (a divisor): one lemma per constant,
-    named for it; utils/gen-straddle-lemmas.py generates such modules.
+    named for it; sea-gen-straddle-lemmas generates such modules.
 
 MORE: docs/guide/lemmas.md (worked example, refusals), docs/design/Lemmas.md
 (semantics, lowering, limits); sea-run --agent (lemma-violated).
@@ -735,7 +735,7 @@ SESSION:
        each reachable target's inputs to w/reach-<k>.txt:
        sea-run <lowered program> --input-file=w/reach-<k>.txt reaches it
   4. compare two lowerings or encodings target by target:
-     utils/cover-diff.py (targets match by site=<k>)
+     utils/cover-diff.py in a source checkout (targets match by site=<k>)
 
 COMBINATIONS:
   run inputs first, query the rest  --reach-corpus=<dir|file> --reach-fuzz=1000
@@ -815,7 +815,7 @@ COMBINATIONS:
   one file per split part          --split-smt2=<prefix> (--agent=split)
   the last --ack-relax round       --ack-relax-smt2=<file>
 
-COMPARE (utils/, each with --agent):
+COMPARE (utils/ of a source checkout, not installed; each with --agent):
   query-diff.py     two sea-vc binaries, one corpus: identical / order /
                     both-unsat / equiv-sat / DIFF / unknown per job; the
                     gate of a change that must not change queries
@@ -859,7 +859,7 @@ SESSION:
        jq -c 'select(.kind=="diag")' run.jsonl
   4. sea-vc p.mlir --lower --brunch-stats
        also `BRUNCH_STAT <key> <value>` lines (one-token values; brunch and
-       utils/bench.py collect them into a CSV)
+       a source checkout's utils/bench.py collect them into a CSV)
 
 JQ (on run.jsonl):
   jq -c 'select(.kind=="replay") | {status, at, path}'
@@ -929,7 +929,7 @@ STATUS (code: condition -> meaning -> next step):
      failure: vc.replay-no-failure; vc.ackermann-inconsistent)
      -> a bug in the VC or the interpreter, or a load of a clobbered
         earlier memory version
-     -> reduce on the status (utils/reduce-test.py --agent) and report
+     -> reduce on the status (sea-reduce-test --agent) and report
   3  unknown: the solver gave up, --timeout, --mem-limit
      -> no verdict; not a tool failure
      -> raise the limit or find the cost: --agent=slow (a solve at its
@@ -953,7 +953,7 @@ STATUS (code: condition -> meaning -> next step):
      the input program (vc.replay-original-mismatch)
      -> a pass changed the program, or the program depends on placement
      -> find the pass (docs/agents/sea-vc/lower.md) or reduce the case
-        (utils/reduce-test.py --agent); report
+        (sea-reduce-test --agent); report
   7  (--narrow-check) a narrowed read index not proven
      (vc.narrow-check-unproven)
      -> the narrowing is not discharged

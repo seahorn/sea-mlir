@@ -239,16 +239,17 @@ cmp: 0 pred=ult role=assume counts=0,3,0,1,0,1,0 at=p.mlir:4:9
 
 ### Several processes
 
-The fuzzer is single-threaded. `utils/fuzz-par.py` runs several `sea-run
+The fuzzer is single-threaded. `sea-fuzz-par` (installed with the
+release; `utils/fuzz-par.py` in a source checkout) runs several `sea-run
 --fuzz` processes with distinct seeds, each with its own `--fuzz-out`
 directory and coverage file, and prints a merged progress line, the first
 failure and the coverage of each process and of their union:
 
 ```console
-$ python3 utils/fuzz-par.py -n 8 --out par --progress 5 -- p.mlir --fuzz-time=600
+$ sea-fuzz-par -n 8 --out par --progress 5 -- p.mlir --fuzz-time=600
 ```
 
-Run `utils/fuzz-par.py --agent` for its options and output lines. Without
+Run `sea-fuzz-par --agent` for its options and output lines. Without
 `--sync` the processes are independent: the time to the first failure of
 `n` processes is the least of `n` independent runs. With `--sync` each
 process also reads the others' new-coverage files ([Corpus
@@ -536,7 +537,7 @@ file whole or not at all.
 
 Sync gives up reproducibility: which files a process imports, and when,
 depends on the timing of the others, so the same `--seed` no longer gives
-the same trials. `utils/fuzz-par.py --sync` wires each process to the
+the same trials. `sea-fuzz-par --sync` wires each process to the
 others' directories.
 
 ## Failures, memory-safety checks and limits
@@ -910,8 +911,9 @@ End of input ends it, after a summary line. Each request is one run, a
 trial of `--fuzz` on the values the request gives, and the coverage is
 kept across requests, so a response says what that run reached first.
 
-`utils/fuzz-driver.py` (Python standard library only) is a reference
-driver to copy: a `Server` class that starts `sea-run --fuzz-serve`, sends
+`sea-fuzz-driver` (installed with the release; `utils/fuzz-driver.py` in a
+source checkout; Python standard library only) is a reference driver to
+copy: a `Server` class that starts `sea-run --fuzz-serve`, sends
 requests and returns the parsed responses, and a `main()` with one simple
 strategy.
 
@@ -977,7 +979,7 @@ $ cat strategy.json
            "11": {"range": [0, 10]},
            "8": {"choice": [0, 1]}},
  "missing": "random"}
-$ python3 utils/fuzz-driver.py placed.mlir --strategy strategy.json --requests 20000
+$ sea-fuzz-driver placed.mlir --strategy strategy.json --requests 20000
 requests: 20000 kept=16 resampled=0
 status: assume-blocked=20000
 coverage: blocks=145 blocks_total=190 edges=166 assumes=7 assumes_total=10

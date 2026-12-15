@@ -328,7 +328,8 @@ A lemma is a statement about its arguments only. A fact such as
 for some $j'$ in a small set" becomes nonlinear once $w$ is an argument,
 and the guided steps no longer solve fast. Keep such constants in the
 lemma and emit one lemma per constant that the program uses, named after
-the constants. `utils/gen-straddle-lemmas.py` does this for the fact
+the constants. `sea-gen-straddle-lemmas` (installed with the release;
+`utils/gen-straddle-lemmas.py` in a source checkout) does this for the fact
 that `sea-instantiate-assumes` relies on (a load of `L` bytes over
 entries of `w` bytes touches only the entries at a few offsets): for one
 `(w, L)` it writes three lemmas, `@divmod_<w>`, `@shift_<w>_<L>` (with
@@ -336,7 +337,7 @@ int-blasting `z3_params`) and `@straddle_<w>_<L>` (a case split that
 applies the other two), and a program that applies the last one.
 
 ```console
-$ python3 utils/gen-straddle-lemmas.py --w 3 --load 5 --width 16 > straddle.mlir
+$ sea-gen-straddle-lemmas --w 3 --load 5 --width 16 > straddle.mlir
 $ sea-vc straddle.mlir --lower --split-asserts
 ...
 lemmas: count=3 applies=1
@@ -354,8 +355,9 @@ result: unsat
 Inside a lemma body, an application of another lemma is checked like a
 program's (`lemma.straddle_3_5.apply.shift_3_5.0.requires`), and each
 `sea.lemma.end` of the case split has its own `ensures` part. The
-script's default width is 64; `utils/check-straddle-lemmas.py` checks
-the table of `(w, L)` that the pass uses at that width.
+script's default width is 64. In a source checkout,
+`utils/check-straddle-lemmas.py` checks the table of `(w, L)` that the
+pass uses at that width (a development gate; not installed).
 
 ## Further reading
 
