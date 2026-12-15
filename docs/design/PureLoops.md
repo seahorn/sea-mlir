@@ -1154,7 +1154,7 @@ verify, so sea-opt fails after the pass) and a default definition `true`
 
 ### Loop write rules
 
-`footprint=<h>,...`, `distinct=<h>,...`, `effect=<h>|<h1>+<h2>,...`, `pair=<h>|<h1>+<h2>,...`
+`footprint=<h>,...`, `distinct=<h>,...`, `effect=<h>|<h1>+<h2>,...`, `effect-mask=<h>,...`, `pair=<h>|<h1>+<h2>,...`
 and `instrument-only=true` apply the loop write rules of
 [LoopWriteRules.md](LoopWriteRules.md) (sections 4.1, 4.3 and 4.2) to the
 loops with those head ids, before summarization:

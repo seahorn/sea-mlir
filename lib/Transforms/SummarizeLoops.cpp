@@ -466,7 +466,19 @@ void Summarizer::summarize(
       AssumeOp::create(b, t->getLoc(), apply(*post, args));
     }
     if (eff) {
-      v[*eff] = buildEffectSet(b, t->getLoc(), *effect, j, m0, base, lo0, x, v);
+      Value count;
+      // a masked effect: the gaps of [lo0, count) hold gap in the initial
+      // memory, checked before the box.set (which consumes m0 in place)
+      if (!effect->maskName.empty()) {
+        count = buildEffectCount(b, t->getLoc(), *effect, j, x, v);
+        Operation *ga =
+            buildEffectGap(b, t->getLoc(), *effect, m0, base, lo0, count, x);
+        json::Object o = assertJson("gap", ga);
+        o["exit"] = j;
+        asserts.push_back(std::move(o));
+      }
+      v[*eff] = buildEffectSet(b, t->getLoc(), *effect, j, m0, base, lo0, x, v,
+                               count);
       effectValue[j] = *eff;
     }
     auto br = BrOp::create(b, t->getLoc(), v, exits[j]);
@@ -1449,6 +1461,20 @@ public:
                      "sea.box.set; needs "
                      "strip-markers=true manifest=, or instrument-only "
                      "(docs/design/LoopWriteRules.md, section 4.2)")};
+  ListOption<std::string> effectMask{
+      *this, "effect-mask",
+      llvm::cl::desc("loop write rule effect with a mask on the loops with "
+                     "these head ids (one loop each; <head>@<k> as for "
+                     "effect): effect, and declarations "
+                     "@<program>.loop.<head>.effect.mask (offset, inputs -> "
+                     "i1: the offsets the loop writes) / .effect.gap (offset, "
+                     "inputs -> i8: what the others hold before the loop); "
+                     "asserts sea.loop.mask after each write, sea.loop.value "
+                     "on masked offsets, and sea.loop.gap after the loop; the "
+                     "memory after the loop a sea.box.set of value on masked "
+                     "offsets and gap on the others "
+                     "(docs/design/LoopWriteRules.md, section 4.2, \"Masked "
+                     "tiles\")")};
   ListOption<std::string> pair{
       *this, "pair",
       llvm::cl::desc("loop write rule pair on the loops with these head "
@@ -1587,6 +1613,22 @@ public:
         return signalPassFailure();
       }
       effects.push_back({heads[0], heads[1]});
+    }
+    // effect-mask=<h>: the masked effect of one loop (sea-bed's
+    // masked_tile_effect); no form over two loops is proved
+    for (const std::string &h : effectMask) {
+      if (StringRef(h).contains('+')) {
+        diag::error("summarize.effect-mask-loops",
+                    "sea-summarize-loops{effect-mask}: '" + h +
+                        "' names several loops; the masked effect is proved "
+                        "for one loop (docs/design/LoopWriteRules.md, section "
+                        "4.2, \"Masked tiles\")");
+        return signalPassFailure();
+      }
+      if (failed(headOf("effect-mask", h, head)))
+        return signalPassFailure();
+      rules[head].effect = true;
+      rules[head].masked = true;
     }
     // pair=<h1>+<h2>: a pair of loops (Theorem P2)
     std::vector<std::pair<std::string, std::string>> pairs;

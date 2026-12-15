@@ -23,6 +23,7 @@ manifest lists the further jobs that the proof rests on.
 | `footprint=<h>` | each write of the iteration lies in the bytes `[lo, lo + len)` from the loop's base pointer | `fp.lo`, `fp.len` |
 | `distinct=<h>` | no byte is written twice within one iteration | none |
 | `effect=<h>` | the memory after the loop equals the initial memory with `value(e)` at every offset `e` from `lo` of the initial state up to `effect.count.<j>` of exit `j`: adjacent tiles, one per iteration | `fp.lo`, `fp.len`, `effect.value`, `effect.count.<j>` |
+| `effect-mask=<h>` | as `effect`, for tiles with gaps (rows of a pitched block): the iteration writes only the offsets `effect.mask` selects; the memory after the loop holds `value(e)` there and `effect.gap(e)` elsewhere in the range, which the gaps must hold before the loop | as `effect`, and `effect.mask`, `effect.gap` |
 | `pair=<h>` | no byte is written by two different iterations | `rank` |
 | `effect=<h1>+<h2>` | two loops in sequence write interleaved tiles; the memory after the second is one `sea.box.set` | per loop `tile.lo`, `tile.len`, `rank`, `trips.0`; one `effect.value` |
 | `pair=<h1>+<h2>` | no byte is written by an iteration of each of two loops in sequence | none |
@@ -33,7 +34,7 @@ are about, state component `k`, when the loop writes more than one
 A function is named
 `@<program>.loop.<head>.<role>`; `generate=inv` adds `@<program>.loop.<head>.inv`,
 the loop's invariant, which you define too. Rules combine, for example
-`effect=1 pair=1`; `effect` includes `footprint`.
+`effect=1 pair=1`; `effect` and `effect-mask` include `footprint`.
 
 ## What a rule reduces to
 
@@ -204,6 +205,44 @@ assert(in_bounds(a + lo0, count_0(x, i) - lo0));  // the box_set
 
 The `box_set` is the loop's memory only if its range lies in the
 object; its own bounds check says so.
+
+### effect with a mask: tiles with gaps
+
+A loop over a pitched two-dimensional block writes rows of width `w` at
+a pitch `P > w`, `R` rows per iteration. Its tile is the hull of those
+rows, `[lo, lo + R * P)`; the bytes between the rows are not written,
+so the value assert of `effect` fails there. `effect-mask=<h>` adds two
+functions: `mask(e, x)`, true at the offsets the loop writes (for rows
+from offset 0 at a pitch of 8, `(e & 7) < w`), and `gap(e, x)`, the byte
+the other offsets hold before the loop.
+
+```c
+// as effect, one loop, with:
+  memset(a + o(i, x), c, L);
+  assert(within(o(i, x), L, lo, len));      // sea.loop.within
+  assert(forall t < L: mask(o(i, x) + t, x));  // sea.loop.mask
+  ...
+  assert(forall t < len:                    // sea.loop.value
+           !mask(lo + t, x) || m[a + lo + t] == value(lo + t, x));
+  ...
+assert(count_0(x, i) == lo);                // sea.loop.count
+assert(forall t < count_0(x, i) - lo0:      // sea.loop.gap
+         mask(lo0 + t, x) || m0[a + lo0 + t] == gap(lo0 + t, x));
+m = box_set(m0, a + lo0, count_0(x, i) - lo0,
+            e -> mask(e, x) ? value(e, x) : gap(e, x));
+```
+
+A write into a gap fails `sea.loop.mask` (it is inside the hull, so
+`within` holds), a row one byte short fails `sea.loop.value`, and gaps
+that do not hold `gap` before the loop fail `sea.loop.gap`. The gap
+assert reads the loop's initial memory `m0` once, after the loop, over
+the range the loop wrote: clear the block before the loop and declare
+`gap` as 0, or, for a shadow memory rooted at `sea.mem.const 0 shadow`,
+declare 0 and the assert holds. With `instrument-only` the mask and
+value asserts are added, the gap assert is not (there is no box set).
+The masked effect is for one loop; `effect-mask=<h1>+<h2>` is refused.
+`test/VC/loop-rules-effect-masked.test` carries a complete example with
+its side files.
 
 ### pair, one loop
 
@@ -984,10 +1023,13 @@ are. Proved in sea-bed: the memory at the exit of one effect loop
 (Lemma E, `tile_effect`), the disjointness of the updates of one
 iteration that `distinct` checks (Theorem D, `distinct_of_ghost`), and
 the memory after two effect loops with the trip counts read at their
-exits (Theorem E-k for two loops, `two_loop_effect_count`). Their forms
+exits (Theorem E-k for two loops, `two_loop_effect_count`), and the
+memory at the exit of one loop with masked tiles (`masked_tile_effect`,
+with the gap condition of the exit taken). Their forms
 for shadow written memories (`tile_effect_shadow`,
 `two_loop_effect_count_shadow`, `two_loop_effect_shadow`,
-`distinct_of_ghost_shadow`) are proved in sea-bed too. Not proved
+`masked_tile_effect_shadow`, `distinct_of_ghost_shadow`) are proved in
+sea-bed too. Not proved
 yet: footprint (Theorem F), the program-level refinement of the effect
 program (Theorem E), and pair for one and for two loops (Theorems P and
 P2). The C++ code that applies the rules is not proved; randomized
@@ -1010,6 +1052,7 @@ the loop marked `refused`.
 | `vc.box-set-symbolic` (sea-vc) | the effect's count is symbolic | run with `--seam` or `--mem=lambda` |
 | `summarize.effect-write-op` | an effect loop writes with something other than a `sea.memset` or a `sea.store` of an integer (a memmove, memhavoc, `sea.mem.fill`, `sea.box.set`, a pointer store) | the effect rule covers memsets and integer stores only; use `footprint` or `pair` |
 | `summarize.effect-exit-writes` | an exit passes a memory written in the exiting iteration | put the exit test before the iteration's writes |
+| `summarize.effect-mask-loops` | `effect-mask=<h1>+<h2>` | the masked effect is for one loop |
 | `summarize.write-memories` | the loop writes two memory state components | name the one the rules are about, `<h>@<k>`: [A loop that writes two memories](#a-loop-that-writes-two-memories) |
 | `summarize.rule-memory` | `<h>@<k>` with `k` not the index of a memory state component, or two indices for one loop | read the head's arguments (state first, then inputs) in the lifted program |
 | `summarize.write-from-state-memory` (a warning) | a write offset or length read from a memory the loop carries as state; the rules apply, but the offset is arbitrary in the obligation programs | a counter in a stack cell: [Loops of a CFG program](#loops-of-a-cfg-program) |

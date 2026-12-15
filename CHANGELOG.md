@@ -75,6 +75,10 @@ Each item is described in full in its entry below.
   an unwritten one`): the other memory may be written now.
   The refusal `summarize.effect-other-memory` is no longer reported
   (removed; a second memory component is loop state).
+- `sea-summarize-loops{effect-mask}`: the manifest's effect rule entry
+  has `masked: true`, its functions the roles `effect.mask` and
+  `effect.gap`, and its asserts the roles `mask` and `gap` (the gap
+  assert, after the loop, with its `exit`).
 
 ### Changes
 
@@ -286,6 +290,22 @@ Each item is described in full in its entry below.
   and integer stores and memsets keep it so
   (docs/design/LoopWriteRules.md, section 4.2; docs/guide/loop-rules.md,
   "effect, one loop").
+- New loop write rule `effect-mask=<h>[@k]` (one loop): the effect of a
+  loop whose tiles have gaps, rows of width `w` at a pitch `P > w`. Two
+  more declarations, `@<program>.loop.<head>.effect.mask` (offset,
+  integer inputs -> i1: the offsets the loop writes) and `.effect.gap`
+  (-> i8: what the others hold before the loop); asserts `sea.loop.mask`
+  after each write (every byte written is at a masked offset), the value
+  assert on masked offsets only, and, after the loop at each exit,
+  `sea.loop.gap` (the unmasked offsets of the written range hold `gap` in
+  the loop's initial memory). The memory after the loop is the box.set of
+  `value` on masked offsets and `gap` on the others. `instrument-only`
+  adds the mask and value asserts only. `effect-mask=<h1>+<h2>` is
+  refused, `summarize.effect-mask-loops`. Behind it: sea-bed's
+  `masked_tile_effect` (`_noPtr`, `_shadow`); the step from the gap
+  assert over Post_j's exit values to the exit a run takes is argued, as
+  the effect's refinement (docs/design/LoopWriteRules.md, section 4.2,
+  "Masked tiles"; docs/guide/loop-rules.md, "effect with a mask").
 
 ### Fixes
 

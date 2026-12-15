@@ -1,0 +1,210 @@
+// The loop write rule effect with a mask (effect-mask=,
+// docs/design/LoopWriteRules.md, section 4.2, "Masked tiles"): a pitched
+// two-dimensional tile. Iteration i of @pitch writes rows 2 i and 2 i + 1
+// of a 128-byte block, each 3 bytes wide at a pitch of 8 bytes, holding its
+// row number; the bytes between the rows are not written. The hull of an
+// iteration is [16 i, 16 i + 16), the mask selects the offsets e with
+// e mod 8 < 3, and the gap function is 0: the block is zeroed before the
+// loop. After the loop, a claim at an arbitrary byte j < 16 n: its row
+// number in a row, 0 in a gap. Proved under --seam, every access in bounds,
+// and over a shadow memory rooted at 0. Mutants, each a replayed
+// counterexample of its own obligation: a row one byte into the gap
+// (sea.loop.mask), a row one byte short (sea.loop.value), the second row at
+// a pitch of 9 (sea.loop.mask), a block set to 1 before the loop, so the
+// gaps do not hold the gap function (sea.loop.gap), and the short row over
+// a shadow memory (sea.loop.value). The unmasked effect does not hold for
+// the pitched loop: its value assert reads the gaps (sea.loop.value).
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{rules} = sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops
+// DEFINE: %{vc} = sea-vc --lower --seam
+// DEFINE: %{defs} = --link=%t/defs.mlir --link=%t/mask.mlir --program=pitch
+
+// The pitched loop: the masked effect applies; the effect program and its
+// A-INB job are unsat. The manifest lists the mask and gap functions, the
+// mask and gap asserts, and the rule as masked.
+// RUN: %{rules}='generate=inv effect-mask=1 strip-markers=true manifest=%t/m.json' %t/pitch.mlir -o %t/obl.mlir
+// RUN: FileCheck %s --check-prefix=MAN < %t/m.json
+// MAN: "role": "mask"
+// MAN: "role": "value"
+// MAN: "at_name": "sea.loop.gap",
+// MAN-NEXT: "exit": 0,
+// MAN-NEXT: "role": "gap"
+// MAN: "effect_value": 1,
+// MAN: "name": "pitch.loop.1.effect.mask",
+// MAN: "role": "effect.mask"
+// MAN: "name": "pitch.loop.1.effect.gap",
+// MAN: "role": "effect.gap"
+// MAN: "masked": true,
+// MAN: "rule": "effect",
+// MAN-NEXT: "status": "applied"
+// RUN: %{vc} %{defs} %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --ackermannize=off --check-inb %{defs} %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// PROVED-NOT: summary-cex
+// PROVED: result: unsat
+
+// The instrumented loop (no box.set, no gap assert), unrolled past the
+// bound with its cut checked: the per-iteration obligations hold on
+// bounded runs.
+// RUN: %{rules}='generate=inv effect-mask=1 instrument-only=true manifest=%t/p.json' %t/pitch.mlir -o %t/p.mlir
+// RUN: %{vc} --unroll=9 --unroll-check-cuts %{defs} %t/p.mlir 2>/dev/null | FileCheck %s --check-prefix=BOUNDED
+// BOUNDED: unroll-cuts: unreachable
+// BOUNDED: result: unsat
+
+// Over a shadow memory rooted at 0: proved.
+// RUN: sed 's/%m0 = sea.memset %mr\[%a\], %z, %nbytes inplace : !m/%m0 = sea.mem.const %z shadow : !m/' %t/pitch.mlir > %t/shadow.mlir
+// RUN: %{rules}='generate=inv effect-mask=1 strip-markers=true manifest=%t/sh.json' %t/shadow.mlir -o %t/obl-shadow.mlir
+// RUN: %{vc} %{defs} %t/obl-shadow.mlir | FileCheck %s --check-prefix=PROVED
+
+// A row one byte into the gap: sea.loop.mask fails (the write is in the
+// hull, so within holds).
+// RUN: sed 's/%m2 = sea.memset %m1\[%q\], %v1, %w inplace/%m2 = sea.memset %m1[%q], %v1, %w4 inplace/' %t/pitch.mlir > %t/gapwrite.mlir
+// RUN: %{rules}='generate=inv effect-mask=1 strip-markers=true manifest=%t/gw.json' %t/gapwrite.mlir -o %t/obl-gapwrite.mlir
+// RUN: %{vc} %{defs} %t/obl-gapwrite.mlir | FileCheck %s --check-prefix=MASK
+// MASK: replay: assert-op: {{.*}} name=sea.loop.mask
+// MASK: validate: checked={{[0-9]+}} mismatches=0
+// MASK: result: sat
+
+// The second row at a pitch of 9 instead of 8: its last byte is at an
+// offset the mask does not select, sea.loop.mask fails.
+// RUN: sed 's/%rowstep = sea.const 8 : i64/%rowstep = sea.const 9 : i64/' %t/pitch.mlir > %t/pitch9.mlir
+// RUN: %{rules}='generate=inv effect-mask=1 strip-markers=true manifest=%t/p9.json' %t/pitch9.mlir -o %t/obl-pitch9.mlir
+// RUN: %{vc} %{defs} %t/obl-pitch9.mlir | FileCheck %s --check-prefix=MASK
+
+// A row one byte short: a masked byte keeps the iteration's memory,
+// sea.loop.value fails; also over a shadow memory.
+// RUN: sed 's/%m2 = sea.memset %m1\[%q\], %v1, %w inplace/%m2 = sea.memset %m1[%q], %v1, %w2 inplace/' %t/pitch.mlir > %t/short.mlir
+// RUN: %{rules}='generate=inv effect-mask=1 strip-markers=true manifest=%t/s.json' %t/short.mlir -o %t/obl-short.mlir
+// RUN: %{vc} %{defs} %t/obl-short.mlir | FileCheck %s --check-prefix=VALUE
+// RUN: sed 's/%m0 = sea.memset %mr\[%a\], %z, %nbytes inplace : !m/%m0 = sea.mem.const %z shadow : !m/' %t/short.mlir > %t/shadow-short.mlir
+// RUN: %{rules}='generate=inv effect-mask=1 strip-markers=true manifest=%t/ss.json' %t/shadow-short.mlir -o %t/obl-shadow-short.mlir
+// RUN: %{vc} %{defs} %t/obl-shadow-short.mlir | FileCheck %s --check-prefix=VALUE
+// VALUE: replay: assert-op: {{.*}} name=sea.loop.value
+// VALUE: validate: checked={{[0-9]+}} mismatches=0
+// VALUE: result: sat
+
+// The block set to 1 before the loop: the gaps hold 1, not the gap
+// function's 0, and sea.loop.gap fails after the loop.
+// RUN: sed 's/%z = sea.const 0 : i8/%z = sea.const 1 : i8/' %t/pitch.mlir > %t/dirty.mlir
+// RUN: %{rules}='generate=inv effect-mask=1 strip-markers=true manifest=%t/d.json' %t/dirty.mlir -o %t/obl-dirty.mlir
+// RUN: %{vc} %{defs} %t/obl-dirty.mlir | FileCheck %s --check-prefix=GAP
+// GAP: replay: assert-op: {{.*}} name=sea.loop.gap
+// GAP: validate: checked={{[0-9]+}} mismatches=0
+// GAP: result: sat
+
+// The unmasked effect on the pitched loop: the value assert reads the
+// gaps, which hold the iteration's arbitrary memory.
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/u.json' %t/pitch.mlir -o %t/obl-unmasked.mlir
+// RUN: %{vc} --link=%t/defs.mlir --program=pitch %t/obl-unmasked.mlir | FileCheck %s --check-prefix=VALUE
+
+// The masked effect of two loops is not proved: refused.
+// RUN: not %{rules}='generate=inv effect-mask=1+2 strip-markers=true manifest=%t/x.json' %t/pitch.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=LOOPS
+// LOOPS: [summarize.effect-mask-loops]
+
+//--- pitch.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @pitch {
+  %n = sea.nondet "n" [1] : i64
+  %k = sea.const 8 : i64
+  %le = sea.icmp ule, %n, %k : i64
+  sea.assume %le
+  %nbytes = sea.const 128 : i64
+  %a = sea.alloca %nbytes align 8 [2] : i64 -> !sea.ptr<64>
+  %mr = sea.mem.nondet "m" [3] : !m
+  %z = sea.const 0 : i8
+  %m0 = sea.memset %mr[%a], %z, %nbytes inplace : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [16] offset 0 : !sea.ptr<64>, i64
+    %w = sea.const 3 : i64
+    // the lengths of the short and the gap-writing mutants
+    %w2 = sea.const 2 : i64
+    %w4 = sea.const 4 : i64
+    %two = sea.const 2 : i64
+    %r0 = sea.mul %i, %two : i64
+    %v0 = sea.trunc %r0 : i64 to i8
+    %m1 = sea.memset %m[%p], %v0, %w inplace : !m
+    %rowstep = sea.const 8 : i64
+    %q = sea.ptr.add %p, %rowstep : !sea.ptr<64>, i64
+    %one = sea.const 1 : i64
+    %r1 = sea.add %r0, %one : i64
+    %v1 = sea.trunc %r1 : i64 to i8
+    %m2 = sea.memset %m1[%q], %v1, %w inplace : !m
+    %i1 = sea.add %i, %one : i64
+    sea.loop.next %i1, %m2 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %c16 = sea.const 16 : i64
+  %lim = sea.mul %n, %c16 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %c7 = sea.const 7 : i64
+  %col = sea.and %j, %c7 : i64
+  %c3 = sea.const 3 : i64
+  %isrow = sea.icmp ult, %col, %c3 : i64
+  %row = sea.lshr %j, %c3 : i64
+  %rv = sea.trunc %row : i64 to i8
+  %z8 = sea.const 0 : i8
+  %want = sea.select %isrow, %rv, %z8 : i8
+  %eq = sea.icmp eq, %vj, %want : i8
+  sea.assert %eq
+  sea.halt
+}
+
+//--- defs.mlir
+// i <= n <= 8
+sea.func @pitch.loop.1.inv(%i: i64, %n: i64) -> i1 {
+  %k = sea.const 8 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %k : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+// the hull of rows 2i and 2i+1: [16 i, 16 i + 16)
+sea.func @pitch.loop.1.fp.lo(%i: i64, %n: i64) -> i64 {
+  %c16 = sea.const 16 : i64
+  %r = sea.mul %i, %c16 : i64
+  sea.return %r : i64
+}
+sea.func @pitch.loop.1.fp.len(%i: i64, %n: i64) -> i64 {
+  %c16 = sea.const 16 : i64
+  sea.return %c16 : i64
+}
+// the row number e / 8
+sea.func @pitch.loop.1.effect.value(%e: i64, %n: i64) -> i8 {
+  %c3 = sea.const 3 : i64
+  %row = sea.lshr %e, %c3 : i64
+  %r = sea.trunc %row : i64 to i8
+  sea.return %r : i8
+}
+sea.func @pitch.loop.1.effect.count.0(%n: i64, %i: i64) -> i64 {
+  %c16 = sea.const 16 : i64
+  %r = sea.mul %i, %c16 : i64
+  sea.return %r : i64
+}
+
+//--- mask.mlir
+// rows of width 3 at pitch 8
+sea.func @pitch.loop.1.effect.mask(%e: i64, %n: i64) -> i1 {
+  %c7 = sea.const 7 : i64
+  %col = sea.and %e, %c7 : i64
+  %c3 = sea.const 3 : i64
+  %r = sea.icmp ult, %col, %c3 : i64
+  sea.return %r : i1
+}
+// the gaps hold 0 before the loop
+sea.func @pitch.loop.1.effect.gap(%e: i64, %n: i64) -> i8 {
+  %z = sea.const 0 : i8
+  sea.return %z : i8
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -48,6 +48,12 @@ inline constexpr llvm::StringLiteral kLoopTripsName = "sea.loop.trips";
 /// a shadow written memory: the keys of an effect's tile stay below offset
 /// 2^64 (docs/design/LoopWriteRules.md, stage 9)
 inline constexpr llvm::StringLiteral kLoopNoWrapName = "sea.loop.nowrap";
+/// a masked effect (`effect-mask=`): an update writes only offsets the mask
+/// selects; after the loop, the unmasked offsets of the written range hold
+/// the gap function in the loop's initial memory
+/// (docs/design/LoopWriteRules.md, section 4.2, "Masked tiles")
+inline constexpr llvm::StringLiteral kLoopMaskName = "sea.loop.mask";
+inline constexpr llvm::StringLiteral kLoopGapName = "sea.loop.gap";
 
 /// The rules a client asked for on one loop.
 struct LoopRuleRequest {
@@ -56,6 +62,11 @@ struct LoopRuleRequest {
   /// effect of one loop; implies footprint (its within asserts are the
   /// effect's first obligation)
   bool effect = false;
+  /// effect with a mask (`effect-mask=`; implies effect): declarations
+  /// `.effect.mask` / `.effect.gap`, the value assert on masked offsets
+  /// only, an assert sea.loop.mask after each update, and the gap assert
+  /// after the loop (section 4.2, "Masked tiles")
+  bool masked = false;
   /// pair of the same loop (section 4.3): the rank obligation in the loop,
   /// and the pair program @<program>.pair.<head>
   bool pair = false;
@@ -127,12 +138,20 @@ struct PairProgramInfo {
 ///       { value(lo0 + t, x) } inplace
 /// with m0 L1's initial memory, lo0 = tile.lo_1(0, x), end =
 /// tile.lo_1(T, x) (section 4.2, "Several loops").
+/// A masked effect (`maskName` set, one loop only) has the body
+/// `select(mask(lo0 + t, x), value(lo0 + t, x), gap(lo0 + t, x))`, and
+/// before it, at the exit (buildEffectGap):
+///     assert box.all (t) = (0) to (count_j(x, v) - lo0)
+///       { mask(e, x) or load m0[ptr.add(b, e)] == gap(e, x) },  e = lo0 + t
+/// named sea.loop.gap (section 4.2, "Masked tiles").
 struct LoopEffectPlan {
   /// the state index of the written memory
   unsigned memory = 0;
   /// the `ins` index of the base pointer
   unsigned base = 0;
   std::string loName, valueName;
+  /// a masked effect: the mask and gap functions' names (empty: unmasked)
+  std::string maskName, gapName;
   /// per exit index: the count function's name
   llvm::SmallVector<std::string> countNames;
   /// each sea.loop.exit of the body -> the operand that passes the
@@ -149,15 +168,36 @@ struct LoopEffectPlan {
 mlir::Value buildEffectLo0(mlir::OpBuilder &b, const LoopEffectPlan &plan,
                            LoopOp loop);
 
+/// count_j(x, v) of `plan` at an exit with index `exit` (one loop), at the
+/// builder's insertion point: `ins` the loop's inputs, `exitValues` the
+/// values the exit passes on.
+mlir::Value buildEffectCount(mlir::OpBuilder &b, mlir::Location loc,
+                             const LoopEffectPlan &plan, unsigned exit,
+                             mlir::ValueRange ins, mlir::ValueRange exitValues);
+
 /// The box.set of `plan` at an exit with index `exit`, at the builder's
 /// insertion point: `m0`, `base` and `ins` are the loop's operands
 /// (initial memory, base pointer, inputs), `lo0` from buildEffectLo0,
 /// `exitValues` the values the exit passes on (the memory among them is
-/// ignored).
+/// ignored); `count`, when set, count_j(x, v) from buildEffectCount.
 mlir::Value buildEffectSet(mlir::OpBuilder &b, mlir::Location loc,
                            const LoopEffectPlan &plan, unsigned exit,
                            mlir::Value m0, mlir::Value base, mlir::Value lo0,
-                           mlir::ValueRange ins, mlir::ValueRange exitValues);
+                           mlir::ValueRange ins, mlir::ValueRange exitValues,
+                           mlir::Value count = {});
+
+/// The gap assert of a masked `plan` (maskName set) at an exit, at the
+/// builder's insertion point, before the box.set: over the written range
+/// [lo0, count), every offset the mask does not select holds gap in the
+/// loop's initial memory `m0` (the gap condition of sea-bed's
+/// masked_tile_effect):
+///   assert box.all (t) = (0) to (count - lo0)
+///            { mask(e, x) or load m0[ptr.add(base, e)] == gap(e, x) }
+/// with e = lo0 + t, named sea.loop.gap.
+mlir::Operation *buildEffectGap(mlir::OpBuilder &b, mlir::Location loc,
+                                const LoopEffectPlan &plan, mlir::Value m0,
+                                mlir::Value base, mlir::Value lo0,
+                                mlir::Value count, mlir::ValueRange ins);
 
 /// What applying the rules to one loop made, for the summarizer and the
 /// manifest.
@@ -253,6 +293,13 @@ void warnStateMemorySources(ProgramOp program, llvm::StringRef head,
 ///       at each sea.loop.exit j (integer values v):
 ///         assert count_j(x, v) == lo                (sea.loop.count)
 ///     (utils/derive-loop-effect.py); `out.effect` for the summarizer;
+///     with `req.masked` also declarations `.effect.mask` ((e: i64, integer
+///     inputs) -> i1) and `.effect.gap` (-> i8), after each update's within
+///     assert, offset o, length L:
+///         assert box.all (t) = (0) to (L) { mask(o + t, x) }
+///                                                   (sea.loop.mask)
+///     and the value assert's body `not mask(lo + t, x) or ...`; the
+///     summarizer adds the gap assert (buildEffectGap) at each exit;
 ///   pair (same loop, section 4.3): a declaration
 ///     `@<program>.loop.<head>.rank` ((integer state, integer inputs) ->
 ///     i64), called at the top of the head block, and at each

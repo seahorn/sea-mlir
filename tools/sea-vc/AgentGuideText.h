@@ -651,6 +651,8 @@ CHOOSE (rule=<head> -> claim -> you define @<prog>.loop.<head>.<fn>):
              (memsets, integer stores; exits write nothing)    effect.value
                                                                effect.count.<j>
   pair       no byte written by two iterations (pair program)  rank
+  effect-mask  effect with gaps (pitched rows): value on masked   + effect.mask
+             offsets, gap (initial memory) on the others          effect.gap
   effect=<h1>+<h2>, pair=<h1>+<h2>: two loops in sequence, the second
              starting from the first's memory (tile.lo / tile.len / rank /
              trips.0 per loop for effect)
@@ -682,6 +684,7 @@ READ (replay: assert-op: ... name=<n> of a sat):
   sea.loop.distinct            a byte written twice in one iteration
   sea.loop.value|tile|count    effect: tile values, adjacency, exit count
   sea.loop.nowrap              effect on a shadow memory: a tile reaches offset 2^64
+  sea.loop.mask|gap            effect-mask: a write off the mask, a gap not as declared
   sea.loop.rank / sea.pair.disjoint   pair: rank growth, a common byte
   sea.loop.rank.init|rank.step|adjacent|trips   effect of two loops
   nondet: ... callee=sea.summary.state   the arbitrary iteration's state

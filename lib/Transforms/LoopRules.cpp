@@ -84,6 +84,23 @@
 // the sea.loop verifier's. No fixed trip count is needed: the count function is
 // of the exit values.
 //
+// effect with a mask (effect-mask=, one loop; section 4.2, "Masked
+// tiles"): a tile with gaps (rows of a pitched block). Declarations
+// .effect.mask ((e: i64, integer inputs) -> i1) and .effect.gap (-> i8);
+// after each update's within assert, offset o and length L:
+//
+//   assert box.all (t) = (0) to (L) { mask(o + t, x) }   sea.loop.mask
+//
+// the value assert holds on masked offsets only (`not mask(lo + t, x) or
+// load ... == value(lo + t, x)`), and the summarizer, at each exit before
+// the box.set, asserts that the unmasked offsets of [lo0, count_j) hold
+// gap in the loop's initial memory m0 (buildEffectGap, sea.loop.gap); the
+// box.set's body is select(mask(e), value(e), gap(e)), e = lo0 + t.
+// sea-bed's masked_tile_effect (_noPtr, _shadow): hwithin is within and
+// mask together (an update changes only bytes it writes), hvalue the
+// masked value assert, the gap condition of the exit taken the gap
+// assert, the rest as for effect.
+//
 // pair (one loop, section 4.3). A declaration @<p>.loop.<h>.rank over the
 // integer state components and the integer inputs (-> i64), called at the
 // top of the head block, and at each sea.loop.next (state s'):
@@ -463,6 +480,17 @@ Value callValue(OpBuilder &b, Location loc, StringRef name, Value e,
       .getResult(0);
 }
 
+/// fn(e, x) of type `res`, at the builder's insertion point (the mask's
+/// i1, the gap's i8)
+Value callOffsetFn(OpBuilder &b, Location loc, StringRef name, Type res,
+                   Value e, ValueRange insInts) {
+  SmallVector<Value> args{e};
+  llvm::append_range(args, insInts);
+  return CallOp::create(b, loc, TypeRange{res}, name, args, ArrayAttr(),
+                        ArrayAttr())
+      .getResult(0);
+}
+
 } // namespace
 
 bool hasDataAccess(ProgramOp program) {
@@ -570,12 +598,20 @@ Value buildEffectLo0(OpBuilder &b, const LoopEffectPlan &plan, LoopOp loop) {
       .getResult(0);
 }
 
+Value buildEffectCount(OpBuilder &b, Location loc, const LoopEffectPlan &plan,
+                       unsigned exit, ValueRange ins, ValueRange exitValues) {
+  SmallVector<Value> args = integersOf(ins);
+  llvm::append_range(args, integersOf(exitValues));
+  return CallOp::create(b, loc, TypeRange{b.getI64Type()},
+                        plan.countNames[exit], args, ArrayAttr(), ArrayAttr())
+      .getResult(0);
+}
+
 Value buildEffectSet(OpBuilder &b, Location loc, const LoopEffectPlan &plan,
                      unsigned exit, Value m0, Value base, Value lo0,
-                     ValueRange ins, ValueRange exitValues) {
+                     ValueRange ins, ValueRange exitValues, Value count) {
   Type i64 = b.getI64Type();
   SmallVector<Value> insInts = integersOf(ins);
-  Value count;
   if (plan.multiEnd) {
     // several loops: every operand computed before the loops
     m0 = plan.multiM0;
@@ -583,12 +619,8 @@ Value buildEffectSet(OpBuilder &b, Location loc, const LoopEffectPlan &plan,
     lo0 = plan.multiLo0;
     insInts.assign(plan.multiIns.begin(), plan.multiIns.end());
     count = plan.multiEnd;
-  } else {
-    SmallVector<Value> args(insInts);
-    llvm::append_range(args, integersOf(exitValues));
-    count = CallOp::create(b, loc, TypeRange{i64}, plan.countNames[exit], args,
-                           ArrayAttr(), ArrayAttr())
-                .getResult(0);
+  } else if (!count) {
+    count = buildEffectCount(b, loc, plan, exit, ins, exitValues);
   }
   Value n = SubOp::create(b, loc, count, lo0, UnitAttr());
   Value p = PtrAddOp::create(b, loc, base.getType(), base, lo0);
@@ -600,8 +632,42 @@ Value buildEffectSet(OpBuilder &b, Location loc, const LoopEffectPlan &plan,
   OpBuilder::InsertionGuard g(b);
   b.setInsertionPointToStart(body);
   Value e = AddOp::create(b, loc, lo0, t, UnitAttr());
-  YieldOp::create(b, loc, callValue(b, loc, plan.valueName, e, insInts));
+  Value v = callValue(b, loc, plan.valueName, e, insInts);
+  if (!plan.maskName.empty()) {
+    // a masked effect: value on the masked offsets, gap on the others
+    Value m = callOffsetFn(b, loc, plan.maskName, b.getI1Type(), e, insInts);
+    Value g = callOffsetFn(b, loc, plan.gapName, b.getI8Type(), e, insInts);
+    v = SelectOp::create(b, loc, b.getI8Type(), m, v, g);
+  }
+  YieldOp::create(b, loc, v);
   return set.getResult();
+}
+
+Operation *buildEffectGap(OpBuilder &b, Location loc,
+                          const LoopEffectPlan &plan, Value m0, Value base,
+                          Value lo0, Value count, ValueRange ins) {
+  Type i1 = b.getI1Type(), i8 = b.getI8Type(), i64 = b.getI64Type();
+  SmallVector<Value> insInts = integersOf(ins);
+  Value n = SubOp::create(b, loc, count, lo0, UnitAttr());
+  auto box =
+      BoxAllOp::create(b, loc, i1, ValueRange{n}, b.getDenseI64ArrayAttr({0}),
+                       b.getDenseI64ArrayAttr({1}));
+  Block *body = new Block;
+  box.getBody().push_back(body);
+  Value t = body->addArgument(i64, loc);
+  {
+    OpBuilder::InsertionGuard g(b);
+    b.setInsertionPointToStart(body);
+    Value e = AddOp::create(b, loc, lo0, t, UnitAttr());
+    Value m = callOffsetFn(b, loc, plan.maskName, i1, e, insInts);
+    Value q = PtrAddOp::create(b, loc, base.getType(), base, e);
+    Value x = LoadOp::create(b, loc, i8, m0, q, IntegerAttr());
+    Value gv = callOffsetFn(b, loc, plan.gapName, i8, e, insInts);
+    Value eq = ICmpOp::create(b, loc, ICmpPredicate::eq, x, gv);
+    YieldOp::create(b, loc, OrOp::create(b, loc, m, eq));
+  }
+  return AssertOp::create(b, NameLoc::get(b.getStringAttr(kLoopGapName), loc),
+                          box.getResult());
 }
 
 LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
@@ -738,6 +804,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
   std::string base = program.getSymName().str() + ".loop." + head.str();
   std::string loName = base + ".fp.lo", lenName = base + ".fp.len";
   std::string valueName = base + ".effect.value";
+  std::string maskName = base + ".effect.mask", gapName = base + ".effect.gap";
+  const bool masked = req.effect && req.masked;
   std::string rankName = base + ".rank";
   std::string pairName = program.getSymName().str() + ".pair." + head.str();
   SmallVector<std::string> countNames;
@@ -754,6 +822,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       names.push_back(valueName);
       llvm::append_range(names, countNames);
     }
+    if (masked)
+      names.append({maskName, gapName});
     if (req.pair)
       names.append({rankName, pairName});
     SmallVector<StringRef, 3> declaring;
@@ -781,8 +851,9 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
   Location loc = loop.getLoc();
   Type i1 = b.getI1Type(), i64 = b.getI64Type(), i8 = b.getI8Type();
   unsigned asserts = 0;
-  size_t want = writes->updates.size() *
-                (unsigned(req.footprint) + unsigned(req.distinct));
+  size_t want =
+      writes->updates.size() *
+      (unsigned(req.footprint) + unsigned(req.distinct) + unsigned(masked));
   // a shadow written memory (docs/design/LoopWriteRules.md, stage 9): its
   // keys do not wrap; within compares them over the integers, effect's
   // tile gets the absolute no-wrap (sea.loop.nowrap); its accesses need
@@ -846,6 +917,9 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
   };
 
   Value lo, len;
+  // the within assert of each update, in the order of writes->updates (a
+  // masked effect's mask assert follows it)
+  SmallVector<Operation *> withinAsserts;
   if (req.footprint) {
     // declarations and the calls at the top of the head block
     declare(loName, "fp.lo", types, i64, json::Array(argsJson),
@@ -866,6 +940,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       auto a = AssertOp::create(
           b, NameLoc::get(b.getStringAttr(kLoopWithinName), ul), ok);
       out.assertRoles[a] = "within";
+      withinAsserts.push_back(a);
       ++asserts;
     }
     json::Object o = ruleJson("footprint", "applied");
@@ -951,6 +1026,42 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       declare(name, "effect.count", ct, i64, std::move(cargs),
               std::move(commit), unsigned(j));
     }
+    if (masked) {
+      // mask (e, inputs) -> i1 and gap (e, inputs) -> i8, value's arguments
+      json::Array fnArgs{json::Object{{"from", "offset"}, {"type", "i64"}}};
+      for (const json::Value &v : insJson)
+        fnArgs.push_back(v);
+      declare(maskName, "effect.mask", valueTypes, i1, json::Array(fnArgs),
+              json::Array(insOmitted), std::nullopt);
+      declare(gapName, "effect.gap", valueTypes, i8, std::move(fnArgs),
+              json::Array(insOmitted), std::nullopt);
+      // after each update's within assert: every byte it writes is at an
+      // offset the mask selects (hwithin of masked_tile_effect, with
+      // within: the update changes only the masked tile)
+      for (auto [u, wa] : llvm::zip_equal(writes->updates, withinAsserts)) {
+        Location ul = u.op->getLoc();
+        b.setInsertionPointAfter(wa);
+        Value o = ins.offset(u, ul);
+        Value l = ins.length(u, ul);
+        auto box = BoxAllOp::create(b, ul, i1, ValueRange{l},
+                                    b.getDenseI64ArrayAttr({0}),
+                                    b.getDenseI64ArrayAttr({1}));
+        Block *body = new Block;
+        box.getBody().push_back(body);
+        Value tv = body->addArgument(i64, ul);
+        {
+          OpBuilder::InsertionGuard g(b);
+          b.setInsertionPointToStart(body);
+          Value e = AddOp::create(b, ul, o, tv, UnitAttr());
+          YieldOp::create(b, ul, callOffsetFn(b, ul, maskName, i1, e, insInts));
+        }
+        auto ma = AssertOp::create(
+            b, NameLoc::get(b.getStringAttr(kLoopMaskName), ul),
+            box.getResult());
+        out.assertRoles[ma] = "mask";
+        ++asserts;
+      }
+    }
 
     Value bArg = headBlk.getArgument(nIter + writes->base);
     SmallVector<Operation *> terms;
@@ -987,6 +1098,13 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
           Value x = LoadOp::create(b, tl, i8, m1, q, IntegerAttr());
           Value want8 = callValue(b, tl, valueName, e, insInts);
           Value eq = ICmpOp::create(b, tl, ICmpPredicate::eq, x, want8);
+          // a masked effect: only the offsets the mask selects hold value
+          if (masked) {
+            Value m = callOffsetFn(b, tl, maskName, i1, e, insInts);
+            Value one = ConstOp::create(b, tl, i1, IntegerAttr::get(i1, 1));
+            Value notM = XorOp::create(b, tl, m, one);
+            eq = OrOp::create(b, tl, notM, eq);
+          }
           YieldOp::create(b, tl, eq);
         }
         auto va = AssertOp::create(
@@ -1025,11 +1143,17 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
     plan.base = writes->base;
     plan.loName = loName;
     plan.valueName = valueName;
+    if (masked) {
+      plan.maskName = maskName;
+      plan.gapName = gapName;
+    }
     plan.countNames = countNames;
     for (const LoopWriteExit &e : writes->exits)
       plan.exitOperand[e.op] = *e.operand;
     out.effect = std::move(plan);
     json::Object o = ruleJson("effect", "applied");
+    if (masked)
+      o["masked"] = true;
     // the box.set's range check (Sea.boxSet's guard): sea-vc --check-inb
     // of this program checks the box.set at the exit as an access of its
     // own, so a Post_j that does not fix count_j fails that part. On a

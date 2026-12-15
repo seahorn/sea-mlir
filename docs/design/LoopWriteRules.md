@@ -274,8 +274,9 @@ What the uses fix in the design:
 - the disjointness form of the effect (Q6): no current use; values are
   constants.
 
-Things a reader might expect but that no use needs first: strided or
-pitched single-loop effects, multi-byte written cells, values that read
+Things a reader might expect but that no use needs first: strided
+single-loop effects (a pitched block is the masked effect of section
+4.2), multi-byte written cells, values that read
 memory, writes at offsets read from tables, bodies with branches around
 writes, writes in the exiting iteration, a universal assumption about a
 memory that has been written.
@@ -1163,11 +1164,118 @@ What the code fixes beyond that:
   run on which every obligation holds, the box.set is the memory after
   both loops, byte by byte.
 
+**Masked tiles** (`effect-mask=<h>`, one loop). A loop over a pitched
+two-dimensional block writes, per iteration, R rows of width w at a pitch
+P > w. Its tile, the hull `[lo, lo + len)` of those rows, has gaps that no
+iteration writes, so the value assert of Lemma E fails there: the gap
+bytes hold whatever the memory held. The masked effect declares which
+offsets of the hull the loop writes and what the others hold before the
+loop:
+
+    @<p>.loop.<h>.effect.mask : (e: i64, input integers...) -> i1
+    @<p>.loop.<h>.effect.gap  : (e: i64, input integers...) -> i8
+
+`mask e` is true when the loop writes offset `e` from `b` (rows that
+start at offset c: `(e - c) urem P ult w`, or `e and (P - 1) ult w` for
+c = 0 and a power-of-two pitch); `gap e` is the byte at a gap offset in the loop's initial memory
+(the constant 0 for a block cleared before the loop, or for a shadow
+memory rooted at `sea.mem.const 0 shadow`). `fp.lo`, `fp.len` give the
+hull, `value` and `count_j` are those of one loop.
+
+Obligations, besides within, tile and count, which are unchanged:
+
+1. after each update, with offset o and length L from `b`:
+   `assert box.all (t) = (0) to (L) { mask(o + t) }` (`sea.loop.mask`):
+   every byte the update writes is at a masked offset;
+2. at each `loop.next`, the value assert on masked offsets only:
+   `assert box.all (t) = (0) to (len) { not mask(lo + t) or load m'[ptr.add(b, lo + t)] == value(lo + t) }`
+   (`sea.loop.value`);
+3. at each exit j of the summarized loop, after Post_j and before the
+   box.set: `assert box.all (t) = (0) to (count_j(x, v') - lo0) { mask(lo0 + t) or load m0[ptr.add(b, lo0 + t)] == gap(lo0 + t) }`
+   (`sea.loop.gap`): the gaps of the written range hold `gap` in the
+   loop's initial memory `m0`.
+
+Output: the box.set of one loop with the body
+`select(mask(lo0 + t), value(lo0 + t), gap(lo0 + t))`.
+
+The gap obligation is about the initial memory only. It is checked once,
+after the loop, over the range of the exit taken, not in each iteration:
+the iteration program starts from a fresh memory, which says nothing of
+`m0`, and an `ins` copy of `m0` would alias the state memory that the
+body updates in place. `m0` is the loop's initial
+memory operand; in the summarized program nothing between the loop's
+place and the box.set consumes it, so the gap loads read it before the
+box.set updates it in place. `instrument-only` adds obligations 1 and 2
+(per iteration, for bounded runs) but no gap assert and no box.set, as
+for the unmasked effect.
+
+**Lemma E-m (masked tiles).** Proved in sea-bed,
+`masked_tile_effect` (module `SeaBed.Shallow.LoopWriteMask`), with
+`masked_tile_effect_noPtr` (no pointer piece in the memory each
+continuing iteration ends with and in `m0`) and
+`masked_tile_effect_shadow` (a shadow memory; the absolute no-wrap of
+`tile_effect_shadow`). The premises of `tile_effect`, with:
+
+- `hwithin`: `Frame (MaskTile b (lo s) (len s) mask)`, the cells of the
+  tile whose offset from `b` the mask selects;
+- `hvalue`: `(mem s').byte ... (b.off + lo s + k) = value (lo s + k)`
+  for `k < len s` with `mask (lo s + k)` only;
+- `hclean`: the masked cells of the tile hold no pointer piece;
+
+and the conclusion for the exit `e` the run takes, under the gap
+condition of that exit: `∀ k < (count e - lo s0).toNat, mask (lo s0 + k)
+= false → (mem s0).byte b.obj (b.off + lo s0 + k) = gap (lo s0 + k)`
+(and no piece there, which `NoPtr` of `m0` gives): the exit memory is
+`Total.boxSet (mem s0) (b.add (lo s0)) (count e - lo s0) false (fun k =>
+maskedValue mask value gap (lo s0 + k))`. The proof tracks the memory as
+`Painted` on the masked cells of the prefix written so far: an iteration
+adds the masked cells of its tile, the gaps keep `m0`, and at the exit
+the gap condition turns `m0` on the gaps into `gap`. With the mask that
+selects every offset it is `tile_effect` (sea-bed's test
+`tile_effect_of_masked`).
+
+Which premise each part discharges: `hwithin`, the within asserts and the
+mask asserts together (an update changes only bytes it writes, which lie
+in the tile and at masked offsets; the composition over the body's
+updates is the one argued for `hwithin` of one loop); `hvalue`, the
+masked value assert; `hclean`, as for one loop (`noPtr` form); `htile`,
+`hexit`, as for one loop; the gap condition, the gap assert. The mask
+of the asserts is evaluated at `o + t` and `lo + t`, offsets from `b`
+modulo 2^64, which is the offset `k - b.off` of `MaskTile` (and
+`ofNat y - b.off` of `MaskShadowTile`, the shadow cell `y = off(p) + t`
+without wrap under within and `sea.loop.nowrap`). Hypothesis (argued
+here, not proved in sea-bed): the gap condition is asserted in the
+summarized program for every exit value `v'` that Post_j admits, while
+the lemma takes it for the exit the run takes; that run's exit values
+satisfy Post_j (the summary's exit assert), so they are among the `v'`
+the assert covers. This is the same step as the box.set's own count over
+`v'`, part of Theorem E's refinement, which is pending for every effect.
+
+The formulas are derived with z3 in `utils/derive-loop-effect.py`
+(`masked-union`: the masked prefix grows by the masked tile; `gap-set`:
+with the gap assert, the memory over the written range is the masked
+box.set body; `gap-needed`: without it, it is not; `mask-all`: the mask
+that selects every offset gives the unmasked body).
+
+Refused: `effect-mask=<h1>+<h2>`, `summarize.effect-mask-loops` (no
+two-loop masked form is stated); a loop in `effect-mask=` and in an effect
+over two loops, `summarize.rule-head`. The manifest's rule entry has
+`masked: true`, the functions roles `effect.mask` and `effect.gap`, the
+asserts roles `mask` and `gap` (the gap assert with its `exit`). Test:
+`test/VC/loop-rules-effect-masked.test` (rows of width 3 at pitch 8, two
+per iteration, proved on a data and a shadow memory; a row one byte into
+the gap, a second row at pitch 9, a row one byte short, gaps that do not
+hold the gap function, each a replayed counterexample of its obligation;
+the unmasked effect of the same loop fails its value assert). The oracle
+`sea-loop-effect-test` does not draw masked programs.
+
 What the effect forms do not cover: a value that depends on more than the
 offset and the integer inputs (a copy from another memory: needs loads in
 a `sea.box.set` body, [BoxSet.md](BoxSet.md), "Open"); tiles whose union
-is not one contiguous range (a single strided or pitched loop) or that do
-not ascend; an exiting iteration that writes.
+is not one contiguous range (a single strided loop: the hull of a stride
+is covered by a mask, its gaps by `gap`) or that do not ascend; a masked
+effect over two loops; gaps whose initial contents are not a function of
+the offset and the integer inputs; an exiting iteration that writes.
 
 ### 4.3 pair
 
@@ -1572,6 +1680,7 @@ with `status: refused`.
 | `summarize.effect-loops-base` | effect (several loops) | the loops' bases (`writes.base`) are not one SSA value defined before L1 |
 | `summarize.effect-loops-inputs` | effect (several loops) | the loops' integer inputs are not the same SSA values in the same order |
 | `summarize.effect-loops-count` | effect (several loops) | more than two loops (no k-loop theorem yet) |
+| `summarize.effect-mask-loops` | effect-mask | `effect-mask=<h1>+<h2>`: the masked effect is proved for one loop |
 
 One warning, not a refusal: `summarize.write-from-state-memory`, a
 write whose offset or length reads a memory state component (section 3,
@@ -2506,6 +2615,10 @@ Proved, in sea-bed's modules `SeaBed.Shallow.LoopWrite` and
   `two_loop_effect_count` (with `painted_loop_count`, `loop_exit_post`),
   which the implementation follows, and `distinct_of_ghost`
   (Theorem D).
+- in `SeaBed.Shallow.LoopWriteMask` (tests in
+  `SeaBed.Tests.LoopWriteMask`): `MaskTile`, `MaskShadowTile`,
+  `maskedValue` and `masked_tile_effect`, `masked_tile_effect_noPtr`,
+  `masked_tile_effect_shadow` (Lemma E-m, section 4.2, "Masked tiles").
 
 The iteration index. `Sea.loop` gives a body no iteration index:
 iteration n runs under the context `[.iter n]`, which only the oracle
@@ -2840,7 +2953,8 @@ that the unrolled controls stay cheap).
    cells rule over a footprint of two objects); several claimed memories
    in one loop (one written memory with the others as loop state:
    section 3, "The claimed memory");
-   single-loop footprints of several ranges or pitched tiles; the
+   single-loop footprints of several ranges; a masked effect over two
+   loops; the
    disjointness form of the effect (Q6); address-indexed written memories;
    an exiting iteration that writes.
 
