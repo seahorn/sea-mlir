@@ -60,7 +60,7 @@ USAGE (installed: sea-reduce-test; in a source checkout: utils/reduce-test.py):
   sea-reduce-test script <mode options> -o t.sh   # for sea-reduce test=
   sea-reduce-test test   <mode options> <file>    # exit 1 interesting
   sea-reduce-test summary <log>                    # outcome table
-  sea-reduce-test audit --mode result --result none \
+  sea-reduce-test audit --mode result --result none \\
       --config="--lower --vcgen-only" in.mlir --samples 20  # per pattern
 MODES (--mode):
   crash            --config "<sea-vc args>" [--tool <exe>]

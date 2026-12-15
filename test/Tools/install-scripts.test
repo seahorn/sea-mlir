@@ -38,6 +38,27 @@ RUN: diff %t/straddle.mlir %t/straddle-src.mlir
 RUN: FileCheck %s --check-prefix=GEN < %t/straddle.mlir
 GEN: sea.lemma @straddle_3_5
 
+The fuzz scripts take the sea-run next to their real path (an install;
+a Homebrew-style symlink to the script), with no sea-run on PATH; a
+--sea-run that does not exist is a one-line error, not a traceback.
+RUN: ln -s %sea_bin/sea-run %t/prefix/bin/sea-run
+RUN: mkdir -p %t/brew/bin
+RUN: ln -s %t/prefix/bin/sea-fuzz-par %t/brew/bin/sea-fuzz-par
+RUN: ln -s %t/prefix/bin/sea-fuzz-driver %t/brew/bin/sea-fuzz-driver
+RUN: cd %t && env PATH=/usr/bin:/bin %t/brew/bin/sea-fuzz-par -n 1 --out par -- %sea_src_root/test/VC/print/replay.mlir --fuzz=2000 | FileCheck %s --check-prefix=PARGO
+PARGO: {{^}}fuzz-par.first-failure: process=0 {{.*}} kind=failure
+RUN: cd %t && env PATH=/usr/bin:/bin %t/brew/bin/sea-fuzz-driver %sea_src_root/test/VC/print/replay.mlir --strategy='{"sites": {}}' --requests 2000 | FileCheck %s --check-prefix=DRIVERGO
+DRIVERGO: {{^}}status: assert-failed=1
+RUN: cd %t && not env PATH=/usr/bin:/bin %t/prefix/bin/sea-fuzz-par -n 1 --out par2 --sea-run %t/nope -- p.mlir --fuzz=1 2>&1 | FileCheck %s --check-prefix=NOSEA -DTOOL=fuzz-par
+RUN: cd %t && not env PATH=/usr/bin:/bin %t/prefix/bin/sea-fuzz-driver p.mlir --strategy='{"sites": {}}' --sea-run %t/nope 2>&1 | FileCheck %s --check-prefix=NOSEA -DTOOL=fuzz-driver
+NOSEA: {{^}}[[TOOL]]: error: --sea-run {{.*}}nope: no such program{{$}}
+NOSEA-NOT: Traceback
+
+The reduce-test --agent text keeps each usage on its own line.
+RUN: %t/prefix/bin/sea-reduce-test --agent | FileCheck %s --check-prefix=AUDIT
+AUDIT: {{^}}  sea-reduce-test audit --mode result --result none \{{$}}
+AUDIT-NEXT: {{^}}      --config=
+
 docs/Release.md names each installed script.
 RUN: FileCheck %s --check-prefix=DOC < %sea_src_root/docs/Release.md
 DOC: ### What is installed

@@ -81,10 +81,20 @@ OUTPUT (key: value lines, stdout):
        sea.unreachable)
   fuzz-par.summary: processes=<N> wall=<s> failures=<processes with one>
       sync=on|off
+SEA-RUN: --sea-run PATH, else the sea-run next to this script (an install),
+  else sea-run on PATH.
 EXIT: 0 ran; 4 a process found a memory-safety finding (as sea-run);
   1 bad options, or a process failed (exit other than 0 / 4, not stopped
   by the launcher: fuzz-par.error line).
 """
+
+
+def default_sea_run():
+    """The sea-run next to this script (an install: bin/sea-run beside
+    bin/sea-fuzz-par, symlinks resolved), else `sea-run` on PATH."""
+    sibling = os.path.join(os.path.dirname(os.path.realpath(__file__)), "sea-run")
+    return sibling if os.path.exists(sibling) else "sea-run"
+
 
 RESERVED = (
     "--seed",
@@ -213,7 +223,11 @@ def main():
     ap.add_argument("-n", type=int, required=True, help="processes")
     ap.add_argument("--out", required=True, help="new or empty directory")
     ap.add_argument("--seed-base", type=int, default=1)
-    ap.add_argument("--sea-run", default="sea-run")
+    ap.add_argument(
+        "--sea-run",
+        default=default_sea_run(),
+        help="the sea-run binary (default: the one next to this script, else PATH)",
+    )
     ap.add_argument("--progress", type=float, default=0)
     ap.add_argument("--wait-all", action="store_true")
     ap.add_argument("--sync", action="store_true", help="corpus sync")
@@ -260,7 +274,10 @@ def main():
                     cmd.append(f"--fuzz-sync-period={a.sync_period:g}")
             if a.progress > 0:
                 cmd.append(f"--fuzz-progress={a.progress:g}")
-            p = Proc(i, seed, cmd, pdir)
+            try:
+                p = Proc(i, seed, cmd, pdir)
+            except FileNotFoundError:
+                sys.exit(f"fuzz-par: error: --sea-run {a.sea_run}: no such program")
             threading.Thread(target=reader, args=(p, events), daemon=True).start()
             procs.append(p)
 

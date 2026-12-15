@@ -22,6 +22,9 @@ first. A bound naming a site the strategy does not list, or a cycle, is
 an error. An empty range (lo > hi) discards the whole sample and draws
 again (counted as resampled; 1000 in a row is an error). Sites not
 listed get `missing` ("zero" or "random"; default "random").
+
+sea-run: --sea-run PATH, else the sea-run next to this script (an
+install), else sea-run on PATH.
 """
 
 import argparse
@@ -35,6 +38,13 @@ import sys
 
 class ServerDied(Exception):
     """sea-run exited before answering (its stderr says why)."""
+
+
+def default_sea_run():
+    """The sea-run next to this script (an install: bin/sea-run beside
+    bin/sea-fuzz-driver, symlinks resolved), else `sea-run` on PATH."""
+    sibling = os.path.join(os.path.dirname(os.path.realpath(__file__)), "sea-run")
+    return sibling if os.path.exists(sibling) else "sea-run"
 
 
 class Server:
@@ -170,7 +180,11 @@ def main():
     ap.add_argument(
         "--out", default="failure.txt", help="the corpus file of the first failure"
     )
-    ap.add_argument("--sea-run", default="sea-run")
+    ap.add_argument(
+        "--sea-run",
+        default=default_sea_run(),
+        help="the sea-run binary (default: the one next to this script, else PATH)",
+    )
     ap.add_argument(
         "--sea-run-arg",
         action="append",
@@ -198,7 +212,10 @@ def main():
 def drive(a, sites, order, missing):
     """The loop of main(): sample, run, keep, stop at a failure."""
     rng = random.Random(a.seed)
-    server = Server(a.program, a.sea_run, a.sea_run_arg)
+    try:
+        server = Server(a.program, a.sea_run, a.sea_run_arg)
+    except FileNotFoundError:
+        sys.exit(f"fuzz-driver: error: --sea-run {a.sea_run}: no such program")
     kept, blocked, status, found, resampled = [], {}, {}, None, 0
     n = 0
     for i in range(a.requests):

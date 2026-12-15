@@ -103,7 +103,9 @@ Each item is described in full in its entry below.
   `bin/sea-fuzz-par` and `bin/sea-fuzz-driver` (fuzzing with `sea-run`,
   docs/reference/fuzzing.md) and `bin/sea-seam-trail` (the rule trail of
   `sea-vc --seam-trail`), next to `bin/sea-reduce-test`; each needs Python 3,
-  standard library only. The guides, the reference and the `--agent` texts
+  standard library only. `sea-fuzz-par` and `sea-fuzz-driver` take the
+  `sea-run` next to their real path, else the one on PATH (`--sea-run`
+  overrides; a missing one is a one-line error). The guides, the reference and the `--agent` texts
   of sea-vc, sea-run and sea-reduce name the installed commands, and say
   "in a source checkout" for the scripts that are not installed
   (benchmarks, the comparisons of builds and lowerings, the fuzzers of
