@@ -2256,6 +2256,13 @@ sea::MemIteration::Nested sea::MemIteration::nestedLoop(Operation *loop,
       if (!isMemConsumer(use))
         continue;
       Operation *o = use.getOwner();
+      if (auto nx = dyn_cast<LoopNextOp>(o)) {
+        // carried to the next iteration: the head argument at that index
+        if (nx->getParentOp() == loop)
+          work.push_back(l.getHead().getArgument(
+              use.getOperandNumber() - nx.getValues().getBeginOperandIndex()));
+        continue;
+      }
       if (auto x = dyn_cast<LoopExitOp>(o)) {
         if (x->getParentOp() != loop)
           continue;
@@ -2325,27 +2332,48 @@ sea::MemIteration::findInPlaceConflict(ArrayRef<Block *> blocks) {
     SmallVector<OpOperand *, 4> cs = consumers(v);
     if (cs.size() < 2)
       return std::nullopt;
+    // a conflict needs a consumer c2 that leads (in place, or a version it
+    // binds leads): every case below asks it, and conflictAfter finds a
+    // conflict only in a closure that leads. Few consumers: test the order
+    // first (a pruned, cached reachability query, mostly free), the lead
+    // only for ordered pairs. Many consumers: the lead first, so that a
+    // plain-only version (a persistent fork of any size) costs no
+    // reachability, then each leading one against all through its before /
+    // after sets (one walk), not a query per pair
     SmallVector<Pos, 4> ps;
     for (OpOperand *c : cs)
       ps.push_back(posOf(*c));
-    for (unsigned i = 0; i < cs.size(); ++i)
-      for (unsigned j = 0; j < cs.size(); ++j) {
+    SmallVector<std::optional<bool>, 4> leadOf(cs.size());
+    auto leadsAt = [&](unsigned j) {
+      if (!leadOf[j])
+        leadOf[j] = leads(*cs[j]);
+      return *leadOf[j];
+    };
+    bool bulk = cs.size() > 8;
+    for (unsigned j = 0; j < cs.size(); ++j) {
+      if (bulk && !leadsAt(j))
+        continue;
+      const Around *ar = bulk ? &around(ps[j]) : nullptr;
+      for (unsigned i = 0; i < cs.size(); ++i) {
         if (i == j)
           continue;
-        // c1 at q, c2: c1 before c2 and c2 leads to an in-place update;
-        // or c2 before c1 and c2 is in place, or c2's forwarded version
-        // conflicts with c1
+        // c1 = cs[i] at q, c2 = cs[j]: c1 before c2 and c2 leads; or c2
+        // before c1 and c2 in place, or c2's forwarded version conflicts
+        // with c1
         const Pos &q = ps[i];
-        if (le(q, ps[j]) && leads(*cs[j]))
+        bool qBefore = ar ? le(q, ps[j], *ar, false) : le(q, ps[j]);
+        if (qBefore && leadsAt(j))
           return Conflict{cs[j]->getOwner(), cs[i]->getOwner()};
-        if (le(ps[j], q)) {
-          bool bad = inPlace(*cs[j]);
-          for (BlockArgument f : forwardedTo(*cs[j]))
-            bad = bad || conflictAfter(q, f);
-          if (bad)
-            return Conflict{cs[i]->getOwner(), cs[j]->getOwner()};
-        }
+        bool qAfter = ar ? le(ps[j], q, *ar, true) : le(ps[j], q);
+        if (!qAfter || !leadsAt(j))
+          continue;
+        bool bad = inPlace(*cs[j]);
+        for (BlockArgument f : forwardedTo(*cs[j]))
+          bad = bad || conflictAfter(q, f);
+        if (bad)
+          return Conflict{cs[i]->getOwner(), cs[j]->getOwner()};
       }
+    }
     return std::nullopt;
   };
   for (Block *b : blocks) {
@@ -2448,6 +2476,104 @@ static void printLoopSummary(OpAsmPrinter &p, Operation *, Region &inv,
   }
 }
 
+std::optional<sea::LoopMemoryViolation>
+sea::loopMemoryViolation(Operation *loopOp) {
+  auto loop = cast<LoopOp>(loopOp);
+  // an input is only read
+  for (BlockArgument a : loop.getInArgs())
+    for (OpOperand &use : a.getUses())
+      if (isMemConsumer(use))
+        return LoopMemoryViolation{
+            use.getOwner(),
+            "consumes a memory input (`ins`) of its sea.loop; a memory the "
+            "body updates must be state (`iter`)"};
+  // numbers in topological order (the body is acyclic: the verifier checks
+  // it before; on a cycle the answers are wrong, never endless)
+  Region *body = &loop.getBody();
+  llvm::DenseMap<Block *, unsigned> topoNum;
+  {
+    SmallVector<Block *> post;
+    llvm::SmallPtrSet<Block *, 32> seen;
+    for (Block &root : *body) {
+      if (!seen.insert(&root).second)
+        continue;
+      SmallVector<std::pair<Block *, unsigned>> stack{{&root, 0}};
+      while (!stack.empty()) {
+        auto &[b, i] = stack.back();
+        if (i == b->getNumSuccessors()) {
+          post.push_back(b);
+          stack.pop_back();
+          continue;
+        }
+        Block *s = b->getSuccessor(i++);
+        if (seen.insert(s).second)
+          stack.push_back({s, 0});
+      }
+    }
+    for (auto [i, b] : llvm::enumerate(llvm::reverse(post)))
+      topoNum[b] = i;
+  }
+  MemIteration it(
+      [&](OpOperand &use) {
+        return use.getOwner()->getBlock()->getParent() == body;
+      },
+      [&](Block *b) { return topoNum.lookup(b); },
+      [](Block *, Block *) { return true; },
+      [](OpOperand &use) -> std::optional<MemIteration::Nested> {
+        auto l = dyn_cast<LoopOp>(use.getOwner());
+        if (!l)
+          return std::nullopt;
+        return MemIteration::nestedLoop(
+            l, use.getOperandNumber() - l.getIterInit().getBeginOperandIndex());
+      });
+
+  // next / exit pass the last version: no consumer of the operand may run
+  // before them on their path (plain consumers included)
+  for (Block &b : *body) {
+    Operation *t = b.getTerminator();
+    if (!isa<LoopNextOp, LoopExitOp>(t))
+      continue;
+    llvm::SmallPtrSet<Value, 4> seenMem;
+    for (OpOperand &use : t->getOpOperands()) {
+      Value v = use.get();
+      if (!isa<MemType>(v.getType()))
+        continue;
+      if (!seenMem.insert(v).second)
+        return LoopMemoryViolation{t, "passes one memory version twice"};
+      if (Operation *c = it.earlierConsumer(use))
+        return LoopMemoryViolation{
+            t,
+            "passes a memory version that an earlier op consumed (not the "
+            "last version on its path)",
+            c, "consumed here"};
+    }
+  }
+  // in place (Memory.md): a version an `inplace` update consumes has no
+  // other consumer on its path, through block arguments that branches
+  // and nested loops bind to it included
+  SmallVector<Block *> blocks;
+  for (Block &b : *body)
+    blocks.push_back(&b);
+  if (std::optional<MemIteration::Conflict> c =
+          it.findInPlaceConflict(blocks)) {
+    Operation *l = c->later;
+    const char *what =
+        l == c->earlier ? "passes one memory version twice, and a block "
+                          "argument it binds is updated in place"
+        : l->hasTrait<OpTrait::IsTerminator>()
+            ? "passes a memory version that another consumer on its path "
+              "also takes, and one of them updates it in place (Memory.md, "
+              "\"In place\")"
+            : "consumes a memory version that another consumer on its path "
+              "also takes, and one of them updates it in place (Memory.md, "
+              "\"In place\")";
+    if (l == c->earlier)
+      return LoopMemoryViolation{l, what};
+    return LoopMemoryViolation{l, what, c->earlier, "also consumed here"};
+  }
+  return std::nullopt;
+}
+
 LogicalResult LoopOp::verifyRegions() {
   Block &head = getHead();
   SmallVector<Type> want(getIterInit().getTypes());
@@ -2535,96 +2661,11 @@ LogicalResult LoopOp::verifyRegions() {
     }
   }
 
-  // memory: an input is only read; next / exit pass the last version
-  for (BlockArgument a : getInArgs())
-    for (OpOperand &use : a.getUses())
-      if (isMemConsumer(use))
-        return use.getOwner()->emitOpError(
-            "consumes a memory input (`ins`) of its sea.loop; a memory the "
-            "body updates must be state (`iter`)");
-  // numbers in topological order (the body is acyclic, checked above)
-  llvm::DenseMap<Block *, unsigned> topoNum;
-  {
-    SmallVector<Block *> post;
-    llvm::SmallPtrSet<Block *, 32> seen;
-    for (Block &root : getBody()) {
-      if (!seen.insert(&root).second)
-        continue;
-      SmallVector<std::pair<Block *, unsigned>> stack{{&root, 0}};
-      while (!stack.empty()) {
-        auto &[b, i] = stack.back();
-        if (i == b->getNumSuccessors()) {
-          post.push_back(b);
-          stack.pop_back();
-          continue;
-        }
-        Block *s = b->getSuccessor(i++);
-        if (seen.insert(s).second)
-          stack.push_back({s, 0});
-      }
-    }
-    for (auto [i, b] : llvm::enumerate(llvm::reverse(post)))
-      topoNum[b] = i;
-  }
-  Region *body = &getBody();
-  MemIteration it(
-      [&](OpOperand &use) {
-        return use.getOwner()->getBlock()->getParent() == body;
-      },
-      [&](Block *b) { return topoNum.lookup(b); },
-      [](Block *, Block *) { return true; },
-      [](OpOperand &use) -> std::optional<MemIteration::Nested> {
-        auto l = dyn_cast<LoopOp>(use.getOwner());
-        if (!l)
-          return std::nullopt;
-        return MemIteration::nestedLoop(
-            l, use.getOperandNumber() - l.getIterInit().getBeginOperandIndex());
-      });
-
-  // next / exit pass the last version: no consumer of the operand may run
-  // before them on their path (plain consumers included)
-  for (Block &b : getBody()) {
-    Operation *t = b.getTerminator();
-    if (!isa<LoopNextOp, LoopExitOp>(t))
-      continue;
-    llvm::SmallPtrSet<Value, 4> seenMem;
-    for (OpOperand &use : t->getOpOperands()) {
-      Value v = use.get();
-      if (!isa<MemType>(v.getType()))
-        continue;
-      if (!seenMem.insert(v).second)
-        return t->emitOpError("passes one memory version twice");
-      if (Operation *c = it.earlierConsumer(use)) {
-        InFlightDiagnostic d =
-            t->emitOpError("passes a memory version that an earlier op "
-                           "consumed (not the last version on its path)");
-        d.attachNote(c->getLoc()) << "consumed here";
-        return d;
-      }
-    }
-  }
-  // in place (Memory.md): a version an `inplace` update consumes has no
-  // other consumer on its path, through block arguments that branches
-  // bind to it included
-  SmallVector<Block *> blocks;
-  for (Block &b : getBody())
-    blocks.push_back(&b);
-  if (std::optional<MemIteration::Conflict> c =
-          it.findInPlaceConflict(blocks)) {
-    Operation *l = c->later;
-    StringRef what = l == c->earlier ? "passes one memory version twice, "
-                                       "and a block argument it binds is "
-                                       "updated in place"
-                     : l->hasTrait<OpTrait::IsTerminator>()
-                         ? "passes a memory version that another consumer "
-                           "on its path also takes, and one of them updates "
-                           "it in place (Memory.md, \"In place\")"
-                         : "consumes a memory version that another consumer "
-                           "on its path also takes, and one of them updates "
-                           "it in place (Memory.md, \"In place\")";
-    InFlightDiagnostic d = l->emitOpError(what);
-    if (l != c->earlier)
-      d.attachNote(c->earlier->getLoc()) << "also consumed here";
+  // memory (sea::loopMemoryViolation)
+  if (std::optional<LoopMemoryViolation> v = loopMemoryViolation(*this)) {
+    InFlightDiagnostic d = v->at->emitOpError(v->message);
+    if (v->note)
+      d.attachNote(v->note->getLoc()) << v->noteText;
     return d;
   }
   return success();

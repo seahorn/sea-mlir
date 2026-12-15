@@ -107,6 +107,26 @@ bool isMemConsumer(mlir::OpOperand &use);
 void memConsumerReach(mlir::OpOperand &use,
                       llvm::SmallPtrSetImpl<mlir::Block *> &seen);
 
+/// A broken memory rule of a sea.loop body (docs/design/PureLoops.md, the
+/// verifier rules on memory): `at` with `message`, and the other op of the
+/// pair, if any, with `noteText`.
+struct LoopMemoryViolation {
+  LoopMemoryViolation(mlir::Operation *at, std::string message,
+                      mlir::Operation *note = nullptr,
+                      std::string noteText = "")
+      : at(at), message(std::move(message)), note(note),
+        noteText(std::move(noteText)) {}
+  mlir::Operation *at;
+  std::string message;
+  mlir::Operation *note;
+  std::string noteText;
+};
+/// The first memory rule that the body of the sea.loop `loop` breaks: a
+/// consumed input, a version passed twice by loop.next / loop.exit, not the
+/// last version (rule L), the in-place rule (rule I). The sea.loop
+/// verifier's check, also run by sea-lift-loops on the loops it makes.
+std::optional<LoopMemoryViolation> loopMemoryViolation(mlir::Operation *loop);
+
 /// One iteration of a loop body as an acyclic CFG, for the memory rules
 /// of the sea.loop verifier and of sea-lift-loops (which states them on
 /// the CFG before lifting). `counts(use)`: the consumer use belongs to the

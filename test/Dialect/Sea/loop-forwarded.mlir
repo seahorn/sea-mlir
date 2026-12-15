@@ -9,7 +9,8 @@
 // operand counts as an in-place update when the nested body updates its
 // head argument (or an argument forwarded from it) in place, and binds
 // its exit block's argument when the body passes the head argument (or
-// such an alias) unchanged to loop.exit.
+// such an alias, also one carried to a head argument by loop.next)
+// unchanged to loop.exit.
 
 !m = !sea.mem<!sea.addr<64>, i8>
 // Rule I: the path writes %m in place, then forwards %m
@@ -486,6 +487,41 @@ sea.program @iter_writes_then_inplace {
     sea.loop.exit 0 (%r2 : !m)
   }
 ^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// Rule I: the nested loop swaps its two states on loop.next and updates
+// state 1 in place: in its second iteration it writes the buffer of iter
+// operand 0 (%m); the outer body then forwards %m
+sea.program @iter_swaps_states {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %n0 = sea.mem.nondet "n" [2] : !m
+  %c = sea.nondet "c" [3] : i1
+  sea.loop iter(%m0, %n0 : !m, !m) ins(%c : i1) exits [^done] {
+  ^h(%m: !m, %n: !m, %c_: i1):
+    // expected-note@+1 {{also consumed here}}
+    sea.loop iter(%m, %n : !m, !m) ins(%c_ : i1) exits [^x] {
+    ^ih(%a: !m, %b: !m, %ci: i1):
+      %z = sea.const 0 : i64
+      %p = sea.addr.from_int %z : i64 to !sea.addr<64>
+      %v = sea.const 1 : i8
+      %b1 = sea.store %b[%p], %v inplace : !m, i8
+      sea.cond_br %ci, ^nx(%b1, %a : !m, !m), ^ex(%a, %b1 : !m, !m)
+    ^nx(%p1: !m, %p2: !m):
+      sea.loop.next %p1, %p2 : !m, !m
+    ^ex(%q1: !m, %q2: !m):
+      sea.loop.exit 0 (%q1, %q2 : !m, !m)
+    }
+  ^x(%r1: !m, %r2: !m):
+    // expected-error@+1 {{updates it in place}}
+    sea.br ^e(%m, %r2 : !m, !m)
+  ^e(%y: !m, %w: !m):
+    sea.loop.exit 0 (%y, %w : !m, !m)
+  }
+^done(%f1: !m, %f2: !m):
   sea.halt
 }
 

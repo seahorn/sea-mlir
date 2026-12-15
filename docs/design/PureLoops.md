@@ -140,28 +140,31 @@ The values a loop takes and returns are its *state*.
   allows plain consumers to share a version).
 - Verifier rule (in place): Memory.md's, on the body: a version that an
   `inplace` update consumes has no other consumer on its path, where a
-  block argument counts as the version an edge of the path binds to it.
-  So `sea.memset %m ... inplace` then `cond_br %c, ^e(%m), ^e(%m)` does
-  not verify, nor `cond_br %c, ^j(%m), ^j(%m)` then an in-place update of
-  `%m` in `^j`, nor `sea.br ^e(%m, %m)` when one of the two arguments is
+  block argument counts as the version an edge of the path binds to it. So
+  `sea.memset %m ... inplace` then `cond_br %c, ^e(%m), ^e(%m)` does not
+  verify, nor `cond_br %c, ^j(%m), ^j(%m)` then an in-place update of `%m`
+  in `^j`, nor `sea.br ^e(%m, %m)` when one of the two arguments is
   updated in place. A nested loop's `iter` operand is treated like a
   branch to a block argument: it counts as an in-place update when the
-  nested body updates its head argument, or an argument forwarded from
-  it, in place (so a nested loop that writes `%m` in place, then `sea.br
-  ^e(%m)`, does not verify), and it binds the argument of an exit block
-  of the nested loop when the nested body passes its head argument, or
-  such an alias, unchanged to that `loop.exit` (on some path: a possible
-  alias counts as one). So when a nested loop passes `%m` through, an
-  in-place update of its result conflicts with any other consumer of
-  `%m` on the path; when the nested body updates the version first (a
-  plain update too), its result is a new version. Two plain updates of
-  one version are a persistent fork and verify. `sea::MemIteration` (SeaOps.h) checks it, and
-  sea-lift-loops runs it on the CFG. A memory input (`ins`) has no consumer in the
-  body, and no version is both state and input of one loop. Reads of an earlier
-  version are where sea-run and the formal semantics diverge: sea-run
-  reads the current buffer, and the semantics reads the version named
-  (Memory.md, "In place"). A state that carries such a version would make
-  the loop's meaning depend on that divergence.
+  nested body updates its head argument, or an argument forwarded from it
+  or carried to a head argument by `loop.next`, in place (so a nested loop
+  that writes `%m` in place, then `sea.br ^e(%m)`, does not verify), and
+  it binds the argument of an exit block of the nested loop when the
+  nested body passes its head argument, or such an alias (forwarded, or
+  carried to a head argument by `loop.next`), unchanged to that
+  `loop.exit` (on some path: a possible alias counts as one). So when a
+  nested loop passes `%m` through, an in-place update of its result
+  conflicts with any other consumer of `%m` on the path; when the nested
+  body updates the version first (a plain update too), its result is a new
+  version. Two plain updates of one version are a persistent fork and
+  verify. `sea::MemIteration` (SeaOps.h) checks it, and sea-lift-loops
+  runs it on the loops it makes.
+  A memory input (`ins`) has no consumer in the body, and no version is
+  both state and input of one loop. Reads of an earlier version are
+  where sea-run and the formal semantics diverge: sea-run reads the
+  current buffer, and the semantics reads the version named (Memory.md,
+  "In place"). A state that carries such a version would make the loop's
+  meaning depend on that divergence.
 - Verifier rule (first slice): no op that creates an object in the body:
   `sea.alloca`, `sea.malloc` and `sea.ptr.nondet` (which creates object
   `nondet.<site>`, `Interpreter.cpp:1887-1895`), and no op that names an
@@ -304,17 +307,13 @@ with these choices beyond the steps above:
   reaches the edge's block in the same iteration. For a `sea.br` back
   edge these are the verifier's rules on the lifted loop, which the
   postcondition checks again; for an edge of a `cond_br`, which goes
-  through a new body block, the CFG check is the guard. The in-place rule
-  runs on the blocks of the loop outside its inner loops, with the
-  verifier's code (`sea::MemIteration`): an edge into an inner head is
-  the nested loop's `iter` (an in-place update when a consumer of the
-  head's argument, or of an argument forwarded from it inside the inner
-  loop, is one; an inner exit edge that passes such an alias into a block
-  of the loop binds that block's argument, the lifted loop's result); an
-  exit edge of an inner loop into such a block that
-  passes a value of the loop is a forwarding branch of the body (lifted,
-  it is the `.w` block's branch); an exit or feedback edge of the loop
-  passes its values to `loop.exit` / `loop.next`.
+  through a new body block, the CFG check is the guard. Then the memory
+  rules of the verifier itself: the pass lifts a clone of the program and
+  runs `sea::loopMemoryViolation` (the sea.loop verifier's memory check)
+  on every sea.loop it makes; a nest with a loop that breaks one stays a
+  CFG nest (`lift.memory-linearity`, naming the rule and the op). So the
+  lifter and the verifier cannot disagree on memory, at the cost of
+  lifting twice.
 - An exit edge that passes a memory input goes to a new block outside
   the body (`<id>.w<k>`), which passes the input itself; the body passes
   only the values it defines (a `loop.exit` of an input would consume

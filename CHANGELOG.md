@@ -231,14 +231,16 @@ Each item is described in full in its entry below.
   place (its head argument) followed by a branch that forwards `%m`,
   verified. A nested loop's `iter` operand counts as an in-place update
   when its body updates the head argument in place, and the nested loop's
-  result is an alias of the operand when its body passes the head
-  argument unchanged to `loop.exit` (an in-place update of the result and
-  a stale use of the operand conflict). Such IR is now refused
-  (`... and one of them updates it in place`). Plain consumers may still
-  share a version (a persistent fork); the last-version rule of
-  `loop.next` / `loop.exit` is unchanged. `sea-lift-loops` refuses a CFG
-  loop that breaks the in-place rule (`lift.memory-linearity`); before, it
-  lifted it.
+  result is an alias of the operand when its body passes the head argument
+  unchanged to `loop.exit`, also through `loop.next` (an in-place update
+  of the result and a stale use of the operand conflict). Such IR is now
+  refused (`... and one of them updates it in place`). Plain consumers may
+  still share a version (a persistent fork); the last-version rule of
+  `loop.next` / `loop.exit` is unchanged. `sea-lift-loops` lifts a clone
+  first and checks every sea.loop it makes with the verifier's memory
+  check; a nest that breaks a rule stays a CFG nest
+  (`lift.memory-linearity`, the warning names the rule and the op);
+  before, it lifted it.
 
 - `sea-vc` under `--mem-limit` (or `--z3-param=memory_max_size`) could
   abort (`terminate called after throwing an instance of

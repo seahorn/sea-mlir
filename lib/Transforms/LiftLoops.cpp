@@ -59,7 +59,8 @@
 // warning `lift.<reason>`: a loop is lifted only with its whole nest (all
 // or none per outermost component), so no CFG cycle is inside a sea.loop
 // (the verifier) and no sea.loop inside a CFG loop comes from this pass.
-// The reasons, checked on the input's WTO before anything changes:
+// The reasons, checked on the input's WTO before anything changes (but
+// the trial lift of memory-linearity, on a clone):
 //   irreducible     the program's CFG is irreducible (every loop stays);
 //   allocation      an op that creates or names an object (sea.alloca,
 //                   malloc, ptr.nondet, global, segment) in the loop;
@@ -73,15 +74,11 @@
 //                   is both state and input), an exit or feedback edge
 //                   passes one version twice, or a version passed by an
 //                   exit or feedback edge was consumed earlier on a path
-//                   of the same iteration, or a version an `inplace`
-//                   update consumes has another consumer on a path of the
-//                   iteration, through forwarded block arguments too, an
-//                   edge into an inner head counting as an in-place update
-//                   when the inner loop updates that argument in place
-//                   and as a forward to the arguments its exit edges pass
-//                   it unchanged to, and an inner loop's exit edge that
-//                   passes a value of the loop as a forwarding branch (the
-//                   sea.loop verifier's rules, on the CFG);
+//                   of the same iteration (on the CFG); or, after a trial
+//                   lift of a clone, a sea.loop the nest becomes breaks a
+//                   memory rule of the sea.loop verifier
+//                   (sea::loopMemoryViolation: the in-place rule, last
+//                   version), so lifting and verifying cannot disagree;
 //   dead-code       an unreachable block uses a value defined in the loop
 //                   (sea-lcssa leaves those uses) or branches into the
 //                   loop at a block other than its head: the moved blocks
@@ -159,6 +156,7 @@ private:
   std::string headName(Block *h);
   Refusal refusal(const Wto &w, unsigned c);
   LogicalResult liftRegion(Region &r);
+  void nameBlocks();
   FailureOr<LoopOp> liftOne(Region &r, const Wto &w, unsigned c);
   LogicalResult postcondition();
 };
@@ -396,102 +394,6 @@ Refusal Lifter::refusal(const Wto &w, unsigned c) {
       }
     }
   }
-  // in place (Memory.md), the verifier's rule on the body the loop
-  // becomes: the blocks of C outside its inner loops (those become nested
-  // sea.loops, whose bodies their own components check), one iteration
-  // (no feedback edge), edges that stay in C. An edge into an inner head is
-  // the nested loop's `iter`: it updates in place when a consumer of the
-  // head's argument, or of an argument forwarded from it inside the inner
-  // loop, does. An exit edge of an inner loop into a block of C that passes
-  // a value of C is a forwarding branch of the body (lifted, it goes
-  // through a `.w` block that passes the value on). An exit or feedback
-  // edge of C passes its values to loop.exit / loop.next
-  if (!memAt) {
-    auto level = [&](Block *b) { return inC(b) && w.componentOf(b) == c; };
-    auto innerHead = [&](Block *u, Block *v) -> std::optional<unsigned> {
-      std::optional<unsigned> k = w.componentHeadedBy(v);
-      if (!k || *k == c || !inC(v) || w.componentContains(*k, u))
-        return std::nullopt;
-      return k;
-    };
-    MemIteration it(
-        [&](OpOperand &use) {
-          Block *ob = use.getOwner()->getBlock();
-          if (!inC(ob))
-            return false;
-          if (w.componentOf(ob) == c)
-            return true;
-          // an inner loop's exit edge into a block of C's own level
-          auto br = dyn_cast<BranchOpInterface>(use.getOwner());
-          if (!br)
-            return false;
-          std::optional<BlockArgument> a =
-              br.getSuccessorBlockArgument(use.getOperandNumber());
-          return a && level(a->getOwner());
-        },
-        [&](Block *b) { return w.position(b); },
-        [&](Block *u, Block *v) {
-          return inC(u) && inC(v) && !w.isFeedback(u, v);
-        },
-        [&](OpOperand &use) -> std::optional<MemIteration::Nested> {
-          auto br = dyn_cast<BranchOpInterface>(use.getOwner());
-          if (!br)
-            return std::nullopt;
-          std::optional<BlockArgument> a =
-              br.getSuccessorBlockArgument(use.getOperandNumber());
-          if (!a)
-            return std::nullopt;
-          std::optional<unsigned> k =
-              innerHead(use.getOwner()->getBlock(), a->getOwner());
-          if (!k)
-            return std::nullopt;
-          // the inner loop's blocks (its own inner loops included): an
-          // in-place consumer of the head's argument or an alias; an exit
-          // edge that passes one into a block of C's own level (lifted:
-          // the inner loop.exit's operand, an argument of its exit block)
-          MemIteration::Nested out;
-          llvm::DenseSet<Value> seen;
-          llvm::SmallPtrSet<Value, 4> passed;
-          SmallVector<Value> work{*a};
-          while (!work.empty()) {
-            Value v = work.pop_back_val();
-            if (!seen.insert(v).second)
-              continue;
-            for (OpOperand &u : v.getUses()) {
-              Block *ub = blockOf(u.getOwner());
-              if (!isMemConsumer(u) || !w.contains(ub) ||
-                  !w.componentContains(*k, ub))
-                continue;
-              Operation *o = u.getOwner();
-              if (auto ib = dyn_cast<BranchOpInterface>(o)) {
-                std::optional<BlockArgument> t =
-                    ib.getSuccessorBlockArgument(u.getOperandNumber());
-                if (!t || !w.contains(t->getOwner()))
-                  continue;
-                if (w.componentContains(*k, t->getOwner()))
-                  work.push_back(*t);
-                else if (level(t->getOwner()) && passed.insert(*t).second)
-                  out.passes.push_back(*t);
-                continue;
-              }
-              if (!o->hasTrait<OpTrait::IsTerminator>() &&
-                  o->hasAttr("inplace"))
-                out.inPlace = true;
-            }
-          }
-          return out;
-        });
-    SmallVector<Block *> lv;
-    for (Block *b : blocks)
-      if (level(b))
-        lv.push_back(b);
-    if (std::optional<MemIteration::Conflict> k = it.findInPlaceConflict(lv))
-      memRefuse("a memory version that an `inplace` update consumes has "
-                "another consumer on a path of the same iteration (also "
-                "through block arguments a branch binds to it, and nested "
-                "loops that update it in place)",
-                k->later);
-  }
   if (memAt)
     return {"memory-linearity", memWhy, memAt};
   return {};
@@ -530,23 +432,77 @@ FailureOr<LiftCounts> Lifter::run() {
     return c;
   };
   llvm::DenseSet<unsigned> badRoots;
-  for (unsigned c = 0; c < w.numComponents(); ++c)
-    if (why[c])
-      badRoots.insert(rootOf(c));
+  // where a refusal points when its op is not one of the input's
+  llvm::DenseMap<unsigned, Location> whyLoc;
+  auto decide = [&] {
+    badRoots.clear();
+    accepted.clear();
+    for (unsigned c = 0; c < w.numComponents(); ++c)
+      if (why[c])
+        badRoots.insert(rootOf(c));
+    for (unsigned c = 0; c < w.numComponents(); ++c)
+      if (!badRoots.contains(rootOf(c)))
+        accepted.insert(w.head(c));
+  };
+  decide();
+
+  // the memory rules: lift a clone and check every sea.loop it makes with
+  // the verifier's own test (sea::loopMemoryViolation), so the lifter and
+  // the verifier cannot disagree; a nest with a loop that breaks one stays
+  // a CFG nest (memory-linearity at the loop's head)
+  if (!accepted.empty()) {
+    IRMapping map;
+    auto clone = cast<ProgramOp>(program->clone(map));
+    llvm::DenseMap<Block *, Block *> origBlock;
+    for (auto [o, c] : map.getBlockMap())
+      origBlock[c] = o;
+    llvm::DenseMap<Operation *, Operation *> origOp;
+    for (auto [o, c] : map.getOperationMap())
+      origOp[c] = o;
+    Lifter trial(clone);
+    for (Block *h : accepted)
+      trial.accepted.insert(map.lookup(h));
+    trial.nameBlocks();
+    LogicalResult lifted = trial.liftRegion(trial.top);
+    if (succeeded(lifted)) {
+      llvm::DenseMap<Block *, unsigned> compOf;
+      for (unsigned c = 0; c < w.numComponents(); ++c)
+        compOf[w.head(c)] = c;
+      clone.walk([&](LoopOp l) {
+        std::optional<LoopMemoryViolation> v = loopMemoryViolation(l);
+        if (!v)
+          return;
+        auto it = compOf.find(origBlock.lookup(&l.getHead()));
+        if (it == compOf.end() || why[it->second])
+          return;
+        why[it->second] = {"memory-linearity",
+                           "the sea.loop it becomes breaks a memory rule of "
+                           "the sea.loop verifier: " +
+                               v->message,
+                           origOp.lookup(v->at)};
+        whyLoc.try_emplace(it->second, v->at->getLoc());
+      });
+    }
+    clone->erase();
+    if (failed(lifted))
+      return failure();
+    decide();
+  }
+
   for (unsigned c = 0; c < w.numComponents(); ++c) {
     Block *h = w.head(c);
     Location hloc = h->empty() ? program.getLoc() : h->front().getLoc();
-    if (!badRoots.contains(rootOf(c))) {
-      accepted.insert(h);
+    if (!badRoots.contains(rootOf(c)))
       continue;
-    }
     std::string head = headName(h);
     if (why[c]) {
       counts.refused[why[c].reason]++;
       diag::warn("lift." + why[c].reason,
                  "sea-lift-loops: the loop at head " + head +
                      " stays a CFG loop: " + why[c].detail,
-                 why[c].at ? why[c].at->getLoc() : hloc);
+                 why[c].at              ? why[c].at->getLoc()
+                 : whyLoc.count(c) != 0 ? whyLoc.find(c)->second
+                                        : hloc);
     } else {
       counts.refused["nest"]++;
       diag::warn("lift.nest",
@@ -559,7 +515,17 @@ FailureOr<LiftCounts> Lifter::run() {
   if (accepted.empty())
     return counts;
 
-  // names: position ids when the program has none (as sea-unroll)
+  nameBlocks();
+  if (failed(liftRegion(top)))
+    return failure();
+  counts.lifted = made;
+  if (failed(postcondition()))
+    return failure();
+  return counts;
+}
+
+// names: position ids when the program has none (as sea-unroll)
+void Lifter::nameBlocks() {
   if (!llvm::any_of(top, [](Block &b) { return bool(blockIdsOf(&b)); })) {
     Builder bld(program.getContext());
     for (auto [i, b] : llvm::enumerate(top))
@@ -567,12 +533,6 @@ FailureOr<LiftCounts> Lifter::run() {
                                  bld.getStrArrayAttr({std::to_string(i)}));
   }
   namer.emplace(program);
-  if (failed(liftRegion(top)))
-    return failure();
-  counts.lifted = made;
-  if (failed(postcondition()))
-    return failure();
-  return counts;
 }
 
 LogicalResult Lifter::liftRegion(Region &r) {
