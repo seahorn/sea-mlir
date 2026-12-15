@@ -14,6 +14,7 @@ the same error; every object gets the verdict its kind expects.
 RUN: sea-promote-allocas-test --isolate | FileCheck %s
 CHECK: arrays-symbolic-isolated:
 CHECK: runs-out-of-bounds:
+CHECK: runs-out-of-bounds-isolated:
 CHECK: failures: 0
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors

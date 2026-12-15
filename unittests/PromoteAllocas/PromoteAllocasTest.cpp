@@ -690,7 +690,7 @@ int isolateMain(MLIRContext &ctx) {
   const unsigned kPrograms = 300, kInputs = 4;
   unsigned runs = 0, assertFailed = 0, halted = 0, oobRuns = 0, rootReads = 0,
            constRoot = 0, irreducibleIsolated = 0, symbolicIsolated = 0,
-           constIsolated = 0, inloops = 0;
+           constIsolated = 0, inloops = 0, oobIsolatedRuns = 0;
   std::map<std::string, uint64_t> kept;
   uint64_t isolated = 0, memories = 0;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
@@ -721,6 +721,8 @@ int isolateMain(MLIRContext &ctx) {
     memories += ic->memories;
     for (const auto &[r, c] : ic->keptBy)
       kept[r] += c;
+    // the error text of an out-of-bounds access of an isolated array
+    std::vector<std::string> isolatedArrays;
     for (const Obj &o : g.objs) {
       auto it = ic->verdict.find(o.site);
       CHECK(it != ic->verdict.end() && it->second == o.expected,
@@ -730,6 +732,9 @@ int isolateMain(MLIRContext &ctx) {
                     << "', expected '" << o.expected << "'\n"
                     << ptext);
       if (it != ic->verdict.end() && it->second.empty()) {
+        if (o.kind == "array")
+          isolatedArrays.push_back(" in stack." + std::to_string(o.site) +
+                                   " of size");
         symbolicIsolated += o.kind == "array";
         constIsolated += o.kind == "carray";
         inloops += o.kind == "inloop";
@@ -758,6 +763,11 @@ int isolateMain(MLIRContext &ctx) {
       assertFailed += a.status == "assert-failed";
       halted += a.status == "halted";
       oobRuns += StringRef(a.message).contains("out of bounds");
+      oobIsolatedRuns +=
+          StringRef(a.message).contains("out of bounds") &&
+          llvm::any_of(isolatedArrays, [&](const std::string &n) {
+            return StringRef(a.message).contains(n);
+          });
       rootReads += sb.initReads > 0;
       constRoot += g.constRoot && ic->memories > 0;
     }
@@ -775,6 +785,7 @@ int isolateMain(MLIRContext &ctx) {
   llvm::outs() << "runs: " << runs << "\nhalted: " << halted
                << "\nassert-failed: " << assertFailed
                << "\nruns-out-of-bounds: " << oobRuns
+               << "\nruns-out-of-bounds-isolated: " << oobIsolatedRuns
                << "\nruns-root-read: " << rootReads
                << "\nruns-const-root: " << constRoot << "\n";
   CHECK(isolated > 0 && symbolicIsolated > 0 && constIsolated > 0 &&
@@ -784,7 +795,7 @@ int isolateMain(MLIRContext &ctx) {
                         "range-op", "tracked", "symbolic-offset",
                         "out-of-bounds", "non-linear", "int-to-ptr"})
     CHECK(kept[r] > 0, "coverage of reason " << r);
-  CHECK(oobRuns > 0 && rootReads > 0 && constRoot > 0,
+  CHECK(oobRuns > 0 && oobIsolatedRuns > 0 && rootReads > 0 && constRoot > 0,
         "coverage of out-of-bounds runs and initial cells");
   CHECK(assertFailed > 0 && halted > 0, "coverage of the outcomes");
   llvm::outs() << "failures: " << failures << "\n";

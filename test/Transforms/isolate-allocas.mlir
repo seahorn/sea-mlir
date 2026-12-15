@@ -9,6 +9,31 @@
 // RUN: sea-opt --mlir-disable-threading --sea-isolate-allocas %s 2>&1 >/dev/null | FileCheck %s --check-prefix=DEFAULT
 // RUN: sea-opt --sea-isolate-allocas=symbolic-offsets=true --sea-lower-seaimp %s | sea-run --program=loop --input=1=5 - | FileCheck %s --check-prefix=EXEC
 
+// The documented order (docs/design/PromoteAllocas.md, 6.5): promotion
+// first takes the scalar cells (constroot, inloop), isolation the rest;
+// one lowering, the same run.
+// RUN: sea-opt --mlir-disable-threading --sea-promote-allocas --sea-isolate-allocas=symbolic-offsets=true --sea-lower-seaimp %s 2>%t.order.err | FileCheck %s --check-prefix=ORDER
+// RUN: FileCheck %s --check-prefix=ORDERSTAT < %t.order.err
+// RUN: sea-opt --sea-promote-allocas --sea-isolate-allocas=symbolic-offsets=true --sea-lower-seaimp %s 2>/dev/null | sea-run --program=loop --input=1=5 - | FileCheck %s --check-prefix=EXEC
+// ORDERSTAT-DAG: promote: program=constroot objects=1 promoted=1
+// ORDERSTAT-DAG: promote: program=inloop objects=1 promoted=1
+// ORDERSTAT-DAG: promote.kept: program=widths reason=width count=1
+// ORDERSTAT-DAG: promote.kept: program=loop reason=symbolic-offset count=1
+// ORDERSTAT-DAG: isolate: program=loop objects=2 isolated=1 kept=1 memories=1 symbolic=1
+// ORDERSTAT-DAG: isolate: program=widths objects=1 isolated=1 kept=0 memories=1
+// ORDERSTAT-DAG: isolate: program=constroot objects=1 isolated=1 kept=0 memories=0
+// ORDERSTAT-DAG: isolate: program=inloop objects=1 isolated=1 kept=0 memories=0
+// ORDER-NOT: seaimp.
+// ORDER-LABEL: sea.program @loop
+// ORDER: sea.mem.nondet "buf.mem"
+// ORDER-LABEL: sea.program @widths
+// ORDER: sea.mem.nondet "alloca.1.mem"
+// ORDER-LABEL: sea.program @constroot
+// ORDER-NOT: sea.load
+// ORDER-LABEL: sea.program @inloop
+// ORDER-NOT: sea.load
+// ORDER: sea.halt
+
 // STAT-DAG: isolate: program=loop objects=2 isolated=1 kept=1 memories=1 symbolic=1
 // STAT-DAG: isolate.kept: program=loop reason=range-op count=1
 // STAT-DAG: isolate: program=widths objects=1 isolated=1 kept=0 memories=1 symbolic=0

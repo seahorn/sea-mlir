@@ -296,6 +296,8 @@ PrivateObject privateObject(AllocaOp alloca) {
 
 PrivateObject PrivateObjects::check(AllocaOp alloca,
                                     const PrivateCheckOptions &opts) {
+  assert(!(opts.slots && opts.symbolicOffsets) &&
+         "symbolic offsets need slots off");
   PrivateObject out;
   auto keep = [&](StringRef reason, const Twine &detail, Operation *at) {
     if (!out.reason.empty() && rankOf(out.reason) <= rankOf(reason))

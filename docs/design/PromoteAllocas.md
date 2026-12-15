@@ -354,15 +354,37 @@ past O's end writes a neighbour's cells of M in the original and cells of
 M_O in the isolated program; an access through another object's
 pointer into O's range reads O's stores in the original and M's
 untouched cells in the isolated program. Such an execution is an error
-in the golden semantics, and every VC answer about an abstract program
-speaks about that semantics only together with the program's own A-INB
-check, `--check-inb` (docs/design/CheckInb.md), which instruments every
-access of the program it runs on. The isolated program keeps every
-access with its pointer, so its job checks O's accesses too; and since
-the two programs agree on the error status, the job on either one
-answers for both. `test/VC/isolate-allocas-loop-rules.test` has a
-scratch store past the array's end: the claim is proved, and the bounds
-check of that store fails.
+in the golden semantics, and the two programs agree up to its first
+access that leaves its object. The program's own A-INB check,
+`--check-inb` (docs/design/CheckInb.md), instruments every access of the
+program it runs on; the isolated program keeps every access with its
+pointer, so its job checks O's accesses too, and since the two programs
+agree on the error status, the job on either one answers for both.
+`test/VC/isolate-allocas-loop-rules.test` has a scratch store past the
+array's end: the claim is proved, and the bounds check of that store
+fails.
+
+What an answer about the isolated program means, without and with that
+job:
+
+- An unsat on the isolated program is sound for the original's
+  assertion failures in the golden semantics, without `--check-inb`. A
+  golden run of the original that fails an assert fails it before any
+  access leaves its object (a run stops at the first such access), so
+  the isolated program has the same run prefix, which is a placed
+  execution of it too; the VC would have found it.
+- Under `--seam`, the answers of both programs rest on A-SEP only, as
+  before. The programs differ only on a cell that an access through O
+  and an access through another object's pointer both reach, which
+  A-SEP excludes. What the isolation removes is such a link: two reads
+  of a root cell, one through O and one through another pointer, become
+  independent in the isolated program. That admits more runs, not
+  fewer, and a sat that uses one replays as an out-of-bounds error.
+- `--check-inb` is needed for memory safety (that no access leaves its
+  object) and for the flat placed reading of an answer (the claim for
+  every placed execution, out-of-bounds ones included); there, on the
+  executions that break A-INB, the isolated program is not the
+  original.
 
 With constant offsets (the default), O's own accesses are in bounds by
 the check, and the executions that differ are the ones that promotion

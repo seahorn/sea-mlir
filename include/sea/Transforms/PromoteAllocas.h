@@ -50,6 +50,7 @@ struct PrivateCheckOptions {
   bool slots = true;
   /// Admit `ptr.add` / `ptr.index` of O with non-constant offsets (their
   /// accesses are not checked in bounds); off: reason `symbolic-offset`.
+  /// Only with `slots` off (a slot needs a constant offset).
   bool symbolicOffsets = false;
 };
 
