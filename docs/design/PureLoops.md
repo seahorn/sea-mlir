@@ -298,6 +298,23 @@ with these choices beyond the steps above:
   (`sea-lift-loops.postcondition`) checks that the program verifies, that
   the CFG loops left are exactly the refused ones and that one sea.loop
   was made per accepted loop; the WTO is checked against CFGLoopInfo first.
+- Trivial arguments. Before the checks, the pass drops every block
+  argument whose incoming values are all one value v or the argument
+  itself, to a fixpoint (a drop can make another one trivial: the head of
+  an inner loop, then its exit argument, then the outer head): v replaces
+  it. Otherwise a value the loop carries unchanged, typically a memory
+  it only reads, would be state, which a summary havocs; upstream
+  canonicalize keeps such an argument when it has uses (its
+  `dropRedundantArguments` does not count the self-reference). Exact
+  (v dominates the block: every first entry passes v). Kept: an argument
+  whose v is defined in a loop that does not contain the block (the exit
+  arguments of loop-closed form), and a memory argument whose v has
+  another consumer, or whose own consumers, but its self-passing edges,
+  are not all branches that leave the outermost loop where it is state
+  and v would be an input (an update of it in the loop: the sea.loop
+  rules forbid consuming an input memory). The log event `lift.loops`
+  counts the drops (`trivial-args=<n>`);
+  `test/Transforms/lift-loops-trivial-args.mlir`.
 - Memory rules on the CFG, with reachability through the edges of one
   iteration (no feedback edge): a memory input (defined outside, used in
   the loop) is consumed in the loop only on an exit edge; no consumer of

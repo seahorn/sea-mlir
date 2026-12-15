@@ -991,10 +991,17 @@ $ sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --cano
   `isolate.kept-<reason>` (docs/design/PromoteAllocas.md, section 6).
   `test/VC/isolate-allocas-loop-rules.test` is a complete example.
 - Run `canonicalize` before `sea-lift-loops`: it removes the pointer
-  arithmetic the promotion leaves without uses, and without it a memory
-  that the loop does not write, but that the CFG still passes around the
-  loop as an argument of the head, stays a state component of the loop
-  (loop state to the rules, havocked by the summary).
+  arithmetic the promotion leaves without uses, and arguments of the head
+  that nothing uses.
+- A memory that the loop does not write, but that the CFG passes around
+  the loop as an argument of the head (the back edge passes it back
+  unchanged), is an input of the lifted loop: `sea-lift-loops` drops such
+  arguments first (`canonicalize` keeps them when the loop reads them).
+  Offsets the loop loads from that memory then read the memory before the
+  loop, so a contract on it holds there. One case stays loop state: a
+  memory the loop updates without keeping the result (a `sea.loop` may
+  read an input memory, never update it). The log event `lift.loops`
+  counts the dropped arguments (`trivial-args=<n>`).
 - `sea-stamp-block-ids` runs after the lift: the head ids name the
   `sea.loop` ops. Read the id with `--sea-dump-loops=format=wto` on the
   lifted program.

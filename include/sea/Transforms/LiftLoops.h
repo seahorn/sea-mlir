@@ -28,6 +28,9 @@ struct LiftCounts {
   /// loops that stay CFG loops, by the reason of the refusal: the suffix
   /// of the warning kind `lift.<reason>` (one warning per loop)
   std::map<std::string, uint64_t> refused;
+  /// trivial block arguments dropped before lifting (each incoming value
+  /// one common value or the argument itself)
+  uint64_t trivialArgs = 0;
 };
 
 /// Lifts the loops of `program` (its region's CFG) to sea.loop ops,

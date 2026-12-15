@@ -30,6 +30,13 @@
 //     ends in an enclosing loop's next / exit, nor in a `sea.br` that leaves
 //     C: such a block has one successor, outside C, so it lies on no cycle
 //     of C. Both are internal errors.)
+// Before the refusals and the lift, the pass drops trivial block
+// arguments (every incoming value one value v or the argument itself, as
+// a head argument whose back edge passes it unchanged: v), keeping
+// loop-closed form and the memory rules below (dropTrivialArgs).
+// Otherwise such an argument would be loop state, havocked by a summary,
+// though the loop never changes it; upstream canonicalize keeps it when
+// it has uses.
 // Components are lifted outermost first; the pass then lifts the
 // components of each new region, by that region's WTO (the same blocks:
 // removing the feedback edges of C leaves the inner components as they
@@ -102,7 +109,7 @@
 //     against CFGLoopInfo first (same error kind).
 //   Errors: none other.
 //   Reports: the warnings above; the log event lift.loops (lifted=<n>
-//     refused=<m>).
+//     refused=<m> trivial-args=<k>).
 //
 //===----------------------------------------------------------------------===//
 
@@ -168,6 +175,136 @@ Block *ancestorIn(Region &region, Block *b) {
 
 bool isObjectOp(Operation *op) {
   return isa<AllocaOp, MallocOp, PtrNondetOp, GlobalOp, SegmentOp>(op);
+}
+
+/// The (successor, argument index) pairs to which a branch forwards the
+/// operand `use`; empty for any other use.
+SmallVector<std::pair<Block *, unsigned>> forwardedTo(OpOperand &use) {
+  SmallVector<std::pair<Block *, unsigned>> out;
+  auto br = dyn_cast<BranchOpInterface>(use.getOwner());
+  if (!br)
+    return out;
+  unsigned k = use.getOperandNumber();
+  for (unsigned s = 0, e = use.getOwner()->getNumSuccessors(); s < e; ++s) {
+    SuccessorOperands so = br.getSuccessorOperands(s);
+    OperandRange fwd = so.getForwardedOperands();
+    if (fwd.empty())
+      continue;
+    unsigned b0 = fwd.getBeginOperandIndex();
+    if (k >= b0 && k < b0 + fwd.size())
+      out.push_back({use.getOwner()->getSuccessor(s),
+                     so.getProducedOperandCount() + (k - b0)});
+  }
+  return out;
+}
+
+/// Drops the trivial arguments of the reachable blocks of `top`: an
+/// argument `a` of block b whose incoming values are all one value v or
+/// `a` itself (a loop head's argument that the back edge passes unchanged)
+/// is v on every path, so its uses take v and the argument and its
+/// operands go. Exact. Upstream canonicalize's dropRedundantArguments does
+/// not count the self-reference as v, so it keeps such an argument when it
+/// has uses; the lift would make it loop state (havocked by a summary).
+///
+/// Kept, so that a drop never makes a liftable loop refused:
+///   - loop-closed form: v replaces `a` only if every component that
+///     contains v's block contains b (an exit block's argument that carries
+///     a value out of a loop stays);
+///   - memory rules (a sea.loop reads a memory input, never consumes it):
+///     a memory `a` is dropped only if v has no consumer (isMemConsumer)
+///     but the edges into b at a's position, and every consumer of `a` but
+///     those edges is a branch that leaves C*, the outermost component that
+///     contains b and not v's block (where `a` is state and v would be an
+///     input), or there is no C*. So consumptions are those of `a`, at the
+///     same places, and none of v inside a loop it enters as an input.
+/// Repeated to a fixpoint, since a drop can make another argument trivial
+/// (chains of heads, an exit argument of an inner loop). The CFG is
+/// unchanged, so `w` stays the WTO of `top`. Returns the number of
+/// arguments dropped.
+uint64_t dropTrivialArgs(Region &top, const Wto &w) {
+  // the use is b's argument i on an edge into b
+  auto isSlot = [](OpOperand &use, Block *b, unsigned i) {
+    auto to = forwardedTo(use);
+    return to.size() == 1 && to[0].first == b && to[0].second == i;
+  };
+  auto memoryOk = [&](BlockArgument a, Value v, Block *b, Block *d) {
+    unsigned i = a.getArgNumber();
+    for (OpOperand &use : v.getUses())
+      if (isMemConsumer(use) && !isSlot(use, b, i))
+        return false;
+    std::optional<unsigned> star;
+    for (std::optional<unsigned> c = w.componentOf(b);
+         c && !w.componentContains(*c, d); c = w.component(*c).parent)
+      star = c;
+    if (!star)
+      return true;
+    for (OpOperand &use : a.getUses()) {
+      if (!isMemConsumer(use) || isSlot(use, b, i))
+        continue;
+      auto to = forwardedTo(use);
+      if (to.empty())
+        return false; // an update, or a nested loop's state
+      for (auto [s, k] : to)
+        if (!w.contains(s) || w.componentContains(*star, s))
+          return false;
+    }
+    return true;
+  };
+  uint64_t dropped = 0;
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (Block &b : top) {
+      if (!w.contains(&b) || b.hasNoPredecessors())
+        continue;
+      for (unsigned i = b.getNumArguments(); i-- > 0;) {
+        BlockArgument a = b.getArgument(i);
+        Value v;
+        bool trivial = true;
+        for (auto it = b.pred_begin(), e = b.pred_end(); it != e && trivial;
+             ++it) {
+          auto br = dyn_cast<BranchOpInterface>((*it)->getTerminator());
+          if (!br) {
+            trivial = false;
+            break;
+          }
+          SuccessorOperands so =
+              br.getSuccessorOperands(it.getSuccessorIndex());
+          if (so.isOperandProduced(i)) {
+            trivial = false;
+            break;
+          }
+          Value x = so[i];
+          if (x == a)
+            continue;
+          trivial = !v || x == v;
+          v = x;
+        }
+        if (!trivial || !v)
+          continue;
+        // v dominates b (every first entry into b passes v); an argument of
+        // b itself cannot reach it on an entry edge, so this is defensive
+        if (auto va = dyn_cast<BlockArgument>(v); va && va.getOwner() == &b)
+          continue;
+        Block *d = ancestorIn(top, v.getParentBlock());
+        if (!d || !w.contains(d))
+          continue;
+        if (std::optional<unsigned> c = w.componentOf(d);
+            c && !w.componentContains(*c, &b))
+          continue; // loop-closed form: a value leaves its loop here
+        if (isa<MemType>(a.getType()) && !memoryOk(a, v, &b, d))
+          continue;
+        a.replaceAllUsesWith(v);
+        for (auto it = b.pred_begin(), e = b.pred_end(); it != e; ++it)
+          cast<BranchOpInterface>((*it)->getTerminator())
+              .getSuccessorOperands(it.getSuccessorIndex())
+              .erase(i);
+        b.eraseArgument(i);
+        ++dropped;
+        changed = true;
+      }
+    }
+  }
+  return dropped;
 }
 
 } // namespace
@@ -421,6 +558,10 @@ FailureOr<LiftCounts> Lifter::run() {
                "sea-lift-loops",
                "the WTO differs from CFGLoopInfo: " + mismatch, program),
            failure();
+
+  // the state of a lifted loop is its head's arguments: none that is a
+  // value of the loop's entry carried through unchanged
+  counts.trivialArgs = dropTrivialArgs(top, w);
 
   // per component, then per nest (outermost component)
   SmallVector<Refusal> why(w.numComponents());
@@ -810,11 +951,12 @@ public:
     uint64_t refused = 0;
     for (const auto &[k, m] : n->refused)
       refused += m;
-    if (n->lifted || refused)
+    if (n->lifted || refused || n->trivialArgs)
       SEA_LOG(logLiftLoops, log::Flow)
           .kv("lifted", n->lifted)
-          .kv("refused", refused);
-    if (!n->lifted)
+          .kv("refused", refused)
+          .kv("trivial-args", n->trivialArgs);
+    if (!n->lifted && !n->trivialArgs)
       markAllAnalysesPreserved();
   }
 };

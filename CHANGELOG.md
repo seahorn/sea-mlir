@@ -309,6 +309,21 @@ Each item is described in full in its entry below.
 
 ### Fixes
 
+- `sea-lift-loops` drops trivial block arguments before lifting: an
+  argument whose incoming values are all one value or the argument itself
+  (a loop head's argument that the back edge passes back unchanged) is
+  that value. Before, a memory the loop only reads but that the CFG
+  threads through the head stayed a state component of the lifted loop
+  (`canonicalize` keeps such an argument when it has uses), so the loop
+  rules labelled offsets loaded from it `state-memory` (warning
+  `summarize.write-from-state-memory`) and `sea.loop.within` /
+  `sea.pair.disjoint` could fail on a correct loop, which then read an
+  arbitrary memory. Exact; loop-closed form is kept (an exit argument
+  that carries a value out of its loop stays), and so is a memory
+  argument whose drop would make the loop update or pass on an input
+  memory (the sea.loop memory rules). The log event `lift.loops` has a
+  field `trivial-args=<n>`. Lifted loops of such programs have fewer
+  state components and more inputs.
 - The `sea.loop` verifier now checks Memory.md's in-place rule on the
   body: a version that an `inplace` update consumes has no other consumer
   on its path, block arguments that a branch binds to it included. Before,
