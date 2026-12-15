@@ -91,19 +91,27 @@ Each item is described in full in its entry below.
   loop write rules) for an op located by a name without a file position
   (`loc("w0")`) is located `w0:0:0`: the manifest's entry has `at:
   "w0:0:0"` (had no `at`), and sea-vc prints `at=w0:0:0` for it (was the
-  position of the assert in sea-vc's input).
+  position of the assert in sea-vc's input). The same for the
+  `sea.instances.domain` / `sea.instances.witness` asserts of
+  `sea-instantiate-assumes` at a box located by a name only (`loc("tbl")`:
+  `at: "tbl:0:0"` in the instances manifest).
 
 ### Changes
 
 - `sea-promote-allocas` / `sea-isolate-allocas`: an object kept for a
   reason that only says it is an array (`size`, `range-op`, `box-body`,
-  `symbolic-offset`, `width`; such as the tiles a loop rule claims) no
-  longer warns `promote.kept-<reason>` / `isolate.kept-<reason>`; it is
-  counted on the `promote.kept:` / `isolate.kept:` lines as before and
-  logged as `promote.kept-array` / `isolate.kept-array` (level 2).
-  `isolate.kept-symbolic-offset` stays a warning while
-  `symbolic-offsets` is off. The other reasons warn as before
-  (docs/design/PromoteAllocas.md, section 1).
+  `symbolic-offset`; such as the tiles a loop rule claims) no longer
+  warns `promote.kept-<reason>` / `isolate.kept-<reason>`; it is counted
+  on the `promote.kept:` / `isolate.kept:` lines as before and logged as
+  `promote.kept-array` / `isolate.kept-array` (level 2). An object that
+  also has another reason warns on the first such one, with `(counted as
+  <reason>)` (was: the counted reason's warning only, so an out-of-bounds
+  read of a memset buffer warned `range-op`); a size that is not a
+  constant no longer stops the check, so its object's other reasons are
+  found (the counted reason may now be `loop-op`, which ranks before
+  `size`). `isolate.kept-symbolic-offset` stays a warning
+  while `symbolic-offsets` is off (docs/design/PromoteAllocas.md, section
+  1).
 - `sea-vc --merge-witnesses` (off by default): `sea.box.all` indices in
   witness form (the bound in the claim, no assume) and the new pass
   `sea-merge-witnesses`: nondets whose values reach only assert

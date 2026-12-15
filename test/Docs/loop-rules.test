@@ -137,7 +137,9 @@ CFGDECL-DAG: sea.func private @tiles.loop.1.inv(i32, i32) -> i1
 CFGDECL-DAG: sea.program @tiles.pair.1
 
 # End-to-end recipe for a CFG program: the page's text block, on prog.mlir
-# (h = 1, p = tiles, no effect: nothing reads the memory after the loop)
+# (h = 1, p = tiles, no effect: nothing reads the memory after the loop).
+# A smoke test of the commands: prog.mlir has one claim per program and no
+# box.all assumption, so neither the merge nor the instances do anything.
 RUN: cp %S/Inputs/prog-defs.mlir %t/defs.mlir
 RUN: sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-isolate-allocas=symbolic-offsets=true --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 distinct=1 pair=1 strip-markers=true manifest=m.json' prog.mlir -o obl.mlir 2>&1 | FileCheck %s --check-prefix=RECIPE
 RECIPE: promote: program=tiles objects=2 promoted=1 kept=1 slots=1

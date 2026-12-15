@@ -263,8 +263,8 @@ rules in docs/agents/rules.md, "IR handles").
   nondet set at an alloca outside the entry block, or the constant root's
   splat set at the alloca); a syntactic escape check, `sea::PrivateObjects`, no alias
   analysis; kept objects warn `promote.kept-<reason>`, the array reasons
-  (size, range-op, box-body, symbolic-offset, width) only counted and logged,
-  `promote.kept-array`; `promote:` /
+  (size, range-op, box-body, symbolic-offset) alone only counted and
+  logged, `promote.kept-array`; `promote:` /
   `promote.kept:` lines on stderr; the chain check shared with
   sea-erase-mem-ssa, `include/sea/Transforms/MemChain.h`; oracle
   `sea-promote-allocas-test`; docs/design/PromoteAllocas.md),

@@ -19,8 +19,9 @@
 // accesses may overlap at any widths. Kept objects: the reasons of
 // sea-promote-allocas but `irreducible`, `width` and `layout` (which
 // protect the accesses that promotion drops; isolation drops none), warned
-// as `isolate.kept-<reason>`, the array reasons (isArrayKeepReason) logged
-// as isolate.kept-array; symbolic-offset is warned (the option isolates).
+// as in promotion: the first reason that is not an array reason
+// (isArrayKeepReason) as `isolate.kept-<reason>`, else symbolic-offset as
+// a warning (the option isolates), else the log event isolate.kept-array.
 //
 // The rewrite, per private object with accesses: a region variable
 // `seaimp.var "<object>.mem" [site] : !seaimp.var<M>` of the memory's type
@@ -93,26 +94,31 @@ isolateAllocas(ProgramOp program, const IsolateOptions &opts, bool report) {
         ++counts.kept;
         ++counts.keptBy[r.reason];
         Location at = (r.at ? r.at : a.getOperation())->getLoc();
-        // symbolic-offset here is the option's choice, which the hint names
-        if (r.reason == "symbolic-offset")
+        // a reason that is no array reason warns, also behind a counted
+        // array reason; symbolic-offset is the option's choice, which the
+        // hint names
+        if (!r.surprise.empty())
+          diag::warn(
+              "isolate.kept-" + r.surprise,
+              Twine(kPass) + ": " + objectName(a) +
+                  " stays in its memory: " + r.surpriseDetail +
+                  (r.surprise == r.reason ? ""
+                                          : " (counted as " + r.reason + ")"),
+              (r.surpriseAt ? r.surpriseAt : a.getOperation())->getLoc());
+        else if (r.reason == "symbolic-offset")
           diag::warn("isolate.kept-" + r.reason,
                      Twine(kPass) + ": " + objectName(a) +
                          " stays in its memory: " + r.detail +
                          " (sea-isolate-allocas{symbolic-offsets=true} "
                          "isolates it)",
                      at);
-        else if (isArrayKeepReason(r.reason))
+        else
           SEA_LOG(logKept, log::Object)
               .msg("kept")
               .kv("object", objectName(a))
               .kv("reason", r.reason)
               .kv("detail", r.detail)
               .at(at);
-        else
-          diag::warn("isolate.kept-" + r.reason,
-                     Twine(kPass) + ": " + objectName(a) +
-                         " stays in its memory: " + r.detail,
-                     at);
         continue;
       }
       ++counts.isolated;

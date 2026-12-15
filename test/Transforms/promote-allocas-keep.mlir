@@ -6,7 +6,7 @@
 // RUN: sea-opt --mlir-disable-threading --sea-promote-allocas %s 2>%t.err | FileCheck %s
 // RUN: FileCheck %s --check-prefix=STAT < %t.err
 // RUN: FileCheck %s --check-prefix=WARN < %t.err
-// RUN: FileCheck %s --check-prefix=QUIET --implicit-check-not=[promote.kept-symbolic-offset] --implicit-check-not=[promote.kept-range-op] --implicit-check-not=[promote.kept-size] --implicit-check-not=[promote.kept-box-body] --implicit-check-not=[promote.kept-width] < %t.err
+// RUN: FileCheck %s --check-prefix=QUIET --implicit-check-not=[promote.kept-symbolic-offset] --implicit-check-not=[promote.kept-range-op] --implicit-check-not=[promote.kept-size] --implicit-check-not=[promote.kept-box-body] < %t.err
 // RUN: sea-opt --mlir-disable-threading --sea-promote-allocas --log=promote.kept-array:2 %s 2>&1 >/dev/null | FileCheck %s --check-prefix=LOG
 
 // A private cell beside each per-object decoy is promoted.
@@ -45,15 +45,15 @@
 // WARN-DAG: [promote.kept-int-to-ptr]
 // WARN-DAG: [promote.kept-non-linear]
 // WARN-DAG: [promote.kept-root]
+// WARN-DAG: [promote.kept-width]
 
 // The reasons that only say the object is an array (symbolic-offset,
-// range-op, size, box-body, width) are no warnings: the count lines above
+// range-op, size, box-body) are no warnings: the count lines above
 // and the log event promote.kept-array report them.
 // QUIET: promote: program=stored
 // LOG-DAG: log: promote.kept-array kept object=alloca.1 reason=range-op
 // LOG-DAG: log: promote.kept-array kept object=alloca.1 reason=box-body
 // LOG-DAG: log: promote.kept-array kept object=alloca.1 reason=symbolic-offset
-// LOG-DAG: log: promote.kept-array kept object=alloca.1 reason=width
 // LOG-DAG: log: promote.kept-array kept object=alloca.2 reason=size
 
 !m = !sea.mem<!sea.ptr<64>, i8>

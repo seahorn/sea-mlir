@@ -58,10 +58,12 @@ struct IsolateCounts {
 };
 
 /// Isolates the private objects of `program` (the result holds seaimp ops:
-/// run sea-lower-seaimp next). Warns `isolate.kept-<reason>` per kept
-/// object; with `report`, prints the `isolate:` / `isolate.kept:` lines on
-/// stderr. Fails only on a postcondition violation
-/// (sea-isolate-allocas.postcondition).
+/// run sea-lower-seaimp next). Warns `isolate.kept-<surprise>` per kept
+/// object that has a reason other than an array reason, or
+/// `isolate.kept-symbolic-offset` (the option isolates it), else logs it
+/// (isolate.kept-array, isArrayKeepReason); with `report`, prints the
+/// `isolate:` / `isolate.kept:` lines on stderr. Fails only on a postcondition
+/// violation (sea-isolate-allocas.postcondition).
 mlir::FailureOr<IsolateCounts> isolateAllocas(ProgramOp program,
                                               const IsolateOptions &opts,
                                               bool report = false);

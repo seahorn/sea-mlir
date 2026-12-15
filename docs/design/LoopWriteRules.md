@@ -2366,7 +2366,10 @@ The manifest (JSON, keys sorted, readers must not depend on the order):
 - `programs.<name>.assumptions`: every `sea.box.all` assumption of the
   program (a box whose claim reaches a `sea.assume`), in program order;
   `index` its position in that list, `tag` as above, `at` / `at_inlined`
-  / `at_name` its location.
+  / `at_name` its location. The `domain` and `witness` asserts are
+  located at the box, named by their role; a box located by a name only
+  (`loc("tbl")`) gives them the position `tbl:0:0`, as the loop rules'
+  asserts (section 6), so the manifest and sea-vc name them alike.
 - `basis` (taken entries): `sea-bed`, as above; `rests_on`
   (complete entries): the roles of the asserts the label rests on
   (`domain`, `witness`): a sat elsewhere is a run of the source only once

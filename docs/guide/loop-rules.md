@@ -836,7 +836,7 @@ come from anything the body computes, as for the other rules (next
 sections).
 
 A loop with many writes per iteration (dozens to hundreds of stores or
-memsets per iteration, as an unrolled or vectorized body has) needs
+memsets per iteration, as an unrolled or vectorized body has) should use
 `--merge-witnesses` on the `sea-vc` runs of the iteration program and
 the pair program. Each write's assertion holds a claim over its bytes (a
 `sea.box.all`), and each claim gets its own index when it is lowered. In

@@ -22,9 +22,10 @@
 // has no `sea.ptr.from_int` (nor does a `sea.func` of its module). A
 // strong `sea.print` of the pointer is admitted (it shows the pointer,
 // which does not change). Otherwise O stays in memory with the first
-// reason of this list that applies (the warning `promote.kept-<reason>`;
-// for size, range-op, box-body, symbolic-offset and width, which only say
-// O is an array, the log event promote.kept-array, isArrayKeepReason):
+// reason of this list that applies, counted; the warning is
+// `promote.kept-<reason>` of the first reason that is not one of size,
+// range-op, box-body, symbolic-offset (which only say O is an array,
+// isArrayKeepReason; with those alone, the log event promote.kept-array):
 //   loop-op          O is allocated in a sea.loop, or its pointer or
 //                    memory is passed into or out of one (run
 //                    sea-inline-loops first);
@@ -137,8 +138,8 @@ static constexpr StringLiteral kReasons[] = {
 ArrayRef<StringLiteral> promoteKeepReasons() { return kReasons; }
 
 bool isArrayKeepReason(StringRef reason) {
-  return llvm::is_contained(
-      {"symbolic-offset", "range-op", "size", "box-body", "width"}, reason);
+  return llvm::is_contained({"symbolic-offset", "range-op", "size", "box-body"},
+                            reason);
 }
 
 static log::Tag logKept("promote.kept-array", 2,
@@ -311,6 +312,13 @@ PrivateObject PrivateObjects::check(AllocaOp alloca,
          "symbolic offsets need slots off");
   PrivateObject out;
   auto keep = [&](StringRef reason, const Twine &detail, Operation *at) {
+    // the first reason that is no array reason, apart (the warning)
+    if (!isArrayKeepReason(reason) &&
+        (out.surprise.empty() || rankOf(reason) < rankOf(out.surprise))) {
+      out.surprise = reason.str();
+      out.surpriseDetail = detail.str();
+      out.surpriseAt = at;
+    }
     if (!out.reason.empty() && rankOf(out.reason) <= rankOf(reason))
       return;
     out.reason = reason.str();
@@ -331,12 +339,14 @@ PrivateObject PrivateObjects::check(AllocaOp alloca,
          "program (no loop contexts: a nondet would repeat its value where a "
          "new object has fresh cells)",
          alloca);
+  // a size that is not a constant keeps O, but the walk still runs: its
+  // other reasons may be warnings (a stored pointer); without a size, only
+  // a negative constant offset is out of bounds
   std::optional<APInt> sizeC = foldConstant(alloca.getSize());
-  if (!sizeC || sizeC->getActiveBits() > 63) {
+  const bool sizeKnown = sizeC && sizeC->getActiveBits() <= 63;
+  if (!sizeKnown)
     keep("size", "the object's size is not a constant", alloca);
-    return out;
-  }
-  const __int128 size = sizeC->getZExtValue();
+  const __int128 size = sizeKnown ? __int128(sizeC->getZExtValue()) : 0;
   unsigned ptrWidth = cast<PtrType>(alloca.getType()).getWidth();
   const __int128 half = __int128(1) << (ptrWidth - 1);
 
@@ -368,7 +378,7 @@ PrivateObject PrivateObjects::check(AllocaOp alloca,
                  user);
           return;
         }
-        if (*o < 0 || *o > size) {
+        if (*o < 0 || (sizeKnown && *o > size)) {
           keep("out-of-bounds",
                opName(user) + " makes a pointer outside the object", user);
           return;
@@ -387,7 +397,7 @@ PrivateObject PrivateObjects::check(AllocaOp alloca,
           return;
         }
         unsigned bytes = it.getWidth() / 8;
-        if (it.getWidth() % 8 || (off && *off + bytes > size)) {
+        if (it.getWidth() % 8 || (off && sizeKnown && *off + bytes > size)) {
           keep("out-of-bounds",
                opName(op) + " of bytes outside the object (offset " +
                    (off ? Twine(int64_t(*off)) : Twine("?")) + ", " +
@@ -570,19 +580,23 @@ FailureOr<PromoteCounts> promoteAllocas(ProgramOp program, bool report) {
       if (!r) {
         ++counts.kept;
         ++counts.keptBy[r.reason];
-        Location at = (r.at ? r.at : a.getOperation())->getLoc();
-        if (isArrayKeepReason(r.reason))
+        // a reason that is no array reason warns, also behind a counted
+        // array reason
+        if (!r.surprise.empty())
+          diag::warn(
+              "promote.kept-" + r.surprise,
+              Twine(kPass) + ": " + objectName(a) +
+                  " stays in memory: " + r.surpriseDetail +
+                  (r.surprise == r.reason ? ""
+                                          : " (counted as " + r.reason + ")"),
+              (r.surpriseAt ? r.surpriseAt : a.getOperation())->getLoc());
+        else
           SEA_LOG(logKept, log::Object)
               .msg("kept")
               .kv("object", objectName(a))
               .kv("reason", r.reason)
               .kv("detail", r.detail)
-              .at(at);
-        else
-          diag::warn("promote.kept-" + r.reason,
-                     Twine(kPass) + ": " + objectName(a) +
-                         " stays in memory: " + r.detail,
-                     at);
+              .at((r.at ? r.at : a.getOperation())->getLoc());
         continue;
       }
       ++counts.promoted;

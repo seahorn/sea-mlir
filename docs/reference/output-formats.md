@@ -671,7 +671,10 @@ call sites, innermost first and the entry function's call last:
 location and is the last field: `loc("claim.x")` on line 154 shows as
 `p.mlir:154:3 name=claim.x`, and `loc("claim.x"("a.py":61:4))` as
 `a.py:61:4 name=claim.x`. Print and `print.object` lines write the same as
-`at=<pos> [inlined-at=...] [at_name=<name>]`.
+`at=<pos> [inlined-at=...] [at_name=<name>]`. An assert that
+`sea-summarize-loops` or `sea-instantiate-assumes` adds for an op located
+only by a name, `loc("w0")`, has the position `w0:0:0`: the name as the
+file, line 0 meaning no line; it is not a file on disk.
 
 ### Placement files
 
