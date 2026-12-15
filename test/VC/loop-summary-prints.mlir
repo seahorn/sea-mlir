@@ -16,6 +16,18 @@
 // STEP-NEXT: validate:
 // STEP:      summary-cex: unconfirmed loops=1
 
+// A loop named by sea.loop_name prints in scopes of its name, also when
+// it has block ids (docs/design/PureLoops.md, "Loop names").
+// RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids %s -o %t.ids.mlir
+// RUN: bash -c 'sea-vc --lower --summarize-loops --program=named %t.ids.mlir > %t.named 2>&1; test $? -eq 10'
+// RUN: FileCheck %s --check-prefix=NAMED < %t.named
+// NAMED:      replay: assert-op: {{.*}} name=sea.summary.step
+// NAMED:      print: loop.scan.init.i = 0 : ui32
+// NAMED-NEXT: print: loop.scan.in.n = 10 : ui32
+// NAMED-NEXT: print: loop.scan.state.i = 9 : ui32
+// NAMED-NEXT: print: loop.scan.next.i = 11 : ui32
+// NAMED-NEXT: validate:
+
 // The prints are records of the replay, text and jsonl alike.
 // RUN: bash -c 'sea-vc --lower --summarize-loops --program=step --format=jsonl %s > %t.step.jsonl 2>/dev/null; test $? -eq 10'
 // RUN: bash -c 'sea-vc --lower --summarize-loops --program=step %s > %t.step.txt 2>/dev/null; test $? -eq 10'
@@ -55,7 +67,7 @@
 // RUN: sea-opt --mlir-print-debuginfo --sea-summarize-loops %s -o %t.p.mlir
 // RUN: sed '/sea.print.scope "loop\./,/sea.print.end "loop\./d' %t.p.mlir > %t.n.mlir
 // RUN: grep -c 'sea.print.scope "loop' %t.p.mlir | FileCheck %s --check-prefix=COUNT
-// COUNT: 25
+// COUNT: 30
 // RUN: not grep -q 'sea.print' %t.n.mlir
 // RUN: sea-vc --lower --smt2 --program=step %t.p.mlir > %t.p.step.smt2 2>/dev/null
 // RUN: sea-vc --lower --smt2 --program=step %t.n.mlir > %t.n.step.smt2 2>/dev/null
@@ -90,6 +102,28 @@ sea.program @step {
   ^head(%i: i32 loc("i"), %n_: i32):
     %lt = sea.icmp ult, %i, %n_ : i32
     sea.cond_br %lt, ^body, ^out
+  ^body:
+    %two = sea.const 2 : i32
+    %i1 = sea.add %i, %two : i32
+    sea.loop.next %i1 : i32
+  ^out:
+    sea.loop.exit 0 (%i : i32)
+  } inv {
+  ^bb0(%i: i32, %n_: i32):
+    %ok = sea.icmp ule, %i, %n_ : i32
+    sea.yield %ok
+  }
+^done(%r: i32):
+  sea.halt
+}
+
+sea.program @named {
+  %n = sea.const 10 : i32 loc("n")
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) ins(%n : i32) exits [^done] {
+  ^head(%i: i32 loc("i"), %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out {sea.loop_name = "scan"}
   ^body:
     %two = sea.const 2 : i32
     %i1 = sea.add %i, %two : i32

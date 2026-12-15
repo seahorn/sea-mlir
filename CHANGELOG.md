@@ -150,8 +150,8 @@ Each item is described in full in its entry below.
 - `sea-summarize-loops` prints the values its obligations read, so the
   replay of a failing step shows the successor state and that of a
   failing Post the exit values, without hand-written `sea.print`s:
-  strong prints in scopes `loop.<head>.<what>` (`loop.#<index>` without
-  block ids): `init` (the initial state) and `in` (the inputs) before
+  strong prints in scopes `loop.<head>.<what>` (`<head>` the loop's
+  `sea.loop_name`, else its head id, else `#<index>`): `init` (the initial state) and `in` (the inputs) before
   `sea.summary.init`, `state` (the fresh state), `next` (the values
   `loop.next` passes) and `exit.<j>` (the values of `loop.exit j`), the
   last two as soon as the values are defined in the terminator's block,

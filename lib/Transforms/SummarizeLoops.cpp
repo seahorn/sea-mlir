@@ -28,19 +28,20 @@
 // pure integer ops that cannot fail.
 //
 // Replay prints (PureLoops.md, "Replay prints"): strong sea.print ops in
-// scopes `loop.<head>.<what>` (`loop.#<index>` without block ids) show
-// the values each obligation reads: `init` (s0) and `in` (x) before
-// Init, `state` (the fresh s) after its assume, `next` (s') and
-// `exit.<j>` (v) in the terminator's block, as soon as the values are
-// defined (before the loop rules' asserts there and the obligation). A
-// value is tagged by its block argument's NameLoc name (as the
-// manifest's `name`), else by its position; only integer, address,
-// pointer and struct values are printed (a memory has no range to show),
-// and a value sea::mayPrintStrong refuses (a sea.box.all claim, which
-// must reach asserts only) gets a tag line instead. OpSem encodes no
-// print and the VC takes the asserts' cone: the query is byte-identical
-// without them (test/VC/loop-summary-prints.mlir), though a print may
-// keep a value alive that the lowering and the replay then compute.
+// scopes `loop.<head>.<what>` (`<head>` the loop's name, loopNameOf;
+// `loop.#<index>` without a name or block ids) show the values each
+// obligation reads: `init` (s0) and `in` (x) before Init, `state` (the
+// fresh s) after its assume, `next` (s') and `exit.<j>` (v) in the
+// terminator's block, as soon as the values are defined (before the loop
+// rules' asserts there and the obligation). A value is tagged by its
+// block argument's NameLoc name (as the manifest's `name`), else by its
+// position; only integer, address, pointer and struct values are printed
+// (a memory has no range to show), and a value sea::mayPrintStrong
+// refuses (a sea.box.all claim, which must reach asserts only) gets a tag
+// line instead. OpSem encodes no print and the VC takes the asserts'
+// cone: the query is byte-identical without them
+// (test/VC/loop-summary-prints.mlir), though a print may keep a value
+// alive that the lowering and the replay then compute.
 //
 // Fresh values (D6). The fresh state and v' are sea.nondet (integers) or
 // sea.mem.nondet (memories) at new sites, numbered after every site of the
@@ -406,7 +407,7 @@ public:
   /// `effect`, when set: the written memory's value at each exit is the
   /// effect's sea.box.set (docs/design/LoopWriteRules.md, section 4.2), never
   /// a fresh memory
-  /// `index`: the loop's pre-order index (its print scope without a head)
+  /// `index`: the loop's pre-order index (its print scope without a name)
   void
   summarize(LoopOp loop, unsigned index, json::Object *rec,
             const llvm::DenseMap<Operation *, std::string> *ruleRoles = nullptr,
@@ -523,9 +524,8 @@ void Summarizer::summarize(
   SmallVector<Block *> exits(loop.getExits().begin(), loop.getExits().end());
   Region &inv = loop.getInv();
   loopTag = "loop.";
-  if (ArrayAttr ids = blockIdsOf(head);
-      ids && !ids.empty() && isa<StringAttr>(ids[0]))
-    loopTag += cast<StringAttr>(ids[0]).str();
+  if (std::string n = loopNameOf(loop); !n.empty())
+    loopTag += n;
   else
     loopTag += "#" + std::to_string(index);
   SmallVector<std::string> stateNames, inNames;

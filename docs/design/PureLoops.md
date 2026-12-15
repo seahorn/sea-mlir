@@ -1416,8 +1416,9 @@ the values the assert read, most of which are no input of the replay:
 the successor state is computed in the body, and an exit value often
 too. `sea-summarize-loops` therefore adds print ops of those values to
 the iteration program, so neither the user nor a client inserts
-`sea.print`s by hand. Per summarized loop, scopes `loop.<head>.<what>`
-(`loop.#<index>`, the manifest's index, for a loop without block ids):
+`sea.print`s by hand. Per summarized loop, scopes `loop.<head>.<what>`,
+`<head>` the loop's name of "Loop names" (its `sea.loop_name`, else its
+head id; `loop.#<index>`, the manifest's index, for a loop with neither):
 
 | scope | values | where |
 |---|---|---|
@@ -1433,6 +1434,9 @@ block's for v), the manifest's `name`, else by its position:
 
     print: loop.1.state.i = 9 : ui32
     print: loop.1.next.i = 11 : ui32
+
+and, for a loop with `sea.loop_name = "scan"`, `print: loop.scan.next.i
+= 11 : ui32`, which stays when a block is added before the loop.
 
 `next` and `exit.<j>` sit right after the last of their values defined
 in the terminator's block (at its start when none is), so they come
