@@ -86,7 +86,8 @@
 //
 // effect with a mask (effect-mask=, one loop; section 4.2, "Masked
 // tiles"): a tile with gaps (rows of a pitched block). Declarations
-// .effect.mask ((e: i64, integer inputs) -> i1) and .effect.gap (-> i8);
+// .effect.mask ((e: i64, integer inputs) -> i1) and .effect.gap ((e: i64,
+// integer inputs) -> i8);
 // after each update's within assert, offset o and length L:
 //
 //   assert box.all (t) = (0) to (L) { mask(o + t, x) }   sea.loop.mask

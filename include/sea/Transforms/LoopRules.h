@@ -294,8 +294,8 @@ void warnStateMemorySources(ProgramOp program, llvm::StringRef head,
 ///         assert count_j(x, v) == lo                (sea.loop.count)
 ///     (utils/derive-loop-effect.py); `out.effect` for the summarizer;
 ///     with `req.masked` also declarations `.effect.mask` ((e: i64, integer
-///     inputs) -> i1) and `.effect.gap` (-> i8), after each update's within
-///     assert, offset o, length L:
+///     inputs) -> i1) and `.effect.gap` ((e: i64, integer inputs) -> i8),
+///     after each update's within assert, offset o, length L:
 ///         assert box.all (t) = (0) to (L) { mask(o + t, x) }
 ///                                                   (sea.loop.mask)
 ///     and the value assert's body `not mask(lo + t, x) or ...`; the

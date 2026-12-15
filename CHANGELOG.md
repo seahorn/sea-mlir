@@ -294,7 +294,7 @@ Each item is described in full in its entry below.
   loop whose tiles have gaps, rows of width `w` at a pitch `P > w`. Two
   more declarations, `@<program>.loop.<head>.effect.mask` (offset,
   integer inputs -> i1: the offsets the loop writes) and `.effect.gap`
-  (-> i8: what the others hold before the loop); asserts `sea.loop.mask`
+  (offset, integer inputs -> i8: what the others hold before the loop); asserts `sea.loop.mask`
   after each write (every byte written is at a masked offset), the value
   assert on masked offsets only, and, after the loop at each exit,
   `sea.loop.gap` (the unmasked offsets of the written range hold `gap` in

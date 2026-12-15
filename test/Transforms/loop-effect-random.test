@@ -13,9 +13,15 @@ mutation every obligation holds. Coverage: each
 obligation (within, value, tile, count) fails on some run, and on some of
 those the box.set differs from the exit memory, a write one byte short of
 its block among them; obligations hold on runs over stores and over
-memsets of an input length.
+memsets of an input length. Masked programs (effect-mask): tiles with gap
+blocks over an initial memory that holds the gap function; the same
+comparison of the box.set (mask ? value : gap) with the exit memory; a
+written gap block fails sea.loop.mask, a flipped gap byte in the first
+tile fails sea.loop.gap in the summarized program, and no run fails
+sea.loop.gap on an initial memory consistent with gap.
 
 RUN: sea-loop-effect-test | FileCheck %s
+CHECK: gap failures on consistent memory: 0
 CHECK: failures: 0
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors

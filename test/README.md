@@ -132,7 +132,14 @@ An oracle checks meaning against an independent reference. Today:
   without mutation every obligation holds; each obligation (within,
   value, tile, count) fails on some run (a wrong value in iteration 1
   only, which a value assert of the wrong tile lets through; a write one
-  byte short of its block).
+  byte short of its block). Masked programs (effect-mask, section 4.2,
+  "Masked tiles"): blocks of each tile left as gaps, the loop's initial
+  memory set to the gap function, so the gap assert holds; the box.set
+  (mask ? value : gap) is compared with the exit memory the same way.
+  The mask assert fails on a written gap block, and a gap byte of the
+  initial memory flipped in the first tile fails sea.loop.gap in the
+  summarized program on every run of one or more iterations; gap
+  failures on an initial memory consistent with gap must stay 0.
 
 - `Transforms/loop-pair-random.test` + `unittests/LoopPair`: the loop
   write rule pair of one loop (docs/design/LoopWriteRules.md, section 4.3)

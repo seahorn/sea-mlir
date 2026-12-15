@@ -91,6 +91,18 @@
 // GAP: validate: checked={{[0-9]+}} mismatches=0
 // GAP: result: sat
 
+// Two exits: the loop may stop early at a nondet (exit 1, with its own
+// count and a claim after it). The gap assert and the box.set are at both
+// exits: proved; with the block set to 1, sea.loop.gap fails.
+// RUN: %{rules}='generate=inv effect-mask=1 strip-markers=true manifest=%t/two.json' %t/two.mlir -o %t/obl-two.mlir
+// RUN: FileCheck %s --check-prefix=TWOMAN < %t/two.json
+// TWOMAN-DAG: "sea.loop.gap",{{[[:space:]]+}}"exit": 0,
+// TWOMAN-DAG: "sea.loop.gap",{{[[:space:]]+}}"exit": 1,
+// RUN: %{vc} %{defs} --link=%t/count1.mlir %t/obl-two.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: sed 's/%z = sea.const 0 : i8/%z = sea.const 1 : i8/' %t/two.mlir > %t/two-dirty.mlir
+// RUN: %{rules}='generate=inv effect-mask=1 strip-markers=true manifest=%t/twod.json' %t/two-dirty.mlir -o %t/obl-two-dirty.mlir
+// RUN: %{vc} %{defs} --link=%t/count1.mlir %t/obl-two-dirty.mlir | FileCheck %s --check-prefix=GAP
+
 // The unmasked effect on the pitched loop: the value assert reads the
 // gaps, which hold the iteration's arbitrary memory.
 // RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/u.json' %t/pitch.mlir -o %t/obl-unmasked.mlir
@@ -204,6 +216,97 @@ sea.func @pitch.loop.1.effect.mask(%e: i64, %n: i64) -> i1 {
 sea.func @pitch.loop.1.effect.gap(%e: i64, %n: i64) -> i8 {
   %z = sea.const 0 : i8
   sea.return %z : i8
+}
+
+//--- two.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @pitch {
+  %n = sea.nondet "n" [1] : i64
+  %k = sea.const 8 : i64
+  %le = sea.icmp ule, %n, %k : i64
+  sea.assume %le
+  %nbytes = sea.const 128 : i64
+  %a = sea.alloca %nbytes align 8 [2] : i64 -> !sea.ptr<64>
+  %mr = sea.mem.nondet "m" [3] : !m
+  %z = sea.const 0 : i8
+  %m0 = sea.memset %mr[%a], %z, %nbytes inplace : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^done, ^done2] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^chk, ^out
+  ^chk:
+    %stop = sea.nondet "stop" [9] : i1
+    sea.cond_br %stop, ^out2, ^body
+  ^out2:
+    sea.loop.exit 1 (%i, %m : i64, !m)
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [16] offset 0 : !sea.ptr<64>, i64
+    %w = sea.const 3 : i64
+    // the lengths of the short and the gap-writing mutants
+    %w2 = sea.const 2 : i64
+    %w4 = sea.const 4 : i64
+    %two = sea.const 2 : i64
+    %r0 = sea.mul %i, %two : i64
+    %v0 = sea.trunc %r0 : i64 to i8
+    %m1 = sea.memset %m[%p], %v0, %w inplace : !m
+    %rowstep = sea.const 8 : i64
+    %q = sea.ptr.add %p, %rowstep : !sea.ptr<64>, i64
+    %one = sea.const 1 : i64
+    %r1 = sea.add %r0, %one : i64
+    %v1 = sea.trunc %r1 : i64 to i8
+    %m2 = sea.memset %m1[%q], %v1, %w inplace : !m
+    %i1 = sea.add %i, %one : i64
+    sea.loop.next %i1, %m2 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %c16 = sea.const 16 : i64
+  %lim = sea.mul %n, %c16 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %c7 = sea.const 7 : i64
+  %col = sea.and %j, %c7 : i64
+  %c3 = sea.const 3 : i64
+  %isrow = sea.icmp ult, %col, %c3 : i64
+  %row = sea.lshr %j, %c3 : i64
+  %rv = sea.trunc %row : i64 to i8
+  %z8 = sea.const 0 : i8
+  %want = sea.select %isrow, %rv, %z8 : i8
+  %eq = sea.icmp eq, %vj, %want : i8
+  sea.assert %eq
+  sea.halt
+^done2(%if2: i64, %mf2: !m):
+  %c16b = sea.const 16 : i64
+  %limb = sea.mul %if2, %c16b : i64
+  %jb = sea.nondet "jb" [10] : i64
+  %inb = sea.icmp ult, %jb, %limb : i64
+  sea.assume %inb
+  %pjb = sea.ptr.add %a, %jb : !sea.ptr<64>, i64
+  %vjb = sea.load %mf2[%pjb] : !m -> i8
+  %c7b = sea.const 7 : i64
+  %colb = sea.and %jb, %c7b : i64
+  %c3b = sea.const 3 : i64
+  %isrowb = sea.icmp ult, %colb, %c3b : i64
+  %rowb = sea.lshr %jb, %c3b : i64
+  %rvb = sea.trunc %rowb : i64 to i8
+  %z8b = sea.const 0 : i8
+  %wantb = sea.select %isrowb, %rvb, %z8b : i8
+  %eqb = sea.icmp eq, %vjb, %wantb : i8
+  sea.assert %eqb
+  sea.halt
+}
+
+//--- count1.mlir
+// exit 1 (stopped early at iteration i): the rows before i
+sea.func @pitch.loop.1.effect.count.1(%n: i64, %i: i64) -> i64 {
+  %c16 = sea.const 16 : i64
+  %r = sea.mul %i, %c16 : i64
+  sea.return %r : i64
 }
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
