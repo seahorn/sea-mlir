@@ -262,7 +262,9 @@ rules in docs/agents/rules.md, "IR handles").
   `seaimp.var` per slot (initial value: the variable's nondet, a fresh
   nondet set at an alloca outside the entry block, or the constant root's
   splat set at the alloca); a syntactic escape check, `sea::PrivateObjects`, no alias
-  analysis; kept objects warn `promote.kept-<reason>`; `promote:` /
+  analysis; kept objects warn `promote.kept-<reason>`, the array reasons
+  (size, range-op, box-body, symbolic-offset, width) only counted and logged,
+  `promote.kept-array`; `promote:` /
   `promote.kept:` lines on stderr; the chain check shared with
   sea-erase-mem-ssa, `include/sea/Transforms/MemChain.h`; oracle
   `sea-promote-allocas-test`; docs/design/PromoteAllocas.md),
@@ -273,7 +275,8 @@ rules in docs/agents/rules.md, "IR handles").
   nondet, or `init` of the constant) with region loads / stores; symbolic
   offsets only with `symbolic-offsets=true` (off: answers rest on
   `--check-inb` for those accesses); kept objects warn
-  `isolate.kept-<reason>`; `isolate:` / `isolate.kept:` lines on stderr;
+  `isolate.kept-<reason>`, the array reasons logged, `isolate.kept-array`;
+  `isolate:` / `isolate.kept:` lines on stderr;
   oracle `sea-promote-allocas-test --isolate`; docs/design/PromoteAllocas.md,
   section 6),
   `sea-print-strengthen` / `sea-print-weaken` (counterexample print ops,

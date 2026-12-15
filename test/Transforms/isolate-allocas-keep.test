@@ -8,6 +8,10 @@ symbolic offset only with symbolic-offsets=true.
 
 RUN: sea-opt --mlir-disable-threading --sea-isolate-allocas %S/promote-allocas-keep.mlir 2>&1 >/dev/null | FileCheck %s --check-prefixes=STAT,DEF
 RUN: sea-opt --mlir-disable-threading --sea-isolate-allocas=symbolic-offsets=true %S/promote-allocas-keep.mlir 2>&1 >/dev/null | FileCheck %s --check-prefixes=STAT,SYM
+The array reasons are no warnings (count lines and the log event
+isolate.kept-array); symbolic-offset is one while the option is off.
+RUN: sea-opt --mlir-disable-threading --sea-isolate-allocas %S/promote-allocas-keep.mlir 2>&1 >/dev/null | FileCheck %s --check-prefix=QUIET --implicit-check-not=[isolate.kept-range-op] --implicit-check-not=[isolate.kept-size] --implicit-check-not=[isolate.kept-box-body]
+RUN: sea-opt --mlir-disable-threading --sea-isolate-allocas --log=isolate.kept-array:2 %S/promote-allocas-keep.mlir 2>&1 >/dev/null | FileCheck %s --check-prefix=LOG
 The isolated programs lower and verify.
 RUN: sea-opt --sea-isolate-allocas=symbolic-offsets=true --sea-lower-seaimp %S/promote-allocas-keep.mlir -o /dev/null 2>/dev/null
 
@@ -39,6 +43,11 @@ STAT-DAG: isolate: program=irreducible objects=1 isolated=1 kept=0 memories=1
 DEF-DAG: isolate.kept: program=symoff reason=symbolic-offset count=1
 DEF-DAG: [isolate.kept-symbolic-offset]
 SYM-DAG: isolate: program=symoff objects=1 isolated=1 kept=0 memories=1 symbolic=1
+
+QUIET: isolate: program=stored
+LOG-DAG: log: isolate.kept-array kept object=alloca.1 reason=range-op
+LOG-DAG: log: isolate.kept-array kept object=alloca.1 reason=box-body
+LOG-DAG: log: isolate.kept-array kept object=alloca.2 reason=size
 
 One warning per kind; repeats summarized.
 STAT-DAG: [isolate.kept-stored]

@@ -975,10 +975,13 @@ $ sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --cano
   from memory the loop writes: the rules apply but the iteration program
   reads an arbitrary counter (warning `summarize.write-from-state-memory`).
   The pass prints `promote: program=<p> objects=<n> promoted=<p>
-  kept=<k> slots=<s>`, and a cell it keeps in memory gets a warning
-  `promote.kept-<reason>` (docs/design/PromoteAllocas.md lists the
-  reasons). A cell through which the loop itself writes with a memset
-  (the tile's buffer) stays: `range-op`.
+  kept=<k> slots=<s>` and a `promote.kept:` line per reason. A cell it
+  keeps in memory gets a warning `promote.kept-<reason>`, unless the
+  reason only says it is an array (docs/design/PromoteAllocas.md lists
+  the reasons). A buffer through which the loop itself writes with a
+  memset, or at offsets that are not constants (the tile's buffer),
+  stays without a warning: `range-op` / `symbolic-offset`, counted
+  (`--log=promote.kept-array:2` names each).
 - `sea-isolate-allocas` (after `sea-promote-allocas`, before
   `sea-lower-seaimp`) moves a private stack array that the loop writes
   beside the memory your claims are about into a memory of its own. The
@@ -989,7 +992,8 @@ $ sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --cano
   rest on the program's `--check-inb` for those writes too, so run it. The
   pass prints `isolate: program=<p> objects=<n> isolated=<i> kept=<k>
   memories=<m> symbolic=<s>`, and an object it keeps gets a warning
-  `isolate.kept-<reason>` (docs/design/PromoteAllocas.md, section 6).
+  `isolate.kept-<reason>`, the array reasons a count only
+  (docs/design/PromoteAllocas.md, section 6).
   `test/VC/isolate-allocas-loop-rules.test` is a complete example.
 - Run `canonicalize` before `sea-lift-loops`: it removes the pointer
   arithmetic the promotion leaves without uses, and arguments of the head

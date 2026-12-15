@@ -122,7 +122,9 @@ TYPICAL:
                                           #   constant offsets, no escape)
                                           #   -> seaimp.var per slot -> SSA;
                                           #   kept: warning
-                                          #   promote.kept-<reason>; lines
+                                          #   promote.kept-<reason> (array
+                                          #   reasons: --log=promote.kept-
+                                          #   array:2 only); lines
                                           #   promote: / promote.kept: on
                                           #   stderr; before sea-lcssa +
                                           #   sea-lift-loops for the loop
@@ -134,7 +136,8 @@ TYPICAL:
                                           #   escape) -> a memory of their
                                           #   own each; symbolic offsets
                                           #   with symbolic-offsets=true;
-                                          #   kept: isolate.kept-<reason>;
+                                          #   kept: isolate.kept-<reason>
+                                          #   (array reasons: log only);
                                           #   lines isolate: /
                                           #   isolate.kept: on stderr
                                           #   (PromoteAllocas.md, 6)

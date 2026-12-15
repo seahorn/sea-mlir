@@ -22,7 +22,9 @@
 // has no `sea.ptr.from_int` (nor does a `sea.func` of its module). A
 // strong `sea.print` of the pointer is admitted (it shows the pointer,
 // which does not change). Otherwise O stays in memory with the first
-// reason of this list that applies (the warning `promote.kept-<reason>`):
+// reason of this list that applies (the warning `promote.kept-<reason>`;
+// for size, range-op, box-body, symbolic-offset and width, which only say
+// O is an array, the log event promote.kept-array, isArrayKeepReason):
 //   loop-op          O is allocated in a sea.loop, or its pointer or
 //                    memory is passed into or out of one (run
 //                    sea-inline-loops first);
@@ -103,6 +105,7 @@
 #include "sea/Analysis/Wto.h"
 #include "sea/Dialect/SeaImp/SeaImpOps.h"
 #include "sea/Support/Diag.h"
+#include "sea/Support/Log.h"
 #include "sea/Support/UnionFind.h"
 #include "sea/Transforms/MemChain.h"
 #include "sea/Transforms/Passes.h"
@@ -132,6 +135,14 @@ static constexpr StringLiteral kReasons[] = {
     "non-linear",    "root"};
 
 ArrayRef<StringLiteral> promoteKeepReasons() { return kReasons; }
+
+bool isArrayKeepReason(StringRef reason) {
+  return llvm::is_contained(
+      {"symbolic-offset", "range-op", "size", "box-body", "width"}, reason);
+}
+
+static log::Tag logKept("promote.kept-array", 2,
+                        "an object kept in memory for an array use");
 
 static unsigned rankOf(StringRef reason) {
   for (unsigned i = 0; i < std::size(kReasons); ++i)
@@ -559,10 +570,19 @@ FailureOr<PromoteCounts> promoteAllocas(ProgramOp program, bool report) {
       if (!r) {
         ++counts.kept;
         ++counts.keptBy[r.reason];
-        diag::warn("promote.kept-" + r.reason,
-                   Twine(kPass) + ": " + objectName(a) +
-                       " stays in memory: " + r.detail,
-                   (r.at ? r.at : a.getOperation())->getLoc());
+        Location at = (r.at ? r.at : a.getOperation())->getLoc();
+        if (isArrayKeepReason(r.reason))
+          SEA_LOG(logKept, log::Object)
+              .msg("kept")
+              .kv("object", objectName(a))
+              .kv("reason", r.reason)
+              .kv("detail", r.detail)
+              .at(at);
+        else
+          diag::warn("promote.kept-" + r.reason,
+                     Twine(kPass) + ": " + objectName(a) +
+                         " stays in memory: " + r.detail,
+                     at);
         continue;
       }
       ++counts.promoted;

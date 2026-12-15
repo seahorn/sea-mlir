@@ -19,7 +19,8 @@
 // accesses may overlap at any widths. Kept objects: the reasons of
 // sea-promote-allocas but `irreducible`, `width` and `layout` (which
 // protect the accesses that promotion drops; isolation drops none), warned
-// as `isolate.kept-<reason>`.
+// as `isolate.kept-<reason>`, the array reasons (isArrayKeepReason) logged
+// as isolate.kept-array; symbolic-offset is warned (the option isolates).
 //
 // The rewrite, per private object with accesses: a region variable
 // `seaimp.var "<object>.mem" [site] : !seaimp.var<M>` of the memory's type
@@ -50,6 +51,7 @@
 #include "PassUtils.h"
 #include "sea/Dialect/SeaImp/SeaImpOps.h"
 #include "sea/Support/Diag.h"
+#include "sea/Support/Log.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/PromoteAllocas.h"
 
@@ -62,6 +64,9 @@ using namespace mlir;
 namespace sea {
 
 static constexpr StringLiteral kPass = "sea-isolate-allocas";
+
+static log::Tag logKept("isolate.kept-array", 2,
+                        "an object kept in its memory for an array use");
 
 static std::string objectName(AllocaOp a) {
   if (std::optional<StringRef> l = a.getLabel())
@@ -87,14 +92,27 @@ isolateAllocas(ProgramOp program, const IsolateOptions &opts, bool report) {
       if (!r) {
         ++counts.kept;
         ++counts.keptBy[r.reason];
-        std::string hint = r.reason == "symbolic-offset"
-                               ? " (sea-isolate-allocas{symbolic-offsets=true} "
-                                 "isolates it)"
-                               : "";
-        diag::warn("isolate.kept-" + r.reason,
-                   Twine(kPass) + ": " + objectName(a) +
-                       " stays in its memory: " + r.detail + hint,
-                   (r.at ? r.at : a.getOperation())->getLoc());
+        Location at = (r.at ? r.at : a.getOperation())->getLoc();
+        // symbolic-offset here is the option's choice, which the hint names
+        if (r.reason == "symbolic-offset")
+          diag::warn("isolate.kept-" + r.reason,
+                     Twine(kPass) + ": " + objectName(a) +
+                         " stays in its memory: " + r.detail +
+                         " (sea-isolate-allocas{symbolic-offsets=true} "
+                         "isolates it)",
+                     at);
+        else if (isArrayKeepReason(r.reason))
+          SEA_LOG(logKept, log::Object)
+              .msg("kept")
+              .kv("object", objectName(a))
+              .kv("reason", r.reason)
+              .kv("detail", r.detail)
+              .at(at);
+        else
+          diag::warn("isolate.kept-" + r.reason,
+                     Twine(kPass) + ": " + objectName(a) +
+                         " stays in its memory: " + r.detail,
+                     at);
         continue;
       }
       ++counts.isolated;

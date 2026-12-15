@@ -45,8 +45,16 @@ the result of a `sea.alloca` in the program's region, is private when:
   module, which a call could inline);
 - the program is reducible, or O is allocated in the entry block (below).
 
-Otherwise O stays, with the first of these reasons that applies (the
-warning `promote.kept-<reason>`, once per kind, repeats summarized):
+Otherwise O stays, with the first of these reasons that applies,
+counted on the `promote.kept:` line. A reason that only says O is used
+as an array, not as scalar cells (`size`, `range-op`, `box-body`,
+`symbolic-offset`, `width`), is an ordinary outcome (the tiles a loop
+rule claims are such arrays): it is the log event `promote.kept-array`
+(level 2: `--log=promote.kept-array:2` lists each object with its reason
+and detail). Every other reason is the warning `promote.kept-<reason>`
+(once per kind, repeats summarized): an escape, the memory chain, the
+program's shape or an access out of bounds says the object or the
+pipeline is likely not what was meant:
 
 | reason | cause |
 |---|---|
@@ -258,7 +266,10 @@ of O, at any constant offsets in bounds, overlapping at any widths, on a
 memory of any layout, and O may be allocated in any block of an
 irreducible program. So `width`, `layout` and `irreducible` are no
 reasons here; isolation keeps every access. Every other reason of
-section 1 applies, warned as `isolate.kept-<reason>`. Range ops through
+section 1 applies, reported as in promotion: the array reasons as the
+log event `isolate.kept-array`, the others as the warning
+`isolate.kept-<reason>`; `symbolic-offset` stays a warning while
+`symbolic-offsets` is off, since the option isolates the object. Range ops through
 O, pointer cells in O, tracked updates, prints through O and loads in a
 `sea.box.all` body keep O as in promotion: no use needs them yet.
 

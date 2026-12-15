@@ -95,6 +95,16 @@ PrivateObject privateObject(AllocaOp alloca);
 /// applies wins).
 llvm::ArrayRef<llvm::StringLiteral> promoteKeepReasons();
 
+/// Whether `reason` only says the object is used as an array, not as
+/// scalar cells (symbolic-offset, range-op, size, box-body, width): an
+/// ordinary outcome, such as the tiles a loop rule claims, reported as the
+/// log event promote.kept-array / isolate.kept-array (level 2) and on the count
+/// lines, not as a warning. The other reasons (escapes, the memory chain, the
+/// program's shape, out-of-bounds, ...) are warnings: the object or the
+/// pipeline is likely not what the user expects
+/// (docs/design/PromoteAllocas.md, section 1).
+bool isArrayKeepReason(llvm::StringRef reason);
+
 /// One promoted slot (for tests: which variable holds which bytes).
 struct PromotedSlot {
   uint64_t allocaSite = 0;

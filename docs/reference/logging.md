@@ -58,6 +58,8 @@ To see what a solver receives, use `--smt2`, not a log.
 | `lower.assume-fold` | 1, 2 | `sea-vc`, `sea-opt` | `sea-assume-fold`: its counters per run (1); each folded use: `fold` (op, value, by: the fact kind assume / assert / edge) and `fold-int` (op, by) (2) |
 | `lower.prune-edges` | 1, 2 | `sea-vc`, `sea-opt` | `sea-prune-edges`: its counters per run (1); each pruned edge, its reason (2) |
 | `lower.range-fold` | 1, 2 | `sea-vc`, `sea-opt` | `sea-range-fold`: its counters per run (1); each fold, kind, value, facts used (2) |
+| `promote.kept-array` | 2 | `sea-opt` | `sea-promote-allocas`: each object kept for an array use (object, reason, detail; the other reasons are warnings `promote.kept-<reason>`) |
+| `isolate.kept-array` | 2 | `sea-opt` | `sea-isolate-allocas`: the same, the other reasons warned as `isolate.kept-<reason>` |
 | `vc.solve` | 1 | `sea-vc` | one solver call of the verdict |
 | `vc.reach` | 2 | `sea-vc` | `--reach`: one target's query (answer, solve time) and replay (status, time); a target a concrete run decided (`via`, `by`) |
 | `vc.store-read` | 3 | `sea-vc` | a memory key read before any write |
