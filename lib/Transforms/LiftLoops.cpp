@@ -77,10 +77,11 @@
 //                   update consumes has another consumer on a path of the
 //                   iteration, through forwarded block arguments too, an
 //                   edge into an inner head counting as an in-place update
-//                   when the inner loop updates that argument in place and
-//                   an inner loop's exit edge that passes a value of the
-//                   loop as a forwarding branch (the sea.loop verifier's
-//                   rules, on the CFG);
+//                   when the inner loop updates that argument in place
+//                   and as a forward to the arguments its exit edges pass
+//                   it unchanged to, and an inner loop's exit edge that
+//                   passes a value of the loop as a forwarding branch (the
+//                   sea.loop verifier's rules, on the CFG);
 //   dead-code       an unreachable block uses a value defined in the loop
 //                   (sea-lcssa leaves those uses) or branches into the
 //                   loop at a block other than its head: the moved blocks
@@ -432,7 +433,7 @@ Refusal Lifter::refusal(const Wto &w, unsigned c) {
         [&](Block *u, Block *v) {
           return inC(u) && inC(v) && !w.isFeedback(u, v);
         },
-        [&](OpOperand &use) -> std::optional<bool> {
+        [&](OpOperand &use) -> std::optional<MemIteration::Nested> {
           auto br = dyn_cast<BranchOpInterface>(use.getOwner());
           if (!br)
             return std::nullopt;
@@ -444,8 +445,13 @@ Refusal Lifter::refusal(const Wto &w, unsigned c) {
               innerHead(use.getOwner()->getBlock(), a->getOwner());
           if (!k)
             return std::nullopt;
-          // the inner loop's blocks (its own inner loops included)
+          // the inner loop's blocks (its own inner loops included): an
+          // in-place consumer of the head's argument or an alias; an exit
+          // edge that passes one into a block of C's own level (lifted:
+          // the inner loop.exit's operand, an argument of its exit block)
+          MemIteration::Nested out;
           llvm::DenseSet<Value> seen;
+          llvm::SmallPtrSet<Value, 4> passed;
           SmallVector<Value> work{*a};
           while (!work.empty()) {
             Value v = work.pop_back_val();
@@ -458,19 +464,22 @@ Refusal Lifter::refusal(const Wto &w, unsigned c) {
                 continue;
               Operation *o = u.getOwner();
               if (auto ib = dyn_cast<BranchOpInterface>(o)) {
-                if (std::optional<BlockArgument> t =
-                        ib.getSuccessorBlockArgument(u.getOperandNumber()))
-                  if (w.contains(t->getOwner()) &&
-                      w.componentContains(*k, t->getOwner()))
-                    work.push_back(*t);
+                std::optional<BlockArgument> t =
+                    ib.getSuccessorBlockArgument(u.getOperandNumber());
+                if (!t || !w.contains(t->getOwner()))
+                  continue;
+                if (w.componentContains(*k, t->getOwner()))
+                  work.push_back(*t);
+                else if (level(t->getOwner()) && passed.insert(*t).second)
+                  out.passes.push_back(*t);
                 continue;
               }
               if (!o->hasTrait<OpTrait::IsTerminator>() &&
                   o->hasAttr("inplace"))
-                return true;
+                out.inPlace = true;
             }
           }
-          return false;
+          return out;
         });
     SmallVector<Block *> lv;
     for (Block *b : blocks)

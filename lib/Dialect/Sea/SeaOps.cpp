@@ -2063,15 +2063,26 @@ bool sea::MemIteration::reaches(Block *from, Block *to) {
   return found;
 }
 
-std::optional<BlockArgument> sea::MemIteration::forwardedTo(OpOperand &use) {
+std::optional<sea::MemIteration::Nested>
+sea::MemIteration::nestedOf(OpOperand &use) {
+  if (auto it = nestedCache.find(&use); it != nestedCache.end())
+    return it->second;
+  std::optional<Nested> n = nested(use);
+  nestedCache[&use] = n;
+  return n;
+}
+
+SmallVector<BlockArgument, 2> sea::MemIteration::forwardedTo(OpOperand &use) {
+  if (std::optional<Nested> n = nestedOf(use))
+    return n->passes;
   auto br = dyn_cast<BranchOpInterface>(use.getOwner());
-  if (!br || nested(use))
-    return std::nullopt;
+  if (!br)
+    return {};
   std::optional<BlockArgument> a =
       br.getSuccessorBlockArgument(use.getOperandNumber());
   if (!a || !follows(use.getOwner()->getBlock(), a->getOwner()))
-    return std::nullopt;
-  return a;
+    return {};
+  return {*a};
 }
 
 sea::MemIteration::Pos sea::MemIteration::posOf(OpOperand &use) {
@@ -2157,8 +2168,8 @@ const sea::MemIteration::Around &sea::MemIteration::around(const Pos &q) {
 
 bool sea::MemIteration::inPlace(OpOperand &use) {
   Operation *o = use.getOwner();
-  if (std::optional<bool> n = nested(use))
-    return *n;
+  if (std::optional<Nested> n = nestedOf(use))
+    return n->inPlace;
   return !o->hasTrait<OpTrait::IsTerminator>() && o->hasAttr("inplace");
 }
 
@@ -2171,59 +2182,72 @@ SmallVector<OpOperand *, 4> sea::MemIteration::consumers(Value v) {
 }
 
 // `use` is an in-place update (a nested loop that updates in place
-// included), or forwards its version to a block argument one of whose
-// consumers leads (on from the edge, every path continues)
+// included), or binds its version to a block argument one of whose
+// consumers leads (on from the edge or the nested loop, every path
+// continues)
 bool sea::MemIteration::leads(OpOperand &use) {
   if (inPlace(use))
     return true;
-  std::optional<BlockArgument> a = forwardedTo(use);
-  return a && leadsValue(*a);
+  return llvm::any_of(forwardedTo(use),
+                      [&](BlockArgument a) { return leadsValue(a); });
 }
 
 bool sea::MemIteration::leadsValue(Value v) {
   if (auto it = leadCache.find(v); it != leadCache.end())
     return it->second;
-  // iterative post-order over the forwarding DAG (acyclic body)
+  // iterative post-order over the forwarding DAG (acyclic body); a value
+  // is marked false while in progress (no cycle reaches it again)
   struct Frame {
     Value v;
-    SmallVector<OpOperand *, 4> cs;
+    SmallVector<Value, 4> kids;
     unsigned i = 0;
     bool r = false;
   };
+  auto frameOf = [&](Value x) {
+    Frame f{x, {}, 0, false};
+    for (OpOperand *c : consumers(x)) {
+      if (inPlace(*c)) {
+        f.r = true;
+        break;
+      }
+      for (BlockArgument a : forwardedTo(*c))
+        f.kids.push_back(a);
+    }
+    return f;
+  };
   SmallVector<Frame> stack;
-  stack.push_back({v, consumers(v)});
+  leadCache[v] = false;
+  stack.push_back(frameOf(v));
   while (!stack.empty()) {
     Frame &f = stack.back();
-    if (f.r || f.i == f.cs.size()) {
+    if (f.r || f.i == f.kids.size()) {
       bool r = f.r;
-      Value done = f.v;
-      leadCache[done] = r;
+      leadCache[f.v] = r;
       stack.pop_back();
       if (!stack.empty())
         stack.back().r |= r;
       continue;
     }
-    OpOperand *c = f.cs[f.i++];
-    if (inPlace(*c)) {
-      f.r = true;
+    Value k = f.kids[f.i++];
+    if (auto it = leadCache.find(k); it != leadCache.end()) {
+      f.r |= it->second;
       continue;
     }
-    if (std::optional<BlockArgument> a = forwardedTo(*c)) {
-      if (auto it = leadCache.find(*a); it != leadCache.end()) {
-        f.r |= it->second;
-        continue;
-      }
-      leadCache[*a] = false; // in progress (acyclic: not revisited)
-      SmallVector<OpOperand *, 4> cs = consumers(*a);
-      stack.push_back({*a, std::move(cs)});
-    }
+    leadCache[k] = false;
+    stack.push_back(frameOf(k));
   }
   return leadCache.lookup(v);
 }
 
-bool sea::MemIteration::leadsInRegion(Value arg) {
+sea::MemIteration::Nested sea::MemIteration::nestedLoop(Operation *loop,
+                                                        unsigned iterIndex) {
+  Nested out;
+  auto l = cast<LoopOp>(loop);
+  if (l.getBody().empty() || iterIndex >= l.getIterInit().size())
+    return out;
   llvm::DenseSet<Value> seen;
-  SmallVector<Value> work{arg};
+  llvm::SmallPtrSet<Value, 4> passed;
+  SmallVector<Value> work{l.getHead().getArgument(iterIndex)};
   while (!work.empty()) {
     Value v = work.pop_back_val();
     if (!seen.insert(v).second)
@@ -2232,12 +2256,24 @@ bool sea::MemIteration::leadsInRegion(Value arg) {
       if (!isMemConsumer(use))
         continue;
       Operation *o = use.getOwner();
-      if (auto l = dyn_cast<LoopOp>(o)) {
-        // a nested loop's iter operand i: its head argument i
+      if (auto x = dyn_cast<LoopExitOp>(o)) {
+        if (x->getParentOp() != loop)
+          continue;
+        unsigned k =
+            use.getOperandNumber() - x.getValues().getBeginOperandIndex();
+        BlockArgument a = l.getExits()[x.getExit()]->getArgument(k);
+        if (passed.insert(a).second)
+          out.passes.push_back(a);
+        continue;
+      }
+      if (auto inner = dyn_cast<LoopOp>(o)) {
+        // a deeper loop's iter operand: what it does, what it passes
         unsigned i =
-            use.getOperandNumber() - l.getIterInit().getBeginOperandIndex();
-        if (i < l.getIterInit().size() && !l.getBody().empty())
-          work.push_back(l.getHead().getArgument(i));
+            use.getOperandNumber() - inner.getIterInit().getBeginOperandIndex();
+        Nested n = nestedLoop(inner, i);
+        out.inPlace |= n.inPlace;
+        for (BlockArgument a : n.passes)
+          work.push_back(a);
         continue;
       }
       if (auto br = dyn_cast<BranchOpInterface>(o)) {
@@ -2247,10 +2283,10 @@ bool sea::MemIteration::leadsInRegion(Value arg) {
         continue;
       }
       if (!o->hasTrait<OpTrait::IsTerminator>() && o->hasAttr("inplace"))
-        return true;
+        out.inPlace = true;
     }
   }
-  return false;
+  return out;
 }
 
 // a consumer at `q` of the version that an edge before `q` bound to `a`:
@@ -2273,8 +2309,8 @@ bool sea::MemIteration::conflictAfter(const Pos &q, Value a) {
       if (le(pd, q, ar, false)) {
         if (inPlace(*d))
           return true;
-        if (std::optional<BlockArgument> f = forwardedTo(*d))
-          work.push_back(*f);
+        for (BlockArgument f : forwardedTo(*d))
+          work.push_back(f);
       }
     }
   }
@@ -2304,9 +2340,8 @@ sea::MemIteration::findInPlaceConflict(ArrayRef<Block *> blocks) {
           return Conflict{cs[j]->getOwner(), cs[i]->getOwner()};
         if (le(ps[j], q)) {
           bool bad = inPlace(*cs[j]);
-          if (!bad)
-            if (std::optional<BlockArgument> f = forwardedTo(*cs[j]))
-              bad = conflictAfter(q, *f);
+          for (BlockArgument f : forwardedTo(*cs[j]))
+            bad = bad || conflictAfter(q, f);
           if (bad)
             return Conflict{cs[i]->getOwner(), cs[j]->getOwner()};
         }
@@ -2538,15 +2573,12 @@ LogicalResult LoopOp::verifyRegions() {
       },
       [&](Block *b) { return topoNum.lookup(b); },
       [](Block *, Block *) { return true; },
-      [](OpOperand &use) -> std::optional<bool> {
+      [](OpOperand &use) -> std::optional<MemIteration::Nested> {
         auto l = dyn_cast<LoopOp>(use.getOwner());
         if (!l)
           return std::nullopt;
-        unsigned i =
-            use.getOperandNumber() - l.getIterInit().getBeginOperandIndex();
-        if (i >= l.getIterInit().size() || l.getBody().empty())
-          return false;
-        return MemIteration::leadsInRegion(l.getHead().getArgument(i));
+        return MemIteration::nestedLoop(
+            l, use.getOperandNumber() - l.getIterInit().getBeginOperandIndex());
       });
 
   // next / exit pass the last version: no consumer of the operand may run

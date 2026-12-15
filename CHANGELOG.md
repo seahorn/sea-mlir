@@ -230,7 +230,10 @@ Each item is described in full in its entry below.
   after an in-place update of it, or a nested loop that updates `%m` in
   place (its head argument) followed by a branch that forwards `%m`,
   verified. A nested loop's `iter` operand counts as an in-place update
-  when its body updates the head argument in place. Such IR is now refused
+  when its body updates the head argument in place, and the nested loop's
+  result is an alias of the operand when its body passes the head
+  argument unchanged to `loop.exit` (an in-place update of the result and
+  a stale use of the operand conflict). Such IR is now refused
   (`... and one of them updates it in place`). Plain consumers may still
   share a version (a persistent fork); the last-version rule of
   `loop.next` / `loop.exit` is unchanged. `sea-lift-loops` refuses a CFG

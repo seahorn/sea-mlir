@@ -148,8 +148,14 @@ The values a loop takes and returns are its *state*.
   branch to a block argument: it counts as an in-place update when the
   nested body updates its head argument, or an argument forwarded from
   it, in place (so a nested loop that writes `%m` in place, then `sea.br
-  ^e(%m)`, does not verify; the inner loop's exits are new versions). Two
-  plain updates of one version are a persistent fork and verify. `sea::MemIteration` (SeaOps.h) checks it, and
+  ^e(%m)`, does not verify), and it binds the argument of an exit block
+  of the nested loop when the nested body passes its head argument, or
+  such an alias, unchanged to that `loop.exit` (on some path: a possible
+  alias counts as one). So when a nested loop passes `%m` through, an
+  in-place update of its result conflicts with any other consumer of
+  `%m` on the path; when the nested body updates the version first (a
+  plain update too), its result is a new version. Two plain updates of
+  one version are a persistent fork and verify. `sea::MemIteration` (SeaOps.h) checks it, and
   sea-lift-loops runs it on the CFG. A memory input (`ins`) has no consumer in the
   body, and no version is both state and input of one loop. Reads of an earlier
   version are where sea-run and the formal semantics diverge: sea-run
@@ -303,7 +309,9 @@ with these choices beyond the steps above:
   verifier's code (`sea::MemIteration`): an edge into an inner head is
   the nested loop's `iter` (an in-place update when a consumer of the
   head's argument, or of an argument forwarded from it inside the inner
-  loop, is one); an exit edge of an inner loop into such a block that
+  loop, is one; an inner exit edge that passes such an alias into a block
+  of the loop binds that block's argument, the lifted loop's result); an
+  exit edge of an inner loop into such a block that
   passes a value of the loop is a forwarding branch of the body (lifted,
   it is the `.w` block's branch); an exit or feedback edge of the loop
   passes its values to `loop.exit` / `loop.next`.

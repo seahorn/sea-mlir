@@ -316,5 +316,31 @@ sea.program @inner_inplace_then_forward {
   sea.halt
 }
 
+// -----
+
+// An inner loop passes its head argument unchanged out of the loop (the
+// lifted loop's result is %m); the result is updated in place, then %m.
+// CHECK: that an `inplace` update consumes has another consumer{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @inner_passes_then_stale {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %c = sea.nondet "c" [2] : i1
+  %d = sea.nondet "d" [3] : i1
+  %a = sea.const 0 : i64
+  %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %v = sea.const 1 : i8
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  sea.br ^ih(%m : !m)
+^ih(%q: !m):
+  sea.cond_br %c, ^ih(%q : !m), ^o(%q : !m)
+^o(%r1: !m):
+  %r2 = sea.store %r1[%p], %v inplace : !m, i8
+  %z = sea.store %m[%p], %v : !m, i8
+  sea.cond_br %d, ^h(%r2 : !m), ^x
+^x:
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -7,7 +7,9 @@
 // of a loop.next / loop.exit operand runs before it on its path. Plain
 // consumers may share a version (a persistent fork). A nested loop's iter
 // operand counts as an in-place update when the nested body updates its
-// head argument (or an argument forwarded from it) in place.
+// head argument (or an argument forwarded from it) in place, and binds
+// its exit block's argument when the body passes the head argument (or
+// such an alias) unchanged to loop.exit.
 
 !m = !sea.mem<!sea.addr<64>, i8>
 // Rule I: the path writes %m in place, then forwards %m
@@ -397,6 +399,91 @@ sea.program @plain_then_iter_inplace {
     }
   ^x(%r1: !m):
     sea.loop.exit 0 (%r1 : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// Rule I: a nested loop passes its head argument unchanged to its exit,
+// so its result is %m; the result is updated in place, then %m is
+// updated (plain)
+sea.program @iter_passes_then_stale {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^h(%m: !m):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    // expected-note@+1 {{also consumed here}}
+    sea.loop iter(%m : !m) exits [^x] {
+    ^ih(%q: !m):
+      sea.br ^ie(%q : !m)
+    ^ie(%qe: !m):
+      sea.loop.exit 0 (%qe : !m)
+    }
+  ^x(%r1: !m):
+    %r2 = sea.store %r1[%p], %v inplace : !m, i8
+    // expected-error@+1 {{updates it in place}}
+    %z = sea.store %m[%p], %v : !m, i8
+    sea.loop.exit 0 (%r2 : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// Rule I: as above, the plain update of %m before the nested loop
+sea.program @stale_then_iter_passes {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^h(%m: !m):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    // expected-note@+1 {{also consumed here}}
+    %z = sea.store %m[%p], %v : !m, i8
+    // expected-error@+1 {{updates it in place}}
+    sea.loop iter(%m : !m) exits [^x] {
+    ^ih(%q: !m):
+      sea.loop.exit 0 (%q : !m)
+    }
+  ^x(%r1: !m):
+    %r2 = sea.store %r1[%p], %v inplace : !m, i8
+    sea.loop.exit 0 (%r2 : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// accepted: the nested loop writes (plain) before its exit, so its result
+// is a new version; updating it in place leaves %m alone
+sea.program @iter_writes_then_inplace {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^h(%m: !m):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    sea.loop iter(%m : !m) exits [^x] {
+    ^ih(%q: !m):
+      %a2 = sea.const 0 : i64
+      %p2 = sea.addr.from_int %a2 : i64 to !sea.addr<64>
+      %v2 = sea.const 2 : i8
+      %q1 = sea.store %q[%p2], %v2 : !m, i8
+      sea.loop.exit 0 (%q1 : !m)
+    }
+  ^x(%r1: !m):
+    %r2 = sea.store %r1[%p], %v inplace : !m, i8
+    %z = sea.store %m[%p], %v : !m, i8
+    sea.loop.exit 0 (%r2 : !m)
   }
 ^done(%r: !m):
   sea.halt

@@ -116,17 +116,26 @@ void memConsumerReach(mlir::OpOperand &use,
 /// every followed edge u -> v has topo(u) < topo(v); `follows(u, v)`: the
 /// edge stays in the iteration (not a feedback or exit edge); `nested(use)`:
 /// for a use that starts a nested loop (a sea.loop's `iter` operand, an
-/// edge into an inner CFG loop's head), whether the nested loop updates
-/// that version in place (its head argument or an alias of it has an
-/// `inplace` consumer); none for any other use. Reachability is a DFS
+/// edge into an inner CFG loop's head), what the nested loop does with
+/// that version (`Nested`); none for any other use. Reachability is a DFS
 /// bounded by the target's number, cached; every traversal is iterative.
 class MemIteration {
 public:
+  /// A nested loop seen from the iteration: `inPlace`, its body updates
+  /// the version in place (its head argument, or an argument forwarded
+  /// from it, has an `inplace` consumer); `passes`, the block arguments of
+  /// the iteration its exits may bind to the version unchanged (the head
+  /// argument or such an alias passed to a loop.exit, on some path: a
+  /// possible alias counts as one).
+  struct Nested {
+    bool inPlace = false;
+    llvm::SmallVector<mlir::BlockArgument, 2> passes;
+  };
   MemIteration(
       llvm::function_ref<bool(mlir::OpOperand &)> counts,
       llvm::function_ref<unsigned(mlir::Block *)> topo,
       llvm::function_ref<bool(mlir::Block *, mlir::Block *)> follows,
-      llvm::function_ref<std::optional<bool>(mlir::OpOperand &)> nested)
+      llvm::function_ref<std::optional<Nested>(mlir::OpOperand &)> nested)
       : counts(counts), topo(topo), follows(follows), nested(nested) {}
 
   /// A conflict of the in-place rule (Memory.md, "In place"): `later` and
@@ -149,11 +158,12 @@ public:
   mlir::Operation *earlierConsumer(mlir::OpOperand &use);
   /// True if `to` is reachable from `from` (inclusive) along followed edges.
   bool reaches(mlir::Block *from, mlir::Block *to);
-  /// Whether a version that `arg` names is updated in place by a consumer
-  /// of `arg` or of a block argument forwarded from it, following every
-  /// use (a sea.loop body is isolated: its uses are its own): the `nested`
-  /// test of the sea.loop verifier for an `iter` operand.
-  static bool leadsInRegion(mlir::Value arg);
+  /// The `nested` answer of the sea.loop verifier for the `iter` operand
+  /// `use` of the sea.loop `loop`: from its head argument, every use
+  /// followed (a sea.loop body is isolated: its uses are its own), through
+  /// branches, nested loops' `iter` (and what they pass through) and
+  /// `loop`'s own loop.exit operands to its exit blocks' arguments.
+  static Nested nestedLoop(mlir::Operation *loop, unsigned iterIndex);
 
 private:
   /// Where a consumer use takes the version: an op in its block, or a
@@ -173,7 +183,10 @@ private:
   bool le(const Pos &x, const Pos &y, const Around &q, bool xIsQ);
   const Around &around(const Pos &q);
   /// the block argument a followed edge binds `use` to, if any
-  std::optional<mlir::BlockArgument> forwardedTo(mlir::OpOperand &use);
+  /// the block arguments `use` binds its version to: a followed edge's
+  /// argument, or what a nested loop passes through
+  llvm::SmallVector<mlir::BlockArgument, 2> forwardedTo(mlir::OpOperand &use);
+  std::optional<Nested> nestedOf(mlir::OpOperand &use);
   bool inPlace(mlir::OpOperand &use);
   bool leads(mlir::OpOperand &use);
   bool leadsValue(mlir::Value v);
@@ -183,9 +196,10 @@ private:
   llvm::function_ref<bool(mlir::OpOperand &)> counts;
   llvm::function_ref<unsigned(mlir::Block *)> topo;
   llvm::function_ref<bool(mlir::Block *, mlir::Block *)> follows;
-  llvm::function_ref<std::optional<bool>(mlir::OpOperand &)> nested;
+  llvm::function_ref<std::optional<Nested>(mlir::OpOperand &)> nested;
   llvm::DenseMap<std::pair<mlir::Block *, mlir::Block *>, bool> reachCache;
   llvm::DenseMap<mlir::Value, bool> leadCache;
+  llvm::DenseMap<mlir::OpOperand *, std::optional<Nested>> nestedCache;
   llvm::DenseMap<std::pair<mlir::Operation *, int>, std::unique_ptr<Around>>
       aroundCache;
 };
