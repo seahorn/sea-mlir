@@ -86,7 +86,9 @@
 //     loop with the rule pair adds a program @<p>.pair.<h> right after
 //     @<p>, and each pair of loops `<h1>+<h2>` a program
 //     @<p>.pair.<h1>.<h2> (docs/design/LoopWriteRules.md, section 4.3),
-//     with no sea.loop left in it (checked).
+//     with no sea.loop left in it (checked). A sea.loop_name stays only on
+//     the head of a sea.loop (the summarized loops' and the pair
+//     programs' copies are dropped).
 //   Reports: the warnings above; the log event lower.summarize-loops
 //     (summarized=<n> refused=<m> ... pair-programs=<k>); kSummarizedAttr on
 //     the program (the loops summarized, added up), read by sea-vc: a sat is
@@ -205,8 +207,10 @@ bool validLoopName(StringRef n) {
 /// named by them: each a valid name (error summarize.loop-name) on the
 /// head of a sea.loop (elsewhere: warning summarize.loop-name-ignored),
 /// and no two loops of the program with one name when one of them is
-/// given (error summarize.loop-name-clash; two loops with one head id and
-/// no given name are left to the checks of before).
+/// given (error summarize.loop-name-clash). Two loops with one head id and
+/// no given name are refused where the name is used: by generate's
+/// declarations (summarize.generate-name-clash) and by a rule option that
+/// names it (summarize.rule-head, summarizeLoops).
 LogicalResult checkLoopNames(ProgramOp program) {
   llvm::SmallPtrSet<Operation *, 8> heads;
   llvm::StringMap<std::pair<LoopOp, bool>> seen;
@@ -952,14 +956,35 @@ FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
   if (!opts.rules.empty() || !opts.pairs.empty() || !opts.effects.empty()) {
     SmallVector<std::pair<LoopOp, std::string>> named;
     llvm::StringMap<LoopOp> byHead;
+    // the names a rule option uses (either side of <h1>+<h2> too)
+    llvm::StringSet<> optionNames;
+    for (const auto &kv : opts.rules)
+      optionNames.insert(kv.getKey());
+    for (const auto &hp : opts.pairs)
+      optionNames.insert(hp.first), optionNames.insert(hp.second);
+    for (const auto &hp : opts.effects)
+      optionNames.insert(hp.first), optionNames.insert(hp.second);
+    bool ambiguous = false;
     program.walk<WalkOrder::PreOrder>([&](LoopOp l) {
       std::string head = loopNameOf(l);
       if (head.empty())
         return;
+      if (byHead.count(head) && optionNames.contains(head)) {
+        diag::error("summarize.rule-head",
+                    "sea-summarize-loops: two loops of program @" +
+                        program.getSymName() + " are named '" + head +
+                        "' (head id or sea.loop_name); a rule option cannot "
+                        "tell them apart",
+                    l.getLoc());
+        ambiguous = true;
+        return;
+      }
       byHead[head] = l;
       if (opts.rules.count(head))
         named.push_back({l, head});
     });
+    if (ambiguous)
+      return failure();
     // the pairs of loops of this program: both heads name a loop of it
     SmallVector<std::pair<std::string, std::string>> pairsHere;
     llvm::StringMap<unsigned> inPairs;
@@ -1863,6 +1888,22 @@ public:
     }
     for (auto &[name, e] : added)
       programs[name] = std::move(e);
+    // a sea.loop_name off a sea.loop's head names nothing: the heads of
+    // the loops summarized here (their bodies are blocks of the program
+    // now) and their copies in the pair programs; dropped, so a later run
+    // or reader sees no stale name (docs/design/PureLoops.md, "Loop names")
+    for (ProgramOp p : getOperation().getOps<ProgramOp>()) {
+      llvm::SmallPtrSet<Operation *, 8> heads;
+      p.walk([&](LoopOp l) {
+        Block &h = l.getHead();
+        if (!h.empty() && h.back().hasTrait<OpTrait::IsTerminator>())
+          heads.insert(h.getTerminator());
+      });
+      p.walk([&](Operation *op) {
+        if (!heads.contains(op))
+          op->removeAttr(kLoopNameAttr);
+      });
+    }
     for (const auto &kv : rules)
       if (!matched.contains(kv.getKey())) {
         // several loops joined by `+` (docs/design/LoopWriteRules.md,

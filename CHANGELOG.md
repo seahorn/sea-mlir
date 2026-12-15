@@ -6,6 +6,13 @@
 
 Each item is described in full in its entry below.
 
+- `sea-summarize-loops` with `sea.loop_name` or `side-prefix`: loop
+  entries of the summary manifest get `name`, program entries
+  `side_prefix`; a rule's `heads`, a pair program's `loops[].head` and
+  the `head` of the `sea.summary.generated` tag are the loop's name
+  (match them against a loop entry's `name`, else its `head`).
+  Unchanged without either.
+
 - `sea-lift-loops` drops trivial head arguments (every incoming value one
   value or the argument itself), so such an argument becomes an input of
   the lifted loop: `<h>@<k>` state indices after it shift down, and the
@@ -123,8 +130,11 @@ Each item is described in full in its entry below.
   so a mutant of another name links the original's side file unchanged.
   Errors `summarize.loop-name`, `summarize.loop-name-clash` (two loops of
   one name), `summarize.side-prefix`; warning
-  `summarize.loop-name-ignored`. The manifest records a loop's `name` and
-  a program's `side_prefix` when given. Without the attribute and the
+  `summarize.loop-name-ignored`; the output keeps a `sea.loop_name` only
+  on a `sea.loop`'s head. Two loops of one name (a head id too) that a
+  rule option names are refused, `summarize.rule-head` (was: the option
+  silently took the last of them). The manifest records a loop's `name`
+  and a program's `side_prefix` when given. Without the attribute and the
   option, names and output are unchanged (docs/design/PureLoops.md,
   "Loop names").
 - `sea-promote-allocas` / `sea-isolate-allocas`: an object kept for a

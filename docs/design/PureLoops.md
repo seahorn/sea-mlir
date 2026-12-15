@@ -1350,7 +1350,13 @@ and of `--sea-dump-loops`, which do not read `sea.loop_name`.
   before (`summarize.generate-name-clash` under generate).
 - A `sea.loop_name` on any other op names nothing: warning
   `summarize.loop-name-ignored` (for example a CFG loop that
-  `sea-lift-loops` refused).
+  `sea-lift-loops` refused). The pass's output keeps a `sea.loop_name`
+  only on the head of a `sea.loop`: the head of a summarized loop is a
+  block of the obligation program, and the pair programs' copies are no
+  loops, so their names are dropped.
+- Two loops of a program with one name, given or a head id, that a rule
+  option names (either side of `<h1>+<h2>` too) are error
+  `summarize.rule-head`: the option cannot tell them apart.
 - These checks run when generate or a rule asks for names.
 
 Side prefix. `side-prefix=<program>=<prefix>,...` names the
@@ -1374,8 +1380,9 @@ one program serves a program of another name, such as a mutant:
   (or `summarize.rule-name-clash`), as two loops of one name. Run them
   as separate modules.
 - A declaration the side file does not define is still error
-  `call.undefined` in sea-vc: a prefix or name that does not match the
-  side file never passes.
+  `call.undefined` in sea-vc: a prefix or name the side file does not
+  define fails; a side-file function bound to another loop is still
+  checked by its obligations.
 
 The manifest records the names: a loop entry's `name` (its
 `sea.loop_name`, next to `head`, the head id, when it has one), and a

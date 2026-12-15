@@ -571,7 +571,9 @@ sea-vc obl-m3.mlir --link=defs.mlir --lower --seam --program=fill_m3
 The program keeps its name (`--program=fill_m3`, and its pair program
 `@fill_m3.pair.tiles`); only the functions take the prefix. A function
 the side file does not define is still an error in sea-vc
-(`call.undefined`), so a wrong prefix or name fails, never passes. The
+(`call.undefined`), so a prefix or name the side file does not define
+fails; a side-file function bound to another loop is still checked by
+its obligations. The
 manifest records the loop's `name` and the program's `side_prefix`.
 `test/VC/loop-summary-names.test` runs a program and two mutants on one
 side file.
@@ -1167,7 +1169,7 @@ the loop marked `refused`.
 | kind | cause | what to do |
 |---|---|---|
 | `summarize.rules-two-stage` | a rule without `strip-markers=true manifest=<file>` | add both (`instrument-only` needs `manifest=` only) |
-| `summarize.rule-head` | the head id names no loop (no block ids, or a wrong id), or the loop has no summary and no `generate=` | add `--sea-stamp-block-ids` before the pass; read the id from `--sea-dump-loops=format=wto` |
+| `summarize.rule-head` | the head id names no loop (no block ids, or a wrong id) or two loops of one program, or the loop has no summary and no `generate=` | add `--sea-stamp-block-ids` before the pass; read the id from `--sea-dump-loops=format=wto` |
 | `summarize.loop-name-clash` | two loops of one program with one name (a `sea.loop_name`, or a name equal to a head id) | give each loop its own name |
 | `summarize.loop-name` | a `sea.loop_name` that is not letters, digits and `_` starting with a letter or `_` | rename it |
 | `summarize.side-prefix` | `side-prefix=` names a program the module does not have, is not `<program>=<prefix>`, or gives one program two prefixes | |

@@ -61,6 +61,22 @@
 // PAIR-DAG: sea.func private @fill.loop.tiles.rank(
 // PAIRMAN: "fill_b.pair.tiles": {
 
+// The obligation and pair programs keep no sea.loop_name: the
+// summarized loop's head is a block of the program now.
+// RUN: FileCheck %s --check-prefix=STRIP < %t/pair.obl.mlir
+// RUN: FileCheck %s --check-prefix=STRIP < %t/b.obl.mlir
+// STRIP-NOT: sea.loop_name
+// The instrumented program keeps its loop, and so the name.
+// RUN: %{opt} --sea-summarize-loops='generate=inv footprint=tiles instrument-only=true manifest=%t/io.json' %t/fill.mlir -o - | FileCheck %s --check-prefix=KEEP
+// KEEP: sea.loop_name = "tiles"
+
+// Two loops of one name, here one head id, that a rule option names:
+// refused (a rule option cannot tell them apart), on either side of
+// <h1>+<h2>.
+// RUN: not sea-opt --mlir-print-debuginfo --sea-summarize-loops='pair=5+6 strip-markers=true manifest=%t/d.json' %t/dupid.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=DUPID
+// RUN: not sea-opt --mlir-print-debuginfo --sea-summarize-loops='effect=5+6 strip-markers=true manifest=%t/d.json' %t/dupid.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=DUPID
+// DUPID: two loops of program @dupid are named '5' (head id or sea.loop_name); a rule option cannot tell them apart{{.*}}[summarize.rule-head]
+
 // A named loop is not named by its head id.
 // RUN: not %{opt} --sea-summarize-loops='generate=inv footprint=1 strip-markers=true manifest=%t/x.json' %t/fill.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=BYID
 // BYID: head id '1' names no sea.loop of the module{{.*}}[summarize.rule-head]
@@ -296,6 +312,76 @@ sea.program @stray {
   }
 ^done:
   sea.halt
+}
+
+//--- dupid.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @dupid {
+  %n = sea.nondet "n" [1] : i64
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  sea.br ^l1 {sea.block_ids = ["0"]}
+^l1:
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^l2] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out {sea.block_ids = ["5"]}
+  ^body:
+    %p = sea.ptr.add %a_, %i : !sea.ptr<64>, i64
+    %one = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %one inplace : !m, i8
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m {sea.block_ids = ["b1"]}
+  ^out:
+    sea.loop.exit 0 (%m : !m) {sea.block_ids = ["o1"]}
+  } inv {
+  ^bb0(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^l2(%mA: !m):
+  sea.loop iter(%c0, %mA : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^l3] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out {sea.block_ids = ["5"]}
+  ^body:
+    %p = sea.ptr.add %a_, %i : !sea.ptr<64>, i64
+    %one = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %one inplace : !m, i8
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m {sea.block_ids = ["b2"]}
+  ^out:
+    sea.loop.exit 0 (%m : !m) {sea.block_ids = ["o2"]}
+  } inv {
+  ^bb0(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^l3(%mB: !m):
+  sea.loop iter(%c0, %mB : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out {sea.block_ids = ["6"]}
+  ^body:
+    %p = sea.ptr.add %a_, %i : !sea.ptr<64>, i64
+    %one = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %one inplace : !m, i8
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m {sea.block_ids = ["b3"]}
+  ^out:
+    sea.loop.exit 0 (%m : !m) {sea.block_ids = ["o3"]}
+  } inv {
+  ^bb0(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^done(%mC: !m):
+  sea.halt {sea.block_ids = ["9"]}
 }
 
 //--- cfg.mlir
