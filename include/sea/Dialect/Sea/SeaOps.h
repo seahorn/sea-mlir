@@ -243,6 +243,14 @@ bool isPrintOp(mlir::Operation *op);
 /// program's shape: an assert is "right before" the halt with prints
 /// between them).
 mlir::Operation *nextNonPrintOp(mlir::Operation *op);
+/// Whether a pass may give `v` a strong print without changing what the
+/// lowering accepts or the query: false when `v` is a sea.box.all claim or
+/// an i1 sea.and / sea.or tree over one. sea-lower-box-all wants every use
+/// of a claim, through and / or, in assert polarity (a print is error
+/// box-all.use-print), and sea-merge-witnesses refuses a box index whose
+/// cone reaches a print (docs/design/Print.md, "Strong prints made by
+/// passes").
+bool mayPrintStrong(mlir::Value v);
 /// The names a weak print may use for `v` (docs/design/Print.md): the name
 /// of its NameLoc (a block argument, or the result of a one-result op), and
 /// `nd.<site>` for the result of a nondet op (sea.nondet,

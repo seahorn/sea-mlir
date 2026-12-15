@@ -91,6 +91,19 @@ strong references when debugging requires the values to remain live.
 - The ctac-like alias propagation (carry a weak name to the value that
   replaces it, ctac `rewrite/propagate_aliases.py`) is not implemented.
 
+### Strong prints made by passes
+
+A pass that adds strong prints (sea-summarize-loops, "Replay prints" in
+PureLoops.md) asks `sea::mayPrintStrong(v)` first. It is false for a
+sea.box.all claim and an i1 `sea.and` / `sea.or` tree over one: the
+claim must reach asserts only through and / or (sea-lower-box-all,
+error `box-all.use-print` otherwise), and a print in the forward cone of
+a box index keeps sea-merge-witnesses from merging it (refusal
+`print`). A user's own strong print of such a value meets the same
+refusals; a pass must not add one. With `sea-merge-witnesses{all=true}`
+(standalone only, not sea-vc) every nondet is a candidate, and any
+strong print in its cone keeps it unmerged.
+
 ### Pass audit (strong form)
 
 Every pass of `lib/Transforms` was run on programs with prints after

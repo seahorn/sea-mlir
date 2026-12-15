@@ -534,7 +534,10 @@ struct Run {
   }
 };
 
-Run run(sea::ProgramOp p, Source &src, Block *head) {
+/// `summarized`: `p` is a program sea-summarize-loops made; its replay
+/// prints (scopes `loop.<head>.*`, PureLoops.md "Replay prints"), which
+/// the original has no counterpart of, are left out.
+Run run(sea::ProgramOp p, Source &src, Block *head, bool summarized) {
   sea::RunOptions o;
   o.maxSteps = 200000;
   Run out;
@@ -549,10 +552,8 @@ Run run(sea::ProgramOp p, Source &src, Block *head) {
   if (r.assertLoc)
     if (auto n = sea::locNameOf(*r.assertLoc))
       out.assertName = *n;
-  // not the summarized program's replay prints (scopes `loop.<head>.*`,
-  // PureLoops.md "Replay prints"): the original has no counterpart
   for (const sea::PrintRecord &pr : r.prints)
-    if (!llvm::StringRef(pr.path).starts_with("loop."))
+    if (!summarized || !llvm::StringRef(pr.path).starts_with("loop."))
       out.prints.push_back(pr.text);
   return out;
 }
@@ -652,7 +653,7 @@ int main() {
     for (unsigned in = 0; in < kInputs; ++in) {
       uint64_t s = seed * 100 + in;
       Source src(s);
-      Run a = run(p, src, head);
+      Run a = run(p, src, head, false);
       ++runs;
       CHECK(a.status == "halted" && a.lastI && a.prints.size() == 64,
             "seed " << seed << " input " << in << ": P\n"
@@ -660,7 +661,7 @@ int main() {
       if (a.status != "halted" || !a.lastI)
         continue;
       Source src2(s);
-      Run b = run(programOf(*inst), src2, nullptr);
+      Run b = run(programOf(*inst), src2, nullptr, false);
       // the rule functions of an unmutated program are right: every
       // obligation holds (completeness of the instrumentation on runs)
       // (near 2^64 the tiles may pass it: sea.loop.nowrap, or within,
@@ -675,7 +676,7 @@ int main() {
                     << b.show() << text << defs);
       Source src3(s);
       src3.freshI = *a.lastI;
-      Run c = run(programOf(*sum), src3, nullptr);
+      Run c = run(programOf(*sum), src3, nullptr, true);
       if (b.status == "halted" && c.status == "assert-failed" &&
           c.assertName == "sea.loop.gap") {
         // the gap assert fails: only on a flipped gap byte, which is in

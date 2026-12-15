@@ -772,7 +772,8 @@ state the iteration starts from, and, when the run gets that far,
 `next` the state `loop.next` passes and `exit.<j>` the values of an
 exit. Each value is named by its block argument's location name
 (`^head(%i: i64 loc("i"), ...)` gives `loop.1.state.i`), else by its
-position; memories are not printed. In the run shown, the memset of the
+position; only integer, address, pointer and struct values are
+printed (not memories). In the run shown, the memset of the
 iteration with `i = 1` (`loop.1.state.0`) writes the bytes `[9, 17)`,
 which leave its tile `[8, 16)`.
 The replay is exact on the obligation program. The state comes from the

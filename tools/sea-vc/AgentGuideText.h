@@ -178,7 +178,8 @@ PRINTS (show values in the counterexample; the VC ignores them):
   sea-summarize-loops, also with strip-markers): print: loop.<head>.<w>.
   <name> = .., w = init (s0), in, state (fresh s), next (loop.next's
   values), exit.<j>; name = the block argument's loc name, else its
-  position (docs/design/PureLoops.md, "Replay prints").
+  position; no memories; a box.all claim: <unprinted: box.all claim>
+  (docs/design/PureLoops.md, "Replay prints").
 
 LOCATIONS (<where> in assert-at, assert-op, assert-path, print at=):
   the op's source position, else its position in the .mlir file, `-` if none;

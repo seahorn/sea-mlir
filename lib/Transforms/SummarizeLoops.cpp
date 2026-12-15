@@ -34,10 +34,13 @@
 // `exit.<j>` (v) in the terminator's block, as soon as the values are
 // defined (before the loop rules' asserts there and the obligation). A
 // value is tagged by its block argument's NameLoc name (as the
-// manifest's `name`), else by its position; memories are not printed
-// (no range to show). Their operands are values the obligations or the
-// exit branches use already, and OpSem encodes no print: the query is
-// byte-identical without them (test/VC/loop-summary-prints.mlir).
+// manifest's `name`), else by its position; only integer, address,
+// pointer and struct values are printed (a memory has no range to show),
+// and a value sea::mayPrintStrong refuses (a sea.box.all claim, which
+// must reach asserts only) gets a tag line instead. OpSem encodes no
+// print and the VC takes the asserts' cone: the query is byte-identical
+// without them (test/VC/loop-summary-prints.mlir), though a print may
+// keep a value alive that the lowering and the replay then compute.
 //
 // Fresh values (D6). The fresh state and v' are sea.nondet (integers) or
 // sea.mem.nondet (memories) at new sites, numbered after every site of the
@@ -442,8 +445,11 @@ private:
     return obligationLoc(what, loc);
   }
   /// Strong prints of `vals` in the scope `<loopTag>.<what>`, each tagged
-  /// by `names[k]`; a memory is skipped (a sea.print shows a register
-  /// value). Nothing when no value is printable.
+  /// by `names[k]`; a value of another type than integer, address,
+  /// pointer or struct (a memory) is skipped (a sea.print shows a register
+  /// value). A value no strong print may show (sea::mayPrintStrong: a
+  /// box.all claim) gets the tag line `<name> = <unprinted: box.all
+  /// claim>`. Nothing when no value is printable.
   void printValues(Location loc, const Twine &what, ValueRange vals,
                    ArrayRef<std::string> names) {
     std::string scope = (loopTag + "." + what).str();
@@ -454,6 +460,12 @@ private:
       if (!opened)
         PrintScopeOp::create(b, loc, b.getStringAttr(scope));
       opened = true;
+      if (!mayPrintStrong(v)) {
+        PrintOp::create(b, loc, ValueRange{},
+                        b.getStringAttr(name + " = <unprinted: box.all claim>"),
+                        StringAttr(), TypeAttr(), StringAttr(), ArrayAttr());
+        continue;
+      }
       PrintOp::create(b, loc, ValueRange{v}, b.getStringAttr(name),
                       StringAttr(), TypeAttr(), StringAttr(), ArrayAttr());
     }

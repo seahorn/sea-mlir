@@ -2895,6 +2895,23 @@ bool isPrintOp(Operation *op) {
   return isa<PrintOp, PrintMemOp, PrintScopeOp, PrintEndOp>(op);
 }
 
+bool mayPrintStrong(Value v) {
+  SmallVector<Value> work{v};
+  DenseSet<Value> seen{v};
+  while (!work.empty()) {
+    Operation *d = work.pop_back_val().getDefiningOp();
+    if (!d)
+      continue;
+    if (isa<BoxAllOp>(d))
+      return false;
+    if (isa<AndOp, OrOp>(d) && d->getResult(0).getType().isInteger(1))
+      for (Value o : d->getOperands())
+        if (seen.insert(o).second)
+          work.push_back(o);
+  }
+  return true;
+}
+
 Operation *nextNonPrintOp(Operation *op) {
   Operation *n = op->getNextNode();
   while (n && isPrintOp(n))

@@ -1438,20 +1438,36 @@ block's for v), the manifest's `name`, else by its position:
 in the terminator's block (at its start when none is), so they come
 before the loop rules' asserts at the terminator (`sea.loop.rank`,
 `sea.loop.count`, ...) and before the body's asserts that follow the
-values, and a failure of any of those shows them too. A memory is not
-printed (a sea.print shows a register value; a range would need an
-address and a length the pass does not know): its position is skipped.
+values, and a failure of any of those shows them too. Only integer,
+address, pointer and struct values are printed: a memory (or a value of
+any other type) is not (a sea.print shows a register value; a range
+would need an address and a length the pass does not know), and its
+position is skipped.
+
+A sea.box.all claim is not printed either: a value that is one, or an
+i1 `sea.and` / `sea.or` tree over one (`sea::mayPrintStrong`), gets the
+tag line `print: loop.<head>.<what>.<name> = <unprinted: box.all claim>`
+instead. A strong print would be a use of the claim out of assert
+polarity, which sea-lower-box-all refuses (error `box-all.use-print`,
+on a program that proves without the print), and a use in the cone of
+the box's index, which keeps sea-merge-witnesses from merging it
+(Print.md, "Strong prints made by passes";
+test/VC/loop-summary-prints-box.mlir).
 
 Strong prints, not weak ones: the successor and exit values are
 computed, rarely carry a name, and a weak print would need a fresh
 NameLoc (which renames the value's VC symbol) and would dangle where
-the lowering folds the value. The strong operands are values the
-obligations, the assume or the exit branch use already, and OpSem
-encodes no print, so the query is byte-identical without the prints
-(test/VC/loop-summary-prints.mlir; also checked over every summarized
-program of the tests and the loop-rule obligation programs, with and
-without `--seam`). A client that wants none runs `--print=off`, or
-`--print-refs=weak` (which renames, see Print.md).
+the lowering folds the value. OpSem encodes no print, and the VC takes
+the cone of the asserts, so the query is byte-identical without the
+prints (test/VC/loop-summary-prints.mlir, with and without
+`strip-markers` and `--seam`). A print may keep a value alive that
+nothing else uses (a component Inv ignores, an exit value nothing after
+the loop reads); the lowering and the replay then compute it, so counter
+lines may change (`validate: checked=`, `vc.assume-fold`'s
+`int-uses`, `lambda.*` under `--mem=lambda`), the query does not.
+`--print=off` hides the output only; `--print-refs=weak` turns the
+prints into weak ones, which removes the strong uses (and renames
+values, Print.md).
 
 The prints are ordinary ops, so they stay in the plain obligation
 program of `strip-markers=true` and print in a client's own sea-vc

@@ -15,9 +15,14 @@ Each item is described in full in its entry below.
 - The replay of a program `sea-summarize-loops` made (with or without
   `strip-markers`) has more `print:` lines (jsonl `print` records): per
   summarized loop, scopes `loop.<head>.init` / `.in` / `.state` / `.next`
-  / `.exit.<j>`. A harness that reads every `print:` line of such a
-  replay as its own selects by scope
-  (`select(.scope//""|startswith("loop.")|not)`).
+  / `.exit.<j>`, and a tag line `<name> = <unprinted: box.all claim>`
+  for a sea.box.all claim. A harness that reads every `print:` line of
+  such a replay as its own selects by scope
+  (`select(.scope//""|startswith("loop.")|not)`). Counter lines of such
+  programs may change, since a print can keep a value alive that the
+  lowering and the replay then compute (`validate: checked=`,
+  `vc.assume-fold` `int-uses=`, `lambda.writes` /
+  `lambda.simplify.scalar` under `--mem=lambda`); the query does not.
 - `sea-lift-loops` drops trivial head arguments (every incoming value one
   value or the argument itself), so such an argument becomes an input of
   the lifted loop: `<h>@<k>` state indices after it shift down, and the
@@ -151,8 +156,11 @@ Each item is described in full in its entry below.
   `loop.next` passes) and `exit.<j>` (the values of `loop.exit j`), the
   last two as soon as the values are defined in the terminator's block,
   before the loop rules' asserts there. Each value is named by its block
-  argument's NameLoc, else by its position; memories are not printed. The
-  query is byte-identical without them. They stay in the plain
+  argument's NameLoc, else by its position; only integer, address,
+  pointer and struct values are printed (memories are not), and a
+  sea.box.all claim (or an and / or tree over one) gets a tag line
+  instead (`sea::mayPrintStrong`). The query is byte-identical without
+  them. They stay in the plain
   obligation program of `strip-markers=true`. Closes PureLoops.md O4
   (docs/design/PureLoops.md, "Replay prints").
 - `sea-promote-allocas` / `sea-isolate-allocas`: an object kept for a

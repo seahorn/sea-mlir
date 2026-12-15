@@ -468,7 +468,10 @@ struct Run {
   }
 };
 
-Run run(sea::ProgramOp p, Source &src, Block *heads[2]) {
+/// `summarized`: `p` is a program sea-summarize-loops made; its replay
+/// prints (scopes `loop.<head>.*`, PureLoops.md "Replay prints"), which
+/// the original has no counterpart of, are left out.
+Run run(sea::ProgramOp p, Source &src, Block *heads[2], bool summarized) {
   sea::RunOptions o;
   o.maxSteps = 200000;
   Run out;
@@ -484,10 +487,8 @@ Run run(sea::ProgramOp p, Source &src, Block *heads[2]) {
   if (r.assertLoc)
     if (auto n = sea::locNameOf(*r.assertLoc))
       out.assertName = *n;
-  // not the summarized program's replay prints (scopes `loop.<head>.*`,
-  // PureLoops.md "Replay prints"): the original has no counterpart
   for (const sea::PrintRecord &pr : r.prints)
-    if (!llvm::StringRef(pr.path).starts_with("loop."))
+    if (!summarized || !llvm::StringRef(pr.path).starts_with("loop."))
       out.prints.push_back(pr.text);
   return out;
 }
@@ -609,7 +610,7 @@ int main() {
     for (unsigned in = 0; in < kInputs; ++in) {
       uint64_t s = seed * 100 + in;
       Source src(s);
-      Run a = run(p, src, heads);
+      Run a = run(p, src, heads, false);
       ++runs;
       CHECK(a.status == "halted" && a.last[0] && a.last[1] &&
                 a.prints.size() == 64,
@@ -618,7 +619,7 @@ int main() {
       if (a.status != "halted" || !a.last[0] || !a.last[1])
         continue;
       Source src2(s);
-      Run b = run(programOf(*inst), src2, nullptr);
+      Run b = run(programOf(*inst), src2, nullptr, false);
       // the rule functions of an unmutated program are right: every
       // obligation holds (completeness of the instrumentation on runs)
       CHECK(g.mut != None || b.status == "halted",
@@ -629,7 +630,7 @@ int main() {
       Source src3(s);
       src3.fresh[freshOps[0]] = *a.last[0];
       src3.fresh[freshOps[1]] = *a.last[1];
-      Run c = run(programOf(*sum), src3, nullptr);
+      Run c = run(programOf(*sum), src3, nullptr, true);
       if (b.status == "halted") {
         // every obligation held on the run: the box.set is the memory
         // after both loops
@@ -662,7 +663,7 @@ int main() {
       Source src4(s);
       src4.fresh[bareOps[0]] = *a.last[0];
       src4.fresh[bareOps[1]] = *a.last[1];
-      Run d = run(programOf(*bare), src4, nullptr);
+      Run d = run(programOf(*bare), src4, nullptr, true);
       if (d.status != "halted" || d.prints != a.prints) {
         ++differs;
         ++brokenDiffers[b.assertName];
