@@ -329,6 +329,15 @@ Each item is described in full in its entry below.
   the effect's refinement (docs/design/LoopWriteRules.md, section 4.2,
   "Masked tiles"; docs/guide/loop-rules.md, "effect with a mask").
 
+### Docs
+
+- docs/guide/loop-rules.md: `--merge-witnesses` for the iteration and
+  pair programs of loops with many writes per iteration (why: one index
+  per claim makes K x m range tests), and an end-to-end recipe for a CFG
+  program (lift, rules, instances, the four sea-vc runs, `--split-asserts`
+  on sat, `pair=<h>` alone for write-once controls), run by
+  test/Docs/loop-rules.test.
+
 ### Fixes
 
 - `sea-lift-loops` drops trivial block arguments before lifting: an

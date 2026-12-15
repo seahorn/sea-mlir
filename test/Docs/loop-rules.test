@@ -136,5 +136,23 @@ RUN: FileCheck %s --check-prefix=CFGDECL < obl.mlir
 CFGDECL-DAG: sea.func private @tiles.loop.1.inv(i32, i32) -> i1
 CFGDECL-DAG: sea.program @tiles.pair.1
 
+# End-to-end recipe for a CFG program: the page's text block, on prog.mlir
+# (h = 1, p = tiles, no effect: nothing reads the memory after the loop)
+RUN: cp %S/Inputs/prog-defs.mlir %t/defs.mlir
+RUN: sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-isolate-allocas=symbolic-offsets=true --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 distinct=1 pair=1 strip-markers=true manifest=m.json' prog.mlir -o obl.mlir 2>&1 | FileCheck %s --check-prefix=RECIPE
+RECIPE: promote: program=tiles objects=2 promoted=1 kept=1 slots=1
+RUN: sea-opt --mlir-print-debuginfo --canonicalize --sea-instantiate-assumes='manifest=i.json' obl.mlir -o obl.mlir
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam --merge-witnesses --program=tiles | FileCheck %s --check-prefix=RECIPEVC
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam --merge-witnesses --program=tiles.pair.1 | FileCheck %s --check-prefix=RECIPEVC
+RECIPEVC: {{^}}vc.merge-witnesses:
+RECIPEVC: {{^}}result: unsat
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam --ackermannize=off --check-inb --program=tiles | FileCheck %s --check-prefix=RECIPEOK
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam --ackermannize=off --check-inb --program=tiles.pair.1 | FileCheck %s --check-prefix=RECIPEOK
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam --split-asserts --program=tiles | FileCheck %s --check-prefix=RECIPESPLIT
+RECIPEOK: {{^}}result: unsat
+RECIPESPLIT-DAG: {{^}}split-asserts.part: {{.*}} name=sea.loop.within {{.*}}result=unsat
+RECIPESPLIT-DAG: {{^}}split-asserts.part: {{.*}} name=sea.loop.distinct {{.*}}result=unsat
+RECIPESPLIT: {{^}}result: unsat
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

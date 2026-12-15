@@ -835,6 +835,20 @@ The pair rule needs no footprint functions, and its write offsets may
 come from anything the body computes, as for the other rules (next
 sections).
 
+A loop with many writes per iteration (dozens to hundreds of stores or
+memsets per iteration, as an unrolled or vectorized body has) needs
+`--merge-witnesses` on the `sea-vc` runs of the iteration program and
+the pair program. Each write's assertion holds a claim over its bytes (a
+`sea.box.all`), and each claim gets its own index when it is lowered. In
+the pair program, every claim of copy B reads the marks that copy A's
+chain of writes made, so each claim's read meets each write's range
+test: with K claims and m writes, K x m range tests, a query that grows
+quadratically. `--merge-witnesses` gives the claims one shared index, so
+every read is the same term and the range tests are m in total; the
+answer is the same ([Quantified claims](quantifiers.md#many-claims-over-one-memory-merge-witnesses)).
+The option stays off by default; the jobs that assume or drop assertions
+(`--split-asserts`, `--check-inb`) run without it.
+
 ## Two loops
 
 Two loops in sequence, where the second starts from the memory the first
@@ -1029,6 +1043,53 @@ from a counter cell that is the offset of a 32-byte tile and proves
 footprint, distinct, pair and, with a claim after the loop, effect. Its
 mutants: a short step fails the summary, an overlapping step fails the
 pair program, a tile one byte short fails `sea.loop.value`.
+
+## End-to-end recipe for a CFG program
+
+The steps of the sections above, for one loop `<h>` of a program
+`<p>` in CFG form, with the side file `defs.mlir` that defines the
+generated functions:
+
+```text
+sea-opt --mlir-print-debuginfo --sea-promote-allocas [--sea-isolate-allocas=symbolic-offsets=true] \
+  --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids \
+  --sea-summarize-loops='generate=inv footprint=<h> distinct=<h> effect=<h> pair=<h> strip-markers=true manifest=m.json' \
+  prog.mlir -o obl.mlir
+sea-opt --mlir-print-debuginfo --canonicalize --sea-instantiate-assumes='manifest=i.json' obl.mlir -o obl.mlir
+sea-vc obl.mlir --link=defs.mlir --lower --seam --merge-witnesses --program=<p>
+sea-vc obl.mlir --link=defs.mlir --lower --seam --merge-witnesses --program=<p>.pair.<h>
+sea-vc obl.mlir --link=defs.mlir --lower --seam --ackermannize=off --check-inb --program=<p>
+sea-vc obl.mlir --link=defs.mlir --lower --seam --ackermannize=off --check-inb --program=<p>.pair.<h>
+```
+
+- The first command makes the obligation program: the iteration program
+  `@<p>` and the pair program `@<p>.pair.<h>`. `sea-isolate-allocas` is
+  for a loop that also writes a private stack array; `effect=<h>` needs
+  a loop whose exits pass the written memory on (a claim after the loop
+  reads it); drop the rules you do not claim.
+- The second turns a contract on an input memory, a `sea.box.all`
+  assumption such as a table the loop reads, into instances
+  (docs/design/LoopWriteRules.md, section 5.6); `i.json` says whether
+  each is complete. A program without such an assumption passes through
+  unchanged.
+- The next two prove the iteration program and the pair program,
+  `--merge-witnesses` for many writes per iteration (the pair section
+  above says why). The last two are the bounds checks in the pair
+  program's `rests_on` (the manifest lists them, with the asserts of
+  `@<p>` that the pair program assumes).
+- On `sat`, rerun the failing program without `--merge-witnesses` and
+  with `--split-asserts`: one line per assertion, so every failing
+  obligation is listed, not only the first one the model fails.
+- For a control with a mutant that breaks write-once (two iterations
+  that write a common byte), run `pair=<h>` alone: the functions of the
+  other rules, written for the correct loop, may make the mutant's
+  iteration program fail first, and the pair program assumes that
+  program's assertions; alone, the pair program's `sat` is the control's
+  answer.
+
+`test/Docs/loop-rules.test` runs these commands on the program of
+[Loops of a CFG program](#loops-of-a-cfg-program), without `effect`
+(that program reads nothing after its loop).
 
 ## What this rests on
 
