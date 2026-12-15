@@ -394,11 +394,17 @@ struct SimplifyBr : OpRewritePattern<BrOp> {
     // then those of ^succ, on ^succ's terminator
     ArrayAttr ids = concatBlockIds(op->getAttrOfType<ArrayAttr>(kBlockIdsAttr),
                                    blockIdsOf(succ));
+    // and this block's loop name (kLoopNameAttr: ^succ, with one
+    // predecessor, heads no loop)
+    Attribute loopName = op->getAttr(kLoopNameAttr);
     rewriter.eraseOp(op);
     rewriter.mergeBlocks(succ, parent, operands);
-    if (ids)
+    if (ids || loopName)
       rewriter.modifyOpInPlace(parent->getTerminator(), [&] {
-        parent->getTerminator()->setAttr(kBlockIdsAttr, ids);
+        if (ids)
+          parent->getTerminator()->setAttr(kBlockIdsAttr, ids);
+        if (loopName)
+          parent->getTerminator()->setAttr(kLoopNameAttr, loopName);
       });
     noteFold("br-merge", loc);
     return success();
@@ -2756,6 +2762,10 @@ ArrayAttr blockIdsOf(Block *b) {
 void copyBlockIds(Block *from, Operation *to) {
   if (ArrayAttr ids = blockIdsOf(from))
     to->setAttr(kBlockIdsAttr, ids);
+  if (!from || from->empty() || !from->back().hasTrait<OpTrait::IsTerminator>())
+    return;
+  if (Attribute name = from->getTerminator()->getAttr(kLoopNameAttr))
+    to->setAttr(kLoopNameAttr, name);
 }
 
 ArrayAttr concatBlockIds(ArrayAttr a, ArrayAttr b) {

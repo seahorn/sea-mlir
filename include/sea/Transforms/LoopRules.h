@@ -255,7 +255,11 @@ void warnStateMemorySources(ProgramOp program, llvm::StringRef head,
                             const LoopWrites &w);
 
 /// Applies the requested rules to `loop`, a top-level loop of `program`
-/// that the summary refusals accept, whose head id is `head`. Refusals are
+/// that the summary refusals accept, whose name is `head` (its
+/// sea.loop_name or head id; docs/design/PureLoops.md, "Loop names");
+/// `prefix` starts the declarations' names (`<program>` below: the
+/// program's name unless sea-summarize-loops{side-prefix} gives one; the
+/// pair program is named by the program). Refusals are
 /// errors (one per rule, docs/design/LoopWriteRules.md, section 4.4,
 /// Q7): summarize.rule-memory / write-memories / -memory-kind / -op /
 /// -base (loopWrites, with `req.memory` as the claim),
@@ -316,11 +320,10 @@ void warnStateMemorySources(ProgramOp program, llvm::StringRef head,
 ///     that dominates every sea.loop.next and reaches no sea.loop.exit),
 ///     summarize.pair-prefix-loop (`req.pairPrefixLoop`),
 ///     summarize.rule-name-clash (the rank function or the pair program).
-mlir::LogicalResult applyLoopRules(mlir::ModuleOp module, ProgramOp program,
-                                   LoopOp loop, llvm::StringRef head,
-                                   const LoopRuleRequest &req,
-                                   const MemoryRoles &roles,
-                                   LoopRuleOutcome &out);
+mlir::LogicalResult
+applyLoopRules(mlir::ModuleOp module, ProgramOp program, llvm::StringRef prefix,
+               LoopOp loop, llvm::StringRef head, const LoopRuleRequest &req,
+               const MemoryRoles &roles, LoopRuleOutcome &out);
 
 /// What checkLoopPair found for a pair of loops `<h1>+<h2>`.
 struct LoopPairOutcome {
@@ -413,12 +416,13 @@ struct LoopEffectsOutcome {
 /// value of L2 other than its written memory defined after L1);
 /// summarize.effect-loops-base (the bases are not one SSA value);
 /// summarize.effect-loops-inputs (the integer inputs of the loops differ);
-/// summarize.rule-name-clash.
+/// summarize.rule-name-clash (`prefix` as for applyLoopRules).
 mlir::LogicalResult
-checkLoopEffects(mlir::ModuleOp module, ProgramOp program, LoopOp first,
-                 llvm::StringRef h1, LoopOp second, llvm::StringRef h2,
-                 const MemoryRoles &roles, std::optional<unsigned> claim1,
-                 std::optional<unsigned> claim2, LoopEffectsOutcome &out);
+checkLoopEffects(mlir::ModuleOp module, ProgramOp program,
+                 llvm::StringRef prefix, LoopOp first, llvm::StringRef h1,
+                 LoopOp second, llvm::StringRef h2, const MemoryRoles &roles,
+                 std::optional<unsigned> claim1, std::optional<unsigned> claim2,
+                 LoopEffectsOutcome &out);
 
 /// The obligations of the effect over the loops of `plan`
 /// (checkLoopEffects applied), after the per-loop rules: per loop j,
@@ -443,8 +447,9 @@ checkLoopEffects(mlir::ModuleOp module, ProgramOp program, LoopOp first,
 /// and, when `summarize`, `out2.effect` (multi) for the summarizer: L2's
 /// exit memory becomes the box.set over [tile.lo_1(0), tile.lo_1(T)), T =
 /// trips_1(x, v1), with tile.lo_1(0) computed before L1 and tile.lo_1(T)
-/// before L2.
+/// before L2. `<p>` is `prefix`, as for applyLoopRules.
 mlir::LogicalResult applyLoopEffects(mlir::ModuleOp module, ProgramOp program,
+                                     llvm::StringRef prefix,
                                      const LoopEffectsPlan &plan,
                                      bool summarize, LoopRuleOutcome &out1,
                                      LoopRuleOutcome &out2);

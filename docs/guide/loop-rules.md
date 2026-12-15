@@ -28,7 +28,9 @@ manifest lists the further jobs that the proof rests on.
 | `effect=<h1>+<h2>` | two loops in sequence write interleaved tiles; the memory after the second is one `sea.box.set` | per loop `tile.lo`, `tile.len`, `rank`, `trips.0`; one `effect.value` |
 | `pair=<h1>+<h2>` | no byte is written by an iteration of each of two loops in sequence | none |
 
-`<h>` is the loop's head id; `<h>@<k>` also names the memory the rules
+`<h>` is the loop's name: its head id, or the name the program gives it
+([Names that survive edits and mutants](#names-that-survive-edits-and-mutants));
+`<h>@<k>` also names the memory the rules
 are about, state component `k`, when the loop writes more than one
 ([A loop that writes two memories](#a-loop-that-writes-two-memories)).
 A function is named
@@ -531,6 +533,48 @@ wto.loop-info: match
 A parenthesized group is a loop; its first id is the head. The loop's
 head id is `1`. The ids depend only on the block order, so the same
 command on an edited program shows whether they moved.
+
+### Names that survive edits and mutants
+
+A head id is a position: a block added before the loop renumbers it, and
+every function of the side file with it. The side file also names the
+program, so a mutant `@fill_m3` of `@fill` would need a renamed copy.
+Two things keep one side file valid for both.
+
+Name the loop in the program. `sea.loop_name` on the branch that ends
+the loop's head block replaces the head id in every name and option:
+
+```mlir
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out {sea.loop_name = "tiles"}
+```
+
+The functions are then `@fill.loop.tiles.inv`, `@fill.loop.tiles.fp.lo`,
+and so on, and the rules take the name: `effect=tiles pair=tiles`. A
+CFG program carries the name on its head's branch through
+`sea-lift-loops`. A name is letters, digits and `_`, not starting with
+a digit; two loops of one program with one name are refused
+(`summarize.loop-name-clash`).
+
+Give the mutant the side file's prefix. `side-prefix=<program>=<prefix>`
+names the functions of `<program>` with `<prefix>` instead of the
+program's name:
+
+```text
+sea-opt --mlir-print-debuginfo --sea-stamp-block-ids \
+  --sea-summarize-loops='generate=inv effect=tiles side-prefix=fill_m3=fill strip-markers=true manifest=m3.json' \
+  fill_m3.mlir -o obl-m3.mlir
+sea-vc obl-m3.mlir --link=defs.mlir --lower --seam --program=fill_m3
+```
+
+The program keeps its name (`--program=fill_m3`, and its pair program
+`@fill_m3.pair.tiles`); only the functions take the prefix. A function
+the side file does not define is still an error in sea-vc
+(`call.undefined`), so a wrong prefix or name fails, never passes. The
+manifest records the loop's `name` and the program's `side_prefix`.
+`test/VC/loop-summary-names.test` runs a program and two mutants on one
+side file.
 
 ### Stage 1: the obligation program
 
@@ -1124,6 +1168,9 @@ the loop marked `refused`.
 |---|---|---|
 | `summarize.rules-two-stage` | a rule without `strip-markers=true manifest=<file>` | add both (`instrument-only` needs `manifest=` only) |
 | `summarize.rule-head` | the head id names no loop (no block ids, or a wrong id), or the loop has no summary and no `generate=` | add `--sea-stamp-block-ids` before the pass; read the id from `--sea-dump-loops=format=wto` |
+| `summarize.loop-name-clash` | two loops of one program with one name (a `sea.loop_name`, or a name equal to a head id) | give each loop its own name |
+| `summarize.loop-name` | a `sea.loop_name` that is not letters, digits and `_` starting with a letter or `_` | rename it |
+| `summarize.side-prefix` | `side-prefix=` names a program the module does not have, is not `<program>=<prefix>`, or gives one program two prefixes | |
 | `summarize.manifest-no-debuginfo` | text output without locations | add `--mlir-print-debuginfo` (or `--emit-bytecode`) |
 | `call.undefined` (sea-vc) | a declared function without a definition | pass the side file with `--link` and define every declaration with its exact signature |
 | `vc.box-set-symbolic` (sea-vc) | the effect's count is symbolic | run with `--seam` or `--mem=lambda` |

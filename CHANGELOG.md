@@ -112,7 +112,21 @@ Each item is described in full in its entry below.
   sea-mlir itself, the gates). `just release-check` fails when an
   installed script is missing, and runs each one (docs/Release.md, "What
   is installed").
-
+- `sea-summarize-loops`: side files that survive edits and mutants. A
+  loop named by `sea.loop_name = "<name>"` on its head's terminator
+  (`[A-Za-z_][A-Za-z0-9_]*`; kept by `sea-lift-loops` and by the
+  canonicalizer's block merge) is named by it instead of its head id: in
+  the generated declarations (`@<program>.loop.<name>.<role>`), the pair
+  programs and the rule options (`footprint=<name>`, ...), so adding a
+  block before the loop keeps them. `side-prefix=<program>=<prefix>,...`
+  names the declarations of `<program>` `@<prefix>.loop.<name>.<role>`,
+  so a mutant of another name links the original's side file unchanged.
+  Errors `summarize.loop-name`, `summarize.loop-name-clash` (two loops of
+  one name), `summarize.side-prefix`; warning
+  `summarize.loop-name-ignored`. The manifest records a loop's `name` and
+  a program's `side_prefix` when given. Without the attribute and the
+  option, names and output are unchanged (docs/design/PureLoops.md,
+  "Loop names").
 - `sea-promote-allocas` / `sea-isolate-allocas`: an object kept for a
   reason that only says it is an array (`size`, `range-op`, `box-body`,
   `symbolic-offset`; such as the tiles a loop rule claims) no longer

@@ -97,6 +97,11 @@ struct SummarizeOptions {
   /// generate summaries for the loops without one (needs a module around
   /// the program: the declarations go there)
   GenerateSummaries generate = GenerateSummaries::None;
+  /// the prefix of the names of the declarations generate and the rules
+  /// add, `@<prefix>.loop.<name>.<role>`; empty: the program's name
+  /// (sea-summarize-loops{side-prefix}, docs/design/PureLoops.md, "Loop
+  /// names")
+  std::string sidePrefix;
   /// when set: the program's manifest entries, one per sea.loop with a
   /// summary (summarized or refused), appended
   llvm::json::Array *manifestLoops = nullptr;

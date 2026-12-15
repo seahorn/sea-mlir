@@ -657,6 +657,9 @@ CHOOSE (rule=<head> -> claim -> you define @<prog>.loop.<head>.<fn>):
              starting from the first's memory (tile.lo / tile.len / rank /
              trips.0 per loop for effect)
   generate=inv adds .inv (the invariant); rules combine: effect=1 pair=1
+  names that survive edits: {sea.loop_name = "tiles"} on the head's branch
+             (then effect=tiles, @<prog>.loop.tiles.*); a mutant reuses the
+             side file with side-prefix=<mutant>=<prog>
   <head>@<k>: the rules are about memory state component k, the loop's
              other memories are loop state (needed when it writes two;
              summarize.write-memories otherwise); pair=1@2+5@1

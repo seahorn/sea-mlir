@@ -1063,6 +1063,10 @@ the order), versioned like the loops file (docs/reference/loops-file.md):
 - `head`: the first `sea.block_ids` entry of the loop's entry block (the
   id of the loops file and of sea-unroll's cuts); absent when it has
   none (a hand-written loop).
+- `name`: the loop's `sea.loop_name`, when it has one ("Loop names");
+  then the name of its declarations and rule options.
+- `programs.<name>.side_prefix`: the prefix of the program's
+  declarations, when `side-prefix` gives one.
 - `at`: the loop op's position (`at_inlined` when it came from a macro).
 - `status`: `summarized`, or `refused` with `refusal`, the warning kind
   (`summarize.nested`, ...); a refused loop has only `index`, `head`,
@@ -1136,11 +1140,14 @@ client defines.
   its own (manifest `summary: given` vs `generated`). The loops are then
   summarized as any other.
 - Names: `@<program>.loop.<head>.inv` and `@<program>.loop.<head>.post.<j>`,
-  `<head>` the first `sea.block_ids` id of the loop's head (MLIR quotes a
-  name that is no bare identifier). A loop whose head has none is refused,
-  warning `summarize.generate-no-head` (run `sea-stamp-block-ids` first,
-  "Loop names" below); a name the module has already (two loops with one
-  head id, or a sea.func of that name) is error
+  `<head>` the loop's name: its `sea.loop_name`, else the first
+  `sea.block_ids` id of the loop's head (MLIR quotes a name that is no
+  bare identifier); `<program>` the program's name, or the prefix
+  `side-prefix=<program>=<prefix>` gives it ("Loop names" below). A loop
+  with neither is refused, warning `summarize.generate-no-head` (run
+  `sea-stamp-block-ids` first); a name the module has already (two loops
+  with one head id, a sea.func of that name, or another program's
+  declaration under the same prefix) is error
   `summarize.generate-name-clash`. The generated name is the only key.
 - Signatures: `sea.func` takes integers only (PureFunctions.md, D4), so
   the arguments are the integer components, in order: inv (state...,
@@ -1150,7 +1157,8 @@ client defines.
   event `lower.summarize-loops` counts them (`omitted-args=`).
 - Declarations: the pass adds one `sea.func private @f(<types>) -> i1`
   without a body per function, at the end of the module, tagged
-  `sea.summary.generated = {program, head, role, exit}`. A call always
+  `sea.summary.generated = {program, head, role, exit}` (`head`: the
+  loop's name, "Loop names"). A call always
   names a declared or defined `sea.func`. `--link` replaces a declaration
   by the side file's definition of the same signature
   (`link.signature-mismatch` otherwise). A declaration left without a
@@ -1312,6 +1320,79 @@ adding, removing or moving a block renumbers the blocks after it in that
 order, so a side file keyed by those names follows such edits only if the
 producer gives stable ids (the exporter's, which the pass never changes).
 
+Given names. A producer names a loop with `sea.loop_name = "<name>"` on
+the terminator of its head block (the entry block of the sea.loop body;
+for a CFG loop, the branch at the end of its head, which
+`sea-lift-loops` makes that entry block, keeping the attribute):
+
+    sea.cond_br %lt, ^body, ^out {sea.loop_name = "tiles"}
+
+sea-summarize-loops names a loop with a `sea.loop_name` by it, and every
+other loop by its head id, as before: in the generated declarations
+(`@<program>.loop.tiles.inv`, `.fp.lo`, `.rank`, ...), in the pair
+programs (`@<program>.pair.tiles`), and in the rule options
+(`footprint=tiles`, `pair=tiles+copy`, `effect=tiles@2`). A named loop
+is not named by its head id: `footprint=1` on it is
+`summarize.rule-head`. Adding a block before the loop changes its head
+id, not its name, so the side file stays valid. The sea canonicalizer
+keeps the attribute where it keeps a block's ids (the merge of the
+head's only successor into the head; a fold that ends the head early).
+Positional ids stay the names of the loops file, of `sea-unroll{at=}`
+and of `--sea-dump-loops`, which do not read `sea.loop_name`.
+
+- A name is a string `[A-Za-z_][A-Za-z0-9_]*`, otherwise error
+  `summarize.loop-name`: no `.` (the roles of a declaration name follow
+  the loop's name after a `.`), none of the separators of the rule
+  options (`,` `+` `@`), and never a number, so never a position id.
+- Two loops of a program with one name, one of them given, are error
+  `summarize.loop-name-clash` (the name keys the declarations and the
+  options). Two loops with one head id and no given name stay as
+  before (`summarize.generate-name-clash` under generate).
+- A `sea.loop_name` on any other op names nothing: warning
+  `summarize.loop-name-ignored` (for example a CFG loop that
+  `sea-lift-loops` refused).
+- These checks run when generate or a rule asks for names.
+
+Side prefix. `side-prefix=<program>=<prefix>,...` names the
+declarations of the loops of `<program>` `@<prefix>.loop.<name>.<role>`
+instead of `@<program>.loop.<name>.<role>`, so a side file written for
+one program serves a program of another name, such as a mutant:
+
+    sea-opt --mlir-print-debuginfo --sea-stamp-block-ids \
+      --sea-summarize-loops='generate=inv footprint=tiles side-prefix=fill_m3=fill strip-markers=true manifest=m.json' \
+      fill_m3.mlir -o obl.mlir
+    sea-vc --link=fill-defs.mlir --lower --program=fill_m3 obl.mlir
+
+- The prefix names the declarations only. Programs keep their names, the
+  pair program too (`@fill_m3.pair.tiles`), and so does the
+  `sea.summary.generated` tag's `program`.
+- A program the module does not have, an item not of the form
+  `<program>=<prefix>`, or two prefixes for one program are error
+  `summarize.side-prefix`. Without the option nothing changes.
+- Two programs of one module given one prefix, with loops of one name,
+  would share a declaration: refused, `summarize.generate-name-clash`
+  (or `summarize.rule-name-clash`), as two loops of one name. Run them
+  as separate modules.
+- A declaration the side file does not define is still error
+  `call.undefined` in sea-vc: a prefix or name that does not match the
+  side file never passes.
+
+The manifest records the names: a loop entry's `name` (its
+`sea.loop_name`, next to `head`, the head id, when it has one), and a
+program entry's `side_prefix` when the option gives one; each
+declaration's name is in `functions`. In the rule entries (`heads`, a
+pair program's `rests_on`), `head` is the loop's name as the options
+take it. Without a `sea.loop_name` and without `side-prefix` the
+manifest is as before.
+
+Rejected: a name from the loop's location (a NameLoc, or the file
+position the client emits). The location of a lifted loop is that of its
+head's first op, which may be a value's name; positions are not unique
+(two loops on one line, a macro) and change with source edits; and every
+program with such locations would get new names, not only the ones that
+ask. A `loop-names=<program>:<head>=<name>` option keys on the head id,
+so it moves with the blocks as the side file does.
+
 `sea-dump-loops` gives each loop's head, position, depth and exits (the
 loops file, a stable contract for bounds), not its signature; the
 signature of each function to define is in the summary manifest, which a
@@ -1335,7 +1416,12 @@ the pass refuses a manifest with text output without debug info,
 - O4. Prints of the initial state, the ins, the successor state and the
   exit values, emitted by the pass. Recommendation: a follow-up with a
   use; the manifest's sites and types cover the fresh values.
-- Decided: declarations resolved by `--link`, names from `sea.block_ids`
-  with a refusal without them, integer-only signatures with the omitted
+- O5. Two programs of one module that share a prefix and a loop name:
+  refused (implemented), or one declaration that both call when the
+  signatures match. Recommendation: refuse until a client runs mutants in
+  one module.
+- Decided: declarations resolved by `--link`, names from `sea.loop_name`
+  or `sea.block_ids` with a refusal without them, the program's name or
+  a `side-prefix` before them, integer-only signatures with the omitted
   components in the manifest, `generate=inv|inv-post` without a default
   ("Generated summary functions").

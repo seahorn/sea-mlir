@@ -640,7 +640,9 @@ projection, independently.
 
 All rules are options of `sea-summarize-loops` (section 6) and need the
 two-stage form (`strip-markers=true manifest=<file>`). Each names the
-loops it applies to by head id. The user functions are generated as
+loops it applies to by name: the head id, or the loop's `sea.loop_name`
+(PureLoops.md, "Loop names", which also gives `side-prefix`, the prefix
+of the declarations' names). The user functions are generated as
 body-less `sea.func` declarations, like `generate=inv`, and defined in a
 `--link` side file. Every declared function takes integers and returns one
 integer (PureFunctions.md, D4).
@@ -716,8 +718,8 @@ summarizes. What the code fixes beyond the text above:
   `sea.mul` by the stride, `sea.add`), the length `L_k` is the update's
   length value or a constant; the asserts are named `sea.loop.within`
   around the update's location;
-- a head id applies to the loop with that head in every program of the
-  module; a head id that names no loop of the module is
+- a head id (or loop name) applies to the loop of that name in every
+  program of the module; one that names no loop of the module is
   `summarize.rule-head`;
 - a loop that writes no memory gets the declarations and no assert;
 - the summary refusals, for a loop a rule names, are errors of their kind

@@ -331,9 +331,19 @@ bool isAbstract(ProgramOp program);
 /// sea-vc --smt2 prints the ids of each block guard (`; sea.block-ids`),
 /// from which query-diff builds the Skolem hints of --project-blocks.
 inline constexpr llvm::StringLiteral kBlockIdsAttr = "sea.block_ids";
+/// The stable name of a loop, on the terminator of its head block (the
+/// entry block of a sea.loop body; the head of a CFG loop, which
+/// sea-lift-loops makes that entry block): a string `[A-Za-z_][A-Za-z0-9_]*`
+/// that sea-summarize-loops uses instead of the head's first block id in
+/// the names of generated declarations and in its rule options
+/// (docs/design/PureLoops.md, "Loop names"). Given by the producer; no pass
+/// makes one. The block's folds keep it as they keep its ids (a merge of
+/// its only successor into the block, a fold that ends the block early).
+inline constexpr llvm::StringLiteral kLoopNameAttr = "sea.loop_name";
 /// The ids of `b` (on its terminator), or null.
 mlir::ArrayAttr blockIdsOf(mlir::Block *b);
-/// Puts the ids of `from`'s block on `to` (a terminator), if it has any.
+/// Puts the ids of `from`'s block on `to` (a terminator), if it has any,
+/// and its loop name (kLoopNameAttr).
 void copyBlockIds(mlir::Block *from, mlir::Operation *to);
 /// The ids of a merged block: `a` then `b`, without repeats; null if both
 /// are null.

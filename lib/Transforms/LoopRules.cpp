@@ -670,8 +670,9 @@ Operation *buildEffectGap(OpBuilder &b, Location loc,
   return AssertOp::create(b, obligationLoc(kLoopGapName, loc), box.getResult());
 }
 
-LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
-                             StringRef head, const LoopRuleRequest &request,
+LogicalResult applyLoopRules(ModuleOp module, ProgramOp program,
+                             StringRef prefix, LoopOp loop, StringRef head,
+                             const LoopRuleRequest &request,
                              const MemoryRoles &roles, LoopRuleOutcome &out) {
   // effect's first obligation is footprint's within
   LoopRuleRequest req = request;
@@ -801,7 +802,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
     }
   }
 
-  std::string base = program.getSymName().str() + ".loop." + head.str();
+  std::string base = prefix.str() + ".loop." + head.str();
   std::string loName = base + ".fp.lo", lenName = base + ".fp.len";
   std::string valueName = base + ".effect.value";
   std::string maskName = base + ".effect.mask", gapName = base + ".effect.gap";
@@ -1385,12 +1386,11 @@ LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
   return success();
 }
 
-LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
-                               StringRef h1, LoopOp second, StringRef h2,
-                               const MemoryRoles &roles,
-                               std::optional<unsigned> claim1,
-                               std::optional<unsigned> claim2,
-                               LoopEffectsOutcome &out) {
+LogicalResult
+checkLoopEffects(ModuleOp module, ProgramOp program, StringRef prefix,
+                 LoopOp first, StringRef h1, LoopOp second, StringRef h2,
+                 const MemoryRoles &roles, std::optional<unsigned> claim1,
+                 std::optional<unsigned> claim2, LoopEffectsOutcome &out) {
   std::string heads = (h1 + "+" + h2).str();
   out.rule = json::Object{{"rule", "effect"},
                           {"heads", json::Array{h1.str(), h2.str()}}};
@@ -1518,7 +1518,7 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
   }
 
   // names (a generated rank of the loop is shared, e.g. with pair)
-  std::string p = program.getSymName().str();
+  std::string p = prefix.str();
   for (auto [l, h] : {std::make_pair(first, h1), std::make_pair(second, h2)}) {
     std::string base = p + ".loop." + h.str();
     for (const char *sfx : {".tile.lo", ".tile.len", ".trips.0"})
@@ -1557,13 +1557,14 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
 }
 
 LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
-                               const LoopEffectsPlan &plan, bool summarize,
-                               LoopRuleOutcome &out1, LoopRuleOutcome &out2) {
+                               StringRef prefix, const LoopEffectsPlan &plan,
+                               bool summarize, LoopRuleOutcome &out1,
+                               LoopRuleOutcome &out2) {
   LoopOp first = plan.first, second = plan.second;
   OpBuilder b(module.getContext());
   Builder ab(module.getContext());
   Type i1 = b.getI1Type(), i8 = b.getI8Type(), i64 = b.getI64Type();
-  std::string p = program.getSymName().str();
+  std::string p = prefix.str();
   auto call = [&](Location loc, StringRef name, Type res, ValueRange args) {
     return CallOp::create(b, loc, TypeRange{res}, name, args, ArrayAttr(),
                           ArrayAttr())
