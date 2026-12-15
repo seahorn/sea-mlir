@@ -39,7 +39,10 @@ USAGE: python3 docker/release.py OUTPUT [--bundle] [--llvm-image IMAGE]
     Release mode, assertions, MLIR and lit. Without it LLVM builds from source.
   --image-prefix NAME tags the images NAME:<stage> (default sea-mlir-release).
   --cpuset CPUS pins every docker build to those CPUs (docker --cpuset-cpus,
-    e.g. 40-47), a hard cap next to the eight compile jobs.
+    e.g. 40-47), a hard cap next to the compile jobs.
+  --jobs N sets the compile jobs of every docker build (the JOBS build
+    argument; 1 to 64, default 8). The machine may be shared: a larger
+    value is a choice of this run.
   --version defaults to the project version in CMakeLists.txt (artifact name,
     not a claim of release approval).
   --until HH:MM stops the run at the next such local time (default: no limit).
@@ -47,7 +50,7 @@ USAGE: python3 docker/release.py OUTPUT [--bundle] [--llvm-image IMAGE]
     when it is later than --until the window spans midnight.
   --timezone NAME sets the zone of those times (default: the system zone).
   --plan prints the stages without running them; no time check.
-LIMITS: eight compile jobs, four lit workers, sequential build stages.
+LIMITS: --jobs compile jobs (default eight), four lit workers, sequential build stages.
   With --until the active command is interrupted at that time. A failed or
   interrupted run can be rerun; Docker layers are cached. Images use
   <image-prefix>:* (default sea-mlir-release:*); no prune.
@@ -150,10 +153,17 @@ def smoke_command(job, output, version, *extra):
 
 class ReleaseJob:
     def __init__(
-        self, source, output, deadline, prefix="sea-mlir-release", cpuset=None
+        self,
+        source,
+        output,
+        deadline,
+        prefix="sea-mlir-release",
+        cpuset=None,
+        jobs=8,
     ):
         self.prefix = prefix
         self.cpuset = cpuset
+        self.jobs = jobs
         self.source = source
         self.output = output
         self.deadline = deadline
@@ -268,7 +278,7 @@ class ReleaseJob:
 
     def build(self, name, dockerfile, target, arguments=(), context="."):
         image = self.prefix + ":" + name
-        command = ["docker", "build", "--force-rm", "--build-arg", "JOBS=8"]
+        command = ["docker", "build", "--force-rm", "--build-arg", f"JOBS={self.jobs}"]
         if self.cpuset:
             command += ["--cpuset-cpus", self.cpuset]
         for argument in arguments:
@@ -461,6 +471,7 @@ def main():
     parser.add_argument("--version")
     parser.add_argument("--image-prefix", default="sea-mlir-release")
     parser.add_argument("--cpuset")
+    parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--until", type=hhmm)
     parser.add_argument("--not-before", type=hhmm)
     parser.add_argument("--timezone")
@@ -491,6 +502,8 @@ def main():
         parser.error("--image-prefix must be a docker repository name")
     if args.cpuset and not re.fullmatch(r"[0-9]+([-,][0-9]+)*", args.cpuset):
         parser.error("--cpuset: a docker cpuset such as 40-47")
+    if not 1 <= args.jobs <= 64:
+        parser.error("--jobs: a number from 1 to 64")
     if args.homebrew and (args.bundle or args.llvm_image):
         parser.error("--homebrew builds the bottles only (no --bundle, --llvm-image)")
     if args.plan and args.homebrew:
@@ -507,7 +520,7 @@ def main():
             )
         )
         print(
-            "limits: compile=8 tests=4 until="
+            f"limits: compile={args.jobs} tests=4 until="
             + (f"{args.until:%H:%M}" if args.until else "none")
         )
         print("version: " + args.version)
@@ -520,7 +533,7 @@ def main():
             )
         except ValueError as error:
             parser.error(str(error))
-    job = ReleaseJob(source, output, end, args.image_prefix, args.cpuset)
+    job = ReleaseJob(source, output, end, args.image_prefix, args.cpuset, args.jobs)
     if args.homebrew:
         return homebrew(job, source, output, args)
     common = ["YICES=1"]

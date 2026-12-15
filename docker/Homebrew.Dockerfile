@@ -23,7 +23,7 @@ ENV HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 \
 ENV TAP=${HOMEBREW_PREFIX}/Homebrew/Library/Taps/seahorn/homebrew-seahorn
 COPY --chown=linuxbrew:linuxbrew docker/homebrew-bottle.sh homebrew-bottle.sh
 RUN set -eux; \
-    test "$JOBS" -ge 1 && test "$JOBS" -le 8; \
+    test "$JOBS" -ge 1 && test "$JOBS" -le 64; \
     mkdir -p "$TAP/Formula" "$HOME/artifacts/homebrew/bottles"; \
     git -C "$TAP" init -q; \
     git -C "$TAP" commit -q --allow-empty -m tap; \

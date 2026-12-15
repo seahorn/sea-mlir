@@ -8,7 +8,7 @@
 set -euo pipefail
 
 JOBS=${JOBS:-8}
-[[ "$JOBS" =~ ^[1-8]$ ]] || { echo 'JOBS must be between 1 and 8' >&2; exit 2; }
+[[ "$JOBS" =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] || { echo 'JOBS must be between 1 and 64' >&2; exit 2; }
 source_dir=/src/seahorn
 build_dir=/build-seahorn
 prefix=/opt/seahorn
