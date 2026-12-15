@@ -464,6 +464,7 @@ FailureOr<LiftCounts> Lifter::run() {
       trial.accepted.insert(map.lookup(h));
     trial.nameBlocks();
     LogicalResult lifted = trial.liftRegion(trial.top);
+    Operation *unmapped = nullptr;
     if (succeeded(lifted)) {
       llvm::DenseMap<Block *, unsigned> compOf;
       for (unsigned c = 0; c < w.numComponents(); ++c)
@@ -473,7 +474,11 @@ FailureOr<LiftCounts> Lifter::run() {
         if (!v)
           return;
         auto it = compOf.find(origBlock.lookup(&l.getHead()));
-        if (it == compOf.end() || why[it->second])
+        if (it == compOf.end()) {
+          unmapped = l;
+          return;
+        }
+        if (why[it->second])
           return;
         why[it->second] = {"memory-linearity",
                            "the sea.loop it becomes breaks a memory rule of "
@@ -482,6 +487,16 @@ FailureOr<LiftCounts> Lifter::run() {
                            origOp.lookup(v->at)};
         whyLoc.try_emplace(it->second, v->at->getLoc());
       });
+    }
+    if (unmapped) {
+      // reported at the trial loop (its location is the input's), then
+      // the clone goes
+      (void)postconditionFailed("sea-lift-loops",
+                                "a trial sea.loop head maps to no loop of "
+                                "the input",
+                                unmapped);
+      clone->erase();
+      return failure();
     }
     clone->erase();
     if (failed(lifted))

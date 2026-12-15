@@ -2333,42 +2333,52 @@ sea::MemIteration::findInPlaceConflict(ArrayRef<Block *> blocks) {
     if (cs.size() < 2)
       return std::nullopt;
     // a conflict needs a consumer c2 that leads (in place, or a version it
-    // binds leads): every case below asks it, and conflictAfter finds a
-    // conflict only in a closure that leads. Few consumers: test the order
-    // first (a pruned, cached reachability query, mostly free), the lead
-    // only for ordered pairs. Many consumers: the lead first, so that a
-    // plain-only version (a persistent fork of any size) costs no
-    // reachability, then each leading one against all through its before /
-    // after sets (one walk), not a query per pair
+    // binds leads), ordered with another consumer: every case below asks
+    // both, and conflictAfter finds a conflict only in a closure that
+    // leads. Cheapest first: a consumer some other one may be ordered
+    // with by the topological numbers alone (no walk), then the lead
+    // (cached; plain-only versions, persistent forks of any size, stop
+    // here), then the order: for many consumers through the leading one's
+    // before / after sets (one walk), else one cached query per pair
     SmallVector<Pos, 4> ps;
     for (OpOperand *c : cs)
       ps.push_back(posOf(*c));
-    SmallVector<std::optional<bool>, 4> leadOf(cs.size());
-    auto leadsAt = [&](unsigned j) {
-      if (!leadOf[j])
-        leadOf[j] = leads(*cs[j]);
-      return *leadOf[j];
+    // false: x surely runs after y on no path (y's block is numbered
+    // below where x leads, or y is earlier in x's block)
+    auto mayLe = [&](const Pos &x, const Pos &y) {
+      if (x.op == y.op && x.succ == y.succ)
+        return true;
+      if (x.succ < 0 && x.block == y.block)
+        return y.succ >= 0 || x.op->isBeforeInBlock(y.op);
+      Block *from = x.succ >= 0 ? x.op->getSuccessor(x.succ) : x.block;
+      return topo(y.block) >= topo(from);
     };
     bool bulk = cs.size() > 8;
     for (unsigned j = 0; j < cs.size(); ++j) {
-      if (bulk && !leadsAt(j))
+      bool ordered = false;
+      for (unsigned i = 0; i < cs.size() && !ordered; ++i)
+        ordered = i != j && (mayLe(ps[i], ps[j]) || mayLe(ps[j], ps[i]));
+      if (!ordered || !leads(*cs[j]))
         continue;
       const Around *ar = bulk ? &around(ps[j]) : nullptr;
+      bool inPl = inPlace(*cs[j]);
+      SmallVector<BlockArgument, 2> fw = forwardedTo(*cs[j]);
       for (unsigned i = 0; i < cs.size(); ++i) {
         if (i == j)
           continue;
-        // c1 = cs[i] at q, c2 = cs[j]: c1 before c2 and c2 leads; or c2
-        // before c1 and c2 in place, or c2's forwarded version conflicts
-        // with c1
+        // c1 = cs[i] at q, c2 = cs[j] (leads): c1 before c2; or c2 before
+        // c1 and c2 in place, or c2's forwarded version conflicts with c1
         const Pos &q = ps[i];
+        if (!mayLe(q, ps[j]) && !mayLe(ps[j], q))
+          continue;
         bool qBefore = ar ? le(q, ps[j], *ar, false) : le(q, ps[j]);
-        if (qBefore && leadsAt(j))
+        if (qBefore)
           return Conflict{cs[j]->getOwner(), cs[i]->getOwner()};
         bool qAfter = ar ? le(ps[j], q, *ar, true) : le(ps[j], q);
-        if (!qAfter || !leadsAt(j))
+        if (!qAfter)
           continue;
-        bool bad = inPlace(*cs[j]);
-        for (BlockArgument f : forwardedTo(*cs[j]))
+        bool bad = inPl;
+        for (BlockArgument f : fw)
           bad = bad || conflictAfter(q, f);
         if (bad)
           return Conflict{cs[i]->getOwner(), cs[j]->getOwner()};
