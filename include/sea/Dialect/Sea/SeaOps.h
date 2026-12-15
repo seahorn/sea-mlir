@@ -213,6 +213,8 @@ private:
   bool conflictAfter(const Pos &q, mlir::Value a);
   llvm::SmallVector<mlir::OpOperand *, 4> consumers(mlir::Value v);
 
+  // function_refs: the callables passed to the constructor must outlive
+  // the MemIteration (name them as locals; never pass temporaries)
   llvm::function_ref<bool(mlir::OpOperand &)> counts;
   llvm::function_ref<unsigned(mlir::Block *)> topo;
   llvm::function_ref<bool(mlir::Block *, mlir::Block *)> follows;

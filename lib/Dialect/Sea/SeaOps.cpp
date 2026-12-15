@@ -2529,19 +2529,20 @@ sea::loopMemoryViolation(Operation *loopOp) {
     for (auto [i, b] : llvm::enumerate(llvm::reverse(post)))
       topoNum[b] = i;
   }
-  MemIteration it(
-      [&](OpOperand &use) {
-        return use.getOwner()->getBlock()->getParent() == body;
-      },
-      [&](Block *b) { return topoNum.lookup(b); },
-      [](Block *, Block *) { return true; },
-      [](OpOperand &use) -> std::optional<MemIteration::Nested> {
-        auto l = dyn_cast<LoopOp>(use.getOwner());
-        if (!l)
-          return std::nullopt;
-        return MemIteration::nestedLoop(
-            l, use.getOperandNumber() - l.getIterInit().getBeginOperandIndex());
-      });
+  // MemIteration keeps function_refs: the callables must outlive `it`
+  auto counts = [&](OpOperand &use) {
+    return use.getOwner()->getBlock()->getParent() == body;
+  };
+  auto topo = [&](Block *b) { return topoNum.lookup(b); };
+  auto follows = [](Block *, Block *) { return true; };
+  auto nested = [](OpOperand &use) -> std::optional<MemIteration::Nested> {
+    auto l = dyn_cast<LoopOp>(use.getOwner());
+    if (!l)
+      return std::nullopt;
+    return MemIteration::nestedLoop(
+        l, use.getOperandNumber() - l.getIterInit().getBeginOperandIndex());
+  };
+  MemIteration it(counts, topo, follows, nested);
 
   // next / exit pass the last version: no consumer of the operand may run
   // before them on their path (plain consumers included)
